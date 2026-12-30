@@ -24,7 +24,7 @@ use std::collections::BTreeSet;
 use azlin_chain::{
     verify_record, ChainId, Head, RestoreNotice, RestoreRefusal, StrictTrust, VerifiedRestore,
 };
-use azlin_cluster_map::keys::Uses;
+use azlin_cluster_map::keys::{MapTrust, Uses};
 use azlin_contract::native::Right;
 use azlin_escalate_e2::account::{verifier, Account};
 use azlin_escalate_e2::people::{party, Device, Dice, HasKey as _, Keys, OpenWay};
@@ -60,15 +60,15 @@ use azlin_registry::{
     each_team_row, registry_digest, AccountPolicy, ApplyCtx, Change, Further, LogOf, MemRegistry,
     PageLimit, RegistryRead as _, StoreError, Sure, TeamKeyOf, TeamRowKey,
 };
-use azlin_seams::{Epoch, KeyId, RestoreEpoch, SetVerifier, Span};
+use azlin_seams::{Epoch, Hash48, KeyId, RestoreEpoch, SetVerifier, Span};
 use azlin_teamlog::{
     apply_stored, settle, Op, PasskeyParty, PublicKeys, RawEntry, Signer, TeamState,
 };
 use azlin_timeguard::rules::TimeRules;
+use azlin_timeguard::sources::{SourceId, SourceKind};
 use azlin_timeguard::{
-    assess_sources, time_has_passed, How, Leadership, OperatorId, Passed, SourceCheck, SourceId,
-    SourceKind, SourceReading, Stamp, Stamper, SteadyTime, Sure as Fits, VoterClocks, VoterSays,
-    WallTime,
+    assess_sources, time_has_passed, How, Leadership, OperatorId, Passed, SourceCheck,
+    SourceReading, Stamp, Stamper, SteadyTime, Sure as Fits, VoterClocks, VoterSays, WallTime,
 };
 use azlin_wire::values::{Envelope, List, Setting, Signatures, TeamEntryBytes};
 use azlin_wire::verbs::{KeyOf, KeysOf, SpaceKeyGet, TeamChange, TeamEntry, WrapKind, WrappedKey};
@@ -243,7 +243,7 @@ impl Server {
         Ok(last)
     }
 
-    fn digest(&self) -> Result<[u8; 32], Fault> {
+    fn digest(&self) -> Result<Hash48, Fault> {
         registry_digest(&self.rows).map_err(Fault::at("the hash over all rows"))
     }
 
@@ -347,7 +347,7 @@ impl OperatorVerifier for SaysNo {
     fn verify(
         &self,
         _: &SignedBytes,
-        _: &AnchorSet,
+        _: &MapTrust,
         _: LeaderTime,
     ) -> Result<OperatorFacts, OperatorError> {
         Err(OperatorError::KeyRevoked)
@@ -358,7 +358,7 @@ impl KeyRevocationVerifier for SaysNo {
     fn verify(
         &self,
         _: &SignedBytes,
-        _: &AnchorSet,
+        _: &MapTrust,
         _: LeaderTime,
     ) -> Result<KeyRevocationFacts, OperatorError> {
         Err(OperatorError::KeyRevoked)
@@ -713,7 +713,7 @@ impl Group {
         }
         self.log.push((written, order));
         self.last = written.time;
-        let mut first: Option<(Option<Answer>, [u8; 32])> = None;
+        let mut first: Option<(Option<Answer>, Hash48)> = None;
         for server in &mut self.servers {
             if server.runs == Runs::No {
                 continue;
