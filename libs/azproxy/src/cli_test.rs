@@ -136,11 +136,11 @@ fn connect_then_sync_takes_the_file_at_the_place_and_says_so_and_a_refused_file_
     std::fs::write(&place, format!("azproxy-place 1\nfolder {}\nobject pages/site.sdt\nfollow latest\n", drive.display())).unwrap();
     let (code, _, err) = go(&env, &format!("connect {} --root {}", place.display(), root.display()));
     assert_eq!(code, 64, "a site is made only when it is named: {err}");
-    assert!(err.contains("--site HOST") && !root.join("sites").exists(), "{err}");
+    assert!(err.contains("--site HOST") && !root.join("now").join("sites").exists(), "{err}");
     // The files of this test are signed by a key of the test and not by the owner key of this computer, which a connect pins by default.
     let (code, out, err) = go(&env, &format!("connect {} --root {} --site pages.test --no-pin", place.display(), root.display()));
     assert_eq!(code, 0, "{err}");
-    assert!(out.contains("connected") && out.contains("pages/site.sdt on a folder") && root.join("sites").join("pages.test").join("place.txt").is_file() && out.lines().last().unwrap().starts_with("Next: azproxy serve --root "), "{out}");
+    assert!(out.contains("connected") && out.contains("pages/site.sdt on a folder") && root.join("now").join("sites").join("pages.test").join("place.txt").is_file() && out.lines().last().unwrap().starts_with("Next: azproxy serve --root "), "{out}");
 
     let (code, out, _) = go(&env, &format!("sync --root {}", root.display()));
     assert_eq!((code, out.as_str()), (0, "waiting: version 0: the place has no file yet\n"));
@@ -222,7 +222,7 @@ fn a_file_is_taken_by_connect_and_sync_and_the_proxy_is_tied_to_the_owner_key_of
     let (code, _, err) = go(&env, &format!("connect {} --root {} --site pages.test", place.display(), root.display()));
     assert_eq!(code, 0, "{err}");
     let publisher = azlin_sdt::text::hex(&home.owner_keys(false).unwrap().publisher());
-    let kept = std::fs::read_to_string(root.join("sites").join("pages.test").join("place.txt")).unwrap();
+    let kept = std::fs::read_to_string(root.join("now").join("sites").join("pages.test").join("place.txt")).unwrap();
     assert!(kept.contains(&format!("publisher {publisher}")), "the owner key is pinned by default: {kept}");
     let (code, out, _) = go(&env, &format!("sync --root {}", root.display()));
     assert_eq!((code, out.as_str()), (0, "serving: version 7: version 7 is live (4 files)\n"));
@@ -510,12 +510,12 @@ fn a_publisher_that_is_not_a_key_is_refused_before_anything_is_written_and_no_pi
     let (code, _, err) = go(&env, &format!("connect {} --root {} --no-pin --site pages.test", place.display(), root.display()));
     assert_eq!(code, 0, "{err}");
     assert!(err.contains("no key is pinned"), "{err}");
-    let kept = std::fs::read_to_string(root.join("sites").join("pages.test").join("place.txt")).unwrap();
+    let kept = std::fs::read_to_string(root.join("now").join("sites").join("pages.test").join("place.txt")).unwrap();
     assert!(!kept.contains("publisher "), "{kept}");
     assert!(!Home::new(env.home.clone().unwrap()).owner_key_file().exists(), "a connect with --no-pin makes no key");
     let (code, _, err) = go(&env, &format!("connect {} --root {} --publisher {} --site other.test", place.display(), root.display(), "ab".repeat(32)));
     assert_eq!(code, 0, "{err}");
-    let kept = std::fs::read_to_string(root.join("sites").join("other.test").join("place.txt")).unwrap();
+    let kept = std::fs::read_to_string(root.join("now").join("sites").join("other.test").join("place.txt")).unwrap();
     assert!(kept.contains(&format!("publisher {}", "ab".repeat(32))), "{kept}");
 }
 
@@ -690,7 +690,7 @@ fn two_sites_in_one_state_folder_are_told_apart_by_the_site_flag() {
     let (code, _, err) = go(&env, &format!("accept x.sdt --root {} --site c.test --limit sites=2", root.display()));
     assert_eq!(code, 2, "{err}");
     assert!(err.contains("sites-full") || err.contains("setting sites"), "{err}");
-    assert!(!root.join("sites").join("c.test").exists());
+    assert!(!root.join("now").join("sites").join("c.test").exists());
 }
 
 #[test]
@@ -1278,7 +1278,7 @@ fn a_site_is_taken_away_only_after_the_answer_yes_and_the_folder_is_kept() {
     assert_eq!(asked.len(), 1);
     assert!(out.contains("applied page seq 1800000000: site a.example.org taken away") && out.contains("1 applied, 0 refused") && out.contains(".removed"), "{out}");
     assert!(store.site_names().is_empty());
-    assert!(root.join("sites").join(".removed").is_dir());
+    assert!(root.join("now").join("sites").join(".removed").is_dir());
     store.ensure_site("b.example.org").unwrap();
     let (code, out, err) = go(&env, &format!("site remove b.example.org {root_flag} --yes"));
     assert_eq!(code, 0, "{out}{err}");
@@ -1934,7 +1934,7 @@ fn a_deploy_that_cannot_be_what_was_asked_is_refused_before_anything_is_built_or
     assert_eq!(code, 2, "{err}");
     assert!(err.contains("is not there"), "{err}");
     assert!(builds::read(&home, "pages.test").unwrap().is_empty(), "nothing was packaged");
-    assert!(!root.join("sites").join("pages.test").exists(), "nothing was sent");
+    assert!(!root.join("now").join("sites").join("pages.test").exists(), "nothing was sent");
 
     // a site of the kind wasix is refused with the reason on a proxy that has no app runner
     let app = dir.path().join("app");
@@ -1943,7 +1943,7 @@ fn a_deploy_that_cannot_be_what_was_asked_is_refused_before_anything_is_built_or
     let (code, _, err) = go(&env, &format!("deploy {} --root {}", app.display(), root.display()));
     assert_eq!(code, 2, "{err}");
     assert!(err.contains("kind wasix needs the app runner, and this proxy has none") && err.contains("azproxy install --runner"), "{err}");
-    assert!(!root.join("sites").join("pages.test").exists());
+    assert!(!root.join("now").join("sites").join("pages.test").exists());
 
     // the file of a deploy is read back first: a file that is cut short is refused
     let file = dir.path().join("site.sdt");

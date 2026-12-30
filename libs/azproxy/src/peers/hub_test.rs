@@ -362,7 +362,10 @@ pub(super) fn list_of(network: &str, nodes: &[&Node], members: &[&Node]) {
 
 /// The owner puts the site [`HOST`] on the network `network`, and tells it to `node`.
 pub(super) fn on_network(node: &Node, network: &str, origin: Origin) {
-    let site = NetworkSite { network: network.to_string(), origin, host: HOST.to_string(), publisher: [3; 32], mode: Shows::Auto, closed: false, approval: None, gone: false, issued: NOW };
+    // A store of these tests is one folder for all of its networks: a text for the next one has to be a later one.
+    let before = std::fs::read_to_string(netsite::dir(&node.store).join(format!("{HOST}.txt"))).ok();
+    let issued = before.and_then(|text| text.lines().find_map(|line| line.strip_prefix("issued ")?.parse::<u64>().ok())).map_or(NOW, |issued| issued + 1);
+    let site = NetworkSite { network: network.to_string(), origin, host: HOST.to_string(), publisher: [3; 32], mode: Shows::Auto, closed: false, approval: None, gone: false, issued };
     let _taken = netsite::accept(&node.store, &netsite::sign(&site, owner(), NOW, &mut OsRng).unwrap(), NOW).unwrap();
 }
 

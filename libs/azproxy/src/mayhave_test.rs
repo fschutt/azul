@@ -6,7 +6,7 @@ use super::*;
 use crate::{
     fixtures::{in_network, keyset, link, link_of, Keyset, HOST},
     netsite::NetworkSite,
-    peers::takes::tests::{deploy, leaves},
+    peers::takes::tests::deploy,
     plan::Mode,
     records::generate_control_key,
     serverlist,
@@ -16,7 +16,7 @@ const NOW: u64 = 1_800_000_000;
 /// A name that nobody has.
 const NOBODY: &str = "nobody.example.org";
 
-/// Two servers of the network `main`. The first one has the site [`HOST`], and it was in the network `clinic` before.
+/// Two servers of the network `main`. The first one has the site [`HOST`], and a word of the network `clinic` about it.
 struct Bed {
     dir: TempDir,
     owner: SigningKeys,
@@ -30,18 +30,24 @@ impl Bed {
         let dir = TempDir::new("azproxy-mayhave");
         let (_, owner) = generate_control_key(&mut OsRng).unwrap();
         let (here, other) = (Store::new(dir.path().join("here")), Store::new(dir.path().join("other")));
-        in_network("clinic", 1, &owner, &[("here", &here)]);
+        in_network("main", 1, &owner, &[("here", &here), ("other", &other)]);
         let bed = Bed { dir, owner, keys: keyset(), here, other };
         deploy(&bed.dir, &bed.here, &bed.keys, 1, b"<h1>one</h1>");
-        bed.says("clinic", |_| ());
-        leaves(&bed.here, &bed.owner);
-        in_network("main", 1, &bed.owner, &[("here", &bed.here), ("other", &bed.other)]);
+        // No server takes a text of another network. One that lies here all the same is no word about this one.
+        let text = NetworkSite { origin: [0x55; 16], issued: NOW - 1, ..bed.word("clinic") };
+        perm::make_private_dir(&netsite::dir(&bed.here)).unwrap();
+        perm::write_file(&netsite::dir(&bed.here).join(format!("{HOST}.txt")), netsite::sign(&text, &bed.owner, NOW, &mut OsRng).unwrap().as_bytes(), 0o600, true).unwrap();
         bed
+    }
+
+    /// "The site is on the network `network`."
+    fn word(&self, network: &str) -> NetworkSite {
+        NetworkSite { network: network.to_string(), origin: crate::fixtures::ORIGIN, host: HOST.to_string(), publisher: self.keys.owner.publisher(), mode: Mode::Auto, closed: false, approval: None, gone: false, issued: NOW }
     }
 
     /// The owner says of the site what `change` makes of "it is on the network `network`".
     fn says(&self, network: &str, change: impl FnOnce(&mut NetworkSite)) {
-        let mut site = NetworkSite { network: network.to_string(), origin: crate::fixtures::ORIGIN, host: HOST.to_string(), publisher: self.keys.owner.publisher(), mode: Mode::Auto, closed: false, approval: None, gone: false, issued: NOW };
+        let mut site = self.word(network);
         change(&mut site);
         netsite::accept(&self.here, &netsite::sign(&site, &self.owner, NOW, &mut OsRng).unwrap(), NOW).unwrap();
     }
@@ -147,7 +153,7 @@ fn a_site_that_the_owner_took_away_from_the_network_is_no_site_of_it_and_a_text_
     bed.says("main", |site| (site.gone, site.issued) = (true, NOW + 1));
     // That it is gone is told to the others: they take it away too.
     assert_eq!((bed.live(), bed.gets(HOST)), (String::new(), vec!["site"]));
-    std::fs::write(netsite::dir(&bed.here).join("main").join(format!("{HOST}.txt")), b"half a te").unwrap();
+    std::fs::write(netsite::dir(&bed.here).join(format!("{HOST}.txt")), b"half a te").unwrap();
     assert_eq!((bed.live(), bed.gets(HOST)), (String::new(), Vec::new()));
     // And this server does not take it for a site that it has alone.
     let list = serverlist::mine(&bed.here).unwrap().unwrap();

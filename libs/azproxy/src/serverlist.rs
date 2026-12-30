@@ -216,7 +216,7 @@ pub enum Joined {
 /// A folder that cannot be read (74), which is not a server without a network, and one with the lists of two networks (78): nobody knows then which of them counts.
 /// Also the folder of a network whose list is missing (78): the server is in that network and does not know with whom, so it runs no app as if it were alone.
 pub fn joined(store: &Store) -> Result<Joined, Failure> {
-    match (listed(store)?, store.room_name().map(rooms::RoomName::whose)) {
+    match (listed(store)?, store.room_name().map(|name| name.whose())) {
         (Joined::NoNetwork, Some(rooms::Whose::Network(_))) => {
             Err(Failure::config("list-damaged", format!("{} has no server list, although this is the folder of a network: the owner sends it again with azproxy network move SERVER NETWORK", dir(store).display())))
         }
@@ -359,7 +359,7 @@ pub fn accept(store: &Store, text: &str) -> Result<Taken, Failure> {
         return Err(Failure::new(exit::REFUSED, "list-other-key", format!("the list of {network} names another key for the links of this server than it has: azproxy network move SERVER {network}")));
     }
     // A list of this very network takes the place of one that is missing or damaged, and one of another network with the same name does not.
-    let id = store.room_name().map(rooms::RoomName::whose);
+    let id = store.room_name().map(|name| name.whose());
     let in_which = match (listed(store)?, id) {
         (Joined::NoNetwork, Some(rooms::Whose::Network(id))) if id == servers.origin => Joined::In(network.clone()),
         (Joined::NoNetwork, Some(rooms::Whose::Network(_))) => joined(store)?,

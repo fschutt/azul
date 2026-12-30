@@ -178,6 +178,7 @@ fn a_stop_that_the_second_server_knows_counts_before_the_version_of_the_first() 
     two.bed.owner_puts_on(&c.ensure_site(HOST).unwrap(), 1, CLOSED);
     let all = [&two.bed.proxy, &two.b, &c];
     in_network("main", 2, &two.bed.owner, &[("a", &two.bed.proxy), ("b", &two.b), ("c", &c)]);
+    netsite::accept(&c, &on_network(&two.bed.publisher, &two.bed.owner, |_| ()), NOW).unwrap();
     let (secret, add) = new_key(HOST, Wish::new("GitHub", May::Live), &mut OsRng).unwrap();
     two.give(&add, &all, &all, NOW);
     // The key was taken from its owner and stopped. a, which b asks first, did not hear of it and has a version of the thief.
@@ -327,7 +328,7 @@ fn only_the_servers_of_the_list_get_anything() {
     let own = crate::control::proxy_fingerprint(&two.b).unwrap();
     let build = take::tickets(&two.bed.site)[0].ticket.build;
     assert!(export(&two.bed.site, &own, NOW).is_none() && package(&two.bed.site, &own, &build, NOW).is_none());
-    assert_eq!(live_text(&two.bed.proxy, &two.b), "", "the owner did not put the site on the network either");
+    assert_eq!(live_text(&two.bed.proxy, &two.b), format!("{HOST} 1\n"), "b hears of the version of the owner and of no other one");
     let _ = two.b_looks();
     assert_eq!(live_on(&two.site_b()), 1);
     // A build without a ticket is no build of a key: the version of the owner has its own way.

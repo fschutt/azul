@@ -218,7 +218,7 @@ impl Drop for Visited {
 }
 
 pub fn visited(root: &Path) -> Visited {
-    let proxy = crate::store::Store::new(root);
+    let proxy = if root.join(crate::store::rooms::NOW).exists() { server_at(root) } else { crate::store::Store::new(root) };
     let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
     let ended = stop.clone();
     let running = crate::serving::Running::take(&proxy);

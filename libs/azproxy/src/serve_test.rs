@@ -316,7 +316,7 @@ fn the_previews_are_open_when_the_ports_are_and_a_slow_site_holds_up_nothing() {
     assert!(words.get() >= 3, "{} words", words.get());
     started.stop();
 
-    let mut fleet = Fleet::new(&proxy, &local(0), &limits, &clock, true, &mut |_| {});
+    let mut fleet = Fleet::new(&NetworkRoom::of_test(&proxy), &local(0), &limits, &clock, true, &mut |_| {});
     let _ = fleet.scan(&mut |_| {});
     let run = fleet.run("pages.test").unwrap();
     let slow = run.shared.loads.lock().unwrap();
@@ -447,7 +447,7 @@ fn the_folders_of_the_sites_are_looked_at_again_and_a_site_that_comes_or_goes_is
     proxy.ensure_site("a.test").unwrap();
     let clock: Clock = Arc::new(|| 5);
     let mut log = Vec::new();
-    let mut fleet = Fleet::new(&proxy, &local(0), &Limits::default(), &clock, false, &mut |_| {});
+    let mut fleet = Fleet::new(&NetworkRoom::of_test(&proxy), &local(0), &Limits::default(), &clock, false, &mut |_| {});
     let (added, gone) = fleet.scan(&mut |line| log.push(line.to_string()));
     assert_eq!((added.len(), gone.len()), (1, 0));
     assert_eq!(fleet.sites.hosts(), ["a.test"]);
@@ -476,7 +476,7 @@ fn the_most_sites_is_the_setting_and_the_ones_over_it_are_said_once_and_started_
     let limits = Limits { sites: 2, ..Limits::default() };
     let clock: Clock = Arc::new(|| 5);
     let mut log = Vec::new();
-    let mut fleet = Fleet::new(&proxy, &local(0), &limits, &clock, false, &mut |_| {});
+    let mut fleet = Fleet::new(&NetworkRoom::of_test(&proxy), &local(0), &limits, &clock, false, &mut |_| {});
     fleet.scan(&mut |line| log.push(line.to_string()));
     fleet.scan(&mut |line| log.push(line.to_string()));
     assert_eq!(fleet.sites.hosts(), ["a.test", "b.test"]);
@@ -652,7 +652,7 @@ mod https {
         let pki = pki::make(&["example.test"], pki::LONG, 1);
         certs::import(&store, &certs::join_bundle(&pki.chain_pem, &pki.key_pem), &Limits::default(), Policy::Hybrid, NOW).unwrap();
         let clock: Clock = Arc::new(|| NOW);
-        let mut fleet = Fleet::new(&proxy, &https_config(), &Limits::default(), &clock, false, &mut |_| {});
+        let mut fleet = Fleet::new(&NetworkRoom::of_test(&proxy), &https_config(), &Limits::default(), &clock, false, &mut |_| {});
         fleet.scan(&mut |_| {});
         assert_eq!(fleet.certificates.as_ref().unwrap().hosts(), ["example.test"]);
         std::fs::remove_dir_all(store.root()).unwrap();
@@ -734,7 +734,7 @@ fn a_damaged_list_of_pinned_sites_is_said_at_the_start() {
     let mut said = Vec::new();
     let clock: Clock = Arc::new(|| 1);
     let config = Config::default();
-    let fleet = Fleet::new(&store, &config, &Limits::default(), &clock, true, &mut |line| said.push(line.to_string()));
+    let fleet = Fleet::new(&NetworkRoom::of_test(&store), &config, &Limits::default(), &clock, true, &mut |line| said.push(line.to_string()));
     assert!(fleet.pinned.is_empty());
     assert!(said.len() == 1 && said[0].contains("pinned.txt is damaged"), "{said:?}");
 }

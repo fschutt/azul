@@ -268,8 +268,8 @@ fn the_servers_of_a_site_hear_of_settings_and_sign_outs_in_a_round_and_nobody_el
     assert!(access::held(&site(&stranger), NOW).unwrap().is_none());
     let outright = Other::of(&a, &stranger).ask(&format!("access {HOST}"), u64::MAX, Duration::from_secs(1));
     assert!(matches!(outright, Err(NotGiven::NotThere)));
-    // It does not even hear that the site is there, and b, which the settings name, gets the settings, and the version if its file is kept.
-    assert_eq!(live_text(&a, &stranger), "");
+    // It hears that the site is closed, so that it shows it to nobody, and b, which the settings name, gets the settings, and the version if its file is kept.
+    assert_eq!(live_text(&a, &stranger), format!("closed {HOST}\n"));
     assert!(live_text(&a, &b).starts_with(&format!("access {HOST} ")));
 }
 

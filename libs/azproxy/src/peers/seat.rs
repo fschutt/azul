@@ -57,7 +57,7 @@ pub enum Said {
 }
 
 impl Said {
-    const fn word(self) -> &'static str {
+    pub(crate) const fn word(self) -> &'static str {
         match self {
             Said::Network => "network",
             Said::Alone => "alone",
