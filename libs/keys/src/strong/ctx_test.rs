@@ -6,7 +6,7 @@ use super::person::PersonKey;
 use super::request::request_ctx;
 use super::space::{first_space_key, next_space_key, DedupChoice, NamedSpaceKey};
 use super::*;
-use crate::ids::{ChainSeq, Epoch, GroupId, MemberId, RequestId, SpaceId};
+use crate::ids::{Epoch, GroupId, MemberId, RequestId, SpaceId};
 use crate::seam::SeededEntropy;
 
 fn ent(seed: u64) -> SeededEntropy {
@@ -17,7 +17,7 @@ fn person_key(number: u32, seed: u64) -> PersonKey {
     let bundle = KeyBundle::generate(&mut ent(seed)).expect("a bundle");
     let keys = StrongKeys::from_bundle(&bundle).and_then(|keys| keys.public()).expect("public");
     let epoch = Epoch::new(number).expect("a number");
-    PersonKey { epoch, keys, since: ChainSeq::new(u64::from(number)) }
+    PersonKey { epoch, keys }
 }
 
 /// Every kind of envelope: what it says about key 1, about key 2, and about another key 2 whose entry was refused.
