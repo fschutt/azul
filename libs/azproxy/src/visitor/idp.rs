@@ -23,7 +23,7 @@ use super::{
     access::{web_address, Idp, Member},
     people::MAX_CLAIM_BYTES,
 };
-use crate::{line::reach::is_public, sites::is_near_name};
+use crate::address::{is_near_name, is_public};
 
 /// How long the addresses and the keys of a provider are kept.
 const KEEP_SECONDS: u64 = 3_600;

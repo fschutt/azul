@@ -1,6 +1,9 @@
 //! The words between the runner, the proxy and the computer of the owner: how an order for the setup stands, how a job ended, what the kernel keeps
 //! an app to; and which names of files are code. Nothing here runs anything, so a program for a desktop has this file and not the runner.
 
+/// Why a program with `server = false` is not run. The proxy says it before it takes the file.
+pub static NO_PORT: &str = "[run] server = false starts a program that listens on no port, and the app runner starts none of these: take the key out and let the program listen on ${PORT}";
+
 /// What the owner orders.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Do {

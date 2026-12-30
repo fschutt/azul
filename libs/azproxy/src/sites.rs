@@ -23,7 +23,7 @@ use std::{
     },
 };
 
-use crate::{http::HostSaid, kept::{ask::Ports, fixed::Pins}, memory::MemoryPool, peers::hub::Hub, server::Shared};
+use crate::{address::is_near_name, http::HostSaid, kept::{ask::Ports, fixed::Pins}, memory::MemoryPool, peers::hub::Hub, server::Shared};
 
 /// The sites by host.
 pub(crate) type Table = RwLock<BTreeMap<String, Arc<Shared>>>;
@@ -311,12 +311,6 @@ impl Sites {
             Leads::Stranger => false,
         }
     }
-}
-
-/// Whether a name, in small letters, is one of this computer or its network: `localhost`, `box.lan`.
-pub(crate) fn is_near_name(name: &str) -> bool {
-    static NEAR: [&str; 5] = [".local", ".localhost", ".lan", ".internal", ".home.arpa"];
-    !name.contains('.') || NEAR.iter().any(|end| name.ends_with(end))
 }
 
 /// Whether an address is a local one: loopback, private or link-local, such as `127.0.0.1`, `192.168.1.5` or `fe80::1`.
