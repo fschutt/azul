@@ -2951,6 +2951,7 @@ azdrive-ribbon-package-page = Als Website verpacken
 azdrive-group-pages = Websites
 azdrive-bar-deploy = Ordner als Website bereitstellen
 azdrive-why-page-local = Eine Website lässt sich nur aus einem Ordner auf diesem Computer erstellen.
+azdrive-why-page-gone = Dieser Ordner oder diese Datei wurde umbenannt oder gelöscht.
 azdrive-why-page-root = Öffnen oder wählen Sie den Ordner der Website. Ein ganzes Laufwerk ist keine Website.
 azdrive-page-packaging = „{ $name }“ wird als Website verpackt ...
 azdrive-page-made = { $files ->

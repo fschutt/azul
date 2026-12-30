@@ -2953,6 +2953,7 @@ azdrive-ribbon-package-page = Package as website
 azdrive-group-pages = Websites
 azdrive-bar-deploy = Deploy folder as website
 azdrive-why-page-local = A website can only be made from a folder on this computer.
+azdrive-why-page-gone = This folder or file was renamed or deleted.
 azdrive-why-page-root = Open or select the folder of the website. A whole drive is not a website.
 azdrive-page-packaging = Packaging “{ $name }” as a website ...
 azdrive-page-made = { $files ->

@@ -34,7 +34,7 @@ use azul_storage::{ctl::Quiet, keyring::KeyringStore, Drive};
 use crate::{
     actions,
     jobs::Job,
-    page_deploy::{self, PageJob},
+    page_deploy::{self, PageJob, PageOf},
     spawn,
     ui_dialogs::{button, buttons, label, line, on_cancel_popup, text_line, typed_button},
     with_state, DriveState, Popup,
@@ -132,6 +132,15 @@ pub(crate) fn source(s: &DriveState) -> Result<Source, &'static str> {
         }
         Some(_) => Err("azdrive-why-send-page"),
         None => actions::page_source(s).map(|(folder, _)| Source::Folder(folder)),
+    }
+}
+
+/// The item of a menu, or [`source`].
+fn source_of(s: &DriveState, of: &PageOf) -> Result<Source, &'static str> {
+    match of {
+        PageOf::Shown => source(s),
+        PageOf::Item { path, .. } if path.is_file() => Ok(Source::File(path.clone())),
+        PageOf::Item { .. } => actions::page_folder(s, of).map(|(folder, _)| Source::Folder(folder)),
     }
 }
 
@@ -299,8 +308,15 @@ fn start(info: &mut CallbackInfo, app: &RefAny, s: &mut DriveState, work: Work) 
 }
 
 /// "Send to admin": the form, and the look for the admins.
-pub(crate) fn open_form(info: &mut CallbackInfo, app: &RefAny, s: &mut DriveState) {
-    let (Ok(source), Some(file)) = (source(s), list_file(s)) else { return };
+pub(crate) fn open_form(info: &mut CallbackInfo, app: &RefAny, s: &mut DriveState, of: &PageOf) {
+    let source = match source_of(s, of) {
+        Ok(source) => source,
+        Err(why) => {
+            s.warn(Text::key(why));
+            return;
+        }
+    };
+    let Some(file) = list_file(s) else { return };
     s.popups_opened += 1;
     s.popup.open(Popup::PageSend(Box::new(Dialog::Form(Form { source: Some(source), days: 1, ..Form::default() }))));
     let work = Work::Admins { drives: shared(s), file, now: actions::now_secs() };

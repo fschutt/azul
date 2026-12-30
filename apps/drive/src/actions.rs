@@ -32,7 +32,7 @@ use crate::{
     fileops::{self, ConflictChoice, Plan, SourceItem, TransferKind, TransferReport},
     go,
     jobs::{Job, PreviewContent},
-    page_deploy::{self, PageJob},
+    page_deploy::{self, PageJob, PageOf},
     keys::{self, Command, Key, Mods, Step},
     l10n::drive_error_text,
     listing,
@@ -113,12 +113,12 @@ pub(crate) enum Action {
     /// A template of the menu "New from template".
     NewFromTemplate(NewIn, MadeWith),
     TemplateMenu,
-    /// The selected folder (else the open one) as one page for a proxy of azproxy, next to the folder.
-    PackageAsPage,
+    /// The folder as one page for a proxy of azproxy, next to the folder.
+    PackageAsPage(PageOf),
     /// The folder is a website: AzWorkspace opens its deploy form with it.
-    DeployToAzPages,
+    DeployToAzPages(PageOf),
     /// The page (a folder, or a `.sdt` file) goes to an admin who approves it ("Send to admin").
-    SendPage,
+    SendPage(PageOf),
     /// What became of the pages that were sent.
     SentPages,
     /// `/deploy [proxy]`: the same, and the file goes where the proxy follows.
@@ -337,9 +337,9 @@ pub(crate) fn refused_while_picking(action: &Action) -> bool {
             | Action::NewWebsite(_)
             | Action::NewFromTemplate(..)
             | Action::TemplateMenu
-            | Action::PackageAsPage
-            | Action::DeployToAzPages
-            | Action::SendPage
+            | Action::PackageAsPage(_)
+            | Action::DeployToAzPages(_)
+            | Action::SendPage(_)
             | Action::SentPages
             | Action::Deploy(_)
             | Action::Download
@@ -378,9 +378,9 @@ pub(crate) fn refused_read_only(action: &Action) -> bool {
             | Action::NewWebsite(_)
             | Action::NewFromTemplate(..)
             | Action::TemplateMenu
-            | Action::PackageAsPage
-            | Action::DeployToAzPages
-            | Action::SendPage
+            | Action::PackageAsPage(_)
+            | Action::DeployToAzPages(_)
+            | Action::SendPage(_)
             | Action::Deploy(_)
     )
 }
@@ -439,9 +439,11 @@ pub(crate) fn why_not(s: &DriveState, action: &Action) -> Option<String> {
         | Action::InvertSelection => need_folder(),
         Action::NewWebsite(into) | Action::NewFromTemplate(into, _) => new_website::place(s, *into).err().map(String::from),
         Action::TemplateMenu => new_website::place(s, NewIn::OpenFolder).err().map(String::from),
-        Action::SendPage => need_folder().or_else(|| crate::page_send::source(s).err().map(String::from)),
-        Action::DeployToAzPages => need_folder().or_else(|| website_folder::why_not(s).map(|why| String::from(why.key()))),
-        Action::PackageAsPage | Action::Deploy(_) => need_folder().or_else(|| page_source(s).err().map(String::from)),
+        // The menu asks this for each of its lines, so nobody looks at the disk here: `page_folder` does when the command runs.
+        Action::SendPage(PageOf::Item { .. }) | Action::PackageAsPage(PageOf::Item { .. }) => None,
+        Action::SendPage(PageOf::Shown) => need_folder().or_else(|| crate::page_send::source(s).err().map(String::from)),
+        Action::DeployToAzPages(of) => website_folder::why_not(s, of).map(|why| String::from(why.key())),
+        Action::PackageAsPage(PageOf::Shown) | Action::Deploy(_) => need_folder().or_else(|| page_source(s).err().map(String::from)),
         Action::SelectNone => need_selection(),
         Action::Download => need_selection(),
         Action::Open | Action::OpenMenu => match &s.place {
@@ -649,13 +651,13 @@ pub(crate) fn run_action(info: &mut CallbackInfo, app: &RefAny, s: &mut DriveSta
         Action::NewWebsite(into) => new_website::open(s, into, None),
         Action::NewFromTemplate(into, with) => new_website::open(s, into, Some(with)),
         Action::TemplateMenu => open_menu_below(info, template_items(app, s, NewIn::OpenFolder)),
-        Action::PackageAsPage => package_as_page(info, app, s, false, ""),
-        Action::DeployToAzPages => website_folder::deploy(info, app, s),
-        Action::SendPage => crate::page_send::open_form(info, app, s),
+        Action::PackageAsPage(of) => package_as_page(info, app, s, &of, false, ""),
+        Action::DeployToAzPages(of) => website_folder::deploy(info, app, s, &of),
+        Action::SendPage(of) => crate::page_send::open_form(info, app, s, &of),
         Action::SentPages => crate::page_send::open_sent(info, app, s),
         // A website goes the way of its menu entry. With a server's name the file goes to that one.
-        Action::Deploy(args) if args.trim().is_empty() && website_folder::is_for_azworkspace(s) => website_folder::deploy(info, app, s),
-        Action::Deploy(args) => package_as_page(info, app, s, true, &args),
+        Action::Deploy(args) if args.trim().is_empty() && website_folder::is_for_azworkspace(s) => website_folder::deploy(info, app, s, &PageOf::Shown),
+        Action::Deploy(args) => package_as_page(info, app, s, &PageOf::Shown, true, &args),
         Action::Download => download_selected(info, app, s),
         Action::Upload => {
             let _request = FileDialog::open_multiple_files(
@@ -3629,9 +3631,32 @@ pub(crate) fn page_source(s: &DriveState) -> Result<(PathBuf, PathBuf), &'static
     Ok((folder, root))
 }
 
+/// The selected item, for a menu that opens for it now. An item of a drive that is not on this computer has no path.
+pub(crate) fn page_of_selection(s: &DriveState) -> PageOf {
+    let item = || {
+        let index = s.current_drive()?;
+        let path = s.local_dir(index, &s.single_selected()?.key)?;
+        Some(PageOf::Item { path, drive_root: s.local_root(index)? })
+    };
+    item().unwrap_or(PageOf::Shown)
+}
+
+/// The folder that `of` names, and the root of its drive.
+///
+/// # Errors
+///
+/// The key of the words that say why it is none.
+pub(crate) fn page_folder(s: &DriveState, of: &PageOf) -> Result<(PathBuf, PathBuf), &'static str> {
+    match of {
+        PageOf::Shown => page_source(s),
+        PageOf::Item { path, drive_root } if path.is_dir() => Ok((path.clone(), drive_root.clone())),
+        PageOf::Item { .. } => Err("azdrive-why-page-gone"),
+    }
+}
+
 /// Package as website and `/deploy`: the folder as one `.sdt` file for a proxy of azproxy. With `deploy` the file goes where the
 /// proxy follows; else it stays next to the folder.
-fn package_as_page(info: &mut CallbackInfo, app: &RefAny, s: &mut DriveState, deploy: bool, args: &str) {
+fn package_as_page(info: &mut CallbackInfo, app: &RefAny, s: &mut DriveState, of: &PageOf, deploy: bool, args: &str) {
     let proxy = match page_deploy::words_of(args) {
         Ok(word) => word,
         Err(phrase) => {
@@ -3639,8 +3664,12 @@ fn package_as_page(info: &mut CallbackInfo, app: &RefAny, s: &mut DriveState, de
             return;
         }
     };
-    let Ok((folder, drive_root)) = page_source(s) else {
-        return;
+    let (folder, drive_root) = match page_folder(s, of) {
+        Ok(found) => found,
+        Err(why) => {
+            s.warn(Text::key(why));
+            return;
+        }
     };
     let Some(home) = page_deploy::azproxy_home() else {
         s.error(Text::key("azdrive-page-no-home"));
@@ -4118,6 +4147,7 @@ pub(crate) fn context_menu(app: &RefAny, s: &DriveState) -> Menu {
         ]
     } else if s.current_drive().is_some() && !s.selection.is_empty() {
         let one_folder = s.single_selected().is_some_and(|e| e.is_folder);
+        let page = page_of_selection(s);
         let mut items = vec![item("azdrive-menu-open", Action::Open)];
         if selection_in_trash(s) {
             items.push(item("azdrive-menu-restore", Action::RestoreFromTrash));
@@ -4161,17 +4191,19 @@ pub(crate) fn context_menu(app: &RefAny, s: &DriveState) -> Menu {
         if one_folder {
             items.push(submenu("azdrive-menu-new-template", template_items(app, s, NewIn::SelectedFolder)));
             let deploy = || {
-                let disabled = why_not(s, &Action::DeployToAzPages).is_some();
-                menu_item_of(app, AzString::from(website_folder::deploy_label(s)), Action::DeployToAzPages, disabled)
+                let action = Action::DeployToAzPages(page.clone());
+                let disabled = why_not(s, &action).is_some();
+                menu_item_of(app, AzString::from(website_folder::deploy_label(s)), action, disabled)
             };
+            let package = || item("azdrive-menu-package-page", Action::PackageAsPage(page.clone()));
             match website_folder::offer(s) {
                 Offer::Deploy => items.push(deploy()),
-                Offer::DeployOrPackage => items.extend([deploy(), item("azdrive-menu-package-page", Action::PackageAsPage)]),
-                Offer::Package => items.push(item("azdrive-menu-package-page", Action::PackageAsPage)),
+                Offer::DeployOrPackage => items.extend([deploy(), package()]),
+                Offer::Package => items.push(package()),
             }
         }
         if crate::page_send::source(s).is_ok() {
-            items.push(item("azdrive-menu-send-page", Action::SendPage));
+            items.push(item("azdrive-menu-send-page", Action::SendPage(page.clone())));
         }
         if has_versions(s) {
             items.push(item("azdrive-menu-versions", Action::Versions));
