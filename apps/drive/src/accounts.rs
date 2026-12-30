@@ -88,6 +88,7 @@ impl From<Fault> for NotOpen {
             ) => NotOpen::Refused,
             Fault::Keychain(KeyringError::Deferred | KeyringError::NotAsked) => NotOpen::NeedsUser,
             Fault::Keychain(KeyringError::Unavailable) => NotOpen::Stays(Text::key("azdrive-keyring-unavailable")),
+            Fault::Drive(why) => no_drive(&why),
             Fault::NoAnswer(ref answer) => match why_no_account(answer) {
                 Some(why) => NotOpen::Stays(Text::key(match why {
                     WhyNoAccount::NobodyPaid => "azdrive-account-not-paid",
@@ -120,6 +121,7 @@ impl From<Fault> for NotOpen {
             | Fault::NotTakenOut(_)
             | Fault::NoSpace(_)
             | Fault::Paper(_)
+            | Fault::Invitation(_)
             | Fault::NoNewKey(_)
             | Fault::NoKeys(_)
             | Fault::CodeTooOld
@@ -414,7 +416,7 @@ impl Accounts {
         let folders = self.folders().ok()?;
         folders.iter().find_map(|(_, state)| match here(&AccountFolder::of(state).with_keys(Arc::clone(keys))) {
             Ok(Here::In(found)) if found.address.storage.root() == storage.root() => Some(found.address.account.to_string()),
-            Ok(Here::In(_) | Here::Opening(_) | Here::Coming(_) | Here::Back(_) | Here::Nobody) | Err(_) => None,
+            Ok(Here::In(_) | Here::Opening(_) | Here::Coming(_) | Here::LetIn(_) | Here::Back(_) | Here::Nobody) | Err(_) => None,
         })
     }
 

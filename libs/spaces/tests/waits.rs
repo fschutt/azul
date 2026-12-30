@@ -414,7 +414,7 @@ fn the_rules_are_asked_again_at_the_end_of_a_wait() {
     let group_as_manager = grant_op(g(1), SpaceRole::Manager);
     let guest = grant_op(x(1), SpaceRole::Editor);
     let secret = grant_op(cap(1), SpaceRole::Viewer);
-    let cases: [(&str, &SpaceOp, Then, WaitEnd); 13] = [
+    let cases: [(&str, &SpaceOp, Then, WaitEnd); 15] = [
         ("all is as before", &manager, |_| {}, WaitEnd::Counts),
         (
             "the computer was taken out",
