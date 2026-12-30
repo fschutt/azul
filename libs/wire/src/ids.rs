@@ -196,8 +196,6 @@ id! {
     Fingerprint = 32,
     /// The public key of a chip on P-256 as SEC1 writes it without compression: the byte 4 and the two coordinates.
     ChipPublic = 65,
-    /// Where a device answers other devices of the same people directly: its iroh id.
-    PeerId = 32,
     /// What a browser or an app keeps so that a link can count devices. It is random, and no address.
     DeviceToken = 16,
     /// One check of the password of a link, from its first message to its second.
@@ -305,7 +303,7 @@ impl Worth for Epoch {
 /// The names of the objects of a space, the ids in them and the number of a record belong to azlin-regbase, because signed things name them too. A
 /// message reads and writes them in the same form.
 pub use azlin_regbase::{
-    DropId, LogName, NoName, ObjectName, RecordNumber, RepositoryName, RequestId,
+    DropId, LogName, NoName, ObjectName, PeerId, RecordNumber, RepositoryName, RequestId,
 };
 
 fn not_read(why: NotRead, field: &'static str) -> Bad {
@@ -338,6 +336,7 @@ written! {
     RequestId: Kind::Exactly(16),
     DropId: Kind::Exactly(16),
     LogName: Kind::Exactly(16),
+    PeerId: Kind::Exactly(32),
     RecordNumber: Kind::Number {
         least: 1,
         most: u64::MAX,
@@ -346,7 +345,12 @@ written! {
         least: 1,
         most: RepositoryName::MOST as u32,
     },
-    ObjectClass: Kind::Word(&[(1, "Pack"), (2, "Repository"), (3, "Drop")]),
+    ObjectClass: Kind::Word(&[
+        (1, "Pack"),
+        (2, "Repository"),
+        (3, "Drop"),
+        (4, "Records"),
+    ]),
     ObjectName: Kind::Choice(&[
         Case {
             number: 1,

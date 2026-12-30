@@ -303668,9 +303668,9 @@
                             },
                             "held_files": {
                                 "doc": [
-                                    "The files that a manager decides about, at most 1,000. They were sent to this space, and their sender may not",
-                                    "send files here any more: it was removed while a file was on its way, or long before. Ask the sender before",
-                                    "you take one in.",
+                                    "The files that a manager decides about, at most 1,000. They were sent to this space, and each says why it is not",
+                                    "in it by itself: its sender may not send files here any more, or the link it came through had ended. Ask the",
+                                    "sender before you take one in.",
                                     "",
                                     "# Errors",
                                     "",
@@ -307957,8 +307957,7 @@
                     },
                     "StorageHeldFile": {
                         "doc": [
-                            "A file that was sent to a space and that a manager decides about, because its sender may not send files there any",
-                            "more."
+                            "A file that was sent to a space and that a manager decides about. `why` says for what reason."
                         ],
                         "external": "azul_storage_sdk::types::StorageHeldFile",
                         "derive": [
@@ -308002,6 +308001,42 @@
                                     "type": "OptionString",
                                     "doc": [
                                         "The id of the link it came through. Anybody who has the link may have sent it."
+                                    ]
+                                },
+                                "why": {
+                                    "type": "StorageHeldReason",
+                                    "doc": [
+                                        "Why it is not in the space."
+                                    ]
+                                }
+                            }
+                        ],
+                        "repr": "C"
+                    },
+                    "StorageHeldReason": {
+                        "doc": [
+                            "Why a file that was sent to a space is not in it by itself."
+                        ],
+                        "external": "azul_storage_sdk::types::StorageHeldReason",
+                        "derive": [
+                            "Debug",
+                            "Clone",
+                            "Copy",
+                            "PartialEq",
+                            "Eq",
+                            "Hash"
+                        ],
+                        "enum_fields": [
+                            {
+                                "SenderMayNotSend": {
+                                    "doc": [
+                                        "Its sender, or the member who made the link it came through, may not send files here any more. Example: Ben was",
+                                        "removed while his file was on its way."
+                                    ]
+                                },
+                                "LinkHadEnded": {
+                                    "doc": [
+                                        "The link it came through had ended, and whoever ended it did not see this file yet."
                                     ]
                                 }
                             }

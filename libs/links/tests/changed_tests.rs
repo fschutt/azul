@@ -75,12 +75,18 @@ fn a_link_remembers_its_last_changes_only() {
     }
     assert_eq!(link.kept().count(), CHANGES_KEPT);
     assert_eq!(send(&mut link, many, mark(many as u8)), Turn::Already);
-    assert_eq!(send(&mut link, 1, mark(1)), Turn::Behind { changed: many + 1 });
+    assert_eq!(
+        send(&mut link, 1, mark(1)),
+        Turn::Behind { changed: many + 1 }
+    );
 }
 
 #[test]
 fn a_damaged_row_is_no_link() {
-    let made = |seen| Made { seen, mark: mark(1) };
+    let made = |seen| Made {
+        seen,
+        mark: mark(1),
+    };
     assert_eq!(Changed::from_kept(0, Vec::new()), Err(ChangedError::Zero));
     let too_many = vec![made(1); CHANGES_KEPT + 1];
     assert_eq!(
@@ -89,7 +95,10 @@ fn a_damaged_row_is_no_link() {
             kept: CHANGES_KEPT + 1
         })
     );
-    assert_eq!(Changed::from_kept(5, vec![made(5)]), Err(ChangedError::FromLater));
+    assert_eq!(
+        Changed::from_kept(5, vec![made(5)]),
+        Err(ChangedError::FromLater)
+    );
     // and what was stored comes back
     let mut link = Changed::first();
     send(&mut link, 1, mark(1));
