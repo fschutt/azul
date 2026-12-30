@@ -1058,6 +1058,19 @@ fn what_a_caller_hands_to_every_called_job_is_counted() {
     }
 }
 
+/// The key is a word of the command `azci job FILE KEY`: `--native` would be a flag there.
+#[test]
+fn a_key_that_is_none_on_github_makes_no_job() {
+    let read_key = |key: &str| read(&format!("on: push\njobs:\n  {key}:\n    runs-on: x\n    steps: []\n"), "t.yml", &Options::default());
+    for key in ["build", "_a", "build-2_b"] {
+        assert_eq!(read_key(key).unwrap().jobs[0].id, key);
+    }
+    for key in ["--native", "-v", "\"a b\"", "\"a / b\"", "\"a\\nb\"", "\"\"", "a.b", "1a", "7", "true", "\u{fc}ber"] {
+        let why = read_key(key).map(|_| ()).unwrap_err();
+        assert!(why.contains("in its key"), "{key}: {why}");
+    }
+}
+
 #[test]
 fn a_matrix_of_many_long_lines_is_an_ordinary_one() {
     let row = |cell: usize| format!("          - {{{}}}\n", (0..12).map(|field| format!("field{field}: value {cell} of {field}")).collect::<Vec<_>>().join(", "));

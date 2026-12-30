@@ -449,6 +449,11 @@ fn pairs(yaml: &Yaml) -> Cell {
         .collect()
 }
 
+/// Whether GitHub takes this for the key of a job.
+fn is_key_of_a_job(key: &str) -> bool {
+    key.starts_with(|first: char| first.is_ascii_alphabetic() || first == '_') && key.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+}
+
 fn expand_matrix(matrix: &Yaml) -> Matrix {
     let mut out = Matrix { cells: Vec::new(), dynamic: false, partial: Vec::new(), error: None };
     let Some(map) = matrix.as_mapping() else {
@@ -1203,11 +1208,11 @@ fn read_inner(text: &str, file: &str, options: &Options, top: bool) -> Result<Wo
     // (key, needs as written) for each expanded job
     let mut needs: Vec<(usize, Vec<String>)> = Vec::new();
     for (key, job) in jobs {
-        let Some(key) = key.as_str() else { continue };
-        // the jobs of a called file have such names: the key of the caller, and theirs
-        if key.contains(" / ") {
-            return Err(format!("{file}: a job has letters, digits, - and _ in its key: {}", crate::textfmt::cut(key, 100)));
-        }
+        // the key is a word of the command that runs the job, and GitHub takes no other ones. The jobs of a called file have names of two keys: `call / build`
+        let Some(key) = key.as_str().filter(|key| is_key_of_a_job(key)) else {
+            let key = serde_yaml::to_string(key).unwrap_or_default();
+            return Err(format!("{file}: a job has letters, digits, - and _ in its key, and a letter or _ first: {}", crate::textfmt::cut(key.trim(), 100)));
+        };
         let matrix = get(job, "strategy").and_then(|s| get(s, "matrix"));
         let expanded = match matrix {
             Some(matrix) if weight(matrix) > LARGEST_MATRIX => return Err(format!("{file}: the matrix of job {key} is too large")),
