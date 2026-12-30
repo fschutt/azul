@@ -6,7 +6,7 @@ use azlin_regbase::{AccountId, AccountKind, AnchorSet, LeaderTime, SignedBytes};
 use azlin_seams::{ByteCount, Hash48};
 
 use super::support::{
-    account_id, at, ctx_at, day, facts, paid_row, policy_of, signed, FakeDefaults,
+    account_id, at, ctx_at, day, erased_line, facts, paid_row, policy_of, signed, FakeDefaults,
 };
 use crate::account::entitlement::open_invited;
 use crate::account::{
@@ -245,6 +245,25 @@ fn an_account_that_somebody_pays_for_does_not_change_by_an_invitation() {
     let conflict = refused(AccountRefusal::EntitlementConflict);
     assert_eq!(world.opens(7, &row, at(1, 0)), conflict);
     assert_eq!(world.registry.account(&account_id(7)).unwrap(), Some(mine));
+}
+
+#[test]
+fn an_invitation_brings_no_erased_account_back() {
+    let mut world = World::default();
+    let paper = world.signs("a team", 1, team());
+    world.put(&paper, at(0, 0));
+    let row = world.row(1).unwrap();
+    world
+        .registry
+        .commit(&[erased_line(account_id(7))])
+        .unwrap();
+    let gone = refused(AccountRefusal::Erased);
+    assert_eq!(world.opens(7, &row, at(1, 0)), gone);
+    assert_eq!(world.registry.account(&account_id(7)).unwrap(), None);
+    // Its secret is not used up by that.
+    let AccountOutcome::Done(_) = world.opens(8, &row, at(1, 0)) else {
+        panic!("somebody else can use it");
+    };
 }
 
 /// A verifier that knows no invitations opens none.
