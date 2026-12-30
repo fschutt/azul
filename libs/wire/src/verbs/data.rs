@@ -295,9 +295,20 @@ header! {
     }
 }
 
+choice! {
+    /// What a restore set back, as `azlin_chain::RestoreOf` signs it.
+    #[derive(Copy)]
+    RestoreOf {
+        /// The whole storage, to a copy. A list that has no row is younger than the copy.
+        1 Storage,
+        /// The files of this space, to an earlier entry. For every other list it is as if there were no such restore.
+        2 Space { space: SpaceId },
+    }
+}
+
 header! {
     /// The body of the answer to `object_get` for [`Wanted::Restore`], and of the question `restore_as_of`: the record of a restore, and those of its rows that belong to the space that was
-    /// asked for. The number, the time, the count of the rows and the root are what is signed, under `azlin_chain::RESTORE_RECORD_V1`.
+    /// asked for. The number, the time, what was set back, the count of the rows and the root are signed, under `azlin_chain::RESTORE_RECORD_V2`.
     ///
     /// Example: the storage burnt down on Friday, and the newest copy is of Thursday. A device has seen the entry 10 of a log that ends with 6 now. It
     /// takes the 6 only with this document. A guest of the space gets the rows of this space and does not learn which others there are.
@@ -307,12 +318,13 @@ header! {
     SignedRestore {
         1 must number: RestoreEpoch,
         2 must time: LeaderTime,
-        3 must rows: TreeRows,
-        4 must root: TreeHash,
+        3 must of: RestoreOf,
+        4 must rows: TreeRows,
+        5 must root: TreeHash,
         /// Only keys that sign the map of the cluster count, so a signature of the metadata group has no place here.
-        5 must signed: List<RestoreSigned, 1, RESTORE_SIGNERS_MOST>,
+        6 must signed: List<RestoreSigned, 1, RESTORE_SIGNERS_MOST>,
         /// The team log of the account is among them only for a member of it.
-        6 must shown: List<RestoredRow, 0, RESTORED_ROWS_MOST>,
+        7 must shown: List<RestoredRow, 0, RESTORED_ROWS_MOST>,
     }
 }
 
@@ -320,7 +332,7 @@ impl SignedRestore {
     /// Whether two documents are about one restore: all that is signed is the same. Who signed them and which rows they show may differ.
     #[must_use]
     pub fn says_the_same(&self, other: &SignedRestore) -> bool {
-        let signed = |one: &SignedRestore| (one.number, one.time, one.rows, one.root);
+        let signed = |one: &SignedRestore| (one.number, one.time, one.of, one.rows, one.root);
         signed(self) == signed(other)
     }
 }
