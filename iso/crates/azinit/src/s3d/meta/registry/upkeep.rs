@@ -15,6 +15,9 @@
 //! ```
 //!
 //! Only server 2 has that key, and by then another server may lead. So each server looks whether the map names a key that it has made.
+//!
+//! Each server asks the others for their box keys, not only the leader. An example: server 1 leads and burns while server 3 is switched off.
+//! Now server 2 leads. The operator revokes a key, and the next one is sealed to server 3 as well, which cannot be asked.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -24,7 +27,8 @@ use azlin_registry::canon::{from_slice, to_vec};
 use azlin_registry::dispatch::tick::{tick, TickCmd, Ticked};
 use azlin_registry::dispatch::{Answer, Broken, Command, Entry};
 use azlin_registry::entries::LogOf;
-use azlin_registry::keys::{KeyCmd, KeyOutcome, OperatorNeed, RotationPlan, RotationRules};
+use azlin_registry::keys::{KeyCmd, KeyOutcome, KeyStatus, KeyTrouble, OperatorNeed, RotationPlan};
+use azlin_registry::rows::{KeyFailure, KeyKind};
 use azlin_registry::store::PageLimit;
 use azlin_registry::{ApplyCtx, ApplyError, RegistryRead, StoreError};
 use tokio::time::MissedTickBehavior;
@@ -33,7 +37,7 @@ use super::checks::Follows;
 use super::issue::Leads;
 use super::look::follows;
 use super::map::Bringer;
-use crate::s3d::keyholder::ask::the_others;
+use crate::s3d::keyholder::ask::{the_others, Voters};
 use crate::s3d::keyholder::{Keys, NoStep, Step};
 use crate::s3d::meta::StateMachine;
 use crate::s3d::{Node, NodeError};
@@ -109,6 +113,13 @@ const fn in_words(need: OperatorNeed) -> &'static str {
     }
 }
 
+/// Whether this server leads the metadata group in a look.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Role {
+    Leads,
+    Follows,
+}
+
 /// Runs for as long as the node does.
 pub async fn run(node: Arc<Node>) {
     let mut looks = tokio::time::interval(LOOK);
@@ -124,26 +135,30 @@ pub async fn run(node: Arc<Node>) {
         if !is_ours(&node.sm, &mut stranger).await {
             continue;
         }
-        if !node.raft.is_leader().await {
-            hand_over_identity(&node).await;
-            keys = Report::default();
-            due.clear();
-            bringer = Bringer::default();
-            number = 0;
-            continue;
-        }
+        let role = if node.raft.is_leader().await {
+            Role::Leads
+        } else {
+            Role::Follows
+        };
         // first: the keys of the group are sealed to the servers that vote by the newest map
-        if let Some(maps) = node.control.map() {
+        if let (Role::Leads, Some(maps)) = (role, node.control.map()) {
             if let Err(why) = bringer.look(&*node, maps).await {
                 log::warn!(target: "azlin::registry", "the signed map did not come into the registry: {why}");
             }
         }
-        // each voter shows its box key once, before something is sealed to it
-        let not_shown = the_others(&*node, &node.keys).await;
-        let mut report = look_after_keys(&*node, &node.keys).await;
-        report.faults.extend(not_shown);
+        let report = look_at_keys(&*node, &*node, &node.keys, role).await;
         report.say(&keys);
         keys = report;
+        match role {
+            Role::Leads => {}
+            Role::Follows => {
+                hand_over_identity(&node).await;
+                due.clear();
+                bringer = Bringer::default();
+                number = 0;
+                continue;
+            }
+        }
         if number % LOOKS_TO_WHAT_IS_DUE == 0 {
             let faults = do_what_is_due(&*node).await;
             for fault in faults.iter().filter(|fault| !due.contains(fault)) {
@@ -186,6 +201,32 @@ async fn is_ours(sm: &StateMachine, said: &mut Option<Follows>) -> bool {
     }
 }
 
+/// The part of a look that is about the keys of the group. A server that does not lead logs nothing, and has nothing to report: the leader
+/// says it.
+async fn look_at_keys(
+    leader: &impl Leads,
+    voters: &impl Voters,
+    keys: &Keys,
+    role: Role,
+) -> Report {
+    keys.catch_up().await;
+    // each voter shows its box key once, before something is sealed to it
+    let not_shown = the_others(voters, keys).await;
+    match role {
+        Role::Leads => {
+            let mut report = look_after_keys(leader, keys).await;
+            report.faults.extend(not_shown);
+            report
+        }
+        Role::Follows => {
+            for why in not_shown {
+                log::debug!(target: "azlin::group_keys", "{why}");
+            }
+            Report::default()
+        }
+    }
+}
+
 /// One step for the keys.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Do {
@@ -216,7 +257,7 @@ fn steps(plan: &RotationPlan) -> Vec<Do> {
     }
     let copies = plan.reseal.iter();
     steps.extend(copies.map(|(kind, epoch, to)| Do::Make(Step::CopyFor(*kind, *epoch, *to))));
-    steps.extend(plan.stage.map(|next| Do::Make(Step::NextKey(next))));
+    steps.extend(plan.stage.map(|_| Do::Make(Step::NextKey)));
     steps.extend(plan.probe.map(|_| Do::Make(Step::Try)));
     steps.extend(
         plan.activate
@@ -232,7 +273,7 @@ fn steps(plan: &RotationPlan) -> Vec<Do> {
 pub async fn look_after_keys(leader: &impl Leads, keys: &Keys) -> Report {
     let mut faults = Vec::new();
     for _ in 0..STEPS_MOST {
-        let plan = match keys.plan(leader.now(), RotationRules::DEFAULT).await {
+        let plan = match keys.plan(leader.now()).await {
             Ok(plan) => plan,
             Err(why) => {
                 faults.push(format!(
@@ -258,6 +299,12 @@ pub async fn look_after_keys(leader: &impl Leads, keys: &Keys) -> Report {
             }
         }
         if !went_on {
+            match keys.status(leader.now()).await {
+                Ok(status) => faults.extend(troubles(&status)),
+                Err(why) => faults.push(format!(
+                    "the state of the keys of the metadata group is not known: {why}"
+                )),
+            }
             return Report {
                 needs: plan.needs,
                 faults,
@@ -268,6 +315,68 @@ pub async fn look_after_keys(leader: &impl Leads, keys: &Keys) -> Report {
     Report {
         needs: Vec::new(),
         faults,
+    }
+}
+
+/// What is wrong with the keys when no step is left, one line each. A key that failed its trial is the first example: that it failed is
+/// logged as a step that went well, and the next key is made ten minutes later.
+fn troubles(status: &KeyStatus) -> Vec<String> {
+    let trial = status.failing.iter().map(|why| {
+        let number = status.waiting.map_or(0, |epoch| epoch.get());
+        let why = why_not(*why);
+        format!("the next credential key (number {number}) does not work: {why}. The one before it goes on signing")
+    });
+    // the operator hears from `needs` why there is no key
+    let waits_for_him = status.needs.iter().any(|need| need.stops_rotation());
+    let faults = status.faults.iter();
+    let faults = faults.filter(|fault| !(waits_for_him && **fault == KeyTrouble::NoActiveKey));
+    trial
+        .chain(faults.map(|fault| fault_in_words(*fault)))
+        .collect()
+}
+
+const fn why_not(failure: KeyFailure) -> &'static str {
+    match failure {
+        KeyFailure::CertificateRefused => "the certificate from the identity key is refused",
+        KeyFailure::SignFailed => "it makes no signature",
+        KeyFailure::VerifyFailed => "its signature does not count",
+        KeyFailure::SealOpenFailed => "the copy of this server does not open",
+        KeyFailure::ProbeTimedOut => "the trial took too long",
+        KeyFailure::Other => "a credential that it signed is refused",
+    }
+}
+
+const fn name_of(kind: KeyKind) -> &'static str {
+    match kind {
+        KeyKind::Identity => "identity key",
+        KeyKind::Credential => "credential key",
+    }
+}
+
+fn fault_in_words(fault: KeyTrouble) -> String {
+    match fault {
+        KeyTrouble::Pins(why) => why.to_string(),
+        KeyTrouble::Anchors(why) => why.to_string(),
+        KeyTrouble::NoActiveKey => {
+            "the metadata group has no key that signs credentials, so nobody gets one".into()
+        }
+        KeyTrouble::ActiveOlderThanSeen => {
+            "the database names a credential key that ended long ago: it was set back".into()
+        }
+        KeyTrouble::RowsBehind(kind) => format!(
+            "this server remembers a higher number of the {} than the database has: it was set back",
+            name_of(kind)
+        ),
+        KeyTrouble::Overdue => {
+            "the credential key should have been replaced by now, and its certificate ends soon".into()
+        }
+        KeyTrouble::ChainBroken => "the certificate of the credential key does not count any more".into(),
+        KeyTrouble::HeldByAStranger => {
+            "a server that has no vote any more has a copy of the credential key".into()
+        }
+        KeyTrouble::NoCopyHere(kind) => {
+            format!("this server has no copy of the {} yet", name_of(kind))
+        }
     }
 }
 
@@ -287,6 +396,8 @@ async fn carry_out(leader: &impl Leads, keys: &Keys, step: Do) -> Result<Went, S
             Ok(cmd) => cmd,
             // it waits for the operator, or for the server that has made the key
             Err(NoStep::NotNamed) => return Ok(Went::Nowhere),
+            // another leader was faster
+            Err(NoStep::NotDue) => return Ok(Went::Nowhere),
             Err(why) => return Err(format!("a step for the keys of the metadata group: {why}")),
         },
     };
@@ -311,7 +422,7 @@ async fn log_key(leader: &impl Leads, cmd: KeyCmd) -> Result<Went, String> {
 
 /// Gives the leader the identity key that this server has made, when the newest map names it.
 async fn hand_over_identity(node: &Node) {
-    let plan = match node.keys.plan(node.now(), RotationRules::DEFAULT).await {
+    let plan = match node.keys.plan(node.now()).await {
         Ok(plan) => plan,
         // the leader says it if it is so there too
         Err(why) => {
@@ -321,9 +432,6 @@ async fn hand_over_identity(node: &Node) {
     };
     if !plan.needs.iter().any(|need| wants_an_identity(*need)) {
         return;
-    }
-    for why in the_others(node, &node.keys).await {
-        log::debug!(target: "azlin::group_keys", "{why}");
     }
     let cmd = match node.keys.step(Step::Identity, node.now()).await {
         Ok(cmd) => cmd,

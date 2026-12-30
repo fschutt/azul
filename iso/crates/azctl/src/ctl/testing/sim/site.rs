@@ -19,6 +19,7 @@ use azinit::s3d::feed::source::{Coming, Source};
 use azinit::s3d::feed::{Feed, Room};
 use azinit::s3d::map::Signed;
 use azinit::s3d::meta::registry::issue::{AskedRefresh, Refreshed};
+use azinit::s3d::meta::registry::member::{AskedPaper, Paper};
 use azinit::s3d::native::account::{Account, Around, Home, Move};
 use azinit::s3d::native::allowed::{Asker, By, May, Reach, Right, Said, Seen, Whether, Yes};
 use azinit::s3d::native::answer::Ended;
@@ -280,6 +281,11 @@ impl Store for Front {
     async fn refresh(&self, _asked: AskedRefresh) -> Result<Refreshed, NodeError> {
         // the credentials here live longer than a course
         Ok(Refreshed::NotNow)
+    }
+
+    async fn assert_member(&self, _asked: AskedPaper) -> Result<Paper, NodeError> {
+        // the servers here have no key of the group
+        Ok(Paper::NotNow)
     }
 
     async fn proof(&self, _whether: &Whether) -> Read<Ended> {

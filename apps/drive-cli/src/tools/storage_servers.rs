@@ -46,6 +46,7 @@ fn address_in(words: &[String]) -> Result<StorageAddress, Failure> {
     match AzlinText::read(text) {
         Ok(AzlinText::Storage(address)) => Ok(address),
         Ok(AzlinText::Account(account)) => Ok(account.storage),
+        Ok(AzlinText::Person(person)) => Ok(person.account.storage),
         Ok(AzlinText::Invited(invited)) => Ok(invited.storage),
         Ok(AzlinText::App(_)) => Err(Failure::usage(
             "storage check: this azlin:// line is for an app and names no storage",
