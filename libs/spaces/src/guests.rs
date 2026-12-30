@@ -682,13 +682,17 @@ impl<'a> Writers<'a> {
             // An account of which nobody has shown anything yet.
             Read::NotThere | Read::NotKnown(_) => own,
         };
-        let device = ToAsk::Device {
-            account,
-            device: author.device,
+        // An answer about his device brings the newest head of his log, so nobody asks for that one alone beside it.
+        let first_his_device = |mut ask: Vec<ToAsk>| {
+            ask.retain(|question| question.account() != account);
+            ask.push(ToAsk::Device {
+                account,
+                device: author.device,
+            });
+            ask
         };
         let Some(other) = self.other(account) else {
-            ask.push(device);
-            return ask;
+            return first_his_device(ask);
         };
         let entry = match self.entry_at(at.space_chain) {
             Read::Known(entry) => entry,
@@ -700,10 +704,7 @@ impl<'a> Writers<'a> {
             now: self.now,
         };
         match other.device(&author.device, &author.member, &moment) {
-            Read::NotKnown(_) => {
-                ask.push(device);
-                return ask;
-            }
+            Read::NotKnown(_) => return first_his_device(ask),
             Read::Known(Stood::Is(_) | Stood::NotYet { .. }) => {}
             // That is an answer, whatever his role is.
             Read::Known(Stood::Out { .. } | Stood::IsNot) | Read::NotThere => return ask,
