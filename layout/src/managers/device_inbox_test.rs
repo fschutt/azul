@@ -2,7 +2,7 @@ use azul_core::{gamepad::GamepadId, sensors::SensorKind};
 use rust_fontconfig::FcFontCache;
 
 use super::*;
-use crate::window::LayoutWindow;
+use crate::{managers::permission::PermissionQuality, window::LayoutWindow};
 
 fn window_of(services: &AppServices) -> LayoutWindow {
     let mut window = LayoutWindow::new(FcFontCache::default()).expect("a layout window");
@@ -68,7 +68,7 @@ fn reports_of_every_kind_reach_the_window_that_did_not_ask_for_them() {
         timestamp_ms: 1,
     };
     let reading = SensorReading { kind: SensorKind::Gravity, x: 0.0, y: 0.0, z: 9.8, timestamp_ms: 1 };
-    let answer = (Capability::Camera, PermissionState::Granted);
+    let answer = (Capability::Camera, PermissionState::Granted(PermissionQuality::Full));
     services.hid.push_report(report.clone());
     services.hid.set_devices(vec![stick()]);
     services.geolocation.push_fix(fix);
