@@ -724,7 +724,10 @@ fn after_that_her_files_open_again() {
     // It opens the one that she had when it was made. With that key her diary opens too.
     let old = paper.person_keys(&account.log(now), &account.wraps, now);
     let [old] = old.unwrap().try_into().unwrap();
-    assert_eq!(old.signer().verify_key(), anna.person().signer().verify_key());
+    assert_eq!(
+        old.signer().verify_key(),
+        anna.person().signer().verify_key()
+    );
     let both = OpensWith::new(member, [person, &old]).unwrap();
     let list = account.list(DIARY, now);
     let diary = SpaceKeys::open(list.state(), &both, &account.wraps, now).unwrap();
@@ -791,7 +794,10 @@ fn of_two_new_devices_one_makes_the_key() {
     let team = account.team(now);
     assert!(!team.device_is_active_at(&phone.own().id(), now));
     let key = person_key(&team, laptop.own(), &account.wraps, now).unwrap();
-    assert_eq!(key.signer().verify_key(), renewed.person().signer().verify_key());
+    assert_eq!(
+        key.signer().verify_key(),
+        renewed.person().signer().verify_key()
+    );
 }
 
 /// Her phone is only at home. Then it gives her key to the new laptop, and nothing is lost.
@@ -824,7 +830,10 @@ fn no_new_key_as_long_as_another_device_has_the_old_one() {
     wraps.extend(given.unwrap().keys.into_vec());
     let team = account.team(now);
     let key = person_key(&team, laptop.own(), &wraps, now).unwrap();
-    assert_eq!(key.signer().verify_key(), anna.person().signer().verify_key());
+    assert_eq!(
+        key.signer().verify_key(),
+        anna.person().signer().verify_key()
+    );
 
     // She says that the phone is gone after all. It goes out in the same change. Her key was not due when the laptop came, so the new
     // paper waits: a laptop that Bob has brought in must not end her old paper on its own.
