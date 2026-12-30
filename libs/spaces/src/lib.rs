@@ -68,10 +68,10 @@
 //! use azlin_seams::Secret;
 //! use azlin_spaces::{capability_hash, role_caps, union, Caps, SpaceRole};
 //!
-//! // A viewer and an uploader together read and write; an uploader alone cannot read.
-//! assert!(!role_caps(SpaceRole::Uploader).can_read());
+//! // An uploader sends files. He reads none, and also with a second role that reads he changes none.
+//! assert!(role_caps(SpaceRole::Uploader).can_send_files());
 //! let both = union(role_caps(SpaceRole::Viewer), role_caps(SpaceRole::Uploader));
-//! assert!(both.can_read() && both.can_write() && !both.can_manage());
+//! assert!(both.can_read() && both.can_send_files() && !both.can_write());
 //! assert!(role_caps(SpaceRole::Manager).contains(Caps::MANAGE));
 //!
 //! // A capability is stored as the hash of its secret, never the secret.
@@ -154,7 +154,8 @@ pub mod writers;
 
 pub use access::{access, Principal};
 pub use admit::{
-    admit, AccountView, GuestSays, PersonSays, SignerFacts, SpaceRefusal, Standing, TakenOut,
+    admit, AccountView, GuestSays, PersonSays, SignerFacts, SpaceRefusal, StampsBy, Standing,
+    TakenOut,
 };
 pub use apply::{
     apply, replay, Admitted, ChainWrapNeed, Obligation, ReplayRefusal, ReplayStep, SpaceDelta,
@@ -165,6 +166,9 @@ pub use codec::{read_entry, write_entry, EntryFault, ENTRY_LIMITS};
 pub use epochs::{chain_visible_to, epoch_authorized, EpochChainView, EpochRecord, SpaceChains};
 // `SpaceOp::Rekey` and `SpaceState::key_changes` speak of the space's log in the words of its own crate.
 pub use azlin_space_log::{KeyChange, UpTo};
+// `AccountView` and the orders speak in these words, so whoever builds on this crate needs them.
+pub use azlin_known::{Read, Why};
+pub use azlin_regbase::{Fits, LogName, PasskeyProof, Place, RecordPlace, RequestId};
 pub use grant::{
     capability_hash, Deletes, Grant, GrantState, Grantee, Payer, ShareId, Source,
     CAPABILITY_HASH_DOMAIN,

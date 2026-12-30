@@ -6,16 +6,18 @@
 //! (`GrantCaps { read, write, manage }`), and the SPACES-APPLY glue maps [`Caps`] to it; no other crate
 //! keeps a second table of what a role may do.
 //!
-//! | role | read | write | manage |
-//! |---|---|---|---|
-//! | `manager` | yes | yes | yes |
-//! | `editor` | yes | yes | no |
-//! | `viewer` | yes | no | no |
-//! | `uploader` | no | yes | no |
+//! | role | read | write | send files | manage |
+//! |---|---|---|---|---|
+//! | `manager` | yes | yes | yes | yes |
+//! | `editor` | yes | yes | yes | no |
+//! | `viewer` | yes | no | no | no |
+//! | `uploader` | no | no | yes | no |
 //!
-//! An `uploader` is write-only: it can put objects into the space and cannot read any (it gets no
-//! wrap of the space key). The capabilities of several grants are UNIONED (a viewer through one grant
-//! and an uploader through another can read and write): drift row X-DELTA-W1S16B-8.
+//! An `uploader` puts files into a file request and gets no wrap of the space key. He is not somebody who
+//! writes: a person who may write replaces files, and for that he has to know them.
+//!
+//! The capabilities of several grants are UNIONED. Example: Bob is a viewer, and his group "sales" is an
+//! uploader. He reads all files and sends new ones. He still changes none (drift row X-DELTA-W1S16B-8).
 
 use core::fmt;
 
@@ -37,7 +39,7 @@ pub enum SpaceRole {
     Editor,
     /// Reads.
     Viewer,
-    /// Writes only: cannot read.
+    /// Sends files, and reads none.
     Uploader,
 }
 
@@ -91,10 +93,12 @@ const READ_BIT: u8 = 0b001;
 const WRITE_BIT: u8 = 0b010;
 /// The manage bit.
 const MANAGE_BIT: u8 = 0b100;
+/// The bit for sending files to a file request. Whoever writes sends files without it.
+const DROP_BIT: u8 = 0b1000;
 
-/// What a principal may do in a space: read, write, manage. A set of three bits; no arithmetic on it
-/// escapes (the engine reads it with `can_read`, `can_write` and `can_manage`, and combines two with
-/// [`union`]).
+/// What a principal may do in a space: read, write, send files, manage. A set of four bits; no arithmetic on
+/// it escapes (the engine reads it with `can_read`, `can_write`, `can_send_files` and `can_manage`, and
+/// combines two with [`union`]).
 ///
 /// Implements planning/architecture.md section 5.4 (a role is what a grant gives) and section 7.2
 /// (space roles map to grants).
@@ -111,6 +115,8 @@ impl Caps {
     pub const READ: Caps = Caps(READ_BIT);
     /// The capability to write.
     pub const WRITE: Caps = Caps(WRITE_BIT);
+    /// The capability to send files to a file request, without reading any.
+    pub const DROP: Caps = Caps(DROP_BIT);
     /// The capability to manage: grant, revoke, rekey, switch the history mode.
     pub const MANAGE: Caps = Caps(MANAGE_BIT);
 
@@ -119,9 +125,16 @@ impl Caps {
         self.0 & READ_BIT != 0
     }
 
-    /// Whether the principal may write.
+    /// Whether the principal may write: make files, replace them and delete them.
     pub const fn can_write(self) -> bool {
         self.0 & WRITE_BIT != 0
+    }
+
+    /// Whether the principal may send new files, as somebody who writes or as an uploader. What he sends is
+    /// charged and has a cap. Everything that asks "do we take a file from him" asks this and not
+    /// [`Caps::can_write`].
+    pub const fn can_send_files(self) -> bool {
+        self.0 & (WRITE_BIT | DROP_BIT) != 0
     }
 
     /// Whether the principal may manage the space.
@@ -151,7 +164,7 @@ impl Caps {
     }
 }
 
-/// `Caps(R|W|M)`, `Caps(R)` or `Caps(-)`.
+/// `Caps(R|W|M)`, `Caps(R)`, `Caps(D)` or `Caps(-)`.
 impl fmt::Debug for Caps {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str("Caps(")?;
@@ -163,6 +176,7 @@ impl fmt::Debug for Caps {
                 (self.can_read(), "R"),
                 (self.can_write(), "W"),
                 (self.can_manage(), "M"),
+                (self.0 & DROP_BIT != 0, "D"),
             ] {
                 if held {
                     if !first {
@@ -178,7 +192,7 @@ impl fmt::Debug for Caps {
 }
 
 /// The capabilities of a role: manager = read, write and manage; editor = read and write; viewer =
-/// read; uploader = write only (it cannot read).
+/// read; uploader = send files (it cannot read).
 ///
 /// Implements planning/architecture.md section 5.4 (the one role vocabulary) and section 7.2 (resource
 /// roles, mapped to grants).
@@ -198,17 +212,16 @@ pub fn role_caps(role: SpaceRole) -> Caps {
         }
         SpaceRole::Uploader => {
             if mutant!("spaces_uploader_reads") {
-                Caps(READ_BIT | WRITE_BIT)
+                Caps(READ_BIT | DROP_BIT)
             } else {
-                Caps(WRITE_BIT)
+                Caps(DROP_BIT)
             }
         }
     }
 }
 
 /// The capabilities of two grants together: every capability either has. A viewer and an uploader
-/// together read and write (drift row X-DELTA-W1S16B-8: "uploader ... its capabilities when combined
-/// with viewer are not stated; smallest answer: capabilities union").
+/// together read and send files, and change none (drift row X-DELTA-W1S16B-8).
 ///
 /// Implements planning/architecture.md section 5.4 (a member may hold several grants: directly and
 /// through groups) and section 7.2.

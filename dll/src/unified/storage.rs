@@ -21,6 +21,8 @@ use azul_storage_sdk::{
 
 /// The seams of this library: the sync state under the data root the Azlin apps share, the keys in
 /// the keyring of the system, in the entries of this program, or in the file a server names for them.
+/// A program in C or Python has no start of its own that could hand the settings in, so its variables are
+/// read here, where its call comes in, and nowhere deeper.
 /// Requests go through azul's HTTP client. Every client and drive begins here, so this is where the wall
 /// around the decoders is made ready: a damaged file is an error of that file, with or without a window.
 #[cfg(feature = "storage")]
@@ -30,7 +32,8 @@ fn seams() -> azul_storage_sdk::Seams {
     let os_data_dir = azul_layout::file::FilePath::get_data_dir()
         .map(|dir| std::path::PathBuf::from(dir.inner.as_str()))
         .filter(|dir| !dir.as_os_str().is_empty());
-    azul_storage_sdk::Seams::host(os_data_dir).with_host_keyring(SystemKeyring).with_http(AzulHttp::new())
+    let settings = azul_storage_sdk::HostSettings::of(|name| std::env::var_os(name), os_data_dir);
+    azul_storage_sdk::Seams::host(settings, SystemKeyring).with_http(AzulHttp::new())
 }
 
 /// How many seconds a server's address is used again.

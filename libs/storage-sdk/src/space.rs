@@ -8,7 +8,7 @@
 
 use std::{path::Path, sync::Arc};
 
-use azlin_space_kit::{Audience, HeldFile, LinkInfo, LinkSettings, Notify, Role, Service, Space};
+use azlin_space_kit::{Audience, HeldFile, LinkInfo, LinkSettings, Notify, Role, Service, Space, Why};
 use azul_css::{corety::OptionString, AzString, U8Vec};
 use azul_storage::{
     crypto::Zeroizing,
@@ -640,9 +640,9 @@ impl StorageSpace {
         parts.on_kit("approving a link", |space| space.approve(id.as_str(), member.as_str()))
     }
 
-    /// The files that a manager decides about, at most 1,000. They were sent to this space, and their sender may not
-    /// send files here any more: it was removed while a file was on its way, or long before. Ask the sender before
-    /// you take one in.
+    /// The files that a manager decides about, at most 1,000. They were sent to this space, and each says why it is not
+    /// in it by itself: its sender may not send files here any more, or the link it came through had ended. Ask the
+    /// sender before you take one in.
     ///
     /// # Errors
     ///
@@ -656,6 +656,10 @@ impl StorageSpace {
             time: i64::try_from(file.at).unwrap_or(i64::MAX),
             member: AzString::from(file.by),
             link_id: file.link.map(AzString::from).into(),
+            why: match file.why {
+                Why::SenderMayNotSend => StorageHeldReason::SenderMayNotSend,
+                Why::LinkHadEnded => StorageHeldReason::LinkHadEnded,
+            },
         };
         Ok(files.into_iter().map(one).collect::<Vec<_>>().into())
     }

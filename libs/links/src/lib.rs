@@ -197,8 +197,8 @@ pub use record::{
 };
 pub use strength::{Group, OptionName, Strength, STRENGTH};
 pub use update::{
-    pause, repoint, revoke, rotate, rotate_to, unpause, update, update_all, Actor, Change, KeyBound, Rotated,
-    RotationReason, UpdateRefusal,
+    pause, repoint, revoke, rotate, rotate_to, unpause, update, update_all, Actor, Change,
+    KeyBound, Rotated, RotationReason, UpdateRefusal,
 };
 pub use validate::{validate, Facts, OptionError, Validated};
 
