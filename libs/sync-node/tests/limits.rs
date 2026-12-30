@@ -130,7 +130,7 @@ fn memory_is_bounded_by_the_caps() {
         count: 1_000,
         instead_of: None,
     };
-    assert_eq!(word.open(&long), Err(NoRecordPack::TooLong));
+    assert_eq!(word.open(log.id, &long), Err(NoRecordPack::TooLong));
 
     // --- A subscription of more than 20,000 spaces is refused; an accepted one never has more. ---
     struct Everyone;
