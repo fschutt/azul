@@ -87,7 +87,6 @@ fn an_app_without_a_router_or_a_start_file_stays_as_it_is() {
     for (ini, command) in [("open_basedir = /app\n", SERVER), (PACKAGED, "php -c /app/azrun.ini -S 127.0.0.1:1 -t /app/public"), (PACKAGED, "node /app/server.js")] {
         let plan = app(scratch.path(), ini, command);
         assert_eq!((front(&plan), router_for(&plan), prepend_for(&plan)), (Front::Unneeded, None, None), "{command}");
-        let secrets = mounts::write_secrets(&scratch.path().join("run"), &plan).unwrap();
         assert_eq!(with_prepend(words(command), &plan), words(command));
     }
 }
@@ -112,7 +111,6 @@ fn a_router_that_runs_without_the_start_file_is_named() {
     }
     // PHP fills in the variable in what it is handed, so the path goes on as it stands.
     let plan = app(scratch.path(), "auto_prepend_file = /app/${DIR}/start.php\n", SERVER);
-    let secrets = mounts::write_secrets(&scratch.path().join("run"), &plan).unwrap();
     assert_eq!((left_out(&plan), front(&plan)), (Vec::new(), Front::Stands { path: "/app/public/azrun-router.php".to_string(), word: "/app/public/azrun-router.php".to_string() }));
     assert!(with_prepend(words(SERVER), &plan).contains(&"azl.first=\"/app/${DIR}/start.php\"".to_string()));
     // An app without a start file of its own is told only what it misses.
@@ -124,7 +122,6 @@ fn a_router_that_runs_without_the_start_file_is_named() {
     // An app that also misses its mail for this reason hears it in one line, and mail() is not taken out of PHP where nothing stands in for it.
     let mut plan = with_mail(scratch.path(), relative);
     plan.run.command = words(SERVER);
-    let secrets = mounts::write_secrets(&scratch.path().join("run"), &plan).unwrap();
     assert_eq!(with_prepend(words(SERVER), &plan), words(SERVER));
     let said = left_out(&plan);
     assert!(said.len() == 1 && said[0].contains("write the whole path: the app runs without mail(), its start file"), "{said:?}");

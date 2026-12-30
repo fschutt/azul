@@ -17,6 +17,8 @@ fn each_runner_has_numbers_of_its_own_that_nobody_else_has() {
     // The last one ends before the numbers that systemd uses, and fits into a signed number.
     let last = Numbers::of(MOST_SERVICE - 1, 1).unwrap();
     assert!(u64::from(last.first) + u64::from(last.count) < 2_147_352_576);
+    assert!([found.first, last.first + last.count - 1, OF_SITES.0].into_iter().all(is_of_a_site) && ![0, 998, 100_000, OF_SITES.0 - 1, OF_SITES.1 + 1, u32::MAX].into_iter().any(is_of_a_site));
+    assert_eq!(last.first + last.count - 1, OF_SITES.1);
     assert_eq!(found.map(998), format!("998 998 1\n{0} {0} {COUNT}\n", found.first));
 }
 
@@ -56,7 +58,7 @@ fn only_the_words_of_the_unit_ask_for_a_range() {
     assert_eq!(asked(&words("as-service azrun serve --home /x")), Some(("azrun", serve.as_slice())));
     let unit = crate::unit::unit_text(&crate::unit::Names::new(Some("shop")).unwrap(), crate::words::Users::Each, "/a", "/e", 60, None).unwrap();
     assert!(unit.contains(&format!("ExecStart=!/a {WORD} azrun-shop serve --home ")), "{unit}");
-    assert!(begin(&words("as-service azrun state")).unwrap_err().contains("comes serve"));
+    assert!(begin(&words("as-service azrun state")).unwrap_err().contains("comes serve or give-back"));
     assert!(begin(&words("as-service azrun")).is_err());
 }
 

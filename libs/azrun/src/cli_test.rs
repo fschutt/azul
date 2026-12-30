@@ -7,7 +7,7 @@ fn words(text: &str) -> Vec<String> {
 
 #[test]
 fn every_command_of_the_help_has_its_own_help_with_a_usage_line_and_an_example() {
-    for command in ["serve", "state", "logs", "health", "announce", "switch", "stop", "restart", "print-unit", "version"] {
+    for command in ["serve", "state", "logs", "health", "announce", "switch", "stop", "restart", "print-unit", "give-back", "version"] {
         let text = help_for(command).unwrap_or_else(|| panic!("{command} has no help"));
         assert!(text.contains("usage"), "{command}: {text}");
         assert!(HELP.contains(&format!("azrun {command}")), "{command} is in the list of commands");
@@ -49,6 +49,23 @@ fn serve_says_what_is_missing_before_it_starts_anything() {
     let error = serve(&words(&format!("--home {home} --set nonsense=1 --no-sandbox-for-tests")), range::Began::AsOne, &mut out).unwrap_err();
     assert!(error.contains("nonsense is no setting of azrun"), "{error}");
     assert!(out.is_empty(), "no text was printed as if the runner had started");
+}
+
+/// The update calls it with a range. A person who leaves that out hears the whole line.
+#[test]
+fn giving_back_needs_a_range_and_a_home_that_no_runner_works_in() {
+    let scratch = Scratch::new("cli-give-back");
+    let args = words(&format!("--home {}", scratch.path().display()));
+    let error = give_back(&args, range::Began::AsOne, &mut Vec::new()).unwrap_err();
+    assert!(error.contains("azrun as-service USER give-back --home DIR"), "{error}");
+    let numbers = range::Numbers { user: rustix::process::getuid().as_raw(), group: rustix::process::getgid().as_raw(), first: 5_000_000, count: 10 };
+    let works = leftover::claim(scratch.path()).unwrap();
+    let error = give_back(&args, range::Began::With(numbers), &mut Vec::new()).unwrap_err();
+    assert!(error.contains("the home of another azrun that runs"), "{error}");
+    drop(works);
+    let mut out = Vec::new();
+    give_back(&args, range::Began::With(numbers), &mut out).unwrap();
+    assert_eq!(String::from_utf8(out).unwrap(), "azrun: 0 files and folders of the sites belong to azrun again\n");
 }
 
 #[test]

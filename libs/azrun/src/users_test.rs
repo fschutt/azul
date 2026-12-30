@@ -108,6 +108,65 @@ fn without_a_range_every_site_has_the_user_of_the_runner() {
     assert!(!folder.exists());
 }
 
+/// All that lies in the folders of the sites goes back, at each depth. A link goes itself, and what it leads to is left alone: an app may have made it.
+#[test]
+fn everything_of_the_sites_goes_back_and_no_link_is_followed() {
+    let scratch = Scratch::new("users-back");
+    let home = scratch.path().join("home");
+    let outside = scratch.path().join("outside");
+    fs::create_dir_all(outside.join("deep")).unwrap();
+    for folder in ["mounts/one.example/uploads/2026/12", "previews/one.example/v3/uploads", "apps/one.example/v3/own/code", "logs"] {
+        fs::create_dir_all(home.join(folder)).unwrap();
+    }
+    fs::write(home.join("mounts/one.example/uploads/2026/12/a"), "a").unwrap();
+    std::os::unix::fs::symlink(&outside, home.join("mounts/one.example/uploads/link")).unwrap();
+    // The user of this test plays the site as well as the runner, because nobody but root gives a file to somebody else.
+    let own = rustix::process::getuid().as_raw();
+    let range = Numbers { first: own, count: 1, ..numbers(0) };
+    // uploads, 2026, 12, a and link; uploads of the preview; own and code
+    assert_eq!(give_back(&home, range), Ok(8));
+    // Without a file of a site there is no work.
+    assert_eq!(give_back(&home, numbers(10)), Ok(0));
+    // The disk of a site behind a link that the administrator made in the place of its folder.
+    std::os::unix::fs::symlink(&outside, home.join("mounts/one.example/disk")).unwrap();
+    assert_eq!(give_back(&home, range), Ok(10), "the folder behind it and the one in it");
+}
+
+/// What cannot be given back is named, and the rest goes back all the same.
+#[test]
+fn a_folder_that_stays_is_named_and_stops_no_other_one() {
+    if rustix::process::geteuid().is_root() {
+        return;
+    }
+    let scratch = Scratch::new("users-back");
+    let closed = scratch.path().join("mounts/one.example/closed\nAZ-RESULT=done");
+    fs::create_dir_all(&closed).unwrap();
+    fs::create_dir_all(scratch.path().join("mounts/two.example/uploads")).unwrap();
+    fs::set_permissions(&closed, fs::Permissions::from_mode(0o000)).unwrap();
+    let range = Numbers { first: rustix::process::getuid().as_raw(), count: 1, ..numbers(0) };
+    let why = give_back(scratch.path(), range).unwrap_err();
+    fs::set_permissions(&closed, fs::Permissions::from_mode(0o700)).unwrap();
+    assert!(why.starts_with("1 files or folders of the sites could not be given back") && why.contains("closed") && !why.contains('\n'), "{why}");
+}
+
+/// The folder of somebody else is no reason to refuse: only a number of the sites says that this server had a user for each.
+#[test]
+fn one_user_for_all_is_refused_while_a_folder_belongs_to_a_site() {
+    let scratch = Scratch::new("users-one");
+    assert_eq!(one_for_all(&scratch.path().join("none")), Ok(()));
+    let folder = scratch.path().join("mounts/one.example/uploads");
+    fs::create_dir_all(&folder).unwrap();
+    assert_eq!(one_for_all(scratch.path()), Ok(()));
+    if !rustix::process::geteuid().is_root() {
+        return;
+    }
+    std::os::unix::fs::chown(&folder, Some(1000), Some(1000)).unwrap();
+    assert_eq!(one_for_all(scratch.path()), Ok(()));
+    std::os::unix::fs::chown(&folder, Some(range::OF_SITES.0 + 7), None).unwrap();
+    let why = one_for_all(scratch.path()).unwrap_err();
+    assert!(why.contains("belongs to the user 1900000007") && why.contains("find mounts/*/*/ old/*/*/ ") && why.contains("apps/*/*/*/ -uid +1899999999 -uid -2096608000 -exec chown -h "), "{why}");
+}
+
 /// Every app is in the group of the runner, and the logs name the visitors of all sites.
 #[test]
 fn no_app_may_go_into_the_logs() {

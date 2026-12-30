@@ -19,7 +19,7 @@
 //! ([`SiteUser::folder`]).
 //!
 //! **The way back.** A runner without a range does not start while a folder belongs to a site ([`Users::open`]): its apps could not read their own data. The
-//! update of azproxy gives the folders back to the user of the runner when it goes back to such a runner.
+//! update of azproxy lets the runner give the folders back ([`give_back`]) before it goes back to such a runner.
 
 use std::{
     collections::BTreeMap,
@@ -37,7 +37,7 @@ use rustix::fs::{AtFlags, FileType, Mode, OFlags};
 
 use crate::{
     mounts::make_private_dir,
-    range::{Began, Numbers},
+    range::{self, Began, Numbers},
     unit::PLACES,
     words,
 };
@@ -205,7 +205,7 @@ fn folders(home: &Path) -> impl Iterator<Item = (PathBuf, u32)> + '_ {
     PLACES.into_iter().flat_map(down).filter_map(|path| fs::metadata(&path).ok().map(|meta| (path, meta.uid())))
 }
 
-/// Whether one user for all sites can read what is in `home`: every folder belongs to the owner of the home. A home that is not there yet is fine.
+/// Whether one user for all sites can read what is in `home`: no folder belongs to the user of a site. A home that is not there yet is fine.
 ///
 /// # Errors
 ///
@@ -215,14 +215,100 @@ pub fn one_for_all(home: &Path) -> Result<(), String> {
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
         meta => meta.map(|meta| (meta.uid(), meta.gid())).map_err(|error| format!("{}: {error}", home.display()))?,
     };
-    let Some((folder, owner)) = folders(home).find(|(_, owner)| *owner != runner) else { return Ok(()) };
-    let places: Vec<&str> = PLACES.iter().map(|(place, _)| *place).collect();
+    let Some((folder, owner)) = folders(home).find(|(_, owner)| range::is_of_a_site(*owner)) else { return Ok(()) };
+    // The slash at the end leads to the folder on another disk when a link stands in its place. Only what belongs to the user of a site changes.
+    let places: Vec<String> = PLACES.iter().map(|(place, steps)| format!("{place}/{}", "*/".repeat(*steps))).collect();
+    let (first, last) = range::OF_SITES;
     Err(format!(
-        "{} belongs to the user {owner}: this server gave each site a user of its own, and now it gives azrun no range of users. Allow it again, or let all sites have one user: stop azrun, and give it the folders as root with: cd {} && chown -R -h {runner}:{group} {}",
+        "{} belongs to the user {owner}: this server gave each site a user of its own, and now azrun has no range of users. Allow it again, or let all sites have one user: stop azrun, and give it the folders in a shell of root with: cd {} && find {} -uid +{} -uid -{} -exec chown -h {runner}:{group} {{}} +",
         folder.display(),
         home.display(),
-        places.join(" ")
+        places.join(" "),
+        first - 1,
+        last + 1
     ))
+}
+
+/// Gives everything in `home` that belongs to a user of the range back to the runner, and says how much that was. The runner does it with the rights that it
+/// has in its range, so the kernel refuses a file of anybody else. The caller holds the home ([`crate::leftover::claim`]), so no runner and no app works there.
+///
+/// Here a folder goes before what is in it, the other way round than in [`SiteUser::folder`]. So at every moment a folder that belongs to a site has only files
+/// of the site in it, and both ways go on from where this was stopped.
+///
+/// # Errors
+///
+/// A sentence with the first thing that could not be given back. All others have been.
+pub fn give_back(home: &Path, numbers: Numbers) -> Result<u64, String> {
+    let mut back = Back { numbers, given: 0, left: 0, first: None };
+    for (path, _) in folders(home) {
+        // A link in the place of the folder is one of the administrator, for a folder on another disk.
+        match rustix::fs::stat(&path) {
+            Ok(stat) => back.take(rustix::fs::CWD, path.as_os_str(), &stat, OFlags::empty(), &path, DEEPEST),
+            Err(error) => back.leave(&path, &error.into()),
+        }
+    }
+    match back.first {
+        None => Ok(back.given),
+        Some(first) => Err(format!("{} files or folders of the sites could not be given back, for example {first}", back.left)),
+    }
+}
+
+/// What [`give_back`] did so far.
+struct Back {
+    numbers: Numbers,
+    given: u64,
+    left: u64,
+    first: Option<String>,
+}
+
+impl Back {
+    /// Gives back what `name` is in the open folder `above`, and then what is in it. `links` is `NOFOLLOW` where an app may have put a link.
+    fn take(&mut self, above: rustix::fd::BorrowedFd<'_>, name: &std::ffi::OsStr, stat: &rustix::fs::Stat, links: OFlags, path: &Path, deeper: usize) {
+        if self.numbers.has(stat.st_uid) {
+            let (user, group) = (rustix::process::Uid::from_raw(self.numbers.user), rustix::process::Gid::from_raw(self.numbers.group));
+            let at = if links.contains(OFlags::NOFOLLOW) { AtFlags::SYMLINK_NOFOLLOW } else { AtFlags::empty() };
+            if let Err(error) = rustix::fs::chownat(above, name, Some(user), Some(group), at) {
+                return self.leave(path, &error.into());
+            }
+            self.given += 1;
+        } else if stat.st_uid != self.numbers.user {
+            // It never belonged to a site, for example a file that the administrator put there.
+            return;
+        }
+        if FileType::from_raw_mode(stat.st_mode) != FileType::Directory {
+            return;
+        }
+        if deeper == 0 {
+            return self.leave(path, &io::Error::other("the folders in it lie too deep in each other"));
+        }
+        // It belongs to the runner by now, so the runner may look into it.
+        let entries = rustix::fs::openat(above, name, OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC | links, Mode::empty()).and_then(|folder| Ok((rustix::fs::Dir::read_from(&folder)?, folder)));
+        let (entries, folder) = match entries {
+            Ok(entries) => entries,
+            Err(error) => return self.leave(path, &error.into()),
+        };
+        for entry in entries {
+            let entry = match entry {
+                Ok(entry) => entry,
+                Err(error) => return self.leave(path, &error.into()),
+            };
+            if [c".", c".."].contains(&entry.file_name()) {
+                continue;
+            }
+            let name = std::ffi::OsStr::from_bytes(entry.file_name().to_bytes());
+            let path = path.join(name);
+            match rustix::fs::statat(&folder, name, AtFlags::SYMLINK_NOFOLLOW) {
+                Ok(stat) => self.take(rustix::fd::AsFd::as_fd(&folder), name, &stat, OFlags::NOFOLLOW, &path, deeper - 1),
+                Err(error) => self.leave(&path, &error.into()),
+            }
+        }
+    }
+
+    fn leave(&mut self, path: &Path, error: &io::Error) {
+        self.left += 1;
+        // An app chose the name, which may hold the end of a line: written like this it stays one line.
+        self.first.get_or_insert_with(|| format!("{path:?}: {error}"));
+    }
 }
 
 /// The user of the processes and the files of a site.
@@ -342,6 +428,11 @@ fn give_inside(folder: &impl rustix::fd::AsFd, path: &Path, user: u32, group: u3
         }
         let stat = rustix::fs::statat(folder, name, AtFlags::SYMLINK_NOFOLLOW)?;
         let path = path.join(std::ffi::OsStr::from_bytes(name.to_bytes()));
+        if stat.st_uid != user && stat.st_uid != rustix::process::getuid().as_raw() {
+            // For example a file that an administrator copied there as root. The site sees it as it saw it before.
+            eprintln!("azrun: {path:?} belongs neither to azrun nor to its site, and stays so: when the site has to change it, give it to the user {user} as root");
+            continue;
+        }
         match FileType::from_raw_mode(stat.st_mode) {
             // The runner may not even look into it any more.
             FileType::Directory if stat.st_uid == user => continue,
@@ -358,7 +449,7 @@ fn give_inside(folder: &impl rustix::fd::AsFd, path: &Path, user: u32, group: u3
             }
             // A file with a second name: the other one may lie in the folder of another site, and would go with it.
             FileType::RegularFile if stat.st_nlink > 1 && stat.st_uid != user => {
-                eprintln!("azrun: {} has a second name in another folder, so it does not go to the user {user} of its site, and the site may not be able to use it: copy it, and put the copy in its place", path.display());
+                eprintln!("azrun: {path:?} has a second name in another folder, so it does not go to the user {user} of its site, and the site may not be able to use it: copy it, and put the copy in its place");
                 continue;
             }
             _ => {}

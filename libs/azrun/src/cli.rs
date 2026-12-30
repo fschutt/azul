@@ -104,6 +104,7 @@ Start here
   azrun stop --socket PATH --site HOST --version N                 stop a version
   azrun restart --socket PATH --site HOST --version N              end the process of a version and start it again
   azrun print-unit                      the systemd unit of the runner, as the install of azproxy writes it
+  azrun give-back                       all folders of the sites go back to the user of azrun
   azrun version                         the version of this build
   azrun help COMMAND                    the sentence, the usage, the examples and the flags of one command
 ";
@@ -194,6 +195,15 @@ flags
   --binary PATH         where azrun is installed; /usr/local/bin/azrun by default
   --engine PATH         the wasmer of the tools store; HOME/engine/wasmer by default
 ",
+        "give-back" => "Gives the folders of all sites back to the user of azrun, for a runner that has one user for all sites. An update that goes back to such a runner calls it. azrun must not run meanwhile, and the next one with a user for each site gives the folders to the sites again.
+
+usage
+  azrun as-service USER give-back --home DIR
+
+examples
+  # as root; azrun has no rights of root by the time it touches a file
+  azrun as-service azrun give-back --home /var/lib/azrun
+",
         "version" => "Prints the version of this build.\n\nusage\n  azrun version\n",
         _ => return None,
     };
@@ -224,7 +234,7 @@ pub fn run_as(args: &[String], began: range::Began) -> i32 {
                     let _ = write!(out, "{text}");
                     Ok(())
                 }
-                None => Err(format!("azrun help: {name} is no command. The commands are serve, state, logs, health, announce, switch, stop, restart, print-unit and version.")),
+                None => Err(format!("azrun help: {name} is no command. The commands are serve, state, logs, health, announce, switch, stop, restart, print-unit, give-back and version.")),
             },
         },
         "version" | "--version" => {
@@ -233,6 +243,7 @@ pub fn run_as(args: &[String], began: range::Began) -> i32 {
         }
         "serve" => serve(rest, began, &mut out),
         "print-unit" => print_unit(rest, &mut out),
+        "give-back" => give_back(rest, began, &mut out),
         // Started by the runner itself, and in no help.
         crate::functions::host::HOST_COMMAND_WORD => sandbox_host(rest),
         #[cfg(target_os = "macos")]
@@ -424,6 +435,21 @@ fn users_of_the_unit(names: &unit::Names) -> Result<words::Users, String> {
 #[cfg(not(target_os = "linux"))]
 fn users_of_the_unit(_names: &unit::Names) -> Result<words::Users, String> {
     Ok(words::Users::Each)
+}
+
+fn give_back(args: &[String], began: range::Began, out: &mut dyn Write) -> Result<(), String> {
+    if wants_help("give-back", args, out) {
+        return Ok(());
+    }
+    let flags = Flags::parse("give-back", args, &["--home"], &[])?;
+    let home = PathBuf::from(flags.one("--home").ok_or("azrun give-back: --home DIR is needed (the folder of the runner). Run azrun help give-back.")?);
+    let range::Began::With(numbers) = began else {
+        return Err("azrun give-back: it needs the users of the sites, so root starts it with: azrun as-service USER give-back --home DIR".to_string());
+    };
+    let _home = leftover::claim(&home).map_err(|why| format!("azrun give-back: {why}"))?;
+    let given = crate::users::give_back(&home, numbers).map_err(|why| format!("azrun give-back: {why}"))?;
+    let _ = writeln!(out, "azrun: {given} files and folders of the sites belong to azrun again");
+    Ok(())
 }
 
 fn socket_of(command: &str, flags: &Flags) -> Result<PathBuf, String> {
