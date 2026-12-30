@@ -148,7 +148,7 @@ impl Checked {
         };
         match (miss, heard) {
             (Some(Miss::NoAnswer), _) => ("silent", "silent"),
-            (Some(Miss::OtherKey), _) | (None, Heard::OtherKey) => ("another computer answers at its address", "other-key"),
+            (Some(Miss::NoProof), _) | (None, Heard::NoProof) => ("does not prove who it is", "no-proof"),
             (None, Heard::Answer) => ("answers", "answers"),
             (None, Heard::Nothing) => ("did not answer the last question", "no-answer"),
             (None, Heard::NotAsked) => ("not asked", "not-asked"),
