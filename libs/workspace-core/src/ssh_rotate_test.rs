@@ -1,8 +1,6 @@
 use std::{
     collections::BTreeMap,
-    io::Write,
     path::{Path, PathBuf},
-    process::{Command, Stdio},
 };
 
 use azul_storage::testing::TempDir;
@@ -13,6 +11,7 @@ use crate::{
     ssh::LetIn,
     ssh_keys::{generate, generate_in_store},
     ssh_move::RealFs,
+    ssh_upgrade::ssh_upgrade_test::in_home,
 };
 
 /// What a server of the test does with a key that is not the old one.
@@ -26,7 +25,7 @@ enum New {
     OldIsLetIn,
 }
 
-/// Servers as folders: one lets a key in when its line is in `.ssh/authorized_keys`, then runs the script in `sh` with HOME set to its
+/// Servers as folders: one lets a key in when its line is in `.ssh/authorized_keys`, then changes the file in its
 /// folder.
 struct Servers {
     homes: BTreeMap<String, (PathBuf, &'static str, New)>,
@@ -37,8 +36,9 @@ fn blob(line: &str) -> String {
     line.split_whitespace().nth(1).unwrap_or_default().to_string()
 }
 
-impl Reach for Servers {
-    fn run(&self, spot: &Spot, with: SignIn<'_>, script: &str) -> Result<Output, String> {
+impl Servers {
+    /// The home folder and the version of a server that lets the key in, and the fingerprint of the key that it let in.
+    fn sign_in(&self, spot: &Spot, with: SignIn<'_>, is_test: bool) -> Result<(&Path, &'static str, String), String> {
         let (home, version, new) = self.homes.get(spot.name()).ok_or("no such host")?;
         let line = match with {
             SignIn::File(file) => std::fs::read_to_string(with_suffix(file, ".pub")).map_err(|e| e.to_string())?,
@@ -49,17 +49,29 @@ impl Reach for Servers {
         if !authorized(home).contains(&blob) || (is_new && *new == New::Refused) {
             return Err("Permission denied (publickey).".to_string());
         }
-        if is_new && *new == New::LineStays && script != SIGNED_IN_SCRIPT {
+        if is_new && *new == New::LineStays && !is_test {
             return Err("Connection reset".to_string());
         }
-        let fingerprint = if is_new && *new == New::OldIsLetIn { "SHA256:the old key".to_string() } else { crate::ssh_keys::fingerprint_of_line(line.trim()).unwrap() };
-        if script == VERSION_SCRIPT {
-            return Ok(Output { code: 0, stdout: format!("OPENSSH={version}\n"), ..Output::default() });
-        }
-        let mut child = Command::new("sh").arg("-s").env("HOME", home).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
-        child.stdin.take().unwrap().write_all(script.as_bytes()).unwrap();
-        let out = child.wait_with_output().unwrap();
-        Ok(Output { code: out.status.code().unwrap_or(-1), stdout: String::from_utf8_lossy(&out.stdout).into_owned(), let_in: LetIn::Key(fingerprint), ..Output::default() })
+        let let_in = if is_new && *new == New::OldIsLetIn { "SHA256:the old key".to_string() } else { crate::ssh_keys::fingerprint_of_line(line.trim()).unwrap() };
+        Ok((home, version, let_in))
+    }
+}
+
+impl Reach for Servers {
+    fn run(&self, spot: &Spot, with: SignIn<'_>, script: &'static str) -> Result<Output, String> {
+        let (_, version, let_in) = self.sign_in(spot, with, script == SIGNED_IN_SCRIPT)?;
+        let stdout = match script {
+            VERSION_SCRIPT => format!("OPENSSH={version}\n"),
+            SIGNED_IN_SCRIPT => "AZ-SIGNED-IN=1\n".to_string(),
+            other => panic!("{other}"),
+        };
+        Ok(Output { stdout, let_in: LetIn::Key(let_in), ..Output::default() })
+    }
+
+    fn change(&self, spot: &Spot, with: SignIn<'_>, change: &KeyChange) -> Result<Came, String> {
+        let (home, _, _) = self.sign_in(spot, with, false)?;
+        let (code, printed) = in_home(home, &change.command().text(), change.input().as_bytes());
+        Ok(change.came(code, &printed))
     }
 }
 
@@ -220,5 +232,5 @@ fn no_server_and_too_many_are_refused_before_anything_is_made() {
     assert_eq!(replace_file(&reach, &RealFs, &file, &old_line, &[]).unwrap_err().key, "azworkspace-rotate-no-hosts");
     let many = vec![Spot::Host("build".to_string()); MAX_SPOTS + 1];
     assert_eq!(replace_file(&reach, &RealFs, &file, &old_line, &many).unwrap_err().key, "azworkspace-rotate-too-many");
-    assert_eq!(own_ssh("-oProxyCommand=x", &file, "true").unwrap_err(), "host");
+    assert_eq!(own_ssh("-oProxyCommand=x", &file, Sent::Script(SIGNED_IN_SCRIPT)).unwrap_err(), "host");
 }

@@ -54,7 +54,32 @@ pub enum Door {
     Order,
     /// Say whether the program is there.
     IsThere,
+    /// Put a public key into the file of the SSH keys of an account. For a machine that has no program for orders yet.
+    LetKeyIn(Account),
+    /// Take a public key out of that file, for the account that signs in.
+    TakeKeyOut,
 }
+
+/// Whose file of SSH keys it is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Account {
+    /// Of the account that signs in.
+    Own,
+    /// Of this one. Root signs in, and the account itself writes its file: in its folder a link could lead root anywhere.
+    Other(&'static str),
+}
+
+/// The work of [`Door::LetKeyIn`]. The standard input has two lines: the line for the file, and the key in it.
+///
+/// It prints `added`, or `there` when a line has the key already. A last line without an end gets one first, or the new key would become a part of it.
+/// There is no `'` and no `!` in it, because it stands between two `'` in the words for a shell that can be any.
+static LET_KEY_IN: &str = r#"set -eu; umask 077; IFS= read -r line; IFS= read -r key; test -n "$key"; file="$HOME/.ssh/authorized_keys"; mkdir -p "$HOME/.ssh"; touch "$file"; while IFS= read -r one || test -n "$one"; do case "$one" in *"$key"*) echo there; exit 0;; esac; done < "$file"; if test -s "$file" && test -n "$(tail -c 1 "$file")"; then echo >> "$file"; fi; printf "%s\n" "$line" >> "$file"; echo added"#;
+
+/// The work of [`Door::TakeKeyOut`]. The standard input has two lines: the key that goes, and the one that has to stay there.
+///
+/// It prints `removed`. It changes nothing and ends with 3 when the key that stays is not there, with 4 when one line has both keys, and with 5 when the
+/// new file could not be written whole.
+static TAKE_KEY_OUT: &str = r#"set -eu; umask 077; IFS= read -r old; IFS= read -r keep; test -n "$old"; test -n "$keep"; file="$HOME/.ssh/authorized_keys"; kept=no; while IFS= read -r one || test -n "$one"; do case "$one" in *"$old"*"$keep"* | *"$keep"*"$old"*) exit 4;; *"$keep"*) kept=yes;; esac; done < "$file"; test "$kept" = yes || exit 3; new="$file.azlin-$$"; trap "rm -f \"\$new\"" 0; while IFS= read -r one || test -n "$one"; do case "$one" in *"$old"*) ;; *) printf "%s\n" "$one" || exit 5;; esac; done < "$file" > "$new" || exit 5; if test -L "$file"; then cat "$new" > "$file"; else mv -f "$new" "$file"; fi; echo removed"#;
 
 /// Whether `name` has letters, digits and `-` only, and at least one of them: `azlin-root` has, `a b` and `a;b` have not.
 const fn is_plain_name(name: &str) -> bool {
@@ -108,6 +133,24 @@ impl Command {
         Command::of::<S>(Login::Root, Door::IsThere)
     }
 
+    /// Puts a public key into the file of the SSH keys of `account`.
+    ///
+    /// The name of an account with a space or a quote does not compile in a constant.
+    #[must_use]
+    pub const fn let_key_in(account: Account) -> Command {
+        match account {
+            Account::Own => {}
+            Account::Other(name) => assert!(is_plain_name(name), "the name of an account of ours has letters, digits and `-` only"),
+        }
+        Command { name: "", login: Login::Root, door: Door::LetKeyIn(account) }
+    }
+
+    /// Takes a public key out of the file of the SSH keys of the account that signs in, and only while another one stays there.
+    #[must_use]
+    pub const fn take_key_out() -> Command {
+        Command { name: "", login: Login::Root, door: Door::TakeKeyOut }
+    }
+
     /// What it is for.
     #[must_use]
     pub fn door(&self) -> Door {
@@ -131,6 +174,9 @@ impl Command {
             Door::Claim => format!("{sudo}{copied} claim"),
             Door::Order => format!("{sudo}{program} order"),
             Door::IsThere => format!("test -x {program} && echo there || echo missing"),
+            Door::LetKeyIn(Account::Own) => format!("sh -c '{LET_KEY_IN}'"),
+            Door::LetKeyIn(Account::Other(name)) => format!("runuser -u {name} -- env HOME=\"$(getent passwd {name} | cut -d: -f6)\" sh -c '{LET_KEY_IN}'"),
+            Door::TakeKeyOut => format!("sh -c '{TAKE_KEY_OUT}'"),
         }
     }
 }

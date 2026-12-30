@@ -7,9 +7,13 @@ use std::{
 };
 
 use azul_storage::testing::TempDir;
+use zeroize::Zeroizing;
 
 use super::*;
-use crate::ssh::{HostKey, LetIn, Output};
+use crate::{
+    ssh::{Command as OurCommand, HostKey, LetIn, Output, Reached},
+    ssh_upgrade::ssh_upgrade_test::in_home,
+};
 
 /// Runs scripts in `sh` with HOME in a temporary folder.
 struct LocalSh {
@@ -32,6 +36,11 @@ impl SshTransport for LocalSh {
         child.stdin.take().unwrap().write_all(script.as_bytes()).unwrap();
         let out = child.wait_with_output().unwrap();
         Ok(Output { code: out.status.code().unwrap_or(-1), stdout: String::from_utf8_lossy(&out.stdout).into_owned(), stderr: String::from_utf8_lossy(&out.stderr).into_owned(), let_in: LetIn::OnlyKey, ..Output::default() })
+    }
+
+    fn start(&self, _target: &Target, command: OurCommand, input: Zeroizing<Vec<u8>>, _timeout: Duration) -> Reached<Words> {
+        let (code, printed) = in_home(&self.home, &command.text(), &input);
+        Reached::Ran { code, printed }
     }
 
     fn copy_file(&self, _target: &Target, _local: &Path, _remote: &str, _timeout: Duration) -> Outcome<()> {

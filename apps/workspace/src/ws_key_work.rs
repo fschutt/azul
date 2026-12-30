@@ -28,8 +28,8 @@ use azworkspace_core::{
     ssh_keys::{self, KeyRef},
     ssh_move::{self, RealFs},
     ssh_password,
-    ssh_rotate::{self, End, Reach, Replaced, SignIn, Spot, SpotResult, SpotState},
-    ssh_upgrade,
+    ssh_rotate::{self, End, Reach, Replaced, Sent, SignIn, Spot, SpotResult, SpotState},
+    ssh_upgrade::{self, Came, KeyChange},
     ssh_vault::{id_of, Listed, Name},
     stalwart_plan::Secret,
     words::{Outcome, Words},
@@ -178,10 +178,16 @@ impl Ways {
 /// How long one of the small scripts of a replace may take.
 const SCRIPT_TIME: Duration = Duration::from_secs(60);
 
-impl Reach for Ways {
-    fn run(&self, spot: &Spot, with: SignIn<'_>, script: &str) -> Result<Output, String> {
+/// The way to one server of a replace.
+enum To<'a> {
+    Host { name: &'a str, identity: &'a Path },
+    Server { ssh: Arc<dyn SshTransport>, target: Target },
+}
+
+impl Ways {
+    fn way<'a>(&self, spot: &'a Spot, with: SignIn<'a>) -> Result<To<'a>, String> {
         match (spot, with) {
-            (Spot::Host(host), SignIn::File(file)) => ssh_rotate::own_ssh(host, file, script),
+            (Spot::Host(name), SignIn::File(identity)) => Ok(To::Host { name, identity }),
             // `ListedKey::replaced_on` names no host for a key of the keychain
             (Spot::Host(host), SignIn::Kept(_)) => Err(host.clone()),
             (Spot::Server { id, .. }, with) => {
@@ -190,8 +196,24 @@ impl Reach for Ways {
                     SignIn::File(file) => (self.services.ssh.clone(), file.to_path_buf()),
                     SignIn::Kept(key) => (self.kept(key), PathBuf::from(&key.path)),
                 };
-                ssh.run(&Target { key_path, ..target.clone() }, script, SCRIPT_TIME).map_err(|words| words.key)
+                Ok(To::Server { ssh, target: Target { key_path, ..target.clone() } })
             }
+        }
+    }
+}
+
+impl Reach for Ways {
+    fn run(&self, spot: &Spot, with: SignIn<'_>, script: &'static str) -> Result<Output, String> {
+        match self.way(spot, with)? {
+            To::Host { name, identity } => ssh_rotate::own_ssh(name, identity, Sent::Script(script)),
+            To::Server { ssh, target } => ssh.run(&target, script, SCRIPT_TIME).map_err(|words| words.key),
+        }
+    }
+
+    fn change(&self, spot: &Spot, with: SignIn<'_>, change: &KeyChange) -> Result<Came, String> {
+        match self.way(spot, with)? {
+            To::Host { name, identity } => ssh_rotate::own_ssh(name, identity, Sent::Change(change)).map(|out| change.came(out.code, out.stdout.as_bytes())),
+            To::Server { ssh, target } => change.send(ssh.as_ref(), &target, SCRIPT_TIME).map_err(|words| words.key),
         }
     }
 }

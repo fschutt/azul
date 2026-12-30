@@ -41,12 +41,13 @@ use azworkspace_core::{
         watch,
         Around, Firewall, Known, Listener, Number, Opened, Port, ProgramThere, Protocol, Seen, ServerId, SignIn, Tried, Updates,
     },
-    ssh::{HostKey, SshTransport, Target},
+    ssh::{Command, Door as SshDoor, HostKey, Reached, SshTransport, Target},
     stalwart_plan::Secret,
     stalwart_ssh::Reach,
     words::{Outcome, Words},
     zone_net::{ServerEntry, ZoneNet},
 };
+use zeroize::Zeroizing;
 
 use crate::{
     ws_orders::{Came, Deleting, Door, Down, Met, Place, Stands},
@@ -523,13 +524,19 @@ impl SshTransport for SampleSsh {
             // the sign-in test of a new key
             return Ok(azworkspace_core::ssh::Output { stdout: "AZ-SIGNED-IN=1\n".to_string(), let_in: azworkspace_core::ssh::LetIn::OnlyKey, ..azworkspace_core::ssh::Output::default() });
         }
-        if script.contains("AZ-KEY=keep-missing") {
-            return said("AZ-KEY=removed\n".to_string());
-        }
-        if script.contains("AZ-KEY=added") {
-            return said("AZ-KEY=added\n".to_string());
-        }
         Err(Words::new("azworkspace-ssh-unreachable").arg("host", &target.host))
+    }
+
+    fn start(&self, target: &Target, command: Command, _input: Zeroizing<Vec<u8>>, _timeout: Duration) -> Reached<Words> {
+        let printed = match command.door() {
+            SshDoor::LetKeyIn(_) => "added\n",
+            SshDoor::TakeKeyOut => "removed\n",
+            // the orders of a sample run go through `SampleDoor`
+            SshDoor::Machine | SshDoor::Place | SshDoor::Claim | SshDoor::Order | SshDoor::IsThere => {
+                return Reached::NotStarted(Words::new("azworkspace-ssh-unreachable").arg("host", &target.host));
+            }
+        };
+        Reached::Ran { code: 0, printed: printed.as_bytes().to_vec() }
     }
 }
 
