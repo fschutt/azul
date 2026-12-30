@@ -1,6 +1,6 @@
 use std::{
     io::Read,
-    net::{TcpListener, TcpStream},
+    net::TcpStream,
     path::PathBuf,
     sync::{Mutex, PoisonError},
 };
@@ -41,16 +41,26 @@ struct Running {
 
 impl Running {
     fn start(path: &Path) -> Running {
-        let port = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+        azul_testroom::on_free_port(|port| Running::on_a_port(path, port))
+    }
+
+    /// The preview when it listens on `port`, or why it ended.
+    fn on_a_port(path: &Path, port: u16) -> Result<Running, String> {
         let (terminal, stop) = (Terminal::default(), Arc::new(AtomicBool::new(false)));
         let asked = Asked { path: path.display().to_string(), port, lan: false };
         let thread = {
             let (mut out, stop) = (terminal.clone(), Arc::clone(&stop));
             thread::spawn(move || run(&asked, &mut out, &stop))
         };
-        let running = Running { port, terminal, stop, thread: Some(thread) };
-        running.until("the first lines", || running.terminal.text().contains("Ctrl-C"));
-        running
+        let mut running = Running { port, terminal, stop, thread: Some(thread) };
+        running.until("the first lines", || running.terminal.text().contains("Ctrl-C") || running.thread.as_ref().is_some_and(thread::JoinHandle::is_finished));
+        if running.terminal.text().contains("Ctrl-C") {
+            return Ok(running);
+        }
+        Err(match running.thread.take().unwrap().join().unwrap() {
+            Ok(code) => format!("it ended with {code}"),
+            Err(failure) => failure.message.clone(),
+        })
     }
 
     fn until(&self, what: &str, is_so: impl Fn() -> bool) {
