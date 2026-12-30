@@ -17,6 +17,8 @@ use azlin_regbase::{
     AccountId, DeviceId, LogIndex, MemberId, MetaGroupEpoch, MetaGroupId, PeerAddress, SpaceId,
 };
 use azlin_registry::events::{Audience, DerivedEvent, EventKind, EventSubject, LogSubject};
+use azlin_registry::sync_rows::{SyncFact, SyncPart, SyncRowKey};
+use azlin_registry::RegistryRead;
 use azlin_wire::body::Body;
 use azlin_wire::ids::{HeadNumber, ObjectName, RequestId};
 use azlin_wire::values::Amount;
@@ -25,8 +27,8 @@ use rusqlite::{params, Connection, OptionalExtension};
 
 use super::{Part, Parts, Scope};
 use crate::s3d::meta::db::{MetaDb, MetaError};
-use crate::s3d::native::mark::Mark;
-use crate::s3d::native::names::{what_lies_at, Lies, Place, Shelf};
+use crate::s3d::meta::registry::SqlRegistry;
+use crate::s3d::native::names::{where_lies, Shelf};
 
 /// `until` is the end of an address, null for everything else.
 pub const SCHEMA: &str = "
@@ -75,9 +77,28 @@ enum Stays {
     AsOneOfMany,
 }
 
+/// Which rows belong together. The heads of a space have a drawer of their own, because a device can listen to a space
+/// without wanting to hear of each new state of its files.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Drawer {
+    Account(AccountId),
+    Space(SpaceId),
+    Head(SpaceId),
+}
+
+impl Drawer {
+    const fn scope(self) -> (Scope, Part) {
+        match self {
+            Drawer::Account(account) => (Scope::Account(account), Part::Rows),
+            Drawer::Space(space) => (Scope::Space(space), Part::Rows),
+            Drawer::Head(space) => (Scope::Space(space), Part::Head),
+        }
+    }
+}
+
 /// A row that is about to be written.
 struct Line {
-    scope: Scope,
+    drawer: Drawer,
     whom: Audience,
     news: News,
 }
@@ -89,7 +110,7 @@ struct Line {
 /// The database did not take it. The caller gives up the whole transaction.
 pub fn write(tx: &Connection, events: &[DerivedEvent]) -> Result<()> {
     for event in events {
-        for line in lines_of(event) {
+        if let Some(line) = line_of(event) {
             put(tx, event, &line)?;
         }
     }
@@ -107,33 +128,36 @@ pub fn forget(tx: &Connection, account: &AccountId) -> Result<()> {
     )?;
     tx.execute(
         "delete from feed_floor where scope = ?1",
-        params![bytes_of(&Scope::Account(*account))],
+        params![bytes_of(Drawer::Account(*account))],
     )?;
     Ok(())
 }
 
-/// What is told of an event, and where.
-fn lines_of(event: &DerivedEvent) -> Vec<Line> {
-    let told = |news: News| {
-        vec![Line {
-            scope: Scope::Account(event.account),
-            whom: event.audience,
-            news,
-        }]
+/// What is told of an event, and where. `None`: nobody is told of it.
+fn line_of(event: &DerivedEvent) -> Option<Line> {
+    let of_account = |news: News| Line {
+        drawer: Drawer::Account(event.account),
+        whom: event.audience,
+        news,
     };
-    match &event.subject {
+    let of = |drawer: Drawer, news: News| Line {
+        drawer,
+        whom: Audience::AllDevicesOfAccount,
+        news,
+    };
+    Some(match &event.subject {
         // one sign-in of a device was ended. The device hears it when it renews its credential, and the
         // connection that is open ends by itself: the right is asked again before each piece of news
-        EventSubject::Family(_) => Vec::new(),
+        EventSubject::Family(_) => return None,
         // no device erases itself because a server says so. It reads the signed entry that takes it out
-        EventSubject::Device(_) if event.kind == EventKind::WipeRequested => Vec::new(),
-        EventSubject::Device(device) => told(News::Revoked {
+        EventSubject::Device(_) if event.kind == EventKind::WipeRequested => return None,
+        EventSubject::Device(device) => of_account(News::Revoked {
             what: Ended::Device { device: *device },
         }),
-        EventSubject::Member(member) => told(News::Revoked {
+        EventSubject::Member(member) => of_account(News::Revoked {
             what: Ended::Member { member: *member },
         }),
-        EventSubject::TeamLog { seq, op, subject } => told(News::TeamLog {
+        EventSubject::TeamLog { seq, op, subject } => of_account(News::TeamLog {
             account: event.account,
             seq: *seq,
             op: op.clone(),
@@ -143,64 +167,40 @@ fn lines_of(event: &DerivedEvent) -> Vec<Line> {
                 LogSubject::Device(device) => Subject::Device { device: *device },
             },
         }),
-        EventSubject::Space(space) => of_space(event, *space),
-        EventSubject::SpaceKey { space, epoch } => told(News::KeyEpoch {
+        EventSubject::Space(space) => of(Drawer::Space(*space), News::SpaceLog { space: *space }),
+        // his devices do not listen to the space, so it lies where they look
+        EventSubject::LetIn(space) => of_account(News::SpaceLog { space: *space }),
+        EventSubject::Head { space, number } => of(
+            Drawer::Head(*space),
+            News::HeadChanged {
+                space: *space,
+                number: *number,
+            },
+        ),
+        EventSubject::SpaceKey { space, epoch } => of_account(News::KeyEpoch {
             of: KeyOwner::Space { space: *space },
             epoch: *epoch,
         }),
-        EventSubject::GroupKey { group, epoch } => told(News::KeyEpoch {
+        EventSubject::GroupKey { group, epoch } => of_account(News::KeyEpoch {
             of: KeyOwner::Group { group: *group },
             epoch: *epoch,
         }),
-        EventSubject::Policy(epoch) => told(News::PolicyChanged { epoch: *epoch }),
-        EventSubject::Peer(address) => told(News::PeerOnline {
+        EventSubject::Policy(epoch) => of_account(News::PolicyChanged { epoch: *epoch }),
+        EventSubject::Peer(address) => of_account(News::PeerOnline {
             address: address.clone(),
         }),
         EventSubject::Link {
             space,
             link,
             downloads,
-        } => vec![Line {
-            scope: Scope::Space(*space),
-            whom: Audience::AllDevicesOfAccount,
-            news: News::LinkUsed {
+        } => of(
+            Drawer::Space(*space),
+            News::LinkUsed {
                 link: *link,
                 downloads: Amount::of(*downloads),
             },
-        }],
-    }
-}
-
-/// An event of a space goes to whoever listens to the space. When it is about certain people, they hear it
-/// as well when they do not know the space yet: Bob was let into it a second ago.
-fn of_space(event: &DerivedEvent, space: SpaceId) -> Vec<Line> {
-    let by_itself = [
-        EventKind::HeadChanged,
-        EventKind::ObjectsWritten,
-        EventKind::InboxItem,
-    ];
-    if by_itself.contains(&event.kind) {
-        // the object that was written says it, and says it better: with its number
-        return Vec::new();
-    }
-    let news = News::SpaceLog { space };
-    let mut lines = vec![Line {
-        scope: Scope::Space(space),
-        whom: Audience::AllDevicesOfAccount,
-        news: news.clone(),
-    }];
-    match event.audience {
-        Audience::AllDevicesOfAccount => {}
-        Audience::AccountAdmins
-        | Audience::MemberDevices(_)
-        | Audience::Device(_)
-        | Audience::AdminsAndMemberDevices(_) => lines.push(Line {
-            scope: Scope::Account(event.account),
-            whom: event.audience,
-            news,
-        }),
-    }
-    lines
+        ),
+    })
 }
 
 fn put(tx: &Connection, event: &DerivedEvent, line: &Line) -> Result<()> {
@@ -210,7 +210,7 @@ fn put(tx: &Connection, event: &DerivedEvent, line: &Line) -> Result<()> {
     let mut until = None;
     if let News::PeerOnline { address } = &line.news {
         clear_addresses(tx, address)?;
-        until = Some(to_sql(address.until.as_secs()));
+        until = Some(to_sql(address.until().as_secs()));
     }
     let news = WatchNews {
         at: place(event.index, MetaGroupEpoch::ZERO),
@@ -219,7 +219,7 @@ fn put(tx: &Connection, event: &DerivedEvent, line: &Line) -> Result<()> {
     let news = news
         .write()
         .map_err(|why| damaged(&format!("news that cannot be written: {why}")))?;
-    let scope = bytes_of(&line.scope);
+    let scope = bytes_of(line.drawer);
     tx.execute(
         "insert or replace into feed(scope, same, idx, account, whom, ended, until, news) values(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
         params![
@@ -243,7 +243,7 @@ fn put(tx: &Connection, event: &DerivedEvent, line: &Line) -> Result<()> {
 /// now, so whatever ended an hour before the end of the new one has ended.
 fn clear_addresses(tx: &Connection, new: &PeerAddress) -> Result<()> {
     let over = new
-        .until
+        .until()
         .as_secs()
         .saturating_sub(PeerAddress::MOST.as_secs());
     tx.execute("delete from feed where until <= ?1", params![to_sql(over)])?;
@@ -291,10 +291,11 @@ fn key_of(news: &News, whom: &Audience) -> Option<(Vec<u8>, Stays)> {
             KeyOwner::Group { group } => (7, group.as_bytes().to_vec(), UntilTheNextOne),
         },
         News::PolicyChanged { .. } => (8, Vec::new(), UntilTheNextOne),
-        News::PeerOnline { address } => (9, address.device.as_bytes().to_vec(), UntilTheNextOne),
+        News::PeerOnline { address } => (9, address.device().as_bytes().to_vec(), UntilTheNextOne),
         News::LinkUsed { link, .. } => (10, link.to_string().into_bytes(), UntilTheNextOne),
-        News::HeadChanged { .. }
-        | News::InboxItem { .. }
+        // it is the only row of its drawer
+        News::HeadChanged { .. } => (1, Vec::new(), UntilTheNextOne),
+        News::InboxItem { .. }
         | News::ObjectsWritten { .. }
         | News::Resync
         | News::Differ { .. }
@@ -304,17 +305,19 @@ fn key_of(news: &News, whom: &Audience) -> Option<(Vec<u8>, Stays)> {
     Some((key, stays))
 }
 
-fn bytes_of(scope: &Scope) -> Vec<u8> {
-    match scope {
-        Scope::Account(account) => [&[1], account.as_bytes().as_slice()].concat(),
-        Scope::Space(space) => [&[2], space.as_bytes().as_slice()].concat(),
+fn bytes_of(drawer: Drawer) -> Vec<u8> {
+    match drawer {
+        Drawer::Account(account) => [&[1], account.as_bytes().as_slice()].concat(),
+        Drawer::Space(space) => [&[2], space.as_bytes().as_slice()].concat(),
+        Drawer::Head(space) => [&[3], space.as_bytes().as_slice()].concat(),
     }
 }
 
-fn scope_of(bytes: &[u8]) -> Result<Scope> {
+fn drawer_of(bytes: &[u8]) -> Result<Drawer> {
     match tag_and_id(bytes)? {
-        (1, Some(id)) => Ok(Scope::Account(AccountId::from_bytes(id))),
-        (2, Some(id)) => Ok(Scope::Space(SpaceId::from_bytes(id))),
+        (1, Some(id)) => Ok(Drawer::Account(AccountId::from_bytes(id))),
+        (2, Some(id)) => Ok(Drawer::Space(SpaceId::from_bytes(id))),
+        (3, Some(id)) => Ok(Drawer::Head(SpaceId::from_bytes(id))),
         _ => Err(damaged("a scope that nobody knows")),
     }
 }
@@ -464,16 +467,17 @@ pub fn round(db: &MetaDb, applied: LogIndex, since: &Since) -> Result<Round> {
     let mut marks = Vec::new();
     let mut written = Vec::new();
     for (version, bucket, key) in &rows {
-        match (what_lies_at(bucket, key), space_of(key)) {
-            (Some(Lies::Head), Some(space)) => {
-                marks.push((Scope::Space(space), Part::Head, *version));
+        // `None`: the old door put it there
+        let Some(lies) = where_lies(bucket, key) else {
+            continue;
+        };
+        match lies.name {
+            ObjectName::Drop { .. } => {
+                marks.push((Scope::Space(lies.space), Part::Drops, *version));
             }
-            (Some(Lies::Object(ObjectName::Drop { .. })), Some(space)) => {
-                marks.push((Scope::Space(space), Part::Drops, *version));
+            name @ (ObjectName::Pack { .. } | ObjectName::Repository { .. }) => {
+                written.push((lies.space, name));
             }
-            (Some(Lies::Object(name)), Some(space)) => written.push((space, name)),
-            // the old door put it there, or it is no object of a space
-            (Some(_), None) | (None, _) => {}
         }
     }
     let (up_to, reached, more) = match last {
@@ -496,8 +500,9 @@ pub fn round(db: &MetaDb, applied: LogIndex, since: &Since) -> Result<Round> {
         Ok((row.get::<_, Vec<u8>>(0)?, row.get::<_, i64>(1)?))
     })?;
     for row in rows {
-        let (scope, idx) = row?;
-        marks.push((scope_of(&scope)?, Part::Rows, from_sql(idx)));
+        let (drawer, idx) = row?;
+        let (scope, part) = drawer_of(&drawer)?.scope();
+        marks.push((scope, part, from_sql(idx)));
     }
     Ok(Round {
         epoch,
@@ -538,12 +543,6 @@ fn versions(
         |row| Ok((from_sql(row.get(0)?), row.get(1)?, row.get(2)?)),
     )?;
     Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
-}
-
-/// The space in a key: `s/<space>/...`.
-fn space_of(key: &str) -> Option<SpaceId> {
-    let (space, _) = key.strip_prefix("s/")?.split_once('/')?;
-    space.parse().ok()
 }
 
 // ---- what a connection reads ----
@@ -605,12 +604,18 @@ pub fn page(db: &MetaDb, wanted: &Wanted) -> Result<Page> {
         items: Vec::new(),
         rest: None,
     };
+    let rows = match wanted.scope {
+        Scope::Account(account) => Drawer::Account(account),
+        Scope::Space(space) => Drawer::Space(space),
+    };
     if wanted.parts.has(Part::Rows) {
-        page = told_by_the_registry(&db.conn, wanted)?;
+        page = rows_of(&db.conn, rows, wanted.from)?;
     }
     if let Scope::Space(space) = wanted.scope {
         if wanted.parts.has(Part::Head) {
-            page.items.extend(head(&db.conn, wanted, space)?);
+            // there is one row at most
+            let head = rows_of(&db.conn, Drawer::Head(space), wanted.from)?;
+            page.items.extend(head.items);
         }
         if wanted.parts.has(Part::Drops) {
             page.items.extend(drops(&db.conn, wanted, space)?);
@@ -619,9 +624,9 @@ pub fn page(db: &MetaDb, wanted: &Wanted) -> Result<Page> {
     Ok(page)
 }
 
-fn told_by_the_registry(conn: &Connection, wanted: &Wanted) -> Result<Page> {
-    let scope = bytes_of(&wanted.scope);
-    let from = to_sql(wanted.from.get());
+fn rows_of(conn: &Connection, drawer: Drawer, begin: LogIndex) -> Result<Page> {
+    let scope = bytes_of(drawer);
+    let from = to_sql(begin.get());
     // the entry in which a page ends is read to its end
     let last: Option<i64> = conn
         .prepare_cached(
@@ -640,10 +645,10 @@ fn told_by_the_registry(conn: &Connection, wanted: &Wanted) -> Result<Page> {
         ))
     })?;
     let mut items = Vec::new();
-    if floor(conn, &scope)?.is_some_and(|floor| floor >= wanted.from) {
+    if floor(conn, &scope)?.is_some_and(|floor| floor >= begin) {
         // rows that this device has not heard of are gone
         items.push(Item {
-            index: wanted.from,
+            index: begin,
             whom: Whom::Listeners,
             sees: Sees::Watchers,
             news: News::Resync,
@@ -655,11 +660,11 @@ fn told_by_the_registry(conn: &Connection, wanted: &Wanted) -> Result<Page> {
             .map_err(|why| damaged(&format!("news that cannot be read: {why}")))?;
         items.push(Item {
             index: from_sql(index),
-            whom: match wanted.scope {
-                Scope::Account(_) => Whom::Devices(whom_of(&whom)?),
-                Scope::Space(_) => Whom::Listeners,
+            whom: match drawer {
+                Drawer::Account(_) => Whom::Devices(whom_of(&whom)?),
+                Drawer::Space(_) | Drawer::Head(_) => Whom::Listeners,
             },
-            sees: sees(&wanted.scope, &news),
+            sees: sees(drawer, &news),
             news,
         });
     }
@@ -667,12 +672,12 @@ fn told_by_the_registry(conn: &Connection, wanted: &Wanted) -> Result<Page> {
     Ok(Page { items, rest })
 }
 
-/// Which right a row needs. In the scope of a space it is always about that space.
-fn sees(scope: &Scope, news: &News) -> Sees {
-    match (scope, news) {
-        (Scope::Space(space), _) => Sees::Readers(*space),
+/// Which right a row needs. In the drawers of a space it is always about that space.
+fn sees(drawer: Drawer, news: &News) -> Sees {
+    match (drawer, news) {
+        (Drawer::Space(space) | Drawer::Head(space), _) => Sees::Readers(space),
         (
-            Scope::Account(_),
+            Drawer::Account(_),
             News::SpaceLog { space }
             | News::HeadChanged { space, .. }
             | News::ObjectsWritten { space, .. }
@@ -682,7 +687,7 @@ fn sees(scope: &Scope, news: &News) -> Sees {
             },
         ) => Sees::Readers(*space),
         (
-            Scope::Account(_),
+            Drawer::Account(_),
             News::KeyEpoch {
                 of: KeyOwner::Group { .. },
                 ..
@@ -697,42 +702,6 @@ fn sees(scope: &Scope, news: &News) -> Sees {
             | News::Differ { .. }
             | News::Alive,
         ) => Sees::Watchers,
-    }
-}
-
-fn head(conn: &Connection, wanted: &Wanted, space: SpaceId) -> Result<Option<Item>> {
-    let Some((version, number)) = head_now(conn, &wanted.owner, &space)? else {
-        return Ok(None);
-    };
-    Ok((version >= wanted.from).then_some(Item {
-        index: version,
-        whom: Whom::Listeners,
-        sees: Sees::Readers(space),
-        news: News::HeadChanged { space, number },
-    }))
-}
-
-/// The head of a space, and the entry that wrote it.
-fn head_now(
-    conn: &Connection,
-    owner: &AccountId,
-    space: &SpaceId,
-) -> Result<Option<(LogIndex, HeadNumber)>> {
-    let place = Place::head(owner, space);
-    let row: Option<(i64, String)> = conn
-        .prepare_cached(
-            "select version, etag from objects where bucket = ?1 and key = ?2 and deleted_at is null",
-        )?
-        .query_row(params![place.bucket().as_str(), place.key()], |row| {
-            Ok((row.get(0)?, row.get(1)?))
-        })
-        .optional()?;
-    let Some((version, mark)) = row else {
-        return Ok(None);
-    };
-    match Mark::parse(&mark) {
-        Some(Mark::Head { number, .. }) => Ok(Some((from_sql(version), number))),
-        Some(Mark::Pack { .. }) | None => Err(damaged("the head of a space has another mark")),
     }
 }
 
@@ -791,13 +760,30 @@ pub fn heads(
     db: &MetaDb,
     spaces: &[(AccountId, SpaceId)],
 ) -> Result<Vec<(SpaceId, Option<HeadNumber>)>> {
-    spaces
-        .iter()
-        .map(|(owner, space)| {
-            let head = head_now(&db.conn, owner, space)?;
-            Ok((*space, head.map(|(_, number)| number)))
-        })
-        .collect()
+    let rows = SqlRegistry::new(&db.conn);
+    let mut heads = Vec::with_capacity(spaces.len());
+    for (owner, space) in spaces {
+        let row = rows.sync_row(owner, &SyncRowKey::Of(*space, SyncPart::Now));
+        let head = match row.map_err(|why| rows.why(why))?.map(|row| row.fact) {
+            None => None,
+            Some(SyncFact::Now(_, now)) => now.heads.map(|heads| heads.newest.number),
+            Some(
+                SyncFact::Account(_)
+                | SyncFact::Head(_, _)
+                | SyncFact::Object(_, _)
+                | SyncFact::LogEnd(_, _)
+                | SyncFact::Record(_, _)
+                | SyncFact::Same(_, _)
+                | SyncFact::Packed(_, _)
+                | SyncFact::Hold(_, _)
+                | SyncFact::Waits(_, _)
+                | SyncFact::Restore(_, _)
+                | SyncFact::Ends(_, _),
+            ) => return Err(damaged("the row of a space says something else")),
+        };
+        heads.push((*space, head));
+    }
+    Ok(heads)
 }
 
 #[cfg(test)]

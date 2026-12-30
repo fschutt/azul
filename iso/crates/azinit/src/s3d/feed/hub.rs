@@ -28,7 +28,7 @@ use tokio::time::{interval, sleep, timeout, Instant, MissedTickBehavior};
 use super::rows::{place, More, Page, Round, Since, Wanted};
 use super::source::Source;
 use super::{Part, Parts, Scope};
-use crate::s3d::native::session::Who;
+use crate::s3d::native::allowed::Who;
 use crate::s3d::raft::OwnCopy;
 use crate::s3d::NodeError;
 
