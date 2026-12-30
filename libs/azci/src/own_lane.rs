@@ -46,7 +46,9 @@ use crate::{
     own_limits,
     own_size::Size,
     own_sources::Whose,
-    private, processor,
+    private,
+    process_id::{self, Note, Runs},
+    processor,
     refusal::Refusal,
     runner,
     standing::KeptFor,
@@ -1398,12 +1400,17 @@ fn end(job: &Job, status: Status, exit: Option<i32>, signal: Option<i32>) {
     let _ = job.write_state(&state);
 }
 
-/// Ends what runs for a job of this lane. Whether something did.
+/// Ends what runs for a job of this lane. Whether something was ended.
 pub fn stop(job: &Job) -> bool {
     let file = job.dir.join(GROUP_FILE);
-    let Some(group) = fs::read_to_string(&file).ok().and_then(|text| text.trim().parse::<u32>().ok()) else { return false };
+    let note = process_id::note_in(&file);
     let _ = fs::remove_file(&file);
-    system::kill_group(group)
+    match note {
+        // another program can have the number by now, for example after a restart of the machine
+        Note::Named(process) => process.runs() == Runs::Yes && system::kill_group(process.number()),
+        // The job asks by itself whether it is cancelled, and ends the step then.
+        Note::NotThere | Note::NotKnown(_) => false,
+    }
 }
 
 /// The compile cache of azci for the steps of a workflow job: every compiler is asked for through this program, the packages of the workspace
@@ -1436,7 +1443,7 @@ pub fn run_noted(job: &Job, sealed: &own_box::Sealed, step: own_box::Step, limit
 fn noted<T>(job: &Job, run: impl FnOnce(&mut dyn FnMut(u32)) -> T) -> T {
     let file = job.dir.join(GROUP_FILE);
     let done = run(&mut |group| {
-        if let Err(why) = private::write(&file, group.to_string()) {
+        if let Err(why) = private::write(&file, process_id::line_of(group)) {
             crate::ci_log::line(job, &format!("{}: {why}: a cancel ends this step a little later", file.display()));
         }
     });

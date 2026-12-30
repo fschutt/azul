@@ -53,6 +53,9 @@ pub const REVALIDATE_S: u64 = 600;
 /// The most bytes of the head of a frame, and of its body.
 const MOST_HEAD_BYTES: usize = 1 << 20;
 const MOST_BODY_BYTES: usize = 64 << 20;
+/// The first frame of a connection comes from somebody who has not shown the token yet: it is short, has no body, and comes soon.
+const MOST_GREETING_BYTES: usize = 4096;
+const GREETING_TIME: Duration = Duration::from_secs(5);
 
 /// `AZCI_CACHE_HELPER_IDLE_S`: seconds, 1 to 86400; any other text is replaced by the default.
 pub fn idle_from(named: Option<&str>) -> u64 {
@@ -243,11 +246,16 @@ fn write_frame(stream: &mut impl Write, head: &Value, body: &[u8]) -> io::Result
 }
 
 fn read_frame(stream: &mut impl Read) -> io::Result<(Value, Vec<u8>)> {
+    read_frame_of(stream, MOST_HEAD_BYTES, MOST_BODY_BYTES)
+}
+
+/// A frame with at most so many bytes in its head and in its body. The length is looked at before any memory is taken for it.
+fn read_frame_of(stream: &mut impl Read, most_head: usize, most_body: usize) -> io::Result<(Value, Vec<u8>)> {
     let bad = |text: &str| io::Error::new(io::ErrorKind::InvalidData, text.to_string());
     let mut size = [0u8; 4];
     stream.read_exact(&mut size)?;
     let size = u32::from_be_bytes(size) as usize;
-    if size > MOST_HEAD_BYTES {
+    if size > most_head {
         return Err(bad("the head of a frame is too long"));
     }
     let mut head = vec![0u8; size];
@@ -255,7 +263,7 @@ fn read_frame(stream: &mut impl Read) -> io::Result<(Value, Vec<u8>)> {
     let mut size = [0u8; 8];
     stream.read_exact(&mut size)?;
     let size = u64::from_be_bytes(size);
-    if size > MOST_BODY_BYTES as u64 {
+    if size > most_body as u64 {
         return Err(bad("the body of a frame is too long"));
     }
     let mut body = vec![0u8; size as usize];
@@ -547,7 +555,11 @@ fn serve_connection(helper: &Helper, mut stream: Stream) {
     if !stream.from_this_user() {
         return;
     }
-    let Ok((hello, _)) = read_frame(&mut stream) else { return };
+    // a stranger who says nothing would keep this thread for ever
+    if stream.set_read_timeout(Some(GREETING_TIME)).is_err() {
+        return;
+    }
+    let Ok((hello, _)) = read_frame_of(&mut stream, MOST_GREETING_BYTES, 0) else { return };
     let hello = &hello["hello"];
     if let Some(token) = &helper.token {
         if !is_token(token, hello["token"].as_str()) {
@@ -556,7 +568,7 @@ fn serve_connection(helper: &Helper, mut stream: Stream) {
         }
     }
     let answer = json!({"hello": {"protocol": PROTOCOL, "version": env!("CARGO_PKG_VERSION"), "remote": helper.remote.url, "pid": std::process::id()}});
-    if write_frame(&mut stream, &answer, &[]).is_err() {
+    if write_frame(&mut stream, &answer, &[]).is_err() || stream.set_read_timeout(None).is_err() {
         return;
     }
     loop {

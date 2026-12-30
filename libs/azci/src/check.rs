@@ -2333,6 +2333,14 @@ fn agent_notes(root: &Path) -> Vec<String> {
     notes
 }
 
+/// That the engine and the copying of files run without a lock here, or why no job runs: on Windows, or with `engine_lock = "off"`.
+fn lock_note(store: &crate::job::Store) -> Option<String> {
+    match crate::engine_lock::Lock::of(store) {
+        Ok(lock) => lock.warning().map(str::to_string),
+        Err(why) => Some(why),
+    }
+}
+
 /// `azci check [file.yml ... | ci:<event>] [--json] [--manifest tools.json] [--plan]`. With no file and no `ci:` word the event is
 /// `ci:push`.
 pub fn command(args: &[String]) -> Result<u8, String> {
@@ -2374,6 +2382,7 @@ pub fn command(args: &[String]) -> Result<u8, String> {
     let workarounds = crate::workaround_cmd::load(store.as_ref())?;
     let agent = store.as_ref().map_or_else(Vec::new, |store| agent_notes(&store.root));
     notes.extend(agent.iter().cloned());
+    notes.extend(store.as_ref().and_then(lock_note));
     let third_party = store.as_ref().is_some_and(|store| crate::mesh::settings::load(store).jobs_third_party == Some(true));
     let observed = match &options.observed {
         Some(file) => {
@@ -2386,7 +2395,7 @@ pub fn command(args: &[String]) -> Result<u8, String> {
     let has = |feature: Feature| store.as_ref().is_some_and(|store| crate::door_guest::machine_has(store, feature, false).in_a_run());
     let (doors, loopback) = (has(Feature::Door), has(Feature::Loopback));
     let (mut code, mut documents) = (0u8, Vec::new());
-    let mut step_cache = crate::step_plan::open_cache();
+    let mut step_cache = crate::step_plan::open_cache(store.as_ref().ok_or_else(|| "this machine has no folder for azci".to_string()).and_then(crate::file_worker::Worker::of));
     let mut lacking_all: BTreeMap<String, (usize, String)> = BTreeMap::new();
     // the package indexes of the call: read at the first file that installs packages, shared by the files after it
     let mut library: Option<apt_library::Library> = None;

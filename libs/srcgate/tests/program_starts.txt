@@ -63,6 +63,8 @@
 1 libs/azci/src/engine_embedded.rs | it becomes the other program (exec), which keeps the number of the process
 1 libs/azci/src/engine_lock.rs
 1 libs/azci/src/engine_lock_mac.rs
+1 libs/azci/src/file_worker_linux.rs | azci once more, with open files that `Run` cannot hand over; its time limit and its end are in file_worker_start.rs
+1 libs/azci/src/file_worker_mac.rs | azci once more, with open files that `Run` cannot hand over; its time limit and its end are in file_worker_start.rs
 1 libs/azci/src/forge.rs
 1 libs/azci/src/ghwatch.rs
 2 libs/azci/src/git.rs
