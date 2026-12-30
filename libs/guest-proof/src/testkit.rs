@@ -65,7 +65,7 @@ struct Drawn {
 
 impl Drawn {
     fn new(of: &[&[u8]]) -> Drawn {
-        let of = hash48("azlin-guest-proof-testkit-v1", of);
+        let of = hash48("guest-proof testkit", of);
         Drawn {
             of: of.as_bytes().to_vec(),
             count: 0,
@@ -78,7 +78,7 @@ impl Entropy for Drawn {
         for piece in out.chunks_mut(48) {
             self.count += 1;
             let bytes = hash48(
-                "azlin-guest-proof-testkit-draw-v1",
+                "guest-proof testkit, one draw",
                 &[&self.of, &self.count.to_be_bytes()],
             );
             piece.copy_from_slice(&bytes.as_bytes()[..piece.len()]);
