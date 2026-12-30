@@ -19,7 +19,7 @@ use std::sync::Arc;
 
 use azlin_chain::Restores;
 use azlin_client::{
-    enroll::{NewWays, Renewed},
+    enroll::{NewWays, NoEntry, Renewed},
     new_keys::{
         keep_groups, keep_space, names::keep_names, JustRead, NoNewKey, NotKept, ReadSoFar, Round,
         TeamJustRead,
@@ -37,6 +37,16 @@ use super::{
 };
 use crate::space::SpaceDrive;
 
+/// How the keys of the account stand after a round of work.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum KeysNow {
+    /// Everybody has the keys that are his, and nobody else has them.
+    Good,
+    /// The servers sign no time now, or the lists that they show end long ago. Somebody can have been taken out since then, so this computer makes no
+    /// key and gives none to anybody. Files are saved all the same, with the keys that are there. The program says it and asks again later.
+    NoSignedTime,
+}
+
 /// Whether a file may be sealed with the newest key of a space without a second thought.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SpaceKeyNow {
@@ -45,6 +55,8 @@ pub enum SpaceKeyNow {
     /// Somebody who is out has it as well, and this computer cannot make the next one. The servers give him nothing, so a program writes on with
     /// the key that is there and says it.
     OthersHaveIt(NextKeyBy),
+    /// As [`KeysNow::NoSignedTime`]. Whether a new key is due, nobody can say now. A program writes on and says it.
+    NoSignedTime,
 }
 
 /// Who makes the next key of a space.
@@ -63,7 +75,14 @@ impl ThisDevice {
     /// # Errors
     ///
     /// A key could not be made or given to somebody. The next call begins again with what the log says then.
-    pub fn keep_keys(&self) -> Result<(), Fault> {
+    pub fn keep_keys(&self) -> Result<KeysNow, Fault> {
+        or_no_time(
+            self.keeps_all().map(|()| KeysNow::Good),
+            KeysNow::NoSignedTime,
+        )
+    }
+
+    fn keeps_all(&self) -> Result<(), Fault> {
         self.keeps_own_key()?;
         let mut ent = OsEntropy;
         for _ in 0..TRIES {
@@ -107,6 +126,10 @@ impl ThisDevice {
     ///
     /// The lists cannot be read, or the storage does not answer. That this person cannot make the key is no error, see [`SpaceKeyNow`].
     pub fn keep_keys_of(&self, space: SpaceId, drive: &SpaceDrive) -> Result<SpaceKeyNow, Fault> {
+        or_no_time(self.keeps_space(space, drive), SpaceKeyNow::NoSignedTime)
+    }
+
+    fn keeps_space(&self, space: SpaceId, drive: &SpaceDrive) -> Result<SpaceKeyNow, Fault> {
         let mut ent = OsEntropy;
         let mut how = HowNew::Now;
         let mut refused_for = None;
@@ -149,3 +172,21 @@ impl ThisDevice {
         Err(Fault::TooManyTries)
     }
 }
+
+/// Without this, Anna could save nothing for hours: a program calls the functions of this file before it writes, and it stops at a [`Fault`].
+fn or_no_time<T>(done: Result<T, Fault>, no_time: T) -> Result<T, Fault> {
+    match done {
+        Err(
+            Fault::NoTime(_)
+            | Fault::NotOpened(NoEntry::LogOld)
+            | Fault::NoNewKey(
+                NoNewKey::ListsOld | NoNewKey::EndsOld | NoNewKey::Team(NoEntry::LogOld),
+            ),
+        ) => Ok(no_time),
+        done => done,
+    }
+}
+
+#[cfg(test)]
+#[path = "keep_test.rs"]
+mod keep_test;
