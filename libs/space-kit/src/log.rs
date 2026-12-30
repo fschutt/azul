@@ -32,9 +32,6 @@
 //! drive has, by the rule of `places`. When no device has what was lost, an owner lets the log go on with what is there ([`Log::accept`]). A device that has read nothing yet can be shown a log
 //! without its newest lines; nothing on the drive can tell it.
 //!
-//! **Lines of version 1** did not name a state. They count in a space that was made in version 1 of the account, where they lie before the first line
-//! that names one. The first manager who opens such a space with this version notes the logs that are there. From then on it has no other old ones.
-//!
 //! **The key of a line** is the one that the space had in the state which the line names. When that state is of a history that gave way to another one, the key
 //! is looked for among the keys of such histories ([`Space::strays`]), and whoever finds it puts it where all find it. A line whose key is nowhere is not
 //! passed over: the log ends before it while the device that signed it writes here.
@@ -176,7 +173,6 @@ pub const AUDIT: &str = "audit";
 
 const LINE_LIMIT: Limit = Limit::new("a line of a log", 256 * 1024);
 const LINE_DOMAIN: Domain = Domain::new("azlin-space-kit-log-v1");
-const LINE_HASH: &str = "azlin-space-kit log line v1";
 const LINE_KEY: &str = "azlin-space-kit space key: logs v1";
 const PLACE_HASH: &str = "azlin-space-kit place of a log v2";
 const GONE: &str = "azlin-space-kit place of a log that is gone v2";
@@ -196,7 +192,7 @@ pub struct Line {
     pub member: String,
     /// The id of the device it was written on. Empty in the audit.
     pub device: String,
-    /// What the member could do in the space when it wrote the line. `None` in the audit, and in a line of version 1, which did not say.
+    /// What the member could do in the space when it wrote the line. `None` in the audit.
     pub role: Option<Role>,
     /// And in the account. `None` where `role` is.
     pub rank: Option<Rank>,
@@ -229,21 +225,6 @@ struct Body {
     text: Option<String>,
 }
 
-/// A line of version 1. `prev` is the hash of the signed bytes of the line before it.
-#[derive(Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct OldBody {
-    v: u32,
-    space: String,
-    log: String,
-    number: u64,
-    prev: String,
-    at: u64,
-    by: String,
-    epoch: u32,
-    text: String,
-}
-
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Entry {
@@ -270,12 +251,10 @@ pub(crate) struct Reached {
     /// The newest state that a line names, or that in which the log began.
     chain: u64,
     people: u64,
-    /// While there are lines of version 1 only: the hash of the signed bytes of the last one, and the newest key of one.
-    old: Option<(Hash48, u32)>,
 }
 
 impl Reached {
-    const START: Reached = Reached { lines: 0, before: Hash48::ZERO, hash: Hash48::ZERO, chain: 0, people: 0, old: None };
+    const START: Reached = Reached { lines: 0, before: Hash48::ZERO, hash: Hash48::ZERO, chain: 0, people: 0 };
 
     fn after(&self, bytes: &[u8]) -> Reached {
         Reached { lines: self.lines + 1, before: self.hash, hash: hash48(PLACE_HASH, &[self.hash.as_bytes(), bytes]), ..*self }
@@ -298,25 +277,22 @@ pub(crate) struct Seen {
     people: u64,
     /// The hashes of these two states: they can be of a history that was not the right one (`places`).
     heads: String,
-    old: Option<(String, u32)>,
 }
 
 impl Seen {
     fn of(at: &Reached, heads: String) -> Seen {
         let text = |hash: &Hash48| hex(hash.as_bytes());
-        Seen { heads, number: at.lines, before: text(&at.before), hash: text(&at.hash), chain: at.chain, people: at.people, old: at.old.map(|(hash, epoch)| (text(&hash), epoch)) }
+        Seen { heads, number: at.lines, before: text(&at.before), hash: text(&at.hash), chain: at.chain, people: at.people }
     }
 
     fn reached(&self) -> Result<Reached> {
         let hash = |text: &str| unhex::<48>("what this device has read of a log", text).map(Hash48::from_bytes);
-        let old = self.old.as_ref().map(|(text, epoch)| hash(text).map(|hash| (hash, *epoch))).transpose()?;
         Ok(Reached {
             lines: self.number,
             before: hash(&self.before)?,
             hash: hash(&self.hash)?,
             chain: self.chain,
             people: self.people,
-            old,
         })
     }
 }
@@ -339,19 +315,19 @@ struct Signed {
     device: DeviceId,
     member: MemberId,
     at: u64,
-    kind: Kind,
-}
-
-enum Kind {
-    Old { raw: Hash48, epoch: u32, text: String },
-    New { chain: u64, people: u64, text: Option<(u32, String)> },
+    /// How many entries the two lists had in the state that it names; 0 for one that is none of this history.
+    chain: u64,
+    people: u64,
+    /// The key and the sealed text. `None`: it only says that the log has come this far.
+    text: Option<(u32, String)>,
 }
 
 /// Who wrote a line that counts.
 struct Writer {
     name: String,
+    /// `None`: an owner of the account who has no role in the space. He writes lines that say nothing.
     role: Option<Role>,
-    rank: Option<Rank>,
+    rank: Rank,
 }
 
 /// What this device knows of the log before it reads on.
@@ -552,17 +528,12 @@ impl Log<'_> {
 
     /// What this device knows of the log. Asks first whether the last line that it has read is still there, and puts back what is gone.
     fn known(&self) -> Result<Known> {
-        let (start, accepted) = self.space.facts(|chain, people| {
-            let old = chain.is_old(people).then_some((Hash48::ZERO, 0));
-            let start = match chain.log_begun(&self.folder) {
-                Some(begun) => Some(Reached { chain: begun.chain, people: begun.people, old, ..Reached::START }),
-                None => old.filter(|_| !chain.has_noted_logs()).map(|old| Reached { old: Some(old), ..Reached::START }),
-            };
+        let (start, accepted) = self.space.facts(|chain, _| {
+            let start = chain.log_begun(&self.folder).map(|begun| Reached { chain: begun.chain, people: begun.people, ..Reached::START });
             Ok((start, chain.accepted(&self.folder)))
         })?;
         let id = accepted.as_ref().map_or_else(|| self.folder.clone(), |accepted| self.id_since(accepted.seq));
         let begun = start.unwrap_or(Reached::START);
-        // It may have been begun since: then what this device has read of it is from version 1.
         let (seen, heads) = match self.space.seen_log(&id)? {
             Some(seen) => (seen.reached()?, seen.heads),
             None => {
@@ -755,9 +726,7 @@ impl Log<'_> {
     fn unsaid(&self, own: &[Word], other: &[Word], before: &Reached) -> (bool, bool) {
         self.space.facts_known(|chain, people| {
             let writes = |word: &Word, at: &Reached| {
-                // Lines of version 1 say nothing of it.
-                at.chain == 0
-                    || matches!(chain.role_as_of(&word.member, at.chain).map(Role::from), Some(Role::Manager | Role::Editor)) && people.is_active(&word.device, at.people)
+                matches!(chain.role_as_of(&word.member, at.chain).map(Role::from), Some(Role::Manager | Role::Editor)) && people.is_active(&word.device, at.people)
             };
             let (mut is_late, mut is_left) = (false, false);
             for (word, behind) in own.iter().enumerate().filter(|(_, word)| word.says && word.grade < 2).map(|(at, word)| (word, &own[at + 1..])) {
@@ -914,16 +883,6 @@ impl Log<'_> {
             Ok(prev) if writes_now(chain, people, &id, &member) => Judged::Loose(id, Hash48::from_bytes(prev)),
             _ => Judged::Foreign,
         };
-        if let Ok(body) = serde_json::from_slice::<OldBody>(&raw) {
-            let is_here = body.v == 1 && body.space == space && body.log == self.folder && body.number == number;
-            let Some((device, member)) = signer(&body.by).filter(|_| is_here) else { return Judged::Foreign };
-            let Some((last, _)) = before.old else { return Judged::Foreign };
-            if body.prev != hex(last.as_bytes()) && !may_be_loose {
-                return loose((device, member), &body.prev);
-            }
-            let kind = Kind::Old { raw: hash48(LINE_HASH, &[&raw]), epoch: body.epoch, text: body.text };
-            return Judged::Line(Box::new(Signed { device, member, at: body.at, kind }));
-        }
         let Ok(body) = serde_json::from_slice::<Body>(&raw) else { return Judged::Foreign };
         if body.v != LINE_VERSION || body.space != space || body.log != self.folder || body.number != number || !(1..places::NUMBER_MAX).contains(&body.chain) || !(1..places::NUMBER_MAX).contains(&body.people) {
             return Judged::Foreign;
@@ -957,29 +916,20 @@ impl Log<'_> {
         if body.prev != hex(before.hash.as_bytes()) && !may_be_loose {
             return loose((id, device.member), &body.prev);
         }
-        let kind = Kind::New { chain: names_chain, people: names_people, text: body.epoch.zip(body.text) };
-        Judged::Line(Box::new(Signed { device: id, member: device.member, at: body.at, kind }))
+        let text = body.epoch.zip(body.text);
+        Judged::Line(Box::new(Signed { device: id, member: device.member, at: body.at, chain: names_chain, people: names_people, text }))
     }
 
     /// Who wrote the line, when it counts: `at` is the state after it.
     fn writer(&self, line: &Signed, at: &Reached) -> Result<Option<Writer>> {
         self.space.facts_known(|chain, people| {
-            let name = || self.space.svc.name_of(people, &line.member);
-            let text = match &line.kind {
-                Kind::New { text, .. } => text,
-                Kind::Old { epoch, .. } => {
-                    // Under an older key than a line before it: of somebody who had left the space.
-                    let counts = *epoch > 0 && at.old.is_some_and(|(_, newest)| *epoch == newest) && *epoch <= chain.epoch();
-                    return counts.then(|| Ok(Writer { name: name()?, role: None, rank: None })).transpose();
-                }
-            };
             let role = chain.role_as_of(&line.member, at.chain).map(Role::from);
             let rank = people.members.get(&line.member).map_or(Rank::Member, |member| member.rank_as_of(at.people));
-            let writes = matches!(role, Some(Role::Manager | Role::Editor)) || (text.is_none() && rank == Rank::Owner);
+            let writes = matches!(role, Some(Role::Manager | Role::Editor)) || (line.text.is_none() && rank == Rank::Owner);
             if !writes || !people.is_active(&line.device, at.people) {
                 return Ok(None);
             }
-            Ok(Some(Writer { name: name()?, role, rank: Some(rank) }))
+            Ok(Some(Writer { name: self.space.svc.name_of(people, &line.member)?, role, rank }))
         })
     }
 
@@ -1035,23 +985,13 @@ impl Log<'_> {
                 }
                 Judged::Line(line) => {
                     // Only a line that counts moves the state: else somebody who is out could make the lines of others count no more.
-                    let mut moved = after;
-                    match &line.kind {
-                        Kind::Old { raw, epoch, .. } => {
-                            moved.old = moved.old.map(|(_, newest)| (*raw, newest.max(*epoch)));
-                            // The next line of version 1 names the hash of this one, whether it counts or not.
-                            after.old = moved.old;
-                        }
-                        Kind::New { chain, people, .. } => {
-                            (moved.chain, moved.people, moved.old) = (moved.chain.max(*chain), moved.people.max(*people), None);
-                        }
-                    }
+                    let moved = Reached { chain: after.chain.max(line.chain), people: after.people.max(line.people), ..after };
                     if let Some(writer) = self.writer(&line, &moved)? {
                         after = moved;
                         (walk.sure, walk.loose) = (after, None);
                         walk.left.clear();
                         let (heavy, grade) = self.word(&line, &writer);
-                        let says = !matches!(line.kind, Kind::New { text: None, .. });
+                        let says = line.text.is_some();
                         walk.words.push(Word { number, heavy, grade, says, device: line.device, member: line.member, at: after });
                         goes_on = each(&line, writer, &after)?;
                     }
@@ -1099,7 +1039,7 @@ impl Log<'_> {
             let is_in = people.is_active(&line.device, people.next);
             let is_owner = is_in && people.members.get(&line.member).is_some_and(crate::people::Member::is_owner);
             let writes = is_owner || writes_now(chain, people, &line.device, &line.member);
-            let heavy = match (writer.rank == Some(Rank::Owner), is_owner) {
+            let heavy = match (writer.rank == Rank::Owner, is_owner) {
                 (false, _) => Heavy::None,
                 (true, false) => Heavy::Out,
                 (true, true) => Heavy::In,
@@ -1141,7 +1081,7 @@ impl Log<'_> {
         for number in behind_a_gap(self.space.bucket.as_ref(), &folder, last + 1, near.is_some(), |number| self.key_of(number))? {
             let Some(bytes) = place(self.space.bucket.as_ref(), &self.key_of(number), LINE_LIMIT)? else { continue };
             // Nothing is known of what lies before it. So it does not follow, when somebody who writes here signed it.
-            let before = Reached { lines: number - 1, old: Some((Hash48::ZERO, 0)), ..Reached::START };
+            let before = Reached { lines: number - 1, ..Reached::START };
             // One of its own, left from a history that was not the right one: it takes it away.
             if known.was_known && self.is_own(number, &bytes) && self.take_back(known, number, &bytes)? {
                 continue;
@@ -1342,9 +1282,6 @@ impl Log<'_> {
     /// An error is one from before anything was sent.
     fn try_write(&self, text: Option<&str>, after: Option<u64>) -> Result<Written> {
         let keys = &self.space.svc.me.keys;
-        if self.space.facts(|_, people| Ok(people.format < 2))? {
-            return Err(denied("this account was made by an older version: an owner opens it with this version of the program first"));
-        }
         for _ in 0..64 {
             let ready = text.map(|_| self.space.ready_to_write("a viewer writes no log")).transpose()?;
             if self.space.facts(|chain, _| Ok(chain.log_begun(&self.folder).is_none()))? {
@@ -1445,19 +1382,19 @@ impl Log<'_> {
             out.clear();
             held = None;
             self.walk(known, self.point(known, from - 1), u64::MAX, Leaves::Copies, &mut |line, writer, at| {
-            let (Kind::New { text: Some((epoch, text)), .. } | Kind::Old { epoch, text, .. }) = &line.kind else { return Ok(true) };
+            let Some((epoch, text)) = &line.text else { return Ok(true) };
             if at.lines < from {
                 return Ok(true);
             }
             if *epoch > ready.epoch {
                 ready = self.space.ready()?;
             }
-            let history = if matches!(line.kind, Kind::New { chain: 0, .. }) { History::GaveWay } else { History::Holds };
+            let history = if line.chain == 0 { History::GaveWay } else { History::Holds };
             match self.text_of(at.lines, (*epoch, text), history, &ready, &mut strays)? {
                 Text::Is(text) => {
                     let Writer { name: by, role, rank } = writer;
                     let (member, device) = (hex(line.member.as_bytes()), hex(line.device.as_bytes()));
-                    out.push(Line { number: at.lines, at: line.at, by, member, device, role, rank, text, mark: hex(at.hash.as_bytes()) });
+                    out.push(Line { number: at.lines, at: line.at, by, member, device, role, rank: Some(rank), text, mark: hex(at.hash.as_bytes()) });
                 }
                 Text::Nothing => {}
                 // A log without its older lines looks like a shorter one, and whoever goes by it decides something else than the others.
@@ -1545,8 +1482,7 @@ fn writes_now(chain: &Chain, people: &People, device: &DeviceId, member: &Member
 }
 
 fn is_after(at: &Reached, moment: &Moment) -> bool {
-    // A line of version 1 does not say when it was signed: they end with the first line of this version.
-    at.old.is_none() && at.chain >= moment.chain_loss && at.people >= moment.people_loss
+    at.chain >= moment.chain_loss && at.people >= moment.people_loss
 }
 
 /// The body and the signature of the bytes of a line.

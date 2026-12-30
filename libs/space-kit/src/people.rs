@@ -24,8 +24,9 @@
 //! | `never` | anyone: the files with these hashes name more entries of this log than there were before this one. So what they name never was, and they do not count |
 //!
 //! **Versions.** An entry whose `v` is above 1 says one thing only: from here on the account needs programs that know version `v`. An owner signs it.
-//! A program that knows less stops there, says so, and changes nothing. Its `what` is a filler that the first programs can parse, because they look at
-//! `v` after it. All other entries have `v` 1. Whoever adds an entry, a rule or a form of line raises [`FORMAT`].
+//! A program that knows less stops there, says so, and changes nothing. All other entries have `v` 1. An account begins with the version [`FORMAT`].
+//! Whoever adds an entry, a rule or a form of line that older programs must not pass over raises it, and then this file gets the order that writes
+//! such an entry into the accounts that are there. No program writes one today.
 //!
 //! An administrator lets members in and out, and has no say over an owner, over another administrator, over a space or over the recovery code: it
 //! makes no code for a device of somebody else, for whoever joins as an owner is one.
@@ -52,7 +53,7 @@ use crate::{
 
 const PEOPLE_DOMAIN: Domain = Domain::new("azlin-space-kit-people-v1");
 const PEOPLE_HASH: &str = "azlin-space-kit people entry v1";
-/// The version of the account that this program knows. 1 had one owner, and lines of logs that did not name the state they were written in.
+/// The version of the account that this program knows, and the lowest there is: every account begins with it.
 pub(crate) const FORMAT: u32 = 2;
 /// The most entries of the log. What is passed over is not counted.
 pub(crate) const ENTRIES_MAX: u64 = if cfg!(test) { 700 } else { 100_000 };
@@ -111,14 +112,12 @@ pub(crate) enum PeopleOp {
     Never { files: Vec<String> },
 }
 
-impl PeopleOp {
-    /// The version of the account that knows this entry.
-    pub(crate) fn needs(&self) -> u32 {
-        match self {
-            PeopleOp::Rank { .. } | PeopleOp::Expire | PeopleOp::Never { .. } => 2,
-            _ => 1,
-        }
-    }
+/// Whether an entry with a version above 1 makes this program too old for the account.
+enum Newer {
+    /// An owner says that the account needs a newer program.
+    Yes,
+    /// It counts for nothing, and this is why.
+    No(DriveError),
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -249,9 +248,6 @@ pub(crate) struct People {
     held: u64,
     wrote: BTreeMap<MemberId, u64>,
     settled: BTreeMap<MemberId, u64>,
-    /// The version that the account needs, and the number of the entry that raised it from version 1.
-    pub(crate) format: u32,
-    pub(crate) raised: Option<u64>,
     /// What lies behind the last entry that holds.
     behind: Option<Box<Behind<People>>>,
     /// The place where the drive goes on with another history than this device has read. It adds nothing then.
@@ -640,8 +636,6 @@ impl People {
             held: 1,
             wrote: BTreeMap::new(),
             settled: BTreeMap::new(),
-            format: 1,
-            raised: None,
             behind: None,
             fork: None,
             unfixed: None,
@@ -758,13 +752,6 @@ impl People {
         let second = entry.second.as_deref().map(|text| unb64(&key, text)).transpose()?;
         let by = body.by.clone();
         let what = serde_json::from_value::<PeopleOp>(body.what);
-        if body.v == 1 && what.is_err() && self.format == 1 {
-            // No program of version 1 passed over anything. Whoever leaves it out here loses members or spaces that the account has.
-            self.signer(&key, &by, &raw, &sig)?;
-            return Err(DriveError::Unsupported(String::from(
-                "a part of this account has a form that this program does not know: open it with the program that made it. It has changed nothing",
-            )));
-        }
         let refused = match (body.v, what) {
             // Another key than that of a device which acts signs these. Such an entry holds, or is none.
             (1, Ok(what @ (PeopleOp::Found { .. } | PeopleOp::Join { .. } | PeopleOp::LockdownCancel { .. }))) => {
@@ -785,9 +772,13 @@ impl People {
                 }
                 match self.counted(&member, matches!(&what, Ok(PeopleOp::Never { .. }))) {
                     Err(why) => Some(why),
-                    Ok(()) if v != 1 => match self.raise_to(v, &member) {
-                        Err(e) if is_newer(&e) => return Err(e),
-                        raised => raised.err(),
+                    Ok(()) if v != 1 => match self.needs_newer(v, &member) {
+                        Newer::Yes => {
+                            return Err(DriveError::Unsupported(String::from(
+                                "a newer version of this program is used in this account: update this one. It has changed nothing",
+                            )))
+                        }
+                        Newer::No(why) => Some(why),
                     },
                     Ok(()) => match what {
                         Err(_) => Some(denied("this program does not know this kind of entry: update it")),
@@ -819,7 +810,7 @@ impl People {
             *settled += 1;
             return Ok(());
         }
-        if self.format > 1 && rank != Rank::Owner {
+        if rank != Rank::Owner {
             // Whoever fills the log takes nobody the last entries: with them an owner takes him out.
             if self.is_nearly_full() {
                 return Err(denied("the log of the account is nearly full: only an owner writes in it"));
@@ -834,19 +825,12 @@ impl People {
         Ok(())
     }
 
-    /// An entry of `member` that raises the version of the account.
-    fn raise_to(&mut self, v: u32, member: &MemberId) -> Result<()> {
-        if v <= self.format || !self.members.get(member).is_some_and(Member::is_owner) {
-            return Err(denied("only an owner of the account raises its version"));
+    /// What an entry of `member` says that has the version `v`, above 1.
+    fn needs_newer(&self, v: u32, member: &MemberId) -> Newer {
+        if v <= FORMAT || !self.members.get(member).is_some_and(Member::is_owner) {
+            return Newer::No(denied("only an owner of the account raises its version"));
         }
-        if v > FORMAT {
-            return Err(DriveError::Unsupported(String::from(
-                "a newer version of this program is used in this account: update this one. It has changed nothing",
-            )));
-        }
-        self.format = v;
-        self.raised = self.raised.or(Some(self.next));
-        Ok(())
+        Newer::Yes
     }
 
     /// The hash of the newest entry when the log had `len` entries.
@@ -864,7 +848,7 @@ impl People {
                 keys.verify(key, PEOPLE_DOMAIN, raw, sig)?;
                 let invite = self.invite(invite, at)?;
                 let by_owner = self.devices.get(&invite.by).and_then(|device| self.members.get(&device.member)).is_some_and(Member::is_owner);
-                if self.format > 1 && self.is_nearly_full() && !by_owner {
+                if self.is_nearly_full() && !by_owner {
                     return Err(denied("the log of the account is nearly full: only a code of an owner lets somebody in"));
                 }
                 invite.keys.verify(key, PEOPLE_DOMAIN, raw, second.unwrap_or_default())
@@ -881,17 +865,13 @@ impl People {
     fn check_right(&self, key: &str, what: &PeopleOp, member: &MemberId, at: u64) -> Result<()> {
         let rank = self.members.get(member).map_or(Rank::Member, Member::rank);
         let owner = rank == Rank::Owner;
-        if self.format < what.needs() {
-            return Err(denied("this account was made by an older version: an owner opens it with this version of the program first"));
-        }
         // What an administrator does to somebody, it does to a plain member only.
         let over = |member: &MemberId| rank == Rank::Administrator && self.members.get(member).is_some_and(|m| m.rank() == Rank::Member);
         let allowed = match what {
             // A device of somebody is let in by that one alone: it is him in everything that is signed.
             PeopleOp::Invite { member: whose, name, .. } => match name {
                 Some(_) => rank > Rank::Member,
-                // In version 1 an owner could, and no program did.
-                None => *whose == hex(member.as_bytes()) || (owner && self.format == 1),
+                None => *whose == hex(member.as_bytes()),
             },
             // They end what has ended, and say what everybody can count.
             PeopleOp::Expire | PeopleOp::Never { .. } => true,
@@ -966,7 +946,7 @@ impl People {
                 let by = DeviceId::from_bytes(id16(key, by)?);
                 let maker = |device: &DeviceId| self.devices.get(device).map(|device| device.member);
                 let open = self.invites.values().filter(|i| i.state == InviteState::Open && maker(&i.by) == maker(&by)).count();
-                if self.format > 1 && open >= OPEN_INVITES_MAX {
+                if open >= OPEN_INVITES_MAX {
                     return Err(denied(format!("a member has at most {OPEN_INVITES_MAX} join codes that nobody has used: take some back first")));
                 }
                 match (self.members.get(&id), name) {
@@ -1103,7 +1083,7 @@ impl People {
                 if self.locked_by().is_some() {
                     return Err(conflict("the account is locked down already"));
                 }
-                if self.format > 1 && self.recovery.is_none() {
+                if self.recovery.is_none() {
                     return Err(denied("make a recovery code first: only the code cancels a lockdown"));
                 }
                 (self.taken, self.lost) = (Some(seq), Some(seq));
@@ -1171,10 +1151,10 @@ impl People {
         self.tags.get(tag).copied()
     }
 
-    /// The open invitations that are too old to join with.
-    pub(crate) fn too_old(&self) -> Vec<DeviceId> {
+    /// Whether an open invitation is too old to join with.
+    pub(crate) fn has_old_codes(&self) -> bool {
         let now = now();
-        self.invites.iter().filter(|(_, i)| i.state == InviteState::Open && i.is_over(now)).map(|(id, _)| *id).collect()
+        self.invites.values().any(|i| i.state == InviteState::Open && i.is_over(now))
     }
 
     /// The members whose space keys went into an invitation from when the log had `len` entries on,
@@ -1197,12 +1177,8 @@ impl People {
         self.code_replaced_since(len) || self.code_set.is_some_and(|seq| seq >= len)
     }
 
-    /// Whether the rules refuse `what` for now only. The only device of a member who is still here can be taken out once he has another one. And a lower
-    /// rank can be given once an owner has raised the version of the account.
+    /// Whether the rules refuse `what` for now only. The only device of a member who is still here can be taken out once he has another one.
     pub(crate) fn refuses_for_now(&self, what: &PeopleOp) -> bool {
-        if self.format < what.needs() {
-            return true;
-        }
         let PeopleOp::RemoveDevice { device } = what else { return false };
         let member = id16("", device).ok().and_then(|id| self.devices.get(&DeviceId::from_bytes(id))).map(|device| device.member);
         member.is_some_and(|member| self.active_devices(&member).len() == 1)
@@ -1283,21 +1259,6 @@ impl People {
 
     /// [`People::append`] for a caller who has to know whether the rules refused it.
     pub(crate) fn say(&mut self, drive: &dyn Drive, what: &PeopleOp, keys: &SecretKeys, second: Option<&SecretKeys>) -> Result<Added> {
-        self.append_as(drive, 1, what, keys, second)
-    }
-
-    /// Raises the version of the account to the one that this program knows. For an owner.
-    pub(crate) fn raise(&mut self, drive: &dyn Drive, keys: &SecretKeys) -> Result<()> {
-        self.refresh(drive)?;
-        if self.format >= FORMAT {
-            return Ok(());
-        }
-        // The first programs parse this and then say that they have to be updated.
-        let filler = PeopleOp::Withdraw { invite: String::new() };
-        self.append_as(drive, FORMAT, &filler, keys, None).and_then(Added::done).or_else(|e| if self.format >= FORMAT { Ok(()) } else { Err(e) })
-    }
-
-    fn append_as(&mut self, drive: &dyn Drive, v: u32, what: &PeopleOp, keys: &SecretKeys, second: Option<&SecretKeys>) -> Result<Added> {
         for _ in 0..32 {
             self.refresh(drive)?;
             if self.fork.is_some() || self.unfixed.is_some() || !places::is_whole(self, drive, &self.kept)? {
@@ -1329,7 +1290,7 @@ impl People {
             }
             let after = self.behind.as_ref().map_or(&*self, |behind| &behind.log).clone();
             let mut after = People { kept: self.kept.clone(), ..after };
-            let body = Body { v, seq: after.next, prev: hex(after.head.as_bytes()), at: now(), by: hex(keys.id.as_bytes()), what: what.clone() };
+            let body = Body { v: 1, seq: after.next, prev: hex(after.head.as_bytes()), at: now(), by: hex(keys.id.as_bytes()), what: what.clone() };
             let (key, bytes) = (key_of(after.next), sign_entry(&body, keys, second)?);
             if let Some(refused) = Added::refused(after.take(&bytes))? {
                 return Ok(refused);

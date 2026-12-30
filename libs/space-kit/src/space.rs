@@ -817,25 +817,20 @@ impl Space {
 
     fn close_logs_once(&self) -> Result<Closing> {
         let me = self.svc.me.member;
-        let (may, is_old, is_unnoted, has_lost, loss) = self.facts(|chain, people| {
+        let (may, has_lost, loss) = self.facts(|chain, people| {
             let manages = chain.role(&me) == Some(SpaceRole::Manager);
             let owner = people.members.get(&me).is_some_and(crate::people::Member::is_owner);
             let lost = (chain.lost, people.lost.map_or(0, |at| at + 1));
             // With their hashes: the numbers could be those of a history that was not the right one (`places`).
             let hash = |hash: Option<Hash48>| hash.map(|hash| hex(hash.as_bytes())).unwrap_or_default();
             let loss = format!("{} {} {} {}", lost.0, hash(chain.head_as_of(lost.0)), lost.1, hash(people.head_as_of(lost.1)));
-            let is_old = chain.is_old(people);
-            Ok((people.format > 1 && (manages || owner), is_old, manages && is_old && !chain.has_noted_logs(), lost != (0, 0), loss))
+            Ok((manages || owner, lost != (0, 0), loss))
         })?;
         // Whoever has no right to it has nothing to finish here.
         if !may {
             return Ok(Closing::Closed);
         }
-        if is_unnoted {
-            self.note_old_logs()?;
-        }
-        // In a space from version 1 anybody who was there adds old lines until there is a new one.
-        if !has_lost && !is_old {
+        if !has_lost {
             return Ok(Closing::Closed);
         }
         let tried = self.closed.lock().unwrap_or_else(PoisonError::into_inner).clone();
@@ -867,27 +862,6 @@ impl Space {
         }
         self.svc.remember_closed_logs(&self.id, loss.clone())?;
         Ok(Closing::Closed)
-    }
-
-    /// Notes the logs of a space from version 1 of the account, once: from then on it has no other old ones.
-    fn note_old_logs(&self) -> Result<()> {
-        let mut folders = BTreeSet::new();
-        let mut request = ListRequest::folder("l/").refreshed();
-        loop {
-            let page = self.bucket.list(&request)?;
-            let name = |folder: &String| folder.strip_prefix("l/").and_then(|f| f.strip_suffix('/')).filter(|f| unhex::<16>("a log", f).is_ok()).map(str::to_string);
-            folders.extend(page.folders.iter().filter_map(name));
-            match page.next {
-                Some(next) => request = ListRequest::folder("l/").with_continuation(next),
-                None => break,
-            }
-        }
-        let begun = self.facts(|chain, _| Ok(chain.logs()))?;
-        let folders: Vec<String> = folders.into_iter().filter(|folder| !begun.contains(folder)).collect();
-        // The empty one is last: it says that these are all.
-        let all: [String; 0] = [];
-        let notes = folders.chunks(NOTED_MAX).chain([&all[..]]);
-        notes.map(|some| self.sign_by_right(&ChainOp::Logs { folders: some.to_vec() })).collect()
     }
 
     /// Whether an upload was looked at and stays.
