@@ -10,9 +10,10 @@ use azul_appkit::{
 };
 use azworkspace_core::{
     access::{
-        audit::Act as LogAct,
+        audit::{Act as LogAct, Event},
         model::{Entry, Kept, StepState, Stopped, StoppedState},
         plan::{needs_successor, plan_change, plan_hours, plan_removal, successors, Plan},
+        shared::Source,
         Account, AccountUse, Ends, Hand, Job, Names, Phase, Place, Ref, RefKind, Sessions, Step, Stops, Work,
     },
     admin_model::Workspace,
@@ -618,6 +619,9 @@ fn act_words(act: LogAct) -> String {
         LogAct::Assigned => "azworkspace-access-log-assigned",
         LogAct::BecameOwner => "azworkspace-access-log-owner",
         LogAct::LostAccount => "azworkspace-access-log-not-owner",
+        LogAct::MadeOwner => "azworkspace-access-log-owner",
+        LogAct::AskedToGo => "azworkspace-access-log-asked-to-go",
+        LogAct::Stays => "azworkspace-access-log-stays",
         LogAct::HandedOver => "azworkspace-access-log-handed-over",
         LogAct::Released => "azworkspace-access-log-released",
         LogAct::StartedAgain => "azworkspace-access-log-started-again",
@@ -637,18 +641,39 @@ pub(crate) fn log(ws: &Ws, app: &RefAny) -> Vec<Dom> {
                 Some(line) => (Level::Fail, t_args("azworkspace-access-log-broken", &[("line", Arg::from(line as u64))])),
             };
             rows.push(row("workspace-access-log-check", dot(level), &words, &[], Vec::new()));
-            for (i, event) in page.events.iter().enumerate() {
+            let missing = ws.team.log.iter().filter(|entry| entry.source == Source::NotInTheFile).count();
+            if missing > 0 {
+                let words = t_args("azworkspace-access-log-missing", &[("count", Arg::from(missing as u64))]);
+                rows.push(row("workspace-access-log-missing", dot(Level::Fail), &words, &[], Vec::new()));
+            }
+            // the entries of this computer, and what the shared log has beside them
+            let mut events: Vec<(&Event, Option<&Source>)> = page.events.iter().map(|event| (event, None)).collect();
+            events.extend(ws.team.log.iter().map(|entry| (&entry.event, Some(&entry.source))));
+            events.sort_by_key(|(event, _)| std::cmp::Reverse(event.at));
+            for (i, (event, source)) in events.into_iter().enumerate() {
                 let place = event.place.as_ref().map(|p| place_words(ws, p)).unwrap_or_default();
                 let items = event.items.iter().map(item_words).collect::<Vec<_>>().join(", ");
                 let why = event.why.as_ref().map(ws_look::say).unwrap_or_default();
-                let by = if event.by.is_empty() { String::new() } else { t_args("azworkspace-access-log-by", &[("name", Arg::from(person_name(ws, &event.by)))]) };
+                // of an entry of another computer the signature says who wrote it, and not the entry
+                let by = match source {
+                    Some(Source::Of(member)) => signer_name(ws, member),
+                    Some(Source::NotInTheFile) | None => person_name(ws, &event.by),
+                };
+                let by = if by.is_empty() { by } else { t_args("azworkspace-access-log-by", &[("name", Arg::from(by))]) };
                 let title = format!("{}, {}: {}", date_words(azworkspace_core::groups::day_of(event.at)), person_name(ws, &event.person), act_words(event.act));
-                rows.push(row(&format!("workspace-access-log-{i}"), grey_dot(), &title, &[place, items, why, by], Vec::new()));
+                let mark = if source == Some(&Source::NotInTheFile) { dot(Level::Fail) } else { grey_dot() };
+                rows.push(row(&format!("workspace-access-log-{i}"), mark, &title, &[place, items, why, by], Vec::new()));
             }
         }
     }
     rows.push(controls(vec![button(app, "azworkspace-close", "workspace-sheet-close", Act::CloseSheet)]));
     rows
+}
+
+/// The person who is the member `member`, and for one whom the list does not have any more the letters of the member.
+fn signer_name(ws: &Ws, member: &str) -> String {
+    let person = ws.team.file.as_ref().and_then(|file| file.state.person_of(member)).map(|(person, _)| person).filter(|person| !person.is_empty());
+    person.map_or_else(|| azworkspace_core::account::short_id(member), |person| person_name(ws, &person))
 }
 
 /// Which places are for one group only.

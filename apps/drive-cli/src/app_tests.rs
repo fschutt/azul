@@ -32,7 +32,8 @@ fn the_version_says_the_program_and_what_each_side_reads() {
     let text = version_text();
     assert!(text.starts_with(&format!("{VERSION}\n")), "{text}");
     assert!(VERSION.starts_with("azdrive 0."));
-    for line in ["SUITES=5\n", "RULES=1\n", "DROP_FILE=1\n", "LINK=1\n"] {
+    let suite = format!("SUITES={}\n", azlin_regbase::new_key_suite().0);
+    for line in [suite.as_str(), "RULES=1\n", "DROP_FILE=2\n", "LINK=2\n"] {
         assert!(text.contains(line), "{line}");
     }
 }

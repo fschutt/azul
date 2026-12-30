@@ -88,7 +88,7 @@ pub(crate) fn fact(index: usize, name: &str, location: &DriveLocation, encrypted
     let (identity, root) = match location {
         DriveLocation::Local { root } => (Some(proxy::folder_drive(proxy::THIS_COMPUTER, root)), Some(PathBuf::from(root))),
         DriveLocation::S3 { endpoint, bucket, .. } => (Some(proxy::bucket_drive(endpoint, bucket)), None),
-        DriveLocation::Opendal { .. } | DriveLocation::Database { .. } => (None, None),
+        DriveLocation::Opendal { .. } | DriveLocation::Database { .. } | DriveLocation::Space { .. } => (None, None),
     };
     DriveFact { index, name, identity, root, encrypted }
 }

@@ -5,9 +5,9 @@
 
 use azlin_proto::raft::{ListPage, ObjectMeta, RaftRequest, RaftResponse};
 use azlin_proto::units::ByteSize;
-use azlin_regbase::{LeaderTime, SpaceId};
-use azlin_wire::ids::Again;
-use azlin_wire::ids::ObjectName;
+use azlin_regbase::{AccountId, LeaderTime, SpaceId};
+use azlin_registry::sync_rows::{ObjectAt, ObjectFact, ObjectSeen};
+use azlin_wire::ids::{Again, ObjectName};
 use azlin_wire::verbs::ObjectClass;
 use bytes::Bytes;
 use futures::Stream;
@@ -23,6 +23,7 @@ use crate::s3d::native::room::{Room, Used};
 use crate::s3d::native::store::{Store, Way};
 use crate::s3d::native::uploads::Once;
 use crate::s3d::placed::BodyWritten;
+use crate::s3d::stored::{Stored, Wanted};
 use crate::s3d::NodeError;
 
 /// A right with which objects are read.
@@ -50,18 +51,16 @@ impl Reads for may::Read {
 impl Reads for may::Open {
     /// Only the object in the header: a link opens that one, and whoever has the link must not get to the others.
     fn reaches(about: &About, what: &ObjectName) -> bool {
-        match (about, what) {
-            (About::Object(_, named), wanted) => named == wanted,
-            (
-                About::Account
-                | About::Space(_)
-                | About::Upload(_)
-                | About::Request(_)
-                | About::Link(_)
-                | About::Invitation { .. }
-                | About::NewAccount(_),
-                _,
-            ) => false,
+        match about {
+            About::Object(_, named) | About::Part(_, named, _) => named == what,
+            About::Account
+            | About::Space(_)
+            | About::Log(_, _)
+            | About::Upload(_)
+            | About::Request(_)
+            | About::Link(_)
+            | About::Invitation { .. }
+            | About::NewAccount(_) => false,
         }
     }
 
@@ -110,6 +109,8 @@ impl WritesObjects for may::Drop {
                 About::Account
                 | About::Space(_)
                 | About::Object(_, _)
+                | About::Part(_, _, _)
+                | About::Log(_, _)
                 | About::Upload(_)
                 | About::Link(_)
                 | About::Invitation { .. }
@@ -124,6 +125,13 @@ impl<S: Store, R: Kind<Held = OfSpace>> Allowed<S, R> {
     #[must_use]
     pub const fn space(&self) -> SpaceId {
         self.held.space
+    }
+
+    /// The account that has the space. It is the one that the registry names, and not always the one of the person: a
+    /// guest has another one.
+    #[must_use]
+    pub const fn account(&self) -> AccountId {
+        self.held.owner
     }
 
     fn place(&self, what: &ObjectName) -> Place {
@@ -184,12 +192,20 @@ impl<S: Store, R: Reads> Allowed<S, R> {
         what: &ObjectName,
         doing: &'static str,
     ) -> Result<Option<ObjectMeta>, Refused> {
-        R::lets_read(&self.held.account)?;
+        self.lets_read()?;
         if !R::reaches(self.about(), what) {
             return Err(Refused::OutOfScope);
         }
         let row = self.inner.free.store.row(&self.place(what)).await;
         row.map_err(|why| Refused::by_store(&why, doing))
+    }
+
+    /// Whether the state of the account lets somebody with this right read.
+    ///
+    /// # Errors
+    /// The account is closed or locked.
+    pub fn lets_read(&self) -> Result<(), Refused> {
+        R::lets_read(&self.held.account)
     }
 
     /// The bytes of an object from `from` up to and without `to`. Each piece was checked against its shards.
@@ -308,7 +324,12 @@ impl<S: Store, R: WritesObjects> Allowed<S, R> {
         let bucket = place.bucket().as_str().to_string();
         let key = place.key().to_string();
         let only_if_nothing = true;
-        let request = written.put_request(bucket, key, object, None, only_if_nothing);
+        let put = written.put_request(bucket, key, object, None, only_if_nothing);
+        // A deleted object is hidden for some days. While it is, its name is taken: with a second one beside it, the end
+        // of its time would take the wrong one away.
+        let request = RaftRequest::PutIfAbsent {
+            inner: Box::new(put),
+        };
         let said = match self.propose(request).await {
             Ok(said) => said,
             Err(NotDone::NoRight(refused)) => {
@@ -324,7 +345,7 @@ impl<S: Store, R: WritesObjects> Allowed<S, R> {
                 let (again, time) = (Again::Now, time_of(last_modified));
                 return Ok(Verdict::Counts { again, time });
             }
-            RaftResponse::PreconditionFailed => self.there(&place, mark).await?,
+            RaftResponse::PreconditionFailed => self.there(what, mark).await?,
             RaftResponse::QuotaExceeded => Verdict::Full,
             RaftResponse::NoSuchSession => Verdict::NoUpload,
             other @ (RaftResponse::Ok
@@ -353,13 +374,12 @@ impl<S: Store, R: WritesObjects> Allowed<S, R> {
         Ok(verdict)
     }
 
-    /// The name is taken: whether by the same bytes.
-    async fn there(&self, place: &Place, mark: &Mark) -> Result<Verdict, Refused> {
-        let row = self.inner.free.store.row(place).await;
+    /// The name is taken: whether by the same bytes, and whether they can be read.
+    async fn there(&self, what: &ObjectName, mark: &Mark) -> Result<Verdict, Refused> {
+        let row = self.inner.free.store.row(&self.place(what)).await;
         let row = row.map_err(|why| Refused::by_store(&why, "looking for an object"))?;
-        // it was there and somebody deleted it meanwhile: the client sends the bytes again
         let Some(row) = row else {
-            return Ok(Verdict::NoUpload);
+            return self.hidden(what, mark).await;
         };
         match Mark::parse(&row.etag) {
             Some(there) if there.hash == mark.hash => Ok(Verdict::Counts {
@@ -372,6 +392,45 @@ impl<S: Store, R: WritesObjects> Allowed<S, R> {
                 Err(Refused::NotReadable)
             }
         }
+    }
+
+    /// The name is taken and nobody can read the object: somebody has deleted it.
+    async fn hidden(&self, what: &ObjectName, mark: &Mark) -> Result<Verdict, Refused> {
+        let at = ObjectAt {
+            account: self.held.owner,
+            space: self.held.space,
+            name: what.clone(),
+        };
+        let fact = self.look(move |rows| rows.object(&at)).await?;
+        match fact {
+            Some(ObjectFact { hash, .. }) if hash != mark.hash => Ok(Verdict::OtherBytes(hash)),
+            Some(ObjectFact {
+                seen: ObjectSeen::Hidden { .. },
+                ..
+            }) => Ok(Verdict::Hidden),
+            // It came back, or its time ended, between the two looks. Or this server has not read of the deletion yet.
+            // The client asks once more and hears which of them it is.
+            Some(ObjectFact {
+                seen: ObjectSeen::There,
+                ..
+            })
+            | None => Err(Refused::NotNow),
+        }
+    }
+
+    /// What the servers have of an object whose commit counted, and their receipts.
+    ///
+    /// # Errors
+    /// Nobody can tell now. The object is there all the same.
+    pub async fn stored(&self, what: &ObjectName, mark: &Mark) -> Result<Stored, Refused> {
+        let object = Wanted {
+            place: self.place(what),
+            mark: *mark,
+        };
+        let stored = self.inner.free.store.stored(&object).await;
+        stored.map_err(|why| {
+            Refused::by_store(&why, "asking the servers for their receipts").after_a_step()
+        })
     }
 
     /// Ends an upload whose commit was asked for, and says whether that commit counted.

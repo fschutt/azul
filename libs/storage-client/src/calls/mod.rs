@@ -5,6 +5,7 @@
 //! writes into its own copy what they accept.
 
 use azlin_chain::{Document, DocumentRefusal, Signed};
+use azlin_regbase::AccountId;
 use azlin_sync_node::SignedRecord;
 use azlin_wire::{
     body::Body,
@@ -115,10 +116,11 @@ impl Client {
         Ok(answer.map_err(Unanswered::into_not_done)?.said)
     }
 
-    /// What a document of the metadata group says, after its signature was checked with the keys of the newest map, on a thread that may
-    /// take its time.
+    /// What a document of the metadata group says about an account, after its signature was checked with the keys of the newest map, on a
+    /// thread that may take its time.
     async fn says<T, S>(
         &self,
+        account: AccountId,
         document: Signed<T>,
         check: impl FnOnce(&Signed<T>, &GroupKey) -> Result<S, DocumentRefusal> + Send + 'static,
     ) -> Result<S, NotDone>
@@ -129,6 +131,7 @@ impl Client {
         let key = self.group_key();
         let checking = self.tasks.blocking(move || {
             let key = key().map_err(NoWord::NoKey)?;
+            key.signs_for(account).map_err(NoWord::NoKey)?;
             if !key.is_named_by(&document) {
                 return Err(NoWord::OtherKey);
             }

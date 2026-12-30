@@ -49,6 +49,7 @@ pub mod order;
 mod parts;
 pub mod right;
 pub mod sync;
+pub mod upkeep;
 
 #[cfg(test)]
 #[path = "registry_bed_test.rs"]

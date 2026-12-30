@@ -125,6 +125,9 @@ pub struct MemberRow {
     pub kind: MemberKind,
     /// His role in the account.
     pub role: Role,
+    /// The first place of the log at which he has this role. The order that gave it can stand before it, because
+    /// some orders wait.
+    pub role_from: ChainSeq,
     /// Whether he has joined, is locked or was taken out.
     pub state: MemberState,
     /// From this time on an app may do no more.
@@ -235,6 +238,7 @@ impl Row {
                     id,
                     kind,
                     role,
+                    role_from,
                     state,
                     ends,
                     out_from,
@@ -243,6 +247,7 @@ impl Row {
                     id.put(),
                     kind.put(),
                     role.put(),
+                    role_from.put(),
                     state.put(),
                     ends.put(),
                     out_from.put(),
@@ -406,11 +411,12 @@ fn take(value: &Value) -> Result<Travels, NotRead> {
         }
         2 => {
             let [row] = parts(rest)?;
-            let [id, kind, role, state, ends, out_from] = fields(row)?;
+            let [id, kind, role, role_from, state, ends, out_from] = fields(row)?;
             Row::Member(MemberRow {
                 id: Part::take(id)?,
                 kind: Part::take(kind)?,
                 role: Part::take(role)?,
+                role_from: Part::take(role_from)?,
                 state: Part::take(state)?,
                 ends: Part::take(ends)?,
                 out_from: Part::take(out_from)?,
@@ -566,7 +572,14 @@ impl core::fmt::Debug for TeamRows {
 }
 
 impl TeamRows {
-    fn new(rows: impl IntoIterator<Item = Row>) -> Result<TeamRows, NoRow> {
+    /// The tree over these rows, in any order.
+    ///
+    /// # Errors
+    ///
+    /// [`NoRow::Tree`].
+    ///
+    /// Caller: [`TeamState::rows`]; the tests that play a storage that makes up a member.
+    pub fn of(rows: impl IntoIterator<Item = Row>) -> Result<TeamRows, NoRow> {
         let mut rows: Vec<(Hash48, Row)> =
             rows.into_iter().map(|row| (row.id().name(), row)).collect();
         rows.sort_by_key(|(name, _)| *name);
@@ -766,6 +779,7 @@ fn member_row(member: &Member) -> MemberRow {
         id: member.id,
         kind: member.kind,
         role: member.role,
+        role_from: member.role_from,
         state: member.state,
         ends: member.app.as_ref().and_then(|app| app.expires_at),
         out_from: member.out_from,
@@ -832,6 +846,13 @@ impl TeamState {
     ///
     /// Caller: the node, when it signs a head or answers `member_get`; every device of a member.
     pub fn rows(&self) -> Result<TeamRows, NoRow> {
+        TeamRows::of(self.each_row())
+    }
+
+    /// Every row of this state, in no special order.
+    ///
+    /// Caller: [`TeamState::rows`]; the tests that change one of them.
+    pub fn each_row(&self) -> impl Iterator<Item = Row> + '_ {
         let whole = [Row::State(self.state_hash())];
         let members = self.members().map(|member| Row::Member(member_row(member)));
         let devices = self.devices().map(|device| Row::Device(device_row(device)));
@@ -839,13 +860,11 @@ impl TeamState {
         let groups = groups.map(|group| Row::Group(self.row_of(group)));
         let pairs = self.groups().membership_pairs().into_iter();
         let pairs = pairs.filter_map(|(group, member)| self.in_group_row(&group, &member));
-        TeamRows::new(
-            whole
-                .into_iter()
-                .chain(members)
-                .chain(devices)
-                .chain(groups)
-                .chain(pairs.map(Row::InGroup)),
-        )
+        whole
+            .into_iter()
+            .chain(members)
+            .chain(devices)
+            .chain(groups)
+            .chain(pairs.map(Row::InGroup))
     }
 }

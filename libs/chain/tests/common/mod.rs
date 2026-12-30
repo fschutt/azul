@@ -12,7 +12,7 @@ use azlin_chain::{
     RestoreSigner, Restores, Signed, SignedEnds, SignedHead, SignedTime, SpaceHead, StrictTrust,
     TeamHead, RESTORE_RECORD_V1,
 };
-use azlin_regbase::SignerId;
+use azlin_regbase::{MetaGroupId, SignerId};
 use azlin_seams::sim::Rng;
 use azlin_seams::{
     hash48, signing_input, AccountId, ChainSeq, Domain, FakeScheme, Hash48, KeyId, RestoreEpoch,
@@ -370,54 +370,76 @@ impl HeadVerifier for UnsupportedHeadVerifier {
 // What the metadata group signs: the two heads, the time, the ends of the logs
 // ---------------------------------------------------------------------------------------------
 
+/// The second metadata group. Its key signs in this file only for the time.
+pub const OTHER_GROUP: MetaGroupId = MetaGroupId::new(2);
+
+fn other_group_key() -> KeyId {
+    key(0x6b)
+}
+
 /// `says`, signed by the group key under the name of its document.
 pub fn group_signs<T: Document>(says: T) -> Signed<T> {
-    let mut signed = Signed {
-        says,
-        signer: signer_of(&group_key()),
-        signatures: Vec::new(),
-    };
-    let bytes = signed.signed_bytes().expect("a small document");
-    signed.signatures = FakeScheme::sign(&group_key(), &bytes);
-    signed
+    signs(&group_key(), says)
+}
+
+/// `says`, signed by the key of [`OTHER_GROUP`].
+pub fn other_group_signs<T: Document>(says: T) -> Signed<T> {
+    signs(&other_group_key(), says)
+}
+
+fn signs<T: Document>(key: &KeyId, says: T) -> Signed<T> {
+    let text = says.text().expect("a document that somebody may sign");
+    let signature = FakeScheme::sign(key, &signing_input(&T::DOMAIN, &text));
+    Signed::new(says, signer_of(key), signature).expect("its text was just written")
+}
+
+/// Another text with the signature of `signed`: what somebody makes who has no key.
+pub fn forged<T: Document>(signed: &Signed<T>, says: T) -> Signed<T> {
+    Signed::new(says, signed.signer(), signed.signatures().to_vec()).expect("a text")
 }
 
 pub fn signer_of(key: &KeyId) -> SignerId {
     SignerId::from_bytes(*name_of(key).as_bytes())
 }
 
-/// The verifier of the tests over `FakeScheme`: it trusts the group key.
+/// The verifier of the tests over `FakeScheme`. All accounts of the tests belong to the group with the group key.
+/// [`OTHER_GROUP`] has a key of its own.
 pub struct FakeDocuments;
 
 impl FakeDocuments {
-    fn check<T: Document>(document: &Signed<T>) -> Result<(), VerifyError> {
-        if document.signer != signer_of(&group_key()) {
+    fn check<T: Document>(document: &Signed<T>, key: &KeyId) -> Result<(), VerifyError> {
+        if document.signer() != signer_of(key) {
             return Err(VerifyError::BadKey);
         }
         FakeScheme.verify(
             SigAlg::Ed25519,
-            &FakeScheme::public_key(&group_key()),
-            &document.signed_bytes().expect("a document of the tests"),
-            &document.signatures,
+            &FakeScheme::public_key(key),
+            &document.signed_bytes(),
+            document.signatures(),
         )
     }
 }
 
 impl DocumentVerifier for FakeDocuments {
     fn verify_team_head(&self, head: &Signed<TeamHead>) -> Result<(), VerifyError> {
-        FakeDocuments::check(head)
+        FakeDocuments::check(head, &group_key())
     }
 
     fn verify_space_head(&self, head: &Signed<SpaceHead>) -> Result<(), VerifyError> {
-        FakeDocuments::check(head)
+        FakeDocuments::check(head, &group_key())
     }
 
     fn verify_time(&self, time: &Signed<SignedTime>) -> Result<(), VerifyError> {
-        FakeDocuments::check(time)
+        let key = if time.told().group == OTHER_GROUP {
+            other_group_key()
+        } else {
+            group_key()
+        };
+        FakeDocuments::check(time, &key)
     }
 
     fn verify_ends(&self, ends: &Signed<SignedEnds>) -> Result<(), VerifyError> {
-        FakeDocuments::check(ends)
+        FakeDocuments::check(ends, &group_key())
     }
 }
 

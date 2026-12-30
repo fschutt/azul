@@ -23,6 +23,7 @@ use std::path::Path;
 
 use azlin_proto::args;
 use azlin_proto::ladder::{self, Competitors, LadderParams, Margin, Period, Price, Share};
+use azlin_proto::placement::rows::price_row;
 use azlin_proto::placement::sign::MapKey;
 use azlin_proto::prices::{
     self, Book, Capacity, Gate, Ladder, LadderTier, PriceChange, RowRefusal, SignedRow, Sold,
@@ -46,18 +47,6 @@ use super::target::{Target, TargetKind, Targets};
 pub const FILLS: [u32; 4] = [300, 500, 700, 1000];
 
 // ---- reading the signed rows ------------------------------------------------------------------
-
-/// A signed row as Turso lists it; `id` names its key column (`version` or `id`).
-pub(super) fn signed_row(r: &azlin_proto::hrana::Row, id: &str) -> SignedRow {
-    SignedRow {
-        version: u64::try_from(r.i64(id)).unwrap_or(0),
-        body: r.str("body"),
-        hash: r.str("hash"),
-        key_gen: r.opt_i64("key_gen").and_then(|g| u32::try_from(g).ok()),
-        sig: r.opt_str("sig"),
-        created_at: r.i64("created_at"),
-    }
-}
 
 /// Rows of `sql`. A database that lacks the table (or a column of it) refuses and names the way
 /// out (`azctl schema apply`): it is no "nothing signed", no "nothing sold", no "no rates" (X-AR3-N6,
@@ -95,12 +84,12 @@ pub async fn book(ctl: &Ctl, env: &str) -> anyhow::Result<(Book, Vec<RowRefusal>
     .await?;
     let changes = price_rows(
         ctl,
-        "select id, body, hash, key_gen, sig, created_at from price_changes order by id desc limit ?",
+        "select id as version, body, hash, key_gen, sig, created_at from price_changes order by id desc limit ?",
         args![max],
     )
     .await?;
-    let ladders: Vec<SignedRow> = ladders.iter().map(|r| signed_row(&r, "version")).collect();
-    let changes: Vec<SignedRow> = changes.iter().map(|r| signed_row(&r, "id")).collect();
+    let ladders: Vec<SignedRow> = ladders.iter().map(price_row).collect();
+    let changes: Vec<SignedRow> = changes.iter().map(price_row).collect();
     if ladders.is_empty() && changes.is_empty() {
         return Ok((Book::default(), Vec::new()));
     }
@@ -175,7 +164,7 @@ pub async fn competitor_tables(
         return Ok((good, refused));
     }
     let trust = map::own_trust(ctl, env).await?;
-    for r in rows.iter().map(|r| signed_row(&r, "version")) {
+    for r in rows.iter().map(price_row) {
         match prices::verify_competitors(&trust, &r, now()) {
             Ok(c) => good.push(c),
             Err(refusal) => refused.push(RowRefusal {

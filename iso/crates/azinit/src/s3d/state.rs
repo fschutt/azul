@@ -102,6 +102,12 @@ registry! {
     ClusterMap => super::map::MAP_FILE, Merge;
     /// The map keys pinned on first use.
     MapPins => super::map::MAP_PINS_FILE, Move;
+    /// The numbers of the metadata group's keys. `keyholder::Pins` keeps a second copy on the mirror and reads both.
+    GroupKeyPins => super::keyholder::pins::FILE, Move;
+    /// A new identity key of the metadata group, until the signed map names it.
+    GroupIdentity => super::keyholder::identity::FILE, Move;
+    /// The box keys of the other voters, as the signed map names them. The servers are asked again when it is lost.
+    VoterBoxKeys => super::keyholder::others::FILE, Move;
     /// The map-key rows trusted before.
     MapKeys => super::map::MAP_KEYS_FILE, Merge;
     /// The highest release this node ran: every copy counts, the highest wins (R01).

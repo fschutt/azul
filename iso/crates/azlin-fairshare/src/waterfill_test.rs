@@ -61,7 +61,8 @@ fn random(rng: &mut Rng) -> (u64, Vec<Demand>) {
     let demands = (0..accounts)
         .map(|_| demand(rng.below(most), 1 + rng.below(1000) as u32))
         .collect::<Vec<_>>();
-    let capacity = rng.below(most.saturating_mul(1 + rng.below(accounts)));
+    let times = 1 + rng.below(accounts);
+    let capacity = rng.below(most.saturating_mul(times));
     (capacity, demands)
 }
 
