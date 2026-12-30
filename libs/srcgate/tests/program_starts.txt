@@ -98,8 +98,6 @@
 1 libs/azci/src/service.rs
 1 libs/azci/src/ssh_kex.rs
 1 libs/azci/src/system.rs
-2 libs/azproxy/src/acme.rs
-2 libs/azproxy/src/lock.rs
 1 libs/azrun/src/child.rs
 1 libs/azrun/src/functions/direct.rs
 1 libs/azrun/src/functions/host.rs
