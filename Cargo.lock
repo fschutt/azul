@@ -1481,7 +1481,6 @@ name = "azlin-companion"
 version = "0.1.0"
 dependencies = [
  "azlin-app-identity",
- "azlin-appkit",
  "azlin-fonts-calmet",
  "azlin-qr-read",
  "azlin-review-link",
