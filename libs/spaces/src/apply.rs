@@ -39,6 +39,7 @@ use azlin_seams::{
     Stamp,
 };
 use azlin_space_log::{KeyChange, Position, UpTo};
+use azlin_teamlog::Heads;
 
 use crate::admit::{admit, check_chain, AccountView, SignerFacts, SpaceRefusal};
 use crate::epochs::EpochRecord;
@@ -1084,9 +1085,10 @@ pub enum ReplayRefusal {
 /// the glue replays step by step with the facts as of each entry instead, and calls `admit` and `apply`
 /// itself, and [`crate::settle_to_head`] at the end.
 ///
-/// `head` is the time of the signed head that covers the entries. An entry that lies after it is refused
-/// ([`SpaceRefusal::AfterHead`]). The state stands at the time of the newest entry: [`crate::settle`] brings it to the
-/// time of the head.
+/// `heads` has the time of the signed head that covers the entries, and the newest head that this device has seen before.
+/// An entry that does not lie between them is refused ([`crate::fits_the_heads`]). A [`Stamp`] alone is the first one of
+/// the two, for whoever has never seen another. The state stands at the time of the newest entry: [`crate::settle`]
+/// brings it to the time of the head.
 ///
 /// Implements planning/architecture.md section 5.9 ("the chain authenticates itself, any copy can
 /// restore it") and section 12 E1 (every device runs its own check).
@@ -1098,12 +1100,14 @@ pub fn replay(
     account: AccountId,
     steps: Vec<ReplayStep>,
     view: &dyn AccountView,
-    head: Stamp,
+    heads: impl Into<Heads>,
 ) -> Result<SpaceState, ReplayRefusal> {
+    let heads = heads.into();
     let mut state = SpaceState::new(space, account);
     for step in steps {
-        let at = step.proposal.entry().text.seq;
-        let admitted = waits::came_before(step.now, head)
+        let text = &step.proposal.entry().text;
+        let at = text.seq;
+        let admitted = waits::fits_the_heads(text, step.now, heads)
             .and_then(|()| admit(&state, &step.proposal, &step.who, view, step.now))
             .map_err(|why| ReplayRefusal::Refused { at, why })?;
         let effects = apply(&mut state, admitted);
