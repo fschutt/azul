@@ -2,6 +2,7 @@
 
 use azlin_creds::refresh::{RefreshAnswerWire, RefreshRequest};
 use azlin_regbase::{Exporter, LeaderTime};
+use azlin_session::Issuers;
 use azlin_wire::{
     claimed::Claimed,
     limits::DOCUMENT_MOST,
@@ -38,7 +39,11 @@ pub trait Renewal: Send + Sync + 'static {
     fn question(&self, exporter: &Exporter) -> Result<RefreshRequest, NoCredential>;
 
     /// Takes the answer to the last question, a refusal too, and writes the new credential down before it returns.
-    fn answered(&self, answer: RefreshAnswerWire) -> Renewed<Self::Answered>;
+    ///
+    /// `issuers` says whether the storage has given out a credential, by the newest map that this device has. A server that somebody has
+    /// taken over could send one that it made up, with a time that makes each true one look old.
+    fn answered(&self, answer: RefreshAnswerWire, issuers: &dyn Issuers)
+        -> Renewed<Self::Answered>;
 }
 
 /// What an answer was worth to a [`Renewal`].
@@ -96,8 +101,12 @@ impl Client {
                     Err(why) => return Err(why.into_not_done()),
                 };
                 let answer = RefreshAnswerWire::decode(&body).map_err(odd_after_a_write)?;
+                // The keys that count stand in the newest map, and this server may just have named one that this device does not have.
+                self.bring_map_as_stranger().await?;
+                let keys = self.chart.groups().ok_or(NotDone::NoMapYet)?;
                 let takes = Arc::clone(&renewal);
-                let taken = self.tasks.blocking(move || takes.answered(answer)).await;
+                let taken = self.tasks.blocking(move || takes.answered(answer, &keys));
+                let taken = taken.await;
                 match taken.map_err(|_| NotDone::Stopped)? {
                     Renewed::Over(answered) => {
                         self.pool.forget_links();

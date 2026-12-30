@@ -158,7 +158,7 @@ fn a_recovering_credential_stands_alone() {
 }
 
 /// The claims as the registry hands them to the issuer.
-fn granted(c: CredentialClaims) -> GrantClaims {
+pub fn granted(c: CredentialClaims) -> GrantClaims {
     GrantClaims {
         account: c.account,
         member: c.member,

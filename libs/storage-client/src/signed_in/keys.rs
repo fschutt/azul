@@ -8,6 +8,7 @@
 
 use std::{collections::BTreeMap, fmt, iter::successors};
 
+use azlin_groupkeys::KeyRing;
 use azlin_keys::strong::{
     person::open_person_keys,
     space::{open_space_keys, NamedSpaceKey, SpaceKey},
@@ -26,13 +27,18 @@ use super::team::TeamLog;
 
 /// The keys of a person with which envelopes of a space are opened, the newest first. An older one is needed as long as
 /// nobody has sealed the key of the space to the newer one.
+///
+/// Whoever is in a space through a group opens it with the key of that group. Example: "Plans" is shared with "Sales",
+/// and Ben is in "Sales". The key of "Plans" is sealed to the key of "Sales", and that one is sealed to Ben.
 pub struct OpensWith {
     member: MemberId,
     keys: Vec<StrongKeys>,
+    groups: KeyRing,
 }
 
 impl OpensWith {
-    /// `keys` are those that [`read_person`](super::read_person) gave.
+    /// `keys` are those that [`read_person`](super::read_person) gave. The keys of the groups come in with
+    /// [`read_groups`](crate::new_keys::read_groups).
     ///
     /// # Errors
     ///
@@ -45,7 +51,26 @@ impl OpensWith {
         Ok(OpensWith {
             member,
             keys: keys.collect::<Result<_, StrongError>>()?,
+            groups: KeyRing::new(),
         })
+    }
+
+    /// The same person with the keys of her groups.
+    pub(crate) fn with_groups(self, groups: KeyRing) -> OpensWith {
+        OpensWith { groups, ..self }
+    }
+
+    pub(crate) const fn member(&self) -> MemberId {
+        self.member
+    }
+
+    pub(crate) const fn groups(&self) -> &KeyRing {
+        &self.groups
+    }
+
+    /// The keys of the person alone.
+    pub(crate) fn own_secrets(&self) -> Vec<&KemSecret> {
+        self.keys.iter().map(StrongKeys::kem_secret).collect()
     }
 }
 
@@ -53,9 +78,10 @@ impl fmt::Debug for OpensWith {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(
             f,
-            "OpensWith({}, {} keys, ***)",
+            "OpensWith({}, {} keys, {} of groups, ***)",
             self.member,
-            self.keys.len()
+            self.keys.len(),
+            self.groups.len()
         )
     }
 }
@@ -87,8 +113,8 @@ pub struct SpaceKeys {
 }
 
 impl SpaceKeys {
-    /// Opens what `space_key_get` gave for `KeysOf::Space`. An envelope that does not open is passed over: it is for a
-    /// group, or somebody has damaged it, and then the key is missing.
+    /// Opens what `space_key_get` gave for `KeysOf::Space`. An envelope that does not open is passed over: it is for
+    /// somebody else, or somebody has damaged it, and then the key is missing.
     ///
     /// # Errors
     ///
@@ -111,7 +137,8 @@ impl SpaceKeys {
             });
         let named: Vec<NamedSpaceKey> = named.collect();
         let stored = wraps_of(&policy, wraps, &KeyOf::Space { space });
-        let mine: Vec<&KemSecret> = person.keys.iter().map(StrongKeys::kem_secret).collect();
+        let mut mine = person.own_secrets();
+        mine.extend(person.groups.secrets());
         let opened = open_space_keys(&policy, &named, &stored, &mine)?;
         // Whose device it was that sealed another key, when nobody has sealed the right one.
         let wrong = opened.failed.iter().filter(|failed| {

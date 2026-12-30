@@ -1,0 +1,15 @@
+# row: h-an-old-hold-takes-no-place
+# why: a device that somebody has let in counts for nothing once its last day is a week ago, so more devices come in than may wait
+# killers: azlin-registry:s9c_06_a_device_that_was_let_in_keeps_its_place
+diff --git a/iso/crates/azlin-registry/src/devices/enroll.rs b/iso/crates/azlin-registry/src/devices/enroll.rs
+--- a/iso/crates/azlin-registry/src/devices/enroll.rs
++++ b/iso/crates/azlin-registry/src/devices/enroll.rs
+@@ -56,7 +56,7 @@
+ 
+ /// Whether nobody has let this device in for longer than [`PENDING_BEGIN_TTL`]. On the last day of that time it is not so yet.
+ pub(super) fn is_stale_begin(row: &DeviceRow, today: DayStart) -> bool {
+-    match (row.state, row.hold_until) {
++    match (row.state, None::<LeaderTime>) {
+         (DeviceState::Pending, None) => match row.last_seen.plus_days(PENDING_BEGIN_TTL) {
+             Some(lapses) => lapses < today,
+             None => false,

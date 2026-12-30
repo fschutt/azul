@@ -310,7 +310,11 @@ fn ends_of(
     }
 }
 
-fn signed(text: &EntryText, me: &OwnDevice, ent: &mut dyn Entropy) -> Result<SpaceEntry, NoNewKey> {
+pub(crate) fn signed(
+    text: &EntryText,
+    me: &OwnDevice,
+    ent: &mut dyn Entropy,
+) -> Result<SpaceEntry, NoNewKey> {
     let written = write_entry(text).map_err(|_| NoNewKey::TooLong)?;
     let signatures = me
         .signing_key()?
@@ -326,7 +330,7 @@ fn signed(text: &EntryText, me: &OwnDevice, ent: &mut dyn Entropy) -> Result<Spa
 }
 
 /// The list as it stands when the servers take this entry now.
-fn with(
+pub(crate) fn with(
     lists: &JustRead<'_>,
     text: &EntryText,
     entry: &SpaceEntry,
@@ -343,7 +347,7 @@ fn with(
 }
 
 /// The envelopes with this key, as messages carry them.
-fn sealed(
+pub(crate) fn sealed(
     lists: &JustRead<'_>,
     key: &SpaceKey,
     older: OlderKey<'_>,
@@ -380,7 +384,7 @@ fn sealed(
 }
 
 /// The envelopes in messages of at most 1,000.
-fn in_parts(wraps: Vec<WrappedKey>) -> Result<Vec<NewWraps>, NoNewKey> {
+pub(super) fn in_parts(wraps: Vec<WrappedKey>) -> Result<Vec<NewWraps>, NoNewKey> {
     let parts = wraps.chunks(ENVELOPES_MOST as usize).map(|part| {
         let keys = List::new(part.to_vec())?;
         Some(NewWraps { keys })
