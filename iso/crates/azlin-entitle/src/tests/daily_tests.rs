@@ -4,9 +4,7 @@
 use std::collections::HashSet;
 
 use super::*;
-use crate::{
-    daily_pass, AccountStore, DuePage, EntState, LedgerError, PageToken, StoreError, MAX_PAGE,
-};
+use crate::{daily_pass, AccountStore, DuePage, LedgerError, PageToken, StoreError, MAX_PAGE};
 
 /// Runs the whole pass for `today`, handing every draft over (marking it), and returns the drafts.
 fn run_pass(l: &mut Ledger<'_, MemStore, PlanTable>, today: u32) -> Vec<crate::EntitlementDraft> {
@@ -44,7 +42,7 @@ fn n8_the_daily_pass_lapses_an_unpaid_account_once() {
     let drafts = run_pass(&mut l, 1031);
     assert_eq!(drafts.len(), 1);
     let lapsed = &drafts[0];
-    assert_eq!(lapsed.state, EntState::Lapsed);
+    assert_eq!(lapsed.state, EntitlementState::Lapsed);
     assert_eq!(
         (lapsed.version, lapsed.period_until, lapsed.issued_at),
         (2, Some(day(1030)), day(1031))
@@ -65,7 +63,7 @@ fn n8_the_daily_pass_lapses_an_unpaid_account_once() {
         .unwrap();
     assert_eq!(
         (paid.state, paid.version, paid.period_until),
-        (EntState::Active, 3, Some(day(1530)))
+        (EntitlementState::Active, 3, Some(day(1530)))
     );
     l.handed_over(&acct(1), 3).unwrap();
     assert!(run_pass(&mut l, 1530).is_empty());
@@ -74,7 +72,7 @@ fn n8_the_daily_pass_lapses_an_unpaid_account_once() {
     let again = run_pass(&mut l, 1531);
     assert_eq!(
         (again.len(), again[0].version, again[0].state),
-        (1, 4, EntState::Lapsed)
+        (1, 4, EntitlementState::Lapsed)
     );
 }
 
@@ -136,7 +134,7 @@ fn n8_a_draft_that_was_never_handed_over_comes_out_again_and_a_lapse_supersedes_
     l.apply(day(1000), grant(2, "P1", 30, 2)).unwrap();
     let page = daily_pass(&mut l, day(1100), PageToken::START).unwrap();
     let lapse = page.drafts.iter().find(|d| d.account == acct(2)).unwrap();
-    assert_eq!((lapse.version, lapse.state), (2, EntState::Lapsed));
+    assert_eq!((lapse.version, lapse.state), (2, EntitlementState::Lapsed));
 }
 
 #[test]
@@ -170,7 +168,7 @@ fn n9_the_daily_pass_is_paged_and_bounded() {
                 visited.insert(draft.account),
                 "every due account is visited exactly once"
             );
-            assert_eq!((draft.version, draft.state), (2, EntState::Lapsed));
+            assert_eq!((draft.version, draft.state), (2, EntitlementState::Lapsed));
         }
         match done.next {
             Some(next) => page = next,
@@ -277,7 +275,7 @@ fn n9_a_store_failure_in_the_middle_of_a_page_ends_it_and_what_was_written_is_ow
     assert!(page
         .drafts
         .iter()
-        .all(|d| d.version == 2 && d.state == EntState::Lapsed));
+        .all(|d| d.version == 2 && d.state == EntitlementState::Lapsed));
     let versions: Vec<u64> = l.store().inner.iter().map(|(_, s)| s.version).collect();
     assert_eq!(versions, vec![2; 5], "no account was lapsed twice");
 }

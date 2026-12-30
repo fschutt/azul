@@ -130,7 +130,7 @@ fn k12_signer_round_trip() {
     )
     .unwrap();
     let message = b"entitlement bytes";
-    let domain = &domain("azlin-entitlement-v2");
+    let domain = &domain("azlin-entitlement-v3");
     let sig = pay.sign(domain, message).unwrap();
     let id = pay.key_id();
     let verify = |id: &SignerId, domain: &Domain, message: &[u8], sig: &SignatureSet| {
