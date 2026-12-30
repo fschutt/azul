@@ -3,9 +3,10 @@
 use super::check::Expected;
 use super::hierarchy::{group_ctx, new_group_key};
 use super::person::PersonKey;
+use super::request::request_ctx;
 use super::space::{first_space_key, next_space_key, DedupChoice, NamedSpaceKey};
 use super::*;
-use crate::ids::{ChainSeq, Epoch, GroupId, MemberId, SpaceId};
+use crate::ids::{ChainSeq, Epoch, GroupId, MemberId, RequestId, SpaceId};
 use crate::seam::SeededEntropy;
 
 fn ent(seed: u64) -> SeededEntropy {
@@ -20,6 +21,7 @@ fn person_key(number: u32, seed: u64) -> PersonKey {
 }
 
 /// Every kind of envelope: what it says about key 1, about key 2, and about another key 2 whose entry was refused.
+/// A file request has one key for life: here they are three requests.
 fn every_kind(to: KeyId) -> Vec<(&'static str, [Ctx; 3])> {
     let (key, older) = (WrapName::Key { epoch: Epoch::FIRST, to }, WrapName::Older { epoch: Epoch::FIRST, to });
     let anna = MemberId::from_bytes([7; 16]);
@@ -32,12 +34,17 @@ fn every_kind(to: KeyId) -> Vec<(&'static str, [Ctx; 3])> {
     let first = first_space_key(&SpaceId::from_bytes([9; 16]), &mut ent(7)).expect("a key");
     let next = |seed: u64| next_space_key(&first, DedupChoice::Carry, &mut ent(seed)).expect("a key");
     let spaces = [NamedSpaceKey::of(&first), NamedSpaceKey::of(&next(8)), NamedSpaceKey::of(&next(9))];
+    let requests = [(1, 10), (2, 11), (2, 12)].map(|(id, seed)| {
+        let (public, _) = new_group_key(STRONG_SUITE, &mut ent(seed)).expect("a key");
+        request_ctx(&RequestId::from_bytes([id; 16]), &KeyId::of_kem(&public))
+    });
     vec![
         ("person", persons.clone().map(|named| named.ctx(&anna, &key))),
         ("older-person", persons.map(|named| named.ctx(&anna, &older))),
         ("group", groups),
         ("space", spaces.map(|named| named.ctx(&key))),
         ("older-space", spaces.map(|named| named.ctx(&older))),
+        ("request", requests),
     ]
 }
 
@@ -92,6 +99,7 @@ fn there_is_one_text_for_each_and_every_other_is_refused() {
 
     let (id, key) = ("ab".repeat(16), "cd".repeat(32));
     assert!(Ctx::parse(&format!("space/{id}/3/{key}")).is_some());
+    assert!(Ctx::parse(&format!("request/{id}/1/{key}")).is_some());
     for text in [
         String::new(),
         format!("space/{id}/3"),
@@ -107,6 +115,7 @@ fn there_is_one_text_for_each_and_every_other_is_refused() {
         format!("space/{id}/3/{id}"),
         format!(" space/{id}/3/{key}"),
         format!("member/{id}/key"),
+        format!("request/{id}/2/{key}"),
     ] {
         assert_eq!(Ctx::parse(&text), None, "{text}");
     }

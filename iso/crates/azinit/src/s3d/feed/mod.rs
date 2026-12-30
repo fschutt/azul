@@ -14,11 +14,12 @@
 //!
 //! Two kinds of changes are read:
 //!
-//! - *Objects.* The version of an object is the number of its entry in the log. A new head, a pack and a file
-//!   that came in through a file request are found in the table of the objects itself, and whoever writes one
-//!   has to tell nobody.
-//! - *What the registry says*: a device was taken out, a space has a new key. Such an event is one row of the
-//!   table `feed`, written in the transaction of its entry ([`rows::write`]).
+//! - *Objects.* The version of an object is the number of its entry in the log. A pack, and a file that came in
+//!   through a file request, are found in the table of the objects itself, and whoever writes one has to tell
+//!   nobody.
+//! - *What the registry says*: a space has a new head or a new key, a device was taken out. Such an event is one
+//!   row of the table `feed`, written in the transaction of its entry ([`rows::write`]). Most of them follow from
+//!   the rows that an order writes (`azlin_registry::events::from_changes`), so no order can forget them.
 //!
 //! # The place
 //!
@@ -60,7 +61,7 @@ pub enum Scope {
 pub enum Part {
     /// The space has a new head.
     Head,
-    /// The table `feed` has a new row.
+    /// The table `feed` has another new row about it.
     Rows,
     /// A file came in through a file request.
     Drops,

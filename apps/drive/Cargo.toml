@@ -19,6 +19,10 @@ publish = false
 # Asks all day whether the servers of a storage are there, and the page shows which one is silent.
 azlin-client = { path = "../../libs/storage-client" }
 azlin-contract = { path = "../../libs/contract" }
+# The accounts of storages over azlin/1 (src/accounts.rs, src/storage_page.rs): the TLS of the client, the kind of an account, the voucher.
+azlin-tls = { path = "../../libs/tls", features = ["quic"], optional = true }
+azlin-seams = { path = "../../libs/seams", optional = true }
+azlin-wire = { path = "../../libs/wire", optional = true }
 # The id, the names and the icon of the app at run time, from its app.toml and icon.png.
 azlin-app-identity = { path = "../../libs/app-identity" }
 azul = { path = "../../dll", package = "azul-dll", default-features = false, features = ["link-dynamic"] }
@@ -85,6 +89,8 @@ azlin-bridge = { path = "../bridge", features = ["os-keyring"] }
 ctor = "1.0"
 
 [dev-dependencies]
+# Why the servers do not take a computer any more (accounts_test.rs).
+azlin-session = { path = "../../libs/session" }
 # Child processes, named pipes and signals for the tests, so that they need no program of the computer that runs them.
 azlin-testroom = { path = "../../libs/testroom" }
 # The one temporary folder for tests (azul_storage::testing::TempDir), and the keyring a test reaches
@@ -121,7 +127,7 @@ fake-providers = ["azlin-pay/fake-providers"]
 # Azlin drive opens through azlin-storage's AutoEncrypted and the drive index; a NEW Azlin drive
 # is encrypted as it is made (its keys, the recovery sheet); an older plaintext one keeps
 # opening and its menu offers "Encrypt this drive" (the files moved into the encryption).
-encryption = ["azlin-storage/encryption", "azlin-cloud-kit/encryption"]
+encryption = ["azlin-storage/encryption", "azlin-storage/runtime", "azlin-cloud-kit/encryption", "azlin-cloud-kit/space", "dep:azlin-tls", "dep:azlin-seams", "dep:azlin-wire"]
 # The phone sheet's Share row (src/share.rs): `CallbackInfo::share(ShareRequest)` and `can_share()` of the
 # platform's share sheet (WP-F's, on master): on by default, a desktop answers `can_share()` with false and shows
 # no Share row; the calls are marked `WP-F share`.

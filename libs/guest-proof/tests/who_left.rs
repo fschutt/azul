@@ -63,6 +63,62 @@ fn a_guest_who_left_his_company_is_out() {
     assert!(who.due.is_empty() && who.not_known.is_empty());
 }
 
+/// Carol and Dora are guests of one company. Carol was asked about first, and then she leaves. The next answer is
+/// about Dora and brings a newer head. Until somebody asks again nobody knows whether Carol is still there, and she
+/// gets no new key meanwhile.
+#[test]
+fn an_answer_about_somebody_else_does_not_keep_a_guest_in() {
+    let servers = Servers::default();
+    let ours = Company::new(1);
+    let mut theirs = Company::new(2);
+    theirs.lets_in(1, 3, Role::Member, &[]);
+    theirs.lets_in(1, 4, Role::Member, &[]);
+    let mut folder = Folder::of(&ours);
+    folder.lets_in_guest(&ours, &theirs, 3);
+    folder.lets_in_guest(&ours, &theirs, 4);
+    let logs = [ours.state()];
+    let mut anna = Phone::of(&servers, &theirs);
+    anna.asks(&theirs, &whose(3)).expect("a right answer");
+    assert_eq!(anna.knows.member(&member(3)), Read::Known(Belongs::Yes));
+    let nobody = who(9);
+    anna.asks(&theirs, &nobody).expect("a right answer");
+    assert_eq!(anna.knows.member(&member(9)), Read::NotThere);
+
+    let working = theirs.place().seq;
+    theirs.takes_out(3);
+    anna.asks(&theirs, &whose(4)).expect("a right answer");
+    let not_known = Read::NotKnown(Why::NoAnswer);
+    assert_eq!(anna.knows.member(&member(3)), not_known);
+    assert_eq!(anna.knows.member(&member(9)), not_known);
+    assert_eq!(anna.knows.member(&member(4)), Read::Known(Belongs::Yes));
+    let named = [(&theirs, working)];
+    let who = folder.who_left(&logs, &[&anna.knows], &named, theirs.now());
+    assert_eq!(who.not_known, [(theirs.account(), member(3))]);
+    assert!(who.due.is_empty());
+
+    anna.asks(&theirs, &whose(3)).expect("a right answer");
+    let who = folder.who_left(&logs, &[&anna.knows], &named, theirs.now());
+    assert_eq!(who.due.len(), 1);
+}
+
+/// The same without a new entry: the order that takes Carol out waited for two days and counts since a minute ago.
+#[test]
+fn somebody_who_was_there_eleven_minutes_ago_is_not_known() {
+    let servers = Servers::default();
+    let mut theirs = Company::new(2);
+    theirs.lets_in(1, 3, Role::Member, &[]);
+    theirs.lets_in(1, 4, Role::Member, &[]);
+    let mut anna = Phone::of(&servers, &theirs);
+    anna.asks(&theirs, &whose(3)).expect("a right answer");
+    theirs.waits(9 * MINUTE);
+    anna.asks(&theirs, &whose(4)).expect("a right answer");
+    assert_eq!(anna.knows.member(&member(3)), Read::Known(Belongs::Yes));
+    theirs.waits(2 * MINUTE);
+    anna.asks(&theirs, &whose(4)).expect("a right answer");
+    let not_known = Read::NotKnown(Why::NoAnswer);
+    assert_eq!(anna.knows.member(&member(3)), not_known);
+}
+
 /// A storage that somebody has broken into keeps the answer from yesterday, in which Carol is still there.
 #[test]
 fn an_old_answer_brings_nobody_back() {

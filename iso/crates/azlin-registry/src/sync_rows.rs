@@ -218,7 +218,7 @@ pub struct Lock {
 }
 
 /// The locks on one object, one of each kind. A strict lock for a year does not make a softer one for ten years stricter.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Locks {
     pub governance: Option<LeaderTime>,
     pub compliance: Option<LeaderTime>,
@@ -228,6 +228,13 @@ pub struct Locks {
 }
 
 impl Locks {
+    /// An object without a lock.
+    pub const NONE: Locks = Locks {
+        governance: None,
+        compliance: None,
+        shorter: None,
+    };
+
     /// Until when nobody may delete the object. `None`: no lock counts at `now`.
     #[must_use]
     pub fn until(&self, now: LeaderTime) -> Option<LeaderTime> {
@@ -310,7 +317,7 @@ impl ObjectRow {
             by_head: ByHead::Never,
             links: 0,
             log: None,
-            locks: Locks::default(),
+            locks: Locks::NONE,
             holds: 0,
             gone: Gone::No,
         }

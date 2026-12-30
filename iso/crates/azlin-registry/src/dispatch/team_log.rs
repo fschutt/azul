@@ -29,7 +29,7 @@ pub mod state;
 
 use std::sync::Arc;
 
-use azlin_regbase::{AccountId, Again};
+use azlin_regbase::{AccountId, Again, MemberId};
 use azlin_seams::{ChainSeq, Hash48};
 use azlin_teamlog as log;
 use azlin_teamlog::{
@@ -37,7 +37,7 @@ use azlin_teamlog::{
     TrustedKeys,
 };
 use azlin_wire::head::Header;
-use azlin_wire::verbs::{Adding, EntryAdded, TeamChange, TeamEntry, TeamLogAppend};
+use azlin_wire::verbs::{EntryAdded, TeamChange, TeamEntry};
 
 pub use recent::RecentTeams;
 pub use refused::NotAdded;
@@ -58,16 +58,33 @@ const _: () = assert!(
     "the longest entry of a message does not fit into a row"
 );
 
-/// A change of the team log, as it came in the message.
+/// As whom somebody writes into the log: `Adding` of the message, without the secret of an invitation. An order lies in the log of every
+/// server, and whoever reads the secret there could open an account with it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AddsAs {
+    /// He has a credential of the account.
+    Member,
+    /// He has an open invitation, and this is his first change.
+    Invited {
+        /// The one who was invited.
+        member: MemberId,
+    },
+    /// The account has no entry yet.
+    First {
+        /// The hash of the secret, when the operator has invited somebody to open an account.
+        invitation: Option<Hash48>,
+    },
+    /// He came back with his paper or with two of his contacts, and this change brings his new device.
+    Recovering,
+}
+
+/// A change of the team log.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Append {
     /// The account whose log it is: that of the credential, or the one that a new device names.
     pub account: AccountId,
-    /// As whom somebody sent it. The door has taken the secret of an invitation out of it.
-    pub asked: TeamLogAppend,
-    /// The hash of that secret, for the first change of an account to which the operator has invited somebody. The secret itself would lie
-    /// in the log of every server.
-    pub invitation: Option<Hash48>,
+    /// As whom somebody sent it.
+    pub by: AddsAs,
     /// The entries, the wrapped keys, the note.
     pub change: TeamChange,
 }
@@ -77,7 +94,7 @@ pub struct Append {
 pub enum TeamLogCmd {
     /// `team_log_append`.
     Append(Append),
-    /// `device_remove`. It is the same order, and the door has looked that its entries take a device out and do nothing else.
+    /// `device_remove`. Its entries take a device out and do nothing else ([`takes_out_only`]).
     DeviceRemove(Append),
 }
 
@@ -95,14 +112,21 @@ variants_in_bytes! { TeamLogCmd {
     2 => DeviceRemove(change),
 } }
 
-fields_in_bytes! { Append { account, asked, invitation, change } }
+variants_in_bytes! { AddsAs {
+    1 => Member,
+    2 => Invited { member },
+    3 => First { invitation },
+    4 => Recovering,
+} }
+
+fields_in_bytes! { Append { account, by, change } }
 
 variants_in_bytes! { TeamLogReply {
     1 => Added(added),
     2 => Refused(why),
 } }
 
-messages_in_bytes! { TeamLogAppend, TeamChange, EntryAdded }
+messages_in_bytes! { TeamChange, EntryAdded }
 
 impl Order for TeamLogCmd {
     type Reply = TeamLogReply;
@@ -115,9 +139,7 @@ impl Order for TeamLogCmd {
     }
 
     fn account(&self) -> AccountId {
-        match self {
-            TeamLogCmd::Append(change) | TeamLogCmd::DeviceRemove(change) => change.account,
-        }
+        self.change().account
     }
 
     /// One change can have several entries, and each of them needs something else of the account ([`needs_of`]).
@@ -130,12 +152,32 @@ impl Order for TeamLogCmd {
         view: &impl RegistryRead,
         entry: &Entry<'_>,
     ) -> Result<Applied<TeamLogReply>, ApplyError> {
-        let (TeamLogCmd::Append(change) | TeamLogCmd::DeviceRemove(change)) = self;
-        match append(view, entry, change) {
+        match append(view, entry, self) {
             Ok(applied) => Ok(applied),
             Err(Stop::Refused(why)) => Ok(Applied::nothing(TeamLogReply::Refused(why))),
             Err(Stop::Failed(why)) => Err(why),
         }
+    }
+}
+
+impl TeamLogCmd {
+    /// The change, whichever message brought it.
+    #[must_use]
+    pub const fn change(&self) -> &Append {
+        match self {
+            TeamLogCmd::Append(change) | TeamLogCmd::DeviceRemove(change) => change,
+        }
+    }
+
+    /// Whether the entries are what the message says. The door asks it too, so that such an order never comes to the group.
+    ///
+    /// # Errors
+    ///
+    /// They are something else, or the bytes are no entries of this account.
+    ///
+    /// Caller: the server that somebody sends the message to.
+    pub fn says_what_it_is(&self) -> Result<(), NotAdded> {
+        says_what_it_is(self, &read(self.change())?)
     }
 }
 
@@ -273,13 +315,44 @@ fn read(change: &Append) -> Result<Vec<Sent>, NotAdded> {
     change.change.entries.as_slice().iter().map(one).collect()
 }
 
+/// Whether these orders do what the message `device_remove` is for: the first one takes devices out, and the next key of the person can come
+/// behind it.
+///
+/// Anna locks her phone from her laptop. Both entries go in with one change, so there is no moment in which the phone is out and the newest
+/// key is one that it has. When she signs out on the laptop itself, there is no second entry: the laptop would know the key that it makes.
+///
+/// Whose key it is and whether it is the next one says `admit`. A change that takes a device out and lets another one in goes through the
+/// message for the whole log.
+#[must_use]
+pub fn takes_out_only(ops: &[&Op]) -> bool {
+    matches!(
+        ops,
+        [Op::DeviceRemove { .. }] | [Op::DeviceRemove { .. }, Op::MemberRekey { .. }]
+    )
+}
+
 /// The door has let somebody in because of what the message says, for example without a credential because he names an invitation. So the
 /// entries have to say the same.
-fn says_what_it_is(change: &Append, sent: &[Sent]) -> Result<(), NotAdded> {
+fn says_what_it_is(cmd: &TeamLogCmd, sent: &[Sent]) -> Result<(), NotAdded> {
+    let is_so = match cmd {
+        TeamLogCmd::Append(change) => signed_by_whom_it_says(&change.by, sent)?,
+        TeamLogCmd::DeviceRemove(change) => {
+            let ops: Vec<&Op> = sent.iter().map(|one| &one.raw.op).collect();
+            takes_out_only(&ops) && signed_by_whom_it_says(&change.by, sent)?
+        }
+    };
+    if is_so {
+        Ok(())
+    } else {
+        Err(NotAdded::NotWhatItSays)
+    }
+}
+
+fn signed_by_whom_it_says(by: &AddsAs, sent: &[Sent]) -> Result<bool, NotAdded> {
     let first = sent.first().ok_or(NotAdded::NoEntry)?;
     let all_signed_by = |signer: Signer| sent.iter().all(|one| one.raw.signer == signer);
-    let is_so = match change.asked.adding {
-        Adding::Member => sent.iter().all(|one| {
+    Ok(match by {
+        AddsAs::Member => sent.iter().all(|one| {
             let of_a_member = match one.raw.signer {
                 Signer::Device(_) | Signer::DelegateKey(_) | Signer::PaymentsKey => true,
                 Signer::Recovery { .. } => false,
@@ -287,34 +360,23 @@ fn says_what_it_is(change: &Append, sent: &[Sent]) -> Result<(), NotAdded> {
             let begins = matches!(one.raw.op, Op::Genesis { .. } | Op::MemberJoin { .. });
             of_a_member && !begins
         }),
-        Adding::First { account, .. } => {
-            let own = match first.raw.op {
-                Op::Genesis { device, .. } => all_signed_by(Signer::Device(device)),
-                _ => false,
-            };
-            own && account == change.account
-        }
-        Adding::Invited { account, member } => {
-            let own = match first.raw.op {
-                Op::MemberJoin {
-                    member: joins,
-                    device,
-                    ..
-                } => joins == member && all_signed_by(Signer::Device(device)),
-                _ => false,
-            };
-            own && account == change.account
-        }
-        Adding::Recovering => match first.raw.signer {
+        AddsAs::First { .. } => match first.raw.op {
+            Op::Genesis { device, .. } => all_signed_by(Signer::Device(device)),
+            _ => false,
+        },
+        AddsAs::Invited { member } => match first.raw.op {
+            Op::MemberJoin {
+                member: joins,
+                device,
+                ..
+            } => joins == *member && all_signed_by(Signer::Device(device)),
+            _ => false,
+        },
+        AddsAs::Recovering => match first.raw.signer {
             by @ Signer::Recovery { .. } => all_signed_by(by),
             Signer::Device(_) | Signer::DelegateKey(_) | Signer::PaymentsKey => false,
         },
-    };
-    if is_so {
-        Ok(())
-    } else {
-        Err(NotAdded::NotWhatItSays)
-    }
+    })
 }
 
 /// Where a change stands beside the newest entry of the log.
@@ -398,15 +460,16 @@ fn trusted_keys(view: &impl RegistryRead, entry: &Entry<'_>) -> Result<TrustedKe
 fn append(
     view: &impl RegistryRead,
     entry: &Entry<'_>,
-    change: &Append,
+    cmd: &TeamLogCmd,
 ) -> Result<Applied<TeamLogReply>, Stop> {
     let now = entry.ctx.now;
+    let change = cmd.change();
     let account = change.account;
     if view.account(&account)?.is_none() {
         return Err(NotAdded::NoAccount.into());
     }
     let sent = read(change)?;
-    says_what_it_is(change, &sent)?;
+    says_what_it_is(cmd, &sent)?;
 
     // A device that sends again because the answer got lost hears that it stands there, also when the account takes no change any more.
     let end = view.log_end(&account, &LogOf::Team)?;
@@ -426,8 +489,8 @@ fn append(
     let mut state = begin(view, entry, &account, mark.as_ref(), end.as_ref())?;
     let mut rows = Rows::new(view, entry.ctx, account);
     // What waited until now counts first. Example: Bob was to be out from ten o'clock on. At eleven he sends an entry, and the regular
-    // work has not come to this account yet.
-    due::catch_up(&mut rows, &mut state, now)?;
+    // work has not come to this account yet. When one of these orders does not fit to the tables, that says nothing against the change here.
+    due::catch_up(&mut rows, &mut state, now).map_err(due::of_the_tables)?;
 
     let raw: Vec<RawEntry> = sent.iter().map(|one| one.raw.clone()).collect();
     check_change(&state, &raw, now).map_err(NotAdded::from)?;
