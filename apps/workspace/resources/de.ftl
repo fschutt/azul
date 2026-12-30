@@ -350,7 +350,6 @@ azworkspace-groups-rule-devices = Geräte pro Person
 azworkspace-groups-rule-signin = Dauer einer Anmeldung
 azworkspace-groups-rule-approval = Freigabe neuer Geräte
 azworkspace-groups-rule-sso = Single Sign-on
-azworkspace-groups-rule-passkey = Wiederherstellung mit Passkey
 azworkspace-groups-rule-audit = Prüfprotokoll
 azworkspace-groups-rule-browser = Geräte im Browser
 azworkspace-groups-rule-sharing = Teilen nach außen
