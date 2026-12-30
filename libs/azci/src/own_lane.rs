@@ -1636,7 +1636,7 @@ fn needs(store: &Path, of: &workflow::Job, plan: &job_run::Plan, emulation: proc
     let pin = node_of(plan)?;
     let of_rust = |step: &job_run::Planned| match &step.act {
         job_run::Act::Toolchain { .. } => true,
-        act => act.script().is_some_and(|(script, _)| ["cargo", "rustc", "rustup"].iter().any(|word| script.contains(word))),
+        act => act.script().is_some_and(|(script, _)| own_box::Rust::in_script(script) == own_box::Rust::Asked),
     };
     let rust = if plan.steps.iter().any(of_rust) { own_box::Rust::Asked } else { own_box::Rust::NotAsked };
     // the pinned Node is a program for Linux
@@ -1791,7 +1791,7 @@ pub fn in_a_box(store: &Store, job: &Job, outside: &own_box::Outside, keeper: &c
         // a layer stays for days: the command of another member installs its packages into its box, and they go with it
         By::Member { .. } => Vec::new(),
     };
-    let wanted = own_box::Needs { label: "ubuntu-24.04".to_string(), packages, node: None, emulation };
+    let wanted = own_box::Needs { label: "ubuntu-24.04".to_string(), packages, node: None, emulation, rust: own_box::Rust::in_script(&command) };
     let sealed = boxes.start(outside, &wanted, keeper.address().as_deref(), &mut |text| crate::ci_log::line(job, text))?;
     let vars = crate::environment::variables();
     let kept = match outside.by {

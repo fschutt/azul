@@ -140,6 +140,13 @@ pub enum Rust {
     NotAsked,
 }
 
+impl Rust {
+    /// Whether the text of a step names one of the three.
+    pub fn in_script(script: &str) -> Rust {
+        if ["cargo", "rustc", "rustup"].iter().any(|word| script.contains(word)) { Rust::Asked } else { Rust::NotAsked }
+    }
+}
+
 /// What a job of the person leaves for the next jobs of its repository.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Leaves {

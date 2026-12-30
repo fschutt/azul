@@ -11,7 +11,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use azlin_run_program::Variables;
+use azlin_run_program::variables::Variables;
 
 use crate::{
     fsio,
