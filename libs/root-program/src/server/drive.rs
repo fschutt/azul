@@ -631,7 +631,9 @@ fn give_key(key: &Key, system: &dyn System, place: &Place) -> Carried<Done, No> 
             Read::NotThere => None,
             Read::NotKnown(_) => return Err(No::NotRead),
         };
-        place.put(Path::new(KEY_NEW), &Content { bytes: Zeroizing::new(locked.into_bytes()), mode: 0o600 }).map_err(|_| No::NotWritten)?;
+        let locked = Content { bytes: Zeroizing::new(locked.into_bytes()), mode: 0o600 };
+        // on a server that got no other order about the drive yet, the folder is missing
+        place.make_folder(Path::new(FOLDER), 0o755).and_then(|()| place.put(Path::new(KEY_NEW), &locked)).map_err(|_| No::NotWritten)?;
         Ok(old)
     };
     let old = match ready() {
