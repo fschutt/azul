@@ -20,22 +20,19 @@ use std::{
 
 use azlin_chain::Restores;
 use azlin_client::{
-    enroll::{
-        withdraw, Called, Compared, Inside, InvitationStands, InvitedAs, NewInvitation, SeenAnswer,
-    },
+    enroll::{withdraw, Compared, Inside, InvitationStands, InvitedAs, NewInvitation, SeenAnswer},
     first::PersonAddress,
     new_keys::{names::Name, JustRead, NoNewKey},
-    signed_in::{orders::NoOrder, RightChange, RightStands, SharedAs, SharedWith},
+    signed_in::{orders::NoOrder, shared, RightChange, RightStands, SharedAs, SharedWith},
 };
 use azlin_seams::{GroupId, Hash48, MemberId, MemberKind, OsEntropy, SpaceId};
-use azlin_spaces::SpaceState;
 use azlin_teamlog::{Member, MemberState, Role, TeamState};
 use azlin_wire::verbs::{GrantRevoke, GrantSet};
 use serde::{Deserialize, Serialize};
 
 use super::{
     change::Sends,
-    fault::Fault,
+    fault::{Fault, NotByInvitation},
     space_change::{Behind, NotChanged, SpaceOrder},
     this_device::{who, HowNew, ThisDevice},
 };
@@ -108,13 +105,6 @@ pub enum AnswerSeen {
     Another(SeenAnswer),
 }
 
-/// With whom a space is shared, and how.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Shared {
-    pub with: SharedWith,
-    pub stands: RightStands,
-}
-
 impl ThisDevice {
     /// The people of the account. Who was taken out is not among them, and neither is a program.
     ///
@@ -146,25 +136,28 @@ impl ThisDevice {
     /// This person may invite nobody, or the storage did not take the entry.
     pub fn invite(&self, whom: &Invitee) -> Result<Invited, Fault> {
         let names = self.names()?;
-        let new = NewInvitation::draw(whom.role, whom.groups.clone(), &mut OsEntropy)?;
-        let (called, name_is) = match names.key() {
-            Some(key) => {
-                let (name, mail) = (whom.name.clone(), whom.mail.clone());
-                (Called::Named { name, mail, key }, NameIs::InTheLog)
-            }
-            None => (Called::Nobody, NameIs::Missing),
-        };
-        let sent = self.changes(Sends::New, |inside, _team| {
-            Ok(new.change(inside, &called, &mut OsEntropy)?)
+        let new = NewInvitation::draw(whom.role, whom.groups.clone(), &mut OsEntropy)?
+            .named(whom.name.clone(), whom.mail.clone());
+        let sent = self.changes(Sends::New, |_with_key, team| {
+            let inside = Inside::of(team, self.own(), self.now()?)?.with_names(&names);
+            Ok(new.change(&inside, &mut OsEntropy)?)
         });
         // What the log says counts. After a lost answer the entry can be there all the same.
         let log = self.team()?.at(self.now()?);
+        let has_key = names
+            .key()
+            .is_some_and(|key| Some(key.id()) == log.names_key());
+        let name_is = if has_key {
+            NameIs::InTheLog
+        } else {
+            NameIs::Missing
+        };
         match (new.invitation(&log), sent) {
             (Ok(invitation), _) => Ok(Invited {
                 member: new.member(),
                 line: invitation
                     .line(self.address().storage)
-                    .map_err(Fault::Invitation)?,
+                    .map_err(NotByInvitation::Line)?,
                 name_is,
             }),
             (Err(_not_open), Err(why)) => Err(why),
@@ -199,9 +192,9 @@ impl ThisDevice {
     ///
     /// # Errors
     ///
-    /// The text is no answer, or it is not whole ([`Fault::Answer`]).
+    /// The text is no answer, or it is not whole ([`NotByInvitation::Text`]).
     pub fn seen(&self, text: &str) -> Result<AnswerSeen, Fault> {
-        let seen = SeenAnswer::from_text(text).map_err(Fault::Answer)?;
+        let seen = SeenAnswer::from_text(text).map_err(NotByInvitation::Text)?;
         let written = CompareNotes::read(self.folder())?;
         Ok(written.knows(seen))
     }
@@ -213,13 +206,13 @@ impl ThisDevice {
     ///
     /// # Errors
     ///
-    /// [`Fault::NotWelcome`]: this computer does not sign for this answer.
+    /// [`NotByInvitation::NotWelcome`]: this computer does not sign for this answer.
     pub fn let_person_in(&self, answer: &Compared) -> Result<String, Fault> {
         let team = self.team()?;
         let inside = Inside::of(&team, self.own(), self.now()?)?;
         let welcome = answer
             .welcome(&inside, &mut OsEntropy)
-            .map_err(Fault::NotWelcome)?;
+            .map_err(NotByInvitation::NotWelcome)?;
         let text = welcome.squares().map_err(too_long)?.join("\n");
         // Written down before anybody sees the text. Without the note the person would have to compare the words again.
         let _alone = self.folder().alone()?;
@@ -229,15 +222,15 @@ impl ThisDevice {
         Ok(text)
     }
 
-    /// With whom a space is shared, and who gets a right in it later.
+    /// With which people and groups of the account a space is shared, and who gets a right in it later.
     ///
     /// # Errors
     ///
     /// The lists could not be read.
-    pub fn shared_with(&self, space: SpaceId) -> Result<Vec<Shared>, Fault> {
+    pub fn shared_with(&self, space: SpaceId) -> Result<BTreeMap<SharedWith, RightStands>, Fault> {
         let seen = self.space(space, HowNew::Now)?;
         let who = seen.who(self.now()?)?;
-        Ok(all_shared(who.list().state()))
+        Ok(shared(who.list().state()))
     }
 
     /// Lets a person or a group of the account into a space, or changes what they may do there. The answer is what the signed list says
@@ -312,20 +305,6 @@ fn stands(row: &Member) -> Option<ColleagueStands> {
         MemberState::Suspended => Some(ColleagueStands::Suspended),
         MemberState::Removed => None,
     }
-}
-
-/// Everybody with a right that counts or waits, each once.
-fn all_shared(list: &SpaceState) -> Vec<Shared> {
-    let counts = list.active_grants().map(|grant| grant.grantee);
-    let waits = RightStands::waiting_for(list).map(SharedWith::grantee);
-    let all: BTreeSet<SharedWith> = counts.chain(waits).filter_map(SharedWith::of).collect();
-    all.into_iter()
-        .map(|with| Shared {
-            with,
-            stands: RightStands::of(list, with),
-        })
-        .filter(|shared| shared.stands != RightStands::NotThere)
-        .collect()
 }
 
 /// The right of somebody at the moment in which an entry is made.

@@ -18,7 +18,7 @@ use azul_storage::runtime::block_on;
 use zeroize::Zeroizing;
 
 use super::{
-    fault::Fault,
+    fault::{Fault, NotByInvitation},
     folder::{here, AccountFolder, Here},
     join::{first_credential, Shown},
     this_device::ThisDevice,
@@ -58,15 +58,15 @@ impl PersonComing {
     ///
     /// # Errors
     ///
-    /// [`Fault::HasAccount`]: this folder belongs to somebody already. [`Fault::OtherInvitation`]: an earlier invitation into the same account was
+    /// [`Fault::HasAccount`]: this folder belongs to somebody already. [`NotByInvitation::Another`]: an earlier invitation into the same account was
     /// begun here. It ends with [`PersonComing::gives_up`], and then the new one can begin.
     pub fn begin(folder: &AccountFolder, line: &PersonAddress) -> Result<PersonComing, Fault> {
-        let asks = Invitation::read(line).map_err(Fault::Invitation)?;
+        let asks = Invitation::read(line).map_err(NotByInvitation::Line)?;
         let draw = || Ok(NewPerson::draw(asks.clone(), &mut OsEntropy)?.to_secret_bytes());
         let kept = folder.begin_person(line.account, draw)?;
         let person = NewPerson::from_secret_bytes(&kept)?;
         if *person.invitation() != asks {
-            return Err(Fault::OtherInvitation);
+            return Err(NotByInvitation::Another.into());
         }
         Ok(PersonComing {
             folder: folder.clone(),
@@ -136,7 +136,7 @@ impl PersonComing {
     ///
     /// # Errors
     ///
-    /// [`Fault::NotComing`]: the text is for somebody else. [`Fault::WelcomeTooOld`]: somebody has changed the account since it was made. She sends
+    /// [`NotByInvitation::NotComing`]: the text is for somebody else. [`NotByInvitation::TooOld`]: somebody has changed the account since it was made. She sends
     /// the same answer again and gets another text, and nobody has to read words for it.
     pub fn comes(
         &self,
@@ -144,9 +144,9 @@ impl PersonComing {
         client: Arc<Client>,
         version: ClientVersion,
     ) -> Result<CameIn, Fault> {
-        let welcome = Welcome::from_text(text).map_err(Fault::Answer)?;
+        let welcome = Welcome::from_text(text).map_err(NotByInvitation::Text)?;
         let change = self.person.change(&welcome, WayForm::One, &mut OsEntropy);
-        let change = change.map_err(Fault::NotComing)?;
+        let change = change.map_err(NotByInvitation::NotComing)?;
         let sent = block_on(client.add_to_team(self.person.ask(), &change))?;
         let device = self.as_itself(client, version)?;
         match sent {
@@ -165,15 +165,16 @@ impl PersonComing {
         let (role, let_in_by) = match self.person.stands(&team.at(now), &welcome.by, now) {
             PersonStands::In { role, let_in_by } => (role, let_in_by),
             why @ (PersonStands::NotThere | PersonStands::Out | PersonStands::OtherKeys) => {
-                return Err(Fault::NotIn(why))
+                return Err(NotByInvitation::NotIn(why).into())
             }
         };
-        self.folder.is_in(self.address, device.own(), Vec::new())?;
-        match device.look_for_spaces() {
+        let spaces = match device.spaces_beside(&[]) {
+            Ok(spaces) => spaces,
             Err(alarm) if alarm.is_alarm() => return Err(alarm),
-            // Mostly there is none yet: somebody shares one with her when she is in. A program looks again in each round of its work.
-            Ok(_) | Err(_) => {}
-        }
+            // Mostly there is none yet: somebody shares one with her when she is in. `ThisDevice::look_for_spaces` asks again.
+            Err(_the_storage_is_silent) => Vec::new(),
+        };
+        self.folder.is_in(self.address, device.own(), spaces)?;
         Ok(CameIn {
             device,
             role,
@@ -206,7 +207,7 @@ impl PersonComing {
 fn not_in(why: NotDone) -> Fault {
     if super::change::may_be_there(&why) {
         // Another entry stands at the place that the text names.
-        Fault::WelcomeTooOld
+        NotByInvitation::TooOld.into()
     } else {
         why.into()
     }

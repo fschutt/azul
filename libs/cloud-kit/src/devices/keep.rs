@@ -21,9 +21,8 @@ use azlin_chain::Restores;
 use azlin_client::{
     enroll::{NewWays, Renewed},
     new_keys::{
-        keep_groups, keep_space,
-        names::{keep_names, read_names, Names},
-        JustRead, NoNewKey, NotKept, Round, TeamJustRead,
+        keep_groups, keep_space, names::keep_names, JustRead, NoNewKey, NotKept, Round,
+        TeamJustRead,
     },
 };
 use azlin_seams::{OsEntropy, SpaceId};
@@ -58,19 +57,6 @@ pub enum NextKeyBy {
 }
 
 impl ThisDevice {
-    /// The names of the people, the devices and the groups of the account. One that is missing has not been sealed, or nobody has given this
-    /// person the key of the names yet. The program shows the first digits of the number then.
-    ///
-    /// # Errors
-    ///
-    /// The storage did not answer.
-    pub fn names(&self) -> Result<Names, Fault> {
-        let team = self.team()?;
-        let now = self.now()?;
-        let opens = self.opens(&team, now)?;
-        self.asked(|| Ok(block_on(read_names(self.client(), &team, &opens, now))??))
-    }
-
     /// Does everything that is due for the account and not for a single space: the next key of this person, the keys of the groups, and the
     /// key of the names for whoever has come in.
     ///
@@ -79,16 +65,16 @@ impl ThisDevice {
     /// A key could not be made or given to somebody. The next call begins again with what the log says then.
     pub fn keep_keys(&self) -> Result<(), Fault> {
         self.keeps_own_key()?;
+        let mut ent = OsEntropy;
         for _ in 0..TRIES {
             let team = self.team()?;
             let now = self.now()?;
             let opens = self.opens(&team, now)?;
             let lists = TeamJustRead::of(&team, self.own(), now).map_err(Fault::NoNewKey)?;
-            let round = block_on(keep_groups(self.client(), &lists, &opens, &mut OsEntropy))?;
+            let round = block_on(keep_groups(self.client(), &lists, &opens, &mut ent))?;
             match round {
                 Ok(Round::Done) => {
-                    let names = block_on(read_names(self.client(), &team, &opens, now))??;
-                    let given = keep_names(self.client(), &lists, &names, &mut OsEntropy);
+                    let given = keep_names(self.client(), &lists, &self.names()?, &mut ent);
                     return Ok(block_on(given)??);
                 }
                 Ok(Round::ReadAgain) => {}
@@ -121,6 +107,7 @@ impl ThisDevice {
     ///
     /// The lists cannot be read, or the storage does not answer. That this person cannot make the key is no error, see [`SpaceKeyNow`].
     pub fn keep_keys_of(&self, space: SpaceId, drive: &SpaceDrive) -> Result<SpaceKeyNow, Fault> {
+        let mut ent = OsEntropy;
         let mut how = HowNew::Now;
         let mut refused_for = None;
         for _ in 0..TRIES {
@@ -137,7 +124,7 @@ impl ThisDevice {
             } else {
                 UpTo::Nothing
             };
-            let round = keep_space(self.client(), &lists, &seen.keys, after, &mut OsEntropy);
+            let round = keep_space(self.client(), &lists, &seen.keys, after, &mut ent);
             match block_on(round)? {
                 Ok(Round::Done) if !is_due => return Ok(SpaceKeyNow::Good),
                 Ok(Round::Done) => {
