@@ -1250,7 +1250,7 @@ lang_node() {
     cp "$LIB_PATH" "$REPO_ROOT/examples/node/" 2>/dev/null || true
     cd "$REPO_ROOT/examples/node" || exit 1
     # koffi is the FFI backend; install if the example doesn't already have it.
-    "$REPO_ROOT/scripts/ci/koffi.sh" . || true
+    "$REPO_ROOT/scripts/ci/koffi.sh" . || exit 1
     # NOTE (macOS): azul.js calls koffi.load('azul') with a bare name and has no
     # env hook for an explicit path. macOS SIP strips DYLD_* from the hardened
     # node binary, so the loader can't find a bare-named lib -> this FAILS on
