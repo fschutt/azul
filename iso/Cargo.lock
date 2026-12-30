@@ -464,8 +464,12 @@ dependencies = [
  "azlin-keys",
  "azlin-known",
  "azlin-mesh",
+ "azlin-metabatch",
+ "azlin-metasafety",
+ "azlin-node-setup",
  "azlin-proto",
  "azlin-regbase",
+ "azlin-registry",
  "azlin-seams",
  "azlin-sync-node",
  "azlin-syscalls",
@@ -540,6 +544,10 @@ dependencies = [
  "libc",
  "windows-sys 0.61.2",
 ]
+
+[[package]]
+name = "azlin-build-marker"
+version = "0.1.0"
 
 [[package]]
 name = "azlin-cbor"
@@ -1113,6 +1121,7 @@ name = "azlin-storage"
 version = "0.1.0"
 dependencies = [
  "azlin-beneath",
+ "azlin-build-marker",
  "azlin-contract",
  "azlin-crypto",
  "azlin-foreign-folder",
@@ -1133,7 +1142,10 @@ dependencies = [
 name = "azlin-sync-node"
 version = "0.1.0"
 dependencies = [
+ "azlin-cbor",
  "azlin-chain",
+ "azlin-content",
+ "azlin-links",
  "azlin-regbase",
  "azlin-seams",
  "thiserror 2.0.21",

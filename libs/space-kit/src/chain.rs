@@ -36,7 +36,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use azlin_keys::DirectoryError;
+use azlin_keys::{DirectoryError, StrongKey};
 use azlin_policy::Policy;
 use azlin_seams::{
     signing_input, AccountId, AccountKind, AccountRole, ChainSeq, DeviceDirectory, DeviceId, Epoch, GroupId, Hash48,
@@ -417,8 +417,8 @@ impl DeviceDirectory for Directory<'_> {
         part.map(VerifyKey::from_bytes).ok_or(DirectoryError::Unavailable)
     }
 
-    fn strong_key(&self, device: &DeviceId, _at: VerifyAt) -> std::result::Result<Option<Vec<u8>>, DirectoryError> {
-        self.bundle(device).map(Some)
+    fn strong_key(&self, device: &DeviceId, _at: VerifyAt) -> std::result::Result<StrongKey, DirectoryError> {
+        self.bundle(device).map(StrongKey::Bundle)
     }
 }
 

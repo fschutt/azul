@@ -50,6 +50,7 @@ use crate::{
 pub mod args;
 mod around;
 pub mod backup;
+pub mod backup_report;
 pub mod completions;
 pub mod config;
 pub mod detect;
@@ -71,7 +72,6 @@ pub mod net;
 pub mod only_root;
 pub mod pasted;
 pub mod perm;
-pub mod ping;
 pub mod platform;
 pub mod proc;
 pub mod proof;
@@ -90,6 +90,7 @@ pub mod started;
 #[cfg(feature = "cloud")]
 pub mod spec_cloud;
 pub mod status;
+pub mod storage_check;
 pub mod timefmt;
 pub mod units;
 
@@ -106,7 +107,7 @@ pub struct Parts {
     /// Starts the dump tools and the hooks.
     pub runner: Box<dyn proc::Runner>,
     /// Calls the monitoring URL.
-    pub pinger: Box<dyn ping::Pinger>,
+    pub pinger: Box<dyn backup_report::Pinger>,
     /// Asks whether a port of this computer answers.
     pub net: Box<dyn net::Net>,
     /// This computer: its system, this program, the root of its files.
@@ -147,7 +148,7 @@ impl Parts {
             opener: Box::new(S3Opener::default()),
             entropy: Box::new(OsEntropy),
             runner: Box::new(runner),
-            pinger: Box::new(ping::UreqPinger::new()),
+            pinger: Box::new(backup_report::UreqPinger::new()),
             net: Box::new(net::SystemNet),
             platform: platform::Platform::system(),
             starts_for: started::StartsFor::Person,

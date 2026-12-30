@@ -1,4 +1,4 @@
-//! The half on the machine: a program that runs as root and does nothing but the orders of its owner.
+//! The half on the machine: a program that runs as root and does nothing but the orders of the people in its list of keys.
 //!
 //! A program brings its list of orders and the work behind each of them ([`Work`]), and its `main` is one line:
 //!
@@ -12,7 +12,7 @@
 //!
 //! | Door | Who | What |
 //! |---|---|---|
-//! | `claim` | the app, once, right after it copied the program | takes the public key of the owner |
+//! | `claim` | the app, once, right after it copied the program | takes the public key of the first owner |
 //! | `order` | the app, over SSH | carries out one order from the standard input |
 //! | `undo` | a timer of systemd | puts back settings that nobody confirmed |
 //! | `check` | the program, before another version of it takes its place | says what it is, and whether it can read the record |

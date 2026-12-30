@@ -40,19 +40,14 @@ fn the_scenes_are_in_the_step_their_names_say() {
         ("upgrade", "idle", "none"),
         ("upgrade-pending", "idle", "none"),
         ("sheet-upgrade-list", "listed", "upgrade"),
-        ("sheet-upgrade-space", "listed", "upgrade"),
+        ("sheet-upgrade-unhealthy", "listed", "upgrade"),
         ("sheet-upgrade-failed", "failed", "upgrade"),
-        ("sheet-upgrade-confirm", "confirm-upgrade", "upgrade"),
-        ("sheet-upgrade-ticked", "confirm-upgrade", "upgrade"),
-        ("sheet-upgrade-running", "running-upgrade", "upgrade"),
-        ("sheet-upgrade-done", "ended-upgrade", "upgrade"),
-        ("sheet-upgrade-rolled-back", "ended-upgrade", "upgrade"),
-        ("sheet-upgrade-rollback-failed", "ended-upgrade", "upgrade"),
+        ("sheet-upgrade-confirm", "confirm", "upgrade"),
+        ("sheet-upgrade-ticked", "confirm", "upgrade"),
+        ("sheet-upgrade-running", "running", "upgrade"),
+        ("sheet-upgrade-done", "ended", "upgrade"),
+        ("sheet-upgrade-rolled-back", "ended", "upgrade"),
         ("sheet-upgrade-lost", "lost", "upgrade"),
-        ("sheet-upgrade-unfinished", "listed", "upgrade"),
-        ("sheet-upgrade-resume-confirm", "confirm-resume", "upgrade"),
-        ("sheet-upgrade-back-confirm", "confirm-back", "upgrade"),
-        ("sheet-upgrade-back-done", "ended-back", "upgrade"),
     ];
     assert_eq!(table.len(), SCENES.len(), "every scene is in the table");
     for (name, step, sheet) in table {
@@ -65,36 +60,29 @@ fn the_scenes_are_in_the_step_their_names_say() {
 #[test]
 fn the_scenes_show_what_the_look_found_and_how_the_work_ended() {
     let (_, list) = shown_of("sheet-upgrade-list");
-    assert_eq!(list["upgrade_rows"], 7);
+    assert_eq!(list["upgrade_rows"], 4);
     assert_eq!(list["upgrade_rows_red"], 0);
-    assert_eq!(list["upgrade_target"], "v1.4.0");
+    assert_eq!(list["upgrade_target"], "1.4.0");
     assert_eq!(list["upgrade_card"], "available");
-    let (_, space) = shown_of("sheet-upgrade-space");
-    assert_eq!(space["upgrade_rows_red"], 1);
+    let (_, ill) = shown_of("sheet-upgrade-unhealthy");
+    assert_eq!(ill["upgrade_rows_red"], 1);
     let (_, confirm) = shown_of("sheet-upgrade-confirm");
     assert_eq!(confirm["upgrade_notes_first"], true);
     assert_eq!(confirm["upgrade_ticked"], false);
     let (_, ticked) = shown_of("sheet-upgrade-ticked");
     assert_eq!(ticked["upgrade_ticked"], true);
     let (_, running) = shown_of("sheet-upgrade-running");
-    assert_eq!(running["upgrade_steps"], "preflight:done,hold:done,stop:done,backup:running");
+    assert_eq!(running["upgrade_steps"], "fetch:done,copies:running");
     let (_, done) = shown_of("sheet-upgrade-done");
     assert_eq!(done["upgrade_finish"], "upgraded");
     assert_eq!(done["upgrade_card"], "current");
     assert_eq!(done["upgrade_pending"], 0);
     let (_, rolled) = shown_of("sheet-upgrade-rolled-back");
-    assert_eq!(rolled["upgrade_finish"], "rolled-back");
+    assert_eq!(rolled["upgrade_finish"], "went-back");
+    assert_eq!(rolled["upgrade_steps"], "fetch:done,copies:done,tests:failed,goes-back:done");
     assert_eq!(rolled["upgrade_pending"], 0);
-    let (_, broken) = shown_of("sheet-upgrade-rollback-failed");
-    assert_eq!(broken["upgrade_finish"], "rollback-failed");
-    assert_eq!(broken["upgrade_pending"], 1);
     let (_, lost) = shown_of("sheet-upgrade-lost");
     assert_eq!(lost["upgrade_pending"], 1);
-    let (_, unfinished) = shown_of("sheet-upgrade-unfinished");
-    assert_eq!(unfinished["upgrade_marker"], "backed-up");
-    let (_, back) = shown_of("sheet-upgrade-back-done");
-    assert_eq!(back["upgrade_finish"], "rolled-back");
-    assert_eq!(back["upgrade_pending"], 0);
     let (_, pending) = shown_of("upgrade-pending");
     assert_eq!(pending["upgrade_pending"], 1);
 }

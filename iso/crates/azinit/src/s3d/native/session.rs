@@ -240,7 +240,9 @@ impl<S: Store> Inner<S> {
         let bucket = Bucket::of(&session.who.account);
         let account = match self.store.account(&bucket) {
             Read::Known(account) => account,
-            Read::NotThere => return Err(Refused::Shut),
+            // this node has no row for it, for example because the account is on another cluster now. That it was closed
+            // is said only by its row
+            Read::NotThere => return Err(Refused::Busy),
             Read::NotKnown(_) => return Err(Refused::NotReadable),
         };
         let seat = self.store.enter(&bucket, moves);

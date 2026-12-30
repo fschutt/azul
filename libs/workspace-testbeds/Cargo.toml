@@ -12,7 +12,7 @@ description = """
 publish = false
 
 [dependencies]
-# Runs `sh` as a server of this machine, and `curl`.
+# Runs `curl`, and for `azworkspace-mailcopy` the programs of this machine.
 azlin-run-program = { path = "../run-program" }
 # The transport the app's HTTPS calls go through (the trait only): the simulators answer behind it.
 azlin-storage = { path = "../storage" }
@@ -31,6 +31,8 @@ azlin-workspace-core = { path = "../workspace-core", features = ["russh"] }
 azlin-workspace-signer = { path = "../../apps/workspace-signer" }
 # The TLS side of the relay simulator and of the test certificates (the stack that is in Cargo.lock already, with the `ring` provider it has).
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+# `azworkspace-vmupgrade` packs a release of the mail server that does not work.
+flate2 = "1"
 
 # `azworkspace-mailcopy` only: the mail server's JMAP, a device of the drive and its storage client.
 azlin-deliver = { path = "../deliver", optional = true }

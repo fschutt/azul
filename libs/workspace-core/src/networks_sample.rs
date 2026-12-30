@@ -7,6 +7,7 @@ use crate::{
     admin_model::{Role, Workspace},
     groups::day_of,
     installs::{Installed, Program},
+    installs_fake::sample_reach,
     limits::Limits,
     networks::NetworkKind,
     pages::PagesCtx,
@@ -85,7 +86,7 @@ fn put_programs(ws: &mut Workspace, c: &PagesCtx<'_>) {
             server.host_key = Some(SAMPLE_HOST_KEY.to_string());
         }
         if let Ok(plan) = ws.plan_install(c, &id, program) {
-            let installed = Installed { version: format!("{} 0.1.0 (sample)", program.bin()), changed: true, answers_on: None, next: None, in_the_way: None };
+            let installed = Installed { version: format!("{} 0.1.0 (sample)", program.bin()), changed: true, reached_by: sample_reach(program), next: None, in_the_way: None };
             let _ = ws.note_installed(&plan, &installed, SAMPLE_SECONDS);
         }
     }

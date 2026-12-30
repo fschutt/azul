@@ -328,9 +328,12 @@ pub async fn run(ctl: &Ctl) -> Suite {
                     .filter(|(k, v)| k.ends_with("[dst_port]") && *v == port)
                     .count()
             };
-            // the admin port and the rescue ssh share one range rule; iroh's UDP port is open
+            // the admin port and the rescue ssh share one range rule; the UDP ports of iroh and azlin/1 are open
             expect(
-                from("7000") >= 1 && from("22-9100") == 1 && from("7001") == 1,
+                from("7000") >= 1
+                    && from("22-9100") == 1
+                    && from("7001") == 1
+                    && from("12611") == 1,
                 format!("{body}"),
             )?;
             expect(

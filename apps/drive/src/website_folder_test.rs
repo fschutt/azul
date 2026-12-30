@@ -142,7 +142,7 @@ fn the_open_folder_and_the_selected_one_are_told_apart() {
     assert_eq!((of(&s), offer(&s)), (Known::NotLooked, Offer::Package));
     see(&mut s, Which::Open);
     assert_eq!(of(&s), site);
-    assert!(offer(&s).actions().contains(&Action::DeployToAzPages));
+    assert_ne!(offer(&s), Offer::Package);
     // a folder in it is selected: the entries are about that one
     let row = |name: &str| crate::browse::Entry { key: format!("site/{name}/"), name: name.to_string(), is_folder: true, size: None, modified: None, etag: None, known: true };
     s.entries = vec![row("letters"), row("news")];
@@ -163,6 +163,28 @@ fn the_open_folder_and_the_selected_one_are_told_apart() {
     s.place = Place::folder(HOME_ID, "");
     see(&mut s, Which::Open);
     assert_eq!((of(&s), offer(&s)), (Known::NotLooked, Offer::Package));
+}
+
+/// Another device renamed the folder while its menu was open. The open folder was deployed in its place.
+#[test]
+fn a_menu_keeps_to_the_folder_that_it_was_opened_for() {
+    let tmp = TempDir::new("azdrive-site-menu");
+    let sandbox = Some(tmp.0.join("sandbox").to_string_lossy().into_owned());
+    let mut s = crate::scene::DriveScene { sandbox, ..Default::default() }.into_state().unwrap_or_else(|why| panic!("no state: {why}"));
+    let home = s.local_root(s.slot_index(HOME_ID).unwrap()).unwrap();
+    put(&home, &[("site/index.html", "<h1>Hello</h1>"), ("site/news/index.html", "<h1>News</h1>")]);
+    s.place = Place::folder(HOME_ID, "site/");
+    s.entries = vec![crate::browse::Entry { key: "site/news/".to_string(), name: "news".to_string(), is_folder: true, size: None, modified: None, etag: None, known: true }];
+    s.selection.set(vec!["site/news/".to_string()]);
+    let news = page_folder(&s, &PageOf::Shown).unwrap();
+    let menu = crate::actions::page_of_selection(&s);
+
+    s.entries.clear();
+    s.selection = crate::model::Selection::default();
+    assert_ne!(page_folder(&s, &PageOf::Shown).unwrap(), news, "the open folder");
+    assert_eq!(page_folder(&s, &menu).unwrap(), news, "it can also be unselected and still be there");
+    std::fs::rename(home.join("site/news"), home.join("site/letters")).unwrap();
+    assert_eq!(page_folder(&s, &menu), Err("azdrive-why-page-gone"));
 }
 
 #[cfg(unix)]

@@ -40,10 +40,35 @@ impl Named {
     }
 }
 
+/// The machine `name` of azci. Its file alone is read: `Node::load` also asks the ssh of this computer what it can do.
+fn node(root: &Path, name: &str) -> Result<azci::node::Node, String> {
+    let text = std::fs::read_to_string(root.join("nodes").join(name)).map_err(|error| error.to_string())?;
+    azci::node::Node::parse(name, &text).ok_or_else(|| "damaged".to_string())
+}
+
 impl Records {
+    /// Whoever signs in with a key now, by the name in its list: the websites of azproxy and the machines of azci. `is_it` knows the key by its reference,
+    /// a file or `store:NAME`. A record that cannot be read signs in nowhere, since the program that wrote it refuses it as well. Blocking.
+    pub(crate) fn that_sign_in(&self, is_it: &dyn Fn(&Path) -> bool) -> Vec<String> {
+        let mut found = Vec::new();
+        if let Some(home) = self.azproxy.as_ref().map(Home::new) {
+            found.extend(home.names().into_iter().filter(|name| home.record(name).is_ok_and(|record| is_it(&record.key))));
+        }
+        if let Some(root) = &self.azci {
+            let names = azci::node::names(&azci::job::Store { root: root.clone() }).into_iter();
+            found.extend(names.filter(|name| node(root, name).is_ok_and(|node| is_it(&node.key))));
+        }
+        found
+    }
+
     /// The lists where the programs of this computer keep them. No folder is made.
     pub(crate) fn of_this_computer() -> Records {
         Records { azproxy: crate::ws_connect_real::AzproxyConnect::of_this_computer().home().map(|home| home.dir().to_path_buf()), azci: crate::ws_mesh_real::store_root() }
+    }
+
+    /// The lists that these services change.
+    pub(crate) fn of(services: &crate::ws::Services) -> Records {
+        Records { azproxy: services.proxy_home.clone(), azci: services.azci_store.clone() }
     }
 
     /// Reads every list. Blocking.
@@ -68,13 +93,9 @@ impl Records {
         }
         if let Some(root) = &self.azci {
             for name in azci::node::names(&azci::job::Store { root: root.clone() }) {
-                // the file alone: `Node::load` also asks the ssh of this computer what it can do
-                match std::fs::read_to_string(root.join("nodes").join(&name)) {
-                    Ok(text) => match azci::node::Node::parse(&name, &text) {
-                        Some(node) => named.takes(&node.key),
-                        None => named.unread.push(format!("nodes/{name}: damaged")),
-                    },
-                    Err(error) => named.unread.push(format!("nodes/{name}: {error}")),
+                match node(root, &name) {
+                    Ok(node) => named.takes(&node.key),
+                    Err(why) => named.unread.push(format!("nodes/{name}: {why}")),
                 }
             }
         }

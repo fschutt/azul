@@ -72,15 +72,19 @@ fn ending(file: &str) -> &str {
     name.rsplit_once('.').map_or("", |(_, ending)| ending)
 }
 
-/// Every text of the tree, from the root of the workspace. The registers of the gates are left out: a line in
-/// `left_scripts.txt` does not start the script.
+/// Whether the file is a list that a gate reads. A line in `left_scripts.txt` does not start the script, and one in
+/// `scripts/ci/features.txt` says what a feature is and turns nothing on.
+fn is_register(file: &str) -> bool {
+    file == "scripts/ci/features.txt" || (file.starts_with("libs/srcgate/tests/") && file.ends_with(".txt"))
+}
+
+/// Every text of the tree, from the root of the workspace, without the registers of the gates.
 fn texts() -> Vec<(String, String)> {
     let base = workspace();
     let all = tree(&base).unwrap_or_else(|wrong| panic!("{wrong}"));
-    let register = |file: &str| file.starts_with("libs/srcgate/tests/") && file.ends_with(".txt");
     let small = |file: &str| std::fs::metadata(base.join(file)).is_ok_and(|about| about.len() <= LARGEST);
     all.into_iter()
-        .filter(|file| !register(file) && small(file))
+        .filter(|file| !is_register(file) && small(file))
         .filter_map(|file| {
             // a picture is no text
             let text = String::from_utf8(std::fs::read(base.join(&file)).ok()?).ok()?;

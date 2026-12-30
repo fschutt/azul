@@ -10,13 +10,14 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Debug;
 
-use azlin_keys::DirectoryError;
+use azlin_keys::{DirectoryError, StrongKey};
 use azlin_policy::Policy;
 use azlin_seams::{
     signing_input, AccountId, AccountKind, AccountRole, ByteCount, ChainSeq, DeviceDirectory,
     DeviceId, Epoch, FakeScheme, GroupId, Hash48, KeyId, MemberId, MemberKind, RestoreEpoch,
-    Secret, SpaceId, Stamp, UnixTime, VerifyAt, VerifyKey,
+    Secret, SigAlg, SignatureVerifier, SpaceId, Stamp, UnixTime, VerifyAt, VerifyError, VerifyKey,
 };
+use azul_crypto::registry::SUITE_STRONG_1024;
 use azlin_spaces::{
     admit, apply, entry_hash, verify_entry, AccountView, Admitted, Cosig, Grantee, HistoryMode,
     Payer, RekeyReason, SignerFacts, SpaceEffects, SpaceEntry, SpaceKind, SpaceOp, SpaceProposal,
@@ -430,6 +431,31 @@ impl DeviceDirectory for FakeDirectory {
             None => Err(DirectoryError::Unknown),
         }
     }
+
+    fn strong_key(&self, device_id: &DeviceId, at: VerifyAt) -> Result<StrongKey, DirectoryError> {
+        let key = self.verify_key(device_id, at)?;
+        Ok(StrongKey::Bundle(key.as_bytes().to_vec()))
+    }
+}
+
+/// The signature sets of suite 3 in the tests: the bundle is the 32 bytes of a fake key, and the set is
+/// the hash that [`FakeScheme`] signs with. Like the real verifier of sets it takes no other algorithm, so
+/// an entry that the code checks with an Ed25519 key alone is refused here.
+pub struct FakeSets;
+
+impl SignatureVerifier for FakeSets {
+    fn verify(
+        &self,
+        alg: SigAlg,
+        public_key: &[u8],
+        preimage: &[u8],
+        sig: &[u8],
+    ) -> Result<(), VerifyError> {
+        if alg != SigAlg::Set(SUITE_STRONG_1024) {
+            return Err(VerifyError::Unsupported(alg));
+        }
+        FakeScheme.verify(SigAlg::Ed25519, public_key, preimage, sig)
+    }
 }
 
 /// The fake signing key of any test device: an internal device `n`, or an external one.
@@ -586,7 +612,7 @@ impl World {
 
     /// The signature check of an entry.
     pub fn verify(&self, entry: &SpaceEntry) -> Result<SpaceProposal, SpaceRefusal> {
-        verify_entry(entry, &self.dir, &FakeScheme, self.now())
+        verify_entry(entry, &self.dir, &FakeSets, self.now())
     }
 
     /// The permission check of an entry, with the facts of its signer.

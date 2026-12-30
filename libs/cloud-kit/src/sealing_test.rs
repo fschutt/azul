@@ -6,7 +6,7 @@ use azul_storage::{
 };
 
 use crate::{
-    secrets::{drive_token_entry, FileSecrets, SEALED_FORMAT},
+    secrets::{drive_token_entry, AtRest, FileSecrets, SEALED_FORMAT},
     state::StateDir,
 };
 
@@ -63,6 +63,26 @@ fn sealed_folder() -> (TempDir, Arc<MemoryKeyring>, String) {
     time_passes(&dir);
     run(&dir, &ring).secrets().seal_what_is_plain().unwrap();
     (dir, ring, token)
+}
+
+/// A keyring that does not answer left the session readable, and nobody was told.
+#[test]
+fn a_session_that_stays_readable_is_known() {
+    let dir = TempDir::new("azcloud-sealing-at-rest");
+    let secrets = StateDir::open(dir.path()).unwrap().secrets();
+    let at_rest = |days: u32| secrets.at_rest(SystemTime::now() + days * std::time::Duration::from_secs(25 * 60 * 60)).unwrap();
+    assert_eq!(at_rest(0), AtRest::Closed, "there is none");
+    secrets.set(&drive_token_entry("d_1"), "dt_f.0.sesame").unwrap();
+    assert_eq!(at_rest(0), AtRest::Readable, "no key was ever made");
+    let ring = Arc::new(MemoryKeyring::new());
+    run(&dir, &ring).secrets().seal_what_is_plain().unwrap();
+    assert_eq!((at_rest(0), at_rest(1)), (AtRest::ClosedSoon, AtRest::Readable));
+    time_passes(&dir);
+    run(&dir, &ring).secrets().seal_what_is_plain().unwrap();
+    assert_eq!((at_rest(0), at_rest(1)), (AtRest::Closed, AtRest::Closed));
+    // a run without the keyring keeps the new session as it is
+    secrets.set(&drive_token_entry("d_2"), "dt_f.1.sesame").unwrap();
+    assert_eq!(at_rest(0), AtRest::Readable);
 }
 
 /// The first run makes the key and seals nothing; the next one, which reads the key from the keyring, seals. The session is had

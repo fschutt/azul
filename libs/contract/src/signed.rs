@@ -129,8 +129,8 @@ pub const SIGNED_DOMAINS: &[SignedDomain] = &[
         "the list of the first servers that a program asks, made from a map and signed by the same map key",
     ),
     proposed(
-        "azlin-root-vouch-v1",
-        "the root key says which map key has a generation, and from when",
+        "azlin-root-vouch-v2",
+        "the root key says which map key has a generation in which cluster, what it may sign, from when, and which older ones end",
     ),
     proposed(
         "azlin-map-settle-v1",
@@ -151,6 +151,10 @@ pub const SIGNED_DOMAINS: &[SignedDomain] = &[
     proposed(
         "azlin-restore-record-v1",
         "the record of a restore: its number, the time and the root over its rows (2.17), signed by the operator with the map key",
+    ),
+    proposed(
+        "azlin-meta-skip-v1",
+        "every voter passes over one entry of the metadata group that none of them can apply (2.4), signed by the operator with the map key",
     ),
     proposed(
         "azlin-promote-order-v1",

@@ -577,6 +577,7 @@ fn the_sentence_about_the_firewall_names_the_command_of_the_firewall_that_is_on(
     assert_eq!(firewall_sentence(Some("ufw"), Some(" 80")).as_deref(), Some("the firewall of the server (ufw) does not list port 80: if visitors cannot connect, open it: sudo ufw allow 80/tcp"));
     let sentence = firewall_sentence(Some("firewalld"), Some(" 443 80")).unwrap();
     assert!(sentence.contains("(firewalld)") && sentence.contains("sudo firewall-cmd --permanent --add-port=443/tcp && sudo firewall-cmd --permanent --add-port=80/tcp && sudo firewall-cmd --reload"), "{sentence}");
+    assert_eq!(firewall_sentence(Some("not-known"), Some(" 443 80")).as_deref(), Some("the server did not say whether its firewall lets port 443 and 80 in: if visitors cannot connect, look at the firewall"));
     assert_eq!(firewall_sentence(Some("pf"), Some(" 443")), None);
 }
 

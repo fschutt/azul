@@ -238,6 +238,32 @@ fn the_second_write_signs_with_the_same_key() {
     assert_eq!(store.names().len(), 1);
 }
 
+/// After a new key the file would read as one of somebody else until a person publishes it again.
+#[test]
+fn a_file_of_a_key_of_before_is_signed_with_the_one_of_today() {
+    let mut ws = sample_with_groups();
+    let (dir, store) = (folder("again"), MemoryKeyStore::new());
+    let again = |ws: &Workspace| sign_again(ws, &dir, &store, &Policy::default(), &mut rng());
+    assert_eq!(again(&ws), Ok(SignedAgain::Not), "nothing was published");
+    publish_groups(&ws, &dir, &store, &Policy::default(), &mut rng()).expect("published");
+    assert_eq!(again(&ws), Ok(SignedAgain::Not), "the key is still the same");
+
+    crate::signing_change::change(&store, &mut SeqRng::counting(77, 16_384)).expect("a new key");
+    let own = || read_groups_file(&dir, &store, &Policy::default()).expect("a file").own_key;
+    assert!(!own());
+    // whoever has the old key could have written it, so it does not get the new signature
+    ws.groups.rev += 1;
+    assert_eq!(again(&ws), Ok(SignedAgain::Not));
+    assert!(!own());
+    ws.groups.rev -= 1;
+    // the last try broke off between the two files
+    let (now, _) = signing_keys(&store, &mut rng()).expect("the key of today");
+    fs::write(dir.join(KEY_FILE), serde_json::to_vec(&PublicKeyFile::of(&now.verify_keys())).expect("bytes")).expect("written");
+    assert!(matches!(again(&ws), Ok(SignedAgain::Yes(_))));
+    assert!(own());
+    assert_eq!(read_groups_file(&dir, &store, &Policy::default()).expect("a file").doc, groups_doc(&ws));
+}
+
 #[test]
 fn no_file_holds_the_private_half_of_the_key() {
     let ws = sample_with_groups();

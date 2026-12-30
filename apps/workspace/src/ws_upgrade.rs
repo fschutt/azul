@@ -1,20 +1,19 @@
 //! The upgrade of the mail server, done from the Versions tab of the servers (design 9.10). The
 //! card of the tab (`ws_versions`) says that a newer version is out. This file is the state of the
-//! upgrade and what its buttons do; the sheet is `ws_upgrade_sheets`; the steps themselves, each one
-//! a script on the server, are `azworkspace_core::upgrade_run`.
+//! upgrade and what its buttons do; the sheet is `ws_upgrade_sheets`; the upgrade itself is one order
+//! to the server, which works on by itself, and the app watches it (`azworkspace_core::mail_upgrade`).
 //!
 //! **What the buttons never do.**
 //!
-//! - Nothing is changed by looking. The look at the server (the list of what is checked before)
-//!   runs scripts that only read.
+//! - Nothing is changed by looking.
 //! - The press that starts an upgrade is on its own step: the list says what was found, the next
 //!   step says what changes (the version, that incoming mail waits, where the copy is made, that
-//!   the app goes back by itself when a step fails, that it does not try again), and only its one
-//!   button starts the work. A release whose notes ask to be read first needs a tick first.
-//! - A step that was started is never started again by the app. After a failure the user looks at
-//!   the server again and decides.
-//! - "Roll back" and "Continue" of an upgrade that was begun and not ended are each on a step of
-//!   their own with their explanation.
+//!   the server goes back by itself when a step fails), and only its one button starts the work. A
+//!   release whose notes ask to be read first needs a tick first.
+//! - An upgrade that ended badly is never started again by the app.
+//!
+//! An upgrade that the app does not watch any more goes on. The next look finds it, and the sheet
+//! shows its steps again.
 //!
 //! The progress of the steps is sent while the job runs. The answer at the end carries the steps
 //! as well, so that a missed message changes nothing.
@@ -23,48 +22,28 @@ use azworkspace_core::{
     admin_model::Went,
     checks::Level,
     limits::Limits,
-    ssh::Target,
-    stalwart_plan::{Release, Spec},
-    stalwart_ssh::Event,
+    mail_setup::{version_of, MailServer},
+    mail_upgrade::{trouble_words, Finish, Last, Mark, Not, UpStep},
+    server_orders::{
+        program::{Answers, Program, Runs, Stand, Upgrade, Version},
+        Seen,
+    },
+    timing::{CountingPace, Pace, SystemPace},
     upgrade::{self, UpgradeCard},
-    upgrade_run::{dir_of, release_of_dir, Finish, Marker, Preflight, UpStep, Upgrade, BACKUP_ROOT},
-    words::Words,
+    words::{Outcome, Words},
 };
 
 use crate::{
     ws::{Services, Sheet, Ws},
     ws_actions::{work, Act, Effect},
-    ws_jobs::{self, Next, WsJob},
+    ws_jobs::{self, Next, WsJob, WsResult},
+    ws_orders::Way,
     ws_sign_out::Kind,
     ws_upgrade_sheets::UpSheet,
 };
 
-/// What an upgrade does: the upgrade itself, the rest of one that was begun, or the way back.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Plan {
-    Upgrade,
-    Resume,
-    Back,
-}
-
-impl Plan {
-    /// What the state op calls the plan.
-    pub(crate) const fn name(self) -> &'static str {
-        match self {
-            Plan::Upgrade => "upgrade",
-            Plan::Resume => "resume",
-            Plan::Back => "back",
-        }
-    }
-}
-
-/// How a step of the work is going.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) enum Mark {
-    Running,
-    Done,
-    Failed(Words),
-}
+/// The folder on the server where the copies of the mail go.
+pub(crate) static COPIES: &str = "/var/lib/azlin-root/mail";
 
 /// Where the sheet is.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -77,29 +56,32 @@ pub(crate) enum Step {
     /// The list of what was found is shown.
     Listed,
     /// What changes is shown; one button starts the work.
-    Confirm(Plan),
-    /// The work runs.
-    Running(Plan),
+    Confirm,
+    /// Whether the data of earlier upgrades may be deleted.
+    MayDelete,
+    /// The server is at it.
+    Running,
     /// The work ended (the way it ended is in [`UpUi::finish`]).
-    Ended(Plan),
-    /// The look, or the first step, said no. Nothing was changed.
+    Ended,
+    /// The look said no, or the upgrade did not begin. The mail server is as it was.
     Failed(Words),
-    /// The connection broke after the first change. The marker may be on the server.
+    /// The server is no longer watched, and goes on by itself.
     Lost(Words),
 }
 
 impl Step {
     /// What the state op calls the step.
-    pub(crate) fn name(&self) -> String {
+    pub(crate) const fn name(&self) -> &'static str {
         match self {
-            Step::Idle => "idle".to_string(),
-            Step::Looking => "looking".to_string(),
-            Step::Listed => "listed".to_string(),
-            Step::Confirm(plan) => format!("confirm-{}", plan.name()),
-            Step::Running(plan) => format!("running-{}", plan.name()),
-            Step::Ended(plan) => format!("ended-{}", plan.name()),
-            Step::Failed(_) => "failed".to_string(),
-            Step::Lost(_) => "lost".to_string(),
+            Step::Idle => "idle",
+            Step::Looking => "looking",
+            Step::Listed => "listed",
+            Step::Confirm => "confirm",
+            Step::MayDelete => "may-delete",
+            Step::Running => "running",
+            Step::Ended => "ended",
+            Step::Failed(_) => "failed",
+            Step::Lost(_) => "lost",
         }
     }
 }
@@ -111,9 +93,9 @@ pub(crate) struct UpUi {
     pub(crate) server: String,
     pub(crate) step: Step,
     /// What the look found.
-    pub(crate) pre: Option<Preflight>,
-    /// The release the upgrade goes to: the approved one.
-    pub(crate) target: Option<Release>,
+    pub(crate) stand: Option<Stand>,
+    /// The version the upgrade goes to: the approved one.
+    pub(crate) target: Option<Version>,
     /// The notes of the new release ask to be read first (it needs a tick).
     pub(crate) notes_first: bool,
     /// "I read the notes" is ticked.
@@ -121,19 +103,14 @@ pub(crate) struct UpUi {
     /// The steps of the work and how each one went.
     pub(crate) steps: Vec<(UpStep, Mark)>,
     pub(crate) finish: Option<Finish>,
-    /// The servers where an upgrade was begun and may not be ended.
+    /// The servers where an upgrade was begun and nobody saw its end.
     pub(crate) pending: Vec<String>,
 }
 
 impl UpUi {
     /// The upgrade of `server` is running.
     pub(crate) fn runs_on(&self, server: &str) -> bool {
-        self.server == server && matches!(self.step, Step::Running(_))
-    }
-
-    /// The marker the look found on the server of the sheet.
-    pub(crate) fn marker(&self) -> Option<&Marker> {
-        self.pre.as_ref().and_then(|pre| pre.marker.as_ref())
+        self.server == server && self.step == Step::Running
     }
 }
 
@@ -147,12 +124,16 @@ pub(crate) enum UpAct {
     /// "Look again".
     Look,
     /// From the list to the step that says what changes.
-    Ask(Plan),
+    Ask,
     /// "I read the notes".
     Tick,
     /// The one button that starts the work.
     Go,
-    /// From the step that says what changes back to the list.
+    /// "Delete" beside the data of earlier upgrades: the sheet asks first.
+    AskDelete,
+    /// The yes to it.
+    Delete,
+    /// From a step that asks back to the list.
     BackToList,
     /// The sheet shuts.
     Close,
@@ -173,13 +154,11 @@ pub(crate) fn card_of(ws: &Ws, server: &str) -> Option<UpgradeCard> {
     Some(upgrade::card(&crate::ws_versions::refresh_of(&ws.releases), &ws.services.approved, Some(facts), now, false))
 }
 
-/// The release the server of `pre` goes to: the approved one, unless the server has a newer one (the app never goes to an older
+/// The version that `stand` goes to: the approved one, unless the server has a newer one (the app never goes to an older
 /// version: the data may not fit it).
-fn target_of(ws: &Ws, pre: &Preflight) -> Option<Release> {
-    let approved = &ws.services.approved.release;
-    let current = release_of_dir(&pre.current)?;
-    let both = |release: &Release| (upgrade::parse_version(&release.stalwart), upgrade::parse_version(&release.cli));
-    (both(approved) >= both(&current)).then(|| approved.clone())
+fn target_of(ws: &Ws, stand: &Stand) -> Option<Version> {
+    let Program::Is(current) = stand.program else { return None };
+    version_of(&ws.services.approved.release.stalwart).ok().filter(|approved| *approved >= current)
 }
 
 /// One line of the list of what was looked at.
@@ -192,61 +171,93 @@ pub(crate) struct Row {
 
 /// What the look found, as lines. A line that is red keeps the upgrade from starting.
 pub(crate) fn rows(up: &UpUi) -> Vec<Row> {
-    let Some(pre) = &up.pre else { return Vec::new() };
+    let Some(stand) = &up.stand else { return Vec::new() };
     let row = |id: &'static str, level: Level, words: Words| Row { id, level, words };
     let mut out = vec![row("answers", Level::Ok, Words::new("azworkspace-upgrade-row-answers"))];
-    match release_of_dir(&pre.current) {
-        Some(release) => out.push(row("from", Level::Ok, Words::new("azworkspace-upgrade-row-from").arg("release", &release.stalwart))),
-        None => out.push(row("from", Level::Fail, Words::new("azworkspace-upgrade-no-install"))),
-    }
-    out.push(match &up.target {
-        Some(target) if dir_of(target) == pre.current => row("to", Level::Fail, Words::new("azworkspace-upgrade-same").arg("version", &target.stalwart)),
-        Some(target) => row("to", Level::Ok, Words::new("azworkspace-upgrade-row-to").arg("release", &target.stalwart)),
+    let from = match stand.program {
+        Program::Is(version) => {
+            out.push(row("from", Level::Ok, Words::new("azworkspace-upgrade-row-from").arg("release", version)));
+            Some(version)
+        }
+        Program::None | Program::Other | Program::NotKnown => {
+            out.push(row("from", Level::Fail, Words::new("azworkspace-upgrade-no-install")));
+            None
+        }
+    };
+    out.push(match up.target {
+        Some(target) if Some(target) == from => row("to", Level::Fail, Words::new("azworkspace-upgrade-same").arg("version", target)),
+        Some(target) => row("to", Level::Ok, Words::new("azworkspace-upgrade-row-to").arg("release", target)),
         None => row("to", Level::Fail, Words::new("azworkspace-upgrade-row-no-newest")),
     });
-    if let Some(words) = pre.place_problem() {
-        out.push(row("place", Level::Fail, words));
+    // the server compares the new version with the old one, so the old one has to work
+    if stand.runs != Seen::Known(Runs::Yes) || stand.answers == Answers::No {
+        out.push(row("runs", Level::Fail, Words::new("azworkspace-upgrade-unhealthy")));
     }
-    out.push(match pre.space_problem() {
-        Some(words) => row("space", Level::Fail, words),
-        None => {
-            let (need_backup, need_opt) = pre.needed_kb();
-            let (need, free) = if pre.same_fs { (need_backup + need_opt, pre.free_backup_kb) } else { (need_backup.max(need_opt), pre.free_backup_kb.min(pre.free_opt_kb)) };
-            row("space", Level::Ok, Words::new("azworkspace-upgrade-row-space").arg("need_mb", need / 1024).arg("free_mb", free / 1024))
+    match &stand.upgrade {
+        Upgrade::None | Upgrade::Done { .. } => {}
+        Upgrade::Works { .. } => out.push(row("last", Level::Fail, Words::new("azworkspace-upgrade-card-running"))),
+        Upgrade::WentBack { to, why, .. } => {
+            out.push(row("last", Level::Warn, Words::new("azworkspace-upgrade-row-went-back").arg("release", to)));
+            out.extend(why.first().map(|trouble| row("last-why", Level::Warn, trouble_words(trouble))));
         }
-    });
-    out.push(row("backup", Level::Ok, Words::new("azworkspace-upgrade-row-backup").arg("path", format!("{BACKUP_ROOT}/{}", pre.current))));
-    out.push(if pre.firewall == "none" {
-        row("hold", Level::Warn, Words::new("azworkspace-upgrade-row-hold-none"))
-    } else {
-        row("hold", Level::Ok, Words::new("azworkspace-upgrade-row-hold").arg("firewall", &pre.firewall))
-    });
-    out.push(if pre.marker.is_some() { row("marker", Level::Fail, Words::new("azworkspace-upgrade-unfinished")) } else { row("marker", Level::Ok, Words::new("azworkspace-upgrade-row-clean")) });
+        Upgrade::NotKnown => out.push(row("last", Level::Fail, Words::new("azworkspace-upgrade-marker-unreadable"))),
+    }
+    out.extend(old_data(stand).map(|bytes| row("old-data", Level::Ok, Words::new("azworkspace-upgrade-row-old-data").arg("size", azlin_sdt::limits::bytes_text(bytes)))));
+    out.push(row("backup", Level::Ok, Words::new("azworkspace-upgrade-row-backup").arg("path", COPIES)));
     out
+}
+
+/// How much earlier upgrades left on the server. `None`: nothing, or the server does not say.
+fn old_data(stand: &Stand) -> Option<u64> {
+    match stand.old_data {
+        Seen::Known(bytes) if bytes > 0 => Some(bytes),
+        Seen::Known(_) | Seen::NotKnown => None,
+    }
 }
 
 /// The upgrade can start: nothing on the list is red.
 pub(crate) fn can_start(up: &UpUi) -> bool {
-    up.pre.is_some() && rows(up).iter().all(|row| row.level != Level::Fail)
+    up.stand.is_some() && rows(up).iter().all(|row| row.level != Level::Fail)
 }
 
 // ---- the work ----
 
+/// The mail server that a piece of work is about.
+#[derive(Clone)]
+pub(crate) struct Of {
+    server: String,
+    way: Way,
+    domain: String,
+    services: Services,
+}
+
+impl Of {
+    /// `None`: the app has no key for the server, or nobody confirmed its code.
+    fn new(ws: &Ws, server: &str) -> Option<Of> {
+        ws.workspace.server(server)?.host_key.as_ref()?;
+        Some(Of { server: server.to_string(), way: Way::to(ws, server)?, domain: ws_jobs::mail_domain_of(ws, server)?, services: ws.services_for(server) })
+    }
+}
+
 /// One piece of work.
 #[derive(Clone)]
 pub(crate) enum Job {
-    /// Look at the server: the marker, the version that runs, the room, the firewall. Changes nothing.
-    Look { server: String, target: Target, services: Services },
-    /// Do `plan`. The one call that changes the server; it is never repeated by the app.
-    Run { plan: Plan, server: String, target: Target, domain: String, release: Release, services: Services },
+    /// How the server stands. Changes nothing.
+    Look(Of),
+    /// Begins the upgrade to this version and watches it. The app never repeats it.
+    Run(Of, Version),
+    /// Watches an upgrade that the server is at.
+    Watch(Of),
+    /// Deletes the data of earlier upgrades and looks again.
+    Delete(Of),
 }
 
 impl Job {
     /// What it does, as far as a sign-out goes.
     pub(crate) const fn kind(&self) -> Kind {
         match self {
-            Job::Look { .. } => Kind::Looks,
-            Job::Run { .. } => Kind::Changes,
+            Job::Look(_) | Job::Watch(_) => Kind::Looks,
+            Job::Run(..) | Job::Delete(_) => Kind::Changes,
         }
     }
 }
@@ -254,11 +265,13 @@ impl Job {
 /// What a job found.
 #[derive(Clone, Debug)]
 pub(crate) enum Answer {
-    Looked { server: String, result: Result<Box<Preflight>, Words> },
+    Looked { server: String, result: Outcome<Box<Stand>> },
+    /// The data of earlier upgrades are deleted, and how the server stands now.
+    Deleted { server: String, result: Outcome<Outcome<Box<Stand>>> },
     /// A step began, ended or failed (sent while the job still runs).
     Step { server: String, step: UpStep, mark: Mark },
     /// The work ended, with the steps as they went.
-    Ended { server: String, plan: Plan, steps: Vec<(UpStep, Mark)>, result: Result<Box<Finish>, Words> },
+    Ended { server: String, steps: Vec<(UpStep, Mark)>, result: Result<Finish, Not> },
 }
 
 /// Keeps how `step` went: the mark of a step that is in the list is replaced.
@@ -269,38 +282,40 @@ fn put(steps: &mut Vec<(UpStep, Mark)>, step: UpStep, mark: Mark) {
     }
 }
 
-/// Runs `job`. Blocking. `emit` is handed each step as it begins and ends.
-pub(crate) fn run(job: Job, limits: &Limits, emit: &mut dyn FnMut(Answer)) -> Answer {
-    match job {
-        Job::Look { server, target, services } => {
-            let up = Upgrade::new(services.ssh.as_ref(), &target, services.reach.as_ref(), limits);
-            let result = up.preflight().map(Box::new);
-            Answer::Looked { server, result }
+/// Runs `job`. Blocking. `emit` is handed each step as it begins and ends, and what the server said of itself.
+pub(crate) fn run(job: Job, limits: &Limits, emit: &mut dyn FnMut(WsResult)) -> Answer {
+    let (of, to) = match job {
+        Job::Look(of) => {
+            let result = ws_jobs::with_mail(&of.services, &of.way, &of.domain, limits, |mail| mail.look()).map(Box::new);
+            of.way.tell(emit);
+            return Answer::Looked { server: of.server, result };
         }
-        Job::Run { plan, server, target, domain, release, services } => {
-            let up = Upgrade::new(services.ssh.as_ref(), &target, services.reach.as_ref(), limits);
-            let mut steps: Vec<(UpStep, Mark)> = Vec::new();
-            let result = Spec::of(&domain, release, &services.approved, limits)
-                .and_then(|spec| {
-                    let mut on_step = |step: UpStep, event: &Event| {
-                        let mark = match event {
-                            Event::Started => Mark::Running,
-                            Event::Done(_) => Mark::Done,
-                            Event::Failed(words) => Mark::Failed(words.clone()),
-                        };
-                        put(&mut steps, step, mark.clone());
-                        emit(Answer::Step { server: server.clone(), step, mark });
-                    };
-                    match plan {
-                        Plan::Upgrade => up.run(&spec, &mut on_step),
-                        Plan::Resume => up.resume(&spec, &mut on_step),
-                        Plan::Back => up.go_back(&spec, &mut on_step),
-                    }
-                })
-                .map(Box::new);
-            Answer::Ended { server, plan, steps, result }
+        Job::Delete(of) => {
+            let result = ws_jobs::with_mail(&of.services, &of.way, &of.domain, limits, |mail| mail.delete_old_data().map(|()| mail.look().map(Box::new)));
+            of.way.tell(emit);
+            return Answer::Deleted { server: of.server, result };
         }
-    }
+        Job::Run(of, to) => (of, Some(to)),
+        Job::Watch(of) => (of, None),
+    };
+    let mut steps: Vec<(UpStep, Mark)> = Vec::new();
+    let mut on_step = |step: UpStep, mark: Mark| {
+        put(&mut steps, step, mark.clone());
+        // the upgrade may take an hour, and the numbers of the orders rise with every look
+        of.way.tell(emit);
+        emit(WsResult::Upgrade(Box::new(Answer::Step { server: of.server.clone(), step, mark })));
+    };
+    // a sample run waits for nothing
+    let pace: &dyn Pace = if of.services.is_real() { &SystemPace } else { &CountingPace::default() };
+    let result = ws_jobs::with_mail(&of.services, &of.way, &of.domain, limits, |mail: &MailServer<'_>| {
+        Ok(match to {
+            Some(to) => mail.upgrade(to, pace, &mut on_step),
+            None => mail.watch_upgrade(pace, &mut on_step).map_err(Not::Watched),
+        })
+    });
+    of.way.tell(emit);
+    let result = result.unwrap_or_else(|words| Err(if to.is_some() { Not::Begun(words) } else { Not::Watched(words) }));
+    Answer::Ended { server: of.server, steps, result }
 }
 
 /// Puts an answer into the state.
@@ -311,62 +326,79 @@ pub(crate) fn apply(ws: &mut Ws, answer: Answer) -> Next {
                 return Next::default();
             }
             match result {
-                Ok(pre) => {
-                    ws.upgrade.target = target_of(ws, &pre);
-                    if pre.marker.is_some() {
-                        if !ws.upgrade.pending.contains(&server) {
-                            ws.upgrade.pending.push(server);
-                        }
-                    } else {
-                        ws.upgrade.pending.retain(|id| *id != server);
+                Ok(stand) => {
+                    let last = Last::of(&stand);
+                    ws.upgrade.target = target_of(ws, &stand);
+                    ws.upgrade.stand = Some(*stand);
+                    if last == Last::Works {
+                        // begun from here or by somebody else: its steps are shown from where it is now
+                        return match Of::new(ws, &server) {
+                            Some(of) => {
+                                ws.upgrade.step = Step::Running;
+                                ws.upgrade.steps = vec![(UpStep::Fetch, Mark::Done)];
+                                Next { jobs: vec![WsJob::Upgrade(Box::new(Job::Watch(of)))], ..Next::default() }
+                            }
+                            None => {
+                                ws.upgrade.step = Step::Failed(Words::new("azworkspace-upgrade-no-key"));
+                                Next::default()
+                            }
+                        };
                     }
-                    ws.upgrade.pre = Some(*pre);
+                    ws.upgrade.pending.retain(|id| *id != server);
                     ws.upgrade.step = Step::Listed;
                 }
                 Err(words) => ws.upgrade.step = Step::Failed(words),
             }
             Next::default()
         }
+        Answer::Deleted { server, result } => {
+            // it is a line of the server also when the sheet is gone
+            let now = azul_appkit::update::unix_now();
+            let (went, words) = match &result {
+                Ok(_) => (Went::Well, Words::new("azworkspace-upgrade-old-data-gone")),
+                Err(words) => (Went::Wrong, words.clone()),
+            };
+            ws.workspace.note_done(&server, now, went, words);
+            let next = apply(ws, Answer::Looked { server, result: result.and_then(|stand| stand) });
+            Next { save: true, ..next }
+        }
         Answer::Step { server, step, mark } => {
-            if ws.upgrade.server == server && matches!(ws.upgrade.step, Step::Running(_)) {
+            if ws.upgrade.server == server && ws.upgrade.step == Step::Running {
                 put(&mut ws.upgrade.steps, step, mark);
             }
             Next::default()
         }
-        Answer::Ended { server, plan, steps, result } => {
-            if ws.upgrade.server != server || ws.upgrade.step != Step::Running(plan) {
+        Answer::Ended { server, steps, result } => {
+            if ws.upgrade.server != server || ws.upgrade.step != Step::Running {
                 return Next::default();
             }
-            let began = steps.iter().any(|(step, _)| *step != UpStep::Preflight);
-            ws.upgrade.steps = steps;
+            for (step, mark) in steps {
+                put(&mut ws.upgrade.steps, step, mark);
+            }
             let mut next = Next::default();
             match result {
                 Ok(finish) => {
-                    if finish.server_runs() {
-                        ws.upgrade.pending.retain(|id| *id != server);
-                    } else if !ws.upgrade.pending.contains(&server) {
-                        ws.upgrade.pending.push(server.clone());
-                    }
+                    ws.upgrade.pending.retain(|id| *id != server);
                     if let Some(first) = finish.lines().into_iter().next() {
-                        let went = match *finish {
+                        let went = match finish {
                             Finish::Upgraded { .. } => Went::Well,
-                            Finish::RolledBack { .. } | Finish::RollbackFailed { .. } | Finish::Undecided { .. } => Went::Wrong,
+                            Finish::WentBack { .. } => Went::Wrong,
                         };
                         ws.workspace.note_done(&server, azul_appkit::update::unix_now(), went, first);
                         next.save = true;
                     }
-                    ws.upgrade.finish = Some(*finish);
-                    ws.upgrade.step = Step::Ended(plan);
+                    ws.upgrade.finish = Some(finish);
+                    ws.upgrade.step = Step::Ended;
                     // the card reads the version that runs now
                     next.jobs.extend(ws_jobs::facts_job(ws, &server));
                 }
-                Err(words) if began => {
+                Err(Not::Watched(words)) => {
                     if !ws.upgrade.pending.contains(&server) {
                         ws.upgrade.pending.push(server);
                     }
                     ws.upgrade.step = Step::Lost(words);
                 }
-                Err(words) => ws.upgrade.step = Step::Failed(words),
+                Err(Not::Begun(words)) => ws.upgrade.step = Step::Failed(words),
             }
             next
         }
@@ -386,25 +418,46 @@ pub(crate) fn reduce(ws: &mut Ws, act: UpAct, out: &mut Vec<Effect>) {
         }
         UpAct::Look => {
             let server = ws.upgrade.server.clone();
-            if matches!(ws.upgrade.step, Step::Listed | Step::Failed(_) | Step::Lost(_) | Step::Ended(_)) {
+            if matches!(ws.upgrade.step, Step::Listed | Step::Failed(_) | Step::Lost(_) | Step::Ended) {
                 open(ws, &server, out);
             }
         }
-        UpAct::Ask(plan) => ask(ws, plan),
+        UpAct::Ask => {
+            if ws.upgrade.step == Step::Listed && can_start(&ws.upgrade) {
+                ws.upgrade.ticked = false;
+                ws.upgrade.step = Step::Confirm;
+            }
+        }
         UpAct::Tick => {
-            if ws.upgrade.step == Step::Confirm(Plan::Upgrade) {
+            if ws.upgrade.step == Step::Confirm {
                 ws.upgrade.ticked = !ws.upgrade.ticked;
             }
         }
         UpAct::Go => go(ws, out),
+        UpAct::AskDelete => {
+            if ws.upgrade.step == Step::Listed && ws.upgrade.stand.as_ref().and_then(old_data).is_some() {
+                ws.upgrade.step = Step::MayDelete;
+            }
+        }
+        UpAct::Delete => {
+            if ws.upgrade.step != Step::MayDelete {
+                return;
+            }
+            let Some(of) = Of::new(ws, &ws.upgrade.server) else {
+                ws.notice = Some(Words::new("azworkspace-upgrade-no-key"));
+                return;
+            };
+            ws.upgrade.step = Step::Looking;
+            work(ws, "azworkspace-upgrade-busy-delete", WsJob::Upgrade(Box::new(Job::Delete(of))), out);
+        }
         UpAct::BackToList => {
-            if matches!(ws.upgrade.step, Step::Confirm(_)) {
+            if matches!(ws.upgrade.step, Step::Confirm | Step::MayDelete) {
                 ws.upgrade.step = Step::Listed;
             }
         }
         UpAct::Close => {
             ws.sheet = Sheet::None;
-            if !matches!(ws.upgrade.step, Step::Running(_)) {
+            if ws.upgrade.step != Step::Running {
                 ws.upgrade.step = Step::Idle;
             }
         }
@@ -413,13 +466,12 @@ pub(crate) fn reduce(ws: &mut Ws, act: UpAct, out: &mut Vec<Effect>) {
 
 /// The sheet opens and the server is looked at.
 fn open(ws: &mut Ws, server: &str, out: &mut Vec<Effect>) {
-    if matches!(ws.upgrade.step, Step::Running(_)) {
+    if ws.upgrade.step == Step::Running {
         // one upgrade at a time: the one that runs is shown
         ws.sheet = Sheet::Upgrade(UpSheet::Run);
         return;
     }
-    let ready = ws.workspace.server(server).is_some_and(|entry| entry.host_key.is_some());
-    let Some(target) = ws_jobs::target_of(ws, server).filter(|_| ready) else {
+    let Some(of) = Of::new(ws, server) else {
         ws.notice = Some(Words::new("azworkspace-upgrade-no-key"));
         return;
     };
@@ -427,47 +479,28 @@ fn open(ws: &mut Ws, server: &str, out: &mut Vec<Effect>) {
     let pending = std::mem::take(&mut ws.upgrade.pending);
     ws.upgrade = UpUi { server: server.to_string(), step: Step::Looking, notes_first, pending, ..UpUi::default() };
     ws.sheet = Sheet::Upgrade(UpSheet::Run);
-    let job = WsJob::Upgrade(Box::new(Job::Look { server: server.to_string(), target, services: ws.services_for(server) }));
+    let job = WsJob::Upgrade(Box::new(Job::Look(of)));
     work(ws, "azworkspace-upgrade-busy-look", job, out);
-}
-
-/// From the list to the step that says what changes.
-fn ask(ws: &mut Ws, plan: Plan) {
-    if ws.upgrade.step != Step::Listed {
-        return;
-    }
-    let possible = match plan {
-        Plan::Upgrade => can_start(&ws.upgrade) && ws.upgrade.target.is_some(),
-        Plan::Resume | Plan::Back => ws.upgrade.marker().is_some(),
-    };
-    if possible {
-        ws.upgrade.ticked = false;
-        ws.upgrade.step = Step::Confirm(plan);
-    }
 }
 
 /// The button of the step that says what changes: the work starts, once.
 fn go(ws: &mut Ws, out: &mut Vec<Effect>) {
-    let Step::Confirm(plan) = ws.upgrade.step else { return };
-    if plan == Plan::Upgrade && ws.upgrade.notes_first && !ws.upgrade.ticked {
+    if ws.upgrade.step != Step::Confirm {
+        return;
+    }
+    if ws.upgrade.notes_first && !ws.upgrade.ticked {
         ws.notice = Some(Words::new("azworkspace-upgrade-tick-first"));
         return;
     }
-    let server = ws.upgrade.server.clone();
-    let release = match plan {
-        Plan::Upgrade => ws.upgrade.target.clone(),
-        Plan::Resume | Plan::Back => Some(Release::default()),
-    };
-    let (Some(target), Some(domain), Some(release)) = (ws_jobs::target_of(ws, &server), ws_jobs::mail_domain_of(ws, &server), release) else {
+    let (Some(of), Some(to)) = (Of::new(ws, &ws.upgrade.server), ws.upgrade.target) else {
         ws.notice = Some(Words::new("azworkspace-upgrade-no-key"));
         return;
     };
     // the step changes before the job goes: a second press finds the work running and does nothing
-    ws.upgrade.step = Step::Running(plan);
+    ws.upgrade.step = Step::Running;
     ws.upgrade.steps.clear();
     ws.upgrade.finish = None;
-    let job = WsJob::Upgrade(Box::new(Job::Run { plan, server: server.clone(), target, domain, release, services: ws.services_for(&server) }));
-    work(ws, "azworkspace-upgrade-busy-run", job, out);
+    work(ws, "azworkspace-upgrade-busy-run", WsJob::Upgrade(Box::new(Job::Run(of, to))), out);
 }
 
 #[cfg(test)]

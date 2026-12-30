@@ -42,7 +42,7 @@ use azul::{
     str::String as AzString, vec::StyledTextRunVec,
 };
 use azul_appkit::l10n::{self, label, t_phrase, Arg, Phrase, Text};
-use azul_storage::{beneath, cap::{Cap, Posture}, ctl::Quiet, durable::{self, Expect}, key::System, names::{Policy, Purpose}, transfer, Drive, DriveError, LocalDrive, ObjectInfo};
+use azul_storage::{beneath, cap::{Cap, Posture}, ctl::Quiet, durable::{self, Expect}, key::System, names::{Policy, Purpose}, shortcuts, transfer, Drive, DriveError, LocalDrive, ObjectInfo};
 use serde::{Deserialize, Serialize};
 
 use crate::{actions::now_secs, browse::Place, ids, jobs::Job, spawn, DriveState, HOME_ID};
@@ -1807,28 +1807,32 @@ pub(crate) fn run_rescue(
             }
             Step::Missing => report.missing.push(o.key.clone()),
             Step::Copy(expect) => {
-                let landed = target
-                    .as_deref()
-                    .and_then(|path| Some((path, key_under(folder, path)?)))
+                let copy = |key: &str, expect| transfer::copy_object_guarded(source, &o.key, Some(o.size), &target_drive, key, expect, &Quiet);
+                let mut landed = target
+                    .clone()
+                    .and_then(|path| key_under(folder, &path).map(|key| (path, key)))
                     .filter(|(path, _)| comes_into_no_repository(path));
-                let result = landed.as_ref().map(|(_, key)| {
-                    transfer::copy_object_guarded(
-                        source,
-                        &o.key,
-                        Some(o.size),
-                        &target_drive,
-                        key,
-                        expect,
-                        &Quiet,
-                    )
-                });
+                let mut result = landed.as_ref().map(|(_, key)| copy(key, expect));
+                if let (Some(Err(DriveError::Unsupported(_))), Some((path, key))) = (&result, &mut landed) {
+                    if shortcuts::Kind::of(key).is_some() {
+                        // A shortcut to another computer. The drive goes away, so the copy has it, under a name that Windows does not read: `a.url_`.
+                        loop {
+                            key.push('_');
+                            *path = folder.join(key.as_str());
+                            if !targets.iter().flatten().any(|other| *other == *path) {
+                                break;
+                            }
+                        }
+                        result = Some(copy(key, Expect::Absent));
+                    }
+                }
                 match (result, landed) {
                     (Some(Ok(len)), Some((path, name))) => {
                         report.copied += 1;
                         // collapse-ok: a file that cannot be looked at right after it was written records no times:
                         // the next run takes it for one the copy did not write and leaves it as it is (the careful side).
                         let (mtime, ctime) =
-                            lstat_of(path).map_or((0, 0), |stat| (stat.mtime_ns, stat.ctime_ns));
+                            lstat_of(&path).map_or((0, 0), |stat| (stat.mtime_ns, stat.ctime_ns));
                         let written = Written {
                             len,
                             mtime_ns: mtime,

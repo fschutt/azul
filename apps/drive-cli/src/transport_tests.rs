@@ -8,7 +8,7 @@ use std::time::Duration;
 use azul_core::tls_testing::{serve_tls_classical_only, serve_tls_group_only, TestCa};
 use azul_storage::{CallLimits, ExpectedBody, HttpCall, Method, RequestTimeout, Transport};
 
-use crate::tools::ping::{Pinger, UreqPinger};
+use crate::tools::backup_report::{Pinger, UreqPinger};
 use crate::transport::UreqTransport;
 
 const X25519_MLKEM768: u16 = 0x11EC;
