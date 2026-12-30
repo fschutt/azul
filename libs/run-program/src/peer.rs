@@ -79,7 +79,12 @@ fn last_code() -> i32 {
 /// Linux' table of connections, as text: read on every system by the tests.
 #[cfg(any(target_os = "linux", target_os = "android", test))]
 mod table {
-    use std::net::{IpAddr, SocketAddr};
+    use std::{
+        io::{self, ErrorKind},
+        net::{IpAddr, SocketAddr},
+    };
+
+    use super::{Owner, Unknown};
 
     /// An address of the table: the bytes of the address in groups of four, each as a number of this computer, then the port.
     fn address(word: &str) -> Option<SocketAddr> {
@@ -107,31 +112,36 @@ mod table {
             if open { uid.parse().ok() } else { None }
         })
     }
+
+    /// Whose the end `theirs` is for a program of the account `own`. `read` has what came of reading the table of IPv4 and that of IPv6: a program
+    /// that asks 127.0.0.1 over a socket of IPv6 stands in the second one. A table that cannot be read or is forbidden (a sandbox) might have the
+    /// line, so without a line in the other one there is no answer. Only a computer without IPv6 has no second table.
+    pub(super) fn owner(read: [io::Result<String>; 2], own: u32, theirs: SocketAddr, ours: SocketAddr) -> Owner {
+        let has_no_ipv6 = matches!(&read[1], Err(why) if why.kind() == ErrorKind::NotFound);
+        let mut unread = None;
+        for (at, table) in read.into_iter().enumerate() {
+            match table.map(|text| account(&text, theirs, ours)) {
+                Ok(Some(uid)) if uid == own => return Owner::Same,
+                Ok(Some(_)) => return Owner::Other,
+                Ok(None) => {}
+                Err(_) if at == 1 && has_no_ipv6 => {}
+                Err(why) => unread = Some(why.raw_os_error().unwrap_or(0)),
+            }
+        }
+        Owner::Unknown(unread.map_or(Unknown::NotListed, Unknown::List))
+    }
 }
 
 #[cfg(any(target_os = "linux", target_os = "android"))]
 mod system {
     use std::net::SocketAddr;
 
-    use super::{table, Owner, Unknown};
+    use super::{table, Owner};
 
     pub(super) fn owner(theirs: SocketAddr, ours: SocketAddr) -> Owner {
-        let mut failed = None;
-        for file in ["/proc/self/net/tcp", "/proc/self/net/tcp6"] {
-            match std::fs::read_to_string(file) {
-                Ok(text) => {
-                    if let Some(uid) = table::account(&text, theirs, ours) {
-                        // SAFETY: takes nothing and cannot fail.
-                        let own = unsafe { libc::geteuid() };
-                        return if uid == own { Owner::Same } else { Owner::Other };
-                    }
-                }
-                // A computer without IPv6 has no second file.
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound && file.ends_with('6') => {}
-                Err(e) => failed = Some(e.raw_os_error().unwrap_or(0)),
-            }
-        }
-        Owner::Unknown(failed.map_or(Unknown::NotListed, Unknown::List))
+        // SAFETY: takes nothing and cannot fail.
+        let own = unsafe { libc::geteuid() };
+        table::owner(["/proc/self/net/tcp", "/proc/self/net/tcp6"].map(std::fs::read_to_string), own, theirs, ours)
     }
 }
 
