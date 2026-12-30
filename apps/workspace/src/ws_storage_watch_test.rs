@@ -19,7 +19,7 @@ fn round(silent: &[(u8, Miss)], news: Vec<News<NodeId>>) -> Looked {
             Some((_, Miss::NoProof)) => Heard::NoProof,
         };
         let at = server(number);
-        (at.id, Sign { at, heard, says: None })
+        (at.id, Sign { at, heard, health: None })
     };
     let named: Vec<_> = silent.iter().map(|(number, miss)| (server(*number).id, *miss)).collect();
     Looked {
@@ -58,7 +58,7 @@ fn a_silent_server_has_one_notice_and_a_line_until_it_is_back() {
 fn a_storage_that_answers_nowhere_is_one_line_and_not_one_for_each_server() {
     let mut boards = Boards::default();
     let missing = [(1, Miss::NoAnswer), (2, Miss::NoAnswer), (3, Miss::NoAnswer)];
-    let none = Looked { verdict: Verdict::NobodyAnswers, ..round(&missing, vec![News::NobodyAnswers]) };
+    let none = Looked { verdict: Verdict::NobodyAnswers(Miss::NoAnswer), ..round(&missing, vec![News::NobodyAnswers(Miss::NoAnswer)]) };
     boards.open("eu1").looked(none);
     boards.open("us1").looked(round(&[(1, Miss::NoAnswer), (3, Miss::NoProof)], Vec::new()));
     let shown: Vec<_> = lines(&boards).into_iter().map(|line| (line.source, line.words.key, line.level)).collect();
@@ -88,10 +88,28 @@ fn a_notice_holds_no_address() {
         News::Silent(server(1), Miss::NoAnswer),
         News::Silent(server(1), Miss::NoProof),
         News::Back(server(1)),
-        News::NobodyAnswers,
+        News::NobodyAnswers(Miss::NoAnswer),
+        News::NobodyAnswers(Miss::NoProof),
         News::SomebodyAnswers,
     ] {
         let notice = notice("eu1", &news);
         assert!(!format!("{notice:?}").contains("192.0.2.1"), "{notice:?}");
     }
+}
+
+/// The operator reads what a server says about its disks. A server that is well has no line, as always in this list.
+#[test]
+fn the_operator_reads_which_server_is_weak() {
+    let line = |health| health_line("eu1", &server(3), health).map(|line| (line.words.key, line.level));
+    assert_eq!(line(Health::Good), None);
+    assert_eq!(line(Health::Weak), Some(("azworkspace-node-weak".to_string(), Level::Warn)));
+    assert_eq!(line(Health::Leaving), Some(("azworkspace-node-leaving".to_string(), Level::Ok)));
+}
+
+/// Everybody else gets no word about it from the server, and the list makes none up.
+#[test]
+fn without_the_key_of_the_operator_a_server_that_answers_has_no_line() {
+    let mut boards = Boards::default();
+    boards.open("eu1").looked(round(&[], Vec::new()));
+    assert_eq!(lines(&boards), []);
 }

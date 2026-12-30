@@ -3873,8 +3873,13 @@ azworkspace-node-back-body = { $server } in { $storage }
 azworkspace-node-none = No storage server answers this computer.
 azworkspace-node-none-title = Storage does not answer
 azworkspace-node-none-body = No server of { $storage } answers this computer.
+azworkspace-node-nobody-proves = No storage server proves who it is. An update of AzWorkspace may be missing.
+azworkspace-node-nobody-proves-title = No storage server proves who it is
+azworkspace-node-nobody-proves-body = { $storage }: an update of AzWorkspace may be missing.
 azworkspace-node-again-title = Storage answers again
 azworkspace-node-again-body = { $storage }
+azworkspace-node-weak = Storage server { $server } ({ $address }) reports that a disk or its place in the metadata group is missing.
+azworkspace-node-leaving = Storage server { $server } ({ $address }) is being emptied.
 azworkspace-mesh-requests-title = { $count ->
     [one] 1 runner wants to join
    *[other] { $count } runners want to join

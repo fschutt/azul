@@ -951,7 +951,10 @@ impl World {
             .chains
             .values()
             .filter_map(|lc| lc.chain.head())
-            .map(RestoreRow::Chain);
+            .map(|head| RestoreRow::Chain {
+                head,
+                before: restored.epoch,
+            });
         let tree = RestoreRows::new(survivors);
         let signed = tree.and_then(|rows| rows.record(epoch, at).map(|record| (rows, record)));
         let Ok((rows, mut record)) = signed else {

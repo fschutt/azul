@@ -1,6 +1,6 @@
 //! The servers of the storage, asked over the storage client: [`Asks`] for `azdrive storage check`.
 
-use std::{collections::BTreeMap, sync::Arc};
+use std::{collections::BTreeMap, sync::Arc, time::Duration};
 
 use azlin_client::{Account, Client, ClientSettings, Share};
 use azlin_contract::silent::Heard;
@@ -46,8 +46,8 @@ impl Servers {
 }
 
 impl Asks for Servers {
-    fn ask(&mut self) -> Result<BTreeMap<String, Heard>, Failure> {
-        let asked = self.runtime.block_on(self.client.signs(self.share));
+    fn ask(&mut self, longest: Duration) -> Result<BTreeMap<String, Heard>, Failure> {
+        let asked = self.runtime.block_on(self.client.signs(self.share, longest));
         let signs = asked.map_err(|why| Failure::new(exit::TRY_LATER, "storage-down", format!("storage check: {why}")))?;
         Ok(signs.into_values().map(|sign| (sign.at.to_string(), sign.heard)).collect())
     }

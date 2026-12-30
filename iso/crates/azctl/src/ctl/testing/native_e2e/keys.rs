@@ -13,14 +13,15 @@ use azlin_creds::{
     certify, AppPerms, AppScope, Certificate, CredentialIssuer, GrantClaims, Holder, Scope, Scopes,
     SeedSigner, Signer,
 };
-use azlin_keys::{Entropy, OsEntropy};
+use azlin_keys::{ChainSeq, Entropy, OsEntropy};
 use azlin_proto::node_toml::{AnchorKey, AnchorsToml, IdentityAnchor};
 use azlin_proto::units::{Secs, UnixSecs};
 use azlin_proto::Secret;
 use azlin_regbase::{
     AccountId, AnchorSet, CredentialNonce, DeviceId, DocumentKey, FamilyId, KeyEpoch, KeyWindow,
-    LeaderTime, MemberId, MetaGroupId, PolicyEpoch, SpaceId,
+    LeaderTime, MemberId, MetaGroupId, Place, PolicyEpoch, SpaceId,
 };
+use azlin_seams::{hash48, RestoreEpoch};
 use base64::engine::general_purpose::STANDARD as BASE64;
 use base64::Engine;
 
@@ -55,6 +56,16 @@ pub struct Keys {
 /// What went wrong while a key or a credential was made. It says nothing about the storage.
 fn fault(what: &'static str) -> impl Fn(&dyn std::fmt::Debug) -> String {
     move |why| format!("{what}: {why:?}")
+}
+
+/// How far the team log of the account had been read when a credential was given out. The account of the test has
+/// no team log, so this names the entry with which one would begin.
+fn first_place(account: &AccountId) -> Place {
+    Place {
+        seq: ChainSeq::MIN,
+        hash: hash48("azctl test native, a team log", &[account.as_bytes()]),
+        restores: RestoreEpoch::ZERO,
+    }
 }
 
 fn at(since_1970: Secs) -> LeaderTime {
@@ -197,6 +208,7 @@ impl Keys {
             nonce: CredentialNonce::generate(rng).map_err(id)?,
             sso: None,
             hardware: None,
+            place: first_place(&self.account),
         };
         let issuer = CredentialIssuer::new(
             &self.signer,

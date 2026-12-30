@@ -16,7 +16,7 @@ use azlin_seams::Span;
 use super::Part;
 
 numbers! {
-    Span, |span| span.as_secs(), |number| Some(Span::from_secs(number));
+    Span, |span| span.as_secs(), |number| Some(Span::secs(number));
 }
 
 words! {
@@ -59,14 +59,12 @@ words! {
 
 impl Part for AudienceSet {
     fn put(&self) -> Value {
-        self.classes()
-            .into_iter()
-            .collect::<BTreeSet<AudienceClass>>()
-            .put()
+        let classes: BTreeSet<AudienceClass> = self.classes().into_iter().collect();
+        Part::put(&classes)
     }
 
     fn take(value: &Value) -> Result<Self, NotRead> {
-        let classes = BTreeSet::<AudienceClass>::take(value)?;
+        let classes = <BTreeSet<AudienceClass> as Part>::take(value)?;
         Ok(classes
             .into_iter()
             .fold(AudienceSet::NONE, AudienceSet::with))
