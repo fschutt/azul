@@ -54,8 +54,7 @@ libs/azci/src/lock_try_linux.rs | tmp-path | sweep( | removes what an earlier tr
 libs/azci/src/lock_try_linux.rs | tmp-path | other.join("kept") | a file with a random word in its name, which only this user can open
 
 # a folder that is named and in which this program makes no file
-libs/azci/src/forge.rs | asks-for-temp | current_dir | gh starts where no repository is; git refuses a repository of another user
-libs/azci/src/native_policy.rs | asks-for-temp | current_dir | gh starts where no repository is; git refuses a repository of another user
+libs/azci/src/question.rs | asks-for-temp | std::env::temp_dir() | gh starts where no repository is; git refuses a repository of another user
 libs/azci/src/own_sources.rs | tmp-path | TOPS | a list of folders that a source is never put on
 libs/azci/src/help_text.rs | tmp-path | HOME=/tmp | a sentence of the help about the inside of a box
 libs/azproxy/src/help.rs | tmp-path | examples: | examples of the help with files that the person has put there

@@ -246,7 +246,7 @@ pub fn announced(store: &Store) -> Result<PathBuf, String> {
             eprintln!("{line}");
         }
         if let Ok(patches) = fs::read_to_string(patches_file(store)) {
-            eprint!("{patches}");
+            eprintln!("{}", patches.trim_end());
         }
     }
     Ok(wasmer)

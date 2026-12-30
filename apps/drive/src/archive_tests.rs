@@ -1205,6 +1205,23 @@ fn a_repository_whose_branches_are_in_one_file_is_in_a_rescue_copy_as_a_whole() 
     }
 }
 
+/// Windows signs in at the computer that a shortcut names. The drive goes away, so the copy keeps the file, under a name that Windows does not read.
+#[test]
+fn a_shortcut_to_another_computer_is_in_a_rescue_copy_under_a_harmless_name() {
+    let tmp = TempDir::new("rescue-shortcut");
+    let evil: &[u8] = b"IconFile=\\\\evil\\s\\a.ico";
+    let files: [(&str, &[u8]); 3] = [("evil.url", evil), ("evil.url_", b"a file of that name"), ("web.url", b"URL=https://example.org")];
+    let (folder, state) = (tmp.path().join("copy"), tmp.path().join("d_x.rescue.json"));
+    for run in 0..2 {
+        let report = run_rescue(&Tagged::with(&files), &folder, NO_PROBE, Some(&state), &mut |_, _| {});
+        assert!(report.missing.is_empty() && report.kept.is_empty() && report.copied == 3, "{run}: {report:?}");
+        assert!(!folder.join("evil.url").exists());
+        assert_eq!(std::fs::read(folder.join("evil.url__")).unwrap(), evil);
+        assert_eq!(std::fs::read(folder.join("evil.url_")).unwrap(), b"a file of that name");
+        assert!(folder.join("web.url").exists());
+    }
+}
+
 /// The drive has two folders, and none of them is a repository. A Mac takes both for one, and then it would be one with the hooks of the first.
 #[test]
 fn the_head_of_another_folder_makes_no_repository_in_a_rescue_copy() {

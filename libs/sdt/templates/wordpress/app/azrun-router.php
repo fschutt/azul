@@ -5,8 +5,12 @@
 $path = rawurldecode(substr($_SERVER['REQUEST_URI'], 0, strcspn($_SERVER['REQUEST_URI'], '?#')));
 $file = realpath('/app' . $path);
 if ($file !== false && ($file === '/app' || str_starts_with($file, '/app/'))) {
-    if (is_dir($file) && (is_file($file . '/index.php') || is_file($file . '/index.html'))) {
-        return false;
+    // For a folder the PHP server answers with the index file in it, so the rules below are asked about that file.
+    foreach (is_dir($file) ? ['/index.php', '/index.html'] : [] as $index) {
+        if (is_file($file . $index)) {
+            $file = realpath($file . $index);
+            break;
+        }
     }
     if (is_file($file)) {
         // The PHP server would send the source of these as text.
@@ -16,7 +20,8 @@ if ($file !== false && ($file === '/app' || str_starts_with($file, '/app/'))) {
         }
         $private = preg_match('#^/app/wp-content/(uploads|database)/#', $file) === 1
             || (str_starts_with($file, '/app/wp-includes/') && basename($file) !== 'wp-tinymce.php');
-        if ($private && substr($file, -4) === '.php') {
+        // In any case of its letters: the PHP server runs shell.PHP too.
+        if ($private && preg_match('#\.php$#i', $file) === 1) {
             http_response_code(403);
             exit;
         }

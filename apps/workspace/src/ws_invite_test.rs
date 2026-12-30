@@ -58,7 +58,7 @@ fn an_empty_account_becomes_a_workspace_of_two() {
     act(&mut anna, TeamAct::InviteNext);
     assert_eq!((anna.invite.step, anna.workspace.people.len()), (InviteStep::Place, 0));
     act(&mut anna, TeamAct::InviteNext);
-    assert_eq!((why(&anna), anna.team.file.is_none()), (Some("azworkspace-team-no-folder"), true));
+    assert_eq!((why(&anna), anna.team.file.is_none()), (Some("azworkspace-folder-missing"), true));
     anna.drafts.team_folder = folder.path().display().to_string();
     act(&mut anna, TeamAct::InviteNext);
     assert_eq!((why(&anna), anna.invite.step, anna.workspace.people.len()), (None, InviteStep::Code, 2));
@@ -273,4 +273,14 @@ fn the_lock_leaves_no_invitation() {
     let mut anna = anna(&at_anna, &folder);
     ws_team::locked(&mut anna);
     assert!(anna.team.code.is_none() && !anna.flows.is_begun(Flow::Invite) && anna.invite.person.is_none());
+}
+
+/// On Windows a look at `\\host\share` sends that computer a proof of the person's password. A link of a stranger can name one.
+#[test]
+fn a_folder_on_another_computer_is_not_taken_from_a_link() {
+    for path in [r"\\files.example\team", "//files.example/team", r"\??\UNC\files.example\team"] {
+        assert_eq!(folder_of_link(path, true), "", "{path}");
+    }
+    assert_eq!(folder_of_link(r"D:\Team", true), r"D:\Team");
+    assert_eq!(folder_of_link("/Volumes/Team", false), "/Volumes/Team");
 }

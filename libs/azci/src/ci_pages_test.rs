@@ -92,7 +92,7 @@ fn publish_with(name: &str, end: Final, made: &[&str], wanted: bool, answer: Res
     let art = (!made.is_empty()).then(|| dir.join("art/site"));
     let mut done = [Done { art, ..Done::without_running(end) }, Done::without_running(Final::Partly(vec![kept_pages()]))];
     let calls = RefCell::new(Vec::new());
-    publish(&dir, &entries, &without_a_file("deploy"), &mut done, &|folder| {
+    publish(&Ok(Worker::locked()), &dir, &entries, &without_a_file("deploy"), &mut done, &|folder| {
         calls.borrow_mut().push(Target::parse("home", None).unwrap().arguments(folder));
         answer.map(str::to_string).map_err(str::to_string)
     });
@@ -132,7 +132,7 @@ fn the_file_of_the_commit_goes_with_the_pages_and_one_of_a_job_stops_the_deploy(
     let run = |files: Files| {
         let mut done = [Done { art: Some(dir.join("art/site")), ..Done::without_running(Final::Passed) }, Done::without_running(Final::Partly(vec![kept_pages()]))];
         let seen = RefCell::new(Vec::new());
-        publish(&dir, &entries, &files, &mut done, &|folder| {
+        publish(&Ok(Worker::locked()), &dir, &entries, &files, &mut done, &|folder| {
             seen.borrow_mut().push((fs::read_to_string(folder.join("azproxy.json")).ok(), folder.join("dist/index.html").is_file()));
             Ok("version 4".to_string())
         });
@@ -183,7 +183,7 @@ fn a_workflow_cannot_name_a_folder_of_this_machine_as_its_pages() {
     for artifact in ["../../private".to_string(), dir.join("private").display().to_string(), "..".to_string(), String::new()] {
         let entries = [entry("site", &[], None), entry("deploy", &["site"], Some(Deploy { artifact: artifact.clone(), uploaded: Uploaded::NotKnown, wanted: true }))];
         let mut done = [Done { art: Some(dir.join("art/site")), ..Done::without_running(Final::Passed) }, Done::without_running(Final::Partly(vec![kept_pages()]))];
-        publish(&dir, &entries, &without_a_file("deploy"), &mut done, &|folder| panic!("deployed {folder:?}"));
+        publish(&Ok(Worker::locked()), &dir, &entries, &without_a_file("deploy"), &mut done, &|folder| panic!("deployed {folder:?}"));
         assert!(matches!(&done[1].end, Final::Failed(why) if why.contains("no name of an artifact")), "{artifact:?}: {:?}", done[1].end);
     }
 }
@@ -212,7 +212,7 @@ fn a_job_that_makes_the_pages_and_deploys_them_runs_and_is_deployed_after_it() {
     let run = |end: Final, without: Vec<Left>, answer: Result<&str, &str>| {
         let mut done = [Done { art: Some(dir.join("art/all")), note: "(second try: box)".to_string(), without, ..Done::without_running(end) }];
         let calls = RefCell::new(0);
-        publish(&dir, &entries, &without_a_file("all"), &mut done, &|_| {
+        publish(&Ok(Worker::locked()), &dir, &entries, &without_a_file("all"), &mut done, &|_| {
             *calls.borrow_mut() += 1;
             answer.map(str::to_string).map_err(str::to_string)
         });

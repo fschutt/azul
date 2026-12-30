@@ -397,7 +397,7 @@ fn the_values_of_a_panel_are_offered_as_csv_to_copy_or_to_save() {
     assert!(shown.text.starts_with("time,series,value,unit"));
     assert!(shown.text.lines().count() > 100);
     reduce(&mut ws, MonitorAct::ExportCopy, &mut out);
-    assert!(out.iter().any(|e| matches!(e, Effect::Copy(text) if *text == shown.text)));
+    assert!(out.iter().any(|e| matches!(e, Effect::CopySays(text, _) if *text == shown.text)));
     reduce(&mut ws, MonitorAct::ExportSave, &mut out);
     assert!(out.iter().any(|e| matches!(e, Effect::SaveAs { name, text } if *name == shown.file && *text == shown.text)));
 }

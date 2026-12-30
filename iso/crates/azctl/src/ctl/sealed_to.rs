@@ -25,7 +25,7 @@ use serde::{Deserialize, Serialize};
 use super::config;
 use super::look;
 use super::out;
-use super::secrets::{self, Identity};
+use super::secrets::{self, files, Identity};
 
 /// The file of the list in the repo.
 pub const LIST: &str = ".age-recipients";
@@ -102,15 +102,14 @@ impl Listed {
     /// The file is there and does not read, or a line of it is no key. Read as empty, it would be
     /// written again with this computer's key alone, and every other computer locked out (K5-7).
     pub fn read(repo: &Path) -> anyhow::Result<Listed> {
-        let path = repo.join(LIST);
-        match std::fs::read_to_string(&path) {
-            Ok(text) => Listed::parse(text),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Listed::parse(String::new()),
-            Err(e) => Err(anyhow::anyhow!(
-                "{}: {e}; nothing was changed",
-                path.display()
-            )),
-        }
+        let bytes = files::read(repo, LIST)?.unwrap_or_default();
+        let text = String::from_utf8(bytes).map_err(|_| {
+            anyhow::anyhow!(
+                "{}: is not UTF-8 text; nothing was changed",
+                repo.join(LIST).display()
+            )
+        })?;
+        Listed::parse(text)
     }
 
     fn parse(text: String) -> anyhow::Result<Listed> {
@@ -472,11 +471,10 @@ impl Accepted {
 
 impl Listed {
     fn write(&self, repo: &Path) -> anyhow::Result<()> {
-        let path = repo.join(LIST);
-        if look::read_if_there(&path)?.as_deref() == Some(self.text.as_bytes()) {
+        if files::read(repo, LIST)?.as_deref() == Some(self.text.as_bytes()) {
             return Ok(());
         }
-        secrets::replace(&path, self.text.as_bytes())
+        files::write(repo, LIST, self.text.as_bytes())
     }
 }
 

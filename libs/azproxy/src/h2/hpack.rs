@@ -4,7 +4,7 @@
 //! What a client can make the server hold is capped: the table of the connection by [`TABLE_BYTES`], a list of headers by the caller. A list
 //! that is too long is read to its end all the same, because the table has to follow, and is not kept.
 
-use std::collections::VecDeque;
+use std::{collections::VecDeque, sync::Arc};
 
 /// The size of the table that a client may fill (the usual one, which needs no announcement).
 pub const TABLE_BYTES: usize = 4_096;
@@ -96,11 +96,14 @@ pub struct Broken;
 /// A header as it came: the name in small letters.
 pub type Field = (Vec<u8>, Vec<u8>);
 
+/// An entry of the table. Its texts are shared and not copied: two bytes of a block are enough for one more entry with a name of four thousand.
+type Entry = (Arc<[u8]>, Arc<[u8]>);
+
 /// The reading side of a connection.
 #[derive(Debug)]
 pub struct Reader {
     /// The newest first.
-    table: VecDeque<Field>,
+    table: VecDeque<Entry>,
     bytes: usize,
     /// The size that the client chose, at most [`TABLE_BYTES`].
     most: usize,
@@ -144,12 +147,12 @@ impl<'a> Input<'a> {
         }
     }
 
-    fn text(&mut self) -> Result<Vec<u8>, Broken> {
+    fn text(&mut self) -> Result<Arc<[u8]>, Broken> {
         let first = self.byte()?;
         let length = self.number(first, 7)?;
         let (text, rest) = self.bytes.split_at_checked(length).ok_or(Broken)?;
         self.bytes = rest;
-        if first & 0x80 == 0 { Ok(text.to_vec()) } else { unpack(text) }
+        if first & 0x80 == 0 { Ok(text.into()) } else { unpack(text).map(Arc::from) }
     }
 }
 
@@ -191,6 +194,15 @@ impl Reader {
         self.table.get(at - KNOWN.len()).map(|(name, value)| (&name[..], &value[..])).ok_or(Broken)
     }
 
+    /// The name with this number, for an entry that begins with it.
+    fn name(&self, number: usize) -> Result<Arc<[u8]>, Broken> {
+        let at = number.checked_sub(1).ok_or(Broken)?;
+        if let Some((name, _)) = KNOWN.get(at) {
+            return Ok(name.as_bytes().into());
+        }
+        self.table.get(at - KNOWN.len()).map(|(name, _)| Arc::clone(name)).ok_or(Broken)
+    }
+
     fn shrink(&mut self, most: usize) {
         while self.bytes > most {
             let Some((name, value)) = self.table.pop_back() else { break };
@@ -198,12 +210,12 @@ impl Reader {
         }
     }
 
-    fn keep(&mut self, field: &Field) {
-        let size = field.0.len() + field.1.len() + ENTRY_BYTES;
+    fn keep(&mut self, entry: &Entry) {
+        let size = entry.0.len() + entry.1.len() + ENTRY_BYTES;
         self.shrink(self.most.saturating_sub(size));
         // An entry that is larger than the table empties it.
         if size <= self.most {
-            self.table.push_front(field.clone());
+            self.table.push_front(entry.clone());
             self.bytes += size;
         }
     }
@@ -220,14 +232,16 @@ impl Reader {
         let mut begun = false;
         while !input.bytes.is_empty() {
             let first = input.byte()?;
-            let (field, keeps) = if first & 0x80 != 0 {
+            if first & 0x80 != 0 {
                 let (name, value) = self.field(input.number(first, 7)?)?;
-                if bytes.saturating_add(name.len() + value.len() + ENTRY_BYTES) > most {
+                begun = true;
+                bytes = bytes.saturating_add(name.len() + value.len() + ENTRY_BYTES);
+                if bytes <= most {
+                    fields.push((name.to_vec(), value.to_vec()));
+                } else {
                     // The list is over the limit: the rest is decoded for the table and not copied.
-                    (bytes, fields, begun) = (usize::MAX, Vec::new(), true);
-                    continue;
+                    (bytes, fields) = (usize::MAX, Vec::new());
                 }
-                ((name.to_vec(), value.to_vec()), false)
             } else if first & 0xe0 == 0x20 {
                 let size = input.number(first, 5)?;
                 if begun || size > TABLE_BYTES {
@@ -235,22 +249,21 @@ impl Reader {
                 }
                 self.most = size;
                 self.shrink(size);
-                continue;
             } else {
                 let keeps = first & 0xc0 == 0x40;
                 let number = input.number(first, if keeps { 6 } else { 4 })?;
-                let name = if number == 0 { input.text()? } else { self.field(number)?.0.to_vec() };
-                ((name, input.text()?), keeps)
-            };
-            begun = true;
-            if keeps {
-                self.keep(&field);
-            }
-            bytes = bytes.saturating_add(field.0.len() + field.1.len() + ENTRY_BYTES);
-            if bytes <= most {
-                fields.push(field);
-            } else {
-                fields = Vec::new();
+                let name = if number == 0 { input.text()? } else { self.name(number)? };
+                let entry = (name, input.text()?);
+                begun = true;
+                if keeps {
+                    self.keep(&entry);
+                }
+                bytes = bytes.saturating_add(entry.0.len() + entry.1.len() + ENTRY_BYTES);
+                if bytes <= most {
+                    fields.push((entry.0.to_vec(), entry.1.to_vec()));
+                } else {
+                    (bytes, fields) = (usize::MAX, Vec::new());
+                }
             }
         }
         Ok((bytes <= most).then_some(fields))

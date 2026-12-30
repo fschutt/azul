@@ -609,12 +609,11 @@ impl Person {
     }
 }
 
-/// The pages of the first setup, in order. The numbers are the ones the user sees ("step 4 of 13").
+/// The pages of the first setup, in order. The numbers are the ones the user sees ("step 4 of 10").
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub enum Page {
-    Welcome,
-    Goal,
-    Storage,
+    /// The first page. A file of an earlier version may stand on one of the three pages that were before it.
+    #[serde(alias = "Welcome", alias = "Goal", alias = "Storage")]
     WebAddress,
     Server,
     Key,
@@ -629,10 +628,7 @@ pub enum Page {
 
 impl Page {
     /// Every page, in order.
-    pub const ALL: [Page; 13] = [
-        Page::Welcome,
-        Page::Goal,
-        Page::Storage,
+    pub const ALL: [Page; 10] = [
         Page::WebAddress,
         Page::Server,
         Page::Key,
@@ -651,7 +647,7 @@ impl Page {
         Page::ALL.iter().position(|&p| p == self).map_or(1, |i| i + 1)
     }
 
-    /// The page with the number `n` (1 to 13); out of range gives the nearest page.
+    /// The page with the number `n` (1 to 10); out of range gives the nearest page.
     #[must_use]
     pub fn from_number(n: usize) -> Page {
         Page::ALL[n.clamp(1, Page::ALL.len()) - 1]
@@ -661,8 +657,6 @@ impl Page {
     #[must_use]
     pub const fn chapter(self) -> Chapter {
         match self {
-            Page::Welcome | Page::Goal => Chapter::Start,
-            Page::Storage => Chapter::Storage,
             Page::WebAddress => Chapter::Address,
             Page::Server | Page::Key | Page::Fingerprint | Page::HostCheck => Chapter::Server,
             Page::Install => Chapter::SetUp,
@@ -670,19 +664,11 @@ impl Page {
             Page::FirstAddress | Page::Done => Chapter::FirstMail,
         }
     }
-
-    /// The pages that ask one quick question (never stored as a score).
-    #[must_use]
-    pub const fn has_quick_check(self) -> bool {
-        matches!(self, Page::Storage | Page::WebAddress | Page::Key)
-    }
 }
 
 /// The chapters of the left rail.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum Chapter {
-    Start,
-    Storage,
     Address,
     Server,
     SetUp,
@@ -692,24 +678,12 @@ pub enum Chapter {
 
 impl Chapter {
     /// Every chapter, in order.
-    pub const ALL: [Chapter; 7] =
-        [Chapter::Start, Chapter::Storage, Chapter::Address, Chapter::Server, Chapter::SetUp, Chapter::Connect, Chapter::FirstMail];
+    pub const ALL: [Chapter; 5] = [Chapter::Address, Chapter::Server, Chapter::SetUp, Chapter::Connect, Chapter::FirstMail];
 }
 
-/// What the first setup is for.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub enum Goal {
-    /// Mail on the company's own address.
-    Mail,
-    /// Look at what the workspace has, nothing new.
-    Look,
-}
-
-/// The answer to the storage question. Both fields may stay empty; there is no size and no medium.
+/// Where the backup of the mail goes: what Settings, Storage location has. Both fields may stay empty; there is no size and no medium.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StorageAnswer {
-    /// The user chose to answer later.
-    pub skipped: bool,
     pub server: String,
     pub drive: String,
 }
@@ -750,16 +724,15 @@ pub struct Onboarding {
     pub page: Page,
     /// The furthest page reached (the rail lets the user go back to every page up to it).
     pub furthest: Page,
-    pub goal: Option<Goal>,
     pub storage: StorageAnswer,
-    /// The web address typed on page 4.
+    /// The web address typed on page 1.
     pub domain: String,
-    /// The server of pages 5 to 9.
+    /// The server of pages 2 to 6.
     pub server: Option<Id>,
-    /// What was typed on pages 5 and 6 while there is no server yet.
+    /// What was typed on pages 2 and 3 while there is no server yet.
     #[serde(default, skip_serializing_if = "TypedServer::is_empty")]
     pub typed: TypedServer,
-    /// The first address of page 12 (the part before the `@`).
+    /// The first address of page 9 (the part before the `@`).
     pub first_address: String,
     /// The user stopped for now.
     pub stopped: bool,
@@ -769,9 +742,8 @@ pub struct Onboarding {
 impl Default for Onboarding {
     fn default() -> Onboarding {
         Onboarding {
-            page: Page::Welcome,
-            furthest: Page::Welcome,
-            goal: None,
+            page: Page::WebAddress,
+            furthest: Page::WebAddress,
             storage: StorageAnswer::default(),
             domain: String::new(),
             server: None,
@@ -784,15 +756,13 @@ impl Default for Onboarding {
 }
 
 impl Onboarding {
-    /// To the next page (the last page stays; it finishes the setup).
+    /// To the next page (the last page stays). The setup is finished as soon as its last page opens: the mailbox is made, and whoever
+    /// closes the window there has not left anything half done.
     pub fn next(&mut self) {
-        if self.page == Page::Done {
-            self.finished = true;
-            return;
-        }
         self.page = Page::from_number(self.page.number() + 1);
         self.furthest = self.furthest.max(self.page);
         self.stopped = false;
+        self.finished |= self.page == Page::Done;
     }
 
     /// Back one page (the first page stays).
@@ -818,12 +788,12 @@ impl Onboarding {
     /// finished.
     #[must_use]
     pub fn resume_page(&self) -> Option<Page> {
-        (!self.finished && (self.page > Page::Welcome || self.furthest > Page::Welcome)).then_some(self.page)
+        (!self.finished && self.furthest > Page::WebAddress).then_some(self.page)
     }
 
-    /// "Start again": the answers go; servers and domains made so far stay.
+    /// "Start again": the answers go. Servers and domains made so far stay, and so does the storage: it is a setting of the mail backup.
     pub fn restart(&mut self) {
-        *self = Onboarding::default();
+        *self = Onboarding { storage: std::mem::take(&mut self.storage), ..Onboarding::default() };
     }
 }
 
@@ -868,6 +838,10 @@ pub struct Workspace {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub leftovers: Vec<crate::vm::leftover::Leftover>,
     pub onboarding: Onboarding,
+    /// The folder on this computer that several people write to, such as `//server/company`: the groups file goes there, and it is offered
+    /// wherever the app asks for a folder. Empty and left out of the file until one is given.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub folder: String,
     /// What the user gave for the steps that copy mail to the drive (bucket, region, drop key). Old files have none.
     #[serde(default, skip_serializing_if = "crate::drive_setup::DriveSetup::is_empty")]
     pub drive: crate::drive_setup::DriveSetup,
@@ -906,7 +880,7 @@ fn workspace_header() -> Header {
 
 impl Default for Workspace {
     fn default() -> Workspace {
-        Workspace { header: workspace_header(), format: FORMAT, name: String::new(), servers: Vec::new(), domains: Vec::new(), people: Vec::new(), maker: None, groups: Groups::default(), runners: Runners::default(), pages: Pages::default(), networks: crate::networks::Networks::default(), databases: crate::databases::Databases::default(), wants: Wants::default(), sent: Vec::new(), leftovers: Vec::new(), onboarding: Onboarding::default(), drive: crate::drive_setup::DriveSetup::default(), counter: 1, monitor: crate::metrics::saved::Monitor::default(), ssh: crate::ssh_vault::SshVault::default(), signing: crate::signing_change::SigningChange::default(), access: crate::access::Book::default(), list_read: 0 }
+        Workspace { header: workspace_header(), format: FORMAT, name: String::new(), servers: Vec::new(), domains: Vec::new(), people: Vec::new(), maker: None, groups: Groups::default(), runners: Runners::default(), pages: Pages::default(), networks: crate::networks::Networks::default(), databases: crate::databases::Databases::default(), wants: Wants::default(), sent: Vec::new(), leftovers: Vec::new(), onboarding: Onboarding::default(), folder: String::new(), drive: crate::drive_setup::DriveSetup::default(), counter: 1, monitor: crate::metrics::saved::Monitor::default(), ssh: crate::ssh_vault::SshVault::default(), signing: crate::signing_change::SigningChange::default(), access: crate::access::Book::default(), list_read: 0 }
     }
 }
 

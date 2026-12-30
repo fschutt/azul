@@ -104,6 +104,16 @@ fn the_next_runner_ends_what_an_earlier_one_left_and_nothing_else() {
 }
 
 #[test]
+fn what_a_preview_left_is_out_of_the_way_after_a_start_in_every_network() {
+    let scratch = Scratch::new("sweep-previews");
+    let home = scratch.path().join(FOLDER).join("local-0123456789abcdef0123456789abcdef.1");
+    fs::create_dir_all(home.join("previews/blog.test/v2/uploads")).unwrap();
+    assert_eq!(sweep(scratch.path()), 0);
+    assert!(!home.join("previews").exists());
+    assert_eq!(fs::read_dir(crate::gone::folder(&home)).unwrap().count(), 1, "it is deleted later, in pieces");
+}
+
+#[test]
 fn an_app_gets_no_file_that_its_runner_was_started_with() {
     let scratch = Scratch::new("files");
     let path = scratch.path().join("lock");

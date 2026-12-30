@@ -3,8 +3,8 @@
 //! and the conflict answers of the window - against remotes that are folders in a sandbox, with
 //! faults between each device and its remote.
 //!
-//! The commands are added to the app's config only when a scenario or the debug server can
-//! reach them (`AZ_E2E` or `AZ_DEBUG` set). Every path they create lies in the run's sandbox;
+//! Only a build with the feature `test-hooks` has them (`e2e_absent.rs` stands in any other), and it adds them to the app's config
+//! only when a scenario or the debug server can reach them (`AZ_E2E` or `AZ_DEBUG` set). Every path they create lies in the run's sandbox;
 //! no command touches the user's drives, keyring or settings.
 //!
 //! What the commands keep between steps (the sandbox, the remotes, the devices and their pass

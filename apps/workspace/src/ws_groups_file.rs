@@ -1,9 +1,9 @@
-//! The groups as a signed file in the folder of the drive: the card on the Groups tab, the sheet
+//! The groups as a signed file in the shared folder: the card on the Groups tab, the sheet
 //! that shows what a file holds before it replaces the groups, and the work that signs, writes and
 //! reads.
 //!
-//! The model is the core crate's (`groups_settings`). The folder is the one of the settings of the
-//! runners (`Ws::publish_folder`), and the signing key is the workspace's own, in the key store of
+//! The model is the core crate's (`groups_settings`). The folder is the one of the
+//! workspace (`Ws::publish_folder`), and the signing key is the workspace's own, in the key store of
 //! this computer. Reading changes nothing: the file is shown first, with the key that signed it, and
 //! the groups are replaced only when the person presses the button of the sheet.
 
@@ -20,7 +20,6 @@ use azworkspace_core::{
 use crate::{
     ws::{Sheet, Ws},
     ws_actions::{work, Act, Effect},
-    ws_drive::{DriveAct, DriveSheet},
     ws_groups::GroupSheet,
     ws_jobs::{Next, WsJob},
     ws_keystore::KeyringKeys,
@@ -38,8 +37,12 @@ pub(crate) enum FileAct {
     Import,
     /// Leaves the sheet, and forgets the file that was read.
     Cancel,
-    /// Opens the inputs of the copy to the drive, where the folder is given.
+    /// Asks for another folder.
     Folder,
+    /// Keeps the folder that was typed.
+    Keep,
+    /// Closes the question for another folder: the one from before stays.
+    OldFolder,
 }
 
 /// A button as an `Act`.
@@ -59,9 +62,9 @@ pub(crate) fn is_newer(ws: &Ws, file: &GroupsFile) -> bool {
 }
 
 impl Ws {
-    /// The folder of the drive the groups file is written to, when one is given.
+    /// The folder the groups file is written to, when one is given.
     pub(crate) fn publish_folder(&self) -> Option<PathBuf> {
-        let folder = self.workspace.drive.folder.trim();
+        let folder = self.workspace.folder.trim();
         (!folder.is_empty()).then(|| PathBuf::from(folder))
     }
 }
@@ -76,7 +79,30 @@ pub(crate) fn again(ws: &Ws) -> Option<WsJob> {
 /// `act` on the state.
 pub(crate) fn reduce(ws: &mut Ws, act: FileAct, out: &mut Vec<Effect>) {
     match act {
-        FileAct::Folder => crate::ws_drive::reduce(ws, DriveAct::Sheet(DriveSheet::Form), out),
+        FileAct::Folder => {
+            ws.drafts.shared_folder.clone_from(&ws.workspace.folder);
+            ws.groups_ui.folder_open = true;
+        }
+        FileAct::OldFolder => {
+            ws.drafts.shared_folder.clear();
+            ws.groups_ui.folder_open = false;
+            ws.notice = None;
+        }
+        FileAct::Keep => {
+            if !may(ws) {
+                ws.notice = Some(Words::new("azworkspace-groups-not-allowed"));
+                return;
+            }
+            match crate::ws_folder::checked(ws, &ws.drafts.shared_folder) {
+                Ok(folder) => {
+                    ws.workspace.folder = folder;
+                    ws.groups_ui.folder_open = false;
+                    ws.notice = None;
+                    out.push(Effect::Save);
+                }
+                Err(why) => ws.notice = Some(why),
+            }
+        }
         FileAct::Cancel => {
             ws.groups_ui.file = None;
             ws.sheet = Sheet::None;

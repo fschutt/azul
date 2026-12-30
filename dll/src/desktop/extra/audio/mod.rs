@@ -13,6 +13,8 @@ use core::ffi::c_void;
 use azul_core::audio::{AudioConfig, AudioFrame};
 use azul_css::{AzString, OptionString, StringVec};
 
+use crate::desktop::extra::shared_handle;
+
 #[cfg(target_os = "android")]
 mod aaudio;
 /// What a read of an AAudio input stream means (pure, so it is tested on every host).
@@ -242,12 +244,11 @@ pub struct AudioSink {
 
 impl Clone for AudioSink {
     fn clone(&self) -> Self {
-        // Non-owning shallow handle copy - only the original frees the engine
-        // (the FFI handle convention). The reason is plain data: copied.
         AudioSink {
-            ptr: self.ptr,
+            // SAFETY: this handle owns `ptr`, or it is null.
+            ptr: unsafe { shared_handle::another::<AudioSinkInner>(self.ptr) },
             error: self.error.clone(),
-            run_destructor: false,
+            run_destructor: !self.ptr.is_null(),
         }
     }
 }
@@ -351,7 +352,7 @@ impl AudioSink {
 
     fn from_inner(inner: AudioSinkInner) -> AudioSink {
         AudioSink {
-            ptr: Box::into_raw(Box::new(inner)) as *mut c_void,
+            ptr: shared_handle::owned(inner),
             error: OptionString::None,
             run_destructor: true,
         }
@@ -527,9 +528,8 @@ impl AudioSink {
 
     fn drop_inner(&mut self) {
         if self.run_destructor && !self.ptr.is_null() {
-            unsafe {
-                drop(Box::from_raw(self.ptr as *mut AudioSinkInner));
-            }
+            // SAFETY: the handle owns `ptr` and forgets it below.
+            drop(unsafe { shared_handle::release::<AudioSinkInner>(self.ptr) });
         }
         self.ptr = core::ptr::null_mut();
         self.run_destructor = false;

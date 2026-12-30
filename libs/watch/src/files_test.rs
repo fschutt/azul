@@ -78,8 +78,24 @@ fn a_place_that_is_not_there_has_no_items() {
 }
 
 #[test]
+fn the_stamp_of_a_folder_changes_with_what_is_read_in_it_and_with_no_other_file() {
+    let folder = Folder::new();
+    let place = Place { path: folder.0.join("units"), holds: Holds::Units };
+    assert_eq!(place_stamp(&place), None);
+    folder.write("units/x.target.wants/deep/c.service", "one");
+    folder.write("units/x.target.wants/b.timer", "one");
+    folder.write("units/readme.txt", "one");
+    let before = place_stamp(&place);
+    folder.write("units/readme.txt", "longer");
+    folder.write("units/x.target.wants/deep/c.service", "longer");
+    assert_eq!(place_stamp(&place), before, "no unit, and one that is too deep to be read");
+    folder.write("units/x.target.wants/b.timer", "longer");
+    assert_ne!(place_stamp(&place), before);
+}
+
+#[test]
 fn a_file_is_fresh_for_a_second_after_its_change() {
-    let stamp = (1, 5_000 * 1_000_000, 11);
+    let stamp = PlaceStamp { own: (1, 0, 11), latest: 5_000 * 1_000_000, below: 0 };
     assert_eq!([4_000, 5_000, 5_999, 6_000].map(|now| is_fresh(&stamp, now)), [true, true, true, false], "one from the future is fresh too");
 }
 

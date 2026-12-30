@@ -53,7 +53,7 @@ pub struct Smtp {
     pub credentials: Credentials,
     pub gate: Arc<FailureGate>,
     pub limits: Limits,
-    /// The addresses MAIL FROM may name (any case); empty: any.
+    /// The addresses MAIL FROM may name (any case). No other one is taken, so with none nothing is sent.
     pub senders: Vec<String>,
 }
 
@@ -295,8 +295,7 @@ impl<'s, C: Conn> Session<'s, C> {
         if !plausible(&from) {
             return self.reply("550 5.1.7 The sender's address is not an address");
         }
-        let allowed = self.smtp.senders.is_empty()
-            || self.smtp.senders.iter().any(|s| s.eq_ignore_ascii_case(&from));
+        let allowed = self.smtp.senders.iter().any(|s| s.eq_ignore_ascii_case(&from));
         if !allowed {
             return self.reply(&format!(
                 "550 5.7.1 This account does not send as <{from}>"
@@ -611,6 +610,22 @@ mod tests {
         );
         drop(seen);
         assert!(client.say("QUIT").starts_with("221 "));
+    }
+
+    /// An account without an address was allowed to send as everybody.
+    #[test]
+    fn an_empty_list_of_senders_allows_nobody() {
+        let (smtp, fake) = server(Verdict::Accepted(String::from("sent")), Limits::default());
+        let nobody = Smtp {
+            submitter: fake.clone(),
+            credentials: Credentials::new(USER, PASSWORD),
+            gate: smtp.gate.clone(),
+            limits: Limits::default(),
+            senders: Vec::new(),
+        };
+        let mut client = Client::signed_in(Arc::new(nobody));
+        assert!(client.say("MAIL FROM:<boss@example.org>").starts_with("550 5.7.1"));
+        assert!(client.say("RCPT TO:<ben@example.net>").starts_with("503 "));
     }
 
     #[test]

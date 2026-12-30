@@ -119,6 +119,69 @@ fn a_folder_that_every_user_can_write_to_is_refused_for_a_secret_unless_it_has_t
     set_mode_of(&target, 0o700);
 }
 
+/// Another user had made the folder, or the config file, before we came. They can put another key or another address into it at any time.
+#[cfg(unix)]
+#[test]
+fn what_belongs_to_another_user_is_no_place_for_a_secret() {
+    use crate::tools::perm::check_owner;
+    let place = std::path::Path::new("/srv/keys");
+    for (owner, me) in [(1000, 1000), (0, 1000), (1000, 0), (0, 0)] {
+        check_owner(place, owner, me).unwrap_or_else(|failure| panic!("{owner} {me}: {}", failure.message));
+    }
+    let refused = check_owner(place, 1001, 1000).unwrap_err();
+    assert_eq!((refused.exit, refused.code.as_str()), (78, "other-owner"), "{}", refused.message);
+}
+
+/// A file and a folder of the user who runs the tests, looked at by another one. (Root gives them to somebody else first, because root may use every
+/// place, and everybody may use one of root.)
+#[cfg(unix)]
+#[test]
+fn a_file_and_a_folder_of_another_user_are_refused_and_no_key_is_left_there() {
+    use crate::tools::{
+        keys::write_pair,
+        perm::{check_file, make_private_dir_of, Others},
+    };
+    use std::os::unix::fs::{chown, MetadataExt};
+    let dir = TempDir::new("perm-owner");
+    let (folder, file) = (dir.path().join("keys"), dir.path().join("config"));
+    fs::create_dir(&folder).unwrap();
+    fs::write(&file, b"x").unwrap();
+    set_mode_of(&folder, 0o700);
+    set_mode_of(&file, 0o600);
+    if fs::metadata(&file).unwrap().uid() == 0 {
+        for path in [&folder, &file] {
+            chown(path, Some(1001), None).unwrap();
+        }
+    }
+    let owner = fs::metadata(&file).unwrap().uid();
+    for others in [Others::Read, Others::Write] {
+        assert!(check_file(&file, owner, others, |_| String::new()).is_ok());
+        assert_eq!(check_file(&file, owner + 1, others, |_| String::new()).unwrap_err().code, "other-owner");
+    }
+    assert!(make_private_dir_of(&folder, owner).is_ok());
+    assert_eq!(make_private_dir_of(&folder, owner + 1).unwrap_err().code, "other-owner");
+    // A public key that was written before this answer has no secret one, and backups that it seals can never be opened.
+    let (public, secret) = (folder.join("k.pub"), folder.join("k.key"));
+    let refused = write_pair(&folder, owner + 1, (public.as_path(), "public"), (secret.as_path(), "secret"), false).unwrap_err();
+    assert_eq!(refused.code, "other-owner");
+    assert_eq!(fs::read_dir(&folder).unwrap().count(), 0, "neither of the two keys");
+}
+
+/// A folder above the file lets nobody look: the mode of the file is not known, and that was taken for a good one.
+#[cfg(unix)]
+#[test]
+fn a_file_whose_mode_cannot_be_read_is_not_taken_for_a_private_one() {
+    use crate::tools::perm::{check_not_writable, check_private};
+    let dir = TempDir::new("perm-closed");
+    let file = dir.path().join("closed");
+    fs::write(&file, b"x").unwrap();
+    // a file in the place of a folder gives every user this error, and a closed folder none to root
+    let below = file.join("secret.key");
+    assert_eq!(check_private(&below, "x").unwrap_err().exit, 74);
+    assert_eq!(check_not_writable(&below, "x").unwrap_err().exit, 74);
+    assert!(check_private(&dir.path().join("none"), "x").is_ok(), "who reads it next says that it is not there");
+}
+
 #[test]
 fn a_folder_is_written_out_after_a_file_was_renamed_into_it() {
     use crate::tools::perm::sync_dir;

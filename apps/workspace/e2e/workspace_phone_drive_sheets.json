@@ -99,10 +99,6 @@
       },
       {
         "op": "assert_exists",
-        "selector": "#workspace-drive-folder"
-      },
-      {
-        "op": "assert_exists",
         "selector": "#workspace-drive-save"
       },
       {

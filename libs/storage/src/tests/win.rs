@@ -8,7 +8,8 @@ use crate::{
     beneath::{self, Fingerprint, Kind, Tri},
     win::{
         fat_cap, file_index, filetime_ns, is_held_open, is_held_open_code, is_sid_string,
-        is_transparent_tag, is_under, kind_of, means_no_acls, private_sddl, verbatim_text, Info,
+        is_transparent_tag, is_under, kind_of, means_no_acls, others, private_sddl, verbatim_text,
+        Grant, Info, Others, Right,
         ATTR_DIRECTORY, ATTR_OFFLINE, ATTR_READONLY, ATTR_RECALL_ON_DATA_ACCESS,
         ATTR_REPARSE_POINT, FAT_FILE_MAX, HELD_BACKOFF_MS,
     },
@@ -339,6 +340,53 @@ fn az_w12_only_a_sid_string_is_put_into_an_access_list_and_a_disk_without_lists_
     }
 }
 
+fn grant(sid: &str, mask: u32) -> Grant {
+    Grant { sid: sid.to_string(), mask }
+}
+
+/// Full access, reading, and what "Modify" gives, as Windows writes them for a file.
+const FULL: u32 = 0x001F_01FF;
+const READS: u32 = 0x0012_00A9;
+const MODIFIES: u32 = 0x0013_01BF;
+/// The users of the computer, and whoever has signed in.
+const USERS: &str = "S-1-5-32-545";
+const SIGNED_IN: &str = "S-1-5-11";
+
+#[test]
+fn s0332_the_user_the_system_and_the_administrators_are_nobody_else() {
+    let own = [grant("S-1-5-18", FULL), grant("S-1-5-32-544", FULL), grant(USER, FULL), grant("S-1-5-21-7-8-9-512", FULL)];
+    for right in [Right::ReadOrChange, Right::Change, Right::TakeAway] {
+        assert_eq!(others(Some(&own), USER, right), Others::Nobody);
+        assert_eq!(others(Some(&[]), USER, right), Others::Nobody, "an empty list lets nobody in");
+        assert_eq!(others(None, USER, right), Others::Everybody, "no list lets everybody in");
+    }
+}
+
+/// A key in a folder of a data disk: the disk lets every user read, and whoever has signed in change it.
+#[test]
+fn s0332_a_file_that_others_can_read_or_change_is_not_private() {
+    let these = |sids: &[&str]| Others::These(sids.iter().map(ToString::to_string).collect());
+    let list = [grant(USER, FULL), grant(USERS, READS)];
+    assert_eq!(others(Some(&list), USER, Right::ReadOrChange), these(&[USERS]));
+    assert_eq!(others(Some(&list), USER, Right::Change), Others::Nobody, "reading changes nothing");
+    let list = [grant(USERS, READS), grant(SIGNED_IN, MODIFIES), grant(SIGNED_IN, MODIFIES)];
+    assert_eq!(others(Some(&list), USER, Right::ReadOrChange), these(&[SIGNED_IN, USERS]));
+    assert_eq!(others(Some(&list), USER, Right::Change), these(&[SIGNED_IN]));
+    // who may write the list, or owns the file, gives himself the rest
+    let someone = "S-1-5-21-1-2-3-1002";
+    assert_eq!(others(Some(&[grant(someone, 0x4_0000)]), USER, Right::ReadOrChange), these(&[someone]));
+}
+
+#[test]
+fn s0332_a_folder_is_too_open_when_every_user_can_take_a_file_out_of_it() {
+    // "Modify" does not take away what another user keeps in the folder, full access does
+    assert_eq!(others(Some(&[grant(SIGNED_IN, MODIFIES)]), USER, Right::TakeAway), Others::Nobody);
+    assert!(others(Some(&[grant("S-1-1-0", FULL)]), USER, Right::TakeAway).is_everybody());
+    let named = others(Some(&[grant("S-1-5-21-1-2-3-1002", FULL)]), USER, Right::TakeAway);
+    assert!(named != Others::Nobody && !named.is_everybody(), "somebody whom a person named");
+    assert!(Others::Everybody.is_everybody() && !Others::Nobody.is_everybody());
+}
+
 #[cfg(windows)]
 mod on_windows {
     use std::{
@@ -350,7 +398,21 @@ mod on_windows {
     use crate::{
         beneath::{self, Kind, Root, Tri},
         durable::{self, Mode},
+        win::{others_with, Others, Right},
     };
+
+    /// S0332: a file that is there already is looked at. In the Public folder others can read it; closed, nobody else can.
+    #[test]
+    fn windows_s0332_the_access_list_of_a_file_says_who_else_can_read_it() {
+        let public = Public::new("others");
+        fs::create_dir_all(&public.0).unwrap();
+        let file = public.0.join("key");
+        fs::write(&file, b"k").unwrap();
+        assert_ne!(others_with(&file, Right::ReadOrChange).unwrap(), Others::Nobody);
+        crate::win::make_private(&file, false).unwrap();
+        assert_eq!(others_with(&file, Right::ReadOrChange).unwrap(), Others::Nobody);
+        assert!(others_with(&public.0.join("none"), Right::Change).is_err(), "no answer is not nobody");
+    }
 
     /// What `icacls` lists for `path`, without the path itself (which names `Users`, too).
     fn access_list(path: &Path) -> String {

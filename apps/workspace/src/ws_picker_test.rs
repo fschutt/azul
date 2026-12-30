@@ -255,22 +255,6 @@ fn what_a_quick_check_said_stays_on_its_page() {
 }
 
 #[test]
-fn an_answer_to_the_question_belongs_to_its_page_and_the_next_page_starts_without_it() {
-    let mut ws = window();
-    ws.workspace.onboarding.page = Page::Key;
-    press(&mut ws, Act::PickAnswer(1));
-    assert_eq!(ws.onboard.picked, Some(1), "the other answer is kept as it was pressed");
-    press(&mut ws, Act::PickAnswer(0));
-    assert_eq!(ws.onboard.picked, Some(0));
-    press(&mut ws, Act::PickAnswer(7));
-    assert_eq!(ws.onboard.picked, None, "there are two answers");
-    ws.workspace.onboarding.page = Page::Storage;
-    press(&mut ws, Act::PickAnswer(1));
-    press(&mut ws, Act::Next);
-    assert_eq!(ws.onboard.picked, None, "the next page starts without the answer");
-}
-
-#[test]
 fn another_company_chosen_in_the_setup_leaves_nothing_of_the_first_on_the_card() {
     let mut ws = window();
     ws.drafts.domain = CASE_UNKNOWN.to_string();

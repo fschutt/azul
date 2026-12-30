@@ -37,6 +37,8 @@ pub mod linux;
 /// flags): compiled and tested on every host; `apple.rs` (iOS + macOS) makes the calls.
 pub(crate) mod apple_logic;
 mod memory;
+#[cfg(any(target_os = "windows", test))]
+mod parts;
 pub(crate) mod record;
 #[cfg(target_os = "windows")]
 pub mod windows;
@@ -657,16 +659,13 @@ pub(crate) fn has_nul(service: &str, req: &KeyringRequest) -> bool {
 }
 
 /// The most one Windows Credential Manager entry holds: `CRED_MAX_CREDENTIAL_BLOB_SIZE`, 5 * 512 bytes.
+#[cfg(any(target_os = "windows", test))]
 pub(crate) const CREDENTIAL_BLOB_MAX: usize = 2560;
 
-/// Returns an explanatory error if `len` exceeds Windows Credential Manager's 2560-byte limit.
-#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
-pub(crate) fn blob_refusal(len: usize) -> Option<String> {
-    (len > CREDENTIAL_BLOB_MAX).then(|| {
-        format!(
-            "a Credential Manager entry holds at most {CREDENTIAL_BLOB_MAX} bytes; this secret has {len}"
-        )
-    })
+/// Why a secret of `len` bytes is not kept: it is over `most`, what all entries of one secret hold together (`parts.rs`).
+#[cfg(any(target_os = "windows", test))]
+pub(crate) fn blob_refusal(len: usize, most: usize) -> Option<String> {
+    (len > most).then(|| format!("the Credential Manager keeps at most {most} bytes of one secret; this one has {len}"))
 }
 
 /// What a quiet op finds out about the system's default collection (libsecret) before it touches

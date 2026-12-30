@@ -493,8 +493,7 @@ fn the_include_of_the_service_is_copied_and_a_service_without_one_says_so() {
     press(&mut ws, RelayAct::SwitchOn);
     let copied = press(&mut ws, RelayAct::CopyInclude("example.org".to_string()));
     let include = mail_relay::preset("mailgun").and_then(|p| p.spf_include).expect("mailgun has an include");
-    assert!(matches!(copied.as_slice(), [Effect::Copy(text)] if *text == format!("include:{include}")), "{copied:?}");
-    assert_eq!(notice(&ws), Some("azworkspace-relay-include-copied"));
+    assert!(matches!(copied.as_slice(), [Effect::CopySays(text, says)] if *text == format!("include:{include}") && says.key == "azworkspace-relay-include-copied"), "{copied:?}");
     let none = press(&mut ws, RelayAct::CopyInclude("example.net".to_string()));
     assert!(none.is_empty());
     assert_eq!(notice(&ws), Some("azworkspace-relay-no-include"));

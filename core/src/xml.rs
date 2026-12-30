@@ -12,6 +12,7 @@ use core::{fmt, fmt::Write, hash::Hash};
 
 use azul_css::{
     css::{Css, CssRuleBlock, NodeTypeTag},
+    limits::{ContentLimits, Extent, Limit},
     props::{
         basic::{ColorU, StyleFontFamilyVec},
         property::CssProperty,
@@ -314,11 +315,33 @@ impl_vec_clone!(
 
 /// Maximum XML/HTML nesting depth traversed by DOM builders, resource scans, and `<body>` lookup
 /// to prevent stack overflow on deeply nested markup.
-pub(crate) const MAX_XML_NESTING_DEPTH: usize = azul_css::limits::ContentLimits::standard().depth;
+pub(crate) const MAX_XML_NESTING_DEPTH: usize = ContentLimits::standard().depth;
 
 /// Maximum wrapper recursion depth for [`ComponentFieldType::parse`] to avoid stack overflow on
 /// deeply nested `Option<...>` / `Vec<...>` type strings.
 const MAX_TYPE_PARSE_DEPTH: usize = 64;
+
+/// Whether a document was read to its end, or a limit of the engine left something out.
+#[derive(Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[repr(C)]
+pub enum DocumentExtent {
+    /// Nothing was left out.
+    Whole,
+    /// All of the text is there, but an element had more attributes than are read.
+    AttributesLeftOut,
+    /// The document was too long: it ends early, and what came after is missing.
+    RestLeftOut,
+}
+
+impl From<Extent> for DocumentExtent {
+    fn from(extent: Extent) -> Self {
+        match extent {
+            Extent::Whole => Self::Whole,
+            Extent::Cut(Limit::Attributes) => Self::AttributesLeftOut,
+            Extent::Cut(Limit::InputBytes | Limit::Nodes) => Self::RestLeftOut,
+        }
+    }
+}
 
 /// Parsed XML or lenient HTML document tree.
 #[derive(Debug, PartialEq, Eq, PartialOrd, Clone)]
@@ -326,6 +349,9 @@ const MAX_TYPE_PARSE_DEPTH: usize = 64;
 pub struct Xml {
     /// Top-level XML/HTML child nodes in document order.
     pub root: XmlNodeChildVec,
+    /// Whether the document was read to its end. An app that shows a document of somebody else
+    /// says so where it was not.
+    pub extent: DocumentExtent,
 }
 
 /// A URL read from a stylesheet.
@@ -349,8 +375,11 @@ impl Xml {
     #[must_use]
     #[allow(clippy::needless_pass_by_value)] // C API: api.json hands the AzString over by value
     pub fn create_from_html(html: AzString) -> Self {
+        let (root, extent) =
+            html::parse_html_nodes_within(html.as_str(), &ContentLimits::standard());
         Self {
-            root: html::parse_html_nodes(html.as_str()).into(),
+            root: root.into(),
+            extent: extent.into(),
         }
     }
 
@@ -6410,8 +6439,10 @@ fn walk_element(
             ));
         }
         // Collect `<svg>` stylesheets (including inside non-rendering `<defs>`) onto the `<svg>` scope.
+        // An `<svg>` inside another one adds none: the outer one has taken those inside it too, and
+        // read again at each level, 500 of them inside each other read one stylesheet 500 times.
         let mut svg_faces = Vec::new();
-        if tag == "svg" {
+        if tag == "svg" && !scope.inside_svg {
             let mut texts = Vec::new();
             collect_style_text(xml_node, &mut texts, 0);
             for text in texts {

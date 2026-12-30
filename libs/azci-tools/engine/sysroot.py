@@ -13,6 +13,8 @@ unless that list changed. Needs clang, lld and dpkg-deb.
 sysroot.py pin: writes sysroot-packages.txt anew from the lists that Ubuntu signed. Needs gpgv and Ubuntu's archive key (packages gpgv and
 ubuntu-keyring, on Debian ubuntu-archive-keyring).
 """
+import datetime
+import email.utils
 import gzip
 import hashlib
 import os
@@ -29,6 +31,7 @@ KEYS = "/usr/share/keyrings/ubuntu-archive-keyring.gpg"
 UBUNTU = {"x86_64": ("amd64", "http://archive.ubuntu.com/ubuntu"), "aarch64": ("arm64", "http://ports.ubuntu.com/ubuntu-ports")}
 # both keep every version that Ubuntu published
 KEEPERS = ("https://snapshot.ubuntu.com/ubuntu/20261228T180000Z/{file}", "https://launchpad.net/ubuntu/+archive/primary/+files/{name}")
+MOST_DAYS = 14  # a signed list of the updates that is older is an old one
 PINS = pathlib.Path(__file__).with_name("sysroot-packages.txt")
 LIBRARIES = "libc6 libc6-dev linux-libc-dev libgcc-s1 libgcc-12-dev libstdc++-12-dev libstdc++6 libcrypt1 libcrypt-dev libgomp1 libitm1 libatomic1".split()
 
@@ -44,10 +47,30 @@ def get(url):
         return answer.read()
 
 
+def fault_of_list(text, suite, now):
+    """What is wrong with the list InRelease of `suite` that Ubuntu signed, or None. An old list has a good signature as well, and so has the one of
+    another suite, so its name and its date are looked at. Ubuntu signs the list of the updates several times a day and the one of the first day
+    of a system (`jammy`) never again."""
+    fields = dict(re.findall(r"^(Suite|Date): (.*)$", text, re.M))
+    if fields.get("Suite") != suite:
+        return f"it is the list of {fields.get('Suite')}"
+    try:
+        made = email.utils.parsedate_to_datetime(fields.get("Date", ""))
+    except (TypeError, ValueError):
+        return "it does not say when it was made"
+    age = now - (made if made.tzinfo else made.replace(tzinfo=datetime.timezone.utc))
+    if suite.endswith("-updates") and not -datetime.timedelta(days=1) < age < datetime.timedelta(days=MOST_DAYS):
+        return f"it was made on {made:%Y-%m-%d}, and the mirror has a newer one"
+    return None
+
+
 def packages(base, suite, arch):
     if not shutil.which("gpgv") or not os.path.exists(KEYS):
         sys.exit(f"sysroot.py: gpgv and {KEYS} have to be there, to check what Ubuntu signed (packages gpgv and ubuntu-keyring, on Debian ubuntu-archive-keyring)")
     signed = subprocess.run(["gpgv", "--keyring", KEYS, "--output", "-", "-"], input=get(f"{base}/dists/{suite}/InRelease"), check=True, capture_output=True)
+    fault = fault_of_list(signed.stdout.decode(), suite, datetime.datetime.now(datetime.timezone.utc))
+    if fault:
+        sys.exit(f"{base} {suite}: {fault}")
     sums = {m[2]: m[1] for m in re.finditer(r"^ ([0-9a-f]{64}) +\d+ (\S+)$", signed.stdout.decode(), re.M)}
     found = {}
     for part in ("main", "universe"):

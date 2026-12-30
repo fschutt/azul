@@ -3,7 +3,6 @@ fixed-port 1 iso/crates/azinit/src/init/net.rs
 fixed-port 1 libs/syscalls/src/linux_test.rs
 freed-port 1 dll/tests/web_server.rs
 freed-port 1 iso/crates/azctl/src/ctl/schema_tests.rs
-freed-port 1 libs/azproxy/src/cli_test.rs
 freed-port 1 libs/azrun/src/callers_test.rs
 freed-port 1 libs/azrun/src/phprouter_test.rs
 freed-port 1 libs/azrun/src/walls_test.rs

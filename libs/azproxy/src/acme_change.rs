@@ -56,7 +56,7 @@ fn leaves_file(home: &Home, scope: &str) -> PathBuf {
 }
 
 fn key_file(home: &Home, account: &AccountName) -> PathBuf {
-    acme::acme_dir(home).join(format!("{}.key", account.as_str()))
+    acme::key_in(&acme::acme_dir(home), account.as_str())
 }
 
 /// The names of the files in `folder` that end with `ending`, without it. A folder that is not there has none.
@@ -77,7 +77,7 @@ fn remove(path: &PathBuf) -> Result<(), Failure> {
 
 /// The accounts that this computer has a key of.
 fn accounts(home: &Home) -> Result<Vec<AccountName>, Failure> {
-    Ok(stems(&acme::acme_dir(home), ".key")?.iter().filter_map(|stem| AccountName::parse(stem).ok()).collect())
+    Ok(stems(&acme::acme_dir(home), acme::KEY_ENDING)?.iter().filter_map(|stem| AccountName::parse(stem).ok()).collect())
 }
 
 /// The accounts of `scope` ([`acme::Holder::scope`]) that this computer has a key of.
@@ -359,7 +359,7 @@ pub fn stays(home: &Home, server: &str) -> Result<(), Failure> {
 /// An IO failure (74).
 pub fn drop_notes(home: &Home, scope: &str) -> Result<(), Failure> {
     let is_of = |name: &str| name.strip_prefix("account-").and_then(|rest| rest.strip_prefix(scope)).is_some_and(|rest| rest.starts_with('-'));
-    for ending in [".key", ".who"] {
+    for ending in [acme::KEY_ENDING, ".who"] {
         for stem in stems(&ended_dir(home), ending)?.iter().filter(|stem| is_of(stem)) {
             remove(&ended_dir(home).join(format!("{stem}{ending}")))?;
         }
@@ -421,14 +421,14 @@ impl Rest {
 ///
 /// An IO failure (74).
 pub fn open(home: &Home) -> Result<Vec<Rest>, Failure> {
-    let old = stems(&ended_dir(home), ".key")?;
+    let old = stems(&ended_dir(home), acme::KEY_ENDING)?;
     let mut names: BTreeSet<String> = old.iter().filter_map(|stem| stem.rsplit_once('.').map(|(name, _)| name.to_string())).collect();
     names.extend(stems(&acme::acme_dir(home).join("waits"), "")?);
     let mut rests = Vec::new();
     for account in names.iter().filter_map(|name| AccountName::parse(name).ok()) {
         let old = old.iter().filter_map(|stem| {
             let (name, thumbprint) = stem.rsplit_once('.')?;
-            (name == account.as_str()).then(|| OldKey { thumbprint: thumbprint.to_string(), file: ended_dir(home).join(format!("{stem}.key")), who: who_knows(home, stem) })
+            (name == account.as_str()).then(|| OldKey { thumbprint: thumbprint.to_string(), file: acme::key_in(&ended_dir(home), stem), who: who_knows(home, stem) })
         });
         let (waits, torn) = waits(home, &account).map_or_else(|failure| (Vec::new(), Some(failure.message)), |waits| (waits, None));
         rests.push(Rest { old: old.collect(), waits, torn, account });
@@ -471,7 +471,7 @@ fn write_waits(home: &Home, account: &AccountName, servers: &[String]) -> Result
 pub(crate) fn keep_old(home: &Home, account: &AccountName, key: &Es256Key) -> Result<(), Failure> {
     perm::make_private_dir(&ended_dir(home))?;
     let stem = format!("{}.{}", account.as_str(), acme::thumbprint(key));
-    perm::write_file(&ended_dir(home).join(format!("{stem}.key")), acme::key_pem(key).as_bytes(), 0o600, true)
+    perm::write_file(&acme::key_in(&ended_dir(home), &stem), acme::key_pem(key).as_bytes(), 0o600, true)
 }
 
 /// An account that got a new key ([`begin`]).

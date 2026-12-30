@@ -4,7 +4,7 @@
 //! **Before the signature of a listed key is checked** every request gets the same answer: 404, as for a page that is not there, on a site with
 //! keys and on one without, for a ticket that is wrong and for an address that tried too often. Nothing is written then, and at most
 //! [`super::ticket::MAX_BYTES`] and a line are read, in the time that a request head has. A signature is only checked when the list of the site
-//! names the key, whose id nobody can guess, and at most so often for one address ([`UPLOAD`]) in a quarter of an hour. At most [`MOST_UNPROVEN`] tickets are read at the same moment, two of
+//! names the key, whose id nobody can guess, and at most so often for one address ([`UPLOAD`]) in a quarter of an hour. At most [`MOST_UNPROVEN`] tickets are read at the same moment, four of
 //! one address, so that nobody who sends slowly takes the places of the visitors; one more gets a 503, on every site too. And the 404 for a
 //! ticket that was read goes out [`QUIET`] after it came, whatever was looked up for it: the time says no more than the words.
 //!
@@ -63,7 +63,7 @@ pub static UPLOAD: Action = Action { word: "deploy", pair: 100, address: 200, ac
 pub const MOST_AT_ONCE: usize = 4;
 pub const MOST_OF_SITE: usize = 3;
 /// The tickets that are read at the same moment before anybody has proven anything: of all addresses, and of one.
-pub const MOST_UNPROVEN: usize = 64;
+pub const MOST_UNPROVEN: usize = 256;
 const MOST_OF_ADDRESS: usize = 4;
 /// The most bytes of a package. A visitor of the internet sends it, before its publisher is known.
 const MOST_FILE_BYTES: u64 = 256 * 1024 * 1024;

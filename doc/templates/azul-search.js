@@ -466,7 +466,7 @@
       html += '<li class="azs-result" data-idx="' + i + '" data-depth="' + depth + '">'
         +   '<a href="' + escapeHtml(resolveHref(e, ctx)) + '"' + targetAttr + ' tabindex="0">'
         +     '<span class="azs-row">'
-        +       '<span class="azs-kind ' + kindMeta.cls + '">' + kindLabel + '</span>'
+        +       '<span class="azs-kind ' + kindMeta.cls + '">' + escapeHtml(kindLabel) + '</span>'
         +       '<span class="azs-compact' + (isProse ? ' azs-compact-prose' : '') + '">'
         +         highlight(compact, tokens) + '</span>'
         +     '</span>'

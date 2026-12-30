@@ -24,6 +24,7 @@ use azul_storage::beneath::{
 
 use crate::{
     files::MOST_FILES,
+    gone,
     notes::{self, Notes},
     plan::{Mode, Plan},
     quota,
@@ -167,13 +168,11 @@ pub fn prepare(home: &Path, plan: &Plan, has_been_live: bool, max_entries: usize
                 // Whatever a preview writes or deletes, it is in a folder of its own.
                 let host = if preview_run { preview_folder(home, &plan.site, plan.version, name) } else { live.clone() };
                 let behind = (preview_run && *preview == PreviewMode::ReadOnly).then(|| live.clone());
-                if preview_run && *preview == PreviewMode::Copy {
-                    let _ = fs::remove_dir_all(&host);
-                    if live.is_dir() {
-                        copy_tree(&live, &host, quota_mb.saturating_mul(1024 * 1024), max_entries)?;
-                    }
-                } else if preview_run {
-                    let _ = fs::remove_dir_all(&host);
+                if preview_run {
+                    gone::away(home, &host).map_err(|error| format!("{}: {error}", host.display()))?;
+                }
+                if preview_run && *preview == PreviewMode::Copy && live.is_dir() {
+                    copy_tree(&live, &host, quota_mb.saturating_mul(1024 * 1024), max_entries)?;
                 }
                 make_private_dir(&host).map_err(|error| format!("{}: {error}", host.display()))?;
                 paths.push(MountPath { guest: mount.guest.clone(), host, persist: Some(Persist { name: name.clone(), quota_mb: *quota_mb, exclusive: *exclusive, everywhere: *everywhere, live: !preview_run, behind }) });
@@ -189,9 +188,10 @@ pub fn prepare(home: &Path, plan: &Plan, has_been_live: bool, max_entries: usize
     Ok(paths)
 }
 
-/// Removes what a preview made (its copies and empty folders).
+/// Takes away what a preview made (its copies and empty folders).
 pub fn drop_preview(home: &Path, site: &str, version: u64) {
-    let _ = fs::remove_dir_all(home.join("previews").join(site).join(format!("v{version}")));
+    // drop: what stays here goes before the next start of this version
+    let _ = gone::away(home, &home.join("previews").join(site).join(format!("v{version}")));
 }
 
 /// Makes the folder of the secrets of a version and writes one 0400 file for each. Returns the folder.
@@ -202,7 +202,14 @@ pub fn drop_preview(home: &Path, site: &str, version: u64) {
 pub fn write_secrets(run_dir: &Path, plan: &Plan) -> Result<PathBuf, String> {
     use std::os::unix::fs::PermissionsExt;
     let dir = given(run_dir).join("secrets");
-    let _ = fs::remove_dir_all(&dir);
+    // On a system without Landlock the app may have put anything there, so it goes as the folder of a stranger ([`crate::gone`]). When it cannot go, the
+    // version does not start: a secret that is written into what is left there could go through a link of the app.
+    match theirs::Folder::open(&given(run_dir)).and_then(|given| given.clear("secrets", usize::MAX)) {
+        // A new version has none.
+        Ok(theirs::Cleared::All) | Err(Refused::Missing) => {}
+        Ok(theirs::Cleared::Rest) => return Err(format!("{}: a part of the old folder is still there", dir.display())),
+        Err(refused) => return Err(format!("{}: {refused}", dir.display())),
+    }
     fs::DirBuilder::new().recursive(true).mode(0o700).create(&dir).map_err(|error| format!("{}: {error}", dir.display()))?;
     for (name, value) in &plan.secrets {
         let file = dir.join(name);
@@ -294,6 +301,15 @@ pub fn has_files(folder: &Path, max_entries: usize) -> io::Result<bool> {
 pub fn check_quotas(home: &Path, site: &str, paths: &[MountPath], max_entries: usize) -> Vec<(String, quota::Check)> {
     let live = paths.iter().filter_map(|path| path.persist.as_ref().filter(|persist| persist.live).map(|persist| (path, persist)));
     live.map(|(path, persist)| (persist.name.clone(), quota::check(&path.host, &Notes::of(home, site, &persist.name), persist.quota_mb, max_entries))).collect()
+}
+
+/// The first persistent folder that holds more than its quota: its name, the MiB in it and its quota. Of a preview it is the copy that the preview has.
+#[must_use]
+pub fn over_its_quota(paths: &[MountPath], max_entries: usize) -> Option<(String, u64, u64)> {
+    paths.iter().filter_map(|path| path.persist.as_ref().map(|persist| (path, persist))).find_map(|(path, persist)| {
+        let mib = quota::usage(&path.host, max_entries).bytes / (1024 * 1024);
+        (mib > persist.quota_mb).then(|| (persist.name.clone(), mib, persist.quota_mb))
+    })
 }
 
 #[cfg(test)]

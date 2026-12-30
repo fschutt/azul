@@ -12,8 +12,8 @@ use super::{
     dlopen::{HRESULT, HWND, RECT},
     webview::{
         create_controller, is_quiet_failure, layout_in_container, physical, platform,
-        unavailable_reason, user_data_folder, wide, Guid, WantedView, WebView2, IID_ENVIRONMENT_10,
-        WEBVIEW2_LOADER,
+        unavailable_reason, user_data_folder, wide, Busy, Guid, Navigation, WantedView, WebView2,
+        IID_ENVIRONMENT_10, WEBVIEW2_LOADER,
     },
 };
 use crate::desktop::shell2::common::DlError;
@@ -29,6 +29,17 @@ fn rect(x: f32, y: f32, w: f32, h: f32) -> LogicalRect {
 #[test]
 fn a_windows_window_hosts_its_web_views_in_webview2() {
     assert!(matches!(platform(), WebViewPlatform::Backend));
+}
+
+#[test]
+fn a_page_does_not_go_on_while_the_app_answers_for_another() {
+    assert_eq!(Busy::AppAnswers.navigation(), Navigation::Cancelled);
+    assert_eq!(Busy::No.navigation(), Navigation::AskTheApp);
+    assert_eq!(
+        Busy::OwnCall.navigation(),
+        Navigation::Goes,
+        "the app ordered it"
+    );
 }
 
 #[test]

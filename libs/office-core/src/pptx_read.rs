@@ -37,10 +37,9 @@ static KEPT: [Feature; 1] = [Feature::Masters];
 pub fn read(bytes: &[u8], limits: &Limits) -> Result<Read, Refusal> {
     let package = package::open(bytes, limits)?.expect(PackageKind::Pptx)?;
     let report = report::pptx(bytes, &package, &KEPT);
-    // see `docx_read::read`: a panic is a refusal where the build unwinds
-    let model = std::panic::catch_unwind(|| pptx_parser::parse_pptx_model_native(bytes))
-        .map_err(|_| Refusal::Unreadable("the reader stopped on this file".to_string()))?
-        .map_err(Refusal::Unreadable)?;
+    // about eight times the size of the file in memory (an estimate, not measured)
+    let holds = (bytes.len() as u64).saturating_mul(8);
+    let model = crate::foreign::read(bytes.to_vec(), holds, |bytes| pptx_parser::parse_pptx_model_native(&bytes))?.map_err(Refusal::Unreadable)?;
     Ok(Read { deck: convert(&model, bytes), report })
 }
 

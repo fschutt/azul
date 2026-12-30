@@ -14,7 +14,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use super::{comment_context, rewrite_source};
+use super::{comment_context, own_builds, rewrite_source};
 use crate::spec::executor::{self, AgentResult, SHUTDOWN_REQUESTED};
 
 // ── Configuration ──────────────────────────────────────────────────────
@@ -1130,29 +1130,19 @@ fn run_review_agent(
 
 // ── Cargo / rust-analyzer kill loop ───────────────────────────────────
 
-/// Spawn a background thread that kills cargo / rustc / rust-analyzer every 5s.
+/// Spawn a background thread that ends every 5s the builds that the agents of this run started ([`own_builds`]).
 ///
-/// Even with `--disallowedTools`, rust-analyzer (from the user's IDE) or
-/// agent sub-processes can trigger builds that lock up the machine when
-/// dozens of agents run in parallel.
-///
-/// Uses `pkill` without `-f` so we match only the process name, not the
-/// full command line (otherwise `pkill -f cargo` would also kill claude
-/// agents whose argv contains `--disallowedTools Bash(cargo *)`).
+/// Even with `--disallowedTools`, agent sub-processes can trigger builds that
+/// lock up the machine when dozens of agents run in parallel.
 ///
 /// Returns the `JoinHandle`.  The caller must set `SHUTDOWN_REQUESTED`
 /// and join the handle when done.
 fn spawn_cargo_kill_loop() -> std::thread::JoinHandle<()> {
     std::thread::spawn(|| {
         while !SHUTDOWN_REQUESTED.load(Ordering::Relaxed) {
-            for proc in &[
-                "cargo",
-                "rustc",
-                "rust-analyzer",
-                "ra-multiplex",
-                "ra_multiplex",
-            ] {
-                let _ = Command::new("pkill").arg("-9").arg(proc).output();
+            if let Err(why) = own_builds::end() {
+                eprintln!("builds of the agents are not ended: {why}");
+                return;
             }
             std::thread::sleep(Duration::from_secs(5));
         }
@@ -1191,7 +1181,7 @@ fn dispatch_review_agents(config: &AutoreviewConfig, only: &BTreeSet<PathBuf>) -
 
     executor::install_sigint_handler();
     // Comment agents get no shell, so they cannot start a build; the
-    // machine-wide cargo kill loop is only needed for review agents.
+    // cargo kill loop is only needed for review agents.
     let kill_loop = (!config.rewrite.is_some()).then(spawn_cargo_kill_loop);
     let changed_before = if config.rewrite.is_some() {
         rewrite_source::changed_files(project_root)

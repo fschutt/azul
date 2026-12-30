@@ -8,11 +8,11 @@ fn record() -> String {
 }
 
 fn storage() -> StorageAnswer {
-    StorageAnswer { skipped: false, server: "storage.example.org".to_string(), drive: "team-drive".to_string() }
+    StorageAnswer { server: "storage.example.org".to_string(), drive: "team-drive".to_string() }
 }
 
 fn complete() -> DriveSetup {
-    DriveSetup { bucket: "mail-drops".to_string(), region: "auto".to_string(), drop: parse_drop_key(&record(), "").ok(), folder: String::new(), upload: None, mail_told: String::new() }
+    DriveSetup { bucket: "mail-drops".to_string(), region: "auto".to_string(), drop: parse_drop_key(&record(), "").ok(), upload: None, mail_told: String::new() }
 }
 
 #[test]
@@ -53,7 +53,7 @@ fn a_complete_setup_says_where_the_drive_is() {
 fn what_is_missing_is_named_before_anything_is_written() {
     let key = |setup: &DriveSetup, storage: &StorageAnswer| setup.drive(storage).expect_err("refused").key;
     assert_eq!(key(&complete(), &StorageAnswer::default()), "azworkspace-drive-needs-storage");
-    assert_eq!(key(&complete(), &StorageAnswer { skipped: true, ..storage() }), "azworkspace-drive-needs-storage");
+    assert_eq!(key(&complete(), &StorageAnswer { drive: String::new(), ..storage() }), "azworkspace-drive-needs-storage");
     assert_eq!(key(&complete(), &StorageAnswer { server: String::new(), ..storage() }), "azworkspace-drive-needs-storage");
     assert_eq!(key(&DriveSetup { drop: None, ..complete() }, &storage()), "azworkspace-drive-needs-key");
     let bad_bucket = DriveSetup { bucket: "no spaces here".to_string(), ..complete() }.drive(&storage()).expect_err("refused");

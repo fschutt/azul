@@ -586,3 +586,24 @@ fn a_held_file_that_was_taken_in_is_said_to_be_in_the_space() {
     assert_eq!(said.kind, SyncErrorKind::Transport);
     assert_eq!(said.message.as_str(), "The file is in the space, at \"in/a (2).txt\". It cannot be shown now: no network");
 }
+
+/// An app prints a value to find a fault, and the text is in its log then.
+#[test]
+fn a_printed_value_shows_no_secret() {
+    let mut config = StorageS3Config::create(az("https://s3.example.org"), az("auto"), az("files"), az("KEY-ID"), az("hidden-key"));
+    config.session_token = OptionString::Some(az("hidden-token"));
+    let link = crate::StorageLink {
+        id: az("l1"),
+        url: az("https://share.example.org/#hidden-url"),
+        access: crate::StorageLinkAccess::ReadOnly,
+        expires: azul_core::json::OptionI64::None,
+        created_by: az("me"),
+        downloads: 0,
+        waiting: names(&[]),
+    };
+    let mut options = crate::StorageLinkOptions::default().with_password(az("hidden-password"));
+    options.title = OptionString::Some(az("hidden-title"));
+    let said = format!("{config:?} {link:?} {options:?} {:?}", crate::StorageLinkVec::from(vec![link.clone()]));
+    assert!(said.contains("KEY-ID") && said.contains("l1") && said.contains("password: Some(<secret>)"), "{said}");
+    assert!(!said.contains("hidden"), "{said}");
+}

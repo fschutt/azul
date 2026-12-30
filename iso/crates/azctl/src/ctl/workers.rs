@@ -508,15 +508,15 @@ pub(super) fn stored_file(cfg: &CtlConfig, env: &str, file: &str) -> Read<String
         Err(e) if out::kind_of(&e) == out::NOT_CONFIGURED => return Read::Absent,
         Err(e) => return Read::Failed(format!("{e:#}")),
     };
-    let path = repo.join(env).join(format!("{file}.yaml.age"));
-    let data = match std::fs::read(&path) {
-        Ok(d) => d,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Read::Absent,
-        Err(e) => return Read::Failed(format!("{}: {e}", path.display())),
+    let name = format!("{env}/{file}.yaml.age");
+    let data = match secrets::files::read(&repo, &name) {
+        Ok(Some(d)) => d,
+        Ok(None) => return Read::Absent,
+        Err(e) => return Read::Failed(format!("{e:#}")),
     };
     match secrets::decrypt(&data) {
         Ok(p) => Read::Found(String::from_utf8_lossy(&p).to_string()),
-        Err(e) => Read::Failed(format!("{}: {e:#}", path.display())),
+        Err(e) => Read::Failed(format!("{}: {e:#}", repo.join(&name).display())),
     }
 }
 

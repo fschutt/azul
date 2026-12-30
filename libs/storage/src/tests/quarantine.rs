@@ -6,7 +6,8 @@ use super::TempDir;
 use crate::{
     ctl::Quiet,
     durable::Expect,
-    quarantine, transfer,
+    quarantine::{self, OnTheCopy},
+    transfer,
     xfer::{plan, run, Item},
     ByteRange, Drive, DriveError, ListPage, ListRequest, LocalDrive, ObjectInfo,
 };
@@ -96,15 +97,22 @@ fn az_w20_a_file_a_transfer_brings_from_a_drive_is_marked_and_a_copy_on_this_dis
     assert!(report.failed.is_empty(), "{:?}", report.failed);
     let second = tmp.path().join("copy").join("setup.command");
     assert!(second.is_file(), "{second:?}");
-    // On macOS the mark is an extended attribute, which `xattrs::carry` puts on the copy. Windows'
-    // stream is not one of the attributes it carries (xattrs.rs says so), and what the copy keeps
-    // there is not asserted here.
-    if cfg!(target_os = "macos") {
-        assert!(
-            quarantine::is_marked(&second),
-            "the copy of a marked file is marked"
-        );
-    }
+    // On macOS the mark is an extended attribute, which `xattrs::carry` puts on the copy, on Windows a
+    // stream beside the content (`quarantine::carry`).
+    assert_eq!(quarantine::is_marked(&second), quarantine::supported(), "the copy of a marked file is marked");
+    assert!(report.unmarked.is_empty(), "{:?}", report.unmarked);
+}
+
+/// A USB stick with FAT takes no mark on Windows, and the person did not hear it. A file that is not there takes none either.
+#[test]
+fn a_copy_that_could_not_be_marked_is_counted() {
+    let tmp = TempDir::new("quarantine-missing");
+    let gone = tmp.path().join("no folder").join("gone.exe");
+    let expected = if quarantine::supported() { OnTheCopy::Missing } else { OnTheCopy::AsItShould };
+    assert_eq!(quarantine::carry(None, &gone), expected);
+    let mine = tmp.path().join("mine.txt");
+    std::fs::write(&mine, b"mine").unwrap();
+    assert_eq!(quarantine::carry(Some(&mine), &gone), OnTheCopy::AsItShould, "what was made here needs none");
 }
 
 /// The mark is the same value the sync sets, and `mark_downloaded` swallows what a disk without

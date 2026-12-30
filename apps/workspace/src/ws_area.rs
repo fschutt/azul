@@ -17,7 +17,7 @@ use crate::{
     ws::Ws,
     ws_actions::Act,
     ws_lines::Line,
-    ws_look::{card, controls, dot, frame_page, primary, pressable},
+    ws_look::{card, controls, dot, frame_page, grey_dot, primary, pressable},
     ws_nav::{Section, View},
     ws_shown, Manager,
 };
@@ -88,8 +88,15 @@ pub(crate) fn updates(m: &Manager, app: &RefAny, lines: &[Line]) -> Dom {
     let servers = crate::ws_fleet::outdated_servers(&ws.fleet_ui, &ws.workspace);
     let all = pending + servers.unwrap_or(0);
     let count = |n: usize| if n == 0 { t("azworkspace-tile-updates-none") } else { t_args("azworkspace-tile-updates", &[("count", Arg::from(n))]) };
-    let level = if all == 0 { Level::Ok } else { Level::Warn };
-    let mut state = vec![pieces::flex_row("gap: 10px;", vec![dot(level), pieces::block("font-weight: bold; font-size: 16px;", pieces::text(count(all)))])];
+    // what nobody looked at yet is not called up to date
+    let ready = apps::updates_ready(m);
+    let is_known = ready.is_some() && servers.is_some();
+    let (mark, words) = match all {
+        0 if !is_known => (grey_dot(), t("azworkspace-fleet-not-looked")),
+        0 => (dot(Level::Ok), count(0)),
+        _ => (dot(Level::Warn), count(all)),
+    };
+    let mut state = vec![pieces::flex_row("gap: 10px;", vec![mark, pieces::block("font-weight: bold; font-size: 16px;", pieces::text(words))])];
     // the page with what is to be updated has the button that does it
     let next = match (pending, servers) {
         (0, Some(late)) if late > 0 => Some(View::Fleet),
@@ -102,6 +109,7 @@ pub(crate) fn updates(m: &Manager, app: &RefAny, lines: &[Line]) -> Dom {
     let mut children = vec![card("workspace-area-state", state)];
     children.extend(ways(ws, app, lines, Section::Updates, |view| match view {
         View::Apps if pending > 0 => Fact::Look(count(pending)),
+        View::Apps if ready.is_none() => Fact::Text(t("azworkspace-fleet-not-looked")),
         View::Fleet => match servers {
             None => Fact::Text(t("azworkspace-fleet-not-looked")),
             Some(0) => Fact::Text(count(0)),

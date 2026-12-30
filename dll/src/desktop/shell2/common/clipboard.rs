@@ -8,7 +8,10 @@
 //! 3. Azul bridge (this module): converts between [`ClipboardPayload`] and [`ClipboardContent`].
 
 use azul_css::props::basic::ColorU;
-use azul_layout::managers::selection::{ClipboardContent, StyledTextRun};
+use azul_layout::managers::{
+    clipboard::CopyReceipt,
+    selection::{ClipboardContent, StyledTextRun},
+};
 use rich_clipboard::{
     decode_payload, decode_with, encode, Flavor, HtmlFragment, Options, Rgb, RichItem, RichText,
     Style,
@@ -47,8 +50,10 @@ pub enum Published {
     Done,
     /// A secret is on the clipboard without a mark: this system knows none, or did not take it. A history may keep it.
     Unmarked,
-    /// It was handed over, and this system does not say at that moment whether it took it.
+    /// It was handed over, and this system does not say whether it took it.
     NotKnown,
+    /// It was handed over, and this system says later whether it took it: [`copy_outcome`] asks again with this receipt.
+    NotYet(CopyReceipt),
     /// It is not on the clipboard.
     Refused,
 }
@@ -59,7 +64,7 @@ impl Published {
     #[must_use]
     pub const fn lets_a_cut_delete(self) -> bool {
         match self {
-            Self::Done | Self::Unmarked | Self::NotKnown => true,
+            Self::Done | Self::Unmarked | Self::NotKnown | Self::NotYet(_) => true,
             Self::Refused => false,
         }
     }
@@ -267,6 +272,24 @@ pub fn set_system_clipboard(window: u64, copy: &ClipboardCopy) -> Published {
     }
 }
 
+/// What became of the copy with this receipt ([`Published::NotYet`]), as far as the system has said it by now.
+pub fn copy_outcome(receipt: CopyReceipt) -> Published {
+    #[cfg(target_os = "linux")]
+    {
+        crate::desktop::shell2::linux::wayland::clipboard::copy_outcome(receipt)
+    }
+    #[cfg(target_os = "ios")]
+    {
+        crate::desktop::shell2::ios::clipboard::copy_outcome(receipt)
+    }
+    // The other systems answer at once and give out no receipt.
+    #[cfg(not(any(target_os = "linux", target_os = "ios")))]
+    {
+        let _ = receipt;
+        Published::NotKnown
+    }
+}
+
 /// Wrap plain text into a native [`ClipboardPayload`], for the tests.
 #[cfg(test)]
 fn payload_of_text(text: String) -> Option<ClipboardPayload> {
@@ -283,13 +306,13 @@ fn payload_plain_text(payload: &ClipboardPayload) -> Option<String> {
 /// Convert [`ClipboardContent`] into a multi-flavor [`ClipboardPayload`]: what a drag carries. A copy is a [`ClipboardCopy`],
 /// which also says whether it is a secret.
 ///
-/// Returns `None` only on encoding failure; empty content encodes as empty plain text so an empty
-/// copy still clears the clipboard.
+/// Returns `None` when nothing of the content can be encoded. Empty content encodes as empty plain text, so an empty
+/// copy still clears the clipboard; a picture that cannot be encoded must not do that.
 pub fn clipboard_content_to_payload(content: &ClipboardContent) -> Option<ClipboardPayload> {
     let text = text_payload(content)?;
     let extras = extra_items(content, Platform::native());
     if extras.is_empty() {
-        return Some(text);
+        return (has_text(content) || content.is_empty()).then_some(text);
     }
     // Merge extra items (files, image, link), skipping duplicates already encoded with text.
     // On macOS, the first file URL shares pasteboard item 0 with text.

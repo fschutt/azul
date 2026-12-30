@@ -20,8 +20,12 @@ publish = false
 azlin-build-marker = { path = "../../libs/build-marker", optional = true }
 azlin-deliver = { path = "../../libs/deliver" }
 azlin-drop = { path = "../../libs/drop" }
+# Which files of a restored folder git would obey (`restore dir`).
+azlin-foreign-folder = { path = "../../libs/foreign-folder" }
 # sealed-stream: the sealed streams of `azdrive put` and `azdrive backup` (src/tools).
 azlin-metrics = { path = "../../libs/metrics" }
+# The dump tools and the hooks: a time limit, caps, and the end of what they started.
+azlin-run-program = { path = "../../libs/run-program" }
 azlin-storage = { path = "../../libs/storage", features = ["sealed-stream"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

@@ -334,6 +334,18 @@ fn seal(file: &mut File, bytes: u64) -> io::Result<()> {
     Ok(())
 }
 
+/// How long the sound in the file at `path` is, ms: what its header names.
+///
+/// # Errors
+///
+/// What the disk said.
+pub fn sound_ms(path: &Path) -> io::Result<u64> {
+    let mut head = [0; HEADER as usize];
+    File::open(path)?.read_exact(&mut head)?;
+    let bytes = u32::from_le_bytes([head[40], head[41], head[42], head[43]]);
+    Ok(u64::from(bytes) / (TURN as u64 * 2) * TURN_MS)
+}
+
 /// Puts `note` into the finished file at `path`, behind the sound, where programs that show what a WAV file says of itself look for a
 /// comment (`LIST`, `INFO`, `ICMT`). The sound is not touched: a file without its note plays as before.
 ///

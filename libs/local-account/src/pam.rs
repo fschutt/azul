@@ -8,7 +8,7 @@ use std::{
 
 use zeroize::Zeroizing;
 
-use super::{Cause, Checked, MOST_BYTES};
+use super::{signs, Cause, Checked, More, MOST_BYTES};
 
 const SUCCESS: c_int = 0;
 const AUTH_ERR: c_int = 7;
@@ -17,10 +17,14 @@ const CONV_ERR: c_int = 19;
 const PERM_DENIED: c_int = 6;
 const ITEM_USER: c_int = 2;
 const PROMPT_ECHO_OFF: c_int = 1;
+const PROMPT_ECHO_ON: c_int = 2;
 const ERROR_MSG: c_int = 3;
 const TEXT_INFO: c_int = 4;
 /// The most messages of one call.
 const MOST_MESSAGES: c_int = 32;
+/// The most questions after the one for the password, and the most letters of each that somebody reads.
+pub(super) const MOST_MORE: usize = 8;
+const MOST_LETTERS: usize = 200;
 /// Nothing is printed, and an account without a password is not let in by that.
 const FLAGS: c_int = 0x8000 | 0x0001;
 
@@ -123,9 +127,9 @@ fn who() -> Option<CString> {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Heard {
     Nothing,
-    /// The password, once.
+    /// The password.
     Password,
-    /// Something this program does not know.
+    /// Something that nobody answered.
     More,
 }
 
@@ -134,9 +138,36 @@ pub(super) struct Talk<'a> {
     /// Ends with a zero.
     pub(super) password: &'a [u8],
     pub(super) heard: Heard,
+    pub(super) more: More<'a>,
+    /// How many questions the person got through `more`.
+    pub(super) asked: usize,
 }
 
-/// PAM's questions. The first one that hides what is typed gets the password; any other question ends the check.
+impl Talk<'_> {
+    /// What the person says to a question that is not the one for the password. The answer ends with a zero, as the password does.
+    fn further(&mut self, text: *const c_char) -> Option<Zeroizing<Vec<u8>>> {
+        if self.heard == Heard::More || self.asked == MOST_MORE || text.is_null() {
+            return None;
+        }
+        self.asked += 1;
+        // SAFETY: the text of a message ends with a zero.
+        let question = unsafe { CStr::from_ptr(text) }.to_string_lossy();
+        let question: String = signs::seen(question.trim()).take(MOST_LETTERS).collect();
+        let answer = (self.more)(&question).filter(|answer| answer.len() <= MOST_BYTES && !answer.as_bytes().contains(&0))?;
+        Some(ended(&answer))
+    }
+}
+
+/// The bytes of `text` and a zero.
+fn ended(text: &str) -> Zeroizing<Vec<u8>> {
+    let mut bytes = Zeroizing::new(Vec::with_capacity(text.len() + 1));
+    bytes.extend_from_slice(text.as_bytes());
+    bytes.push(0);
+    bytes
+}
+
+/// PAM's questions. The first one that hides what is typed gets the password. Every other one goes to the person, and the check ends when nobody
+/// answers it.
 pub(super) extern "C" fn converse(count: c_int, messages: *const *const Message, answers: *mut *mut Response, data: *mut c_void) -> c_int {
     if count <= 0 || count > MOST_MESSAGES || messages.is_null() || answers.is_null() || data.is_null() {
         return CONV_ERR;
@@ -144,43 +175,52 @@ pub(super) extern "C" fn converse(count: c_int, messages: *const *const Message,
     let count = count.unsigned_abs() as usize;
     // SAFETY: `data` is the `Talk` of `check`, which waits in the call that calls this one.
     let talk = unsafe { &mut *data.cast::<Talk<'_>>() };
-    let mut wants = None;
+    let mut texts = Vec::with_capacity(count);
     for at in 0..count {
         // SAFETY: Linux-PAM hands over `count` pointers to messages.
-        let style = unsafe {
+        let (style, text) = unsafe {
             let message = *messages.add(at);
             if message.is_null() {
                 return CONV_ERR;
             }
-            (*message).style
+            ((*message).style, (*message).text)
         };
-        match style {
-            TEXT_INFO | ERROR_MSG => {}
+        texts.push(match style {
+            TEXT_INFO | ERROR_MSG => None,
             PROMPT_ECHO_OFF if talk.heard == Heard::Nothing => {
                 talk.heard = Heard::Password;
-                wants = Some(at);
+                Some(Zeroizing::new(talk.password.to_vec()))
             }
-            // a question whose answer is shown, and a second secret: a code of another device, a new password
+            // the code of another device, or a second password: never the first one again
+            PROMPT_ECHO_OFF | PROMPT_ECHO_ON => match talk.further(text) {
+                Some(answer) => Some(answer),
+                None => {
+                    talk.heard = Heard::More;
+                    return CONV_ERR;
+                }
+            },
             _ => {
                 talk.heard = Heard::More;
                 return CONV_ERR;
             }
-        }
+        });
     }
-    // SAFETY: PAM frees both with `free`. The room is zeroed: no text for the messages that want none.
+    // SAFETY: PAM frees all of it with `free`. The room is zeroed: no text for the messages that want none.
     unsafe {
         let room = libc::calloc(count, std::mem::size_of::<Response>()).cast::<Response>();
         if room.is_null() {
             return CONV_ERR;
         }
-        if let Some(at) = wants {
-            let text = libc::malloc(talk.password.len()).cast::<u8>();
-            if text.is_null() {
+        for (at, text) in texts.iter().enumerate() {
+            let Some(text) = text else { continue };
+            let copy = libc::malloc(text.len()).cast::<u8>();
+            if copy.is_null() {
+                (0..at).for_each(|before| libc::free((*room.add(before)).text.cast()));
                 libc::free(room.cast());
                 return CONV_ERR;
             }
-            ptr::copy_nonoverlapping(talk.password.as_ptr(), text, talk.password.len());
-            (*room.add(at)).text = text.cast();
+            ptr::copy_nonoverlapping(text.as_ptr(), copy, text.len());
+            (*room.add(at)).text = copy.cast();
         }
         *answers = room;
     }
@@ -199,18 +239,16 @@ pub(super) const fn meaning(code: c_int, heard: Heard) -> Checked {
     }
 }
 
-/// Asks PAM whether `password` is the one of the account that runs this program.
-pub(super) fn check(password: &Zeroizing<String>) -> Checked {
+/// Asks PAM whether `password` is the one of the account that runs this program. `more` puts its other questions to the person.
+pub(super) fn check(password: &Zeroizing<String>, more: More<'_>) -> Checked {
     // an account without a password is not proven by typing nothing
     if password.is_empty() || password.len() > MOST_BYTES || password.as_bytes().contains(&0) {
         return Checked::Wrong;
     }
     let (Some(service), true, Some(pam)) = (service(), may_look_up(), Pam::open()) else { return Checked::NotChecked(Cause::NoWay) };
     let Some(name) = who() else { return Checked::NotChecked(Cause::NoName) };
-    let mut typed = Zeroizing::new(Vec::with_capacity(password.len() + 1));
-    typed.extend_from_slice(password.as_bytes());
-    typed.push(0);
-    let mut talk = Talk { password: &typed, heard: Heard::Nothing };
+    let typed = ended(password);
+    let mut talk = Talk { password: &typed, heard: Heard::Nothing, more, asked: 0 };
     let conversation = Conversation { converse, data: ptr::from_mut(&mut talk).cast() };
     let mut handle: *mut c_void = ptr::null_mut();
     // SAFETY: the strings end with a zero, and the conversation and its data live until `pam_end`.
