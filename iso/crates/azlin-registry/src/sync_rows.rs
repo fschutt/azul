@@ -34,8 +34,10 @@ use azlin_seams::{ByteCount, Epoch, Hash48, RestoreEpoch};
 use azlin_sync_node::{
     BeforeRecord, HoldOn, LockKind, WhichLog, HEAD_MAX, ORDER_NAMES_MOST, RECORD_OVERHEAD,
 };
+use azlin_wire::head::Header;
 use azlin_wire::ids::{HeadHash, HeadNumber};
-use azlin_wire::limits::{LOG_APPEND_MOST, LOG_ENDS_BODY_MOST, RESTORE_MOST};
+use azlin_wire::limits::{LOG_ENDS_BODY_MOST, RESTORE_MOST};
+use azlin_wire::verbs::Record;
 
 use crate::canon::{Canon, Reader, Writer};
 use crate::columns::{Column, ColumnKind, TimeKind};
@@ -48,8 +50,8 @@ const SYNC_ROWS_DOMAIN: &str = "azlin-account-sync-rows-v1";
 /// The longest name of a part of a repository. `RepositoryName` takes no longer one.
 const NAME_MOST: usize = 255;
 
-/// The most bytes of a record with its signatures.
-const RECORD_ROW_MOST: usize = LOG_APPEND_MOST as usize;
+/// The most bytes of a record with its signatures. An order can have the answers of passkeys beside them.
+const RECORD_ROW_MOST: usize = <Record as Header>::MOST as usize;
 
 // ---- the keys ----
 
@@ -692,7 +694,7 @@ impl Canon for SyncPart {
             8 => Ok(SyncPart::Hold(get_record_number(r)?)),
             9 => Ok(SyncPart::Waits(get_record_number(r)?)),
             10 => Ok(SyncPart::Restore(RestoreEpoch::new(r.u64()?))),
-            11 => Ok(SyncPart::Ends(Epoch::get(r)?)),
+            11 => Ok(SyncPart::Ends(<Epoch as Canon>::get(r)?)),
             _ => Err(CanonError::BadTag("SyncPart")),
         }
     }
@@ -865,7 +867,7 @@ impl Canon for HeadRow {
             2 => HeadWriter::Operator,
             _ => return Err(CanonError::BadTag("HeadWriter")),
         };
-        let key_epoch = Epoch::get(r)?;
+        let key_epoch = <Epoch as Canon>::get(r)?;
         let restores = RestoreEpoch::new(r.u64()?);
         let restored = match Option::<u64>::get(r)? {
             None => None,
@@ -1239,7 +1241,7 @@ impl Canon for SyncFact {
         let tag = r.u8()?;
         if tag == 1 {
             return Ok(SyncFact::Account(AccountLogs {
-                bytes: ByteCount::get(r)?,
+                bytes: <ByteCount as Canon>::get(r)?,
             }));
         }
         let space = SpaceId::from_bytes(r.array::<16>()?);
@@ -1263,7 +1265,7 @@ impl Canon for SyncFact {
             12 => Ok(SyncFact::Ends(
                 space,
                 EndsRow {
-                    key_epoch: Epoch::get(r)?,
+                    key_epoch: <Epoch as Canon>::get(r)?,
                     table: r.blob(LOG_ENDS_BODY_MOST as usize)?.to_vec(),
                 },
             )),

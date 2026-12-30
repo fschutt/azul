@@ -3,7 +3,7 @@
 //! registry's tables"; section 5.3 the rows; build unit S17, lane W1-S17c1).
 //!
 //! `TeamState` holds, for one account, everything the permission check reads and everything `apply`
-//! changes: the account and its kind, the genesis hash that is the account's pin (planning/
+//! changes: the account, the genesis hash that is the account's pin (planning/
 //! architecture.md section 8.4), the members, the devices, the groups and their members, the account
 //! policy and the patch of every group, the policy epoch, the delegations, the escrow and audit public
 //! keys and the escrow holders, the seal key's epoch, the latest entitlement, the escrow openings that
@@ -24,17 +24,19 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use azlin_chain::{ChainId, Head, RestoreRefusal, Tip, VerifiedRestore};
 use azlin_policy::{effective, Policy, PolicyPatch};
-use azlin_regbase::{SealPublic, SignerId, SignerPublic};
+use azlin_regbase::{Place, SealPublic, SignerId, SignerPublic};
 use azlin_seams::{
     AccountId, AccountKind, ByteCount, ChainSeq, DeviceId, Epoch, GroupId, Hash48, MemberId,
     PolicyEpoch, RestoreEpoch, Stamp,
 };
 
+use crate::apply::Actor;
 use crate::devices::{Device, DeviceState, EnrolledBy, PublicKeys};
 use crate::effects::RegistryDelta;
 use crate::groups::{Group, GroupFacts, Groups, MemberFacts};
-use crate::members::{InRole, Member, MemberState};
+use crate::members::{InRole, KeyStands, Member, MemberState};
 use crate::ops::{EntitlementState, EntitlementVersion, EscrowReason, NextGroupKey, OpName, Which};
+use crate::order::{standing_of, who_wins, Wins};
 use crate::past::Past;
 use crate::roles::Role;
 use crate::waiting::Waiting;
@@ -158,12 +160,13 @@ pub struct EntitlementFacts {
     pub applied_at: Stamp,
 }
 
-/// Keys that somebody refused for a new device. Nobody lets them in later who stands no higher than the
-/// one who refused.
+/// A key that somebody refused for a new device. Whoever stands no higher than he does lets it in no more. A
+/// refusal by somebody who has no say about the devices of the person says nothing, and it cannot take the
+/// place of another one: each member has a row of his own for a key.
 ///
 /// Implements planning/architecture.md section 7.5.
 ///
-/// Caller: `TeamState::refused_key`, `RegistryDelta::DeviceRefused`.
+/// Caller: `TeamState::refusals_of`, `RegistryDelta::DeviceRefused`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RefusedKey {
     /// The key that would have signed for the new device.
@@ -203,6 +206,59 @@ pub struct PendingOpen {
     pub signers: Vec<MemberId>,
 }
 
+/// Whether the account is still there.
+///
+/// Implements planning/architecture.md section 5.17.
+///
+/// Caller: `TeamState::life`, `admit` (a deleted account takes no entry).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Life {
+    /// It is.
+    Open,
+    /// Its owners deleted it, and the time to call that off is over.
+    Deleted {
+        /// The `account_delete` entry.
+        by: Place,
+        /// From when on.
+        at: Stamp,
+    },
+}
+
+/// The proof that everything of an account may be erased. Only [`TeamState::may_be_erased`] makes one, so a
+/// function that erases cannot be called because a payment did not arrive.
+///
+/// ```compile_fail
+/// // Nobody but the check of the log can say that an account may be erased.
+/// let mine = azlin_teamlog::MayBeErased { account: todo!(), by: todo!(), at: todo!() };
+/// ```
+///
+/// Implements planning/architecture.md section 5.17.
+///
+/// Caller: the registry's deletion of an account.
+#[derive(Debug, PartialEq, Eq)]
+pub struct MayBeErased {
+    account: AccountId,
+    by: Place,
+    at: Stamp,
+}
+
+impl MayBeErased {
+    /// Which account.
+    pub fn account(&self) -> AccountId {
+        self.account
+    }
+
+    /// The signed `account_delete` entry.
+    pub fn by(&self) -> Place {
+        self.by
+    }
+
+    /// The end of the 14 days.
+    pub fn at(&self) -> Stamp {
+        self.at
+    }
+}
+
 /// The state of one account's team log. See the module documentation.
 ///
 /// Implements planning/architecture.md section 5.9 and section 5.3.
@@ -213,7 +269,7 @@ pub struct PendingOpen {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TeamState {
     pub(crate) account: AccountId,
-    pub(crate) kind: AccountKind,
+    pub(crate) life: Life,
     pub(crate) genesis_hash: Option<Hash48>,
     pub(crate) tip: Tip,
     pub(crate) members: BTreeMap<MemberId, Member>,
@@ -230,32 +286,30 @@ pub struct TeamState {
     pub(crate) entitlement: Option<EntitlementFacts>,
     pub(crate) pending_opens: BTreeMap<ChainSeq, PendingOpen>,
     pub(crate) group_keys: BTreeMap<GroupId, NextGroupKey>,
-    pub(crate) refused_keys: BTreeMap<SignerId, RefusedKey>,
+    pub(crate) refused_keys: BTreeMap<(SignerId, MemberId), RefusedKey>,
     pub(crate) waiting: BTreeMap<ChainSeq, Waiting>,
     pub(crate) past: Past,
 }
 
 impl TeamState {
-    /// The state of an account whose log has no entry yet: no member, no device, no group, the
-    /// default policy of its kind, and an empty chain whose first entry must be a `genesis`. `kind`
-    /// is the kind of the registry's account row (planning/architecture.md section 5.3
-    /// `reg_account.kind`).
+    /// The state of an account whose log has no entry yet: no member, no device, no group, and an empty
+    /// chain whose first entry must be a `genesis`. That entry brings the policy of the account with it, so
+    /// the one here is never asked.
     ///
-    /// Implements planning/architecture.md section 5.9 (the first entry is the genesis) and section
-    /// 5.10 (the default policy of a kind).
+    /// Implements planning/architecture.md section 5.9 (the first entry is the genesis).
     ///
     /// Caller: the registry glue (TEAMLOG-APPLY: a new account), `replay` (a device that verifies from
     /// the first entry), the tests.
-    pub fn empty(account: AccountId, kind: AccountKind) -> TeamState {
+    pub fn empty(account: AccountId) -> TeamState {
         TeamState {
             account,
-            kind,
+            life: Life::Open,
             genesis_hash: None,
             tip: Tip::new(ChainId::team_log(account)),
             members: BTreeMap::new(),
             devices: BTreeMap::new(),
             groups: Groups::new(),
-            policy: Policy::defaults(kind),
+            policy: Policy::defaults(AccountKind::Personal),
             group_patches: BTreeMap::new(),
             policy_epoch: PolicyEpoch::new(1),
             delegations: BTreeMap::new(),
@@ -285,7 +339,7 @@ impl TeamState {
     #[allow(clippy::too_many_arguments)]
     pub fn genesis_state(
         account: AccountId,
-        kind: AccountKind,
+        policy: &Policy,
         owner: MemberId,
         device: DeviceId,
         member_keys: &PublicKeys,
@@ -294,7 +348,8 @@ impl TeamState {
         stamp: Stamp,
         epoch: RestoreEpoch,
     ) -> TeamState {
-        let mut state = TeamState::empty(account, kind);
+        let mut state = TeamState::empty(account);
+        state.policy = policy.clone();
         state.install_genesis(owner, device, member_keys, device_keys, genesis_hash, stamp);
         state.tip = Tip::resume(
             Head {
@@ -307,8 +362,14 @@ impl TeamState {
         );
         let members = state.members.values().cloned().map(RegistryDelta::Member);
         let devices = state.devices.values().cloned().map(RegistryDelta::Device);
-        let rows: Vec<RegistryDelta> = members.chain(devices).collect();
-        state.past.note(ChainSeq::MIN, stamp, &rows, &state.groups);
+        let rules = RegistryDelta::AccountPolicy {
+            policy: state.policy.clone(),
+            epoch: state.policy_epoch,
+        };
+        let rows: Vec<RegistryDelta> = members.chain(devices).chain([rules]).collect();
+        state
+            .past
+            .note(ChainSeq::MIN, stamp, stamp, &rows, &state.groups);
         state
     }
 
@@ -335,13 +396,19 @@ impl TeamState {
                 state: MemberState::Active,
                 keys: Some(member_keys.clone()),
                 key_epoch: Epoch::FIRST,
+                key_seq: ChainSeq::MIN,
+                key_stands: KeyStands::InUse,
                 in_role: InRole::FromTheStart,
+                admin_since: InRole::FromTheStart,
+                role_from: ChainSeq::MIN,
                 passkeys: BTreeMap::new(),
+                passkey_missed_until: None,
                 recovery: None,
                 invite: None,
                 app: None,
                 added_at: stamp,
                 removed_at: None,
+                out_from: None,
                 log_seq: ChainSeq::MIN,
             },
         );
@@ -356,6 +423,8 @@ impl TeamState {
                 label_sealed: None,
                 added_at: stamp,
                 revoked_at: None,
+                hold: None,
+                out_from: None,
                 log_seq: ChainSeq::MIN,
             },
         );
@@ -375,9 +444,27 @@ impl TeamState {
         self.account
     }
 
-    /// The kind of the account.
-    pub fn kind(&self) -> AccountKind {
-        self.kind
+    /// Whether the account is still there.
+    pub fn life(&self) -> Life {
+        self.life
+    }
+
+    /// The proof that everything of this account may be erased now; `None` while it is open, and while the
+    /// deletion can still be called off.
+    ///
+    /// Implements planning/architecture.md section 5.17.
+    ///
+    /// Caller: the registry's deletion of an account, after it has settled the state to the signed time
+    /// ([`crate::settle`]).
+    pub fn may_be_erased(&self) -> Option<MayBeErased> {
+        match self.life {
+            Life::Open => None,
+            Life::Deleted { by, at } => Some(MayBeErased {
+                account: self.account,
+                by,
+                at,
+            }),
+        }
     }
 
     /// The hash of the genesis entry: the account's pin; `None` before the genesis.
@@ -421,9 +508,8 @@ impl TeamState {
     ///
     /// ```compile_fail
     /// // A bare epoch cannot raise the floor: only the witness of a verified restore can.
-    /// use azlin_seams::{AccountId, AccountKind, RestoreEpoch};
-    /// let mut state =
-    ///     azlin_teamlog::TeamState::empty(AccountId::from_bytes([1; 16]), AccountKind::Team);
+    /// use azlin_seams::{AccountId, RestoreEpoch};
+    /// let mut state = azlin_teamlog::TeamState::empty(AccountId::from_bytes([1; 16]));
     /// let _ = state.raise_floor(RestoreEpoch::new(9));
     /// ```
     pub fn raise_floor(&mut self, restore: &VerifiedRestore) -> Result<(), RestoreRefusal> {
@@ -474,28 +560,43 @@ impl TeamState {
             .filter(move |device| device.member == *member)
     }
 
-    /// The devices that a `device_remove` with this target takes out: those that are not out already.
+    /// The devices that a `device_remove` by this signer takes out: those that are not out already. A device
+    /// that still waits goes only when the signer stands higher than those who bring it in.
     ///
-    /// Implements planning/architecture.md section 5.9 (`device_remove`).
+    /// Example: Anna's paper brings in a new laptop, and a thief has her phone. "Everything but this phone"
+    /// takes her old laptop out and leaves the new one waiting.
     ///
-    /// Caller: `apply.rs`, `admit.rs`, the registry glue (whose sessions end).
-    pub fn devices_hit_by(&self, which: &Which) -> Vec<DeviceId> {
+    /// Implements planning/architecture.md section 5.9 (`device_remove`) and section 7.5.
+    ///
+    /// Caller: `apply`, `admit`, `past.rs` (a loss for each of them), a program that shows what will go.
+    pub fn devices_hit_by(&self, which: &Which, by: &Actor, now: Stamp) -> Vec<DeviceId> {
+        let is_hit = |device: &&Device| match device.state {
+            DeviceState::Revoked => false,
+            DeviceState::Active => true,
+            DeviceState::Pending { hold_until } if hold_until <= now => true,
+            DeviceState::Pending { .. } => {
+                let brought_in = device.enrolled_by.standing();
+                let signer = standing_of(by, &device.member);
+                signer.is_some_and(|signer| who_wins(signer, brought_in) == Wins::First)
+            }
+        };
         let of_member = |member: &MemberId, but: Option<&DeviceId>| {
             self.devices_of(member)
                 .filter(|device| Some(&device.id) != but)
+                .filter(is_hit)
                 .map(|device| device.id)
                 .collect::<Vec<DeviceId>>()
         };
-        let mut hit = match which {
-            Which::One { device } => vec![*device],
+        match which {
+            Which::One { device } => self
+                .device(device)
+                .filter(is_hit)
+                .map(|device| device.id)
+                .into_iter()
+                .collect(),
             Which::AllBut { member, device } => of_member(member, Some(device)),
             Which::All { member } => of_member(member, None),
-        };
-        hit.retain(|id| {
-            self.device(id)
-                .is_some_and(|device| device.state != DeviceState::Revoked)
-        });
-        hit
+        }
     }
 
     /// The groups and their members.
@@ -639,13 +740,25 @@ impl TeamState {
         self.group_keys.get(group)
     }
 
-    /// The refusal of a key that asked to become a device.
+    /// Everybody who refused this key for a new device.
     ///
     /// Implements planning/architecture.md section 7.5.
     ///
-    /// Caller: `admit.rs` (`device_add`), the registry glue (a new device that asks).
-    pub fn refused_key(&self, key: &SignerId) -> Option<&RefusedKey> {
-        self.refused_keys.get(key)
+    /// Caller: `admit` (`device_add`), the program that shows a request for a new device.
+    pub fn refusals_of<'a>(&'a self, key: &SignerId) -> impl Iterator<Item = &'a RefusedKey> + 'a {
+        let least = (*key, MemberId::from_bytes([0; 16]));
+        let most = (*key, MemberId::from_bytes([0xFF; 16]));
+        self.refused_keys.range(least..=most).map(|(_, row)| row)
+    }
+
+    /// Every key that this member refused.
+    pub(crate) fn refusals_by<'a>(
+        &'a self,
+        member: &'a MemberId,
+    ) -> impl Iterator<Item = &'a RefusedKey> + 'a {
+        self.refused_keys
+            .values()
+            .filter(move |row| row.by == *member)
     }
 
     /// The orders that wait, in the order of their positions.
@@ -710,8 +823,8 @@ impl TeamState {
 pub struct StateView {
     /// The account.
     pub account: AccountId,
-    /// The kind of the account.
-    pub kind: AccountKind,
+    /// Whether the account is still there.
+    pub life: Life,
     /// The genesis hash.
     pub genesis_hash: Option<Hash48>,
     /// The head of the chain.
@@ -771,7 +884,7 @@ impl TeamState {
     pub fn view(&self) -> StateView {
         StateView {
             account: self.account,
-            kind: self.kind,
+            life: self.life,
             genesis_hash: self.genesis_hash,
             head: self.tip.head(),
             last_at: self.tip.last_at(),

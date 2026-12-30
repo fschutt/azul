@@ -42,6 +42,7 @@ base64 = "0.22"
 libc = "0.2"
 
 [dev-dependencies]
+azlin-client = { path = "../storage-client", features = ["testkit"] }
 # Maps and keys made up for tests.
 azlin-cluster-map = { path = "../cluster-map", features = ["fixtures"] }
 # Child processes, named pipes and signals for the tests, so that they need no program of the computer that runs them.

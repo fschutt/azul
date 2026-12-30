@@ -1,0 +1,426 @@
+//! What a device knows of the team of one other account.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use azlin_chain::{Signed, TeamHead};
+use azlin_known::{Read, Why};
+use azlin_regbase::{Beside, Place, SignerId, SignerPublic, Way};
+use azlin_seams::{
+    AccountId, ChainSeq, DeviceId, GroupId, Hash48, MemberId, MemberKind, RestoreEpoch, Stamp,
+};
+use azlin_spaces::{Belongs, InGroup, Moment, OtherTeam, Stood};
+use azlin_teamlog::rows::{
+    is_in, is_in_everyone, DeviceRow, GroupRow, InGroupRow, MemberRow, RowId,
+};
+use azlin_teamlog::{GroupKind, GroupRole, MemberState, OpName, Role, MAX_GROUP_DEPTH};
+
+use crate::line::{Held, Line};
+
+/// A row, and the signed head that it was shown under.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Seen<T> {
+    pub(crate) row: T,
+    pub(crate) head: ChainSeq,
+    pub(crate) signed: Stamp,
+}
+
+/// An invitation that somebody signed.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Invitation {
+    pub(crate) secret: Hash48,
+    /// `None` when a service invited him, with a key that an administrator gave it.
+    pub(crate) inviter: Option<MemberId>,
+}
+
+/// A member, as his entries and his row show him.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Person {
+    pub(crate) kind: MemberKind,
+    /// `None` for the owner who opened the account.
+    pub(crate) invitation: Option<Invitation>,
+    /// The place of the entry with which he joined.
+    pub(crate) joined: Option<ChainSeq>,
+    pub(crate) roles: BTreeMap<ChainSeq, Role>,
+    pub(crate) row: Option<Seen<MemberRow>>,
+}
+
+/// A device, as its entry and its row show it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Machine {
+    pub(crate) member: MemberId,
+    pub(crate) key: SignerPublic,
+    pub(crate) came: ChainSeq,
+    pub(crate) row: Option<Seen<DeviceRow>>,
+}
+
+/// How a member or a device was at one place.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Was {
+    There,
+    Waits { until: Stamp },
+    Out { since: Stamp },
+    NotYet,
+    NotKnown,
+}
+
+impl Person {
+    fn was(&self, at: &Moment) -> Was {
+        let Some(Seen { row, head, signed }) = &self.row else {
+            return Was::NotKnown;
+        };
+        if row.out_from.is_some_and(|out| at.place >= out) {
+            return Was::Out { since: *signed };
+        }
+        if row.out_from.is_none() && at.place > *head {
+            return Was::NotKnown;
+        }
+        match (self.joined, row.ends) {
+            (None, _) => Was::NotYet,
+            (Some(joined), _) if at.place < joined => Was::NotYet,
+            (Some(_), Some(ends)) if at.time >= ends => Was::Out { since: ends },
+            (Some(_), Some(_) | None) => Was::There,
+        }
+    }
+
+    /// The role that he had after the entry at `place`, when `row` is his row now.
+    ///
+    /// A signed order has to have given him the role that the row says. Since when he has it is said by the row,
+    /// because an order can wait. What he was before that is said by the entries before that order.
+    pub(crate) fn role_after(&self, place: ChainSeq, row: &MemberRow) -> Option<Role> {
+        let gave_it = |(at, role): &(&ChainSeq, &Role)| **at <= row.role_from && **role == row.role;
+        let (given, _) = self.roles.iter().rev().find(gave_it)?;
+        if row.role_from <= place {
+            return Some(row.role);
+        }
+        let mut before = self.roles.range(..=place).rev();
+        before.find(|(at, _)| *at < given).map(|(_, role)| *role)
+    }
+}
+
+impl Machine {
+    fn was(&self, at: &Moment) -> Was {
+        let Some(Seen { row, head, signed }) = &self.row else {
+            return Was::NotKnown;
+        };
+        if at.place < self.came {
+            return Was::NotYet;
+        }
+        if row.out_from.is_some_and(|out| at.place >= out) {
+            return Was::Out {
+                since: row.taken_out.unwrap_or(*signed),
+            };
+        }
+        if row.out_from.is_none() && at.place > *head {
+            return Was::NotKnown;
+        }
+        match (row.hold, row.taken_out) {
+            // Taken out before its hold was over. What it signed until then never counts, at no place.
+            (Some(hold), Some(taken_out)) if taken_out <= hold => Was::Out { since: taken_out },
+            (Some(hold), _) if at.now < hold => Was::Waits { until: hold },
+            (Some(_) | None, _) => Was::There,
+        }
+    }
+}
+
+/// A direct membership of a group.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Direct {
+    In {
+        role: GroupRole,
+        ends: Option<Stamp>,
+    },
+    Out,
+}
+
+/// A group, without its number.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct GroupHeld {
+    pub(crate) parent: Option<GroupId>,
+    pub(crate) kind: GroupKind,
+    pub(crate) ends: Option<Stamp>,
+}
+
+/// What an administrator let a service sign.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Delegate {
+    pub(crate) key: SignerPublic,
+    pub(crate) ops: BTreeSet<OpName>,
+    pub(crate) expires: Option<Stamp>,
+}
+
+/// An entry that was checked: its hash, and the hash of the one before it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Link {
+    pub(crate) hash: Hash48,
+    pub(crate) prev: Hash48,
+}
+
+/// What this device knows of one other account, out of answers to `member_get` that it has checked.
+///
+/// It begins with the hash of the first entry of the account, which the invitation or the signed grant names,
+/// and it takes only what goes back to that entry ([`Account::take`]). It never says "no" for something that was
+/// only left out.
+///
+/// It is kept in memory. A program that wants to keep it on the disk keeps the answers, and takes them again
+/// when it starts ([`crate::Head::Kept`]); so a file that somebody has changed is noticed.
+///
+/// Implements planning/architecture.md section 5.12.
+///
+/// Caller: the client, one for each account that has a share in a space, for `Writers::with_others`.
+#[derive(Clone, Debug)]
+pub struct Account {
+    pub(crate) account: AccountId,
+    pub(crate) first_entry: Hash48,
+    /// The newest signed head that was taken.
+    pub(crate) newest: Option<Signed<TeamHead>>,
+    /// The highest place of this log that something signed has named.
+    pub(crate) least: Option<Place>,
+    pub(crate) entries: BTreeMap<ChainSeq, Link>,
+    pub(crate) members: BTreeMap<MemberId, Person>,
+    pub(crate) devices: BTreeMap<DeviceId, Machine>,
+    pub(crate) groups: BTreeMap<GroupId, Line<GroupHeld>>,
+    pub(crate) in_groups: BTreeMap<MemberId, BTreeMap<GroupId, Line<Direct>>>,
+    pub(crate) delegates: BTreeMap<SignerId, BTreeMap<ChainSeq, Delegate>>,
+    pub(crate) ways: BTreeMap<(MemberId, Way), BTreeMap<ChainSeq, SignerPublic>>,
+    /// Members and devices that the account does not have, and the head that has shown it.
+    pub(crate) nobody: BTreeMap<RowId, ChainSeq>,
+}
+
+impl Account {
+    /// An account of which nobody has shown anything yet. `first_entry` is the hash that the invitation, or the
+    /// grant in the member list of the space, names for it. It must not come from the storage.
+    #[must_use]
+    pub fn new(account: AccountId, first_entry: Hash48) -> Account {
+        Account {
+            account,
+            first_entry,
+            newest: None,
+            least: None,
+            entries: BTreeMap::new(),
+            members: BTreeMap::new(),
+            devices: BTreeMap::new(),
+            groups: BTreeMap::new(),
+            in_groups: BTreeMap::new(),
+            delegates: BTreeMap::new(),
+            ways: BTreeMap::new(),
+            nobody: BTreeMap::new(),
+        }
+    }
+
+    /// Forgets what was known before a restore. The numbers of the entries that it took away are given a second
+    /// time, so nobody can say which of the old answers still hold.
+    pub(crate) fn forget(&mut self) {
+        let least = self.least;
+        *self = Account {
+            least,
+            ..Account::new(self.account, self.first_entry)
+        };
+    }
+
+    /// The hash of the first entry, by which this account is known.
+    #[must_use]
+    pub fn first_entry(&self) -> Hash48 {
+        self.first_entry
+    }
+
+    /// The newest signed head that was taken, to show it to somebody else.
+    #[must_use]
+    pub fn head(&self) -> Option<&Signed<TeamHead>> {
+        self.newest.as_ref()
+    }
+
+    /// Something signed names this place of the log: an entry of the space, the grant of a guest, the table of
+    /// a new key. From now on an answer with an older head is refused.
+    ///
+    /// Example: Carol leaves her company at entry 40. A hacked storage goes on sending the head of entry 39 to
+    /// the other side. The next key of the folder names entry 40, so from then on nobody there takes the old
+    /// head.
+    ///
+    /// Implements planning/architecture.md section 5.12.
+    ///
+    /// Caller: the client, for every place of this log that it reads in a checked entry.
+    pub fn must_reach(&mut self, place: Place) {
+        let is_later = self.least.is_none_or(|least| match place.beside(&least) {
+            Beside::After | Beside::LaterRestore => true,
+            Beside::Same | Beside::Before | Beside::EarlierRestore | Beside::OtherHash => false,
+        });
+        if is_later {
+            self.least = Some(place);
+        }
+    }
+
+    /// Whether the newest head that was taken comes up to everything that was named. When it does not, ask
+    /// again before somebody is judged by it.
+    #[must_use]
+    pub fn is_behind(&self) -> bool {
+        match (&self.least, &self.newest) {
+            (None, _) => false,
+            (Some(_), None) => true,
+            (Some(least), Some(newest)) => match least.beside(&newest.says.place) {
+                Beside::After | Beside::LaterRestore => true,
+                Beside::Same | Beside::Before | Beside::EarlierRestore | Beside::OtherHash => false,
+            },
+        }
+    }
+
+    /// How a device and its member were at that moment.
+    pub(crate) fn both(&self, device: &Machine, at: &Moment) -> Was {
+        let Some(person) = self.members.get(&device.member) else {
+            return Was::NotKnown;
+        };
+        match (device.was(at), person.was(at)) {
+            (Was::Out { since }, Was::Out { since: also }) => Was::Out {
+                since: since.min(also),
+            },
+            (Was::Out { since }, _) | (_, Was::Out { since }) => Was::Out { since },
+            (Was::NotYet, _) | (_, Was::NotYet) => Was::NotYet,
+            (Was::NotKnown, _) | (_, Was::NotKnown) => Was::NotKnown,
+            (Was::Waits { until }, _) | (_, Was::Waits { until }) => Was::Waits { until },
+            (Was::There, Was::There) => Was::There,
+        }
+    }
+
+    fn is_nobody(&self, id: RowId, place: ChainSeq) -> bool {
+        // A row is never taken away, so whoever has none now had none before.
+        self.nobody.get(&id).is_some_and(|head| place <= *head)
+    }
+
+    /// The group as its row was at that place.
+    fn group_at(&self, id: GroupId, place: ChainSeq) -> Option<GroupRow> {
+        match self.groups.get(&id)?.at(place, None) {
+            Held::Was(held) => Some(GroupRow {
+                id,
+                parent: held.parent,
+                kind: held.kind,
+                ends: held.ends,
+                changed: place,
+            }),
+            Held::NotYet | Held::NotKnown => None,
+        }
+    }
+
+    /// The groups from `first` up to `last`, as they stood above each other at that place.
+    fn way_up(&self, first: GroupId, last: GroupId, place: ChainSeq) -> Option<Vec<GroupRow>> {
+        let mut way = vec![self.group_at(first, place)?];
+        for _ in 0..=MAX_GROUP_DEPTH {
+            let highest = way.last()?;
+            if highest.id == last {
+                return Some(way);
+            }
+            let above = highest.parent?;
+            way.push(self.group_at(above, place)?);
+        }
+        None
+    }
+
+    fn shows_in_group(&self, member: &MemberRow, group: GroupId, at: &Moment) -> bool {
+        let everyone = self.group_at(group, at.place);
+        if everyone.is_some_and(|everyone| is_in_everyone(member, &everyone, at.time)) {
+            return true;
+        }
+        let direct = self.in_groups.get(&member.id).into_iter().flatten();
+        direct.into_iter().any(|(of, line)| {
+            let (role, ends) = match line.at(at.place, member.out_from) {
+                Held::Was(Direct::In { role, ends }) => (*role, *ends),
+                Held::Was(Direct::Out) | Held::NotYet | Held::NotKnown => return false,
+            };
+            let row = InGroupRow {
+                group: *of,
+                member: member.id,
+                role,
+                ends,
+            };
+            let way = self.way_up(*of, group, at.place);
+            way.is_some_and(|way| is_in(member, &row, &way, at.time))
+        })
+    }
+}
+
+impl OtherTeam for Account {
+    fn account(&self) -> AccountId {
+        self.account
+    }
+
+    fn restores(&self) -> Read<RestoreEpoch> {
+        match &self.newest {
+            Some(head) => Read::Known(head.says.place.restores),
+            None => Read::NotKnown(Why::NoAnswer),
+        }
+    }
+
+    fn newest(&self) -> Read<ChainSeq> {
+        match &self.newest {
+            Some(head) => Read::Known(head.says.place.seq),
+            None => Read::NotKnown(Why::NoAnswer),
+        }
+    }
+
+    fn device(&self, device: &DeviceId, member: &MemberId, at: &Moment) -> Read<Stood> {
+        let Some(found) = self.devices.get(device) else {
+            return if self.is_nobody(RowId::Device(*device), at.place) {
+                Read::NotThere
+            } else {
+                Read::NotKnown(Why::NoAnswer)
+            };
+        };
+        if found.member != *member {
+            return Read::Known(Stood::IsNot);
+        }
+        match self.both(found, at) {
+            Was::There => Read::Known(Stood::Is(found.key.clone())),
+            Was::Waits { until } => Read::Known(Stood::NotYet { until }),
+            Was::Out { since } => Read::Known(Stood::Out { since }),
+            Was::NotYet => Read::Known(Stood::IsNot),
+            Was::NotKnown => Read::NotKnown(Why::NoAnswer),
+        }
+    }
+
+    fn member(&self, member: &MemberId) -> Read<Belongs> {
+        let seen = self.members.get(member).and_then(|person| person.row);
+        let Some(Seen { row, head, signed }) = seen else {
+            return if self.nobody.contains_key(&RowId::Member(*member)) {
+                Read::NotThere
+            } else {
+                Read::NotKnown(Why::NoAnswer)
+            };
+        };
+        match (row.out_from, row.state) {
+            (Some(from), _) => Read::Known(Belongs::NoMore {
+                from,
+                since: signed,
+            }),
+            (None, MemberState::Active) => Read::Known(Belongs::Yes),
+            // He never came, so nobody has given him a role with right.
+            (None, MemberState::Invited | MemberState::Pending) => Read::NotKnown(Why::NoAnswer),
+            // `take` refuses such a row.
+            (None, MemberState::Suspended | MemberState::Removed) => Read::Known(Belongs::NoMore {
+                from: head,
+                since: signed,
+            }),
+        }
+    }
+
+    fn in_group(&self, member: &MemberId, group: &GroupId, at: &Moment) -> Read<InGroup> {
+        let not_shown = Read::NotKnown(Why::NoAnswer);
+        let Some(person) = self.members.get(member) else {
+            return not_shown;
+        };
+        let (Was::There, Some(seen)) = (person.was(at), person.row) else {
+            return not_shown;
+        };
+        let Some(role) = person.role_after(at.place, &seen.row) else {
+            return not_shown;
+        };
+        // The member as he was at that place: active, and in the role that he had there.
+        let then = MemberRow {
+            role,
+            state: MemberState::Active,
+            ..seen.row
+        };
+        if self.shows_in_group(&then, *group, at) {
+            Read::Known(InGroup::Yes)
+        } else {
+            not_shown
+        }
+    }
+}

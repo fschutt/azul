@@ -1,11 +1,13 @@
 //! The journal: what its lines say, what a restart rebuilds from them, and the rotation.
 
+use azlin_client::Stored;
+use azlin_cluster_map::open::Seen;
 use azlin_content::pack::pack_name;
 use azlin_regbase::DropId;
 
 use crate::{
     journal::{At, Counts, Event, Journal, NotNoted, Now, PieceLine, Step},
-    proof::Held,
+    test_storage::{Storage, ALL},
     testdir::TestDir,
 };
 
@@ -24,9 +26,16 @@ fn name(n: u8) -> String {
     piece(n).drop.to_string()
 }
 
-/// The receipts for piece `n` were checked.
-fn held(n: u8) -> Held {
-    Held::of_a_test(piece(n).drop, piece(n).hash)
+/// The receipts for this piece were checked.
+fn stored(PieceLine { drop, hash }: PieceLine) -> Stored {
+    let storage = Storage::new(1);
+    let place = &storage.dropped.place;
+    let object = azlin_client::Named { name: place.object(drop), hash };
+    Stored::from_paper(&storage.paper(drop, hash, &ALL), &place.anchors, &Seen::Never, place.space, &object).unwrap().0
+}
+
+fn held(n: u8) -> Stored {
+    stored(piece(n))
 }
 
 /// The line that a message is sealed into these pieces.
@@ -354,7 +363,7 @@ fn receipts_for_other_bytes_or_an_older_name_are_not_written_down() {
     let dir = TestDir::new("j-other");
     let mut j = Journal::open(dir.path()).unwrap();
     j.append(&sealing("e1", "11111111", &[1])).unwrap();
-    let other_bytes = Held::of_a_test(piece(1).drop, piece(2).hash);
+    let other_bytes = stored(PieceLine { hash: piece(2).hash, ..piece(1) });
     for wrong in [&other_bytes, &held(2)] {
         assert_eq!(j.stored(5, M, "e1", wrong), Err(NotNoted::OtherPiece));
     }

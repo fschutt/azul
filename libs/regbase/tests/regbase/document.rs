@@ -1,7 +1,7 @@
 //! The keys and the signature sets of the registry's documents (`azlin_regbase::document`): a set has
 //! exactly one signature for each algorithm of its suite, and a key is named by a hash of all of it.
 
-use azlin_regbase::sign::REFRESH_V1;
+use azlin_regbase::sign::REFRESH_V2;
 use azlin_regbase::{
     bundle_lens, document_verifier, new_key_suite, signing_input, BoundError, DocumentKey, Domain,
     KeyFault, SetError, SignatureSet, SignerPublic, SuiteId,
@@ -11,7 +11,7 @@ use azul_crypto::sig::sigset_len;
 
 use crate::common::{hex, records, signing_key, Counting, Failing};
 
-const DOMAIN: Domain = REFRESH_V1;
+const DOMAIN: Domain = REFRESH_V2;
 
 fn signed(key: &DocumentKey, message: &[u8]) -> SignatureSet {
     key.sign(&DOMAIN, message, &mut Counting(90)).unwrap()

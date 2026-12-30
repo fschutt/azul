@@ -6,9 +6,13 @@ use azlin_node_setup::{
     server::bed::{image, pack},
     Card, GivenBy, Seen,
 };
+use azlin_proto::node_json::{Mac, NodeJson};
 
 use super::*;
-use crate::init::installer::orders::tests::server;
+use crate::init::{
+    installer::orders::tests::server,
+    net_cards::{matched, nets_of, Here},
+};
 
 fn with_cards(net: &str) -> NodeJson {
     let text = format!(
@@ -29,10 +33,11 @@ fn the_set_up_sees_the_addresses_that_init_gave_to_the_cards() {
         r#"[{"card":"96:00:03:a1:b2:c3","dhcp":true,"fixed":[{"addr":"203.0.113.7/26","gw":"203.0.113.1"},{"addr":"2001:db8::7/64","gw":"fe80::1"}]},
             {"card":"96:00:03:00:00:01","fixed":[{"addr":"10.0.0.7/8"}]}]"#,
     );
-    let names = [(
-        Mac::try_from("96:00:03:a1:b2:c3".to_string()).unwrap(),
-        "eth0".to_string(),
-    )];
+    let here = [Here {
+        name: "eth0".to_string(),
+        mac: Some(Mac::try_from("96:00:03:a1:b2:c3".to_string()).unwrap()),
+    }];
+    let nets = matched(&nets_of(&node), &here).nets;
     let lease = Lease {
         addr: Ipv4Addr::new(198, 51, 100, 9),
         mask: Ipv4Addr::new(255, 255, 255, 0),
@@ -48,7 +53,7 @@ fn the_set_up_sees_the_addresses_that_init_gave_to_the_cards() {
 fe800000000000009400000300a1b2c3 02 40 20 80     eth0
 00000000000000000000000000000001 01 80 10 80       lo
 ";
-    let answers = Answers::of(&node, &[("eth0".to_string(), lease)], &names, six);
+    let answers = Answers::of(&nets, &[("eth0".to_string(), lease)], six);
     let (bed, folder) = server("iso-addresses");
     answers.write(&folder).unwrap();
 

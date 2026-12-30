@@ -172,15 +172,18 @@ ordering. Steps 3-12 need units S4, S8 and S12.
    --format esp`. It keeps the IPMI login in the secrets repo and the inventory and costs in `ops`, makes a one-time
    join code (its hash goes into `ctl`), and writes `node.json`, the `AZLINESP` image and `boot.txt` into
    `<config>/trial/servers/s1/`.
-4. **The configuration volume**: the T640 has no metadata service, so `node.json` goes onto a small FAT image
-   labelled `AZLINESP` (made by `--format esp`), attached through iDRAC as a USB disk. Servers at a provider with a
-   metadata service (an EC2-style or OpenStack cloud) take `node.json` as user-data instead. A server
-   booted over the network has no source of its own yet: init reads `node.toml` from fw_cfg, the `AZLINESP` volumes and
-   the EC2-style metadata path only, and the kernel line's `azlin.metadata_url=` is not read by this release
-   (`HARDCODED.md` lists it open), so give such a server the `AZLINESP` volume.
-5. **Boot it** as `boot.txt` says: the ISO (`azctl release media generic-x86-v1 v1 --iso`, checked against its signed
-   manifest) and the `AZLINESP` volume as virtual media, boot once from the virtual CD. Within minutes the console
-   (iDRAC's virtual console, or serial-over-LAN on COM2) shows the status line:
+4. **The settings**: the T640 has no metadata service, so `node.json` goes into the ISO for this one server, which AzCtl
+   makes out of the released one. No second volume is needed. Servers at a provider with a metadata service (an
+   EC2-style or OpenStack cloud) take `node.json` as user-data instead. A server booted over the network has no source of
+   its own yet: init reads `node.toml` from fw_cfg, the `AZLINESP` volumes and the EC2-style metadata path only, and the
+   kernel line's `azlin.metadata_url=` is not read by this release (`HARDCODED.md` lists it open), so give such a server
+   the `AZLINESP` volume.
+5. **Boot it** as `boot.txt` says: the ISO for this server as virtual media, boot once from the virtual CD. The server
+   is no node yet. Its screen says `ready to be set up`, and AzCtl lists its disks. Pick the one to write. AzCtl names it
+   and what is on it, and writes only after your yes. Then the server starts from this disk. Take the ISO out: with the
+   ISO in the drive the server still starts the release on its disk, and AzCtl names the server on the Overview page
+   (`Live figures`; also `azctl status <block>`). Within minutes the console (iDRAC's virtual console, or
+   serial-over-LAN on COM2) shows the status line:
 
    ```text
    2026-11-07T09:10:02Z azlin eu1 node 8b20d417 dc ams1 pending, join code ok burn-in 0% | databases after approval | disks 12/12 | connect azlin://<ip>:12611/pk-...?map=h-...
@@ -289,6 +292,9 @@ server's log lines:
 - The seconds behind `Now:` go on every second. **Seconds that stand still are a server that hangs**: restart it.
 - `Fault:` is a crash of this server from before this start. It stays until the next start. `Warning:` is the newest
   warning of the log, with its age.
+- `Now: started from the ISO, ready to be set up`: go on in AzCtl. `Now: started from an ISO without settings`: this is
+  the released ISO and not the one that AzCtl makes for a server. `started from the ISO, and AzCtl cannot reach it` and
+  `started from the ISO, not from its disk`: the line `Reason:` says why.
 - The same log lines go to every serial port the server has (serial-over-LAN too). A port that nobody reads
   holds nothing up.
 - A dark screen is a fault of the image, not of the server: `python3 scripts/read_screen.py` starts an image in
@@ -300,8 +306,9 @@ When AzCtl cannot reach a node over `wg0` (the overlay is broken, the node's key
 damaged) there is no other door: storage nodes have no SSH and no public admin port.
 
 1. **Reach the console**: the provider's web console, iDRAC or iLO, serial-over-LAN, or the provider's rescue boot.
-2. **Reinstall**: boot the ISO again with a fresh join code (`azctl server join-code --replaces <node>`, after unit S12), on the
-   `AZLINESP` volume, as user-data, or on the kernel line.
+2. **Reinstall**: make a fresh join code (`azctl server join-code --replaces <node>`, after unit S12), and set the server
+   up again in the provider's rescue system, or from an ISO that AzCtl makes for it. Both list the disks and write only
+   to the one that you picked.
 3. The server comes up **pending, with a new key**. Compare the fingerprint, then `azctl server approve <new>
    --replaces <node>` (after unit S12): the old node's key is refused everywhere at once.
 4. **Its data disks**: the new node finds the disks the old one wrote. At approval AzCtl asks whether to adopt

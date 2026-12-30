@@ -21,6 +21,7 @@ use rusqlite::{ErrorCode, Transaction};
 use super::batch::Answer;
 use super::ProposeError;
 use crate::s3d::meta::db::{MetaDb, MetaError};
+use crate::s3d::meta::registry::checks::Checker;
 
 /// An entry after its trial.
 #[derive(Default)]
@@ -107,6 +108,7 @@ pub(super) fn try_entries(
         tx,
         applied: LogIndex::new(applied),
         leader,
+        checker: &db.checker,
     };
     let sizes: Vec<usize> = entries.iter().map(Vec::len).collect();
     let numbered = entries
@@ -168,6 +170,10 @@ struct Trial<'a> {
     tx: Transaction<'a>,
     applied: LogIndex,
     leader: u64,
+    /// The checks of this server's copy, with the teams that it has in memory. A team that is read during a trial stays
+    /// there when the rows are taken back. It is found by the hash of its whole log, so it is used again only when the
+    /// same log is really written.
+    checker: &'a Checker,
 }
 
 impl Trial<'_> {
@@ -188,7 +194,8 @@ impl Scratch for Trial<'_> {
     }
 
     fn try_apply(&mut self, one: &Numbered) -> Result<OutcomeHash, ApplyFailure> {
-        MetaDb::apply_logged(&self.tx, one.index, Some(self.leader), &one.request)
+        let leader = Some(self.leader);
+        MetaDb::apply_logged(&self.tx, one.index, leader, &one.request, self.checker)
             .map(|answer| outcome_of(&answer))
             .map_err(|why| failure_of(&why))
     }
@@ -263,6 +270,9 @@ fn outcome_of(answer: &RaftResponse) -> OutcomeHash {
     OutcomeHash::of(text.as_bytes())
 }
 
+#[cfg(test)]
+#[path = "trial_team_test.rs"]
+mod team_tests;
 #[cfg(test)]
 #[path = "trial_test.rs"]
 mod tests;

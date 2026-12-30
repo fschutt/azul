@@ -16,6 +16,10 @@ publish = false
 name = "azlin_client"
 path = "src/lib.rs"
 
+[features]
+# A storage made up for tests: servers that sign, maps and papers (`testkit`). No program turns it on.
+testkit = ["azlin-cluster-map/fixtures"]
+
 [dependencies]
 # The form of the small files that this device keeps: the journal of an upload and the newest state seen.
 azlin-cbor = { path = "../cbor" }
@@ -27,16 +31,24 @@ azlin-content = { path = "../content" }
 azlin-contract = { path = "../contract" }
 azlin-creds = { path = "../creds" }
 azlin-crypto = { path = "../crypto", default-features = false, features = ["os-rng"] }
+# Opening an account, letting a device in and taking one out.
+azlin-enroll = { path = "../enroll" }
+azlin-keys = { path = "../keys", default-features = false }
 azlin-known = { path = "../known" }
 # The server proves its key for this one connection.
 azlin-mesh = { path = "../mesh" }
+# The state of the team and of its spaces, which a device builds from their signed logs.
+azlin-policy = { path = "../policy" }
 azlin-regbase = { path = "../regbase" }
 # The ids of a space, of a device and of a restore, and the hash.
 azlin-seams = { path = "../seams" }
 # The signed entry that a head points to.
 azlin-space-log = { path = "../space-log" }
+azlin-spaces = { path = "../spaces" }
 # The newest head that this device has seen.
 azlin-sync-node = { path = "../sync-node" }
+azlin-teamlog = { path = "../teamlog" }
+azlin-webauthn = { path = "../webauthn" }
 azlin-wire = { path = "../wire" }
 bytes = "1"
 # QUIC, in the version that iroh brings into this workspace. Who does the cryptography is the choice of the program, so neither
@@ -45,14 +57,18 @@ noq = { version = "1.7", default-features = false, features = ["rustls", "runtim
 rustls = { version = "0.23", default-features = false, features = ["std"] }
 thiserror = "2"
 tokio = { version = "1", default-features = false, features = ["io-util", "macros", "net", "rt", "sync", "time"] }
+zeroize = "1.8"
 
 [dev-dependencies]
+azlin-keys = { path = "../keys", default-features = false, features = ["test-support"] }
 # Maps and keys made up for tests.
 azlin-cluster-map = { path = "../cluster-map", features = ["fixtures"] }
 # People with keys and a log in memory.
 azlin-space-log = { path = "../space-log", features = ["testkit"] }
 # Reads the source of this crate, for the test in tests/source.rs.
 azlin-srcgate = { path = "../srcgate" }
+# The tree over the members of a group, which a server signs.
+azlin-merkle = { path = "../merkle" }
 # A folder and a closed port of each test alone.
 azlin-testroom = { path = "../testroom" }
 # The provider that the apps hand in.

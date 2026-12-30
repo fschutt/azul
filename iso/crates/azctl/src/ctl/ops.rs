@@ -7,6 +7,7 @@
 use std::collections::BTreeMap;
 use std::time::Duration;
 
+use azlin_proto::admin_doc::StartedBy;
 use azlin_proto::alerts::{Alert, Class, Notice};
 use azlin_proto::args;
 use azlin_proto::control::{
@@ -1550,6 +1551,15 @@ pub struct NodeRow {
     pub live_error: Option<String>,
 }
 
+impl NodeRow {
+    /// Whether the ISO that set the server up is still in its drive, as far as the server has said.
+    pub fn iso_left_in(&self) -> bool {
+        self.live
+            .as_ref()
+            .is_some_and(|live| live.started_by == Some(StartedBy::Iso))
+    }
+}
+
 /// A node's own figures from its `/admin/status` (`status <block>`).
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
@@ -1564,6 +1574,8 @@ pub struct LiveStatus {
     pub control_fresh: bool,
     /// Open S3 connections; `None` from a release without the counter.
     pub s3_connections: Option<i64>,
+    /// What the server was switched on from; `None` while its init has said nothing yet.
+    pub started_by: Option<StartedBy>,
 }
 
 /// A page the watcher has open.
@@ -1680,6 +1692,7 @@ pub fn live_from(v: &azlin_proto::admin_doc::NodeAdminStatus) -> LiveStatus {
         errors: i(v.errors),
         control_fresh: v.control_fresh,
         s3_connections: Some(i(v.s3_connections)),
+        started_by: v.net.as_ref().map(|net| net.started_by),
     }
 }
 
@@ -1759,6 +1772,9 @@ pub fn status_text(doc: &StatusDoc) -> String {
                         .map(|c| format!("  s3 connections {c}"))
                         .unwrap_or_default()
                 ));
+                if n.iso_left_in() {
+                    out.push_str("        the ISO is still in the drive: take it out\n");
+                }
             }
         }
     }

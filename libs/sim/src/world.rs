@@ -818,6 +818,7 @@ impl World {
         }
         let kind = match alarm {
             Alarm::Fork { .. } => "fork",
+            Alarm::FilesFork { .. } => "files-fork",
             Alarm::Rollback { .. } => "rollback",
             Alarm::Withheld { .. } => "withheld",
             Alarm::UnsignedHead { .. } => "unsigned",

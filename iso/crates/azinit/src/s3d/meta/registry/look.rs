@@ -38,11 +38,19 @@ pub async fn look_as<T: Send + 'static>(
     now: LeaderTime,
     rows: impl FnOnce(&dyn RegistryRead) -> Result<T, StoreError> + Send + 'static,
 ) -> Result<Looked<T>, MetaError> {
-    let both = move |view: &dyn RegistryRead| match may(view, &whether, now)? {
-        May::Yes(yes) => Ok(Looked::Rows(yes, rows(view)?)),
-        no @ (May::Never | May::Smaller | May::Ended | May::Behind) => Ok(Looked::MayNot(no)),
-    };
-    look(sm, both).await
+    sm.read(move |db| {
+        let teams = db.checker.teams();
+        in_one_state(&db.conn, |view| match may(view, teams, &whether, now)? {
+            May::Yes(yes) => Ok(Looked::Rows(yes, rows(view)?)),
+            no @ (May::Never
+            | May::Smaller
+            | May::Ended
+            | May::Behind
+            | May::Expired
+            | May::Revoked(_)) => Ok(Looked::MayNot(no)),
+        })
+    })
+    .await
 }
 
 /// How far this server has applied the log. The leader is asked for this.

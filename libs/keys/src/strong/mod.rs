@@ -41,28 +41,30 @@ use azul_crypto::rng::Rng;
 use azul_crypto::seal;
 use azul_crypto::sig::{self, sig_public_len, Reason, SigSet, SigningKeys, Verdict, VerifyKeys};
 use azul_crypto::{KeyId as AzxKeyId, SuiteId};
-use std::collections::btree_map::Entry;
+#[cfg(any(test, feature = "test-support"))]
 use std::collections::BTreeMap;
 
 use zeroize::Zeroizing;
 
 use crate::envelope::{open as open_classic, Envelope, OpenError, RecipientSecret, MAX_CTX_LEN};
 use crate::error::{DirectoryError, EntropyError};
-use crate::ids::{DeviceId, Epoch, SpaceId};
-use crate::member::{KeyBundle, KeyError, LinkFault};
+use crate::ids::{DeviceId, SpaceId};
 use crate::recovery::RecoveryError;
 use crate::seam::Entropy;
 use crate::secret::Secret;
 use crate::sign::{DeviceDirectory, SignKeypair, VerifyAt};
-use crate::space::{check_link_pair, dedup_is_consistent, SpaceKey, CHAIN_MAX};
+use crate::space::{check_link_pair, SpaceKey};
 
 /// Which key an envelope holds. It is signed with the envelope and bound to what is sealed.
 pub use crate::envelope::{Ctx, CtxKind};
+/// The seeds of a person or a device, and why a key was refused.
+pub use crate::member::{KeyBundle, KeyError};
 
 pub mod check;
 pub mod hierarchy;
 pub mod person;
 pub mod recovery;
+pub mod space;
 pub mod texts;
 
 /// The suite of the strong lane: P-384 and ML-KEM-1024 to seal, Ed25519 and ML-DSA-87 to sign.
@@ -112,29 +114,13 @@ pub enum StrongError {
     Unverified(Reason),
     /// The old envelope of an upgrade could not be opened.
     Classic(OpenError),
-    /// A key of the space hierarchy refused: another space, an epoch that is not the next, a walk
-    /// that is too long, an `upto` above the newest epoch.
+    /// A key refused: another space, a number that is not the next, another key than the one that the log names.
     Key(KeyError),
-    /// A chain link of this epoch is missing, doubled, holds no space key or does not fit a
-    /// rotation.
-    ChainLink {
-        /// The epoch of the link (the older one).
-        epoch: Epoch,
-        /// What is wrong with it.
-        fault: LinkFault,
-    },
     /// The recovery code or a share of it refused: a bad text, a split that cannot be made, a
     /// share that does not fit the others.
     Code(RecoveryError),
     /// The ways back refused: a set that is none, or a change that leaves one out.
     Ways(recovery::WaysError),
-    /// A chain link of this epoch did not open, and why.
-    ChainOpen {
-        /// The epoch of the link (the older one).
-        epoch: Epoch,
-        /// The error of the open.
-        because: Box<StrongError>,
-    },
 }
 
 impl fmt::Display for StrongError {
@@ -150,10 +136,8 @@ impl fmt::Display for StrongError {
             StrongError::Unverified(reason) => write!(f, "the signature set did not verify: {reason:?}"),
             StrongError::Classic(e) => write!(f, "the old envelope did not open: {e}"),
             StrongError::Key(e) => write!(f, "{e}"),
-            StrongError::ChainLink { epoch, fault } => write!(f, "the chain link of epoch {}: {fault}", epoch.get()),
             StrongError::Code(e) => write!(f, "{e}"),
             StrongError::Ways(e) => write!(f, "{e}"),
-            StrongError::ChainOpen { epoch, because } => write!(f, "the chain link of epoch {} did not open: {because}", epoch.get()),
         }
     }
 }
@@ -664,7 +648,7 @@ pub fn open(
 /// As [`open`], with the KEM secret alone: for a recipient that has no signing keys of its own,
 /// a group key or an epoch of a space.
 ///
-/// Caller: `open`, `chain_open_link`, INT-S15-1 (a group's strong key).
+/// Caller: `open`, `person::open_older`.
 pub fn open_with(
     policy: &Policy,
     envelope: &StrongEnvelope,
@@ -745,14 +729,14 @@ pub fn upgrade(
 /// Seals epoch `older` under epoch `newer`: a chain link of the strong lane. The link is a strong
 /// envelope for the context `chain/<space>/epoch/<n>` (n the older epoch), sealed to the suite-3
 /// key pair that `newer` derives from its own seal seed and signed by the strong keys of `signer`.
-/// The holder of the newest key reads every older epoch ([`chain_open`]).
+/// The holder of the newest key reads every older epoch ([`space::SpaceRing::open`]).
 ///
 /// The derived pair is never published: the registry holds the key id of a bundle, and the public
 /// half exists only in the memory of a holder of the seal seed. `newer` must follow `older` by
 /// exactly one epoch in the same space, with dedup material that fits a rotation: refused before
 /// anything is drawn.
 ///
-/// Caller: S15c2 (`execute` of a rekey of a `Full` space), INT-S15-1.
+/// Caller: [`space::make_missing`].
 pub fn chain_wrap(
     policy: &Policy,
     older: &SpaceKey,
@@ -766,105 +750,6 @@ pub fn chain_wrap(
     let plaintext = older.to_plaintext();
     let ctx = Ctx::chain(space, older.epoch);
     wrap(policy, &Target { to: &public, ctx: &ctx }, plaintext.expose(), signer, ent)
-}
-
-/// Opens ONE strong chain link with the key of the epoch above it. The link must be for the
-/// context of the epoch below `newer`, for `newer`'s derived key, and its signer must verify
-/// through the directory at `at`. The opened key must be a space key of that epoch that fits a
-/// rotation into `newer`. Every failure names the link's epoch.
-///
-/// Caller: `chain_open` (this module), S15c2 (`authorize_epoch` of an epoch read through the
-/// chain), INT-S15-1.
-pub fn chain_open_link(
-    policy: &Policy,
-    newer: &SpaceKey,
-    link: &StrongEnvelope,
-    space: &SpaceId,
-    dir: &dyn StrongDirectory,
-    at: VerifyAt,
-) -> Result<SpaceKey, StrongError> {
-    if newer.space() != space {
-        return Err(StrongError::Key(KeyError::WrongSpace));
-    }
-    let epoch = newer.epoch.prev().ok_or(StrongError::Key(KeyError::NotNextEpoch))?;
-    let (_public, secret) = kem_of(&newer.chain_secret())?;
-    let plaintext = open_with(policy, link, &secret, &Ctx::chain(space, epoch), dir, at)
-        .map_err(|because| StrongError::ChainOpen { epoch, because: Box::new(because) })?;
-    let older = SpaceKey::from_plaintext(space, epoch, &plaintext)
-        .map_err(|_| StrongError::ChainLink { epoch, fault: LinkFault::Plaintext })?;
-    if !dedup_is_consistent(&older, newer) {
-        return Err(StrongError::ChainLink { epoch, fault: LinkFault::Inconsistent });
-    }
-    Ok(older)
-}
-
-/// The chain links of `space` among `links` whose epoch is in `lowest..below`, by epoch. Anything
-/// else is ignored. Two different links for one epoch are `Duplicate`; an identical copy counts
-/// once.
-fn index_links<'a>(
-    links: &'a [StrongEnvelope],
-    space: &SpaceId,
-    lowest: Epoch,
-    below: Epoch,
-) -> Result<BTreeMap<Epoch, &'a StrongEnvelope>, StrongError> {
-    let mut index: BTreeMap<Epoch, &'a StrongEnvelope> = BTreeMap::new();
-    for link in links {
-        if link.ctx.kind() != CtxKind::Chain || link.ctx.id_bytes() != space.as_bytes() {
-            continue;
-        }
-        let Some(epoch) = link.ctx.epoch() else {
-            continue;
-        };
-        if epoch < lowest || epoch >= below {
-            continue;
-        }
-        match index.entry(epoch) {
-            Entry::Vacant(slot) => {
-                slot.insert(link);
-            }
-            Entry::Occupied(slot) => {
-                if **slot.get() != *link {
-                    return Err(StrongError::ChainLink { epoch, fault: LinkFault::Duplicate });
-                }
-            }
-        }
-    }
-    Ok(index)
-}
-
-/// The older epochs of `space`, opened from the newest key `newer`: epoch n-1, n-2, ... down to
-/// `upto`, in that order. The links are looked up in `links` by their context, so the order does
-/// not matter. The walk is bounded: more than `CHAIN_MAX` epochs is `ChainTooLong` and an `upto`
-/// above `newer`'s epoch is `UptoAboveNewest`, both before any link is opened. It stops at the
-/// first link that is missing, doubled or refused, and never goes up.
-///
-/// Caller: INT-S15-1 (a member reads the history of a `Full` space), S15c2.
-pub fn chain_open(
-    policy: &Policy,
-    newer: &SpaceKey,
-    links: &[StrongEnvelope],
-    space: &SpaceId,
-    upto: Epoch,
-    dir: &dyn StrongDirectory,
-    at: VerifyAt,
-) -> Result<Vec<SpaceKey>, StrongError> {
-    if newer.space() != space {
-        return Err(StrongError::Key(KeyError::WrongSpace));
-    }
-    let steps = newer.epoch.get().checked_sub(upto.get()).ok_or(StrongError::Key(KeyError::UptoAboveNewest))?;
-    if steps > CHAIN_MAX {
-        return Err(StrongError::Key(KeyError::ChainTooLong));
-    }
-    let index = index_links(links, space, upto, newer.epoch)?;
-    let mut opened: Vec<SpaceKey> = Vec::new();
-    for _ in 0..steps {
-        let current = opened.last().unwrap_or(newer);
-        let epoch = current.epoch.prev().ok_or(StrongError::Key(KeyError::NotNextEpoch))?;
-        let link = index.get(&epoch).ok_or(StrongError::ChainLink { epoch, fault: LinkFault::Missing })?;
-        let older = chain_open_link(policy, current, link, space, dir, at)?;
-        opened.push(older);
-    }
-    Ok(opened)
 }
 
 #[cfg(test)]
@@ -890,6 +775,10 @@ mod check_test;
 #[cfg(test)]
 #[path = "person_test.rs"]
 mod person_test;
+
+#[cfg(test)]
+#[path = "space_test.rs"]
+mod space_test;
 
 #[cfg(test)]
 #[path = "texts_test.rs"]

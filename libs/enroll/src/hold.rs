@@ -1,14 +1,15 @@
 //! The hold of a path: how long the group withholds the wrap, from the policy and the facts
-//! (planning/architecture.md section 7.5 "Notice and hold", section 5.10 `enroll_hold_s` and
-//! `escrow_open_wait_s`, section 14 D42; build unit S17, lane W1-S17e).
+//! (planning/architecture.md section 7.5 "Notice and hold", section 5.10 `escrow_open_wait_s`,
+//! section 14 D42; build unit S17, lane W1-S17e).
 //!
 //! "No key is released before its hold ends on any path" (section 12 E2). The length is read from
 //! the policy ONCE, when the request is opened, and the instant `hold_until` is stored in the
 //! request: a later change of the policy never shortens (or lengthens) a hold that is running.
 //!
 //! - [`HoldKind::None`]: the person's own device approves; no hold (section 7.5, first row).
-//! - [`HoldKind::EnrollHold`]: `enroll_hold_s` of the policy (48 h by default, D42): "any
-//!   enrollment without the person's own device".
+//! - [`HoldKind::EnrollHold`]: 48 hours ([`ENROLL_HOLD`], D42) for "any enrollment without the person's own
+//!   device". It is no rule of the account: a thief who is admin for a minute could set it to 0, and be in at
+//!   once, or to ten years, and nobody could come back.
 //! - [`HoldKind::EscrowOpenWait`]: `escrow_open_wait_s` (72 h) for an active member, during which
 //!   the person or any other admin can object; NO wait for a member already offboarded by a
 //!   quorum. A quorum is at least two different admins ([`OFFBOARDING_QUORUM_MIN`]): one admin is
@@ -57,30 +58,36 @@ pub const OFFBOARDING_QUORUM_MIN: u8 = 2;
 /// The kind of hold a path waits.
 ///
 /// Implements planning/architecture.md section 7.5 (the table of paths) and section 5.10
-/// (`enroll_hold_s`, `escrow_open_wait_s`).
+/// (`escrow_open_wait_s`).
 ///
 /// Caller: `PathRule::hold`, `hold_length`, `life_after`. Seam: S47b (reads the hold of each path).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum HoldKind {
     /// No hold: the person's own device approves.
     None,
-    /// The enrollment hold of the policy.
+    /// The hold of an enrollment, [`ENROLL_HOLD`].
     EnrollHold,
     /// The escrow-opening wait of the policy.
     EscrowOpenWait,
 }
 
+/// How long the wrap is withheld from a device that comes in without the person's own device.
+///
+/// Implements planning/architecture.md section 7.5 and section 14 D42.
+///
+/// Caller: `hold_length`.
+pub const ENROLL_HOLD: Span = Span::hours(48);
+
 /// The length of a kind of hold under this policy for this person.
 ///
-/// Implements planning/architecture.md section 5.10 (`enroll_hold_s`: 48 h for any enrollment
-/// without the person's own device; `escrow_open_wait_s`: 72 h for an active member) and section
-/// 7.5 ("no wait for a member already offboarded by a quorum").
+/// Implements planning/architecture.md section 7.5 ([`ENROLL_HOLD`]), section 5.10
+/// (`escrow_open_wait_s`: 72 h for an active member) and section 7.5 ("no wait for a member already offboarded by a quorum").
 ///
 /// Caller: `hold_for`. Seam: S47b (the oracle computes the same length from the plan).
 pub fn hold_length(kind: HoldKind, policy: &Policy, facts: &PersonFacts) -> Span {
     match kind {
         HoldKind::None => Span::ZERO,
-        HoldKind::EnrollHold => policy.enroll_hold,
+        HoldKind::EnrollHold => ENROLL_HOLD,
         HoldKind::EscrowOpenWait => {
             // A quorum needs at least two people, and with one admin in the workspace nobody
             // offboarded the member "by a quorum", whatever the fact says. A member who still has

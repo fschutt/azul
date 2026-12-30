@@ -20,6 +20,8 @@ use core::fmt;
 
 use azlin_seams::{AccountId, ChainSeq, Hash48, RestoreEpoch, SpaceId, Stamp, VerifyError};
 
+use crate::heads::SpaceLog;
+
 /// The two kinds of chain: the account's team log and a space's membership chain.
 ///
 /// Implements planning/architecture.md section 5.9 (the team log carries account-level ops only;
@@ -252,6 +254,17 @@ pub enum Alarm {
         /// The newer position the peer holds.
         peer: ChainSeq,
     },
+    /// Two signed heads of one space cannot both be true: after the same restores they name two entries with one
+    /// number, or one of them says that there is no entry. The metadata group shows two histories of the files.
+    #[error("the files of the space {space} have two histories: held {have:?}, offered {got:?}")]
+    FilesFork {
+        /// The space.
+        space: SpaceId,
+        /// The files in the head that this device holds.
+        have: SpaceLog,
+        /// The files in the head that it was offered.
+        got: SpaceLog,
+    },
     /// A head that must be signed arrived without a usable signature.
     #[error("an unsigned head was presented for {chain}")]
     UnsignedHead {
@@ -272,7 +285,7 @@ pub enum Alarm {
 }
 
 impl Alarm {
-    /// The chain the alarm is about.
+    /// The chain the alarm is about; for the files of a space its member list.
     pub fn chain(&self) -> ChainId {
         match *self {
             Alarm::Fork { chain, .. }
@@ -280,6 +293,7 @@ impl Alarm {
             | Alarm::Withheld { chain, .. }
             | Alarm::UnsignedHead { chain }
             | Alarm::BelowRestoreEpoch { chain, .. } => chain,
+            Alarm::FilesFork { space, .. } => ChainId::space(space),
         }
     }
 }

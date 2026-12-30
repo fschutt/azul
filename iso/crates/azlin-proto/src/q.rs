@@ -13,9 +13,8 @@
 //! imports the same names):
 //!
 //! - a select without a row bound (`E0063`), a worst answer over [`ANSWER_MAX`] (`E0080`), an order, a
-//!   cursor or a filter on a column its writer controls (`E0080`): the writers are [`authority::TABLES`]'
-//!   node grants until the control database is split by writer (ARCH31-4d), the database a table lives
-//!   in after it;
+//!   cursor or a filter on a column its writer controls (`E0080`): the writer follows from the database
+//!   the table lives in ([`Db::writer`]);
 //! - a node-written value where a verified one is taken (`E0308`), a [`Verified`] built by hand
 //!   (`E0451`), a column the nodes write read through [`Strict::trusted`] (`E0308`).
 //!
@@ -31,7 +30,7 @@
 //! money family follows inside ARCH31-3 and `restore_requests` after OFFSITE8. The lenient accessors
 //! of `hrana::Row` stay until each crate has moved.
 
-use crate::authority::{self, Access, Home, Role};
+use crate::authority::{self, Access, Home};
 use crate::hrana::{Client, ColumnError, HranaError, HttpPost, Row, Rows, Value};
 use crate::outcome::Read;
 
@@ -46,8 +45,8 @@ pub const VALUE_OVERHEAD: u64 = 48;
 /// kind of writer each: AzCtl writes `ctl`, `rel` and `ops`; the payments service writes `accounts` (the
 /// drive side) and `biz` (the payer side), which stay apart (D37); the nodes write `fleet`, `tele` and `bulk`,
 /// each only its own signed rows. A column of a database a node writes is [`NodeWritten`] when it is read.
-/// Today there is ONE control database with four writers and [`authority::TABLES`] is the only record of
-/// who writes what: see [`db_of`] for what it gives until the split exists.
+/// Which table lives where is in [`authority::HOMES`], and [`db_of`] reads it. An environment may still keep several
+/// of them at one address ([`crate::schema::at_address`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Db {
     Ctl,
@@ -84,15 +83,14 @@ impl Db {
         Db::Bulk,
     ];
 
-    /// What a NODE's token may do on this database (planning/architecture.md 4.1; ARCH29 9.12.3): read-write on
-    /// the databases whose tables carry the nodes' own signed rows, read-only on `rel`, and NOTHING on `ops`,
-    /// `accounts` and `biz`, for ever. The token server's mint and the export's mint refuse a database whose scope
-    /// is [`Access::None`].
+    /// What a server's token may do on this database (planning/architecture.md 4.1): write the three that hold what
+    /// the servers say, read `ctl` and `rel`, and never open `ops`, `accounts` and `biz`. The token server's mint and
+    /// the export's mint refuse a database whose scope is [`Access::None`].
     #[must_use]
     pub const fn node_scope(self) -> Access {
         match self {
-            Db::Ctl | Db::Fleet | Db::Tele | Db::Bulk => Access::ReadWrite,
-            Db::Rel => Access::Read,
+            Db::Fleet | Db::Tele | Db::Bulk => Access::ReadWrite,
+            Db::Ctl | Db::Rel => Access::Read,
             Db::Ops | Db::Accounts | Db::Biz => Access::None,
         }
     }
@@ -243,39 +241,22 @@ pub(crate) const fn str_eq(a: &str, b: &str) -> bool {
     true
 }
 
-/// The database `table` lives in: the private three from [`authority::HOMES`] (ARCH29 9.12.1, since version 5), the rest as far as [`authority::TABLES`] tells until the node databases exist
-/// (architecture 4.1): the matrix records only whether a node token can write the table, so a table a node
-/// can write is the first of the node databases ([`Db::Fleet`]: `tele` and `bulk` have the same writer, the
-/// nodes) and any other the first of AzCtl's ([`Db::Ctl`]). What the kit's rules read is the WRITER
-/// ([`Db::writer`]), which this gets right; the table-by-table list that tells `ops` from `accounts` and
-/// `tele` from `fleet` is the deliverable of the split (4P, 4b) and replaces this body, not its callers.
-/// Evaluated at compile time where a [`Col`] is a constant, so a table the matrix lacks is `E0080`.
+/// The database `table` lives in, as [`authority::HOMES`] says; a table that every database has counts as `ctl`'s. Evaluated at compile
+/// time where a [`Col`] is a constant, so a table the matrix lacks is `E0080`.
 #[must_use]
 #[allow(
     clippy::panic,
     reason = "a table the matrix lacks fails the constant it is in (E0080): the compile error is the point"
 )]
 pub const fn db_of(table: &str) -> Db {
-    // a table that lives in a private database (ARCH29 9.12.1: `ops`, `accounts`, `biz`), or in every one
-    match authority::home_of(table) {
-        Home::One(Db::Ctl) => {}
-        Home::One(db) => return db,
-        Home::Every => return Db::Ctl,
-    }
     let mut i = 0;
     while i < authority::TABLES.len() {
         let t = &authority::TABLES[i];
         if str_eq(t.name, table) {
-            let mut g = 0;
-            while g < t.grants.len() {
-                if let (Role::Node, verbs) = t.grants[g] {
-                    if verbs.writes() {
-                        return Db::Fleet;
-                    }
-                }
-                g += 1;
-            }
-            return Db::Ctl;
+            return match t.home {
+                Home::One(db) => db,
+                Home::Every => Db::Ctl,
+            };
         }
         i += 1;
     }

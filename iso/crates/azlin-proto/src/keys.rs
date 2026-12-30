@@ -16,6 +16,7 @@
 //!   environment.
 
 use azul_crypto::ids::SuiteId;
+use azul_crypto::kdf::{kdf, mac, Context};
 use azul_crypto::kem::{kem_keygen_from_seed, kem_public_len, KemPublic, KemSecret};
 use azul_crypto::policy::Policy;
 use azul_crypto::registry::SUITE_STRONG_1024;
@@ -149,6 +150,17 @@ impl Seed {
             .finalize_xof()
             .fill(&mut *seeds);
         SigningKeys::from_bytes(SUITE_STRONG_1024, &*seeds).expect("suite 3 is built in")
+    }
+
+    /// The tag of a file that only this server writes: HMAC-SHA-512 with a key that the seed gives for `label` alone. Whoever can write on
+    /// the disk and does not know the seed makes no file that counts.
+    ///
+    /// # Errors
+    /// Never for the lengths that are used here; a length that the key derivation refuses is one.
+    pub fn file_tag(&self, label: &'static str, data: &[u8]) -> Result<[u8; 64], KeyError> {
+        let mut key = Zeroizing::new([0u8; 64]);
+        kdf(&Context(label), &[&self.0], &mut *key).map_err(|_| KeyError::Encoding)?;
+        mac(&*key, data).map_err(|_| KeyError::Encoding)
     }
 
     /// The public half of the node's strong box key, as `nodes.box_pubkey` names it.
@@ -317,8 +329,11 @@ impl BoxKey {
 }
 
 impl BoxKey {
-    /// Opens a suite 3 envelope that was sealed to this key for `context`.
-    pub(crate) fn open_strong(
+    /// Opens a suite 3 envelope that was sealed to this key for `context` ([`seal_strong`]).
+    ///
+    /// # Errors
+    /// The key has no strong half, or the envelope is for another key or another context, or was changed.
+    pub fn open_strong(
         &self,
         context: &[u8],
         envelope: &[u8],
@@ -329,8 +344,12 @@ impl BoxKey {
     }
 }
 
-/// `plaintext` in a suite 3 envelope for the strong public key `pubkey`, bound to `context`.
-pub(crate) fn seal_strong(
+/// `plaintext` in a suite 3 envelope for the strong public key `pubkey`, bound to `context`. An example of a context: which key of
+/// which group this is and for which server, so that key 5 shown as key 6 does not open.
+///
+/// # Errors
+/// `pubkey` is no strong public key, or the system gave no random bytes.
+pub fn seal_strong(
     pubkey: &str,
     context: &[u8],
     plaintext: &[u8],
@@ -712,6 +731,20 @@ mod tests {
         let sig = ed::sign_b64(&seed.identity(), b"hello");
         ed::verify_b64(&seed.public_keys().0, b"hello", &sig).unwrap();
         assert!(ed::verify_b64(&seed.public_keys().0, b"hellO", &sig).is_err());
+    }
+
+    #[test]
+    fn the_tag_of_a_file_is_of_one_seed_and_one_use() {
+        let seed = Seed::generate();
+        let tag = seed.file_tag("one use", b"numbers").unwrap();
+        assert_eq!(seed.file_tag("one use", b"numbers").unwrap(), tag);
+        for other in [
+            seed.file_tag("another use", b"numbers"),
+            seed.file_tag("one use", b"numberS"),
+            Seed::generate().file_tag("one use", b"numbers"),
+        ] {
+            assert_ne!(other.unwrap(), tag);
+        }
     }
 
     /// X-DELTA-OFFSITE4-1: the restore sweep's SQL keeps only a `sig` of the length a signer writes;

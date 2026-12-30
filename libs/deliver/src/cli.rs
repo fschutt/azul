@@ -23,7 +23,6 @@ use crate::{
     engine::{lock_state, Engine, PassReport, Paths},
     jmap::{HttpConnect, JmapConnect},
     journal, letter,
-    proof::{NoPapers, Papers},
     restore,
     rules::{mailbox_id, RULES_VERSION},
     status::{self, Status},
@@ -41,8 +40,6 @@ pub struct Parts {
     pub clock: Box<dyn Clock>,
     pub connect: Box<dyn JmapConnect>,
     pub entropy: Box<dyn Entropy>,
-    /// The check of what the servers of the storage have signed.
-    pub papers: Box<dyn Papers>,
 }
 
 impl Parts {
@@ -54,7 +51,6 @@ impl Parts {
             clock: Box::new(SystemClock),
             connect: Box::new(HttpConnect),
             entropy: Box::new(OsEntropy),
-            papers: Box::new(NoPapers),
         }
     }
 }
@@ -204,7 +200,7 @@ fn yes(flag: bool) -> &'static str {
 ///
 /// The output to give when the journal cannot be opened.
 pub fn engine_for(flags: &Flags, parts: Parts) -> Result<Engine, Output> {
-    Engine::new(flags.paths(), parts.clock, parts.connect, parts.entropy, parts.papers).map_err(|why| Output {
+    Engine::new(flags.paths(), parts.clock, parts.connect, parts.entropy).map_err(|why| Output {
         stdout: error_line("state-unusable"),
         stderr: format!("azdrive deliver: the state folder cannot be used: {why}\n"),
         code: 1,

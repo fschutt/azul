@@ -465,6 +465,7 @@ azctl-overview-col-errors = Fehler
 azctl-overview-col-s3 = S3
 azctl-overview-col-control = Steuerung aktuell
 azctl-overview-no-answer = keine Antwort
+azctl-overview-iso-left-in = Das ISO liegt noch im Laufwerk, bitte entfernen: { $servers }
 azctl-overview-no-firewall = keine Firewall
 azctl-overview-no-firewall-count = { $count } ohne Firewall
 azctl-overview-placement = Platzierung

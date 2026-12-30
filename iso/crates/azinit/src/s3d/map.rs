@@ -30,6 +30,7 @@ use std::sync::{Arc, Mutex, RwLock};
 use azlin_known::{Read as Known, Why};
 use azlin_proto::args;
 use azlin_proto::outcome::Read;
+use azlin_proto::placement::mark::MapMark;
 use azlin_proto::placement::names::{ClusterName, RootId};
 use azlin_proto::placement::open::{SignedMap, SignedSeeds};
 use azlin_proto::placement::rows::{key_row, map_row, POLL_BUDGET, POLL_ROWS};
@@ -69,7 +70,7 @@ const DISPUTE_AGAIN: Secs = Secs::hours(6);
 /// Bytes that a node hands out as they are: whoever gets them checks them himself (`azlin_cluster_map::open`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Signed {
-    pub epoch: u64,
+    pub mark: MapMark,
     pub bytes: Bytes,
 }
 
@@ -94,11 +95,13 @@ impl Current {
     /// `map` is the one in `row`, checked before; `key` is the row of the key that signed it.
     ///
     /// # Errors
-    /// The signed bytes would be longer than anybody reads.
+    /// The signed bytes would be longer than anybody reads, or the map has the number 0.
     pub fn of(row: MapRow, map: ClusterMap, key: KeyRow) -> Result<Current, String> {
+        let memory = MapMemory::of(&row, &map);
+        let mark = memory.mark().map_err(|e| e.to_string())?;
         let hand = |bytes: Vec<u8>| {
             Arc::new(Signed {
-                epoch: map.epoch,
+                mark,
                 bytes: bytes.into(),
             })
         };
@@ -106,7 +109,6 @@ impl Current {
         let seeds = SignedSeeds::of(&row, &map, &key).to_bytes().map(hand);
         let signed = signed.map_err(|e| e.to_string())?;
         let seeds = seeds.map_err(|e| e.to_string())?;
-        let memory = MapMemory::of(&row, &map);
         Ok(Current {
             row,
             key,

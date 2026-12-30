@@ -1,5 +1,7 @@
 //! What a server starts from its disk when the ISO is in the drive.
 
+use azlin_proto::admin_doc::StartedBy;
+
 use super::*;
 
 /// The boot menu of an image, with this slot as the one that starts.
@@ -41,7 +43,7 @@ fn starts(root: &Path) -> Result<&'static str, NoStart> {
         assert!(words.contains(&format!("azlin.slot={}", release.slot).as_str()));
         assert!(words.contains(&"init=/init"));
         // the node knows that the ISO is in the drive, and does not take itself for the ISO
-        assert!(words.contains(&STILL_THERE));
+        assert_eq!(upgrade::started_by_line(&release.line), StartedBy::Iso);
         assert!(!words.contains(&azlin_proto::iso_start::MARK));
         release.slot
     })
@@ -96,17 +98,24 @@ fn an_iso_left_in_the_drive_never_runs_below_the_floor() {
 #[test]
 fn a_disk_says_from_which_iso_it_was_written() {
     let root = partition(1, [None, None], None);
-    let node = read("/dev/sda2", root.path()).unwrap();
-    assert_eq!((node.device.as_str(), node.mark), ("/dev/sda2", None));
+    let mark_of = |root: &Path| read("/dev/sda2", root).unwrap().unwrap().mark;
+    assert_eq!(mark_of(root.path()), None);
     let mark = azlin_proto::iso_start::mark_of(&azlin_proto::iso_start::a_node('a').join_code);
     std::fs::write(root.path().join(MARK), format!("{mark}\n")).unwrap();
-    assert_eq!(
-        read("/dev/sda2", root.path()).unwrap().mark,
-        Some(mark.clone())
-    );
+    assert_eq!(mark_of(root.path()), Some(mark.clone()));
     // half a file: nobody knows which ISO it was, so the disk is not taken for one of another way
     std::fs::write(root.path().join(MARK), mark.repeat(5)).unwrap();
     assert!(read("/dev/sda2", root.path()).is_err());
+}
+
+/// A stick with the settings of a server has the same label as the boot partition of a node, and nothing starts from it.
+#[test]
+fn a_volume_with_settings_alone_is_no_node() {
+    let root = partition(1, [None, None], None);
+    let is_a_node = || read("/dev/sda2", root.path()).unwrap().is_some();
+    assert!(is_a_node());
+    std::fs::remove_file(root.path().join(MENU)).unwrap();
+    assert!(!is_a_node());
 }
 
 /// The new node is on the last disk that an order had and that has a boot partition now.

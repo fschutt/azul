@@ -12,13 +12,14 @@
 //! Implements planning/architecture.md section 5.9 (`policy_set`) and section 5.10 (the account
 //! policy).
 
+use azlin_regbase::ClientVersion;
 use azlin_seams::{ByteCount, Span};
 
 use crate::fields::{
     AdminQuorum, AuditLevel, DeviceApproval, ExternalSharing, Field, ManagedDefault, PaddingPolicy,
     Policy, UpdatePolicy,
 };
-use crate::link_policy::AudienceSet;
+use crate::link_policy::{AudienceSet, LinkMakers};
 
 /// The patch of the `link_policy` row: one `Option` for each field of
 /// [`LinkPolicy`](crate::LinkPolicy).
@@ -29,6 +30,8 @@ use crate::link_policy::AudienceSet;
 /// Caller: `PolicyPatch`; Seam: S17c1 (the arguments of `policy_set`).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct LinkPolicyPatch {
+    /// Sets `link_policy.makers`.
+    pub makers: Option<LinkMakers>,
     /// Sets `link_policy.audiences`.
     pub audiences: Option<AudienceSet>,
     /// Sets `link_policy.max_expiry` (`Some(None)`: no bound).
@@ -95,10 +98,6 @@ pub struct PolicyPatch {
     pub sso_required: Option<bool>,
     /// Sets `sso_max_age` (`Some(None)`: no bound).
     pub sso_max_age: Option<Option<Span>>,
-    /// Sets `enroll_hold`.
-    pub enroll_hold: Option<Span>,
-    /// Sets `passkey_recovery`.
-    pub passkey_recovery: Option<bool>,
     /// Sets `escrow_open_wait`.
     pub escrow_open_wait: Option<Span>,
     /// Sets `audit_level`.
@@ -117,6 +116,9 @@ pub struct PolicyPatch {
     pub updates: Option<UpdatePolicy>,
     /// Sets `padding`.
     pub padding: Option<PaddingPolicy>,
+    /// Sets `min_client`. The device that signs it has this version or a newer one
+    /// ([`min_client_fits`](crate::min_client_fits)).
+    pub min_client: Option<ClientVersion>,
 }
 
 impl PolicyPatch {
@@ -139,7 +141,7 @@ impl PolicyPatch {
     pub fn sets(&self) -> Vec<Field> {
         let mut fields = Vec::new();
         macro_rules! collect {
-            ($(($variant:ident, $name:literal, $($path:ident).+, $rule:ident)),+ $(,)?) => {
+            ($(($variant:ident, $name:literal, $($path:ident).+, $rule:ident, $ends:ident)),+ $(,)?) => {
                 $(
                     if self.$($path).+.is_some() {
                         fields.push(Field::$variant);
@@ -163,8 +165,9 @@ impl PolicyPatch {
 
 /// The policy `base` with the fields of `patch` set and nothing else changed: the new policy of the
 /// account when `base` is the account's, and the policy a group would have before the clamp when
-/// `base` is what the group inherits. It does not check anything: whether a group's result may
-/// stand is `check_tightens`, and what a group really gets is `effective`.
+/// `base` is what the group inherits. It does not check anything: whether a value is one that its rule
+/// may have is `PolicyPatch::outside`, whether a group's result may stand is `check_tightens`, and what a
+/// group really gets is `effective`.
 ///
 /// Implements planning/architecture.md section 5.9 (`policy_set`) and section 5.10 (the account
 /// policy).
@@ -174,7 +177,7 @@ impl PolicyPatch {
 pub fn apply(base: &Policy, patch: &PolicyPatch) -> Policy {
     let mut policy = base.clone();
     macro_rules! set {
-        ($(($variant:ident, $name:literal, $($path:ident).+, $rule:ident)),+ $(,)?) => {
+        ($(($variant:ident, $name:literal, $($path:ident).+, $rule:ident, $ends:ident)),+ $(,)?) => {
             $(
                 if let Some(value) = patch.$($path).+ {
                     policy.$($path).+ = value;

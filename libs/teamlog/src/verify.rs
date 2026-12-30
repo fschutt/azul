@@ -13,10 +13,13 @@
 //! `genesis` and of a `member_join` are the new device's own (the entry is signed with the key it
 //! registers).
 //!
-//! A cosignature that does not verify, or that is made by a device the state does not know, is not an
-//! error: it is left out, and so it counts for nothing toward a quorum (`cosig_over_another_hash_not_
-//! counted`). The signer's own signature failing is `BadSignature`, and so is an entry that is not what
-//! was signed.
+//! One signature that does not hold refuses the whole entry, also when it is the one of somebody who signed along.
+//! Who signed along decides how long an order waits, and the hash of the entry does not cover it. So an entry
+//! that stands in the log has only signatures that hold, and a server cannot add one that a reader would leave
+//! out and another one count.
+//!
+//! The state has to be settled to the time of the entry ([`crate::settle`]) before its signatures are checked:
+//! Anna's new paper signs from the moment on in which its wait is over.
 
 use std::collections::BTreeSet;
 
@@ -136,6 +139,91 @@ fn signed(v: &dyn SignatureVerifier, key: &SignerPublic, preimage: &[u8], sig: &
         .is_ok()
 }
 
+/// The key that a signature has to hold for.
+enum KeyOf<'a> {
+    /// This one.
+    This(&'a SignerPublic),
+    /// One of the keys of the payments service.
+    Payments,
+}
+
+/// Who signed an entry, by what the entry and the state say, and with which key.
+struct Named<'a> {
+    signer: VerifiedSigner,
+    key: KeyOf<'a>,
+    /// The member behind the key. A key that joins with this entry has none yet.
+    member: Option<MemberId>,
+}
+
+fn signer_of<'a>(state: &'a TeamState, e: &'a RawEntry) -> Result<Named<'a>, Refusal> {
+    match e.signer {
+        Signer::Device(device) => {
+            let key = device_key(state, &e.op, device)?;
+            Ok(Named {
+                signer: VerifiedSigner::Device {
+                    device,
+                    key: key.id(),
+                },
+                key: KeyOf::This(key),
+                member: state.device(&device).map(|found| found.member),
+            })
+        }
+        Signer::DelegateKey(id) => {
+            let delegation = state
+                .delegation(&id)
+                .ok_or(Refusal::DelegationDoesNotCover { op: e.op_name() })?;
+            Ok(Named {
+                signer: VerifiedSigner::Delegate(id),
+                key: KeyOf::This(&delegation.key),
+                member: None,
+            })
+        }
+        Signer::PaymentsKey => Ok(Named {
+            signer: VerifiedSigner::Payments,
+            key: KeyOf::Payments,
+            member: None,
+        }),
+        Signer::Recovery { member, way } => {
+            let key = way_key(state, member, way).ok_or(Refusal::SignerUnknown)?;
+            Ok(Named {
+                signer: VerifiedSigner::Recovery {
+                    member,
+                    way,
+                    key: key.id(),
+                },
+                key: KeyOf::This(key),
+                member: Some(member),
+            })
+        }
+    }
+}
+
+/// Everybody who signed along, each with his member and his key.
+fn cosigners_of<'a>(
+    state: &'a TeamState,
+    e: &RawEntry,
+) -> Result<Vec<(CosignedBy, MemberId, &'a SignerPublic)>, Refusal> {
+    let mut cosigners: Vec<(CosignedBy, MemberId, &SignerPublic)> = Vec::new();
+    for (by, _) in &e.cosigs {
+        if cosigners.iter().any(|(other, _, _)| other == by) {
+            return Err(Refusal::Invalid(Invalid::Args(
+                "one of those who signed along stands in the entry twice",
+            )));
+        }
+        let found = match by {
+            CosignedBy::Device { device } => state
+                .device(device)
+                .map(|found| (found.member, found.keys.signer())),
+            CosignedBy::Recovery { member, way } => {
+                way_key(state, *member, *way).map(|key| (*member, key))
+            }
+        };
+        let (member, key) = found.ok_or(Refusal::SignerUnknown)?;
+        cosigners.push((*by, member, key));
+    }
+    Ok(cosigners)
+}
+
 /// The members for whom a passkey of the signed list said yes to this entry. `signers` are those whose
 /// signatures hold: the passkey of somebody who did not sign says that a person looked, and not at what.
 fn persons_of(
@@ -175,9 +263,8 @@ fn persons_of(
 ///
 /// The order of the checks: the account, the size of every part, the integrity of the copy (a copy that
 /// is not intact is `Chain(Corrupt)`: fetch it again), the binding of the typed fields to the signed
-/// bytes (`BadSignature`), then the signer's signature (`BadSignature`), then each cosignature (the ones
-/// that hold are kept, the others dropped), then the passkeys (`Passkey`: one that does not hold refuses
-/// the entry).
+/// bytes (`BadSignature`), then the signer's signature (`BadSignature`), then each cosignature
+/// (`SignerUnknown`, `BadSignature`), then the passkeys (`Passkey`). One that does not hold refuses the entry.
 ///
 /// Implements planning/architecture.md section 5.9 (the signature fields `sig` and `cosigs`; "the
 /// metadata group rejects an entry with a reason for ... a bad signature") and section 12 E1 (every
@@ -200,72 +287,56 @@ pub fn verify_signatures(
         return Err(Refusal::Chain(ChainRefusal::Corrupt));
     }
     bind(e, decoder)?;
-    let mut members: BTreeSet<MemberId> = BTreeSet::new();
-    let signer = match e.signer {
-        Signer::Device(device) => {
-            let key = device_key(state, &e.op, device)?;
-            if !signed(v, key, &e.preimage, &e.sig) {
-                return Err(Refusal::BadSignature);
-            }
-            members.extend(state.device(&device).map(|found| found.member));
-            VerifiedSigner::Device {
-                device,
-                key: key.id(),
-            }
-        }
-        Signer::DelegateKey(id) => {
-            let delegation = state
-                .delegation(&id)
-                .ok_or(Refusal::DelegationDoesNotCover { op: e.op_name() })?;
-            if !signed(v, &delegation.key, &e.preimage, &e.sig) {
-                return Err(Refusal::BadSignature);
-            }
-            VerifiedSigner::Delegate(id)
-        }
-        Signer::PaymentsKey => {
-            let holds = trusted
-                .payments()
-                .iter()
-                .any(|key| signed(v, key, &e.preimage, &e.sig));
-            if !holds {
-                return Err(Refusal::BadSignature);
-            }
-            VerifiedSigner::Payments
-        }
-        Signer::Recovery { member, way } => {
-            let key = way_key(state, member, way).ok_or(Refusal::SignerUnknown)?;
-            if !signed(v, key, &e.preimage, &e.sig) {
-                return Err(Refusal::BadSignature);
-            }
-            members.insert(member);
-            VerifiedSigner::Recovery {
-                member,
-                way,
-                key: key.id(),
-            }
-        }
+    let named = signer_of(state, e)?;
+    let holds = match named.key {
+        KeyOf::This(key) => signed(v, key, &e.preimage, &e.sig),
+        KeyOf::Payments => trusted
+            .payments()
+            .iter()
+            .any(|key| signed(v, key, &e.preimage, &e.sig)),
     };
-    let mut cosigners: Vec<CosignedBy> = Vec::new();
-    for (by, sig) in &e.cosigs {
-        if cosigners.contains(by) {
-            continue;
-        }
-        let (member, key) = match by {
-            CosignedBy::Device { device } => match state.device(device) {
-                Some(found) => (found.member, found.keys.signer()),
-                None => continue,
-            },
-            CosignedBy::Recovery { member, way } => match way_key(state, *member, *way) {
-                Some(key) => (*member, key),
-                None => continue,
-            },
-        };
+    if !holds {
+        return Err(Refusal::BadSignature);
+    }
+    let cosigners = cosigners_of(state, e)?;
+    for ((_, _, key), (_, sig)) in cosigners.iter().zip(&e.cosigs) {
         let holds = mutant!("teamlog_cosig_hash_unchecked") || signed(v, key, &e.preimage, sig);
-        if holds {
-            members.insert(member);
-            cosigners.push(*by);
+        if !holds {
+            return Err(Refusal::BadSignature);
         }
     }
+    let mut members: BTreeSet<MemberId> = cosigners.iter().map(|(_, member, _)| *member).collect();
+    members.extend(named.member);
     let persons = persons_of(state, e, trusted, &members)?;
-    Ok(Proposal::new(e.clone(), signer, cosigners, persons))
+    let cosigners = cosigners.into_iter().map(|(by, _, _)| by).collect();
+    Ok(Proposal::new(e.clone(), named.signer, cosigners, persons))
+}
+
+/// The witness for an entry that this machine has checked before and keeps in its own store. No signature is
+/// checked again: a metadata node that starts reads its log back, and the log of a big team has hundreds of
+/// thousands of entries.
+///
+/// Implements planning/architecture.md section 5.9 ("the metadata group applies each entry once, as it
+/// arrives").
+///
+/// Caller: `replay::apply_stored`. A device never comes here: what it reads was sent by a server.
+pub(crate) fn as_stored(state: &TeamState, e: &RawEntry) -> Result<Proposal, Refusal> {
+    if e.account != state.account() {
+        return Err(Refusal::Chain(ChainRefusal::WrongChain));
+    }
+    let named = signer_of(state, e)?;
+    let cosigners = cosigners_of(state, e)?;
+    let mut members: BTreeSet<MemberId> = cosigners.iter().map(|(_, member, _)| *member).collect();
+    members.extend(named.member);
+    let mut persons = BTreeSet::new();
+    for answer in &e.passkeys {
+        let whose = members.iter().find(|id| {
+            state
+                .member(id)
+                .is_some_and(|member| member.passkeys.contains_key(&answer.passkey))
+        });
+        persons.insert(*whose.ok_or(Refusal::Passkey(PasskeyRefusal::NotListed))?);
+    }
+    let cosigners = cosigners.into_iter().map(|(by, _, _)| by).collect();
+    Ok(Proposal::new(e.clone(), named.signer, cosigners, persons))
 }
