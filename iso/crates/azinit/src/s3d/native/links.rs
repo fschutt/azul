@@ -24,9 +24,9 @@ use azlin_registry::dispatch::links::{
     Body as Sent, End, LinksCmd, LinksReply, Make, NoLink, Update,
 };
 use azlin_registry::dispatch::{Answer as Said, Command, Entry, Order as _};
+use azlin_registry::error::ApplyError;
 use azlin_registry::said::{Fits, Said as Written};
 use azlin_registry::sync_rows::{ObjectAt, ObjectSeen};
-use azlin_registry::error::ApplyError;
 use azlin_registry::{ApplyCtx, StoreError};
 use azlin_wire::bad::Bad;
 use azlin_wire::frame::frame;
