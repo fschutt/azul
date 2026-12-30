@@ -1485,6 +1485,18 @@ pub fn golden_changes() -> Vec<Change> {
     changes
 }
 
+/// The mark of the team log of `account`, in whose rows is all that counts up to `settled`. A test that waits
+/// for the end of a hold needs it: a device whose log says nothing goes on waiting.
+pub fn settled_log(account: AccountId, settled: LeaderTime) -> Change {
+    Change::PutLogMark(LogMark {
+        account,
+        log: LogOf::Team,
+        run: Hash48::from_bytes([1; 48]),
+        settled,
+        due: None,
+    })
+}
+
 /// Checks that a registry is consistent the way fixtures are built: every account has exactly one
 /// owner and the owner is active; every member's account exists; every device belongs to a member
 /// of its account; a pending device

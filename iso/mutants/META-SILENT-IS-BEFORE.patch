@@ -1,0 +1,15 @@
+# row: azctl-meta
+# why: a server that gives no answer counts as one that has not reached the entry, and the others pass over what it may have applied
+# killers: azctl:ctl::meta::tests::a_server_that_does_not_say_how_it_stands_stops_the_command
+# replay: iso/scripts/mutants.sh --patch iso/mutants/META-SILENT-IS-BEFORE.patch   (apply: git apply from the repository root; undo: git apply -R)
+--- a/iso/crates/azctl/src/ctl/meta.rs
++++ b/iso/crates/azctl/src/ctl/meta.rs
+@@ -237,7 +237,7 @@
+             }
+             Err(why) => {
+                 heard.silent.insert(server, why);
+-                ServerReport::NoAnswer
++                ServerReport::Running { applied: LogIndex::new(0) }
+             }
+         };
+         heard.servers.push(VoterId::new(server));
