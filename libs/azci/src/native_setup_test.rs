@@ -117,7 +117,7 @@ fn a_user_with_credentials_gets_a_warning_with_their_names_and_the_user_of_its_o
     let warning = said.lines().find(|line| line.starts_with("warning")).unwrap();
     assert_eq!(
         warning,
-        "warning: this user holds credentials that a native step can read: ~/.ssh/id_ed25519, $GITHUB_TOKEN. Run azci as a user of its own: the useradd line above"
+        "warning: this user holds credentials, and the native steps of an approved repository run as this user: ~/.ssh/id_ed25519, $GITHUB_TOKEN. Run azci as a user of its own: the useradd line above"
     );
     assert!(said.contains("group kvm: this user is outside it; as root: usermod --append --groups kvm USER"), "{said}");
     assert!(!said.contains("credentials: 0 found"), "{said}");

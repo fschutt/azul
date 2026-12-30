@@ -21,7 +21,7 @@ use std::{
 
 use crate::{own_end::{Answer, Emptied, Left}, own_sources::{How, Mount}};
 
-use super::{Handlers, Lack, Plan, Request, Step, Under, Without, STEP};
+use super::{Handlers, Kvm, Lack, Plan, Request, Step, Under, Without, STEP};
 
 /// The handle by which the first process gets the socket of the steps.
 const LISTENER: RawFd = 3;
@@ -340,7 +340,11 @@ fn inside(plan: &Plan, bound: bool, handlers: &Listed) -> Done<Never> {
     checked("the mounts of the box", libc::c_long::from(unsafe { libc::mount(none, c"/".as_ptr(), none, libc::MS_REC | libc::MS_PRIVATE, none.cast()) }))?;
     // the devices, by their handles and their numbers, before anything lies over /dev
     let mut devices = Vec::new();
-    for (name, major, minor) in [("null", 1, 3), ("zero", 1, 5), ("full", 1, 7), ("random", 1, 8), ("urandom", 1, 9), ("tty", 5, 0)] {
+    let kvm = match plan.kvm {
+        Kvm::Closed => None,
+        Kvm::Open => Some(("kvm", 10, 232)),
+    };
+    for (name, major, minor) in [("null", 1, 3), ("zero", 1, 5), ("full", 1, 7), ("random", 1, 8), ("urandom", 1, 9), ("tty", 5, 0)].into_iter().chain(kvm) {
         let device = handle(libc::AT_FDCWD, &Path::new("/dev").join(name), NO_LINKS)?;
         let is = about(&device)?;
         if is.st_mode & libc::S_IFMT != libc::S_IFCHR || (libc::major(is.st_rdev), libc::minor(is.st_rdev)) != (major, minor) {
@@ -602,6 +606,9 @@ fn serve_one(step: Step, handles: Vec<OwnedFd>, running: &Running, rules: &Rules
     let Ok([out, errors]) = <[OwnedFd; 2]>::try_from(handles) else { return Answer::NotAsked { why: "the pipes of the step are missing".to_string() } };
     let Some((program, words)) = step.words.split_first() else { return Answer::NotAsked { why: "the step has no words".to_string() } };
     let mut command = Command::new(program);
+    if let Some(name) = &step.name {
+        command.arg0(name);
+    }
     command.args(words).env_clear().envs(step.variables).current_dir(&step.folder);
     command.stdin(std::process::Stdio::null()).stdout(out).stderr(errors);
     let rules = match rules {

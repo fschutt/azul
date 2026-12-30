@@ -1,5 +1,5 @@
-//! Which repositories may run native steps on this node. A native step runs a program of the node's list as the user who owns the
-//! node, so only the repositories of the owners of the node run them. The owners are the `[native] owners` list of `ci.toml` in
+//! Which repositories may run native steps on this node. A native step runs a program that the person at the node put on its list, with what
+//! the person handed it, so only the repositories of the owners of the node run them. The owners are the `[native] owners` list of `ci.toml` in
 //! the AzCI folder of the node; a node without that list takes the GitHub login of its user. Every other repository runs in the
 //! WASM lane, or in a lane whose box holds what `lock_cases.rs` lists.
 
@@ -18,7 +18,7 @@ const LONGEST_OWNER: usize = 39;
 /// The refusal names so many of the cases and counts the others.
 const MOST_NAMED: usize = 3;
 
-/// The lane for native steps that run outside of a box, on this system.
+/// The lane for the steps `@linux` and `@macos`, on this system.
 pub fn lane_without_a_box() -> Lane {
     if cfg!(windows) {
         Lane::WindowsProgram

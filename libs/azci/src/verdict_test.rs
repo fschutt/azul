@@ -275,7 +275,7 @@ fn a_linux_step_that_starts_an_iso_names_the_device_next_to_the_list() {
     let blocker = vm.blockers.iter().find(|b| b.lane == Lane::Native).unwrap_or_else(|| panic!("{:?}", vm.blockers));
     assert!(blocker.why.contains("needs /dev/kvm") && blocker.why.contains("[reason: kernel]"), "{blocker:?}");
     assert!(blocker.fix.starts_with("a Linux node with /dev/kvm (azci kvm test) runs it"), "{}", blocker.fix);
-    assert!(blocker.fix.ends_with("azci native allow linux qemu-system-x86_64 --repo OWNER/NAME"), "{}", blocker.fix);
+    assert!(blocker.fix.ends_with("azci native allow linux qemu-system-x86_64 --repo OWNER/NAME --with kvm"), "{}", blocker.fix);
 }
 
 #[test]

@@ -1838,7 +1838,7 @@ pub fn memory_sentence(number: usize, script: &str, kind: Shell, lanes: &LaneMod
         largest.peak_mb,
         largest.name,
         lanes.cap_mb,
-        native_linux::allow_line("cargo")
+        native_linux::allow_line_memory("cargo", largest.peak_mb)
     ))
 }
 

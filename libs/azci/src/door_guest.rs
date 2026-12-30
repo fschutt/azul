@@ -276,14 +276,14 @@ impl Provider for Away {
     }
 }
 
-/// A door for the packages of an image: it leads to `hosts` and nowhere else, knows no secret and answers for nobody. With the variables by which
-/// apt finds it.
-pub fn for_packages(hosts: &[&str], seconds: u64) -> Result<(Door, Vec<(String, String)>), String> {
+/// A door that leads to `hosts` and nowhere else, knows no secret and answers for nobody. With the variables by which a program finds it. `name` says
+/// whose door it is, for example "the image of the boxes", which fetches packages through it.
+pub fn for_hosts(name: &str, hosts: &[&str], seconds: u64) -> Result<(Door, Vec<(String, String)>), String> {
     // it is no job, and its door is for nobody else
     let rules = Rules { derived: hosts.iter().map(|host| (Who::Command, (*host).to_string())).collect(), ..Default::default() }.of_job(&Who::Command);
     let (vault, _) = Vault::new(&Values::default(), &BTreeMap::new(), BTreeSet::new())?;
     let setup = Setup { rules, vault: Arc::new(vault), own: Own::default(), provider: None, world: Box::new(Web::new(&[])?), log: None, token: door_secrets::word("ghs_")?, straight: true, public_only: true };
-    let door = Door::open("the image of the boxes", seconds, setup)?;
+    let door = Door::open(name, seconds, setup)?;
     let pass = door.step(1, "packages", false, false)?;
     let proxy = format!("http://azci:{}@{}", pass.word.trim_start_matches("Bearer "), door.address());
     let variables = PROXIES[..2].iter().chain([&PLAIN_PROXY]).map(|name| ((*name).to_string(), proxy.clone())).collect();

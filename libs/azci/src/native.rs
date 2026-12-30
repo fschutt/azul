@@ -40,6 +40,7 @@ const MACOS: &str = "macos";
 pub const RUN_AS_ME: &str = "--run-as-me";
 /// The flag that names the repository whose jobs may start a program.
 const REPO: &str = "--repo";
+const WITH: &str = "--with";
 
 /// A step waits while the load per CPU is above this ...
 const BUSY_LOAD: f64 = 0.8;
@@ -116,7 +117,20 @@ fn own_node(store: &Store, repo: &str, place: &native_linux::Place) -> Result<na
     Ok(entry)
 }
 
-/// `azci native [list | allow macos [--busy-load X] [--free-memory N] | forbid macos | allow linux PROGRAM --repo OWNER/NAME | forbid linux PROGRAM [--repo OWNER/NAME] | setup --print [--user NAME]]`
+/// What a program gets beside the files of its job: the words behind each `--with`, for example `--with kvm --with memory=8192`.
+fn beside_of(words: &[&str]) -> Result<Vec<native_linux::Beside>, String> {
+    let mut beside = Vec::new();
+    for pair in words.chunks(2) {
+        let &[WITH, word] = pair else { return Err(format!("{WITH} WORD hands the program something: {WITH} kvm, {WITH} host=static.crates.io, {WITH} memory=8192")) };
+        let one = native_linux::Beside::parse(word)?;
+        if !beside.contains(&one) {
+            beside.push(one);
+        }
+    }
+    Ok(beside)
+}
+
+/// `azci native [list | allow macos [--busy-load X] [--free-memory N] | forbid macos | allow linux PROGRAM --repo OWNER/NAME [--with WORD]... | forbid linux PROGRAM [--repo OWNER/NAME] | setup --print [--user NAME]]`
 pub fn command(store: &Store, args: &[String]) -> Result<(), String> {
     const USAGE: &str = "usage: azci native (`azci native --help` lists the forms)";
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
@@ -126,7 +140,8 @@ pub fn command(store: &Store, args: &[String]) -> Result<(), String> {
             crate::say(&native_linux::list_text(&list, why.as_deref()));
         }
         ["allow", "linux", name] => return Err(format!("say for which repository: {}", native_linux::allow_line(name))),
-        ["allow", "linux", name, REPO, repo] => {
+        ["allow", "linux", name, REPO, repo, with @ ..] => {
+            let beside = beside_of(with)?;
             if !cfg!(target_os = "linux") {
                 return Err("this is not a Linux machine".to_string());
             }
@@ -134,23 +149,25 @@ pub fn command(store: &Store, args: &[String]) -> Result<(), String> {
             if place.me == 0 {
                 return Err("a native step does not start as root: run azci as a user of its own on this node".to_string());
             }
-            let entry = if *name == native_linux::OWN_NODE {
+            let mut entry = if *name == native_linux::OWN_NODE {
                 own_node(store, repo, &place)?
             } else {
                 native_linux::resolve(name, repo, &place.folders, place.me)?
             };
+            entry.beside = beside;
             let (mut list, why) = native_linux::read(&store.root);
             if let Some(why) = why {
                 return Err(format!("the list of this node is refused: {why}"));
             }
             let said = format!(
-                "{} is {} ({} bytes). A step `{} {} WORDS` of a job of {} runs it here as this user, with the words as its argv.",
+                "{} is {} ({} bytes). A step `{} {} WORDS` of a job of {} runs it here in a box of its own, with the words as its argv. {}",
                 entry.name,
                 entry.path.display(),
                 entry.size,
                 native_linux::MARK,
                 entry.name,
-                entry.repo
+                entry.repo,
+                native_linux::handed(&entry.beside)
             );
             list.allow(entry);
             native_linux::write(&store.root, &list)?;

@@ -33,7 +33,7 @@ use crate::{
     own_jail::{self, Plan, Request, Under, Without},
     own_limits::{self, Limits},
     own_leave::Leave,
-    own_sources::{self, ForMember, How, Mount, OfMachine, OwnFolder, Private, Rustup, Shared, Source, Sources, SourcesOfMember, Whose},
+    own_sources::{self, ForMember, How, Mount, OfMachine, OfSystem, OwnFolder, Private, Rustup, Shared, Source, Sources, SourcesOfMember, Whose},
     private,
     system::{self, Ended},
 };
@@ -64,6 +64,8 @@ pub const TEMPORARY: &str = "/home/runner/work/_temp";
 pub const SEEN: &str = "/var/lib/azci";
 const CACHE: &str = "/var/cache/azci-rustc";
 const PROGRAMS: &str = "/usr/local/lib/azci";
+/// The folder of the image in which each box of a job stands.
+const IN_THE_IMAGE: Shape = Shape { programs: PROGRAMS, handlers: own_jail::Handlers::Empty, kvm: own_jail::Kvm::Closed };
 const NODE: &str = "/opt/azci-node";
 const SOCKET: &str = "door.sock";
 
@@ -344,9 +346,19 @@ impl Step {
     }
 }
 
+/// What sets one kind of box apart from another.
+#[derive(Clone, Copy)]
+struct Shape {
+    /// Where azci itself is inside.
+    programs: &'static str,
+    handlers: own_jail::Handlers,
+    kvm: own_jail::Kvm,
+}
+
 impl Raised {
     /// Makes the box `name` out of `layers` and waits until it stands. `own`: its folder, with the programs of azci in `programs`.
-    fn up(name: &str, own: &Path, layers: Vec<PathBuf>, mut mounts: Vec<Mount>, limits: Limits, handlers: own_jail::Handlers, door: Option<(&Path, &str)>) -> Result<Raised, NoBox> {
+    fn up(name: &str, own: &Path, layers: Vec<PathBuf>, mut mounts: Vec<Mount>, limits: Limits, shape: Shape, door: Option<(&Path, &str)>) -> Result<Raised, NoBox> {
+        let Shape { programs, handlers, kvm } = shape;
         let made = |path: PathBuf| private::make_folder(&path).map(|()| path.clone()).map_err(|e| fsio::io_error(&path, &e));
         let upper = made(own.join("box"))?;
         for part in ["up", "work", "root", "up/etc"] {
@@ -358,7 +370,7 @@ impl Raised {
             fs::write(&path, text).map_err(|e| fsio::io_error(&path, &e))?;
         }
         open_to_read(&[upper.join("up"), upper.join("up/etc")])?;
-        mounts.push(Mount::own(own, "programs", PROGRAMS, How::Read)?);
+        mounts.push(Mount::own(own, "programs", programs, How::Read)?);
         for (at, one) in mounts.iter_mut().enumerate() {
             match one.how() {
                 How::Write | How::Read => {}
@@ -374,13 +386,21 @@ impl Raised {
         }
         let sockets = made(run_folder().join("azci-box"))?;
         let socket = sockets.join(format!("{name}.sock"));
-        let mut first = vec![format!("{PROGRAMS}/rustc"), HOLD.to_string(), limits.text(), Without::here()?.word().to_string()];
+        // with the loader and the libraries that came with it, as the script `rustc` of a box starts it
+        let azci = format!("{programs}/azci");
+        let mut first = match fs::symlink_metadata(own.join("programs/loader")) {
+            Ok(_) => vec![format!("{programs}/loader"), "--library-path".to_string(), programs.to_string(), azci],
+            // it is a whole program without libraries
+            Err(why) if why.kind() == std::io::ErrorKind::NotFound => vec![azci],
+            Err(why) => return Err(fsio::io_error(&own.join("programs/loader"), &why).into()),
+        };
+        first.extend([HOLD.to_string(), limits.text(), Without::here()?.word().to_string()]);
         if let Some((socket, door)) = door {
             let port = door.rsplit(':').next().unwrap_or(door).to_string();
             pass_on(&socket.join(SOCKET), door)?;
             first.extend([format!("{SEEN}/{SOCKET}"), port]);
         }
-        let plan = Plan { root: upper.join("root"), layers, upper, mounts, open: limits.open, shm_mb: (limits.memory / 64).max(64), cpus: limits.cpus, handlers, socket: socket.clone(), first };
+        let plan = Plan { root: upper.join("root"), layers, upper, mounts, open: limits.open, shm_mb: (limits.memory / 64).max(64), cpus: limits.cpus, handlers, kvm, socket: socket.clone(), first };
         let file = own.join("plan.json");
         private::write(&file, serde_json::to_string(&plan).map_err(|e| e.to_string())?).map_err(|e| fsio::io_error(&file, &e))?;
         let mut command = Command::new("systemd-run");
@@ -635,15 +655,15 @@ fn scripted(folder: &Path, key: &str, below: &[PathBuf], script: &'static str, p
             own_programs(&own.join("programs"), None).map_err(|why| why.to_string())?;
             let seen = own.join("seen");
             private::make_folder(&seen).map_err(|e| fsio::io_error(&seen, &e))?;
-            let (door, variables) = crate::door_guest::for_packages(&ARCHIVES, IMAGE_SECONDS)?;
+            let (door, variables) = crate::door_guest::for_hosts("the image of the boxes", &ARCHIVES, IMAGE_SECONDS)?;
             let own = canonical(&own)?;
             let mounts = vec![Mount::own(&own, "seen", SEEN, How::Write).map_err(|why| why.to_string())?];
-            let mut raised = Raised::up(&name, &own, below.to_vec(), mounts, IMAGE_LIMITS, own_jail::Handlers::Empty, Some((&seen, &door.address().to_string()))).map_err(|why| why.to_string())?;
+            let mut raised = Raised::up(&name, &own, below.to_vec(), mounts, IMAGE_LIMITS, IN_THE_IMAGE, Some((&seen, &door.address().to_string()))).map_err(|why| why.to_string())?;
             let log = own.join("made.txt");
             let ended = (|| {
                 let out = private::create(&log).map_err(|e| fsio::io_error(&log, &e))?;
                 let errors = out.try_clone().map_err(|e| fsio::io_error(&log, &e))?;
-                let request = own_jail::Step { words: ["/bin/bash", "-c", script].map(str::to_string).to_vec(), variables: variables.into_iter().chain([("PACKAGES".to_string(), packages.to_string()), ("HOME".to_string(), HOME.to_string()), ("PATH".to_string(), "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin".to_string())]).collect(), folder: "/".to_string(), most: most_printed(IMAGE_LIMITS) };
+                let request = own_jail::Step { words: ["/bin/bash", "-c", script].map(str::to_string).to_vec(), name: None, variables: variables.into_iter().chain([("PACKAGES".to_string(), packages.to_string()), ("HOME".to_string(), HOME.to_string()), ("PATH".to_string(), "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin".to_string())]).collect(), folder: "/".to_string(), most: most_printed(IMAGE_LIMITS) };
                 let mut step = raised.step(request);
                 step.command.stdout(out).stderr(errors);
                 // the packages are the words of a job: what they put into the box counts as what a job writes
@@ -1249,7 +1269,8 @@ impl Sealed {
             let file = own.join(own_limits::WRITER);
             private::write(&file, writes.name()).map_err(|e| fsio::io_error(&file, &e))?;
         }
-        let raised = Raised::up(&name, &own, image, mounts, limits, if needs.emulation.box_is_closed() { own_jail::Handlers::Empty } else { own_jail::Handlers::OfTheMachine }, door.map(|door| (seen.as_path(), door)))?;
+        let handlers = if needs.emulation.box_is_closed() { own_jail::Handlers::Empty } else { own_jail::Handlers::OfTheMachine };
+        let raised = Raised::up(&name, &own, image, mounts, limits, Shape { handlers, ..IN_THE_IMAGE }, door.map(|door| (seen.as_path(), door)))?;
         // the lock is the box's: a sweep of another job leaves its files alone
         std::mem::forget(held);
         let watch = own_limits::Watch::new(limits, own_limits::Writes::default(), outside.job.join("log")).into();
@@ -1293,7 +1314,7 @@ impl Sealed {
     pub fn step(&self, script: &str, variables: &[(String, String)]) -> Step {
         let memory = (crate::compile_room::VARIABLE.to_string(), self.limits.memory.to_string());
         let variables = in_guest_zone(translated(variables, &self.names, self.node)).into_iter().chain([memory]).collect();
-        self.raised.step(own_jail::Step { words: ["/bin/bash", "-c", script].map(str::to_string).to_vec(), variables, folder: self.begin.clone(), most: most_printed(self.limits) })
+        self.raised.step(own_jail::Step { words: ["/bin/bash", "-c", script].map(str::to_string).to_vec(), name: None, variables, folder: self.begin.clone(), most: most_printed(self.limits) })
     }
 
     /// Whether the box has the program.
@@ -1579,6 +1600,9 @@ pub fn packages_in<'a>(scripts: impl Iterator<Item = &'a str>) -> Vec<String> {
         .collect();
     found.into_iter().collect()
 }
+
+#[path = "own_box_listed.rs"]
+pub mod listed;
 
 #[cfg(test)]
 #[path = "own_box_test.rs"]
