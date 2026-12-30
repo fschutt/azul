@@ -1,0 +1,290 @@
+//! Why a step with the account did not come to its end.
+
+use std::fmt;
+
+use azlin_client::{
+    enroll::{BadNote, NoEntry, NoKeys, NoLock, NoPersonKey, NotLetIn},
+    signed_in::{BadList, List, NoSpace, NotRead},
+    NoTime, NotDone,
+};
+use azlin_seams::Stamp;
+use azlin_session::{Ended, KeepFault, NotTaken, Refused, Said};
+use azul_storage::DriveError;
+
+use crate::error::CloudError;
+
+/// Why a step with the account did not come to its end.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Fault {
+    /// There is no account in this folder.
+    NoAccount,
+    /// An account was begun in this folder, and nobody knows whether the servers have it. [`SignUp::begin`](super::SignUp::begin) goes on
+    /// with it.
+    HalfOpened,
+    /// There is an account in this folder already.
+    HasAccount,
+    /// Another program of this computer has the folder open.
+    InUse,
+    /// The servers do not take this computer any more. Only a person helps, by letting it in anew.
+    SignedOut(Ended),
+    /// This computer was let in, and it has to wait until this time. Meanwhile the others can still say no.
+    Waits { until: Option<Stamp> },
+    /// The servers give no credential, for another reason: the account is closed, or this program is too old.
+    NoCredential(Refused),
+    /// A server gave a credential that this computer does not take.
+    BadCredential(NotTaken),
+    /// Another program of this computer asks for a credential and does not come to an end.
+    Busy,
+    /// The storage did not do it, or gave no answer.
+    NoAnswer(NotDone),
+    /// The storage does not say what time it is.
+    NoTime(NoTime),
+    /// A signed list came, and this computer does not go by it. [`Fault::is_alarm`] says whether a person has to hear of it.
+    BadList { list: List, why: BadList },
+    /// The key of the person is not here.
+    NoPersonKey(NoPersonKey),
+    /// The first entry of the new account could not be made.
+    NotOpened(NoEntry),
+    /// The new computer was not let in.
+    NotLetIn(NotLetIn),
+    /// The computers were not taken out.
+    NotTakenOut(NoLock),
+    /// There is no new space.
+    NoSpace(NoSpace),
+    /// The new keys of this computer could not be made.
+    NoKeys(NoKeys),
+    /// The code of this computer is too old. It begins anew with another one.
+    CodeTooOld,
+    /// The line names another account than the one that the servers have for this computer.
+    OtherAccount,
+    /// The note that the other computer has left for this one is held back, or it is not the one that was signed. The servers can show an
+    /// old state of the storage, so this computer does not go on.
+    BadNote(BadNote),
+    /// A server said that it took the change, and the change is not in the signed log.
+    NotConfirmed,
+    /// The others were faster each time. Nothing was changed.
+    TooManyTries,
+    /// This computer keeps its secrets in a plain file, and nobody allowed that for keys.
+    PlainSecrets(&'static str),
+    /// The folder or the system of this computer.
+    Computer(String),
+}
+
+impl Fault {
+    /// Whether somebody may be trying to deceive this computer. A person has to hear of it, also when a later try goes well.
+    #[must_use]
+    pub fn is_alarm(&self) -> bool {
+        match self {
+            Fault::BadList { why, .. } => why.is_alarm(),
+            Fault::BadNote(_)
+            | Fault::NotConfirmed
+            | Fault::BadCredential(NotTaken::OtherHistory | NotTaken::ForSomebodyElse)
+            | Fault::SignedOut(Ended::TokenUsedTwice) => true,
+            Fault::NoAccount
+            | Fault::HalfOpened
+            | Fault::HasAccount
+            | Fault::InUse
+            | Fault::SignedOut(Ended::NotKnown | Ended::TakenOut)
+            | Fault::Waits { .. }
+            | Fault::NoCredential(_)
+            | Fault::BadCredential(
+                NotTaken::Unreadable | NotTaken::NoToken | NotTaken::NotKept(_),
+            )
+            | Fault::Busy
+            | Fault::NoAnswer(_)
+            | Fault::NoTime(_)
+            | Fault::NoPersonKey(_)
+            | Fault::NotOpened(_)
+            | Fault::NotLetIn(_)
+            | Fault::NotTakenOut(_)
+            | Fault::NoSpace(_)
+            | Fault::NoKeys(_)
+            | Fault::CodeTooOld
+            | Fault::OtherAccount
+            | Fault::TooManyTries
+            | Fault::PlainSecrets(_)
+            | Fault::Computer(_) => false,
+        }
+    }
+}
+
+impl fmt::Display for Fault {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Fault::NoAccount => f.write_str("there is no account on this computer"),
+            Fault::HalfOpened => f.write_str("the new account of this computer is not open yet; open it once more"),
+            Fault::HasAccount => f.write_str("there is an account on this computer already"),
+            Fault::InUse => f.write_str("another program has this account open"),
+            Fault::SignedOut(Ended::TokenUsedTwice) => {
+                f.write_str("this computer is signed out, because somebody else has used its sign-in")
+            }
+            Fault::SignedOut(Ended::NotKnown | Ended::TakenOut) => {
+                f.write_str("this computer is signed out; let it in again from another one")
+            }
+            Fault::Waits { .. } => f.write_str("this computer was let in and has to wait"),
+            Fault::NoCredential(Refused::Closed(_)) => f.write_str("the account is closed"),
+            Fault::NoCredential(Refused::Update { .. }) => f.write_str("this program is too old for the account"),
+            Fault::NoCredential(Refused::SignInAtTheCompany) => f.write_str("sign in at your company first"),
+            Fault::NoCredential(Refused::SignInAgain(_) | Refused::NotYet { .. } | Refused::AppEnded) => {
+                f.write_str("the storage does not let this computer in")
+            }
+            Fault::BadCredential(why) => why.fmt(f),
+            Fault::Busy => f.write_str("another program of this computer is signing in"),
+            Fault::NoAnswer(why) => why.fmt(f),
+            Fault::NoTime(why) => why.fmt(f),
+            Fault::BadList { list: List::Team, why } => write!(f, "the list of the team: {why}"),
+            Fault::BadList {
+                list: List::Space(_),
+                why,
+            } => write!(f, "the list of the members: {why}"),
+            Fault::NoPersonKey(why) => why.fmt(f),
+            Fault::NotOpened(why) => why.fmt(f),
+            Fault::NotLetIn(why) => why.fmt(f),
+            Fault::NotTakenOut(why) => why.fmt(f),
+            Fault::NoSpace(why) => why.fmt(f),
+            Fault::NoKeys(why) => why.fmt(f),
+            Fault::CodeTooOld => f.write_str("the code of this computer is too old; show a new one"),
+            Fault::OtherAccount => f.write_str("this line is for another account"),
+            Fault::BadNote(why) => write!(f, "the note from your other computer: {why}"),
+            Fault::NotConfirmed => f.write_str("the storage says that it is done, and it is not in the signed list"),
+            Fault::TooManyTries => f.write_str("other devices were changing the account at the same time; try it again"),
+            Fault::PlainSecrets(why) => f.write_str(why),
+            Fault::Computer(why) => f.write_str(why),
+        }
+    }
+}
+
+impl std::error::Error for Fault {}
+
+impl From<NotDone> for Fault {
+    fn from(why: NotDone) -> Fault {
+        Fault::NoAnswer(why)
+    }
+}
+
+impl From<NotRead> for Fault {
+    fn from(why: NotRead) -> Fault {
+        match why {
+            NotRead::Asked(why) => Fault::NoAnswer(why),
+            NotRead::List { list, why } => Fault::BadList { list, why },
+            NotRead::Disk(why) => Fault::NoAnswer(NotDone::Disk(why)),
+            NotRead::Person(why) => Fault::NoPersonKey(why),
+        }
+    }
+}
+
+impl From<Refused> for Fault {
+    fn from(why: Refused) -> Fault {
+        match why {
+            Refused::SignInAgain(ended) => Fault::SignedOut(ended),
+            Refused::NotYet { until: Said::This(until) } => Fault::Waits { until: Some(until) },
+            Refused::NotYet { until: Said::Nothing } => Fault::Waits { until: None },
+            Refused::Closed(_) | Refused::Update { .. } | Refused::SignInAtTheCompany | Refused::AppEnded => Fault::NoCredential(why),
+        }
+    }
+}
+
+impl From<NotTaken> for Fault {
+    fn from(why: NotTaken) -> Fault {
+        Fault::BadCredential(why)
+    }
+}
+
+impl From<KeepFault> for Fault {
+    fn from(why: KeepFault) -> Fault {
+        Fault::Computer(why.to_string())
+    }
+}
+
+impl From<NoKeys> for Fault {
+    fn from(why: NoKeys) -> Fault {
+        Fault::NoKeys(why)
+    }
+}
+
+impl From<NoEntry> for Fault {
+    fn from(why: NoEntry) -> Fault {
+        Fault::NotOpened(why)
+    }
+}
+
+impl From<BadNote> for Fault {
+    fn from(why: BadNote) -> Fault {
+        Fault::BadNote(why)
+    }
+}
+
+impl From<NoTime> for Fault {
+    fn from(why: NoTime) -> Fault {
+        Fault::NoTime(why)
+    }
+}
+
+impl From<NotLetIn> for Fault {
+    fn from(why: NotLetIn) -> Fault {
+        Fault::NotLetIn(why)
+    }
+}
+
+impl From<NoLock> for Fault {
+    fn from(why: NoLock) -> Fault {
+        Fault::NotTakenOut(why)
+    }
+}
+
+impl From<NoSpace> for Fault {
+    fn from(why: NoSpace) -> Fault {
+        Fault::NoSpace(why)
+    }
+}
+
+impl From<CloudError> for Fault {
+    fn from(why: CloudError) -> Fault {
+        Fault::Computer(why.to_string())
+    }
+}
+
+/// The runtime of the storage crate could not be started.
+impl From<DriveError> for Fault {
+    fn from(why: DriveError) -> Fault {
+        Fault::Computer(why.to_string())
+    }
+}
+
+/// For the drive above, which decides by the kind of the error. With [`DriveError::Transport`] it goes on with the copy of this computer and
+/// tries again later. With [`DriveError::Denied`] it stops and tells the person.
+impl From<Fault> for DriveError {
+    fn from(why: Fault) -> DriveError {
+        let says = why.to_string();
+        match why {
+            Fault::NoAnswer(NotDone::Stopped) => DriveError::Cancelled,
+            Fault::NoAnswer(_)
+            | Fault::NoTime(_)
+            | Fault::Busy
+            | Fault::InUse
+            | Fault::TooManyTries
+            | Fault::NoPersonKey(NoPersonKey::NotGiven) => DriveError::Transport(says),
+            Fault::BadList { ref why, .. } if !why.is_alarm() => DriveError::Transport(says),
+            Fault::Computer(_) => DriveError::Io(says),
+            Fault::BadList { .. }
+            | Fault::NoAccount
+            | Fault::HalfOpened
+            | Fault::HasAccount
+            | Fault::SignedOut(_)
+            | Fault::Waits { .. }
+            | Fault::NoCredential(_)
+            | Fault::BadCredential(_)
+            | Fault::NoPersonKey(_)
+            | Fault::NotOpened(_)
+            | Fault::NotLetIn(_)
+            | Fault::NotTakenOut(_)
+            | Fault::NoSpace(_)
+            | Fault::NoKeys(_)
+            | Fault::CodeTooOld
+            | Fault::OtherAccount
+            | Fault::BadNote(_)
+            | Fault::NotConfirmed
+            | Fault::PlainSecrets(_) => DriveError::Denied { message: says },
+        }
+    }
+}
