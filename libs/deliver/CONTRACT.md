@@ -210,7 +210,7 @@ A new version is published in these steps:
 
 There is no signature: the app pins the SHA-256 of each file and refuses a file that differs. The `url` of an entry is `https://github.com/fschutt/azul/releases/download/server-tools-<version>/azdrive-<target>`.
 
-The workflow `.github/workflows/server-tools.yml` tries the program on a machine with systemd: the two unit files as `systemd-analyze verify` and `systemd-analyze security` read them, and the timer of `azdrive monitor` with the steps of the app's button "Install the history timer". The unit runs once under the user `azlin-monitor`, the history it wrote is read back as that user, and the timer must make a second look by itself.
+The workflow `.github/workflows/server-tools.yml` tries the program on a machine with systemd: the two unit files as `systemd-analyze verify` and `systemd-analyze security` read them, and the timer of `azdrive monitor` with the steps of `azlin-root` for the order `SetTimer`. The unit runs once under the user `azlin-monitor`, the history it wrote is read back as that user, and the timer must make a second look by itself.
 
 A server that has a newer `azdrive` than the list of an AzWorkspace keeps it: the step ends with `AZ-ERROR=program-newer:<version>`, and AzWorkspace says that it has to be updated first. An older one is replaced, and the side that runs is started again with the new program. An `azdrive` before 0.5.0 does not say how far an upload key reaches (`KEY_REACH`); AzWorkspace does not leave a key on such a server and asks for the steps to be run again.
 
