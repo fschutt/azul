@@ -143,6 +143,7 @@ async fn a_signed_end_that_does_not_count_is_asked_at_the_next_server() {
                 restores: RestoreEpoch::ZERO,
             },
             state: Hash48::from_bytes([1; 48]),
+            times: Hash48::from_bytes([2; 48]),
             signed: NOW,
         })
     };

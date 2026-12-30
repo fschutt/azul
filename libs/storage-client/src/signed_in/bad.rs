@@ -57,13 +57,20 @@ pub enum BadList {
     /// the servers wants a wait to be over that is not.
     #[error("the signed head is from {} (seconds since 1970), and it is {} now", .signed.as_secs(), .now.as_secs())]
     HeadAhead { signed: Stamp, now: Stamp },
-    /// The entries give another team than the one that the metadata group has signed. Nobody signs the time of an entry, so
-    /// this is where a false one is found. Example: somebody has broken into one server. It shows the entry that takes
-    /// Bob's laptop out, and writes last week beside it. The signed team says today.
+    /// The entries give another team than the one that the metadata group has signed, although their times are the signed
+    /// ones. A guest reads no entries of this team and goes by the signed one. Example: the servers show him that Bob's
+    /// laptop is still in the team, and every member finds that here.
     #[error(
         "the entries up to number {at} give another team than the one that the servers have signed"
     )]
     AnotherTeam { at: ChainSeq },
+    /// The entries are those of a signed head, and one of them has another time than under it. It is the head that came
+    /// with the list, or the last one that this device has seen. Example: Bob's laptop was taken out today, and the
+    /// server says last month. Then all that Bob has written since would count for nobody.
+    #[error(
+        "the server gives an entry up to number {at} another time than the one that was signed"
+    )]
+    OtherTimes { at: ChainSeq },
     /// The newest signed head that a server has is an old one. An answer can be held up on its way, or somebody shows the
     /// list of last night, in which the stolen phone still counts. Nobody can say which.
     #[error("the newest signed head that the server gives is from {} (seconds since 1970), and it is {} now: it may keep entries back", .signed.as_secs(), .now.as_secs())]
@@ -108,6 +115,7 @@ impl BadList {
             | BadList::Entry { .. }
             | BadList::HeadAhead { .. }
             | BadList::AnotherTeam { .. }
+            | BadList::OtherTimes { .. }
             | BadList::NoProof { .. } => true,
             BadList::HeadOld { .. }
             | BadList::SetBack { .. }

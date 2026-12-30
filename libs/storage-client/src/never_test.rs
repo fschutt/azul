@@ -46,6 +46,7 @@ fn head(log: SpaceLog, signed: Stamp) -> SpaceHead {
             hash: hash48("azlin-test-v1", &[b"list"]),
             restores: RestoreEpoch::new(0),
         },
+        times: hash48("azlin-test-v1", &[b"times"]),
         log,
         signed,
     }

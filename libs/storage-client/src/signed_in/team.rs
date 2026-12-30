@@ -2,7 +2,7 @@
 
 use std::{fmt, sync::Arc};
 
-use azlin_chain::{SeenHead, Signed, TeamHead};
+use azlin_chain::{list_times, SeenHead, Signed, TeamHead};
 use azlin_guest_proof::{compare, OwnRoot};
 use azlin_keys::strong::person::PersonKey;
 use azlin_regbase::{
@@ -28,6 +28,8 @@ use super::{
 struct Line {
     entry: RawEntry,
     time: Stamp,
+    /// The times of all entries up to this one, as a signed head names them ([`list_times`]).
+    times: Hash48,
 }
 
 /// The log of one team from its first entry on.
@@ -206,9 +208,12 @@ impl TeamLog {
         })?;
         // A server that is a second behind may have signed this head a second before the last one.
         self.signed = self.signed.max(Some(head));
-        let lines = entries.into_iter().zip(times);
-        self.lines
-            .extend(lines.map(|(entry, time)| Arc::new(Line { entry, time })));
+        let mut before = self.lines.last().map(|line| line.times);
+        for (entry, time) in entries.into_iter().zip(times) {
+            let times = list_times(before.as_ref(), entry.seq, &entry.hash, time);
+            before = Some(times);
+            self.lines.push(Arc::new(Line { entry, time, times }));
+        }
         Ok(())
     }
 
@@ -222,17 +227,28 @@ impl TeamLog {
         check_end(self, self.place(), head, known)
     }
 
+    /// Whether the entries up to the newest one of this head have the times that it names. Ask it for the head that this
+    /// device has seen last, once [`TeamLog::check_end`] has found no other fault.
+    ///
+    /// # Errors
+    ///
+    /// [`BadList::OtherTimes`], an alarm.
+    pub(super) fn check_times(&self, head: &SeenHead) -> Result<(), BadList> {
+        check_times(self, |at| self.line(at).map(|line| line.times), head)
+    }
+
     /// Whether these entries, with the times that the server has put beside them, give the team that the metadata group has
     /// signed. Ask it when the log ends at this head ([`TeamLog::check_end`]).
     ///
     /// # Errors
     ///
-    /// [`BadList::AnotherTeam`] and [`BadList::TwoHistories`], both alarms.
+    /// [`BadList::OtherTimes`], [`BadList::AnotherTeam`] and [`BadList::TwoHistories`], all of them alarms.
     pub(super) fn check_team(&self, head: &Signed<TeamHead>) -> Result<(), BadList> {
         let at = head.told().place.seq;
         match compare(&self.state, head) {
             Ok(OwnRoot::Right) => Ok(()),
             Ok(OwnRoot::OtherEntry) => Err(BadList::TwoHistories { at }),
+            Ok(OwnRoot::OtherTimes(other)) => Err(BadList::OtherTimes { at: other.at }),
             Ok(OwnRoot::NotThere | OwnRoot::LaterThanTheHead(_) | OwnRoot::Lie) => {
                 Err(BadList::AnotherTeam { at })
             }
@@ -352,6 +368,29 @@ pub(super) fn check_end(
         Beside::EarlierRestore => Err(BadList::SetBack {
             restores: head.restores,
         }),
+    }
+}
+
+/// [`TeamLog::check_times`], for both lists. `times` gives the times of all entries up to one that was read, as
+/// [`list_times`] adds them up.
+///
+/// The leader gives an entry its time, and nobody signs the two together. Example: somebody has broken into one server. It
+/// shows the entry that takes Bob's laptop out, and writes last month beside it. The head that came with the list says that
+/// it was today. If he holds the keys of the whole metadata group, he signs a head that fits, and the one that this device
+/// has seen last night does not.
+pub(super) fn check_times(
+    list: &impl ReadList,
+    times: impl FnOnce(ChainSeq) -> Option<Hash48>,
+    head: &SeenHead,
+) -> Result<(), BadList> {
+    let at = head.place.seq;
+    match list.entry(at) {
+        EntryRead::Hash(entry) => {
+            let fits = head.check_times(at, &entry, times(at));
+            fits.map_err(|other| BadList::OtherTimes { at: other.at })
+        }
+        // Whether the list has to go as far as this head is what `check_end` says.
+        EntryRead::NotReadYet | EntryRead::NotKnown => Ok(()),
     }
 }
 
