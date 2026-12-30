@@ -395,14 +395,20 @@ fn link_shared(target: &str, src: &Path, is_system: bool, out_dir: &str, bin_dir
 /// Copies a library. The error names both files and what the system said.
 ///
 /// `AZ_LINK_PATH` can name the library in `target/release/deps`, where one of the copies goes. A file that is copied
-/// onto itself, also through a link, is empty afterwards, and `fs::copy` calls that a success. It stays as it is here.
+/// onto itself is empty afterwards, and `fs::copy` calls that a success. So the same path, also through a symlink, is left
+/// as it is. Cargo also makes `target/release/libazul.so` and the one in `deps` two names of one file (a hard link):
+/// the old name is removed first, and the library keeps its bytes under the other one.
 fn copy_library(from: &Path, to: &Path) -> Result<(), String> {
     if let (Ok(from), Ok(to)) = (fs::canonicalize(from), fs::canonicalize(to)) {
         if from == to {
             return Ok(());
         }
     }
-    match fs::copy(from, to) {
+    let removed = match fs::remove_file(to) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
+        _ => Ok(()),
+    };
+    match removed.and_then(|()| fs::copy(from, to)) {
         Ok(_) => Ok(()),
         Err(e) => Err(format!(
             "could not copy {} to {}: {e}. Programs may load an older or an empty libazul",

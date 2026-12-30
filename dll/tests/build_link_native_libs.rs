@@ -131,6 +131,32 @@ fn a_library_that_is_copied_onto_itself_keeps_its_bytes() {
 }
 
 #[test]
+fn a_library_that_is_copied_onto_its_other_name_keeps_its_bytes() {
+    let room = azul_testroom::Room::new("copy-onto-hard-link");
+    let (library, other) = (room.join("libazul.so"), room.join("deps.so"));
+    fs::write(&library, "library").unwrap();
+    fs::hard_link(&library, &other).unwrap();
+    assert_eq!(copy_library(&library, &other), Ok(()));
+    assert_eq!(fs::read(&library).unwrap(), b"library");
+    assert_eq!(fs::read(&other).unwrap(), b"library");
+}
+
+#[test]
+fn an_older_library_is_replaced_and_what_cannot_be_removed_is_said() {
+    let room = azul_testroom::Room::new("copy-over-older");
+    let (library, older) = (room.join("libazul.so"), room.join("older.so"));
+    fs::write(&library, "library").unwrap();
+    fs::write(&older, "an older library").unwrap();
+    assert_eq!(copy_library(&library, &older), Ok(()));
+    assert_eq!(fs::read(&older).unwrap(), b"library");
+    let folder = room.join("folder.so");
+    fs::create_dir(&folder).unwrap();
+    let said = copy_library(&library, &folder).unwrap_err();
+    assert!(said.contains(&folder.display().to_string()), "{said}");
+    assert!(folder.is_dir());
+}
+
+#[test]
 fn an_install_name_that_was_not_set_is_said() {
     let room = azul_testroom::Room::new("install-name");
     let library = room.join("libazul.dylib");
