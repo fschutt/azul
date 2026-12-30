@@ -88,7 +88,8 @@ fn a_file_that_was_taken_in_once_does_not_come_again() {
 /// The servers let five files into a request for three.
 #[test]
 fn a_device_counts_for_itself() {
-    let row = request();
+    let mut row = request();
+    row.request.most_bytes = ByteCount::mib(2);
     let mut before = Counted::default();
     for file in 1..=3 {
         match adopt(
@@ -111,7 +112,7 @@ fn a_device_counts_for_itself() {
     let more = adopt(Some(&row), before, Noted::No, &piece, None);
     let counted = Counted {
         files: 3,
-        bytes: ByteCount::new(40),
+        bytes: ByteCount::new(30 + 1024 * 1024),
     };
     assert_eq!(more, Adopted::TakeIn(counted));
 }

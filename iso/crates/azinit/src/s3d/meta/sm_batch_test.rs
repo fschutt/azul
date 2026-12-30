@@ -200,7 +200,7 @@ fn a_batch_that_the_database_stops_leaves_nothing_behind() {
         at: 100,
     };
     let both = entry(2, batch(vec![put("b", "eb"), upload]));
-    let (said, stopped) = apply_entries(&db, std::slice::from_ref(&both), None);
+    let (said, stopped) = apply_entries(&db, std::slice::from_ref(&both), None, None);
     assert!(said.is_empty());
     let stopped = stopped.expect("it stops at the batch");
     assert_eq!(stopped.what, "a batch of 2");
@@ -209,7 +209,7 @@ fn a_batch_that_the_database_stops_leaves_nothing_behind() {
     db.conn
         .execute_batch("alter table uploads_away rename to uploads")
         .unwrap();
-    let (said, stopped) = apply_entries(&db, &[both], None);
+    let (said, stopped) = apply_entries(&db, &[both], None, None);
     assert!(stopped.is_none());
     assert_eq!(said.len(), 1);
     assert_eq!(etag(&db, "b").as_deref(), Some("eb"));

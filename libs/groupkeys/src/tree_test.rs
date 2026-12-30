@@ -1,120 +1,181 @@
-use azul_crypto::{CryptoError, Policy};
+use azlin_keys::strong::{StrongEnvelope, StrongError};
+use azlin_keys::KeyId;
+use azul_crypto::CryptoError;
 
 use crate::error::TreeError;
-use crate::ids::Epoch;
 use crate::limits::TreeLimits;
-use crate::testkit::{g, m, Scene, DOCS, ENG, EVERYONE, SALES};
-use crate::tree::{unlock, KeyRecord, KeyRing, KeyTree};
-use crate::wrap::{open_wrap, WrapTo};
+use crate::testkit::{device, epoch, g, m, Scene, DOCS, ENG, EVERYONE, SALES};
+use crate::tree::{unlock, KeyRecord, KeyRing, KeyTree, ReadTree, Refused, WhyRefused};
+use crate::wrap::{open_wrap, seal_key, KeyRef, Wrap};
 
-fn epoch(n: u32) -> Epoch {
-    Epoch::new(n).unwrap()
+fn rows(tree: &KeyTree) -> (Vec<KeyRecord>, Vec<Wrap>) {
+    (
+        tree.keys().cloned().collect(),
+        tree.wraps().cloned().collect(),
+    )
 }
 
+fn read(named: Vec<KeyRecord>, stored: Vec<Wrap>) -> ReadTree {
+    KeyTree::read(named, stored, &TreeLimits::default()).unwrap()
+}
+
+/// The same envelope with one byte of the sealed part changed.
+fn broken(scene: &Scene, wrap: &Wrap) -> Wrap {
+    let mut bytes = wrap.envelope.to_bytes();
+    let head = 4 + 1 + 16 + 2 + wrap.envelope.ctx().as_str().len() + 4;
+    bytes[head + wrap.envelope.sealed_len() - 1] ^= 1;
+    Wrap {
+        envelope: StrongEnvelope::from_bytes(&scene.policy, &bytes).unwrap(),
+        ..wrap.clone()
+    }
+}
+
+// ---- what the server delivers ------------------------------------------------------------------------------
+
 #[test]
-fn the_stored_rows_make_the_same_tree() {
+fn the_named_keys_and_the_stored_wraps_make_the_same_tree() {
     let mut scene = Scene::new();
-    scene.shape.remove_member(&g(DOCS), &m(4)).unwrap();
+    scene.leaves(4, DOCS);
     scene.run();
-    let keys: Vec<KeyRecord> = scene.tree.keys().cloned().collect();
-    let wraps: Vec<_> = scene.tree.wraps().cloned().collect();
-    let again = KeyTree::from_parts(keys, wraps, &TreeLimits::default()).unwrap();
-    assert_eq!(again, scene.tree);
+    let (named, stored) = rows(&scene.tree);
+    let again = read(named, stored);
+    assert_eq!(again.tree, scene.tree);
+    assert_eq!(again.refused, vec![]);
 }
 
 #[test]
-fn bad_rows_are_refused() {
+fn a_group_key_that_only_a_row_names_is_refused() {
+    // The server makes a key for Sales, seals it to Sven and calls it number 2. The log names number 1.
+    let mut scene = Scene::new();
+    let (named, stored) = rows(&scene.tree);
+    scene.leaves(5, SALES);
+    scene.shape.add_member(&g(SALES), m(5)).unwrap();
+    let servers = scene.run().wraps;
+    let slot = servers[0].slot();
+    assert_eq!(slot, (g(SALES), epoch(2), scene.id_of(5)));
+    let again = read(named, stored.into_iter().chain(servers).collect());
+    let why = WhyRefused::NotNamed;
+    assert!(again.refused.contains(&Refused { slot, why }));
+    assert_eq!(again.tree.current(&g(SALES)).unwrap().epoch, epoch(1));
+}
+
+#[test]
+fn an_older_group_key_from_the_server_is_refused() {
+    // Dora left, and the server goes on delivering only the wraps from before that.
+    let mut scene = Scene::new();
+    let (_, before) = rows(&scene.tree);
+    scene.leaves(4, DOCS);
+    scene.run();
+    let (named, _) = rows(&scene.tree);
+    let again = read(named, before).tree;
+    let newest = again.current(&g(DOCS)).unwrap().epoch;
+    assert_eq!(newest, epoch(2), "the log says which one is the newest");
+    let anna = &scene.people[&m(1)].secret;
+    let ring = unlock(&again, &[anna], &scene.policy).unwrap().ring;
+    assert!(ring.has(&g(DOCS), epoch(1)));
+    assert!(
+        !ring.has(&g(DOCS), newest),
+        "Anna sees that hers is missing"
+    );
+}
+
+#[test]
+fn a_wrap_at_another_place_is_refused_and_the_others_are_read() {
     let scene = Scene::new();
-    let keys: Vec<KeyRecord> = scene.tree.keys().cloned().collect();
-    let wraps: Vec<_> = scene.tree.wraps().cloned().collect();
-    let limits = TreeLimits::default();
+    let (named, stored) = rows(&scene.tree);
+    let at = |place: &dyn Fn(&mut Wrap)| {
+        let mut moved = stored.clone();
+        place(&mut moved[0]);
+        read(named.clone(), moved)
+    };
+    let other_group = at(&|wrap| wrap.group = g(SALES));
+    let other_receiver = at(&|wrap| wrap.to = KeyId::from_bytes([7; 32]));
+    for again in [other_group, other_receiver] {
+        assert_eq!(again.refused.len(), 1);
+        assert_eq!(again.refused[0].why, WhyRefused::OtherPlace);
+        assert_eq!(again.tree.wrap_count(), stored.len() - 1);
+    }
+    let twice = stored.iter().chain(&stored[..1]).cloned().collect();
+    let again = read(named, twice);
+    let (slot, why) = (stored[0].slot(), WhyRefused::Twice);
+    assert_eq!(again.refused, vec![Refused { slot, why }]);
+}
 
-    let mut twice = keys.clone();
-    twice.push(keys[0].clone());
-    assert_eq!(
-        KeyTree::from_parts(twice, wraps.clone(), &limits),
-        Err(TreeError::BadRecord("key-duplicate"))
-    );
-
-    let mut dup = wraps.clone();
-    dup.push(wraps[0].clone());
-    assert_eq!(
-        KeyTree::from_parts(keys.clone(), dup, &limits),
-        Err(TreeError::BadRecord("wrap-duplicate"))
-    );
-
-    let mut future = wraps.clone();
-    future[0].epoch = epoch(5);
-    assert_eq!(
-        KeyTree::from_parts(keys.clone(), future, &limits),
-        Err(TreeError::BadRecord("wrap-from-the-future"))
-    );
-
-    let small = TreeLimits {
+#[test]
+fn too_much_and_a_number_twice_are_errors() {
+    let scene = Scene::new();
+    let (named, stored) = rows(&scene.tree);
+    let twice = named.iter().chain(&named[..1]).cloned().collect();
+    let outcome = KeyTree::read(twice, vec![], &TreeLimits::default());
+    assert_eq!(outcome, Err(TreeError::NamedTwice(named[0].group)));
+    let few_wraps = TreeLimits {
         max_wraps: 2,
         ..TreeLimits::default()
     };
-    assert_eq!(
-        KeyTree::from_parts(keys.clone(), wraps.clone(), &small)
-            .unwrap_err()
-            .code(),
-        "tree-too-many"
-    );
-    let few = TreeLimits {
-        max_groups: 2,
+    let few_keys = TreeLimits {
+        max_keys: 2,
         ..TreeLimits::default()
     };
-    assert_eq!(
-        KeyTree::from_parts(keys, wraps, &few).unwrap_err().code(),
-        "tree-too-many"
-    );
+    for (limits, what) in [(few_wraps, "wraps"), (few_keys, "keys")] {
+        let outcome = KeyTree::read(named.clone(), stored.clone(), &limits).unwrap_err();
+        assert!(matches!(outcome, TreeError::TooMany { what: is, .. } if is == what));
+    }
+}
+
+// ---- what opens --------------------------------------------------------------------------------------------
+
+#[test]
+fn a_wrap_opens_only_at_its_place_and_for_its_receiver() {
+    let scene = Scene::new();
+    let anna = &scene.people[&m(1)].secret;
+    let slot = (g(DOCS), epoch(1), scene.id_of(1));
+    let wrap = &scene.tree.wraps[&slot];
+    let named = &scene.tree.current(&g(DOCS)).unwrap().public;
+    assert!(open_wrap(&scene.policy, wrap, named, anna).is_ok());
+
+    let as_another = |group, number| Wrap {
+        group: g(group),
+        epoch: epoch(number),
+        ..wrap.clone()
+    };
+    for moved in [as_another(ENG, 1), as_another(DOCS, 2)] {
+        let outcome = open_wrap(&scene.policy, &moved, named, anna);
+        assert_eq!(outcome.err(), Some(StrongError::CtxMismatch));
+    }
+    let ben = &scene.people[&m(2)].secret;
+    let outcome = open_wrap(&scene.policy, wrap, named, ben);
+    let wrong_key = StrongError::Crypto(CryptoError::WrongKey);
+    assert_eq!(outcome.err(), Some(wrong_key));
 }
 
 #[test]
-fn a_wrap_belongs_to_its_slot() {
-    let scene = Scene::new();
-    let policy = Policy::strongest();
-    let anna = &scene.people[&m(1)];
-    let wrap = scene
-        .tree
-        .wraps()
-        .find(|w| w.group == g(DOCS) && w.to == WrapTo::Member(m(1)))
-        .unwrap()
-        .clone();
-    assert!(open_wrap(&policy, &wrap, &anna.secret).is_ok());
-
-    // The envelope moved to another group, another epoch, another key id or another recipient
-    // is not opened.
-    let mut other_group = wrap.clone();
-    other_group.group = g(ENG);
+fn a_wrong_key_in_a_wrap_does_not_open_and_says_who_made_it() {
+    // A thief has the device of somebody in Docs. He wraps the key of Sales to Anna and calls it that of Docs.
+    let mut scene = Scene::new();
+    let secret = scene.ring.get(&g(SALES), epoch(1)).unwrap();
+    let key = KeyRef {
+        group: g(DOCS),
+        epoch: epoch(1),
+        secret,
+    };
+    let thief = crate::testkit::device_keys(9);
+    let signer = azlin_keys::strong::Signer {
+        device: &device(9),
+        keys: &thief,
+    };
+    let to = &scene.people[&m(1)].public;
+    let wrong = seal_key(&scene.policy, &key, to, &signer, &mut scene.rng).unwrap();
+    let slot = wrong.slot();
+    scene.tree.wraps.insert(slot, wrong);
+    let anna = &scene.people[&m(1)].secret;
+    let opened = unlock(&scene.tree, &[anna], &scene.policy).unwrap();
+    assert!(opened.ring.is_empty());
+    assert_eq!(opened.failed.len(), 1);
     assert_eq!(
-        open_wrap(&policy, &other_group, &anna.secret).unwrap_err(),
-        TreeError::Crypto(CryptoError::AuthFailed)
+        (opened.failed[0].slot, opened.failed[0].made_by),
+        (slot, device(9))
     );
-    let mut other_epoch = wrap.clone();
-    other_epoch.epoch = epoch(2);
-    assert_eq!(
-        open_wrap(&policy, &other_epoch, &anna.secret).unwrap_err(),
-        TreeError::Crypto(CryptoError::AuthFailed)
-    );
-    let mut other_key = wrap.clone();
-    other_key.key_id = scene.tree.current(&g(ENG)).unwrap().public.key_id();
-    assert_eq!(
-        open_wrap(&policy, &other_key, &anna.secret).unwrap_err(),
-        TreeError::Crypto(CryptoError::AuthFailed)
-    );
-    let mut other_to = wrap.clone();
-    other_to.to = WrapTo::Member(m(2));
-    assert_eq!(
-        open_wrap(&policy, &other_to, &anna.secret).unwrap_err(),
-        TreeError::Crypto(CryptoError::AuthFailed)
-    );
-    // Another person's secret is the wrong key.
-    let ben = &scene.people[&m(2)];
-    assert_eq!(
-        open_wrap(&policy, &wrap, &ben.secret).unwrap_err(),
-        TreeError::Crypto(CryptoError::WrongKey)
-    );
+    assert!(matches!(opened.failed[0].why, StrongError::Key(_)));
 }
 
 #[test]
@@ -122,51 +183,58 @@ fn a_changed_wrap_is_listed_and_the_others_still_open() {
     let mut scene = Scene::new();
     // Anna is in the Docs team and, now, in Sales.
     scene.shape.add_member(&g(SALES), m(1)).unwrap();
-    scene.ring = scene.ring_of(5);
     scene.run();
-    let docs_slot = (g(DOCS), epoch(1), WrapTo::Member(m(1)));
-    let mut rows: Vec<_> = scene.tree.wraps().cloned().collect();
-    for wrap in &mut rows {
-        if wrap.slot() == docs_slot {
-            let last = wrap.envelope.len() - 1;
-            wrap.envelope[last] ^= 1;
-        }
-    }
-    let keys: Vec<KeyRecord> = scene.tree.keys().cloned().collect();
-    let tree = KeyTree::from_parts(keys, rows, &TreeLimits::default()).unwrap();
-    let anna = &scene.people[&m(1)];
-    let opened = unlock(
-        &tree,
-        &anna.id,
-        &anna.secret,
-        &Policy::strongest(),
-        &TreeLimits::default(),
-    );
+    let slot = (g(DOCS), epoch(1), scene.id_of(1));
+    let changed = broken(&scene, &scene.tree.wraps[&slot]);
+    scene.tree.wraps.insert(slot, changed);
+    let anna = &scene.people[&m(1)].secret;
+    let opened = unlock(&scene.tree, &[anna], &scene.policy).unwrap();
     assert_eq!(opened.failed.len(), 1);
-    assert_eq!(opened.failed[0].slot, docs_slot);
-    assert_eq!(opened.failed[0].code, "crypto-auth-failed");
+    assert_eq!(opened.failed[0].slot, slot);
+    let auth_failed = StrongError::Crypto(CryptoError::AuthFailed);
+    assert_eq!(opened.failed[0].why, auth_failed);
     // Sales and Everyone open through the second wrap. The Docs key and Engineering do not.
-    assert_eq!(opened.ring.groups(), vec![g(EVERYONE), g(SALES)]);
+    let held: Vec<_> = opened.ring.held().collect();
+    assert_eq!(held, vec![(g(EVERYONE), epoch(1)), (g(SALES), epoch(1))]);
 }
 
 #[test]
-fn wraps_are_found_by_group_and_epoch() {
+fn an_older_key_of_her_own_opens_what_was_sealed_to_it() {
+    // Anna's key is new since yesterday, and nobody has wrapped the key of Docs to it yet.
     let mut scene = Scene::new();
-    scene.shape.remove_member(&g(DOCS), &m(4)).unwrap();
-    scene.run();
-    assert_eq!(scene.tree.wraps_at(g(DOCS), epoch(1)).count(), 1);
-    assert_eq!(scene.tree.wraps_at(g(DOCS), epoch(2)).count(), 1);
-    assert_eq!(scene.tree.wraps_at(g(EVERYONE), epoch(2)).count(), 3);
-    assert_eq!(scene.tree.wraps_at(g(SALES), epoch(2)).count(), 0);
-    assert_eq!(scene.tree.wrap_count(), 8 - 1 + 6);
+    let old = scene.people.remove(&m(1)).unwrap();
+    scene.new_key_of(1);
+    let new = &scene.people[&m(1)].secret;
+    assert!(unlock(&scene.tree, &[new], &scene.policy)
+        .unwrap()
+        .ring
+        .is_empty());
+    let both = unlock(&scene.tree, &[new, &old.secret], &scene.policy).unwrap();
+    assert_eq!(both.ring.len(), 3);
 }
 
 #[test]
-fn a_ring_lists_its_keys_and_hides_them() {
+fn wraps_are_found_by_group_and_number() {
+    let mut scene = Scene::new();
+    scene.leaves(4, DOCS);
+    scene.run();
+    let count = |group, number| scene.tree.wraps_at(g(group), epoch(number)).count();
+    assert_eq!(
+        count(DOCS, 1),
+        2,
+        "the old ones stay until somebody deletes them"
+    );
+    assert_eq!(count(DOCS, 2), 1);
+    assert_eq!(count(EVERYONE, 2), 3);
+    assert_eq!(count(SALES, 2), 0);
+    assert_eq!(scene.tree.wrap_count(), 8 + 6);
+}
+
+#[test]
+fn a_ring_says_which_keys_it_has_and_shows_none() {
     let scene = Scene::new();
     let ring = scene.ring_of(1);
     assert_eq!(ring.len(), 3);
-    assert_eq!(ring.epochs_of(&g(DOCS)), vec![epoch(1)]);
     assert!(ring.has(&g(ENG), epoch(1)));
     assert!(!ring.has(&g(ENG), epoch(2)));
     assert_eq!(format!("{ring:?}"), "KeyRing(3 keys, ..)");

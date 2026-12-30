@@ -745,7 +745,7 @@ fn grants_coverage_agrees_with_a_bitmap_oracle_over_seeded_cases() {
             if rng.chance(1, 6) {
                 whole = true;
                 grants.push(Grant {
-                    object: target,
+                    object: target.clone(),
                     range: None,
                 });
             } else {
@@ -753,7 +753,7 @@ fn grants_coverage_agrees_with_a_bitmap_oracle_over_seeded_cases() {
                 let end = start + 1 + rng.below(64 - start).expect("a range");
                 mask |= span_mask(start, end);
                 grants.push(Grant {
-                    object: target,
+                    object: target.clone(),
                     range: Some(range(start, end)),
                 });
             }

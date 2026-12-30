@@ -151,54 +151,77 @@ def signatures_of(key, signature_set):
 
 DAY = 86_400
 ACCOUNT, MEMBER, DEVICE = b"\x11" * 16, b"\x22" * 16, b"\x33" * 16
+EXPORTER = b"\xe7" * 64
+PLACE = {1: 58, 2: b"\xb7" * 48, 3: 2}
+
+
+def h48(name, part):
+    framed = b"".join(len(data).to_bytes(8, "little") + data for data in (name.encode(), part))
+    return hashlib.sha384(b"azlin-hash48-v1\0" + framed).digest()
 
 
 def documents(key):
     """(file, row, domain, the key that signs, the document's bytes). `key(n)` is key `n` of the tests."""
-    identity, credential, payments, device, app = key(1), key(2), key(41), key(31), key(32)
+    identity, credential, payments, device, app, code = key(1), key(2), key(41), key(31), key(32), key(34)
     yield (
         "credential_cert_v1.json", "cert_fixture_body", "azlin-credential-cert-v1", identity,
         cbor({1: 1, 2: 7, 3: credential.public, 4: identity.id, 5: 50_000, 6: 50_000 + 30 * DAY}),
     )
     yield (
-        "credential_v2.json", "credential_device_payload", "azlin-credential-v2", credential,
+        "credential_v3.json", "credential_device_payload", "azlin-credential-v3", credential,
         cbor({
             0: [13], 1: ACCOUNT, 2: MEMBER, 3: DEVICE, 4: b"\x44" * 16, 5: 3, 7: 100_000, 8: 103_600, 9: 7,
-            10: b"\x55" * 16, 13: {1: 1, 2: device.id},
+            10: b"\x55" * 16, 13: {1: 1, 2: device.id}, 14: PLACE,
         }),
     )
     yield (
-        "credential_v2.json", "credential_app_payload", "azlin-credential-v2", credential,
+        "credential_v3.json", "credential_app_payload", "azlin-credential-v3", credential,
         cbor({
             0: [13], 1: ACCOUNT, 2: MEMBER, 5: 3, 6: [[1, b"\1" * 16], [4, b"\x09" * 16, 3]], 7: 100_000,
             8: 103_600, 9: 7, 10: b"\x55" * 16, 11: {1: "entra-contoso", 2: 99_940}, 13: {1: 1, 2: app.id},
+            14: PLACE,
         }),
     )
-    yield (
-        "member_assert_v1.json", "assertion_admin_payload", "azlin-member-assert-v1", credential,
-        cbor({
-            1: ACCOUNT, 2: MEMBER, 3: DEVICE, 4: "group_admin", 5: [b"\1" * 16, b"\5" * 16, b"\x09" * 16],
-            6: 100_000, 7: 100_300,
-        }),
-    )
-    yield (
-        "entitlement_v2.json", "entitlement_team_payload", "azlin-entitlement-v2", payments,
-        cbor({
-            1: ACCOUNT, 2: "team", 3: 25, 4: 500 * 2**30, 5: 90, 6: ["audit", "sso", "team"], 7: 20_030 * DAY,
-            8: "active", 9: [1, 3], 10: 20_000 * DAY, 11: 7,
-        }),
-    )
+    paper = cbor({
+        1: ACCOUNT, 2: MEMBER, 3: DEVICE, 4: "group_admin", 5: [b"\1" * 16, b"\5" * 16, b"\x09" * 16],
+        6: 100_000, 7: 100_300, 8: device.id, 9: PLACE,
+    })
+    yield "member_assert_v2.json", "assertion_admin_payload", "azlin-member-assert-v2", credential, paper
+    for name, to in [
+        ("connection", [1, EXPORTER]),
+        ("room", [2, "monday", b"\xc3" * 48]),
+        ("service", [3, "mail.azlin.io", b"\x0c" * 16]),
+    ]:
+        yield (
+            "member_assert_v2.json", "assertion_shown_to_a_" + name, "azlin-shown-v1", device,
+            cbor({1: h48("azlin-paper-v1", paper), 2: to}),
+        )
+    for name, whom in [
+        ("entitlement_team_payload", [1, ACCOUNT]),
+        ("entitlement_for_a_secret_payload", [2, h48("azlin-invitation-v1", b"\x5e" * 32)]),
+    ]:
+        yield (
+            "entitlement_v3.json", name, "azlin-entitlement-v3", payments,
+            cbor({
+                1: whom, 2: "team", 3: 25, 4: 500 * 2**30, 5: 90, 6: ["audit", "sso", "team"], 7: 20_030 * DAY,
+                8: "active", 9: [1, 3], 10: 20_000 * DAY, 11: 7,
+            }),
+        )
     yield (
         "key_probe_v1.json", "probe_credential_payload", "azlin-key-probe-v1", credential,
         cbor({1: 1, 2: 1, 3: 7, 4: credential.id}),
     )
     yield (
-        "refresh_request.json", "refresh_request_device_key", "azlin-refresh-v1", device,
-        ACCOUNT + DEVICE + b"\x0c" * 16,
+        "refresh_request.json", "refresh_request_device", "azlin-refresh-v2", device,
+        ACCOUNT + DEVICE + EXPORTER,
     )
     yield (
-        "refresh_request.json", "refresh_request_app_key", "azlin-app-refresh-v1", app,
-        ACCOUNT + b"\x77" * 16 + b"\x0c" * 16,
+        "refresh_request.json", "refresh_request_app", "azlin-app-refresh-v2", app,
+        ACCOUNT + b"\x77" * 16 + EXPORTER,
+    )
+    yield (
+        "refresh_request.json", "refresh_request_recovering_code", "azlin-recovery-v1", code,
+        ACCOUNT + MEMBER + EXPORTER,
     )
 
 

@@ -29,7 +29,7 @@ use bytes::Bytes;
 use super::budget::Budgets;
 use super::check::{Catalog, Known};
 use super::members::{Members, ReadFail};
-use super::plan::{Behind, View};
+use super::plan::{Behind, Owes, View};
 use super::stray::Refusing;
 use super::unsaved::{Counts, Unsaved};
 use crate::s3d::cluster::wrote::Others;
@@ -89,6 +89,11 @@ pub struct Healed {
     pub long_away: u64,
     /// Of `lost`, the ones of which nobody can say it, because a disk that is there did not answer a question.
     pub not_asked: u64,
+    /// Of `lost`, the ones of which nobody can say it, because a disk is quiet for a short time that may have the rest,
+    /// although it is no home of them.
+    pub maybe: u64,
+    /// The same with a disk that is quiet for long.
+    pub long_maybe: u64,
     /// Of `lost`, the ones of which nobody can say whether a saved file has them, because this server's copy of the metadata
     /// is behind ([`Known::NotYet`]). They hold an update and ring for nobody, however long it takes: the server is not
     /// ready for that time, and says why. Not in `lost_chunks`.
@@ -168,11 +173,16 @@ pub(super) enum Rest {
     LongAway,
     /// A disk did not answer a question, so nobody can say it in this pass.
     NotAsked,
+    /// Every disk that serves has said that it has none, and one that is quiet for a short time may have some.
+    Maybe,
+    /// The same with one that is quiet for long.
+    LongMaybe,
 }
 
-/// See [`Rest`]. The chunk has `have` shards, `behind` says where each of the others can be, and `all_answered`
-/// whether every disk said what it has.
-pub(super) fn rest(have: usize, behind: &[Behind], all_answered: bool) -> Rest {
+/// See [`Rest`]. The chunk has `have` shards, `behind` says whether the home of each of the others is quiet, `anybody`
+/// whether any disk is, and `all_answered` whether every disk that serves said what it has. Lost is only what no server
+/// has: each one that is up was asked, and none is away that may have it.
+pub(super) fn rest(have: usize, behind: &[Behind], anybody: Behind, all_answered: bool) -> Rest {
     let count = |which: Behind| behind.iter().filter(|b| **b == which).count();
     let soon = have.saturating_add(count(Behind::Quiet));
     let later = soon.saturating_add(count(Behind::LongQuiet));
@@ -180,10 +190,14 @@ pub(super) fn rest(have: usize, behind: &[Behind], all_answered: bool) -> Rest {
         Rest::Away
     } else if later >= DATA_SHARDS {
         Rest::LongAway
-    } else if all_answered {
-        Rest::Lost
-    } else {
+    } else if !all_answered {
         Rest::NotAsked
+    } else {
+        match anybody {
+            Behind::Quiet => Rest::Maybe,
+            Behind::LongQuiet => Rest::LongMaybe,
+            Behind::Nobody => Rest::Lost,
+        }
     }
 }
 
@@ -260,6 +274,15 @@ struct Need {
 }
 
 impl Need {
+    /// Another disk has position `pos`, which was found nowhere before. It is still missing at its home.
+    fn found_elsewhere(&mut self, disk: DiskId, pos: u8) {
+        if self.present.iter().all(|(_, p)| *p != pos) {
+            self.have = self.have.saturating_add(1);
+        }
+        self.present.push((disk, pos));
+        self.short = usize::from(self.have) < DATA_SHARDS;
+    }
+
     /// The homes have these positions, which no list had.
     fn found_at_home(&mut self, positions: &[u8], homes: &[Option<DiskId>]) {
         for pos in positions {
@@ -493,6 +516,7 @@ async fn run_batch(
     for e in peek_errors {
         out.error(e);
     }
+    let mut short: Vec<Need> = Vec::new();
     for mut n in batch {
         if cx.stop.load(Ordering::Relaxed) {
             return;
@@ -552,92 +576,175 @@ async fn run_batch(
                 )),
             }
         }
-        // a short one that got here counts as lost, whatever was said of it before
-        out.count_worst(if n.short { Counts::Yes } else { n.counts }, n.have);
         if n.short {
-            out.lost = out.lost.saturating_add(1);
-            let others = match rest_of(cx, pg, &n, &held, all_answered) {
-                Rest::Lost => None,
-                Rest::Away => Some(&mut out.away),
-                Rest::LongAway => Some(&mut out.long_away),
-                Rest::NotAsked => Some(&mut out.not_asked),
-            };
-            if let Some(others) = others {
-                *others = others.saturating_add(1);
-            }
-            if out.lost_chunks.len() < LOST_NAMED && !cx.unrecoverable.contains(&n.chunk) {
-                out.lost_chunks.push(n.chunk);
-            }
+            // it is of a saved file, or nobody can say
+            n.counts = Counts::Yes;
+            short.push(n);
             continue;
         }
-        if !cx.repair {
+        rebuild_missing(cx, pg, homes, n, &held, out).await;
+    }
+    let everybody = ask_the_others(cx, pg, &mut short, out).await;
+    for n in short {
+        if cx.stop.load(Ordering::Relaxed) {
+            return;
+        }
+        if !n.short {
+            rebuild_missing(cx, pg, homes, n, &held, out).await;
             continue;
         }
-        n.missing
-            .retain(|p| !matches!(at_home(*p), Some(Held::Live { .. })));
-        if n.missing.is_empty() {
-            continue;
+        out.count_worst(Counts::Yes, n.have);
+        out.lost = out.lost.saturating_add(1);
+        let others = match rest_of(cx, pg, &n, &held, all_answered && everybody == Heard::All) {
+            Rest::Lost => None,
+            Rest::Away => Some(&mut out.away),
+            Rest::LongAway => Some(&mut out.long_away),
+            Rest::NotAsked => Some(&mut out.not_asked),
+            Rest::Maybe => Some(&mut out.maybe),
+            Rest::LongMaybe => Some(&mut out.long_maybe),
+        };
+        if let Some(others) = others {
+            *others = others.saturating_add(1);
         }
-        // a home that refused a shard earlier in this pass refuses this one too: the chunk waits
-        // for room, counted and said, and its other positions go on
-        let refusing = cx
-            .refusing
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .clone();
-        if !refusing.is_empty() {
-            let before = n.missing.len();
-            n.missing.retain(|p| {
-                !homes
-                    .get(usize::from(*p))
-                    .copied()
-                    .flatten()
-                    .is_some_and(|h| refusing.contains(&h))
-            });
-            let held_back = before.saturating_sub(n.missing.len()) as u64;
-            match n.counts {
-                Counts::Yes => {
-                    out.waiting = out.waiting.saturating_add(held_back);
-                    out.refused = out.refused.saturating_add(held_back);
+        if out.lost_chunks.len() < LOST_NAMED && !cx.unrecoverable.contains(&n.chunk) {
+            out.lost_chunks.push(n.chunk);
+        }
+    }
+}
+
+/// Whether all disks that serve have said what they have.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Heard {
+    All,
+    NotAll,
+}
+
+/// Before a chunk counts as lost, every other disk of the map is asked for it. The lists of its group name the homes and
+/// two disks for each of them, and a shard can lie elsewhere. Example: the third server and two disks of the second were
+/// away when the chunk was written, so three of its shards lie on the last disk that took them, which nobody expects.
+async fn ask_the_others(cx: &Ctx<'_>, pg: u32, short: &mut [Need], out: &mut Healed) -> Heard {
+    let mut heard = Heard::All;
+    if short.is_empty() {
+        return heard;
+    }
+    for (disk, owes) in cx.view.others(&cx.view.holders(pg)) {
+        let ask = |n: &Need| -> Vec<ShardKey> {
+            let has = |pos: &u8| n.present.iter().any(|(_, p)| p == pos);
+            let missing = (0..SHARDS as u8).filter(|pos| !has(pos));
+            missing.map(|pos| key(pg, n.chunk, pos)).collect()
+        };
+        let keys: Vec<ShardKey> = short.iter().filter(|n| n.short).flat_map(ask).collect();
+        if keys.is_empty() {
+            break;
+        }
+        // at most 6 of each of the 64 chunks of a batch, so all of them go into one question
+        let held = match cx.members.peek(disk, keys.clone()).await {
+            Ok(held) => held,
+            Err(e) => {
+                match owes {
+                    Owes::AnAnswer => {
+                        out.error(e);
+                        heard = Heard::NotAll;
+                    }
+                    Owes::Nothing => {}
                 }
-                Counts::Unsaved => {}
-            }
-            if n.missing.is_empty() {
                 continue;
             }
-        }
-        // about to WRITE: the metadata is asked now, for every chunk this pass rebuilds and not
-        // only for a short one. A delete of a shard the disk does not hold leaves no mark, so a
-        // chunk whose last reference was purged since the survey would get its missing shard
-        // back, live, on the one home the purge found empty - and stay there (REVIEW28 B6-4).
-        // Metadata that does not read is no leave to write either (K5).
-        if let Some(cat) = cx.catalog {
-            match cat.chunk(&n.chunk).await {
-                outcome::Read::Absent => {
-                    out.orphans = out.orphans.saturating_add(1);
-                    continue;
-                }
-                outcome::Read::Found(_) => {}
-                outcome::Read::Failed(e) => {
-                    out.error(format!(
-                        "chunk {}: the metadata does not read, so nothing is rebuilt: {e}",
-                        azlin_proto::hex(&n.chunk)
-                    ));
-                    continue;
+        };
+        for (key, held) in keys.iter().zip(held) {
+            let readable = !cx.unreadable.contains(&(disk, *key));
+            if let (Held::Live { .. }, true) = (held, readable) {
+                if let Some(n) = short.iter_mut().find(|n| n.chunk == key.chunk) {
+                    n.found_elsewhere(disk, key.pos);
                 }
             }
         }
-        match rebuild(cx, pg, homes, &n).await {
-            Ok(r) => {
-                out.rebuilt = out.rebuilt.saturating_add(r.written);
-                out.bytes = out.bytes.saturating_add(r.bytes);
-                out.wrong = out.wrong.saturating_add(r.wrong);
-                for e in r.errors {
-                    out.error(e);
-                }
+    }
+    heard
+}
+
+/// Rebuilds what a chunk with at least 4 shards lacks at its homes.
+async fn rebuild_missing(
+    cx: &Ctx<'_>,
+    pg: u32,
+    homes: &[Option<DiskId>],
+    mut n: Need,
+    held: &HashMap<(DiskId, ShardKey), Held>,
+    out: &mut Healed,
+) {
+    out.count_worst(n.counts, n.have);
+    if !cx.repair {
+        return;
+    }
+    let chunk = n.chunk;
+    let lives_at_home = |p: u8| {
+        let home = homes.get(usize::from(p)).copied().flatten();
+        let held = home.and_then(|h| held.get(&(h, key(pg, chunk, p))));
+        matches!(held, Some(Held::Live { .. }))
+    };
+    n.missing.retain(|p| !lives_at_home(*p));
+    if n.missing.is_empty() {
+        return;
+    }
+    // a home that refused a shard earlier in this pass refuses this one too: the chunk waits
+    // for room, counted and said, and its other positions go on
+    let refusing = cx
+        .refusing
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .clone();
+    if !refusing.is_empty() {
+        let before = n.missing.len();
+        n.missing.retain(|p| {
+            !homes
+                .get(usize::from(*p))
+                .copied()
+                .flatten()
+                .is_some_and(|h| refusing.contains(&h))
+        });
+        let held_back = before.saturating_sub(n.missing.len()) as u64;
+        match n.counts {
+            Counts::Yes => {
+                out.waiting = out.waiting.saturating_add(held_back);
+                out.refused = out.refused.saturating_add(held_back);
             }
-            Err(e) => out.error(format!("chunk {}: {e}", azlin_proto::hex(&n.chunk))),
+            Counts::Unsaved => {}
         }
+        if n.missing.is_empty() {
+            return;
+        }
+    }
+    // about to WRITE: the metadata is asked now, for every chunk this pass rebuilds and not
+    // only for a short one. A delete of a shard the disk does not hold leaves no mark, so a
+    // chunk whose last reference was purged since the survey would get its missing shard
+    // back, live, on the one home the purge found empty - and stay there (REVIEW28 B6-4).
+    // Metadata that does not read is no leave to write either (K5).
+    if let Some(cat) = cx.catalog {
+        match cat.chunk(&n.chunk).await {
+            outcome::Read::Absent => {
+                out.orphans = out.orphans.saturating_add(1);
+                return;
+            }
+            outcome::Read::Found(_) => {}
+            outcome::Read::Failed(e) => {
+                out.error(format!(
+                    "chunk {}: the metadata does not read, so nothing is rebuilt: {e}",
+                    azlin_proto::hex(&n.chunk)
+                ));
+                return;
+            }
+        }
+    }
+    match rebuild(cx, pg, homes, &n).await {
+        Ok(r) => {
+            out.rebuilt = out.rebuilt.saturating_add(r.written);
+            out.bytes = out.bytes.saturating_add(r.bytes);
+            out.wrong = out.wrong.saturating_add(r.wrong);
+            for e in r.errors {
+                out.error(e);
+            }
+        }
+        Err(e) => out.error(format!("chunk {}: {e}", azlin_proto::hex(&n.chunk))),
     }
 }
 
@@ -669,7 +776,13 @@ fn rest_of(
     let (written_at, now) = (UnixSecs::new(written_at), UnixSecs::new(cx.now));
     let behind = missing.map(|pos| cx.view.behind(pg, pos, written_at, now));
     let behind: Vec<Behind> = behind.collect();
-    rest(usize::from(n.have), &behind, all_answered && answered)
+    let anybody = cx.view.behind_anybody(written_at, now);
+    rest(
+        usize::from(n.have),
+        &behind,
+        anybody,
+        all_answered && answered,
+    )
 }
 
 /// What one chunk's rebuild did.

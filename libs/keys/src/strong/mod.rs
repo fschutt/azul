@@ -46,7 +46,7 @@ use std::collections::BTreeMap;
 
 use zeroize::Zeroizing;
 
-use crate::envelope::{open as open_classic, Ctx, CtxKind, Envelope, OpenError, RecipientSecret, MAX_CTX_LEN};
+use crate::envelope::{open as open_classic, Envelope, OpenError, RecipientSecret, MAX_CTX_LEN};
 use crate::error::{DirectoryError, EntropyError};
 use crate::ids::{DeviceId, Epoch, SpaceId};
 use crate::member::{KeyBundle, KeyError, LinkFault};
@@ -55,6 +55,9 @@ use crate::seam::Entropy;
 use crate::secret::Secret;
 use crate::sign::{DeviceDirectory, SignKeypair, VerifyAt};
 use crate::space::{check_link_pair, dedup_is_consistent, SpaceKey, CHAIN_MAX};
+
+/// Which key an envelope holds. It is signed with the envelope and bound to what is sealed.
+pub use crate::envelope::{Ctx, CtxKind};
 
 pub mod check;
 pub mod hierarchy;

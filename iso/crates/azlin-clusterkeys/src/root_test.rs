@@ -1,15 +1,22 @@
 use azlin_proto::placement::fixture;
 use azlin_proto::placement::map::{ClusterMap, Founding, Rule};
 use azlin_proto::placement::names::{ClusterName, RootId};
-use azlin_proto::placement::sign::{verify_row, Refusal, KEY_OVERLAP_SECS};
+use azlin_proto::placement::sign::{verify_row, Issuer, Refusal, KEY_OVERLAP_SECS};
 use azul_crypto::rng::OsRng;
 
 use super::*;
-use crate::kit::{ExportKey, OffSite};
+use crate::kit::{About, ExportKey, OffSite};
 
 const EXPORT: &str = "AGE-SECRET-KEY-1QPZRY9X8GF2TVDW0S3JN54KHCE6MUA7LQPZRY9X8GF2TVDW0S3JN54KHCE";
 const THEN: i64 = 1_798_588_800;
 const LATER: i64 = THEN + 90 * 86_400;
+
+/// A cluster on its first day: what an app knows of it, map key 0 with the word of the root, and the kit.
+struct Founded {
+    issuer: Issuer,
+    map_key: MapKey,
+    row: KeyRow,
+}
 
 fn founded() -> (Founded, RecoveryKit) {
     let about = About {
@@ -18,7 +25,14 @@ fn founded() -> (Founded, RecoveryKit) {
         copy: OffSite::None,
         export: ExportKey::parse(EXPORT).unwrap(),
     };
-    found(about, &mut OsRng).unwrap()
+    let kit = RecoveryKit::make(about, fixture::root(), &mut OsRng).unwrap();
+    let map_key = fixture::map_key(0);
+    let founded = Founded {
+        issuer: fixture::issuer(),
+        row: fixture::vouched(&map_key, THEN),
+        map_key,
+    };
+    (founded, kit)
 }
 
 fn first_map(root: RootId) -> ClusterMap {
@@ -32,7 +46,7 @@ fn first_map(root: RootId) -> ClusterMap {
 }
 
 #[test]
-fn the_first_map_of_a_founded_cluster_counts() {
+fn the_kit_belongs_to_the_cluster_whose_maps_count() {
     let (founded, kit) = founded();
     assert_eq!(founded.issuer.root, kit.root());
     assert_eq!(founded.map_key.gen, 0);

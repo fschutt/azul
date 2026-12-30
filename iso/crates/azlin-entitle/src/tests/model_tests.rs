@@ -10,7 +10,7 @@ use std::collections::{HashMap, HashSet};
 use azlin_proto::units::Days;
 
 use super::*;
-use crate::{daily_pass, Effect, EntState, LedgerError, PageToken};
+use crate::{daily_pass, Effect, LedgerError, PageToken};
 
 #[derive(Default)]
 struct Acct {
@@ -176,7 +176,7 @@ fn compare(l: &Ledger<'_, MemStore, PlanTable>, m: &Model, seed: u64, step: usiz
         );
         if acct.version > 0 {
             assert_eq!(
-                state.registry_state() == EntState::Lapsed,
+                state.registry_state() == EntitlementState::Lapsed,
                 acct.lapsed,
                 "{what}: state"
             );

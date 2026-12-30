@@ -11,11 +11,10 @@ rust-version.workspace = true
 description = "The metadata group's time guard: stamps bounded by the steady clock and the voters' median, the Roughtime check, destructive time steps agreed by a majority"
 
 [dependencies]
+azul-crypto = { workspace = true }
 azlin-proto = { workspace = true }
 azlin-regbase = { workspace = true }
 thiserror = { workspace = true }
-ed25519-dalek = { workspace = true }
-sha2 = { workspace = true }
 
 [dev-dependencies]
 azlin-proto = { workspace = true, features = ["pins"] }

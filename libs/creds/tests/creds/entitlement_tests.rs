@@ -6,13 +6,13 @@
 
 use azlin_cbor::{encode, IntMapBuilder, Value};
 use azlin_creds::{
-    sign_entitlement, verify_entitlement, EntitlementClaims, EntitlementError, SignError,
-    SignOrder, SignedEntitlement, Signer, WireError, ENTITLEMENT_V2, ISSUE_SKEW,
+    sign_entitlement, verify_entitlement, EntitlementClaims, EntitlementError, EntitlementFor,
+    SignError, SignOrder, SignedEntitlement, Signer, WireError, ENTITLEMENT_V3, ISSUE_SKEW,
 };
-use azlin_keys::Entropy;
+use azlin_keys::{Entropy, Secret};
 use azlin_regbase::{
-    AccountId, AccountKind, AnchorSet, DayStart, EntitlementState, Features, KeyWindow, LeaderTime,
-    RegionId, RegionSet, SignatureSet, SignerPublic, SmallText,
+    AccountKind, AnchorSet, DayStart, EntitlementState, Features, KeyWindow, LeaderTime, RegionId,
+    RegionSet, SignatureSet, SignerPublic, SmallText,
 };
 use azlin_seams::ByteCount;
 
@@ -36,7 +36,7 @@ fn features(words: &[&str]) -> Features {
 
 fn claims(issued_day: u64) -> EntitlementClaims {
     EntitlementClaims {
-        account: AccountId::from_bytes([0x11; 16]),
+        whom: EntitlementFor::Account(ACCOUNT),
         kind: AccountKind::Team,
         seats: 25,
         quota: ByteCount::gib(500),
@@ -72,7 +72,7 @@ fn rotated() -> AnchorSet {
         ],
         operator: Vec::new(),
         identity: Vec::new(),
-        map_epoch: 3,
+        from: from_map(3),
     }
 }
 
@@ -86,7 +86,7 @@ fn s9e_09_an_entitlement_round_trips_and_verifies() {
     let signed = sign_entitlement(&a, claims(90), &mut ent()).expect("signs");
     let verified = verify_entitlement(&signed, &rotated(), after(90)).expect("verifies");
     let c = claims(90);
-    assert_eq!(verified.account(), c.account);
+    assert_eq!(verified.whom(), c.whom);
     assert_eq!(verified.kind(), c.kind);
     assert_eq!(verified.seats(), c.seats);
     assert_eq!(verified.quota(), c.quota);
@@ -238,7 +238,7 @@ macro_rules! entitlement_table {
 }
 
 entitlement_table!(entitlement_mutations, entitlement_fields_are_all_listed {
-    account => |c| c.account = AccountId::from_bytes([0xEE; 16]),
+    whom => |c| c.whom = EntitlementFor::who_shows(&Secret::from_bytes([0x5E; 32])),
     kind => |c| c.kind = AccountKind::Business,
     seats => |c| c.seats += 1,
     quota => |c| c.quota = ByteCount::gib(501),
@@ -282,13 +282,13 @@ fn s9e_08_an_entitlements_signature_is_for_its_domain_only() {
     assert_eq!(payload, signed.payload());
     for domain in ALL_DOMAINS {
         let ok = holds(domain, &payload, &a.public(), signed.signature());
-        assert_eq!(ok, *domain == ENTITLEMENT_V2, "under {domain:?}");
+        assert_eq!(ok, *domain == ENTITLEMENT_V3, "under {domain:?}");
     }
-    assert_eq!(<EntitlementClaims as Canonical>::DOMAIN, ENTITLEMENT_V2);
+    assert_eq!(<EntitlementClaims as Canonical>::DOMAIN, ENTITLEMENT_V3);
     // The signature of a credential's or an assertion's domain over the same bytes is not an entitlement's.
     for other in [
-        azlin_creds::CREDENTIAL_V2,
-        azlin_creds::MEMBER_ASSERT_V1,
+        azlin_creds::CREDENTIAL_V3,
+        azlin_creds::MEMBER_ASSERT_V2,
         azlin_creds::CREDENTIAL_CERT_V1,
     ] {
         let sig = a.over(&other, &payload);
@@ -342,10 +342,18 @@ fn s9e_09_the_retention_is_a_whole_number_of_days_and_the_signer_is_checked() {
     );
 }
 
+/// The first field of an entitlement of the fixture's account.
+fn for_the_account() -> Value {
+    Value::Array(vec![
+        Value::Uint(1),
+        Value::Bytes(ACCOUNT.as_bytes().to_vec()),
+    ])
+}
+
 /// The payload map of an entitlement's claims, key by key as the crate writes it.
 fn payload_of(c: &EntitlementClaims) -> IntMapBuilder {
     let mut b = IntMapBuilder::new()
-        .put(1, Value::Bytes(c.account.as_bytes().to_vec()))
+        .put(1, for_the_account())
         .put(2, Value::Text(c.kind.as_str().to_string()))
         .put(3, Value::Uint(u64::from(c.seats)))
         .put(4, Value::Uint(c.quota.get()))
@@ -361,7 +369,7 @@ fn payload_of(c: &EntitlementClaims) -> IntMapBuilder {
 
 /// The bytes of an entitlement around arbitrary payload bytes, signed by `key` and naming it.
 fn signed_bytes(key: &TestKey, payload: &[u8]) -> Vec<u8> {
-    let sig = key.over(&ENTITLEMENT_V2, payload);
+    let sig = key.over(&ENTITLEMENT_V3, payload);
     let id = Value::Bytes(key.public().id().as_bytes().to_vec());
     wrapped(payload, id, sig.as_bytes())
 }
@@ -463,7 +471,7 @@ fn s9e_18_hostile_entitlements_are_refused_never_repaired() {
     );
     for (key, word) in [(8u64, "past_due"), (2, "enterprise")] {
         let mut payload = IntMapBuilder::new()
-            .put(1, Value::Bytes(c.account.as_bytes().to_vec()))
+            .put(1, for_the_account())
             .put(3, Value::Uint(1))
             .put(4, Value::Uint(1))
             .put(5, Value::Uint(1))
@@ -667,4 +675,83 @@ fn s9e3_the_day_of_issue_is_compared_with_the_second_of_the_revocation() {
     );
     let on_day_49 = sign_entitlement(&a, claims(49), &mut ent()).expect("signs");
     assert!(verify_entitlement(&on_day_49, &anchors, after(60)).is_ok());
+}
+
+/// Somebody without an account buys one, and gets an entitlement for whoever shows a secret first. It names
+/// the hash of the secret, so whoever sees the paper on its way cannot use it.
+#[test]
+fn an_entitlement_for_whoever_shows_a_secret_names_its_hash() {
+    let secret = Secret::from_bytes([0x5E; 32]);
+    let whom = EntitlementFor::who_shows(&secret);
+    let mut c = claims(90);
+    c.whom = whom;
+    let signed = sign_entitlement(&signer(41), c, &mut ent()).expect("signs");
+    let verified = verify_entitlement(&signed, &rotated(), after(90)).expect("verifies");
+    assert_eq!(verified.whom(), whom);
+    let bytes = signed.encode().expect("encodes");
+    let shows = |part: &[u8]| bytes.windows(part.len()).any(|window| window == part);
+    let hash = azlin_seams::hash48("azlin-invitation-v1", &[[0x5E; 32].as_slice()]);
+    assert!(shows(hash.as_bytes()), "the hash stands in it");
+    assert!(!shows(&[0x5E; 32]), "the secret does not");
+    for other in [
+        EntitlementFor::who_shows(&Secret::from_bytes([0x5F; 32])),
+        EntitlementFor::Account(ACCOUNT),
+    ] {
+        assert_ne!(other, whom);
+    }
+}
+
+/// The first field says for whom, in one of two ways. The bare account id of the form before is not one of
+/// them, and such a paper is not read: nobody says that its signature is wrong.
+#[test]
+fn an_entitlement_says_for_whom_in_one_of_two_ways() {
+    let a = signer(41);
+    let list = |parts: Vec<Value>| Value::Array(parts);
+    let account = || Value::Bytes(vec![0x11; 16]);
+    let hash = |byte: u8| Value::Bytes(vec![byte; 48]);
+    let made = |whom: Value| {
+        let c = claims(90);
+        let payload = IntMapBuilder::new()
+            .put(1, whom)
+            .put(2, text(c.kind.as_str()))
+            .put(3, Value::Uint(1))
+            .put(4, Value::Uint(1))
+            .put(5, Value::Uint(1))
+            .put(6, Value::Array(vec![text("team")]))
+            .put(8, text("active"))
+            .put(9, Value::Array(vec![Value::Uint(1)]))
+            .put(10, Value::Uint(90 * DAY))
+            .put(11, Value::Uint(1))
+            .build()
+            .expect("a payload");
+        let payload = encode(&payload, &BIG).expect("the payload");
+        SignedEntitlement::decode(&signed_bytes(&a, &payload)).map(|e| e.claims().whom)
+    };
+    assert_eq!(
+        made(list(vec![Value::Uint(1), account()])),
+        Ok(EntitlementFor::Account(ACCOUNT))
+    );
+    assert_eq!(
+        made(list(vec![Value::Uint(2), hash(0xC3)])),
+        Ok(EntitlementFor::FirstWhoShows(
+            azlin_seams::Hash48::from_bytes([0xC3; 48])
+        ))
+    );
+    for (what, whom) in [
+        ("the bare account of the form before", account()),
+        ("a third way", list(vec![Value::Uint(3), account()])),
+        (
+            "a hash where the account belongs",
+            list(vec![Value::Uint(1), hash(0xC3)]),
+        ),
+        (
+            "an account where the hash belongs",
+            list(vec![Value::Uint(2), account()]),
+        ),
+        ("a way without its value", list(vec![Value::Uint(2)])),
+        ("both", list(vec![Value::Uint(1), account(), hash(0xC3)])),
+        ("an empty list", list(vec![])),
+    ] {
+        assert_eq!(made(whom), Err(WireError::Malformed), "{what}");
+    }
 }

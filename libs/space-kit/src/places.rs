@@ -55,13 +55,13 @@ use std::{
 };
 
 use azlin_seams::{hash48, DeviceId, Hash48};
-use azul_crypto::hash::blake3_256;
 use azul_storage::{ByteRange, Drive, DriveError, Limit, Precondition};
 
 use crate::util::{conflict, corrupt, create, hex, read, Result, RECORD_LIMIT};
 
 const PASSED_OVER: &str = "azlin-space-kit place that is passed over v1";
 const FILE_HASH: &str = "azlin-space-kit file of a place v1";
+const COPY_HASH: &str = "azlin-space-kit copy on this device v1";
 /// The most files of one log that are looked at behind a gap, and that one entry says about that they name what never was.
 pub(crate) const LOOKED_AT_MAX: usize = 256;
 /// The most places that were passed over and are looked at again before an entry is added.
@@ -144,8 +144,8 @@ impl Kept {
             return first.lock().unwrap_or_else(PoisonError::into_inner).get(key).cloned();
         }
         let file = std::fs::read(self.folder.as_ref()?.join(key)).ok()?;
-        let (hash, bytes) = file.split_at_checked(32)?;
-        (blake3_256(bytes) == *hash).then(|| bytes.to_vec())
+        let (hash, bytes) = file.split_at_checked(Hash48::LEN)?;
+        (hash48(COPY_HASH, &[bytes]).as_bytes() == hash).then(|| bytes.to_vec())
     }
 
     pub(crate) fn has(&self, key: &str) -> bool {
@@ -165,7 +165,7 @@ impl Kept {
         if let Some(folder) = path.parent() {
             std::fs::create_dir_all(folder)?;
         }
-        std::fs::write(path, [blake3_256(bytes).as_slice(), bytes].concat())?;
+        std::fs::write(path, [hash48(COPY_HASH, &[bytes]).as_bytes().as_slice(), bytes].concat())?;
         Ok(())
     }
 
@@ -183,7 +183,7 @@ impl Kept {
 
     /// Keeps something that this device said in the log `of`, and that is lost because the drive was right, until it is said again.
     pub(crate) fn lose(&self, of: &str, number: u64, bytes: &[u8]) -> Result<()> {
-        self.put(&format!("lost/{of}/{number:012}-{}", file_hash(bytes).get(..8).unwrap_or_default()), bytes)
+        self.put(&format!("lost/{of}/{number:012}-{}", file_hash(bytes)), bytes)
     }
 
     /// What was lost in the log `of`, in its order, each with the key to [`Kept::forget`] it by.
@@ -194,7 +194,7 @@ impl Kept {
     /// Keeps an entry of a space that gives it a key and lies behind a place where two histories part: the key of the history that gives way may be the
     /// one that the index lies under (`Chain::keys_that_gave_way`).
     pub(crate) fn note_key(&self, of: &str, bytes: &[u8]) -> Result<()> {
-        self.put(&format!("keys/{of}/{}", file_hash(bytes).get(..16).unwrap_or_default()), bytes)
+        self.put(&format!("keys/{of}/{}", file_hash(bytes)), bytes)
     }
 
     /// The entries that [`Kept::note_key`] keeps for the space `of`, each with the key to [`Kept::forget`] it by.

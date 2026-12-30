@@ -9,7 +9,7 @@ use azlin_seams::ByteCount;
 use azlin_spaces::RequestRow;
 
 use crate::{
-    count::{Counted, Full, Piece},
+    count::{Counted, Counts, Full, Piece},
     signed::{signed_by, Signed},
 };
 
@@ -24,6 +24,15 @@ pub struct Coming {
     pub first: Option<DropId>,
 }
 
+impl Coming {
+    fn piece(&self) -> Piece {
+        match self.first {
+            None => Piece::First,
+            Some(_) => Piece::Later,
+        }
+    }
+}
+
 /// A piece that came in, as the registry keeps it. The row stays when the bytes are gone, or a sender who
 /// never got his answer would send the same file a second time.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -32,6 +41,18 @@ pub struct DropRow {
     pub what: Coming,
     /// When.
     pub at: LeaderTime,
+    /// Whether it still counts when a device has taken it out.
+    pub counts: Counts,
+}
+
+impl DropRow {
+    /// The numbers of its request when a device took it out. Whoever deletes the bytes writes them in the same
+    /// step.
+    #[must_use]
+    pub fn taken_out(&self, counted: Counted) -> Counted {
+        let length = ByteCount::new(self.what.sent.length);
+        counted.without(self.what.piece(), length, self.counts)
+    }
 }
 
 /// What became of a piece.
@@ -108,32 +129,31 @@ pub fn receive(
     if is_over(row, now) {
         return Received::Refused(Refused::Over);
     }
-    if let Some(writer) = &row.request.writer {
-        match signed_by(writer, &coming.sent, signatures) {
-            Signed::Right => {}
+    let counts = match &row.request.writer {
+        None => Counts::ForGood,
+        Some(writer) => match signed_by(writer, &coming.sent, signatures) {
+            Signed::Right => Counts::WhileItLies,
             Signed::Missing | Signed::Wrong => {
                 return Received::Refused(Refused::NotFromTheSender);
             }
-        }
-    }
-    let piece = match (coming.first, known.first) {
-        (None, _) => Piece::First,
+        },
+    };
+    match (coming.first, known.first) {
+        (None, _) => {}
         // the row that is named has to be a first one, in the same request
         (Some(first), Some(there))
             if there.what.sent.drop == first
                 && there.what.sent.request == coming.sent.request
-                && there.what.first.is_none() =>
-        {
-            Piece::Later
-        }
+                && there.what.first.is_none() => {}
         (Some(_), _) => return Received::Refused(Refused::NoFirst),
-    };
+    }
     let length = ByteCount::new(coming.sent.length);
-    match known.counted.with(piece, length, &row.request) {
+    match known.counted.with(coming.piece(), length, &row.request) {
         Ok(counted) => Received::Now {
             row: DropRow {
                 what: coming,
                 at: now,
+                counts,
             },
             counted,
         },

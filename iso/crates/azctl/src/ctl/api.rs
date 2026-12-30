@@ -31,6 +31,7 @@ pub use super::image::{ImageRow, ImagesDoc, PreparedImage};
 /// The key store a run reads its secrets from, with the gate that unlocks the signing keys only
 /// for an operation that signs ([`Io::with_keyring`]).
 pub use super::keychain::{KeyStore, Keyring, UNLOCK_FOR};
+pub use super::kit::Sheet as KitSheet;
 pub use super::map::UnreadMap;
 /// The cluster-map editor: its view, steps, rules, space and preview (`map_editor`, `map_edit`,
 /// `map_preview`), and what a layout survives, computed here without Turso.
@@ -399,6 +400,28 @@ pub fn setup_map_key_init(io: Io, env: Option<&str>, dry_run: bool) -> Result<Ac
         move |cfg, env, _admitted| async move {
             let ctl = super::ctl_for(&cfg, &env).await?;
             super::setup::map_key_init(&ctl, &env, dry_run).await
+        },
+    )
+}
+
+/// Makes a recovery kit: for a cluster that is about to be founded, with a new root key, or once more for one whose sheet the person typed
+/// in. `copy_user` is the login of the off-site copy that can only read, empty for a cluster without a copy. Its password and the old
+/// sheet come in the run's [`SECRET_VAR`]. The answer is the only place where a new root key is.
+pub fn setup_kit_make(
+    io: Io,
+    env: Option<&str>,
+    cluster: &str,
+    copy_user: &str,
+) -> Result<KitSheet, Failure> {
+    let (cluster, copy_user) = (cluster.to_string(), copy_user.to_string());
+    call(
+        io,
+        env,
+        "setup kit-make",
+        false,
+        move |cfg, env, _admitted| async move {
+            let ctl = super::ctl_for(&cfg, &env).await?;
+            super::kit::make_sheet(&cfg, &ctl, &env, &cluster, &copy_user).await
         },
     )
 }

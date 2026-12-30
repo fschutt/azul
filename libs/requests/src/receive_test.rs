@@ -97,6 +97,7 @@ fn the_id_of_a_file_belongs_to_one_file() {
     let there = DropRow {
         what: whole(sent(1, 100)),
         at: at(NOW),
+        counts: Counts::ForGood,
     };
     let others = [
         Sent {
@@ -184,20 +185,24 @@ fn a_file_from_another_key_stays_outside() {
 /// A film in three pieces is one file. A piece whose first one nobody has seen stays outside.
 #[test]
 fn a_file_of_several_pieces_is_one_file() {
-    let row = request();
+    let mut row = request();
+    row.request.most_bytes = ByteCount::mib(100);
     let two_files = Counted {
         files: 2,
-        bytes: ByteCount::new(10),
+        bytes: ByteCount::mib(1),
     };
-    let (first, counted) = taken(receive(
-        known(&row, two_files),
-        whole(sent(1, 100)),
-        None,
-        at(NOW),
-    ));
-    assert_eq!(counted.files, 3);
+    let long = 4 * 1024 * 1024;
+    let film = receive(known(&row, two_files), whole(sent(1, long)), None, at(NOW));
+    let (first, counted) = taken(film);
+    assert_eq!(
+        counted,
+        Counted {
+            files: 3,
+            bytes: ByteCount::mib(5)
+        }
+    );
     let later = Coming {
-        sent: sent(2, 100),
+        sent: sent(2, long),
         first: Some(drop_id(1)),
     };
     let asked = Known {
@@ -209,7 +214,7 @@ fn a_file_of_several_pieces_is_one_file() {
         counted,
         Counted {
             files: 3,
-            bytes: ByteCount::new(210)
+            bytes: ByteCount::mib(9)
         }
     );
 
@@ -234,11 +239,92 @@ fn a_file_of_several_pieces_is_one_file() {
     };
     let elsewhere = DropRow {
         what: whole(elsewhere),
-        at: at(NOW),
+        ..first
     };
     let asked = Known {
         first: Some(&elsewhere),
         ..known(&row, counted)
     };
     assert_eq!(receive(asked, later, None, at(NOW)), no_first);
+}
+
+/// Somebody puts one file into a request and then pieces of one byte, which are no files.
+#[test]
+fn millions_of_tiny_pieces_do_not_fit_into_a_request() {
+    let mut row = request();
+    row.request.most_bytes = ByteCount::mib(100);
+    let (first, mut counted) = taken(receive(
+        known(&row, Counted::default()),
+        whole(sent(1, 1)),
+        None,
+        at(NOW),
+    ));
+    let mut came = 0;
+    loop {
+        let tiny = Coming {
+            sent: sent(2, 1),
+            first: Some(drop_id(1)),
+        };
+        let asked = Known {
+            first: Some(&first),
+            ..known(&row, counted)
+        };
+        match receive(asked, tiny, None, at(NOW)) {
+            Received::Now { counted: more, .. } => counted = more,
+            other => {
+                assert_eq!(other, Received::Refused(Refused::Full(Full::Bytes)));
+                break;
+            }
+        }
+        came += 1;
+        assert!(
+            came < 100,
+            "a request for 100 MiB takes more than 99 tiny pieces"
+        );
+    }
+    assert_eq!(came, 99);
+}
+
+/// The mail server fills the request of a mailbox. A device takes the mails out, and the next ones come in.
+#[test]
+fn a_mailbox_that_is_emptied_takes_mail_again() {
+    let mail_server = sender(1);
+    let row = request_for(&mail_server);
+    let ask = |mail: u8, counted| {
+        let mail = sent(mail, 300);
+        let signed = signatures(&mail, &mail_server);
+        receive(known(&row, counted), whole(mail), Some(&signed), at(NOW))
+    };
+    let mut counted = Counted::default();
+    let mut mails = Vec::new();
+    for mail in 1..=3 {
+        let (row, more) = taken(ask(mail, counted));
+        mails.push(row);
+        counted = more;
+    }
+    assert_eq!(
+        ask(4, counted),
+        Received::Refused(Refused::Full(Full::Files))
+    );
+    let emptied = mails
+        .iter()
+        .fold(counted, |counted, mail| mail.taken_out(counted));
+    assert_eq!(emptied, Counted::default());
+    assert_eq!(taken(ask(4, mails[0].taken_out(counted))).1, counted);
+}
+
+/// Somebody with the address fills a request, a device empties it, and he waits for that.
+#[test]
+fn a_stranger_does_not_get_the_space_back_by_waiting() {
+    let row = request();
+    let (file, counted) = taken(receive(
+        known(&row, Counted::default()),
+        whole(sent(1, 1_000)),
+        None,
+        at(NOW),
+    ));
+    let emptied = file.taken_out(counted);
+    assert_eq!(emptied, counted);
+    let again = receive(known(&row, emptied), whole(sent(2, 1)), None, at(NOW + 9));
+    assert_eq!(again, Received::Refused(Refused::Full(Full::Bytes)));
 }
