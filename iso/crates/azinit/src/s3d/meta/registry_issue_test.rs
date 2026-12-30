@@ -5,14 +5,14 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Mutex;
 
 use azlin_creds::{
-    verify_credential_bytes, CredError, Credential, InstalledAccount, RefreshFrom, Shown as OnThis,
-    VerifierNow, VerifyRules,
+    verify_credential_bytes, CredError, Credential, InstalledAccount, OwnDevice, RefreshFrom,
+    Shown as OnThis, VerifierNow, VerifyRules,
 };
 use azlin_keys::ChainSeq;
 use azlin_regbase::{
-    sign_hello_proof, AccountId, AccountKind, AccountRole, ClientVersion, CredentialNonce,
-    DayStart, DeviceId, DocumentKey, HelloFrom, MemberId, MemberKind, Place, PolicyEpoch,
-    ProofPurpose, RefusalWord,
+    sign_hello_proof, AccountId, AccountKind, AccountRole, AsksFrom, ClientVersion,
+    CredentialNonce, DayStart, DeviceId, DocumentKey, HelloFrom, MemberId, MemberKind, Place,
+    PolicyEpoch, RefusalWord,
 };
 use azlin_registry::account::{apply_delete, DeleteFacts};
 use azlin_registry::apply::Applied;
@@ -82,21 +82,32 @@ impl Carol {
         ]
     }
 
-    /// `device` asks on the connection `on`, and names the credential that it has.
+    /// `device` asks on the connection `on` for the first time with the credential that it has.
     fn asks_with(&self, device: DeviceId, on: u8, has: Option<CredentialNonce>) -> AskedRefresh {
-        let signed = key_proof(
-            ProofPurpose::Refresh,
-            &self.account,
-            device.as_bytes(),
-            on,
-            &self.key,
-        );
+        self.asks_again(device, on, has, 1)
+    }
+
+    /// The same for the time number `attempt`.
+    fn asks_again(
+        &self,
+        device: DeviceId,
+        on: u8,
+        has: Option<CredentialNonce>,
+        attempt: u32,
+    ) -> AskedRefresh {
+        let from = AsksFrom::Device {
+            device,
+            last: has,
+            attempt,
+        };
+        let signed = key_proof(&from, &self.account, on, &self.key);
         let shown = Shown {
             account: self.account,
             from: RefreshFrom::Device {
                 device,
                 proof: signed.proof,
                 last: has,
+                attempt,
             },
             client: ClientVersion::new(1, 0, 0),
         };
@@ -143,33 +154,35 @@ fn the_laptop_is_out(leader: &Leader, carol: &Carol) {
     device_order(leader, &DeviceCmd::Remove(facts));
 }
 
-fn granted_answer(said: Refreshed) -> RefreshAnswerWire {
-    match said {
+/// The bytes of the credential, and the list of the person's devices.
+fn granted_answer(said: Refreshed) -> (Vec<u8>, Vec<OwnDevice>) {
+    let answer = match said {
         Refreshed::Granted(answer) => RefreshAnswerWire::decode(&answer).unwrap(),
-        Refreshed::Refused(answer) => {
-            panic!("refused: {:?}", RefreshAnswerWire::decode(&answer))
+        Refreshed::Refused(answer) | Refreshed::NotTheNewest(answer) => {
+            panic!("no credential: {:?}", RefreshAnswerWire::decode(&answer))
         }
         Refreshed::NotNow => panic!("nothing was given out"),
+    };
+    match answer {
+        RefreshAnswerWire::Granted {
+            credential, own, ..
+        } => (credential, own),
+        other => panic!("the answer says something else: {other:?}"),
     }
 }
 
 async fn gets(leader: &impl Leads, asked: &AskedRefresh) -> Credential {
-    let answer = granted_answer(refresh(leader, asked).await.unwrap());
-    Credential::decode(&answer.credential.unwrap()).unwrap()
+    let (paper, _) = granted_answer(refresh(leader, asked).await.unwrap());
+    Credential::decode(&paper).unwrap()
 }
 
 /// The word of the refusal. A credential, also one beside a refusal, is a failure of the test.
 async fn no_credential(leader: &impl Leads, asked: &AskedRefresh) -> RefusalWord {
     match refresh(leader, asked).await.unwrap() {
-        Refreshed::Refused(answer) => {
-            let answer = RefreshAnswerWire::decode(&answer).unwrap();
-            assert_eq!(answer.credential, None);
-            assert!(
-                answer.own.is_empty(),
-                "nobody learns whose devices there are"
-            );
-            answer.reason.unwrap()
-        }
+        Refreshed::Refused(answer) => match RefreshAnswerWire::decode(&answer).unwrap() {
+            RefreshAnswerWire::Refused { reason, .. } => reason,
+            other => panic!("a refusal that says something else: {other:?}"),
+        },
         other => panic!("not refused: {other:?}"),
     }
 }
@@ -261,12 +274,11 @@ async fn a_known_device_gets_a_credential_that_only_it_can_show() {
     let leader = Leader::founded().await;
     let carol = Carol::on(&leader, 1);
     let answer = refresh(&leader, &carol.asks_with(carol.laptop, OPEN, None)).await;
-    let answer = granted_answer(answer.unwrap());
-    let own: Vec<DeviceId> = answer.own.iter().map(|device| device.device).collect();
+    let (paper, own) = granted_answer(answer.unwrap());
+    let own: Vec<DeviceId> = own.iter().map(|device| device.device).collect();
     assert_eq!(own.len(), 2);
     assert!(own.contains(&carol.laptop) && own.contains(&carol.phone));
 
-    let paper = answer.credential.unwrap();
     let anchors = leader.look(|rows| rows.anchors()).await.unwrap();
     let on = connection(9);
     let accepted = |key: &DocumentKey| {
@@ -587,7 +599,8 @@ async fn a_lost_answer_is_no_second_computer_and_an_old_credential_is_one() {
     let first = gets(&leader, &carol.asks_with(carol.laptop, OPEN, None)).await;
     let second = gets(&leader, &carol.asks(&first)).await;
     assert_ne!(second.claims().nonce, first.claims().nonce);
-    let third = gets(&leader, &carol.asks(&first)).await;
+    let again = carol.asks_again(carol.laptop, OPEN, Some(first.claims().nonce), 2);
+    let third = gets(&leader, &again).await;
     assert_eq!(
         twice_on(&leader, carol.laptop).await,
         None,
@@ -598,14 +611,45 @@ async fn a_lost_answer_is_no_second_computer_and_an_old_credential_is_one() {
     assert_eq!(twice_on(&leader, carol.laptop).await, None);
 
     let answer = refresh(&leader, &carol.asks(&first)).await.unwrap();
-    let answer = granted_answer(answer);
+    let (_, own) = granted_answer(answer);
     let today = DayStart::of(leader.now());
     assert_eq!(twice_on(&leader, carol.laptop).await, Some(today));
-    let laptop = answer.own.first().unwrap();
+    let laptop = own.first().unwrap();
     assert_eq!(
         (laptop.device, laptop.twice_on),
         (carol.laptop, Some(today))
     );
+}
+
+/// The laptop asks one server, gives up after five seconds and asks another one. The first one gets to its question after all. RED when
+/// that one looks like the question of a copy of the key, or ends the credential that the laptop has just got.
+#[tokio::test]
+async fn a_question_that_comes_late_changes_nothing_and_hears_the_number() {
+    let leader = Leader::founded().await;
+    let carol = Carol::on(&leader, 1);
+    let first = gets(&leader, &carol.asks_with(carol.laptop, OPEN, None)).await;
+    let has = Some(first.claims().nonce);
+    let slow = carol.asks_again(carol.laptop, OPEN, has, 1);
+    // a server that believes that it leads, and does not hear of the second question
+    let behind = Behind::like(&leader, &carol);
+    let second = gets(&leader, &carol.asks_again(carol.laptop, OPEN + 1, has, 2)).await;
+
+    let laptop = carol.laptop;
+    let before = leader.look(move |rows| rows.device(&laptop)).await;
+    let before = before.unwrap();
+    let hears = RefreshAnswerWire::NotTheNewest { attempt: 2 };
+    let hears = Refreshed::NotTheNewest(hears.encode().unwrap());
+    let entries = leader.entries();
+    assert_eq!(refresh(&leader, &slow).await.unwrap(), hears);
+    assert_eq!(leader.entries(), entries, "the rows of the leader say it");
+    assert_eq!(refresh(&behind, &slow).await.unwrap(), hears);
+    assert_eq!(leader.entries(), entries + 1);
+    assert_eq!(behind.papers.written.load(Ordering::SeqCst), 0);
+    let after = leader.look(move |rows| rows.device(&laptop)).await;
+    assert_eq!(after.unwrap(), before);
+
+    gets(&leader, &carol.asks(&second)).await;
+    assert_eq!(twice_on(&leader, carol.laptop).await, None);
 }
 
 /// What an app reaches is not looked up yet, so it gets no credential. An empty list of scopes would be a credential for nothing, and none
@@ -626,13 +670,7 @@ async fn an_app_gets_no_credential_that_reaches_more_than_its_own_spaces() {
         ..Fixture::new().member_row(carol.account, app, AccountRole::Member, MemberState::Active)
     };
     leader.commit(&[Change::PutMember(row)]);
-    let signed = key_proof(
-        ProofPurpose::AppRefresh,
-        &carol.account,
-        app.as_bytes(),
-        OPEN,
-        &carol.key,
-    );
+    let signed = key_proof(&AsksFrom::App(app), &carol.account, OPEN, &carol.key);
     let shown = Shown {
         account: carol.account,
         from: RefreshFrom::App {
