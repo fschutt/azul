@@ -477,9 +477,7 @@ fn boundary_no_request_body_is_read_by_hand() {
 }
 
 /// X-DELTA-NODE-DATA-17: no request body of the admin API is read with a bare `serde_json::from_slice`.
-/// serde reads a derived struct from an ARRAY too, positionally, so `POST /admin/vswitch` with `[null]`
-/// removed the vSwitch (the explicit-null rule of `Patch` held for the object form only), `[true]` was
-/// `/admin/firewall`'s `enabled` and `["d-x", true]` a bucket and `early`. Every body is read through
+/// serde reads a derived struct from an ARRAY too, positionally, so `["d-x", true]` was a bucket and `early`. Every body is read through
 /// `azlin_proto::admin_doc::parse_object`, which takes a JSON object and nothing else; a new route
 /// that reads its body with `from_slice(body)` fails here.
 #[test]

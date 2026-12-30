@@ -385,21 +385,18 @@ fn health_dir_pair() {
 
 // ---- admin-from: the one rule of the admin port's ranges ---------------------------------------
 
-/// The interface `admin-from` (REVIEW28 B2-4, C2-6; ARCH28 RF21, AR4-1 step 6): the REAL producer
-/// (s3d reads a `POST /admin/firewall` body with `firewall_ask` and writes the list into node.toml
-/// with `ConfigRequest::apply`) against the REAL consumer (init's `plan_for` reading that
-/// node.toml). A list s3d takes for a build is a list init applies in full, with nothing said about
-/// it; a list s3d refuses, put into node.toml by hand, opens the admin port to no more than the
+/// The interface `admin-from` (REVIEW28 B2-4, C2-6; ARCH28 RF21, AR4-1 step 6): the rule ([`azlin_proto::netops::AdminFrom`]), by which azctl reads the
+/// list that goes into a node.toml, against the REAL consumer (init's `plan_for` reading that
+/// node.toml). A list the rule takes for a build is a list init applies in full, with nothing said about
+/// it; a list the rule refuses, put into node.toml by hand, opens the admin port to no more than the
 /// rule allows for that build. Mutation checks, written down, not run (the RUN step applies them): leave the
-/// `covers_half` test out of `AdminFrom::parse` (the whole internet is accepted by s3d and the first
+/// `covers_half` test out of `AdminFrom::parse` (the whole internet is accepted and the first
 /// assertion of the refused branch fails), or put `parse_cidr4` back into `plan_for` (a /1 pair
 /// opens the admin port in a release build).
 #[cfg(target_os = "linux")]
 #[test]
 fn admin_from_pair() {
     use crate::init::firewall::plan_for;
-    use crate::s3d::admin::ConfigRequest;
-    use crate::s3d::netops::firewall_ask;
     use azlin_proto::netops::{AdminFrom, Build};
     let strings = |v: &[&str]| -> Vec<String> { v.iter().map(|s| s.to_string()).collect() };
     let seventeen: Vec<String> = (0..17).map(|i| format!("10.{i}.0.0/16")).collect();
@@ -425,42 +422,29 @@ fn admin_from_pair() {
         ),
         ("seventeen ranges", seventeen),
     ];
-    let base = node_toml("[firewall]\nenabled = true\n");
     for (what, list) in &lists {
         for build in [Build::Release, Build::Dev] {
             let release = build == Build::Release;
-            let body = serde_json::json!({"enabled": true, "admin_from": list}).to_string();
             let said = format!("{what} ({build:?})");
-            match firewall_ask(body.as_bytes(), build) {
-                Ok(ask) => {
-                    // s3d takes it: it is written as it is, and init applies exactly that
-                    let written = ConfigRequest {
-                        id: "pair".into(),
-                        firewall: Some(ask.change.clone()),
-                        ..Default::default()
-                    }
-                    .apply(&base)
-                    .expect("node.toml takes the change");
-                    let node = azlin_proto::node_toml::NodeToml::parse(&written).expect("parses");
-                    let plan = plan_for(&node, release);
-                    let rule = AdminFrom::parse(list, build).expect("the rule took it too");
+            let quoted: Vec<String> = list.iter().map(|e| format!("{e:?}")).collect();
+            let text = node_toml(&format!(
+                "[firewall]\nenabled = true\nadmin_from = [{}]\n",
+                quoted.join(", ")
+            ));
+            let node = azlin_proto::node_toml::NodeToml::parse(&text).expect("parses");
+            let plan = plan_for(&node, release);
+            match AdminFrom::parse(list, build) {
+                Ok(rule) => {
                     assert_eq!(plan.admin_from, rule.ranges(), "{said}");
                     assert_eq!(plan.admin_anyone, rule.is_empty(), "{said}");
                     assert!(
                         !plan.warnings.iter().any(|w| w.contains("admin_from")),
-                        "{said}: init says something about a list s3d took: {:?}",
+                        "{said}: init says something about a list the rule took: {:?}",
                         plan.warnings
                     );
                 }
                 Err(_) => {
-                    // s3d refuses it; written by hand, init opens no more than the rule allows
-                    let quoted: Vec<String> = list.iter().map(|e| format!("{e:?}")).collect();
-                    let by_hand = node_toml(&format!(
-                        "[firewall]\nenabled = true\nadmin_from = [{}]\n",
-                        quoted.join(", ")
-                    ));
-                    let node = azlin_proto::node_toml::NodeToml::parse(&by_hand).expect("parses");
-                    let plan = plan_for(&node, release);
+                    // init opens no more than the rule allows
                     let kept: Vec<String> = plan
                         .admin_from
                         .iter()
