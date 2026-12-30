@@ -89,7 +89,7 @@ pub(crate) fn needs(act: &Act) -> Need {
         Act::Drive(DriveAct::Back | DriveAct::OpenNames | DriveAct::CopyRights) => Need::Person,
         Act::Drive(DriveAct::Sheet(_) | DriveAct::Save | DriveAct::Run | DriveAct::Remove | DriveAct::GiveKey | DriveAct::TakeKey | DriveAct::AskBack(_) | DriveAct::BringBack | DriveAct::Tell) => servers(DRIVE),
         Act::Vm(act) => vm(act),
-        Act::Upgrade(UpAct::Ask | UpAct::Go) => servers(ANY),
+        Act::Upgrade(UpAct::Ask | UpAct::Go | UpAct::AskDelete | UpAct::Delete) => servers(ANY),
         Act::Upgrade(UpAct::Open(_) | UpAct::Show | UpAct::Look | UpAct::Tick | UpAct::BackToList | UpAct::Close) => Need::Person,
         Act::Move(MoveAct::Close | MoveAct::CancelBack | MoveAct::BackToReview | MoveAct::Look) => Need::Person,
         Act::Move(_) => servers(ANY),
