@@ -30,6 +30,7 @@ use crate::dispatch::spaces::sealed::{Sealer, Unsound};
 use crate::dispatch::Checks;
 use crate::entries::LogOf;
 use crate::error::StoreError;
+use crate::restore::out::needs_somebody_out;
 use crate::store::RegistryRead;
 
 /// Why a change does not go to the group.
@@ -103,6 +104,9 @@ pub fn look_at(
         Err(why) => return Ok(Err(why.into())),
     }
     let entries: Vec<RawEntry> = sent.into_iter().map(|one| one.raw).collect();
+    if needs_somebody_out(rows, &change.account, &entries)? {
+        return Ok(Err(NotAdded::Rules(RuleSays::SignerRevoked).into()));
+    }
     if let Err(why) = keeps_its_own_program(&entries, client) {
         return Ok(Err(why));
     }

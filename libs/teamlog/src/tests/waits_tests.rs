@@ -11,7 +11,7 @@
 use std::collections::BTreeSet;
 use std::sync::OnceLock;
 
-use azlin_policy::AdminQuorum;
+use azlin_policy::{AdminQuorum, DeviceApproval, PolicyPatch};
 use azlin_regbase::{Place, Way};
 use azlin_seams::{AccountKind, ChainSeq, FakeSets, Span, Stamp};
 
@@ -22,12 +22,12 @@ use super::kit::{
 use super::signed::{
     invite_op, join_op, newest, seen_by, sign_as, trusted, unseen, Shape, SignedKit,
 };
-use crate::admit::{Invalid, Refusal};
+use crate::admit::{Invalid, PolicyReason, Refusal};
 use crate::change::{check_change, BadChange};
 use crate::devices::{DeviceState, EnrolledBy};
 use crate::effects::{Effects, RegistryDelta};
 use crate::members::{KeyStands, MemberState};
-use crate::ops::{AppName, EscrowReason, Op, OpName, Which, Wipe};
+use crate::ops::{AppName, EscrowReason, Op, OpName, PolicyScope, Which, Wipe};
 use crate::order::{who_wins, Standing, Wins};
 use crate::passkeys::PasskeyRefusal;
 use crate::past::Past;
@@ -1205,6 +1205,112 @@ fn an_opening_of_keys_ends_with_one_of_its_two_admins() {
     assert_eq!(kit.state.pending_escrow_opens().count(), 0);
     assert_eq!(ends(&both_stay.wait(wait)), [WaitEnd::Counts]);
     assert_eq!(both_stay.state.pending_escrow_opens().count(), 1);
+}
+
+// ---- the rules of a group -------------------------------------------------------------------------------------
+
+/// The team, with the group "finance" (1), its rules, and the group "invoices" (2) below it.
+fn with_finance(rules: PolicyPatch) -> SignedKit {
+    let mut kit = team();
+    kit.make_group(1, None);
+    kit.make_group(2, Some(1));
+    kit.must(
+        1,
+        Op::PolicySet {
+            scope: PolicyScope::Group(group(1)),
+            patch: rules,
+        },
+    );
+    kit
+}
+
+fn anna_comes_into_invoices(kit: &mut SignedKit) {
+    kit.must(
+        1,
+        Op::GroupMember {
+            group: group(2),
+            member: member(ANNA),
+            present: true,
+        },
+    );
+}
+
+/// The account allows ten devices, and an admin may bring one in. "Finance" allows two, and only the person himself
+/// brings one in.
+#[test]
+fn the_stricter_rules_of_a_group_hold_for_the_devices_of_its_people() {
+    let mut kit = with_finance(PolicyPatch {
+        max_devices_per_member: Some(2),
+        device_approval: Some(DeviceApproval::SelfOnly),
+        ..PolicyPatch::none()
+    });
+    let third = |kit: &SignedKit, who| entry_of(kit, who, device_add_op(ANNA, 90));
+    assert_eq!(kit.verdict(&third(&kit, Who::Phone)), Ok(()));
+    assert_eq!(kit.verdict(&third(&kit, Who::Admin)), Ok(()));
+    anna_comes_into_invoices(&mut kit);
+    assert_eq!(
+        kit.verdict(&third(&kit, Who::Phone)),
+        Err(Refusal::PolicyForbids(PolicyReason::MaxDevices { max: 2 }))
+    );
+    assert_eq!(
+        kit.verdict(&third(&kit, Who::Admin)),
+        Err(Refusal::PolicyForbids(PolicyReason::DeviceApprovalSelfOnly))
+    );
+    // An admin beside her own phone counts for no new set of ways either: it waits as if she had signed alone.
+    let alone = kit.clone().must_push(set_with(&kit, None));
+    let with_an_admin = kit.clone().must_push(set_with(&kit, Some(Who::Admin)));
+    assert_eq!(waits(&with_an_admin), waits(&alone));
+    // Her paper lets her in as before.
+    assert_eq!(kit.verdict(&third(&kit, Who::Paper)), Ok(()));
+}
+
+/// "Finance" asks for ten days before somebody opens the files of one of its people. That also holds when an admin
+/// suspends her first.
+#[test]
+fn the_longer_wait_of_a_group_holds_before_the_files_of_its_people_are_opened() {
+    let days = Span::days(10);
+    let mut kit = with_finance(PolicyPatch {
+        escrow_open_wait: Some(days),
+        ..PolicyPatch::none()
+    });
+    kit.must_with(
+        4,
+        &[PHONE],
+        Op::MemberManaged {
+            member: member(ANNA),
+            managed: true,
+        },
+    );
+    let open = |kit: &mut SignedKit| {
+        let order = Op::EscrowOpen {
+            member: member(ANNA),
+            reason: EscrowReason::LeaverHandover,
+        };
+        let at = kit.stamp();
+        let effects = kit.send_with(3, &[4], order).expect("admitted");
+        let ready = kit.state.pending_escrow_opens().next().expect("it waits");
+        let wait = waits(&effects).expect("it waits");
+        assert_eq!(
+            ready.ready_at,
+            at.checked_add(wait),
+            "both say the same time"
+        );
+        wait
+    };
+    assert_eq!(
+        open(&mut kit.clone()),
+        kit.state.policy().escrow_open_wait,
+        "Anna is not in the group yet"
+    );
+    anna_comes_into_invoices(&mut kit);
+    assert_eq!(open(&mut kit.clone()), days);
+    kit.must(
+        4,
+        Op::MemberSuspend {
+            member: member(ANNA),
+        },
+    );
+    assert_eq!(open(&mut kit), days);
 }
 
 // ---- the end of the account ----------------------------------------------------------------------------------

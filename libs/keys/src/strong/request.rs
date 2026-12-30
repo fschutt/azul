@@ -19,12 +19,11 @@ use azul_crypto::error::CryptoError;
 use azul_crypto::kem::{KemPublic, KemSecret};
 use azul_crypto::policy::Policy;
 use azul_crypto::registry;
-use azul_crypto::sig::VerifyKeys;
 use azul_crypto::SuiteId;
 
-use super::check::Expected;
+use super::check::{Expected, SealedBy};
 use super::{unseal, wrap, Ctx, Holds, Signer, StrongEnvelope, StrongError, Target};
-use crate::ids::{DeviceId, Epoch, KeyId, RequestId};
+use crate::ids::{Epoch, KeyId, RequestId};
 use crate::seam::Entropy;
 
 /// What an envelope with the key of `request` says about itself. `key` is the id of the key that the list of the
@@ -65,17 +64,6 @@ pub fn wrap_request_key(
     inside.extend_from_slice(&key.suite.0.to_be_bytes());
     inside.extend_from_slice(&key.bytes);
     wrap(policy, &Target { to, ctx: &ctx }, &inside, signer, ent)
-}
-
-/// Who sealed the key of a request.
-///
-/// Caller: [`open_request_key`].
-#[derive(Clone, Copy, Debug)]
-pub struct SealedBy<'a> {
-    /// A device that counts now, of an active person of the account to which the space belongs.
-    pub device: &'a DeviceId,
-    /// Its public keys, from the log of its team and never from the message that brought the envelope.
-    pub keys: &'a VerifyKeys,
 }
 
 /// The key to which the files for a request are sealed, and its id.

@@ -56,8 +56,7 @@ pub(super) fn check(
     if let Setting::Is(_) = &change.guests {
         return Err(Refused::TablesNotTaken.into());
     }
-    check_tables(op, bytes.as_deref(), None)
-        .map_err(|why| by_the_rules(&why, by.places))?;
+    check_tables(op, bytes.as_deref(), None).map_err(|why| by_the_rules(&why, by.places))?;
     match op {
         SpaceOp::Rekey { epoch, .. } => {
             let wrong = match table {

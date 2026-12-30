@@ -3,11 +3,11 @@
 
 [package]
 name = "azlin-pay-service"
-version.workspace = true
-edition.workspace = true
-license.workspace = true
-publish.workspace = true
-rust-version.workspace = true
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+publish = false
+rust-version = "1.100"
 description = "The payments of a storage as the server functions of a site: offers, orders, what a payment company sends, and the entitlements"
 
 [lib]
@@ -21,15 +21,15 @@ path = "src/main.rs"
 [dependencies]
 # A function takes its call from azproxy, and reaches a database or a payment company with TLS inside the sandbox.
 azlin-fn = { path = "../../../libs/fn", features = ["https"] }
-azlin-contract = { workspace = true }
-azlin-creds = { workspace = true }
-azlin-keys = { workspace = true, features = ["os-rng"] }
-azlin-proto = { workspace = true }
-azlin-regbase = { workspace = true }
-azlin-token = { workspace = true }
-serde_json = { workspace = true }
+azlin-contract = { path = "../../../libs/contract" }
+azlin-creds = { path = "../../../libs/creds" }
+azlin-keys = { path = "../../../libs/keys", default-features = false, features = ["os-rng"] }
+azlin-proto = { path = "../azlin-proto" }
+azlin-regbase = { path = "../../../libs/regbase" }
+azlin-token = { path = "../azlin-token" }
+serde_json = "1"
 
 [dev-dependencies]
 # The reader of azproxy.json, which says whether azproxy takes the file.
 azlin-sdt = { path = "../../../libs/sdt" }
-azlin-seams = { workspace = true }
+azlin-seams = { path = "../../../libs/seams" }
