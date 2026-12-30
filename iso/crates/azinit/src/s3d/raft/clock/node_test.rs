@@ -145,7 +145,7 @@ async fn a_server_whose_clock_runs_ahead_deletes_nothing() {
 }
 
 /// A server knew the time, purged, and was started again. What it knew is gone with the program. RED when it deletes before it has asked, or
-/// when too few answers do (iso/mutants/TIME-KNOWN-AT-START.patch begins with a clock that is trusted).
+/// when too few answers do (iso/mutants/TIME-KNOWN-AT-START.patch holds the first answers against no earlier ones).
 #[tokio::test]
 async fn after_a_restart_the_gate_is_closed_until_the_time_is_known() {
     let world = World::at_noon();
