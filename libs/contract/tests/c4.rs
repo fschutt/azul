@@ -1384,6 +1384,10 @@ const NOT_SIGNED: &[(&str, &str)] = &[
     ("azlin-registry-state-v1", "hash: the state of the registry"),
     ("azlin-signer-id-v1", "hash: the id of a signing key"),
     (
+        "azlin-box-id-v1",
+        "hash: the id of the key that a server's secrets are sealed to, in the map",
+    ),
+    (
         "azlin-space-entry-hash-v1",
         "hash: an entry of the log of a space",
     ),

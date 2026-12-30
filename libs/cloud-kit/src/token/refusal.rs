@@ -231,7 +231,10 @@ impl Refusal {
     /// The order did not name what it costs now, in the contract's word `price_changed` (409): no order was made.
     #[must_use]
     pub fn is_price_changed(&self) -> bool {
-        matches!(self, Refusal::Checkout(CheckoutRefusal::PriceChanged { .. }))
+        matches!(
+            self,
+            Refusal::Checkout(CheckoutRefusal::PriceChanged { .. })
+        )
     }
 
     /// A redemption's refusal of a token that can never buy a month
