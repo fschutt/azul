@@ -35,6 +35,35 @@ pub(super) fn keep(bundle: &Bundle, place: &Place) {
     }
 }
 
+/// How urgent a release is for this computer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Weight {
+    Ordinary,
+    /// The installed version has a known hole, and the release does not have it. "Skip this version" does not count for it.
+    Security,
+}
+
+impl Release {
+    /// What the list that came with the release says about it, for a computer that has `installed` of the app `app`.
+    #[must_use]
+    pub fn weight(&self, app: &str, installed: &str) -> Weight {
+        let list = self
+            .proof
+            .as_ref()
+            // collapse-ok: the engine has read this list; one without signatures (a test build) names no hole
+            .and_then(|bundle| List::parse(&bundle.list.text).ok());
+        let closes = list.is_some_and(|list| {
+            let holes = list.safe_from(app);
+            holes.has_hole(installed) && !holes.has_hole(&self.version)
+        });
+        if closes {
+            Weight::Security
+        } else {
+            Weight::Ordinary
+        }
+    }
+}
+
 /// Whether a version of an app has a security hole.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Hole {

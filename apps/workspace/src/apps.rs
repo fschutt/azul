@@ -99,6 +99,11 @@ pub(crate) extern "C" fn on_update_all(mut data: RefAny, mut info: CallbackInfo)
     Update::RefreshDom
 }
 
+/// Whether AzWorkspace looks for new versions by itself: for every app that is still updated, whoever installed it.
+pub(crate) fn has_one_to_check(m: &Manager) -> bool {
+    m.apps.iter().any(|a| !a.entry.is_retired())
+}
+
 /// Updates `apps` on the worker, or at once for the invented apps of a scene.
 fn start_update(m: &mut Manager, info: &mut CallbackInfo, app: &RefAny, apps: Vec<(Installed, Option<azul_appkit::update::Release>)>) {
     m.notice.clear();

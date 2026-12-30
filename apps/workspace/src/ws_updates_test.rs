@@ -138,3 +138,25 @@ fn an_app_that_did_not_open_after_its_update_says_so_and_offers_the_version_befo
     m.did_not_open = vec![(key.to_string(), DidNotOpen { version: "9.9.9".into(), ..line })];
     assert!(!has_id(&apps_page(&m, &RefAny::new(0u8)), &format!("workspace-go-back-{key}")));
 }
+
+#[test]
+fn automatic_updates_that_are_off_are_said_and_the_apps_are_checked_all_the_same() {
+    let _words = crate::l10n::in_english();
+    let mut m = manager();
+    assert!(!apps::has_one_to_check(&m), "no app is there");
+    m.apps = sample_installed(1_800_000_000);
+    m.sample_apps = true;
+    let says = |m: &Manager| format!("{:?}", apps_page(m, &RefAny::new(0u8))).contains("Automatic updates are off");
+    for a in &mut m.apps {
+        a.autoupdate = true;
+    }
+    assert!(!says(&m));
+    for a in &mut m.apps {
+        a.autoupdate = false;
+    }
+    assert!(says(&m) && apps::has_one_to_check(&m));
+    for a in &mut m.apps {
+        a.entry = model::entry("azpasswordmanager").expect("still known");
+    }
+    assert!(!says(&m) && !apps::has_one_to_check(&m), "nobody updates these any more");
+}

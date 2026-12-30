@@ -336,6 +336,8 @@ kit-file-not-opened = „{ $path }“ ließ sich nicht öffnen.
 
 ## Der Update-Hinweis (update::app)
 kit-update-banner = Eine neue Version von { $app } ist verfügbar ({ $version }). Jetzt aktualisieren?
+kit-update-banner-fix = { $app } { $version } schließt eine Sicherheitslücke. Jetzt aktualisieren?
+kit-update-banner-fix-elsewhere = { $app } { $version } schließt eine Sicherheitslücke. Sie erhalten die Version über Ihre Paketverwaltung.
 kit-update-now = Jetzt aktualisieren
 kit-update-later = Später
 kit-update-skip = Diese Version überspringen

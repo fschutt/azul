@@ -34,6 +34,7 @@ use azul::{
 use super::{
     audience_for, background_round, install_dir, machine_cohort, manifest_url_for, read_json,
     opened::{self, Report},
+    seen::Weight,
     register, request_apply, same_program, unix_now, AppPaths, ApplyRequest, Audience, AzulEngine,
     InstallKind, Registration, Release, Round, RoundOutcome, Staged, Starting, UpdateEngine, MANAGER_KEY,
 };
@@ -173,7 +174,8 @@ pub fn start(kit_ref: &RefAny, config: &mut AppConfig, key: &'static str) {
                 && paths
                     .staged_file(&s.release.version)
                     .is_some_and(|f| f.exists())
-                && policy.skip_version.as_deref() != Some(s.release.version.as_str())
+                && (s.release.weight(key, version) == Weight::Security
+                    || policy.skip_version.as_deref() != Some(s.release.version.as_str()))
         })
         .map(|s| Offer {
             release: s.release,
@@ -348,12 +350,14 @@ pub fn banner(kit_ref: &RefAny) -> Option<Dom> {
     if unix_now() < u.later_until {
         return None;
     }
+    let weight = offer.release.weight(u.key, u.version);
     let line = if u.note.is_empty() {
         t_args(
-            if u.told {
-                "kit-update-banner-elsewhere"
-            } else {
-                "kit-update-banner"
+            match (weight, u.told) {
+                (Weight::Security, true) => "kit-update-banner-fix-elsewhere",
+                (Weight::Security, false) => "kit-update-banner-fix",
+                (Weight::Ordinary, true) => "kit-update-banner-elsewhere",
+                (Weight::Ordinary, false) => "kit-update-banner",
             },
             &[
                 ("app", Arg::from(u.name)),
@@ -380,7 +384,9 @@ pub fn banner(kit_ref: &RefAny) -> Option<Dom> {
         children.push(button("kit-update-now", "kit-update-now", true, on_update_now));
     }
     children.push(button("kit-update-later", "kit-update-later", false, on_later));
-    children.push(button("kit-update-skip", "kit-update-skip", false, on_skip));
+    if weight == Weight::Ordinary {
+        children.push(button("kit-update-skip", "kit-update-skip", false, on_skip));
+    }
     Some(
         pieces::flex_row(
             "gap: 8px; padding: 4px 10px; flex-shrink: 0; \

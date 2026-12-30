@@ -835,8 +835,8 @@ fn job_finished(m: &mut Manager, kind: JobKind) -> After {
     if installed { After::Load } else { After::Redraw }
 }
 
-/// Every few seconds: the apps' "Update now" requests; with auto-update on for any app, every
-/// app is checked (and what is found staged) once the last check is old enough.
+/// Every few seconds: the apps' "Update now" requests; every app is checked once the last check is old enough. What is found is staged only
+/// for an app with auto-update on.
 extern "C" fn on_tick(mut data: RefAny, mut info: TimerCallbackInfo) -> TimerCallbackReturn {
     let app = data.clone();
     let Some(mut guard) = data.downcast_mut::<Manager>() else {
@@ -852,9 +852,9 @@ extern "C" fn on_tick(mut data: RefAny, mut info: TimerCallbackInfo) -> TimerCal
         let fetching = m.fetching();
         jobs::spawn(&mut info.callback_info, &app, Job::Requests, fetching);
     }
-    // with auto-update on for any app every app is checked once the last check is old enough, whatever page is open
+    // Also with auto-update off everywhere: the person is told of a security fix then, and nothing is installed.
     let due = update::unix_now().saturating_sub(m.last_check_unix) >= CHECK_EVERY_SECS;
-    let wanted = m.apps.iter().any(|a| a.autoupdate && a.is_managed());
+    let wanted = apps::has_one_to_check(m);
     let checks = due && wanted && !m.busy;
     if checks {
         apps::check_all(m, &mut info.callback_info, &app);
