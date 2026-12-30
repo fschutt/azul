@@ -1,5 +1,6 @@
 //! The older heads of a space, a restore, and how long it keeps what was deleted.
 
+use azlin_regbase::SpaceId;
 use azlin_seams::{Hash48, RestoreEpoch};
 use azlin_wire::{
     ids::{HeadNumber, TreeHash},
@@ -7,7 +8,7 @@ use azlin_wire::{
     verbs::*,
 };
 
-use super::{chain, device, head_hash, list, signatures, space, time, Rows, NOW};
+use super::{account, chain, device, head_hash, list, signatures, space, time, Rows, NOW};
 
 /// The record that sets the log of a space back to its entry 4. It is the only row, so it is the root itself and needs no proof.
 pub fn set_back() -> SignedRestore {
@@ -112,5 +113,33 @@ pub(super) fn rows(rows: &mut Rows) {
         rows,
         RetentionSet { space: space() },
         &chain::space_change(),
+    );
+    listing(rows);
+}
+
+fn listing(rows: &mut Rows) {
+    rows.ask(SpaceList {
+        after: Setting::Is(space()),
+    });
+    rows.answer::<SpaceList>("", &SpaceListAnswer { rest: Rest::End });
+    rows.add(
+        "space_list",
+        "body of the answer",
+        &OwnSpaces {
+            spaces: list(vec![
+                OwnSpace {
+                    space: SpaceId::from_bytes([0x02; 16]),
+                    account: account(),
+                    state: SpaceIs::InUse,
+                },
+                OwnSpace {
+                    space: SpaceId::from_bytes([0x03; 16]),
+                    account: account(),
+                    state: SpaceIs::Archived {
+                        since: time(NOW - 60),
+                    },
+                },
+            ]),
+        },
     );
 }
