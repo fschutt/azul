@@ -65,6 +65,8 @@ pub struct Known {
     pub since: LeaderTime,
     /// When it ends.
     pub until: LeaderTime,
+    /// When he had signed in at his company, by the credential. `None`: it says nothing about that.
+    pub signed_in: Option<LeaderTime>,
 }
 
 impl Known {
@@ -89,6 +91,7 @@ impl Known {
             },
             since: credential.issued_at(),
             until: credential.expires_at(),
+            signed_in: credential.sso().map(|sso| sso.auth_time),
         }
     }
 }
@@ -458,6 +461,7 @@ impl Canon for Known {
         self.reach.put(w);
         self.since.put(w);
         self.until.put(w);
+        self.signed_in.put(w);
     }
 
     fn get(r: &mut Reader<'_>) -> Result<Known, CanonError> {
@@ -470,6 +474,7 @@ impl Canon for Known {
             reach: Canon::get(r)?,
             since: Canon::get(r)?,
             until: Canon::get(r)?,
+            signed_in: Canon::get(r)?,
         })
     }
 }
