@@ -40,9 +40,9 @@ impl Rng for Random<'_> {
     }
 }
 
-impl azlin_keys::Entropy for Random<'_> {
-    fn fill(&mut self, out: &mut [u8]) -> Result<(), azlin_keys::EntropyError> {
-        self.0.fill(out).map_err(|EntropyError| azlin_keys::EntropyError::Os)
+impl azlin_seams::Entropy for Random<'_> {
+    fn fill(&mut self, out: &mut [u8]) -> Result<(), azlin_seams::EntropyError> {
+        self.0.fill(out).map_err(|EntropyError| azlin_seams::EntropyError::Os)
     }
 }
 

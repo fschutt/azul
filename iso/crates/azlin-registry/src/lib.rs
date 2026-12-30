@@ -28,6 +28,7 @@
 //! | [`team_rows`] | `TeamRowOf`: the wrapped keys of persons and groups, the notes for new devices, the ways back |
 //! | [`share_rows`] | `ShareRowOf`: the links and the file requests of an account, and the files that came in |
 //! | [`said`] | `Said`: a question of azlin/1 with its bytes, for a row and for an order |
+//! | [`sync_rows`] | `SyncRow`: the heads and logs of a space, what needs an object, what was deleted, locks and holds |
 //! | [`groups`] | `GroupWrite` and `group_changes`: the registry's side of the team log's group entries |
 //! | [`error`] | the typed errors |
 //! | `testkit` | the fixtures and wrappers every lane's tests use (feature `testkit`, and `cfg(test)`) |
@@ -73,6 +74,7 @@ pub mod said;
 pub mod share_rows;
 pub mod space_rows;
 pub mod team_rows;
+pub mod sync_rows;
 
 pub mod account;
 pub mod check;

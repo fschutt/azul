@@ -10,6 +10,7 @@ use azlin_drop::{
 };
 use azlin_regbase::SignerPublic;
 use azlin_requests::{Folder, Mail, PIECE_MOST};
+use serde_json::json;
 
 use crate::{
     engine::{Engine, PassReport, Paths},
@@ -735,7 +736,7 @@ fn an_unknown_suite_in_the_link_seals_nothing_and_deletes_nothing() {
     // The drop file changes to a suite this build does not know, before the verified message is deleted.
     let known = fs::read_to_string(&h.paths.drop_file).unwrap();
     let mut file: serde_json::Value = serde_json::from_str(&known).unwrap();
-    file["key"] = serde_json::json!("AAkA"); // the suite 9, and one byte
+    file["key"] = json!("AAkA"); // the suite 9, and one byte
     fs::write(&h.paths.drop_file, file.to_string()).unwrap();
     h.clock.advance(5);
     let second = h.deliver(b"Subject: second\r\n\r\ny\r\n");
