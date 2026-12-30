@@ -40,6 +40,28 @@ fn a_board_shows_who_is_heard_and_what_rings_and_reads_back() {
 fn another_form_is_not_read() {
     let board = Board { v: FORM + 1, ..Board::default() };
     assert!(Board::parse(&board.to_json()).is_err());
+    let of_an_older_server = r#"{"v":1,"network":"n","servers":[],"alerts":[],"more":[]}"#;
+    assert!(Board::parse(of_an_older_server).unwrap().holes_wait.is_empty());
+}
+
+/// The lookout reads no list while fewer than [`lookout::ONE_BY_ONE`] places are free. A person who does not know that takes the list for whole.
+#[test]
+fn a_room_that_is_full_of_holes_says_that_more_of_them_wait() {
+    let net = Net::new();
+    let desk = net.desk_two();
+    let hole = |number: u64| What::Hole { program: "mail".into(), version: "1.0".into(), id: format!("H-{number}"), is_sure: true, fixed: None };
+    let take = |number: u64| desk.take_alert(&Signed::sign(&alert(&net.two, number, hole(number)), &net.two).unwrap(), NOW).unwrap();
+    let last = (Room::Hole.places() - lookout::ONE_BY_ONE) as u64;
+    for number in 1..=last {
+        take(number);
+    }
+    assert!(Board::of(&desk, NOW).unwrap().holes_wait.is_empty());
+    take(last + 1);
+    let board = Board::of(&desk, NOW).unwrap();
+    assert_eq!(board.holes_wait, ["two"]);
+    assert!(board.lines(NOW).contains(&"* warning  two: more holes are told when the ones here are seen".to_string()), "{:?}", board.lines(NOW));
+    desk.see_all().unwrap();
+    assert!(Board::of(&desk, NOW).unwrap().holes_wait.is_empty());
 }
 
 /// The number of the row is the time at which it came.
@@ -133,11 +155,12 @@ fn boards_of_two_servers_make_one() {
     let row = |id: &str, life| ServerRow { id: id.into(), name: id.into(), life, approved: Approved::NotYet };
     let alert = |id: &str, came_ms: u64, rings: bool| AlertRow { id: id.into(), server: "a".into(), about: "a".into(), at_ms: 1, came_ms, weight: Weight::Critical, kind: "added".into(), room: Room::PortOfRoot, sentence: String::new(), times: 1, line: None, is_seen: !rings, rings };
     let more = |count| MoreRow { id: "a".into(), server: "web1".into(), count, since_ms: NOW, weight: Weight::Critical };
-    let one = Board { v: FORM, network: "n".into(), servers: vec![row("a", Life::ThisServer), row("b", Life::Heard { ms_ago: 1 })], alerts: vec![alert("1", 5, true), alert("2", 9, true)], more: vec![more(3)] };
-    let two = Board { v: FORM, network: "n".into(), servers: vec![row("a", Life::Silent { since_ms: 1 }), row("b", Life::Off)], alerts: vec![alert("1", 4, false)], more: vec![more(312)] };
+    let one = Board { v: FORM, network: "n".into(), servers: vec![row("a", Life::ThisServer), row("b", Life::Heard { ms_ago: 1 })], alerts: vec![alert("1", 5, true), alert("2", 9, true)], more: vec![more(3)], holes_wait: vec!["a".into()] };
+    let two = Board { v: FORM, network: "n".into(), servers: vec![row("a", Life::Silent { since_ms: 1 }), row("b", Life::Off)], alerts: vec![alert("1", 4, false)], more: vec![more(312)], holes_wait: vec!["a".into(), "b".into()] };
     let board = Board::merged(vec![one, two]);
     assert_eq!(board.servers.iter().map(|server| server.life).collect::<Vec<_>>(), [Life::ThisServer, Life::Off]);
     assert_eq!(board.alerts.iter().map(|alert| (alert.id.as_str(), alert.rings, alert.came_ms)).collect::<Vec<_>>(), [("2", true, 9), ("1", false, 4)]);
     assert_eq!(board.more, [more(312)]);
+    assert_eq!(board.holes_wait, ["a", "b"]);
     assert!(board.lines(NOW).contains(&"* critical web1: and 312 more since 2027-01-15 08:00 UTC".to_string()), "{:?}", board.lines(NOW));
 }
