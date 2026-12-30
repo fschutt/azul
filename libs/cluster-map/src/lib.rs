@@ -47,7 +47,6 @@ pub mod endpoints;
     reason = "keys and maps made up for tests: one that cannot be made fails the test"
 )]
 pub mod fixture;
-pub mod group_key;
 pub mod keys;
 pub mod map;
 pub mod mark;
