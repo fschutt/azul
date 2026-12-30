@@ -3,7 +3,7 @@
 
 use azlin_creds::{LinkRef, Scopes};
 use azlin_proto::contract4::native::Status;
-use azlin_regbase::{LogName, Place as PlaceInLog, RequestId};
+use azlin_regbase::{LogName, MemberId, Place as PlaceInLog, RequestId};
 use azlin_registry::check::Places;
 use azlin_registry::dispatch::sync::{HeadDone, SyncReply};
 use azlin_registry::sync_rows::HeadPlace;
@@ -25,7 +25,7 @@ use super::objects::{Reads, WritesObjects};
 use super::*;
 
 /// Who somebody is in his account.
-fn member(guest: &Guest) -> azlin_regbase::MemberId {
+fn member(guest: &Guest) -> MemberId {
     guest.session().unwrap().known.who.member
 }
 
@@ -186,6 +186,34 @@ fn taken() -> SyncReply {
     })
 }
 
+/// Somebody was taken out. The leader knows it, and this server still has what he could do before.
+fn only_the_leader_knows(bed: &Bed, who: MemberId, before: &May) {
+    let mut around = bed.desk.around();
+    around.rights.insert(who, before.clone());
+    around.rights_of_the_leader.insert(who, May::Ended);
+}
+
+/// Bob is taken out of the space. In the same second his program asks another server for a file, which has not heard of it. RED when he gets
+/// one: it can be newer than the entry that took him out. RED too when he hears which files are not there.
+#[tokio::test]
+async fn who_was_taken_out_gets_no_file_over_another_server() {
+    let bed = Bed::new();
+    let guest = bed.laptop().await;
+    let bob = member(&guest);
+    let yes = bed.desk.around().rights[&bob].clone();
+    bed.desk.around().ended = Some(Ended {
+        how: HOW,
+        proof: Bytes::from_static(b"the entries of the list"),
+    });
+    let (kept, _) = bed.store(&guest, HERS, &pack(1_000)).await;
+    assert_eq!(bed.read(&guest, &kept).await.status(), Status::Ok);
+    for name in [kept, name_of(&pack(2_000))] {
+        only_the_leader_knows(&bed, bob, &yes);
+        let got = bed.read(&guest, &name).await;
+        assert_eq!(got.refused(), ended(), "{name:?}");
+    }
+}
+
 /// Bob is taken out of the space. In the same second his program sends a file to another server, which has not heard of it.
 /// The leader has, and he decides. RED when the server that was asked decides: the file, the head and the delete then
 /// count.
@@ -202,12 +230,7 @@ async fn who_was_taken_out_writes_nothing_over_another_server() {
     let (kept, _) = bed.store(&guest, HERS, &pack(1_000)).await;
     let bytes = pack(2_000);
     let upload = bed.upload(&guest, HERS, &bytes).await;
-    // the leader knows, and this server does not yet
-    let out = |bed: &Bed| {
-        let mut around = bed.desk.around();
-        around.rights.insert(bob, yes.clone());
-        around.rights_of_the_leader.insert(bob, May::Ended);
-    };
+    let out = |bed: &Bed| only_the_leader_knows(bed, bob, &yes);
 
     out(&bed);
     let ask = commit(HERS, upload, name_of(&bytes));

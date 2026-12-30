@@ -49,6 +49,7 @@ use crate::s3d::meta::registry::issue::{AskedRefresh, Refreshed};
 use crate::s3d::meta::registry::look::{self, Looked as LookedAt};
 use crate::s3d::meta::registry::member::{AskedPaper, Paper};
 use crate::s3d::meta::registry::right;
+use crate::s3d::meta::registry::row::{AskedRow, RowSays};
 use crate::s3d::meta::registry::visitors::{AskedVisit, Visited};
 use crate::s3d::offsite::journal;
 use crate::s3d::placed::{self, BodyWritten};
@@ -253,6 +254,15 @@ pub trait Store: Send + Sync + 'static {
 
     fn used(&self, bucket: &Bucket) -> impl Future<Output = Result<Used, NodeError>> + Send;
 
+    /// The row of an object for somebody. The leader looks up whether he may see it in the state that the row comes from: this server can be
+    /// behind him, and would show Bob a file that is newer than the entry that took him out.
+    fn row_for(
+        &self,
+        whether: &Whether,
+        place: &Place,
+    ) -> impl Future<Output = Result<RowSays, NodeError>> + Send;
+
+    /// The row of an object for the work of this server: whether an upload counted. It is not for telling anybody what lies there.
     fn row(
         &self,
         place: &Place,
@@ -639,6 +649,10 @@ impl Store for NodeStore {
     async fn used(&self, bucket: &Bucket) -> Result<Used, NodeError> {
         let used = self.node.quota_used(bucket.as_str()).await;
         used.map_err(|why| NodeError::Internal(why.to_string()))
+    }
+
+    async fn row_for(&self, whether: &Whether, place: &Place) -> Result<RowSays, NodeError> {
+        self.node.row_for(&AskedRow::of(whether, place)).await
     }
 
     async fn row(&self, place: &Place) -> Result<Option<ObjectMeta>, NodeError> {

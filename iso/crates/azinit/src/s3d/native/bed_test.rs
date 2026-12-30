@@ -85,6 +85,7 @@ use crate::s3d::map::Signed;
 use crate::s3d::meta::registry::checks::Checker;
 use crate::s3d::meta::registry::issue::{AskedRefresh, Refreshed};
 use crate::s3d::meta::registry::member::{AskedPaper, Paper};
+use crate::s3d::meta::registry::row::RowSays;
 use crate::s3d::meta::registry::visitors::{AskedVisit, Visited};
 use crate::s3d::meta::registry::SqlRegistry;
 use crate::s3d::placed::tests::MemMeta;
@@ -868,6 +869,23 @@ impl Store for Arc<Desk> {
     async fn used(&self, bucket: &Bucket) -> Result<Used, NodeError> {
         self.unread()?;
         Ok(self.holds(&bucket.as_str().parse().unwrap()))
+    }
+
+    async fn row_for(&self, whether: &Whether, place: &Place) -> Result<RowSays, NodeError> {
+        let row = self.row(place).await?;
+        Ok(match (Desk::around(self).leader_may(whether), row) {
+            (May::Yes(_), Some(row)) => RowSays::There(Box::new(row)),
+            (May::Yes(_), None) => RowSays::NotThere,
+            (
+                May::Never
+                | May::Smaller
+                | May::Ended
+                | May::Behind
+                | May::Expired
+                | May::Revoked(_),
+                _,
+            ) => RowSays::RightGone,
+        })
     }
 
     async fn row(&self, place: &Place) -> Result<Option<ObjectMeta>, NodeError> {

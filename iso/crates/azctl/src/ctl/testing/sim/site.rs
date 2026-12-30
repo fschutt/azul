@@ -20,6 +20,7 @@ use azinit::s3d::feed::{Feed, Room};
 use azinit::s3d::map::Signed;
 use azinit::s3d::meta::registry::issue::{AskedRefresh, Refreshed};
 use azinit::s3d::meta::registry::member::{AskedPaper, Paper};
+use azinit::s3d::meta::registry::row::RowSays;
 use azinit::s3d::native::account::{Account, Around, Home, Move};
 use azinit::s3d::native::allowed::{Asker, By, May, Reach, Right, Said, Seen, Whether, Yes};
 use azinit::s3d::native::answer::Ended;
@@ -384,6 +385,23 @@ impl Store for Front {
             .read(move |db| used_in(db, &rows, &bucket))
             .await?;
         used.map_err(|why| NodeError::Internal(why.to_string()))
+    }
+
+    async fn row_for(&self, whether: &Whether, place: &Place) -> Result<RowSays, NodeError> {
+        let row = self.row(place).await?;
+        Ok(match (may(whether), row) {
+            (May::Yes(_), Some(row)) => RowSays::There(Box::new(row)),
+            (May::Yes(_), None) => RowSays::NotThere,
+            (
+                May::Never
+                | May::Smaller
+                | May::Ended
+                | May::Behind
+                | May::Expired
+                | May::Revoked(_),
+                _,
+            ) => RowSays::RightGone,
+        })
     }
 
     async fn row(&self, place: &Place) -> Result<Option<ObjectMeta>, NodeError> {
