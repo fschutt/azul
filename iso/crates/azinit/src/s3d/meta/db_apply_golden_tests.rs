@@ -5,9 +5,20 @@
 //! variant under a higher protocol, since replicas of two releases would otherwise apply the
 //! same entry differently and diverge.
 
-use super::*;
 use azlin_proto::ingest::chunk_id;
 use azlin_proto::placement::liveness::{Liveness, Subject};
+use azlin_regbase::{KeyEpoch, LeaderTime, MetaGroupId};
+use azlin_registry::check::{About, Asker, Whether};
+use azlin_registry::dispatch::Command;
+use azlin_registry::keys::KeyCmd;
+use azlin_registry::rows::{KeyKind, KeyState, RevokeReason};
+use azlin_registry::testkit::filler_signer;
+use azlin_registry::{Change, KeyEpochRow, RegistryStore};
+use openraft::{CommittedLeaderId, LogId};
+
+use super::super::registry::{order, right, SqlRegistry};
+use super::super::sm::apply_batch;
+use super::*;
 
 const B: &str = "b";
 const ROOMY: QuotaCheck = QuotaCheck::Enforce(StoredBytes(u64::MAX));
@@ -16,9 +27,39 @@ const LEADER: u64 = 1;
 
 fn apply_at(db: &mut MetaDb, index: u64, req: &RaftRequest) -> RaftResponse {
     let tx = db.conn.transaction().unwrap();
-    let r = MetaDb::apply_logged(&tx, index, Some(LEADER), req).unwrap();
+    let r = match req {
+        // the state machine takes a batch apart, in one transaction
+        RaftRequest::Batch { requests } => {
+            let entry = LogId::new(CommittedLeaderId::new(1, LEADER), index);
+            RaftResponse::Batch(apply_batch(&tx, &entry, requests, &db.checker).unwrap())
+        }
+        one => MetaDb::apply_logged(&tx, index, Some(LEADER), one, &db.checker).unwrap(),
+    };
     tx.commit().unwrap();
     r
+}
+
+/// The state that `req` applies to: [`setup`]'s, and for an order of the registry a group with a key.
+fn begin(req: &RaftRequest) -> MetaDb {
+    let db = setup();
+    if let RaftRequest::Registry { .. } = req {
+        let key = KeyEpochRow {
+            group: MetaGroupId::FIRST,
+            kind: KeyKind::Identity,
+            epoch: KeyEpoch::FIRST,
+            public: filler_signer(1),
+            cert: None,
+            not_before: LeaderTime::from_secs(10),
+            not_after: LeaderTime::from_secs(1_000),
+            state: KeyState::Active,
+            failure: None,
+            sealed: Vec::new(),
+        };
+        SqlRegistry::new(&db.conn)
+            .commit(&[Change::PutKeyEpoch(key)])
+            .unwrap();
+    }
+    db
 }
 
 fn loc(seed: u8) -> Locator {
@@ -434,7 +475,46 @@ fn examples() -> Vec<(&'static str, RaftRequest)> {
                 k: 1,
             },
         ),
+        (
+            "batch",
+            RaftRequest::Batch {
+                requests: vec![
+                    put("one of two", 40),
+                    RaftRequest::Delete {
+                        bucket: B.into(),
+                        key: "k".into(),
+                        at: 41,
+                        if_match: None,
+                    },
+                ],
+            },
+        ),
+        ("registry", key_revoked()),
+        ("asked", right::asked(&anybody(), put("asked", 40))),
     ]
+}
+
+/// The identity key of the group is stolen.
+fn key_revoked() -> RaftRequest {
+    let order = Command::GroupKey(KeyCmd::Revoke {
+        kind: KeyKind::Identity,
+        epoch: KeyEpoch::FIRST,
+        reason: RevokeReason::Operator,
+    });
+    let mut request = order::request(&order);
+    if let RaftRequest::Registry { at, .. } = &mut request {
+        *at = 40;
+    }
+    request
+}
+
+/// A question that everybody may ask.
+fn anybody() -> Whether {
+    Whether {
+        asker: Asker::Stranger,
+        right: Right::Anybody,
+        about: About::Account,
+    }
 }
 
 /// The tables that are not state of the log but counters derived from it: `bucket_retained` is
@@ -471,6 +551,10 @@ fn digest(db: &MetaDb, resp: &RaftResponse) -> String {
             .map(|r| r.unwrap())
             .collect();
         rows.sort();
+        // a table that the registry got later says nothing about an entry that does not touch it
+        if rows.is_empty() && t.starts_with("reg_") {
+            continue;
+        }
         h.update(t.as_bytes());
         for r in rows {
             h.update(r.as_bytes());
@@ -494,7 +578,7 @@ fn rf12_pin_c06_every_raft_entry_variant_applies_as_its_pinned_digest() {
     seen.dedup();
     assert_eq!(
         seen,
-        (0..=28).collect::<Vec<_>>(),
+        (0..=31).collect::<Vec<_>>(),
         "one example of every variant"
     );
     let golden: Vec<(String, String)> = include_str!("raft_apply_golden.txt")
@@ -508,7 +592,7 @@ fn rf12_pin_c06_every_raft_entry_variant_applies_as_its_pinned_digest() {
     let mut changed = Vec::new();
     let mut missing = Vec::new();
     for (name, req) in &examples {
-        let mut db = setup();
+        let mut db = begin(req);
         let resp = apply_at(&mut db, 100, req);
         let got = digest(&db, &resp);
         match golden.iter().find(|(n, _)| n == name) {
@@ -551,16 +635,16 @@ fn rf12_pin_c06_every_raft_entry_variant_applies_as_its_pinned_digest() {
 /// on a refusal or on nothing to do, so their apply was not pinned at all).
 #[test]
 fn c06_every_example_but_noop_does_real_work() {
-    let noop = {
-        let mut db = setup();
-        let r = apply_at(&mut db, 100, &RaftRequest::Noop);
-        digest(&db, &r)
-    };
     for (name, req) in examples() {
         if matches!(req, RaftRequest::Noop) {
             continue;
         }
-        let mut db = setup();
+        let noop = {
+            let mut db = begin(&req);
+            let r = apply_at(&mut db, 100, &RaftRequest::Noop);
+            digest(&db, &r)
+        };
+        let mut db = begin(&req);
         let r = apply_at(&mut db, 100, &req);
         assert_ne!(digest(&db, &r), noop, "{name} ({r:?}) does nothing");
         assert!(
@@ -574,6 +658,7 @@ fn c06_every_example_but_noop_does_real_work() {
                     | RaftResponse::InvalidPart
                     | RaftResponse::EntityTooSmall
                     | RaftResponse::NoSuchSession
+                    | RaftResponse::RightGone
             ),
             "{name}: a refusal ({r:?}) pinned as its example"
         );
