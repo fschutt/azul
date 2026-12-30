@@ -70,7 +70,7 @@ impl Look<'_> {
     fn still_shares(&self, account: AccountId) -> Result<(), No> {
         match self.open_to(account)? {
             OpenTo::All => Ok(()),
-            OpenTo::KeptSpaces | OpenTo::Nobody => Err(No::Is(May::Never)),
+            OpenTo::KeptSpaces | OpenTo::WaysBack | OpenTo::Nobody => Err(No::Is(May::Never)),
         }
     }
 

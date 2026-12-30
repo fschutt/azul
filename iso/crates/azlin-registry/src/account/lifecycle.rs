@@ -127,11 +127,19 @@ pub enum Detail {
     Marked,
     /// The operator released the archive mark.
     Released,
+    /// The operator closed the account for everybody.
+    Closed,
+    /// The operator opened it again.
+    Reopened,
+    /// The operator blocked one link of the account.
+    LinkBlocked,
+    /// The operator let it open again.
+    LinkUnblocked,
 }
 
 impl Detail {
     /// Every detail, in declaration order.
-    pub const ALL: [Detail; 11] = [
+    pub const ALL: [Detail; 15] = [
         Detail::Plain,
         Detail::Unpaid,
         Detail::Paid,
@@ -143,6 +151,10 @@ impl Detail {
         Detail::LinksOn,
         Detail::Marked,
         Detail::Released,
+        Detail::Closed,
+        Detail::Reopened,
+        Detail::LinkBlocked,
+        Detail::LinkUnblocked,
     ];
 
     /// The word of the detail: lower-case snake case, or the empty text for [`Detail::Plain`].
@@ -159,6 +171,10 @@ impl Detail {
             Detail::LinksOn => "links_on",
             Detail::Marked => "marked",
             Detail::Released => "released",
+            Detail::Closed => "closed",
+            Detail::Reopened => "reopened",
+            Detail::LinkBlocked => "link_blocked",
+            Detail::LinkUnblocked => "link_unblocked",
         }
     }
 }
