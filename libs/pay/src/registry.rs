@@ -707,7 +707,8 @@ pub struct ProviderSpec {
     pub legal_name: &'static str,
     /// Where the provider's own pages may be (its hosted page, 3-D Secure).
     pub origins: &'static [Origin],
-    /// Where Azlin's pages for it live: its fields page, the return pages, the bridge.
+    /// Where Azlin's pages for it live: its fields page, the return pages, the bridge. Another
+    /// operator has them on his own site ([`crate::offer::OfferedProvider::pages`]).
     pub pages: Origin,
     /// The path of its hosted-fields page on `pages` (`None`: no popover).
     pub fields: Option<&'static str>,
@@ -723,13 +724,6 @@ impl ProviderSpec {
     #[must_use]
     pub fn method(&self, method: Method) -> Option<&'static MethodSpec> {
         self.methods.iter().find(|m| m.method == method)
-    }
-
-    /// Whether `url` is one of Azlin's pages for this provider (its fields page, a return page,
-    /// the bridge).
-    #[must_use]
-    pub fn on_pages(&self, url: &WebUrl) -> bool {
-        self.pages.matches(url)
     }
 
     /// Whether `url` is one of the provider's own pages.

@@ -134,7 +134,7 @@ fn said(text: &str) -> String {
 /// Whether `url` is `provider`'s fields page.
 fn is_fields_page(provider: &OfferedProvider, url: &WebUrl) -> bool {
     provider.fields_page.is_some()
-        && provider.spec.on_pages(url)
+        && provider.on_pages(url)
         && url
             .path()
             .starts_with(&format!("{FIELDS_PREFIX}{}/", provider.spec.id))
@@ -262,7 +262,8 @@ impl Created {
         let surface = Surface::parse(surface, choice, look)?;
         let returns = returns_over(
             choice.provider.returns.clone(),
-            choice.provider.spec,
+            choice.provider.spec.id,
+            &choice.provider.pages,
             &answer["return"],
             &mut Vec::new(),
         );
