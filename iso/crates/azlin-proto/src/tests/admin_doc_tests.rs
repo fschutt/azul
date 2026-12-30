@@ -498,6 +498,7 @@ fn full_status() -> NodeAdminStatus {
             }],
         },
         shape: vec!["dev-poll-interval".into(), "intervals-dev".into()],
+        meta_log: Some(full_meta_log()),
     }
 }
 
@@ -525,6 +526,8 @@ fn rf1_the_node_status_reads_back_whole_and_refuses_a_field_it_does_not_have() {
         ("/fault_state/disks/azlin-data1", "touched"),
         ("/heartbeat", "last_beat"),
         ("/heartbeat/signals_failing/0", "since"),
+        ("/meta_log", "voters"),
+        ("/meta_log/stuck", "term"),
     ] {
         let mut extra = wire.clone();
         let at = if path.is_empty() {
@@ -583,6 +586,16 @@ fn how_a_node_stands_to_its_log_reads_back_whole() {
     let wire = serde_json::to_value(&unread).unwrap();
     assert_eq!(wire["passed_over"], json!(null));
     assert_eq!(serde_json::from_value::<MetaLog>(wire).unwrap(), unread);
+}
+
+/// A node of an older release writes no word about its log. That reads as "not known", so AzCtl does not count it among those that have
+/// not applied an entry.
+#[test]
+fn a_status_without_a_word_about_the_log_reads_as_not_known() {
+    let mut wire = serde_json::to_value(full_status()).unwrap();
+    assert!(wire.as_object_mut().unwrap().remove("meta_log").is_some());
+    let old: NodeAdminStatus = serde_json::from_value(wire).unwrap();
+    assert_eq!(old.meta_log, None);
 }
 
 /// The answers to the operator's orders about an entry, word for word: an AzCtl of another release reads them.

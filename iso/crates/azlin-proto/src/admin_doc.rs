@@ -802,6 +802,10 @@ pub struct NodeAdminStatus {
     /// REVIEW28 X-AR4-10). A node of an older release has none to show.
     #[serde(default)]
     pub shape: Vec<String>,
+    /// How it stands to the log of its metadata group. None: a node of an older release, or one that keeps no notes about entries. AzCtl
+    /// takes that as "no answer".
+    #[serde(default)]
+    pub meta_log: Option<MetaLog>,
 }
 
 /// `GET /admin/status` `heartbeat` (ARCH28 AR3-7, REVIEW28 X-AR3-D18): the node's report to the
@@ -2318,6 +2322,10 @@ routes! {
     OffsiteRestore = "POST" "/admin/offsite/restore";
     /// `POST /admin/snapshot`.
     Snapshot = "POST" "/admin/snapshot";
+    /// `POST /admin/meta/skip`: the operator signed that one entry of the metadata group is passed over ([`MetaSkipRequest`], [`MetaSkipAnswer`]).
+    MetaSkip = "POST" "/admin/meta/skip";
+    /// `POST /admin/meta/retry`: the node tries the entry again that it leaves alone ([`LogEntryName`], [`MetaRetryAnswer`]).
+    MetaRetry = "POST" "/admin/meta/retry";
     /// `POST /admin/fault`: the test hooks ([`FaultRequest`]); a node without them answers 404.
     Fault = "POST" "/admin/fault";
     /// `GET /admin/events`: the pending events, read and not taken.

@@ -37,6 +37,7 @@ use hyper::{Request, Response, StatusCode};
 use serde_json::json;
 
 use super::admin::{self, AdminError, ConfigRequest};
+use super::raft::stops_door;
 use super::Node;
 use crate::util::now;
 use azlin_proto::units::{ByteSize, Millis, NodeClock, Secs, UnixSecs};
@@ -335,6 +336,7 @@ pub async fn admin_status(node: &Node) -> NodeAdminStatus {
         .unwrap_or_else(|p| p.into_inner())
         .clone();
     let signals_failing = signal_health().failing();
+    let meta_log = node.raft.meta_log().await;
     NodeAdminStatus {
         node_id: node.node_id,
         name: node.name.clone(),
@@ -433,6 +435,7 @@ pub async fn admin_status(node: &Node) -> NodeAdminStatus {
         },
         heartbeat: HeartbeatStatus { signals_failing },
         shape: node.shape.clone(),
+        meta_log,
     }
 }
 
@@ -1552,6 +1555,12 @@ async fn dispatch(
                 "text/plain",
             ),
         },
+        // the operator's two orders about an entry of the metadata group that stops this node
+        Some(Route::MetaSkip) => {
+            let map = node.control.map().map(AsRef::as_ref);
+            disk_answer(stops_door::skip(&node.raft, map, now(), &body).await)
+        }
+        Some(Route::MetaRetry) => disk_answer(stops_door::retry(&node.raft, &body).await),
         Some(Route::Fault) if node.control.test_hooks() => {
             // a field the request does not know is refused: a misspelled fault is an error, not
             // a no-op that lets a scenario pass with nothing injected (ARCH27 K13)
