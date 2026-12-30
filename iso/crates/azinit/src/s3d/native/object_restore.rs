@@ -122,8 +122,12 @@ pub(super) async fn object_verify<S: Store>(
     let ObjectVerifyBody { names } = reply::read(body, ObjectVerifyBody::MOST).await?;
     // half of the time: the whole answer has to be out before the client gives up
     let end = End::after(allowed.rules().answer / 2);
-    let healths = stream::iter(names.as_slice())
-        .map(|name| end.or(NO_ANSWER, health(&allowed, name)))
+    // None of these begins before the stream asks for it. They stand in a list because the compiler cannot see that a stream with a closure over
+    // borrowed names may move to another thread.
+    let looks = names.as_slice().iter();
+    let looks = looks.map(|name| end.or(NO_ANSWER, health(&allowed, name)));
+    let looks: Vec<_> = looks.collect();
+    let healths = stream::iter(looks)
         .buffered(AT_A_TIME)
         .collect::<Vec<ObjectHealth>>()
         .await;

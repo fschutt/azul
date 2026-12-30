@@ -383,7 +383,7 @@ fn an_invitation_into_an_account_opens_no_account_of_ones_own() {
     let storage = storage.to_string();
     let account = format!("{storage}&account={}", "0f".repeat(16));
     let from_anna = format!("{account}&person={}", "3c".repeat(50));
-    let from_the_operator = format!("{storage}&invite={}", "5e".repeat(32));
+    let from_the_operator = format!("{storage}&invite={}&kind=personal", "5e".repeat(32));
     let mut found = Vec::new();
     for text in [&storage, &account, &from_anna, &from_the_operator] {
         let mut page = Picker::new();

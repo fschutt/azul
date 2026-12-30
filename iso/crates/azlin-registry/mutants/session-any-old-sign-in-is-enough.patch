@@ -1,0 +1,15 @@
+# row: session-any-old-sign-in-is-enough
+# why: somebody signed in at his company a year ago and left it since, and still gets credentials
+# killers: azlin-registry:s9b_13_a_sign_in_at_the_company_has_to_be_fresh,
+#   azlin-registry:the_strictest_rule_counts
+diff --git a/iso/crates/azlin-registry/src/session/rules.rs b/iso/crates/azlin-registry/src/session/rules.rs
+--- a/iso/crates/azlin-registry/src/session/rules.rs
++++ b/iso/crates/azlin-registry/src/session/rules.rs
+@@ -185,6 +185,6 @@
+     };
+     match now.elapsed_since(facts.auth_time) {
+         Some(age) if age <= max_age => Ok(facts),
+-        Some(_) | None => Err(RefreshRefusal::SsoStale),
++        Some(_) | None => Ok(facts),
+     }
+ }

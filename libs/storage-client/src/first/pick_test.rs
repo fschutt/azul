@@ -1,7 +1,8 @@
 use azlin_cluster_map::{
-    address::InvitedAddress,
+    address::InvitationSecret,
     names::{LinkId, RootId},
 };
+use azlin_seams::AccountKind;
 
 use super::*;
 
@@ -35,7 +36,13 @@ fn a_text_that_was_clicked_on_connects_nobody() {
 fn an_invitation_does_not_get_into_a_log() {
     let secret = InvitationSecret::from_bytes([0xe7; 32]);
     let storage = address(1);
-    let text = InvitedAddress { storage, secret }.to_string();
+    let kind = AccountKind::Personal;
+    let text = InvitedAddress {
+        storage,
+        secret,
+        kind,
+    }
+    .to_string();
     let digits = "e7".repeat(4);
     assert!(text.contains(&digits), "{text}");
     let mut page = Picker::new();
@@ -142,14 +149,13 @@ fn the_account_in_a_text_is_there_for_the_next_step() {
 #[test]
 fn the_secret_of_an_invitation_is_there_for_the_next_step() {
     let mut page = Picker::new();
-    let text = format!("{}&invite={}", address(1), "c4".repeat(32));
+    let text = format!("{}&invite={}&kind=family", address(1), "c4".repeat(32));
     let _ = page.on(Event::Opened(text));
     assert_eq!(page.invitation(), None, "nobody has pressed the button");
     assert_eq!(page.on(Event::Connect), Some(Work::Meet(question(1, 1))));
-    assert_eq!(
-        page.invitation(),
-        Some(InvitationSecret::from_bytes([0xc4; 32]))
-    );
+    let invited = page.invitation().expect("an invitation");
+    assert_eq!(invited.secret, InvitationSecret::from_bytes([0xc4; 32]));
+    assert_eq!(invited.kind, AccountKind::Family);
     assert_eq!(page.account(), None);
     let _ = page.on(Event::Back);
     let _ = page.on(Event::Typed(address(1).to_string()));

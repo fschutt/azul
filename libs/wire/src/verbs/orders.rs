@@ -6,6 +6,7 @@
 use azlin_contract::native::{Right, Verb};
 
 use crate::{
+    bad::Bad,
     body::BodyLength,
     ids::DeskSalt,
     limits::NODE_ANSWER_MOST,
@@ -31,7 +32,7 @@ choice! {
         /// Only the `salt` of the desk, out of which his program works out the number of the desk that an order has to name.
         1 WhoAreYou,
         /// The body is the signed order (`azlin_orders::Sealed`), so many bytes, and right behind it the file of the order, so many bytes. An order
-        /// without a file says 0.
+        /// without a file says 0, and one for [`OrderDesk::Machine`] never has one.
         2 CarryOut { order: OrderLength, file: OrderFileLength },
     }
 }
@@ -42,6 +43,9 @@ header! {
     /// Anybody can ask this, because the order proves itself. So the server reads the order first, at most 64 KiB, and looks at the signature, the desk and
     /// the number. Only when all three are right it reads the file, whose hash and length stand in the order. Example: a stranger says that 3 MiB follow
     /// behind an order that he made up. The server has read a few KiB when it says no, and never holds the rest.
+    ///
+    /// The storage cannot look at an order for the machine, it only passes it on. So no file may follow there: the storage would have to hold it for
+    /// every stranger.
     NodeOrder {
         1 must desk: OrderDesk,
         2 must what: OrderAsk,
@@ -82,6 +86,18 @@ impl Ask for NodeOrder {
         match self.what {
             OrderAsk::WhoAreYou => BodyLength::None,
             OrderAsk::CarryOut { order, file } => BodyLength::Exactly(order.get() + file.get()),
+        }
+    }
+
+    fn check(&self) -> Result<(), Bad> {
+        match (self.desk, self.what) {
+            (OrderDesk::Machine, OrderAsk::CarryOut { file, .. }) if file.get() > 0 => {
+                Err(Bad::NotAllowed { field: "file" })
+            }
+            (
+                OrderDesk::Store | OrderDesk::Machine,
+                OrderAsk::WhoAreYou | OrderAsk::CarryOut { .. },
+            ) => Ok(()),
         }
     }
 }

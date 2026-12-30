@@ -10,6 +10,7 @@
 //! - [`endpoints`]: where a server finds the operator's databases, and with which token.
 //! - [`address`]: the `azlin://` text and the DNS records by which a new device finds the cluster.
 //! - [`open`]: the same question for a program that holds nothing but bytes: an app that asked a server for the map.
+//! - [`time_servers`]: whom the servers ask for the time.
 //! - [`prices`]: which map keys may sign the prices that an app shows, and which one it has seen before.
 //!
 //! **What a reader can rely on.** A map counts only when a map key signed it for which the root key vouches, and the reader knows the
@@ -55,6 +56,7 @@ pub mod open;
 pub mod prices;
 pub mod seeds;
 pub mod sign;
+pub mod time_servers;
 
 /// The placement groups: a piece belongs to the group that the low 14 bits of its hash name. Fixed: another number moves every
 /// piece.
