@@ -76,6 +76,7 @@ impl Shards for Keeps {
             blake3: *blake3::hash(&bytes).as_bytes(),
             chunk_len: None,
             chunk_blake3: None,
+            written_at: azlin_proto::units::UnixSecs::new(0),
             header_epoch: None,
         };
         Ok((GetReply::Found(info), bytes))
