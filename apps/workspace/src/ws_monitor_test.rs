@@ -1,5 +1,5 @@
 use azworkspace_core::{
-    admin_model::{sample, Lock, TakesOrders},
+    admin_model::{sample, KeyOpens, Lock, TakesOrders},
     limits::Limits,
     metrics::{alerts::AlertState, dump, Key, Kind, Limits as MetricLimits, Store},
     server_orders::{Known, Number, ServerId},
@@ -36,7 +36,7 @@ fn window_on(door: SampleDoor) -> (Ws, Arc<SampleDoor>) {
     let mut ws = window();
     let door = Arc::new(door);
     ws.workspace.servers[0].key = Some(made_key());
-    ws.workspace.servers[0].orders = TakesOrders::Yes { known: Known { server: ServerId([7; 32]), last: Number::new(1), changed: Number::NONE }, lock: Lock::Open, opens: azworkspace_core::server_orders::accounts::Opens::Shell };
+    ws.workspace.servers[0].orders = TakesOrders::Yes { known: Known { server: ServerId([7; 32]), last: Number::new(1), changed: Number::NONE }, lock: Lock::Open, opens: KeyOpens::Shell };
     ws.services.door = door.clone();
     ws.monitor.invented = false;
     (ws, door)
@@ -144,9 +144,22 @@ fn a_server_that_takes_no_orders_is_left_alone_and_the_page_says_why() {
 #[test]
 fn a_look_is_saved_when_a_server_turned_out_to_be_another_one() {
     let (mut ws, _) = window_on(SampleDoor::default());
-    ws.workspace.servers[0].orders = TakesOrders::Yes { known: Known { server: ServerId([8; 32]), last: Number::new(1), changed: Number::NONE }, lock: Lock::Open, opens: azworkspace_core::server_orders::accounts::Opens::Shell };
+    ws.workspace.servers[0].orders = TakesOrders::Yes { known: Known { server: ServerId([8; 32]), last: Number::new(1), changed: Number::NONE }, lock: Lock::Open, opens: KeyOpens::Shell };
     let job = look_job(&ws, now(), true).expect("a look");
     assert!(apply(&mut ws, run(job)).save);
+}
+
+#[test]
+fn a_shell_that_a_script_left_open_is_closed_after_a_look() {
+    let (mut ws, door) = window_on(SampleDoor::default());
+    ws.workspace.servers[0].orders = TakesOrders::Yes { known: Known { server: ServerId([7; 32]), last: Number::new(1), changed: Number::NONE }, lock: Lock::Open, opens: KeyOpens::ShellForAScript };
+    let job = look_job(&ws, now(), true).expect("a look");
+    let mut next = apply(&mut ws, run(job));
+    assert_eq!(next.jobs.len(), 1);
+    let answer = crate::ws_jobs::run(next.jobs.remove(0), &ws.limits);
+    let _next = crate::ws_jobs::apply(&mut ws, answer);
+    assert_eq!(crate::ws_orders::opens_noted(&ws, &ws.workspace.servers[0].id), KeyOpens::OnlyOrders);
+    assert_eq!(door.ssh_keys().last().map(|(what, ..)| *what), Some("opens only orders"));
 }
 
 #[test]
@@ -397,7 +410,7 @@ fn the_values_of_a_panel_are_offered_as_csv_to_copy_or_to_save() {
     assert!(shown.text.starts_with("time,series,value,unit"));
     assert!(shown.text.lines().count() > 100);
     reduce(&mut ws, MonitorAct::ExportCopy, &mut out);
-    assert!(out.iter().any(|e| matches!(e, Effect::Copy(text) if *text == shown.text)));
+    assert!(out.iter().any(|e| matches!(e, Effect::CopySays(text, _) if *text == shown.text)));
     reduce(&mut ws, MonitorAct::ExportSave, &mut out);
     assert!(out.iter().any(|e| matches!(e, Effect::SaveAs { name, text } if *name == shown.file && *text == shown.text)));
 }

@@ -571,3 +571,36 @@ fn az_p2_each_method_keeps_the_charge_it_makes_whatever_the_offers_price() {
         assert_eq!(sepa.charge, None, "half a charge is no charge");
     }
 }
+
+/// RED when somebody who pays another operator sees no card field, or is shown the page of a stranger for her card.
+#[test]
+fn a_site_shows_its_own_pages_and_no_others() {
+    let host = "pay.example.com";
+    let site = OfferContext::of_site(host).expect("a name of a host");
+    let offer = |ctx: &OfferContext, page: Value, ok: &str| {
+        let text = json!({"offers": [{"provider": "stripe", "fields_page": page,
+                                      "return": {"success": ok}, "methods": [stripe_card(json!({}))]}]});
+        Offer::parse(&text.to_string(), ctx).expect("an offer").providers.remove(0)
+    };
+    let own = format!("https://{host}/fields/stripe/v1");
+    let stripe = offer(&site, json!(own), &format!("https://{host}/return/thanks"));
+    assert_eq!(stripe.fields_page, WebUrl::parse(&own).ok());
+    assert_eq!(stripe.methods[0].surfaces[0], SurfaceKind::PopoverFields);
+    let thanks = WebUrl::parse(&format!("https://{host}/return/thanks?id=1")).unwrap();
+    assert_eq!(stripe.return_kind(&thanks), Some(ReturnKind::Success));
+    assert!(!stripe.allows(&thanks), "it is no page of the payment company");
+
+    // a page of another host is none of this site, the one of the registry included
+    for page in ["https://pay.azlin.io/fields/stripe/v1", "https://evil.example/fields/stripe/v1"] {
+        let stripe = offer(&site, json!(page), "https://pay.azlin.io/return/other");
+        assert_eq!(stripe.fields_page, None, "{page}");
+        let elsewhere = WebUrl::parse("https://pay.azlin.io/return/ok").unwrap();
+        assert_eq!(stripe.return_kind(&elsewhere), None);
+    }
+    // and without a site the page of this one is none
+    assert_eq!(offer(&live(), json!(own), "").fields_page, None);
+
+    for no_host in ["", ".example.com", "loopback", "127.0.0.1", "localhost", "https://pay.example.com", "pay.example.com/x"] {
+        assert_eq!(OfferContext::of_site(no_host), None, "{no_host:?}");
+    }
+}

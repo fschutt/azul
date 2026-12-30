@@ -2,7 +2,8 @@
 
 use std::{fmt, sync::Arc};
 
-use azlin_chain::SeenHead;
+use azlin_chain::{SeenHead, Signed, TeamHead};
+use azlin_guest_proof::{compare, OwnRoot};
 use azlin_keys::strong::person::PersonKey;
 use azlin_regbase::{
     document_verifier, Beside, EntryRead, Fits, Kept, PasskeyProof, Place, ReadList,
@@ -219,6 +220,25 @@ impl TeamLog {
     /// See [`BadList`].
     pub fn check_end(&self, head: &Place, known: Option<&Place>) -> Result<(), BadList> {
         check_end(self, self.place(), head, known)
+    }
+
+    /// Whether these entries, with the times that the server has put beside them, give the team that the metadata group has
+    /// signed. Ask it when the log ends at this head ([`TeamLog::check_end`]).
+    ///
+    /// # Errors
+    ///
+    /// [`BadList::AnotherTeam`] and [`BadList::TwoHistories`], both alarms.
+    pub(super) fn check_team(&self, head: &Signed<TeamHead>) -> Result<(), BadList> {
+        let at = head.told().place.seq;
+        match compare(&self.state, head) {
+            Ok(OwnRoot::Right) => Ok(()),
+            Ok(OwnRoot::OtherEntry) => Err(BadList::TwoHistories { at }),
+            Ok(OwnRoot::NotThere | OwnRoot::LaterThanTheHead(_) | OwnRoot::Lie) => {
+                Err(BadList::AnotherTeam { at })
+            }
+            // This device cannot make the tree, and that says nothing about the servers.
+            Err(_) => Err(BadList::NotReadSoFar { at }),
+        }
     }
 
     /// Every key that this member had, the first one first. The log names each with its public half.

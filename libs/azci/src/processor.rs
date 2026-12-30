@@ -482,8 +482,8 @@ fn under() -> Option<Arch> {
         // qemu answers `uname` for the program that it runs, and passes this file on as it is
         Os::Linux => crate::plan::arch_of(fs::read_to_string("/proc/sys/kernel/arch").ok()?.trim()),
         Os::Mac if this_arch() == Arch::X64 => {
-            let said = std::process::Command::new("/usr/sbin/sysctl").args(["-in", "sysctl.proc_translated"]).stdin(std::process::Stdio::null()).output().ok()?;
-            (said.stdout.trim_ascii() == b"1").then_some(Arch::Arm64)
+            let said = crate::question::answer(azlin_run_program::Program::file("/usr/sbin/sysctl"), &["-in", "sysctl.proc_translated"])?;
+            (said.trim() == "1").then_some(Arch::Arm64)
         }
         Os::Mac | Os::Windows | Os::Unknown => None,
     }

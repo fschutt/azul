@@ -47,7 +47,7 @@ async fn counts(ctl: &Ctl) -> Vec<Said> {
 }
 
 async fn put(ctl: &Ctl, number: i64, text: &str) {
-    let row = args![ANNA, number, text, 0];
+    let row = args![ANNA, number, text, 0_i64];
     ctl.client.execute(ADD, row).await.expect("a row");
 }
 

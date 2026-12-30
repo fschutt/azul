@@ -17,7 +17,9 @@ use crate::{
     github,
     clock::now_ms,
     host_key,
+    file_worker::{self, Worker},
     job::{Spec, Status, Store},
+    known_files::Known,
     lost::{self, Health},
     profile::Back,
     program_source,
@@ -442,15 +444,14 @@ pub fn send(
     node: &Node,
     spec: &Spec,
     secrets: &[u8],
-    from: &Path,
+    worker: Worker,
+    from: &Known,
     files: &[String],
 ) -> Result<String, String> {
     node.check_cli_key()?;
     let variables = pack_variables(&spec.variables)?;
     let args = receive_args(spec, secrets.len(), variables.len());
 
-    // the person may have a link to the checkout itself
-    let from = from.canonicalize().map_err(|e| crate::fsio::io_error(from, &e))?;
     let mut ssh = node
         .azci(&args)
         .stdin(Stdio::piped())
@@ -458,12 +459,13 @@ pub fn send(
         .spawn()
         .map_err(|e| format!("ssh: {e}"))?;
     let mut there = ssh.stdin.take().ok_or("ssh has no input")?;
+    let stream = file_worker::handle(&there)?;
     let sent = there
         .write_all(secrets)
         .and_then(|()| there.write_all(&variables))
         .map_err(|e| NotPacked::Stream(e.to_string()))
-        .and_then(|()| safe_tar::pack(&from, files, Odd::Refused, &mut there));
-    drop(there);
+        .and_then(|()| worker.pack_known(from, files, Odd::Refused, &stream));
+    drop((there, stream));
     let out = ssh.wait_with_output().map_err(|e| format!("ssh: {e}"))?;
     let failed = |why: String| Err(format!("sending the checkout to node {} failed: {why}", node.name));
     match sent {
@@ -547,7 +549,7 @@ pub fn last_lost(store: &Store, name: &str) -> Option<String> {
 }
 
 /// Copies what a job on the node wrote into the folder `to`.
-pub fn fetch_outputs(node: &Node, job: &str, to: &Path, back: &Back) -> Result<(), String> {
+pub fn fetch_outputs(node: &Node, job: &str, worker: Worker, to: &Path, back: &Back) -> Result<(), String> {
     node.check_cli_key()?;
     let mut ssh = node
         .azci(&["__outputs".to_string(), job.to_string(), back.to_text()])
@@ -557,8 +559,8 @@ pub fn fetch_outputs(node: &Node, job: &str, to: &Path, back: &Back) -> Result<(
         .map_err(|e| format!("ssh: {e}"))?;
     let mut stream = ssh.stdout.take().ok_or("ssh gives the files on a pipe that is missing")?;
     // the files land in the folder of the user: they come out with the umask of the user
-    let mask = crate::private::user_umask(std::env::var(crate::private::UMASK_VARIABLE).ok().as_deref(), 0o077);
-    let unpacked = crate::safe_tar::unpack_results(&mut stream, to, mask);
+    let mask = crate::private::umask_of_the_user(0o077);
+    let unpacked = file_worker::handle(&stream).and_then(|stream| worker.unpack(stream, to, mask, safe_tar::Limits::default(), safe_tar::Rule::Results));
     // what the packer wrote after the last entry is read, so that ssh ends its own way
     let _ = std::io::copy(&mut std::io::Read::take(&mut stream, 16 << 20), &mut std::io::sink());
     drop(stream);
@@ -576,11 +578,12 @@ pub fn fetch_outputs(node: &Node, job: &str, to: &Path, back: &Back) -> Result<(
 }
 
 /// Starts a job on the node with the git checkout we are in.
-pub fn run(node: &Node, spec: &Spec, secrets: &[u8]) -> Result<String, String> {
+pub fn run(node: &Node, spec: &Spec, secrets: &[u8], worker: Worker) -> Result<String, String> {
     let checkout = runner::checkout_root()?;
     let mut spec = spec.clone();
     github::add(&mut spec.variables, &checkout);
-    send(node, &spec, secrets, &checkout, &runner::checkout_files(&checkout)?)
+    let known = Known::of(&checkout)?;
+    send(node, &spec, secrets, worker, &known, known.files())
 }
 
 /// Copies one file of a job on the node to this machine.

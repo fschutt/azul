@@ -220,3 +220,19 @@ fn a_file_cut_anywhere_or_bent_anywhere_is_a_result_and_never_a_panic() {
         }
     }
 }
+
+#[cfg(feature = "calamine")]
+#[test]
+fn a_file_made_for_one_stream_holds_it_whole() {
+    // shorter than a sector, a whole one, one byte more, and so long that the table of sectors has a second sector
+    for len in [1usize, 4096, 4097, 5 << 20] {
+        let data = pattern(len, 3);
+        let file = holding("Workbook", data.clone()).expect("fits");
+        assert_eq!(file.len() % 4096, 0);
+        let read = find(&file, "Workbook").expect("a compound file").expect("the stream").read(&file, usize::MAX);
+        assert_eq!(read[..len], data[..], "{len}");
+        assert!(read[len..].iter().all(|b| *b == 0), "{len}: only zeros behind it");
+        assert_eq!(read.len(), len.max(4096));
+        assert_eq!(find(&file, "Other"), Ok(None));
+    }
+}

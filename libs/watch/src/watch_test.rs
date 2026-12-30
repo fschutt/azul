@@ -60,6 +60,7 @@ impl Server {
         out.root.write("etc/passwd", "root:x:0:0:root:/root:/bin/bash\nweb:x:33:33::/var/www:/usr/sbin/nologin\n");
         out.root.write("home/felix/.ssh/authorized_keys", "ssh-ed25519 AAAA felix\n");
         out.proc.write("stat", "cpu 1\nbtime 1000\n");
+        out.process_of(0, 1, "systemd", 0, "/sbin/init");
         out.process(100, "azci", 1, "azci __serve");
         out.listen(&[]);
         out
@@ -76,8 +77,7 @@ impl Server {
         self.process(id, name, parent, words);
     }
 
-    /// Writes a file, and the watch hears of it as it does from the kernel. A look alone finds a file that is written in its place only when the file is a
-    /// place of its own, like a program. Of a folder, like the one with the units, it sees that a file comes or goes.
+    /// Writes a file, and the watch hears of it as it does from the kernel.
     fn write_and_hear(&self, watch: &mut Watch, name: &str, text: &str, now: u64) -> Vec<Alert> {
         let file = self.root.write(name, text);
         let places = watch.places.iter().enumerate().filter(|(_, place)| file.starts_with(&place.path)).map(|(at, _)| at).collect();
@@ -94,6 +94,13 @@ impl Server {
         self.proc.write("net/tcp", format!("{HEAD}{rows}"));
     }
 
+    /// The owner says what these items become in the next 15 minutes.
+    fn announce(&self, number: u64, items: Vec<(Item, Comes)>) {
+        let expected = Expected { server: id(&self.net.one).to_string(), network: NET.into(), number, from_ms: number, until_ms: number + 900_000, items };
+        let question = serde_json::to_vec(&crate::desk::Question::Expected { signed: Signed::sign(&expected, &self.net.owner).unwrap() }).unwrap();
+        assert!(self.net.desk_one().answer_here(&question, number).starts_with(b"{\"t\":\"taken\""));
+    }
+
     fn begin(&self, now: u64) -> (Watch, Vec<Alert>) {
         let setup = Setup {
             root: self.root.0.clone(),
@@ -104,9 +111,9 @@ impl Server {
             key_folders: vec![self.root.0.join("home/felix/.ssh")],
             left: vec![left::Place { folder: self.root.0.join("left"), owner: crate::help::owner_of(&self.root.0) }],
             services: vec![
-                Service { program: "azci", word: "__serve", starts: &["git"], depth: Depth::Children, connects: Connects::Here },
-                Service { program: "azproxy", word: "alert serve", starts: &["dpkg"], depth: Depth::Children, connects: Connects::NotLimited },
-                Service { program: "azproxy", word: "serve", starts: &["ps"], depth: Depth::All, connects: Connects::NotLimited },
+                Service { program: "azci", word: "__serve", starts: &["git"], depth: Depth::Children },
+                Service { program: "azproxy", word: "alert serve", starts: &["dpkg"], depth: Depth::Children },
+                Service { program: "azproxy", word: "serve", starts: &["ps"], depth: Depth::All },
             ],
             version: "0.2.0+gabc".to_string(),
             account: 0,
@@ -207,6 +214,46 @@ fn a_sign_in_that_no_process_of_ssh_tells_is_an_alert_of_its_own() {
     assert!(alerts[1].evidence.contains(&"about: 811 800 0 sshd-session".to_string()), "{:?}", alerts[1].evidence);
 }
 
+#[test]
+fn a_sign_in_for_one_short_order_is_told_although_no_look_sees_its_processes() {
+    let server = Server::new();
+    server.process_of(0, 800, "sshd", 1, "sshd: /usr/sbin/sshd -D [listener] 0 of 10-100 startups");
+    let (mut watch, _) = server.begin(NOW);
+    let record = server.root.0.join("run/systemd/sessions/9");
+    server.root.write("run/systemd/sessions/9", "UID=1000\nUSER=felix\nREMOTE=1\nREMOTE_HOST=203.0.113.5\nSERVICE=sshd\nLEADER=801\n");
+    // the kernel says that there is a new record, and a moment later the sign-in is over
+    let heard = Heard::Changed(vec![watch.number_of_sessions()]);
+    assert_eq!(watch.on_notice(heard, NOW + 100), vec![]);
+    fs::remove_file(record).unwrap();
+    let told: Vec<String> = looks(&mut watch, NOW, 5).iter().map(|alert| alert.what.sentence()).collect();
+    assert_eq!(told, ["sign-in: felix from 203.0.113.5"]);
+}
+
+#[test]
+fn where_the_processes_of_others_are_hidden_the_watch_says_so_at_each_start_and_tells_the_sign_ins_of_systemd() {
+    let server = Server::new();
+    fs::remove_dir_all(server.proc.0.join("1")).unwrap();
+    let session = |number: &str, user: &str, by: &str| server.root.write(&format!("run/systemd/sessions/{number}"), format!("UID=1000\nUSER={user}\nREMOTE=1\nREMOTE_HOST=203.0.113.5\nSERVICE={by}\nLEADER=801\n"));
+    let told = |alerts: Vec<Alert>| alerts.iter().map(|alert| (alert.weight(), alert.what.sentence())).collect::<Vec<_>>();
+    // this one was in before the watch began
+    session("1", "zoe", "sshd");
+    for at in [NOW, NOW + 100_000] {
+        let (mut watch, alerts) = server.begin(at);
+        assert!(told(alerts).iter().all(|(_, words)| words.starts_with("the watch was killed")));
+        let first = told(looks(&mut watch, at, 5));
+        assert!(matches!(&first[..], [(Weight::Warning, words)] if words.contains("processes of other accounts: hidden")), "{first:?}");
+        assert_eq!(told(looks(&mut watch, at + 10_000, 60)), [], "once for each start");
+    }
+    let (mut watch, _) = server.begin(NOW + 200_000);
+    looks(&mut watch, NOW + 200_000, 1);
+    session("2", "felix", "sshd");
+    session("3", "web", "cockpit");
+    let of_ssh = (Weight::Note, "sign-in: felix from 203.0.113.5".to_string());
+    assert_eq!(told(looks(&mut watch, NOW + 202_000, 1)), [of_ssh]);
+    let of_browser = (Weight::Critical, "web is signed in from 203.0.113.5, not over ssh but through cockpit".to_string());
+    assert_eq!(told(looks(&mut watch, NOW + 204_000, 30)), [of_browser]);
+}
+
 #[cfg(unix)]
 #[test]
 fn the_ports_of_a_job_are_one_alert_under_the_name_of_the_outermost_job() {
@@ -222,6 +269,7 @@ fn the_ports_of_a_job_are_one_alert_under_the_name_of_the_outermost_job() {
     server.listen(&[8_080, 8_081]);
     let alerts = looks(&mut watch, NOW, 1);
     assert_eq!(alerts.iter().map(|alert| (alert.what.sentence(), alert.times, alert.weight())).collect::<Vec<_>>(), [("job 7 of azci opened ports".to_string(), 2, Weight::Note)]);
+    assert_eq!(alerts[0].evidence, ["port: tcp 0.0.0.0:8080", "port: tcp 0.0.0.0:8081"]);
     // a port of a process outside of the job
     server.listen(&[8_080, 8_081, 4_444]);
     assert_eq!(sentences(&looks(&mut watch, NOW + 2_000, 1)), ["critical added"]);
@@ -321,7 +369,7 @@ fn a_second_change_with_the_same_size_and_the_same_time_is_seen_with_the_next_lo
     // the stamp that the watch holds becomes the one of the new file, as with a kernel that gives both writes the same time
     let write_in_the_same_step = |watch: &mut Watch, text: &str| {
         server.root.write("usr/bin/azci", text);
-        watch.stamps[at] = files::stamp(&watch.places[at].path);
+        watch.stamps[at] = files::place_stamp(&watch.places[at]);
     };
     let is_read = |watch: &Watch, text: &str| watch.found[at].0.values().next().and_then(Mark::digest) == Some(crate::digest(text.as_bytes()).as_str());
     write_in_the_same_step(&mut watch, "program two");
@@ -334,6 +382,25 @@ fn a_second_change_with_the_same_size_and_the_same_time_is_seen_with_the_next_lo
     watch.look(NOW + 1_500);
     assert!(is_read(&watch, "program of good"), "right after a look that saw a change");
     assert!(watch.once_more.is_empty(), "once more, and then the stamp is enough");
+}
+
+#[test]
+fn a_look_alone_finds_a_file_that_is_written_in_its_place_inside_of_a_folder() {
+    let server = Server::new();
+    let (unit, below, rule) = ("etc/systemd/system/x.service", "etc/systemd/system/x.service.d/a.conf", "etc/sudoers.d/90-admin");
+    [unit, below, rule].iter().for_each(|file| drop(server.root.write(file, "as it was")));
+    let (mut watch, _) = server.begin(NOW);
+    // the first look reads what is new once more
+    assert_eq!(looks(&mut watch, NOW, 2), vec![]);
+    for (step, file) in [unit, below, rule].into_iter().enumerate() {
+        // written, and it stays open: the kernel tells only of a file that was closed
+        let mut open = fs::OpenOptions::new().write(true).open(server.root.0.join(file)).unwrap();
+        std::io::Write::write_all(&mut open, b"as it was, and evil").unwrap();
+        assert_eq!(sentences(&watch.look(NOW + 2_000 + 1_000 * step as u64)), ["critical changed"], "{file}");
+    }
+    // the content of these files is read only when one of them changed
+    watch.look(NOW + 6_000);
+    assert_eq!((watch.once_more.len(), watch.dirty.len()), (0, 0));
 }
 
 #[test]
@@ -382,6 +449,8 @@ fn an_update_brings_the_unit_that_the_new_program_prints_and_no_other() {
     server.root.write(unit, "unit of program one");
     server.vouched = Some(crate::digest(b"the next program"));
     let (mut watch, _) = server.begin(NOW);
+    // Each text has another length than the one before: two of the same length, written within one step of the kernel's clock, look the same to a watch whose
+    // looks are not half a second apart.
     let put = |watch: &mut Watch, program: &str, text: &str, at: u64| {
         server.root.write("usr/bin/azci", program);
         let mut told = sentences(&server.write_and_hear(watch, unit, text, NOW + at));
@@ -437,6 +506,67 @@ fn an_update_that_the_owner_takes_back_later_is_a_note_and_so_are_its_unit_and_t
     assert_eq!(put(&mut watch, program, "program evil", later + 14_000), ["critical changed"]);
 }
 
+/// The owner puts a program with a service on a server that has a watch: an account, the program, its unit, and the link that switches it on. Fails when one of
+/// them rings, or when somebody can hide something else behind the announcement.
+#[cfg(unix)]
+#[test]
+fn an_announced_install_is_no_alarm_and_covers_nothing_else() {
+    use std::os::unix::fs::symlink;
+
+    let (program, unit) = ("usr/bin/azci", "etc/systemd/system/azci.service");
+    let begin = || {
+        let server = Server::new();
+        let (watch, _) = server.begin(NOW);
+        let account = Comes::Account { home: "/var/lib/azrun".into(), shell: "/usr/sbin/nologin".into() };
+        server.announce(NOW, vec![(Item::new(Kind::Program, server.root.0.join(program).to_string_lossy()), Comes::As { digest: crate::digest(b"the next program") }), (Item::new(Kind::User, "azrun"), account)]);
+        (server, watch)
+    };
+    let add_account = |server: &Server, line: &str| server.root.write("etc/passwd", format!("root:x:0:0:root:/root:/bin/bash\nweb:x:33:33::/var/www:/usr/sbin/nologin\n{line}\n"));
+    let link = |server: &Server, name: &str| {
+        let link = server.root.0.join("etc/systemd/system/multi-user.target.wants").join(name);
+        fs::create_dir_all(link.parent().unwrap()).unwrap();
+        symlink(server.root.0.join(unit), link).unwrap();
+    };
+
+    let (server, mut watch) = begin();
+    add_account(&server, "azrun:x:997:997::/var/lib/azrun:/usr/sbin/nologin");
+    assert_eq!(sentences(&looks(&mut watch, NOW, 1)), ["note added"]);
+    server.root.write(program, "the next program");
+    server.root.write(unit, "unit of the next program");
+    link(&server, "azci.service");
+    let mut told = sentences(&looks(&mut watch, NOW + 2_000, 1));
+    told.sort();
+    assert_eq!(told, ["note added", "note added", "note changed"]);
+    // our service in the place of another one
+    link(&server, "ssh.service");
+    assert_eq!(sentences(&looks(&mut watch, NOW + 4_000, 1)), ["critical added"]);
+
+    for line in ["azrun:x:0:0::/var/lib/azrun:/usr/sbin/nologin", "azrun:x:997:997::/var/lib/azrun:/bin/bash", "eve:x:998:998::/var/lib/azrun:/usr/sbin/nologin"] {
+        let (server, mut watch) = begin();
+        add_account(&server, line);
+        assert_eq!(sentences(&looks(&mut watch, NOW, 1)), ["critical added"], "{line}");
+    }
+}
+
+/// The install of the app runner starts the watch again, and the program of the watch stays the same. That is a note, and the next kill rings.
+#[test]
+fn an_announcement_explains_one_new_start_of_the_watch() {
+    let server = Server::new();
+    server.begin(NOW);
+    let announce = |number: u64| server.announce(number, vec![(Item::new(Kind::Program, "/usr/local/bin/azrun"), Comes::As { digest: crate::digest(b"the runner") })]);
+    let again = |at: u64| sentences(&server.begin(NOW + at).1);
+    assert_eq!(again(1_000), ["warning began-again"], "nobody announced it");
+    announce(NOW + 2_000);
+    assert_eq!(again(3_000), ["note began-again"]);
+    assert_eq!(again(4_000), ["warning began-again"]);
+    announce(NOW + 5_000);
+    assert_eq!(again(6_000), ["note began-again"]);
+    // a watch with another program that nobody announced stays an alarm
+    announce(NOW + 7_000);
+    server.root.write("usr/bin/azci", "program evil");
+    assert_eq!(again(8_000), ["warning began-again", "critical changed"]);
+}
+
 #[test]
 fn a_program_that_nobody_announced_does_not_explain_its_unit() {
     let server = Server::new();
@@ -445,7 +575,7 @@ fn a_program_that_nobody_announced_does_not_explain_its_unit() {
     let (mut watch, _) = server.begin(NOW);
     server.root.write("usr/bin/azci", "program evil");
     server.root.write(unit, "unit of program evil");
-    assert_eq!(sentences(&looks(&mut watch, NOW, 1)), ["critical changed", "critical changed"]);
+    assert_eq!(sentences(&watch.look(NOW + 500)), ["critical changed", "critical changed"], "both in one look, without a word of the kernel");
 }
 
 #[test]
@@ -475,7 +605,7 @@ fn the_evidence_has_the_process_first_then_its_parents_and_children_and_then_the
     let alerts = looks(&mut watch, NOW, 1);
     let of_shell = alerts.iter().find(|alert| matches!(alert.what, What::Child { process: 201, .. })).unwrap();
     let short: Vec<String> = of_shell.evidence.iter().map(|line| line.split(' ').take(2).collect::<Vec<_>>().join(" ")).collect();
-    assert_eq!(short[..5], ["about: 201", "parent: 200", "child: 202", "child: 203", "process: 1299"]);
+    assert_eq!(short[..6], ["about: 201", "parent: 200", "parent: 1", "child: 202", "child: 203", "process: 1299"]);
     assert_eq!(short.len(), PROCESSES);
 }
 
@@ -490,7 +620,7 @@ fn a_process_with_hundreds_of_children_leaves_places_for_the_newest_ones() {
     let alerts = looks(&mut watch, NOW, 1);
     let of_shell = alerts.iter().find(|alert| matches!(alert.what, What::Child { process: 201, .. })).unwrap();
     let count = |word: &str| of_shell.evidence.iter().filter(|line| line.starts_with(word)).count();
-    assert_eq!((count("about: 201 "), count("parent: "), count("child: "), count("process: 700 ")), (1, 1, STARTED, 1));
+    assert_eq!((count("about: 201 "), count("parent: "), count("child: "), count("process: 700 ")), (1, 2, STARTED, 1));
 }
 
 #[test]
@@ -599,6 +729,32 @@ fn what_a_script_of_the_owner_leaves_behind_and_what_an_editor_runs_is_not_told(
     started(211, proxy, "agent", 1, "agent --stay");
     started(212, proxy, "helper", 211, "helper");
     assert_eq!(looks(&mut watch, NOW + 3_000, 2), vec![]);
+}
+
+#[test]
+fn what_a_script_of_the_owner_left_behind_is_known_to_the_next_watch_and_its_number_alone_is_not_enough() {
+    let server = Server::new();
+    let started = |id: u32, name: &str, parent: u32, words: &str, began: u64| {
+        server.proc.write(&format!("{id}/cgroup"), "0::/system.slice/azproxy.service\n");
+        server.process(id, name, parent, words);
+        server.proc.write(&format!("{id}/stat"), format!("{id} ({name}) S {parent} 1 1 0 -1 4194560 1 0 0 0 5 6 0 0 20 0 1 0 {began} 1000 1"));
+    };
+    started(200, "azproxy", 1, "azproxy serve", 100);
+    let (mut watch, _) = server.begin(NOW);
+    started(210, "hook.sh", 200, "/bin/sh /opt/hook.sh present example.org abc", 5_000);
+    started(211, "agent", 210, "agent --stay", 5_001);
+    assert_eq!(looks(&mut watch, NOW, 2), vec![]);
+    // the script ends, and the watch starts again, as with each update
+    fs::remove_dir_all(server.proc.0.join("210")).unwrap();
+    started(211, "agent", 1, "agent --stay", 5_001);
+    drop(watch);
+    let children = |alerts: Vec<Alert>| alerts.iter().filter(|alert| matches!(alert.what, What::Child { .. })).count();
+    let (mut watch, alerts) = server.begin(NOW + 10_000);
+    assert_eq!((children(alerts), children(looks(&mut watch, NOW + 10_000, 2))), (0, 0));
+    drop(watch);
+    // another program got the number
+    started(211, "nc", 1, "nc -l", 9_000);
+    assert_eq!(children(server.begin(NOW + 20_000).1), 1);
 }
 
 #[test]
@@ -819,31 +975,6 @@ fn whoever_opens_the_file_that_looks_like_a_key_is_told_at_once() {
     assert!(matches!(&alerts[..], [Alert { what: What::Touched { canary: said }, .. }] if *said == canary.display().to_string()), "{alerts:?}");
     drop(watch.end(NOW + 4_000));
     assert!(!canary.exists());
-}
-
-#[cfg(all(unix, target_endian = "little"))]
-#[test]
-fn a_service_that_connects_to_nobody_is_told_when_it_does_and_its_children_are_not() {
-    let server = Server::new();
-    let socket = |process: u32, number: u32| {
-        let folder = server.proc.0.join(format!("{process}/fd"));
-        fs::create_dir_all(&folder).unwrap();
-        std::os::unix::fs::symlink(format!("socket:[{number}]"), folder.join(number.to_string())).unwrap();
-    };
-    server.process(101, "git", 100, "git fetch");
-    let row = |local: &str, to: &str, number: u32| format!("   0: {local} {to} 01 0:0 0:0 0 0 0 {number} 1\n");
-    let listen = "   0: 00000000:0050 00000000:0000 0A 0:0 0:0 0 0 0 1 1\n";
-    let (here, came_in, of_the_child) = (row("0100007F:9000", "0100007F:1F90", 2), row("0900000A:0050", "08080808:9001", 3), row("0900000A:9002", "08080808:01BB", 4));
-    server.proc.write("net/tcp", format!("{HEAD}{listen}{here}{came_in}{of_the_child}"));
-    [2, 3].into_iter().for_each(|number| socket(100, number));
-    socket(101, 4);
-    let (mut watch, _) = server.begin(NOW);
-    assert_eq!(sentences(&looks(&mut watch, NOW, 2)), Vec::<String>::new());
-    socket(100, 5);
-    let evil = row("0900000A:9003", "07070707:01BB", 5);
-    server.proc.write("net/tcp", format!("{HEAD}{listen}{here}{came_in}{of_the_child}{evil}"));
-    let alerts = looks(&mut watch, NOW + 2_000, 2);
-    assert!(matches!(&alerts[..], [Alert { what: What::Connected { address, port: 443, .. }, .. }] if address == "7.7.7.7"), "{alerts:?}");
 }
 
 #[test]

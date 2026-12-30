@@ -98,6 +98,16 @@ fn failed(why: &str) -> Words {
     Words::new("azworkspace-site-failed").arg("why", why)
 }
 
+/// A word that a server gave, on its way into a command: the id of a deploy key, the number of a version. One that starts with `-` would be read as a switch:
+/// a server that somebody else took over names a key `--yes`, and "Stop key" says yes to a question that nobody saw. No id of azproxy starts so.
+fn given(word: &str) -> Result<&str, Words> {
+    if word.is_empty() || word.starts_with('-') || word.chars().any(char::is_control) {
+        Err(failed(&format!("the server gave {word:?} as a name")))
+    } else {
+        Ok(word)
+    }
+}
+
 /// azproxy in this process.
 pub(crate) struct AzproxySite(pub(crate) AzproxyConnect);
 
@@ -225,7 +235,7 @@ impl SiteBackend for AzproxySite {
     }
 
     fn deploy_key_rotate(&self, network: &str, host: &str, id: &str, by: &str) -> Result<Made, Words> {
-        let mut line = vec!["deploy-key", "rotate", id, "--site", host, "--network", network, "--json"];
+        let mut line = vec!["deploy-key", "rotate", given(id)?, "--site", host, "--network", network, "--json"];
         if !by.is_empty() {
             line.extend(["--by", by]);
         }
@@ -235,7 +245,7 @@ impl SiteBackend for AzproxySite {
     }
 
     fn deploy_key_stop(&self, network: &str, host: &str, id: &str) -> Result<Vec<String>, Words> {
-        let ran = self.call(&["deploy-key", "revoke", id, "--site", host, "--network", network, "--json"])?;
+        let ran = self.call(&["deploy-key", "revoke", given(id)?, "--site", host, "--network", network, "--json"])?;
         // Without a row the command ended before any server had the stop.
         if ran.rows.is_empty() {
             return Err(failed(&ran.why));
@@ -244,7 +254,7 @@ impl SiteBackend for AzproxySite {
     }
 
     fn deploy_key_let(&self, network: &str, host: &str, yes: &Yes) -> Result<(), Words> {
-        let mut line = vec!["deploy-key", "approve", &yes.build, "--asks", &yes.asks, "--site", host, "--network", network];
+        let mut line = vec!["deploy-key", "approve", given(&yes.build)?, "--asks", given(&yes.asks)?, "--site", host, "--network", network];
         if yes.sure {
             line.push("--yes");
         }

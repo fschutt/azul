@@ -34,6 +34,25 @@ fn a_door_answers_and_closes() {
     assert!(!socket.exists());
 }
 
+/// The thread of a door that is closed at once sees the end before it listens, and takes its listener with it.
+#[test]
+fn a_door_whose_thread_has_ended_takes_its_socket_away() {
+    let socket = folder("ended").join("a.sock");
+    let (listener, made) = listen(&socket, None).unwrap();
+    drop(listener);
+    drop(Door { socket: socket.clone(), stop: Arc::default(), made });
+    assert!(!socket.exists());
+}
+
+#[test]
+fn a_door_that_is_closed_right_after_it_was_opened_leaves_no_socket() {
+    let socket = folder("at-once").join("a.sock");
+    for round in 0..200 {
+        drop(Door::open(&socket, None, "try", MOST, echo()).unwrap());
+        assert!(!socket.exists(), "round {round}");
+    }
+}
+
 /// Serves until the program leaves: `in` lets it in.
 fn stay() -> Serve {
     Arc::new(|mut stream: UnixStream, guest: &Guest| {

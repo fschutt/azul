@@ -460,6 +460,8 @@ pub(crate) struct DirectView {
     pub recents: Vec<RecentRow>,
     /// The recordings of the direct calls on this device, the newest first.
     pub recordings: Vec<crate::record_run::Kept>,
+    /// The notes from the transcript of the direct calls.
+    pub notes: crate::write_notes::View,
 }
 
 /// One recent direct call.
@@ -1017,14 +1019,7 @@ pub(crate) fn room_facts(page: &RoomPage, data: &RefAny, actions: &Actions, shar
         facts = facts.with_child(text(times, "font-size: 0.8125rem;").with_id(ids::MEETING_TIMES));
     }
     let mut buttons = Dom::create_div().with_css("display: flex; flex-direction: row; flex-wrap: wrap; gap: 8px; margin-top: 4px;");
-    // The notes are written after a call: while one is live, or while a run goes on, the button is off and says why.
-    let mut write_notes = Button::create(label("azmeet-write-notes")).with_on_click(data.clone(), actions.write_notes);
-    if page.notes.blocked {
-        write_notes = write_notes.with_disabled(label("azmeet-notes-after-call"));
-    } else if page.notes.busy {
-        write_notes = write_notes.with_disabled(label("azmeet-notes-writing"));
-    }
-    buttons = buttons.with_child(write_notes.dom().with_id(ids::WRITE_NOTES));
+    buttons = buttons.with_child(notes_button(&page.notes, data, actions));
     // Leaving a room is for good (its chat goes with it): it asks.
     if leaving {
         buttons = buttons
@@ -1048,23 +1043,39 @@ pub(crate) fn room_facts(page: &RoomPage, data: &RefAny, actions: &Actions, shar
                 .with_id(ids::ROOM_LEAVE),
         );
     }
-    let mut facts = facts
+    let facts = facts
         .with_child(link_row_with(&page.link, page.copied, data, actions.room_copy, ids::ROOM_COPY, share))
         .with_child(buttons);
-    if !page.notes.status.is_empty() {
-        facts = facts.with_child(text(&page.notes.status, "font-size: 0.8125rem; overflow-wrap: anywhere;").with_id(ids::NOTES_STATUS));
+    with_notes(facts, &page.notes)
+}
+
+/// "Write notes". The notes are written after a call: while one is live, or while a run goes on, the button is off and says why.
+fn notes_button(notes: &crate::write_notes::View, data: &RefAny, actions: &Actions) -> Dom {
+    let mut button = Button::create(label("azmeet-write-notes")).with_on_click(data.clone(), actions.write_notes);
+    if notes.blocked {
+        button = button.with_disabled(label("azmeet-notes-after-call"));
+    } else if notes.busy {
+        button = button.with_disabled(label("azmeet-notes-writing"));
     }
-    if !page.notes.sent.is_empty() {
-        facts = facts.with_child(text(&page.notes.sent, "font-size: 0.8125rem; overflow-wrap: anywhere;").with_id(ids::NOTES_SENT));
+    button.dom().with_id(ids::WRITE_NOTES)
+}
+
+/// `facts` with how the notes went, and their first lines.
+fn with_notes(mut facts: Dom, notes: &crate::write_notes::View) -> Dom {
+    if !notes.status.is_empty() {
+        facts = facts.with_child(text(&notes.status, "font-size: 0.8125rem; overflow-wrap: anywhere;").with_id(ids::NOTES_STATUS));
     }
-    if !page.notes.problem.is_empty() {
-        facts = facts.with_child(text(&page.notes.problem, "font-size: 0.8125rem; overflow-wrap: anywhere; user-select: text;").with_id(ids::NOTES_PROBLEM));
+    if !notes.sent.is_empty() {
+        facts = facts.with_child(text(&notes.sent, "font-size: 0.8125rem; overflow-wrap: anywhere;").with_id(ids::NOTES_SENT));
     }
-    if !page.notes.excerpt.is_empty() {
+    if !notes.problem.is_empty() {
+        facts = facts.with_child(text(&notes.problem, "font-size: 0.8125rem; overflow-wrap: anywhere; user-select: text;").with_id(ids::NOTES_PROBLEM));
+    }
+    if !notes.excerpt.is_empty() {
         let mut excerpt = Dom::create_div()
             .with_id(ids::NOTES_EXCERPT)
             .with_css("display: flex; flex-direction: column; gap: 2px; padding-top: 4px; user-select: text;");
-        for line in &page.notes.excerpt {
+        for line in &notes.excerpt {
             let (words, look) = crate::write_notes::shown(line);
             excerpt = excerpt.with_child(text(&words, &format!("font-size: 0.8125rem; overflow-wrap: anywhere; {look}")));
         }
@@ -1536,6 +1547,14 @@ pub(crate) fn direct_screen(view: &CallView, data: &RefAny, actions: &Actions) -
     }
     if let Some(shelf) = crate::ui_record::shelf(&d.recordings, data) {
         card = card.with_child(shelf);
+    }
+    // Before the first direct call there is nothing to write notes from.
+    if !d.recents.is_empty() {
+        let transcript = Dom::create_div()
+            .with_css("display: flex; flex-direction: column; align-items: flex-start; gap: 6px; margin-top: 8px; min-width: 0px;")
+            .with_child(text(&t("azmeet-transcribe-title"), SECTION_TITLE))
+            .with_child(notes_button(&d.notes, data, actions));
+        card = card.with_child(with_notes(transcript, &d.notes));
     }
     Dom::create_div()
         .with_css(PAGE)

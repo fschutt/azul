@@ -93,7 +93,8 @@ pub fn team_as_it_stands(
         .ok_or(NoTeam::NotBegun)?;
     let mut state = team_at(rows, teams, &mark)?;
     let until = settles_to(rows, now)?;
-    if mark.due.is_some_and(|due| due <= until) {
+    // The day in the mark says when the regular work looks again. After a contradiction that is an hour later, and the wait has ended all the same.
+    if next_end(&state, mark.settled).is_some_and(|end| end <= until) {
         let mut later = TeamState::clone(&state);
         settle(&mut later, until);
         state = Arc::new(later);

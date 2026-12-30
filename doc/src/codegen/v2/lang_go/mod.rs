@@ -362,12 +362,6 @@ pub fn ffi_type_name(name: &str) -> String {
     format!("Az{}", name)
 }
 
-/// The Go-side wrapper type name (no `Az` prefix), with reserved-word
-/// mangling. Matches the convention `azul.NewApp`, `azul.Dom`, etc.
-pub fn go_type_name(name: &str) -> String {
-    sanitize_identifier(name)
-}
-
 /// Sanitize a name for use as a Go identifier. Go reserved words are
 /// mangled with a trailing underscore (the convention used by the
 /// stdlib's `cgo` tooling for the same purpose).

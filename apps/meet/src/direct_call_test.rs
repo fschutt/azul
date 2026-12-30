@@ -770,6 +770,30 @@ fn a_connection_that_was_faster_than_the_word_about_it_waits_too() {
     assert!(s.direct.in_call_with(5));
 }
 
+/// Carl's window shows a room that Ada is in too, so his connection could be there for the chat of it.
+#[test]
+fn a_newcomer_from_a_room_of_adas_gets_into_the_call_when_his_connection_is_faster() {
+    let connected = || {
+        let mut s = in_a_call_with_ben();
+        s.chat_known.insert(CARL.to_string(), "room-a".to_string());
+        assert!(!peer_connected(&mut s, 5, CARL.to_string()));
+        assert_eq!(s.chat_conns.len(), 1, "the chat, as far as anybody knows");
+        s
+    };
+    let mut s = connected();
+    on_message(&mut s, 5, joins("Carl"));
+    assert!(on_message(&mut s, 2, DirectMsg::Expect { peer: carl() }), "the dialog asks");
+    assert!(s.chat_conns.is_empty(), "it is a call");
+    let_in(&mut s, CARL);
+    assert!(s.direct.in_call_with(5));
+    // he only reads along in the room: nobody asks, and the connection stays
+    let mut s = connected();
+    s.clock = std::time::Instant::now().checked_sub(std::time::Duration::from_secs(60)).unwrap_or(s.clock);
+    s.direct.knocks.iter_mut().for_each(|knock| knock.since_ms = 0);
+    tick(&mut s);
+    assert!(s.direct.knocks.is_empty() && s.chat_conns.len() == 1 && incoming_view(&s).is_none());
+}
+
 #[test]
 fn a_roster_of_a_thousand_asks_about_eight_and_only_from_somebody_in_the_call() {
     // (about half of all numbers are the id of an endpoint)
@@ -865,4 +889,27 @@ fn two_calls_on_one_connection_are_one_call_whoever_accepts() {
     start_call(&mut s, 1, Person { who: call.who, name: call.name }, call.words);
     assert!(!on_message(&mut s, 1, accept()));
     assert!(in_the_call_on_1(&s));
+}
+
+/// Ada called Carl, and entered a meeting with Ben before Carl took the call. Its people would have gone on hearing her in the call.
+#[test]
+fn a_call_that_still_rings_ends_when_its_caller_is_in_a_meeting() {
+    let _words = crate::l10n::in_english();
+    let ringing_in_a_meeting = || {
+        let mut s = ada();
+        s.room = Some(RoomSession::new(String::new(), Relay::Default));
+        s.direct.outgoing =
+            Some(Outgoing { who: at(CARL), handle: Some(5), words: String::new(), since_ms: 0, accepted_meanwhile: Vec::new() });
+        assert!(!tick(&mut s) && s.direct.outgoing.is_some(), "it rings");
+        s.room.as_mut().expect("a room").stage = Stage::InRoom;
+        s.remotes.push(Remote::new(2, BEN.to_string()));
+        s
+    };
+    let mut s = ringing_in_a_meeting();
+    assert!(on_message(&mut s, 5, DirectMsg::Accept { name: "Carl".into(), ticket: String::new() }));
+    assert!(!s.direct.in_call && s.direct.outgoing.is_none());
+    assert_eq!(s.remotes.iter().map(|r| r.handle).collect::<Vec<_>>(), [2], "the meeting goes on");
+    let mut s = ringing_in_a_meeting();
+    assert!(tick(&mut s));
+    assert!(s.direct.outgoing.is_none(), "it does not ring for the rest of its time");
 }

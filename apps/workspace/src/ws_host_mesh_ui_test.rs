@@ -107,7 +107,7 @@ fn a_request_has_a_row_with_the_name_what_it_says_of_itself_and_a_review_button(
     let said = said_on(&dom);
     assert!(said.contains("studio-laptop"), "{said}");
     assert!(said.contains("macOS") && said.contains("arm64"), "{said}");
-    assert!(said.contains("azci requests"), "the command that lists them: {said}");
+    assert!(said.contains("azci node requests"), "the command that lists them: {said}");
     assert!(!said.contains("481") && !said.contains("7f3a"), "the code is on the sheet, not in the list: {said}");
 }
 
@@ -202,7 +202,7 @@ fn the_sheet_of_a_request_shows_the_code_and_the_fingerprint_and_the_commands() 
     let said = said_on(&dom);
     assert!(said.contains("481 927") && said.contains("7f3a 91bc"), "{said}");
     assert!(said.contains("studio-laptop"));
-    assert!(said.contains("azci accept req-1") && said.contains("azci refuse req-1"), "{said}");
+    assert!(said.contains("azci node accept req-1 CODE") && said.contains("azci node refuse req-1"), "{said}");
 }
 
 #[test]
@@ -212,7 +212,7 @@ fn a_computer_that_is_not_the_founders_can_pass_a_request_on_but_not_accept_it()
     ws.mesh_ui.requests[0].can_accept = false;
     let (_, dom) = sheet(&ws, &app(), &MeshSheet::Request { id: "req-1".to_string() });
     assert_ids(&dom, &["workspace-mesh-ask", "workspace-mesh-ask-command", "workspace-mesh-refuse"], &["workspace-mesh-accept", "workspace-mesh-accept-command"]);
-    assert!(said_on(&dom).contains("azci node ask req-1"));
+    assert!(said_on(&dom).contains("azci node ask req-1 CODE"));
     ws.mesh_ui.requests[0].asked = true;
     let (_, dom) = sheet(&ws, &app(), &MeshSheet::Request { id: "req-1".to_string() });
     assert_ids(&dom, &["workspace-mesh-asked"], &["workspace-mesh-ask", "workspace-mesh-accept"]);

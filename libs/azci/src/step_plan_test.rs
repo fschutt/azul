@@ -183,7 +183,7 @@ fn a_hit_puts_its_files_in_the_staging_folder_and_they_go_into_the_work_copy() {
     fs::create_dir_all(&staging).unwrap();
     let plan = plan_of(&read_with(FLOW, &[]));
     let mut cache = Listed { entries: vec!["codegen".to_string()], ..Listed::default() };
-    let done = restore_all(&plan, &mut cache, &run_of(&work, Scope::Push), &staging);
+    let done = restore_all(&Ok(Worker::locked()), &plan, &mut cache, &run_of(&work, Scope::Push), &staging);
     assert_eq!(done.len(), 1);
     assert!(done[0].outcome.hit);
     assert_eq!(cache.restored, [("codegen".to_string(), Scope::Push, false)]);
@@ -193,12 +193,12 @@ fn a_hit_puts_its_files_in_the_staging_folder_and_they_go_into_the_work_copy() {
     let other = root.join("work2");
     fs::create_dir_all(&other).unwrap();
     let mut empty = Listed::default();
-    let done = restore_all(&plan, &mut empty, &run_of(&other, Scope::Pr), &staging);
+    let done = restore_all(&Ok(Worker::locked()), &plan, &mut empty, &run_of(&other, Scope::Pr), &staging);
     assert!(!done[0].outcome.hit);
     assert_eq!(done[0].line(), "azci step-cache: codegen: miss: the key is new");
     assert!(!other.join("target").exists());
     // a staging folder that is gone is accepted
-    into_work(&staging.join("gone"), &work).unwrap();
+    into_work(&Ok(Worker::locked()), &staging.join("gone"), &work).unwrap();
 }
 
 #[test]
@@ -211,7 +211,7 @@ fn a_restore_of_a_name_that_is_busted_misses_and_the_run_says_so() {
     let mut cache = Listed { entries: vec!["codegen".to_string()], ..Listed::default() };
     let mut run = run_of(&work, Scope::Push);
     run.busted = vec!["codegen".to_string()];
-    let done = restore_all(&plan, &mut cache, &run, &staging);
+    let done = restore_all(&Ok(Worker::locked()), &plan, &mut cache, &run, &staging);
     assert!(!done[0].outcome.hit);
     assert_eq!(cache.restored, [("codegen".to_string(), Scope::Push, true)]);
     run.busted = vec!["all".to_string()];
@@ -391,7 +391,7 @@ fn a_later_restore_reads_its_deps_with_the_outputs_of_the_restores_that_ran_firs
     let plan = plan_of(&read_with(&text, &[]));
     assert_eq!(restores_of(&plan).len(), 2);
     let mut cache = Listed { entries: vec!["codegen".to_string(), "docs".to_string()], ..Listed::default() };
-    let done = restore_all(&plan, &mut cache, &run_of(&work, Scope::Push), &staging);
+    let done = restore_all(&Ok(Worker::locked()), &plan, &mut cache, &run_of(&work, Scope::Push), &staging);
     assert_eq!(done.iter().map(|d| (d.number, d.name.as_str(), d.outcome.hit)).collect::<Vec<_>>(), [(1, "codegen", true), (4, "docs", true)]);
     assert_eq!(cache.in_place, [("codegen".to_string(), false), ("docs".to_string(), true)]);
     assert!(work.join("target/codegen/made.txt").is_file() && work.join("target/docs/made.txt").is_file());
@@ -408,7 +408,7 @@ fn a_symbolic_link_in_the_work_copy_does_not_send_the_restored_files_outside() {
     fs::write(staging.join("gen/sub/deep.bin"), "deep").unwrap();
     fs::create_dir_all(work.join("gen")).unwrap();
     std::os::unix::fs::symlink(&*outside, work.join("gen/sub")).unwrap();
-    let said = into_work(&staging, &work).unwrap_err();
+    let said = into_work(&Ok(Worker::locked()), &staging, &work).unwrap_err();
     assert!(said.contains("symbolic link"), "{said}");
     assert!(fs::read_dir(&*outside).unwrap().next().is_none(), "the copy wrote below the link");
 }

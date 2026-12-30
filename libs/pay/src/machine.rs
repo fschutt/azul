@@ -798,7 +798,7 @@ fn classify(checkout: &Checkout, text: &str) -> Nav {
         return Nav::Blocked(shown_host(text));
     };
     let provider = &checkout.choice.provider;
-    if provider.spec.on_pages(&url) {
+    if provider.on_pages(&url) {
         if url.path().starts_with(BRIDGE_PREFIX) {
             return Nav::Bridge(parse_bridge(&url).ok());
         }

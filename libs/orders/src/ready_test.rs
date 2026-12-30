@@ -4,11 +4,11 @@ use azul_crypto::{rng::OsRng, sig::SigningKeys};
 
 use super::*;
 use crate::{
-    frame::Facts,
+    frame::{BuiltFor, Facts},
     send::Login,
     server::Fails,
     testing::keys,
-    testkit::{wire, Line, Program, Toy, Wire},
+    testkit::{wire, Line, Opens, Program, Toy, Wire},
     ClaimNo, Release, Unsure,
 };
 
@@ -84,7 +84,7 @@ fn an_older_program_is_replaced_and_a_newer_one_stays() {
 }
 
 fn facts(file: &[u8]) -> Facts {
-    Facts { name: "toy".into(), orders: Toy::VERSION, version: Toy::RELEASE, sha384: Digest::of(file) }
+    Facts { name: "toy".into(), orders: Toy::VERSION, version: Toy::RELEASE, sha384: Digest::of(file), built_for: BuiltFor::THIS }
 }
 
 /// A correction in the program that changes no order.
@@ -102,19 +102,19 @@ fn an_older_version_with_the_same_orders_is_replaced_too() {
     };
     put("an old program");
     let (known, came) = takes(run(&wire, &keys, Some(known)));
-    assert_eq!((came, wire.used()), (Came::Replaced, ["order", "-sm", "order"].map(str::to_string).to_vec()));
+    assert_eq!((came, wire.used()), (Came::Replaced, ["order", "order"].map(str::to_string).to_vec()));
     assert_eq!(wire.bed.text("/usr/local/bin/toy"), "the new program");
 
     // the source has nothing newer yet: the same file does not go over the line again, and the machine takes orders
     put("the new program");
     let (known, why) = takes_old(run(&wire, &keys, Some(known)));
-    assert_eq!((why, wire.used()), (Stays::NoNewer, ["order", "-sm"].map(str::to_string).to_vec()));
+    assert_eq!((why, wire.used()), (Stays::NoNewer, vec!["order".to_string()]));
 
     // the machine does not take it, because it does not start there
     put("an old program");
     *wire.bed.machine.says.borrow_mut() = Err(Fails::NotStarted);
     let (known, why) = takes_old(run(&wire, &keys, Some(known)));
-    assert_eq!((why, wire.used()), (Stays::NotTaken(frame::No::ProgramFails), ["order", "-sm", "order"].map(str::to_string).to_vec()));
+    assert_eq!((why, wire.used()), (Stays::NotTaken(frame::No::ProgramFails), ["order", "order"].map(str::to_string).to_vec()));
     assert_eq!(wire.bed.text("/usr/local/bin/toy"), "an old program");
 
     // the source cannot be reached
@@ -135,6 +135,36 @@ fn an_older_version_with_the_same_orders_is_replaced_too() {
     assert_eq!(ready::<Toy, _, _>(&sender, Some(known), &none, &mut OsRng), Ready::NoFile("no network"));
     *wire.bed.machine.says.borrow_mut() = Err(Fails::NotStarted);
     assert_eq!(run(&wire, &keys, Some(known)), Ready::NotReplaced(Sent::Ended(Ended::No(frame::No::ProgramFails))));
+}
+
+/// The key of the app opens only orders, as on each server after its lock down. Such a server gets the next program too.
+#[test]
+fn a_key_that_opens_only_orders_brings_the_next_program() {
+    let (wire, keys) = (wire("ready-only-orders"), keys());
+    let (known, _) = takes(run(&wire, &keys, None));
+    wire.opens.set(Opens::OnlyOrders);
+    for orders in [Toy::VERSION, Toy::VERSION - 1] {
+        wire.version.set(orders);
+        wire.release.set(Release::read("0.0.1").unwrap());
+        *wire.bed.machine.file.borrow_mut() = b"an old program".to_vec();
+        *wire.bed.machine.says.borrow_mut() = Ok(facts(b"the new program"));
+        wire.bed.put("/usr/local/bin/toy", "an old program");
+        wire.used();
+        match run(&wire, &keys, Some(known)) {
+            Ready::Takes { came: Came::Replaced, .. } if orders == Toy::VERSION => {}
+            // the answer about the new program goes through the same wire, so here it is as old as the one before
+            Ready::FileOlder { have } if have == orders => {}
+            other => panic!("{other:?}"),
+        }
+        assert_eq!(wire.bed.text("/usr/local/bin/toy"), "the new program");
+        assert!(wire.used().iter().all(|door| door == "order"));
+    }
+
+    // there is no program for its processor yet: it still takes the orders that both know
+    wire.version.set(Toy::VERSION);
+    wire.built_for.set(BuiltFor::Linux(Processor::Aarch64));
+    let (_, why) = takes_old(run(&wire, &keys, Some(known)));
+    assert_eq!(why, Stays::NoFile("not released"));
 }
 
 /// Somebody who signs in as another user than root starts the program through `sudo`, and `sudo` ends with 1 when there is none.

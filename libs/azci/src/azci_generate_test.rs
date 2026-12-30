@@ -55,6 +55,10 @@ fn the_registry_that_the_repository_names_counts_and_a_look_alike_never() {
     assert_eq!(hosts(&read(&own).unwrap()), ["npm.example.com"]);
     let scope = repository("scope", &[(".github/workflows/build.yml", &steps), (".npmrc", "@acme:registry=https://npm.example.com/\n")]);
     assert_eq!(hosts(&read(&scope).unwrap()), ["npm.example.com", "registry.npmjs.org"]);
+    // npm goes to evil.example, and other programs to the host behind the @
+    let two = repository("two-hosts", &[(".github/workflows/build.yml", &steps), (".npmrc", "registry=https://evil.example\\@registry.npmjs.org/\n")]);
+    let found = read(&two).unwrap();
+    assert!(hosts(&found).is_empty() && found.open.iter().any(|line| line.contains(".npmrc")), "{found:?}");
     let fake = repository("fake", &[(".github/workflows/build.yml", &steps), ("package-lock.json", &lock.replace("npm.example.com", "registry.npmjs.org.evil.example"))]);
     let found = read(&fake).unwrap();
     assert!(hosts(&found).is_empty() && found.fakes.iter().any(|line| line.contains("only looks like npmjs.org")), "{found:?}");
@@ -177,6 +181,17 @@ fn the_file_is_not_written_through_a_link_of_the_repository() {
         assert!(why.contains("azci.json is a link to") && why.contains("theirs") && !why.contains("export"), "{why}");
     }
     assert_eq!(fs::read_to_string(root.join("theirs")).unwrap(), "export A=1\n");
+}
+
+/// `out -> ../private` in the repository: no file behind it is read.
+#[cfg(unix)]
+#[test]
+fn a_folder_that_leads_out_of_the_repository_is_not_read() {
+    let private = repository("private", &[("notes.txt", "the-secret-word")]);
+    let root = repository("folder-link", &[("own/notes.txt", "a note")]);
+    std::os::unix::fs::symlink(private.canonicalize().unwrap(), root.join("out")).unwrap();
+    let reader = reader(&root, None).unwrap();
+    assert_eq!((reader.text_of("out/notes.txt"), reader.text_of("own/notes.txt")), (String::new(), "a note".to_string()));
 }
 
 #[test]

@@ -1,3 +1,6 @@
+#[path = "../../../scripts/ci/leave_out.rs"]
+mod leave_out;
+
 use azlin_sdt::sitemeta::{self, Mode as SdtMode, Options};
 
 use super::*;
@@ -46,7 +49,7 @@ fn the_wasmer_line_has_the_volumes_the_env_and_the_package_and_no_secret() {
     std::fs::write(tools.join(hex), b"webc").unwrap();
     plan.run.program = Program::Package { tool: "php".to_string(), version: "8.3.38".to_string(), sha256: format!("sha256-{hex}") };
     plan.run.env.extend([("MAIL_ENCRYPTION", ""), ("TITLE", " Kestrel ")].map(|(name, value)| (name.to_string(), value.to_string())));
-    let engine = Engine::Wasmer { program: PathBuf::from("/opt/wasmer"), tools: tools.clone(), compiler: "cranelift".to_string(), cache: scratch.path().join("cache"), landlock: crate::engine::Landlock::Needed };
+    let engine = Engine::Wasmer { program: PathBuf::from("/opt/wasmer"), tools: tools.clone(), cache: scratch.path().join("cache"), kept: crate::words::Kept::FilesAndPorts };
     let command = vec!["php".to_string(), "-S".to_string(), "127.0.0.1:${PORT}".to_string(), "-t".to_string(), "/app".to_string()];
     let secrets_dir = scratch.path().join("secrets");
     let line = line(&engine, &plan, &mounts(&plan), &secrets_dir, &scratch.path().join("run"), Some(&at(20007)), &command).unwrap();
@@ -54,7 +57,7 @@ fn the_wasmer_line_has_the_volumes_the_env_and_the_package_and_no_secret() {
     assert!(text.starts_with(&format!("/opt/wasmer run --cranelift --offline --net={} --volume ", ways::rules(Some(&at(20007)), &[]))), "{text}");
     assert!(text.contains(&format!("--volume {}:/app", plan.tree.display())) && text.contains("/data/db --volume"), "{text}");
     assert!(text.contains(&format!("--volume {}:/run/secrets", secrets_dir.display())), "{text}");
-    assert!(text.contains("--cwd /app") && text.contains("--env AZRUN_FAKE_APP_PORT=20007") && text.contains("--env HOST_SEEN=blog.test"), "{text}");
+    assert!(text.contains("--cwd /app"), "{text}");
     assert!(text.contains(&format!("{} --entrypoint php -- -d opcache.memory_consumption=128 -d opcache.interned_strings_buffer=24 -d opcache.max_accelerated_files=20000 -S 127.0.0.1:20007 -t /app", tools.join(hex).display())), "{text}");
     assert!(!text.contains("the-secret-value") && !text.contains("AZRUN_TEST_SECRET"), "a secret is never a word of the command line: {text}");
     // The engine reads it from a file that nobody else reads, and gives it to the guest; its own environment has none.
@@ -62,6 +65,10 @@ fn the_wasmer_line_has_the_volumes_the_env_and_the_package_and_no_secret() {
     assert!(text.contains(&format!("--env-file {}", file.display())), "{text}");
     let held = std::fs::read_to_string(&file).unwrap();
     assert!(held.lines().any(|line| line == "AZRUN_TEST_SECRET=\"the-secret-value\""));
+    for (name, value) in [("AZRUN_FAKE_APP_PORT", "20007"), ("HOST_SEEN", "blog.test")] {
+        let (on_line, in_file) = (text.contains(&format!("--env {name}={value}")), held.contains(&format!("{name}=\"{value}\"\n")));
+        assert_eq!((on_line, in_file), (System::HERE.on_the_line(), !System::HERE.on_the_line()), "{name}: {text}");
+    }
     // The engine refuses `--env NAME=` and would take the spaces away, so such a value is in the file too.
     assert!(held.contains("MAIL_ENCRYPTION=\"\"\n") && held.contains("TITLE=\" Kestrel \"\n") && !text.contains("MAIL_ENCRYPTION") && !text.contains("TITLE"), "{text}");
     assert_eq!(std::os::unix::fs::PermissionsExt::mode(&std::fs::metadata(&file).unwrap().permissions()) & 0o777, 0o400);
@@ -106,7 +113,7 @@ fn each_wasmer_line_has_a_new_panic_tag_in_its_environment_and_not_on_its_line()
     let hex = "f201cfa808fb34f2aa284861ab11ea7c7186dde303024f945f13f0b137f9c407";
     std::fs::write(tools.join(hex), b"webc").unwrap();
     plan.run.program = Program::Package { tool: "php".to_string(), version: "8.3.38".to_string(), sha256: format!("sha256-{hex}") };
-    let engine = Engine::Wasmer { program: PathBuf::from("/opt/wasmer"), tools, compiler: "cranelift".to_string(), cache: scratch.path().join("cache"), landlock: crate::engine::Landlock::Needed };
+    let engine = Engine::Wasmer { program: PathBuf::from("/opt/wasmer"), tools, cache: scratch.path().join("cache"), kept: crate::words::Kept::FilesAndPorts };
     let make = || line(&engine, &plan, &[], &scratch.path().join("s"), &scratch.path().join("r"), None, &["php".to_string()]).unwrap();
     let (one, two) = (make(), make());
     for made in [&one, &two] {
@@ -126,7 +133,7 @@ fn a_package_that_is_not_in_the_tools_folder_is_named() {
     let scratch = Scratch::new("engine3");
     let mut plan = plan_in(scratch.path(), "");
     plan.run.program = Program::Package { tool: "php".to_string(), version: "8.3.38".to_string(), sha256: format!("sha256-{}", "ab".repeat(32)) };
-    let engine = Engine::Wasmer { program: PathBuf::from("/opt/wasmer"), tools: scratch.path().join("tools"), compiler: "cranelift".to_string(), cache: scratch.path().join("cache"), landlock: crate::engine::Landlock::Needed };
+    let engine = Engine::Wasmer { program: PathBuf::from("/opt/wasmer"), tools: scratch.path().join("tools"), cache: scratch.path().join("cache"), kept: crate::words::Kept::FilesAndPorts };
     let error = line(&engine, &plan, &[], &scratch.path().join("s"), &scratch.path().join("r"), Some(&at(1)), &["php".to_string()]).unwrap_err().to_string();
     assert!(error.contains("not in the tools folder") && error.contains(&"ab".repeat(32)), "{error}");
 }
@@ -170,7 +177,7 @@ fn an_app_and_its_jobs_connect_to_the_doors_that_the_proxy_has_for_them() {
     let door = |port: u16| crate::outside::DoorLink { socket: format!("/var/lib/azproxy/relay/{port}.sock").into(), user: "v1".to_string(), password: "pw".to_string(), port: Some(port) };
     plan.relay = Some(crate::plan::RelayLink { socket: "/var/lib/azproxy/relay/1.sock".into(), user: "azl".to_string(), password: "pw".to_string(), database: "db".to_string(), port: Some(18_001), client: None });
     plan.outside = Some(crate::outside::Outside { mail: door(18_002), hosts: Some(crate::outside::Hosts { door: door(18_003), names: vec!["api.example.net".to_string()] }) });
-    let engine = Engine::Wasmer { program: PathBuf::from("/opt/wasmer"), tools, compiler: "cranelift".to_string(), cache: scratch.path().join("cache"), landlock: crate::engine::Landlock::Needed };
+    let engine = Engine::Wasmer { program: PathBuf::from("/opt/wasmer"), tools, cache: scratch.path().join("cache"), kept: crate::words::Kept::FilesAndPorts };
     for listens in [Some(at(18_000)), None] {
         let made = line(&engine, &plan, &[], &scratch.path().join("s"), &scratch.path().join("r"), listens.as_ref(), &["php".to_string()]).unwrap();
         let rules: Vec<&String> = made.argv.iter().filter(|word| word.starts_with("--net")).collect();
@@ -199,7 +206,7 @@ fn a_job_and_the_server_have_a_file_each() {
     assert_eq!((std::fs::read_to_string(&server).unwrap(), std::fs::read_to_string(&job).unwrap()), ("A=\"1\"\n".to_string(), "A=\"2\"\n".to_string()));
     assert_eq!(std::fs::read_dir(mounts::given(&run)).unwrap().count(), 2, "nothing else is left");
     std::fs::create_dir_all(code_folder(&run).join("compiled")).unwrap();
-    forget(&run);
+    forget(scratch.path(), &run);
     assert_eq!([mounts::given(&run), mounts::own(&run)].map(|at| std::fs::read_dir(at).unwrap().count()), [0, 0]);
 }
 
@@ -211,14 +218,14 @@ fn what_an_app_puts_in_the_place_of_its_compiled_code_goes_and_nothing_else() {
     std::fs::create_dir_all(mounts::own(&run)).unwrap();
     std::fs::create_dir_all(&other).unwrap();
     std::fs::write(other.join("AB.bin"), "of another site").unwrap();
-    clear_code(&run).unwrap();
+    clear_code(scratch.path(), &run).unwrap();
     std::fs::write(&own, "a file").unwrap();
-    clear_code(&run).unwrap();
+    clear_code(scratch.path(), &run).unwrap();
     std::os::unix::fs::symlink(&other, &own).unwrap();
-    clear_code(&run).unwrap();
+    clear_code(scratch.path(), &run).unwrap();
     std::fs::create_dir_all(own.join("compiled")).unwrap();
     std::os::unix::fs::symlink(&other, own.join("compiled/cranelift-v26")).unwrap();
-    clear_code(&run).unwrap();
+    clear_code(scratch.path(), &run).unwrap();
     assert!(std::fs::symlink_metadata(&own).is_err());
     assert_eq!(std::fs::read_to_string(other.join("AB.bin")).unwrap(), "of another site");
 }
@@ -236,7 +243,7 @@ fn a_start_with_the_same_variables_writes_nothing_and_a_full_disk_is_no_wrong_ve
     let plan = plan_in(scratch.path(), "");
     let blocked = scratch.path().join("blocked");
     std::fs::write(&blocked, "").unwrap();
-    let engine = Engine::Wasmer { program: PathBuf::from("/opt/wasmer"), tools: scratch.path().join("tools"), compiler: "cranelift".to_string(), cache: scratch.path().join("cache"), landlock: crate::engine::Landlock::Needed };
+    let engine = Engine::Wasmer { program: PathBuf::from("/opt/wasmer"), tools: scratch.path().join("tools"), cache: scratch.path().join("cache"), kept: crate::words::Kept::FilesAndPorts };
     let error = line(&engine, &plan, &[], &scratch.path().join("s"), &blocked, Some(&at(1)), &["php".to_string()]).unwrap_err();
     assert!(matches!(error, NoLine::Unwritten(_)), "{error:?}");
 }
@@ -244,11 +251,14 @@ fn a_start_with_the_same_variables_writes_nothing_and_a_full_disk_is_no_wrong_ve
 #[test]
 fn an_app_needs_the_walls_of_the_kernel() {
     for kept in Kept::ALL {
-        assert_eq!(may_start(kept).is_err(), cfg!(target_os = "linux") && kept == Kept::EngineOnly, "{kept:?}");
+        assert_eq!(may_start(kept).is_err(), kept == Kept::EngineOnly, "{kept:?}");
     }
-    if let Err(why) = may_start(Kept::EngineOnly) {
-        assert!(why.to_string().contains("Linux 5.13"), "{why}");
+    // Each system names what it lacks, and no other one.
+    for (system, names) in [(System::Linux, "Linux 5.13"), (System::Mac, "the sandbox of macOS"), (System::Other, "no walls for this system")] {
+        let why = system.refusal();
+        assert!(why.contains(names) && why.contains("--without-walls") && why.contains("Linux") == (system == System::Linux), "{why}");
     }
+    assert_eq!(may_start(Kept::EngineOnly).unwrap_err().to_string(), System::HERE.refusal());
 }
 
 /// The engine believes a package what hash its program has: only a process without anything of a site writes where all sites read.
@@ -256,7 +266,7 @@ fn an_app_needs_the_walls_of_the_kernel() {
 fn a_runtime_is_compiled_for_all_sites_by_a_process_that_has_nothing_of_one() {
     let scratch = Scratch::new("engine-compile");
     let mut plan = plan_in(scratch.path(), "");
-    let engine = Engine::Wasmer { program: PathBuf::from("/opt/wasmer"), tools: PathBuf::from("/tools"), compiler: "cranelift".to_string(), cache: PathBuf::from("/cache"), landlock: crate::engine::Landlock::Needed };
+    let engine = Engine::Wasmer { program: PathBuf::from("/opt/wasmer"), tools: PathBuf::from("/tools"), cache: PathBuf::from("/cache"), kept: crate::words::Kept::FilesAndPorts };
     plan.run.program = Program::Package { tool: "php".to_string(), version: "8.3.2102".to_string(), sha256: format!("sha256-{}", "ab".repeat(32)) };
     plan.run.command = vec!["php".to_string(), "-S".to_string(), "127.0.0.1:${PORT}".to_string()];
     let (made, store) = compile_line(&engine, &plan).unwrap();
@@ -281,7 +291,7 @@ fn node_gets_the_n_api_of_the_engine_and_no_other_tool_does() {
     std::fs::create_dir_all(&tools).unwrap();
     let hex = "7f956b2311ed904daa2c404b85469aa86cdc4c86e772f57432820ef905ded351";
     std::fs::write(tools.join(hex), b"webc").unwrap();
-    let engine = Engine::Wasmer { program: PathBuf::from("/opt/wasmer"), tools, compiler: "cranelift".to_string(), cache: scratch.path().join("cache"), landlock: crate::engine::Landlock::Needed };
+    let engine = Engine::Wasmer { program: PathBuf::from("/opt/wasmer"), tools, cache: scratch.path().join("cache"), kept: crate::words::Kept::FilesAndPorts };
     let mut made = |tool: &str| {
         plan.run.program = Program::Package { tool: tool.to_string(), version: "0.2.5".to_string(), sha256: format!("sha256-{hex}") };
         line(&engine, &plan, &[], &scratch.path().join("s"), &scratch.path().join("r"), Some(&at(20007)), &["node".to_string(), "/app/server.mjs".to_string()])
@@ -304,4 +314,47 @@ fn node_gets_the_n_api_of_the_engine_and_no_other_tool_does() {
         let at = |word: &str| argv.iter().position(|one| one.contains(word)).unwrap();
         assert!(at("--experimental-napi") < at(hex) && at(hex) < at("/app/server.mjs"), "{argv:?}");
     }
+}
+
+/// On a Mac every program of the same user can ask for the line of a process.
+#[test]
+fn a_variable_stands_on_the_line_only_where_no_other_app_reads_it() {
+    assert_eq!([System::Linux, System::Mac, System::Other].map(System::on_the_line), [true, false, false]);
+}
+
+/// Two websites side by side, as the runner lays them out: the first one has its variables in its file, and what gets out of the engine of the second one
+/// reads its own file and not that one.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
+fn the_variables_of_one_website_are_closed_to_another_one() {
+    if System::HERE == System::Linux && crate::sys::landlock_version() == 0 {
+        leave_out::leave_out(leave_out::Needs::Landlock, "the kernel has none: what the walls keep is not looked at");
+        return;
+    }
+    let scratch = Scratch::new("engine-two-sites");
+    let shell = std::fs::canonicalize("/bin/bash").unwrap();
+    let engine = Engine::Wasmer { program: shell.clone(), tools: scratch.path().join("tools"), cache: scratch.path().join("cache"), kept: kept_here(Landlock::Needed, scratch.path()).0 };
+    let made = ["one", "two"].map(|site| {
+        let dir = scratch.path().join(site);
+        let mut plan = plan_in(&dir, "");
+        std::fs::create_dir_all(plan.dir.join("db")).unwrap();
+        std::fs::write(plan.tree.join("app.wasm"), b"wasm").unwrap();
+        plan.run.program = Program::Module("files/app.wasm".to_string());
+        let secrets = crate::mounts::write_secrets(&dir.join("run"), &plan).unwrap();
+        let line = line(&engine, &plan, &mounts(&plan), &secrets, &dir.join("run"), Some(&at(20001)), &["app".to_string()]).unwrap();
+        (dir, line, secrets)
+    });
+    let [(first, _, secrets), (second, mut line, _)] = made;
+    let file = |site: &Path| crate::mounts::given(&site.join("run")).join("env-server").display().to_string();
+    let script = r#"read -r a < "$1" && echo "own $a"; { read -r b < "$2"; } 2>/dev/null && echo "of the other $b"; { read -r c < "$3"; } 2>/dev/null && echo "secret of the other $c"; echo end"#;
+    let secret = std::fs::read_dir(secrets).unwrap().next().unwrap().unwrap().path();
+    line.argv = [shell.display().to_string(), "-c".to_string(), script.to_string(), "try".to_string(), file(&second), file(&first), secret.display().to_string()].to_vec();
+    assert!(line.walls.is_some());
+    let logs = crate::logs::Logs::open(None, &crate::limits::Limits::default());
+    let mut child = crate::child::spawn(&line, &logs, &[], 4096, crate::cap::Place::NoCaps, &crate::cap::Caps::default()).unwrap();
+    let _ = child.wait_for(std::time::Duration::from_secs(20), std::time::Duration::from_secs(1));
+    let said = logs.tail(100).join("\n");
+    assert!(said.contains("own ") && said.contains("end") && !said.contains("of the other"), "{said}");
+    // The files are there for whoever has no walls.
+    assert!(std::fs::read_to_string(file(&first)).unwrap().contains("the-secret-value"));
 }

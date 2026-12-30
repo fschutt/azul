@@ -32,6 +32,7 @@ pub fn describe(words: &Words) -> String {
         "azworkspace-ssh-kex-refused" => format!("{} offers no post-quantum key exchange (it offers: {}). Update its OpenSSH (9.0 or later), or reach it with a classical exchange on purpose: give --allow-classical-kex", get("host"), get("offer")),
         "azworkspace-ssh-local-no-pq-kex" => "the ssh of this computer knows no post-quantum key exchange (mlkem768x25519-sha256 or sntrup761x25519-sha512). Update OpenSSH (9.0 or later), or give --allow-classical-kex".to_string(),
         "azworkspace-ssh-auth-failed" => format!("{} refused the key for {}. Check the key file, and that its public half is in ~/.ssh/authorized_keys of {}", get("host"), get("user"), get("user")),
+        "azworkspace-ssh-only-orders" => format!("{} runs no scripts for this key: it opens only azlin-root there. An owner of the server lets it open a shell in AzWorkspace", get("host")),
         "azworkspace-ssh-host-key-changed" => format!("the host key of {} is not the one that was confirmed (the confirmed keys are in {}). No data was sent. If the server was set up again, take its line out of that file and run the command again", get("host"), get("known_hosts")),
         "azworkspace-ssh-refused" => format!("{} refused the connection: nothing listens for ssh on that port", get("host")),
         "azworkspace-ssh-unreachable" => format!("{} did not answer", get("host")),
@@ -62,6 +63,7 @@ pub fn failure_of(words: &Words) -> Failure {
         "azworkspace-ssh-timeout" | "azworkspace-ssh-failed" => (outcome::SSH_LOST, exit::TRY_LATER),
         "azproxy-key-in-store" => ("key-in-store", exit::REFUSED),
         "azworkspace-ssh-kex-refused" | "azworkspace-ssh-local-no-pq-kex" => ("ssh-kex", exit::REFUSED),
+        "azworkspace-ssh-only-orders" => ("ssh-only-orders", exit::REFUSED),
         "azworkspace-ssh-key-unusable" | "azworkspace-ssh-host-invalid" | "azworkspace-ssh-user-invalid" | "azworkspace-ssh-port-invalid" | "azworkspace-ssh-no-client" => ("ssh-config", exit::CONFIG),
         _ => ("ssh-failed", exit::FAILED),
     };

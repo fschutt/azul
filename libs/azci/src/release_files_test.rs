@@ -133,9 +133,37 @@ fn a_version_without_a_manifest_is_named_when_another_version_has_one() {
 #[test]
 fn a_manifest_of_another_file_or_another_serial_stops_the_list() {
     let why = Release::new(&manifest("9", b"another program!")).judge().unwrap_err();
-    assert!(why.contains("azci 9 (x86_64-unknown-linux-musl): the signed manifest of this version names other files"), "{why}");
+    assert!(why.contains("azci 9 (x86_64-unknown-linux-musl): the signed manifest of this version names another file for this target"), "{why}");
     let why = Release::new(&manifest("8", PROGRAM)).judge().unwrap_err();
     assert!(why.contains("it is not the manifest of serial 9"), "{why}");
+}
+
+/// A row for ARM that points at the signed file for x86-64: the bytes are signed, and for that computer they are the wrong ones.
+#[test]
+fn a_row_that_points_at_the_signed_file_of_another_processor_stops_the_list() {
+    const ARM: &str = "aarch64-unknown-linux-musl";
+    let line = |platform: &str, data: &[u8]| format!("file {platform} azci-{platform} {} {}\n", encode_hex(&azul_crypto::hash::sha256_parts(&[data])), data.len());
+    let text = manifest("9", PROGRAM) + &line("aarch64-linux", b"the program for ARM");
+    let good = Release::of("azci", &[(TARGET, PROGRAM), (ARM, b"the program for ARM")], &text);
+    assert_eq!(good.judge().unwrap().files.len(), 2);
+    let why = Release::of("azci", &[(TARGET, PROGRAM), (ARM, PROGRAM)], &text).judge().unwrap_err();
+    assert_eq!(why, "azci 9 (aarch64-unknown-linux-musl): the signed manifest of this version names another file for this target");
+    let why = Release::of("azci", &[(TARGET, PROGRAM), (ARM, PROGRAM)], &manifest("9", PROGRAM)).judge().unwrap_err();
+    assert_eq!(why, "azci 9 (aarch64-unknown-linux-musl): the signed manifest of this version names no file for this target");
+    let twice = manifest("9", PROGRAM) + &line("x86_64-linux", b"another one");
+    assert_eq!(Release::new(&twice).judge().unwrap_err(), "the manifest of azci 9: it names two files for x86_64-unknown-linux-musl");
+}
+
+/// The download Worker finds the row of a file with its own table.
+#[test]
+fn the_targets_are_those_of_the_download_worker() {
+    let table = include_str!("../../azci-tools/worker/install-names.mjs").split_once("const TARGETS = {\n").unwrap().1.split_once("\n};").unwrap().0;
+    let rows: Vec<Vec<&str>> = table.lines().filter(|line| line.contains(": ")).filter(|line| !line.trim().starts_with("//")).map(|line| line.split('"').collect()).collect();
+    assert!(rows.len() > 15, "{rows:?}");
+    for row in rows {
+        assert_eq!(target_of(row[1], None), row[3]);
+    }
+    assert_eq!(target_of("x86_64-linux", Some("x86-64-v3")), "x86_64-unknown-linux-musl-x86-64-v3");
 }
 
 #[test]
@@ -154,7 +182,7 @@ fn our_own_build_of_the_mail_server_gets_no_line_because_its_signed_list_names_e
 fn a_file_that_the_list_of_the_mail_server_does_not_name_stops_the_list() {
     let without_source: String = mail_list("9").lines().filter(|line| !line.starts_with("source ")).map(|line| format!("{line}\n")).collect();
     let why = Release::of("stalwart", &MAIL_FILES, &without_source).judge().unwrap_err();
-    assert_eq!(why, "stalwart 9 (source): the signed manifest of this version names other files");
+    assert_eq!(why, "stalwart 9 (source): the signed manifest of this version names no file for this target");
     let why = Release::of("stalwart", &MAIL_FILES, &mail_list("8")).judge().unwrap_err();
     assert_eq!(why, "the manifest of stalwart 9: it is not the manifest of serial 9");
 }
@@ -165,7 +193,7 @@ fn a_line_that_cannot_be_read_and_a_text_of_another_kind_stop_the_list() {
     assert_eq!(judge(mail_list("9") + "source abc\n"), "the manifest of stalwart 9: this line cannot be read: source abc");
     assert_eq!(judge(mail_list("9") + "file server abc\n"), "the manifest of stalwart 9: this line cannot be read: file server abc");
     let why = judge(mail_list("9").replace("azlin-mail-server 1", "azlin-mail-server 2"));
-    assert_eq!(why, "the manifest of stalwart 9: its first line is not azlin-install-manifest 1 or 2 or azlin-mail-server 1");
+    assert_eq!(why, "the manifest of stalwart 9: the first line of the manifest is `azlin-mail-server 2`, and `azlin-install-manifest 1` or `azlin-install-manifest 2` or `azlin-mail-server 1` belongs there");
 }
 
 #[test]

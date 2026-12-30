@@ -65,6 +65,19 @@ fn a_whole_mail_server_differs_in_nothing() {
     assert_eq!(settings.differs(&domain, &host)[0], Difference { part: Part::Pages, is: Is::Different });
 }
 
+/// Reports about the domain go to its postmaster. The one of another domain does not get them.
+#[test]
+fn a_domain_without_a_postmaster_is_not_whole() {
+    let keys = json!([key("Dkim1RsaSha256", "d1", "active", "QUJD")]);
+    let mut settings = settings(&[("d1", "example.org"), ("d2", "example.net")], keys, json!([]));
+    let (domain, host) = (name("example.org"), name("mail.example.org"));
+    let missing = [Difference { part: Part::Postmaster, is: Is::Missing }];
+    settings.postmasters = vec![Holder { domain: "d2".to_string(), name: "postmaster".to_string() }];
+    assert_eq!(settings.differs(&domain, &host), missing);
+    settings.postmasters.push(Holder { domain: "d1".to_string(), name: "Postmaster".to_string() });
+    assert_eq!(settings.differs(&domain, &host), vec![]);
+}
+
 /// The objects of `kind` in a file that the mail server's own tool applies, one change in a line.
 fn objects(file: &str, kind: &str) -> Vec<Value> {
     let lines = file.lines().map(|line| serde_json::from_str::<Value>(line).unwrap());

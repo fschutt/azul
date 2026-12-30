@@ -36,7 +36,7 @@ fn hex(bytes: &[u8]) -> String {
 /// parts together from the tables in `canon.rs` and `digest.rs` and hashes them with the SHA-384 of Python.
 /// Whoever changes the format changes that program too, and does not copy the values out of the failed test.
 const GOLDEN_REGISTRY_DIGEST: &str =
-    "09b121a80bc915d7bdc5674c0f0172df91fdab5287136100db4cf7f85e025678aaec6cc692f0f72c06a835d622b611ee";
+    "fa0788c1ec83934da3a84595bd094b5ccb688308d14d194d49220bd26c9a154a3d50a93259e21d353e397d84de24f81c";
 
 /// The digest of the golden account (its one account).
 const GOLDEN_ACCOUNT_DIGEST: &str =
@@ -266,11 +266,11 @@ fn s9a_09_digest_is_field_sensitive() {
     let edits: [fn(&mut crate::base::AnchorSet); 7] = [
         |a| a.from = from_map(7),
         |a| a.payments[0].public = filler_signer(0),
-        |a| a.operator[0].not_after = None,
+        |a| a.payments[1].not_after = None,
         |a| a.identity[0].0 = crate::base::MetaGroupId::new(4),
         |a| a.identity[0].1.not_before = UnixTime::from_secs(5),
         |a| a.payments[0].revoked_from = Some(UnixTime::from_secs(5)),
-        |a| a.operator[0].revoked_from = None,
+        |a| a.payments[1].revoked_from = None,
     ];
     for edit in edits {
         let mut anchors = golden.anchors().unwrap();
@@ -328,7 +328,7 @@ fn s9a_09_account_digest_is_isolated() {
     edited.seed(&[Change::AppendLog(LogLine {
         account: b,
         at: DayStart::of(UnixTime::from_secs(1_800_000_000)),
-        action: LogAction::Locked,
+        action: LogAction::BanLocked,
         by: None,
         detail: SmallText::empty(),
     })]);

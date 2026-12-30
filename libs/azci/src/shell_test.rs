@@ -257,7 +257,7 @@ fn what_cannot_be_read_does_not_crash() {
 #[test]
 fn nesting_deeper_than_the_limit_is_cut() {
     let deep = format!("{}x{}", "$(".repeat(500), ")".repeat(500));
-    let _ = bash(&deep);
+    assert!(bash(&deep).iter().any(|command| command.kind == Kind::Dynamic && command.program.starts_with('<')), "what is not read is told");
     let ticks = "`a`".repeat(500);
     let _ = bash(&ticks);
 }
@@ -274,7 +274,13 @@ fn a_script_that_is_too_large_is_one_dynamic_command() {
 fn the_list_of_commands_is_capped() {
     let script = "ls\n".repeat(MOST_COMMANDS + 100);
     assert!(script.len() < LARGEST_SCRIPT);
-    assert_eq!(bash(&script).len(), MOST_COMMANDS);
+    let found = bash(&script);
+    assert_eq!(found.len(), MOST_COMMANDS + 1);
+    // the last one stands for the rest: whoever judges the list knows that something was not read
+    assert!(found[..MOST_COMMANDS].iter().all(|command| command.kind == Kind::Program) && found[MOST_COMMANDS].kind == Kind::Dynamic);
+    assert!(bash(&"ls\n".repeat(MOST_COMMANDS)).iter().all(|command| command.program == "ls"), "a list that is just full was read to its end");
+    let windows = commands(&"ls\n".repeat(MOST_COMMANDS + 100), Shell::Pwsh);
+    assert_eq!((windows.len(), windows[MOST_COMMANDS].kind), (MOST_COMMANDS + 1, Kind::Dynamic));
 }
 
 #[test]

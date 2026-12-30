@@ -129,6 +129,7 @@ fn a_server_that_is_off_stops_the_first_version_of_an_app_until_the_owner_goes_o
 }
 
 /// RED when a server that did not hear the answer is left waiting because another one took it.
+#[cfg(feature = "install")]
 #[test]
 fn the_answer_that_was_signed_goes_to_the_servers_that_still_wait() {
     use netsite::Start as Signed;

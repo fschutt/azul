@@ -40,8 +40,9 @@
 //!   method left without a surface is dropped, a provider left without a method too;
 //! - `origins` (patterns: `host`, `.suffix`, `loopback`, a loopback host) are kept only where a
 //!   registry origin covers them - they narrow the registry's, never widen them;
-//! - `fields_page` must be on the provider's pages origin (`https://pay.azlin.io`) under
-//!   `/fields/<provider id>/`; without one there is no popover;
+//! - `fields_page` must be on the origin of the operator's pages under `/fields/<provider id>/`;
+//!   without one there is no popover. That origin is `https://pay.azlin.io`, or the site that takes
+//!   the money for a storage ([`OfferContext::of_site`]);
 //! - `return` URLs must be on the pages origin, else the default paths stand;
 //! - `name` is never taken: the chrome shows the registry's names;
 //! - a method whose payer details the app may not ask for itself is dropped.
@@ -63,11 +64,14 @@ use crate::{
     url::{is_loopback_host, Origin, WebUrl},
 };
 
-/// Who answers the offer: whether fake providers may come from it (a token server on this
-/// computer, and a build with the feature `fake-providers`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// Who answers the offer.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OfferContext {
+    /// Whether fake providers may come from it (a token server on this computer, and a build with
+    /// the feature `fake-providers`).
     pub fakes: bool,
+    /// Where the operator's pages are. `None`: where the registry says, at [`registry::PAY_HOST`].
+    site: Option<Origin>,
 }
 
 impl OfferContext {
@@ -75,7 +79,41 @@ impl OfferContext {
     #[must_use]
     pub fn for_token_url(token_url: &str) -> OfferContext {
         let fakes = WebUrl::parse(token_url.trim()).is_ok_and(|u| is_loopback_host(u.host()));
-        OfferContext { fakes }
+        OfferContext { fakes, site: None }
+    }
+
+    /// The context of the site `host` that takes the money for a storage, e.g. `pay.example.com`.
+    /// The page with the card fields, the pages after a payment and the bridge are on it, and
+    /// nowhere else.
+    ///
+    /// `host` has to come out of the signed map of the storage. Whoever could name another host
+    /// here would show the person a page of his own for her card. `None`: it is no plain name of a
+    /// host.
+    #[must_use]
+    pub fn of_site(host: &str) -> Option<OfferContext> {
+        match Origin::parse(host)? {
+            site @ Origin::Exact(_) => Some(OfferContext {
+                fakes: false,
+                site: Some(site),
+            }),
+            Origin::Suffix(_) | Origin::Loopback | Origin::LoopbackHost(_) => None,
+        }
+    }
+
+    /// The context of what this app says itself, without a server.
+    pub(crate) const fn of_this_app() -> OfferContext {
+        OfferContext {
+            fakes: false,
+            site: None,
+        }
+    }
+
+    /// Where the operator's pages for `spec` are. Those of a fake provider stay on this computer.
+    fn pages_of(&self, spec: &ProviderSpec) -> Origin {
+        match &self.site {
+            Some(site) if !spec.fake => site.clone(),
+            Some(_) | None => spec.pages.clone(),
+        }
     }
 }
 
@@ -195,8 +233,10 @@ pub struct OfferedMethod {
 /// One provider of the offer, as the app may show it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OfferedProvider {
-    /// Its registry entry: the names, the kind, the pages origin.
+    /// Its registry entry: the names, the kind, the methods.
     pub spec: &'static ProviderSpec,
+    /// Where the operator's pages for it are: its fields page, the return pages, the bridge.
+    pub pages: Origin,
     /// The server's default provider (where two offer one method).
     pub default: bool,
     /// Where its own pages may be: the server's patterns the registry covers, else the
@@ -221,6 +261,13 @@ impl OfferedProvider {
         self.origins.iter().any(|o| o.matches(url))
     }
 
+    /// Whether `url` is one of the operator's pages for this provider (its fields page, a return
+    /// page, the bridge).
+    #[must_use]
+    pub fn on_pages(&self, url: &WebUrl) -> bool {
+        self.pages.matches(url)
+    }
+
     /// Which of its return pages `url` is, if it is one (query and fragment do not matter).
     #[must_use]
     pub fn return_kind(&self, url: &WebUrl) -> Option<ReturnKind> {
@@ -233,7 +280,7 @@ impl Returns {
     /// origin, the path equal (query and fragment do not matter).
     #[must_use]
     pub fn kind_of(&self, url: &WebUrl, provider: &OfferedProvider) -> Option<ReturnKind> {
-        if !provider.spec.on_pages(url) {
+        if !provider.on_pages(url) {
             return None;
         }
         let path = url.path();
@@ -354,8 +401,9 @@ fn provider(d: &Value, ctx: &OfferContext, dropped: &mut Vec<String>) -> Option<
             kept
         }
     };
-    let fields_page = fields_page(spec, d.get("fields_page"), dropped);
-    let returns = returns_over(Returns::default(), spec, &d["return"], dropped);
+    let pages = ctx.pages_of(spec);
+    let fields_page = fields_page(spec, &pages, d.get("fields_page"), dropped);
+    let returns = returns_over(Returns::default(), id, &pages, &d["return"], dropped);
     let mut methods = Vec::new();
     for m in d["methods"].as_array().map(Vec::as_slice).unwrap_or_default() {
         if let Some(offered) = method(spec, m, fields_page.is_some(), dropped) {
@@ -370,6 +418,7 @@ fn provider(d: &Value, ctx: &OfferContext, dropped: &mut Vec<String>) -> Option<
     }
     Some(OfferedProvider {
         spec,
+        pages,
         default: d["default"].as_bool().unwrap_or(false),
         origins,
         fields_page,
@@ -379,10 +428,11 @@ fn provider(d: &Value, ctx: &OfferContext, dropped: &mut Vec<String>) -> Option<
 }
 
 /// The provider's fields page: the server's, if it is on the pages origin under
-/// `/fields/<id>/`; else the registry's on a fixed host (a fake's host has no fixed port: only
+/// `/fields/<id>/`; else the registry's path on a fixed host (a fake's host has no fixed port: only
 /// the server can name it).
 fn fields_page(
     spec: &'static ProviderSpec,
+    pages: &Origin,
     given: Option<&Value>,
     dropped: &mut Vec<String>,
 ) -> Option<WebUrl> {
@@ -390,7 +440,7 @@ fn fields_page(
     let prefix = format!("{FIELDS_PREFIX}{}/", spec.id);
     match given.and_then(Value::as_str) {
         Some(text) => match WebUrl::parse(text) {
-            Ok(url) if spec.on_pages(&url) && url.path().starts_with(&prefix) => {
+            Ok(url) if pages.matches(&url) && url.path().starts_with(&prefix) => {
                 Some(url.clear_fragment())
             }
             _ => {
@@ -402,18 +452,19 @@ fn fields_page(
                 None
             }
         },
-        None => match &spec.pages {
+        None => match pages {
             Origin::Exact(host) => WebUrl::parse(&format!("https://{host}{path}")).ok(),
-            _ => None,
+            Origin::Suffix(_) | Origin::Loopback | Origin::LoopbackHost(_) => None,
         },
     }
 }
 
 /// The return pages `base` with the server's paths where its URLs (`given`: `{"success",
-/// "cancel", "pending"}`) are on the provider's pages origin.
+/// "cancel", "pending"}`) are on `pages`, the operator's for the provider `id`.
 pub(crate) fn returns_over(
     base: Returns,
-    spec: &'static ProviderSpec,
+    id: &str,
+    pages: &Origin,
     given: &Value,
     dropped: &mut Vec<String>,
 ) -> Returns {
@@ -427,11 +478,10 @@ pub(crate) fn returns_over(
             continue;
         };
         match WebUrl::parse(text) {
-            Ok(url) if spec.on_pages(&url) => *slot = url.path().to_string(),
+            Ok(url) if pages.matches(&url) => *slot = url.path().to_string(),
             _ => dropped.push(format!(
-                "the {key} page {} is not on {}'s pages",
-                crate::url::shown_host(text),
-                spec.id
+                "the {key} page {} is not on {id}'s pages",
+                crate::url::shown_host(text)
             )),
         }
     }

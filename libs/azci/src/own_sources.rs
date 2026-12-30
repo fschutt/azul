@@ -103,6 +103,8 @@ pub enum Source {
     Node(PathBuf),
     /// The folder `toolchains` of the person's rustup, and nothing beside it.
     Toolchains(PathBuf),
+    /// One program that the person put on the list of this node, outside of the folders of the system.
+    Program(PathBuf),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -156,6 +158,12 @@ impl Sources<'_> {
             Source::Objects(path) | Source::Repository(path) => self.private.look(&self.private.real(path)?),
             Source::Toolchains(path) if path.file_name().is_none_or(|name| name != TOOLCHAINS) => Err(format!("{}: no folder of toolchains", path.display()).into()),
             Source::Toolchains(path) => self.private.toolchains(path),
+            Source::Program(path) => {
+                let real = self.private.look(&self.private.real(path)?)?;
+                // it is looked at once more: this one file, and no folder
+                program_of(&real)?;
+                Ok(real)
+            }
         }
     }
 }
@@ -319,14 +327,20 @@ impl Private {
         }
     }
 
-    /// The same for a folder that azci made, in its own.
-    fn look_at_own(&self, path: &Path) -> Result<PathBuf, NoBox> {
+    /// Whether no home and no keys of the person lie there.
+    fn nobodys(&self, path: &Path) -> Result<(), NoBox> {
         if self.homes.iter().any(|home| home.starts_with(path)) {
             return Err(hidden(path, Hidden::Home));
         }
         if let Some(keys) = self.keys.iter().find(|keys| keys.starts_with(path) || path.starts_with(keys)) {
             return Err(hidden(path, Hidden::Keys(keys.clone())));
         }
+        Ok(())
+    }
+
+    /// The same as [`Private::look`] for a folder that azci made, in its own.
+    fn look_at_own(&self, path: &Path) -> Result<PathBuf, NoBox> {
+        self.nobodys(path)?;
         if TOPS.iter().any(|top| path == Path::new(top)) || (SYSTEM.iter().any(|of| path.starts_with(of)) && !path.starts_with(DISKS)) {
             return Err(hidden(path, Hidden::System));
         }
@@ -419,6 +433,68 @@ impl Private {
             read(&settings)?.take(MOST_SETTINGS_BYTES).read_to_string(&mut text).map_err(|e| fsio::io_error(&settings, &e))?;
         }
         Ok(Some(Rustup { toolchains: self.toolchains(&toolchains)?, settings: plain_settings(&text).map_err(|why| format!("{}: {why}", settings.display()))?, program: read(&program)? }))
+    }
+}
+
+/// What the box of a program of the list reads of the system (`own_box_listed.rs`): the programs with their libraries, and of `/etc` what is the same for
+/// every account: the places of the libraries, the second names of programs, and the certificates.
+pub static OF_SYSTEM: [&str; 13] = [
+    "/usr",
+    "/bin",
+    "/sbin",
+    "/lib",
+    "/lib32",
+    "/lib64",
+    "/libx32",
+    "/etc/ld.so.cache",
+    "/etc/alternatives",
+    "/etc/ssl/certs",
+    "/etc/ssl/openssl.cnf",
+    "/etc/pki/tls/certs",
+    "/etc/pki/ca-trust/extracted",
+];
+
+/// How a box has one of [`OF_SYSTEM`].
+#[derive(Debug)]
+pub enum OfSystem {
+    /// This machine does not have it.
+    Absent,
+    /// It is read.
+    Mount(Mount),
+    /// It is a link into `/usr`, as `/bin` is on most systems today: the same link stands in the box.
+    Link(PathBuf),
+}
+
+impl Private {
+    /// How a box has `path`, one of [`OF_SYSTEM`]. There is no box when a folder of the person or of azci lies in it, or when it leads out of the system.
+    pub fn system(&self, path: &'static str) -> Result<OfSystem, NoBox> {
+        self.system_at(Path::new(path), path)
+    }
+
+    /// The same for the place `at` that is called `to` inside.
+    fn system_at(&self, at: &Path, to: &str) -> Result<OfSystem, NoBox> {
+        let is_link = match fs::symlink_metadata(at) {
+            Ok(meta) => meta.is_symlink(),
+            Err(why) if matches!(why.kind(), std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory) => return Ok(OfSystem::Absent),
+            Err(why) => return Err(fsio::io_error(at, &why).into()),
+        };
+        let real = match fs::canonicalize(at) {
+            Ok(real) => real,
+            // a link to a package that is gone
+            Err(why) if why.kind() == std::io::ErrorKind::NotFound => return Ok(OfSystem::Absent),
+            Err(why) => return Err(fsio::io_error(at, &why).into()),
+        };
+        if is_link && !OF_SYSTEM.iter().any(|of| real.starts_with(of)) {
+            return Err(format!("{}: it leads to {}, and a box does not have that", at.display(), real.display()).into());
+        }
+        self.nobodys(&real)?;
+        if let Some(azci) = self.azci.iter().find(|azci| azci.starts_with(&real)) {
+            return Err(hidden(&real, Hidden::Azci(azci.clone())));
+        }
+        if is_link && real.starts_with("/usr") {
+            return Ok(OfSystem::Link(fs::read_link(at).map_err(|e| fsio::io_error(at, &e))?));
+        }
+        Ok(OfSystem::Mount(Mount { from: real, to: to.to_string(), how: How::Read, layer: PathBuf::new() }))
     }
 }
 

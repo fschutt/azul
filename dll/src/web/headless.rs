@@ -73,11 +73,9 @@ impl HeadlessApp {
             azul_core::json::OptionJson::None => {
                 return Err(ValidationError::RefAnyNotSerializable);
             }
-            azul_core::json::OptionJson::Some(ref json) => {
-                eprintln!(
-                    "[azul-web] RefAny JSON-roundtrip check: serialized → {}",
-                    json
-                );
+            azul_core::json::OptionJson::Some(_) => {
+                // Not the JSON itself: it is everything the app holds, for example a password that is being typed, and a log keeps it.
+                eprintln!("[azul-web] the state of the app can be written as JSON");
                 // Deserialize half (`_fromJson` lookup in RefCount) runs only in the full hydration pipeline.
             }
         }

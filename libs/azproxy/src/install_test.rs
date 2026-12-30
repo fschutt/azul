@@ -161,10 +161,41 @@ fn an_install_goes_through_four_steps_and_ends_with_the_next_command() {
     let _ = &bench.dir;
 }
 
+/// The server of [`bench`] as this computer knows it from an earlier install.
+fn known() -> ProxyRecord {
+    ProxyRecord { name: "example.org".to_string(), login: "deploy@example.org".to_string(), ssh_port: 22, key: "/old".into(), bind: "0.0.0.0".to_string(), port: 8080, bridge_public: vec![0xab; 32], link: crate::fixtures::link(0xab), version: "old".to_string(), object: Some("pages/site.sdt".to_string()), drive: Some("folder example.org /srv/drive".to_string()), publisher: Some([7; 32]), instance: None, peer_port: None, mode: crate::unit::Mode::System }
+}
+
+/// The same command brings a newer azproxy to a server that has one. Fails when its watch learns of that only by the new file, or goes on with the old program.
+#[test]
+fn an_install_over_a_server_with_a_watch_tells_it_first_and_starts_it_again() {
+    use azlin_watch::board::{Approved, Board, Life, ServerRow, FORM};
+
+    let row = ServerRow { id: known().link.to_string(), name: "example.org".to_string(), life: Life::ThisServer, approved: Approved::NotYet };
+    let board = Board { v: FORM, servers: vec![row], ..Board::default() };
+    for (changed, starts) in [("changed", 1), ("unchanged", 0)] {
+        let mut list = answers(changed);
+        // the watch is there, and does not say how the server is: it cannot be told more
+        list.insert(1, output(0, &format!("AZ-RC=0\nAZ-JSON={}\nAZ-ERR=\n", board.to_json()), ""));
+        list.insert(2, output(0, "", ""));
+        list.push(output(0, "", ""));
+        let bench = bench(list);
+        bench.home.save_record(&known()).unwrap();
+        go(&bench).0.unwrap();
+        let scripts = bench.ssh.scripts();
+        let at = |word: &str| scripts.iter().position(|text| text.contains(word)).unwrap_or_else(|| panic!("{word}: {scripts:?}"));
+        assert!(at("alert") < at("AZ-STATE="), "{scripts:?}");
+        assert_eq!(scripts.iter().filter(|text| text.contains("try-restart alert-azproxy.service")).count(), starts, "{changed}: {scripts:?}");
+    }
+}
+
 #[test]
 fn an_install_that_finds_everything_as_wanted_says_so_and_keeps_what_was_connected() {
-    let bench = bench(answers("unchanged"));
-    bench.home.save_record(&ProxyRecord { name: "example.org".to_string(), login: "deploy@example.org".to_string(), ssh_port: 22, key: "/old".into(), bind: "0.0.0.0".to_string(), port: 8080, bridge_public: vec![0xab; 32], link: crate::fixtures::link(0xab), version: "old".to_string(), object: Some("pages/site.sdt".to_string()), drive: Some("folder example.org /srv/drive".to_string()), publisher: Some([7; 32]), instance: None, peer_port: None, mode: crate::unit::Mode::System }).unwrap();
+    let mut list = answers("unchanged");
+    // a server that is known is asked for its watch, and has none
+    list.insert(1, output(0, "", ""));
+    let bench = bench(list);
+    bench.home.save_record(&known()).unwrap();
     let (result, out, _) = go(&bench);
     result.unwrap();
     assert!(out.contains("(unchanged: it was as wanted)"), "{out}");

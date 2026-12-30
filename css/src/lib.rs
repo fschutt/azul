@@ -104,6 +104,9 @@ pub mod defaults;
 pub mod env;
 /// Runtime CSS selector matching (`:hover`, `@os`, `@media`, etc.).
 pub mod dynamic_selector;
+/// How far rules that lie inside each other may multiply.
+#[cfg(feature = "parser")]
+mod rule_room;
 /// CSS string parser (tokenizer, declaration parser, shorthand expansion).
 #[cfg(feature = "parser")]
 pub mod parser2;

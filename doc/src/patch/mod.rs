@@ -1933,56 +1933,6 @@ fn class_patch_to_class_data(patch: &ClassPatch) -> ClassData {
     }
 }
 
-/// Print all external import paths for debugging/tracking
-pub fn print_import_paths(api_data: &ApiData) {
-    println!("\nAPI Import Paths:\n");
-
-    for (version_name, version_data) in &api_data.0 {
-        println!("Version: {}", version_name);
-
-        for (module_name, module_data) in &version_data.api {
-            for (class_name, class_data) in &module_data.classes {
-                if let Some(external) = &class_data.external {
-                    println!("  {} -> {}", class_name, external);
-                } else {
-                    println!("  {} -> (no external path)", class_name);
-                }
-            }
-        }
-        println!();
-    }
-}
-
-/// Generate a patch template for a specific class
-pub fn generate_patch_template(
-    version: &str,
-    module: &str,
-    class: &str,
-    new_external: &str,
-) -> String {
-    serde_json::to_string_pretty(&ApiPatch {
-        versions: BTreeMap::from([(
-            version.to_string(),
-            VersionPatch {
-                modules: BTreeMap::from([(
-                    module.to_string(),
-                    ModulePatch {
-                        doc: None,
-                        classes: BTreeMap::from([(
-                            class.to_string(),
-                            ClassPatch {
-                                external: Some(new_external.to_string()),
-                                ..Default::default()
-                            },
-                        )]),
-                    },
-                )]),
-            },
-        )]),
-    })
-    .unwrap_or_else(|_| "{}".to_string())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

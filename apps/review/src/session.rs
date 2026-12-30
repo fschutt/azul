@@ -19,9 +19,7 @@ use crate::{
 const FORMAT: &str = "azreview/1";
 
 fn bytes(v: &[u8]) -> U8Vec {
-    v.first().map_or_else(U8Vec::create, |first| {
-        U8Vec::copy_from_bytes(first, 0, v.len())
-    })
+    U8Vec::copy_from_bytes(v)
 }
 
 /// A JSON string literal of `text`, escaped (quotes, backslashes, control characters; the rest as it is).

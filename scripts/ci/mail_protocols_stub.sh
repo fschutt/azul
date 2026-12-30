@@ -4,7 +4,7 @@
 # `-D warnings` over AzMail and its tests, then the unit tests of the modules for POP3, JMAP, the engines and the migration.
 # The exit code is the answer.
 set +e
-log="${TMPDIR:-/tmp}/mail_protocols_stub.log"
+log="$(mktemp)" || exit 2
 
 # The stub's types are no repr(C): the two ctypes lints are allowed as api_stub_check.py allows them for its own clippy.
 cargo clippy -p azlin-mail --all-targets --no-deps -- -D warnings -A improper_ctypes_definitions -A improper_ctypes >"$log" 2>&1

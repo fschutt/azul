@@ -7,7 +7,7 @@ use crate::azlin::{
     judge::Why,
     lines::NoKey,
     own::OwnState,
-    rig_test::{texts_of, Next, Room, LOG},
+    rig_test::{place, texts_of, Next, Room, LOG},
 };
 
 const ANNA: u8 = 1;
@@ -59,34 +59,127 @@ fn everybody_reads_the_same_lines_in_the_same_order() {
 // ---- rule 1: nothing is passed over silently ----
 
 #[test]
-fn a_line_that_one_server_left_out_is_read_again() {
+fn a_line_that_one_server_left_out_is_read_from_another_one() {
     let room = Room::with(&[ANNA, BOB, CARL]);
     say(&room.log_of(ANNA), "please pay");
     say(&room.log_of(CARL), "do not pay");
     say(&room.log_of(BOB), "what now?");
-    let new = room.log_of(BOB);
-    room.hide(2);
-    let first = look(&new);
-    assert_eq!(said(&first), ["please pay", "what now?"]);
-    assert!(matches!(first.troubles[..], [Trouble::ReadOtherwise { .. }]), "the line that is missing is told: {:?}", first.troubles);
-    // The next question goes to another server, which shows everything.
-    room.show_all();
-    let seen = look(&new);
+    room.lies(0, |rows| drop(rows.remove(1)));
+    let seen = look(&room.log_of(BOB));
     assert_eq!((said(&seen), seen.troubles), (["please pay", "do not pay", "what now?"].map(String::from).to_vec(), vec![]));
 }
 
 #[test]
-fn whoever_names_records_that_nobody_has_does_not_keep_the_others_busy() {
+fn a_line_that_every_server_leaves_out_is_told() {
     let room = Room::with(&[ANNA, BOB, CARL]);
-    for text in ["one", "two", "three", "four", "five", "six", "seven", "eight"] {
-        say(&room.log_of(ANNA), text);
-    }
-    room.hide(1);
+    say(&room.log_of(ANNA), "please pay");
     let bob = room.log_of(BOB);
     look(&bob);
+    say(&room.log_of(CARL), "do not pay");
+    say(&room.log_of(CARL), "really not");
+    room.hide(2);
+    let at = RecordNumber::new(3).expect("a number");
+    let seen = say(&bob, "I pay now");
+    assert_eq!((said(&seen), seen.troubles), (vec![String::from("please pay")], vec![Trouble::LeftOut { at }]));
+    assert!(matches!(seen.sending, Sending::Waits(_)), "his answer waits until he sees what stands before it");
+    room.show_all();
+    let seen = look(&bob);
+    assert_eq!((said(&seen), seen.troubles), (["please pay", "do not pay", "really not", "I pay now"].map(String::from).to_vec(), vec![]));
+}
+
+#[test]
+fn a_server_with_an_old_disk_is_passed_over() {
+    // Three servers. The first one shows another record 3 than the one that Anna has read, and the others show the right one.
+    let room = Room::with(&[ANNA, BOB]);
+    let anna = room.log_of(ANNA);
+    say_all(&anna, &["one", "two", "three"]);
+    let other = room.signs(BOB, "something else", |_| {});
+    room.lies(0, |rows| rows[2].record = other);
+    let seen = say(&anna, "four");
+    assert_eq!((said(&seen), seen.troubles), (["one", "two", "three", "four"].map(String::from).to_vec(), vec![]));
+    assert_eq!((seen.own, seen.sending), (vec![], Sending::Done), "what waits goes out");
+}
+
+#[test]
+fn a_record_that_only_one_server_shows_is_found_out_by_the_next_one() {
+    // A device that has read nothing yet believes the first server. But whoever wrote "two" had read another record before it.
+    let room = Room::with(&[ANNA, BOB, CARL]);
+    say_all(&room.log_of(ANNA), &["one", "two"]);
+    let other = room.signs(BOB, "something else", |text| text.before = BeforeRecord::First);
+    room.lies(0, |rows| rows[0].record = other);
+    let seen = look(&room.log_of(CARL));
+    assert_eq!(said(&seen), ["one", "two"]);
+    let [Trouble::SetBack { gone }] = &seen.troubles[..] else {
+        panic!("Bob has signed it, so nobody passes over it without a word: {:?}", seen.troubles);
+    };
+    assert!(matches!(&gone[..], [Line { says: Says::Text { text, .. }, .. }] if text == "something else"));
+}
+
+#[test]
+fn whoever_names_records_that_nobody_has_does_not_keep_the_others_busy() {
+    let room = Room::with(&[ANNA, BOB]);
+    let anna = room.log_of(ANNA);
+    say_all(&anna, &["one", "two", "three", "four", "five", "six", "seven", "eight"]);
+    let invented = RecordPlace { number: RecordNumber::new(3).expect("a number"), running: Hash48::from_bytes([9; 48]) };
+    room.put(room.signs(BOB, "nine", |text| text.before = BeforeRecord::At { place: invented }));
+    let new = room.log_of(ANNA);
+    let first = look(&new);
+    assert_eq!(said(&first).last().map(String::as_str), Some("nine"), "the message is shown");
+    assert!(matches!(first.troubles[..], [Trouble::ReadOtherwise { by: By::Device { member, .. }, .. }] if member.as_bytes() == &[BOB; 16]), "and who names them: {:?}", first.troubles);
     let before = room.read_from_the_beginning();
-    (0..10).for_each(|_| drop(look(&bob)));
+    (0..10).for_each(|_| drop(look(&new)));
     assert_eq!(room.read_from_the_beginning() - before, READ_ANEW_MOST - 1, "ten looks read the whole log only two times more");
+}
+
+#[test]
+fn an_old_message_that_the_servers_show_again_counts_once() {
+    let room = Room::with(&[ANNA, BOB]);
+    say(&room.log_of(ANNA), "yes, please pay");
+    say(&room.log_of(BOB), "it is paid");
+    room.repeat(1);
+    let (at, first) = (RecordNumber::new(3).expect("a number"), RecordNumber::FIRST);
+    let seen = look(&room.log_of(BOB));
+    assert_eq!(said(&seen), ["yes, please pay", "it is paid", "(as 1)"]);
+    assert_eq!(seen.troubles, [Trouble::ShownAgain { at, first }]);
+}
+
+// ---- an invented place in the lists ----
+
+/// Eve is Bob here: he writes, and names an entry of the member list that nobody has written.
+fn with_an_invented_place() -> Arc<Room> {
+    let room = Room::with(&[ANNA, BOB, CARL]);
+    say(&room.log_of(ANNA), "one");
+    room.put(room.signs(BOB, "two", |text| match &mut text.author {
+        RecordAuthor::Device(author) => author.position.space_chain = place(9_000),
+        RecordAuthor::Group | RecordAuthor::Visitor { .. } => panic!("a device writes"),
+    }));
+    say(&room.log_of(CARL), "three");
+    room
+}
+
+#[test]
+fn a_message_with_an_invented_place_stops_a_program_for_some_minutes_only() {
+    let room = with_an_invented_place();
+    let anna = room.log_of(ANNA);
+    let texts = |part: &Part| part.lines.iter().map(|line| line.text.clone()).collect::<Vec<_>>();
+    let part = anna.read(1, 100).expect("the storage answers");
+    assert_eq!((texts(&part), part.then), (vec![String::from("one")], Then::HeldUp { number: 2, why: HeldUp::NotYet(Wait::Lists) }));
+    room.time_passes();
+    let part = anna.read(1, 100).expect("the storage answers");
+    assert_eq!((texts(&part), part.then), (vec![String::from("one"), String::from("three")], Then::End));
+    assert_eq!(look(&anna).lines[1].says, Says::DoesNotCount(Why::OtherLists));
+    assert_eq!(anna.append("four"), Written::Done(4), "and somebody can write");
+}
+
+#[test]
+fn the_disk_knows_since_when_a_message_is_here() {
+    let room = with_an_invented_place();
+    let dir = TempDir::new("azlin-log");
+    let open = || AzlinLog::open(room.device(ANNA), LOG, Some(dir.path())).expect("the disk is there");
+    assert_eq!(look(&open()).lines[1].says, Says::NotYet(Wait::Lists));
+    room.time_passes();
+    // A program that runs for a moment only would wait for ever if it began to count at each start.
+    assert_eq!(look(&open()).lines[1].says, Says::DoesNotCount(Why::OtherLists));
 }
 
 // ---- rule 2: a message of this device is not lost ----
@@ -136,8 +229,7 @@ fn a_line_under_a_key_that_was_given_up_is_not_lost() {
     let (anna, bob) = (room.log_of(ANNA), room.log_of(BOB));
     say(&bob, "When do you come?");
     say(&anna, "I come at eight");
-    room.set_back_to(1);
-    room.announce_a_restore();
+    room.restore_to(1);
     room.new_key();
     let seen = look(&anna);
     assert_eq!((said(&seen), seen.own, seen.troubles), (vec![String::from("When do you come?"), String::from("I come at eight")], vec![], vec![]));
@@ -151,8 +243,7 @@ fn a_line_that_a_restore_took_away_is_named_and_written_again_by_its_device() {
     say(&anna, "one");
     say(&bob, "two");
     look(&anna);
-    room.set_back_to(1);
-    room.announce_a_restore();
+    room.restore_to(1);
     let seen = look(&anna);
     let [Trouble::SetBack { gone }] = &seen.troubles[..] else {
         panic!("the line of Bob is gone, and Anna hears of it: {:?}", seen.troubles);
@@ -171,12 +262,63 @@ fn a_shorter_log_after_a_restore_is_what_the_next_start_knows() {
     let open = || AzlinLog::open(room.device(ANNA), LOG, Some(dir.path())).expect("the disk is there");
     say_all(&room.log_of(BOB), &["one", "two", "three"]);
     look(&open());
-    room.set_back_to(2);
-    room.announce_a_restore();
+    let before = room.rows();
+    room.restore_to(2);
     assert_eq!(said(&look(&open())), ["one", "two"]);
     let anna = open();
     assert_eq!(anna.end(), 2, "the third line is not on the disk any more");
     assert!(look(&anna).troubles.is_empty());
+    // The servers show the lost record again, and the next start of the program does not take it.
+    room.has(before);
+    let seen = look(&open());
+    let from = RecordNumber::new(3).expect("a number");
+    assert_eq!((said(&seen), seen.troubles), (vec![String::from("one"), String::from("two")], vec![Trouble::OtherRecords { from }]));
+}
+
+#[test]
+fn after_a_restore_the_new_records_are_read_and_the_own_ones_written_again() {
+    let room = Room::with(&[ANNA, BOB]);
+    let dir = TempDir::new("azlin-log");
+    let open = || AzlinLog::open(room.device(ANNA), LOG, Some(dir.path())).expect("the disk is there");
+    say_all(&open(), &["one", "two", "three"]);
+    room.restore_to(1);
+    say_all(&room.log_of(BOB), &["four", "five"]);
+    let seen = look(&open());
+    assert_eq!((said(&seen), seen.troubles), (["one", "four", "five", "two", "three"].map(String::from).to_vec(), vec![]));
+    assert_eq!(open().end(), 5, "the disk has the records from before and from after the restore");
+    assert_eq!(look(&open()).lines, seen.lines);
+}
+
+#[test]
+fn without_its_signed_record_a_restore_changes_nothing() {
+    let room = Room::with(&[ANNA, BOB]);
+    let anna = room.log_of(ANNA);
+    say_all(&anna, &["one", "two", "three"]);
+    room.hide_the_restores(true);
+    room.restore_to(1);
+    room.put(room.signs(BOB, "four", |text| text.before = BeforeRecord::First));
+    let seen = say(&anna, "five");
+    assert_eq!((said(&seen), seen.troubles), (["one", "two", "three"].map(String::from).to_vec(), vec![Trouble::RestoreNotRead { restore: RestoreEpoch::new(1) }]));
+    assert!(matches!(seen.sending, Sending::Waits(_)));
+    assert!(matches!(anna.append("nor by a program"), Written::Refused(_)));
+    room.hide_the_restores(false);
+    let seen = look(&anna);
+    assert_eq!((said(&seen), seen.troubles), (["one", "four", "two", "three", "five"].map(String::from).to_vec(), vec![]));
+}
+
+#[test]
+fn a_better_copy_brings_back_more_and_takes_away_what_came_since() {
+    let room = Room::with(&[ANNA, BOB]);
+    say_all(&room.log_of(ANNA), &["one", "two", "three", "four"]);
+    let better = room.rows();
+    room.restore_to(2);
+    let bob = room.log_of(BOB);
+    assert_eq!(said(&say(&bob, "five")), ["one", "two", "five"]);
+    // It was made before the first restore, so nothing of what came after that one is in it.
+    room.restore(better, RestoreEpoch::ZERO);
+    let seen = look(&bob);
+    assert_eq!((said(&seen), seen.own), (["one", "two", "three", "four", "five"].map(String::from).to_vec(), vec![]));
+    assert!(seen.troubles.is_empty(), "his own message is written again, and no other one is lost: {:?}", seen.troubles);
 }
 
 #[test]
@@ -302,6 +444,7 @@ fn a_server_that_shows_other_records_changes_nothing_here() {
     let open = || AzlinLog::open(room.device(ANNA), LOG, Some(dir.path())).expect("the disk is there");
     say_all(&open(), &["one", "two", "three"]);
     let bob = room.log_of(BOB);
+    let right = room.rows();
     // Yesterday's disk, and somebody has written since.
     room.set_back_to(1);
     say(&room.log_of(BOB), "four");
@@ -317,10 +460,10 @@ fn a_server_that_shows_other_records_changes_nothing_here() {
         assert_eq!(room.sent(), sent, "nothing is written into a log that is another one");
         assert!(matches!(log.append("nor by a program"), Written::Refused(_)));
     }
-    // The operator says what has happened.
-    room.announce_a_restore();
+    // The right disk is back.
+    room.has(right);
     let seen = look(&open());
-    assert_eq!(said(&seen), ["one", "four", "five", "two", "three", "I am here", "I am here"]);
+    assert_eq!(said(&seen), ["one", "two", "three", "I am here", "I am here"]);
     assert_eq!((seen.own, seen.troubles), (vec![], vec![]));
 }
 
@@ -418,6 +561,21 @@ fn a_program_hears_when_nobody_knows_whether_its_line_is_there() {
 }
 
 // ---- packs ----
+
+#[test]
+fn a_pack_with_a_false_signature_is_not_taken() {
+    let room = Room::with(&[ANNA, BOB]);
+    say_all(&room.log_of(ANNA), &["one", "two", "three"]);
+    // Whoever makes the pack puts the signature of another record under the second one. The running hash does not notice that.
+    room.tidy_up_with(BOB, 3, |rows| {
+        let other = rows[0].record.signatures().to_vec();
+        rows[1].record = SignedRecord::read(rows[1].record.text_bytes(), other, Vec::new()).expect("a record");
+    });
+    let seen = look(&room.log_of(BOB));
+    let through = RecordNumber::new(3).expect("a number");
+    assert_eq!(said(&seen), ["(tidy)"], "nobody reads that the message of Anna counts for nobody");
+    assert_eq!(seen.troubles, [Trouble::OlderAreGone { through }]);
+}
 
 #[test]
 fn a_new_device_reads_the_older_records_from_the_packs() {

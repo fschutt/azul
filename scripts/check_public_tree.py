@@ -10,6 +10,7 @@ password or API key written into a file), and for notes that belong in the priva
     python3 scripts/check_public_tree.py --self-test
 """
 import hashlib
+import posixpath
 import re
 import subprocess
 import sys
@@ -108,6 +109,23 @@ def note_finding(path):
     return []
 
 
+def link_finding(path, target):
+    """A link that leads out of the repository names a folder of one computer, and a machine of an azci network refuses a tree with one."""
+    end = posixpath.normpath(posixpath.join("/repo", posixpath.dirname(path), target))
+    if target.startswith("/") or not (end + "/").startswith("/repo/"):
+        return [f"{path}: a link to {target}, which is outside of the repository"]
+    return []
+
+
+def links():
+    """Path and target of every link that git knows, also of one that is not checked out."""
+    rows = subprocess.run(["git", "ls-files", "-s", "-z"], capture_output=True, check=True).stdout.decode().split("\0")
+    for row in rows:
+        head, _, path = row.partition("\t")
+        if head.startswith("120000 "):
+            yield path, subprocess.run(["git", "cat-file", "blob", head.split()[1]], capture_output=True, check=True).stdout.decode("utf-8", "replace")
+
+
 def tracked():
     out = subprocess.run(["git", "ls-files", "-z"], capture_output=True, check=True).stdout
     return [p for p in out.decode().split("\0") if p]
@@ -162,6 +180,9 @@ def self_test():
     assert not check(["field.rs", "en.ftl"], lambda p: texts[p])
     assert check(["field.rs"], lambda p: texts[p])
     assert check(["other.rs", "en.ftl"], lambda p: texts[p])
+    outside = [("a", "/Users/x/a"), ("a", "../a"), ("lib/a", "../../b"), ("lib/a", "../b/../../c")]
+    assert all(link_finding(*link) for link in outside), "a link that leads out is let through"
+    assert not any(link_finding(*link) for link in [("lib/a", "../b"), ("a", "lib/b"), ("lib/x/a", "../../..b")]), "a link inside is refused"
     print("self-test ok")
 
 
@@ -170,12 +191,14 @@ def main():
         self_test()
         return 0
     found = check(tracked(), lambda p: open(p, "rb").read())
+    for link in links():
+        found += link_finding(*link)
     if found:
         print("This repository is public; these must not be committed:", file=sys.stderr)
         for f in found:
             print("  " + f, file=sys.stderr)
         return 1
-    print("public tree: no credentials, no agent notes")
+    print("public tree: no credentials, no agent notes, no link that leads out")
     return 0
 
 

@@ -164,3 +164,22 @@ fn a_room_that_was_opened_before_the_list_was_read_keeps_what_the_list_knew() {
     let kept = s.index.get("mine", "a").expect("one room");
     assert_eq!((kept.joined, kept.read_seq, kept.invite.as_deref(), kept.departed.len()), (100, 7, Some("sealed"), 2));
 }
+
+/// Whoever ends a connection can give a reason, and writes into it what they like. It goes into the output of the app.
+#[test]
+fn the_reason_of_somebody_who_leaves_gives_no_orders_to_the_terminal() {
+    let _words = crate::l10n::in_english();
+    let mut s = state();
+    everything_on(&mut s);
+    s.remotes.push(Remote::new(3, String::from(BEN)));
+    let left = IrohEvent {
+        peer: 3,
+        sequence: 0,
+        text: AzString::from("bye\nAZMEET_ADMITTED me\u{1b}[2J"),
+        data: U8Vec::from(Vec::<u8>::new()),
+        kind: IrohEventKind::PeerDisconnected,
+        track: 0,
+    };
+    assert!(apply_link_event(&mut s, &left));
+    assert_eq!(s.link_status, "disconnected: bye\\nAZMEET_ADMITTED me\\u{1b}[2J");
+}

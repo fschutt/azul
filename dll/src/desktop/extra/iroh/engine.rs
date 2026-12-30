@@ -540,16 +540,13 @@ impl Engine {
         let endpoint = self.endpoint.clone();
         let alpn = self.alpn.clone();
         let state = self.state.clone();
+        let ticket = ticket.to_string();
         runtime.spawn(async move {
             match endpoint.connect(addr, &alpn).await {
                 Ok(conn) => {
                     adopt(&state, conn, None);
                 }
-                Err(e) => state.push(IrohEvent::new(
-                    IrohEventKind::Error,
-                    0,
-                    format!("could not connect: {e}"),
-                )),
+                Err(e) => state.push(IrohEvent::dial_failed(&ticket, format!("could not connect: {e}"))),
             }
         });
         Ok(())

@@ -89,7 +89,7 @@ pub fn forms(bytes: Vec<u8>, wish: Wish) -> Result<Forms, Left> {
     match azlin_contain::run(move |_: &azlin_contain::Parts<'_, ()>| made(&bytes, wish), |()| true) {
         Ok(result) => result,
         Err(Fault::Panicked(_) | Fault::Declined) => Err(Left::Stopped),
-        Err(Fault::Full) => Err(Left::Memory),
+        Err(Fault::Full | Fault::NoThread) => Err(Left::Memory),
     }
 }
 

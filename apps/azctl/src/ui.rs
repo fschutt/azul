@@ -1499,26 +1499,26 @@ pub fn recovery_dom(r: &RecoveryStep, app: &RefAny) -> Dom {
     } else {
         unable("azctl-recovery-close", "azctl-recovery-close-first", ids::RECOVERY_CLOSE)
     };
-    let body = vcol(
-        "gap: 10px; padding: 16px; max-width: 560px;",
-        vec![
-            para(tr("azctl-recovery-text"), look::FIELD_LABEL),
-            quiet(t_args(
-                "azctl-recovery-public-key",
-                &[("key", Arg::from(r.public_key.as_str()))],
-            )),
-            para(r.key.expose().to_string(), look::MONO).with_id(ids::id(ids::RECOVERY_KEY)),
-            form_row(vec![
-                icon_button("azctl-recovery-copy", "content_copy", ids::RECOVERY_COPY, app, Act::RecoveryCopy),
-                icon_button("azctl-recovery-save", "save", ids::RECOVERY_SAVE, app, Act::RecoverySave),
-            ]),
-            form_row(vec![
-                choice("azctl-recovery-stored", r.stored, ids::RECOVERY_STORED, app, Act::RecoveryStored),
-                close,
-            ]),
-        ],
-    )
-    .with_id(ids::id(ids::RECOVERY));
+    let mut rows = vec![
+        para(tr("azctl-recovery-text"), look::FIELD_LABEL),
+        quiet(t_args(
+            "azctl-recovery-public-key",
+            &[("key", Arg::from(r.public_key.as_str()))],
+        )),
+        para(r.key.expose().to_string(), look::MONO).with_id(ids::id(ids::RECOVERY_KEY)),
+        form_row(vec![
+            icon_button("azctl-recovery-copy", "content_copy", ids::RECOVERY_COPY, app, Act::RecoveryCopy),
+            icon_button("azctl-recovery-save", "save", ids::RECOVERY_SAVE, app, Act::RecoverySave),
+        ]),
+    ];
+    if let Some(answer) = r.copied {
+        rows.push(quiet(crate::copy_words("azctl-recovery-key", answer)).with_id(ids::id(ids::RECOVERY_COPIED)));
+    }
+    rows.push(form_row(vec![
+        choice("azctl-recovery-stored", r.stored, ids::RECOVERY_STORED, app, Act::RecoveryStored),
+        close,
+    ]));
+    let body = vcol("gap: 10px; padding: 16px; max-width: 560px;", rows).with_id(ids::id(ids::RECOVERY));
     Modal::create(body)
         .with_title(t("azctl-recovery-title"))
         .with_open(true)

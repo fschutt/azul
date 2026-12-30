@@ -12,7 +12,7 @@ os = ["linux"]
 tools = ["wasixcc"]
 
 [run]
-setup = "cp \"{case}/fork.c\" ."
+setup = "cp \"$AZCI_CASE/fork.c\" ."
 command = '''
 WASIXCC_WASM_EXCEPTIONS=no wasixcc fork.c -o fork-noexc.wasm; echo "exceptions off: exit $?"
 out="$(wasixcc fork.c -o fork-exc.wasm 2>&1)"; code=$?

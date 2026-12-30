@@ -59,7 +59,7 @@ variants_in_bytes! { AccountRefusal {
     9 => NoSuchAccount,
     10 => NoSuchKey,
     11 => NotDeleting,
-    12 => NotLocked,
+    12 => StillPaid,
     13 => AccountBanned,
     14 => KindGoesDown,
     15 => InvitationUsed,

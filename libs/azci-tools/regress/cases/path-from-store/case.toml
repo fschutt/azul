@@ -10,7 +10,7 @@ arch = ["x86_64"]
 network = true
 
 [run]
-command = 'bash "{case}/run.sh"'
+command = 'bash "$AZCI_CASE/run.sh"'
 timeout = 900
 
 [pass]

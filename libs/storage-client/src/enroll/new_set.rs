@@ -4,11 +4,13 @@
 //! ([`stop()`](super::stop())). Before he can try again, Anna needs another paper. A set that she orders alone
 //! ([`new_ways`](super::new_ways)) waits for 30 days, because whoever has found her phone could order one too. With Bob it is faster:
 //!
-//! 1. Anna's phone draws the new paper and signs the order ([`NewSet::make`]).
+//! 1. Anna's phone draws the new paper and signs the order ([`NewSet::make`]). It prints the paper and keeps the number of the order beside
+//!    it ([`NewSet::hash`]).
 //! 2. Bob's phone reads it ([`NewSet::read`]) and shows him whose ways these are. He asks Anna whether she did that a moment ago, and
 //!    signs beside her ([`NewSet::sign_beside`]). When he also puts a finger on his passkey ([`NewSet::confirmed_by`]), the set
 //!    counts at once. Without that it counts a day later, and until then every device of hers and her old paper can stop it.
-//! 3. Anna's phone reads what Bob has signed, and sends it with her key, sealed to the new paper ([`NewSet::change`]).
+//! 3. Anna's phone reads what Bob has signed, sees that it is the order of the paper that lies in her drawer, and sends it with her key,
+//!    sealed to that paper ([`NewSet::change`]).
 //!
 //! As soon as the set counts, the old paper is worth nothing, and the next key of the person is due ([`Renewed`](super::Renewed)).
 
@@ -70,6 +72,9 @@ pub enum NoNewSet {
     /// Only the device that has made the set sends it.
     #[error("another device has made this set")]
     OtherDevice,
+    /// The set is of another paper than the one that was printed last. See [`NewSet::change`].
+    #[error("this belongs to another paper than the one that you have printed last")]
+    OtherSet,
 }
 
 impl From<TooLong> for NoNewSet {
@@ -267,16 +272,25 @@ impl NewSet {
     /// The set for the servers, with the key of the person sealed to everybody who has to have it afterwards. Only the device that has
     /// made the set does this: the key is sealed to ways that this device has drawn, and to nobody else's.
     ///
+    /// `printed` is the [`NewSet::hash`] that this device has kept together with the paper that lies in her drawer.
+    ///
+    /// *Example.* Carol makes a set, the printer jams, and she throws the sheet away. She makes a second set and keeps that paper. Bob
+    /// signs beside the first one by mistake. Without this check the paper in the bin would count, and the one in the drawer never.
+    ///
     /// # Errors
     ///
     /// See [`NoNewSet`].
     pub fn change(
         &self,
+        printed: &Hash48,
         inside: &WithKey<'_>,
         ent: &mut dyn Entropy,
     ) -> Result<TeamChange, NoNewSet> {
         if inside.own()?.id != self.made_by {
             return Err(NoNewSet::OtherDevice);
+        }
+        if self.hash() != *printed {
+            return Err(NoNewSet::OtherSet);
         }
         Ok(with_her_key(inside, self.tried(inside)?, ent)?)
     }

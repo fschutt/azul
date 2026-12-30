@@ -818,6 +818,8 @@ pub fn android_main(app: AndroidApp) {
     // engine is at work on it (`AzulActivity.ENGINE_HOLD_MS`), not the few seconds it allows an engine that says nothing.
     publish_jni_context(&app);
     tell_activity("engineStarted");
+    #[cfg(all(feature = "iroh", az_iroh_engine))]
+    crate::desktop::extra::iroh::ask_for_the_networks_once();
 
     // The phone's own language, before the window takes its style: the style `App::create` made of
     // the platform defaults says en-US for every phone, and a German phone showed English.

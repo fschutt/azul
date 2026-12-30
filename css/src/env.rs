@@ -2,6 +2,9 @@
 //!
 //! Library crates (`azul-css`, `azul-core`, `azul-layout`, `webrender`) avoid `std::env`
 //! and accept `&dyn EnvSource`; only `azul_dll::env::ProcessEnv` and tool mains read the OS env.
+//! Settings that only developers need carry a name like `AZ_SCROLL_DEBUG`, but no variable of that
+//! name counts: `ProcessEnv` answers for it from `AZ_DEV="scroll-debug"`, in a build for developers
+//! (`dll/src/dev_switches.rs`).
 //! `Default` matches [`NoEnv`], [`EnvSource::var_os`] preserves non-UTF-8 paths (unavailable on
 //! `no_std`), and web/wasm builds use [`NoEnv`].
 

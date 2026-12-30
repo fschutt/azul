@@ -5,11 +5,11 @@
 
 use std::{collections::BTreeMap, sync::Arc};
 
-use azlin_chain::{Position, SignedEnds};
+use azlin_chain::{Position, Restores, SignedEnds};
 use azlin_content::pack::SealKey;
 use azlin_known::{Read, Why};
-use azlin_regbase::{DocumentKey, Fits, LogName, Place, RecordPlace};
-use azlin_seams::{Epoch, RestoreEpoch, SpaceId, Stamp};
+use azlin_regbase::{DocumentKey, EndOfList, FirstHad, Fits, LogName, Place, ReadList, RecordPlace, Waiting};
+use azlin_seams::{Epoch, SpaceId, Stamp};
 use azlin_space_log::Members;
 use azlin_spaces::SpaceState;
 use azlin_sync_node::DeviceAuthor;
@@ -44,6 +44,12 @@ pub(crate) trait Home: Send + Sync {
     /// It did not come, or it is not the one that the signed list names.
     fn bring_ends(&self, epoch: Epoch) -> Result<()>;
 
+    /// The signed records of the restores that this device has read. A log comes back shorter, or with other records, only after one of these.
+    fn restores(&self) -> Arc<Restores>;
+
+    /// The signed time of the servers at this moment, as far as this device knows it.
+    fn time(&self) -> FirstHad;
+
     fn way(&self) -> &dyn Way;
 
     /// The key with which this device signs.
@@ -55,8 +61,9 @@ pub(crate) trait Knows: Send + Sync {
     /// Who may write.
     fn members(&self) -> &dyn Members;
 
-    /// How the two places that somebody names fit the lists: the worse of the two answers.
-    fn fits(&self, at: &Position) -> Fits;
+    /// How the two places that somebody names fit the lists: the worse of the two answers ([`fits_in_time`]). `first_had`: since when this device has the record
+    /// that names them.
+    fn fits(&self, at: &Position, first_had: FirstHad) -> Fits;
 
     /// The last record of this log that the new key `epoch` names. [`Read::NotThere`]: the log had no record then. [`Read::NotKnown`]: the table has not
     /// come yet ([`Home::bring_ends`]).
@@ -84,10 +91,21 @@ pub(crate) trait Knows: Send + Sync {
 
     /// The time of the servers, by their signature.
     fn now(&self) -> Stamp;
+}
 
-    /// The number of the newest restore whose signed record this device has read. Only after one that is newer than the last one does a log come
-    /// back shorter, or with other records.
-    fn restores(&self) -> RestoreEpoch;
+/// How a place that somebody names fits a list. "Not read yet" has an end: whoever signs can only have read what was there before. So the first head of the list
+/// that was signed after this device had the record decides. A place behind the end of that head was never there.
+///
+/// Example: Eve writes a message and names entry 9,000 of a list that has 40. Nobody can say whether her message counts, so a program that works off the log
+/// stops there. Some minutes later the servers sign that entry 41 is the last one. Then her message counts for nobody, and the program goes on.
+pub(crate) fn fits_in_time(place: &Place, list: &impl ReadList, newest: Option<&EndOfList>, first_had: FirstHad) -> Fits {
+    match (place.fits(list), newest) {
+        (Fits::NotReadYet, Some(newest)) => match place.waiting(first_had, newest) {
+            Waiting::GoesOn => Fits::NotReadYet,
+            Waiting::OtherHash => Fits::OtherHash,
+        },
+        (fits, _) => fits,
+    }
 }
 
 /// The worse of two answers: a place that is wrong wins over one that this device cannot judge yet.

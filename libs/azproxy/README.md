@@ -732,4 +732,5 @@ while it reads a file, is taken out, moves to a second network. With `--server` 
 
 To prove azproxy on a real server, x86-64 or ARM, `azproxy-on-host.sh USER@HOST [KEY-FILE]` installs it with the app runner,
 deploys a page and a PHP app, rolls a version out and back, starts the services again and takes everything off. It checks that
-every program there is one for the processor. The server is changed for real, so use a new one.
+every program there is one for the processor, and that the kernel refused no call of the apps. With `MEMORY_WASM` it also runs
+`memory_app.c`, an app that shares memory with its child processes. The server is changed for real, so use a new one.

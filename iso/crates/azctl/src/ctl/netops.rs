@@ -2,10 +2,11 @@
 //! stale answer, from its `/admin/status`), `azctl dns forget <name> [--node <id>|--all]` (the
 //! operator's word that a name really does not exist any more: the signed `node_config` row
 //! `dns_forget:<name>`, azlin_proto::netops::DnsForget, which the nodes apply at their next poll),
-//! and `azctl vswitch set|status` (the opt-in vSwitch: node.toml `[vswitch]` through each node's
-//! admin port, then the signed `vswitch_addr:<id>` rows that move the cluster traffic onto it).
+//! and `azctl vswitch set|status` (the opt-in vSwitch: node.toml `[vswitch]` by a signed order to
+//! each node, then the signed `vswitch_addr:<id>` rows that move the cluster traffic onto it).
 
-use azlin_proto::admin_doc::{FirewallState, NetStatus, NodeAdminStatus, VlanState};
+use azinit::contract::orders::{NetChange, PrivateNet};
+use azlin_proto::admin_doc::{NodeAdminStatus, VlanState};
 use azlin_proto::control::Node;
 use azlin_proto::netops::{normalize_name, valid_dns_name, DnsForget};
 use serde::Serialize;
@@ -14,6 +15,7 @@ use serde_json::json;
 use super::control::Ctl;
 use super::ops::Ops;
 use super::out::{self, Action};
+use super::server_orders::Orders;
 use super::signed::Signed;
 use super::target::{Target, TargetKind, Targets};
 
@@ -304,13 +306,11 @@ pub fn vswitch_address(subnet: &str, id: i64) -> Result<String, String> {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(tag = "step", rename_all = "snake_case")]
 pub enum VswitchStep {
-    /// `POST /admin/vswitch` with node.toml's new `[vswitch]` (none: remove it).
+    /// The order with node.toml's new `[vswitch]` (none: remove it), and the yes after it. The node carries it out only when its VLAN is up.
     Section {
         node: String,
         vswitch: Option<azlin_proto::node_toml::Vswitch>,
     },
-    /// Wait until the node reports its VLAN up.
-    WaitUp { node: String },
     /// The signed row `vswitch_addr:<id>` (empty: off).
     Row {
         node: String,
@@ -319,8 +319,8 @@ pub enum VswitchStep {
     },
 }
 
-/// The steps for `nodes`: on (`vlan` Some) every node's section first, then the waits, then the
-/// rows (a peer dials a private address only once both have one and it is up); off (`vlan` None)
+/// The steps for `nodes`: on (`vlan` Some) every node's section first, then the rows (a peer
+/// dials a private address only once both have one and it is up); off (`vlan` None)
 /// the rows emptied first (the peers go back to the public addresses), then the sections removed.
 /// `addresses`: each node's address with its prefix.
 pub fn vswitch_steps(
@@ -350,11 +350,6 @@ pub fn vswitch_steps(
                         mtu,
                         iface: None,
                     }),
-                });
-            }
-            for (n, _) in &on {
-                out.push(VswitchStep::WaitUp {
-                    node: n.name.clone(),
                 });
             }
             for (n, a) in &on {
@@ -615,13 +610,12 @@ pub async fn vswitch_set(ops: &Ops, o: &VswitchOpts) -> anyhow::Result<Action> {
     for st in &steps {
         a.steps.push(match st {
             VswitchStep::Section { node, vswitch: Some(v) } => format!(
-                "{node}: POST /admin/vswitch with its admin token: node.toml [vswitch] vlan_id {}, address {}, mtu {}; init brings up vlan{} on the uplink",
+                "{node}: a signed order: node.toml [vswitch] vlan_id {}, address {}, mtu {}; it brings up vlan{} on the uplink, azctl gets in again and says yes",
                 v.vlan_id, v.address, v.mtu, v.vlan_id
             ),
             VswitchStep::Section { node, vswitch: None } => {
-                format!("{node}: POST /admin/vswitch {{\"vswitch\": null}}: node.toml without [vswitch]; init removes the VLAN")
+                format!("{node}: a signed order: node.toml without [vswitch]; it removes the VLAN, azctl gets in again and says yes")
             }
-            VswitchStep::WaitUp { node } => format!("{node}: wait until its /admin/status says the VLAN is up (60 s)"),
             VswitchStep::Row { node, key, value } if value.is_empty() => format!(
                 "{node}: node_config {key} = \"\", signed: the peers dial its public address again at their next poll"
             ),
@@ -648,29 +642,25 @@ pub async fn vswitch_set(ops: &Ops, o: &VswitchOpts) -> anyhow::Result<Action> {
     if !super::config::confirm(&format!("{}?", a.summary), o.yes)? {
         anyhow::bail!("not changed");
     }
-    let mut done = Vec::new();
+    let orders = Orders::open(&ops.ctl, &ops.env, super::map::DEFAULT_CLUSTER).await?;
+    let mut done = out::Progress::new();
     for st in &steps {
         match st {
             VswitchStep::Section { node, vswitch } => {
-                let n = find_node(&nodes, node).ok_or_else(|| anyhow::anyhow!("{node}: gone"))?;
-                post_vswitch(ops, n, vswitch.as_ref())
-                    .await
-                    .map_err(|e| anyhow::anyhow!("{node}: {e} (done so far: {done:?})"))?;
-                done.push(format!("{node}: node.toml"));
-            }
-            VswitchStep::WaitUp { node } => {
-                let n = find_node(&nodes, node).ok_or_else(|| anyhow::anyhow!("{node}: gone"))?;
-                wait_up(ops, n).await.map_err(|e| {
-                    anyhow::anyhow!("{node}: {e}; its row is not written, the peers keep its public address (done so far: {done:?})")
-                })?;
-                done.push(format!("{node}: VLAN up"));
+                let n = find_node(&nodes, node).ok_or_else(|| anyhow::anyhow!("{node}: gone"));
+                let private = vswitch.clone().map_or(PrivateNet::None, PrivateNet::Is);
+                let change = NetChange::Vswitch(private);
+                done.check(orders.change_net(done.check(n)?.id, &change).await)?;
+                done.did(format!("{node}: node.toml"));
+                done.check(copy_vswitch(node, vswitch.as_ref()))?;
             }
             VswitchStep::Row { node, key, value } => {
-                ops.ctl.node_config_set(key, value).await?;
-                done.push(format!("{node}: {key}"));
+                done.check(ops.ctl.node_config_set(key, value).await)?;
+                done.did(format!("{node}: {key}"));
             }
         }
     }
+    orders.stop().await;
     // every VLAN and row is written: a log row that fails is a warning (REVIEW28 C2-16)
     if let Some(w) = ops
         .ctl
@@ -679,37 +669,12 @@ pub async fn vswitch_set(ops: &Ops, o: &VswitchOpts) -> anyhow::Result<Action> {
     {
         a.warnings.push(w);
     }
-    a.finish(json!({ "done": done }));
+    let done = steps.iter().map(|st| match st {
+        VswitchStep::Section { node, .. } => format!("{node}: node.toml"),
+        VswitchStep::Row { node, key, .. } => format!("{node}: {key}"),
+    });
+    a.finish(json!({ "done": done.collect::<Vec<_>>() }));
     Ok(a)
-}
-
-/// `POST /admin/vswitch` on node `n` with its admin token; azctl's node.toml copy follows.
-async fn post_vswitch(
-    ops: &Ops,
-    n: &Signed<Node>,
-    v: Option<&azlin_proto::node_toml::Vswitch>,
-) -> anyhow::Result<()> {
-    let token = ops
-        .admin_token(n)
-        .ok_or_else(|| anyhow::anyhow!("no admin token for {} on this machine", n.name))?;
-    let ep = ops.checked_admin(n).await.map_err(|e| anyhow::anyhow!(e))?;
-    let r = ep
-        .post("/admin/vswitch")
-        .bearer_auth(token)
-        .json(&json!({ "vswitch": v }))
-        .timeout(std::time::Duration::from_secs(60))
-        .send()
-        .await?;
-    let status = r.status();
-    let text = azinit::util::http::text_capped(r, azinit::util::http::ANSWER_MAX)
-        .await
-        .unwrap_or_default();
-    anyhow::ensure!(
-        status.is_success(),
-        "{status}: {}",
-        text.chars().take(300).collect::<String>()
-    );
-    copy_vswitch(&n.name, v)
 }
 
 /// azctl's copy of node `name`'s node.toml (`<config dir>/nodes/<name>.toml`) with the same
@@ -739,93 +704,10 @@ pub fn copy_key(name: &str, key: &str, value: Option<toml::Value>) -> anyhow::Re
     super::config::write_private(&p, out.as_bytes())
 }
 
-/// Until node `n` reports its VLAN up.
-async fn wait_up(ops: &Ops, n: &Signed<Node>) -> Result<(), String> {
-    wait_net_state(ops, n, NetWant::Vlan(VlanState::Up))
-        .await
-        .map(|_| ())
-        .map_err(|e| format!("the VLAN did not come up: {e}"))
-}
-
-/// The state of one part of init's network status a change waits for.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum NetWant {
-    Firewall(FirewallState),
-    Vlan(VlanState),
-}
-
-impl NetWant {
-    /// Whether `net` is there yet, whether that part failed, and its error.
-    fn judge(self, net: &NetStatus) -> (bool, bool, Option<String>) {
-        match self {
-            NetWant::Firewall(want) => (
-                net.firewall.state == want,
-                net.firewall.state == FirewallState::Failed,
-                net.firewall.error.clone(),
-            ),
-            NetWant::Vlan(want) => (
-                net.vswitch.state == want,
-                net.vswitch.state == VlanState::Failed,
-                net.vswitch.error.clone(),
-            ),
-        }
-    }
-
-    fn name(self) -> String {
-        match self {
-            NetWant::Firewall(s) => format!("{s:?}").to_lowercase(),
-            NetWant::Vlan(s) => vlan_state_name(s).to_string(),
-        }
-    }
-}
-
-/// Until node `n`'s `/admin/status` says the part `want` names is in that state (60 s at most; a
-/// `failed` state that lasts 10 s ends it with the node's reason). Answers init's status as the
-/// node said it last. A node without `net` (no init runs it, or a release before the network
-/// extras) ends it at once: nothing there applies node.toml's change.
-pub async fn wait_net_state(
-    ops: &Ops,
-    n: &Signed<Node>,
-    want: NetWant,
-) -> Result<NetStatus, String> {
-    let started = std::time::Instant::now();
-    let mut failed_since: Option<std::time::Instant> = None;
-    let mut unanswered = String::new();
-    loop {
-        match ops.node_status(n).await {
-            Ok(v) => {
-                let Some(net) = v.net else {
-                    return Err("the node reports no network status: no init applies it".into());
-                };
-                match want.judge(&net) {
-                    (true, _, _) => return Ok(net),
-                    (false, true, error) => {
-                        let since = *failed_since.get_or_insert_with(std::time::Instant::now);
-                        if since.elapsed() >= std::time::Duration::from_secs(10) {
-                            let why = error.unwrap_or_else(|| "no reason given".into());
-                            return Err(format!("failed: {why}"));
-                        }
-                    }
-                    (false, false, _) => failed_since = None,
-                }
-            }
-            Err(e) => unanswered = e,
-        }
-        if started.elapsed() >= std::time::Duration::from_secs(60) {
-            let want = want.name();
-            return Err(match unanswered.as_str() {
-                "" => format!("not {want} within 60 s"),
-                e => format!("not {want} within 60 s; the admin port did not answer: {e}"),
-            });
-        }
-        tokio::time::sleep(std::time::Duration::from_secs(3)).await;
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use azlin_proto::admin_doc::DnsStatus;
+    use azlin_proto::admin_doc::{DnsStatus, NetStatus};
 
     fn node(id: i64) -> Signed<Node> {
         Signed::for_test(Node {
@@ -1058,14 +940,10 @@ mod tests {
             .iter()
             .map(|s| match s {
                 VswitchStep::Section { .. } => "section",
-                VswitchStep::WaitUp { .. } => "wait",
                 VswitchStep::Row { .. } => "row",
             })
             .collect();
-        assert_eq!(
-            kinds,
-            vec!["section", "section", "wait", "wait", "row", "row"]
-        );
+        assert_eq!(kinds, ["section", "section", "row", "row"]);
         match &on[0] {
             VswitchStep::Section {
                 node,
@@ -1080,7 +958,7 @@ mod tests {
             other => panic!("{other:?}"),
         }
         assert_eq!(
-            on[5],
+            on[3],
             VswitchStep::Row {
                 node: "n2".into(),
                 key: "vswitch_addr:2".into(),
@@ -1144,21 +1022,5 @@ mod tests {
             "{:?}",
             r.error
         );
-    }
-
-    /// ARCH27 K9-6 (azctl's side): the firewall's `on` never stands for the VLAN; a wait for the
-    /// VLAN is met by its `up` alone.
-    #[test]
-    fn k9_6_the_vlan_wait_is_met_by_up_and_the_firewall_wait_by_on() {
-        let mut net = vlan(VlanState::Up, None);
-        net.firewall.state = FirewallState::Failed;
-        assert_eq!(
-            NetWant::Vlan(VlanState::Up).judge(&net),
-            (true, false, None)
-        );
-        let (met, failed, _) = NetWant::Firewall(FirewallState::On).judge(&net);
-        assert!(!met && failed);
-        net.vswitch.state = VlanState::Off;
-        assert!(!NetWant::Vlan(VlanState::Up).judge(&net).0);
     }
 }

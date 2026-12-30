@@ -4,7 +4,7 @@
 //! least one blocker, and a blocker always names the step, the exact command or `uses:` action, why it blocks and what fixes it.
 //! The lane of a job is the worst lane of its blockers, so a blocked job cannot be left without a reason.
 
-use std::collections::{btree_map::Entry, BTreeMap, BTreeSet};
+use std::collections::{btree_map::Entry, BTreeMap, BTreeSet, HashMap};
 
 use serde_json::{json, Value};
 
@@ -191,28 +191,78 @@ fn kind_of(package: &str, table: &apt::Table, looked: &BTreeMap<&str, &Looked>) 
     }
 }
 
-/// The text of the step: the `uses:` line, or the line of the script that starts `program`.
-fn command_text(workflow: &Workflow, cell: &str, step: Option<usize>, program: &str, prefer: Option<&str>) -> String {
-    let Some(job) = workflow.jobs.iter().find(|j| j.id == cell) else { return program.to_string() };
-    let Some(step) = step.and_then(|i| job.steps.get(i)) else { return format!("runs-on: {}", job.runs_on) };
-    let text = match &step.what {
-        What::Uses { action, version, .. } if version.is_empty() => format!("uses: {action}"),
-        What::Uses { action, version, .. } => format!("uses: {action}@{version}"),
-        What::Run { script, .. } => {
-            // a command that continues on the next line with a backslash is one command
-            let joined = script.replace("\\\r\n", " ").replace("\\\n", " ");
-            let lines: Vec<&str> = joined.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with('#')).collect();
-            let has = |line: &str| line.split(|c: char| !(c.is_alphanumeric() || c == '-' || c == '_' || c == '.' || c == '/')).any(|w| program.split('|').any(|p| w == p || w.rsplit('/').next() == Some(p)));
-            lines.iter().copied().find(|l| has(l) && prefer.is_none_or(|word| l.contains(word))).or_else(|| lines.iter().copied().find(|l| has(l))).or(lines.first().copied()).map(str::to_string).unwrap_or_else(|| step.name.clone())
+/// The lines of a script that hold a command, and the first one that has each word.
+struct Lines {
+    all: Vec<String>,
+    /// A word is there as it is written, and with a path in front also by its last part.
+    first: HashMap<String, usize>,
+}
+
+impl Lines {
+    fn of(script: &str) -> Lines {
+        // a command that continues on the next line with a backslash is one command
+        let joined = script.replace("\\\r\n", " ").replace("\\\n", " ");
+        let all: Vec<String> = joined.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with('#')).map(str::to_string).collect();
+        let mut first = HashMap::new();
+        for (at, line) in all.iter().enumerate() {
+            for word in words_of(line) {
+                for name in [word, word.rsplit('/').next().unwrap_or(word)] {
+                    if !first.contains_key(name) {
+                        first.insert(name.to_string(), at);
+                    }
+                }
+            }
         }
-        What::Nothing => step.name.clone(),
-    };
-    let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
-    if text.chars().count() > LONGEST_COMMAND {
-        format!("{}...", text.chars().take(LONGEST_COMMAND).collect::<String>())
-    } else {
-        text
+        Lines { all, first }
     }
+
+    /// The line that starts `program` (`a|b`: one of them), before others one that also has the word `prefer`.
+    fn with(&self, program: &str, prefer: Option<&str>) -> Option<&str> {
+        let has = |line: &str| words_of(line).any(|w| program.split('|').any(|p| w == p || w.rsplit('/').next() == Some(p)));
+        let preferred = prefer.and_then(|word| self.all.iter().find(|line| line.contains(word) && has(line)));
+        let first = || program.split('|').filter_map(|name| self.first.get(name)).min().map_or(self.all.first(), |at| self.all.get(*at));
+        preferred.or_else(first).map(String::as_str)
+    }
+}
+
+fn words_of(line: &str) -> impl Iterator<Item = &str> {
+    line.split(|c: char| !(c.is_alphanumeric() || c == '-' || c == '_' || c == '.' || c == '/'))
+}
+
+/// What the steps of a workflow say. A job can have a finding for each line of a long script: the script is taken apart once for all that follow each other.
+struct Steps<'a> {
+    workflow: &'a Workflow,
+    last: Option<(String, usize, Lines)>,
+}
+
+impl<'a> Steps<'a> {
+    fn new(workflow: &'a Workflow) -> Steps<'a> {
+        Steps { workflow, last: None }
+    }
+
+    /// The text of the step: the `uses:` line, or the line of the script that starts `program`.
+    fn command(&mut self, cell: &str, step: Option<usize>, program: &str, prefer: Option<&str>) -> String {
+        let Some(job) = self.workflow.jobs.iter().find(|j| j.id == cell) else { return program.to_string() };
+        let Some((number, step)) = step.and_then(|i| job.steps.get(i).map(|step| (i, step))) else { return format!("runs-on: {}", job.runs_on) };
+        match &step.what {
+            What::Uses { action, version, .. } if version.is_empty() => short(&format!("uses: {action}")),
+            What::Uses { action, version, .. } => short(&format!("uses: {action}@{version}")),
+            What::Run { script, .. } => {
+                if self.last.as_ref().is_none_or(|(of, at, _)| of != cell || *at != number) {
+                    self.last = Some((cell.to_string(), number, Lines::of(script)));
+                }
+                short(self.last.as_ref().and_then(|(_, _, lines)| lines.with(program, prefer)).unwrap_or(&step.name))
+            }
+            What::Nothing => short(&step.name),
+        }
+    }
+}
+
+/// A command as a blocker shows it. No more of it is read than that: a line can be the whole script.
+fn short(text: &str) -> String {
+    let mut signs = text.split_whitespace().flat_map(|word| [" ", word]).flat_map(str::chars).skip(1);
+    let shown: String = signs.by_ref().take(LONGEST_COMMAND).collect();
+    if signs.next().is_some() { format!("{shown}...") } else { shown }
 }
 
 fn cause_of(workflow: &Workflow, f: &Finding) -> Cause {
@@ -242,8 +292,9 @@ fn cause_of(workflow: &Workflow, f: &Finding) -> Cause {
     }
 }
 
-fn from_finding(workflow: &Workflow, f: &Finding) -> Blocker {
-    let mut what = command_text(workflow, &f.cell, f.step, &f.what, None);
+fn from_finding(steps: &mut Steps, f: &Finding) -> Blocker {
+    let workflow = steps.workflow;
+    let mut what = steps.command(&f.cell, f.step, &f.what, None);
     if let Some(via) = &f.via {
         what = format!("{what} (in {via})");
     }
@@ -259,8 +310,8 @@ fn from_finding(workflow: &Workflow, f: &Finding) -> Blocker {
     let (lane, fix) = apart.unwrap_or_else(|| match (f.verdict, f.kind) {
         (Verdict::Native, _) if f.linux.is_some() => {
             let program = f.linux.as_deref().unwrap_or_default();
-            let node = if f.kvm { "a Linux node with /dev/kvm (azci kvm test)" } else { "a Linux node" };
-            (Lane::Native, format!("{node} runs it after its person put {program} on its list: {}", crate::native_linux::allow_line(program)))
+            let (node, with) = if f.kvm { ("a Linux node with /dev/kvm (azci kvm test)", " --with kvm") } else { ("a Linux node", "") };
+            (Lane::Native, format!("{node} runs it after its person put {program} on its list: {}{with}", crate::native_linux::allow_line(program)))
         }
         (_, _) if f.reason.is_some() => (Lane::Native, "run the job on a native node of that system (azci node add)".to_string()),
         (Verdict::Native, _) => (Lane::Native, "run the job on a native node of that system (azci node add)".to_string()),
@@ -282,7 +333,7 @@ fn tool_for(package: &str, catalogue: &Catalogue, looked: &BTreeMap<&str, &Looke
 
 /// The blockers of the apt steps of one job: one for each step and kind of package.
 fn apt_blockers(
-    workflow: &Workflow,
+    said: &mut Steps,
     job: &str,
     uses: &[&PackageUse],
     table: &apt::Table,
@@ -297,7 +348,7 @@ fn apt_blockers(
     let mut out = Vec::new();
     for (step, items) in steps {
         let cell = &items[0].cell;
-        let what = command_text(workflow, cell, step, "apt-get|apt", Some("install"));
+        let what = said.command(cell, step, "apt-get|apt", Some("install"));
         let (mut files, mut programs, mut natives, mut unknown, mut dynamic) = (BTreeSet::new(), BTreeMap::new(), BTreeSet::new(), BTreeSet::new(), false);
         for item in &items {
             if item.dynamic {
@@ -376,6 +427,7 @@ pub fn judge(workflow: &Workflow, report: &Report, table: &apt::Table, catalogue
     let uses: Vec<&PackageUse> = report.packages.iter().collect();
     let mut native_packages = BTreeSet::new();
     let mut jobs = Vec::new();
+    let mut said = Steps::new(workflow);
     for key in report.jobs.keys() {
         let mut blockers: Vec<(Blocker, About)> = Vec::new();
         let apt_steps: BTreeSet<Option<usize>> = uses.iter().filter(|u| &u.job == key).map(|u| u.step).collect();
@@ -384,14 +436,14 @@ pub fn judge(workflow: &Workflow, report: &Report, table: &apt::Table, catalogue
             if is_apt && apt_steps.contains(&finding.step) && finding.what != "dpkg" {
                 continue;
             }
-            let mut blocker = from_finding(workflow, finding);
+            let mut blocker = from_finding(&mut said, finding);
             if is_apt {
                 blocker.why = "no apt in the WASM lane: the store gives the programs".to_string();
                 blocker.fix = "drop this step for the lane; use store tools for what the job needs".to_string();
             }
             blockers.push((blocker, About::Cells(BTreeSet::from([finding.cell.clone()]))));
         }
-        blockers.extend(apt_blockers(workflow, key, &uses, table, catalogue, &looked, &mut native_packages).into_iter().map(|blocker| (blocker, About::Job)));
+        blockers.extend(apt_blockers(&mut said, key, &uses, table, catalogue, &looked, &mut native_packages).into_iter().map(|blocker| (blocker, About::Job)));
         let readiness = report.readiness.get(key);
         for demand in report.demands.iter().filter(|d| &d.job == key) {
             // an apt step reaches the network, and its own blockers say what to do about it
@@ -402,7 +454,7 @@ pub fn judge(workflow: &Workflow, report: &Report, table: &apt::Table, catalogue
             let cell = workflow.jobs.iter().find(|j| &j.key == key).map_or_else(|| key.clone(), |j| j.id.clone());
             let named = if demand.kind == Ask::Secret { format!("secrets.{}", demand.what) } else { demand.what.clone() };
             let what = match demand.step {
-                Some(_) => command_text(workflow, &cell, demand.step, &demand.what, None),
+                Some(_) => said.command(&cell, demand.step, &demand.what, None),
                 None => format!("{named} (read by the job itself, not by a step)"),
             };
             let blocker = match demand.kind {

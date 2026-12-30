@@ -22,6 +22,7 @@
 use azul::{
     vec::RichBlockVec,
     widgets::{RichBlock, RichTextDoc},
+    xml::{DocumentExtent, Xml},
 };
 
 use azul_appkit::l10n::{t, t_args, Arg, Phrase};
@@ -365,9 +366,11 @@ fn header_line(key: &str, value: &str) -> String {
     t_args(key, &[("value", Arg::from(value))])
 }
 
-/// A reopened draft's body: its HTML part (formats and links kept), else its text.
+/// A reopened draft's body: its HTML part (formats and links kept), else its text. An HTML part that is too long to be
+/// read to its end is left alone: the text is whole, and the next save would keep only what was read.
 pub fn draft_body(draft: &MessageView) -> RichTextDoc {
-    match draft.html.as_deref().filter(|h| !h.trim().is_empty()) {
+    let whole = |html: &&str| !html.trim().is_empty() && Xml::create_from_html(*html).extent != DocumentExtent::RestLeftOut;
+    match draft.html.as_deref().filter(whole) {
         Some(html) => RichTextDoc::create_from_html(html),
         None => RichTextDoc::create_from_plain_text(draft.text.as_str(), 0),
     }
@@ -1050,6 +1053,17 @@ mod tests {
             "Thanks, bold & the plan <https://example.org/plan>",
             "without an HTML part: the text"
         );
+    }
+
+    /// The end of a very long draft was gone when it was opened, and with the next save for good.
+    #[test]
+    fn a_reopened_draft_that_is_too_long_for_its_formats_keeps_its_words() {
+        let draft = MessageView {
+            text: String::from("first\nlast\n"),
+            html: Some(format!("<div><b>first</b></div>{}<div>last</div>", "<br>".repeat(200_000))),
+            ..MessageView::default()
+        };
+        assert_eq!(draft_body(&draft).to_plain_text().as_str(), "first\nlast\n");
     }
 
     fn fields() -> ComposeFields {

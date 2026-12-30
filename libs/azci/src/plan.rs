@@ -139,7 +139,7 @@ pub struct NodeReport {
     pub kvm_why: String,
     /// The handlers by which it runs programs of other processors ([`crate::processor::emulators`]).
     pub emulators: Vec<String>,
-    /// The programs on the list of the node (`azci native allow linux PROGRAM`): it can take a job whose steps are `@linux PROGRAM ...`.
+    /// The programs on the list of the node (`azci native allow linux PROGRAM --repo OWNER/NAME`): it can take a job whose steps are `@linux PROGRAM ...`.
     pub native_linux: BTreeSet<String>,
     /// How a step runs here. Only a plan with a lane model (`--lanes`) looks at it: a `Wasm` node takes the wasm speed
     /// ratio, and a job with a crate over the cap needs the native lane there.

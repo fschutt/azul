@@ -89,6 +89,15 @@ pub(crate) fn close(s: &mut MeetState) {
     }
 }
 
+/// This side has a new endpoint: the connections went with the one before, and the open room is announced and its people are dialed anew.
+pub(crate) fn on_new_endpoint(s: &mut MeetState) {
+    s.chat_conns.clear();
+    s.chat_pending.clear();
+    if let Some(link) = s.chat_link.take() {
+        open(s, &link.room);
+    }
+}
+
 /// Ends the chat connections of `room` and forgets who may connect for it (the link closed, or
 /// the call of the room was left).
 pub(crate) fn forget_room(s: &mut MeetState, room: &str) {
@@ -181,7 +190,7 @@ pub(crate) fn announce_job(
     ts: u64,
     session: u32,
 ) -> HttpJob {
-    let sig = me.sign_peer(room, node, ticket);
+    let sig = me.sign_peer(crypto::Announcement { server: worker, room, node_id: node, ticket });
     let body = serde_json::json!({
         "node_id": node,
         "ticket": ticket,
@@ -193,7 +202,7 @@ pub(crate) fn announce_job(
     .to_string()
     .into_bytes();
     let path = format!("/rooms/{room}/peers");
-    let headers = Vec::from(me.request_headers("POST", &path, ts, &body));
+    let headers = Vec::from(me.request_headers(&crypto::SignedRequest { server: worker, method: "POST", path: &path, ts, body: &body }));
     HttpJob {
         verb: Verb::Post,
         url: format!("{worker}{path}"),
@@ -224,7 +233,7 @@ pub(crate) fn leave_job(worker: &str, room: &str, node: &str, me: &crypto::Ident
         verb: Verb::Delete,
         url: format!("{worker}{path}"),
         body: Vec::new(),
-        headers: Vec::from(me.request_headers("DELETE", &path, ts, b"")),
+        headers: Vec::from(me.request_headers(&crypto::SignedRequest { server: worker, method: "DELETE", path: &path, ts, body: b"" })),
         on_result: on_chat_left,
         session: 0,
         chat: None,
@@ -424,7 +433,8 @@ mod tests {
         assert_eq!(body["chat_only"], serde_json::json!(true));
         assert_eq!(body["device"], serde_json::json!(me.device()));
         let sig = body["sig"].as_str().unwrap();
-        assert!(crypto::verify(me.device(), sig, &crypto::peer_input("room-a", "node-a", "ticket-a")));
+        let signed = crypto::Announcement { server: "http://meet.test", room: "room-a", node_id: "node-a", ticket: "ticket-a" };
+        assert!(crypto::verify(me.device(), sig, &signed.text()));
         assert_eq!(job.url, "http://meet.test/rooms/room-a/peers");
         assert_eq!(job.session, 3);
         assert_eq!(job.verb, Verb::Post);

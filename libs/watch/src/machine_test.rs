@@ -34,7 +34,7 @@ fn what_nobody_wrote_down_is_not_known_and_never_good() {
     assert!(matches!(at(DEBIAN, "Linux"), Stands::NotKnown { .. }));
     let empty = Folder::new();
     let found = check(&empty.0, &empty.0.join("proc"), Updates::NotSaid);
-    assert_eq!(found.len(), 3 + MODULES.len() + SETTINGS.len());
+    assert_eq!(found.len(), 5 + MODULES.len() + SETTINGS.len());
     assert!(found.iter().all(|one| matches!(one.stands, Stands::NotKnown { .. })), "{found:?}");
 }
 
@@ -51,6 +51,45 @@ fn a_restart_is_due_when_a_newer_kernel_lies_there_or_a_package_asks() {
     assert_eq!(restart(&folder.0, &proc), Stands::Good);
     folder.write("run/reboot-required", "");
     assert!(matches!(restart(&folder.0, &proc), Stands::Bad { .. }));
+}
+
+/// What a server with `hidepid` and a service with `ProcSubset=pid` show to an account.
+#[test]
+fn what_this_account_does_not_see_is_said() {
+    let folder = Folder::new();
+    let proc = folder.0.join("proc");
+    let blind = || weak(&folder.0, &proc).into_iter().map(|finding| finding.topic).collect::<Vec<_>>();
+    assert_eq!(blind(), [Topic::Processes, Topic::Ports], "there is no /proc at all");
+    // hidepid=2: the own processes only
+    folder.write("proc/77/stat", "77 (azci) S 1 1");
+    folder.write("proc/77/cmdline", "azci");
+    assert_eq!(blind(), [Topic::Processes, Topic::Ports]);
+    folder.write("proc/net/tcp", "");
+    assert_eq!(blind(), [Topic::Processes]);
+    // hidepid=1: the number is there, and what is below it cannot be read
+    fs::create_dir(proc.join("1")).unwrap();
+    assert_eq!(blind(), [Topic::Processes]);
+    let line = check(&folder.0, &proc, Updates::NotSaid).into_iter().find(|finding| finding.topic == Topic::Processes).unwrap().line();
+    assert!(line.starts_with("BAD") && line.contains("hidden") && line.contains("hidepid"), "{line}");
+    folder.write("proc/1/stat", "1 (systemd) S 0 1");
+    folder.write("proc/1/cmdline", "/sbin/init");
+    assert_eq!(blind(), []);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_file_in_a_closed_folder_is_named() {
+    let folder = Folder::new();
+    folder.write("root/.ssh/authorized_keys", "ssh-ed25519 AAAA x\n");
+    let names = || closed(&folder.0).map(|finding| finding.line()).collect::<Vec<_>>();
+    assert_eq!(names(), Vec::<String>::new());
+    crate::help::set_mode(&folder.0.join("root"), 0o000);
+    let (closed, is_closed) = (names(), fs::metadata(folder.0.join("root/.ssh")).is_err());
+    crate::help::set_mode(&folder.0.join("root"), 0o700);
+    // root enters every folder
+    if is_closed {
+        assert!(matches!(&closed[..], [line] if line.starts_with("not known") && line.contains("/root/.ssh/authorized_keys")), "{closed:?}");
+    }
 }
 
 #[test]

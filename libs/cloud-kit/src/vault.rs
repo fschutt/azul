@@ -400,6 +400,18 @@ impl fmt::Debug for RenewalLock {
     }
 }
 
+/// What an order waits for. The later one counts when two computers have written down different ones.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WaitsFor {
+    /// Somebody pays it, or the site says that it is paid.
+    #[default]
+    Payment,
+    /// It is paid, and no program can fetch what the payment has brought. Example: Anna opens her laptop forty days after she paid, and the site
+    /// keeps the months of an order for thirty days. The operator gives her money back, or the months, when she tells him its number.
+    Operator,
+}
+
 /// An order that was placed and is not settled: somebody can still pay it, or has paid it and its months are not here yet. It is written
 /// down before the page to pay is shown, so no money goes to an order that nobody knows of. `Debug` shows no secret.
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -424,6 +436,8 @@ pub struct OpenOrder {
     /// For an order that is paid with cash: the answer of the site with the code and the address, so the letter can be printed again.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub letter: Option<String>,
+    #[serde(default)]
+    pub waits_for: WaitsFor,
 }
 
 impl fmt::Debug for OpenOrder {
@@ -439,6 +453,7 @@ impl fmt::Debug for OpenOrder {
             .field("renews", &self.renews)
             .field("ladder_version", &self.ladder_version)
             .field("letter", &self.letter.is_some())
+            .field("waits_for", &self.waits_for)
             .finish()
     }
 }
@@ -560,6 +575,21 @@ impl VaultState {
         }
     }
 
+    /// A change that writes down that the month `nonce` goes to an account now. When the answer is lost, it is the first one that goes there again.
+    #[must_use]
+    pub fn with_sent(nonce: &str) -> VaultState {
+        VaultState {
+            done: vec![format!("sent:{nonce}")],
+            ..VaultState::default()
+        }
+    }
+
+    /// Whether the month `nonce` went to an account once ([`VaultState::with_sent`]).
+    #[must_use]
+    pub fn was_sent(&self, nonce: &str) -> bool {
+        self.done.contains(&format!("sent:{nonce}"))
+    }
+
     /// The month that the account got last.
     #[must_use]
     pub fn last_given(&self) -> Option<&GivenMonth> {
@@ -609,8 +639,9 @@ impl VaultState {
             }
         }
         for order in &other.orders {
-            if !self.orders.iter().any(|o| o.checkout_id == order.checkout_id) {
-                self.orders.push(order.clone());
+            match self.orders.iter_mut().find(|o| o.checkout_id == order.checkout_id) {
+                Some(kept) => kept.waits_for = kept.waits_for.max(order.waits_for),
+                None => self.orders.push(order.clone()),
             }
         }
         for month in &other.given {

@@ -57,6 +57,13 @@ pub enum BadList {
     /// the servers wants a wait to be over that is not.
     #[error("the signed head is from {} (seconds since 1970), and it is {} now", .signed.as_secs(), .now.as_secs())]
     HeadAhead { signed: Stamp, now: Stamp },
+    /// The entries give another team than the one that the metadata group has signed. Nobody signs the time of an entry, so
+    /// this is where a false one is found. Example: somebody has broken into one server. It shows the entry that takes
+    /// Bob's laptop out, and writes last week beside it. The signed team says today.
+    #[error(
+        "the entries up to number {at} give another team than the one that the servers have signed"
+    )]
+    AnotherTeam { at: ChainSeq },
     /// The newest signed head that a server has is an old one. An answer can be held up on its way, or somebody shows the
     /// list of last night, in which the stolen phone still counts. Nobody can say which.
     #[error("the newest signed head that the server gives is from {} (seconds since 1970), and it is {} now: it may keep entries back", .signed.as_secs(), .now.as_secs())]
@@ -100,6 +107,7 @@ impl BadList {
             | BadList::LeavesOut { .. }
             | BadList::Entry { .. }
             | BadList::HeadAhead { .. }
+            | BadList::AnotherTeam { .. }
             | BadList::NoProof { .. } => true,
             BadList::HeadOld { .. }
             | BadList::SetBack { .. }

@@ -25,11 +25,20 @@ pub const MAX_INDEX_BYTES: u64 = 4 * 1024 * 1024;
 
 // ---- the start
 
+/// The file of the list of boards, as it was read.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Index {
+    /// There is no such file yet.
+    Missing,
+    Bytes(Vec<u8>),
+    /// It is there and the disk did not give it (the system's reason). It names the person's boards: no new list may take its place.
+    NotRead(String),
+}
+
 /// What the start found in the data folder.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Started {
-    /// The bytes of the list of boards; `None` when there is no such file (or it could not be read).
-    pub index: Option<Vec<u8>>,
+    pub index: Index,
     /// Whether the one-board version's file of this workspace is there.
     pub legacy_file: bool,
 }
@@ -39,10 +48,12 @@ pub struct Started {
 #[must_use]
 pub fn look(index: &Path, legacy: &Path) -> Started {
     use std::io::Read as _;
-    let index = std::fs::File::open(index).ok().and_then(|f| {
-        let mut bytes = Vec::new();
-        f.take(MAX_INDEX_BYTES + 1).read_to_end(&mut bytes).ok().map(|_| bytes)
-    });
+    let mut bytes = Vec::new();
+    let index = match std::fs::File::open(index).and_then(|f| f.take(MAX_INDEX_BYTES + 1).read_to_end(&mut bytes)) {
+        Ok(_) => Index::Bytes(bytes),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Index::Missing,
+        Err(e) => Index::NotRead(e.to_string()),
+    };
     Started { index, legacy_file: legacy.is_file() }
 }
 
@@ -78,7 +89,7 @@ pub fn take_started(msg: &mut RefAny) -> Option<Started> {
 
 /// What reading a board's file came to.
 pub struct Read {
-    /// The bytes, kept for a copy aside when they are no board (`None`: there is no file).
+    /// The bytes, kept for a copy aside when they are no board (`None`: there is no file, or it could not be read).
     pub raw: Option<Vec<u8>>,
     /// What they hold (`None`: there is no file).
     pub result: Option<Result<Loaded, StoreError>>,
@@ -92,7 +103,9 @@ pub fn read_board(path: &Path, limits: &Limits) -> Read {
             let result = whiteboard_archive::load(&bytes, limits);
             Read { raw: Some(bytes), result: Some(result) }
         }
-        Err(_) => Read { raw: None, result: None },
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Read { raw: None, result: None },
+        // (another program holds the file, the folder belongs to another account: no empty board may take its place)
+        Err(e) => Read { raw: None, result: Some(Err(StoreError::NotRead(e.to_string()))) },
     }
 }
 

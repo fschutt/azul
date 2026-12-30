@@ -357,12 +357,6 @@ pub fn message_input_v3(room: &str, id: &str, key_id: &str, body: &str) -> Strin
     format!("azmeet/v3/msg\n{room}\n{id}\n{key_id}\n{}", hex(&hash_role(HashRole::Id, body.as_bytes()).bytes))
 }
 
-/// An iroh announcement's signed text: the endpoint and its ticket.
-#[must_use]
-pub fn peer_input(room: &str, node_id: &str, ticket: &str) -> String {
-    format!("azmeet/v2/peer\n{room}\n{node_id}\n{ticket}")
-}
-
 /// The context of the sealed copy of a room key for `recipient`.
 #[must_use]
 pub fn seal_context(room: &str, key_id: &str, epoch: u64, sender: &str, recipient: &str) -> String {

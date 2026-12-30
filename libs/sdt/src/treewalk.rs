@@ -10,7 +10,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use crate::text::visible_line;
+use crate::{source::open_plain_file, text::visible_line};
 
 /// The caps of one walk.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -169,16 +169,17 @@ impl Tree {
         self.files.iter().filter(move |file| file.path.ends_with(suffix) && !outside.iter().any(|dir| file.path.starts_with(dir)))
     }
 
-    /// The file, to be read in parts.
+    /// The file, to be read in parts. A link that took its place after the walk is not opened: it could lead to a file of the person that is no part of
+    /// the repository.
     #[must_use]
     pub fn open(&self, path: &str) -> Option<fs::File> {
-        fs::File::open(self.root.join(path)).ok()
+        open_plain_file(&self.root.join(path), None).ok().map(|(file, _)| file)
     }
 
     /// The bytes of a file, when it is not larger than the cap of the walk and can be read.
     #[must_use]
     pub fn read(&self, path: &str) -> Option<Vec<u8>> {
-        let file = fs::File::open(self.root.join(path)).ok()?;
+        let file = self.open(path)?;
         let mut bytes = Vec::new();
         file.take(self.max_file_bytes + 1).read_to_end(&mut bytes).ok()?;
         (bytes.len() as u64 <= self.max_file_bytes).then_some(bytes)

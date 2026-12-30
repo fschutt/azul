@@ -5,7 +5,7 @@ Works on KWin/Plasma (and any compositor with a portal backend) without
 root, provided the permission-store entry screenshot/screenshot = yes for
 the host app id "" (set once via busctl; see scripts/wayland-testing.md).
 
-Usage: azshot.py [output.png]   (default /tmp/azshot.png)
+Usage: azshot.py [output.png]   (default azshot.png in this folder)
 Exit 0 on success, 1 on failure/timeout (e.g. a consent dialog appeared).
 """
 import os
@@ -17,7 +17,7 @@ import dbus
 import dbus.mainloop.glib
 from gi.repository import GLib
 
-OUT = sys.argv[1] if len(sys.argv) > 1 else "/tmp/azshot.png"
+OUT = sys.argv[1] if len(sys.argv) > 1 else "azshot.png"
 TIMEOUT_S = 12
 
 dbus.mainloop.glib.DBusGMainLoop(set_as_default=True)

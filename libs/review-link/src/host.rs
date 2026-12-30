@@ -456,7 +456,7 @@ impl<L: Link> CompanionHost<L> {
                 LinkEvent::Connected { peer, id } => self.on_connected(now, peer, id),
                 LinkEvent::Disconnected { peer, reason } => self.on_disconnected(now, peer, &reason),
                 LinkEvent::Received { peer, bytes, .. } => self.on_received(now, peer, &bytes),
-                LinkEvent::Failed { text } => self.events.push(HostEvent::Diagnostic(format!("the network said: {text}"))),
+                LinkEvent::Failed { text } | LinkEvent::DialFailed { text, .. } => self.events.push(HostEvent::Diagnostic(format!("the network said: {text}"))),
             }
         }
         self.tick(now);

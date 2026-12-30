@@ -225,6 +225,53 @@ mod audit_tests {
         assert!(rc.can_be_shared_mut());
     }
 
+    #[test]
+    fn a_borrow_is_taken_and_counted_in_one_answer() {
+        let mut a = RefAny::new(0i32);
+        let rc = a.sharing_info.clone();
+        assert_eq!(rc.try_borrow(), BorrowAnswer::Taken);
+        assert_eq!(rc.try_borrow(), BorrowAnswer::Taken);
+        assert_eq!(rc.try_borrow_mut(), BorrowAnswer::InUse);
+        rc.decrease_ref();
+        rc.decrease_ref();
+        assert_eq!(rc.try_borrow_mut(), BorrowAnswer::Taken);
+        assert_eq!(rc.try_borrow_mut(), BorrowAnswer::InUse);
+        assert_eq!(rc.try_borrow(), BorrowAnswer::InUse);
+        assert!(a.downcast_ref::<i32>().is_none());
+        rc.decrease_refmut();
+        // the refused ones left no count behind
+        assert!(a.downcast_mut::<i32>().is_some());
+    }
+
+    // The bindings asked "is it free?" and took the borrow in a second call: two threads both heard
+    // yes and both got the writable pointer.
+    #[test]
+    #[cfg(all(feature = "std", not(miri)))]
+    fn two_threads_never_hold_the_exclusive_borrow_at_once() {
+        use std::sync::{atomic::AtomicUsize, Arc, Barrier};
+
+        let a = RefAny::new(0i32);
+        let (inside, start) = (Arc::new(AtomicUsize::new(0)), Arc::new(Barrier::new(2)));
+        let threads: Vec<_> = (0..2)
+            .map(|_| {
+                let (a, inside, start) = (a.clone(), inside.clone(), start.clone());
+                std::thread::spawn(move || {
+                    start.wait();
+                    for _ in 0..200_000 {
+                        if a.sharing_info.try_borrow_mut() == BorrowAnswer::Taken {
+                            assert_eq!(inside.fetch_add(1, Ordering::SeqCst), 0);
+                            inside.fetch_sub(1, Ordering::SeqCst);
+                            a.sharing_info.decrease_refmut();
+                        }
+                    }
+                })
+            })
+            .collect();
+        for thread in threads {
+            thread.join().expect("both never held it at once");
+        }
+    }
+
     // MIRI: get_type_id_static reads TypeId via from_raw_parts and folds all
     // bytes. Same type -> same id (stable within a run); distinct types differ.
     #[test]

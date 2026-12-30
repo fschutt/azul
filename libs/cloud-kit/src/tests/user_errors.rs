@@ -610,33 +610,28 @@ fn a_lockdowns_delete_pause_waits_as_long_as_the_node_says_and_does_not_promise_
     assert!(!user.message(Lang::En).contains("moment"), "{}", user.message(Lang::En));
 }
 
-/// A locked drive's message says the contract's lock day and where the files went - one offline
-/// copy - and promises no keeping: its days come from the contract's constants, never typed into
-/// the row, in the window's text and in the Fluent resources alike.
+/// The message of a locked drive says why, and where the files are. It names no number of days, because no date
+/// closes an unpaid drive. And it promises nobody that nothing is ever deleted.
 #[test]
-fn a_locked_drive_says_the_contracts_lock_day_and_promises_no_keeping() {
-    let lock = azlin_contract::UNPAID_DAYS.lock.to_string();
+fn a_locked_drive_says_where_its_files_are_and_names_no_day() {
     let locked = UserError::from_drive_error(&azlin(403, "AccessDenied", Some("drive_archived")))
         .expect("a locked drive's refusal has its row");
     assert_eq!(locked.code, Code::DriveArchived);
-    let en = locked.message(Lang::En);
-    assert!(en.contains(&format!("{lock} days")) && en.contains("one offline copy"), "{en}");
-    let de = locked.message(Lang::De);
-    assert!(de.contains(&format!("{lock} Tage")) && de.contains("Offline-Kopie"), "{de}");
-    for said in [&en, &de] {
-        assert!(!said.contains("Nothing was deleted") && !said.contains("Gelöscht"), "{said}");
-    }
-    let row = Code::DriveArchived.row();
-    for text in [row.en, row.de] {
-        assert!(!text.chars().any(|c| c.is_ascii_digit()), "no number typed into: {text}");
-    }
-    for lang in [Lang::En, Lang::De] {
+    for (lang, why, place) in [
+        (Lang::En, "nobody paid for it", "one offline copy"),
+        (Lang::De, "nicht bezahlt", "Offline-Kopie"),
+    ] {
         let source = fluent_source(lang);
         let line = source
             .lines()
-            .find(|l| l.starts_with(&format!("{} = ", Code::DriveArchived.message_id())))
+            .find_map(|line| line.strip_prefix(&format!("{} = ", Code::DriveArchived.message_id())))
             .expect("the row's message");
-        assert!(line.contains(&lock), "{line}");
+        // The one for a terminal has the error ID behind it, and that has digits of its own.
+        let in_a_terminal = locked.message(lang);
+        assert!(in_a_terminal.starts_with(line), "{in_a_terminal}");
+        assert!(line.contains(why) && line.contains(place), "{line}");
+        assert!(!line.chars().any(|c| c.is_ascii_digit()), "{line}");
+        assert!(!line.contains("deleted") && !line.contains("elöscht"), "{line}");
     }
 }
 

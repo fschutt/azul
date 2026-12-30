@@ -213,11 +213,22 @@ fn password_at(ask: &mut dyn FnMut(&str) -> Typed, question: &Question, password
             Typed::NoAnswer => return Said::NoAnswer,
             Typed::Broken => return Said::NotAsked,
         };
-        match passwords.check(&password) {
+        // What became of a question that has no answer. Without one the computer did not check the password.
+        let mut unanswered = Said::NotAsked;
+        let mut more = |question: &str| {
+            unanswered = match ask(&format!("{question} ")) {
+                Typed::Password(answer) => return Some(answer),
+                Typed::Closed => Said::No,
+                Typed::NoAnswer => Said::NoAnswer,
+                Typed::Broken => Said::NotAsked,
+            };
+            None
+        };
+        match passwords.check(&password, &mut more) {
             Checked::Right => return Said::Yes,
             Checked::Wrong => line = "Password of this computer: ".to_string(),
             Checked::LockedOut => return Said::NotHim,
-            Checked::NotChecked(_) => return Said::NotAsked,
+            Checked::NotChecked(_) => return unanswered,
         }
     }
     Said::NotHim

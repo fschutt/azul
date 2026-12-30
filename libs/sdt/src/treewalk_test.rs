@@ -92,3 +92,16 @@ fn a_name_with_a_control_character_is_left_out_and_shown() {
     assert_eq!(tree.files.iter().map(|file| file.path.as_str()).collect::<Vec<_>>(), ["a.php"]);
     assert_eq!(tree.skipped, [("b\\u{a}\\u{1b}[2J.php".to_string(), "a control character in the name"), ("c\\u{7}".to_string(), "a control character in the name")]);
 }
+
+/// Somebody who may write in the repository puts a link in the place of a file while it is packaged: what it leads to is not read as a file of the site.
+#[cfg(unix)]
+#[test]
+fn a_file_that_became_a_link_after_the_walk_is_not_read() {
+    let dir = fixture("pkg-walk-swap", &[("a.php", "a"), ("b.php", "b")]);
+    let elsewhere = fixture("pkg-walk-elsewhere", &[("key", "secret")]);
+    let tree = walk(dir.path(), DEFAULT_WALK).unwrap();
+    fs::remove_file(dir.path().join("a.php")).unwrap();
+    std::os::unix::fs::symlink(elsewhere.path().join("key"), dir.path().join("a.php")).unwrap();
+    assert!(tree.open("a.php").is_none() && tree.read("a.php").is_none());
+    assert_eq!(tree.read("b.php").unwrap(), b"b");
+}
