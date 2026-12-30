@@ -10,7 +10,7 @@ use std::{
 use azlin_chain::Restores;
 use azlin_client::{
     enroll::{NoEntry, NoKeys, NoPersonKey, OwnDevice},
-    first::AccountAddress,
+    first::{AccountAddress, Way},
     signed_in::{
         read_keys, read_person, read_space, read_team, MemberList, OpensWith, SpaceKeys, TeamLog,
         Who,
@@ -26,7 +26,7 @@ use azul_storage::{runtime::block_on, DriveError};
 
 use super::{
     fault::Fault,
-    folder::{client_folder, connect, here, Account, AccountFolder, Here, Starts},
+    folder::{client_folder, here, started, Account, AccountFolder, Here, Starts},
     reads::SpaceReads,
     voice::{renew, Renews, Voice},
 };
@@ -104,8 +104,12 @@ impl ThisDevice {
             Here::In(account) => account,
         };
         let own = folder.own_device(&account.address)?;
-        let version = starts(client_folder(folder)).version;
-        let client = connect(folder, &account.address.storage, starts)?;
+        let settings = starts(
+            client_folder(folder),
+            Way::by_text(&account.address.storage),
+        );
+        let version = settings.version;
+        let client = started(folder, settings)?;
         let device = ThisDevice::of(folder, account.address, client, version, own)?;
         match device.ready() {
             Ok(()) => Ok(device),
