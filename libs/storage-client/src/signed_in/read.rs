@@ -189,7 +189,7 @@ async fn team_once(
         let from = log.next().unwrap_or(ChainSeq::MIN);
         let part = client.team_log(log.account(), from, reading).await?;
         // A head from next week would end every wait of this week.
-        let (signed, now) = (part.head.signed, client.time().await??);
+        let (signed, now) = (part.head.signed, client.time().await??.time());
         if signed.elapsed_since(now).is_some_and(|ahead| ahead > MAX_AHEAD) {
             return Err(bad(BadList::HeadAhead { signed, now }));
         }
