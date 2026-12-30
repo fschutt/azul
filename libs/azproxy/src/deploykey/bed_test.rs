@@ -45,7 +45,7 @@ pub struct Bed {
 /// A proxy that trusts `owner`, without a site.
 pub fn proxy_of(dir: &TempDir, name: &str, owner: &SigningKeys) -> Store {
     let proxy = Store::new(dir.path().join(name));
-    commands::keygen(proxy.root(), &mut Vec::new()).unwrap();
+    commands::keygen(proxy.root(), commands::Keys::Missing, &mut Vec::new()).unwrap();
     trust(&proxy, &public_text(&owner.verify_keys()), false).unwrap();
     proxy
 }
@@ -136,5 +136,5 @@ pub fn yes_on(site: &Store, signed: &Signed) -> Change {
 }
 
 pub fn live_on(site: &Store) -> u64 {
-    crate::catchup::live_of(site).map_or(0, |(version, _)| version)
+    crate::store::live_of(site).map_or(0, |(version, _)| version)
 }

@@ -3,10 +3,9 @@ use azul_storage::testing::TempDir;
 
 use super::*;
 use crate::{
-    commands,
-    control::trust,
-    proxylist::{accept as take_list, sign as sign_list, Member, ProxyList},
-    records::{fingerprint, generate_control_key, public_text},
+    fixtures::in_network,
+    peers::takes::tests::moves_to,
+    records::generate_control_key,
 };
 
 const NOW: u64 = 1_800_000_000;
@@ -19,13 +18,9 @@ fn word(paused: bool, issued: u64) -> Pause {
 /// A server that trusts the owner and is in the network `main`. It has no site.
 fn bench() -> (TempDir, Store, SigningKeys) {
     let dir = TempDir::new("azproxy-pause");
-    let (public, owner) = generate_control_key(&mut OsRng).unwrap();
+    let (_, owner) = generate_control_key(&mut OsRng).unwrap();
     let store = Store::new(dir.path().join("a"));
-    commands::keygen(store.root(), &mut Vec::new()).unwrap();
-    trust(&store, &public_text(&public), false).unwrap();
-    let id = fingerprint(&store.bridge_public().unwrap());
-    let list = ProxyList { network: "main".to_string(), serial: 1, issued: NOW, members: vec![Member { name: "a".to_string(), id, link: crate::fixtures::link(1), addresses: vec!["203.0.113.1".parse().unwrap()], place: None, port: None }] };
-    take_list(&store, &sign_list(&list, &owner, NOW, &mut OsRng).unwrap(), NOW).unwrap();
+    in_network("main", 1, &owner, &[("a", &store)]);
     (dir, store, owner)
 }
 
@@ -93,13 +88,11 @@ fn neither_a_pause_nor_its_end_gets_old() {
 }
 
 #[test]
-fn a_server_in_two_networks_holds_a_word_of_each_and_the_latest_counts() {
+fn a_server_that_was_moved_holds_a_word_of_each_network_and_the_latest_counts() {
     let (_dir, store, owner) = bench();
-    let id = fingerprint(&store.bridge_public().unwrap());
-    let list = ProxyList { network: "side".to_string(), serial: 1, issued: NOW, members: vec![Member { name: "a".to_string(), id, link: crate::fixtures::link(1), addresses: vec!["203.0.113.1".parse().unwrap()], place: None, port: None }] };
-    take_list(&store, &sign_list(&list, &owner, NOW, &mut OsRng).unwrap(), NOW).unwrap();
     let side = |paused, issued| Pause { network: "side".to_string(), ..word(paused, issued) };
     take(&store, &owner, &word(true, NOW)).unwrap();
+    moves_to(&store, "side", 1, &owner);
     take(&store, &owner, &side(false, NOW + 1)).unwrap();
     assert_eq!(since(store.root(), HOST), None);
     take(&store, &owner, &side(true, NOW + 2)).unwrap();

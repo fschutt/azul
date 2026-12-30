@@ -3,17 +3,17 @@
 
 use std::{
     io::Read,
-    net::{IpAddr, SocketAddr, TcpStream},
+    net::{SocketAddr, TcpStream},
     os::unix::fs::PermissionsExt,
     sync::{
         atomic::{AtomicU64, Ordering},
-        Arc, Mutex,
+        Arc,
     },
     time::Duration,
 };
 
 use azul_crypto::{rng::OsRng, sig::SigningKeys};
-use azul_storage::{testing::TempDir, HttpCall, HttpReply, Transport};
+use azul_storage::testing::TempDir;
 use serde_json::{json, Value};
 
 use super::{
@@ -21,16 +21,17 @@ use super::{
     testbed::{talk, users, NOW},
 };
 use crate::{
-    catchup::{self, CatchUp},
     cli::{self, Env},
     clock::Clock,
     commands,
     config::Config,
     control::{proxy_fingerprint, trust},
-    fixtures::{authored, container_with, keyset, Keyset, HOST, SITE},
-    http,
+    fixtures::{authored, container_with, in_network, keyset, Keyset, HOST, SITE},
     limits::Limits,
-    proxylist::{self, Member, ProxyList},
+    peers::takes::{
+        tests::{live_text, look_with, words_of, Log, Other},
+        NotGiven, Partner,
+    },
     records::{generate_control_key, public_text},
     serve::{start, Started},
     store::Store,
@@ -57,7 +58,7 @@ impl Net {
     /// A proxy that trusts the owner and has the site with `version`.
     fn proxy(&self, name: &str) -> Store {
         let proxy = Store::new(self.dir.path().join(name));
-        commands::keygen(proxy.root(), &mut Vec::new()).unwrap();
+        commands::keygen(proxy.root(), commands::Keys::Missing, &mut Vec::new()).unwrap();
         trust(&proxy, &public_text(&self.keys.verify_keys()), false).unwrap();
         proxy
     }
@@ -234,73 +235,47 @@ fn the_gate_is_there_on_https_too_also_for_a_request_that_names_no_host() {
     thread.join().unwrap();
 }
 
-/// The servers by address, each answering as its redirect listener does; `from` is the address that the questions come from.
-struct Wire {
-    servers: Vec<(IpAddr, Store)>,
-    from: IpAddr,
-    asked: Mutex<Vec<String>>,
-}
-
-impl Transport for Wire {
-    fn send(&self, call: &HttpCall) -> Result<HttpReply, String> {
-        let (host, path) = call.url.strip_prefix("http://").and_then(|rest| rest.split_once('/')).ok_or("no address")?;
-        self.asked.lock().unwrap().push(path.rsplit('/').take(2).collect::<Vec<_>>().join(" "));
-        let (_, store) = self.servers.iter().find(|(ip, _)| ip.to_string() == host).ok_or("no route")?;
-        let answer = catchup::answer(store, &format!("/{path}"), Some(self.from), &mut OsRng, NOW).ok_or("no answer")?;
-        let http::Body::Bytes(body) = answer.body else { return Err("no body".to_string()) };
-        Ok(HttpReply { status: answer.status, headers: Vec::new(), body })
-    }
-}
-
 #[test]
 fn the_servers_of_a_site_hear_of_settings_and_sign_outs_in_a_round_and_nobody_else_gets_them() {
     let net = Net::new();
     let (a, b, stranger) = (net.proxy("a"), net.proxy("b"), net.proxy("c"));
-    let address = |last: u8| IpAddr::from([203, 0, 113, last]);
-    let member = |name: &str, store: &Store, last: u8| Member { name: name.to_string(), id: proxy_fingerprint(store).unwrap(), link: crate::fixtures::link_of(store), addresses: vec![address(last)], place: None, port: None };
-    // a is in two networks: with b, and with a server that never had the site.
-    for (network, members) in [("main", vec![member("a", &a, 1), member("b", &b, 2)]), ("blog", vec![member("a", &a, 1), member("c", &stranger, 3)])] {
-        let list = ProxyList { network: network.to_string(), serial: 1, issued: NOW, members };
-        let signed = proxylist::sign(&list, &net.keys, NOW, &mut OsRng).unwrap();
-        for store in [&a, &b, &stranger].into_iter().filter(|store| list.member(&proxy_fingerprint(store).unwrap()).is_some()) {
-            proxylist::accept(store, &signed, NOW).unwrap();
-        }
-    }
+    // All three are in one network. The settings of the site name a and b.
+    in_network("main", 1, &net.keys, &[("a", &a), ("b", &b), ("c", &stranger)]);
     for proxy in [&a, &b, &stranger] {
         net.deploy(proxy, 1);
     }
     assert_eq!(net.apply(&a, &net.signed(None, &[&a, &b], &users())).0, 0);
-    let round = |asker: &Store, last: u8| {
-        let wire = Wire { servers: vec![(address(1), a.clone()), (address(2), b.clone()), (address(3), stranger.clone())], from: address(last), asked: Mutex::default() };
-        let lines = CatchUp { store: asker, limits: &Limits::default(), transport: &wire }.look(NOW);
-        (lines, wire.asked.into_inner().unwrap())
+    let round = |asker: &Store| {
+        let log = Log::default();
+        let others: Vec<Other> = [&a, &b, &stranger].into_iter().filter(|other| other.root() != asker.root()).map(|other| Other::of(other, asker).with(&log)).collect();
+        let partners: Vec<&dyn Partner> = others.iter().map(|other| other as &dyn Partner).collect();
+        (look_with(asker, &Limits::default(), &partners, NOW), words_of(&log))
     };
     let site = |proxy: &Store| proxy.site(HOST).unwrap();
-    let (lines, _) = round(&b, 2);
+    let (lines, _) = round(&b);
     assert!(lines.iter().any(|line| line.contains(&format!("taken, serial {NOW}")) && line.contains("from a")), "{lines:?}");
     assert_eq!(access::held(&site(&b), NOW).unwrap(), access::held(&site(&a), NOW).unwrap());
-    let (lines, asked) = round(&b, 2);
-    assert!(lines.is_empty() && !asked.iter().any(|path| path.contains("access")), "nothing new costs no question: {lines:?} {asked:?}");
+    let (lines, asked) = round(&b);
+    assert!(lines.is_empty() && !asked.iter().any(|words| words.contains("access")), "nothing new costs no question: {lines:?} {asked:?}");
     // A sign-out on b reaches a.
     super::journal::update(&site(&b), |journal| Ok(journal.end_person("anna", NOW, NOW))).unwrap().0.unwrap();
-    round(&a, 1);
+    round(&a);
     assert!(super::journal::load(&site(&a)).unwrap().is_out("x", "anna", NOW));
     // The stranger is told nothing, also when it asks outright.
-    let (lines, asked) = round(&stranger, 3);
-    assert!(lines.is_empty() && !asked.iter().any(|path| path.contains("access")), "{lines:?} {asked:?}");
+    let (lines, asked) = round(&stranger);
+    assert!(lines.is_empty() && !asked.iter().any(|words| words.contains("access")), "{lines:?} {asked:?}");
     assert!(access::held(&site(&stranger), NOW).unwrap().is_none());
-    let key = stranger.bridge_key().unwrap().announced_public().unwrap();
-    let question = catchup::Question { network: "blog".to_string(), key, what: catchup::What::Access { host: HOST.to_string() } };
-    let path = catchup::peer_url(address(1), None, &question).split_once("/.well-known").map(|(_, rest)| format!("/.well-known{rest}")).unwrap();
-    assert_eq!(catchup::answer(&a, &path, Some(address(3)), &mut OsRng, NOW).unwrap().status, 404);
+    let outright = Other::of(&a, &stranger).ask(&format!("access {HOST}"), u64::MAX, Duration::from_secs(1));
+    assert!(matches!(outright, Err(NotGiven::NotThere)));
     // It does not even hear that the site is there, and b, which the settings name, gets the settings, and the version if its file is kept.
-    let heard = |network: &str, asker: &Store, last: u8| catchup::tests::live_text(&a, network, &asker.bridge_public().unwrap(), &address(last).to_string());
-    assert_eq!(heard("blog", &stranger, 3), "");
-    assert!(heard("main", &b, 2).starts_with(&format!("access {HOST} ")));
+    assert_eq!(live_text(&a, &stranger), "");
+    assert!(live_text(&a, &b).starts_with(&format!("access {HOST} ")));
 }
 
 #[cfg(feature = "install")]
 pub(crate) mod owner_side {
+    use std::sync::Mutex;
+
     use azworkspace_core::{
         ssh::{pin, HostKey, Output, SshTransport, Target},
         words::{Outcome, Words},

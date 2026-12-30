@@ -3,11 +3,9 @@ use azul_storage::testing::TempDir;
 
 use super::*;
 use crate::{
-    commands,
-    control::trust,
-    fixtures::{container, keyset, Keyset, SITE},
-    proxylist::{accept as take_list, sign as sign_list, Member, ProxyList},
-    records::{fingerprint, generate_control_key, public_text},
+    fixtures::{container, in_network, keyset, Keyset, SITE},
+    peers::takes::tests::moves_to,
+    records::generate_control_key,
 };
 
 const NOW: u64 = 1_800_000_000;
@@ -18,17 +16,9 @@ fn text(keys: &Keyset, issued: u64) -> NetworkSite {
 }
 
 /// A server that trusts the owner and is in the network `main`, without a site.
-fn bench(owner: &SigningKeys, public: &VerifyKeys, dir: &TempDir) -> Store {
+fn bench(owner: &SigningKeys, dir: &TempDir) -> Store {
     let store = Store::new(dir.path().join("a"));
-    commands::keygen(store.root(), &mut Vec::new()).unwrap();
-    trust(&store, &public_text(public), false).unwrap();
-    let list = ProxyList {
-        network: "main".to_string(),
-        serial: 1,
-        issued: NOW,
-        members: vec![Member { name: "a".to_string(), id: fingerprint(&store.bridge_public().unwrap()), link: crate::fixtures::link_of(&store), addresses: vec!["203.0.113.1".parse().unwrap()], place: None, port: None }],
-    };
-    take_list(&store, &sign_list(&list, owner, NOW, &mut OsRng).unwrap(), NOW).unwrap();
+    in_network("main", 1, owner, &[("a", &store)]);
     store
 }
 
@@ -49,9 +39,9 @@ fn a_text_is_written_the_one_way_and_anything_else_is_refused() {
 #[test]
 fn only_the_owner_puts_a_site_on_a_network_and_the_last_word_stays() {
     let dir = TempDir::new("azproxy-netsite");
-    let (public, owner) = generate_control_key(&mut OsRng).unwrap();
+    let (_, owner) = generate_control_key(&mut OsRng).unwrap();
     let (_, stranger) = generate_control_key(&mut OsRng).unwrap();
-    let store = bench(&owner, &public, &dir);
+    let store = bench(&owner, &dir);
     let keys = keyset();
     let give = |site: &NetworkSite, keys: &SigningKeys| accept(&store, &sign(site, keys, NOW, &mut OsRng).unwrap(), NOW).map_err(|failure| failure.code);
     assert_eq!(give(&text(&keys, NOW), &stranger), Err("network-site-signature".to_string()));
@@ -72,8 +62,8 @@ fn only_the_owner_puts_a_site_on_a_network_and_the_last_word_stays() {
 #[test]
 fn a_site_that_was_taken_from_this_server_comes_back_by_a_later_word_only() {
     let dir = TempDir::new("azproxy-netsite");
-    let (public, owner) = generate_control_key(&mut OsRng).unwrap();
-    let store = bench(&owner, &public, &dir);
+    let (_, owner) = generate_control_key(&mut OsRng).unwrap();
+    let store = bench(&owner, &dir);
     let keys = keyset();
     let give = |site: &NetworkSite| apply(&store, &sign(site, &owner, NOW, &mut OsRng).unwrap(), NOW);
     assert!(give(&text(&keys, NOW)).unwrap()[1].contains("a new site here"));
@@ -91,8 +81,8 @@ fn a_site_that_was_taken_from_this_server_comes_back_by_a_later_word_only() {
 #[test]
 fn a_site_that_was_begun_is_finished_at_the_next_look_and_a_full_server_says_so_once() {
     let dir = TempDir::new("azproxy-netsite");
-    let (public, owner) = generate_control_key(&mut OsRng).unwrap();
-    let store = bench(&owner, &public, &dir);
+    let (_, owner) = generate_control_key(&mut OsRng).unwrap();
+    let store = bench(&owner, &dir);
     let keys = keyset();
     accept(&store, &sign(&text(&keys, NOW), &owner, NOW, &mut OsRng).unwrap(), NOW).unwrap();
     store.ensure_site(HOST).unwrap();
@@ -111,8 +101,8 @@ fn a_site_that_was_begun_is_finished_at_the_next_look_and_a_full_server_says_so_
 #[test]
 fn a_text_changes_nothing_of_a_site_that_is_here() {
     let dir = TempDir::new("azproxy-netsite");
-    let (public, owner) = generate_control_key(&mut OsRng).unwrap();
-    let store = bench(&owner, &public, &dir);
+    let (_, owner) = generate_control_key(&mut OsRng).unwrap();
+    let store = bench(&owner, &dir);
     let keys = keyset();
     let site = store.ensure_site(HOST).unwrap();
     let (bytes, _) = container(&keys, SITE, 1, &[("index.html", b"<h1>1</h1>")]);
@@ -124,40 +114,38 @@ fn a_text_changes_nothing_of_a_site_that_is_here() {
     assert_eq!((load_publisher(&site).unwrap(), Plan::load(&site).unwrap().mode), (Some(keys.owner.publisher()), Mode::Auto));
 }
 
-/// A server in two networks, and a site that the owner had in both.
+/// The owner moved the server from one network to another one, and its site was in both. Only the network that it is in can take the site away, and the word of the
+/// one before it still holds.
 #[test]
-fn a_site_goes_when_no_network_of_the_server_has_it_any_more() {
+fn a_site_goes_when_no_network_that_the_server_was_in_has_it_any_more() {
     let dir = TempDir::new("azproxy-netsite");
-    let (public, owner) = generate_control_key(&mut OsRng).unwrap();
-    let store = bench(&owner, &public, &dir);
-    let member = Member { name: "a".to_string(), id: fingerprint(&store.bridge_public().unwrap()), link: crate::fixtures::link_of(&store), addresses: vec!["203.0.113.1".parse().unwrap()], place: None, port: None };
-    let other = ProxyList { network: "other".to_string(), serial: 1, issued: NOW, members: vec![member] };
-    take_list(&store, &sign_list(&other, &owner, NOW, &mut OsRng).unwrap(), NOW).unwrap();
+    let (_, owner) = generate_control_key(&mut OsRng).unwrap();
+    let store = bench(&owner, &dir);
     let keys = keyset();
     let give = |network: &str, issued: u64, gone: bool| apply(&store, &sign(&NetworkSite { network: network.to_string(), gone, ..text(&keys, issued) }, &owner, NOW, &mut OsRng).unwrap(), NOW).unwrap();
     give("main", NOW, false);
+    moves_to(&store, "other", 1, &owner);
     give("other", NOW + 1, false);
     assert_eq!((list_text(&store, "main"), list_text(&store, "other")), (format!("{HOST} {NOW}\n"), format!("{HOST} {}\n", NOW + 1)));
     give("other", NOW + 2, true);
     assert_eq!(store.site_names(), [HOST], "main has it still");
+    moves_to(&store, "main", 3, &owner);
     let lines = give("main", NOW + 3, true);
     assert!(lines.iter().any(|line| line.contains("took it away")) && store.site_names().is_empty(), "{lines:?}");
 }
 
-/// A server in two networks, one of which took the site away. The text of the other cannot be read, or its marks cannot: nobody knows then that
+/// A server that was moved to another network, which took the site away. The text of the other cannot be read, or its marks cannot: nobody knows then that
 /// the site is gone, and it stays.
 #[test]
 fn a_site_stays_as_long_as_a_text_or_a_mark_cannot_be_read() {
     let dir = TempDir::new("azproxy-netsite");
-    let (public, owner) = generate_control_key(&mut OsRng).unwrap();
-    let store = bench(&owner, &public, &dir);
-    let member = Member { name: "a".to_string(), id: fingerprint(&store.bridge_public().unwrap()), link: crate::fixtures::link_of(&store), addresses: vec!["203.0.113.1".parse().unwrap()], place: None, port: None };
-    let other = ProxyList { network: "other".to_string(), serial: 1, issued: NOW, members: vec![member] };
-    take_list(&store, &sign_list(&other, &owner, NOW, &mut OsRng).unwrap(), NOW).unwrap();
+    let (_, owner) = generate_control_key(&mut OsRng).unwrap();
+    let store = bench(&owner, &dir);
     let keys = keyset();
     let signed = |network: &str, issued: u64, gone: bool| sign(&NetworkSite { network: network.to_string(), gone, ..text(&keys, issued) }, &owner, NOW, &mut OsRng).unwrap();
     let look = || settle_all(&store, &Limits::default(), NOW);
     apply(&store, &signed("main", NOW, false), NOW).unwrap();
+    moves_to(&store, "other", 1, &owner);
     apply(&store, &signed("other", NOW + 1, false), NOW).unwrap();
     let main = file(store.root(), "main", HOST);
     // a folder in its place is an error of the disk for whoever reads it
@@ -173,6 +161,7 @@ fn a_site_stays_as_long_as_a_text_or_a_mark_cannot_be_read() {
     assert_eq!((look().len(), store.site_names()), (1, vec![HOST.to_string()]));
     assert_eq!(list_text(&store, "main"), "");
     assert!(is_wanted(store.root(), "main", HOST, NOW).unwrap());
+    moves_to(&store, "main", 3, &owner);
     accept(&store, &signed("main", NOW + 3, true), NOW).unwrap();
     // now both say that it is gone, and the marks cannot be read
     let marks = marks_file(store.root(), HOST);
@@ -187,8 +176,8 @@ fn a_site_stays_as_long_as_a_text_or_a_mark_cannot_be_read() {
 #[test]
 fn an_order_to_this_server_holds_when_its_files_cannot_be_read() {
     let dir = TempDir::new("azproxy-netsite");
-    let (public, owner) = generate_control_key(&mut OsRng).unwrap();
-    let store = bench(&owner, &public, &dir);
+    let (_, owner) = generate_control_key(&mut OsRng).unwrap();
+    let store = bench(&owner, &dir);
     let signed = sign(&text(&keyset(), NOW), &owner, NOW, &mut OsRng).unwrap();
     apply(&store, &signed, NOW).unwrap();
     let main = file(store.root(), "main", HOST);
@@ -208,8 +197,8 @@ fn an_order_to_this_server_holds_when_its_files_cannot_be_read() {
 #[test]
 fn the_sites_that_are_there_are_told_before_those_that_are_gone() {
     let dir = TempDir::new("azproxy-netsite");
-    let (public, owner) = generate_control_key(&mut OsRng).unwrap();
-    let store = bench(&owner, &public, &dir);
+    let (_, owner) = generate_control_key(&mut OsRng).unwrap();
+    let store = bench(&owner, &dir);
     let keys = keyset();
     for (host, gone, issued) in [("a.test", true, NOW), ("b.test", true, NOW + 2), ("z.test", false, NOW - 9)] {
         let site = NetworkSite { host: host.to_string(), gone, ..text(&keys, issued) };
@@ -222,8 +211,8 @@ fn the_sites_that_are_there_are_told_before_those_that_are_gone() {
 #[test]
 fn a_word_that_a_site_is_gone_does_not_take_a_later_site_of_that_name() {
     let dir = TempDir::new("azproxy-netsite");
-    let (public, owner) = generate_control_key(&mut OsRng).unwrap();
-    let store = bench(&owner, &public, &dir);
+    let (_, owner) = generate_control_key(&mut OsRng).unwrap();
+    let store = bench(&owner, &dir);
     let keys = keyset();
     apply(&store, &sign(&NetworkSite { gone: true, ..text(&keys, NOW) }, &owner, NOW, &mut OsRng).unwrap(), NOW).unwrap();
     store.ensure_site(HOST).unwrap();
@@ -235,8 +224,8 @@ fn a_word_that_a_site_is_gone_does_not_take_a_later_site_of_that_name() {
 #[test]
 fn a_removal_that_was_cut_off_is_finished_at_the_next_look() {
     let dir = TempDir::new("azproxy-netsite");
-    let (public, owner) = generate_control_key(&mut OsRng).unwrap();
-    let store = bench(&owner, &public, &dir);
+    let (_, owner) = generate_control_key(&mut OsRng).unwrap();
+    let store = bench(&owner, &dir);
     let keys = keyset();
     apply(&store, &sign(&text(&keys, NOW), &owner, NOW, &mut OsRng).unwrap(), NOW).unwrap();
     accept(&store, &sign(&NetworkSite { gone: true, ..text(&keys, NOW + 1) }, &owner, NOW, &mut OsRng).unwrap(), NOW).unwrap();
@@ -286,7 +275,7 @@ fn the_owner_signs_a_site_once_and_again_when_something_changed() {
     let dir = TempDir::new("azproxy-netsite");
     let home = crate::home::Home::new(dir.path().join("owner"));
     let owner = home.control_keys(true).unwrap().keys;
-    let store = bench(&owner, &owner.verify_keys(), &dir);
+    let store = bench(&owner, &dir);
     let record = crate::home::ProxyRecord { name: "a".to_string(), login: "deploy@192.0.2.10".to_string(), ssh_port: 22, key: "/k".into(), bind: "0.0.0.0".to_string(), port: 8080, bridge_public: vec![4; 32], link: crate::fixtures::link(4), version: "azproxy_0.3.0".to_string(), object: None, drive: None, publisher: None, instance: None, peer_port: None, mode: crate::unit::Mode::System };
     home.save_record(&record).unwrap();
     let ssh = Reached { key: crate::scripted::Scripted::on("192.0.2.10", 22, 1).key, store: &store, given: Mutex::new(Vec::new()) };

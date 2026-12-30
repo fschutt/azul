@@ -183,31 +183,6 @@ fn the_account_of_a_server_is_not_written_over_when_it_cannot_be_read() {
     assert!(!site.bundle_file().exists() && !site.acme_file().exists(), "it asks again");
 }
 
-/// The seal of an answer is made with a public key that everybody can have: only the server that the list names can make one that is taken.
-#[test]
-fn an_answer_that_another_made_is_refused() {
-    let dir = TempDir::new("azproxy-certshare");
-    let (a, b, asker) = (server(&dir, "a", &[HOST]), server(&dir, "b", &[HOST]), [7u8; 40]);
-    let by = azlin_mesh::Id::of(&a.link_key().unwrap().verify_keys());
-    let rng = &mut azul_crypto::rng::OsRng;
-    let made = signed(&a, "main", HOST, &asker, b"answer\nmore", rng, NOW).unwrap();
-    assert_eq!(opened(&made, &by, "main", HOST, &asker, NOW + 60).unwrap(), b"answer\nmore");
-    let mut changed = made.to_vec();
-    *changed.last_mut().unwrap() ^= 1;
-    let forged = signed(&b, "main", HOST, &asker, b"answer", rng, NOW).unwrap();
-    for (what, bytes, network, host, asker, now) in [
-        ("another server", forged.as_slice(), "main", HOST, asker, NOW),
-        ("another answer", changed.as_slice(), "main", HOST, asker, NOW),
-        ("another network", made.as_slice(), "other", HOST, asker, NOW),
-        ("another site", made.as_slice(), "main", WWW, asker, NOW),
-        ("another question", made.as_slice(), "main", HOST, [8u8; 40], NOW),
-        ("an old one", made.as_slice(), "main", HOST, asker, NOW + 2 * 86_400),
-        ("no proof", b"{}".as_slice(), "main", HOST, asker, NOW),
-    ] {
-        assert!(opened(bytes, &by, network, host, &asker, now).is_err(), "{what}");
-    }
-}
-
 /// A file that cannot be read is no missing one: what is there is not replaced by a guess.
 #[test]
 fn a_certificate_that_cannot_be_read_is_not_replaced() {

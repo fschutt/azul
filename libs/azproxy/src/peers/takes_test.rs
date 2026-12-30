@@ -20,7 +20,7 @@ use azul_storage::testing::TempDir;
 use super::*;
 use crate::{
     clock::Clock,
-    fixtures::{container, in_network, keyset, link_of, Keyset, HOST, SITE},
+    fixtures::{container, in_network, keyset, link_of, signed_list, Keyset, HOST, SITE},
     mayhave::Peer,
     peers::{joined::Joined, shares},
     plan::{Mode, Plan, Rollout},
@@ -103,7 +103,7 @@ impl Other {
 }
 
 /// The words of the questions in `log`, which is empty then.
-fn words_of(log: &Log) -> Vec<String> {
+pub(crate) fn words_of(log: &Log) -> Vec<String> {
     std::mem::take(&mut *log.lock().unwrap()).into_iter().map(|asked| asked.words).collect()
 }
 
@@ -243,6 +243,20 @@ pub(crate) fn servers<const N: usize>(dir: &TempDir, names: [&str; N]) -> ([Stor
     let named: Vec<(&str, &Store)> = names.into_iter().zip(&stores).collect();
     in_network("main", 1, &owner, &named);
     (stores, owner)
+}
+
+/// The owner takes `store` out of its network. What it was told about its sites stays in its folder.
+pub(crate) fn leaves(store: &Store, owner: &SigningKeys) {
+    let list = serverlist::mine(store.root()).unwrap().unwrap();
+    let out = serverlist::ServerList { serial: list.serial + 1, members: Vec::new(), ..list };
+    let taken = serverlist::accept(store, &signed_list(&out, owner)).unwrap();
+    assert!(matches!(taken, serverlist::Taken::Out { .. }), "{taken:?}");
+}
+
+/// The owner takes `store` out of its network and puts it into `network`, whose list has the serial `serial` then and no other server.
+pub(crate) fn moves_to(store: &Store, network: &str, serial: u64, owner: &SigningKeys) {
+    leaves(store, owner);
+    in_network(network, serial, owner, &[("a", store)]);
 }
 
 /// Puts version `version` of the test site, signed by `keys`, on `proxy`.

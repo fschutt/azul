@@ -3,11 +3,10 @@ use azul_storage::testing::TempDir;
 
 use super::*;
 use crate::{
-    commands,
-    control::trust,
-    fixtures::{container, keyset, Keyset, SITE},
-    proxylist::{accept as take_list, sign as sign_list, Member, ProxyList},
-    records::{fingerprint, generate_control_key, public_text},
+    fixtures::{container, in_network, keyset, signed_list, Keyset, SITE},
+    peers::takes::tests::leaves,
+    records::generate_control_key,
+    serverlist::ServerList,
 };
 
 const NOW: u64 = 1_800_000_000;
@@ -28,17 +27,9 @@ struct Bench {
 
 fn bench() -> Bench {
     let dir = TempDir::new("azproxy-released");
-    let (public, owner) = generate_control_key(&mut OsRng).unwrap();
+    let (_, owner) = generate_control_key(&mut OsRng).unwrap();
     let store = Store::new(dir.path().join("a"));
-    commands::keygen(store.root(), &mut Vec::new()).unwrap();
-    trust(&store, &public_text(&public), false).unwrap();
-    let list = ProxyList {
-        network: "main".to_string(),
-        serial: 1,
-        issued: NOW,
-        members: vec![Member { name: "a".to_string(), id: fingerprint(&store.bridge_public().unwrap()), link: crate::fixtures::link(1), addresses: vec!["203.0.113.1".parse().unwrap()], place: None, port: None }],
-    };
-    take_list(&store, &sign_list(&list, &owner, NOW, &mut OsRng).unwrap(), NOW).unwrap();
+    in_network("main", 1, &owner, &[("a", &store)]);
     store.ensure_site(HOST).unwrap();
     Bench { dir, store, keys: keyset(), owner }
 }
@@ -124,8 +115,8 @@ fn only_the_key_of_the_owner_makes_a_release_and_every_byte_counts() {
     assert_eq!(open(&public, &text.replace("percent 5", "percent 6"), NOW).unwrap_err().code, "release-signature");
     assert_eq!(open(&public, &text, NOW - 2 * 86_400).unwrap_err().code, "release-future");
     // The signature of a list is no signature of a release, whatever the text says.
-    let list = ProxyList { network: "main".to_string(), serial: 1, issued: NOW, members: Vec::new() };
-    let signature = sign_list(&list, &secret, NOW, &mut OsRng).unwrap().lines().last().unwrap().to_string();
+    let list = ServerList { network: "main".to_string(), serial: 1, issued: NOW, members: Vec::new() };
+    let signature = signed_list(&list, &secret).lines().last().unwrap().to_string();
     assert_eq!(open(&public, &format!("{}{signature}\n", sample().body()), NOW).unwrap_err().code, "release-signature");
 }
 
@@ -143,8 +134,7 @@ fn a_server_keeps_the_release_that_was_signed_last_and_none_of_another_network()
     let old = bench.signed(&Release { issued: NOW + 3, ..sample() });
     assert_eq!(accept(&bench.store, &old, NOW + (DAYS + 1) * 86_400, DAYS).unwrap_err().code, "release-expired");
     // A server that was taken out of the network takes none of it any more.
-    let out = ProxyList { network: "main".to_string(), serial: 2, issued: NOW, members: Vec::new() };
-    take_list(&bench.store, &sign_list(&out, &bench.owner, NOW, &mut OsRng).unwrap(), NOW).unwrap();
+    leaves(&bench.store, &bench.owner);
     assert_eq!(code(&Release { issued: NOW + 4, ..sample() }), "release-network");
 }
 
@@ -375,16 +365,10 @@ fn the_release_of_the_last_command_is_the_one_that_the_servers_hold() {
     let mut bench = bench();
     let home = crate::home::Home::new(bench.dir.path().join("owner"));
     let keys = home.control_keys(true).unwrap().keys;
-    let public = public_text(&keys.verify_keys());
+    // The owner has another key now, and gives the server his list anew.
+    crate::control::trust(&bench.store, &crate::records::public_text(&keys.verify_keys()), true).unwrap();
     bench.owner = keys;
-    trust(&bench.store, &public, true).unwrap();
-    let list = ProxyList {
-        network: "main".to_string(),
-        serial: 2,
-        issued: NOW,
-        members: vec![Member { name: "a".to_string(), id: fingerprint(&bench.store.bridge_public().unwrap()), link: crate::fixtures::link(1), addresses: vec!["203.0.113.1".parse().unwrap()], place: None, port: None }],
-    };
-    take_list(&bench.store, &sign_list(&list, &bench.owner, NOW, &mut OsRng).unwrap(), NOW).unwrap();
+    in_network("main", 2, &bench.owner, &[("a", &bench.store)]);
     home.save_record(&owner_record()).unwrap();
     let ssh = Reached { key: crate::scripted::Scripted::on("192.0.2.10", 22, 1).key, bench: &bench, given: std::sync::Mutex::new(Vec::new()) };
     azworkspace_core::ssh::pin(&home.known_hosts(), &ssh.key).unwrap();
