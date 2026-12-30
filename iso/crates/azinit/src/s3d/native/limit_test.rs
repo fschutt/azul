@@ -54,6 +54,7 @@ async fn a_client_waits_no_longer_than_its_time() {
 #[tokio::test]
 async fn a_write_that_broke_off_may_have_been_done() {
     let task: JoinHandle<Result<(), Refused>> = tokio::spawn(async { panic!("a fault (test)") });
-    let said = answer_of(task, &Line::default(), LIMIT, BehindTheLine::MayBeDone);
-    assert_eq!(said.await, Err(Refused::NotNow));
+    let line = Line::default();
+    let said = answer_of(task, &line, LIMIT, BehindTheLine::MayBeDone).await;
+    assert_eq!(said, Err(Refused::NotNow));
 }

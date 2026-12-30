@@ -2,6 +2,7 @@
 
 use azlin_creds::AppPerms;
 use azlin_seams::Epoch;
+use azlin_wire::head::Header;
 use azlin_wire::ids::ObjectName;
 use azlin_wire::refuse::{Missing, NotFound, Refusal, WhyWait};
 use azlin_wire::values::{List, WhyNotKnown};
