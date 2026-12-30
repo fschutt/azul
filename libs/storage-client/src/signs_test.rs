@@ -80,7 +80,8 @@ async fn all_are_asked_at_the_same_time() {
     let mut done = asked.expect("they wait for each other");
     done.sort_unstable();
     assert_eq!(done, [1, 2, 3]);
-    assert_eq!(all_of(Vec::<Boxed<'static, u8>>::new()).await, []);
+    let nobody = all_of(Vec::<Boxed<'static, u8>>::new()).await;
+    assert_eq!(nobody, Vec::<u8>::new());
 }
 
 /// A window that is closed for a while: the timer does not run, and the rounds go on.

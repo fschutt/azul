@@ -1008,6 +1008,20 @@ time of day use --kubernetes-cronjob, or cron on the host with --docker-run.",
         ],
     },
     CommandSpec {
+        name: "storage check",
+        summary: "ask every server of a storage whether it is there",
+        usage: "storage check <azlin://...>",
+        details: "Asks the servers of the storage and names those that are silent. The line names one \
+server and the root key of the storage; the command learns the others from it. It needs no login. \
+Each server has to prove its key, so another computer at its address counts for nothing.\n\n\
+A server that does not answer is asked again for some seconds, because one packet can get lost. \
+When no server answers, this computer or its network may be the reason, and no server is named.\n\n\
+An answer shows that a server is there. How it is, for example whether a disk is full, a server \
+tells only its operator. The code is 0 when every server answers, and 75 otherwise.",
+        flags: &[],
+        examples: &["azdrive storage check 'azlin://203.0.113.7:12611/<key>?map=<root key>'"],
+    },
+    CommandSpec {
         name: "login",
         summary: "store the login of this computer from a link file",
         usage: "login --from-link FILE [--credentials FILE] [--recipient FILE] [--prefix P] [--system]",
@@ -1260,6 +1274,7 @@ pub static GROUPS: &[(&str, &[&str])] = &[
         ],
     ),
     ("Schedules", &["hook install", "hook status", "hook uninstall", "hook print"]),
+    ("Storage", &["storage check"]),
     ("Login and keys", &["login", "logout", "whoami", "keygen"]),
     ("Help", &["completions", "man", "help"]),
 ];

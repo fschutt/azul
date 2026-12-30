@@ -152,7 +152,7 @@ impl Client {
                 let ends = Claimed::<Signed<SignedEnds>>::read(&body).map_err(odd)?;
                 let ends = ends.to_check();
                 let document = ends.clone();
-                self.says(ends, move |ends, by| {
+                self.says(account, ends, move |ends, by| {
                     ends.check(account, space, by).map(|_| ())
                 })
                 .await?;

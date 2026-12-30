@@ -26,12 +26,16 @@ use std::sync::{Arc, Mutex};
 
 use azlin_proto::outcome::{Read, ReadFailed};
 use azlin_proto::raft::{RaftRequest, RaftResponse};
+use azlin_regbase::MetaGroupId;
+use azlin_registry::keys::KeyRows;
 use openraft::storage::{RaftSnapshotBuilder, RaftStateMachine, Snapshot, SnapshotMeta};
 use openraft::{EntryPayload, LogId, StorageError, StorageIOError, StoredMembership};
 use rusqlite::params;
 
 use super::db::{MetaDb, MetaError};
 use super::registry::checks::Checker;
+use super::registry::SqlRegistry;
+use crate::s3d::keyholder::Pins;
 use crate::s3d::memory::cache::ObjectCache;
 use crate::s3d::raft::stops::{Halt, Stops};
 use crate::s3d::raft::{room, Room, TypeConfig, META_FREE_MIN};
@@ -64,6 +68,9 @@ pub struct StateMachine {
     mirror_lock: Arc<Mutex<()>>,
     /// What keeps one entry from stopping this server for ever ([`Stops`]); none in tools and tests.
     stops: Option<Arc<Stops>>,
+    /// The numbers of the metadata group's keys, in a file beside meta.db ([`Pins`]): raised on the disk before an entry
+    /// or a snapshot that raises them counts here; none in tools and tests.
+    pins: Option<Arc<Pins>>,
     /// What the orders of the registry are checked with. Every connection to meta.db has this one, so
     /// a team that one of them has read is there for the others.
     checker: Arc<Checker>,
@@ -488,6 +495,7 @@ impl StateMachine {
             readers: Arc::new(Readers::new()),
             mirror_lock: Arc::new(Mutex::new(())),
             stops: None,
+            pins: None,
         })
     }
 
@@ -525,6 +533,18 @@ impl StateMachine {
     /// Asks `stops` before each entry: one that stopped this server three times is left alone.
     pub fn with_stops(mut self, stops: Arc<Stops>) -> StateMachine {
         self.stops = Some(stops);
+        self
+    }
+
+    /// What this server knows about entries that stopped it. `None` in tools and tests, which have no files beside meta.db.
+    #[must_use]
+    pub fn stops(&self) -> Option<&Stops> {
+        self.stops.as_deref()
+    }
+
+    /// Writes the numbers of the group's keys into `pins` before the entry that raised them counts.
+    pub fn with_pins(mut self, pins: Arc<Pins>) -> StateMachine {
+        self.pins = Some(pins);
         self
     }
 
@@ -1155,6 +1175,7 @@ impl RaftStateMachine<TypeConfig> for StateMachine {
                     &entries,
                     cache.as_deref(),
                     me.stops.as_deref(),
+                    me.pins.as_deref(),
                 )),
             })
             .await
@@ -1229,6 +1250,9 @@ impl RaftStateMachine<TypeConfig> for StateMachine {
             // the kept snapshot is what current.json names: on the disk whole before it is named
             DurableFile::new(&kept).replace_with_copy_of(&incoming)?;
             let kept_hash = file_blake3(&kept)?;
+            if let Some(pins) = &me.pins {
+                remember_keys_of(pins, &incoming)?;
+            }
             // Replace the state machine under the lock: close it, drop the old WAL (it must never
             // be replayed onto the new file), then one rename over meta.db, so a crash leaves the
             // old database or the new one, never none. Then reopen.
@@ -1418,9 +1442,30 @@ impl Stopped {
 /// [`Stopped::alert`] for a failure that is not the disk's.
 const STOP_ELSE: &str = "if every replica of the group stopped at this entry, applying it fails the same way everywhere (a bug: the group stays stopped until a release that applies it); if only this one did, its meta.db or disk is at fault (check `/admin/status` store_v1.meta, then restart the node)";
 
+/// Writes down which keys the database of `conn` has given out and which of them may sign. Example: this entry revokes
+/// key 5. The file says "from 6 on" before the entry counts, so after a power cut in between this server has applied the
+/// entry again and still opens key 5 for nobody.
+fn remember_keys(pins: &Pins, conn: &rusqlite::Connection) -> Result<(), MetaError> {
+    let registry = SqlRegistry::new(conn);
+    let rows = KeyRows::read(&registry, MetaGroupId::FIRST).map_err(|why| registry.why(why))?;
+    // a full disk under the file is no fault of the entry: it is tried again
+    let kept = pins.looked_at(&rows);
+    kept.map(drop)
+        .map_err(|why| MetaError::Unread(why.to_string()))
+}
+
+/// The same for a snapshot in the file `incoming`, before it takes meta.db's place.
+fn remember_keys_of(pins: &Pins, incoming: &Path) -> std::io::Result<()> {
+    let db = MetaDb::open(incoming).map_err(meta_io)?;
+    remember_keys(pins, &db.conn).map_err(meta_io)?;
+    drop(db);
+    // the open may have written a table that the snapshot did not have
+    std::fs::File::open(incoming)?.sync_all()
+}
+
 /// Applies one entry in a transaction of its own, `last_applied` with it. On an error the
 /// transaction is dropped uncommitted: nothing of the entry stays.
-fn apply_entry(db: &MetaDb, e: &Entry) -> Result<RaftResponse, MetaError> {
+fn apply_entry(db: &MetaDb, e: &Entry, pins: Option<&Pins>) -> Result<RaftResponse, MetaError> {
     let enc_err = |e: std::io::Error| MetaError::Encoding(e.to_string());
     let tx = db.conn.unchecked_transaction()?;
     let resp = match &e.payload {
@@ -1446,6 +1491,11 @@ fn apply_entry(db: &MetaDb, e: &Entry) -> Result<RaftResponse, MetaError> {
         "insert or replace into sm_meta(key, value) values('last_applied', ?1)",
         params![enc(&Some(e.log_id)).map_err(enc_err)?],
     )?;
+    if let (Some(pins), EntryPayload::Normal(req)) = (pins, &e.payload) {
+        if req.each().iter().any(changes_the_registry) {
+            remember_keys(pins, &tx)?;
+        }
+    }
     tx.commit()?;
     Ok(resp)
 }
@@ -1476,6 +1526,20 @@ pub(super) fn apply_batch(
     Ok(answers)
 }
 
+/// Whether this entry can change a row of the registry, and so the keys of the group.
+fn changes_the_registry(req: &RaftRequest) -> bool {
+    match req {
+        RaftRequest::Registry { .. } => true,
+        RaftRequest::Proposed { inner, .. }
+        | RaftRequest::Asked { inner, .. }
+        | RaftRequest::Charged { inner, .. }
+        | RaftRequest::PutIfMoved { inner }
+        | RaftRequest::PutIfAbsent { inner } => changes_the_registry(inner),
+        // no other entry has one inside it
+        _ => false,
+    }
+}
+
 /// The object that gets a new version by this entry, as (bucket, key).
 fn object_written(req: &RaftRequest) -> Option<(&str, &str)> {
     match req.uncharged() {
@@ -1495,12 +1559,13 @@ fn apply_entries(
     entries: &[Entry],
     cache: Option<&ObjectCache>,
     stops: Option<&Stops>,
+    pins: Option<&Pins>,
 ) -> (Vec<RaftResponse>, Option<Stopped>) {
     let mut out = Vec::with_capacity(entries.len());
     for e in entries {
         let applied = match stops {
-            Some(stops) => stops.apply(db, e, apply_entry),
-            None => apply_entry(db, e).map_err(Halt::Failed),
+            Some(stops) => stops.apply(db, e, |db, e| apply_entry(db, e, pins)),
+            None => apply_entry(db, e, pins).map_err(Halt::Failed),
         };
         match applied {
             Ok(resp) => {

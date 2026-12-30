@@ -163,11 +163,25 @@ impl Shelf {
     }
 }
 
-/// What lies under a key of a bucket, for whoever has only these two, as the leader of the metadata group.
+/// An object, for whoever has only its bucket and its key.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Lies {
+    pub account: AccountId,
+    pub space: SpaceId,
+    pub name: ObjectName,
+}
+
+/// What lies under a key of a bucket. See [`where_lies`].
+#[must_use]
+pub fn what_lies_at(bucket: &str, key: &str) -> Option<ObjectName> {
+    where_lies(bucket, key).map(|lies| lies.name)
+}
+
+/// The object under a key of a bucket, for whoever has only these two, as the leader of the metadata group.
 /// `None`: this protocol puts nothing there. The old door could still have something there: in its buckets the
 /// entries begin with `.azlin/meta/`, without a space before it.
 #[must_use]
-pub fn what_lies_at(bucket: &str, key: &str) -> Option<ObjectName> {
+pub fn where_lies(bucket: &str, key: &str) -> Option<Lies> {
     let account: AccountId = bucket.parse().ok()?;
     let (space, _) = key.strip_prefix("s/")?.split_once('/')?;
     let space: SpaceId = space.parse().ok()?;
@@ -176,9 +190,15 @@ pub fn what_lies_at(bucket: &str, key: &str) -> Option<ObjectName> {
         ObjectClass::Repository,
         ObjectClass::Drop,
     ];
-    classes
+    let mut names = classes
         .into_iter()
-        .find_map(|class| Shelf::of(&account, &space, class).name(key))
+        .filter_map(|class| Shelf::of(&account, &space, class).name(key));
+    let name = names.next()?;
+    Some(Lies {
+        account,
+        space,
+        name,
+    })
 }
 
 fn sixteen(digits: &str) -> Option<[u8; 16]> {

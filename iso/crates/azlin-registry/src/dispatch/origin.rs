@@ -19,4 +19,6 @@ pub enum Job {
     /// The downloads and bytes of the links. Every server counts what it sent, and the leader
     /// writes the sum of many links in one order.
     LinkCounts,
+    /// The signed map: the leader sends one that is newer than that of the registry.
+    Map,
 }
