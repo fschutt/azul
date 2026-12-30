@@ -214,7 +214,9 @@ impl Renderer {
     fn look_at_disks(&mut self, most: usize) {
         let mut done: HashMap<String, Result<(), String>> = HashMap::new();
         for host in self.sites.hosts() {
-            if let (Some(shared), Some(folder)) = (self.sites.get(&host), self.around.folder(&host)) {
+            let Some(shared) = self.sites.get(&host) else { continue };
+            let folder = shared.of_before().map(|old| old.site().root().to_path_buf()).or_else(|| self.around.folder(&host));
+            if let Some(folder) = folder {
                 done.insert(host, disk::write(&shared.kept, &folder, most));
             }
         }

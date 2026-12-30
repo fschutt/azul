@@ -90,10 +90,13 @@ fn the_author_keys_are_taken_out_and_every_other_line_stays() {
 #[test]
 fn the_script_runs_in_node_against_a_stub_page_and_a_closed_bar_stays_closed() {
     let node = std::env::var_os("AZL_TEST_NODE").unwrap_or_else(|| "node".into());
-    if std::process::Command::new(&node).arg("--version").output().is_err() {
+    // Node says where its program is: the test starts it without variables, and so without the PATH that found it here
+    let Ok(said) = std::process::Command::new(&node).args(["-p", "process.execPath"]).output() else {
         leave_out(Needs::Node, "it does not start; AZL_TEST_NODE names another one");
         return;
-    }
+    };
+    assert!(said.status.success(), "{}", String::from_utf8_lossy(&said.stderr));
+    let node = String::from_utf8(said.stdout).unwrap().trim().to_string();
     let dir = TempDir::new("sdt-browser-check");
     let server = dir.path().join("server.js");
     let client = dir.path().join("client.js");

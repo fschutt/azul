@@ -5,16 +5,21 @@ fn bytes(size: usize) -> Vec<u8> {
     (0..size).map(|at| (at % 251 + at / PIECE) as u8).collect()
 }
 
+/// A shelf from which every member has everything.
+fn for_all() -> Shelf {
+    Shelf::new(Box::new(|_, _, _| May::Have))
+}
+
 /// A file on a shelf of the network "main".
 fn there(folder: &Folder, content: &[u8]) -> (Shelf, Digest) {
-    let (shelf, path) = (Shelf::default(), folder.path().join("there"));
+    let (shelf, path) = (for_all(), folder.path().join("there"));
     fs::write(&path, content).unwrap();
     let id = shelf.put("main", &path).unwrap();
     (shelf, id)
 }
 
 fn ask(shelf: &Shelf, words: &[u8]) -> Reply {
-    let (first, body) = shelf.answer("main", words).unwrap();
+    let (first, body) = shelf.answer("main", &crate::help::id(9), words).unwrap();
     Reply { first: first.as_bytes().to_vec(), body, end: Vec::new() }
 }
 
@@ -170,7 +175,7 @@ fn servers_that_fetch_the_same_file_give_each_other_what_they_have() {
     let shelves: Vec<_> = gettings
         .iter()
         .map(|getting| {
-            let shelf = Shelf::default();
+            let shelf = for_all();
             shelf.put_coming("main", getting);
             shelf
         })
@@ -204,22 +209,41 @@ fn a_file_is_given_to_its_network_alone_and_odd_questions_get_none() {
     let folder = Folder::new("odd");
     let (shelf, id) = there(&folder, &bytes(PIECE + 1));
     let hexed = hex(&id);
-    assert!(shelf.answer("main", b"health").is_none(), "that is a question of the program");
-    assert!(shelf.answer("main", b"mesh-files x").is_none());
-    assert_eq!(shelf.answer("other", &ask_sheet(&id)).unwrap().0, "none");
+    assert!(shelf.answer("main", &crate::help::id(9), b"health").is_none(), "that is a question of the program");
+    assert!(shelf.answer("main", &crate::help::id(9), b"mesh-files x").is_none());
+    assert_eq!(shelf.answer("other", &crate::help::id(9), &ask_sheet(&id)).unwrap().0, "none");
     for words in ["sheet".to_string(), "sheet zz".to_string(), "piece".to_string(), "has".to_string(), String::new(), "piece 00 0".to_string(), format!("give {hexed}")] {
-        assert_eq!(shelf.answer("main", format!("{WORD} {words}").as_bytes()).unwrap().0, "odd", "{words}");
+        assert_eq!(shelf.answer("main", &crate::help::id(9), format!("{WORD} {words}").as_bytes()).unwrap().0, "odd", "{words}");
     }
     for number in ["2", "-1", "x", "18446744073709551616"] {
-        assert_eq!(shelf.answer("main", format!("{WORD} piece {hexed} {number}").as_bytes()).unwrap().0, "odd", "{number}");
+        assert_eq!(shelf.answer("main", &crate::help::id(9), format!("{WORD} piece {hexed} {number}").as_bytes()).unwrap().0, "odd", "{number}");
     }
-    assert_eq!(shelf.answer("main", format!("{WORD} piece {hexed} 1").as_bytes()).unwrap().1.len(), 1);
+    assert_eq!(shelf.answer("main", &crate::help::id(9), format!("{WORD} piece {hexed} 1").as_bytes()).unwrap().1.len(), 1);
     // The file is another one than it was, or shorter: no piece, and not a wrong one.
     let long = fs::metadata(folder.path().join("there")).unwrap().len();
     for content in [vec![7u8; usize::try_from(long).unwrap()], b"x".to_vec()] {
         fs::write(folder.path().join("there"), content).unwrap();
-        assert_eq!(shelf.answer("main", format!("{WORD} piece {hexed} 0").as_bytes()).unwrap(), ("unread", Vec::new()));
+        assert_eq!(shelf.answer("main", &crate::help::id(9), format!("{WORD} piece {hexed} 0").as_bytes()).unwrap(), ("unread", Vec::new()));
     }
     shelf.take_off("main", &id);
-    assert_eq!(shelf.answer("main", &ask_sheet(&id)).unwrap().0, "none");
+    assert_eq!(shelf.answer("main", &crate::help::id(9), &ask_sheet(&id)).unwrap().0, "none");
+}
+
+/// Whoever knows the id of a file does not have it by that. The rule is asked at each piece, so what it says now counts.
+#[test]
+fn a_server_that_may_not_have_a_file_hears_the_same_as_for_one_that_is_not_here() {
+    let folder = Folder::new("rule");
+    let (friend, stranger) = (crate::help::id(1), crate::help::id(2));
+    let is_open = Arc::new(std::sync::atomic::AtomicBool::new(true));
+    let (open, path) = (Arc::clone(&is_open), folder.path().join("there"));
+    let shelf = Shelf::new(Box::new(move |network, from, _| if network == "main" && *from == friend && open.load(std::sync::atomic::Ordering::SeqCst) { May::Have } else { May::Not }));
+    fs::write(&path, bytes(5)).unwrap();
+    let id = shelf.put("main", &path).unwrap();
+    let piece = format!("{WORD} piece {} 0", hex(&id)).into_bytes();
+    for words in [ask_sheet(&id), format!("{WORD} has {}", hex(&id)).into_bytes(), piece.clone()] {
+        assert_eq!(shelf.answer("main", &stranger, &words).unwrap(), ("none", Vec::new()));
+        assert_ne!(shelf.answer("main", &friend, &words).unwrap().0, "none");
+    }
+    is_open.store(false, std::sync::atomic::Ordering::SeqCst);
+    assert_eq!(shelf.answer("main", &friend, &piece).unwrap(), ("none", Vec::new()), "in the middle of the file");
 }

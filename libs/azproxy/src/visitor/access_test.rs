@@ -15,12 +15,12 @@ const SITE: &str = "site.example.org";
 const ID: &str = "00112233445566778899aabbccddeeff";
 
 fn first(settings: &Value) -> Access {
-    Access::first(SITE, vec![ID.to_string()], Settings::from_json(settings, None).unwrap(), NOW, &mut OsRng).unwrap()
+    Access::first(SITE, vec![ForServer::alone(ID)], Settings::from_json(settings, None).unwrap(), NOW, &mut OsRng).unwrap()
 }
 
 fn proxy(dir: &TempDir, name: &str, public: &VerifyKeys) -> Store {
     let store = Store::new(dir.path().join(name));
-    commands::keygen(store.root(), &mut Vec::new()).unwrap();
+    commands::make_keys(&store, commands::Keys::Missing, &mut Vec::new()).unwrap();
     trust(&store, &public_text(public), false).unwrap();
     store.ensure_site(SITE).unwrap();
     store
@@ -101,8 +101,8 @@ fn settings_that_are_not_right_are_refused_with_a_sentence() {
     assert!(mail_address("anna.b+c@mail.example.org"));
 }
 
-fn id_of(proxy: &Store) -> String {
-    control::proxy_fingerprint(proxy).unwrap()
+fn id_of(proxy: &Store) -> ForServer {
+    crate::serverlist::here(proxy).unwrap()
 }
 
 #[test]
@@ -224,7 +224,7 @@ fn a_change_that_is_not_about_the_settings_never_brings_old_ones_back() {
     let base = first(&users()).for_servers(vec![id_of(&a), id_of(&b)], NOW);
     let on_b = base.with_settings(Settings { title: "without Bob".to_string(), ..Settings::default() }, NOW + 60);
     accept(&b, &signed(&on_b), From::Peer, NOW + 60).unwrap();
-    let from_old = [base.rotated(NOW + 120, &mut OsRng).unwrap(), base.for_servers(vec![id_of(&a), id_of(&b), ID.to_string()], NOW + 120), base.signed_out(NOW + 120, &mut OsRng).unwrap()];
+    let from_old = [base.rotated(NOW + 120, &mut OsRng).unwrap(), base.for_servers(vec![id_of(&a), id_of(&b), ForServer::alone(ID)], NOW + 120), base.signed_out(NOW + 120, &mut OsRng).unwrap()];
     for next in &from_old {
         assert!(next.replaces(&base) && !next.replaces(&on_b));
         assert_eq!(accept(&b, &signed(next), From::Peer, NOW + 120).unwrap_err().code, "access-older");
@@ -266,7 +266,7 @@ fn a_server_that_trusts_nobody_takes_nothing() {
     let dir = TempDir::new("azproxy-access-none");
     let (_, keys) = generate_control_key(&mut OsRng).unwrap();
     let store = Store::new(dir.path().join("a"));
-    commands::keygen(store.root(), &mut Vec::new()).unwrap();
+    commands::make_keys(&store, commands::Keys::Missing, &mut Vec::new()).unwrap();
     store.ensure_site(SITE).unwrap();
     let text = sign(&first(&users()), &keys, NOW, &mut OsRng).unwrap();
     assert_eq!(accept(&store, &text, From::Peer, NOW).unwrap_err().code, "no-owner-control-key");

@@ -1570,8 +1570,9 @@ criteria = "safe-to-deploy"
 notes = "embedded engine, 2026-12-16, owner go"
 
 [[exemptions.etcetera]]
-version = "0.8.0"
+version = "0.11.0"
 criteria = "safe-to-deploy"
+notes = "Finds the folder for settings. Change from 0.8.0 read; one new unsafe Windows call that frees its memory. Approved by the owner on 2026-12-29."
 
 [[exemptions.event-listener]]
 version = "5.4.2"
@@ -1672,8 +1673,9 @@ version = "1.0.0"
 criteria = "safe-to-deploy"
 
 [[exemptions.flume]]
-version = "0.11.1"
+version = "0.12.0"
 criteria = "safe-to-deploy"
+notes = "A queue between threads, used by sqlx-sqlite. Whole change from 0.11.1 read: mostly line breaks; a time limit that is too large no longer panics. Approved by the owner on 2026-12-29."
 
 [[exemptions.foreign-types-macros]]
 version = "0.2.4"
@@ -2151,8 +2153,9 @@ version = "0.2.9"
 criteria = "safe-to-deploy"
 
 [[exemptions.hashlink]]
-version = "0.10.0"
+version = "0.11.1"
 criteria = "safe-to-deploy"
+notes = "A map that keeps its order, used by sqlx-core. Whole change from 0.10.0 read: it repairs memory faults and has fewer unsafe places (81 to 78). Approved by the owner on 2026-12-29."
 
 [[exemptions.heapless]]
 version = "0.6.1"
@@ -2461,10 +2464,6 @@ version = "0.18.6"
 criteria = "safe-to-deploy"
 notes = "embedded engine, 2026-12-16, owner go"
 
-[[exemptions.indoc]]
-version = "2.0.8"
-criteria = "safe-to-deploy"
-
 [[exemptions.inotify]]
 version = "0.11.5"
 criteria = "safe-to-deploy"
@@ -2736,8 +2735,9 @@ version = "0.1.25"
 criteria = "safe-to-deploy"
 
 [[exemptions.libsqlite3-sys]]
-version = "0.30.1"
+version = "0.39.1"
 criteria = "safe-to-deploy"
+notes = "SQLite's C source and headers are byte for byte the 3.54.1 of sqlite.org; build.rs read, compiles them with cc, no network. The generated bindings were not compared. Ends RUSTSEC-2026-0459. Approved by the owner on 2026-12-29."
 
 [[exemptions.libtest-mimic]]
 version = "0.8.2"
@@ -3969,28 +3969,33 @@ version = "0.1.30"
 criteria = "safe-to-deploy"
 
 [[exemptions.pyo3]]
-version = "0.27.2"
+version = "0.29.3"
 criteria = "safe-to-deploy"
+notes = "The Python package only (feature python-extension). Ends RUSTSEC-2026-0176 and -0177. Build script read: starts the Python interpreter and rustc to learn their versions, no network. Most of the change of the library is unread. Approved by the owner on 2026-12-29."
 
 [[exemptions.pyo3-build-config]]
-version = "0.27.2"
+version = "0.29.3"
 criteria = "safe-to-deploy"
+notes = "Called by the build scripts of pyo3 and pyo3-ffi: asks the Python interpreter for its version and settings. Read in part. Approved by the owner on 2026-12-29."
 
 [[exemptions.pyo3-ffi]]
-version = "0.27.2"
+version = "0.29.3"
 criteria = "safe-to-deploy"
+notes = "Python's C interface for pyo3. Build script read: as pyo3. The change of the library is unread. Approved by the owner on 2026-12-29."
 
 [[exemptions.pyo3-log]]
 version = "0.13.5"
 criteria = "safe-to-deploy"
 
 [[exemptions.pyo3-macros]]
-version = "0.27.2"
+version = "0.29.3"
 criteria = "safe-to-deploy"
+notes = "Hands the macros of pyo3 to pyo3-macros-backend. Whole change read; no files, no network, no program. Approved by the owner on 2026-12-29."
 
 [[exemptions.pyo3-macros-backend]]
-version = "0.27.2"
+version = "0.29.3"
 criteria = "safe-to-deploy"
+notes = "Writes the code of pyo3's macros while we compile. Read in part; no files, no network, no program. Its own build script is gone. Approved by the owner on 2026-12-29."
 
 [[exemptions.qoi]]
 version = "0.4.1"
@@ -4358,6 +4363,11 @@ criteria = "safe-to-deploy"
 [[exemptions.rtoolbox]]
 version = "0.0.6"
 criteria = "safe-to-run"
+
+[[exemptions.rusqlite]]
+version = "0.41.1"
+criteria = "safe-to-deploy"
+notes = "The interface to SQLite for backup and restore in apps/drive-cli. Opens the file the program names, no network, starts no program. Read in part: the lines with unsafe since the version Mozilla audited (0.37.0) only partly. Approved by the owner on 2026-12-29."
 
 [[exemptions.russh]]
 version = "0.66.1"
@@ -4772,32 +4782,39 @@ criteria = "safe-to-deploy"
 notes = "RustCrypto crate under azlin-crypto (the crypto-agility lane); not read"
 
 [[exemptions.sqlx]]
-version = "0.8.6"
+version = "0.9.1"
 criteria = "safe-to-deploy"
+notes = "The front of the sqlx crates. Read in part. Macros, migrations and the loading of extensions stay off. Approved by the owner on 2026-12-29."
 
 [[exemptions.sqlx-core]]
-version = "0.8.6"
+version = "0.9.1"
 criteria = "safe-to-deploy"
+notes = "Connects to the database server that the program names. No unsafe. Its network part was read in full, the rest in part. Approved by the owner on 2026-12-29."
 
 [[exemptions.sqlx-macros]]
-version = "0.8.6"
+version = "0.9.1"
 criteria = "safe-to-deploy"
+notes = "In the lock file only: the macros of sqlx stay off, because with them a compile connects to a database. Whole change read. Approved by the owner on 2026-12-29."
 
 [[exemptions.sqlx-macros-core]]
-version = "0.8.6"
+version = "0.9.1"
 criteria = "safe-to-deploy"
+notes = "In the lock file only, as sqlx-macros. Read in part. Approved by the owner on 2026-12-29."
 
 [[exemptions.sqlx-mysql]]
-version = "0.8.6"
+version = "0.9.1"
 criteria = "safe-to-deploy"
+notes = "No unsafe; new limits against a hostile server; its RSA is the fixed 0.10. About two thirds of the change read. Approved by the owner on 2026-12-29."
 
 [[exemptions.sqlx-postgres]]
-version = "0.8.6"
+version = "0.9.1"
 criteria = "safe-to-deploy"
+notes = "No unsafe. Reads the PG... variables and the password file of PostgreSQL. Connection and options read in part. Approved by the owner on 2026-12-29."
 
 [[exemptions.sqlx-sqlite]]
-version = "0.8.6"
+version = "0.9.1"
 criteria = "safe-to-deploy"
+notes = "The unsafe calls that open a database moved and check their errors. About half of the change read. Approved by the owner on 2026-12-29."
 
 [[exemptions.ssh-cipher]]
 version = "0.4.0-rc.0"
@@ -5348,10 +5365,6 @@ criteria = "safe-to-deploy"
 version = "0.1.1"
 criteria = "safe-to-deploy"
 
-[[exemptions.unindent]]
-version = "0.2.4"
-criteria = "safe-to-deploy"
-
 [[exemptions.unit-prefix]]
 version = "0.5.2"
 criteria = "safe-to-deploy"
@@ -5469,10 +5482,6 @@ criteria = "safe-to-deploy"
 
 [[exemptions.wasi]]
 version = "0.11.1+wasi-snapshot-preview1"
-criteria = "safe-to-deploy"
-
-[[exemptions.wasite]]
-version = "0.1.0"
 criteria = "safe-to-deploy"
 
 [[exemptions.wasm-bindgen]]
@@ -5595,8 +5604,9 @@ criteria = "safe-to-deploy"
 notes = "embedded engine, 2026-12-16, owner go"
 
 [[exemptions.whoami]]
-version = "1.6.1"
+version = "2.1.3"
 criteria = "safe-to-deploy"
+notes = "Asks the system for the name of the user; sqlx-postgres uses it when no user name is given. Change from 1.6.1 read; fewer unsafe places (34 to 29). Approved by the owner on 2026-12-29."
 
 [[exemptions.wide]]
 version = "1.8.0"

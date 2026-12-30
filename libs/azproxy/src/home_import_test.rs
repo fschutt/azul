@@ -162,6 +162,64 @@ fn a_key_file_is_a_file_of_its_own_that_nobody_else_reads() {
     assert!(old.owner_key_file().is_file());
 }
 
+/// The signed lists come over with the public key that they are read with. RED when the list comes without the key: it counts as damaged then, and nobody knows
+/// who is in the network. RED too when the list of another owner takes the place of what is here.
+#[test]
+fn the_list_of_a_network_comes_over_with_the_key_of_its_owner_and_never_beside_another_one() {
+    let dir = TempDir::new("azproxy-import");
+    let old = old_home(&dir);
+    let member = |name: &str, byte: u8| crate::serverlist::Member { name: name.to_string(), id: azlin_sdt::text::hex(&[byte; 16]), link: crate::fixtures::link(byte), addresses: vec!["203.0.113.7".parse().unwrap()], place: None, port: None };
+    let list = crate::serverlist::ServerList { network: "mesh".to_string(), origin: crate::fixtures::ORIGIN, serial: 3, issued: 1_800_000_000, members: vec![member("vps1", 4), member("vps2", 5)] };
+    crate::fixtures::keep_list(&old, &list, &old.control_keys(false).unwrap().keys);
+    let keychain = Keychain::in_keyring(Arc::new(MemoryKeyring::default()));
+    let new = Home::new(dir.path().join("new"));
+    import(old.dir(), &new, &keychain).unwrap();
+    assert_eq!(saved(&new, "mesh").unwrap(), Saved::List(list.clone()));
+    // What this computer said to the network comes too, and nothing that is here already is replaced.
+    let (theirs, mine) = (old.notes_of(&list.origin), new.notes_of(&list.origin));
+    for (file, text) in [(theirs.pause_file("a.test"), "old"), (theirs.pause_file("b.test"), "paused"), (theirs.site_file("a.test"), "gone"), (theirs.dns_file(), "name"), (theirs.came_file(), "vps1 a.test\n")] {
+        theirs.write(&file, text.as_bytes()).unwrap();
+    }
+    mine.write(&mine.pause_file("a.test"), b"new").unwrap();
+    import(old.dir(), &new, &keychain).unwrap();
+    let there = [mine.pause_file("a.test"), mine.pause_file("b.test"), mine.site_file("a.test"), mine.dns_file(), mine.came_file()].map(|file| fs::read_to_string(file).unwrap());
+    assert_eq!(there, ["new", "paused", "gone", "name", "vps1 a.test\n"]);
+    // The network was founded again on the old computer: a higher number of another network makes no newer list.
+    let again = crate::serverlist::ServerList { origin: [9; 16], serial: 9, ..list.clone() };
+    crate::fixtures::keep_list(&old, &again, &old.control_keys(false).unwrap().keys);
+    import(old.dir(), &new, &keychain).unwrap();
+    assert_eq!(saved(&new, "mesh").unwrap(), Saved::List(list));
+
+    // This computer reads its lists with the key of another owner.
+    let mine = Home::new(dir.path().join("mine"));
+    let stranger = Home::new(dir.path().join("stranger")).control_keys(true).unwrap().keys;
+    let blog = crate::serverlist::ServerList { network: "blog".to_string(), origin: crate::fixtures::ORIGIN, serial: 1, issued: 1_800_000_000, members: vec![member("far", 6)] };
+    crate::fixtures::keep_list(&mine, &blog, &stranger);
+    import(old.dir(), &mine, &Keychain::in_keyring(Arc::new(MemoryKeyring::default()))).unwrap();
+    assert_eq!((saved(&mine, "mesh").unwrap(), saved(&mine, "blog").unwrap()), (Saved::Nothing, Saved::List(blog)));
+}
+
+/// The old computer took `vps2` out of the network, and this one has the key of its ACME account. RED when the list comes over and nobody ends the account that
+/// `vps2` knows.
+#[test]
+fn a_list_that_comes_over_says_who_was_taken_out_there() {
+    let dir = TempDir::new("azproxy-import");
+    let old = old_home(&dir);
+    let owner = old.control_keys(false).unwrap().keys;
+    let member = |name: &str, byte: u8| crate::serverlist::Member { name: name.to_string(), id: azlin_sdt::text::hex(&[byte; 16]), link: crate::fixtures::link(byte), addresses: vec!["203.0.113.7".parse().unwrap()], place: None, port: None };
+    let list = crate::serverlist::ServerList { members: vec![member("vps1", 4), member("vps2", 5)], ..crate::fixtures::no_servers("mesh") };
+    crate::fixtures::keep_list(&old, &list, &owner);
+    let keychain = Keychain::in_keyring(Arc::new(MemoryKeyring::default()));
+    let new = Home::new(dir.path().join("new"));
+    import(old.dir(), &new, &keychain).unwrap();
+    assert_eq!(crate::acme_change::leaving(&new).unwrap().len(), 0);
+    let _account = crate::acme::account_key(&new, &list.id(), crate::acme::LETS_ENCRYPT, &mut azul_crypto::rng::OsRng, false).unwrap();
+    crate::fixtures::keep_list(&old, &crate::serverlist::ServerList { serial: 2, members: vec![member("vps1", 4)], ..list.clone() }, &owner);
+    import(old.dir(), &new, &keychain).unwrap();
+    let noted = crate::acme_change::leaving_of(&new, &list.id()).unwrap().unwrap();
+    assert_eq!((noted.network.as_deref(), noted.servers), (Some("mesh"), vec![crate::acme_change::Gone { name: "vps2".to_string(), link: Some(crate::fixtures::link(5)) }]));
+}
+
 /// Finding 1 of the second review: the servers were added first and found by themselves, so each had a name of its own; the folder came
 /// second, and its networks know the proxies by other names.
 #[test]
@@ -188,4 +246,46 @@ fn a_proxy_that_was_found_before_the_folder_came_gets_the_name_of_the_folder() {
     mine.save_network(&Network { name: "web".to_string(), epoch: 0, members: vec!["203-0-113-7".to_string()] }).unwrap();
     assert_eq!(import(old.dir(), &mine, &Keychain::in_keyring(Arc::new(MemoryKeyring::default()))).unwrap_err().code, "name-taken");
     assert_eq!(mine.names(), ["203-0-113-7"]);
+}
+
+/// Both computers signed for the site. RED when the older word stays: the next command here would put a site back that the owner took away, or let one go on that he
+/// paused.
+#[test]
+fn of_two_notes_about_a_site_the_later_one_counts() {
+    let dir = TempDir::new("azproxy-import-later");
+    let old = old_home(&dir);
+    let list = crate::fixtures::no_servers("mesh");
+    crate::fixtures::keep_list(&old, &list, &old.control_keys(false).unwrap().keys);
+    let new = Home::new(dir.path().join("new"));
+    let (theirs, mine) = (old.notes_of(&list.origin), new.notes_of(&list.origin));
+    let word = |state: &str, issued: u64| format!("state {state}\nissued {issued}\n");
+    for (host, there, here) in [("a.test", 9, 5), ("b.test", 5, 9), ("c.test", 7, 7)] {
+        theirs.write(&theirs.site_file(host), word("gone", there).as_bytes()).unwrap();
+        mine.write(&mine.site_file(host), word("here", here).as_bytes()).unwrap();
+        theirs.write(&theirs.pause_file(host), word("paused", there).as_bytes()).unwrap();
+        mine.write(&mine.pause_file(host), word("runs", here).as_bytes()).unwrap();
+    }
+    theirs.write(&theirs.site_file("d.test"), word("gone", 9).as_bytes()).unwrap();
+    mine.write(&mine.site_file("d.test"), b"torn").unwrap();
+    import(old.dir(), &new, &Keychain::in_keyring(Arc::new(MemoryKeyring::default()))).unwrap();
+    let site = |host: &str| fs::read_to_string(mine.site_file(host)).unwrap();
+    let pause = |host: &str| fs::read_to_string(mine.pause_file(host)).unwrap();
+    assert_eq!([site("a.test"), site("b.test"), site("c.test"), site("d.test")], [word("gone", 9), word("here", 9), word("here", 7), "torn".to_string()]);
+    assert_eq!([pause("a.test"), pause("b.test")], [word("paused", 9), word("runs", 9)]);
+}
+
+/// RED when a key that was ended on the other computer is signed again by this one.
+#[test]
+fn the_ended_deploy_keys_of_both_computers_are_joined() {
+    let dir = TempDir::new("azproxy-import-ended");
+    let old = old_home(&dir);
+    let key = |byte: u8, name: &str| Ended { id: [byte; 32], site: "a.test".to_string(), name: name.to_string() };
+    let new = Home::new(dir.path().join("new"));
+    remember_ended(&old, &[key(1, "GitHub"), key(2, "old job")]).unwrap();
+    remember_ended(&new, &[key(3, "Forgejo"), key(1, "")]).unwrap();
+    let keychain = Keychain::in_keyring(Arc::new(MemoryKeyring::default()));
+    import(old.dir(), &new, &keychain).unwrap();
+    assert_eq!(ended(&new).unwrap(), [key(3, "Forgejo"), key(1, "GitHub"), key(2, "old job")]);
+    fs::write(old.dir().join("deploy-keys-ended"), "torn").unwrap();
+    assert_eq!(import(old.dir(), &new, &keychain).unwrap_err().code, "deploy-note");
 }

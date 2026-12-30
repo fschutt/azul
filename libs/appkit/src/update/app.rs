@@ -33,6 +33,7 @@ use azul::{
 
 use super::{
     audience_for, background_round, install_dir, machine_cohort, manifest_url_for, read_json,
+    opened::{self, Report},
     register, request_apply, same_program, unix_now, AppPaths, ApplyRequest, Audience, AzulEngine,
     InstallKind, Registration, Release, Round, RoundOutcome, Staged, Starting, UpdateEngine, MANAGER_KEY,
 };
@@ -46,6 +47,8 @@ use crate::{
 
 /// How often the timer looks whether a check is due.
 const TICK_MS: u64 = 60_000;
+/// How often a new version looks whether its window was drawn.
+const WINDOW_MS: u64 = 500;
 /// How long after a check the next one is due.
 pub const CHECK_EVERY_SECS: u64 = 6 * 3600;
 /// How long "Later" keeps the banner away.
@@ -76,6 +79,8 @@ pub struct AppUpdates {
     managed: bool,
     /// Somebody else installs this copy (a package manager): the banner only tells.
     told: bool,
+    /// Whether AzWorkspace still has to hear that the window was drawn.
+    window: Report,
     /// What the banner offers (`None`: no banner).
     offer: Option<Offer>,
     /// "Later": the banner stays away until then.
@@ -187,6 +192,8 @@ pub fn start(kit_ref: &RefAny, config: &mut AppConfig, key: &'static str) {
         eprintln!("[{key}] {why}");
     }
 
+    let window = if managed { opened::started(&paths, version, unix_now()) } else { Report::Done };
+
     k.updates = Some(AppUpdates {
         key,
         name,
@@ -196,6 +203,7 @@ pub fn start(kit_ref: &RefAny, config: &mut AppConfig, key: &'static str) {
         config: config_path,
         managed,
         told: false,
+        window,
         offer,
         later_until: 0,
         checking: false,
@@ -209,6 +217,27 @@ pub(crate) fn arm(kit_ref: &RefAny, info: &mut CallbackInfo) {
     let timer = Timer::create(kit_ref.clone(), on_tick, info.get_system_time_fn())
         .with_interval(Duration::System(SystemTimeDiff::from_millis(TICK_MS)));
     info.add_timer(TimerId::unique(), timer);
+    let mut kit = kit_ref.clone();
+    let report = kit.downcast_ref::<Kit>().and_then(|k| k.updates.as_ref().map(|u| u.window));
+    if report == Some(Report::Due) {
+        let timer = Timer::create(kit_ref.clone(), on_window, info.get_system_time_fn())
+            .with_interval(Duration::System(SystemTimeDiff::from_millis(WINDOW_MS)));
+        info.add_timer(TimerId::unique(), timer);
+    }
+}
+
+/// Waits for the first picture of the window of a new version, and says that it came.
+extern "C" fn on_window(mut data: RefAny, info: TimerCallbackInfo) -> TimerCallbackReturn {
+    if info.callback_info.get_frame_timings().frame_count == 0 {
+        return TimerCallbackReturn::continue_unchanged();
+    }
+    if let Some(mut k) = data.downcast_mut::<Kit>() {
+        if let Some(u) = k.updates.as_mut() {
+            opened::drawn(&u.paths, u.version);
+            u.window = Report::Done;
+        }
+    }
+    TimerCallbackReturn::terminate_unchanged()
 }
 
 /// What the round's thread gets.

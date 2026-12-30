@@ -24,7 +24,7 @@
 //! | Mail administration | the administrator's password of the mail server | [`mail::rotate_admin`] |
 //! | Server | a line in `authorized_keys`, open ssh sessions | [`shell`] |
 //! | Site with sign-in | the team list; sessions end with it | `azproxy access` (the app's adapter) |
-//! | Preview links | bearer links | `azproxy preview --revoke` (the app's adapter) |
+//! | Preview links | bearer links | `azproxy site preview --revoke` (the app's adapter) |
 //! | Runners | the signed list of machines | `azci network remove` (the app's adapter) |
 //! | Drive | a member of the drive; then a new key | the app's adapter |
 //! | Pages | a key whose later versions go live by themselves | `azproxy site ask-again` on every server, and the list of the senders |

@@ -32,13 +32,13 @@ fn add(bench: &Bench, version: u64, page: &str) -> [u8; 32] {
     root
 }
 
-fn info(host: &str, live: Option<u64>) -> SiteInfo {
+pub(crate) fn info(host: &str, live: Option<u64>) -> SiteInfo {
     let version = |number: u64| VersionRef { version: number, root: format!("{number:064x}") };
     SiteInfo { host: host.to_string(), mode: "auto".to_string(), live: live.map(version), staged: Vec::new(), older: Vec::new(), highest: 0, with_setup: Vec::new(), rollout: None, previews: PreviewInfo::default(), bytes: 2048, changed: NOW - 120, follows: None, certificate: None, problem: None, publisher: None, approval: None, pinned: false, paused: None, memory_index_bytes: 0, memory_body_bytes: 0, app_cache_bytes: 0, services: crate::service_state::Services::default(), monitor: Default::default() }
 }
 
 fn down(name: &str, why: &str) -> ProxySites {
-    ProxySites { proxy: name.to_string(), address: format!("{name}.example.org"), sites: Err(why.to_string()), memory: None, peers: None, disk: None }
+    ProxySites { proxy: name.to_string(), address: format!("{name}.example.org"), sites: Err(why.to_string()), memory: None, peers: None, disk: None, before: Ok(Vec::new()) }
 }
 
 #[test]
@@ -46,7 +46,7 @@ fn a_disk_that_is_nearly_full_is_a_problem_of_its_server() {
     let bench = bench();
     let mut listing = list_root(&bench.proxy, NOW, None).unwrap();
     listing.proxies[0].disk = Some("3.0 GiB of the disk are free, below 4.0 GiB".to_string());
-    let (_, _, _, disk) = read_server_json_whole(&listing.to_json().to_string()).unwrap();
+    let disk = read_server_json_whole(&listing.to_json().to_string()).unwrap().disk;
     assert_eq!(disk.as_deref(), Some("3.0 GiB of the disk are free, below 4.0 GiB"));
     let listing = Listing { proxies: vec![proxy("web1", Vec::new()), ProxySites { disk, ..proxy("web2", Vec::new()) }] };
     let text = listing.status_text_with(Some("main"), "", "");
@@ -56,7 +56,7 @@ fn a_disk_that_is_nearly_full_is_a_problem_of_its_server() {
 }
 
 fn proxy(name: &str, sites: Vec<SiteInfo>) -> ProxySites {
-    ProxySites { proxy: name.to_string(), address: format!("{name}.example.org"), sites: Ok(sites), memory: None, peers: None, disk: None }
+    ProxySites { proxy: name.to_string(), address: format!("{name}.example.org"), sites: Ok(sites), memory: None, peers: None, disk: None, before: Ok(Vec::new()) }
 }
 
 #[test]
@@ -567,7 +567,7 @@ mod remote {
         // Seen on a server with an older glibc: the loader warns on the standard error and the program runs.
         let warning = "/usr/local/bin/azproxy: /lib/x86_64-linux-gnu/libc.so.6: weak version `GLIBC_2.39' not found";
         let json = r#"{"network":null,"proxies":[{"address":"","error":null,"name":"/var/lib/azproxy","reachable":true,"sites":[]}],"sites":[]}"#;
-        assert_eq!(super::super::remote_list::answer_of(0, json, warning).unwrap().len(), 0);
+        assert_eq!(super::super::remote_list::answer_of(0, json, warning).unwrap().sites.len(), 0);
         let broken = super::super::remote_list::answer_of(0, "", warning).unwrap_err();
         assert!(broken.message.contains("not a list of sites") && broken.message.contains("GLIBC_2.39"), "{}", broken.message);
         let failed = super::super::remote_list::answer_of(78, "", "azproxy: the plan file is damaged").unwrap_err();

@@ -7,6 +7,7 @@ use std::{
 };
 
 use azrun::{
+    network::{self, Network},
     unit::Names,
     words::{Kept, Standing},
 };
@@ -38,12 +39,33 @@ pub(crate) fn runner_was_here(root: &Path) -> bool {
     names_of(root).is_some_and(|names| Path::new(&names.home()).exists())
 }
 
-/// Whether the runner of this proxy may have files of an app here, also while it does not run.
-pub(crate) fn may_have_files(root: &Path) -> bool {
-    names_of(root).is_some_and(|names| has_folders(Path::new(&names.home())))
+/// The network that the runner is asked about for `store`: the one whose folder the store is in. A copy of a site from an earlier network has a store in the
+/// folder of that one, so its app never meets the files of the copy of now.
+#[must_use]
+pub fn network_of(store: &Store) -> Network {
+    // Only the one folder of a test has no name.
+    store.room_name().map_or_else(|| Network::of_none(&[0; 16], 1), crate::store::rooms::RoomName::for_the_runner)
 }
 
-/// Whether the home of a runner has a folder of an app. One that is empty has none; one that cannot be read may have.
+/// The way to the runner of this proxy, for the sites of the network that `store` is in.
+#[cfg(feature = "server")]
+#[must_use]
+pub fn link(store: &Store) -> azrun::bridge::Link {
+    azrun::bridge::Link::new(socket_for(store.base_root()), network_of(store))
+}
+
+/// Where the runner whose home is `home` keeps the files of the network that `store` is in.
+#[must_use]
+pub fn home_in(home: &Path, store: &Store) -> PathBuf {
+    home.join(network::FOLDER).join(network_of(store).as_str())
+}
+
+/// Whether the runner of this proxy may have files of an app in the network of `store`, also while it does not run.
+pub(crate) fn may_have_files(store: &Store) -> bool {
+    names_of(store.base_root()).is_some_and(|names| has_folders(&home_in(Path::new(&names.home()), store)))
+}
+
+/// Whether the home of a network has a folder of an app. One that is empty has none; one that cannot be read may have.
 fn has_folders(home: &Path) -> bool {
     match fs::read_dir(home.join("mounts")) {
         Ok(mut found) => found.next().is_some(),
@@ -56,27 +78,28 @@ pub(crate) fn can_run_apps(root: &Path) -> bool {
     runner_was_here(root) || fs::symlink_metadata(socket_for(root)).is_ok()
 }
 
-/// What the runner that listens on `socket` says about itself and its apps, within two seconds.
+/// What the runner says about itself and its apps in the network of `store`, within two seconds.
 #[cfg(feature = "server")]
-fn state_at(socket: PathBuf) -> Result<serde_json::Value, String> {
-    azrun::bridge::Link::new(socket).state_within(std::time::Duration::from_secs(2))
+fn state_for(store: &Store) -> Result<serde_json::Value, String> {
+    link(store).state_within(std::time::Duration::from_secs(2))
 }
 
 /// The program of a desktop has no way to a runner.
 #[cfg(not(feature = "server"))]
-fn state_at(_: PathBuf) -> Result<serde_json::Value, String> {
+fn state_for(_: &Store) -> Result<serde_json::Value, String> {
     Err("this build of azproxy cannot ask it".to_string())
 }
 
 /// The sentence for a proxy that has no runner, or has one that this user cannot reach; `None` when the socket of the runner can be
-/// seen. `root` is the folder of the proxy ([`Store::proxy_root`]).
+/// seen.
 #[must_use]
-pub fn missing_runner(root: &Path) -> Option<String> {
+pub fn missing_runner(store: &Store) -> Option<String> {
+    let root = store.base_root();
     let socket = socket_for(root);
     match fs::metadata(&socket) {
         Ok(_) => None,
         // The other servers of its network run the app for it.
-        Err(error) if error.kind() == io::ErrorKind::NotFound && crate::peers::roster::has_others(&Store::new(root)) => None,
+        Err(error) if error.kind() == io::ErrorKind::NotFound && crate::peers::has_others(store) => None,
         Err(error) if error.kind() == io::ErrorKind::PermissionDenied => {
             let group = names_of(root).map_or_else(|| "azrun".to_string(), |names| names.user());
             Some(format!("the app runner is there, and this user cannot reach its socket at {}: add the user of the proxy to the group {group} (azproxy install --runner does it), then try again (sdt-kind-wasix)", socket.display()))
@@ -88,7 +111,7 @@ pub fn missing_runner(root: &Path) -> Option<String> {
 /// Whether an app can be started on this server: the socket of the runner is there.
 #[must_use]
 pub fn has_runner(store: &Store) -> bool {
-    fs::metadata(socket_for(store.proxy_root())).is_ok()
+    fs::metadata(socket_for(store.base_root())).is_ok()
 }
 
 /// A word that the runner says about itself, and that counts for all of its apps.
@@ -178,13 +201,12 @@ impl<T: OfRunner> Told<T> {
         }
     }
 
-    /// Asks the runner of the proxy at `root`.
-    pub fn ask(root: &Path) -> Told<T> {
-        let socket = socket_for(root);
-        match socket.try_exists() {
+    /// Asks the runner of the proxy.
+    pub fn ask(store: &Store) -> Told<T> {
+        match socket_for(store.base_root()).try_exists() {
             Ok(false) => Told::NoRunner,
             Err(error) => Told::NoAnswer(error.to_string()),
-            Ok(true) => state_at(socket).map_or_else(Told::NoAnswer, |state| Told::read(&state)),
+            Ok(true) => state_for(store).map_or_else(Told::NoAnswer, |state| Told::read(&state)),
         }
     }
 
@@ -225,11 +247,11 @@ pub enum RunnerMemory {
     NoRunner,
 }
 
-pub fn memory_of_runner(root: &Path) -> RunnerMemory {
-    if !socket_for(root).exists() {
+pub fn memory_of_runner(store: &Store) -> RunnerMemory {
+    if !socket_for(store.base_root()).exists() {
         return RunnerMemory::NoRunner;
     }
-    state_of_runner(root).as_ref().map_or(RunnerMemory::NoAnswer, runner_memory)
+    state_of_runner(store).as_ref().map_or(RunnerMemory::NoAnswer, runner_memory)
 }
 
 /// What all processes of the app of one site hold together.
@@ -288,10 +310,10 @@ impl AppMemory {
     }
 }
 
-/// What the runner has for all sites, for [`memory_of_site`]; `None` when it does not answer within two seconds.
+/// What the runner has for all sites in the network of `store`, for [`memory_of_site`]; `None` when it does not answer within two seconds.
 #[must_use]
-pub fn state_of_runner(root: &Path) -> Option<serde_json::Value> {
-    state_at(socket_for(root)).ok()
+pub fn state_of_runner(store: &Store) -> Option<serde_json::Value> {
+    state_for(store).ok()
 }
 
 /// The memory of the app of `host`: every version that has a process (the live one, a preview, the one that is on its way out) counts.

@@ -1,5 +1,6 @@
 use std::{
     os::unix::{fs::PermissionsExt, net::UnixStream},
+    path::Path,
 };
 
 use azul_storage::testing::TempDir;
@@ -34,16 +35,12 @@ impl Rig {
     }
 
     fn secret(&self, name: &str, value: &str) {
-        write_secret(self.store.proxy_root(), HOST, name, value.as_bytes()).unwrap();
+        write_secret(&self.store, HOST, name, value.as_bytes()).unwrap();
     }
 
     fn bind(&self, port: u16) {
         let cfg = RelayConfig { site: HOST.to_string(), engine: BackendKind::MySql, mode: RelayMode::Text, address: Some(format!("mysql://u@127.0.0.1:{port}/wp")), secret_name: "DB_PASSWORD".to_string(), tls: crate::relay::backend::TlsMode::Disabled, browser: BrowserAccess::Read, ..RelayConfig::default() };
         save_config(&self.store.relay_dir(), &cfg).unwrap();
-    }
-
-    fn front_target_is_shut(&self) -> bool {
-        self.service.front.as_ref().unwrap().target().is_err()
     }
 
     fn state(&self) -> ServiceState {
@@ -98,7 +95,7 @@ fn the_relay_follows_its_files_and_the_door_is_open_before_the_database_answers(
     rig.look();
     assert_eq!(rig.shared.relay().unwrap().app().unwrap().password, link.password);
     let mode = |path: &Path| std::fs::metadata(path).unwrap().permissions().mode() & 0o777;
-    assert_eq!(mode(&rig.store.proxy_root().join("secrets").join(HOST).join(APP_SECRET)), 0o600);
+    assert_eq!(mode(&rig.store.base_root().join("secrets").join(HOST).join(APP_SECRET)), 0o600);
 
     // The socket was taken away: the next look opens the door again.
     std::fs::remove_file(&link.socket).unwrap();
@@ -183,13 +180,13 @@ fn id(rig: &Rig) -> Option<String> {
 #[test]
 fn an_app_whose_door_does_not_open_waits_and_the_door_is_tried_again() {
     type Step = fn(&Rig);
-    let password = |rig: &Rig| rig.store.proxy_root().join("secrets").join(HOST).join(APP_SECRET);
+    let password = |rig: &Rig| rig.store.base_root().join("secrets").join(HOST).join(APP_SECRET);
     let faults: [(&str, Step, Step); 2] = [
         ("the password can be read by others", |rig| {
-            write_secret(rig.store.proxy_root(), HOST, APP_SECRET, "p".repeat(64).as_bytes()).unwrap();
-            std::fs::set_permissions(rig.store.proxy_root().join("secrets").join(HOST).join(APP_SECRET), std::fs::Permissions::from_mode(0o644)).unwrap();
-        }, |rig| std::fs::set_permissions(rig.store.proxy_root().join("secrets").join(HOST).join(APP_SECRET), std::fs::Permissions::from_mode(0o600)).unwrap()),
-        ("the folder of the sockets is a file", |rig| std::fs::write(rig.store.proxy_root().join("relay"), "x").unwrap(), |rig| std::fs::remove_file(rig.store.proxy_root().join("relay")).unwrap()),
+            write_secret(&rig.store, HOST, APP_SECRET, "p".repeat(64).as_bytes()).unwrap();
+            std::fs::set_permissions(rig.store.base_root().join("secrets").join(HOST).join(APP_SECRET), std::fs::Permissions::from_mode(0o644)).unwrap();
+        }, |rig| std::fs::set_permissions(rig.store.base_root().join("secrets").join(HOST).join(APP_SECRET), std::fs::Permissions::from_mode(0o600)).unwrap()),
+        ("the folder of the sockets is a file", |rig| std::fs::write(rig.store.base_root().join("relay"), "x").unwrap(), |rig| std::fs::remove_file(rig.store.base_root().join("relay")).unwrap()),
     ];
     for (what, break_it, repair) in faults {
         let mut rig = rig();

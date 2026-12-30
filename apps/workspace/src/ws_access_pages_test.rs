@@ -73,7 +73,7 @@ impl PagesBackend for Servers {
                 read.silent.push(name.to_string());
                 continue;
             }
-            let rows = azproxy::sitelist::collect(&Store::new(&root), azproxy::clock::now(), None).unwrap();
+            let rows = azproxy::sitelist::collect(&Store::open(&root).unwrap(), azproxy::clock::now(), None).unwrap();
             read.sites.extend(rows.into_iter().map(|row| StandingSite { proxy: name.to_string(), host: row.host, live: row.live.map(|live| (live.version, live.root)), approval: row.approval, publisher: row.publisher, follows: row.follows.is_some() }));
         }
         Ok(read)
@@ -140,8 +140,8 @@ fn bench() -> Bench {
     let control = Keychain::in_keyring(keyring.clone()).control_keys(&home, true).unwrap();
     let list = ["one", "two"].map(|name| {
         let root = dir.path().join(name);
-        azproxy::commands::keygen(&root, &mut Vec::new()).unwrap();
-        control::trust(&Store::new(&root), &records::public_text(&control.keys.verify_keys()), false).unwrap();
+        azproxy::commands::keygen(&root, azproxy::commands::Keys::Missing, &mut Vec::new()).unwrap();
+        control::trust(&Store::open(&root).unwrap(), &records::public_text(&control.keys.verify_keys()), false).unwrap();
         (name, root, true)
     });
     let azproxy = AzproxyConnect::at(home.dir().to_path_buf(), dir.path().join("ssh"), Some(keyring));
@@ -167,7 +167,7 @@ impl Bench {
     }
 
     fn live(&self, server: &str, host: &str) -> Option<u64> {
-        let rows = azproxy::sitelist::collect(&Store::new(self.servers.root(server)), azproxy::clock::now(), Some(host)).unwrap();
+        let rows = azproxy::sitelist::collect(&Store::open(&self.servers.root(server)).unwrap(), azproxy::clock::now(), Some(host)).unwrap();
         rows[0].live.as_ref().map(|live| live.version)
     }
 

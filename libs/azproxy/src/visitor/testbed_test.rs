@@ -244,7 +244,7 @@ impl Bed {
         let mut bed = Bed { dir, keys, clock, database, provider, mails, nodes: Vec::new(), more: more.to_string(), kind, app: Arc::default() };
         for number in 0..count {
             let store = Store::new(bed.dir.path().join(format!("node-{number}")));
-            commands::keygen(store.root(), &mut Vec::new()).unwrap();
+            commands::make_keys(&store, commands::Keys::Missing, &mut Vec::new()).unwrap();
             trust(&store, &public_text(&public), false).unwrap();
             store.ensure_site(HOST).unwrap();
             let node = bed.start(store);
@@ -281,11 +281,11 @@ impl Bed {
         shared.visitor = Arc::new(Visitor::with_outside(self.outside()));
         let shared = Arc::new(shared);
         let _ = shared.visitor.look(&site, self.now());
-        let socket = Store::new(site.proxy_root()).root().join("azrun.sock");
+        let socket = site.proxy().root().join("azrun.sock");
         if self.kind == "wasix" && !socket.exists() {
             runner(&socket, Arc::clone(&self.app));
         }
-        let sites = Arc::new(Sites::with_runner(socket));
+        let sites = Arc::new(Sites::with_runner(crate::fixtures::runner_link(socket)));
         sites.add(HOST, Arc::clone(&shared));
         let time = Arc::clone(&self.clock);
         let clock: Clock = Arc::new(move || time.load(Ordering::SeqCst));
@@ -304,7 +304,7 @@ impl Bed {
 
     /// The fingerprints of the servers.
     pub fn ids(&self) -> Vec<String> {
-        self.nodes.iter().map(|node| crate::control::proxy_fingerprint(&Store::new(node.store.proxy_root())).unwrap()).collect()
+        self.nodes.iter().map(|node| crate::control::proxy_fingerprint(&Store::new(node.store.base_root())).unwrap()).collect()
     }
 
     /// The signed text of the settings after `change`, made from what the first server holds.
@@ -316,7 +316,7 @@ impl Bed {
     pub fn signed_twice(&self, change: &owner::Change) -> (String, String) {
         let now = self.now();
         let held = access::held(&self.nodes[0].store, now).unwrap();
-        let next = owner::next(HOST, &self.ids(), held.as_ref(), change, now, &mut OsRng).unwrap();
+        let next = owner::next(HOST, &self.ids().into_iter().map(crate::records::ForServer::alone).collect::<Vec<_>>(), held.as_ref(), change, now, &mut OsRng).unwrap();
         let sign = || access::sign(&next, &self.keys, now, &mut OsRng).unwrap().to_string();
         (sign(), sign())
     }
@@ -324,7 +324,7 @@ impl Bed {
     /// Gives a signed text to one server, which takes it at its next look.
     pub fn give(&self, node: usize, text: &str) {
         let node = &self.nodes[node];
-        let proxy = Store::new(node.store.proxy_root());
+        let proxy = Store::new(node.store.base_root());
         access::accept(&proxy, text, access::From::Peer, self.now()).unwrap();
         let _ = node.shared.visitor.look(&node.store, self.now());
     }

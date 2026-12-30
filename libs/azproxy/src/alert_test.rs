@@ -13,6 +13,35 @@ fn the_words_go_on_as_they_were_typed() {
     assert_eq!(words_of(&parsed("expect web1 --file ./x --program /y --minutes 5 --network main")), ["expect", "web1", "--program", "/y", "--file", "./x", "--minutes", "5"]);
 }
 
+/// The owner approved how a server is, in the network `main`. The network was deleted and founded again, and the server is in the new one. Fails when the words
+/// of before count there: whoever kept them could send them to the server and make the watch silent about what he changed.
+#[test]
+fn what_the_owner_approved_in_a_network_of_the_same_name_from_before_does_not_count() {
+    use azlin_watch::signed::{Baseline, NotTaken, Signed};
+    use crate::fixtures::{give_list, in_network, link_of, member_of, server_at};
+
+    let dir = azul_storage::testing::TempDir::new("azproxy-alert-network");
+    drop(rooms::Base::new(dir.path()).begin(&mut azul_crypto::rng::OsRng).unwrap());
+    let owner = crate::records::generate_control_key(&mut azul_crypto::rng::OsRng).unwrap().1;
+    let old = in_network("main", 9, &owner, &[("a", &server_at(dir.path()))]);
+    let store = server_at(dir.path());
+    let desk = desk_of(&store, Some(&old), &link_of(&store)).unwrap();
+    let approved = |network: &str| Signed::sign(&Baseline { server: link_of(&store).to_string(), network: network.to_string(), serial: 5, at_ms: 1, items: Default::default() }, &owner).unwrap();
+    desk.take_baseline(&approved(desk.network())).unwrap();
+    assert!(desk.baseline(desk.own()).is_some() && desk.members().is_ok());
+
+    crate::peers::takes::tests::leaves(&store, &owner);
+    let alone = server_at(dir.path());
+    let new = ServerList { origin: [7; 16], serial: 1, members: vec![member_of("a", &alone, "203.0.113.1")], ..old.clone() };
+    give_list(&new, &owner, &[&alone]);
+    let store = server_at(dir.path());
+    let now = desk_of(&store, Some(&new), &link_of(&store)).unwrap();
+    assert!(now.baseline(now.own()).is_none(), "the desk of the new network is empty");
+    assert_eq!(now.take_baseline(&approved(desk.network())).unwrap_err(), NotTaken::OtherNetwork);
+    assert!(desk.members().is_err(), "the desk of before has nobody who may say something");
+    now.take_baseline(&approved(now.network())).unwrap();
+}
+
 #[test]
 fn the_unit_sees_the_processes_and_writes_its_own_folder_only() {
     let system = unit_text("/var/lib/azproxy", &Instance::new(None).unwrap());

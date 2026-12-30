@@ -1,5 +1,5 @@
 //! The builds of a site that this computer made: one line for each file that `azproxy package` or AzDrive's "Package as page" wrote
-//! for a host, so that the next package of the host has a higher number and `azproxy deploy --percent` and `azproxy preview` can name a
+//! for a host, so that the next package of the host has a higher number and `azproxy deploy --percent` and `azproxy site preview` can name a
 //! version by its number and say its root, the hash that names the file, in the record.
 //!
 //! ```text

@@ -4,7 +4,8 @@
 //!
 //! Rules for every engine:
 //!
-//! * The tool is started. Nothing of a database is built into this program.
+//! * The tool is started: it has to fit the server. SQLite has no server, and it is built into this
+//!   program ([`super::sqlite`]).
 //! * A password is never an argument. It goes into a file of mode 0600 in a folder of mode 0700
 //!   that the tool reads (`PGPASSFILE`, `--defaults-extra-file`, `--config`), or into a variable
 //!   of the child only (`REDISCLI_AUTH`). The files are removed when the run ends.
@@ -26,9 +27,9 @@ pub const NAME_CHARS_MAX: usize = 128;
 /// How a sqlite database is backed up.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Method {
-    /// A consistent copy of the file made by sqlite itself (`.backup`).
+    /// A consistent copy of the file.
     Backup,
-    /// SQL text on standard output (`.dump`).
+    /// SQL text, in the form of sqlite3's `.dump`.
     Dump,
 }
 
@@ -57,32 +58,44 @@ pub struct SecretFile {
     pub bytes: Zeroizing<Vec<u8>>,
 }
 
+/// Who makes the dump.
+#[derive(Debug)]
+pub enum How {
+    /// The dump tool of the engine, or the command of the user.
+    Program(ProcSpec),
+    /// The SQLite of this program writes the file as SQL text.
+    SqliteText { database: PathBuf },
+    /// The SQLite of this program copies the file, and the copy is uploaded.
+    SqliteCopy { database: PathBuf, copy: PathBuf },
+}
+
 /// How to run one dump.
 pub struct DumpPlan {
     pub engine: String,
     /// What the bytes are: `pgdump`, `sql`, `sqlite`, `archive`, `rdb`, or the word of a command.
     pub kind: String,
-    pub spec: ProcSpec,
+    pub how: How,
     pub secret_files: Vec<SecretFile>,
     /// A tool that writes a file, not standard output: the file it writes.
     pub output_file: Option<PathBuf>,
     /// Prints the version of the tool; `None` when there is nothing to ask.
     pub probe: Option<ProcSpec>,
-    /// What a whole dump of the tool ends with, for a tool that ends well after a dump it broke off.
-    pub ends_with: Option<&'static str>,
-    /// Asked about the file the tool wrote: a whole one answers `ok` ([`super::backup`] says what
-    /// becomes of another).
-    pub check: Option<ProcSpec>,
 }
 
 impl std::fmt::Debug for DumpPlan {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("DumpPlan")
-            .field("engine", &self.engine)
-            .field("kind", &self.kind)
-            .field("program", &self.spec.program)
-            .field("args", &self.spec.args)
-            .field("env_names", &self.spec.env.iter().map(|(n, _)| n.as_str()).collect::<Vec<_>>())
+        let mut shown = f.debug_struct("DumpPlan");
+        shown.field("engine", &self.engine).field("kind", &self.kind);
+        match &self.how {
+            // The values of the variables stay out: one of them is a password.
+            How::Program(spec) => shown
+                .field("program", &spec.program)
+                .field("args", &spec.args)
+                .field("env_names", &spec.env.iter().map(|(n, _)| n.as_str()).collect::<Vec<_>>()),
+            How::SqliteText { database } => shown.field("database", database),
+            How::SqliteCopy { database, copy } => shown.field("database", database).field("copy", copy),
+        };
+        shown
             .field("secret_files", &self.secret_files.iter().map(|s| &s.path).collect::<Vec<_>>())
             .field("output_file", &self.output_file)
             .finish_non_exhaustive()
@@ -132,32 +145,6 @@ pub(super) fn plain_name(what: &str, value: &str) -> Result<(), Failure> {
         return Err(refuse(what, "it holds a space, a quote, a backslash, an @ or a control character"));
     }
     Ok(())
-}
-
-/// Whether all that sqlite3's check of a file `said` is about rows that break a rule of their table (a
-/// NULL where the table says NOT NULL by now): the file itself is whole.
-#[must_use]
-pub fn only_rows_break_rules(said: &str) -> bool {
-    !said.is_empty()
-        && said
-            .lines()
-            .all(|line| line.contains(" value in ") || line.starts_with("CHECK constraint failed in "))
-}
-
-/// Whether sqlite3's `error` about a "malformed database schema" is that it does not know the words of the
-/// schema: the program of the database has a newer SQLite (a STRICT table). The file is whole, and this
-/// sqlite3 cannot say so. A wrong root page or an index without its table is damage.
-#[must_use]
-pub fn schema_is_newer(error: &str) -> bool {
-    error.contains("malformed database schema") && ["syntax error", "unknown table option"].iter().any(|why| error.contains(why))
-}
-
-/// Whether this `sqlite3 --version` has no `-safe`, which came with 3.37 (November 2021). With it the shell runs no program and
-/// touches no other file, whatever stands in a dump or in a database that somebody else made.
-#[must_use]
-pub fn is_before_safe_mode(version: &str) -> bool {
-    let mut numbers = version.split(['.', ' ']).map(str::parse::<u32>);
-    matches!((numbers.next(), numbers.next()), (Some(Ok(major)), Some(Ok(minor))) if (major, minor) < (3, 37))
 }
 
 /// Whether `arg` is the short flag that carries a password for the tool of `engine`: `-pSECRET` of
@@ -306,12 +293,28 @@ fn check_run(extra: &[String]) -> Result<(), Failure> {
     Ok(())
 }
 
-/// Arguments after `--` must not carry a password, in any form the tool of `engine` reads.
+/// No tool is started for SQLite, so there is nobody to take an argument after `--`.
+fn nothing_extra(what: &str, extra: &[String]) -> Result<(), Failure> {
+    if extra.is_empty() {
+        return Ok(());
+    }
+    let shown: String = extra.join(" ").chars().filter(|c| !c.is_control()).take(200).collect();
+    Err(refuse(
+        what,
+        &format!("azdrive reads the file itself now, and no sqlite3 is started that could take arguments. Remove this from the end of the command: -- {shown}"),
+    ))
+}
+
+/// Arguments after `--` must not carry a password, in any form the tool of `engine` reads. For sqlite
+/// there are none.
 ///
 /// # Errors
 ///
-/// A usage failure (64) that names the flag to use.
+/// A usage failure (64) that names the flag to use, or what to remove.
 pub fn check_extra(engine: &str, extra: &[String]) -> Result<(), Failure> {
+    if engine == "sqlite" {
+        return nothing_extra("backup db sqlite", extra);
+    }
     for arg in extra {
         let lower = arg.to_ascii_lowercase();
         // In `redis://NAME@host` the name is a password.
@@ -355,50 +358,48 @@ pub(super) fn pgpass_escape(value: &str) -> String {
     value.replace('\\', "\\\\").replace(':', "\\:")
 }
 
-fn base_plan(engine: &'static str, kind: &'static str, program: &str, args: Vec<String>) -> DumpPlan {
+fn base_plan(engine: &'static str, kind: &'static str, tool: ProcSpec) -> DumpPlan {
     DumpPlan {
         engine: engine.to_string(),
         kind: kind.to_string(),
-        spec: ProcSpec {
-            program: program.to_string(),
-            args,
-            env: Vec::new(),
-        },
+        probe: Some(ProcSpec::new(&tool.program, &["--version"])),
+        how: How::Program(tool),
         secret_files: Vec::new(),
         output_file: None,
-        probe: Some(ProcSpec::new(program, &["--version"])),
-        ends_with: None,
-        check: None,
     }
 }
 
+/// `program` with these arguments, and nothing in its environment.
+fn tool(program: &str, args: Vec<String>) -> ProcSpec {
+    ProcSpec { program: program.to_string(), args, env: Vec::new() }
+}
+
 fn postgres(o: &DbOptions) -> Result<DumpPlan, Failure> {
-    let mut plan;
+    let (kind, program);
+    let mut args;
+    let mut env = Vec::new();
+    let mut secret_files = Vec::new();
     if o.all {
-        plan = base_plan("postgres", "sql", "pg_dumpall", vec!["--no-password".to_string()]);
+        (kind, program) = ("sql", "pg_dumpall");
+        args = vec!["--no-password".to_string()];
     } else {
         let database = o.database.as_deref().ok_or_else(|| {
             refuse("backup db postgres", "name the database, or give --all for every database")
         })?;
         plain_name("the database", database)?;
-        plan = base_plan(
-            "postgres",
-            "pgdump",
-            "pg_dump",
-            vec!["--format=custom".to_string(), "--no-password".to_string()],
-        );
-        plan.spec.args.push(format!("--dbname={database}"));
+        (kind, program) = ("pgdump", "pg_dump");
+        args = vec!["--format=custom".to_string(), "--no-password".to_string(), format!("--dbname={database}")];
     }
     if let Some(host) = &o.host {
         plain_name("--host", host)?;
-        plan.spec.args.push(format!("--host={host}"));
+        args.push(format!("--host={host}"));
     }
     if let Some(port) = port_text(o.port) {
-        plan.spec.args.push(format!("--port={port}"));
+        args.push(format!("--port={port}"));
     }
     if let Some(user) = &o.user {
         plain_name("--user", user)?;
-        plan.spec.args.push(format!("--username={user}"));
+        args.push(format!("--username={user}"));
     }
     if let Some(password) = &o.password {
         let line = format!(
@@ -407,10 +408,12 @@ fn postgres(o: &DbOptions) -> Result<DumpPlan, Failure> {
             pgpass_escape(password)
         );
         let file = secret_file(&o.work_dir, "pgpass", line);
-        plan.spec.env.push(("PGPASSFILE".to_string(), path_text(&file.path)));
-        plan.secret_files.push(file);
+        env.push(("PGPASSFILE".to_string(), path_text(&file.path)));
+        secret_files.push(file);
     }
-    plan.spec.args.extend(o.extra.iter().cloned());
+    args.extend(o.extra.iter().cloned());
+    let mut plan = base_plan("postgres", kind, ProcSpec { env, ..tool(program, args) });
+    plan.secret_files = secret_files;
     Ok(plan)
 }
 
@@ -456,7 +459,7 @@ fn mysql_like(o: &DbOptions, runner: &dyn Runner) -> Result<DumpPlan, Failure> {
         plain_name("the database", database)?;
         args.push(database.to_string());
     }
-    let mut plan = base_plan(engine, "sql", program, args);
+    let mut plan = base_plan(engine, "sql", tool(program, args));
     plan.secret_files = secret_files;
     Ok(plan)
 }
@@ -475,42 +478,20 @@ fn sqlite(o: &DbOptions) -> Result<DumpPlan, Failure> {
     if path.starts_with('-') || path.chars().any(char::is_control) {
         return Err(refuse("the database file", "it does not start with a dash and holds no control character"));
     }
-    match o.method {
-        Method::Dump => {
-            let mut args: Vec<String> = ["-readonly", "-bail", path, ".timeout 30000", ".dump"]
-                .iter()
-                .map(|a| (*a).to_string())
-                .collect();
-            args.extend(o.extra.iter().cloned());
-            let mut plan = base_plan("sqlite", "sql", "sqlite3", args);
-            // A locked or a damaged database ends the text with ROLLBACK, and sqlite3 with 0. With
-            // more commands after it, the text may end with anything.
-            plan.ends_with = o.extra.is_empty().then_some("COMMIT;");
-            Ok(plan)
-        }
-        Method::Backup => {
-            let out = o.work_dir.join("sqlite.db");
-            let text = path_text(&out);
-            if text.contains('\'') || text.contains('\n') {
-                return Err(refuse("the state folder", "its path holds a quote; set AZDRIVE_STATE_DIR to another folder"));
-            }
-            let mut args = vec![
-                "-readonly".to_string(),
-                "-bail".to_string(),
-                path.to_string(),
-                ".timeout 30000".to_string(),
-                format!(".backup '{text}'"),
-            ];
-            args.extend(o.extra.iter().cloned());
-            let mut plan = base_plan("sqlite", "sqlite", "sqlite3", args);
-            // `.backup` copies the pages as they are, the damaged ones too, and ends with 0.
-            // Not `-readonly`: the sqlite3 of a Mac opens no copy of a database in WAL mode so, and the
-            // copy is this run's own file.
-            plan.check = Some(ProcSpec::new("sqlite3", &["-list", "-noheader", &text, "PRAGMA quick_check"]));
-            plan.output_file = Some(out);
-            Ok(plan)
-        }
-    }
+    nothing_extra(&format!("backup db sqlite {path}"), &o.extra)?;
+    let database = PathBuf::from(path);
+    let (kind, how) = match o.method {
+        Method::Dump => ("sql", How::SqliteText { database }),
+        Method::Backup => ("sqlite", How::SqliteCopy { database, copy: o.work_dir.join("sqlite.db") }),
+    };
+    Ok(DumpPlan {
+        engine: "sqlite".to_string(),
+        kind: kind.to_string(),
+        how,
+        secret_files: Vec::new(),
+        output_file: None,
+        probe: None,
+    })
 }
 
 fn mongodb(o: &DbOptions) -> Result<DumpPlan, Failure> {
@@ -539,7 +520,7 @@ fn mongodb(o: &DbOptions) -> Result<DumpPlan, Failure> {
         }
     }
     args.extend(o.extra.iter().cloned());
-    let mut plan = base_plan("mongodb", "archive", "mongodump", args);
+    let mut plan = base_plan("mongodb", "archive", tool("mongodump", args));
     plan.secret_files = secret_files;
     Ok(plan)
 }
@@ -568,10 +549,11 @@ fn redis(o: &DbOptions) -> Result<DumpPlan, Failure> {
     args.extend(o.extra.iter().cloned());
     args.push("--rdb".to_string());
     args.push(text);
-    let mut plan = base_plan("redis", "rdb", "redis-cli", args);
+    let mut tool = tool("redis-cli", args);
     if let Some(password) = &o.password {
-        plan.spec.env.push(("REDISCLI_AUTH".to_string(), password.to_string()));
+        tool.env.push(("REDISCLI_AUTH".to_string(), password.to_string()));
     }
+    let mut plan = base_plan("redis", "rdb", tool);
     plan.output_file = Some(out);
     Ok(plan)
 }

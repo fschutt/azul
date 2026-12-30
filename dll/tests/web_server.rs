@@ -600,8 +600,7 @@ fn a_named_pipe_in_the_place_of_a_file_is_refused_at_once() {
     let files = Files::new("pipe");
     files.put(&long(&["example.test"], 1));
     std::fs::remove_file(files.key()).unwrap();
-    let made = Command::new("mkfifo").arg(files.key()).status().unwrap();
-    assert!(made.success());
+    azul_testroom::named_pipe(&files.key());
     let (tell, told) = std::sync::mpsc::channel();
     let (cert, key) = (files.cert(), files.key());
     std::thread::spawn(move || tell.send(WebTls::open(&cert, &key, unix_now()).err()));

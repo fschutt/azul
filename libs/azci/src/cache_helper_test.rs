@@ -357,9 +357,11 @@ fn a_host_that_is_down_costs_one_bounded_wait_and_then_the_helper_answers_at_onc
     assert!(began.elapsed() < Duration::from_secs(7), "{:?}", began.elapsed());
     assert_eq!(via.back_off_s(), Some(60), "{first}");
     let again = Instant::now();
-    let second = via.send(&get(&remote.url, "/v2/x", 2)).unwrap_err();
-    assert!(again.elapsed() < Duration::from_millis(500), "the helper answers at once: {:?}", again.elapsed());
-    assert!(second.contains("leaves it alone"), "{second}");
+    for _ in 0..60 {
+        let second = via.send(&get(&remote.url, "/v2/x", 2)).unwrap_err();
+        assert!(second.contains("leaves it alone"), "{second}");
+    }
+    assert!(again.elapsed() < Duration::from_secs(60), "the helper answers at once, and does not wait two seconds each time: {:?}", again.elapsed());
     assert!(via.back_off_s().is_some_and(|s| (1..=60).contains(&s)));
     let (stream, _) = connect(&paths, kind).unwrap();
     ask_to_end(stream);
