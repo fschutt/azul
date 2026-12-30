@@ -26,7 +26,7 @@ use std::{
 
 use azlin_client::{Client, Lost, NoLink, NotDone, Visitor, VisitsAs};
 use azlin_linkkit::{
-    list::{Need, Reading, Unpack, Unreadable},
+    list::{Need, Reading, SharedList, Unpack, Unreadable},
     request::SendBack,
     visit::{
         Asks, Files, Heard, Next, Over, Part, Program, Question, Shown, Stop, Visit, GO_ON_AFTER,
@@ -259,9 +259,20 @@ impl LinkVisit {
         unpack: &dyn Unpack,
     ) -> Result<(), NoFile> {
         let list = self.files().map(|files| Arc::clone(&files.list));
-        let mut reading = list
-            .and_then(|list| Reading::new(list, at))
-            .ok_or(NoFile::NotThere)?;
+        self.read_of(&list.ok_or(NoFile::NotThere)?, at, out, unpack)
+    }
+
+    // ---- inside ----
+
+    /// [`LinkVisit::read`] with the list that the caller has.
+    pub(super) fn read_of(
+        &mut self,
+        list: &Arc<SharedList>,
+        at: usize,
+        out: &mut dyn Write,
+        unpack: &dyn Unpack,
+    ) -> Result<(), NoFile> {
+        let mut reading = Reading::new(Arc::clone(list), at).ok_or(NoFile::NotThere)?;
         while let Some(need) = reading.needs() {
             let sealed = self.part(&need)?;
             out.write_all(&reading.give(&sealed, unpack)?)?;
@@ -269,7 +280,18 @@ impl LinkVisit {
         Ok(reading.end()?)
     }
 
-    // ---- inside ----
+    /// One piece of a file without a transform, for whoever reads it from the middle.
+    pub(super) fn piece_of(
+        &mut self,
+        list: &SharedList,
+        at: usize,
+        piece: usize,
+        unpack: &dyn Unpack,
+    ) -> Result<Zeroizing<Vec<u8>>, NoFile> {
+        let need = list.need(at, piece).ok_or(NoFile::NotThere)?;
+        let sealed = self.part(&need)?;
+        Ok(list.open_piece(at, piece, &sealed, unpack)?)
+    }
 
     pub(super) fn ways(&mut self) -> &mut dyn Carries {
         self.ways.as_mut()

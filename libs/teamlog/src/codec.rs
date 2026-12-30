@@ -25,12 +25,12 @@ use azlin_cbor::{decode, encode, Limits, Value};
 use azlin_policy::AdminQuorum;
 use azlin_regbase::written::{case, case_of, fields, group, parts};
 use azlin_regbase::{
-    CosignedBy, NotRead, PasskeyId, PasskeyProof, Place, SealPublic, SignerId, SignerPublic,
-    StrongColumns, Way, Written,
+    CosignedBy, NotRead, OwnNumber, PasskeyId, PasskeyProof, Place, SealPublic, SignerId,
+    SignerPublic, StrongColumns, Way, Written,
 };
 use azlin_seams::{
-    signing_input, AccountId, ByteCount, ChainSeq, DeviceId, Epoch, GroupId, Hash48, KeyId,
-    MemberId, MemberKind, RestoreEpoch, Stamp,
+    signing_input, AccountId, ByteCount, DeviceId, Epoch, GroupId, Hash48, KeyId, MemberId,
+    MemberKind, RestoreEpoch, Stamp,
 };
 
 use crate::account::AccountRandom;
@@ -193,11 +193,11 @@ macro_rules! from_regbase {
 }
 
 from_regbase! {
-    ChainSeq,
     DeviceId,
     GroupId,
     Hash48,
     MemberId,
+    OwnNumber,
     PasskeyId,
     Place,
     RestoreEpoch,
@@ -496,17 +496,37 @@ macro_rules! structs {
     };
 }
 
-structs! {
-    DecodedEntry {
-        account,
-        seq,
-        prev,
-        at,
-        epoch,
-        signer,
-        op,
-        names,
+/// Its own number is the only bare number of an entry in it.
+impl Part for DecodedEntry {
+    fn put(&self) -> Value {
+        group([
+            self.account.put(),
+            OwnNumber(self.seq).put(),
+            self.prev.put(),
+            self.at.put(),
+            self.epoch.put(),
+            self.signer.put(),
+            self.op.put(),
+            self.names.put(),
+        ])
     }
+
+    fn take(value: &Value) -> Result<Self, NotRead> {
+        let [account, seq, prev, at, epoch, signer, op, names] = fields(value)?;
+        Ok(DecodedEntry {
+            account: Part::take(account)?,
+            seq: OwnNumber::take(seq)?.0,
+            prev: Part::take(prev)?,
+            at: Part::take(at)?,
+            epoch: Part::take(epoch)?,
+            signer: Part::take(signer)?,
+            op: Part::take(op)?,
+            names: Part::take(names)?,
+        })
+    }
+}
+
+structs! {
     AppSpec {
         scopes,
         expires_at,

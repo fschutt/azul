@@ -75,6 +75,9 @@ fn waits_for_a_server(why: &Claimed<Refusal>) -> Option<&'static str> {
         WhyWait::NoRoomWhileAway => Some(
             "a storage server is away, and the others have no room for new files; it goes on when it is back",
         ),
+        WhyWait::Time => {
+            Some("the servers do not know the time right now; try again later")
+        }
         WhyWait::Uploads | WhyWait::Questions | WhyWait::Node => None,
     }
 }

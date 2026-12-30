@@ -71,7 +71,7 @@ fn the_server_speaks_as_the_app_of_the_file() {
     };
     assert_eq!(member, key().member);
     // the proof of a `hello` names the same app
-    let proof = account.session.me().hello(&exporter, Signs::Key(&account.key), &mut OsEntropy).unwrap();
+    let proof = renews.proves(&exporter).unwrap();
     let from = HelloFrom::App(key().member);
     verify_hello_proof(&from, &key().account, &exporter, &key().key.public().id(), None, &proof).unwrap();
 }

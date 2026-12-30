@@ -13,7 +13,7 @@ use azlin_seams::{ChainSeq, Hash48, RestoreEpoch};
 use crate::{
     ids::RecordNumber,
     time::LeaderTime,
-    written::{fields, group, hash_of_something, NotRead, Written},
+    written::{fields, group, hash_of_something, NotRead, OwnNumber, Written},
 };
 
 /// An entry of a team log or of a member list, and which history it belongs to. It stands in every
@@ -35,7 +35,7 @@ pub struct Place {
 impl Written for Place {
     fn to_value(&self) -> Value {
         group([
-            self.seq.to_value(),
+            OwnNumber(self.seq).to_value(),
             self.hash.to_value(),
             self.restores.to_value(),
         ])
@@ -44,7 +44,7 @@ impl Written for Place {
     fn from_value(value: &Value) -> Result<Self, NotRead> {
         let [seq, hash, restores] = fields(value)?;
         Ok(Place {
-            seq: Written::from_value(seq)?,
+            seq: OwnNumber::from_value(seq)?.0,
             hash: hash_of_something(hash)?,
             restores: Written::from_value(restores)?,
         })

@@ -3,7 +3,9 @@
 use std::collections::BTreeSet;
 
 use azlin_keys::strong::{person::WrapName, KeyBundle};
-use azlin_regbase::{document_verifier, CosignedBy, Cosigner, DocumentKey, Fits, Place, ReadList};
+use azlin_regbase::{
+    document_verifier, CosignedBy, Cosigner, DocumentKey, Fits, Place, ReadList, SignatureSet,
+};
 use azlin_seams::{AccountId, ChainSeq, DeviceId, Entropy, Hash48, RestoreEpoch, Span, Stamp};
 use azlin_teamlog::{
     admit, apply, canonical_of, check_change, entry_bytes, entry_hash, read_entry,
@@ -112,6 +114,37 @@ impl<'a> Inside<'a> {
         let entries = sign_all(Spot::after(&self.log)?, by, self.signs_at, orders, ent)?;
         Signed::tried(&self.log, entries, self.now)
     }
+
+    /// Signs beside somebody who is in no account yet: the entry with which `first` comes in, at the next place of the log and at
+    /// this moment. The answer names the place behind which it stands, the time in it, and the signatures.
+    ///
+    /// The new device makes the same entry from them and signs it itself. An entry with one other byte in it, or at another place,
+    /// has no signature of this device.
+    pub(super) fn beside(
+        &self,
+        first: DeviceId,
+        joins: Op,
+        ent: &mut dyn Entropy,
+    ) -> Result<(Place, Stamp, SignatureSet), NoEntry> {
+        let last = self.log.head().ok_or(NoEntry::Empty)?;
+        let behind = Place {
+            seq: last.seq,
+            hash: last.hash,
+            restores: self.log.tip().epoch(),
+        };
+        let spot = Spot::behind(self.log.account(), &behind)?;
+        let entry = spot.entry(Signer::Device(first), self.signs_at, joins)?;
+        let signatures = signs(&self.me.signing_key()?, &entry, ent)?;
+        Ok((behind, self.signs_at, signatures))
+    }
+}
+
+/// The signatures of a key under an entry.
+fn signs(key: &DocumentKey, entry: &[u8], ent: &mut dyn Entropy) -> Result<SignatureSet, NoEntry> {
+    let text = canonical_of(entry).ok_or(TooLong)?;
+    Ok(key
+        .sign(&TEAM_LOG_DOMAIN, text, ent)
+        .map_err(NoKeys::from)?)
 }
 
 /// Entries that are ready to be sent, and the log as it stands after them.
@@ -153,13 +186,9 @@ impl Signed {
         let mut entries = sign_all(Spot::after(log)?, by, now, vec![order], ent)?;
         let (device, key) = beside;
         for entry in &mut entries {
-            let text = canonical_of(entry.entry.as_bytes()).ok_or(TooLong)?;
-            let signatures = key
-                .sign(&TEAM_LOG_DOMAIN, text, ent)
-                .map_err(NoKeys::from)?;
             let cosigner = Cosigner {
                 by: CosignedBy::Device { device },
-                signatures,
+                signatures: signs(key, entry.entry.as_bytes(), ent)?,
             };
             entry.cosigners = List::new(vec![cosigner]).ok_or(TooLong)?;
         }
@@ -228,6 +257,16 @@ impl Spot {
         }
     }
 
+    /// The place behind `last`, for a device that cannot read the log yet.
+    pub(super) fn behind(account: AccountId, last: &Place) -> Result<Spot, NoEntry> {
+        Ok(Spot {
+            account,
+            seq: last.seq.next().ok_or(NoEntry::Full)?,
+            prev: last.hash,
+            epoch: last.restores,
+        })
+    }
+
     fn after(log: &TeamState) -> Result<Spot, NoEntry> {
         Ok(Spot {
             account: log.account(),
@@ -264,10 +303,7 @@ pub(super) fn sign_all(
     let mut signed = Vec::with_capacity(orders.len());
     for op in orders {
         let entry = spot.entry(signer, at, op)?;
-        let text = canonical_of(&entry).ok_or(TooLong)?;
-        let signatures = key
-            .sign(&TEAM_LOG_DOMAIN, text, ent)
-            .map_err(NoKeys::from)?;
+        let signatures = signs(key, &entry, ent)?;
         spot.seq = spot.seq.next().ok_or(NoEntry::Full)?;
         spot.prev = entry_hash(&entry);
         signed.push(TeamEntry {
