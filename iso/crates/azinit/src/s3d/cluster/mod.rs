@@ -563,6 +563,21 @@ impl Client {
         rpc::decode(&body).map_err(ClusterError::Decode)
     }
 
+    /// `/rpc/papers`: the operator's signed papers that the peer has and this server, with `have`, lacks. They come as the JSON that
+    /// AzCtl sends too, and are checked by [`crate::s3d::papers::Papers::take`].
+    pub async fn papers(
+        &self,
+        node: u64,
+        have: &super::papers::Have,
+    ) -> Result<super::papers::Bundle, ClusterError> {
+        let body = serde_json::to_vec(have).map_err(|e| ClusterError::Unsent(e.to_string()))?;
+        let (body, wait) = (Bytes::from(body), Duration::from_secs(10));
+        let answer = self
+            .send(node, Method::POST, "/rpc/papers", &[], body, wait)
+            .await?;
+        serde_json::from_slice(&answer).map_err(|e| ClusterError::Decode(e.to_string()))
+    }
+
     /// `/rpc/gc`: the leader time before which the peer's last clean sweep of the delete queues
     /// had seen every row (none: no clean sweep yet). An old release answers 404.
     pub async fn gc_swept(&self, node: u64) -> Result<Option<i64>, ClusterError> {

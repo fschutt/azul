@@ -6,9 +6,10 @@
 //! *Example.* Anna's laptop makes a request for her mails and puts the public half into the member list ([`azlin_spaces::FileRequest`]). A
 //! month later she gets a phone. It has the key of the space, and it opens the mails.
 //!
-//! **After a new key of the space the request keeps its key** until a manager writes another one into the list. Whoever was taken out knows
-//! the old key of the space, so he could open what is sealed to the old key of the request, and the storage does not give it to him. A
-//! device tries the keys of the space one after the other ([`secret_for`]).
+//! **The request keeps its key when the space gets a new one**, and for as long as it lives: files that are on their way are sealed to it. So a
+//! device tries the keys of the space one after the other ([`secret_for`]). Whoever was taken out knows the old key of the space. He could
+//! open what comes into the old request, and the storage does not give it to him. A manager who does not want to rely on the storage for
+//! that ends the request and makes another one.
 
 use azlin_regbase::{RequestId, SealPublic};
 use azlin_seams::SpaceId;

@@ -115,7 +115,7 @@ fn a_recovering_credential_lives_for_ten_minutes_at_most() {
 #[test]
 fn a_recovering_credential_stands_alone() {
     type Change = fn(&mut CredentialClaims);
-    let changes: [(&str, Change); 7] = [
+    let changes: [(&str, Change); 5] = [
         ("a space beside it", |c| {
             let scopes = vec![
                 Scope::Recovering,

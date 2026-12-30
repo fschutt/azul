@@ -13,6 +13,7 @@ use crate::events::{DerivedEvent, Effect};
 use crate::keys::{sweep_keys, KeySweep};
 use crate::store::{Overlay, PageLimit, RegistryRead};
 
+use super::sync::{sweep_sync, SyncSwept};
 use super::team_log::due::{settle_due, TeamsSettled};
 use super::{Broken, Entry};
 
@@ -41,6 +42,8 @@ pub struct Ticked {
     pub accounts: Part<AccountSweep>,
     /// Keys of the group whose time is over.
     pub keys: Part<KeySweep>,
+    /// Old heads, deleted objects, orders that waited and records that lie in a pack, whose time is over.
+    pub sync: Part<SyncSwept>,
 }
 
 /// The parts so far.
@@ -94,6 +97,8 @@ pub fn tick(
     let accounts = work.take(part)?;
     let part = sweep_keys(&work.seen, ctx);
     let keys = work.take(part)?;
+    let part = sweep_sync(&work.seen, ctx, cmd.limit);
+    let sync = work.take(part)?;
     Ok(Applied {
         changes: work.seen.into_changes(),
         events: work.events,
@@ -105,6 +110,7 @@ pub fn tick(
             invitations,
             accounts,
             keys,
+            sync,
         },
     })
 }

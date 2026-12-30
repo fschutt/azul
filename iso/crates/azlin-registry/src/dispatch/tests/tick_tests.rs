@@ -9,7 +9,7 @@ use crate::dispatch::{apply, Answer, Command};
 use crate::error::{ApplyError, StoreError};
 use crate::rows::DeviceState;
 use crate::store::{PageLimit, RegistryRead};
-use crate::testkit::{FaultyRead, Fixture};
+use crate::testkit::{settled_log, FaultyRead, Fixture};
 
 const ALL: TickCmd = TickCmd {
     limit: PageLimit::MAX,
@@ -18,7 +18,9 @@ const ALL: TickCmd = TickCmd {
 /// An account with a new phone that waits for one hour.
 fn waiting() -> (Fixture, DeviceId) {
     let mut fx = Fixture::personal();
-    let phone = fx.pending_device(fx.account, fx.owner, UnixTime::from_secs(TODAY + 3_600));
+    let end = UnixTime::from_secs(TODAY + 3_600);
+    let phone = fx.pending_device(fx.account, fx.owner, end);
+    fx.reg.seed(&[settled_log(fx.account, end)]);
     (fx, phone)
 }
 
