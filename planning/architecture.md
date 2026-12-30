@@ -967,12 +967,16 @@ signature backs it:
   signed map says how many are enough. Only then a program frees space, deletes a mail at the old provider or deletes
   the packs that it has packed anew.
 - **"Confirmed" says where the pieces are.** The answers of `pack_commit`, `head_set` and `request_upload` have the field
-  `pieces`: `Home` (all of them lie where the map puts them; with three servers or more, one may be lost), `OnTheWay`
-  (enough are written, the last ones are still being sent) or `Doubled` (a server is away, and the others hold more than
-  their share until the repair, 2.12). A program that wants to keep its own copy until `Home` asks again: the same write
-  once more, or
-  `object_verify`, whose answer `Whole` has the same field. The field is what a server says and no proof; for a pack the
-  signed receipts name the parts that each server holds, and the program believes the worse of the two.
+  `pieces`: `Home` (all of them lie where the map puts them) or `NotHome` (the last ones are still being sent, or a server
+  is away and the others hold more than their share until the repair, 2.12). Both say how many servers may be lost at
+  this moment without losing the data: none, one, two or three. A program that wants to keep its own copy longer asks
+  again: the same write once more, or `object_verify`, whose answer `Whole` has the same field. The field is what a server
+  says and no proof; for a pack the signed receipts name the parts that each server holds, and the program believes the
+  worse of the two.
+- **The same piece may lie on more than one server.** Receipts and the answer of `object_locate` may name it more than
+  once, each time with another server. What counts is how many different pieces are left.
+- **No room while a server is away** is a `retry_after` with a reason of its own. Nothing was confirmed, and the account
+  is not full.
 - **"There is nothing yet"** counts only together with a freshly signed head that says "never" (5.9).
 - **A signed time.** A device draws 32 random bytes and sends them with `ping`. The answer brings a time, signed by the
   metadata group over a hash tree that contains these bytes, so no older answer fits; one signature serves all who ask
