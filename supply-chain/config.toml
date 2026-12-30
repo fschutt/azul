@@ -1393,16 +1393,6 @@ version = "1.0.20"
 criteria = "safe-to-deploy"
 notes = "embedded engine, 2026-12-16, owner go"
 
-[[exemptions.dynasm]]
-version = "5.1.0"
-criteria = "safe-to-deploy"
-notes = "embedded engine, 2026-12-16, owner go"
-
-[[exemptions.dynasmrt]]
-version = "5.1.0"
-criteria = "safe-to-deploy"
-notes = "embedded engine, 2026-12-16, owner go"
-
 [[exemptions.eax]]
 version = "0.6.1"
 criteria = "safe-to-deploy"
@@ -3890,18 +3880,8 @@ version = "2.0.0"
 criteria = "safe-to-deploy"
 notes = "embedded engine, 2026-12-16, owner go"
 
-[[exemptions.proc-macro-error-attr3]]
-version = "3.1.1"
-criteria = "safe-to-deploy"
-notes = "embedded engine, 2026-12-16, owner go"
-
 [[exemptions.proc-macro-error2]]
 version = "2.0.1"
-criteria = "safe-to-deploy"
-notes = "embedded engine, 2026-12-16, owner go"
-
-[[exemptions.proc-macro-error3]]
-version = "3.1.1"
 criteria = "safe-to-deploy"
 notes = "embedded engine, 2026-12-16, owner go"
 

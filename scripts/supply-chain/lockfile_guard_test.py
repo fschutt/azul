@@ -602,7 +602,7 @@ class RefusedByName(unittest.TestCase):
             text = f'version = 4\n\n[[package]]\nname = "{name}"\nversion = "7.6.0"\nsource = "git+https://example.org/wasmer?rev=1#1"\n'
             rc, out = Cooldown(self, text, None).run()
             self.assertEqual(rc, 1, out)
-            self.assertIn(f"REFUSED: {name} 7.6.0", out)
+            self.assertIn(f"❌ {name} 7.6.0: ", out)
 
     def test_a_crate_of_another_name_passes(self):
         text = 'version = 4\n\n[[package]]\nname = "wasmer-compiler-cranelift"\nversion = "7.6.0"\nsource = "git+https://example.org/wasmer?rev=1#1"\n'
@@ -616,7 +616,9 @@ class RefusedByName(unittest.TestCase):
         names = [Path(name) for name in locks.split("\0") if name]
         self.assertIn(Path("Cargo.lock"), names)
         for name in names:
-            text = subprocess.run(["git", "show", f":{name}"], cwd=ROOT, capture_output=True, text=True, check=True).stdout
+            # a checkout of a part of the repository has the other locks in git only
+            text = ((ROOT / name).read_text(encoding="utf-8") if (ROOT / name).is_file()
+                    else subprocess.run(["git", "show", f":{name}"], cwd=ROOT, capture_output=True, text=True, check=True).stdout)
             found = set(re.findall(r'(?m)^name = "(.+)"$', text)) & set(refused)
             self.assertEqual(found, set(), f"{name}: {[refused[crate] for crate in sorted(found)]}")
 

@@ -433,7 +433,7 @@ def main() -> int:
     refused = refused_names(DENY_FILE)
     banned = [p for p in lock if p["name"] in refused]
     violations += [{"kind": "REFUSED", "crate": f'{p["name"]} {p["version"]}', "detail": refused[p["name"]]} for p in banned]
-    md.append(f"- **refused by name (deny.toml)**: {'❌ ' + str(len(banned)) if banned else '✅ none of ' + ', '.join(sorted(refused))}")
+    md.append(f"- **refused by name (deny.toml)**: {'❌ ' + '; '.join(f'{p["name"]} {p["version"]}: {refused[p["name"]]}' for p in banned) if banned else '✅ none of ' + ', '.join(sorted(refused))}")
 
     if "vendor" in checks:
         problems = verify_vendor(args.vendor, lock)
