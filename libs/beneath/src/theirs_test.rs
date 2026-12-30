@@ -11,7 +11,7 @@ use std::{
 
 use azul_testroom::Room as TempDir;
 
-use super::{Folder, Refused, Step, DEEPEST};
+use super::{Folder, Refused, Stands, Step, DEEPEST};
 use crate::Kind;
 
 /// The folder `own` with the folder `sub` in it, and the folder `other`. Each has a file `a` that says whose it is.
@@ -124,6 +124,27 @@ fn a_named_pipe_does_not_hold_whoever_opens_it() {
     assert!(std::process::Command::new("mkfifo").arg(dir.path().join("own/a.png")).status().unwrap().success());
     let own = Folder::open(&dir.path().join("own")).unwrap();
     assert!(matches!(own.read("a.png"), Err(Refused::Another)));
+}
+
+#[test]
+fn what_stands_at_a_name_is_opened_in_one_step_and_no_link_is_followed() {
+    let dir = two("theirs-stands");
+    let at = |name: &str| dir.path().join("own").join(name);
+    symlink(dir.path().join("other"), at("way")).unwrap();
+    assert!(std::process::Command::new("mkfifo").arg(at("pipe")).status().unwrap().success());
+    let own = Folder::open(&dir.path().join("own")).unwrap();
+    let Ok(Stands::Folder(sub)) = own.stands("sub") else { panic!("{:?}", own.stands("sub")) };
+    // the name gets another owner, and the folder that is open stays the one it was
+    fs::rename(at("sub"), at("aside")).unwrap();
+    symlink(dir.path().join("other"), at("sub")).unwrap();
+    let Ok(Stands::File(mut file, stat)) = sub.stands("a") else { panic!("{:?}", sub.stands("a")) };
+    let mut text = String::new();
+    file.read_to_string(&mut text).unwrap();
+    assert_eq!((text.as_str(), stat.kind), ("own", Kind::File));
+    assert!(matches!(own.stands("way"), Ok(Stands::Link(to)) if to == dir.path().join("other")));
+    assert!(matches!(own.stands("pipe"), Ok(Stands::Other)));
+    assert!(matches!(own.stands("gone"), Err(Refused::Missing)));
+    assert!(matches!(own.stands("sub/a"), Err(Refused::NoName)));
 }
 
 #[test]

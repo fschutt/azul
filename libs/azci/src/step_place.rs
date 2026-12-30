@@ -91,19 +91,6 @@ enum Kind {
     File,
 }
 
-/// Opens the name in an open folder. No program that azci starts gets the handle.
-#[cfg(unix)]
-pub(crate) fn open_in(folder: &std::fs::File, name: &std::ffi::CStr, flags: libc::c_int, mode: libc::c_uint) -> io::Result<std::fs::File> {
-    use std::os::fd::{AsRawFd, FromRawFd};
-    // SAFETY: an open folder and a C string that lives through the call.
-    let raw = unsafe { libc::openat(folder.as_raw_fd(), name.as_ptr(), flags | libc::O_CLOEXEC, mode) };
-    if raw < 0 {
-        return Err(io::Error::last_os_error());
-    }
-    // SAFETY: `raw` is a new descriptor that nothing else owns.
-    Ok(unsafe { std::fs::File::from_raw_fd(raw) })
-}
-
 /// An open folder, closed when it goes.
 #[cfg(unix)]
 struct Dir(libc::c_int);
