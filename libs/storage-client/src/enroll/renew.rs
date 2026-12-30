@@ -15,7 +15,7 @@ use azlin_wire::{
 };
 
 use super::{
-    entry::{Inside, NoEntry, WithKey},
+    entry::{Inside, NoEntry, Signed, WithKey},
     own_keys::{public_of, NoKeys},
     person::{all_wrapped, change_of, key_in, older_of, person_in, seal, way_for_log},
 };
@@ -173,7 +173,16 @@ pub fn new_ways(
 ) -> Result<TeamChange, NoEntry> {
     let member = inside.own()?.member;
     let signed = inside.sign(vec![set_of(&inside.log, &member, ways)?], ent)?;
-    let person = person_in(&signed.after, &member, inside.now)?;
+    with_her_key(inside, signed, ent)
+}
+
+/// These entries, and beside them the key of the person as it is, for every device and every way that she has after them.
+pub(super) fn with_her_key(
+    inside: &WithKey<'_>,
+    signed: Signed,
+    ent: &mut dyn Entropy,
+) -> Result<TeamChange, NoEntry> {
+    let person = person_in(&signed.after, &inside.own()?.member, inside.now)?;
     let older = older_of(&person);
     let envelopes = seal(inside, inside.stored, &person, inside.person, older, ent)?;
     change_of(signed.entries, envelopes, &person, Setting::Unset)

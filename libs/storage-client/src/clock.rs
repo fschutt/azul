@@ -86,6 +86,11 @@ impl Now {
         self.signed.group()
     }
 
+    /// The signed time and the clock that only runs forward, for a check of another crate that wants both.
+    pub(crate) const fn parts(&self) -> (GroupTime, Running) {
+        (self.signed, self.at)
+    }
+
     /// The document, when the group signed it a moment ago. Whoever gives a key to somebody needs that.
     ///
     /// # Errors

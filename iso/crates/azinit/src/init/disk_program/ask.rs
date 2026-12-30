@@ -214,7 +214,7 @@ impl Asked<'_> {
 
 /// The program after its start.
 #[derive(Debug)]
-enum Process {
+pub(in crate::init) enum Process {
     /// The main loop takes the exit of every child. This handle means the same process also after that, and never one that got its number later.
     Runs(OwnedFd),
     /// It has ended, and the main loop has taken its exit already. What it wrote still stands in the line.
@@ -225,7 +225,7 @@ enum Process {
 ///
 /// # Errors
 /// init gets no handle for it, for example because it has too many open. Its line breaks when this comes back, but nobody can end it.
-fn process_of(number: u32) -> io::Result<Process> {
+pub(in crate::init) fn process_of(number: u32) -> io::Result<Process> {
     let pid = i32::try_from(number)
         .ok()
         .and_then(Pid::from_raw)
@@ -240,7 +240,7 @@ fn process_of(number: u32) -> io::Result<Process> {
 }
 
 /// Ends a process and waits until it is gone, which a disk that hangs can hold up.
-fn end(process: &OwnedFd) {
+pub(in crate::init) fn end(process: &OwnedFd) {
     // drop: an error means that it has ended already
     let _ = pidfd_send_signal(process, Signal::KILL);
     let mut gone = [PollFd::new(process, PollFlags::IN)];
@@ -334,7 +334,7 @@ fn as_known(known: DiskHealth, said: DiskHealth) -> DiskHealth {
 }
 
 /// A text of the program, no longer than `most` letters and without the signs that move the cursor of a terminal.
-fn plain(text: &str, most: usize) -> String {
+pub(in crate::init) fn plain(text: &str, most: usize) -> String {
     text.chars()
         .take(most)
         .map(|letter| if letter.is_control() { ' ' } else { letter })

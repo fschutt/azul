@@ -6,8 +6,8 @@ use azlin_proto::contract4::native::Status;
 use azlin_seams::{Hash48, RestoreEpoch, Stamp};
 use azlin_sync_node::{Order, What, WhichLog};
 use azlin_wire::ids::{Again, HeadHash, HeadNumber, Named};
-use azlin_wire::values::{Setting, ShardCount, Switch};
-use azlin_wire::verbs::{MayLose, Pieces, Restoring, Returned, Returns};
+use azlin_wire::values::{Amount, Setting, ShardCount, Switch};
+use azlin_wire::verbs::{MayLose, Pieces, Restored, Restoring, Returned, Returns};
 
 use super::super::log::tests::{sent, signed, text};
 use super::super::test_bed::*;
@@ -78,6 +78,35 @@ async fn a_restore_that_the_operator_did_not_sign_orders_nothing() {
     let got = bed.ask(&laptop, ask, &paper.encode().unwrap()).await;
     assert_eq!(got.status(), Status::BadRequest);
     assert!(bed.desk.sync_orders().is_empty());
+}
+
+/// A space has more objects than one order looks at. RED when the client hears "done" after the first step, when it hears of a fault although the restore
+/// goes on, or when the server asks the group for longer than the client waits.
+#[tokio::test]
+async fn a_restore_in_steps_is_asked_for_until_it_is_done() {
+    let outcome = Restored::Missing {
+        count: Amount::of(3),
+    };
+    let steps = |goes_on: usize| {
+        let mut left = vec![SyncReply::GoesOn; goes_on];
+        left.insert(0, SyncReply::Restored(RestoreAsOfAnswer { outcome }));
+        left
+    };
+    let now = Instant::now();
+
+    let mut left = steps(3);
+    let mut said = || std::future::ready(Ok(left.pop().expect("nobody asks after the end")));
+    let end = now + std::time::Duration::from_secs(3_600);
+    let answer = to_its_end(end, &mut said).await.expect("the last step");
+    assert_eq!(answer.outcome, outcome);
+    assert!(left.is_empty());
+
+    let mut left = steps(3);
+    let mut said = || std::future::ready(Ok(left.pop().expect("one more step")));
+    let late = to_its_end(now, &mut said).await.err();
+    let wait = Span::secs(1);
+    assert_eq!(late, Some(NoSync::BeingSetBack { wait }.into()));
+    assert_eq!(left.len(), 3, "it asked again although the time was over");
 }
 
 async fn looks(bed: &Bed, guest: &super::super::session::Guest, names: &[&ObjectName]) -> Got {
