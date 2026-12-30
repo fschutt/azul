@@ -243,10 +243,10 @@ async fn nobody_hears_that_a_device_is_out_before_it_stands_beside_the_copies() 
     let change = next(&mut office, |company| {
         company.takes_out_device(ALICE, PHONE)
     });
-    assert_eq!(office.takes_out(&change).await.waits(), WhyWait::NotNow);
+    assert_eq!(office.takes_out(&change).await.waits(), WhyWait::Node);
     assert_eq!(office.orders().len(), 1, "the entry counts");
     office.reads_on();
-    assert_eq!(office.takes_out(&change).await.waits(), WhyWait::NotNow);
+    assert_eq!(office.takes_out(&change).await.waits(), WhyWait::Node);
 
     office.bed.desk.around().copy_answers = true;
     let added = office.takes_out(&change).await.done::<EntryAdded>();
