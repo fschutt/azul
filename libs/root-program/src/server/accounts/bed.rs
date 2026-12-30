@@ -43,6 +43,11 @@ pub const BEN: &str = "AAAAC3NzaC1lZDI1NTE5AAAAIAICAgICAgICAgICAgICAgICAgICAgICA
 pub const OURS: u32 = 4711;
 pub const BENS_NUMBER: u32 = 54_321;
 
+/// Where the list of what was stopped is, for an account with this login and Clara's number.
+pub fn claras_list(login: &str) -> String {
+    format!("/var/lib/azlin-root/ended/{}-{}.json", claras_number(), &azlin_orders::Digest::of(login.as_bytes()).to_string()[..16])
+}
+
 pub fn claras_number() -> u32 {
     match kernel::user() {
         0 => 1001,

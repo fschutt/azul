@@ -4,7 +4,7 @@ use azlin_known::Why;
 use azlin_orders::testing::HOSTILE;
 
 use super::{
-    bed::{claras_number, login, print, Bed, Unit, APP, BEN, BENS_NUMBER, CLARA, OURS},
+    bed::{claras_list, claras_number, login, print, Bed, Unit, APP, BEN, BENS_NUMBER, CLARA, OURS},
     *,
 };
 use crate::{
@@ -73,8 +73,16 @@ fn a_look_says_what_it_could_not_read() {
     assert_eq!((ben.keys.len(), &ben.unread), (0, &vec!["/home/ben/.ssh/authorized_keys".into()]));
     let ways = [OtherWay::Command("/usr/bin/keys %u".into()), OtherWay::Authority("/etc/ssh/ca.pub".into()), OtherWay::Match("Match User anna Address 10.0.0.0/8".into())];
     assert_eq!(found.other_ways, Seen::Known(BTreeSet::from(ways)));
-    // another file has more settings, and this program does not read it
-    bed.owned.bed.put("/etc/ssh/sshd_config", "Include /srv/more.conf\n");
+    // a file that is named by itself is read, also through a link as on Fedora, and one that is not there is passed over as sshd does it
+    bed.owned.bed.put("/etc/ssh/sshd_config", "Include /etc/ssh/Policy.config more.conf /etc/ssh/gone.conf\n");
+    bed.owned.bed.put("/etc/ssh/policy.txt", "Match Address 10.0.0.0/8\n");
+    bed.owned.bed.put("/etc/ssh/more.conf", "Include /etc/ssh/more.conf\nMatch Host x\n");
+    std::os::unix::fs::symlink("/etc/ssh/policy.txt", bed.at("/etc/ssh/Policy.config")).unwrap();
+    let matches = ["Match Address 10.0.0.0/8", "Match Host x"].map(|line| OtherWay::Match(line.into()));
+    let Seen::Known(found) = looked(&bed).other_ways else { panic!("every file can be read") };
+    assert!(matches.iter().all(|line| found.contains(line)), "{found:?}");
+    // which files a pattern names is not worked out here
+    bed.owned.bed.put("/etc/ssh/sshd_config", "Include /srv/*.conf\n");
     assert_eq!(looked(&bed).other_ways, Seen::NotKnown);
 }
 
@@ -315,8 +323,8 @@ fn an_end_that_is_refused_changes_nothing() {
     bed.server.fails.borrow_mut().insert("systemctl list-unit-files");
     assert_eq!(bed.no(end("clara")), No::Runs);
     bed.server.fails.borrow_mut().clear();
-    // the list of what is stopped belongs to an account that had this number before, or a person changed it
-    let list = format!("/var/lib/azlin-root/ended/{}.json", claras_number());
+    // a person changed the list of what is stopped
+    let list = claras_list("clara");
     bed.place().make_folder(Path::new("/var/lib/azlin-root/ended"), 0o700).unwrap();
     for text in [r#"{"login":"anna","units":[],"lingers":"no","files":[]}"#, "{}"] {
         bed.owned.bed.put(&list, text);
