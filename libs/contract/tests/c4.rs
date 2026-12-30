@@ -1497,10 +1497,9 @@ const NOT_SIGNED: &[(&str, &str)] = &[
         "hash: what a row of the tree over a team says",
     ),
     (
-        "azlin-erased-v1",
-        "file: the journal of the accounts that are erased",
+        "azlin-journal-v2",
+        "hash: over the journal of who was erased or taken out",
     ),
-    ("azlin-erased-journal-v1", "hash: over that journal"),
     (
         "azlin-link-message-v1",
         "hash: the mark by which a message to a link is known again",
