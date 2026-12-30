@@ -26,6 +26,7 @@
 //! | [`erase_rows`] | `EraseRow`: the journal of deletions, how far each one is, and the spaces that have to stay |
 //! | [`entries`] | `EntryRow`: the entries of the team log and of the member lists, as they were signed |
 //! | [`space_rows`] | `SpaceRowOf`: what a space is now, who may do what in it, and its wrapped keys |
+//! | [`damaged`] | `Called`: what stands beside a wrapped key that does not open, and what can take its place |
 //! | [`team_rows`] | `TeamRowOf`: the wrapped keys of persons and groups, the notes for new devices, the ways back |
 //! | [`share_rows`] | `ShareRowOf`: the links and the file requests of an account, and the files that came in |
 //! | [`said`] | `Said`: a question of azlin/1 with its bytes, for a row and for an order |
@@ -70,6 +71,7 @@ pub mod store;
 pub mod apply;
 mod as_guest;
 pub mod cluster_rows;
+pub mod damaged;
 pub mod digest;
 pub mod dump;
 pub mod entries;
@@ -103,6 +105,7 @@ pub use azlin_regbase as base;
 pub use apply::{refusal_defects, Applied, ApplyCtx, Class, Code, Refusal, Sure, TimeNotAgreed};
 pub use cluster_rows::{RevokedKeys, TakenMap};
 pub use columns::{Column, ColumnKind, TimeKind, REGISTRY_COLUMNS};
+pub use damaged::Called;
 pub use digest::{account_digest, registry_digest};
 pub use dump::{dump_account, load_dump, AccountDump, DUMP_MAGIC};
 pub use entries::{
