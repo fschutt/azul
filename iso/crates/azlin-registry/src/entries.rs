@@ -32,6 +32,10 @@ pub const ENTRIES_PAGE_MOST: usize = 32;
 
 /// The domain of [`entries_digest`].
 const ENTRIES_DOMAIN: &str = "azlin-account-entries-v1";
+/// The first byte of a part of [`entries_digest`] that is an entry. Without it an entry could read like the mark of a log.
+const AN_ENTRY: u8 = 1;
+/// The first byte of a part that is the mark of a log.
+const A_MARK: u8 = 2;
 
 /// The domain of [`LogMark::run`].
 const RUN_DOMAIN: &str = "azlin-registry-log-mark-v1";
@@ -325,6 +329,9 @@ where
 ///
 /// It is not a part of [`account_digest`](crate::digest::account_digest), so an account without entries keeps the hash that it had.
 ///
+/// The mark of a log without an entry is not in it. There is one only while an account is erased: the entries of a folder go in one step and
+/// their mark in a later one. How far that work has come is a row of its own, and that one is hashed.
+///
 /// # Errors
 ///
 /// A failed read, or a page that does not go on where the one before ended.
@@ -350,6 +357,7 @@ pub fn entries_digest<R: RegistryRead + ?Sized>(
                 }
             }
             let mut w = Writer::new();
+            w.u8(AN_ENTRY);
             row.put(&mut w);
             hash.part(w.as_bytes());
         }
@@ -374,6 +382,7 @@ fn hash_mark<R: RegistryRead + ?Sized>(
     hash: &mut Hash48Writer,
 ) -> Result<(), StoreError> {
     let mut w = Writer::new();
+    w.u8(A_MARK);
     r.log_mark(account, log)?.put(&mut w);
     hash.part(w.as_bytes());
     Ok(())

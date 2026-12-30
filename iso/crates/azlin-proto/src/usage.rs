@@ -5,7 +5,7 @@
 //! names no bucket; `bucket_frozen` holds a read-only bucket's bytes sealed to its block); the
 //! token server sees one bucket's figure only when its owner asks for the move.
 
-use crate::keys::{ed, Seed};
+use crate::keys::{ed, HasStoreKeys};
 use crate::rowsig::Msg;
 
 /// HeadBucket's header with the node's [`UsageProof`] (`<node id>.<at>.<held>.<signature>`),
@@ -76,8 +76,8 @@ impl UsageProof {
 
     /// The header value, signed with the node's identity.
     #[must_use]
-    pub fn header(&self, seed: &Seed) -> String {
-        let sig = ed::sign_b64(&seed.identity(), &self.msg());
+    pub fn header(&self, by: &impl HasStoreKeys) -> String {
+        let sig = ed::sign_b64(&by.store_keys().identity(), &self.msg());
         match self.retained {
             None => format!("{}.{}.{}.{sig}", self.node_id, self.at, self.held),
             Some(r) => format!("{}.{}.{}.{r}.{sig}", self.node_id, self.at, self.held),

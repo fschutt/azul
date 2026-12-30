@@ -1,0 +1,15 @@
+# row: time-of-the-group
+# why: the entry says that the servers agree on its time, whatever the clocks say
+# killers: azinit:s3d::seal_tests::the_leader_s_seal_writes_the_time_of_the_group_and_whether_it_is_agreed
+# replay: iso/scripts/mutants.sh --patch iso/mutants/TIME-SEAL-SAYS-AGREED.patch   (apply: git apply from the repository root; undo: git apply -R)
+--- a/iso/crates/azinit/src/s3d/mod.rs
++++ b/iso/crates/azinit/src/s3d/mod.rs
+@@ -4325,7 +4325,7 @@
+         }
+     }
+     let at = v.now;
+-    req.stamp(at, v.sure);
++    req.stamp(at, Sure::Agreed);
+     // a write through a share fits the cap its signed grant names; a share revoked or
+     // read-only meanwhile writes nothing (S14)
+     if let RaftRequest::Charged {
