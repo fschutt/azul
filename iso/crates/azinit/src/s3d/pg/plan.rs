@@ -46,9 +46,9 @@ pub struct View {
     /// or has no power. What lies on them comes back with them. In the first minutes in which a whole datacenter is
     /// dark its disks are here and not yet in `away`, because the writers do not go around it yet.
     quiet: BTreeMap<DiskId, Quiet>,
-    /// Where the map puts every group when nobody is counted out: the seats that the quiet disks had. `None`: that
-    /// is the same as `homes`.
-    seats: Option<Vec<Option<Placement>>>,
+    /// `homes` and `earlier` as they are when nobody is counted out: the seats that the quiet disks had. `None`: they
+    /// are the same.
+    seats: Option<Vec<Vec<Option<Placement>>>>,
     /// Which server each disk is on.
     owner: HashMap<DiskId, ServerId>,
     /// A fingerprint of the epoch, the placements and the away set: when it changes, the work
@@ -125,6 +125,29 @@ fn layout(placer: &Placer) -> Vec<Option<Placement>> {
     (0..PG_COUNT).map(|pg| placer.place(pg).ok()).collect()
 }
 
+/// The layouts before the one of `map`: those of the maps in `earlier`, and that of `map` with its draining disks
+/// still in. The disks in `out` have no seat in them.
+fn older(
+    map: &ClusterMap,
+    earlier: &[Arc<ClusterMap>],
+    out: &OutSet,
+) -> Vec<Vec<Option<Placement>>> {
+    let mut layouts = Vec::new();
+    for m in earlier.iter().filter(|m| m.epoch < map.epoch) {
+        layouts.push(layout(&Placer::with_out(m, out)));
+    }
+    if map.disks.iter().any(|d| d.state == DiskState::Draining) {
+        let mut seats = map.clone();
+        for d in seats.disks.iter_mut() {
+            if d.state == DiskState::Draining {
+                d.state = DiskState::In;
+            }
+        }
+        layouts.push(layout(&Placer::with_out(&seats, out)));
+    }
+    layouts
+}
+
 impl View {
     /// The view of `map` for server `me` under the overlay `entries` at `now`; `earlier` are the
     /// maps of the epochs before it whose groups may not have settled; `draining` the disks the
@@ -147,19 +170,7 @@ impl View {
         let skip: OutSet = liveness::skip_set(&map, entries.iter(), now);
         let placer = Placer::with_out(&map, &out);
         let homes = layout(&placer);
-        let mut layouts = Vec::new();
-        for m in earlier.iter().filter(|m| m.epoch < map.epoch) {
-            layouts.push(layout(&Placer::with_out(m, &out)));
-        }
-        if map.disks.iter().any(|d| d.state == DiskState::Draining) {
-            let mut seats = (*map).clone();
-            for d in seats.disks.iter_mut() {
-                if d.state == DiskState::Draining {
-                    d.state = DiskState::In;
-                }
-            }
-            layouts.push(layout(&Placer::with_out(&seats, &out)));
-        }
+        let layouts = older(&map, earlier, &out);
         let owner: HashMap<DiskId, ServerId> = map.disks.iter().map(|d| (d.id, d.server)).collect();
         let mut away = BTreeSet::new();
         let mut quiet = BTreeMap::new();
@@ -194,7 +205,12 @@ impl View {
                 quiet.insert(d.id, since);
             }
         }
-        let seats = (!out.is_empty() && !quiet.is_empty()).then(|| layout(&Placer::new(&map)));
+        let seats = (!out.is_empty() && !quiet.is_empty()).then(|| {
+            let nobody = OutSet::default();
+            let mut seats = vec![layout(&Placer::new(&map))];
+            seats.extend(older(&map, earlier, &nobody));
+            seats
+        });
         let mut h = blake3::Hasher::new();
         h.update(&map.epoch.to_le_bytes());
         for p in &homes {
@@ -262,9 +278,11 @@ impl View {
     /// Only the disk where the map wants the shard counts, now or under an earlier map. A substitute may have it
     /// too, and with that guess a chunk would count as "comes back" that nobody has any more.
     pub fn behind(&self, pg: u32, pos: usize, written_at: i64, now: i64) -> Behind {
-        let layouts = [self.seats.as_ref().unwrap_or(&self.homes)];
-        let layouts = layouts.into_iter().chain(&self.earlier);
-        let seats = layouts.filter_map(|layout| {
+        let layouts: Vec<&Vec<Option<Placement>>> = match &self.seats {
+            Some(seats) => seats.iter().collect(),
+            None => std::iter::once(&self.homes).chain(&self.earlier).collect(),
+        };
+        let seats = layouts.into_iter().filter_map(|layout| {
             let placed = layout.get(pg as usize)?.as_ref()?;
             self.quiet.get(placed.disks.get(pos)?)
         });

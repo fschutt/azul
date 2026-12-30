@@ -259,6 +259,8 @@ pub async fn heal_pg(cx: &Ctx<'_>, pg: u32) -> Healed {
     let mut stopped = false;
     // whether every holder said what it has, as far as the walk has come
     let mut all_answered = true;
+    // whether every home was listed to its end
+    let mut all_listed = true;
     let holders = cx.view.holders(pg);
     let homes: Vec<Option<DiskId>> = (0..SHARDS).map(|p| cx.view.home(pg, p)).collect();
     let mut cursors: Vec<Cursor> = holders
@@ -280,11 +282,15 @@ pub async fn heal_pg(cx: &Ctx<'_>, pg: u32) -> Healed {
         let mut failed_home = None;
         for c in cursors.iter_mut() {
             if let Err(e) = c.fill(cx.members, pg).await {
-                // a home that cannot be listed would look empty: nothing of this group is
-                // rebuilt until it answers again
                 if homes.contains(&Some(c.disk)) {
-                    failed_home = Some(e);
-                    break;
+                    // a home that cannot be listed would look empty: nothing of this group is
+                    // rebuilt until it answers again. Who only counts goes on with the others: a
+                    // chunk that they do not have is one about which this home owes an answer
+                    if cx.repair {
+                        failed_home = Some(e);
+                        break;
+                    }
+                    all_listed = false;
                 }
                 out.error(e);
                 all_answered = false;
@@ -382,7 +388,7 @@ pub async fn heal_pg(cx: &Ctx<'_>, pg: u32) -> Healed {
             disks.join(", ")
         ));
     }
-    out.listed = !stopped && !cx.stop.load(Ordering::Relaxed);
+    out.listed = all_listed && !stopped && !cx.stop.load(Ordering::Relaxed);
     out
 }
 
@@ -604,11 +610,16 @@ fn rest_of(
     let Some(written_at) = written.min() else {
         return Rest::NotAsked;
     };
+    // the home of a missing shard was asked for it, and perhaps it did not answer
+    let answered = n.missing.iter().all(|pos| {
+        let home = cx.view.home(pg, usize::from(*pos));
+        home.is_none_or(|home| held.contains_key(&(home, key(pg, n.chunk, *pos))))
+    });
     let has = |pos: usize| n.present.iter().any(|(_, p)| usize::from(*p) == pos);
     let missing = (0..SHARDS).filter(|pos| !has(*pos));
     let behind = missing.map(|pos| cx.view.behind(pg, pos, written_at, cx.now));
     let behind: Vec<Behind> = behind.collect();
-    rest(usize::from(n.have), &behind, all_answered)
+    rest(usize::from(n.have), &behind, all_answered && answered)
 }
 
 /// What one chunk's rebuild did.

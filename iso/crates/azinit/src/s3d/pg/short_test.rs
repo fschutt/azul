@@ -13,7 +13,7 @@ const HOUR: i64 = 3_600;
 
 /// A server with 14 disks of which 13 and 14 are not there when it starts, and nobody knows why. They count as quiet
 /// from the first pass on.
-fn two_disks_quiet() -> Stage0 {
+pub(super) fn two_disks_quiet() -> Stage0 {
     let mut s = Stage0::new();
     let mut map = map12();
     for id in [13, 14] {
@@ -31,7 +31,7 @@ fn two_disks_quiet() -> Stage0 {
 }
 
 /// A chunk with homes on both quiet disks. Its positions there, and the four others.
-fn over_the_quiet_ones(s: &Stage0) -> (Chunk, [u8; 2], [u8; 4]) {
+pub(super) fn over_the_quiet_ones(s: &Stage0) -> (Chunk, [u8; 2], [u8; 4]) {
     for n in 0..100_000 {
         let c = chunk(n);
         let disks = s.placement(c.pg).disks;
@@ -197,6 +197,26 @@ fn the_only_server_of_a_datacenter_has_what_was_written_before_it_went() {
     assert_eq!(broken.behind(7, there, now - HOUR, now), Behind::Nobody);
 }
 
+/// The view of a map with a disk that drains, which is quiet for 20 minutes and counts as out by now. What it had
+/// before is still on it. RED when the seats of before are placed without it: the operator then reads that he needs
+/// the off-site copy, and the server only has to come back.
+#[test]
+fn a_draining_disk_that_is_quiet_still_has_its_old_seats() {
+    let mut map = map12();
+    let homes = Placer::new(&map).place(7).unwrap().disks;
+    map.disks[homes[2] as usize - 1].state = DiskState::Draining;
+    let now = 4_000_000_000;
+    let down = Liveness::Down {
+        since: now - 1_200,
+        io_errors: false,
+    };
+    let entries = [(Subject::Disk(homes[2]), down)];
+    let none = BTreeSet::new();
+    let view = View::build(Arc::new(map), 1, &entries, UnixSecs::new(now), &[], &none);
+    assert!(view.away.contains(&homes[2]), "setup: it is out");
+    assert_eq!(view.behind(7, 2, now - HOUR, now), Behind::Quiet);
+}
+
 #[test]
 fn four_pieces_have_to_come_together() {
     use Behind::{LongQuiet, Nobody, Quiet};
@@ -243,10 +263,11 @@ fn of_two_looks_the_one_with_a_loss_counts() {
 }
 
 /// A disk that is there does not answer, so nobody knows whether it has the fourth piece. The next passes ask again,
-/// and after some of them it is a loss. RED when a disk that never answers keeps the alarm quiet for good.
+/// and after some of them it is a loss. RED when a disk that never answers keeps the alarm quiet for good, also when
+/// a pass that was stopped wipes the count.
 #[test]
 fn a_disk_that_does_not_answer_delays_the_alarm_only_for_some_passes() {
-    let engine = PgEngine::for_tests();
+    let (engine, none) = (PgEngine::for_tests(), BTreeSet::new());
     let asks = |pg: u32| {
         let mut short = Short::default();
         short.add(&found(1, 0, 1), engine.patience(pg));
@@ -254,11 +275,13 @@ fn a_disk_that_does_not_answer_delays_the_alarm_only_for_some_passes() {
     };
     for _ in 0..UNANSWERED_PASSES {
         assert_eq!(asks(7), Ring::Warning);
-        engine.not_answered(&BTreeSet::from([7]));
+        engine.not_answered(&BTreeSet::from([7]), &none);
+        // a server flaps, and every second pass is stopped before it gets to this group
+        engine.not_answered(&none, &BTreeSet::from([7]));
     }
     assert_eq!(asks(7), Ring::Alarm);
     assert_eq!(asks(8), Ring::Warning, "another group has its own count");
-    engine.not_answered(&BTreeSet::new());
+    engine.not_answered(&none, &none);
     assert_eq!(asks(7), Ring::Warning, "it answered, so it begins anew");
 }
 

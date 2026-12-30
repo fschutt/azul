@@ -336,6 +336,8 @@ struct Counted {
     short: Short,
     /// The groups with a chunk that counts in [`Short::not_asked`].
     not_answered: BTreeSet<u32>,
+    /// The groups that were looked at to the end.
+    seen: BTreeSet<u32>,
     /// The first of them by group, for the off-site repair.
     lost_chunks: Vec<(u32, [u8; 16])>,
 }
@@ -733,16 +735,16 @@ impl PgEngine {
         }
     }
 
-    /// A pass is over, and in `groups` a disk did not answer about a short chunk. Every other group has its answers
-    /// and begins anew.
-    fn not_answered(&self, groups: &BTreeSet<u32>) {
+    /// A pass is over, and in the groups `open` a disk did not answer about a short chunk. The groups `unseen` need
+    /// work, and the pass did not look at them to the end, because it was stopped for example: they keep their count.
+    /// Every other group has its answers and begins anew.
+    fn not_answered(&self, open: &BTreeSet<u32>, unseen: &BTreeSet<u32>) {
         let mut unanswered = self.unanswered.lock().unwrap_or_else(|p| p.into_inner());
-        let next = groups.iter().map(|pg| {
-            let before = unanswered.get(pg).copied().unwrap_or(0);
-            (*pg, before.saturating_add(1))
-        });
-        let next = next.collect();
-        *unanswered = next;
+        unanswered.retain(|pg, _| open.contains(pg) || unseen.contains(pg));
+        for pg in open {
+            let passes = unanswered.entry(*pg).or_default();
+            *passes = passes.saturating_add(1);
+        }
     }
 
     /// Tells a running pass that the view changed (a disk failed): it stops early and the next
@@ -940,6 +942,9 @@ impl PgEngine {
             out.short.add(h, self.patience(g.pg));
             if h.not_asked > 0 {
                 out.not_answered.insert(g.pg);
+            }
+            if h.listed {
+                out.seen.insert(g.pg);
             }
             out.lost_chunks
                 .extend(h.lost_chunks.iter().map(|c| (g.pg, *c)));
@@ -1239,7 +1244,14 @@ impl PgEngine {
             came_home.pushed.errors_more,
         );
         report.came_home = came_home;
-        self.not_answered(&not_answered);
+        let healed = report.healed.iter().filter(|(_, h)| h.listed);
+        let whole = groups.iter().filter(|g| g.clean).map(|g| g.pg);
+        let looked_at = counted.seen.iter().copied();
+        let looked_at = looked_at.chain(healed.map(|(pg, _)| *pg)).chain(whole);
+        let looked_at: BTreeSet<u32> = looked_at.collect();
+        let unseen = groups.iter().map(|g| g.pg);
+        let unseen = unseen.filter(|pg| !looked_at.contains(pg)).collect();
+        self.not_answered(&not_answered, &unseen);
         let short = short.worse(counted.short);
         let lost = short.all;
         self.lost.store(lost, Ordering::Relaxed);
