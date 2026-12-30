@@ -32,6 +32,7 @@ use rusqlite::params;
 
 use super::db::{MetaDb, MetaError};
 use crate::s3d::memory::cache::ObjectCache;
+use crate::s3d::raft::stops::{Halt, Stops};
 use crate::s3d::raft::{room, Room, TypeConfig, META_FREE_MIN};
 
 type Entry = openraft::Entry<TypeConfig>;
@@ -60,6 +61,8 @@ pub struct StateMachine {
     /// One copy of a snapshot to the mirror device at a time ([`mirror_snapshot`]), whichever
     /// clone makes it.
     mirror_lock: Arc<Mutex<()>>,
+    /// What keeps one entry from stopping this server for ever ([`Stops`]); none in tools and tests.
+    stops: Option<Arc<Stops>>,
 }
 
 /// How long one read of meta.db may run before SQLite stops it ([`StateMachine::read`]). The
@@ -479,6 +482,7 @@ impl StateMachine {
             epoch: 0,
             readers: Arc::new(Readers::new()),
             mirror_lock: Arc::new(Mutex::new(())),
+            stops: None,
         })
     }
 
@@ -510,6 +514,12 @@ impl StateMachine {
     /// Tells `cache` of every entry this state machine applies.
     pub fn with_cache(mut self, cache: Arc<ObjectCache>) -> StateMachine {
         self.cache = Some(cache);
+        self
+    }
+
+    /// Asks `stops` before each entry: one that stopped this server three times is left alone.
+    pub fn with_stops(mut self, stops: Arc<Stops>) -> StateMachine {
+        self.stops = Some(stops);
         self
     }
 
@@ -1132,7 +1142,12 @@ impl RaftStateMachine<TypeConfig> for StateMachine {
         let (out, stopped) = self
             .blocking(move |db| match me.fenced_off() {
                 Some(e) => Err(e),
-                None => Ok(apply_entries(db, &entries, cache.as_deref())),
+                None => Ok(apply_entries(
+                    db,
+                    &entries,
+                    cache.as_deref(),
+                    me.stops.as_deref(),
+                )),
             })
             .await
             .map_err(|e| StorageIOError::write_state_machine(&e))?;
@@ -1262,6 +1277,12 @@ impl RaftStateMachine<TypeConfig> for StateMachine {
                     return Err(e);
                 }
             }
+            if let (Some(stops), Some(last)) = (&me.stops, &meta.last_log_id) {
+                // the snapshot counts all the same: the next start takes the note away
+                if let Err(e) = stops.snapshot(last.index) {
+                    log::warn!(target: "azlin::raft", "the note about the last entry is still there: {e}");
+                }
+            }
             // the names the cache filed its blocks under come from the replaced meta.db
             if let Some(cache) = &me.cache {
                 cache.clear();
@@ -1352,13 +1373,18 @@ struct Stopped {
     log_id: LogId<u64>,
     /// What the entry is ([`short`]).
     what: String,
-    error: MetaError,
+    error: Halt,
 }
 
 impl Stopped {
     /// The event's text: what stopped, where, and what to do.
     fn alert(&self) -> String {
-        let cause = match &self.error {
+        let error = match &self.error {
+            Halt::Failed(error) => error,
+            // it says itself which entry it is, and what to do
+            Halt::LeftAlone(_) | Halt::NotKnown(_) => return self.error.to_string(),
+        };
+        let cause = match error {
             MetaError::Sql(rusqlite::Error::SqliteFailure(f, _)) => match f.code {
                 rusqlite::ErrorCode::DiskFull => {
                     "meta.db's disk is full: free space there and the node goes on from this entry"
@@ -1456,10 +1482,15 @@ fn apply_entries(
     db: &MetaDb,
     entries: &[Entry],
     cache: Option<&ObjectCache>,
+    stops: Option<&Stops>,
 ) -> (Vec<RaftResponse>, Option<Stopped>) {
     let mut out = Vec::with_capacity(entries.len());
     for e in entries {
-        match apply_entry(db, e) {
+        let applied = match stops {
+            Some(stops) => stops.apply(db, e, apply_entry),
+            None => apply_entry(db, e).map_err(Halt::Failed),
+        };
+        match applied {
             Ok(resp) => {
                 // after the commit: a read that sees the new meta finds the old blocks gone (the
                 // keys alone already keep it from old bytes; this gives their memory back)
