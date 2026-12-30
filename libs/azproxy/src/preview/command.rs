@@ -111,7 +111,7 @@ pub(crate) fn run(asked: &Asked, out: &mut dyn Write, stop: &AtomicBool) -> Resu
     let end = server.stop_handle();
     thread::scope(|scope| {
         let serving = thread::Builder::new().name("azproxy-preview".to_string()).spawn_scoped(scope, move || server.run()).map_err(|error| Failure::io("a thread for the preview", &error))?;
-        let told = (|| {
+        let told = (|| -> Result<(), Failure> {
             tell(out, &start)?;
             while pause(stop, &serving) {
                 for sentence in preview.policies_to_say() {
@@ -182,7 +182,8 @@ struct Teller<'a> {
 impl Teller<'_> {
     fn start(&mut self, address: SocketAddr, lan: bool, taken: &Taken) -> String {
         let who = if lan { "Every device in your network can open it.\n" } else { "" };
-        format!("Preview of {}: http://{address}/\n{who}{}The page reloads when a file changes. Stop it with Ctrl-C.\n", self.path, self.news(taken))
+        let news = self.news(taken);
+        format!("Preview of {}: http://{address}/\n{who}{news}The page reloads when a file changes. Stop it with Ctrl-C.\n", self.path)
     }
 
     fn changed(&mut self, taken: &Taken) -> String {
