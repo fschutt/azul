@@ -29,7 +29,7 @@ use azlin_wire::{
 };
 use noq::{ConnectError, ConnectionError};
 
-use crate::disk::Trouble;
+use crate::{disk::Trouble, never::NoWord};
 
 /// Why there is no connection to a node. Nothing of a question, no name and no credential has left
 /// this device.
@@ -248,6 +248,9 @@ pub enum NotDone {
     Map(NoMap),
     /// No signed map of the storage has come yet, and this cannot be done without one.
     NoMapYet,
+    /// The answer goes by something that the metadata group has to sign, for example the end of a log, and its signature does not count
+    /// here. Another server or a new credential may bring one that does.
+    NoWord(NoWord),
     /// The client was stopped.
     Stopped,
     /// The folder of the client cannot be read or written, so the next step was not taken.
@@ -282,6 +285,7 @@ impl NotDone {
             | NotDone::NoAnswer(_)
             | NotDone::Unknown(_)
             | NotDone::NoMapYet
+            | NotDone::NoWord(_)
             | NotDone::Stopped
             | NotDone::Disk(_) => false,
         }
@@ -311,6 +315,7 @@ impl fmt::Display for NotDone {
             NotDone::Unknown(lost) => write!(out, "{lost}; whether it was done is not known"),
             NotDone::Map(why) => why.fmt(out),
             NotDone::NoMapYet => out.write_str("the list of the storage servers has not come yet"),
+            NotDone::NoWord(why) => why.fmt(out),
             NotDone::Stopped => out.write_str("the storage client was stopped"),
             NotDone::Disk(trouble) => trouble.fmt(out),
         }

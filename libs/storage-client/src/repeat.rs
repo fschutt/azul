@@ -257,10 +257,9 @@ const fn place_for(why: &Refusal) -> Option<At> {
         Refusal::RetryAfter(wait) => match wait.why {
             // This node may be the one that is cut off, and the others are still enough.
             WhyWait::TooFew => Some(At::Other),
-            WhyWait::Uploads
-            | WhyWait::Questions
-            | WhyWait::Node
-            | WhyWait::NoRoomWhileAway => place_after(why.status()),
+            WhyWait::Uploads | WhyWait::Questions | WhyWait::Node | WhyWait::NoRoomWhileAway => {
+                place_after(why.status())
+            }
         },
         why => place_after(why.status()),
     }

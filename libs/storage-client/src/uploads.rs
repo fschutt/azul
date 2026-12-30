@@ -25,9 +25,7 @@ use azlin_wire::{
     ids::{Named, RepositoryName},
     refuse::{Conflict, Lost as LostTo, Missing, Refusal},
     values::{ObjectLength, ReadBytes},
-    verbs::{
-        HowMuch, MayLose, ObjectGet, PackCancel, PackCommit, PackPut, PackReceipts, Pieces,
-    },
+    verbs::{HowMuch, MayLose, ObjectGet, PackCancel, PackCommit, PackPut, PackReceipts, Pieces},
 };
 use bytes::Bytes;
 
@@ -394,6 +392,7 @@ impl Client {
             Err(
                 why @ (NotDone::Refused(_)
                 | NotDone::NoRightAnyMore
+                | NotDone::NoWord(_)
                 | NotDone::Stopped
                 | NotDone::Disk(_)),
             ) => return Err(why),
@@ -577,6 +576,7 @@ fn could_not_look(of_commit: NotDone, before: Before, of_find: NotDone) -> NotDo
         | NotDone::NoAnswer(_)
         | NotDone::Later { .. }
         | NotDone::NoMapYet
+        | NotDone::NoWord(_)
         | NotDone::Map(_) => false,
     };
     if is_true_anyhow {

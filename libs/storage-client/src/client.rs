@@ -11,6 +11,7 @@ use std::{
 use azlin_cluster_map::open::Refused as NoMap;
 use azlin_content::PackId;
 use azlin_known::{Read, Why};
+use azlin_regbase::Exporter;
 use azlin_seams::SpaceId;
 use azlin_wire::{
     claimed::Claimed,
@@ -27,7 +28,7 @@ use tokio::{
 };
 
 use crate::{
-    account::Account,
+    account::{Account, NoCredential},
     chart::{nodes_of, Chart, NotKept},
     clock::{self, Clock},
     disk::{Folder, Name, Trouble},
@@ -134,6 +135,18 @@ impl Unanswered {
             Unanswered::Over(why) => why,
         }
     }
+}
+
+/// A question that is written for one connection alone. The value that it gets is known to the two ends of that connection only.
+type Write<Q> = Arc<dyn Fn(&Exporter) -> Result<Sending<Q>, NoCredential> + Send + Sync>;
+
+/// As whom a question is asked.
+enum Asks<Q> {
+    /// On the connection that the client shares between its questions, for the account of [`Client::sign_in`].
+    AsOurselves(Sending<Q>),
+    /// On a connection of its own that ends with the answer, and on which this device is a stranger. A new device has no credential yet,
+    /// and one whose credential has run out is let in nowhere with it.
+    AsStranger(Write<Q>),
 }
 
 /// Where one round of attempts ends.
@@ -336,8 +349,8 @@ impl Client {
         loop {
             let question = make(self.chart.mark())?;
             let sending = Sending::new(question, body.clone()).ok_or_else(unwritable)?;
-            let sending = sending.with_rows(length);
-            match Box::pin(self.round(attempts, &sending, time, &mut tour)).await {
+            let asks = Asks::AsOurselves(sending.with_rows(length));
+            match Box::pin(self.round(attempts, &asks, time, &mut tour)).await {
                 Ok(answer) => return Ok(answer),
                 Err(Stop::Unanswered(why)) => return Err(why),
                 Err(Stop::NewMap { wait }) => {
@@ -350,12 +363,38 @@ impl Client {
         }
     }
 
+    /// Asks a question as a stranger, with every repeat that is allowed. `write` makes it anew for each connection, on a thread that may
+    /// wait for a keychain. `bytes` is how long it is, for the time that it may take.
+    pub(crate) async fn ask_as_stranger<Q>(
+        &self,
+        write: impl Fn(&Exporter) -> Result<Sending<Q>, NoCredential> + Send + Sync + 'static,
+        bytes: u64,
+        whom: Whom,
+    ) -> Result<Answer<Q::Answer>, Unanswered>
+    where
+        Q: Ask + Send + Sync + 'static,
+        Q::Answer: Send,
+    {
+        let mut attempts = Attempts::new(&self.limits);
+        let mut tour = self.nodes.tour(whom, &mut OsRng).map_err(NotDone::NoNode)?;
+        let (asks, time) = (
+            Asks::AsStranger(Arc::new(write)),
+            self.limits.time_for(bytes),
+        );
+        match Box::pin(self.round(&mut attempts, &asks, time, &mut tour)).await {
+            Ok(answer) => Ok(answer),
+            Err(Stop::Unanswered(why)) => Err(why),
+            // Such a question names no map, so no node may ask for a newer one.
+            Err(Stop::NewMap { .. }) => Err(attempts.over(NotDone::NoAnswer(Lost::Odd)).into()),
+        }
+    }
+
     /// Asks one node after the other until one has answered, or until something else has to happen
     /// first.
     async fn round<Q: Ask + Send + Sync>(
         &self,
         attempts: &mut Attempts,
-        sending: &Sending<Q>,
+        asks: &Asks<Q>,
         time: Duration,
         tour: &mut Tour,
     ) -> Result<Answer<Q::Answer>, Stop>
@@ -363,7 +402,12 @@ impl Client {
         Q::Answer: Send,
     {
         loop {
-            let asked = self.once(sending, tour, time).await;
+            let asked = match asks {
+                Asks::AsOurselves(sending) => self.once(sending, tour, time).await,
+                Asks::AsStranger(write) => {
+                    Box::pin(self.once_as_stranger(Arc::clone(write), tour, time)).await
+                }
+            };
             // The one that has answered, which need not be the first that was tried.
             let node = tour.node()?;
             let next = match asked {
@@ -431,10 +475,37 @@ impl Client {
             }
         };
         self.chart.hear_of(link.node().to_ask_next().map);
-        link.ask(sending, time).await.map_err(|why| match why {
-            Broke::NotSent => NotAsked::NoLink(NoLink::Ended),
-            Broke::Lost(lost) => NotAsked::Lost(lost),
-        })
+        Ok(link.ask(sending, time).await?)
+    }
+
+    async fn once_as_stranger<Q: Ask + 'static>(
+        &self,
+        write: Write<Q>,
+        tour: &mut Tour,
+        time: Duration,
+    ) -> Result<Reply<Q::Answer>, NotAsked> {
+        let to = tour.from_here(&self.limits).map_err(NotAsked::NoLink)?;
+        let reached = Box::pin(self.pool.stranger(to, &self.nodes)).await;
+        let (at, node) = reached.map_err(|(node, why)| {
+            if let Some(node) = node {
+                tour.is_at(&node);
+            }
+            NotAsked::NoLink(why)
+        })?;
+        tour.goes_to(&at);
+        let link = Box::pin(self.pool.greet(node, self.chart.has(), None)).await;
+        let link = link.map_err(NotAsked::NoLink)?;
+        self.chart.hear_of(link.node().to_ask_next().map);
+        let exporter = Exporter::from_bytes(*link.exporter());
+        let written = self.tasks.blocking(move || write(&exporter)).await;
+        let no_link = NotAsked::NoLink;
+        let sending = written
+            .map_err(|_| no_link(NoLink::Ended))?
+            .map_err(|NoCredential| no_link(NoLink::NoCredential))?;
+        let answered = link.ask(&sending, time).await;
+        // Before the next server is asked. Two such questions of one device at the same time would look like two devices with one key.
+        link.close();
+        Ok(answered?)
     }
 
     /// Takes over what a refusal says about the storage.
@@ -499,7 +570,8 @@ impl Client {
             let sending = Sending::new(question, Bytes::new()).ok_or_else(unwritable)?;
             // The map of a large storage has a few MiB. It counts as one.
             let time = self.limits.time_for(1 << 20);
-            let asked = Box::pin(self.round(&mut attempts, &sending, time, &mut tour)).await;
+            let asks = Asks::AsOurselves(sending);
+            let asked = Box::pin(self.round(&mut attempts, &asks, time, &mut tour)).await;
             let answer = match asked {
                 Ok(answer) => answer,
                 Err(Stop::Unanswered(why)) => return Err(last.unwrap_or(why.into_not_done())),
@@ -548,6 +620,15 @@ enum NotAsked {
     /// It never left this device.
     NoLink(NoLink),
     Lost(Lost),
+}
+
+impl From<Broke> for NotAsked {
+    fn from(why: Broke) -> NotAsked {
+        match why {
+            Broke::NotSent => NotAsked::NoLink(NoLink::Ended),
+            Broke::Lost(lost) => NotAsked::Lost(lost),
+        }
+    }
 }
 
 /// A question whose fields contradict each other never leaves. A node would refuse it with the same

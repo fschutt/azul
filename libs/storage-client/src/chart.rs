@@ -105,21 +105,21 @@ impl Chart {
     /// than the one that is here now. For a thread that is there for such work
     /// ([`Tasks::blocking`](crate::tasks::Tasks::blocking)).
     pub(crate) fn opener(&self) -> impl FnOnce(&[u8]) -> Result<Opened, Refused> + Send + 'static {
-        let (anchors, seen) = {
-            let known = held(&self.known);
-            (known.anchors.clone(), known.newest())
-        };
+        let (anchors, seen) = self.by_what();
         move |bytes| open(bytes, &anchors, &seen)
+    }
+
+    /// By what a map is checked here, for a proof that somebody else will check in the same way.
+    pub(crate) fn by_what(&self) -> (Anchors, Seen) {
+        let known = held(&self.known);
+        (known.anchors.clone(), known.newest())
     }
 
     /// The same check for a list of the seeds, which a stranger gets in place of the map.
     pub(crate) fn seeds_opener(
         &self,
     ) -> impl FnOnce(&[u8]) -> Result<SeedList, Refused> + Send + 'static {
-        let (anchors, seen) = {
-            let known = held(&self.known);
-            (known.anchors.clone(), known.newest())
-        };
+        let (anchors, seen) = self.by_what();
         move |bytes| open_seeds(bytes, &anchors, &seen)
     }
 
@@ -148,7 +148,9 @@ impl Chart {
         // A map that was opened has a number and a hash. Without them no upload could name it, and every
         // question for a pack would fail with "no map yet".
         known.mark = opened.mark().ok();
-        known.named = known.named.filter(|named| is_news(named, known.mark.as_ref()));
+        known.named = known
+            .named
+            .filter(|named| is_news(named, known.mark.as_ref()));
     }
 
     /// The check of the notice of a restore: that the key of our newest map has signed it, and that

@@ -164,11 +164,7 @@ pub(crate) struct At {
 impl Base {
     /// A space without a head. `number` is the one of its next entry, by the signature of the metadata group.
     /// `restores`: how often the storage was set back to a copy.
-    pub(crate) const fn empty(
-        space: SpaceId,
-        number: EntryNumber,
-        restores: RestoreEpoch,
-    ) -> Base {
+    pub(crate) const fn empty(space: SpaceId, number: EntryNumber, restores: RestoreEpoch) -> Base {
         let next = Next {
             number,
             before: Before::First,

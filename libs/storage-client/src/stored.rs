@@ -89,8 +89,8 @@ impl Stored {
         if receipts.iter().any(|one| !is_about(one, space, object)) {
             return Err(NotProved::OtherObject);
         }
-        let (stored, _) = judge(&Holders::of(&opened.map), space, object, receipts)
-            .map_err(NotProved::TooFew)?;
+        let (stored, _) =
+            judge(&Holders::of(&opened.map), space, object, receipts).map_err(NotProved::TooFew)?;
         Ok((stored, opened.seen()))
     }
 }
@@ -200,7 +200,9 @@ pub(crate) fn judge(
     receipts: &[PackReceipt],
 ) -> Result<(Stored, MayLose), TooFewReceipts> {
     let good = receipts.iter().filter(|one| is_about(one, space, object));
-    let good = good.filter_map(|one| signed(holders, one)).collect::<Vec<_>>();
+    let good = good
+        .filter_map(|one| signed(holders, one))
+        .collect::<Vec<_>>();
     let may_lose = weigh(&good, holders.enough).ok_or(TooFewReceipts)?;
     let object = object.clone();
     Ok((Stored { space, object }, may_lose))
@@ -245,9 +247,7 @@ fn weigh(receipts: &[Receipt], enough: Enough) -> Option<MayLose> {
         for part in &receipt.parts {
             // An object has at most 32 parts. A number above that is none.
             let place = u32::try_from(*part).ok();
-            *parts |= place
-                .and_then(|place| 1u32.checked_shl(place))
-                .unwrap_or(0);
+            *parts |= place.and_then(|place| 1u32.checked_shl(place)).unwrap_or(0);
         }
     }
     // Who holds nothing has signed nothing.
@@ -257,12 +257,14 @@ fn weigh(receipts: &[Receipt], enough: Enough) -> Option<MayLose> {
     if servers.len() < usize::from(enough.servers) || !bring_it_back(0) {
         return None;
     }
-    Some(match (bring_it_back(1), bring_it_back(2), bring_it_back(3)) {
-        (true, true, true) => MayLose::ThreeServers,
-        (true, true, false) => MayLose::TwoServers,
-        (true, false, _) => MayLose::OneServer,
-        (false, _, _) => MayLose::NoServer,
-    })
+    Some(
+        match (bring_it_back(1), bring_it_back(2), bring_it_back(3)) {
+            (true, true, true) => MayLose::ThreeServers,
+            (true, true, false) => MayLose::TwoServers,
+            (true, false, _) => MayLose::OneServer,
+            (false, _, _) => MayLose::NoServer,
+        },
+    )
 }
 
 /// How many different parts are left at least when so many of these servers are lost, whichever they

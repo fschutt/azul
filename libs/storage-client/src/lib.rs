@@ -56,7 +56,9 @@
 //! | `repeat` | what is asked again, where and when |
 //! | `uploads`, `journal` | a pack on its way, and the note that survives a crash |
 //! | `objects`, `unneeded` | reading, listing, deleting, and what may be deleted |
-//! | `claimed`, `stored` | what a server has told, and when a pack is safe |
+//! | `stored` | when a pack is safe, and the proof of it for somebody else |
+//! | `calls` | the two signed logs, the keys, the logs in a space, the devices, file requests: one question each |
+//! | `signs` | asks all day whether the servers are there; what a program shows about it |
 //! | `clock`, `group`, `never` | the time and other words that the metadata group has signed, and whether a space is really empty |
 //! | `question`, `rows` | when a person is asked before files go, and what a changed file does on this disk |
 //! | `heads`, `head`, `memory` | the newest state of a space, and what this device knows of it |
@@ -67,8 +69,8 @@
 #![forbid(unsafe_code)]
 
 mod account;
+mod calls;
 mod chart;
-mod claimed;
 mod client;
 mod clock;
 mod disk;
@@ -91,6 +93,7 @@ mod repeat;
 mod restored;
 mod rows;
 mod settings;
+mod signs;
 mod stored;
 mod tasks;
 mod tls;
@@ -98,9 +101,18 @@ mod turns;
 mod unneeded;
 mod uploads;
 
-pub use account::{Account, Holder, Introduction, NoCredential};
-pub use azlin_cluster_map::open::{Anchors, Refused as NoMap};
-pub use claimed::Claimed;
+pub use account::{Account, HelloNeeds, Holder, Introduction, NoCredential};
+pub use azlin_cluster_map::open::{Anchors, Refused as NoMap, Seen};
+pub use azlin_regbase::ClientVersion;
+pub use azlin_wire::{
+    claimed::Claimed,
+    ids::Named,
+    verbs::{Health, MayLose, Pieces, Platform},
+};
+pub use calls::{
+    AddsToSpace, Assertion, Finish, Handed, LeftNote, LogPart, Renewal, SpaceEnds, SpacePart,
+    TeamPart, WhoIsThere,
+};
 pub use client::{Client, NoStart};
 pub use clock::{ComputerClock, NoTime};
 pub use disk::Trouble;
@@ -121,7 +133,8 @@ pub use question::{
 pub use restored::NoNotice;
 pub use rows::{on_this_disk, Compared, Done, First, Todo, Where};
 pub use settings::{BadLimit, ClientSettings, Limits};
-pub use stored::{MayLose, Pieces, Stored, TooFewReceipts};
+pub use signs::{Board, Boards, Listener, Looked, Share, Sign, Standing};
+pub use stored::{NotProved, Stored, TooFewReceipts, PAPER_MOST};
 pub use tls::NoTls;
-pub use unneeded::{Instead, Named, StillNeeded, Unneeded};
+pub use unneeded::{Instead, StillNeeded, Unneeded};
 pub use uploads::{Committed, Resumed, Step, Uploads};
