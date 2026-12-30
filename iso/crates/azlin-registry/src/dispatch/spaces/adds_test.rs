@@ -1,1 +1,274 @@
-//! Tests of the sealed keys that come later.
+//! Which sealed keys are taken without an entry, and from whom.
+
+use azlin_seams::KeyId;
+use azlin_space_log::UpTo;
+use azlin_spaces::{FileRequest, GrantRole, HistoryMode, SpaceOp};
+use azlin_teamlog::{NextMemberKeys, Op, Which, Wipe};
+use azlin_wire::verbs::{Rest, WhyUnsound};
+
+use super::super::bed::*;
+use super::super::fetch::missing;
+use super::super::{NoMemory, SpacesCmd};
+use super::*;
+use crate::apply::Applied;
+use crate::digest::registry_digest;
+use crate::dispatch::Answer;
+use crate::error::ApplyError;
+use crate::testkit::FaultyRead;
+
+/// Somebody's laptop is out of the account.
+fn is_stolen(bed: &mut Bed, n: u8) {
+    let out = Op::DeviceRemove {
+        which: Which::One { device: device(n) },
+        wipe: Wipe::Keep,
+    };
+    bed.team_adds(ALICE, &[], out);
+}
+
+/// The names in one answer to "who has no key?".
+fn who_has_none(bed: &Bed) -> Vec<(WrapKind, KeyId)> {
+    let team = bed.team();
+    let keys = team.keys_now(at(bed.now)).expect("the whole log");
+    let (wraps, rest) =
+        missing(&bed.reg, &bed.list(), &keys, None, 100).expect("a registry that answers");
+    assert_eq!(rest, Rest::End);
+    wraps
+        .iter()
+        .map(|wrap| (wrap.kind, wrap.recipient))
+        .collect()
+}
+
+/// Carol's laptop is stolen. The space gets a new key, and nobody can seal it to her, because the thief has the only key that she has. An hour later
+/// her phone makes her new one, and Bob's laptop leaves her the key of the space. He may only read there.
+#[test]
+fn anna_gets_the_key_after_her_own_new_one() {
+    const PHONE: u8 = 0x93;
+    let mut bed = Bed::new(HistoryMode::Full);
+    bed.lets_in(person(BOB), GrantRole::Viewer);
+    bed.lets_in(person(CAROL), GrantRole::Editor);
+    let phone = Op::DeviceAdd {
+        member: member(CAROL),
+        device: device(PHONE),
+        keys: keys(PHONE),
+        note: None,
+    };
+    bed.team_adds(CAROL, &[], phone);
+    let old = bed.key_of(&person(CAROL)).expect("her first key");
+    is_stolen(&mut bed, CAROL);
+    assert_eq!(bed.key_of(&person(CAROL)), None, "nobody seals to it now");
+    bed.gets_a_key(UpTo::Nothing);
+    assert_eq!(bed.numbers_for(&person(CAROL)), [1]);
+
+    let for_the_thief = sealed_by(BOB, wrapped(WrapKind::SpaceKey, old, 2));
+    assert_eq!(bed.brings(BOB, vec![for_the_thief]), [WrapAdded::KeyDue]);
+
+    let new = Op::MemberRekey {
+        member: member(CAROL),
+        keys: NextMemberKeys {
+            epoch: epoch(2),
+            keys: keys(0x94),
+        },
+    };
+    bed.team_adds(PHONE, &[], new);
+    let hers = bed.key_of(&person(CAROL)).expect("her new key");
+    assert_eq!(who_has_none(&bed), [(WrapKind::SpaceKey, hers)]);
+    let key = sealed_by(BOB, bed.key_for(&person(CAROL), 2));
+    assert_eq!(bed.brings(BOB, vec![key]), [WrapAdded::Stored]);
+    assert_eq!(bed.numbers_for(&person(CAROL)), [1, 2]);
+    assert!(who_has_none(&bed).is_empty());
+}
+
+/// Carol may read the space, and somebody has her laptop. He seals rubbish to Bob, whose good key lies there. It stays.
+#[test]
+fn a_wrap_that_lies_there_is_never_replaced() {
+    let mut bed = Bed::new(HistoryMode::Full);
+    bed.lets_in(person(BOB), GrantRole::Editor);
+    bed.lets_in(person(CAROL), GrantRole::Viewer);
+    let before = registry_digest(&bed.reg);
+    let rubbish = sealed_by(CAROL, bed.key_for(&person(BOB), 1));
+    assert_eq!(bed.brings(CAROL, vec![rubbish]), [WrapAdded::AlreadyThere]);
+    assert_eq!(registry_digest(&bed.reg), before);
+}
+
+/// Bob should have the key and has none. It is taken from somebody who has it, for Bob, and with the right envelope. Everything else stays outside.
+#[test]
+fn nobody_without_a_right_gets_a_wrap() {
+    let mut bed = Bed::new(HistoryMode::Full);
+    bed.gets_a_key(UpTo::Nothing);
+    bed.makes_a_manager(BOB);
+    let right = bed.key_for(&person(BOB), 2);
+    let of = |space| WrappedKey {
+        of: KeyOf::Space { space },
+        ..right.clone()
+    };
+    let before = registry_digest(&bed.reg);
+    let cases = [
+        (
+            ALICE,
+            bed.key_for(&person(DAVE), 2),
+            WrapAdded::NoClaim,
+            "Dave is in the team and not in the space",
+        ),
+        (
+            DAVE,
+            sealed_by(DAVE, right.clone()),
+            WrapAdded::NoClaim,
+            "Dave cannot have this key",
+        ),
+        (
+            ALICE,
+            sealed_by(DAVE, right.clone()),
+            WrapAdded::Unsound {
+                why: WhyUnsound::Signer,
+            },
+            "Dave's laptop made it, and Alice's says that it was itself",
+        ),
+        (
+            ALICE,
+            WrappedKey {
+                envelope: bed.key_for(&person(BOB), 1).envelope,
+                ..right.clone()
+            },
+            WrapAdded::Unsound {
+                why: WhyUnsound::Context,
+            },
+            "key 1 is inside",
+        ),
+        (
+            ALICE,
+            bed.key_for(&person(BOB), 1),
+            WrapAdded::NotNewest,
+            "an old key is not sealed to him: he gets it through the new one",
+        ),
+        (
+            ALICE,
+            bed.key_for(&person(BOB), 3),
+            WrapAdded::NotNewest,
+            "no entry names key 3",
+        ),
+        (
+            ALICE,
+            of(OTHER_SPACE),
+            WrapAdded::NoClaim,
+            "there is no such space",
+        ),
+    ];
+    for (by, key, says, what) in cases {
+        assert_eq!(bed.brings(by, vec![key]), [says], "{what}");
+    }
+    assert_eq!(registry_digest(&bed.reg), before);
+    assert_eq!(bed.brings(ALICE, vec![right]), [WrapAdded::Stored]);
+}
+
+/// Whoever may only send files does not have the key of the space, and a laptop that is out has nothing to bring any more.
+#[test]
+fn whoever_has_no_key_brings_none() {
+    let mut bed = Bed::new(HistoryMode::Full);
+    let inbox = FileRequest {
+        request: INBOX,
+        key: seal_public(DAVE),
+        writer: None,
+        expires: None,
+        most_files: FileRequest::START_FILES,
+        most_bytes: FileRequest::START_SIZE,
+    };
+    bed.does(ALICE, SpaceOp::RequestSet(inbox), Vec::new());
+    let his = bed.key_of(&person(DAVE)).expect("his key");
+    let address = wrapped(WrapKind::RequestAddress, his, 1);
+    let sends = GrantRole::Uploader { request: INBOX };
+    bed.does(ALICE, grant(person(DAVE), sends), vec![address]);
+    bed.lets_in(person(CAROL), GrantRole::Editor);
+    bed.makes_a_manager(BOB);
+    let by = |bed: &Bed, n| sealed_by(n, bed.key_for(&person(BOB), 1));
+    let key = by(&bed, DAVE);
+    assert_eq!(bed.brings(DAVE, vec![key]), [WrapAdded::NoClaim]);
+    is_stolen(&mut bed, CAROL);
+    let key = by(&bed, CAROL);
+    assert_eq!(bed.brings(CAROL, vec![key]), [WrapAdded::NoClaim]);
+    assert_eq!(bed.numbers_for(&person(BOB)), Vec::<u32>::new());
+}
+
+/// Whoever the list "who has no key?" names can be given it: a manager who came without a key, and a group whose key was due when the space got its
+/// new one.
+#[test]
+fn whoever_is_named_can_be_given_the_key() {
+    let mut bed = Bed::new(HistoryMode::Full);
+    bed.lets_in(team_of(SALES), GrantRole::Viewer);
+    bed.puts(CAROL, SALES, false);
+    bed.gets_a_key(UpTo::Nothing);
+    bed.gives_a_group_its_key(SALES, 2);
+    bed.makes_a_manager(DAVE);
+    let named = who_has_none(&bed);
+    assert_eq!(named.len(), 2, "{named:?}");
+    let keys = named.iter().map(|(kind, to)| wrapped(*kind, *to, 2));
+    let said = bed.brings(ALICE, keys.collect());
+    assert_eq!(said, [WrapAdded::Stored, WrapAdded::Stored]);
+    assert!(who_has_none(&bed).is_empty());
+}
+
+/// The space has key 3. Key 1 lies there sealed to key 2 by a phone that was stolen, so perhaps nobody can open that. Alice's laptop has key 1 and seals
+/// it to key 3. The receiver of such an envelope is a public key that comes out of key 3, and the group cannot tell whether it is the right one. So a
+/// broken laptop could send a thousand of them, each to another receiver, and one stays.
+#[test]
+fn an_older_key_lies_there_once_for_each_newest_one() {
+    let mut bed = Bed::new(HistoryMode::Full);
+    bed.lets_in(person(BOB), GrantRole::Editor);
+    bed.gets_a_key(UpTo::Nothing);
+    bed.gets_a_key(UpTo::Nothing);
+    let to = |n: u8, number| wrapped(WrapKind::Older, KeyId::from_bytes([n; 32]), number);
+    let said = bed.brings(
+        ALICE,
+        vec![to(1, 2), to(2, 1), to(3, 1), to(4, 3), to(5, 9)],
+    );
+    let expected = [
+        // it came with key 3
+        WrapAdded::AlreadyThere,
+        WrapAdded::Stored,
+        WrapAdded::AlreadyThere,
+        WrapAdded::NotNewest,
+        WrapAdded::NotNewest,
+    ];
+    assert_eq!(said, expected);
+    assert_eq!(bed.brings(ALICE, vec![to(6, 1)]), [WrapAdded::AlreadyThere]);
+    // Bob has the keys and changes none. Whoever makes a new key of the space brings the older ones.
+    bed.gets_a_key(UpTo::Nothing);
+    let bobs = sealed_by(BOB, to(7, 1));
+    assert_eq!(bed.brings(BOB, vec![bobs]), [WrapAdded::NoClaim]);
+    assert_eq!(bed.brings(ALICE, vec![to(8, 1)]), [WrapAdded::Stored]);
+}
+
+/// One server's disk fails at some row. "He has no claim" would be another answer than that of the other servers.
+#[test]
+fn a_row_that_cannot_be_read_is_no_answer() {
+    let mut bed = Bed::new(HistoryMode::Full);
+    bed.gets_a_key(UpTo::Nothing);
+    bed.makes_a_manager(BOB);
+    let older = wrapped(WrapKind::Older, KeyId::from_bytes([9; 32]), 1);
+    let new = NewKeys {
+        account: account(),
+        member: member(ALICE),
+        device: device(ALICE),
+        keys: NewWraps {
+            keys: List::new(vec![bed.key_for(&person(BOB), 2), older]).expect("two keys"),
+        },
+    };
+    let cmd = SpacesCmd::KeysAdd(new);
+    let mut nth = 1;
+    loop {
+        let rows = FaultyRead::new(&bed.reg, nth);
+        let said = bed.applies(&rows, &NoMemory, &cmd);
+        if rows.calls() < nth {
+            let Ok(Applied { reply, .. }) = said else {
+                panic!("nothing failed: {said:?}");
+            };
+            let both = List::new(vec![WrapAdded::Stored, WrapAdded::AlreadyThere]);
+            let outcomes = both.expect("two answers");
+            let keys = SpacesReply::Keys(WrapsAdded { outcomes });
+            assert_eq!(reply, Answer::Spaces(keys));
+            break;
+        }
+        let failed = ApplyError::Store(StoreError::Unavailable);
+        assert_eq!(said.err(), Some(failed), "read {nth}");
+        nth += 1;
+    }
+}

@@ -23,10 +23,14 @@ mod linux {
         io::{self, Read as _, Seek as _, Write as _},
         os::{
             fd::{AsFd as _, OwnedFd},
-            unix::{fs::PermissionsExt as _, net::UnixStream},
+            unix::{
+                fs::{MetadataExt as _, PermissionsExt as _},
+                net::UnixStream,
+            },
         },
         path::{Path, PathBuf},
         process::{Command, Stdio},
+        sync::atomic::{AtomicBool, Ordering},
         time::{Duration, Instant},
     };
 
@@ -35,7 +39,7 @@ mod linux {
         init::{
             disk_program::{
                 ask::Asked,
-                mkfs::become_mkfs,
+                mkfs::{self, become_mkfs},
                 read::{self, Begun},
                 Holds, Question, Start, Volume, USER,
             },
@@ -46,6 +50,7 @@ mod linux {
     };
     use azlin_proto::node_toml::labels::{DataLabel, DiskName};
     use azlin_syscalls::reach::{self, WITH_SIGNALS};
+    use rustix::process::{waitpid, WaitOptions};
 
     const REQUIRED: &str = "AZLIN_REQUIRE_LOCKS";
     const MKFS: &str = "AZLIN_MKFS_XFS";
@@ -60,14 +65,19 @@ mod linux {
     const FLOOD: &[u8] = b"says more than an answer";
     const SILENT: &[u8] = b"says nothing and stays";
     const STAYS: &[u8] = b"says it and stays";
+    const ENDS: &[u8] = b"says it and ends at once";
     const WAITS: &[u8] = b"waits behind its locks";
     const DONE: &[u8] = b"every try was refused";
+
+    /// The word for a child that closes the locks of a format and tries things instead of becoming `mkfs.xfs`.
+    const FORMAT_TRIES: &str = "format-tries";
 
     pub fn main() {
         let words: Vec<String> = std::env::args().skip(1).collect();
         match words.first().map(String::as_str) {
             Some(roles::DISK) => play(&words[1..]),
             Some(roles::FORMAT) => format(&words[1..]),
+            Some(FORMAT_TRIES) => format_tries(&words[1..]),
             // a runner that asks for the list of tests
             _ if words.iter().any(|w| w == "--list") => {
                 if !words.iter().any(|w| w == "--ignored") {
@@ -108,6 +118,8 @@ mod linux {
         } else if is(SILENT) {
             let _line = line();
             stay();
+        } else if is(ENDS) {
+            say(br#""unreadable""#);
         } else if is(STAYS) {
             say(br#""unreadable""#);
             stay();
@@ -154,6 +166,10 @@ mod linux {
         );
         refused("a door", std::net::UdpSocket::bind("127.0.0.1:0").is_ok());
         refused("to write on its disk", disk.write_all(b"XFSB").is_ok());
+        refused(
+            "half a gigabyte of memory",
+            Vec::<u8>::new().try_reserve_exact(512 * MB).is_ok(),
+        );
         line.write_all(DONE).expect("init listens");
     }
 
@@ -171,6 +187,44 @@ mod linux {
         // it only comes back when it did not start
         eprintln!("{:#}", failed.expect_err("it became the program"));
         std::process::exit(1);
+    }
+
+    /// What a disk would do with the `mkfs.xfs` that formats it. The words: the folder, the name of the disk in it. The child says at the end who it is.
+    fn format_tries(words: &[String]) {
+        let [folder, disk] = words else {
+            panic!("{words:?}");
+        };
+        let folder = Path::new(folder);
+        let this = std::env::current_exe().expect("this program");
+        mkfs::close(&this, &folder.join(disk), WITH_SIGNALS).expect("the locks");
+        let refused = |what: &str, worked: bool| assert!(!worked, "{what}: it worked");
+        let other = folder.join("other");
+        let everybody = std::fs::Permissions::from_mode(0o666);
+        refused(
+            "the mode of another file",
+            std::fs::set_permissions(&other, everybody).is_ok(),
+        );
+        refused(
+            "another disk",
+            File::options().write(true).open(&other).is_ok(),
+        );
+        refused("a new file", File::create(folder.join("new")).is_ok());
+        refused("a second process", Command::new(&this).spawn().is_ok());
+        // what it needs
+        let mut disk = File::options()
+            .read(true)
+            .write(true)
+            .open(folder.join(disk))
+            .expect("its disk opens");
+        disk.write_all(b"XFSB").expect("its disk takes a write");
+        let seven = std::thread::spawn(|| 7).join();
+        assert_eq!(seven.expect("a second thread"), 7);
+        let place = std::fs::read_to_string("/proc/self/oom_score_adj");
+        assert_eq!(place.expect("its place when memory runs out").trim(), "900");
+        print!(
+            "{}",
+            std::fs::read_to_string("/proc/self/status").expect("its state")
+        );
     }
 
     // ---- init ----
@@ -263,6 +317,79 @@ mod linux {
             assert_eq!(at.says(STAYS), Ok(Start::Unreadable));
             assert!(since.elapsed() < Duration::from_secs(60));
         });
+        case("a_program_that_is_gone_already_was_heard", || {
+            /// Ends the loop below also when a check fails.
+            struct Over<'a>(&'a AtomicBool);
+            impl Drop for Over<'_> {
+                fn drop(&mut self) {
+                    self.0.store(true, Ordering::SeqCst);
+                }
+            }
+            let over = AtomicBool::new(false);
+            std::thread::scope(|scope| {
+                // init's main loop, which takes the exit of every child as soon as there is one
+                scope.spawn(|| {
+                    while !over.load(Ordering::SeqCst) {
+                        // drop: no child has ended, or there is none
+                        let _ = waitpid(None, WaitOptions::NOHANG);
+                    }
+                });
+                let _over = Over(&over);
+                for _ in 0..100 {
+                    assert_eq!(at.says(ENDS), Ok(Start::Unreadable));
+                }
+            });
+        });
+        case("a_format_that_a_disk_took_over_reaches_nothing", || {
+            a_format_that_a_disk_took_over_reaches_nothing(at);
+        });
+    }
+
+    /// It has its disk and one right of root, and it may change no other file, not even its mode.
+    fn a_format_that_a_disk_took_over_reaches_nothing(at: &Place) {
+        /// `CAP_SYS_ADMIN` in linux/capability.h.
+        const BLOCK_SIZE: u64 = 1 << 21;
+        let closed = std::fs::Permissions::from_mode(0o600);
+        for name in ["sdx", "other"] {
+            let path = at.folder.join(name);
+            std::fs::write(&path, [0; 512]).expect("a file");
+            std::fs::set_permissions(&path, closed.clone()).expect("its mode");
+        }
+        let child = Command::new(&at.this)
+            .arg(FORMAT_TRIES)
+            .arg(&at.folder)
+            .arg("sdx")
+            .stdin(Stdio::null())
+            .stderr(Stdio::inherit())
+            .output()
+            .expect("it starts");
+        assert!(child.status.success(), "{}", child.status);
+        let said = String::from_utf8_lossy(&child.stdout);
+        let is = proc_creds(&said).expect("the form of the kernel");
+        assert_eq!((is.no_new_privs, is.seccomp), (Some(true), Some(2)));
+        let i_am_root = at.starts_as != RunAs::WhoStartsIt;
+        let keeps = if i_am_root { BLOCK_SIZE } else { 0 };
+        // the last of the three is what `mkfs.xfs` begins with
+        assert_eq!(
+            (is.cap_prm, is.cap_eff, is.cap_amb.unwrap_or(0)),
+            (keeps, keeps, keeps)
+        );
+        let state = |name: &str| {
+            let is = std::fs::metadata(at.folder.join(name)).expect("the file is there");
+            (is.uid(), is.gid(), is.mode() & 0o7777)
+        };
+        assert_eq!(state("other").2, 0o600);
+        assert!(!at.folder.join("new").exists());
+        if i_am_root {
+            assert_eq!(
+                (is.uids, is.gids),
+                (vec![mkfs::USER; 4], vec![mkfs::USER; 4])
+            );
+            assert_eq!(is.groups, [0u32; 0]);
+            assert_eq!(state("sdx"), (mkfs::USER, mkfs::USER, 0o600));
+            mkfs::back_to_root(&at.folder.join("sdx")).expect("root takes it back");
+            assert_eq!(state("sdx"), (0, 0, 0o600));
+        }
     }
 
     /// What the kernel says of the program when its locks are closed.

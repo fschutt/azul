@@ -20,6 +20,7 @@
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
 
+use azlin_cluster_map::keys::MapTrust;
 use azlin_contract::ReadOnlyWhy;
 use azlin_keys::{Entropy, EntropyError, Epoch, Span, UnixTime};
 use azlin_regbase::{
@@ -1701,7 +1702,7 @@ impl KeyRevocationVerifier for OperatorSays {
     fn verify(
         &self,
         _signed: &SignedBytes,
-        _anchors: &AnchorSet,
+        _trust: &MapTrust,
         _now: LeaderTime,
     ) -> Result<KeyRevocationFacts, OperatorError> {
         Ok(self.0)
@@ -1721,7 +1722,6 @@ pub fn end_group_key(
         of: RevokedKind::Group,
         key,
         from: ctx.now,
-        signed_at: DayStart::of(ctx.now),
     });
     let cmd = KeyRevocationCmd {
         signed: signed(0xe7, 90),

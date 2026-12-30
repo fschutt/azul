@@ -21,7 +21,10 @@ use std::path::PathBuf;
 
 use azinit::util::now as unix_now;
 use azlin_client::first::{StorageAddress, Way};
-use azlin_creds::{sign_entitlement, Canonical, EntitlementClaims, EntitlementFor, SeedSigner};
+use azlin_client::WhyNever;
+use azlin_creds::{
+    sign_entitlement, Canonical, EntitlementClaims, EntitlementFor, SeedSigner, SignedEntitlement,
+};
 use azlin_keys::{OsEntropy, Secret, Span};
 use azlin_proto::placement::address::{InvitationSecret, InvitedAddress};
 use azlin_proto::placement::map::{AccountKind, ClusterMap};
@@ -38,10 +41,10 @@ use super::pay_deliver::{
 use super::{first_address, map, out, payments_key, prices, qr};
 
 /// How long the storage keeps something that was deleted: the same as for a plan that is sold.
-const KEPT: Span = Span::days(14);
+pub(crate) const KEPT: Span = Span::days(14);
 
 /// The first plan of an account has the number 1.
-const FIRST: u64 = 1;
+pub(crate) const FIRST: u64 = 1;
 
 /// What follows `azctl account invite`.
 #[derive(clap::Args, Debug, Clone)]
@@ -55,7 +58,8 @@ pub struct InviteArgs {
     /// How many people can belong to it.
     #[arg(long, default_value_t = 1)]
     pub seats: u32,
-    /// The last day of the plan, e.g. 2027-12-31. The link opens nothing after it.
+    /// The last day of the plan, e.g. 2027-12-31. The link opens nothing after it. `azctl account set` gives the account another end
+    /// or none.
     #[arg(long)]
     pub until: String,
     /// The payments site that signs, e.g. https://pay.example. Without it the payments key of this computer does.
@@ -137,7 +141,7 @@ async fn invite_at<S: Site>(
 }
 
 /// The first server of the link, and the way to all of them.
-fn way_to(map: &ClusterMap) -> anyhow::Result<(StorageAddress, Way)> {
+pub(crate) fn way_to(map: &ClusterMap) -> anyhow::Result<(StorageAddress, Way)> {
     let mut all = Vec::new();
     for line in first_address::doc_of(map)?.lines {
         all.push(storage_of(&line.text)?);
@@ -165,13 +169,21 @@ async fn invite_with<S: Site>(
     let secret = Secret::<32>::generate(&mut OsEntropy)
         .map_err(|why| out::err(out::FAILED, format!("no random numbers: {why}")))?;
     let claims = claims_of(args, EntitlementFor::who_shows(&secret), now)?;
-    let paper = signs.sign(claims).await?;
+    let paper = signs.sign(&claims).await?;
     match storage.put(paper).await {
         Put::Has => {}
-        Put::Higher(_) | Put::SameNumber => {
+        Put::Higher(_)
+        | Put::SameNumber
+        | Put::Never(WhyNever::Erased | WhyNever::SmallerKind) => {
             return Err(out::err(
                 out::FAILED,
                 "the storage has another invitation with this secret, which 32 random bytes never give: nothing was made",
+            ))
+        }
+        Put::Never(WhyNever::Over) => {
+            return Err(out::err(
+                out::REFUSED,
+                "the last day of the invitation is over by the clock of the storage. Is the clock of this computer right? Nothing was made",
             ))
         }
         Put::Refused(why) => {
@@ -216,6 +228,19 @@ fn last_day(until: &str, now: i64) -> anyhow::Result<i64> {
     Ok(last)
 }
 
+/// The first day after `until`: from then on the plan is over.
+pub(crate) fn over_from(until: &str, now: i64) -> anyhow::Result<DayStart> {
+    day_of(last_day(until, now)?)
+        .and_then(|day| day.plus_days(Span::days(1)))
+        .ok_or_else(|| out::err(out::REFUSED, format!("--until {until} is no day")))
+}
+
+/// The day of the second `at`.
+pub(crate) fn day_of(at: i64) -> Option<DayStart> {
+    let at = u64::try_from(at).ok()?;
+    Some(DayStart::of(LeaderTime::from_secs(at)))
+}
+
 /// The plan.
 fn claims_of(
     args: &InviteArgs,
@@ -228,14 +253,9 @@ fn claims_of(
             "an account has at least one byte and one seat".to_string(),
         ));
     }
-    let day = |at: i64| {
-        let at = u64::try_from(at).ok()?;
-        Some(DayStart::of(LeaderTime::from_secs(at)))
-    };
-    let over_from = day(last_day(&args.until, now)?).and_then(|day| day.plus_days(Span::days(1)));
-    let (Some(over_from), Some(today)) = (over_from, day(now)) else {
-        return Err(refused(format!("--until {} is no day", args.until)));
-    };
+    let over_from = over_from(&args.until, now)?;
+    let today = day_of(now)
+        .ok_or_else(|| refused("the clock of this computer is before 1970".to_string()))?;
     Ok(EntitlementClaims {
         whom,
         kind: args.kind,
@@ -253,15 +273,26 @@ fn claims_of(
 }
 
 impl<S: Site> Signs<'_, S> {
-    async fn sign(&self, claims: EntitlementClaims) -> anyhow::Result<Vec<u8>> {
+    /// The signed plan. It says what `claims` say, whoever signed it: the operator reads "2 TB, 5 seats" and sends a link that
+    /// gives just that.
+    async fn sign(&self, claims: &EntitlementClaims) -> anyhow::Result<Vec<u8>> {
         match self {
-            Signs::Here(key) => Ok(sign_entitlement(*key, claims, &mut OsEntropy)?.encode()?),
+            Signs::Here(key) => {
+                Ok(sign_entitlement(*key, claims.clone(), &mut OsEntropy)?.encode()?)
+            }
             Signs::There(desk) => {
                 let ask = Invitation::new((desk.clock)(), &claims.canonical_bytes()?, desk.key);
-                let mut papers = desk.signs(&ToSign::Invitation(ask)).await?;
-                papers
-                    .pop()
-                    .ok_or_else(|| out::err(out::FAILED, "the payments site signed nothing"))
+                let paper = desk.signs(&ToSign::Invitation(ask)).await?.pop();
+                paper
+                    .filter(|paper| {
+                        SignedEntitlement::decode(paper).is_ok_and(|paper| paper.claims() == claims)
+                    })
+                    .ok_or_else(|| {
+                        out::err(
+                            out::FAILED,
+                            "the payments site signed something else than the plan of this invitation: is it of another version than this azctl? Nothing was made",
+                        )
+                    })
             }
         }
     }
@@ -279,7 +310,7 @@ pub fn text(invited: &Invited) -> String {
         until,
     } = invited;
     format!(
-        "{}\n\n{link}\n\nFor one person, who opens it with the app: a {kind} account with {} and {seats} seats, until {until}.\nThe link is shown once. Whoever sees it before that person can take the account.\n",
+        "{}\n\n{link}\n\nFor one person, who opens it with the app: a {kind} account with {} and {seats} seats.\nThe link opens until {until}, and the account ends on the same day. `azctl account set` gives it another end or none.\nThe link is shown once. Whoever sees it before that person can take the account.\n",
         qr.join("\n"),
         space.si(),
     )

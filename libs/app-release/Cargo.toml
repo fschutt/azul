@@ -32,7 +32,8 @@ serde_json = "1"
 # The signature sets and the hash. Nothing here names a primitive.
 azlin-crypto = { path = "../crypto", default-features = false }
 # The transport seam of the downloads, and `durable` for the small files.
-azlin-storage = { path = "../storage" }
+# The program that packs pictures switches on `pictures` itself.
+azlin-storage = { path = "../storage", default-features = false }
 # A package is a .tar.gz, as the release page has it. Both are in Cargo.lock (azlin-azci).
 tar = { version = "0.4", default-features = false }
 flate2 = "1"
