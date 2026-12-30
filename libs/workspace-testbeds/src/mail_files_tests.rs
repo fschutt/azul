@@ -1,7 +1,7 @@
 //! The files that the program for root makes out of an order, read by `azdrive` itself. A field that drifts between the writer and the reader fails here,
 //! and not on somebody's server.
 
-use std::fs;
+use std::{fs, path::Path};
 
 use azdrive_cli::link::DriveLink;
 use azlin_deliver::{
@@ -11,11 +11,23 @@ use azlin_deliver::{
 use azlin_drop::{DropPublic, DropPublicRecord, DropSecret, OsEntropy};
 use azlin_root::server::drive::{drive_files, key_text, rules_file, OPEN_KEY};
 use azworkspace_core::{
-    server_files::{deliver_script, DropKey, ServerBinary},
+    server_files::{chosen_binary, program, DropKey, ServerBinary},
     server_orders::drive::{drive, key, rules, Drive, OldMail, Seconds, Then},
-    stalwart_plan::Mode,
 };
-use azul_storage::testing::TempDir;
+use azul_storage::{
+    testing::TempDir,
+    transport::{HttpCall, HttpReply, Transport},
+};
+
+/// Every address has a file that is not the one of the list.
+struct Other;
+
+impl Transport for Other {
+    fn send(&self, call: &HttpCall) -> Result<HttpReply, String> {
+        assert!(call.url.starts_with("https://"), "{}", call.url);
+        Ok(HttpReply { status: 200, headers: Vec::new(), body: b"another file".to_vec() })
+    }
+}
 
 fn drop_public() -> DropPublic {
     let (_secret, public): (DropSecret, DropPublic) = DropSecret::generate(&mut OsEntropy).unwrap();
@@ -102,15 +114,15 @@ fn the_server_binaries_the_program_lists_are_read_by_the_app_and_installable_onc
         assert_eq!(one.sha256.len(), 64, "azdrive {target}");
         assert!(one.size > 0);
     }
-    // an unpublished list has no address: the step refuses it by field. A published list has real addresses and both CPUs install.
+    // an unpublished list has no address: the program is refused by that field. In a published list both have one, and what comes from there is compared.
     for target in ["x86_64-unknown-linux-musl", "aarch64-unknown-linux-musl"] {
-        let result = deliver_script(&binaries, target, Mode::Apply);
+        let binary = chosen_binary(&binaries, target).unwrap();
+        assert!(binary.number().is_ok(), "{target}: {}", binary.version);
+        let refused = program(binary, Path::new("/"), &Other).unwrap_err();
         if file["published"] == false {
-            assert!(result.unwrap_err().to_string().contains("url"), "{target}");
+            assert!(refused.to_string().contains("url"), "{target}: {refused}");
         } else {
-            let script = result.unwrap_or_else(|e| panic!("{target}: {e}"));
-            assert!(script.script.contains("want_unit azlin-deliver deliver 'azdrive'") && script.script.contains("want_unit azlin-sync sync 'azdrive'"), "{target}");
-            assert!(binaries.iter().filter(|b| b.target == target).all(|b| b.url.starts_with("https://") && script.script.contains(&b.sha256)), "{target}");
+            assert_eq!(refused.key, "azworkspace-install-checksum", "{target}: {refused}");
         }
     }
 }
