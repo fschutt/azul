@@ -200,6 +200,7 @@ fn every_source_file_is_declared_and_every_module_has_its_file() {
         "admit",
         "apply",
         "authority",
+        "by_proofs",
         "charge",
         "codec",
         "epochs",

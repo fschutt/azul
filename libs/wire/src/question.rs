@@ -224,6 +224,7 @@ questions! {
     SpaceChainGet -> SpaceChainGetAnswer,
     SpaceHistorySet -> EntryAdded,
     KeysAdd -> KeysAddAnswer,
+    SpaceList -> SpaceListAnswer,
     LinkCreate -> LinkCreateAnswer,
     LinkUpdate -> LinkUpdateAnswer,
     LinkRevoke -> LinkRevokeAnswer,

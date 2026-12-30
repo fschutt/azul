@@ -95,7 +95,9 @@ pub struct Config {
     pub least_cost: ByteSize,
     /// How many pieces of one account may wait.
     pub per_key_cap: usize,
-    /// How many pieces of all accounts together may wait.
+    /// How many pieces of all accounts together may wait. One place is kept for each account that has none waiting, so an
+    /// account that is alone reaches its `per_key_cap` only when this is `per_key_cap + max_keys - 1` at least. Less is
+    /// refused: with 1,024 places and 1,024 accounts only one piece of it could wait.
     pub total_cap: usize,
     /// How many accounts may have work waiting. `total_cap` has a place for each of them.
     pub max_keys: usize,
@@ -116,6 +118,15 @@ pub enum ConfigError {
     NoPlaceForAnAccount,
     #[error("{total_cap} places are too few for {max_keys} accounts: each of them needs one")]
     FewerPlacesThanAccounts { total_cap: usize, max_keys: usize },
+    #[error(
+        "of {total_cap} places one is kept for each of the other accounts, so an account that is alone never has \
+         {per_key_cap} pieces waiting: that needs {needs} places"
+    )]
+    AnAccountAloneFindsNoPlace {
+        per_key_cap: usize,
+        total_cap: usize,
+        needs: usize,
+    },
     #[error("no piece of the server's own work may wait")]
     NoPlaceForTheServer,
 }
@@ -142,6 +153,14 @@ impl Config {
             return Err(ConfigError::FewerPlacesThanAccounts {
                 total_cap: self.total_cap,
                 max_keys: self.max_keys,
+            });
+        }
+        let needs = self.per_key_cap.saturating_add(self.max_keys - 1);
+        if self.total_cap < needs {
+            return Err(ConfigError::AnAccountAloneFindsNoPlace {
+                per_key_cap: self.per_key_cap,
+                total_cap: self.total_cap,
+                needs,
             });
         }
         match background {

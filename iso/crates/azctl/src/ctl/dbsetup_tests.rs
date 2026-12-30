@@ -11,7 +11,7 @@ use crate::ctl::turso::tests::{platform as test_platform, Turso};
 
 /// The client's transport straight into the stand-in's handler: no socket, the same requests.
 #[derive(Clone)]
-struct Direct(Arc<crate::localdb::Standin>);
+pub(crate) struct Direct(Arc<crate::localdb::Standin>);
 
 impl HttpPost for Direct {
     fn post_json<'a>(
@@ -29,6 +29,12 @@ impl HttpPost for Direct {
             Ok((r.status, r.body))
         })
     }
+}
+
+/// An empty database.
+pub(crate) fn empty() -> Client<Direct> {
+    let stand = Arc::new(crate::localdb::Standin::open(None, None).unwrap());
+    Client::new(Direct(stand), "http://db.test", None)
 }
 
 fn standin_handle(db: Db) -> (Handle<Direct>, Client<Direct>) {

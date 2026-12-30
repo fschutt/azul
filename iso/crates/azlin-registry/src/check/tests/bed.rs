@@ -22,7 +22,7 @@ use azlin_spaces::{
 };
 use azlin_teamlog::{
     account_number, entry_bytes, entry_hash, invite_hash, AccountRandom, DecodedEntry,
-    InviteSecret, Op, Role, Signer, TeamState,
+    InviteSecret, Op, Role, Signer, TeamState, Which, Wipe,
 };
 use azlin_wire::head::Header as _;
 use azlin_wire::ids::Cosigner;
@@ -230,8 +230,25 @@ impl Bed {
         self.adds(account(), ANNA, &[], Op::MemberRemove { member: member(n) });
     }
 
-    /// The next entry, signed by the laptop of `by`, and the row of the entry.
+    /// Somebody presses "lock everything but this device" on his laptop, `secs` seconds after the first entry. The rows beside the log are not
+    /// written yet.
+    pub fn locks_the_others(&mut self, n: u8, secs: u64) {
+        let op = Op::DeviceRemove {
+            which: Which::AllBut {
+                member: member(n),
+                device: device(n),
+            },
+            wipe: Wipe::Keep,
+        };
+        self.adds_at(secs, account(), n, &[], op);
+    }
+
     fn adds(&mut self, account: AccountId, by: u8, cosigners: &[u8], op: Op) {
+        self.adds_at(0, account, by, cosigners, op);
+    }
+
+    /// The next entry, signed by the laptop of `by`, and the row of the entry.
+    fn adds_at(&mut self, secs: u64, account: AccountId, by: u8, cosigners: &[u8], op: Op) {
         let before = self.fx.reg.log_mark(&account, &LogOf::Team);
         let before = before.expect("the store answers");
         let (seq, prev) = match before {
@@ -245,7 +262,7 @@ impl Bed {
             account,
             seq,
             prev,
-            at: at(0),
+            at: at(secs),
             epoch: RestoreEpoch::ZERO,
             signer: Signer::Device(device(by)),
             op,
@@ -268,7 +285,7 @@ impl Bed {
                 log: LogOf::Team,
                 seq,
             },
-            time: at(0),
+            time: at(secs),
             hash: entry_hash(&bytes),
             entry: whole.encode().expect("a message with small fields"),
         };

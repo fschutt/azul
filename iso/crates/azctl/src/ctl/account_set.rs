@@ -23,6 +23,7 @@
 use std::convert::Infallible;
 use std::str::FromStr;
 
+use azlin_client::WhyNever;
 use azlin_creds::{
     sign_entitlement, verify_entitlement, EntitlementClaims, EntitlementError, EntitlementFor,
     SeedSigner, SignedEntitlement,
@@ -174,6 +175,18 @@ pub(crate) async fn set_with(
                 ))
             }
             Put::Higher(_) | Put::SameNumber => look = Look::Again,
+            Put::Never(why) => {
+                let why = match why {
+                    WhyNever::Erased => "this account was deleted, and no plan brings it back",
+                    WhyNever::SmallerKind => "this account is of a larger kind by now, and it never gets a smaller one",
+                    // A plan of an account has no last day behind which it is refused.
+                    WhyNever::Over => "the storage calls this plan an invitation",
+                };
+                return Err(out::err(
+                    out::REFUSED,
+                    format!("{why}. Nothing was changed"),
+                ));
+            }
             Put::Refused(why) => {
                 return Err(out::err(
                     out::REFUSED,

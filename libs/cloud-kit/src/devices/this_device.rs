@@ -11,6 +11,7 @@ use azlin_chain::Restores;
 use azlin_client::{
     enroll::{NoEntry, NoKeys, NoPersonKey, OwnDevice},
     first::{AccountAddress, Way},
+    new_keys::read_groups,
     signed_in::{
         read_keys, read_person, read_space, read_team, List, MemberList, OpensWith, SpaceKeys,
         TeamLog, Who,
@@ -389,7 +390,16 @@ impl ThisDevice {
         let now = self.now()?;
         let person = self.person(&lists.team, now)?;
         let member = self.member(&lists.team.at(now))?;
-        let opens = OpensWith::new(member, &person).map_err(NoKeys::from)?;
+        // Somebody can be in a space only by a group, and then the key of the space is sealed to the key of the group.
+        let opens = self.asked(|| {
+            let own = OpensWith::new(member, &person).map_err(NoKeys::from)?;
+            Ok(block_on(read_groups(
+                &self.0.client,
+                &lists.team,
+                own,
+                now,
+            ))??)
+        })?;
         let who = who(&lists.team, &list, now)?;
         let keys = self.asked(|| Ok(block_on(read_keys(&self.0.client, &who, &opens))??))?;
         // drop: a phone without the key waits a little longer, and the next reading or another computer gives it one

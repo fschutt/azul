@@ -15,7 +15,9 @@ use azlin_teamlog::{TrustedKeys, Wipe};
 use azlin_wire::{
     body::Body,
     values::Setting,
-    verbs::{MissingWrap, SpaceEntry, SpaceRow, TeamChange, TeamRow, WrapKind, WrappedKey},
+    verbs::{
+        MissingWrap, SpaceEntry, SpaceRow, TeamChange, TeamEntry, TeamRow, WrapKind, WrappedKey,
+    },
 };
 
 use super::{wait_first, Files, JustRead, NextSpaceKey, NoNewKey, Outcome, Why, WAIT_MOST};
@@ -25,7 +27,7 @@ use crate::{
     SpaceEnds,
 };
 
-const PLANS: SpaceId = SpaceId::from_bytes([0x51; 16]);
+pub(super) const PLANS: SpaceId = SpaceId::from_bytes([0x51; 16]);
 
 /// The metadata group of the storage, by name only: these tests do not check its signature.
 const SIGNER: SignerId = SignerId::from_bytes([9; SignerId::LEN]);
@@ -37,7 +39,7 @@ const NO_FILES: Files<'static> = Files {
 };
 
 /// Random bytes that are the same in each run.
-struct Drawn(Rng);
+pub(super) struct Drawn(Rng);
 
 impl Entropy for Drawn {
     fn fill(&mut self, out: &mut [u8]) -> Result<(), EntropyError> {
@@ -46,28 +48,28 @@ impl Entropy for Drawn {
     }
 }
 
-fn drawn(seed: u64) -> Drawn {
+pub(super) fn drawn(seed: u64) -> Drawn {
     Drawn(Rng::new(seed))
 }
 
-fn at(seconds: u64) -> Stamp {
+pub(super) fn at(seconds: u64) -> Stamp {
     Stamp::from_secs(1_800_000_000 + seconds)
 }
 
 /// Anna, with a phone and a laptop, and what the servers have.
-struct Anna {
-    new: NewAccount,
-    laptop: OwnDevice,
+pub(super) struct Anna {
+    pub(super) new: NewAccount,
+    pub(super) laptop: OwnDevice,
     /// Her keys, the newest first.
-    person: Vec<KeyBundle>,
+    pub(super) person: Vec<KeyBundle>,
     team: Vec<TeamRow>,
     plans: Vec<SpaceRow>,
-    wraps: Vec<WrappedKey>,
+    pub(super) wraps: Vec<WrappedKey>,
 }
 
 impl Anna {
     /// The phone opens the account and lets the laptop in. The laptop makes "Plans" at 100.
-    fn with_plans() -> Anna {
+    pub(super) fn with_plans() -> Anna {
         let new = NewAccount::draw(AccountKind::Personal, at(0), &mut drawn(1)).unwrap();
         let laptop = NewDevice::draw(None, Instant::now(), &mut drawn(2)).unwrap();
         let code = laptop.code(Instant::now()).unwrap();
@@ -103,16 +105,20 @@ impl Anna {
     /// The laptop is stolen, and the phone takes it out at 200. Anna has a new key since.
     fn after_the_theft() -> Anna {
         let mut anna = Anna::with_plans();
-        let out = anna.phone_says(at(200), |inside| {
-            let whom = Whom::One(anna.laptop.id());
-            TakeOut::make(inside, whom, Wipe::Keep, &mut drawn(6)).unwrap()
-        });
-        anna.team_takes(out.change(), at(200));
-        anna.person.insert(0, out.person().duplicate());
+        anna.loses_the_laptop(at(200));
         anna
     }
 
-    fn phone(&self) -> &OwnDevice {
+    pub(super) fn loses_the_laptop(&mut self, now: Stamp) {
+        let out = self.phone_says(now, |inside| {
+            let whom = Whom::One(self.laptop.id());
+            TakeOut::make(inside, whom, Wipe::Keep, &mut drawn(6)).unwrap()
+        });
+        self.team_takes(out.change(), now);
+        self.person.insert(0, out.person().duplicate());
+    }
+
+    pub(super) fn phone(&self) -> &OwnDevice {
         self.new.first_device()
     }
 
@@ -121,28 +127,32 @@ impl Anna {
         says(&Inside::of(&log, self.phone(), &self.person[0], &stored, now).unwrap())
     }
 
-    fn team_takes(&mut self, change: &TeamChange, time: Stamp) {
-        for entry in change.entries.as_slice() {
+    pub(super) fn team_takes(&mut self, change: &TeamChange, time: Stamp) {
+        self.log_gets(change.entries.as_slice(), time);
+    }
+
+    pub(super) fn log_gets(&mut self, entries: &[TeamEntry], time: Stamp) {
+        for entry in entries {
             let seq = ChainSeq::new(self.team.len() as u64 + 1);
             let entry = entry.clone();
             self.team.push(TeamRow { seq, time, entry });
         }
     }
 
-    fn plans_takes(&mut self, entry: SpaceEntry, time: Stamp) {
+    pub(super) fn plans_takes(&mut self, entry: SpaceEntry, time: Stamp) {
         let seq = ChainSeq::new(self.plans.len() as u64 + 1);
         self.plans.push(SpaceRow { seq, time, entry });
     }
 
     /// The team log, read to its end with a head that was signed at that time.
-    fn log(&self, signed: Stamp) -> TeamLog {
+    pub(super) fn log(&self, signed: Stamp) -> TeamLog {
         let mut log = TeamLog::new(self.new.account(), TrustedKeys::none());
         log.take(&self.team, signed).unwrap();
         log
     }
 
     /// The same for the member list of "Plans".
-    fn list(&self, signed: Stamp) -> MemberList {
+    pub(super) fn list(&self, signed: Stamp) -> MemberList {
         let log = self.log(signed);
         let mut list = MemberList::new(PLANS, &log);
         list.take(&self.plans, &log, signed).unwrap();
@@ -150,18 +160,18 @@ impl Anna {
     }
 
     /// The keys of "Plans" that somebody opens who has these keys of Anna.
-    fn opens(&self, person: &[&KeyBundle], now: Stamp) -> SpaceKeys {
+    pub(super) fn opens(&self, person: &[&KeyBundle], now: Stamp) -> SpaceKeys {
         let person = OpensWith::new(self.new.member(), person.iter().copied()).unwrap();
         SpaceKeys::open(self.list(now).state(), &person, &self.wraps, now).unwrap()
     }
 
     /// The same with every key that Anna has.
-    fn opens_all(&self, now: Stamp) -> SpaceKeys {
+    pub(super) fn opens_all(&self, now: Stamp) -> SpaceKeys {
         self.opens(&self.person.iter().collect::<Vec<_>>(), now)
     }
 
     /// Reads both lists, and lets a device do something with them at once.
-    fn reads<T>(
+    pub(super) fn reads<T>(
         &self,
         me: &OwnDevice,
         now: Stamp,
@@ -173,14 +183,14 @@ impl Anna {
     }
 
     /// The phone makes the next key of "Plans".
-    fn next_key(&self, why: Why, now: Stamp) -> Result<NextSpaceKey, NoNewKey> {
+    pub(super) fn next_key(&self, why: Why, now: Stamp) -> Result<NextSpaceKey, NoNewKey> {
         let keys = self.opens_all(now);
         self.reads(self.phone(), now, |lists| {
             NextSpaceKey::make(lists, &keys, why, &NO_FILES, &mut drawn(7))
         })?
     }
 
-    fn servers_take(&mut self, next: &NextSpaceKey, time: Stamp) {
+    pub(super) fn servers_take(&mut self, next: &NextSpaceKey, time: Stamp) {
         self.wraps.extend_from_slice(next.change().keys.as_slice());
         self.plans_takes(next.change().entry.clone(), time);
     }
@@ -195,7 +205,7 @@ fn stolen(anna: &Anna) -> Why {
 }
 
 /// The id of the key to which something for a person is sealed.
-fn key_of(person: &KeyBundle) -> KeyId {
+pub(super) fn key_of(person: &KeyBundle) -> KeyId {
     let public = StrongKeys::from_bundle(person).unwrap().public().unwrap();
     KeyId::of_kem(&public.kem)
 }
@@ -378,6 +388,13 @@ fn the_ends_of_the_logs_are_of_this_space_and_of_now() {
     let other = SpaceId::from_bytes([0x52; 16]);
     assert_eq!(makes(other, at(205), at(210)), Err(NoNewKey::EndsOld));
     assert_eq!(makes(PLANS, at(205), at(900)), Err(NoNewKey::EndsOld));
+}
+
+/// A key that is sealed here has to fit into a message.
+#[test]
+fn an_envelope_is_as_long_here_as_on_the_way() {
+    let sealed = azlin_keys::strong::space::ENVELOPE_MOST;
+    assert_eq!(u32::try_from(sealed), Ok(azlin_wire::limits::ENVELOPE_MOST));
 }
 
 #[test]
