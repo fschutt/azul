@@ -369,7 +369,8 @@ fn expect(program: &dyn Program, name: &str, words: &[&str]) -> Result<Vec<Strin
     let desk = program.desk();
     let server = server_of(desk, name)?;
     let digest = program_digest(Path::new(file))?;
-    give_expected(program, &server, &program.owner()?, ahead, vec![(Item::new(Kind::Program, path), Comes::As { digest: digest.clone() })])?;
+    let keys = program.owner()?;
+    give_expected(program, &server, &keys, ahead, vec![(Item::new(Kind::Program, path), Comes::As { digest: digest.clone() })])?;
     Ok(vec![format!("{} may become sha384 {} on {} for {minutes} min", plain(path, 300), cut(&digest, 16), plain(name, 80))])
 }
 
