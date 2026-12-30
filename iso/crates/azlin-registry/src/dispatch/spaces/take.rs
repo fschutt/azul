@@ -139,8 +139,12 @@ pub(super) fn take(
     if !effects.applied {
         return Err(broken("admitted_entry_not_applied"));
     }
-    let team_keys = team.keys_now(now).map_err(|_| broken("team_not_read_so_far"))?;
-    let newest = state.key_epoch().ok_or_else(|| broken("space_without_a_key"))?;
+    let team_keys = team
+        .keys_now(now)
+        .map_err(|_| broken("team_not_read_so_far"))?;
+    let newest = state
+        .key_epoch()
+        .ok_or_else(|| broken("space_without_a_key"))?;
     let keys = sent.change.keys.as_slice();
     let keys = keys::check(space, keys, &effects, newest, &team, &team_keys);
     let keys = keys.map_err(|why| match why {
@@ -192,10 +196,7 @@ pub(super) fn take(
     };
     changes.push(put(SpaceFact::Took(space, took)));
     // The old keys of somebody who is let in with less went before, and he gets back only what comes with this change.
-    changes.extend(
-        keys.into_iter()
-            .map(|key| put(SpaceFact::Key(space, key))),
-    );
+    changes.extend(keys.into_iter().map(|key| put(SpaceFact::Key(space, key))));
     let events = writes::events(&entry.ctx, account, space, &effects);
     checks.spaces.keep(&mark, Arc::new(state));
     Ok(Applied {
@@ -321,7 +322,9 @@ fn may_begin(
     let row = row.ok_or_else(|| broken("space_without_an_account"))?;
     match row.kind {
         AccountKind::Family => Ok(()),
-        AccountKind::Personal | AccountKind::Team | AccountKind::Business => Err(Refused::NotAFamily.into()),
+        AccountKind::Personal | AccountKind::Team | AccountKind::Business => {
+            Err(Refused::NotAFamily.into())
+        }
     }
 }
 

@@ -40,7 +40,11 @@ fn how_it_ended(bed: &Bed) -> Option<WaitEnd> {
 #[test]
 fn an_order_that_waited_counts_when_its_time_has_come() {
     let mut bed = carol_waits();
-    let begins = bed.list().waiting().map(|waiting| waiting.counts_from).min();
+    let begins = bed
+        .list()
+        .waiting()
+        .map(|waiting| waiting.counts_from)
+        .min();
     let begins = begins.expect("an order that waits").as_secs();
     for now in [begins - 3_600, begins - 1] {
         bed.now = now;

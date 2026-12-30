@@ -162,9 +162,9 @@ impl Order for SpacesCmd {
     /// Whatever takes a right away works also when nobody has paid, and so does the new key that has to follow it.
     fn needs(&self) -> AccountNeeds {
         match self {
-            SpacesCmd::GrantRevoke(_)
-            | SpacesCmd::KeyRotate(_)
-            | SpacesCmd::RequestRevoke(_) => AccountNeeds::Open,
+            SpacesCmd::GrantRevoke(_) | SpacesCmd::KeyRotate(_) | SpacesCmd::RequestRevoke(_) => {
+                AccountNeeds::Open
+            }
             SpacesCmd::Create(_)
             | SpacesCmd::HistorySet(_)
             | SpacesCmd::GrantSet(_)

@@ -22,7 +22,9 @@ fn a_state_is_found_by_its_whole_list() {
     let memory = RecentSpaces::new(100);
     let first = list_now(&bed.reg, &memory, &account(), &SPACE);
     let first = first.expect("a list that can be read").expect("a space");
-    assert!(memory.at(&old).is_some_and(|kept| Arc::ptr_eq(&kept, &first)));
+    assert!(memory
+        .at(&old)
+        .is_some_and(|kept| Arc::ptr_eq(&kept, &first)));
     bed.lets_in(person(BOB), GrantRole::Viewer);
     assert!(memory.at(&mark(&bed)).is_none());
     let now = list_now(&bed.reg, &memory, &account(), &SPACE);

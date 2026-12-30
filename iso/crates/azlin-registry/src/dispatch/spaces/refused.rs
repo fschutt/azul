@@ -214,4 +214,3 @@ pub(super) fn told(why: &SpaceRefusal, places: Places) -> Refused {
     };
     Refused::List(says)
 }
-

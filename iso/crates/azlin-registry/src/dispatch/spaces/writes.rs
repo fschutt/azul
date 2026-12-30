@@ -105,11 +105,9 @@ pub(super) fn events(
     // Whoever may not read the space is left out by the server that he listens to.
     let readers = Audience::AllDevicesOfAccount;
     let notices = effects.notices.iter().map(|notice| match *notice {
-        SpaceNotice::LogAppended { space, op: _ } => event(
-            EventKind::LogAppended,
-            EventSubject::Space(space),
-            readers,
-        ),
+        SpaceNotice::LogAppended { space, op: _ } => {
+            event(EventKind::LogAppended, EventSubject::Space(space), readers)
+        }
         SpaceNotice::KeyEpoch { space, epoch } => event(
             EventKind::KeyEpoch,
             EventSubject::SpaceKey { space, epoch },
@@ -117,13 +115,16 @@ pub(super) fn events(
         ),
     });
     // Whoever is out is no reader any more, and his devices have to hear that they are to forget the space.
-    let out = effects.stop_serving.iter().filter_map(|stop| match stop.to {
-        Grantee::Member(member) => Some(event(
-            EventKind::Revoked,
-            EventSubject::Space(space),
-            Audience::MemberDevices(member),
-        )),
-        Grantee::External { .. } | Grantee::Group(_) | Grantee::Capability(_) => None,
-    });
+    let out = effects
+        .stop_serving
+        .iter()
+        .filter_map(|stop| match stop.to {
+            Grantee::Member(member) => Some(event(
+                EventKind::Revoked,
+                EventSubject::Space(space),
+                Audience::MemberDevices(member),
+            )),
+            Grantee::External { .. } | Grantee::Group(_) | Grantee::Capability(_) => None,
+        });
     notices.chain(out).collect()
 }

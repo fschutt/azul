@@ -20,8 +20,8 @@ use azlin_seams::{
     RestoreEpoch, Stamp, VerifyAt, VerifyKey,
 };
 use azlin_spaces::{
-    AccountView, Actor, GuestSays, HistoryDays, PersonSays, SignerFacts, SignerThen,
-    SpaceKind, StampsBy, TakenOut,
+    AccountView, Actor, GuestSays, HistoryDays, PersonSays, SignerFacts, SignerThen, SpaceKind,
+    StampsBy, TakenOut,
 };
 use azlin_teamlog::{Device, DeviceState, PasskeyParty, TeamState, Then};
 

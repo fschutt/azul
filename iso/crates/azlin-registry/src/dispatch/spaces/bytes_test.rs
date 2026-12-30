@@ -26,7 +26,10 @@ fn comes_back<T: Canon + Debug + PartialEq>(value: &T) {
     let bytes = bytes_of(value);
     assert_eq!(read::<T>(&bytes).as_ref(), Ok(value));
     for cut in 0..bytes.len() {
-        assert!(read::<T>(&bytes[..cut]).is_err(), "{value:?} without its end");
+        assert!(
+            read::<T>(&bytes[..cut]).is_err(),
+            "{value:?} without its end"
+        );
     }
     let longer = [&bytes[..], &[0]].concat();
     assert!(read::<T>(&longer).is_err(), "{value:?} and one byte more");
@@ -66,7 +69,12 @@ fn an_order_comes_back() {
 #[test]
 fn the_signed_bytes_of_an_entry_stay_as_they_are() {
     let bed = Bed::new(HistoryMode::Full);
-    let entry = bed.entry(ALICE, SpaceOp::History { mode: HistoryMode::Forward });
+    let entry = bed.entry(
+        ALICE,
+        SpaceOp::History {
+            mode: HistoryMode::Forward,
+        },
+    );
     let sent = Sent {
         account: account(),
         space: SPACE,

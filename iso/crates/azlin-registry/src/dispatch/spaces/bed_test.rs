@@ -22,22 +22,20 @@ use azlin_spaces::{
     SpaceState,
 };
 use azlin_teamlog::{
-    account_number, entry_bytes, AccountRandom, DecodedEntry, InviteSecret, NewestKey,
+    account_number, entry_bytes, AccountRandom, DecodedEntry, GroupRole, InviteSecret, NewestKey,
     NextGroupKey, Op, PublicKeys, Role, SealsTo, Signer, TeamState,
 };
 use azlin_wire::head::Header as _;
 use azlin_wire::ids::Cosigner;
-use azlin_wire::values::{
-    Envelope, List, Setting, Signatures, SpaceEntryBytes, TeamEntryBytes,
-};
+use azlin_wire::values::{Envelope, List, Setting, Signatures, SpaceEntryBytes, TeamEntryBytes};
 use azlin_wire::verbs::{
     KeyOf, SpaceChange, SpaceEntry, TeamEntry, WrapKind, WrapPlace, WrappedKey,
 };
 use azul_crypto::kem::kem_keygen_from_seed;
 
 use super::fetch::{may_fetch, MayFetch, NoRight, Reader};
-use super::lists::{list_now, NoMemory, RecentSpaces, SpaceStates};
 use super::keys::KeyRefused;
+use super::lists::{list_now, NoMemory, RecentSpaces, SpaceStates};
 use super::sent::NotAnEntry;
 use super::waits::end_waits;
 use super::{Added, ListSays, Refused, Sent, SpacesCmd, SpacesReply};
@@ -124,6 +122,12 @@ pub fn keys(n: u8) -> PublicKeys {
     let (_, signs) = bundle_lens(suite).expect("the suite for new keys");
     let columns = StrongColumns::new(suite, seals_with([n; 32]), vec![n; signs]);
     PublicKeys::from_columns(columns.expect("the right lengths")).expect("keys of a device")
+}
+
+/// A public key to which something can be sealed, for whatever a test needs it.
+pub fn seal_public(n: u8) -> SealPublic {
+    let public = SealPublic::new(new_key_suite(), seals_with([0xE0 ^ n; 32]));
+    public.expect("the right length")
 }
 
 /// The next key of a group.
@@ -410,9 +414,7 @@ impl Bed {
         let head = before.as_ref().map(|_| self.team_place());
         let entry = DecodedEntry {
             account,
-            seq: head.map_or(ChainSeq::MIN, |head| {
-                head.seq.next().expect("a short log")
-            }),
+            seq: head.map_or(ChainSeq::MIN, |head| head.seq.next().expect("a short log")),
             prev: head.map_or(Hash48::ZERO, |head| head.hash),
             at: at(self.now),
             epoch: RestoreEpoch::ZERO,
@@ -472,6 +474,17 @@ impl Bed {
             group: group(into),
             member: member(n),
             present,
+        };
+        self.team_adds(ALICE, &[], op);
+    }
+
+    /// He stays in the group until this time.
+    pub fn ends_in_group(&mut self, n: u8, of: u8, ends: u64) {
+        let op = Op::GroupRole {
+            group: group(of),
+            member: member(n),
+            role: GroupRole::Member,
+            ends: Some(at(ends)),
         };
         self.team_adds(ALICE, &[], op);
     }
@@ -553,9 +566,7 @@ impl Bed {
         let head = self.list_of(space).and_then(|list| list.chain_head());
         let text = EntryText {
             space,
-            seq: head.map_or(ChainSeq::MIN, |head| {
-                head.seq.next().expect("a short list")
-            }),
+            seq: head.map_or(ChainSeq::MIN, |head| head.seq.next().expect("a short list")),
             prev: head.map_or(Hash48::ZERO, |head| head.hash),
             epoch: RestoreEpoch::ZERO,
             signer: device(by),
@@ -659,12 +670,7 @@ impl Bed {
         ))
     }
 
-    pub fn tries(
-        &mut self,
-        by: u8,
-        op: SpaceOp,
-        keys: Vec<WrappedKey>,
-    ) -> Result<Added, Refused> {
+    pub fn tries(&mut self, by: u8, op: SpaceOp, keys: Vec<WrappedKey>) -> Result<Added, Refused> {
         let entry = self.entry(by, op.clone());
         self.sends(&op, entry, keys)
     }
@@ -767,15 +773,11 @@ impl Bed {
     /// Every row of the space.
     pub fn rows(&self) -> Vec<SpaceRowOf> {
         let mut rows = Vec::new();
-        let read = crate::space_rows::each_space_row(
-            &self.reg,
-            &account(),
-            SpaceRowKey::Root,
-            |row| {
+        let read =
+            crate::space_rows::each_space_row(&self.reg, &account(), SpaceRowKey::Root, |row| {
                 rows.push(row);
                 Ok::<_, crate::error::StoreError>(crate::space_rows::Further::Yes)
-            },
-        );
+            });
         read.expect("a registry that answers");
         rows
     }

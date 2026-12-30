@@ -159,8 +159,9 @@ fn read_again(
         |row| -> Result<(), StoreError> {
             let entry = stored(&row)?;
             let took = took(rows, &mark.account, space, row.key.seq)?;
-            apply_stored(&mut state, &entry, &took.judged, row.time)
-                .map_err(|_| StoreError::Corrupt("an entry of a member list that its list refuses"))?;
+            apply_stored(&mut state, &entry, &took.judged, row.time).map_err(|_| {
+                StoreError::Corrupt("an entry of a member list that its list refuses")
+            })?;
             read = Some(LogMark::after(read.as_ref(), &row, None));
             Ok(())
         },

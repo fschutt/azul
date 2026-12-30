@@ -17,7 +17,10 @@ fn an_entry() -> SentEntry {
 fn an_entry_is_what_its_signer_wrote() {
     let sent = an_entry();
     let entry = read(&sent).expect("an entry");
-    assert_eq!((entry.text.space, entry.text.signer), (SPACE, device(ALICE)));
+    assert_eq!(
+        (entry.text.space, entry.text.signer),
+        (SPACE, device(ALICE))
+    );
     assert_eq!(entry.sig, sent.signatures.as_bytes());
     // The hash is worked out from the bytes. Nobody can send another one beside them.
     let bytes = sent.entry.as_bytes();

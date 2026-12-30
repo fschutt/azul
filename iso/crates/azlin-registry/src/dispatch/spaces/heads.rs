@@ -105,9 +105,9 @@ fn remembered(
         Further::Yes
     })?;
     // The rows alone do not say it. A head can go from entry 3 to entry 7 in one move, and then nothing is missing between the two.
-    let all_from = list
-        .last()
-        .map_or(EntryNumber::FIRST, |newest| oldest_kept(newest.entry.number));
+    let all_from = list.last().map_or(EntryNumber::FIRST, |newest| {
+        oldest_kept(newest.entry.number)
+    });
     list.retain(|moved| moved.entry.number >= all_from);
     Ok(Remembered { all_from, list })
 }

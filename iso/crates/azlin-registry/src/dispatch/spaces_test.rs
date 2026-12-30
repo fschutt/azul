@@ -108,7 +108,10 @@ fn a_change_writes_everything_that_follows_from_it() {
             seq: head.seq,
         };
         let entry = bed.reg.log_entry(&account(), &entry);
-        assert_eq!(entry.map(|row| row.map(|row| row.hash)), Ok(Some(head.hash)));
+        assert_eq!(
+            entry.map(|row| row.map(|row| row.hash)),
+            Ok(Some(head.hash))
+        );
 
         let now = bed.row(SpaceRowKey::Of(SPACE, SpacePart::Now));
         let row = list.row().expect("a space");
@@ -294,7 +297,10 @@ fn a_member_without_the_right_changes_nothing() {
         let keys = vec![bed.key_for(&person(CAROL), 1)];
         let op = grant(person(CAROL), GrantRole::Viewer);
         assert_eq!(bed.is_refused(n, op, keys), no_right);
-        assert_eq!(bed.is_refused(n, revoke(person(ALICE)), Vec::new()), no_right);
+        assert_eq!(
+            bed.is_refused(n, revoke(person(ALICE)), Vec::new()),
+            no_right
+        );
         let keys = bed.keys_of(2);
         assert_eq!(bed.is_refused(n, rekey(2, UpTo::Nothing), keys), no_right);
     }
@@ -370,8 +376,7 @@ fn a_group_whose_key_is_due_does_not_stop_a_new_key() {
     let right = keys.clone();
     keys.push(old);
     let refused = bed.is_refused(ALICE, rekey(2, UpTo::Nothing), keys);
-    let not_needed = KeyRefused::NotNeeded { epoch: epoch(2) };
-    assert_eq!(refused, Refused::Key(not_needed));
+    assert_eq!(refused, Refused::ReadOn(bed.places()));
     bed.does(ALICE, rekey(2, UpTo::Nothing), right);
     assert_eq!(bed.numbers_for(&team_of(SALES)), [1]);
 }
