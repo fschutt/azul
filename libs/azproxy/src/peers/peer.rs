@@ -131,11 +131,7 @@ impl Peer {
         lock(&self.last_failure).clone()
     }
 
-    /// It is no server of the network any more: its links end, and none is opened again, also by a request or a copy that is on its way.
-    pub fn dismiss(&self) {
-        self.links.dismiss();
-    }
-
+    /// Whether it is no server of the network any more: its links have ended then, and none is opened again, also by a request or a copy that is on its way.
     #[must_use]
     pub fn is_gone(&self) -> bool {
         self.links.is_gone()

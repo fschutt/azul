@@ -350,7 +350,7 @@ fn refusal_of(reply: &str) -> Option<Refused> {
 /// One try to have `peer` run the request, which [`Peer::sent`] has counted: it is counted off here ([`Peer::ended`]), and by the caller for
 /// [`Stopped::NoLink`] and [`Stopped::Broken`]. The answer goes to `writer` as it comes.
 #[allow(clippy::too_many_arguments)]
-fn try_there<R: BufRead>(hub: &Arc<Hub>, peer: &Arc<Peer>, app: &str, which: Which, request: &Request, signed_in: bool, reader: &mut Once<'_, R>, writer: &mut dyn Write, visit: &Visit<'_>, fresh: bool) -> Result<Relayed, (Stopped, Next)> {
+fn try_there<R: BufRead>(peer: &Arc<Peer>, app: &str, which: Which, request: &Request, signed_in: bool, reader: &mut Once<'_, R>, writer: &mut dyn Write, visit: &Visit<'_>, fresh: bool) -> Result<Relayed, (Stopped, Next)> {
     let framing = raw::framing(&request.headers).unwrap_or(Framing::None);
     let offer = framing != Framing::None || !is_safe(&request.method);
     let text = question(app, which, request, signed_in, visit, offer);
@@ -484,7 +484,7 @@ fn run_there<R: BufRead>(hub: &Arc<Hub>, peer: &Arc<Peer>, app: &str, which: Whi
     let mut fresh = false;
     loop {
         peer.sent(app);
-        let (stopped, next) = match try_there(hub, peer, app, which, request, signed_in, reader, writer, visit, fresh) {
+        let (stopped, next) = match try_there(peer, app, which, request, signed_in, reader, writer, visit, fresh) {
             Ok(relayed) => return Ok(relayed),
             Err(stopped) => stopped,
         };
