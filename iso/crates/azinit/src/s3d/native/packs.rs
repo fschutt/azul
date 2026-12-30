@@ -103,7 +103,7 @@ pub(super) async fn pack_put<S: Store>(
     sealed(&first, length)?;
     let limit = allowed.rules().answer;
     let arrival = Arrival {
-        _turn: allowed.turn(Way::In).await?,
+        _turn: allowed.turn(Way::In, size).await?,
         allowed,
         ask,
         room,

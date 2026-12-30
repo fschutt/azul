@@ -100,18 +100,18 @@ fn the_chip_signs_the_same_message_as_the_key() {
     let both = Signs::KeyAndChip(device_key(), &chip);
     let me = laptop();
     let hello = me.hello(&connection(1), both, &mut random()).unwrap();
-    let asks = me.asks(&connection(1), both, &mut random()).unwrap();
-    let purpose = ProofPurpose::Refresh;
+    let question = me.who.asks(None, 3);
+    let asks = me.asks(&question, &connection(1), both, &mut random());
     let from = HelloFrom::Device(DEVICE);
     assert_eq!(
         *chip.0.borrow(),
         [
             hello_message(&from, &ACCOUNT, &connection(1)),
-            proof_message(purpose, &ACCOUNT, DEVICE.as_bytes(), &connection(1)),
+            proof_message(&question, &ACCOUNT, &connection(1)),
         ]
     );
     assert!(hello.hardware.is_some());
-    assert!(asks.hardware.is_some());
+    assert!(asks.unwrap().hardware.is_some());
 }
 
 /// A proof without the chip would be refused, and the person would not know why.
