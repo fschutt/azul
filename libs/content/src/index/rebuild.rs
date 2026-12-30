@@ -60,7 +60,8 @@ pub enum WhyLeftOut {
 /// `remembered` is an older index of the same space, if this device has a copy of one. Only two things are taken
 /// from it, which no pack says about itself: which packs were taken out, and which places are false.
 ///
-/// It goes into the next entry, once [`Rebuilt::index`] has found it complete.
+/// It goes into the next entry, once [`Rebuilt::index`] has found it complete. That entry writes all its objects and
+/// leaves none of the old ones.
 #[must_use]
 pub fn rebuild(
     space: SpaceId,
@@ -101,6 +102,7 @@ pub fn rebuild(
     if let Some(at) = index.at {
         index.note_false(falsely, at);
     }
+    index.divide();
     Rebuilt { index, left_out }
 }
 

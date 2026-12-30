@@ -1,0 +1,20 @@
+# row: REGKEYS-z6-the-kind-in-the-word-is-not-read
+# why: the key is looked up in both places, so a word about a payments key ends a key of the group too
+# killers: azlin-registry:a_word_about_one_kind_of_key_ends_none_of_the_other
+diff --git a/iso/crates/azlin-registry/src/account/keyrev.rs b/iso/crates/azlin-registry/src/account/keyrev.rs
+--- a/iso/crates/azlin-registry/src/account/keyrev.rs
++++ b/iso/crates/azlin-registry/src/account/keyrev.rs
+@@ -186,9 +186,10 @@
+         Ok(facts) => facts,
+         Err(_) => return Ok(refused(AccountRefusal::BadOperatorRow)),
+     };
+-    match facts.of {
+-        RevokedKind::Payments => Ok(end_payments_key(anchors, &facts)),
+-        RevokedKind::Group => end_group_key(view, ctx, facts.key),
++    let paid = end_payments_key(anchors, &facts);
++    match paid.reply {
++        KeyRevocationOutcome::Done(_) => Ok(paid),
++        KeyRevocationOutcome::Refused(_) => end_group_key(view, ctx, facts.key),
+     }
+ }
+ 

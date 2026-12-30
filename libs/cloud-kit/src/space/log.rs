@@ -19,9 +19,9 @@ use azlin_client::{
 };
 use azlin_known::{Read, Why};
 use azlin_regbase::DocumentKey;
-use azlin_seams::{OsEntropy, RestoreEpoch, SpaceId, UnixTime};
+use azlin_seams::{AccountId, OsEntropy, RestoreEpoch, SpaceId, UnixTime};
 use azlin_space_log::{Body, EntryName, EntryRef, FilesRoot, Kind, Members, Unknown, Versions};
-use azlin_wire::ids::RepositoryName;
+use azlin_wire::ids::{ObjectName, RepositoryName};
 use azul_storage::{
     crypto::DriveKey,
     meta::{
@@ -188,6 +188,10 @@ struct Asked<'a> {
 }
 
 impl History for Asked<'_> {
+    fn account(&self) -> AccountId {
+        self.lists.account
+    }
+
     async fn ours(&self) -> Read<Ours> {
         self.ours.clone()
     }
@@ -498,10 +502,21 @@ impl SpaceLog {
                 })
             }
             Moved::NotSent(
-                why @ (NotReady::NotOurs | NotReady::EntryNotNamed | NotReady::NeededAndFreed | NotReady::TooManyNames { .. }),
+                why @ (NotReady::NotOurs
+                | NotReady::EntryNotNamed
+                | NotReady::NeededAndFreed
+                | NotReady::TooManyNames { .. }
+                | NotReady::TwoHashes { .. }
+                | NotReady::TooLong),
             ) => {
                 self.give_up(turn)?;
                 Err(cannot(&format!("a change like this ({why:?})")))
+            }
+            Moved::Lacks(gone) => {
+                self.give_up(turn)?;
+                self.are_gone(gone.to_ask_next());
+                turn.shown = None;
+                Err(DriveError::Transport(String::from("the storage has lost a part of what went up, so it goes up once more")))
             }
         }
     }
@@ -516,7 +531,7 @@ impl SpaceLog {
         };
         match &why {
             // It may be the head by now. The next look finds out.
-            NotDone::Unknown(_) | NotDone::NoAnswer(_) | NotDone::Disk(_) | NotDone::Stopped => {}
+            NotDone::Unknown(_) | NotDone::NoAnswer(_) | NotDone::NoWord(_) | NotDone::Disk(_) | NotDone::Stopped => {}
             NotDone::NoRightAnyMore
             | NotDone::Refused(_)
             | NotDone::NoNode(_)
@@ -639,6 +654,12 @@ impl SpaceLog {
             // The index makes its change anew on top of what stands there.
             Moved::No(_) | Moved::OldKey { .. } | Moved::NotSent(_) => {
                 self.give_up(turn)?;
+                Ok(Then::LookAgain)
+            }
+            // Whoever wanted the change still has the file and brings it again.
+            Moved::Lacks(gone) => {
+                self.give_up(turn)?;
+                self.are_gone(gone.to_ask_next());
                 Ok(Then::LookAgain)
             }
             Moved::NotKnown(step) => Err(self.open_question(step)),
@@ -810,6 +831,8 @@ impl SpaceLog {
                 });
                 Err(DriveError::Transport(says))
             }
+            // An empty drive is not shown before the storage has shown that it is one.
+            Unsure::NothingYet(_) => Err(DriveError::Transport(says)),
         }
     }
 
@@ -946,6 +969,13 @@ impl SpaceLog {
             pieces.retain(|piece| !names.contains(&piece.name));
             !pieces.is_empty()
         });
+    }
+
+    /// The storage does not have these objects any more. No head can name them, and neither can a file that has a part in one of them: its
+    /// bytes go up again under other names.
+    fn are_gone(&self, names: &[ObjectName]) {
+        let names: BTreeSet<_> = names.iter().collect();
+        self.waiting().needs.retain(|_, pieces| !pieces.iter().any(|piece| names.contains(&piece.name)));
     }
 
     fn sealed<T: Serialize>(&self, key: &str, value: &T) -> Result<Vec<u8>, DriveError> {

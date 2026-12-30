@@ -116,15 +116,6 @@ impl About<'_> {
         self.ops.iter().any(new)
     }
 
-    /// Whether the person has a key in this change that nobody had before.
-    fn first_seen_key_of_person(&self, id: &MemberId) -> bool {
-        self.ops.iter().any(|op| match op {
-            Op::Genesis { owner, .. } => owner == id,
-            Op::MemberJoin { member, .. } | Op::MemberRekey { member, .. } => member == id,
-            _ => false,
-        })
-    }
-
     /// Whose newest key, or whose ways back, are new. All of his devices and ways need a wrap.
     fn has_to_be_complete(&self) -> BTreeSet<MemberId> {
         let mut all = BTreeSet::new();
@@ -327,17 +318,8 @@ impl<'s> Claims<'s> {
             })
     }
 
-    /// Where the wrap for the company has to lie, when the admins may open this person's files on the day on which he leaves.
-    fn for_the_company(&self, id: &MemberId) -> Option<WrapPlace> {
-        let member = self.state.member(id).filter(|member| member.managed)?;
-        Some(WrapPlace {
-            epoch: member.key_epoch,
-            kind: WrapKind::Escrow,
-            recipient: id_of_group_key(self.state.escrow_pub()?),
-        })
-    }
-
-    /// Whether everybody who opens this person's newest key has a wrap of it.
+    /// Whether everybody who opens this person's newest key has a wrap of it. For a managed person that is the company as well: without
+    /// this an app that forgets its wrap would leave the company with none, and nobody would hear of it before he has left.
     fn check_complete(&self, id: &MemberId, stored: &Stored) -> Result<(), KeyRefused> {
         let member = self.state.member(id).ok_or(KeyRefused::Unusable)?;
         let names: BTreeSet<WrapName> = stored.keys().copied().collect();
@@ -395,7 +377,7 @@ fn stored_of(
             return Ok(Further::Enough);
         }
         let name = match place.kind {
-            WrapKind::MemberKey | WrapKind::Recovery => WrapName::Key {
+            WrapKind::MemberKey | WrapKind::Recovery | WrapKind::Escrow => WrapName::Key {
                 epoch: place.epoch,
                 to: place.recipient,
             },
@@ -403,9 +385,7 @@ fn stored_of(
                 epoch: place.epoch,
                 to: place.recipient,
             },
-            // The admins of the account need this one for files from every time.
-            WrapKind::Escrow
-            | WrapKind::GroupKey
+            WrapKind::GroupKey
             | WrapKind::SpaceKey
             | WrapKind::Names
             | WrapKind::RequestAddress => return Ok(Further::Yes),
@@ -449,17 +429,6 @@ pub(super) fn take<V: RegistryRead>(
     for member in &complete {
         let stored = stored_of(rows.seen(), &rows.account(), member)?;
         claims.check_complete(member, &stored)?;
-        // Without this an app that forgets the wrap would leave the company with nothing, and nobody would hear of it before he has left.
-        if let Some(place) = claims
-            .for_the_company(member)
-            .filter(|_| about.first_seen_key_of_person(member))
-        {
-            let of = TeamKeyOf::Member(*member);
-            let key = TeamRowKey::Key { of, place };
-            if rows.seen().team_row(&rows.account(), &key)?.is_none() {
-                return Err(KeyRefused::LeftOut.into());
-            }
-        }
     }
     Ok(())
 }
@@ -490,6 +459,11 @@ pub(super) fn note(
     }
 }
 
+/// Whether a wrap is the one for the recovery key of the company, also for one that the company has replaced since.
+fn is_for_the_company(key: &TeamRowKey) -> bool {
+    matches!(key, TeamRowKey::Key { place, .. } if place.kind == WrapKind::Escrow)
+}
+
 /// Takes the wraps away that nobody needs any more, for everybody whose keys, devices or ways back have changed.
 ///
 /// Example: Anna's stolen laptop is out, and her phone has made a new key. As soon as the phone and her paper have the new one, the wraps
@@ -517,7 +491,10 @@ pub(super) fn tidy<V: RegistryRead>(
         };
         for name in old {
             for key in stored.get(&name).into_iter().flatten() {
-                rows.drop(*key)?;
+                // The admins of the account need the one for the company for files from every time.
+                if !is_for_the_company(key) {
+                    rows.drop(*key)?;
+                }
             }
         }
     }

@@ -2,15 +2,17 @@ use std::future::Future;
 use std::pin::Pin;
 use std::sync::{Arc, Mutex};
 
+use azlin_proto::args;
+use azlin_proto::hrana::{Call, Stmt, Value};
 use azlin_proto::placement::endpoints::NotTaken;
 use azlin_proto::placement::endpoints::{NotTaken, OpenAuth};
 use azlin_proto::placement::fixture::{
-    databases, databases_at, issuer, map_key, map_key_of, root_of, unseal_of, vouched, vouched_by,
+    databases_at, issuer, map_key, map_key_of, root_of, unseal_of, vouched, vouched_by,
 };
 use azlin_proto::placement::sign::MapKey;
 
 use super::super::program::{Answer, Answers, Program, Question};
-use super::super::statement::Tests;
+use super::super::statement::{Statement, Step, Tests, Texts};
 use super::*;
 
 const T0: i64 = 1_760_000_000;
@@ -99,21 +101,38 @@ async fn answer(program: &Program<World>, change: Change) -> Changed {
     }
 }
 
-/// Where the next question goes, and with which token.
-async fn asks_now(world: &World, program: &Program<World>) -> Vec<(String, String)> {
+/// Where these statements go, and with which token.
+async fn asks(world: &World, program: &Program<World>, steps: Vec<Step>) -> Vec<(String, String)> {
     world.asked();
-    program.answer(rows()).await;
+    let call = Call::Each;
+    program.answer(Question::Rows { call, steps }).await;
     world.asked()
 }
 
-fn rows() -> Question {
-    use azlin_proto::hrana::{Call, Stmt};
-    let nodes = Stmt::new("select * from nodes where id = ?", azlin_proto::args![1i64]);
-    let texts = super::super::statement::Texts::new();
-    Question::Rows {
-        call: Call::Each,
-        steps: vec![super::super::statement::Step::of(&texts, &nodes).expect("a statement")],
-    }
+fn at(host: &str, token: &str) -> (String, String) {
+    let url = format!("https://{host}/v2/pipeline");
+    (url, token.to_string())
+}
+
+/// The statement `name` of the list, with `args`.
+fn step(name: Statement, args: Vec<Value>) -> Step {
+    let texts = Texts::new();
+    let sql = texts.sql(name, &[]).expect("a statement without a list");
+    Step::of(&texts, &Stmt::new(sql, args)).expect("a statement of the list")
+}
+
+fn nodes() -> Step {
+    step(Statement::OwnRow, args![1i64])
+}
+
+/// Server 1 reports a disk.
+fn disk_health() -> Step {
+    let args = args![1i64, "sda", 5i64, 1i64, 0i64, 0i64, 30i64, 9i64, 0i64];
+    step(Statement::DiskHealth, args)
+}
+
+fn clock() -> Step {
+    step(Statement::DatabaseClock, Vec::new())
 }
 
 fn tokens(number: u64) -> Vec<String> {
@@ -133,16 +152,15 @@ fn with_new() -> World {
 async fn the_program_asks_the_new_database_from_the_moment_every_token_opens_it() {
     let (world, key) = (with_new(), map_key(0));
     let program = world.program();
-    let old = ("https://old.test/v2/pipeline", "first");
-    let new = ("https://new.test/v2/pipeline", "token 2 of ctl");
-    let asks = |(url, token): (&str, &str)| vec![(url.to_string(), token.to_string())];
-    assert_eq!(asks_now(&world, &program).await, asks(old));
+    let before = asks(&world, &program, vec![nodes()]).await;
+    assert_eq!(before, [at("old.test", "first")]);
 
     let change = change(1, &at_new(1, &key), &key, First::Knock);
     assert_eq!(answer(&program, change).await, Changed::Now { number: 2 });
     let knocked = world.asked();
     assert!(knocked.len() > 1, "each database with its own token");
-    assert_eq!(asks_now(&world, &program).await, asks(new));
+    let after = asks(&world, &program, vec![nodes()]).await;
+    assert_eq!(after, [at("new.test", "token 2 of ctl")]);
 }
 
 /// The provider has not taken over the token of `fleet` yet.
@@ -164,8 +182,8 @@ async fn one_token_that_does_not_open_keeps_everything_as_it_was() {
     assert_eq!(names, ["fleet"]);
     assert!(shut[0].why.contains("https://new.test"));
     assert!(!shut[0].why.contains("token 2"), "{}", shut[0].why);
-    let asked = asks_now(&world, &program).await;
-    assert_eq!(asked[0].0, "https://old.test/v2/pipeline");
+    let asked = asks(&world, &program, vec![nodes()]).await;
+    assert_eq!(asked, [at("old.test", "first")]);
 }
 
 /// Somebody took over the store. He signs a list with a root key of his own, he shows the list of another server, and he changes the
@@ -195,8 +213,8 @@ async fn a_store_that_was_taken_over_cannot_send_the_program_to_an_address_of_it
     assert_eq!(why, NotTaken::BadSignature { gen: 0 }.to_string());
 
     assert_eq!(world.asked(), []);
-    let asked = asks_now(&world, &program).await;
-    assert_eq!(asked[0].0, "https://old.test/v2/pipeline");
+    let asked = asks(&world, &program, vec![nodes()]).await;
+    assert_eq!(asked, [at("old.test", "first")]);
 }
 
 /// The server starts anew while the database is away: the list that was in use is in use again.
@@ -208,17 +226,56 @@ async fn after_a_restart_no_answer_is_needed() {
     assert_eq!(answer(&program, again).await, Changed::Now { number: 2 });
 }
 
-/// The operator gives `fleet` an address of its own. A release that sends every statement to one address says so, instead of looking for
-/// the rows of `fleet` in `ctl`.
+/// The operator has given `tele` an address of its own. What the server reads in `ctl` and what it writes in `tele` go to two addresses, each
+/// with the token of that database, and one call about both is refused instead of being sent to the wrong one.
 #[tokio::test]
-async fn a_release_that_asks_one_address_does_not_take_a_list_with_two() {
-    let key = map_key(0);
-    let program = World::default().program();
-    let list = databases(1, 2, "example.net", &key);
-    let changed = answer(&program, change(1, &list, &key, First::NoQuestion)).await;
-    let Changed::Stayed(shut) = changed else {
-        panic!("{changed:?}");
+async fn each_statement_goes_to_the_database_that_has_its_table() {
+    let (world, key) = (World::default(), map_key(0));
+    let program = world.program();
+    let list = databases_at(1, 2, &key, |db| match db.name() {
+        "tele" => "https://tele.test".to_string(),
+        _ => "https://ctl.test".to_string(),
+    });
+    let moved = change(1, &list, &key, First::NoQuestion);
+    assert_eq!(answer(&program, moved).await, Changed::Now { number: 2 });
+
+    let read = asks(&world, &program, vec![nodes()]).await;
+    assert_eq!(read, [at("ctl.test", "token 2 of ctl")]);
+    let write = asks(&world, &program, vec![disk_health()]).await;
+    assert_eq!(write, [at("tele.test", "token 2 of tele")]);
+    let both = asks(&world, &program, vec![nodes(), disk_health()]).await;
+    assert_eq!(both, []);
+}
+
+/// All databases still lie at one address. A server only reads `ctl`, and it reports to `tele` in the same call: the token that may write
+/// goes with it.
+#[tokio::test]
+async fn at_one_address_a_call_that_writes_has_the_token_that_may_write() {
+    let (world, key) = (with_new(), map_key(0));
+    let program = world.program();
+    answer(&program, change(1, &at_new(1, &key), &key, First::Knock)).await;
+    let both = asks(&world, &program, vec![nodes(), disk_health()]).await;
+    assert_eq!(both, [at("new.test", "token 2 of tele")]);
+    let none = asks(&world, &program, vec![clock()]).await;
+    assert_eq!(none, [at("new.test", "token 2 of ctl")]);
+}
+
+/// The tokens of a list are renewed by the next list. The token server's one for a single database would take the place of eight.
+#[tokio::test]
+async fn a_renewed_token_does_not_take_the_place_of_a_list() {
+    use super::super::program::{Offer, Taken, Then, TokenFrom};
+    let (world, key) = (with_new(), map_key(0));
+    let program = world.program();
+    answer(&program, change(1, &at_new(1, &key), &key, First::Knock)).await;
+    let offer = Offer {
+        token: Secret::from("renewed"),
+        from: TokenFrom::Renewed,
+        then: Then::Use,
     };
-    assert!(shut.iter().any(|s| s.database == "fleet"));
-    assert!(shut.iter().all(|s| s.database != "ctl"));
+    let Answer::Token(taken) = program.answer(Question::Token(offer)).await else {
+        panic!("another answer");
+    };
+    assert!(matches!(taken, Taken::Kept(_)), "{taken:?}");
+    let asked = asks(&world, &program, vec![nodes()]).await;
+    assert_eq!(asked, [at("new.test", "token 2 of ctl")]);
 }

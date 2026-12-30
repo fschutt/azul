@@ -293,15 +293,15 @@ fn a_proof_shows_a_row_or_two_neighbours() {
 /// A device that is told that it is out erases nothing without the entry that says so.
 #[test]
 fn the_proof_that_a_right_has_ended_has_an_entry() {
-    let good = papers::end_proof();
+    let good = papers::right_proof();
     assert_eq!(good.check(), Ok(()));
-    let none = EndProof {
+    let none = RightProof {
         team: List::new(vec![]).unwrap(),
         space: List::new(vec![]).unwrap(),
         ..good.clone()
     };
     assert_eq!(none.check(), Err(Bad::Missing { field: "team" }));
-    let without_a_head = EndProof {
+    let without_a_head = RightProof {
         space_head: Setting::Unset,
         ..good.clone()
     };
@@ -312,7 +312,7 @@ fn the_proof_that_a_right_has_ended_has_an_entry() {
         })
     );
     let entry = good.team.as_slice()[0].clone();
-    let too_many = EndProof {
+    let too_many = RightProof {
         team: list(vec![entry; 32]),
         ..good
     };
