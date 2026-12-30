@@ -190,7 +190,7 @@ pub(crate) fn announce_job(
     ts: u64,
     session: u32,
 ) -> HttpJob {
-    let sig = me.sign_peer(room, node, ticket);
+    let sig = me.sign_peer(crypto::Announcement { server: worker, room, node_id: node, ticket });
     let body = serde_json::json!({
         "node_id": node,
         "ticket": ticket,
@@ -433,7 +433,8 @@ mod tests {
         assert_eq!(body["chat_only"], serde_json::json!(true));
         assert_eq!(body["device"], serde_json::json!(me.device()));
         let sig = body["sig"].as_str().unwrap();
-        assert!(crypto::verify(me.device(), sig, &crypto::peer_input("room-a", "node-a", "ticket-a")));
+        let signed = crypto::Announcement { server: "http://meet.test", room: "room-a", node_id: "node-a", ticket: "ticket-a" };
+        assert!(crypto::verify(me.device(), sig, &signed.text()));
         assert_eq!(job.url, "http://meet.test/rooms/room-a/peers");
         assert_eq!(job.session, 3);
         assert_eq!(job.verb, Verb::Post);

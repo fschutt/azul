@@ -21,7 +21,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use azul_chat_core::limits::MAX_PEER_CONNECTIONS;
 use azul_room_core::{
     chatroom::{Changes, ChatHave, ChatRecord, Membership},
-    crypto::Identity,
+    crypto::{Announcement, Identity},
     delivery::ChatGot,
     find::{plan_dials, Dialed, Verified},
     routing,
@@ -482,14 +482,14 @@ impl Links {
         }
     }
 
-    /// This device's signature that lists its endpoint in room `room_id`, made once per ticket.
-    pub(super) fn own_sig(&mut self, me: &Identity, room_id: &str) -> String {
+    /// This device's signature that lists its endpoint in room `room_id` of the service `server`, made once per ticket.
+    pub(super) fn own_sig(&mut self, me: &Identity, server: &str, room_id: &str) -> String {
         if let Some((ticket, sig)) = self.sigs.get(room_id) {
             if *ticket == self.ticket {
                 return sig.clone();
             }
         }
-        let sig = me.sign_peer(room_id, &self.node, &self.ticket);
+        let sig = me.sign_peer(Announcement { server, room: room_id, node_id: &self.node, ticket: &self.ticket });
         self.sigs.insert(room_id.to_string(), (self.ticket.clone(), sig.clone()));
         sig
     }
@@ -653,7 +653,7 @@ impl Links {
 /// `POST /rooms/<room>/peers`: this device's chat-only ticket, signed by the device (CRYPTO.md section 10). A device of version 2 signs
 /// it with its signature set (`sign_peer`), as AzMeet does: the service and every member refuse the bare Ed25519 signature of it.
 fn announce_job(server: &str, key: &str, room: &str, node: &str, ticket: &str, me: &Identity, ts: u64) -> Job {
-    let sig = me.sign_peer(room, node, ticket);
+    let sig = me.sign_peer(Announcement { server, room, node_id: node, ticket });
     let body = serde_json::json!({
         "node_id": node,
         "ticket": ticket,
@@ -828,7 +828,7 @@ impl Net {
             // Who this device is, before anything else: the other side may not know it yet.
             if self.links.announcing() && self.links.conns.iter().any(|c| c.room == *key && !c.hello_sent) {
                 let room = slot.chat.room.clone();
-                let hello = Hello { sig: self.links.own_sig(me, &room), room, ticket: self.links.ticket.clone(), device: me.device().to_string() }.encode();
+                let hello = Hello { sig: self.links.own_sig(me, &self.server, &room), room, ticket: self.links.ticket.clone(), device: me.device().to_string() }.encode();
                 for c in self.links.conns.iter_mut().filter(|c| c.room == *key && !c.hello_sent) {
                     out.push(Out { handle: c.handle, bytes: hello.clone() });
                     c.hello_sent = true;

@@ -315,8 +315,13 @@ out someone else's ticket (a man in the middle). Announcements are signed now:
 
 ```text
 POST /rooms/<room>/peers {node_id, ticket, name: "", device, sig}
-sig = sign(sign_sk, "azmeet/v1/peer\n{room}\n{node_id}\n{ticket}")
+sig = sign(sign_sk, "azmeet/v3/peer\n{server}\n{room}\n{node_id}\n{ticket}")
 ```
+
+`server` is the host of the meeting server, with its port when that is not the usual one, as the server is
+called in the request (`meet.azlin.io`). An invitation can name any server. The one it names gets a signature
+that is for itself: it cannot list the device in a room of another server with it. The members check the
+signature with the host of the server on which they are in the room.
 
 A peer is dialed, and an incoming connection kept, only for a node id whose record a member's
 device signed. A connection that arrives before its record waits (no media) until the next read
@@ -420,7 +425,7 @@ azmeet/v2/admit    room, device, kem, sig_pk
 azmeet/v2/key      room, key_id, epoch, members (sorted, comma-joined)
 azmeet/v2/msg      room, id, key_id, SHA-256 hex of the base64 body
 azmeet/v3/msg      room, id, key_id, SHA-384 hex of the base64 body
-azmeet/v2/peer     room, node_id, ticket
+azmeet/v3/peer     server, room, node_id, ticket
 ```
 
 The text of a message has two versions (CRYPTO-D1-7). Version 3 hashes the body with SHA-384, the

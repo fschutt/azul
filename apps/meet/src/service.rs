@@ -130,7 +130,7 @@ impl HttpJob {
     /// This endpoint's ticket in the room, signed by this device (CRYPTO.md section 10): its
     /// name is the member record's, sealed, so none goes here: only the word the link gave for it, if it did (`LinkEntry::alias`).
     pub(crate) fn announce(room: &RoomSession, me: &crypto::Identity, ts: u64) -> Self {
-        let sig = me.sign_peer(&room.room_id, &room.node_id, &room.ticket);
+        let sig = me.sign_peer(crypto::Announcement { server: &room.worker, room: &room.room_id, node_id: &room.node_id, ticket: &room.ticket });
         let body = serde_json::json!({
             "node_id": room.node_id,
             "ticket": room.ticket,

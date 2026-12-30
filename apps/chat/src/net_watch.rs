@@ -156,8 +156,8 @@ impl Net {
             self.links.look_again(now);
         }
         let front = self.watches.front;
-        let links = &mut self.links;
-        let request = self.watches.rooms.next(now, front, Some(me.device()), node.as_ref(), &asks, |room| links.own_sig(me, room));
+        let (links, server) = (&mut self.links, self.server.as_str());
+        let request = self.watches.rooms.next(now, front, Some(me.device()), node.as_ref(), &asks, |room| links.own_sig(me, server, room));
         let ts = self.watches.rooms.server_now(now);
         request.map(|r| job(&self.server, r.clone(), What::Watch(r.id), Some((me, ts)))).into_iter().collect()
     }

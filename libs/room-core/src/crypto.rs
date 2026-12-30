@@ -276,10 +276,23 @@ pub fn message_input(room: &str, id: &str, key_id: &str, body: &str) -> String {
     )
 }
 
-/// An iroh announcement's signed text: the endpoint and its ticket.
-#[must_use]
-pub fn peer_input(room: &str, node_id: &str, ticket: &str) -> String {
-    format!("azmeet/v1/peer\n{room}\n{node_id}\n{ticket}")
+/// An iroh announcement: the endpoint `node_id` can be reached with `ticket` by the members of `room` on the service at the address
+/// `server`. An invitation can name any service. The one it names gets a signature for itself, and cannot list the device in a room of
+/// another service with it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Announcement<'a> {
+    pub server: &'a str,
+    pub room: &'a str,
+    pub node_id: &'a str,
+    pub ticket: &'a str,
+}
+
+impl Announcement<'_> {
+    /// The signed text. The service stands in it by its host, as it calls itself.
+    #[must_use]
+    pub fn text(&self) -> String {
+        format!("azmeet/v3/peer\n{}\n{}\n{}\n{}", crate::watch::host_of(self.server), self.room, self.node_id, self.ticket)
+    }
 }
 
 /// Whether `sig` (hex) is `device`'s Ed25519 signature over `text` (strict: no malleable
@@ -509,13 +522,10 @@ impl Identity {
         }
     }
 
-    /// This device's signature of its iroh announcement of `node_id` with `ticket` in `room`.
+    /// This device's signature of its iroh announcement.
     #[must_use]
-    pub fn sign_peer(&self, room: &str, node_id: &str, ticket: &str) -> String {
-        match &self.strong {
-            Some(_) => self.sign_text(&strong::peer_input(room, node_id, ticket)),
-            None => self.sign(&peer_input(room, node_id, ticket)),
-        }
+    pub fn sign_peer(&self, announcement: Announcement<'_>) -> String {
+        self.sign_text(&announcement.text())
     }
 
     /// The headers of a signed request (CRYPTO.md section 11): device, time, signature.
@@ -1070,8 +1080,8 @@ mod tests {
             "83647ddca715f9e0c7aad7ae186f0994b3a3217c6b5a05f99f48ee2892b8fe2a64d23e830a5d52a4777a6be245d9906bddbc39b37ae97a2b9413a948414d6609"
         );
         assert_eq!(
-            a.sign(&peer_input(ROOM, &"aa".repeat(32), "endpointabc")),
-            "989c7eb4802c4a07c4330b7a35cc33c1973e71b78ba8e2e5560d2fe8c71475c3c408a39a4211ab6e17d7dfba66fc2bbc8bff635c61c9d3ff3b2e7d12f6f0980c"
+            a.sign_peer(Announcement { server: "https://meet.example.test", room: ROOM, node_id: &"aa".repeat(32), ticket: "endpointabc" }),
+            "e4b0866ffbd1ba443b52b5ea32727ca28fcf674462083d7efe435376749a3eccb5853431b4790a8e5b6e4b998adbd7dfe08c6e5fb41302464442687336837c01"
         );
     }
 
@@ -1126,7 +1136,7 @@ mod tests {
     #[test]
     fn a_signature_verifies_only_for_its_text_and_key() {
         let a = ada();
-        let text = peer_input(ROOM, "node", "ticket");
+        let text = Announcement { server: "https://meet.example.test", room: ROOM, node_id: "node", ticket: "ticket" }.text();
         let sig = a.sign(&text);
         assert!(verify(DEVICE_A, &sig, &text));
         assert!(!verify(DEVICE_A, &sig, &format!("{text}x")));

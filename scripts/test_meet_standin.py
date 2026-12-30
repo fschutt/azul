@@ -84,10 +84,13 @@ class StandIn(unittest.TestCase):
         self.assertEqual((status, answer["state"]), (200, "member"))
         return room_id, device
 
-    def announce(self, room_id, device, node, tamper_record=False):
+    def host(self):
+        return self.url.split("//")[1]
+
+    def announce(self, room_id, device, node, tamper_record=False, server=None):
         ticket = "endpoint" + "f" * 40
         body = {"node_id": node, "ticket": ticket, "device": device.id,
-                "sig": device.sign(standin.peer_input(room_id, node, ticket + ("x" if tamper_record else "")))}
+                "sig": device.sign(standin.peer_input(server or self.host(), room_id, node, ticket + ("x" if tamper_record else "")))}
         return self.client.call("POST", "/rooms/%s/peers" % room_id, body, device)
 
     def test_a_room_has_a_code_and_is_found_by_it(self):
@@ -112,10 +115,11 @@ class StandIn(unittest.TestCase):
         room_id, device = self.room_with_member()
         node = "2" * 64
         self.assertEqual(self.announce(room_id, device, node, tamper_record=True)[0], 401)
+        self.assertEqual(self.announce(room_id, device, node, server="meet.evil.example")[0], 401, "signed for another service")
         status, _ = self.client.call("POST", "/rooms/%s/peers" % room_id, {"node_id": node, "ticket": "endpointabc", "device": device.id})
         self.assertEqual(status, 401)
         ticket = "endpoint" + "f" * 40
-        body = {"node_id": node, "ticket": ticket, "device": device.id, "sig": device.sign(standin.peer_input(room_id, node, ticket))}
+        body = {"node_id": node, "ticket": ticket, "device": device.id, "sig": device.sign(standin.peer_input(self.host(), room_id, node, ticket))}
         self.assertEqual(self.client.call("POST", "/rooms/%s/peers" % room_id, body, device, tamper=True)[0], 401)
 
     def test_another_device_cannot_announce_for_a_member_or_take_its_endpoint_off(self):
@@ -187,7 +191,7 @@ class AllRoomsInOneRequest(unittest.TestCase):
         return self.client.call("POST", "/sync", body, device if node else None)
 
     def announcement(self, room, device, node):
-        return device.sign(standin.peer_input(room, node, "endpoint" + node))
+        return device.sign(standin.peer_input(self.url.split("//")[1], room, node, "endpoint" + node))
 
     def caught_up(self, device, room):
         """The entry of a device that has read everything there is."""
