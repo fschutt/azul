@@ -10,7 +10,7 @@ use azlin_wire::ids::Voucher;
 use azlin_wire::values::{List, SealedNote, Setting};
 use azlin_wire::verbs::{EntryAdded, KeyOf, TeamChange, WrapKind, WrapPlace, WrappedKey};
 
-use super::door::AtTheDoor;
+use super::door::Stays;
 use super::due::Contradicts;
 use super::keys::KeyRefused;
 use super::refused::{Apart, InvitationSays, RuleSays};
@@ -305,7 +305,7 @@ fn without_a_word_of_the_operator_nobody_gets_free_storage() {
         (made_up, NotAdded::Invitation(InvitationSays::Unknown)),
     ] {
         let heard = bed.at_the_door(by, change.clone(), 0);
-        assert_eq!(heard, AtTheDoor::Refused(says));
+        assert_eq!(heard, Err(Stays::Refused(says)));
     }
 
     // the account that Alice has paid for: the entries say another one
@@ -341,7 +341,7 @@ fn an_invitation_opens_one_account_and_not_two() {
     let (of_alice, first) = bed.account_of(ALICES_PHONE);
     bed.account = of_alice;
     let door = bed.at_the_door(invited, first.clone(), 5);
-    assert_eq!(door, AtTheDoor::Fine);
+    assert_eq!(door, Ok(()));
     bed.must(invited, first, 5);
     let account = bed.fx.reg.account(&of_alice).expect("the store answers");
     let account = account.expect("the account is there with its first entry");
@@ -356,7 +356,7 @@ fn an_invitation_opens_one_account_and_not_two() {
     (bed.account, bed.end) = (of_mallory, None);
     let says = NotAdded::Invitation(InvitationSays::Used);
     let door = bed.at_the_door(invited, second.clone(), 6);
-    assert_eq!(door, AtTheDoor::Refused(says));
+    assert_eq!(door, Err(Stays::Refused(says)));
     assert_eq!(bed.refused(invited, second, 6), says);
     assert_eq!(digest(&bed), before);
 }
@@ -400,14 +400,14 @@ fn the_secret_of_an_invitation_goes_into_no_order_that_opens_nothing() {
     };
     assert_eq!(
         bed.at_the_door(invited, of_another_key, 0),
-        AtTheDoor::Refused(NotAdded::Rules(RuleSays::NotItsNumber))
+        Err(Stays::Refused(NotAdded::Rules(RuleSays::NotItsNumber)))
     );
     let right = bed.first_change_of(ALICES_PHONE, 0);
     let too_late = 30 * A_DAY;
     let over = InvitationSays::DoesNotCount(crate::account::AccountRefusal::InvitationOver);
     assert_eq!(
         bed.at_the_door(invited, right.clone(), too_late),
-        AtTheDoor::Refused(NotAdded::Invitation(over))
+        Err(Stays::Refused(NotAdded::Invitation(over)))
     );
     assert_eq!(
         bed.refused(invited, right.clone(), too_late),

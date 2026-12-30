@@ -28,7 +28,7 @@ use azlin_wire::values::{Envelope, List, Setting, Signatures, TeamEntryBytes};
 use azlin_wire::verbs::{KeyOf, TeamChange, TeamEntry, WrapAdded, WrapKind, WrappedKey};
 use azul_crypto::policy::Policy as SealingRules;
 
-use super::door::{look_at, AtTheDoor};
+use super::door::{look_at, Stays};
 use super::due::{settle_due, TeamsSettled};
 use super::later;
 use super::new_account::lies_under;
@@ -662,9 +662,12 @@ impl Bed {
     }
 
     /// What the server says to which somebody sends this change, before the group hears of it.
-    pub fn at_the_door(&self, by: AddsAs, change: TeamChange, now: u64) -> AtTheDoor {
-        let looked = look_at(&self.fx.reg, &*self.teams, &self.sent(by, change), at(now));
-        looked.expect("the store answers")
+    pub fn at_the_door(&self, by: AddsAs, change: TeamChange, now: u64) -> Result<(), Stays> {
+        let sent = self.sent(by, change);
+        let looked = self.at(now, |entry| {
+            look_at(&self.fx.reg, entry.checks, &sent, entry.ctx.now)
+        });
+        looked.expect("the store answers")?.hold(&sent)
     }
 
     /// The team as this server knows it.

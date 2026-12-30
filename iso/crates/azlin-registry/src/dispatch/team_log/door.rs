@@ -8,9 +8,9 @@
 //!
 //! All the rest is looked at in the order, by the newest entries, and the order looks at the new account once more.
 
-use azlin_regbase::{document_verifier, AccountId, DayStart, DeviceId, LeaderTime};
+use azlin_regbase::{AccountId, DayStart, DeviceId, LeaderTime};
 use azlin_teamlog::{
-    admit, check_change, verify_signatures, EntryCodec, Op, PublicKeys, RawEntry, TeamState,
+    admit, apply, check_change, verify_signatures, EntryCodec, Op, PublicKeys, RawEntry, TeamState,
     TrustedKeys,
 };
 use azlin_wire::ids::Voucher;
@@ -19,18 +19,17 @@ use azlin_wire::verbs::WhyUnsound;
 use super::new_account::lies_under;
 use super::outside::who_seals;
 use super::refused::{InvitationSays, RuleSays};
-use super::state::{team_now, NoTeam, TeamStates};
+use super::state::{team_now, NoTeam};
 use super::{read, AddsAs, Append, NotAdded};
 use crate::account::AccountRefusal;
 use crate::dispatch::spaces::sealed::{Sealer, Unsound};
+use crate::dispatch::Checks;
 use crate::error::StoreError;
 use crate::store::RegistryRead;
 
-/// What the look at a change finds.
+/// Why a change does not go to the group.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub enum AtTheDoor {
-    /// The group can have it. Whether it takes the change is its own question.
-    Fine,
+pub enum Stays {
     /// The group would refuse it, and this server says so at once.
     Refused(NotAdded),
     /// The signature of a wrapped key does not hold.
@@ -39,7 +38,32 @@ pub enum AtTheDoor {
     Behind,
 }
 
-/// Looks at a new account, and at the signatures of the wrapped keys.
+impl From<NotAdded> for Stays {
+    fn from(why: NotAdded) -> Stays {
+        Stays::Refused(why)
+    }
+}
+
+/// The device whose signatures are still to be looked at. That needs no rows any more, and nobody has to wait for it who wants to read some.
+#[must_use]
+pub struct Signatures(Option<Sealer>);
+
+impl Signatures {
+    /// Whether the device has signed every wrapped key of the change. It takes half a millisecond for each.
+    ///
+    /// # Errors
+    ///
+    /// The first one that it has not signed as it is.
+    pub fn hold(&self, change: &Append) -> Result<(), Stays> {
+        let signed = |sealer: &Sealer| sealer.signed_all(change.change.keys.as_slice());
+        self.0
+            .as_ref()
+            .map_or(Ok(()), signed)
+            .map_err(Stays::Unsound)
+    }
+}
+
+/// Looks at a new account, and finds the keys of the device that has sealed the wrapped keys.
 ///
 /// The keys of the device come out of the log. For a device that comes with the change itself they come out of its entry: the group refuses
 /// an entry that brings a device with an id that is there already.
@@ -51,56 +75,60 @@ pub enum AtTheDoor {
 /// Caller: the server that somebody sends `team_log_append` or `device_remove` to.
 pub fn look_at(
     rows: &(impl RegistryRead + ?Sized),
-    teams: &dyn TeamStates,
+    checks: &Checks<'_>,
     change: &Append,
     now: LeaderTime,
-) -> Result<AtTheDoor, StoreError> {
+) -> Result<Result<Signatures, Stays>, StoreError> {
     let entries: Vec<RawEntry> = match read(change) {
         Ok(sent) => sent.into_iter().map(|one| one.raw).collect(),
-        Err(why) => return Ok(AtTheDoor::Refused(why)),
+        Err(why) => return Ok(Err(why.into())),
     };
     if let AddsAs::First { invitation } = &change.by {
-        if let Err(why) = opens(&change.account, &entries, now) {
-            return Ok(AtTheDoor::Refused(why));
+        if let Err(why) = opens(&change.account, &entries, checks, now) {
+            return Ok(Err(why.into()));
         }
         if let Err(why) = may_have_storage(rows, &change.account, invitation.as_ref(), now)? {
-            return Ok(AtTheDoor::Refused(why));
+            return Ok(Err(why.into()));
         }
     }
-    let wraps = change.change.keys.as_slice();
-    let Some(first) = wraps.first() else {
-        return Ok(AtTheDoor::Fine);
+    let Some(first) = change.change.keys.as_slice().first() else {
+        return Ok(Ok(Signatures(None)));
     };
     let Some(device) = who_seals(&entries) else {
-        return Ok(AtTheDoor::Unsound(Unsound {
+        return Ok(Err(Stays::Unsound(Unsound {
             epoch: first.epoch,
             why: WhyUnsound::Signer,
-        }));
+        })));
     };
     let sealer = match brought(&entries, &device) {
         Some(keys) => Sealer::with(device, keys),
-        None => match team_now(rows, teams, &change.account, now) {
+        None => match team_now(rows, checks.teams, &change.account, now) {
             Ok(team) if team.device(&device).is_some() => Sealer::of(&team, device),
-            Ok(_) | Err(NoTeam::NotBegun) => return Ok(AtTheDoor::Behind),
+            Ok(_) | Err(NoTeam::NotBegun) => return Ok(Err(Stays::Behind)),
             Err(NoTeam::Unreadable(why)) => return Err(why),
         },
     };
-    Ok(match sealer.signed_all(wraps) {
-        Ok(()) => AtTheDoor::Fine,
-        Err(wrong) => AtTheDoor::Unsound(wrong),
-    })
+    Ok(Ok(Signatures(Some(sealer))))
 }
 
-/// Whether the first entry opens this account: its number was made from the key that signs.
-fn opens(account: &AccountId, entries: &[RawEntry], now: LeaderTime) -> Result<(), NotAdded> {
-    let nobody = TeamState::empty(*account);
-    check_change(&nobody, entries, now)?;
-    let first = entries.first().ok_or(NotAdded::NoEntry)?;
-    let trusted = TrustedKeys::new(Vec::new());
-    verify_signatures(&nobody, first, &document_verifier(), &trusted, &EntryCodec)
-        .and_then(|proposal| admit(&nobody, &proposal, now))
-        .map(|_| ())
-        .map_err(|why| NotAdded::Rules(RuleSays::from(&why)))
+/// Whether these entries open this account: its number was made from the key that signs, and nobody of another account has a part in it. No row
+/// is needed for that, because nobody is in the account yet.
+fn opens(
+    account: &AccountId,
+    entries: &[RawEntry],
+    checks: &Checks<'_>,
+    now: LeaderTime,
+) -> Result<(), NotAdded> {
+    let mut team = TeamState::empty(*account);
+    check_change(&team, entries, now)?;
+    let trusted = TrustedKeys::new(Vec::new()).with_passkeys_of(checks.passkeys.clone());
+    for entry in entries {
+        let admitted = verify_signatures(&team, entry, checks.signatures, &trusted, &EntryCodec)
+            .and_then(|proposal| admit(&team, &proposal, now))
+            .map_err(|why| NotAdded::Rules(RuleSays::from(&why)))?;
+        apply(&mut team, admitted);
+    }
+    Ok(())
 }
 
 /// Whether somebody has paid for this account, or an invitation waits for whoever shows this secret.
