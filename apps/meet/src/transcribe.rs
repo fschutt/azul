@@ -23,6 +23,7 @@ use azul::{
 use azul_localai::{limits::Limits, summary::parse_transcript};
 
 use super::*;
+use crate::direct::VoiceAnswer;
 use crate::transcript::{Appended, Consent, Recorder, Utterance};
 
 /// How long a pause ends an utterance, ms: German prose is better at 800 and more (the stream's default is 600).
@@ -669,24 +670,41 @@ impl Answers {
     }
 }
 
-/// Whether this device lets the others transcribe its voice now: in a call, and the setting is on or the room's answer was yes.
+/// What the person answered in the call on the screen: to its room, or to this direct call.
+fn answered(s: &MeetState) -> VoiceAnswer {
+    if s.direct.in_call {
+        return s.direct.voice;
+    }
+    match s.transcribe_answers.get(&data_tree::meeting_name(s)) {
+        None => VoiceAnswer::NotAsked,
+        Some(true) => VoiceAnswer::Allowed,
+        Some(false) => VoiceAnswer::Refused,
+    }
+}
+
+/// Whether this device lets the others transcribe its voice now: in a call, and the setting is on or the answer there was yes.
 #[must_use]
 pub(crate) fn lets_others(s: &MeetState) -> bool {
     ui_screen(s) == ui::UiScreen::Call
-        && (s.transcribe_me || s.transcribe_answers.get(&data_tree::meeting_name(s)) == Some(true))
+        && (s.transcribe_me || answered(s) == VoiceAnswer::Allowed)
 }
 
-/// The question of this room is asked now.
+/// The question of this room or direct call is asked now.
 #[must_use]
 pub(crate) fn asks(s: &MeetState) -> bool {
     ui_screen(s) == ui::UiScreen::Call
         && !s.transcribe_me
         && !s.remotes.is_empty()
-        && s.transcribe_answers.get(&data_tree::meeting_name(s)).is_none()
+        && answered(s) == VoiceAnswer::NotAsked
 }
 
-/// The person's answer to the question: remembered for the room, and for the next calls there.
+/// The person's answer to the question: remembered for the room, and for the next calls there. In a direct call it is for that call.
 pub(crate) fn answer(s: &mut MeetState, yes: bool) {
+    if s.direct.in_call {
+        s.direct.voice = if yes { VoiceAnswer::Allowed } else { VoiceAnswer::Refused };
+        sync_consent(s);
+        return;
+    }
     let room = data_tree::meeting_name(s);
     if room.is_empty() {
         return;

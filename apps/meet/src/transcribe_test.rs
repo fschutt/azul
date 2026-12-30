@@ -365,3 +365,25 @@ fn only_the_newest_answers_are_written_to_the_settings_file() {
     assert_eq!(back.transcribe_asked.last().map(String::as_str), Some(format!("+r{}", store::MAX_ASKED + 4).as_str()));
     assert_eq!(back.transcribe_asked.first().map(String::as_str), Some("+r5"));
 }
+
+/// The question stood over the whole direct call, and no button answered it: such a call has no room that the answer could belong to.
+#[test]
+fn a_direct_call_takes_the_answer_for_itself_and_the_next_one_asks_again() {
+    let _words = crate::l10n::in_english();
+    let mut s = MeetState::new("Ada", make_kit());
+    s.room = Some(RoomSession::new(String::new(), rooms::Relay::Default));
+    let begins = |s: &mut MeetState| {
+        s.room.as_mut().expect("a room").enter_direct();
+        s.direct.in_call = true;
+        s.remotes.push(Remote::new(2, String::from("node-ben")));
+        assert!(asks(s) && !lets_others(s));
+    };
+    begins(&mut s);
+    answer(&mut s, true);
+    assert!(!asks(&s) && lets_others(&s) && s.transcription.consent().me());
+    let _ = leave_meeting(&mut s);
+    begins(&mut s);
+    answer(&mut s, false);
+    assert!(!asks(&s) && !lets_others(&s) && !s.transcription.consent().me());
+    assert!(kit_prefs(&s.kit).transcribe_asked.is_empty(), "it is the answer to no room");
+}

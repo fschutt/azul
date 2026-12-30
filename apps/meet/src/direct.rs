@@ -567,6 +567,16 @@ pub struct Introduction {
     pub ticket: String,
 }
 
+/// What the person said to "Let the others transcribe your voice?".
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum VoiceAnswer {
+    #[default]
+    NotAsked,
+    Allowed,
+    /// "Not now".
+    Refused,
+}
+
 /// This device's direct calls.
 #[derive(Debug, Clone, Default)]
 pub struct DirectState {
@@ -588,6 +598,9 @@ pub struct DirectState {
     pub knocks: Vec<Knock>,
     /// In a direct call (the call screen shows it).
     pub in_call: bool,
+    /// Whether the others in this call may transcribe this side's voice. A room's answer is kept with the settings, this one ends with the
+    /// call.
+    pub voice: VoiceAnswer,
     /// The others in the call: their connection and who they are.
     pub people: Vec<(u64, Person)>,
     /// Whom the others in the call want to bring in, and what this side's person said to it.
@@ -701,6 +714,7 @@ impl DirectState {
     /// The call is over: nobody in it, nobody on the way into it.
     pub fn end_call(&mut self) {
         self.in_call = false;
+        self.voice = VoiceAnswer::NotAsked;
         self.people.clear();
         self.newcomers.clear();
     }
