@@ -65,6 +65,7 @@ fn to_the_end(bed: &Bed, world: &Rc<World>) -> Upgrade {
         Upgrade::None | Upgrade::Works { .. } | Upgrade::NotKnown => panic!("{ended:?}"),
     };
     assert_eq!(files::program(place), Program::Is(version));
+    assert_eq!(data::version(place), Read::Known(version), "the mail is from the version that runs");
     assert_eq!((world.mode.get(), world.enabled.get(), world.alone.get()), (Mode::Service, true, false), "everybody reaches it");
     let has: BTreeSet<String> = world.letters().into_iter().collect();
     assert!(world.took.borrow().iter().all(|letter| has.contains(letter)), "a letter is lost: {has:?} of {:?}", world.took.borrow());

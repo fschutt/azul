@@ -50,6 +50,8 @@ impl OwnedServer<'_> {
             No::Upgrading => self.words("azworkspace-mail-program-upgrading"),
             No::NotNewer => self.words("azworkspace-mail-program-not-newer"),
             No::DataElsewhere => self.words("azworkspace-mail-program-data-elsewhere"),
+            No::OlderThanData(version) => self.words("azworkspace-mail-program-older-than-mail").arg("version", version),
+            No::DataNotKnown => self.words("azworkspace-mail-program-mail-not-known"),
             No::NotWritten | No::NotBrought | No::NoAccount | No::NotAtStart | No::Setting(_) | No::UpgradeNotKnown | No::RoomNotKnown => self.refused(&no),
         }
     }

@@ -40,7 +40,7 @@ use super::{
         administrator::{until_it_answers, SERVICE, TO_START},
         Here, MAIL_USER,
     },
-    disk, files, its_ports, settings, told,
+    data, disk, files, its_ports, settings, told,
 };
 use crate::{
     mail::{
@@ -520,6 +520,8 @@ fn new_version(here: Here<'_>, plan: &Plan) -> Result<(), Trouble> {
     // A role that is there keeps the rights that it had in the old version. With this, it gets the ones that are new, except those that somebody took away
     // from it. The mail server looks at this at its start.
     place.put(test, &content("[Service]\nEnvironment=STALWART_UPDATE_ROLE_PERMISSIONS=true\n".to_string(), 0o644)).map_err(|_| Trouble::NotWritten)?;
+    // from the first start on, the data are the ones of the new version
+    data::are_of(place, plan.to).map_err(|_| Trouble::NotWritten)?;
     service(here, plan.to)
 }
 
@@ -626,6 +628,7 @@ fn go_back(here: Here<'_>, plan: &Plan, data: Changed) -> Result<BTreeSet<Troubl
         Changed::No => {}
         Changed::Maybe => put_back(place, plan).map_err(|()| Trouble::NotPutBack)?,
     }
+    data::are_of(place, plan.from).map_err(|_| Trouble::NotWritten)?;
     open(here, plan.from)?;
     Ok(worse(here, &plan.was, 1))
 }

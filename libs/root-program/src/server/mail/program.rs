@@ -16,6 +16,7 @@
 //! run before it has settings.
 
 mod archive;
+mod data;
 mod files;
 #[cfg(test)]
 mod fake;
@@ -214,7 +215,13 @@ fn bring(here: Here<'_>, version: Version, file: &FileOf) -> Result<(), ProgramN
 /// Everything that can refuse, before anything is changed.
 fn may_set_up(here: Here<'_>, version: Version) -> Result<(), ProgramNo> {
     match files::program(here.place) {
-        Program::None => {}
+        // the mail of one that was taken away is still there
+        Program::None => match data::version(here.place) {
+            Read::NotThere => {}
+            Read::Known(of) if of <= version => {}
+            Read::Known(of) => return Err(ProgramNo::OlderThanData(of)),
+            Read::NotKnown(_) => return Err(ProgramNo::DataNotKnown),
+        },
         Program::Is(runs) if runs == version => {}
         Program::Is(runs) => return Err(ProgramNo::OtherRuns(runs)),
         Program::Other | Program::NotKnown => return Err(ProgramNo::OtherService),
@@ -303,6 +310,10 @@ fn set_up(here: Here<'_>, version: Version, domain: &DnsName, host: &DnsName, rn
     if let Err(no) = may_set_up(here, version) {
         return Carried::No(No::Program(no));
     }
+    // before it starts, so that no data are there without a version
+    if data::ran(place, version).is_err() {
+        return Carried::No(No::NotWritten);
+    }
     let mut did = Did::Nothing;
     let stopped = |stop: Stop, did: Did| match (stop, did) {
         (Stop::No(why), Did::Nothing) => Carried::No(why),
@@ -348,7 +359,11 @@ fn set_up(here: Here<'_>, version: Version, domain: &DnsName, host: &DnsName, rn
 fn take_away(here: Here<'_>) -> Carried<Done, No> {
     match files::program(here.place) {
         Program::None => return done(ProgramDone::TakenAway),
-        Program::Is(_) => {}
+        // one that was set up before the version was noted
+        Program::Is(runs) => match data::ran(here.place, runs) {
+            Ok(()) => {}
+            Err(_) => return Carried::No(No::NotWritten),
+        },
         Program::Other | Program::NotKnown => return Carried::No(No::Program(ProgramNo::OtherService)),
     }
     let stopped = || Carried::Stopped { why: No::Program(ProgramNo::NotAtStart), left: Left::NotKnown };
