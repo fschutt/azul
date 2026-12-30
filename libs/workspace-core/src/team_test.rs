@@ -309,7 +309,7 @@ fn what_two_people_change_at_once_comes_together_and_the_first_line_of_two_holds
 fn a_server_with_another_address_is_asked_about_and_loses_what_was_confirmed() {
     let (mut anna, mut log, base) = shared_by_anna();
     (anna.servers[0].host_key, anna.servers[0].ipv4) = (Some("SHA256:old".to_string()), Some("192.0.2.1".to_string()));
-    anna.servers[0].orders = TakesOrders::Yes { known: Known { server: azlin_orders::ServerId([5; 32]), last: azlin_orders::Number::new(7), changed: azlin_orders::Number::NONE }, lock: Lock::Open, opens: crate::server_orders::accounts::Opens::Shell };
+    anna.servers[0].orders = TakesOrders::Yes { known: Known { server: azlin_orders::ServerId([5; 32]), last: azlin_orders::Number::new(7), changed: azlin_orders::Number::NONE }, lock: Lock::Open, opens: crate::admin_model::KeyOpens::Shell };
     log.write(BEN, &[set(&base, Kind::Server, "srv-1", |value| value["host"] = "203.0.113.66".into())]);
     let newer = log.read(base.clone());
     let merged = base.merge(&newer, &[], &mut anna);

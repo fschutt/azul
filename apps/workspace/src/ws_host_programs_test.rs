@@ -1,7 +1,7 @@
 use std::{path::PathBuf, sync::Arc};
 
 use azworkspace_core::{
-    admin_model::ServerRole,
+    admin_model::{KeyOpens, ServerRole},
     groups::day_of,
     installs::{InstallError, Program},
     installs_fake::FakeInstall,
@@ -121,11 +121,11 @@ fn a_key_that_opens_only_orders_opens_a_shell_before_an_install() {
     locked(&mut ws, &server);
     assert!(crate::ws_host_fleet::find_job(&ws, &server).is_some());
     press(&mut ws, lock(LockAct::KeyOpens { server: server.clone(), opens: Opens::OnlyOrders }));
-    assert_eq!(opens_noted(&ws, &server), Opens::OnlyOrders);
+    assert_eq!(opens_noted(&ws, &server), KeyOpens::OnlyOrders);
     assert!(crate::ws_host_fleet::find_job(&ws, &server).is_none(), "the look for programs is a script too");
     press(&mut ws, install(&server, Program::Azproxy));
     assert!(ws.workspace.has_program(&server, Program::Azproxy));
-    assert_eq!(opens_noted(&ws, &server), Opens::Shell);
+    assert_eq!(opens_noted(&ws, &server), KeyOpens::Shell);
 
     // a server that does not open it gets nothing
     press(&mut ws, lock(LockAct::KeyOpens { server: server.clone(), opens: Opens::OnlyOrders }));

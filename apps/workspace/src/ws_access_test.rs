@@ -107,7 +107,7 @@ fn the_number_that_a_server_counts_from_is_kept_and_written() {
     let mut w = Window::new("access-number");
     let server = &w.ws.workspace.servers[0];
     let of = Whose { server: server.id.clone(), host: server.host.clone(), port: server.port, was: server.orders };
-    let orders = |last| TakesOrders::Yes { known: Known { server: ServerId([5; 32]), last: Number::new(last), changed: Number::NONE }, lock: Lock::Open, opens: azworkspace_core::server_orders::accounts::Opens::Shell };
+    let orders = |last| TakesOrders::Yes { known: Known { server: ServerId([5; 32]), last: Number::new(last), changed: Number::NONE }, lock: Lock::Open, opens: azworkspace_core::admin_model::KeyOpens::Shell };
     let told = |last| Told { of: of.clone(), orders: orders(last), met: Met::Not };
     let next = apply(&mut w.ws, Answer::Heard(vec![told(8), told(7)]));
     assert!(next.save);
