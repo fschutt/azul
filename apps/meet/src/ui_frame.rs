@@ -172,6 +172,7 @@ pub(crate) fn window_of(form: FormFactor, info: &LayoutCallbackInfo) -> Window {
         right: insets.right,
         // The engine keeps the root clear of the bars; a keyboard lies over its lower edge.
         keyboard: bars.inside_root().keyboard,
+        text: info.get_accessibility_preferences().text_scale.into_option().filter(|scale| scale.is_finite()).map_or(1.0, |scale| scale.max(1.0)),
     }
 }
 
