@@ -4,14 +4,14 @@
 //! lost. A node does this for a `pack_put`. A node that does not take shards from clients answers `unsupported_verb`.
 
 use azlin_content::PackName;
-use azlin_contract::native::Verb;
+use azlin_contract::native::{Right, Verb};
 use azlin_regbase::SpaceId;
 
 use crate::{
     bad::Bad,
-    body::BodyLength,
+    body::{Body, BodyLength},
     head::Header,
-    ids::{MapEpoch, NodeId, ObjectName, ObjectVersion, ShardHash, StripeId},
+    ids::{MapMark, NodeId, ObjectName, ShardHash, StripeId},
     limits::{RECEIPT_MOST, SHARDS_MOST},
     question::{Answer, Ask},
     values::{List, ReadBytes, ReadLength, Rows, SessionToken, ShardPlace, StripeLength},
@@ -70,7 +70,7 @@ header! {
     /// Sends one shard to the server that keeps it. The body is the shard.
     ShardPut {
         1 must token: SessionToken,
-        2 must map: MapEpoch,
+        2 must map: MapMark,
         3 must shard: Shard,
     }
 }
@@ -84,6 +84,10 @@ header! {
 impl Ask for ShardPut {
     const VERB: Verb = Verb::ShardPut;
     type Answer = ShardPutAnswer;
+
+    fn right(&self) -> Right {
+        Right::OwnUpload
+    }
 
     fn body(&self) -> BodyLength {
         BodyLength::Exactly(self.shard.length.get())
@@ -106,7 +110,7 @@ header! {
     /// Sends one shard with data to the server that keeps it, and this server passes it on to those that compute the parity. The body is the shard.
     ShardForward {
         1 must token: SessionToken,
-        2 must map: MapEpoch,
+        2 must map: MapMark,
         3 must shard: Shard,
         /// The servers of the parity, in the order of their places.
         4 must parity: List<NodeId, 1, SHARDS_MOST>,
@@ -123,6 +127,10 @@ header! {
 impl Ask for ShardForward {
     const VERB: Verb = Verb::ShardForward;
     type Answer = ShardForwardAnswer;
+
+    fn right(&self) -> Right {
+        Right::OwnUpload
+    }
 
     fn body(&self) -> BodyLength {
         BodyLength::Exactly(self.shard.length.get())
@@ -157,14 +165,14 @@ header! {
         1 must whole: ReadLength,
         /// The BLAKE3 hash of the whole object.
         2 must hash: PackName,
-        3 must version: ObjectVersion,
         /// How many stripes follow. When fewer come, the answer broke off.
-        4 must stripes: Rows,
+        3 must stripes: Rows,
     }
 }
 
 header! {
     /// One shard of a stripe, and who has it.
+    #[derive(Copy, PartialOrd, Ord)]
     ShardAt {
         1 must place: ShardPlace,
         2 must node: NodeId,
@@ -176,13 +184,25 @@ header! {
         1 must id: StripeId,
         2 must length: StripeLength,
         3 must hash: ShardHash,
+        /// In the order of the places. The same shard may lie on two servers, for example while one of them is being emptied; then it stands here twice.
         4 must shards: List<ShardAt, 0, SHARDS_MOST>,
+    }
+}
+
+impl Body for Stripe {
+    /// No shard stands twice with the same server.
+    fn check(&self) -> Result<(), Bad> {
+        self.shards.rises("shards")
     }
 }
 
 impl Ask for ObjectLocate {
     const VERB: Verb = Verb::ObjectLocate;
     type Answer = ObjectLocateAnswer;
+
+    fn right(&self) -> Right {
+        Right::Read
+    }
 }
 
 impl Answer for ObjectLocateAnswer {

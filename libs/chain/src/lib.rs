@@ -20,6 +20,7 @@
 //! | what the metadata group signs: [`TeamHead`], [`SpaceHead`], [`SignedTime`], [`SignedEnds`] | [`signed`], [`heads`], [`signed_time`], [`ends`] | 5.9, 5.13, 2.4 |
 //! | how far an author had read: [`Position`], [`Home`] | [`position`] | 5.9 |
 //! | a device's re-anchoring after an announced restore: [`reanchor`], [`RestoreTrust`] | [`restore`] | 2.17, 5.13, 12 E4 |
+//! | what is left of a device's own state after several restores: [`Restores`] | [`restores`] | 2.17, 5.13, 6.10 V3 |
 //!
 //! The rules, in one place: an entry is the NEXT one only if it belongs to the chain, its copy is
 //! intact, its position is the head's plus one, its `prev` is the head's hash, its stamp does not
@@ -67,6 +68,7 @@ pub mod peers;
 pub mod pin;
 pub mod position;
 pub mod restore;
+pub mod restores;
 pub mod signed;
 pub mod signed_time;
 mod text;
@@ -89,11 +91,12 @@ pub use peers::{compare_peer, compare_peer_space, compare_peer_team, PeerVerdict
 pub use pin::{HeadPin, HeadRefusal, PinVerdict, MAX_PINNED_CHAINS};
 pub use position::{Home, Position};
 pub use restore::{
-    reanchor, rollback_alarm, verify_record, Kept, LogEnd, Moved, Reanchored, ResendRange,
+    reanchor, rollback_alarm, verify_record, Kept, LogEnd, Moved, Reanchored, Resend, ResendRange,
     RestoreNotice, RestoreRecord, RestoreRefusal, RestoreRow, RestoreRows, RestoreSig,
     RestoreSigVerifier, RestoreSigner, RestoreTrust, RowName, RowsError, ShownRow, StrictTrust,
     VerifiedRestore, MAX_SHOWN_ROWS, RESTORE_RECORD_V1,
 };
+pub use restores::{Common, Restores};
 pub use signed::{
     Document, DocumentRefusal, DocumentVerifier, NoDocument, Signed, LOG_ENDS_V1, SPACE_HEAD_V1,
     TEAM_HEAD_V1, TIME_V1,

@@ -191,6 +191,31 @@ impl Computer {
         words
     }
 
+    /// A command that is ready to start. It gets our `PATH` and a few more variables, and its errors go into a file
+    /// of this computer.
+    ///
+    /// # Errors
+    /// The disk.
+    pub fn run_of(&self, verb: &str, more: &[OsString], time: Time) -> Result<Run, String> {
+        let errors = self.beside("errors.txt");
+        let errors = File::options()
+            .create(true)
+            .append(true)
+            .open(&errors)
+            .map_err(|e| format!("{}: {e}", errors.display()))?;
+        let run = Run::new(
+            Program::file(&self.program),
+            self.words(verb, more),
+            Env::ours(&[VARIABLES]),
+            time,
+        );
+        Ok(run
+            .variable("HOME", self.place.join("home"))
+            .grace(Duration::ZERO)
+            .out(Output::Kept(Cap::last(KEPT_BYTES)))
+            .err(Output::File(errors)))
+    }
+
     /// Runs one command to its end, or until `stop` is true: then it gets SIGKILL, as in a crash.
     ///
     /// # Errors
@@ -203,22 +228,7 @@ impl Computer {
         stop: Arc<AtomicBool>,
     ) -> Result<Came, String> {
         let what = format!("{} {verb}", self.name);
-        let errors = self.beside("errors.txt");
-        let errors = File::options()
-            .create(true)
-            .append(true)
-            .open(&errors)
-            .map_err(|e| format!("{}: {e}", errors.display()))?;
-        let run = Run::new(
-            Program::file(&self.program),
-            self.words(verb, more),
-            Env::ours(&[VARIABLES]),
-            Time::AtMost(limit),
-        )
-        .variable("HOME", self.place.join("home"))
-        .grace(Duration::ZERO)
-        .out(Output::Kept(Cap::last(KEPT_BYTES)))
-        .err(Output::File(errors));
+        let run = self.run_of(verb, more, Time::AtMost(limit))?;
         let ran = tokio::task::spawn_blocking(move || {
             run.run_until(&|| {
                 if stop.load(Ordering::SeqCst) {
@@ -266,7 +276,7 @@ impl Computer {
 ///
 /// # Errors
 /// It ended in a way that `azdrive` never does, or its answer has another form.
-fn came_of(ran: &Ran) -> Result<Came, String> {
+pub fn came_of(ran: &Ran) -> Result<Came, String> {
     let code = match ran.end {
         End::Stopped => return Ok(Came::Killed),
         End::Code(code) => code,

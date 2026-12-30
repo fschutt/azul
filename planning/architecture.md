@@ -856,8 +856,8 @@ transaction[^database-transaction] covers each applied batch. The work is split 
 - **Framing**:
   - A request is `u16 verb | u16 flags | u32 header length | header (deterministic CBOR) | body`[^cbor].
   - A response is `u16 status | u32 header length | header | body`.
-  - The flag bits are: idempotent[^idempotent], 0-RTT allowed[^0-rtt].
-  - The second flag is off for now. Data in 0-RTT goes out before the node has proven who it is (2.3), so a node answers
+  - There is one flag, 0-RTT allowed[^0-rtt] (bit 1). Every other bit is refused with `bad_request`.
+  - The flag is off for now. Data in 0-RTT goes out before the node has proven who it is (2.3), so a node answers
     `bad_request` to it until a resumed connection has a proof of its own.
 - **Extension**: a header with a key that its verb does not have is refused with `bad_request`; nothing is skipped. A
   side sends a new field only after both sides named its feature in `hello`. `hello` returns `features` (`delta`,
@@ -1062,8 +1062,8 @@ Every default is an estimate (est.). There are eleven limits, each with its own 
   - It is the node's own budget, set in `node_config` like the limits but not one of them: `hello` does not return it,
     because no client can act on it.
 
-**Signed structures**, each with its own domain string[^domain-string]: `azlin-entitlement-v2`, `azlin-team-log-v1`,
-`azlin-space-chain-v1`, `azlin-sso-attest-v1`, `azlin-member-assert-v1`, `azlin-audit-seg-v1`, `azlin-credential-v2`,
+**Signed structures**, each with its own domain string[^domain-string]: `azlin-entitlement-v3`, `azlin-team-log-v1`,
+`azlin-space-chain-v2`, `azlin-sso-attest-v1`, `azlin-member-assert-v2`, `azlin-audit-seg-v1`, `azlin-credential-v3`,
 `azlin-credential-cert-v1` (the identity key's certificate of a credential key, 2.4), `azlin-key-probe-v1` (2.4),
 plus the map, delegation and seed-list formats. `azlin-contract` goes to contract 4 with all of them as CBOR schemas
 and golden fixtures[^golden-fixtures].

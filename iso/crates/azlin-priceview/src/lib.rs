@@ -11,9 +11,11 @@
 use std::collections::BTreeMap;
 
 use azlin_contract::{
-    Currency, LadderRef, Months, Prepay, Rfc3339, ScheduledChange, SignedLadderWire, StoredBytes,
-    TierClosed, TierId, TierOffer, TierPriceWire,
+    Currency, LadderRef, Months, Prepay, Rfc3339, ScheduledChange, StoredBytes, TierClosed, TierId,
+    TierOffer, TierPriceWire,
 };
+use azlin_proto::placement::prices::{SignedList, SignedPrices};
+use azlin_proto::placement::sign::KeyRow;
 use azlin_proto::prices::{
     self, Book, Closed, Gate, Ladder, LadderTier, SignedRow, TierPrice, TierState,
 };
@@ -23,11 +25,11 @@ pub const CASH: &str = "cash";
 
 /// The rows of `rows` whose ladders are in `book` - which holds verified versions only -, by version, as an app
 /// gets them. A row without a signature or a key never is one of them.
-pub fn signed_rows(book: &Book, rows: &[SignedRow]) -> BTreeMap<u64, SignedLadderWire> {
+pub fn signed_rows(book: &Book, rows: &[SignedRow]) -> BTreeMap<u64, SignedList> {
     rows.iter()
         .filter(|row| book.version(row.version).is_some())
         .filter_map(|row| {
-            let signed = SignedLadderWire {
+            let signed = SignedList {
                 key_gen: row.key_gen?,
                 body: row.body.clone(),
                 sig: row.sig.clone()?.trim().to_string(),
@@ -173,10 +175,10 @@ pub fn offers(
 /// ladders those prices are from.
 pub fn scheduled_changes(
     book: &Book,
-    signed: &BTreeMap<u64, SignedLadderWire>,
+    signed: &BTreeMap<u64, SignedList>,
     now: i64,
     problems: &mut Vec<String>,
-) -> (Vec<ScheduledChange>, Vec<SignedLadderWire>) {
+) -> (Vec<ScheduledChange>, Vec<SignedList>) {
     let mut changes = Vec::new();
     let mut ladders = BTreeMap::new();
     for change in book.scheduled(now) {
@@ -211,16 +213,29 @@ pub fn scheduled_changes(
     (changes, ladders.into_values().collect())
 }
 
-/// What the answer says of `ladder`: its version, and the operator's signature over it. A dev server's seed has none.
-pub fn ladder_ref(ladder: &Ladder, signed: &BTreeMap<u64, SignedLadderWire>) -> Option<LadderRef> {
+/// What the answer says of `ladder`: its version, its currency and its beginning.
+pub fn ladder_ref(ladder: &Ladder) -> Option<LadderRef> {
     Currency::parse(&ladder.currency)
         .ok()
         .map(|currency| LadderRef {
             version: ladder.version,
             currency,
             active_from: ladder.active_from.map(Rfc3339::from_unix),
-            signed: signed.get(&ladder.version).cloned(),
         })
+}
+
+/// What an app checks the prices with, also the body of the answer to `price_list`: the signed `ladder`, the ladders that announced
+/// changes lead to (`coming`, from [`scheduled_changes`]), and from `keys` the rows of the map keys that signed them. `None` when
+/// nobody signed `ladder`, as with the seed of a dev server.
+pub fn signed_prices(
+    ladder: &Ladder,
+    coming: Vec<SignedList>,
+    signed: &BTreeMap<u64, SignedList>,
+    keys: &[KeyRow],
+) -> Option<SignedPrices> {
+    let on_sale = signed.get(&ladder.version)?.clone();
+    let lists = std::iter::once(on_sale).chain(coming).collect();
+    Some(SignedPrices::of(lists, keys))
 }
 
 #[cfg(test)]

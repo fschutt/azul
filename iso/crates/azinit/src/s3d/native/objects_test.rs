@@ -1,12 +1,14 @@
 //! Objects that are there: how they are read, deleted and listed.
 
 use azlin_proto::contract4::native::Status;
-use azlin_proto::raft::QuotaCheck;
+use azlin_proto::raft::{QuotaCheck, RaftRequest, RaftResponse};
 use azlin_regbase::LeaderTime;
 use azlin_wire::refuse::{NotFound, Refusal};
 use azlin_wire::values::Count;
 use azlin_wire::verbs::ObjectClass;
 
+use super::super::names::Place;
+use super::super::session::Guest;
 use super::super::test_bed::*;
 use super::*;
 

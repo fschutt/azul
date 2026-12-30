@@ -1,5 +1,5 @@
 //! Check 3 of the brief (roles as capabilities): the one role table (manager = read, write, manage;
-//! editor = read and write; viewer = read; uploader = write only), the union of several grants (direct and
+//! editor = read and write; viewer = read; uploader = sends files and reads none), the union of several grants (direct and
 //! through groups, with the nesting resolved by the caller), and the strict words of the vocabularies.
 //!
 //! Implements planning/architecture.md section 5.4 ("the one role vocabulary") and section 7.2 (resource
@@ -16,18 +16,23 @@ use azlin_spaces::{
 };
 use common::*;
 
-/// The table of the brief, typed here as (read, write, manage).
-fn table(role: SpaceRole) -> (bool, bool, bool) {
+/// The table of the brief, typed here as (read, write, send files, manage).
+fn table(role: SpaceRole) -> (bool, bool, bool, bool) {
     match role {
-        SpaceRole::Manager => (true, true, true),
-        SpaceRole::Editor => (true, true, false),
-        SpaceRole::Viewer => (true, false, false),
-        SpaceRole::Uploader => (false, true, false),
+        SpaceRole::Manager => (true, true, true, true),
+        SpaceRole::Editor => (true, true, true, false),
+        SpaceRole::Viewer => (true, false, false, false),
+        SpaceRole::Uploader => (false, false, true, false),
     }
 }
 
-fn flags(caps: Caps) -> (bool, bool, bool) {
-    (caps.can_read(), caps.can_write(), caps.can_manage())
+fn flags(caps: Caps) -> (bool, bool, bool, bool) {
+    (
+        caps.can_read(),
+        caps.can_write(),
+        caps.can_send_files(),
+        caps.can_manage(),
+    )
 }
 
 fn created() -> World {
@@ -52,15 +57,14 @@ fn role_caps_is_the_table_of_the_brief() {
 #[test]
 fn uploader_cannot_read() {
     assert!(!role_caps(SpaceRole::Uploader).can_read());
-    assert!(role_caps(SpaceRole::Uploader).can_write());
     assert!(!role_caps(SpaceRole::Uploader).can_manage());
 
     // Through the access view of a space.
     let mut w = created();
     w.do_by(1, grant_op(m(5), SpaceRole::Uploader));
     let caps = access(&w.state, &member_principal(5, &[]), at(2_000));
-    assert!(!caps.can_read() && caps.can_write() && !caps.can_manage());
-    // It may write, and is charged for it.
+    assert!(!caps.can_read() && !caps.can_manage());
+    // It may send files, and is charged for them.
     assert_eq!(
         charge(&w.state, &member_principal(5, &[]), bytes(10), bytes(0)),
         Charge::Owner
@@ -84,18 +88,19 @@ fn viewer_cannot_write() {
 }
 
 #[test]
-fn union_of_viewer_and_uploader_reads_and_writes() {
+fn a_viewer_who_is_an_uploader_too_reads_and_sends_files() {
     let both = union(role_caps(SpaceRole::Viewer), role_caps(SpaceRole::Uploader));
-    assert_eq!(flags(both), (true, true, false));
+    // He could write until now, because an uploader had the right to write.
+    assert_eq!(flags(both), (true, false, true, false));
 
     // Every pair of roles: the union is the capability-wise OR, typed here independently.
     for a in SpaceRole::ALL {
         for b in SpaceRole::ALL {
-            let (ar, aw, am) = table(*a);
-            let (br, bw, bm) = table(*b);
+            let (ar, aw, asends, am) = table(*a);
+            let (br, bw, bsends, bm) = table(*b);
             assert_eq!(
                 flags(union(role_caps(*a), role_caps(*b))),
-                (ar || br, aw || bw, am || bm),
+                (ar || br, aw || bw, asends || bsends, am || bm),
                 "{a:?} + {b:?}"
             );
         }
@@ -105,10 +110,10 @@ fn union_of_viewer_and_uploader_reads_and_writes() {
     w.do_by(1, grant_op(m(5), SpaceRole::Viewer));
     w.do_by(1, grant_op(g(1), SpaceRole::Uploader));
     let caps = access(&w.state, &member_principal(5, &[1]), at(2_000));
-    assert_eq!(flags(caps), (true, true, false));
+    assert_eq!(flags(caps), (true, false, true, false));
     // Without the group only the viewer is left.
     let caps = access(&w.state, &member_principal(5, &[]), at(2_000));
-    assert_eq!(flags(caps), (true, false, false));
+    assert_eq!(flags(caps), (true, false, false, false));
 }
 
 #[test]
@@ -123,7 +128,7 @@ fn effective_caps_union_direct_and_group_grants_through_nesting() {
     let everyone = member_principal(5, &[1, 2, 3]);
     assert_eq!(
         flags(access(&w.state, &everyone, at(2_000))),
-        (true, true, false)
+        (true, true, true, false)
     );
 
     // A grant to the middle group changes nothing for those who are not in it, and gives manage to those
@@ -135,22 +140,24 @@ fn effective_caps_union_direct_and_group_grants_through_nesting() {
             &member_principal(5, &[1, 2, 3]),
             at(2_000)
         )),
-        (true, true, true)
+        (true, true, true, true)
     );
     assert_eq!(
         flags(access(&w.state, &member_principal(5, &[3]), at(2_000))),
-        (true, true, false),
+        (true, true, true, false),
         "the outer group only: its editor grant, and the direct viewer grant"
     );
     assert_eq!(
         flags(access(&w.state, &member_principal(6, &[]), at(2_000))),
-        (false, false, false),
+        (false, false, false, false),
         "a member with no grant and no group gets nothing"
     );
     assert!(access(&w.state, &member_principal(6, &[]), at(2_000)).is_empty());
-    // A principal in the uploader group only writes, and does not read.
-    assert!(access(&w.state, &member_principal(7, &[1]), at(2_000)).can_write());
-    assert!(!access(&w.state, &member_principal(7, &[1]), at(2_000)).can_read());
+    // Somebody in the group of the uploaders sends files, and that is all.
+    assert_eq!(
+        flags(access(&w.state, &member_principal(7, &[1]), at(2_000))),
+        (false, false, true, false)
+    );
 }
 
 #[test]
@@ -195,7 +202,7 @@ fn a_revoked_manager_signs_nothing() {
     // A member that is re-granted holds the new grant, not the old one.
     w.do_by(1, grant_op(m(5), SpaceRole::Viewer));
     let caps = access(&w.state, &member_principal(5, &[]), at(2_000));
-    assert_eq!(flags(caps), (true, false, false));
+    assert_eq!(flags(caps), (true, false, false, false));
     assert_eq!(
         w.state.grant(&m(5)).expect("the row").state,
         GrantState::Active
@@ -261,4 +268,32 @@ fn the_vocabularies_have_strict_words() {
     // The order of severity of a rekey: a removal is the worst.
     assert!(RekeyReason::Removal > RekeyReason::Joiner);
     assert!(RekeyReason::Joiner > RekeyReason::Manual);
+}
+
+/// Whoever sends files to a request changes none that is there: not one of others, and not his own.
+#[test]
+fn an_uploader_sends_and_changes_no_file() {
+    let caps = role_caps(SpaceRole::Uploader);
+    assert!(caps.can_send_files());
+    assert!(!caps.can_write() && !caps.can_make_entries());
+    // Everybody who writes sends files too, and a viewer does not.
+    assert!(role_caps(SpaceRole::Editor).can_send_files());
+    assert!(!role_caps(SpaceRole::Viewer).can_send_files());
+}
+
+/// What an uploader sends counts against the quota that his grant names, up to the cap, as before he had a
+/// right of his own.
+#[test]
+fn the_files_of_an_uploader_are_taken_and_charged_as_before() {
+    let mut w = created();
+    let grant = grant_full(m(5), SpaceRole::Uploader, Some(100), Payer::Grantee);
+    w.do_by(1, grant);
+    let uploader = member_principal(5, &[]);
+    let send = |size, before| charge(&w.state, &uploader, bytes(size), bytes(before));
+    let left = |left| Charge::Grantee {
+        cap_left: Some(bytes(left)),
+    };
+    assert_eq!(send(60, 0), left(40));
+    assert_eq!(send(40, 60), left(0));
+    assert_eq!(send(41, 60), Charge::Refused(ChargeRefusal::CapExceeded));
 }

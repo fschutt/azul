@@ -281,7 +281,7 @@ fn a_head_below_the_restore_epoch_is_refused_as_an_alarm_whatever_its_position()
         assert!(pin.is_empty());
     }
     assert_eq!(refusal.class(), RefusalClass::Alarm);
-    assert_eq!(refusal.alarm(chain), alarm);
+    assert_eq!(refusal.alarm(chain), Some(alarm));
     assert_eq!(alarm.chain(), chain);
     assert!(alarm.to_string().contains("restore epoch 1"), "{alarm}");
     assert!(alarm.to_string().contains("epoch 2"), "{alarm}");

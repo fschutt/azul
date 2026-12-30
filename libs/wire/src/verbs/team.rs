@@ -1,16 +1,18 @@
-//! What an account has paid for, and who belongs to it: `entitlement_put`, `audit_get`, `member_get`. The team log itself is in
-//! [`crate::verbs::chain`].
+//! What an account has paid for, and who belongs to it: `entitlement_put`, `member_get`. The team log itself is in [`crate::verbs::chain`].
 
-use azlin_contract::native::Verb;
-use azlin_regbase::{LeaderTime, MemberId, SpaceId, UserGroupId};
-use azlin_seams::KeyId;
+use azlin_chain::{Signed, TeamHead};
+use azlin_contract::native::{Right, Verb};
+use azlin_regbase::{DeviceId, MemberId, SpaceId, UserGroupId};
+use azlin_seams::Hash48;
 
 use crate::{
-    body::BodyLength,
+    bad::Bad,
+    body::{Body, BodyLength},
     ids::EntitlementNumber,
-    limits::DOCUMENT_MOST,
+    limits::{DOCUMENT_MOST, PROOF_ENTRIES_MOST, PROOF_MOST, PROOF_ROWS_MOST, TREE_PATH_MOST},
     question::{Answer, Ask},
-    values::Setting,
+    values::{List, Setting, TeamStateRow, TreePlace, TreeRows},
+    verbs::chain::TeamEntry,
 };
 
 // ---- entitlement_put ----
@@ -44,6 +46,10 @@ impl Ask for EntitlementPut {
     const VERB: Verb = Verb::EntitlementPut;
     type Answer = EntitlementPutAnswer;
 
+    fn right(&self) -> Right {
+        Right::Service
+    }
+
     fn body(&self) -> BodyLength {
         BodyLength::UpTo(DOCUMENT_MOST as u64)
     }
@@ -51,79 +57,122 @@ impl Ask for EntitlementPut {
 
 impl Answer for EntitlementPutAnswer {}
 
-// ---- audit_get ----
-
-header! {
-    /// Asks what is written down about who reads what in the account. Whoever belongs to it may know this. It is changed in the team log, with
-    /// `policy_set` and `audit_key_set`.
-    AuditGet {}
-}
-
-words! {
-    /// The words are those of `azlin_policy::AuditLevel`.
-    AuditLevel {
-        1 None,
-        /// What admins change, and that stands in the team log anyway.
-        2 Admin,
-        /// How much each person reads and writes in a space.
-        3 AccessSummary,
-        /// Each access: the time, the person, the device and the object. Never an address.
-        4 AccessFull,
-    }
-}
-
-header! {
-    /// Where the accesses are written, and to which key they are sealed. The servers cannot read them again.
-    AuditPlace {
-        1 must space: SpaceId,
-        2 must key: KeyId,
-    }
-}
-
-header! {
-    AuditGetAnswer {
-        1 must level: AuditLevel,
-        /// `Unset` when no accesses are written.
-        2 must place: Setting<AuditPlace>,
-    }
-}
-
-impl Ask for AuditGet {
-    const VERB: Verb = Verb::AuditGet;
-    type Answer = AuditGetAnswer;
-}
-
-impl Answer for AuditGetAnswer {}
-
 // ---- member_get ----
 
-header! {
-    /// Asks whether somebody is in a group now, or in a group below it. A service asks this when the list in a member assertion was cut off.
-    MemberGet {
-        1 must member: MemberId,
-        2 must group: UserGroupId,
-    }
-}
-
 choice! {
-    /// The answer of the leader of the metadata group. A server that cannot read the team log says `lagging` or `retry_after`, and never `No`.
+    /// About whom.
     #[derive(Copy)]
-    Membership {
-        /// `until` is the day on which it ends, when it has one.
-        1 Yes { until: Setting<LeaderTime> },
-        2 No,
+    WhoIs {
+        1 Device { device: DeviceId },
+        2 Member { member: MemberId },
+        /// Is he in this group now, or in a group below it?
+        3 InGroup { member: MemberId, group: UserGroupId },
     }
 }
 
 header! {
+    /// Asks whether somebody belongs to the account now, with a proof. Example: a guest of a space has to know whether the device that signed a file still
+    /// belongs to its owner. He may not read the team log of the other account.
+    MemberGet {
+        /// The space over which a guest asks. He may ask only about people who have a right there. `Unset` for a member of the account.
+        1 must space: Setting<SpaceId>,
+        2 must who: WhoIs,
+    }
+}
+
+header! {
+    /// The body is a [`MemberProof`]. A server that cannot read the team log says `lagging` or `retry_after`, and never "no".
     MemberGetAnswer {
-        1 must membership: Membership,
+        1 must head: Signed<TeamHead>,
+    }
+}
+
+header! {
+    /// One row of the tree over the account, and its way to the root in `TeamHead`.
+    ProvenRow {
+        1 must row: TeamStateRow,
+        2 must place: TreePlace,
+        /// The hashes beside the way from the row to the root, beginning at the row.
+        3 must path: List<Hash48, 0, TREE_PATH_MOST>,
+    }
+}
+
+header! {
+    /// The two rows between which the one that was asked for would stand. They are neighbours, so there is none.
+    Neighbours {
+        /// `Unset` when it would be the first one.
+        1 must before: Setting<ProvenRow>,
+        /// `Unset` when it would be the last one.
+        2 must after: Setting<ProvenRow>,
+    }
+}
+
+header! {
+    /// The body of the answer to `member_get`. Whoever reads it computes the root and compares it with the signed one. Only then it says something.
+    MemberProof {
+        /// The entries that made the rows what they are, for whoever may not read the team log.
+        1 must entries: List<TeamEntry, 0, PROOF_ENTRIES_MOST>,
+        /// How many rows the tree has. It is not signed and proves nothing. The sides of the ways come from it, so two rows that are neighbours under
+        /// one number are neighbours in the signed tree, and the same holds for the first and the last row. Nobody shows or remembers this number.
+        2 must size: TreeRows,
+        /// The rows that are there: the device, its member, the groups on the way.
+        3 must rows: List<ProvenRow, 0, PROOF_ROWS_MOST>,
+        /// For somebody who is not there.
+        4 must neighbours: Setting<Neighbours>,
+    }
+}
+
+impl Body for MemberProof {
+    fn check(&self) -> Result<(), Bad> {
+        let (size, rows) = (self.size.get(), self.rows.as_slice());
+        let inside = |row: &ProvenRow| row.place.get() < size;
+        if !rows.is_sorted_by(|one, next| one.place < next.place) || !rows.iter().all(inside) {
+            return Err(Bad::NotAllowed { field: "rows" });
+        }
+        let beside = match &self.neighbours {
+            Setting::Unset => {
+                return if rows.is_empty() {
+                    Err(Bad::Missing { field: "rows" })
+                } else {
+                    Ok(())
+                }
+            }
+            Setting::Is(Neighbours { before, after }) => match (before, after) {
+                // Every account has a row, the one of whoever made it.
+                (Setting::Unset, Setting::Unset) => false,
+                (Setting::Unset, Setting::Is(first)) => first.place.get() == 0 && inside(first),
+                (Setting::Is(last), Setting::Unset) => {
+                    last.place.get().checked_add(1) == Some(size)
+                }
+                (Setting::Is(one), Setting::Is(next)) => {
+                    one.place.get().checked_add(1) == Some(next.place.get()) && inside(next)
+                }
+            },
+        };
+        if beside {
+            Ok(())
+        } else {
+            Err(Bad::NotAllowed {
+                field: "neighbours",
+            })
+        }
     }
 }
 
 impl Ask for MemberGet {
     const VERB: Verb = Verb::MemberGet;
     type Answer = MemberGetAnswer;
+
+    fn right(&self) -> Right {
+        match self.space {
+            Setting::Unset => Right::Member,
+            Setting::Is(_) => Right::Read,
+        }
+    }
 }
 
-impl Answer for MemberGetAnswer {}
+impl Answer for MemberGetAnswer {
+    fn body(&self) -> BodyLength {
+        BodyLength::UpTo(PROOF_MOST)
+    }
+}

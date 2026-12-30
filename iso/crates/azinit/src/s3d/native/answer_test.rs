@@ -44,6 +44,13 @@ fn every_refusal_can_be_written() {
         (Refused::NotProven, Status::Forbidden),
         (Refused::Expired, Status::Forbidden),
         (Refused::OutOfScope, Status::Forbidden),
+        (Refused::Ended, Status::Forbidden),
+        (
+            Refused::Behind {
+                leader: Leader::Electing,
+            },
+            Status::Lagging,
+        ),
         (Refused::Unpaid, Status::Forbidden),
         (Refused::ReadOnly, Status::Forbidden),
         (Refused::SecondCaller, Status::BadRequest),

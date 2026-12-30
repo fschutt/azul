@@ -999,6 +999,16 @@ azdrive-status-pins = { $count ->
        *[other] { $count } angeheftete Ordner
     }
 azdrive-status-loading = Lade…
+azdrive-server-silent = Speicherserver { $server } ({ $address }) antwortet nicht
+azdrive-server-no-proof = Speicherserver { $server } ({ $address }) weist sich nicht aus
+azdrive-server-back = Speicherserver { $server } ({ $address }) antwortet wieder
+azdrive-servers-silent = { $count ->
+        [one] ein Speicherserver antwortet nicht
+       *[other] { $count } Speicherserver antworten nicht
+    }
+azdrive-servers-none = Kein Speicherserver antwortet diesem Computer
+azdrive-servers-no-proof = Kein Speicherserver weist sich aus. Vielleicht fehlt ein Update von AzDrive
+azdrive-servers-again = Der Speicher antwortet wieder
 azdrive-status-selected-of = { $n } von { $shown } ausgewählt
 azdrive-status-available = { $size } verfügbar
 azdrive-status-clipboard = { $count } in der Zwischenablage

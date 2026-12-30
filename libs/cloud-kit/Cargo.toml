@@ -23,6 +23,8 @@ description = """
 publish = false
 
 [dependencies]
+# The root key of the storage and the keys it vouches for: the price list is signed with one of them.
+azlin-cluster-map = { path = "../cluster-map" }
 # The `Transport` seam, the S3 drive the credentials open, the drives-file entry and
 # the time and URL helpers (no new crates: azlin-storage is the apps' storage layer).
 azlin-storage = { path = "../storage" }
@@ -75,6 +77,7 @@ miniz_oxide = "0.8"
 libc = "0.2"
 
 [dev-dependencies]
+azlin-cluster-map = { path = "../cluster-map", features = ["fixtures"] }
 # A clock for the tests of speed: how long the thread has computed.
 azlin-testroom = { path = "../testroom" }
 # The one temporary folder for tests (azul_storage::testing::TempDir).

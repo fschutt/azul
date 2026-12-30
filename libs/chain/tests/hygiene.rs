@@ -205,6 +205,7 @@ fn every_source_file_is_declared_and_every_module_has_its_file() {
         "pin",
         "position",
         "restore",
+        "restores",
         "restore_epoch_tests",
         "signed",
         "signed_time",
@@ -540,6 +541,18 @@ const MUTANTS: &[(&str, &str)] = &[
     (
         "chain_restore_resend_off",
         "reanchor_returns_the_positions_the_device_must_send_again",
+    ),
+    (
+        "chain_restore_resend_from_the_newest_end",
+        "after_two_restores_the_range_begins_at_the_lowest_end",
+    ),
+    (
+        "chain_restore_row_names_itself",
+        "a_row_names_only_an_earlier_restore",
+    ),
+    (
+        "chain_restores_end_below_accepted",
+        "a_copy_does_not_end_before_the_history_that_it_was_made_in",
     ),
 ];
 

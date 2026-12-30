@@ -55,6 +55,7 @@ pub mod fatimg;
 pub mod file_lock;
 pub mod finance;
 pub mod firewall;
+pub mod first_address;
 pub mod fleet;
 pub mod git;
 pub mod github;
@@ -65,6 +66,7 @@ pub mod image;
 pub mod incident;
 pub mod inputs;
 pub mod keychain;
+pub mod kit;
 pub mod localrun;
 pub mod locate;
 pub mod look;
@@ -2841,6 +2843,17 @@ pub enum MapCmd {
     Show {
         #[arg(long, default_value = map::DEFAULT_CLUSTER)]
         cluster: String,
+    },
+    /// The azlin:// line with which a new device finds the storage, and the TXT records for a name.
+    Address {
+        #[arg(long, default_value = map::DEFAULT_CLUSTER)]
+        cluster: String,
+        /// Compare the TXT records at this name with the map.
+        #[arg(long)]
+        dns: Option<String>,
+        /// Show the first line as a QR code too.
+        #[arg(long)]
+        qr: bool,
     },
     /// Start a draft (on top of the published epoch, or the first epoch with `--rule`).
     Init {
@@ -8383,6 +8396,12 @@ async fn run(
                 MapCmd::Show { cluster } => {
                     let d = map::show(&ctl, &e, &cluster).await?;
                     out::emit(&d, map::show_text)?;
+                }
+                MapCmd::Address { cluster, dns, qr } => {
+                    let asked = first_address::Asked { cluster, dns, qr };
+                    let doc = first_address::show(&ctl, &e, &asked).await?;
+                    out::emit(&doc, first_address::text_of)?;
+                    return Ok(finding(doc.is_right()));
                 }
                 MapCmd::Init { cluster, rule } => {
                     let (mut d, _) = map::draft(&ctl, &e, &cluster).await?;

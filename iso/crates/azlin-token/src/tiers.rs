@@ -27,6 +27,7 @@ use azlin_proto::hrana::{HranaError, HttpPost, Rows, Stmt};
 use azlin_proto::ladder::{self, GB};
 use azlin_proto::placement::map::ClusterMap;
 use azlin_proto::placement::names::{ClusterName, RootId};
+use azlin_proto::placement::prices::SignedList;
 use azlin_proto::placement::rows;
 use azlin_proto::placement::sign::{
     self as mapsign, Issuer, KeyRow, MapMemory, MapRefusal, MapRow, MapTrust, Refusal,
@@ -36,11 +37,14 @@ use azlin_proto::prices::{
     SignedRow, Sold, SoldTier, TierState,
 };
 use azlin_proto::units::{UnixSecs, WorkerClock};
+use base64::engine::general_purpose::STANDARD;
+use base64::Engine as _;
 use serde::Serialize;
 use serde_json::{json, Value};
 
-use azlin_contract::{Legal, RetentionAddon, SignedLadderWire, TiersAnswer};
+use azlin_contract::{Legal, RetentionAddon, TiersAnswer};
 
+use crate::tax_settings::{self, Reading};
 use crate::{log_err, Config, Problem, Response, Service};
 
 /// How long a price view is used before it is read again.
@@ -141,7 +145,9 @@ pub struct PriceView {
     /// settlement (`s3_permission:` settings); the others of that kind are not sold.
     pub s3_permitted: BTreeSet<String>,
     /// The signed rows of the versions in `book`: what an app checks the prices with.
-    pub signed: BTreeMap<u64, SignedLadderWire>,
+    pub signed: BTreeMap<u64, SignedList>,
+    /// The rows of the map keys that count here: with them an app sees that the root key vouches for the one that signed.
+    pub keys: Vec<KeyRow>,
     /// The rows that `book` was read from. When rows are deleted, these are read once more, by the keys that count by then.
     pub rows: PriceRows,
     /// The operator's card (`azctl operator-card`), as it was stored; none: this server has no
@@ -397,13 +403,7 @@ async fn load<H: HttpPost>(svc: &Service<H>, now: i64) -> Result<PriceView, Hran
     let cluster = pc.cluster().to_string();
     let max = i64::try_from(prices::MAX_ROWS).unwrap_or(256);
     // the card before the lists: after a rotation of the map key the lists are signed first, so a new card never comes with old lists
-    let like = format!("{}%", crate::tax::S3_PERMISSION_PREFIX);
-    let permits = rows_or_empty(
-        &svc.dbs.biz,
-        "select key, value from tax_settings where key like ? or key = ?",
-        args![like, OPERATOR_CARD_KEY],
-    )
-    .await?;
+    let settings = rows_or_empty(&svc.dbs.biz, tax_settings::ALL_SQL, args![]).await?;
     let ladders = rows_or_empty(
         &svc.dbs.ctl,
         "select version, body, hash, key_gen, sig, created_at from price_ladders order by version desc limit ?",
@@ -429,22 +429,29 @@ async fn load<H: HttpPost>(svc: &Service<H>, now: i64) -> Result<PriceView, Hran
     let body_max = i64::try_from(mapsign::MAX_BODY).unwrap_or(i64::MAX);
     let maps = rows_or_empty(&svc.dbs.ctl, &maps_sql, args![body_max, cluster.clone()]).await?;
     let (sold, slots) = sold_now(svc).await?;
-    let s3_permitted: BTreeSet<String> = permits
-        .iter()
-        .filter_map(|r| {
-            r.str("key")
-                .strip_prefix(crate::tax::S3_PERMISSION_PREFIX)
-                .map(|c| c.to_ascii_uppercase())
-        })
-        .collect();
+    let mut problems = Vec::new();
+    // a permission counts only in a set that is all there and the operator's
+    let s3_permitted: BTreeSet<String> = match svc.tax_trust(now).await {
+        Ok(trust) => match tax_settings::of_rows(&settings, &trust) {
+            Reading::Known(settings) => settings.s3_permitted().collect(),
+            Reading::NotThere => BTreeSet::new(),
+            Reading::NotOurs => {
+                problems.push("the tax settings do not carry the operator's seal".to_string());
+                BTreeSet::new()
+            }
+        },
+        Err(e) => {
+            problems.push(format!("the tax settings: {}", crate::error_code(&e)));
+            BTreeSet::new()
+        }
+    };
 
-    let operator_card = permits
+    let operator_card = settings
         .iter()
         .find(|r| r.str("key") == OPERATOR_CARD_KEY)
         .map(|r| r.str("value"))
         .filter(|card| !card.is_empty() && card.len() <= MAX_OPERATOR_CARD);
 
-    let mut problems = Vec::new();
     let key_rows: Vec<KeyRow> = keys.iter().filter_map(rows::key_row).collect();
     let issuer = pc.map_root.believed(cfg.dev, &cluster, &key_rows);
     let marks = match &issuer {
@@ -573,6 +580,7 @@ async fn load<H: HttpPost>(svc: &Service<H>, now: i64) -> Result<PriceView, Hran
         problems,
         s3_permitted,
         signed,
+        keys: trust.rows().to_vec(),
         rows: read,
         operator_card,
     })
@@ -739,7 +747,7 @@ pub async fn answer<H: HttpPost>(
         .query_param("country")
         .and_then(|c| azlin_tax::Country::parse(c.trim()));
     if let Some(c) = country {
-        crate::tax::refuse_country(&svc.dbs.biz, c).await?;
+        crate::tax::refuse_country(&svc.dbs.biz, &svc.tax_trust(now).await?, c).await?;
     }
     let asked = req
         .query_param("currency")
@@ -753,7 +761,7 @@ pub async fn answer<H: HttpPost>(
     let view = view(svc, now).await;
     let wanted = wanted.filter(|c| view.sells_in(c));
     let mut problems = Vec::new();
-    let (scheduled_changes, signed_changes) =
+    let (scheduled_changes, coming) =
         azlin_priceview::scheduled_changes(&view.book, &view.signed, now, &mut problems);
     let mut out = TiersAnswer {
         tiers: Vec::new(),
@@ -778,7 +786,7 @@ pub async fn answer<H: HttpPost>(
         legal: legal_wire(),
         scheduled_changes,
         ladder: None,
-        signed_changes,
+        signed: None,
     };
     let Some(ladder) = view.active(now) else {
         out.unavailable_reason = Some(String::from("no_price_ladder"));
@@ -787,7 +795,14 @@ pub async fn answer<H: HttpPost>(
     let gate = sellable(svc, &view, &ladder, &view.sold, now);
     (out.tiers, out.unavailable) =
         azlin_priceview::offers(&ladder, &gate, wanted.as_deref(), cash, &mut problems);
-    out.ladder = azlin_priceview::ladder_ref(&ladder, &view.signed);
+    out.ladder = azlin_priceview::ladder_ref(&ladder);
+    match azlin_priceview::signed_prices(&ladder, coming, &view.signed, &view.keys)
+        .map(|prices| prices.to_bytes())
+    {
+        Some(Ok(bytes)) => out.signed = Some(STANDARD.encode(bytes)),
+        Some(Err(why)) => problems.push(format!("no app can check the prices: {why}")),
+        None => {}
+    }
     for problem in problems {
         log_err(&format!("prices: {problem}"));
     }

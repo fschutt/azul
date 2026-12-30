@@ -121,7 +121,7 @@ fn a_link_that_is_not_there_looks_like_one_with_a_password() {
         &Policy::strongest(),
         "apfel baum",
         &[1; 32],
-        COST_PHONE,
+        COST_LINK,
         &mut rng,
     )
     .unwrap();
@@ -130,4 +130,25 @@ fn a_link_that_is_not_there_looks_like_one_with_a_password() {
     let answer = try_with(&nobody, "apfel baum", &[1; 32]);
     assert!(!nobody.verify(&answer.proof));
     assert!(!nobody.verify(&nobody.stored));
+}
+
+/// What a visitor gets has the salt and the cost, and nothing of the record behind them.
+#[test]
+fn a_challenge_has_one_form() {
+    let challenge = Challenge {
+        salt: [9; 16],
+        cost: COST_LINK,
+    };
+    let bytes = challenge.to_bytes();
+    let mut by_hand = vec![1];
+    by_hand.extend_from_slice(&[9; 16]);
+    by_hand.extend_from_slice(&[0, 2, 0, 0, 0, 0, 0, 3, 0, 0, 0, 4]);
+    assert_eq!(bytes.to_vec(), by_hand);
+    assert_eq!(Challenge::from_bytes(&bytes), Ok(challenge));
+    let longer = [&bytes[..], &[0]].concat();
+    let mut newer = bytes;
+    newer[0] = 2;
+    for wrong in [&bytes[..28], &longer, &newer, &[]] {
+        assert_eq!(Challenge::from_bytes(wrong), Err(PassError::Record));
+    }
 }

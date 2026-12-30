@@ -13,6 +13,8 @@
 //! keys) and a list may be empty: an empty set returns NO key, and a caller refuses when it gets
 //! none: an empty anchor set is never "no check" (COMMON-r30 rule 18).
 
+use core::fmt;
+
 use azlin_cluster_map::mark::{Beside as MapBeside, MapMark};
 
 use crate::document::{SignerId, SignerPublic};
@@ -84,6 +86,16 @@ pub enum AnchorsFrom {
     NoMap,
     /// This one.
     Map(MapMark),
+}
+
+/// For a person: `no map` or `map 7 (3fa94c01)`.
+impl fmt::Display for AnchorsFrom {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            AnchorsFrom::NoMap => f.write_str("no map"),
+            AnchorsFrom::Map(mark) => write!(f, "map {mark}"),
+        }
+    }
 }
 
 impl AnchorsFrom {
