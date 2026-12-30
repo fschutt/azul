@@ -447,7 +447,7 @@ fn a_direct_call_is_written_behind_the_ones_before_it_and_only_with_the_voices_t
     assert!(!s.transcription.wants(), "the file is written whole: the lines of the calls before have to be here first");
     s.direct.earlier_text = EarlierText::Asked;
     let before = "{\"t0_us\":0,\"t1_us\":1000000,\"speaker\":\"Carl\",\"text\":\"the call before\"}\n";
-    earlier_read(&mut s, store::DIRECT_CALLS, Some(before));
+    earlier_read(&mut s, store::DIRECT_CALLS_ROOM, Some(before));
 
     toggle(&mut s);
     assert!(s.transcription.wants());

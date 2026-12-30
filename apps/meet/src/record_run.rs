@@ -164,7 +164,7 @@ impl Shelf {
     /// The recordings of the direct calls.
     #[must_use]
     pub(crate) fn of_direct_calls(&self) -> Vec<Kept> {
-        self.of(store::DIRECT_CALLS)
+        self.of(store::DIRECT_CALLS_ROOM)
     }
 }
 

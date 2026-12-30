@@ -235,7 +235,7 @@ pub fn index_key() -> String {
 
 /// What stands for the room of a direct call, which has none: the name of the folder of its recordings and its transcript. No room has this
 /// name (a room's begins with a letter or a digit).
-pub const DIRECT_CALLS: &str = "_direct-calls";
+pub const DIRECT_CALLS_ROOM: &str = "_direct-calls";
 
 /// The folder of meeting `meeting` (its room id): `meet/<meeting>/`, every
 /// character but a letter, a digit, `-` and `_` an underscore, at most 64 of them; `None` for a

@@ -184,7 +184,7 @@ fn the_page_of_the_direct_calls_writes_the_notes_of_the_direct_calls() {
     assert_eq!(data_tree::shown_folder(&s).as_deref(), Some("room-1"));
     s.direct.open = true;
     let shown = data_tree::shown_folder(&s).expect("a page with notes");
-    assert_eq!(shown, store::DIRECT_CALLS);
+    assert_eq!(shown, store::DIRECT_CALLS_ROOM);
     let (key, _) = finished(&shown, Ok(output("# Notes\n")), true).file.expect("a file");
     assert!(key.ends_with("meet/_direct-calls/notes.md"), "{key}");
     s.notes.end(&shown, Text::from(String::from("done")), Vec::new());

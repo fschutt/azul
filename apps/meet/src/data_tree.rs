@@ -102,7 +102,7 @@ pub(crate) fn meeting_name(s: &MeetState) -> String {
 /// The folder name of the call this side is in: its room's id, or the one folder of all direct calls. Empty outside a call.
 pub(crate) fn call_folder(s: &MeetState) -> String {
     match &s.room {
-        Some(room) if room.direct => store::DIRECT_CALLS.to_string(),
+        Some(room) if room.direct => store::DIRECT_CALLS_ROOM.to_string(),
         Some(_) | None => meeting_name(s),
     }
 }
@@ -110,7 +110,7 @@ pub(crate) fn call_folder(s: &MeetState) -> String {
 /// The folder name of the page that shows: the direct calls', or the open room's.
 pub(crate) fn shown_folder(s: &MeetState) -> Option<String> {
     match ui_screen(s) {
-        ui::UiScreen::Direct => Some(store::DIRECT_CALLS.to_string()),
+        ui::UiScreen::Direct => Some(store::DIRECT_CALLS_ROOM.to_string()),
         _ => s.open_room.clone(),
     }
 }

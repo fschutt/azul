@@ -551,7 +551,7 @@ pub(crate) fn begin(s: &mut MeetState, info: &mut CallbackInfo, app: RefAny, roo
     };
     let title = match s.chats.get(room) {
         Some(chat) => room_title(chat.kind, &chat.code),
-        None if room == store::DIRECT_CALLS => t("azmeet-direct-title"),
+        None if room == store::DIRECT_CALLS_ROOM => t("azmeet-direct-title"),
         None => room.to_string(),
     };
     s.notes.begin(room);

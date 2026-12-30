@@ -881,7 +881,7 @@ pub(crate) fn pump_all(s: &mut MeetState, info: &mut CallbackInfo, app: &RefAny)
     sync_consent(s);
     if direct_text_is_missing(s) {
         s.direct.earlier_text = EarlierText::Asked;
-        data_tree::read_history(s, info, app.clone(), store::DIRECT_CALLS);
+        data_tree::read_history(s, info, app.clone(), store::DIRECT_CALLS_ROOM);
     }
     let now = now_ms(s);
     let mut changed = false;
