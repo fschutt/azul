@@ -254,6 +254,7 @@ fn script() -> Vec<Step> {
             },
         ),
         step(by(1, 1), Op::MemberSuspend { member: member(2) }),
+        step(by(1, 1), Op::MemberResume { member: member(2) }),
         step(by(1, 1), Op::MemberRemove { member: member(2) }),
     ]
 }
@@ -393,10 +394,12 @@ fn apply_emits_log_appended_to_every_admin_and_the_subjects_devices() {
             Audience::Both,
         ),
         (OpName::MemberSuspend, m2.clone(), Audience::Both),
+        (OpName::MemberResume, m2.clone(), Audience::Both),
         (OpName::MemberRemove, m2, Audience::Both),
         (OpName::AdminQuorumSet, Subject::None, Audience::AllAdmins),
         (OpName::Stop, Subject::Entry(asked), Audience::Both),
-        (OpName::AccountDelete, Subject::None, Audience::AllAdmins),
+        // Bob is no admin, and his files go too.
+        (OpName::AccountDelete, Subject::None, Audience::Everybody),
     ];
     assert_eq!(effects.len(), expected.len());
     for (effects, (op, subject, audience)) in effects.iter().zip(expected.iter()) {

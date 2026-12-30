@@ -40,6 +40,8 @@ pub enum Audience {
     SubjectDevices,
     /// Every admin and the subject's devices.
     Both,
+    /// Every device of the account. Example: the account is deleted in 14 days, and Bob, who is no admin, has files there.
+    Everybody,
 }
 
 /// What an entry is about, for the notice.
@@ -83,7 +85,7 @@ pub struct Notice {
 
 /// The subject of an op and the audience of its notice: a member or a device is a person with
 /// devices, so the notice goes to every admin AND to those devices; every other subject has no
-/// devices, so it goes to every admin.
+/// devices, so it goes to every admin. The end of the account concerns everybody.
 ///
 /// Implements planning/architecture.md section 5.9 ("to every admin and to the subject's devices").
 ///
@@ -133,6 +135,9 @@ pub fn subject_of(op: &Op) -> (Subject, Audience) {
         Op::Delegate { key, .. } => Subject::Key(key.id()),
         Op::App { name, .. } => Subject::App(name.clone()),
     };
+    if matches!(op, Op::AccountDelete) {
+        return (subject, Audience::Everybody);
+    }
     let audience = match subject {
         Subject::Member(_) | Subject::Device(_) | Subject::Entry(_) => Audience::Both,
         Subject::None | Subject::Group(_) | Subject::Key(_) | Subject::App(_) => {
