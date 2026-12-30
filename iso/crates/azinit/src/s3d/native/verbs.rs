@@ -11,9 +11,7 @@ use azlin_proto::contract4::native::{CONNECTIONS_PER_DEVICE, OPEN_UPLOAD_SESSION
 use azlin_regbase::ClientVersion;
 use azlin_registry::dispatch::spaces::Message;
 use azlin_wire::question::Question;
-use azlin_wire::verbs::{
-    Adding, Hello, LinkUpdating, LogEntryKind, LogWanted, Reading, RecordsOf,
-};
+use azlin_wire::verbs::{Adding, Hello, LinkUpdating, LogEntryKind, LogWanted, Reading, RecordsOf};
 use futures::StreamExt;
 
 use super::allowed::{may, Free, Who};
@@ -29,8 +27,8 @@ use super::uploads::{Keep, Uploads};
 // with a name of its own: `log` is also the crate that writes the log of this server
 use super::log as space_logs;
 use super::{
-    guests, heads, links, object_restore, objects, packs, pay, refresh, requests, retention, space_list, spaces,
-    team_log, watch,
+    guests, heads, links, object_restore, objects, packs, pay, refresh, requests, retention,
+    space_list, spaces, team_log, watch,
 };
 use crate::s3d::placed::BodyWritten;
 
