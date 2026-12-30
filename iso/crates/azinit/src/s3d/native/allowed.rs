@@ -66,7 +66,7 @@ use azlin_proto::contract4::native::Verb;
 use azlin_proto::placement::sign::MapTrust;
 use azlin_proto::raft::{RaftRequest, RaftResponse};
 use azlin_proto::units::ByteSize;
-use azlin_regbase::{AccountId, LeaderTime, Place, SpaceId};
+use azlin_regbase::{AccountId, ClientVersion, LeaderTime, Place, SpaceId};
 use azlin_registry::dispatch::Checks;
 use azlin_registry::{RegistryRead, StoreError};
 use azlin_wire::question::Ask;
@@ -263,6 +263,8 @@ pub struct Allowed<S: Store, R: Kind> {
     inner: Arc<Inner<S>>,
     whether: Whether,
     verb: Verb,
+    /// The version of the program that asks. `None`: it has not said `hello`.
+    client: Option<ClientVersion>,
     held: R::Held,
     /// The question counts for its account until this is dropped. `None`: it is about no account.
     seat: Option<S::Seat>,
@@ -478,6 +480,7 @@ impl<S: Store> Inner<S> {
             inner: Arc::clone(self),
             whether,
             verb: Q::VERB,
+            client: guest.client(),
             held,
             seat,
             right: PhantomData,
@@ -585,6 +588,12 @@ impl<S: Store, R: Kind> Allowed<S, R> {
     #[must_use]
     pub const fn about(&self) -> &About {
         &self.whether.about
+    }
+
+    /// The version of the program that asks, as it said it in `hello`. It is only its word. `None`: it has not said `hello`.
+    #[must_use]
+    pub const fn client(&self) -> Option<ClientVersion> {
+        self.client
     }
 
     /// What needs no right.

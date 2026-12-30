@@ -36,6 +36,7 @@ use azlin_regbase::{
 };
 use azlin_registry::canon::from_slice;
 use azlin_registry::check::Places;
+use azlin_registry::dispatch::sync::{SyncCmd, SyncReply};
 use azlin_registry::dispatch::{Answer as Reply, Checks, Command};
 use azlin_registry::sync_rows::ObjectAt;
 use azlin_registry::{MemRegistry, RegistryRead, StoreError};
@@ -353,6 +354,21 @@ impl Desk {
         }
     }
 
+    /// What the registry says to the next order about files and logs.
+    pub(crate) fn will_say(&self, reply: SyncReply) {
+        self.around().replies.push_back(Reply::Sync(reply));
+    }
+
+    /// The orders about files and logs that reached the leader.
+    pub(crate) fn sync_orders(&self) -> Vec<SyncCmd> {
+        let orders = self.around().orders.clone();
+        let orders = orders.into_iter().filter_map(|order| match order {
+            Command::Sync(order) => Some(order),
+            _ => None,
+        });
+        orders.collect()
+    }
+
     /// The entries that the metadata group got, by their kinds.
     pub(crate) fn entries(&self) -> Vec<&'static str> {
         let kinds = self.group.kinds().into_iter();
@@ -615,6 +631,9 @@ impl Store for Arc<Desk> {
         match may_by(&Desk::around(self).rights, whether) {
             May::Yes(_) => {}
             may_not => return Read::Known(Seen::MayNot(may_not)),
+        }
+        if Desk::around(self).fault == Some(Fault::NoRows) {
+            return Read::NotKnown(Why::Unreadable);
         }
         self.with_objects();
         let read = rows(&Desk::around(self).registry, &self.checker.checks());
@@ -1098,6 +1117,7 @@ impl Got {
         let start = self.start.as_ref().expect("an answer");
         let header = &start.bytes[azlin_proto::contract4::native::RESPONSE_PREFIX_BYTES..];
         let answered = Answered::decode(start.status, header).expect("the header of an answer");
+        let answered = answered.to_check();
         if self.whole {
             let length = self.body.len() as u64;
             assert_eq!(answered.body().fits(length), Ok(()), "{length} bytes");
