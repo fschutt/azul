@@ -704,6 +704,27 @@ fn the_last_good_backup_is_taken_and_not_the_damaged_copy() {
     assert!(by_name.stderr.contains(&format!("backup verify {bad}")), "{}", by_name.stderr);
 }
 
+/// Somebody who may add backups put a second record beside the damaged copy. The list lost its mark, and a restore by the
+/// name of the set took it.
+#[test]
+fn a_second_record_does_not_bring_a_damaged_copy_into_a_restore() {
+    let mut w = world("backup-damaged-two-records");
+    for (n, state) in [healthy, damaged].into_iter().enumerate() {
+        state(&w, "/srv/app.db");
+        w.clock.set(NOW + n as u64 * DAY);
+        let _ = backup(&mut w, "/srv/app.db", &["--set", "app"]);
+    }
+    let bad = object_key("backups/app", NOW + DAY, "sqlite");
+    fs::write(w.bucket.join(record_key(&bad, "00000000000000b2").unwrap()), b"{}").unwrap();
+    let list = w.run(&["backup", "list", "app"], b"").out();
+    assert!(list.contains(&format!("{bad}  copy of a damaged database")), "{list}");
+    let to = w.path("back.db").display().to_string();
+    let restored = w.run(&["restore", "db", "sqlite", "app", "--to", &to], b"");
+    assert_eq!(restored.code, 65, "{}", restored.stderr);
+    assert!(restored.stderr.contains(&bad), "{}", restored.stderr);
+    assert!(!w.path("back.db").exists());
+}
+
 /// The message about a damaged copy called the backup before it the last good one, also when nobody could check it.
 #[test]
 fn a_copy_that_nobody_could_check_is_not_called_the_last_good_one() {

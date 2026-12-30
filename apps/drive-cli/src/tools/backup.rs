@@ -1196,12 +1196,12 @@ pub fn list(cx: &mut Ctx<'_, '_>) -> Result<(), Failure> {
         let size = size_of(&item.key);
         let shown = session::shown(cx.settings, &item.key);
         if cx.settings.json {
-            let line = json!({ "key": shown, "created": item.created, "size": size, "kind": kind, "server": item.by, "disputed": item.disputed, "damaged": item.by.as_deref() == Some(retention::DAMAGED), "whole": item.whole, "checked": item.check == Check::Answered });
+            let line = json!({ "key": shown, "created": item.created, "size": size, "kind": kind, "server": item.by, "disputed": item.disputed, "damaged": item.damaged, "whole": item.whole, "checked": item.check == Check::Answered });
             text.push_str(&format!("{line}\n"));
         } else {
             // The mark tells the servers apart; their names are sealed in the backups.
             let server = match &item.by {
-                Some(by) if by == retention::DAMAGED => "  copy of a damaged database, or made without --pre and --post".to_string(),
+                _ if item.damaged => "  copy of a damaged database, or made without --pre and --post".to_string(),
                 None if item.disputed => "  several servers".to_string(),
                 Some(by) if several => format!("  server {}", by.get(..8).unwrap_or(by)),
                 None if several => "  no server".to_string(),
@@ -1329,7 +1329,7 @@ struct Newest {
 impl Newest {
     fn of(all: Vec<retention::Candidate>) -> Newest {
         let servers = servers_in(&all);
-        let (damaged, good): (Vec<_>, Vec<_>) = all.into_iter().partition(|b| b.by.as_deref() == Some(retention::DAMAGED));
+        let (damaged, good): (Vec<_>, Vec<_>) = all.into_iter().partition(|b| b.damaged);
         let last = |all: &mut dyn Iterator<Item = retention::Candidate>| all.max_by(|a, b| a.created.cmp(&b.created).then_with(|| a.key.cmp(&b.key)));
         Newest {
             checked: last(&mut good.iter().filter(|b| b.check == Check::Answered).cloned()),
