@@ -22,7 +22,7 @@ use crate::share_rows::example::{
 use crate::share_rows::{
     BlockRow, LinkBlock, LinkNow, Replaced, RequestNow, ShareFact, ShareRowOf,
 };
-use crate::store::{Change, RegistryRead};
+use crate::store::{Change, RegistryRead, RegistryStore as _};
 use crate::testkit::{signing_key, Fixture, SeededEntropy};
 
 const SPACE: SpaceId = SpaceId::from_bytes([2; 16]);
