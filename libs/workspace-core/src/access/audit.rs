@@ -6,7 +6,8 @@
 //! after a crash, never in none. The number of an entry decides whether it is in the file already.
 //!
 //! The chain shows a change; it does not stop somebody who can write the file from writing a new
-//! one. No secret is ever in it.
+//! one. In a workspace that several people have, the entries are signed in the shared space as well,
+//! and an entry that the file lacks shows ([`super::shared`]). No secret is ever in it.
 
 use std::{
     fs,
@@ -58,6 +59,12 @@ pub enum Act {
     BecameOwner,
     /// The owner said that this entry is somebody else's: it lost the account of the owner, and is a member.
     LostAccount,
+    /// An owner said that the workspace belongs to this person, who is an owner since.
+    MadeOwner,
+    /// This owner can be taken out after a wait (`crate::leaving`).
+    AskedToGo,
+    /// This owner stays.
+    Stays,
 }
 
 /// One entry.

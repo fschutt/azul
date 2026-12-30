@@ -41,6 +41,7 @@ fn every_sheet(ws: &Ws) -> Vec<GroupSheet> {
         GroupSheet::Rules { group: docs.clone(), edit: false },
         GroupSheet::Rules { group: docs, edit: true },
         GroupSheet::Offboard { person: person_id(ws, "dora") },
+        GroupSheet::HandOver,
     ]
 }
 

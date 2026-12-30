@@ -5,7 +5,7 @@
 //! says stop. `order.rs` says whether he may, and the log has to say the same.
 
 use azlin_escalate_e2::account::{add, remove_all, remove_one, Account, Draft, Sent};
-use azlin_escalate_e2::order::{self, Beside, Counts, Passkey, Row};
+use azlin_escalate_e2::order::{self, Beside, Counts, Passkey, Row, SecondYes};
 use azlin_escalate_e2::people::{Device, OpenWay, Signs};
 use azlin_escalate_e2::world::{new_set, team, AnnaIs, Has, NewSet, People};
 use azlin_escalate_e2::{check, Fault};
@@ -487,6 +487,76 @@ fn a_rule_of_two_does_not_lock_anybody_out_when_one_is_left() -> Result<(), Faul
         "the refusal counts the people",
         matches!(why, Refusal::QuorumShort { have: 1, need: 2 }),
     )
+}
+
+/// Somebody says yes to a device that waits already. Whoever could let it in at once does; else the second yes
+/// must not make the order weaker than the first one was.
+#[test]
+fn a_second_yes_never_makes_a_waiting_device_easier_to_stop() -> Result<(), Fault> {
+    let seconds = [
+        (Row::Above, Passkey::With),
+        (Row::Above, Passkey::Without),
+        (Row::Paper, Passkey::Without),
+        (Row::Contacts, Passkey::Without),
+        (Row::OwnDevice, Passkey::With),
+    ];
+    for (number, begun) in [
+        (1021, Row::Above),
+        (1022, Row::Paper),
+        (1023, Row::Contacts),
+    ] {
+        let (mut account, people) = team(AnnaIs::Colleague, Has::LaptopAndPhone, number)?;
+        let ways = Ways::of(&people)?;
+        for (by, passkey) in seconds {
+            let (new, first) = begins_a_device(&mut account, &people, &ways, begun)?;
+            account.passes(Span::secs(1))?;
+            let (dora, emil) = (people.other(1)?, people.other(2)?);
+            let yes = match (by, passkey) {
+                (Row::Above, Passkey::With) => Draft::new(&dora.device, add(&new))
+                    .seen_by(&dora.passkey)
+                    .with(&emil.device)
+                    .seen_by(&emil.passkey),
+                (Row::Above, Passkey::Without) => {
+                    Draft::new(&dora.device, add(&new)).with(&emil.device)
+                }
+                (Row::Paper, _) => Draft::new(&ways.paper, add(&new)),
+                (Row::Contacts, _) => Draft::new(&ways.contacts, add(&new)),
+                (Row::OwnDevice, _) => {
+                    Draft::new(&people.anna.device, add(&new)).seen_by(&people.anna.passkey)
+                }
+            };
+            let what = format!("{by:?}, {passkey:?} a passkey, after {begun:?}");
+            match order::second_yes(begun, by, passkey) {
+                SecondYes::AtOnce => {
+                    account.takes(&what, yes)?;
+                    check("the first order waits no more", !account.waits(&first))?;
+                    check("the device is in", account.works(&new)?)?;
+                    let out = Draft::new(people.phone()?, remove_one(new.id));
+                    account.takes("Anna takes it out again", out)?;
+                }
+                SecondYes::Sooner(wait) => {
+                    let second = account.takes(&what, yes)?;
+                    check("the first order waits no more", !account.waits(&first))?;
+                    account.waits_until(&second, OpName::DeviceAdd, wait)?;
+                    // It has the rank of the second one: what could stop the first does not stop it now.
+                    let stop = Draft::new(&ways.contacts, second.stop());
+                    let why = account.refuses("the contacts say stop", stop)?;
+                    check("they stand lower", may_not_stop(&why))?;
+                    let stop = by_carl(&people, by, second.stop())?;
+                    account.takes("a stop from above", stop)?;
+                }
+                SecondYes::Refused => {
+                    let why = account.refuses(&what, yes)?;
+                    check(&what, why == Refusal::AnotherOneWaits)?;
+                    check("the first order still waits", account.waits(&first))?;
+                    let stop = by_carl(&people, begun, first.stop())?;
+                    account.takes("a stop from above", stop)?;
+                }
+            }
+        }
+        account.a_sleeper_reads_the_same()?;
+    }
+    Ok(())
 }
 
 /// The waits of the order for a set, asked of the log. The pairs in `ways_back.rs` play the whole stories; here

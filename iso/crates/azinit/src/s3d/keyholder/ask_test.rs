@@ -158,3 +158,33 @@ async fn a_server_that_was_removed_gets_no_new_copy() {
     assert_eq!(new.epoch, KeyEpoch::new(2));
     assert!(opens(new, 1, &bed.seed) && !opens(new, 2, &second));
 }
+
+/// The three files of the group's keys lie in the home of the node's state, so a move of the home takes them along.
+#[tokio::test]
+async fn k1_2_the_group_keys_write_only_registry_files_in_the_state_home() {
+    use super::super::bed::server_of;
+    use super::super::{identity, others, pins};
+    let home = tempfile::tempdir().unwrap();
+    let (bed, second) = (Bed::new(), Seed::generate());
+    let folders = [home.path().to_path_buf()];
+    let before = pins::Before::New;
+    let kept = pins::Pins::open(&folders, bed.seed.clone(), 1, before);
+    let current = bed.maps.current().unwrap();
+    let mark = current.memory.mark().unwrap();
+    kept.seen_map(&current.map, mark).unwrap();
+    let waits = identity::Waiting::open(home.path(), &bed.seed.box_key(), 1);
+    waits.public().unwrap();
+    let mut map = bed.map.clone();
+    map.servers.push(server_of(2, &second));
+    let key = second.box_key().public_b64();
+    let keys = others::Others::open(home.path());
+    keys.keep(&map, &map.servers[1], &key).unwrap();
+    for name in [pins::FILE, identity::FILE, others::FILE] {
+        assert!(home.path().join(name).exists(), "{name} was not written");
+    }
+    let left = crate::s3d::state::unregistered_files(home.path());
+    assert!(
+        left.is_empty(),
+        "files the registry does not carry: {left:?}"
+    );
+}

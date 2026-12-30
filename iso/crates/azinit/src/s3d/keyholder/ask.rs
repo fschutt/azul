@@ -13,11 +13,19 @@ use azlin_proto::placement::ServerId;
 use futures::future::join_all;
 
 use super::here::Keys;
+use crate::s3d::Node;
 
 /// Who is asked. The node asks over the links between the servers; the tests answer themselves.
 pub trait Voters: Sync {
     /// The public half of the box key of `server`, as that server says it. Nobody believes it before it fits to the signed map.
     fn box_key(&self, server: ServerId) -> impl Future<Output = Result<String, String>> + Send;
+}
+
+impl Voters for Node {
+    async fn box_key(&self, server: ServerId) -> Result<String, String> {
+        let said = self.cluster.box_key(u64::from(server)).await;
+        said.map_err(|why| why.to_string())
+    }
 }
 
 /// Asks every voter whose key is not known yet, all at the same time. A line for each one that gave no key that counts.

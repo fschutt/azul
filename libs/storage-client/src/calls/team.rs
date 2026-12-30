@@ -110,7 +110,9 @@ impl Client {
             let said = answer.said.to_check();
             let rows = row::<TeamRow>(&answer.body, said.rows)?;
             let head = self
-                .says(said.head, move |head, by| head.check(account, by).copied())
+                .says(account, said.head, move |head, by| {
+                    head.check(account, by).map(|says| *says.says())
+                })
                 .await?;
             Ok(TeamPart {
                 head,

@@ -14,10 +14,10 @@ use azlin_proto::units::ByteSize;
 use azlin_regbase::{LeaderTime, MapBeside};
 use azlin_wire::bad::Bad;
 use azlin_wire::ids::{Again, ObjectClass, ObjectName, UploadId};
-use azlin_wire::refuse::Missing;
+use azlin_wire::refuse::{Lost, Missing};
 use azlin_wire::verbs::{
     Cancelled, Kept, PackCancel, PackCancelAnswer, PackCommit, PackCommitAnswer, PackPut,
-    PackPutAnswer, PackReceipts,
+    PackPutAnswer,
 };
 use bytes::{Bytes, BytesMut};
 use futures::StreamExt;
@@ -275,7 +275,7 @@ async fn name_pack<S: Store>(
     let receipts = receipts(stored.receipts)?;
     // The pack is there. No server has said yet that it has its pieces, so the client asks once more.
     let receipts = receipts.ok_or(Refused::NotNow)?;
-    Reply::checked(answer, "the receipts of a pack", &PackReceipts { receipts })
+    Reply::checked(answer, "the receipts of a pack", &receipts)
 }
 
 /// Asks for the commit of an upload. The line is the commit. A client that hears "it may have been done" asks for
@@ -315,6 +315,10 @@ async fn named<S: Store>(
         Verdict::OtherBytes(hash) => {
             *state = State::Over;
             Err(Refused::OtherBytes { hash })
+        }
+        Verdict::Hidden => {
+            *state = State::Over;
+            Err(Refused::Lost(Lost::NoObject))
         }
         Verdict::Full => {
             *state = State::Over;

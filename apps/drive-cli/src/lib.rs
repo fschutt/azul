@@ -2,22 +2,23 @@
 //! `azdrive sync`, see [`app`]). This crate is the sync side and the program's entry; the deliver
 //! side is the library of `azlin-deliver`.
 //!
-//! The sync side watches the spool folder for sealed mail files (`<name>.azx`), uploads each to the team
-//! drive under `.azlin/drop/<name>` with azlin-storage (a big file in resumable parts), reads the
-//! object back and compares it byte for byte with its own file, and only then writes
-//! `<name>.ack`, the file that lets the deliver side delete the mail from Stalwart. It never
-//! deletes a sealed file and never opens one: it holds no key.
+//! The sync side watches the spool folder for sealed mail files (`<name>.azx`) and puts each into the file
+//! request of the space that takes the mails. When enough servers of the storage have signed that they hold
+//! it, it writes what they have signed as `<name>.ack`, and the deliver side deletes the mail from Stalwart
+//! because of that. It never deletes a sealed file and never opens one: it holds no key for that.
 //!
 //! | module | what it holds |
 //! |---|---|
 //! | [`app`] | the program: `deliver`, `sync` and `version`, and which side runs |
-//! | [`link`] | `/etc/azlin/drive.json`: the endpoint, the bucket, the credentials |
-//! | [`transport`] | the HTTP client under the drive (ureq, rustls, no libazul) |
-//! | [`upload`] | one pass: upload, read back, ack, notes, backoff |
+//! | [`mail`] | the sealed mails on their way to the storage: the link, one pass, the receipts |
+//! | [`link`] | the link of the tools: the endpoint, the bucket, the credentials |
+//! | [`transport`] | the HTTP client under the drive of the tools (ureq, rustls, no libazul) |
+//! | [`upload`] | the bucket that the link of the tools names, and what its errors mean |
 //! | [`status`] | `sync-status.json` |
 //! | [`check`] | `azdrive sync check` |
 //! | [`cli`] | the commands of the sync side and their output |
 //! | [`units`] | the text of the systemd unit |
+//! | [`this_program`] | the version and the system that a storage hears |
 //! | [`tools`] | the commands for people and scripts: `put`, `get`, `ls`, `rm`, `login`, `keygen`, the help |
 //! | [`monitor`] | `azdrive monitor`: the look at the server once a minute, the ring file, the unit and the timer |
 //! | `cloud` (feature `cloud`) | `azdrive cloud <verb>`: the account and the encrypted files of an Azlin drive, the verbs of the former `azcloud` |
@@ -30,8 +31,10 @@ pub mod cli;
 #[cfg(feature = "cloud")]
 pub mod cloud;
 pub mod link;
+pub mod mail;
 pub mod monitor;
 pub mod status;
+pub mod this_program;
 pub mod time;
 pub mod tools;
 pub mod transport;
@@ -45,13 +48,7 @@ mod cli_tests;
 #[cfg(test)]
 mod link_tests;
 #[cfg(test)]
-mod loopback_tests;
-#[cfg(test)]
-mod mem_drive_tests;
-#[cfg(test)]
 mod monitor_tests;
-#[cfg(test)]
-mod s3_stub;
 #[cfg(test)]
 mod testdir;
 #[cfg(test)]

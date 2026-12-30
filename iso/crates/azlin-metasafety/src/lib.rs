@@ -48,8 +48,8 @@ mod text;
 pub use crashloop::{LastApply, Marker, MarkerFault, MarkerStore, Stuck, STOPS_BEFORE_GIVING_UP};
 pub use dryrun::{dry_run_batch, DryRun, DryRunError, Scratch, MAX_BATCH};
 pub use entry::EntryHash;
-pub use guard::{Guard, GuardError, Step};
-pub use preflight::{skip_preflight, Preflight, ServerReport};
+pub use guard::{Guard, GuardError, Retry, Step, Taken};
+pub use preflight::{retry_preflight, skip_preflight, Preflight, RetryPreflight, ServerReport};
 pub use skip::{SignedSkip, SkipError, SkipPlace, SkipRecord, VerifiedSkip, MAX_SKIPS};
 
 #[cfg(test)]

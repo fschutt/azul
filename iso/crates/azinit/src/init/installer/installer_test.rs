@@ -122,3 +122,12 @@ fn an_order_outlives_the_program_at_the_door() {
     assert!(guest(Stage::Over).is_gone());
     assert!(guest(Stage::AtTheDoor(line)).is_gone());
 }
+
+/// A person would wait in front of this server, and AzCtl never finds it.
+#[test]
+fn a_server_that_cannot_take_orders_does_not_say_that_it_waits_for_them() {
+    assert_eq!(shown(FromIso::WaitsForAzCtl, None), FromIso::TakesNoOrders);
+    for other in [FromIso::NoSettings, FromIso::DiskNotStarted] {
+        assert_eq!(shown(other, None), other);
+    }
+}

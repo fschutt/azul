@@ -95,6 +95,32 @@ pub const fn new_set(beside: Beside) -> Counts {
     }
 }
 
+/// What a second yes does to a device that waits already.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SecondYes {
+    /// The device is in.
+    AtOnce,
+    /// The device waits less than before, this long from the second yes on.
+    Sooner(Span),
+    /// The second yes is refused, and the first one goes on.
+    Refused,
+}
+
+/// What happens when `begun` has brought in a device that waits, and `by` says yes to the same device.
+///
+/// Whoever lets a device in at once does so here too. Anybody else has to be faster and to stand higher. *Example:*
+/// Anna's paper brings in her laptop, in 48 hours. Two admins without a passkey say yes too, and that would be 24
+/// hours. But what nobody was seen behind, each device of hers can stop, also the phone that the thief has. So the
+/// order of the paper stays.
+#[must_use]
+pub const fn second_yes(begun: Row, by: Row, passkey: Passkey) -> SecondYes {
+    match (new_device(by, passkey), begun, by) {
+        (Counts::AtOnce, _, _) => SecondYes::AtOnce,
+        (Counts::After(wait), Row::Contacts, Row::Paper) => SecondYes::Sooner(wait),
+        (Counts::After(_) | Counts::Never, _, _) => SecondYes::Refused,
+    }
+}
+
 /// Whether `stopper` ends what `begun` has begun, while it waits.
 ///
 /// Whoever stands higher does, and nobody else. Row 1 has nobody above it. It waits only when no person was

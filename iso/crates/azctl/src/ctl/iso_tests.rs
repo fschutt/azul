@@ -2,7 +2,7 @@
 
 use azlin_orders::OsRng;
 use azlin_proto::iso_start::{a_node, stands_for_the_program};
-use azul_crypto::sig::{sig_keygen, SUITE_STRONG_1024};
+use azul_crypto::{registry::SUITE_STRONG_1024, sig::sig_keygen};
 
 use super::*;
 
