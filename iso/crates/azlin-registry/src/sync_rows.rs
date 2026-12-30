@@ -8,6 +8,7 @@
 //! | row | key inside the account | what |
 //! |---|---|---|
 //! | [`SyncFact::Account`] | - | how many bytes the logs of the account have |
+//! | [`SyncFact::Person`] | person | how many of them are his, and how fast he writes new heads |
 //! | [`SyncFact::Now`] | space | the newest head, the newest restore, how many holds lie on the whole space |
 //! | [`SyncFact::Head`] | space, number | one head as it was |
 //! | [`SyncFact::Object`] | space, name | who needs an object, its locks, whether it was deleted |
@@ -19,6 +20,7 @@
 //! | [`SyncFact::Waits`] | space, number of the order | an order that counts after 48 hours |
 //! | [`SyncFact::Restore`] | space, number of the restore | what the operator signed when he set the space back |
 //! | [`SyncFact::Ends`] | space, number of the key | how far each log went when the key was made |
+//! | [`SyncFact::SetsBack`] | space | how far the servers are with setting the files back |
 //! | [`SyncFact::OfTeam`] | number of the restore | what the operator signed when the team log of the account was set back |
 //!
 //! Two kinds are not about one account. They stand under [`CLUSTER`], which no account can have as its number:
@@ -35,17 +37,18 @@ use std::ops::Bound;
 
 use azlin_content::pack::pack_id;
 use azlin_content::{PackId, PackName};
+use azlin_links::PublicLinkId;
 use azlin_regbase::{
-    AccountId, DeviceId, DropId, LeaderTime, LogIndex, LogName, Named, ObjectName, RecordNumber,
-    RecordPlace, RepositoryName, RequestId, SpaceId,
+    AccountId, DeviceId, DropId, LeaderTime, LogIndex, LogName, MemberId, Named, ObjectName,
+    RecordNumber, RecordPlace, RepositoryName, RequestId, SpaceId,
 };
-use azlin_seams::{ByteCount, Epoch, Hash48, Hash48Writer, RestoreEpoch};
+use azlin_seams::{ByteCount, Epoch, Hash48, Hash48Writer, RestoreEpoch, Span};
 use azlin_sync_node::{
     BeforeRecord, HoldOn, LockKind, WhichLog, HEAD_MAX, ORDER_NAMES_MOST, RECORD_OVERHEAD,
 };
 use azlin_wire::head::Header;
 use azlin_wire::ids::{HeadHash, HeadNumber};
-use azlin_wire::limits::{LOG_ENDS_BODY_MOST, RESTORE_MOST};
+use azlin_wire::limits::{LOG_ENDS_BODY_MOST, RESTORE_MOST, TIME_MOST};
 use azlin_wire::verbs::Record;
 
 use crate::canon::{Canon, Reader, Writer};
@@ -84,12 +87,26 @@ pub enum SyncPart {
     Waits(RecordNumber),
     Restore(RestoreEpoch),
     Ends(Epoch),
+    SetsBack,
+}
+
+/// Whoever writes into the spaces of an account. All devices of a person count together: a second laptop gives him no second share.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Person {
+    /// Somebody of the account itself, or a guest out of another one.
+    Member {
+        account: AccountId,
+        member: MemberId,
+    },
+    /// All who opened the same link. Each browser draws a new key for itself, so one of them alone cannot be counted.
+    Visitors { link: PublicLinkId },
 }
 
 /// The key of a row inside its account.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum SyncRowKey {
     Account,
+    Person(Person),
     Of(SpaceId, SyncPart),
     Restores,
     Signed(RestoreEpoch),
@@ -112,12 +129,23 @@ impl SameHash {
 
 // ---- the rows ----
 
-/// The bytes of all logs with a name that stand here and not only in a pack. The text of a record counts, and its signatures too.
+/// The bytes of all records with a name that no pack has yet. The text of a record counts, and its signatures too. Records that a pack has stay here
+/// for a while, and they count as a part of that pack.
 ///
 /// Orders are not in it. Otherwise somebody fills the logs with messages, and a manager can no longer stop the order to erase everything.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct AccountLogs {
     pub bytes: ByteCount,
+}
+
+/// What one person uses of the things that the whole account shares.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PersonRow {
+    pub person: Person,
+    /// His part of [`AccountLogs`].
+    pub logs: ByteCount,
+    /// When the last of his heads is paid off. Each one takes 30 seconds, and he may be ahead by a good number of them.
+    pub heads: LeaderTime,
 }
 
 /// A head that is or was the newest one.
@@ -325,6 +353,29 @@ pub struct ObjectRow {
     /// How many holds lie on it, without the ones on the whole space.
     pub holds: u32,
     pub gone: Gone,
+    /// What a restore of the files has prepared here.
+    pub prepared: Option<Prepared>,
+}
+
+/// What a restore does with one object. The files of a space are set back in many steps, because a space can have a million objects. Until the last
+/// step the old state counts, and this here says what the object is afterwards. It counts as soon as the row [`SyncFact::Restore`] with the same number
+/// is there. When that row never comes, the regular work takes this away again.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Prepared {
+    pub restore: RestoreEpoch,
+    pub then: Then,
+    /// The object was deleted, and the restore has shown it again already. When the restore ends without effect, it is deleted as before: since when,
+    /// and until when it can come back.
+    pub hidden: Option<(LeaderTime, LeaderTime)>,
+    /// When the regular work looks at it.
+    pub look: LeaderTime,
+}
+
+/// Whether the state that comes back needs the object.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Then {
+    Needed,
+    Free,
 }
 
 impl ObjectRow {
@@ -339,6 +390,7 @@ impl ObjectRow {
             locks: Locks::NONE,
             holds: 0,
             gone: Gone::No,
+            prepared: None,
         }
     }
 }
@@ -460,9 +512,19 @@ pub struct HoldRow {
 /// What an order does when its time has come.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Waiting {
-    Lock { names: Vec<Named>, lock: Lock },
-    Erase { names: Vec<Named> },
-    HoldEnd { hold: RecordNumber },
+    Lock {
+        names: Vec<Named>,
+        lock: Lock,
+    },
+    Erase {
+        names: Vec<Named>,
+    },
+    HoldEnd {
+        hold: RecordNumber,
+    },
+    /// It waits no longer, and it did nothing: whoever gave it could not give it any more when its time had come. The row stays beside the record, so
+    /// that whoever reads the log of orders sees it. Its time is the moment at which that was found out.
+    WithoutEffect,
 }
 
 /// An order that waits, so that a manager can stop it.
@@ -471,6 +533,83 @@ pub struct WaitRow {
     pub place: RecordPlace,
     pub until: LeaderTime,
     pub what: Waiting,
+}
+
+impl WaitRow {
+    /// When the order counts. `None`: it does not wait any more.
+    #[must_use]
+    pub const fn waits_until(&self) -> Option<LeaderTime> {
+        match self.what {
+            Waiting::Lock { .. } | Waiting::Erase { .. } | Waiting::HoldEnd { .. } => {
+                Some(self.until)
+            }
+            Waiting::WithoutEffect => None,
+        }
+    }
+
+    /// The same for one object of the order. `None` also when the order never waited for this one, for example because of a hold.
+    #[must_use]
+    pub fn waits_for(&self, named: &Named) -> Option<LeaderTime> {
+        match &self.what {
+            Waiting::Lock { names, .. } | Waiting::Erase { names } => {
+                names.contains(named).then_some(self.until)
+            }
+            Waiting::HoldEnd { .. } | Waiting::WithoutEffect => None,
+        }
+    }
+}
+
+/// How far the servers are with setting the files of a space back.
+///
+/// First they count what cannot come back, so that the operator hears it before anything changed. Then they prepare the objects, see [`Prepared`]. The
+/// last step writes the new head and takes this row away.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SetsBackRow {
+    pub number: RestoreEpoch,
+    /// The head that is the newest one.
+    pub now: HeadNumber,
+    /// The head whose files come back.
+    pub from: HeadNumber,
+    pub part: SettingBack,
+    /// The object that was looked at last. `None`: the part has just begun.
+    pub after: Option<ObjectName>,
+    /// How many objects cannot come back.
+    pub gone: u64,
+    /// When the last step was done.
+    pub time: LeaderTime,
+}
+
+/// The two parts of the work before the last step.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SettingBack {
+    Counts,
+    Prepares,
+}
+
+impl SetsBackRow {
+    /// For how long nobody writes a new head after a step. The next step comes at once, so this ends early only when the server is gone that asks for
+    /// the steps.
+    pub const QUIET: Span = Span::minutes(1);
+    /// When a restore that did not go on is given up.
+    pub const GIVEN_UP: Span = Span::hours(1);
+
+    /// Until when nobody writes a new head.
+    #[must_use]
+    pub fn quiet_until(&self) -> LeaderTime {
+        later(self.time, SetsBackRow::QUIET)
+    }
+
+    /// When it is given up. What it has prepared is taken back then.
+    #[must_use]
+    pub fn given_up(&self) -> LeaderTime {
+        later(self.time, SetsBackRow::GIVEN_UP)
+    }
+}
+
+/// The time so much later, and never one that no message can carry.
+pub(crate) fn later(time: LeaderTime, by: Span) -> LeaderTime {
+    let last = LeaderTime::from_secs(TIME_MOST);
+    time.checked_add(by).map_or(last, |later| later.min(last))
 }
 
 /// The signed record of a restore, with the rows about this space.
@@ -504,6 +643,7 @@ pub struct EndsRow {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SyncFact {
     Account(AccountLogs),
+    Person(PersonRow),
     Now(SpaceId, SpaceSync),
     Head(SpaceId, HeadRow),
     Object(SpaceId, ObjectRow),
@@ -515,6 +655,7 @@ pub enum SyncFact {
     Waits(SpaceId, WaitRow),
     Restore(SpaceId, RestoreRow),
     Ends(SpaceId, EndsRow),
+    SetsBack(SpaceId, SetsBackRow),
     Restores(NewestRestores),
     Signed(SignedRow),
     OfTeam(SignedRow),
@@ -525,6 +666,7 @@ impl SyncFact {
     pub fn key(&self) -> SyncRowKey {
         let (space, part) = match self {
             SyncFact::Account(_) => return SyncRowKey::Account,
+            SyncFact::Person(row) => return SyncRowKey::Person(row.person),
             SyncFact::Restores(_) => return SyncRowKey::Restores,
             SyncFact::Signed(row) => return SyncRowKey::Signed(row.number),
             SyncFact::OfTeam(row) => return SyncRowKey::OfTeam(row.number),
@@ -539,13 +681,14 @@ impl SyncFact {
             SyncFact::Waits(space, row) => (space, SyncPart::Waits(row.place.number)),
             SyncFact::Restore(space, row) => (space, SyncPart::Restore(row.number)),
             SyncFact::Ends(space, row) => (space, SyncPart::Ends(row.key_epoch)),
+            SyncFact::SetsBack(space, _) => (space, SyncPart::SetsBack),
         };
         SyncRowKey::Of(*space, part)
     }
 
     /// When the regular work has to look at the row. `None`: time changes nothing in it.
     #[must_use]
-    pub const fn due(&self) -> Option<LeaderTime> {
+    pub fn due(&self) -> Option<LeaderTime> {
         match self {
             SyncFact::Head(_, row) => match row.stays {
                 HeadStays::Newest => None,
@@ -553,14 +696,17 @@ impl SyncFact {
             },
             SyncFact::Object(_, row) => match row.gone {
                 Gone::Hidden { until, .. } => Some(until),
-                Gone::No | Gone::Erasing { .. } | Gone::Purged { .. } | Gone::Erased { .. } => None,
+                Gone::No => row.prepared.map(|prepared| prepared.look),
+                Gone::Erasing { .. } | Gone::Purged { .. } | Gone::Erased { .. } => None,
             },
             SyncFact::Packed(_, row) => match row.rows {
                 PackedRows::Until(time) => Some(time),
                 PackedRows::Gone => None,
             },
-            SyncFact::Waits(_, row) => Some(row.until),
+            SyncFact::Waits(_, row) => row.waits_until(),
+            SyncFact::SetsBack(_, row) => Some(row.given_up()),
             SyncFact::Account(_)
+            | SyncFact::Person(_)
             | SyncFact::Now(..)
             | SyncFact::LogEnd(..)
             | SyncFact::Record(..)
@@ -807,6 +953,7 @@ impl Canon for SyncPart {
                 w.u8(11);
                 w.u32(epoch.get());
             }
+            SyncPart::SetsBack => w.u8(12),
         }
     }
 
@@ -823,7 +970,37 @@ impl Canon for SyncPart {
             9 => Ok(SyncPart::Waits(get_record_number(r)?)),
             10 => Ok(SyncPart::Restore(RestoreEpoch::new(r.u64()?))),
             11 => Ok(SyncPart::Ends(<Epoch as Canon>::get(r)?)),
+            12 => Ok(SyncPart::SetsBack),
             _ => Err(CanonError::BadTag("SyncPart")),
+        }
+    }
+}
+
+impl Canon for Person {
+    fn put(&self, w: &mut Writer) {
+        match self {
+            Person::Member { account, member } => {
+                w.u8(1);
+                account.put(w);
+                member.put(w);
+            }
+            Person::Visitors { link } => {
+                w.u8(2);
+                link.put(w);
+            }
+        }
+    }
+
+    fn get(r: &mut Reader<'_>) -> Result<Person, CanonError> {
+        match r.u8()? {
+            1 => Ok(Person::Member {
+                account: AccountId::get(r)?,
+                member: MemberId::get(r)?,
+            }),
+            2 => Ok(Person::Visitors {
+                link: PublicLinkId::get(r)?,
+            }),
+            _ => Err(CanonError::BadTag("Person")),
         }
     }
 }
@@ -832,18 +1009,22 @@ impl Canon for SyncRowKey {
     fn put(&self, w: &mut Writer) {
         match self {
             SyncRowKey::Account => w.u8(1),
-            SyncRowKey::Of(space, part) => {
+            SyncRowKey::Person(person) => {
                 w.u8(2);
+                person.put(w);
+            }
+            SyncRowKey::Of(space, part) => {
+                w.u8(3);
                 w.raw(space.as_bytes());
                 part.put(w);
             }
-            SyncRowKey::Restores => w.u8(3),
+            SyncRowKey::Restores => w.u8(4),
             SyncRowKey::Signed(number) => {
-                w.u8(4);
+                w.u8(5);
                 w.u64(number.get());
             }
             SyncRowKey::OfTeam(number) => {
-                w.u8(5);
+                w.u8(6);
                 w.u64(number.get());
             }
         }
@@ -852,13 +1033,14 @@ impl Canon for SyncRowKey {
     fn get(r: &mut Reader<'_>) -> Result<SyncRowKey, CanonError> {
         match r.u8()? {
             1 => Ok(SyncRowKey::Account),
-            2 => Ok(SyncRowKey::Of(
+            2 => Ok(SyncRowKey::Person(Person::get(r)?)),
+            3 => Ok(SyncRowKey::Of(
                 SpaceId::from_bytes(r.array::<16>()?),
                 SyncPart::get(r)?,
             )),
-            3 => Ok(SyncRowKey::Restores),
-            4 => Ok(SyncRowKey::Signed(RestoreEpoch::new(r.u64()?))),
-            5 => Ok(SyncRowKey::OfTeam(RestoreEpoch::new(r.u64()?))),
+            4 => Ok(SyncRowKey::Restores),
+            5 => Ok(SyncRowKey::Signed(RestoreEpoch::new(r.u64()?))),
+            6 => Ok(SyncRowKey::OfTeam(RestoreEpoch::new(r.u64()?))),
             _ => Err(CanonError::BadTag("SyncRowKey")),
         }
     }
@@ -1136,6 +1318,7 @@ impl Canon for ObjectRow {
         self.locks.shorter.map(RecordNumber::get).put(w);
         w.u32(self.holds);
         self.gone.put(w);
+        self.prepared.put(w);
     }
 
     fn get(r: &mut Reader<'_>) -> Result<ObjectRow, CanonError> {
@@ -1151,6 +1334,89 @@ impl Canon for ObjectRow {
             },
             holds: r.u32()?,
             gone: Gone::get(r)?,
+            prepared: Option::get(r)?,
+        })
+    }
+}
+
+impl Canon for Prepared {
+    fn put(&self, w: &mut Writer) {
+        w.u64(self.restore.get());
+        w.u8(match self.then {
+            Then::Needed => 1,
+            Then::Free => 2,
+        });
+        self.hidden.put(w);
+        self.look.put(w);
+    }
+
+    fn get(r: &mut Reader<'_>) -> Result<Prepared, CanonError> {
+        Ok(Prepared {
+            restore: RestoreEpoch::new(r.u64()?),
+            then: match r.u8()? {
+                1 => Then::Needed,
+                2 => Then::Free,
+                _ => return Err(CanonError::BadTag("Then")),
+            },
+            hidden: Option::get(r)?,
+            look: LeaderTime::get(r)?,
+        })
+    }
+}
+
+impl Canon for PersonRow {
+    fn put(&self, w: &mut Writer) {
+        self.person.put(w);
+        self.logs.put(w);
+        self.heads.put(w);
+    }
+
+    fn get(r: &mut Reader<'_>) -> Result<PersonRow, CanonError> {
+        Ok(PersonRow {
+            person: Person::get(r)?,
+            logs: <ByteCount as Canon>::get(r)?,
+            heads: LeaderTime::get(r)?,
+        })
+    }
+}
+
+impl Canon for SetsBackRow {
+    fn put(&self, w: &mut Writer) {
+        w.u64(self.number.get());
+        w.u64(self.now.get());
+        w.u64(self.from.get());
+        w.u8(match self.part {
+            SettingBack::Counts => 1,
+            SettingBack::Prepares => 2,
+        });
+        match &self.after {
+            None => w.u8(0),
+            Some(name) => {
+                w.u8(1);
+                put_name(w, name);
+            }
+        }
+        w.u64(self.gone);
+        self.time.put(w);
+    }
+
+    fn get(r: &mut Reader<'_>) -> Result<SetsBackRow, CanonError> {
+        Ok(SetsBackRow {
+            number: RestoreEpoch::new(r.u64()?),
+            now: get_head_number(r)?,
+            from: get_head_number(r)?,
+            part: match r.u8()? {
+                1 => SettingBack::Counts,
+                2 => SettingBack::Prepares,
+                _ => return Err(CanonError::BadTag("SettingBack")),
+            },
+            after: match r.u8()? {
+                0 => None,
+                1 => Some(get_name(r)?),
+                _ => return Err(CanonError::BadTag("SetsBackRow")),
+            },
+            gone: r.u64()?,
+            time: LeaderTime::get(r)?,
         })
     }
 }
@@ -1339,6 +1605,7 @@ impl Canon for WaitRow {
                 w.u8(3);
                 w.u64(hold.get());
             }
+            Waiting::WithoutEffect => w.u8(4),
         }
     }
 
@@ -1357,6 +1624,7 @@ impl Canon for WaitRow {
                 3 => Waiting::HoldEnd {
                     hold: get_record_number(r)?,
                 },
+                4 => Waiting::WithoutEffect,
                 _ => return Err(CanonError::BadTag("Waiting")),
             },
         })
@@ -1388,6 +1656,10 @@ impl Canon for SyncFact {
             SyncFact::Account(row) => {
                 w.u8(1);
                 row.bytes.put(w);
+            }
+            SyncFact::Person(row) => {
+                w.u8(16);
+                row.put(w);
             }
             SyncFact::Restores(newest) => {
                 w.u8(13);
@@ -1426,6 +1698,7 @@ impl Canon for SyncFact {
                 row.key_epoch.put(w);
                 w.blob(&row.table);
             }),
+            SyncFact::SetsBack(space, row) => of(17, space, &|w| row.put(w)),
         }
     }
 
@@ -1445,6 +1718,7 @@ impl Canon for SyncFact {
             }
             14 => return Ok(SyncFact::Signed(SignedRow::get(r)?)),
             15 => return Ok(SyncFact::OfTeam(SignedRow::get(r)?)),
+            16 => return Ok(SyncFact::Person(PersonRow::get(r)?)),
             _ => {}
         }
         let space = SpaceId::from_bytes(r.array::<16>()?);
@@ -1477,6 +1751,7 @@ impl Canon for SyncFact {
                     table: r.blob(LOG_ENDS_BODY_MOST as usize)?.to_vec(),
                 },
             )),
+            17 => Ok(SyncFact::SetsBack(space, SetsBackRow::get(r)?)),
             _ => Err(CanonError::BadTag("SyncFact")),
         }
     }

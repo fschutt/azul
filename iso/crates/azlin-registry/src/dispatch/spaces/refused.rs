@@ -182,6 +182,7 @@ impl Refused {
                 KeyRefused::NotNeeded { .. }
                 | KeyRefused::OfSomethingElse { .. }
                 | KeyRefused::NoPublicKey(_)
+                | KeyRefused::NobodyOpens { .. }
                 | KeyRefused::NotAnyMore(_),
             )
             | Refused::List(ListSays::NoEntry) => wrong(),

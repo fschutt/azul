@@ -361,6 +361,7 @@ words! {
         29 RecoverySet,
         30 Stop,
         31 AccountDelete,
+        32 MemberResume,
     }
 }
 
@@ -619,6 +620,7 @@ choices! {
         29 RecoverySet { member, number, ways },
         30 Stop { entry },
         31 AccountDelete,
+        32 MemberResume { member },
     }
 }
 

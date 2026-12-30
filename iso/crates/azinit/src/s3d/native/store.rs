@@ -15,9 +15,11 @@ use azlin_mesh::Id;
 use azlin_proto::placement::sign::MapTrust;
 use azlin_proto::raft::{ObjectMeta, QuotaCheck, RaftRequest, RaftResponse};
 use azlin_proto::units::ByteSize;
-use azlin_regbase::{AccountId, LeaderTime, Place as PlaceInLog};
+use azlin_regbase::{AccountId, AnchorSet, LeaderTime, Place as PlaceInLog, SignerId};
+use azlin_registry::check::SignedWith;
 use azlin_registry::dispatch::team_log::{team_now, NoTeam};
 use azlin_registry::dispatch::Checks;
+use azlin_registry::keys::KeyStanding;
 use azlin_registry::{RegistryRead, StoreError};
 use azlin_wire::ids::NodeId;
 use azlin_wire::refuse::Leader;
@@ -32,7 +34,9 @@ use super::answer::Ended;
 use super::limits::Fair;
 use super::listed::{self, Row};
 use super::names::{Bucket, Place, Shelf};
+use super::operator::Desks;
 use super::pay::Prices;
+use super::proofs::Proofs;
 use super::room::Used;
 use crate::s3d::control::Looked;
 use crate::s3d::feed::Feed;
@@ -118,6 +122,17 @@ pub trait Store: Send + Sync + 'static {
     /// `NotKnown`, and never a yes or a no.
     fn may(&self, whether: &Whether) -> impl Future<Output = Read<May>> + Send;
 
+    /// The identity keys that vouch for credentials now: those of the newest signed map that this server or its registry has. As long as there
+    /// is no map at all, [`AnchorSet::from`] says so.
+    fn identity_keys(&self) -> impl Future<Output = Read<AnchorSet>> + Send;
+
+    /// How the key `key` stands that has signed a credential, by the rows of this server and by the numbers that it keeps beside them.
+    fn key_standing(
+        &self,
+        signed: SignedWith,
+        key: SignerId,
+    ) -> impl Future<Output = Read<KeyStanding>> + Send;
+
     /// Reads rows of the registry when somebody may see them. `whether` is looked up in the same state, so no answer is
     /// newer than the right to see it.
     fn look<T: Send + 'static>(
@@ -161,7 +176,8 @@ pub trait Store: Send + Sync + 'static {
     /// Has the leader of the metadata group answer somebody who has the address of a link.
     fn visit(&self, asked: AskedVisit) -> impl Future<Output = Result<Visited, NodeError>> + Send;
 
-    /// The signed entries with which somebody lost a right or his account. `NotKnown`: this server cannot show them now.
+    /// The signed entries with which somebody lost a right or his account. `NotKnown`: this server cannot show them now. `NotThere`: nobody
+    /// signed any, or there are more than a message holds.
     fn proof(&self, whether: &Whether) -> impl Future<Output = Read<Ended>> + Send;
 
     /// How far this server has read the team log of an account. `NotThere`: the log has no entry yet.
@@ -189,6 +205,9 @@ pub trait Store: Send + Sync + 'static {
 
     /// The keys whose signature this server believes when it is about the map.
     fn map_keys(&self) -> MapTrust;
+
+    /// The desks for the orders of the operator. `None`: this store has none.
+    fn desks(&self) -> Option<&Desks>;
 
     /// What an account costs here, as this server has read it.
     fn prices(&self) -> Read<Arc<Prices>>;
@@ -305,18 +324,23 @@ pub struct NodeStore {
     fair: Fair,
     feed: Arc<Feed>,
     signs: GroupSigns,
+    proofs: Arc<Proofs>,
+    desks: Desks,
 }
 
 impl NodeStore {
     #[must_use]
     pub fn new(node: Arc<Node>, shares: Shares, fair: Fair, feed: Arc<Feed>) -> NodeStore {
         let signs = GroupSigns::new(node.keys.clone());
+        let desks = Desks::of(&node);
         NodeStore {
             node,
             shares,
             fair,
             feed,
             signs,
+            proofs: Arc::new(Proofs::new()),
+            desks,
         }
     }
 }
@@ -380,6 +404,26 @@ impl Store for NodeStore {
         }
     }
 
+    async fn identity_keys(&self) -> Read<AnchorSet> {
+        match self.node.keys.identity_keys_now().await {
+            Ok(keys) => Read::Known(keys),
+            Err(why) => {
+                log::warn!(target: "azlin::native", "azlin/1: which identity keys count cannot be read now: {why}");
+                Read::NotKnown(Why::NoAnswer)
+            }
+        }
+    }
+
+    async fn key_standing(&self, signed: SignedWith, key: SignerId) -> Read<KeyStanding> {
+        match self.node.keys.standing(signed, key, self.now()).await {
+            Ok(standing) => Read::Known(standing),
+            Err(why) => {
+                log::warn!(target: "azlin::native", "azlin/1: how the key of a credential stands cannot be read now: {why}");
+                Read::NotKnown(Why::NoAnswer)
+            }
+        }
+    }
+
     async fn look_with<T: Send + 'static>(
         &self,
         whether: &Whether,
@@ -416,9 +460,8 @@ impl Store for NodeStore {
         self.node.visit(&asked).await
     }
 
-    async fn proof(&self, _: &Whether) -> Read<Ended> {
-        // nobody signs the heads of the logs yet, and without them the entries prove nothing
-        Read::NotKnown(Why::NoAnswer)
+    async fn proof(&self, whether: &Whether) -> Read<Ended> {
+        self.proofs.of_an_end(self, &self.node.sm, whether).await
     }
 
     async fn stand(&self, account: &AccountId) -> Read<PlaceInLog> {
@@ -473,6 +516,10 @@ impl Store for NodeStore {
         let map = self.node.control.map();
         // without a map no key counts
         map.map_or_else(MapTrust::default, |map| map.trust(&[]))
+    }
+
+    fn desks(&self) -> Option<&Desks> {
+        Some(&self.desks)
     }
 
     fn prices(&self) -> Read<Arc<Prices>> {

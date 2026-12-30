@@ -4,9 +4,9 @@
 # replay: iso/scripts/mutants.sh --patch iso/mutants/stored-lost-after-one-look.patch   (apply: git apply from the repository root; undo: git apply -R)
 --- a/iso/crates/azinit/src/s3d/stored.rs
 +++ b/iso/crates/azinit/src/s3d/stored.rs
-@@ -299,7 +299,7 @@
-             return said
-         }
+@@ -300,7 +300,7 @@
+         | ObjectHealth::NotThere
+         | ObjectHealth::NotKnown { .. } => return said,
      }
 -    let both = first.answers.iter().chain(&second.answers);
 +    let both = first.answers.iter().take(0).chain(&second.answers);
