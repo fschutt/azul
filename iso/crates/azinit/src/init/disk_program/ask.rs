@@ -201,16 +201,41 @@ impl Asked<'_> {
         if let Some(errors) = child.stderr.take() {
             crate::init::log::forward(Source::Init, roles::DISK, errors);
         }
-        // The main loop takes the exit of every child. The handle means this process also after that, and never one that got its number later.
-        let process = i32::try_from(child.id())
-            .ok()
-            .and_then(Pid::from_raw)
-            .ok_or_else(|| io::Error::other("it has no number"))
-            .and_then(|pid| Ok(pidfd_open(pid, PidfdFlags::empty())?))?;
+        let process = process_of(child.id())?;
         let said = up_to_the_end(line, longest);
-        // It ends by itself after its answer. One that a disk took over may stay, and one that is late waits for the disk.
-        end(&process);
+        match process {
+            // It ends by itself after its answer. One that a disk took over may stay, and one that is late waits for the disk.
+            Process::Runs(handle) => end(&handle),
+            Process::IsGone => {}
+        }
         said
+    }
+}
+
+/// The program after its start.
+#[derive(Debug)]
+enum Process {
+    /// The main loop takes the exit of every child. This handle means the same process also after that, and never one that got its number later.
+    Runs(OwnedFd),
+    /// It has ended, and the main loop has taken its exit already. What it wrote still stands in the line.
+    IsGone,
+}
+
+/// The child with the number `number`, which was started just now.
+///
+/// # Errors
+/// init gets no handle for it, for example because it has too many open. Its line breaks when this comes back, but nobody can end it.
+fn process_of(number: u32) -> io::Result<Process> {
+    let pid = i32::try_from(number)
+        .ok()
+        .and_then(Pid::from_raw)
+        .ok_or_else(|| io::Error::other("it has no number"))?;
+    match pidfd_open(pid, PidfdFlags::empty()) {
+        Ok(handle) => Ok(Process::Runs(handle)),
+        Err(rustix::io::Errno::SRCH) => Ok(Process::IsGone),
+        Err(error) => Err(io::Error::other(format!(
+            "no handle for process {number}, which may still run: {error}"
+        ))),
     }
 }
 

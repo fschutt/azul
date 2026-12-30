@@ -9,7 +9,8 @@
 //!    the next step goes on where the last one ended.
 //! 4. [`spaces`]: a space on which a legal hold or a compliance lock lies stays until that ends. The law asks for it.
 //! 5. [`journal`]: one line stays for each erased account: its number, the version of its last paper about the payment, the day. When the
-//!    servers are set back to a copy from before the deletion, this line keeps the account closed until it is erased again.
+//!    servers are set back to a copy from before the deletion, this line keeps the account closed until the operator signs that it goes once
+//!    more.
 //!
 //! The keys go first. Example: the power goes off after the first step. The names of all members are still on the disks, sealed, and the key
 //! that opens them is gone.
@@ -46,7 +47,9 @@ pub use order::{due_order, DueOrder, NotDue};
 pub use parts::{LastPart, Leaves, OncePart, Part, SpacePart, Table};
 pub use propose::{propose, Ask, Command, NotProposed, Proposal};
 pub use spaces::{Hold, Kept, KeptWhy, LockPage, LockSeen, Mark, MarkTooLong, Next};
-pub use steps::{begin, go_on, EraseFault, Erasing, NotBegun, Rows, Stage, Went};
+pub use steps::{
+    begin, begin_again, go_on, EraseFault, Erasing, NotAgain, NotBegun, Rows, Stage, Went,
+};
 pub use store::{AccountIs, AccountNow, Left, Store, Took};
 
 #[cfg(test)]
