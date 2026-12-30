@@ -38,6 +38,7 @@ macro_rules! profile {
 
 /// Every profile, sorted by slug.
 pub const PROFILES: &[ProfileSource] = &[
+    profile!("dedicated-x86-v3-nvme"),
     profile!("kvm-arm64-v82-virtio"),
     profile!("kvm-x86-v3-virtio"),
     profile!("qemu-arm64-v80-virtio"),
@@ -610,7 +611,8 @@ mod tests {
     }
 
     /// The decided profiles: the VMs from today's fragments, a rented ARM server as it was read, the
-    /// overflow block's KVM virtual servers and the T640 as drafts until a capture confirms them.
+    /// overflow block's KVM virtual servers, the T640 and the rented dedicated servers as drafts until a capture
+    /// confirms them.
     #[test]
     fn the_shipped_profiles_are_the_decided_ones_with_the_drafts_marked() {
         let drafts: Vec<(&str, bool)> = all()
@@ -626,6 +628,7 @@ mod tests {
         assert_eq!(
             drafts,
             [
+                ("dedicated-x86-v3-nvme", true),
                 ("kvm-arm64-v82-virtio", false),
                 ("kvm-x86-v3-virtio", true),
                 ("qemu-arm64-v80-virtio", false),
@@ -673,6 +676,21 @@ mod tests {
             merged_fragment(Arch::Arm64, &["t640-x86-v4-xfs12disk"]).is_err(),
             "another arch"
         );
+    }
+
+    /// A rented dedicated server comes with one of these cards. The set-up compares the name of the driver that
+    /// holds the card there with the names in the image, and stops when it is missing.
+    #[test]
+    fn the_x86_image_drives_the_network_cards_of_rented_dedicated_servers() {
+        let x86 = of_arch(Arch::X86).unwrap();
+        let slugs: Vec<&str> = x86.iter().map(|p| p.slug.as_str()).collect();
+        let config = merged_fragment(Arch::X86, &slugs).unwrap();
+        let built_in = drivers().unwrap().built_in(&config);
+        for card in ["igb", "e1000e", "igc", "r8169"] {
+            assert!(built_in.iter().any(|d| d == card), "{card}: {built_in:?}");
+        }
+        // without this option the kernel's config program leaves igc out and says nothing
+        assert!(config.lines().any(|l| l == "CONFIG_ETHTOOL_NETLINK=y"));
     }
 
     /// Every image has a screen by itself: the options stand in the platform's file, not in a profile's.
