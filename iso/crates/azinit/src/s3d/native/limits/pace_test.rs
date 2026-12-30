@@ -97,6 +97,23 @@ fn an_older_time_changes_nothing() {
     assert_eq!(pace.ask(&"a", Needs::Question, at(1_000)), waits(100));
 }
 
+/// RED when an operator who sets a lower rate stops those for minutes who moved a lot before.
+#[test]
+fn a_lower_rate_makes_nobody_wait_for_minutes() {
+    let pace = Pace::new(Rates::STANDARD);
+    pace.moved(&"a", ByteSize::gib(5), at(0));
+    pace.moved(&"b", ByteSize::gib(1), at(0));
+    pace.moved(&"c", ByteSize::new(1), at(0));
+    assert_eq!(pace.set(Ok(SLOW)), Heard::New(SLOW));
+    for who in [&"a", &"b"] {
+        let ask = |now| pace.ask(who, Needs::QuestionAndBytes, at(now));
+        assert_eq!(ask(0), waits(4_000));
+        ask(4_000).unwrap();
+    }
+    // who moved one byte owes no more than before
+    pace.ask(&"c", Needs::QuestionAndBytes, at(0)).unwrap();
+}
+
 /// RED when a slip in the settings turns the limits off, or sets them back to what this program was built with.
 #[test]
 fn a_row_that_nobody_can_read_changes_no_rate() {

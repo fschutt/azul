@@ -10,6 +10,8 @@
 //! | [`change`] | `link_update` and `link_revoke` |
 //! | [`used`] | an opening and the counts |
 //! | [`list`] | the rows of `link_list` |
+//! | [`files`] | how many links open each file |
+//! | [`shown`] | what a visitor gets |
 //!
 //! # Every message can come twice
 //!
@@ -22,10 +24,16 @@
 
 pub mod list;
 pub mod look;
+pub mod shown;
 
 mod change;
+mod files;
 mod make;
+#[cfg(test)]
+mod tests;
 mod used;
+
+pub use used::{would_open, Would};
 
 use azlin_links::{ChangeMark, OptionError, OptionName, PublicLinkId, RecordError};
 use azlin_regbase::{AccountId, LeaderTime, LogIndex, ObjectName, SpaceId};

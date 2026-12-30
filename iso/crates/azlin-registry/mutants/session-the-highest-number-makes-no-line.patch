@@ -1,0 +1,15 @@
+# row: session-the-highest-number-makes-no-line
+# why: somebody with a copy of the key asks with the highest number, and the person does not hear of it
+# killers: azlin-registry:a_copy_that_asks_with_the_highest_number_is_a_line_too,
+#   azlin-registry:the_highest_attempt_shuts_nobody_out_and_ends_no_credential
+diff --git a/iso/crates/azlin-registry/src/session/last.rs b/iso/crates/azlin-registry/src/session/last.rs
+--- a/iso/crates/azlin-registry/src/session/last.rs
++++ b/iso/crates/azlin-registry/src/session/last.rs
+@@ -172,7 +172,6 @@
+         Match::NotTheNewest { attempt } => return After::NotTheNewest { attempt },
+         Match::NumbersUsedUp => {
+             attempt = u32::MAX;
+-            twice_on = Some(today);
+         }
+         Match::Reused => twice_on = Some(today),
+     }

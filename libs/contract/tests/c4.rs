@@ -146,7 +146,7 @@ fn strings(items: &[&str]) -> Vec<String> {
 
 #[test]
 fn the_verbs_are_numbered_by_range_and_position_and_found_by_both_number_and_name() {
-    assert_eq!(Verb::ALL.len(), 56);
+    assert_eq!(Verb::ALL.len(), 58);
     let mut per_range: Vec<(u8, u16)> = Vec::new();
     for v in Verb::ALL {
         assert_eq!(Verb::from_number(v.number()), Some(*v), "{}", v.name());
@@ -235,6 +235,7 @@ fn the_verbs_that_only_read_are_these() {
             "space_key_get",
             "log_get",
             "space_chain_get",
+            "space_list",
             "link_list",
             "inbox_list",
             "team_log_get",

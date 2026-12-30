@@ -99,16 +99,17 @@ fn a_group_cannot_change_a_field_of_the_account_only() {
     let account = Policy::defaults(AccountKind::Business);
     let mut group = PolicyPatch::none();
     group.managed_default = Some(azlin_policy::ManagedDefault::No);
+    group.admin_quorum = Some(azlin_policy::AdminQuorum::MOST);
     group.updates = Some(azlin_policy::UpdatePolicy::Auto);
     group.padding = Some(azlin_policy::PaddingPolicy::Full);
     let policy = effective(&account, &[&group]);
     assert_eq!(
         policy, account,
-        "the account's managed_default, updates and padding hold"
+        "the account's managed_default, admin_quorum, updates and padding hold"
     );
-    // And `check_tightens` refuses the patch at `policy_set` time, three times.
+    // And `check_tightens` refuses the patch at `policy_set` time, once for each.
     let refused = check_tightens(&account, &apply(&account, &group)).expect_err("refused");
-    assert_eq!(refused.len(), 3);
+    assert_eq!(refused.len(), 4);
 }
 
 #[test]

@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use azlin_proto::units::{ByteSize, Millis, Secs, Throughput};
 
-use crate::plan::{Direction, Grant, Pace, Plan, Standing};
+use crate::plan::{Direction, Grant, Pace, Plan, SlowRate, Standing};
 use crate::waterfill::{water_fill, Demand};
 use crate::weight::{Permille, WeightOf};
 
@@ -23,7 +23,7 @@ pub struct Config {
     pub idle_after: Secs,
     /// Nobody is slowed below this. When even that is too much for the line, everybody still gets it, and the network
     /// itself slows them, as it would without this crate.
-    pub least: Throughput,
+    pub least: SlowRate,
     /// An account that used so much of what it was allowed would like more. What it would like cannot be seen, because
     /// it is held back; without this rule it would stay slow for ever.
     pub wants_more_from: Permille,
@@ -40,7 +40,7 @@ impl Config {
         tick: Millis::new(1000),
         max_accounts: 65_536,
         idle_after: Secs::new(60),
-        least: Throughput::kib_per_sec(64),
+        least: SlowRate::fixed(Throughput::kib_per_sec(64)),
         wants_more_from: Permille::fixed(900),
         headroom: Permille::fixed(250),
         memory: Permille::fixed(794),
@@ -90,6 +90,8 @@ pub enum ConfigError {
 /// One direction of the line in the last second.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct LinkSample {
+    /// What the line can carry. Some network cards say none, or 0. Such a sample counts as [`Reading::NotKnown`]: a line of 0
+    /// bytes would always be full, and everybody would get the least of all rates.
     pub capacity: Throughput,
     /// Everything that went over it: customers, the other servers, and what the network adds to each packet.
     pub used: Throughput,
@@ -385,8 +387,8 @@ impl<K: Ord + Copy> FairShare<K> {
             held_back += usize::from(flow.is_held_back(&self.config));
         }
         let sample = match reading {
-            Reading::Known(sample) => sample,
-            Reading::NotKnown => {
+            Reading::Known(sample) if sample.capacity.get() > 0 => sample,
+            Reading::Known(_) | Reading::NotKnown => {
                 self.stats.not_known = self.stats.not_known.saturating_add(1);
                 return Way {
                     load: way.load,
@@ -434,7 +436,7 @@ impl<K: Ord + Copy> FairShare<K> {
         let gets = water_fill(ByteSize::new(room), &demands);
         for ((account, demand), got) in self.accounts.values_mut().zip(&demands).zip(&gets) {
             account.flow_mut(direction).pace = if *got < demand.want {
-                Pace::AtMost(Throughput::bytes_per_sec(got.get()).max(config.least))
+                Pace::AtMost(config.least.or_faster(Throughput::bytes_per_sec(got.get())))
             } else {
                 Pace::Free
             };

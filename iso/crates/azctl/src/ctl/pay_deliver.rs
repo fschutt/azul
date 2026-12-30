@@ -23,10 +23,12 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use azlin_client::first::{AzlinText, StorageAddress, Way};
-use azlin_client::{Client, ClientSettings, ClientVersion, EntitlementTaken, Limits, NotDone};
+use azlin_client::{
+    Client, ClientSettings, ClientVersion, EntitlementTaken, Limits, NotDone, WhyNever,
+};
 use azlin_proto::b64_decode;
 use azlin_proto::units::{UnixSecs, WorkerClock};
-use azlin_token::paid::Delivered;
+use azlin_token::paid::{self, Delivered};
 use azlin_token::pay_asks::{Ask, Did, For, Paper, SharedKey, Signed, ToSign, Told, Work};
 use serde::Serialize;
 use serde_json::{json, Value};
@@ -73,6 +75,9 @@ pub struct Round {
     pub brought: u32,
     /// Entitlements that the storage did not take. They are brought again next time.
     pub refused: u32,
+    /// Entitlements that an account never gets, because it was deleted or is of a larger kind. They do not come again, and the
+    /// payments have written it down for the watcher.
+    pub never: u32,
     /// Why the storage did not get the rest.
     pub storage: Option<String>,
 }
@@ -99,6 +104,8 @@ pub(crate) enum Put {
     Higher(u64),
     /// It has another one with this number.
     SameNumber,
+    /// The account never gets this one.
+    Never(WhyNever),
     /// It does not take this one. The words are for the log.
     Refused(String),
     /// Nobody answered, or nobody can say whether it arrived.
@@ -203,6 +210,7 @@ impl Storage for LiveStorage {
                 EntitlementTaken::Now { .. } | EntitlementTaken::Already => Put::Has,
                 EntitlementTaken::Older { newest } => Put::Higher(newest.get()),
                 EntitlementTaken::AnotherWithThisNumber => Put::SameNumber,
+                EntitlementTaken::Never { why } => Put::Never(why),
             },
             Err(why @ (NotDone::Refused(_) | NotDone::NoRightAnyMore)) => {
                 Put::Refused(why.to_string())
@@ -343,6 +351,20 @@ impl<S: Site> Desk<'_, S> {
             // The next run brings one with a number above it.
             Put::Higher(newest) => Delivered::HasAnother { newest },
             Put::SameNumber => Delivered::HasAnother { newest: version },
+            Put::Never(why) => {
+                let why = match why {
+                    WhyNever::Erased => paid::WhyNever::Erased,
+                    WhyNever::SmallerKind => paid::WhyNever::SmallerKind,
+                    // That is said to an invitation, and this one is for an account.
+                    WhyNever::Over => {
+                        round.refused += 1;
+                        log::error!("the storage calls an entitlement an invitation");
+                        return None;
+                    }
+                };
+                round.never += 1;
+                Delivered::Never { version, why }
+            }
             Put::Refused(why) => {
                 round.refused += 1;
                 log::error!("the storage does not take an entitlement: {why}");
@@ -469,6 +491,7 @@ pub fn text(round: &Round) -> String {
             "problems for the watcher",
         ),
         (round.refused, "entitlements refused by the storage"),
+        (round.never, "entitlements that an account never gets"),
     ] {
         if count > 0 {
             line.push_str(&format!(", {count} {what}"));

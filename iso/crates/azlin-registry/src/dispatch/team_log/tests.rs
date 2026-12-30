@@ -2,16 +2,21 @@
 
 use std::collections::BTreeSet;
 
+use azlin_cluster_map::map::{FreeAccount, SignUp};
 use azlin_contract::ReadOnlyWhy;
-use azlin_regbase::{AccountId, AccountRole, Again, DeviceId, MemberId, SpaceId, Way};
+use azlin_erasure::Erased;
+use azlin_regbase::{
+    AccountId, AccountRole, Again, DayStart, DeviceId, LeaderTime, MemberId, SpaceId, Way,
+};
 use azlin_seams::{AccountKind, ChainSeq, Epoch, Hash48};
-use azlin_teamlog::{note_hash, Op, Role, Which, Wipe};
+use azlin_spaces::{GrantRole, HistoryMode};
+use azlin_teamlog::{note_hash, EntitlementVersion, Op, Role, Which, Wipe};
 use azlin_wire::ids::Voucher;
 use azlin_wire::values::{List, SealedNote, Setting};
 use azlin_wire::verbs::{EntryAdded, KeyOf, TeamChange, WrapKind, WrapPlace, WrappedKey};
 
 use super::door::Stays;
-use super::due::Contradicts;
+use super::due::{settle_due, Contradicts};
 use super::keys::KeyRefused;
 use super::refused::{Apart, InvitationSays, RuleSays};
 use super::state::TeamStates;
@@ -23,13 +28,15 @@ use crate::apply::refusal_defects;
 use crate::canon::{from_slice, to_vec};
 use crate::check::AccountSays;
 use crate::digest::registry_digest;
-use crate::dispatch::Command;
+use crate::dispatch::tests::support::CHECKS;
+use crate::dispatch::{Checks, Command, Entry};
 use crate::entries::{EntryKey, LogMark, LogOf};
+use crate::erase_rows::EraseRow;
 use crate::error::{ApplyError, StoreError};
 use crate::rows::{AccountState, DeviceState, Holds, MemberState};
 use crate::store::{Change, PageLimit, RegistryRead};
 use crate::team_rows::{TeamKeyOf, TeamRowKey};
-use crate::testkit::{filler_keys, FaultyRead};
+use crate::testkit::{filler_keys, FaultyRead, Fixture};
 
 use super::bed::*;
 
@@ -315,6 +322,75 @@ fn without_a_word_of_the_operator_nobody_gets_free_storage() {
     bed.account = paid;
     assert_eq!(bed.refused(bed.first(), change, 0), NotAdded::OtherAccount);
     assert_eq!(digest(&bed), before);
+}
+
+/// The operator gives everybody 5 GB, and Emil's laptop opens an account without a paper and without a link. He gets what the map says and no
+/// more, and from the day on which the operator stops it nobody else gets anything.
+#[test]
+fn where_the_operator_gives_storage_away_the_first_entry_opens_the_account() {
+    let mut bed = Bed::empty();
+    let free = FreeAccount {
+        kind: AccountKind::Personal,
+        bytes: 5_000_000_000,
+        seats: 1,
+    };
+    let (of_emil, first) = bed.account_of(ALICES_PHONE);
+    let (of_mallory, second) = bed.account_of(MALLORY);
+    bed.account = of_emil;
+    for not_free in [SignUp::Paid, SignUp::Invited] {
+        bed.map_says(not_free);
+        let door = bed.at_the_door(bed.first(), first.clone(), 0);
+        assert_eq!(door, Err(Stays::Refused(NotAdded::NoAccount)));
+        assert_eq!(
+            bed.refused(bed.first(), first.clone(), 0),
+            NotAdded::NoAccount
+        );
+    }
+
+    bed.map_says(SignUp::Free(free));
+    assert_eq!(bed.at_the_door(bed.first(), first.clone(), 0), Ok(()));
+    bed.must(bed.first(), first, 0);
+    let account = bed.fx.reg.account(&of_emil).expect("the store answers");
+    let account = account.expect("the account is there with its first entry");
+    assert_eq!(
+        (account.kind, account.quota.get(), account.seats),
+        (free.kind, free.bytes, free.seats)
+    );
+    assert_eq!(account.state, AccountState::Writable);
+    assert_eq!((account.entitlement, account.period_until), (None, None));
+
+    // Somebody who breaks into the leader has the number and the entry of Mallory, and the map says no again.
+    bed.map_says(SignUp::Invited);
+    (bed.account, bed.end) = (of_mallory, None);
+    let before = digest(&bed);
+    assert_eq!(bed.refused(bed.first(), second, 1), NotAdded::NoAccount);
+    assert_eq!(digest(&bed), before);
+}
+
+/// Emil has deleted his free account, and it is erased. His old laptop still has the first entry and sends it once more.
+#[test]
+fn a_free_account_that_was_erased_is_not_opened_again() {
+    let mut bed = Bed::empty();
+    bed.map_says(SignUp::Free(FreeAccount {
+        kind: AccountKind::Personal,
+        bytes: 5_000_000_000,
+        seats: 1,
+    }));
+    let (account, first) = bed.account_of(ALICES_PHONE);
+    bed.account = account;
+    bed.fx
+        .reg
+        .seed(&[Change::PutEraseRow(EraseRow::Line(Erased {
+            account,
+            paper: EntitlementVersion(0),
+            day: DayStart::of(at(0)),
+        }))]);
+    let closed = NotAdded::Account(AccountSays::Closed);
+    let door = bed.at_the_door(bed.first(), first.clone(), 0);
+    assert_eq!(door, Err(Stays::Refused(closed)));
+    assert_eq!(bed.refused(bed.first(), first, 0), closed);
+    let row = bed.fx.reg.account(&account).expect("the store answers");
+    assert_eq!(row, None);
 }
 
 /// Alice has paid, and the number of her account came out of the key of her laptop. Mallory knows the number and signs the first entry of
@@ -641,6 +717,65 @@ fn an_order_that_waits_counts_when_its_time_has_come() {
     assert_eq!(settles(&mut bed, 21 + A_DAY), 0);
 }
 
+/// Alice makes Bob an admin and Carol a manager of the photos on the same afternoon, both without a passkey. The next day one run lets both count.
+#[test]
+fn a_team_and_a_space_of_it_come_out_of_one_run() {
+    use crate::dispatch::spaces::bed as photos;
+
+    let mut bed = photos::Bed::new(HistoryMode::Full);
+    let (bob, carol) = (photos::member(photos::BOB), photos::person(photos::CAROL));
+    let manager = photos::grant(carol, GrantRole::Manager);
+    bed.does(photos::ALICE, manager, Vec::new());
+    let admin = Op::MemberRole {
+        member: bob,
+        role: Role::Admin,
+        admin_scope: None,
+    };
+    bed.team_adds(photos::ALICE, &[], admin);
+    let counts_from = bed
+        .team()
+        .waiting()
+        .map(|waiting| waiting.counts_from)
+        .min();
+    let counts_from = counts_from.expect("an order that waits");
+
+    // The bed writes the log and not the tables, so the row of Bob and the day on which the regular work has to come are put there by hand.
+    let base = Fixture::new();
+    let account = photos::account();
+    let row = base.member_row(account, bob, AccountRole::Member, MemberState::Active);
+    let mark = bed.reg.log_mark(&account, &LogOf::Team);
+    let mark = mark.expect("the store answers").expect("a log");
+    let due = Some(counts_from);
+    bed.commits(&[
+        Change::PutMember(row),
+        Change::PutLogMark(LogMark { due, ..mark }),
+    ]);
+
+    let run = |bed: &photos::Bed, now: LeaderTime| {
+        let checks = Checks {
+            teams: bed.teams,
+            spaces: &bed.memory,
+            ..CHECKS
+        };
+        let entry = Entry {
+            ctx: base.ctx(1_000, now.as_secs()),
+            checks: &checks,
+        };
+        settle_due(&bed.reg, &entry, PageLimit::MAX).expect("the store answers")
+    };
+    let done = run(&bed, counts_from);
+    assert_eq!(done.reply.contradictions, Vec::new());
+    assert_eq!(done.reply.settled, 2);
+    bed.commits(&done.changes);
+    bed.now = counts_from.as_secs();
+    let role = bed.team().member(&bob).map(|bob| bob.role);
+    assert_eq!(role, Some(Role::Admin));
+    let list = bed.list();
+    let mut waiting = list.waiting();
+    assert!(waiting.next().is_none(), "Carol's right still waits");
+    assert_eq!(run(&bed, counts_from).reply.settled, 0);
+}
+
 /// A row that somebody has damaged. The run names the account and goes on, and this account is not the first one of every run from then on.
 /// As soon as the row is right again, the order counts.
 #[test]
@@ -715,6 +850,57 @@ fn a_damaged_log_holds_up_only_its_own_devices() {
         let row = bed.fx.reg.device(&device).expect("the store answers");
         assert_eq!(row.map(|row| row.state), waits);
     }
+}
+
+/// A thief has Alice's phone and its PIN. He takes out all of her devices but this one, and that counts at once. Her paper lies at home.
+/// With it she takes the phone out, at once too, and lets another laptop in, which counts after two days. So she never stands before
+/// the door with the thief inside.
+#[test]
+fn the_owner_is_never_locked_out_by_all_but_one() {
+    const HER_OTHER_LAPTOP: u8 = 7;
+    let mut bed = Bed::open();
+    let phone = bed.phone_comes(10);
+    bed.must(AddsAs::Member, phone, 10);
+    let lock = Op::DeviceRemove {
+        which: Which::AllBut {
+            member: member(ALICE),
+            device: device(ALICES_PHONE),
+        },
+        wipe: Wipe::Keep,
+    };
+    let lock = bed.change(vec![says(ALICES_PHONE, lock)], Vec::new(), 20);
+    bed.must(AddsAs::Member, lock, 20);
+    let out = Some(DeviceState::Revoked);
+    assert_eq!(device_state(&bed, ALICES_LAPTOP), out);
+
+    let laptop = Op::DeviceAdd {
+        member: member(ALICE),
+        device: device(HER_OTHER_LAPTOP),
+        keys: bed.public(HER_OTHER_LAPTOP),
+        note: None,
+    };
+    let phone_out = Op::DeviceRemove {
+        which: Which::One {
+            device: device(ALICES_PHONE),
+        },
+        wipe: Wipe::Keep,
+    };
+    let orders = vec![says(ALICES_PAPER, phone_out), says(ALICES_PAPER, laptop)];
+    let back = bed.change(orders, Vec::new(), 30);
+    bed.must(AddsAs::Recovering, back, 30);
+    assert_eq!(device_state(&bed, ALICES_PHONE), out, "he is out at once");
+    let waits = Some(DeviceState::Pending);
+    assert_eq!(device_state(&bed, HER_OTHER_LAPTOP), waits);
+
+    let its_day = 30 + 2 * A_DAY;
+    let all = PageLimit::MAX;
+    bed.tick(its_day - 1, all).teams.expect("the run goes on");
+    assert_eq!(device_state(&bed, HER_OTHER_LAPTOP), waits);
+    bed.tick(its_day, all).teams.expect("the run goes on");
+    assert_eq!(
+        device_state(&bed, HER_OTHER_LAPTOP),
+        Some(DeviceState::Active)
+    );
 }
 
 // ---- the wrapped keys ----

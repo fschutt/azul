@@ -12,6 +12,7 @@ use azlin_keys::strong::recovery::WayForm;
 use azlin_seams::{AccountKind, OsEntropy, SpaceId, Stamp};
 use azlin_session::Ended;
 use azlin_spaces::SpaceKind;
+use azlin_teamlog::EnrolledBy;
 use azlin_wire::{ids::Voucher, values::Setting};
 use azul_storage::runtime::block_on;
 use zeroize::Zeroizing;
@@ -113,14 +114,33 @@ impl SignUp {
 }
 
 impl ThisDevice {
-    /// The first space of the account, for the drive that everybody has. It is made when there is none yet.
+    /// The first space of the account, for the drive that everybody has. The computer that opened the account makes it when there is none yet.
+    ///
+    /// Every other computer has heard of the spaces from the one that let it in, or from the storage. When it knows none, there can still be
+    /// one. If it made a new one, the person would see an empty drive and think that her files are gone.
     ///
     /// # Errors
     ///
-    /// The storage did not take it or did not answer. The next call goes on with the same space.
+    /// [`Fault::NoSpaceKnown`]: this computer did not open the account and knows no space of it. Otherwise the storage did not take the space or
+    /// did not answer, and the next call goes on with the same one.
     pub fn first_space(&self) -> Result<SpaceId, Fault> {
         if let Some(first) = self.spaces()?.first() {
             return Ok(*first);
+        }
+        // A space that this computer has begun is its own. Otherwise the storage says first whether there is one, and when it cannot say it, no space
+        // is made.
+        let is_begun = self
+            .folder()
+            .record()?
+            .is_some_and(|record| record.making.is_some());
+        if !is_begun {
+            if let Some(first) = self.look_for_spaces()?.first() {
+                return Ok(*first);
+            }
+        }
+        let team = self.team()?;
+        if !self.opened_the_account(&team)? {
+            return Err(Fault::NoSpaceKnown);
         }
         let drawn =
             SpaceId::generate(&mut OsEntropy).map_err(|why| Fault::Computer(why.to_string()))?;
@@ -129,7 +149,6 @@ impl ThisDevice {
             record.making.get_or_insert(drawn);
         })?;
         let space = record.making.ok_or(Fault::NoAccount)?;
-        let team = self.team()?;
         let sent = self.make_space(space, &team);
         match (self.space(space, HowNew::Now), sent) {
             (Ok(seen), _) if seen.list.state().is_created() => {}
@@ -142,6 +161,14 @@ impl ThisDevice {
             record.spaces.push(space);
         })?;
         Ok(space)
+    }
+
+    /// Whether this computer came with the first entry of the account.
+    fn opened_the_account(&self, team: &TeamLog) -> Result<bool, Fault> {
+        let team = team.at(self.now()?);
+        Ok(team
+            .device(&self.id())
+            .is_some_and(|device| device.enrolled_by == EnrolledBy::Genesis))
     }
 
     fn make_space(&self, space: SpaceId, team: &TeamLog) -> Result<(), Fault> {
@@ -160,7 +187,7 @@ impl ThisDevice {
 }
 
 /// The clock of this computer. The servers tell their signed time only to somebody whom they know, and nobody is known before his first entry.
-fn wall_clock() -> Stamp {
+pub(super) fn wall_clock() -> Stamp {
     let since = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH);
     Stamp::from_secs(since.map_or(0, |since| since.as_secs()))
 }

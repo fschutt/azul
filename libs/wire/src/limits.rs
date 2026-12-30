@@ -71,7 +71,7 @@ pub const DOCUMENT_MOST: u32 = 24 * KIB;
 pub const DEVICE_KEYS_MOST: u32 = 8 * KIB;
 /// The name of a device, sealed to its owner. The sealing alone has about 1.2 KB in suite 3.
 pub const LABEL_MOST: u32 = 4 * KIB;
-/// The pieces of evidence for one new device (`azlin_enroll::MAX_EVIDENCE`), and the most bytes of one.
+/// The pieces of evidence for one new device, and the most bytes of one.
 pub const EVIDENCE_PIECES_MOST: u32 = 8;
 pub const EVIDENCE_MOST: u32 = 24 * KIB;
 /// A token of Apple's or Google's push service, sealed to the push relay.
@@ -123,6 +123,8 @@ pub const RECORDS_BODY_MOST: u64 = MIB + 32 * KIB as u64;
 pub const ENVELOPE_MOST: u32 = 10 * KIB;
 /// The wraps in one question or answer.
 pub const ENVELOPES_MOST: u32 = 1000;
+/// The spaces in one part of the list of somebody's spaces.
+pub const SPACES_MOST: u32 = 1000;
 /// The signed bytes of one entry of the chain of a space (`azlin_spaces::PREIMAGE_MAX`), and of the team log (`azlin_teamlog::PREIMAGE_MAX`).
 pub const SPACE_ENTRY_MOST: u32 = 16 * KIB;
 pub const TEAM_ENTRY_MOST: u32 = 64 * KIB;
@@ -133,6 +135,12 @@ pub const TEAM_CHANGE_ENTRIES_MOST: u32 = 4;
 pub const FIRST_CHANGE_MOST: u64 = 128 * KIB as u64;
 /// Every other body of somebody without a credential.
 pub const STRANGER_BODY_MOST: u64 = 32 * KIB as u64;
+/// An order of the operator to a server, with its signature. Anybody can send one, so the server reads no more than this before it has checked it.
+pub const NODE_ORDER_MOST: u64 = 64 * KIB as u64;
+/// The file of such an order. It is read only behind a good order.
+pub const NODE_ORDER_FILE_MOST: u64 = 3 * MIB;
+/// The answer of a server to an order.
+pub const NODE_ANSWER_MOST: u64 = MIB;
 /// What a new device is told by the one that lets it in: at most 4,096 spaces, those that were used last first.
 pub const NOTE_MOST: u32 = 1024 * KIB;
 /// The guests' accounts that one new key of a space names.

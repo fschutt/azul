@@ -306,10 +306,9 @@ fn still_takes(view: &impl RegistryRead, command: &Command) -> Result<bool, Stor
         Standing::NotErased => true,
         // A space with a hold on it stays until somebody ends the hold.
         Standing::Erasing => command.kind() == Kind::HoldSet,
-        // The registry was restored from a backup that is older than the deletion. The order to delete the
-        // account can be among the entries that its devices send again.
-        Standing::SetAside => matches!(command, Command::TeamLog(_)),
-        Standing::Gone => false,
+        // The registry was restored from a backup that is older than the deletion. The account is closed until
+        // the operator has said it again, and that order names no account here.
+        Standing::SetAside | Standing::Gone => false,
     })
 }
 
@@ -334,7 +333,7 @@ pub(crate) fn apply(
                 let stopped = Answer::Stopped(Stopped::AnotherKeyIsActive);
                 return Ok(Applied::nothing(stopped));
             }
-            Ok(apply_refresh(view, ctx, cmd)?.map(Answer::Refresh))
+            Ok(apply_refresh(view, entry.checks.teams, ctx, cmd)?.map(Answer::Refresh))
         }
         Command::Enroll(cmd) => order(view, entry, cmd, Answer::Enroll),
         Command::TeamLog(cmd) => order(view, entry, cmd, Answer::TeamLog),

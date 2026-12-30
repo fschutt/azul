@@ -244,6 +244,8 @@ fn a_code_does_not_help_against_a_removal_or_a_lock() {
         (
             "an old client",
             |fx| {
+                let id = fx.owner;
+                edit_member(fx, id, |row| row.role = AccountRole::Member);
                 let min = ClientVersion::new(2, 0, 0);
                 edit_account(fx, |row| row.min_client = Some(min));
             },

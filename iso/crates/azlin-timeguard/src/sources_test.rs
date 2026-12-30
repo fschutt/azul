@@ -273,11 +273,11 @@ fn a_clock_that_jumps_is_noticed_before_the_next_round() {
 }
 
 #[test]
-fn without_a_round_no_clock_is_trusted() {
+fn without_a_round_no_clock_is_compared() {
     let not_asked = SourceCheck::not_asked();
     assert_eq!(
         not_asked.health(NOON, steady(0), &RULES),
-        ClockHealth::Untrusted(UntrustedWhy::NoTime(NoTime::NotAsked))
+        ClockHealth::NotCompared(UntrustedWhy::NoTime(NoTime::NotAsked))
     );
 
     let check = good_round(NOON, steady(0));
@@ -292,13 +292,33 @@ fn without_a_round_no_clock_is_trusted() {
             last_moment.later(ms(1)),
             &RULES
         ),
-        ClockHealth::Untrusted(UntrustedWhy::CheckIsOld)
+        ClockHealth::NotCompared(UntrustedWhy::CheckIsOld)
     );
 
     let before_a_restart = good_round(NOON, steady(5_000));
     assert_eq!(
         before_a_restart.health(NOON, steady(4_999), &RULES),
-        ClockHealth::Untrusted(UntrustedWhy::NotTheSameClock)
+        ClockHealth::NotCompared(UntrustedWhy::NotTheSameClock)
+    );
+}
+
+/// "Nobody answered" says little about the clock. "They contradict each other" says that somebody lies.
+#[test]
+fn a_silent_time_server_is_not_a_wrong_clock() {
+    let silent = assess_sources(&[], steady(0), &RULES);
+    let why = UntrustedWhy::NoTime(NoTime::TooFewOperators {
+        heard: 0,
+        needed: 3,
+    });
+    assert_eq!(
+        silent.health(NOON, steady(0), &RULES),
+        ClockHealth::NotCompared(why)
+    );
+    let lie = NOON.later(DAY);
+    let torn = at(&[(1, NOON), (2, NOON), (3, lie), (4, lie)]);
+    assert_eq!(
+        torn.health(NOON, steady(0), &RULES),
+        ClockHealth::Untrusted(UntrustedWhy::NoTime(NoTime::SourcesDisagree))
     );
 }
 

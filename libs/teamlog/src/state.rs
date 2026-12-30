@@ -183,13 +183,11 @@ pub struct RefusedKey {
 
 /// An escrow opening that waits (planning/architecture.md section 7.5 "Opening someone's data through
 /// escrow": "72 h for an active member, during which the person or any other admin can object; no
-/// wait for a member already offboarded by a quorum"). The wait itself is lane S17f's: the log only
-/// records when it ends.
+/// wait for a member already offboarded by a quorum"). The entry says when the wait ends.
 ///
 /// Implements planning/architecture.md section 7.5.
 ///
-/// Caller: `TeamState::pending_escrow_opens`, `RegistryDelta::EscrowOpen`, `apply.rs`; lane S17f
-/// (`azlin-enroll`) reads it through the registry glue.
+/// Caller: `TeamState::pending_escrow_opens`, `RegistryDelta::EscrowOpen`, `apply.rs`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PendingOpen {
     /// The position of the `escrow_open` entry: the opening's id.

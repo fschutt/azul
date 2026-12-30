@@ -111,10 +111,11 @@ pub enum LastCheck {
 /// and [`MassWait::SourcesNotAskedNow`], which pass by themselves.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum MassWait {
-    /// The time servers were not asked for this deletion. The result of an earlier round does not do.
+    /// The time servers were not asked for this deletion. The result of an earlier round does not do. Whoever asks gives the last round
+    /// here, and not the one that still counts after it ([`SourceCheck::followed_by`]): else the deletion waits for ever.
     #[error("the time servers were not asked just now")]
     SourcesNotAskedNow,
-    /// The clock of the leader cannot be used.
+    /// The clock of the leader is wrong, or there is no signed time to hold it against.
     #[error("the leader does not trust its clock: {0}")]
     Untrusted(UntrustedWhy),
     /// Fewer than half of the voters fit the signed time.
@@ -212,7 +213,7 @@ pub struct MassAsk<'a> {
     pub now: SteadyTime,
     /// The round of questions that was made for this deletion.
     pub check: &'a SourceCheck,
-    /// The latest heartbeats.
+    /// The latest heartbeats, and among them the word of this server from the same moment ([`crate::VoterSays::of`]).
     pub voters: &'a VoterClocks,
     /// The check to compare with.
     pub last: LastCheck,
@@ -243,8 +244,11 @@ fn signed_time(ask: &MassAsk<'_>, rules: &TimeRules) -> Result<WallTime, MassWai
         Elapsed::Passed(age) if age <= rules.sources.reading_lasts() => {}
         Elapsed::Passed(_) | Elapsed::NotTheSameClock => return Err(MassWait::SourcesNotAskedNow),
     }
-    if let ClockHealth::Untrusted(why) = ask.check.health(ask.wall, ask.now, &rules.sources) {
-        return Err(MassWait::Untrusted(why));
+    match ask.check.health(ask.wall, ask.now, &rules.sources) {
+        ClockHealth::Trusted(_) => {}
+        ClockHealth::NotCompared(why) | ClockHealth::Untrusted(why) => {
+            return Err(MassWait::Untrusted(why));
+        }
     }
     let signed = match ask.check.time_at(ask.now, &rules.sources) {
         SignedNow::Time(signed) => signed,

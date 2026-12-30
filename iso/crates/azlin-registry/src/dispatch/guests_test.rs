@@ -26,37 +26,37 @@ use crate::store::Change;
 use crate::testkit::{FaultyRead, Fixture};
 
 /// Owns the company with the folder. In Dora's company the owner has the same number.
-const ALICE: u8 = 1;
+pub(crate) const ALICE: u8 = 1;
 /// Has a right in the folder himself.
-const BOB: u8 = 2;
+pub(crate) const BOB: u8 = 2;
 /// Has one through the group "sales".
-const CARL: u8 = 3;
+pub(crate) const CARL: u8 = 3;
 /// Is in the company and has no right in the folder.
-const ERIN: u8 = 4;
+pub(crate) const ERIN: u8 = 4;
 /// Belongs to the other company.
-const DORA: u8 = 7;
+pub(crate) const DORA: u8 = 7;
 /// Is in the other company too, and has no right in the folder.
-const FRED: u8 = 8;
+pub(crate) const FRED: u8 = 8;
 
-const EUROPE: u8 = 20;
+pub(crate) const EUROPE: u8 = 20;
 /// Stands below "europe".
-const SALES: u8 = 21;
+pub(crate) const SALES: u8 = 21;
 /// Is in the company and has no right in the folder.
-const LAWYERS: u8 = 22;
+pub(crate) const LAWYERS: u8 = 22;
 
-const PHOTOS: SpaceId = SpaceId::from_bytes([0x51; 16]);
+pub(crate) const PHOTOS: SpaceId = SpaceId::from_bytes([0x51; 16]);
 /// Another folder of the same company.
-const DIARY: SpaceId = SpaceId::from_bytes([0x52; 16]);
+pub(crate) const DIARY: SpaceId = SpaceId::from_bytes([0x52; 16]);
 
 /// What the servers of a storage have in their tables.
-struct Bed {
-    fx: Fixture,
-    teams: RecentTeams,
-    now: LeaderTime,
+pub(crate) struct Bed {
+    pub(crate) fx: Fixture,
+    pub(crate) teams: RecentTeams,
+    pub(crate) now: LeaderTime,
 }
 
 impl Bed {
-    fn new(companies: &[&Company]) -> Bed {
+    pub(crate) fn new(companies: &[&Company]) -> Bed {
         let mut bed = Bed {
             fx: Fixture::new(),
             teams: RecentTeams::new(1_000),
@@ -69,7 +69,7 @@ impl Bed {
     }
 
     /// Takes every entry of this company up to now.
-    fn reads(&mut self, company: &Company) {
+    pub(crate) fn reads(&mut self, company: &Company) {
         let account = company.account();
         self.now = self.now.max(company.now());
         let row = self.fx.account_row(account, AccountKind::Team);
@@ -97,7 +97,7 @@ impl Bed {
     }
 
     /// The rows beside the log, for somebody with one device.
-    fn has_rows(&mut self, company: &Company, n: u8) {
+    pub(crate) fn has_rows(&mut self, company: &Company, n: u8) {
         let account = company.account();
         let role = AccountRole::Member;
         let person = self
@@ -111,7 +111,16 @@ impl Bed {
             .seed(&[Change::PutMember(person), Change::PutDevice(laptop)]);
     }
 
-    fn has_folder(&mut self, company: &Company, space: SpaceId) {
+    pub(crate) fn has_folder(&mut self, company: &Company, space: SpaceId) {
+        self.folder(company, space, None);
+    }
+
+    /// Nobody writes into it any more, from now on.
+    pub(crate) fn is_archived(&mut self, company: &Company, space: SpaceId) {
+        self.folder(company, space, Some(self.now));
+    }
+
+    fn folder(&mut self, company: &Company, space: SpaceId, archived_at: Option<LeaderTime>) {
         let row = SpaceRow {
             space,
             account: company.account(),
@@ -124,14 +133,20 @@ impl Bed {
                 hash: Hash48::from_bytes([7; 48]),
             },
             created_by: member(ALICE),
-            archived_at: None,
+            archived_at,
             history_days: None,
             new_objects: LockRule::None,
         };
         self.fact(company, SpaceFact::Now(row));
     }
 
-    fn lets_in(&mut self, company: &Company, space: SpaceId, who: Grantee, state: GrantState) {
+    pub(crate) fn lets_in(
+        &mut self,
+        company: &Company,
+        space: SpaceId,
+        who: Grantee,
+        state: GrantState,
+    ) {
         let grant = Grant {
             grantee: who,
             role: GrantRole::Editor,
@@ -149,7 +164,7 @@ impl Bed {
         self.fact(company, SpaceFact::Grant(space, grant));
     }
 
-    fn fact(&mut self, company: &Company, fact: SpaceFact) {
+    pub(crate) fn fact(&mut self, company: &Company, fact: SpaceFact) {
         let account = company.account();
         let row = SpaceRowOf { account, fact };
         self.fx.reg.seed(&[Change::PutSpaceRow(row)]);
@@ -177,7 +192,7 @@ impl Bed {
     }
 
     /// The credential that the laptop of a guest got just now. It is good for an hour.
-    fn credential(&self, of: &Company, n: u8) -> Known {
+    pub(crate) fn credential(&self, of: &Company, n: u8) -> Known {
         Known {
             who: Who {
                 account: of.account(),
@@ -204,7 +219,7 @@ impl Bed {
 }
 
 /// Alice's company: Bob, Carl in "sales", and Erin.
-fn alices() -> Company {
+pub(crate) fn alices() -> Company {
     let mut company = Company::new(1);
     company.makes_group(EUROPE, None);
     company.makes_group(SALES, Some(EUROPE));
@@ -216,14 +231,14 @@ fn alices() -> Company {
 }
 
 /// The company of Dora and Fred.
-fn doras() -> Company {
+pub(crate) fn doras() -> Company {
     let mut company = Company::new(2);
     company.lets_in(ALICE, DORA, Role::Member, &[]);
     company.lets_in(ALICE, FRED, Role::Member, &[]);
     company
 }
 
-fn as_guest(of: &Company, n: u8) -> Grantee {
+pub(crate) fn as_guest(of: &Company, n: u8) -> Grantee {
     Grantee::External {
         account: of.account(),
         member: member(n),
@@ -231,7 +246,7 @@ fn as_guest(of: &Company, n: u8) -> Grantee {
 }
 
 /// Both companies. Bob, everybody in "europe" and Dora may write in the photos; the diary is Erin's.
-fn a_shared_folder(ours: &Company, theirs: &Company) -> Bed {
+pub(crate) fn a_shared_folder(ours: &Company, theirs: &Company) -> Bed {
     let mut bed = Bed::new(&[ours, theirs]);
     bed.has_folder(ours, PHOTOS);
     bed.has_folder(ours, DIARY);

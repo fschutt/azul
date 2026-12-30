@@ -1,0 +1,18 @@
+# row: session-a-device-that-was-taken-out-goes-on
+# why: a device that was taken out gets new credentials, because it still has its key
+# killers: azlin-registry:a_removed_device_with_its_key_gets_no_new_credential,
+#   azlin-registry:a_late_question_of_a_device_that_was_taken_out_is_refused,
+#   azlin-registry:a_copied_key_is_a_line_for_the_person_and_no_lock
+diff --git a/iso/crates/azlin-registry/src/session/refresh.rs b/iso/crates/azlin-registry/src/session/refresh.rs
+--- a/iso/crates/azlin-registry/src/session/refresh.rs
++++ b/iso/crates/azlin-registry/src/session/refresh.rs
+@@ -480,8 +480,7 @@
+ /// told when the hold ends.
+ fn check_device(device: &DeviceRow) -> Result<(), RefreshRefusal> {
+     match device.state {
+-        DeviceState::Active => Ok(()),
+-        DeviceState::Revoked => Err(RefreshRefusal::Unauthorized),
++        DeviceState::Active | DeviceState::Revoked => Ok(()),
+         DeviceState::Pending => Err(RefreshRefusal::DevicePending {
+             hold_until: device.hold_until,
+         }),

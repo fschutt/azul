@@ -1,5 +1,6 @@
 //! A new map key signs again what the operator has signed, and nothing that somebody else signed with the old one.
 
+use azlin_keycert::{Role, SignerId, SignerRevocation};
 use azlin_proto::args;
 use azlin_proto::placement::fixture;
 use azlin_proto::placement::map::ClusterMap;
@@ -8,6 +9,7 @@ use azlin_proto::placement::rows::price_row;
 use azlin_proto::placement::sign::MapKey;
 use azlin_proto::prices::{self, Book, Ladder, SignedRow};
 use azlin_proto::server_word::HeldMap;
+use azlin_proto::units::UnixSecs;
 
 use base64::engine::general_purpose::STANDARD;
 use base64::Engine as _;
@@ -415,6 +417,42 @@ fn a_stolen_key_ends_at_once_and_a_run_that_was_cut_off_is_finished() {
         assert_eq!(newest(&ctl).await, (first.epoch, 0));
         rotate(&ctl, NotSignedHere::Ask, false).await.unwrap();
         assert_eq!(newest(&ctl).await, (first.epoch + 1, 1));
+    });
+}
+
+/// The operator has ended a stolen payments key, and later replaces the map key. RED when the rotation leaves the word about it under the old
+/// map key: a day later the stolen payments key is good again. Or when nobody is told which words were signed again.
+#[test]
+fn a_key_that_was_ended_stays_so_after_a_rotation() {
+    let dir = tempfile::tempdir().unwrap();
+    with_a_published_epoch(dir.path(), |ctl, _| async move {
+        let old = map::map_key("trial").unwrap();
+        let stolen = fixture::payments_key(0).key.signer_id();
+        let id = SignerId::from_bytes(*stolen.bytes());
+        let since = UnixSecs::new(5);
+        let word = SignerRevocation::issue(Role::Payments, id, since, &old).unwrap();
+        let sql = "insert into key_ends (key, text, made_at) values (?, ?, 0)";
+        let row = args![stolen.to_string(), word.to_text()];
+        ctl.client.execute(sql, row).await.unwrap();
+
+        let done = rotate(&ctl, NotSignedHere::Ask, false).await.unwrap();
+        let named = done
+            .warnings
+            .iter()
+            .any(|w| w.contains(&stolen.to_string()));
+        assert!(named, "{:?}", done.warnings);
+
+        let new = map::map_key("trial").unwrap();
+        assert_ne!(new.gen, old.gen);
+        let rows = ctl.client.query("select text from key_ends", vec![]);
+        let rows = rows.await.unwrap();
+        let texts: Vec<String> = rows.iter().map(|row| row.str("text")).collect();
+        let [text] = texts.as_slice() else {
+            panic!("one word about one key: {texts:?}");
+        };
+        let word = SignerRevocation::parse(text).unwrap();
+        assert_eq!(word.voucher, new.public().map_key_id());
+        assert_eq!((word.key, word.from), (id, since));
     });
 }
 

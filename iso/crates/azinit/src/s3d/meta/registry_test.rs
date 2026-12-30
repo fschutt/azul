@@ -75,11 +75,15 @@ impl Ids {
                 subjects.push(RevocationSubject::Member(*account, *member));
             }
         }
-        for id in raw(2) {
-            let nonce = CredentialNonce::from_bytes(id);
-            subjects.push(RevocationSubject::CredentialNonce(nonce));
-        }
-        for (group, epoch) in [(0, 1), (0, 256), (1, 0), (256, 7), (u16::MAX, u32::MAX)] {
+        for (group, epoch) in [
+            (0, 1),
+            (0, 256),
+            (1, 0),
+            (2, 1),
+            (255, 9),
+            (256, 7),
+            (u16::MAX, u32::MAX),
+        ] {
             let (group, epoch) = (MetaGroupId::new(group), KeyEpoch::new(epoch));
             subjects.push(RevocationSubject::KeyEpoch(group, epoch));
         }

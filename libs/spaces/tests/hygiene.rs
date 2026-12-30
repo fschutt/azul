@@ -200,6 +200,7 @@ fn every_source_file_is_declared_and_every_module_has_its_file() {
         "admit",
         "apply",
         "authority",
+        "by_proofs",
         "charge",
         "codec",
         "epochs",
@@ -858,6 +859,10 @@ const MUTANTS: &[(&str, &str)] = &[
     (
         "spaces_writer_ignores_the_wait",
         "a_role_that_waits_lets_nobody_write_yet",
+    ),
+    (
+        "spaces_wrong_passkey_waits",
+        "an_order_with_a_wrong_passkey_is_refused_and_does_not_wait",
     ),
 ];
 
