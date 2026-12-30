@@ -232,6 +232,7 @@ use crate::{
                 self, scrollbar_stops_the_button_event, PlatformWindow,
                 BUTTON_STATE_LEFT, BUTTON_STATE_MIDDLE, BUTTON_STATE_NONE, BUTTON_STATE_RIGHT,
             },
+            finger_pan::EventTime,
             first_finger::{self, Contact, MouseAfter, TouchPhase, Toucher},
             WindowError,
         },
@@ -3492,7 +3493,7 @@ impl WaylandWindow {
         now: azul_core::window::TouchPoint,
     ) {
         if now != before {
-            self.finger(TouchPhase::Moved, now);
+            self.finger(TouchPhase::Moved, now, EventTime::Now);
         }
     }
 
@@ -3504,10 +3505,11 @@ impl WaylandWindow {
         surface: *mut defines::wl_surface,
         id: i32,
         at: LogicalPosition,
+        time: EventTime,
     ) {
         // A finger with this name is down already: nobody told its lift.
         if let Some(stale) = self.finger_that_is_down(seat_id, id) {
-            self.finger(TouchPhase::Cancelled, stale);
+            self.finger(TouchPhase::Cancelled, stale, time);
         }
         if self.is_popup_surface(surface) {
             self.popup_fingers.insert((seat_id, id), surface as usize);
@@ -3538,11 +3540,18 @@ impl WaylandWindow {
                 orientation_rad: 0.0,
                 tool_type: azul_core::window::TouchToolType::Unknown,
             },
+            time,
         );
     }
 
     /// `wl_touch.motion`: a finger that is down moved to `at`, a place in the surface it landed on.
-    pub(super) fn handle_touch_motion(&mut self, seat_id: u64, id: i32, at: LogicalPosition) {
+    pub(super) fn handle_touch_motion(
+        &mut self,
+        seat_id: u64,
+        id: i32,
+        at: LogicalPosition,
+        time: EventTime,
+    ) {
         if let Some(point) = self.finger_that_is_down(seat_id, id) {
             self.finger(
                 TouchPhase::Moved,
@@ -3550,14 +3559,15 @@ impl WaylandWindow {
                     position: at,
                     ..point
                 },
+                time,
             );
         }
     }
 
     /// `wl_touch.up`: it tells no place, the finger lifts where it was last.
-    pub(super) fn handle_touch_up(&mut self, seat_id: u64, id: i32) {
+    pub(super) fn handle_touch_up(&mut self, seat_id: u64, id: i32, time: EventTime) {
         if let Some(point) = self.finger_that_is_down(seat_id, id) {
-            self.finger(TouchPhase::Ended, point);
+            self.finger(TouchPhase::Ended, point, time);
         }
         self.popup_fingers.remove(&(seat_id, id));
     }
@@ -3579,7 +3589,7 @@ impl WaylandWindow {
         );
         for id in ids {
             if let Some(point) = self.finger_that_is_down(seat_id, id) {
-                self.finger(TouchPhase::Cancelled, point);
+                self.finger(TouchPhase::Cancelled, point, EventTime::Now);
             }
             self.popup_fingers.remove(&(seat_id, id));
         }
@@ -3605,13 +3615,14 @@ impl WaylandWindow {
 
     /// Tells the surface a finger landed on what it did (`first_finger::contact`: the touch events, the mouse, the gestures). No
     /// compositor sends a mouse for the finger too: a client that listens to `wl_touch` gets that and nothing else.
-    fn finger(&mut self, phase: TouchPhase, point: azul_core::window::TouchPoint) {
+    fn finger(&mut self, phase: TouchPhase, point: azul_core::window::TouchPoint, time: EventTime) {
         let of = Contact {
             phase,
             point,
             on_screen: point.position,
             is: Toucher::Finger,
             mouse_after: MouseAfter::GoesBack,
+            time,
         };
         let on_popup = self
             .popup_fingers

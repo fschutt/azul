@@ -124,6 +124,7 @@ use crate::{
     desktop::{
         shell2::common::{
             event::{self, PlatformWindow},
+            finger_pan::EventTime,
             first_finger::{self, Contact, MouseAfter, TouchPhase, Toucher},
             WindowError,
         },
@@ -2053,6 +2054,7 @@ fn handle_xi_device_event(win: &mut X11Window, ev: &defines::XIDeviceEvent) -> P
                 on_screen: win.to_logical_pos(ev.root_x as f32, ev.root_y as f32),
                 is: toucher_of(ev.flags),
                 mouse_after: MouseAfter::IsGone,
+                time: EventTime::System(ev.time as f64),
             };
             if of.phase == TouchPhase::Began && of.is == Toucher::Finger {
                 // The server marks a touch only while no other is down. What this window still has is from before: a grab took
@@ -2083,6 +2085,7 @@ fn handle_xi_device_event(win: &mut X11Window, ev: &defines::XIDeviceEvent) -> P
                     on_screen: win.to_logical_pos(ev.root_x as f32, ev.root_y as f32),
                     is: Toucher::Finger,
                     mouse_after: MouseAfter::IsGone,
+                    time: EventTime::System(ev.time as f64),
                 }),
                 FingerCopy::PressedAlready => {}
             }

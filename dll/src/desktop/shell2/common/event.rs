@@ -2096,6 +2096,8 @@ pub struct CommonWindowState {
     pub last_hovered_node: Option<HitTestNode>,
     /// The first finger on the touch screen of each seat: it is the mouse of its seat (`first_finger`).
     pub first_fingers: super::first_finger::FirstFingers,
+    /// The finger that scrolls, on the systems that tell one finger at a time (`finger_pan`).
+    pub finger_pan: super::finger_pan::FingerPan,
     /// WebRender document ID. `None` only during X11/Wayland initialization.
     pub document_id: Option<DocumentId>,
     /// WebRender ID namespace. `None` only during X11/Wayland initialization.
@@ -2422,6 +2424,7 @@ impl CommonWindowState {
             cpu_hit_tester: None,
             last_hovered_node: None,
             first_fingers: super::first_finger::FirstFingers::new(),
+            finger_pan: super::finger_pan::FingerPan::default(),
             document_id: None,
             id_namespace: None,
             render_api: None,

@@ -1,7 +1,7 @@
 //! The first finger on a touch screen is the mouse of its window: it presses where it lands and releases where it lifts, so a
 //! tap on a button is a click. Every platform goes through here, so that a tap means the same on each of them:
 //!
-//! - Wayland, X11 and the headless window hear of ONE finger at a time and call [`contact`];
+//! - Wayland, X11 and the headless window hear of ONE finger at a time and call [`contact`], which also scrolls (`finger_pan`);
 //! - Android and iOS hear of all fingers at once and keep their own list of them; they call [`tell_the_mouse`], do what is
 //!   theirs in between (the pan that scrolls), and call [`deliver`].
 //!
@@ -29,7 +29,10 @@ use azul_core::{
 };
 use azul_layout::managers::hover::InputPointId;
 
-use super::event::{CommonWindowState, PlatformWindow};
+use super::{
+    event::{CommonWindowState, PlatformWindow},
+    finger_pan::{self, Down, EventTime, PanStep},
+};
 use crate::desktop::shell2::android_core::slop::{Lift, Move, TapSlop, TOUCH_SLOP_DP};
 
 /// What happens to a finger.
@@ -233,6 +236,12 @@ impl FirstFinger {
     #[must_use]
     pub const fn is_down(&self) -> bool {
         self.key.is_some()
+    }
+
+    /// Whether the touch `key` is down and presses nothing (a palm).
+    #[must_use]
+    pub fn is_idle(&self, key: u64) -> bool {
+        self.idle.contains(&key)
     }
 
     /// Whether the lift at `lift` still owes the pan a move, see [`TapSlop::lift_owes_a_move`].
@@ -625,6 +634,8 @@ pub struct Contact {
     pub is: Toucher,
     /// What becomes of the mouse when it is gone.
     pub mouse_after: MouseAfter,
+    /// When it did that.
+    pub time: EventTime,
 }
 
 /// The finger `id` of `seat_id`, as the window knows it. `None`: it is not down in this window.
@@ -659,7 +670,7 @@ pub fn first_contact(common: &CommonWindowState, seat_id: u64) -> Option<TouchPo
 }
 
 /// One finger landed, moved, lifted or was taken away: the list of the fingers, the gestures (a swipe, a pinch, a drag, a double
-/// tap), the mouse, and the page. The whole way of a finger, for a system that tells one at a time.
+/// tap), the mouse, the box that scrolls, and the page. The whole way of a finger, for a system that tells one at a time.
 ///
 /// `site` names the caller for the check of the window state's baseline.
 pub fn contact<W: PlatformWindow>(
@@ -684,6 +695,17 @@ pub fn contact<W: PlatformWindow>(
             settle,
         ),
         (TouchPhase::Began, None) => {}
+        (TouchPhase::Ended, Some(_)) if the_lift_is_a_move_too(window.get_common_mut(), of) => {
+            contact(
+                window,
+                &Contact {
+                    phase: TouchPhase::Moved,
+                    ..*of
+                },
+                site,
+                settle,
+            );
+        }
         (TouchPhase::Moved | TouchPhase::Ended | TouchPhase::Cancelled, Some(_)) => {}
         // It landed in another window, or its end has been told.
         (TouchPhase::Moved | TouchPhase::Ended | TouchPhase::Cancelled, None) => return,
@@ -744,7 +766,69 @@ pub fn contact<W: PlatformWindow>(
         mouse_after: of.mouse_after,
     };
     let told = tell_the_mouse(window, &event);
+    let step = pan(window.get_common_mut(), of, &told);
+    finger_pan::scroll(window, step);
     deliver(window, &event, &told, settle);
+}
+
+/// The finger lifts further on than its last move was. That way scrolls too.
+fn the_lift_is_a_move_too(common: &CommonWindowState, of: &Contact) -> bool {
+    let key = touch_point_key(of.point.seat_id, of.point.id);
+    let fed_to = common
+        .finger_pan
+        .finger()
+        .filter(|(pans, _)| *pans == key)
+        .map(|(_, at)| (at.x, at.y));
+    let lift = of.point.position;
+    common
+        .first_fingers
+        .get(&of.point.seat_id)
+        .is_some_and(|first| first.lift_owes_a_move((lift.x, lift.y), fed_to))
+}
+
+/// What the finger does to the pan of the window. A pen and a palm scroll nothing.
+fn pan(common: &mut CommonWindowState, of: &Contact, told: &Told) -> PanStep {
+    if of.is != Toucher::Finger {
+        return PanStep::Stays;
+    }
+    let key = touch_point_key(of.point.seat_id, of.point.id);
+    let others: Vec<Down> = common
+        .current_window_state()
+        .touch_state
+        .touch_points
+        .as_ref()
+        .iter()
+        .map(|point| {
+            (
+                point.seat_id,
+                touch_point_key(point.seat_id, point.id),
+                point.position,
+            )
+        })
+        .filter(|(seat, other, _)| {
+            let is_idle = common
+                .first_fingers
+                .get(seat)
+                .is_some_and(|first| first.is_idle(*other));
+            *other != key && !is_idle
+        })
+        .map(|(_, other, at)| (other, at))
+        .collect();
+    let finger = (key, of.point.position);
+    match of.phase {
+        TouchPhase::Began => {
+            // It landed and pressed nothing: it stopped a list (`FirstFinger::step`).
+            let stopped_a_roll = told.first_at.is_some() && told.mouse.left_down == Some(false);
+            common
+                .finger_pan
+                .lands(finger, &others, stopped_a_roll, of.time);
+            PanStep::Stays
+        }
+        TouchPhase::Moved => common.finger_pan.moves(finger, told.slop_move, of.time),
+        TouchPhase::Ended | TouchPhase::Cancelled => {
+            common.finger_pan.lifts(key, of.phase, &others, of.time)
+        }
+    }
 }
 
 #[cfg(test)]

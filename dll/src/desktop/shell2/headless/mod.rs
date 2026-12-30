@@ -45,6 +45,7 @@ use crate::{
             clipboard::{ClipboardCopy, ClipboardPayload, Published},
             debug_server::{self, LogCategory},
             event::{self, CommonWindowState, HitTestNode, PlatformWindow},
+            finger_pan::EventTime,
             first_finger::{self, Contact, MouseAfter, TouchPhase, Toucher},
             WindowError,
         },
@@ -1910,6 +1911,7 @@ impl HeadlessWindow {
                 on_screen: point.position,
                 is: Toucher::from(point.tool_type),
                 mouse_after,
+                time: EventTime::Now,
             },
             "headless.touch",
             &mut |window, result| {
@@ -12774,6 +12776,9 @@ mod tests {
     // A tap clicks once, a finger that scrolls or that the system takes away clicks nothing, on every system with a touch
     // screen (`tests/the_first_finger_is_the_mouse_of_its_window.rs`).
     mod the_first_finger_is_the_mouse_of_its_window;
+
+    // A finger pulls a list along and lets it roll (`tests/a_finger_scrolls_the_box_under_it.rs`).
+    mod a_finger_scrolls_the_box_under_it;
 
     // The window's tooltip opens once, stays while the pointer moves inside its element and goes when
     // it has left (`tests/a_tooltip_stays_while_the_pointer_is_on_its_element.rs`).

@@ -14,6 +14,7 @@ use super::{
     super::{
         super::common::{
             clipboard::MAX_FLAVOR_BYTES, debug_server::LogCategory, event::PlatformWindow,
+            finger_pan::EventTime,
         },
         common::compose::{ComposeAction, ComposeSequencer},
     },
@@ -1055,11 +1056,15 @@ fn touch_place(x: i32, y: i32) -> azul_core::geom::LogicalPosition {
         (f64::from(y) / 256.0) as f32,
     )
 }
+/// The time of a touch event: milliseconds on a clock of the compositor.
+fn touch_time(ms: u32) -> EventTime {
+    EventTime::System(f64::from(ms))
+}
 pub(super) extern "C" fn touch_down_handler(
     data: *mut c_void,
     touch: *mut wl_touch,
     serial: u32,
-    _time: u32,
+    time: u32,
     surface: *mut wl_surface,
     id: i32,
     x: i32,
@@ -1072,30 +1077,30 @@ pub(super) extern "C" fn touch_down_handler(
         // A finger is user input like a key: `set_selection` and the grab of a menu ask for its serial.
         window.last_input_serial = serial;
     }
-    window.handle_touch_down(seat_id, surface, id, touch_place(x, y));
+    window.handle_touch_down(seat_id, surface, id, touch_place(x, y), touch_time(time));
 }
 pub(super) extern "C" fn touch_up_handler(
     data: *mut c_void,
     touch: *mut wl_touch,
     _serial: u32,
-    _time: u32,
+    time: u32,
     id: i32,
 ) {
     let window = unsafe { &mut *(data as *mut WaylandWindow) };
     let seat_id = window.seats.seat_id_for_touch(touch.cast());
-    window.handle_touch_up(seat_id, id);
+    window.handle_touch_up(seat_id, id, touch_time(time));
 }
 pub(super) extern "C" fn touch_motion_handler(
     data: *mut c_void,
     touch: *mut wl_touch,
-    _time: u32,
+    time: u32,
     id: i32,
     x: i32,
     y: i32,
 ) {
     let window = unsafe { &mut *(data as *mut WaylandWindow) };
     let seat_id = window.seats.seat_id_for_touch(touch.cast());
-    window.handle_touch_motion(seat_id, id, touch_place(x, y));
+    window.handle_touch_motion(seat_id, id, touch_place(x, y), touch_time(time));
 }
 extern "C" fn touch_frame_handler(_data: *mut c_void, _touch: *mut wl_touch) {}
 pub(super) extern "C" fn touch_cancel_handler(data: *mut c_void, touch: *mut wl_touch) {
