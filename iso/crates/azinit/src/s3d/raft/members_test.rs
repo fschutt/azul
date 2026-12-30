@@ -29,6 +29,7 @@ use openraft::raft::AppendEntriesRequest;
 use openraft::{BasicNode, CommittedLeaderId, Entry, EntryPayload, LogId, Vote};
 use tokio::time::Instant;
 
+use super::clock::stamps::NotSigned;
 use super::clock::testing::{
     keeper, tick, wait_until_certain, word_of, Clock, World, DAY, FAR_AHEAD,
 };
@@ -544,6 +545,12 @@ async fn a_leader_whose_clock_jumps_ahead_ends_no_wait_and_lets_another_one_lead
     let first = &servers[place].raft;
     let stamp = first.stamp().await.unwrap();
     assert_eq!((stamp.time, stamp.sure), (noon, Sure::NotAgreed));
+    // what ends without an entry of its own does not end either: the pause after a lockdown, in which no file is deleted
+    assert_eq!(first.agreed_now().await.unwrap(), noon);
+    assert!(matches!(
+        first.time_to_sign(),
+        Err(NotSigned::ClockIsWrong(_))
+    ));
     assert_eq!(first.look_who_should_lead().await, HandedOver::Not);
     // what people save goes on
     save(&servers, 1).await;
@@ -620,8 +627,9 @@ async fn an_entry_of_tomorrow_is_not_taken() {
 }
 
 /// The time service of a data center is wrong, and two of three servers believe it. They agree with each other and are the majority, but
-/// the signed time servers contradict them. RED when the voters alone decide (iso/mutants/TIME-VOTERS-NOT-ASKED.patch leaves them out), or
-/// when a server says what its clock shows although it does not trust it (iso/mutants/TIME-WORD-WITHOUT-CHECK.patch).
+/// the signed time servers contradict them. RED when the leader alone decides (iso/mutants/TIME-VOTERS-NOT-ASKED.patch takes its clock for
+/// the one of every voter), or when a server says what its clock shows although it does not trust it
+/// (iso/mutants/TIME-WORD-WITHOUT-CHECK.patch).
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_majority_with_a_wrong_clock_deletes_nothing_either() {
     let world = World::at_noon();
