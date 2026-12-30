@@ -227,7 +227,7 @@ fn the_steps_stop_before_the_names_when_the_lines_are_not_all_in_the_zone() {
     for step in [StepId::Names, StepId::Drive, StepId::SyncRule] {
         assert_eq!(status(&ws, step), StepStatus::Pending, "{step:?}");
     }
-    assert_eq!(ssh.calls(), ["probe", "deliver"]);
+    assert_eq!(ssh.calls(), ["deliver"], "the look at the host is an order");
     assert!(door.drive_orders().is_empty(), "the drive and the rules wait for the names");
     assert_eq!(ws.running, 0);
 }
@@ -376,8 +376,8 @@ fn drive_state(ws: &Ws) -> serde_json::Value {
 #[test]
 fn the_sample_server_answers_the_look_at_the_host_as_a_debian_machine_with_an_x86_cpu() {
     let (ws, _ssh) = window();
-    let target = crate::ws_jobs::target_of(&ws, &ws.workspace.servers[0].id).expect("a target");
-    let host = azworkspace_core::stalwart_ssh::check_host(&SampleSsh::default(), &target, &Limits::default()).expect("the look");
+    let way = crate::ws_orders::Way::to(&ws, &ws.workspace.servers[0].id).expect("a way");
+    let host = azworkspace_core::mail_setup::look_at_host(&way).expect("the look");
     assert_eq!(host.report.arch, "x86_64");
 }
 

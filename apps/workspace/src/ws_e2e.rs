@@ -19,6 +19,7 @@ use azworkspace_core::{
     checks::{Check, Fix, Level},
     dns_records::{self, State},
     domain_connect::Route,
+    server_orders::program::Certificate,
     ssh::HostKey,
     ssh_keys::KeyRef,
     ssh_vault::Name,
@@ -784,6 +785,7 @@ fn sync_page(ws: &mut Ws, name: &str) {
 /// (`asked`: the look has not found the real one yet) or the look found it (`done`).
 fn certificate_page(ws: &mut Ws, name: &str) {
     reset(ws, admin_model::sample());
+    ws.services.door = std::sync::Arc::new(ws_fakes::SampleDoor::with_mail(ws_fakes::mail_with(Certificate::Own)));
     let id = ws.workspace.servers.first_mut().map(|server| {
         server.key = Some(made_key());
         server.id.clone()

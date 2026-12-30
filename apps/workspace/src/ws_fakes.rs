@@ -34,7 +34,7 @@ use azworkspace_core::{
     server_orders::{
         drive::{Back, Copies, Copying, Drive, GoOn, Key, Looked, Order, Rules, Runs, Service, Services},
         mail::Got,
-        program::{self, Program},
+        program::{self, Certificate, Program},
         relays::{Active, OldRelays},
         signers::{Digest, Signers},
         watch,
@@ -44,6 +44,7 @@ use azworkspace_core::{
     stalwart_plan::Secret,
     stalwart_ssh::Reach,
     test_mail::TestMail,
+    timing::iso_from_unix,
     words::{Outcome, Words},
     zone_net::{ServerEntry, ZoneNet},
 };
@@ -560,7 +561,7 @@ pub(crate) struct SampleDoor {
 impl Default for SampleDoor {
     fn default() -> SampleDoor {
         SampleDoor {
-            mail: SampleMail::running(OLD, CASE_CONNECT),
+            mail: mail_with(sample_certificate()),
             open: Mutex::default(),
             mailboxes: SampleMailboxes::default(),
             relays: Mutex::default(),
@@ -574,6 +575,19 @@ impl Default for SampleDoor {
             refuses: None,
         }
     }
+}
+
+/// A certificate that is valid for 61 days, also half a day from now.
+fn sample_certificate() -> Certificate {
+    let now = i64::try_from(azul_appkit::update::unix_now()).unwrap_or(i64::MAX);
+    Certificate::Authority { ends: iso_from_unix(now.saturating_add(61 * 86_400 + 43_200)).as_str().into() }
+}
+
+/// A mail server of the version before, with this certificate.
+pub(crate) fn mail_with(certificate: Certificate) -> SampleMail {
+    let mail = SampleMail::running(OLD, CASE_CONNECT);
+    mail.change(|stand| stand.certificate = Seen::Known(certificate));
+    mail
 }
 
 /// The timer that writes the numbers of a sample server down.
