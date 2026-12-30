@@ -10,7 +10,9 @@
 #   AZPROXY         the program of this computer (default: built from this checkout)
 #   AZPROXY_SERVER  the program for the server (default: the newest signed release, for the processor of the server)
 #   RUNNER_FILES    a folder with azrun-TRIPLE, wasmer-TRIPLE and tools (default: the same release)
-#   PHP_WEBC        the PHP package that the app is built on (default: the one that the release names)
+#   PHP_WEBC        the PHP package of the server function (default: the one beside the programs of the runner)
+#   MEMORY_WASM     memory_app.c of this folder, built as its first lines say: an app that shares memory with its child processes. Without it that part
+#                   is left out, and a note at the end says so
 #   MODE=user       a service of the login without root. The app runner needs root, so the app and the function are left out
 #   INSTANCE=NAME   an instance with names of its own: azproxy-NAME.service, the users azproxy-NAME and azrun-NAME, /var/lib/azproxy-NAME
 set -euo pipefail
@@ -28,10 +30,13 @@ mode="${MODE:-system}"
 case "$mode" in system | user) ;; *) echo "MODE is system or user"; exit 2 ;; esac
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 root="$(cd "$here/../.." && pwd)"
-name=try page=page.azproxy.test app=app.azproxy.test calls=calls.azproxy.test port="${PORT:-18080}"
+name=try page=page.azproxy.test app=app.azproxy.test calls=calls.azproxy.test memory=memory.azproxy.test port="${PORT:-18080}"
 instance="${INSTANCE:-}"
 case "$instance" in *[!a-z0-9]*) echo "INSTANCE is lower case letters and digits"; exit 2 ;; esac
 tail="${instance:+-$instance}"
+
+memory_wasm="${MEMORY_WASM:-}"
+[ -z "$memory_wasm" ] || [ -s "$memory_wasm" ] || { echo "MEMORY_WASM: $memory_wasm is not there"; exit 2; }
 
 base="$(mktemp -d "${TMPDIR:-/tmp}/azproxy-on-host.XXXXXX")"
 export AZPROXY_HOME="$base/home"
@@ -150,9 +155,7 @@ if [ "$mode" = system ]; then
   step "an app: PHP under the runner"
   mkdir "$base/app"
   printf '%s' '<?php $n = 0; for ($i = 0; $i < 200000; $i++) { $n = ($n * 31 + $i) % 1000003; } echo "app ", $n, " php ", PHP_VERSION, " ", strlen(hash("sha256", "x"));' > "$base/app/index.php"
-  php=()
-  [ -z "${PHP_WEBC:-}" ] || php=(--php-runtime "$PHP_WEBC")
-  "$azproxy" deploy "$base/app" --site "$app" ${php[@]+"${php[@]}"}
+  "$azproxy" deploy "$base/app" --site "$app"
   # The same sum on this side: a compiler that makes wrong code for this processor would show here.
   sum="$(python3 -c 'n=0
 for i in range(200000): n=(n*31+i)%1000003
@@ -179,7 +182,7 @@ print(n)')"
   "run": { "runtime": { "tool": "php", "version": "8.3.38", "sha256": "sha256-$(openssl dgst -sha256 -r "$webc" | cut -d' ' -f1)" },
     "command": ["php", "-S", "127.0.0.1:\${PORT}", "-t", "/app"], "mounts": [{ "guest": "/app", "from": "tree" }] } }
 JSON
-  "$azproxy" deploy "$base/calls" ${php[@]+"${php[@]}"}
+  "$azproxy" deploy "$base/calls"
   before="$SECONDS" got=""
   while [ $((SECONDS - before)) -lt 300 ]; do
     # drop: no answer yet is a wrong answer, which is asked for again until the time is over
@@ -188,7 +191,21 @@ JSON
     sleep 2
   done
   case "$got" in *'"sum":42'*) ok "the function answers after $((SECONDS - before)) s: $got" ;; *) fail "the function does not answer: $got" ;; esac
-  # An honest engine makes no call that its list refuses: one here means that the list lacks a call which PHP needs.
+  if [ -n "$memory_wasm" ]; then
+    step "an app that shares memory with its child processes"
+    mkdir "$base/memory"
+    cp "$memory_wasm" "$base/memory/memory_app.wasm"
+    cat > "$base/memory/azproxy.json" <<JSON
+{ "format": 3,
+  "site": { "name": "Memory", "hosts": ["$memory"], "kind": "wasix" },
+  "run": { "module": "files/memory_app.wasm", "command": ["memory_app", "\${PORT}"] } }
+JSON
+    "$azproxy" deploy "$base/memory"
+    wait_for "$memory" / 'memory: without a name 11, by name 22, a file 33' 300 || fail "the app does not get its shared memory"
+    ok "a child process writes into memory without a name, by name and of a file"
+  fi
+
+  # An honest engine makes no call that its list refuses: one here means that the list lacks a call which one of these programs needs.
   state="$(printf '%s\n' "$tail" | on_server 'read -r T; $S curl -s --fail --unix-socket "/run/azrun$T/azrun.sock" http://localhost/v1/state')"
   printf '%s' "$state" | python3 -I "$here/refused_calls.py" || fail "the kernel refused calls of the apps or the functions"
   ok "the kernel refused no call of the apps and the functions"
@@ -233,4 +250,5 @@ kept='/var/backups/azproxy'
 [ "$mode" = system ] || kept='$HOME/azproxy-kept'
 on_server "echo \"kept  \$(\$S ls -d $kept/* 2>/dev/null | tr '\n' ' ')\""
 
+[ "$mode" = user ] || [ -n "$memory_wasm" ] || echo "note  not tried: an app with shared memory (MEMORY_WASM)"
 printf '\nPROVED on %s (%s), mode %s. The files of this try: %s\n' "$login" "$arch" "$mode" "$base"
