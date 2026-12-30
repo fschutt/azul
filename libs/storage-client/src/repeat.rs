@@ -8,6 +8,7 @@
 //! | no connection | the next address, of the same node or of another one |
 //! | no answer to a write | another node: when it was done, the answer says that it is there already |
 //! | no answer to `head_set` | the caller first reads whether it was done, because another device may have gone on since |
+//! | no answer to `node_order` | the operator looks at the server: the same order a second time could begin a second time |
 //! | no answer to a question that only reads | another node, and nobody says that something may have been done |
 //! | `overloaded`, `lagging` | another node, or the leader |
 //! | `retry_after`, `not_ready` | the same after the wait that the node names |
@@ -257,8 +258,11 @@ impl Attempts {
 /// Every write may be sent twice: the second time the answer says that it is there already. For a head
 /// that is not enough. Example: this device sets head 7, the answer gets lost, and another device sets
 /// head 8 on top of it. The repeat would hear that head 8 stands there, and nothing about its own.
+///
+/// An order to a server is no write that is there or not. Example: it empties a disk, and nobody heard
+/// of it. The operator looks how the disk is before he gives another order.
 const fn is_looked_for(verb: Verb) -> bool {
-    matches!(verb, Verb::HeadSet)
+    matches!(verb, Verb::HeadSet | Verb::NodeOrder)
 }
 
 /// Where the question goes after this refusal, of the question itself or of the `hello` before it.

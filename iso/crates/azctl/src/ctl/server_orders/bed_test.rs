@@ -9,8 +9,9 @@ use azinit::contract::orders::{
 use azlin_client::{Lost, NoLink, NotDone};
 use azlin_orders::frame::{self, Facts, LastOrder, Looked, Undo};
 use azlin_orders::{
-    answer_line, Act, Command, Digest, Door, Ended, Input, Keys, Known, Number, OrderSet, Reached,
-    Refusal, Release, Sealed, ServerId, Way,
+    answer_line,
+    send::{Command, Door, Input, Known, Reached, Way},
+    Act, Digest, Ended, Keys, Number, OrderSet, Refusal, Release, Sealed, ServerId,
 };
 use azlin_proto::admin_doc::{FirewallState, NetStatus, VlanState};
 use azlin_proto::placement::fixture;

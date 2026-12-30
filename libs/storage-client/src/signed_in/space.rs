@@ -509,7 +509,7 @@ fn refused(at: ChainSeq, why: SpaceRefusal) -> BadList {
 }
 
 /// The entry of a message. Its signatures are not checked yet. `None`: the bytes are no entry.
-fn read(sent: &SentEntry) -> Option<SpaceEntry> {
+pub(super) fn read(sent: &SentEntry) -> Option<SpaceEntry> {
     let domain = signing_input(&SPACE_CHAIN_DOMAIN, &[]);
     let text = sent.entry.as_bytes().strip_prefix(domain.as_slice())?;
     let cosigners = sent.cosigners.as_slice().iter().map(|cosigner| {

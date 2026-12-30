@@ -25,11 +25,12 @@ use azinit::s3d::meta::registry::visitors::{AskedVisit, Visited};
 use azinit::s3d::native::account::{Account, Around, Home, Move};
 use azinit::s3d::native::allowed::{Asker, By, May, Reach, Right, Said, Seen, Whether, Yes};
 use azinit::s3d::native::answer::Ended;
-use azinit::s3d::native::between::{Body, Broke, ComesFrom, Gone, Link, Out, Start};
+use azinit::s3d::native::between::{Behind, Body, Broke, ComesFrom, Gone, Link, Out, Start};
 use azinit::s3d::native::credential::Judge;
 use azinit::s3d::native::limits::{Fair, Seat as Seated, Share, Turn};
 use azinit::s3d::native::listed::{page, Row as ListedRow};
 use azinit::s3d::native::names::{where_lies, Bucket, Place, Shelf};
+use azinit::s3d::native::operator::Desks;
 use azinit::s3d::native::pay::Prices;
 use azinit::s3d::native::room::Used;
 use azinit::s3d::native::session::Guest;
@@ -67,7 +68,7 @@ use azlin_registry::dispatch::Checks;
 use azlin_registry::keys::KeyStanding;
 use azlin_registry::{RegistryRead, StoreError};
 use azlin_seams::{hash48, Epoch, RestoreEpoch};
-use azlin_wire::body::Body as _;
+use azlin_wire::head::Header as _;
 use azlin_wire::ids::{HeadNumber, NodeId, ObjectClass, ObjectName, UploadId};
 use azlin_wire::question::{Answer, Answered, Question};
 use azlin_wire::refuse::{Leader, Refusal};
@@ -341,6 +342,10 @@ impl Store for Front {
     fn map_keys(&self) -> MapTrust {
         // no operator signs anything here
         MapTrust::default()
+    }
+
+    fn desks(&self) -> Option<&Desks> {
+        None
     }
 
     fn prices(&self) -> Read<Arc<Prices>> {
