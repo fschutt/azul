@@ -1,0 +1,15 @@
+# row: SAFETY-zi-the-highest-number-counts
+# why: whoever has a map key for an hour takes the account away from every later order of the operator
+# killers: azlin-registry:an_order_from_the_future_is_refused_and_uses_no_number
+diff --git a/iso/crates/azlin-registry/src/account/operator.rs b/iso/crates/azlin-registry/src/account/operator.rs
+--- a/iso/crates/azlin-registry/src/account/operator.rs
++++ b/iso/crates/azlin-registry/src/account/operator.rs
+@@ -446,7 +446,7 @@
+ /// Whether an order lies further ahead than [`ORDER_AHEAD_MOST`], by its number or by its day.
+ fn is_ahead(facts: &OperatorFacts, now: LeaderTime) -> bool {
+     let last = now.as_secs().saturating_add(ORDER_AHEAD_MOST.as_secs());
+-    facts.seq > last || issued_too_late(facts.signed_at, now)
++    false && facts.seq > last || issued_too_late(facts.signed_at, now)
+ }
+ 
+ /// What a signed row leaves that changes nothing or is refused: its number.
