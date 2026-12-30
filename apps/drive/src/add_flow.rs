@@ -303,6 +303,29 @@ pub(crate) fn storage(info: &mut CallbackInfo, app: &RefAny, s: &mut DriveState,
     spawn(info, app, s, Job::Storage { serial, work, talk });
 }
 
+/// The system opened the address of a storage, or of an account there. The page "Other storage" shows it in its field, and nobody is asked
+/// before the person presses the button: a stranger can send her any address.
+///
+/// Another dialog stays as it is, and the page comes after it.
+#[cfg(feature = "encryption")]
+pub(crate) fn open_storage(s: &mut DriveState, address: &str) {
+    let opened = || StorageEvent::Pick(azlin_client::first::Event::Opened(address.to_string()));
+    let known = s.settings.storages.clone();
+    if let Some(d) = dialog(s).filter(|d| matches!(d.page, AddPage::Choose | AddPage::Storage)) {
+        d.choose_storage();
+        // It starts no work.
+        drop(d.storage.on(opened(), &known));
+        print_page(d);
+        return;
+    }
+    s.popups_opened += 1;
+    let mut d = AddDialog::new(s.popups_opened);
+    d.choose_storage();
+    drop(d.storage.on(opened(), &known));
+    print_page(&d);
+    s.popup.open_when_free(Popup::AddDrive(d));
+}
+
 /// A step of the page is done. The drives of an account that this computer came into join the list, whether the page is still open or not.
 #[cfg(feature = "encryption")]
 pub(crate) fn storage_done(info: &mut CallbackInfo, app: &RefAny, s: &mut DriveState, serial: u64, done: StorageDone) {
@@ -331,7 +354,16 @@ pub(crate) fn storage_done(info: &mut CallbackInfo, app: &RefAny, s: &mut DriveS
         return;
     };
     let from_dialog = dialog(s).is_some();
-    for (at, entry) in drives.entries(&name).into_iter().enumerate() {
+    let entries = drives.entries(&name);
+    let first = entries.first().map(|entry| entry.id.clone());
+    // "Show my drives": what is in the list already keeps its name there.
+    let new: Vec<DriveEntry> = entries.into_iter().filter(|entry| s.slot_index(&entry.id).is_none()).collect();
+    if let (true, Some(there)) = (new.is_empty() && from_dialog, first) {
+        cancel(s);
+        go(info, app, s, Place::folder(&there, ""), true);
+        return;
+    }
+    for (at, entry) in new.into_iter().enumerate() {
         let saved = save_entry(s.drives_file.as_deref(), &entry);
         // The first one closes the dialog and opens; the others join the list.
         add_slot(info, app, s, entry, None, from_dialog && at == 0, false);
