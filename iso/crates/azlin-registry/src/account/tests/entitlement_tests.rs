@@ -1,7 +1,7 @@
 //! S9D-01 to S9D-05, S9D-07, S9D-17 and S9D-18: the entitlement path.
 
 use azlin_contract::ReadOnlyWhy;
-use azlin_creds::{sign_entitlement, EntitlementClaims, EntitlementFor, SeedSigner};
+use azlin_creds::SeedSigner;
 use azlin_keys::Span;
 use azlin_regbase::{
     AccountKind, AnchorSet, ClientVersion, DayStart, EntitlementState, Features, KeyWindow,
@@ -10,19 +10,19 @@ use azlin_regbase::{
 use azlin_seams::ByteCount;
 
 use super::support::{
-    account_id, at, ctx_at, day, done, facts, holds_of, op_facts, policy_of, row_of, signed,
-    FakeDefaults, FnVerifier, Paper, World,
+    account_id, at, ctx_at, day, done, facts, holds_of, op_facts, paper_of, policy_of, row_of,
+    signed, FakeDefaults, FnVerifier, Paper, World,
 };
 use crate::account::{
     apply_entitlement, AccountOutcome, AccountRefusal, AccountWrite, DeleteFacts, Detail,
-    EntitlementError, EntitlementFacts, EntitlementPut, OperatorAction,
+    EntitlementError, EntitlementPut, OperatorAction,
 };
 use crate::apply::ApplyCtx;
 use crate::columns::REGISTRY_COLUMNS;
 use crate::digest::{account_digest, registry_digest};
 use crate::rows::{AccountRow, AccountState, Holds, LogAction, LogLine};
 use crate::store::{Change, RegistryStore};
-use crate::testkit::{filler_seal_key, filler_signer, from_map, signing_key, SeededEntropy};
+use crate::testkit::{filler_seal_key, filler_signer, from_map, signing_key};
 
 fn small(word: &str) -> SmallText {
     SmallText::new(word).unwrap()
@@ -464,33 +464,7 @@ fn s9d_03_a_second_signature_over_the_same_claims_is_a_repeat() {
     let sign = |seats: u32, random: u64| {
         let mut paper = facts(account, 7);
         paper.seats = seats;
-        let EntitlementFacts {
-            kind,
-            seats,
-            quota,
-            retention,
-            features,
-            period_until,
-            state,
-            regions_allowed,
-            issued_at,
-            version,
-        } = paper.facts.clone();
-        let claims = EntitlementClaims {
-            whom: EntitlementFor::Account(account),
-            kind,
-            seats,
-            quota,
-            retention,
-            features,
-            period_until,
-            state,
-            regions_allowed,
-            issued_at,
-            version,
-        };
-        let signed = sign_entitlement(&payments, claims, &mut SeededEntropy::new(random)).unwrap();
-        (SignedBytes::new(signed.encode().unwrap()).unwrap(), paper)
+        (paper_of(&payments, &paper, random), paper)
     };
     let mut put = |(signed, paper): (SignedBytes, Paper)| {
         let signed = world.ver.teach_bytes(signed, paper);

@@ -1,0 +1,16 @@
+# row: W1S9D-y1-a-stolen-paper-keeps-its-version
+# why: the paper of a stolen key holds every honest one back
+# killers: azlin-registry:after_a_stolen_payments_key_the_next_honest_paper_counts
+#   azlin-registry:a_stolen_key_that_no_map_names_any_more_is_still_a_stolen_one
+diff --git a/iso/crates/azlin-registry/src/account/entitlement.rs b/iso/crates/azlin-registry/src/account/entitlement.rs
+--- a/iso/crates/azlin-registry/src/account/entitlement.rs
++++ b/iso/crates/azlin-registry/src/account/entitlement.rs
+@@ -410,7 +410,7 @@
+         .chain(taken.and_then(|taken| taken.revoked.since(held.key())));
+     Ok(
+         if stolen.any(|from| DayStart::of(from) <= held.claims().issued_at) {
+-            HeldPaper::Over
++            HeldPaper::Counts
+         } else {
+             HeldPaper::Counts
+         },

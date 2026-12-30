@@ -6,9 +6,9 @@ use azlin_wire::{
     ids::{MapEpoch, MapHash, MapMark},
     refuse::{
         self, BadRequest, ClientTooOld, Conflict, Forbidden, HowEnded, Lagging, Leader, Locked,
-        MapStale, Missing, NotFound, NotReady, NotSealed, Overloaded, QuotaExceeded, QuotaLine,
-        RetryAfter, Revoked, UnsupportedVerb, WhatRevoked, WhyBad, WhyForbidden, WhyNotSealed,
-        WhyWait,
+        MapStale, Missing, NotFound, NotReady, NotSealed, Overloaded, ProofSent, QuotaExceeded,
+        QuotaLine, RetryAfter, Revoked, UnsupportedVerb, WhatRevoked, WhyBad, WhyForbidden,
+        WhyNotSealed, WhyWait,
     },
     values::{Amount, List, Wait},
     verbs::Held,
@@ -84,6 +84,7 @@ fn refusal(status: Status) -> Option<Refusal> {
         .into(),
         Status::Revoked => Revoked {
             what: WhatRevoked::Device,
+            proof: ProofSent::NotHere,
         }
         .into(),
         Status::QuotaExceeded => QuotaExceeded {

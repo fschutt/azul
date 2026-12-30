@@ -5,19 +5,22 @@
 //! step can be asked for again: a payment is booked once, however often its delivery is read, and an entitlement keeps its
 //! number until the storage has it.
 
-use azlin_entitle::EntitlementDraft;
+use azlin_entitle::{AccountId, EntitlementDraft};
 use azlin_proto::b64;
 use azlin_proto::hrana::HttpPost;
 use azlin_proto::units::{Secs, UnixSecs, WorkerClock};
 
 use crate::heard::{Delivery, Inbox, Oldest, KEPT};
 use crate::money_tick::Turn;
-use crate::paid::{delivered, owed, Plans};
+use crate::paid::{again, delivered, owed, Plans};
 use crate::pay_asks::{Did, Paper, SharedKey, Told, Work, MOST_PAPERS};
 use crate::{db_err, error_code, log_err, Request, Response, Service};
 
 /// The deliveries of one step. For each of them a payment company is asked once or twice.
 pub const MOST_READ: u32 = 20;
+
+/// The accounts of one step of [`Work::Again`]: each of them is read and written once.
+const MOST_AGAIN: u32 = 50;
 
 /// No new delivery is begun after this time. A company may take seconds for an answer, and a step ends after a minute.
 const BEGIN_WITHIN: Secs = Secs::new(25);
@@ -59,6 +62,15 @@ impl<H: HttpPost, I: HttpPost> Desk<'_, H, I> {
                 Turn::AnotherRuns | Turn::NotKnown => Did::LeftOut,
             }),
             Work::Owed { told, after } => self.owed(told, after.as_deref()).await,
+            Work::Again { after } => {
+                let after = account_in(after.as_deref())?;
+                let now = (self.clock)();
+                let page = again(self.svc, self.plans, after.as_ref(), MOST_AGAIN, now).await?;
+                Ok(Did::Again {
+                    accounts: page.accounts,
+                    next: page.next.map(|account| account.to_string()),
+                })
+            }
         }
     }
 
@@ -148,7 +160,7 @@ impl<H: HttpPost, I: HttpPost> Desk<'_, H, I> {
                 ));
             }
         }
-        let after = after.map(str::parse).transpose().map_err(|_| no_number())?;
+        let after = account_in(after)?;
         let page = owed(self.svc, self.plans, after.as_ref(), MOST_PAPERS, now).await?;
         let papers = page
             .drafts
@@ -161,6 +173,10 @@ impl<H: HttpPost, I: HttpPost> Desk<'_, H, I> {
             next: page.next.map(|account| account.to_string()),
         })
     }
+}
+
+fn account_in(text: Option<&str>) -> Result<Option<AccountId>, Response> {
+    text.map(str::parse).transpose().map_err(|_| no_number())
 }
 
 fn no_number() -> Response {

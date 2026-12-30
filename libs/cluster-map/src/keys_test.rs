@@ -213,7 +213,7 @@ fn a_restore_is_signed_for_the_name_that_the_record_has() {
     let policy = Policy::strongest();
     let set = SigSet::from_bytes(&signed_restore(&key), &policy.limits).expect("a set");
     let public = &key.public().0;
-    assert!(sig::verify(&policy, public, "azlin-restore-record-v1", RECORD, &set).is_verified());
+    assert!(sig::verify(&policy, public, "azlin-restore-record-v2", RECORD, &set).is_verified());
 }
 
 /// Three generations, the third from day 10 on. A week after its end somebody finds the key of generation 0 on an old disk: with it he
@@ -282,6 +282,40 @@ fn a_restore_by_the_root_key_or_a_strange_key_is_refused() {
     );
 }
 
+/// The operator locks an account with a map key that the root lets sign orders. RED when a key without that word can do it, when the
+/// signature of one kind of order counts for the other, or when a key that was replaced still orders something.
+#[test]
+fn an_order_counts_only_from_a_key_that_may_sign_orders() {
+    let (key, next) = (map_key(0), map_key(1));
+    let row = |uses: Uses| root().vouch(&key, uses, 0, T0).expect("a vouch");
+    let name = key.public().map_key_id();
+    let lock = b"lock account 7";
+    let signature = key.sign_order(Order::Account, lock).expect("signs");
+    let check = |rows: &[KeyRow], order: Order, now: i64| {
+        trust(rows).check_order(order, &name, lock, &signature, now)
+    };
+    let may = row(Uses::of(&[Use::Orders]));
+    let all_but = row(Uses::of(&[
+        Use::Map,
+        Use::Seeds,
+        Use::Prices,
+        Use::Restores,
+        Use::Skips,
+        Use::Endpoints,
+    ]));
+    let replaced = [may.clone(), vouched(&next, T0)];
+    let may = std::slice::from_ref(&may);
+
+    assert_eq!(check(may, Order::Account, T0), Ok(()));
+    let bad = Err(RestoreSigRefusal::BadSignature { key_gen: 0 });
+    assert_eq!(check(may, Order::KeyRevoke, T0), bad);
+    let not_its_use = Err(RestoreSigRefusal::NotItsUse { key_gen: 0 });
+    assert_eq!(check(&[all_but], Order::Account, T0), not_its_use);
+    let retired = Err(RestoreSigRefusal::RetiredKey { key_gen: 0 });
+    let late = T0 + KEY_OVERLAP_SECS;
+    assert_eq!(check(&replaced, Order::Account, late), retired);
+}
+
 /// The word of the root key as another program would write it: six lines, and the name of what is signed. Whoever changes one of the two
 /// makes every key that a root vouched for a stranger.
 #[test]
@@ -311,7 +345,7 @@ fn the_word_of_the_root_key_is_the_written_one() {
 fn what_a_key_may_sign_has_one_spelling() {
     assert_eq!(
         Uses::ALL.to_string(),
-        "map,seeds,prices,restores,skips,endpoints"
+        "map,seeds,prices,restores,skips,endpoints,orders"
     );
     let two = Uses::of(&[Use::Restores, Use::Seeds]);
     assert_eq!(two.to_string(), "seeds,restores");

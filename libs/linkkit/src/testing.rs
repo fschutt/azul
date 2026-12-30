@@ -25,7 +25,10 @@ use azlin_contract::native::{RequestFrame, Verb};
 use azlin_keys::{Entropy, Epoch, Secret, SpaceId};
 use azlin_linkpass::{register, Record};
 use azlin_links::PublicLinkId;
-use azlin_regbase::{ClientVersion, Features, LeaderTime, MapEpoch, MapHash, MapMark};
+use azlin_regbase::{
+    new_key_suite, ClientVersion, Features, LeaderTime, MapEpoch, MapHash, MapMark, RequestId,
+    SealPublic,
+};
 use azlin_wire::{
     head::Header as _,
     ids::{DeviceToken, LoginId, ObjectName},
@@ -33,17 +36,22 @@ use azlin_wire::{
     refuse::{Forbidden, Refusal, WhyForbidden},
     values::{CredentialBytes, Envelope, GuessesLeft, ReadBytes, ReadLength, Setting, Switch},
     verbs::{
-        AskedLink, Caller, HelloAnswer, HelloBody, HowMuch, LinkFace, LinkKind, LinkLogin,
-        LinkLoginAnswer, LinkOpened, LinkResolve, LinkResolveAnswer, LinkStep, Load, LoginOutcome,
-        LoginStep, NodeLimits, ObjectGet, ObjectGetAnswer, OpenLink, Rights, Wanted,
+        AskedLink, Audience, Caller, HelloAnswer, HelloBody, HowMuch, LinkCreate, LinkFace,
+        LinkKind, LinkLogin, LinkLoginAnswer, LinkOpened, LinkOptions, LinkParts, LinkResolve,
+        LinkResolveAnswer, LinkStep, Load, LoginOutcome, LoginStep, NodeLimits, ObjectGet,
+        ObjectGetAnswer, OpenLink, Wanted,
     },
 };
-use azul_crypto::{hash::blake3_256, pwhash::KdfCost, rng::testing::SeqRng, Policy};
+use azul_crypto::{
+    hash::blake3_256, kem::kem_keygen_from_seed, pwhash::KdfCost, rng::testing::SeqRng, Policy,
+};
 use zeroize::Zeroizing;
 
 use crate::{
     list::{Changed, SharedFile, SharedList, Source, Unpack},
+    make::plain,
     open_key,
+    request::SendTo,
     text::{seal_message, seal_title},
     visit::{Heard, Next, Over, Question, Visit},
     LinkUrl,
@@ -60,7 +68,7 @@ pub const NOON: LeaderTime = LeaderTime::from_secs(1_800_000_000);
 /// The number of the device that [`Storage::drive`] gives.
 pub const DEVICE: DeviceToken = DeviceToken::from_bytes([5; 16]);
 /// These tests are about the way, not about the strength of the hash.
-const CHEAP: KdfCost = KdfCost {
+pub(crate) const CHEAP: KdfCost = KdfCost {
     memory_kib: 64,
     passes: 1,
     lanes: 1,
@@ -237,6 +245,16 @@ pub fn manifest(number: u8) -> ObjectName {
     }
 }
 
+/// The file request number `number`, with a key of its own.
+#[must_use]
+pub fn send_to(number: u8) -> SendTo {
+    let (key, _) = kem_keygen_from_seed(new_key_suite(), &[number; 32]).expect("a key");
+    SendTo {
+        request: RequestId::from_bytes([number; 16]),
+        key: SealPublic::new(key.suite, key.bytes).expect("a public key"),
+    }
+}
+
 /// An answer as it goes over the network.
 pub fn done<A: Answer>(answer: A, body: &[u8]) -> Vec<u8> {
     let mut bytes = Answered::Done(answer).start().expect("an answer");
@@ -314,38 +332,75 @@ impl Storage {
         let title = Setting::Is(seal_title(&key, "Offer", entropy).expect("a title"));
         let message = Setting::Is(seal_message(&key, "Hello Ben", entropy).expect("a message"));
         let envelope = person.map(|_| Envelope::new(vec![1, 2, 3]).expect("an envelope"));
+        let ask = LinkCreate {
+            link: id(),
+            space: SPACE,
+            kind: LinkKind::FolderSnapshot,
+            manifest: manifest(1),
+            options: LinkOptions {
+                title,
+                message,
+                ..plain(Audience::Anyone)
+            },
+            request: Setting::Unset,
+            comments: Setting::Unset,
+        };
+        let list = list.seal(&key, entropy).expect("a list").into_bytes();
+        Storage::holds(ask, made.map(|(record, _)| record), envelope, list, packs)
+    }
+
+    /// The storage after a `link_create` with this question and this body. Its visitor is the first one of the named people.
+    #[must_use]
+    pub fn after(ask: LinkCreate, parts: &LinkParts, list: Vec<u8>, packs: Packs) -> Storage {
+        let password = match &parts.password {
+            Setting::Is(record) => Some(Record::from_bytes(record.as_bytes()).expect("a record")),
+            Setting::Unset => None,
+        };
+        let envelope = parts.wraps.as_slice().first();
+        let envelope = envelope.map(|wrap| wrap.envelope.clone());
+        Storage::holds(ask, password, envelope, list, packs)
+    }
+
+    fn holds(
+        ask: LinkCreate,
+        password: Option<Record>,
+        envelope: Option<Envelope>,
+        list: Vec<u8>,
+        packs: Packs,
+    ) -> Storage {
+        let options = ask.options;
         Storage {
             face: LinkFace {
-                kind: LinkKind::FolderSnapshot,
-                title: title.clone(),
-                message: message.clone(),
-                password: if made.is_some() {
+                kind: ask.kind,
+                title: options.title.clone(),
+                message: options.message.clone(),
+                password: if password.is_some() {
                     Switch::On
                 } else {
                     Switch::Off
                 },
-                app_only: Switch::Off,
-                open_log: Switch::Off,
+                app_only: options.app_only,
+                open_log: options.open_log,
             },
             open: OpenLink {
-                link: id(),
-                space: SPACE,
-                kind: LinkKind::FolderSnapshot,
-                manifest: manifest(1),
+                link: ask.link,
+                space: ask.space,
+                kind: ask.kind,
+                manifest: ask.manifest,
                 credential: credential(1),
                 until: NOON,
-                rights: Rights::Download,
-                watermark: Switch::Off,
-                title,
-                message,
+                rights: options.rights,
+                watermark: options.watermark,
+                title: options.title,
+                message: options.message,
                 key: envelope.map_or(Setting::Unset, Setting::Is),
-                request: Setting::Unset,
-                comments: Setting::Unset,
+                request: ask.request,
+                comments: ask.comments,
             },
-            password: made.map(|(record, _)| record),
+            password,
             proven: false,
             credentials: 0,
-            list: list.seal(&key, entropy).expect("a list").into_bytes(),
+            list,
             packs,
             counts_devices: false,
             says: VecDeque::new(),
@@ -360,6 +415,11 @@ impl Storage {
     #[must_use]
     pub fn link(base: &str) -> LinkUrl {
         LinkUrl::new(base, id(), KEY).expect("a link")
+    }
+
+    /// The link takes files from now on: `to` is sealed as whoever makes a link does it.
+    pub fn takes_files(&mut self, to: &SendTo, entropy: &mut dyn Entropy) {
+        self.open.request = Setting::Is(to.seal(&KEY, entropy).expect("a sealed key"));
     }
 
     /// Answers a question of which it has only the bytes.
@@ -420,7 +480,8 @@ impl Storage {
     }
 
     fn resolve(&mut self, asked: &LinkResolve, over: &Over) -> Vec<u8> {
-        assert_eq!(asked.asked, AskedLink::Id { link: id() });
+        let link = self.open.link;
+        assert_eq!(asked.asked, AskedLink::Id { link });
         self.steps.push(asked.step);
         let plain = |outcome| done(LinkResolveAnswer { outcome }, &[]);
         if let Some(outcome) = self.says.pop_front() {

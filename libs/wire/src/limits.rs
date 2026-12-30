@@ -6,7 +6,7 @@
 use azlin_content::pack::HARD_MAX;
 use azlin_links as links;
 use azlin_merkle::{MAX_LEAVES, MAX_PROOF_HASHES};
-use azlin_sync_node::{HEAD_MAX, HISTORY_PAGE_MAX, READ_PAGE_BYTES, READ_PAGE_MAX, RECORD_MAX};
+use azlin_sync_node::{HEAD_MAX, HISTORY_PAGE_MAX, RECORD_MAX};
 
 const KIB: u32 = 1024;
 const MIB: u64 = 1024 * 1024;
@@ -114,12 +114,13 @@ pub const LOG_ENDS_BODY_MOST: u64 = 4 * MIB;
 /// The logs that a refused new key names, because its table does not have them.
 pub const LOGS_NAMED_MOST: u32 = 1000;
 /// The records in one answer to `log_get`.
-pub const RECORDS_MOST: u32 = READ_PAGE_MAX as u32;
-/// The bytes of such an answer: the page of `azlin_sync_node`, and what CBOR adds to 256 records.
-pub const RECORDS_BODY_MOST: u64 = READ_PAGE_BYTES.get() + 32 * KIB as u64;
+pub const RECORDS_MOST: u32 = 256;
+/// The bytes of such an answer: 1 MiB of records, and what CBOR adds to 256 of them.
+pub const RECORDS_BODY_MOST: u64 = MIB + 32 * KIB as u64;
 
-/// A key wrapped to somebody. In suite 3 a wrap with its signature has about 6 KB.
-pub const ENVELOPE_MOST: u32 = 8 * KIB;
+/// A key wrapped to somebody. In suite 3 a key of a space makes about 6.6 KB with its signature, and the address of a file request, which has a public key
+/// in it, about 8.3 KB. `azlin_keys` has the same number.
+pub const ENVELOPE_MOST: u32 = 10 * KIB;
 /// The wraps in one question or answer.
 pub const ENVELOPES_MOST: u32 = 1000;
 /// The signed bytes of one entry of the chain of a space (`azlin_spaces::PREIMAGE_MAX`), and of the team log (`azlin_teamlog::PREIMAGE_MAX`).

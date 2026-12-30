@@ -1,20 +1,27 @@
 //! Objects that are there: `object_get`, `object_delete`, `object_list`.
 
 use azlin_content::PackName;
-use azlin_registry::sync_rows::{SyncFact, SyncPart, SyncRowKey};
-use azlin_seams::ByteCount;
-use azlin_seams::RestoreEpoch;
+use azlin_registry::dispatch::sync::{read, GivenOrder, OrderDone, OrderSays, OrderWay};
+use azlin_registry::dispatch::sync::{SyncCmd, SyncReply};
+use azlin_seams::{ByteCount, RestoreEpoch};
+use azlin_wire::head::Header as _;
 use azlin_wire::ids::ObjectName;
 use azlin_wire::refuse::Missing;
-use azlin_wire::values::{ReadBytes, ReadLength};
-use azlin_wire::verbs::{HowMuch, ObjectDelete, ObjectGet, ObjectGetAnswer, ObjectList, Wanted};
+use azlin_wire::values::{List, ReadBytes, ReadLength};
+use azlin_wire::verbs::{
+    After, HowMuch, ObjectDelete, ObjectDeleteAnswer, ObjectGet, ObjectGetAnswer, ObjectList,
+    ObjectListAnswer, Objects, Record, Wanted,
+};
 use bytes::Bytes;
 use tokio::sync::mpsc;
 
+use super::allowed::objects::Sought;
+use super::allowed::orders::other_reply;
 use super::allowed::{may, About, Allowed, Asked, Part};
 use super::answer::Refused;
+use super::between::Body;
 use super::mark::Mark;
-use super::reply::{Object, Reply};
+use super::reply::{ours, read as read_body, Object, Reply};
 use super::store::{Moves, Store, Way};
 use crate::s3d::NodeError;
 
@@ -141,17 +148,12 @@ async fn restore<S: Store>(
     number: RestoreEpoch,
 ) -> Result<Reply<S>, Refused> {
     allowed.lets_read()?;
-    let account = allowed.account();
-    let key = SyncRowKey::Of(allowed.space(), SyncPart::Restore(number));
-    let row = allowed.look(move |rows| rows.sync_row(&account, &key));
-    let document = match row.await?.map(|row| row.fact) {
-        Some(SyncFact::Restore(_, row)) => row.document,
-        Some(_) => {
-            log::error!(target: "azlin::native", "azlin/1: something else is in the place of the record of a restore");
-            return Err(Refused::NotReadable);
-        }
-        None => return Err(Refused::Missing(Missing::Restore)),
-    };
+    let (account, space) = (allowed.account(), allowed.space());
+    let record = allowed.look(move |rows| read::restore_document(rows, &account, &space, number));
+    let record = record.await?;
+    let record = record.ok_or(Refused::Missing(Missing::Restore))?;
+    let document = record.encode();
+    let document = document.map_err(|why| ours("the record of a restore", &why))?;
     let whole = document.len() as u64;
     let (from, to) = part_of(ask, whole);
     let answer = answer(
@@ -163,6 +165,60 @@ async fn restore<S: Store>(
     let part = part.and_then(|(from, to)| document.get(from..to));
     let part = part.ok_or(Refused::NotReadable)?;
     Reply::bytes(answer, Bytes::copy_from_slice(part))
+}
+
+/// Deletes objects by a signed order. They are hidden for some days and can come back.
+///
+/// The registry looks at the signature, at the locks and holds, and at what the head still needs, and writes the order into
+/// the log of orders in the same step.
+pub(super) async fn object_delete<S: Store>(
+    allowed: Allowed<S, may::Change>,
+    body: &mut impl Body,
+) -> Result<Reply<S>, Refused> {
+    allowed.may_delete()?;
+    if allowed.deletes_from().is_some() {
+        // somebody came back into the account with a recovery code, and for some days nobody deletes there
+        return Err(Refused::ReadOnly);
+    }
+    let record: Record = read_body(body, Record::MOST).await?;
+    let order = SyncCmd::Order(GivenOrder {
+        account: allowed.account(),
+        space: allowed.space(),
+        way: OrderWay::Delete,
+        record,
+    });
+    match allowed.order(order).await? {
+        SyncReply::Ordered(OrderDone {
+            again,
+            says: OrderSays::Deleted(deletions),
+        }) => Reply::document(
+            ObjectDeleteAnswer { again },
+            "what a delete did",
+            &deletions,
+        ),
+        other => Err(other_reply(&other)),
+    }
+}
+
+/// The objects of a space in the order of their names.
+pub(super) async fn object_list<S: Store>(
+    allowed: Allowed<S, may::Read>,
+    ask: ObjectList,
+) -> Result<Reply<S>, Refused> {
+    let after = match &ask.after {
+        After::Start => None,
+        After::Name { name } => Some(name),
+    };
+    let sought = Sought {
+        class: ask.class,
+        which: ask.which,
+    };
+    let most = usize::try_from(ask.most.get()).unwrap_or(1);
+    let (objects, rest) = allowed.list(sought, after, most).await?;
+    // no more than were asked for
+    let objects = List::new(objects).ok_or(Refused::NotReadable)?;
+    let objects = Objects { objects };
+    Reply::checked(ObjectListAnswer { rest }, "a list of objects", &objects)
 }
 
 /// The next bytes of an object that has some left.
