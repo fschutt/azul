@@ -8,7 +8,11 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use super::{args::Parsed, exit::Failure, perm};
+use super::{
+    args::Parsed,
+    exit::Failure,
+    perm::{self, OpenFile},
+};
 
 /// A snapshot of the environment: the variables this program reads.
 pub type Vars = BTreeMap<String, String>;
@@ -154,15 +158,34 @@ pub fn check_place(vars: &Vars, path: &Path) -> Result<(), Failure> {
     perm::check_the_computers(&system_config_dir(vars), path)
 }
 
+/// Opens a file that this run reads. One that lies in the folder of the computer is refused when somebody who is no administrator can change it: the
+/// run stops and does not go on without the file.
+///
+/// # Errors
+///
+/// As [`OpenFile::open`] and [`OpenFile::check_the_computers`].
+pub fn open_file<'a>(vars: &Vars, path: &'a Path) -> Result<OpenFile<'a>, Failure> {
+    let file = match OpenFile::open(path) {
+        Ok(file) => file,
+        Err(why) => {
+            // Whose file it is tells a person more than that she may not read it.
+            check_place(vars, path)?;
+            return Err(why);
+        }
+    };
+    file.check_the_computers(&system_config_dir(vars))?;
+    Ok(file)
+}
+
 fn load_config(path: &Path, vars: &Vars) -> Result<Vars, Failure> {
-    check_place(vars, path)?;
-    let bytes = perm::read_capped(path, MAX_CONFIG_BYTES)?;
+    let file = open_file(vars, path)?;
+    let bytes = file.read(MAX_CONFIG_BYTES)?;
     let text = String::from_utf8_lossy(&bytes);
     let values = parse_env_file(&text);
     if values.contains_key("AZDRIVE_PING_URL") {
-        perm::check_private(path, "the config file holds a URL that is a secret")?;
+        file.check_private("the config file holds a URL that is a secret")?;
     } else {
-        perm::check_not_writable(path, "the config file")?;
+        file.check_not_writable("the config file")?;
     }
     Ok(values)
 }

@@ -890,8 +890,9 @@ fn report_done(cx: &mut Ctx<'_, '_>, common: &Common, record: &RunRecord, outcom
 }
 
 pub(super) fn read_password(path: &Path) -> Result<Zeroizing<String>, Failure> {
-    perm::check_private(path, "it holds the password")?;
-    let bytes = Zeroizing::new(perm::read_capped(path, PASSWORD_FILE_MAX)?);
+    let file = perm::OpenFile::open(path)?;
+    file.check_private("it holds the password")?;
+    let bytes = Zeroizing::new(file.read(PASSWORD_FILE_MAX)?);
     let text = Zeroizing::new(String::from_utf8(bytes.to_vec()).map_err(|_| {
         Failure::config("password-file-bad", format!("{} is not text", path.display()))
     })?);
@@ -1586,7 +1587,6 @@ pub fn run_job(cx: &mut Ctx<'_, '_>) -> Result<(), Failure> {
             format!("backup run: there is no job file {job}.job in {}", user_jobs.display()),
         ));
     };
-    config::check_place(&cx.settings.vars, &path)?;
     let platform = cx.parts.platform.clone();
     let here = platform.logical(&path);
     let starts_for = StartsFor::of_job(&platform, &here, &config::system_config_dir(&cx.settings.vars));
@@ -1595,8 +1595,9 @@ pub fn run_job(cx: &mut Ctx<'_, '_>) -> Result<(), Failure> {
     started::check_files(&platform, starts_for, own_config.iter().map(PathBuf::as_path))?;
     let bytes = match starts_for {
         StartsFor::Person => {
-            perm::check_not_writable(&path, "it says what runs")?;
-            perm::read_capped(&path, JOB_FILE_MAX)?
+            let file = config::open_file(&cx.settings.vars, &path)?;
+            file.check_not_writable("it says what runs")?;
+            file.read(JOB_FILE_MAX)?
         }
         StartsFor::Job(account) => {
             let file = match only_root::open(&platform, &here, account.own()) {
