@@ -166,7 +166,7 @@ fn made(st: &NewUi, f: &Facts<'_>, app: &RefAny) -> Vec<Dom> {
     if let Some(page) = connect {
         let label = match st.password {
             Password::Asked => "azworkspace-newsite-connect-without",
-            Password::OnTheSheet | Password::Copied => "azworkspace-pageconnect-button",
+            Password::OnTheSheet | Password::Copying | Password::Copied => "azworkspace-pageconnect-button",
         };
         last.push(button(app, label, "workspace-newsite-connect", act(NewAct::Connect(page))));
     }
@@ -182,7 +182,7 @@ fn made(st: &NewUi, f: &Facts<'_>, app: &RefAny) -> Vec<Dom> {
     rows.push(fact("azworkspace-newsite-password", code(password.expose()).with_id("workspace-newsite-made-password")));
     rows.push(match st.password {
         Password::Asked => row(dot(Level::Warn), &t("azworkspace-newsite-password-not-copied")).with_id("workspace-newsite-not-copied"),
-        Password::OnTheSheet | Password::Copied => muted(&t("azworkspace-newsite-password-once")),
+        Password::OnTheSheet | Password::Copying | Password::Copied => muted(&t("azworkspace-newsite-password-once")),
     });
     if leads {
         last.push(button(app, "azworkspace-newsite-open-admin", "workspace-newsite-open-admin", open));
