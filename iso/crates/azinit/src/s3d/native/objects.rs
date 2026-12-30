@@ -1,8 +1,10 @@
 //! Objects that are there: `object_get`, `object_delete`, `object_list`.
 
 use azlin_content::PackName;
-use azlin_registry::dispatch::sync::{read, GivenOrder, OrderDone, OrderSays, OrderWay};
+use azlin_proto::units::ByteSize;
+use azlin_registry::dispatch::sync::{GivenOrder, OrderDone, OrderSays, OrderWay};
 use azlin_registry::dispatch::sync::{SyncCmd, SyncReply};
+use azlin_registry::restore::paper;
 use azlin_seams::{ByteCount, RestoreEpoch};
 use azlin_wire::head::Header as _;
 use azlin_wire::ids::ObjectName;
@@ -126,7 +128,7 @@ pub(super) async fn object_get<S: Store>(
     if length == 0 {
         return Reply::header(answer);
     }
-    let turn = allowed.turn(Way::Out).await?;
+    let turn = allowed.turn(Way::Out, ByteSize::new(length)).await?;
     let mut rest = allowed.bytes(&found, from, to)?;
     let first = first_piece(&mut rest).await?;
     let (bucket, seat) = allowed.leaves()?;
@@ -149,7 +151,8 @@ async fn restore<S: Store>(
 ) -> Result<Reply<S>, Refused> {
     allowed.lets_read()?;
     let (account, space) = (allowed.account(), allowed.space());
-    let record = allowed.look(move |rows| read::restore_document(rows, &account, &space, number));
+    let by = allowed.reads_restores_as();
+    let record = allowed.look(move |rows| paper(rows, &account, &space, number, by));
     let record = record.await?;
     let record = record.ok_or(Refused::Missing(Missing::Restore))?;
     let document = record.encode();

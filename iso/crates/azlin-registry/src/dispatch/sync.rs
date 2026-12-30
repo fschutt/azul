@@ -44,7 +44,7 @@ pub(crate) mod step;
 mod bed;
 
 use azlin_regbase::{AccountId, Again, DeviceId, LeaderTime, MemberId, RecordPlace, SpaceId};
-use azlin_seams::{Hash48, RestoreEpoch};
+use azlin_seams::Hash48;
 use azlin_wire::verbs as wire;
 
 pub use due::{sweep_sync, SyncSwept};
@@ -148,8 +148,6 @@ pub struct RestoreAsOf {
     pub record: wire::SignedRestore,
     /// These keys. The signature of a key that counts no longer makes room for a new one.
     pub keys: Vec<Hash48>,
-    /// The newest restore that the server knows from the signed records of the operator. A registry that came out of a copy does not know that.
-    pub newest: RestoreEpoch,
 }
 
 /// The answers.
@@ -306,6 +304,12 @@ impl Reply for SyncReply {
 #[cfg(test)]
 #[path = "sync/history_test.rs"]
 mod history_test;
+#[cfg(test)]
+#[path = "sync/orders_test.rs"]
+mod orders_test;
+#[cfg(test)]
+#[path = "sync/records_test.rs"]
+mod records_test;
 #[cfg(test)]
 #[path = "sync/rights_test.rs"]
 mod rights_test;

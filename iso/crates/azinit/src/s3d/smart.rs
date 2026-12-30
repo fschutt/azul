@@ -3,10 +3,11 @@
 //! command blocks are built in `azlin_proto::disklife::cdb` and the answers parsed in
 //! `azlin_proto::disklife::parse`; this file only sends them and collects what came back.
 //!
-//! Only a process with `CAP_SYS_RAWIO` and access to `/dev/sd*` may send these commands: init
-//! does (`init::smartd`), s3d reads what init wrote (`s3d::health`). Linux only. A disk behind a
-//! RAID controller's volume, a VM's virtio disk and an NVMe device have no reachable SMART here
-//! and read as "nothing said" with the reason.
+//! Only a process with `CAP_SYS_RAWIO` may send these commands. That is `azinit disk`
+//! (`init::disk_program`): init opens the disk for it, and it has nothing else. What the disk
+//! answers is read there too, and init writes the result down for s3d (`s3d::health`). Linux
+//! only. A disk behind a RAID controller's volume, a VM's virtio disk and an NVMe device have no
+//! reachable SMART here ([`Speaks::of`]).
 #![cfg_attr(
     not(test),
     deny(
@@ -21,15 +22,12 @@
 )]
 
 use std::fs::File;
-use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 
 use azlin_proto::disklife::cdb::{self, Command};
 use azlin_proto::disklife::health::{DiskHealth, Protocol, SelfTests, TestKind, TestOutcome};
 use azlin_proto::disklife::parse::{self, ScsiPages};
-use rustix::fs::OFlags;
 
-use crate::util::safe_fs::open_flags;
 use crate::util::sys_raw::{self, SgResult};
 
 /// How long one reading command may take; a self-test start returns at once but gets longer.
@@ -42,35 +40,42 @@ fn sysfs(path: &str) -> Option<String> {
     (!t.is_empty()).then(|| t.to_string())
 }
 
-/// How the disk `dev` (`sdc`) is reached: ATA SMART when the SCSI layer names it an ATA disk
-/// (a SATA disk on an HBA), SCSI log pages for other SCSI disks, nothing for virtio, NVMe and a
-/// RAID controller's volumes.
-pub fn protocol_of(dev: &str) -> Protocol {
-    if dev.starts_with("vd") || dev.starts_with("xvd") || dev.starts_with("nvme") {
-        return Protocol::None;
-    }
-    let vendor = sysfs(&format!("/sys/block/{dev}/device/vendor")).unwrap_or_default();
-    let model = sysfs(&format!("/sys/block/{dev}/device/model")).unwrap_or_default();
-    if super::inventory::is_raid_volume(&model) || super::inventory::is_raid_volume(&vendor) {
-        return Protocol::None;
-    }
-    match vendor.as_str() {
-        "ATA" => Protocol::Ata,
-        "" => Protocol::None,
-        _ => Protocol::Scsi,
+/// How a disk that has SMART is asked for it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Speaks {
+    /// ATA SMART: the SCSI layer names it an ATA disk (a SATA disk on an HBA).
+    Ata,
+    /// The log pages of SCSI: a SAS disk.
+    Scsi,
+}
+
+impl Speaks {
+    /// What the disk `dev` (`sdc`) speaks. None for virtio, NVMe and a RAID controller's volumes.
+    /// The kernel read the names in /sys when it found the disk; this sends no command.
+    pub fn of(dev: &str) -> Option<Speaks> {
+        if dev.starts_with("vd") || dev.starts_with("xvd") || dev.starts_with("nvme") {
+            return None;
+        }
+        let named = |what: &str| sysfs(&format!("/sys/block/{dev}/device/{what}"));
+        let vendor = named("vendor")?;
+        let model = named("model").unwrap_or_default();
+        if super::inventory::is_raid_volume(&model) || super::inventory::is_raid_volume(&vendor) {
+            return None;
+        }
+        Some(match vendor.as_str() {
+            "ATA" => Speaks::Ata,
+            _ => Speaks::Scsi,
+        })
     }
 }
 
-/// Opens `/dev/<dev>` for commands. `dev` is a kernel name, never a path.
-fn open(dev: &str) -> Result<File, String> {
-    if dev.is_empty() || dev.contains('/') || dev.contains("..") {
-        return Err(format!("{dev:?} is not a disk's name"));
+impl From<Speaks> for Protocol {
+    fn from(speaks: Speaks) -> Protocol {
+        match speaks {
+            Speaks::Ata => Protocol::Ata,
+            Speaks::Scsi => Protocol::Scsi,
+        }
     }
-    std::fs::OpenOptions::new()
-        .read(true)
-        .custom_flags(open_flags(OFlags::NONBLOCK))
-        .open(format!("/dev/{dev}"))
-        .map_err(|e| format!("/dev/{dev}: {e}"))
 }
 
 /// Sends one command. `data` receives up to 512 bytes when the command reads data.
@@ -118,38 +123,17 @@ fn failure(r: &SgResult, sense: &[u8]) -> String {
     )
 }
 
-/// Reads one data disk: its identity, its counters, its self-tests. What fails is named in
-/// `error`; what was read stays.
-pub fn read_health(
-    label: &str,
-    dev: &str,
-    now: azlin_proto::units::UnixSecs<azlin_proto::units::NodeClock>,
-) -> DiskHealth {
+/// Asks the open disk for its identity, its counters and its self-tests. What fails is named in
+/// `error`; what was read stays. Whose disk it is and when this was, the caller writes in.
+pub fn health_of(disk: &File, speaks: Speaks) -> DiskHealth {
     let mut h = DiskHealth {
-        label: label.to_string(),
-        dev: dev.to_string(),
-        at: now.get(),
-        protocol: protocol_of(dev),
+        protocol: speaks.into(),
         ..DiskHealth::default()
     };
-    if h.protocol == Protocol::None {
-        h.error = Some(format!(
-            "{dev} has no SMART the node can reach (a RAID volume, virtio or NVMe); a controller must be in HBA mode"
-        ));
-        return h;
-    }
-    let f = match open(dev) {
-        Ok(f) => f,
-        Err(e) => {
-            h.error = Some(e);
-            return h;
-        }
-    };
     let mut errors = Vec::new();
-    match h.protocol {
-        Protocol::Ata => read_ata(&f, &mut h, &mut errors),
-        Protocol::Scsi => read_scsi(&f, &mut h, &mut errors),
-        Protocol::None => {}
+    match speaks {
+        Speaks::Ata => read_ata(disk, &mut h, &mut errors),
+        Speaks::Scsi => read_scsi(disk, &mut h, &mut errors),
     }
     if !errors.is_empty() {
         h.error = Some(errors.join("; "));
@@ -262,16 +246,14 @@ fn read_defects(f: &File) -> Option<Vec<u8>> {
     (r.good() || (r.delivered() && recovered)).then(|| filled(&data, &r).to_vec())
 }
 
-/// Starts a background self-test of `kind` on `dev`, or aborts the running one (`None`).
-pub fn self_test(dev: &str, kind: Option<TestKind>) -> Result<(), String> {
-    let protocol = protocol_of(dev);
-    let f = open(dev)?;
+/// Starts a background self-test of `kind` on the open disk, or aborts the running one (`None`).
+pub fn self_test_of(disk: &File, speaks: Speaks, kind: Option<TestKind>) -> Result<(), String> {
     let mut data = [0u8; 512];
     let mut sense = [0u8; 32];
-    match protocol {
-        Protocol::Ata => {
+    match speaks {
+        Speaks::Ata => {
             let r = send(
-                &f,
+                disk,
                 &cdb::ata_self_test(kind),
                 &mut data,
                 &mut sense,
@@ -283,11 +265,10 @@ pub fn self_test(dev: &str, kind: Option<TestKind>) -> Result<(), String> {
                     failure(&r, &sense)
                 ));
             }
-            Ok(())
         }
-        Protocol::Scsi => {
+        Speaks::Scsi => {
             let r = send(
-                &f,
+                disk,
                 &cdb::scsi_self_test(kind),
                 &mut data,
                 &mut sense,
@@ -299,10 +280,9 @@ pub fn self_test(dev: &str, kind: Option<TestKind>) -> Result<(), String> {
                     failure(&r, &sense)
                 ));
             }
-            Ok(())
         }
-        Protocol::None => Err(format!("{dev} has no self-tests the node can reach")),
     }
+    Ok(())
 }
 
 /// The disk behind a mounted data directory, from `/proc/self/mountinfo` (partition -> whole disk).
@@ -327,12 +307,6 @@ pub fn device_for_mount(dir: &Path) -> Option<PathBuf> {
         }
     }
     let src = best?.1;
-    let name = src.trim_start_matches("/dev/");
-    let whole = if name.starts_with("nvme") {
-        name.split('p').next().unwrap_or(name).to_string()
-    } else {
-        name.trim_end_matches(|c: char| c.is_ascii_digit())
-            .to_string()
-    };
+    let whole = super::inventory::whole_disk(src.trim_start_matches("/dev/"));
     Some(PathBuf::from(format!("/dev/{whole}")))
 }

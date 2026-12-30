@@ -20,11 +20,15 @@
 //! | `Change`, `Append` | whoever reads and writes there |
 //! | `Manage` | whoever manages it; for a link also whoever made it |
 //! | `Drop` | whoever has the address of a file request |
-//! | `Signed` | somebody known; the signature in the body decides the rest |
+//! | `Signed` | somebody known who has any right there; the signature in the body decides the rest |
 //! | `OwnUpload` | somebody known; the server's list of uploads decides the rest |
-//! | `OtherNode`, `Service` | whoever showed that key over the connection |
-//! | `Joining` | whoever names an open invitation, or an account that has not begun |
+//! | `OtherNode` | whoever showed the key of a server over the connection |
+//! | `Service` | whoever brings a paper of the payments service or the operator: its signature is checked in the order |
+//! | `Joining` | whoever names an invitation into an account, one to open an account, or an account that somebody has paid for |
 //! | `Recovering` | whoever came back with a printed code or two contacts, for ten minutes |
+//!
+//! Two lists of a space are read by the owners and admins of its account too, also when they are not
+//! in the space: who is in it, and what was ordered there.
 //!
 //! Links and file requests have rules of their own, in [`shares`].
 //!
@@ -33,6 +37,7 @@
 
 pub mod shares;
 
+use std::cell::Cell;
 use std::sync::Arc;
 
 use azlin_contract::native::Right;
@@ -41,6 +46,7 @@ use azlin_creds::{AppPerms, Scope, ScopedOp, Scopes};
 use azlin_regbase::{
     AccountId, AccountRole, DayStart, LeaderTime, MemberId, MemberKind, Place, SpaceId,
 };
+use azlin_seams::Hash48;
 use azlin_spaces::{union, Caps, Grantee, SpaceRow};
 use azlin_teamlog::{DeviceState as TeamDevice, MemberState as TeamMember, TeamState};
 use azlin_wire::refuse::WhatRevoked;
@@ -49,6 +55,7 @@ use super::asked::{About, Asker, Known, May, Places, Reach, Whether, Yes};
 use super::{account, rows, NoRow};
 use crate::dispatch::team_log::{team_now, NoTeam, TeamStates};
 use crate::entries::{EntryKey, LogOf};
+use crate::erase_rows::{kept, open_to, OpenTo, Owner};
 use crate::error::StoreError;
 use crate::rows::{DeviceState, MemberState, RevocationSubject};
 use crate::space_rows::{SpaceFact, SpacePart, SpaceRowKey};
@@ -71,6 +78,7 @@ pub fn may<R: RegistryRead + ?Sized>(
         view: &view,
         teams,
         now,
+        open: Cell::new(None),
     };
     match look.answer(whether) {
         Ok(yes) => Ok(May::Yes(yes)),
@@ -148,6 +156,9 @@ enum Needs {
     /// Reading and writing: whoever makes a new state has to know the old one.
     Changing,
     Managing,
+    /// Managing a link into the space. A link is no file: it still opens when the space is archived,
+    /// so somebody has to be able to end it.
+    ManagingItsLinks,
 }
 
 impl Needs {
@@ -156,7 +167,7 @@ impl Needs {
             Needs::Anything => !caps.is_empty(),
             Needs::Reading => caps.can_read(),
             Needs::Changing => caps.can_make_entries(),
-            Needs::Managing => caps.can_manage(),
+            Needs::Managing | Needs::ManagingItsLinks => caps.can_manage(),
         }
     }
 
@@ -169,7 +180,7 @@ impl Needs {
                 .any(allows),
             Needs::Reading => allows(AppPerms::READ),
             Needs::Changing => allows(AppPerms::READ.union(AppPerms::WRITE)),
-            Needs::Managing => allows(AppPerms::MANAGE),
+            Needs::Managing | Needs::ManagingItsLinks => allows(AppPerms::MANAGE),
         }
     }
 }
@@ -220,6 +231,9 @@ struct Look<'a> {
     view: &'a dyn RegistryRead,
     teams: &'a dyn TeamStates,
     now: LeaderTime,
+    /// What was read last about an erased account. The space mostly belongs to the account of whoever
+    /// asks, and then the same three rows are not read twice.
+    open: Cell<Option<(AccountId, OpenTo)>>,
 }
 
 impl Look<'_> {
@@ -231,13 +245,16 @@ impl Look<'_> {
             places: Places::default(),
         };
         let known = match (whether.right, &whether.asker) {
-            (Right::Anybody, _)
-            | (Right::OtherNode, Asker::OtherNode)
-            | (Right::Service, Asker::Service(_)) => return Ok(nobody),
+            // A paper proves itself, whoever brings it.
+            (Right::Anybody | Right::Service, _) | (Right::OtherNode, Asker::OtherNode) => {
+                return Ok(nobody)
+            }
             (Right::Drop, _) => return self.sends_to(about),
             (Right::Joining, _) => return self.joining(about),
             // Known or not, he has not shown that key.
-            (Right::OtherNode | Right::Service, _) => return Err(No::Is(May::Smaller)),
+            (Right::OtherNode, Asker::Known(_) | Asker::Stranger) => {
+                return Err(No::Is(May::Smaller))
+            }
             (
                 Right::Own
                 | Right::Member
@@ -262,7 +279,7 @@ impl Look<'_> {
                 | Right::Signed
                 | Right::OwnUpload
                 | Right::Recovering,
-                Asker::Stranger | Asker::Service(_) | Asker::OtherNode,
+                Asker::Stranger | Asker::OtherNode,
             ) => return Err(No::Is(May::Smaller)),
         };
         let caller = self.caller(known)?;
@@ -282,11 +299,40 @@ impl Look<'_> {
                 None => Ok(caller.at_home()),
                 Some(space) => self.in_space(&caller, space, Needs::Anything),
             },
-            (Right::Signed, With::Device | With::App(_)) => match self.space_of(about)? {
-                None => Ok(caller.at_home()),
-                Some(space) => self.signs_in(&caller, space),
+            (Right::Signed, With::Device | With::App(_)) => match about {
+                About::NewSpace(space) => self.begins(&caller, *space),
+                About::Account
+                | About::Space(_)
+                | About::Object(_, _)
+                | About::Part(_, _, _)
+                | About::Log(_, _)
+                | About::Members(_)
+                | About::Orders(_)
+                | About::Upload(_)
+                | About::Request(_)
+                | About::Link(_)
+                | About::Invitation { .. }
+                | About::NewAccount { .. } => match self.space_of(about)? {
+                    None => Ok(caller.at_home()),
+                    Some(space) => self.signs_in(&caller, space),
+                },
             },
-            (Right::Read | Right::Open, With::Device | With::App(_)) => {
+            (Right::Read, With::Device | With::App(_)) => match about {
+                About::Members(space) => self.oversees(&caller, *space, Needs::Reading),
+                About::Account
+                | About::Space(_)
+                | About::Object(_, _)
+                | About::Part(_, _, _)
+                | About::Log(_, _)
+                | About::Orders(_)
+                | About::NewSpace(_)
+                | About::Upload(_)
+                | About::Request(_)
+                | About::Link(_)
+                | About::Invitation { .. }
+                | About::NewAccount { .. } => self.named(&caller, about, Needs::Reading),
+            },
+            (Right::Open, With::Device | With::App(_)) => {
                 self.named(&caller, about, Needs::Reading)
             }
             (Right::Change | Right::Append, With::Device | With::App(_)) => {
@@ -294,15 +340,18 @@ impl Look<'_> {
             }
             (Right::Manage, With::Device | With::App(_)) => match about {
                 About::Link(link) => self.manages_link(&caller, link),
+                About::Orders(space) => self.oversees(&caller, *space, Needs::Managing),
                 About::Account
                 | About::Space(_)
                 | About::Object(_, _)
                 | About::Part(_, _, _)
                 | About::Log(_, _)
+                | About::Members(_)
+                | About::NewSpace(_)
                 | About::Upload(_)
                 | About::Request(_)
                 | About::Invitation { .. }
-                | About::NewAccount(_) => self.named(&caller, about, Needs::Managing),
+                | About::NewAccount { .. } => self.named(&caller, about, Needs::Managing),
             },
             // these were answered before anybody looked who asks
             (
@@ -310,6 +359,18 @@ impl Look<'_> {
                 With::Device | With::App(_),
             ) => Err(No::Is(May::Smaller)),
         }
+    }
+
+    /// What of an account is still open to people, when somebody has deleted it.
+    fn open_to(&self, account: AccountId) -> Result<OpenTo, No> {
+        if let Some((of, open)) = self.open.get() {
+            if of == account {
+                return Ok(open);
+            }
+        }
+        let open = open_to(&self.view, account)?;
+        self.open.set(Some((account, open)));
+        Ok(open)
     }
 
     // ---- who asks ----
@@ -322,6 +383,12 @@ impl Look<'_> {
             return Err(No::Is(May::Expired));
         }
         let with = with(known)?;
+        match self.open_to(who.account)? {
+            // Whose account has spaces that stay, still reads them.
+            OpenTo::All | OpenTo::KeptSpaces => {}
+            // The answer to `session_refresh` says that the account is gone.
+            OpenTo::Nobody => return Err(No::Is(May::Expired)),
+        }
         // First how far this server has read. Without that, somebody who was let in a second ago
         // would hear "there is no such person".
         let team = self.team(&who.account)?.ok_or(No::Is(May::Behind))?;
@@ -372,15 +439,21 @@ impl Look<'_> {
         }
         let role = member.role;
         if let Some(id) = &who.device {
-            if let Some(TeamDevice::Revoked) = team.device(id).map(|device| device.state) {
-                return revoked(WhatRevoked::Device);
+            let in_the_log = team.device(id).ok_or(No::Is(May::Never))?;
+            let row = rows::device(&self.view, &who.account, &who.member, id)?;
+            for state in [device_in_the_row(&in_the_log.state), row.state] {
+                match state {
+                    DeviceState::Active => {}
+                    DeviceState::Revoked => return revoked(WhatRevoked::Device),
+                    // Its credential was given out after the wait. So this server has not read as
+                    // far, or its clock is behind.
+                    DeviceState::Pending => return Err(No::Is(May::Behind)),
+                }
             }
-            let device = rows::device(&self.view, &who.account, &who.member, id)?;
-            match device.state {
-                DeviceState::Active => {}
-                DeviceState::Revoked => return revoked(WhatRevoked::Device),
-                // Its credential was given out after the wait, so this row is older than that.
-                DeviceState::Pending => return Err(No::Is(May::Behind)),
+            // The answer with this credential never came to the device, and it has asked again since. So
+            // whoever has it took it from somewhere else.
+            if row.is_lost(&known.nonce) {
+                return Err(No::Is(May::Expired));
             }
         }
         match (row.kind, &with, &row.app) {
@@ -452,18 +525,23 @@ impl Look<'_> {
 
     // ---- what it is about ----
 
-    /// The space that the question is about, if it is about one.
+    /// The space that the question is about. `None`: it is about whoever asks.
     fn space_of(&self, about: &About) -> Result<Option<SpaceId>, No> {
         match about {
             About::Space(space)
             | About::Object(space, _)
             | About::Part(space, _, _)
-            | About::Log(space, _) => Ok(Some(*space)),
+            | About::Log(space, _)
+            | About::Members(space)
+            | About::Orders(space) => Ok(Some(*space)),
             About::Request(request) => self.space_of_request(request).map(Some),
             About::Link(link) => self.space_of_link(link).map(Some),
-            About::Account | About::Upload(_) | About::Invitation { .. } | About::NewAccount(_) => {
-                Ok(None)
-            }
+            About::Account => Ok(None),
+            // each of these has one right, and another place that answers for it
+            About::Upload(_)
+            | About::NewSpace(_)
+            | About::Invitation { .. }
+            | About::NewAccount { .. } => Err(No::Is(May::Smaller)),
         }
     }
 
@@ -482,11 +560,29 @@ impl Look<'_> {
         self.by_grants(caller, &row, needs)
     }
 
+    /// Whether somebody still reads in a space of this account. Its rows go away while the account is
+    /// erased, so this is asked before they are read.
+    ///
+    /// Example: Anna has deleted her account, and a court wants her to keep "contracts". Bob can still
+    /// read there. Everything else of hers sounds to him as if it had never been.
+    fn is_open(&self, account: AccountId, space: SpaceId) -> Result<bool, No> {
+        Ok(match self.open_to(account)? {
+            OpenTo::All => true,
+            OpenTo::KeptSpaces => kept(&self.view, account, space)?.is_some(),
+            OpenTo::Nobody => false,
+        })
+    }
+
     /// The space as it is now. `None`: nobody has made one with this number.
     fn space(&self, space: SpaceId) -> Result<Option<SpaceRow>, No> {
-        let Some(owner) = self.view.space_owner(&space)? else {
+        let owner = self.view.space_owner(&space)?;
+        // One of an erased account is no space any more.
+        let Some(owner) = owner.and_then(Owner::account) else {
             return Ok(None);
         };
+        if !self.is_open(owner, space)? {
+            return Err(No::Is(May::Never));
+        }
         let key = SpaceRowKey::Of(space, SpacePart::Now);
         let row = self.view.space_row(&owner, &key)?;
         match row.map(|row| row.fact) {
@@ -517,10 +613,7 @@ impl Look<'_> {
         let (mut caps, had_one) = self.grants(space, names)?;
         // An archived space is read and never changed. `azlin_spaces::access` says the same about
         // a whole member list, and a test compares the two.
-        if space
-            .archived_at
-            .is_some_and(|archived| archived <= self.now)
-        {
+        if self.is_archived(space) && !matches!(needs, Needs::ManagingItsLinks) {
             caps = caps.intersect(Caps::READ);
         }
         if caps.is_empty() {
@@ -537,6 +630,12 @@ impl Look<'_> {
         } else {
             Err(No::Is(May::Smaller))
         }
+    }
+
+    fn is_archived(&self, space: &SpaceRow) -> bool {
+        space
+            .archived_at
+            .is_some_and(|archived| archived <= self.now)
     }
 
     /// What the grants for these names give together, and whether there is one at all, an ended one
@@ -581,10 +680,38 @@ impl Look<'_> {
     /// Whether somebody may send a signed entry about this space at all. Which entry he may sign
     /// says the table of the member list, when the body is there.
     fn signs_in(&self, caller: &Caller<'_>, space: SpaceId) -> Result<Yes, No> {
-        let Some(row) = self.space(space)? else {
-            // the first entry of a new space comes this way
-            return Ok(caller.at_home());
+        self.oversees(caller, space, Needs::Anything)
+    }
+
+    /// The first entry of a new space.
+    ///
+    /// When the answer gets lost, the device sends the entry again, and then the space is there. It
+    /// counts like any other entry about a space of his: the order finds it in its place and says so.
+    fn begins(&self, caller: &Caller<'_>, space: SpaceId) -> Result<Yes, No> {
+        if self.space(space)?.is_some() {
+            return self.signs_in(caller, space);
+        }
+        let reaches = match &caller.with {
+            With::Device => true,
+            With::App(scopes) => Needs::Anything.within(scopes, space),
+            With::Link(_) | With::ComingBack => false,
         };
+        if !reaches {
+            return Err(No::Is(May::Smaller));
+        }
+        Ok(Yes {
+            space: Some(space),
+            ..caller.at_home()
+        })
+    }
+
+    /// A right in a space that the owners and admins of its account have as well, also when they are
+    /// not in the space. It is for its signed lists only.
+    ///
+    /// Example: Bob has left the company, and he was the only manager of "sales". Anna owns the
+    /// account and was never in "sales". She reads who is in it, and takes Bob out.
+    fn oversees(&self, caller: &Caller<'_>, space: SpaceId, needs: Needs) -> Result<Yes, No> {
+        let row = self.space(space)?.ok_or(No::Is(May::Never))?;
         let leads = match caller.role {
             AccountRole::Owner | AccountRole::Admin => true,
             AccountRole::GroupAdmin
@@ -592,24 +719,29 @@ impl Look<'_> {
             | AccountRole::Member
             | AccountRole::Guest => false,
         };
-        // An owner or an admin takes somebody out of a space of the account that he is not in
-        // himself.
         let at_home = row.account == caller.known.who.account;
+        // An app has what its grants say, also the app of an owner.
         if leads && at_home && matches!(caller.with, With::Device) {
             return Ok(caller.about(&row));
         }
-        self.by_grants(caller, &row, Needs::Anything)
+        self.by_grants(caller, &row, needs)
     }
 
     // ---- without a credential ----
 
-    /// Somebody who is not in an account yet.
+    /// Somebody who is not in an account yet, or who does not know that he is: the answer to his
+    /// first entry can get lost. Then he sends it again, hears yes here, and the order finds the entry
+    /// in its place and says that it stands there. So this yes only lets the body be read. Another
+    /// first entry is refused by the order.
     fn joining(&self, about: &About) -> Result<Yes, No> {
         match about {
             About::Invitation { account, member } => self.invited(account, member),
-            About::NewAccount(account) => {
-                if self.view.log_end(account, &LogOf::Team)?.is_some() {
-                    return Err(No::Is(May::Ended));
+            // Without this question every number that somebody draws would open the door.
+            About::NewAccount { account, voucher } => {
+                self.takes_somebody_in(account)?;
+                let paid = self.view.account(account)?.is_some();
+                if !paid && !self.invited_to_open(account, voucher.as_ref())? {
+                    return Err(No::Is(May::Never));
                 }
                 Ok(Yes {
                     owner: Some(*account),
@@ -622,28 +754,56 @@ impl Look<'_> {
             | About::Object(_, _)
             | About::Part(_, _, _)
             | About::Log(_, _)
+            | About::Members(_)
+            | About::Orders(_)
+            | About::NewSpace(_)
             | About::Upload(_)
             | About::Request(_)
             | About::Link(_) => Err(No::Is(May::Smaller)),
         }
     }
 
-    fn invited(&self, account: &AccountId, member: &MemberId) -> Result<Yes, No> {
-        let row = rows::member(&self.view, account, member)?;
-        match row.state {
-            MemberState::Invited => {}
-            // somebody has used it
-            MemberState::Pending
-            | MemberState::Active
-            | MemberState::Suspended
-            | MemberState::Removed => return Err(No::Is(May::Ended)),
+    /// Whether the operator has invited somebody to open an account, and nobody has done it yet.
+    /// The order looks at the paper itself again: here it only has to be there.
+    fn invited_to_open(&self, account: &AccountId, voucher: Option<&Hash48>) -> Result<bool, No> {
+        let Some(hash) = voucher else {
+            return Ok(false);
+        };
+        let Some(invitation) = self.view.invitation(hash)? else {
+            return Ok(false);
+        };
+        let free = match invitation.used_by {
+            None => true,
+            Some(by) => by == *account,
+        };
+        Ok(free && DayStart::of(self.now) < invitation.over_from)
+    }
+
+    /// An account that is erased takes nobody in, not even when somebody pays for it again.
+    fn takes_somebody_in(&self, account: &AccountId) -> Result<(), No> {
+        match self.open_to(*account)? {
+            OpenTo::All => Ok(()),
+            OpenTo::KeptSpaces | OpenTo::Nobody => Err(No::Is(May::Never)),
         }
-        let team = self.team(account)?;
+    }
+
+    fn invited(&self, account: &AccountId, member: &MemberId) -> Result<Yes, No> {
+        self.takes_somebody_in(account)?;
+        let row = rows::member(&self.view, account, member)?;
+        let team = self.team(account)?.ok_or(No::Is(May::Never))?;
+        let in_the_log = team.member(member).ok_or(No::Is(May::Never))?;
+        // the stricter one counts, as with everybody else
+        for state in [in_the_row(in_the_log.state), row.state] {
+            match state {
+                MemberState::Invited | MemberState::Pending | MemberState::Active => {}
+                MemberState::Suspended | MemberState::Removed => return Err(No::Is(May::Ended)),
+            }
+        }
         Ok(Yes {
             owner: Some(*account),
             space: None,
             places: Places {
-                team: team.as_deref().and_then(team_place),
+                team: team_place(&team),
                 space: None,
             },
         })
@@ -658,6 +818,15 @@ const fn in_the_row(state: TeamMember) -> MemberState {
         TeamMember::Active => MemberState::Active,
         TeamMember::Suspended => MemberState::Suspended,
         TeamMember::Removed => MemberState::Removed,
+    }
+}
+
+/// The same for a device.
+const fn device_in_the_row(state: &TeamDevice) -> DeviceState {
+    match state {
+        TeamDevice::Pending { .. } => DeviceState::Pending,
+        TeamDevice::Active => DeviceState::Active,
+        TeamDevice::Revoked => DeviceState::Revoked,
     }
 }
 

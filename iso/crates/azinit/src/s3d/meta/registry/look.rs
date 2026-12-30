@@ -8,6 +8,7 @@ use std::time::Duration;
 
 use azlin_regbase::LeaderTime;
 use azlin_registry::check::{may, May, Whether, Yes};
+use azlin_registry::dispatch::Checks;
 use azlin_registry::{RegistryRead, StoreError};
 
 use super::super::db::{MetaDb, MetaError};
@@ -38,17 +39,30 @@ pub async fn look_as<T: Send + 'static>(
     now: LeaderTime,
     rows: impl FnOnce(&dyn RegistryRead) -> Result<T, StoreError> + Send + 'static,
 ) -> Result<Looked<T>, MetaError> {
-    sm.read(move |db| {
-        let teams = db.checker.teams();
-        in_one_state(db, |view| match may(view, teams, &whether, now)? {
-            May::Yes(yes) => Ok(Looked::Rows(yes, rows(view)?)),
+    look_as_with(sm, whether, now, move |view, _| rows(view)).await
+}
+
+/// The same, with the teams and the member lists that this server has in its memory. Without them each question about a
+/// list would read all of its entries again.
+///
+/// # Errors
+/// See [`look_as`].
+pub async fn look_as_with<T: Send + 'static>(
+    sm: &StateMachine,
+    whether: Whether,
+    now: LeaderTime,
+    rows: impl FnOnce(&dyn RegistryRead, &Checks<'_>) -> Result<T, StoreError> + Send + 'static,
+) -> Result<Looked<T>, MetaError> {
+    look_with(sm, move |view, checks| {
+        match may(view, checks.teams, &whether, now)? {
+            May::Yes(yes) => Ok(Looked::Rows(yes, rows(view, checks)?)),
             no @ (May::Never
             | May::Smaller
             | May::Ended
             | May::Behind
             | May::Expired
             | May::Revoked(_)) => Ok(Looked::MayNot(no)),
-        })
+        }
     })
     .await
 }
@@ -90,7 +104,19 @@ pub async fn look<T: Send + 'static>(
     sm: &StateMachine,
     rows: impl FnOnce(&dyn RegistryRead) -> Result<T, StoreError> + Send + 'static,
 ) -> Result<T, MetaError> {
-    sm.read(move |db| in_one_state(db, rows)).await
+    look_with(sm, move |view, _| rows(view)).await
+}
+
+/// The same, with the teams and the member lists that this server has in its memory.
+///
+/// # Errors
+/// See [`look`].
+pub async fn look_with<T: Send + 'static>(
+    sm: &StateMachine,
+    rows: impl FnOnce(&dyn RegistryRead, &Checks<'_>) -> Result<T, StoreError> + Send + 'static,
+) -> Result<T, MetaError> {
+    sm.read(move |db| in_one_state(db, |view| rows(view, &db.checker.checks())))
+        .await
 }
 
 /// Whose signed maps this server's copy of the registry takes.

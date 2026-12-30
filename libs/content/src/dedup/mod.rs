@@ -164,7 +164,7 @@ struct Own {
 pub enum OnTop {
     /// This goes into the entry.
     Ready {
-        /// The index of the entry.
+        /// The index of the entry. [`ChunkIndex::for_entry`] says which objects of it are written.
         index: Box<ChunkIndex>,
         /// Which packs the files need from now on.
         change: PackChange,
@@ -462,6 +462,7 @@ impl Work {
             change = index
                 .write_entry(at, &add, &BTreeSet::new(), &BTreeSet::new())
                 .map_err(NotOnTop::NotAdded)?;
+            index.divide();
         }
         // Each chunk that a new file names has a place on which this device relies. Of the others it does not know
         // one, and the false place may be the only one that the index has. That is left for the device that needs it.

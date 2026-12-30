@@ -1,17 +1,18 @@
 //! Helpers the test files share: typed ids and stamps, a table-driven registry (`SpaceAccess`), signed
-//! log records over `FakeScheme`, restore requests and verified restore records (the witnesses), and
-//! the compile-time proofs of what a type is NOT.
+//! log records over `FakeScheme` and an honest server that numbers them, restore requests and verified restore
+//! records (the witnesses), and the compile-time proofs of what a type is NOT.
 //!
 //! The signed bytes of a restore request and of a restore record are the TEST's own (a fixed layout
 //! under a test domain): the real ones are S43's and the glue's, and this crate never builds them.
 #![allow(dead_code)]
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 use std::num::NonZeroU64;
 
 use azlin_chain::{
     verify_record, ChainId, Head, Home, LogEnd, Position, RestoreNotice, RestoreRecord, RestoreRow,
-    RestoreRows, RestoreSig, RestoreSigVerifier, RestoreSigner, StrictTrust, VerifiedRestore,
+    RestoreRows, RestoreSig, RestoreSigVerifier, RestoreSigner, Restores, StrictTrust,
+    VerifiedRestore,
 };
 use azlin_regbase::{LogName, Place, RecordNumber, RecordPlace, SignerId};
 use azlin_seams::{
@@ -19,8 +20,8 @@ use azlin_seams::{
     MemberId, RestoreEpoch, SigAlg, SignatureVerifier, SpaceId, Stamp, UnixTime, VerifyError,
 };
 use azlin_sync_node::{
-    AppendLog, BeforeRecord, DeviceAuthor, HeadRegister, HeadValue, LockTerm, LogId, RecordAuthor,
-    RecordRefused, RecordText, Requester, RestoreAuth, RestoreRequest, RestoreRequestVerifier,
+    BeforeRecord, DeviceAuthor, HeadRegister, HeadValue, LockTerm, LogId, LoggedRecord,
+    RecordAuthor, RecordText, Requester, RestoreAuth, RestoreRequest, RestoreRequestVerifier,
     SignedRecord, SpaceAccess, Version, What, WhichLog,
 };
 
@@ -104,46 +105,11 @@ pub fn fill(register: &mut HeadRegister, texts: &[&str]) {
 #[derive(Default)]
 pub struct FakeAccess {
     pub readers: BTreeSet<(DeviceId, SpaceId)>,
-    pub writers: BTreeSet<(DeviceId, SpaceId)>,
-    pub keys: BTreeMap<DeviceId, KeyId>,
-}
-
-impl FakeAccess {
-    /// Devices `devices` may read and append to `space_n`, each with its fake key.
-    pub fn open(space_n: u8, devices: &[u8]) -> FakeAccess {
-        let mut access = FakeAccess::default();
-        for n in devices {
-            access.readers.insert((device(*n), space(space_n)));
-            access.writers.insert((device(*n), space(space_n)));
-            access.keys.insert(device(*n), device_key(*n));
-        }
-        access
-    }
 }
 
 impl SpaceAccess for FakeAccess {
     fn may_head_get(&self, device: DeviceId, space: SpaceId) -> bool {
         self.readers.contains(&(device, space))
-    }
-
-    fn check_record(&self, record: &SignedRecord) -> Result<(), RecordRefused> {
-        let text = record.text();
-        let RecordAuthor::Device(author) = &text.author else {
-            return Err(RecordRefused::NotAllowed);
-        };
-        let key = self
-            .keys
-            .get(&author.device)
-            .filter(|_| self.writers.contains(&(author.device, text.space)))
-            .ok_or(RecordRefused::NotAllowed)?;
-        FakeScheme
-            .verify(
-                SigAlg::Ed25519,
-                &FakeScheme::public_key(key),
-                &record.signed_bytes(),
-                record.signatures(),
-            )
-            .map_err(RecordRefused::BadSignature)
     }
 }
 
@@ -171,6 +137,7 @@ pub fn author(n: u8) -> RecordAuthor {
             space_chain: list_place(7, 0xC1),
             team_log: list_place(9, 0xC2),
         },
+        key_epoch: Epoch::FIRST,
     })
 }
 
@@ -179,7 +146,6 @@ pub fn text(log: LogId, device_n: u8, before: BeforeRecord, what: What) -> Recor
         space: log.space,
         log: log.log,
         author: author(device_n),
-        key_epoch: Epoch::FIRST,
         before,
         what,
     }
@@ -202,11 +168,6 @@ pub fn signed(text: RecordText) -> SignedRecord {
     SignedRecord::read(unsigned.text_bytes(), signature, Vec::new()).expect("the same text")
 }
 
-/// What stands before the next record of a log, for an author who has read everything.
-pub fn before(log: &AppendLog) -> BeforeRecord {
-    after(log.end())
-}
-
 pub fn after(place: Option<RecordPlace>) -> BeforeRecord {
     match place {
         Some(place) => BeforeRecord::At { place },
@@ -214,9 +175,101 @@ pub fn after(place: Option<RecordPlace>) -> BeforeRecord {
     }
 }
 
-/// The next message of the device `device_n` in this log. It has read everything.
-pub fn says(log: &AppendLog, device_n: u8, sealed: &[u8]) -> SignedRecord {
-    signed(text(log.id(), device_n, before(log), message(sealed)))
+/// A log on an honest server. It gives each record its number and its running hash. The numbers are counted here
+/// by hand, and not by the function that the library has for it.
+#[derive(Clone)]
+pub struct Log {
+    pub id: LogId,
+    pub rows: Vec<LoggedRecord>,
+    /// The newest restore of the whole storage; 0 without one.
+    restore: u64,
+}
+
+impl Log {
+    pub fn new(id: LogId) -> Log {
+        Log {
+            id,
+            rows: Vec::new(),
+            restore: 0,
+        }
+    }
+
+    pub fn end(&self) -> Option<RecordPlace> {
+        self.rows.last().map(LoggedRecord::place)
+    }
+
+    /// Puts a record at the end.
+    pub fn take(&mut self, record: SignedRecord, at_secs: u64) -> RecordPlace {
+        let before = self.end().map_or(Hash48::ZERO, |last| last.running);
+        // The places count on, whatever restores there were.
+        let place = self.rows.len() as u64 + 1;
+        let number = self.restore * 4_294_967_296 + place;
+        let row = LoggedRecord {
+            seq: seq(number),
+            at: at(at_secs),
+            running: record.running(&before),
+            record,
+        };
+        let place = row.place();
+        self.rows.push(row);
+        place
+    }
+
+    /// The next message of the device `device_n`, which has read everything.
+    pub fn says(&mut self, device_n: u8, sealed: &[u8]) -> RecordPlace {
+        let record = signed(text(self.id, device_n, after(self.end()), message(sealed)));
+        let at_secs = self.rows.len() as u64 + 1;
+        self.take(record, at_secs)
+    }
+
+    /// The server burns down and comes back with a copy, by the restore with this number.
+    pub fn comes_back_with(&mut self, copy: &[LoggedRecord], restore: u64) {
+        self.rows = copy.to_vec();
+        self.restore = restore;
+    }
+}
+
+/// The number of the record at this place that was written after this restore, counted by hand.
+pub fn after_restore(restore: u64, place: u64) -> RecordNumber {
+    seq(restore * 4_294_967_296 + place)
+}
+
+/// What the devices know that have read the signed records of these restores of the whole storage: the number of each, and
+/// the one of the restore before its copy. The member list of space 1 is in all of them.
+pub fn storage_restores(restores: &[(u64, u64)]) -> Restores {
+    let mut known = Restores::new();
+    for (number, before) in restores {
+        let members = RestoreRow::Chain {
+            head: Head {
+                chain: ChainId::space(space(1)),
+                seq: ChainSeq::new(1),
+                hash: hash_of_fill(1),
+            },
+            before: epoch(*before),
+        };
+        let rows = RestoreRows::new([members]).expect("one row");
+        known
+            .add(witness(&rows, *number))
+            .expect("they fit together");
+    }
+    known
+}
+
+/// The restore with these rows, signed by the map key.
+fn witness(rows: &RestoreRows, number: u64) -> VerifiedRestore {
+    let notice = map_signed(RestoreNotice {
+        record: rows
+            .record(epoch(number), at(1_000 + number))
+            .expect("the root of a tree in memory"),
+        rows: rows.show(|_| true).expect("the proofs of a tree in memory"),
+    });
+    verify_record(&notice, &StrictTrust::new(&FakeRestoreVerifier)).expect("signed by the map key")
+}
+
+/// The restore `number` of the files of space 1 alone, back to before the first entry.
+pub fn restore_of_a_space(number: u64) -> VerifiedRestore {
+    let rows = RestoreRows::of_space(space(1), LogEnd::Empty, epoch(0)).expect("one row");
+    witness(&rows, number)
 }
 
 // ---------------------------------------------------------------------------------------------

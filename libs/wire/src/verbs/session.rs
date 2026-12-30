@@ -360,8 +360,9 @@ header! {
 }
 
 header! {
-    /// The new credential. The body is an `azlin_creds::RefreshAnswerWire`. A refresh that is refused has the same body beside the status
-    /// `forbidden`, see [`crate::refuse::WhyForbidden::Refresh`].
+    /// The new credential, or the word that the device has asked again since: then the answer to its later question counts, and this one is thrown
+    /// away. The body is an `azlin_creds::RefreshAnswerWire`. A refresh that is refused has the same body beside the status `forbidden`, see
+    /// [`crate::refuse::WhyForbidden::Refresh`].
     SessionRefreshAnswer {}
 }
 

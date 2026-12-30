@@ -800,7 +800,8 @@ fn firewall_peers_pair() {
 /// `/run/azlin/node.toml`; the answer to a change s3d asked for; `Supervisor::given_now`, what a child
 /// gets on its standard input at each start) against the REAL consumer in the children
 /// (`read_settings`, what `init::locks::begin` reads there). init's copy is its own read-only file
-/// (0400), before and after a change; s3d gets the whole of it but the token of the log shipper; the log
+/// (0400), before and after a change; s3d gets the whole of it but the token of the log shipper, and but the
+/// control token when a program beside it asks the control database; that program gets the token; the log
 /// shipper gets its node id, its database and the roots, and never the seed; a node.toml that does not
 /// parse starts no s3d, and the log shipper still gets its token out of it (that is when the logs
 /// matter); and a control token s3d renewed is the one both get afterwards. Mutation checks, written
@@ -809,10 +810,14 @@ fn firewall_peers_pair() {
 /// rewritten file is 0600 in step 4).
 #[test]
 fn node_toml_pair() {
-    use crate::contract::started::{read_settings, LogDatabase, LogSettings, StoreSettings};
+    use crate::contract::started::{
+        read_settings, LineName, LogDatabase, LogSettings, StoreSettings,
+    };
+    use crate::init::between_programs::{lines_of, Between};
     use crate::init::install_node_toml_as;
-    use crate::init::supervisor::Supervisor;
+    use crate::init::supervisor::{Beside, Supervisor};
     use crate::s3d::admin::{answer_requests, ConfigRequest, Files};
+    use crate::s3d::node_rows::RowsSettings;
     use azlin_proto::node_toml::{LogsToml, Net, NodeToml};
     use std::os::unix::fs::{MetadataExt, PermissionsExt};
 
@@ -846,8 +851,17 @@ fn node_toml_pair() {
         assert_eq!((meta.uid(), meta.gid()), me);
     };
     let disks = ["/data/azlin-data0".to_string()];
+    let between = std::sync::Arc::<Between>::default();
+    // this build may have no address of a control database; then nobody asks one, and the token stays where it was
+    let with_rows = lines_of(&n).contains(&LineName::Rows);
+    let of_s3d = |token: &str| if with_rows { "" } else { token }.to_string();
+    let rows_gets = || -> RowsSettings {
+        let rows = Supervisor::beside(Beside::Rows, at, &between);
+        let (given, _) = rows.given_now().expect("the program has settings");
+        read_settings(&given[..]).expect("it reads what init gives it")
+    };
     let s3d_gets = || -> Result<StoreSettings, String> {
-        let (given, _) = Supervisor::s3d(at, &disks).given_now()?;
+        let (given, _) = Supervisor::s3d(at, &disks, &between).given_now()?;
         Ok(read_settings(&given[..]).expect("s3d reads what init gives it"))
     };
     let logship_gets = || -> LogSettings {
@@ -862,7 +876,14 @@ fn node_toml_pair() {
     is_inits_alone();
     assert_eq!(std::fs::read_to_string(&path).expect("reads"), text);
     let s3d = s3d_gets().expect("s3d is started");
-    assert_eq!(s3d.node.to_toml(), text, "s3d's settings are the file");
+    let mut its_own = n.clone();
+    its_own.control_token = of_s3d("eyJ.the.token").into();
+    assert_eq!(
+        s3d.node.to_toml(),
+        its_own.to_toml(),
+        "s3d's settings are the file"
+    );
+    assert_eq!(rows_gets(), RowsSettings::of(&n));
     assert_eq!(
         s3d.data_dirs,
         [std::path::PathBuf::from("/data/azlin-data0")]
@@ -923,7 +944,8 @@ fn node_toml_pair() {
     crate::init::keep_for_init(at, me).expect("the rewritten file is init's");
     is_inits_alone();
     let s3d = s3d_gets().expect("s3d is started");
-    assert_eq!(s3d.node.control_token.expose(), "eyJ.renewed");
+    assert_eq!(*s3d.node.control_token.expose(), of_s3d("eyJ.renewed"));
+    assert_eq!(rows_gets().token.expose(), "eyJ.renewed");
     let logs = logship_gets();
     assert_eq!(logs.database.token().expose(), "eyJ.renewed");
     assert_eq!(logs.node_id, 41, "the rest of the file stays");
@@ -1587,8 +1609,8 @@ fn static_mkfs() -> Option<std::path::PathBuf> {
 /// The interface `mkfs`: init's `System` host (`Host::mkfs`: the program, the arguments of
 /// `mkfs_args_in`, the child the main loop's reaper takes) against the image's REAL static
 /// `mkfs.xfs` (the one `image/mkxfs.sh` builds, run here on a file in place of a disk), and init's
-/// own readers of what it wrote. The file that read blank (`ends_are_blank_in`, the check a format
-/// request is judged by) comes out as an XFS whose label init reads (`parse::xfs_label`, what the
+/// own readers of what it wrote. The file that read blank (`disk_program::read::start_of`, the check a
+/// format request is judged by) comes out as an XFS whose label init reads (`parse::xfs_label`, what the
 /// census does with a first sector) back whole - `azlin-data3`, and `azlin-data12`, the longest
 /// label a data disk has, which is the 12 bytes `sb_fname` holds - a label that is a data label
 /// (`DataLabel`); the disk is no longer blank; and a second format of it is refused by mkfs.xfs
@@ -1601,7 +1623,8 @@ fn static_mkfs() -> Option<std::path::PathBuf> {
 /// it, but the image's kernel and xfsprogs expect v5 - the test reads the version byte).
 #[test]
 fn mkfs_pair() {
-    use crate::init::format::{ends_are_blank_in, Host, System};
+    use crate::init::disk_program::{read::start_of, Holds, Start};
+    use crate::init::format::{Host, System};
     use crate::init::parse;
     use azlin_proto::node_toml::labels::DataLabel;
     use std::io::Read;
@@ -1646,9 +1669,17 @@ fn mkfs_pair() {
         sector
     };
 
+    let holds = |path: &std::path::Path| -> Holds {
+        let mut disk = std::fs::File::open(path).expect("the disk opens");
+        match start_of(&mut disk) {
+            Start::Read { holds, .. } => holds,
+            Start::Unreadable => panic!("{} does not read", path.display()),
+        }
+    };
+
     // 1. a disk that reads blank is formatted, and init reads its label back
     let disk = blank_disk("sdz");
-    assert_eq!(ends_are_blank_in(&disk), Some(true));
+    assert_eq!(holds(&disk), Holds::Nothing);
     assert_eq!(format("sdz", "azlin-data3"), Some(0), "mkfs.xfs failed");
     let sector = first_sector(&disk);
     assert_eq!(parse::xfs_label(&sector).as_deref(), Some("azlin-data3"));
@@ -1664,8 +1695,8 @@ fn mkfs_pair() {
         "sb_versionnum is 5: checksummed metadata (crc=1)"
     );
     assert_eq!(
-        ends_are_blank_in(&disk),
-        Some(false),
+        holds(&disk),
+        Holds::Something,
         "a formatted disk is not offered as blank again"
     );
 
@@ -1725,7 +1756,7 @@ fn children_pair() {
     let dirs: Vec<String> = ["/data/azlin-data0", "/data/azlin-data12"]
         .map(String::from)
         .to_vec();
-    let mut s3d = Supervisor::s3d(node_toml, &dirs);
+    let mut s3d = Supervisor::s3d(node_toml, &dirs, &Default::default());
     let disks_of = |s3d: &Supervisor| -> Vec<PathBuf> {
         let settings: StoreSettings = read_settings(&given(s3d)[..]).expect("s3d reads them");
         assert_eq!(settings.node.node_id, 7);
@@ -1742,7 +1773,7 @@ fn children_pair() {
     s3d.set_data_dirs(&more);
     assert_eq!(disks_of(&s3d), paths(&more));
     // a node with no data disk yet
-    assert!(disks_of(&Supervisor::s3d(node_toml, &[])).is_empty());
+    assert!(disks_of(&Supervisor::s3d(node_toml, &[], &Default::default())).is_empty());
 
     // 2. each program refuses the settings of the other: a start in the wrong role reads no secret
     let logship = Supervisor::logship(node_toml);

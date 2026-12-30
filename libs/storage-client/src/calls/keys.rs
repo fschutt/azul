@@ -1,14 +1,16 @@
 //! The wrapped keys: those that a device needs, and those that it leaves for others.
 
-use azlin_seams::Epoch;
+use azlin_seams::{Epoch, SpaceId};
 use azlin_wire::{
     body::Body,
     claimed::Claimed,
     head::Header,
+    ids::RequestId,
+    limits::PROOF_MOST,
     refuse::Refusal,
     values::{SealedNote, Setting},
     verbs::{
-        KeyOf, KeysAdd, KeysOf, MissingWrap, MissingWraps, NewWraps, SpaceKeyGet,
+        KeyOf, KeysAdd, KeysOf, MissingWrap, MissingWraps, NewWraps, RightProof, SpaceKeyGet,
         SpaceKeyGetAnswer, WrapAdded, WrapPlace, WrappedKey, WrappedKeys, WrapsAdded,
     },
 };
@@ -42,12 +44,14 @@ impl Client {
     ///
     /// # Errors
     ///
-    /// The storage could not be asked for the whole list, or for [`KeysOf::Note`] and [`KeysOf::Missing`], which are no lists of keys:
-    /// they have [`Client::note`] and [`Client::missing_keys`].
+    /// The storage could not be asked for the whole list. Or it is [`KeysOf::Note`], [`KeysOf::Missing`] or [`KeysOf::Request`], which are no
+    /// lists of keys: they have [`Client::note`], [`Client::missing_keys`] and [`Client::who_made_request`].
     pub async fn wrapped_keys(&self, of: KeysOf, from: Epoch) -> Result<Vec<WrappedKey>, NotDone> {
         match of {
             KeysOf::Owner | KeysOf::Space { .. } | KeysOf::Group { .. } => {}
-            KeysOf::Note | KeysOf::Missing { .. } => return Err(unwritable()),
+            KeysOf::Note | KeysOf::Missing { .. } | KeysOf::Request { .. } => {
+                return Err(unwritable());
+            }
         }
         let mut keys = Vec::new();
         let next = |answer: &SpaceKeyGetAnswer, asked: &SpaceKeyGet, body: WrappedKeys| {
@@ -108,6 +112,34 @@ impl Client {
                 }
                 Err(why) => Err(why.into_not_done()),
             }
+        }))
+        .await
+    }
+
+    /// The signed entries that show who has made a file request and with which key: the entry of the request, and those that made its signer a
+    /// manager. A person who may only send files asks this, because he may not read the list of the space. Nothing of it is checked here.
+    ///
+    /// # Errors
+    ///
+    /// The storage could not be asked, or it has no such request.
+    pub async fn who_made_request(
+        &self,
+        space: SpaceId,
+        request: RequestId,
+    ) -> Result<Claimed<RightProof>, NotDone> {
+        let make = move |_| {
+            Ok(SpaceKeyGet {
+                of: KeysOf::Request { space, request },
+                from: Epoch::FIRST,
+                after: Setting::Unset,
+            })
+        };
+        self.until_stopped(Box::pin(async {
+            let answer = self
+                .ask(make, Bytes::new(), PROOF_MOST, Whom::Anybody)
+                .await;
+            let answer = answer.map_err(Unanswered::into_not_done)?;
+            Claimed::<RightProof>::read(&answer.body).map_err(odd)
         }))
         .await
     }

@@ -39,7 +39,7 @@ use azlin_seams::SignatureVerifier;
 use crate::canon::{
     build, bytes_of, finish_closed, preimage_of, read_set, write, Canonical, OUTER_LIMITS,
 };
-use crate::cert::Certificate;
+use crate::cert::{verify_cert, Certificate};
 use crate::claims::{CredentialClaims, Holder, SsoClaim};
 use crate::error::{CanonicalError, CredError, WireError};
 use crate::groups::{check_placement, AccountGroups};
@@ -445,11 +445,46 @@ pub(crate) fn verify_chain_with(
     }
     let identity = cert.identity_key(anchors, Some(now))?;
     cert.check_signature(verifier, identity)?;
-    let preimage = preimage_of::<CredentialClaims>(&c.payload);
-    if cert.cred_pub.check(verifier, &preimage, &c.sig).is_err() {
-        return Err(CredError::BadSignature);
-    }
+    check_claims_signature(verifier, c)?;
     Ok((claims, cert.group))
+}
+
+/// Whether the key in the certificate has signed the claims, as they came.
+fn check_claims_signature(
+    verifier: &dyn SignatureVerifier,
+    c: &Credential,
+) -> Result<(), CredError> {
+    let preimage = preimage_of::<CredentialClaims>(&c.payload);
+    let signed = c.cert.cred_pub.check(verifier, &preimage, &c.sig);
+    signed.map_err(|_| CredError::BadSignature)
+}
+
+/// Whether a metadata group has given out this credential: the question of a DEVICE that has asked for one and
+/// wants to keep it. For example, a server that somebody has taken over makes up a credential from the year
+/// 2100. The device would take every good one for an older one from then on.
+///
+/// The device has no clock that it can trust, so nothing here asks for the time. An identity key of the
+/// anchors vouches for the certificate ([`verify_cert`]), the certificate is the one of the key that the claims
+/// name (`CertMismatch`), they were issued in its time (`CertWindow`), and that key has signed them
+/// (`BadSignature`).
+///
+/// It says nothing about whoever shows the credential, and whether it is good now: that is
+/// [`verify_credential`], and only that makes a [`VerifiedCredential`]. It does not know either whether the map
+/// still lets the key sign, because the anchors do not say it.
+///
+/// Implements planning/architecture.md section 2.4 ("refresh").
+///
+/// Caller: the client (`Issuers` of azlin-session), before a device writes down the answer to its question.
+pub fn verify_given_out(c: &Credential, anchors: &AnchorSet) -> Result<(), CredError> {
+    let claims = CredentialClaims::decode_payload(&c.payload)?;
+    verify_cert(&c.cert, anchors)?;
+    if claims.key_epoch != c.cert.epoch {
+        return Err(CredError::CertMismatch);
+    }
+    if !c.cert.covers_issue(claims.issued_at) {
+        return Err(CredError::CertWindow);
+    }
+    check_claims_signature(&document_verifier(), c)
 }
 
 /// Reads a credential from its bytes and verifies it: `ClockUntrusted` first (an untrusted clock refuses

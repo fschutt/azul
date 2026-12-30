@@ -41,7 +41,7 @@ pub mod spaces;
 pub mod steps;
 pub mod store;
 
-pub use journal::{standing, Erased, Journal, JournalFault, Paper, Standing, There};
+pub use journal::{standing, Erased, Journal, JournalFault, Standing, There};
 pub use order::{due_order, DueOrder, NotDue};
 pub use parts::{LastPart, Leaves, OncePart, Part, SpacePart, Table};
 pub use propose::{propose, Ask, Command, NotProposed, Proposal};

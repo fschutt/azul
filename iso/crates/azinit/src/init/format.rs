@@ -1,11 +1,11 @@
 //! Blank disks and their formatting. A disk hot-swapped into a free bay arrives without a file
 //! system. init lists the blank ones for s3d ([`publish_blank`]): whole disks that read all zero
-//! at both ends ([`parse::disk_is_blank`]), so nothing with a partition table, a file system or
+//! at both ends ([`super::parse::disk_is_blank`]), so nothing with a partition table, a file system or
 //! leftover data ever counts. s3d's burn-in asks init to format one after the operator confirmed
 //! it by name
 //! (`format-<disk>` in the request directory, holding the data label it is to get): init checks
-//! the disk is still blank, runs the image's `mkfs.xfs` on it as a child the main loop reaps, and
-//! mounts it like any data disk. The outcome is a file s3d waits for
+//! the disk is still blank, runs the image's `mkfs.xfs` on it as a child the main loop reaps
+//! (behind locks: `disk_program::mkfs`), and mounts it like any data disk. The outcome is a file s3d waits for
 //! ([`format_answer_path`](crate::s3d::health::format_answer_path)).
 //!
 //! mkfs runs in the background, so the main loop goes on reaping and answering; one that runs
@@ -17,7 +17,6 @@ use std::time::{Duration, Instant};
 use azlin_proto::node_toml::labels::{DataLabel, DiskName};
 
 use super::census::Census;
-use super::parse;
 use crate::s3d::health::{format_answer_path_in, BlankList, FormatAnswer, BLANK_FILE, HEALTH_DIR};
 use crate::{initlog, initwarn};
 
@@ -27,47 +26,6 @@ pub const MKFS: &str = "/sbin/mkfs.xfs";
 const FORMAT_LIMIT: Duration = Duration::from_secs(600);
 /// Formats running at once: the disks of one hot-swap, at most.
 const MAX_RUNNING: usize = 4;
-
-/// The first and the last [`parse::BLANK_HEAD`] bytes of the whole disk `dev`: the tail is read
-/// only when the head is zero (a disk with data at its start is not blank, and says so without
-/// the second read). None when either end does not read, or the disk is too small to have two.
-fn blank_ends(dev: &str) -> Option<(Vec<u8>, Vec<u8>)> {
-    blank_ends_in(Path::new(&format!("/dev/{dev}")))
-}
-
-/// [`blank_ends`] of the device or file at `path`.
-fn blank_ends_in(path: &Path) -> Option<(Vec<u8>, Vec<u8>)> {
-    use std::io::{Read, Seek, SeekFrom};
-    let mut f = std::fs::File::open(path).ok()?;
-    let mut head = vec![0u8; parse::BLANK_HEAD];
-    f.read_exact(&mut head).ok()?;
-    if !parse::is_blank(&head) {
-        return Some((head, Vec::new()));
-    }
-    let size = f.seek(SeekFrom::End(0)).ok()?;
-    let end = i64::try_from(parse::BLANK_HEAD).ok()?;
-    if size < u64::try_from(end).ok()?.saturating_mul(2) {
-        return None;
-    }
-    f.seek(SeekFrom::End(-end)).ok()?;
-    let mut tail = vec![0u8; parse::BLANK_HEAD];
-    f.read_exact(&mut tail).ok()?;
-    Some((head, tail))
-}
-
-/// Whether both ends of the whole disk `dev` read all zero ([`parse::disk_is_blank`]); none when an
-/// end does not read. The census calls it for a disk whose first sector is zero already.
-pub(super) fn ends_are_blank(dev: &str) -> Option<bool> {
-    let (head, tail) = blank_ends(dev)?;
-    Some(parse::disk_is_blank(&head, &tail))
-}
-
-/// [`ends_are_blank`] of the device or file at `path` (the pair test of `mkfs`, which formats a file).
-#[cfg(test)]
-pub(crate) fn ends_are_blank_in(path: &Path) -> Option<bool> {
-    let (head, tail) = blank_ends_in(path)?;
-    Some(parse::disk_is_blank(&head, &tail))
-}
 
 /// The arguments of mkfs.xfs for `disk` as `label`: quiet, no discard (`-K`: a 24 TB disk formats in
 /// seconds), the label, checksummed metadata and the free-inode btree, then the whole disk. There is
@@ -167,24 +125,35 @@ pub(crate) trait Ending {
 
 /// This node: its disks, its mkfs, its answer files.
 pub(crate) struct System {
-    /// The program that makes the file system: [`MKFS`], or a program of the test's own that records
-    /// its arguments.
-    mkfs: std::path::PathBuf,
-    /// The directory the disks are in: `/dev`.
-    dev: std::path::PathBuf,
+    mkfs: Mkfs,
+}
+
+/// How the program that makes the file system starts.
+enum Mkfs {
+    /// [`MKFS`], as `azinit format`: that closes its locks and then becomes it.
+    BehindItsLocks,
+    /// This program without the locks, for a disk in the directory `dev`: a test's own that records
+    /// its arguments, or the real one on a file.
+    #[cfg(test)]
+    ByItself {
+        program: std::path::PathBuf,
+        dev: std::path::PathBuf,
+    },
 }
 
 impl System {
     fn real() -> System {
-        System::at(
-            std::path::PathBuf::from(MKFS),
-            std::path::PathBuf::from("/dev"),
-        )
+        System {
+            mkfs: Mkfs::BehindItsLocks,
+        }
     }
 
-    /// The system with `mkfs` as its program and the disks in the directory `dev`.
-    pub(crate) fn at(mkfs: std::path::PathBuf, dev: std::path::PathBuf) -> System {
-        System { mkfs, dev }
+    /// The system with `program` as its mkfs and the disks in the directory `dev`.
+    #[cfg(test)]
+    pub(crate) fn at(program: std::path::PathBuf, dev: std::path::PathBuf) -> System {
+        System {
+            mkfs: Mkfs::ByItself { program, dev },
+        }
     }
 }
 
@@ -201,10 +170,25 @@ impl Host for System {
     }
 
     fn mkfs(&self, disk: &str, label: &str) -> std::io::Result<i32> {
-        let c = std::process::Command::new(&self.mkfs)
-            .args(mkfs_args_in(&self.dev, disk, label))
+        let mut command = match &self.mkfs {
+            Mkfs::BehindItsLocks => super::disk_program::mkfs::command(disk, label),
+            #[cfg(test)]
+            Mkfs::ByItself { program, dev } => {
+                let mut command = std::process::Command::new(program);
+                command.args(mkfs_args_in(dev, disk, label));
+                command
+            }
+        };
+        let mut c = command
             .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::piped())
             .spawn()?;
+        // It names what it found on the disk, so its words go through the log, which takes the signs
+        // out that move the cursor of a terminal.
+        if let Some(errors) = c.stderr.take() {
+            super::log::forward(crate::util::logrec::Source::Init, "mkfs.xfs", errors);
+        }
         // the main loop's reaper takes the exit; the handle is not waited on
         Ok(i32::try_from(c.id()).unwrap_or(-1))
     }
@@ -664,7 +648,7 @@ mod tests {
             name: name.into(),
             whole: true,
             seen: super::super::census::Seen::Read {
-                xfs: xfs.map(String::from),
+                xfs: xfs.map(super::super::census::Xfs::labelled),
                 fat: None,
                 blank: Some(blank),
             },

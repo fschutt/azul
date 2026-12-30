@@ -195,10 +195,8 @@ fn a_time_that_was_put_ahead() -> Result<(), Fault> {
     // Two honest clocks are never quite the same.
     let state = read(&account, &with_the_time(Span::minutes(10))?)
         .map_err(Fault::at("ten minutes are no lie"))?;
-    check(
-        "their laptop still waits",
-        state.waiting().any(|row| row.place == sent.place),
-    )
+    let waits = state.waiting().any(|row| row.place == sent.place);
+    check("their laptop still waits", waits)
 }
 
 /// Anna's paper signs for her laptop, and the server writes another laptop into the entry. Or it writes another

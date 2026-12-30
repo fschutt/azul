@@ -12,6 +12,9 @@
 //! publish: with the new packs, without the old ones    -> delete the old ones
 //! publish: which packs have left the storage
 //! ```
+//!
+//! In a full account each of the entries does only as much as there is room for ([`fit`](super::fit)). What did not
+//! fit is tried again after the deletions of the others.
 
 use core::fmt;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
@@ -19,19 +22,23 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use azlin_keys::{Entropy, Epoch, Span, UnixTime};
 
 use super::{
+    fit::{bill_of_rest, how_much, to_note, Fit, Out, OutNow},
     live::LiveChunks,
     plan::{old_len, Job, NoCleaning, Plan, Rest, Rules, Why, MOST_PACKS},
+    room::{Takes, Write},
 };
 use crate::{
     dedup::Trusted,
     ids::{ChunkId, PackClass, PackEntry, PackId, PackName, PackSummary},
     index::{
-        ChunkIndex, EntryAt, NotAdded, NotRead, PackChange, PackInfo, PackIs, PackState, Safe,
+        Bill, ChunkIndex, EntryAt, NotAdded, NotRead, NotSaved, Objects, PackChange, PackInfo,
+        PackIs, PackState, Safe,
     },
     pack::{
         pack_id, pack_name, rebuild_entries, repack_with, PackError, PackHeader, SealKey,
         SealedPack,
     },
+    units::PackLen,
 };
 
 /// How long a pack stays, 14 days, in two cases:
@@ -74,6 +81,8 @@ pub struct Place<'a> {
     /// The packs that lie there. A part of them is enough, or none: they are only asked for what broken uploads
     /// have left.
     pub listed: Vec<Listed>,
+    /// How much it still takes.
+    pub takes: Takes,
 }
 
 /// A pack in the list of the storage.
@@ -83,6 +92,8 @@ pub struct Listed {
     pub name: PackName,
     /// Since when it is there, by the clock of the place.
     pub since: UnixTime,
+    /// How long it is.
+    pub len: PackLen,
 }
 
 /// When the entries of the log were stored, by the clock of the place where they lie. The clock of the device
@@ -170,15 +181,18 @@ impl SealKeys {
 /// What the caller has to do next.
 #[derive(Debug)]
 pub enum Step<'a> {
-    /// Write the objects of `index` ([`ChunkIndex::save`]) and put the entry `at` on top of the head. The
-    /// files stay as they are. `change` goes into the open part of the head.
+    /// Write these `objects` of the index and put the entry `at` on top of the head. The files stay as they are.
+    /// `change` goes into the open part of the head.
     ///
-    /// The storage must take it only if the head still has the number before `at`.
+    /// The storage must take it only if the head still has the number before `at`. The entry frees the objects that it
+    /// replaces. The caller deletes them after that, in a full account before the next step.
     Publish {
         /// The number of the entry.
         at: EntryAt,
         /// The index that belongs to it.
         index: &'a ChunkIndex,
+        /// What has changed in the stored index.
+        objects: &'a Objects,
         /// Which packs the files need from now on, and which no more.
         change: &'a PackChange,
     },
@@ -215,6 +229,9 @@ pub enum Published {
     /// Somebody else was faster, or no answer came. In the second case it can have arrived all the same. The
     /// next cleaning finds out by itself, because it begins at the newest head.
     No,
+    /// The account is full. The cleaning looks before whether the entry fits, but another device can have taken the
+    /// room meanwhile. The head is still the one of before, and no pack is deleted.
+    NoRoom,
 }
 
 /// What came of a new pack.
@@ -319,6 +336,8 @@ pub enum Ended {
     NotSealed(PackError),
     /// The index did not take a new pack.
     NotAdded(NotAdded),
+    /// The index is too long to be written.
+    NotSaved(NotSaved),
     /// The next entry would have left a file without this chunk, so it was not written. This is a fault in
     /// this program.
     WouldLose(ChunkId),
@@ -335,21 +354,33 @@ pub struct Cleaning {
     keys: SealKeys,
     ripe: Ripe,
     held: BTreeSet<PackId>,
-    /// Packs that no file needs and that no entry has taken out yet.
-    emptied: BTreeSet<PackId>,
-    /// Packs in the storage that no entry has ever used.
-    left: VecDeque<PackName>,
-    /// Those of them that the next entry takes out.
+    /// How much the place still takes, as far as this device knows.
+    takes: Takes,
+    /// Packs that no file needs and that no entry has taken out yet, and those that no entry has ever used.
+    out: Out,
+    /// The packs of broken uploads that the next entry takes out.
     left_out: Vec<PackName>,
     jobs: VecDeque<Job>,
+    /// Jobs for which there was no room.
+    waiting: VecDeque<Job>,
+    /// Whether packs were deleted since the last job had to wait.
+    has_more_room: bool,
     /// New packs that are safe, for the next entry.
     add: Vec<PackSummary>,
     /// The old packs that they replace.
     retire: BTreeSet<PackId>,
+    /// What this entry will write.
+    bill: Bill,
+    /// The chunks of the packs that this cleaning may take out.
+    chunks: BTreeMap<PackId, Vec<ChunkId>>,
+    /// Packs that were taken out and of which a file still needs chunks. They wait until these lie in another pack.
+    needed: BTreeMap<PackId, Vec<ChunkId>>,
     /// Packs that the published index has taken out, to be deleted.
     to_delete: VecDeque<PackName>,
-    /// Packs that were deleted, for the next entry.
+    /// Packs that were deleted, for the last entry.
     gone: BTreeSet<PackId>,
+    /// The length of the packs that the place has listed.
+    listed: BTreeMap<PackId, u64>,
     /// Packs that were in an order of this cleaning.
     asked: BTreeSet<PackId>,
     report: Report,
@@ -357,11 +388,26 @@ pub struct Cleaning {
 }
 
 enum Now {
-    Publish { at: EntryAt, change: PackChange },
+    Publish {
+        at: EntryAt,
+        change: PackChange,
+        objects: Objects,
+    },
     Read(Reading),
     Store(Storing),
     Delete(Vec<PackName>),
     Done,
+}
+
+/// What became of a job.
+enum Begun {
+    Reading(Reading),
+    /// First the entry has to be published for which new packs are ready.
+    AfterTheEntry(Job),
+    /// There is no room for it.
+    Waits(Job),
+    /// It gives less room than its entry takes.
+    Dropped,
 }
 
 /// Old packs are read one after the other. Of each only the chunks stay in memory that are needed.
@@ -391,7 +437,7 @@ impl Cleaning {
     ///
     /// [`NoCleaning`]. Then no pack goes.
     pub fn start(
-        index: ChunkIndex,
+        mut index: ChunkIndex,
         live: LiveChunks,
         rules: Rules,
         keys: SealKeys,
@@ -402,9 +448,14 @@ impl Cleaning {
             jobs,
             later,
         } = Plan::new(&index, &live, &place.held, place.trusted, &rules)?;
+        if index.at().is_some() {
+            // It belongs to an entry, so the storage has all its objects.
+            let objects = index.objects().map_err(NoCleaning::NotSaved)?;
+            index.has_stored(objects);
+        }
         let ripe = Ripe::new(&index, &place);
         // Sets, because a list can name a pack twice.
-        let (mut left, mut to_delete) = (BTreeSet::new(), BTreeSet::new());
+        let (mut left, mut to_delete) = (BTreeMap::new(), BTreeSet::new());
         for pack in &place.listed {
             let id = pack_id(&pack.name);
             match index.pack(&id) {
@@ -416,31 +467,67 @@ impl Cleaning {
                 }
                 PackIs::NotListed => {
                     if place.is_long_ago(pack.since) && !place.held.contains(&id) {
-                        left.insert(pack.name);
+                        left.insert(pack.name, u64::from(pack.len.get()));
                     }
                 }
             }
         }
+        let mut needed: BTreeMap<PackId, Vec<ChunkId>> = BTreeMap::new();
+        let mut may_go = emptied.clone();
+        for job in &jobs {
+            for rest in &job.from {
+                match job.why {
+                    Why::Room => {
+                        may_go.insert(rest.pack.id());
+                    }
+                    Why::Needed => {
+                        let chunks = rest.lines.iter().map(|line| line.id).collect();
+                        needed.insert(rest.pack.id(), chunks);
+                    }
+                }
+            }
+        }
+        let taken_out = index
+            .packs()
+            .filter(|(info, state)| {
+                let id = info.id();
+                let taken_out = match state {
+                    PackState::Live => false,
+                    PackState::Retired { at } => ripe.has(*at),
+                };
+                taken_out && !needed.contains_key(&id) && !place.held.contains(&id)
+            })
+            .map(|(info, _)| info.name);
+        to_delete.extend(taken_out);
         let ended = match later {
             0 => Ended::Clean,
             later => Ended::More { later },
         };
+        let listed = place.listed.iter();
         let mut cleaning = Cleaning {
             ripe,
-            held: place.held,
-            left: left.into_iter().collect(),
+            out: Out::new(&index, &emptied, &left),
             left_out: Vec::new(),
             head: live.head(),
+            chunks: index.chunks_in(&may_go),
             index,
             live,
             rules,
             keys,
-            emptied,
+            takes: place.takes,
             jobs: jobs.into(),
+            waiting: VecDeque::new(),
+            has_more_room: false,
             add: Vec::new(),
             retire: BTreeSet::new(),
+            bill: Bill::default(),
+            needed,
             to_delete: to_delete.into_iter().collect(),
             gone: BTreeSet::new(),
+            listed: listed
+                .map(|pack| (pack_id(&pack.name), u64::from(pack.len.get())))
+                .collect(),
+            held: place.held,
             asked: BTreeSet::new(),
             report: Report {
                 entries: 0,
@@ -455,7 +542,6 @@ impl Cleaning {
             },
             now: Now::Done,
         };
-        cleaning.look_what_may_be_deleted();
         cleaning.now = cleaning.next();
         Ok(cleaning)
     }
@@ -464,9 +550,14 @@ impl Cleaning {
     #[must_use]
     pub fn step(&self) -> Step<'_> {
         match &self.now {
-            Now::Publish { at, change } => Step::Publish {
+            Now::Publish {
+                at,
+                change,
+                objects,
+            } => Step::Publish {
                 at: *at,
                 index: &self.index,
+                objects,
                 change,
             },
             Now::Read(reading) => Step::Read(&reading.now.pack),
@@ -484,11 +575,19 @@ impl Cleaning {
     pub fn give(&mut self, answer: Answer<'_>, ent: &mut dyn Entropy) -> Result<(), WrongAnswer> {
         let now = core::mem::replace(&mut self.now, Now::Done);
         let next = match (now, answer) {
-            (Now::Publish { at, change }, Answer::Publish(Published::Yes)) => {
-                self.published(at, &change);
+            (
+                Now::Publish {
+                    at,
+                    change,
+                    objects,
+                },
+                Answer::Publish(Published::Yes),
+            ) => {
+                self.published(at, &change, objects);
                 self.next()
             }
             (Now::Publish { .. }, Answer::Publish(Published::No)) => self.end(Ended::NotPublished),
+            (Now::Publish { .. }, Answer::Publish(Published::NoRoom)) => self.end(Ended::NoRoom),
             (Now::Read(reading), Answer::Read(read)) => self.read(reading, read, ent),
             (Now::Store(storing), Answer::Store(stored)) => match stored {
                 StoreAnswer::Safe(proof)
@@ -535,42 +634,88 @@ impl Cleaning {
             self.asked.extend(names.iter().map(pack_id));
             return Now::Delete(names);
         }
-        if !self.emptied.is_empty() || !self.left.is_empty() {
-            let left = self.left.len().min(MOST_PACKS);
-            self.left_out = self.left.drain(..left).collect();
-            self.gone.extend(self.left_out.iter().map(pack_id));
-            let these: BTreeSet<PackId> = self.emptied.iter().take(MOST_PACKS).copied().collect();
-            self.emptied.retain(|pack| !these.contains(pack));
-            return self.publish(&[], &these);
+        if let Some(OutNow { emptied, left }) = self.out.next(&self.index, &self.takes) {
+            let ids: BTreeSet<PackId> = left.iter().map(pack_id).collect();
+            self.left_out = left;
+            return self.publish(&[], &emptied, &ids);
         }
-        let has_room = |job: &Job| {
-            self.add.len() < NEW_PER_ENTRY
-                && self.retire.len().saturating_add(job.from.len()) <= MOST_PACKS
-        };
-        if self.add.is_empty() || self.jobs.front().is_some_and(has_room) {
-            while let Some(job) = self.jobs.pop_front() {
-                let mut from: VecDeque<Rest> = job.from.into();
-                if let Some(first) = from.pop_front() {
-                    return Now::Read(Reading {
-                        class: job.class,
-                        why: job.why,
-                        now: first,
-                        then: from,
-                        read: Vec::new(),
-                        chunks: Vec::new(),
-                    });
+        while let Some(job) = self.jobs.pop_front() {
+            match self.begin(job) {
+                Begun::Reading(reading) => return Now::Read(reading),
+                Begun::AfterTheEntry(job) => {
+                    self.jobs.push_front(job);
+                    break;
                 }
+                Begun::Waits(job) => self.waiting.push_back(job),
+                Begun::Dropped => {}
             }
         }
         if !self.add.is_empty() {
             let add = core::mem::take(&mut self.add);
             let retire = core::mem::take(&mut self.retire);
-            return self.publish(&add, &retire);
+            self.bill = Bill::default();
+            return self.publish(&add, &retire, &BTreeSet::new());
         }
-        if !self.gone.is_empty() {
-            return self.publish(&[], &BTreeSet::new());
+        if self.has_more_room && !self.waiting.is_empty() {
+            self.has_more_room = false;
+            self.jobs = core::mem::take(&mut self.waiting);
+            return self.next();
+        }
+        if !self.waiting.is_empty() || !self.out.is_empty() {
+            match self.report.ended {
+                Ended::Clean | Ended::More { .. } => self.report.ended = Ended::NoRoom,
+                Ended::NotPublished
+                | Ended::NoRoom
+                | Ended::NotStored
+                | Ended::NotSealed(_)
+                | Ended::NotAdded(_)
+                | Ended::NotSaved(_)
+                | Ended::WouldLose(_) => {}
+            }
+        }
+        let gone = core::mem::take(&mut self.gone);
+        let gone = to_note(&self.index, &self.takes, &gone);
+        if !gone.is_empty() {
+            return self.publish(&[], &BTreeSet::new(), &gone);
         }
         Now::Done
+    }
+
+    /// Begins with a job, or with as much of it as there is room for.
+    fn begin(&mut self, mut job: Job) -> Begun {
+        let has_others = !self.add.is_empty();
+        let packs = self.retire.len().saturating_add(job.from.len());
+        if has_others && (self.add.len() >= NEW_PER_ENTRY || packs > MOST_PACKS) {
+            return Begun::AfterTheEntry(job);
+        }
+        let fit = how_much(&self.index, &self.takes, &self.bill, &job, &self.rules);
+        let most = match fit {
+            Fit::First(most) => most,
+            // The entry that is ready makes room.
+            Fit::NoRoom if has_others => return Begun::AfterTheEntry(job),
+            Fit::NoRoom => return Begun::Waits(job),
+            Fit::NotWorthIt => return Begun::Dropped,
+        };
+        if most < job.from.len() {
+            if has_others {
+                return Begun::AfterTheEntry(job);
+            }
+            let from = job.from.split_off(most);
+            let (class, why) = (job.class, job.why);
+            self.jobs.push_front(Job { class, from, why });
+        }
+        let mut from: VecDeque<Rest> = job.from.into();
+        match from.pop_front() {
+            Some(first) => Begun::Reading(Reading {
+                class: job.class,
+                why: job.why,
+                now: first,
+                then: from,
+                read: Vec::new(),
+                chunks: Vec::new(),
+            }),
+            None => Begun::Dropped,
+        }
     }
 
     fn end(&mut self, why: Ended) -> Now {
@@ -581,69 +726,104 @@ impl Cleaning {
     /// Writes no new packs any more. What is safe already is published, and the old packs of it go.
     fn write_no_more(&mut self, why: Ended) -> Now {
         self.jobs.clear();
+        self.waiting.clear();
         self.report.ended = why;
         self.next()
     }
 
-    fn publish(&mut self, add: &[PackSummary], retire: &BTreeSet<PackId>) -> Now {
+    /// Makes the index of the next entry. `gone` are packs of which it keeps only that they were taken out.
+    fn publish(
+        &mut self,
+        add: &[PackSummary],
+        retire: &BTreeSet<PackId>,
+        gone: &BTreeSet<PackId>,
+    ) -> Now {
         let Some(at) = self.head.next() else {
             return self.end(Ended::NotPublished);
         };
-        let before = self.index.without_place(&self.live);
-        let gone = core::mem::take(&mut self.gone);
-        let change = match self.index.write_entry(at, add, retire, &gone) {
+        let chunks = retire.iter().filter_map(|pack| self.chunks.get(pack));
+        let has_place = |id: &&ChunkId| self.live.has(id) && self.index.place(id).is_some();
+        let moved: Vec<ChunkId> = chunks.flatten().filter(has_place).copied().collect();
+        let change = match self.index.write_entry(at, add, retire, gone) {
             Ok(change) => change,
             Err(why) => return self.end(Ended::NotAdded(why)),
         };
         // The plan never takes out the last place of a chunk. This is the last moment to see a mistake in it.
-        let after = self.index.without_place(&self.live);
-        if let Some(chunk) = after.difference(&before).next() {
+        let lost = moved.iter().find(|id| self.index.place(id).is_none());
+        if let Some(chunk) = lost {
             return self.end(Ended::WouldLose(*chunk));
         }
-        Now::Publish { at, change }
+        let room = self.takes.free(Write::CleaningEntry);
+        let mut objects = self.index.objects();
+        if self.index.should_forget() {
+            let mut bill = Bill::default();
+            bill.all_packs(&self.index);
+            let both = |objects: &Objects| objects.room().saturating_add(bill.written());
+            if objects.as_ref().is_ok_and(|objects| both(objects) <= room) {
+                self.index.forget_the_oldest();
+                objects = self.index.objects();
+            }
+        }
+        match objects {
+            Ok(objects) if objects.room() <= room => Now::Publish {
+                at,
+                change,
+                objects,
+            },
+            Ok(_) => self.end(Ended::NoRoom),
+            Err(why) => self.end(Ended::NotSaved(why)),
+        }
     }
 
-    fn published(&mut self, at: EntryAt, change: &PackChange) {
+    fn published(&mut self, at: EntryAt, change: &PackChange, objects: Objects) {
+        // If the caller could not delete the objects that were replaced, a later write is refused, and that is no
+        // loss.
+        self.takes.stored(objects.stays());
+        self.index.has_stored(objects);
         self.head = at;
         self.report.entries = self.report.entries.saturating_add(1);
         self.report.written = self.report.written.saturating_add(change.needs.len());
         self.report.taken_out = self.report.taken_out.saturating_add(change.freed.len());
+        let left_out = core::mem::take(&mut self.left_out);
         if self.ripe.has(at) {
-            self.to_delete.extend(self.left_out.iter());
+            self.to_delete.extend(left_out);
+            let not_held = |name: &&PackName| !self.held.contains(&pack_id(name));
+            self.to_delete.extend(change.freed.iter().filter(not_held));
         }
-        self.left_out.clear();
-        self.look_what_may_be_deleted();
+        self.look_what_is_not_needed_any_more();
     }
 
-    /// The packs that the published index has taken out may go, with three exceptions:
+    /// A pack that was taken out before this cleaning, and of which a file still needed a chunk, may go when the
+    /// published index has all these chunks in other packs. Three exceptions:
     ///
-    /// - a file still needs a chunk that no pack in use has. First it is copied;
     /// - something else holds the pack;
-    /// - the place does not judge itself, and the pack was taken out less than [`GRACE`] ago.
-    fn look_what_may_be_deleted(&mut self) {
-        let needed: BTreeSet<PackId> = self
-            .index
-            .without_place(&self.live)
-            .iter()
-            .flat_map(|chunk| self.index.copies(chunk))
-            .map(|(place, _)| place.pack)
-            .collect();
-        let may_go = self
-            .index
-            .packs()
-            .filter(|(info, state)| {
-                let id = info.id();
-                let taken_out = match state {
-                    PackState::Live => false,
-                    PackState::Retired { at } => self.ripe.has(*at),
-                };
-                taken_out
-                    && !needed.contains(&id)
-                    && !self.held.contains(&id)
-                    && !self.asked.contains(&id)
-            })
-            .map(|(info, _)| info.name);
-        self.to_delete.extend(may_go);
+    /// - the place does not judge itself, and the pack was taken out less than [`GRACE`] ago;
+    /// - it was in an order of this cleaning already.
+    fn look_what_is_not_needed_any_more(&mut self) {
+        let index = &self.index;
+        let mut free = Vec::new();
+        self.needed.retain(|pack, chunks| {
+            let is_needed = chunks.iter().any(|id| index.place(id).is_none());
+            if !is_needed {
+                free.push(*pack);
+            }
+            is_needed
+        });
+        for pack in free {
+            match index.pack(&pack) {
+                PackIs::Retired { info, at }
+                    if self.ripe.has(at)
+                        && !self.held.contains(&pack)
+                        && !self.asked.contains(&pack) =>
+                {
+                    self.to_delete.push_back(info.name);
+                }
+                PackIs::Live(_)
+                | PackIs::Retired { .. }
+                | PackIs::Gone { .. }
+                | PackIs::NotListed => {}
+            }
+        }
     }
 
     fn deleted(&mut self, names: &[PackName], deleted: Deleted) {
@@ -656,14 +836,21 @@ impl Cleaning {
             match became {
                 Became::Gone | Became::NotThere => {
                     self.report.gone = self.report.gone.saturating_add(1);
-                    match self.index.pack(&id) {
+                    let len = match self.index.pack(&id) {
                         PackIs::Live(info) | PackIs::Retired { info, .. } => {
                             let len = u64::from(info.len.get());
                             self.report.gone_bytes = self.report.gone_bytes.saturating_add(len);
                             self.gone.insert(id);
+                            len
                         }
                         // The index knows already that it is out.
-                        PackIs::Gone { .. } | PackIs::NotListed => {}
+                        PackIs::Gone { .. } | PackIs::NotListed => {
+                            self.listed.get(&id).copied().unwrap_or(0)
+                        }
+                    };
+                    if became == Became::Gone {
+                        self.takes.deleted(len);
+                        self.has_more_room = true;
                     }
                 }
                 Became::Stays => {
@@ -793,7 +980,10 @@ impl Cleaning {
     }
 
     fn is_safe(&mut self, mut storing: Storing) -> Now {
-        storing.safe.push(storing.now.summary());
+        let summary = storing.now.summary();
+        self.takes.stored(u64::from(summary.len.get()));
+        self.bill.pack(&self.index, &summary.id);
+        storing.safe.push(summary);
         if let Some(following) = storing.then.pop_front() {
             storing.now = following;
             return Now::Store(storing);
@@ -803,6 +993,9 @@ impl Cleaning {
             self.report.written_bytes = self.report.written_bytes.saturating_add(len);
         }
         self.add.append(&mut storing.safe);
+        for rest in &storing.old {
+            bill_of_rest(&self.index, rest, &mut self.bill);
+        }
         match storing.why {
             Why::Room => {
                 let old = storing.old.iter().map(|rest| rest.pack.id());

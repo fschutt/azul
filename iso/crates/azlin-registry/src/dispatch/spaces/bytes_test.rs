@@ -40,25 +40,16 @@ fn comes_back<T: Canon + Debug + PartialEq>(value: &T) {
 fn an_order_comes_back() {
     let bed = Bed::new(HistoryMode::Full);
     let op = grant(person(BOB), GrantRole::Viewer);
-    let sent = Sent {
-        account: account(),
-        space: SPACE,
-        change: change(bed.entry(ALICE, op), vec![bed.key_for(&person(BOB), 1)]),
-    };
-    let messages: [fn(Sent) -> SpacesCmd; 8] = [
-        SpacesCmd::Create,
-        SpacesCmd::KeyRotate,
-        SpacesCmd::HistorySet,
-        SpacesCmd::GrantSet,
-        SpacesCmd::GrantRevoke,
-        SpacesCmd::RetentionSet,
-        SpacesCmd::RequestCreate,
-        SpacesCmd::RequestRevoke,
-    ];
+    let entry = bed.entry(ALICE, op.clone());
+    let own = sent(&op, entry, vec![bed.key_for(&person(BOB), 1)]);
     let mut seen = Vec::new();
-    for message in messages {
-        let bytes = bytes_of(&message(sent.clone()));
-        assert_eq!(read::<SpacesCmd>(&bytes), Ok(message(sent.clone())));
+    for message in MESSAGES {
+        let cmd = SpacesCmd::Change(Sent {
+            message,
+            ..own.clone()
+        });
+        let bytes = bytes_of(&cmd);
+        assert_eq!(read(&bytes), Ok(cmd));
         assert!(!seen.contains(&bytes), "two messages with the same bytes");
         seen.push(bytes);
     }
@@ -69,17 +60,11 @@ fn an_order_comes_back() {
 #[test]
 fn the_signed_bytes_of_an_entry_stay_as_they_are() {
     let bed = Bed::new(HistoryMode::Full);
-    let entry = bed.entry(
-        ALICE,
-        SpaceOp::History {
-            mode: HistoryMode::Forward,
-        },
-    );
-    let sent = Sent {
-        account: account(),
-        space: SPACE,
-        change: change(entry.clone(), Vec::new()),
+    let op = SpaceOp::History {
+        mode: HistoryMode::Forward,
     };
+    let entry = bed.entry(ALICE, op.clone());
+    let sent = sent(&op, entry.clone(), Vec::new());
     let back: Sent = read(&bytes_of(&sent)).expect("what was written");
     let (was, is) = (entry.entry.as_bytes(), back.change.entry.entry.as_bytes());
     assert_eq!(was, is);

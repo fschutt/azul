@@ -18,10 +18,11 @@ fn all_parts() -> Vec<Part> {
 #[test]
 fn each_table_belongs_to_a_part() {
     let parts = all_parts();
-    assert_eq!(parts.len(), 13);
+    assert_eq!(parts.len(), 12);
     for table in Table::ALL {
         let goes = parts.iter().any(|part| part.tables().contains(&table));
-        assert!(goes, "no part takes rows out of {}", table.name());
+        let by_itself = table.leaves() == Leaves::UntilItsDay;
+        assert_ne!(goes, by_itself, "who takes rows out of {}", table.name());
     }
 }
 
@@ -34,7 +35,7 @@ fn no_table_stands_twice() {
 }
 
 #[test]
-fn only_the_team_log_and_the_numbers_of_links_stay() {
+fn only_the_team_log_the_numbers_and_a_used_invitation_stay() {
     let stays: Vec<(Table, Leaves)> = Table::ALL
         .iter()
         .map(|table| (*table, table.leaves()))
@@ -43,7 +44,10 @@ fn only_the_team_log_and_the_numbers_of_links_stay() {
     let expected = [
         (Table::LogEntry, Leaves::TeamLog),
         (Table::LogMark, Leaves::TeamLog),
+        (Table::SpaceRow, Leaves::NumbersOfSpaces),
         (Table::ShareRow, Leaves::NumbersOfLinks),
+        (Table::Invitation, Leaves::UntilItsDay),
+        (Table::SyncRow, Leaves::TeamLog),
     ];
     assert_eq!(stays, expected);
 }

@@ -196,14 +196,12 @@ fn every_source_file_is_declared_and_every_module_has_its_file() {
     let expected: BTreeSet<String> = [
         "access",
         "cas",
-        "compact",
         "guard",
         "head",
         "history",
         "log",
         "lost_reply",
         "pack",
-        "quota",
         "read_log",
         "record",
         "restore",
@@ -665,50 +663,6 @@ const MUTANTS: &[(&str, &str)] = &[
         "a_record_that_was_swapped_is_noticed",
     ),
     (
-        "sync_log_other_log_accepted",
-        "a_record_that_was_signed_for_another_log_is_refused",
-    ),
-    (
-        "sync_log_author_unchecked",
-        "author_without_write_access_refused",
-    ),
-    (
-        "sync_log_place_unchecked",
-        "a_place_that_is_not_in_the_log_is_refused",
-    ),
-    (
-        "sync_log_twice_stands_twice",
-        "the_same_message_sent_twice_stands_there_once",
-    ),
-    (
-        "sync_log_seq_skips",
-        "append_assigns_consecutive_seq_from_1",
-    ),
-    (
-        "sync_log_quota_per_log",
-        "cap_is_per_account_across_logs_not_per_log",
-    ),
-    (
-        "sync_log_quota_unchecked",
-        "append_at_the_account_cap_is_quota_exceeded_with_a_compact_notice",
-    ),
-    (
-        "sync_resume_running_unchecked",
-        "a_log_resumes_from_its_rows_and_refuses_rows_that_do_not_hold_together",
-    ),
-    (
-        "sync_read_compacted_as_empty",
-        "compaction_frees_quota_and_read_reports_compacted_through",
-    ),
-    (
-        "sync_read_count_unbounded",
-        "read_is_bounded_by_count_and_bytes_and_resumable",
-    ),
-    (
-        "sync_read_bytes_unbounded",
-        "read_is_bounded_by_count_and_bytes_and_resumable",
-    ),
-    (
         "sync_read_other_log_accepted",
         "a_record_that_was_put_in_is_noticed",
     ),
@@ -716,34 +670,58 @@ const MUTANTS: &[(&str, &str)] = &[
         "sync_read_other_records_unnoticed",
         "a_record_that_was_swapped_is_noticed",
     ),
-    // the packs of a log
+    (
+        "sync_number_goes_on_after_a_restore",
+        "the_number_names_the_restore_and_the_place_goes_on",
+    ),
+    (
+        "sync_read_lost_record_comes_back",
+        "a_lost_record_does_not_come_back_after_a_restart",
+    ),
+    (
+        "sync_read_lost_mark_is_a_lie",
+        "a_mark_from_before_the_restore_is_no_accusation_on_a_new_phone",
+    ),
+    (
+        "sync_read_gap_accepted",
+        "a_gap_without_a_restore_is_an_alarm",
+    ),
+    (
+        "sync_read_jump_without_a_restore",
+        "a_gap_without_a_restore_is_an_alarm",
+    ),
+    (
+        "sync_read_old_message_as_new",
+        "the_same_text_twice_counts_once_for_every_reader",
+    ),
+    (
+        "sync_read_unread_part_not_said",
+        "a_device_that_began_later_says_not_checked_yet",
+    ),
+    (
+        "sync_set_back_without_a_restore",
+        "a_log_is_set_back_only_by_a_restore",
+    ),
+    (
+        "sync_set_back_remembers_the_texts",
+        "after_a_restore_a_log_goes_on_far_above_its_last_number",
+    ),
+    (
+        "sync_pack_of_another_name_opened",
+        "another_pack_than_the_one_that_was_named_is_not_opened",
+    ),
     (
         "sync_tidy_up_believed",
-        "a_pack_that_does_not_have_the_records_deletes_nothing",
+        "a_pack_that_does_not_have_the_records_is_not_opened",
+    ),
+    ("sync_pack_any_order", "bytes_that_are_no_pack_are_refused"),
+    (
+        "sync_pack_of_another_log_opened",
+        "a_pack_with_records_of_another_log_is_refused",
     ),
     (
-        "sync_pack_any_order",
-        "bytes_that_are_no_pack_are_refused",
-    ),
-    (
-        "sync_compact_end_believed",
-        "a_pack_that_does_not_have_the_records_deletes_nothing",
-    ),
-    (
-        "sync_compact_gap_allowed",
-        "the_packs_lie_one_after_the_other",
-    ),
-    (
-        "sync_compact_rows_uncompared",
-        "a_pack_with_another_signature_number_or_time_deletes_nothing",
-    ),
-    (
-        "sync_compact_old_pack_uncompared",
-        "a_larger_pack_takes_the_place_of_the_last_one",
-    ),
-    (
-        "sync_compact_quota_not_released",
-        "compaction_frees_quota_and_read_reports_compacted_through",
+        "sync_pack_unsigned_record_taken",
+        "a_pack_does_not_change_what_was_read",
     ),
     // watch
     (
@@ -862,20 +840,21 @@ fn every_named_check_of_the_brief_is_a_test() {
         "baseline_of_a_new_pairing_is_the_current_epoch",
         "the_seen_version_never_decreases_over_10000_seeded_sequences",
         // 6 append log
-        "append_assigns_consecutive_seq_from_1",
+        // The registry keeps the logs in its own tables, and its tests say who may append and when a log is full. Here are
+        // the ones of both sides: the bytes of a record, a pack, and what a reader notices.
         "record_over_64_kib_is_too_large",
-        "append_at_the_account_cap_is_quota_exceeded_with_a_compact_notice",
-        "cap_is_per_account_across_logs_not_per_log",
-        "compaction_frees_quota_and_read_reports_compacted_through",
-        // The proof that somebody hands in became the pack itself, which the node compares.
-        "a_pack_that_does_not_have_the_records_deletes_nothing",
-        "read_is_bounded_by_count_and_bytes_and_resumable",
-        "author_signature_is_verified",
-        "author_without_write_access_refused",
-        "a_record_that_was_signed_for_another_log_is_refused",
-        "the_same_message_sent_twice_stands_there_once",
+        "a_pack_that_does_not_have_the_records_is_not_opened",
+        "a_record_is_checked_with_both_algorithms_of_the_key_that_it_names",
+        "a_record_that_was_put_in_is_noticed",
+        "the_same_text_twice_counts_once_for_every_reader",
+        "a_gap_without_a_restore_is_an_alarm",
+        "after_a_restore_a_log_goes_on_far_above_its_last_number",
+        "the_same_copy_brought_back_twice_gives_no_number_twice",
+        "one_message_between_two_restores_is_told_as_lost",
+        "a_lost_record_does_not_come_back_after_a_restart",
+        "a_mark_from_before_the_restore_is_no_accusation_on_a_new_phone",
+        "a_pack_with_records_of_another_log_is_refused",
         "a_record_that_was_swapped_is_noticed",
-        "append_is_deterministic_across_two_replicas_state_hash",
         // 7 watch
         "subscription_over_20000_spaces_is_too_many_bad_request",
         "duplicate_spaces_collapse_to_the_highest_level",

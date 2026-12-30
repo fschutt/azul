@@ -41,12 +41,14 @@ use azlin_proto::raft::{
     MAX_PUT_SIZE,
 };
 use azlin_proto::rpc::UploadMeta;
+use azlin_proto::units::ByteSize;
 use bytes::Bytes;
 use futures::StreamExt;
 use s3s::dto::*;
 use s3s::{s3_error, S3Error, S3ErrorCode, S3Request, S3Response, S3Result, S3};
 
 use self::auth::{Caller, RequestId};
+use crate::s3d::memory::pressure::{Begin, Body};
 use crate::s3d::{datapath, placed, Node, NodeError};
 use crate::util::budget::{Clock, Cut, CutFlag, Metered};
 use crate::util::now;
@@ -446,10 +448,10 @@ impl AzlinS3 {
 
     /// One of the node's body-carrying slots for `bucket` ([`limits::writes`]: the bucket's
     /// share, then the node's), waiting up to [`WRITE_WAIT_SECS`] for one; then `SlowDown`.
-    async fn write_slot(&self, cx: &Ctx, bucket: &str) -> S3Result<limits::WriteSlot> {
+    async fn write_slot(&self, cx: &Ctx, bucket: &str, body: Body) -> S3Result<limits::WriteSlot> {
         let wait = WRITE_WAIT_SECS.to_duration();
         match tokio::time::timeout(wait, limits::writes().acquire(bucket)).await {
-            Ok(Some(slot)) => Ok(slot),
+            Ok(Some(slot)) => self.may_begin(cx, body).map(|()| slot),
             _ => Err(self.azlin(
                 cx,
                 AzlinError::Unavailable,
@@ -462,15 +464,27 @@ impl AzlinS3 {
     /// share of them (REVIEW28 B6-1), waiting up to [`READ_WAIT_SECS`] for one; then `SlowDown`.
     /// The operator's moves and archive runs are not held to a drive's share, as everywhere else
     /// in the front.
-    async fn read_slot(&self, cx: &Ctx, bucket: &str) -> S3Result<limits::WriteSlot> {
+    async fn read_slot(&self, cx: &Ctx, bucket: &str, body: Body) -> S3Result<limits::WriteSlot> {
         let wait = READ_WAIT_SECS.to_duration();
         let share = limits::read_share(cx.caller.operator(), bucket);
         match limits::read_slot(limits::reads(), share, wait).await {
-            Some(slot) => Ok(slot),
+            Some(slot) => self.may_begin(cx, body).map(|()| slot),
             None => Err(self.azlin(
                 cx,
                 AzlinError::Unavailable,
                 "too many downloads at once on this node",
+            )),
+        }
+    }
+
+    /// `SlowDown` for a large body while the node cannot read how much memory it has: another node takes it.
+    fn may_begin(&self, cx: &Ctx, body: Body) -> S3Result<()> {
+        match self.node.pressure.begin(body) {
+            Begin::Yes => Ok(()),
+            Begin::NotNow => Err(self.azlin(
+                cx,
+                AzlinError::Unavailable,
+                "this node begins no large transfers now",
             )),
         }
     }
@@ -833,6 +847,14 @@ pub fn too_large_for_one_put(declared: u64) -> bool {
     declared > MAX_PUT_SIZE.get()
 }
 
+/// How long a PUT says its body is. One without a `Content-Length` may grow to 5 GiB.
+fn said(content_length: Option<u64>) -> Body {
+    match content_length {
+        Some(length) => Body::Of(ByteSize::new(length)),
+        None => Body::NotSaid,
+    }
+}
+
 /// Whether the object `parts` would stitch from upload `up` is over [`MAX_OBJECT_SIZE`] (5 TB): 10,000
 /// parts of 5 GiB could make 50 TB. Parts not uploaded count nothing (the state machine refuses
 /// them).
@@ -1077,7 +1099,10 @@ impl S3 for AzlinS3 {
                 Self::drain(input.body, 16 << 20).await;
                 return Err(e);
             }
-            let _write = match self.write_slot(&cx, &input.bucket).await {
+            let _write = match self
+                .write_slot(&cx, &input.bucket, said(sent_length))
+                .await
+            {
                 Ok(w) => w,
                 Err(e) => {
                     Self::drain(input.body, 16 << 20).await;
@@ -1224,7 +1249,8 @@ impl S3 for AzlinS3 {
                     }
                 };
                 // one of the node's read streams, held until the body is sent or cut off (R24)
-                let read = self.read_slot(&cx, &input.bucket).await?;
+                let size = Body::Of(ByteSize::new(len));
+                let read = self.read_slot(&cx, &input.bucket, size).await?;
                 let mut rx = datapath::read_stream(
                     self.node.clone(),
                     meta.chunks.clone(),
@@ -1860,7 +1886,10 @@ impl S3 for AzlinS3 {
                 Err(e) => Err(e),
             };
             let early = match early {
-                Ok(()) => self.write_slot(&cx, &input.bucket).await.map(Some),
+                Ok(()) => self
+                    .write_slot(&cx, &input.bucket, said(sent_length))
+                    .await
+                    .map(Some),
                 Err(e) => Err(e),
             };
             let _write = match early {

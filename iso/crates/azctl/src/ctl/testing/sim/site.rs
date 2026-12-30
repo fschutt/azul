@@ -24,7 +24,7 @@ use azinit::s3d::native::allowed::{Asker, By, May, Reach, Right, Said, Seen, Whe
 use azinit::s3d::native::answer::Ended;
 use azinit::s3d::native::between::{Body, Broke, Gone, Link, Out, Start};
 use azinit::s3d::native::credential::Judge;
-use azinit::s3d::native::limits::{Seat as Seated, Turn};
+use azinit::s3d::native::limits::{Fair, Seat as Seated, Turn};
 use azinit::s3d::native::listed::{page, Row as ListedRow};
 use azinit::s3d::native::names::{where_lies, Bucket, Place, Shelf};
 use azinit::s3d::native::pay::Prices;
@@ -36,7 +36,9 @@ use azinit::s3d::placed::{session_open, BodyWritten};
 use azinit::s3d::raft::OwnCopy;
 use azinit::s3d::stored::{Stored, Wanted};
 use azinit::s3d::{used_in, NodeError};
-use azlin_chain::{Signed as SignedPaper, SpaceHead, TeamHead, TimeAnswer, TimeQuestion};
+use azlin_chain::{
+    Signed as SignedPaper, SignedEnds, SpaceHead, TeamHead, TimeAnswer, TimeQuestion,
+};
 use azlin_content::pack::{pack_id, pack_name, PackHeader};
 use azlin_content::units::PackLen;
 use azlin_content::PackClass;
@@ -50,6 +52,7 @@ use azlin_proto::contract4::native::RESPONSE_PREFIX_BYTES;
 use azlin_proto::control::{Bucket as Row, ControlSnapshot};
 use azlin_proto::ingest::chunk_id;
 use azlin_proto::node_toml::{AnchorKey, AnchorsToml, IdentityAnchor};
+use azlin_proto::placement::sign::MapTrust;
 use azlin_proto::raft::{ChunkRef, ObjectMeta, QuotaCheck, RaftRequest, RaftResponse};
 use azlin_proto::units::{ByteSize, Days, UnixSecs};
 use azlin_regbase::{
@@ -65,11 +68,13 @@ use azlin_wire::body::Body as _;
 use azlin_wire::ids::{HeadNumber, NodeId, ObjectClass, ObjectName, UploadId};
 use azlin_wire::question::{Answer, Answered, Question};
 use azlin_wire::refuse::{Leader, Refusal};
-use azlin_wire::values::{CredentialBytes, List, ObjectLength, PublicKey, ShardPlace, Signatures};
+use azlin_wire::values::{
+    CredentialBytes, List, ObjectLength, PublicKey, Setting, ShardPlace, Signatures,
+};
 use azlin_wire::verbs::{
-    Caller, HasMap, Hello, HelloAnswer, HelloBody, Load, MayLose, PackCancel, PackCancelAnswer,
-    PackCommit, PackCommitAnswer, PackPut, PackPutAnswer, PackReceipt, Pieces, Platform, Proof,
-    ReceiptText, WhichObjects,
+    Caller, HasMap, Hello, HelloAnswer, HelloBody, Load, MayLose, ObjectHealth, PackCancel,
+    PackCancelAnswer, PackCommit, PackCommitAnswer, PackPut, PackPutAnswer, PackReceipt, Pieces,
+    Platform, Proof, ReceiptText, WhichObjects,
 };
 use bytes::Bytes;
 use futures::{Stream, StreamExt};
@@ -192,7 +197,7 @@ fn map() -> MapMark {
 fn may(whether: &Whether) -> May {
     let known = match &whether.asker {
         Asker::Known(known) => known,
-        Asker::Stranger | Asker::Service(_) | Asker::OtherNode => return May::Never,
+        Asker::Stranger | Asker::OtherNode => return May::Never,
     };
     let yes = May::Yes(Yes {
         owner: Some(known.who.account),
@@ -298,12 +303,25 @@ impl Store for Front {
         Read::NotKnown(Why::NoAnswer)
     }
 
+    async fn log_ends(&self, _table: SignedEnds) -> Read<SignedPaper<SignedEnds>> {
+        Read::NotKnown(Why::NoAnswer)
+    }
+
+    fn map_keys(&self) -> MapTrust {
+        // no operator signs anything here
+        MapTrust::default()
+    }
+
     fn prices(&self) -> Read<Arc<Prices>> {
         Read::NotKnown(Why::NoAnswer)
     }
 
     fn feed(&self) -> &Arc<Feed> {
         &self.feed
+    }
+
+    fn fair(&self) -> &Fair {
+        self.machine.fair()
     }
 
     async fn leader(&self) -> Leader {
@@ -334,7 +352,7 @@ impl Store for Front {
         self.machine.charge(bucket, bytes);
     }
 
-    async fn turn(&self, bucket: &Bucket, way: Direction) -> Option<Turn> {
+    async fn turn(&self, bucket: &Bucket, way: Direction, _size: ByteSize) -> Option<Turn> {
         self.machine.turn(bucket, way).await
     }
 
@@ -462,6 +480,15 @@ impl Store for Front {
                 may_lose: MayLose::OneServer,
             },
             receipts: vec![receipt],
+        })
+    }
+
+    async fn health(&self, _object: &Wanted) -> Result<ObjectHealth, NodeError> {
+        Ok(ObjectHealth::Whole {
+            read: Setting::Unset,
+            pieces: Pieces::Home {
+                may_lose: MayLose::OneServer,
+            },
         })
     }
 

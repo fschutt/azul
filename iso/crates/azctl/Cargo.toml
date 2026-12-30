@@ -20,7 +20,7 @@ path = "src/main.rs"
 
 [features]
 default = ["host"]
-host = ["dep:clap", "dep:azlin-clusterkeys", "dep:azlin-metasafety", "dep:azlin-regbase", "azlin-token", "dep:azul-pay-methods", "dep:azlin-tax", "azinit/host", "dep:qrcode", "dep:argon2", "dep:crypto_secretbox", "dep:tempfile", "dep:age", "dep:gix", "dep:zip", "dep:flate2", "dep:libc", "dep:security-framework", "dep:windows-sys", "dep:zstd", "dep:rustix", "dep:azlin-pair"]
+host = ["dep:clap", "dep:azlin-clusterkeys", "dep:azlin-keycert", "dep:azlin-metasafety", "dep:azlin-regbase", "dep:azlin-client", "dep:azlin-creds", "dep:azlin-keys", "dep:azlin-seams", "azlin-token", "dep:azul-pay-methods", "dep:azlin-tax", "azinit/host", "dep:qrcode", "dep:argon2", "dep:crypto_secretbox", "dep:tempfile", "dep:age", "dep:gix", "dep:zip", "dep:flate2", "dep:libc", "dep:security-framework", "dep:windows-sys", "dep:zstd", "dep:rustix", "dep:azlin-pair"]
 # The local test cluster (`azctl dev up --processes`): its load balancer, databases, CA and payment sandbox, and the
 # node role `s3d` for loopback addresses only. AzCtl ships with it. It trusts and makes no key: a build with this
 # feature alone is a release build (`release::trusted_pubkeys`, `relkey::signer_with` ask for `dev`).
@@ -48,6 +48,7 @@ azlin-known = { workspace = true }
 azlin-client = { workspace = true, optional = true }
 # The keys of a cluster on paper and in the kit of the operator (`ctl/kit.rs`).
 azlin-clusterkeys = { workspace = true, optional = true }
+azlin-keycert = { workspace = true, optional = true }
 azlin-content = { workspace = true, optional = true }
 # the simulation of what a device sees (ctl/testing/sim): the line in front of a disk, and the types of the signed time
 azlin-chain = { workspace = true, optional = true }
