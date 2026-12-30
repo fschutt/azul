@@ -61,22 +61,28 @@ use std::sync::Arc;
 use azlin_chain::{
     Signed as SignedPaper, SignedEnds, SpaceHead, TeamHead, TimeAnswer, TimeQuestion,
 };
+use azlin_creds::{Scope, ScopedOp};
 use azlin_known::{Read, Why};
 use azlin_proto::contract4::native::Verb;
 use azlin_proto::placement::sign::MapTrust;
 use azlin_proto::raft::{RaftRequest, RaftResponse};
 use azlin_proto::units::ByteSize;
-use azlin_regbase::{AccountId, ClientVersion, LeaderTime, Place, SpaceId};
+use azlin_regbase::{AccountId, AnchorSet, ClientVersion, LeaderTime, Place, SignerId, SpaceId};
+use azlin_registry::check::SignedWith;
 use azlin_registry::dispatch::Checks;
+use azlin_registry::keys::KeyStanding;
 use azlin_registry::{RegistryRead, StoreError};
 use azlin_wire::question::Ask;
-use azlin_wire::refuse::{Leader, Missing, WhatRevoked, WhyForbidden, WhyNoAccount};
+use azlin_wire::refuse::{Leader, Missing, WhyForbidden, WhyNoAccount};
 use azlin_wire::verbs::Load;
 
 use super::account::Account;
 use super::answer::Refused;
+use super::between::ComesFrom;
 use super::limit::End;
+use super::limits::Share;
 use super::names::Bucket;
+use super::operator::Desks;
 use super::pay::Prices;
 use super::session::Guest;
 use super::store::{Moves, Standing, Store, TooFast};
@@ -98,6 +104,7 @@ pub use azlin_registry::check::{About, Asker, Known, May, Part, Reach, Whether, 
 pub mod news;
 pub mod objects;
 pub mod orders;
+pub mod sent;
 
 /// What somebody hears who never had a right there: the same as when it does not exist. So nobody finds out which ids
 /// are taken.
@@ -279,7 +286,9 @@ pub struct Allowed<S: Store, R: Kind> {
     /// The version of the program that asks. `None`: it has not said `hello`.
     client: Option<ClientVersion>,
     held: R::Held,
-    /// The question counts for its account until this is dropped. `None`: it is about no account.
+    /// For whom the question and its bytes count. `None`: another server asks, and it is no customer.
+    share: Option<Share>,
+    /// The question counts until this is dropped.
     seat: Option<S::Seat>,
     right: PhantomData<R>,
 }
@@ -335,9 +344,47 @@ impl<S: Store> Free<S> {
         self.store.seeds()
     }
 
-    /// How far this server has read the team log of an account.
-    pub async fn stand(&self, account: &AccountId) -> Read<Place> {
-        self.store.stand(account).await
+    /// The identity keys that vouch for credentials now.
+    pub async fn identity_keys(&self) -> Read<AnchorSet> {
+        self.store.identity_keys().await
+    }
+
+    /// How the key that has signed a credential stands in the metadata group.
+    pub async fn key_standing(&self, signed: SignedWith, key: SignerId) -> Read<KeyStanding> {
+        self.store.key_standing(signed, key).await
+    }
+
+    /// Reads as far as the leader of the metadata group has read now.
+    ///
+    /// # Errors
+    /// Nobody leads the group now, or this server is too far behind.
+    pub async fn catch_up(&self) -> Result<(), NodeError> {
+        self.store.catch_up().await
+    }
+
+    /// How far this server has read the team log of the account whose credential somebody has shown. `NotThere`: the log has no entry yet, or he was
+    /// taken out. How far it goes now is then no longer his business, and why he is out he hears at his next question.
+    pub async fn stand(&self, known: &Known) -> Read<Place> {
+        let right = match &known.reach {
+            Reach::Only(scopes) if scopes.allows(&ScopedOp::Recovering) => Right::Recovering,
+            Reach::Only(_) | Reach::AllOfThePerson => Right::Own,
+        };
+        let whether = Whether {
+            asker: Asker::Known(Box::new(known.clone())),
+            right,
+            about: About::Account,
+        };
+        // The right after the log: so he hears of no entry that is newer than the one that took him out.
+        let stand = self.store.stand(&known.who.account).await;
+        match self.store.may(&whether).await {
+            // a server that is behind says how far it is, and the device goes to another one
+            Read::Known(May::Yes(_) | May::Behind) => stand,
+            Read::Known(
+                May::Never | May::Smaller | May::Ended | May::Expired | May::Revoked(_),
+            ) => Read::NotThere,
+            Read::NotThere => Read::NotKnown(Why::NoAnswer),
+            Read::NotKnown(why) => Read::NotKnown(why),
+        }
     }
 
     /// The time, as the metadata group signs it for whoever asks.
@@ -370,6 +417,12 @@ impl<S: Store> Free<S> {
         self.store.map_keys()
     }
 
+    /// The desks for the orders of the operator. `None`: this store has none.
+    #[must_use]
+    pub fn desks(&self) -> Option<&Desks> {
+        self.store.desks()
+    }
+
     /// What an account costs here.
     #[must_use]
     pub fn prices(&self) -> Read<Arc<Prices>> {
@@ -381,9 +434,9 @@ impl<S: Store> Free<S> {
         self.store.forget(written).await;
     }
 
-    /// Counts bytes that went out for an account.
-    pub fn charge(&self, bucket: &Bucket, bytes: ByteSize) {
-        self.store.charge(bucket, bytes);
+    /// Counts bytes that came in or went out for somebody.
+    pub fn charge(&self, who: &Share, bytes: ByteSize) {
+        self.store.charge(who, bytes);
     }
 }
 
@@ -486,7 +539,8 @@ impl<S: Store> Inner<S> {
             log::error!(target: "azlin::native", "azlin/1: {} is about a space, and nothing says which one", Q::VERB.name());
             return Err(Refused::NotReadable);
         };
-        let seat = bucket.map(|bucket| store.enter(&bucket, ask.moves()));
+        let share = share_of(guest.comes_from(), &whether, bucket);
+        let seat = share.as_ref().map(|who| store.enter(who, ask.moves()));
         let seat = seat.transpose();
         let seat = seat.map_err(|TooFast { seconds }| Refused::TooFast { seconds })?;
         Ok(Allowed {
@@ -495,6 +549,7 @@ impl<S: Store> Inner<S> {
             verb: Q::VERB,
             client: guest.client(),
             held,
+            share,
             seat,
             right: PhantomData,
         })
@@ -522,8 +577,6 @@ impl<S: Store> Inner<S> {
                 leader: self.free.store.leader().await,
             },
             May::Expired => Refused::Expired,
-            // whoever took this one credential back says nothing about the device or its person
-            May::Revoked(what @ WhatRevoked::Credential) => Refused::Revoked(*what, Read::NotThere),
             May::Revoked(what) => Refused::Revoked(*what, self.free.store.proof(whether).await),
             // nobody refuses somebody who may
             May::Yes(_) => Refused::NotReadable,
@@ -554,6 +607,48 @@ pub(super) const fn hangs_on(right: Right) -> HangsOn {
         | Right::Signed
         | Right::OwnUpload
         | Right::Recovering => HangsOn::TheCredential,
+    }
+}
+
+/// Out of whose share a question comes, when it is about the account that has the bucket `owner`.
+///
+/// The share of an account is for whoever has shown one of its credentials, or one that it lets in. An example of the others: anybody may send the
+/// first entry of a new account, and name in it an account that has been here for years. With 256 such questions whose bodies come slowly, the
+/// computers of that customer would find no place on this server.
+fn share_of(from: ComesFrom, whether: &Whether, owner: Option<Bucket>) -> Option<Share> {
+    match (&whether.asker, hangs_on(whether.right)) {
+        (Asker::OtherNode, _) => None,
+        (Asker::Known(known), HangsOn::TheCredential) => owner.map(match came_with(&known.reach) {
+            CameWith::ALink => Share::VisitorsOf,
+            CameWith::AnAccount => Share::Of,
+        }),
+        (Asker::Known(_), HangsOn::SomethingElse) | (Asker::Stranger, _) => {
+            Some(Share::Network(from))
+        }
+    }
+}
+
+/// What a credential was given out for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CameWith {
+    /// Whoever opened a link has it, for a quarter of an hour.
+    ALink,
+    /// It belongs to a device, to an app, or to somebody who comes back.
+    AnAccount,
+}
+
+fn came_with(reach: &Reach) -> CameWith {
+    let Reach::Only(scopes) = reach else {
+        return CameWith::AnAccount;
+    };
+    let of_a_link = |scope: &Scope| match scope {
+        Scope::LinkRead { .. } | Scope::RequestUpload { .. } | Scope::LogAppend { .. } => true,
+        Scope::App(_) | Scope::AppItself | Scope::Recovering => false,
+    };
+    if scopes.as_slice().iter().any(of_a_link) {
+        CameWith::ALink
+    } else {
+        CameWith::AnAccount
     }
 }
 

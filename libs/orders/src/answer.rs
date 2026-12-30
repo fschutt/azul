@@ -149,6 +149,13 @@ impl From<NoAnswer> for Unsure {
     }
 }
 
+/// Whether a program of ours answered in what the machine printed. Somebody who sent something else than an order, for example a script, learns from it that
+/// the key opens only this program there.
+#[must_use]
+pub fn is_answer(printed: &[u8]) -> bool {
+    printed.split(|byte| *byte == b'\n').any(|line| line.starts_with(ANSWER.as_bytes()))
+}
+
 /// Finds the answer in what the machine printed. Other lines are passed over: a `.bashrc` of root can print a greeting.
 ///
 /// # Errors

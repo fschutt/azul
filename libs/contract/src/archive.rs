@@ -1,10 +1,16 @@
 //! A locked drive and how its owner gets it back.
 //!
-//! An unpaid drive stays writable for [`crate::WRITABLE_GRACE_SECS`] after its period, then
-//! read-only for [`crate::READ_ONLY_SECS`]. After that it is locked: nothing is read or written
-//! any more, and an operator moves its files to one offline copy (disks kept in a drawer, not
-//! the live servers). Paying restores them. That is the whole promise ([`unpaid_promise`]): no
-//! time of keeping the offline copy is promised.
+//! An unpaid drive stays writable for [`crate::WRITABLE_GRACE_SECS`] after its period. After that
+//! it is read-only until somebody pays. No date closes an account. Example: Emil has not paid for
+//! three years, and he still copies his files to his own disk. An account is closed only when the
+//! operator marks it as archived, because its files lie on one offline copy (disks kept in a
+//! drawer, not the live servers).
+//!
+//! The rest of this module is the life of a drive at the token server of the first AzDrive. There
+//! an unpaid drive is locked on day 104 ([`LOCK_AFTER_SECS`]): nothing is read or written any more,
+//! and an operator moves its files to the offline copy. Paying restores them. [`unpaid_promise`]
+//! says that to its owner, and no time of keeping the copy is promised. All of it goes with the
+//! pages of that program.
 //!
 //! Its owner gets the drive back in two steps, in either order:
 //! - **Proof**: the drive holds no name or address of anyone, so the only way to know the
@@ -30,16 +36,17 @@ use serde::{Deserialize, Serialize};
 use crate::renewal::{READ_ONLY_SECS, WRITABLE_GRACE_SECS};
 use crate::time::Rfc3339;
 
-/// How long after its period's end an unpaid drive is locked: its writable grace and its
-/// read-only time, 104 days.
+/// How long after its period's end the token server of the first AzDrive locks an unpaid drive:
+/// its writable grace and its read-only time, 104 days. An account in the registry is not locked.
 pub const LOCK_AFTER_SECS: i64 = WRITABLE_GRACE_SECS + READ_ONLY_SECS;
 
 /// What a locked drive's owner pays before it is brought back: three months (of
 /// [`crate::INSTALMENT_SECS`]) for the time it was kept for them unpaid.
 pub const RESTORE_OWED_SECS: i64 = 3 * crate::period::INSTALMENT_SECS;
 
-/// The unpaid timeline in whole days: writable for `grace` days after the paid period, then
-/// read-only for `read_only` days, locked on day `lock`.
+/// The unpaid timeline of the first AzDrive in whole days: writable for `grace` days after the
+/// paid period, then read-only for `read_only` days, locked on day `lock`. Of an account in the
+/// registry only `grace` is true: it stays read-only until somebody pays.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct UnpaidDays {
     pub grace: i64,
@@ -54,11 +61,11 @@ pub const UNPAID_DAYS: UnpaidDays = UnpaidDays {
     lock: LOCK_AFTER_SECS / 86_400,
 };
 
-/// The promise to an unpaid drive's owner, in the words every text that states it uses (the
-/// services' documents, the apps' messages), its days from the constants: "14 days after the
-/// paid period ends, the drive becomes read-only. 90 days after that (day 104), it is locked
-/// and its files are moved to one offline copy. Paying restores them." It names no time of
-/// keeping that copy.
+/// The promise to the owner of an unpaid drive of the first AzDrive, in the words every text that
+/// states it uses (the services' documents, the app's messages), its days from the constants: "14
+/// days after the paid period ends, the drive becomes read-only. 90 days after that (day 104), it
+/// is locked and its files are moved to one offline copy. Paying restores them." It names no time
+/// of keeping that copy.
 #[must_use]
 pub fn unpaid_promise() -> String {
     let UnpaidDays {

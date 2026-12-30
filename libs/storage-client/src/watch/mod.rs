@@ -11,6 +11,15 @@
 //! - **"Read everything again"** ([`Heard::ReadAgain`]) and **"you were taken out"** ([`Heard::TakenOut`]) are answers of their
 //!   own, so that no program takes them for "no change" or for "no network".
 //!
+//! Two pieces of news are about sealed keys. Both name an account or a space ([`KeysAt`](azlin_wire::verbs::KeysAt)) and neither a key nor a person:
+//!
+//! | news | what the program does |
+//! |---|---|
+//! | [`News::KeyArrived`]: a key has come for this person | it asks for its keys there, and opens and checks them as always |
+//! | [`News::KeyAwaited`]: somebody waits for a key that this person may give | it waits for [`wait_first`](crate::new_keys::wait_first), and then calls [`keep_groups`](crate::new_keys::keep_groups) for an account or [`keep_space`](crate::new_keys::keep_space) for a space |
+//!
+//! They are hints, and a server leaves one out when it cannot keep up. So a program goes on asking by itself, once a day.
+//!
 //! ```no_run
 //! # use std::sync::Arc;
 //! # use azlin_client::{Client, Heard, NotDone};
@@ -279,17 +288,16 @@ fn after(why: NotDone) -> After {
     }
 }
 
-/// Who is out, when the refusal says that. A credential that was taken back is no person: he signs in again.
+/// Who is out, when the refusal says that.
 fn taken_out(refusal: &Claimed<Refusal>) -> Option<Out> {
     let Refusal::Revoked(Revoked { what, .. }) = refusal.to_ask_next() else {
         return None;
     };
-    match what {
-        WhatRevoked::Credential => None,
-        WhatRevoked::Device => Some(Out::Device),
-        WhatRevoked::Member => Some(Out::Person),
-        WhatRevoked::Account => Some(Out::Account),
-    }
+    Some(match what {
+        WhatRevoked::Device => Out::Device,
+        WhatRevoked::Member => Out::Person,
+        WhatRevoked::Account => Out::Account,
+    })
 }
 
 /// How long the next try waits.

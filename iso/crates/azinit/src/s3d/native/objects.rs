@@ -129,11 +129,12 @@ pub(super) async fn object_get<S: Store>(
         return Reply::header(answer);
     }
     let turn = allowed.turn(Way::Out, ByteSize::new(length)).await?;
-    let mut rest = allowed.bytes(&found, from, to)?;
+    let rest = allowed.bytes(&found, from, to)?;
+    let mut rest = allowed.on_the_way((from, to), whole, rest).await?;
     let first = first_piece(&mut rest).await?;
-    let (bucket, seat) = allowed.leaves()?;
+    let (share, seat) = allowed.leaves()?;
     let object = Object {
-        bucket,
+        share,
         first,
         rest,
         length,

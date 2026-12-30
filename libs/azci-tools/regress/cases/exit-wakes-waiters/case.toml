@@ -11,7 +11,7 @@ os = ["linux"]
 tools = ["wasixcc"]
 
 [run]
-command = 'python3 -I "{case}/run.py"'
+command = 'python3 -I "$AZCI_CASE/run.py"'
 timeout = 1800
 
 [pass]

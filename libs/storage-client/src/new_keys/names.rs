@@ -67,7 +67,7 @@ impl Name {
     /// See [`BadName`].
     pub fn new(text: &str) -> Result<Name, BadName> {
         let text = text.trim();
-        if text.is_empty() {
+        if text.chars().all(joins_others) {
             Err(BadName::Empty)
         } else if text.len() > NAME_MOST {
             Err(BadName::TooLong)
@@ -84,17 +84,35 @@ impl Name {
     }
 }
 
-/// U+200C and U+200D are no hidden characters: Persian names and some pictures are written with them.
+/// Changes how the characters beside it look, and shows no mark itself: Persian names and some pictures are written with such
+/// ones. A name of nothing else would be an empty line in a list.
+fn joins_others(character: char) -> bool {
+    matches!(
+        character,
+        '\u{34f}' | '\u{200c}' | '\u{200d}' | '\u{fe00}'..='\u{fe0f}'
+    )
+}
+
+/// Turns the direction of a text around, begins a new line, or takes up room and shows no mark.
 fn is_hidden(character: char) -> bool {
     character.is_control()
         || matches!(
             character,
-            '\u{200b}'
+            '\u{ad}'
+                | '\u{61c}'
+                | '\u{115f}'
+                | '\u{1160}'
+                | '\u{180e}'
+                | '\u{200b}'
                 | '\u{200e}'
                 | '\u{200f}'
                 | '\u{2028}'..='\u{202e}'
                 | '\u{2060}'..='\u{206f}'
+                | '\u{2800}'
+                | '\u{3164}'
                 | '\u{feff}'
+                | '\u{ffa0}'
+                | '\u{e0000}'..='\u{e007f}'
         )
 }
 
@@ -438,8 +456,9 @@ pub(super) fn open_key(
     opened
 }
 
-/// Seals the key of the names to a person. It goes along with the first change of an account, for the person who opens it,
-/// and with the change that lets somebody in. No guest gets it.
+/// Seals the key of the names to a person. It goes along with the first change of an account, for the person who opens it.
+/// Whoever comes in later gets it in the next round ([`keep_names`]) of any device that has it, and sees numbers until then.
+/// No guest gets it.
 ///
 /// # Errors
 ///
@@ -526,18 +545,18 @@ pub async fn keep_names(
     names: &Names,
     ent: &mut (dyn Entropy + Send),
 ) -> Result<(), NotKept> {
-    tell_damaged(client, names.damaged()).await?;
+    let told = tell_damaged(client, names.damaged()).await;
     let Some(key) = names.key() else {
-        return Ok(());
+        return Ok(told?);
     };
     let missing = match client.missing_keys(KeyOf::Names, Epoch::FIRST).await {
         Ok(missing) => missing.to_check(),
         // The server knows of a newer log, in which this person has no claim to the key.
-        Err(NotDone::Refused(_)) => return Ok(()),
+        Err(NotDone::Refused(_)) => return Ok(told?),
         Err(why) => return Err(why.into()),
     };
     for part in lists.names_key_for_others(key, &missing, ent)? {
         client.add_keys(&part).await?;
     }
-    Ok(())
+    Ok(told?)
 }

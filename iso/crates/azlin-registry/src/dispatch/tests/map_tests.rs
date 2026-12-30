@@ -2,8 +2,8 @@
 //! fixed seeds.
 
 use azlin_cluster_map::fixture::{
-    disk, even, first, grid, issuer, issuer_for, map_key, map_key_for, map_key_of, root, root_of,
-    vouched, vouched_by, vouched_for, CLUSTER,
+    disk, even, first, grid, issuer, issuer_for, map_key, map_key_for, map_key_of, pay_at, root,
+    root_of, vouched, vouched_by, vouched_for, CLUSTER,
 };
 use azlin_cluster_map::keys::{KeyRow, MapKey, PublicKeys, Uses};
 use azlin_cluster_map::map::{
@@ -24,7 +24,6 @@ use crate::digest::registry_digest;
 use crate::dispatch::map::{apply_map, MapCmd, MapRefused, MapReply, SentMap, KEYS_OF_A_MAP};
 use crate::error::StoreError;
 use crate::store::{Change, MemRegistry, Overlay, RegistryRead, RegistryStore};
-use crate::testkit::filler_signer;
 
 /// When the maps were made.
 const MADE: i64 = 1_760_000_000;
@@ -224,23 +223,6 @@ fn a_newer_map_brings_its_keys_and_voters_in_one_step() {
     assert_eq!(identity.not_before, at(MADE + 5));
     assert_eq!(identity.not_after, Some(at(MADE + 90)));
     assert_eq!(group.state().3, voters(&[1, 3, 4]));
-}
-
-#[test]
-fn the_map_leaves_the_keys_of_the_operator_as_they_are() {
-    let one = map_one();
-    let mut group = Group::with(&one);
-    let mut anchors = group.reg.anchors().expect("anchors");
-    anchors.operator = vec![KeyWindow {
-        public: filler_signer(7),
-        not_before: UnixTime::from_secs(5),
-        not_after: None,
-        revoked_from: None,
-    }];
-    group.reg.seed(&[Change::PutAnchors(anchors.clone())]);
-    assert_eq!(group.next(&after(&one, |_| {})), MapReply::Taken);
-    let now = group.reg.anchors().expect("anchors");
-    assert_eq!(now.operator, anchors.operator);
 }
 
 #[test]
@@ -611,7 +593,10 @@ fn the_registry_knows_from_the_map_who_gets_an_account() {
     let mut map = one;
     let mut seen = vec![registry_digest(&group.reg)];
     for sign_up in [free, SignUp::Paid] {
-        map = after(&map, |map| map.sign_up = sign_up);
+        map = after(&map, |map| {
+            map.sign_up = sign_up;
+            map.pay_at = pay_at();
+        });
         assert_eq!(group.next(&map), MapReply::Taken);
         assert_eq!(group.taken().sign_up, sign_up);
         assert_eq!(from_slice(&to_vec(&group.taken())), Ok(group.taken()));

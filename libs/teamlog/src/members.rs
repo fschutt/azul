@@ -23,8 +23,8 @@ use crate::roles::Role;
 /// A member made by `member_invite` is `Invited` until its `member_join`, and then `Active`. In v0 the
 /// log never makes a member `Pending` (the registry's word for a proposal that an admin has not
 /// approved: the authority table has no op for the approval; drift row of lane W1-S17c). `Suspended`
-/// and `Removed` are made by `member_suspend` and `member_remove`; nothing leaves `Suspended` except
-/// `member_remove` in v0 (the table has no unsuspend: drift row).
+/// and `Removed` are made by `member_suspend` and `member_remove`. `member_resume` makes somebody who was
+/// suspended `Active` again; whoever was removed is invited anew.
 ///
 /// Implements planning/architecture.md section 5.3 (`reg_member.state`).
 ///
@@ -145,7 +145,81 @@ pub struct WaySet {
     pub since: Stamp,
     /// The `recovery_set` entry it came with.
     pub log_seq: ChainSeq,
+    /// The ways that sign no order but `stop` before this time, because somebody who stands higher stopped what they
+    /// had begun ([`crate::order::BARRED_AFTER_A_STOP`]). A new paper is not among them, and a card that stays in the
+    /// next set keeps its time.
+    pub barred: BTreeMap<Way, Stamp>,
 }
+
+impl WaySet {
+    /// Until when this way signs no order but `stop`; `None`: it may sign now.
+    ///
+    /// Implements planning/architecture.md section 7.5.
+    ///
+    /// Caller: `admit`; a program that shows what the paper can do today.
+    pub fn barred_until(&self, way: Way, now: Stamp) -> Option<Stamp> {
+        self.barred.get(&way).copied().filter(|until| now < *until)
+    }
+}
+
+/// A moment of the log: a place, and the leader's time.
+///
+/// Implements planning/architecture.md section 5.9.
+///
+/// Caller: `Away`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct LogMoment {
+    /// The place.
+    pub place: ChainSeq,
+    /// The time.
+    pub at: Stamp,
+}
+
+/// A time in which a member was suspended, and which is over. What his devices signed in it counts for nobody, also
+/// after it.
+///
+/// Example: Bob is suspended with entry 40 on Monday, and entry 45 takes that back on Thursday. A file that his
+/// laptop signed on Tuesday does not count on Friday either: somebody else may have had the laptop.
+///
+/// Implements planning/architecture.md section 5.9.
+///
+/// Caller: `Member::away`, `rows::MemberRow::away`; `azlin-guest-proof`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct Away {
+    /// The first place at which he was out, and since when: what [`Member::out_from`] and [`Member::out_at`] said.
+    pub from: LogMoment,
+    /// The first place at which he is in again, and since when. For an order that waited it is the place after the
+    /// newest entry of that moment.
+    pub to: LogMoment,
+}
+
+impl Away {
+    /// Whether somebody who signs at `time`, and has read the log up to `place`, signs in this time.
+    ///
+    /// The time decides, and a place from before does not help: whoever has a stolen laptop would name one. The place
+    /// decides only for a `time` that is too early, for example the time of a member list that is older than the entry.
+    ///
+    /// Example: Bob was away from Monday, entry 40, to Thursday, entry 45. An entry of Tuesday that names place 39 is
+    /// from this time, and so is one that names place 41 and shows no better time than Sunday. One of Friday is not,
+    /// whatever place it names.
+    ///
+    /// Implements planning/architecture.md section 5.9.
+    ///
+    /// Caller: `azlin-guest-proof`.
+    pub fn covers(&self, place: ChainSeq, time: Stamp) -> bool {
+        let before_the_end = time < self.to.at;
+        let by_time = self.from.at <= time;
+        let by_place = self.from.place <= place && place < self.to.place;
+        before_the_end && (by_time || by_place)
+    }
+}
+
+/// How often somebody can be suspended and come back. After that he is invited anew.
+///
+/// Implements planning/architecture.md section 1.4 rule 4 (everything has a limit, stated up front).
+///
+/// Caller: `admit` (`member_resume`), `rows` (the longest row).
+pub const MOST_AWAY: usize = 16;
 
 /// One member of the account, as the team log defines it: the columns of `reg_member` that the log
 /// writes.
@@ -206,13 +280,15 @@ pub struct Member {
     /// The leader's stamp of the entry that removed the member.
     pub removed_at: Option<Stamp>,
     /// The first place of the log at which he is out (suspended or removed): the place of the entry, or for an
-    /// order that waited the place after the newest entry of that moment. It stays when a later order changes
-    /// him again. Example: suspended at 40 and removed at 55 gives 40.
+    /// order that waited the place after the newest entry of that moment. It stays when he is removed after that.
+    /// Example: suspended at 40 and removed at 55 gives 40. A `member_resume` moves it to [`Self::away`].
     pub out_from: Option<ChainSeq>,
     /// When he was out: the leader's stamp of the entry of [`Self::out_from`], or for an order that waited the time
     /// from which it counts. It stays like the place. Example: a guest reads one row and asks whether the admin
     /// who invited her was still there when the 24 hours of his order were over.
     pub out_at: Option<Stamp>,
+    /// The times in which he was suspended and which are over, oldest first, at most [`MOST_AWAY`].
+    pub away: Vec<Away>,
     /// When all devices of this person but one, or all of them, were taken out in one order for the last time: the
     /// time from which that counts. Example: Anna's phone is stolen, and she presses "lock everything else". Her
     /// links from before that moment do not open, because the thief may have made some of them. Somebody who sells

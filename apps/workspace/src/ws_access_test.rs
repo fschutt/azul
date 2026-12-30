@@ -107,7 +107,7 @@ fn the_number_that_a_server_counts_from_is_kept_and_written() {
     let mut w = Window::new("access-number");
     let server = &w.ws.workspace.servers[0];
     let of = Whose { server: server.id.clone(), host: server.host.clone(), port: server.port, was: server.orders };
-    let orders = |last| TakesOrders::Yes { known: Known { server: ServerId([5; 32]), last: Number::new(last), changed: Number::NONE }, lock: Lock::Open, opens: azworkspace_core::server_orders::accounts::Opens::Shell };
+    let orders = |last| TakesOrders::Yes { known: Known { server: ServerId([5; 32]), last: Number::new(last), changed: Number::NONE }, lock: Lock::Open, opens: azworkspace_core::admin_model::KeyOpens::Shell };
     let told = |last| Told { of: of.clone(), orders: orders(last), met: Met::Not };
     let next = apply(&mut w.ws, Answer::Heard(vec![told(8), told(7)]));
     assert!(next.save);
@@ -296,6 +296,21 @@ fn programs_that_stopped_with_an_account_start_again_with_a_button() {
 fn a_sample_run_does_nothing_by_itself() {
     let w = Window::new("access-timer");
     assert!(!due(&w.ws, NOW + 10 * 86_400));
+}
+
+/// A mail server with much mail is upgraded for hours, and the window watches it. A removal that is not finished goes on beside it.
+#[test]
+fn what_is_due_does_not_wait_for_an_upgrade_that_is_watched() {
+    let mut w = Window::new("access-beside-upgrade");
+    w.ws.services.sample_dns = None;
+    let is_due = |ws: &Ws| due(ws, NOW + 10 * 86_400);
+    assert!(is_due(&w.ws));
+    w.ws.running = 1;
+    assert!(!is_due(&w.ws));
+    w.ws.upgrade.step = crate::ws_upgrade::Step::Running;
+    assert!(is_due(&w.ws));
+    w.ws.running = 2;
+    assert!(!is_due(&w.ws), "other work comes first");
 }
 
 /// The second try waited for an open keyring, which a save does not need: a change of the morning was not on the disk in the evening.

@@ -1,4 +1,4 @@
-//! Monitor, Versions and Health: one site of the Pages section as its servers counted it in the last 24 hours (`ws_site`).
+//! The tabs of one website, and Monitor, Versions and Health: the website as its servers counted it in the last 24 hours (`ws_site`).
 //!
 //! The numbers of the day are tiles, the course of the day is charts of the widget that the Graphs tab uses. A chart has one scale:
 //! errors have their own, next to the requests. A site that no server counts yet says so, and nothing is drawn for it.
@@ -8,6 +8,7 @@ use azul::{
     widgets::{Chart, ChartKind, ChartPoint, ChartSeries},
 };
 use azul_appkit::{
+    commands::Choice,
     l10n::{t, t_args, Arg},
     pieces,
 };
@@ -20,10 +21,11 @@ use azworkspace_core::{
 use crate::{
     screen::Facts,
     ws_actions::Act,
+    ws_commands,
     ws_deploy::{DeployAct, DeploySheet},
     ws_graphs::when,
-    ws_groups_ui::{chip, gbutton, tag, GREEN, GREY, YELLOW},
-    ws_look::{self, ago_seconds, button, card, controls, dot, frame_page, grey_dot, heading, muted, plain},
+    ws_groups_ui::{gbutton, tag, GREEN, GREY, YELLOW},
+    ws_look::{self, ago_seconds, button, card, controls, dot, frame_page, grey_dot, heading, icon_button, muted, plain},
     ws_nav::View,
     ws_site::{sites, Site, SiteAct, SiteUi},
 };
@@ -36,6 +38,78 @@ const ERRORS_WARN: u64 = 10;
 
 fn act(a: SiteAct) -> Act {
     Act::Site(a)
+}
+
+/// The tabs of a website. The first one is its card in the list of the websites.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum SiteTab {
+    Overview,
+    Visitors,
+    Versions,
+    Health,
+    Keys,
+}
+
+impl SiteTab {
+    pub(crate) const ALL: [SiteTab; 5] = [SiteTab::Overview, SiteTab::Visitors, SiteTab::Versions, SiteTab::Health, SiteTab::Keys];
+
+    /// What it shows. A tab with several pages opens on the first one, and has a second choice for the others.
+    pub(crate) const fn views(self) -> &'static [View] {
+        match self {
+            SiteTab::Overview => &[View::Pages],
+            SiteTab::Visitors => &[View::SiteVisitors, View::SiteLoad, View::SiteMonitor],
+            SiteTab::Versions => &[View::SiteVersions, View::SiteChanges],
+            SiteTab::Health => &[View::SiteHealth],
+            SiteTab::Keys => &[View::SiteKeys],
+        }
+    }
+
+    const fn id(self) -> &'static str {
+        match self {
+            SiteTab::Overview => "overview",
+            SiteTab::Visitors => "visitors",
+            SiteTab::Versions => "versions",
+            SiteTab::Health => "health",
+            SiteTab::Keys => "keys",
+        }
+    }
+
+    const fn words(self) -> &'static str {
+        match self {
+            SiteTab::Overview => "azworkspace-view-overview",
+            SiteTab::Visitors => "azworkspace-view-site-visitors",
+            SiteTab::Versions => "azworkspace-view-site-versions",
+            SiteTab::Health => "azworkspace-view-site-health",
+            SiteTab::Keys => "azworkspace-site-keys-title",
+        }
+    }
+
+    fn open(self, page: &str) -> Act {
+        act(SiteAct::Open { page: page.to_string(), view: self.views()[0] })
+    }
+}
+
+/// The way from the card of a website to its other tabs.
+pub(crate) fn ways(app: &RefAny, page: &str) -> Dom {
+    let others = SiteTab::ALL.iter().filter(|tab| **tab != SiteTab::Overview);
+    controls(others.map(|tab| button(app, tab.words(), &format!("workspace-page-tab-{}", tab.id()), tab.open(page))).collect()).with_id("workspace-page-tabs")
+}
+
+/// The tabs over a page of a website: `open` is the one that is shown.
+fn tabs(app: &RefAny, page: &str, open: View) -> Vec<Dom> {
+    let at = SiteTab::ALL.iter().position(|tab| tab.views().contains(&open));
+    let back = icon_button(app, "azworkspace-view-pages", "arrow_back", "workspace-site-back", SiteTab::Overview.open(page));
+    let all = SiteTab::ALL.map(|tab| Choice::new(tab.id(), tab.words(), tab.open(page)));
+    let mut rows = vec![controls(vec![back, ws_commands::choice(app, "workspace-site-tab", "azworkspace-view-pages", &all, at)])];
+    let inner: &[View] = match at {
+        Some(at) => SiteTab::ALL[at].views(),
+        None => &[],
+    };
+    if inner.len() > 1 {
+        let of_it: Vec<Choice<Act>> = inner.iter().map(|view| Choice::new(view.name(), view.name(), act(SiteAct::Open { page: page.to_string(), view: *view }))).collect();
+        rows.push(controls(vec![ws_commands::choice(app, "workspace-site-part", "azworkspace-view-pages", &of_it, inner.iter().position(|view| *view == open))]));
+    }
+    rows
 }
 
 /// `38 ms`, `0.4 ms`, `2.1 s`.
@@ -93,16 +167,11 @@ fn chart(id: &str, title: &str, unit: &str, width: f32, kind: ChartKind, lines: 
     pieces::column("padding: 8px; border: 1px solid system:separator; border-radius: 8px; min-width: 0px;", vec![chart.dom()]).with_id(id)
 }
 
-/// The chips of the sites, the button that asks again, and how old the numbers are.
+/// The tabs, the button that asks again, and how old the numbers are.
 fn head(st: &SiteUi, model: &Workspace, f: &Facts<'_>, app: &RefAny, shown: &Site, view: View) -> Vec<Dom> {
     // What the day could not say is no news on the pages of the longer times: they have their own.
     let of_day = !matches!(view, View::SiteVisitors | View::SiteLoad | View::SiteChanges | View::SiteKeys);
-    let all = sites(model);
-    let mut out = Vec::new();
-    if all.len() > 1 {
-        let chips = all.iter().enumerate().map(|(at, site)| chip(app, &site.name, &format!("workspace-site-pick-{at}"), act(SiteAct::Pick(site.host.clone())), site.host == shown.host)).collect();
-        out.push(pieces::flex_row("gap: 8px; flex-wrap: wrap;", chips).with_id("workspace-site-chips"));
-    }
+    let mut out = tabs(app, &shown.page, view);
     let mut row = vec![pieces::block("font-size: 16px; font-weight: bold;", pieces::text(shown.host.as_str())), button(app, "azworkspace-site-look", "workspace-site-look", act(SiteAct::Look))];
     row.push(gbutton(app, "azworkspace-site-refresh", "workspace-site-refresh", act(SiteAct::Refresh), f.may_manage_servers(model), "azworkspace-pages-not-allowed"));
     if let Some(checked) = st.days.get(&shown.host).filter(|_| of_day).and_then(|day| day.counting().map(|server| server.checked).min()) {

@@ -6,7 +6,6 @@ use azul_room_core::{
     chatroom::Handed,
     crypto,
     find::{LET_DIAL_MS, REDIAL_MS},
-    strong,
 };
 
 const SERVER: &str = "https://meet.example";
@@ -325,6 +324,11 @@ fn a_conversation_let_go_ends_its_connections_and_nobody_connects_for_it() {
     assert_eq!(links.connected(9, "n2", NOW), Arrived::Waiting, "no longer known for a");
 }
 
+/// What the announcement in `room` signs.
+fn announced(room: &str) -> String {
+    Announcement { server: SERVER, room, node_id: "node-me", ticket: "ticket-me" }.text()
+}
+
 #[test]
 fn the_announcement_is_signed_chat_only_and_names_this_endpoint() {
     let (mut net, sp, me) = member_net();
@@ -341,7 +345,7 @@ fn the_announcement_is_signed_chat_only_and_names_this_endpoint() {
     assert_eq!(body["device"], serde_json::json!(me.device()));
     let sig = body["sig"].as_str().expect("sig");
     assert!(
-        crypto::verify_member(me.device(), me.sig_pk(), sig, &strong::peer_input(&sp.id, "node-me", "ticket-me")),
+        crypto::verify_member(me.device(), me.sig_pk(), sig, &announced(&sp.id)),
         "a member of version 2 signs it with its signature set, as a call's is"
     );
     assert!(net.peer_jobs(&me, NOW + 1, Some(&sp.id)).is_empty(), "one at a time");
@@ -355,7 +359,7 @@ fn a_member_of_version_1_signs_the_announcement_bare() {
     let jobs = net.peer_jobs(&me, NOW, Some(&sp.id));
     let body: serde_json::Value = serde_json::from_slice(&jobs[0].body).expect("json");
     let sig = body["sig"].as_str().expect("sig");
-    assert!(crypto::verify(me.device(), sig, &crypto::peer_input(&sp.id, "node-me", "ticket-me")), "the bare Ed25519 signature of version 1");
+    assert!(crypto::verify(me.device(), sig, &announced(&sp.id)), "the bare Ed25519 signature of version 1");
 }
 
 #[test]

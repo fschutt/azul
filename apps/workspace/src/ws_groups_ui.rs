@@ -17,10 +17,12 @@ use azworkspace_core::{
 };
 
 use crate::{
-    ws::Ws,
+    ws::{Field, Ws},
     ws_actions::Act,
     ws_groups::{self, group_name, person_name, GroupSheet, PeopleAct},
-    ws_look::{self, button, button_text, card, controls, heading, idle_button, muted, pressable, primary_text},
+    ws_groups_file::FileAct,
+    ws_look::{self, button, button_text, card, controls, heading, idle_button, muted, pressable, primary, primary_text},
+    ws_project_end,
     Manager,
 };
 
@@ -167,7 +169,7 @@ fn tree_row(ws: &Ws, app: &RefAny, row: &Row<'_>, selected: bool, today: u32) ->
     } else if archived {
         name.push(muted(&ws_look::say(&group.state.label())));
     } else if let Some(end) = group.ends_on {
-        name.push(muted(&t_args("azworkspace-groups-ends", &[("date", Arg::from(ws_groups::date_words(end)))])));
+        name.push(muted(&ws_project_end::day_words(group, end, today)));
     }
     let mut inside = vec![];
     if group.kind == GroupKind::Everyone {
@@ -221,9 +223,11 @@ pub(crate) fn advanced_toggle(app: &RefAny, id: &str, open: bool, changed: usize
 }
 
 /// Why a group takes no new person or group.
-fn why_not_now(group: &Group) -> &'static str {
+fn why_not_now(group: &Group, today: u32) -> &'static str {
     if group.state == GroupState::Archived {
         "azworkspace-groups-archived"
+    } else if group.is_over(today) {
+        "azworkspace-groups-project-over"
     } else {
         "azworkspace-groups-not-allowed"
     }
@@ -235,13 +239,14 @@ fn buttons(ws: &Ws, app: &RefAny, group: &Group) -> Vec<Dom> {
     let allowed = ws.allowed(Some(id));
     let may = |action: GroupAction| allowed.contains(&action);
     let active = group.state == GroupState::Active;
+    let today = ws.today();
     let holds_groups = group.kind != GroupKind::Project;
     let mut row = vec![
-        gbutton(app, "azworkspace-groups-add-person", &format!("workspace-group-add-{id}"), act(PeopleAct::Sheet(GroupSheet::Add { group: id.to_string() })), may(GroupAction::AddMember) && active, why_not_now(group)),
+        gbutton(app, "azworkspace-groups-add-person", &format!("workspace-group-add-{id}"), act(PeopleAct::Sheet(GroupSheet::Add { group: id.to_string() })), may(GroupAction::AddMember) && active && !group.is_over(today), why_not_now(group, today)),
     ];
     if holds_groups {
         let sheet = GroupSheet::New { parent: Some(id.to_string()), rename: None };
-        row.push(gbutton(app, "azworkspace-groups-add-group", &format!("workspace-group-inside-{id}"), act(PeopleAct::Sheet(sheet)), may(GroupAction::CreateGroup) && active, why_not_now(group)));
+        row.push(gbutton(app, "azworkspace-groups-add-group", &format!("workspace-group-inside-{id}"), act(PeopleAct::Sheet(sheet)), may(GroupAction::CreateGroup) && active, why_not_now(group, today)));
     }
     let rename = GroupSheet::New { parent: group.parent.clone(), rename: Some(id.to_string()) };
     row.push(gbutton(app, "azworkspace-groups-rename", &format!("workspace-group-rename-{id}"), act(PeopleAct::Sheet(rename)), may(GroupAction::RenameGroup), "azworkspace-groups-not-allowed"));
@@ -269,25 +274,16 @@ fn buttons(ws: &Ws, app: &RefAny, group: &Group) -> Vec<Dom> {
     vec![controls(row)]
 }
 
-/// The end day of a project: when it ends, and the ways to move it.
-fn end_row(ws: &Ws, app: &RefAny, group: &Group) -> Option<Dom> {
-    if group.kind != GroupKind::Project {
-        return None;
-    }
-    let id = group.id.as_str();
-    let said = group.ends_on.map_or_else(|| t("azworkspace-groups-end-none"), |end| t_args("azworkspace-groups-ends", &[("date", Arg::from(ws_groups::date_words(end)))]));
-    let mut row = vec![pieces::block("font-size: 13px; font-weight: bold;", pieces::text(said)).with_id(format!("workspace-group-end-{id}").as_str())];
-    if ws.allowed(Some(id)).contains(&GroupAction::RenameGroup) {
-        for (label, days) in [("azworkspace-groups-end-30", Some(30)), ("azworkspace-groups-end-90", Some(90)), ("azworkspace-groups-end-365", Some(365)), ("azworkspace-groups-end-clear", None)] {
-            let name = format!("workspace-group-end-{id}-{}", days.map_or_else(|| "none".to_string(), |d: u32| d.to_string()));
-            row.push(button(app, label, &name, act(PeopleAct::SetEnd { group: id.to_string(), days })));
-        }
-    }
-    Some(controls(row))
+/// Whether somebody of the list of members gets in.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Access {
+    Has,
+    /// The project is over, and he is no owner of it.
+    Over,
 }
 
 /// One person of the list of members.
-fn member_row(ws: &Ws, app: &RefAny, group: &Group, member: &azworkspace_core::groups::MemberView, index: usize, allowed: &[GroupAction]) -> Dom {
+fn member_row(ws: &Ws, app: &RefAny, group: &Group, (member, access): (&azworkspace_core::groups::MemberView, Access), index: usize, allowed: &[GroupAction]) -> Dom {
     let id = group.id.as_str();
     let direct = member.via.is_none();
     let mut lines = vec![pieces::block("font-weight: bold; font-size: 14px;", pieces::text(person_name(ws, &member.person)))];
@@ -314,7 +310,7 @@ fn member_row(ws: &Ws, app: &RefAny, group: &Group, member: &azworkspace_core::g
         row.push(button(app, "azworkspace-groups-change", &format!("workspace-group-change-{index}"), act(change)));
         row.push(button(app, "azworkspace-groups-remove", &format!("workspace-group-remove-{index}"), act(PeopleAct::RemoveMember { group: id.to_string(), person: member.person.clone() })));
     }
-    let faded = if direct { "" } else { " opacity: 0.7;" };
+    let faded = if direct && access == Access::Has { "" } else { " opacity: 0.7;" };
     pieces::flex_row(&format!("gap: 8px; align-items: center; flex-wrap: wrap; padding: 6px 8px; border: 1px solid rgba(127, 127, 127, 0.3); border-radius: 6px; min-width: 0px;{faded}"), row)
         .with_id(format!("workspace-group-member-{index}").as_str())
 }
@@ -332,7 +328,14 @@ fn members(ws: &Ws, app: &RefAny, group: &Group) -> Dom {
         rows.push(muted(&t("azworkspace-groups-no-members")));
     }
     for (i, member) in list.iter().enumerate() {
-        rows.push(member_row(ws, app, group, member, i, &allowed));
+        rows.push(member_row(ws, app, group, (member, Access::Has), i, &allowed));
+    }
+    let held_out = ws.workspace.held_out_of(&group.id, ws.today());
+    if !held_out.is_empty() {
+        rows.push(pieces::block("font-weight: bold; font-size: 14px; padding: 6px 0px 0px 0px;", pieces::text(t("azworkspace-groups-held-out"))).with_id(format!("workspace-group-held-out-{}", group.id).as_str()));
+    }
+    for (i, member) in held_out.iter().enumerate() {
+        rows.push(member_row(ws, app, group, (member, Access::Over), list.len() + i, &allowed));
     }
     pieces::column("gap: 6px;", rows).with_id(format!("workspace-group-members-{}", group.id).as_str())
 }
@@ -438,7 +441,7 @@ pub(crate) fn detail(ws: &Ws, app: &RefAny, id: &str) -> Dom {
         let may = ws.allowed(None).contains(&azworkspace_core::groups::GroupAction::SetMemberRole);
         children.push(controls(vec![gbutton(app, "azworkspace-access-places", "workspace-group-places", act(PeopleAct::Sheet(GroupSheet::Places { group: group.id.clone() })), may, "azworkspace-groups-not-allowed")]));
     }
-    children.extend(end_row(ws, app, group));
+    children.extend(ws_project_end::row(ws, app, group));
     children.push(members(ws, app, group));
     children.push(rules(ws, app, group));
     card("workspace-group-detail", children)
@@ -464,34 +467,35 @@ fn guests_card(ws: &Ws, app: &RefAny) -> Dom {
 
 // ---- the groups file ----
 
-/// The card of the groups file: write the groups into the folder of the drive, or read the file
-/// that is there and see what it holds before anything is replaced. Everybody sees it; an admin or
-/// an owner of the workspace may press the buttons, and the others are told so.
+/// The card of the groups file: write the groups into the shared folder, or read the file that is there and see what it holds before
+/// anything is replaced. Without a folder it asks for one. Everybody sees the card; only an admin or an owner may press its buttons, and the
+/// others are told so.
 fn file_card(ws: &Ws, app: &RefAny) -> Dom {
     let may = crate::ws_groups_file::may(ws);
-    let folder = ws.publish_folder();
-    let mut rows = vec![ws_look::heading_help(&t("azworkspace-groups-file-title"), &t("azworkspace-groups-file-info")).with_id("workspace-groups-file-title")];
-    match &folder {
-        Some(folder) => rows.push(muted(&t_args("azworkspace-publish-folder", &[("folder", Arg::from(folder.display().to_string().as_str()))])).with_id("workspace-groups-file-folder")),
-        None => rows.push(muted(&t("azworkspace-publish-no-folder")).with_id("workspace-groups-file-no-folder")),
-    }
-    let reason = if ws.running > 0 {
-        "azworkspace-busy"
-    } else if !may {
-        "azworkspace-groups-not-allowed"
-    } else {
-        "azworkspace-publish-needs-folder"
-    };
-    let on = ws.running == 0 && may && folder.is_some();
     let file_act = crate::ws_groups_file::act;
-    let mut buttons = vec![
-        gbutton(app, "azworkspace-groups-file-write", "workspace-groups-file-write", file_act(crate::ws_groups_file::FileAct::Write), on, reason),
-        gbutton(app, "azworkspace-groups-file-read", "workspace-groups-file-read", file_act(crate::ws_groups_file::FileAct::Read), on, reason),
-    ];
-    if folder.is_none() {
-        buttons.push(gbutton(app, "azworkspace-publish-give-folder", "workspace-groups-file-give-folder", file_act(crate::ws_groups_file::FileAct::Folder), ws.may_change_drive(), "azworkspace-drive-not-allowed"));
+    let mut rows = vec![ws_look::heading_help(&t("azworkspace-groups-file-title"), &t("azworkspace-groups-file-info")).with_id("workspace-groups-file-title")];
+    match ws.publish_folder() {
+        Some(folder) if !ws.groups_ui.folder_open => {
+            rows.push(muted(&t_args("azworkspace-publish-folder", &[("folder", Arg::from(folder.display().to_string().as_str()))])).with_id("workspace-groups-file-folder"));
+            let reason = if ws.running > 0 { "azworkspace-busy" } else { "azworkspace-groups-not-allowed" };
+            let on = ws.running == 0 && may;
+            rows.push(controls(vec![
+                gbutton(app, "azworkspace-groups-file-write", "workspace-groups-file-write", file_act(FileAct::Write), on, reason),
+                gbutton(app, "azworkspace-groups-file-read", "workspace-groups-file-read", file_act(FileAct::Read), on, reason),
+                gbutton(app, "azworkspace-publish-other-folder", "workspace-groups-file-other-folder", file_act(FileAct::Folder), may, "azworkspace-groups-not-allowed"),
+            ]));
+        }
+        _ if may => {
+            rows.extend(crate::ws_folder::question(app, &crate::ws_folder::known(ws), Field::SharedFolder, &ws.drafts.shared_folder, "workspace-groups-file-folder-field"));
+            let mut buttons = vec![primary(app, "azworkspace-publish-give-folder", "workspace-groups-file-give-folder", file_act(FileAct::Keep))];
+            // without a folder there is no other state to go back to
+            if ws.publish_folder().is_some() {
+                buttons.insert(0, button(app, "azworkspace-cancel", "workspace-groups-file-folder-cancel", file_act(FileAct::OldFolder)));
+            }
+            rows.push(controls(buttons));
+        }
+        _ => {}
     }
-    rows.push(controls(buttons));
     if !may {
         rows.push(muted(&t("azworkspace-groups-not-allowed")).with_id("workspace-groups-file-not-allowed"));
     }

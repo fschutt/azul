@@ -10,7 +10,7 @@ tools = ["jq"]
 network = false
 
 [run]
-command = "\"{wasmer}\" run \"$AZCI_TOOL_JQ\" -- -n '6 * 7'"
+command = "\"$AZCI_WASMER\" run \"$AZCI_TOOL_JQ\" -- -n '6 * 7'"
 timeout = 180
 
 [pass]

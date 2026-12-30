@@ -6,15 +6,74 @@
 //! That is the word of a server. A space counts by its own signed list, which this computer reads before it writes the space down. One that it
 //! knows and that a server leaves out stays: a server that was broken into could hide it.
 
-use azlin_client::{NotDone, Spaces};
+use azlin_client::{signed_in::List, NotDone, Spaces};
 use azlin_seams::SpaceId;
-use azlin_spaces::SpaceKind;
+use azlin_spaces::{Grantee, SpaceKind};
 use azul_storage::runtime::block_on;
 
 use super::{
     fault::Fault,
     this_device::{HowNew, ThisDevice},
 };
+
+/// The spaces that the storage named, as far as their own lists were read.
+#[derive(Debug, Default)]
+struct Found {
+    /// The one of the drive that everybody has.
+    first: Vec<SpaceId>,
+    others: Vec<SpaceId>,
+    /// Why a list was not read. There is no more than one word about it: the next look asks again.
+    unread: Option<Fault>,
+}
+
+impl Found {
+    fn takes(
+        &mut self,
+        space: SpaceId,
+        kind: Result<Option<SpaceKind>, Fault>,
+    ) -> Result<(), Fault> {
+        match kind {
+            Ok(Some(SpaceKind::Root)) => self.first.push(space),
+            Ok(Some(SpaceKind::Shared | SpaceKind::Team | SpaceKind::PrivateMember)) => {
+                self.others.push(space);
+            }
+            // They have no drive.
+            Ok(
+                Some(SpaceKind::Inbox | SpaceKind::Conversation | SpaceKind::SystemAudit) | None,
+            ) => {}
+            Err(why) => {
+                let is_of_one_space = matches!(
+                    why,
+                    Fault::BadList {
+                        list: List::Space(_),
+                        ..
+                    }
+                );
+                if why.is_alarm() || !is_of_one_space {
+                    return Err(why);
+                }
+                self.unread = Some(why);
+            }
+        }
+        Ok(())
+    }
+
+    /// The first one of the account first.
+    fn beside(self, known: &[SpaceId]) -> Result<Vec<SpaceId>, Fault> {
+        let Found {
+            mut first,
+            mut others,
+            unread,
+        } = self;
+        match unread {
+            Some(why) if known.is_empty() && first.is_empty() => Err(why),
+            Some(_) | None => {
+                first.append(&mut others);
+                Ok(first)
+            }
+        }
+    }
+}
 
 impl ThisDevice {
     /// Asks the storage for the spaces of the person and writes down those that are new here. The answer is all that this computer knows now,
@@ -40,30 +99,43 @@ impl ThisDevice {
         Ok(record.spaces)
     }
 
+    /// Strikes a space from what this computer knows, once a signed entry shows that the person is out of it. The word of a server is not enough:
+    /// one that was broken into could hide a space in this way.
+    ///
+    /// The check needs the list that was read before. After a new start of the program there is none, because no server shows it any more. Then
+    /// the space stays written down, and its files stay closed.
+    pub(super) fn leaves_space(&self, space: SpaceId) -> Result<(), Fault> {
+        let Some(seen) = self.space_as_read(space) else {
+            return Ok(());
+        };
+        let me = Grantee::Member(self.member(&seen.team.at(self.now()?))?);
+        let shown = block_on(self.client().was_taken_out_of(me, &seen.team, &seen.list))?;
+        if shown.is_ok() {
+            self.folder()
+                .change(|record| record.spaces.retain(|known| *known != space))?;
+        }
+        Ok(())
+    }
+
     /// The spaces of this account that have files and are not among `known`, the first one of the account first.
+    ///
+    /// One whose list this computer cannot go by yet is left out and looked at again the next time, for example a team's folder with an entry of a
+    /// newer program: Anna opens her own files all the same. Only when it could be the first one of her account it is an error, for the program
+    /// would take another folder for her drive.
     pub(super) fn spaces_beside(&self, known: &[SpaceId]) -> Result<Vec<SpaceId>, Fault> {
         let said = self.asked(|| match block_on(self.client().spaces())? {
             Spaces::All(said) => Ok(said.to_check()),
             Spaces::NotKnown(why) => Err(why.into()),
         })?;
-        let (mut first, mut others) = (Vec::new(), Vec::new());
+        let mut found = Found::default();
         for named in said {
             // The lists of another account are not read here yet.
             if named.account != self.account() || known.contains(&named.space) {
                 continue;
             }
-            match self.kind_of(named.space)? {
-                Some(SpaceKind::Root) => first.push(named.space),
-                Some(SpaceKind::Shared | SpaceKind::Team | SpaceKind::PrivateMember) => {
-                    others.push(named.space);
-                }
-                // They have no drive.
-                Some(SpaceKind::Inbox | SpaceKind::Conversation | SpaceKind::SystemAudit)
-                | None => {}
-            }
+            found.takes(named.space, self.kind_of(named.space))?;
         }
-        first.append(&mut others);
-        Ok(first)
+        found.beside(known)
     }
 
     /// What kind of space it is, by its signed list. `None`: the servers name the space and do not show this computer its list.
@@ -75,3 +147,7 @@ impl ThisDevice {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "own_spaces_test.rs"]
+mod own_spaces_test;

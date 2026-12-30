@@ -11,8 +11,8 @@ os = ["linux"]
 tools = ["wasixcc"]
 
 [run]
-setup = 'wasixcc "{case}/readdir-big.c" -o readdir-big.wasm'
-command = '"{wasmer}" run readdir-big.wasm --volume "{work}:/app"'
+setup = 'wasixcc "$AZCI_CASE/readdir-big.c" -o readdir-big.wasm'
+command = '"$AZCI_WASMER" run readdir-big.wasm --volume "$AZCI_WORK:/app"'
 timeout = 120
 
 [pass]

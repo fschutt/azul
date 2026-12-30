@@ -317,6 +317,13 @@ fn artwork_bytes(uri: &str) -> Option<Vec<u8>> {
                 }
             }
         }
+        UriRoute::OtherComputer(_) => {
+            static WARNED: std::sync::OnceLock<()> = std::sync::OnceLock::new();
+            if WARNED.set(()).is_ok() {
+                crate::plog_info!("[media-session] artwork_url on another computer is not read");
+            }
+            None
+        }
         UriRoute::Unsupported(scheme) => {
             static WARNED: std::sync::OnceLock<()> = std::sync::OnceLock::new();
             if WARNED.set(()).is_ok() {

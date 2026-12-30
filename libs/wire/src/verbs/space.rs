@@ -1,9 +1,9 @@
 //! The head of a space, the one value that says which files it has now, and how long the old ones stay: `head_get`, `head_set`, `head_list`,
-//! `restore_as_of`, `retention_set`. And which spaces somebody has: `space_list`.
+//! `restore_as_of`, `retention_set`. And lists of spaces, those that somebody has and those that nobody manages: `space_list`.
 
 use azlin_chain::{Signed, SpaceHead};
 use azlin_contract::native::{Right, Verb};
-use azlin_regbase::{AccountId, DeviceId, LeaderTime, SpaceId};
+use azlin_regbase::{AccountId, DeviceId, LeaderTime, MemberId, SpaceId};
 use azlin_seams::{Epoch, Hash48, RestoreEpoch};
 
 use crate::{
@@ -488,46 +488,137 @@ impl Ask for RetentionSet {
 
 // ---- space_list ----
 
-header! {
-    /// Asks for the spaces in which this person has a role now, directly or through a group, also those of other accounts. An app gets those of its
-    /// grants. A link gets nothing, and neither does somebody who is just coming back: first he has a device again.
-    ///
-    /// Example: Anna loses her only laptop and comes back with the printed code. She has her account and her key again, and no other answer tells her
-    /// which spaces are hers. Without this one her program would make a new, empty space, and she would think that her files are gone.
-    SpaceList {
-        /// The last space of the part before this one.
-        1 must after: Setting<SpaceId>,
+choice! {
+    /// Which spaces a list names.
+    #[derive(Copy)]
+    WhichSpaces {
+        /// Those in which this person has a role now, directly or through a group, also those of other accounts. An app gets those of its grants. A link
+        /// gets nothing, and neither does somebody who is just coming back: first he has a device again.
+        ///
+        /// Example: Anna loses her only laptop and comes back with the printed code. She has her account and her key again, and no other answer tells her
+        /// which spaces are hers. Without this one her program would make a new, empty space, and she would think that her files are gone.
+        1 Mine,
+        /// The spaces of the asker's own account that have no manager, for an owner or an admin of it. Everybody else hears
+        /// [`WhyForbidden::Role`](crate::refuse::WhyForbidden::Role).
+        ///
+        /// A manager is somebody who has this role himself or through a group. Whoever is suspended does not count, and neither does an app.
+        ///
+        /// `without` names somebody who is counted as if he had no role any more. Example: Bob leaves the company, and he is the only manager of the
+        /// space with the contracts. The admin asks with Bob in `without` before she takes him out, sees that space, and makes Carla its manager first.
+        /// With nobody in `without` the list names the spaces that have no manager already.
+        2 WithoutManager { without: Setting<MemberId> },
     }
 }
 
 header! {
-    /// The body is an [`OwnSpaces`].
+    /// Asks for a list of spaces, a part at a time.
+    SpaceList {
+        1 must which: WhichSpaces,
+        /// The last space of the part before this one.
+        2 must after: Setting<SpaceId>,
+    }
+}
+
+impl SpaceList {
+    fn after(&self) -> Option<SpaceId> {
+        match self.after {
+            Setting::Unset => None,
+            Setting::Is(after) => Some(after),
+        }
+    }
+}
+
+header! {
+    /// The body is an [`OwnSpaces`], and an [`UnmanagedSpaces`] for [`WhichSpaces::WithoutManager`].
     ///
     /// It is the word of a server and gives nobody a right. The device reads the list of the members of each space and goes by that. A space that it cannot
     /// open is shown as such, and one that it knows and does not find here stays: the device asks another server and says so.
     ///
     /// A server that cannot read its rows answers `retry_after` and never an empty list. So an empty list means that he has no space, and a program
     /// still makes a first one only in an account that it opened itself.
+    ///
+    /// A body without a space is not the end of the list. That is said only by [`SpacesRest::End`].
     SpaceListAnswer {
-        1 must rest: Rest,
+        1 must rest: SpacesRest,
+    }
+}
+
+choice! {
+    /// Whether the server has looked at all spaces.
+    ///
+    /// Example: Bob has a role in 3 of the 200,000 spaces of his company. The server has to look at each of them, so it stops after some thousand and
+    /// says how far it came, also when it has found none. Otherwise a single question could keep it busy for minutes.
+    #[derive(Copy)]
+    SpacesRest {
+        1 End,
+        /// The next question names this number in its own `after`. The server has looked at every space up to it, and with it.
+        ///
+        /// It is a place in the order and need not be a space. When the last space that the server looked at is none of the list, it says the number in
+        /// the middle between that one and the next: not below the first of the two, and below the second, which would be left out otherwise. So nobody
+        /// hears the number of a space in which he has no role. One above the first or one below the second would name it to whoever knows the rule.
+        ///
+        /// How many parts there are tells roughly how many spaces the account has. That is no secret inside the account.
+        2 More { after: SpaceId },
+    }
+}
+
+impl SpacesRest {
+    /// The place that the next question names, for the spaces of this part in their order and the place that this question has named.
+    fn next(
+        self,
+        mut spaces: impl DoubleEndedIterator<Item = SpaceId> + Clone,
+        asked: Option<SpaceId>,
+    ) -> Result<Option<SpaceId>, Bad> {
+        Rest::End.next(spaces.clone(), asked, "spaces")?;
+        match self {
+            SpacesRest::End => Ok(None),
+            SpacesRest::More { after } => {
+                let goes_on = asked.is_none_or(|asked| asked < after);
+                let has_all = spaces.next_back().is_none_or(|last| last <= after);
+                if goes_on && has_all {
+                    Ok(Some(after))
+                } else {
+                    Err(Bad::NotAllowed { field: "rest" })
+                }
+            }
+        }
     }
 }
 
 impl SpaceListAnswer {
-    /// What the next question names in `after`, out of the body of this answer. Nothing when this was the last part.
+    /// What the next question names in `after`. Nothing when this was the last part.
     ///
     /// # Errors
     ///
-    /// The spaces are not in order, one of them stood in a part before, or more is to come after a part without any: the client would ask the same
-    /// question for ever.
+    /// The question was for the other list, the spaces are not in order, one of them stood in a part before, or the server is no further than the
+    /// question or the last space of its body: the client would ask the same question for ever, or hear a space twice.
     pub fn next(&self, asked: &SpaceList, body: &OwnSpaces) -> Result<Option<SpaceId>, Bad> {
+        match asked.which {
+            WhichSpaces::Mine => {}
+            WhichSpaces::WithoutManager { .. } => return Err(Bad::NotAllowed { field: "which" }),
+        }
         body.check()?;
-        let after = match asked.after {
-            Setting::Unset => None,
-            Setting::Is(after) => Some(after),
-        };
         let spaces = body.spaces.as_slice().iter().map(|own| own.space);
-        self.rest.next(spaces, after, "spaces")
+        self.rest.next(spaces, asked.after())
+    }
+
+    /// The same for the list of the spaces without a manager.
+    ///
+    /// # Errors
+    ///
+    /// As for [`SpaceListAnswer::next`].
+    pub fn next_unmanaged(
+        &self,
+        asked: &SpaceList,
+        body: &UnmanagedSpaces,
+    ) -> Result<Option<SpaceId>, Bad> {
+        match asked.which {
+            WhichSpaces::WithoutManager { .. } => {}
+            WhichSpaces::Mine => return Err(Bad::NotAllowed { field: "which" }),
+        }
+        body.check()?;
+        let spaces = body.spaces.as_slice().iter().map(|one| one.space);
+        self.rest.next(spaces, asked.after())
     }
 }
 
@@ -553,7 +644,7 @@ header! {
 }
 
 header! {
-    /// The body of the answer to `space_list`, in the order of the numbers of the spaces.
+    /// The body of the answer for [`WhichSpaces::Mine`], in the order of the numbers of the spaces.
     OwnSpaces {
         1 must spaces: List<OwnSpace, 0, SPACES_MOST>,
     }
@@ -570,12 +661,62 @@ impl Body for OwnSpaces {
     }
 }
 
+words! {
+    /// Whether anybody is left in a space that has no manager. A guest from another account counts. Whoever is suspended, an app, and whoever the
+    /// question names in `without` do not.
+    Others {
+        /// Somebody has a role in it and with it the key. An admin makes this person its manager, or somebody else, to whom this person then leaves the
+        /// key with `keys_add`.
+        1 SomebodyIsIn,
+        /// Nobody has a role in it. Example: Bob made the space for himself and never invited anybody. When he goes, nobody can open its files. So the
+        /// program says it before he goes, and he can share it first.
+        2 Nobody,
+    }
+}
+
+header! {
+    /// A space of the asker's account that has no manager.
+    #[derive(Copy)]
+    UnmanagedSpace {
+        1 must space: SpaceId,
+        2 must state: SpaceIs,
+        3 must others: Others,
+    }
+}
+
+header! {
+    /// The body of the answer for [`WhichSpaces::WithoutManager`], in the order of the numbers of the spaces.
+    UnmanagedSpaces {
+        1 must spaces: List<UnmanagedSpace, 0, SPACES_MOST>,
+    }
+}
+
+const _: () = assert!(
+    UnmanagedSpaces::MOST <= OwnSpaces::MOST,
+    "the answer to `space_list` has the limit of the longer one of its bodies"
+);
+
+impl Body for UnmanagedSpaces {
+    fn check(&self) -> Result<(), Bad> {
+        let spaces = self.spaces.as_slice();
+        if spaces.is_sorted_by(|one, next| one.space < next.space) {
+            Ok(())
+        } else {
+            Err(Bad::NotAllowed { field: "spaces" })
+        }
+    }
+}
+
 impl Ask for SpaceList {
     const VERB: Verb = Verb::SpaceList;
     type Answer = SpaceListAnswer;
 
+    /// A list of the spaces of an account is for its members, and never for an app. The node then looks whether the member is an owner or an admin.
     fn right(&self) -> Right {
-        Right::Own
+        match self.which {
+            WhichSpaces::Mine => Right::Own,
+            WhichSpaces::WithoutManager { .. } => Right::Member,
+        }
     }
 }
 

@@ -3,10 +3,10 @@ use std::{
     num::NonZeroU32,
 };
 
-use azlin_regbase::{new_key_suite, sign_sender, DocumentKey, LeaderTime, RequestId};
+use azlin_regbase::{new_key_suite, sign_sender, DocumentKey, RequestId};
 use azlin_requests::{seal, Rest, Sending, PIECE_MOST};
-use azlin_seams::{ByteCount, Entropy, EntropyError};
-use azlin_spaces::FileRequest;
+use azlin_seams::{AccountId, ByteCount, Entropy, EntropyError, MemberId};
+use azlin_spaces::{Actor, FileRequest};
 use azul_crypto::{kem::kem_keygen_from_seed, Rng, RngError};
 use azul_storage::{testing::TempDir, LocalDrive};
 
@@ -54,6 +54,11 @@ fn key(n: u8) -> (SealPublic, KemSecret) {
     (SealPublic::new(public.suite, public.bytes).unwrap(), secret)
 }
 
+/// When all pieces of the tests have come.
+const CAME: LeaderTime = LeaderTime::from_secs(6 * 3600);
+/// So late that no other piece of a mail is on its way.
+const LATER: LeaderTime = LeaderTime::from_secs(CAME.as_secs() + PIECES_COME_WITHIN.as_secs());
+
 /// The request of Anna's mailbox. Only the mail server, which has the key `sender(1)`, may put something there.
 fn request() -> RequestRow {
     RequestRow {
@@ -66,6 +71,11 @@ fn request() -> RequestRow {
             most_bytes: ByteCount::new(1 << 40),
         },
         made_at: LeaderTime::from_secs(1),
+        by: Actor {
+            account: AccountId::from_bytes([1; 16]),
+            member: MemberId::from_bytes([1; 16]),
+        },
+        set_at: LeaderTime::from_secs(1),
         ended_at: None,
     }
 }
@@ -103,7 +113,7 @@ impl InMemory {
             listed: Listed {
                 sent,
                 first: first.map(drop_id),
-                at: LeaderTime::from_secs(6 * 3600),
+                at: CAME,
             },
             signatures: Some(sign_sender(&sent, by, &mut Counting(9)).unwrap()),
             noted: Noted::No,
@@ -178,7 +188,11 @@ impl Anna {
     }
 
     fn pass(&mut self, inbox: &InMemory) -> Result<TakenIn, DriveError> {
-        self.program.pass(inbox, &request(), Some(&key(1).1), &self.drive)
+        self.pass_at(inbox, LATER)
+    }
+
+    fn pass_at(&mut self, inbox: &InMemory, now: LeaderTime) -> Result<TakenIn, DriveError> {
+        self.program.pass(inbox, &request(), Some(&key(1).1), now, &self.drive)
     }
 
     /// The mails in a folder.
@@ -272,6 +286,34 @@ fn a_mail_with_one_piece_missing_is_in_no_folder_and_is_not_deleted() {
     assert_eq!(inbox.drops(), []);
 }
 
+/// A mail program that runs only for some minutes each day hears of it too: the servers say when the pieces came.
+#[test]
+fn missing_pieces_are_on_their_way_for_an_hour_after_the_newest_one() {
+    let (inbox, mut anna) = (InMemory::default(), Anna::new("mail-in-on-its-way"));
+    let (head, sending) = Sending::begin(drop_id(5), What::Mail(plain()), &mut Counting(1)).unwrap();
+    let (second, _) = sending.piece(Rest::More).unwrap();
+    let raw = vec![1; PIECE_MOST];
+    inbox.put(5, None, &sender(1), &key(1).0, &head, &raw);
+    // The first piece of this mail is not there.
+    let (_, other) = Sending::begin(drop_id(6), What::Mail(plain()), &mut Counting(70)).unwrap();
+    let (end, _) = other.piece(Rest::Last).unwrap();
+    inbox.put(7, Some(6), &sender(1), &key(1).0, &end, b"more");
+
+    let nearly = LeaderTime::from_secs(LATER.as_secs() - 1);
+    // The servers do not have the same second: a piece can seem to come from the future.
+    let before = LeaderTime::from_secs(CAME.as_secs() - 1);
+    for early in [before, CAME, nearly] {
+        assert_eq!(whys(&anna.pass_at(&inbox, early).unwrap()), [Stays::OnItsWay; 2]);
+    }
+    let missing = [Stays::NotComplete { there: 1, of: None }, Stays::NoFirst];
+    assert_eq!(whys(&anna.pass(&inbox).unwrap()), missing);
+
+    // The mail server goes on, and the hour begins anew for this mail alone.
+    inbox.put(8, Some(5), &sender(1), &key(1).0, &second, &raw);
+    inbox.there.borrow_mut().last_mut().unwrap().0.listed.at = nearly;
+    assert_eq!(whys(&anna.pass(&inbox).unwrap()), [Stays::OnItsWay, Stays::NoFirst]);
+}
+
 /// Somebody has taken over the storage and puts a mail of his own into the list.
 #[test]
 fn a_mail_that_the_mail_server_did_not_sign_is_in_no_folder() {
@@ -294,7 +336,7 @@ fn a_mail_that_the_mail_server_did_not_sign_is_in_no_folder() {
     // A request for everybody is for files. Whoever knows its address could write mails in anybody's name.
     let mut open_to_all = request();
     open_to_all.request.writer = None;
-    let taken = anna.program.pass(&inbox, &open_to_all, Some(&key(1).1), &anna.drive).unwrap();
+    let taken = anna.program.pass(&inbox, &open_to_all, Some(&key(1).1), LATER, &anna.drive).unwrap();
     assert_eq!((taken.delivered, whys(&taken)), (0, vec![Stays::NoSender; 2]));
 }
 
@@ -379,7 +421,7 @@ fn without_the_key_of_the_request_everything_stays_until_it_comes() {
     let (inbox, mut anna) = (InMemory::default(), Anna::new("mail-in-no-key"));
     inbox.mail(1, plain(), b"Subject: one\r\n\r\n");
 
-    let taken = anna.program.pass(&inbox, &request(), None, &anna.drive).unwrap();
+    let taken = anna.program.pass(&inbox, &request(), None, LATER, &anna.drive).unwrap();
     assert_eq!(whys(&taken), [Stays::NotOpened]);
     assert_eq!(inbox.drops(), [drop_id(1)]);
 

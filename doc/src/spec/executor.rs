@@ -347,7 +347,7 @@ fn cmd_review_md_from_dir(
     }
 
     // Build the output file
-    let out_path = PathBuf::from("/tmp/agent-run-review-prompt.md");
+    let out_path = prompt_file(workspace_root, "agent-run-review-prompt.md")?;
     let mut f = fs::File::create(&out_path)
         .map_err(|e| format!("Failed to create {}: {}", out_path.display(), e))?;
 
@@ -588,7 +588,7 @@ fn cmd_review_md_from_commits(
     }
 
     // Build the output file
-    let out_path = PathBuf::from("/tmp/agent-run-review-prompt.md");
+    let out_path = prompt_file(workspace_root, "agent-run-review-prompt.md")?;
     let mut f = fs::File::create(&out_path)
         .map_err(|e| format!("Failed to create {}: {}", out_path.display(), e))?;
 
@@ -803,7 +803,7 @@ pub fn cmd_review_arch(
     }
     let para_count = para_map.len();
 
-    let out_path = PathBuf::from("/tmp/agent-review-arch-prompt.md");
+    let out_path = prompt_file(workspace_root, "agent-review-arch-prompt.md")?;
     let mut f = fs::File::create(&out_path)
         .map_err(|e| format!("Failed to create {}: {}", out_path.display(), e))?;
 
@@ -1068,7 +1068,7 @@ pub fn cmd_refactor_md(
         None
     };
 
-    let out_path = PathBuf::from("/tmp/agent-refactor-prompt.md");
+    let out_path = prompt_file(workspace_root, "agent-refactor-prompt.md")?;
     let mut f = fs::File::create(&out_path)
         .map_err(|e| format!("Failed to create {}: {}", out_path.display(), e))?;
 
@@ -1326,7 +1326,7 @@ pub fn cmd_groups_json(
         .collect();
 
     // Build output
-    let out_path = PathBuf::from("/tmp/agent-arch-review-prompt.md");
+    let out_path = prompt_file(workspace_root, "agent-groups-json-prompt.md")?;
     let mut f = fs::File::create(&out_path)
         .map_err(|e| format!("Failed to create {}: {}", out_path.display(), e))?;
 
@@ -2377,6 +2377,15 @@ fn save_status(path: &Path, results: &[AgentApplyGroupResult]) {
     }
 }
 
+/// The file for a prompt that the person gives to a model by hand: `doc/target/agent-refactor-prompt.md`.
+///
+/// Not in `/tmp`: every account of the computer writes there, and a link with that name would send our text into another file.
+fn prompt_file(workspace_root: &Path, name: &str) -> Result<PathBuf, String> {
+    let folder = workspace_root.join("doc").join("target");
+    fs::create_dir_all(&folder).map_err(|e| format!("Failed to create {}: {}", folder.display(), e))?;
+    Ok(folder.join(name))
+}
+
 fn get_git_head(workspace_root: &Path) -> String {
     Command::new("git")
         .args(["rev-parse", "HEAD"])
@@ -3045,13 +3054,6 @@ pub fn create_worktree_pool_autodebug(
     create_worktree_pool_internal(workspace_root, count, "autodebug-agent")
 }
 
-pub fn create_worktree_pool_autoreview(
-    workspace_root: &Path,
-    count: usize,
-) -> Result<Vec<WorktreeSlot>, String> {
-    create_worktree_pool_internal(workspace_root, count, "autoreview-agent")
-}
-
 pub fn create_worktree_pool_internal(
     workspace_root: &Path,
     count: usize,
@@ -3140,10 +3142,6 @@ fn cleanup_worktrees(workspace_root: &Path) -> Result<(), String> {
 
 pub fn cleanup_worktrees_autodebug(workspace_root: &Path) -> Result<(), String> {
     cleanup_worktrees_internal(workspace_root, "autodebug-agent-*")
-}
-
-pub fn cleanup_worktrees_autoreview(workspace_root: &Path) -> Result<(), String> {
-    cleanup_worktrees_internal(workspace_root, "autoreview-agent-*")
 }
 
 pub fn cleanup_worktrees_internal(
@@ -3806,27 +3804,6 @@ fn run_agent_in_slot(
 }
 
 pub fn run_agent_in_slot_autodebug(
-    slot: &WorktreeSlot,
-    slot_index: usize,
-    prompt_path: &Path,
-    timeout: Duration,
-    base_sha: &str,
-    model: Option<&str>,
-    on_progress: &dyn Fn(&str),
-) -> AgentResult {
-    run_agent_in_slot_internal(
-        slot,
-        slot_index,
-        prompt_path,
-        timeout,
-        base_sha,
-        model,
-        on_progress,
-        true,
-    )
-}
-
-pub fn run_agent_in_slot_autoreview(
     slot: &WorktreeSlot,
     slot_index: usize,
     prompt_path: &Path,

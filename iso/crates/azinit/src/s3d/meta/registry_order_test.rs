@@ -18,7 +18,9 @@ use azlin_registry::dispatch::{Answer, Answered, By, Command, Entry, Refresh, St
 use azlin_registry::registry_digest;
 use azlin_registry::rows::KeyState;
 use azlin_registry::session::{RefreshCmd, RefreshOutcome, RefreshRefusal, RefreshSubject};
-use azlin_registry::testkit::{filler_signer, key_proof, keys_with, signing_key, Fixture};
+use azlin_registry::testkit::{
+    filler_signer, key_proof, keys_with, signing_key, Fixture, FIRST_KEY,
+};
 use azlin_seams::{ChainSeq, RestoreEpoch};
 use rusqlite::Transaction;
 
@@ -150,7 +152,7 @@ impl Bed {
     }
 
     /// Everything that the registry holds, as one number.
-    fn registry(&self) -> [u8; 32] {
+    fn registry(&self) -> Hash48 {
         registry_digest(&SqlRegistry::new(&self.db.conn)).unwrap()
     }
 }
@@ -181,6 +183,7 @@ fn of_the_laptop(bed: &Bed) -> (Whether, Yes) {
     let known = Known {
         who,
         nonce: credential(1),
+        signed_with: FIRST_KEY,
         rules: PolicyEpoch::ZERO,
         place: Place {
             seq: ChainSeq::MIN,
@@ -190,6 +193,7 @@ fn of_the_laptop(bed: &Bed) -> (Whether, Yes) {
         reach: Reach::AllOfThePerson,
         since: LeaderTime::from_secs(1_800_000_000),
         until: LeaderTime::from_secs(1_800_000_000 + 600),
+        signed_in: None,
     };
     let whether = Whether {
         asker: Asker::Known(Box::new(known)),

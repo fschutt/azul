@@ -4,7 +4,7 @@
 diff --git a/iso/crates/azlin-registry/src/check/rights.rs b/iso/crates/azlin-registry/src/check/rights.rs
 --- a/iso/crates/azlin-registry/src/check/rights.rs
 +++ b/iso/crates/azlin-registry/src/check/rights.rs
-@@ -472,7 +472,7 @@
+@@ -546,7 +546,7 @@
              }
          }
          match (row.kind, &with, &row.app) {
@@ -13,7 +13,7 @@ diff --git a/iso/crates/azlin-registry/src/check/rights.rs b/iso/crates/azlin-re
              (MemberKind::App, With::App(_), Some(app)) => {
                  // an app works through its last day
                  if app
-@@ -482,7 +482,7 @@
+@@ -556,7 +556,7 @@
                      return Err(No::Is(May::Expired));
                  }
              }

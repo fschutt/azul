@@ -27,6 +27,9 @@ use azul::{
 /// How long a secret stays on the clipboard: a password manager's habit.
 pub const CLEAR_SECRET_MS: u64 = 60_000;
 
+/// How long it stays there when the system does not hide it from clipboard histories: long enough to paste it.
+pub const CLEAR_UNMARKED_MS: u64 = 20_000;
+
 /// The clipboard's content for `text`: `concealed` keeps clipboard managers and history from
 /// recording it.
 #[must_use]
@@ -122,6 +125,23 @@ pub fn forget_copied(info: &mut CallbackInfo) {
     if holds {
         info.set_clipboard_content(content_of("", false));
     }
+}
+
+/// A secret is on the clipboard without the mark that keeps it out of clipboard histories (`CopyAnswer::AcceptedUnmarked`): it is
+/// taken off after [`CLEAR_UNMARKED_MS`]. The timer of the copy itself stays, for a clipboard that cannot be read by then.
+pub fn clear_sooner(info: &mut CallbackInfo) {
+    let get_time = info.get_system_time_fn();
+    info.add_timer(
+        TimerId::unique(),
+        Timer::create(RefAny::new(()), on_clear_sooner, get_time)
+            .with_delay(UiDuration::System(SystemTimeDiff::from_millis(CLEAR_UNMARKED_MS))),
+    );
+}
+
+extern "C" fn on_clear_sooner(_data: RefAny, info: TimerCallbackInfo) -> TimerCallbackReturn {
+    let mut callback_info = info.callback_info;
+    forget_copied(&mut callback_info);
+    TimerCallbackReturn::terminate_unchanged()
 }
 
 /// Whether the clipboard still holds the secret that was copied (or nothing readable): then it is

@@ -720,6 +720,10 @@ const MUTANTS: &[(&str, &str)] = &[
         "admin_override_adds_managers_only_and_only_to_an_orphaned_space",
     ),
     (
+        "spaces_override_brings_the_key",
+        "an_admin_names_a_manager_without_the_key",
+    ),
+    (
         "spaces_override_for_external",
         "an_external_member_never_gets_the_admin_override",
     ),
@@ -730,6 +734,10 @@ const MUTANTS: &[(&str, &str)] = &[
     (
         "spaces_override_quorum_skipped",
         "admin_override_needs_the_admin_quorum",
+    ),
+    (
+        "spaces_override_stopped_by_a_guest",
+        "a_guest_who_manages_alone_does_not_stop_an_administrator",
     ),
     (
         "spaces_person_never_asked",

@@ -124,12 +124,7 @@
       "applies_to": "Wasmer 7.6.0 with Cranelift on arm64 (Apple chips), any module with more than 128 MB of machine code (the wasm rustc)",
       "change": {
         "engine_patch": "wasmer-bugs/arm64-far-call.patch",
-        "repro": "wasmer-bugs/arm64-far-call.py 1400 far.wasm; wasmer run --cranelift far.wasm --invoke go (must print 42)",
-        "without_patch": {
-          "engine_flags": [
-            "--llvm"
-          ]
-        }
+        "repro": "wasmer-bugs/arm64-far-call.py 1400 far.wasm; wasmer run --cranelift far.wasm --invoke go (must print 42)"
       },
       "why": "An arm64 call instruction reaches 128 MB. Wasmer checks for 256 MB, so longer calls are cut off silently and jump into other code: \"out of bounds memory access\" or \"call stack exhausted\".",
       "warning": "azci runs large programs on Apple chips with its own patched build of Wasmer."
@@ -189,10 +184,7 @@
           "--print",
           "link-args"
         ],
-        "link_step": "experiments/link-on-host.py runs the printed command on the Mac, with an empty object in place of the lost symbols.o",
-        "engine_flags": [
-          "--llvm"
-        ]
+        "link_step": "experiments/link-on-host.py runs the printed command on the Mac, with an empty object in place of the lost symbols.o"
       },
       "why": "homescoop's compiler has only the WebAssembly backend. No linker for macOS runs inside Wasm.",
       "warning": "azci compiles inside WebAssembly and links with your Mac's own linker. The compiler is rustc 1.83."

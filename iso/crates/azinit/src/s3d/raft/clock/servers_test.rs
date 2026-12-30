@@ -1,154 +1,192 @@
-//! The list of time servers in the settings.
+//! The list of time servers in the map of a cluster.
 
+use azlin_proto::placement::map::Rule;
+use azlin_proto::placement::{fixture, time_servers};
+use azlin_timeguard::roughtime::servers::MAX_SERVERS;
 use azlin_timeguard::sources::SourceId;
 
 use super::*;
+use crate::s3d::map::{MapState, MAP_FILE};
 
 /// Three keys that are points on the curve: the public keys of three seeds.
-fn keys() -> [String; 3] {
+fn keys() -> [TimeKey; 3] {
     [1u8, 2, 3].map(|seed| {
         let key = ed25519_dalek::SigningKey::from_bytes(&[seed; 32]);
-        base64::engine::general_purpose::STANDARD.encode(key.verifying_key().as_bytes())
+        TimeKey::from_bytes(key.verifying_key().to_bytes())
     })
 }
 
-/// A list with these operators and addresses.
-fn setting(rows: &[(&str, &str)]) -> String {
-    let rows: Vec<serde_json::Value> = rows
-        .iter()
-        .zip(keys())
-        .map(|((operator, address), key)| {
-            serde_json::json!({ "operator": operator, "address": address, "key": key })
-        })
-        .collect();
-    serde_json::Value::from(rows).to_string()
+/// A list with these operators and hosts.
+fn these(rows: &[(&str, &str)]) -> Vec<TimeServer> {
+    let one = |((operator, host), key): (&(&str, &str), TimeKey)| TimeServer {
+        operator: (*operator).to_owned(),
+        host: (*host).to_owned(),
+        key,
+    };
+    rows.iter().zip(keys()).map(one).collect()
 }
 
-/// Why a list was refused.
-fn refused(setting: &str) -> String {
-    match listed(Some(setting), BuildKind::Release) {
-        Listed::Nobody(NoServers::NotReadable(why)) => why,
-        other => panic!("{setting}: {other:?}"),
+fn three() -> Vec<TimeServer> {
+    these(&[
+        ("one", "a.example.com"),
+        ("two", "b.example.com"),
+        ("three", "c.example.com"),
+    ])
+}
+
+/// Why nobody of this list is asked.
+fn refused(servers: Vec<TimeServer>) -> String {
+    match listed(Some(&TimeServers::These(servers)), BuildKind::Release) {
+        Listed::Nobody(NoServers(why)) => why,
+        other => panic!("{other:?}"),
     }
 }
 
+/// RED when a developer's build takes the clock of the machine although the map names servers.
 #[test]
-fn three_operators_are_a_list() {
-    let text = setting(&[
-        ("One", "time.one.example:5319"),
-        ("two", "203.0.113.7:5319"),
-        ("three", "[2001:db8::7]:5319"),
-    ]);
-    let Listed::Servers(servers) = listed(Some(&text), BuildKind::Release) else {
-        panic!("{:?}", listed(Some(&text), BuildKind::Release));
-    };
-    assert_eq!(servers.list().operators(), 3);
-    let place = |number| servers.place(SourceId::new(number)).cloned();
-    let at = |operator: &str, host: &str, port| {
-        Some(Place {
-            operator: operator.into(),
-            host: host.into(),
-            port,
-        })
-    };
-    assert_eq!(place(0), at("one", "time.one.example", 5319));
-    assert_eq!(place(1), at("two", "203.0.113.7", 5319));
-    assert_eq!(place(2), at("three", "2001:db8::7", 5319));
-    assert_eq!(place(3), None);
+fn a_cluster_asks_the_servers_of_its_map() {
+    let named = TimeServers::These(these(&[
+        ("One", "time.one.example"),
+        ("two", "203.0.113.7"),
+        ("three", "2001:db8::7"),
+    ]));
+    for kind in [BuildKind::Dev, BuildKind::Release] {
+        let Listed::Servers(servers) = listed(Some(&named), kind) else {
+            panic!("{:?}", listed(Some(&named), kind));
+        };
+        assert_eq!(servers.list().operators(), 3);
+        let place = |number| {
+            let place = servers.place(SourceId::new(number))?;
+            Some((place.operator.clone(), place.address()))
+        };
+        let at = |operator: &str, address: &str| Some((operator.to_owned(), address.to_owned()));
+        assert_eq!(place(0), at("one", "time.one.example:5319"));
+        assert_eq!(place(1), at("two", "203.0.113.7:5319"));
+        assert_eq!(place(2), at("three", "[2001:db8::7]:5319"));
+        assert_eq!(place(3), None);
+    }
 }
 
 /// Somebody lists two servers of one company with its name written in two ways. RED when that company gets two of three voices.
 #[test]
 fn an_operator_has_one_voice_however_its_name_is_written() {
-    let why = refused(&setting(&[
-        ("Example", "a.example.com:5319"),
-        ("example ", "b.example.com:5319"),
-        ("two", "time.two.example:5319"),
+    let why = refused(these(&[
+        ("Example", "a.example.com"),
+        ("example ", "b.example.com"),
+        ("two", "time.two.example"),
     ]));
     assert_eq!(why, "2 operators of time servers are too few");
 }
 
-/// RED when a list that does not read is taken for none, or for one with fewer servers: the status names what is wrong with it.
+/// RED when a list with a fault is taken for the one of the program, or for one with fewer servers: the status names what is wrong.
 #[test]
 fn a_list_with_a_fault_is_refused_as_a_whole() {
-    for (address, says) in [
-        ("time.one.example", "no address with a port"),
-        ("time.one.example:0", "no address with a port"),
-        ("time.one.example:time", "no address with a port"),
-        ("2001:db8::7:5319", "no address with a port"),
-        ("[2001:db8::7:5319", "no address with a port"),
-        (":5319", "no address with a port"),
-    ] {
-        let why = refused(&setting(&[
-            ("one", address),
-            ("two", "time.two.example:5319"),
-            ("three", "time.three.example:5319"),
-        ]));
-        assert!(why.contains(says), "{address}: {why}");
-    }
-    let good = setting(&[
-        ("one", "a.example.com:5319"),
-        ("two", "b.example.com:5319"),
-        ("three", "c.example.com:5319"),
-    ]);
-    let [first, second, _] = keys();
+    let changed = |change: fn(&mut Vec<TimeServer>)| {
+        let mut servers = three();
+        change(&mut servers);
+        servers
+    };
     for (what, bad) in [
-        ("two servers with one key", good.replace(&second, &first)),
-        ("a short key", good.replace(&first, "AAAA")),
-        ("a key that is no Base64", good.replace(&first, "?")),
+        (
+            "two servers with one key",
+            changed(|all| all[1].key = all[0].key),
+        ),
         (
             "a key that anybody can sign for",
-            good.replace(&first, "AQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="),
+            changed(|all| {
+                let mut one = [0; 32];
+                one[0] = 1;
+                all[0].key = TimeKey::from_bytes(one);
+            }),
         ),
-        ("no operator", good.replace("\"one\"", "\" \"")),
-        ("a field nobody knows", good.replace("address", "adress")),
-        ("no JSON", "time.example.com".into()),
+        ("no operator", changed(|all| all[0].operator = " ".into())),
+        ("nobody", Vec::new()),
     ] {
-        assert_ne!(bad, good, "{what}");
-        assert!(!refused(&bad).is_empty(), "{what}");
+        assert!(!refused(bad).is_empty(), "{what}");
     }
+    let good = TimeServers::These(three());
+    assert!(matches!(
+        listed(Some(&good), BuildKind::Release),
+        Listed::Servers(_)
+    ));
 }
 
-/// A cluster whose settings say nothing about time servers asks those of the program. RED when a key of that list has a typing error, when
-/// two of them belong to one operator, or when a server at a customer trusts the clock of its own machine.
+/// The operator signs a map, and every server can work with the list in it. RED when the map lets a list pass that the program then
+/// refuses: all servers of the cluster would stand without a time at once.
 #[test]
-fn without_a_setting_a_release_asks_three_operators() {
-    let Listed::Servers(servers) = listed(None, BuildKind::Release) else {
-        panic!("{:?}", listed(None, BuildKind::Release));
+fn a_list_that_a_map_may_have_is_good_for_the_program() {
+    assert_eq!(time_servers::MAX_SERVERS, MAX_SERVERS);
+    assert_eq!(time_servers::MIN_OPERATORS, MIN_OPERATORS);
+    let named = TimeServers::These(fixture::time_servers());
+    assert_eq!(named.check(), Ok(()));
+    let Listed::Servers(servers) = listed(Some(&named), BuildKind::Release) else {
+        panic!("{:?}", listed(Some(&named), BuildKind::Release));
     };
     assert_eq!(servers.list().operators(), 3);
-    assert_eq!(listed(None, BuildKind::Dev), Listed::OwnMachine);
 }
 
-/// An operator who writes a list with a fault, or an empty one, does not get another list in its place. RED when a developer's build takes
-/// the clock of the machine then.
+/// A new cluster names no time servers of its own, and a server that has just been installed has no map yet. RED when a key in the list of
+/// the program has a typing error, when two of its servers belong to one operator, or when a server at a customer trusts the clock of its
+/// own machine.
 #[test]
-fn a_setting_without_servers_is_nobody() {
-    for kind in [BuildKind::Dev, BuildKind::Release] {
-        for none in ["", "  "] {
-            assert_eq!(
-                listed(Some(none), kind),
-                Listed::Nobody(NoServers::NotNamed)
-            );
-        }
-        assert!(matches!(
-            listed(Some("[{}]"), kind),
-            Listed::Nobody(NoServers::NotReadable(_))
-        ));
+fn without_a_list_of_its_own_a_cluster_asks_three_operators() {
+    for named in [None, Some(&TimeServers::OfTheProgram)] {
+        let Listed::Servers(servers) = listed(named, BuildKind::Release) else {
+            panic!("{:?}", listed(named, BuildKind::Release));
+        };
+        assert_eq!(servers.list().operators(), 3);
+        assert_eq!(listed(named, BuildKind::Dev), Listed::OwnMachine);
     }
-    assert_eq!(refused("[]"), "0 operators of time servers are too few");
 }
 
-/// RED when a list with another port is taken: the firewall lets no question out to it, and the operator reads "no answer came".
+/// The operator names time servers in map 1, and the disk of a server damages its copy. RED when that server then asks the list of the
+/// program, or its own clock in a build for developers: the operator may have taken a server out of that list because its key was stolen.
 #[test]
-fn time_servers_are_asked_at_the_port_of_roughtime_only() {
-    let why = refused(&setting(&[
-        ("one", "a.example.com:5319"),
-        ("two", "b.example.com:2002"),
-        ("three", "c.example.com:5319"),
-    ]));
+fn a_server_that_lost_its_map_asks_nobody_until_it_has_it_again() {
+    const T: i64 = 1_760_000_000;
+    let key = fixture::map_key(0);
+    let mut map = fixture::first(fixture::CLUSTER, Rule::ONE_SERVER, T);
+    map.dcs.push(fixture::dc(1));
+    map.servers.push(fixture::server(1, 1));
+    map.disks
+        .extend((1..=12).map(|number| fixture::disk(number, 1)));
+    map.seeds = vec![1];
+    map.time_servers = TimeServers::These(fixture::time_servers());
+    let row = key.sign(&map).unwrap();
+
+    let dir = tempfile::tempdir().unwrap();
+    let start = || {
+        MapState::load(
+            fixture::CLUSTER,
+            Some(fixture::root().id()),
+            BuildKind::Release,
+            Some(dir.path().to_path_buf()),
+        )
+    };
+    let asks = |state: &MapState, kind| by_the_map(&state.held(), kind);
+    let state = start();
     assert_eq!(
-        why,
-        "b.example.com is at port 2002, and time servers are asked at port 5319 only"
+        asks(&state, BuildKind::Release),
+        listed(None, BuildKind::Release)
     );
+    let poll = |state: &MapState| {
+        let rows = std::slice::from_ref(&row);
+        state.judge(&[fixture::vouched(&key, T)], rows, T).took
+    };
+    assert_eq!(poll(&state), Some(1));
+    let named = listed(Some(&map.time_servers), BuildKind::Release);
+    assert!(matches!(named, Listed::Servers(_)), "{named:?}");
+    assert_eq!(asks(&state, BuildKind::Release), named);
+
+    let file = dir.path().join(MAP_FILE);
+    let mut kept: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+    kept["row"]["body"] = "{}".into();
+    std::fs::write(&file, serde_json::to_vec(&kept).unwrap()).unwrap();
+    let state = start();
+    for kind in [BuildKind::Release, BuildKind::Dev] {
+        assert!(matches!(asks(&state, kind), Listed::Nobody(_)));
+    }
+    assert_eq!(poll(&state), Some(1), "the same map again");
+    assert_eq!(asks(&state, BuildKind::Release), named);
 }

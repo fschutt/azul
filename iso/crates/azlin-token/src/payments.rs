@@ -310,7 +310,8 @@ async fn new_price<H: HttpPost>(
         }
     })?;
     if gated {
-        let (sold, _) = tiers::sold_now(svc).await.map_err(db_err)?;
+        let accounts = &svc.dbs.accounts;
+        let (sold, _) = tiers::sold_in(accounts, now).await.map_err(db_err)?;
         let gate = tiers::sellable(svc, view, &ladder, &sold, now);
         if let TierState::Closed(why) = gate.state(&tier.id) {
             tiers::count_refusal(svc, &tier.id, now).await;
@@ -2915,7 +2916,8 @@ pub async fn redeem_voucher<H: HttpPost>(svc: &Service<H>, req: &Request, now: i
                 return Err(voucher_too_small());
             }
             // a voucher's new drive reserves its full quota like a sale (the voucher stays unused)
-            let (sold, _) = tiers::sold_now(svc).await.map_err(db_err)?;
+            let accounts = &svc.dbs.accounts;
+            let (sold, _) = tiers::sold_in(accounts, now).await.map_err(db_err)?;
             let gate = tiers::sellable(svc, &view, &ladder, &sold, now);
             if let TierState::Closed(why) = gate.state(&t.id) {
                 tiers::count_refusal(svc, &t.id, now).await;

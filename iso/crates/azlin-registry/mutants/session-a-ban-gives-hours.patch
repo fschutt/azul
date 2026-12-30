@@ -1,0 +1,17 @@
+# row: session-a-ban-gives-hours
+# why: a credential of a banned account lives as long as any other one, so it goes on for hours when the ban gets stricter
+# killers: azlin-registry:s9b_11_a_banned_account_reads_until_its_grace_ends,
+#   azlin-registry:s9b_15_the_accounts_standing_applies_to_apps,
+#   azlin-registry:a_closed_account_lets_those_in_who_may_end_it
+diff --git a/iso/crates/azlin-registry/src/session/refresh.rs b/iso/crates/azlin-registry/src/session/refresh.rs
+--- a/iso/crates/azlin-registry/src/session/refresh.rs
++++ b/iso/crates/azlin-registry/src/session/refresh.rs
+@@ -578,7 +578,7 @@
+             .now
+             .checked_add(BANNED_CREDENTIAL_TTL)
+             .ok_or(Invariant::new("credential_expiry_overflows"))?;
+-        expires_at = expires_at.min(cap);
++        expires_at = expires_at.max(cap);
+     }
+     if let Some(until) = grace {
+         expires_at = expires_at.min(until.start());

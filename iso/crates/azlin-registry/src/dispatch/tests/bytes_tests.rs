@@ -192,10 +192,7 @@ fn key_orders() -> Vec<KeyCmd> {
         (VoterId::new(2), blob.clone()),
     ];
     let proof = cert.identity_sig.clone();
-    let seen = EpochPin {
-        given_out: epoch,
-        signs_from: KeyEpoch::new(4),
-    };
+    let seen = EpochPin::new(epoch, KeyEpoch::new(4));
     vec![
         KeyCmd::InstallIdentity {
             epoch,
@@ -369,6 +366,7 @@ fn answers() -> Vec<Answer> {
                 heads: 12,
                 objects: 13,
                 orders: 14,
+                without_effect: 18,
                 records: 15,
                 later: 16,
                 lost: 17,

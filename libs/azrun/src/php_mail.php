@@ -112,3 +112,57 @@ if (!function_exists('mail') && function_exists('get_cfg_var') && get_cfg_var('a
         return true;
     }
 }
+
+// mb_send_mail() starts that program too. This one writes the mail in the letters of mb_language(), as PHP does, and sends it with the function above:
+// a subject such as `Grüße` as =?UTF-8?B?R3LDvMOfZQ==?=, and the text in base64.
+if (!function_exists('mb_send_mail') && function_exists('mb_get_info') && function_exists('get_cfg_var') && get_cfg_var('azl.mb_send_mail') === '1') {
+    function mb_send_mail($to, $subject, $message, $additional_headers = [], $additional_params = null)
+    {
+        $said = static function (string $name) use ($additional_headers): ?string {
+            if (is_array($additional_headers)) {
+                foreach ($additional_headers as $own => $value) {
+                    if (strcasecmp((string) $own, $name) === 0) {
+                        return implode(' ', (array) $value);
+                    }
+                }
+                return null;
+            }
+            return preg_match('/^' . $name . '[ \t]*:(.*(?:\r?\n[ \t].*)*)/mi', (string) $additional_headers, $in) === 1 ? $in[1] : null;
+        };
+        $letters = mb_get_info('mail_charset');
+        $type = $said('Content-Type');
+        if ($type !== null && preg_match('/;\s*charset\s*=\s*"?([^\s;"]+)/i', $type, $in) === 1) {
+            $letters = $in[1];
+            try {
+                mb_strlen('', $letters);
+            } catch (ValueError) {
+                trigger_error("mb_send_mail(): Unsupported charset \"$letters\" - will be regarded as ascii", E_USER_WARNING);
+                $letters = 'ASCII';
+            }
+        }
+        $wrap = $said('Content-Transfer-Encoding');
+        $way = strtolower(trim($wrap ?? mb_get_info('mail_body_encoding')));
+        if (!in_array($way, ['base64', '7bit', '8bit'], true)) {
+            trigger_error("mb_send_mail(): Unsupported transfer encoding \"$way\" - will be regarded as 8bit", E_USER_WARNING);
+            $way = '8bit';
+        }
+        $text = mb_convert_encoding((string) $message, $letters);
+        $own = array_filter([
+            'MIME-Version' => $said('MIME-Version') === null ? '1.0' : null,
+            'Content-Type' => $type === null ? 'text/plain; charset=' . mb_preferred_mime_name($letters) : null,
+            'Content-Transfer-Encoding' => $wrap === null ? $way : null,
+        ]);
+        if (is_array($additional_headers)) {
+            $additional_headers += $own;
+        } else {
+            $lines = array_map(static fn (string $name, string $value): string => "$name: $value", array_keys($own), $own);
+            $additional_headers = implode("\r\n", array_filter(array_merge([rtrim((string) $additional_headers)], $lines), static fn (string $line): bool => $line !== ''));
+        }
+        return mail(
+            $to,
+            mb_encode_mimeheader((string) $subject, $letters, mb_get_info('mail_header_encoding') === 'BASE64' ? 'B' : 'Q', "\r\n", strlen('Subject: ')),
+            $way === 'base64' ? rtrim(chunk_split(base64_encode($text), 76, "\r\n")) : $text,
+            $additional_headers
+        );
+    }
+}

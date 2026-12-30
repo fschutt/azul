@@ -4,7 +4,7 @@
 diff --git a/iso/crates/azlin-registry/src/check/rights.rs b/iso/crates/azlin-registry/src/check/rights.rs
 --- a/iso/crates/azlin-registry/src/check/rights.rs
 +++ b/iso/crates/azlin-registry/src/check/rights.rs
-@@ -381,7 +381,7 @@
+@@ -428,7 +428,7 @@
                  return Ok(open);
              }
          }

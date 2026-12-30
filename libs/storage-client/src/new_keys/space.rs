@@ -2,19 +2,20 @@
 
 use std::collections::BTreeSet;
 
+use azlin_chain::{LogRecordEnd, Signed, SignedEnds};
 use azlin_keys::strong::{
     space::{
-        make_missing, next_space_key, DedupChoice, NamedSpaceKey, OlderKey, SpaceKey, SpaceNow,
-        WrapName,
+        make_missing, next_key_without_older, next_space_key, DedupChoice, NamedSpaceKey, OlderKey,
+        SpaceKey, SpaceNow, WrapName,
     },
     Signer,
 };
 use azlin_known::Read;
-use azlin_seams::{Entropy, KeyId, SpaceId};
+use azlin_seams::{Entropy, Epoch, KeyId, SpaceId};
 use azlin_space_log::UpTo;
 use azlin_spaces::{
-    write_entry, Due, DueReason, EntryText, GrantRole, Grantee, RekeyReason, SpaceOp, SpaceState,
-    TableName, SPACE_CHAIN_DOMAIN,
+    chain_visible_to, write_entry, Due, DueReason, EntryText, Grant, GrantRole, Grantee,
+    HistoryMode, RekeyReason, Source, SpaceOp, SpaceState, TableName, SPACE_CHAIN_DOMAIN,
 };
 use azlin_teamlog::SealsTo;
 use azlin_wire::{
@@ -68,13 +69,22 @@ impl Why {
     }
 }
 
-/// How far this device has read the files of the space. The entry of the new key names it: what somebody who is out
-/// writes behind these places with the old key counts for nobody.
+/// How far this device has read what is inside the space.
 #[derive(Clone, Copy, Debug)]
-pub struct Files<'a> {
+pub struct ReadSoFar<'a> {
     /// The last entry of the log of the space that this device has read and checked. When somebody wrote after it, the
     /// servers do not take the key. The device then reads on and makes the key again, so that no honest work is lost.
-    pub after: UpTo,
+    pub files: UpTo,
+    /// The last message of each conversation, and of each other log inside the space, that this device has read and checked.
+    /// Logs of which it has read none are left out: a space can have 20,000 of them.
+    pub logs: &'a [LogRecordEnd],
+}
+
+/// Up to where the old key counts. The entry of the new key names it: what somebody who is out writes behind these places with
+/// the old key counts for nobody.
+#[derive(Clone, Copy, Debug)]
+pub struct Files<'a> {
+    pub read: ReadSoFar<'a>,
     /// How far each log inside the space goes ([`Client::log_ends`](crate::Client::log_ends)), asked for a moment ago.
     pub ends: &'a SpaceEnds,
 }
@@ -114,6 +124,12 @@ impl NextSpaceKey {
     /// The entry is judged here by the rules that the servers go by, and who gets the key says the list as it stands after
     /// the entry. So the servers and this device never disagree about that.
     ///
+    /// This device needs the newest key for it, with one exception. *Example.* In "Plans" newcomers do not read what is older. Its
+    /// only manager has left, and an administrator has named Bob, who never was in the space. The key of today is not for him, and
+    /// he is the only one who may make the next. So he makes it without the one before. The places in the entry, up to which the
+    /// old key counts, are signatures and hashes, and he reads them without any key. The price: each file goes up once more with
+    /// its next change.
+    ///
     /// # Errors
     ///
     /// See [`NoNewKey`]. Then nothing may be sent.
@@ -126,13 +142,16 @@ impl NextSpaceKey {
     ) -> Result<NextSpaceKey, NoNewKey> {
         let list = lists.who.list();
         no_guest(list.state())?;
-        let newest = lists.newest(keys)?;
-        let ends = ends_of(lists, files.ends)?;
+        let before = one_before(lists, keys)?;
+        let ends = ends_of(lists, files)?;
         let table = match &ends {
             Setting::Is(ends) => Some(TableName::of(&ends.write().map_err(|_| NoNewKey::TooLong)?)),
             Setting::Unset => None,
         };
-        let key = next_space_key(newest, why.pieces(), ent)?;
+        let key = match &before {
+            OneBefore::Here(newest) => next_space_key(newest, why.pieces(), ent)?,
+            OneBefore::NotForMe(newest) => next_key_without_older(newest, ent)?,
+        };
         let place = list.place().ok_or(NoSpaceKey::NoneNamed)?;
         let text = EntryText {
             space: list.space(),
@@ -145,7 +164,7 @@ impl NextSpaceKey {
                 epoch: key.epoch,
                 key_id: key.key_id(),
                 reason: why.word(),
-                after: files.after,
+                after: files.read.files,
                 ends: table,
                 guests: None,
             },
@@ -154,12 +173,20 @@ impl NextSpaceKey {
         let after = with(lists, &text, &entry)?;
         let named = after.state().epoch_record(key.epoch);
         let named = named.filter(|named| named.key_id == key.key_id());
-        let older = if named.ok_or(NoSpaceKey::NoneNamed)?.chained {
-            OlderKey::Linked(newest)
-        } else {
-            OlderKey::Unlinked
+        let is_chained = named.ok_or(NoSpaceKey::NoneNamed)?.chained;
+        let older = match before {
+            OneBefore::Here(newest) if is_chained => OlderKey::Linked(newest),
+            // Whoever comes later would find the older files closed for good.
+            OneBefore::NotForMe(NamedSpaceKey { epoch, .. }) if is_chained => {
+                return Err(NoSpaceKey::NotGiven { epoch }.into());
+            }
+            OneBefore::Here(_) | OneBefore::NotForMe(_) => OlderKey::Unlinked,
         };
         let readers = readers(lists, after.state())?;
+        if readers.is_empty() {
+            // The key would be gone with this device, and without it nobody could make the one after it.
+            return Err(NoNewKey::NobodyOpens);
+        }
         let readers = readers.into_iter().map(|(_, key)| key).collect();
         let mut wraps = sealed(lists, &key, older, readers, ent)?;
         // The link comes first, so it is always in the part that goes along.
@@ -254,6 +281,99 @@ impl JustRead<'_> {
         let readers: Vec<KemPublic> = readers.map(|(_, key)| key).collect();
         in_parts(sealed(self, key, OlderKey::Stored, readers, ent)?)
     }
+
+    /// Seals older keys to the newest one again, when this device has them and their links are rubbish. The answer is empty
+    /// when there is no such key.
+    ///
+    /// Example: Mallory's laptop managed "Plans" too. It made key 8, and what it sealed to key 8 as "key 7" is rubbish. Anna
+    /// has key 7 from before. Carol comes in a month later, with key 9, and opens no file that is older than key 8. Anna's
+    /// laptop seals key 7 to key 9, and Carol opens everything.
+    ///
+    /// The servers take it from whoever manages the space. They leave a link where it is, so a bad link to the newest key is
+    /// made good with the next one.
+    ///
+    /// # Errors
+    ///
+    /// See [`NoNewKey`].
+    pub fn older_keys_again(
+        &self,
+        keys: &SpaceKeys,
+        ent: &mut dyn Entropy,
+    ) -> Result<Vec<NewWraps>, NoNewKey> {
+        let newest = self.newest(keys)?;
+        let list = self.who.list().state();
+        let is_linked = |epoch: Epoch| {
+            let named = list.epoch_record(epoch);
+            named.is_some_and(|named| named.chained)
+        };
+        // Down to a key that has no link by the list. Whoever came in with that one may not read what is older.
+        let mut oldest = newest.epoch;
+        while let Some(before) = oldest.prev().filter(|_| is_linked(oldest)) {
+            oldest = before;
+        }
+        let mut wraps = Vec::new();
+        for older in keys.unlinked() {
+            if older.epoch < oldest || older.epoch >= newest.epoch {
+                continue;
+            }
+            let link = OlderKey::Linked(older);
+            wraps.extend(envelopes(
+                self,
+                newest,
+                link,
+                keys.links(),
+                Vec::new(),
+                &mut *ent,
+            )?);
+        }
+        in_parts(wraps)
+    }
+}
+
+/// The key before the one that is made.
+#[derive(Clone, Copy, Debug)]
+enum OneBefore<'k> {
+    Here(&'k SpaceKey),
+    /// The list does not give it to this person, and in this space nobody who comes later needs it. The list names it so.
+    NotForMe(NamedSpaceKey),
+}
+
+/// The newest key, or why this device goes on without it.
+///
+/// A key that somebody still has to seal to this person is no reason to go on. *Example.* Anna is in "Plans" since the first day and
+/// has new keys since yesterday. If her laptop made key 8 now, the servers would name nobody any more who misses key 7, and the
+/// files of last week would be closed for her.
+///
+/// Somebody else who still waits for key 7 loses it with key 8 as well when no link leads back to it. That is so with every next
+/// key in a space where newcomers do not read what is older, whoever makes it.
+fn one_before<'k>(lists: &JustRead<'_>, keys: &'k SpaceKeys) -> Result<OneBefore<'k>, NoNewKey> {
+    let why = match lists.newest(keys) {
+        Ok(newest) => return Ok(OneBefore::Here(newest)),
+        Err(why) => why,
+    };
+    let list = lists.who.list().state();
+    let (team, now) = (lists.who.team(), lists.who.now());
+    let me = team.device(&lists.me.id()).ok_or(NoNewKey::NotIn)?.member;
+    let groups = team.effective_groups(&me, now);
+    let gets_it = list.active_grants().any(|grant| {
+        let is_mine = match grant.grantee {
+            Grantee::Member(member) => member == me,
+            Grantee::Group(group) => groups.contains(&group),
+            Grantee::External { .. } | Grantee::Capability(_) => false,
+        };
+        is_mine && reads_the_newest(list, grant)
+    });
+    let named = list.key_epoch().and_then(|epoch| list.commitment(epoch));
+    match (list.history(), named) {
+        (Some(HistoryMode::Forward), Some(named)) if !gets_it => {
+            Ok(OneBefore::NotForMe(NamedSpaceKey {
+                space: list.id(),
+                epoch: named.epoch,
+                id: named.key_id,
+            }))
+        }
+        (Some(HistoryMode::Forward | HistoryMode::Full) | None, _) => Err(why.into()),
+    }
 }
 
 /// Everybody who can read in the space and to whom something may be sealed now. Whoever needs a new key of his own first
@@ -266,6 +386,7 @@ fn readers(lists: &JustRead<'_>, list: &SpaceState) -> Result<Vec<(KeyId, KemPub
         // He sends files to a request and reads none.
         GrantRole::Uploader { request: _ } => false,
     });
+    let grants = grants.filter(|grant| reads_the_newest(list, grant));
     let readers = grants.filter_map(|grant| {
         let whom = match grant.grantee {
             Grantee::Member(member) => SealsTo::Member(member),
@@ -277,6 +398,18 @@ fn readers(lists: &JustRead<'_>, list: &SpaceState) -> Result<Vec<(KeyId, KemPub
         Some((KeyId::of_sealing(key.suite, &key.bytes), key))
     });
     Ok(readers.collect())
+}
+
+/// Whether this person or group may have the newest key by the list. In a space where newcomers do not read what is older,
+/// whoever came in today gets the next key and not the one of yesterday.
+fn reads_the_newest(list: &SpaceState, grant: &Grant) -> bool {
+    match grant.source {
+        Source::Chain(since) => list
+            .key_epoch()
+            .is_some_and(|newest| chain_visible_to(list, since).contains(newest)),
+        // It names no entry since which he is in.
+        Source::Share(_) => true,
+    }
 }
 
 /// The key of somebody of another account stands in the log of that account, and it is not read here yet. Without this he
@@ -291,22 +424,38 @@ fn no_guest(list: &SpaceState) -> Result<(), NoNewKey> {
     Ok(())
 }
 
-/// The table with the ends of the logs, as it goes along with the key.
+/// The table with the ends of the logs, as it goes along with the key. This device puts its name under it, so each log that it
+/// has read itself has to go at least as far in the table, over the same messages.
 fn ends_of(
     lists: &JustRead<'_>,
-    ends: &SpaceEnds,
-) -> Result<Setting<azlin_chain::Signed<azlin_chain::SignedEnds>>, NoNewKey> {
-    match ends {
-        SpaceEnds::NoLog => Ok(Setting::Unset),
+    files: &Files<'_>,
+) -> Result<Setting<Signed<SignedEnds>>, NoNewKey> {
+    match files.ends {
+        SpaceEnds::NoLog if files.read.logs.is_empty() => Ok(Setting::Unset),
+        SpaceEnds::NoLog => Err(NoNewKey::EndsDiffer),
         SpaceEnds::Signed(ends) => {
             let told = ends.told();
             let is_ours = told.space == lists.who.list().space();
-            if is_ours && was_just_now(told.at, lists.now) {
+            if !is_ours || !was_just_now(told.at, lists.now) {
+                return Err(NoNewKey::EndsOld);
+            }
+            let mut read = files.read.logs.iter();
+            if read.all(|read| goes_on(told, read)) {
                 Ok(Setting::Is(ends.clone()))
             } else {
-                Err(NoNewKey::EndsOld)
+                Err(NoNewKey::EndsDiffer)
             }
         }
+    }
+}
+
+/// Whether this log ends in the table where this device has read it to, or later. Of a later end nobody can say here whether the
+/// same messages stand before it.
+fn goes_on(table: &SignedEnds, read: &LogRecordEnd) -> bool {
+    match table.end(&read.log) {
+        Some(end) if end.number == read.end.number => end.running == read.end.running,
+        Some(end) => end.number > read.end.number,
+        None => false,
     }
 }
 
@@ -330,18 +479,23 @@ pub(crate) fn signed(
 }
 
 /// The list as it stands when the servers take this entry now.
+///
+/// They stamp it with their time, and never earlier than what they have written or signed before. The lists go by the older
+/// one of their two signed heads. Example: the head of the team log is from 12:00:00, and Ben wrote into the member list at
+/// 12:00:03. If the own entry stood there with 12:00:00, it would run backwards, and the rules would refuse it.
 pub(crate) fn with(
     lists: &JustRead<'_>,
     text: &EntryText,
     entry: &SpaceEntry,
 ) -> Result<MemberList, NoNewKey> {
     let mut after = lists.who.list().clone();
+    let time = after.time_of_the_next(lists.who.now());
     let row = SpaceRow {
         seq: text.seq,
-        time: lists.who.now(),
+        time,
         entry: entry.clone(),
     };
-    let taken = after.take(&[row], lists.team, lists.who.now());
+    let taken = after.take(&[row], lists.team, time);
     taken.map_err(NoNewKey::Refused)?;
     Ok(after)
 }
@@ -351,6 +505,18 @@ pub(crate) fn sealed(
     lists: &JustRead<'_>,
     key: &SpaceKey,
     older: OlderKey<'_>,
+    receivers: Vec<KemPublic>,
+    ent: &mut dyn Entropy,
+) -> Result<Vec<WrappedKey>, NoNewKey> {
+    envelopes(lists, key, older, &BTreeSet::new(), receivers, ent)
+}
+
+/// The same without those that are `stored` already.
+fn envelopes(
+    lists: &JustRead<'_>,
+    key: &SpaceKey,
+    older: OlderKey<'_>,
+    stored: &BTreeSet<WrapName>,
     receivers: Vec<KemPublic>,
     ent: &mut dyn Entropy,
 ) -> Result<Vec<WrappedKey>, NoNewKey> {
@@ -365,8 +531,7 @@ pub(crate) fn sealed(
         receivers,
     };
     let policy = Policy::strongest().at(lists.now.as_secs());
-    let stored = BTreeSet::new();
-    let made = make_missing(&policy, &now, key, older, &stored, &signer, ent)?;
+    let made = make_missing(&policy, &now, key, older, stored, &signer, ent)?;
     let space = *key.space();
     let wraps = made.into_iter().map(|wrap| {
         Some(WrappedKey {

@@ -3,9 +3,12 @@
 //! ([`azlin_idtoken`]). The three secrets of a sign-in are sealed in a cookie of that browser, so a code that another browser got, or that
 //! an attacker started, is worth nothing here.
 //!
-//! The addresses of the provider come from its discovery document, whose issuer must be the one that the owner entered, letter by letter.
+//! The addresses of the provider come from its discovery document, whose issuer must be the one that the owner entered, letter by letter. A document
+//! that somebody else has written over must not make this server call a service of its own network: an inner address counts only when the owner entered
+//! an inner issuer. A name that leads inside by its DNS record gains nothing, because the machine there has no certificate for it.
 
 use std::{
+    net::IpAddr,
     sync::{Mutex, PoisonError},
     time::Duration,
 };
@@ -20,6 +23,7 @@ use super::{
     access::{web_address, Idp, Member},
     people::MAX_CLAIM_BYTES,
 };
+use crate::address::{is_near_name, is_public};
 
 /// How long the addresses and the keys of a provider are kept.
 const KEEP_SECONDS: u64 = 3_600;
@@ -108,6 +112,10 @@ impl Provider {
             return Err("the issuer in the discovery document is not the one in the settings".to_string());
         }
         let address = |name: &str| document.get(name).and_then(Value::as_str).filter(|address| address.len() <= 1_000 && web_address_with_query(address)).map(str::to_string).ok_or_else(|| format!("the discovery document has no {name}"));
+        let address = |name: &str| address(name).and_then(|found| match (leads(&idp.issuer), leads(&found)) {
+            (Leads::Outside, Leads::Inside) => Err(format!("the discovery document names an address in the network of this server as its {name}")),
+            (Leads::Outside, Leads::Outside) | (Leads::Inside, _) => Ok(found),
+        });
         let addresses = Addresses { authorize: address("authorization_endpoint")?, token: address("token_endpoint")?, keys: address("jwks_uri")? };
         let keys = KeySet::parse(&get(out, &addresses.keys)?).map_err(|error| error.to_string())?;
         Ok(Held { at: now, addresses, keys })
@@ -188,6 +196,30 @@ impl Provider {
         }
         .map_err(|error| error.to_string())
     }
+}
+
+/// Where an address leads, as far as its text says it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Leads {
+    /// To this computer or its network: `http://127.0.0.1:9000`, `https://192.168.1.5/keys`, `https://box.lan`.
+    Inside,
+    Outside,
+}
+
+fn leads(address: &str) -> Leads {
+    let authority = address.split_once("://").map_or(address, |(_, rest)| rest).split(['/', '?']).next().unwrap_or("");
+    let host = match authority.strip_prefix('[') {
+        Some(rest) => rest.split(']').next().unwrap_or(""),
+        None => authority.split(':').next().unwrap_or(""),
+    };
+    let host = host.trim_end_matches('.').to_ascii_lowercase();
+    // `127.1`, `0x7f.0.0.1` and `2130706433` are addresses too for the system that is asked: no name of the internet ends in a number.
+    let is_number = |label: &str| label.starts_with("0x") || (!label.is_empty() && label.bytes().all(|byte| byte.is_ascii_digit()));
+    let inside = match host.parse::<IpAddr>() {
+        Ok(ip) => !is_public(ip),
+        Err(_) => is_near_name(&host) || host.rsplit('.').next().is_some_and(is_number),
+    };
+    if inside { Leads::Inside } else { Leads::Outside }
 }
 
 /// An address of the discovery document: it may have a query.

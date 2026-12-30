@@ -1,6 +1,6 @@
 //! Which keys a change has to bring.
 
-use azlin_seams::Hash48;
+use azlin_seams::Hash32;
 use azlin_space_log::UpTo;
 use azlin_spaces::{GrantRole, GrantTo, HistoryMode, Payer, RekeyReason, SpaceOp};
 use azlin_wire::verbs::WhyUnsound;
@@ -58,14 +58,17 @@ fn a_new_key_comes_for_everybody_who_stays() {
 fn a_space_with_a_link_gets_a_new_key() {
     let mut bed = Bed::new(HistoryMode::Full);
     bed.lets_in(person(BOB), GrantRole::Editor);
-    let link = Grantee::Capability(Hash48::from_bytes([0x11; 48]));
+    let link = Grantee::Capability(Hash32::from_bytes([0x11; 32]));
     let to_the_link = SpaceOp::Grant {
-        to: GrantTo::Capability(Hash48::from_bytes([0x11; 48])),
+        to: GrantTo::Capability(Hash32::from_bytes([0x11; 32])),
         role: GrantRole::Viewer,
         cap_bytes: None,
         payer: Payer::Owner,
     };
     bed.does(ALICE, to_the_link, Vec::new());
+    assert!(bed.list().grant(&link).is_none(), "no passkey signed it");
+    bed.now += A_DAY;
+    bed.does_the_regular_work();
     assert!(bed.list().grant(&link).is_some(), "the link is open");
     bed.does(ALICE, revoke(person(BOB)), Vec::new());
     let keys = bed.keys_of(2);
@@ -194,4 +197,34 @@ fn a_new_key_is_the_one_that_its_entry_names() {
     };
     assert_eq!(refused, Refused::Key(wrong.into()));
     bed.does(ALICE, rekey(2, UpTo::Nothing), keys);
+}
+
+/// Only the group "sales" manages the space, and Bob was taken out of it this morning. Nothing may be sealed to its old key, so a new key of the space would
+/// be gone with Carol's laptop, and nobody could ever make the next one. It is refused until the group has its own new key.
+#[test]
+fn a_new_key_that_nobody_could_open_is_refused() {
+    let mut bed = Bed::new(HistoryMode::Full);
+    let sales = grant(team_of(SALES), GrantRole::Manager);
+    bed.does(ALICE, sales, Vec::new());
+    bed.now += A_DAY;
+    bed.does_the_regular_work();
+    bed.does(ALICE, revoke(person(ALICE)), Vec::new());
+    bed.puts(BOB, SALES, false);
+
+    let next = || rekey(2, UpTo::Nothing);
+    let of_carol = |keys: Vec<WrappedKey>| -> Vec<WrappedKey> {
+        let keys = keys.into_iter().map(|key| sealed_by(CAROL, key));
+        keys.collect()
+    };
+    let only_the_link = of_carol(bed.keys_of(2));
+    assert_eq!(only_the_link.len(), 1);
+    let refused = bed.is_refused(CAROL, next(), only_the_link);
+    let nobody = KeyRefused::NobodyOpens { epoch: epoch(2) };
+    assert_eq!(refused, Refused::Key(nobody));
+
+    bed.gives_a_group_its_key(SALES, 2);
+    let keys = of_carol(bed.keys_of(2));
+    assert_eq!(keys.len(), 2);
+    bed.does(CAROL, next(), keys);
+    assert_eq!(bed.numbers_for(&team_of(SALES)), [2]);
 }

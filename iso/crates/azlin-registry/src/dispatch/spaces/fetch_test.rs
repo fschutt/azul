@@ -99,7 +99,7 @@ fn an_uploader_gets_no_key_and_misses_none() {
     assert_eq!(gets(&bed, DAVE), []);
     let team = bed.team();
     let keys = team.keys_now(at(bed.now)).expect("the whole log");
-    let nobody = missing(&bed.reg, &bed.list(), &keys, None, 10);
+    let nobody = missing(&bed.reg, &bed.list(), &keys, None, None, 10);
     assert_eq!(nobody, Ok((Vec::new(), Rest::End)));
     assert_eq!(bed.brings(ALICE, vec![the_key]), [WrapAdded::NotNewest]);
     let newest = bed.key_for(&person(DAVE), 2);
@@ -224,12 +224,12 @@ fn whoever_lacks_the_newest_key_is_named() {
     }
     let team = bed.team();
     let keys = team.keys_now(at(bed.now)).expect("the whole log");
-    let all = missing(&bed.reg, &bed.list(), &keys, None, 10);
+    let all = missing(&bed.reg, &bed.list(), &keys, None, None, 10);
     let (all, rest) = all.expect("a registry that answers");
     assert_eq!((all.len(), rest), (3, Rest::End));
     let mut came = Vec::new();
     loop {
-        let part = missing(&bed.reg, &bed.list(), &keys, came.last(), 1);
+        let part = missing(&bed.reg, &bed.list(), &keys, None, came.last(), 1);
         let (part, rest) = part.expect("a registry that answers");
         assert_eq!(part.len(), 1);
         came.extend(part);
@@ -249,7 +249,7 @@ fn whoever_lacks_the_newest_key_is_named() {
     };
     let team = bed.team();
     let keys = team.keys_now(at(bed.now)).expect("the whole log");
-    let now = missing(&bed.reg, &bed.list(), &keys, None, 10);
+    let now = missing(&bed.reg, &bed.list(), &keys, None, None, 10);
     let without_her = all.into_iter().filter(|wrap| wrap.recipient != hers);
     assert_eq!(now, Ok((without_her.collect(), Rest::End)));
 }
@@ -288,12 +288,11 @@ fn the_parts_of_a_list_are_the_list() {
 #[test]
 fn a_part_of_a_list_ends_before_it_gets_too_long() {
     let mut bed = Bed::new(HistoryMode::Full);
-    let long = azlin_wire::values::Signatures::new(vec![7; 7_168]).expect("the longest one");
     let along = azlin_wire::ids::Cosigner {
         by: azlin_regbase::CosignedBy::Device {
             device: device(ALICE),
         },
-        signatures: long,
+        signatures: signs_along(ALICE, b"the entry"),
     };
     let mut entry = bed.entry(ALICE, rekey(2, UpTo::Nothing));
     entry.cosigners = azlin_wire::values::List::new(vec![along; 16]).expect("16 of them");

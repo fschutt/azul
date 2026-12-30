@@ -53,6 +53,27 @@ fn an_answer_is_good_until_one_of_its_tables_is_written() {
     assert_eq!(answers.get(&key("a")), Found::Written);
 }
 
+/// The thread that asks the answers again is at work when the write is told, and waits only after it.
+#[test]
+fn a_write_that_is_told_while_nobody_waits_ends_the_next_wait_at_once() {
+    let told: [(&str, fn(&Answers)); 5] = [
+        ("a write", |answers| answers.ran("UPDATE posts SET a = 1")),
+        ("a write of one row", |answers| answers.ran("UPDATE options SET a = 1 WHERE name = 'x'")),
+        ("the end of a transaction", |answers| answers.ran("COMMIT")),
+        ("a write that the relay read", |answers| answers.wrote(&Tables::Known(vec!["posts".to_string()]))),
+        ("a write on another server", |answers| answers.heard(&Tables::Unknown)),
+    ];
+    for (what, tell) in told {
+        let answers = answers(1 << 20);
+        assert!(!answers.lock().has_news, "{what}");
+        tell(&answers);
+        let began = Instant::now();
+        answers.wait(Duration::from_secs(60));
+        assert!(began.elapsed() < Duration::from_secs(30), "{what}");
+        assert!(!answers.lock().has_news, "{what}: the wait after it would end at once too");
+    }
+}
+
 #[test]
 fn a_write_that_nobody_can_read_and_one_with_a_trigger_count_for_every_table() {
     for sql in ["CALL close_the_books()", "ALTER TABLE options ADD x INT", "DELETE FROM orders WHERE id = 1"] {

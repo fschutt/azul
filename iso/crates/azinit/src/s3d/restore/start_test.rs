@@ -234,7 +234,7 @@ fn the_first_server_gets_the_accounts_and_a_group_of_its_own() {
     assert_eq!(state(&lost.phone), Some(DeviceState::Revoked));
     for table in EMPTIED {
         let count = format!("select count(*) from {table}");
-        let count = db.conn.query_row(&count, [], |row| row.get::<_, u64>(0));
+        let count = db.conn.query_row(&count, [], |row| row.get::<_, i64>(0));
         assert_eq!(count.unwrap(), 0, "{table}");
     }
 

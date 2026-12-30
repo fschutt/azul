@@ -23,6 +23,7 @@ use azul::{
 use azul_localai::{limits::Limits, summary::parse_transcript};
 
 use super::*;
+use crate::direct::{EarlierText, VoiceAnswer};
 use crate::transcript::{Appended, Consent, Recorder, Utterance};
 
 /// How long a pause ends an utterance, ms: German prose is better at 800 and more (the stream's default is 600).
@@ -127,6 +128,8 @@ pub(crate) struct Transcription {
     offset_us: u64,
     /// The meeting `text` belongs to (the folder of `transcript.jsonl`); empty before the first start.
     meeting: String,
+    /// What the file of the call that goes on holds, by its meeting, while `text` is still the text of the call before.
+    earlier: Option<(String, String)>,
     /// The call is over: what is left to finish is finished, then the state of the call is let go.
     left: bool,
     /// What the peers last heard of this device's consent.
@@ -169,6 +172,7 @@ impl Transcription {
             zero_unix_ms: 0,
             offset_us: 0,
             meeting: String::new(),
+            earlier: None,
             left: false,
             told: false,
             polled_at: 0,
@@ -294,6 +298,7 @@ impl Transcription {
             }
             self.reset_text();
             self.meeting = meeting.to_string();
+            self.resume_earlier();
         }
         self.left = false;
         if self.zero_unix_ms == 0 {
@@ -334,6 +339,7 @@ impl Transcription {
         self.consent.set_me(false);
         self.told = false;
         self.left = true;
+        self.earlier = None;
         self.phase = Phase::Idle;
     }
 
@@ -347,10 +353,20 @@ impl Transcription {
         self.offset_us = 0;
     }
 
-    /// The transcript an earlier visit to `meeting` left: new lines follow it, in time too. Nothing when lines of this visit are
-    /// in hand already or the meeting is another.
+    /// The transcript an earlier visit to `meeting` left (empty: none): new lines follow it, in time too. Lines of `meeting` that are in
+    /// hand already are the newer ones and stay. While the text of another meeting is in hand, this one waits for its turn. The file is
+    /// written whole, so a text that is forgotten here is gone from the disk with the next line.
     pub(crate) fn resume(&mut self, meeting: &str, existing: &str) {
-        if !self.text.is_empty() || existing.trim().is_empty() || (!self.meeting.is_empty() && self.meeting != meeting) {
+        if self.meeting == meeting && !self.text.is_empty() {
+            // Back in the call that was left a moment ago: its text is not let go.
+            self.left = false;
+            return;
+        }
+        if existing.trim().is_empty() {
+            return;
+        }
+        if !self.text.is_empty() || (!self.meeting.is_empty() && self.meeting != meeting) {
+            self.earlier = Some((meeting.to_string(), existing.to_string()));
             return;
         }
         let (lines, _) = parse_transcript(existing, &Limits { transcript_lines: usize::MAX, transcript_chars: usize::MAX, ..self.limits });
@@ -361,6 +377,13 @@ impl Transcription {
         self.text = existing.to_string();
         if !self.text.ends_with('\n') {
             self.text.push('\n');
+        }
+    }
+
+    /// The text of the call before is gone: what the file of this one holds takes its place.
+    fn resume_earlier(&mut self) {
+        if let Some((meeting, text)) = self.earlier.take() {
+            self.resume(&meeting, &text);
         }
     }
 
@@ -517,6 +540,7 @@ impl Transcription {
             self.reset_text();
             self.meeting.clear();
             self.left = false;
+            self.resume_earlier();
         }
         changed
     }
@@ -669,24 +693,42 @@ impl Answers {
     }
 }
 
-/// Whether this device lets the others transcribe its voice now: in a call, and the setting is on or the room's answer was yes.
-#[must_use]
-pub(crate) fn lets_others(s: &MeetState) -> bool {
-    ui_screen(s) == ui::UiScreen::Call
-        && (s.transcribe_me || s.transcribe_answers.get(&data_tree::meeting_name(s)) == Some(true))
+/// What the person answered in the call on the screen: to its room, or to this direct call.
+fn answered(s: &MeetState) -> VoiceAnswer {
+    if s.direct.in_call {
+        return s.direct.voice;
+    }
+    match s.transcribe_answers.get(&data_tree::meeting_name(s)) {
+        None => VoiceAnswer::NotAsked,
+        Some(true) => VoiceAnswer::Allowed,
+        Some(false) => VoiceAnswer::Refused,
+    }
 }
 
-/// The question of this room is asked now.
+/// Whether this device lets the others transcribe its voice now: in a call, and the setting is on or the answer there was yes. The
+/// settings can be open over the call, which takes nothing back.
+#[must_use]
+pub(crate) fn lets_others(s: &MeetState) -> bool {
+    accepts_peers(s)
+        && (s.transcribe_me || answered(s) == VoiceAnswer::Allowed)
+}
+
+/// The question of this room or direct call is asked now.
 #[must_use]
 pub(crate) fn asks(s: &MeetState) -> bool {
     ui_screen(s) == ui::UiScreen::Call
         && !s.transcribe_me
         && !s.remotes.is_empty()
-        && s.transcribe_answers.get(&data_tree::meeting_name(s)).is_none()
+        && answered(s) == VoiceAnswer::NotAsked
 }
 
-/// The person's answer to the question: remembered for the room, and for the next calls there.
+/// The person's answer to the question: remembered for the room, and for the next calls there. In a direct call it is for that call.
 pub(crate) fn answer(s: &mut MeetState, yes: bool) {
+    if s.direct.in_call {
+        s.direct.voice = if yes { VoiceAnswer::Allowed } else { VoiceAnswer::Refused };
+        sync_consent(s);
+        return;
+    }
     let room = data_tree::meeting_name(s);
     if room.is_empty() {
         return;
@@ -837,6 +879,10 @@ const POLL_EVERY_MS: u64 = 100;
 /// the lines are written. True when the window changes.
 pub(crate) fn pump_all(s: &mut MeetState, info: &mut CallbackInfo, app: &RefAny) -> bool {
     sync_consent(s);
+    if direct_text_is_missing(s) {
+        s.direct.earlier_text = EarlierText::Asked;
+        data_tree::read_history(s, info, app.clone(), store::DIRECT_CALLS_ROOM);
+    }
     let now = now_ms(s);
     let mut changed = false;
     if s.transcription.is_due(now, POLL_EVERY_MS) {
@@ -844,6 +890,11 @@ pub(crate) fn pump_all(s: &mut MeetState, info: &mut CallbackInfo, app: &RefAny)
     }
     flush(s, info, app);
     changed
+}
+
+/// A direct call began, and what the ones before left in their transcript is not asked for yet. (A room's is read when it is entered.)
+fn direct_text_is_missing(s: &MeetState) -> bool {
+    s.direct.in_call && s.direct.earlier_text == EarlierText::NotRead
 }
 
 /// Writes `transcript.jsonl` as it is when lines were added: the whole file, on the save thread (the next write replaces one that
@@ -864,9 +915,7 @@ pub(crate) fn flush(s: &mut MeetState, info: &mut CallbackInfo, app: &RefAny) {
 
 /// The transcript an earlier visit left has been read: new lines follow it.
 pub(crate) fn earlier_read(s: &mut MeetState, meeting: &str, transcript: Option<&str>) {
-    if let Some(text) = transcript {
-        s.transcription.resume(meeting, text);
-    }
+    s.transcription.resume(meeting, transcript.unwrap_or_default());
 }
 
 // ==== The window's callbacks ====
@@ -876,18 +925,23 @@ pub(crate) extern "C" fn on_toggle(mut data: RefAny, _info: CallbackInfo) -> Upd
     let Some(mut guard) = data.downcast_mut::<MeetState>() else {
         return Update::DoNothing;
     };
-    let s = &mut *guard;
+    toggle(&mut guard);
+    Update::RefreshDom
+}
+
+/// Starts or stops, once the lines of the earlier visit are here.
+fn toggle(s: &mut MeetState) {
     s.call.popup = None;
-    let meeting = data_tree::meeting_name(s);
+    let meeting = data_tree::call_folder(s);
     if s.blocked.has_room(&meeting) {
         // the line of the window says which file does not read
         eprintln!("[azmeet] {}: the transcript of the earlier visit does not read", s.name);
-        return Update::RefreshDom;
+        return;
     }
-    if s.reading_history.contains(&meeting) {
+    if direct_text_is_missing(s) || s.reading_history.contains(&meeting) {
         // The lines of the earlier visit are on their way: the new ones follow them, so the button waits a moment.
         eprintln!("[azmeet] {}: the transcript of the earlier visit is being read; try again in a moment", s.name);
-        return Update::RefreshDom;
+        return;
     }
     s.transcription.toggle(&meeting, data_tree::wall_ms());
     eprintln!(
@@ -896,7 +950,6 @@ pub(crate) extern "C" fn on_toggle(mut data: RefAny, _info: CallbackInfo) -> Upd
         if s.transcription.wants() { "on" } else { "off" },
         s.transcription.lines()
     );
-    Update::RefreshDom
 }
 
 /// "Allow" under the question: the room's voices may be transcribed on the others' devices, here and in the calls that follow.

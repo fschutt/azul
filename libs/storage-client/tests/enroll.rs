@@ -9,25 +9,25 @@ use std::{
 use azlin_chain::ChainRefusal;
 use azlin_client::{
     enroll::{
-        arrived, missing_wraps, new_ways, paper_text, person_key, shown, take_app_out, Arrived,
-        BadNote, DeviceNote, Foreknown, Inside, NewAccount, NewApp, NewDevice, NewWays, NoEntry,
-        NoKeys, NoLock, NoPaper, NoPersonKey, NotLetIn, OldDevices, OtherAccount, OwnDevice, Paper,
-        Renewed, SeenCode, Shown, SignOut, SpaceNote, Standing, TakeOut, TooOld, WayBack,
-        WayStanding, Whom, WithKey, CODE_LIFE, IN_TIME,
+        arrived, lock_without_new_key, missing_wraps, new_ways, paper_text, person_key, shown,
+        take_app_out, Arrived, BadNote, DeviceNote, Foreknown, Inside, NewAccount, NewApp,
+        NewDevice, NewWays, NoEntry, NoKeys, NoLock, NoPaper, NoPersonKey, NotLetIn, OldDevices,
+        OtherAccount, OwnDevice, Paper, Renewed, SeenCode, Shown, SignOut, SpaceNote, Standing,
+        TakeOut, TooOld, WayBack, WayStanding, Whom, WithKey, CODE_LIFE, IN_TIME,
     },
     first::{AccountAddress, AzlinText},
     new_keys::names::{EntryNames, Name, Names, NoNames},
-    signed_in::TeamLog,
+    signed_in::{OpensWith, TeamLog},
 };
 use azlin_keys::{
     strong::{
-        names::{open_names_key, NamesKey},
         person::{open_person_key, KeyWrap, PersonKey, WrapName},
         recovery::{StrongCode, WayForm, WayOwner},
         KeyBundle, StrongEnvelope, StrongKeys, StrongPublic,
     },
     EntropyError,
 };
+use azlin_policy::Policy as Rules;
 use azlin_regbase::{
     document_verifier, sign_key_proof, verify_key_proof, AsksFrom, CosignedBy, Cosigner, EntryRead,
     Exporter, Kept, Place, ProofError, ProofKeys, ReadList, SealPublic,
@@ -38,9 +38,9 @@ use azlin_seams::{
 };
 use azlin_sync_node::{Served, Version};
 use azlin_teamlog::{
-    admit, apply, canonical_of, entry_bytes, read_entry, settle, verify_signatures, DecodedEntry,
-    EntryCodec, EntryDecoder, MemberState, Op, Refusal, Role, SentEntry, Signer, TeamState,
-    TrustedKeys, Wipe, TEAM_LOG_DOMAIN,
+    admit, apply, canonical_of, entry_bytes, read_entry, settle, verify_signatures, BadChange,
+    DecodedEntry, EntryCodec, EntryDecoder, KeyStands, MemberState, Op, Refusal, Role, SentEntry,
+    Signer, TeamState, TrustedKeys, Wipe, TEAM_LOG_DOMAIN,
 };
 use azlin_wire::{
     values::{List, SealedNote, Setting, Signatures, TeamEntryBytes},
@@ -241,6 +241,11 @@ fn way_of(owner: WayOwner, code: &StrongCode) -> WayBack {
     WayBack::by_code(&owner, code, WayForm::ForTests, at(0)).unwrap()
 }
 
+/// Both public halves of the key of a person. Two keys are the same one when these are.
+fn public_of(key: &KeyBundle) -> StrongPublic {
+    StrongKeys::from_bundle(key).unwrap().public().unwrap()
+}
+
 fn strong(keys: &azlin_teamlog::PublicKeys) -> StrongPublic {
     StrongPublic::from_bytes(&keys.columns().to_bytes()).unwrap()
 }
@@ -342,9 +347,9 @@ fn a_new_account_with_one_device_signs_in() {
     assert_eq!(check(&elsewhere), Err(ProofError::Bad));
 
     // The key of the person is there for the phone and for the paper, and it is the one in the log.
-    let public = new.person().public();
-    assert_eq!(server.key_of(phone, at(1)).unwrap().public(), public);
-    assert_eq!(server.key_by_paper(&new, at(1)).public(), public);
+    let public = public_of(new.person());
+    assert_eq!(public_of(&server.key_of(phone, at(1)).unwrap()), public);
+    assert_eq!(public_of(&server.key_by_paper(&new, at(1))), public);
 }
 
 #[test]
@@ -393,27 +398,51 @@ fn an_account_that_was_kept_sends_the_same_entries_again() {
     };
     // The random numbers of the second time are others.
     assert_eq!(entries(&again, 11), entries(&new, 12));
-    assert_eq!(again.person().public(), new.person().public());
+    assert_eq!(public_of(again.person()), public_of(new.person()));
     assert!(again.paper().ct_eq(new.paper()));
 }
 
-/// The key of the names, opened out of the envelope that came with the first change.
-fn names_key(server: &Server, new: &NewAccount) -> NamesKey {
-    let of_names = |key: &&WrappedKey| key.of == KeyOf::Names;
-    let wrap = server.keys.iter().find(of_names).unwrap();
-    assert_eq!(wrap.kind, WrapKind::Names);
-    let envelope = StrongEnvelope::from_bytes(&policy(), wrap.envelope.as_bytes()).unwrap();
-    let anna = StrongKeys::from_bundle(new.person()).unwrap();
-    assert_eq!(wrap.recipient, KeyId::of_kem(&anna.public().unwrap().kem));
-    let (account, named) = (new.account(), server.log.names_key().unwrap());
-    open_names_key(&policy(), &envelope, &account, &named, anna.kem_secret()).unwrap()
+/// Anna has drawn an account for herself and printed the paper, and then the invitation of her company comes. The account begins with
+/// the rules of a team, and nothing that she has in her hands is worthless.
+#[test]
+fn an_account_that_was_drawn_for_a_person_begins_as_a_team_with_the_same_paper() {
+    let person =
+        NewAccount::draw(AccountKind::Personal, &called("Anna"), at(0), &mut drawn(1)).unwrap();
+    let kept = person.to_secret_bytes().unwrap();
+    let team = NewAccount::from_secret_bytes(&kept)
+        .unwrap()
+        .with_rules_of(AccountKind::Team);
+    // The app is closed before it has sent the account, and it goes on with what it wrote down.
+    let team = NewAccount::from_secret_bytes(&team.to_secret_bytes().unwrap()).unwrap();
+    assert_eq!(team.account(), person.account());
+    assert_eq!(team.member(), person.member());
+    assert_eq!(team.first_device().id(), person.first_device().id());
+    assert!(team.paper().ct_eq(person.paper()));
+
+    let mut server = Server::empty(person.account());
+    server.take(&first_change(&team), at(0)).unwrap();
+    // The two kinds differ in their rules. Otherwise the line below would say nothing.
+    let rules = Rules::defaults(AccountKind::Team);
+    assert_ne!(rules, Rules::defaults(AccountKind::Personal));
+    assert_eq!(server.log.policy(), &rules);
+    // The paper was printed, and the names were sealed, before the rules changed.
+    let public = public_of(person.person());
+    assert_eq!(public_of(&server.key_by_paper(&person, at(1))), public);
+    let names = names_in(&server, &person);
+    assert_eq!(names.person(&person.member()), Some(&name("Anna")));
 }
 
+/// The names as Anna reads them with what the servers have for her.
 fn names_in(server: &Server, new: &NewAccount) -> Names {
-    Names::of(&server.read, Some(names_key(server, new)))
+    names_with(server, new, &server.keys)
 }
 
-/// Anna's phone opens the account, and later it lets her laptop in. Both names stand in the log, and a server that has no key
+fn names_with(server: &Server, new: &NewAccount, wraps: &[WrappedKey]) -> Names {
+    let anna = OpensWith::new(new.member(), [new.person()]).unwrap();
+    Names::read(&server.read, &anna, wraps, at(60))
+}
+
+/// Anna's phone opens the account, and later it lets her laptop in. Both names stand in the log, and whoever has no key
 /// sees none of them.
 #[test]
 fn a_name_is_read_by_whoever_has_the_key_of_the_names() {
@@ -433,7 +462,7 @@ fn a_name_is_read_by_whoever_has_the_key_of_the_names() {
     );
     server.take(&change.unwrap(), at(60)).unwrap();
     let id = laptop.own().id();
-    let anybody = Names::of(&server.read, None);
+    let anybody = names_with(&server, &new, &[]);
     assert_eq!(
         names_in(&server, &new).device(&id),
         Some(&name("Anna's laptop"))
@@ -476,6 +505,26 @@ fn an_account_is_opened_by_a_person_and_not_by_a_group() {
     };
     let refused = NewAccount::draw(AccountKind::Personal, &group, at(0), &mut drawn(1));
     assert_eq!(refused.err(), Some(NoEntry::Names(NoNames::OtherEntry)));
+}
+
+/// The clock of Anna's computer was a year ahead when she began. She sets it right, and the same paper opens the account.
+#[test]
+fn a_clock_that_was_wrong_at_the_beginning_costs_no_account() {
+    let next_year = at(365 * 86_400);
+    let ent = &mut drawn(1);
+    let new = NewAccount::draw(AccountKind::Personal, &called("Anna"), next_year, ent).unwrap();
+    let new = NewAccount::from_secret_bytes(&new.to_secret_bytes().unwrap()).unwrap();
+    let mut server = Server::empty(new.account());
+    let ahead = server.take(&first_change(&new), at(0));
+    assert!(
+        matches!(ahead, Err(Refusal::SignedAhead { .. })),
+        "{ahead:?}"
+    );
+
+    let change = new.first_change_at(at(0), WayForm::ForTests, &mut drawn(5));
+    server.take(&change.unwrap(), at(0)).unwrap();
+    let public = public_of(new.person());
+    assert_eq!(public_of(&server.key_by_paper(&new, at(1))), public);
 }
 
 /// Changes each byte of what was kept, cuts it and adds to it, and reads it again.
@@ -544,7 +593,7 @@ fn a_laptop_comes_in_through_the_phone() {
 
     // It has the key of the person, and it knows how far the lists went.
     let key = server.key_of(laptop.own(), at(61)).unwrap();
-    assert_eq!(key.public(), new.person().public());
+    assert_eq!(public_of(&key), public_of(new.person()));
     let (named, came) = (server.named.as_ref(), server.note.as_ref());
     assert_eq!(
         DeviceNote::open(&policy(), &account, laptop.own(), named, came),
@@ -697,7 +746,7 @@ fn a_device_without_the_key_gets_it_from_another_one() {
     assert_eq!(wraps.len(), 1);
     server.keys.extend(wraps);
     let key = server.key_of(laptop.own(), at(121)).unwrap();
-    assert_eq!(key.public(), new.person().public());
+    assert_eq!(public_of(&key), public_of(new.person()));
 }
 
 /// Somebody has found Anna's paper and brings his tablet in with it. It waits for two days, so that she can stop it. A
@@ -817,6 +866,57 @@ fn a_device_that_is_out_lets_nobody_in() {
     }
 }
 
+/// The servers have lost the time at 120, and three hours later Anna's phone is stolen. They write 120 beside the lock.
+#[test]
+fn a_stolen_phone_is_locked_while_the_time_stands_still() {
+    let (new, mut server) = anna();
+    let phone = new.first_device();
+    let laptop = laptop(Instant::now());
+    let_in(&mut server, &new, &laptop, at(60));
+    let (stands_still, now) = (at(120), at(120 + 3 * 3600));
+    let mut read = server.read.clone();
+    read.take(&[], stands_still).unwrap();
+
+    // No new key is made by an old end of the log. Somebody could be out since.
+    let with_key = WithKey::of(&read, laptop.own(), new.person(), NOTHING, now);
+    assert_eq!(with_key.err(), Some(NoEntry::LogOld));
+
+    let inside = Inside::of(&read, laptop.own(), now).unwrap();
+    let whom = Whom::One(phone.id());
+    let change = lock_without_new_key(&inside, whom, &mut drawn(6)).unwrap();
+    assert!(change.keys.as_slice().is_empty());
+    server.take(&change, stands_still).unwrap();
+    assert!(!server.log.device_is_active_at(&phone.id(), stands_still));
+    let key = |server: &Server| {
+        let anna = server.log.member(&new.member()).unwrap();
+        (anna.key_epoch, anna.key_stands)
+    };
+    let (before, stands) = key(&server);
+    assert!(matches!(stands, KeyStands::Due { .. }), "{stands:?}");
+
+    // When the servers know the time again, her laptop makes the key that is due.
+    let inside = server.inside(laptop.own(), new.person(), now);
+    let renewed = Renewed::make(&inside, NewWays::AsBefore, &mut drawn(41)).unwrap();
+    server.take(renewed.change(), now).unwrap();
+    assert_eq!(key(&server), (before.next().unwrap(), KeyStands::InUse));
+}
+
+/// With a time that everybody agrees on, a lock without the new key behind it would leave the thief with a key that opens what is new.
+#[test]
+fn with_an_agreed_time_a_lock_still_needs_the_new_key() {
+    let (new, mut server) = anna();
+    let laptop = laptop(Instant::now());
+    let_in(&mut server, &new, &laptop, at(60));
+    let inside = Inside::of(&server.read, laptop.own(), at(660)).unwrap();
+    let whom = Whom::One(new.first_device().id());
+    assert_eq!(
+        lock_without_new_key(&inside, whom, &mut drawn(6)).err(),
+        Some(NoLock::Entry(NoEntry::NoChange(
+            BadChange::LockWithoutNewKey
+        )))
+    );
+}
+
 #[test]
 fn a_code_is_too_old_after_a_quarter_of_an_hour() {
     let now = Instant::now();
@@ -845,11 +945,11 @@ fn locking_everything_else_leaves_the_thief_with_a_dead_key() {
     // The next key is there for the laptop and the paper, and not for the phone.
     let after = server.log.member(&member).unwrap();
     assert_eq!(Some(after.key_epoch), before.key_epoch.next());
-    let public = out.person().public();
-    assert_ne!(public, new.person().public());
+    let public = public_of(out.person());
+    assert_ne!(public, public_of(new.person()));
     let on_laptop = server.key_of(laptop.own(), at(121)).unwrap();
-    assert_eq!(on_laptop.public(), public);
-    assert_eq!(server.key_by_paper(&new, at(121)).public(), public);
+    assert_eq!(public_of(&on_laptop), public);
+    assert_eq!(public_of(&server.key_by_paper(&new, at(121))), public);
     let phone_key = KeyId::of_kem(&strong(phone.public()).kem);
     let newest = after.key_epoch;
     let for_phone = |key: &&WrappedKey| key.recipient == phone_key && key.epoch == newest;
@@ -868,7 +968,7 @@ fn locking_everything_else_leaves_the_thief_with_a_dead_key() {
     };
     let next = StrongKeys::from_bundle(&on_laptop).unwrap();
     let older = open_person_key(&policy(), &link, &member, &named, next.kem_secret());
-    assert_eq!(older.unwrap().public(), new.person().public());
+    assert_eq!(public_of(&older.unwrap()), public_of(new.person()));
 }
 
 /// The company opens the files of a managed person when he leaves, so his next key goes to it as well. Nobody else
@@ -931,7 +1031,7 @@ fn the_next_key_of_a_managed_person_goes_to_the_company_and_that_of_nobody_else(
     let name = WrapName::Key { epoch, to };
     let wrap = KeyWrap { name, envelope };
     let key = open_person_key(&policy(), &wrap, &member, &named, company.kem_secret()).unwrap();
-    assert_eq!(key.public(), out.person().public());
+    assert_eq!(public_of(&key), public_of(out.person()));
 }
 
 #[test]
@@ -953,7 +1053,7 @@ fn a_device_takes_out_only_devices_of_its_person_and_not_itself() {
 }
 
 #[test]
-fn a_device_that_signs_out_keeps_its_keys_until_its_entry_is_in_the_log() {
+fn a_device_that_signs_out_makes_no_new_key() {
     let (new, mut server) = anna();
     let laptop = laptop(Instant::now());
     let_in(&mut server, &new, &laptop, at(60));
@@ -967,11 +1067,6 @@ fn a_device_that_signs_out_keeps_its_keys_until_its_entry_is_in_the_log() {
     assert_eq!(out.change().keys.as_slice().len(), 0);
 
     server.take(out.change(), at(120)).unwrap();
-    let said = server.place();
-    let read = |entries: &[(u64, Hash48)]| Read(entries.iter().copied().collect());
-    assert_eq!(out.done(&said, &read(&[])), Err(Shown::NotYet));
-    let entry = (said.seq.get(), said.hash);
-    assert!(out.done(&said, &read(&[entry])).is_ok());
     assert!(!server.log.device_is_active_at(&laptop.own().id(), at(120)));
     assert!(server
         .log
@@ -1047,7 +1142,7 @@ fn the_only_laptop_burns_and_the_paper_code_brings_a_new_one() {
     server.waits_until(now);
     assert!(server.log.device_is_active_at(&laptop.id(), now));
     let key = way.person_key(&server.log, &server.keys, now).unwrap();
-    assert_eq!(key.public(), anna.person().public());
+    assert_eq!(public_of(&key), public_of(anna.person()));
 
     // Whoever found the paper would have the key too. So the laptop makes the next one, and a new paper with it.
     let code = StrongCode::generate(ent).unwrap();
@@ -1058,11 +1153,11 @@ fn the_only_laptop_burns_and_the_paper_code_brings_a_new_one() {
     server.take(renewed.change(), now).unwrap();
     assert_eq!(new_way.standing(&server.log), WayStanding::Counts);
     assert_eq!(way.standing(&server.log), WayStanding::NotKnown);
-    let next = renewed.person().public();
-    assert_ne!(next, key.public());
-    assert_eq!(server.key_of(&laptop, now).unwrap().public(), next);
+    let next = public_of(renewed.person());
+    assert_ne!(next, public_of(&key));
+    assert_eq!(public_of(&server.key_of(&laptop, now).unwrap()), next);
     let by_paper = new_way.person_key(&server.log, &server.keys, now).unwrap();
-    assert_eq!(by_paper.public(), next);
+    assert_eq!(public_of(&by_paper), next);
 
     // The old paper brings nobody in any more.
     let thief = NewDevice::draw(None, Instant::now(), &mut drawn(3)).unwrap();
@@ -1094,10 +1189,10 @@ fn a_new_paper_of_one_device_waits_and_the_old_one_opens_until_then() {
     let inside = server.inside(phone, anna.person(), at(120));
     let renewed = Renewed::make(&inside, NewWays::AsBefore, ent).unwrap();
     server.take(renewed.change(), at(120)).unwrap();
-    let next = renewed.person().public();
+    let next = public_of(renewed.person());
     let opened = |way: &WayBack, server: &Server, now| {
         way.person_key(&server.log, &server.keys, now)
-            .map(|key| key.public())
+            .map(|key| public_of(&key))
     };
     assert_eq!(opened(&old, &server, at(121)).as_ref(), Ok(&next));
 

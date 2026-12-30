@@ -55,12 +55,14 @@ pub mod changes;
 pub mod end_key;
 pub mod held;
 pub mod keys;
+pub mod pay_at;
 pub mod restored;
 pub mod root;
 pub mod rotate;
 pub mod rows;
 pub mod settle;
 pub mod sign_up;
+pub mod time_servers;
 pub mod trusted;
 pub mod unread;
 
@@ -70,11 +72,13 @@ pub use keys::{
     key_doc, key_init, key_init_for, key_init_with, key_rotate_with, key_rows, key_text, map_key,
     own_card, own_card_checked, own_issuer, own_trust, price_anchor, signing_key, OldKey, Root,
 };
+pub use pay_at::{pay_at_words, set_pay_at, PayAtArgs};
 pub use root::RootArgs;
 pub use rotate::{rotate, NotSignedHere};
 pub use rows::drop_rows;
 pub use settle::{settle, Answers};
-pub use sign_up::{set_sign_up, SignUpArgs};
+pub use sign_up::{set_sign_up, sign_up_words, SignUpArgs};
+pub use time_servers::{set_time_servers, time_servers_words, TimeServersArgs};
 pub use trusted::{
     first_group_key, group_key, name_group_key, name_payments_key, payments_key, GroupKeyCmd,
     PaymentsKeyCmd,

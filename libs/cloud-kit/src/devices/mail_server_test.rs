@@ -10,8 +10,8 @@ use azlin_client::{
 use azlin_keys::strong::recovery::WayForm;
 use azlin_requests::key::secret_for;
 use azlin_seams::{AccountKind, ChainSeq, Stamp};
-use azlin_spaces::{SpaceKind, SpaceRefusal};
-use azlin_teamlog::TrustedKeys;
+use azlin_spaces::{access, Caps, Principal, SpaceKind, SpaceRefusal};
+use azlin_teamlog::{Role, TrustedKeys};
 use azlin_wire::verbs::{SpaceChange, SpaceRow, TeamChange, TeamRow};
 
 use super::{super::space_change::Behind, *};
@@ -104,7 +104,8 @@ impl Anna {
     fn lets_in(&mut self, request: &FileRequest) -> NewApp {
         let app = NewApp::draw(&mut OsEntropy).unwrap();
         self.team_changes(|inside| app.let_in(inside, &mut OsEntropy).unwrap());
-        self.orders(may_send(request.request, app.member())).unwrap();
+        self.orders(may_send(request.request, app.member()))
+            .unwrap();
         app
     }
 
@@ -121,9 +122,28 @@ impl Anna {
         made
     }
 
+    /// The apps that may send to `request`, without the one with the newest key.
     fn older(&self, request: &FileRequest, newest: &NewApp) -> Vec<(MemberId, MemberState)> {
-        let team = self.team.at(self.now);
-        older_apps(self.list.state(), &team, request.request, newest.member())
+        let mut apps = apps_of(self.list.state(), &self.team.at(self.now), request.request);
+        apps.retain(|(app, _)| *app != newest.member());
+        apps
+    }
+
+    /// The first of the steps that take a server out: the app and its right.
+    fn takes_app_out(&mut self, app: MemberId) {
+        self.team_changes(|inside| take_app_out(inside, &app, &mut OsEntropy).unwrap());
+        let op = SpaceOp::Revoke {
+            grantee: Grantee::Member(app),
+        };
+        self.orders(SpaceOrder {
+            op,
+            keys: Vec::new(),
+        })
+        .unwrap();
+    }
+
+    fn servers(&self) -> Vec<MailServerStands> {
+        standing(self.list.state(), &self.team.at(self.now))
     }
 }
 
@@ -173,6 +193,17 @@ fn a_mail_server_may_send_files_to_one_request_and_nothing_else() {
         }
     );
     assert!(!right.reads());
+    // No other right reaches it by a group or by its role, and it signs no order of the team. So whoever breaks into the server
+    // lists, reads, changes and deletes nothing, also not the mails that it has sent itself.
+    let team = anna.team.at(anna.now);
+    let row = team.member(&app.member()).unwrap();
+    assert_eq!((row.kind, row.role), (MemberKind::App, Role::Member));
+    assert!(row.app.as_ref().unwrap().scopes.is_empty());
+    let asks = Principal::Member {
+        member: app.member(),
+        groups: team.effective_groups(&app.member(), anna.now),
+    };
+    assert_eq!(access(anna.list.state(), &asks, anna.now), Caps::DROP);
     // Whoever has the key of the space opens the mails.
     assert!(secret_for(&request.key, &OF_SPACE, &SPACE, &request.request).is_some());
 }
@@ -228,6 +259,30 @@ fn a_new_key_takes_the_older_ones_of_the_same_server_out() {
     })
     .unwrap();
     assert!(anna.older(&mine, &new).is_empty());
+}
+
+/// Somebody broke into the first server. He has the key with which it signs mails, and he does not need to sign in for sending one. So the server is
+/// out only when its request has ended, and it stands in the list of the mail servers until then.
+#[test]
+fn a_mail_server_is_out_when_its_app_is_out_and_its_request_has_ended() {
+    let mut anna = Anna::new();
+    let (first, second) = (anna.mailbox(1, &sender()), anna.mailbox(2, &sender()));
+    let (one, other) = (anna.lets_in(&first), anna.lets_in(&second));
+    let stands = |request: &FileRequest, apps: &[MemberId]| MailServerStands {
+        request: request.request,
+        apps: apps.to_vec(),
+    };
+    let there = [stands(&first, &[one.member()]), stands(&second, &[other.member()])];
+    assert_eq!(anna.servers(), there);
+
+    anna.takes_app_out(one.member());
+    assert_eq!(anna.servers()[0], stands(&first, &[]), "it can still send");
+    let order = ends(anna.list.state(), first.request).unwrap();
+    anna.orders(order).unwrap();
+    assert_eq!(anna.servers(), there[1..]);
+    assert!(ends(anna.list.state(), first.request).is_none(), "it is over");
+    let row = anna.list.state().request(&first.request).unwrap();
+    assert!(secret_for(&row.request.key, &OF_SPACE, &SPACE, &first.request).is_some(), "what came before still opens");
 }
 
 /// A request keeps its key for life: the mails that are on their way are sealed to it.

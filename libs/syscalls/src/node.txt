@@ -18,32 +18,41 @@
 # Closed for all, so that a program that was taken over cannot do it: start a program or make a process (execve, fork; `clone` makes threads only), end or trace
 # another one (kill, ptrace), make memory runnable (PROT_EXEC), io_uring, bpf, namespaces, mounts, keys, userfaultfd, memfd_create, and another filter.
 #
-# `door`, `keys`, `installer` and `disks` open nothing at all: no file, no socket, no connection. What they have was handed to them. `keys` has only the lines for all.
+# `door`, `installer` and `disks` open nothing at all: no file, no socket, no connection. What they have was handed to them. `keys` and `orders` open the files of one
+# folder (which one is a matter of Landlock), and no socket and no connection either: `keys` has the secret keys of the server, and `orders` writes on the system partition.
 [open]
 # Files. Which files these are is a matter of Landlock.
-access store,logs,rows,copy 1 bits 0x7
+access store,logs,keys,rows,copy 1 bits 0x7
 close all
-faccessat store,logs,rows,copy 2 bits 0x7
+# the mode of a file: who may read, write and run it. Not the bits with which a program runs as the owner of its file.
+chmod store,orders 1 bits 0x1FF
+faccessat store,logs,keys,rows,copy 2 bits 0x7
 # AT_EACCESS: the standard library asks that way whether a file is there
-faccessat2 store,logs,rows,copy 2 bits 0x7
-faccessat2 store,logs,rows,copy 3 bits 0x200
+faccessat2 store,logs,keys,rows,copy 2 bits 0x7
+faccessat2 store,logs,keys,rows,copy 3 bits 0x200
+# SQLite gives its second and third file the mode of the first
+fchmod store,orders 1 bits 0x1FF
+fchmodat store,orders 2 bits 0x1FF
 fcntl all 1 among 0-7,36-38,1030
-fdatasync store,logs
+fdatasync store,logs,keys
+# LOCK_EX without waiting, and LOCK_UN: one run at a time works on the orders of a server
+flock store,orders 1 among 6,8
 fstat all
-fsync store,logs
-getdents64 store,logs,rows,copy
-lseek store,logs,rows,copy,disks 2 among 0-4
-lstat store,logs,rows,copy
-mkdir store,logs
-mkdirat store,logs
+fsync store,logs,keys,orders
+getdents64 store,logs,keys,rows,copy
+lseek store,logs,keys,rows,copy,disks 2 among 0-4
+lseek orders 2 among 0-2
+lstat store,logs,keys,rows,copy,orders
+mkdir store,logs,orders
+mkdirat store,logs,orders
 # AT_SYMLINK_NOFOLLOW, AT_NO_AUTOMOUNT, AT_EMPTY_PATH
-newfstatat store,logs,rows,copy 3 bits 0x1900
+newfstatat store,logs,keys,rows,copy,orders 3 bits 0x1900
 # How it is opened: to read or to write; O_CREAT, O_EXCL, O_NOCTTY, O_TRUNC, O_APPEND, O_NONBLOCK, O_SYNC, O_DIRECT, O_LARGEFILE, O_DIRECTORY, O_NOFOLLOW,
 # O_NOATIME, O_CLOEXEC, O_PATH. ARM64 has other bits for four of them, and all of them lie in this mask. Not the mode 3, which is neither to read nor to write.
-open store,logs,rows,copy 1 bits 0x3FDFC3
-open store,logs,rows,copy 1 field 0x3 0-2
-openat store,logs,rows,copy 2 bits 0x3FDFC3
-openat store,logs,rows,copy 2 field 0x3 0-2
+open store,logs,keys,rows,copy,orders 1 bits 0x3FDFC3
+open store,logs,keys,rows,copy,orders 1 field 0x3 0-2
+openat store,logs,keys,rows,copy,orders 2 bits 0x3FDFC3
+openat store,logs,keys,rows,copy,orders 2 field 0x3 0-2
 pread64 store,logs,rows,copy
 preadv store,logs,rows,copy
 pwrite64 store,logs
@@ -52,15 +61,15 @@ read all
 readlink store,logs,rows,copy
 readlinkat store,logs,rows,copy
 readv all
-rename store,logs
-renameat store,logs
+rename store,logs,keys,orders
+renameat store,logs,keys,orders
 rmdir store,logs
 # AT_SYMLINK_NOFOLLOW, AT_NO_AUTOMOUNT, AT_EMPTY_PATH, and how fresh the answer has to be
-statx store,logs,rows,copy 2 bits 0x7900
-stat store,logs,rows,copy
+statx store,logs,keys,rows,copy,orders 2 bits 0x7900
+stat store,logs,keys,rows,copy,orders
 # AT_REMOVEDIR
-unlinkat store,logs 2 bits 0x200
-unlink store,logs
+unlinkat store,logs,keys,orders 2 bits 0x200
+unlink store,logs,keys,orders
 write all
 writev all
 # Memory. PROT_READ and PROT_WRITE; private or shared, MAP_DROPPABLE for the random numbers of glibc; MAP_FIXED, MAP_ANONYMOUS, MAP_NORESERVE, MAP_POPULATE,
@@ -141,6 +150,8 @@ getpeername all
 getsockname all
 # SO_TYPE, SO_ERROR, SO_SNDBUF, SO_RCVBUF, SO_PROTOCOL, SO_DOMAIN
 getsockopt logs,rows,copy 1 pairs 1:3,4,7,8,38,39
+# SO_TYPE, SO_DOMAIN: whether what came over a line from another program is a socket of the kind it has to be
+getsockopt keys 1 pairs 1:3,39
 # MSG_PEEK, MSG_TRUNC, MSG_DONTWAIT, MSG_NOSIGNAL, MSG_CMSG_CLOEXEC. Not MSG_OOB: the urgent byte of a local socket was the hole CVE-2025-38236.
 recvfrom all 3 bits 0x40004062
 recvmsg all 1 pointer the flags in the message are written by the kernel
@@ -149,8 +160,9 @@ recvmsg all 2 bits 0x40004062
 sendto all 3 bits 0x4040
 sendmsg all 1 pointer the kernel takes the flags of the call and not those in the message; the files that go with it are open in this program
 sendmsg all 2 bits 0x4040
-# Not the door: init keeps the ends of its lines for the next door, and one that was taken over could shut them for good.
-shutdown store,logs,keys,rows,copy,installer 1 among 0-2
+# Not the door, and not the program with the keys, which has no use for it: init keeps the ends of their lines for the next start, and one that was taken over
+# could shut them for good.
+shutdown store,logs,rows,copy,installer 1 among 0-2
 # TCP, and UDP for the DNS
 socket logs,rows,copy 0 kinds 2:1:0,6 10:1:0,6 2:2:0,17 10:2:0,17
 socketpair store,logs,keys,rows,copy,installer 0 kinds 1:1:0
@@ -181,8 +193,6 @@ ioctl disks 1 among 0x2285
 fadvise64 store 3 among 1-4
 # only to take room, not to cut some out of a file or to move it
 fallocate store 1 among 0
-# SQLite gives its second and third file the mode of the first
-fchmod store
 fstatfs store
 ftruncate store
 # a burn-in of a disk reads after everybody else: this thread, IOPRIO_CLASS_BE with 7
@@ -198,16 +208,16 @@ getsockopt store 1 pairs 0:14 1:3,4,7,8,38,39 41:24,26
 listen store
 recvmmsg store 1 pointer the flags in each message are written by the kernel
 recvmmsg store 3 bits 0x40004062
-# as for logs, and SO_SNDBUF, SO_RCVBUF, SO_REUSEPORT; IP_PKTINFO, IP_MTU_DISCOVER, IP_RECVTOS; UDP_SEGMENT, UDP_GRO; IPV6_MTU_DISCOVER, IPV6_V6ONLY,
+# as for logs, and SO_SNDBUF, SO_RCVBUF, SO_REUSEPORT; SO_RCVTIMEO, SO_SNDTIMEO for how long a question to `keys` waits; IP_PKTINFO, IP_MTU_DISCOVER, IP_RECVTOS; UDP_SEGMENT, UDP_GRO; IPV6_MTU_DISCOVER, IPV6_V6ONLY,
 # IPV6_RECVPKTINFO, IPV6_DONTFRAG (without it noq never tries packets of more than 1,200 bytes), IPV6_RECVTCLASS
-setsockopt store 1 pairs 0:8,10,13 1:2,7-9,15 6:1,4-6,18 17:103,104 41:23,26,49,62,66
+setsockopt store 1 pairs 0:8,10,13 1:2,7-9,15,20,21 6:1,4-6,18 17:103,104 41:23,26,49,62,66
 # as for logs, and NETLINK_ROUTE: iroh asks for the addresses of the machine and hears when they change. It goes away with iroh.
 socket store 0 kinds 2:1:0,6 10:1:0,6 2:2:0,17 10:2:0,17 16:2:0 16:3:0
 [quiet]
 # A name alone is for every program, else its programs follow.
 # the standard library asks the files of the kernel how many processors this program may use, and goes on without them
-open door,keys,installer,disks
-openat door,keys,installer,disks
+open door,installer,disks
+openat door,installer,disks
 # glibc makes a thread with it, and with `clone` after this answer
 clone3
 # how musl starts a program: the pipe comes first, and `fork` on x86-64 (see `quiet` above)

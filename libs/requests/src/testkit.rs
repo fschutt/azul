@@ -4,11 +4,11 @@ use core::num::NonZeroU32;
 
 use azlin_content::PackName;
 use azlin_regbase::{
-    new_key_suite, sign_sender, DocumentKey, DropId, LeaderTime, RequestId, SealPublic, Sent,
-    SignatureSet,
+    new_key_suite, sign_sender, AccountId, DocumentKey, DropId, LeaderTime, MemberId, RequestId,
+    SealPublic, Sent, SignatureSet,
 };
 use azlin_seams::{ByteCount, Entropy, EntropyError};
-use azlin_spaces::{FileRequest, RequestRow};
+use azlin_spaces::{Actor, FileRequest, RequestRow};
 use azul_crypto::{
     kem::{kem_keygen_from_seed, KemSecret},
     RngError,
@@ -75,6 +75,11 @@ pub fn request() -> RequestRow {
             most_bytes: ByteCount::new(1_000),
         },
         made_at: at(1_000),
+        by: Actor {
+            account: AccountId::from_bytes([1; 16]),
+            member: MemberId::from_bytes([1; 16]),
+        },
+        set_at: at(1_000),
         ended_at: None,
     }
 }

@@ -79,6 +79,34 @@ fn a_job_ends_when_it_is_cancelled() {
     instance.stop();
 }
 
+/// RED when a job goes on or begins while the files of its site are copied to another network, or when a change of the tables is cut for it.
+#[test]
+fn a_job_ends_when_its_site_goes_to_another_network_and_one_before_a_switch_runs_through() {
+    let rig = rig(test_limits());
+    let dir = job_dir(&rig, "leaves");
+    let instance = with_jobs(&rig, &dir, vec![job("slow", "sleep", When::Every(600), 600), job("tables", "hold", When::BeforeSwitch, 20)]);
+    let works = &instance.site.works;
+    let run = |at: usize| {
+        let running = Arc::clone(&instance);
+        let thread = thread::spawn(move || run_job(&running, &running.plan.run.jobs[at], Duration::from_secs(1), &never));
+        while works.wait_ended(Duration::ZERO) && !thread.is_finished() {
+            thread::sleep(Duration::from_millis(5));
+        }
+        thread
+    };
+    let tables = run(1);
+    assert_eq!(works.close(), Err("tables".to_string()));
+    assert!(tables.join().unwrap().ok() && dir.join("hold.ended").exists());
+    let (began, slow) = (Instant::now(), run(0));
+    works.close().unwrap();
+    let result = slow.join().unwrap();
+    assert!(!result.ok() && !result.timed_out && result.note.contains("cancelled"), "{result:?}");
+    assert!(works.wait_ended(Duration::ZERO) && began.elapsed() < Duration::from_secs(10));
+    let result = run(0).join().unwrap();
+    assert!(result.skipped && result.note.contains("copied to another network"), "{result:?}");
+    instance.stop();
+}
+
 #[test]
 fn a_job_on_an_exclusive_folder_holds_every_place_of_the_gate() {
     let rig = rig(test_limits());

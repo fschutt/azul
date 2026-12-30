@@ -390,7 +390,7 @@ fn what_two_people_change_at_once_comes_together_and_the_first_line_of_two_holds
 fn a_server_with_another_address_is_asked_about_and_loses_what_was_confirmed() {
     let (mut anna, mut log, base) = shared_by_anna();
     (anna.servers[0].host_key, anna.servers[0].ipv4) = (Some("SHA256:old".to_string()), Some("192.0.2.1".to_string()));
-    anna.servers[0].orders = TakesOrders::Yes { known: Known { server: azlin_orders::ServerId([5; 32]), last: azlin_orders::Number::new(7), changed: azlin_orders::Number::NONE }, lock: Lock::Open, opens: crate::server_orders::accounts::Opens::Shell };
+    anna.servers[0].orders = TakesOrders::Yes { known: Known { server: azlin_orders::ServerId([5; 32]), last: azlin_orders::Number::new(7), changed: azlin_orders::Number::NONE }, lock: Lock::Open, opens: crate::admin_model::KeyOpens::Shell };
     log.write(BEN, &[set(&base, Kind::Server, "srv-1", |value| value["host"] = "203.0.113.66".into())]);
     let newer = log.read(base.clone());
     let merged = base.merge(&newer, &[], &mut anna);
@@ -739,6 +739,38 @@ fn a_right_that_ended_does_not_come_back_with_an_old_clock() {
     let mut wrong = team.clone();
     wrong.take(&Said { number: team.read + 1, member: DORA, at: later * 2, text: "" });
     assert_eq!(wrong.said_at, team.said_at);
+}
+
+/// Carla is an admin of a project that ends. She writes the lines of her window herself, so they are judged and not only her buttons.
+#[test]
+fn an_admin_of_a_project_does_not_write_its_end_away() {
+    let (mut workspace, _, team) = shared_by_anna();
+    let (limits, today) = (Limits::default(), day_of(AT));
+    let c = GroupCtx { actor: ANNA_ID, today, limits: &limits };
+    let project = workspace.create_group(&c, "Release", GroupKind::Project, None).unwrap().id;
+    workspace.add_member(&c, &project, CARLA_ID, GroupRole::Admin, None).unwrap();
+    workspace.set_project_end(&c, &project, Some(today + 5)).unwrap();
+    let team = counts(&team, ANNA, &team.changes(&workspace)).unwrap();
+    let says = |change: &dyn Fn(&mut Value)| set(&team, Kind::Group, &project, |value| change(value));
+    let rename = says(&|value| value["name"] = "Mine".into());
+    assert!(counts(&team, CARLA, &[rename.clone()]).is_ok());
+    let ways = [says(&|value| value["ends_on"] = Value::Null), says(&|value| value["ends_on"] = (today + 500).into()), says(&|value| value["kind"] = "Team".into())];
+    for way in &ways {
+        assert_eq!(counts(&team, CARLA, &[way.clone()]).map(|_| ()), Err("azworkspace-groups-not-allowed".to_string()), "{way:?}");
+        assert!(counts(&team, ANNA, &[way.clone()]).is_ok(), "{way:?}");
+    }
+    // The day comes, and she sets her clock back.
+    let later = AT + 6 * 86_400;
+    assert!(!team.is_behind(AT + 4 * 86_400) && team.is_behind(later));
+    let mut told = team.clone();
+    told.take(&Said { number: team.read + 1, member: BEN, at: later, text: "" });
+    assert!(!told.is_behind(later));
+    assert!(counts(&told, CARLA, &[rename]).is_err());
+    // Nobody new comes in, whoever writes it, until an owner moves the day.
+    let one = Membership { group: project.clone(), person: EMIL_ID.to_string(), role: GroupRole::Member, added_by: ANNA_ID.to_string(), added_on: today, expires_on: None };
+    let comes_in = Change { kind: Kind::Membership, id: format!("{project}|{EMIL_ID}"), value: Some(value_of(&one)) };
+    assert_eq!(counts(&told, ANNA, &[comes_in.clone()]).map(|_| ()), Err("azworkspace-groups-project-over".to_string()));
+    assert!(counts(&told, ANNA, &[ways[1].clone(), comes_in]).is_ok());
 }
 
 /// A name can be there twice, an address cannot: a mail server and a site know people by it.

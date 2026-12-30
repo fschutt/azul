@@ -257,6 +257,23 @@ fn a_name_that_somebody_else_has_is_no_ack() {
     assert_eq!(s.server.storage.with(|s| s.has[&name]), other);
 }
 
+/// The storage took the mail, the answer got lost, and the phone of the reader has filed the mail before it was sent again. The word of the storage is
+/// no proof, so nothing is deleted. The mail gets a new name at once, and with it receipts.
+#[test]
+fn a_mail_that_a_device_took_out_before_it_was_proved_gets_a_new_name() {
+    let mut s = sync();
+    let name = s.server.mail(76, &bytes(300));
+    s.server.storage.with(|s| s.loses_the_answer = true);
+    assert!(s.pass().down);
+    s.server.storage.with(|s| s.answers = Some(Handed::TakenOut));
+    s.clock.advance(DOWN_POLL_SECONDS);
+    let report = s.pass();
+    assert_eq!((report.acked, report.failed, errors(&report)), (0, 1, vec![OBJECT_TAKEN]));
+    assert!(!s.server.has_ack(&name));
+    assert_eq!(s.note(&name).unwrap().code, OBJECT_TAKEN);
+    assert_eq!(s.asked(), vec![name.clone(), name]);
+}
+
 /// Neither goes to the storage: the bytes are not those of the question, or there is no question.
 #[test]
 fn a_file_that_is_not_the_one_of_its_question_does_not_leave() {

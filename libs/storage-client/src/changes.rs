@@ -395,7 +395,9 @@ impl Changes {
             | News::InboxItem { .. }
             | News::ObjectsWritten { .. }
             | News::PeerOnline { .. }
-            | News::LinkUsed { .. }) => Some(Told::News(news)),
+            | News::LinkUsed { .. }
+            | News::KeyArrived { .. }
+            | News::KeyAwaited { .. }) => Some(Told::News(news)),
         }
     }
 

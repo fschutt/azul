@@ -19,8 +19,12 @@
 //!    principal (not active, expired) and, for an app with an attestation policy, the facts;
 //! 3. the standing of the account: whether it is being erased, a ban whose grace is over, a lock, the
 //!    version of the program. In the 14 days before an account is erased its people still read. After them it is
-//!    closed, except for the spaces of it that have to stay for a while. When the operator has closed an account,
-//!    only a recovery way still gets a credential for it;
+//!    closed, except for the spaces of it that have to stay for a while. When the operator has closed an account
+//!    because the wrong person may be in it, only a recovery way still gets a credential for it. When he has marked
+//!    it as archived, or the days of a ban are over, its owners and admins still get one: with it they read the team
+//!    log, delete the account, and stop an order that waits, for example this deletion ([`crate::check`]). Whoever
+//!    comes with his paper reads and stops, because only a device signs that an account is deleted. A banned account
+//!    is not deleted, the operator holds it ([`crate::account::delete`]);
 //! 4. for a device, the sign-in at the company.
 //!
 //! The version of the program, the sign-in at the company and the life of a credential come from the strictest
@@ -49,13 +53,14 @@ use azlin_regbase::{
 use azlin_seams::RestoreEpoch;
 
 use crate::apply::{Applied, ApplyCtx};
+use crate::check::access;
+use crate::check::rights::leads;
 use crate::dispatch::team_log::TeamStates;
 use crate::entries::team_place;
 use crate::erase_rows::{open_to, OpenTo};
 use crate::error::{ApplyError, Invariant, StoreError};
 use crate::rows::{
-    AccountRow, AccountState, AppScopes, DeviceRow, DeviceState, Holds, MemberRow, MemberState,
-    ProofOnConnection,
+    AccountRow, AppScopes, DeviceRow, DeviceState, MemberRow, MemberState, ProofOnConnection,
 };
 use crate::store::{Change, RegistryRead};
 use crate::team_rows::{TeamFact, TeamRowKey};
@@ -432,7 +437,7 @@ fn by_recovery_way(
     // the same word for a way that is not there and for a wrong signature: nobody learns who has a paper
     let public = match row.ok_or(RefreshRefusal::Unauthorized)?.fact {
         TeamFact::Way(row) => row.keys.sign,
-        TeamFact::Key(_) | TeamFact::Note(..) => {
+        TeamFact::Key(_) | TeamFact::Note(..) | TeamFact::Newest(_) | TeamFact::Gone(_) => {
             return Err(Invariant::new("way_key_with_another_row").into())
         }
     };
@@ -522,11 +527,23 @@ fn account_of(
     Ok(Account { row, left })
 }
 
-/// What the account lets this refresh have: a ban whose grace is over refuses, a locked account
-/// refuses, an old client refuses; then the credential's access and its end.
+/// Whether somebody still comes into an account that is closed, to delete it or to stop its deletion.
+///
+/// Example: Emil has not paid for years, and the operator has marked his account as archived. Nobody reads a
+/// file any more. Emil deletes the account, and a week later he thinks better of it. An app of his gets
+/// nothing, because it neither deletes an account nor stops a deletion.
+const fn ends_it(subject: &RefreshSubject, role: AccountRole) -> bool {
+    match subject {
+        RefreshSubject::Device { .. } | RefreshSubject::Recovering { .. } => leads(role),
+        RefreshSubject::App { .. } => false,
+    }
+}
+
+/// What the account lets this refresh have: a closed account refuses everybody but those who may end it, and
+/// an old client is refused; then the credential's access and its end.
 ///
 /// A ban within its grace reads only: its credentials end within [`BANNED_CREDENTIAL_TTL`] and never
-/// after the grace (the token server's `issue_creds`).
+/// after the grace (the token server's `issue_creds`). One for a closed account is as short.
 fn account_terms(
     account: &Account,
     rules: &Rules,
@@ -536,79 +553,38 @@ fn account_terms(
 ) -> Result<Terms, Halt> {
     let Account { row: account, left } = account;
     // `ban_until` is the end of the grace (DRIFT X-DELTA-W1S9B-3): reads until then, nothing after
-    let grace = match account.ban_until {
-        Some(until) if ctx.now >= until.start() => {
-            return Err(RefreshRefusal::AccountBanned { until }.into())
-        }
-        other => other,
+    let (grace, over) = match account.ban_until {
+        Some(until) if ctx.now >= until.start() => (None, Some(until)),
+        other => (other, None),
     };
-    let locked = matches!(account.state, AccountState::Locked | AccountState::Archived)
-        || account.holds.contains(ReadOnlyWhy::Archived);
-    if locked {
-        return Err(RefreshRefusal::AccountLocked.into());
-    }
+    let access = match (access(account, ctx.now), left) {
+        (DriveAccess::Closed, Left::All) if ends_it(&cmd.subject, role) => DriveAccess::Closed,
+        (DriveAccess::Closed, _) => {
+            return Err(match over {
+                Some(until) => RefreshRefusal::AccountBanned { until },
+                None => RefreshRefusal::AccountLocked,
+            }
+            .into())
+        }
+        (DriveAccess::Writable, Left::KeptSpaces) => DriveAccess::ReadOnly(ReadOnlyWhy::Closing),
+        (access, Left::All | Left::KeptSpaces) => access,
+    };
     rules.takes(cmd.client, role)?;
     let mut expires_at = ctx
         .now
         .checked_add(rules.lives())
         .ok_or(Invariant::new("credential_expiry_overflows"))?;
-    let access = match grace {
-        Some(until) => {
-            let cap = ctx
-                .now
-                .checked_add(BANNED_CREDENTIAL_TTL)
-                .ok_or(Invariant::new("credential_expiry_overflows"))?;
-            expires_at = expires_at.min(cap).min(until.start());
-            DriveAccess::Banned
-        }
-        None => match (account_access(account), left) {
-            (DriveAccess::Writable, Left::KeptSpaces) => {
-                DriveAccess::ReadOnly(ReadOnlyWhy::Closing)
-            }
-            (access, Left::All | Left::KeptSpaces) => access,
-        },
-    };
-    Ok(Terms { access, expires_at })
-}
-
-/// The holds that decide the label of a read-only credential, the strictest first: a pending
-/// lockdown and a closing take no change, a move takes no index commit, the operator's hold and an unpaid
-/// account take no write.
-const HOLD_PRECEDENCE: [ReadOnlyWhy; 5] = [
-    ReadOnlyWhy::LockdownPending,
-    ReadOnlyWhy::Closing,
-    ReadOnlyWhy::Moving,
-    ReadOnlyWhy::Operator,
-    ReadOnlyWhy::Unpaid,
-];
-
-/// The strictest hold of a set, if any.
-fn strictest_hold(holds: Holds) -> Option<ReadOnlyWhy> {
-    HOLD_PRECEDENCE
-        .iter()
-        .copied()
-        .find(|why| holds.contains(*why))
-}
-
-/// What the account's stored state lets a credential do: writable, or read-only for the strictest
-/// hold; a deleting account (the 14-day cool-off) reads but cannot write; a read-only account with
-/// no hold on record is read-only "for now" (`Unknown`: reads, no change), never a payment.
-///
-/// DUPLICATE of check::account_access: remove at S9i (S9g's one derivation, which also reads the
-/// ban); DRIFT X-DELTA-W1S9B-13.
-fn account_access(account: &AccountRow) -> DriveAccess {
-    let hold = strictest_hold(account.holds);
-    match account.state {
-        AccountState::Writable => match hold {
-            None => DriveAccess::Writable,
-            Some(why) => DriveAccess::ReadOnly(why),
-        },
-        AccountState::ReadOnly | AccountState::Deleting => {
-            DriveAccess::ReadOnly(hold.unwrap_or(ReadOnlyWhy::Unknown))
-        }
-        // a locked or archived account is refused before this is asked
-        AccountState::Locked | AccountState::Archived => DriveAccess::Closed,
+    if grace.is_some() || access == DriveAccess::Closed {
+        let cap = ctx
+            .now
+            .checked_add(BANNED_CREDENTIAL_TTL)
+            .ok_or(Invariant::new("credential_expiry_overflows"))?;
+        expires_at = expires_at.min(cap);
     }
+    if let Some(until) = grace {
+        expires_at = expires_at.min(until.start());
+    }
+    Ok(Terms { access, expires_at })
 }
 
 // ---- the grant -----------------------------------------------------------------------------------

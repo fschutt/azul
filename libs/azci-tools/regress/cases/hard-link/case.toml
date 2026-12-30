@@ -7,7 +7,7 @@ engine_patch = true
 
 [run]
 setup = "mkdir -p app && echo content > app/first.txt"
-command = '"{wasmer}" run "{case}/hard-link-unlink.wat" --volume "{work}/app:/app"'
+command = '"$AZCI_WASMER" run "$AZCI_CASE/hard-link-unlink.wat" --volume "$AZCI_WORK/app:/app"'
 timeout = 60
 
 [pass]

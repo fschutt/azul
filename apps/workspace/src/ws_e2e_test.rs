@@ -16,7 +16,7 @@ fn every_scene_of_the_list_can_be_shown_and_a_made_up_one_cannot() {
         assert_eq!(scene(&mut ws, name), Ok(()), "{name}");
     }
     assert!(scene(&mut window(), "no-such-scene").is_err());
-    assert!(scene(&mut window(), "onboarding-14").is_err());
+    assert!(scene(&mut window(), "onboarding-11").is_err());
 }
 
 #[test]
@@ -110,7 +110,7 @@ fn the_certificate_scenes_show_the_button_then_the_wait_then_a_real_certificate(
 #[test]
 fn the_pages_of_the_first_address_and_of_the_end_show_the_address_and_how_to_sign_in() {
     let mut ws = window();
-    scene(&mut ws, "onboarding-13").expect("a scene");
+    scene(&mut ws, "onboarding-10").expect("a scene");
     assert_eq!(ws.workspace.onboarding.first_address, "anna");
     assert!(ws.workspace.people.iter().any(|p| p.has_mailbox() && p.mail.as_ref().is_some_and(|mail| mail.local_part == "anna")));
 }
@@ -133,16 +133,6 @@ fn the_sync_scenes_show_the_four_states_of_the_copy() {
     assert!(ws.sync.settings.is_empty(), "the old mail is not decided yet");
     scene(&mut ws, "mail-sync").expect("a scene");
     assert_eq!(ws.sync.settings.len(), 1, "the old mail of the first mailbox was decided");
-}
-
-#[test]
-fn the_question_scenes_show_the_answer_that_was_pressed() {
-    for (name, page, answer) in [("onboarding-3-answered", Page::Storage, 0), ("onboarding-4-answered", Page::WebAddress, 0), ("onboarding-6-answered", Page::Key, 1)] {
-        let mut ws = window();
-        scene(&mut ws, name).expect("a scene");
-        assert_eq!(ws.workspace.onboarding.page, page, "{name}");
-        assert_eq!(ws.onboard.picked, Some(answer), "{name}");
-    }
 }
 
 #[test]

@@ -1078,7 +1078,7 @@ Join the drive of a join code, or show a code to be let in.
 azdrive cloud join [--code-file FILE | -] [--out FILE]
 ```
 
-This device joins the drive of a join code. The code is read from a file, or from standard input with a dash. A code on the command line would show in ps and in the history of the shell, so it is refused there. Without --code-file this computer comes into an account on storage servers: it makes its keys, shows a code and six words, and waits for the line that `azdrive cloud invite` gives on a computer of that account. The line comes on standard input. After a quarter of an hour the code is too old.
+This device joins the drive of a join code. The code is read from a file, or from standard input with a dash. A code on the command line would show in ps and in the history of the shell, so it is refused there. Without --code-file this computer comes into an account on storage servers: it makes its keys, shows a code and six words, and waits for the line that `azdrive cloud invite` gives on a computer of that account. The line comes on standard input. After a quarter of an hour the code is too old. When a colleague has let this computer in, it counts a day later: run the command again then, and it goes on without a code.
 
 Flags:
 
@@ -1227,12 +1227,40 @@ Examples:
 azdrive cloud way-back --recovery-out ./paper.txt --cards-out ./card.txt
 ```
 
+### `azdrive cloud new-key`
+
+Find your key with the paper, or make a new one.
+
+```text
+azdrive cloud new-key --paper FILE | --contacts FILE | [--recovery-out FILE] [--lock-others [--erase]] --yes
+```
+
+For an account on storage servers, when a colleague has let this computer in and it does not have your key. As long as another device of yours is in the account, that one gives the key when you open AzDrive there. Otherwise --paper or --contacts finds it, also with a paper that does not count any more, and nothing is lost.
+
+Without both the command makes a new key. The files that only you could open stay closed then, until you find a paper of yours and run the command again with it. Files that others have too open again. --recovery-out writes a new paper; without it the paper that you have stays the one that brings you back. Only --yes makes a key.
+
+Flags:
+
+- `--paper FILE`: the text of your paper; - reads standard input
+- `--contacts FILE`: the texts of the cards of two people, one below the other; - reads standard input
+- `--recovery-out FILE`: the new paper; only this user can read the file
+- `--lock-others`: take every other device of yours out with it, for example a stolen phone that has the key
+- `--erase`: these devices also delete the files of the account, a day later
+- `--yes`: do it
+
+Examples:
+
+```bash
+azdrive cloud new-key --paper ./paper.txt
+azdrive cloud new-key --recovery-out ./new-paper.txt --yes
+```
+
 ### `azdrive cloud sign-out`
 
 Sign out on this computer and delete its keys.
 
 ```text
-azdrive cloud sign-out --yes [--leave-uploads]
+azdrive cloud sign-out --yes [--leave-uploads] [--closed]
 ```
 
 For a computer that you sell or give away, in an account on storage servers. It takes itself out of the account and deletes its keys and what it has seen of the storage. The files in your folders stay. When some files have not reached the storage yet, nothing is done and it says how many. Another device of yours, your paper or your cards let you in again. For a computer that is gone, use azdrive cloud lockdown on another one.
@@ -1241,6 +1269,7 @@ Flags:
 
 - `--yes`: do it
 - `--leave-uploads`: also when some files have not reached the storage; your other devices never get them
+- `--closed`: also when the storage says that the account is closed, and shows no proof
 
 Examples:
 
@@ -1354,6 +1383,42 @@ Examples:
 azdrive cloud mail-server ./sender.txt --out ./for-azworkspace.txt
 ```
 
+### `azdrive cloud people`
+
+The people of your account on storage servers: list, invite, let in, remove.
+
+```text
+azdrive cloud people [invite --name NAME [--mail ADDRESS] [--as member|guest] --out FILE | let-in --code-file FILE [--words WORDS] [--out FILE] | withdraw PERSON --yes | role PERSON ROLE --yes | suspend PERSON --yes | remove PERSON --yes | come --invitation FILE --recovery-out FILE [--out FILE] --yes | come --code-file FILE | come --end --yes]
+```
+
+Without more words it lists the people as the signed list of the account has them. PERSON is a name in it, or the first eight digits of a number. The role is owner, admin, member or guest.
+
+Somebody comes in with three texts. invite writes a line into a file. The line is a secret, so send it to that person alone. The other person runs people come --invitation on a computer that is in no account: it shows six words, writes the answer for you and the paper that brings this person back when the computer is lost. let-in shows the six words of the answer. When the other person reads the same ones to you, give them with --words, and send the text that you get. people come --code-file ends it. The answer and the last text are no secret. When somebody changes the account in between, run let-in again with the same answer.
+
+suspend locks every device of a person out, and nobody can undo that: whoever is suspended can only be removed. An order that waits says from when on it counts.
+
+Flags:
+
+- `--name NAME`: what the people of the account read; no server can read it, and it cannot be changed later
+- `--mail ADDRESS`: the address to which the invitation goes, for the list
+- `--as ROLE`: member or guest: as what the person is invited
+- `--code-file FILE`: the text of the other person; - reads standard input
+- `--words WORDS`: the six words that the other person has read to you
+- `--invitation FILE`: the line that you got; - reads standard input
+- `--recovery-out FILE`: the paper of the person who comes in; only this user can read the file
+- `--out FILE`: write the line or the text into this file
+- `--end`: forget the invitation that was begun on this computer
+- `--yes`: do it
+
+Examples:
+
+```bash
+azdrive cloud people
+azdrive cloud people invite --name Bob --out ./for-bob.txt
+azdrive cloud people come --invitation ./for-bob.txt --recovery-out ./paper.txt --out ./answer.txt --yes
+azdrive cloud people let-in --code-file ./answer.txt --words 'tamo rida pelo nuka sibo vera' --out ./welcome.txt
+```
+
 ### `azdrive cloud git-remote`
 
 Git's remote helper over the drive index.
@@ -1388,7 +1453,7 @@ Get new credentials and the node list at once.
 azdrive cloud refresh
 ```
 
-Gets new credentials and the list of nodes from the token server at once, ahead of the next command that finds them due.
+Gets new credentials and the list of nodes from the token server at once, ahead of the next command that finds them due. On storage servers the answer also says when the paid time of the account ends; after a payment this command takes that line away.
 
 Examples:
 
@@ -1500,27 +1565,43 @@ Refused, and it exits 1. An Azlin drive is always encrypted, and the sync of AzD
 
 ### `azdrive cloud share`
 
-Refused: Share in AzDrive makes a link through the encryption.
+Say who has your files, give them to somebody, or take them away.
 
 ```text
-azdrive cloud share
+azdrive cloud share [PERSON --as viewer|editor|manager | PERSON --end --yes]
 ```
 
-Refused, and it exits 1. An Azlin drive is always encrypted, and Share in AzDrive goes through the encryption: use Share in AzDrive for a link.
+For an account on storage servers. Without more words it says with whom the files are shared. PERSON is a name in the list of azdrive cloud people, or the first eight digits of a number. A new manager counts a day later, and until then another manager can stop it. With --end the storage gives that person nothing more, and the files that are saved from then on get a new key; what the person has copied stays there.
+
+For a drive of the token server it is refused, and it exits 1: such a drive is always encrypted, and Share in AzDrive goes through the encryption.
+
+Flags:
+
+- `--as ROLE`: viewer reads, editor writes too, manager also says who else has the files
+- `--end`: take the files away from this person
+- `--yes`: do it
+
+Examples:
+
+```bash
+azdrive cloud share
+azdrive cloud share Bob --as editor
+```
 
 ### `azdrive cloud lockdown`
 
 Revoke every other device, key and link of the drive.
 
 ```text
-azdrive cloud lockdown --yes
+azdrive cloud lockdown --yes [--erase]
 ```
 
-Revokes every other device, key and public link of the drive at once. This device goes on with new credentials; every other one must join again. Only --yes revokes.
+Revokes every other device, key and public link of the drive at once. This device goes on with new credentials; every other one must join again. Only --yes revokes. In an account on storage servers --erase also tells the others to delete the files of the account that lie on them. That counts a day later, and until then a device of yours that is in the account can stop it.
 
 Flags:
 
 - `--yes`: do it
+- `--erase`: the other devices also delete the files of the account, a day later
 
 Examples:
 

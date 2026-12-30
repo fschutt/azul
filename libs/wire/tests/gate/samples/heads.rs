@@ -1,6 +1,6 @@
 //! The older heads of a space, a restore, and how long it keeps what was deleted.
 
-use azlin_regbase::SpaceId;
+use azlin_regbase::{MemberId, SpaceId};
 use azlin_seams::{Hash48, RestoreEpoch};
 use azlin_wire::{
     ids::{HeadNumber, TreeHash},
@@ -119,9 +119,32 @@ pub(super) fn rows(rows: &mut Rows) {
 
 fn listing(rows: &mut Rows) {
     rows.ask(SpaceList {
+        which: WhichSpaces::Mine,
         after: Setting::Is(space()),
     });
-    rows.answer::<SpaceList>("", &SpaceListAnswer { rest: Rest::End });
+    rows.ask_too(
+        " for those without a manager",
+        SpaceList {
+            which: WhichSpaces::WithoutManager {
+                without: Setting::Is(MemberId::from_bytes([0x12; 16])),
+            },
+            after: Setting::Unset,
+        },
+    );
+    rows.answer::<SpaceList>(
+        "",
+        &SpaceListAnswer {
+            rest: SpacesRest::End,
+        },
+    );
+    rows.answer::<SpaceList>(
+        " before the end",
+        &SpaceListAnswer {
+            rest: SpacesRest::More {
+                after: SpaceId::from_bytes([0x07; 16]),
+            },
+        },
+    );
     rows.add(
         "space_list",
         "body of the answer",
@@ -138,6 +161,26 @@ fn listing(rows: &mut Rows) {
                     state: SpaceIs::Archived {
                         since: time(NOW - 60),
                     },
+                },
+            ]),
+        },
+    );
+    rows.add(
+        "space_list",
+        "body with those without a manager",
+        &UnmanagedSpaces {
+            spaces: list(vec![
+                UnmanagedSpace {
+                    space: SpaceId::from_bytes([0x02; 16]),
+                    state: SpaceIs::InUse,
+                    others: Others::SomebodyIsIn,
+                },
+                UnmanagedSpace {
+                    space: SpaceId::from_bytes([0x03; 16]),
+                    state: SpaceIs::Archived {
+                        since: time(NOW - 60),
+                    },
+                    others: Others::Nobody,
                 },
             ]),
         },

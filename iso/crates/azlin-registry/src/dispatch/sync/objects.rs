@@ -21,7 +21,8 @@ use super::step::{after, object_row, Step, Stop, Thing, HIDDEN_LEAST};
 use crate::error::StoreError;
 use crate::store::{Change, RegistryRead};
 use crate::sync_rows::{
-    ByHead, Gone, ObjectAt, ObjectMove, ObjectRow, ObjectSeen, SpaceSync, SyncFact, SyncRow,
+    ByHead, Gone, ObjectAt, ObjectMove, ObjectRow, ObjectSeen, Prepared, SpaceSync, SyncFact,
+    SyncRow, Then,
 };
 
 /// What an order to delete does with one object.
@@ -62,7 +63,7 @@ pub(super) fn may_go<V: RegistryRead>(
     let old_enough = after(thing.fact.created, HIDDEN_LEAST);
     // A file that a stranger sent through a file request is complete when it is there.
     let of_a_state = !matches!(named.name, ObjectName::Drop { .. });
-    if nobody_ever && of_a_state && old_enough > step.now {
+    if nobody_ever && of_a_state && old_enough > step.settled {
         return stays(Deleted::TooFresh { until: old_enough });
     }
     Ok(Deleting::Goes(thing))
@@ -91,12 +92,20 @@ pub(super) fn held<V: RegistryRead>(
     if sync.holds > 0 || row.holds > 0 {
         return Some(Held::LegalHold);
     }
-    row.locks.until(step.now).map(|time| Held::Until { time })
+    row.locks
+        .until(step.settled)
+        .map(|time| Held::Until { time })
 }
 
-/// What needs an object now.
+/// What needs an object now. The state that a restore is just bringing back counts too: otherwise somebody deletes a file between two of its steps.
 #[must_use]
 pub fn needed_by(row: &ObjectRow) -> Option<NeededBy> {
+    if row
+        .prepared
+        .is_some_and(|restore| restore.then == Then::Needed)
+    {
+        return Some(NeededBy::Head);
+    }
     match row.by_head {
         ByHead::Needs { .. } => Some(NeededBy::Head),
         ByHead::Never | ByHead::Freed { .. } if row.links > 0 => Some(NeededBy::Link),
@@ -107,6 +116,8 @@ pub fn needed_by(row: &ObjectRow) -> Option<NeededBy> {
 /// What an order to bring back does with one object.
 pub(super) enum Returning {
     Stays(Returned),
+    /// A restore that is not at its end has shown it. This is the row without the word that it is deleted again if the restore stops.
+    StaysShown(ObjectRow),
     Comes(Thing),
 }
 
@@ -130,7 +141,19 @@ pub(super) fn may_come<V: RegistryRead>(
         return Ok(Returning::Stays(Returned::NotThere));
     }
     Ok(match (thing.fact.seen, thing.row.gone) {
-        (ObjectSeen::There, _) => Returning::Stays(Returned::There),
+        (ObjectSeen::There, _) => match thing.row.prepared {
+            Some(prepared) if prepared.hidden.is_some() => {
+                let prepared = Some(Prepared {
+                    hidden: None,
+                    ..prepared
+                });
+                Returning::StaysShown(ObjectRow {
+                    prepared,
+                    ..thing.row
+                })
+            }
+            Some(_) | None => Returning::Stays(Returned::There),
+        },
         (ObjectSeen::Hidden { .. }, Gone::Erasing { .. }) => Returning::Stays(Returned::Erased),
         // Its time may be over already. As long as the regular work has not come to it, it is there.
         (

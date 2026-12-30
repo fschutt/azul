@@ -6,6 +6,7 @@ use azlin_client::{
     enroll::{new_ways, NewAccount, NewCards, SignOut},
     new_keys::names::{EntryNames, Name},
 };
+use azlin_keys::strong::recovery::StrongCode;
 use azlin_seams::AccountKind;
 use azlin_wire::verbs::{TeamRow, WrappedKey};
 use azul_storage::footprint::Allow;
@@ -118,7 +119,7 @@ fn two_cards_bring_her_back_after_two_weeks_and_stay_good_beside_the_new_paper()
     let address = address_of(&anna);
     let cards = NewCards::draw(&address, anna.member(), form, at(0), &mut OsEntropy).unwrap();
     let laptop = anna.first_device();
-    let inside = Inside::of(&log, laptop, anna.person(), &stored, at(0)).unwrap();
+    let inside = WithKey::of(&log, laptop, anna.person(), &stored, at(0)).unwrap();
     let ways = ways_with(&inside, &[cards.way().public().unwrap()]).unwrap();
     let given = new_ways(&inside, &ways, &mut OsEntropy).unwrap();
     takes(&mut log, Some(&given), at(1));
@@ -146,7 +147,7 @@ fn two_cards_bring_her_back_after_two_weeks_and_stay_good_beside_the_new_paper()
     let person = way.person_key(&log.at(back), &keys, back).unwrap();
     let code = StrongCode::generate(&mut OsEntropy).unwrap();
     let paper = WayBack::by_code(&read.owner(), &code, form, back).unwrap();
-    let inside = Inside::of(&log, &new, &person, &stored, back).unwrap();
+    let inside = WithKey::of(&log, &new, &person, &stored, back).unwrap();
     let change = next_key(&inside, &paper.public().unwrap()).unwrap();
     takes(&mut log, Some(&change), back);
     let team = log.at(back);
@@ -162,7 +163,7 @@ fn somebody_who_signed_out_everywhere_comes_back_with_the_paper() {
     let (anna, mut log) = anna();
     let stored = BTreeSet::new();
     let laptop = anna.first_device();
-    let inside = Inside::of(&log, laptop, anna.person(), &stored, at(0)).unwrap();
+    let inside = WithKey::of(&log, laptop, anna.person(), &stored, at(0)).unwrap();
     let out = SignOut::make(&inside, Wipe::Keep, &mut OsEntropy).unwrap();
     takes(&mut log, Some(out.change()), at(1));
 

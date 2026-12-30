@@ -2,20 +2,18 @@
 
 use std::collections::BTreeSet;
 
-use azlin_contract::{
-    BucketOp, DriveAccess, ReadOnlyWhy, LOCK_AFTER_SECS, READ_ONLY_SECS, UNPAID_DAYS,
-    WRITABLE_GRACE_SECS,
-};
+use azlin_contract::{BucketOp, DriveAccess, ReadOnlyWhy, WRITABLE_GRACE_SECS};
 use azlin_keys::UnixTime;
 use azlin_regbase::{AccountId, AccountKind, DayStart};
 
 use super::support::{
-    account_id, at, ctx_at, day, derived, holds_of, paid_row, row_of, World, BASE,
+    account_id, at, ctx_at, day, derived, done, holds_of, paid_row, row_of, World, BASE,
 };
 use crate::account::{
-    derive_state, purge_is_due, settle, sweep_accounts, Derived, LOCK_AFTER, PURGE_DUE_MAX,
-    READ_ONLY_SPAN, WRITABLE_GRACE,
+    derive_state, purge_is_due, settle, sweep_accounts, AccountWrite, DeleteFacts, Derived,
+    PURGE_DUE_MAX, WRITABLE_GRACE,
 };
+use crate::check::access;
 use crate::rows::{AccountRow, AccountState, Holds, LogAction};
 use crate::store::{Change, PageLimit};
 use crate::testkit::{CountingRead, SeededRng};
@@ -25,40 +23,27 @@ fn secs(n: i64) -> u64 {
 }
 
 /// S9D-06 `the_unpaid_timeline` [M]: writable until 14 days after the period (that second included),
-/// read-only until 104 days (that second included), locked after; the boundaries to the second; the
-/// numbers are the contract's, which the test reads AND states literally.
+/// read-only from then on, also after ten years; the boundary to the second; the number is the
+/// contract's, which the test reads AND states literally.
 #[test]
 fn s9d_06_the_unpaid_timeline() {
     assert_eq!(WRITABLE_GRACE_SECS, 14 * 86_400);
-    assert_eq!(READ_ONLY_SECS, 90 * 86_400);
-    assert_eq!(LOCK_AFTER_SECS, 104 * 86_400);
-    assert_eq!(
-        (UNPAID_DAYS.grace, UNPAID_DAYS.read_only, UNPAID_DAYS.lock),
-        (14, 90, 104)
-    );
     assert_eq!(WRITABLE_GRACE.as_secs(), secs(WRITABLE_GRACE_SECS));
-    assert_eq!(READ_ONLY_SPAN.as_secs(), secs(READ_ONLY_SECS));
-    assert_eq!(LOCK_AFTER.as_secs(), secs(LOCK_AFTER_SECS));
-    assert_eq!(WRITABLE_GRACE.checked_add(READ_ONLY_SPAN), Some(LOCK_AFTER));
 
     let period = day(100);
     let p = period.start().as_secs();
     let grace_end = p + secs(WRITABLE_GRACE_SECS);
-    let lock_at = p + secs(LOCK_AFTER_SECS);
     let row = paid_row(account_id(1), AccountKind::Personal, period);
     let none = Holds::empty();
     let unpaid = holds_of(&[ReadOnlyWhy::Unpaid]);
-    let archived = holds_of(&[ReadOnlyWhy::Archived]);
     let table = [
         (p - 86_400, AccountState::Writable, none),
         (p, AccountState::Writable, none),
         (grace_end - 1, AccountState::Writable, none),
         (grace_end, AccountState::Writable, none),
         (grace_end + 1, AccountState::ReadOnly, unpaid),
-        (lock_at - 1, AccountState::ReadOnly, unpaid),
-        (lock_at, AccountState::ReadOnly, unpaid),
-        (lock_at + 1, AccountState::Locked, archived),
-        (lock_at + 1_000 * 86_400, AccountState::Locked, archived),
+        (p + 104 * 86_400 + 1, AccountState::ReadOnly, unpaid),
+        (p + 3_650 * 86_400, AccountState::ReadOnly, unpaid),
     ];
     for (now, state, holds) in table {
         assert_eq!(
@@ -67,6 +52,49 @@ fn s9d_06_the_unpaid_timeline() {
             "at {now}"
         );
     }
+}
+
+/// Emil has not paid for a year, because he was ill. He still reads his files, and nothing of his went away. He can
+/// delete the account and stop that again, and when he pays he writes on.
+#[test]
+fn an_account_unpaid_for_a_year_still_reads_and_can_be_deleted() {
+    let emil = account_id(1);
+    let mut world = World::with_account(&paid_row(emil, AccountKind::Personal, day(100)));
+    // the tick runs every day of that year
+    for today in 101..=480 {
+        let pass = world.sweep(at(today, 60), 20);
+        assert!(pass.purge_due.is_empty(), "day {today}");
+    }
+    let now = at(480, 60);
+    let unpaid = (AccountState::ReadOnly, holds_of(&[ReadOnlyWhy::Unpaid]));
+    let is = |world: &World| {
+        let row = world.account(&emil);
+        (row.state, row.holds)
+    };
+    let takes = |world: &World, op| access(&world.account(&emil), now).permits(op);
+    assert_eq!(is(&world), unpaid);
+    assert_eq!(world.account(&emil).step_due, None);
+    assert!(takes(&world, BucketOp::Read) && !takes(&world, BucketOp::Write));
+    assert_eq!(
+        world.lines(&emil),
+        [(LogAction::ReadOnly, "unpaid".to_string())]
+    );
+
+    world.delete(DeleteFacts::Requested { account: emil }, now);
+    assert_eq!(world.account(&emil).state, AccountState::Deleting);
+    assert!(
+        takes(&world, BucketOp::Read),
+        "until the two weeks are over"
+    );
+    assert_eq!(
+        world.delete(DeleteFacts::Cancelled { account: emil }, at(485, 0)),
+        done(emil, AccountWrite::Updated, unpaid.0, unpaid.1)
+    );
+
+    let mut paid = super::support::facts(emil, 1);
+    paid.period_until = Some(day(900));
+    world.put("he pays", paid, at(486, 0));
+    assert_eq!(is(&world), (AccountState::Writable, Holds::empty()));
 }
 
 /// An account with no period never lapses, and a boundary that overflows is never reached.
@@ -88,7 +116,7 @@ fn s9d_06_no_period_and_an_overflowing_boundary_never_lapse() {
     }
 }
 
-/// `settle` sets the day the next step is due: the grace's end, the lock, nothing after it; a ban's
+/// `settle` sets the day the next step is due: the grace's end, and none after it; a ban's
 /// end counts too, and an archive mark is not moved by the lapse.
 #[test]
 fn s9d_06_settle_sets_the_next_step() {
@@ -98,10 +126,8 @@ fn s9d_06_settle_sets_the_next_step() {
     assert_eq!(settle(&row, at(114, 0)).step_due, Some(day(114)));
     let read_only = settle(&row, at(114, 1));
     assert_eq!(read_only.state, AccountState::ReadOnly);
-    assert_eq!(read_only.step_due, Some(day(204)));
-    let locked = settle(&read_only, at(204, 1));
-    assert_eq!(locked.state, AccountState::Locked);
-    assert_eq!(locked.step_due, None);
+    assert_eq!(read_only.step_due, None);
+    assert_eq!(settle(&read_only, at(1_000, 1)), read_only);
 
     // a ban that ends before the lapse is the next step; after its end the lapse is
     let mut banned = row.clone();
@@ -195,7 +221,7 @@ fn s9d_08_an_account_already_in_its_derived_state_is_not_rewritten() {
     assert!(world.sweep_applied(at(114, 1), 20).changes.is_empty());
 }
 
-/// A jump over both boundaries (the tick was down) is one step to the state the account is in.
+/// The tick was down for half a year: one step brings the account to the state it is in.
 #[test]
 fn s9d_08_a_late_tick_steps_to_the_derived_state_once() {
     let row = paid_row(account_id(1), AccountKind::Personal, day(100));
@@ -203,13 +229,14 @@ fn s9d_08_a_late_tick_steps_to_the_derived_state_once() {
     let pass = world.sweep_applied(at(300, 0), 20);
     assert_eq!(pass.reply.stepped, 1);
     let after = world.account(&account_id(1));
-    assert_eq!(after.state, AccountState::Locked);
-    assert_eq!(after.holds, holds_of(&[ReadOnlyWhy::Archived]));
+    assert_eq!(after.state, AccountState::ReadOnly);
+    assert_eq!(after.holds, holds_of(&[ReadOnlyWhy::Unpaid]));
     assert_eq!(after.step_due, None);
     assert_eq!(
         world.lines(&account_id(1)),
-        vec![(LogAction::Locked, "unpaid".to_string())]
+        vec![(LogAction::ReadOnly, "unpaid".to_string())]
     );
+    assert_eq!(world.sweep_applied(at(900, 0), 20).reply.stepped, 0);
 }
 
 /// The pass reads a bounded number of accounts: the limit plus the purge list's bound, never the
@@ -269,13 +296,7 @@ fn access_of(derived: Derived) -> DriveAccess {
             .unwrap();
             DriveAccess::ReadOnly(strictest)
         }
-        AccountState::Locked => {
-            if derived.holds.contains(ReadOnlyWhy::Archived) {
-                DriveAccess::ReadOnly(ReadOnlyWhy::Archived)
-            } else {
-                DriveAccess::Closed
-            }
-        }
+        AccountState::Locked => DriveAccess::Closed,
         AccountState::Archived => DriveAccess::ReadOnly(ReadOnlyWhy::Archived),
         // it reads and cannot write (the contract has no row of its own for a deletion), unless the
         // account carries an archive mark: its live copy may be gone, so it stays closed
@@ -296,11 +317,9 @@ fn oracle(row: &AccountRow, now: UnixTime) -> (bool, bool) {
     let ban_over = row
         .ban_until
         .is_some_and(|until| now >= until.start().as_secs());
-    let after_period = |days: u64| {
-        row.period_until
-            .is_some_and(|p| now > p.start().as_secs().saturating_add(days * 86_400))
-    };
-    let (lapse_read_only, lapse_locked) = (after_period(14), after_period(104));
+    let unpaid = row
+        .period_until
+        .is_some_and(|p| now > p.start().as_secs().saturating_add(14 * 86_400));
     let deleting = row.state == AccountState::Deleting && !ban_over;
     let marked = row.state == AccountState::Archived
         || (row.state == AccountState::Deleting && row.holds.contains(ReadOnlyWhy::Archived));
@@ -313,10 +332,10 @@ fn oracle(row: &AccountRow, now: UnixTime) -> (bool, bool) {
     .any(|why| row.holds.contains(why));
     if deleting && !marked {
         (true, false)
-    } else if marked || ban_over || lapse_locked {
+    } else if marked || ban_over {
         (false, false)
     } else {
-        (true, !(lapse_read_only || foreign))
+        (true, !(unpaid || foreign))
     }
 }
 
@@ -349,7 +368,7 @@ fn random_case(rng: &mut SeededRng) -> (AccountRow, UnixTime) {
 }
 
 /// S9D-16 `derive_state_is_total_and_consistent`: 3,000 random rows and stamps: it never panics;
-/// `Locked` has the `Archived` or the `Operator` hold; `Writable` has no hold; `ReadOnly` has one;
+/// `Locked` is a ban that is over, with the `Operator` hold; `Writable` has no hold; `ReadOnly` has one;
 /// an archive mark has the `Archived` hold; deriving the derived row gives the same result; and what
 /// the state takes agrees with the contract's table of what each access takes and with an oracle
 /// restated from the raw facts.
@@ -365,7 +384,8 @@ fn s9d_16_derive_state_is_total_and_consistent() {
             AccountState::Writable => assert!(d.holds.is_empty(), "case {case}: {row:?}"),
             AccountState::ReadOnly => assert!(!d.holds.is_empty(), "case {case}: {row:?}"),
             AccountState::Locked => assert!(
-                d.holds.contains(ReadOnlyWhy::Archived) || d.holds.contains(ReadOnlyWhy::Operator),
+                row.ban_until.is_some_and(|until| now >= until.start())
+                    && d.holds.contains(ReadOnlyWhy::Operator),
                 "case {case}: {row:?}"
             ),
             AccountState::Archived => {

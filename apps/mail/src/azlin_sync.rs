@@ -996,9 +996,20 @@ pub fn sync_session(
     ask: &dyn AskRestore,
     progress: &mut dyn FnMut(Progress) -> bool,
 ) -> Result<SyncReport, SyncError> {
+    sync_with(drive, store, AzlinOptions::for_session(session, now), ask, progress)
+}
+
+/// The same with `options` for a drive that has no session ([`crate::space_mail`]). [`AzlinOptions::gone`] is read here.
+pub fn sync_with(
+    drive: &dyn Drive,
+    store: &MailStore,
+    options: AzlinOptions,
+    ask: &dyn AskRestore,
+    progress: &mut dyn FnMut(Progress) -> bool,
+) -> Result<SyncReport, SyncError> {
     let options = AzlinOptions {
         gone: crate::azlin_gone::waiting(store).map_err(io)?,
-        ..AzlinOptions::for_session(session, now)
+        ..options
     };
     let mut report = sync_account(drive, store, &options, ask, progress)?;
     // After the push: the draft that was saved anew is in the drive before its old version goes.
@@ -1711,6 +1722,7 @@ pub fn drive_sentences(report: &SyncReport) -> Vec<Told> {
         problems: _, // `told::steps`
         restore_unknown,
         drops_waiting,
+        waiting,
         sweep_failed,
         hold_refused,
         server_problem,
@@ -1800,6 +1812,8 @@ pub fn drive_sentences(report: &SyncReport) -> Vec<Told> {
         Some(crate::mail_drive::DropsWait::Damaged) => sentences.push(waits("azmail-drops-wait-damaged")),
         None => {}
     }
+    // The alarm is the first of them (the order of `Waits`).
+    sentences.extend(waiting.iter().map(|(why, count)| Told::Problem(t_args(why.key(), &[("count", Arg::from(*count))]))));
     sentences
 }
 

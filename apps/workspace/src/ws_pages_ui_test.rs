@@ -25,7 +25,7 @@ fn the_pages_tab_lists_every_page_and_shows_the_open_one_beside_the_list() {
     let _words = crate::l10n::in_english();
     let (model, stage) = world();
     let dom = pages(&PagesUi::default(), &model, &DeployUi::default(), &crate::ws_openfile::FileUi::default(), &crate::ws_connect::ConnectUi::default(), &[], &stage.facts(), &app());
-    for id in ["workspace-page-pages", "workspace-page-add", "workspace-page-row-0", "workspace-page-row-5", "workspace-page-detail"] {
+    for id in ["workspace-page-pages", "workspace-website-new", "workspace-page-row-0", "workspace-page-row-5", "workspace-page-detail"] {
         assert!(has_id(&dom, id), "{id}");
     }
     assert!(!has_id(&dom, "workspace-page-row-6"));
@@ -49,7 +49,7 @@ fn a_workspace_with_no_page_says_so_and_still_offers_the_button() {
     model.pages.list.clear();
     let dom = pages(&PagesUi::default(), &model, &DeployUi::default(), &crate::ws_openfile::FileUi::default(), &crate::ws_connect::ConnectUi::default(), &[], &stage.facts(), &app());
     assert!(has_id(&dom, "workspace-pages-empty"));
-    assert!(has_id(&dom, "workspace-page-add"));
+    assert!(has_id(&dom, "workspace-website-new"));
     assert!(!has_id(&dom, "workspace-page-detail"));
 }
 

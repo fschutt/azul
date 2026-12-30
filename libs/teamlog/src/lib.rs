@@ -100,6 +100,7 @@ pub mod waiting;
 // The check (lane W1-S17c2): declared here with the rest, so that no file is an orphan.
 pub mod admit;
 pub mod authority;
+pub mod carry;
 pub mod change;
 pub mod decode;
 pub mod delegate;
@@ -111,11 +112,12 @@ pub mod verify;
 
 pub use account::{account_number, AccountRandom, ACCOUNT_DOMAIN};
 pub use admit::{
-    admit, CrossDepartmentAdd, Invalid, PolicyReason, Refusal, CROSS_DEPARTMENT_ADD, MAX_AHEAD,
-    MUTANT_IDS,
+    admit, if_sent, CrossDepartmentAdd, Goes, IfSent, Invalid, PolicyReason, Refusal,
+    CROSS_DEPARTMENT_ADD, MAX_AHEAD, MUTANT_IDS,
 };
 pub use apply::{apply, Actor, Admitted};
 pub use authority::{Gives, Person, PersonFacts, PersonRule};
+pub use carry::{CarriedOrder, OrderInIt};
 pub use change::{check_change, BadChange, MOST_ENTRIES_OF_A_CHANGE};
 pub use codec::{entry_bytes, read_entry, EntryCodec, SentEntry, TooLong};
 pub use decode::{canonical_of, DecodedEntry, EntryDecoder, FakeDecoder, NotAnEntry};
@@ -132,7 +134,9 @@ pub use groups::{Group, GroupFacts, Groups, MemberFacts};
 pub use hash::{entry_hash, policy_patch_bytes, ENTRY_HASH_DOMAIN, STATE_HASH_DOMAIN};
 pub use invite::{invite_hash, INVITE_HASH_DOMAIN};
 pub use member_keys::{MemberKeyNow, MemberKeyReason, NamedMemberKey, WaysNow, WaysStand};
-pub use members::{AppSpec, InRole, Invite, KeyStands, Member, MemberState, WaySet};
+pub use members::{
+    AppSpec, Away, InRole, Invite, KeyStands, LogMoment, Member, MemberState, WaySet, MOST_AWAY,
+};
 pub use ops::{
     names_hash, note_hash, About, AppName, BadAppName, EntitlementState, EntitlementVersion,
     EscrowReason, GroupKind, GroupRole, GroupState, InviteSecret, Names, NextGroupKey,
@@ -141,8 +145,8 @@ pub use ops::{
 };
 pub use order::{
     counts_in_the_order, wait_of, who_wins, Standing, Wins, AN_OWNER_CAN_SAY_NO, A_DAY,
-    BEFORE_THE_ACCOUNT_IS_DELETED, NEW_IN_THE_ROLE, ONE_DEVICE_ALONE, WITH_THE_PAPER,
-    WITH_TWO_CONTACTS,
+    BARRED_AFTER_A_STOP, BEFORE_THE_ACCOUNT_IS_DELETED, NEW_IN_THE_ROLE, ONE_DEVICE_ALONE,
+    WITH_THE_PAPER, WITH_TWO_CONTACTS,
 };
 pub use passkeys::{BadPasskeyKey, PasskeyKey, PasskeyParty, PasskeyRefusal, PASSKEY_KEY_MOST};
 pub use past::{Counts, DeviceThen, Loss, LostBy, MemberThen, NotReadSoFar, Then};
@@ -178,6 +182,8 @@ mod tests {
     mod state_tests;
 
     mod admit_tests;
+    mod barred_tests;
+    mod carry_tests;
     mod delegate_tests;
     mod determinism_tests;
     mod directory_tests;
@@ -190,6 +196,7 @@ mod tests {
     mod passkeys_tests;
     mod person_tests;
     mod replay_tests;
+    mod resume_tests;
     mod sealed_format_tests;
     mod sealed_tests;
     mod strong_tests;

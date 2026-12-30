@@ -34,6 +34,17 @@ impl Signers {
         Signers::new(looked.keys, PublicKey::of(&own.verify_keys()).print(), looked.last)
     }
 
+    /// All of them, with this computer.
+    pub(crate) fn entries(&self) -> impl Iterator<Item = &Entry> {
+        self.keys.entries().iter()
+    }
+
+    /// The line of this computer. `None`: the server knows it by a key that it had before.
+    #[must_use]
+    pub fn own(&self) -> Option<&Entry> {
+        self.entries().find(|entry| entry.key.print() == self.own)
+    }
+
     /// The computers that may give orders and are not this one. The app has let none of them in, so a person has to say who they are.
     pub fn unknown(&self) -> impl Iterator<Item = &Entry> {
         self.keys.entries().iter().filter(|entry| entry.key.print() != self.own)
@@ -42,7 +53,7 @@ impl Signers {
     /// Whether this computer may take one of them out.
     #[must_use]
     pub fn role(&self) -> Role {
-        self.keys.entries().iter().find(|entry| entry.key.print() == self.own).map_or(Role::Admin, |entry| entry.role)
+        self.own().map_or(Role::Admin, |entry| entry.role)
     }
 
     /// The name of the computer that gave the last order, when it was not this one.
@@ -54,13 +65,13 @@ impl Signers {
         }
     }
 
-    /// The list without this key.
+    /// The list without these keys.
     ///
     /// # Errors
     ///
-    /// [`NoKeys::NoOwner`]: it is the key of the only owner.
-    pub fn without(&self, key: Digest) -> Result<Signers, NoKeys> {
-        let stay: Vec<Entry> = self.keys.entries().iter().filter(|entry| entry.key.print() != key).cloned().collect();
+    /// [`NoKeys::NoOwner`]: no owner is left.
+    pub fn without(&self, keys: &[Digest]) -> Result<Signers, NoKeys> {
+        let stay: Vec<Entry> = self.entries().filter(|entry| !keys.contains(&entry.key.print())).cloned().collect();
         Ok(Signers { keys: Keys::try_from(stay)?, ..self.clone() })
     }
 }
@@ -74,7 +85,11 @@ impl OwnedServer<'_> {
     ///
     /// The words of the connection, or `azworkspace-orders-<reason>`.
     pub fn take_out(&self, known: &mut Known, signers: &Signers, key: Digest, rng: &mut dyn Rng) -> Outcome<Signers> {
-        let after = signers.without(key).map_err(|why| self.refused(&why))?;
+        self.take_all_out(known, signers, &[key], rng)
+    }
+
+    pub(super) fn take_all_out(&self, known: &mut Known, signers: &Signers, keys: &[Digest], rng: &mut dyn Rng) -> Outcome<Signers> {
+        let after = signers.without(keys).map_err(|why| self.refused(&why))?;
         let lines = after.keys.entries().iter().cloned().map(|entry| Line { entry, proof: Proof::WasThere }).collect();
         self.set_list(known, signers, lines, rng)?;
         Ok(after)

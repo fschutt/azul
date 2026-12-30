@@ -183,12 +183,12 @@ class VersionTwo(unittest.TestCase):
         room_id, invite = self.room()
         _, _, device, _, _ = self.join(room_id, invite)
         node, ticket = "1" * 64, "endpoint" + "f" * 40
-        path = "/rooms/%s/peers" % room_id
-        body = {"node_id": node, "ticket": ticket, "device": device.id, "sig": composite(device, standin.peer_input_v2(room_id, node, ticket))}
+        path, server = "/rooms/%s/peers" % room_id, self.url.split("//")[1]
+        body = {"node_id": node, "ticket": ticket, "device": device.id, "sig": composite(device, standin.peer_input(server, room_id, node, ticket))}
         self.assertEqual(self.client.call("POST", path, body, device)[0], 200)
-        bare = dict(body, sig=device.sign(standin.peer_input_v2(room_id, node, ticket)))
+        bare = dict(body, sig=device.sign(standin.peer_input(server, room_id, node, ticket)))
         self.assertEqual(self.client.call("POST", path, bare, device)[1]["error"], "invalid_sig")
-        altered = dict(body, sig=composite(device, standin.peer_input_v2(room_id, node, ticket + "x")))
+        altered = dict(body, sig=composite(device, standin.peer_input(server, room_id, node, ticket + "x")))
         self.assertEqual(self.client.call("POST", path, altered, device)[1]["error"], "bad_peer_signature")
 
 
@@ -203,7 +203,7 @@ class Plain(unittest.TestCase):
         self.assertEqual(standin.proof_input_v2("r", "d", "k", "p"), "azmeet/v2/proof\nr\nd\nk\np")
         self.assertEqual(standin.admit_input_v2("r", "d", "k", "p"), "azmeet/v2/admit\nr\nd\nk\np")
         self.assertEqual(standin.key_input_v2("r", "k", 2, ["b", "a"]), "azmeet/v2/key\nr\nk\n2\na,b")
-        self.assertEqual(standin.peer_input_v2("r", "n", "t"), "azmeet/v2/peer\nr\nn\nt")
+        self.assertEqual(standin.peer_input("s", "r", "n", "t"), "azmeet/v3/peer\ns\nr\nn\nt")
 
 
 if __name__ == "__main__":

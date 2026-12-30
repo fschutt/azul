@@ -229,7 +229,7 @@ fn harmless_words_hide_no_secret_and_the_worst_of_a_line_counts() {
 #[test]
 fn a_long_line_full_of_words_is_read_once() {
     let line = "token:\"keyword\",".repeat(60_000);
-    let started = std::time::Instant::now();
+    let started = azul_storage::testing::Worked::new();
     assert_eq!(scan_file("ace.js", line.as_bytes(), ScanLimits::default()).len(), 1);
     assert!(started.elapsed().as_secs() < 20, "{:?}", started.elapsed());
 }
@@ -403,7 +403,7 @@ fn a_key_in_pieces_and_a_key_of_putty() {
 /// Each of these grew with the square of the file.
 #[test]
 fn large_files_are_read_in_a_time_that_grows_with_them() {
-    let started = std::time::Instant::now();
+    let started = azul_storage::testing::Worked::new();
     let mark = joined(&["PuTTY-User-", "Key-File"]);
     for text in [format!("<?php\n{}", format!("$a = '{mark}';\n").repeat(8_000)), format!("<?php\n{}", "pdo(".repeat(10_000)), format!("<?php\n{}{}", "\n".repeat(200_000), "new PDO('a', 'b', $c);\n".repeat(5_000))] {
         assert!(!is_live("a.php", &text));
@@ -573,7 +573,7 @@ fn a_call_that_signs_in_is_read_in_a_comment_a_text_and_in_notes() {
     for line in ["// mysqli_connect('localhost', 'user', $password);", "// mysqli_connect('localhost', 'user', 'your_password');", "// my_mysqli_connect_all('a', 'b', 'c');"] {
         assert_eq!(classes("lib/open.php", &format!("<?php\n{line}\n")), [], "{line}");
     }
-    let started = std::time::Instant::now();
+    let started = azul_storage::testing::Worked::new();
     assert!(!is_live("README.md", &"pdo(".repeat(10_000)));
     assert!(started.elapsed().as_secs() < 60, "{:?}", started.elapsed());
 }

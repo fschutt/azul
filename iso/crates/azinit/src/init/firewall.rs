@@ -50,6 +50,7 @@ use super::supervisor::{COPY_UID, LOGSHIP_UID, ROWS_UID, S3D_UID};
 use crate::contract::started::{LogDatabase, LogSettings, StoreSettings};
 use crate::s3d::node_rows::RowsSettings;
 use crate::s3d::offsite::program::CopySettings;
+use crate::s3d::raft::clock::servers::PORT as TIME_SERVERS;
 use crate::util::dns::Proto;
 
 /// The nf_tables table (family inet: IPv4 and IPv6 in one).
@@ -291,7 +292,8 @@ fn senders(node: &NodeToml, warnings: &mut Vec<String>) -> Vec<Sender> {
         Sender {
             uid: S3D_UID,
             tcp: store,
-            udp: resolvers.clone(),
+            // the store asks signed time servers, for example before it deletes a file for good
+            udp: [&resolvers[..], &[TIME_SERVERS]].concat(),
         },
         Sender {
             uid: LOGSHIP_UID,

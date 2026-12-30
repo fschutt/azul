@@ -119,6 +119,7 @@ pub mod schema;
 pub mod sealed_to;
 pub mod secrets;
 pub mod seen;
+pub(crate) mod server_orders;
 pub mod servers;
 pub mod settlement;
 pub mod setup;
@@ -1048,8 +1049,8 @@ pub enum FirewallCmd {
         block: Option<String>,
     },
     /// The node firewall (node.toml `[firewall]`) on or off on running nodes, one after the
-    /// other: each node's admin port takes the change, init applies it within seconds, and the
-    /// next node waits until the node says it is on (or off).
+    /// other. Each gets a signed order, azctl gets in again and says yes. Without that yes the
+    /// node has its settings from before back after ten minutes.
     Set {
         /// This node (`n3` or `3`).
         #[arg(long)]
@@ -1060,16 +1061,6 @@ pub enum FirewallCmd {
         /// `true` or `false`.
         #[arg(long)]
         enabled: Option<bool>,
-        /// Where the admin port answers from while the firewall is on (IPv4 ranges, comma
-        /// separated; "" opens it to anyone, the token still guards it). Without it each node
-        /// keeps its own.
-        #[arg(long, value_delimiter = ',')]
-        admin_from: Option<Vec<String>>,
-        /// Apply an --admin-from that holds no range with this machine's address (as the node
-        /// sees it). A node refuses such a list otherwise: the admin port would close to you and
-        /// only the rescue system would reach the node's settings again.
-        #[arg(long)]
-        lock_out: bool,
         #[arg(long)]
         dry_run: bool,
     },
@@ -2981,6 +2972,20 @@ pub enum MapCmd {
         #[arg(long, default_value = map::DEFAULT_CLUSTER)]
         cluster: String,
     },
+    /// Set where somebody pays: the name of the site, e.g. `azctl map pay-at pay.example.com`, or `nobody`.
+    PayAt {
+        #[command(flatten)]
+        args: map::PayAtArgs,
+        #[arg(long, default_value = map::DEFAULT_CLUSTER)]
+        cluster: String,
+    },
+    /// Set whom the servers ask for the time: `program` is the list that comes with the release, `these` takes a file with your own.
+    TimeServers {
+        #[command(flatten)]
+        args: map::TimeServersArgs,
+        #[arg(long, default_value = map::DEFAULT_CLUSTER)]
+        cluster: String,
+    },
     /// The key that the first server made for the metadata group. It certifies the keys that sign in every device.
     GroupKey {
         #[command(subcommand)]
@@ -3296,6 +3301,9 @@ pub enum ServerCmd {
         #[arg(long, default_value = map::DEFAULT_CLUSTER)]
         cluster: String,
     },
+    /// One server gets the new lists of the databases by hand, and the others ask it for them:
+    /// after `db token rotate --stolen ctl` no server can read them in the control database.
+    Papers(server_orders::papers::PapersArgs),
 }
 
 #[derive(Subcommand, Debug)]
@@ -4078,7 +4086,7 @@ pub enum TestCmd {
         /// How often in each round a server or the program is killed in the middle of the sync of a folder.
         #[arg(long, default_value_t = 12, value_parser = clap::value_parser!(u32).range(1..))]
         sync_kills: u32,
-        /// The program azdrive, built with the feature `test-hooks`. The two tests of signed-in devices need it.
+        /// The program azdrive, built with the feature `test-hooks`. The four tests of signed-in devices need it.
         #[arg(long)]
         azdrive: Option<std::path::PathBuf>,
         /// The number from which the plan of the kills is made. Each round takes the next one.
@@ -4930,7 +4938,8 @@ async fn run(
             cmd: DbCmd::Move { args },
         } => {
             let e = env_of(&cfg, &env)?;
-            let ctl = ctl_for(&cfg, &e).await?;
+            // not `ctl_for`, which refuses on a computer that does not know the address after a move: this command finds it
+            let ctl = Ctl::connect(&cfg, &e)?;
             let mut cfg = cfg.clone();
             let (cluster, db) = (&args.cluster, args.database);
             let a = dbmove::move_database(&mut cfg, &ctl, cluster, db, yes, args.dry_run).await?;
@@ -6886,8 +6895,6 @@ async fn run(
                     node,
                     block,
                     enabled,
-                    admin_from,
-                    lock_out,
                     dry_run,
                 },
         } => {
@@ -6898,8 +6905,6 @@ async fn run(
                 node,
                 block,
                 enabled,
-                admin_from,
-                lock_out,
                 dry_run,
                 yes,
             };
@@ -8665,6 +8670,25 @@ async fn run(
                         |_| format!("draft sign-up: {}\n", map::sign_up_words(&d.map.sign_up)),
                     )?;
                 }
+                MapCmd::PayAt { args, cluster } => {
+                    let (mut d, _) = map::draft(&ctl, &e, &cluster).await?;
+                    map::set_pay_at(&mut d.map, args.read())?;
+                    map::save_draft(&e, &d)?;
+                    out::emit(
+                        &serde_json::json!({ "pay_at": d.map.pay_at, "draft_epoch": d.map.epoch }),
+                        |_| format!("draft site for paying: {}\n", map::pay_at_words(&d.map.pay_at)),
+                    )?;
+                }
+                MapCmd::TimeServers { args, cluster } => {
+                    let servers = args.read()?;
+                    let (mut d, _) = map::draft(&ctl, &e, &cluster).await?;
+                    map::set_time_servers(&mut d.map, servers)?;
+                    map::save_draft(&e, &d)?;
+                    out::emit(
+                        &serde_json::json!({ "time_servers": d.map.time_servers, "draft_epoch": d.map.epoch }),
+                        |_| format!("draft time servers: {}\n", map::time_servers_words(&d.map.time_servers)),
+                    )?;
+                }
                 MapCmd::GroupKey {
                     cmd: map::GroupKeyCmd::Set { server, cluster },
                 } => {
@@ -9035,6 +9059,10 @@ async fn run(
                             v["name"].as_str().unwrap_or("?")
                         )
                     })?;
+                }
+                ServerCmd::Papers(args) => {
+                    let d = server_orders::papers::give(&ctl, &e, &args).await?;
+                    out::emit(&d, server_orders::papers::text)?;
                 }
                 ServerCmd::List { cluster } => {
                     let v = servers::list(&ctl, &e, &cluster).await?;

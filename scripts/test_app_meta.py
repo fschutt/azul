@@ -333,6 +333,18 @@ class BundleTest(WithIcons):
             with tarfile.open(packed) as t:
                 self.assertEqual(t.getmember("Azlin Present.app/Contents/MacOS/AzShow").mode, 0o755)
 
+    def test_only_an_app_of_ours_is_replaced(self):
+        with tempfile.TemporaryDirectory() as d:
+            make = lambda: app_bundle.macos_app(app_meta.of("AzShow"), self.program(d), d, version="0.2.0", icons=self.icons, sign=False)
+            app = make()
+            (app / "old").write_text("x")
+            self.assertFalse((make() / "old").exists())
+            (app / "Contents" / "Info.plist").write_bytes(plistlib.dumps({"CFBundleIdentifier": "org.example.other"}))
+            (app / "letter").write_text("x")
+            with self.assertRaises(app_meta.MetaError):
+                make()
+            self.assertEqual((app / "letter").read_text(), "x")
+
     def test_a_missing_icon_leaves_no_macos_app(self):
         with tempfile.TemporaryDirectory() as d:
             with self.assertRaises(app_icons.IconError):

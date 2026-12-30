@@ -12,7 +12,7 @@ use std::future::Future;
 use azlin_proto::placement::ServerId;
 use futures::future::join_all;
 
-use super::here::Keys;
+use super::keys::Keys;
 use crate::s3d::Node;
 
 /// Who is asked. The node asks over the links between the servers; the tests answer themselves.

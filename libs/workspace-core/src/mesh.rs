@@ -168,30 +168,31 @@ impl JoinRequest {
         self.expires_at > now
     }
 
-    /// `azci accept NAME`: what a terminal types to accept it, after both screens were compared. `NAME` is the handle of the request
-    /// that `azci requests` lists.
+    /// `azci node accept NAME CODE`: what a terminal types to accept it, after both screens were compared. `NAME` is the handle of the
+    /// request that `azci node requests` lists. The line says `CODE` and not the code: the person types the one that the other machine
+    /// shows, and azci takes no line without it.
     #[must_use]
     pub fn accept_command(&self) -> String {
-        Line::new("azci").word("accept").arg(&self.id).finish()
+        Line::new("azci").word("node").word("accept").arg(&self.id).word("CODE").finish()
     }
 
-    /// `azci refuse NAME`.
+    /// `azci node refuse NAME`.
     #[must_use]
     pub fn refuse_command(&self) -> String {
-        Line::new("azci").word("refuse").arg(&self.id).finish()
+        Line::new("azci").word("node").word("refuse").arg(&self.id).finish()
     }
 
-    /// `azci node ask NAME`: passes the request on to the founder (the one verb of the four that has no top-level word yet).
+    /// `azci node ask NAME CODE`: passes the request on to the founder, with the code that the other machine shows.
     #[must_use]
     pub fn ask_command(&self) -> String {
-        Line::new("azci").word("node").word("ask").arg(&self.id).finish()
+        Line::new("azci").word("node").word("ask").arg(&self.id).word("CODE").finish()
     }
 }
 
-/// `azci requests`: what a terminal types to list the requests to join.
+/// `azci node requests`: what a terminal types to list the requests to join.
 #[must_use]
 pub fn requests_command() -> String {
-    Line::new("azci").word("requests").finish()
+    Line::new("azci").word("node").word("requests").finish()
 }
 
 /// A machine of the local network that says it can be added over SSH. What it says is untrusted: see [`clean_text`].
@@ -393,7 +394,7 @@ pub fn clean_code(text: &str) -> String {
     kept.trim().to_string()
 }
 
-/// The digits and letters of a code, without the spaces: what a person compares and what `azci accept` takes.
+/// The digits and letters of a code, without the spaces: what a person compares and what `azci node accept` takes.
 #[must_use]
 pub fn code_digits(code: &str) -> String {
     code.chars().filter(char::is_ascii_alphanumeric).collect()

@@ -163,6 +163,34 @@ fn an_unprotected_secret_is_read_without_the_user_and_nothing_of_the_script_is_u
     assert_eq!(user.pending_outcomes(), 1, "no sheet came up");
 }
 
+/// Two windows of one app are open and the first asks. The pass of the second one comes first.
+#[test]
+fn an_answer_reaches_the_window_that_asked_when_another_window_runs_its_pass_first() {
+    use azul_core::biometric::BiometricResult;
+    use azul_layout::managers::app_services::AppServices;
+    if !keyring_is_the_stand_in() {
+        return;
+    }
+    let services = AppServices::new();
+    let (mut asking, mut other) = (window(), window());
+    asking.join_app(&services);
+    other.join_app(&services);
+
+    asking.app_services.keyring.push_request(get(&key("two windows")));
+    let gate_is_the_stand_in = azul_core::run_mode::test_hooks().no_biometric;
+    if gate_is_the_stand_in {
+        asking.app_services.biometric.requests.push(BiometricPrompt::default());
+    }
+    pump(&mut other);
+    pump(&mut asking);
+    assert_eq!(other.keyring_manager.last_result(), None);
+    assert_eq!(asking.keyring_manager.last_result(), Some(&KeyringResult::NotFound));
+    if gate_is_the_stand_in {
+        assert_eq!(other.biometric_manager.last_result(), None);
+        assert_eq!(asking.biometric_manager.last_result(), Some(BiometricResult::Unavailable));
+    }
+}
+
 #[test]
 fn the_standalone_gate_and_the_availability_follow_the_same_scripted_user() {
     use azul_core::biometric::{BiometricKind, BiometricResult};

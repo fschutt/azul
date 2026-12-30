@@ -20,6 +20,7 @@ use crate::{
     mounts,
     setup::Talk,
     words::LastRun,
+    works::Kind,
 };
 
 /// The time a new process has to be ready while the requests wait at the gate.
@@ -76,7 +77,8 @@ pub fn places_of(instance: &Instance) -> usize {
     }
 }
 
-/// Runs one job to its end. `cancelled` is asked while the job runs; true ends it.
+/// Runs one job to its end. `cancelled` is asked while the job runs; true ends it. It does not begin while the folders of the site are copied to another network, and
+/// one on a clock or after the start is ended for that ([`crate::works`]).
 pub fn run_job(instance: &Arc<Instance>, job: &Job, kill_after: Duration, cancelled: &dyn Fn() -> bool) -> JobResult {
     run_with(instance, job, kill_after, cancelled, None)
 }
@@ -92,6 +94,16 @@ pub fn run_with(instance: &Arc<Instance>, job: &Job, kill_after: Duration, cance
             logs.line("job", &format!("{name}: skipped, the site is busy ({why:?})"));
             return JobResult { name, code: None, timed_out: false, skipped: true, note: format!("the gate was not free in {} seconds", wait.as_secs()) };
         }
+    };
+    let kind = match talk {
+        Some(talk) => talk.for_a_copy,
+        None if job.when == When::BeforeSwitch => Kind::RunsThrough,
+        None => Kind::MayBeCut,
+    };
+    let Some(work) = instance.site.works.begin(&name, kind) else {
+        let note = "the files of the site are being copied to another network";
+        logs.line("job", &format!("{name}: skipped, {note}"));
+        return JobResult { name, code: None, timed_out: false, skipped: true, note: note.to_string() };
     };
     if places_of(instance) == instance.gate().total() {
         let cleared = mounts::clear_stale_locks(instance.mounts());
@@ -133,7 +145,7 @@ pub fn run_with(instance: &Arc<Instance>, job: &Job, kill_after: Duration, cance
             Ok(None) => {}
             Err(error) => break JobResult { name: name.clone(), code: None, timed_out: false, skipped: false, note: error.to_string() },
         }
-        if started.elapsed() >= limit || cancelled() {
+        if started.elapsed() >= limit || cancelled() || work.is_to_end() {
             let timed_out = started.elapsed() >= limit;
             let status = spawned.end(kill_after);
             break JobResult { name: name.clone(), code: None, timed_out, skipped: false, note: format!("{} ({})", if timed_out { "over its time" } else { "cancelled" }, child::describe(status)) };
@@ -144,6 +156,8 @@ pub fn run_with(instance: &Arc<Instance>, job: &Job, kill_after: Duration, cance
     if databases.is_some_and(|before| before != mounts::databases(instance.mounts())) {
         instance.start_anew(&format!("the job {name} changed the length of a database, and the engine goes on with the old one"), NEW_START);
     }
+    // Its process has ended. An app that was started anew is waited for by itself.
+    drop(work);
     drop(permit);
     result
 }

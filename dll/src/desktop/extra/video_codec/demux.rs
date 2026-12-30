@@ -2,16 +2,16 @@
 //!
 //! Extracts the H.264 track from an MP4 container, converts 4-byte length-prefixed AVCC samples
 //! into Annex-B start-code NAL streams, and prepends `avcC` SPS/PPS before each keyframe so
-//! `gpu-video` `EncodedInputChunk` decoding can start on any IDR. Pure Rust (`mp4` crate),
-//! testable without a GPU.
+//! `gpu-video` `EncodedInputChunk` decoding can start on any IDR. The file itself is read by
+//! `film_index`. Pure Rust, testable without a GPU.
 
 use std::io::{Cursor, Read, Seek};
 
 use azul_core::image_turn::Turn;
-use mp4::{MediaType, Mp4Reader};
 
 // Shared AVCC -> Annex-B conversion used by both this demuxer and the VideoToolbox encoder.
 use super::container::append_avcc_as_annexb;
+use super::film_index::read_film;
 use crate::desktop::extra::byte_source::{ByteSource, Wait};
 
 /// Where one access unit of an H.264 track is in its file, and when it is
@@ -48,18 +48,16 @@ pub(crate) struct H264Index {
     pub pps: Vec<u8>,
     /// Every access unit, in decode order.
     pub samples: Vec<SampleInfo>,
-    /// A fragmented MP4 (`moof` boxes) is read whole: its access units.
-    eager: Option<Vec<H264Chunk>>,
     /// The length of the file: no access unit goes beyond it.
     file_len: u64,
 }
 
 /// No file has more pictures than two days of film with 60 of them a second.
-const MOST_PICTURES: u64 = 10_368_000;
+pub(super) const MOST_PICTURES: u64 = 10_368_000;
 
 /// The number of pictures that a file says it has, when it can be true. Each of them takes at least `bytes_each` bytes of the file, so a
 /// file of 700 bytes that names 4 billion pictures is refused here, before memory is taken for them.
-fn pictures(count: u64, bytes_each: u64, file_len: u64) -> Result<usize, String> {
+pub(super) fn pictures(count: u64, bytes_each: u64, file_len: u64) -> Result<usize, String> {
     match count.checked_mul(bytes_each) {
         Some(bytes) if bytes <= file_len && count <= MOST_PICTURES => usize::try_from(count).map_err(|e| e.to_string()),
         Some(_) | None => Err(format!("the MP4 names {count} pictures in {file_len} bytes, which cannot be")),
@@ -102,146 +100,18 @@ fn spread<T: Copy>(runs: &[(u32, T)], count: usize) -> impl Iterator<Item = T> +
 }
 
 impl H264Index {
-    /// Indexes the H.264 track from `reader` (`len` bytes) without reading media data
-    /// (except fragmented MP4s, whose `moof` access units are read eagerly).
+    /// Indexes the H.264 track from `reader` (`len` bytes) without reading media data. A film in
+    /// fragments (`moof` boxes) is indexed the same way.
     pub(crate) fn read<R: Read + Seek>(reader: R, len: u64) -> Result<H264Index, String> {
-        let mut reader = Mp4Reader::read_header(reader, len)
-            .map_err(|e| format!("mp4 header parse failed: {e}"))?;
-
-        // The H.264/AVC video track: its parameters and its sample table.
-        let mut found = None;
-        for track in reader.tracks().values() {
-            if track.media_type().ok() != Some(MediaType::H264) {
-                continue;
-            }
-            let (Ok(sps), Ok(pps)) = (
-                track.sequence_parameter_set(),
-                track.picture_parameter_set(),
-            ) else {
-                continue;
-            };
-            let stbl = &track.trak.mdia.minf.stbl;
-            let (sizes, sample_count) = if track.trafs.is_empty() && stbl.stsz.sample_size > 0 {
-                let count = pictures(u64::from(stbl.stsz.sample_count), u64::from(stbl.stsz.sample_size), len)?;
-                (vec![stbl.stsz.sample_size; count], count)
-            } else if track.trafs.is_empty() {
-                // each size takes 4 bytes in the table
-                (stbl.stsz.sample_sizes.clone(), pictures(stbl.stsz.sample_sizes.len() as u64, 4, len)?)
-            } else {
-                let runs = || track.trafs.iter().filter_map(|traf| traf.trun.as_ref());
-                if let Some(size) = runs().flat_map(|run| &run.sample_sizes).find(|size| u64::from(**size) > len) {
-                    return Err(format!("the MP4 names a picture of {size} bytes, and it has {len}"));
-                }
-                let count = pictures(runs().map(|run| u64::from(run.sample_count)).sum(), 4, len)?;
-                // the crate divides by the pictures in one fragment to find the keyframes
-                if count < track.trafs.len() {
-                    return Err(format!("the MP4 has {} fragments for {count} pictures", track.trafs.len()));
-                }
-                (Vec::new(), count)
-            };
-            let media = &track.trak.mdia.mdhd;
-            let table = SampleTable {
-                sizes,
-                chunk_offsets: match (&stbl.stco, &stbl.co64) {
-                    (Some(stco), _) => stco.entries.iter().map(|o| u64::from(*o)).collect(),
-                    (None, Some(co64)) => co64.entries.clone(),
-                    (None, None) => Vec::new(),
-                },
-                chunk_runs: stbl
-                    .stsc
-                    .entries
-                    .iter()
-                    .map(|e| (e.first_chunk, e.samples_per_chunk))
-                    .collect(),
-                deltas: stbl
-                    .stts
-                    .entries
-                    .iter()
-                    .map(|e| (e.sample_count, e.sample_delta))
-                    .collect(),
-                offsets: stbl.ctts.as_ref().map_or_else(Vec::new, |c| {
-                    c.entries
-                        .iter()
-                        .map(|e| (e.sample_count, e.sample_offset))
-                        .collect()
-                }),
-                sync: stbl.stss.as_ref().map(|s| s.entries.clone()),
-            };
-            found = Some((
-                track.track_id(),
-                u32::from(track.width()),
-                u32::from(track.height()),
-                sps.to_vec(),
-                pps.to_vec(),
-                sample_count,
-                f64::from(media.timescale.max(1)),
-                frame_rate(sample_count as u64, media.duration, media.timescale),
-                !track.trafs.is_empty(),
-                table,
-                {
-                    let m = &track.trak.tkhd.matrix;
-                    Turn::of_matrix(m.a, m.b, m.c, m.d)
-                },
-            ));
-            break;
-        }
-        let (track_id, width, height, sps, pps, sample_count, timescale, fps, fragmented, table, turn) =
-            found.ok_or_else(|| String::from("no H.264/AVC video track in MP4"))?;
-        if sps.is_empty() || pps.is_empty() {
-            return Err(String::from("H.264 track has no SPS/PPS in its avcC box"));
-        }
-
-        if fragmented {
-            // `moof` fragments: the mp4 crate places their samples; read them whole.
-            let mut chunks = Vec::with_capacity(sample_count);
-            let mut held = Held::of_file(len);
-            // at most MOST_PICTURES, which fits
-            for sid in 1..=sample_count as u32 {
-                let sample = match reader.read_sample(track_id, sid) {
-                    Ok(Some(s)) => s,
-                    Ok(None) => continue,
-                    Err(e) => return Err(format!("read_sample {sid} failed: {e}")),
-                };
-                let annexb = annexb_access_unit(&sample.bytes, sample.is_sync, &sps, &pps);
-                held.add(&annexb)?;
-                chunks.push(H264Chunk {
-                    annexb,
-                    pts_ms: presentation_ms(sample.start_time, sample.rendering_offset, timescale),
-                    is_keyframe: sample.is_sync,
-                });
-            }
-            let samples = chunks
-                .iter()
-                .map(|c| SampleInfo {
-                    offset: 0,
-                    size: 0,
-                    pts_ms: c.pts_ms,
-                    is_keyframe: c.is_keyframe,
-                })
-                .collect();
-            return Ok(H264Index {
-                width,
-                height,
-                turn,
-                fps,
-                sps,
-                pps,
-                samples,
-                eager: Some(chunks),
-                file_len: len,
-            });
-        }
-
-        let samples = table.samples(timescale)?;
+        let film = read_film(reader, len)?;
         Ok(H264Index {
-            width,
-            height,
-            turn,
-            fps,
-            sps,
-            pps,
-            samples,
-            eager: None,
+            width: film.width,
+            height: film.height,
+            turn: film.turn,
+            fps: frame_rate(film.samples.len() as u64, film.duration, film.timescale),
+            sps: film.sps,
+            pps: film.pps,
+            samples: film.samples,
             file_len: len,
         })
     }
@@ -255,12 +125,6 @@ impl H264Index {
         index: usize,
         wait: Wait,
     ) -> Result<H264Chunk, ChunkError> {
-        if let Some(chunks) = &self.eager {
-            return chunks
-                .get(index)
-                .cloned()
-                .ok_or_else(|| ChunkError::Failed(format!("there is no access unit {index}")));
-        }
         let Some(sample) = self.samples.get(index) else {
             return Err(ChunkError::Failed(format!("there is no access unit {index}")));
         };
@@ -305,27 +169,38 @@ fn annexb_access_unit(avcc: &[u8], keyframe: bool, sps: &[u8], pps: &[u8]) -> Ve
     annexb
 }
 
-/// A track's sample table, as the `stbl` boxes say it (copied out: the mp4
-/// crate's box types cannot be named here).
-struct SampleTable {
+/// A track's sample table, as the `stbl` boxes say it.
+pub(super) struct SampleTable {
     /// Every sample's size (`stsz`).
-    sizes: Vec<u32>,
+    pub sizes: Vec<u32>,
     /// Where each chunk starts in the file (`stco` / `co64`).
-    chunk_offsets: Vec<u64>,
+    pub chunk_offsets: Vec<u64>,
     /// `(first chunk, samples per chunk)` runs, 1-based chunks (`stsc`).
-    chunk_runs: Vec<(u32, u32)>,
+    pub chunk_runs: Vec<(u32, u32)>,
     /// `(count, ticks)` decode-time steps (`stts`).
-    deltas: Vec<(u32, u32)>,
+    pub deltas: Vec<(u32, u32)>,
     /// `(count, ticks)` composition offsets (`ctts`; none without B-frames).
-    offsets: Vec<(u32, i32)>,
+    pub offsets: Vec<(u32, i32)>,
     /// The 1-based numbers of the keyframes (`stss`); `None`: every sample is one.
-    sync: Option<Vec<u32>>,
+    pub sync: Option<Vec<u32>>,
 }
 
 impl SampleTable {
+    /// The ticks that all samples take together.
+    pub(super) fn ticks(&self) -> u64 {
+        let mut left = self.sizes.len() as u64;
+        let mut ticks = 0u64;
+        for &(samples, each) in &self.deltas {
+            let samples = u64::from(samples).min(left);
+            left -= samples;
+            ticks = ticks.saturating_add(samples.saturating_mul(u64::from(each)));
+        }
+        ticks
+    }
+
     /// Every sample, in decode order: where it is, how long, when shown,
     /// whether a keyframe.
-    fn samples(&self, timescale: f64) -> Result<Vec<SampleInfo>, String> {
+    pub(super) fn samples(&self, timescale: f64) -> Result<Vec<SampleInfo>, String> {
         let count = self.sizes.len();
         // Offsets: each chunk holds the samples its run says, back to back.
         let mut offsets = Vec::with_capacity(count);
@@ -334,6 +209,12 @@ impl SampleTable {
                 .chunk_runs
                 .get(i + 1)
                 .map_or(self.chunk_offsets.len() as u64 + 1, |r| u64::from(r.0));
+            // Runs that go back would walk through the same chunks again and again.
+            if self.chunk_runs.get(i + 1).is_some() && next_first <= u64::from(first_chunk) {
+                return Err(format!(
+                    "the MP4's chunk {next_first} follows on its chunk {first_chunk}"
+                ));
+            }
             for chunk in u64::from(first_chunk)..next_first {
                 let Some(mut at) = chunk
                     .checked_sub(1)
@@ -429,23 +310,19 @@ pub struct DemuxedH264 {
 /// Demuxes an in-memory MP4 into an Annex-B H.264 stream (assuming 4-byte NAL length prefixes).
 pub fn demux_mp4_h264(mp4_bytes: &[u8]) -> Result<DemuxedH264, String> {
     let len = mp4_bytes.len() as u64;
-    let mut index = H264Index::read(Cursor::new(mp4_bytes), len)?;
-    let chunks = match index.eager.take() {
-        Some(chunks) => chunks,
-        None => {
-            let mut held = Held::of_file(len);
-            let mut chunks = Vec::with_capacity(index.samples.len());
-            for i in 0..index.samples.len() {
-                let chunk = index.chunk(&mp4_bytes, i, Wait::Yes).map_err(|why| match why {
-                    ChunkError::NotYet => String::from("bytes in memory did not arrive"),
-                    ChunkError::Failed(why) => why,
-                })?;
-                held.add(&chunk.annexb)?;
-                chunks.push(chunk);
-            }
-            chunks
-        }
-    };
+    let index = H264Index::read(Cursor::new(mp4_bytes), len)?;
+    let mut held = Held::of_file(len);
+    let mut chunks = Vec::with_capacity(index.samples.len());
+    for i in 0..index.samples.len() {
+        let chunk = index
+            .chunk(&mp4_bytes, i, Wait::Yes)
+            .map_err(|why| match why {
+                ChunkError::NotYet => String::from("bytes in memory did not arrive"),
+                ChunkError::Failed(why) => why,
+            })?;
+        held.add(&chunk.annexb)?;
+        chunks.push(chunk);
+    }
     Ok(DemuxedH264 {
         width: index.width,
         height: index.height,
@@ -458,12 +335,14 @@ pub fn demux_mp4_h264(mp4_bytes: &[u8]) -> Result<DemuxedH264, String> {
 }
 
 /// Computes presentation timestamp in milliseconds from decode time, `ctts` offset, and `timescale`.
-fn presentation_ms(start_time: u64, rendering_offset: i32, timescale: f64) -> f64 {
+pub(super) fn presentation_ms(start_time: u64, rendering_offset: i32, timescale: f64) -> f64 {
     (start_time as f64 + f64::from(rendering_offset)) * 1000.0 / timescale
 }
 
 #[cfg(test)]
-mod demux_tests {
+pub(super) mod demux_tests {
+    use mp4::{MediaType, Mp4Reader};
+
     use super::*;
 
     /// Verifies splitting two length-prefixed AVCC NALs into Annex-B without prepending SPS/PPS.
@@ -587,7 +466,7 @@ mod demux_tests {
 
     /// An access unit as an encoder hands it out (Annex-B, the parameter sets in
     /// front of a keyframe), and as the demuxer hands it back.
-    fn access_unit(keyframe: bool, n: u8) -> Vec<u8> {
+    pub(in crate::desktop::extra::video_codec) fn access_unit(keyframe: bool, n: u8) -> Vec<u8> {
         let mut out = Vec::new();
         if keyframe {
             for nal in [&SPS[..], &PPS[..], &[0x65, 0x88, 0x84, n, n, n][..]] {
@@ -602,7 +481,7 @@ mod demux_tests {
     }
 
     /// Builds 12 frames at 25 fps with a trailing `moov` box (keyframe every fourth frame).
-    fn twelve_frames() -> Vec<u8> {
+    pub(in crate::desktop::extra::video_codec) fn twelve_frames() -> Vec<u8> {
         let mut muxer = super::super::container::Mp4Muxer::create(320, 180, 25.0);
         for i in 0..12_u8 {
             assert!(muxer.write_annexb(azul_css::U8Vec::from_vec(access_unit(i % 4 == 0, i))));
@@ -728,12 +607,16 @@ mod demux_tests {
     }
 
     /// Where the content of the box `kind` begins in `file` (the first box with this name).
-    fn content_of(file: &[u8], kind: &[u8; 4]) -> usize {
+    pub(in crate::desktop::extra::video_codec) fn content_of(file: &[u8], kind: &[u8; 4]) -> usize {
         file.windows(4).position(|name| name == kind).expect("the box is there") + 4
     }
 
     /// `file` with the big-endian number `value` at `at`.
-    fn with_number(mut file: Vec<u8>, at: usize, value: u32) -> Vec<u8> {
+    pub(in crate::desktop::extra::video_codec) fn with_number(
+        mut file: Vec<u8>,
+        at: usize,
+        value: u32,
+    ) -> Vec<u8> {
         file[at..at + 4].copy_from_slice(&value.to_be_bytes());
         file
     }
@@ -752,30 +635,6 @@ mod demux_tests {
             assert!(why.contains("4294967295 pictures"), "{why}");
             assert_eq!(demux_mp4_h264(&file).map(|film| film.chunks.len()), Err(why));
         }
-    }
-
-    /// A box: its length, its name, its content.
-    fn a_box(name: &[u8; 4], content: &[u8]) -> Vec<u8> {
-        [&(content.len() as u32 + 8).to_be_bytes()[..], name, content].concat()
-    }
-
-    /// A film in fragments (`moof`): the counts stand in the fragments then, and are compared with the length of the file as well. More
-    /// fragments than pictures are refused too, because the crate would divide by zero.
-    ///
-    /// Mutation: memory taken for the count of a fragment; the pictures of an empty fragment asked for.
-    #[test]
-    fn fragments_that_name_too_many_pictures_or_none_are_refused() {
-        let numbers = |numbers: &[u32]| numbers.iter().flat_map(|n| n.to_be_bytes()).collect::<Vec<u8>>();
-        // the track 1, and a run of pictures without a size for each
-        let fragment = |pictures: u32| a_box(b"traf", &[a_box(b"tfhd", &numbers(&[0, 1])), a_box(b"trun", &numbers(&[0, pictures]))].concat());
-        let film = |fragments: Vec<Vec<u8>>| {
-            let moof = a_box(b"moof", &[a_box(b"mfhd", &numbers(&[0, 1])), fragments.concat()].concat());
-            [twelve_frames(), moof].concat()
-        };
-        let why = |file: Vec<u8>| demux_mp4_h264(&file).map(|film| film.chunks.len()).expect_err("refused");
-        let many = why(film(vec![fragment(1_000_000), fragment(1_000_000)]));
-        assert!(many.contains("2000000 pictures"), "{many}");
-        assert_eq!(why(film(vec![fragment(2), fragment(0), fragment(0)])), "the MP4 has 3 fragments for 2 pictures");
     }
 
     /// One picture says that it is 4 GB long. It is refused by itself, and the pictures before it are still shown.
@@ -809,6 +668,27 @@ mod demux_tests {
         };
         let samples = table.samples(1000.0).expect("a table");
         assert_eq!(samples.iter().map(|s| (s.offset, s.pts_ms)).collect::<Vec<_>>(), [(100, 5.0), (110, 45.0), (120, 55.0)]);
+    }
+
+    /// 4000 runs that go back to the first chunk again and again, none with a picture in it: walked
+    /// through, a table of 1 MB would take hours.
+    ///
+    /// Mutation: the order of the runs not looked at.
+    #[test]
+    fn runs_of_chunks_that_go_back_are_refused() {
+        let table = SampleTable {
+            sizes: vec![10; 3],
+            chunk_offsets: vec![100; 4000],
+            chunk_runs: [(1, 0), (4001, 0)].repeat(2000),
+            deltas: vec![(3, 40)],
+            offsets: Vec::new(),
+            sync: None,
+        };
+        assert_eq!(
+            table.samples(1000.0),
+            Err(String::from("the MP4's chunk 1 follows on its chunk 4001"))
+        );
+        assert_eq!(table.ticks(), 120);
     }
 
     /// Many keyframes without a content would each get a copy of the parameter sets: the readers of a whole file stop at twice its length.

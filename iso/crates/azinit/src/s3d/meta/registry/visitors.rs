@@ -20,7 +20,8 @@
 //! - the logins between their first and their second message,
 //! - which connection has shown the password of which link,
 //! - who opened a link, for the ones whom we know. His credential for the link does not say it, so that nobody can take it for his own one,
-//! - how often somebody asked for a link that is not there, began a login, or pressed the button.
+//! - how often somebody asked for a link that is not there, began a login, or pressed the button,
+//! - what a visitor has had of a link, and what went out over the links and stands in no entry yet ([`sent`]).
 //!
 //! **No address is written down.** The address of a visitor comes here with his question, cut to its network, and stays only as a hash with a key
 //! that is drawn anew each day and never leaves this memory. Nothing of it goes into the log of the group.
@@ -46,6 +47,7 @@ use azlin_registry::check::{About, Asker, Known, Reach, Whether};
 use azlin_registry::dispatch::links::look::{
     find, under_id, Closed, Door, Password, Today, UnderId, Visit,
 };
+use azlin_registry::dispatch::links::sent::Piece;
 use azlin_registry::dispatch::links::{
     shown, would_open, LinksCmd, LinksReply, NoLink, Open, Would,
 };
@@ -71,8 +73,8 @@ use super::issue::Leads;
 use super::{order, right};
 use crate::s3d::{Node, NodeError};
 
-/// So many visitors, links, logins and connections each table remembers (est.: together less than 40 MiB when all of them are full). Then the
-/// oldest one goes, or the one with the fewest wrong passwords.
+/// So many visitors, links, logins and connections each table remembers. Then the oldest one goes, or the one with the fewest wrong passwords. All tables
+/// together have less than 160 MiB when they are full (est.), and most of that only when 16,384 people read links with 16,384 files each.
 const REMEMBERED: usize = 16_384;
 /// How long a login waits for its second message, and how long a connection has shown the password. A person types it, his device works on it
 /// for some seconds, and then the link is opened.
@@ -85,6 +87,8 @@ const OPENINGS: (u32, Span) = (600, Span::secs(6));
 
 const DAY: u64 = 24 * 60 * 60;
 
+mod sent;
+
 /// A visitor on his connection, as the server knows him that he talks to.
 #[derive(Clone, Copy)]
 pub struct Stands<'a> {
@@ -96,11 +100,12 @@ pub struct Stands<'a> {
     pub from: [u8; 16],
 }
 
-/// The question of a visitor, on its way from the server that he talks to, to the leader.
+/// The question of a visitor, on its way from the server that he talks to, to the leader. Or what that server has sent him.
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AskedVisit {
     asks: Asks,
     known: Option<Vec<u8>>,
+    /// Empty when the server itself asks. What it has sent belongs to a credential and to no connection.
     exporter: Vec<u8>,
     from: [u8; 16],
 }
@@ -113,6 +118,10 @@ enum Asks {
         /// The body: nothing for the first message, and 32 bytes for the second one.
         proof: Vec<u8>,
     },
+    /// A piece of a file goes out to him, or has gone out.
+    Sent(sent::Told),
+    /// What the leader has remembered of these may be written now.
+    WriteWhatWaits,
 }
 
 impl AskedVisit {
@@ -133,6 +142,27 @@ impl AskedVisit {
         Ok(AskedVisit::of(Asks::Login { ask, proof }, stands))
     }
 
+    /// A piece of a file goes out, or has gone out, to somebody with this credential of a link.
+    #[must_use]
+    pub fn sent(piece: &Piece, known: &Known) -> AskedVisit {
+        AskedVisit::of_the_server(Asks::Sent(sent::Told::of(piece)), known)
+    }
+
+    /// The time that the leader has named with [`Visited::Later`] is over.
+    #[must_use]
+    pub fn write_what_waits(known: &Known) -> AskedVisit {
+        AskedVisit::of_the_server(Asks::WriteWhatWaits, known)
+    }
+
+    fn of_the_server(asks: Asks, known: &Known) -> AskedVisit {
+        AskedVisit {
+            asks,
+            known: Some(to_vec(known)),
+            exporter: Vec::new(),
+            from: [0; 16],
+        }
+    }
+
     fn of(asks: Asks, stands: &Stands<'_>) -> AskedVisit {
         AskedVisit {
             asks,
@@ -149,6 +179,8 @@ impl std::fmt::Debug for AskedVisit {
         f.write_str(match self.asks {
             Asks::Resolve(_) => "AskedVisit(link_resolve)",
             Asks::Login { .. } => "AskedVisit(link_login)",
+            Asks::Sent(_) => "AskedVisit(sent)",
+            Asks::WriteWhatWaits => "AskedVisit(write_what_waits)",
         })
     }
 }
@@ -164,6 +196,12 @@ pub enum Visited {
     Slower { seconds: u64 },
     /// Nothing was done now. Asking again soon helps. A login begins with its first message again.
     NotNow,
+    /// To [`AskedVisit::sent`]: the piece may go out, and it is counted.
+    GoesOn,
+    /// The same, and it is not in the log yet. After so many seconds the server asks with [`AskedVisit::write_what_waits`].
+    Later { seconds: u64 },
+    /// To [`AskedVisit::sent`]: the piece does not go out. The link was shut, or it has no download and no bytes left.
+    NoMore,
 }
 
 /// A credential does not belong into a log.
@@ -174,6 +212,9 @@ impl std::fmt::Debug for Visited {
             Visited::NotThere => f.write_str("NotThere"),
             Visited::Slower { seconds } => write!(f, "Slower({seconds})"),
             Visited::NotNow => f.write_str("NotNow"),
+            Visited::GoesOn => f.write_str("GoesOn"),
+            Visited::Later { seconds } => write!(f, "Later({seconds})"),
+            Visited::NoMore => f.write_str("NoMore"),
         }
     }
 }
@@ -212,20 +253,31 @@ pub async fn visit(
     let broken = || NodeError::Internal("the question of a visitor does not read".into());
     let known = asked.known.as_deref().map(from_slice::<Known>);
     let known = known.transpose().map_err(|_| broken())?;
-    let exporter: [u8; Exporter::LEN] =
-        asked.exporter.as_slice().try_into().map_err(|_| broken())?;
-    let stands = Stands {
-        known: known.as_ref(),
-        exporter: Exporter::from_bytes(exporter),
-        from: asked.from,
+    let stands = || {
+        let exporter: [u8; Exporter::LEN] =
+            asked.exporter.as_slice().try_into().map_err(|_| broken())?;
+        Ok::<_, NodeError>(Stands {
+            known: known.as_ref(),
+            exporter: Exporter::from_bytes(exporter),
+            from: asked.from,
+        })
     };
     match &asked.asks {
+        Asks::Sent(told) => {
+            let known = known.as_ref().ok_or_else(broken)?;
+            sent::sent(leader, visits, known, told).await
+        }
+        Asks::WriteWhatWaits => {
+            let known = known.as_ref().ok_or_else(broken)?;
+            sent::write_what_waits(leader, visits, known).await
+        }
         Asks::Resolve(ask) => {
             let ask = LinkResolve::decode(ask).map_err(|_| broken())?;
-            resolve(leader, visits, ask, stands).await
+            resolve(leader, visits, ask, stands()?).await
         }
         Asks::Login { ask, proof } => {
             let ask = LinkLogin::decode(ask).map_err(|_| broken())?;
+            let stands = stands()?;
             match ask.step {
                 LoginStep::First => first(leader, visits, ask.asked, stands).await,
                 LoginStep::Second { login } => {
@@ -346,14 +398,12 @@ async fn front(
         let Some(door) = Door::find(view, checks.teams, &ask.asked, by.as_ref(), now)? else {
             return Ok(Found::NotThere);
         };
-        let nothing_blocked = BTreeSet::new();
         let visit = Visit {
             asked: &ask.asked,
             by: by.as_ref(),
             device: device_of(&ask),
             // the page itself says that there is a password
             password: Password::Shown,
-            blocked: &nothing_blocked,
             today: Today::NOT_ASKED,
         };
         Ok(match door.opens(&visit, now) {
@@ -410,7 +460,8 @@ async fn open(
         Answer::Stopped(Stopped::Account(_)) => return says(LinkOpened::NoPublicLinks),
         other => return Ok(not_now("the entry was not carried out", &other)),
     }
-    opened(leader, visits, key, ready, by, now).await
+    let who = GetsIt { by, old: None };
+    opened(leader, visits, key, ready, who, now).await
 }
 
 /// What an opening would do, and the order for it. It names the link by its id, also when the visitor came with a readable name: between this look
@@ -463,7 +514,7 @@ async fn go_on(
         return says(LinkOpened::OldCredential);
     };
     let by = visits.held().people.get(&known.nonce, now).cloned();
-    let (account, person) = (known.who.account, by.clone());
+    let (account, person, old) = (known.who.account, by.clone(), known.nonce);
     let key = match leader.signs().open().await {
         Ok(key) => key,
         Err(why) => return Ok(not_now("no credential key", &why)),
@@ -475,13 +526,11 @@ async fn go_on(
         if door.account != account {
             return Ok(Found::Says(LinkOpened::OldCredential));
         }
-        let nothing_blocked = BTreeSet::new();
         let visit = Visit {
             asked: &ask.asked,
             by: by.as_ref(),
             device: device_of(&ask),
             password: Password::Shown,
-            blocked: &nothing_blocked,
             today: Today::NOT_ASKED,
         };
         Ok(match door.goes_on(&visit, &before, now) {
@@ -490,10 +539,24 @@ async fn go_on(
         })
     });
     match found.await? {
-        Found::Opens(ready) => opened(leader, visits, key, *ready, person, now).await,
+        Found::Opens(ready) => {
+            let who = GetsIt {
+                by: person,
+                old: Some(old),
+            };
+            opened(leader, visits, key, *ready, who, now).await
+        }
         Found::Says(outcome) => says(outcome),
         Found::NotThere | Found::Face(_) => Ok(Visited::NotThere),
     }
+}
+
+/// Who gets a credential for a link.
+struct GetsIt {
+    /// The person, if we know him.
+    by: Option<Known>,
+    /// The credential with which he goes on. What he has had with it counts for the new one too.
+    old: Option<CredentialNonce>,
 }
 
 /// Has the credential signed and writes the answer.
@@ -505,7 +568,7 @@ async fn opened(
     visits: &Visits,
     key: SignerId,
     ready: Ready,
-    by: Option<Known>,
+    GetsIt { by, old }: GetsIt,
     now: LeaderTime,
 ) -> Result<Visited, NodeError> {
     let Ready {
@@ -543,6 +606,9 @@ async fn opened(
     let credential = CredentialBytes::new(credential).ok_or_else(|| fault("it is too long"))?;
     if let (Some(by), Some(_)) = (by, member) {
         visits.held().people.put(nonce, by, now);
+    }
+    if let Some(old) = old {
+        visits.held().sent.goes_on(&old, nonce, now);
     }
     let open = shown::opened(&row, credential, until, member.as_ref());
     answer(LinkOpened::Open, open.encode())
@@ -767,6 +833,7 @@ struct State {
     misses: Often,
     logins: Often,
     openings: Often,
+    sent: sent::Sent,
 }
 
 /// The key of a day. The hashes of addresses that were made with the one of yesterday belong to nobody any more.
@@ -815,6 +882,7 @@ impl Visits {
             misses: Often::new((MISS_CAPACITY, MISS_REFILL))?,
             logins: Often::new(LOGINS)?,
             openings: Often::new(OPENINGS)?,
+            sent: sent::Sent::new(),
         };
         Ok(Visits {
             state: Mutex::new(state),
@@ -945,4 +1013,4 @@ impl<K: Ord + Clone, V> Kept<K, V> {
 
 #[cfg(test)]
 #[path = "../registry_visitors_test.rs"]
-mod tests;
+pub(crate) mod tests;

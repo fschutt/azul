@@ -10,9 +10,10 @@ use azlin_seams::{
 };
 use azlin_spaces::{Belongs, InGroup, Moment, OtherTeam, Stood, Whose};
 use azlin_teamlog::rows::{
-    is_in, is_in_everyone, DeviceRow, GroupRow, InGroupRow, MemberRow, RowId,
+    is_in, is_in_everyone, seal_id, DeviceRow, GroupRow, InGroupRow, KeyIs, MemberKeyRow,
+    MemberRow, RowId,
 };
-use azlin_teamlog::{GroupKind, GroupRole, MemberState, OpName, Role, MAX_GROUP_DEPTH};
+use azlin_teamlog::{GroupKind, GroupRole, MemberState, OpName, PublicKeys, Role, MAX_GROUP_DEPTH};
 
 use crate::line::{Held, Line};
 
@@ -32,6 +33,40 @@ pub(crate) struct Invitation {
     pub(crate) inviter: Option<MemberId>,
 }
 
+/// The keys of a member out of an entry that a device of his has signed.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct NamedKeys {
+    /// The place of the entry.
+    pub(crate) place: ChainSeq,
+    pub(crate) keys: PublicKeys,
+}
+
+impl NamedKeys {
+    /// Whether these are the keys that the row names.
+    fn are(&self, row: &MemberKeyRow) -> bool {
+        self.place == row.from && seal_id(&self.keys) == row.id
+    }
+}
+
+/// To which key something may be sealed for a member of another account.
+///
+/// Implements planning/architecture.md section 5.12.
+///
+/// Caller: whoever makes the next key of a space, and whoever lets somebody of another account into one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum KeyNow<'a> {
+    /// To this one. A device of his has signed the entry that names it.
+    Good {
+        /// The keys.
+        keys: &'a PublicKeys,
+        /// The place of that entry in the log of his account.
+        from: ChainSeq,
+    },
+    /// To none until a device of his has made the next one. Example: Carol's phone was stolen, and she has taken it out with
+    /// her laptop. The phone still has her old key.
+    Due,
+}
+
 /// A member, as his entries and his row show him.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Person {
@@ -43,6 +78,8 @@ pub(crate) struct Person {
     pub(crate) roles: BTreeMap<ChainSeq, Role>,
     /// The group below which he administrates, since that place. Example: Dora looks after "sales" and all groups in it.
     pub(crate) scopes: BTreeMap<ChainSeq, Option<GroupId>>,
+    /// The newest keys of his that an entry has shown. Whoever has not joined has none.
+    pub(crate) keys: Option<NamedKeys>,
     pub(crate) row: Option<Seen<MemberRow>>,
 }
 
@@ -52,7 +89,21 @@ pub(crate) struct Machine {
     pub(crate) member: MemberId,
     pub(crate) key: SignerPublic,
     pub(crate) came: ChainSeq,
+    pub(crate) brought: Brought,
     pub(crate) row: Option<Seen<DeviceRow>>,
+}
+
+/// Who has shown that a device, or a way back in, belongs to its member.
+///
+/// Example: an administrator lets in "a new telephone of Carl". Perhaps he has it in his own pocket. What it signs does not
+/// count for more than what the administrator signs himself.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Brought {
+    /// The member himself: with his invitation, with another device of his, or with his way back in. Or the device that
+    /// checks this has read the entry in the log, where every rule was asked.
+    ByHimself,
+    /// An owner or an administrator, or a device that one of them has let in.
+    ByAnother,
 }
 
 /// How a member or a device was at one place.
@@ -66,16 +117,62 @@ pub(crate) enum Was {
 }
 
 impl Person {
+    /// Whether a row can name this key, as far as his entries are known. `None`: the row names none.
+    ///
+    /// Example: Carol made her key number 2 with entry 45. A row that goes on naming the key of entry 5 would let others seal
+    /// to the one that her stolen phone has. A row that names entry 60 may be right: that entry is not known here yet.
+    pub(crate) fn can_have(&self, key: Option<&MemberKeyRow>, newest: ChainSeq) -> bool {
+        match (key, &self.keys) {
+            (None, None) => true,
+            (None, Some(_)) | (Some(_), None) => false,
+            (Some(key), Some(known)) => {
+                known.are(key) || (known.place < key.from && key.from <= newest)
+            }
+        }
+    }
+
     /// The group below which he administrated before the entry at `place`.
     pub(crate) fn scope_before(&self, place: ChainSeq) -> Option<GroupId> {
         let (_, scope) = self.scopes.range(..place).next_back()?;
         *scope
     }
 
+    /// How he was at a place that he names. The time is the earliest one that it can have been.
+    ///
+    /// Example: Bob was suspended with entry 40 on Monday, and entry 45 took that back on Thursday. A file names entry 45
+    /// or a later one: he was there. Or it names entry 41, and the member list beside it is the one of Tuesday: he may have
+    /// signed it on Tuesday, when somebody else had his laptop, or on Friday, before the laptop had read on. Nobody can
+    /// say which.
     fn was(&self, at: &Moment) -> Was {
+        let mut away = self.row.iter().flat_map(|seen| &seen.row.away);
+        // Whoever names a later place has read the log after he came back.
+        if away.any(|away| away.covers(at.place, at.time) && at.place < away.to.place) {
+            return Was::NotKnown;
+        }
+        self.was_but_for(at)
+    }
+
+    /// How he was when he signed the entry at this place of the log of his own account.
+    fn was_right_at(&self, at: &Moment) -> Was {
+        let away = self.row.iter().flat_map(|seen| &seen.row.away);
+        let mut out = away.filter(|away| away.from.place <= at.place && at.place < away.to.place);
+        match out.next() {
+            Some(away) => Was::Out {
+                since: away.from.at,
+            },
+            None => self.was_but_for(at),
+        }
+    }
+
+    /// The same without the times in which he was suspended and which are over.
+    fn was_but_for(&self, at: &Moment) -> Was {
         let Some(Seen { row, head, signed }) = &self.row else {
             return Was::NotKnown;
         };
+        // Somebody who was suspended can have come back after the head of this row. Whoever was removed never does.
+        if row.state == MemberState::Suspended && at.place > *head {
+            return Was::NotKnown;
+        }
         if row.out_from.is_some_and(|out| at.place >= out) {
             return Was::Out {
                 since: row.out_at.unwrap_or(*signed),
@@ -97,7 +194,15 @@ impl Person {
         let Some(Seen { row, signed, .. }) = &self.row else {
             return Was::NotKnown;
         };
+        let mut away = row.away.iter();
+        if let Some(away) = away.find(|away| away.from.at < time && time <= away.to.at) {
+            return Was::Out {
+                since: away.from.at,
+            };
+        }
         match (row.out_at, row.ends) {
+            // He can have come back between this row and that time.
+            (Some(_), _) if row.state == MemberState::Suspended && *signed < time => Was::NotKnown,
             (Some(out), _) if out < time => Was::Out { since: out },
             (None, _) if *signed < time => Was::NotKnown,
             (_, Some(ends)) if ends <= time => Was::Out { since: ends },
@@ -143,6 +248,8 @@ impl Machine {
             // Taken out before its hold was over. What it signed until then never counts, at no place.
             (Some(hold), Some(taken_out)) if taken_out <= hold => Was::Out { since: taken_out },
             (Some(hold), _) if at.now < hold => Was::Waits { until: hold },
+            // Somebody can have said no between this row and the end of the hold.
+            (Some(hold), None) if *signed < hold => Was::NotKnown,
             (Some(_) | None, _) => Was::There,
         }
     }
@@ -214,11 +321,12 @@ pub(crate) struct Delegate {
     pub(crate) expires: Option<Stamp>,
 }
 
-/// An entry that was checked: its hash, and the hash of the one before it.
+/// An entry that was checked: its hash, the hash of the one before it, and the time at which it came (`Check::at`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Link {
     pub(crate) hash: Hash48,
     pub(crate) prev: Hash48,
+    pub(crate) time: Stamp,
 }
 
 /// What this device knows of one other account, out of answers to `member_get` that it has checked.
@@ -247,7 +355,7 @@ pub struct Account {
     pub(crate) groups: BTreeMap<GroupId, Line<GroupHeld>>,
     pub(crate) in_groups: BTreeMap<MemberId, BTreeMap<GroupId, Line<Direct>>>,
     pub(crate) delegates: BTreeMap<SignerId, BTreeMap<ChainSeq, Delegate>>,
-    pub(crate) ways: BTreeMap<(MemberId, Way), BTreeMap<ChainSeq, SignerPublic>>,
+    pub(crate) ways: BTreeMap<(MemberId, Way), BTreeMap<ChainSeq, (SignerPublic, Brought)>>,
     /// Members and devices that the account does not have, and the head that has shown it.
     pub(crate) nobody: BTreeMap<RowId, Seen<()>>,
     /// About which groups of whom somebody has asked, and the newest head with which the answer came.
@@ -326,12 +434,68 @@ impl Account {
         }
     }
 
-    /// How a device and its member were at that moment.
-    pub(crate) fn both(&self, device: &Machine, at: &Moment) -> Was {
+    /// To which key something may be sealed for this member. `now` is the time that the servers have signed, moved on by the
+    /// clock that only runs forward.
+    ///
+    /// [`Read::NotKnown`]: ask the servers for him (`WhoIs::Member`), give the answer to [`Account::take`], and ask here once
+    /// more. That happens too when the newest head is older than a head may be, or ends before a place that somebody has
+    /// named: he can have left since, or have a new key. When it stays like that, he gets no key and the others do.
+    /// [`Read::NotThere`]: nobody seals anything to him. He was removed or suspended, his time as an app is over, or the
+    /// account has nobody with this number.
+    ///
+    /// The metadata group of his account can hold back his newest key as long as it can hold back that he has left. It cannot
+    /// name one that no device of his has signed.
+    ///
+    /// Implements planning/architecture.md section 5.12.
+    ///
+    /// Caller: whoever makes the next key of a space (`azlin-storage-client`, `new_keys`), for each guest in it.
+    pub fn key_now(&self, member: &MemberId, now: Stamp) -> Read<KeyNow<'_>> {
+        let not_known = Read::NotKnown(Why::NoAnswer);
+        let signed = self.newest.as_ref().map(|newest| newest.told().signed);
+        let age = signed.map(|signed| now.as_secs().saturating_sub(signed.as_secs()));
+        if age.is_none_or(|age| age > HEAD_AGE_MOST.as_secs()) || self.is_behind() {
+            return not_known;
+        }
+        match self.member(member) {
+            Read::Known(Belongs::Yes) => {}
+            Read::Known(Belongs::NoMore { .. }) | Read::NotThere => return Read::NotThere,
+            Read::NotKnown(why) => return Read::NotKnown(why),
+        }
+        let person = self.members.get(member);
+        let Some((person, seen)) = person.and_then(|person| Some((person, person.row.as_ref()?)))
+        else {
+            return not_known;
+        };
+        if seen.row.ends.is_some_and(|ends| ends <= now) {
+            return Read::NotThere;
+        }
+        let Some(key) = &seen.row.key else {
+            return not_known;
+        };
+        match (key.state, &person.keys) {
+            (KeyIs::Due, _) => Read::Known(KeyNow::Due),
+            (KeyIs::Good, Some(known)) if known.are(key) => Read::Known(KeyNow::Good {
+                keys: &known.keys,
+                from: known.place,
+            }),
+            (KeyIs::Good, Some(_) | None) => not_known,
+        }
+    }
+
+    /// How a device and its member were at a place that something signed names.
+    fn both(&self, device: &Machine, at: &Moment) -> Was {
         let Some(person) = self.members.get(&device.member) else {
             return Was::NotKnown;
         };
         of_both(device.was(at), person.was(at))
+    }
+
+    /// The same for an entry of the log of this account, at its own place.
+    pub(crate) fn both_right_at(&self, device: &Machine, at: &Moment) -> Was {
+        let Some(person) = self.members.get(&device.member) else {
+            return Was::NotKnown;
+        };
+        of_both(device.was(at), person.was_right_at(at))
     }
 
     /// Whether the row came with the newest head, or with one of the same place that is at most as much older as a head
@@ -490,14 +654,15 @@ impl OtherTeam for Account {
         }
     }
 
-    /// Whoever is out stays out, so that can be from any head. That he is still there, or that nobody has his
-    /// number, is an answer only when it came with the newest head.
+    /// Whoever was removed stays out, so that can be from any head. That he is still there, that he is suspended, or that
+    /// nobody has his number, is an answer only when it came with the newest head.
     ///
     /// Example: Carol's row came with the head of entry 30, and she leaves with entry 35. Then an answer about Dora
     /// brings the head of entry 40. Nobody has said since whether Carol is there, so somebody has to ask.
     fn member(&self, member: &MemberId) -> Read<Belongs> {
         let not_known = Read::NotKnown(Why::NoAnswer);
-        let Some(seen) = self.members.get(member).and_then(|person| person.row) else {
+        let person = self.members.get(member);
+        let Some(seen) = person.and_then(|person| person.row.as_ref()) else {
             let newest = self.newest.as_ref().map(|head| head.told().place.seq);
             let nobody = self.nobody.get(&RowId::Member(*member));
             let nobody = nobody.map(|seen| seen.head);
@@ -509,18 +674,19 @@ impl OtherTeam for Account {
         };
         let Seen { row, head, signed } = seen;
         match (row.out_from, row.state) {
+            (Some(_), MemberState::Suspended) if !self.is_of_now(seen) => not_known,
             (Some(from), _) => Read::Known(Belongs::NoMore {
                 from,
-                since: row.out_at.unwrap_or(signed),
+                since: row.out_at.unwrap_or(*signed),
             }),
-            (None, MemberState::Active) if self.is_of_now(&seen) => Read::Known(Belongs::Yes),
+            (None, MemberState::Active) if self.is_of_now(seen) => Read::Known(Belongs::Yes),
             (None, MemberState::Active) => not_known,
             // He never came, so nobody has given him a role with right.
             (None, MemberState::Invited | MemberState::Pending) => not_known,
             // `take` refuses such a row.
             (None, MemberState::Suspended | MemberState::Removed) => Read::Known(Belongs::NoMore {
-                from: head,
-                since: signed,
+                from: *head,
+                since: *signed,
             }),
         }
     }
@@ -534,7 +700,7 @@ impl OtherTeam for Account {
                 not_shown
             };
         };
-        match (person.was(at), person.row) {
+        match (person.was(at), &person.row) {
             (Was::There, Some(seen)) => person
                 .role_after(at.place, &seen.row)
                 .map_or(not_shown, Read::Known),
@@ -549,7 +715,7 @@ impl OtherTeam for Account {
         let Some(person) = self.members.get(member) else {
             return not_shown;
         };
-        let (Was::There, Some(seen)) = (person.was(at), person.row) else {
+        let (Was::There, Some(seen)) = (person.was(at), &person.row) else {
             return not_shown;
         };
         let Some(role) = person.role_after(at.place, &seen.row) else {
@@ -559,7 +725,7 @@ impl OtherTeam for Account {
         let then = MemberRow {
             role,
             state: MemberState::Active,
-            ..seen.row
+            ..seen.row.clone()
         };
         if self.shows_in_group(&then, *group, at) {
             return Read::Known(InGroup::Yes);

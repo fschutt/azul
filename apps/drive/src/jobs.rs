@@ -1321,8 +1321,9 @@ fn pdf_first_page(bytes: &[u8]) -> PreviewContent {
         option::OptionColorU,
         svg::{ParsedSvg, SvgFitTo, SvgParseOptions, SvgRenderOptions},
     };
-    let pages = azul::pdf::Pdf::create().to_svg_pages(azul::vec::U8VecRef::from(bytes));
-    let Some(svg) = pages.as_slice().first().map(|s| s.as_str().to_string()) else {
+    // Only the page that is shown is turned into SVG: a file of a stranger may have ten thousand.
+    let pdf = azul::pdf::ParsedPdf::create_from_bytes(azul::vec::U8VecRef::from(bytes));
+    let Some(svg) = pdf.page_to_svg(0).into_option() else {
         return PreviewContent::Message(Text::key("azdrive-preview-pdf-unreadable"));
     };
     let parsed = match ParsedSvg::from_string(svg, SvgParseOptions::create_default()) {

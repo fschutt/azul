@@ -48,6 +48,12 @@ pub(super) fn rows(rows: &mut Rows) {
             outcome: Dropped::TooManyFiles,
         },
     );
+    rows.answer::<RequestUpload>(
+        " when a device has taken it out",
+        &RequestUploadAnswer {
+            outcome: Dropped::TakenOut,
+        },
+    );
     rows.add(
         "request_upload",
         "body of the answer",

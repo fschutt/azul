@@ -31,21 +31,6 @@ pub fn capitalise(name: &str) -> String {
     }
 }
 
-/// The classes whose functions the steps call by the name of the class (`SyncClient.connect`), in
-/// alphabetical order.
-pub fn static_classes(steps: &[Stmt]) -> Vec<String> {
-    let mut found = BTreeSet::new();
-    collect(steps, &mut found, &mut BTreeSet::new());
-    found.into_iter().collect()
-}
-
-/// The enums the steps pass a value of (`SyncMode.TwoWay`), in alphabetical order.
-pub fn enum_types(steps: &[Stmt]) -> Vec<String> {
-    let mut found = BTreeSet::new();
-    collect(steps, &mut BTreeSet::new(), &mut found);
-    found.into_iter().collect()
-}
-
 /// Every name a language that imports by name has to import: the classes and the enums.
 pub fn used_names(steps: &[Stmt]) -> Vec<String> {
     let mut classes = BTreeSet::new();

@@ -10,7 +10,7 @@ tools = ["find"]
 network = false
 
 [run]
-command = "\"{wasmer}\" run \"$AZCI_TOOL_FIND\" --entrypoint find -- --version"
+command = "\"$AZCI_WASMER\" run \"$AZCI_TOOL_FIND\" --entrypoint find -- --version"
 timeout = 180
 
 [pass]

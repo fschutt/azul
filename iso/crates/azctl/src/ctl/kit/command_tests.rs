@@ -5,6 +5,7 @@ use azlin_proto::backup::{file_name, Export, TableDump};
 use azlin_proto::hrana::Value;
 use azlin_proto::master::MasterKey;
 use azlin_proto::placement::fixture;
+use clap::Parser;
 
 use super::super::super::map::own_card;
 use super::super::super::schema::tests::with_db_vars;
@@ -98,6 +99,27 @@ fn a_new_computer_gets_the_databases_and_the_next_map_key() {
         assert!(e.to_string().contains("--go-on"), "{e}");
         assert_eq!(services(&ctl).await, 1);
     });
+}
+
+/// What the person writes behind `azctl kit make`.
+#[derive(clap::Parser)]
+struct Written {
+    #[command(flatten)]
+    sheet: NewSheet,
+}
+
+/// The standard input of a program has the password of the off-site copy in its first line. RED when azctl looks for the old sheet there and
+/// takes the password for a line of it.
+#[tokio::test]
+async fn a_program_that_makes_a_sheet_names_the_file_of_the_root_key() {
+    let written = Written::try_parse_from(["make", "--copy-user", READER.0]);
+    let sheet = written.expect("what he wrote").sheet;
+    let io = Io::new(std::io::sink(), std::io::sink());
+    let io = io.with_stdin(std::io::Cursor::new("the password\n"));
+    let (_run, _entered) = ctx::begin(io);
+    let made = make_sheet(&CtlConfig::default(), "trial", sheet).await;
+    let e = made.expect_err("one input for two things").to_string();
+    assert!(e.contains("--root-file"), "{e}");
 }
 
 /// A program gives the text of the sheet. A typing error names its line and does not repeat it.

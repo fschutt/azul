@@ -7,7 +7,6 @@ use std::{
     time::{Duration, Instant},
 };
 
-use azlin_chain::Restores;
 use azlin_client::{
     enroll::{NoEntry, NoKeys, NoPersonKey, OwnDevice},
     first::{AccountAddress, Way},
@@ -22,13 +21,14 @@ use azlin_contract::native::Status;
 use azlin_keys::strong::KeyBundle;
 use azlin_regbase::DocumentKey;
 use azlin_seams::{AccountId, DeviceId, MemberId, SpaceId, Stamp};
-use azlin_teamlog::{TeamState, TrustedKeys};
+use azlin_teamlog::{PasskeyParty, TeamState, TrustedKeys};
 use azlin_wire::verbs::Reading;
 use azul_storage::{runtime::block_on, DriveError};
 
 use super::{
     fault::Fault,
     folder::{client_folder, here, started, Account, AccountFolder, Here, Starts},
+    join::has_waited,
     reads::SpaceReads,
     voice::{renew, Renews, Voice},
 };
@@ -80,9 +80,8 @@ impl SpaceSeen {
     }
 }
 
-fn who(team: &TeamLog, list: &MemberList, now: Stamp) -> Result<Who, Fault> {
-    // The restores are not read yet, so an entry after one has a writer who is not known.
-    Who::new(team, list, Arc::new(Restores::new()), now).map_err(|why| Fault::BadList {
+pub(super) fn who(team: &TeamLog, list: &MemberList, now: Stamp) -> Result<Who, Fault> {
+    Who::new(team, list, Arc::clone(list.restores()), now).map_err(|why| Fault::BadList {
         list: List::Space(list.space()),
         why,
     })
@@ -95,6 +94,8 @@ pub enum HowNew {
     Minutes,
     /// Some seconds old at most.
     Now,
+    /// Read again, because this computer has just changed them.
+    Anew,
 }
 
 impl HowNew {
@@ -102,6 +103,7 @@ impl HowNew {
         match self {
             HowNew::Minutes => LISTS_LAST,
             HowNew::Now => JUST_READ,
+            HowNew::Anew => Duration::ZERO,
         }
     }
 }
@@ -120,12 +122,13 @@ impl ThisDevice {
     /// [`Fault::NoAccount`], [`Fault::HalfOpened`], [`Fault::InUse`], [`Fault::SignedOut`], or no server answers and the last credential has
     /// run out.
     pub fn open(folder: &AccountFolder, starts: &Starts) -> Result<ThisDevice, Fault> {
-        let account = match here(folder)? {
+        let address = match here(folder)? {
             Here::Nobody => return Err(Fault::NoAccount),
             Here::Opening(_) | Here::Coming(_) | Here::Back(_) => return Err(Fault::HalfOpened),
-            Here::In(account) => account,
+            Here::LetIn(address) => return has_waited(folder, &address, starts),
+            Here::In(account) => account.address,
         };
-        let device = ThisDevice::start(folder, &account, starts)?;
+        let device = ThisDevice::start(folder, &address, starts)?;
         match device.ready() {
             Ok(()) => Ok(device),
             Err(why) => {
@@ -139,17 +142,14 @@ impl ThisDevice {
     /// Starts the client of the account of this folder, and signs in later.
     pub(super) fn start(
         folder: &AccountFolder,
-        account: &Account,
+        address: &AccountAddress,
         starts: &Starts,
     ) -> Result<ThisDevice, Fault> {
-        let own = folder.own_device(&account.address)?;
-        let settings = starts(
-            client_folder(folder),
-            Way::by_text(&account.address.storage),
-        );
+        let own = folder.own_device(address)?;
+        let settings = starts(client_folder(folder), Way::by_text(&address.storage));
         let version = settings.version;
         let client = started(folder, settings)?;
-        let device = ThisDevice::of(folder, account.address, Arc::clone(&client), version, own);
+        let device = ThisDevice::of(folder, *address, Arc::clone(&client), version, own);
         if device.is_err() {
             // So that the folder is free again.
             // drop: without a runtime there is no client that could be running
@@ -169,6 +169,8 @@ impl ThisDevice {
         let account = AccountId::from_bytes(*address.account.bytes());
         let voice = Arc::new(Voice::new(folder, account, &own, version)?);
         client.sign_in(Arc::clone(&voice) as Arc<dyn azlin_client::Account>);
+        // Without this the log ends for this computer at the first order that somebody confirmed with a passkey.
+        let trusted = TrustedKeys::none().with_passkeys_of(PasskeyParty::of_our_apps());
         Ok(ThisDevice(Arc::new(Inner {
             folder: folder.clone(),
             address,
@@ -176,7 +178,7 @@ impl ThisDevice {
             voice,
             own,
             lists: Mutex::new(Lists {
-                team: TeamLog::new(account, TrustedKeys::none()),
+                team: TeamLog::new(account, trusted),
                 spaces: BTreeMap::new(),
             }),
         })))
@@ -212,7 +214,7 @@ impl ThisDevice {
     pub fn spaces(&self) -> Result<Vec<SpaceId>, Fault> {
         match here(&self.0.folder)? {
             Here::In(Account { spaces, .. }) => Ok(spaces),
-            Here::Nobody | Here::Opening(_) | Here::Coming(_) | Here::Back(_) => {
+            Here::Nobody | Here::Opening(_) | Here::Coming(_) | Here::LetIn(_) | Here::Back(_) => {
                 Err(Fault::NoAccount)
             }
         }
@@ -351,6 +353,11 @@ impl ThisDevice {
         self.0.lists.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
+    /// The lists and the keys of a space as they were read last. It asks nobody.
+    pub(super) fn space_as_read(&self, space: SpaceId) -> Option<Arc<SpaceSeen>> {
+        self.lists().spaces.get(&space).cloned()
+    }
+
     /// The team log as far as it was read. It asks nobody.
     pub(super) fn team_as_read(&self) -> TeamLog {
         self.lists().team.clone()
@@ -376,6 +383,26 @@ impl ThisDevice {
                 &self.0.own,
                 now,
             ))??)
+        })
+    }
+
+    /// What this person opens keys with: her own keys and those of her groups. Somebody can be in a space only by a group, and then the key of the
+    /// space is sealed to the key of the group.
+    pub(super) fn opens(&self, team: &TeamLog, now: Stamp) -> Result<OpensWith, Fault> {
+        self.opens_with(team, &self.person(team, now)?, now)
+    }
+
+    /// The same with these keys of the person, the newest first.
+    pub(super) fn opens_with(
+        &self,
+        team: &TeamLog,
+        person: &[KeyBundle],
+        now: Stamp,
+    ) -> Result<OpensWith, Fault> {
+        let member = self.member(&team.at(now))?;
+        self.asked(|| {
+            let own = OpensWith::new(member, person).map_err(NoKeys::from)?;
+            Ok(block_on(read_groups(&self.0.client, team, own, now))??)
         })
     }
 
@@ -409,17 +436,7 @@ impl ThisDevice {
         self.asked(|| Ok(block_on(read_space(&self.0.client, &mut list, team))??))?;
         let now = self.now()?;
         let person = self.person(&lists.team, now)?;
-        let member = self.member(&lists.team.at(now))?;
-        // Somebody can be in a space only by a group, and then the key of the space is sealed to the key of the group.
-        let opens = self.asked(|| {
-            let own = OpensWith::new(member, &person).map_err(NoKeys::from)?;
-            Ok(block_on(read_groups(
-                &self.0.client,
-                &lists.team,
-                own,
-                now,
-            ))??)
-        })?;
+        let opens = self.opens_with(&lists.team, &person, now)?;
         let who = who(&lists.team, &list, now)?;
         let keys = self.asked(|| Ok(block_on(read_keys(&self.0.client, &who, &opens))??))?;
         // drop: a phone without the key waits a little longer, and the next reading or another computer gives it one

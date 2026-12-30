@@ -171,16 +171,6 @@ pub fn render_icon_to_rgba(
     )
     .ok()?;
 
-    // A wrong-looking tray icon is otherwise almost impossible to diagnose: it
-    // is a 36px image inside the menu bar, and every intermediate step reports
-    // success. `AZ_TRAY_ICON_DUMP=<dir>` writes the exact bitmap we hand the OS.
-    if let Ok(dir) = std::env::var("AZ_TRAY_ICON_DUMP") {
-        let path = format!("{dir}/tray-icon-{size_px}.png");
-        // Diagnostic dump only: a write failure here must never affect the
-        // icon actually being handed to the OS.
-        drop(std::fs::write(&path, &result.png_data));
-    }
-
     if result.rgba.is_empty() || result.pixel_width == 0 || result.pixel_height == 0 {
         return None;
     }

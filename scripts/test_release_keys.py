@@ -5,8 +5,10 @@
 """
 import argparse
 import json
+import os
 import pathlib
 import re
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -27,6 +29,14 @@ class Keys(unittest.TestCase):
         key = rk.release_key()
         self.assertEqual(rk.environment(given={}), {"AZCI_RELEASE_PUBLIC_KEY": key, "AZPROXY_RELEASE_PUBLIC_KEY": key})
         self.assertEqual(rk.environment(given={"AZCI_RELEASE_PUBLIC_KEY": key + "\n"})["AZCI_RELEASE_PUBLIC_KEY"], key)
+
+    def test_a_script_gets_the_key_alone_and_nothing_that_a_shell_has_to_run(self):
+        clean = {n: v for n, v in os.environ.items() if n not in rk.VARIABLES}
+        run = lambda env: subprocess.run([sys.executable, "-I", rk.__file__, "key"], capture_output=True, text=True, env=env)
+        said = run(clean)
+        self.assertEqual((said.returncode, said.stdout), (0, rk.release_key() + "\n"))
+        refused = run({**clean, rk.VARIABLES[0]: OTHER})
+        self.assertEqual((refused.returncode, refused.stdout), (1, ""), "a build that ships does not take the key of a test bed")
 
     def test_a_test_key_in_the_environment_stops_a_build_that_ships(self):
         for name in rk.VARIABLES:

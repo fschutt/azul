@@ -20,8 +20,9 @@ use azworkspace_core::{
     admin_model::MayMove,
     advanced::{AdvancedRow, AdvancedView, Dot},
     checks::Level,
-    dns_records,
+    dns_records::{self, Expected},
     half::{Need, Stand, Thing},
+    pages::UsedFor,
     zone_net::CheckSource,
 };
 
@@ -29,17 +30,19 @@ use crate::{
     ws::{Ask, DomainView, Lines, Ws},
     ws_actions::{current_domain, Act},
     ws_commands::{again, choice, copy, page_bar, row_dots, with_menu, BUSY},
-    ws_dns::{self, Row},
+    ws_dns,
     ws_half,
     ws_lines::{Line, Place},
-    ws_look::{self, button, card, code, code_block, controls, dot, field, frame_page, grey_dot, heading, idle_button, muted, plain, pressable, primary},
+    ws_look::{self, button, card, code, code_block, controls, dot, field, frame_page, grey_dot, heading, icon_button, idle_button, muted, plain, pressable, primary},
+    ws_nav::{Section, View},
+    ws_site::SiteAct,
     ws::Field,
     Manager,
 };
 
 /// The page of the open view: the list, or the names of one domain.
 pub(crate) fn page(m: &Manager, app: &RefAny, lines: &[Line]) -> Dom {
-    if m.ws.view() == crate::ws_nav::View::Names {
+    if m.ws.view() == View::Names {
         names(m, app)
     } else {
         list(m, app, lines)
@@ -65,13 +68,16 @@ fn list(m: &Manager, app: &RefAny, lines: &[Line]) -> Dom {
         let thing = Thing::Domain(domain.name.clone());
         let Some(stand) = ws.workspace.stand(&thing) else { continue };
         let (level, open) = level_of(lines, &domain.name);
-        let missing = domain.lines_to_have().iter().filter(|record| record.need == dns_records::Need::Required && record.state != dns_records::State::Found).count();
+        let mail = domain.lines_to_have();
+        let missing = mail.iter().filter(|record| record.need == dns_records::Need::Required && record.state != dns_records::State::Found).count();
         let tally = match &stand {
             // what it waits for stands below it
             Stand::Needs(_) | Stand::Behind(_) => None,
             Stand::Unused => Some(t("azworkspace-half-unused")),
             Stand::Settling => Some(t("azworkspace-half-reads-dns")),
             Stand::Asks(_) | Stand::Failed(_) => Some(t_args("azworkspace-domain-look", &[("count", Arg::from(missing.max(open)))])),
+            // whether the records of a website are there is seen at the website
+            Stand::Ready if open == 0 && mail.is_empty() => None,
             Stand::Ready if open == 0 => Some(t("azworkspace-domain-fine")),
             Stand::Ready => Some(t_args("azworkspace-domain-look", &[("count", Arg::from(open))])),
         };
@@ -85,6 +91,7 @@ fn list(m: &Manager, app: &RefAny, lines: &[Line]) -> Dom {
                     &format!("gap: 2px; flex-grow: 1; min-width: 0px; {}", ws_half::shade(&stand)),
                     [pieces::block("font-weight: bold; font-size: 15px;", pieces::text(domain.name.as_str()))]
                         .into_iter()
+                        .chain(uses(ws, &domain.name).map(|words| muted(&words)))
                         .chain(tally.map(|words| muted(&words)))
                         .chain([muted(&provider)])
                         .chain(crate::ws_buy_page::expiry_row(ws, &domain.name, index))
@@ -105,13 +112,21 @@ fn list(m: &Manager, app: &RefAny, lines: &[Line]) -> Dom {
     frame_page("workspace-page-domains", children)
 }
 
+/// What `domain` is used for, in one line: "Used for: Mail, www.example.org". `None`: nothing uses it yet.
+fn uses(ws: &Ws, domain: &str) -> Option<String> {
+    let mail = (!ws.workspace.lines_to_have(domain).is_empty()).then(|| t("azworkspace-section-mail"));
+    let uses: Vec<String> = mail.into_iter().chain(ws.workspace.websites_at(domain).into_iter().map(|page| page.address.clone())).collect();
+    (!uses.is_empty()).then(|| t_args("azworkspace-domain-uses", &[("uses", Arg::from(uses.join(", ")))]))
+}
+
 /// What can be done with a domain of the list without opening it.
 fn row_commands(ws: &Ws, name: &str) -> Commands<Act> {
-    let has_records = !ws.workspace.lines_to_have(name).is_empty();
+    let has_mail = !ws.workspace.lines_to_have(name).is_empty();
+    let has_records = !ws.workspace.records_to_have(name).is_empty();
     let of = |act: fn(String) -> Act| act(name.to_string());
     Commands::of(format!("workspace-domain-{name}"), name)
         .with(Command::new("workspace-domain-open", "azworkspace-domain-open", "open_in_new", of(Act::OpenDomain)))
-        .with_some(has_records.then(|| again("workspace-check-names", "azworkspace-adv-check", of(Act::CheckLines)).held_while(ws.running > 0, BUSY)))
+        .with_some(has_mail.then(|| again("workspace-check-names", "azworkspace-adv-check", of(Act::CheckLines)).held_while(ws.running > 0, BUSY)))
         .with_some(has_records.then(|| Command::new("workspace-copy-all", "azworkspace-adv-copy-all", "content_copy", of(Act::CopyAll))))
         .danger(remove(name))
 }
@@ -131,19 +146,20 @@ enum Way {
     Own,
 }
 
-/// What can be done on the page of a domain.
-fn page_commands(ws: &Ws, view: &DomainView, way: Way, has_records: bool) -> Commands<Act> {
+/// What can be done on the page of a domain. `has_mail`: there are records for the mail, which are the ones that are added and checked here. Those
+/// of a website are added at the website.
+fn page_commands(ws: &Ws, view: &DomainView, way: Way, has_mail: bool) -> Commands<Act> {
     let name = view.name.as_str();
     let of = |act: fn(String) -> Act| act(name.to_string());
     let list = Commands::of("workspace-names", name);
     let check = again("workspace-check-names", "azworkspace-adv-check", of(Act::CheckLines)).held_while(ws.running > 0, BUSY);
-    let list = match (way, has_records) {
+    let list = match (way, has_mail) {
         (Way::Connect, true) => list.main(connect(view)).sign(check),
-        (Way::Connect, false) => list.main(connect(view)),
         (Way::Own, true) => list.main(check),
         (Way::Key, true) => list.sign(check),
-        (Way::Own | Way::Key, false) => list,
+        (Way::Connect | Way::Own | Way::Key, false) => list,
     };
+    let has_records = !ws.workspace.records_to_have(name).is_empty();
     let copies = [
         Command::new("workspace-copy-all", "azworkspace-adv-copy-all", "content_copy", of(Act::CopyAll)),
         Command::new("workspace-copy-zone", "azworkspace-adv-copy-zone", "content_copy", of(Act::CopyZone)),
@@ -203,7 +219,9 @@ pub(crate) fn ago(at: u64) -> String {
 fn names(m: &Manager, app: &RefAny) -> Dom {
     match current_domain(&m.ws) {
         Some(domain) => {
-            let mut parts = names_of(m, app, &domain);
+            let mut parts = vec![controls(vec![icon_button(app, "azworkspace-view-domains", "arrow_back", "workspace-names-back", Act::BackToDomains)])];
+            parts.extend(used_for(&m.ws, app, &domain));
+            parts.extend(names_of(m, app, &domain));
             parts.extend(crate::ws_certificate::card_of(&m.ws, app, &domain));
             parts.extend(crate::ws_move_dns_sheets::card_of(&m.ws, app, &domain));
             parts.extend(crate::ws_zone_ui::card_of(&m.ws, app, &domain));
@@ -213,6 +231,37 @@ fn names(m: &Manager, app: &RefAny) -> Dom {
             "workspace-page-names",
             vec![muted(&t("azworkspace-domains-none")), button(app, "azworkspace-names-back", "workspace-names-back", Act::BackToDomains)],
         ),
+    }
+}
+
+/// "Used for": the mail and every website at `domain`, each a way to its page. `None`: nothing uses it yet, then its page offers the mail.
+fn used_for(ws: &Ws, app: &RefAny, domain: &str) -> Option<Dom> {
+    let websites = ws.workspace.websites_at(domain);
+    let has_mail = !ws.workspace.lines_to_have(domain).is_empty();
+    if !has_mail && websites.is_empty() {
+        return None;
+    }
+    let mut rows = vec![heading(&t("azworkspace-col-used-for"))];
+    if has_mail {
+        rows.push(ws_look::choice(app, "mail", &t("azworkspace-section-mail"), "workspace-names-mail", ws_half::page_act(ws, Section::Mail, View::Mail)));
+    }
+    for (index, page) in websites.into_iter().enumerate() {
+        let act = Act::Site(SiteAct::Open { page: page.id.clone(), view: View::Pages });
+        rows.push(ws_look::choice(app, "language", &page.address, &format!("workspace-names-website-{index}"), act));
+    }
+    if !has_mail {
+        rows.push(controls(vec![add_mail(ws, app, domain)]));
+    }
+    Some(card("workspace-names-used-for", rows))
+}
+
+/// The button that sets up mail at `domain`, or the server for it when there is none.
+fn add_mail(ws: &Ws, app: &RefAny, domain: &str) -> Dom {
+    if ws.workspace.first_mail_server().is_some() {
+        button(app, "azworkspace-half-use-for-mail", "workspace-names-use-for-mail", Act::Half(ws_half::HalfAct::MailAt(domain.to_string())))
+    } else {
+        let get = ws_half::HalfAct::Get { need: Need::MailServer, whom: vec![Thing::Domain(domain.to_string())] };
+        button(app, "azworkspace-half-get-mail-server", "workspace-names-add-server", Act::Half(get))
     }
 }
 
@@ -228,23 +277,27 @@ pub(crate) fn names_of(m: &Manager, app: &RefAny, domain: &str) -> Vec<Dom> {
             &fallback
         }
     };
+    let shown = shown(ws, domain);
+    // those of the mail stand first
     let records = ws.workspace.lines_to_have(domain);
+    let of_websites = shown.get(records.len()..).unwrap_or_default();
     // the answer of the last look has every line in it, also those that wait for the move of the mail: then the lines to have are shown
     let adv = view.adv.as_ref().filter(|_| ws.workspace.domain(domain).and_then(|d| d.mail_waits_at()).is_none());
     let mut children = vec![header(ws, app, view, &records)];
     children.extend(move_card(ws, app, domain));
-    if records.is_empty() {
-        let (words, add) = if ws.workspace.first_mail_server().is_some() {
-            ("azworkspace-half-no-mail-there", button(app, "azworkspace-half-use-for-mail", "workspace-names-use-for-mail", Act::Half(ws_half::HalfAct::MailAt(domain.to_string()))))
-        } else {
-            let get = ws_half::HalfAct::Get { need: Need::MailServer, whom: vec![Thing::Domain(domain.to_string())] };
-            ("azworkspace-names-no-lines", button(app, "azworkspace-half-get-mail-server", "workspace-names-add-server", Act::Half(get)))
-        };
-        children.push(card("workspace-names-empty", vec![plain(&t(words)), controls(vec![add])]));
+    if records.is_empty() && ws.workspace.websites_at(domain).is_empty() {
+        let words = if ws.workspace.first_mail_server().is_some() { "azworkspace-half-no-mail-there" } else { "azworkspace-names-no-lines" };
+        children.push(card("workspace-names-empty", vec![plain(&t(words)), controls(vec![add_mail(ws, app, domain)])]));
+    } else if shown.is_empty() {
+        // a website is there, and no server for it yet: "Used for" leads to it
     } else if view.advanced && view.lines == Lines::Zone {
-        let (text, hint) = match adv {
+        // the answer of the last look has the records of the mail only
+        let (text, hint) = match adv.filter(|_| of_websites.is_empty()) {
             Some(adv) => (adv.zone_text.clone(), t(&adv.zone_hint.key)),
-            None => (ws_dns::zone_file(domain, &records), t("azworkspace-adv-zone-hint")),
+            None => {
+                let all: Vec<Expected> = shown.iter().map(|line| line.record.clone()).collect();
+                (ws_dns::zone_file(domain, &all), t("azworkspace-adv-zone-hint"))
+            }
         };
         children.push(heading(&t("azworkspace-adv-zone")));
         children.push(muted(&hint));
@@ -252,15 +305,52 @@ pub(crate) fn names_of(m: &Manager, app: &RefAny, domain: &str) -> Vec<Dom> {
     } else if let (true, Some(adv)) = (view.advanced, adv) {
         children.push(adv_table(ws, app, adv));
         children.push(muted(&ws_look::say(&adv.summary)));
+        if !of_websites.is_empty() {
+            children.push(table(ws, app, domain, of_websites));
+        }
     } else {
-        children.push(table(ws, app, domain, &records));
+        children.push(table(ws, app, domain, &shown));
         children.extend(wrong_cards(app, domain, &records));
     }
     children
 }
 
-/// The card over the lines: who keeps the names, and how the lines get in.
-fn header(ws: &Ws, app: &RefAny, view: &DomainView, records: &[azworkspace_core::dns_records::Expected]) -> Dom {
+/// One line of the table.
+struct Shown {
+    /// Its number, by which it is copied.
+    index: usize,
+    /// "Mail", or the address of the website.
+    used_for: String,
+    record: Expected,
+    level: Level,
+    state: String,
+}
+
+/// The records of `domain`. How a record of the mail stands was read from DNS, and one of a website stands as its website does.
+fn shown(ws: &Ws, domain: &str) -> Vec<Shown> {
+    let all = ws.workspace.records_to_have(domain).into_iter().enumerate();
+    all.map(|(index, (used, record))| {
+        let of_website = match &used {
+            UsedFor::Mail => None,
+            UsedFor::Website(id) => ws.workspace.page(id),
+        };
+        let (used_for, level, state) = match of_website {
+            Some(page) => {
+                let (level, words) = ws.workspace.page_state(page, ws.today());
+                (page.address.clone(), level, ws_look::say(&words))
+            }
+            None => {
+                let (level, words) = ws_dns::judge(record.need, &record.state);
+                (t("azworkspace-section-mail"), level, t(words))
+            }
+        };
+        Shown { index, used_for, record, level, state }
+    })
+    .collect()
+}
+
+/// The card over the lines: who keeps the names, and how those of the mail get in.
+fn header(ws: &Ws, app: &RefAny, view: &DomainView, records: &[Expected]) -> Dom {
     let domain = view.name.as_str();
     let has_records = !records.is_empty();
     let provider = view.discovery.as_ref().and_then(|d| d.provider_name());
@@ -296,17 +386,19 @@ fn header(ws: &Ws, app: &RefAny, view: &DomainView, records: &[azworkspace_core:
             ));
         }
         children.push(page_bar(app, &page_commands(ws, view, Way::Own, has_records)));
-    } else if view.connect_offered() {
+    } else if view.connect_offered() && has_records {
         let name = provider.unwrap_or_default();
         children.push(heading(&t_args("azworkspace-who-title", &[("provider", Arg::from(name.as_str()))])));
         children.push(muted(&t_args("azworkspace-who-found", &[("provider", Arg::from(name.as_str()))])));
         children.push(page_bar(app, &page_commands(ws, view, Way::Connect, has_records)));
-    } else if let Some(preset) = crate::ws_cloudflare::native_preset(ws, view) {
+    } else if let Some(preset) = crate::ws_cloudflare::native_preset(ws, view).filter(|_| has_records) {
         // the app can write the lines at this company with a key the user pastes
         children.extend(crate::ws_cloudflare::card(ws, app, view, preset, records.len(), page_commands(ws, view, Way::Key, has_records)));
     } else {
         // the checklist: the normal page when the provider cannot add the lines; no error styling
-        children.push(heading(&t("azworkspace-checklist-title")));
+        if !ws.workspace.records_to_have(domain).is_empty() {
+            children.push(heading(&t("azworkspace-checklist-title")));
+        }
         if let Some(name) = &provider {
             children.push(muted(&t_args("azworkspace-who-at", &[("provider", Arg::from(name.as_str()))])));
         }
@@ -379,73 +471,77 @@ const COPY_COLUMN: &str = "width: 44px; flex-shrink: 0;";
 /// The column of the name of a line, with its Copy.
 const NAME_COLUMN: &str = "width: 210px; flex-shrink: 0;";
 
+/// The column that says what a line is for. It is there only when the domain is used for more than the mail.
+const USED_COLUMN: &str = "width: 130px; flex-shrink: 0; font-size: 12px;";
+
 /// The table: one row per line, with its state in words and a Copy.
-fn table(ws: &Ws, app: &RefAny, domain: &str, records: &[azworkspace_core::dns_records::Expected]) -> Dom {
-    let rows = ws_dns::rows(records);
+fn table(ws: &Ws, app: &RefAny, domain: &str, lines: &[Shown]) -> Dom {
+    let has_used_for = !ws.workspace.websites_at(domain).is_empty();
     let mut children = Vec::new();
     if !ws.phone {
-        children.push(
-            pieces::flex_row(
-                "gap: 10px; padding: 2px 10px; font-size: 11px; opacity: 0.7;",
-                vec![
-                    pieces::block("width: 160px; flex-shrink: 0;", pieces::text(t("azworkspace-col-name"))),
-                    pieces::block("width: 56px; flex-shrink: 0;", pieces::text(t("azworkspace-col-type"))),
-                    pieces::block("flex-grow: 1; min-width: 0px;", pieces::text(t("azworkspace-col-should"))),
-                    pieces::block("width: 120px; flex-shrink: 0;", pieces::text(t("azworkspace-col-state"))),
-                    pieces::block(COPY_COLUMN, Dom::create_div()),
-                ],
-            ),
-        );
+        let mut columns = vec![
+            pieces::block("width: 160px; flex-shrink: 0;", pieces::text(t("azworkspace-col-name"))),
+            pieces::block("width: 56px; flex-shrink: 0;", pieces::text(t("azworkspace-col-type"))),
+            pieces::block("flex-grow: 1; min-width: 0px;", pieces::text(t("azworkspace-col-should"))),
+            pieces::block("width: 120px; flex-shrink: 0;", pieces::text(t("azworkspace-col-state"))),
+            pieces::block(COPY_COLUMN, Dom::create_div()),
+        ];
+        if has_used_for {
+            columns.insert(0, pieces::block(USED_COLUMN, pieces::text(t("azworkspace-col-used-for"))));
+        }
+        children.push(pieces::flex_row("gap: 10px; padding: 2px 10px; font-size: 11px; opacity: 0.7;", columns));
     }
-    for (i, row) in rows.iter().enumerate() {
-        children.push(table_row(ws, app, domain, i, row));
+    for line in lines {
+        children.push(table_row(ws, app, domain, line, has_used_for));
     }
     pieces::column("gap: 6px;", children).with_id("workspace-names-table")
 }
 
-fn state_pill(row: &Row) -> Dom {
+fn state_pill(line: &Shown) -> Dom {
     pieces::flex_row(
         "gap: 6px;",
-        vec![dot(row.level), pieces::block("font-size: 12px;", pieces::text(t(row.state)))],
+        vec![dot(line.level), pieces::block("font-size: 12px;", pieces::text(line.state.as_str()))],
     )
 }
 
-fn table_row(ws: &Ws, app: &RefAny, domain: &str, index: usize, row: &Row) -> Dom {
-    let id = format!("workspace-row-{index}");
-    let copy = copy(app, &format!("{id}-copy"), Act::CopyRow(domain.to_string(), index));
+fn table_row(ws: &Ws, app: &RefAny, domain: &str, line: &Shown, has_used_for: bool) -> Dom {
+    let id = format!("workspace-row-{}", line.index);
+    let copy = copy(app, &format!("{id}-copy"), Act::CopyRow(domain.to_string(), line.index));
+    let record = &line.record;
+    let found = ws_dns::found(&record.state).map(|found| muted(&t_args("azworkspace-row-found", &[("value", Arg::from(found))])));
     let frame = "padding: 6px 10px; border: 1px solid rgba(127, 127, 127, 0.3); border-radius: 6px; min-width: 0px;";
     if ws.phone {
-        let found = row.found.as_deref().map(|f| muted(&t_args("azworkspace-row-found", &[("value", Arg::from(f))])));
         let mut inside = vec![
             pieces::flex_row(
                 "gap: 8px;",
                 vec![
-                    pieces::block("font-weight: bold; flex-grow: 1;", pieces::text(row.name.as_str())),
-                    pieces::block("font-size: 12px; opacity: 0.8;", pieces::text(row.kind)),
+                    pieces::block("font-weight: bold; flex-grow: 1;", pieces::text(record.name.as_str())),
+                    pieces::block("font-size: 12px; opacity: 0.8;", pieces::text(record.kind.label())),
                     copy,
                 ],
             ),
-            code(&row.value),
-            state_pill(row),
+            code(&record.value),
+            state_pill(line),
         ];
+        if has_used_for {
+            inside.insert(0, muted(&line.used_for));
+        }
         inside.extend(found);
         return pieces::column(&format!("gap: 4px; {frame}"), inside).with_id(id.as_str());
     }
-    let mut value = vec![code(&row.value)];
-    if let Some(found) = &row.found {
-        value.push(muted(&t_args("azworkspace-row-found", &[("value", Arg::from(found.as_str()))])));
+    let mut value = vec![code(&record.value)];
+    value.extend(found);
+    let mut columns = vec![
+        pieces::block("width: 160px; flex-shrink: 0; font-weight: bold; font-size: 13px;", pieces::text(record.name.as_str())),
+        pieces::block("width: 56px; flex-shrink: 0; font-size: 12px;", pieces::text(record.kind.label())),
+        pieces::column("flex-grow: 1; min-width: 0px; gap: 2px;", value),
+        pieces::block("width: 120px; flex-shrink: 0;", state_pill(line)),
+        pieces::block(COPY_COLUMN, copy),
+    ];
+    if has_used_for {
+        columns.insert(0, pieces::block(USED_COLUMN, pieces::text(line.used_for.as_str())));
     }
-    pieces::flex_row(
-        &format!("gap: 10px; {frame}"),
-        vec![
-            pieces::block("width: 160px; flex-shrink: 0; font-weight: bold; font-size: 13px;", pieces::text(row.name.as_str())),
-            pieces::block("width: 56px; flex-shrink: 0; font-size: 12px;", pieces::text(row.kind)),
-            pieces::column("flex-grow: 1; min-width: 0px; gap: 2px;", value),
-            pieces::block("width: 120px; flex-shrink: 0;", state_pill(row)),
-            pieces::block(COPY_COLUMN, copy),
-        ],
-    )
-    .with_id(id.as_str())
+    pieces::flex_row(&format!("gap: 10px; {frame}"), columns).with_id(id.as_str())
 }
 
 /// The mark of a row's dot.
@@ -539,12 +635,12 @@ fn adv_row(ws: &Ws, app: &RefAny, index: usize, row: &AdvancedRow) -> Dom {
 
 /// A card for every line that holds another value than ours: what it says now, what it should
 /// say, and the new line to copy. Nothing is deleted that we did not write.
-fn wrong_cards(app: &RefAny, domain: &str, records: &[azworkspace_core::dns_records::Expected]) -> Vec<Dom> {
+fn wrong_cards(app: &RefAny, domain: &str, records: &[Expected]) -> Vec<Dom> {
     records
         .iter()
         .enumerate()
         .filter_map(|(i, record)| match &record.state {
-            azworkspace_core::dns_records::State::Wrong(found) => Some((i, record, found)),
+            dns_records::State::Wrong(found) => Some((i, record, found)),
             _ => None,
         })
         .map(|(i, record, found)| {

@@ -85,7 +85,7 @@ fn the_caps_hold() {
 fn a_text_with_very_many_dashes_is_read_in_one_pass() {
     // Quadratic reading would take minutes here.
     let text = "-----BEGIN PGP\n".repeat(400_000) + SMALL;
-    let started = std::time::Instant::now();
+    let started = azul_storage::testing::Worked::new();
     assert_eq!(read(&text).unwrap().len(), 1);
     assert!(started.elapsed().as_secs() < 20);
 }

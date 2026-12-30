@@ -20,7 +20,7 @@
 //! ```
 
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeMap, BTreeSet},
     path::{Path, PathBuf},
     sync::{Arc, Mutex, PoisonError},
     time::Duration,
@@ -30,7 +30,8 @@ use azproxy::{home::Home, server_program::root_program};
 use azul_crypto::{rng::OsRng, sig::SigningKeys};
 use azul_storage::{keyring::KeyringStore, transport::Transport};
 use azworkspace_core::{
-    admin_model::{Id, Lock, Server, TakesOrders, Went},
+    access::{Holding, RefKind},
+    admin_model::{Id, KeyOpens, Lock, Server, TakesOrders, Went},
     installs::Program,
     mail_setup::MailOrders,
     metrics::gather,
@@ -44,7 +45,7 @@ use azworkspace_core::{
         relays::{Active, OldRelays},
         signers::{Digest, Role, Signers},
         watch::{self, Asks},
-        Around, Disk, Firewall, Known, NewKey, Opened, OtherFirewall, OwnedServer, Port, Processor, ProgramThere, Seen, ServerId, SignIn, Signs, Stay, Taken,
+        ways_in, Around, Disk, Firewall, Known, NewKey, Opened, OtherFirewall, OwnedServer, Port, Processor, ProgramThere, Seen, ServerId, SignIn, Signs, Stay, Taken,
     },
     signed_doc::{signing_keys, stored_signing_keys},
     signing_change::{self, SigningChange},
@@ -289,7 +290,7 @@ impl RealDoor {
         let name = if at.person.is_empty() { computer } else { format!("{}, {computer}", at.person) };
         let server = OwnedServer { ssh: at.ssh.as_ref(), target: &at.target, keys: &keys, name: &name, program: &fetch, limit: ORDER_TIME };
         let (kept, was, opened) = match at.orders {
-            TakesOrders::NotYet => (None, Lock::Open, Opens::Shell),
+            TakesOrders::NotYet => (None, Lock::Open, KeyOpens::Shell),
             TakesOrders::Yes { known, lock, opens } => (Some(known), lock, opens),
         };
         let before = || signing_change::keys_before(&KeyringKeys::new(self.keyring.clone()));
@@ -298,7 +299,7 @@ impl RealDoor {
             Err(words) => return not(words),
         };
         // a server that was set up anew has another id, and nobody locked it down
-        let (lock, opens) = if kept.is_some_and(|kept| kept.server == known.server) { (was, opened) } else { (Lock::Open, Opens::Shell) };
+        let (lock, opens) = if kept.is_some_and(|kept| kept.server == known.server) { (was, opened) } else { (Lock::Open, KeyOpens::Shell) };
         let has = match (&program, &self.home) {
             (ProgramThere::Newest, _) => Has::Newest,
             (ProgramThere::Old { says, why }, Some(_)) => Has::Old { says: says.clone(), why: why.clone() },
@@ -333,7 +334,7 @@ fn with_lock(orders: TakesOrders, change: impl FnOnce(Lock) -> Lock) -> TakesOrd
 }
 
 /// The same record with another word about the key.
-pub(crate) fn with_opens(orders: TakesOrders, opens: Opens) -> TakesOrders {
+pub(crate) fn with_opens(orders: TakesOrders, opens: KeyOpens) -> TakesOrders {
     match orders {
         TakesOrders::NotYet => TakesOrders::NotYet,
         TakesOrders::Yes { known, lock, opens: _ } => TakesOrders::Yes { known, lock, opens },
@@ -341,10 +342,18 @@ pub(crate) fn with_opens(orders: TakesOrders, opens: Opens) -> TakesOrders {
 }
 
 /// What the key opens, by this record.
-fn opens_of(orders: TakesOrders) -> Opens {
+fn opens_of(orders: TakesOrders) -> KeyOpens {
     match orders {
-        TakesOrders::NotYet => Opens::Shell,
+        TakesOrders::NotYet => KeyOpens::Shell,
         TakesOrders::Yes { opens, .. } => opens,
+    }
+}
+
+/// The same answer of a server that opened the shell for a script.
+fn for_a_script(came: Came<()>) -> Came<()> {
+    match &came.result {
+        Ok(()) => Came { orders: with_opens(came.orders, KeyOpens::ShellForAScript), ..came },
+        Err(_) => came,
     }
 }
 
@@ -425,7 +434,7 @@ impl Door for RealDoor {
         };
         let came = self.give(at, order).flat();
         match &came.result {
-            Ok(()) => Came { orders: with_opens(came.orders, opens), ..came },
+            Ok(()) => Came { orders: with_opens(came.orders, opens.into()), ..came },
             // it opens what it opened before, or will within some minutes
             Err(_) => came,
         }
@@ -628,17 +637,36 @@ impl Way {
         self.server.ask(|place| order(self.door.as_ref(), place))
     }
 
+    pub(crate) fn server(&self) -> &str {
+        &self.server.of.server
+    }
+
+    /// Writes down that the key opens a shell for a script, before the work with [`Way::script`] starts. When the app ends before the script does, the next
+    /// look at the server closes the shell ([`close_left_shell`]).
+    pub(crate) fn note_script(&self, ws: &mut Ws, out: &mut Vec<Effect>) {
+        let server = self.server();
+        let Some(entry) = ws.workspace.server_mut(server) else { return };
+        match opens_of(entry.orders) {
+            KeyOpens::Shell => return,
+            KeyOpens::OnlyOrders | KeyOpens::ShellForAScript => {}
+        }
+        entry.orders = with_opens(entry.orders, KeyOpens::ShellForAScript);
+        ws.ssh_ui.shells.insert(server.to_string(), OpenShell::InUse);
+        out.push(Effect::Save);
+    }
+
     /// Sends a script to the server, for a part of the app that has no order for its work yet. When the key opens only orders it opens a shell until the
-    /// script is done.
+    /// script is done. [`Way::note_script`] comes before this work.
     pub(crate) fn script<T>(&self, script: impl FnOnce(&dyn SshTransport, &Target) -> Outcome<T>) -> Outcome<T> {
         let (ssh, target, opens) = {
             let place = self.server.place.lock().unwrap_or_else(PoisonError::into_inner);
             (place.ssh.clone(), place.target.clone(), opens_of(place.orders))
         };
         match opens {
-            Opens::Shell => script(ssh.as_ref(), &target),
-            Opens::OnlyOrders => {
-                self.give(|door, at| door.key_opens(at, Opens::Shell))?;
+            KeyOpens::Shell => script(ssh.as_ref(), &target),
+            // whether a script of before left it open is not known, and to open it twice is no harm
+            KeyOpens::OnlyOrders | KeyOpens::ShellForAScript => {
+                self.give(|door, at| for_a_script(door.key_opens(at, Opens::Shell)))?;
                 let result = script(ssh.as_ref(), &target);
                 let closed = self.give(|door, at| door.key_opens(at, Opens::OnlyOrders));
                 result.and_then(|result| closed.map(|()| result))
@@ -770,8 +798,60 @@ pub(crate) fn lock_noted(ws: &Ws, server: &str) -> Lock {
 }
 
 /// What the SSH key of this computer opens on `server`, as this computer heard it last.
-pub(crate) fn opens_noted(ws: &Ws, server: &str) -> Opens {
-    ws.workspace.server(server).map_or(Opens::Shell, |server| opens_of(server.orders))
+pub(crate) fn opens_noted(ws: &Ws, server: &str) -> KeyOpens {
+    ws.workspace.server(server).map_or(KeyOpens::Shell, |server| opens_of(server.orders))
+}
+
+/// A shell that was opened for a script, in this run of the app.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum OpenShell {
+    /// The script is at work.
+    InUse,
+    /// The app tried to close it by itself. It does not try that every minute: the server refused or did not answer, and the page of the server says so.
+    Tried,
+}
+
+/// The script that [`Way::note_script`] was called for ended, or never began.
+pub(crate) fn script_ended(ws: &mut Ws, server: &str) {
+    ws.ssh_ui.shells.remove(server);
+}
+
+/// The work that [`close_left_shell`] gave was dropped before it began, for example because the person signed out: the app may try it again.
+pub(crate) fn never_closed(shells: &mut BTreeMap<String, OpenShell>, job: &LockJob) {
+    match job {
+        LockJob::KeyOpens { of, opens: Opens::OnlyOrders, by: By::App, .. } if shells.get(&of.server) == Some(&OpenShell::Tried) => _ = shells.remove(&of.server),
+        LockJob::KeyOpens { .. } | LockJob::Look { .. } | LockJob::Down { .. } | LockJob::Open { .. } | LockJob::TakeOut { .. } => {}
+    }
+}
+
+/// Who looks at a server.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Looks {
+    /// A person, on its page.
+    Person,
+    /// The app, once a minute. It asks nobody for a key.
+    App,
+}
+
+/// The work after a look that closes a shell which a script left open: the app ended before the script did, or the server did not answer when the shell was
+/// to be closed.
+///
+/// The app by itself closes none while other work runs: a person can have started an install a moment ago, and it needs the shell. The next look comes a
+/// minute later.
+pub(crate) fn close_left_shell(ws: &mut Ws, server: &str, looks: Looks) -> Option<WsJob> {
+    match opens_noted(ws, server) {
+        KeyOpens::ShellForAScript => {}
+        KeyOpens::Shell | KeyOpens::OnlyOrders => return None,
+    }
+    let way = match (looks, ws.ssh_ui.shells.get(server)) {
+        (_, Some(OpenShell::InUse)) | (Looks::App, Some(OpenShell::Tried)) => return None,
+        (Looks::App, None) if ws.running > 0 => return None,
+        (Looks::Person, Some(OpenShell::Tried) | None) => Way::to(ws, server)?,
+        (Looks::App, None) => Way::quiet(ws, server)?,
+    };
+    ws.ssh_ui.shells.insert(server.to_string(), OpenShell::Tried);
+    let at = way.server.place.lock().unwrap_or_else(PoisonError::into_inner).clone();
+    Some(job_of(LockJob::KeyOpens { of: way.server.of.clone(), at, door: way.door, opens: Opens::OnlyOrders, by: By::App, then: Then::Nothing }))
 }
 
 /// Whether nothing that this app does with `server` needs a script, so that its key needs no shell there.
@@ -795,8 +875,9 @@ fn key_opens(ws: &Ws, server: &str, opens: Opens, by: By, then: Then) -> Option<
 /// Starts `then`, which sends scripts to `server`, after its key opens a shell again.
 pub(crate) fn with_scripts(ws: &mut Ws, server: &str, then: Then, out: &mut Vec<Effect>) {
     match opens_noted(ws, server) {
-        Opens::Shell => go_on_with(ws, server, then, out),
-        Opens::OnlyOrders => press_opens(ws, server, Opens::Shell, By::App, then, out),
+        KeyOpens::Shell => go_on_with(ws, server, then, out),
+        // the shell of a script closes again, and what follows here is longer
+        KeyOpens::OnlyOrders | KeyOpens::ShellForAScript => press_opens(ws, server, Opens::Shell, By::App, then, out),
     }
 }
 
@@ -1005,9 +1086,17 @@ pub(crate) fn keep(ws: &mut Ws, of: &Whose, orders: TakesOrders, met: Met) -> Op
     Some(name)
 }
 
+fn keep_signers(ws: &mut Ws, server: &str, signers: Signers) {
+    let me = ws.actor();
+    if ws.workspace.person(&me).is_some() {
+        ways_in::note_own(&mut ws.workspace.access, server, &signers, &me);
+    }
+    ws.ssh_ui.signers.insert(server.to_string(), signers);
+}
+
 fn keep_says(ws: &mut Ws, server: &str, name: &str, says: Says) {
     let Says { signers, program, disk } = says;
-    ws.ssh_ui.signers.insert(server.to_string(), signers);
+    keep_signers(ws, server, signers);
     let old = &mut ws.ssh_ui.old_programs;
     match program {
         Has::Newest => {
@@ -1050,13 +1139,15 @@ pub(crate) enum Learned {
     More,
 }
 
-/// The servers that take orders, how each is locked and what the SSH key opens there, and which of them know the key of this computer.
-fn who_takes_orders(ws: &Ws) -> (Vec<Option<(ServerId, Lock, Opens)>>, SigningChange) {
+/// The servers that take orders, how each is locked and what the SSH key opens there, which of them know the key of this computer, and whose keys may give
+/// orders.
+fn who_takes_orders(ws: &Ws) -> (Vec<Option<(ServerId, Lock, KeyOpens)>>, SigningChange, Vec<Holding>) {
     let of = |server: &Server| match server.orders {
         TakesOrders::Yes { known, lock, opens } => Some((known.server, lock, opens)),
         TakesOrders::NotYet => None,
     };
-    (ws.workspace.servers.iter().map(of).collect(), ws.workspace.signing.clone())
+    let keys = ws.workspace.access.holdings.iter().filter(|held| held.item.kind == RefKind::OrderKey).cloned().collect();
+    (ws.workspace.servers.iter().map(of).collect(), ws.workspace.signing.clone(), keys)
 }
 
 /// Keeps what a look heard of servers.
@@ -1203,7 +1294,7 @@ pub(crate) fn apply(ws: &mut Ws, answer: LockAnswer) -> Next {
                         Then::Programs(_) | Then::Adopt => true,
                         Then::Nothing | Then::Mail => false,
                     };
-                    if !is_for_scripts && opens_noted(ws, &server) == Opens::Shell && runs_without_scripts(ws, &server) {
+                    if !is_for_scripts && opens_noted(ws, &server) == KeyOpens::Shell && runs_without_scripts(ws, &server) {
                         next.jobs.extend(key_opens(ws, &server, Opens::OnlyOrders, By::App, then));
                     } else {
                         next.jobs.extend(jobs_after(ws, &server, then));
@@ -1249,7 +1340,7 @@ pub(crate) fn apply(ws: &mut Ws, answer: LockAnswer) -> Next {
             };
             let (went, words) = match came.result {
                 Ok(signers) => {
-                    ws.ssh_ui.signers.insert(of.server.clone(), signers);
+                    keep_signers(ws, &of.server, signers);
                     (Went::Well, Words::new("azworkspace-signers-out").arg("name", key).arg("server", &name))
                 }
                 Err(words) => (Went::Wrong, words),

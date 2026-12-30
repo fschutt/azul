@@ -6,11 +6,11 @@ use azlin_chain::{NotFresh, PinVerdict, TeamHead};
 use azlin_guest_proof::testkit::{answer, device, invitation, member, Company, Servers, A_WEEK};
 use azlin_guest_proof::{compare, NoProof, OwnRoot, WhoIsWrong};
 use azlin_known::{Read, Why};
-use azlin_seams::{ChainSeq, Stamp};
+use azlin_seams::{ChainSeq, Epoch, Stamp};
 use azlin_space_log::Writer;
 use azlin_spaces::{Belongs, DueReason, OtherTeam, Stood};
-use azlin_teamlog::rows::{Row, RowId, TeamRows};
-use azlin_teamlog::{DecodedEntry, DeviceState, MemberState, Op, Role, Signer};
+use azlin_teamlog::rows::{seal_id, KeyIs, MemberKeyRow, Row, RowId, TeamRows};
+use azlin_teamlog::{Away, DecodedEntry, DeviceState, LogMoment, MemberState, Op, Role, Signer};
 use azlin_wire::verbs::TeamEntry;
 
 use common::*;
@@ -211,6 +211,160 @@ fn nobody_comes_back_under_the_same_number() {
     assert_eq!(right, OwnRoot::Right);
 }
 
+/// Carol's laptop is stolen, and her company suspends her. A week later she has it back and is let in again. What was
+/// signed with it in that week counts for nobody, also after her return.
+#[test]
+fn what_he_signed_while_suspended_counts_for_nobody() {
+    let servers = Servers::default();
+    let ours = Company::new(1);
+    let mut theirs = Company::new(2);
+    theirs.lets_in(1, 3, Role::Member, &[]);
+    let mut folder = Folder::of(&ours);
+    folder.lets_in_guest(&ours, &theirs, 3);
+    let at = folder.place(&ours);
+    let logs = [ours.state()];
+    let mut anna = Phone::of(&servers, &theirs);
+    let says = |anna: &Phone, log, now| {
+        let author = guest(&theirs, 3, log);
+        let says = folder.writer(&logs, &[&anna.knows], &author, &at, now);
+        says.and_then(|writer| Read::Known(may(&Read::Known(writer), &author)))
+    };
+    let working = theirs.place().seq;
+    let mut company = theirs.clone();
+    company.adds(1, &[], Op::MemberSuspend { member: member(3) });
+    let without = company.place().seq;
+    anna.asks(&company, &whose(3)).expect("a right answer");
+    assert_is_out(&anna, 3);
+    let stolen = company.now();
+    assert_eq!(says(&anna, without, stolen), Read::Known(false));
+    assert_eq!(says(&anna, working, stolen), Read::Known(true));
+
+    company.waits(A_WEEK);
+    let thief = company.now();
+    company.adds(1, &[], Op::MemberResume { member: member(3) });
+    let ordered = company.place().seq;
+    // Whoever ordered it has no passkey, so it counts a day later.
+    anna.asks(&company, &whose(3)).expect("a right answer");
+    assert_is_out(&anna, 3);
+    company.waits(A_WEEK);
+    company.makes_group(9, None);
+    let back = company.place().seq;
+    anna.asks(&company, &whose(3)).expect("she is back");
+    let now = company.now();
+    assert_eq!(anna.knows.member(&member(3)), Read::Known(Belongs::Yes));
+    assert_eq!(says(&anna, back, now), Read::Known(true));
+    assert_eq!(says(&anna, working, now), Read::Known(true));
+    // The member list of the folder is from before all this, so it does not say on which day these were signed.
+    let not_known = Read::NotKnown(Why::NoAnswer);
+    assert_eq!(says(&anna, without, now), not_known);
+    assert_eq!(says(&anna, ordered, now), not_known);
+    // An entry of a list has the time of the servers, and that says it.
+    let by_time = |time| anna.knows.at_time(&device(3), &member(3), time);
+    assert!(matches!(by_time(thief), Read::Known(Stood::Out { .. })));
+    assert!(matches!(by_time(stolen), Read::Known(Stood::Is(_))));
+    assert!(matches!(by_time(now), Read::Known(Stood::Is(_))));
+}
+
+/// An administrator was suspended and came back. The servers show an invitation that his laptop signed in between.
+#[test]
+fn whom_a_suspended_administrator_brought_in_stays_out_after_his_return() {
+    let servers = Servers::default();
+    let mut theirs = Company::new(2);
+    theirs.lets_in(1, 4, Role::Member, &[]);
+    theirs.gets_role(4, Role::Admin);
+    theirs.adds(1, &[], Op::MemberSuspend { member: member(4) });
+    theirs.waits(A_WEEK);
+    let mut entries: Vec<TeamEntry> = theirs.entries().cloned().collect();
+    let (place, mallory) = brings_in(&theirs, 4, 5);
+    entries.extend(mallory.entries);
+    let dave = |row: &Row| matches!(row, Row::Member(row) if row.id == member(4));
+    let rows = theirs.each_row().into_iter().chain(mallory.rows);
+    let mut rows: Vec<Row> = rows.collect();
+    let found = rows.iter_mut().find(|row| dave(row));
+    let Some(Row::Member(row)) = found else {
+        panic!("a row");
+    };
+    let from = LogMoment {
+        place: row.out_from.take().expect("he is suspended"),
+        at: row.out_at.take().expect("he is suspended"),
+    };
+    let to = LogMoment {
+        place: mallory.head.seq,
+        at: theirs.now(),
+    };
+    row.away.push(Away { from, to });
+    row.state = MemberState::Active;
+    let tree = TeamRows::of(rows).expect("a tree");
+    let mut says = theirs.head_with(tree.root());
+    says.place = mallory.head;
+    let proof = answer(entries, &tree, &people(&[1, 4, 5]));
+    let mut anna = Phone::of(&servers, &theirs);
+    let refused = anna.takes(&whose(5), &servers.sign(says), &proof, theirs.now());
+    assert_eq!(refused, Err(NoProof::SignerWasOut { place }));
+}
+
+/// Somebody who is suspended comes back, and later he is suspended again and removed. Each answer goes on from the one
+/// before, and an answer that was late on its way does not change what is known.
+#[test]
+fn a_person_who_came_back_is_no_false_history() {
+    let servers = Servers::default();
+    let mut theirs = Company::new(2);
+    theirs.lets_in(1, 3, Role::Member, &[]);
+    let mut anna = Phone::of(&servers, &theirs);
+    anna.asks(&theirs, &whose(3)).expect("she is there");
+    for _ in 0..2 {
+        theirs.adds(1, &[], Op::MemberSuspend { member: member(3) });
+        anna.asks(&theirs, &whose(3)).expect("a right answer");
+        assert_is_out(&anna, 3);
+        theirs.adds(1, &[], Op::MemberResume { member: member(3) });
+        theirs.waits(A_WEEK);
+        anna.asks(&theirs, &whose(3)).expect("she is back");
+        assert_eq!(anna.knows.member(&member(3)), Read::Known(Belongs::Yes));
+    }
+    theirs.adds(1, &[], Op::MemberSuspend { member: member(3) });
+    anna.asks(&theirs, &whose(3)).expect("a right answer");
+    theirs.takes_out(3);
+    anna.asks(&theirs, &whose(3)).expect("a right answer");
+    assert_is_out(&anna, 3);
+    // Somebody who has seen none of this takes the newest answer as well.
+    let mut bob = Phone::of(&servers, &theirs);
+    bob.asks(&theirs, &whose(3)).expect("a right answer");
+    assert_is_out(&bob, 3);
+}
+
+/// The servers sign a head in which Carol is there and was never suspended. Then what a thief signed would count.
+#[test]
+fn a_newer_row_that_forgets_a_suspension_is_refused() {
+    let servers = Servers::default();
+    let mut theirs = Company::new(2);
+    theirs.lets_in(1, 3, Role::Member, &[]);
+    theirs.adds(1, &[], Op::MemberSuspend { member: member(3) });
+    let mut early = Phone::of(&servers, &theirs);
+    early.asks(&theirs, &whose(3)).expect("a right answer");
+    theirs.adds(1, &[], Op::MemberResume { member: member(3) });
+    theirs.waits(A_WEEK);
+    let mut late = Phone::of(&servers, &theirs);
+    late.asks(&theirs, &whose(3)).expect("she is back");
+    theirs.waits(MINUTE);
+    let entries: Vec<TeamEntry> = theirs.entries().cloned().collect();
+    let without_it = |row: Row| match row {
+        Row::Member(mut row) if row.id == member(3) => {
+            assert_eq!(row.away.len(), 1);
+            row.away.clear();
+            Row::Member(row)
+        }
+        other => other,
+    };
+    let rows = theirs.each_row().into_iter().map(without_it);
+    let tree = TeamRows::of(rows).expect("a tree");
+    let proof = answer(entries, &tree, &people(&[1, 3]));
+    let head = servers.sign(theirs.head_with(tree.root()));
+    for phone in [&mut early, &mut late] {
+        let refused = phone.takes(&whose(3), &head, &proof, theirs.now());
+        assert_eq!(refused, Err(NoProof::CameBack));
+    }
+}
+
 /// The servers let an entry come at a later time than the head that covers it. Orders that wait for two days would
 /// count at once with such a time.
 #[test]
@@ -312,6 +466,12 @@ fn brings_in(company: &Company, by: u8, n: u8) -> (ChainSeq, Forged) {
             ends: None,
             out_from: None,
             out_at: None,
+            away: Vec::new(),
+            key: Some(MemberKeyRow {
+                from: second,
+                id: seal_id(&company.member_keys(n, Epoch::FIRST)),
+                state: KeyIs::Good,
+            }),
         }),
         Row::Device(azlin_teamlog::rows::DeviceRow {
             id: device(n),
@@ -466,17 +626,18 @@ fn a_device_that_was_taken_out_in_its_hold_never_counts() {
     let came = theirs.place().seq;
     let mut anna = Phone::of(&servers, &theirs);
     anna.asks(&theirs, &whose(33)).expect("a right answer");
+    let time = theirs.now();
     let stood = |phone: &Phone, now| {
         let at = azlin_spaces::Moment {
             place: came,
-            time: theirs.now(),
+            time,
             now,
         };
         phone.knows.device(&device(33), &member(3), &at)
     };
     let hold = theirs.settled().device(&device(33)).expect("a device").hold;
     let until = hold.expect("without a passkey it waits");
-    let waits = stood(&anna, theirs.now());
+    let waits = stood(&anna, time);
     assert_eq!(waits, Read::Known(Stood::NotYet { until }));
 
     let mut company = theirs.clone();
@@ -486,7 +647,12 @@ fn a_device_that_was_taken_out_in_its_hold_never_counts() {
     let long_after = Stamp::from_secs(until.as_secs() + A_WEEK);
     let gone = stood(&bob, long_after);
     assert!(matches!(gone, Read::Known(Stood::Out { .. })), "{gone:?}");
-    // And one that nobody took out counts from the end of its hold on.
+    // Anna's phone was told on the first day that it waits. A week later that says no more whether somebody took it out.
+    let old = stood(&anna, long_after);
+    assert!(matches!(old, Read::NotKnown(_)), "{old:?}");
+    // One that nobody took out counts from the end of its hold on, once the servers have said so.
+    theirs.waits(A_WEEK);
+    anna.asks(&theirs, &whose(33)).expect("a right answer");
     let there = stood(&anna, long_after);
     assert!(matches!(there, Read::Known(Stood::Is(_))), "{there:?}");
 }

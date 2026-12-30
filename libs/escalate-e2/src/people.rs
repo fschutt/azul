@@ -1,12 +1,11 @@
 //! People and what they hold: devices, a paper with a code, cards of contacts, passkeys. All keys are real
 //! ones, made from a number.
 
-use azlin_keys::member::KeyBundle;
 use azlin_keys::strong::recovery::{
     combine, split, ContactShare, ContactsSecret, StrongCode, WayForm, WayKeys as OpenedWay,
     WayOwner,
 };
-use azlin_keys::strong::{sign_of, StrongKeys, STRONG_SUITE};
+use azlin_keys::strong::{sign_of, KeyBundle, StrongKeys, STRONG_SUITE};
 use azlin_keys::SeededEntropy;
 use azlin_regbase::{
     new_key_suite, CosignedBy, PasskeyDocument, PasskeyId, PasskeyProof, PasskeySignature,

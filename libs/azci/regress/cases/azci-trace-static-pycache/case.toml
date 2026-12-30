@@ -13,16 +13,16 @@ cd repo
 git init -q
 git config user.email regress@example.invalid
 git config user.name regress
-cp {case}/*.yml . 2>/dev/null || true
-cp -R {case}/scripts scripts
+cp "$AZCI_CASE"/*.yml . 2>/dev/null || true
+cp -R "$AZCI_CASE"/scripts scripts
 echo seed > seed.txt
 git add -A
 git commit -q -m seed
 '''
 command = '''
 cd repo
-"$AZCI_BIN" trace static {case}/steps.txt -j 2 2>&1
-n=$("$AZCI_BIN" trace static {case}/steps.txt -j 2 --ignore __pycache__ 2>&1 | grep -c "again: step" || true)
+"$AZCI_BIN" trace static "$AZCI_CASE"/steps.txt -j 2 2>&1
+n=$("$AZCI_BIN" trace static "$AZCI_CASE"/steps.txt -j 2 --ignore __pycache__ 2>&1 | grep -c "again: step" || true)
 echo "MEASURE again_ignored ${n:-0}"
 '''
 timeout = 120

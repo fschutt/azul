@@ -445,14 +445,15 @@ impl SshTransport for RusshSsh {
         // a command that ended without a status was cut by the connection
         let Some(code) = finished.code else { return Err(classify_ssh_failure("Connection closed by remote host", target)) };
         let kex = seen.lock().unwrap_or_else(PoisonError::into_inner).kex.take();
-        Ok(Output {
+        Output {
             code: i32::try_from(code).unwrap_or(255),
             stdout: plain_lines(&String::from_utf8_lossy(&finished.stdout)),
             stderr: plain_lines(&String::from_utf8_lossy(&finished.stderr)),
             truncated: finished.truncated,
             kex,
             let_in: if self.password.is_some() { LetIn::NotSaid } else { LetIn::OnlyKey },
-        })
+        }
+        .of_script(target)
     }
 
     fn start(&self, target: &Target, command: Command, input: Zeroizing<Vec<u8>>, timeout: Duration) -> Reached<Words> {

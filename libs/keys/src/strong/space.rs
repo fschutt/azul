@@ -23,16 +23,15 @@ use azul_crypto::policy::Policy;
 
 pub use super::ctx::{KeyWrap, WrapName};
 pub use super::ring::{Opened, WrapFailed};
-pub use crate::space::{DedupChoice, SpaceKey};
+pub use super::space_key::{DedupChoice, SpaceKey};
 
 use super::ring::{open_all, Named};
-use super::{kem_of, unseal, wrap, Ctx, Holds, Signer, StrongError, Target};
+use super::{unseal, wrap, Ctx, Holds, KeyError, Signer, StrongError, Target};
 use crate::ids::{Epoch, KeyId, SpaceId};
-use crate::member::KeyError;
 use crate::seam::Entropy;
 
 /// The longest envelope with one wrapped key that azlin/1 carries, in bytes. A key of a space makes about
-/// 6.6 KB, the public key of a file request ([`request`](super::request)) about 8.3 KB.
+/// 6.6 KB.
 ///
 /// Caller: the test that `azlin-wire` has the same number.
 pub const ENVELOPE_MOST: usize = 10 * 1024;
@@ -99,6 +98,25 @@ pub fn next_space_key(newest: &SpaceKey, chunks: DedupChoice, ent: &mut dyn Entr
     SpaceKey::generate(newest.space(), epoch, chunks, Some(newest), ent).map_err(StrongError::Key)
 }
 
+/// Makes the key after the one that the list names, for somebody who does not have that one and never gets it.
+///
+/// *Example.* In "Plans" newcomers do not read what is older. Its only manager has left, and Bob, who never was in the space, is
+/// named as the new one. Key 7 is not for him, and nobody but him may make key 8. He takes the number from the list and draws the
+/// rest, also the key of the pieces of files: each file goes up once more with its next change.
+///
+/// Such a key has no link to the one before it ([`OlderKey::Unlinked`]). So it is only for a space in which there would be none
+/// anyway. In every other one the older files would be closed for whoever comes later, and the caller has to refuse it.
+///
+/// # Errors
+///
+/// `Key(NotNextEpoch)`: the largest number is used up. `Key(Entropy)`.
+///
+/// Caller: KEYS-IN.
+pub fn next_key_without_older(newest: &NamedSpaceKey, ent: &mut dyn Entropy) -> Result<SpaceKey, StrongError> {
+    let epoch = newest.epoch.next().ok_or(StrongError::Key(KeyError::NotNextEpoch))?;
+    SpaceKey::all_fresh(&newest.space, epoch, ent).map_err(StrongError::Key)
+}
+
 /// A space as its list has it now, or as it will be with the entry that is just made.
 ///
 /// Caller: [`make_missing`].
@@ -159,7 +177,7 @@ pub fn make_missing(
             if older.space() != key.space() {
                 return Err(StrongError::Key(KeyError::WrongSpace));
             }
-            let (to, _) = kem_of(&key.chain_secret())?;
+            let (to, _) = key.link_key()?;
             let name = WrapName::Older { epoch: older.epoch, to: KeyId::of_kem(&to) };
             if !stored.contains(&name) {
                 let ctx = NamedSpaceKey::of(older).ctx(&name);
@@ -202,8 +220,7 @@ impl Named for NamedSpaceKey {
     }
 
     fn opens_links(key: &SpaceKey) -> Result<KemSecret, StrongError> {
-        let (_, secret) = kem_of(&key.chain_secret())?;
-        Ok(secret)
+        key.link_key().map(|(_, secret)| secret)
     }
 }
 

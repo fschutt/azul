@@ -14,7 +14,7 @@
 //! ([`StrongEnvelope::check`]). Whoever opens one compares the key inside with the one that the signed log or list
 //! names. So nobody has to ask whether the device that made it is still in the log.
 //!
-//! The keys come from the seeds that a member already has (`KeyBundle`), so there is no second secret to store: the
+//! The keys come from the seeds that a member already has ([`KeyBundle`]), so there is no second secret to store: the
 //! Ed25519 key is made from the signing seed, and the seed of ML-DSA-87 and that of the KEM are derived from the
 //! seeds under contexts of their own. A strong public key ([`StrongPublic`]) has 4,291 bytes.
 //!
@@ -42,27 +42,26 @@ use azul_crypto::sig::{self, sig_public_len, Reason, SigSet, SigningKeys, Verdic
 use azul_crypto::{KeyId as AzxKeyId, SuiteId};
 use zeroize::Zeroizing;
 
-use crate::envelope::RecipientSecret;
 use crate::error::EntropyError;
 use crate::ids::{DeviceId, KeyId};
-use crate::recovery::RecoveryError;
 use crate::seam::Entropy;
 use crate::secret::Secret;
 use crate::sign::SignKeypair;
+use recovery::RecoveryError;
 
+pub use bundle::{KeyBundle, KeyError};
 pub use ctx::{Ctx, Holds, KeyWrap, WrapName};
-/// The seeds of a person or a device, and why a key was refused.
-pub use crate::member::{KeyBundle, KeyError};
 
+mod bundle;
 pub mod check;
 mod ctx;
 pub mod hierarchy;
 pub mod names;
 pub mod person;
 pub mod recovery;
-pub mod request;
 mod ring;
 pub mod space;
+mod space_key;
 
 /// The suite of the strong lane: P-384 and ML-KEM-1024 to seal, Ed25519 and ML-DSA-87 to sign.
 ///
@@ -74,7 +73,7 @@ pub const STRONG_SUITE: SuiteId = SUITE_STRONG_1024;
 /// Caller: `wrap`, `open`.
 pub const STRONG_ENVELOPE_DOMAIN: &str = "azlin-strong-envelope-v1";
 
-/// The KDF context of the KEM seed of a member: over the X25519 secret and the ML-KEM seed.
+/// The KDF context of the KEM seed: over the seeds that are for the key that opens.
 const KEM_SEED_CONTEXT: &str = "azlin 2026-12 strong kem seed v1";
 
 /// The KDF context of the ML-DSA-87 seed: over the Ed25519 seed.
@@ -230,16 +229,12 @@ impl Rng for EntropyRng<'_> {
 // Keys
 // ---------------------------------------------------------------------------------------------
 
-/// The KEM key pair of suite 3 that the seeds of a recipient name: the X25519 secret and, when
-/// the recipient has one, the 64-byte ML-KEM seed. The same seeds give the same pair on every
-/// machine. A group key has no ML-KEM seed, a member key has.
-///
-/// Caller: `StrongKeys::from_bundle`, INT-S15-1 (a group's strong key).
-pub fn kem_of(me: &RecipientSecret) -> Result<(KemPublic, KemSecret), StrongError> {
+/// The KEM key pair of suite 3 that these seeds give, one after the other. The same seeds give the same pair on every
+/// machine.
+fn kem_of(seeds: &[&[u8]]) -> Result<(KemPublic, KemSecret), StrongError> {
     let mut derive = Blake3Derive::new(KEM_SEED_CONTEXT);
-    derive.update(me.kx().expose());
-    if let Some(pq) = me.pq_seed_bytes() {
-        derive.update(pq.expose());
+    for seed in seeds {
+        derive.update(seed);
     }
     let seed = derive.finish();
     kem_keygen_from_seed(STRONG_SUITE, &seed).map_err(StrongError::Crypto)
@@ -318,16 +313,19 @@ impl StrongKeys {
     ///
     /// Caller: INT-S15-1.
     pub fn from_bundle(bundle: &KeyBundle) -> Result<StrongKeys, StrongError> {
-        let (_, kem) = kem_of(&bundle.recipient_secret())?;
+        let (_, kem) = kem_of(&bundle.kem_seeds())?;
         let sign = sign_of(&bundle.signer())?;
         Ok(StrongKeys { kem, sign })
     }
 
-    /// The strong keys of these seeds: the signing seed, the X25519 secret and the ML-KEM seed.
+    /// The strong keys of these seeds: the one that signs, and the one or two from which the key that opens is made.
     ///
     /// Caller: INT-S15-1, the tests.
     pub fn from_seeds(sign: &Secret<32>, kx: &Secret<32>, pq: Option<&Secret<64>>) -> Result<StrongKeys, StrongError> {
-        let (_, kem) = kem_of(&RecipientSecret::new(kx, pq))?;
+        let (_, kem) = match pq {
+            Some(pq) => kem_of(&[kx.expose(), pq.expose()])?,
+            None => kem_of(&[kx.expose()])?,
+        };
         let sign = sign_of(&SignKeypair::from_seed(sign))?;
         Ok(StrongKeys { kem, sign })
     }
@@ -631,8 +629,12 @@ mod strong_test;
 mod hierarchy_test;
 
 #[cfg(test)]
-#[path = "guard_test.rs"]
-mod guard_test;
+#[path = "bundle_test.rs"]
+mod bundle_test;
+
+#[cfg(test)]
+#[path = "space_key_test.rs"]
+mod space_key_test;
 
 #[cfg(test)]
 #[path = "recovery_test.rs"]
@@ -653,10 +655,6 @@ mod space_test;
 #[cfg(test)]
 #[path = "ctx_test.rs"]
 mod ctx_test;
-
-#[cfg(test)]
-#[path = "request_test.rs"]
-mod request_test;
 
 #[cfg(test)]
 #[path = "names_test.rs"]

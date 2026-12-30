@@ -174,16 +174,71 @@ fn wrangler_runs_a_worker_on_its_port_with_its_state_and_its_settings() {
             "BASE_URL:http://127.0.0.1:8081"
         ]
     );
-    let (p, lead) = Runner::Npx("/opt/homebrew/bin/npx".into()).words();
-    assert_eq!(p, Path::new("/opt/homebrew/bin/npx"));
-    assert_eq!(
-        lead,
-        ["--yes", "wrangler@4.148.0", "dev"],
-        "the pinned wrangler"
+}
+
+/// The hostile package: npx took the newest of about 130 packages below wrangler and ran their install scripts, with the
+/// person's tokens in the environment.
+#[test]
+fn npm_installs_the_lock_file_and_no_package_runs_a_script_or_sees_a_token() {
+    let c = install_command(
+        Path::new("/opt/homebrew/bin/npm"),
+        Path::new("/c/scripts/workers/local"),
+        Path::new("/s/npm-home"),
     );
-    let (p, lead) = Runner::Wrangler("/c/node_modules/.bin/wrangler".into()).words();
-    assert_eq!(p, Path::new("/c/node_modules/.bin/wrangler"));
-    assert_eq!(lead, ["dev"]);
+    assert_eq!(c.get_program(), "/opt/homebrew/bin/npm");
+    let args: Vec<_> = c.get_args().collect();
+    assert_eq!(args, ["ci", "--ignore-scripts", "--no-audit", "--no-fund"]);
+    assert_eq!(
+        c.get_current_dir(),
+        Some(Path::new("/c/scripts/workers/local"))
+    );
+    let ours = ["HOME", "USERPROFILE", "APPDATA", "npm_config_cache"];
+    for (name, value) in c.get_envs() {
+        let name = name.to_str().unwrap();
+        assert!(NPM_SEES.contains(&name) || ours.contains(&name), "{name}");
+        if ours.contains(&name) {
+            assert!(
+                Path::new(value.unwrap()).starts_with("/s/npm-home"),
+                "{name}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_wrangler_that_is_installed_from_the_lock_file_is_not_fetched_again() {
+    let checkout = tempfile::tempdir().unwrap();
+    let state = tempfile::tempdir().unwrap();
+    let folder = locked_dir(checkout.path());
+    let installed = folder.join("node_modules").join("wrangler");
+    std::fs::create_dir_all(&installed).unwrap();
+    let ask = r#"{"name": "x", "devDependencies": {"wrangler": "4.168.0"}}"#;
+    std::fs::write(folder.join("package.json"), ask).unwrap();
+    let there = r#"{"name": "wrangler", "version": "4.168.0"}"#;
+    std::fs::write(installed.join("package.json"), there).unwrap();
+    // an npm that is not there: asked for, it would be an error
+    let npm = Runner::Npm(state.path().join("no-npm"));
+    let program = npm.wrangler(checkout.path(), state.path()).unwrap();
+    assert!(program.starts_with(folder.join("node_modules").join(".bin")));
+
+    let old = r#"{"name": "wrangler", "version": "4.148.0"}"#;
+    std::fs::write(installed.join("package.json"), old).unwrap();
+    assert!(
+        npm.wrangler(checkout.path(), state.path()).is_err(),
+        "another version is installed anew"
+    );
+}
+
+#[test]
+fn the_pinned_wrangler_is_the_one_of_the_lock_file() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("..")
+        .join("..")
+        .join("..");
+    assert_eq!(
+        version_of_package(&locked_dir(&root), "wrangler").unwrap(),
+        WRANGLER_VERSION
+    );
 }
 
 #[test]
@@ -199,12 +254,12 @@ fn each_worker_lives_in_its_folder_of_the_checkout_and_answers_on_its_own_path()
 }
 
 /// The runner: a wrangler of the pinned version on the PATH or in Homebrew's folders, else
-/// Node.js's npx there, which fetches the pinned wrangler; a wrangler of another version only
-/// when no npx is there (no setting names them: Node.js is a program like git). An older
+/// Node.js's npm there, which installs the pinned wrangler; a wrangler of another version only
+/// when no npm is there (no setting names them: Node.js is a program like git). An older
 /// wrangler's workerd does not run the Rust Workers' wasm (wrangler 4.15's refused the
 /// watcher's exception handling and the Worker ended), so it yields to the pin.
 #[test]
-fn the_runner_is_the_pinned_wrangler_else_npx_else_any_wrangler() {
+fn the_runner_is_the_pinned_wrangler_else_npm_else_any_wrangler() {
     let first = tempfile::tempdir().unwrap();
     let second = tempfile::tempdir().unwrap();
     let dirs = vec![first.path().to_path_buf(), second.path().to_path_buf()];
@@ -214,45 +269,45 @@ fn the_runner_is_the_pinned_wrangler_else_npx_else_any_wrangler() {
     let newer = |_: &std::path::Path| Some("4.200.1".to_string());
     let silent = |_: &std::path::Path| None;
     assert_eq!(Runner::find_in(&dirs, &is_file, &pinned), None, "neither");
-    std::fs::write(second.path().join("npx"), b"").unwrap();
-    let npx = Some(Runner::Npx(second.path().join("npx")));
-    assert_eq!(Runner::find_in(&dirs, &is_file, &pinned), npx);
+    std::fs::write(second.path().join("npm"), b"").unwrap();
+    let npm = Some(Runner::Npm(second.path().join("npm")));
+    assert_eq!(Runner::find_in(&dirs, &is_file, &pinned), npm);
     std::fs::write(second.path().join("wrangler"), b"").unwrap();
     let wrangler = Some(Runner::Wrangler(second.path().join("wrangler")));
     assert_eq!(
         Runner::find_in(&dirs, &is_file, &pinned),
         wrangler,
-        "the pinned wrangler before npx"
+        "the pinned wrangler before npm"
     );
     assert_eq!(
         Runner::find_in(&dirs, &is_file, &old),
-        npx,
-        "an older wrangler yields to npx, which fetches the pinned one"
+        npm,
+        "an older wrangler yields to npm, which installs the pinned one"
     );
     assert_eq!(
         Runner::find_in(&dirs, &is_file, &newer),
-        npx,
+        npm,
         "a newer one is not what was tested"
     );
     assert_eq!(
         Runner::find_in(&dirs, &is_file, &silent),
-        npx,
+        npm,
         "a wrangler that does not say its version"
     );
-    std::fs::write(first.path().join("npx"), b"").unwrap();
+    std::fs::write(first.path().join("npm"), b"").unwrap();
     assert_eq!(
         Runner::find_in(&dirs, &is_file, &pinned),
         wrangler,
-        "the pinned wrangler anywhere wins over an npx"
+        "the pinned wrangler anywhere wins over an npm"
     );
     let only = tempfile::tempdir().unwrap();
     std::fs::write(only.path().join("wrangler"), b"").unwrap();
     assert_eq!(
         Runner::find_in(&[only.path().to_path_buf()], &is_file, &old),
         Some(Runner::Wrangler(only.path().join("wrangler"))),
-        "without npx the wrangler there is all there is"
+        "without npm the wrangler there is all there is"
     );
-    let r = Runner::Npx(second.path().join("npx"));
+    let r = Runner::Npm(second.path().join("npm"));
     assert_eq!(
         r.dir(),
         Some(second.path()),
@@ -265,8 +320,8 @@ fn the_runner_is_the_pinned_wrangler_else_npx_else_any_wrangler() {
 fn a_wranglers_version_is_the_last_version_in_its_answer() {
     assert_eq!(version_in("4.15.0\n").as_deref(), Some("4.15.0"));
     assert_eq!(
-        version_in(" \u{26c5}\u{fe0f} wrangler 4.148.0\n------------------\n").as_deref(),
-        Some("4.148.0")
+        version_in(" \u{26c5}\u{fe0f} wrangler 4.168.0\n------------------\n").as_deref(),
+        Some("4.168.0")
     );
     assert_eq!(version_in("zsh: command not found: wrangler\n"), None);
     assert_eq!(version_in(""), None);

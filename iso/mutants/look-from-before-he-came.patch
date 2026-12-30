@@ -1,0 +1,15 @@
+# row: N304
+# why: a device with a key of a moment ago goes by a look that began before the key was there, and throws its newest credential away
+# killers: azinit:s3d::native::credential::tests::whoever_comes_in_the_middle_of_a_look_goes_by_the_next_one
+# replay: iso/scripts/mutants.sh --patch iso/mutants/look-from-before-he-came.patch   (apply: git apply from the repository root; undo: git apply -R)
+--- a/iso/crates/azinit/src/s3d/native/credential.rs
++++ b/iso/crates/azinit/src/s3d/native/credential.rs
+@@ -249,7 +249,7 @@
+         let Ok(mut last) = turn.await else {
+             return Looked::NoAnswer;
+         };
+-        if last.number > before {
++        if last.number > 0 && last.number >= before {
+             return last.looked;
+         }
+         let number = self.begun.fetch_add(1, Ordering::SeqCst) + 1;

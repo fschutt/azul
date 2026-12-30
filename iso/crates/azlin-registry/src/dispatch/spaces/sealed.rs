@@ -15,12 +15,14 @@ use azlin_keys::strong::check::Expected;
 use azlin_keys::strong::space::{NamedSpaceKey, WrapName};
 use azlin_keys::strong::{Ctx, StrongEnvelope, StrongError, StrongPublic};
 use azlin_regbase::{AccountId, LeaderTime};
-use azlin_seams::{DeviceId, Epoch, KeyId};
+use azlin_seams::{DeviceId, Epoch, KeyId, MemberId};
 use azlin_spaces::SpaceState;
 use azlin_teamlog::{PublicKeys, TeamState};
+use azlin_wire::values::Envelope;
 use azlin_wire::verbs::{WhyUnsound, WrapKind, WrapPlace, WrappedKey};
 use azul_crypto::policy::Policy;
 
+use crate::damaged::Before;
 use crate::dispatch::team_log::{team_now, NoTeam};
 use crate::dispatch::Checks;
 use crate::error::StoreError;
@@ -105,6 +107,39 @@ pub(crate) fn outside(
         Ok(())
     } else {
         Err(WhyUnsound::Recipient)
+    }
+}
+
+/// Who opens a wrap that lies in a place.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Opens {
+    /// This person of the account, and nobody else.
+    ThisPerson(MemberId),
+    /// Everybody in a group, everybody with a link, or somebody of another account.
+    Others,
+}
+
+/// Whether whoever brings a new wrap has sealed the old one in the place ([`crate::damaged`]).
+///
+/// Example: Mallory's laptop sealed rubbish to Anna. Then his phone counts as the one that did it too. Anna's laptop sealed rubbish to Anna's own key:
+/// only the laptop counts, because her phone is perhaps the only other device that has the key.
+///
+/// Caller: the steps that put a wrap into the place of a damaged one, for spaces and in the log of the team.
+pub(crate) fn before(team: &TeamState, old: &Envelope, by: &DeviceId, opens: Opens) -> Before {
+    let Ok(old) = StrongEnvelope::from_bytes(&Policy::strongest(), old.as_bytes()) else {
+        // Every wrap was read when it came. This one has a suite that does not count any more, so whoever brings a good one is welcome.
+        return Before::SomebodyElse;
+    };
+    let sealer = old.signer();
+    if sealer == by {
+        return Before::TheySealedIt;
+    }
+    let person = |device: &DeviceId| team.device(device).map(|device| device.member);
+    match (person(sealer), person(by)) {
+        (Some(sealer), Some(by)) if sealer == by && opens != Opens::ThisPerson(by) => {
+            Before::TheySealedIt
+        }
+        (Some(_), Some(_)) | (None, _) | (_, None) => Before::SomebodyElse,
     }
 }
 

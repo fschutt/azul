@@ -5,7 +5,7 @@
 
 use azlin_creds::{LogRef, RequestRef, Scope, Scopes, ScopesError};
 use azlin_links::credential::{CredentialClaims, CredentialSpec, LinkScope};
-use azlin_links::{LogId, RequestId};
+use azlin_links::{LogId, PublicLinkId, RequestId};
 use azlin_regbase::{LeaderTime, MemberId};
 use azlin_wire::values::{CredentialBytes, Envelope, Setting, Switch};
 use azlin_wire::verbs::{LinkFace, OpenLink};
@@ -84,6 +84,22 @@ pub fn scopes(spec: &CredentialSpec) -> Result<Scopes, ScopesError> {
         },
     });
     Scopes::new(scopes.collect())
+}
+
+/// The link whose credential somebody has shown. `None`: it is the credential of a person or of an app.
+#[must_use]
+pub fn link_in(known: &Known) -> Option<PublicLinkId> {
+    let Reach::Only(scopes) = &known.reach else {
+        return None;
+    };
+    scopes.as_slice().iter().find_map(|scope| match scope {
+        Scope::LinkRead { link } => link_of(link),
+        Scope::RequestUpload { .. }
+        | Scope::LogAppend { .. }
+        | Scope::App(_)
+        | Scope::Recovering
+        | Scope::AppItself => None,
+    })
 }
 
 /// The credential of a link that somebody has shown, in the words of libs/links. `None`: it is the credential of a person or of an app.

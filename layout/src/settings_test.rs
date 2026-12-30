@@ -11,7 +11,7 @@ fn the_default_is_what_an_empty_environment_gives() {
 fn every_group_reads_its_own_variables_and_only_those() {
     let env = MapEnv::new()
         .with("AZ_NO_DL_PATCH", "1")
-        .with("TEXTDBG", "1");
+        .with("AZ_TEXT_DEBUG", "1");
     let settings = LayoutSettings::from_lookup(&env);
     assert_eq!(
         settings.solver,

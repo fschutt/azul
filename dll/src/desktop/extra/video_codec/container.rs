@@ -10,6 +10,8 @@ use core::ffi::c_void;
 use azul_core::video::{OptionVideoChunk, VideoChunk};
 use azul_css::{AzString, U8Vec};
 
+use crate::desktop::extra::shared_handle;
+
 /// Track timescale written by the muxer (90 kHz MPEG clock).
 #[cfg_attr(not(feature = "video-native"), allow(dead_code))]
 const MUX_TIMESCALE: u32 = 90_000;
@@ -255,8 +257,9 @@ pub struct Mp4Demuxer {
 impl Clone for Mp4Demuxer {
     fn clone(&self) -> Self {
         Mp4Demuxer {
-            ptr: self.ptr,
-            run_destructor: false,
+            // SAFETY: this handle owns `ptr`, or it is null.
+            ptr: unsafe { shared_handle::another::<DemuxerInner>(self.ptr) },
+            run_destructor: !self.ptr.is_null(),
         }
     }
 }
@@ -281,9 +284,9 @@ impl Mp4Demuxer {
     ///
     /// A newly constructed `Mp4Demuxer` instance ready for configuration or use.
     pub fn create(bytes: U8Vec) -> Mp4Demuxer {
-        let inner = Box::new(DemuxerInner::open(bytes.as_ref()));
+        let inner = DemuxerInner::open(bytes.as_ref());
         Mp4Demuxer {
-            ptr: Box::into_raw(inner) as *mut c_void,
+            ptr: shared_handle::owned(inner),
             run_destructor: true,
         }
     }
@@ -422,9 +425,8 @@ impl Mp4Demuxer {
 
     fn drop_inner(&mut self) {
         if self.run_destructor && !self.ptr.is_null() {
-            unsafe {
-                drop(Box::from_raw(self.ptr as *mut DemuxerInner));
-            }
+            // SAFETY: the handle owns `ptr` and forgets it below.
+            drop(unsafe { shared_handle::release::<DemuxerInner>(self.ptr) });
         }
         self.ptr = core::ptr::null_mut();
         self.run_destructor = false;
@@ -611,8 +613,9 @@ pub struct Mp4Muxer {
 impl Clone for Mp4Muxer {
     fn clone(&self) -> Self {
         Mp4Muxer {
-            ptr: self.ptr,
-            run_destructor: false,
+            // SAFETY: this handle owns `ptr`, or it is null.
+            ptr: unsafe { shared_handle::another::<MuxerInner>(self.ptr) },
+            run_destructor: !self.ptr.is_null(),
         }
     }
 }
@@ -643,7 +646,7 @@ impl Mp4Muxer {
         if !cfg!(feature = "video-native") {
             return Mp4Muxer::default();
         }
-        let inner = Box::new(MuxerInner {
+        let inner = MuxerInner {
             width,
             height,
             fps,
@@ -652,9 +655,9 @@ impl Mp4Muxer {
             finished: false,
             #[cfg(feature = "video-native")]
             writer: None,
-        });
+        };
         Mp4Muxer {
-            ptr: Box::into_raw(inner) as *mut c_void,
+            ptr: shared_handle::owned(inner),
             run_destructor: true,
         }
     }
@@ -733,9 +736,8 @@ impl Mp4Muxer {
 
     fn drop_inner(&mut self) {
         if self.run_destructor && !self.ptr.is_null() {
-            unsafe {
-                drop(Box::from_raw(self.ptr as *mut MuxerInner));
-            }
+            // SAFETY: the handle owns `ptr` and forgets it below.
+            drop(unsafe { shared_handle::release::<MuxerInner>(self.ptr) });
         }
         self.ptr = core::ptr::null_mut();
         self.run_destructor = false;

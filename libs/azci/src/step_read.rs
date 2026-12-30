@@ -4,7 +4,7 @@
 //! holds azci for ever, the link gives it a file of this machine. Here each folder on the way is opened below the one before it and held, a
 //! link is refused, an open returns at once also for a pipe, and the kind, the size and the mode are those of the open file. Of a file that grows azci
 //! reads the bytes that it had when it was opened. The folder of the job itself has to be a folder too, and no link to one. The rest of azci sees `below`, `file`, `text_inside` and
-//! `remove_below`; what opens and lists is in [`Folder`], once for each kind of system. The one for a system without `openat` looks at the names.
+//! `remove_below`; the steps of [`Folder`] are those of `libs/beneath`, on every system.
 
 use std::{
     ffi::{OsStr, OsString},
@@ -14,6 +14,7 @@ use std::{
     time::SystemTime,
 };
 
+use azlin_beneath::theirs::{self, Refused};
 use azul_crypto::hash::HashRole;
 
 use crate::cache;
@@ -97,10 +98,7 @@ impl Open {
 
 /// An open folder. Its messages show a path as it is below the folder where the way began.
 pub struct Folder {
-    #[cfg(unix)]
-    held: fs::File,
-    #[cfg(not(unix))]
-    path: PathBuf,
+    held: theirs::Folder,
     shown: PathBuf,
 }
 
@@ -136,169 +134,47 @@ impl Folder {
     }
 }
 
-#[cfg(unix)]
 impl Folder {
     /// Opens the folder where a way begins. Its own path is azci's, so a link in it is followed.
     fn open(root: &Path) -> Result<Folder, String> {
-        Folder::open_with(root, 0)
+        Folder::of(root, theirs::Folder::open(root))
     }
 
-    /// Opens the folder of a job. A link in its place is refused.
+    /// Opens the folder of a job. A link in its place is refused, and a junction of Windows is one.
     fn of_job(root: &Path) -> Result<Folder, String> {
-        Folder::open_with(root, libc::O_NOFOLLOW)
+        Folder::of(root, theirs::Folder::open_itself(root))
     }
 
-    fn open_with(root: &Path, more: libc::c_int) -> Result<Folder, String> {
-        use std::os::unix::fs::OpenOptionsExt;
-        let held = fs::OpenOptions::new().read(true).custom_flags(libc::O_DIRECTORY | more).open(root).map_err(|e| crate::fsio::io_error(root, &e))?;
-        Ok(Folder { held, shown: PathBuf::new() })
+    fn of(root: &Path, opened: Result<theirs::Folder, Refused>) -> Result<Folder, String> {
+        opened.map(|held| Folder { held, shown: PathBuf::new() }).map_err(|why| crate::fsio::io_error(root, &why.into()))
     }
 
     fn look(&self, name: &OsStr) -> Result<Stands, String> {
-        use std::os::unix::ffi::OsStrExt;
         let shown = self.shown.join(name);
         let failed = |e: io::Error| crate::fsio::io_error(&shown, &e);
-        let called = std::ffi::CString::new(name.as_bytes()).map_err(|_| format!("{}: a zero byte in the name", shown.display()))?;
-        let file = match crate::step_place::open_in(&self.held, &called, libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_NOCTTY, 0) {
-            Ok(file) => file,
-            Err(e) => {
-                return match e.raw_os_error() {
-                    Some(libc::ELOOP | libc::EMLINK) => self.leads(&called).map(Stands::Link).map_err(failed),
-                    Some(libc::ENOENT) => Ok(Stands::Nothing),
-                    // a socket
-                    Some(libc::ENXIO | libc::EOPNOTSUPP) => Ok(Stands::Other(shown)),
-                    _ => Err(failed(e)),
-                }
+        match self.held.stands(name) {
+            Ok(theirs::Stands::File(file, _)) => {
+                let meta = file.metadata().map_err(failed)?;
+                Ok(Stands::File(Open::of(file, &meta, shown)))
             }
-        };
-        let meta = file.metadata().map_err(failed)?;
-        if meta.is_dir() {
-            Ok(Stands::Folder(Folder { held: file, shown }))
-        } else if meta.is_file() {
-            Ok(Stands::File(Open::of(file, &meta, shown)))
-        } else {
-            Ok(Stands::Other(shown))
+            Ok(theirs::Stands::Folder(held)) => Ok(Stands::Folder(Folder { held, shown })),
+            Ok(theirs::Stands::Link(target)) => Ok(Stands::Link(target)),
+            Ok(theirs::Stands::Other) => Ok(Stands::Other(shown)),
+            Err(Refused::Missing) => Ok(Stands::Nothing),
+            Err(why) => Err(failed(why.into())),
         }
-    }
-
-    /// What the link of this name names.
-    fn leads(&self, name: &std::ffi::CStr) -> io::Result<PathBuf> {
-        use std::os::{fd::AsRawFd, unix::ffi::OsStringExt};
-        let mut target = vec![0u8; libc::PATH_MAX as usize];
-        // SAFETY: an open folder, a C string, and room for as many bytes as the call is told.
-        let read = unsafe { libc::readlinkat(self.held.as_raw_fd(), name.as_ptr(), target.as_mut_ptr().cast(), target.len()) };
-        target.truncate(usize::try_from(read).map_err(|_| io::Error::last_os_error())?);
-        Ok(PathBuf::from(OsString::from_vec(target)))
     }
 
     /// The names in it, in their order.
     pub fn names(&self) -> Result<Vec<OsString>, String> {
-        use std::os::{fd::IntoRawFd, unix::ffi::OsStrExt};
-        let failed = |e: io::Error| crate::fsio::io_error(&self.shown, &e);
-        // the listing has a place of its own in the folder, so it is opened once more
-        let again = crate::step_place::open_in(&self.held, c".", libc::O_RDONLY | libc::O_DIRECTORY, 0).map_err(failed)?;
-        let raw = again.into_raw_fd();
-        // SAFETY: `raw` is an open folder that nothing else owns; the stream owns it from here on.
-        let stream = unsafe { libc::fdopendir(raw) };
-        if stream.is_null() {
-            let why = io::Error::last_os_error();
-            // SAFETY: the stream was not made, so the folder is still this function's.
-            unsafe { libc::close(raw) };
-            return Err(failed(why));
-        }
-        let mut names = Vec::new();
-        let end = loop {
-            set_no_error();
-            // SAFETY: an open stream that only this function reads.
-            let entry = unsafe { libc::readdir(stream) };
-            if entry.is_null() {
-                break io::Error::last_os_error();
-            }
-            // SAFETY: the name of an entry is a C string that stands until the next call.
-            let name = OsStr::from_bytes(unsafe { std::ffi::CStr::from_ptr((*entry).d_name.as_ptr()) }.to_bytes());
-            if name != "." && name != ".." {
-                names.push(name.to_os_string());
-            }
-        };
-        // SAFETY: the stream is closed once, and its folder with it.
-        unsafe { libc::closedir(stream) };
-        if end.raw_os_error().is_some_and(|code| code != 0) {
-            return Err(failed(end));
-        }
+        let mut names = self.held.names(usize::MAX).map_err(|why| crate::fsio::io_error(&self.shown, &why.into()))?.names;
         names.sort_unstable();
         Ok(names)
     }
 
     fn unlink(&self, name: &OsStr, folder: bool) -> io::Result<()> {
-        use std::os::{fd::AsRawFd, unix::ffi::OsStrExt};
-        let name = std::ffi::CString::new(name.as_bytes())?;
-        // SAFETY: an open folder and a C string that lives through the call.
-        let gone = unsafe { libc::unlinkat(self.held.as_raw_fd(), name.as_ptr(), if folder { libc::AT_REMOVEDIR } else { 0 }) };
-        if gone < 0 { Err(io::Error::last_os_error()) } else { Ok(()) }
-    }
-}
-
-/// `readdir` says an error and the end in the same way, but for the number of the error.
-#[cfg(unix)]
-fn set_no_error() {
-    // SAFETY: the number of the last error belongs to this thread.
-    unsafe {
-        #[cfg(any(target_os = "linux", target_os = "emscripten"))]
-        let number = libc::__errno_location();
-        #[cfg(target_os = "android")]
-        let number = libc::__errno();
-        #[cfg(any(target_vendor = "apple", target_os = "freebsd"))]
-        let number = libc::__error();
-        *number = 0;
-    }
-}
-
-#[cfg(not(unix))]
-impl Folder {
-    fn open(root: &Path) -> Result<Folder, String> {
-        Ok(Folder { path: root.to_path_buf(), shown: PathBuf::new() })
-    }
-
-    fn of_job(root: &Path) -> Result<Folder, String> {
-        // a junction of Windows counts as a link here
-        if fs::symlink_metadata(root).map_err(|e| crate::fsio::io_error(root, &e))?.file_type().is_symlink() {
-            return Err(format!("{} is a link", root.display()));
-        }
-        Folder::open(root)
-    }
-
-    fn look(&self, name: &OsStr) -> Result<Stands, String> {
-        let (path, shown) = (self.path.join(name), self.shown.join(name));
-        let failed = |e: io::Error| crate::fsio::io_error(&shown, &e);
-        let meta = match fs::symlink_metadata(&path) {
-            Ok(meta) => meta,
-            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Stands::Nothing),
-            Err(e) => return Err(failed(e)),
-        };
-        if meta.file_type().is_symlink() {
-            return fs::read_link(&path).map(Stands::Link).map_err(failed);
-        }
-        if meta.is_dir() {
-            return Ok(Stands::Folder(Folder { path, shown }));
-        }
-        if !meta.is_file() {
-            return Ok(Stands::Other(shown));
-        }
-        let file = fs::File::open(&path).map_err(failed)?;
-        let meta = file.metadata().map_err(failed)?;
-        Ok(Stands::File(Open::of(file, &meta, shown)))
-    }
-
-    pub fn names(&self) -> Result<Vec<OsString>, String> {
-        let failed = |e: io::Error| crate::fsio::io_error(&self.shown, &e);
-        let mut names = fs::read_dir(&self.path).map_err(failed)?.map(|entry| entry.map(|entry| entry.file_name())).collect::<io::Result<Vec<_>>>().map_err(failed)?;
-        names.sort_unstable();
-        Ok(names)
-    }
-
-    fn unlink(&self, name: &OsStr, folder: bool) -> io::Result<()> {
-        let path = self.path.join(name);
-        if folder { fs::remove_dir(path) } else { fs::remove_file(path) }
+        let gone = if folder { self.held.remove_folder(name) } else { self.held.remove_file(name) };
+        gone.map_err(io::Error::from)
     }
 }
 

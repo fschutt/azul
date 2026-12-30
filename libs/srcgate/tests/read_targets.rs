@@ -133,3 +133,36 @@ fn a_package_with_a_main_rs_beside_its_src_folder_is_read_as_a_package() {
     );
     std::fs::remove_dir_all(base).unwrap();
 }
+
+#[test]
+fn the_files_that_a_build_script_uses_are_read_and_those_of_another_package_are_not() {
+    let base = tree("build-script");
+    let write = |path: &str, text: &str| {
+        let file = base.join("pkg").join(path);
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(file, text).unwrap();
+    };
+    write("link.rs", "fn link() {}\n");
+    write("programs/child.rs", "mod words;\nfn main() {}\n");
+    write("programs/words.rs", "pub fn w() {}\n");
+    write("bench/Cargo.toml", "[package]\nname = \"bench\"\n");
+    write("bench/load.rs", "fn main() {}\n");
+    write("target/made.rs", "fn made() {}\n");
+    let roots = [Root { dir: "pkg", min_files: 1 }];
+    let of_cargo = ["pkg/src/lib.rs", "pkg/src/menu.rs", "pkg/src/tray_main.rs"];
+    // without a build script nobody compiles them
+    assert_eq!(names(&files(&base, &roots, Orphans::Fail).unwrap()), of_cargo);
+    write("build.rs", "include!(\"link.rs\");\nfn main() {}\n");
+    let mut all = vec!["pkg/build.rs", "pkg/link.rs", "pkg/programs/child.rs", "pkg/programs/words.rs"];
+    all.extend(of_cargo);
+    assert_eq!(names(&files(&base, &roots, Orphans::Fail).unwrap()), all);
+    std::fs::remove_dir_all(base).unwrap();
+}
+
+#[test]
+fn the_build_scripts_of_the_library_and_of_the_test_room_are_read_whole() {
+    for (dir, file) in [("dll", "dll/build_link.rs"), ("libs/testroom", "libs/testroom/programs/child.rs")] {
+        let read = files(&workspace(), &[Root { dir, min_files: 1 }], Orphans::Ignore).unwrap_or_else(|wrong| panic!("{wrong:#?}"));
+        assert!(names(&read).contains(&file), "{file}");
+    }
+}

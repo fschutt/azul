@@ -9,8 +9,9 @@ use azlin_regbase::{
 use azlin_seams::{AccountId, ChainSeq, DeviceId, Entropy, Hash48, RestoreEpoch, Span, Stamp};
 use azlin_teamlog::{
     admit, apply, canonical_of, check_change, entry_bytes, entry_hash, read_entry,
-    verify_signatures, BadChange, DecodedEntry, Device, EntryCodec, Invalid, Op, PasskeyParty,
-    RawEntry, Refusal, SentEntry, Signer, TeamState, TooLong, TrustedKeys, TEAM_LOG_DOMAIN,
+    verify_signatures, BadChange, DecodedEntry, Device, EntryCodec, Gives, Invalid, Op,
+    PasskeyParty, RawEntry, Refusal, SentEntry, Signer, TeamState, TooLong, TrustedKeys,
+    TEAM_LOG_DOMAIN,
 };
 use azlin_wire::{
     values::{List, SealedNames, Setting, Signatures, TeamEntryBytes},
@@ -29,7 +30,8 @@ use crate::{
 /// Why there is no next entry.
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum NoEntry {
-    /// The end of the log was not signed in the last ten minutes. The device reads the log and tries again.
+    /// The end of the log was not signed in the last ten minutes, and the order gives somebody something. The device reads the
+    /// log and tries again. What only takes away does not wait for that ([`Inside::of`]).
     #[error("the log of the account was not read just now")]
     LogOld,
     /// The log has no first entry. Only the device that opens the account writes that one.
@@ -113,23 +115,52 @@ pub struct Inside<'a> {
     pub(super) now: Stamp,
     /// The time of this moment. It stands in the entries, and [`arrived`] compares it with the time of the servers.
     signs_at: Stamp,
+    /// Whether the end of the log is from this moment.
+    end: LogEnd,
     /// The key of the names in this log, when this device has it.
     pub(super) names: Option<&'a NamesKey>,
+}
+
+/// How long ago the servers signed the end of the log behind which a device signs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum LogEnd {
+    /// At most ten minutes ago.
+    JustNow,
+    /// Longer ago. Somebody can be out since, so nobody gets anything behind such an end.
+    Older,
+}
+
+impl LogEnd {
+    /// `None`: the servers are said to have signed it in the future. Such an end counts for nothing.
+    fn of(signed: Stamp, now: Stamp) -> Option<LogEnd> {
+        if was_just_now(signed, now) {
+            Some(LogEnd::JustNow)
+        } else if signed < now {
+            Some(LogEnd::Older)
+        } else {
+            None
+        }
+    }
 }
 
 impl<'a> Inside<'a> {
     /// `now` is the time of this moment, as the servers have signed it ([`Client::time`](crate::Client::time)), and not the
     /// clock of the computer.
     ///
+    /// When the servers have signed the end of the log more than ten minutes ago, the device signs only what takes something
+    /// away and counts at once, for example a stop. Everything else gives [`NoEntry::LogOld`] when it is signed.
+    ///
+    /// Example: the servers cannot reach a time server since eleven, so each end says 11:59, for hours. A tablet that somebody
+    /// has brought in with Anna's paper waits, and at three Anna says stop. The entry names the one before it, so if the log has
+    /// gone on meanwhile, the servers refuse the stop, and the device reads on and signs again.
+    ///
     /// # Errors
     ///
-    /// The servers signed the end of the log more than ten minutes ago ([`NoEntry::LogOld`]).
+    /// Nothing was read of the log, or its end is said to be more than ten minutes ahead ([`NoEntry::LogOld`]).
     pub fn of(read: &TeamLog, me: &'a OwnDevice, now: Stamp) -> Result<Inside<'a>, NoEntry> {
-        let signed = read
-            .signed()
-            .filter(|signed| was_just_now(*signed, now))
-            .ok_or(NoEntry::LogOld)?;
+        let signed = read.signed().ok_or(NoEntry::LogOld)?;
         Ok(Inside {
+            end: LogEnd::of(signed, now).ok_or(NoEntry::LogOld)?,
             log: read.at(now),
             me,
             now: signed.min(now),
@@ -175,11 +206,24 @@ impl<'a> Inside<'a> {
         ent: &mut dyn Entropy,
     ) -> Result<Signed, NoEntry> {
         let entries = self.sign_untried(orders, ent)?;
-        Signed::tried(&self.log, entries, self.now)
+        self.tried(entries)
+    }
+
+    /// Asks the rules about entries that stand behind everything that was read.
+    pub(super) fn tried(&self, entries: Vec<TeamEntry>) -> Result<Signed, NoEntry> {
+        Signed::tried(&self.log, self.end, entries, self.now)
+    }
+
+    /// For what gives somebody something without asking the rules: a key, or a signature beside his.
+    fn is_read_just_now(&self) -> Result<(), NoEntry> {
+        match self.end {
+            LogEnd::JustNow => Ok(()),
+            LogEnd::Older => Err(NoEntry::LogOld),
+        }
     }
 
     /// Signs one order and does not ask the rules yet. It is for an order that other people sign beside this device: with the
-    /// first signature alone the rules refuse it, so they are asked each time when somebody has signed it.
+    /// first signature alone the rules refuse it, so they are asked each time when somebody has signed it ([`Inside::tried`]).
     pub(super) fn sign_first(
         &self,
         order: impl Into<Order>,
@@ -210,6 +254,7 @@ impl<'a> Inside<'a> {
         joins: Op,
         ent: &mut dyn Entropy,
     ) -> Result<(Place, Stamp, SignatureSet), NoEntry> {
+        self.is_read_just_now()?;
         let behind = self.end()?;
         let spot = Spot::behind(self.log.account(), &behind)?;
         // The new device has no key of the names yet, so it comes in without a name, and both sign the same bytes.
@@ -245,11 +290,12 @@ pub struct WithKey<'a> {
 }
 
 impl<'a> WithKey<'a> {
-    /// See [`Inside::of`].
+    /// See [`Inside::of`]. Here the end of the log is never older than ten minutes: by an older one the key could be sealed to a
+    /// device that is out since.
     ///
     /// # Errors
     ///
-    /// As for [`Inside::of`].
+    /// The servers signed the end of the log more than ten minutes ago ([`NoEntry::LogOld`]).
     pub fn of(
         read: &TeamLog,
         me: &'a OwnDevice,
@@ -257,8 +303,10 @@ impl<'a> WithKey<'a> {
         stored: &'a BTreeSet<WrapName>,
         now: Stamp,
     ) -> Result<WithKey<'a>, NoEntry> {
+        let inside = Inside::of(read, me, now)?;
+        inside.is_read_just_now()?;
         Ok(WithKey {
-            inside: Inside::of(read, me, now)?,
+            inside,
             person,
             stored,
         })
@@ -295,6 +343,7 @@ pub(crate) struct Signed {
 }
 
 impl Signed {
+    /// Signs orders behind `log`. Whoever calls it has read the log just now.
     pub(crate) fn behind(
         log: &TeamState,
         by: (Signer, &DocumentKey),
@@ -303,7 +352,7 @@ impl Signed {
         ent: &mut dyn Entropy,
     ) -> Result<Signed, NoEntry> {
         let entries = sign_all(Spot::after(log)?, by, now, orders, ent)?;
-        Signed::tried(log, entries, now)
+        Signed::tried(log, LogEnd::JustNow, entries, now)
     }
 
     /// The same for one order that needs a second signature. The device `beside` signs the same bytes as `by`.
@@ -319,21 +368,20 @@ impl Signed {
         ent: &mut dyn Entropy,
     ) -> Result<Signed, NoEntry> {
         let mut entries = sign_all(Spot::after(log)?, by, now, vec![order], ent)?;
-        let (device, key) = beside;
         for entry in &mut entries {
-            let cosigner = Cosigner {
-                by: CosignedBy::Device { device },
-                signatures: signs(key, entry.entry.as_bytes(), ent)?,
-            };
-            entry.cosigners = List::new(vec![cosigner]).ok_or(TooLong)?;
+            *entry = signed_beside(entry, beside, ent)?;
         }
-        Signed::tried(log, entries, now)
+        Signed::tried(log, LogEnd::JustNow, entries, now)
     }
 
     /// The entries, when the rules take them behind `log`. There is no other way to a [`Signed`]: nothing is sent that
     /// was not read here as everybody else reads it.
+    ///
+    /// Behind an older end each of them has to be one that only takes away and counts at once. Which ones these are is said in one
+    /// place for the servers and for the devices ([`Admitted::gives`](azlin_teamlog::Admitted::gives)).
     pub(super) fn tried(
         log: &TeamState,
+        end: LogEnd,
         entries: Vec<TeamEntry>,
         now: Stamp,
     ) -> Result<Signed, NoEntry> {
@@ -348,6 +396,10 @@ impl Signed {
         for entry in &raw {
             let proposal = verify_signatures(&after, entry, &checks, &trusted, &EntryCodec)?;
             let admitted = admit(&after, &proposal, now)?;
+            match (end, admitted.gives()) {
+                (LogEnd::Older, Gives::Gives) => return Err(NoEntry::LogOld),
+                (LogEnd::JustNow, Gives::Gives | Gives::Takes) | (LogEnd::Older, Gives::Takes) => {}
+            }
             if !apply(&mut after, admitted).applied {
                 // `admit` and `apply` disagree. The key must not be sealed for a log that nobody will have.
                 let why = "an entry that was let in changes nothing";
@@ -356,6 +408,24 @@ impl Signed {
         }
         Ok(Signed { entries, after })
     }
+}
+
+/// The entry with one more signature: this device signs the same bytes as everybody who has signed before.
+pub(super) fn signed_beside(
+    entry: &TeamEntry,
+    beside: (DeviceId, &DocumentKey),
+    ent: &mut dyn Entropy,
+) -> Result<TeamEntry, NoEntry> {
+    let (device, key) = beside;
+    let mut cosigners = entry.cosigners.as_slice().to_vec();
+    cosigners.push(Cosigner {
+        by: CosignedBy::Device { device },
+        signatures: signs(key, entry.entry.as_bytes(), ent)?,
+    });
+    Ok(TeamEntry {
+        cosigners: List::new(cosigners).ok_or(TooLong)?,
+        ..entry.clone()
+    })
 }
 
 /// An entry that was just signed, as whoever gets it reads it.

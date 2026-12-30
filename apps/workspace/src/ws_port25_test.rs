@@ -279,10 +279,11 @@ fn copying_the_ticket_puts_the_subject_and_the_text_on_the_clipboard() {
     ws.drafts.mail.set(MailField::ContactName, "Ada Lovelace");
     pick(&mut ws, "linode");
     let effects = press(&mut ws, Port25Act::CopyTicket);
-    let Some(Effect::Copy(text)) = effects.first() else { panic!("{effects:?}") };
+    let Some(Effect::CopySays(text, says)) = effects.first() else { panic!("{effects:?}") };
     let ticket = compose(&ws, linode()).expect("a ticket");
     assert_eq!(text, &format!("{}\n\n{}", ticket.subject, ticket.body));
-    assert_eq!(notice(&ws), Some("azworkspace-port25-copied"));
+    assert_eq!(says.key, "azworkspace-port25-copied");
+    assert_ne!(notice(&ws), Some("azworkspace-port25-copied"), "the clipboard has not answered yet");
     // no provider: nothing to copy
     let mut bare = window();
     assert!(press(&mut bare, Port25Act::CopyTicket).is_empty());

@@ -18,9 +18,9 @@ use super::heads::{self, NotEnough};
 use super::keys::{self, KeyRefused};
 use super::refused::{by_the_rules, Refused};
 use super::sent::{self, NotAnEntry};
-use super::writes::{self, next_due};
+use super::writes::{self, next_due, next_end};
 use super::{lists, message_of, Added, Message, Sent, SpacesReply};
-use crate::apply::Applied;
+use crate::apply::{settles_to, Applied};
 use crate::check::Places;
 use crate::dispatch::team_log::{policy_of, team_now, NoTeam};
 use crate::dispatch::{account_takes, Entry, Halt, Stopped};
@@ -100,7 +100,8 @@ pub(super) fn take(
     };
     // As long as the servers are not sure of the time, this is before the end of each open wait of the list. A stop then stands before the end of
     // what it stops, for everybody who reads the list later.
-    let now = entry.ctx.time_in_log(next_due(&list));
+    let until = settles_to(view, entry.ctx.now).map_err(failed)?;
+    let now = entry.ctx.time_in_log(next_end(&list, until));
     // A device that sends again because the answer got lost hears that the entry stands there, also when the account takes no change any more.
     if let Some(added) = stands_there(&signed, &list)? {
         return Ok(Applied::nothing(SpacesReply::Added(added)));
@@ -166,6 +167,8 @@ pub(super) fn take(
         team: &team,
         places,
         now,
+        group: entry.ctx.group,
+        signatures: checks.signatures,
     };
     let table = ends::check(view, &by, &signed.text.op, &sent.change)?;
     let team_keys = team
@@ -187,6 +190,7 @@ pub(super) fn take(
         KeyRefused::NotThere { .. }
         | KeyRefused::NotNeeded { .. }
         | KeyRefused::OfSomethingElse { .. }
+        | KeyRefused::NobodyOpens { .. }
         | KeyRefused::NoPublicKey(_) => Refused::ReadOn(places),
     })?;
 

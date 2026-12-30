@@ -1,16 +1,18 @@
 //! A stolen laptop, and the keys of the space "Plans" afterwards. Every entry here is a real one, signed with real keys.
 
-use std::{sync::Arc, time::Instant};
+use std::{collections::BTreeSet, sync::Arc, time::Instant};
 
-use azlin_chain::{Restores, Signed, SignedEnds};
+use azlin_chain::{LogRecordEnd, Restores, Signed, SignedEnds};
 use azlin_keys::strong::{recovery::WayForm, KeyBundle, StrongKeys};
 use azlin_known::Read;
-use azlin_regbase::SignerId;
+use azlin_regbase::{LogName, RecordNumber, RecordPlace, SignerId};
 use azlin_seams::{
-    sim::Rng, AccountKind, ChainSeq, Entropy, EntropyError, Epoch, KeyId, SpaceId, Stamp,
+    sim::Rng, AccountId, AccountKind, ChainSeq, Entropy, EntropyError, Epoch, Hash48, KeyId, SpaceId, Stamp,
 };
 use azlin_space_log::UpTo;
-use azlin_spaces::{DueReason, SpaceKind};
+use azlin_spaces::{
+    DueReason, EntryText, GrantRole, GrantTo, HistoryMode, Payer, SpaceKind, SpaceOp,
+};
 use azlin_teamlog::{TrustedKeys, Wipe};
 use azlin_wire::{
     body::Body,
@@ -20,9 +22,12 @@ use azlin_wire::{
     },
 };
 
-use super::{wait_first, Files, JustRead, NextSpaceKey, NoNewKey, Outcome, Why, WAIT_MOST};
+use super::{
+    names::{EntryNames, Name},
+    signed, wait_first, Files, JustRead, NextSpaceKey, NoNewKey, Outcome, ReadSoFar, Why, WAIT_MOST,
+};
 use crate::{
-    enroll::{DeviceNote, NewAccount, NewDevice, OwnDevice, SeenCode, TakeOut, Whom, WithKey},
+    enroll::{DeviceNote, NewAccount, NewDevice, NewPerson, OwnDevice, SeenCode, TakeOut, Whom, WithKey},
     signed_in::{MemberList, NewSpace, NoSpaceKey, OpensWith, SpaceKeys, TeamLog},
     SpaceEnds,
 };
@@ -33,8 +38,12 @@ pub(super) const PLANS: SpaceId = SpaceId::from_bytes([0x51; 16]);
 const SIGNER: SignerId = SignerId::from_bytes([9; SignerId::LEN]);
 
 /// The space has no file yet, and no log.
+pub(super) const NOTHING_READ: ReadSoFar<'static> = ReadSoFar {
+    files: UpTo::Nothing,
+    logs: &[],
+};
 const NO_FILES: Files<'static> = Files {
-    after: UpTo::Nothing,
+    read: NOTHING_READ,
     ends: &SpaceEnds::NoLog,
 };
 
@@ -56,6 +65,10 @@ pub(super) fn at(seconds: u64) -> Stamp {
     Stamp::from_secs(1_800_000_000 + seconds)
 }
 
+pub(super) fn name(text: &str) -> Name {
+    Name::new(text).unwrap()
+}
+
 /// Anna, with a phone and a laptop, and what the servers have.
 pub(super) struct Anna {
     pub(super) new: NewAccount,
@@ -70,7 +83,16 @@ pub(super) struct Anna {
 impl Anna {
     /// The phone opens the account and lets the laptop in. The laptop makes "Plans" at 100.
     pub(super) fn with_plans() -> Anna {
-        let new = NewAccount::draw(AccountKind::Personal, at(0), &mut drawn(1)).unwrap();
+        Anna::with_plans_in(AccountKind::Personal)
+    }
+
+    pub(super) fn with_plans_in(kind: AccountKind) -> Anna {
+        let who = EntryNames::Person {
+            name: name("Anna Weiss"),
+            mail: Some(name("anna@example.org")),
+            device: Some(name("Annas Telefon")),
+        };
+        let new = NewAccount::draw(kind, &who, at(0), &mut drawn(1)).unwrap();
         let laptop = NewDevice::draw(None, Instant::now(), &mut drawn(2)).unwrap();
         let code = laptop.code(Instant::now()).unwrap();
         let mut anna = Anna {
@@ -82,7 +104,9 @@ impl Anna {
             new,
         };
         let first = anna.new.first_change(WayForm::ForTests, &mut drawn(3));
-        anna.team_takes(&first.unwrap(), at(0));
+        let first = first.unwrap();
+        anna.wraps.extend_from_slice(first.keys.as_slice());
+        anna.team_takes(&first, at(0));
         let note = DeviceNote {
             team: anna.log(at(1)).place().unwrap(),
             spaces: Vec::new(),
@@ -103,7 +127,7 @@ impl Anna {
     }
 
     /// The laptop is stolen, and the phone takes it out at 200. Anna has a new key since.
-    fn after_the_theft() -> Anna {
+    pub(super) fn after_the_theft() -> Anna {
         let mut anna = Anna::with_plans();
         anna.loses_the_laptop(at(200));
         anna
@@ -114,6 +138,7 @@ impl Anna {
             let whom = Whom::One(self.laptop.id());
             TakeOut::make(inside, whom, Wipe::Keep, &mut drawn(6)).unwrap()
         });
+        self.wraps.extend_from_slice(out.change().keys.as_slice());
         self.team_takes(out.change(), now);
         self.person.insert(0, out.person().duplicate());
     }
@@ -122,7 +147,7 @@ impl Anna {
         self.new.first_device()
     }
 
-    fn phone_says<T>(&self, now: Stamp, says: impl FnOnce(&WithKey<'_>) -> T) -> T {
+    pub(super) fn phone_says<T>(&self, now: Stamp, says: impl FnOnce(&WithKey<'_>) -> T) -> T {
         let (log, stored) = (self.log(now), std::collections::BTreeSet::new());
         says(&WithKey::of(&log, self.phone(), &self.person[0], &stored, now).unwrap())
     }
@@ -133,15 +158,32 @@ impl Anna {
 
     pub(super) fn log_gets(&mut self, entries: &[TeamEntry], time: Stamp) {
         for entry in entries {
-            let seq = ChainSeq::new(self.team.len() as u64 + 1);
+            let seq = ChainSeq::new(self.team.len() as u64);
             let entry = entry.clone();
             self.team.push(TeamRow { seq, time, entry });
         }
     }
 
     pub(super) fn plans_takes(&mut self, entry: SpaceEntry, time: Stamp) {
-        let seq = ChainSeq::new(self.plans.len() as u64 + 1);
+        let seq = ChainSeq::new(self.plans.len() as u64);
         self.plans.push(SpaceRow { seq, time, entry });
+    }
+
+    /// The phone signs an order about "Plans", and the servers take it.
+    pub(super) fn orders_for_plans(&mut self, op: SpaceOp, now: Stamp) {
+        let list = self.list(now);
+        let place = list.place().unwrap();
+        let text = EntryText {
+            space: PLANS,
+            seq: list.next().unwrap(),
+            prev: place.hash,
+            epoch: place.restores,
+            signer: self.phone().id(),
+            team: self.log(now).place().unwrap(),
+            op,
+        };
+        let entry = signed(&text, self.phone(), &mut drawn(22)).unwrap();
+        self.plans_takes(entry, now);
     }
 
     /// The team log, read to its end with a head that was signed at that time.
@@ -149,6 +191,19 @@ impl Anna {
         let mut log = TeamLog::new(self.new.account(), TrustedKeys::none());
         log.take(&self.team, signed).unwrap();
         log
+    }
+
+    /// Every byte about the team that the servers have: the entries with what goes beside them, and the envelopes.
+    pub(super) fn all_that_the_servers_have(&self) -> Vec<Vec<u8>> {
+        let mut all = Vec::new();
+        for row in &self.team {
+            all.push(row.entry.entry.as_bytes().to_vec());
+            if let Setting::Is(names) = &row.entry.names {
+                all.push(names.as_bytes().to_vec());
+            }
+        }
+        all.extend(self.wraps.iter().map(|wrap| wrap.envelope.as_bytes().to_vec()));
+        all
     }
 
     /// The same for the member list of "Plans".
@@ -186,7 +241,8 @@ impl Anna {
     pub(super) fn next_key(&self, why: Why, now: Stamp) -> Result<NextSpaceKey, NoNewKey> {
         let keys = self.opens_all(now);
         self.reads(self.phone(), now, |lists| {
-            NextSpaceKey::make(lists, &keys, why, &NO_FILES, &mut drawn(7))
+            let mut ent = drawn(now.as_secs());
+            NextSpaceKey::make(lists, &keys, why, &NO_FILES, &mut ent)
         })?
     }
 
@@ -196,7 +252,7 @@ impl Anna {
     }
 }
 
-fn stolen(anna: &Anna) -> Why {
+pub(super) fn stolen(anna: &Anna) -> Why {
     Why::Due(DueReason::Device {
         account: anna.new.account(),
         member: anna.new.member(),
@@ -218,7 +274,7 @@ fn missing(person: &KeyBundle) -> MissingWrap {
 }
 
 /// The number of the key after the first one.
-fn second() -> Epoch {
+pub(super) fn second() -> Epoch {
     Epoch::FIRST.next().unwrap()
 }
 
@@ -352,6 +408,101 @@ fn a_device_that_is_out_makes_no_key() {
     assert_eq!(by_the_thief, Err(NoNewKey::NotIn));
 }
 
+/// "Plans" is a space of another company, and Anna is a guest in it. Her team log names her colleagues. If it decided who is in,
+/// all of them would get the key of the other company.
+#[test]
+fn a_guest_makes_no_key_for_the_space_of_another_company() {
+    let anna = Anna::after_the_theft();
+    let log = anna.log(at(210));
+    let other_company = AccountId::from_bytes([0x77; 16]);
+    let list = MemberList::of_another(PLANS, other_company, Hash48::from_bytes([1; 48]));
+    let read = JustRead::of(&log, &list, Arc::new(Restores::new()), anna.phone(), at(210));
+    assert_eq!(read.map(|_| ()), Err(NoNewKey::NotIn));
+}
+
+/// "Plans" shows older files to newcomers or not, and Bob, who was never in it, is its new manager. He has got no key.
+fn with_bob_as_manager(history: HistoryMode) -> (Anna, NewPerson) {
+    let mut anna = Anna::with_plans_in(AccountKind::Family);
+    let bob = anna.lets_bob_in(at(110));
+    anna.orders_for_plans(SpaceOp::History { mode: history }, at(120));
+    let named = SpaceOp::Grant {
+        to: GrantTo::Member(bob.invitation().member),
+        role: GrantRole::Manager,
+        cap_bytes: None,
+        payer: Payer::Owner,
+    };
+    anna.orders_for_plans(named, at(130));
+    (anna, bob)
+}
+
+fn opens_as(bob: &NewPerson, anna: &Anna, now: Stamp) -> SpaceKeys {
+    let person = OpensWith::new(bob.invitation().member, [bob.person()]).unwrap();
+    SpaceKeys::open(anna.list(now).state(), &person, &anna.wraps, now).unwrap()
+}
+
+/// What is older is not for Bob, and he is the one who has to make the next key.
+#[test]
+fn a_new_manager_makes_the_next_key_where_newcomers_see_nothing_older() {
+    let (mut anna, bob) = with_bob_as_manager(HistoryMode::Forward);
+    let keys = opens_as(&bob, &anna, at(140));
+    let not_given = NoSpaceKey::NotGiven {
+        epoch: Epoch::FIRST,
+    };
+    assert_eq!(keys.newest().err(), Some(not_given));
+    let next = anna.reads(bob.first_device(), at(140), |lists| {
+        let due = lists.space_key_due().unwrap();
+        let why = Why::Due(due.first().unwrap().reason);
+        NextSpaceKey::make(lists, &keys, why, &NO_FILES, &mut drawn(50))
+    });
+    let next = next.unwrap().unwrap();
+    assert_eq!(next.key().epoch, second());
+    assert_eq!(next.key().dedup_epoch(), second(), "all of it is new");
+    let sealed = next.change().keys.as_slice().iter();
+    let sealed: BTreeSet<_> = sealed.map(|wrap| (wrap.kind, wrap.recipient)).collect();
+    let whom = [&anna.person[0], bob.person()].map(|person| (WrapKind::SpaceKey, key_of(person)));
+    assert_eq!(sealed, BTreeSet::from(whom), "one for each, and no link");
+
+    anna.servers_take(&next, at(141));
+    assert_eq!(next.outcome(&anna.list(at(142))), Outcome::Counts);
+    let his = opens_as(&bob, &anna, at(142));
+    assert_eq!(his.newest().unwrap().key_id(), next.key().key_id());
+    assert!(matches!(his.numbered(Epoch::FIRST), Read::NotThere));
+    // Anna was there before, so she reads on in both.
+    let hers = anna.opens_all(at(142));
+    assert_eq!(hers.newest().unwrap().key_id(), next.key().key_id());
+    assert!(matches!(hers.numbered(Epoch::FIRST), Read::Known(_)));
+    let due = anna.reads(anna.phone(), at(142), |lists| lists.space_key_due());
+    assert_eq!(due.unwrap(), Ok(Vec::new()));
+}
+
+/// Without key 1 no link can be made to it, and whoever comes later would find the older files closed. So Bob waits until
+/// somebody has sealed key 1 to him.
+#[test]
+fn a_new_manager_makes_no_key_that_would_close_the_older_files() {
+    let (anna, bob) = with_bob_as_manager(HistoryMode::Full);
+    let keys = opens_as(&bob, &anna, at(140));
+    let made = anna.reads(bob.first_device(), at(140), |lists| {
+        NextSpaceKey::make(lists, &keys, Why::Wanted, &NO_FILES, &mut drawn(50))
+    });
+    let not_given = NoSpaceKey::NotGiven {
+        epoch: Epoch::FIRST,
+    };
+    assert_eq!(made.unwrap().err(), Some(NoNewKey::NotMine(not_given)));
+}
+
+/// Newcomers see nothing older in "Plans", but Anna is no newcomer: key 1 is for her, and it has not come. If she made key 2 now,
+/// nobody would seal key 1 to her any more.
+#[test]
+fn whoever_waits_for_the_newest_key_does_not_make_the_next_one_over_it() {
+    let (mut anna, _bob) = with_bob_as_manager(HistoryMode::Forward);
+    anna.wraps.clear();
+    let not_given = NoSpaceKey::NotGiven {
+        epoch: Epoch::FIRST,
+    };
+    let made = anna.next_key(Why::Wanted, at(140));
+    assert_eq!(made.err(), Some(NoNewKey::NotMine(not_given)));
+}
+
 /// When somebody is out, a new name for each piece would mean that every file is uploaded again.
 #[test]
 fn only_a_person_who_asks_for_it_gives_the_pieces_of_files_new_names() {
@@ -375,7 +526,7 @@ fn the_ends_of_the_logs_are_of_this_space_and_of_now() {
         // Whoever reads it from a server checks the signature first.
         let ends = SpaceEnds::Signed(Signed::new(ends, SIGNER, vec![7; 64]).unwrap());
         let files = Files {
-            after: UpTo::Nothing,
+            read: NOTHING_READ,
             ends: &ends,
         };
         let made = anna.reads(anna.phone(), now, |lists| {
@@ -388,6 +539,64 @@ fn the_ends_of_the_logs_are_of_this_space_and_of_now() {
     let other = SpaceId::from_bytes([0x52; 16]);
     assert_eq!(makes(other, at(205), at(210)), Err(NoNewKey::EndsOld));
     assert_eq!(makes(PLANS, at(205), at(900)), Err(NoNewKey::EndsOld));
+}
+
+/// Anna has read the conversation up to message 40. When the table ends it at 38, or at another message 40, somebody wants
+/// messages to count for nobody, and Anna's phone puts no name under that.
+#[test]
+fn the_ends_are_not_behind_what_this_device_has_read() {
+    let anna = Anna::after_the_theft();
+    let keys = anna.opens_all(at(210));
+    let end = |number: u64, hash: u8| LogRecordEnd {
+        log: LogName::from_bytes([0x10; 16]),
+        end: RecordPlace {
+            number: RecordNumber::new(number).unwrap(),
+            running: Hash48::from_bytes([hash; 48]),
+        },
+    };
+    let makes = |ends: &SpaceEnds| {
+        let read = ReadSoFar {
+            files: UpTo::Nothing,
+            logs: &[end(40, 1)],
+        };
+        let files = Files { read, ends };
+        let made = anna.reads(anna.phone(), at(210), |lists| {
+            NextSpaceKey::make(lists, &keys, stolen(&anna), &files, &mut drawn(7))
+        });
+        made.unwrap().map(|_next| ())
+    };
+    let table = |ends: Vec<LogRecordEnd>| {
+        let ends = SignedEnds {
+            account: anna.new.account(),
+            space: PLANS,
+            at: at(205),
+            ends,
+        };
+        SpaceEnds::Signed(Signed::new(ends, SIGNER, vec![7; 64]).unwrap())
+    };
+    assert_eq!(makes(&table(vec![end(40, 1)])), Ok(()));
+    // Ben has written since.
+    assert_eq!(makes(&table(vec![end(41, 2)])), Ok(()));
+    let differs = Err(NoNewKey::EndsDiffer);
+    assert_eq!(makes(&table(vec![end(38, 3)])), differs);
+    assert_eq!(makes(&table(vec![end(40, 2)])), differs);
+    assert_eq!(makes(&table(Vec::new())), differs);
+    assert_eq!(makes(&SpaceEnds::NoLog), differs);
+}
+
+/// The head of the team log is from 202, and at 205 somebody wrote into the member list. The own entry stands behind that one
+/// and has no earlier time.
+#[test]
+fn an_entry_that_is_newer_than_the_head_of_the_team_log_holds_up_no_key() {
+    let mut anna = Anna::after_the_theft();
+    let full = HistoryMode::Full;
+    anna.orders_for_plans(SpaceOp::History { mode: full }, at(205));
+    let (log, list) = (anna.log(at(202)), anna.list(at(205)));
+    let restores = Arc::new(Restores::new());
+    let lists = JustRead::of(&log, &list, restores, anna.phone(), at(206)).unwrap();
+    let keys = anna.opens_all(at(206));
+    let next = NextSpaceKey::make(&lists, &keys, stolen(&anna), &NO_FILES, &mut drawn(7));
+    assert_eq!(next.unwrap().key().epoch, second());
 }
 
 /// A key that is sealed here has to fit into a message.

@@ -2,15 +2,15 @@
 //! the answer (a grant or a refusal), their strict canonical CBOR, the vectors `refresh_request.json` and
 //! `refresh_answer.json`.
 
-use azlin_cbor::{encode, IntMapBuilder, Value};
+use azlin_cbor::{encode, IntMapBuilder, ShapeError, Value};
 use azlin_creds::{
-    verify_credential_bytes, CanonicalError, Credential, OwnDevice, RefreshAnswerWire, RefreshFrom,
-    RefreshRequest, WireError, CREDENTIAL_MAX, MAX_NOTICES, MAX_OWN,
+    verify_credential_bytes, AccountNotice, CanonicalError, Credential, OwnDevice,
+    RefreshAnswerWire, RefreshFrom, RefreshRequest, WireError, CREDENTIAL_MAX, MAX_OWN,
 };
 use azlin_regbase::{
     sign_key_proof, verify_key_proof, AccountId, AsksFrom, ClientVersion, CredentialNonce,
     DayStart, DeviceId, DocumentKey, HardwareSignature, KeyProof, MemberId, ProofKeys, RefusalWord,
-    SetError, SignatureSet, SmallText, Way,
+    SetError, SignatureSet, Way,
 };
 
 use crate::support::*;
@@ -549,7 +549,7 @@ fn s9e_refresh_no_whole_id_and_no_signature_prints() {
         );
     }
     // The answer says how long the credential is, and none of its bytes.
-    let answer = RefreshAnswerWire::granted(vec![0xc7; 300], Vec::new(), Vec::new());
+    let answer = RefreshAnswerWire::granted(vec![0xc7; 300], None, Vec::new());
     let text = format!("{answer:?}");
     assert!(text.contains("300"), "{text}");
     assert!(
@@ -562,10 +562,6 @@ fn real_credential() -> (Fixture, Vec<u8>) {
     let (f, credential) = issue_fixture();
     let bytes = credential.encode().expect("encodes");
     (f, bytes)
-}
-
-fn word(w: &str) -> SmallText {
-    SmallText::new(w).expect("a word")
 }
 
 fn day(n: u64) -> DayStart {
@@ -588,17 +584,37 @@ fn own() -> Vec<OwnDevice> {
     ]
 }
 
+/// Each thing that the servers may say about an account.
+fn notices() -> [AccountNotice; 5] {
+    [
+        AccountNotice::EndsSoon {
+            ends_on: day(20_097),
+        },
+        AccountNotice::Ended {
+            ended_on: day(20_085),
+            read_only_from: day(20_099),
+        },
+        AccountNotice::ReadOnly {
+            ended_on: day(20_000),
+        },
+        AccountNotice::Banned {
+            closes_on: day(20_110),
+        },
+        AccountNotice::Archived,
+    ]
+}
+
 fn valid_answers() -> Vec<(&'static str, RefreshAnswerWire)> {
     let (_, credential) = real_credential();
     let of_the_app = app_credential().encode().expect("encodes");
     vec![
         (
             "granted_device",
-            RefreshAnswerWire::granted(credential, vec![word("sign_in_soon")], own()),
+            RefreshAnswerWire::granted(credential, Some(notices()[1]), own()),
         ),
         (
             "granted_app",
-            RefreshAnswerWire::granted(of_the_app, Vec::new(), Vec::new()),
+            RefreshAnswerWire::granted(of_the_app, None, Vec::new()),
         ),
         (
             "refused_unauthorized",
@@ -635,6 +651,11 @@ fn s9e_refresh_an_answer_round_trips_byte_for_byte() {
             "{name}"
         );
     }
+    for notice in notices() {
+        let answer = RefreshAnswerWire::granted(vec![9; 40], Some(notice), Vec::new());
+        let bytes = answer.encode().expect("encodes");
+        assert_eq!(RefreshAnswerWire::decode(&bytes), Ok(answer));
+    }
     for reason in RefusalWord::ALL {
         let answer = RefreshAnswerWire::refused(*reason, None, None);
         let bytes = answer.encode().expect("encodes");
@@ -645,7 +666,7 @@ fn s9e_refresh_an_answer_round_trips_byte_for_byte() {
 #[test]
 fn s9e_refresh_the_credential_in_an_answer_verifies() {
     let (f, credential_bytes) = real_credential();
-    let answer = RefreshAnswerWire::granted(credential_bytes, Vec::new(), Vec::new());
+    let answer = RefreshAnswerWire::granted(credential_bytes, None, Vec::new());
     let bytes = answer.encode().expect("encodes");
     let decoded = RefreshAnswerWire::decode(&bytes).expect("decodes");
     let RefreshAnswerWire::Granted {
@@ -669,23 +690,19 @@ fn s9e_refresh_the_credential_in_an_answer_verifies() {
 /// Nobody writes a grant that a reader refuses.
 #[test]
 fn s9e_refresh_a_grant_keeps_to_its_limits() {
-    let written = |credential: usize, notices: Vec<SmallText>, devices: usize| {
+    let written = |credential: usize, devices: usize| {
         let own = own().into_iter().cycle().take(devices).collect();
-        RefreshAnswerWire::granted(vec![9; credential], notices, own).encode()
+        RefreshAnswerWire::granted(vec![9; credential], None, own).encode()
     };
-    let words = |n: usize| (0..n).map(|i| word(&format!("n{i}"))).collect::<Vec<_>>();
-    assert!(written(1, Vec::new(), 0).is_ok());
-    assert!(written(CREDENTIAL_MAX, words(MAX_NOTICES), MAX_OWN).is_ok());
-    let odd = vec![SmallText::new("Not A Word").expect("printable")];
+    assert!(written(1, 0).is_ok());
+    assert!(written(CREDENTIAL_MAX, MAX_OWN).is_ok());
     for (what, answer) in [
-        ("an empty credential", written(0, Vec::new(), 0)),
+        ("an empty credential", written(0, 0)),
         (
             "a credential above the limit",
-            written(CREDENTIAL_MAX + 1, Vec::new(), 0),
+            written(CREDENTIAL_MAX + 1, 0),
         ),
-        ("too many notices", written(40, words(MAX_NOTICES + 1), 0)),
-        ("a notice that is no machine word", written(40, odd, 0)),
-        ("too many devices", written(40, Vec::new(), MAX_OWN + 1)),
+        ("too many devices", written(40, MAX_OWN + 1)),
     ] {
         assert_eq!(answer, Err(CanonicalError::NotCanonical), "{what}");
     }
@@ -699,12 +716,12 @@ fn s9e_refresh_the_longest_answer_fits() {
         last_seen: day(49_710),
         twice_on: Some(day(49_710)),
     };
-    let longest = format!("n{}", "o".repeat(63));
-    let answer = RefreshAnswerWire::granted(
-        vec![9; CREDENTIAL_MAX],
-        vec![word(&longest); MAX_NOTICES],
-        vec![own; MAX_OWN],
-    );
+    let notice = AccountNotice::Ended {
+        ended_on: day(49_710),
+        read_only_from: day(49_724),
+    };
+    let answer =
+        RefreshAnswerWire::granted(vec![9; CREDENTIAL_MAX], Some(notice), vec![own; MAX_OWN]);
     let bytes = answer.encode().expect("it fits");
     assert!(bytes.len() <= 32 * 1024, "{} bytes", bytes.len());
     assert_eq!(RefreshAnswerWire::decode(&bytes), Ok(answer));
@@ -732,11 +749,22 @@ fn s9e_refresh_a_hostile_answer_is_refused() {
     };
     let devices = |devices: Vec<Value>| (6u64, Value::Array(devices));
     let attempt = |number: u64| (7u64, Value::Uint(number));
+    let notice = |parts: &[(u64, u64)]| {
+        let parts = parts
+            .iter()
+            .map(|(key, number)| (*key, Value::Uint(*number)));
+        let map = parts.fold(IntMapBuilder::new(), |map, (key, value)| {
+            map.put(key, value)
+        });
+        (2u64, map.build().expect("a notice"))
+    };
     // The controls.
     assert!(RefreshAnswerWire::decode(&answer_map(vec![cred()])).is_ok());
     assert!(RefreshAnswerWire::decode(&answer_map(vec![reason("unauthorized")])).is_ok());
     assert!(RefreshAnswerWire::decode(&answer_map(vec![attempt(4_294_967_295)])).is_ok());
     let good = answer_map(vec![cred(), devices(vec![one(86_400, 0)])]);
+    assert!(RefreshAnswerWire::decode(&good).is_ok());
+    let good = answer_map(vec![cred(), notice(&[(1, 2), (2, 0), (3, 86_400)])]);
     assert!(RefreshAnswerWire::decode(&good).is_ok());
     for (name, bytes, expected) in [
         (
@@ -780,32 +808,43 @@ fn s9e_refresh_a_hostile_answer_is_refused() {
             WireError::UnknownWord,
         ),
         (
-            "five notices",
-            answer_map(vec![
-                cred(),
-                (
-                    2,
-                    Value::Array((0..5).map(|i| Value::Text(format!("n{i}"))).collect()),
-                ),
-            ]),
-            WireError::TooMany,
-        ),
-        (
-            "an empty notices array",
-            answer_map(vec![cred(), (2, Value::Array(Vec::new()))]),
-            WireError::NotCanonical,
-        ),
-        (
             "a notice that is a number",
-            answer_map(vec![cred(), (2, Value::Array(vec![Value::Uint(1)]))]),
+            answer_map(vec![cred(), (2, Value::Uint(1))]),
+            WireError::Shape(ShapeError::NotAnIntMap),
+        ),
+        (
+            "a notice that does not say which one it is",
+            answer_map(vec![cred(), notice(&[(2, 86_400)])]),
+            WireError::Shape(ShapeError::Missing(1)),
+        ),
+        (
+            "a notice without its day",
+            answer_map(vec![cred(), notice(&[(1, 1)])]),
+            WireError::Shape(ShapeError::Missing(2)),
+        ),
+        (
+            "a paid time that has ended, and no day on which something changes",
+            answer_map(vec![cred(), notice(&[(1, 2), (2, 86_400)])]),
+            WireError::Shape(ShapeError::Missing(3)),
+        ),
+        (
+            "a paid time that ends in the middle of a day",
+            answer_map(vec![cred(), notice(&[(1, 1), (2, 86_401)])]),
+            WireError::OutOfRange(2),
+        ),
+        (
+            "an account that is read only from the middle of a day on",
+            answer_map(vec![cred(), notice(&[(1, 2), (2, 0), (3, 86_401)])]),
+            WireError::OutOfRange(3),
+        ),
+        (
+            "a notice on a refusal",
+            answer_map(vec![reason("unauthorized"), notice(&[(1, 1), (2, 0)])]),
             WireError::Malformed,
         ),
         (
-            "a notice that is no machine word",
-            answer_map(vec![
-                cred(),
-                (2, Value::Array(vec![Value::Text("Not A Word".to_string())])),
-            ]),
+            "a notice that nobody knows on a refusal",
+            answer_map(vec![reason("unauthorized"), notice(&[(1, 99)])]),
             WireError::Malformed,
         ),
         (
@@ -854,6 +893,19 @@ fn s9e_refresh_a_hostile_answer_is_refused() {
             "cut at {len}"
         );
     }
+}
+
+/// The servers are newer than the program and say something that it has no text for. It gets its credential all the
+/// same: without one nobody could open the account until he has installed the update.
+#[test]
+fn a_notice_of_a_newer_server_costs_nobody_his_credential() {
+    let unknown = IntMapBuilder::new()
+        .put(1, Value::Uint(5))
+        .put(9, Value::Text("something new".to_string()));
+    let notice = unknown.build().expect("a notice");
+    let bytes = answer_map(vec![(1, Value::Bytes(vec![9; 40])), (2, notice)]);
+    let without = RefreshAnswerWire::granted(vec![9; 40], None, Vec::new());
+    assert_eq!(RefreshAnswerWire::decode(&bytes), Ok(without));
 }
 
 fn request_rows() -> Vec<Row> {

@@ -73,7 +73,6 @@ impl Server {
         let identity = signing_key(1);
         let anchors = AnchorSet {
             payments: Vec::new(),
-            operator: Vec::new(),
             identity: vec![(
                 group,
                 KeyWindow {
@@ -132,7 +131,7 @@ impl Server {
         let answer = match applied.reply {
             RefreshOutcome::Granted(grant) => {
                 let credential = self.credential(&grant);
-                RefreshAnswerWire::granted(credential, Vec::new(), grant.own)
+                RefreshAnswerWire::granted(credential, None, grant.own)
             }
             RefreshOutcome::Refused(why) => RefreshAnswerWire::refused(why.word(), None, None),
             RefreshOutcome::NotTheNewest { attempt } => RefreshAnswerWire::NotTheNewest { attempt },

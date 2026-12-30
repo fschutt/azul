@@ -25,6 +25,13 @@ class Test(unittest.TestCase):
         self.assertEqual(vendor.double([package("vm", "7.6.0", b) + package("vm", "7.6.0", a)]), {ENGINE: [a, b]})
         self.assertEqual(vendor.double([package("vm", "7.6.0", a), package("vm", "7.6.0", b)]), {ENGINE: [a, b]}, "also in two locks")
 
+    def test_a_package_that_the_lock_does_not_name_is_found(self):
+        a, b = "a" * 40, "b" * 40
+        both = package("vm", "7.6.0", a) + package("vm", "7.6.0", b) + package("serde", "1.0.0")
+        self.assertEqual(vendor.added(both, package("vm", "7.6.0", a) + package("serde", "1.0.0")), [], "a round takes the other commit away")
+        for other in (package("serde", "1.0.1"), package("evil", "1.0.0"), package("serde", "1.0.0").replace("00", "11"), package("vm", "7.6.0", "c" * 40)):
+            self.assertEqual(len(vendor.added(both, both + other)), 1, other)
+
     def test_the_gates_read_the_crates_of_both_commits_under_their_own_name(self):
         with tempfile.TemporaryDirectory() as folder:
             for name in ("vm-7.6.0", "vm-7.6.0@bbbbbbbbbbbb"):

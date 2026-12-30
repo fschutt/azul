@@ -31,8 +31,8 @@ pub enum Refused {
     OtherSpace,
     #[error("an entry of this kind does not come with this message")]
     OtherMessage,
-    /// The number of a new space is random. When it is taken, the device takes another one.
-    #[error("this number of a space is taken")]
+    /// The number of a new space or of a new file request is random. When it is taken, the device takes another one.
+    #[error("another space or file request has this number")]
     NumberTaken,
     #[error("there is no such space")]
     NoSpace,
@@ -111,7 +111,7 @@ impl Refusal for Refused {
             Refused::NotAnEntry(_) => "no_entry",
             Refused::OtherSpace => "other_space",
             Refused::OtherMessage => "other_message",
-            Refused::NumberTaken => "space_number_taken",
+            Refused::NumberTaken => "number_taken",
             Refused::NoSpace => "no_space",
             Refused::NotNewest { .. } => "not_the_newest_entry",
             Refused::ReadOn(_) => "read_the_lists_again",
@@ -153,7 +153,7 @@ const A_MOMENT: Wait = match Wait::new(1_000) {
 };
 
 /// What a client waits before it asks again when the servers are not sure of the time. They ask the time servers again by themselves.
-const A_MINUTE: Wait = match Wait::new(60_000) {
+pub(crate) const A_MINUTE: Wait = match Wait::new(60_000) {
     Some(wait) => wait,
     None => panic!("a minute is a wait that the protocol has"),
 };
@@ -172,8 +172,8 @@ impl Refused {
         };
         let later = |wait, why| WireRefusal::from(RetryAfter { wait, why });
         let plain = match self {
-            // The program that asked has a fault: it asks the same rules before it sends something. The number of a new space is random, so nobody
-            // meets one that is taken by accident.
+            // The program that asked has a fault: it asks the same rules before it sends something. The number of a new space or of a file request is
+            // random, so nobody meets one that is taken by accident.
             Refused::NotAnEntry(_)
             | Refused::OtherSpace
             | Refused::OtherMessage
@@ -182,6 +182,7 @@ impl Refused {
                 KeyRefused::NotNeeded { .. }
                 | KeyRefused::OfSomethingElse { .. }
                 | KeyRefused::NoPublicKey(_)
+                | KeyRefused::NobodyOpens { .. }
                 | KeyRefused::NotAnyMore(_),
             )
             | Refused::List(ListSays::NoEntry) => wrong(),
@@ -275,7 +276,9 @@ pub(super) fn by_the_rules(why: &SpaceRefusal, places: Places) -> Refused {
         | SpaceRefusal::ClearingNeedsAnApp
         | SpaceRefusal::GuestOfAnotherAccount
         | SpaceRefusal::ExternalIsInternal
+        // A device says these two, about a list that a server shows it.
         | SpaceRefusal::AfterHead { .. }
+        | SpaceRefusal::StampedBeforeHead(_)
         | SpaceRefusal::AnotherTable => ListSays::NoEntry,
         SpaceRefusal::BadSignature
         | SpaceRefusal::SignerUnknown

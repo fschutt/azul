@@ -70,3 +70,15 @@ fn the_program_beside_our_own_wins_over_the_one_on_path() {
         assert_eq!(installed_with(&link, "drive"), Program::File(there), "a link leads to the folder with both");
     }
 }
+
+/// Every Unix has `/bin/sh`. A file `sh` in a folder of `PATH` is not taken for it.
+#[cfg(unix)]
+#[test]
+fn a_program_of_the_system_is_not_looked_for_on_path() {
+    let own = folder("own", &["sh", "sudo-of-somebody"]);
+    let path = Some(own.as_os_str());
+    assert_eq!(find_in("sh", path, Places::Path), Ok(own.join("sh")));
+    let found = find_in("sh", path, Places::OfTheSystem).unwrap();
+    assert!(found == Path::new("/usr/bin/sh") || found == Path::new("/bin/sh"), "{found:?}");
+    assert_eq!(find_in("sudo-of-somebody", path, Places::OfTheSystem), Err(NotFound::Nowhere));
+}

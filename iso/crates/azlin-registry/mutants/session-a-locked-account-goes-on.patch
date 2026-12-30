@@ -1,0 +1,22 @@
+# row: session-a-locked-account-goes-on
+# why: everybody in a locked account gets new credentials, also its apps, and not only those who may delete it
+# killers: azlin-registry:a_closed_account_lets_those_in_who_may_end_it,
+#   azlin-registry:a_removed_device_with_its_key_gets_no_new_credential,
+#   azlin-registry:s9b_02_a_refusal_changes_nothing_and_uses_nothing_up,
+#   azlin-registry:a_code_does_not_help_against_a_removal_or_a_lock,
+#   azlin-registry:s9b_15_the_accounts_standing_applies_to_apps
+diff --git a/iso/crates/azlin-registry/src/session/refresh.rs b/iso/crates/azlin-registry/src/session/refresh.rs
+--- a/iso/crates/azlin-registry/src/session/refresh.rs
++++ b/iso/crates/azlin-registry/src/session/refresh.rs
+@@ -533,8 +533,9 @@
+ /// nothing, because it neither deletes an account nor stops a deletion.
+ const fn ends_it(subject: &RefreshSubject, role: AccountRole) -> bool {
+     match subject {
+-        RefreshSubject::Device { .. } | RefreshSubject::Recovering { .. } => leads(role),
+-        RefreshSubject::App { .. } => false,
++        RefreshSubject::Device { .. }
++        | RefreshSubject::Recovering { .. }
++        | RefreshSubject::App { .. } => leads(role) || !leads(role),
+     }
+ }
+ 

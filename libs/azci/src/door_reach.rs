@@ -24,6 +24,13 @@ static REGISTRIES: [(&[&str], &[&str]); 7] = [
     (&["composer"], &["repo.packagist.org", "api.github.com"]),
 ];
 
+/// The host in what stands between `https://` and the next slash: `user@registry.npmjs.org:443`. `None`: it is no name of a host, or programs do not
+/// agree on it. A backslash is a slash for npm and a letter for others, so `evil.example\@registry.npmjs.org` is one host or the other.
+pub fn host_of_authority(authority: &str) -> Option<String> {
+    let host = authority.rsplit('@').next().unwrap_or("").trim_end_matches(":443").to_ascii_lowercase();
+    (!authority.contains('\\') && azci_json::is_host(&host)).then_some(host)
+}
+
 /// The host in a word like `https://host/path` or `-Ourl=...`; `None` for a word without an address, `Some("")` for one whose host is not known
 /// before it runs.
 fn host_in(word: &str) -> Option<String> {
@@ -42,9 +49,8 @@ fn host_in(word: &str) -> Option<String> {
     let at = word.find("://")?;
     let rest = &word[at + 3..];
     let end = rest.find(['/', '?', '#', '"', '\'']).unwrap_or(rest.len());
-    let host = rest[..end].rsplit('@').next().unwrap_or("").trim_end_matches(":443").to_ascii_lowercase();
     // `http://` leaves nowhere, and a variable is not known
-    Some(if word[..at].ends_with("https") && azci_json::is_host(&host) { host } else { String::new() })
+    Some(host_of_authority(&rest[..end]).filter(|_| word[..at].ends_with("https")).unwrap_or_default())
 }
 
 /// Whether the host of an https address in a word is a variable of the shell.

@@ -955,8 +955,9 @@ extern "C" fn on_remove(mut data: RefAny, mut info: CallbackInfo) -> Update {
 }
 
 extern "C" fn on_copy_login(mut data: RefAny, mut info: CallbackInfo) -> Update {
-    with_state(&mut data, &mut info, |info, _app, _s| {
-        crate::ui_bridge::clipboard(info, LOGIN_LINE)
+    with_state(&mut data, &mut info, |info, _app, s| {
+        crate::ui_bridge::clipboard(info, LOGIN_LINE);
+        s.copying.asked(crate::copying::Copied::Quietly);
     })
 }
 
@@ -968,6 +969,7 @@ extern "C" fn on_copy_policy(mut data: RefAny, mut info: CallbackInfo) -> Update
         };
         if let Some(policy) = policy {
             crate::ui_bridge::clipboard(info, &policy);
+            s.copying.asked(crate::copying::Copied::Quietly);
         }
     })
 }

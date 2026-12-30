@@ -2,7 +2,7 @@
 //!
 //! | file | what | when it is damaged |
 //! |---|---|---|
-//! | `own.json` | the messages of this device that the log does not have yet, and the restore after which the log was read | it is put aside under another name, and a person hears of it |
+//! | `own.json` | the messages of this device that the log does not have yet, and the last restore that the log came through | it is put aside under another name, and a person hears of it |
 //! | `rows-0`, `rows-1`, ... | the records of the log, 256 in each file | the device reads them again from the storage |
 //!
 //! The records are as the storage has them: their words are sealed. The own messages are open, in a file that only the account of the person on this computer
@@ -13,15 +13,16 @@ use std::{
     path::{Path, PathBuf},
 };
 
+use azlin_chain::Restores;
 use azlin_known::{bytes_of, Read, Why};
-use azlin_regbase::{LogName, RecordNumber, RecordPlace, SignerId};
+use azlin_regbase::{FirstHad, LogName, RecordNumber, RecordPlace, SignerId};
 use azlin_seams::{hash48, Hash48, RestoreEpoch, SpaceId, Stamp};
-use azlin_sync_node::{BeforeRecord, SignedRecord};
+use azlin_sync_node::{BeforeRecord, ReadUpTo, SignedRecord};
 use azul_storage::{durable, DriveError};
 use serde::{Deserialize, Serialize};
 
 use super::{
-    lines::{Lines, Row},
+    lines::{Came, Lines, Row},
     own::{Entry, Queue, Step},
     text::MessageId,
 };
@@ -41,15 +42,30 @@ const OWN_MOST: u64 = 256 * 1024 * 1024;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct OwnNote {
     pub(super) queue: Queue,
-    /// The newest restore of the storage after which this device has read the log.
-    pub(super) restores: RestoreEpoch,
+    pub(super) restored: Restored,
+}
+
+/// The last restore of the storage that a log came through. The records do not always say it. Example: this device has read 100 of them, and the log was set back
+/// to 90. The program ends before somebody writes the next one. Without this note a server could show the lost 91 again after the next start.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct Restored {
+    pub(super) restore: RestoreEpoch,
+    /// The first place that was written after it.
+    pub(super) since: u32,
+}
+
+impl From<ReadUpTo> for Restored {
+    fn from(ReadUpTo { restore, since, .. }: ReadUpTo) -> Restored {
+        Restored { restore, since }
+    }
 }
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Written {
     form: u32,
-    restores: u64,
+    restore: u64,
+    since: u32,
     own: Vec<EntryNote>,
 }
 
@@ -104,13 +120,14 @@ impl Folder {
         Ok(aside)
     }
 
-    pub(super) fn write_own(&self, queue: &Queue, restores: RestoreEpoch) -> Result<()> {
+    pub(super) fn write_own(&self, queue: &Queue, restored: Restored) -> Result<()> {
         let Some(dir) = &self.dir else {
             return Ok(());
         };
         let note = Written {
             form: FORM,
-            restores: restores.get(),
+            restore: restored.restore.get(),
+            since: restored.since,
             own: queue.entries().iter().map(EntryNote::of).collect(),
         };
         let bytes = serde_json::to_vec(&note).map_err(|e| DriveError::Io(e.to_string()))?;
@@ -119,8 +136,9 @@ impl Folder {
         Ok(())
     }
 
-    /// The log as far as the disk has it. What is damaged, and what is behind it, is not in it: the next look asks the storage for that.
-    pub(super) fn rows(&self) -> Lines {
+    /// The log as far as the disk has it. What is damaged, and what is behind it, is not in it: the next look asks the storage for that. The same with a record
+    /// that was written after a restore whose signed record is not among `restores`.
+    pub(super) fn rows(&self, restores: &Restores) -> Lines {
         let Some(dir) = &self.dir else {
             return self.nothing();
         };
@@ -132,13 +150,17 @@ impl Folder {
             let Some((before, rows)) = self.rows_from(index, &bytes) else {
                 break;
             };
+            let from = match before {
+                BeforeRecord::First => ReadUpTo::BEGIN,
+                BeforeRecord::At { place } => ReadUpTo::at(place),
+            };
             let lines = match &mut lines {
                 Some(lines) if lines.before() == before => lines,
                 Some(_) => break,
-                None => lines.insert(Lines::new(self.space, self.log, before)),
+                None => lines.insert(Lines::new(self.space, self.log, from)),
             };
             let is_full = rows.len() == ROWS_IN_A_FILE;
-            let is_taken = rows.into_iter().try_for_each(|row| lines.take(row.number, row.taken, row.record, row.signed));
+            let is_taken = rows.into_iter().try_for_each(|row| lines.take(row, restores));
             if is_taken.is_err() || !is_full {
                 break;
             }
@@ -147,7 +169,7 @@ impl Folder {
     }
 
     fn nothing(&self) -> Lines {
-        Lines::new(self.space, self.log, BeforeRecord::First)
+        Lines::new(self.space, self.log, ReadUpTo::BEGIN)
     }
 
     /// Writes the records from this one on, counted from 0. The ones before are on the disk already.
@@ -195,6 +217,11 @@ impl Folder {
         for row in rows {
             out.extend_from_slice(&row.place.number.get().to_le_bytes());
             out.extend_from_slice(&row.taken.as_secs().to_le_bytes());
+            let first_had = match row.first_had {
+                FirstHad::At(time) => time.as_secs(),
+                FirstHad::NotKnown => 0,
+            };
+            out.extend_from_slice(&first_had.to_le_bytes());
             match &row.signed {
                 Some(signer) => {
                     out.push(1);
@@ -212,7 +239,7 @@ impl Folder {
         out
     }
 
-    fn rows_from(&self, index: usize, bytes: &[u8]) -> Option<(BeforeRecord, Vec<Kept>)> {
+    fn rows_from(&self, index: usize, bytes: &[u8]) -> Option<(BeforeRecord, Vec<Came>)> {
         let (body, sum) = bytes.split_last_chunk::<48>()?;
         if self.sum(index, body) != Hash48::from_bytes(*sum) {
             return None;
@@ -231,24 +258,20 @@ impl Folder {
         while !rest.is_empty() {
             let number = RecordNumber::new(u64::from_le_bytes(take(rest)?))?;
             let taken = Stamp::from_secs(u64::from_le_bytes(take(rest)?));
+            let first_had = match u64::from_le_bytes(take(rest)?) {
+                0 => FirstHad::NotKnown,
+                time => FirstHad::At(Stamp::from_secs(time)),
+            };
             let (signed, signatures) = match take::<1>(rest)? {
                 [0] => (None, get(rest)?.to_vec()),
                 [1] => (Some(SignerId::from_bytes(take(rest)?)), Vec::new()),
                 _ => return None,
             };
             let record = SignedRecord::read(get(rest)?, signatures, Vec::new()).ok()?;
-            rows.push(Kept { number, taken, signed, record });
+            rows.push(Came { number, taken, record, signed, first_had });
         }
         (!rows.is_empty()).then_some((before, rows))
     }
-}
-
-/// A record as it lies on the disk.
-struct Kept {
-    number: RecordNumber,
-    taken: Stamp,
-    signed: Option<SignerId>,
-    record: SignedRecord,
 }
 
 fn rows_file(index: usize) -> String {
@@ -307,6 +330,6 @@ fn own_from(bytes: &[u8]) -> Result<OwnNote> {
     }
     Ok(OwnNote {
         queue: Queue::of(note.own.into_iter().map(EntryNote::entry).collect::<Result<_>>()?),
-        restores: RestoreEpoch::new(note.restores),
+        restored: Restored { restore: RestoreEpoch::new(note.restore), since: note.since },
     })
 }

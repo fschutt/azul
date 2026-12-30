@@ -10,7 +10,7 @@ if [ -z "${AZ_DEBUG_KEY+set}" ]; then
     AZ_DEBUG_KEY="$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')"
 fi
 case "$AZ_DEBUG_KEY" in
-    *[!0-9a-f]*) AZ_DEBUG_KEY="" ;;
+    *[!0123456789abcdef]*) AZ_DEBUG_KEY="" ;;
 esac
 if [ "${#AZ_DEBUG_KEY}" -ne 32 ]; then
     echo "AZ_DEBUG_KEY is no key: it has 32 digits, 0-9 and a-f" >&2

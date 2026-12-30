@@ -7,6 +7,7 @@ use azlin_regbase::{DeviceId, MemberId, PeerAddress, PeerId, SealedBlob, Written
 use super::{NoReach, WatchCmd, WatchReply, Way};
 use crate::apply::{refusal_defects, Applied};
 use crate::canon::{from_slice, to_vec, Canon};
+use crate::check::AccountSays;
 use crate::dispatch::tests::support::{entry, TODAY};
 use crate::dispatch::{apply, Answer, Command, Order, Reply, Stopped};
 use crate::events::{Audience, EventKind, EventSubject};
@@ -178,8 +179,8 @@ fn an_unpaid_account_can_still_say_it_and_a_locked_one_cannot() {
     assert_eq!(applied.reply, Answer::Watch(WatchReply::Kept));
     fx.set_account(fx.account, |row| row.state = AccountState::Locked);
     let applied = apply(&fx.reg, &entry(&fx, 0), &cmd).unwrap();
-    let locked = Stopped::AccountIs(AccountState::Locked);
-    assert_eq!(applied.reply, Answer::Stopped(locked));
+    let closed = Stopped::Account(AccountSays::Closed);
+    assert_eq!(applied.reply, Answer::Stopped(closed));
 }
 
 #[test]

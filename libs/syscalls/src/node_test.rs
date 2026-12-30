@@ -147,7 +147,7 @@ fn a_choice_behind_a_pointer_is_counted() {
     for node in Node::ALL {
         let wanted: &[&str] = match node {
             Node::Store | Node::Door => &["recvmmsg", "recvmsg", "sendmsg"],
-            Node::Logs | Node::Keys | Node::Rows | Node::Copy | Node::Installer | Node::Disks => &["recvmsg", "sendmsg"],
+            Node::Logs | Node::Keys | Node::Rows | Node::Copy | Node::Installer | Node::Disks | Node::Orders => &["recvmsg", "sendmsg"],
         };
         assert_eq!(of(node), wanted, "{node:?}");
     }
@@ -204,7 +204,7 @@ fn a_value_that_the_list_does_not_have_is_refused() {
 /// By their names, so that a wrong number in the list does not go through because the other tests read the same list.
 #[test]
 fn what_a_program_that_was_taken_over_would_want_is_closed() {
-    let closed: [(&str, &[u64]); 56] = [
+    let closed: [(&str, &[u64]); 60] = [
         ("execve", &[]),
         ("execveat", &[]),
         ("fork", &[]),
@@ -260,7 +260,11 @@ fn what_a_program_that_was_taken_over_would_want_is_closed() {
         ("recvmsg", &[3, 0, 1]),         // MSG_OOB
         ("sendto", &[3, 0, 1, 0x2000_0000]), // MSG_FASTOPEN
         ("sendto", &[3, 0, 1, 0x800_0000]),  // MSG_SPLICE_PAGES
-        ("chmod", &[]),
+        ("chmod", &[0, 0o4755]),           // a file that runs as its owner
+        ("fchmod", &[3, 0o4755]),
+        ("fchmodat", &[0, 0, 0o2755]),
+        ("flock", &[3, 1]),                // to wait for a lock without an end
+        ("flock", &[3, 2]),
     ];
     for bed in Bed::all() {
         for (name, arguments) in closed {
@@ -280,7 +284,7 @@ fn what_a_program_that_was_taken_over_would_want_is_closed() {
 
 #[test]
 fn what_a_program_does_every_day_is_open() {
-    let open: [(&str, &[u64]); 15] = [
+    let open: [(&str, &[u64]); 13] = [
         ("mmap", &[0, 4096, 3, 0x22]),
         ("mmap", &[0, 4096, 0, 0x2_4022]), // room for a stack: MAP_NORESERVE, MAP_STACK
         ("mprotect", &[0, 4096, 3]),
@@ -288,29 +292,59 @@ fn what_a_program_does_every_day_is_open() {
         ("clone", &[0x3D_0F00]), // a thread of glibc
         ("futex", &[0, 0x189]),  // FUTEX_WAIT_BITSET with both flags
         ("futex", &[0, 0x81]),
-        ("socketpair", &[1, 0x8_0801, 0]),
         ("recvfrom", &[3, 0, 1, 2]),
         ("sendto", &[3, 0, 1, 0x4000]),
         ("recvmsg", &[3, 0, 0x4000_0000]), // sockets that init hands over
         ("fcntl", &[3, 1030]),             // F_DUPFD_CLOEXEC
         ("prlimit64", &[0, 7]),
         ("prctl", &[15]),
-        ("ioctl", &[3, 0x5421]),
     ];
+    // for a program that does many things at once. These two do one thing and end
+    let of_a_runtime: [(&str, &[u64]); 2] = [("socketpair", &[1, 0x8_0801, 0]), ("ioctl", &[3, 0x5421])];
     for bed in Bed::all() {
         for (name, arguments) in open {
             bed.is_open(name, arguments);
         }
+        for (name, arguments) in of_a_runtime {
+            if matches!(bed.node, Node::Disks | Node::Orders) { bed.is_closed(name, arguments) } else { bed.is_open(name, arguments) }
+        }
+    }
+}
+
+/// What a program does with files.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Files {
+    None,
+    Reads,
+    Writes,
+}
+
+/// Whether a program makes connections itself.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Network {
+    Closed,
+    Open,
+}
+
+fn opens(node: Node) -> (Files, Network) {
+    match node {
+        Node::Store | Node::Logs => (Files::Writes, Network::Open),
+        // they get no folder where they could write either (`locks.rs` of azinit). `openat` itself does not tell the two apart
+        Node::Rows | Node::Copy => (Files::Reads, Network::Open),
+        Node::Keys | Node::Orders => (Files::Writes, Network::Closed),
+        Node::Door | Node::Installer | Node::Disks => (Files::None, Network::Closed),
     }
 }
 
 /// The programs that read files and make connections themselves, and those that have what init handed to them. A stranger speaks to the second kind: whoever takes
-/// one over finds no way to a file or to another computer.
+/// one over finds no way to a file or to another computer. The keys of the server lie in files, so the program that has them has no connection.
 #[test]
 fn a_program_that_opens_nothing_opens_nothing() {
-    let reads: [(&str, &[u64]); 7] = [
+    let reads: [(&str, &[u64]); 2] = [
         ("openat", &[0, 0, 0o2_600_000]), // a folder that is no link
         ("statx", &[0xFFFF_FF9C, 0, 0x100]),
+    ];
+    let connects: [(&str, &[u64]); 5] = [
         ("socket", &[2, 0x8_0801, 0]),
         ("socket", &[10, 0x8_0801, 6]),
         ("socket", &[2, 0x8_0802, 17]),
@@ -324,26 +358,42 @@ fn a_program_that_opens_nothing_opens_nothing() {
         ("unlinkat", &[3, 0, 0x200]),
     ];
     for bed in Bed::all() {
-        let (may_read, may_write) = match bed.node {
-            Node::Store | Node::Logs => (true, true),
-            // they get no folder where they could write either (`locks.rs` of azinit). `openat` itself does not tell the two apart
-            Node::Rows | Node::Copy => (true, false),
-            Node::Door | Node::Keys | Node::Installer | Node::Disks => (false, false),
-        };
+        let (files, network) = opens(bed.node);
         for (name, arguments) in reads {
-            if may_read { bed.is_open(name, arguments) } else { bed.is_closed(name, arguments) }
+            if files == Files::None { bed.is_closed(name, arguments) } else { bed.is_open(name, arguments) }
+        }
+        for (name, arguments) in connects {
+            if network == Network::Open { bed.is_open(name, arguments) } else { bed.is_closed(name, arguments) }
         }
         for (name, arguments) in writes {
-            match (may_write, may_read, name) {
-                (true, ..) => bed.is_open(name, arguments),
-                (false, true, "openat") => {}
-                (false, ..) => bed.is_closed(name, arguments),
+            match (files, name) {
+                (Files::Writes, "mkdirat") if bed.node == Node::Keys => bed.is_closed(name, arguments),
+                (Files::Writes, _) => bed.is_open(name, arguments),
+                (Files::Reads, "openat") => {}
+                (Files::Reads | Files::None, _) => bed.is_closed(name, arguments),
             }
         }
-        if !may_read {
-            for name in ["open", "openat", "stat", "statx", "newfstatat", "access", "faccessat", "faccessat2", "readlink", "readlinkat", "getdents64", "pread64", "pwrite64", "bind", "listen", "accept", "accept4", "connect", "socket"] {
-                assert!(!open(bed.node).contains_key(name), "{name} for {:?}", bed.node);
+        let calls = open(bed.node);
+        if files == Files::None {
+            for name in ["open", "openat", "stat", "statx", "newfstatat", "access", "faccessat", "faccessat2", "readlink", "readlinkat", "getdents64", "pread64", "pwrite64"] {
+                assert!(!calls.contains_key(name), "{name} for {:?}", bed.node);
             }
+        }
+        if network == Network::Closed {
+            for name in ["bind", "listen", "accept", "accept4", "connect", "socket"] {
+                assert!(!calls.contains_key(name), "{name} for {:?}", bed.node);
+            }
+        }
+    }
+}
+
+/// The mode of a file is changed by the two that keep the orders of the operator, and nobody makes a file that runs as its owner.
+#[test]
+fn a_mode_is_changed_by_two_programs() {
+    for bed in Bed::all() {
+        let may = matches!(bed.node, Node::Store | Node::Orders);
+        for (name, arguments) in [("chmod", [0, 0o600, 0]), ("fchmod", [3, 0o600, 0]), ("fchmodat", [0, 0, 0o600]), ("flock", [3, 6, 0])] {
+            if may { bed.is_open(name, &arguments) } else { bed.is_closed(name, &arguments) }
         }
     }
 }
@@ -354,11 +404,11 @@ fn a_program_asks_only_its_own_things_of_a_socket() {
     for bed in Bed::all() {
         let door = bed.node == Node::Door;
         assert_eq!(bed.ask("socketpair", &[1, 0x8_0805, 0]) == Some(OPEN), door, "{:?}", bed.node);
-        // SO_RCVTIMEO, the link of the installer
-        assert_eq!(bed.ask("setsockopt", &[3, 1, 20]) == Some(OPEN), bed.node == Node::Installer, "{:?}", bed.node);
+        // SO_RCVTIMEO: the link of the installer, and a question of the store to `keys`
+        assert_eq!(bed.ask("setsockopt", &[3, 1, 20]) == Some(OPEN), matches!(bed.node, Node::Store | Node::Installer), "{:?}", bed.node);
         // UDP_GRO, for QUIC
         assert_eq!(bed.ask("setsockopt", &[3, 17, 104]) == Some(OPEN), door || bed.node == Node::Store, "{:?}", bed.node);
-        assert_eq!(open(bed.node).contains_key("setsockopt"), !matches!(bed.node, Node::Keys | Node::Disks), "{:?} has no socket to set", bed.node);
+        assert_eq!(open(bed.node).contains_key("setsockopt"), !matches!(bed.node, Node::Keys | Node::Disks | Node::Orders), "{:?} has no socket to set", bed.node);
     }
 }
 
@@ -366,7 +416,7 @@ fn a_program_asks_only_its_own_things_of_a_socket() {
 #[test]
 fn the_door_cannot_shut_a_line_for_the_next_one() {
     for bed in Bed::all() {
-        let may = !matches!(bed.node, Node::Door | Node::Disks);
+        let may = !matches!(bed.node, Node::Door | Node::Keys | Node::Disks | Node::Orders);
         for how in 0..3 {
             assert_eq!(bed.ask("shutdown", &[3, how]) == Some(OPEN), may, "{:?}", bed.node);
         }
@@ -400,7 +450,9 @@ fn every_program_but_the_store_has_less() {
         ] {
             match bed.node {
                 Node::Store => bed.is_open(name, &arguments),
-                Node::Logs | Node::Door | Node::Keys | Node::Rows | Node::Copy | Node::Installer | Node::Disks => bed.is_closed(name, &arguments),
+                Node::Logs | Node::Door | Node::Keys | Node::Rows | Node::Copy | Node::Installer | Node::Disks | Node::Orders => {
+                    bed.is_closed(name, &arguments);
+                }
             }
         }
         // room is taken for a file; nothing is cut out of it, and nothing is moved

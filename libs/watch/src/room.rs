@@ -54,12 +54,11 @@ macro_rules! rooms {
 }
 
 rooms! {
-    Child 36 AnyProgram,
-    Refused 20 AnyProgram,
-    Connected 29 AnyProgram,
-    PortOfAccount 35 AnyProgram,
+    Child 46 AnyProgram,
+    Refused 24 AnyProgram,
+    PortOfAccount 50 AnyProgram,
     SetuidOfAccount 25 AnyProgram,
-    // a flood of the ones above brings these three. An alert about programs or connections that found no place is in the first one
+    // a flood of the ones above brings these three. An alert about programs that found no place is in the first one
     NotAllOfAccount 8 AnyProgram,
     LeftOut 2 AnyProgram,
     AlertsMissing 6 AnyProgram,
@@ -115,7 +114,6 @@ impl Room {
             What::Child { .. } => Room::Child,
             What::Refused { .. } => Room::Refused,
             What::Touched { .. } => Room::Touched,
-            What::Connected { .. } => Room::Connected,
             What::Hole { .. } => Room::Hole,
             What::NotLooked { .. } => Room::NotLooked,
             What::Weak { .. } => Room::Weak,

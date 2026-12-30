@@ -6,6 +6,7 @@ use crate::{
     network::HEADER,
     plan::Mode,
     testkit::{announce, live, network, plan_full, rig, running, test_limits, Rig},
+    works::Kind,
 };
 
 fn networks(rig: &Rig) -> Arc<Networks> {
@@ -82,6 +83,20 @@ fn the_most_versions_of_the_runner_are_counted_over_all_networks() {
 }
 
 #[test]
+fn what_waits_to_be_deleted_goes_in_a_network_that_nobody_names_any_more_too() {
+    let rig = rig(test_limits());
+    let networks = networks(&rig);
+    let left = rig.ctx.home.join(FOLDER).join(network(7).as_str());
+    fs::create_dir_all(left.join("gone/1/uploads")).unwrap();
+    fs::write(left.join("gone/1/uploads/a.png"), "picture").unwrap();
+    fs::create_dir_all(left.join("mounts/blog.test")).unwrap();
+    networks.empty_the_others();
+    assert_eq!(fs::read_dir(left.join("gone")).unwrap().count(), 0);
+    assert!(left.join("mounts/blog.test").exists() && !networks.knows(&network(7)), "nothing else goes, and no runner begins");
+    networks.shutdown();
+}
+
+#[test]
 fn a_call_or_a_visitor_that_names_no_network_is_refused() {
     let running = running(test_limits());
     live(&running, 1, "memory_mb = 64");
@@ -128,6 +143,47 @@ fn the_uploads_come_over_and_the_old_ones_stay_as_they_are() {
     assert_eq!(next.bring(&new, &old, "blog.test").unwrap(), Brings::Done { files: 1 });
     assert_eq!(fs::read_to_string(folder(&rig, &new, "db").join("2026/a.png")).unwrap(), "a newer picture");
     next.shutdown();
+}
+
+/// RED when the files are copied while a job still writes to them: the copy of a database would have a part of a change. RED as well when one begins afterwards.
+#[test]
+fn the_copy_waits_for_the_last_byte_of_a_job_and_no_job_begins_after_it() {
+    let rig = rig(test_limits());
+    let networks = networks(&rig);
+    let (old, new) = (network(1), network(2));
+    starts(&networks, &rig, &old, 1);
+    let app = networks.of(&old).unwrap().lookup("blog.test", None).unwrap();
+    let database = folder(&rig, &old, "db").join("site.db");
+    write(&database, "half of a change");
+    let job = app.site.works.begin("backup", Kind::MayBeCut).unwrap();
+    assert_eq!(networks.bring(&new, &old, "blog.test").unwrap(), Brings::Copying);
+    until("the word to the job", || job.is_to_end());
+    assert!(app.wait_ended(Duration::from_secs(20)));
+    assert!(!folder(&rig, &new, "db").exists());
+    write(&database, "the whole change");
+    drop(job);
+    assert_eq!(brought(&networks, &new, &old), Brings::Done { files: 1 });
+    assert_eq!(fs::read_to_string(folder(&rig, &new, "db").join("site.db")).unwrap(), "the whole change");
+    assert!(app.site.works.begin("backup", Kind::MayBeCut).is_none(), "its rows would be in the old network only");
+    networks.shutdown();
+}
+
+/// RED when a job that changes the tables is cut, or when the site is without its app because of a copy that was not made.
+#[test]
+fn nothing_is_stopped_for_a_copy_while_a_job_must_run_through() {
+    let rig = rig(test_limits());
+    let networks = networks(&rig);
+    let (old, new) = (network(1), network(2));
+    starts(&networks, &rig, &old, 1);
+    write(&folder(&rig, &old, "db").join("a.png"), "picture");
+    let app = networks.of(&old).unwrap().lookup("blog.test", None).unwrap();
+    let job = app.site.works.begin("tables", Kind::RunsThrough).unwrap();
+    let said = brought(&networks, &new, &old);
+    assert!(matches!(&said, Brings::Failed { why } if why.contains("tables works on its files")), "{said:?}");
+    assert!(app.is_running() && networks.of(&old).unwrap().lookup("blog.test", None).is_ok() && !job.is_to_end());
+    drop(job);
+    assert_eq!(brought(&networks, &new, &old), Brings::Done { files: 1 }, "the next call tries again");
+    networks.shutdown();
 }
 
 /// RED when the folders are put under an app that runs in the new network: the owner said meanwhile that the site begins without them.

@@ -32,8 +32,11 @@ pub enum LinkEvent {
     Connected { peer: PeerHandle, id: String },
     Disconnected { peer: PeerHandle, reason: String },
     Received { peer: PeerHandle, bytes: Vec<u8>, delivery: Delivery },
-    /// A bind, dial or transport failure. A failure the system caused by not letting the app use the local network (the iOS
-    /// "Local Network" switch) starts with [`PERMISSION_PREFIX`]: the phone then tells the user where to switch it on.
+    /// The dial of `ticket` ([`Link::connect`]) did not get through. It can come long after the caller gave that dial up and made another. A
+    /// failure the system caused by not letting the app use the local network (the iOS "Local Network" switch) starts with
+    /// [`PERMISSION_PREFIX`]: the phone then tells the user where to switch it on.
+    DialFailed { ticket: String, text: String },
+    /// A failure of the endpoint that is about no dial.
     Failed { text: String },
 }
 
@@ -59,7 +62,10 @@ pub trait Link {
     /// How a peer dials this endpoint now (empty until the endpoint knows its addresses).
     fn ticket(&self) -> String;
 
-    /// Dials `ticket`. The outcome arrives as `Connected` or `Failed`.
+    /// The key of the endpoint that `ticket` leads to, as [`LinkEvent::Connected`] names it; empty for a text that is no ticket.
+    fn id_in_ticket(&self, ticket: &str) -> String;
+
+    /// Dials `ticket`. The outcome arrives as `Connected` or `DialFailed`.
     ///
     /// # Errors
     /// The ticket cannot be dialed at all (it does not parse, it is this endpoint's own).
@@ -88,6 +94,10 @@ impl Link for Box<dyn Link> {
 
     fn ticket(&self) -> String {
         (**self).ticket()
+    }
+
+    fn id_in_ticket(&self, ticket: &str) -> String {
+        (**self).id_in_ticket(ticket)
     }
 
     fn connect(&mut self, now: Millis, ticket: &str) -> Result<(), String> {

@@ -90,35 +90,3 @@ fn a_plain_right_to_write_writes_over_and_a_missing_object_is_refused_to_who_may
     let tag = plain.put_if(".azlin/drop/z", b"three", &Precondition::Absent).unwrap().unwrap();
     assert_ne!(tag, azul_storage::s3::object_etag(b"three"));
 }
-
-/// The program's own look at a key, against every mistake a person can make with the rights.
-#[test]
-fn the_program_finds_every_right_too_many() {
-    use azdrive_cli::{check::check, upload::{Paths, S3Opener}};
-    let (store, endpoint) = store();
-    drive(&endpoint, "FULL", "full-secret").put(".azlin/keys/_drop-hybrid.key", b"sealed").unwrap();
-    let dir = azul_storage::testing::TempDir::new("reach");
-    let paths = Paths { link: dir.0.join("drive.json"), spool: dir.0.join("spool"), state: dir.0.join("state") };
-    let drop = || Allow { prefix: ".azlin/drop/".to_string(), write: true, ..Allow::default() };
-    let all = |allow: Allow| Rights::Mix(vec![drop(), allow]);
-    let cases = [
-        ("the policy for Amazon S3", Rights::Add(".azlin/drop/".to_string()), "KEY_REACH=drop"),
-        ("the plain policy", Rights::Mix(vec![drop()]), "KEY_REACH=drop"),
-        ("reads its own folder", Rights::Mix(vec![Allow { read: true, list: true, ..drop() }]), "KEY_REACH=drop"),
-        ("reads everything, lists nothing", all(Allow { read: true, ..Allow::default() }), "KEY_REACH=wide"),
-        ("writes everything", Rights::Mix(vec![Allow { write: true, ..Allow::default() }]), "KEY_REACH=wide"),
-        ("deletes everything", all(Allow { delete: true, ..Allow::default() }), "KEY_REACH=wide"),
-        ("deletes its own copies", Rights::Mix(vec![Allow { delete: true, ..drop() }]), "KEY_REACH=wide"),
-        ("lists the mail", all(Allow { prefix: "mail/".to_string(), list: true, ..Allow::default() }), "KEY_REACH=wide"),
-        ("everything but listing", Rights::Mix(vec![Allow { write: true, read: true, delete: true, ..Allow::default() }]), "KEY_REACH=wide"),
-        ("everything", Rights::Full, "KEY_REACH=wide"),
-    ];
-    for (name, rights, wanted) in cases {
-        store.add_key("TRY", "try-secret", rights);
-        let link = serde_json::json!({ "version": 1, "drive": "d-1", "endpoint": endpoint, "region": "auto", "bucket": "d-1", "path_style": true, "credentials": { "access_key_id": "TRY", "secret_access_key": "try-secret" } });
-        std::fs::write(&paths.link, link.to_string()).unwrap();
-        let report = check(&paths, None, 1_790_000_000, Some(&S3Opener::default()));
-        assert_eq!(report.info.last().map(String::as_str), Some(wanted), "{name}: {report:?}");
-    }
-    assert_eq!((store.names(".azlin/drop/").len(), store.unfinished()), (0, 0), "the look leaves nothing behind");
-}

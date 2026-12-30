@@ -142,6 +142,102 @@
       },
       {
         "op": "azworkspace_scene",
+        "name": "names-websites"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-names-back"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-names-used-for"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-names-mail"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-names-website-0"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-names-table"
+      },
+      {
+        "op": "assert_not_exists",
+        "selector": "#workspace-names-empty"
+      },
+      {
+        "op": "print",
+        "text": "SHOT A domain with mail and websites: what it is used for, each a way to its page, and one table of records that says what each is for"
+      },
+      {
+        "op": "take_screenshot"
+      },
+      {
+        "op": "azworkspace_scene",
+        "name": "names-website-only"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-names-website-0"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-names-use-for-mail"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-names-table"
+      },
+      {
+        "op": "assert_not_exists",
+        "selector": "#workspace-names-mail"
+      },
+      {
+        "op": "assert_not_exists",
+        "selector": "#workspace-names-empty"
+      },
+      {
+        "op": "assert_not_exists",
+        "selector": "#workspace-cf-token"
+      },
+      {
+        "op": "print",
+        "text": "SHOT A domain that is only for a website: its records, and mail as an offer, not as something that is missing"
+      },
+      {
+        "op": "take_screenshot"
+      },
+      {
+        "op": "azworkspace_scene",
         "name": "names-checklist"
       },
       {

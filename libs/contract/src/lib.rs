@@ -24,7 +24,7 @@
 //! - [`ReadOnlyWhy`]: why a drive takes no writes, each reason with its node code; what each
 //!   state of a drive takes ([`DriveAccess::permits`]); the service's own object metadata
 //!   ([`MOVED_HEADER`]); the cluster map's epoch in [`MAP_HEADER`].
-//! - A locked drive ([`ArchiveWire`]): unpaid past its read-only time, its files in one offline
+//! - A locked drive of the first AzDrive ([`ArchiveWire`]): unpaid past its read-only time, its files in one offline
 //!   copy ([`unpaid_promise`]); its owner gets it back with a signed [`ArchiveProof`] of an [`ArchiveChallenge`]
 //!   (its [`archive_statement`])
 //!   and by paying the three months it was kept for them ([`RESTORE_OWED_SECS`]).

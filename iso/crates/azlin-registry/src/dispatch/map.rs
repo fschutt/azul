@@ -377,7 +377,7 @@ fn keys_and_voters(
         NotForTheRegistry::NoVoters => MapRefused::NoVoters,
     })?;
     let mark = row.mark().map_err(|_| MapRefused::Unreadable)?;
-    let named = keys_of(map, mark, stored)?;
+    let named = keys_of(map, mark)?;
     let mut anchors = carry_revocations(stored, named);
     // a key that a map in between has left out is not in `stored`
     revoked.mark(&mut anchors);
@@ -393,22 +393,36 @@ fn keys_and_voters(
 }
 
 /// The keys that `map` names, each with its time.
-fn keys_of(map: &ClusterMap, mark: MapMark, stored: &AnchorSet) -> Result<AnchorSet, MapRefused> {
+fn keys_of(map: &ClusterMap, mark: MapMark) -> Result<AnchorSet, MapRefused> {
     let mut payments = Vec::with_capacity(map.payments.len());
     for one in &map.payments {
         payments.push(window(&one.key, one.from, one.until)?);
     }
-    // There may be none: the servers that vote make the key of their group, and for that they need the
-    // first map.
+    Ok(AnchorSet {
+        payments,
+        ..identity_keys(map, mark)?
+    })
+}
+
+/// The identity keys of the metadata groups that `map` names, and no other keys. `mark` is the number and
+/// the hash of this map.
+///
+/// There may be none: the servers that vote make the key of their group, and for that they need the first
+/// map.
+///
+/// # Errors
+///
+/// [`MapRefused::Unreadable`]: one of them is no key, or its time is before 1970.
+///
+/// Caller: a server that checks a credential with its own newest map, [`apply_map`].
+pub fn identity_keys(map: &ClusterMap, mark: MapMark) -> Result<AnchorSet, MapRefused> {
     let mut identity = Vec::with_capacity(map.groups.len());
     for one in &map.groups {
         let key = window(&one.key, one.from, one.until)?;
         identity.push((MetaGroupId::new(one.group), key));
     }
     Ok(AnchorSet {
-        payments,
-        // the map does not say which key signs the orders of the operator, so it changes none
-        operator: stored.operator.clone(),
+        payments: Vec::new(),
         identity,
         from: AnchorsFrom::Map(mark),
     })

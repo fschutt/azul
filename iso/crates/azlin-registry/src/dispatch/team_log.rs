@@ -38,7 +38,7 @@ pub mod state;
 use std::sync::Arc;
 
 use azlin_regbase::{AccountId, Again, LeaderTime, MemberId};
-use azlin_seams::{ChainSeq, Hash48};
+use azlin_seams::{ChainSeq, Epoch, Hash48};
 use azlin_teamlog as log;
 use azlin_teamlog::{
     admit, apply, check_change, next_end, verify_signatures, EntryCodec, Op, RawEntry, Signer,
@@ -220,13 +220,17 @@ impl TeamLogCmd {
     }
 }
 
-const fn takes_out(op: &Op) -> bool {
+fn takes_out(op: &Op) -> bool {
     match op {
         Op::DeviceRemove { .. }
         | Op::DeviceRefuse { .. }
         | Op::MemberRemove { .. }
         // it can stop a new device that waits
         | Op::Stop { .. } => true,
+        // A second set of ways back: the paper of the first one opens nothing any more.
+        Op::RecoverySet { number, .. } => *number > Epoch::FIRST,
+        // Without an order in it the key is out.
+        Op::Delegate { ops, .. } => ops.is_empty(),
         // The files of an erased account go two weeks later, and its line is written then.
         Op::AccountDelete
         | Op::Genesis { .. }
@@ -235,6 +239,7 @@ const fn takes_out(op: &Op) -> bool {
         | Op::MemberJoin { .. }
         | Op::MemberRole { .. }
         | Op::MemberSuspend { .. }
+        | Op::MemberResume { .. }
         | Op::MemberManaged { .. }
         | Op::GroupCreate { .. }
         | Op::GroupMember { .. }
@@ -244,7 +249,6 @@ const fn takes_out(op: &Op) -> bool {
         | Op::AuditKeySet { .. }
         | Op::AdminQuorumSet { .. }
         | Op::EscrowOpen { .. }
-        | Op::Delegate { .. }
         | Op::Entitlement { .. }
         | Op::App { .. }
         | Op::GroupKind { .. }
@@ -253,8 +257,7 @@ const fn takes_out(op: &Op) -> bool {
         | Op::GroupRole { .. }
         | Op::MemberRekey { .. }
         | Op::GroupRekey { .. }
-        | Op::PasskeysSet { .. }
-        | Op::RecoverySet { .. } => false,
+        | Op::PasskeysSet { .. } => false,
     }
 }
 
@@ -280,6 +283,8 @@ fn needs_of(op: &Op) -> AccountNeeds {
         | Op::DeviceRefuse { .. }
         | Op::MemberRole { .. }
         | Op::MemberSuspend { .. }
+        // It is the opposite of a suspension, and nobody new comes with it.
+        | Op::MemberResume { .. }
         | Op::MemberRemove { .. }
         | Op::MemberRekey { .. }
         | Op::GroupMember { present: false, .. }
@@ -590,6 +595,11 @@ fn append(
         account_takes(view, &account, needs_of(&one.raw.op), clock)?;
     }
 
+    if let Some(row) = view.account(&account)? {
+        let first = sent.iter().map(|one| &one.raw.op);
+        new_account::has_the_rules_of(row.kind, first)?;
+    }
+
     let mut mark = view.log_mark(&account, &LogOf::Team)?;
     let mut state = begin(view, entry, &account, mark.as_ref(), end.as_ref())?;
     let mut rows = Rows::new(view, entry.ctx, account);
@@ -615,6 +625,7 @@ fn append(
             verify_signatures(&state, &raw, entry.checks.signatures, &trusted, &EntryCodec)?;
         let admitted = admit(&state, &proposal, now)?;
         let before = waits(&state);
+        let roles = state::since_when_above(&state);
         let effects = apply(&mut state, admitted);
         if !effects.applied {
             return Err(broken("admitted_entry_not_applied").into());
@@ -622,9 +633,10 @@ fn append(
         let cause = Cause::Entry {
             seq: raw.seq,
             by: raw.signer,
+            restore: raw.epoch,
         };
         let waits = state.waiting().any(|waiting| waiting.place.seq == raw.seq);
-        if waits {
+        if waits || !state::since_when_above(&state).is_subset(&roles) {
             entry.ctx.waits_begin().map_err(NotAdded::from)?;
         }
         rows.take(&effects, &before, &state, cause)?;

@@ -17,6 +17,8 @@
 //!
 //! Somebody of another account comes in by another way: his keys stand in the log of his own account.
 
+use std::collections::BTreeMap;
+
 use azlin_keys::strong::space::OlderKey;
 use azlin_regbase::Place;
 use azlin_seams::{Entropy, GroupId, MemberId, Stamp};
@@ -39,6 +41,16 @@ pub enum SharedWith {
 }
 
 impl SharedWith {
+    /// `None`: somebody of another account, or whoever has the secret of a right that is bound to no person.
+    #[must_use]
+    pub const fn of(grantee: Grantee) -> Option<SharedWith> {
+        match grantee {
+            Grantee::Member(member) => Some(SharedWith::Member(member)),
+            Grantee::Group(group) => Some(SharedWith::Group(group)),
+            Grantee::External { .. } | Grantee::Capability(_) => None,
+        }
+    }
+
     /// The row of the member list for it.
     #[must_use]
     pub const fn grantee(self) -> Grantee {
@@ -128,6 +140,25 @@ impl RightStands {
     }
 }
 
+/// Everybody of the account with whom the space is shared, or will be. A program shows it before it asks who else comes in.
+#[must_use]
+pub fn shared(list: &SpaceState) -> BTreeMap<SharedWith, RightStands> {
+    let counts = list.active_grants().map(|grant| grant.grantee);
+    let waits = list.waiting().filter_map(|waiting| {
+        let entry = list.chain().get(waiting.place.seq)?;
+        let SpaceOp::Grant { to, .. } = entry.op() else {
+            return None;
+        };
+        Some(to.grantee())
+    });
+    counts
+        .chain(waits)
+        .filter_map(SharedWith::of)
+        .map(|with| (with, RightStands::of(list, with)))
+        .filter(|(_, stands)| *stands != RightStands::NotThere)
+        .collect()
+}
+
 /// An order that gives somebody a right later.
 struct Waits {
     place: Place,
@@ -167,8 +198,8 @@ impl RightChange {
     /// now: not when he had it before, not when the right waits, and not in a space where newcomers do not read what is older. There the
     /// space gets a new key for him, and that is a change of its own ([`JustRead::space_key_due`]).
     ///
-    /// The change is made for an entry without a passkey. With one beside it a new manager would count at once, and the servers would want
-    /// his key with it. So whoever adds a passkey seals the key as well.
+    /// The change is made for an entry without a passkey. With one beside it a new manager counts at once, and he needs his key with it
+    /// ([`RightChange::to_confirm`]).
     ///
     /// # Errors
     ///
@@ -180,31 +211,15 @@ impl RightChange {
         role: SharedAs,
         ent: &mut dyn Entropy,
     ) -> Result<RightChange, NoOrder> {
-        // A device that has an older key only would not know what it shares.
-        let newest = lists.newest(keys).map_err(NoNewKey::from)?;
         let op = SpaceOp::Grant {
             to: to.to(),
             role: role.role(),
             cap_bytes: None,
             payer: Payer::Owner,
         };
-        let before = lists.who.list().state();
         let after = tried(lists, &op, ent)?;
-        let is_new = !reads(before, to) && reads(after.state(), to);
-        let gets_the_key = match after.state().history() {
-            Some(HistoryMode::Full) => is_new,
-            Some(HistoryMode::Forward) | None => false,
-        };
-        let receivers = if gets_the_key {
-            let team = lists.who.team().keys_now(lists.who.now());
-            let team = team.map_err(|_| NoNewKey::ListsShort)?;
-            // Nobody seals to a key that somebody else may have. Then a device of the space gives him the key when he has a new one.
-            team.public_key(to.seals_to()).into_iter().collect()
-        } else {
-            Vec::new()
-        };
         Ok(RightChange {
-            keys: sealed(lists, newest, OlderKey::Stored, receivers, ent)?,
+            keys: keys_for(lists, &after, to, keys, ent)?,
             needs: needs(lists, &op)?,
             op,
         })
@@ -239,6 +254,32 @@ impl RightChange {
             op,
         })
     }
+}
+
+/// The key of the space for `to`, when the list `after` lets him read and he could not before.
+pub(super) fn keys_for(
+    lists: &JustRead<'_>,
+    after: &MemberList,
+    to: SharedWith,
+    keys: &SpaceKeys,
+    ent: &mut dyn Entropy,
+) -> Result<Vec<WrappedKey>, NoNewKey> {
+    // A device that has an older key only would not know what it shares.
+    let newest = lists.newest(keys)?;
+    let is_new = !reads(lists.who.list().state(), to) && reads(after.state(), to);
+    let gets_the_key = match after.state().history() {
+        Some(HistoryMode::Full) => is_new,
+        Some(HistoryMode::Forward) | None => false,
+    };
+    let receivers = if gets_the_key {
+        let team = lists.who.team().keys_now(lists.who.now());
+        let team = team.map_err(|_| NoNewKey::ListsShort)?;
+        // Nobody seals to a key that somebody else may have. Then a device of the space gives him the key when he has a new one.
+        team.public_key(to.seals_to()).into_iter().collect()
+    } else {
+        Vec::new()
+    };
+    sealed(lists, newest, OlderKey::Stored, receivers, ent)
 }
 
 /// Whether he has a right of his own in the space with which he reads.

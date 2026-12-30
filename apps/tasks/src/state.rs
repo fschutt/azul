@@ -8,7 +8,7 @@
 //! `AZTASKS_VIEW <view>`, `AZTASKS_LIST <list> <name>` (a new list).
 
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::{BTreeMap, BTreeSet, HashMap, HashSet},
     path::PathBuf,
     sync::Arc,
 };
@@ -1226,19 +1226,25 @@ impl Tasks {
     pub fn delete_tasks(&mut self, ids: &[String]) -> Vec<String> {
         self.commit_drafts();
         let mut undo = Undo::default();
-        for id in ids {
-            let Some(i) = self.index_of(id) else {
-                continue;
-            };
-            let t = self.tasks.remove(i);
-            self.task_files.delete(&mut self.queue, &t.key());
+        // (each once through the tasks, the files and the selection, not once for every task that goes)
+        let mut place: HashMap<&str, usize> = HashMap::new();
+        for (at, id) in ids.iter().enumerate() {
+            place.entry(id.as_str()).or_insert(at);
+        }
+        let (mut going, staying): (Vec<Task>, Vec<Task>) =
+            std::mem::take(&mut self.tasks).into_iter().partition(|t| place.contains_key(t.id.as_str()));
+        self.tasks = staying;
+        going.sort_by_key(|t| place.get(t.id.as_str()).copied());
+        let keys: Vec<String> = going.iter().map(Task::key).collect();
+        self.task_files.delete(&mut self.queue, &keys);
+        for t in going {
             if !t.attachments.is_empty() {
                 undo.prefixes.push(model::attachments_prefix(&t.list, &t.id));
             }
             println!("AZTASKS_DELETED {}", t.id);
             undo.tasks.push(t);
         }
-        let gone: Vec<u64> = ids.iter().map(|id| ListSelection::key_of(id.as_str())).collect();
+        let gone: HashSet<u64> = ids.iter().map(|id| ListSelection::key_of(id.as_str())).collect();
         let kept: Vec<u64> = self
             .selection
             .keys
@@ -1250,7 +1256,7 @@ impl Tasks {
         self.selection.retain_in(kept);
         self.ensure_selection();
         self.sync_drafts();
-        self.banners.retain(|id| !ids.contains(id));
+        self.banners.retain(|id| !place.contains_key(id.as_str()));
         let n = undo.tasks.len();
         self.notice = match n {
             0 => String::new(),

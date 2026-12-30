@@ -19,6 +19,7 @@
 
 use std::num::NonZeroU64;
 
+use azinit::contract::orders::{ItsAccount, PublicLinkId};
 use azlin_keys::Span;
 use azlin_oprows::{AccountOrder, Does, Said};
 use azlin_proto::args;
@@ -33,9 +34,10 @@ use azinit::util::now;
 use super::account_invite::{day_of, over_from};
 use super::config::confirm;
 use super::control::Ctl;
-use super::map::{own_trust, signing_key};
+use super::map::{self, own_trust, signing_key};
 use super::out::{self, Action};
 use super::prices;
+use super::server_orders::{whose_link, Orders};
 use super::target::{Target, TargetKind, Targets};
 
 /// A new row. An order that somebody else has just written stays: it is not written over.
@@ -172,21 +174,70 @@ fn erased_on(day: &str, now: i64) -> anyhow::Result<DayStart> {
     day_of(at).ok_or_else(|| out::err(out::REFUSED, format!("--day {day} is no day")))
 }
 
-/// The order that blocks the link `link`, or lets it open again.
-///
-/// # Errors
-/// It is no id of a link.
-pub fn about_link(link: &str, opens: LinkIs) -> anyhow::Result<Does> {
-    let link = link.trim().parse().map_err(|_| {
+/// The id of a link, as the operator writes it.
+fn link_id(link: &str) -> anyhow::Result<PublicLinkId> {
+    link.trim().parse().map_err(|_| {
         out::err(
             out::USAGE,
             "a link has 12 characters from a to z and 2 to 7: they stand in its address behind /l/ and before the #. Do not type what comes behind the #: it opens the file",
         )
-    })?;
-    Ok(match opens {
-        LinkIs::Blocked => Does::BlockLink { link },
-        LinkIs::Open => Does::UnblockLink { link },
     })
+}
+
+/// What follows `azctl link block` and `azctl link unblock`.
+#[derive(clap::Args, Debug, Clone)]
+pub struct LinkArgs {
+    /// The 12 characters behind /l/ in its address.
+    pub link_id: String,
+    /// The account it belongs to: 32 digits. Without it azctl asks a server.
+    #[arg(long)]
+    pub account: Option<AccountId>,
+    #[arg(long, default_value = map::DEFAULT_CLUSTER)]
+    pub cluster: String,
+    /// Show what the order does; order nothing.
+    #[arg(long)]
+    pub dry_run: bool,
+}
+
+/// `azctl link block` and `azctl link unblock`.
+///
+/// # Errors
+/// As [`give`]; there is no such link, or no server says whose it is.
+pub async fn order_link(
+    ctl: &Ctl,
+    env: &str,
+    args: &LinkArgs,
+    is: LinkIs,
+    yes: bool,
+) -> anyhow::Result<Action> {
+    let link = link_id(&args.link_id)?;
+    let account = match args.account {
+        Some(account) => account,
+        None => owner_of(ctl, env, &args.cluster, link).await?,
+    };
+    give(ctl, env, account, is.of(link), yes, args.dry_run).await
+}
+
+/// The account that a link belongs to. A server says it. If it names a wrong one, the order changes nothing: the storage looks for the
+/// link among those of the account in the order, and the alert operator-orders says that it is not there.
+async fn owner_of(
+    ctl: &Ctl,
+    env: &str,
+    cluster: &str,
+    link: PublicLinkId,
+) -> anyhow::Result<AccountId> {
+    let orders = Orders::open(ctl, env, cluster).await?;
+    let said = whose_link(&orders, link).await;
+    orders.stop().await;
+    match said? {
+        ItsAccount::Is { account } => Ok(account),
+        ItsAccount::NoLink => Err(out::err(
+            out::NOT_FOUND,
+            format!(
+                "the storage has no link {link}: compare it with the address that was reported"
+            ),
+        )),
+    }
 }
 
 /// What a link is after an order about it.
@@ -194,6 +245,24 @@ pub fn about_link(link: &str, opens: LinkIs) -> anyhow::Result<Does> {
 pub enum LinkIs {
     Blocked,
     Open,
+}
+
+impl LinkIs {
+    /// The order after which it is so.
+    const fn of(self, link: PublicLinkId) -> Does {
+        match self {
+            LinkIs::Blocked => Does::BlockLink { link },
+            LinkIs::Open => Does::UnblockLink { link },
+        }
+    }
+}
+
+/// The order that blocks a link, or lets it open again.
+///
+/// # Errors
+/// It is no id of a link.
+pub fn about_link(link: &str, is: LinkIs) -> anyhow::Result<Does> {
+    Ok(is.of(link_id(link)?))
 }
 
 /// What an order does, for a person.
@@ -572,33 +641,41 @@ pub struct OrdersAgain {
 /// already, so it is signed again as well, and the answer names every order for the person to read. An order of an older map key counted
 /// for nobody before today, and it stays so ([`OrdersAgain::left`]).
 ///
+/// A row that is no order of the operator goes there too. *Example:* somebody has changed one letter in the order that bans an account.
+/// The storage would not carry the ban out again after a restore, so the person has to order it once more.
+///
 /// # Errors
 /// The database does not answer. What was signed stays, and another run signs the rest.
 ///
 /// Caller: `dbmove::sign_lists_again`, for `azctl map key rotate`.
 pub async fn sign_again(ctl: &Ctl, trust: &MapTrust, by: &MapKey) -> anyhow::Result<OrdersAgain> {
     let page =
-        "select rowid as at, text from account_orders where rowid > ? order by rowid limit 100";
+        "select rowid as at, account, number, text from account_orders where rowid > ? order by rowid limit 100";
     let put = "update account_orders set text = ?, made_at = ? where rowid = ? and text = ?";
     let gens = trust.trusted().iter().map(|pin| pin.gen);
     let before = gens.filter(|gen| *gen < by.gen).max();
     let mine = format!("voucher={}", by.public().map_key_id());
     let mut again = OrdersAgain::default();
+    let mut no_orders = Vec::new();
     let mut last = i64::MIN;
     loop {
         let rows = ctl.client.query(page, args![last]).await?;
         if rows.is_empty() {
+            again.left.extend(say_no_orders(&no_orders));
             return Ok(again);
         }
         for row in rows.iter() {
             last = row.int("at")?;
             let text = row.str("text");
+            let no_order = |says: Option<Does>| NoOrder {
+                account: row.str("account").parse().ok(),
+                number: row.i64("number"),
+                says,
+            };
             let Ok(order) = AccountOrder::parse(&text) else {
+                no_orders.push(no_order(None));
                 continue;
             };
-            if text.lines().any(|line| line == mine) {
-                continue;
-            }
             let said = *order.claims();
             let named = format!(
                 "account {}, {}: `azctl {}`",
@@ -607,6 +684,8 @@ pub async fn sign_again(ctl: &Ctl, trust: &MapTrust, by: &MapKey) -> anyhow::Res
                 meaning(&said.does).command
             );
             match order.check(trust, now()) {
+                // a run before has signed it already
+                Ok(_) if text.lines().any(|line| line == mine) => continue,
                 Ok(_) => {}
                 Err(RestoreSigRefusal::RetiredKey { key_gen }) if Some(key_gen) == before => {}
                 Err(RestoreSigRefusal::RetiredKey { key_gen }) => {
@@ -615,12 +694,14 @@ pub async fn sign_again(ctl: &Ctl, trust: &MapTrust, by: &MapKey) -> anyhow::Res
                     ));
                     continue;
                 }
-                // no word of ours
                 Err(
                     RestoreSigRefusal::UnknownKey { .. }
                     | RestoreSigRefusal::NotItsUse { .. }
                     | RestoreSigRefusal::BadSignature { .. },
-                ) => continue,
+                ) => {
+                    no_orders.push(no_order(Some(said.does)));
+                    continue;
+                }
             }
             let new = match signed(said, by, trust, now()) {
                 Ok(new) => new,
@@ -643,6 +724,43 @@ pub async fn sign_again(ctl: &Ctl, trust: &MapTrust, by: &MapKey) -> anyhow::Res
             }
         }
     }
+}
+
+/// A row of `account_orders` that is no order of the operator.
+struct NoOrder {
+    /// The account of the row, when it is the number of one.
+    account: Option<AccountId>,
+    number: i64,
+    /// What the text orders, when it reads as an order.
+    says: Option<Does>,
+}
+
+/// So many of them are named. Whoever writes into the table can write any number of rows.
+const NAMED: usize = 20;
+
+/// The sentences about these rows. Nothing of the text of a row is repeated: somebody chose it for the person to read.
+fn say_no_orders(rows: &[NoOrder]) -> Vec<String> {
+    let mut lines: Vec<String> = rows
+        .iter()
+        .filter_map(|row| Some((row.account?, row)))
+        .take(NAMED)
+        .map(|(account, row)| {
+            let says = row.says.as_ref().map_or_else(String::new, |does| {
+                format!(" (it says `azctl {}`)", meaning(does).command)
+            });
+            format!(
+                "row {} about the account {account} in account_orders{says} is no order of the operator, or somebody has changed it: after a restore the storage does not carry it out again. If it was yours, order it again",
+                row.number
+            )
+        })
+        .collect();
+    match rows.len().saturating_sub(lines.len()) {
+        0 => {}
+        more => lines.push(format!(
+            "{more} more rows in account_orders are no orders of the operator"
+        )),
+    }
+    lines
 }
 
 #[cfg(test)]

@@ -5,7 +5,7 @@ use std::num::NonZeroU64;
 use std::ops::ControlFlow;
 
 use azlin_chain::{LastEntry, SpaceHead, SpaceLog};
-use azlin_regbase::{AccountId, LeaderTime, Place, RequestId, SpaceId};
+use azlin_regbase::{AccountId, DeviceId, LeaderTime, Place, RequestId, SpaceId};
 use azlin_seams::{ChainSeq, Epoch, KeyId, MemberId, Span};
 use azlin_space_log::EntryRef;
 use azlin_spaces::{
@@ -19,12 +19,14 @@ use azlin_wire::verbs::{
 
 use super::keys::seals_to;
 use super::lists::list_now;
-use super::sealed::Inside;
+use super::sealed::{before, Inside, Opens};
+use super::writes::next_end;
 use crate::apply::settles_to;
+use crate::damaged::{Brings, Next, Room, Whose};
 use crate::dispatch::sync::read::head_now;
 use crate::dispatch::team_log::{team_now, NoTeam};
 use crate::dispatch::Checks;
-use crate::entries::{EntryKey, LogMark, LogOf};
+use crate::entries::{EntryKey, LogOf};
 use crate::error::StoreError;
 use crate::space_rows::{
     each_space_row, Further, KeyFor, KeyRow, SpaceFact, SpacePart, SpaceRowKey,
@@ -274,16 +276,60 @@ pub(super) fn each_key_from(
     each_key(rows, account, space, to, begin.place(), each)
 }
 
+/// A device that brings keys of a space, or asks who misses one.
+pub(super) struct Bringer<'a> {
+    pub team: &'a TeamState,
+    pub device: DeviceId,
+    pub may: &'a MayFetch,
+    pub now: LeaderTime,
+}
+
+impl Bringer<'_> {
+    /// Whether a new wrap from this device can take the place of the one that lies there for this name of the list.
+    ///
+    /// Caller: the step that takes a new wrap, and the list of those who miss one. Both ask here, so no device hears of a place for which it would
+    /// bring a wrap in vain.
+    pub(super) fn room_beside(&self, whom: &Grantee, lies: &KeyRow) -> Room {
+        // A space can have 20,000 readers, and nearly every wrap of theirs is good. So nobody reads who sealed one before it is called damaged.
+        if !lies.called.is_missing() {
+            return Room::Taken;
+        }
+        let group = || {
+            Whose::OfAGroup(if self.may.manages() {
+                Brings::MayChangeTheKey
+            } else {
+                Brings::HasTheKey
+            })
+        };
+        let (whose, opens) = match whom {
+            Grantee::Member(member) => (Whose::OfAPerson, Opens::ThisPerson(*member)),
+            Grantee::External { .. } => (Whose::OfAPerson, Opens::Others),
+            // Everybody who has the link opens the same one.
+            Grantee::Group(_) | Grantee::Capability(_) => (group(), Opens::Others),
+        };
+        let next = Next {
+            by: self.device,
+            whose,
+            before: before(self.team, &lies.key.envelope, &self.device, opens),
+        };
+        lies.called.takes(&next, self.now)
+    }
+}
+
 /// Everybody who should have the newest key of a space and has no wrap of it, or one that does not open. They come in the order of [`MissingWrap`],
 /// from the one behind `after` on. Whoever has no good public key at the moment is not among them: nobody could seal to them.
+///
+/// `asks` is the device that wants to seal it for them. A wrap that does not open is only named to a device that may bring the next one: else it would
+/// do so again and again. `None`: whoever asks has no device, so they bring none at all.
 ///
 /// # Errors
 ///
 /// A row cannot be read.
-pub fn missing(
+pub(super) fn missing(
     rows: &(impl RegistryRead + ?Sized),
     list: &SpaceState,
     now: &KeysNow<'_>,
+    asks: Option<&Bringer<'_>>,
     after: Option<&MissingWrap>,
     most: usize,
 ) -> Result<(Vec<MissingWrap>, Rest), StoreError> {
@@ -291,7 +337,7 @@ pub fn missing(
         return Ok((Vec::new(), Rest::End));
     };
     let mut should: BTreeMap<MissingWrap, (Grantee, WrapPlace)> = BTreeMap::new();
-    for grant in list.active_grants().filter(|grant| grant.reads()) {
+    for grant in who_should_have(list, newest) {
         if let Some(NewestKey::Good { id }) = seals_to(&grant.grantee).map(|to| now.of(to)) {
             let place = Inside::Key(newest).place(id);
             let wrap = MissingWrap {
@@ -306,9 +352,12 @@ pub fn missing(
         if after.is_some_and(|after| wrap <= *after) {
             continue;
         }
-        // One that somebody calls damaged is given out, and counts as missing.
-        if wrap_at(rows, list, to, place)?.is_some_and(|row| !row.called.is_missing()) {
-            continue;
+        if let Some(lies) = wrap_at(rows, list, to, place)? {
+            match asks.map(|asks| asks.room_beside(&to, &lies)) {
+                // Somebody calls it damaged. It is given out, and counts as missing.
+                Some(Room::Open(_)) => {}
+                Some(Room::Taken) | None => continue,
+            }
         }
         if wraps.len() >= most.max(1) {
             return Ok((wraps, Rest::More));
@@ -316,6 +365,20 @@ pub fn missing(
         wraps.push(wrap);
     }
     Ok((wraps, Rest::End))
+}
+
+/// The grants of a list that give this key, the newest one of the space.
+///
+/// Example: in a space without a look back Bob was let in today, and the key is from yesterday. Files that he may not read are sealed to it, so he gets the
+/// next one and not this one.
+pub(super) fn who_should_have(list: &SpaceState, newest: Epoch) -> impl Iterator<Item = &Grant> {
+    let gives = move |grant: &&Grant| match grant.source {
+        Source::Chain(since) => chain_visible_to(list, since).contains(newest),
+        // It names no entry since which they are in.
+        Source::Share(_) => true,
+    };
+    let readers = list.active_grants().filter(|grant| grant.reads());
+    readers.filter(gives)
 }
 
 /// What lies at this place for somebody.
@@ -460,8 +523,9 @@ pub fn space_head_of(
         return Ok(None);
     };
     let list = list_now(rows, checks.spaces, account, space)?;
-    let end = list.as_ref().and_then(|list| list.chain_head());
-    let end = end.ok_or(StoreError::Corrupt("the mark of a list without an entry"))?;
+    const NO_ENTRY: StoreError = StoreError::Corrupt("the mark of a list without an entry");
+    let list = list.ok_or(NO_ENTRY)?;
+    let end = list.chain_head().ok_or(NO_ENTRY)?;
     let team = team_now(rows, checks.teams, account, now).map_err(|why| match why {
         NoTeam::NotBegun => StoreError::Corrupt("a space of an account without a team log"),
         NoTeam::Unreadable(why) => why,
@@ -476,28 +540,33 @@ pub fn space_head_of(
             restores: team.tip().epoch(),
         },
         log: files_now(rows, account, space)?,
-        signed: right_until(rows, &mark, now)?,
+        signed: right_until(rows, &list, now.max(mark.settled))?,
     }))
 }
 
-/// The time up to which a member list is right as it stands, for whoever looks at `now`. The next entry of the list would get this time too.
+/// The time up to which a member list is right as it stands, for whoever looks at `now`, which is at least as late as the rows. The next entry of the
+/// list would get this time too.
 ///
 /// As a rule that is `now`. While the servers cannot agree how late it is, no wait ends, and it is the last second before the end of the first one.
 /// Example: Carol becomes a manager at noon, the servers lost the time at eleven, and somebody asks at three. The head says 11:59:59. Then Anna stops
 /// the order, and her entry says 11:59:59 as well. A head of three o'clock would make her entry look like one that a server has put back: each device
 /// refuses a new entry that is older than a head without it.
 ///
+/// Such a head is good for ten minutes at most. No server signs a time that is further from its clock, and no device takes an older head. So from ten
+/// past twelve on this list has no head, and the devices hear "ask again" until the servers agree on the time.
+///
 /// Caller: [`space_head_of`].
 fn right_until(
     rows: &(impl RegistryRead + ?Sized),
-    mark: &LogMark,
+    list: &SpaceState,
     now: LeaderTime,
 ) -> Result<LeaderTime, StoreError> {
-    let now = now.max(mark.settled);
     let until = settles_to(rows, now)?;
-    let first_end = mark.due.filter(|due| *due > until);
-    let last = first_end.and_then(|end| end.checked_sub(Span::secs(1)));
-    Ok(last.map_or(now, |last| now.min(last)))
+    if until == now {
+        return Ok(now);
+    }
+    let before_the_end = next_end(list, until).and_then(|end| end.checked_sub(Span::secs(1)));
+    Ok(before_the_end.map_or(now, |last| now.min(last)))
 }
 
 /// How far the files of a space are. The number and the hash are those of the entry in the log of the space, which the head names.

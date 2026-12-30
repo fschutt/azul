@@ -125,6 +125,63 @@ fn a_file_is_taken_only_when_it_is_the_signed_one() {
     assert_eq!((last.order.as_str(), last.came_to), ("package", CameTo::Nothing));
 }
 
+/// A connection over which the file of an order comes slowly: something else happens on the machine meanwhile.
+struct Slow<'a> {
+    order: &'a [u8],
+    file: &'a [u8],
+    meanwhile: Option<Box<dyn FnOnce() + 'a>>,
+}
+
+impl Input for Slow<'_> {
+    fn read(&mut self, into: &mut [u8]) -> std::io::Result<usize> {
+        if !self.order.is_empty() {
+            return self.order.read(into);
+        }
+        if let Some(meanwhile) = self.meanwhile.take() {
+            meanwhile();
+        }
+        self.file.read(into)
+    }
+}
+
+/// Clara is about to lose her key, and sends a file byte by byte.
+#[test]
+fn a_file_that_does_not_end_holds_up_no_order_without_one() {
+    let mut owned = owned("serve-slow");
+    let (anna, before) = (owned.keys.clone(), owned.lines());
+    let clara = owned.let_in("Clara", Role::Owner);
+    let slowly = |owned: &Owned<ToyWork>, meanwhile: Box<dyn FnOnce() + '_>| {
+        let order = Toy::Package { sha384: Digest::of(b"the package"), bytes: 11 };
+        let bytes = seal(&clara, owned.server, Number::new(owned.now().get() + 1), &Act::Own(order), &mut OsRng).unwrap();
+        let mut slow = Slow { order: &bytes, file: b"the package", meanwhile: Some(meanwhile) };
+        read::<_, Own>(&super::order(&mut ToyWork::default(), &owned.bed.home, &owned.bed.machine, &mut slow))
+    };
+    owned.keys = anna;
+    let skip_one = |owned: &Owned<ToyWork>| drop(owned.bytes(&Act::Own(Toy::Look)));
+
+    // somebody looks: that changes nothing for her
+    let looks = Box::new(|| {
+        skip_one(&owned);
+        assert_eq!(owned.own(Toy::Look), Ended::Done(ToyDone::Named("looked".into())));
+    });
+    assert_eq!(slowly(&owned, looks), Ended::Done(ToyDone::Has(Digest::of(b"the package"))));
+
+    // a file may be alone on its way, and another change makes this one void
+    let changes = Box::new(|| {
+        skip_one(&owned);
+        assert_eq!(owned.bed.home.lock_within("file", Duration::ZERO).err(), Some(Refusal::Busy));
+        assert_eq!(owned.own(name("a")), Ended::Done(ToyDone::Named("a".into())));
+    });
+    assert_eq!(slowly(&owned, changes), Ended::Refused(Refusal::Busy));
+
+    let takes_out = Box::new(|| {
+        skip_one(&owned);
+        assert_eq!(owned.set_keys(before.clone()), Ended::Done(frame::Done::KeysSet));
+    });
+    assert_eq!(slowly(&owned, takes_out), Ended::Refused(Refusal::NotSigned));
+    assert!(matches!(owned.look().last, LastOrder::Was(last) if last.order == "set-keys"));
+}
+
 #[test]
 fn a_change_stays_after_a_yes_over_a_new_connection() {
     let owned = owned("serve-keep");
@@ -247,7 +304,7 @@ fn a_new_program_starts_here_and_is_the_right_one_before_it_counts() {
         let act = Act::Frame(frame::Order::NewProgram { sha384: Digest::of(file), bytes: file.len() as u64 });
         read::<_, Ended<frame::Done, frame::No>>(&owned.take(&[&owned.bytes(&act)[..], file].concat()))
     };
-    let facts = |name: &str, file: &[u8]| Facts { name: name.to_string(), orders: 8, version: Toy::RELEASE, sha384: Digest::of(file) };
+    let facts = |name: &str, file: &[u8]| Facts { name: name.to_string(), orders: 8, version: Toy::RELEASE, sha384: Digest::of(file), built_for: BuiltFor::THIS };
     for says in [Err(Fails::NotStarted), Ok(facts("azproxy", b"newer")), Ok(facts("toy", b"another"))] {
         *owned.bed.machine.says.borrow_mut() = says;
         assert_eq!(send(b"newer"), Ended::No(frame::No::ProgramFails));
@@ -298,7 +355,7 @@ fn an_admin_gives_no_order_of_an_owner() {
     }
     assert_eq!(owned.lines(), lines);
 
-    *owned.bed.machine.says.borrow_mut() = Ok(Facts { name: "toy".into(), orders: 8, version: Toy::RELEASE, sha384: Digest::of(b"hers") });
+    *owned.bed.machine.says.borrow_mut() = Ok(Facts { name: "toy".into(), orders: 8, version: Toy::RELEASE, sha384: Digest::of(b"hers"), built_for: BuiltFor::THIS });
     let program = [&owned.bytes(&Act::Frame(frame::Order::NewProgram { sha384: Digest::of(b"hers"), bytes: 4 }))[..], b"hers"].concat();
     assert_eq!(read::<_, Ended<frame::Done, frame::No>>(&owned.take(&program)), Ended::Refused(Refusal::NotAllowed { needs }));
     assert_eq!(owned.bed.text("/usr/local/bin/toy"), "the program");

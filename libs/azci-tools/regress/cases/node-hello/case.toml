@@ -12,7 +12,7 @@ network = true
 engine_features = ["napi"]
 
 [run]
-command = '"{wasmer}" run --experimental-napi "$AZCI_TOOL_NODE" --entrypoint node -- -e "console.log(\"ok\", 6 * 7)"'
+command = '"$AZCI_WASMER" run --experimental-napi "$AZCI_TOOL_NODE" --entrypoint node -- -e "console.log(\"ok\", 6 * 7)"'
 timeout = 120
 
 [pass]

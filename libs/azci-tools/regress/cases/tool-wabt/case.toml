@@ -10,7 +10,7 @@ tools = ["wabt"]
 network = true
 
 [run]
-command = "\"{wasmer}\" run \"$AZCI_TOOL_WABT\" --entrypoint wasm2wat -- --version"
+command = "\"$AZCI_WASMER\" run \"$AZCI_TOOL_WABT\" --entrypoint wasm2wat -- --version"
 timeout = 180
 
 [pass]

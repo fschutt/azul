@@ -2,6 +2,7 @@
 
 use std::sync::Arc;
 
+use azul::dom::CopyRefusal;
 use azworkspace_core::{fleet::FleetBackend, fleet_fake::FakeFleet, pages_backend_fake::{FakePages, SAMPLE_PASSWORD}};
 
 use super::*;
@@ -106,7 +107,14 @@ fn connect_does_not_take_a_password_away_that_nobody_copied() {
     assert_eq!((seen.sheet.as_ref(), st.password), (Some(&NewSheet::Made), Password::Asked), "the password is still there");
     assert!(st.made.as_ref().is_some_and(|made| made.password.is_some()));
     press(&stage, &mut st, &mut model, &mut seen, NewAct::Copy);
-    assert_eq!((seen.copied.len(), st.password), (1, Password::Copied));
+    assert_eq!((seen.copied.len(), st.password), (1, Password::Copying));
+    // a clipboard that did not take it: the sheet stays at the next press, and says that the password goes with it
+    st.copy_answered(CopyAnswer::Refused(CopyRefusal::System));
+    press(&stage, &mut st, &mut model, &mut seen, NewAct::Connect(page.clone()));
+    assert_eq!((seen.sheet.as_ref(), st.password), (Some(&NewSheet::Made), Password::Asked), "it is not copied");
+    press(&stage, &mut st, &mut model, &mut seen, NewAct::Copy);
+    st.copy_answered(CopyAnswer::Accepted);
+    assert_eq!((seen.copied.len(), st.password), (2, Password::Copied));
     press(&stage, &mut st, &mut model, &mut seen, NewAct::Connect(page));
     assert_eq!((seen.sheet.as_ref(), st.password), (None, Password::OnTheSheet), "it is copied: the sheet may go");
 

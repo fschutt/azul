@@ -128,7 +128,7 @@ const ALLOWED: &[Allow] = &[
         "libs/azproxy/src/peers/mod.rs",
         CLIENT,
         1,
-        "me_of: hands the provider to `Me::new` of azlin-mesh, for links between the servers of one owner. They have no certificate (libs/mesh/src/me.rs)",
+        "net_of: hands the provider to `Net::new` of azlin-mesh, for links between the servers of one owner. They have no certificate (libs/mesh/src/me.rs)",
     ),
     Allow::exactly(
         "libs/mail-core/src/tls.rs",

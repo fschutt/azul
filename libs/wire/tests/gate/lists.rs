@@ -1,7 +1,7 @@
 //! Lists that come in parts: no part repeats or leaves out a row, and none leads to the same question again.
 
 use azlin_content::PackId;
-use azlin_regbase::{AccountId, SpaceId, UserGroupId};
+use azlin_regbase::{AccountId, MemberId, SpaceId, UserGroupId};
 use azlin_seams::{Epoch, KeyId, RestoreEpoch};
 use azlin_wire::{
     bad::Bad,
@@ -179,15 +179,27 @@ fn the_list_of_spaces_goes_on_after_the_last_one() {
     let body = |numbers: &[u8]| OwnSpaces {
         spaces: list(numbers.iter().copied().map(own).collect()),
     };
-    let more = SpaceListAnswer { rest: Rest::More };
-    let end = SpaceListAnswer { rest: Rest::End };
+    let more = |number| SpaceListAnswer {
+        rest: SpacesRest::More {
+            after: space(number),
+        },
+    };
+    let end = SpaceListAnswer {
+        rest: SpacesRest::End,
+    };
     let first = SpaceList {
+        which: WhichSpaces::Mine,
         after: Setting::Unset,
     };
-    assert_eq!(more.next(&first, &body(&[1, 2])), Ok(Some(space(2))));
+    assert_eq!(more(2).next(&first, &body(&[1, 2])), Ok(Some(space(2))));
+    let next = more(9).next(&first, &body(&[1, 2]));
+    assert_eq!(next, Ok(Some(space(9))), "the server has looked further");
+    let next = more(9).next(&first, &body(&[]));
+    assert_eq!(next, Ok(Some(space(9))), "none so far is not the end");
     assert_eq!(end.next(&first, &body(&[])), Ok(None), "he has no space");
 
     let second = SpaceList {
+        which: WhichSpaces::Mine,
         after: Setting::Is(space(2)),
     };
     assert_eq!(end.next(&second, &body(&[3])), Ok(None));
@@ -195,9 +207,73 @@ fn the_list_of_spaces_goes_on_after_the_last_one() {
     assert_eq!(end.next(&second, &body(&[2, 3])), wrong, "a space again");
     assert_eq!(end.next(&first, &body(&[2, 1])), wrong);
     assert_eq!(end.next(&first, &body(&[1, 1])), wrong);
+    let stands_still = Err(Bad::NotAllowed { field: "rest" });
+    assert_eq!(more(2).next(&second, &body(&[])), stands_still);
+    assert_eq!(more(1).next(&second, &body(&[])), stands_still);
+    let next = more(3).next(&second, &body(&[3, 4]));
+    assert_eq!(next, stands_still, "space 4 would come a second time");
+    let other = SpaceList {
+        which: WhichSpaces::WithoutManager {
+            without: Setting::Unset,
+        },
+        after: Setting::Unset,
+    };
     assert_eq!(
-        more.next(&second, &body(&[])),
+        end.next(&other, &body(&[1])),
+        Err(Bad::NotAllowed { field: "which" })
+    );
+}
+
+/// A space that is left out of this list keeps nobody who can invite somebody, and the admin takes its last manager out of the company.
+#[test]
+fn the_list_of_the_spaces_without_a_manager_goes_on_after_the_last_one() {
+    let space = |number| SpaceId::from_bytes([number; 16]);
+    let one = |number| UnmanagedSpace {
+        space: space(number),
+        state: SpaceIs::InUse,
+        others: Others::SomebodyIsIn,
+    };
+    let body = |numbers: &[u8]| UnmanagedSpaces {
+        spaces: list(numbers.iter().copied().map(one).collect()),
+    };
+    let asked = |after| SpaceList {
+        which: WhichSpaces::WithoutManager {
+            without: Setting::Is(MemberId::from_bytes([0x12; 16])),
+        },
+        after,
+    };
+    let more = |number| SpaceListAnswer {
+        rest: SpacesRest::More {
+            after: space(number),
+        },
+    };
+    let end = SpaceListAnswer {
+        rest: SpacesRest::End,
+    };
+    let first = asked(Setting::Unset);
+    let next = more(2).next_unmanaged(&first, &body(&[1, 2]));
+    assert_eq!(next, Ok(Some(space(2))));
+    let next = more(9).next_unmanaged(&first, &body(&[]));
+    assert_eq!(next, Ok(Some(space(9))), "none so far is not the end");
+    assert_eq!(end.next_unmanaged(&first, &body(&[])), Ok(None));
+
+    let second = asked(Setting::Is(space(2)));
+    assert_eq!(end.next_unmanaged(&second, &body(&[3])), Ok(None));
+    let wrong = Err(Bad::NotAllowed { field: "spaces" });
+    assert_eq!(end.next_unmanaged(&second, &body(&[2, 3])), wrong);
+    assert_eq!(end.next_unmanaged(&first, &body(&[2, 1])), wrong);
+    assert_eq!(end.next_unmanaged(&first, &body(&[1, 1])), wrong);
+    assert_eq!(
+        more(2).next_unmanaged(&second, &body(&[])),
         Err(Bad::NotAllowed { field: "rest" })
+    );
+    let mine = SpaceList {
+        which: WhichSpaces::Mine,
+        after: Setting::Unset,
+    };
+    assert_eq!(
+        end.next_unmanaged(&mine, &body(&[1])),
+        Err(Bad::NotAllowed { field: "which" })
     );
 }
 

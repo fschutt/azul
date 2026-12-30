@@ -199,6 +199,67 @@ pub fn encode_attribute(s: &str) -> String {
     out
 }
 
+/// Encodes a JSON text for the inside of a `<script type="application/json">`.
+///
+/// A browser ends a script at the first `</script>`, also inside of a string: the title `</script><script>steal()</script>` of a note
+/// would run. JSON may write any character of a string as `\u003c`, and outside of its strings none of these characters stands.
+#[must_use]
+pub fn encode_script_json(json: &str) -> String {
+    let mut out = String::with_capacity(json.len());
+    for c in json.chars() {
+        match c {
+            '<' => out.push_str("\\u003c"),
+            '>' => out.push_str("\\u003e"),
+            '&' => out.push_str("\\u0026"),
+            c => out.push(c),
+        }
+    }
+    out
+}
+
+/// Encodes the text of a style sheet for the inside of a `<style>`, which ends at the first `</style>`, also inside of a string. CSS reads
+/// `\3c ` as `<`.
+#[must_use]
+pub fn encode_style(css: &str) -> String {
+    css.replace('<', "\\3c ")
+}
+
+/// An address that a link of a page may have: a page of the site, a place in the page, the web, mail, a telephone. `None` for one that
+/// runs as script (`javascript:...`) or that a browser reads as a page of its own (`data:text/html,...`).
+#[must_use]
+pub fn link_target(href: &str) -> Option<&str> {
+    let href = href.trim();
+    if href.is_empty() || href.chars().any(char::is_control) || href.starts_with('\\') {
+        return None;
+    }
+    match href.split_once(':') {
+        // `:` after a slash, a question mark or a # belongs to the path.
+        Some((scheme, _)) if !scheme.contains(['/', '?', '#']) => {
+            matches!(scheme.to_ascii_lowercase().as_str(), "http" | "https" | "mailto" | "tel").then_some(href)
+        }
+        _ => Some(href),
+    }
+}
+
+/// The value with which an attribute of an element of the app may stand in a page, or `None` when it stays out.
+///
+/// The names and the values can come from someone else, for example from a mail that an app shows. So `onclick="..."` and
+/// `srcdoc="..."` stay out, `href="javascript:..."` too, and a name that is no name (`x><script>`).
+#[must_use]
+pub fn page_attribute<'a>(name: &str, value: &'a str) -> Option<&'a str> {
+    let name = name.to_ascii_lowercase();
+    let is_name = !name.is_empty() && name.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b':'));
+    if !is_name || name.starts_with("on") {
+        return None;
+    }
+    match name.as_str() {
+        // `style` is read by the cascade of the app; the page gets what comes out of it.
+        "srcdoc" | "srcset" | "style" => None,
+        "href" | "xlink:href" | "src" | "action" | "formaction" | "poster" | "data" | "background" | "ping" | "cite" | "longdesc" => link_target(value),
+        _ => Some(value),
+    }
+}
+
 /// [`encode_text`] / [`encode_attribute`] (`quotes`) appended to `out`.
 fn encode_into(out: &mut String, s: &str, quotes: bool) {
     for c in s.chars() {

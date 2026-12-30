@@ -12,7 +12,7 @@
 //! |---|---|
 //! | [`refusal`] | [`AccountRefusal`] (the status codes and words), [`AccountOutcome`], [`AccountReply`] |
 //! | [`lifecycle`] | [`derive_state`], the ONE derivation of an account's state; [`settle`]; the tick [`sweep_accounts`]; the closed words of the log lines |
-//! | [`mod@notices`] | the numbered unpaid notices ([`notices::notices`]) |
+//! | [`notices`] | [`notice`]: what the people of an account hear about it, for example that its paid time ends |
 //! | [`entitlement`] | [`apply_entitlement`]: a payments-key-signed entitlement applied to `reg_account`; the seams [`EntitlementVerifier`] and [`PolicyDefaults`] |
 //! | [`ban`] | the ban's rules, [`MAX_BAN_GRACE`] |
 //! | [`operator`] | [`apply_operator`]: lock, unlock, ban, unban, public links, the archive mark, each a row SIGNED by the operator and ordered by a per-account sequence number; the seam [`OperatorVerifier`] |
@@ -22,7 +22,7 @@
 //! # The model in one paragraph
 //!
 //! An account's stored state follows its FACTS: the paid period (`period_until`: writable for 14 days
-//! after it, read-only for 90 more, locked on day 104), a ban (`ban_until`: reads until the day, then
+//! after it, then read-only until somebody pays), a ban (`ban_until`: reads until the day, then
 //! locked), the operator's hold, an archive mark and a deletion's cool-off. [`derive_state`] says what
 //! the state is at the leader's stamp; every write of an account row stores it ([`settle`]) and the
 //! tick brings the accounts whose next step is due up to date, so the credential checks of S9b and S9g
@@ -67,10 +67,10 @@ pub use keyrev::{
     KeyRevocationOutcome, KeyRevocationReply, KeyRevocationVerifier, RevokedKind,
 };
 pub use lifecycle::{
-    derive_state, settle, sweep_accounts, AccountSweep, Derived, Detail, LOCK_AFTER, PURGE_DUE_MAX,
-    READ_ONLY_SPAN, WRITABLE_GRACE,
+    derive_state, settle, sweep_accounts, AccountSweep, Derived, Detail, PURGE_DUE_MAX,
+    WRITABLE_GRACE,
 };
-pub use notices::{notices, Notice, NoticeKind, ENDS_SOON};
+pub use notices::{notice, ENDS_SOON};
 pub use operator::{
     apply_operator, OperatorAction, OperatorError, OperatorFacts, OperatorRowCmd, OperatorVerifier,
     ORDER_AHEAD_MOST,

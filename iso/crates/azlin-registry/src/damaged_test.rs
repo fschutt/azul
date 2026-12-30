@@ -1,6 +1,6 @@
 //! When a wrap can be called damaged, and which one takes its place.
 
-use azlin_regbase::UnixTime;
+use azlin_keys::UnixTime;
 
 use super::*;
 
@@ -46,6 +46,33 @@ fn the_device_that_said_it_brings_no_new_one() {
         assert_eq!(good.room_for(LAPTOP, whose), Room::Taken, "{whose:?}");
         assert_eq!(good.room_for(PHONE, whose), Room::Taken, "{whose:?}");
     }
+}
+
+/// Mallory's laptop has sealed the damaged one. It brings no other one on this day and on the next, and a clock that goes back does not let it in. On the
+/// third day it may, and the device that called the wrap damaged still may not.
+#[test]
+fn whoever_sealed_it_waits_until_the_third_day() {
+    let called = noted(Called::Never, PHONE, noon(5));
+    let next = |by, before| Next {
+        by,
+        whose: Whose::OfAPerson,
+        before,
+    };
+    let mallory = next(LAPTOP, Before::TheySealedIt);
+    let last_second = UnixTime::from_secs(7 * A_DAY - 1);
+    for now in [noon(4), noon(5), noon(6), last_second] {
+        assert_eq!(called.takes(&mallory, now), Room::Taken, "{now:?}");
+        let other = called.takes(&next(LAPTOP, Before::SomebodyElse), now);
+        assert!(matches!(other, Room::Open(_)), "{now:?}");
+    }
+    let third_day = UnixTime::from_secs(7 * A_DAY);
+    let taken = called.takes(&mallory, third_day);
+    assert_eq!(taken, Room::Open(renewed(called, LAPTOP)));
+    for before in [Before::TheySealedIt, Before::SomebodyElse] {
+        let said_it = called.takes(&next(PHONE, before), third_day);
+        assert_eq!(said_it, Room::Taken, "{before:?}");
+    }
+    assert_eq!(Called::Never.takes(&mallory, third_day), Room::Taken);
 }
 
 /// Whoever only reads the key replaces no wrap that a whole group opens, from no device.

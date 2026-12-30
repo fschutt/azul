@@ -23,6 +23,8 @@ except ModuleNotFoundError:  # Python 3.10 (ubuntu-22.04-arm): the same parser u
 
 ROOT = pathlib.Path(__file__).resolve().parent
 TOOLS_JSON = ROOT.parent / "tools.json"
+# These stand for a path in [run] env. In a script they are refused: a folder named `a"; rm b; "` would become a part of the script.
+PLACEHOLDER = re.compile(r"\{(?:wasmer|work|case|azci|tool:[^}]*)\}")
 CAP = 20 * 1024 * 1024  # a log is never longer than this
 
 
@@ -56,6 +58,10 @@ def load_case(case_id):
         raise Invalid(f"{f}: id {c['id']!r} is not the name of the folder")
     if "command" not in c["run"]:
         raise Invalid(f"{f}: [run] has no command")
+    for part in ("setup", "command"):
+        found = PLACEHOLDER.search(c["run"].get(part, ""))
+        if found:
+            raise Invalid(f"{f}: [run] {part} holds {found[0]}. A script reads the folders from its environment, for example \"$AZCI_CASE/a.c\"")
     c["_dir"] = d
     return c
 
@@ -95,9 +101,11 @@ def download(url, dest, digest=None, algo="sha256"):
     req = urllib.request.Request(url, headers={"User-Agent": "azci-ingest"})
     h = hashlib.new(algo)
     last = None
+    # the file gets its name when its digest is right: a name that is there is not looked at again
+    part = dest.with_name(dest.name + ".part")
     for _ in range(5):
         try:
-            with urllib.request.urlopen(req, timeout=120) as r, open(dest, "wb") as out:
+            with urllib.request.urlopen(req, timeout=120) as r, open(part, "wb") as out:
                 while True:
                     block = r.read(1 << 20)
                     if not block:
@@ -113,6 +121,7 @@ def download(url, dest, digest=None, algo="sha256"):
         raise Skip(f"download of {url} failed: {last}")
     if digest and h.hexdigest() != digest:
         raise Skip(f"download of {url}: {algo} is {h.hexdigest()}, tools.json says {digest}")
+    os.replace(part, dest)
 
 
 def platform_key():
@@ -353,13 +362,13 @@ def main(argv):
     log.write_bytes(b"")
     timeout = case["run"].get("timeout", 300)
     if case["run"].get("setup"):
-        c, _, _ = run_shell(subst(case["run"]["setup"], values), run_dir, env, timeout, log)
+        c, _, _ = run_shell(case["run"]["setup"], run_dir, env, timeout, log)
         if c:
             print(f"VERDICT | {case_id} | {role} | FAIL | the setup exited {c} | {run_dir}")
             print(read_capped(log)[-1500:])
             return 1
         log.write_bytes(b"")
-    code, seconds, timed_out = run_shell(subst(case["run"]["command"], values), run_dir, env, timeout, log)
+    code, seconds, timed_out = run_shell(case["run"]["command"], run_dir, env, timeout, log)
     out = read_capped(log)
     bad, measures = check(case, out, code, seconds, run_dir, role, load_baseline())
     if timed_out:

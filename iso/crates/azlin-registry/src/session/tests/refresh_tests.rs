@@ -274,17 +274,24 @@ fn hurdles() -> Vec<Hurdle> {
         ),
         (
             "a locked account",
-            |fx| edit_account(fx, |row| row.state = AccountState::Locked),
+            |fx| {
+                role_is(fx, AccountRole::Member);
+                edit_account(fx, |row| row.state = AccountState::Locked);
+            },
             RefreshRefusal::AccountLocked,
         ),
         (
             "an archived account",
-            |fx| edit_account(fx, |row| row.state = AccountState::Archived),
+            |fx| {
+                role_is(fx, AccountRole::Member);
+                edit_account(fx, |row| row.state = AccountState::Archived);
+            },
             RefreshRefusal::AccountLocked,
         ),
         (
             "a hold that locks the account",
             |fx| {
+                role_is(fx, AccountRole::Member);
                 edit_account(fx, |row| {
                     row.state = AccountState::ReadOnly;
                     row.holds = holds(&[ReadOnlyWhy::Archived]);
@@ -307,7 +314,10 @@ fn hurdles() -> Vec<Hurdle> {
         ),
         (
             "a ban whose grace is over",
-            |fx| edit_account(fx, |row| row.ban_until = Some(day(2))),
+            |fx| {
+                role_is(fx, AccountRole::Member);
+                edit_account(fx, |row| row.ban_until = Some(day(2)));
+            },
             RefreshRefusal::AccountBanned { until: day(2) },
         ),
         (
@@ -416,6 +426,8 @@ fn ends_of_a_device(fx: &Fixture) -> Vec<(&'static str, Change)> {
 #[test]
 fn a_removed_device_with_its_key_gets_no_new_credential() {
     let (mut fx, key) = with_key(SEED);
+    // an owner still comes into a closed account
+    role_is(&mut fx, AccountRole::Member);
     let first = ask(&mut fx, &key, None, 1, NOW - 60);
     let ends_at = grant_of(&first).facts.expires_at;
     assert!(ends_at > stamp(NOW), "the old credential is good");
@@ -460,7 +472,7 @@ fn an_account_in_its_fourteen_days_still_reads() {
     });
     assert_eq!(
         grant_of(&applied).access,
-        DriveAccess::ReadOnly(ReadOnlyWhy::Unknown)
+        DriveAccess::ReadOnly(ReadOnlyWhy::Closing)
     );
 }
 
@@ -524,7 +536,7 @@ fn s9b_09_a_device_in_its_hold_asks_again_after_it() {
 /// granted `ReadOnly(why)` for its strictest hold; a deleting account reads but does not write.
 #[test]
 fn s9b_10_account_state_and_credentials() {
-    use ReadOnlyWhy::{LockdownPending, Moving, Operator, Unknown, Unpaid};
+    use ReadOnlyWhy::{Closing, LockdownPending, Moving, Operator, Unknown, Unpaid};
     let cases: [(AccountState, &[ReadOnlyWhy], DriveAccess); 11] = [
         (AccountState::Writable, &[], DriveAccess::Writable),
         (
@@ -559,11 +571,11 @@ fn s9b_10_account_state_and_credentials() {
             DriveAccess::ReadOnly(LockdownPending),
         ),
         (AccountState::ReadOnly, &[], DriveAccess::ReadOnly(Unknown)),
-        (AccountState::Deleting, &[], DriveAccess::ReadOnly(Unknown)),
+        (AccountState::Deleting, &[], DriveAccess::ReadOnly(Closing)),
         (
             AccountState::Deleting,
             &[Unpaid],
-            DriveAccess::ReadOnly(Unpaid),
+            DriveAccess::ReadOnly(Closing),
         ),
         // the hold wins over the state
         (
@@ -617,6 +629,7 @@ fn s9b_11_a_banned_account_reads_until_its_grace_ends() {
     // the first second after the grace, and later
     for now in [end, end + 1, end + 5 * DAY] {
         let (mut fx, key) = with_key(SEED);
+        role_is(&mut fx, AccountRole::Member);
         edit_account(&mut fx, |row| row.ban_until = Some(day(2)));
         let cmd = device_cmd(&fx, &key, None, 1);
         let applied = run(&fx.reg, &fx, now, &cmd);
@@ -626,6 +639,59 @@ fn s9b_11_a_banned_account_reads_until_its_grace_ends() {
             "now {now}"
         );
         assert!(changes_nothing(&applied));
+    }
+}
+
+/// Emil has not paid for years, and the operator has marked his account as archived. His device still gets a credential, for an hour: with it
+/// he deletes the account, or stops that. Nobody else gets one, also nobody who leads only a group. The same holds when a ban is over.
+#[test]
+fn a_closed_account_lets_those_in_who_may_end_it() {
+    type Closed = (&'static str, fn(&mut Fixture), RefreshRefusal);
+    let closed: [Closed; 3] = [
+        (
+            "archived",
+            |fx| edit_account(fx, |row| row.state = AccountState::Archived),
+            RefreshRefusal::AccountLocked,
+        ),
+        (
+            "archived and being deleted",
+            |fx| {
+                edit_account(fx, |row| {
+                    row.state = AccountState::Deleting;
+                    row.holds = holds(&[ReadOnlyWhy::Archived]);
+                });
+            },
+            RefreshRefusal::AccountLocked,
+        ),
+        (
+            "the ban is over",
+            |fx| edit_account(fx, |row| row.ban_until = Some(day(2))),
+            RefreshRefusal::AccountBanned { until: day(2) },
+        ),
+    ];
+    for (what, closes, refusal) in closed {
+        for role in [AccountRole::Owner, AccountRole::Admin] {
+            let applied = first_answer(|fx| {
+                role_is(fx, role);
+                closes(fx);
+            });
+            let grant = grant_of(&applied);
+            assert_eq!(grant.access, DriveAccess::Closed, "{what}, {role:?}");
+            let in_an_hour = stamp(NOW + 3_600);
+            assert_eq!(grant.facts.expires_at, in_an_hour, "{what}, {role:?}");
+        }
+        for role in [
+            AccountRole::GroupAdmin,
+            AccountRole::Helpdesk,
+            AccountRole::Member,
+            AccountRole::Guest,
+        ] {
+            let applied = first_answer(|fx| {
+                role_is(fx, role);
+                closes(fx);
+            });
+            assert_eq!(refusal_of(&applied), refusal, "{what}, {role:?}");
+        }
     }
 }
 

@@ -102,7 +102,7 @@ fn the_lines_make_a_user_of_its_own_and_tell_what_the_node_holds() {
     assert_eq!(lines.iter().filter(|line| **line == "NoNewPrivileges=yes").count(), 2);
     assert!(lines.contains(&"RuntimeDirectoryMode=0750") && said.contains("AZCI_CACHE_SIGNER_SOCKET=/run/azci-sign/socket"), "{said}");
     assert!(said.contains("# as builder: the list of the programs is the file /home/azci/.azci/native-allow with mode 600"), "{said}");
-    assert!(lines.contains(&"azci native allow linux PROGRAM"), "{said}");
+    assert!(lines.contains(&"azci native allow linux PROGRAM --repo OWNER/NAME"), "{said}");
     assert!(lines.contains(&"list file: in order"), "{said}");
     assert!(said.contains("\ncgroup: /sys/fs/cgroup/azci.service hands down cpu memory pids"), "{said}");
     assert!(lines.contains(&"group kvm: this user is in it"), "{said}");
@@ -117,7 +117,7 @@ fn a_user_with_credentials_gets_a_warning_with_their_names_and_the_user_of_its_o
     let warning = said.lines().find(|line| line.starts_with("warning")).unwrap();
     assert_eq!(
         warning,
-        "warning: this user holds credentials that a native step can read: ~/.ssh/id_ed25519, $GITHUB_TOKEN. Run azci as a user of its own: the useradd line above"
+        "warning: this user holds credentials, and the native steps of an approved repository run as this user: ~/.ssh/id_ed25519, $GITHUB_TOKEN. Run azci as a user of its own: the useradd line above"
     );
     assert!(said.contains("group kvm: this user is outside it; as root: usermod --append --groups kvm USER"), "{said}");
     assert!(!said.contains("credentials: 0 found"), "{said}");

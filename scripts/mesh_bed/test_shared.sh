@@ -2,6 +2,7 @@
 # The tests of azproxy in the shared folder of a host (go-live/RULES.md, sections M and Q): test_shared.sh FULLSHA OUTFOLDER
 # One run under the lock of the folder; the log is OUTFOLDER/test-SHA10.log, its last line TESTED ... green or RED.
 set -uo pipefail
+export LC_ALL=C   # `[0-9]` below is the ten digits only; in en_US.UTF-8 bash takes the digits of other writings too
 SHA=${1:?full commit id}; OUT=${2:?folder for the log}
 [[ $SHA =~ ^[0-9a-f]{40}$ ]] || { echo "not a full commit id"; exit 2; }
 mkdir -p "$OUT"; echo $$ > "$OUT/test.pid"; exec > "$OUT/test-${SHA:0:10}.log" 2>&1

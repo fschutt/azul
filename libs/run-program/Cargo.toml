@@ -6,7 +6,8 @@ authors = ["Felix Schuett <felix.schuett@maps4print.com>"]
 license = "MIT"
 description = """
     Runs another program: with a time limit, both outputs read at once and capped, its input closed or given on purpose, and the end
-    of everything that it started. Finds programs, and says which process is which.
+    of everything that it started. Finds programs, and says which process is which
+    and whose program holds the other end of a connection.
 """
 publish = false
 # the folder tests/child is a program and no test
@@ -40,8 +41,14 @@ libc = "0.2"
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", default-features = false, features = [
     "Win32_Foundation",
+    # Whose program a connection is (src/peer.rs).
+    "Win32_NetworkManagement_IpHelper",
+    "Win32_Networking_WinSock",
     "Win32_Security",
     "Win32_System_Diagnostics_ToolHelp",
     "Win32_System_JobObjects",
+    "Win32_System_Services",
+    # The folder of Windows (src/find.rs).
+    "Win32_System_SystemInformation",
     "Win32_System_Threading",
 ] }

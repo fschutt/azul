@@ -10,7 +10,8 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
 use azlin_chain::{
-    Signed as SignedPaper, SignedEnds, SpaceHead, TeamHead, TimeAnswer, TimeQuestion, TimeQuestions,
+    RestoreSig, RestoreSigner, Signed as SignedPaper, SignedEnds, SpaceHead, TeamHead, TimeAnswer,
+    TimeQuestion, TimeQuestions,
 };
 use azlin_content::pack::{pack_id, pack_name, PackHeader};
 use azlin_content::units::PackLen;
@@ -25,22 +26,26 @@ use azlin_known::{Read, Why};
 use azlin_proto::contract4::native::Status;
 use azlin_proto::control::{Bucket as Row, ControlSnapshot, ReadOnlyWhy};
 use azlin_proto::ingest::bucket_id;
-use azlin_proto::node_toml::{AnchorKey, AnchorsToml, IdentityAnchor};
 use azlin_proto::placement::sign::MapTrust;
 use azlin_proto::raft::{ObjectMeta, QuotaCheck, RaftRequest, RaftResponse, Sure};
-use azlin_proto::units::{ByteSize, UnixSecs};
+use azlin_proto::units::ByteSize;
 use azlin_regbase::{
-    sign_hello_proof, AccountId, AnchorSet, ClientVersion, CredentialNonce, DeviceId, DocumentKey,
-    Exporter, Features, HelloFrom, KeyEpoch, KeyWindow, LeaderTime, MapEpoch, MapHash, MapMark,
-    MemberId, MetaGroupId, Place as PlaceInLog, PolicyEpoch, SpaceId,
+    sign_hello_proof, AccountId, AnchorSet, AnchorsFrom, ClientVersion, CredentialNonce, DeviceId,
+    DocumentKey, Exporter, Features, HelloFrom, KeyEpoch, KeyWindow, LeaderTime, MapEpoch, MapHash,
+    MapMark, MemberId, MetaGroupId, Place as PlaceInLog, PolicyEpoch, SignerId, SpaceId,
 };
 use azlin_registry::canon::from_slice;
-use azlin_registry::check::Places;
+use azlin_registry::check::{identity_keys_now, Places, SignedWith};
 use azlin_registry::dispatch::sync::{SyncCmd, SyncReply};
 use azlin_registry::dispatch::{Answer as Reply, Checks, Command};
-use azlin_registry::sync_rows::ObjectAt;
-use azlin_registry::{MemRegistry, RegistryRead, StoreError};
+use azlin_registry::keys::{credential_key_standing, EpochPin, KeyPins, KeyStanding, Pinned};
+use azlin_registry::restore::coming::{all_back, ComesBack};
+use azlin_registry::restore::Plan;
+use azlin_registry::rows::{KeyKind, KeyState};
+use azlin_registry::sync_rows::{FilesBack, ObjectAt, RestoreRow, SyncFact, SyncRow};
+use azlin_registry::{Change, KeyEpochRow, MemRegistry, RegistryRead, StoreError};
 use azlin_seams::{Epoch, Hash48, RestoreEpoch};
+use azlin_wire::body::BodyLength;
 use azlin_wire::head::Header;
 use azlin_wire::ids::{Named, NodeId, ObjectName, RepositoryName, UploadId};
 use azlin_wire::question::{Answer, Answered, Question};
@@ -66,9 +71,10 @@ use super::between::{
 };
 use super::credential::Judge;
 use super::limits::pace::Rates;
-use super::limits::{Fair, Sizes};
+use super::limits::{Fair, Share, Sizes};
 use super::listed::{self, Row as ListedRow};
 use super::names::{where_lies, Bucket, Place, Shelf};
+use super::operator::Desks;
 use super::pay::Prices;
 use super::room::Used;
 use super::session::Guest;
@@ -83,6 +89,7 @@ use crate::s3d::map::Signed;
 use crate::s3d::meta::registry::checks::Checker;
 use crate::s3d::meta::registry::issue::{AskedRefresh, Refreshed};
 use crate::s3d::meta::registry::member::{AskedPaper, Paper};
+use crate::s3d::meta::registry::row::RowSays;
 use crate::s3d::meta::registry::visitors::{AskedVisit, Visited};
 use crate::s3d::meta::registry::SqlRegistry;
 use crate::s3d::placed::tests::MemMeta;
@@ -112,6 +119,8 @@ pub(crate) const LAPTOP: DeviceId = DeviceId::from_bytes([7; 16]);
 pub(crate) enum Fault {
     /// No row can be read.
     NoRows,
+    /// The rows about the keys of the group cannot be read, until the test ends it.
+    NoKeyRows,
     /// The next entry of this kind does not get there, and nobody hears of it.
     LostBefore(&'static str),
     /// The next entry of this kind counts, and its answer gets lost.
@@ -166,6 +175,14 @@ pub(crate) fn log_place(number: u64) -> PlaceInLog {
     }
 }
 
+/// The numbers of a server that has read map 3, by which credential keys sign from this number on.
+pub(crate) fn numbers_from(number: u32) -> Pinned {
+    let identity = EpochPin::new(KeyEpoch::new(1), KeyEpoch::new(1));
+    let credential = EpochPin::new(KeyEpoch::new(number), KeyEpoch::new(number));
+    let pins = KeyPins::of(MetaGroupId::FIRST, map_number(3), identity, credential);
+    Pinned::Known(pins)
+}
+
 /// What the tests change while the node runs.
 pub(crate) struct World {
     pub(crate) now: u64,
@@ -181,16 +198,28 @@ pub(crate) struct World {
     pub(crate) looks: Looked,
     pub(crate) map: Option<MapMark>,
     pub(crate) fault: Option<Fault>,
+    /// Out of whose share each question came that had a right.
+    pub(crate) seats: Vec<Share>,
     /// How many bodies may still move at the same time.
     pub(crate) turns: usize,
     /// What this node knows about the rights of a person, instead of what his credential says.
     pub(crate) rights: HashMap<MemberId, May>,
-    /// What the registry says to somebody without a credential who wants to come into an account. `None`: he may not.
+    /// What the registry says to somebody without a credential who wants to come into an account, or who has the address of a file request.
+    /// `None`: he may not.
     pub(crate) strangers: Option<May>,
     /// Spaces that somebody may do no more in, whatever `rights` says about him.
     pub(crate) out_of: HashSet<(MemberId, SpaceId)>,
     /// What the registry has besides the rights.
     pub(crate) registry: MemRegistry,
+    /// What it has about the keys of the group. It stands beside the other rows, so a test that puts a registry of its own
+    /// there still lets people in.
+    pub(crate) keys: MemRegistry,
+    /// What the leader has about the keys and this server has not read yet. It has it after it has caught up.
+    pub(crate) late_keys: Vec<Change>,
+    /// The identity keys in the newest map that this server has read itself.
+    pub(crate) own_keys: Option<AnchorSet>,
+    /// The numbers of the keys that this server keeps beside its database.
+    pub(crate) key_numbers: Pinned,
     /// What the leader of the metadata group knows. It can be more than this node does. When it catches up, it has that too.
     pub(crate) rights_of_the_leader: HashMap<MemberId, May>,
     /// What the leader says to a question for a new credential, and the questions that reached him.
@@ -276,11 +305,16 @@ impl Desk {
                 looks: Looked::Answered,
                 map: Some(map_number(3)),
                 fault: None,
+                seats: Vec::new(),
                 turns: 8,
                 rights: HashMap::new(),
                 strangers: None,
                 out_of: HashSet::new(),
                 registry: MemRegistry::new(),
+                keys: MemRegistry::new(),
+                late_keys: Vec::new(),
+                own_keys: None,
+                key_numbers: numbers_from(1),
                 rights_of_the_leader: HashMap::new(),
                 refreshed: Refreshed::NotNow,
                 asked: Vec::new(),
@@ -430,6 +464,7 @@ impl Desk {
                 | Fault::LostAfter(_)
                 | Fault::NoLeaderFor(_)
                 | Fault::LostAfterThenNoLeader(_)
+                | Fault::NoKeyRows
                 | Fault::Silent(_),
             )
             | None => Ok(()),
@@ -457,7 +492,7 @@ impl Desk {
             proof.receipts = Vec::new();
             proof.checked = true;
         }
-        let said = match self.said_to(&request) {
+        let said = match self.said_to(&request)? {
             Some(said) => Ok(said),
             None => self.group.propose(self.sealed(request)?),
         };
@@ -472,17 +507,33 @@ impl Desk {
     }
 
     /// What the test wants the registry to say to an order. `None`: nothing, or it is no order.
-    fn said_to(&self, request: &RaftRequest) -> Option<RaftResponse> {
-        let RaftRequest::Registry { order, .. } = request else {
-            return None;
+    ///
+    /// An order can bring a change of the objects with it, such as the file that somebody sends into a request. The real group makes that change
+    /// after a yes of the registry, and when it cannot be made, neither of the two is done.
+    fn said_to(&self, request: &RaftRequest) -> Result<Option<RaftResponse>, NodeError> {
+        let RaftRequest::Registry { order, objects, .. } = request else {
+            return Ok(None);
         };
-        let mut around = self.around();
-        around.orders.push(from_slice(order).unwrap());
-        let answer = azlin_registry::canon::to_vec(&around.replies.pop_front()?);
-        Some(RaftResponse::Registry {
-            answer,
-            objects: None,
-        })
+        let reply = {
+            let mut around = self.around();
+            around.orders.push(from_slice(order).unwrap());
+            around.replies.pop_front()
+        };
+        let Some(reply) = reply else {
+            return Ok(None);
+        };
+        let objects = match objects {
+            Some(change) if reply.refusal().is_none() => {
+                let change = self.sealed(RaftRequest::clone(change))?;
+                match self.group.propose(change)? {
+                    written @ RaftResponse::Written { .. } => Some(Box::new(written)),
+                    not_done => return Ok(Some(not_done)),
+                }
+            }
+            Some(_) | None => None,
+        };
+        let answer = azlin_registry::canon::to_vec(&reply);
+        Ok(Some(RaftResponse::Registry { answer, objects }))
     }
 
     /// The objects that the group has, as the registry of the test sees them.
@@ -545,6 +596,33 @@ impl World {
         self.may_by(&self.rights, whether)
     }
 
+    /// The storage was lost and comes back from a copy. Alice's space is there, and its files come one by one.
+    pub(crate) fn comes_back(&mut self) {
+        let time = LeaderTime::from_secs(self.now);
+        let plan = Plan::read(&self.registry, RestoreEpoch::new(NOW), time).unwrap();
+        let signed = RestoreSig {
+            by: RestoreSigner::MapKey,
+            key: Hash48::ZERO,
+            sig: vec![1; 48],
+        };
+        plan.write(&mut self.registry, vec![signed]).unwrap();
+        self.files_of_the_copy(FilesBack::OnTheWay);
+    }
+
+    /// How far the files of Alice's space are, after [`World::comes_back`].
+    pub(crate) fn files_of_the_copy(&mut self, files: FilesBack) {
+        let row = RestoreRow {
+            number: RestoreEpoch::new(NOW),
+            document: Vec::new(),
+            head: None,
+            files,
+        };
+        let fact = SyncFact::Restore(HERS, row);
+        let account = ALICE;
+        let row = Change::PutSyncRow(SyncRow { account, fact });
+        self.registry.seed(&[row]);
+    }
+
     fn leader_may(&self, whether: &Whether) -> May {
         self.may_by(&self.rights_of_the_leader, whether)
     }
@@ -553,11 +631,24 @@ impl World {
     fn may_by(&self, rights: &HashMap<MemberId, May>, whether: &Whether) -> May {
         let known = match (&whether.asker, whether.right) {
             (Asker::Known(known), _) => rights.get(&known.who.member),
-            (Asker::Stranger, Right::Joining) => self.strangers.as_ref(),
+            (Asker::Stranger, Right::Joining | Right::Drop) => self.strangers.as_ref(),
             (Asker::Stranger | Asker::OtherNode, _) => None,
         };
         known.cloned().unwrap_or_else(|| by_the_credential(whether))
     }
+}
+
+fn is_an_app(reach: &Reach) -> bool {
+    let Reach::Only(scopes) = reach else {
+        return false;
+    };
+    scopes.as_slice().iter().any(|scope| match scope {
+        Scope::App(_) | Scope::AppItself => true,
+        Scope::LinkRead { .. }
+        | Scope::RequestUpload { .. }
+        | Scope::LogAppend { .. }
+        | Scope::Recovering => false,
+    })
 }
 
 /// What an app may, by its credential alone. That is all that the node of the tests knows about somebody of whom a test has
@@ -584,6 +675,8 @@ fn by_the_credential(whether: &Whether) -> May {
         Right::Manage => AppPerms::MANAGE,
         // the list of the uploads says who began one
         Right::OwnUpload => return yes(owner),
+        // a mail server watches the spaces that it was let into
+        Right::Own if is_an_app(&known.reach) => return yes(owner),
         Right::Anybody
         | Right::Own
         | Right::Member
@@ -598,17 +691,10 @@ fn by_the_credential(whether: &Whether) -> May {
         return May::Smaller;
     };
     let allows = |need| scopes.allows(&ScopedOp::App { space, need });
-    let is_an_app = scopes.as_slice().iter().any(|scope| match scope {
-        Scope::App(_) | Scope::AppItself => true,
-        Scope::LinkRead { .. }
-        | Scope::RequestUpload { .. }
-        | Scope::LogAppend { .. }
-        | Scope::Recovering => false,
-    });
     let one_of_them = [AppPerms::READ, AppPerms::WRITE, AppPerms::MANAGE];
     if allows(need) {
         yes(owner)
-    } else if is_an_app && !one_of_them.into_iter().any(allows) {
+    } else if is_an_app(&known.reach) && !one_of_them.into_iter().any(allows) {
         May::Never
     } else {
         May::Smaller
@@ -675,6 +761,24 @@ impl Store for Arc<Desk> {
         Read::Known(around.may(whether))
     }
 
+    async fn identity_keys(&self) -> Read<AnchorSet> {
+        let around = Desk::around(self);
+        if around.fault == Some(Fault::NoKeyRows) {
+            return Read::NotKnown(Why::Unreadable);
+        }
+        let keys = identity_keys_now(&around.keys, around.own_keys.as_ref());
+        Read::Known(keys.unwrap())
+    }
+
+    async fn key_standing(&self, signed: SignedWith, key: SignerId) -> Read<KeyStanding> {
+        let around = Desk::around(self);
+        let SignedWith { group, epoch } = signed;
+        let now = LeaderTime::from_secs(around.now);
+        let numbers = &around.key_numbers;
+        let standing = credential_key_standing(&around.keys, numbers, group, epoch, &key, now);
+        Read::Known(standing.unwrap())
+    }
+
     async fn look_with<T: Send + 'static>(
         &self,
         whether: &Whether,
@@ -700,6 +804,8 @@ impl Store for Arc<Desk> {
         self.unread()?;
         let mut around = Desk::around(self);
         around.rights = around.rights_of_the_leader.clone();
+        let late = std::mem::take(&mut around.late_keys);
+        around.keys.seed(&late);
         Ok(())
     }
 
@@ -767,6 +873,10 @@ impl Store for Arc<Desk> {
         MapTrust::default()
     }
 
+    fn desks(&self) -> Option<&Desks> {
+        None
+    }
+
     fn prices(&self) -> Read<Arc<Prices>> {
         Read::NotKnown(Why::NoAnswer)
     }
@@ -799,13 +909,14 @@ impl Store for Arc<Desk> {
         self.signed(b"the signed seeds")
     }
 
-    fn enter(&self, _bucket: &Bucket, _moves: Moves) -> Result<(), TooFast> {
+    fn enter(&self, who: &Share, _moves: Moves) -> Result<(), TooFast> {
+        Desk::around(self).seats.push(who.clone());
         Ok(())
     }
 
-    fn charge(&self, _bucket: &Bucket, _bytes: ByteSize) {}
+    fn charge(&self, _who: &Share, _bytes: ByteSize) {}
 
-    async fn turn(&self, _bucket: &Bucket, _way: Way, _size: ByteSize) -> Option<Turn> {
+    async fn turn(&self, _who: &Share, _way: Way, _size: ByteSize) -> Option<Turn> {
         let mut around = Desk::around(self);
         around.turns = around.turns.checked_sub(1)?;
         Some(Turn(Arc::clone(self)))
@@ -814,6 +925,30 @@ impl Store for Arc<Desk> {
     async fn used(&self, bucket: &Bucket) -> Result<Used, NodeError> {
         self.unread()?;
         Ok(self.holds(&bucket.as_str().parse().unwrap()))
+    }
+
+    async fn row_for(&self, whether: &Whether, place: &Place) -> Result<RowSays, NodeError> {
+        let row = self.row(place).await?;
+        let around = Desk::around(self);
+        Ok(match (around.leader_may(whether), row) {
+            (May::Yes(_), Some(row)) => RowSays::There(Box::new(row)),
+            (May::Yes(_), None) => {
+                let lies = where_lies(place.bucket().as_str(), place.key()).unwrap();
+                match all_back(&around.registry, &lies.account, &lies.space).unwrap() {
+                    ComesBack::Whole => RowSays::NotThere,
+                    ComesBack::StillComing => RowSays::StillComing,
+                }
+            }
+            (
+                May::Never
+                | May::Smaller
+                | May::Ended
+                | May::Behind
+                | May::Expired
+                | May::Revoked(_),
+                _,
+            ) => RowSays::RightGone,
+        })
     }
 
     async fn row(&self, place: &Place) -> Result<Option<ObjectMeta>, NodeError> {
@@ -955,7 +1090,7 @@ impl Store for Arc<Desk> {
 }
 
 /// Randomness for the keys of the tests.
-struct Random;
+pub(crate) struct Random;
 
 impl Entropy for Random {
     fn fill(&mut self, out: &mut [u8]) -> Result<(), EntropyError> {
@@ -966,55 +1101,75 @@ impl Entropy for Random {
 
 /// The one who signs credentials: the key of a metadata group, and the key that it certified.
 pub(crate) struct Authority {
-    identity: SeedSigner,
+    identity: Arc<SeedSigner>,
     signer: SeedSigner,
+    /// The number of `signer`.
+    epoch: KeyEpoch,
 }
 
 impl Authority {
     pub(crate) fn new() -> Authority {
         Authority {
-            identity: SeedSigner::generate(&mut Random).unwrap(),
+            identity: Arc::new(SeedSigner::generate(&mut Random).unwrap()),
             signer: SeedSigner::generate(&mut Random).unwrap(),
+            epoch: KeyEpoch::new(1),
         }
     }
 
-    /// What the operator writes into node.toml.
-    pub(crate) fn anchors(&self) -> AnchorsToml {
-        AnchorsToml {
-            identity: vec![IdentityAnchor {
-                group: 0,
-                key: AnchorKey::new(self.identity.public().to_bytes()).unwrap(),
-                from: UnixSecs::new(NOW as i64 - 100_000),
-                until: None,
-            }],
-            ..AnchorsToml::default()
+    /// Another key with this number, certified by the same identity key. The group makes one every few weeks, and whoever
+    /// has the identity key can make one too.
+    pub(crate) fn with_another_key(&self, number: u32) -> Authority {
+        Authority {
+            identity: Arc::clone(&self.identity),
+            signer: SeedSigner::generate(&mut Random).unwrap(),
+            epoch: KeyEpoch::new(number),
+        }
+    }
+
+    /// The identity key, as the map with this number names it.
+    pub(crate) fn anchors(&self, map: u64) -> AnchorSet {
+        let window = KeyWindow {
+            public: self.identity.public(),
+            not_before: LeaderTime::from_secs(NOW - 100_000),
+            not_after: None,
+            revoked_from: None,
+        };
+        AnchorSet {
+            identity: vec![(MetaGroupId::FIRST, window)],
+            from: AnchorsFrom::Map(map_number(map)),
+            ..AnchorSet::empty()
+        }
+    }
+
+    /// The key that signs the credentials, as the registry has it.
+    pub(crate) fn key(&self, state: KeyState) -> KeyEpochRow {
+        KeyEpochRow {
+            group: MetaGroupId::FIRST,
+            kind: KeyKind::Credential,
+            epoch: self.epoch,
+            public: self.signer.public(),
+            cert: None,
+            not_before: LeaderTime::from_secs(NOW - 50_000),
+            not_after: LeaderTime::from_secs(NOW + 1_000_000),
+            state,
+            failure: None,
+            sealed: Vec::new(),
         }
     }
 
     pub(crate) fn sign(&self, claims: GrantClaims) -> Vec<u8> {
         let at = |seconds: u64| LeaderTime::from_secs(seconds);
         let certificate = certify(
-            &self.identity,
+            &*self.identity,
             MetaGroupId::FIRST,
-            KeyEpoch::new(1),
+            self.epoch,
             self.signer.public(),
             at(NOW - 50_000),
             at(NOW + 1_000_000),
             &mut Random,
         )
         .unwrap();
-        let anchors = AnchorSet {
-            identity: vec![(
-                MetaGroupId::FIRST,
-                KeyWindow {
-                    public: self.identity.public(),
-                    not_before: at(NOW - 100_000),
-                    not_after: None,
-                    revoked_from: None,
-                },
-            )],
-            ..AnchorSet::empty()
-        };
+        let anchors = self.anchors(3);
         let now = claims.issued_at;
         let issuer =
             CredentialIssuer::new(&self.signer, certificate, &anchors, now, &mut Random).unwrap();
@@ -1201,7 +1356,13 @@ impl Got {
         let answered = answered.to_check();
         if self.whole {
             let length = self.body.len() as u64;
-            assert_eq!(answered.body().fits(length), Ok(()), "{length} bytes");
+            match answered.body() {
+                // no header promises the length of a row of documents: whoever reads them looks at each
+                BodyLength::Frames { .. } => {}
+                body @ (BodyLength::None | BodyLength::Exactly(_) | BodyLength::UpTo(_)) => {
+                    assert_eq!(body.fits(length), Ok(()), "{length} bytes");
+                }
+            }
         }
         answered
     }
@@ -1256,9 +1417,12 @@ impl Bed {
 
     fn over(rules: Rules, group: Arc<MemMeta>) -> Bed {
         let (desk, authority) = (Arc::new(Desk::over(group)), Authority::new());
-        let judge = Judge::new(&authority.anchors()).unwrap();
+        desk.around().keys.seed(&[
+            Change::PutAnchors(authority.anchors(3)),
+            Change::PutKeyEpoch(authority.key(KeyState::Active)),
+        ]);
         Bed {
-            verbs: Verbs::new(Arc::clone(&desk), judge, rules),
+            verbs: Verbs::new(Arc::clone(&desk), Judge::new(), rules),
             desk,
             authority,
         }

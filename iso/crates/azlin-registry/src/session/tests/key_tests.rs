@@ -3,13 +3,15 @@
 
 use azlin_contract::DriveAccess;
 use azlin_regbase::{
-    AccountId, AsksFrom, ClientVersion, DayStart, DeviceId, HardwareChip, HardwareSignature,
-    MemberId, MemberKind,
+    AccountId, AccountRole, AsksFrom, ClientVersion, DayStart, DeviceId, HardwareChip,
+    HardwareSignature, MemberId, MemberKind,
 };
 
 use crate::digest::registry_digest;
 use crate::rows::{AccountState, DeviceState, MemberState, ProofOnConnection};
-use crate::session::{apply_refresh, AttestationFacts, Reaches, RefreshOutcome, RefreshRefusal};
+use crate::session::{
+    apply_refresh, AttestationFacts, Reaches, RefreshOutcome, RefreshRefusal, RefreshSubject,
+};
 use crate::store::{Overlay, RegistryRead};
 use crate::testkit::{connection, key_proof, keys_with, public_point, Fixture};
 
@@ -415,8 +417,17 @@ fn s9b_15_the_accounts_standing_applies_to_apps() {
         let cmd = app_cmd(&fx, member, app_proof(&fx, member, &key, 0x77));
         (fx, cmd)
     };
-    let (fx, cmd) =
+    let (mut fx, cmd) =
         build(&|fx: &mut Fixture| edit_account(fx, |row| row.state = AccountState::Locked));
+    assert_eq!(
+        refusal_of(&run(&fx.reg, &fx, NOW, &cmd)),
+        RefreshRefusal::AccountLocked
+    );
+    // An owner still comes in, to delete the account. An app that has his role does not.
+    let RefreshSubject::App { member, .. } = cmd.subject.clone() else {
+        panic!("an app asks: {cmd:?}");
+    };
+    edit_member(&mut fx, member, |row| row.role = AccountRole::Owner);
     assert_eq!(
         refusal_of(&run(&fx.reg, &fx, NOW, &cmd)),
         RefreshRefusal::AccountLocked
