@@ -14,14 +14,16 @@ use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
+use azlin_proto::admin_doc::{Peer, PeerLink};
 use azlin_proto::node_toml::AnchorsToml;
 use azlin_proto::placement::map::ClusterMap;
 use azlin_proto::placement::DiskId;
 use azlin_proto::units::{ByteSize, Days, Secs};
 use serde::Serialize;
 use serde_json::json;
+use tokio::task::JoinHandle;
 
-use super::pieces::{self, ChunkId, Held, Homes, Name, Named};
+use super::pieces::{self, Checked, ChunkId, Held, Homes, Named};
 use super::relay::Front;
 use crate::ctl::dev::{self, Datacenters, DevNode, NativeDoor, NativeOpts, UpOpts};
 use crate::ctl::devsim::{Sizing, StoreKind};
@@ -38,6 +40,8 @@ const LOG_MAX: u64 = 16 * 1024 * 1024;
 /// How long the status of a node may take until it says whether the repair is paused. A pass of the repair writes
 /// it, and not the order.
 const STATUS_WITHIN: Duration = Duration::from_secs(40);
+/// How long the test watches whether the others notice that a node is gone.
+const NOTICED_WITHIN: Duration = Duration::from_secs(60);
 /// How long a pause of the repair lasts when nobody ends it. A node keeps it over a restart, so an end of the
 /// test in the middle leaves none for ever.
 const PAUSE: Secs = Secs::new(1_800);
@@ -320,6 +324,31 @@ impl Nodes {
         dev_helpers::restart_node(&self.view, node).map_err(|e| format!("{name}: {e:#}"))
     }
 
+    /// Watches from now on, beside the test, until each of the others says that `victim` is silent. The answer
+    /// is how long that took; none when a minute was not enough. The test only reads the status of the others
+    /// and sends nothing to the victim, so it does not make them notice sooner.
+    pub fn who_notices(&self, victim: &str) -> JoinHandle<Option<Duration>> {
+        let others = self.view.nodes.iter().filter(|node| node.name != victim);
+        let (others, victim): (Vec<DevNode>, String) =
+            (others.cloned().collect(), victim.to_string());
+        tokio::spawn(async move {
+            let started = Instant::now();
+            while started.elapsed() < NOTICED_WITHIN {
+                let mut all = true;
+                for node in &others {
+                    let silent = |peer: &Peer| peer.name == victim && peer.link == PeerLink::Silent;
+                    let status = dev_helpers::node_status(node).await;
+                    all &= status.is_ok_and(|status| status.peers.iter().any(silent));
+                }
+                if all {
+                    return Some(started.elapsed());
+                }
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+            None
+        })
+    }
+
     /// The process of a node. Another number later means that it was started again.
     ///
     /// # Errors
@@ -378,14 +407,13 @@ impl Nodes {
         Ok(newest)
     }
 
-    /// Whether a name leads to the chunks of the group of `chunk`, by the node that answers for it while all
-    /// run.
+    /// Reads the chunks of the group of `chunk` whole, on the node that answers for it while all run.
     ///
     /// # Errors
     /// The node gave no answer.
-    pub async fn names_beside(&self, chunk: &str) -> Result<BTreeMap<ChunkId, Name>, String> {
+    pub async fn check_beside(&self, chunk: &str) -> Result<BTreeMap<ChunkId, Checked>, String> {
         let node = self.homes.answers_for(chunk)?;
-        pieces::names_in(self.node(node)?, self.homes.group(chunk)?).await
+        pieces::check(self.node(node)?, self.homes.group(chunk)?).await
     }
 
     /// Orders these nodes to pause the repair or to go on, as an operator does, and waits until the status of

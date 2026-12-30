@@ -17,15 +17,14 @@
 //! everything has to be read once all nodes are back.
 //!
 //! The head is the one that was confirmed last, or the one that was asked for and not confirmed. Whatever a
-//! reader has seen once counts as confirmed from then on. An earlier one is no loss by itself: a node that
-//! does not lead its group may be late, and says so. The reader has to look again, and in a few seconds the
-//! right one has to be there.
+//! reader has seen once counts as confirmed from then on. An earlier one is wrong at once: the nodes ask the one
+//! that leads before they answer. The client library knows whether an answer came from there and does not pass
+//! it on, so the test makes no exception for a node that says of itself that it may be behind.
 //!
 //! A head names an entry of the log, and the entry is stored in pieces like a pack. So while a node is down a
 //! reader may see the number of the head and not get its entry. The number has to be right also then. Other bytes
 //! than those of the entry are a loss at any time, also for an entry before the newest one.
 
-use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
@@ -177,8 +176,6 @@ pub enum Outcome {
 pub enum HeadIs {
     /// The one that has to be there.
     Right,
-    /// One that was there before it.
-    Late,
     /// Nobody can say it while a node is down.
     Waits,
 }
@@ -275,6 +272,7 @@ impl Ledger {
             | Told::Read { .. }
             | Told::NotThere { .. }
             | Told::NotNow { .. }
+            | Told::Took { .. }
             | Told::TriesAgain { .. }
             | Told::GaveUp { .. } => {}
         }
@@ -381,47 +379,34 @@ impl Ledger {
     /// Compares what a reader saw of the head with what it may be.
     ///
     /// # Errors
-    /// [`Wrong::Head`]: it is none that ever was one, or an earlier one while the newest cannot be read.
+    /// [`Wrong::Head`]: it is another one, also one that was there before.
     /// [`Wrong::Lost`]: all nodes run, and it cannot be read. [`Wrong::Waits`]: one is down, and the others have
     /// enough of it.
     pub fn judge_head(&mut self, shown: Shown<'_>, up: Up) -> Result<HeadIs, Wrong> {
-        let is = match (shown, up) {
-            (Shown::Read(head), _) => self.judge_read(head)?,
+        match (shown, up) {
+            (Shown::Read(head), _) => self.judge_read(head),
             (Shown::Unread { number }, Up::AllButOne) => {
                 let is = self.judge_number(number)?;
-                if is == HeadIs::Right && !self.may_wait.head {
-                    return Err(Wrong::Waits(format!(
-                        "the entry of the head {number} cannot be read with one node down, and the others have enough of it"
-                    )));
+                if self.may_wait.head {
+                    return Ok(is);
                 }
-                is
+                Err(Wrong::Waits(format!(
+                    "the entry of the head {number} cannot be read with one node down, and the others have enough of it"
+                )))
             }
-            (Shown::Unread { number }, Up::All) => {
-                return Err(Wrong::Lost(format!(
-                    "the head {number} is there, and its entry cannot be read while all nodes run"
-                )));
-            }
-            (Shown::NotNow, Up::AllButOne) if self.may_wait.head => HeadIs::Waits,
-            (Shown::NotNow, Up::AllButOne) => {
-                return Err(Wrong::Waits(format!(
-                    "nobody says what the head is with one node down, and the others have enough of it: {:?}",
-                    self.head
-                )));
-            }
-            (Shown::NotNow, Up::All) => {
-                return Err(Wrong::Lost(format!(
-                    "nobody says what the head is while all nodes run: {:?}",
-                    self.head
-                )));
-            }
-        };
-        if is == HeadIs::Late && up == Up::AllButOne && self.may_wait.head {
-            return Err(Wrong::Head(format!(
-                "a reader is shown {shown:?} as the newest, while {:?} cannot be read",
+            (Shown::Unread { number }, Up::All) => Err(Wrong::Lost(format!(
+                "the head {number} is there, and its entry cannot be read while all nodes run"
+            ))),
+            (Shown::NotNow, Up::AllButOne) if self.may_wait.head => Ok(HeadIs::Waits),
+            (Shown::NotNow, Up::AllButOne) => Err(Wrong::Waits(format!(
+                "nobody says what the head is with one node down, and the others have enough of it: {:?}",
                 self.head
-            )));
+            ))),
+            (Shown::NotNow, Up::All) => Err(Wrong::Lost(format!(
+                "nobody says what the head is while all nodes run: {:?}",
+                self.head
+            ))),
         }
-        Ok(is)
     }
 
     fn judge_number(&mut self, number: u64) -> Result<HeadIs, Wrong> {
@@ -429,35 +414,40 @@ impl Ledger {
             // only one writer works in a space of the test, so nobody else can have made it
             self.is_now(asked);
         }
-        match number.cmp(&self.moves()) {
-            Ordering::Equal => Ok(HeadIs::Right),
-            Ordering::Less => Ok(HeadIs::Late),
-            Ordering::Greater => Err(Wrong::Head(format!(
-                "the storage names the head {number}, confirmed {:?}, asked for {:?}",
-                self.head, self.asked
-            ))),
+        if number == self.moves() {
+            return Ok(HeadIs::Right);
         }
+        Err(self.other_head(format!("the number {number}")))
     }
 
     fn judge_read(&mut self, found: Option<&Head>) -> Result<HeadIs, Wrong> {
         if found == self.head.as_ref() {
             return Ok(HeadIs::Right);
         }
-        let Some(head) = found else {
-            // the space had none before its first one
-            return Ok(HeadIs::Late);
-        };
-        if self.asked.as_ref() == Some(head) {
+        if let Some(head) = found.filter(|head| self.asked.as_ref() == Some(head)) {
             self.is_now(head.clone());
             return Ok(HeadIs::Right);
         }
-        if self.earlier.contains(head) {
-            return Ok(HeadIs::Late);
-        }
-        Err(Wrong::Head(format!(
-            "found {head:?}, confirmed {:?}, asked for {:?}",
-            self.head, self.asked
-        )))
+        Err(self.other_head(format!("{found:?}")))
+    }
+
+    fn other_head(&self, shown: String) -> Wrong {
+        Wrong::Head(format!(
+            "a reader is shown {shown}, confirmed {:?}, asked for {:?}, there before {:?}",
+            self.head,
+            self.asked,
+            self.earlier.last()
+        ))
+    }
+
+    /// Whether the nodes that run have enough of the head for a reader.
+    pub fn has_the_head(&self, up: Up) -> bool {
+        up == Up::All || !self.may_wait.head
+    }
+
+    /// Whether they have enough of this pack.
+    pub fn has_the_pack(&self, pack: u32, up: Up) -> bool {
+        up == Up::All || !self.may_wait.packs.contains(&pack)
     }
 }
 

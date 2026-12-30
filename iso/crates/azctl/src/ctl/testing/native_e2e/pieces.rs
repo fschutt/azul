@@ -20,6 +20,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
 use azlin_proto::admin_doc::{PgDiskList, PgDiskRequest, PgObjectDoc};
+use azlin_proto::hwcheck::Level;
 use azlin_proto::pghealth::{ChunkCheck, NodeCheck, ShardState};
 use azlin_proto::placement::map::ClusterMap;
 use azlin_proto::placement::{DiskId, Placer, ServerId, DATA_SHARDS, SHARDS};
@@ -65,6 +66,12 @@ impl Held {
     /// How many different pieces of this chunk there are. Four are enough to read it.
     pub fn different(&self, chunk: &str) -> usize {
         self.0.get(chunk).map_or(0, |lies| lies.pieces.len())
+    }
+
+    /// The same for the worst of these chunks.
+    pub fn fewest(&self, chunks: &[ChunkId]) -> usize {
+        let pieces = chunks.iter().map(|chunk| self.different(chunk));
+        pieces.min().unwrap_or(0)
     }
 
     /// The pieces of this chunk that are not at home; all six when no disk has any.
@@ -165,6 +172,28 @@ pub enum Name {
     None,
     /// The node could not tell.
     NotKnown,
+}
+
+/// What a node found when it read all pieces of a chunk.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Checked {
+    pub name: Name,
+    /// None: six pieces are there with the right bytes, and the metadata says the same. Else what is wrong.
+    pub fault: Option<String>,
+}
+
+impl Checked {
+    /// A disk may list a piece whose bytes are torn. Only a check that has read all six is a proof.
+    pub fn of(check: &ChunkCheck) -> Checked {
+        let whole = check.shards.len() == SHARDS
+            && check.level() == Level::Green
+            && check.catalog_ok == Some(true)
+            && check.fixed.is_empty();
+        Checked {
+            name: Name::of(check),
+            fault: (!whole).then(|| format!("{check:?}")),
+        }
+    }
 }
 
 impl Name {
@@ -319,15 +348,14 @@ pub async fn named(node: &DevNode, bucket: &str, key: &str) -> Result<Option<Nam
     }))
 }
 
-/// What `node`, which answers for `group`, says about the names of the chunks of that group. It reads each of
-/// them whole.
+/// What `node`, which answers for `group`, finds in the chunks of that group. It reads each of them whole.
 ///
 /// # Errors
 /// The node gave no answer.
-pub async fn names_in(node: &DevNode, group: u32) -> Result<BTreeMap<ChunkId, Name>, String> {
+pub async fn check(node: &DevNode, group: u32) -> Result<BTreeMap<ChunkId, Checked>, String> {
     let ask = json!({"pg": group, "deep": true});
     let check: NodeCheck = answered(node, "/admin/pg/check", ask).await?;
-    let of = |check: &ChunkCheck| (check.chunk.clone(), Name::of(check));
+    let of = |check: &ChunkCheck| (check.chunk.clone(), Checked::of(check));
     Ok(check.chunks.iter().map(of).collect())
 }
 

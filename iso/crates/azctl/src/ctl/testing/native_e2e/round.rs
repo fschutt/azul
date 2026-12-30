@@ -11,11 +11,12 @@ use std::time::{Duration, Instant};
 
 use azlin_proto::units::{Millis, Secs, UnixSecs};
 use azlin_regbase::SpaceId;
+use tokio::task::JoinHandle;
 
 use super::keys::Flaw;
 use super::orders::{Device, Line, Orders, Step};
-use super::pieces::{stand, too_few, ChunkId, Held, Lies, Name, Named, Stand};
-use super::report::{Event, Left, Load, Seen};
+use super::pieces::{stand, too_few, Checked, ChunkId, Held, Lies, Name, Named, Stand};
+use super::report::{Event, Left, Load, Seen, Times};
 use super::verdict::{Ledger, MayWait, Outcome, Thing, Up};
 use super::{Bench, Looked};
 
@@ -58,8 +59,12 @@ pub struct Round<'a, 'b> {
     named: BTreeMap<Thing, Named>,
     /// The number of the head, and what the metadata said of it then.
     head: Option<(u64, Named)>,
+    /// The chunks that were at home on all servers when the test last asked. Nothing excuses the loss of a
+    /// piece of these.
+    at_home: BTreeSet<ChunkId>,
     /// The longest time until every piece was at home.
     pub slowest: Duration,
+    pub times: Times,
 }
 
 /// Which node a reader reaches.
@@ -91,7 +96,9 @@ impl<'a, 'b> Round<'a, 'b> {
             ledger: Ledger::default(),
             named: BTreeMap::new(),
             head: None,
+            at_home: BTreeSet::new(),
             slowest: Duration::ZERO,
+            times: Times::default(),
             bench,
             name,
             space,
@@ -177,7 +184,51 @@ impl<'a, 'b> Round<'a, 'b> {
         let look = self
             .bench
             .look(name, orders, &known, &mut self.ledger, how.up);
-        look.await
+        let looked = look.await?;
+        self.times.and(looked.times.clone());
+        Ok(looked)
+    }
+
+    /// Writes down how long the others took to notice that `victim` was gone.
+    ///
+    /// # Errors
+    /// The disk.
+    pub async fn noticed(
+        &mut self,
+        victim: &str,
+        watch: JoinHandle<Option<Duration>>,
+    ) -> Result<(), String> {
+        let after = watch
+            .await
+            .map_err(|e| format!("the watch on {victim}: {e}"))?;
+        let after_ms = after.map(Millis::from_duration);
+        self.times.noticed.extend(after_ms);
+        match after_ms {
+            Some(after) => say!(
+                "{}: {victim} was killed, noticed after {} ms",
+                self.name,
+                after.get()
+            ),
+            None => say!(
+                "{}: {victim} was killed, and not every other server has noticed it in time",
+                self.name
+            ),
+        }
+        let noticed = Event::Noticed {
+            node: victim,
+            after_ms,
+        };
+        self.bench.files.say(&noticed)
+    }
+
+    /// Says how long the reads of the round took, on the terminal and in the report.
+    ///
+    /// # Errors
+    /// The disk.
+    pub fn say_the_times(&self, test: &str, round: u32) -> Result<(), String> {
+        say!("{}: middle/slowest: {}", self.name, self.times);
+        let times = &self.times;
+        self.bench.files.say(&Event::Reads { test, round, times })
     }
 
     /// Asks the disks of the nodes that run, right after `victim` was killed at `killed_at`, what is left of
@@ -196,7 +247,8 @@ impl<'a, 'b> Round<'a, 'b> {
         let mut left = Vec::new();
         let mut may_wait = MayWait::default();
         for thing in self.ledger.confirmed() {
-            let named = self.confirmed(&living, &thing).await?;
+            // the ones that run are asked themselves, also for what all three knew before
+            let named = self.ask(&living, &thing).await?;
             left.push(left_of(thing, Some(&named), &held, killed_at));
         }
         for thing in self.ledger.open() {
@@ -207,18 +259,14 @@ impl<'a, 'b> Round<'a, 'b> {
             left.push(left_of(thing, named.as_ref(), &held, killed_at));
         }
         let newest = self.ledger.moves();
-        for Left { thing, seen } in &left {
-            match seen {
-                Seen::Committed { pieces, .. } if !too_few(*pieces) => continue,
-                Seen::Committed { before, pieces } if *before >= NEW => {
-                    return Err(format!(
-                        "WAITS: {thing:?} was committed {} s before {victim} was killed, and the others have only {pieces} different pieces of it",
-                        before.get()
-                    ));
-                }
-                Seen::Committed { .. } | Seen::CommitNotSeen => {}
+        for left in &left {
+            let excused = excuse(&left.seen, &self.at_home);
+            let excused = excused
+                .map_err(|why| format!("WAITS: {victim} is down, and of {:?} {why}", left.thing))?;
+            if excused == Excuse::None {
+                continue;
             }
-            match thing {
+            match &left.thing {
                 Thing::Pack { number, .. } => {
                     may_wait.packs.insert(*number);
                 }
@@ -229,8 +277,8 @@ impl<'a, 'b> Round<'a, 'b> {
             }
         }
         // of the many that have been at home for long nothing has to be said
-        left.retain(|left| match left.seen {
-            Seen::Committed { before, pieces } => before < NEW || too_few(pieces),
+        left.retain(|left| match &left.seen {
+            Seen::Committed { before, pieces, .. } => *before < NEW || too_few(*pieces),
             Seen::CommitNotSeen => true,
         });
         self.bench.files.say(&Event::Left {
@@ -240,6 +288,32 @@ impl<'a, 'b> Round<'a, 'b> {
         })?;
         self.ledger.one_is_down(may_wait);
         Ok(left)
+    }
+
+    /// Asks the nodes that run once more about a pack that nobody could read and whose commit they did not know
+    /// right after the kill. The answer is whether they know it now.
+    ///
+    /// # Errors
+    /// They know it now and have enough pieces, so the reader had to get it.
+    pub async fn known_by_now(&self, victim: &str, pack: u32) -> Result<bool, String> {
+        let mut living = self.bench.nodes.names();
+        living.retain(|name| name != victim);
+        let open = self.ledger.open();
+        let is_it = |thing: &&Thing| matches!(thing, Thing::Pack { number, .. } if *number == pack);
+        let thing = open.iter().find(is_it);
+        let thing = thing.ok_or_else(|| format!("pack {pack} is not open"))?;
+        let (key, account) = (self.key(thing), self.bench.keys.account());
+        let Some(named) = self.bench.nodes.named(&living, &account, &key).await? else {
+            return Ok(false);
+        };
+        let held = self.bench.nodes.held_by(&living).await?;
+        let pieces = held.fewest(&named.chunks);
+        if too_few(pieces) {
+            return Ok(true);
+        }
+        Err(format!(
+            "WAITS: a reader did not get {thing:?}, and {living:?} know it and have {pieces} different pieces"
+        ))
     }
 
     /// The key of something in the bucket of the account, as the node makes it.
@@ -256,27 +330,40 @@ impl<'a, 'b> Round<'a, 'b> {
         }
     }
 
-    /// What the metadata of these nodes has for something that a client was told is there.
+    /// What the metadata has for something that a client was told is there. For a pack or an entry that is
+    /// what it said the first time, since these never change.
     ///
     /// # Errors
-    /// All have answered for [`BEHIND`], and none knows it: that is the worst that can happen. Or one of them
-    /// does not answer.
+    /// As [`Round::ask`].
     async fn confirmed(&mut self, nodes: &[String], thing: &Thing) -> Result<Named, NoPlace> {
-        if let Some(known) = self.named.get(thing) {
-            return Ok(known.clone());
+        match self.named.get(thing) {
+            Some(known) => Ok(known.clone()),
+            None => self.ask(nodes, thing).await,
         }
+    }
+
+    /// What the metadata of these nodes has now for something that a client was told is there.
+    ///
+    /// # Errors
+    /// All have answered for [`BEHIND`], and none knows it, or only an older version: that is the worst that
+    /// can happen. Or one of them does not answer.
+    async fn ask(&mut self, nodes: &[String], thing: &Thing) -> Result<Named, NoPlace> {
         let (key, account) = (self.key(thing), self.bench.keys.account());
         let number = self.ledger.moves();
-        // every move of the head writes it anew, with a higher version
-        let after = match &self.head {
-            Some((then, named)) if *thing == Thing::Head && number > *then => named.version,
-            _ => 0,
+        let least = match thing {
+            Thing::Head => self.head.as_ref().map_or(0, |(then, named)| {
+                // every move of the head writes it anew, with a higher version
+                named.version + u64::from(number > *then)
+            }),
+            Thing::Pack { .. } | Thing::Entry { .. } => {
+                self.named.get(thing).map_or(0, |named| named.version)
+            }
         };
         let (started, behind) = (Instant::now(), BEHIND.as_secs());
         loop {
             let found = self.bench.nodes.named(nodes, &account, &key).await;
-            let why = match found {
-                Ok(Some(named)) if named.version > after => {
+            let why = match found.map(|found| new_enough(found, least)) {
+                Ok(Ok(named)) => {
                     match thing {
                         Thing::Head => self.head = Some((number, named.clone())),
                         Thing::Pack { .. } | Thing::Entry { .. } => {
@@ -285,14 +372,8 @@ impl<'a, 'b> Round<'a, 'b> {
                     }
                     return Ok(named);
                 }
-                Ok(Some(older)) => {
-                    let version = older.version;
-                    NoPlace::Lost(format!(
-                        "{thing:?} was confirmed, and after {behind} s {nodes:?} know only version {version}, from before it"
-                    ))
-                }
-                Ok(None) => NoPlace::Lost(format!(
-                    "{thing:?} was confirmed, and after {behind} s none of {nodes:?} knows it"
+                Ok(Err(why)) => NoPlace::Lost(format!(
+                    "{thing:?} was confirmed, and after {behind} s {nodes:?} know {why}"
                 )),
                 Err(why) => NoPlace::NoAnswer(why),
             };
@@ -317,13 +398,18 @@ impl<'a, 'b> Round<'a, 'b> {
     ///
     /// # Errors
     /// [`NoPlace`].
-    pub async fn pieces(&mut self) -> Result<(Held, Stand), NoPlace> {
+    pub async fn pieces(&mut self) -> Result<Placed, NoPlace> {
         let chunks = self.chunks().await?;
         let nodes = &self.bench.nodes;
         let held = nodes.held_by(&nodes.names()).await;
         let held = held.map_err(NoPlace::NoAnswer)?;
         let stand = stand(&held, &chunks, |chunk| nodes.homes().homes(chunk));
-        Ok((held, stand.map_err(NoPlace::NoAnswer)?))
+        let stand = stand.map_err(NoPlace::NoAnswer)?;
+        Ok(Placed {
+            chunks,
+            held,
+            stand,
+        })
     }
 
     /// Waits until every piece of everything that was confirmed is at home. `first` is the answer right after
@@ -339,10 +425,12 @@ impl<'a, 'b> Round<'a, 'b> {
         let mut first = first;
         loop {
             let why = match self.pieces().await {
-                Ok((_, now)) => {
-                    let first = first.get_or_insert_with(|| now.clone());
-                    if let Stand::InPlace { chunks } = now {
+                Ok(placed) => {
+                    let first = first.get_or_insert_with(|| placed.stand.clone());
+                    if let Stand::InPlace { chunks } = placed.stand {
                         let took = since.elapsed();
+                        in_time(took)?;
+                        self.at_home = placed.chunks;
                         self.slowest = self.slowest.max(took);
                         return self.bench.files.say(&Event::InPlace {
                             after_ms: Millis::from_duration(took),
@@ -351,18 +439,12 @@ impl<'a, 'b> Round<'a, 'b> {
                             load: Load::now(),
                         });
                     }
-                    format!("{now:?}")
+                    format!("{:?}", placed.stand)
                 }
                 Err(why @ NoPlace::Lost(_)) => return Err(why.into()),
                 Err(NoPlace::NoAnswer(why)) => why,
             };
-            if since.elapsed() > HOME_WITHIN {
-                return Err(format!(
-                    "not every piece is at home after {} s ({}): {why}",
-                    HOME_WITHIN.as_secs(),
-                    busy()
-                ));
-            }
+            in_time(since.elapsed()).map_err(|late| format!("{late}: {why}"))?;
             tokio::time::sleep(Duration::from_secs(1)).await;
         }
     }
@@ -389,37 +471,42 @@ impl<'a, 'b> Round<'a, 'b> {
         Ok(())
     }
 
-    /// Lists the chunks on the disks to which no name leads, at the end of a round. The answer is how many
-    /// there are.
+    /// Reads every piece on the disks, at the end of a round. Everything that was confirmed has to have six right
+    /// ones. The chunks to which no name leads are listed; the answer is how many there are.
     ///
     /// # Errors
-    /// The metadata does not lead to something that was confirmed, or a node cannot tell of a chunk whether
-    /// a name leads to it.
+    /// Something confirmed has a wrong piece or no name, or a node cannot tell of a chunk whether a name leads
+    /// to it.
     pub async fn no_name(&mut self, test: &str, round: u32) -> Result<usize, String> {
         // asked anew, also what was known before
-        self.named.clear();
-        let known = self.chunks().await?;
-        let (held, _) = self.pieces().await?;
-        let mut groups: BTreeMap<u32, BTreeMap<ChunkId, Name>> = BTreeMap::new();
+        let all = self.bench.nodes.names();
+        for thing in self.ledger.confirmed() {
+            self.ask(&all, &thing).await?;
+        }
+        let Placed { chunks, held, .. } = self.pieces().await?;
+        let mut groups: BTreeMap<u32, BTreeMap<ChunkId, Checked>> = BTreeMap::new();
         let mut none: Vec<(ChunkId, Lies)> = Vec::new();
         for (chunk, lies) in held.chunks() {
-            if known.contains(chunk) || self.bench.led_to.contains(chunk) {
+            if self.bench.led_to.contains(chunk) {
                 continue;
             }
             if !groups.contains_key(&lies.group) {
-                let names = self.bench.nodes.names_beside(chunk).await?;
-                groups.insert(lies.group, names);
+                let checked = self.bench.nodes.check_beside(chunk).await?;
+                groups.insert(lies.group, checked);
             }
-            let name = groups.get(&lies.group).and_then(|names| names.get(chunk));
-            match name {
+            let checked = groups.get(&lies.group).and_then(|found| found.get(chunk));
+            if chunks.contains(chunk) {
+                confirmed_is_whole(chunk, checked)?;
+                continue;
+            }
+            match checked.map(|checked| checked.name) {
                 Some(Name::Leads) => {
                     self.bench.led_to.insert(chunk.clone());
                 }
                 Some(Name::None) => none.push((chunk.clone(), lies.clone())),
                 Some(Name::NotKnown) | None => {
                     // the cleaning of the disks may have taken it between the two questions
-                    let nodes = &self.bench.nodes;
-                    if nodes.held_by(&nodes.names()).await?.different(chunk) == 0 {
+                    if self.bench.nodes.held_by(&all).await?.different(chunk) == 0 {
                         continue;
                     }
                     return Err(format!(
@@ -428,15 +515,7 @@ impl<'a, 'b> Round<'a, 'b> {
                 }
             }
         }
-        for chunk in &known {
-            let names = groups.values().find_map(|names| names.get(chunk));
-            if names == Some(&Name::None) {
-                return Err(format!(
-                    "LOST: chunk {chunk} belongs to something that was confirmed, and no name leads to it"
-                ));
-            }
-        }
-        self.bench.led_to.extend(known);
+        self.bench.led_to.extend(chunks);
         self.bench.files.say(&Event::NoName {
             test,
             round,
@@ -457,18 +536,105 @@ impl<'a, 'b> Round<'a, 'b> {
     }
 }
 
+/// What lies on all disks at one moment.
+pub struct Placed {
+    /// The chunks of everything that was confirmed in this round.
+    pub chunks: BTreeSet<ChunkId>,
+    pub held: Held,
+    pub stand: Stand,
+}
+
+/// Whether a reader may miss something while a server is down.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Excuse {
+    None,
+    MayWait,
+}
+
+/// Whether a reader may miss something of which the servers that run have this much. `at_home` are the chunks
+/// that had all six pieces at home before the kill.
+///
+/// # Errors
+/// There are too few pieces, and nothing excuses that.
+fn excuse(seen: &Seen, at_home: &BTreeSet<ChunkId>) -> Result<Excuse, String> {
+    let (before, pieces, chunks) = match seen {
+        Seen::Committed {
+            before,
+            pieces,
+            chunks,
+        } => (*before, *pieces, chunks),
+        // nobody was told of it. Whether the server that is down knows it cannot be asked
+        Seen::CommitNotSeen => return Ok(Excuse::MayWait),
+    };
+    if !too_few(pieces) {
+        return Ok(Excuse::None);
+    }
+    if let Some(chunk) = chunks.iter().find(|chunk| at_home.contains(*chunk)) {
+        return Err(format!(
+            "the others have only {pieces} different pieces, although all six of chunk {chunk} were at home before"
+        ));
+    }
+    if before >= NEW {
+        return Err(format!(
+            "the others have only {pieces} different pieces, and it was committed {} s before",
+            before.get()
+        ));
+    }
+    Ok(Excuse::MayWait)
+}
+
+/// Compares what the metadata says with the version that it has said before.
+fn new_enough(found: Option<Named>, least: u64) -> Result<Named, String> {
+    match found {
+        Some(named) if named.version >= least => Ok(named),
+        Some(older) => Err(format!(
+            "only version {}, and {least} was there or has to be",
+            older.version
+        )),
+        None => Err("nothing of it".to_string()),
+    }
+}
+
+/// # Errors
+/// The pieces were on their way for longer than [`HOME_WITHIN`], also when they are all there now.
+fn in_time(took: Duration) -> Result<(), String> {
+    if took <= HOME_WITHIN {
+        return Ok(());
+    }
+    Err(format!(
+        "not every piece was at home within {} s, and it is {} s now ({})",
+        HOME_WITHIN.as_secs(),
+        took.as_secs(),
+        busy()
+    ))
+}
+
+/// # Errors
+/// A chunk of something that was confirmed has no name, or not six right pieces.
+fn confirmed_is_whole(chunk: &str, checked: Option<&Checked>) -> Result<(), String> {
+    let fault = match checked {
+        Some(checked) if checked.name == Name::None => "no name leads to it".to_string(),
+        Some(Checked { fault: None, .. }) => return Ok(()),
+        Some(Checked {
+            fault: Some(fault), ..
+        }) => fault.clone(),
+        None => "the node that answers for it did not find it".to_string(),
+    };
+    Err(format!(
+        "LOST: chunk {chunk} belongs to something that was confirmed: {fault}"
+    ))
+}
+
 /// What the disks in `held` have of a thing. An object is as good as its worst chunk.
 fn left_of(thing: Thing, named: Option<&Named>, held: &Held, killed_at: UnixSecs) -> Left {
     let seen = match named {
         None => Seen::CommitNotSeen,
-        Some(named) => {
-            let pieces = named.chunks.iter().map(|chunk| held.different(chunk));
-            Seen::Committed {
-                // both are whole seconds of one clock, so a commit just before the kill has the same one
-                before: killed_at.since(named.committed_at).unwrap_or(Secs::new(0)),
-                pieces: pieces.min().unwrap_or(0),
-            }
-        }
+        Some(named) => Seen::Committed {
+            // both are whole seconds of one clock, so a commit just before the kill has the same one
+            before: killed_at.since(named.committed_at).unwrap_or(Secs::new(0)),
+            pieces: held.fewest(&named.chunks),
+            chunks: named.chunks.clone(),
+        },
     };
     Left { thing, seen }
 }

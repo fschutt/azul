@@ -165,6 +165,9 @@ pub enum Told {
     /// write whose reply was lost. Nothing can have been done by a read, so an app would tell its user of
     /// a danger that is not there.
     ReadUnclear { why: String },
+    /// The answer before this line came so long after the client had begun to ask, with all its tries. Only for
+    /// steps that read.
+    Took { after_ms: Millis },
     /// It did not work, and the client tries the same again.
     TriesAgain { why: Failure },
     /// It did not work, and the client ends here.

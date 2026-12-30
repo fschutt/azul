@@ -27,10 +27,10 @@ use super::client::Client;
 use super::kills::WRITER_CONNECT;
 use super::nodes::Repair;
 use super::orders::{Orders, Pause, Step};
-use super::pieces::Stand;
-use super::report::Event;
-use super::round::{busy, Reach, Reader, Round};
-use super::verdict::{kept_at, HeadIs, Outcome, Up};
+use super::pieces::{too_few, Stand};
+use super::report::{Event, Left, Seen};
+use super::round::{busy, Placed, Reach, Reader, Round};
+use super::verdict::{kept_at, HeadIs, Outcome, Thing, Up};
 use super::{all_done, Bench};
 
 /// How long the writer tries one step.
@@ -70,6 +70,7 @@ pub async fn round(
             "in none of {steps} steps something could not be read with the second server down: the case was not reached"
         ));
     }
+    run.say_the_times(test, round)?;
     let no_name = run.no_name(test, round).await?;
     run.drop_the_copies()?;
     let seen = usize::try_from(steps).map_err(|e| e.to_string())?;
@@ -96,6 +97,29 @@ fn pair(names: &[String], step: u32) -> Result<(String, String), String> {
     Ok((first.clone(), second.clone()))
 }
 
+/// Looks whether the disks show the case that this test is about: of the newest pack, its entry and the head
+/// the servers that run have too few pieces. Whether a reader then gets nothing is another question: a server
+/// may still have the bytes in its memory, and gives the right ones.
+///
+/// # Errors
+/// The case was not reached.
+fn reached(left: &[Left], pack: u32, head: u64) -> Result<(), String> {
+    let new = |thing: &Thing| match thing {
+        Thing::Pack { number, .. } => *number == pack,
+        Thing::Entry { number, .. } => *number == head,
+        Thing::Head => true,
+    };
+    let new: Vec<&Left> = left.iter().filter(|left| new(&left.thing)).collect();
+    let few =
+        |left: &&Left| matches!(&left.seen, Seen::Committed { pieces, .. } if too_few(*pieces));
+    if new.len() == 3 && new.iter().all(few) {
+        return Ok(());
+    }
+    Err(format!(
+        "of the newest pack, its entry and the head the others must have fewer than four pieces, so the case was not reached: {new:?}"
+    ))
+}
+
 impl Round<'_, '_> {
     /// One step; the answer is whether something had to wait for the second server.
     async fn step(&mut self, step: u32) -> Result<bool, String> {
@@ -117,7 +141,9 @@ impl Round<'_, '_> {
         self.finishes(&writes, client, &orders).await?;
 
         self.comes_back(&first).await?;
-        let (then, stand) = self.pieces().await?;
+        let Placed {
+            held: then, stand, ..
+        } = self.pieces().await?;
         self.bench.files.say(&Event::Pieces {
             on: &all,
             stand: &stand,
@@ -139,7 +165,9 @@ impl Round<'_, '_> {
         self.bench
             .files
             .say(&Event::KilledBetween { node: &second })?;
-        self.what_is_left(&second, killed_at).await?;
+        let watch = self.bench.nodes.who_notices(&second);
+        let left = self.what_is_left(&second, killed_at).await?;
+        reached(&left, without_first, self.ledger.moves())?;
         let mut packs: Vec<u32> = without_first.checked_sub(1).into_iter().collect();
         packs.push(without_first);
         let how = Reader {
@@ -148,9 +176,13 @@ impl Round<'_, '_> {
             patience: Some(TRIES),
         };
         let found = self.read(&format!("{name}-between"), &packs, how).await?;
-        let waited = found.head == HeadIs::Waits
-            || found.entry_waits
-            || found.packs.contains(&Outcome::WaitsForItsNode);
+        // the pack before it was at home on all three, so its two or more pieces on each of the others are enough
+        let (newest, older) = found.packs.split_last().ok_or("the reader read no pack")?;
+        if older.iter().any(|older| *older != Outcome::Kept) {
+            return Err(format!("an older pack is {older:?} with {second} down"));
+        }
+        let waited =
+            found.head == HeadIs::Waits || found.entry_waits || *newest == Outcome::WaitsForItsNode;
 
         let goes_on = format!("{name}-goes-on");
         let orders = self.one_more(without_second)?;
@@ -169,6 +201,7 @@ impl Round<'_, '_> {
         self.says_repair(&others, Repair::Paused).await?;
         self.nothing_moved(&then, &others).await?;
         self.repair(&others, Repair::Runs).await?;
+        self.noticed(&second, watch).await?;
         self.comes_back(&second).await?;
         let open = Instant::now();
         self.repair(std::slice::from_ref(&second), Repair::Runs)

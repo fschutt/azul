@@ -60,7 +60,7 @@ use nodes::{Cluster, Locks, Nodes};
 use orders::{Device, FailureKind, KnownNode, Line, Orders, Pause, Step, Told};
 use pieces::ChunkId;
 use relay::{Passed, Relay};
-use report::{Event, Files};
+use report::{Event, Files, Times};
 use verdict::{kept_at, Found, HeadIs, Ledger, Outcome, Shown, Up};
 
 use super::Suite;
@@ -143,8 +143,10 @@ pub struct Args {
 const PATIENCE: Duration = Duration::from_secs(60);
 /// How long a node may take for the connection of a client that only reads. All nodes are on this computer.
 const CONNECT: Duration = Duration::from_secs(2);
-/// How long a node that does not lead its group may show an earlier head.
-const LATE: Duration = Duration::from_secs(20);
+/// Within this time a read has its answer when the nodes that run have four pieces or more of it.
+const AT_ONCE: Duration = Duration::from_secs(5);
+/// The same for the first read of a new client, which has to find a server that answers first.
+const FIRST_AT_ONCE: Duration = Duration::from_secs(10);
 /// How long the process of a client may live longer than its patience: the last try of a step begins within it,
 /// a new device reads the log back for up to 30 seconds, and the process seals packs and says goodbye.
 const TO_END: Duration = Duration::from_secs(120);
@@ -224,6 +226,8 @@ pub struct Looked {
     pub entry_waits: bool,
     /// What it found for each pack, in the order in which they were asked for.
     pub packs: Vec<Outcome>,
+    /// How long the reads took of which there were enough pieces.
+    pub times: Times,
 }
 
 impl Bench<'_> {
@@ -397,45 +401,23 @@ impl Bench<'_> {
             });
             said.err().unwrap_or(why)
         };
-        let mut late_since = None;
-        let mut looks = 1_u32;
-        let (told, end, is, entry_waits) = loop {
-            let mut told = Vec::new();
-            let hear = |line: &Line| {
-                told.push(line.told.clone());
-                // a reader seals no pack, so no folder with copies is needed
-                let heard = ledger.hear(&line.told, Path::new(""));
-                heard.map_err(|why| why.to_string())
-            };
-            let end = self.client(name, &orders, hear).await?;
-            let head = told.iter().find_map(Shown::of);
-            let head =
-                head.ok_or_else(|| wrong(format!("{name} could not read the head: {end:?}")))?;
-            let judged = ledger.judge_head(head, up);
-            match judged.map_err(|why| wrong(format!("{name}: {why}")))? {
-                is @ (HeadIs::Right | HeadIs::Waits) => {
-                    self.files.say(&Event::HeadFound {
-                        client: name,
-                        up,
-                        head,
-                    })?;
-                    let entry_waits = matches!(head, Shown::Unread { .. });
-                    break (told, end, is, entry_waits);
-                }
-                HeadIs::Late if late_since.get_or_insert_with(Instant::now).elapsed() < LATE => {
-                    self.files.say(&Event::HeadLate { client: name, head })?;
-                    tokio::time::sleep(Duration::from_millis(500)).await;
-                    // as a new device: one that has taken a head reads every entry after it, and while a node
-                    // is down it may be an older one that cannot be read, not the one that the head names
-                    looks += 1;
-                    orders.folder = self.files.device(&format!("{name}-look-{looks}"))?;
-                }
-                HeadIs::Late => {
-                    let secs = LATE.as_secs();
-                    return Err(wrong(format!("{name} is shown {head:?} for {secs} s now")));
-                }
-            }
+        let mut told = Vec::new();
+        let hear = |line: &Line| {
+            told.push(line.told.clone());
+            // a reader seals no pack, so no folder with copies is needed
+            let heard = ledger.hear(&line.told, Path::new(""));
+            heard.map_err(|why| why.to_string())
         };
+        let end = self.client(name, &orders, hear).await?;
+        let head = told.iter().find_map(Shown::of);
+        let head = head.ok_or_else(|| wrong(format!("{name} could not read the head: {end:?}")))?;
+        let is = ledger.judge_head(head, up);
+        let is = is.map_err(|why| wrong(format!("{name}: {why}")))?;
+        self.files.say(&Event::HeadFound {
+            client: name,
+            up,
+            head,
+        })?;
         let mut outcomes = Vec::new();
         for (pack, id, kept) in packs {
             let into = self.files.read(name, *pack);
@@ -454,10 +436,29 @@ impl Bench<'_> {
             }
             outcomes.push(outcome);
         }
+        let mut times = Times::default();
+        let all_ways = orders.nodes == self.known()?;
+        for read in reads(&told) {
+            let enough = match read.what {
+                None => ledger.has_the_head(up),
+                Some(id) => {
+                    let pack = packs.iter().find(|(_, known, _)| known == id);
+                    pack.is_some_and(|(pack, ..)| ledger.has_the_pack(*pack, up))
+                }
+            };
+            if !enough {
+                continue;
+            }
+            // with it goes the first connection
+            let first = read.number == 0;
+            times.add(up, first, all_ways, read.took);
+            at_once(first, all_ways, read.took).map_err(|why| wrong(format!("{name}: {why}")))?;
+        }
         Ok(Looked {
             head: is,
-            entry_waits,
+            entry_waits: matches!(head, Shown::Unread { .. }),
             packs: outcomes,
+            times,
         })
     }
 
@@ -685,10 +686,74 @@ fn is_an_answer(told: &Told) -> bool {
         | Told::HeadAsked { .. }
         | Told::HeadNotNow { .. }
         | Told::NotNow { .. }
+        | Told::Took { .. }
         | Told::ReadUnclear { .. }
         | Told::TriesAgain { .. }
         | Told::GaveUp { .. } => false,
     }
+}
+
+/// One read that a client had an answer for.
+struct ReadOf<'a> {
+    /// Its number among the reads of the client, from 0.
+    number: usize,
+    /// The id of a pack; none for the head.
+    what: Option<&'a str>,
+    took: Duration,
+}
+
+/// The reads of a client in the lines that it has said, each with its time in the line after it.
+fn reads(told: &[Told]) -> Vec<ReadOf<'_>> {
+    let mut reads = Vec::new();
+    let mut number = 0;
+    let mut what = None;
+    for told in told {
+        match told {
+            Told::HeadIs { .. } => what = Some(None),
+            Told::Read { id } => what = Some(Some(id.as_str())),
+            // that there is no such pack is an answer without any piece
+            Told::NotThere { .. } => number += 1,
+            Told::HeadUnread { .. } | Told::HeadNotNow { .. } | Told::NotNow { .. } => number += 1,
+            Told::Took { after_ms } => {
+                if let Some(what) = what.take() {
+                    let took = after_ms.to_duration();
+                    reads.push(ReadOf { number, what, took });
+                    number += 1;
+                }
+            }
+            Told::Sealed { .. }
+            | Told::Stored { .. }
+            | Told::Committed { .. }
+            | Told::HeadAsked { .. }
+            | Told::HeadMoved { .. }
+            | Told::EntryDamaged { .. }
+            | Told::ReadUnclear { .. }
+            | Told::TriesAgain { .. }
+            | Told::GaveUp { .. } => {}
+        }
+    }
+    reads
+}
+
+/// # Errors
+/// The read took longer than [`AT_ONCE`], or [`FIRST_AT_ONCE`] when it is the first of its client. The first one
+/// of a reader that the test lets reach only one node is not judged: such a reader knows the others at ports
+/// behind which nobody is, and has to find that out first.
+fn at_once(first: bool, all_ways: bool, took: Duration) -> Result<(), String> {
+    let (what, limit) = if first {
+        ("the first read", FIRST_AT_ONCE)
+    } else {
+        ("a read", AT_ONCE)
+    };
+    if took <= limit || (first && !all_ways) {
+        return Ok(());
+    }
+    Err(format!(
+        "SLOW: {what} took {} ms and not at most {} s, although enough pieces are there ({})",
+        took.as_millis(),
+        limit.as_secs(),
+        round::busy()
+    ))
 }
 
 /// # Errors
@@ -720,3 +785,7 @@ fn found_of(
     }
     Ok(Found::Unreadable(format!("{end:?}")))
 }
+
+#[cfg(test)]
+#[path = "native_e2e/reads_tests.rs"]
+mod reads_tests;

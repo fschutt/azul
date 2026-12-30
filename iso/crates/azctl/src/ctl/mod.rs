@@ -3907,7 +3907,7 @@ pub enum TestCmd {
         #[arg(long, value_enum)]
         only: Vec<testing::native_e2e::Which>,
         /// How often each test runs.
-        #[arg(long, default_value_t = 3)]
+        #[arg(long, default_value_t = 3, value_parser = clap::value_parser!(u32).range(1..))]
         rounds: u32,
         /// How often a server is killed in each round.
         #[arg(long, default_value_t = 50)]

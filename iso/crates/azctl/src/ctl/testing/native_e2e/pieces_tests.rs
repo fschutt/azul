@@ -107,3 +107,33 @@ fn only_metadata_that_was_asked_can_say_that_there_is_no_name() {
         assert_eq!(Name::of(&check(ShardState::Ok, Some(named))), Name::Leads);
     }
 }
+
+/// The index of a disk can name a piece whose bytes are torn. The check reads them.
+#[test]
+fn a_chunk_is_whole_only_when_all_six_pieces_were_read_and_agree() {
+    let check = |torn: Option<u8>, pieces: u8| ChunkCheck {
+        pg: 9,
+        chunk: CHUNK.to_string(),
+        shards: (0..pieces)
+            .map(|pos| azlin_proto::pghealth::ShardSeen {
+                pos,
+                disk: Some(u32::from(pos)),
+                state: match torn {
+                    Some(torn) if torn == pos => ShardState::Corrupt,
+                    _ => ShardState::Ok,
+                },
+            })
+            .collect(),
+        parity_ok: Some(true),
+        chunk_hash_ok: Some(true),
+        catalog_ok: Some(true),
+        receipts_ok: Some(true),
+        fixed: Vec::new(),
+    };
+    assert_eq!(Checked::of(&check(None, 6)).fault, None);
+    assert!(Checked::of(&check(Some(5), 6)).fault.is_some());
+    assert!(Checked::of(&check(None, 5)).fault.is_some());
+    let mut other = check(None, 6);
+    other.catalog_ok = Some(false);
+    assert!(Checked::of(&other).fault.is_some());
+}

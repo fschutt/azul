@@ -77,7 +77,7 @@ fn what_was_seen_once_may_not_be_gone_the_next_time() {
     let mut judge = |found: Option<&Head>| ledger.judge_head(read(found), Up::All);
     assert_eq!(judge(None), Ok(HeadIs::Right));
     assert_eq!(judge(Some(&head(1))), Ok(HeadIs::Right));
-    assert_eq!(judge(None), Ok(HeadIs::Late));
+    assert!(matches!(judge(None), Err(Wrong::Head(_))));
 }
 
 #[test]
@@ -110,12 +110,16 @@ fn the_head_is_the_confirmed_one_or_the_one_that_was_asked_for() {
         .unwrap();
     let mut judge = |found: Option<&Head>| ledger.judge_head(read(found), Up::All);
     for past in [None, Some(&head(1))] {
-        assert_eq!(judge(past), Ok(HeadIs::Late), "{past:?}");
+        let judged = judge(past);
+        assert!(
+            matches!(judged, Err(Wrong::Head(_))),
+            "{past:?}: {judged:?}"
+        );
     }
     assert_eq!(judge(Some(&head(2))), Ok(HeadIs::Right));
 }
 
-/// While a node is down the entry of a head may wait for it. The number may not: it is right, late or wrong as
+/// While a node is down the entry of a head may wait for it. The number may not: it is right or wrong as
 /// ever. And once all nodes run, the entry has to be there.
 #[test]
 fn a_head_without_its_entry_is_excused_by_a_node_that_is_down_and_its_number_is_not() {
@@ -150,13 +154,13 @@ fn a_head_without_its_entry_is_excused_by_a_node_that_is_down_and_its_number_is_
     }
 
     // the two nodes that run have enough pieces of the head and its entry: nothing excuses a reader who gets
-    // neither. An older one from a node that is late is looked at again
+    // neither, and nothing an older one
     for missing in [Shown::Unread { number: 1 }, Shown::NotNow] {
         let judged = one_down(false).judge_head(missing, Up::AllButOne);
         assert!(matches!(judged, Err(Wrong::Waits(_))), "{judged:?}");
     }
     let judged = one_down(false).judge_head(read(None), Up::AllButOne);
-    assert_eq!(judged, Ok(HeadIs::Late));
+    assert!(matches!(judged, Err(Wrong::Head(_))), "{judged:?}");
     let judged = one_down(true).judge_head(Shown::NotNow, Up::All);
     assert!(matches!(judged, Err(Wrong::Lost(_))), "{judged:?}");
 }

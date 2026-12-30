@@ -178,7 +178,8 @@ impl Process {
 
     /// Does one step, and tries it again while that may help and the patience lasts.
     async fn does(&self, step: &Step) -> Result<(), Failure> {
-        let deadline = Instant::now() + self.orders.patience_secs.to_duration();
+        let began = Instant::now();
+        let deadline = began + self.orders.patience_secs.to_duration();
         loop {
             let tried = match step {
                 Step::Store {
@@ -189,7 +190,15 @@ impl Process {
                 Step::Read { id, into } => self.read(id, into).await,
             };
             match tried {
-                Try::Done(()) => return Ok(()),
+                Try::Done(()) => {
+                    match step {
+                        Step::ReadHead | Step::Read { .. } => self.voice.say(Told::Took {
+                            after_ms: Millis::from_duration(began.elapsed()),
+                        }),
+                        Step::Store { .. } | Step::MoveHead { .. } => {}
+                    }
+                    return Ok(());
+                }
                 Try::Never(why) => return Err(why),
                 Try::Again(why) if Instant::now() >= deadline => return self.gives_up(step, why),
                 Try::Again(why) => self.voice.say(Told::TriesAgain { why }),

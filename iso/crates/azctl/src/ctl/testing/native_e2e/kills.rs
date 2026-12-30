@@ -31,7 +31,7 @@ use azlin_proto::units::{Millis, UnixSecs};
 
 use super::client::Client;
 use super::nodes::Nodes;
-use super::orders::{KnownNode, Line, Orders, Pause, Step, Told};
+use super::orders::{FailureKind, KnownNode, Line, Orders, Pause, Step, Told};
 use super::plan::{plan, Back, Kill, When, Whom};
 use super::relay::{Passed, Passes, Relay};
 use super::report::{Event, Seen};
@@ -65,6 +65,18 @@ pub struct Rules {
     patience: Duration,
     /// A writer whose line works again has to be ready after this time.
     ready_within: Duration,
+    /// Whether a write has to wait while a server is away.
+    away: Away,
+}
+
+/// What a server that is away means for a write.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Away {
+    /// The two others take over its pieces at once.
+    TakenOver,
+    /// They do so only after some minutes. Until then the writer hears that it has to wait, and not that
+    /// nobody answers.
+    WritesWait,
 }
 
 impl Rules {
@@ -74,6 +86,7 @@ impl Rules {
             kills,
             patience: Duration::from_secs(300),
             ready_within: Duration::from_secs(300),
+            away: Away::TakenOver,
         }
     }
 
@@ -83,6 +96,7 @@ impl Rules {
         kills: 6,
         patience: Duration::from_secs(600),
         ready_within: Duration::from_secs(420),
+        away: Away::WritesWait,
     };
 }
 
@@ -159,6 +173,7 @@ pub async fn round(
             with_one_down.len()
         ));
     }
+    run.say_the_times(test, round)?;
     let no_name = run.no_name(test, round).await?;
     run.drop_the_copies()?;
     let kills = usize::try_from(rules.kills).map_err(|e| e.to_string())?;
@@ -199,13 +214,19 @@ impl Round<'_, '_> {
             leader: leader.as_deref(),
             passed: wires.relay(&its)?.passed(),
         })?;
+        let watch = match kill.back {
+            Back::AtOnce => None,
+            Back::AfterTheClient => Some(self.bench.nodes.who_notices(&victim)),
+        };
         self.nothing_came_through(&name, &mut client).await?;
         let left = self.what_is_left(&victim, killed_at).await?;
-        let commit_seen = !left.iter().any(|left| left.seen == Seen::CommitNotSeen);
+        let mut commit_seen = !left.iter().any(|left| left.seen == Seen::CommitNotSeen);
 
         let up = match kill.back {
             Back::AtOnce => {
                 self.comes_back(&victim).await?;
+                // nobody has written meanwhile, so what was at home is at home
+                self.until_in_place(Instant::now(), None).await?;
                 Up::All
             }
             Back::AfterTheClient => Up::AllButOne,
@@ -214,13 +235,23 @@ impl Round<'_, '_> {
             .after_the_kill(&format!("{name}-after"), kill, up)
             .await?;
 
+        if found == Outcome::WaitsForItsNode && !commit_seen {
+            commit_seen = self.known_by_now(&victim, kill.number).await?;
+        }
+
         let works_again = Instant::now();
         wires.let_pass(Passes::All);
         if kill.when == When::BeforeTheCommit {
             client.go().await?;
         }
         let (ledger, kept) = (&mut self.ledger, &self.kept);
-        let hear = |line: &Line| ledger.hear(&line.told, kept).map_err(|why| why.to_string());
+        let mut tries = Vec::new();
+        let hear = |line: &Line| {
+            if let Told::TriesAgain { why } = &line.told {
+                tries.push(why.kind.clone());
+            }
+            ledger.hear(&line.told, kept).map_err(|why| why.to_string())
+        };
         let end = self.bench.to_the_end(&name, client, &orders, hear).await?;
         all_done(&name, &end)?;
         let took = works_again.elapsed();
@@ -238,17 +269,21 @@ impl Round<'_, '_> {
                 busy()
             ));
         }
+        if kill.back == Back::AfterTheClient {
+            waits_clearly(rules.away, &tries).map_err(|why| format!("{name}: {why}"))?;
+        }
         // from here on the fronts lead nowhere, and the last reader reaches the node that it is sent to
         wires.let_pass(Passes::Nothing);
         drop(wires);
 
-        let mut first = None;
-        if kill.back == Back::AfterTheClient {
+        if let Some(watch) = watch {
+            // the node is down until here, so the watch had the whole time
+            self.noticed(&victim, watch).await?;
             self.comes_back(&victim).await?;
-            // what was written meanwhile lies on the two others
-            first = Some(self.pieces().await?.1);
         }
+        // the time counts from the return, or from the end of the writer when that came later
         let all_run = Instant::now();
+        let first = Some(self.pieces().await?.stand);
         // from the node that was killed, which has to have everything again
         let how = Reader {
             up: Up::All,
@@ -394,6 +429,20 @@ impl Round<'_, '_> {
     }
 }
 
+/// Judges what the writer heard while a server was away and it tried again.
+///
+/// # Errors
+/// It had to wait, and did not or was not told so.
+fn waits_clearly(away: Away, tries: &[FailureKind]) -> Result<(), String> {
+    match away {
+        Away::TakenOver => Ok(()),
+        Away::WritesWait if tries.contains(&FailureKind::NotNow) => Ok(()),
+        Away::WritesWait => Err(format!(
+            "a whole datacenter is away, so a write has to wait and to hear that it waits, and the writer heard {tries:?}"
+        )),
+    }
+}
+
 /// The lines between the writer and the nodes: one relay for each node, new at each kill.
 struct Wires {
     relays: Vec<(String, Relay)>,
@@ -478,3 +527,7 @@ impl Wires {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "kills_tests.rs"]
+mod tests;

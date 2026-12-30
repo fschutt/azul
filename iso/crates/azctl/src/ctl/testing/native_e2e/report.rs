@@ -77,6 +77,17 @@ pub enum Event<'a> {
         round: u32,
         chunks: &'a [(ChunkId, Lies)],
     },
+    /// The nodes that run have noticed that a killed one is silent, or not within a minute.
+    Noticed {
+        node: &'a str,
+        after_ms: Option<Millis>,
+    },
+    /// How long the reads of a round took.
+    Reads {
+        test: &'a str,
+        round: u32,
+        times: &'a Times,
+    },
     /// The writer has finished after a kill. How much it sent again shows whether it went on or began anew.
     Finished {
         client: &'a str,
@@ -95,8 +106,6 @@ pub enum Event<'a> {
         up: Up,
         head: Shown<'a>,
     },
-    /// A second client was shown a head that was there before the confirmed one, and looks again.
-    HeadLate { client: &'a str, head: Shown<'a> },
     /// A second client has read a pack.
     PackFound {
         client: &'a str,
@@ -127,10 +136,84 @@ pub struct Left {
 #[serde(rename_all = "snake_case")]
 pub enum Seen {
     /// It was committed so long before the kill, and of its worst chunk so many different pieces are left.
-    Committed { before: Secs, pieces: usize },
+    Committed {
+        before: Secs,
+        pieces: usize,
+        chunks: Vec<ChunkId>,
+    },
     /// Their metadata does not know it. That is right for a pack that nobody has confirmed. Whether the node
     /// that was killed knew it cannot be asked.
     CommitNotSeen,
+}
+
+/// The times of the reads of which there were enough pieces.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+pub struct Times {
+    /// The first read of a client, with its first connection, while all nodes run.
+    pub first_with_all: Vec<Millis>,
+    /// The same with one node down.
+    pub first_with_one_away: Vec<Millis>,
+    /// The same of a client that the test lets reach only one node.
+    pub first_with_one_way: Vec<Millis>,
+    /// Every other read while all nodes run.
+    pub with_all: Vec<Millis>,
+    pub with_one_away: Vec<Millis>,
+    /// How long it took until every other node had noticed that one was killed.
+    pub noticed: Vec<Millis>,
+}
+
+impl Times {
+    pub fn add(&mut self, up: Up, first: bool, all_ways: bool, took: Duration) {
+        let list = match (first, all_ways, up) {
+            (true, false, _) => &mut self.first_with_one_way,
+            (true, true, Up::All) => &mut self.first_with_all,
+            (true, true, Up::AllButOne) => &mut self.first_with_one_away,
+            (false, _, Up::All) => &mut self.with_all,
+            (false, _, Up::AllButOne) => &mut self.with_one_away,
+        };
+        list.push(Millis::from_duration(took));
+    }
+
+    /// Takes the times of one more reader.
+    pub fn and(&mut self, more: Times) {
+        self.first_with_all.extend(more.first_with_all);
+        self.first_with_one_away.extend(more.first_with_one_away);
+        self.first_with_one_way.extend(more.first_with_one_way);
+        self.with_all.extend(more.with_all);
+        self.with_one_away.extend(more.with_one_away);
+        self.noticed.extend(more.noticed);
+    }
+}
+
+impl std::fmt::Display for Times {
+    /// The middle value, the slowest, and how many there are.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let lists = [
+            ("all servers", &self.with_all),
+            ("one away", &self.with_one_away),
+            ("first read, all servers", &self.first_with_all),
+            ("first read, one away", &self.first_with_one_away),
+            ("first read, one way", &self.first_with_one_way),
+            ("a dead server noticed", &self.noticed),
+        ];
+        let mut between = "";
+        for (name, list) in lists {
+            let mut sorted = list.clone();
+            sorted.sort_unstable();
+            let middle = sorted.get(sorted.len() / 2);
+            let (Some(middle), Some(slowest)) = (middle, sorted.last()) else {
+                continue;
+            };
+            let (middle, slowest) = (middle.get(), slowest.get());
+            write!(
+                f,
+                "{between}{name} {middle}/{slowest} ms ({})",
+                sorted.len()
+            )?;
+            between = "; ";
+        }
+        Ok(())
+    }
 }
 
 /// How busy this computer is. A limit of time that was missed on a computer with too much to do says nothing
