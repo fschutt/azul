@@ -17,10 +17,13 @@
 //! what it says about this very process ([`above`]) and from no setting.
 //!
 //! A service whose process above is killed ends too: on Linux by a signal of the kernel, elsewhere within a second.
+//!
+//! Beside it stands what azci and azrun both need for a program in the engine: its time zone ([`GUEST_ZONE`]) and its variables ([`guest`]).
 
 #![deny(unsafe_code)]
 
 mod above;
+pub mod guest;
 mod keep;
 mod signals;
 

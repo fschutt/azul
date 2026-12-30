@@ -124,7 +124,7 @@ The shared cache is served at `cache.azlin.io`. Its format is described in the f
 ## Limits
 
 - One file in the shared cache is at most 1 GiB. A file over `--max-file-bytes` is named with its crate and size and stays out.
-- A reader leaves an entry out when fetching it would take longer than compiling it. The summary counts it as "skipped, slower to fetch than to compile".
+- A reader leaves an entry out when fetching it would take longer than compiling it. The summary counts it as `skipped, slower to fetch than to compile`.
 - The disk limit of the caches and job files is set with `azci set disk-max SIZE`.
 
 ## Works with

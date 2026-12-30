@@ -34,8 +34,10 @@ together    | 16 | -       | -p azlin-together --lib
 together-ui | 33 | libazul | -p azlin-together-ui --lib
 tasks-core  | 70 | -       | -p azlin-tasks-core --features test-space
 cluster-map | 62 | -       | -p azlin-cluster-map
-storage-client | 70 | -    | -p azlin-client
+wire        | 53 | -       | -p azlin-wire --test gate
+storage-client | 105 | -    | -p azlin-client
 fn          | 13 | -      | -p azlin-fn --features https
-# two rows: the library itself has no test, and an empty test binary is red. One of the two doc tests shows that nobody makes a checked entry by hand
-space-log   | 90 | -       | -p azlin-space-log --features testkit --test log
+# three rows: the tests in tests/log, the two doc tests and the two in the library itself. One of the doc tests shows that nobody makes a checked entry by hand
+space-log   | 103 | -       | -p azlin-space-log --features testkit --test log
 space-log-doc | 2 | -     | -p azlin-space-log --features testkit --doc
+space-log-lib | 2 | -     | -p azlin-space-log --features testkit --lib

@@ -14,6 +14,10 @@ use std::{
     time::SystemTime,
 };
 
+use azul_crypto::hash::HashRole;
+
+use crate::cache;
+
 /// The most folders inside each other that are gone through. Each one is held open.
 pub const MOST_DEEP: usize = 128;
 
@@ -63,6 +67,13 @@ impl Open {
     /// The bytes that it had when it was opened: what is written to it since is not read.
     pub fn bytes(self) -> io::Take<fs::File> {
         self.file.take(self.size)
+    }
+
+    /// What a kept result knows it by: its bytes, and whether its owner may run it. A script that lost this right fails, although its bytes are the same.
+    pub fn id(self) -> Result<String, String> {
+        let (may_run, shown) = (self.mode & 0o100 != 0, self.shown.clone());
+        let id = cache::id_of_reader(HashRole::Content, self.bytes()).map_err(|e| crate::fsio::io_error(&shown, &e))?;
+        Ok(if may_run { cache::id_of(HashRole::Content, &[b"may run:".as_slice(), id.as_bytes()]) } else { id })
     }
 
     /// The text of a file of at most `most` bytes.

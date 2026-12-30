@@ -82,6 +82,28 @@ fn a_program_that_is_not_the_signed_one_is_refused_and_not_kept() {
     assert!(look(&from).is_err());
 }
 
+/// A copy of a program lies in another folder than the signed files, or no signed file lies beside the program at all.
+#[test]
+fn a_copy_is_named_by_the_files_beside_its_original_or_by_the_newest_release() {
+    let dir = folder("copy");
+    let (base, store, signer) = (dir.join("source"), dir.join("store"), Signing::generate().unwrap());
+    publish(&base, &signer, "0.2.0", 2, now(), &[("x86_64-linux", "", &elf("good"))]);
+    let copied = |name: &str, tail: &str| {
+        let file = dir.join(name);
+        fs::write(&file, elf(tail)).unwrap();
+        checked(&file, "linux", "x86_64").unwrap()
+    };
+    let (good, evil, from) = (copied("good", "good"), copied("evil", "evil"), source(&base, &store, &signer));
+    assert_eq!(newest_names(&from, &good), Ok(()));
+    assert_eq!(newest_names(&from, &evil).unwrap_err(), "the newest release, azci 0.2.0, has no such file");
+    assert!(newest_names(&source(&base, &store, &Signing::generate().unwrap()), &good).unwrap_err().contains("not signed by the release key"));
+    assert!(!store.exists(), "nothing is kept");
+    let original = base.join("azci/azci-x86_64-linux");
+    assert_eq!(update_record::check_beside(&original, &good, &signer.verify_keys()), Ok(()));
+    assert!(update_record::check_beside(&original, &evil, &signer.verify_keys()).is_err());
+    assert!(update_record::check_beside(&good.file, &good, &signer.verify_keys()).is_err(), "no signed file lies beside this one");
+}
+
 #[test]
 fn an_older_release_than_the_one_seen_is_refused() {
     let dir = folder("older");

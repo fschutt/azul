@@ -22,6 +22,8 @@ use azlin_keys::OsEntropy;
 use azlin_known::{Read, Why};
 use azlin_proto::placement::names::RootId;
 use azlin_proto::placement::open::Anchors;
+use azlin_proto::units::{ByteSize, Millis};
+use azlin_proto::Secret;
 use azlin_regbase::{
     sign_hello_proof, AccountId, Challenge, ClientVersion, DocumentKey, Exporter, HelloFrom,
     SpaceId,
@@ -32,6 +34,7 @@ use azlin_wire::values::CredentialBytes;
 use azlin_wire::verbs::Platform;
 use base64::engine::general_purpose::STANDARD as BASE64;
 use base64::Engine;
+use rustls::crypto::CryptoProvider;
 
 use super::entries::{
     author_of, body, no_entry, Named, Newest, Noted, Stands, Work, Writers, ENTRY_MOST,
@@ -52,7 +55,7 @@ struct Voice {
 
 impl Voice {
     fn say(self, told: Told) {
-        let at_ms = u64::try_from(self.began.elapsed().as_millis()).unwrap_or(u64::MAX);
+        let at_ms = Millis::from_duration(self.began.elapsed());
         match serde_json::to_string(&Line { at_ms, told }) {
             Ok(line) => crate::ctx::out_line(&line),
             Err(e) => crate::ctx::err_line(&format!("a line cannot be written: {e}")),
@@ -80,6 +83,16 @@ pub async fn run(path: &Path) -> anyhow::Result<i32> {
     }
     device.client.stop().await;
     Ok(code)
+}
+
+/// The cryptography of the connections: aws-lc-rs with the hybrid key exchanges and no other. The list that
+/// the library gives by itself has X25519 alone in it too, and the client refuses such a list.
+fn provider() -> CryptoProvider {
+    use rustls::crypto::aws_lc_rs::{default_provider, kx_group};
+    CryptoProvider {
+        kx_groups: vec![kx_group::X25519MLKEM768, kx_group::SECP256R1MLKEM768],
+        ..default_provider()
+    }
 }
 
 /// A client that has started.
@@ -119,11 +132,11 @@ impl Process {
             version: ClientVersion::new(0, 1, 0),
             platform: Platform::Server,
             limits: Limits {
-                connect: Duration::from_millis(orders.connect_ms),
+                connect: orders.connect_ms.to_duration(),
                 attempts: orders.attempts.unwrap_or(Limits::STANDARD.attempts),
                 ..Limits::STANDARD
             },
-            provider: Arc::new(rustls::crypto::aws_lc_rs::default_provider()),
+            provider: Arc::new(provider()),
             uploads: Some(Arc::new(Steps {
                 voice,
                 pauses: pauses(&orders, space)?,
@@ -152,7 +165,7 @@ impl Process {
 
     /// Does one step, and tries it again while that may help and the patience lasts.
     async fn does(&self, step: &Step) -> Result<(), Failure> {
-        let deadline = Instant::now() + Duration::from_secs(self.orders.patience_secs);
+        let deadline = Instant::now() + self.orders.patience_secs.to_duration();
         loop {
             let tried = match step {
                 Step::Store {
@@ -184,7 +197,7 @@ impl Process {
         }
     }
 
-    async fn store(&self, number: u32, bytes: u64, kept: &Path) -> Try<()> {
+    async fn store(&self, number: u32, bytes: ByteSize, kept: &Path) -> Try<()> {
         let sealed = match pack::seal(self.space, number, bytes) {
             Ok(sealed) => sealed,
             Err(why) => return Try::Never(ours(why)),
@@ -236,6 +249,7 @@ impl Process {
             // the storage of the test is never set back, and nobody loses a right
             (
                 other @ (HeadStep::Restored { .. }
+                | HeadStep::OnAnotherHistory { .. }
                 | HeadStep::OursFell { .. }
                 | HeadStep::Refused(_)),
                 _,
@@ -259,8 +273,14 @@ impl Process {
         match moved.await {
             Ok(Moved::Yes(now)) => self.head_moved(work.made, &now),
             Ok(Moved::Under(theirs)) => self.head_moved(work.made, theirs.base()),
-            Ok(Moved::No(HeadStep::NotKnown(why))) => unsure(&why),
+            Ok(Moved::No(HeadStep::NotKnown(why)) | Moved::NotKnown(HeadStep::NotKnown(why))) => {
+                unsure(&why)
+            }
             Ok(Moved::No(step)) => Try::Again(ours(format!("another head stands there: {step:?}"))),
+            // the work stays written down as not sent, and the look of the next try says what became of it
+            Ok(Moved::NotKnown(step)) => Try::Again(ours(format!(
+                "nobody knows whether the head was moved: {step:?}"
+            ))),
             // nobody removes a member here, and the entry was made for this base
             Ok(not @ (Moved::OldKey { .. } | Moved::NotSent(_))) => {
                 Try::Never(ours(format!("the head was not moved: {not:?}")))
@@ -332,6 +352,7 @@ impl Process {
             } => Some(*theirs.entry().entry()),
             HeadStep::NotKnown(why) => return unsure(&why),
             other @ (HeadStep::Restored { .. }
+            | HeadStep::OnAnotherHistory { .. }
             | HeadStep::OursFell { .. }
             | HeadStep::Refused(_)) => {
                 return Try::Never(ours(format!("the head: {other:?}")));
@@ -349,6 +370,7 @@ impl Process {
             space: self.space,
             newest: &self.newest,
             writers: &self.writers,
+            voice: self.voice,
         }
     }
 
@@ -379,6 +401,7 @@ struct Log<'a> {
     space: SpaceId,
     newest: &'a Newest,
     writers: &'a Writers,
+    voice: Voice,
 }
 
 impl History for Log<'_> {
@@ -407,7 +430,12 @@ impl History for Log<'_> {
         }
         match pack::open_entry(self.space, entry, &part.bytes) {
             Ok(bytes) => Read::Known(bytes),
-            Err(_) => Read::NotKnown(Why::Unreadable),
+            Err(why) => {
+                // the client library hears only that it is unreadable, and of an older entry it says nothing at all
+                let number = entry.number().get();
+                self.voice.say(Told::EntryDamaged { number, why });
+                Read::NotKnown(Why::Unreadable)
+            }
         }
     }
 
@@ -426,7 +454,8 @@ fn object_of(entry: &EntryRef) -> Result<RepositoryName, String> {
 fn unsure<T>(why: &Unsure) -> Try<T> {
     match why {
         // too few of its pieces are there now, or no node answered. It is the newest entry: a device that only
-        // reads begins with an empty folder, and the one that writes has all of its own at hand
+        // reads has taken no head before, and the one that writes has all of its own at hand. When a new
+        // device cannot read an older entry, the library says nothing of it
         Unsure::Entry {
             number,
             why: Unknown::NotRead(Why::NoAnswer | Why::Refused),
@@ -477,9 +506,11 @@ fn tried<T>(why: &NotDone) -> Try<T> {
             Try::Never(failure(FailureKind::Refused(status)))
         }
         NotDone::NoRightAnyMore => Try::Never(failure(FailureKind::NoRightAnyMore)),
-        NotDone::NoNode(_) | NotDone::Later { .. } | NotDone::Unknown(_) | NotDone::NoMapYet => {
-            Try::Again(failure(FailureKind::NoAnswer))
-        }
+        NotDone::NoNode(_)
+        | NotDone::Later { .. }
+        | NotDone::NoAnswer(_)
+        | NotDone::Unknown(_)
+        | NotDone::NoMapYet => Try::Again(failure(FailureKind::NoAnswer)),
         NotDone::Map(_) | NotDone::Stopped | NotDone::Disk(_) => {
             Try::Never(failure(FailureKind::Other))
         }
@@ -552,7 +583,7 @@ fn wait_for_the_word() {
 
 /// The credential and the key of the device, as they stand in the orders.
 struct Person {
-    credential: Vec<u8>,
+    credential: Secret<Vec<u8>>,
     account: AccountId,
     author: Author,
     key: DocumentKey,
@@ -561,13 +592,14 @@ struct Person {
 
 impl Person {
     fn read(device: &Device) -> anyhow::Result<Person> {
-        let key = BASE64.decode(&device.seed)?;
+        let key = Secret::new(BASE64.decode(device.seed.expose())?);
         let id = |e| anyhow::anyhow!("an id of the orders: {e}");
         Ok(Person {
-            credential: BASE64.decode(&device.credential)?,
+            credential: Secret::new(BASE64.decode(device.credential.expose())?),
             account: AccountId::from_str(&device.account).map_err(id)?,
             author: author_of(&device.who).map_err(anyhow::Error::msg)?.0,
-            key: DocumentKey::from_secret(&key).map_err(|e| anyhow::anyhow!("the key: {e:?}"))?,
+            key: DocumentKey::from_secret(key.expose())
+                .map_err(|e| anyhow::anyhow!("the key: {e:?}"))?,
             signs: device.signs,
         })
     }
@@ -583,7 +615,7 @@ impl Account for Person {
         let from = HelloFrom::Device(self.author.device);
         let proof = sign_hello_proof(&from, &self.account, &exporter, &self.key, &mut OsEntropy);
         Ok(Introduction {
-            credential: CredentialBytes::new(self.credential.clone()).ok_or(NoCredential)?,
+            credential: CredentialBytes::new(self.credential.expose_owned()).ok_or(NoCredential)?,
             holder: Holder::Key(proof.map_err(|_| NoCredential)?),
         })
     }
@@ -593,3 +625,7 @@ impl Account for Person {
         Err(NoCredential)
     }
 }
+
+#[cfg(test)]
+#[path = "device_tests.rs"]
+mod tests;

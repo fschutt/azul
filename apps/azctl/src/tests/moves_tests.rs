@@ -5,10 +5,6 @@ use azctl::api::{DiskFill, MoveState, NodeFill, RebalanceDoc, RebalanceView, Sto
 
 use super::*;
 
-/// The words in English: a test thread has no window.
-fn en() {
-}
-
 const MB: u64 = 1_000_000;
 const GB: u64 = 1_000_000_000;
 
@@ -57,7 +53,7 @@ fn view(state: MoveState, moved: u64, left: u64, rate: Option<u64>, eta: Option<
 
 #[test]
 fn the_moves_say_what_moved_what_is_left_the_rate_and_the_time_to_go() {
-    en();
+    let _words = crate::l10n::in_english();
     let v = view(MoveState::Rebalancing, 2 * GB, 8 * GB, Some(100 * MB), Some(80));
     assert_eq!(
         moves_line(&v),
@@ -68,7 +64,7 @@ fn the_moves_say_what_moved_what_is_left_the_rate_and_the_time_to_go() {
 
 #[test]
 fn a_run_without_a_rate_yet_says_what_moved_and_what_is_left() {
-    en();
+    let _words = crate::l10n::in_english();
     let v = view(MoveState::Rebalancing, 0, 5 * GB, None, None);
     assert_eq!(moves_line(&v), "0 B moved, 5.0 GB left");
     assert_eq!(done_fraction(&v), Some(0.0));
@@ -76,7 +72,7 @@ fn a_run_without_a_rate_yet_says_what_moved_and_what_is_left() {
 
 #[test]
 fn nothing_moving_says_so_with_what_moved_last() {
-    en();
+    let _words = crate::l10n::in_english();
     let mut v = view(MoveState::Idle, 0, 0, None, None);
     v.doc.moved_bytes = 3 * GB;
     assert_eq!(moves_line(&v), "Nothing moves. The last moves: 3.0 GB.");
@@ -85,7 +81,7 @@ fn nothing_moving_says_so_with_what_moved_last() {
 
 #[test]
 fn each_state_has_its_word() {
-    en();
+    let _words = crate::l10n::in_english();
     assert_eq!(crate::l10n::t(state_word(MoveState::Idle)), "Idle");
     assert_eq!(crate::l10n::t(state_word(MoveState::Rebalancing)), "Spreading data");
     assert_eq!(crate::l10n::t(state_word(MoveState::Evacuating)), "Moving data off");
@@ -93,7 +89,7 @@ fn each_state_has_its_word() {
 
 #[test]
 fn each_disk_shows_its_fill_its_bytes_and_whether_it_can_be_evacuated() {
-    en();
+    let _words = crate::l10n::in_english();
     let n = node(
         "n1",
         &[
@@ -119,7 +115,7 @@ fn each_disk_shows_its_fill_its_bytes_and_whether_it_can_be_evacuated() {
 
 #[test]
 fn a_node_says_how_full_it_is_or_why_it_did_not_answer() {
-    en();
+    let _words = crate::l10n::in_english();
     let n = node(
         "n1",
         &[

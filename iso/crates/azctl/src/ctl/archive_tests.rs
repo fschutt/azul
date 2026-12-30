@@ -3,6 +3,7 @@
 //! and MAC'd by us drops a live copy; the review list shows every unpaid drive's timeline and
 //! the operator's next step, and no contact Azlin does not have; nothing here deletes data.
 
+use super::super::faulty_db_tests::sign_drives;
 use super::*;
 
 const DAY: i64 = 86_400;
@@ -573,6 +574,7 @@ fn k2_21_a_live_copy_is_claimed_for_its_drop_only_while_the_drive_stays_locked()
                 ctl.client.execute(&sql, vec![]).await.unwrap();
             }
         }
+        sign_drives(&ctl).await;
         let reopening = |drive: &'static str, bucket: &'static str| azlin_token::archive::Reopen {
             drive,
             bucket,
@@ -699,6 +701,7 @@ fn a_failed_verify_after_a_good_one_blocks_release_live() {
             )
             .await
             .unwrap();
+        sign_drives(&ctl).await;
         let before = facts(&ctl, "d_x").await.unwrap();
         VerifiedExport::of("d_x", before.archive.as_ref().unwrap(), &[master()])
             .expect("the good verify would drop the live copy");
@@ -1475,6 +1478,7 @@ async fn locked_drive(ctl: &Ctl, endpoint: &str, status: &str, disk_path: Option
         )
         .await
         .unwrap();
+    sign_drives(ctl).await;
 }
 
 /// `check_archive` is run in a loop over every object file of a drive: a Stop ends it between two of

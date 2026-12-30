@@ -20,6 +20,7 @@
 //! there with its file and its line.
 
 use azlin_proto::args;
+use azlin_proto::backup::Export;
 use azlin_proto::control::rows::{row_block, row_node, row_sig};
 use azlin_proto::control::{Block, Node};
 use azlin_proto::hrana::{Row, StmtKind, Value};
@@ -29,7 +30,7 @@ use azlin_proto::scrub::visible;
 
 use super::config::secret_name;
 use super::control::Ctl;
-use super::keychain;
+use super::keychain::{self, Read};
 use super::out;
 use super::seen::Seen;
 
@@ -239,6 +240,68 @@ fn check<T: Kept>(pins: &[Pin], r: Row<'_>) -> Result<Signed<T>, Stranger> {
     Err(stranger(&row, row_sig(r).version, why))
 }
 
+/// How many rows the table `T` has in `backup`.
+fn rows_in<T: Kept>(backup: &Export) -> usize {
+    let table = backup.tables.iter().find(|t| t.name == T::TABLE);
+    table.map_or(0, |t| t.rows.len())
+}
+
+/// The rows of the table `T` in `backup` that pass the check. A row with a value that does not read
+/// is none of ours.
+fn ours_in<T: Kept>(pins: &[Pin], backup: &Export) -> Vec<Signed<T>> {
+    let tables = backup.tables.iter().filter(|t| t.name == T::TABLE);
+    let rows = tables.flat_map(|t| t.rows.iter().map(move |row| (&t.cols, row)));
+    rows.filter_map(|(cols, row)| {
+        let values: Vec<Value> = row
+            .iter()
+            .map(Value::try_from_json)
+            .collect::<Option<_>>()?;
+        let values = &values;
+        check(pins, Row { cols, values }).ok()
+    })
+    .collect()
+}
+
+/// What the token master of this computer says about the servers and clusters of a backup.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum SignedBy {
+    /// It signed them. Also the answer for a backup that has none, and for one of another
+    /// environment: those rows never count here, and a restore of it is meant for the other data.
+    ThisMaster,
+    /// It signed none of them.
+    AnotherMaster(NoneOfOurs),
+}
+
+/// The servers and clusters of a backup of which this computer's token master signed none. Its text
+/// is what a person reads before he restores the backup without the token master that did.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct NoneOfOurs {
+    /// What there is and how many, as in "servers (2)".
+    what: Vec<String>,
+    /// The entry of the token master in the keychain.
+    entry: String,
+}
+
+impl std::fmt::Display for NoneOfOurs {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "the token master in this computer's keychain signed none of the {} in the backup, so azctl leaves them all out after the restore. The computer that set this environment up has the right one as `{}` in its keychain: copy it from there first. Go on without it only when it is lost, or when the backup is older than the last two rotations of the token master",
+            self.what.join(" and "),
+            self.entry
+        )
+    }
+}
+
+/// The servers in `backup` whose rows carry the signature of this computer's token master for the
+/// environment of the backup. None when it has no token master.
+///
+/// # Errors
+/// The keychain could not be read.
+pub(super) fn servers_of(backup: &Export) -> anyhow::Result<Vec<Signed<Node>>> {
+    Ok(ours_in(&pins_of(&backup.env)?, backup))
+}
+
 fn stranger<T: Kept>(row: &T, version: i64, why: NotOurs) -> Stranger {
     Stranger {
         id: row.id(),
@@ -248,25 +311,50 @@ fn stranger<T: Kept>(row: &T, version: i64, why: NotOurs) -> Stranger {
     }
 }
 
+/// The public halves of the keys whose signature makes a row of `env` ours: the generations of the
+/// token master in the keychain, and the next one of a rotation that was cut off. Read without
+/// unlocking a key.
+///
+/// # Errors
+/// The keychain could not be read, or what it holds is no token master: who signs our rows is not
+/// known then, and no row is taken.
+fn pins_of(env: &str) -> anyhow::Result<Vec<Pin>> {
+    let mut pins = Vec::new();
+    for name in ["token-master", "token-master-next"] {
+        let anchors = keychain::public_checked(&secret_name(env, name))
+            .map_err(|why| keychain::not_read("the token master", &why))?;
+        for anchor in anchors.iter().flat_map(|list| list.split(',')) {
+            pins.push(
+                Pin::parse_anchor(anchor)
+                    .map_err(|why| keychain::not_read("the token master", &why))?,
+            );
+        }
+    }
+    Ok(pins)
+}
+
 impl Ctl {
-    /// The public halves of the keys whose signature makes a row ours: the generations of the token
-    /// master in the keychain, and the next one of a rotation that was cut off. Read without
-    /// unlocking a key.
+    /// The keys whose signature makes a row of this environment ours.
     ///
     /// # Errors
-    /// The keychain could not be read, or what it holds is no token master: who signs our rows is
-    /// not known then, and no row is taken.
+    /// As [`pins_of`].
     pub fn pins(&self) -> anyhow::Result<Vec<Pin>> {
-        let mut pins = Vec::new();
-        for name in ["token-master", "token-master-next"] {
-            let anchors = keychain::public_checked(&secret_name(&self.env, name))
-                .map_err(|why| keychain::not_read("the token master", &why))?;
-            for anchor in anchors.iter().flat_map(|list| list.split(',')) {
-                pins.push(
-                    Pin::parse_anchor(anchor)
-                        .map_err(|why| keychain::not_read("the token master", &why))?,
-                );
-            }
+        pins_of(&self.env)
+    }
+
+    /// [`Ctl::pins`] for a table that has rows: at least one key is there to check them with.
+    fn pins_for<T: Kept>(&self) -> anyhow::Result<Vec<Pin>> {
+        let pins = self.pins()?;
+        if pins.is_empty() {
+            return Err(out::err(
+                out::NOT_CONFIGURED,
+                format!(
+                    "the table `{}` has rows, and this computer's keychain holds no token master for {} to check their signatures with: copy `{}` from the keychain of the computer that set this environment up",
+                    T::TABLE,
+                    self.env,
+                    secret_name(&self.env, "token-master")
+                ),
+            ));
         }
         Ok(pins)
     }
@@ -281,17 +369,7 @@ impl Ctl {
         if rows.iter().next().is_none() {
             return Ok(found);
         }
-        let pins = self.pins()?;
-        if pins.is_empty() {
-            return Err(out::err(
-                out::NOT_CONFIGURED,
-                format!(
-                    "the table `{}` has rows, and this computer's keychain holds no token master for {} to check their signatures with. On the computer that set this environment up it is there; on a new one: `azctl init`",
-                    T::TABLE,
-                    self.env
-                ),
-            ));
-        }
+        let pins = self.pins_for::<T>()?;
         for r in rows.iter() {
             match check(&pins, r) {
                 Ok(row) => found.ours.push(row),
@@ -540,6 +618,56 @@ impl Ctl {
             odd.extend(gone.into_iter().map(|id| Odd::Gone(of, id)));
         }
         Ok(odd)
+    }
+
+    /// Whether azctl can go on with the servers and the clusters of `backup` once they are restored:
+    /// what [`Ctl::take_restored`] needs is there, and the token master of this computer is the one
+    /// that signed them. Asked before the first row of a restore is written: found out afterwards,
+    /// the run ended with an error, or well and with no server left that counts, although the whole
+    /// database was written.
+    ///
+    /// # Errors
+    /// The keychain has no token master, or the keychain or the memory of this computer could not be
+    /// read.
+    pub(super) fn can_take(&self, backup: &Export) -> anyhow::Result<SignedBy> {
+        self.seen.read(|_| ())?;
+        if self.signer_of(backup)? == SignedBy::ThisMaster {
+            return Ok(SignedBy::ThisMaster);
+        }
+        // The answer comes from the public half that is kept beside the key. Whoever copied the
+        // right key over a wrong one by hand left the wrong one's half there. So the key itself is
+        // read once, which renews the half, before anybody is told that it is the wrong key.
+        match keychain::read_anew(&secret_name(&self.env, "token-master")) {
+            Read::Found(_) | Read::Absent => self.signer_of(backup),
+            Read::Failed(why) => Err(keychain::not_read("the token master", &why)),
+        }
+    }
+
+    fn signer_of(&self, backup: &Export) -> anyhow::Result<SignedBy> {
+        let servers = self.none_of_ours::<Node>(backup)?;
+        let clusters = self.none_of_ours::<Block>(backup)?;
+        let what: Vec<String> = servers.into_iter().chain(clusters).collect();
+        if what.is_empty() {
+            return Ok(SignedBy::ThisMaster);
+        }
+        Ok(SignedBy::AnotherMaster(NoneOfOurs {
+            what,
+            entry: secret_name(&self.env, "token-master"),
+        }))
+    }
+
+    /// What the rows of `T` in `backup` are and how many, when none of them is ours. One of ours is
+    /// enough for the token master to be the right one, since somebody may have planted others.
+    fn none_of_ours<T: Kept>(&self, backup: &Export) -> anyhow::Result<Option<String>> {
+        let rows = rows_in::<T>(backup);
+        if rows == 0 {
+            return Ok(None);
+        }
+        let pins = self.pins_for::<T>()?;
+        if backup.env != self.env || !ours_in::<T>(&pins, backup).is_empty() {
+            return Ok(None);
+        }
+        Ok(Some(format!("{}s ({rows})", T::WHAT)))
     }
 
     /// The control database was just written from a backup, so its rows are as old as the backup.

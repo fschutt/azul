@@ -113,6 +113,7 @@ pub mod servers;
 pub mod settlement;
 pub mod setup;
 pub mod signed;
+pub mod signed_lists;
 pub mod sites;
 pub mod speed;
 // the whole local stack from one call (`dev stack`, the GUI's Local stack card)
@@ -157,6 +158,8 @@ mod prices_tests;
 mod provider_names_tests;
 #[cfg(test)]
 mod review_tests;
+#[cfg(test)]
+mod rotate_tests;
 #[cfg(test)]
 mod secret_sinks_tests;
 // what a real sqld does with the tokens azctl mints (AZLIN_SQLD; ARCH31-4a, X-DELTA-ARCH31-1)
@@ -1675,6 +1678,11 @@ pub enum BackupCmd {
         /// it. The refusal without it names the key.
         #[arg(long, value_name = "KEY")]
         maker: Option<String>,
+        /// Restore although the token master in this computer's keychain signed none of the servers
+        /// in the backup, because the one that did is lost. azctl leaves these servers and clusters
+        /// out afterwards.
+        #[arg(long)]
+        token_master_lost: bool,
     },
 }
 
@@ -2947,12 +2955,18 @@ pub enum MapKeyCmd {
     },
     /// The current key's generation and the name of the root key (`[map] root` in node.toml).
     Show,
-    /// The next map key, for which the root key vouches; the current map is signed again with it as the next epoch.
+    /// The next map key, for which the root key vouches. It signs the map of every cluster and every price list again.
     Rotate {
-        #[arg(long, default_value = map::DEFAULT_CLUSTER)]
-        cluster: String,
         #[command(flatten)]
         root: map::RootArgs,
+        #[arg(long)]
+        dry_run: bool,
+        /// The `plan_hash` of the plan that you have read: what it shows as not signed on this computer is right
+        #[arg(long, conflicts_with = "leave_unread")]
+        plan_hash: Option<String>,
+        /// Do not sign what was not signed on this computer. It ends in a day, with the old key
+        #[arg(long)]
+        leave_unread: bool,
     },
 }
 
@@ -7674,6 +7688,7 @@ async fn run(
                     into_env,
                     force,
                     maker,
+                    token_master_lost,
                 } => {
                     let into_env = checked_env(into_env)?;
                     // asked in live; the audit row comes after the restore (X-DELTA-OPS-CMD-7)
@@ -7686,11 +7701,22 @@ async fn run(
                     // yet, which the plain gate would refuse
                     let ctl = ctl_for_apply(&cfg, &into_env).await?;
                     let detail = backup::restore_detail(&from, &ex);
+                    let old_master = if token_master_lost {
+                        backup::OldMaster::Lost
+                    } else {
+                        backup::OldMaster::Needed
+                    };
                     // under the lease its row names in the database it goes into, taken by the
                     // admission before this arm ran (none while that database has no schema)
-                    let (written, warning) =
-                        backup::restore_recorded_held(&ctl, &ex, force, &detail, admitted.op())
-                            .await?;
+                    let (written, warning) = backup::restore_recorded_held(
+                        &ctl,
+                        &ex,
+                        force,
+                        old_master,
+                        &detail,
+                        admitted.op(),
+                    )
+                    .await?;
                     if let Some(w) = &warning {
                         errln!("warning: {w}");
                     }
@@ -8384,6 +8410,11 @@ async fn run(
                         link(link_mbps),
                     );
                     p.warnings.extend(waits);
+                    if let Some(map) = &published {
+                        let unread = map::unread(&ctl, &e, map)?;
+                        p.warnings
+                            .extend(unread.iter().flat_map(map::UnreadMap::lines));
+                    }
                     let ok = p.ok;
                     out::emit(&p, map::plan_text)?;
                     return Ok(finding(ok));
@@ -8465,35 +8496,21 @@ async fn run(
                         let doc = map::key_doc(&k, &map::own_trust(&ctl, &e).await?);
                         out::emit(&doc, map::key_text)?;
                     }
-                    MapKeyCmd::Rotate { cluster, root } => {
-                        live_guard(&cfg, &e, yes).await?;
-                        if !config::confirm(
-                            "rotate the map key and re-sign the current map with it?",
-                            yes,
-                        )? {
-                            return Ok(1);
-                        }
+                    MapKeyCmd::Rotate {
+                        root,
+                        dry_run,
+                        plan_hash,
+                        leave_unread,
+                    } => {
+                        let not_signed_here = match &plan_hash {
+                            Some(hash) => map::NotSignedHere::Read(hash),
+                            None if leave_unread => map::NotSignedHere::LeaveOut,
+                            None => map::NotSignedHere::Ask,
+                        };
                         let file = root.file();
-                        let r = map::rotate_and_resign(
-                            &ctl,
-                            &e,
-                            &cluster,
-                            map::Root::of(file.as_ref()),
-                        )
-                        .await?;
-                        if let Some(w) = &r.warning {
-                            say!("warning: {w}");
-                        }
-                        let (k, epoch) = (&r.key, r.epoch);
-                        out::emit(
-                            &serde_json::json!({ "gen": k.gen, "root": k.root(), "resigned_epoch": epoch }),
-                            |_| {
-                                format!(
-                                    "map key g{} active; epoch {:?} re-signed with it\n",
-                                    k.gen, epoch
-                                )
-                            },
-                        )?;
+                        let root = map::Root::of(file.as_ref());
+                        let a = map::rotate(&ctl, &e, root, not_signed_here, yes, dry_run).await?;
+                        out::emit(&a, |a| action_text(a, map::rotate::rotate_text))?;
                     }
                 },
             }

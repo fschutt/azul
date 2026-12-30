@@ -38,6 +38,9 @@ status() {
 equal() { if [ "$2" = "$3" ]; then pass "$1"; else fail "$1 (wanted '$2', got '$3')"; fi; }
 az() { "$AZDRIVE" "$@"; }
 sudo_az() { sudo env "PATH=$PATH" "$AZDRIVE" "$@"; }
+# A job of root starts a program that belongs to root, and nothing below the folder of this user.
+ROOTS_AZDRIVE=/usr/local/bin/azdrive
+roots_azdrive() { [ "$(stat -c %u "$AZDRIVE")" = 0 ] && ROOTS_AZDRIVE="$AZDRIVE" || sudo install -o root -g root -m 755 "$AZDRIVE" "$ROOTS_AZDRIVE"; }
 apt_install() { sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq "$@" >/dev/null 2>&1 || { sudo apt-get update -qq >/dev/null 2>&1; sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq "$@" >/dev/null; }; }
 
 mkdir -p "$WORK/keys"
@@ -161,16 +164,17 @@ bed_systemd() {
   command -v systemctl >/dev/null && [ -d /run/systemd/system ] || { note "systemd: not running here, the bed is skipped"; return 0; }
   command -v sqlite3 >/dev/null || apt_install sqlite3
   local db="$WORK/svc.db"
+  roots_azdrive
   sqlite3 "$db" "create table t(a); insert into t values (1);"
   sudo_az login --system --from-link "$WORK/link.json" --credentials "$WORK/creds.json" --recipient "$PUBLIC" >"$WORK/last.out" 2>&1 && pass "systemd: login --system writes /etc/azdrive" || { fail "systemd: login --system"; cat "$WORK/last.out"; return 0; }
-  status "systemd: a dry run changes nothing" 0 sudo_az hook install nightly --at 03:15 -- backup db sqlite "$db" --set svc
+  status "systemd: a dry run changes nothing" 0 sudo_az hook install nightly --run-as root --exe "$ROOTS_AZDRIVE" --at 03:15 -- backup db sqlite "$db" --set svc
   [ ! -e /etc/systemd/system/azdrive-nightly.timer ] && pass "systemd: the dry run wrote no unit" || fail "systemd: the dry run wrote a unit"
-  check "systemd: hook install --yes" sudo_az hook install nightly --at 03:15 --yes -- backup db sqlite "$db" --set svc
+  check "systemd: hook install --yes" sudo_az hook install nightly --run-as root --exe "$ROOTS_AZDRIVE" --at 03:15 --yes -- backup db sqlite "$db" --set svc
   check "systemd: the service file passes systemd-analyze verify" sudo systemd-analyze verify /etc/systemd/system/azdrive-nightly.service
   check "systemd: the timer file passes systemd-analyze verify" sudo systemd-analyze verify /etc/systemd/system/azdrive-nightly.timer
   check "systemd: the timer is enabled" systemctl is-enabled azdrive-nightly.timer
   check "systemd: the timer is waiting" bash -c "systemctl list-timers --all | grep -q azdrive-nightly"
-  check "systemd: hook install again changes nothing" bash -c "sudo env PATH=$PATH '$AZDRIVE' hook install nightly --at 03:15 --yes -- backup db sqlite '$db' --set svc 2>&1 | grep -q 'unchanged'"
+  check "systemd: hook install again changes nothing" bash -c "sudo env PATH=$PATH '$AZDRIVE' hook install nightly --run-as root --exe '$ROOTS_AZDRIVE' --at 03:15 --yes -- backup db sqlite '$db' --set svc 2>&1 | grep -q 'unchanged'"
   check "systemd: the service runs the backup" sudo systemctl start azdrive-nightly.service
   check "systemd: and the backup is on the drive" bash -c "'$AZDRIVE' backup list svc | grep -q 'svc'"
   check "systemd: hook status shows the job" bash -c "sudo env PATH=$PATH '$AZDRIVE' hook status nightly | grep -q 'nightly: systemd'"
@@ -185,9 +189,10 @@ bed_cron() {
   command -v sqlite3 >/dev/null || apt_install sqlite3
   command -v crontab >/dev/null || apt_install cron
   local db="$WORK/cron.db"
+  roots_azdrive
   sqlite3 "$db" "create table t(a); insert into t values (1);"
   sudo_az login --system --from-link "$WORK/link.json" --credentials "$WORK/creds.json" --recipient "$PUBLIC" >/dev/null 2>&1
-  check "cron: hook install --scheduler cron writes a file of /etc/cron.d" sudo_az hook install cronjob --scheduler cron --at 04:20 --yes -- backup db sqlite "$db" --set cron
+  check "cron: hook install --scheduler cron writes a file of /etc/cron.d" sudo_az hook install cronjob --run-as root --exe "$ROOTS_AZDRIVE" --scheduler cron --at 04:20 --yes -- backup db sqlite "$db" --set cron
   check "cron: the file carries the marker" grep -q "azdrive-hook v1 job=cronjob" /etc/cron.d/azdrive-cronjob
   equal "cron: the file is mode 644 and not writable by others" 644 "$(stat -c %a /etc/cron.d/azdrive-cronjob)"
   local line; line="$(grep -v '^#' /etc/cron.d/azdrive-cronjob | grep 'backup run' | head -1)"
@@ -260,13 +265,15 @@ bed_container() {
   cat >"$script" <<'INNER'
 set -eu
 export DEBIAN_FRONTEND=noninteractive
+# the program belongs to root, as after an installation
+install -o root -g root -m 755 /mnt/azdrive /usr/local/bin/azdrive
 apt-get update -qq >/dev/null && apt-get install -y -qq cron sqlite3 ca-certificates >/dev/null
 sqlite3 /tmp/c.db "create table t(a); insert into t values (1);"
 export AZDRIVE_CONFIG_DIR=/etc/azdrive
 azdrive login --system --from-link "$WORK/link.json" --credentials "$WORK/creds.json" --recipient "$WORK/keys/backups.pub" >/dev/null
 test ! -d /run/systemd/system && echo "PASS container: there is no systemd here"
 # shell: this script runs in the container with `set -eu`, without pipefail
-azdrive hook install nightly --yes -- backup db sqlite /tmp/c.db --set ctr 2>&1 | grep -q "cron (system)" && echo "PASS container: the scheduler found is cron"
+azdrive hook install nightly --run-as root --yes -- backup db sqlite /tmp/c.db --set ctr 2>&1 | grep -q "cron (system)" && echo "PASS container: the scheduler found is cron"
 test -f /etc/cron.d/azdrive-nightly && echo "PASS container: /etc/cron.d/azdrive-nightly is there"
 line="$(grep -v '^#' /etc/cron.d/azdrive-nightly | grep 'backup run' | head -1)"
 command="$(echo "$line" | cut -d' ' -f7-)"
@@ -275,7 +282,7 @@ env -i PATH=/usr/bin:/bin HOME=/root /bin/sh -c "$command" && echo "PASS contain
 azdrive backup list ctr | grep -q ctr && echo "PASS container: and the backup is on the drive"
 azdrive hook uninstall nightly --yes >/dev/null && test ! -e /etc/cron.d/azdrive-nightly && echo "PASS container: hook uninstall removes the file"
 INNER
-  docker run --rm --network host -e WORK="$WORK" -v "$AZDRIVE:/usr/local/bin/azdrive:ro" -v "$WORK:$WORK" debian:12-slim bash "$script" >"$WORK/container.out" 2>&1
+  docker run --rm --network host -e WORK="$WORK" -v "$AZDRIVE:/mnt/azdrive:ro" -v "$WORK:$WORK" debian:12-slim bash "$script" >"$WORK/container.out" 2>&1
   local code=$?
   cat "$WORK/container.out" | grep -E '^(PASS|FAIL)' || true
   [ "$code" -eq 0 ] && [ "$(grep -c '^PASS' "$WORK/container.out")" -ge 6 ] && pass "container: the whole script ended well" || { fail "container: the script (status $code)"; tail -20 "$WORK/container.out" | sed 's/^/  | /'; }

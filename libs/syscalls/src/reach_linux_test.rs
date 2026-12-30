@@ -3,6 +3,8 @@ use std::{
     process::Command,
 };
 
+use azul_testroom::Room;
+
 use super::*;
 use crate::{
     node_linux::tests::{child, End},
@@ -11,29 +13,23 @@ use crate::{
 
 /// Folders of this test: one to read, one to write, and one that is on no list.
 struct Folders {
-    root: PathBuf,
+    /// Holds the three, and goes with this value.
+    _room: Room,
     reads: PathBuf,
     writes: PathBuf,
     outside: PathBuf,
 }
 
-impl Drop for Folders {
-    fn drop(&mut self) {
-        // drop: they lie in the folder for temporary files, which the system empties
-        let _ = std::fs::remove_dir_all(&self.root);
-    }
-}
-
 fn folders(name: &str) -> Folders {
-    let root = std::env::temp_dir().join(format!("azlin-reach-{}-{name}", std::process::id()));
+    let room = Room::new(&format!("reach-{name}"));
     let folder = |name: &str| {
-        let folder = root.join(name);
+        let folder = room.join(name);
         std::fs::create_dir_all(&folder).unwrap();
         std::fs::write(folder.join("file"), "x").unwrap();
         folder
     };
     let [reads, writes, outside] = ["reads", "writes", "outside"].map(folder);
-    Folders { root, reads, writes, outside }
+    Folders { _room: room, reads, writes, outside }
 }
 
 fn reach(folders: &Folders, listens: u16, connects: u16) -> Reach {

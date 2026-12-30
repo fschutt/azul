@@ -18,7 +18,8 @@ pub use crate::keys::{
     Purpose, RestoreSigRefusal, RootKey, KEY_OVERLAP_SECS,
 };
 use crate::map::{
-    ClusterMap, DiskId, DiskState, GroupNumbers, MapError, ServerId, ServerState, FORM,
+    ClusterMap, DiskId, DiskState, GroupNumbers, LaterRelease, MapError, ServerId, ServerState,
+    FORM,
 };
 use crate::names::{LinkId, MapHash};
 use crate::seeds::SeedList;
@@ -68,7 +69,7 @@ pub(crate) fn form_of(body: &str) -> Result<(), MapError> {
     }
     let Form { form } = serde_json::from_str(body).map_err(broken)?;
     if form > FORM {
-        return Err(MapError::Newer { form });
+        return Err(MapError::Newer(LaterRelease::Form(form)));
     }
     if form < FORM {
         return Err(MapError::Invalid(format!(
@@ -193,8 +194,8 @@ pub enum Refusal {
         key_gen: u32,
     },
     /// Signed by the operator, and of a release later than this program: it has to be updated.
-    NewerForm {
-        form: u32,
+    NewerRelease {
+        raised: LaterRelease,
     },
     BadBody {
         why: String,
@@ -294,7 +295,7 @@ impl Refusal {
             | Refusal::Unsigned
             | Refusal::UntrustedKey { .. }
             | Refusal::RetiredKey { .. }
-            | Refusal::NewerForm { .. }
+            | Refusal::NewerRelease { .. }
             | Refusal::BadBody { .. }
             | Refusal::HashMismatch
             | Refusal::WrongRow { .. } => false,
@@ -305,7 +306,7 @@ impl Refusal {
 impl From<MapError> for Refusal {
     fn from(e: MapError) -> Refusal {
         match e {
-            MapError::Newer { form } => Refusal::NewerForm { form },
+            MapError::Newer(raised) => Refusal::NewerRelease { raised },
             MapError::Invalid(_) => Refusal::BadBody { why: e.to_string() },
         }
     }
@@ -326,10 +327,7 @@ impl std::fmt::Display for Refusal {
                 )
             }
             Refusal::RetiredKey { key_gen } => write!(f, "map key generation {key_gen} is retired"),
-            Refusal::NewerForm { form } => write!(
-                f,
-                "the map has form {form}, and this program reads form {FORM}: it needs an update"
-            ),
+            Refusal::NewerRelease { raised } => write!(f, "{raised}: it needs an update"),
             Refusal::BadBody { why } => write!(f, "{why}"),
             Refusal::HashMismatch => write!(f, "the row's hash is not its body's"),
             Refusal::WrongRow { why } => write!(f, "{why}"),

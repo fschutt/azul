@@ -6,6 +6,7 @@
 
 use std::time::Duration;
 
+use azlin_proto::units::{ByteSize, Millis};
 use serde::Serialize;
 
 /// In which part of an upload the node dies.
@@ -52,21 +53,22 @@ pub struct Kill {
     pub back: Back,
     /// How long after the moment of `when` the signal is sent: the commit takes a few milliseconds, and
     /// some kills have to come before it is on disk, others after.
-    pub wait_ms: u64,
+    pub wait_ms: Millis,
     /// About how long the pack is.
-    pub bytes: u64,
+    pub bytes: ByteSize,
 }
 
 impl Kill {
     pub fn wait(&self) -> Duration {
-        Duration::from_millis(self.wait_ms)
+        self.wait_ms.to_duration()
     }
 }
 
-/// The least and the most bytes of a pack. A pack holds at most 4 MiB, with its padding.
-const PACK_BYTES: (u64, u64) = (600_000, 3_600_000);
+/// The shortest and the longest pack. A pack holds at most 4 MiB, with its padding.
+const SHORTEST: ByteSize = ByteSize::kb(600);
+const LONGEST: ByteSize = ByteSize::kb(3_600);
 /// The longest wait before a signal.
-const WAIT_MS: u64 = 60;
+const LONGEST_WAIT: Millis = Millis::new(60);
 
 /// The number from `least` to `most`, both included, that the run `seed` draws for `what` of its kill
 /// `number`. A hash of the three, so one kill can be repeated without those before it.
@@ -110,8 +112,8 @@ pub fn plan(seed: u64, kills: u32) -> Vec<Kill> {
                 when,
                 whom,
                 back,
-                wait_ms: draw(seed, number, "wait", (0, WAIT_MS)),
-                bytes: draw(seed, number, "bytes", PACK_BYTES),
+                wait_ms: Millis::new(draw(seed, number, "wait", (0, LONGEST_WAIT.get()))),
+                bytes: ByteSize::new(draw(seed, number, "bytes", (SHORTEST.get(), LONGEST.get()))),
             }
         })
         .collect()

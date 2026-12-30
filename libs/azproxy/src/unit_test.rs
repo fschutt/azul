@@ -81,6 +81,31 @@ fn an_instance_has_names_of_its_own_made_from_its_name() {
 }
 
 #[test]
+fn an_instance_is_known_by_its_state_folder() {
+    let home = Path::new("/home/ada");
+    for name in [None, Some("shop"), Some("a-b")] {
+        for mode in [Mode::System, Mode::User] {
+            let instance = Instance::new(name).unwrap().in_mode(mode);
+            let root = in_home(&instance.root(), Some(home)).unwrap();
+            assert_eq!(Instance::of_root(&root, Some(home)), Some(instance), "{}", root.display());
+        }
+    }
+    for other in ["/", "/srv/azproxy", "/var/lib/azproxy-", "/var/lib/azproxy-Shop", "/var/lib/azrun", "/home/eve/.local/share/azproxy"] {
+        assert_eq!(Instance::of_root(Path::new(other), Some(home)), None, "{other}");
+    }
+    assert_eq!(Instance::of_root(Path::new("/home/ada/.local/share/azproxy"), None), None);
+}
+
+/// The proxies of a server are found by the names of their services, so the watch of one is never taken for another proxy.
+#[test]
+fn no_proxy_has_the_service_name_of_a_watch() {
+    let all: Vec<Instance> = [None, Some("shop"), Some("alert"), Some("alert-shop")].into_iter().map(|name| Instance::new(name).unwrap()).collect();
+    let watches: Vec<String> = all.iter().map(Instance::watch_service).collect();
+    assert_eq!(watches, ["alert-azproxy.service", "alert-azproxy-shop.service", "alert-azproxy-alert.service", "alert-azproxy-alert-shop.service"]);
+    assert!(all.iter().all(|proxy| !watches.contains(&proxy.service())), "{watches:?}");
+}
+
+#[test]
 fn a_name_that_is_no_instance_is_refused_before_any_name_is_made_from_it() {
     for bad in ["", "Two", "2nd", "-a", "a-", "a--b", "a b", "a/b", "a_b", "a.b", "../etc", "a;b", "a\nb", "abcdefghijklmnopqrstuvwxy", "ä", "a$(id)", "a`id`", "default "] {
         let error = Instance::new(Some(bad)).unwrap_err();

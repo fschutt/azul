@@ -116,6 +116,11 @@ wire format are in `routes.rs`.
 
 The sound of a call is recorded, of everybody who says yes; the file stays on the recorder's computer (`ROADMAP.md` section 1). The picture, a transcript of the file and the upload are not built; this is how they are meant to work. The live transcript, which does not need a recording, is built (see below).
 
+The red strip at the top says who records. When there is no room for all of them, it shows the first
+names and a number ("Ada, Carl (1398f62c6d) and 2 more"), so no name stands there without the id
+that a direct call puts behind it. A name with an id ends before its first bracket there, and a wide
+one is cut; the id never is (`ui_record.rs`, `widest`). A screen reader says all names in full.
+
 - Whoever records does all of it on their own device: they tell every peer that they record
   (each window then shows it), write the audio (each participant's stream is separate already,
   so the transcript needs no speaker detection) and the active speaker's video.
@@ -171,21 +176,41 @@ window).
 
 - **Your address.** The screen shows this computer's iroh address as text to copy and as a QR
   code, in one of two forms, said plainly next to the switch: "With direct addresses" (the
-  default: the full ticket, faster, but it shows your IP addresses to whoever has it) or "Id
-  only" (the bare endpoint id: it holds no IP address and no relay, so the other computer finds
-  this one on the local network, and only there). A
-  ticket too long for a QR code is there as text only.
+  default: the full ticket, faster, but it shows your IP addresses to whoever has it) or "Without
+  IP addresses" (the endpoint id and the relay). A ticket too long for a QR code is there as text
+  only.
+- **Without IP addresses** is about the whole endpoint, not about the text on the screen: iroh tells
+  the other side of every connection all IP addresses of the endpoint as soon as the connection
+  stands, before anybody answers a call. So the endpoint is made anew without IP transports
+  (`IrohConfig::with_relay_only`): it has no UDP socket and knows no address of its own, and
+  everything goes through relays, in both directions, meetings too. The choice stays after a
+  restart. It costs speed, a new endpoint id (an address given out before is gone) and the local
+  network: a bare endpoint id cannot be called. It cannot change while a connection is open. It
+  needs a relay; without one nothing is bound, and the window says so. The meeting server and the
+  relays see the IP addresses.
+- **Only relays it knows.** An iroh endpoint connects to every relay that an address names, so
+  whoever runs a relay and writes it into an address would learn the IP address of everybody who
+  dials it. The address of a person brought into a call is even written by somebody else. Without IP
+  addresses, AzMeet therefore connects to the relays it knows: iroh's public ones, Azlin's, the one
+  it uses itself and the one that the shared Azlin config names. Nothing in an address, a ticket or
+  a message adds one to them. Every dial goes through one function (`relays::dial`), which reads the
+  address before anything is sent (`IrohEndpoint::unknown_relays_in_ticket`). In a direct call the
+  window asks: "Carl uses the relay relay.example.com. Its operator will see your IP address.", with
+  Connect once and Cancel; the yes is for one dial, and for a person brought in it comes after
+  "Admit". In a meeting nobody is asked: that member stands in the people list as not connected,
+  with the relay as the reason, and the others are dialed. The other way round nothing is asked:
+  whoever dials this side comes through this side's own relay.
 - **Calling.** A field for the other person's address and a Call button (Cancel while it rings).
   AzMeet dials it over iroh with the configured relay (any of the three; with `--relay off`,
   direct addresses only) and, once connected, says hello: its name and its own ticket. A call
   nobody takes within 45 seconds is given up.
 - **Being called.** An incoming direct call is never accepted by itself: a connection from an id
-  nobody expects waits for its hello (ten seconds at most), then AzMeet shows a prompt over
-  every screen with the caller's name, Accept and Decline, and sixteen safety words, picked from
-  a list of 256 words by the digest of both endpoint ids (CRYPTO.md, "The safety words of a
-  direct call"). Both people read them to each other: the same words on both screens
-  mean they reached each other. While AzMeet is in a meeting of the meetings service, a direct
-  call is answered "busy". Calls arrive only while AzMeet runs.
+  nobody expects waits for its hello (ten seconds at most), then AzMeet shows a prompt over every
+  screen with the caller's name, Accept and Decline, and sixteen safety words, picked from a list
+  of 256 words by the digest of both endpoint ids (CRYPTO.md, "The safety words of a direct call").
+  Both people read them to each other: the same words on both screens mean that nobody stands
+  between the two, and the voice says who it is. While AzMeet is in a meeting of the meetings
+  service, a direct call is answered "busy". Calls arrive only while AzMeet runs.
 - **Keys.** The iroh connection is already end-to-end encrypted and authenticated by both
   endpoint ids, so the media needs no room key and nothing from a server. Chat in a direct call
   waits for chat over the peers and then uses the same records.
@@ -193,16 +218,42 @@ window).
   else's id, name and ticket) and tells the others to expect them. Each of the others sees "Ben
   wants to bring in Carl" with the safety words, Admit and Decline, and the newcomer is asked the
   same about each person of the roster. Nothing is dialed before the yes, and a connection that
-  comes earlier waits without hearing anything. A call has at most eight others, and the people
+  comes earlier waits without hearing anything. Once the person at a computer said yes, it says so
+  on the connection between the two, with the name of its person and its own ticket (`joins`). The
+  two are in the call with each other when both said it. From then on that ticket is the person's
+  address, and not the one in the roster, which can lead through a relay of whoever wrote it: who
+  comes into the call later gets the person's own. A call has at most eight others, and the people
   in it can ask about eight newcomers at most, so no program in a call can have this computer
-  dial address after address.
+  dial address after address. The id and the address of a person come from somebody else, so
+  nobody is asked about, called or kept in the list before the address was read and names that id
+  (`reachable.rs`; the same for hello and accept).
+- **Names and words.** A name is what a person claims. The name in the roster is a hint of the one
+  who brings somebody, and is shown in the question only until the newcomer says their own. If that
+  is another name than the one Ada said yes to, she is asked again. So Ben is trusted with one
+  thing: that his friend is who he means. He can bring in Dora and call her Carl, and Dora can call
+  herself Carl too. The safety words do not show that: Dora's are the same on both screens as well.
+  They show that nobody stands between the two, and the voice shows whether it is Carl. They belong
+  to two people, not to the call: the line that says who came in has the words with that person,
+  and the list of people shows the words with each of them ("Show safety words"). Two people with
+  the same name, or one with the name of this computer's person, are shown with the beginning of
+  their endpoint id behind it (`direct::same_name`). A name with brackets always is
+  (`direct::needs_id`), so nobody can write an id of their own there. So is a name with a blank sign
+  that takes up room (U+2800, U+3164), which would push the rest of the name out of a tile.
+  Letters that look alike count as the same ones (`azlin_lookalike::NameAsRead`): a Cyrillic "a"
+  in "Carl", or a capital "I" for the "l". Accents do not count either, so "Zoë" and "Zoe" get their
+  ids in a call that has both. Alone, "Zoë", "Иван" and "Jürgen" stand as they are.
 - **Recent calls.** The screen lists the last ten direct calls (who, when, which way) with Call
   again; they are kept in this device's settings (`meet/settings.json`, `direct_calls`), never
-  sent anywhere.
+  sent anywhere. An id that stood behind a name in the call stands there too. It is kept with the
+  call (`direct::Mark`), as nobody knows later who else was in it. Two people with one name who were
+  each alone in their call stand with their ids in the list too, so that Call again calls the
+  right one.
 
 On the wire every direct-call message is a reliable iroh message of kind `9` (next to the media
 kinds; `8` is kept for chat records): the kind byte, a version byte, then JSON - `hello {name,
-ticket}`, `accept {name, ticket}`, `decline {busy}`, `roster {peers}`, `expect {peer}`. A taken
+ticket}`, `accept {name, ticket}`, `decline {busy}`, `roster {peers}`, `expect {peer}`, `joins
+{name, ticket}`. A message of another version, or one that does not read, ends the connection it came on,
+and the window says that the other AzMeet is a different version. A taken
 call puts the room session into the call stage with no room behind it: the call screen, the
 routing and the media run per connection as they do in a meeting, and nothing is announced,
 polled or left on a meetings service.

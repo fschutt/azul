@@ -26368,15 +26368,15 @@ impl LayoutWindow {
 
     /// The system took the touch away (Android's `ACTION_CANCEL`, iOS's `touchesCancelled`: the shade, the
     /// back gesture, a parent that intercepted): every recogniser that was waiting for the rest of the touch
-    /// lets go of it, so that nothing fires from it. A cancelled touch is no tap on what it was on (the
-    /// press target is forgotten, the release that follows completes no click), no long press, no drag of a
-    /// node or of a selection, and no scroll input that is still queued. The shell calls it for the cancel
-    /// instead of the release it would make of a lift.
+    /// lets go of it, so that nothing fires from it. A cancelled touch is no long press, no swipe, no drop and
+    /// no drag of a selection, and no scroll input stays queued. The shell calls it first and then releases the
+    /// button over nothing (the pointer is out of the window, no node is under it): that release is no click,
+    /// the node that was pressed still hears it (a slider lets go of its thumb), and so does the source of a
+    /// drag.
     pub fn cancel_touch_gestures(&mut self) {
         self.gesture_drag_manager.touch_cancel_all();
-        self.gesture_drag_manager.end_current_session();
-        self.gesture_drag_manager.cancel_drag();
-        self.hover_manager.clear_press_targets();
+        self.gesture_drag_manager.cancel_current_session();
+        self.gesture_drag_manager.cancel_drag_at_its_release();
         self.text_selection_drag_anchor = None;
         let _ = self.end_selection_handle_drag();
         let _ = self.scroll_manager.cancel_queued_scroll_input();

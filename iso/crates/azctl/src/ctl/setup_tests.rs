@@ -107,6 +107,7 @@ fn what_is_encrypted_follows_the_stores_and_the_keys() {
 /// are seen through the public halves kept beside them (the gate asks only when something signs).
 #[test]
 fn the_setup_status_sees_the_signing_keys_without_unlocking_them() {
+    use azlin_proto::placement::fixture;
     use std::sync::Arc;
     let dir = std::env::temp_dir().join(format!("azctl-setup-keys-{}", std::process::id()));
     let at = |p: &str| dir.join(p).display().to_string();
@@ -115,11 +116,8 @@ fn the_setup_status_sees_the_signing_keys_without_unlocking_them() {
     keys.set("trial/turso-token", "a token").unwrap();
     keys.set("trial/token-master", crate::ctl::keychain::tests::MASTERS)
         .unwrap();
-    keys.set(
-        "trial/map-key",
-        "g0:BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwc=",
-    )
-    .unwrap();
+    keys.set("trial/map-key", &fixture::map_key(0).entry())
+        .unwrap();
     keys.lock();
     let mut io = crate::ctx::Io::new(std::io::sink(), std::io::sink()).with_keyring(keys.clone());
     for (k, v) in [

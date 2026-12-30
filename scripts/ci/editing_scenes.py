@@ -13,6 +13,9 @@ import threading
 import time
 import urllib.request
 
+sys.path.append(str(pathlib.Path(__file__).resolve().parents[1]))
+import debug_key  # noqa: E402
+
 FOLDER = pathlib.Path(__file__).resolve().parent / "editing"
 KINDS = {"p": "p#{id}", "h1": "h1#{id}", "bullet": "#{id}.__azul-rte-bullet", "number": "#{id}.__azul-rte-numbered"}
 BOLD = ".__azul-rte-bold"
@@ -284,7 +287,7 @@ RUNNING = Running()
 def over_the_debug_server(command, environment, here, file, tests, limit):
     """A scenario file runs in the app's first window alone: here each test goes to the window it names, and the log reads as the runner's own."""
     port = RUNNING.port()
-    environment = {name: value for name, value in environment.items() if name != "AZ_E2E"} | {"AZ_DEBUG": str(port)}
+    environment = {name: value for name, value in environment.items() if name != "AZ_E2E"} | debug_key.env(port)
     going = RUNNING.start(command, cwd=here, env=environment, stdin=subprocess.DEVNULL, stdout=file, stderr=subprocess.STDOUT)
     end = time.monotonic() + limit
 
@@ -292,7 +295,7 @@ def over_the_debug_server(command, environment, here, file, tests, limit):
         # without `timeout_secs` the server itself gives up after 30 s
         body = json.dumps({"op": op, "timeout_secs": int(max(1, end - time.monotonic())), **more}).encode()
         request = urllib.request.Request(f"http://127.0.0.1:{port}/", data=body, method="POST")
-        with urllib.request.urlopen(request, timeout=max(1, end - time.monotonic())) as answer:
+        with debug_key.urlopen(request, timeout=max(1, end - time.monotonic())) as answer:
             return json.loads(answer.read().decode("utf-8") or "{}")
 
     def window(prefix):

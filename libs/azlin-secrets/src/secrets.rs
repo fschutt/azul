@@ -41,6 +41,15 @@ pub struct VersionInfo {
     pub created_at: u64,
 }
 
+/// What a store has of one secret.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Versions {
+    /// The scope in the letters of the store. They can differ from the ones that were asked for: a repository has small letters.
+    pub scope: Scope,
+    /// The newest first; empty when there is no such secret.
+    pub all: Vec<VersionInfo>,
+}
+
 /// What a kind of store does.
 pub(crate) trait Backend {
     /// Makes what a first write needs.
@@ -170,12 +179,13 @@ impl Secrets {
         self.backend_with(entry, token)
     }
 
-    fn check(&self, scope: &Scope, name: &str) -> Result<()> {
+    /// Checks a name and a scope, and gives the scope as the stores know it.
+    fn check(&self, scope: &Scope, name: &str) -> Result<Scope> {
         check_name(name)?;
         if name.len() > self.caps.name_chars {
             return Err(SecretsError::BadName);
         }
-        scope.check(&self.caps)
+        scope.known(&self.caps)
     }
 
     fn check_value(&self, value: &str) -> Result<()> {
@@ -195,19 +205,22 @@ impl Secrets {
         Ok(secrets)
     }
 
-    /// The versions of a secret, the newest first.
-    pub fn versions(&self, store: &str, scope: &Scope, name: &str) -> Result<Vec<VersionInfo>> {
-        self.check(scope, name)?;
-        let versions = self.backend(store)?.versions(scope, name)?;
-        if versions.is_empty() {
-            return Err(SecretsError::NotFound);
+    /// The versions of a secret, and the scope that they are in. Before a repository had one spelling, a value could be saved for `Alice/Shop`: when there
+    /// is one, it is the one that is meant by these letters. Else they mean `alice/shop`.
+    pub fn versions(&self, store: &str, scope: &Scope, name: &str) -> Result<Versions> {
+        let known = self.check(scope, name)?;
+        let backend = self.backend(store)?;
+        let all = backend.versions(scope, name)?;
+        if all.is_empty() && known != *scope {
+            let all = backend.versions(&known, name)?;
+            return Ok(Versions { scope: known, all });
         }
-        Ok(versions)
+        Ok(Versions { scope: scope.clone(), all })
     }
 
     /// Creates a secret or saves a new version of it. Returns the version.
     pub fn put(&self, store: &str, scope: &Scope, name: &str, value: &str) -> Result<u64> {
-        self.check(scope, name)?;
+        let scope = &self.check(scope, name)?;
         self.check_value(value)?;
         let backend = self.backend(store)?;
         writing(&*backend, backend.prepare())?;
@@ -231,18 +244,30 @@ impl Secrets {
         Err(SecretsError::Conflict { current })
     }
 
+    /// The scope, as the stores know it, for a change of a secret that is there. A value in exactly these other letters is another one.
+    fn to_change(&self, store: &str, scope: &Scope, name: &str) -> Result<Scope> {
+        let known = self.check(scope, name)?;
+        if known != *scope && !self.backend(store)?.versions(scope, name)?.is_empty() {
+            return Err(SecretsError::OldLetters);
+        }
+        Ok(known)
+    }
+
     /// Saves a new random value (40 letters and digits) as a new version, creating the
     /// secret if there is none. Returns the version, not the value.
     pub fn rotate(&self, store: &str, scope: &Scope, name: &str) -> Result<u64> {
-        self.put(store, scope, name, &random_value()?)
+        self.put(store, &self.to_change(store, scope, name)?, name, &random_value()?)
     }
 
-    /// The newest version and its value. The caller decides who may see it.
+    /// The newest version and its value, of the same secret as [`Secrets::versions`]. The caller decides who may see it.
     pub fn get(&self, store: &str, scope: &Scope, name: &str) -> Result<(u64, Zeroizing<String>)> {
-        self.check(scope, name)?;
-        self.backend(store)?
-            .read(scope, name)?
-            .ok_or(SecretsError::NotFound)
+        let known = self.check(scope, name)?;
+        let backend = self.backend(store)?;
+        let found = match backend.read(scope, name)? {
+            None if known != *scope => backend.read(&known, name)?,
+            found => found,
+        };
+        found.ok_or(SecretsError::NotFound)
     }
 
     /// Saves `new_value` only if the newest version is still `expected_version`, the one
@@ -256,7 +281,7 @@ impl Secrets {
         expected_version: u64,
         new_value: &str,
     ) -> Result<u64> {
-        self.check(scope, name)?;
+        let scope = &self.to_change(store, scope, name)?;
         self.check_value(new_value)?;
         let backend = self.backend(store)?;
         let newest = || -> Result<u64> {
@@ -296,6 +321,8 @@ impl Secrets {
 
     /// Removes every version of a secret in this scope and says how many there were. 0: it
     /// was deleted on another machine before, and this one takes that for right from now on.
+    /// The scope is the one that [`Secrets::list`] or [`Secrets::versions`] gave, letter by letter. An old value for `Alice/Shop` that is gone already is
+    /// `NotFound`, and the one for `alice/shop`, which the jobs get, stays.
     pub fn delete_secret(&self, store: &str, scope: &Scope, name: &str) -> Result<u64> {
         self.check(scope, name)?;
         let backend = self.backend(store)?;
@@ -319,8 +346,7 @@ impl Secrets {
         for name in names {
             let mut found = None;
             for scope in &scopes {
-                self.check(scope, name)?;
-                found = backend.read(scope, name)?;
+                found = backend.read(&self.check(scope, name)?, name)?;
                 if found.is_some() {
                     break;
                 }

@@ -43,6 +43,33 @@ fn a_table_of_the_kernel_is_read_as_addresses_and_ports() {
 }
 
 #[test]
+fn the_other_end_of_a_connection_belongs_to_a_user_once_a_process_has_it() {
+    let (here, there): (SocketAddr, SocketAddr) = ("127.0.0.1:40000".parse().unwrap(), "127.0.0.1:8080".parse().unwrap());
+    let end = |from: &str, to: &str, user: u32, inode: u64| format!("1: {from} {to} 01 0:0 0:0 0 {user} 0 {inode} 1\n");
+    let (us, server) = ("0100007F:9C40", "0100007F:1F90");
+    let ours = end(us, server, 0, 11);
+    let ask = |name: &str, lines: &[&str]| other_end(proc(name, &[("tcp", lines), ("udp", &[])]).path(), here, there);
+    assert_eq!(ask("end-held", &[&ours, &end(server, us, 998, 12)]), Read::Known(OtherEnd::User(998)));
+    assert_eq!(ask("end-waits", &[&end(server, us, 0, 0), &ours]), Read::Known(OtherEnd::Waits), "the kernel writes user 0 here, and that is not root");
+    // another connection of the same server, and the one that listens, say nothing about ours
+    assert_eq!(ask("end-gone", &[&ours, &end(server, "0100007F:9C41", 998, 13), &end("0100007F:1F90", "00000000:0000", 998, 14)]), Read::NotThere);
+    assert_eq!(ask("end-nonsense", &["nonsense\n"]), Read::NotKnown(Why::Unreadable));
+}
+
+/// The same with the table of this kernel.
+#[cfg(target_os = "linux")]
+#[test]
+fn the_kernel_names_the_user_of_the_other_end() {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let ours = std::net::TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+    let ask = || other_end(Path::new("/proc"), ours.local_addr().unwrap(), ours.peer_addr().unwrap());
+    assert_eq!(ask(), Read::Known(OtherEnd::Waits));
+    let taken = listener.accept().unwrap();
+    assert_eq!(ask(), Read::Known(OtherEnd::User(super::super::kernel::user())));
+    drop(taken);
+}
+
+#[test]
 fn a_table_that_cannot_be_read_is_not_an_empty_one() {
     assert_eq!(sockets(proc("sockets-none", &[]).path()), Read::NotKnown(Why::NoAnswer));
     assert_eq!(sockets(proc("sockets-no-udp", &[("tcp", &[])]).path()), Read::NotKnown(Why::NoAnswer));

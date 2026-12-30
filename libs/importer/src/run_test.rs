@@ -126,6 +126,54 @@ fn a_name_taken_since_the_plan_is_not_written_over() {
     assert_eq!(bed.text("documents", "Google Takeout/Drive/a.txt"), "just now");
 }
 
+/// Somebody shared a folder with the person, and the person exports the whole drive. In `.git` and in a folder with any name git reads the `config`, which names a
+/// program. All files come, and git finds no repository until the person renames the file `HEAD`.
+#[test]
+fn a_repository_in_an_export_starts_no_program() {
+    let bed = Bed::new("git");
+    let config = b"[core]\n\tfsmonitor = touch started\n".as_slice();
+    let mut files: Vec<(String, &[u8])> = vec![(String::from("Takeout/Drive/notes/HEAD"), b"a file of that name")];
+    // the branches of the second one are all in one file, as after `git gc`
+    for (folder, branches) in [("proj/.git", "refs/heads/main"), ("plans.git", "packed-refs")] {
+        for name in ["HEAD", "hooks/post-update", "logs/HEAD", "logs/refs/heads/main", "objects/01/x", branches] {
+            files.push((format!("Takeout/Drive/{folder}/{name}"), b"of somebody else"));
+        }
+        files.push((format!("Takeout/Drive/{folder}/config"), config));
+    }
+    let files: Vec<(&str, &[u8])> = files.iter().map(|(name, bytes)| (name.as_str(), *bytes)).collect();
+    let zip = bed.zip("a.zip", &files);
+    for new in [files.len(), 0] {
+        let (mut bundle, plan) = bed.plan(std::slice::from_ref(&zip), &[Kind::Files]);
+        let said: Vec<&str> = plan.left.iter().filter(|left| left.why == Why::GitHead).map(|left| left.what.as_str()).collect();
+        assert_eq!(said.len(), if new == 0 { 0 } else { 2 }, "{said:?}");
+        let outcome = apply(&plan, &mut bundle, &bed.places, "test", false, &Token::free()).unwrap();
+        assert_eq!((outcome.total(), outcome.left), (new, vec![]));
+        let there = |key: &str| bed.path("documents/Google Takeout/Drive").join(key).exists();
+        assert!(there("plans.git/_HEAD") && there("plans.git/config") && there("plans.git/hooks/post-update"));
+        assert!(!there("plans.git/HEAD") && !there("proj/.git") && there("notes/HEAD"));
+        let heads: Vec<String> = bed.files("documents").into_iter().filter(|key| key.ends_with("HEAD")).collect();
+        assert_eq!(heads.iter().filter(|key| key.ends_with("/_HEAD")).count(), 2, "{heads:?}");
+    }
+}
+
+/// Two exports, and neither of them has a whole repository. The disk is asked too, so the second one makes none of the folder. Such a file is no fault of the
+/// disk, and the import goes on after it.
+#[test]
+fn a_head_that_would_make_settings_count_is_named_and_the_rest_comes() {
+    let bed = Bed::new("git-two-exports");
+    let names = |file: &str| (0..7).map(|n| format!("Takeout/Drive/{n}/{file}")).collect::<Vec<_>>();
+    let import = |names: Vec<String>| {
+        let files: Vec<(&str, &[u8])> = names.iter().map(|name| (name.as_str(), b"ref: refs/heads/main\n".as_slice())).collect();
+        let (mut bundle, plan) = bed.plan(&[bed.zip("a.zip", &files)], &[Kind::Files]);
+        apply(&plan, &mut bundle, &bed.places, "test", false, &Token::free()).unwrap()
+    };
+    assert_eq!(import(names("config")).total(), 7);
+    let second = import(names("HEAD").into_iter().chain([String::from("Takeout/Drive/z.txt")]).collect());
+    assert_eq!((second.total(), second.run.ended), (1, Ended::Done));
+    assert_eq!(second.left, vec![Left::one("HEAD", Why::GitSettings); 7]);
+    assert!(!bed.files("documents").iter().any(|key| key.ends_with("HEAD")));
+}
+
 #[test]
 fn a_journal_from_outside_cannot_name_other_files() {
     let bed = Bed::new("forged");

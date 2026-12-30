@@ -19,6 +19,7 @@ fn a_line_of_an_option_has_the_name_left_and_the_control_at_the_right_end() {
 /// The switch of the chart's drawer stood at the top of its line and touched the line above.
 #[test]
 fn a_control_that_starts_at_the_top_elsewhere_stands_on_the_middle_of_its_line() {
+    let _words = crate::l10n::keep(&crate::l10n::sources(&[]));
     let row = option_row("azul-close", Dom::create_div().with_css("align-self: start;"), false);
     let last = row.children.as_ref()[1].css.as_ref().last().map(|css| format!("{css:?}")).unwrap_or_default();
     assert!(last.contains("AlignSelf") && last.contains("Center"), "{last}");

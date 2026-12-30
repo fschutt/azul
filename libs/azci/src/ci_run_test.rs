@@ -1052,7 +1052,7 @@ fn no_two_job_ids_share_a_file_on_a_disk_that_does_not_tell_capitals_apart() {
 
 #[test]
 fn a_job_does_not_get_the_name_of_a_file_of_the_run_or_of_a_device() {
-    for id in ["run", "event", "watch", "inputs", "con", "nul", "aux.x", "com1", "lpt9", "deploy."] {
+    for id in ["run", "event", "watch", "dispatch", "about", "outputs", "inputs", "started-by", "con", "nul", "aux.x", "com1", "lpt9", "deploy."] {
         assert_ne!(slug(id), id);
     }
     assert_eq!([slug("console"), slug("com10"), slug("runs")], ["console", "com10", "runs"]);
@@ -1938,9 +1938,10 @@ fn a_job_that_asks_the_repository_stays_on_the_machine_that_has_it() {
       - run: git diff --quiet
 ";
     let workflow = workflow::read(flow, "w.yml", &Options::default()).unwrap();
+    let listing = Listing::none();
     let stays = |key: &str, tools: &[&str]| {
         let job = workflow.jobs.iter().find(|j| j.key == key).unwrap();
-        job_run::stays_with_the_repository(&workflow, job, None, &tools.iter().map(ToString::to_string).collect())
+        job_run::stays_with_the_repository(&workflow, job, None, &tools.iter().map(ToString::to_string).collect(), listing.scripts())
     };
     assert_eq!(stays("plain", &["jq"]), None);
     assert!(stays("history", &["git"]).is_some_and(|why| why.contains("run git")));

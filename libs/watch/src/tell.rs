@@ -8,12 +8,15 @@ use std::{
 };
 
 use crate::{
+    alert::Alert,
     desk::{Question, Reply},
     now_ms,
+    room::{By, Room},
     signed::Signed,
 };
 
-/// The most alerts that wait for one server.
+/// The most alerts that wait for one server. Those that any program can cause take at most half of the places, and the others the other half: a flood
+/// from an app leaves the way free for a sign-in.
 pub const MOST_WAITING: usize = 256;
 /// How long a server has for its answer.
 const ANSWER_TIME: Duration = Duration::from_secs(5);
@@ -32,6 +35,7 @@ pub trait Line: Send + Sync + 'static {
 
 struct Letter {
     name: String,
+    by: By,
     at_ms: u64,
     words: Vec<u8>,
 }
@@ -42,6 +46,23 @@ struct Waiting {
     beat: Option<Arc<Vec<u8>>>,
     left_out: u64,
     is_over: bool,
+}
+
+impl Waiting {
+    fn has_place(&self, by: By) -> bool {
+        self.alerts.iter().filter(|letter| letter.by == by).count() < MOST_WAITING / 2
+    }
+
+    /// The alert that goes next. What any program can cause waits for the others: an app that fills its places on purpose holds up no sign-in, and whoever
+    /// signed in has no time to stop the watch before it is told.
+    fn first(&self) -> Option<&Arc<Letter>> {
+        self.alerts.iter().find(|letter| letter.by == By::Rights).or_else(|| self.alerts.front())
+    }
+
+    /// The server has the alert, or will never take it. Another one may stand in front meanwhile.
+    fn is_through(&mut self, letter: &Arc<Letter>) {
+        self.alerts.retain(|waiting| !Arc::ptr_eq(waiting, letter));
+    }
 }
 
 #[derive(Default)]
@@ -109,10 +130,12 @@ impl Tell {
     /// Tells the alert to `only`, or to all.
     pub fn alert(&self, name: &str, at_ms: u64, signed: &Signed, only: Option<&str>) {
         let words = serde_json::to_vec(&Question::Alert { signed: signed.clone() }).unwrap_or_default();
-        let letter = Arc::new(Letter { name: name.to_string(), at_ms, words });
+        // one that cannot be read goes with the ones that any program can cause
+        let by = signed.read::<Alert>().map_or(By::AnyProgram, |alert| Room::of(&alert.what).by());
+        let letter = Arc::new(Letter { name: name.to_string(), by, at_ms, words });
         for mail in self.mails.iter().filter(|(server, _)| only.is_none_or(|only| only == server.as_str())).map(|(_, mail)| mail) {
             mail.change(|waiting| {
-                if waiting.alerts.len() < MOST_WAITING {
+                if waiting.has_place(by) {
                     waiting.alerts.push_back(Arc::clone(&letter));
                 } else {
                     waiting.left_out += 1;
@@ -135,7 +158,7 @@ impl Tell {
             .values()
             .map(|mail| {
                 let mut waiting = mail.lock();
-                if waiting.alerts.len() < MOST_WAITING { std::mem::take(&mut waiting.left_out) } else { 0 }
+                if waiting.has_place(By::AnyProgram) && waiting.has_place(By::Rights) { std::mem::take(&mut waiting.left_out) } else { 0 }
             })
             .max()
             .unwrap_or(0)
@@ -165,8 +188,9 @@ fn next(mail: &Mail) -> Option<Next> {
         if waiting.is_over {
             return None;
         }
-        // an alert stays in front until the server has it
-        if let Some(letter) = waiting.alerts.front() {
+        // An alert stays until the server has it. The sign of life comes behind all of them: it says how many there were, so none is called missing that only
+        // waits.
+        if let Some(letter) = waiting.first() {
             return Some(Next::Alert(Arc::clone(letter)));
         }
         if let Some(beat) = waiting.beat.take() {
@@ -187,14 +211,14 @@ fn send(line: &dyn Line, say: &(dyn Fn(&str) + Send + Sync), mail: &Mail, server
         let said = line.ask(server, words, ANSWER_TIME).and_then(|reply| serde_json::from_slice::<Reply>(&reply).map_err(|error| error.to_string()));
         let failed = match (said, &next) {
             (Ok(Reply::Taken), Next::Alert(letter)) => {
-                mail.lock().alerts.pop_front();
+                mail.lock().is_through(letter);
                 say(&format!("alert {} is at {short} after {} ms", letter.name, now_ms().saturating_sub(letter.at_ms)));
                 None
             }
             (Ok(Reply::Taken), Next::Beat(_)) => None,
             // it will not take it the next time either
             (Ok(Reply::Refused { why }), Next::Alert(letter)) => {
-                mail.lock().alerts.pop_front();
+                mail.lock().is_through(letter);
                 say(&format!("alert {} is not taken by {short}: {why}", letter.name));
                 None
             }

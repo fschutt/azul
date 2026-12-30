@@ -465,6 +465,35 @@ fn x_delta_azdrive_files_31_a_lock_error_is_told_by_its_kind_not_by_its_sentence
     assert!(!broken.is_busy());
 }
 
+/// A program that another thread starts has a copy of the lock's file until it begins. The lock is free when its
+/// holder lets it go, and not only when that copy is closed.
+#[test]
+fn a_lock_let_go_is_free_while_a_program_that_starts_has_a_copy_of_its_file() {
+    use std::{
+        cell::RefCell,
+        fs::{File, TryLockError},
+        time::Duration,
+    };
+
+    use crate::lock::LockDir;
+
+    let dir = TempDir::new("lock-copy");
+    let locks = LockDir::new(dir.path().join("locks"));
+    let copy = RefCell::new(None);
+    let take_and_copy = |file: &File| -> Result<(), TryLockError> {
+        file.try_lock()?;
+        *copy.borrow_mut() = Some(file.try_clone().unwrap());
+        Ok(())
+    };
+    let held = locks
+        .lock_using("doc/x", Duration::ZERO, &take_and_copy)
+        .unwrap();
+    assert!(locks.lock("doc/x", Duration::ZERO).unwrap_err().is_busy());
+    drop(held);
+    assert!(copy.borrow().is_some());
+    locks.lock("doc/x", Duration::ZERO).unwrap();
+}
+
 /// A file system with no file locks (a network share, a FUSE mount) made every document write
 /// "busy": the writers of this process take turns, the write goes on, and the lock is noted. The
 /// lock the keyring's session depends on stays closed.

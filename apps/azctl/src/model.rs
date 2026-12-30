@@ -1119,6 +1119,9 @@ pub struct SecretsStatusDoc {
     pub repo: Option<String>,
     pub repo_error: Option<String>,
     pub token_master: TokenMaster,
+    /// Why no server and no cluster is listed: this computer has no token master to check their rows
+    /// with. The lists are empty then, which says nothing about the servers.
+    pub rows_error: Option<String>,
     /// The token-master generations (`master_generations`), oldest first.
     pub generations: Vec<Generation>,
     pub jwt_seed: Presence,

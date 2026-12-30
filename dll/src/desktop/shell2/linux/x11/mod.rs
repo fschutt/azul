@@ -61,6 +61,8 @@ pub mod accessibility {
 }
 #[cfg(target_os = "linux")]
 pub mod clipboard;
+#[cfg(target_os = "linux")]
+mod secret_owner;
 /// X11 on a macOS host: the selections through XQuartz's pasteboard bridge
 /// instead of the `x11-clipboard` transport - the file says why.
 #[cfg(not(target_os = "linux"))]
@@ -121,6 +123,7 @@ use crate::{
     desktop::{
         shell2::common::{
             event::{self, PlatformWindow},
+            first_finger::{self, Contact, MouseAfter, TouchPhase, Toucher},
             WindowError,
         },
         wr_translate2::{self, AsyncHitTester, Notifier, WrRenderApi},
@@ -1650,6 +1653,13 @@ pub(super) struct SeatXkb {
 }
 
 impl X11Window {
+    /// Tells the page what a finger did (`first_finger::contact`: the touch events, the mouse, the gestures).
+    fn finger(&mut self, of: &Contact) {
+        first_finger::contact(self, of, "x11.touch", &mut |window, result| {
+            window.apply_event_result(result);
+        });
+    }
+
     /// Return or build the XKB state for master keyboard `deviceid` (`None` if libxkbcommon-x11 is unavailable).
     fn seat_xkb_state(&mut self, deviceid: c_int) -> Option<*mut defines::xkb_state> {
         if let Some(entry) = self.seat_keymaps.get(&deviceid) {
@@ -1943,6 +1953,51 @@ unsafe fn classify_xi_device(
     kind
 }
 
+/// What touches the screen, by the flags of its `XI_TouchBegin`: the server marks the touch that is the mouse. An unmarked one is
+/// a further finger, or one on a touchpad, for which the server moves the mouse itself.
+const fn toucher_of(flags: c_int) -> Toucher {
+    if flags & defines::XITouchEmulatingPointer != 0 {
+        Toucher::Finger
+    } else {
+        Toucher::PressesNothing
+    }
+}
+
+/// What the server's own copy of a finger, a pointer event, says about the finger that is down in this window.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum FingerCopy {
+    /// The finger did this.
+    Did(TouchPhase, azul_core::window::TouchPoint),
+    /// It landed. That has been told, a second press would be a second click.
+    PressedAlready,
+}
+
+/// Whether a pointer event is the copy of `finger`, the first finger that is down in this window. `None`: it is an event of its
+/// own. That is a real mouse, a wheel, or a copy while this window follows no finger: nothing else tells that finger here, so the
+/// copy has to press.
+///
+/// A window that asked for touches gets a copy only when a grab of ours (a menu, the pointer lock) turned the finger into a
+/// mouse. The touch is told no further then, so the copy tells the lift. What an open menu itself hears does not come through
+/// here: its grab is `XGrabPointer`, which sends the core button events, and those go to `handle_mouse_button`.
+fn copy_of_the_finger(
+    evtype: c_int,
+    detail: c_int,
+    flags: c_int,
+    finger: Option<azul_core::window::TouchPoint>,
+) -> Option<FingerCopy> {
+    if flags & defines::XIPointerEmulated == 0 {
+        return None;
+    }
+    let finger = finger?;
+    match (evtype, detail) {
+        (defines::XI_Motion, _) => Some(FingerCopy::Did(TouchPhase::Moved, finger)),
+        (defines::XI_ButtonRelease, 1) => Some(FingerCopy::Did(TouchPhase::Ended, finger)),
+        (defines::XI_ButtonPress, 1) => Some(FingerCopy::PressedAlready),
+        // The buttons of a wheel carry the same flag.
+        _ => None,
+    }
+}
+
 fn handle_xi_device_event(win: &mut X11Window, ev: &defines::XIDeviceEvent) -> ProcessEventResult {
     let mut result = ProcessEventResult::DoNothing;
     unsafe {
@@ -1976,25 +2031,15 @@ fn handle_xi_device_event(win: &mut X11Window, ev: &defines::XIDeviceEvent) -> P
             || evtype == defines::XI_TouchUpdate
             || evtype == defines::XI_TouchEnd
         {
-            // Snapshot window state before mutating touch/gesture state so diffs emit TouchStart/Move/End.
-            win.snapshot_window_state_baseline("x11.handle_xi_device_event.touch");
-
-            // Touch: ev.detail = touch tracking id; merge into touch_state.
-            let is_up = evtype == defines::XI_TouchEnd;
-            let id = ev.detail as u64;
-            // Key touch sessions by master pointer seat ID.
-            let seat_id = if ev.deviceid == defines::XI_VIRTUAL_CORE_POINTER {
-                azul_core::window::PRIMARY_POINTER_SEAT
-            } else {
-                ev.deviceid as u64
-            };
-            use azul_core::window::{touch_point_key, TouchPoint, TouchPointVec};
-            let ts = win.common.touch_state_mut();
-            let mut pts: Vec<TouchPoint> = ts.touch_points.clone().into_library_owned_vec();
-            pts.retain(|p| !(p.seat_id == seat_id && p.id == id));
-            if !is_up {
-                pts.push(TouchPoint {
-                    id,
+            let of = Contact {
+                phase: match evtype {
+                    defines::XI_TouchBegin => TouchPhase::Began,
+                    defines::XI_TouchUpdate => TouchPhase::Moved,
+                    _ => TouchPhase::Ended,
+                },
+                point: azul_core::window::TouchPoint {
+                    // The tracking id of the touch.
+                    id: ev.detail as u64,
                     seat_id,
                     position: pos,
                     force: 0.5,
@@ -2003,29 +2048,43 @@ fn handle_xi_device_event(win: &mut X11Window, ev: &defines::XIDeviceEvent) -> P
                     minor: 0.0,
                     orientation_rad: 0.0,
                     tool_type: azul_core::window::TouchToolType::Unknown,
-                });
-            }
-            ts.touch_points = TouchPointVec::from_vec(pts);
-            ts.num_touches = ts.touch_points.len();
-            // Update per-finger gesture sessions for pinch/rotation detection.
-            {
-                let now = azul_core::task::Instant::from(std::time::Instant::now());
-                let screen = win.to_logical_pos(ev.root_x as f32, ev.root_y as f32);
-                let window_position = win.common.current_window_state().position;
-                let key = touch_point_key(seat_id, id);
-                if let Some(lw) = win.common.layout_window.as_mut() {
-                    if evtype == defines::XI_TouchBegin {
-                        lw.gesture_drag_manager
-                            .touch_down(key, pos, now, window_position, screen);
-                    } else if is_up {
-                        lw.gesture_drag_manager.touch_up(key, pos, now, screen);
-                    } else {
-                        lw.gesture_drag_manager.touch_move(key, pos, now, screen);
-                    }
+                },
+                on_screen: win.to_logical_pos(ev.root_x as f32, ev.root_y as f32),
+                is: toucher_of(ev.flags),
+                mouse_after: MouseAfter::IsGone,
+            };
+            if of.phase == TouchPhase::Began && of.is == Toucher::Finger {
+                // The server marks a touch only while no other is down. What this window still has is from before: a grab took
+                // the rest of that touch away, and nobody told its lift.
+                for stale in first_finger::contacts_of_seat(&win.common, seat_id) {
+                    win.finger(&Contact {
+                        phase: TouchPhase::Cancelled,
+                        point: stale,
+                        on_screen: stale.position,
+                        ..of
+                    });
                 }
             }
-
-            result = win.process_window_events(0);
+            win.finger(&of);
+        } else if let Some(copy) = copy_of_the_finger(
+            evtype,
+            ev.detail,
+            ev.flags,
+            first_finger::first_contact(&win.common, seat_id),
+        ) {
+            match copy {
+                FingerCopy::Did(phase, finger) => win.finger(&Contact {
+                    phase,
+                    point: azul_core::window::TouchPoint {
+                        position: pos,
+                        ..finger
+                    },
+                    on_screen: win.to_logical_pos(ev.root_x as f32, ev.root_y as f32),
+                    is: Toucher::Finger,
+                    mouse_after: MouseAfter::IsGone,
+                }),
+                FingerCopy::PressedAlready => {}
+            }
         } else {
             // Translate XI2 pointer events into core handlers (XI2 selection suppresses core pointer events).
 
@@ -7804,6 +7863,10 @@ impl X11Window {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "finger_copy_test.rs"]
+mod finger_copy_test;
 
 #[cfg(test)]
 mod moveresize_handoff_tests {

@@ -28,6 +28,7 @@ import sys
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, '..', '..', '..', 'scripts'))
 import azmail_e2e  # noqa: E402
+import debug_key  # noqa: E402
 from azmail_e2e import Failure, log  # noqa: E402
 
 SUBJECT = 'The lab results'
@@ -68,7 +69,7 @@ class CryptRun(azmail_e2e.SampleRun):
         size = azmail_e2e.PHONE_SIZE if self.phone else azmail_e2e.MAIN_SIZE
         env = {
             'AZ_BACKEND': 'headless',
-            'AZ_DEBUG': str(self.debug),
+            **debug_key.env(self.debug),
             'AZMAIL_DATA': os.path.join(self.data, 'AzMail'),
             'AZLIN_DATA': self.data,
             'AZLIN_CONFIG': 'off',

@@ -8,6 +8,9 @@
 //! counts the bytes of each direction and drops datagrams while a direction is shut, as a broken line does.
 //! With it a test can say "the node has 2 MB of these 4 MB and gets no more" or "the answers of the node do
 //! not arrive", and neither the node nor the client needs a switch for that.
+//!
+//! A client also reads where the nodes are in the signed map of the storage. So the map of the test has a
+//! [`Front`] for each node, and with a relay behind it a client has no way around the relay.
 
 use std::collections::BTreeMap;
 use std::io;
@@ -15,6 +18,7 @@ use std::net::{Ipv4Addr, SocketAddr};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
+use azlin_proto::units::ByteSize;
 use serde::Serialize;
 use tokio::net::UdpSocket;
 use tokio::sync::watch;
@@ -65,7 +69,8 @@ struct Gate {
 
 impl Gate {
     /// Whether this datagram goes on. It is counted either way.
-    fn takes(&mut self, way: Way, bytes: u64) -> bool {
+    fn takes(&mut self, way: Way, length: ByteSize) -> bool {
+        let bytes = length.get();
         let passed = &mut self.passed;
         let open = match (way, self.passes) {
             (_, Passes::All) | (Way::ToClient, Passes::QuestionsUpTo(_)) => true,
@@ -92,12 +97,36 @@ struct Shared {
 }
 
 impl Shared {
-    fn takes(&self, way: Way, bytes: usize) -> bool {
-        let bytes = u64::try_from(bytes).unwrap_or(u64::MAX);
+    fn takes(&self, way: Way, datagram: &[u8]) -> bool {
+        let length = ByteSize::of_len(datagram.len());
         let mut gate = self.gate.lock().unwrap_or_else(PoisonError::into_inner);
-        let open = gate.takes(way, bytes);
+        let open = gate.takes(way, length);
         self.changed.send_replace(gate.passed);
         open
+    }
+}
+
+/// A port of this computer that stays the same while relays to a node come and go behind it. While none
+/// stands there, whatever arrives is lost, as on a line that leads nowhere.
+pub struct Front {
+    socket: std::net::UdpSocket,
+    address: SocketAddr,
+}
+
+impl Front {
+    /// A front at a port that the system picks.
+    ///
+    /// # Errors
+    /// The system gives no socket.
+    pub fn open() -> io::Result<Front> {
+        let socket = std::net::UdpSocket::bind((Ipv4Addr::LOCALHOST, 0))?;
+        socket.set_nonblocking(true)?;
+        let address = socket.local_addr()?;
+        Ok(Front { socket, address })
+    }
+
+    pub fn address(&self) -> SocketAddr {
+        self.address
     }
 }
 
@@ -119,9 +148,21 @@ impl Relay {
     ///
     /// # Errors
     /// The system gives no socket.
-    pub async fn start(node: SocketAddr) -> io::Result<Relay> {
-        let front = Arc::new(UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).await?);
-        let address = front.local_addr()?;
+    pub fn start(node: SocketAddr) -> io::Result<Relay> {
+        Relay::behind(&Front::open()?, node)
+    }
+
+    /// A relay to the node at `node` that clients reach at `front`. What arrived there before is not
+    /// passed on: it is from clients that have ended. At most one relay at a time stands behind a front.
+    ///
+    /// # Errors
+    /// The system gives no second handle of the socket.
+    pub fn behind(front: &Front, node: SocketAddr) -> io::Result<Relay> {
+        let socket = front.socket.try_clone()?;
+        let mut old = vec![0u8; DATAGRAM_MAX];
+        while socket.recv_from(&mut old).is_ok() {}
+        let address = front.address;
+        let front = Arc::new(UdpSocket::from_std(socket)?);
         let shared = Arc::new(Shared {
             gate: Mutex::new(Gate {
                 passes: Passes::All,
@@ -171,7 +212,7 @@ impl Relay {
         let answer = match tokio::time::timeout(limit, changes.wait_for(reached)).await {
             Ok(Ok(passed)) => Ok(*passed),
             Ok(Err(_)) => Err("the relay ended".to_string()),
-            Err(_) => Err(format!("not within {} ms", limit.as_millis())),
+            Err(late) => Err(format!("not within {} ms: {late}", limit.as_millis())),
         };
         answer.map_err(|why| format!("{what}: {why} ({:?})", self.passed()))
     }
@@ -208,9 +249,10 @@ async fn questions(front: Arc<UdpSocket>, node: SocketAddr, shared: Arc<Shared>)
                 back
             }
         };
-        if shared.takes(Way::ToNode, bytes) {
+        let question = &datagram[..bytes];
+        if shared.takes(Way::ToNode, question) {
             // a node that was killed has no socket: the datagram is lost, as on a real line
-            let _ = back.send(&datagram[..bytes]).await;
+            let _ = back.send(question).await;
         }
     }
 }
@@ -232,11 +274,14 @@ async fn answers(
     loop {
         match back.recv(&mut datagram).await {
             Ok(bytes) => {
-                if shared.takes(Way::ToClient, bytes) {
-                    let _ = front.send_to(&datagram[..bytes], client).await;
+                let answer = &datagram[..bytes];
+                if shared.takes(Way::ToClient, answer) {
+                    let _ = front.send_to(answer, client).await;
                 }
             }
-            // "connection refused": the node is down now, and it comes back at the same port
+            // collapse-ok: no answer came, whatever the error is, and a line may lose any datagram. Most often it
+            // is "connection refused": the node is down now, and it comes back at the same port. A socket that
+            // never works again is for this client a node that does not answer, and it has to cope with that
             Err(_) => tokio::time::sleep(Duration::from_millis(1)).await,
         }
     }

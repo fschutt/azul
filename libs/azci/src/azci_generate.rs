@@ -1,7 +1,7 @@
 //! `azci config generate`: azci.json out of what the workflows of a repository do.
 //!
-//! Each host has its reason, a command and the place where it stands. A registry that the repository names (`.npmrc`, a lock file) counts and not the
-//! public one. A secret goes to the hosts of the commands that read it, and to none where the reading does not say it. What was not understood is
+//! Each job gets the hosts that its own steps need. Each host has its reason, a command and the place where it stands. A registry that the repository
+//! names (`.npmrc`, a lock file) counts and not the public one. A secret goes to the hosts of the commands that read it, and to none where the reading does not say it. What was not understood is
 //! listed and opens nothing. A host that only looks like a well-known one is named and never written.
 
 use std::{
@@ -15,7 +15,7 @@ use serde_yaml::Value as Yaml;
 
 use crate::{
     action_meta::{field, text as plain_text},
-    azci_json::{self, fits, Ask, File},
+    azci_json::{self, fits, Ask, File, Groups, Who},
     catalogue::Catalogue,
     check::{self, Ran},
     door_reach::{self, API},
@@ -188,6 +188,15 @@ static ACTION_LOGINS: [(&str, &str, &[&str]); 7] = [
 /// Programs that work with a key themselves: no stand-in helps them.
 static HOLDERS: [&str; 7] = ["gpg", "gpg2", "openssl", "ssh-add", "minisign", "signify", "age"];
 
+/// The groups that a written file can have: the hosts that a package manager needs together, by its name, and those of apt and of the files of a release.
+/// Two jobs with cargo then have the word `cargo` in their lists.
+fn known_groups() -> impl Iterator<Item = (&'static str, BTreeSet<&'static str>)> {
+    let managers = MANAGERS.iter().map(|manager| (manager.programs[0], manager.public));
+    let all = managers.chain([("apt", &UBUNTU[..]), ("releases", &RELEASES[..])]);
+    // every job reaches the API of GitHub through azci, so it is in no list
+    all.map(|(name, hosts)| (name, hosts.iter().copied().filter(|host| !API.contains(host)).collect::<BTreeSet<_>>())).filter(|(_, hosts)| hosts.len() > 1)
+}
+
 /// Why a job needs the machine itself.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum NeedsNative {
@@ -217,11 +226,16 @@ pub struct Goes {
     pub at: BTreeSet<String>,
 }
 
+/// Hosts, each with the commands that need it and where they stand.
+pub type Reasons = BTreeMap<String, BTreeSet<String>>;
+
 /// What the workflows need.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Found {
-    /// The hosts and why.
-    pub hosts: BTreeMap<String, BTreeSet<String>>,
+    /// The hosts of each job and why.
+    pub hosts: BTreeMap<Who, Reasons>,
+    /// The workflow files that run only when another one calls them, by their names in azci.json. Their jobs stand there under the file that calls.
+    pub called: BTreeSet<String>,
     pub kinds: BTreeMap<String, BTreeSet<String>>,
     pub secrets: BTreeMap<String, Goes>,
     /// The jobs that need the machine itself.
@@ -331,6 +345,8 @@ struct Reader<'a> {
     npm_logins: Vec<(String, String)>,
     /// `github.com/owner/name`
     origin: Option<&'a str>,
+    /// The job whose steps are read now: a host is added for this one.
+    now: Who,
     found: Found,
 }
 
@@ -528,20 +544,19 @@ impl Reader<'_> {
         Ok(())
     }
 
-    /// Adds a host with its reason, or says that it only looks like a real one.
-    fn host(&mut self, host: &str, why: &str) -> bool {
+    /// Adds a host with its reason for the job that is read, or says that it only looks like a real one.
+    fn host(&mut self, host: &str, why: &str) {
         if let Some(like) = is_like(host, &self.known).filter(|like| like.sure) {
             self.found.fakes.insert(format!("{host} only looks like {}: {why}", like.imitates));
-            return false;
+            return;
         }
         if !API.contains(&host) {
             let like = is_like(host, &self.known).map(|like| format!(", and its name is like {}", like.imitates)).unwrap_or_default();
             if !like.is_empty() {
                 self.found.alike.insert(format!("{host}: {why}{like}"));
             }
-            self.found.hosts.entry(host.to_string()).or_default().insert(format!("{why}{like}"));
+            self.found.hosts.entry(self.now.clone()).or_default().entry(host.to_string()).or_default().insert(format!("{why}{like}"));
         }
-        true
     }
 
     /// The hosts that a command reaches with a login or without one, each with the file that names it. `None`: it does not say.
@@ -717,7 +732,7 @@ impl Reader<'_> {
             }
         }
         let here = |word: &String| ["://localhost", "://127.0.0.1", "://[::1]", "://0.0.0.0"].iter().any(|own| word.contains(own));
-        let mut also = |hosts: &[&str]| hosts.iter().for_each(|host| _ = self.host(host, &format!("{shown} in {place}")));
+        let mut also = |hosts: &[&str]| hosts.iter().for_each(|host| self.host(host, &format!("{shown} in {place}")));
         if matches!(program, "apt-get" | "apt") && crate::ready::network_of(command).is_some() {
             also(&UBUNTU);
         }
@@ -807,7 +822,8 @@ impl Reader<'_> {
     }
 
     fn workflow(&mut self, path: &Path, shown: &str) -> Result<(), String> {
-        self.steps(&crate::fsio::read_text_capped(path, 4 << 20)?, shown)
+        let name = azci_json::name_of_workflow(self.root, path);
+        self.steps(&crate::fsio::read_text_capped(path, 4 << 20)?, shown, &|job| Who::Job { file: name.clone(), job: job.to_string() })
     }
 
     /// The jobs of the file that need the machine itself.
@@ -827,16 +843,21 @@ impl Reader<'_> {
         }
     }
 
-    /// Reads the text of a workflow file.
-    fn steps(&mut self, text: &str, shown: &str) -> Result<(), String> {
+    /// Reads the text of a workflow file. `who`: for whom a job of it is in azci.json, by its key; the key of a job of a called file has the job that
+    /// calls in front, `publish / upload`.
+    fn steps(&mut self, text: &str, shown: &str, who: &dyn Fn(&str) -> Who) -> Result<(), String> {
         let options = workflow::Options { root: Some(self.root.to_path_buf()), ..workflow::Options::default() };
         let mut read = workflow::read(text, shown, &options)?;
         // the jobs of the files that this one calls are jobs of the run
         read.include_called(&options);
+        if let (["workflow_call"], Who::Job { file, .. }) = (read.events.iter().map(String::as_str).collect::<Vec<_>>().as_slice(), who("")) {
+            self.found.called.insert(file);
+        }
         let report = check::check(&read, &Catalogue::default(), Some(self.root));
         let scripts: BTreeSet<&str> = report.commands.iter().filter_map(|ran| ran.via.as_deref()).collect();
         let mut texts: BTreeMap<&str, String> = BTreeMap::new();
         for Ran { job, step, via, command } in &report.commands {
+            self.now = who(job);
             let step = read.jobs.iter().find(|one| one.key == *job).and_then(|one| one.steps.get((*step)?));
             let folder = step.and_then(|step| joined("", step.working_directory.as_deref()?)).unwrap_or_default();
             match via.as_deref() {
@@ -848,6 +869,13 @@ impl Reader<'_> {
                     let inner = texts.entry(script).or_insert_with(|| self.text_of(script)).clone();
                     self.command(command, &Site { file: script, text: &inner, script: &inner, folder: &folder, read: &scripts });
                 }
+            }
+        }
+        // actions/setup-node writes the registry down for the steps after it
+        for job in &read.jobs {
+            self.now = who(&job.key);
+            for host in job.steps.iter().filter_map(|step| if let workflow::What::Uses { with, .. } = &step.what { host_of(with.get("registry-url")?) } else { None }) {
+                self.host(&host, &format!("registry-url in {shown}"));
             }
         }
         self.native(&read, &report, shown);
@@ -866,9 +894,9 @@ impl Reader<'_> {
             }
             let mut logins = Vec::new();
             for (at, step) in field(job, "steps").and_then(Yaml::as_sequence).into_iter().flatten().enumerate() {
-                // actions/setup-node writes the registry down for the steps after it, with the variable of its login
+                // with the variable of its login
                 if let Some(address) = field(step, "with").and_then(|with| field(with, "registry-url")).and_then(Yaml::as_str) {
-                    let host = host_of(address).filter(|host| self.host(host, &format!("registry-url in {shown}")));
+                    let host = host_of(address).filter(|host| !is_like(host, &self.known).is_some_and(|like| like.sure));
                     logins = vec![("NODE_AUTH_TOKEN".to_string(), host.unwrap_or_default())];
                 }
                 if let Some(action) = field(step, "uses").and_then(Yaml::as_str) {
@@ -903,7 +931,7 @@ pub fn lists_commands(name: &str) -> bool {
 }
 
 fn reader<'a>(root: &'a Path, origin: Option<&'a str>) -> Result<Reader<'a>, String> {
-    let mut reader = Reader { root, files: BTreeSet::new(), known: Known::from_domains(WELL_KNOWN), registries: Vec::new(), npm_logins: Vec::new(), origin, found: Found::default() };
+    let mut reader = Reader { root, files: BTreeSet::new(), known: Known::from_domains(WELL_KNOWN), registries: Vec::new(), npm_logins: Vec::new(), origin, now: Who::Command, found: Found::default() };
     reader.registries()?;
     Ok(reader)
 }
@@ -916,7 +944,7 @@ pub fn read(root: &Path) -> Result<Found, String> {
 /// Reads one command, as the only step of a job.
 pub fn read_command(root: &Path, command: &str, origin: Option<&str>) -> Result<Found, String> {
     let mut reader = reader(root, origin)?;
-    reader.steps(&format!("on: push\njobs:\n  command:\n    runs-on: ubuntu-latest\n    steps:\n      - run: {}\n", json!(command)), "the command")?;
+    reader.steps(&format!("on: push\njobs:\n  command:\n    runs-on: ubuntu-latest\n    steps:\n      - run: {}\n", json!(command)), "the command", &|_| Who::Command)?;
     Ok(reader.found)
 }
 
@@ -935,9 +963,42 @@ pub fn read_files(root: &Path, files: &[PathBuf], origin: Option<&str>) -> Resul
 }
 
 impl Found {
+    /// The jobs that azci.json has a line for, with their hosts.
+    fn jobs(&self) -> impl Iterator<Item = (&str, &str, &Reasons)> {
+        self.hosts.iter().filter_map(move |(who, hosts)| match who {
+            Who::Job { file, job } if !self.called.contains(file) => Some((file.as_str(), job.as_str(), hosts)),
+            Who::Job { .. } | Who::Command => None,
+        })
+    }
+
+    /// The groups that two jobs or more have as a whole.
+    fn groups(&self) -> BTreeMap<&'static str, BTreeSet<&'static str>> {
+        known_groups().filter(|(_, group)| self.jobs().filter(|(.., hosts)| group.iter().all(|host| hosts.contains_key(*host))).count() > 1).collect()
+    }
+
+    /// The hosts of every job as lines of azci.json, for the text that a person reads.
+    fn told(&self) -> azci_json::Told {
+        let of_job = |(file, job, hosts): (&str, &str, &Reasons)| {
+            let who = Who::Job { file: file.to_string(), job: job.to_string() };
+            hosts.keys().map(|host| Ask::Allow { who: who.clone(), host: host.clone(), classical: false }).collect::<Vec<_>>()
+        };
+        let groups: Groups = self.groups().into_iter().map(|(name, hosts)| (name.to_string(), hosts.into_iter().map(|host| (host.to_string(), false)).collect())).collect();
+        azci_json::told(&self.jobs().flat_map(of_job).collect(), &groups)
+    }
+
     /// The file, as text: two spaces for each level, one entry a line, the parts in the order of the pages about it and the names in the one of the alphabet.
     pub fn json(&self) -> String {
-        let mut network = json!({"allow": self.hosts.keys().collect::<Vec<_>>()});
+        let groups = self.groups();
+        let mut jobs: BTreeMap<&str, BTreeMap<&str, Vec<&str>>> = BTreeMap::new();
+        for (file, job, hosts) in self.jobs() {
+            let whole: Vec<&str> = groups.iter().filter(|(_, group)| group.iter().all(|host| hosts.contains_key(*host))).map(|(name, _)| *name).collect();
+            let single = hosts.keys().map(String::as_str).filter(|host| !whole.iter().any(|name| groups[name].contains(host)));
+            jobs.entry(file).or_default().insert(job, whole.iter().copied().chain(single).collect());
+        }
+        let mut network = json!({"jobs": jobs});
+        if !groups.is_empty() {
+            network["groups"] = json!(groups);
+        }
         if !self.kinds.is_empty() {
             network["github"] = self.kinds.keys().map(|kind| (kind.clone(), json!("local"))).collect::<Map<_, _>>().into();
         }
@@ -958,23 +1019,29 @@ impl Found {
             let small = crate::own_limits::Limits::small();
             parts.push(("native", json!({"cpus": small.cpus, "memory": small.memory >> 10, "disk": small.disk >> 10, "minutes": small.minutes})));
         }
-        // each part is one level deeper in the file than alone
-        let parts: Vec<String> = parts.into_iter().map(|(name, part)| format!("  {}: {}", json!(name), format!("{part:#}").replace('\n', "\n  "))).collect();
+        // each part is one level deeper in the file than alone; the build with the window would keep the names in the order in which they came
+        let text_of = |(name, mut part): (&str, Value)| {
+            part.sort_all_objects();
+            format!("  {}: {}", json!(name), format!("{part:#}").replace('\n', "\n  "))
+        };
+        let parts: Vec<String> = parts.into_iter().map(text_of).collect();
         format!("{{\n{}\n}}\n", parts.join(",\n"))
     }
 
     /// What a file does not have that the workflows need, a line for each.
     pub fn lacking(&self, file: &File) -> Vec<String> {
         let mut out: Vec<String> = self.unread.iter().chain(&self.fakes).cloned().collect();
-        let opens = |host: &str| {
-            file.asks.iter().any(|ask| match ask {
-                Ask::Open => true,
-                Ask::Allow { host: pattern, .. } => fits(pattern, host),
-                Ask::Redirect { from, .. } => from == host,
-                _ => false,
-            })
-        };
-        out.extend(self.hosts.iter().filter(|(host, _)| !opens(host)).map(|(host, why)| format!("network.allow lacks {}: {}", json!(host), some(why))));
+        for (of, job, hosts) in self.jobs() {
+            let who = Who::Job { file: of.to_string(), job: job.to_string() };
+            let opens = |host: &str| {
+                file.asks.iter().any(|ask| match ask {
+                    Ask::Open { who: of } => *of == who,
+                    Ask::Allow { who: of, host: pattern, .. } => *of == who && fits(pattern, host),
+                    Ask::Redirect { .. } | Ask::Github(_) | Ask::MayGo { .. } | Ask::From { .. } | Ask::InJob(_) | Ask::Deploy(_) | Ask::Branch(_) | Ask::Native(_) | Ask::CommitStatus | Ask::Environment(_) | Ask::Without { .. } => false,
+                })
+            };
+            out.extend(hosts.iter().filter(|(host, _)| !opens(host)).map(|(host, why)| format!("{} lacks {}: {}", who.entry(), json!(host), some(why))));
+        }
         // a job with such packages may run elsewhere; one that names its place there runs natively or with cold build folders
         if !file.asks.iter().any(|ask| matches!(ask, Ask::Native(_))) {
             out.extend(self.native.iter().filter(|needs| matches!(needs, NeedsNative::Place { .. })).map(|needs| format!("native is missing: {}", needs.told())));
@@ -1008,7 +1075,7 @@ impl Found {
                 Ask::Deploy(to) => {
                     own.insert(to.secret.clone());
                 }
-                Ask::Open | Ask::Allow { .. } | Ask::Redirect { .. } | Ask::Github(_) | Ask::Branch(_) | Ask::Native(_) | Ask::CommitStatus | Ask::Environment(_) | Ask::Without { .. } => {}
+                Ask::Open { .. } | Ask::Allow { .. } | Ask::Redirect { .. } | Ask::Github(_) | Ask::Branch(_) | Ask::Native(_) | Ask::CommitStatus | Ask::Environment(_) | Ask::Without { .. } => {}
             }
         }
         named.into_iter().filter(|name| !own.contains(name) && !used.contains(&name.to_ascii_uppercase())).collect()
@@ -1023,7 +1090,14 @@ impl Found {
                 out.extend(lines.into_iter().map(|line| format!("  {line}")));
             }
         };
-        part("hosts:", self.hosts.iter().map(|(host, why)| format!("{host}: {}", some(why))).collect());
+        let told = self.told();
+        part("jobs:", told.lines);
+        part("groups:", told.groups);
+        let mut why: Reasons = BTreeMap::new();
+        for (.., hosts) in self.jobs() {
+            hosts.iter().for_each(|(host, reasons)| why.entry(host.clone()).or_default().extend(reasons.iter().cloned()));
+        }
+        part("hosts:", why.iter().map(|(host, why)| format!("{host}: {}", some(why))).collect());
         let place = |goes: &Goes| if goes.is_held() { "stays in the job, without a network".to_string() } else if goes.hosts.is_empty() { "nowhere".to_string() } else { goes.hosts.iter().cloned().collect::<Vec<_>>().join(", ") };
         part("secrets:", self.secrets.iter().map(|(name, goes)| format!("{name}: {} ({})", place(goes), some(&goes.at))).collect());
         part("on the machine itself:", self.native.iter().map(NeedsNative::told).collect());
@@ -1059,8 +1133,16 @@ pub fn command(root: &Path, words: &[&str], confirm: &mut dyn FnMut(&str) -> Opt
         ["--yes"] => (false, true),
         _ => return Err("usage: azci config generate [--check | --yes]".to_string()),
     };
-    let file = azci_json::of(root)?;
     let found = read(root)?;
+    let file = match azci_json::of(root) {
+        Ok(file) => file,
+        // the file that is there says it in a way that is not read: the person sees how it is said, and changes the file
+        Err(why) if !check => {
+            crate::say(&format!("{}\n\n{}", found.sheet(), found.json()));
+            return Err(why);
+        }
+        Err(why) => return Err(why),
+    };
     if check || file.is_some() {
         let file = file.unwrap_or_default();
         let (lacking, unused) = (found.lacking(&file), found.unused(&file));

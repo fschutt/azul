@@ -10,13 +10,18 @@ use azlin_cbor::{decode, encode, IntMap, IntMapBuilder, Limits as Form, Value};
 use azlin_chain::VerifiedRestore;
 use azlin_known::{Read, Why};
 use azlin_seams::{Hash48, RestoreEpoch, SpaceId};
-use azlin_space_log::{FilesRoot, Remembered, ShownHead, Unknown};
+use azlin_space_log::{EntryRef, FilesRoot, Remembered, ShownHead, Unknown};
 use azlin_sync_node::{judge, judge_none, NoHead, Seen, Served, Standing, Version};
 
-use crate::head::At;
+use crate::head::{At, Ours, UnderWay};
 
 /// The number of this form of the note. Another number is not read.
 const FORM: u64 = 1;
+
+/// So many entries that were sent after the same one are kept, the newest. Each time before the next
+/// one was sent, a look has shown that the storage still stood where it was. So one that lies further
+/// back does not arrive any more.
+const MOST_TRIED: usize = 8;
 
 /// The note about one space.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -27,16 +32,39 @@ pub(crate) struct Memory {
     epoch: RestoreEpoch,
     /// A restore that this device has accepted, and whose loss the caller has not made good yet.
     open: Option<RestoreEpoch>,
-    /// The entry that this device tried last to make the head. It stands here before it is sent,
-    /// so a lost answer does not matter: a later look finds the entry in the history or does not.
-    tried: Option<Tried>,
+    /// What this device has sent. It stands here before it leaves, so a lost answer does not matter:
+    /// a later look finds the entry in the history or does not.
+    trying: Trying,
 }
 
-/// An entry of this device on its way, and the files that it stands for.
+/// The entries that this device tried to make the head after one and the same entry, the oldest first.
+///
+/// One is not enough. Example: Anna adds `2.txt`, and no answer comes. She deletes `1.txt`, the
+/// storage still shows the old head, and her second entry goes out. Now the first one arrives after
+/// all. A device that knew only of the second one would take its own work for that of somebody else,
+/// and would merge the two: `1.txt` would be back.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct Trying {
+    /// The entry before all of them. None: each is a first one of the space.
+    after: Option<EntryRef>,
+    entries: Vec<Tried>,
+}
+
+/// An entry of this device that was sent, and the files that it stands for.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Tried {
     pub(crate) entry: Remembered,
     pub(crate) root: FilesRoot,
+    pub(crate) told: Told,
+}
+
+/// What the caller has heard of an entry that was sent.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Told {
+    /// Nothing yet, or that nobody knows.
+    Nothing,
+    /// That the storage has it.
+    ItIsThere,
 }
 
 /// What is right about a head, measured against the note.
@@ -95,7 +123,7 @@ impl Memory {
             newest: None,
             epoch: Seen::fresh(restore, space).restore_epoch,
             open: None,
-            tried: None,
+            trying: Trying::default(),
         }
     }
 
@@ -112,15 +140,70 @@ impl Memory {
         self.open
     }
 
-    /// The entry that this device tried last to make the head.
-    pub(crate) const fn tried(&self) -> Option<&Tried> {
-        self.tried.as_ref()
+    /// The entries that this device tried to make the head after this one, the oldest first. Work
+    /// that began after another entry has nothing to do with them.
+    pub(crate) fn tried(&self, after: Option<&Remembered>) -> &[Tried] {
+        if self.trying.after.as_ref() == after.map(Remembered::entry) {
+            &self.trying.entries
+        } else {
+            &[]
+        }
     }
 
-    /// The note before this entry is sent.
-    pub(crate) fn trying(&self, tried: Tried) -> Memory {
+    /// The note when the caller hears that the storage has this entry.
+    pub(crate) fn told(&self, entry: &EntryRef) -> Memory {
+        let mut memory = self.clone();
+        for tried in &mut memory.trying.entries {
+            if tried.entry.entry() == entry {
+                tried.told = Told::ItIsThere;
+            }
+        }
+        memory
+    }
+
+    /// The note when the program says where its files stand. On another entry than the one after which
+    /// something was sent, or with nothing under way, it goes by none of what was sent any more. Should
+    /// one of those entries arrive later, it is like that of another device, and is merged.
+    pub(crate) fn settled(&self, ours: Option<&Ours>) -> Memory {
+        let trying = match self.under_way(ours) {
+            UnderWay::Maybe => self.trying.clone(),
+            UnderWay::Nothing => Trying::default(),
+        };
         Memory {
-            tried: Some(tried),
+            trying,
+            ..self.clone()
+        }
+    }
+
+    pub(crate) fn under_way(&self, ours: Option<&Ours>) -> UnderWay {
+        match ours {
+            Some(Ours::Unsent { after, .. }) if !self.tried(after.as_ref()).is_empty() => {
+                UnderWay::Maybe
+            }
+            Some(Ours::Unsent { .. } | Ours::At(_)) | None => UnderWay::Nothing,
+        }
+    }
+
+    /// Whether this entry was sent before.
+    pub(crate) fn has_tried(&self, entry: &EntryRef) -> bool {
+        let mut entries = self.trying.entries.iter();
+        entries.any(|tried| tried.entry.entry() == entry)
+    }
+
+    /// The note before this entry is sent. `after` is the one before it. Those that were sent after
+    /// another one are settled: the storage has gone on from there, or the caller would not have
+    /// this one.
+    pub(crate) fn trying(&self, after: Option<&Remembered>, tried: Tried) -> Memory {
+        let mut entries = self.tried(after).to_vec();
+        entries.retain(|it| it.entry.entry() != tried.entry.entry());
+        entries.push(tried);
+        let too_many = entries.len().saturating_sub(MOST_TRIED);
+        entries.drain(..too_many);
+        Memory {
+            trying: Trying {
+                after: after.map(|it| *it.entry()),
+                entries,
+            },
             ..self.clone()
         }
     }
@@ -139,7 +222,7 @@ impl Memory {
             newest,
             epoch: weighed.epoch,
             open: weighed.open,
-            tried: self.tried.clone(),
+            trying: self.trying.clone(),
         }
     }
 
@@ -229,10 +312,19 @@ impl Memory {
         if let Some(open) = self.open {
             map = map.put(5, Value::Uint(open.get()));
         }
-        if let Some(Tried { entry, root }) = &self.tried {
-            map = map
-                .put(7, Value::Bytes(entry.to_bytes()))
-                .put(8, Value::Bytes(root.as_bytes().to_vec()));
+        let Trying { after, entries } = &self.trying;
+        if !entries.is_empty() {
+            let entries = entries.iter().map(|Tried { entry, root, told }| {
+                Value::Array(vec![
+                    Value::Bytes(entry.to_bytes()),
+                    Value::Bytes(root.as_bytes().to_vec()),
+                    Value::Bool(*told == Told::ItIsThere),
+                ])
+            });
+            map = map.put(7, Value::Array(entries.collect()));
+        }
+        if let Some(after) = after {
+            map = map.put(8, Value::Bytes(after.to_head_value()));
         }
         let value = map.build().map_err(|_| Why::Unreadable)?;
         encode(&value, &Form::OBJECT).map_err(|_| Why::Unreadable)
@@ -267,19 +359,32 @@ impl Memory {
             (None, None, None) => None,
             _ => return None,
         };
-        let tried = match (map.opt_bytes(7).ok()?, map.opt_bytes_n(8).ok()?) {
-            (Some(entry), Some(root)) => Some(Tried {
-                entry: Remembered::from_bytes(entry).ok()?,
-                root: FilesRoot::from_bytes(root),
+        let tried = |value: &Value| match value.as_array()? {
+            [entry, root, told] => Some(Tried {
+                entry: Remembered::from_bytes(entry.as_bytes()?).ok()?,
+                root: FilesRoot::from_bytes(root.as_bytes()?.try_into().ok()?),
+                told: if told.as_bool()? {
+                    Told::ItIsThere
+                } else {
+                    Told::Nothing
+                },
             }),
-            (None, None) => None,
-            (Some(_), None) | (None, Some(_)) => return None,
+            _ => None,
+        };
+        let entries = map.opt_array(7).ok()?.unwrap_or_default();
+        let after = match map.opt_bytes(8).ok()? {
+            Some(after) => Some(EntryRef::from_head_value(after).ok()?),
+            None => None,
+        };
+        let trying = Trying {
+            after,
+            entries: entries.iter().map(tried).collect::<Option<_>>()?,
         };
         map.finish().ok()?.is_empty().then_some(Memory {
             newest,
             epoch,
             open,
-            tried,
+            trying,
         })
     }
 }

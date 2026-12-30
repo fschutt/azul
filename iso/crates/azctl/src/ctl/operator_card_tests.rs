@@ -89,22 +89,13 @@ fn a_card_of_the_dev_environment_is_a_test_card_and_one_in_the_clear_is_none() {
     }
 }
 
-/// The database hands back a card; only one this operator signed says anything about its keys or its number.
+/// The database hands back a card; only one this operator signed says anything about its words or its number.
 #[test]
-fn only_a_card_of_ones_own_carries_price_keys_over() {
+fn only_a_card_of_ones_own_is_read() {
     let keys = keys();
-    let (old, new) = (fixture::map_key(1), fixture::map_key(2));
-    let public = |key: &MapKey| key.public().to_string();
-    let first = card(&keys, &words(), 5, &price_keys(&old, None), &mut OsRng).unwrap();
+    let first = card(&keys, &words(), 5, &prices(), &mut OsRng).unwrap();
     let before = own_body(&keys, &first.text).expect("signed by this operator");
     assert_eq!(before["serial"], json!(5));
-    assert_eq!(
-        price_keys(&new, Some(&before)),
-        [(2, public(&new)), (1, public(&old))]
-    );
-    // The same generation again: this keychain's key, not the card's.
-    let other = MapKey::generate(1, fixture::root().id()).unwrap();
-    assert_eq!(price_keys(&other, Some(&before)), [(1, public(&other))]);
 
     let stranger = card(&super::tests::keys(), &words(), 9, &prices(), &mut OsRng).unwrap();
     assert!(own_body(&keys, &stranger.text).is_none());
@@ -113,7 +104,7 @@ fn only_a_card_of_ones_own_carries_price_keys_over() {
     assert!(own_body(&keys, &changed.to_string()).is_none() && own_body(&keys, "x").is_none());
 }
 
-/// A card with as many keys and hosts as it may name is one that an app reads; the oldest keys go when there are more.
+/// A card with as many keys and hosts as it may name is one that an app reads.
 #[test]
 fn the_longest_card_is_one_that_an_app_reads() {
     let keys = keys();
@@ -123,16 +114,13 @@ fn the_longest_card_is_one_that_an_app_reads() {
     words.hosts = (0..16)
         .map(|at| format!(".{}.nordlicht{at}.example", "s".repeat(63)))
         .collect();
-    let mut before = None;
-    for generation in 1..=5 {
-        let named = price_keys(&fixture::map_key(generation), before.as_ref());
-        assert_eq!(
-            named.len(),
-            usize::try_from(generation).unwrap().min(MAX_PRICE_KEYS)
-        );
-        assert_eq!(named[0].0, generation, "the newest first");
-        let doc = card(&keys, &words, i64::from(generation), &named, &mut OsRng).unwrap();
-        before = own_body(&keys, &doc.text);
-        assert!(before.is_some());
-    }
+    let named: Vec<(u32, String)> = (1..=3)
+        .map(|generation| {
+            let key = fixture::map_key(generation);
+            (generation, key.public().to_string())
+        })
+        .collect();
+    assert_eq!(named.len(), MAX_PRICE_KEYS);
+    let doc = card(&keys, &words, 1, &named, &mut OsRng).unwrap();
+    assert!(own_body(&keys, &doc.text).is_some());
 }

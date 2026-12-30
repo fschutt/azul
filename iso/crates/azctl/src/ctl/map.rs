@@ -13,9 +13,11 @@
 //! A control database that holds an older one, because somebody deleted rows or restored a backup,
 //! gets the newer ones back before anything new is published ([`look`]).
 //!
+//! A map that was not signed on this computer is shown before the next one is signed on top of it ([`unread()`]).
+//!
 //! The pure editing steps are functions over the draft, so the tests drive them without Turso.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::net::{IpAddr, SocketAddr};
 use std::path::PathBuf;
 
@@ -31,7 +33,7 @@ use azlin_proto::placement::map::{
 };
 use azlin_proto::placement::names::{LinkId, RootId};
 use azlin_proto::placement::rows;
-use azlin_proto::placement::sign::{self, MapKey, MapMemory, MapRow, MapTrust};
+use azlin_proto::placement::sign::{self, MapMemory, MapRow, MapTrust};
 use azlin_proto::units::Secs;
 use serde::{Deserialize, Serialize};
 
@@ -41,17 +43,22 @@ use super::config::config_dir;
 use super::control::Ctl;
 use super::env::Env;
 use super::out::{self, Action};
+use super::seen::Seen;
 use super::target::{Target, TargetKind, Targets};
 
 pub mod changes;
 pub mod keys;
 pub mod root;
+pub mod rotate;
+pub mod unread;
 
 pub use keys::{
-    key_doc, key_init, key_init_with, key_rotate, key_rotate_with, key_rows, key_text, map_key,
-    map_key_read, own_card, own_card_checked, own_root, own_trust, signing_key, Root,
+    key_doc, key_init, key_init_with, key_rotate_with, key_rows, key_text, map_key, map_key_read,
+    own_card, own_card_checked, own_root, own_trust, signing_key, Root,
 };
 pub use root::RootArgs;
+pub use rotate::{rotate, NotSignedHere};
+pub use unread::{unread, UnreadMap};
 
 pub const DEFAULT_CLUSTER: &str = "eu1";
 
@@ -400,23 +407,66 @@ pub fn drain_server(map: &mut ClusterMap, server: ServerId) -> anyhow::Result<us
     Ok(n)
 }
 
+/// Why [`remove_server`] leaves a server where it is.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum StaysIn {
+    NotInTheMap {
+        server: ServerId,
+    },
+    /// These disks take data in the published map: the shards on them need an epoch to move away first.
+    HoldsShards {
+        server: ServerId,
+        disks: Vec<DiskId>,
+    },
+    /// It is the only one that was chosen to vote. An empty list means that every server may vote, and the
+    /// group's keys are sealed to each one that may.
+    OnlyVoter {
+        server: ServerId,
+    },
+}
+
+impl From<StaysIn> for anyhow::Error {
+    fn from(why: StaysIn) -> anyhow::Error {
+        match why {
+            StaysIn::NotInTheMap { server } => {
+                out::err(out::NOT_FOUND, format!("no server {server} in the map"))
+            }
+            StaysIn::HoldsShards { server, disks } => out::err(
+                out::REFUSED,
+                format!(
+                    "server {server} still holds shards on disks {disks:?} in the published map: `server drain {server}`, `map apply`, wait for the moves, then remove (--force for a dead server)"
+                ),
+            ),
+            StaysIn::OnlyVoter { server } => out::err(
+                out::REFUSED,
+                format!(
+                    "server {server} is the only one that was chosen to vote, and without it every server could: `azctl map voters 1 --among <servers>` chooses others first"
+                ),
+            ),
+        }
+    }
+}
+
 /// `server remove`: the server's disks go `Out`. Without `force` only a server whose disks are
 /// already draining in the published map (so its shards had an epoch to move away) is taken:
 /// redundancy never drops by a removal. `force` is for a dead server whose shards are rebuilt.
+///
+/// # Errors
+/// Why the server stays; the map is as it was.
 pub fn remove_server(
     published: Option<&ClusterMap>,
     map: &mut ClusterMap,
     server: ServerId,
     force: bool,
-) -> anyhow::Result<usize> {
+) -> Result<usize, StaysIn> {
     if map.server(server).is_none() {
-        return Err(out::err(
-            out::NOT_FOUND,
-            format!("no server {server} in the map"),
-        ));
+        return Err(StaysIn::NotInTheMap { server });
+    }
+    if map.meta_eligible == [server] {
+        return Err(StaysIn::OnlyVoter { server });
     }
     if !force {
-        let still_in: Vec<DiskId> = published
+        let disks: Vec<DiskId> = published
             .map(|m| {
                 m.disks_of(server)
                     .filter(|k| k.state == DiskState::In)
@@ -424,13 +474,8 @@ pub fn remove_server(
                     .collect()
             })
             .unwrap_or_default();
-        if !still_in.is_empty() {
-            return Err(out::err(
-                out::REFUSED,
-                format!(
-                    "server {server} still holds shards on disks {still_in:?} in the published map: `server drain {server}`, `map apply`, wait for the moves, then remove (--force for a dead server)"
-                ),
-            ));
+        if !disks.is_empty() {
+            return Err(StaysIn::HoldsShards { server, disks });
         }
     }
     let mut n = 0;
@@ -450,6 +495,27 @@ pub fn remove_server(
     settle_voters(map);
     settle_seeds(map);
     Ok(n)
+}
+
+/// Puts `new` in the place of the lost server `old`, whose disks go out. When `old` was chosen to vote, `new`
+/// is chosen now. It joins before `old` goes, or five voters would become three on the way.
+///
+/// # Errors
+/// As [`put_server`]; `old` is not in the map.
+pub fn replace_server(
+    published: Option<&ClusterMap>,
+    map: &mut ClusterMap,
+    old: ServerId,
+    new: Server,
+) -> anyhow::Result<()> {
+    let id = new.id;
+    put_server(map, new)?;
+    if map.meta_eligible.contains(&old) && !map.meta_eligible.contains(&id) {
+        map.meta_eligible.push(id);
+        map.meta_eligible.sort_unstable();
+    }
+    remove_server(published, map, old, true)?;
+    Ok(())
 }
 
 /// What `server confirm` did with a server's reported disks.
@@ -1039,6 +1105,18 @@ fn judged(
     }
 }
 
+/// The names of the clusters that have a map: the ones in the database, and the ones this computer has seen a map of.
+///
+/// # Errors
+/// The database does not answer, or what this computer remembers cannot be read.
+pub async fn clusters(ctl: &Ctl) -> anyhow::Result<BTreeSet<String>> {
+    let sql = "select distinct cluster from cluster_maps";
+    let rows = ctl.client.query(sql, vec![]).await?;
+    let mut clusters: BTreeSet<String> = ctl.seen.read(Seen::maps)?.into_keys().collect();
+    clusters.extend(rows.iter().map(|r| r.str("cluster")));
+    Ok(clusters)
+}
+
 /// The newest published map of `cluster` with its row; none when there is none.
 ///
 /// # Errors
@@ -1455,6 +1533,8 @@ pub fn keep_record(env: &str, row: &MapRow) -> anyhow::Result<()> {
 /// no computer's record of it - the very hole the copy exists to close. A publish the database
 /// refused changed nothing, so the copy goes (what stood before it, a record of an epoch published
 /// earlier, comes back); one whose answer did not come may have been published, so its copy stays.
+///
+/// This computer remembers afterwards that the epoch was signed on it ([`unread()`]).
 pub async fn publish_keeping(ctl: &Ctl, env: &str, row: &MapRow) -> anyhow::Result<Option<String>> {
     let path = record_path(env, &row.cluster, row.epoch);
     // what stands in the record's place, to bring back when the publish is refused: no file is
@@ -1484,16 +1564,35 @@ pub async fn publish_keeping(ctl: &Ctl, env: &str, row: &MapRow) -> anyhow::Resu
         }
     };
     let kept = keep_record(env, row);
-    match publish_raw(ctl, row).await {
-        Ok(()) => Ok(kept.err().map(|e| {
-            format!(
-                "epoch {} was not kept in {}: {e:#}",
-                row.epoch,
-                records_dir(env).display()
-            )
-        })),
+    let published = publish_raw(ctl, row).await;
+    let refused = published
+        .as_ref()
+        .is_err_and(|e| !azlin_proto::outcome::MayHaveApplied::may_have_applied(e));
+    let remembered = if refused {
+        Ok(())
+    } else {
+        ctl.seen.change(|seen| seen.signed_map(row)).await
+    };
+    match published {
+        Ok(()) => {
+            let kept = kept.err().map(|e| {
+                format!(
+                    "epoch {} was not kept in {}: {e:#}",
+                    row.epoch,
+                    records_dir(env).display()
+                )
+            });
+            let remembered = remembered.err().map(|e| {
+                format!(
+                    "this computer did not remember that it signed epoch {}, and will ask about it: {e:#}",
+                    row.epoch
+                )
+            });
+            let warnings: Vec<String> = kept.into_iter().chain(remembered).collect();
+            Ok((!warnings.is_empty()).then(|| warnings.join("; ")))
+        }
         Err(e) => {
-            if kept.is_ok() && !azlin_proto::outcome::MayHaveApplied::may_have_applied(&e) {
+            if kept.is_ok() && refused {
                 match previous {
                     Some(bytes) => {
                         let _ = super::config::write_private(&path, &bytes);
@@ -1506,53 +1605,6 @@ pub async fn publish_keeping(ctl: &Ctl, env: &str, row: &MapRow) -> anyhow::Resu
             Err(refused_publish(row, &e))
         }
     }
-}
-
-/// What a map key rotation did: the new key, the epoch signed again with it (none: no map was
-/// published yet) and, when that epoch could not be kept on this computer, why.
-pub struct Rotated {
-    pub key: MapKey,
-    pub epoch: Option<u64>,
-    pub warning: Option<String>,
-}
-
-/// The work of `map key rotate` (the command and the setup window): the new generation, which the root
-/// key vouches for, and the published map of `cluster` signed again with it as its next epoch,
-/// published and kept on this computer like the epochs `map apply` publishes. Both callers held a
-/// copy of this, and neither kept the epoch (REVIEW28 WO-9).
-pub async fn rotate_and_resign(
-    ctl: &Ctl,
-    env: &str,
-    cluster: &str,
-    root: Root<'_>,
-) -> anyhow::Result<Rotated> {
-    // without a map key in the keychain the root key says whose map is good; it is opened once
-    let opened = match (&root, own_card(env)) {
-        (Root::File(file), None) => Some(root::open(file)?),
-        (Root::Open(_) | Root::NotNamed, _) | (Root::File(_), Some(_)) => None,
-    };
-    let root = opened.as_ref().map_or(root, Root::Open);
-    let known = match root {
-        Root::Open(key) => Some(key.id()),
-        Root::NotNamed | Root::File(_) => None,
-    };
-    let was = found(cluster, look_by(ctl, env, cluster, known).await?)?;
-    let key = key_rotate_with(ctl, env, root).await?;
-    let (epoch, warning) = match was {
-        Some((_, m)) => {
-            let row = key
-                .sign(&m.successor(now()))
-                .map_err(|e| out::err(out::REFUSED, e.to_string()))?;
-            let warning = publish_keeping(ctl, env, &row).await?;
-            (Some(row.epoch), warning)
-        }
-        None => (None, None),
-    };
-    Ok(Rotated {
-        key,
-        epoch,
-        warning,
-    })
 }
 
 /// The epoch of `cluster` this computer kept, if it has it.
@@ -1594,18 +1646,38 @@ pub fn newest_kept(env: &str, cluster: &str) -> anyhow::Result<Option<u64>> {
     Ok(newest)
 }
 
-/// The copies on this computer that lead from epoch `have` to `theirs`, oldest first; else the numbers
-/// of the epochs that are missing. `copy` gives a copy whose signature holds, with its map.
+/// The most epochs that are looked for on this computer at once. An operator signs a few in a week, and the
+/// number to reach comes from a heartbeat, which nobody signs: a server that says 9,000,000,000,000,000,000
+/// would keep this computer busy for years.
+const LOST_AT_MOST: u64 = 1_000;
+
+/// Why the copies of this computer do not lead back to the epoch that is held elsewhere.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum NoWayBack {
+    /// It has no good copy of these epochs, lowest first.
+    Missing(Vec<u64>),
+    /// More epochs than an operator signs lie between the two ([`LOST_AT_MOST`]).
+    TooFar,
+}
+
+/// The copies on this computer that lead from epoch `have` to `theirs`, oldest first. `copy` gives a copy
+/// whose signature holds, with its map.
 ///
 /// Each one must be the one that the next names as the one before it, and the newest must be the one
 /// this computer remembers (`held`). A publish that lost a race left a copy of a map that no server
 /// has, and that one would split the cluster's history.
+///
+/// # Errors
+/// Copies are missing, or the two epochs are too far apart to be looked for.
 pub fn way_back(
     have: u64,
     theirs: u64,
     held: Option<&MapMemory>,
     copy: impl Fn(u64) -> Option<(MapRow, ClusterMap)>,
-) -> Result<Vec<MapRow>, Vec<u64>> {
+) -> Result<Vec<MapRow>, NoWayBack> {
+    if theirs.saturating_sub(have) > LOST_AT_MOST {
+        return Err(NoWayBack::TooFar);
+    }
     let mut wanted = held.filter(|h| h.epoch == theirs).map(|h| h.hash);
     let mut rows = Vec::new();
     let mut missing = Vec::new();
@@ -1629,30 +1701,45 @@ pub fn way_back(
     if missing.is_empty() {
         Ok(rows)
     } else {
-        Err(missing)
+        Err(NoWayBack::Missing(missing))
     }
 }
 
+/// Who holds a newer epoch than the control database.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Holder {
+    /// This computer, in a copy or in its memory.
+    ThisComputer,
+    /// The server with this number, as its heartbeat says.
+    Server(i64),
+}
+
+/// An epoch, and who holds it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct HeldEpoch {
+    pub epoch: u64,
+    pub by: Holder,
+}
+
 /// The newest map epoch a live server reports holding (its heartbeat's `map_epoch`, fresh within
-/// [`SETTLED_FRESH`] by the control database's clock): among `servers` when given, else every
-/// node's. None when none does.
-pub async fn servers_epoch(ctl: &Ctl, servers: Option<&[i64]>) -> anyhow::Result<Option<u64>> {
+/// [`SETTLED_FRESH`] by the control database's clock), among `servers`. None when none does.
+pub async fn servers_epoch(ctl: &Ctl, servers: &[i64]) -> anyhow::Result<Option<HeldEpoch>> {
     let rows = ctl.rows(&heartbeats_sql(), vec![]).await?;
     Ok(rows
         .iter()
-        .filter(|r| {
-            servers.is_none_or(|ids| {
-                r.get("node_id")
-                    .and_then(|v| v.parse::<i64>().ok())
-                    .is_some_and(|id| ids.contains(&id))
+        .filter(|r| heard_recently(r, SETTLED_FRESH))
+        .filter_map(|r| {
+            let server = r.get("node_id")?.parse::<i64>().ok()?;
+            let epoch = r.get("map_epoch")?.parse::<u64>().ok()?;
+            servers.contains(&server).then_some(HeldEpoch {
+                epoch,
+                by: Holder::Server(server),
             })
         })
-        .filter(|r| heard_recently(r, SETTLED_FRESH))
-        .filter_map(|r| r.get("map_epoch").and_then(|v| v.parse::<u64>().ok()))
-        .max())
+        .max_by_key(|held| held.epoch))
 }
 
-/// The servers hold epochs of `cluster` up to `theirs` that the database lacks (it holds `have`):
+/// The servers hold epochs of `cluster` up to `newer` that the database lacks (it holds `have`):
 /// it was restored from an export made before they were applied. A new epoch on `have` would fork
 /// from what the servers hold, and they refuse a fork. The epochs this computer kept are published
 /// again, oldest first, each verified with the map key's trust, when it kept every one; else
@@ -1662,8 +1749,9 @@ async fn servers_ahead(
     env: &str,
     cluster: &str,
     have: u64,
-    theirs: u64,
+    newer: HeldEpoch,
 ) -> anyhow::Error {
+    let theirs = newer.epoch;
     let trust = match own_trust(ctl, env).await {
         Ok(t) => t,
         Err(e) => return e,
@@ -1680,13 +1768,25 @@ async fn servers_ahead(
     };
     let kept = match way_back(have, theirs, held.as_ref(), copy) {
         Ok(kept) => kept,
-        Err(missing) => {
+        Err(NoWayBack::TooFar) => {
             return out::err(
                 out::REFUSED,
                 format!(
-                    "the servers hold map epoch {theirs} (or this computer has seen it), the control database only {have}: rows were deleted from it, or it was restored from an export made before epochs {}..={theirs} were applied, and a new epoch on {have} would fork from the servers' (they refuse it). This computer has not kept epochs {missing:?} ({}): run `azctl map apply` on the computer that applied them (it keeps them there), or restore an export made after epoch {theirs} was applied; the servers serve on with epoch {theirs} meanwhile",
+                    "{} map epoch {theirs}, the control database only {have}: no operator signs that many epochs. {}",
+                    holds(newer.by),
+                    not_true(newer.by)
+                ),
+            )
+        }
+        Err(NoWayBack::Missing(missing)) => {
+            return out::err(
+                out::REFUSED,
+                format!(
+                    "{} map epoch {theirs}, the control database only {have}: rows were deleted from it, or it was restored from an export made before epochs {}..={theirs} were applied, and a new epoch on {have} would fork from the servers' (they refuse it). This computer has not kept epochs {missing:?} ({}): run `azctl map apply` on the computer that applied them (it keeps them there), or restore an export made after epoch {theirs} was applied; the servers serve on with epoch {theirs} meanwhile. {}",
+                    holds(newer.by),
                     have + 1,
-                    records_dir(env).display()
+                    records_dir(env).display(),
+                    not_true(newer.by)
                 ),
             )
         }
@@ -1703,6 +1803,24 @@ async fn servers_ahead(
             have + 1
         ),
     )
+}
+
+fn holds(by: Holder) -> String {
+    match by {
+        Holder::ThisComputer => "this computer has seen".to_string(),
+        Holder::Server(id) => format!("server {id} says that it holds"),
+    }
+}
+
+/// What to do when the holder is wrong. A heartbeat is not signed, so one server that somebody else runs
+/// could hold up every change of the map, its own removal too.
+fn not_true(by: Holder) -> String {
+    match by {
+        Holder::ThisComputer => "Restore a newer export of the control database".to_string(),
+        Holder::Server(id) => format!(
+            "If that is not true, remove the server: `azctl server remove {id} --force`, then `azctl map apply`. A server that the draft removes is not asked"
+        ),
+    }
 }
 
 /// `--dev-skip-burnin` is for the dev environment's process-mode disks only: refused for any
@@ -1740,7 +1858,8 @@ pub fn same_as_planned(planned: Option<&str>, now: &str, what: &str) -> anyhow::
 }
 
 /// `map apply`: the plan, then (with --yes) the signature and the insert. `planned`: the
-/// [`draft_hash`] the confirmed preview showed; another draft is refused.
+/// [`draft_hash`] the confirmed preview showed; another draft is refused. The draft names the published map
+/// that it builds on, so the hash also says that the person has read what that map changes ([`unread()`]).
 #[allow(clippy::too_many_arguments)]
 pub async fn apply(
     ctl: &Ctl,
@@ -1758,19 +1877,27 @@ pub async fn apply(
         Published::NoMap => None,
         Published::Map(both) => Some(both.1),
         Published::Lost { have, seen } => {
-            return Err(servers_ahead(ctl, env, cluster, have, seen).await)
+            let newer = HeldEpoch {
+                epoch: seen,
+                by: Holder::ThisComputer,
+            };
+            return Err(servers_ahead(ctl, env, cluster, have, newer).await);
         }
     };
     let mut d = draft_on(ctl, env, cluster, published.as_ref()).await?;
     let fingerprint = draft_hash(&d);
     same_as_planned(planned, &fingerprint, "the draft")?;
     let have = published.as_ref().map(|m| m.epoch).unwrap_or(0);
-    let servers: Option<Vec<i64>> = published
-        .as_ref()
-        .map(|m| m.servers.iter().map(|s| i64::from(s.id)).collect());
-    let held = servers_epoch(ctl, servers.as_deref()).await?;
-    if let Some(theirs) = held.max(newest_kept(env, cluster)?).filter(|t| *t > have) {
-        return Err(servers_ahead(ctl, env, cluster, have, theirs).await);
+    // the servers that the draft keeps: one that says what is not true can be removed
+    let servers: Vec<i64> = d.map.members().map(|s| i64::from(s.id)).collect();
+    let kept = newest_kept(env, cluster)?.map(|epoch| HeldEpoch {
+        epoch,
+        by: Holder::ThisComputer,
+    });
+    let held = servers_epoch(ctl, &servers).await?;
+    let newest = held.into_iter().chain(kept).max_by_key(|held| held.epoch);
+    if let Some(newer) = newest.filter(|held| held.epoch > have) {
+        return Err(servers_ahead(ctl, env, cluster, have, newer).await);
     }
     if d.base_epoch != published.as_ref().map(|m| m.epoch).unwrap_or(0) {
         return Err(out::err(
@@ -1779,6 +1906,20 @@ pub async fn apply(
                 "the draft builds on epoch {}, but epoch {} is published now: `azctl map draft --discard` and redo the changes",
                 d.base_epoch,
                 published.as_ref().map(|m| m.epoch).unwrap_or(0)
+            ),
+        ));
+    }
+    let from_elsewhere = match &published {
+        Some(map) => unread(ctl, env, map)?.map(|unread| unread.lines()),
+        None => None,
+    };
+    let from_elsewhere = from_elsewhere.unwrap_or_default();
+    if yes && !dry_run && planned.is_none() && !from_elsewhere.is_empty() {
+        return Err(out::err(
+            out::REFUSED,
+            format!(
+                "nobody has said here that this is right, and the new epoch would sign it as well:\n{}\n`azctl map apply --dry-run` prints a draft_hash; `--draft-hash HASH --yes` says that you have read it",
+                from_elsewhere.join("\n")
             ),
         ));
     }
@@ -1800,6 +1941,7 @@ pub async fn apply(
     if !(dev_skip_burnin && Env::of(env).is_dev()) {
         plan.warnings.extend(waits);
     }
+    plan.warnings.extend(from_elsewhere.iter().cloned());
     if dev_skip_burnin {
         plan.warnings
             .push("dev: the burn-in gate is skipped".to_string());
@@ -1863,6 +2005,11 @@ pub async fn apply(
     }
     if dry_run {
         return Ok(a);
+    }
+    if !yes {
+        for line in &from_elsewhere {
+            say!("{line}");
+        }
     }
     if !super::config::confirm(&format!("sign and publish epoch {}?", d.map.epoch), yes)? {
         return Err(out::err(out::REFUSED, "cancelled"));

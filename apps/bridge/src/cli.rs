@@ -691,13 +691,19 @@ pub enum Device {
 /// What the bridge is to `drive`. The token server and the drive are asked: a device that was taken out, or has no key, is
 /// none, whatever its own folder says.
 pub fn device_of(options: &Options, drive: &str) -> Device {
-    match ask_device(options, drive) {
+    device_at(options, drive, endpoints(options).0)
+}
+
+/// [`device_of`], asked at `token_url`. The bridge that people install asks Azlin's server, whatever its options say, so a
+/// test names its own server here and does not send its tokens over the network.
+fn device_at(options: &Options, drive: &str, token_url: Option<String>) -> Device {
+    match ask_device(options, drive, token_url) {
         Ok(device) => device,
         Err(why) => Device::NotKnown(why),
     }
 }
 
-fn ask_device(options: &Options, drive: &str) -> Result<Device, String> {
+fn ask_device(options: &Options, drive: &str, token_url: Option<String>) -> Result<Device, String> {
     let Opened { state_dir, secrets, .. } = open_state(options)?;
     let file = AccountFile::load(&state_dir.account_file()).map_err(|e| e.to_string())?;
     match file.get(None) {
@@ -705,7 +711,7 @@ fn ask_device(options: &Options, drive: &str) -> Result<Device, String> {
         Some(record) if record.id != drive => return Ok(Device::OfAnother(record.id.clone())),
         Some(_) => {}
     }
-    let token_url = endpoints(options).0.ok_or("no token server")?;
+    let token_url = token_url.ok_or("no token server")?;
     let transports = transports(&root_certs(options)?);
     let mut account = Account::open(&state_dir, &token_url, transports, Some(drive)).map_err(|e| e.to_string())?;
     match account.refresh() {
@@ -882,9 +888,14 @@ fn forget_files(state: &Path, drive: &str) {
 ///
 /// The step that failed, as a sentence. What was done before it stays, and a next run goes on from it.
 pub fn set_up(options: &Options, code: Option<&JoinCode>, by_device: ByDevice<'_>) -> Result<(), String> {
+    set_up_at(options, code, by_device, endpoints(options).0)
+}
+
+/// [`set_up`], with the code spent at `token_url` ([`device_at`] says why a test names it).
+fn set_up_at(options: &Options, code: Option<&JoinCode>, by_device: ByDevice<'_>, token_url: Option<String>) -> Result<(), String> {
     let Opened { state, state_dir, choice, secrets } = open_state(options)?;
     let _lock = lock_drives(&state_dir)?;
-    let token_url = endpoints(options).0.ok_or("no token server")?;
+    let token_url = token_url.ok_or("no token server")?;
     let load = || AccountFile::load(&state_dir.account_file()).map_err(|e| e.to_string());
     let drive_before = load()?.get(None).map(|record| record.id.clone());
     // One that serves ends first: it has the settings of before, writes into the folder of the account of before, and

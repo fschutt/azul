@@ -24,6 +24,7 @@ use std::{
     time::Duration,
 };
 
+use azlin_foreign_folder::incoming::Stays;
 use azul_crypto::hash::Blake3Hasher;
 use serde::{Deserialize, Serialize};
 
@@ -36,7 +37,9 @@ use crate::{
     limits::Limit,
     local::{beneath_error, source_bits},
     multipart::{in_parallel, STALE_AFTER_SECS},
-    quarantine, ByteRange, Drive, DriveError, ObjectInfo, Precondition,
+    quarantine,
+    xfer::repositories::{can_come, can_come_into},
+    ByteRange, Drive, DriveError, ObjectInfo, Precondition,
 };
 
 /// What the look at the disk's room before a big download begins does when the disk cannot say
@@ -508,6 +511,26 @@ fn same_version(before: &ObjectInfo, now: &ObjectInfo) -> bool {
 struct Guarded<'a> {
     expect: Expect,
     last_look: Option<Look<'a>>,
+    place: Place,
+}
+
+/// Whose folder a download goes into.
+#[derive(Clone, Copy)]
+enum Place {
+    /// One of ours, for example the one in which the sync keeps a file until it has all of it. The caller asks before it takes the file from there.
+    Ours,
+    /// One that the person uses. A git repository can lie there, and git starts the programs that its settings name.
+    OfThePerson,
+}
+
+impl Place {
+    /// Asked right before the file gets the name `name` in the open `folder`: the sync can have brought the rest of a repository while the file came.
+    fn takes(self, folder: &Dir, name: &str) -> Result<(), DriveError> {
+        match self {
+            Place::Ours => Ok(()),
+            Place::OfThePerson => can_come_into(folder, name).map_err(|why| DriveError::Unsupported(why.to_string())),
+        }
+    }
 }
 
 /// Fetches the ranges of `info`'s object into its hidden file next to `dest` - the ones a
@@ -548,6 +571,7 @@ pub(crate) fn download_ranges_probed(
     let guard = Guarded {
         expect,
         last_look: None,
+        place: Place::Ours,
     };
     download_ranges_checked(drive, info, dest, chunk, guard, ctl, probe)
 }
@@ -567,7 +591,7 @@ fn download_ranges_checked(
     ctl: &dyn Ctl,
     probe: &(dyn durable::Probe + Sync),
 ) -> Result<u64, DriveError> {
-    let Guarded { expect, last_look } = guard;
+    let Guarded { expect, last_look, place } = guard;
     let key = info.key.as_str();
     let size = info.size;
     let (partial, state_path) = partial_paths(dest);
@@ -704,6 +728,14 @@ fn download_ranges_checked(
     if let Some(look) = last_look {
         look()?;
     }
+    if let Err(why) = place.takes(&folder, &dest_name) {
+        // The next copy asks before it begins, so nobody would go on with this part.
+        // drop: a part that cannot be removed goes when a later copy cleans the folder
+        let _ = folder.unlink(&partial_name);
+        // drop: it goes with the part
+        let _ = fs::remove_file(&state_path);
+        return Err(why);
+    }
     let blob = Blob {
         dir: &folder,
         name: &partial_name,
@@ -767,7 +799,7 @@ pub fn download_with_ctl(
 
 /// [`download_with_ctl`] that puts the file in place only if the name still holds what `expect`
 /// says ([`copy_object_guarded`]): a download that was resumed, or that took minutes, does not
-/// replace a file made meanwhile.
+/// replace a file made meanwhile. It is for a folder of ours: nobody asks here whether git would read the file, as [`copy_object_guarded`] does.
 pub fn download_guarded(
     drive: &dyn Drive,
     key: &str,
@@ -780,6 +812,7 @@ pub fn download_guarded(
     let guard = Guarded {
         expect,
         last_look: None,
+        place: Place::Ours,
     };
     download_looked(drive, key, size, dest, chunk, guard, ctl)
 }
@@ -795,7 +828,7 @@ fn download_looked(
     guard: Guarded<'_>,
     ctl: &dyn Ctl,
 ) -> Result<u64, DriveError> {
-    let Guarded { expect, last_look } = guard;
+    let Guarded { expect, last_look, place } = guard;
     stop_if_asked(ctl)?;
     let chunk = chunk.max(1);
     let mut info = None;
@@ -820,6 +853,7 @@ fn download_looked(
                 if let Some(look) = last_look {
                     look()?;
                 }
+                place.takes(&folder, &name)?;
                 durable::publish(
                     &folder,
                     &name,
@@ -943,6 +977,45 @@ impl Read for EndLook<'_> {
             }
         }
         Ok(n)
+    }
+}
+
+/// Why [`put_new`] wrote nothing.
+#[derive(Debug)]
+pub enum NotPut {
+    /// git would read it as a setting of a repository, or it makes one of a folder that has such settings.
+    Git,
+    Drive(DriveError),
+}
+
+/// Writes a file that somebody else made, for example one of an export, under a name that is free. When the drive is a folder on this computer, git could read
+/// the file there. So [`can_come`] is asked before the first byte is written, and again after the last one, right before the file gets its name.
+///
+/// # Errors
+///
+/// [`NotPut`]: nothing has the name `key` because of this call.
+pub fn put_new(drive: &dyn Drive, key: &str, body: &mut dyn Read) -> Result<(), NotPut> {
+    let Some(path) = drive.local_path(key) else {
+        return drive.put_from_if(key, body, &Precondition::Absent).map(|_| ()).map_err(NotPut::Drive);
+    };
+    let ask = || {
+        can_come(&path).map_err(|why| match why {
+            Stays::Unreadable(why) => NotPut::Drive(DriveError::Io(why)),
+            Stays::Settings | Stays::Content | Stays::Link | Stays::Moved | Stays::LiesHere(_) => NotPut::Git,
+        })
+    };
+    ask()?;
+    let refused = Mutex::new(None);
+    let look = || {
+        ask().map_err(|why| {
+            *refused.lock().unwrap_or_else(PoisonError::into_inner) = Some(why);
+            DriveError::Unsupported(String::from("git would read it"))
+        })
+    };
+    let put = drive.put_from_if(key, &mut EndLook::new(body, Some(&look)), &Precondition::Absent);
+    match refused.into_inner().unwrap_or_else(PoisonError::into_inner) {
+        Some(why) => Err(why),
+        None => put.map(|_| ()).map_err(NotPut::Drive),
     }
 }
 
@@ -1125,7 +1198,7 @@ pub fn copy_object_when(
             copy_file(&from, &to, expect, last_look, ctl)
         }
         (None, Some(to)) => {
-            let guard = Guarded { expect, last_look };
+            let guard = Guarded { expect, last_look, place: Place::OfThePerson };
             let len = download_looked(source, key, size, &to, CHUNK, guard, ctl)?;
             // A file that came down from a drive carries the system's "downloaded from elsewhere"
             // mark, so the system looks at an `.exe`, a script or a shortcut of a shared drive

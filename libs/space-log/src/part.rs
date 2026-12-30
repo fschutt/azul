@@ -6,10 +6,19 @@
 //! entry before Bob's. The files of that entry are the ground on which the two are brought together: Bob's change is left out,
 //! `contract.pdf` is there again, and what the person has written on this computer meanwhile is offered to the storage.
 //!
+//! **A false entry does not explain that good ones are gone.** Example: Anna's entries 101 and 102 count, and this computer has them. Bob, who
+//! was taken out, and the server give it an entry 103 of his. Then the server shows 100 again to everybody. The 103 falls with the new key.
+//! That Anna's two are gone is said all the same: [`Ours::CountUpTo`].
+//!
+//! **Nor does it say what both have.** Bob's entry names an earlier one, and that can be one of the storage that this computer has never
+//! seen. The same goes for the list of a checkpoint, which has the word of its author and nothing else. So such an entry is the common one
+//! only when this computer has read none before it that the storage does not have. Otherwise the search goes on to one that the computer
+//! has read itself.
+//!
 //! In a shared folder two entries can follow the same one. There this is the base of an ordinary merge.
 //!
-//! **After an announced restore** the two part at the entry to which the storage was set back. The entries of this device after it were
-//! lost there. It does not read them for this: a computer that came into the space late has only the last one.
+//! **After an announced restore** the entries of this device can be gone from the storage, so it cannot read its way back. It has noted their
+//! hashes ([`crate::Remembered`]). The common entry is the newest one in the storage's history whose hash is in the note.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -18,12 +27,14 @@ use azlin_seams::{Hash48, RestoreEpoch};
 
 use crate::body::Kind;
 use crate::check::{
-    check_named, counts_in_no_history, history_is_named, read_ours, Checked, Claim, NotTaken,
-    Refusal, Unknown,
+    check_named, counts_in_no_history, history_is_named, read_ours, still_counts, Checked, Claim,
+    NotTaken, Refusal, Unknown,
 };
+use crate::cuts::Cuts;
 use crate::guests::GuestPlaces;
-use crate::names::{EntryNumber, EntryRef, LogPoint};
-use crate::space::{Cut, Place, Space};
+use crate::history::History;
+use crate::names::{EntryRef, LogPoint};
+use crate::space::{Place, Space};
 use crate::walk::{named_by, Entries, Facts, Link, Remembered, Step, MOST_OPENED};
 
 /// Where two histories part.
@@ -41,7 +52,16 @@ pub enum Ours {
     /// They all count. In a shared folder two people have written at the same time. On a storage that takes one entry after the other the
     /// server has shown two histories, and the person has to know.
     Count,
-    /// One of them does not count any more, for this reason.
+    /// Some of them count, up to this one, and nothing says why the storage does not have them. That is the same as [`Ours::Count`]. The
+    /// others do not count any more: they are false, or were built on a false one.
+    CountUpTo {
+        /// The newest one that counts.
+        last: LogPoint,
+        /// Why the others do not. In a shared folder nobody may build on one of those.
+        why: Refusal,
+    },
+    /// None of them counts any more. The oldest one is false for this reason, and the others were built on it. Or a new key names an entry of
+    /// the storage's history that lies beside them. So nothing good is missing in the storage.
     Fell(Refusal),
     /// The storage lost them with a restore that was announced with the signature that counts, and its history goes on from the entry that
     /// the restore names. The program offers again what this device has. Among it can be a change of somebody who may not write any more:
@@ -49,7 +69,34 @@ pub enum Ours {
     Lost {
         /// The number of the restore.
         epoch: RestoreEpoch,
+        /// Whether that goes for files that are gone here as well.
+        deletions: Deletions,
     },
+    /// The storage was set back with such a restore, and this device stood on another history already before that: the copy has entries that
+    /// the device never came past. A server has shown it something else than the others. What the operator has signed is the true history.
+    ///
+    /// The program goes on from the common entry and tells the person. **It offers no deletion** ([`Deletions::NotOffered`]). What was added
+    /// and changed here the person sees before it is offered, as with [`Ours::Lost`].
+    OnAnotherHistory {
+        /// The number of the restore.
+        epoch: RestoreEpoch,
+        /// The entry to which it set the storage back.
+        set_back_to: LogPoint,
+    },
+}
+
+/// Whether a file that the common entry has, that is still in the storage and that is gone on this device is offered for deletion there.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Deletions {
+    /// Yes: the common entry is the last one of the copy, so the storage has nothing before it that this device does not know.
+    Offered,
+    /// No, the file comes back on this device. The common entry can be older than the last one that both had, because the note of the device
+    /// has a gap there or the entry was deleted.
+    ///
+    /// Example: entry 80 has `list.txt`, somebody deletes it with entry 88, and the copy ends with 90. After the restore somebody adds a new
+    /// `list.txt`. A device that was at 97 finds 80 as the common entry. By that it had the file and has it no more, and it would delete the
+    /// new one for everybody. A file that comes back costs little.
+    NotOffered,
 }
 
 /// Looks for the newest entry that the history of this device and that of the storage have in common.
@@ -84,7 +131,28 @@ struct Wanted {
     theirs: bool,
     /// What the later entries of the storage's history say about it.
     links: Vec<Link>,
-    ours: bool,
+    ours: HadIt,
+}
+
+/// Whether this device came past an entry.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum HadIt {
+    /// Nothing says so.
+    No,
+    /// That is the word of somebody else: an entry that does not count names it as the one before, or it is only in the list of a
+    /// checkpoint. Whoever made that can have named any entry.
+    IsSaid,
+    /// This device has read it, or an entry that counts was built on it.
+    Yes,
+}
+
+/// An entry that only this device has.
+struct OnlyOurs {
+    point: LogPoint,
+    /// The hashes of the entries directly before it.
+    before: Vec<Hash48>,
+    /// Whether it counts, without a look at the ones before it.
+    counts: Result<(), Refusal>,
 }
 
 /// The two ways back, one entry after the other. It asks for entries as [`crate::Walk`] does.
@@ -95,21 +163,20 @@ pub struct Parting<'a> {
     asked: Option<Wanted>,
     /// Every entry of the storage's history that was read or stands in the list of one of its checkpoints.
     theirs: BTreeSet<Hash48>,
-    /// Those of them that were read, the newest first.
+    /// Those of them that were read, the newest first, without what only stands in such a list.
     way: Vec<Checked>,
-    /// The places of guests that this device has noted.
-    guests: GuestPlaces,
-    /// The last entry of this device, and its restore epoch.
-    newest_of_ours: (LogPoint, RestoreEpoch),
-    /// The restores that may have taken it away.
-    set_back: Vec<Cut>,
+    /// The note of this device about its last entry.
+    note: Remembered,
+    /// The restores after this entry, as long as one of them can be the reason why the storage does not have it.
+    cuts: Cuts,
     /// The last entry of this device while it is not known whether one of them has.
     aside: Option<Wanted>,
-    /// The restore that has.
+    /// The restore that is.
     lost: Option<RestoreEpoch>,
-    /// The lowest number that was read of the entries that only this device has.
-    only_ours: Option<EntryNumber>,
-    ours_fell: Option<Refusal>,
+    /// The newest entry of the storage's history that this device is only said to have come past.
+    said: Option<Checked>,
+    /// The entries that were read and that only this device has, the newest first.
+    only_ours: Vec<OnlyOurs>,
     read: usize,
     answer: Option<Result<Part, NotTaken>>,
 }
@@ -125,21 +192,30 @@ impl<'a> Parting<'a> {
             asked: None,
             theirs: BTreeSet::new(),
             way: Vec::new(),
-            guests: ours.guests.clone(),
-            newest_of_ours: (ours.entry().point, ours.restore_epoch),
-            set_back: space
-                .set_back_behind(&ours.entry().point, ours.restore_epoch)
-                .collect(),
+            note: ours.clone(),
+            cuts: Cuts::after(&space, ours.entry().point, ours.restore_epoch),
             aside: None,
             lost: None,
-            only_ours: None,
-            ours_fell: None,
+            said: None,
+            only_ours: Vec::new(),
             read: 0,
             answer: None,
         };
-        parting.wanted(*ours.entry()).ours = true;
+        parting.want_ours();
         parting.wanted(*theirs.entry()).theirs = true;
         parting
+    }
+
+    /// The entries of this device: the last one, and all those of its note that can be fetched. The way back from the last one can lead past
+    /// some of them, when that one is false.
+    ///
+    /// Example: Bob makes a checkpoint. Its list has Anna's entry 102, so this computer takes it. The entry before it is another 102, which
+    /// is his.
+    fn want_ours(&mut self) {
+        self.wanted(self.note.entry).ours = HadIt::Yes;
+        for entry in self.note.history.read().collect::<Vec<_>>() {
+            self.wanted(entry).ours = HadIt::Yes;
+        }
     }
 
     /// What it needs next. Until [`Parting::give`] is called the answer stays the same.
@@ -169,57 +245,99 @@ impl<'a> Parting<'a> {
 
     /// The entry with the highest number of those that are still to be read.
     ///
-    /// Everything of the storage's history with a higher number was read before the last entry of this device has its turn. When that one is
-    /// not in there, and a restore may have taken it away, it waits: the history has to show first that it goes on from the copy.
+    /// Everything of the storage's history with a higher number was read before an entry of this device has its turn. When the last one of
+    /// this device is not in there, and a restore can be the reason, it waits, and the others of the note are only looked for.
+    ///
+    /// An entry that the note has only from the list of a checkpoint does not end the search. So a device that is set back to such an entry
+    /// reads on to one that it has read itself, at most about as far as two checkpoints lie apart. When one of those entries cannot be
+    /// fetched, the answer is "not known", and the device tries again.
     fn next_to_read(&mut self) -> Option<Wanted> {
-        let mut next = self.open.pop_last();
-        if let Some((_, ours)) = next.take_if(|(point, wanted)| self.may_be_lost(point, wanted)) {
-            self.aside = Some(ours);
-            next = self.open.pop_last();
-        }
-        if let Some((_, wanted)) = next {
-            return Some(wanted);
-        }
-        let ours = self.aside.take()?;
-        if self.set_back.iter().any(|cut| self.goes_on_from(cut)) {
-            self.lost = self.newest_restore();
+        if self.said.is_some() && self.open.values().all(|it| it.ours == HadIt::No) {
+            // None of this device is left that could be a better one.
             return None;
         }
-        // It is another history, and no restore is a reason for that. So ours is read like any other.
-        self.set_back.clear();
-        Some(ours)
+        while let Some((point, wanted)) = self.open.pop_last() {
+            if wanted.theirs || self.theirs.contains(&point.hash) {
+                return Some(wanted);
+            }
+            if self.aside.is_some() {
+                // Another one that only this device has.
+                continue;
+            }
+            if self.cuts.is_empty() || point != self.note.entry.point {
+                return Some(wanted);
+            }
+            self.aside = Some(wanted);
+        }
+        if self.aside.is_some() && self.was_lost() {
+            return None;
+        }
+        self.read_ours_instead();
+        self.open.pop_last().map(|(_, ours)| ours)
     }
 
-    /// Whether this is the last entry of this device, it is not in the storage's history, and a restore can be the reason.
-    fn may_be_lost(&self, point: &LogPoint, wanted: &Wanted) -> bool {
-        let in_their_history = wanted.theirs || self.theirs.contains(&point.hash);
-        *point == self.newest_of_ours.0 && !in_their_history && !self.set_back.is_empty()
+    /// Whether a restore is the reason, by what was read so far. Once it is, it stays so.
+    fn was_lost(&mut self) -> bool {
+        if self.lost.is_none() && self.is_set_back() {
+            self.lost = self.cuts.newest();
+        }
+        self.lost.is_some()
     }
 
-    /// Whether the storage's history, as far as it was read, has the last entry of this copy. Of a copy without an entry nothing can be
-    /// seen.
-    fn goes_on_from(&self, cut: &Cut) -> bool {
-        cut.last().is_none_or(|end| self.theirs.contains(&end.hash))
+    /// The storage's history goes on from no copy. It is another history, and no restore is a reason for that. So the entries of this device
+    /// are read like any others.
+    fn read_ours_instead(&mut self) {
+        self.cuts.rule_out();
+        if self.aside.take().is_some() {
+            self.want_ours();
+        }
     }
 
-    fn newest_restore(&self) -> Option<RestoreEpoch> {
-        self.set_back.iter().map(|cut| cut.epoch).max()
+    /// Whether a restore is the reason why the storage's history, as far as it was read, does not have the last entry of this device. See
+    /// [`crate::cuts`]. Of a copy without an entry nothing can be seen.
+    fn is_set_back(&self) -> bool {
+        let has = |end: &LogPoint| self.theirs.contains(&end.hash);
+        let goes_on_from_it = self.cuts.behind().any(|cut| cut.last().is_none_or(has));
+        goes_on_from_it || self.cuts.says_it_is_false(self.way.iter(), has).is_some()
     }
 
-    /// Whether an entry of the storage's history was in the history of this device before ours was lost.
+    /// Whether this device stood on another history already before the restore.
     ///
-    /// It is the one to which the storage was set back, or lies before it, and it was there when ours was made. Those are two questions.
-    /// Restore 1 goes back to entry 90, this device writes 98 on top of that, and restore 2 brings a better copy with 95 entries. Then the
-    /// newest one that both have is 90. A program that took 95 would not find on this device what 91 to 95 had added, would take that for
-    /// deleted, and would delete it.
-    fn both_had(&self, entry: &Checked) -> bool {
-        let point = &entry.entry().point;
-        let in_the_copy = self.set_back.iter().filter_map(Cut::last).any(|end| {
-            // The entries come with falling numbers, so what is read after the last one of the copy lies before it.
-            end == point || self.theirs.contains(&end.hash)
-        });
-        let (_, then) = self.newest_of_ours;
-        self.aside.is_some() && in_the_copy && self.space.was_there(point, entry.body(), then)
+    /// Every entry of its note up to the end of the copy has to be in the storage's history then, and the end has to be in the note, as far
+    /// as the note has no gap. Example: the note has the entries 64, 80 and 96 left, and the copy ends with entry 90. The storage has another
+    /// entry 80. So the false history began before that.
+    fn was_on_another(&self, common: Option<&Checked>) -> Option<Ours> {
+        let read = self.way.iter().chain(&self.said).chain(common);
+        let has = |end: &LogPoint| self.theirs.contains(&end.hash);
+        let (end, epoch) = self.cuts.newest_of_our_time(read, has)?;
+        let ours = &self.note.history;
+        let common = common.map(|common| common.entry().point);
+        let mut up_to_there = ours.after(common, end.number).iter();
+        let has_a_false_one = up_to_there.any(|it| !self.theirs.contains(&it.hash));
+        let never_had_the_end = ours.would_have(end.number) && !ours.has(&end.hash);
+        (has_a_false_one || never_had_the_end).then_some(Ours::OnAnotherHistory {
+            epoch,
+            set_back_to: end,
+        })
+    }
+
+    /// The common entry has to be the last one of a copy. The storage's history can have the end of another copy after it. That one has to be
+    /// from after the last entry of this device, otherwise the device can have had it too, and it is only not in the note.
+    fn deletions(&self, common: Option<&Checked>) -> Deletions {
+        let Some(common) = common.map(|common| common.entry().point) else {
+            return Deletions::NotOffered;
+        };
+        let is_an_end = self.cuts.ends().any(|end| *end == common);
+        let mut after_it = self
+            .cuts
+            .ends()
+            .filter(|end| **end > common && self.theirs.contains(&end.hash));
+        let is_the_newest = after_it.all(|end| self.cuts.is_from_later(self.way.iter(), end));
+        if is_an_end && is_the_newest {
+            Deletions::Offered
+        } else {
+            Deletions::NotOffered
+        }
     }
 
     /// The entry that [`Parting::step`] asked for, fetched and opened. Without a question before it nothing happens.
@@ -242,18 +360,26 @@ impl<'a> Parting<'a> {
             self.take_ours(&wanted.entry, opened)?;
             return Ok(None);
         }
+        if !wanted.theirs && matches!(opened, Read::NotThere) {
+            // A checkpoint of the storage lists it, and a prune has deleted it. An older one that both have does as well.
+            return Ok(None);
+        }
         let entry = check_named(opened, &self.space, &wanted.entry)?;
         for link in &wanted.links {
             link.fits(&Facts::of(entry.body()))?;
         }
-        if wanted.ours {
-            return Ok(Some(entry));
-        }
-        if self.both_had(&entry) {
-            self.lost = self.newest_restore();
-            return Ok(Some(entry));
-        }
         self.theirs.insert(hash);
+        match self.had(wanted) {
+            HadIt::Yes => return Ok(Some(entry)),
+            HadIt::IsSaid => {
+                self.said.get_or_insert_with(|| entry.clone());
+            }
+            HadIt::No => {}
+        }
+        if !wanted.theirs {
+            // A checkpoint of the storage lists it. The way back goes on at the start of that list and leaves out what lies in between.
+            return Ok(None);
+        }
         for (earlier, link) in named_by(entry.body(), &self.space) {
             let wanted = self.wanted(earlier);
             wanted.theirs = true;
@@ -264,6 +390,24 @@ impl<'a> Parting<'a> {
         }
         self.way.push(entry);
         Ok(None)
+    }
+
+    /// Whether this device came past an entry of the storage's history. While it is open whether a restore has taken its last entry away,
+    /// the entries of this device are not read, and their hashes in the note have to say it.
+    fn had(&mut self, wanted: &Wanted) -> HadIt {
+        if self.aside.is_none() {
+            return wanted.ours;
+        }
+        let is_said = self.note.history.has(&wanted.entry.hash());
+        let had = wanted
+            .ours
+            .max(if is_said { HadIt::IsSaid } else { HadIt::No });
+        if had == HadIt::No || self.was_lost() {
+            return had;
+        }
+        // Both have it, and the storage goes on from no copy. Now ours are read, and they lead here once more.
+        self.read_ours_instead();
+        HadIt::No
     }
 
     /// An entry that only this device has. It took it once; whether it counts today is a part of the answer.
@@ -277,14 +421,24 @@ impl<'a> Parting<'a> {
             author: &body.author,
             position: body.position,
         };
-        match counts_in_no_history(&self.space, &claim) {
-            Ok(()) => {}
-            Err(NotTaken::Refused(why)) => self.ours_fell = Some(why),
+        let still = still_counts(&self.space, &claim);
+        let counts = match still.and_then(|()| counts_in_no_history(&self.space, &claim)) {
+            Ok(()) => Ok(()),
+            Err(NotTaken::Refused(why)) => Err(why),
             Err(not_known @ NotTaken::NotKnown(_)) => return Err(not_known),
-        }
-        self.only_ours = Some(body.number);
+        };
+        let had = match counts {
+            Ok(()) => HadIt::Yes,
+            Err(_) => HadIt::IsSaid,
+        };
+        self.only_ours.push(OnlyOurs {
+            point: entry.point,
+            before: body.before.entries().map(EntryRef::hash).collect(),
+            counts,
+        });
         for earlier in body.before.entries() {
-            self.wanted(*earlier).ours = true;
+            let wanted = self.wanted(*earlier);
+            wanted.ours = wanted.ours.max(had);
         }
         Ok(())
     }
@@ -294,7 +448,7 @@ impl<'a> Parting<'a> {
             entry,
             theirs: false,
             links: Vec::new(),
-            ours: false,
+            ours: HadIt::No,
         })
     }
 
@@ -308,17 +462,30 @@ impl<'a> Parting<'a> {
         };
         let mut last = self.way.first().or(common.as_ref())?.remember();
         last.guests = self.guests_after(common.as_ref()).ok()?;
+        last.history = match common {
+            Some(common) => self.note.history.up_to(common),
+            None => History::default(),
+        };
+        last.history.go_on(self.after(common.as_ref()));
         Some(last)
+    }
+
+    /// The entries of the storage after the common one, the oldest first.
+    fn after<'s>(&'s self, common: Option<&Checked>) -> impl Iterator<Item = &'s Checked> + 's {
+        let end = common.map(|common| common.entry().number());
+        let after = move |entry: &&Checked| Some(entry.entry().number()) > end;
+        self.way.iter().rev().filter(after)
     }
 
     /// The places of guests that both histories have, and after them those that the storage's entries name. They do not fall there either.
     fn guests_after(&self, common: Option<&Checked>) -> Result<GuestPlaces, Refusal> {
-        let mut places = self.guests.up_to(common.map(|it| it.entry().number()));
+        let end = common.map(|it| it.entry().number());
+        let mut places = self.note.guests.up_to(end);
         // A device that came past the common entry through the list of a checkpoint has not read it before.
         if let Some(common) = common {
             places.note_entry(common.body());
         }
-        for entry in self.way.iter().rev() {
+        for entry in self.after(common) {
             match self.space.place {
                 Place::OneAfterTheOther => places.check(entry.body())?,
                 Place::AtTheSameTime => {}
@@ -328,21 +495,82 @@ impl<'a> Parting<'a> {
         Ok(places)
     }
 
-    fn answer_with(&self, common: Option<Checked>) -> Result<Part, NotTaken> {
-        self.guests_after(common.as_ref())?;
-        let ours = match (self.lost, self.ours_fell, self.only_ours) {
-            (Some(epoch), _, _) => Ours::Lost { epoch },
-            (None, Some(why), _) => Ours::Fell(why),
-            (None, None, Some(number)) => {
-                let has = |named: &LogPoint| self.theirs.contains(&named.hash);
-                if history_is_named(&self.space, number, has)? {
-                    Ours::Fell(Refusal::OtherHistory { number })
-                } else {
-                    Ours::Count
-                }
+    /// The answer, when `read` is the newest entry of the storage's history that this device came past for sure.
+    fn answer_with(&self, read: Option<Checked>) -> Result<Part, NotTaken> {
+        let (common, ours) = match self.lost {
+            Some(epoch) => {
+                let common = self.read_or_said(read);
+                let on_another = self.was_on_another(common.as_ref());
+                let ours = on_another.unwrap_or_else(|| Ours::Lost {
+                    epoch,
+                    deletions: self.deletions(common.as_ref()),
+                });
+                (common, ours)
             }
-            (None, None, None) => Ours::Count,
+            None => match self.without_a_restore()? {
+                fell @ Ours::Fell(_) => (self.read_or_said(read), fell),
+                ours => (read, ours),
+            },
         };
+        self.guests_after(common.as_ref())?;
         Ok(Part { common, ours })
+    }
+
+    /// The common entry: the one that this device is said to have come past, or `read`.
+    ///
+    /// The first is the newer one, and the better one as long as the word is true. It is not when this device has read an entry between the
+    /// two that the storage does not have. Example: this computer has read entry 2. Bob's checkpoint lists this 2 and a 3 that was built on
+    /// another 2, and the storage shows that 3. The common entry is 1.
+    fn read_or_said(&self, read: Option<Checked>) -> Option<Checked> {
+        let Some(said) = &self.said else {
+            return read;
+        };
+        let from = read.as_ref().map(|read| read.entry().number());
+        let to = said.entry().number();
+        let mut in_between = self
+            .note
+            .history
+            .read()
+            .filter(|it| Some(it.number()) > from && it.number() <= to);
+        if in_between.any(|it| !self.theirs.contains(&it.hash())) {
+            read
+        } else {
+            Some(said.clone())
+        }
+    }
+
+    /// What became of the entries that only this device has, when no restore took them away.
+    fn without_a_restore(&self) -> Result<Ours, Unknown> {
+        let mut false_ones = BTreeSet::new();
+        let mut why = None;
+        let mut last = None;
+        // The oldest first, because an entry that was built on a false one falls with it.
+        for entry in self.only_ours.iter().rev() {
+            let falls = self.falls(entry)?;
+            let on_a_false_one = entry.before.iter().any(|it| false_ones.contains(it));
+            if falls.is_none() && !on_a_false_one {
+                last = Some(entry.point);
+            } else {
+                false_ones.insert(entry.point.hash);
+                why = why.or(falls);
+            }
+        }
+        Ok(match (last, why) {
+            (_, None) => Ours::Count,
+            (Some(last), Some(why)) => Ours::CountUpTo { last, why },
+            (None, Some(why)) => Ours::Fell(why),
+        })
+    }
+
+    /// Why an entry that only this device has does not count, without a look at the ones before it.
+    fn falls(&self, entry: &OnlyOurs) -> Result<Option<Refusal>, Unknown> {
+        // In a shared folder an entry beside the one that a new key names is as good as that one.
+        if entry.counts.is_err() || self.space.place == Place::AtTheSameTime {
+            return Ok(entry.counts.err());
+        }
+        let number = entry.point.number;
+        let has = |named: &LogPoint| self.theirs.contains(&named.hash);
+        let is_beside = history_is_named(&self.space, number, has)?;
+        Ok(is_beside.then_some(Refusal::OtherHistory { number }))
     }
 }

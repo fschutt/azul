@@ -289,14 +289,16 @@ pub(crate) extern "C" fn on_chat_peers(data: RefAny, _info: CallbackInfo, result
         .map(|c| c.node_id.clone())
         .chain(s.remotes.iter().map(|r| r.node_id.clone()))
         .collect();
+    let Some(plan) = s.chat_link.as_ref().map(|link| rooms::plan_dials(&node, &listed, &connected, &link.dialed, link.ticks)) else {
+        return Update::DoNothing;
+    };
+    relays::dial_listed(s, &plan, " for the chat");
     let Some(link) = s.chat_link.as_mut() else {
         return Update::DoNothing;
     };
-    let plan = rooms::plan_dials(&node, &listed, &connected, &link.dialed, link.ticks);
-    if let Some(endpoint) = s.endpoint.as_ref() {
+    if s.endpoint.is_some() {
+        // (also who was not dialed, because of their relay: `call_peers`)
         for p in &plan {
-            eprintln!("[azmeet] {}: dialing {} for the chat ({})", s.name, p.name, short_id(&p.node_id));
-            let _dialing = endpoint.connect(p.ticket.as_str());
             link.dialed.insert(
                 p.node_id.clone(),
                 Dialed {

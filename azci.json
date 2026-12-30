@@ -2,42 +2,568 @@
   "$schema": "https://azul.rs/schemas/azci-1.json",
   "version": 1,
   "network": {
-    "allow": [
-      "api.osv.dev",
-      "archive.ubuntu.com",
-      "azul.rs",
-      "beta.quicklisp.org",
-      "ci.azlin.io",
-      "cpanmin.us",
-      "crates.io",
-      "downloads.dlang.org",
-      "files.pythonhosted.org",
-      "github.com",
-      "index.crates.io",
-      "index.rubygems.org",
-      "objects.githubusercontent.com",
-      "plugins-artifacts.gradle.org",
-      "plugins.gradle.org",
-      "proxy.golang.org",
-      "pypi.org",
-      "registry.npmjs.org",
-      "release-assets.githubusercontent.com",
-      "repo.maven.apache.org",
-      "rubygems.org",
-      "security.ubuntu.com",
-      "services.gradle.org",
-      "static.crates.io",
-      "static.rust-lang.org",
-      "sum.golang.org",
-      "tools.azlin.io",
-      "ziglang.org"
-    ],
     "github": {
       "comments": "local",
       "default": "local",
       "pull_requests": "local",
       "releases": "local",
       "runs": "local"
+    },
+    "groups": {
+      "crates": [
+        "github.com",
+        "index.crates.io",
+        "static.crates.io"
+      ],
+      "github-files": [
+        "github.com",
+        "objects.githubusercontent.com",
+        "release-assets.githubusercontent.com"
+      ],
+      "go": [
+        "proxy.golang.org",
+        "sum.golang.org"
+      ],
+      "gradle": [
+        "plugins-artifacts.gradle.org",
+        "plugins.gradle.org",
+        "repo.maven.apache.org",
+        "services.gradle.org"
+      ],
+      "pypi": [
+        "files.pythonhosted.org",
+        "pypi.org"
+      ],
+      "rubygems": [
+        "index.rubygems.org",
+        "rubygems.org"
+      ],
+      "rust": [
+        "github.com",
+        "index.crates.io",
+        "static.crates.io",
+        "static.rust-lang.org"
+      ],
+      "ubuntu": [
+        "archive.ubuntu.com",
+        "security.ubuntu.com"
+      ]
+    },
+    "jobs": {
+      "advisories.yml": {
+        "advisories": [
+          "crates",
+          "api.osv.dev",
+          "crates.io"
+        ]
+      },
+      "mutants.yml": {
+        "mutants": [
+          "rust"
+        ]
+      },
+      "native-box.yml": {
+        "hostile": [
+          "crates"
+        ]
+      },
+      "nightly.yml": {
+        "apart": [
+          "crates",
+          "ubuntu"
+        ],
+        "app-tests-1": [
+          "crates",
+          "ubuntu"
+        ],
+        "app-tests-2": [
+          "crates",
+          "ubuntu"
+        ],
+        "scenarios": [
+          "crates",
+          "ubuntu"
+        ],
+        "site": [
+          "crates",
+          "ubuntu"
+        ],
+        "tests-1": [
+          "crates",
+          "ubuntu"
+        ],
+        "tests-2": [
+          "crates",
+          "ubuntu"
+        ]
+      },
+      "post-release.yml": {
+        "apk_install": [
+          "github-files"
+        ],
+        "artifacts": [
+          "github-files",
+          "azul.rs"
+        ],
+        "channels": [
+          "github-files",
+          "rubygems",
+          "rust",
+          "ubuntu",
+          "azul.rs",
+          "registry.npmjs.org",
+          "repo.maven.apache.org"
+        ],
+        "distros": [
+          "github-files",
+          "azul.rs"
+        ],
+        "go_cross_compile": [
+          "github-files",
+          "go"
+        ],
+        "macos": [
+          "github-files",
+          "rust",
+          "azul.rs"
+        ],
+        "manual": [
+          "github-files",
+          "go",
+          "gradle",
+          "rubygems",
+          "rust",
+          "ubuntu",
+          "azul.rs",
+          "registry.npmjs.org",
+          "ziglang.org"
+        ],
+        "python_import": [
+          "github-files",
+          "azul.rs"
+        ],
+        "resolve": [
+          "azul.rs"
+        ],
+        "windows": [
+          "github-files",
+          "azul.rs"
+        ]
+      },
+      "push.yml": {
+        "apart": [
+          "crates",
+          "ubuntu"
+        ],
+        "check": [
+          "crates",
+          "ubuntu"
+        ],
+        "gates": [
+          "crates",
+          "ubuntu",
+          "tools.azlin.io"
+        ]
+      },
+      "remote.yml": {
+        "run": [
+          "rust",
+          "ubuntu"
+        ]
+      },
+      "rust.yml": {
+        "app_tests": [
+          "rust",
+          "ubuntu"
+        ],
+        "autofix_check": [
+          "ubuntu",
+          "static.rust-lang.org"
+        ],
+        "azci_tests": [
+          "rust"
+        ],
+        "azdrive_testbeds": [
+          "github-files",
+          "rust"
+        ],
+        "azlin_tests": [
+          "rust",
+          "ubuntu"
+        ],
+        "azul_doc_tests": [
+          "rust"
+        ],
+        "bindings_syntax_linux": [
+          "crates",
+          "ubuntu",
+          "cpanmin.us"
+        ],
+        "build_azuldbg": [
+          "rust",
+          "ubuntu"
+        ],
+        "build_binaries": [
+          "ubuntu"
+        ],
+        "build_dll_e2e": [
+          "rust",
+          "ubuntu"
+        ],
+        "build_lib": [
+          "rust",
+          "ubuntu"
+        ],
+        "build_linux_packages": [
+          "ubuntu"
+        ],
+        "build_mobile": [
+          "rust"
+        ],
+        "build_pyext": [
+          "rust",
+          "ubuntu"
+        ],
+        "build_rust9x": [
+          "github-files",
+          "rust"
+        ],
+        "build_website_skeleton": [
+          "ubuntu",
+          "github.com",
+          "static.rust-lang.org"
+        ],
+        "c_compile_check": [
+          "rust",
+          "ubuntu"
+        ],
+        "check_crates": [
+          "rust"
+        ],
+        "clippy": [
+          "rust"
+        ],
+        "clippy_dll": [
+          "rust",
+          "ubuntu"
+        ],
+        "codegen_linux": [
+          "rust"
+        ],
+        "codegen_macos": [
+          "rust"
+        ],
+        "codegen_windows": [
+          "rust"
+        ],
+        "content_state_lint": [
+          "pypi",
+          "ubuntu"
+        ],
+        "coverage": [
+          "rust"
+        ],
+        "crates-io": [
+          "rust",
+          "ubuntu",
+          "crates.io"
+        ],
+        "cross_build_binaries": [
+          "rust"
+        ],
+        "cross_compile_check": [
+          "rust",
+          "ubuntu"
+        ],
+        "demos / apps_android": [
+          "rust"
+        ],
+        "demos / apps_ios": [
+          "rust"
+        ],
+        "demos / apps_linux": [
+          "rust",
+          "ubuntu"
+        ],
+        "demos / apps_macos": [
+          "rust"
+        ],
+        "demos / apps_windows": [
+          "rust"
+        ],
+        "demos / codegen_linux": [
+          "crates"
+        ],
+        "demos / codegen_macos": [
+          "crates"
+        ],
+        "demos / codegen_windows": [
+          "crates"
+        ],
+        "demos / editor_proof": [
+          "ubuntu"
+        ],
+        "demos / lib_android": [
+          "rust"
+        ],
+        "demos / lib_ios": [
+          "rust"
+        ],
+        "demos / lib_linux": [
+          "rust",
+          "ubuntu"
+        ],
+        "demos / lib_macos": [
+          "rust"
+        ],
+        "demos / lib_windows": [
+          "rust"
+        ],
+        "demos / plan": [
+          "ubuntu"
+        ],
+        "dep_tree": [
+          "rust"
+        ],
+        "deploy_pages": [
+          "crates",
+          "ubuntu",
+          "azul.rs",
+          "crates.io"
+        ],
+        "dll_tests": [
+          "rust",
+          "ubuntu"
+        ],
+        "dll_windows_unit_tests": [
+          "rust"
+        ],
+        "docs_pdf": [
+          "pypi",
+          "rust",
+          "ubuntu"
+        ],
+        "double_drop": [
+          "rust",
+          "ubuntu"
+        ],
+        "e2e_headless": [
+          "ubuntu",
+          "static.rust-lang.org"
+        ],
+        "e2e_native": [
+          "github-files",
+          "go",
+          "gradle",
+          "rubygems",
+          "rust",
+          "ubuntu",
+          "beta.quicklisp.org",
+          "cpanmin.us",
+          "registry.npmjs.org",
+          "ziglang.org"
+        ],
+        "e2e_native_expensive": [
+          "github-files",
+          "go",
+          "gradle",
+          "rubygems",
+          "rust",
+          "ubuntu",
+          "beta.quicklisp.org",
+          "cpanmin.us",
+          "registry.npmjs.org",
+          "ziglang.org"
+        ],
+        "export_code_e2e": [
+          "rust",
+          "ubuntu"
+        ],
+        "feature_matrix_check": [
+          "rust"
+        ],
+        "ffi_safety_tests": [
+          "rust",
+          "ubuntu"
+        ],
+        "frame_budgets": [
+          "rust",
+          "ubuntu"
+        ],
+        "fuzz_build": [
+          "rust"
+        ],
+        "go": [
+          "github.com"
+        ],
+        "icu_parity": [
+          "rust"
+        ],
+        "layout_feature_check": [
+          "rust"
+        ],
+        "luarocks": [
+          "ubuntu",
+          "static.rust-lang.org"
+        ],
+        "mail_corpus_vs_chrome": [
+          "rust",
+          "ubuntu"
+        ],
+        "maven-central": [
+          "repo.maven.apache.org"
+        ],
+        "miri": [
+          "rust"
+        ],
+        "no_std_check": [
+          "rust"
+        ],
+        "npm": [
+          "registry.npmjs.org"
+        ],
+        "publish_safety": [
+          "rust",
+          "ubuntu"
+        ],
+        "pypi_wheels": [
+          "pypi",
+          "rust",
+          "ubuntu"
+        ],
+        "rubygems": [
+          "rubygems.org"
+        ],
+        "sanitizers": [
+          "rust",
+          "ubuntu"
+        ],
+        "sdk_snippets": [
+          "github-files",
+          "ubuntu",
+          "downloads.dlang.org"
+        ],
+        "site_app_shots": [
+          "pypi",
+          "rust",
+          "ubuntu"
+        ],
+        "storage_sync_tests": [
+          "rust",
+          "ubuntu"
+        ],
+        "supply_chain": [
+          "rust",
+          "api.osv.dev",
+          "crates.io"
+        ],
+        "supply_chain_preflight": [
+          "rust",
+          "api.osv.dev",
+          "crates.io"
+        ],
+        "test_heavy": [
+          "ubuntu",
+          "static.rust-lang.org"
+        ],
+        "test_lib": [
+          "rust",
+          "ubuntu"
+        ],
+        "test_lib_e2e": [
+          "ubuntu"
+        ],
+        "test_lib_e2e_build": [
+          "rust"
+        ],
+        "unsafe_audit": [
+          "rust"
+        ],
+        "verify_install_brew": [
+          "github-files",
+          "azul.rs"
+        ],
+        "verify_install_linux": [
+          "github-files",
+          "rubygems",
+          "rust",
+          "ubuntu",
+          "azul.rs",
+          "registry.npmjs.org",
+          "repo.maven.apache.org"
+        ],
+        "verify_install_windows": [
+          "github-files",
+          "azul.rs"
+        ],
+        "wasm32_check": [
+          "rust"
+        ],
+        "widget_snippets": [
+          "github-files",
+          "ubuntu",
+          "downloads.dlang.org"
+        ],
+        "windows_storage_check": [
+          "rust"
+        ],
+        "workspace_testbeds": [
+          "rust",
+          "ubuntu"
+        ],
+        "wpt_reference": [
+          "rust",
+          "ubuntu"
+        ]
+      },
+      "rust9x.yml": {
+        "build-rust9x-compiler": [
+          "rust"
+        ]
+      },
+      "server-tools.yml": {
+        "build": [
+          "rust",
+          "ziglang.org"
+        ]
+      },
+      "supply-chain.yml": {
+        "advisories": [
+          "rust"
+        ],
+        "supply_chain_versions": [
+          "rust",
+          "crates.io"
+        ]
+      },
+      "tools-age.yml": {
+        "age": [
+          "github.com"
+        ]
+      },
+      "tools-list-check.yml": {
+        "live": [
+          "tools.azlin.io"
+        ]
+      },
+      "tools-store.yml": {
+        "ingest": [
+          "github-files",
+          "go",
+          "rust",
+          "ubuntu",
+          "registry.npmjs.org",
+          "tools.azlin.io"
+        ],
+        "write": [
+          "ubuntu"
+        ]
+      },
+      "tools-worker.yml": {
+        "deploy": [
+          "registry.npmjs.org"
+        ]
+      }
     }
   },
   "secrets": {

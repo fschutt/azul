@@ -1645,7 +1645,7 @@ pub fn keyboard_focus_surface(
     }
 }
 
-/// Serial for `xdg_popup.grab`: prefers `last_input_serial` (latest key or button press) over
+/// Serial for `xdg_popup.grab`: prefers `last_input_serial` (latest key, button press or finger) over
 /// `pointer_serial` (which may be a pointer-enter serial rejected by strict compositors like Mutter).
 #[must_use]
 pub const fn popup_grab_serial(last_input_serial: u32, pointer_serial: u32) -> u32 {

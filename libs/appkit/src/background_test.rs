@@ -24,6 +24,7 @@ fn a_system_offers_what_it_can_do_and_a_desktop_has_no_row() {
 
 #[test]
 fn the_notification_has_a_name_two_lines_and_a_way_to_end_it() {
+    let _words = crate::l10n::keep(&crate::l10n::sources(&[]));
     assert!(InBackground::Off.config("AzChat").is_none());
     let checks = InBackground::Checks.config("AzChat").expect("a service");
     assert_eq!((checks.kind, checks.every_minutes), (ServiceKind::Periodic, CHECK_MINUTES));

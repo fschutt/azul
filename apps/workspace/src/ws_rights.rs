@@ -58,7 +58,7 @@ pub(crate) fn needs(act: &Act) -> Need {
         Act::Start(Step::Database) => servers(DATABASES),
         Act::Start(Step::Join) => team(&TeamAct::OpenJoin),
         Act::Start(Step::Website | Step::Files | Step::People | Step::Ci | Step::Domain) => Need::Person,
-        Act::Open(_) | Act::OpenView(..) | Act::Want(_) | Act::Wanted | Act::KeyMore | Act::Unfold(_) | Act::Flow(_) | Act::CheckNow | Act::ReadKeys | Act::OpenDomain(_) | Act::BackToDomains | Act::Discover(_) | Act::Advanced(..) | Act::LinesAs(..) | Act::AskWho(..) | Act::WaitLook => Need::Person,
+        Act::Open(_) | Act::OpenView(..) | Act::Want(_) | Act::Wanted | Act::KeyMore | Act::Unfold(_) | Act::Flow(_) | Act::CheckNow | Act::OpenDomain(_) | Act::BackToDomains | Act::Discover(_) | Act::Advanced(..) | Act::LinesAs(..) | Act::AskWho(..) | Act::WaitLook => Need::Person,
         Act::CopyRow(..) | Act::CopyAll(_) | Act::CopyZone(_) | Act::SaveZone(_) | Act::LookNow(_) | Act::CheckLines(_) | Act::OpenUrl(_) | Act::ConnectDone(_) => Need::Person,
         Act::OpenServer(_) | Act::BackToServers | Act::ServerTab(_) | Act::ServersOf(_) | Act::CheckServer(_) | Act::LookVersions | Act::LookReleases | Act::LookInstall(_) | Act::Back | Act::Stop | Act::Browse(..) | Act::PickPersonDomain(_) | Act::PickWhose(_) | Act::AddMyself => Need::Person,
         Act::Half(HalfAct::Show(_) | HalfAct::Back) => Need::Person,
@@ -98,7 +98,7 @@ pub(crate) fn needs(act: &Act) -> Need {
         // the runs and the files of this computer: whoever sits at it started them, as `azci cancel` asks for no role
         Act::Runs(_) | Act::Ci(_) | Act::Times(_) => Need::Person,
         // the keys of this computer, for the one who has them
-        Act::Recovery(_) => Need::Person,
+        Act::Recovery(_) | Act::OldKeys(_) => Need::Person,
         Act::Team(act) => team(act),
         Act::Ssh(act) => ssh(act),
         Act::Runners(RunnersAct::OpenRunner(_) | RunnersAct::Sheet(_) | RunnersAct::Advanced) => Need::Person,
@@ -172,7 +172,7 @@ fn team(act: &TeamAct) -> Need {
         TeamAct::AddPerson | TeamAct::InviteNext | TeamAct::InviteBack | TeamAct::InviteLater => people(),
         TeamAct::Invite(_) | TeamAct::Withdraw(_) | TeamAct::LetIn { .. } | TeamAct::TakeOut(_) | TeamAct::ForgetTried(_) => people(),
         // the own ones; whose else he may take out the space says
-        TeamAct::AddComputer | TeamAct::RemoveComputer(_) | TeamAct::CopyCode | TeamAct::ShareCode => Need::Person,
+        TeamAct::AddComputer | TeamAct::AskRemoveComputer(_) | TeamAct::RemoveComputer { .. } | TeamAct::CopyCode | TeamAct::ShareCode => Need::Person,
     }
 }
 

@@ -104,7 +104,7 @@ fn a_machine_says_what_it_is() {
     struct Says(&'static str, i32);
     impl Way for Says {
         type Error = ();
-        fn start(&self, command: Command, _input: Zeroizing<Vec<u8>>) -> Reached<()> {
+        fn start(&self, command: Command, _input: Input<'_>) -> Reached<()> {
             assert_eq!(command.text(), "uname -sm");
             Reached::Ran { code: self.1, printed: self.0.as_bytes().to_vec() }
         }
@@ -133,6 +133,26 @@ fn two_computers_of_one_owner_take_turns() {
     assert_eq!(sender.own(&mut two, name("two"), &[], &mut OsRng), named("two"));
     assert_eq!(two.last, Number::new(4));
     assert_eq!(sender.own(&mut one, name("one"), &[], &mut OsRng), named("one"));
+}
+
+#[test]
+fn a_file_is_read_while_it_is_sent_and_goes_again_when_the_order_does() {
+    let (wire, keys) = (wire("send-file"), keys());
+    let mut one = claimed(&wire, &keys);
+    let mut two = one;
+    let sender = Sender { way: &wire, login: Login::Root, keys: &keys };
+    let room = azul_testroom::Room::new("send-file-app");
+    std::fs::write(room.join("image"), b"the package").unwrap();
+    let file = File::open(room.join("image")).unwrap();
+    let package = || Toy::Package { sha384: Digest::of(b"the package"), bytes: 11 };
+    let has = Sent::Ended(Ended::Done(ToyDone::Has(Digest::of(b"the package"))));
+    assert_eq!(sender.own_with(&mut one, package(), &file, &mut OsRng), has);
+    // its number is used up, so the order goes twice, and the file from its start both times
+    assert_eq!(sender.own_with(&mut two, package(), &file, &mut OsRng), has);
+    assert_eq!(two.last, Number::new(2));
+    let mut sent = Vec::new();
+    Input { first: Zeroizing::new(b"order ".to_vec()), file: Behind::File(&file) }.write_to(&mut sent).unwrap();
+    assert_eq!(sent, b"order the package");
 }
 
 #[test]
@@ -170,7 +190,7 @@ fn the_highest_number_of_all_is_not_taken_from_a_machine() {
     struct Liar;
     impl Way for Liar {
         type Error = ();
-        fn start(&self, _command: Command, _input: Zeroizing<Vec<u8>>) -> Reached<()> {
+        fn start(&self, _command: Command, _input: Input<'_>) -> Reached<()> {
             let last = Number::new(u64::MAX);
             Reached::Ran { code: 0, printed: crate::answer_line(&Ended::<(), ()>::Refused(Refusal::Used { last })).unwrap().into_bytes() }
         }

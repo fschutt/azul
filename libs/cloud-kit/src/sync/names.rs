@@ -5,7 +5,10 @@
 //! [`walk_record`]: never makes a folder) and a name to be made ([`make_parent_of`]: the one
 //! create, after the rows of a name from the drive).
 
-use azul_storage::beneath::{BeneathError, Dir, Existing, Root};
+use std::{fmt, io};
+
+use azlin_foreign_folder::incoming::{can_come, New, Stays};
+use azul_storage::beneath::{BeneathError, Dir, Existing, OtherName, Reached, Root, There, Ways};
 
 pub use azul_storage::names::*;
 
@@ -70,6 +73,70 @@ pub(crate) fn walk_admitted(
     Ok((dir, name.to_string()))
 }
 
+/// Why a name of the drive has no place on this disk.
+#[derive(Debug)]
+pub enum NoPlace {
+    Disk(BeneathError),
+    /// The drive has two folders, and this disk opens one for both names.
+    OneFolder(OtherName),
+    /// git would read it as a part of a repository.
+    Repository(Stays),
+}
+
+impl fmt::Display for NoPlace {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            NoPlace::Disk(why) => write!(f, "{why}"),
+            NoPlace::OneFolder(OtherName { asked, here }) => f.write_str(&one_folder(asked, here.as_deref())),
+            NoPlace::Repository(why) => write!(f, "{why}"),
+        }
+    }
+}
+
+impl std::error::Error for NoPlace {}
+
+impl From<BeneathError> for NoPlace {
+    fn from(why: BeneathError) -> NoPlace {
+        NoPlace::Disk(why)
+    }
+}
+
+impl From<io::Error> for NoPlace {
+    fn from(why: io::Error) -> NoPlace {
+        NoPlace::Disk(BeneathError::Io(why))
+    }
+}
+
+/// What the report says when this disk has the folder `here` for the folder `asked` of the drive.
+pub(crate) fn one_folder(asked: &str, here: Option<&str>) -> String {
+    let here = here.map_or_else(|| String::from("another one"), |here| format!("\"{}\"", escaped(here)));
+    format!("this disk takes its folder \"{}\" for {here}, which stays; it is not downloaded here", escaped(asked))
+}
+
+/// The letters of a name, for the question whether somebody changed only those: `Straße`, `STRASSE` and `strasse` have the same ones, and so have both Unicode
+/// forms of `é`. It is no answer to what a disk takes for one name: that is asked of the disk ([`Ways`]).
+pub(crate) fn letters(name: &str) -> String {
+    use unicode_normalization::UnicodeNormalization;
+    name.nfd().flat_map(char::to_lowercase).flat_map(char::to_uppercase).nfc().collect()
+}
+
+/// Whether a folder with the new name `to` is where it was, and has only other letters.
+pub(crate) fn is_respelled(from: &str, to: &str) -> bool {
+    let place = |key: &str| key.rfind('/').map_or(0, |at| at + 1);
+    from[..place(from)] == to[..place(to)] && letters(&from[place(from)..]) == letters(&to[place(to)..])
+}
+
+/// The folders of a pass. A folder whose name is there in the other Unicode form is the same one: a Mac gives `é` in two forms.
+#[must_use]
+pub fn ways(tree: &Root) -> Ways<'_> {
+    Ways::new(tree, |a, b| a == b || nfc(a) == nfc(b))
+}
+
+/// Whether what is to come can lie in these open folders under the names after them, as [`incoming::can_come`] answers it.
+///
+/// [`incoming::can_come`]: azlin_foreign_folder::incoming::can_come
+pub type Asks<'a> = dyn Fn(&[Dir], &str) -> Result<(), Stays> + 'a;
+
 /// The folder of a name that is to be MADE here - a file or a link a run writes, a folder renamed to
 /// the drive's new name, a file put back - made where it is missing, and the name: the sync's one
 /// create. The name comes from the drive, another device or a record about one, so it passes the
@@ -86,23 +153,65 @@ pub(crate) fn walk_admitted(
 ///
 /// ```no_run
 /// // The control of the one above: the sync's one create, which asks the rows of a synced name first.
-/// use azcloud_kit::sync::names::{make_parent_of, Policy, Volume};
+/// use azcloud_kit::sync::names::{make_parent_of, ways, Policy, Volume};
 /// fn make(tree: &azul_storage::beneath::Root) {
 ///     let policy = Policy::here(Volume::default());
-///     let _ = make_parent_of(tree, &policy, "docs/a.txt");
+///     let _ = make_parent_of(&ways(tree), &policy, "docs/a.txt", &|_, _| Ok(()));
 /// }
 /// ```
+///
+/// Then the disk is asked, with the open folders that the file is written through. A drive can have `Strasse/` and `Straße/`, and a Mac has one folder for
+/// both: the files of the second one do not come into the first one. And a file that git would obey there does not come (`asks`). Both before a folder is made.
 ///
 /// # Errors
 ///
 /// [`BeneathError::BadName`] for a name the rows refuse; a link or another disk on the way, or a
-/// folder that cannot be made.
-pub fn make_parent_of(
-    tree: &Root,
-    policy: &Policy,
-    key: &str,
-) -> Result<(Dir, String), BeneathError> {
-    let admitted = admit_synced(policy, key)?;
-    let (dir, name) = tree.parent_of_new(&admitted)?;
+/// folder that cannot be made; [`NoPlace::OneFolder`] and [`NoPlace::Repository`].
+pub fn make_parent_of(ways: &Ways<'_>, policy: &Policy, key: &str, asks: &Asks<'_>) -> Result<(Dir, String), NoPlace> {
+    let admitted = admit_synced(policy, key).map_err(BeneathError::from)?;
+    let there = asked(ways.to_file(&admitted)?, asks)?;
+    let (dir, name) = ways.make_parent(there)?;
     Ok((dir, name.to_string()))
+}
+
+/// Whether [`make_parent_of`] finds a place for `key`. It makes nothing: for a file that is asked for before it is fetched.
+///
+/// # Errors
+///
+/// As [`make_parent_of`].
+pub(crate) fn has_place(ways: &Ways<'_>, policy: &Policy, key: &str, asks: &Asks<'_>) -> Result<(), NoPlace> {
+    let admitted = admit_synced(policy, key).map_err(BeneathError::from)?;
+    asked(ways.to_file(&admitted)?, asks).map(drop)
+}
+
+/// Whether the folder `key` is there under this very name. A disk that opens it for another name gives [`NoPlace::OneFolder`].
+///
+/// # Errors
+///
+/// As [`make_parent_of`], and when no folder is there.
+pub(crate) fn stands(ways: &Ways<'_>, policy: &Policy, key: &str) -> Result<(), NoPlace> {
+    let admitted = admit_synced(policy, key).map_err(BeneathError::from)?;
+    match ways.to_folder(&admitted)? {
+        Reached::There(there) if there.missing().is_empty() => Ok(()),
+        Reached::There(_) => Err(io::Error::from(io::ErrorKind::NotFound).into()),
+        Reached::Other(other) => Err(NoPlace::OneFolder(other)),
+    }
+}
+
+/// The folder `key` of the drive, made where it is missing, after the same questions as [`make_parent_of`].
+///
+/// # Errors
+///
+/// As [`make_parent_of`].
+pub(crate) fn make_folder(ways: &Ways<'_>, policy: &Policy, key: &str) -> Result<Dir, NoPlace> {
+    let admitted = admit_synced(policy, key).map_err(BeneathError::from)?;
+    let there = asked(ways.to_folder(&admitted)?, &|way, missing| can_come(way, missing, New::Folder))?;
+    Ok(ways.make_folder(there)?)
+}
+
+fn asked<'k>(reached: Reached<'k>, asks: &Asks<'_>) -> Result<There<'k>, NoPlace> {
+    match reached {
+        Reached::There(there) => asks(there.way(), there.missing()).map(|()| there).map_err(NoPlace::Repository),
+        Reached::Other(other) => Err(NoPlace::OneFolder(other)),
+    }
 }

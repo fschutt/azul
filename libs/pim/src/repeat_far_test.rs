@@ -36,7 +36,7 @@ fn a_shared_task_with_any_number_in_it_is_ticked_off() {
     task.repeat = Some(Repeat::new(4_000_000_000, Unit::Day));
     task.reminder = Some(Reminder::Before(i64::MAX));
     let mut read = task_from_json(&task_to_json(&task)).unwrap();
-    assert_eq!(read.complete("1".to_string(), now), None, "there is no next date");
+    assert_eq!(read.complete("1".to_string(), now, now.and_utc()), None, "there is no next date");
     assert!(read.is_done());
     assert_eq!(minutes_before(now, i64::MAX), now);
     assert_eq!(minutes_before(now, 15), day(2026, 10, 1).and_hms_opt(8, 45, 0).unwrap());

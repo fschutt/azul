@@ -8,19 +8,22 @@ over UDP, a metadata group per cluster, eight control databases, servers that jo
 - Every command takes `--env trial|live` and `--dry-run` on anything that changes something. `live` asks before it
   changes the fleet; `--yes` answers for scripts. The full argument list of every command is in COMMANDS.md, the JSON
   each one answers in AZCTL-JSON.md.
+- **A command that COMMANDS.md does not have does not exist yet.** The parts about a server, a disk or a datacenter that
+  fails name the commands of today, and say so where there is none. Other parts still name some of the planned ones;
+  COMMANDS2.md, section 15, shows today's name beside each.
 - AzCtl (`apps/azctl`) runs the same commands from its pages. Its Runbooks page holds these procedures as
   checklists.
 
 ## Daily
 
 ```sh
-azctl ping storage.azlin.io   # every server of the cluster once: who answers, map epoch, release, databases, disks
-azctl ping --check            # green, amber or red with reasons: sampled packs verified, placement groups, SMART, map epochs, the off-site copy
-azctl watch alerts            # the watcher's open alerts with what to do, the mutes, the week's resolved ones
-azctl logs report             # the daily report: errors by kind, repairs, worsening disks, signups, reports, expiries, pending releases
-azctl disk repair status      # the repair backlog by priority (groups at k first), bytes left, ETA
-azctl disk list               # every disk: burn-in, SMART verdict, drain progress, "safe to remove", the next command
-azctl backup status           # the off-site copy: lag, what it copied, the last error
+azctl status                  # the fleet: nodes, health, repair, capacity, releases
+azctl check                   # is everything well: every server checks a sample of its chunks and its placement groups
+azctl alerts list             # the watcher's open alerts with what to do, the mutes, the week's resolved ones
+azctl report                  # the daily report: errors by kind, repairs, worsening disks, signups, reports, expiries, pending releases
+azctl repair status           # the repair backlog by priority (groups at k first), bytes left, ETA
+azctl disk life               # every disk: burn-in, SMART verdict, drain progress, "safe to remove", the next command
+azctl offsite status --node <node>   # the off-site copy: lag, what it copied, the last error
 azctl map show                # the published epoch, the storage classes, the disks by state, pending servers
 azctl logs --since 24h [--level warn] [--node n1]
 ```
@@ -84,8 +87,15 @@ Every secret once, after the change to P-384 with ML-KEM-1024: [CHANGE-SECRETS.m
 
 **Ceremonies** (after unit S12):
 - **Map key**: `azctl map key rotate --root-file <file>`. The cluster's root key vouches for the new key, and AzCtl signs
-  the current map again with it. The old key signs for one more day. Nodes and apps know the root key by its name, so
-  they take the new key without an update. The same command helps when the map key was stolen or lost.
+  the current map of every cluster and every price list again with it. The old key signs for one more day. Nodes and apps
+  know the root key by its name, so they take the new key without an update. The same command helps when the map key was
+  stolen or lost.
+  - When the key was stolen, the thief may have published a map or a price list. `--dry-run` shows everything that was not
+    signed on your computer. If it is right, add the `--plan-hash` that the plan prints. If it is not, use
+    `--leave-unread`: AzCtl signs the rest. Then correct the map and publish it within a day (`azctl map plan`,
+    `azctl map apply`).
+  - A run that was cut off is started again with the same command. It goes on with the key it has made. It says that it makes
+    no new key: if that key was stolen too, run the command once more.
 - **Payments key**: `azctl keys rotate payments`. The new public half goes into `ctl` signed with the map key; the
   metadata groups accept entitlements under both keys for a week, then only the new one.
 - **Release key**: as RELEASES.md says.
@@ -290,7 +300,7 @@ When AzCtl cannot reach a node over `wg0` (the overlay is broken, the node's key
 damaged) there is no other door: storage nodes have no SSH and no public admin port.
 
 1. **Reach the console**: the provider's web console, iDRAC or iLO, serial-over-LAN, or the provider's rescue boot.
-2. **Reinstall**: boot the ISO again with a fresh join code (`azctl server join-code --replaces <node>`), on the
+2. **Reinstall**: boot the ISO again with a fresh join code (`azctl server join-code --replaces <node>`, after unit S12), on the
    `AZLINESP` volume, as user-data, or on the kernel line.
 3. The server comes up **pending, with a new key**. Compare the fingerprint, then `azctl server approve <new>
    --replaces <node>` (after unit S12): the old node's key is refused everywhere at once.
@@ -302,8 +312,8 @@ damaged) there is no other door: storage nodes have no SSH and no public admin p
 ## A disk dies, or shows trouble
 
 ```sh
-azctl disk list --server s1                 # the verdict per disk; the five SMART counters that drain a disk
-azctl disk repair status                    # groups short of k + m, heal order, ETA
+azctl disk life s1                          # the verdict per disk; the five SMART counters that drain a disk
+azctl repair status                         # groups short of k + m, heal order, ETA
 azctl disk replace <serial> --dry-run       # drain the disk (--dead: out at once) and take the new one
 ```
 
@@ -332,11 +342,12 @@ Taking a working disk or server out on purpose (old, slow, moving). Its data mov
 protected meanwhile.
 
 ```sh
-azctl disk drain <disk>              # one disk; or `azctl server drain s1` for every disk of the server
+azctl disk state <disk> draining     # one disk, in the draft; or `azctl server drain s1` for every disk of the server
 azctl map plan                       # what moves, how long, and whether the other disks have room
-azctl disk list --server s1          # the drain's progress, until the disk is drained
-                                     # pull it once disk list says "safe to remove"
-azctl server retire s1               # a whole server, once its drain has finished: AzCtl signs it out of the map
+azctl map apply                      # signs and publishes the draft
+azctl disk life s1                   # the drain's progress, until the disk is drained
+                                     # pull it once disk life says "safe to remove"
+azctl server remove s1               # a whole server, once its drain has finished; then `azctl map apply`
 ```
 
 Disk states change through the metadata group by themselves. Removing a server is a membership change, so it needs
@@ -350,13 +361,12 @@ When the disks reach 70 % full: insert the new disks, `azctl disk rescan s1`. Ea
 ## Repair, scrub, compaction
 
 ```sh
-azctl disk repair status                    # the backlog
-azctl disk repair now [--disk D | --pg P]   # a pass now, that disk's or group's work first
-azctl disk repair pause --for 4h            # survey, scrub and health go on; it ends by itself
-azctl disk repair resume
-azctl disk scrub D [--deep]                 # the light round again, or every byte against its hashes
+azctl repair status                         # the backlog
+azctl repair now [--disk D | --pg P]        # a pass now, that disk's or group's work first
+azctl repair pause --for 4h                 # survey, scrub and health go on; it ends by itself
+azctl repair resume
+azctl scrub start --disk D [--deep]         # the light round again, or every byte against its hashes
 azctl disk compact <disk> --dry-run         # rewrite a disk's volumes while its groups read via parity
-azctl server maintenance s1 --for 30m       # nothing is marked out meanwhile; writes use substitutes
 ```
 
 ## Storage classes and re-encoding (after unit S24)
@@ -382,17 +392,17 @@ The node copies every committed object (ciphertext) and its metadata snapshots t
 `offsite-lag` pages when it falls behind.
 
 ```sh
-azctl backup status
+azctl offsite status --node <node>
 azctl config set offsite.target <url> && azctl config set offsite.login -   # the target and its login, sealed to each node in its signed configuration
 azctl backup export --offsite           # every control-database table, encrypted to the secrets repo's recipients
 azctl backup schedule                   # the same every day at envs.<env>.backup_at (03:30)
 azctl backup drill --from <file>        # restores into a scratch database and compares
-azctl backup repair <object id>         # an object whose shards no longer read, from the copy
+azctl offsite repair --node <node> --bucket <bucket> --key <key>   # an object whose shards no longer read, from the copy
 ```
 
 | What | Copy | Behind by | Comes back by |
 |---|---|---|---|
-| Objects (ciphertext) and metadata snapshots | the off-site WebDAV copy at another provider, written by each node | minutes; `offsite-lag` pages past an hour | "Losing the server"; `azctl backup repair` for one object |
+| Objects (ciphertext) and metadata snapshots | the off-site WebDAV copy at another provider, written by each node | minutes; `offsite-lag` pages past an hour | "Losing the server"; `azctl offsite repair` for one object |
 | The control databases | daily, by the nodes named in `node_config` `turso_export_nodes`, into the off-site `backups/`, encrypted to the operator's keys | up to a day; `backup-stale` pages past 26 hours | "A control database is lost" |
 | Locked drives moved off the cluster | one offline disk per archive, by hand | - | "Archiving a locked drive" |
 
@@ -445,16 +455,20 @@ AzCtl: Runbooks / A control database is lost or damaged.
 
 ## Losing the server
 
+Steps 2 and 3 come with unit S12. Until then `azctl node replace <old> <new server>` puts a new server into the place of
+the dead node.
+
 1. Power the lost server off if it still runs.
 2. Order a new one and make its join code as the replacement: `azctl server join-code --name <new> --replaces <lost> --dc
    <dc> --provider <provider> --public-ip <ip> --boot <virtual-media|rescue>` (`--dry-run` first).
 3. Boot it, compare the fingerprint, `azctl server approve <new> --role storage,voter --replaces <lost>`. The lost
    server's key is refused everywhere and its disks leave the map.
-4. `azctl map apply` (DNS), then `azctl backup restore-server --node <new> --wait`: every live object of the copy goes through the
-   new server's normal write path.
+4. `azctl map apply` (DNS), then `azctl offsite restore --node <new> --wait`: every live object of the copy goes
+   through the new server's normal write path.
 
 - **What is lost**: objects written within the copier's lag. With more than one server the peers rebuild the lost
-  server's shards instead, and nothing is restored from the copy.
+  server's shards instead, and nothing is restored from the copy. The exception is what was written while another server
+  was away and was not yet home ("One server of three is away").
 - **Groups**: the replacement forms a new metadata group that copies into a directory of its own,
   `groups/<generation>-<id>/`, and never goes on from another group's cursor. A restore reads every group, the
   newer generation first, so the lost group's higher numbers never beat the replacement's.
@@ -464,14 +478,31 @@ AzCtl: Runbooks / A control database is lost or damaged.
 - **Pace**: the storage boxes set it, at about 1 Gbit/s per box: about 3 days at 100 users, 10 days for a full
   server.
 
+## One server of three is away
+
+Data is safe against the loss of one server as soon as its pieces are home. Data written while a server is away is safe
+against the loss of another server only after the repair.
+
+- **All servers in one datacenter**: reading and writing go on at once.
+- **Three datacenters with one server each**: reading goes on at once. Writing may wait up to 5 minutes; the apps keep what
+  is not confirmed and send it again.
+- **When the server is back**, wait two minutes, then look at `azctl repair status` until every group is in place on every
+  server. The answer shows the last pass of each server, so an earlier look can still show the time before the outage.
+  Only then restart, update or switch off the next server. Until then what was written during the outage lies on two
+  servers only.
+- **For an update with `azctl rollout` or `azctl image push`** look in the same way before each server.
+- **When a second server fails before that**, some of the new files cannot be read. Bring that server back **with its
+  disks**: everything is there again. Do not wipe or replace it while the backlog is open: that data may exist nowhere
+  else.
+
 ## A datacenter goes down (three datacenters and more)
 
 - **Automatic**: after 5 minutes, new writes put all `k + m` shards into the remaining datacenters, acknowledged at
   k + 1; they move home when the datacenter returns. Existing data reads at k: no margin, so every affected group
   pages after an hour.
-- **For an outage expected to last days**: `azctl map set datacenters.<dc>.state out`, `azctl map plan`, then `azctl map apply`. It rebuilds the data in the
-  remaining datacenters under the relaxed rule, moving about three quarters of the stored bytes across the link
-  between them. Set it `in` again the same way when it is back.
+- **For an outage expected to last days** the plan has `azctl map set datacenters.<dc>.state out`. **There is no command
+  for it yet.** It will rebuild the data in the remaining datacenters under the relaxed rule, moving about three quarters of the stored bytes across the link
+  between them, and the same command with `in` takes the datacenter back.
 - **A datacenter lost for good** needs a fourth to restore the 2-per-datacenter rule; until then the relaxed rule
   holds.
 - The metadata group keeps working while a majority of its voters (two of three) is up.
@@ -635,16 +666,16 @@ live in `ops`.
 
 | What | What happens | What you do |
 |---|---|---|
-| Turso down | nodes serve from their cache; writes that need a control database stop after 24 h (`control-stale`); accounts and sessions are unaffected (metadata group) | nothing for the first day; `azctl ping` reads the servers directly |
+| Turso down | nodes serve from their cache; writes that need a control database stop after 24 h (`control-stale`); accounts and sessions are unaffected (metadata group) | nothing for the first day |
 | A control database lost for good | the same, until a new database holds the newest export | "A control database is lost" |
 | The DNS provider of `azlin.io` down | clients use the fallback name at the second DNS provider and their cached maps | nothing immediate |
 | Cloudflare down | storage is unaffected; `meet.azlin.io` is down; customers' mail Workers are down (senders retry) | nothing for storage |
 | The server's provider suspends the account, or the server is lost | at stage 0 nothing serves until a new server runs; the off-site copy at another provider holds the ciphertext | "Losing the server" |
 | A datacenter down | writes go to the others after 5 minutes | "A datacenter goes down" |
-| A release is wrong | `azctl release rollout halt`; `azctl release rollback <version>` | fix forward with a higher version |
+| A release is wrong | `azctl rollout halt`; `azctl rollback <version>` | fix forward with a higher version |
 | The payments service down | no new payments are confirmed | restart it; payments made meanwhile are confirmed from the providers when it is back |
-| A notice in Discord or the second channel | names the node or server and the problem | AzCtl's Alerts page or `azctl watch alerts`; then `azctl ping --check` and `azctl disk repair status` |
-| No notice for a while, and the other prober pages | a prober, its machine or its channels are gone | `azctl watch run --once --dry-run` shows what it would send; restart the prober |
+| A notice in Discord or the second channel | names the node or server and the problem | AzCtl's Alerts page or `azctl alerts list`; then `azctl check` and `azctl repair status` |
+| No notice for a while, and the other prober pages | a prober, its machine or its channels are gone | `azctl watch --dry-run` shows what it would send; restart the prober |
 
 ## What renews itself, and what to look at
 

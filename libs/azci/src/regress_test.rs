@@ -332,9 +332,29 @@ fn a_need_that_is_not_met_is_a_skip_that_says_what_is_missing() {
     assert_eq!(rows[0].outcomes[0].word, Word::Skip);
     assert!(rows[0].outcomes[0].detail.contains(&format!("needs {other_arch}; this machine is {}", arch_name())), "{}", rows[0].outcomes[0].detail);
     assert!(rows[1].outcomes[0].detail.contains(&format!("needs {other_os}; this machine is {}", os_name())), "{}", rows[1].outcomes[0].detail);
-    assert_eq!(exit_code(&rows, false), 0, "a SKIP does not fail a run");
-    assert_eq!(exit_code(&rows, true), 1, "but a strict one");
     assert!(detail_text(&rows).contains("SKIP"));
+}
+
+#[test]
+fn a_run_in_which_no_case_was_started_is_red_and_a_skip_beside_a_case_that_held_is_not() {
+    let dir = scratch("none-started");
+    let other_os = if os_name() == "linux" { "macos" } else { "linux" };
+    add_case(&dir, "elsewhere", &case_toml("elsewhere", &format!("[needs]\nos = [\"{other_os}\"]\n"), "false", "exit = 0"));
+    add_case(&dir, "here", &case_toml("here", "", "true", "exit = 0"));
+    let store = Store { root: dir.join("store") };
+    let ctx = context(&store, &dir);
+    let engines = vec![engine(&dir, Role::Patched)];
+
+    let skipped = run_all(&dir, &["elsewhere".to_string()], &engines, &ctx);
+    assert_eq!(exit_code(&skipped, false), 1, "a run that started nothing has checked nothing");
+    assert_eq!(exit_code(&[], false), 1);
+    assert_eq!(rows_json(&skipped, &engines, false)["exit"], 1);
+    assert!(matrix_text(&skipped, &engines).contains("no case was checked"), "{}", matrix_text(&skipped, &engines));
+
+    let both = run_all(&dir, &["elsewhere".to_string(), "here".to_string()], &engines, &ctx);
+    assert_eq!(exit_code(&both, false), 0, "a SKIP does not fail a run that looked at something");
+    assert_eq!(exit_code(&both, true), 1, "but a strict one");
+    assert!(!matrix_text(&both, &engines).contains("no case was checked"));
 }
 
 #[test]
@@ -595,4 +615,62 @@ fn every_case_of_the_folder_of_this_program_is_in_the_format() {
             assert!(ids.contains(entry), "baseline.toml has an entry for {entry}, and there is no such case");
         }
     }
+}
+
+/// bash and coreutils of a guest come from the tool store. A case that starts a guest and names a store of its own that is empty ends before its first step.
+#[test]
+fn a_case_that_starts_a_guest_does_not_name_an_empty_tool_store() {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("regress");
+    let starts_a_guest = |case: &Case| ["job", "run", "trace record"].iter().any(|verb| case.run.command.contains(&format!("\"$AZCI_BIN\" {verb} ")));
+    let cases: Vec<Case> = list_ids(&dir).unwrap().iter().map(|id| load_case(&dir, id).unwrap()).collect();
+    assert!(cases.iter().any(|case| starts_a_guest(case)), "no case starts a guest any more");
+    for case in cases.iter().filter(|case| starts_a_guest(case)) {
+        assert!(!case.run.env.iter().any(|(name, _)| name == "AZCI_MASTER_URL"), "{} starts a guest and names a tool store", case.id);
+    }
+}
+
+/// `analysis/regress_run.sh` with a stand-in for azci. The first job of the stand-in leaves a Wasmer, and `regress run` ends with the code that the
+/// test names, or with 2 when the script did not name the folder of the cases, as azci itself does.
+#[cfg(target_os = "linux")]
+#[test]
+fn the_script_that_runs_the_cases_names_their_folder_and_ends_red_with_them() {
+    const STAND_IN: &str = r#"#!/bin/sh
+case "$1 $2" in
+  "run --attach")
+    [ "$GIVES_A_WASMER" = yes ] || exit 1
+    mkdir -p "$AZCI_HOME/bin"
+    printf '#!/bin/sh\necho wasmer 7.6.0\n' > "$AZCI_HOME/bin/wasmer"
+    chmod +x "$AZCI_HOME/bin/wasmer" ;;
+  "regress run") [ -f "$AZCI_REGRESS_DIR/cases/azci-check-ready/case.toml" ] || exit 2; exit "$CASES_END" ;;
+  "regress baseline") exit 2 ;;
+esac
+"#;
+    let dir = scratch("script");
+    let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("analysis/regress_run.sh");
+    let run = |name: &str, gives_a_wasmer: &str, cases_end: &str| {
+        let at = dir.join(name);
+        fs::create_dir_all(&at).unwrap();
+        // the shell writes the stand-in: a program that this process wrote can be busy while another test starts one
+        let done = std::process::Command::new("bash")
+            .args(["-c", "printf '%s' \"$STAND_IN\" > azci && chmod +x azci && exec bash \"$SCRIPT\" ./azci"])
+            .current_dir(&at)
+            .env("STAND_IN", STAND_IN)
+            .env("SCRIPT", &script)
+            .env("RUNNER_TEMP", &at)
+            .env("GIVES_A_WASMER", gives_a_wasmer)
+            .env("CASES_END", cases_end)
+            .env_remove("AZCI_REGRESS_DIR")
+            .output()
+            .unwrap();
+        (done.status.code(), String::from_utf8_lossy(&done.stdout).into_owned())
+    };
+    let (code, said) = run("held", "yes", "0");
+    assert_eq!(code, Some(0), "{said}");
+    assert!(said.contains("RG run exit=0"), "{said}");
+    let (code, said) = run("failed", "yes", "1");
+    assert_eq!(code, Some(1), "{said}");
+    assert!(said.contains("RG run exit=1"), "{said}");
+    let (code, said) = run("no-wasmer", "no", "0");
+    assert_eq!(code, Some(1), "{said}");
+    assert!(said.contains("no case was started"), "{said}");
 }

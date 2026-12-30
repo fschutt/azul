@@ -40,6 +40,8 @@ import urllib.request
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.environ.get("AZUL_ROOT") or os.path.dirname(os.path.dirname(HERE))
+sys.path.append(os.path.dirname(HERE))
+import debug_key  # noqa: E402
 
 
 class AzulError(RuntimeError):
@@ -82,14 +84,14 @@ class AzulHeadless:
         self.base = "http://127.0.0.1:%d/" % self.port
         env = dict(os.environ)
         env["AZ_BACKEND"] = "headless"
-        env["AZ_DEBUG"] = str(self.port)
+        env.update(debug_key.env(self.port))
         for var in ("DYLD_LIBRARY_PATH", "LD_LIBRARY_PATH"):
             env[var] = self.lib_dir + (os.pathsep + env[var] if env.get(var) else "")
         self.log = open(self.log_path, "ab")
         runner = os.environ.get("AZUL_CAPPED_RUNNER")
         if runner:
             cmd = [runner, "--cap-mb", str(self.cap_mb), "--seconds", str(self.seconds),
-                   "--log", self.log_path, "--", "env", "AZ_BACKEND=headless", "AZ_DEBUG=%d" % self.port, self.app]
+                   "--log", self.log_path, "--", self.app]
             self.proc = subprocess.Popen(cmd, env=env, start_new_session=True,
                                          stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         else:
@@ -104,7 +106,7 @@ class AzulHeadless:
                 raise AzulError("%s exited with %s before its debug server answered (%s)"
                                 % (self.app, self.proc.returncode, self.capped or "see " + self.log_path))
             try:
-                with urllib.request.urlopen(self.base, timeout=2) as r:
+                with debug_key.urlopen(self.base, timeout=2) as r:
                     r.read(16)
                 break
             except (urllib.error.URLError, ConnectionError, socket.timeout, OSError):
@@ -149,7 +151,7 @@ class AzulHeadless:
         body["op"] = op
         req = urllib.request.Request(self.base, data=json.dumps(body).encode("utf-8"), method="POST",
                                      headers={"Content-Type": "application/json"})
-        with urllib.request.urlopen(req, timeout=timeout) as r:
+        with debug_key.urlopen(req, timeout=timeout) as r:
             resp = json.loads(r.read().decode("utf-8"))
         if resp.get("status") != "ok":
             raise AzulError("%s: %s" % (op, resp.get("message")))

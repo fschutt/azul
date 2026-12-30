@@ -49,8 +49,8 @@ pub(crate) fn panel(view: &CallView, data: &RefAny, actions: &Actions, r: Rect, 
         .with_child(content)
 }
 
-/// Everyone in the call, the hands first: who they are, what they do, the pin; the safety codes when asked for; the devices that
-/// ask to join.
+/// Everyone in the call, the hands first: who they are, what they do, the pin; the safety codes when asked for, in a direct call the
+/// safety words with each of them; the devices that ask to join.
 fn people(view: &CallView, data: &RefAny, actions: &Actions) -> Dom {
     let mut list = Dom::create_div().with_css(SCROLL).with_id(ids::PEOPLE);
     if !view.knocks.is_empty() {
@@ -60,7 +60,13 @@ fn people(view: &CallView, data: &RefAny, actions: &Actions) -> Dom {
     for person in up.into_iter().chain(down) {
         list.add_child(person_row(view, person, data));
     }
-    let codes = t(if view.call.codes { "azmeet-codes-hide" } else { "azmeet-codes-show" });
+    let direct = view.people.iter().any(|person| person.words.is_some());
+    let codes = t(match (direct, view.call.codes) {
+        (true, true) => "azmeet-words-hide",
+        (true, false) => "azmeet-words-show",
+        (false, true) => "azmeet-codes-hide",
+        (false, false) => "azmeet-codes-show",
+    });
     Dom::create_div()
         .with_css("display: flex; flex-direction: column; flex-grow: 1; min-height: 0px;")
         .with_child(list)
@@ -80,7 +86,8 @@ fn person_row(view: &CallView, person: &PersonView, data: &RefAny) -> Dom {
         .with_css("display: flex; flex-direction: column; flex-grow: 1; min-width: 0px;")
         .with_child(ui::text(&ui::shown_name(&person.name, person.me), "font-size: 0.9375rem;"));
     if !person.me && person.presence != Some(crate::nav::Presence::Here) {
-        column.add_child(ui::text(&person.status, &STAGE_GROUND.note()));
+        // (it can have the name of a relay in it, one long word)
+        column.add_child(ui::text(&person.status, &format!("{} overflow-wrap: anywhere;", STAGE_GROUND.note())));
     }
     let code = person.code.as_ref().filter(|_| view.call.codes);
     if let Some(code) = code {
@@ -127,7 +134,14 @@ fn person_row(view: &CallView, person: &PersonView, data: &RefAny) -> Dom {
         let ink = if pinned { STAGE_GROUND.accent } else { QUIET };
         row.add_child(icon_button(&STAGE_GROUND, ink, id, "push_pin", &name, &about, call_ui::on_pin));
     }
-    row
+    let Some(words) = person.words.as_ref().filter(|_| view.call.codes) else {
+        return row;
+    };
+    // (four words side by side need the whole width of the panel)
+    Dom::create_div()
+        .with_css("display: flex; flex-direction: column; flex-shrink: 0; padding-bottom: 10px;")
+        .with_child(row)
+        .with_child(crate::code_blocks::labelled_words(&STAGE_GROUND, words))
 }
 
 /// A tool of the call: its name, what it does and its button.

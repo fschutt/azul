@@ -63,6 +63,27 @@ fn each_program_reaches_its_own_folders_and_none_of_the_other() {
     }
 }
 
+/// A node of the local cluster shares the computer with other programs: it writes in its own folder,
+/// and the `/tmp` of all and the folder of the node beside it stay closed.
+#[test]
+fn a_local_node_writes_in_its_own_folder_alone() {
+    let reach = local_reach(&node(""), &["/home/ana/dev/n1".into()]);
+    for (path, wanted) in [
+        ("/home/ana/dev/n1/etilqs_1", Some(Files::Write)),
+        ("/home/ana/dev/n2/node.toml", None),
+        ("/tmp/a", None),
+        ("/var/tmp/a", None),
+    ] {
+        assert_eq!(may(&reach, path), wanted, "{path}");
+    }
+    let writes: Vec<_> = reach
+        .places
+        .iter()
+        .filter(|place| place.may == Files::Write)
+        .collect();
+    assert_eq!(writes.len(), 1, "{writes:?}");
+}
+
 /// One line in both lists names no port: the answers of a QUIC server. A second one fails here, and
 /// whoever writes it down has to say why.
 #[test]
@@ -137,8 +158,10 @@ fn the_sockets_that_init_sends_are_the_ones_that_arrive() {
         assert_eq!(ports(&receive(&program).unwrap()), ports(&sent));
     }
     let (init, _program) = UnixStream::pair().unwrap();
-    let why = send(&init, &sockets(SOCKETS_MAX + 1)).unwrap_err();
-    assert!(why.to_string().contains("at once"), "{why}");
+    for more in [1, 2, 3] {
+        let why = send(&init, &sockets(SOCKETS_MAX + more)).unwrap_err();
+        assert!(why.to_string().contains("at once"), "{more}: {why}");
+    }
 }
 
 #[test]

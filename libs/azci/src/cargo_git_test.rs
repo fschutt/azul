@@ -75,7 +75,7 @@ fn a_command_needs_the_repositories_of_the_lock_file_above_its_package() {
     std::fs::create_dir_all(root.join("alone")).unwrap();
     std::fs::write(root.join("Cargo.lock"), LOCK).unwrap();
     std::fs::write(root.join("alone/Cargo.lock"), "version = 4\n").unwrap();
-    let of = |folder: &Folder, line: &str| needed(&root, folder, &cargo(line), crate::inventory::cargo_subcommand(&cargo(line)).unwrap());
+    let of = |folder: &Folder, line: &str| Locks::default().needed(&root, folder, &cargo(line), crate::inventory::cargo_subcommand(&cargo(line)).unwrap());
     let top = Folder::default();
     assert_eq!(of(&top, "cargo check -p own"), Ok(office()));
     assert_eq!(of(&top.enter("tools/one"), "cargo test"), Ok(office()));
@@ -94,6 +94,25 @@ fn a_command_needs_the_repositories_of_the_lock_file_above_its_package() {
         assert!(why.starts_with(at) && why.contains("Cargo.lock: it cannot be read"), "{why}");
     }
     assert_eq!(of(&top.enter("broken"), "cargo fmt --check"), Ok(vec![]));
+}
+
+#[test]
+fn a_lock_file_is_read_once_for_all_commands_and_there_is_an_end_of_the_folders() {
+    let root = azul_testroom::Room::new("azci-cargo-git-once");
+    std::fs::create_dir_all(root.join("tools/one")).unwrap();
+    std::fs::write(root.join("Cargo.lock"), LOCK).unwrap();
+    let mut locks = Locks::default();
+    let mut of = |folder: &str| locks.needed(&root, &Folder::default().enter(folder), &cargo("cargo build"), "build");
+    assert_eq!((of("tools/one"), of("gone/two")), (Ok(office()), Ok(office())));
+    // whoever reads it again finds no repository in it
+    std::fs::write(root.join("Cargo.lock"), "version = 4\n").unwrap();
+    assert_eq!((of("tools/one"), of("tools"), of("tools/three")), (Ok(office()), Ok(office()), Ok(office())));
+    for number in 0..MOST_FOLDERS {
+        let _ = of(&format!("f{number}"));
+    }
+    assert!(of("one/more").unwrap_err().contains("more than 5000 folders"));
+    assert_eq!(of("tools"), Ok(office()), "what is known still counts");
+    assert_eq!(Folder::default().enter(&"a/".repeat(LONGEST_PATH)), Folder::NotKnown);
 }
 
 #[test]

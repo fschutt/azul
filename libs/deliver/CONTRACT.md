@@ -17,7 +17,7 @@ Written 2026-12-09, changed the same day to one program. Everything here is agre
 | the program | `/usr/local/bin/azdrive` | root, 0755 |
 | two units, installed, not started | `/etc/systemd/system/azlin-deliver.service`, `azlin-sync.service` | root, 0644 |
 | the users | system users `azlin-deliver` and `azlin-sync`, no login, and the group `azlin` that both are members of | |
-| the folders | `/etc/azlin` (0755, root), `/etc/azlin/mailboxes` (0700, `azlin-deliver`), `/var/lib/azlin` (0755, root), `/var/lib/azlin/spool` (2770, `azlin-deliver:azlin`), `/var/lib/azlin/state` (0700, `azlin-deliver`), `/var/lib/azlin/sync` (0700, `azlin-sync`) | |
+| the folders | `/etc/azlin` (0755, root), `/etc/azlin/mailboxes` (0711, root), `/var/lib/azlin` (0755, root), `/var/lib/azlin/spool` (2770, `azlin-deliver:azlin`), `/var/lib/azlin/state` (0700, `azlin-deliver`), `/var/lib/azlin/sync` (0700, `azlin-sync`) | |
 | the mailbox secrets | `/etc/azlin/mailboxes/<address>.secret` (the `Mailbox` step) | `azlin-deliver`, 0600 |
 | the rule file | `/etc/azlin/rules.json` (the `SyncRule` step) | `azlin-deliver`, 0600 |
 | the drop key file | `/etc/azlin/drop.json` (the `Drive` step): the drive's PUBLIC drop key | `azlin-deliver`, 0600 |

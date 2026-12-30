@@ -18,11 +18,11 @@ A line counts for a run when you approved it, when the main branch has it now, a
 
 The approval is a signed record: the repository, its main branch, the commit, the hash of the file and its lines. The key of the network signs it, and it holds on every machine of the network. A machine in no network signs with its own key: approve there once. azci works out what counts before the first job starts and reads none of it again. A machine that takes a job from another one holds the files that came against the record itself.
 
-### Where the computer cannot ask you
+## Where the computer cannot ask you
 
 An account without a password, such as one that you reach with an ssh key only, takes a typed `yes`. Every program of that account can type it too, and the question says so. The same goes for Windows without the window of azci. Approve on your own computer instead: the approval holds on every machine of the network.
 
-### Actions by a tag
+## Actions by a tag
 
 A step names an action by a commit, a tag or a branch. azci remembers the commit of each tag that a repository uses. When a tag names another commit later, the job is held, and the run names both commits. Look at what changed, then let the new one in on this machine:
 
@@ -32,11 +32,11 @@ azci config approve OWNER/NAME@v4
 
 A tag that its owner moves with each release, such as `v4`, is held after each one. A full commit is never held.
 
-### Environments
+## Environments
 
 A job with `environment:` asks reviewers at GitHub. azci holds such a job until the line `environments` of the file names the environment and you have approved it.
 
-### Which commits get secrets
+## Which commits get secrets
 
 A commit on the main branch gets the secrets of the file. `secrets.branches` names further branches, and each one waits for your approval like a host. azci fetches these branches from the server and looks for the commit in them, so the name that a branch or a tag has elsewhere opens nothing. A tag gets the secrets when its commit is on one of the branches. A pull request gets none, and neither does a commit that a force-push took off its branch. The run names each secret that a job did not get, and why.
 

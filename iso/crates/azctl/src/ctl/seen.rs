@@ -21,6 +21,10 @@
 //! that was removed. This memory never goes down, also not with a database that the owner sets back:
 //! the servers kept the newer map, and azctl puts it back into the database (`azctl map apply`).
 //!
+//! To have seen a map is less than to have signed it. So this computer also remembers which maps and price lists
+//! were signed on it: the others are shown to the operator before he puts his signature on them
+//! ([`super::map::unread`]).
+//!
 //! A computer that sees an environment for the first time takes every row with a good signature: it
 //! has seen no newer one yet.
 //!
@@ -33,13 +37,22 @@ use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
-use azlin_proto::placement::sign::{KeyRow, MapMemory};
+use azlin_proto::placement::names::MapHash;
+use azlin_proto::placement::sign::{KeyRow, MapMemory, MapRow};
 use serde::{Deserialize, Serialize};
 
 use super::config;
 use super::env::Env;
 use super::file_lock::{FileLock, NotTaken};
 use super::signed::NotOurs;
+
+/// A map that was signed on this computer.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SignedMap {
+    pub epoch: u64,
+    pub hash: MapHash,
+}
 
 /// The servers and clusters this computer has seen.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -64,6 +77,15 @@ pub struct Seen {
     /// The rows of the map keys that the root key vouches for.
     #[serde(default)]
     map_keys: Vec<KeyRow>,
+    /// The newest map of each cluster that was signed on this computer, by the name of the cluster.
+    #[serde(default)]
+    signed_maps: BTreeMap<String, SignedMap>,
+    /// The hash of every price list that was signed on this computer, by a name such as `price_ladders:3`.
+    #[serde(default)]
+    signed_lists: BTreeMap<String, String>,
+    /// The generation of the map key with which not everything is signed again yet: the run that made it was cut off.
+    #[serde(default)]
+    rotation: Option<u32>,
 }
 
 impl Seen {
@@ -86,6 +108,12 @@ impl Seen {
     /// Server `id` was removed: none of its rows counts from now on.
     pub fn remove(&mut self, id: i64) {
         self.removed.insert(id);
+    }
+
+    /// Whether server `id` was removed, as far as this computer knows.
+    #[must_use]
+    pub fn was_removed(&self, id: i64) -> bool {
+        self.removed.contains(&id)
     }
 
     /// Whether a row of server `id` counted here before.
@@ -187,6 +215,51 @@ impl Seen {
     #[must_use]
     pub fn map_keys(&self) -> Vec<KeyRow> {
         self.map_keys.clone()
+    }
+
+    /// The map in `row` was signed on this computer and published.
+    pub fn signed_map(&mut self, row: &MapRow) {
+        let newer = |held: &SignedMap| held.epoch > row.epoch;
+        if !self.signed_maps.get(&row.cluster).is_some_and(newer) {
+            let map = SignedMap {
+                epoch: row.epoch,
+                hash: row.hash_of_body(),
+            };
+            self.signed_maps.insert(row.cluster.clone(), map);
+        }
+    }
+
+    /// The newest map of `cluster` that was signed on this computer.
+    #[must_use]
+    pub fn own_map(&self, cluster: &str) -> Option<SignedMap> {
+        self.signed_maps.get(cluster).cloned()
+    }
+
+    /// The price list `name` was signed on this computer; `hash` is the one of what it says.
+    pub fn signed_list(&mut self, name: String, hash: &str) {
+        self.signed_lists.insert(name, hash.to_string());
+    }
+
+    /// Whether the price list `name` was signed on this computer, and said what `hash` stands for.
+    #[must_use]
+    pub fn is_own_list(&self, name: &str, hash: &str) -> bool {
+        self.signed_lists.get(name).is_some_and(|own| own == hash)
+    }
+
+    /// From here on everything gets a signature of map key `gen`.
+    pub fn rotation_begins(&mut self, gen: u32) {
+        self.rotation = Some(gen);
+    }
+
+    /// Everything has it.
+    pub fn rotation_ends(&mut self) {
+        self.rotation = None;
+    }
+
+    /// The generation of a rotation that was cut off.
+    #[must_use]
+    pub fn rotation(&self) -> Option<u32> {
+        self.rotation
     }
 
     /// A backup was restored whose row of server `id` has `version`: that one counts from now on. A

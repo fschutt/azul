@@ -211,6 +211,74 @@ impl Verb {
         !READ_BEFORE_REPEAT.contains(&self)
     }
 
+    /// Whether a question with this verb only reads. When its answer gets lost, the storage is as it was before, so the client
+    /// says "no answer" and not "it may have been done". A server may still count the question, for example as a download.
+    ///
+    /// It is not the opposite of [`READ_BEFORE_REPEAT`]: `pack_commit` may be repeated without a look, and it writes. A verb that
+    /// gives out a credential or opens a stream that goes on (`hello`, `link_resolve`, `watch`) is not among those that only read.
+    #[must_use]
+    pub const fn only_reads(self) -> bool {
+        match self {
+            Verb::Ping
+            | Verb::MapGet
+            | Verb::PriceList
+            | Verb::ObjectGet
+            | Verb::ObjectLocate
+            | Verb::ObjectList
+            | Verb::HeadGet
+            | Verb::HeadList
+            | Verb::SpaceKeyGet
+            | Verb::LogGet
+            | Verb::SpaceChainGet
+            | Verb::LinkList
+            | Verb::InboxList
+            | Verb::TeamLogGet
+            | Verb::AuditGet
+            | Verb::MemberGet
+            | Verb::ObjectVerify
+            | Verb::LockGet
+            | Verb::ReplicaStatus => true,
+            Verb::Hello
+            | Verb::SessionRefresh
+            | Verb::Watch
+            | Verb::AccountLockdown
+            | Verb::DeviceEnrollBegin
+            | Verb::DeviceEnrollFinish
+            | Verb::DeviceRemove
+            | Verb::MemberAssert
+            | Verb::PushRegister
+            | Verb::PackPut
+            | Verb::ShardPut
+            | Verb::ShardForward
+            | Verb::PackCommit
+            | Verb::ObjectDelete
+            | Verb::PackCancel
+            | Verb::HeadSet
+            | Verb::RestoreAsOf
+            | Verb::SpaceCreate
+            | Verb::SpaceKeyRotate
+            | Verb::LogAppend
+            | Verb::RetentionSet
+            | Verb::SpaceHistorySet
+            | Verb::LinkCreate
+            | Verb::LinkUpdate
+            | Verb::LinkRevoke
+            | Verb::LinkResolve
+            | Verb::LinkLogin
+            | Verb::GrantSet
+            | Verb::GrantRevoke
+            | Verb::RequestCreate
+            | Verb::RequestUpload
+            | Verb::RequestRevoke
+            | Verb::TeamLogAppend
+            | Verb::EntitlementPut
+            | Verb::LockSet
+            | Verb::HoldSet
+            | Verb::ReplicateStream
+            | Verb::SpacePromote => false,
+        }
+    }
+
     /// Whether the 0-RTT flag is allowed on this verb.
     #[must_use]
     pub fn allows_zero_rtt(self) -> bool {

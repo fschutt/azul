@@ -27,6 +27,20 @@ fn a_failed_save_stands_over_the_page_until_one_succeeds() {
     assert_eq!(shows(&m), (false, false));
 }
 
+/// The disk is full, and the window locked. Whoever sits there now reads that something is not saved, and not in which folder.
+#[test]
+fn the_page_that_signs_in_does_not_say_where_the_files_are() {
+    let _words = crate::l10n::in_english();
+    let (config, _) = AzlinConfig::parse("{}");
+    let mut m = Manager::for_test(PathBuf::from("/azworkspace-test-nothing-is-written-here/config.json"), config.updates);
+    crate::ws_jobs::apply(&mut m.ws, WsResult::Saved(Err(Words::new("azworkspace-model-save-failed").arg("path", "/home/anna/.azlin"))));
+    let said = |m: &Manager| crate::ws_mac_test::texts(&[not_saved(&m.ws, None).expect("the line")]).join(" ");
+    assert!(said(&m).contains("/home/anna"), "{}", said(&m));
+    m.ws.login.required = true;
+    assert!(m.ws.login.shown());
+    assert!(said(&m).contains("not saved") && !said(&m).contains("anna"), "{}", said(&m));
+}
+
 /// A tap beside the sheet of a phone went to the page behind it. Now a cover is between the two, and the tap closes a sheet only when that loses nothing.
 #[test]
 fn a_tap_beside_the_sheet_of_a_phone_goes_to_the_cover() {

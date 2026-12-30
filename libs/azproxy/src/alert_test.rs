@@ -21,3 +21,104 @@ fn the_unit_sees_the_processes_and_writes_its_own_folder_only() {
     let user = unit_text("%h/.local/share/azproxy", &Instance::new(None).unwrap().in_mode(Mode::User));
     assert!(user.contains("ExecStart=%h/.local/bin/azproxy alert serve --root %h/") && !user.contains("User=") && user.contains("WantedBy=default.target"), "{user}");
 }
+
+#[cfg(all(feature = "server", target_os = "linux"))]
+#[test]
+fn the_dns_hook_of_a_website_is_known_below_the_proxy_only() {
+    use azlin_watch::watch::{Connects, Depth, Host, Service};
+
+    let dir = azul_storage::testing::TempDir::new("azproxy-alert-hook");
+    let store = Store::new(dir.path());
+    let host = here::Azproxy { store: store.clone(), units: Vec::new(), refused: Arc::default() };
+    let service = |program: &'static str| Service { program, word: "serve", starts: &[], depth: Depth::All, connects: Connects::NotLimited };
+    let words = "/bin/sh /opt/hook.sh present example.org abc";
+    let end = "/bin/sh -c kill -9 -$0 4321";
+    assert!(!host.is_named(&service("azproxy"), words) && !host.is_named(&service("azproxy"), end), "no website has a hook");
+    // the settings are read when a program is judged, so a hook that was named while the watch runs is known too
+    let site = store.ensure_site("example.org").unwrap();
+    crate::acme_dns::Config::hook(&crate::acme::CommandHook::new("/opt/hook.sh"), 30).unwrap().save(&site).unwrap();
+    assert!(host.is_named(&service("azproxy"), words) && host.is_named(&service("azproxy"), end));
+    assert!(!host.is_named(&service("azrun"), words) && !host.is_named(&service("azproxy"), "/bin/sh /opt/other.sh present example.org abc"));
+}
+
+/// Two proxies on one server have two watches, and each sees the programs that the other one starts.
+#[cfg(all(feature = "server", target_os = "linux"))]
+#[test]
+fn the_watch_and_the_proxy_have_rules_of_their_own() {
+    let rule = |words: &str| here::SERVICES.iter().find(|service| service.is("azproxy", words)).map(|service| service.starts);
+    let unit = unit_text("/var/lib/azproxy-shop", &Instance::new(Some("shop")).unwrap());
+    let watch = unit.lines().find_map(|line| line.strip_prefix("ExecStart=")).unwrap();
+    assert_eq!(rule(watch), Some(&["dpkg", "dpkg-query", "apt-get", "azrun"][..]), "{watch}");
+    assert_eq!(rule("/usr/local/bin/azproxy serve --config /etc/azproxy/azproxy.conf --root /var/lib/azproxy"), Some(&["ps"][..]));
+    assert_eq!(rule("azproxy alert on --ssh web1"), None, "a command of a person");
+}
+
+/// The state of the runner as it answers on `/v1/state` (azrun runner.rs), with the counts of the walls only.
+#[cfg(all(feature = "server", target_os = "linux"))]
+#[test]
+fn the_refusals_of_the_runner_are_added_up_and_none_is_told_twice() {
+    use azlin_watch::{alert::Wall, watch::Host};
+
+    let of_runner = |began_ms: u64, functions: u64, sites: &[(&str, u64)]| {
+        let sites: serde_json::Map<String, serde_json::Value> = sites.iter().map(|(name, all)| ((*name).to_string(), json!({ "live": 1, "refused": { "all": all, "kinds": [] } }))).collect();
+        json!({ "program": "azrun", "began_ms": began_ms, "functions_refused": { "all": functions, "kinds": [] }, "sites": sites })
+    };
+    // the watch began at 100
+    let state = |functions, sites: &[(&str, u64)]| of_runner(50, functions, sites);
+    let new_host = || here::Azproxy { store: Store::new("/var/lib/azproxy"), units: Vec::new(), refused: Arc::new(std::sync::Mutex::new(here::Refused::since(100))) };
+    let host = new_host();
+    let after = |state: Option<serde_json::Value>| {
+        host.refused.lock().unwrap().hear(state.as_ref());
+        host.refusals()
+    };
+    assert!(host.refusals().is_empty(), "nobody has answered yet");
+    assert_eq!(after(Some(state(0, &[("shop", 2)]))), [(Wall::Runner, 0)], "2 are older than the watch");
+    assert_eq!(after(Some(state(1, &[("shop", 5), ("blog", 1)]))), [(Wall::Runner, 5)], "1 of a function, 3 of the shop, 1 of the blog");
+    assert_eq!(after(None), [(Wall::Runner, 5)], "a runner that does not answer leaves the sum as it is");
+    assert_eq!(after(Some(state(1, &[("blog", 1)]))), [(Wall::Runner, 5)], "the shop was taken off the server");
+    assert_eq!(after(Some(state(0, &[("blog", 1)]))), [(Wall::Runner, 5)]);
+    assert_eq!(after(Some(of_runner(200, 0, &[("blog", 0)]))), [(Wall::Runner, 5)], "the runner started again");
+    assert_eq!(after(Some(of_runner(200, 0, &[("blog", 2)]))), [(Wall::Runner, 7)]);
+    assert_eq!(after(Some(of_runner(300, 0, &[("blog", 2)]))), [(Wall::Runner, 9)], "and again: it has the same count, and all of them are new");
+    assert_eq!(after(Some(json!({ "program": "azrun", "sites": { "blog": { "live": 1 } } }))), [(Wall::Runner, 9)], "a runner that does not count");
+
+    // the first question gets no answer: the runner says whether it was there before the watch
+    for (began_ms, count) in [(50, 0), (150, 2)] {
+        let late = new_host();
+        late.refused.lock().unwrap().hear(None);
+        late.refused.lock().unwrap().hear(Some(&of_runner(began_ms, 0, &[("shop", 2)])));
+        assert_eq!(late.refusals(), [(Wall::Runner, count)], "{began_ms}");
+    }
+}
+
+/// systemd starts the watch again a second after its goodbye, so the stop follows at once.
+#[cfg(feature = "install")]
+#[test]
+fn the_watch_is_stopped_right_behind_its_goodbye() {
+    let text = from_afar::script_of(&Instance::new(Some("shop")).unwrap(), Switch::Off);
+    let lines: Vec<&str> = text.lines().skip_while(|line| !line.contains("alert-azproxy-shop.service\" ]; then")).skip(1).collect();
+    assert_eq!(lines[0], "$SUDO systemctl disable alert-azproxy-shop.service");
+    assert!(lines[1].starts_with("$AS \"/usr/local/bin/azproxy\" alert stop --root '/var/lib/azproxy-shop'"), "{text}");
+    assert_eq!(lines[2], "$SUDO systemctl stop alert-azproxy-shop.service");
+}
+
+/// The program of the test prints the words that it is started with.
+#[cfg(all(feature = "server", target_os = "linux"))]
+#[test]
+fn the_units_of_a_proxy_and_its_runner_are_printed_as_an_update_does_it() {
+    use std::path::Path;
+
+    use azlin_watch::watch::Host;
+
+    let echo = Path::new("/bin/echo");
+    let host = |root: &str, runner| here::Azproxy { store: Store::new(root), units: here::units_of(Path::new(root), Some(Path::new("/home/ada")), echo, runner), refused: Arc::default() };
+    let shop = host("/var/lib/azproxy-shop", Some(echo));
+    let (of_proxy, of_runner) = (Path::new("/etc/systemd/system/azproxy-shop.service"), Path::new("/etc/systemd/system/azrun-shop.service"));
+    assert_eq!((shop.printer(of_proxy).as_deref(), shop.printer(of_runner).as_deref()), (Some(echo), Some(echo)));
+    assert_eq!(shop.printed(of_proxy).unwrap(), "print-unit --root /var/lib/azproxy-shop --instance shop\n");
+    assert_eq!(shop.printed(of_runner).unwrap(), "print-unit --instance shop --engine /usr/local/lib/azrun/wasmer\n");
+    assert_eq!(shop.printer(Path::new("/etc/systemd/system/azproxy.service")), None, "another proxy");
+    let of_user = host("/home/ada/.local/share/azproxy", None);
+    assert_eq!(of_user.printed(Path::new("/home/ada/.config/systemd/user/azproxy.service")).unwrap(), "print-unit --root /home/ada/.local/share/azproxy --mode user\n");
+    assert_eq!(host("/srv/trial", Some(echo)).units.len(), 0, "a folder that no install makes");
+}

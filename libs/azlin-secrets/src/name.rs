@@ -8,7 +8,8 @@ use crate::{Caps, Result, SecretsError};
 pub enum Scope {
     /// The whole organization.
     Org,
-    /// One repository: `name` or `owner/name`.
+    /// One repository: `name`, `owner/name`, or one on another server than GitHub with the server in front, `gitlab.com/group/owner/name`. The servers make
+    /// no difference between `Alice/Shop` and `alice/shop`, so a store has it in small letters: see [`Scope::known`].
     Repo(String),
     /// One environment.
     Env(String),
@@ -46,18 +47,22 @@ impl Scope {
         }
     }
 
-    pub(crate) fn check(&self, caps: &Caps) -> Result<()> {
+    /// This scope as every store knows it, once its words are checked. All that a person or a job says about a scope comes through here, so a secret that was
+    /// saved for `Alice/Shop` is the one that a run of `alice/shop` reads, and the one that `--repo ALICE/shop` deletes.
+    pub(crate) fn known(&self, caps: &Caps) -> Result<Scope> {
         let good = |word: &str| is_word(word, caps.target_chars);
         let ok = match self {
             Scope::Org => true,
             Scope::Repo(t) => t.len() <= caps.target_chars && t.split('/').all(good),
             Scope::Env(t) | Scope::Runner(t) => good(t),
         };
-        if ok {
-            Ok(())
-        } else {
-            Err(SecretsError::BadName)
+        if !ok {
+            return Err(SecretsError::BadName);
         }
+        Ok(match self {
+            Scope::Repo(t) => Scope::Repo(t.to_ascii_lowercase()),
+            Scope::Org | Scope::Env(_) | Scope::Runner(_) => self.clone(),
+        })
     }
 }
 

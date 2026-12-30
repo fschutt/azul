@@ -22,8 +22,11 @@ changes = ["dep:gix"]
 testing = []
 
 [dependencies]
+azlin-beneath = { path = "../beneath" }
 azlin-run-program = { path = "../run-program" }
 gix = { version = "=0.91.0", default-features = false, features = ["sha1", "status"], optional = true }
+# Which names a disk could take for one of git's. azlin-storage has the same crate for the names of a drive.
+unicode-normalization = "0.1"
 
 [target.'cfg(unix)'.dependencies]
 rustix = { version = "1.1", default-features = false, features = ["std", "fs"] }

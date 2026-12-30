@@ -17,6 +17,7 @@ use super::{
         },
         common::compose::{ComposeAction, ComposeSequencer},
     },
+    clipboard::SourceId,
     defines,
     defines::*,
     WaylandWindow,
@@ -975,6 +976,9 @@ pub(super) extern "C" fn registry_global_remove_handler(
             window.handle_seat_keyboard_gone(seat_id);
         }
         window.drop_seat_text_input(seat_id);
+        if gone.touch.is_some() {
+            window.handle_touch_cancel(seat_id);
+        }
         for proxy in [gone.pointer, Some(gone.seat)].into_iter().flatten() {
             let dead = proxy.cast::<super::defines::wl_proxy>();
             window.listener_proxies.retain(|p| *p != dead);
@@ -1043,13 +1047,20 @@ pub(super) extern "C" fn registry_global_remove_handler(
 }
 
 // wl_seat listener
-// wl_touch listeners -> touch_state (x/y are wl_fixed_t, /256.0 to logical).
+// wl_touch listeners -> touch_state and the mouse of the surface (`first_finger`).
+/// Where a finger is in its surface, in logical pixels: `wl_fixed_t` counts in 1/256.
+fn touch_place(x: i32, y: i32) -> azul_core::geom::LogicalPosition {
+    azul_core::geom::LogicalPosition::new(
+        (f64::from(x) / 256.0) as f32,
+        (f64::from(y) / 256.0) as f32,
+    )
+}
 pub(super) extern "C" fn touch_down_handler(
     data: *mut c_void,
     touch: *mut wl_touch,
-    _serial: u32,
+    serial: u32,
     _time: u32,
-    _surface: *mut wl_surface,
+    surface: *mut wl_surface,
     id: i32,
     x: i32,
     y: i32,
@@ -1057,7 +1068,11 @@ pub(super) extern "C" fn touch_down_handler(
     let window = unsafe { &mut *(data as *mut WaylandWindow) };
     // Touch IDs are scoped per seat.
     let seat_id = window.seats.seat_id_for_touch(touch.cast());
-    window.handle_touch_point_for_seat(seat_id, id, x as f64 / 256.0, y as f64 / 256.0);
+    if seat_id == azul_core::window::PRIMARY_POINTER_SEAT {
+        // A finger is user input like a key: `set_selection` and the grab of a menu ask for its serial.
+        window.last_input_serial = serial;
+    }
+    window.handle_touch_down(seat_id, surface, id, touch_place(x, y));
 }
 pub(super) extern "C" fn touch_up_handler(
     data: *mut c_void,
@@ -1068,7 +1083,7 @@ pub(super) extern "C" fn touch_up_handler(
 ) {
     let window = unsafe { &mut *(data as *mut WaylandWindow) };
     let seat_id = window.seats.seat_id_for_touch(touch.cast());
-    window.handle_touch_up_for_seat(seat_id, id);
+    window.handle_touch_up(seat_id, id);
 }
 pub(super) extern "C" fn touch_motion_handler(
     data: *mut c_void,
@@ -1080,24 +1095,26 @@ pub(super) extern "C" fn touch_motion_handler(
 ) {
     let window = unsafe { &mut *(data as *mut WaylandWindow) };
     let seat_id = window.seats.seat_id_for_touch(touch.cast());
-    window.handle_touch_point_for_seat(seat_id, id, x as f64 / 256.0, y as f64 / 256.0);
+    window.handle_touch_motion(seat_id, id, touch_place(x, y));
 }
 extern "C" fn touch_frame_handler(_data: *mut c_void, _touch: *mut wl_touch) {}
 pub(super) extern "C" fn touch_cancel_handler(data: *mut c_void, touch: *mut wl_touch) {
     let window = unsafe { &mut *(data as *mut WaylandWindow) };
     let seat_id = window.seats.seat_id_for_touch(touch.cast());
-    window.handle_touch_cancel_for_seat(seat_id);
+    window.handle_touch_cancel(seat_id);
 }
 /// `wl_touch.shape`: contact ellipse axes (`wl_fixed` surface-local lengths scaled like touch coordinates).
 extern "C" fn touch_shape_handler(
     data: *mut c_void,
-    _touch: *mut wl_touch,
+    touch: *mut wl_touch,
     id: i32,
     major: i32,
     minor: i32,
 ) {
     let window = unsafe { &mut *(data as *mut super::WaylandWindow) };
+    let seat_id = window.seats.seat_id_for_touch(touch.cast());
     window.handle_touch_shape(
+        seat_id,
         id,
         (major as f64 / 256.0) as f32,
         (minor as f64 / 256.0) as f32,
@@ -1107,12 +1124,13 @@ extern "C" fn touch_shape_handler(
 /// `wl_touch.orientation`: contact ellipse angle (`wl_fixed` degrees clockwise from +Y), converted to radians from +X.
 extern "C" fn touch_orientation_handler(
     data: *mut c_void,
-    _touch: *mut wl_touch,
+    touch: *mut wl_touch,
     id: i32,
     orientation: i32,
 ) {
     let window = unsafe { &mut *(data as *mut super::WaylandWindow) };
-    window.handle_touch_orientation(id, (orientation as f64 / 256.0) as f32);
+    let seat_id = window.seats.seat_id_for_touch(touch.cast());
+    window.handle_touch_orientation(seat_id, id, (orientation as f64 / 256.0) as f32);
 }
 
 static WL_TOUCH_LISTENER: wl_touch_listener = wl_touch_listener {
@@ -2659,22 +2677,22 @@ unsafe fn destroy_primary_offer_raw(
 /// The compositor (on behalf of the pasting client) pulls our selected text.
 extern "C" fn primary_selection_source_send(
     _data: *mut c_void,
-    _source: *mut zwp_primary_selection_source_v1,
+    source: *mut zwp_primary_selection_source_v1,
     _mime: *const c_char,
     fd: i32,
 ) {
-    let text = super::clipboard::native_primary_text().unwrap_or_default();
+    let text = super::clipboard::native_primary_text_of(SourceId::of(source)).unwrap_or_default();
     write_all_then_close(fd, text.as_bytes());
 }
 
-/// Another client claimed the primary selection: stop serving, and release our
-/// source (both halves, like every destructor here).
+/// Another client or another window of ours claimed the primary selection: stop serving what this
+/// source offered, and release it (both halves, like every destructor here).
 extern "C" fn primary_selection_source_cancelled(
     data: *mut c_void,
     source: *mut zwp_primary_selection_source_v1,
 ) {
     let window = unsafe { &mut *(data as *mut WaylandWindow) };
-    super::clipboard::clear_native_primary();
+    super::clipboard::primary_cancelled(SourceId::of(source));
     if window.primary_selection_source == source {
         window.primary_selection_source = std::ptr::null_mut();
     }
@@ -2698,7 +2716,7 @@ extern "C" fn data_source_target(
 /// The compositor (on behalf of the pasting client) pulls our copy text.
 extern "C" fn data_source_send(
     _data: *mut c_void,
-    _source: *mut wl_data_source,
+    source: *mut wl_data_source,
     mime: *const c_char,
     fd: i32,
 ) {
@@ -2708,7 +2726,8 @@ extern "C" fn data_source_send(
     } else {
         unsafe { CStr::from_ptr(mime).to_str().unwrap_or_default().to_owned() }
     };
-    let bytes = super::clipboard::native_copy_bytes(&requested).unwrap_or_default();
+    let bytes =
+        super::clipboard::native_copy_bytes(SourceId::of(source), &requested).unwrap_or_default();
     // Log empty serves because clipboard managers (e.g., klipper) may reclaim the selection.
     crate::plog_info!(
         "[wl-clipboard] send: peer asked for '{}', serving {} byte(s)",
@@ -2742,10 +2761,10 @@ fn write_all_then_close(fd: i32, bytes: &[u8]) {
     unsafe { libc::close(fd) };
 }
 
-/// Clears local selection ownership when another client claims the clipboard.
+/// Another client or another window of ours claimed the clipboard: what this source offered is over.
 extern "C" fn data_source_cancelled(data: *mut c_void, source: *mut wl_data_source) {
     let window = unsafe { &mut *(data as *mut WaylandWindow) };
-    super::clipboard::clear_native_copy();
+    super::clipboard::copy_cancelled(SourceId::of(source));
     if window.clipboard_source == source {
         window.clipboard_source = std::ptr::null_mut();
     }
@@ -2853,7 +2872,7 @@ pub(super) extern "C" fn seat_capabilities_handler(
             }
             (false, Some(_)) => {
                 window.seats.set_touch(seat.cast(), None);
-                window.handle_touch_cancel_for_seat(seat_id);
+                window.handle_touch_cancel(seat_id);
                 if let Some(ref mut lw) = window.common.layout_window {
                     lw.device_event_manager.note_device(false);
                 }
@@ -4240,6 +4259,28 @@ mod tests {
             "PASTE_UI_DEADLINE = {PASTE_UI_DEADLINE:?}"
         );
         assert!(PASTE_UI_DEADLINE < OFFER_READ_TIMEOUT);
+    }
+
+    /// On a tablet the first input of a run may be a finger. Without its serial the compositor gives no selection to a copy that
+    /// a touch or a gesture starts, and without XWayland that copy is refused.
+    #[test]
+    fn a_finger_gives_the_serial_that_a_copy_needs() {
+        let source = include_str!("events.rs");
+        let start = source
+            .find("extern \"C\" fn touch_down_handler(")
+            .expect("the handler of a finger that comes down");
+        let down = &source[start..];
+        let down = &down[..down.find("\n}\n").expect("the end of the handler")];
+        let serial = down
+            .find("window.last_input_serial = serial;")
+            .expect("the serial is stored");
+        let dispatch = down
+            .find("handle_touch_down(")
+            .expect("the touch is handled");
+        assert!(
+            serial < dispatch,
+            "a copy in the callback of this touch comes before the serial"
+        );
     }
 
     /// Sanity-checks that the baseline audit finds the event passes in this file.

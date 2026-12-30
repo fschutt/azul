@@ -476,11 +476,14 @@ impl Pim {
             new.reminded = old.reminded;
             new.order = old.order;
             new.created = old.created;
+            new.changed = old.changed;
             // Still in progress: since when the task says, not since now.
             if new.started.is_some() {
                 new.started = old.started.or(new.started);
             }
         }
+        // Without a date of its own the program's change is older than every other one.
+        new.touch(chrono::Utc::now());
         write_as_seen(&*self.contacts, &key, task::task_to_json(&new).as_bytes(), current.as_ref())?;
         if id != name {
             self.names.set(Kind::Todo, name, &id);

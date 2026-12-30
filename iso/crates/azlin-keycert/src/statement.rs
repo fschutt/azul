@@ -5,7 +5,7 @@
 //! - A [`Cert`] says: "this public key is the `role` key of generation `generation`, valid from
 //!   `not_before` (inclusive) to `not_after` (exclusive; none until revoked or superseded), called `name`".
 //!   A map key generation, named by `voucher`, signs it under the domain [`CERT_DOMAIN`].
-//! - A [`Revocation`] says: "the `role` key with this id is believed compromised since `from`". A map key
+//! - A [`SignerRevocation`] says: "the `role` key with this id is believed compromised since `from`". A map key
 //!   generation signs it under the domain [`REVOKE_DOMAIN`].
 //!
 //! Both are text, one `key=value` per line in one fixed order, every line ending in LF, `sig=` last. The
@@ -60,7 +60,7 @@ pub const CERT_DOMAIN: Domain = Domain::new("azlin-key-v1");
 /// The domain of a revocation's signature, and the first line of its text. Not [`CERT_DOMAIN`]: a signature
 /// of one is never a signature of the other.
 ///
-/// Caller: [`Revocation::signed_text`] and [`Revocation::issue`] in this crate; S42-INT's `MapKeys` implementation
+/// Caller: [`SignerRevocation::signed_text`] and [`SignerRevocation::issue`] in this crate; S42-INT's `MapKeys` implementation
 /// checks it.
 pub const REVOKE_DOMAIN: Domain = Domain::new("azlin-key-revoke-v1");
 
@@ -72,7 +72,7 @@ pub const MAX_NAME: usize = 64;
 /// The most bytes of a certificate or revocation text. A certificate has about 10,100: the public key is 3,504
 /// characters and the two signatures are 6,356. A longer input is refused before it is split into lines.
 ///
-/// Caller: the strict reader of [`Cert::parse`] and [`Revocation::parse`] in this crate.
+/// Caller: the strict reader of [`Cert::parse`] and [`SignerRevocation::parse`] in this crate.
 pub const MAX_TEXT: ByteSize = ByteSize::kib(16);
 
 const CERT_KEYS: [&str; 8] = [
@@ -194,7 +194,7 @@ impl Name {
     }
 }
 
-/// Why a text is not a [`Cert`] or a [`Revocation`], or why a value has no text: each refusal of the strict
+/// Why a text is not a [`Cert`] or a [`SignerRevocation`], or why a value has no text: each refusal of the strict
 /// decode has its own variant, so a test (and an operator reading a log) can tell them apart.
 ///
 /// Seam: first caller is S45-INT's `ctl.key_certs` loaders, which report a refused row by its variant.
@@ -495,13 +495,17 @@ fn cert_text(statement: &Statement, voucher: &MapKeyId) -> Result<String, TextEr
 /// 4.1, 5.3; the plan describes the revocation of a payments or operator key nowhere else, drift row
 /// X-DELTA-W1S45A-3).
 ///
-/// Text form: see the module. The signed message is [`Revocation::signed_text`]; the signature covers
+/// It is not the `Revocation` of azlin-proto. That one is a row of a drive: it ends the credentials of a member, and it is dated a few
+/// seconds ahead, because the servers may just have made one. Here somebody else can hold the key, so `from` can lie in the past and
+/// nothing is added to it.
+///
+/// Text form: see the module. The signed message is [`SignerRevocation::signed_text`]; the signature covers
 /// [`REVOKE_DOMAIN`] `|| 0x00 ||` that message.
 ///
 /// Seam: first caller is [`Directory::add_revocation`](crate::Directory::add_revocation), called by the
 /// loaders of `ctl.key_certs` (S45-INT) and written by AzCtl's `keys revoke` (S45-INT).
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Revocation {
+pub struct SignerRevocation {
     /// The role of the revoked key.
     pub role: Role,
     /// The revoked key.
@@ -510,14 +514,14 @@ pub struct Revocation {
     pub from: UnixSecs<AnyClock>,
     /// The map key generation that signed it.
     pub voucher: MapKeyId,
-    /// The voucher's signatures over [`REVOKE_DOMAIN`] `|| 0x00 ||` [`Revocation::signed_text`].
+    /// The voucher's signatures over [`REVOKE_DOMAIN`] `|| 0x00 ||` [`SignerRevocation::signed_text`].
     pub sig: SignatureSet,
 }
 
 /// Seam: first caller of `issue` and `to_text` is AzCtl's `keys revoke` (S45-INT); of `parse`, the `ctl.key_certs`
 /// loaders (S45-INT); `signed_text` is called by [`Directory::add_revocation`](crate::Directory::add_revocation) in
 /// this crate.
-impl Revocation {
+impl SignerRevocation {
     /// The text up to `sig=`: what the voucher signs.
     ///
     /// # Errors
@@ -527,7 +531,7 @@ impl Revocation {
         revocation_text(self.role, &self.key, self.from, &self.voucher)
     }
 
-    /// The whole text: [`Revocation::signed_text`] and the `sig=` line.
+    /// The whole text: [`SignerRevocation::signed_text`] and the `sig=` line.
     ///
     /// # Errors
     ///
@@ -554,10 +558,10 @@ impl Revocation {
         from: UnixSecs<AnyClock>,
         voucher: MapKeyId,
         signer: &dyn KeySigner,
-    ) -> Result<Revocation, IssueError> {
+    ) -> Result<SignerRevocation, IssueError> {
         let text = revocation_text(role, &key, from, &voucher)?;
         let sig = signer.sign(&REVOKE_DOMAIN, text.as_bytes())?;
-        Ok(Revocation {
+        Ok(SignerRevocation {
             role,
             key,
             from,
@@ -571,7 +575,7 @@ impl Revocation {
     /// # Errors
     ///
     /// The [`TextError`] of the first thing wrong with `text`, reading it top to bottom.
-    pub fn parse(text: &str) -> Result<Revocation, TextError> {
+    pub fn parse(text: &str) -> Result<SignerRevocation, TextError> {
         let split = split_text(text, REVOKE_DOMAIN.as_str(), &REVOCATION_KEYS)?;
         let mut values = split.values.into_iter();
         let role = Role::parse(take(&mut values, "role")?).ok_or(TextError::UnknownRole)?;

@@ -117,12 +117,22 @@ The server(s) node_config `turso_export_nodes` names export the control database
      table with the digest it was made with).
   2. Make a new, empty Turso database under the same name (so its URL stays the one every node.toml
      and Worker names), give azctl a token for it (`azctl init`, or AzCtl's Setup page), then `azctl backup restore
-     --from turso-<env>-<date>.azlb --into-env <env>` (AzCtl: Go live, Backups, Restore). It needs no
-     `schema apply` first: the export carries every table, index and trigger. A database that only
-     `schema apply` set up counts as new (its version row, the operator's audit rows and the restore's
-     own lease row are no data: `SETUP_TABLES`);
-     one that holds rows of the control plane needs `--force`. In live the restore's own audit row
-     (`live backup restore`) is written last, after the restored trail.
+     --from turso-<env>-<date>.azlb --into-env <env>` (AzCtl: Go live, Backups, Restore). An export
+     that a server or another computer made is restored only when you say that you mean it: the first
+     try refuses and names the key and its server, or says that nothing proves whose key it is; the
+     second adds `--maker <key>`. AzCtl says the same in its question before the restore. On a new
+     computer, copy `<env>/token-master` from the keychain of the old one before `azctl init`, which
+     makes a new one when there is none: the servers and clusters of the export carry the signature of
+     the old one, and with another one nothing is written. The secrets repository has the same key as
+     `token_master` in `<env>/token-server.yaml` once `azctl secrets rotate token-master` has run or
+     somebody has put it there; until then the field is empty. When the old key is lost, add
+     `--token-master-lost`; AzCtl asks in its question. Then the drives, accounts and orders come
+     back, and azctl leaves the servers and clusters of the export out. The same holds for an export
+     that is older than the last two rotations. It needs no `schema apply` first: the export
+     carries every table, index and trigger. A database that only `schema apply` set up counts as new
+     (its version row, the operator's audit rows and the restore's own lease row are no data:
+     `SETUP_TABLES`); one that holds rows of the control plane needs `--force`. In live the restore's
+     own audit row (`live backup restore`) is written last, after the restored trail.
   3. The old database's tokens do not open the new one: make the token server's and the watcher's
      anew at Turso (its dashboard, or `turso db tokens create <database> --expiration 90d`), put them
      into the secrets repo and install them (`azctl secrets push token-server`, `azctl secrets push

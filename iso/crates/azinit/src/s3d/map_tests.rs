@@ -4,7 +4,7 @@ use super::*;
 use azlin_proto::placement::fixture::{
     dc, disk, first, map_key, map_key_of, root, root_of, server, vouched, vouched_by,
 };
-use azlin_proto::placement::map::{DiskState, GroupNumbers, Rule, ServerState};
+use azlin_proto::placement::map::{DiskState, GroupNumbers, LaterRelease, Rule, ServerState};
 use azlin_proto::placement::open::{open, open_seeds, Anchors, Seen};
 use azlin_proto::placement::sign::{MapKey, Refusal, KEY_OVERLAP_SECS};
 
@@ -174,7 +174,9 @@ fn an_alerting_refusal_is_its_own_event_kind_for_the_watcher() {
         Refusal::UntrustedKey { key_gen: 4 },
         Refusal::BadSignature { key_gen: 0 },
         Refusal::RetiredKey { key_gen: 1 },
-        Refusal::NewerForm { form: 2 },
+        Refusal::NewerRelease {
+            raised: LaterRelease::ClusterVersion(2),
+        },
         Refusal::BadBody { why: "x".into() },
         Refusal::HashMismatch,
         Refusal::WrongRow { why: "x".into() },
@@ -225,7 +227,7 @@ fn an_alerting_refusal_is_its_own_event_kind_for_the_watcher() {
             | Refusal::Unsigned
             | Refusal::UntrustedKey { .. }
             | Refusal::RetiredKey { .. }
-            | Refusal::NewerForm { .. }
+            | Refusal::NewerRelease { .. }
             | Refusal::BadBody { .. }
             | Refusal::HashMismatch
             | Refusal::WrongRow { .. } => EventKind::Map,
@@ -237,6 +239,27 @@ fn an_alerting_refusal_is_its_own_event_kind_for_the_watcher() {
             "{r:?}: the watcher pages exactly the refusals that alert"
         );
     }
+}
+
+/// The disk was full when the node first saw generation 1 of the map key, so its file of the map keys was not written. The next
+/// poll offers the same two rows and writes it. An example of what follows when it does not: the node starts again, somebody has
+/// deleted the row of generation 1 from the database, and generation 0, which was replaced, counts once more.
+#[test]
+fn a_map_key_that_could_not_be_written_down_is_written_at_the_next_poll() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join(MAP_KEYS_FILE);
+    let rows = [vouched(&map_key(0), T0), vouched(&map_key(1), T0 + 3_600)];
+    let s = node(dir.path());
+    std::fs::create_dir(&file).unwrap();
+    assert_eq!(s.trust(&rows).newest(), Some(1));
+    assert!(file.is_dir(), "setup: the file could not be written");
+    std::fs::remove_dir(&file).unwrap();
+    // the database shows less than before, and still nothing is forgotten
+    assert_eq!(s.trust(&rows[..1]).newest(), Some(1));
+
+    let again = node(dir.path());
+    assert_eq!(again.unreadable_state(), Vec::<String>::new());
+    assert_eq!(again.trust(&rows[..1]).newest(), Some(1));
 }
 
 /// X-DELTA-EDGE-10: a node whose clock is a year behind the end of a key generation does not take that
@@ -318,6 +341,9 @@ fn x_delta_edge_10_a_node_whose_clock_is_a_year_behind_does_not_take_a_retired_g
 /// the damaged file and `MapState::judge`: epoch 4 signed by the retired generation is refused with the
 /// clock a year behind; the good epoch 4, signed by the generation that signs the chain, is taken. RED by
 /// the memory written without its generation: epoch 4 is taken, signed by generation 0.
+///
+/// The database lists epoch 3 as well, the map that the memory is of. So the node has it whole again after that poll, and goes on with
+/// it. It takes no other map for that.
 #[test]
 fn x_delta_node5_11_a_node_that_holds_only_the_memory_of_its_map_still_refuses_a_retired_generations_next_epoch(
 ) {
@@ -351,9 +377,11 @@ fn x_delta_node5_11_a_node_that_holds_only_the_memory_of_its_map_still_refuses_a
     listed.push(k0.sign(&maps[3].0).unwrap());
     let report = s.judge(&keys, &listed, now);
     assert_eq!(
-        report.took, None,
-        "the retired generation's next epoch was taken with only the memory of the map held"
+        report.took,
+        Some(3),
+        "the same map counts again, and the retired generation's next epoch is not taken"
     );
+    assert_eq!(s.memory().map(|m| (m.epoch, m.key_gen)), Some((3, 1)));
     assert!(
         report
             .refused
@@ -362,12 +390,10 @@ fn x_delta_node5_11_a_node_that_holds_only_the_memory_of_its_map_still_refuses_a
         "{:?}",
         report.refused
     );
-    assert_eq!(
-        s.memory().map(|m| m.epoch),
-        Some(3),
-        "the node kept its epoch"
-    );
-    // control: the good epoch 4, signed by generation 1, is taken at that clock
+    // control: the good epoch 4, signed by generation 1, is taken at that clock, also when nothing but the memory is left
+    change_file(dir.path(), |doc| doc["row"]["body"] = "{}".into());
+    let s = load();
+    assert!(s.current().is_none(), "only the memory of epoch 3 is left");
     let mut good = rows.clone();
     good.push(k1.sign(&maps[3].0).unwrap());
     assert_eq!(s.judge(&keys, &good, now).took, Some(4));

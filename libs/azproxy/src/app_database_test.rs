@@ -296,7 +296,7 @@ fn a_function_of_the_site_s_own_program_counts_when_it_gets_a_way_to_a_database(
     let of = |relay: &str, functions: &[(&str, &str)]| {
         let row = |(name, more): &(&str, &str)| format!(r#"{{ "name": "{name}", "code": "files/server/shop.wasm::run", "who": ["anon"]{more} }}"#);
         let rows: Vec<String> = functions.iter().map(row).collect();
-        let text = format!(r#"{{ "format": 3, "site": {{ "name": "Shop", "hosts": ["shop.example.test"], "kind": "static" }}, "server_functions": [{}]{relay} }}"#, rows.join(", "));
+        let text = format!(r#"{{ "format": 3, "site": {{ "name": "Shop", "hosts": ["shop.example.test"], "kind": "app" }}, "client": {{ "app": {{ "shell": "/index.html", "state": {{ "persist": "none" }} }} }}, "server_functions": [{}]{relay} }}"#, rows.join(", "));
         Need::of(&azlin_sdt::sitefile::parse(&text, PROGRAM).unwrap().meta)
     };
     let (without, with) = (("price", r#", "env": { "TAX": "19" }"#), ("order", r#", "env": { "DATABASE_URL": "" }"#));

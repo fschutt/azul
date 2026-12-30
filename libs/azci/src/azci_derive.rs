@@ -10,7 +10,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use crate::{azci_generate, ci_ref::RunRef, workflow};
+use crate::{azci_generate, azci_json::Who, ci_ref::RunRef, workflow};
 
 /// The files of another commit that are written down to be read, together and each.
 const MOST_FILES: usize = 50_000;
@@ -21,7 +21,8 @@ const LEFT: std::time::Duration = std::time::Duration::from_secs(3600);
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Derived {
-    pub hosts: BTreeSet<String>,
+    /// Each host with the job that names it: no other job of the run reaches it.
+    pub hosts: BTreeSet<(Who, String)>,
     /// The rule as it is said once, at the start of a run.
     pub first: String,
     /// What a person has to know about the reading.
@@ -34,7 +35,9 @@ impl Derived {
         match found {
             Ok(found) => {
                 let notes = found.unread.iter().chain(&found.fakes).map(|line| format!("not opened: {line}")).chain(found.alike.iter().map(|line| format!("open, look at it: {line}"))).collect();
-                Derived { first: open_line(found.hosts.len(), why), notes, hosts: found.hosts.into_keys().collect() }
+                let hosts: BTreeSet<(Who, String)> = found.hosts.into_iter().flat_map(|(who, hosts)| hosts.into_keys().map(move |host| (who.clone(), host))).collect();
+                let open: BTreeSet<&String> = hosts.iter().map(|(_, host)| host).collect();
+                Derived { first: open_line(open.len(), why), notes, hosts }
             }
             Err(fault) => Derived { hosts: BTreeSet::new(), first: format!("{why}, and the workflows are not read, so no host is open: {fault}"), notes: Vec::new() },
         }
@@ -46,12 +49,15 @@ impl Derived {
     }
 }
 
+/// The part of the sentence that is about more than one job.
+const OF_ITS_JOBS: &str = ", each for the jobs that name it";
+
 fn open_line(hosts: usize, why: &str) -> String {
     let rest = "azci config generate writes azci.json";
     match hosts {
         0 => format!("{why}, and the workflows name no host, so the jobs have no network. A job that needs a host fails: {rest}"),
-        1 => format!("{why}, so the network is narrow: 1 host is open, which the workflows and the lock files name. A job that needs another one fails: {rest}"),
-        some => format!("{why}, so the network is narrow: {some} hosts are open, which the workflows and the lock files name. A job that needs another one fails: {rest}"),
+        1 => format!("{why}, so the network is narrow: 1 host is open, which the workflows and the lock files name{OF_ITS_JOBS}. A job that needs another one fails: {rest}"),
+        some => format!("{why}, so the network is narrow: {some} hosts are open, which the workflows and the lock files name{OF_ITS_JOBS}. A job that needs another one fails: {rest}"),
     }
 }
 
@@ -79,7 +85,7 @@ pub fn of_run(store: &Path, root: &Path, files: &[PathBuf], pull: Option<Option<
 /// The hosts of one command of the person, `azci run --native -- COMMAND`.
 pub fn of_command(root: &Path, command: &str) -> Derived {
     let mut derived = Derived::of(azci_generate::read_command(root, command, crate::github::origin(root).as_deref()), "there is no azci.json");
-    derived.first = derived.first.replace("the workflows", "the command");
+    derived.first = derived.first.replace("the workflows", "the command").replace(OF_ITS_JOBS, "");
     derived
 }
 
@@ -132,7 +138,7 @@ impl Commit {
             let mut command = repository.command();
             // the folder of the new files is the work tree: the .gitattributes of the change say nothing about them
             command.env("GIT_INDEX_FILE", there.0.join("index")).env("GIT_WORK_TREE", there.files()).args(words);
-            crate::github_git::fed(&mut command, input).map_err(|e| format!("git: {e}"))?.ok_or_else(|| format!("git {} of the branch that the change goes to", words.join(" ")))
+            crate::git::fed(&command, input.as_bytes()).map_err(|why| format!("the branch that the change goes to: {why}"))
         };
         git(&["read-tree", commit], "")?;
         git(&["checkout-index", "--force", "-z", "--stdin"], &names)?;

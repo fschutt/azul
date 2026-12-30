@@ -41,7 +41,7 @@ use base64::{engine::general_purpose::STANDARD, Engine};
 
 use crate::{
     access::{
-        model::{outside_name, Account, AccountUse, Ends, Entry, Names, Passwords, Ref, RefKind, Seen, Sessions, Stops, MAX_OUTSIDE, MAX_REFS},
+        model::{outside_name, Account, AccountUse, Aside, Ends, Entry, Names, Passwords, Ref, RefKind, Seen, Sessions, Stops, MAX_OUTSIDE, MAX_REFS},
         seam::{Off, Taken},
     },
     as_user::AS_USER,
@@ -715,7 +715,7 @@ impl ShellAccess<'_> {
         for line in read.lines.iter().filter(|l| l.print != keep) {
             // one key for two users of the server is one thing with two names
             match entries.iter_mut().find(|e| e.item.id == line.print) {
-                Some(known) => known.item = Ref::new(RefKind::SshKey, line.print.as_str(), format!("{}, {}", known.item.label, line.label)),
+                Some(known) => known.item.opens_too(&line.user),
                 None => entries.push(Entry { item: Ref::new(RefKind::SshKey, line.print.as_str(), line.label.as_str()), person: None, made_at: None }),
             }
         }
@@ -801,7 +801,7 @@ impl ShellAccess<'_> {
             let nameless = |name: &str| Account { name: name.to_string(), usage: AccountUse::Ours, keys: Vec::new(), stops: Stops::default() };
             taken.back = back.iter().map(|name| known.iter().find(|a| a.name == *name).cloned().unwrap_or_else(|| nameless(name))).collect();
         }
-        taken.kept = named("AZ-ASIDE=").into_iter().map(outside_name).collect();
+        taken.kept = named("AZ-ASIDE=").into_iter().map(|folder| Aside::Folder(outside_name(folder))).collect();
         let (remains, unread) = (named("AZ-REMAINS="), named("AZ-REMAINS-UNREAD="));
         if !remains.is_empty() {
             taken.open = Some(Words::new("azworkspace-access-open-remains").arg("names", outside_name(&remains.join(", "))));

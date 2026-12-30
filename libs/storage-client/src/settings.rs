@@ -20,14 +20,16 @@ use crate::{node::NodeAt, uploads::Uploads};
 #[derive(Clone)]
 pub struct ClientSettings {
     /// Where the client keeps its journal and what it has seen. The folder belongs to this client
-    /// alone; a second one that opens it is refused.
+    /// alone; a second one that opens it is refused. In a backup it belongs together with the data of
+    /// the program: what the one has sent, the other has to know.
     pub folder: PathBuf,
     /// By what a map of the storage is believed: the name of the root key, out of the `azlin://`
     /// text. The client checks every map itself; there is no way to hand one in.
     pub anchors: Anchors,
     /// Nodes that are known without a map, for example the one of an `azlin://` text. After the
     /// first map only its nodes are asked. An address here then goes before the one in the map, for
-    /// a node that this device reaches another way. The node proves its key in every case.
+    /// a node that this device reaches another way, and the one in the map is tried after it. The node
+    /// proves its key in every case.
     pub nodes: Vec<NodeAt>,
     /// The version of the program. A node says so when it is too old.
     pub version: ClientVersion,

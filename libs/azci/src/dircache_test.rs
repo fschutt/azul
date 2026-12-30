@@ -283,3 +283,21 @@ fn a_file_that_changes_into_a_pipe_or_a_link_during_a_save_neither_holds_it_nor_
         fs::remove_dir_all(&cache).unwrap_or_default();
     });
 }
+
+#[cfg(unix)]
+#[test]
+fn a_folder_is_not_kept_behind_a_link_in_the_place_where_it_goes() {
+    let bed = scratch("behind-a-link");
+    for folder in ["home", "job", "cache"] {
+        fs::create_dir(bed.join(folder)).unwrap();
+    }
+    put(&bed, "job/x/deep/file", "of the job");
+    for link in ["x", "X"] {
+        // the second one is in the way only on a disk that takes the two names for one
+        std::os::unix::fs::symlink("../home", bed.join("cache").join(link)).unwrap();
+        let copied = copy_into(step_read::below(&bed.join("job"), "x").unwrap(), &bed.join("cache/x"), &mut 1000, 0);
+        assert_eq!(copied.is_ok(), fs::symlink_metadata(bed.join("cache/x")).unwrap().is_dir(), "{copied:?}");
+        fs::remove_file(bed.join("cache").join(link)).unwrap();
+    }
+    assert_eq!(fs::read_dir(bed.join("home")).unwrap().count(), 0);
+}

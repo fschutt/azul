@@ -53,7 +53,9 @@ import zlib
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.abspath(os.path.join(HERE, '..', '..', '..'))
 sys.path.insert(0, HERE)
+sys.path.append(os.path.join(REPO, 'scripts'))
 
+import debug_key  # noqa: E402
 import imap_server  # noqa: E402
 
 USER = 'ada@example.org'
@@ -233,7 +235,7 @@ class Run:
         body = json.dumps(op if isinstance(op, dict) else {'op': op}).encode()
         request = urllib.request.Request(f'http://127.0.0.1:{self.debug}/', data=body,
                                          method='POST')
-        with urllib.request.urlopen(request, timeout=10) as response:
+        with debug_key.urlopen(request, timeout=10) as response:
             return json.loads(response.read().decode('utf-8'))
 
     def must(self, op):
@@ -395,7 +397,7 @@ class Run:
             r'^IMAP_SERVER_PORT (\d+)$', self.output('server'), re.M) or [None, None])[1]))
         env = {
             'AZ_BACKEND': 'headless',
-            'AZ_DEBUG': str(self.debug),
+            **debug_key.env(self.debug),
             'AZMAIL_DATA': self.data,
             'AZMAIL_TEST_PASSWORD': self.password,
             # The kit's data root and the shared Azlin config stay out of the run: never the

@@ -246,9 +246,12 @@ const ROOTS: &[Root] = &[
     root("iso/crates/azlin-cfdeploy", 1),
     root("iso/crates/azlin-priceview", 1),
     root("iso/crates/azlin-idp-groups", 1),
+    root("iso/crates/azlin-node-setup", 10),
     root("iso/azworker/token/src", 1),
     root("iso/azworker/watcher/src", 1),
     root("apps/azctl/src", 40),
+    // the root key and the map keys of the storage cluster
+    root("libs/cluster-map", 7),
 ];
 
 const fn root(dir: &'static str, min_files: usize) -> Root {
@@ -277,6 +280,7 @@ const KEY_TYPES: &[&str] = &[
     "Seed",
     "MasterKey",
     "MapKey",
+    "RootKey",
     "EpochSecret",
     "BoxKey",
     "Secret32",
@@ -320,6 +324,7 @@ const REDACTING_TYPES: &[(&str, Redacts, &str)] = &[
     ),
     ("Seed", Redacts::HandWritten, "Seed(..)"),
     ("MapKey", Redacts::HandWritten, "the generation only"),
+    ("RootKey", Redacts::HandWritten, "the name of the root only"),
     ("Secret32", Redacts::HandWritten, "azlin-pair: no byte of it"),
     ("RecoveryKey", Redacts::HandWritten, "azctl's secrets: no key"),
     ("MasterKey", Redacts::SecretFields, "its key"),
@@ -333,6 +338,8 @@ const REDACTING_TYPES: &[(&str, Redacts, &str)] = &[
 /// key, a login (TESTREVIEW27 report 4: the name gate alone misses them). Every field RF10 made a
 /// `Secret` is here, so none goes back to a plain type unnoticed.
 const MUST_BE_SECRET: &[(&str, &str, &str)] = &[
+    // the root key and the map keys of the storage cluster
+    ("libs/cluster-map/src/keys.rs", "SecretKeys", "seed"),
     // the watcher Worker's own alert hooks (TESTREVIEW27 secret_gate_tests.rs:1090)
     ("iso/azworker/watcher/src/lib.rs", "Channels", "discord"),
     ("iso/azworker/watcher/src/lib.rs", "Channels", "webhook"),

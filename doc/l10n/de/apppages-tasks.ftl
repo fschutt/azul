@@ -2,7 +2,7 @@
 # `azul-doc l10n sync-mirrors` writes this file. The English is not edited here: change its source and write the file again.
 
 app-tasks-s1-title = Aufgaben in normaler Sprache
-app-tasks-s1-text-1 = Schreiben Sie „Miete überweisen morgen 9 Uhr #zuhause !high“, und AzTasks erkennt Tag, Uhrzeit, Tags und Priorität. Alles davon können Sie danach ändern.
+app-tasks-s1-text-1 = Schreiben Sie „Miete zahlen morgen 9 Uhr #zuhause !hoch“, und AzTasks erkennt Tag, Uhrzeit, Tags und Priorität. Alles davon können Sie danach ändern.
 app-tasks-s1-alt-1 = Die Eingabezeile für Aufgaben mit erkanntem Datum, Uhrzeit, Tag und Priorität.
 app-tasks-s2-title = Intelligente Listen und Gruppen
 app-tasks-s2-text-1 = Heute, Demnächst, Geplant, Markiert, Alle und Erledigt zeigen ihre Aufgaben mit Anzahl. Daneben stehen Ihre eigenen Listen und Tags.

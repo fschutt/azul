@@ -15,7 +15,7 @@ use azworkspace_signer::{
 
 use crate::{
     browser::Browser,
-    dc_sim::{Behaviour, Config, Event},
+    dc_sim::{Behaviour, Config, Event, Flavour},
     dns_server::Rdata,
     lab::{Lab, DOMAIN, SERVER_IP},
 };
@@ -111,7 +111,13 @@ fn each_flavour_answers_the_settings_and_the_probe_the_way_the_app_reads_them() 
         assert_eq!(discovery.endpoint.as_deref(), Some(config.discovery_value().as_str()));
         let settings = discovery.settings.as_ref().unwrap();
         assert_eq!(settings.provider_id, config.provider_id);
-        assert_eq!(discovery.provider_name().as_deref(), Some(config.display_name.as_deref().unwrap_or(&config.provider_name)));
+        let own_name = config.display_name.as_deref().unwrap_or(&config.provider_name);
+        let shown = match config.flavour {
+            Flavour::Cloudflare | Flavour::GoDaddy => own_name.to_string(),
+            // a company that the app does not know: the host of its page stands beside the name that it gives itself
+            Flavour::Other => format!("{own_name} ({})", config.ux_host),
+        };
+        assert_eq!(discovery.provider_name(), Some(shown));
         assert_eq!(settings.url_sync_ux.as_deref(), Some(config.url_sync_ux().as_str()));
         assert_eq!(discovery.template, TemplateState::Known, "{:?}", config.flavour);
         assert_eq!(discovery.route(true), Route::Automatic);

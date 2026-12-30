@@ -259,6 +259,16 @@ fn every_line_is_listed_and_the_key_of_this_computer_is_not() {
 }
 
 #[test]
+fn a_key_of_two_accounts_names_both_also_when_its_line_is_long() {
+    let line = format!("ssh-ed25519 {CLARA} {}\n", "c".repeat(60));
+    let bed = Bed::as_root("shell-two", &line);
+    std::fs::write(bed.dir.path().join(".ssh/authorized_keys"), format!("{KEEP}\n{line}")).unwrap();
+    let seen = bed.access().look().unwrap();
+    let entry = seen.entries.iter().find(|entry| entry.item.id == print_of(CLARA)).unwrap();
+    assert!(entry.item.label.starts_with("deploy, u: ssh-ed25519 ccc"), "{entry:?}");
+}
+
+#[test]
 fn a_key_goes_and_the_rest_of_the_file_stays_as_it_was() {
     let rest = format!("# a note\n{KEEP}\nrestrict,command=\"backup\" ssh-ed25519 {BEN} ben");
     let bed = Bed::new("shell-take", &format!("{rest}\nssh-ed25519 {CLARA} one\nfrom=\"10.0.0.1\" ssh-ed25519 {CLARA} two\n"));
@@ -724,7 +734,7 @@ fn an_ended_account_does_not_start_again_after_a_restart() {
     assert_eq!((&taken.gone, &taken.left, &taken.open), (&vec![key(CLARA), everything()], &vec![], &None));
     assert!(!bed.dir.path().join("linger/deploy").exists() && !crontab.exists());
     assert_eq!((bed.noted("enabled"), bed.noted("active")), (String::new(), String::new()));
-    let [folder] = &taken.kept[..] else { panic!("{taken:?}") };
+    let [Aside::Folder(folder)] = &taken.kept[..] else { panic!("{taken:?}") };
     assert!(folder.ends_with("azlin-ended/deploy"));
     let back = bed.noted("azlin-ended/deploy/back.sh");
     for command in ["systemctl enable --now 'site.timer'", "systemctl start 'site.service'", "loginctl enable-linger 'deploy'"] {

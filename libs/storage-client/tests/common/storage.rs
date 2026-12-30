@@ -54,13 +54,26 @@ use super::person::Person;
 /// What happens to the next question with a verb, instead of an ordinary answer.
 #[derive(Clone, Debug)]
 pub enum Fate {
+    /// Nothing special. For a test that means the question after the next one.
+    AsAlways,
     /// It never arrives.
     QuestionLost,
     /// The node does what was asked, and nobody hears of it.
     AnswerLost,
     /// The node reads it and says nothing, for as long as the connection lasts.
     Silence,
+    /// Only for `head_set`: it is stuck on the way, and arrives right before the next one does.
+    Late,
     Refused(Refusal),
+    /// The node says these bytes and does nothing.
+    Says(Vec<u8>),
+}
+
+impl Fate {
+    /// The node gives this answer and does nothing.
+    pub fn says(answer: impl Answer) -> Fate {
+        Fate::Says(done(answer, &[]))
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -112,8 +125,14 @@ pub struct State {
     /// What a client did before a [`Proving::Late`] node had proved itself.
     pub early: Vec<&'static str>,
     fates: Vec<(Verb, Fate)>,
+    /// What is stuck on the way ([`Fate::Late`]).
+    stuck: Vec<(HeadSet, Vec<u8>)>,
     /// These nodes have not come as far as the others, and say so.
     pub late: BTreeSet<usize>,
+    /// These nodes lie: they show this head, and say that they lead.
+    pub lies: BTreeMap<usize, Head>,
+    /// These nodes are in no map that is made from now on.
+    pub taken_out: BTreeSet<usize>,
     /// The node that leads.
     pub leader: usize,
 }
@@ -129,6 +148,11 @@ impl State {
     /// What becomes of the next question with this verb. Several for one verb come in their order.
     pub fn fate(&mut self, verb: Verb, fate: Fate) {
         self.fates.push((verb, fate));
+    }
+
+    /// From now on every question has an ordinary answer.
+    pub fn no_more_fates(&mut self) {
+        self.fates.clear();
     }
 
     fn next_fate(&mut self, verb: Verb) -> Option<Fate> {
@@ -225,7 +249,10 @@ impl Storage {
                 heard: 0,
                 early: Vec::new(),
                 fates: Vec::new(),
+                stuck: Vec::new(),
                 late: BTreeSet::new(),
+                lies: BTreeMap::new(),
+                taken_out: BTreeSet::new(),
                 leader: 0,
             })),
             ids: Arc::new(Mutex::new(Vec::new())),
@@ -270,7 +297,8 @@ impl Storage {
     /// The same with another map key. The root has vouched for it.
     pub fn publish_map_by(&self, key: &MapKey, epoch: u64) {
         let epoch = MapEpoch::new(epoch).unwrap();
-        self.state().map = Some((epoch, self.signed_map(key, epoch)));
+        let map = self.signed_map(key, epoch);
+        self.state().map = Some((epoch, map));
     }
 
     /// The operator says with these keys that the storage was set back to a copy, and that the log of
@@ -296,7 +324,11 @@ impl Storage {
         let mut map = fixture::first(CLUSTER, Rule::ONE_SERVER, 0);
         map.epoch = epoch.get();
         map.dcs.push(fixture::dc(1));
+        let taken_out = self.state().taken_out.clone();
         for (number, node) in (1..).zip(&self.nodes) {
+            if taken_out.contains(&(number as usize - 1)) {
+                continue;
+            }
             let mut server = fixture::server(number, 1);
             server.link = LinkId::parse(&node.at.id.to_string()).unwrap();
             server.udp = vec![node.at.address];
@@ -428,15 +460,30 @@ async fn answer(
         let mut state = node.state.lock().unwrap_or_else(PoisonError::into_inner);
         state.asked.push((node.index, prefix.verb));
         state.heard += bytes.len();
+        if prefix.verb == Verb::HeadSet {
+            for (set, body) in std::mem::take(&mut state.stuck) {
+                head_set(&mut state, &set, &body);
+            }
+        }
         match state.next_fate(prefix.verb) {
             Some(Fate::QuestionLost) => Said::Cut,
             Some(Fate::Silence) => Said::Nothing,
+            Some(Fate::Late) => {
+                let Question::HeadSet(set) = question else {
+                    panic!("only a `head_set` gets stuck here");
+                };
+                state.stuck.push((set, body.to_vec()));
+                Said::Cut
+            }
+            Some(Fate::Says(bytes)) => Said::This(bytes),
             Some(Fate::Refused(why)) => Said::This(refused(why, &[])),
             Some(Fate::AnswerLost) => {
                 node.reply(&mut state, question, body, &exporter);
                 Said::Cut
             }
-            None => Said::This(node.reply(&mut state, question, body, &exporter)),
+            Some(Fate::AsAlways) | None => {
+                Said::This(node.reply(&mut state, question, body, &exporter))
+            }
         }
     };
     match answer {
@@ -627,6 +674,11 @@ impl Node {
     }
 
     fn head_get(&self, state: &State, get: &HeadGet) -> Vec<u8> {
+        if let Some(head) = state.lies.get(&self.index) {
+            let (head, value) = shown(head);
+            let seen = Seen::Leader;
+            return done(HeadGetAnswer { head, seen }, &value);
+        }
         if state.late.contains(&self.index) {
             return self.lagging(state);
         }
@@ -677,15 +729,18 @@ fn now(state: &State, space: SpaceId) -> (HeadNow, Vec<u8>) {
     let restores = state.last_restore_of(space);
     match state.heads.get(&space) {
         None => (HeadNow::Never { restores }, Vec::new()),
-        Some(head) => (
-            HeadNow::At {
-                number: head.number,
-                hash: head.value.hash(),
-                restores: head.restores,
-            },
-            head.value.as_bytes().to_vec(),
-        ),
+        Some(head) => shown(head),
     }
+}
+
+/// How a node shows a head.
+fn shown(head: &Head) -> (HeadNow, Vec<u8>) {
+    let now = HeadNow::At {
+        number: head.number,
+        hash: head.value.hash(),
+        restores: head.restores,
+    };
+    (now, head.value.as_bytes().to_vec())
 }
 
 fn pack_put(state: &mut State, put: &PackPut, body: &[u8]) -> Vec<u8> {
@@ -810,10 +865,6 @@ fn object_list(state: &State, list: &ObjectList) -> Vec<u8> {
 }
 
 fn head_set(state: &mut State, cas: &HeadSet, body: &[u8]) -> Vec<u8> {
-    if cas.key_epoch != state.key {
-        let with = refuse::Lost::KeyEpoch { epoch: state.key };
-        return refused(Conflict { with }, &[]);
-    }
     let (head, value) = now(state, cas.space);
     let number = match (cas.expected, head) {
         (Expected::Never, HeadNow::Never { .. }) => HeadNumber::FIRST,
@@ -834,6 +885,11 @@ fn head_set(state: &mut State, cas: &HeadSet, body: &[u8]) -> Vec<u8> {
             )
         }
     };
+    // After the head, as the server does it: an entry that has arrived is told as the head that won.
+    if cas.key_epoch != state.key {
+        let with = refuse::Lost::KeyEpoch { epoch: state.key };
+        return refused(Conflict { with }, &[]);
+    }
     let value = HeadValue::new(body.to_vec());
     let hash = value.hash();
     let restores = state.last_restore_of(cas.space);

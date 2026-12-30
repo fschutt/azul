@@ -99,6 +99,7 @@ fn the_vswitch_form_plans_vswitch_set_and_refuses_what_is_no_vlan_or_subnet() {
 
 #[test]
 fn a_stale_name_is_forgotten_on_its_node_after_the_plan_asks_in_the_operator_s_words() {
+    let _words = crate::l10n::in_english();
     let Body::DnsStale(d) = body(fixture!("dns-stale.json")) else {
         panic!("dns stale reads into its own view");
     };
@@ -137,6 +138,7 @@ fn the_network_page_fetches_the_vswitch_and_the_stale_names_and_checks_the_firew
 
 #[test]
 fn the_node_firewall_is_always_on_so_a_node_saying_otherwise_is_a_fault() {
+    let _words = crate::l10n::in_english();
     let Body::Firewall(d) = body(fixture!("firewall-status.json")) else {
         panic!("firewall status");
     };
@@ -152,7 +154,6 @@ fn the_node_firewall_is_always_on_so_a_node_saying_otherwise_is_a_fault() {
     let silent = NodeFirewall::default();
     assert!(firewall_fault(&silent).is_some(), "no answer is a fault too");
     assert_eq!(admin_from_words(&d.nodes[1]), "198.51.100.7/32");
-    let _words = crate::l10n::in_english();
     assert_eq!(admin_from_words(&silent), "anyone", "an empty admin_from opens the admin port to anyone");
 }
 

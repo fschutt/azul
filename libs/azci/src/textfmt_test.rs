@@ -65,9 +65,19 @@ fn the_first_line_of_a_command_marks_the_rest_of_the_command() {
 }
 
 #[test]
-fn a_mark_that_turns_the_text_is_a_space_like_a_control_character() {
+fn a_sign_that_a_person_does_not_see_is_a_space_like_a_control_character() {
     assert_eq!(one_line("Ann\u{202e}moc.elpmaxe\u{2069} \u{7}", 60), "Ann moc.elpmaxe");
-    assert!(turns('\u{61c}') && !turns('\u{5d0}') && !turns(' '));
+    for sign in ['\u{2028}', '\u{2029}', '\u{85}', '\u{b}', '\u{c}', '\u{200b}', '\u{feff}', '\u{2066}', '\u{a0}'] {
+        assert_eq!(one_line(&format!("shop{}evil", sign.to_string().repeat(200)), 60), "shop evil", "{sign:?}");
+    }
+    assert!(is_no_part_of_a_line('\u{61c}') && is_no_part_of_a_line('\u{2028}') && !is_no_part_of_a_line('\u{5d0}') && !is_no_part_of_a_line(' '));
+}
+
+#[test]
+fn a_line_of_a_record_keeps_the_name_of_a_folder() {
+    let folder = "/home/ada/Bilder\u{a0}2026/\u{1f469}\u{200d}\u{1f4bb}";
+    assert_eq!(record_line(folder), folder);
+    assert_eq!(record_line("dist\nlate=1"), "dist late=1");
 }
 
 #[test]

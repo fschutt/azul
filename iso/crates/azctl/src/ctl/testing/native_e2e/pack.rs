@@ -16,6 +16,7 @@ use azlin_content::{
     PackClass, PackLen, StoredOnly,
 };
 use azlin_keys::{Entropy, EntropyError, Epoch, Secret, SpaceId};
+use azlin_proto::units::ByteSize;
 use azlin_space_log::EntryRef;
 
 /// The length of a chunk of the test.
@@ -56,7 +57,8 @@ impl Entropy for FromNumber {
 ///
 /// # Errors
 /// The sentence of libs/content: more bytes than one pack holds, for example.
-pub fn seal(space: SpaceId, pack: u32, bytes: u64) -> Result<SealedPack, String> {
+pub fn seal(space: SpaceId, pack: u32, bytes: ByteSize) -> Result<SealedPack, String> {
+    let bytes = bytes.get();
     let fault = |why: &dyn std::fmt::Debug| format!("pack {pack} of {bytes} bytes: {why:?}");
     let mut content = FromNumber::of(pack, "content");
     let chunk_key = KChunk::from_secret(FromNumber::of(pack, "chunk key").secret());
@@ -93,16 +95,16 @@ fn entry_seal(entry: &EntryRef) -> SealKey {
     }
 }
 
-/// Seals an entry of the log. The hash of the bytes stands in `entry`, so the same entry gives the same pack
-/// and no key is used for two contents.
+/// Seals an entry of the log as it was `written`. The hash of these bytes stands in `entry`, so the same entry
+/// gives the same pack and no key is used for two contents.
 ///
 /// # Errors
 /// The sentence of libs/content.
-pub fn seal_entry(space: SpaceId, entry: &EntryRef, bytes: &[u8]) -> Result<SealedPack, String> {
+pub fn seal_entry(space: SpaceId, entry: &EntryRef, written: &[u8]) -> Result<SealedPack, String> {
     let fault = |why: &dyn std::fmt::Debug| format!("the entry {entry:?}: {why:?}");
     let full = Full::from_secret(FromNumber::of_entry(entry, "chunk key").secret());
     let id = full.chunk_id();
-    let sealed = seal_stored(&space, &full, &id, Codec::Stored, bytes).map_err(|e| fault(&e))?;
+    let sealed = seal_stored(&space, &full, &id, Codec::Stored, written).map_err(|e| fault(&e))?;
     let class = PackClass::Repository;
     let geometry = PackGeometry::DEFAULT;
     let seal_key = entry_seal(entry);

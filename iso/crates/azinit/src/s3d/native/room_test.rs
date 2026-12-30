@@ -380,9 +380,10 @@ fn what_counts_beside_is_taken_off_the_plan_and_not_the_allowance() {
             let (beside, line) = (beside * MIB, line * MIB);
             assert_eq!(room.line(beside), line, "{room:?} {beside}");
             let used = |own| Used { own, beside };
-            assert!(room.takes(used(0), line), "{room:?} {beside}");
-            assert!(!room.takes(used(0), line + 1), "{room:?} {beside}");
-            assert!(!room.takes(used(1), line), "{room:?} {beside}");
+            let (whole, more) = (ByteSize::new(line), ByteSize::new(line + 1));
+            assert!(room.takes(used(0), whole), "{room:?} {beside}");
+            assert!(!room.takes(used(0), more), "{room:?} {beside}");
+            assert!(!room.takes(used(1), whole), "{room:?} {beside}");
         }
         assert_eq!(room.plan(), plan);
     }

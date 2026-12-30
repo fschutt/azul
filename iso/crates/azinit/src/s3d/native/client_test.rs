@@ -16,7 +16,7 @@ use rustls::crypto::{verify_tls13_signature_with_raw_key, CryptoProvider};
 use rustls::pki_types::{CertificateDer, ServerName, SubjectPublicKeyInfoDer, UnixTime};
 use rustls::{DigitallySignedStruct, SignatureScheme};
 
-use super::between::EXPORTER_BYTES;
+use super::between::ExporterValue;
 
 /// The label of the tests that open a door without the keys of a node.
 pub(crate) const LABEL: &[u8] = b"EXPORTER-azlin-test";
@@ -128,8 +128,8 @@ impl Client {
         tokio::time::timeout(SOON, proof).await.unwrap()
     }
 
-    pub(crate) fn exporter(&self, label: &[u8]) -> [u8; EXPORTER_BYTES] {
-        let mut value = [0; EXPORTER_BYTES];
+    pub(crate) fn exporter(&self, label: &[u8]) -> ExporterValue {
+        let mut value: ExporterValue = [0; 64];
         self.connection
             .export_keying_material(&mut value, label, b"")
             .unwrap();

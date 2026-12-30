@@ -263,7 +263,7 @@ fn the_pen_state_of_an_ios_touch_is_written_before_the_pass_that_reads_it() {
     in_order(
         touch,
         "update_pen_state_full(",
-        "process_window_events(0)",
+        "first_finger::deliver(",
         "handle_touch",
     );
 }
@@ -312,6 +312,48 @@ fn the_ios_edit_menu_asks_the_pasteboard_whether_it_has_strings_without_reading_
         !has_text.contains("get_clipboard_content") && !has_text.contains("string]"),
         "has_text must not read the pasteboard's contents"
     );
+}
+
+/// A copied password stays on the phone and goes away by itself: without the first the shared clipboard takes it to the
+/// person's Mac, where a history keeps it, and without the second it lies there until the next copy.
+#[test]
+fn a_password_copied_on_ios_stays_on_the_phone_and_ends() {
+    let options = body(IOS_CLIPBOARD_RS, "unsafe fn options_of_a_secret()");
+    at(
+        options,
+        "forKey: UIPasteboardOptionLocalOnly",
+        "options_of_a_secret",
+    );
+    at(
+        options,
+        "forKey: UIPasteboardOptionExpirationDate",
+        "options_of_a_secret",
+    );
+    let write = body(IOS_CLIPBOARD_RS, "pub fn write_copy(");
+    let (_, secret) = write
+        .split_once("Secrecy::Secret =>")
+        .expect("write_copy has a way for a secret");
+    at(
+        secret,
+        "setItems: items options: options",
+        "the way of a secret in write_copy",
+    );
+}
+
+/// `setItems:` returns nothing. "Done" would be a guess, and both ways to find out are wrong at this place: `changeCount` goes up
+/// only at the end of the event loop, so every copy would look refused, and reading the items asks the person about a paste.
+#[test]
+fn a_copy_on_ios_does_not_claim_more_than_ios_says() {
+    let write = code_of(body(IOS_CLIPBOARD_RS, "pub fn write_copy("));
+    at(&write, "Published::NotKnown", "write_copy");
+    for wrong in [
+        "Published::Done",
+        "changeCount",
+        "read_payload",
+        "[pb, items]",
+    ] {
+        assert!(!write.contains(wrong), "write_copy must not use {wrong}");
+    }
 }
 
 /// File picker must look up `UTType` by identifier rather than calling `performSelector:`
@@ -555,16 +597,36 @@ fn the_ios_shell_links_the_exported_constants_it_names() {
     }
 }
 
-/// The first finger of a group is primary and the next primary is born only once every finger has
-/// lifted: the touch handler asks the pure rule instead of promoting any landing finger.
+/// Which finger is the mouse is the rule of every platform (`first_finger::FirstFinger::step`, tested there): the touch
+/// handler tells it the fingers and moves no mouse itself.
 #[test]
-fn the_touch_handler_asks_the_pure_rule_for_the_primary_finger() {
+fn the_touch_handler_leaves_the_mouse_to_the_first_finger_of_every_platform() {
     let touch = body(IOS_MOD_RS, "fn handle_touch(");
-    at(touch, "primary_after_began(", "handle_touch");
-    assert!(
-        !code_of(touch).contains("window.primary_touch_id = points.first()"),
-        "no landing finger is promoted without asking the rule"
+    let code = code_of(touch);
+    in_order(
+        touch,
+        "snapshot_window_state_baseline(",
+        "first_finger::tell_the_mouse(",
+        "handle_touch",
     );
+    in_order(
+        touch,
+        "ts.num_touches = ts.touch_points.len()",
+        "first_finger::tell_the_mouse(",
+        "handle_touch",
+    );
+    in_order(
+        touch,
+        "first_finger::tell_the_mouse(",
+        "first_finger::deliver(",
+        "handle_touch",
+    );
+    for own in ["left_down =", "cursor_position =", "push_hit_test("] {
+        assert!(
+            !code.contains(own),
+            "handle_touch: `{own}` is the business of `first_finger`"
+        );
+    }
 }
 
 /// App delegate implements `applicationDidReceiveMemoryWarning:` and releases frame-pool
@@ -576,32 +638,24 @@ fn the_ios_delegate_answers_a_memory_warning_by_releasing_what_it_can() {
     at(warning, "FrameBufferPool::new()", "app_did_receive_memory_warning");
 }
 
-/// Touch handling applies `android_core::slop` / `ios_logic::mouse_plan` so sub-slop jitter
-/// does not scroll or lose taps, pan lifts do not click, and `touchesCancelled:` never clicks.
+/// The touch handler gives `first_finger` UIKit's threshold and the phase, so that a trembling finger does not scroll or lose
+/// its tap and `touchesCancelled:` is no lift; the pan waits for the threshold too.
 #[test]
 fn the_touch_handler_applies_the_touch_slop_and_never_clicks_a_cancelled_gesture() {
-    at(IOS_MOD_RS, "tap: TapSlop,", "IOSWindow: the slop state of the primary finger");
     let touch = body(IOS_MOD_RS, "fn handle_touch(");
     let code = code_of(touch);
     for needed in [
-        "window.tap.down(",
-        "window.tap.moved(",
-        "window.tap.up()",
-        "window.tap.cancel()",
-        "mouse_plan(",
-        "TouchPhase::Cancelled",
-        "CursorPlan::Leave",
-        "HitPlan::Nowhere",
-        "FullHitTest::empty(",
+        "0 => TouchPhase::Began",
+        "1 => TouchPhase::Moved",
+        "2 => TouchPhase::Ended",
+        "_ => TouchPhase::Cancelled",
+        "phase: touch_phase",
+        "slop: UIKIT_GESTURES.pan_threshold_points",
         "SlopMove::Hold",
         "SlopMove::Start",
     ] {
         assert!(code.contains(needed), "handle_touch: `{needed}` is missing");
     }
-    assert!(
-        !code.contains("2 | 3 if primary_in_set => ms.left_down = false"),
-        "a cancelled touch is released by the plan, not as an ended one (a click)"
-    );
 }
 
 /// Render requests target the `CALayer` (`request_display`) rather than `UIView::setNeedsDisplay`
@@ -910,7 +964,7 @@ fn every_place_the_ios_shell_asks_the_system_for_a_permission_says_so_in_the_log
 }
 
 /// Passes UIKit gesture thresholds (`set_gesture_config`), edge gesture zones
-/// (`set_system_gesture_insets`), and touch cancellations (`cancel_touch_gestures`) to the engine.
+/// (`set_system_gesture_insets`), and touch cancellations (`first_finger::tell_the_mouse`) to the engine.
 #[test]
 fn the_engine_hears_uikits_gesture_numbers_the_system_gesture_zones_and_the_cancel_of_a_touch() {
     let made = layout_window_maker();
@@ -927,7 +981,12 @@ fn the_engine_hears_uikits_gesture_numbers_the_system_gesture_zones_and_the_canc
     in_order(layout, "set_system_gesture_insets(", "report_display_features(features)", "layout_subviews");
     let touch = body(IOS_MOD_RS, "fn handle_touch(");
     at(touch, "TouchPhase::Cancelled", "handle_touch");
-    in_order(touch, "mouse_plan(", "cancel_touch_gestures()", "handle_touch");
+    in_order(
+        touch,
+        "TouchPhase::Cancelled",
+        "first_finger::tell_the_mouse(",
+        "handle_touch",
+    );
 }
 
 /// Routes status bar, home indicator, deferred edges, and display features through

@@ -1,13 +1,36 @@
 use super::*;
-use crate::help::{set_mode, Folder};
+use crate::help::{owner_of, set_mode, Folder};
 
-fn round(walk: &mut Walk) -> Items {
+fn whole_round(walk: &mut Walk) -> Found<Items> {
     for _ in 0..10_000 {
-        if let Step::Round(items) = walk.step(1) {
-            return items;
+        if let Step::Round(found) = walk.step(1) {
+            return found;
         }
     }
     panic!("no end");
+}
+
+fn round(walk: &mut Walk) -> Items {
+    let (items, left) = whole_round(walk).both();
+    assert!(left.is_empty(), "{left:?}");
+    items
+}
+
+#[test]
+fn programs_beyond_the_share_of_their_account_are_counted_in_each_round() {
+    let folder = Folder::new();
+    for name in ["tmp/c", "opt/b", "usr/bin/a"] {
+        set_mode(&folder.write(name, "x"), 0o4755);
+    }
+    let mut walk = Walk::new(&folder.0);
+    walk.shares = Shares { root: 2, account: 2, accounts: 2 };
+    walk.begin();
+    let whose = Whose::of(owner_of(&folder.0));
+    for _ in 0..2 {
+        let (items, left) = whole_round(&mut walk).both();
+        assert_eq!(items.0.keys().map(|item| item.name.rsplit_once('/').unwrap().1).collect::<Vec<_>>(), ["b", "c"], "the first ones by name");
+        assert_eq!(left, crate::share::Left::from([(whose, 1)]));
+    }
 }
 
 #[test]

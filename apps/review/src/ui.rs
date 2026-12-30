@@ -279,11 +279,11 @@ pub(crate) fn with_window_listeners(body: Dom, data: &RefAny) -> Dom {
         data.clone(),
         crate::on_focus_received,
     )
-    // the window being asked to close ends a review session that exists and closes the microphone now (the window is not held back)
+    // the window being asked to close ends a review session that exists and closes the microphone now, and writes what is not on the disk
     .with_callback(
         EventFilter::Window(WindowEventFilter::CloseRequested),
         data.clone(),
-        crate::review_ctl::on_close_requested,
+        crate::closing::on_close_requested,
     )
 }
 

@@ -1,6 +1,7 @@
 //! What a list of commands looks like in a window: the button, the "...", the names a scene asks for.
 
 use azul::{
+    dom::NodeType,
     menu::{MenuItem, MenuItemState},
     option::OptionCoreMenuCallback,
     prelude::*,
@@ -48,13 +49,18 @@ fn find<'a>(dom: &'a Dom, id: &str) -> Option<&'a Dom> {
     dom.children.as_slice().iter().find_map(|child| find(child, id))
 }
 
+/// The words of `dom` in their order. An icon has none: it holds an empty text, the place of its glyph.
 fn texts(dom: &Dom) -> Vec<String> {
+    if matches!(dom.root.node_type, NodeType::Icon(_)) {
+        return Vec::new();
+    }
     let own = dom.root.node_type.get_text().into_option().map(|text| text.as_str().to_string());
     own.into_iter().chain(dom.children.as_slice().iter().flat_map(texts)).collect()
 }
 
 #[test]
 fn a_card_shows_one_button_and_the_dots() {
+    let _words = crate::l10n::keep(&crate::l10n::sources(&[]));
     let app = RefAny::new(Host::default());
     let dom = bar::<Host>(&app, &server(), Place::Card);
     assert!(find(&dom, "server-check").is_some());
@@ -66,6 +72,7 @@ fn a_card_shows_one_button_and_the_dots() {
 
 #[test]
 fn a_row_that_opens_itself_has_only_the_dots() {
+    let _words = crate::l10n::keep(&crate::l10n::sources(&[]));
     let app = RefAny::new(Host::default());
     let dom = bar::<Host>(&app, &server(), Place::Row);
     assert!(find(&dom, "server-check").is_none());
@@ -99,6 +106,7 @@ fn a_held_command_stays_in_the_menu_and_says_why() {
 
 #[test]
 fn everything_the_list_has_can_be_asked_for_by_name() {
+    let _words = crate::l10n::keep(&crate::l10n::sources(&[]));
     let app = RefAny::new(Host::default());
     let mut names = offered(&bar::<Host>(&app, &server(), Place::Card));
     names.sort();
@@ -129,6 +137,7 @@ fn the_sheet_of_the_dots_leaves_out_the_button_beside_them() {
 
 #[test]
 fn what_the_person_may_not_do_is_held() {
+    let _words = crate::l10n::keep(&crate::l10n::sources(&[]));
     let app = RefAny::new(Host { forbidden: Some(1), ..Host::default() });
     let dom = bar::<Host>(&app, &server(), Place::Card);
     let button = find(&dom, "server-check").expect("it stays where it is");

@@ -95,10 +95,16 @@ pub(crate) fn screen(ws: &Ws, app: &RefAny) -> Dom {
     pieces::column("width: 100%; height: 100%; min-height: 0px;", vec![body]).with_id(s(ID))
 }
 
+/// What a workspace without an owner is called: its name, else its first domain.
+pub(crate) fn unowned_name(ws: &Ws) -> String {
+    let workspace = &ws.workspace;
+    [Some(workspace.name.clone()), workspace.domains.first().map(|domain| domain.name.clone())].into_iter().flatten().find(|name| !name.is_empty()).unwrap_or_else(|| t("azworkspace-title"))
+}
+
 /// The one question about a workspace of an earlier version: is it the one of whoever is signed in? An owner says which one he is.
 fn unowned(ws: &Ws, app: &RefAny) -> Vec<Dom> {
     let workspace = &ws.workspace;
-    let name = [Some(workspace.name.clone()), workspace.domains.first().map(|domain| domain.name.clone())].into_iter().flatten().find(|name| !name.is_empty()).unwrap_or_else(|| t("azworkspace-title"));
+    let name = unowned_name(ws);
     let count = |n: usize| Arg::from(n);
     let what = t_args("azworkspace-own-what", &[("servers", count(workspace.servers.len())), ("domains", count(workspace.domains.len())), ("people", count(workspace.people.len()))]);
     let mut rows = vec![plain(&t_args("azworkspace-own-ask", &[("name", Arg::from(name))])).with_id("workspace-own-ask"), muted(&what).with_id("workspace-own-what")];

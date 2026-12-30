@@ -26,6 +26,7 @@ members = [
     "crates/azlin-cfdeploy",
     "crates/azlin-priceview",
     "crates/azlin-idp-groups",
+    "crates/azlin-node-setup",
 ]
 # The Workers are built with `worker-build` from their own directories (wasm32); they are excluded so a
 # plain `cargo build` here never needs the wasm target.
@@ -69,6 +70,9 @@ azlin-keys = { path = "../libs/keys", default-features = false }
 azul-crypto = { package = "azlin-crypto", path = "../libs/crypto", default-features = false }
 # The links between the servers: who is there is proved with suite 3, over TLS 1.3 with hybrid key exchange.
 azlin-mesh = { path = "../libs/mesh" }
+# Typed, signed orders to a program that runs as root, and the answer that can say "not known".
+azlin-orders = { path = "../libs/orders" }
+azlin-known = { path = "../libs/known" }
 azlin-seams = { path = "../libs/seams" }
 azlin-regbase = { path = "../libs/regbase" }
 azlin-creds = { path = "../libs/creds" }
@@ -82,7 +86,6 @@ azlin-cluster-map = { path = "../libs/cluster-map" }
 azlin-sync-node = { path = "../libs/sync-node" }
 # the log of a space, one signed entry for each time its head moves: the real test of azctl writes and reads one
 azlin-space-log = { path = "../libs/space-log" }
-azlin-known = { path = "../libs/known" }
 # A program that is started, the filter of system calls.
 azlin-run-program = { path = "../libs/run-program" }
 azlin-syscalls = { path = "../libs/syscalls" }

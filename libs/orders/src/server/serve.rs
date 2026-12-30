@@ -24,6 +24,7 @@ use super::{
     kernel::{Limit, Right},
     machine::{Fails, Machine},
     place::{Content, Place},
+    session::CameBy,
     undo::{settle, Again, NoUndo, Phase, Undoable, Undone},
 };
 use crate::{
@@ -69,14 +70,15 @@ pub struct Desk<'a, W> {
     home: &'a Home,
     machine: &'a dyn Machine,
     number: Number,
-    file: FileOf<'a>,
+    file: FileOf,
     work: PhantomData<W>,
 }
 
 /// The attached file of an order.
-pub enum FileOf<'a> {
+#[derive(Debug)]
+pub enum FileOf {
     Nothing,
-    Here(Attachment<'a>),
+    Here(Attachment),
 }
 
 impl<'a, W: Work> Desk<'a, W> {
@@ -91,8 +93,19 @@ impl<'a, W: Work> Desk<'a, W> {
         self.machine.way_in()
     }
 
+    /// The SSH connection over which the order came.
+    pub fn came_by(&self) -> Read<CameBy> {
+        self.machine.came_by()
+    }
+
+    /// The folder in which the program keeps what it has to remember.
     #[must_use]
-    pub fn file(&self) -> &FileOf<'a> {
+    pub fn folder(&self) -> std::path::PathBuf {
+        self.home.folder()
+    }
+
+    #[must_use]
+    pub fn file(&self) -> &FileOf {
         &self.file
     }
 
@@ -201,7 +214,7 @@ fn take<W: Work>(work: &mut W, home: &Home, machine: &dyn Machine, input: &mut d
 }
 
 /// The last steps before an order begins.
-fn ready<'a, W: Work>(act: &Act<W::Orders>, waits: Undo, home: &'a Home, machine: &dyn Machine, input: &mut dyn Input) -> Result<FileOf<'a>, Refusal> {
+fn ready<W: Work>(act: &Act<W::Orders>, waits: Undo, home: &Home, machine: &dyn Machine, input: &mut dyn Input) -> Result<FileOf, Refusal> {
     match (waits, act) {
         (Undo::Waits { of }, Act::Own(_) | Act::Frame(frame::Order::NewProgram { .. } | frame::Order::NewOwner { .. }))
         | (Undo::Fails { of }, Act::Own(_) | Act::Frame(frame::Order::NewOwner { .. })) => return Err(Refusal::Waiting { of }),
@@ -282,7 +295,7 @@ fn frame_order<W: Work>(
     home: &Home,
     machine: &dyn Machine,
     owner: &Owner,
-    file: FileOf<'_>,
+    file: FileOf,
     last: LastOrder,
     undo: Undo,
 ) -> Ended<frame::Done, frame::No> {
@@ -324,20 +337,20 @@ fn keep<W: Work>(home: &Home, machine: &dyn Machine, undo: Undo, of: Number) -> 
 }
 
 /// Another file becomes the program. It has to start here and say of itself that it is this program before the old one goes.
-fn new_program<W: Work>(home: &Home, machine: &dyn Machine, sha384: Digest, file: FileOf<'_>) -> Result<frame::Done, frame::No> {
+fn new_program<W: Work>(home: &Home, machine: &dyn Machine, sha384: Digest, file: FileOf) -> Result<frame::Done, frame::No> {
     let FileOf::Here(file) = file else { return Err(frame::No::NotPlaced) };
     let new = home.new_program();
-    let content = match home.place().read(file.path(), PROGRAM_MOST) {
-        Read::Known(content) => Content { mode: 0o755, ..content },
-        Read::NotThere | Read::NotKnown(_) => return Err(frame::No::NotPlaced),
-    };
-    home.place().put(&new, &content).map_err(|_| frame::No::NotPlaced)?;
+    let bytes = file.whole().map_err(|_| frame::No::NotPlaced)?;
+    home.place().put(&new, &Content { bytes, mode: 0o755 }).map_err(|_| frame::No::NotPlaced)?;
     let placed = match machine.ask(&home.place().at(&new)) {
-        Ok(program) if program.name == W::Orders::NAME && program.sha384 == sha384 => match home.place().rename(&new, &home.program()) {
+        Ok(program) if program.name != W::Orders::NAME || program.sha384 != sha384 => Err(frame::No::ProgramFails),
+        // whoever sends an old release again would bring its faults back
+        Ok(program) if program.version < W::Orders::RELEASE => Err(frame::No::OlderProgram),
+        Ok(program) => match home.place().rename(&new, &home.program()) {
             Ok(()) => return Ok(frame::Done::Replaced { program }),
             Err(_) => Err(frame::No::NotPlaced),
         },
-        Ok(_) | Err(Fails::NotStarted | Fails::Ended | Fails::NoAnswer) => Err(frame::No::ProgramFails),
+        Err(Fails::NotStarted | Fails::Ended | Fails::NoAnswer) => Err(frame::No::ProgramFails),
     };
     // drop: the next new program replaces what is left of this one
     let _ = home.place().remove(&new);

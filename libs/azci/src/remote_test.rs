@@ -24,6 +24,10 @@ fn a_record_keeps_its_words_on_one_line_each() {
     let back = Record::parse(&text).unwrap();
     assert_eq!((back.node.as_str(), back.next.as_deref(), back.job.as_deref(), back.out.as_deref()), ("box", Some("other"), Some("abc-defg-hij"), Some("dist/out dir")));
     assert_eq!((back.note.as_str(), back.late, back.log_from), ("box does not answer and more", record.late, 71));
+    // the files of the job go into this folder, so its name stays as it is
+    let folder = "dist/Bilder\u{a0}2026/\u{1f469}\u{200d}\u{1f4bb}";
+    let kept = Record { node: "box".to_string(), out: Some(folder.to_string()), ..Record::default() };
+    assert_eq!(Record::parse(&kept.to_text()).unwrap().out.as_deref(), Some(folder));
     // a job that was not started on the box has no code, and the record needs no other word
     let bare = Record::parse("node=box\n").unwrap();
     assert_eq!((bare.job, bare.out, bare.note.as_str()), (None, None, ""));

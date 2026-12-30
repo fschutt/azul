@@ -136,8 +136,8 @@ fn word_chars(text: &str) -> bool {
     !text.is_empty() && text.chars().all(|c| c.is_ascii_alphanumeric() || "._-".contains(c))
 }
 
-/// Whether `target` is a repository (`name` or `owner/name`), an environment or a runner (one
-/// word of letters, digits, `.`, `_` and `-`) of at most `caps.target_chars` characters.
+/// Whether `target` is a repository (`name`, `owner/name`, or `gitlab.com/owner/name` for one that is not on GitHub), an environment or a runner (one word of
+/// letters, digits, `.`, `_` and `-`) of at most `caps.target_chars` characters: the rule of the library, `Scope::known` in azlin-secrets.
 #[must_use]
 pub fn valid_target(kind: ScopeKind, target: &str, caps: &Caps) -> bool {
     if target.chars().count() > caps.target_chars {
@@ -145,11 +145,8 @@ pub fn valid_target(kind: ScopeKind, target: &str, caps: &Caps) -> bool {
     }
     match kind {
         ScopeKind::Org => target.is_empty(),
-        ScopeKind::Repo => match target.split_once('/') {
-            Some((owner, name)) => word_chars(owner) && word_chars(name),
-            None => word_chars(target),
-        },
-        ScopeKind::Env | ScopeKind::Runner => word_chars(target),
+        ScopeKind::Repo => target.split('/').all(|word| is_word(word, caps.target_chars)),
+        ScopeKind::Env | ScopeKind::Runner => is_word(target, caps.target_chars),
     }
 }
 

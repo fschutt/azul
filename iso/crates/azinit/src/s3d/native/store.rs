@@ -101,7 +101,7 @@ pub trait Store: Send + Sync + 'static {
     fn enter(&self, bucket: &Bucket, moves: Moves) -> Result<Self::Seat, TooFast>;
 
     /// Counts bytes that came in or went out for an account.
-    fn charge(&self, bucket: &Bucket, bytes: usize);
+    fn charge(&self, bucket: &Bucket, bytes: ByteSize);
 
     /// Waits for a place among the bodies that move at the same time. `None`: there is none now.
     fn turn(&self, bucket: &Bucket, way: Way) -> impl Future<Output = Option<Self::Turn>> + Send;
@@ -200,7 +200,7 @@ impl Store for NodeStore {
                     } else {
                         Move::No
                     },
-                    frozen_at: state.frozen_bytes(name),
+                    frozen_at: state.frozen_bytes(name).map(ByteSize::new),
                 };
                 Read::Known(Account::of(row, around, self.now()))
             }
@@ -271,8 +271,8 @@ impl Store for NodeStore {
         }
     }
 
-    fn charge(&self, bucket: &Bucket, bytes: usize) {
-        self.shares.rates.charge(bucket.as_str(), bytes as u64);
+    fn charge(&self, bucket: &Bucket, bytes: ByteSize) {
+        self.shares.rates.charge(bucket.as_str(), bytes.get());
     }
 
     async fn turn(&self, bucket: &Bucket, way: Way) -> Option<WriteSlot> {
@@ -281,6 +281,7 @@ impl Store for NodeStore {
             Way::Out => self.shares.reads,
         };
         let place = tokio::time::timeout(TURN, places.acquire(bucket.as_str()));
+        // policy: no place within the time is "none now", and the client is sent to another node
         place.await.ok().flatten()
     }
 

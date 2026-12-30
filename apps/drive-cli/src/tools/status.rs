@@ -148,6 +148,37 @@ pub fn write_status(dir: &Path, record: &RunRecord) -> Result<Option<u64>, Failu
     Ok(last)
 }
 
+/// The file of a refused job, beside those of the sets. No set has a `+` in its name ([`valid_set`]).
+fn refusal_file(dir: &Path, job: &str) -> PathBuf {
+    dir.join(format!("job+{job}.json"))
+}
+
+/// Writes that a job was refused before its set was known; `record.set` is the name of the job. The files of the sets stay as they are.
+///
+/// # Errors
+///
+/// As [`write_status`].
+pub fn write_refusal(dir: &Path, record: &RunRecord) -> Result<(), Failure> {
+    if !valid_set(&record.set) {
+        return Err(Failure::new(exit::USAGE, "bad-set", format!("\"{}\" is not a name for a job", record.set)));
+    }
+    write_public(&refusal_file(dir, &record.set), format!("{:#}\n", record.to_json(None)).as_bytes())
+}
+
+/// Takes the refusal of `job` away: this time its file is read.
+///
+/// # Errors
+///
+/// A failure (74) for an error of the disk.
+pub fn remove_refusal(dir: &Path, job: &str) -> Result<(), Failure> {
+    let path = refusal_file(dir, job);
+    match std::fs::remove_file(&path) {
+        Ok(()) => Ok(()),
+        Err(why) if why.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(why) => Err(Failure::io(&path.display().to_string(), &why)),
+    }
+}
+
 fn label(value: &str) -> String {
     value.replace('\\', "\\\\").replace('"', "\\\"").replace('\n', "\\n")
 }

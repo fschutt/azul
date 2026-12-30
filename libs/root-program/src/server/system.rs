@@ -1,11 +1,17 @@
-//! The programs of the system that the orders use: `sshd`, `nft`, `systemctl` and the ones of apt.
+//! The programs and processes of the system that the orders use: `sshd`, `nft`, `systemctl` and the ones of apt.
 //!
 //! Each is started by its path with words of its own. No shell is between, so a word stays one word whatever is in it.
 
-use std::{path::PathBuf, time::Duration};
+use std::{
+    path::{Path, PathBuf},
+    time::Duration,
+};
 
 use azlin_known::Read;
-use azlin_orders::server::{system_path, system_program};
+use azlin_orders::server::{
+    processes::{self, Process, Signal},
+    system_path, system_program,
+};
 use azlin_run_program::{End, Input};
 use zeroize::Zeroizing;
 
@@ -32,6 +38,16 @@ pub trait System {
     /// Runs it without an input. All programs here answer at once.
     fn ask(&self, program: &str, words: &[&str]) -> Answered {
         self.run(program, words, "", Duration::from_secs(60))
+    }
+
+    /// Tells a process to end. `proc` is `/proc`. [`Read::NotThere`] when it has ended already.
+    fn end(&self, proc: &Path, process: &Process, signal: Signal) -> Read<()> {
+        processes::end(proc, process, signal)
+    }
+
+    /// Lets time go by, for a program that needs a moment to end.
+    fn wait(&self, time: Duration) {
+        std::thread::sleep(time);
     }
 }
 

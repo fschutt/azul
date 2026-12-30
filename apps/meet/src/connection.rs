@@ -320,7 +320,7 @@ impl LateBind {
 }
 
 /// Whether a connection of the endpoint is open (a meeting's peer, a room's chat link, a direct call): an endpoint in use is not replaced.
-fn endpoint_in_use(s: &MeetState) -> bool {
+pub(crate) fn endpoint_in_use(s: &MeetState) -> bool {
     !s.remotes.is_empty()
         || !s.pending.is_empty()
         || !s.chat_conns.is_empty()
@@ -347,8 +347,13 @@ pub(crate) fn ensure_endpoint(s: &mut MeetState, lan: bool) -> bool {
         return false;
     };
     let relay = room.relay.clone();
+    if relay == Relay::Off && through_relays_only(s) {
+        // Nothing can carry a packet, and an endpoint with IP addresses is not what was chosen.
+        s.notice = Text::key("azmeet-direct-needs-relay");
+        return s.endpoint.is_some();
+    }
     let wanted = s.late_bind.wanted;
-    let endpoint = bind_endpoint(&relay, relay_only(), wanted);
+    let endpoint = bind_endpoint(&relay, through_relays_only(s), wanted);
     if !endpoint.is_bound() {
         let reason = bind_failure(&endpoint);
         let again = s.late_bind.failed(&reason, wall_ms());
@@ -368,7 +373,7 @@ pub(crate) fn ensure_endpoint(s: &mut MeetState, lan: bool) -> bool {
         "[azmeet] {}: endpoint {} (relays {relay:?}{}{})",
         s.name,
         short_id(&node_id),
-        if relay_only() { ", relay only" } else { "" },
+        if through_relays_only(s) { ", relay only" } else { "" },
         if looks { ", local network" } else { "" }
     );
     s.me = routes::peer_key(&node_id);
@@ -404,17 +409,17 @@ pub(crate) fn rebind_endpoint(s: &mut MeetState, relay: Relay) {
     if s.endpoint.is_none() {
         println!(
             "AZMEET_TRANSPORT {}",
-            rooms::transport_label(&relay, relay_only())
+            rooms::transport_label(&relay, through_relays_only(s))
         );
         if let Some(room) = s.room.as_mut() {
             room.relay = relay;
         }
         return;
     }
-    let endpoint = bind_endpoint(&relay, relay_only(), s.late_bind.wanted);
+    let endpoint = bind_endpoint(&relay, through_relays_only(s), s.late_bind.wanted);
     println!(
         "AZMEET_TRANSPORT {}",
-        rooms::transport_label(&relay, relay_only())
+        rooms::transport_label(&relay, through_relays_only(s))
     );
     if !endpoint.is_bound() {
         let reason = bind_failure(&endpoint);

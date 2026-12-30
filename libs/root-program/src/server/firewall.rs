@@ -6,12 +6,13 @@
 //! The file of the rules is read by `nft` at each start of the server. Its first line says what it is made from:
 //!
 //! ```text
-//! # azlin-root {"ssh":[22],"open":[{"protocol":"tcp","number":443}]}
+//! # azlin-root 0123456789abcdef0123456789abcdef {"ssh":[22],"open":[{"protocol":"tcp","number":443}]}
 //! ```
 //!
-//! The program makes the whole file from that line. A file that is not exactly that was changed by hand, and is not written over.
+//! The digits are a digest of the whole file. A file that does not fit them was changed by hand, and is not written over. One that fits may be from an older
+//! version of this program with other words in it: the next change writes it anew.
 //!
-//! One rule carries a comment with a digest of that line. The kernel keeps it, so it can say which file its rules came from.
+//! One rule carries the same digits as its comment. The kernel keeps that, so it can say which file its rules came from.
 
 use std::{collections::BTreeSet, fmt::Write as _, path::Path};
 
@@ -34,6 +35,8 @@ const UNIT: &str = "azlin-root-firewall.service";
 const FILE_MOST: u64 = 1 << 20;
 /// A server that needs more open ports than this has no use for a firewall.
 const PORTS_MOST: usize = 256;
+/// Stands in the file for its digest while that is counted.
+const BLANK: &str = "00000000000000000000000000000000";
 
 /// What the firewall lets in.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -54,21 +57,52 @@ fn accepting(chain: &str) -> usize {
     chain.lines().filter(|line| line.split_whitespace().any(|word| word == "accept")).count()
 }
 
-impl Rules {
-    /// The comment by which the kernel names the file: `azlin-root 0123456789abcdef0123456789abcdef`. `nft` takes at most 128 bytes.
-    fn mark(line: &str) -> String {
-        let digest = Digest::of(line.as_bytes()).to_string();
-        format!("azlin-root {}", &digest[..32])
+fn content(text: String) -> Content {
+    Content { bytes: Zeroizing::new(text.into_bytes()), mode: 0o600 }
+}
+
+/// The digest of a file that has [`BLANK`] in all places of it. `nft` takes a comment of at most 128 bytes, so it is not longer than it has to be.
+fn digest(blank: &str) -> String {
+    let digest = Digest::of(blank.as_bytes()).to_string();
+    digest[..BLANK.len()].to_string()
+}
+
+/// A file of rules that this program wrote, in this version or in another one.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Written {
+    pub rules: Rules,
+    digest: String,
+    text: String,
+}
+
+impl Written {
+    fn read(text: &str) -> Option<Written> {
+        let (digest, rules) = text.lines().next()?.strip_prefix("# azlin-root ")?.split_once(' ')?;
+        let fits = digest.len() == BLANK.len() && digest.bytes().all(|byte| byte.is_ascii_hexdigit()) && self::digest(&text.replace(digest, BLANK)) == digest;
+        if !fits {
+            return None;
+        }
+        Some(Written { rules: serde_json::from_str(rules).ok()?, digest: digest.to_string(), text: text.to_string() })
     }
 
     /// Whether the kernel has these rules, by its own words about the chain `input`.
-    fn are_in(&self, chain: &str) -> bool {
-        let Some(text) = self.text() else { return false };
-        let Some((_, ours)) = text.split_once("\tchain input {\n") else { return false };
-        let Some((ours, _)) = ours.split_once("\t}\n") else { return false };
-        serde_json::to_string(self).is_ok_and(|line| chain.contains(&format!("\"{}\"", Rules::mark(&line)))) && accepting(chain) == accepting(ours)
+    fn is_in(&self, chain: &str) -> bool {
+        let ours = self.text.split_once("\tchain input {\n").and_then(|(_, rest)| rest.split_once("\t}\n"));
+        ours.is_some_and(|(ours, _)| chain.contains(&format!("\"azlin-root {}\"", self.digest)) && accepting(chain) == accepting(ours))
     }
 
+    /// The file as it was found, to put it back.
+    pub fn file(&self) -> Content {
+        content(self.text.clone())
+    }
+
+    /// Whether this version would write the same file.
+    fn is_of_this_version(&self) -> bool {
+        self.rules.text().is_some_and(|text| text == self.text)
+    }
+}
+
+impl Rules {
     /// Everything that comes in, with the ports of SSH.
     pub fn all(&self) -> BTreeSet<Port> {
         self.ssh.iter().map(|&number| Port { protocol: Protocol::Tcp, number }).chain(self.open.iter().copied()).collect()
@@ -79,13 +113,12 @@ impl Rules {
     fn text(&self) -> Option<String> {
         let line = serde_json::to_string(self).ok()?;
         let mut text = format!(
-            "# azlin-root {line}\n# azlin-root writes this file anew at each change. It does not change a file that was changed by hand.\n\
+            "# azlin-root {BLANK} {line}\n# azlin-root writes this file anew at each change. It does not change a file that was changed by hand.\n\
             table inet azlin_root\ndelete table inet azlin_root\ntable inet azlin_root {{\n\
             \tchain input {{\n\t\ttype filter hook input priority -5; policy drop;\n\
-            \t\tct state established,related accept comment \"{}\"\n\t\tiif \"lo\" accept\n\t\tmeta l4proto {{ icmp, ipv6-icmp }} accept\n\
+            \t\tct state established,related accept comment \"azlin-root {BLANK}\"\n\t\tiif \"lo\" accept\n\t\tmeta l4proto {{ icmp, ipv6-icmp }} accept\n\
             \t\t# the address of the server, when its network gives it out\n\
             \t\tudp sport 67 udp dport 68 accept\n\t\tip6 saddr fe80::/10 udp dport 546 accept\n",
-            Rules::mark(&line)
         );
         let all = self.all();
         let (tcp, udp) = (list(&all, Protocol::Tcp), list(&all, Protocol::Udp));
@@ -101,12 +134,8 @@ impl Rules {
             writeln!(text, "\t\tct state new ct status dnat meta l4proto {word}{except} drop").ok()?;
         }
         text.push_str("\t}\n}\n");
-        Some(text)
-    }
-
-    fn of(text: &str) -> Option<Rules> {
-        let rules: Rules = serde_json::from_str(text.lines().next()?.strip_prefix("# azlin-root ")?).ok()?;
-        if rules.text()? == text { Some(rules) } else { None }
+        let digest = digest(&text);
+        Some(text.replace(BLANK, &digest))
     }
 
     /// The file for the disk.
@@ -114,30 +143,47 @@ impl Rules {
         if self.all().len() > PORTS_MOST {
             return Err(FirewallNo::TooManyPorts);
         }
-        let text = self.text().ok_or(FirewallNo::NotWritten)?;
-        Ok(Content { bytes: Zeroizing::new(text.into_bytes()), mode: 0o600 })
+        Ok(content(self.text().ok_or(FirewallNo::NotWritten)?))
     }
 }
 
 /// The rules on the disk.
-pub fn rules(place: &Place) -> Read<Result<Rules, FirewallNo>> {
-    place.read(Path::new(RULES), FILE_MOST).map(|content| std::str::from_utf8(&content.bytes).ok().and_then(Rules::of).ok_or(FirewallNo::ChangedByHand))
+pub fn rules(place: &Place) -> Read<Result<Written, FirewallNo>> {
+    place.read(Path::new(RULES), FILE_MOST).map(|content| std::str::from_utf8(&content.bytes).ok().and_then(Written::read).ok_or(FirewallNo::ChangedByHand))
+}
+
+/// What the kernel has, compared with a file.
+enum Kernel {
+    ThisFile,
+    /// Rules of this program from another file, or ones that somebody changed in the kernel.
+    Others,
+    Nothing,
+    NotKnown,
+}
+
+fn kernel(system: &dyn System, written: &Written) -> Kernel {
+    match system.ask("nft", &["list", "chain", "inet", "azlin_root", "input"]) {
+        Answered::Well(chain) if !chain.contains("policy drop") => Kernel::Nothing,
+        Answered::Well(chain) if written.is_in(&chain) => Kernel::ThisFile,
+        Answered::Well(_) => Kernel::Others,
+        Answered::Badly => Kernel::Nothing,
+        Answered::NotThere | Answered::NoAnswer => Kernel::NotKnown,
+    }
 }
 
 /// How the firewall stands: what the disk says and what the kernel has.
 pub fn stands(system: &dyn System, place: &Place) -> Firewall {
-    let rules = match rules(place) {
+    let written = match rules(place) {
         Read::NotThere => return Firewall::None,
-        Read::Known(Ok(rules)) => rules,
+        Read::Known(Ok(written)) => written,
         Read::Known(Err(_)) | Read::NotKnown(_) => return Firewall::NotKnown,
     };
-    let open = rules.all();
-    match system.ask("nft", &["list", "chain", "inet", "azlin_root", "input"]) {
-        Answered::Well(chain) if chain.contains("policy drop") => {
-            if rules.are_in(&chain) { Firewall::On { open } } else { Firewall::Differs { open } }
-        }
-        Answered::Well(_) | Answered::Badly => Firewall::Off { open },
-        Answered::NotThere | Answered::NoAnswer => Firewall::NotKnown,
+    let open = written.rules.all();
+    match kernel(system, &written) {
+        Kernel::ThisFile if written.is_of_this_version() => Firewall::On { open },
+        Kernel::ThisFile | Kernel::Others => Firewall::Differs { open },
+        Kernel::Nothing => Firewall::Off { open },
+        Kernel::NotKnown => Firewall::NotKnown,
     }
 }
 
@@ -152,9 +198,10 @@ pub fn load(system: &dyn System, place: &Place) -> Result<(), FirewallNo> {
             Answered::Badly | Answered::NoAnswer => return Err(FirewallNo::Refused),
         }
     }
-    match stands(system, place) {
-        Firewall::On { .. } => Ok(()),
-        Firewall::None | Firewall::Off { .. } | Firewall::Differs { .. } | Firewall::NotKnown => Err(FirewallNo::Refused),
+    let Read::Known(Ok(written)) = rules(place) else { return Err(FirewallNo::NotWritten) };
+    match kernel(system, &written) {
+        Kernel::ThisFile => Ok(()),
+        Kernel::Others | Kernel::Nothing | Kernel::NotKnown => Err(FirewallNo::Refused),
     }
 }
 
@@ -236,6 +283,15 @@ pub fn others(system: &dyn System, place: &Place) -> Option<BTreeSet<OtherFirewa
         Answered::NotThere | Answered::NoAnswer => return None,
     }
     Some(on)
+}
+
+/// The file of another version of this program: other words, with the digest that fits them.
+#[cfg(test)]
+pub(super) fn of_another_version(rules: &Rules) -> String {
+    let text = rules.text().unwrap();
+    let digest_now = &Written::read(&text).unwrap().digest;
+    let blank = text.replace(digest_now, BLANK).replace("\t\tiif \"lo\" accept\n", "\t\tiif \"lo\" accept\n\t\tiif \"wg0\" accept\n");
+    blank.replace(BLANK, &digest(&blank))
 }
 
 #[cfg(test)]

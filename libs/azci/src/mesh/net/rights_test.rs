@@ -218,7 +218,31 @@ fn a_machine_that_joins_has_to_have_the_settings_that_the_list_names() {
     std::fs::remove_file(net.pc.rights_file()).unwrap();
     std::fs::remove_file(net.pc.rights_state_file()).unwrap();
     assert!(commit(&net.pc, &net.owner, Part::Machines, |_| Ok(())).is_err());
-    assert_eq!(start_anew(&net.pc, &net.owner).unwrap().record.epoch, 3);
+    let (signed, anew) = start_anew(&net.pc, &net.owner).unwrap();
+    assert_eq!((signed.record.epoch, anew), (3, Anew::NothingLeft));
+}
+
+/// An azci of before wrote an approval whose hosts name no job. The owner has held the box to no secret at all, and that is no part of the approval.
+#[test]
+fn an_approval_that_cannot_be_read_opens_no_machine_that_the_owner_closed() {
+    let net = net("rights-old-approval");
+    let closed = Rule { secrets: Some(BTreeSet::new()), senders: Some(BTreeSet::new()), ..no_tests() };
+    net.save(closed.clone());
+    let mut body: Value = serde_json::from_slice(&net.save(closed.clone()).record.body().unwrap()).unwrap();
+    body["repositories"] = json!([{"repository": "github.com/acme/shop", "asks": [{"ask": "allow", "of": {"host": "a.example", "classical": false}}]}]);
+    let body = serde_json::to_vec(&body).unwrap();
+    let old = json!({"v": 1, "body": hex(&body), "sig": hex(&net.owner.sign(DOMAIN_RIGHTS, &body).unwrap())});
+    std::fs::write(net.pc.rights_file(), old.to_string()).unwrap();
+    assert!(matches!(load(&net.pc), Err(Fault::Damaged(why)) if why.contains("github.com/acme/shop")));
+    let (signed, anew) = start_anew(&net.pc, &net.owner).unwrap();
+    assert_eq!((anew, signed.record.epoch, signed.record.repositories.len()), (Anew::MachinesStay, 3, 0));
+    assert_eq!((signed.record.rule_of(&net.box_id), load(&net.pc).unwrap().map(|held| held.record.epoch)), (closed, Some(3)));
+    // the person asks for the defaults of settings that can be read
+    let (signed, anew) = start_anew(&net.pc, &net.owner).unwrap();
+    assert_eq!((anew, signed.record.rule_of(&net.box_id)), (Anew::Defaults, Rule::default()));
+    // an older record with rules that are wider does not come back this way
+    std::fs::write(net.pc.rights_file(), old.to_string()).unwrap();
+    assert_eq!(start_anew(&net.pc, &net.owner).unwrap().1, Anew::NothingLeft);
 }
 
 #[test]

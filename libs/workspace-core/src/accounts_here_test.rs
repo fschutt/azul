@@ -39,6 +39,37 @@ fn what_was_said_once_is_known_after_a_restart() {
     assert!(!list.tells(Told::LocksByItself));
 }
 
+/// Anna's account was the first one, and Ben's came later. Hers goes, and from then on he is the only one: her keys are not his because of that.
+#[test]
+fn a_computer_that_knew_two_accounts_asks_whose_the_old_keys_are_also_when_one_is_left() {
+    let dir = azul_storage::testing::TempDir::new("accounts-here-old-keys");
+    let (anna, ben) = (made(), made());
+    let mut list = AccountsHere::load(dir.path());
+    list.know(&anna, ACCOUNT_KEY_NAME, false, false);
+    list.know(&anna, ACCOUNT_KEY_NAME, false, false);
+    assert_eq!(list.old_keys(), OldKeys::OfTheOnlyAccount);
+    list.save(dir.path(), &Limits::default()).expect("saved");
+    let mut list = AccountsHere::load(dir.path());
+    assert_eq!(list.old_keys(), OldKeys::OfTheOnlyAccount);
+    list.know(&ben, &account::own_entry(ben.key_id()), false, true);
+    list.forget(anna.key_id());
+    list.save(dir.path(), &Limits::default()).expect("saved");
+    assert_eq!(AccountsHere::load(dir.path()).old_keys(), OldKeys::NeedAnAnswer);
+
+    // the list of an earlier version knows two and says nothing of it
+    let mut list = AccountsHere::default();
+    list.know(&anna, ACCOUNT_KEY_NAME, false, false);
+    list.know(&ben, &account::own_entry(ben.key_id()), false, true);
+    let mut old = serde_json::to_value(&list).expect("a value");
+    old.as_object_mut().expect("a list").remove("old_keys").expect("what this version adds");
+    std::fs::write(dir.path().join(FILE), old.to_string()).expect("written");
+    let mut list = AccountsHere::load(dir.path());
+    assert_eq!((list.old_keys(), list.all().count()), (OldKeys::NeedAnAnswer, 2));
+    list.removes(anna.key_id());
+    list.save(dir.path(), &Limits::default()).expect("saved");
+    assert_eq!(AccountsHere::load(dir.path()).old_keys(), OldKeys::NeedAnAnswer);
+}
+
 #[test]
 fn the_one_that_was_used_last_is_the_first() {
     let (anna, ben) = (made(), made());

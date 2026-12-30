@@ -87,6 +87,8 @@ mod sync_root_and_links;
 mod sync_folder_writes;
 /// Folders as entries of their own: empty ones made, deleted and renamed on every device.
 mod sync_folders;
+/// Two folders of the drive that the disk of this computer takes for one.
+mod sync_one_folder;
 /// Links as entries of their own: relative ones inside the folder sync, no other is ever made.
 #[cfg(unix)]
 mod sync_links;

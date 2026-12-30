@@ -6,7 +6,8 @@
 use std::path::Path;
 
 pub use super::backup::{
-    BackupFile, BackupsDoc, DrillRecord, DrillReport, DrillTable, ExportDoc, ScheduleState,
+    BackupFile, BackupsDoc, DrillRecord, DrillReport, DrillTable, ExportDoc, OldMaster,
+    ScheduleState,
 };
 pub use super::cert_setup::{
     Check as CertCheckRow, Record as CertRecord, RecordKind as CertRecordKind,
@@ -32,6 +33,7 @@ pub use super::workers::{
 pub use azlin_token::providers::Mode as PayMode;
 
 use super::api::{call, secrets_env, Action, Failure};
+use super::signed::SignedBy;
 use super::target::{Target, TargetKind, Targets};
 use crate::ctx::Io;
 
@@ -389,12 +391,19 @@ pub fn golive_backup_drill(io: Io, env: Option<&str>) -> Result<DrillReport, Fai
 /// the run writes it. Only into a database that holds no rows: a database that lost its tables
 /// (a new one under the old name, OFFSITE.md "Restore"), never over one in use. The plan names
 /// the file and its SHA-256 (`details.sha256`); a confirm that passes the digest restores that
-/// file only while it still holds those bytes.
+/// file only while it still holds those bytes. When another computer or a server made the export,
+/// the plan warns and names the key that signed it (`details.maker`): the run restores such an
+/// export only when `maker` is that key, so a person has read who made it. In the same way the plan
+/// warns when the token master of this computer signed none of the export's servers
+/// (`details.old_master` is `lost` then): the run writes such an export only with
+/// [`OldMaster::Lost`].
 pub fn golive_backup_restore(
     io: Io,
     env: Option<&str>,
     file: Option<&Path>,
     sha256: Option<&str>,
+    maker: Option<&str>,
+    old_master: OldMaster,
     dry_run: bool,
 ) -> Result<Action, Failure> {
     // the confirmed run restores the file its plan named, never the newest one again: an export
@@ -402,6 +411,7 @@ pub fn golive_backup_restore(
     // golive_tests.rs:56); nor the same name holding other bytes since (prices_tests.rs:457)
     let named = file.map(Path::to_path_buf);
     let expected = sha256.map(str::to_string);
+    let maker = maker.map(str::to_string);
     // the file the plan opened is checked before anything is asked of the database: the lease of
     // the restore is taken after (the check below holds the bytes that are read)
     super::backup::refuse_changed(named.as_deref(), expected.as_deref())
@@ -428,7 +438,8 @@ pub fn golive_backup_restore(
             if let Some(want) = expected.as_deref().filter(|w| *w != digest) {
                 return Err(super::backup::changed_since_plan(&file, want, &digest));
             }
-            let ex = super::backup::open(&super::secrets::decrypt(&data)?)?.for_restore(None)?;
+            let ex = super::backup::open(&super::secrets::decrypt(&data)?)?;
+            let other = ex.other_maker()?;
             let drill = super::backup::drill(&ex)?;
             let rows: usize = ex.tables.iter().map(|t| t.rows.len()).sum();
             let mut a = Action::destructive(
@@ -464,8 +475,10 @@ pub fn golive_backup_restore(
             a.details = serde_json::json!({
                 "file": file.display().to_string(),
                 "sha256": digest,
+                "maker": other.as_ref().map(|o| o.key.as_str()),
                 "made_at": ex.made_at,
             });
+            a.warnings.extend(other.map(|o| o.to_string()));
             anyhow::ensure!(
                 drill.ok,
                 "the export does not load as it was made: {} tables do not match their digest",
@@ -493,15 +506,30 @@ pub fn golive_backup_restore(
                 ),
             ));
             }
+            let lost = match ctl.can_take(&ex)? {
+                SignedBy::ThisMaster => OldMaster::Needed,
+                SignedBy::AnotherMaster(none) => {
+                    a.warnings.push(format!("{none}."));
+                    OldMaster::Lost
+                }
+            };
+            a.details["old_master"] = serde_json::json!(lost);
             if dry_run {
                 return Ok(a);
             }
+            let ex = ex.for_restore(maker.as_deref())?;
             let detail = super::backup::restore_detail(&file, &ex);
             // under the lease the row names, taken by the call's admission before this ran (none
             // while the database has no schema yet)
-            let (written, warning) =
-                super::backup::restore_recorded_held(&ctl, &ex, false, &detail, admitted.op())
-                    .await?;
+            let (written, warning) = super::backup::restore_recorded_held(
+                &ctl,
+                &ex,
+                false,
+                old_master,
+                &detail,
+                admitted.op(),
+            )
+            .await?;
             a.warnings.extend(warning);
             a.finish(serde_json::json!({
                 "file": file.display().to_string(),

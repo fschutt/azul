@@ -40,6 +40,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use azlin_proto::outcome::Evidence;
+use azlin_proto::units::{ByteSize, Millis, Secs};
 use azlin_regbase::SpaceId;
 use base64::engine::general_purpose::STANDARD as BASE64;
 use base64::Engine;
@@ -48,7 +49,7 @@ use client::{Client, End};
 use keys::{Flaw, Keys};
 use nodes::{Locks, Nodes};
 use orders::{Device, FailureKind, KnownNode, Line, Orders, Pause, Step, Told};
-use relay::{Passed, Passes, Relay};
+use relay::{Passed, Relay};
 use report::{Event, Files};
 use verdict::{kept_at, Found, HeadIs, Ledger, Outcome, Shown, Up};
 
@@ -96,10 +97,11 @@ const PATIENCE: Duration = Duration::from_secs(60);
 const CONNECT: Duration = Duration::from_secs(2);
 /// How long a node that does not lead its group may show an earlier head.
 const LATE: Duration = Duration::from_secs(20);
-/// How long the process of a client may live longer than its patience: it seals packs and says goodbye.
-const TO_END: Duration = Duration::from_secs(60);
+/// How long the process of a client may live longer than its patience: the last try of a step begins within it,
+/// a new device reads the log back for up to 30 seconds, and the process seals packs and says goodbye.
+const TO_END: Duration = Duration::from_secs(120);
 /// About how long the pack of the first and the third test is.
-const PACK_BYTES: u64 = 2_500_000;
+const PACK: ByteSize = ByteSize::kb(2_500);
 
 /// Runs the tests of `args`.
 ///
@@ -221,19 +223,23 @@ impl Bench<'_> {
         known.collect()
     }
 
-    /// The nodes as a client knows them that reaches only `only`. Whatever it sends to the others is lost in
-    /// a relay, for as long as the caller keeps the relays.
-    pub async fn only(&self, only: &str) -> Result<(Vec<KnownNode>, Vec<Relay>), String> {
-        let (mut known, mut relays) = (self.known()?, Vec::new());
-        let id = &self.nodes.door(only)?.node;
-        for node in known.iter_mut().filter(|node| node.id != *id) {
-            let relay = Relay::start(node.address).await;
-            let relay = relay.map_err(|e| format!("the relay: {e}"))?;
-            relay.let_pass(Passes::Nothing);
-            node.address = relay.address();
-            relays.push(relay);
-        }
-        Ok((known, relays))
+    /// The nodes as a client knows them that reaches only `only`. It knows the others at their fronts, which
+    /// is where the signed map has them too, and no relay may stand there meanwhile.
+    pub fn only(&self, only: &str) -> Result<Vec<KnownNode>, String> {
+        let names = self.nodes.names();
+        let known = names.iter().map(|name| {
+            let door = self.nodes.door(name)?;
+            let address = if name == only {
+                door.address
+            } else {
+                self.nodes.front(name)?.address()
+            };
+            Ok(KnownNode {
+                id: door.node.clone(),
+                address,
+            })
+        });
+        known.collect()
     }
 
     /// Runs one client to its end and passes what it was told to `hear`.
@@ -256,7 +262,7 @@ impl Bench<'_> {
         mut hear: impl FnMut(&Line) -> Result<(), String>,
     ) -> Result<End, String> {
         let steps = u32::try_from(orders.steps.len().max(1)).unwrap_or(u32::MAX);
-        let patience = Duration::from_secs(orders.patience_secs);
+        let patience = orders.patience_secs.to_duration();
         let limit = patience.saturating_mul(steps).saturating_add(TO_END);
         let hear_and_write = |line: &Line| {
             self.files.say(&Event::Told { client: name, line })?;
@@ -286,8 +292,8 @@ impl Bench<'_> {
             device: device.clone(),
             space: space.to_string(),
             writers: vec![writer.who.clone()],
-            patience_secs: PATIENCE.as_secs(),
-            connect_ms: millis(CONNECT),
+            patience_secs: Secs::from_duration(PATIENCE),
+            connect_ms: Millis::from_duration(CONNECT),
             attempts: None,
             steps,
         })
@@ -319,11 +325,14 @@ impl Bench<'_> {
             said.err().unwrap_or(why)
         };
         let mut late_since = None;
+        let mut looks = 1_u32;
         let (told, end) = loop {
             let mut told = Vec::new();
             let hear = |line: &Line| {
                 told.push(line.told.clone());
-                Ok(())
+                // a reader seals no pack, so no folder with copies is needed
+                let heard = ledger.hear(&line.told, Path::new(""));
+                heard.map_err(|why| why.to_string())
             };
             let end = self.client(name, &orders, hear).await?;
             let head = told.iter().find_map(Shown::of);
@@ -342,6 +351,10 @@ impl Bench<'_> {
                 HeadIs::Late if late_since.get_or_insert_with(Instant::now).elapsed() < LATE => {
                     self.files.say(&Event::HeadLate { client: name, head })?;
                     tokio::time::sleep(Duration::from_millis(500)).await;
+                    // as a new device: one that has taken a head reads every entry after it, and while a node
+                    // is down it may be an older one that cannot be read, not the one that the head names
+                    looks += 1;
+                    orders.folder = self.files.device(&format!("{name}-look-{looks}"))?;
                 }
                 HeadIs::Late => {
                     let secs = LATE.as_secs();
@@ -378,7 +391,7 @@ impl Bench<'_> {
         let mut ledger = Ledger::default();
         let store = Step::Store {
             pack: round,
-            bytes: PACK_BYTES,
+            bytes: PACK,
             kept: kept_at(&kept, round),
             pause: Pause::Nowhere,
         };
@@ -423,7 +436,7 @@ impl Bench<'_> {
         let mut ledger = Ledger::default();
         let store = |pack: u32| Step::Store {
             pack,
-            bytes: PACK_BYTES,
+            bytes: PACK,
             kept: kept_at(&kept, pack),
             pause: Pause::Nowhere,
         };
@@ -537,15 +550,13 @@ impl Bench<'_> {
     async fn other_node(&self, name: &str, right: &Device, space: SpaceId) -> Result<(), String> {
         let first = self.nodes.names().into_iter().next();
         let door = self.nodes.door(&first.ok_or("the cluster has no node")?)?;
-        let credential = BASE64.decode(&right.credential);
+        let credential = BASE64.decode(right.credential.expose());
         let credential = credential
             .map_err(|e| format!("the credential: {e}"))?
             .len();
         let credential = u64::try_from(credential).unwrap_or(u64::MAX);
         let ask = |case: &'static str, id: String| async move {
-            let relay = Relay::start(door.address)
-                .await
-                .map_err(|e| format!("the relay: {e}"))?;
+            let relay = Relay::start(door.address).map_err(|e| format!("the relay: {e}"))?;
             let client = format!("{name}-{case}");
             let mut orders = self.orders(right, right, &client, space, vec![Step::ReadHead])?;
             orders.attempts = Some(1);
@@ -576,10 +587,6 @@ impl Bench<'_> {
     }
 }
 
-fn millis(time: Duration) -> u64 {
-    u64::try_from(time.as_millis()).unwrap_or(u64::MAX)
-}
-
 /// Whether a client got something from the storage with this line.
 fn is_an_answer(told: &Told) -> bool {
     match told {
@@ -588,6 +595,7 @@ fn is_an_answer(told: &Told) -> bool {
         | Told::HeadMoved { .. }
         | Told::HeadIs { .. }
         | Told::HeadUnread { .. }
+        | Told::EntryDamaged { .. }
         | Told::Read { .. }
         | Told::NotThere { .. } => true,
         Told::Sealed { .. }

@@ -154,6 +154,8 @@ fn a_shell_with_c_is_read_inside_it() {
         "sh -c \"qemu-kvm disk.img\"",
         "bash -lc 'cd vm && qemu-kvm disk.img'",
         "bash -o pipefail -c 'qemu-kvm x'",
+        "bash -euo pipefail -c 'qemu-kvm x'",
+        "bash -O globstar --rcfile f -c 'qemu-kvm x'",
         "sudo bash -c 'qemu-kvm x'",
         "bash -ec 'true; qemu-kvm x'",
         "dash -c 'qemu-kvm x'",

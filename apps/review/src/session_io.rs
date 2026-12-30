@@ -29,7 +29,9 @@ use azul_appkit::{
 use azul_storage::LocalDrive;
 
 use crate::{
-    clip_part, patch_store, progress_store,
+    clip_part,
+    closing::Kept,
+    patch_store, progress_store,
     session::{self, Loaded},
     session_merge::{between, same_slash, same_stroke},
     AppState, ABOUT,
@@ -261,6 +263,35 @@ impl Shelf {
         all.extend(self.waiting.drain(..));
         all
     }
+
+    /// The window that wrote this archive because it was closing stays open: what became of the archive counts as a write of its own.
+    fn stays(&mut self, last: Last) {
+        match last {
+            Last::Landed(write) => {
+                self.stuck.retain(|w| w.key != write.key);
+                if self.open_key.as_deref() == Some(write.key.as_str()) {
+                    self.on_disk = Some(Arc::new(write.bytes));
+                    self.again = false;
+                    self.open_failed = false;
+                }
+            }
+            Last::Refused { write, .. } => {
+                if self.open_key.as_deref() == Some(write.key.as_str()) {
+                    self.open_failed = true;
+                } else {
+                    self.stuck.retain(|w| w.key != write.key);
+                    self.stuck.push(write);
+                }
+            }
+        }
+    }
+}
+
+/// What became of an archive that a closing window wrote itself.
+#[derive(Debug, PartialEq, Eq)]
+enum Last {
+    Landed(Write),
+    Refused { write: Write, why: String },
 }
 
 // ==== Which archive a file has ====
@@ -804,6 +835,8 @@ extern "C" fn on_saved(mut app: RefAny, mut msg: RefAny, mut info: CallbackInfo)
                 }
                 let gone = s.shelf.held_by_write();
                 s.taken_in.retain(|key| !gone.contains(key));
+                // the disk takes files again: the next one it refuses is said again before the window goes
+                s.close.told = false;
                 (s.shelf.wrote(true), gone, false)
             }
         };
@@ -952,8 +985,10 @@ extern "C" fn on_loaded(mut app: RefAny, mut msg: RefAny, mut info: CallbackInfo
 }
 
 /// The window closes: a voice clip that records is ended, and what is not on the disk yet is written here and now (a Thread would not
-/// live to do it).
-pub(crate) fn write_before_close(s: &mut AppState) {
+/// live to do it). Whether the disk has all of it; what it refused stays in the window, and the next close tries it again.
+pub(crate) fn write_before_close(s: &mut AppState) -> Kept {
+    // (what a Thread writes at this moment, if one does: it answers when the window stays)
+    let under_way = s.shelf.writing.clone();
     let mut unsaved = s.shelf.is_unsaved();
     unsaved |= s.end_clip();
     if unsaved || s.live.is_some() {
@@ -962,15 +997,28 @@ pub(crate) fn write_before_close(s: &mut AppState) {
         }
         let _ = s.leave_open_file();
     }
+    let due = s.shelf.take_all();
+    s.shelf.writing = under_way;
     let root: PathBuf = s.data_root.clone();
     if root.as_os_str().is_empty() {
-        return;
+        return Kept::Yes;
     }
-    write_all(&LocalDrive::new(root), s.shelf.take_all());
+    let done = write_all(&LocalDrive::new(root), due);
+    let mut kept = Kept::Yes;
+    for last in done {
+        match &last {
+            Last::Landed(write) => s.taken_in.retain(|key| !write.holds.contains(key)),
+            Last::Refused { why, .. } => kept = Kept::No(why.clone()),
+        }
+        s.shelf.stays(last);
+    }
+    kept
 }
 
-/// Writes these archives, oldest first; one that another window changed meanwhile has its marks beside it ([`beside`]).
-fn write_all(drive: &LocalDrive, writes: Vec<Write>) {
+/// Writes these archives, oldest first; one that another window changed meanwhile has its marks beside it ([`beside`]). What became of
+/// each.
+fn write_all(drive: &LocalDrive, writes: Vec<Write>) -> Vec<Last> {
+    let mut done = Vec::new();
     let mut due = VecDeque::from(writes);
     while let Some(write) = due.pop_front() {
         match run_job(drive, write.job()) {
@@ -980,21 +1028,26 @@ fn write_all(drive: &LocalDrive, writes: Vec<Write>) {
                 }
             }
             outcome => match outcome.error() {
-                Some(why) => eprintln!("[AzReview] not saved: {why}"),
+                Some(why) => {
+                    eprintln!("[AzReview] not saved: {why}");
+                    done.push(Last::Refused { write, why });
+                }
                 None => {
                     for later in due.iter_mut().filter(|later| later.key == write.key && later.over != Over::Anything) {
                         later.over = Over::Known(Some(Arc::new(write.bytes.clone())));
                     }
-                    for key in write.holds {
-                        if let Some(why) = run_job(drive, FileJob::Delete { key }).error() {
+                    for key in &write.holds {
+                        if let Some(why) = run_job(drive, FileJob::Delete { key: key.clone() }).error() {
                             // (it is found again when its file opens, and tried again)
                             eprintln!("[AzReview] left behind: {why}");
                         }
                     }
+                    done.push(Last::Landed(write));
                 }
             },
         }
     }
+    done
 }
 
 #[cfg(test)]

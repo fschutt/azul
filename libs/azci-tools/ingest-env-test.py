@@ -13,6 +13,8 @@ tools_dir = work / "repo" / "libs" / "azci-tools"
 tools_dir.mkdir(parents=True)
 for name in ("ingest.sh", "pins.sh", "fetch.sh", "engine_pin.py", "upload.py"):
     shutil.copy(HERE / name, tools_dir / name)
+(work / "repo" / "scripts").mkdir()
+shutil.copy(HERE.parents[1] / "scripts" / "check_no_test_hooks.py", work / "repo" / "scripts")  # upload.py asks it
 
 
 def script(path, text):

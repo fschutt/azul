@@ -30,6 +30,7 @@ fn a_takeout_in_german_gives_notes_tasks_contacts_events_pictures_and_files() {
     let rent = &found.tasks[0].task;
     assert_eq!(rent.due, NaiveDateTime::parse_from_str("2026-12-24 0:0", "%Y-%m-%d %H:%M").ok().map(|d| d.date()));
     assert_eq!(rent.due_time, None);
+    assert_eq!(rent.changed.map(|at| at.to_rfc3339()).as_deref(), Some("2026-12-02T10:00:00+00:00"));
     assert_eq!(rent.subtasks.iter().map(|s| (s.title.as_str(), s.done)).collect::<Vec<_>>(), vec![("Check the amount", true)]);
     assert_eq!(found.tasks[1].task.notes, "her new number\n\u{2191} Rent");
     assert!(found.tasks[2].task.is_done() && found.tasks[2].list_name == "Home");
@@ -151,6 +152,7 @@ fn a_trello_board_is_a_group_of_lists() {
     let paint = &found.tasks[0];
     assert_eq!((paint.group.as_str(), paint.list_name.as_str()), ("House", "To do"));
     assert!(paint.task.is_done());
+    assert_eq!(paint.task.changed.map(|at| at.to_rfc3339()).as_deref(), Some("2026-12-01T10:00:00+00:00"));
     assert_eq!(paint.task.tags, vec!["red", "indoor work"]);
     assert_eq!(paint.task.subtasks.iter().map(|s| (s.title.as_str(), s.done)).collect::<Vec<_>>(), vec![("Tools: Tape", true), ("Tools: Brush", false)]);
     assert_eq!(paint.task.notes, "white\n@Anna Berg\nwall.jpg https://trello.example/wall.jpg\nComments:\nAnna 2026-12-01: first\nBen 2026-12-02: second");

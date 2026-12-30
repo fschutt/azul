@@ -67,6 +67,8 @@ struct Kept {
     objects: BTreeMap<String, Vec<u8>>,
     /// An entry that cannot be read here now.
     unreadable: Option<EntryRef>,
+    /// An entry for which no answer comes.
+    hangs: Option<EntryRef>,
     /// The key of the space that this device has.
     key: Epoch,
     /// How far it has read the list of the members.
@@ -147,6 +149,7 @@ impl Device {
             files: Files::new(),
             objects: BTreeMap::new(),
             unreadable: None,
+            hangs: None,
             key: Epoch::FIRST,
             position: at(0, 0),
         };
@@ -219,6 +222,21 @@ impl Device {
         let mut kept = self.kept();
         kept.unreadable = entry;
         kept.objects.clear();
+    }
+
+    /// Whoever asks for this entry waits for ever.
+    pub fn hangs_at(&self, entry: EntryRef) {
+        self.kept().hangs = Some(entry);
+    }
+
+    /// A person takes the space off this device and adds it again. The files are gone here.
+    pub async fn begins_anew(&self) {
+        {
+            let mut kept = self.kept();
+            kept.files.clear();
+            kept.ours = None;
+        }
+        self.client.join(self.space, None).await.unwrap();
     }
 
     /// A person puts a file into the folder. The storage hears of it with the next [`Device::sync`].
@@ -350,7 +368,9 @@ impl Device {
                 HeadStep::NoneYet(_) if self.files().is_empty() => return Ok(step),
                 HeadStep::NoneYet(base) => base.clone(),
                 HeadStep::Ahead { theirs, .. } => theirs.base().clone(),
-                HeadStep::Merge { theirs, .. } | HeadStep::OursFell { theirs, .. } => {
+                HeadStep::Merge { theirs, .. }
+                | HeadStep::OursFell { theirs, .. }
+                | HeadStep::OnAnotherHistory { theirs, .. } => {
                     self.take_over(theirs.entry().root()).await;
                     theirs.base().clone()
                 }
@@ -376,7 +396,7 @@ impl Device {
                     HeadStep::Same(base)
                 }
                 Moved::Under(theirs) => HeadStep::Forward { theirs },
-                Moved::No(step) => step,
+                Moved::No(step) | Moved::NotKnown(step) => step,
                 Moved::OldKey { now } => panic!("key {now} counts, and this device has another"),
                 Moved::NotSent(why) => panic!("{why:?}"),
             };
@@ -423,6 +443,10 @@ impl History for Log<'_> {
     }
 
     async fn opened(&self, entry: &EntryRef) -> Read<Vec<u8>> {
+        let hangs = self.kept.lock().unwrap().hangs == Some(*entry);
+        if hangs {
+            return std::future::pending().await;
+        }
         if self.kept.lock().unwrap().unreadable == Some(*entry) {
             return Read::NotKnown(Why::Unreadable);
         }

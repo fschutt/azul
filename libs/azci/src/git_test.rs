@@ -392,15 +392,19 @@ fn the_settings_of_the_person_for_this_repository_count_and_those_for_another_on
         fs::create_dir_all(folder).unwrap();
     }
     let all = format!(
-        "[user]\n\tname = a\n[includeIf \"gitdir:{0}/work/\"]\n\tpath = work.inc\n[includeIf \"gitdir:{0}/elsewhere/\"]\n\tpath = elsewhere.inc\n",
+        "[user]\n\tname = a\n[includeIf \"gitdir:{0}/work/\"]\n\tpath = work.inc\n[includeIf \"gitdir:{0}/elsewhere/\"]\n\tpath = elsewhere.inc\n[includeIf \"hasconfig:remote.*.url:https://git.example/**\"]\n\tpath = host.inc\n",
         bench.0.display().to_string().replace('\\', "/")
     );
     fs::write(home.join(".gitconfig"), all).unwrap();
     for name in ["work", "elsewhere"] {
         fs::write(home.join(format!("{name}.inc")), format!("[credential]\n\tusername = {name}\n")).unwrap();
     }
+    fs::write(home.join("host.inc"), "[user]\n\temail = a@git.example\n").unwrap();
     let said = |repo: &Path| {
         repository(repo);
+        if repo == work {
+            plain_git(repo, &["remote", "add", "second", "https://git.example/shop"]);
+        }
         // a program in the settings of the repository is no setting of the person, and git does not see it here
         plain_git(repo, &["config", "credential.helper", "!false"]);
         let open = Repository::at(repo).unwrap();
@@ -413,6 +417,40 @@ fn the_settings_of_the_person_for_this_repository_count_and_those_for_another_on
     let (of_work, of_other) = (said(&work), said(&other));
     assert_eq!((of_work.last("user", None, "name"), of_work.last("credential", None, "username"), of_work.last("credential", None, "helper")), (Some("a"), Some("work"), None));
     assert_eq!((of_other.last("user", None, "name"), of_other.last("credential", None, "username")), (Some("a"), None));
+    // git hears no name of a remote: it would print a long one before each address
+    assert_eq!(of_work.parts("remote"), ["any"]);
+    // the address of the second remote counts too; git knows this condition since 2.36
+    let knows = version().unwrap().number >= Some((2, 36));
+    assert_eq!((of_work.last("user", None, "email"), of_other.last("user", None, "email")), (knows.then_some("a@git.example"), None));
+}
+
+#[test]
+fn a_repository_with_too_many_addresses_is_refused() {
+    let bench = Bench::new("addresses");
+    let repo = bench.0.join("repo");
+    repository(&repo);
+    let opened = |count: usize| {
+        fs::write(repo.join(".git/config"), format!("[remote \"a\"]\n{}", "url=a\n".repeat(count))).unwrap();
+        Repository::at(&repo).map(|_| ())
+    };
+    assert_eq!(opened(MOST_ADDRESSES), Ok(()));
+    assert!(matches!(opened(MOST_ADDRESSES + 1), Err(Trouble::Broken { .. })));
+}
+
+/// Of two values for one remote the later one counts, and each remote is asked.
+#[test]
+fn a_clone_without_its_folders_is_known_by_any_of_its_remotes() {
+    let bench = Bench::new("filter");
+    let repo = bench.0.join("repo");
+    repository(&repo);
+    let lacks = |of_b: &str| {
+        fs::write(repo.join(".git/config"), format!("[remote \"a\"]\npartialclonefilter = blob:none\npromisor = no\n[remote \"b\"]\n{of_b}")).unwrap();
+        let open = Repository::at(&repo).unwrap();
+        (open.lacks_folders(), open.is_partial())
+    };
+    assert_eq!(lacks("partialclonefilter = tree:0\npromisor\n"), (true, true));
+    assert_eq!(lacks("partialclonefilter = tree:0\npartialclonefilter = blob:none\npromisor\npromisor = false\n"), (false, false));
+    assert_eq!(lacks(""), (false, false));
 }
 
 /// git writes the times of files into the index when it only looks at them.
@@ -601,6 +639,31 @@ fn a_repository_of_another_user_is_safe_when_the_settings_of_the_person_name_it(
     assert!(owned(&found(&at).unwrap()).is_ok());
 }
 
+/// The same on every system: another user made the repository, or a part of it, or the system does not say who did.
+#[test]
+fn a_repository_whose_owner_is_another_one_or_cannot_be_read_is_refused() {
+    let bench = Bench::new("owner");
+    let at = bench.0.join("shop");
+    fs::create_dir_all(&at).unwrap();
+    repository(&at);
+    let place = found(&at).unwrap();
+    let top = place.top.clone().unwrap();
+    let (me, other) = (Account::named("me"), Account::named("other"));
+    let judged = |owner: &dyn Fn(&Path) -> io::Result<Account>, is_named: bool| owned_by(&place, &[me.clone()], owner, &|named| Ok(named == top && is_named));
+    assert_eq!(judged(&|_| Ok(me.clone()), false), Ok(()));
+    let strange = Trouble::OfAnother { at: top.clone(), owner: other.clone() };
+    assert_eq!(judged(&|_| Ok(other.clone()), false), Err(strange.clone()));
+    // the folder is mine, and its `.git` came from somebody else
+    let only_git = |at: &Path| Ok(if at.ends_with(".git") { other.clone() } else { me.clone() });
+    assert_eq!(judged(&only_git, false), Err(strange));
+    let unread = judged(&|_| Err(io::Error::from(io::ErrorKind::PermissionDenied)), false);
+    assert!(matches!(&unread, Err(Trouble::OwnerNotRead { at, .. }) if *at == top), "{unread:?}");
+    assert!(unread.unwrap_err().to_string().contains("safe.directory"));
+    // the person named it
+    assert_eq!(judged(&only_git, true), Ok(()));
+    assert_eq!(judged(&|_| Err(io::Error::from(io::ErrorKind::Unsupported)), true), Ok(()));
+}
+
 #[test]
 fn a_folder_that_an_azci_left_goes_after_a_while() {
     let bench = Bench::new("left");
@@ -682,4 +745,28 @@ fn a_held_git_keeps_its_words_and_its_variables() {
     let mut held = held(open, 1 << 20);
     assert_eq!(words(&held), before);
     assert_eq!(line(&mut held).unwrap(), "true");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_program_that_is_fed_is_read_at_the_same_time_and_is_ended_when_it_never_ends() {
+    let shell = |text: &str| {
+        let mut command = Command::new("sh");
+        command.args(["-c", text]);
+        command
+    };
+    let much = vec![b'x'; 4 << 20];
+    assert!(fed(&shell("cat"), &much).unwrap() == much);
+    let hangs = fed_within(&shell("cat; exec sleep 600"), &much, Duration::from_millis(200)).unwrap_err();
+    assert!(matches!(&hangs, Trouble::Ended { code: None, said, .. } if said.starts_with("it did not end within")), "{hangs:?}");
+    let failed = fed(&shell("cat >/dev/null; echo why >&2; exit 3"), b"x").unwrap_err();
+    assert!(matches!(&failed, Trouble::Ended { code: Some(3), said, .. } if said == "why"), "{failed:?}");
+}
+
+#[test]
+fn a_list_of_names_is_read_whole_or_not_at_all() {
+    assert_eq!(file_names(b"a b\0c\nd\0\xc3\xa9\0").unwrap(), ["a b", "c\nd", "\u{e9}"]);
+    assert_eq!(file_names(b"").unwrap(), Vec::<&str>::new());
+    let why = file_names(b"a\0b/\xff\0c\0").unwrap_err();
+    assert!(why.contains("\"b/\\xff\" is not UTF-8"), "{why}");
 }

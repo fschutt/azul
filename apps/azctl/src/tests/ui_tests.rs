@@ -19,13 +19,13 @@ fn a_paid_plan_says_it_costs_money_and_its_red_confirm_tells_a_screen_reader_why
     let order = plan_of(include_str!("../../fixtures/block-order-plan.json"));
     assert_eq!(
         confirm_text(&order, false),
-        "It costs money.\n\nBefore you confirm: dc1 bills from the order on: 3 x EUR 104.00 \
+        "It will cost money.\n\nBefore you confirm: dc1 bills from the order on: 3 x EUR 104.00 \
          a month and the setup fee\n\nWhat happens:"
     );
-    assert_eq!(confirm_warning(&order, false).as_deref(), Some("This costs money."));
+    assert_eq!(confirm_warning(&order, false).as_deref(), Some("This costs money"));
     assert!(
         confirm_text(&order, true)
-            .starts_with("It runs against the LIVE environment. It costs money."),
+            .starts_with("It runs against the LIVE environment. It will cost money."),
         "LIVE first"
     );
     assert_eq!(
@@ -40,7 +40,7 @@ fn a_destructive_plan_cannot_be_undone_and_a_harmless_one_keeps_a_plain_confirm(
     let provision = plan_of(include_str!("../../fixtures/node-provision-plan.json"));
     assert_eq!(
         confirm_warning(&provision, false).as_deref(),
-        Some("This cannot be undone.")
+        Some("This cannot be undone")
     );
     let mut both = provision.clone();
     both.costs_money = true;
@@ -126,7 +126,7 @@ fn a_buttons_tooltip_is_its_labels_tip_message() {
     let _words = crate::l10n::in_english();
     assert_eq!(
         button_tip("azctl-trouble-rebuild").as_deref(),
-        Some("Makes the local environment anew for this version and starts it; its test data and test drives go.")
+        Some("Makes the local environment anew for this version and starts it; its test data and test drives go")
     );
     assert_eq!(button_tip("azctl-frame-refresh"), None, "a label that says it all has none");
     assert_eq!(button_tip("azctl-word-yes"), None, "a key without a tip");

@@ -867,11 +867,11 @@ fn no_new_arm_guards_itself_by_hand() {
         ],
         allows: &[
             // 14: `backup restore --into-env` no longer guards itself by hand (it asks, and writes its
-            // audit row after the restore: X-DELTA-OPS-CMD-7), 15 before
+            // audit row after the restore: X-DELTA-OPS-CMD-7), 15 before; 13: `map key rotate` leaves it to the table
             Allow::exactly(
                 "iso/crates/azctl/src/ctl/mod.rs",
                 ARM_GUARD,
-                14,
+                13,
                 STILL_GUARDS,
             ),
             Allow::exactly(

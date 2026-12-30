@@ -6,8 +6,9 @@ fn job(services: &str, run: &str) -> workflow::Job {
     workflow::read(&text, "t.yml", &workflow::Options::default()).unwrap().jobs.remove(0)
 }
 
+/// What the script reads: a missing variable is an empty one.
 fn value<'a>(begin: &'a Begin, name: &str) -> &'a str {
-    begin.variables.iter().find(|(own, _)| own == name).map_or_else(|| panic!("no {name}"), |(_, value)| value.as_str())
+    begin.variables.iter().find(|(own, _)| own == name).map_or("", |(_, value)| value.as_str())
 }
 
 #[test]
@@ -92,6 +93,51 @@ fn the_network_of_a_job_is_a_folder_of_its_user_and_goes_with_the_job() {
     assert!(!lock.exists() && job.cancel_requested() && job.is_for_another());
 }
 
+/// Whoever writes in the folder of the network answers in the place of the database of the job.
+#[cfg(unix)]
+#[test]
+fn a_job_makes_its_network_only_where_no_other_account_can_put_its_own() {
+    use std::os::unix::fs::PermissionsExt;
+    // the folders above count too, and those of a checkout can be open to a group. The path is short, as the name of a socket has to be
+    let bed = azul_testroom::Room::under(Path::new("/tmp"), "net");
+    let folder = |name: &str, mode: u32| {
+        let folder = bed.join(name);
+        std::fs::create_dir(&folder).unwrap();
+        std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(mode)).unwrap();
+        folder
+    };
+    let (open, own) = (folder("o", 0o777), folder("p", 0o700));
+    let why = Loopback::in_one_of([open.clone(), PathBuf::from("relative")].into_iter()).err().unwrap();
+    assert!(why.contains("only this user writes") && why.contains("0777"), "{why}");
+    let below = open.join("q");
+    std::fs::create_dir(&below).unwrap();
+    std::fs::set_permissions(&below, std::fs::Permissions::from_mode(0o700)).unwrap();
+    assert!(Loopback::in_one_of([below].into_iter()).is_err(), "the folder above can be swapped");
+    let loopback = Loopback::in_one_of([open.clone(), own.clone()].into_iter()).unwrap();
+    assert!(loopback.of_the_job().starts_with(own.canonicalize().unwrap()));
+    assert_eq!(std::fs::read_dir(&open).unwrap().count(), 1, "the refused folder got nothing");
+}
+
+/// What lies under the names of azci in `/tmp` may belong to anybody.
+#[cfg(unix)]
+#[test]
+fn only_the_folders_that_this_user_alone_wrote_are_cleared_away() {
+    use std::os::unix::fs::PermissionsExt;
+    let bed = Scratch::for_test("sweep");
+    let old = |name: &str, mode: u32| {
+        let folder = bed.join(name);
+        std::fs::create_dir(&folder).unwrap();
+        let alive = std::fs::File::create(folder.join("alive")).unwrap();
+        alive.set_modified(std::time::SystemTime::now() - LEFT - Duration::from_secs(60)).unwrap();
+        std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(mode)).unwrap();
+        folder
+    };
+    let (ours, open) = (old("azci-ours", 0o700), old("azci-open", 0o777));
+    std::os::unix::fs::symlink(&open, bed.join("azci-link")).unwrap();
+    sweep(&bed);
+    assert!(!ours.exists() && open.join("alive").exists() && bed.join("azci-link").exists());
+}
+
 /// The lock of the engine opens exactly these: a port that the service has and the job does not name stays closed.
 #[cfg(unix)]
 #[test]
@@ -139,6 +185,57 @@ fn the_start_of_postgres_is_the_one_of_its_image() {
     has(&of(&[("POSTGRES_USER", "app"), ("POSTGRES_PASSWORD", "x")]).unwrap(), "AZCI_CREATE", "CREATE DATABASE \"app\";");
     has(&of(&[("POSTGRES_HOST_AUTH_METHOD", "trust")]).unwrap(), "AZCI_METHOD", "trust");
     assert!(of(&[("POSTGRES_PASSWORD", "x"), ("POSTGRES_INITDB_ARGS", "; rm x")]).is_err());
+}
+
+/// The variables with a value that the engine gets for a service, from the words of its own command line, or why nothing starts for it.
+fn at_the_engine(image: &str, env: &[(&str, &str)]) -> Result<Vec<String>, String> {
+    let env = env.iter().map(|(name, value)| ((*name).to_string(), (*value).to_string())).collect();
+    let service = Service { key: "s".to_string(), image: image.to_string(), env, ..Service::default() };
+    let Begin { script, variables } = (kind_of(&service)?.0.begin)(&service)?;
+    let bed = Scratch::for_test("service-variables");
+    let file = bed.join("variables");
+    let empty: String = variables.iter().filter(|(_, value)| value.is_empty()).map(|(name, _)| format!("{name}=\"\"\n")).collect();
+    let words = runner::wasmer_line(None, &Spec { command: script.to_string(), variables, ..Spec::default() }, None, &file)?;
+    // the ones without a value are in the file, which the line names
+    assert_eq!(std::fs::read_to_string(&file).unwrap_or_default(), empty, "{image}");
+    assert_eq!(words.contains(&file.display().to_string()), !empty.is_empty(), "{image}");
+    let given: Vec<String> = words.windows(2).filter(|pair| pair[0] == "--env").map(|pair| pair[1].clone()).collect();
+    for word in &given {
+        assert!(word.split_once('=').is_some_and(|(name, value)| !name.is_empty() && !value.is_empty()), "{image}: the engine ends at once with --env {word}");
+    }
+    Ok(given.into_iter().filter(|word| word.starts_with("AZCI_")).collect())
+}
+
+/// Most services say neither a password nor more flags. The engine refuses `--env AZCI_MORE=`, so such a service ended before it began.
+#[test]
+fn every_service_starts_with_and_without_a_password_or_says_why_not() {
+    let ok = |image: &str, env: &[(&str, &str)], wanted: &[&str]| assert_eq!(at_the_engine(image, env).unwrap(), wanted, "{image} {env:?}");
+    // the official images read no password, those of Bitnami do
+    ok("redis:7", &[], &[]);
+    ok("redis:7", &[("REDIS_PASSWORD", "x")], &[]);
+    ok("valkey/valkey:9", &[], &[]);
+    ok("valkey/valkey:9", &[("VALKEY_EXTRA_FLAGS", "--maxmemory 64mb")], &["AZCI_MORE=--maxmemory 64mb"]);
+    for image in ["bitnami/redis", "bitnami/valkey"] {
+        ok(image, &[], &[]);
+        ok(image, &[("REDIS_PASSWORD", ""), ("VALKEY_EXTRA_FLAGS", "")], &[]);
+        ok(image, &[("REDIS_PASSWORD", "x")], &["AZCI_PASSWORD=x"]);
+    }
+    for image in ["postgres:16", "bitnami/postgresql"] {
+        ok(image, &[("POSTGRES_PASSWORD", "x")], &["AZCI_USER=postgres", "AZCI_PASSWORD=x", "AZCI_METHOD=md5"]);
+        ok(image, &[("POSTGRES_PASSWORD", "x"), ("POSTGRES_INITDB_ARGS", "")], &["AZCI_USER=postgres", "AZCI_PASSWORD=x", "AZCI_METHOD=md5"]);
+        ok(image, &[("POSTGRES_HOST_AUTH_METHOD", "trust")], &["AZCI_USER=postgres", "AZCI_PASSWORD=none", "AZCI_METHOD=trust"]);
+    }
+    for (image, password, why) in [
+        ("postgres:16", None, "does not start without POSTGRES_PASSWORD"),
+        ("mysql:8", None, "the service s: the tool store has no MariaDB"),
+        ("mysql:8", Some("MYSQL_ROOT_PASSWORD"), "the service s: the tool store has no MariaDB"),
+        ("example.org/own/thing:1", None, "the service s: nothing in the tool store stands in for the image example.org/own/thing:1"),
+        ("example.org/own/thing:1", Some("PASSWORD"), "the service s: nothing in the tool store stands in for the image example.org/own/thing:1"),
+    ] {
+        let env: Vec<(&str, &str)> = password.map(|name| (name, "x")).into_iter().collect();
+        let said = at_the_engine(image, &env).unwrap_err();
+        assert!(said.contains(why), "{image} {password:?}: {said}");
+    }
 }
 
 /// The scripts run here with programs that only write down their words.

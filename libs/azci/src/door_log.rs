@@ -84,9 +84,13 @@ fn file_of(day: i64) -> String {
 impl Log {
     /// Opens the log and forgets what is older than 90 days.
     pub fn open(store: &Path, about: Value) -> Result<Log, String> {
+        Log::open_at(store, about, crate::clock::now_ms())
+    }
+
+    fn open_at(store: &Path, about: Value, now: u64) -> Result<Log, String> {
         let folder = folder(store);
         crate::private::make_folder(&folder).map_err(|e| crate::fsio::io_error(&folder, &e))?;
-        let oldest = file_of(day_of(crate::clock::now_ms()) - DAYS);
+        let oldest = file_of(day_of(now) - DAYS);
         for entry in std::fs::read_dir(&folder).into_iter().flatten().flatten() {
             let name = entry.file_name().to_string_lossy().into_owned();
             if name.len() == oldest.len() && name.ends_with(".jsonl") && name < oldest {
@@ -98,6 +102,11 @@ impl Log {
 
     /// Writes a line. An error is one of the job: what a secret did is known, or the job does not go on.
     pub fn write(&self, line: &Line<'_>) -> Result<(), String> {
+        self.write_at(line, crate::clock::now_ms())
+    }
+
+    /// Writes a line into the file of the day of `now`, in milliseconds since 1970: 14 November 2023 goes into `2023-11-14.jsonl`.
+    fn write_at(&self, line: &Line<'_>, now: u64) -> Result<(), String> {
         let mut written = self.written.lock().unwrap_or_else(PoisonError::into_inner);
         let bad = matches!(line.verdict, Verdict::Refused | Verdict::Stopped);
         *written += 1;
@@ -107,7 +116,6 @@ impl Log {
                 return if line.secrets.is_empty() { Ok(()) } else { Err("the job has sent its secrets too often".to_string()) };
             }
         }
-        let now = crate::clock::now_ms();
         let short = |text: &str| crate::textfmt::cut(&text.replace(char::is_control, "?"), MOST_TEXT);
         let mut out = self.about.clone();
         for (key, value) in [
@@ -136,6 +144,8 @@ impl Log {
 pub struct Refused {
     pub host: String,
     pub job: String,
+    /// Where the hosts of the job stand in azci.json ([`crate::azci_json::Who::entry`]).
+    pub entry: String,
     pub step: u64,
     pub label: String,
     /// The job holds a secret.
@@ -146,8 +156,8 @@ impl Refused {
     /// What a person reads at the end of a run, with the line that opens the host.
     pub fn told(&self) -> String {
         let label = if self.label.starts_with("step ") { String::new() } else { format!(" {}", self.label) };
-        let holds = if self.holds { ": the job holds a secret, so only a host that azci.json names is open" } else { "" };
-        format!("closed: {} for {}, step {}{label}{holds}. It opens with \"{}\" in network.allow of azci.json", self.host, self.job, self.step, self.host)
+        let holds = if self.holds { ": the job holds a secret, so only a host that azci.json names for it is open" } else { "" };
+        format!("closed: {} for {}, step {}{label}{holds}. It opens with \"{}\" in azci.json at {}", self.host, self.job, self.step, self.host, self.entry)
     }
 }
 
@@ -166,7 +176,7 @@ pub fn refused(store: &Path, run: &str, from_ms: u64) -> std::collections::BTree
             // what was refused for another reason is told by its step: no line of azci.json opens it
             if value["run"] == run && value["verdict"] == Verdict::Refused.word() && (holds || value["why"] == crate::door::NOT_OPEN) {
                 let text = |key: &str| value[key].as_str().unwrap_or("").to_string();
-                found.insert(Refused { host: text("host"), job: text("job"), step: value["step"].as_u64().unwrap_or(0), label: text("label"), holds });
+                found.insert(Refused { host: text("host"), job: text("job"), entry: text("entry"), step: value["step"].as_u64().unwrap_or(0), label: text("label"), holds });
             }
         }
     }

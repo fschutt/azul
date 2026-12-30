@@ -16,7 +16,9 @@
 //!
 //! Ids are version 4 UUIDs (`[0-9a-f-]`); every key is checked to stay inside `tasks/`.
 //! Dates and times are the user's wall clock (no time zone in the files), as AzCalendar keeps
-//! them: `"due": "2026-10-02"`, `"time": "09:00"`, `"created": "2026-10-01T08:15:00"`.
+//! them: `"due": "2026-10-02"`, `"time": "09:00"`, `"created": "2026-10-01T08:15:00"`. Only the date of
+//! the last change is a moment in UTC, `"changed": "2026-09-30T16:12:40Z"`: devices in two time zones
+//! compare it ([`crate::task_merge`]).
 //!
 //! A task file, version 1 (empty or default fields are left out; the format is named after
 //! AzTasks, which wrote it first):
@@ -33,7 +35,7 @@
 //!   "subtasks": [ { "id": "s1", "title": "Check the amount", "done": true } ],
 //!   "attachments": [ { "name": "contract.pdf", "size": 48213 } ],
 //!   "order": 3072,
-//!   "created": "2026-09-01T10:00:00", "modified": "2026-09-30T18:12:40",
+//!   "created": "2026-09-01T10:00:00", "changed": "2026-09-30T16:12:40Z",
 //!   "completed": "2026-10-02T09:03:11",
 //!   "started": "2026-10-01T08:00:00",
 //!   "kept": [ { "field": "title", "value": "Pay the rent" } ]
@@ -48,11 +50,11 @@
 
 use std::{collections::HashSet, fmt};
 
-use chrono::{Duration, NaiveDate, NaiveDateTime, NaiveTime, Weekday};
+use chrono::{DateTime, Duration, NaiveDate, NaiveDateTime, NaiveTime, SubsecRound, Utc, Weekday};
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    ahead::{dated_by_wall_clock, Dated},
+    ahead::{dated_at, Dated},
     dates::{in_the_calendar, weekday_from_key, weekday_key},
     repeat::{self, Repeat, Unit},
 };
@@ -225,7 +227,8 @@ pub struct Task {
     /// The manual order in its list, ascending.
     pub order: i64,
     pub created: NaiveDateTime,
-    pub modified: NaiveDateTime,
+    /// When it was changed last ([`Task::touch`]); `None`: it is as it was made.
+    pub changed: Option<DateTime<Utc>>,
     pub completed: Option<NaiveDateTime>,
     /// An open task someone works on: since when (a board's "Doing" column; iCalendar's
     /// `STATUS:IN-PROCESS`). `None`: not started.
@@ -255,7 +258,7 @@ impl Task {
             attachments: Vec::new(),
             order: 0,
             created: now,
-            modified: now,
+            changed: None,
             completed: None,
             started: None,
             kept: Vec::new(),
@@ -265,11 +268,13 @@ impl Task {
     /// The task was changed at `now`. A device whose clock is a little behind still marks its change as
     /// newer than the version it changed. A stamp that is still to come (another device's clock is
     /// wrong) goes: every later change would have it too, and nobody could tell which is newer.
-    pub fn touch(&mut self, now: NaiveDateTime) {
-        self.modified = match dated_by_wall_clock(self.modified, now) {
-            Dated::Honest => self.modified.max(now),
-            Dated::StillToCome => now,
-        };
+    pub fn touch(&mut self, now: DateTime<Utc>) {
+        // The file has whole seconds: what is shown is what is read back.
+        let now = now.trunc_subsecs(0);
+        self.changed = Some(match self.changed.map(|last| (last, dated_at(last, now))) {
+            Some((last, Dated::Honest)) => last.max(now),
+            Some((_, Dated::StillToCome)) | None => now,
+        });
     }
 
     /// The id of the occurrence that follows this one: the same on every device, so that two that
@@ -376,41 +381,40 @@ impl Task {
         next.attachments = Vec::new();
         next.kept = Vec::new();
         next.created = now;
-        next.modified = now;
+        next.changed = None;
         Some(next)
     }
 }
 
 impl Task {
-    /// Completes the task at `now`. A repeating task hands back its next occurrence
+    /// Completes the task at `now` on the user's wall, which is the moment `at`. A repeating task hands back its next occurrence
     /// ([`Task::spawn_next`] under `new_id`), which takes the rule: the completed one keeps none,
     /// so opening it again does not make a second one. What AzTasks' check box and every To-Do
     /// bar do.
-    pub fn complete(&mut self, new_id: String, now: NaiveDateTime) -> Option<Task> {
+    pub fn complete(&mut self, new_id: String, now: NaiveDateTime, at: DateTime<Utc>) -> Option<Task> {
         self.completed = Some(now);
-        self.touch(now);
-        let next = self.spawn_next(new_id, now.date(), now.date(), now);
-        if next.is_some() {
-            self.repeat = None;
-        }
-        next
+        self.touch(at);
+        let mut next = self.spawn_next(new_id, now.date(), now.date(), now)?;
+        next.touch(at);
+        self.repeat = None;
+        Some(next)
     }
 
-    /// Opens a completed task again at `now`.
-    pub fn reopen(&mut self, now: NaiveDateTime) {
+    /// Opens a completed task again at the moment `at`.
+    pub fn reopen(&mut self, at: DateTime<Utc>) {
         self.completed = None;
-        self.touch(now);
+        self.touch(at);
     }
 
-    /// Marks the task started (it keeps the first start) or not started, at `now`.
-    pub fn set_started(&mut self, started: bool, now: NaiveDateTime) {
+    /// Marks the task started (it keeps the first start) or not started, at `now` on the user's wall, which is the moment `at`.
+    pub fn set_started(&mut self, started: bool, now: NaiveDateTime, at: DateTime<Utc>) {
         match (started, self.started) {
             (true, Some(_)) => return,
             (true, None) => self.started = Some(now),
             (false, None) => return,
             (false, Some(_)) => self.started = None,
         }
-        self.touch(now);
+        self.touch(at);
     }
 }
 
@@ -869,8 +873,8 @@ struct TaskFile {
     #[serde(default, skip_serializing_if = "is_zero")]
     order: i64,
     created: String,
-    #[serde(default, skip_serializing_if = "String::is_empty")]
-    modified: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    changed: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     completed: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -968,6 +972,19 @@ pub(crate) fn parse_stamp(field: &str, text: &str) -> Result<NaiveDateTime, File
                 "{field} \"{text}\" is not a YYYY-MM-DDTHH:MM:SS moment"
             ))
         })
+}
+
+/// `2026-10-02T07:00:00Z`.
+fn format_moment(at: DateTime<Utc>) -> String {
+    format!("{}Z", format_stamp(at.naive_utc()))
+}
+
+/// A moment in UTC. A time that does not say so may be the one on any wall, and is refused.
+fn parse_moment(field: &str, text: &str) -> Result<DateTime<Utc>, FileError> {
+    let at = text
+        .strip_suffix('Z')
+        .ok_or_else(|| FileError::Malformed(format!("{field} \"{text}\" is not a YYYY-MM-DDTHH:MM:SSZ moment in UTC")))?;
+    parse_stamp(field, at).map(|at| at.and_utc())
 }
 
 /// Checks `format` and `version` of a parsed file.
@@ -1073,7 +1090,7 @@ pub fn task_to_json(t: &Task) -> String {
             .collect(),
         order: t.order,
         created: format_stamp(t.created),
-        modified: format_stamp(t.modified),
+        changed: t.changed.map(format_moment),
         completed: t.completed.map(format_stamp),
         started: t.started.map(format_stamp),
         kept: t.kept.clone(),
@@ -1109,11 +1126,7 @@ pub fn task_from_json(json: &str) -> Result<Task, FileError> {
         Some(_) => None,
     };
     let created = parse_stamp("created", &f.created)?;
-    let modified = if f.modified.is_empty() {
-        created
-    } else {
-        parse_stamp("modified", &f.modified)?
-    };
+    let changed = f.changed.as_deref().map(|at| parse_moment("changed", at)).transpose()?;
     let priority = if f.priority.is_empty() {
         Priority::None
     } else {
@@ -1156,7 +1169,7 @@ pub fn task_from_json(json: &str) -> Result<Task, FileError> {
             .collect(),
         order: f.order,
         created,
-        modified,
+        changed,
         completed: f
             .completed
             .as_deref()
@@ -1451,7 +1464,7 @@ mod tests {
             size: 48213,
         }];
         t.order = 3072;
-        t.modified = at(2026, 9, 30, 18, 12);
+        t.changed = Some(at(2026, 9, 30, 18, 12).and_utc());
         t
     }
 
@@ -1465,17 +1478,31 @@ mod tests {
         assert_eq!(task_from_json(&json), Ok(t));
     }
 
+    /// Two devices compare the date of change, each in its own time zone.
+    #[test]
+    fn the_date_of_a_change_is_a_moment_in_utc() {
+        let mut t = full_task();
+        let json = task_to_json(&t);
+        assert!(json.contains("\"changed\": \"2026-09-30T18:12:00Z\""), "{json}");
+        let on_a_wall = json.replace("18:12:00Z", "18:12:00");
+        assert!(matches!(task_from_json(&on_a_wall), Err(FileError::Malformed(_))), "whose wall?");
+        let before = json.replace("\"changed\": \"2026-09-30T18:12:00Z\"", "\"modified\": \"2026-09-30T18:12:00\"");
+        assert_eq!(task_from_json(&before).map(|t| t.changed), Ok(None), "the date on a wall in the files before says nothing");
+        t.touch(at(2026, 10, 1, 8, 0).and_utc() + Duration::milliseconds(700));
+        assert_eq!(task_from_json(&task_to_json(&t)), Ok(t), "what is shown is what is read back");
+    }
+
     #[test]
     fn a_started_task_keeps_its_start_in_its_file() {
         let mut t = full_task();
-        t.set_started(true, at(2026, 9, 30, 8, 0));
+        t.set_started(true, at(2026, 9, 30, 8, 0), at(2026, 9, 30, 6, 0).and_utc());
         assert_eq!(t.started, Some(at(2026, 9, 30, 8, 0)));
-        t.set_started(true, at(2026, 10, 1, 9, 0));
+        t.set_started(true, at(2026, 10, 1, 9, 0), at(2026, 10, 1, 7, 0).and_utc());
         assert_eq!(t.started, Some(at(2026, 9, 30, 8, 0)), "the first start stays");
         let json = task_to_json(&t);
         assert!(json.contains("\"started\": \"2026-09-30T08:00:00\""), "{json}");
         assert_eq!(task_from_json(&json), Ok(t.clone()));
-        t.set_started(false, at(2026, 10, 1, 9, 0));
+        t.set_started(false, at(2026, 10, 1, 9, 0), at(2026, 10, 1, 7, 0).and_utc());
         assert_eq!(t.started, None);
         assert!(!task_to_json(&t).contains("started"), "not started is left out");
     }
@@ -1483,9 +1510,9 @@ mod tests {
     #[test]
     fn the_next_occurrence_of_a_started_task_is_not_started() {
         let mut t = full_task();
-        t.set_started(true, at(2026, 10, 1, 8, 0));
+        t.set_started(true, at(2026, 10, 1, 8, 0), at(2026, 10, 1, 6, 0).and_utc());
         let next = t
-            .complete("n-started".into(), at(2026, 10, 2, 9, 30))
+            .complete("n-started".into(), at(2026, 10, 2, 9, 30), at(2026, 10, 2, 7, 30).and_utc())
             .expect("a repeating task");
         assert_eq!(next.started, None);
     }
@@ -1500,10 +1527,7 @@ mod tests {
         assert_eq!(t.title, "Buy milk");
         assert_eq!(t.due, None);
         assert_eq!(t.priority, Priority::None);
-        assert_eq!(
-            t.modified, t.created,
-            "no modified stamp means the creation"
-        );
+        assert_eq!(t.changed, None, "it is as it was made");
         assert!(!t.is_done() && t.tags.is_empty() && t.subtasks.is_empty());
         let written = task_to_json(&t);
         assert!(
@@ -1724,16 +1748,17 @@ mod tests {
     fn completing_a_repeating_task_hands_its_rule_to_the_next_one() {
         let mut t = full_task();
         let now = at(2026, 10, 2, 9, 3);
-        let next = t.complete("n2".into(), now).unwrap();
+        let moment = at(2026, 10, 2, 7, 3).and_utc();
+        let next = t.complete("n2".into(), now, moment).unwrap();
         assert_eq!(t.completed, Some(now));
-        assert_eq!(t.modified, now);
+        assert_eq!((t.changed, next.changed), (Some(moment), Some(moment)));
         assert_eq!(t.repeat, None, "reopening it must not spawn a second one");
         assert_eq!(next.repeat, Some(Repeat::monthly().on_month_day(2)));
         assert_eq!(next.due, Some(day(2026, 11, 2)));
-        t.reopen(at(2026, 10, 2, 9, 5));
+        t.reopen(at(2026, 10, 2, 7, 5).and_utc());
         assert!(!t.is_done());
         let mut plain = Task::new(TASK.into(), LIST.into(), "x".into(), now);
-        assert_eq!(plain.complete("n3".into(), now), None);
+        assert_eq!(plain.complete("n3".into(), now, moment), None);
         assert!(plain.is_done());
     }
 

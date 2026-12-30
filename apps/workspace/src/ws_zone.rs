@@ -383,6 +383,11 @@ fn zones_over(domain: &str) -> Vec<String> {
     (0..labels.len().saturating_sub(1)).map(|start| labels[start..].join(".").to_ascii_lowercase()).collect()
 }
 
+/// The names under which the token for the zone of `domain` can be in the keychain.
+pub(crate) fn token_entries(domain: &str) -> Vec<String> {
+    zones_over(domain).iter().map(|zone| zone_token_entry(zone)).collect()
+}
+
 /// Why the keychain did not do what was asked, for a person.
 pub(crate) fn no_keychain(why: KeyringError) -> Words {
     match why {

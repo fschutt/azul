@@ -651,10 +651,11 @@ pub fn serve<R: BufRead>(runner: &Runner, request: &Request, reader: &mut R, wri
         None
     } else {
         let from = request.header("X-Forwarded-For").and_then(|address| address.trim().parse().ok());
-        match instance.bodies().one_from(from, limits.bodies()) {
+        let most = limits.bodies();
+        match instance.bodies().one_from(from, most) {
             Ok(coming) => Some(coming),
             Err(too_many) => {
-                refuse(writer, 503, too_many.sentence(), Some(5), Stands::Started);
+                refuse(writer, 503, &too_many.sentence(most), Some(5), Stands::Started);
                 return false;
             }
         }

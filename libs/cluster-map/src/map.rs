@@ -10,6 +10,7 @@
 //! (`deny_unknown_fields`), so nobody reads half of what the operator signed.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::fmt;
 use std::net::SocketAddr;
 
 use serde::{Deserialize, Serialize};
@@ -689,9 +690,42 @@ impl Disk {
 pub enum MapError {
     #[error("the map is invalid: {0}")]
     Invalid(String),
-    /// Its form came with a later release. Said only of a map whose signature was checked.
-    #[error("the map has form {form}, and this program reads form {FORM}: it needs an update")]
-    Newer { form: u32 },
+    /// It was made with a later release. Said only of a map whose signature was checked.
+    #[error("{0}: it needs an update")]
+    Newer(LaterRelease),
+}
+
+/// What a later release raised in a map, with the number it stands at. A program that knows only the number
+/// before it would read the map, or what the servers wrote since, in the wrong way. An example: version 2 of
+/// the placement function spreads the pieces of a file over other disks, and a program with version 1 looks
+/// for every piece in the wrong place.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum LaterRelease {
+    /// The way the map itself is written ([`FORM`]).
+    Form(u32),
+    /// The formats that the servers write ([`CLUSTER_VERSION`]).
+    ClusterVersion(u32),
+    /// The function that says where a piece lies ([`PLACEMENT_VERSION`]).
+    PlacementVersion(u32),
+}
+
+impl fmt::Display for LaterRelease {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            LaterRelease::Form(n) => {
+                write!(f, "the map has form {n}, and this program reads form {FORM}")
+            }
+            LaterRelease::ClusterVersion(n) => write!(
+                f,
+                "the servers write formats of version {n}, and this program reads version {CLUSTER_VERSION}"
+            ),
+            LaterRelease::PlacementVersion(n) => write!(
+                f,
+                "the map places by version {n} of the placement function, and this program has version {PLACEMENT_VERSION}"
+            ),
+        }
+    }
 }
 
 fn invalid<T>(why: impl Into<String>) -> Result<T, MapError> {
@@ -799,7 +833,19 @@ impl ClusterMap {
 
     /// Everything a node checks before it uses a map, signed or not: sizes, unique ids, every
     /// reference resolves, the rule makes sense. A map that fails is never used.
+    ///
+    /// # Errors
+    /// It must not be used, or a later release made it: that is said first, because the later release may
+    /// have other rules for the rest.
     pub fn validate(&self) -> Result<(), MapError> {
+        if self.cluster_version > CLUSTER_VERSION {
+            let version = LaterRelease::ClusterVersion(self.cluster_version);
+            return Err(MapError::Newer(version));
+        }
+        if self.placement_version > PLACEMENT_VERSION {
+            let version = LaterRelease::PlacementVersion(self.placement_version);
+            return Err(MapError::Newer(version));
+        }
         if !cluster_name_ok(&self.cluster) {
             return invalid("the cluster name is 1-32 of a-z, 0-9 and -");
         }
@@ -815,7 +861,7 @@ impl ClusterMap {
         }
         if self.placement_version != PLACEMENT_VERSION {
             return invalid(format!(
-                "it places by version {} of the placement function, and this program has version {PLACEMENT_VERSION}",
+                "version {} of the placement function is older than the first one",
                 self.placement_version
             ));
         }

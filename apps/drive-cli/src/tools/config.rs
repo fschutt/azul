@@ -160,6 +160,16 @@ fn truthy(value: Option<&str>) -> bool {
     matches!(value.map(str::to_ascii_lowercase).as_deref(), Some("1" | "true" | "yes" | "on"))
 }
 
+/// The config file that a run with these arguments reads: the one that is named, or the first one that is there.
+#[must_use]
+pub fn file_of(parsed: &Parsed, vars: &Vars) -> Option<PathBuf> {
+    let named = parsed.value("config").or_else(|| var(vars, "AZDRIVE_CONFIG")).map(PathBuf::from);
+    named.or_else(|| {
+        let folders = [config_dir(vars, parsed.has("system")), system_config_dir(vars)];
+        folders.into_iter().map(|folder| folder.join("config")).find(|path| path.is_file())
+    })
+}
+
 /// Reads the settings of this run.
 ///
 /// # Errors
@@ -167,11 +177,7 @@ fn truthy(value: Option<&str>) -> bool {
 /// A failure (78) when a config file that was named is missing or too open.
 pub fn resolve(parsed: &Parsed, vars: &Vars) -> Result<Settings, Failure> {
     let system = parsed.has("system");
-    let explicit = parsed
-        .value("config")
-        .map(PathBuf::from)
-        .or_else(|| var(vars, "AZDRIVE_CONFIG").map(PathBuf::from));
-    let (config_file, file) = match explicit {
+    let (config_file, file) = match file_of(parsed, vars) {
         Some(path) => {
             if !path.is_file() {
                 return Err(Failure::config(
@@ -182,18 +188,7 @@ pub fn resolve(parsed: &Parsed, vars: &Vars) -> Result<Settings, Failure> {
             let values = load_config(&path)?;
             (Some(path), values)
         }
-        None => {
-            let found = [config_dir(vars, system).join("config"), system_config_dir(vars).join("config")]
-                .into_iter()
-                .find(|p| p.is_file());
-            match found {
-                Some(path) => {
-                    let values = load_config(&path)?;
-                    (Some(path), values)
-                }
-                None => (None, Vars::new()),
-            }
-        }
+        None => (None, Vars::new()),
     };
     let pick = |flag: &str, key: &str| -> Option<String> {
         parsed

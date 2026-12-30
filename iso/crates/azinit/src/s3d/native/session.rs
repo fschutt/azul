@@ -176,7 +176,7 @@ impl<S: Store> Inner<S> {
         })
     }
 
-    pub(super) fn map(&self, guest: &Guest, ask: MapGet) -> Result<Reply<S>, Refused> {
+    pub(super) fn map_get(&self, guest: &Guest, ask: MapGet) -> Result<Reply<S>, Refused> {
         let (signed, body) = match guest.session() {
             Some(session) => {
                 self.not_expired(&session)?;

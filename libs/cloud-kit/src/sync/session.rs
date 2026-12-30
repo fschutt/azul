@@ -55,7 +55,9 @@ use super::{
     standing::Behind,
     fetch_file, guard,
     local::{self, BaseEntry, LocalIndex},
-    lock, remote, sync_to, HeldConflict, LocalRoot, MassDelete, RunHooks, SyncEvent,
+    lock, remote,
+    rules::IGNORE_FILE,
+    sync_to, HeldConflict, LocalRoot, MassDelete, RunHooks, SyncEvent,
     SyncOptions, SyncReport, Target,
 };
 use crate::{
@@ -666,7 +668,12 @@ impl SyncStates {
             .files
             .iter()
             .filter(|(key, r)| {
-                r.here() && r.conflict.is_none() && r.error.is_none() && !self.is_pinned(key) && repositories.around(key).is_none()
+                r.here()
+                    && r.conflict.is_none()
+                    && r.error.is_none()
+                    && !self.is_pinned(key)
+                    && key.as_str() != IGNORE_FILE
+                    && repositories.around(key).is_none()
             })
             .collect();
         candidates.sort_by(|a, b| a.1.last_used.cmp(&b.1.last_used).then(a.0.cmp(b.0)));
@@ -1460,7 +1467,7 @@ impl SyncSession {
         let index_path = self.index_path();
         let policy = self.setup.auto_download;
         let pins = SyncStates { pinned: states.pinned.clone(), ..SyncStates::default() };
-        let fetch = |key: &str, size: u64| pins.is_pinned(key) || policy.wants(size);
+        let fetch = |key: &str, size: u64| self.is_always_here(&pins, key) || policy.wants(size);
         let keep_both = states.keep_both.clone();
         let target = self.target();
         let mut moved: BTreeSet<String> = BTreeSet::new();
@@ -1546,7 +1553,7 @@ impl SyncSession {
         let mut in_the_cloud: Vec<String> = report
             .cloud_only
             .iter()
-            .filter(|key| states.is_pinned(key) || (everything && !states.freed.contains(*key)))
+            .filter(|key| self.is_always_here(states, key) || (everything && !states.freed.contains(*key)))
             .cloned()
             .collect();
         // The `HEAD` of a repository comes after its other files ([`super::repositories`]).
@@ -1600,16 +1607,17 @@ impl SyncSession {
         // `Volume::default()` is the lenient side: the plan has refused what this disk refuses.
         if let Ok(tree) = azul_storage::beneath::Root::open(&self.setup.folder) {
             let policy = super::names::Policy::here(super::names::Volume::default());
-            for (key, _) in states.files.iter().filter(|(_, r)| r.cloud_only) {
-                let folder = azul_storage::beneath::split_key(key).0;
-                if folder.is_empty() {
-                    continue;
-                }
+            let ways = super::names::ways(&tree);
+            let in_the_cloud = states.files.iter().filter(|(_, record)| record.cloud_only);
+            let folders: BTreeSet<&str> = in_the_cloud.map(|(key, _)| azul_storage::beneath::split_key(key).0).filter(|folder| !folder.is_empty()).collect();
+            // one that opens is there, under this name or under one that the disk takes for it
+            for folder in folders.into_iter().filter(|folder| tree.dir_existing(folder).is_err()) {
                 // collapse-ok: a folder that cannot be made (a name the rows refuse, a link, a full
-                // disk) is a folder that is not there: the file stays cloud-only, as it was.
-                if let Ok(admitted) = policy.admit(folder, super::names::Purpose::Sync) {
-                    let _ = tree.dir_new(&admitted);
-                }
+                // disk, another folder that has its name here) is a folder that is not there: the file
+                // stays cloud-only, as it was. Whoever opens the file asks the same question again and gets
+                // the reason ([`fetch_file`]), so it never comes into another folder.
+                // drop: opening a file of this folder asks again and says why
+                let _ = super::names::make_folder(&ways, &policy, folder);
             }
         }
         let freed = self.keep_cap(states);
@@ -1644,6 +1652,12 @@ impl SyncSession {
             }
         }
         freed
+    }
+
+    /// Whether `key` is on this device whatever the pairing downloads: it is pinned, or it is the ignore file, which says what this device
+    /// must not send. In a backup nothing of the drive comes into the folder by itself.
+    fn is_always_here(&self, states: &SyncStates, key: &str) -> bool {
+        states.is_pinned(key) || (key == IGNORE_FILE && !self.setup.backup)
     }
 
     /// Frees `key`'s bytes on this device.
@@ -1782,6 +1796,10 @@ impl SyncSession {
         let mut out = Freed::default();
         let mut problems = self.problems();
         for key in states.here_under(keys) {
+            if key == IGNORE_FILE {
+                out.kept.push((key, String::from("it says which files of this folder stay out of the sync")));
+                continue;
+            }
             if states.is_pinned(&key) {
                 out.kept.push((
                     key,

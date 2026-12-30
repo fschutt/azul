@@ -264,6 +264,16 @@ pub struct SpaceRow {
     pub archived_at: Option<Stamp>,
 }
 
+/// An entry of the member list that makes a new key due.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Raised {
+    /// The leader's stamp of the entry.
+    pub(crate) since: Stamp,
+    /// Whose grant it changed.
+    pub(crate) grantee: Grantee,
+    pub(crate) reason: RekeyReason,
+}
+
 /// The state of one space.
 ///
 /// Implements planning/architecture.md section 5.4 (`reg_space`, `reg_grant`), section 5.9 (the
@@ -282,7 +292,8 @@ pub struct SpaceState {
     pub(crate) key_changes: Vec<KeyChange>,
     pub(crate) grants: BTreeMap<Grantee, Grant>,
     pub(crate) chain: Chain<EntryRecord>,
-    pub(crate) rekey_due: Option<RekeyReason>,
+    /// What makes a new key due since the newest one, in the order of the chain.
+    pub(crate) due: Vec<Raised>,
     pub(crate) archived: Option<Stamp>,
     pub(crate) windows: BTreeMap<Grantee, Vec<Window>>,
     pub(crate) signers: BTreeMap<DeviceId, Actor>,
@@ -300,7 +311,7 @@ impl SpaceState {
             key_changes: Vec::new(),
             grants: BTreeMap::new(),
             chain: Chain::with_limit(ChainId::space(space), MAX_ENTRIES),
-            rekey_due: None,
+            due: Vec::new(),
             archived: None,
             windows: BTreeMap::new(),
             signers: BTreeMap::new(),
@@ -376,8 +387,11 @@ impl SpaceState {
 
     /// Why a rekey is due, if one is: a forward-space joiner or a removal made the current key
     /// something somebody should not hold. A `space_rekey` entry clears it.
+    ///
+    /// This is what the member list of the space alone says. Whether a new key is due says
+    /// [`crate::Writers::key_is_due`], which reads the logs of the teams as well.
     pub fn rekey_due(&self) -> Option<RekeyReason> {
-        self.rekey_due
+        self.due.iter().map(|raised| raised.reason).max()
     }
 
     /// When the space was archived; `None` while it is live.
@@ -507,7 +521,7 @@ impl SpaceState {
             d.bytes(actor.account.as_bytes());
             d.bytes(actor.member.as_bytes());
         }
-        match self.rekey_due {
+        match self.rekey_due() {
             Some(reason) => {
                 d.byte(1);
                 d.word(reason.as_str());

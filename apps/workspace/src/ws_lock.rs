@@ -7,7 +7,8 @@
 //!
 //! - The place stays ([`Ws::person_left`]). Behind the page that signs in lie the page, the sheet and the texts as they were, and whoever
 //!   signs in to the same account goes on there. No secret is among them: a pasted key, a token, a password, a recovery code and a value
-//!   on the screen go, and with them the sheets that show one or ask for a yes ([`after_lock`]).
+//!   on the screen go, and with them the sheets that show one or ask for a yes ([`after_lock`]). One that work brings later goes too, as soon as it
+//!   arrives (`ws_sign_out`).
 //! - Work goes on. An install that runs on a server is carried to its end with the keys of its own session
 //!   ([`azul_storage::keyring::KeyringGate::leave`]), which never gives out the key of an account. What it needs of a secret it has with it;
 //!   the steps of "Connect" keep their token until they are done.
@@ -47,6 +48,16 @@ impl Why {
     }
 }
 
+/// What it did to the window that nobody is at it any more.
+#[must_use]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Locked {
+    /// Something of the person who was here went: the sign-in, a typed code, the yes to a removal. The window is drawn anew.
+    Now,
+    /// There was nothing to take away, as when the same absence is told twice.
+    AsBefore,
+}
+
 /// The key of the sentence that is said once.
 pub(crate) const TOLD: &str = "azworkspace-lock-told";
 
@@ -65,7 +76,7 @@ fn after_lock(sheet: &Sheet) -> AfterLock {
     use AfterLock::{Closes, Stays};
     match sheet {
         // a secret stands in them, or the person was asked who he is before they opened
-        Sheet::Password { .. } | Sheet::Recovery | Sheet::ForgetAccount | Sheet::Team(_) => Closes,
+        Sheet::Password { .. } | Sheet::Recovery | Sheet::ForgetAccount | Sheet::OldKeys | Sheet::Team(_) => Closes,
         Sheet::Secrets(sheet) => match sheet {
             SecretSheet::Shown | SecretSheet::Edit | SecretSheet::Rotate(_) | SecretSheet::DeleteSecret(_) | SecretSheet::DeleteStore(_) => Closes,
             SecretSheet::Connect | SecretSheet::New => Stays,
@@ -144,12 +155,12 @@ impl crate::ws::Drafts {
 }
 
 impl Ws {
-    /// The person is not at the window any more, for more than five seconds. Answers whether the window has to be drawn anew: somebody was
-    /// signed in, or had shown on the page that signs in that an account to remove is his.
-    pub(crate) fn person_left(&mut self, why: Why) -> bool {
+    /// The person is not at the window any more, for more than five seconds.
+    pub(crate) fn person_left(&mut self, why: Why) -> Locked {
         let who = self.login.signed_in_id().map(str::to_string);
-        if !self.login.lock(why) {
-            return crate::ws_accounts::slept(self);
+        match self.login.lock(why) {
+            Locked::Now => {}
+            Locked::AsBefore => return crate::ws_accounts::slept(self),
         }
         log::note(&self.home, "locked", &who.unwrap_or_default(), why.code());
         match after_lock(&self.sheet) {
@@ -166,7 +177,7 @@ impl Ws {
         crate::ws_team::locked(self);
         self.put_aside();
         self.leave_at_work();
-        true
+        Locked::Now
     }
 
     /// Every secret that the pages hold in the memory goes. What is no secret stays where it is.

@@ -1,5 +1,7 @@
 //! Text of somebody else or a long id, cut to fit a line: one cut for every message, table and record of azci.
 
+use azlin_local_account::signs;
+
 /// The first `most` bytes of `text`; the whole text when it is shorter or when `most` falls inside a character.
 pub fn head(text: &str, most: usize) -> &str {
     text.get(..most).unwrap_or(text)
@@ -30,15 +32,21 @@ pub fn size(bytes: u64) -> String {
     format!("{value:.1} {}", units[unit])
 }
 
-/// Whether the character is a mark that turns the direction of the text around it. With one a line can be shown in another order than it is read.
-pub fn turns(c: char) -> bool {
-    matches!(c, '\u{61c}' | '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+/// Whether a text that has the character is more than one line, or can be shown in another order than it is read.
+pub fn is_no_part_of_a_line(c: char) -> bool {
+    signs::breaks(c) || signs::turns(c)
 }
 
-/// The first `most` characters of `text` on one line: a control character and a mark that turns the text are a space, and the ends are trimmed.
+/// `text` on one line for a person, at most `most` characters of it: one space stands for a row of signs that are not seen as what they are
+/// ([`signs::is_unseen`]), and the ends are trimmed. It is not the text any more: what azci reads back is a [`record_line`].
 pub fn one_line(text: &str, most: usize) -> String {
-    let line: String = text.chars().take(most).map(|c| if c.is_control() || turns(c) { ' ' } else { c }).collect();
+    let line: String = signs::seen(text).take(most).collect();
     line.trim().to_string()
+}
+
+/// `text` as a line of a file that azci reads back: a control character is a space, and everything else stays, so the folder that it names is still that folder.
+pub fn record_line(text: &str) -> String {
+    text.replace(char::is_control, " ")
 }
 
 /// `text` when it has at most `most` characters; else the first `most - 3` characters and three dots, `most` characters in all.

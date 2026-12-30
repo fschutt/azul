@@ -631,6 +631,32 @@ mod command {
     }
 
     #[test]
+    fn a_hook_is_known_by_its_words_and_so_is_the_shell_that_ends_it() {
+        let program = Path::new("/opt/hook.sh");
+        for words in ["/opt/hook.sh present example.test abc", "/opt/hook.sh cleanup example.test abc", "/bin/sh /opt/hook.sh present example.test abc", "/usr/bin/python3 -I /opt/hook.sh cleanup example.test abc"] {
+            assert!(runs_hook(words, program), "{words}");
+        }
+        for words in ["", "/opt/hook.sh", "/opt/hook.sh present", "/opt/hook.sh other example.test abc", "/home/opt/hook.sh present example.test abc", "/opt/hook.shx present example.test abc", "sh -i"] {
+            assert!(!runs_hook(words, program), "{words}");
+        }
+        assert!(ends_hook("/bin/sh -c kill -9 -$0 4321"));
+        for words in ["/bin/sh -c kill -9 -$0 ", "/bin/sh -c kill -9 -$0 4321; id", "/bin/sh -c kill -9 -$0", "/bin/sh -c id", "sh -c kill -9 -$0 4321"] {
+            assert!(!ends_hook(words), "{words}");
+        }
+    }
+
+    /// The words that the kernel has for the two processes are the ones that are looked for: a hook that takes too long, and the shell that ends it.
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn the_words_of_a_running_hook_are_the_ones_that_are_looked_for() {
+        let dir = TempDir::new("azproxy-acme-hook");
+        let program = script(dir.path(), "hook.sh", &format!("tr '\\0' ' ' < /proc/$$/cmdline > '{}'", dir.path().join("words").display()));
+        run(&mut CommandHook::new(&program), true, HOST, "Abc-_123").unwrap();
+        let words = std::fs::read_to_string(dir.path().join("words")).unwrap();
+        assert!(runs_hook(words.trim_end(), &program), "{words}");
+    }
+
+    #[test]
     fn a_value_with_shell_characters_is_one_word_and_nothing_is_run_by_a_shell() {
         let dir = TempDir::new("azproxy-acme-hook");
         let program = script(dir.path(), "hook.sh", "exit 0");

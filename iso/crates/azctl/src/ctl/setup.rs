@@ -16,7 +16,6 @@ use super::control::Ctl;
 use super::keychain::{self, Read};
 use super::map::Root;
 use super::out::{self, Action};
-use super::target::{Target, TargetKind, Targets};
 
 /// The run's variable a window hands a secret in (a database token, a Platform API token, a
 /// secret's value): never an argument, so no command line or log line carries it.
@@ -1099,69 +1098,14 @@ pub async fn map_key_init_with(
     Ok(a)
 }
 
-/// [`map_key_rotate_with`] for the setup window, which names no root key.
+/// `map key rotate` for the setup window. The window names no root key, so this works for the local cluster; for another one the answer
+/// says which command to run.
 ///
 /// # Errors
-/// As [`map_key_rotate_with`].
-pub async fn map_key_rotate(
-    ctl: &Ctl,
-    env: &str,
-    cluster: &str,
-    dry_run: bool,
-) -> anyhow::Result<Action> {
-    map_key_rotate_with(ctl, env, cluster, Root::NotNamed, dry_run).await
-}
-
-/// Replaces `env`'s cluster-map key with its next generation, which the root key vouches for, and
-/// signs the published map of `cluster` again with it as the next epoch (`map key rotate`). The
-/// plan (`dry_run`) changes nothing and unlocks no key.
-///
-/// # Errors
-/// No map key on this computer, no root key named, the control database refusing.
-pub async fn map_key_rotate_with(
-    ctl: &Ctl,
-    env: &str,
-    cluster: &str,
-    root: Root<'_>,
-    dry_run: bool,
-) -> anyhow::Result<Action> {
-    let current = super::map::own_card_checked(env)?.ok_or_else(|| {
-        out::err(
-            out::NOT_CONFIGURED,
-            "this computer holds no cluster-map key for the environment",
-        )
-    })?;
-    root.named(env, super::map::keys::ROTATE)?;
-    let mut a = Action::destructive(
-        "setup map-key-rotate",
-        dry_run,
-        format!(
-            "replace the cluster-map key of {env} (generation {} to {})",
-            current.gen,
-            current.gen + 1
-        ),
-        Targets::one(Target::own(
-            TargetKind::Key,
-            format!("the cluster-map key of {env}, generation {}", current.gen),
-        )),
-    );
-    a.steps = vec![
-        format!(
-            "make generation {}, which the root key vouches for",
-            current.gen + 1
-        ),
-        "keep the old key in this computer's key store, beside the new one".to_string(),
-        format!("sign the published map of {cluster} again with the new key, as its next version"),
-    ];
-    a.warnings.push(format!("the servers take generation {} for one more day, and then the new one alone: copy the new key to every computer that publishes maps", current.gen));
-    if dry_run {
-        a.finish(serde_json::Value::Null);
-        return Ok(a);
-    }
-    let r = super::map::rotate_and_resign(ctl, env, cluster, root).await?;
-    a.warnings.extend(r.warning);
-    a.finish(json!({ "gen": r.key.gen, "resigned_epoch": r.epoch }));
-    Ok(a)
+/// As [`super::map::rotate()`].
+pub async fn map_key_rotate(ctl: &Ctl, env: &str, dry_run: bool) -> anyhow::Result<Action> {
+    let ask = super::map::NotSignedHere::Ask;
+    super::map::rotate(ctl, env, Root::NotNamed, ask, true, dry_run).await
 }
 
 // ---- what is encrypted ---------------------------------------------------------------------------

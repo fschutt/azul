@@ -222,6 +222,68 @@ bullets of `architecture.md`. A line that starts with `# R` names the line range
 | 0x06 | reserved |
 | 0x07 region | `replicate_stream`, `replica_status`, `space_promote` |
 
+### 2.5 table: the right of every message (the rights are explained in architecture.md)
+
+| Message | Right | Besides |
+|---|---|---|
+| `hello` | `Anybody` | - |
+| `ping` | `Anybody` | the state of the server only for the operator's key |
+| `map_get` | `Anybody` | the full map for devices and apps of an account and for the operator, everybody else gets the seeds (2.3) |
+| `price_list` | `Anybody` | - |
+| `session_refresh` | `Anybody` | the proof is in the body |
+| `watch` | `OwnDevice` | and `Read` for each space that it names |
+| `account_lockdown` | `Signed` | - |
+| `device_enroll_begin` | `Anybody` | only with something that the account gave out |
+| `device_enroll_finish` | `Anybody` | the proof is in the body |
+| `device_remove` | `Signed` | - |
+| `member_assert` | `OwnDevice` | - |
+| `push_register` | `OwnDevice` | - |
+| `pack_put` | `Change` | - |
+| `shard_put` | `OwnUpload` | - |
+| `shard_forward` | `OwnUpload` | - |
+| `pack_commit` | `Change` | and `OwnUpload` for the upload that it names |
+| `object_get` | `Open` | - |
+| `object_locate` | `Read` | never a link |
+| `object_delete` | `Change` | - |
+| `pack_cancel` | `OwnUpload` | - |
+| `object_list` | `Read` | never a link |
+| `head_get` | `Read` | never a link |
+| `head_set` | `Change` | - |
+| `head_list` | `Read` | - |
+| `restore_as_of` | `Signed` | by the operator |
+| `space_key_get` | `OwnDevice` | only what is sealed to this person, their groups and this device; an app gets the keys of its spaces |
+| `space_create` | `Signed` | - |
+| `space_key_rotate` | `Signed` | - |
+| `log_append` | `Append` | - |
+| `log_get` | `Read` | a link reads its own comment log with `Append` |
+| `retention_set` | `Signed` | - |
+| `space_chain_get` | `Read` | - |
+| `space_history_set` | `Signed` | - |
+| `link_create` | `Read` | and the account's rule about who may make links (5.10); never a guest of another account |
+| `link_update` | `Manage` | or whoever made the link |
+| `link_revoke` | `Manage` | or whoever made the link |
+| `link_list` | `Read` | a manager sees all, everybody else their own |
+| `link_resolve` | `Anybody` | - |
+| `link_login` | `Anybody` | - |
+| `grant_set` | `Signed` | - |
+| `grant_revoke` | `Signed` | - |
+| `request_create` | `Signed` | - |
+| `request_upload` | `Drop` | it names the file request or, for an uploader, the space |
+| `request_revoke` | `Signed` | - |
+| `inbox_list` | `Change` | - |
+| `team_log_append` | `Signed` | - |
+| `team_log_get` | `Member` | - |
+| `entitlement_put` | `Signed` | by the payments service |
+| `audit_get` | `Member` | - |
+| `member_get` | `Member` | and guests of a space that this account owns, about people of that space |
+| `object_verify` | `Read` | - |
+| `lock_set` | `Signed` | - |
+| `lock_get` | `Read` | - |
+| `hold_set` | `Signed` | - |
+| `replicate_stream` | `OtherNode` | - |
+| `replica_status` | `Read` | - |
+| `space_promote` | `Signed` | by an admin of the account or the operator |
+
 ### 2.5 table: the status codes, their class and what the client does (also in bullets in architecture.md)
 
 | Status | Class | The client |
@@ -386,7 +448,7 @@ without parts anywhere it is the number alone. `{..}` is a map inside, `0 to 8 t
 | RestoreAsOfAnswer | `restore_as_of` answer | 1 outcome: (1 SetBack: number number from 1, hash 48 bytes, time 0 to 253402300799 / 2 Signed) | 72 |
 | RetentionSet | `retention_set` question | 1 space: 16 bytes; 2 keep: (1 Days14 / 2 Days60 / 3 Days90 / 4 Days365) | 21 |
 | RetentionSetAnswer | `retention_set` answer | 1 outcome: (1 Now: time 0 to 253402300799 / 2 Already / 3 NotInThePlan: longest (1 Days14 / 2 Days60 / 3 Days90 / 4 Days365)) | 13 |
-| RetryAfter | `retry_after` refusal | 1 wait: 1 to 3600000; 2 why: (1 Uploads / 2 Questions / 3 Node) | 9 |
+| RetryAfter | `retry_after` refusal | 1 wait: 1 to 3600000; 2 why: (1 Uploads / 2 Questions / 3 Node / 4 TooFew) | 9 |
 | Revoked | `revoked` refusal | 1 what: (1 Credential / 2 Device / 3 Member / 4 Account) | 3 |
 | SessionRefresh | `session_refresh` question | none | 1 |
 | SessionRefreshAnswer | `session_refresh` answer | none | 1 |
@@ -1611,7 +1673,7 @@ original layout). The bullet versions are in architecture.md.
 
 | id | rule | scenarios |
 |---|---|---|
-| V1 | **A node lost during an upload loses nothing acknowledged** (saved means k + 1 fsynced shards, 2.12); the client retries until its commit lands | srv-node-lost-during-upload |
+| V1 | **A node lost during an upload loses nothing acknowledged whose shards are home** (saved means k + 1 fsynced shards, and what is promised before the last one is home stands in 2.12); the client retries until its commit lands | srv-node-lost-during-upload |
 | V2 | **A partition between datacenters** (2.10) makes writes wait and retry; the client never sees a delete | srv-dc-partition |
 | V3 | **A restore from the off-site copy is announced** (a restore epoch the metadata group signs) and heals from the clients. Files committed during the copy's lag are sent again by the devices that hold them, never deleted. An unannounced older head is still refused (S15) | srv-restore-heals-from-clients, srv-offsite-lag-gap |
 | V4 | **A restore onto a replacement** (`azctl server approve --replaces`, the restore drill), point-in-time restores and moves between clusters keep trash, versions and every committed file; the clients converge without deletes | srv-restore-onto-replacement, srv-point-in-time-restore, srv-offsite-lag-gap, srv-restore-heals-from-clients |

@@ -14,7 +14,7 @@ What it does, per start (the app is force-stopped before each: every start is a 
     DIR/start-N.timeline.txt, so a first start (a font cache miss) and the second one (a hit) can be compared;
   - the app's cache directory is listed after each start (`adb root` first: the AOSP image allows it), DIR/start-N.cache.txt.
 `--clear-data` runs `pm clear` once before the first start (a fresh cache). `--prop` sets a system property before the starts
-(`debug.az.selftest=1`); `--env` is the engine's `debug.az.env` (AZ_LOG=info;AZ_DEBUG=8795 ...). DIR/probe.json and probe.md say what happened.
+(`debug.az.selftest=1`); `--env` is the engine's `debug.az.env` (AZ_LOG=info;AZ_BACKEND=cpu ...). DIR/probe.json and probe.md say what happened.
 The helpers (dump_ui, find_node, tap_node, watch_dialogs, permission_dialog_in) can be imported by an attended script of its own.
 Exit: 0 all good, 2 the device or the install failed, 3 the marker never appeared, 4 a permission dialog showed.
 """

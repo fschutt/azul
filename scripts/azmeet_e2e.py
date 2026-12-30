@@ -177,6 +177,7 @@ import urllib.request
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import azlin_e2e as e2e  # noqa: E402
+import debug_key  # noqa: E402
 import iroh_relay_dev  # noqa: E402
 from azlin_e2e import Failure  # noqa: E402
 
@@ -496,7 +497,7 @@ def app_env(port):
     `port`, and every AZMEET_* variable of this shell blanked (AzMeet reads a blank one as
     unset): each is a switch now (`app_flags`), and one left over would change the run."""
     env = {name: "" for name in os.environ if name.startswith("AZMEET_")}
-    env.update({"AZ_BACKEND": "headless", "AZ_DEBUG": str(port)})
+    env.update({"AZ_BACKEND": "headless", **debug_key.env(port)})
     return env
 
 

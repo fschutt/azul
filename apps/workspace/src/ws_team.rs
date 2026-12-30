@@ -24,7 +24,7 @@ use crate::{
     ws_login::Step,
     ws_look::say,
     ws_flow::Flow,
-    ws_team_work::{Answer, Arrival, Call, Computer, Door, First, ForWhom, History, Job, Made, Newcomer, OpenCode, Tried, Undone, Vouched},
+    ws_team_work::{Answer, Arrival, Call, Computer, Door, First, ForWhom, History, Job, Leaves, Made, Newcomer, OpenCode, Tried, Undone, Vouched},
 };
 
 /// How long the timer waits before it looks at the list again, and after a change of the person here.
@@ -45,12 +45,15 @@ pub(crate) enum TeamSheet {
     Share,
     /// The code for one more computer of the person here, shown once.
     Code,
+    /// Before a computer goes out: which links end with it ([`TeamUi::leaving`]).
+    Computer,
 }
 
 pub(crate) fn name(sheet: &TeamSheet) -> &'static str {
     match sheet {
         TeamSheet::Share => "team-share",
         TeamSheet::Code => "team-code",
+        TeamSheet::Computer => "team-computer",
     }
 }
 
@@ -88,7 +91,9 @@ pub(crate) enum TeamAct {
     /// Takes the member with this id out of the space: the list does not have him.
     TakeOut(String),
     AddComputer,
-    RemoveComputer(String),
+    /// Opens the sheet that says which links end when the computer with this id goes out.
+    AskRemoveComputer(String),
+    RemoveComputer { device: String, leaves: Leaves },
     /// Gives up the list that this computer cannot open any more: the workspace is this computer's alone again, to be shared in another place.
     StartAnew,
 }
@@ -127,6 +132,8 @@ pub(crate) struct TeamUi {
     /// Whose last invitation ended by itself.
     pub(crate) ran_out: Vec<Id>,
     pub(crate) computers: Vec<Computer>,
+    /// The id of the computer that the sheet asks about ([`TeamSheet::Computer`]).
+    pub(crate) leaving: Option<String>,
     /// The code that is shown now.
     pub(crate) code: Option<Made>,
     pub(crate) problem: Option<Words>,
@@ -267,10 +274,58 @@ pub(crate) fn reduce(ws: &mut Ws, act: TeamAct, out: &mut Vec<Effect>) {
         }
         TeamAct::TakeOut(member) => look(ws, Call::TakeOut { member }, out),
         TeamAct::AddComputer => look(ws, Call::AddComputer, out),
-        TeamAct::RemoveComputer(device) => look(ws, Call::RemoveComputer { device }, out),
+        TeamAct::AskRemoveComputer(device) => {
+            if whose(ws, &device).is_some() {
+                open_sheet(ws, TeamSheet::Computer);
+                ws.team.leaving = Some(device);
+            }
+        }
+        TeamAct::RemoveComputer { device, leaves } => remove_computer(ws, device, leaves, out),
         TeamAct::StartAnew if ws.team.door.may_stay_shut() => start_anew(ws, out),
         TeamAct::StartAnew => {}
     }
+}
+
+/// Whose a computer of the shared workspace is, seen from the one that somebody sits at.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Whose {
+    /// It is this one.
+    This,
+    /// The person here has it too. Only for this one the links can go on: this computer signs them in its place.
+    OwnOther,
+    /// It is another person's. Nobody signs for him.
+    SomebodyElses,
+}
+
+/// The computer `device`, and whose it is. `None`: the last look did not find it.
+pub(crate) fn whose<'a>(ws: &'a Ws, device: &str) -> Option<(&'a Computer, Whose)> {
+    let computer = ws.team.computers.iter().find(|computer| computer.id == device)?;
+    let me = ws.team.file.as_ref().map(|file| file.member.as_str());
+    let member = ws.workspace.people.iter().find(|person| person.id == computer.person).and_then(|person| person.member.as_deref());
+    let whose = if computer.own {
+        Whose::This
+    } else if member.is_some() && member == me {
+        Whose::OwnOther
+    } else {
+        Whose::SomebodyElses
+    };
+    Some((computer, whose))
+}
+
+/// Takes the computer out. A press that promises that links go on which nobody here can sign does nothing.
+fn remove_computer(ws: &mut Ws, device: String, leaves: Leaves, out: &mut Vec<Effect>) {
+    let may = match (whose(ws, &device).map(|(_, whose)| whose), leaves) {
+        (Some(Whose::OwnOther), Leaves::Replaced) | (Some(Whose::This | Whose::OwnOther | Whose::SomebodyElses), Leaves::Lost) => true,
+        (Some(Whose::This | Whose::SomebodyElses), Leaves::Replaced) | (None, Leaves::Replaced | Leaves::Lost) => false,
+    };
+    if !may || ws.team.busy {
+        return;
+    }
+    if ws.sheet == Sheet::Team(TeamSheet::Computer) {
+        closed(ws);
+        ws.sheet = Sheet::None;
+    }
+    look(ws, Call::RemoveComputer { device, leaves }, out);
 }
 
 /// `person` is `member` from now on, when nobody is yet and the role is one of `roles`. The next look signs it.
@@ -707,6 +762,7 @@ pub(crate) fn due(ws: &Ws, now: u64) -> bool {
 /// The sheet closes.
 pub(crate) fn closed(ws: &mut Ws) {
     ws.team.code = None;
+    ws.team.leaving = None;
     ws.team.problem = None;
     ws.drafts.team_code.clear();
 }

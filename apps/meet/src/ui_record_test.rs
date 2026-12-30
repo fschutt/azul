@@ -17,11 +17,11 @@ fn nothing_is_shown_and_nothing_is_taken_while_nobody_records() {
 #[test]
 fn the_strip_takes_its_height_from_the_page_and_has_no_way_to_shut_it() {
     let _words = crate::l10n::in_english();
-    let runs = View { runs: true, mark: String::from("Ada"), ..View::default() };
+    let runs = View { runs: true, mark: vec![String::from("Ada")], ..View::default() };
     let asked = View { asks: vec![(7, String::from("Ada"))], ..runs.clone() };
-    let inside = View { inside: String::from("Ada"), inside_of: vec![7], ..runs.clone() };
-    let leaving = View { leaving: String::from("Ada"), ..runs.clone() };
-    let both = View { leaving: String::from("Ben"), ..inside.clone() };
+    let inside = View { inside: vec![String::from("Ada")], inside_of: vec![7], ..runs.clone() };
+    let leaving = View { leaving: vec![String::from("Ada")], ..runs.clone() };
+    let both = View { leaving: vec![String::from("Ben")], ..inside.clone() };
     for window in [WIDE, PHONE] {
         let mut last = 0.0;
         for rec in [&runs, &asked] {
@@ -36,6 +36,100 @@ fn the_strip_takes_its_height_from_the_page_and_has_no_way_to_shut_it() {
             assert_eq!(page.h + height(rec, window.w), window.h, "nothing lies over it");
             assert_eq!((page.left, page.right), (0.0, 0.0), "the window's controls stand beside the strip");
         }
+    }
+}
+
+/// A phone 360 px wide.
+const SMALL: Window = Window { w: 360.0, ..PHONE };
+
+fn on(window: &Window, names: &[&str]) -> String {
+    let names: Vec<String> = names.iter().map(|name| (*name).to_string()).collect();
+    some_of(&names, line_width(window)).replace(NO_BREAK, " ")
+}
+
+/// Somebody records who calls himself Carl, and so do others. His id is not what the line has no room for.
+#[test]
+fn with_many_who_record_some_names_and_a_number_show_and_every_name_with_its_id() {
+    let _words = crate::l10n::in_english();
+    let carl = direct::with_id("Carl", "1398f62c6d");
+    let four = ["Ada", carl.as_str(), "Benjamin", "Cleopatra"];
+    assert_eq!(on(&SMALL, &four), "Ada, Carl (1398f62c6d) and 2 more");
+    assert_eq!(on(&WIDE, &four), "Ada, Carl (1398f62c6d), Benjamin and Cleopatra");
+    assert_eq!(on(&SMALL, &[carl.as_str()]), carl);
+    // a screen reader says them all
+    let rec = View { runs: true, mark: four.iter().map(|name| (*name).to_string()).collect(), ..View::default() };
+    assert_eq!(mark_words(&rec, |names| and_list(names.to_vec())), "Recording: Ada, Carl (1398f62c6d), Benjamin and Cleopatra.");
+    // eight with one name; pictures are the widest letters
+    let pictures = format!("C{}", "\u{1f642}".repeat(16));
+    for name in ["Carl", "Carl who has a very long name", pictures.as_str()] {
+        let all: Vec<String> = (0..8).map(|n| direct::with_id(name, &format!("{n}398f62c6d"))).collect();
+        for window in [SMALL, PHONE, Window { w: 640.0, ..WIDE }, WIDE] {
+            for many in 1..=all.len() {
+                let line = line_width(&window);
+                let text = some_of(&all[..many], line);
+                assert!(width_of(&text) <= line, "one line holds it: {text}");
+                let shown = text.matches("398f62c6d)").count();
+                assert!(shown > 0 && shown == text.matches('C').count(), "{text}");
+                assert!(shown == many || text.ends_with(&format!(" and {} more", many - shown)), "{text}");
+                assert!(!text.contains(" ("), "no line breaks before the id: {text}");
+            }
+        }
+    }
+    let _language = azul_appkit::l10n::set_locale("de-DE");
+    assert_eq!(on(&SMALL, &four), "Ada, Carl (1398f62c6d) und 2 weitere");
+    let _language = azul_appkit::l10n::set_locale("en-US");
+}
+
+/// What a sign takes in the words of the strip, px, as the usual fonts have it.
+const WIDE_SIGNS: [(char, f32); 12] = [
+    ('d', 9.1),
+    ('W', 14.2),
+    ('Щ', 15.3),
+    ('\u{1c4}', 19.9), // two capitals and a hook
+    ('字', 14.0),
+    ('\u{1f642}', 17.5), // a smiling face
+    ('\u{102a}', 36.7), // a Burmese letter
+    ('\u{2003}', 14.0), // a blank
+    ('\u{2e3a}', 28.0),
+    ('\u{2e3b}', 42.0), // dashes
+    ('\u{1242b}', 65.0), // a number in cuneiform
+    ('\u{fdfd}', 90.9),  // a sentence
+];
+/// The same for the three dots of a name that was cut, and for an id with the space before it.
+const CUT: f32 = 14.4;
+const ID: f32 = 104.5;
+
+/// Carl calls himself something wide, so that the id behind it would fall into a third line, which nobody sees.
+#[test]
+fn a_wide_name_is_cut_and_the_id_behind_it_never() {
+    let _words = crate::l10n::in_english();
+    let windows = [SMALL, PHONE, Window { w: 640.0, ..WIDE }, WIDE];
+    let real = " (8139770ea8)";
+    for (sign, px) in WIDE_SIGNS {
+        let name = direct::with_id(&sign.to_string().repeat(24), "8139770ea8");
+        for window in windows {
+            let ask = |button: &str| words_width(&window, &[button, button]);
+            for line in [line_width(&window), words_width(&window, &[]), ask("Record my voice")] {
+                let text = fitted(&name, line).replace(NO_BREAK, " ");
+                assert!(text.ends_with(real), "{text}");
+                let front: f32 = text.chars().map(|c| if c == sign { px } else if c == '\u{2026}' { CUT } else { 0.0 }).sum();
+                assert!(front + ID <= line, "{text} is wider than {line} px");
+            }
+            // one without an id does not push out the next one's
+            let two = some_of(&[sign.to_string().repeat(24), name.clone()], line_width(&window)).replace(NO_BREAK, " ");
+            assert!(two.ends_with(real) || two.ends_with(" and 1 more"), "{two}");
+            assert!(width_of(&two) <= line_width(&window), "{two}");
+        }
+    }
+    // with an id of his own in the name, and in the question too
+    let name = direct::with_id(&format!("Carl (1398f62c6d){}", "\u{2e3b}".repeat(7)), "8139770ea8");
+    assert_eq!(on(&PHONE, &[name.as_str()]), "Carl\u{2026} (8139770ea8)");
+    let asked = ask_words(&name, words_width(&PHONE, &[])).replace(NO_BREAK, " ");
+    assert_eq!(asked, "Carl\u{2026} (8139770ea8) records this call. Record your voice too?");
+    assert_eq!(on(&PHONE, &[direct::with_id("(Carl)", "8139770ea8").as_str()]), "\u{2026} (8139770ea8)");
+    // a name that fits stays whole
+    for name in ["Wilhelmine von Humboldt", "Александра Иванова", "Anna-Lena Müller 🌸", "เพชรรัตน์", "محمد عبد الله"] {
+        assert_eq!(on(&PHONE, &[name]), name);
     }
 }
 

@@ -13,6 +13,10 @@
 //! - `azmeet_demo_call` `{"room": "release-night"}`: the call screen of that room with Anna and Bernd
 //!   as participants (their tiles show their initials: no stream arrives), their connections direct
 //!   (the status slot's link pie), nothing announced, no endpoint bound.
+//! - `azmeet_demo_direct` `{"people": ["Carl", "Zoë"], "recording": false}`: the call screen of a direct call with up to four others
+//!   who call themselves so, with their safety words; with `recording` they all record. Without `people` the call is over, and the
+//!   page for direct calls shows with these calls in its list. With `"relay": "https://relay.example.com"` the question about a relay
+//!   that is not known here stands over that page. Nobody is connected and no endpoint is bound.
 //! - `azmeet_form` `{"form": "phone" | "desktop" | "auto"}`: the layout the window has, so that one computer shows both.
 //! - `azmeet_panel` `{"panel": "chat" | "people" | "tools" | "statistics" | "closed"}`: the panel at the side of a call.
 //! - `azmeet_stage`: what goes on in the demo call, every field optional: `people` (that many others), `cameras` (names, or "all":
@@ -43,6 +47,7 @@ use azul::error::CustomE2eOpResult;
 pub const OP_LOAD_SAMPLE: &str = "azmeet_load_sample";
 pub const OP_OPEN_ROOM: &str = "azmeet_open_room";
 pub const OP_DEMO_CALL: &str = "azmeet_demo_call";
+pub const OP_DEMO_DIRECT: &str = "azmeet_demo_direct";
 pub const OP_FORM: &str = "azmeet_form";
 pub const OP_STAGE: &str = "azmeet_stage";
 pub const OP_PANEL: &str = "azmeet_panel";
@@ -58,11 +63,20 @@ const MAX_PEOPLE: usize = 60;
 static NAMES: [&str; 16] =
     ["Anna", "Bernd", "Carla", "Dario", "Elif", "Farid", "Greta", "Hugo", "Ines", "Jonas", "Kira", "Luis", "Mona", "Nils", "Olga", "Paul"];
 
+/// The endpoint ids of the others in the demo direct call: the public keys of the secret keys of 32 bytes 2, 3, 4 and 1.
+static IDS: [&str; 4] = [
+    "8139770ea87d175f56a35466c34c7ecccb8d8a91b4ee37a25df60f5b8fc9b394",
+    "ed4928c628d1c2c6eae90338905995612959273a5c63f93636c14614ac8737d1",
+    "ca93ac1705187071d67b83c7ff0efe8108e8ec4530575d7726879333dbdabe7c",
+    "8a88e3dd7409f195fd52db2d3cba5d72ca6709bf1d94121bf3748801b40f6f5c",
+];
+
 /// The ops and what `list_app_ops` says of them.
-static OPS: [(&str, &str); 10] = [
+static OPS: [(&str, &str); 11] = [
     (OP_LOAD_SAMPLE, "put five sample rooms (two meetings and three chat rooms, with made-up people and messages) into the rooms of this device"),
     (OP_OPEN_ROOM, "open a room's view: {\"room\": \"release-night|design|support|none\", \"live\": false}"),
     (OP_DEMO_CALL, "show the call screen of a sample room with its people as participants: {\"room\": \"release-night\"}"),
+    (OP_DEMO_DIRECT, "show a direct call with these people, or without any the page with the recent calls, and the question about a relay over it: {\"people\": [\"Carl\"], \"recording\": false, \"relay\": \"\"}"),
     (OP_FORM, "the layout the window has: {\"form\": \"phone|desktop|auto\"}"),
     (OP_STAGE, "what goes on in the demo call: {\"people\": 6, \"cameras\": [\"Anna\"], \"screen\": \"Bernd\", \"speaking\": [], \"muted\": [], \"hands\": [], \"pinned\": \"\", \"menu\": \"more\", \"react\": [\"Anna\", 0], \"captions\": [[\"Anna\", \"Hello\"]], \"knock\": \"Cleo\", \"denied\": [\"microphone\"], \"idle\": false}"),
     (OP_PANEL, "the panel at the side of a call: {\"panel\": \"chat|people|tools|statistics|closed\"}"),
@@ -224,8 +238,12 @@ fn failed(why: &str) -> CustomE2eOpResult {
 /// The state of a start, for the next test of a scenario file (they run in one process): no call, no room open, no settings, no
 /// direct-call page, no panel, no menu. The rooms and the form stay.
 fn reset(s: &mut MeetState) {
+    s.recordings.forget_theirs();
+    s.direct.end_call();
+    s.direct.held = None;
     if let Some(room) = s.room.as_mut() {
         room.stage = Stage::Start;
+        room.direct = false;
         // a lookup a test left running (its answer is ignored now: the stage is not Opening) must not hold the next one
         room.busy = false;
         room.entry = None;
@@ -400,6 +418,45 @@ fn demo_call(s: &mut MeetState, sample: &SampleRoom) -> bool {
         })
         .collect();
     true
+}
+
+/// An endpoint that only reads ids: it has no protocol name, so it is not bound.
+fn reader() -> IrohEndpoint {
+    IrohEndpoint::bind(IrohConfig::create(AzString::from_const_str("")))
+}
+
+/// A direct call with people who call themselves `names`, as many as there are [`IDS`]; they all record when `recording`. How many are in it.
+fn demo_direct(s: &mut MeetState, names: &[String], recording: bool) -> Option<usize> {
+    reset(s);
+    s.room.as_mut()?.enter_direct();
+    s.direct.in_call = true;
+    let reader = reader();
+    for (handle, (id, name)) in (1u64..).zip(IDS.iter().zip(names)) {
+        let who = crate::reachable::Reachable::in_address(&reader, id)?;
+        direct_call::show_person(s, handle, direct::Person { who, name: chatroom::clean_name(name) });
+        let mut remote = Remote::new(handle, (*id).to_string());
+        remote.path = Some((true, 24.0));
+        s.remotes.push(remote);
+    }
+    if recording {
+        for key in s.remotes.iter().map(|r| r.key).collect::<Vec<u64>>() {
+            record_run::on_message(s, key, &crate::record::encode(crate::record::Word::Started(1)));
+        }
+    }
+    Some(s.remotes.len())
+}
+
+/// The page for direct calls after the demo call.
+fn show_recent(s: &mut MeetState) {
+    reset(s);
+    s.direct.open = true;
+}
+
+/// That page, and over it the question about the relay at `url`: the first person of the demo call has it in their address.
+fn show_relay_question(s: &mut MeetState, url: &str) {
+    show_recent(s);
+    s.direct.held = crate::reachable::Reachable::in_address(&reader(), IDS[0])
+        .map(|who| direct::Held { who, relay: relays::UnknownRelay::shown(url) });
 }
 
 /// The names an argument lists; "all" is everyone in the call.
@@ -605,6 +662,24 @@ extern "C" fn on_op(mut data: RefAny, mut info: CallbackInfo, name: AzString, ar
             match sample_of(&which) {
                 Some(sample) if demo_call(&mut s, sample) => answer(&serde_json::json!({ "success": true, "room": which })),
                 _ => failed("there is no such sample room: load the sample first"),
+            }
+        }
+        OP_DEMO_DIRECT => {
+            let names = names_in(&s, &args, "people").unwrap_or_default();
+            let relay = text("relay");
+            if names.is_empty() {
+                if relay.is_empty() {
+                    show_recent(&mut s);
+                } else {
+                    show_relay_question(&mut s, &relay);
+                }
+                answer(&serde_json::json!({ "success": true, "people": 0 }))
+            } else {
+                let recording = args.get("recording").and_then(serde_json::Value::as_bool).unwrap_or(false);
+                match demo_direct(&mut s, &names, recording) {
+                    Some(shown) => answer(&serde_json::json!({ "success": true, "people": shown })),
+                    None => failed("there is no session to show a call in"),
+                }
             }
         }
         OP_FORM => match text("form").as_str() {

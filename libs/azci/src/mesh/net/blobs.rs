@@ -31,6 +31,11 @@ use super::{
     talk::{Ask, Said},
     util::{hex, plain_relative, s, unhex},
 };
+use crate::{
+    disk_names::Fill,
+    step_place::{Time, Whose},
+    step_read::{self, Stands},
+};
 
 /// Whether `id` is `sha384:` and 96 hex digits.
 pub fn valid_id(id: &str) -> bool {
@@ -345,7 +350,7 @@ impl Manifest {
     }
 }
 
-/// The manifest of the files `names` below `top` and where each hash is on this disk. Links are kept as links.
+/// The manifest of the files `names` below `top` and where each hash is on this disk. Links are kept as links, and a file behind one is refused.
 pub fn build_manifest(top: &Path, names: &[String]) -> Result<(Manifest, HashMap<String, PathBuf>), String> {
     check_role()?;
     if names.len() > MAX_TREE_FILES {
@@ -355,76 +360,56 @@ pub fn build_manifest(top: &Path, names: &[String]) -> Result<(Manifest, HashMap
     let mut paths = HashMap::new();
     let mut total = 0u64;
     for name in names {
-        let path = top.join(name);
-        let meta = fs::symlink_metadata(&path).map_err(|e| format!("{name}: {e}"))?;
-        if meta.file_type().is_symlink() {
-            let target = fs::read_link(&path).map_err(|e| format!("{name}: {e}"))?;
-            manifest.entries.push(Entry { path: name.clone(), id: String::new(), size: 0, exec: false, link: Some(target.to_string_lossy().to_string()) });
-            continue;
-        }
-        total = total.saturating_add(meta.len());
+        let wrong = |why: String| format!("{name}: {why}");
+        let open = match step_read::below(top, name).map_err(wrong)? {
+            Stands::File(open) => open,
+            Stands::Link(target) => {
+                manifest.entries.push(Entry { path: name.clone(), id: String::new(), size: 0, exec: false, link: Some(target.to_string_lossy().to_string()) });
+                continue;
+            }
+            Stands::Folder(_) => return Err(wrong("a folder is where a file belongs".to_string())),
+            Stands::Other(shown) => return Err(step_read::no_file(&shown)),
+            Stands::Nothing => return Err(wrong("it is not there".to_string())),
+        };
+        let size = open.size;
+        total = total.saturating_add(size);
         if total > MAX_TREE_BYTES {
             return Err(format!("the checkout is over {} GiB; the mesh takes at most that much", MAX_TREE_BYTES >> 30));
         }
-        let id = id_of_file(&path)?;
-        #[cfg(unix)]
-        let exec = {
-            use std::os::unix::fs::PermissionsExt;
-            meta.permissions().mode() & 0o111 != 0
-        };
-        #[cfg(not(unix))]
-        let exec = false;
-        paths.entry(id.clone()).or_insert(path);
-        manifest.entries.push(Entry { path: name.clone(), id, size: meta.len(), exec, link: None });
+        let exec = open.mode & 0o111 != 0;
+        let id = crate::replicate::sha384_of_reader(open.bytes()).map_err(wrong)?;
+        paths.entry(id.clone()).or_insert_with(|| top.join(name));
+        manifest.entries.push(Entry { path: name.clone(), id, size, exec, link: None });
     }
     Ok((manifest, paths))
 }
 
-/// Refuses a path that goes through a link (a file written through it would land outside the folder) and takes away a
-/// link that sits where a file goes.
-fn clear_path(to: &Path, rel: &str) -> Result<(), String> {
-    let mut walk = to.to_path_buf();
-    let parts: Vec<&str> = rel.split('/').collect();
-    for (at, part) in parts.iter().enumerate() {
-        walk.push(part);
-        if fs::symlink_metadata(&walk).is_ok_and(|meta| meta.file_type().is_symlink()) {
-            if at + 1 == parts.len() {
-                fs::remove_file(&walk).map_err(|e| format!("{rel}: {e}"))?;
-            } else {
-                return Err(format!("the path {rel:?} goes through a link; a job's folder does not allow that"));
-            }
-        }
-    }
-    Ok(())
-}
-
 /// Writes the files of `manifest` into the folder `to`, from the store. A file is a copy, not a link into the store: a
-/// job that changes a file must not change the file that other jobs are made from.
+/// job that changes a file must not change the file that other jobs are made from. The names are those of another machine: each file goes into its place
+/// through open folders, and two names that are one on this disk are refused.
 pub fn materialize(manifest: &Manifest, store: &BlobStore, to: &Path) -> Result<(), String> {
+    let mut fill = Fill::new(to, Whose::Azci);
     for entry in &manifest.entries {
         if !plain_relative(&entry.path) {
             return Err(format!("the path {:?} of the tree is not a plain relative path", entry.path));
         }
-        clear_path(to, &entry.path)?;
-        let target = to.join(&entry.path);
-        let failed = |e: std::io::Error| format!("{}: {e}", entry.path);
-        if let Some(parent) = target.parent() {
-            fs::create_dir_all(parent).map_err(failed)?;
-        }
+        let failed = |why: String| format!("{}: {why}", entry.path);
         if let Some(link) = &entry.link {
-            #[cfg(unix)]
-            std::os::unix::fs::symlink(link, &target).map_err(failed)?;
-            #[cfg(not(unix))]
-            let _ = link;
+            if cfg!(unix) {
+                fill.put(&entry.path, Stands::Link(PathBuf::from(link)), Time::Now).map_err(failed)?;
+            } else {
+                crate::say(&format!("{} is a link and was left out: on this system the files of a job have no links", entry.path));
+            }
             continue;
         }
-        fs::copy(store.path(&entry.id), &target).map_err(failed)?;
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            let mode = if entry.exec { 0o755 } else { 0o644 };
-            fs::set_permissions(&target, fs::Permissions::from_mode(mode)).map_err(failed)?;
-        }
+        let what = match step_read::at(&store.path(&entry.id)).map_err(failed)? {
+            Stands::File(mut open) => {
+                open.mode = if entry.exec { 0o755 } else { 0o644 };
+                Stands::File(open)
+            }
+            Stands::Folder(_) | Stands::Link(_) | Stands::Other(_) | Stands::Nothing => return Err(failed("its bytes are not in the store of this machine".to_string())),
+        };
+        fill.put(&entry.path, what, Time::Now).map_err(failed)?;
         store.touch(&entry.id);
     }
     Ok(())

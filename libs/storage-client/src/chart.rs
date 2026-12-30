@@ -66,7 +66,7 @@ impl Chart {
             Read::NotThere => None,
             Read::NotKnown(why) => return Err(NotKept::Disk(Trouble::NotReadable(why))),
             Read::Known(bytes) => {
-                let opened = chart.open(&bytes).map_err(NotKept::Map)?;
+                let opened = chart.opener()(&bytes).map_err(NotKept::Map)?;
                 chart.take(&opened);
                 Some(nodes_of(&opened))
             }
@@ -74,14 +74,15 @@ impl Chart {
         Ok((chart, nodes))
     }
 
-    /// Checks a map that a node has sent: the signature, the storage, and that it is not older than
-    /// the one that is here.
-    pub(crate) fn open(&self, bytes: &[u8]) -> Result<Opened, Refused> {
+    /// The check of a map that a node has sent: the signature, the storage, and that it is not older
+    /// than the one that is here now. For a thread that is there for such work
+    /// ([`Tasks::blocking`](crate::tasks::Tasks::blocking)).
+    pub(crate) fn opener(&self) -> impl FnOnce(&[u8]) -> Result<Opened, Refused> + Send + 'static {
         let (anchors, seen) = {
             let known = held(&self.known);
             (known.anchors.clone(), known.seen)
         };
-        open(bytes, &anchors, &seen)
+        move |bytes| open(bytes, &anchors, &seen)
     }
 
     /// From now on this map counts. The caller has written it to the disk before.
@@ -95,14 +96,17 @@ impl Chart {
         known.named = known.named.filter(|named| named.get() > opened.epoch());
     }
 
-    /// Checks the notice of a restore: that the key of our newest map has signed it, and that each
-    /// row stands in what was signed.
-    pub(crate) fn check(&self, notice: &RestoreNotice) -> Result<VerifiedRestore, RestoreRefusal> {
+    /// The check of the notice of a restore: that the key of our newest map has signed it, and that
+    /// each row stands in what was signed. For the same threads as [`Chart::opener`].
+    pub(crate) fn checker(
+        &self,
+    ) -> impl FnOnce(&RestoreNotice) -> Result<VerifiedRestore, RestoreRefusal> + Send + 'static
+    {
         let trust = {
             let known = held(&self.known);
             key_trust(Some(&known.anchors.root), &[], known.key.as_slice())
         };
-        verify_record(notice, &StrictTrust::new(&ByMapKey(trust)))
+        move |notice| verify_record(notice, &StrictTrust::new(&ByMapKey(trust)))
     }
 
     pub(crate) fn epoch(&self) -> Option<MapEpoch> {

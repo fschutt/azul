@@ -1125,7 +1125,7 @@ mod tests {
         let _words = crate::l10n::in_english();
         let mut tasks = sample();
         let started = tasks.iter().position(|t| t.id == "week-out").unwrap();
-        tasks[started].set_started(true, now());
+        tasks[started].set_started(true, now(), now().and_utc());
         assert_eq!(Column::of(&tasks[started]), Column::Doing);
         let [todo, doing, done] = board(&tasks, "work");
         let names = |c: &[usize]| -> Vec<String> { c.iter().map(|&i| tasks[i].id.clone()).collect() };

@@ -61,7 +61,17 @@ pub struct Baseline {
     pub items: Items,
 }
 
-/// A change that the owner announces: these items get these digests until that time. It is valid for one server.
+/// What an announced item becomes.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "t", rename_all = "kebab-case")]
+pub enum Comes {
+    /// The file with this digest.
+    As { digest: String },
+    /// The file that the last signed change of this item replaced. The server kept it, and the owner's computer has no copy: the watch knows its digest.
+    Before,
+}
+
+/// A change that the owner announces: what these items become until that time. It is valid for one server.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Expected {
     pub server: String,
@@ -69,7 +79,7 @@ pub struct Expected {
     pub number: u64,
     pub from_ms: u64,
     pub until_ms: u64,
-    pub items: Vec<(Item, String)>,
+    pub items: Vec<(Item, Comes)>,
 }
 
 /// A sign of life.

@@ -830,7 +830,8 @@ pub(crate) fn toggle_open_task(s: &mut CalState, index: usize) -> bool {
     let Some(task) = s.tasks.get_mut(at) else {
         return false;
     };
-    let next = tasks::toggle_done(task, chrono::Local::now().naive_local());
+    let now = chrono::Local::now();
+    let next = tasks::toggle_done(task, now.naive_local(), now.to_utc());
     let task = task.clone();
     // The next occurrence may be there already: ticked off on another device too.
     let next = next.filter(|next| !s.tasks.iter().any(|t| t.id == next.id));

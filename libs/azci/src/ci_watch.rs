@@ -1275,6 +1275,8 @@ impl Git for RealGit {
             fs::create_dir_all(&files).map_err(|e| format!("{}: {e}", files.display()))?;
             listed.split('\0').filter_map(|path| path.strip_prefix(within.as_str())).filter(|name| !name.is_empty() && !name.contains(['/', '\\']) && !name.starts_with('.')).take(MOST_FILES).try_for_each(|name| {
                 let text = self.git(&["show", &format!("{sha}:{within}{name}")])?;
+                // two workflows that are one on this disk: one of them would never start, and nobody would hear of it
+                crate::disk_names::check_beside(&files.join(name))?;
                 fs::write(files.join(name), text).map_err(|e| format!("{name}: {e}"))
             })
         });
@@ -1802,8 +1804,7 @@ pub fn command(store: &Store, args: &[String]) -> Result<u8, String> {
     }
     let home = home_dir()?;
     if arguments.remove {
-        // a scheduled task is a service with a name only: it is asked for by that name
-        let was_there = service::unit_path(manager, &home, &unit).is_none_or(|file| file.is_file());
+        let was_there = service::is_installed(manager, &home, &unit, &mut service::ask_for_real);
         service::remove(manager, &home, &unit, &mut service::run_for_real)?;
         crate::say(&removal_line(manager.word(), &unit.name, was_there));
         return Ok(0);
@@ -1926,7 +1927,7 @@ fn telling(store: &Store, comment: bool, repo: &Path, server: &Server, said: &mu
 }
 
 /// Two watchers of one state would each start the runs and tell their own verdict: the second one ends. The lock goes with the process.
-fn alone(file: &Path) -> Result<fs::File, String> {
+fn alone(file: &Path) -> Result<crate::fsio::Lock, String> {
     if let Some(folder) = file.parent() {
         crate::private::make_folder(folder).map_err(|e| format!("{}: {e}", folder.display()))?;
     }

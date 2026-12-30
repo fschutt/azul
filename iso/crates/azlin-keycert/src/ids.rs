@@ -75,7 +75,7 @@ pub fn key_from_text(text: &str) -> Result<SignerPublic, IdError> {
 /// The text of a signature set: its bytes in standard base64 with padding, 6,356 characters for the suite of
 /// new keys.
 ///
-/// Caller: the `sig=` line of a [`Cert`](crate::Cert) and a [`Revocation`](crate::Revocation).
+/// Caller: the `sig=` line of a [`Cert`](crate::Cert) and a [`SignerRevocation`](crate::SignerRevocation).
 #[must_use]
 pub fn signature_text(sig: &SignatureSet) -> String {
     b64(sig.as_bytes())
@@ -87,7 +87,7 @@ pub fn signature_text(sig: &SignatureSet) -> String {
 ///
 /// [`IdError::Base64`] for any other spelling, [`IdError::Signature`] for bytes that are no complete set.
 ///
-/// Caller: [`Cert::parse`](crate::Cert::parse) and [`Revocation::parse`](crate::Revocation::parse) in this
+/// Caller: [`Cert::parse`](crate::Cert::parse) and [`SignerRevocation::parse`](crate::SignerRevocation::parse) in this
 /// crate.
 pub fn signature_from_text(text: &str) -> Result<SignatureSet, IdError> {
     SignatureSet::from_bytes(&decode_canonical(text)?).map_err(IdError::Signature)
@@ -99,7 +99,7 @@ pub fn signature_from_text(text: &str) -> Result<SignatureSet, IdError> {
 /// [`Directory`](crate::Directory) looks the claim up and checks the signature with the key it holds, never
 /// with anything the signer supplies.
 ///
-/// Caller: the `key=` line of a [`Revocation`](crate::Revocation); AzCtl's `keys` pages (S45-INT).
+/// Caller: the `key=` line of a [`SignerRevocation`](crate::SignerRevocation); AzCtl's `keys` pages (S45-INT).
 #[must_use]
 pub fn key_id_text(id: &SignerId) -> String {
     hex(id.as_bytes())
@@ -111,7 +111,7 @@ pub fn key_id_text(id: &SignerId) -> String {
 ///
 /// [`IdError::KeyIdHex`] for anything but 96 lower-case hex digits.
 ///
-/// Caller: [`Revocation::parse`](crate::Revocation::parse) in this crate; AzCtl's `keys revoke` (S45-INT: it
+/// Caller: [`SignerRevocation::parse`](crate::SignerRevocation::parse) in this crate; AzCtl's `keys revoke` (S45-INT: it
 /// names the revoked key by id).
 pub fn key_id_from_text(text: &str) -> Result<SignerId, IdError> {
     let bytes = hex_decode(text).ok_or(IdError::KeyIdHex)?;

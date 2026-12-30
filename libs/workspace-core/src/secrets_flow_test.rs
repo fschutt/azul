@@ -248,7 +248,7 @@ fn a_form_with_a_missing_or_long_part_says_which_before_the_library_is_asked() {
     assert_eq!(key_of(put_input("NPM_TOKEN", ScopeKind::Env, "  ", "v-value")), "azworkspace-kept-target-empty");
     assert_eq!(key_of(put_input("NPM_TOKEN", ScopeKind::Env, &"e".repeat(101), "v-value")), "azworkspace-kept-limit-target");
     assert_eq!(key_of(put_input("NPM_TOKEN", ScopeKind::Env, "two words", "v-value")), "azworkspace-kept-target-rule-env");
-    assert_eq!(key_of(put_input("NPM_TOKEN", ScopeKind::Repo, "a/b/c", "v-value")), "azworkspace-kept-target-rule-repo");
+    assert_eq!(key_of(put_input("NPM_TOKEN", ScopeKind::Repo, "a//c", "v-value")), "azworkspace-kept-target-rule-repo");
     assert_eq!(key_of(put_input("NPM_TOKEN", ScopeKind::Runner, "my runner", "v-value")), "azworkspace-kept-target-rule-runner");
     assert_eq!(key_of(put_input("NPM_TOKEN", ScopeKind::Org, "", "")), "azworkspace-kept-value-empty");
     assert_eq!(key_of(put_input("NPM_TOKEN", ScopeKind::Org, "", &"v".repeat(65537))), "azworkspace-kept-limit-value");

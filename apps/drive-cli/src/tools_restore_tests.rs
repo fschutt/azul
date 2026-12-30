@@ -901,7 +901,7 @@ mod forged {
     #[cfg(unix)]
     #[test]
     fn the_real_sqlite3_runs_no_command_of_a_dump() {
-        let real = SystemRunner { path: std::env::var("PATH").ok() };
+        let real = SystemRunner { path: std::env::var("PATH").ok(), path_of_children: None };
         if real.find("sqlite3").is_none() {
             leave_out(Needs::Sqlite, "there is no sqlite3 on the PATH");
             return;

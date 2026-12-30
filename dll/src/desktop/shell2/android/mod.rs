@@ -33,14 +33,14 @@ use crate::{
                 ime_edit::{self, hints_of, mirror_of, Composition, FieldNumber, ImeEdit},
                 lifecycle::{frame_work, trim_plan, FrameWork, TRIM_MEMORY_UI_HIDDEN},
                 present::{rows_to_write, PresentState, RowDamage},
-                slop::{Lift as SlopLift, Move as SlopMove, TapSlop, TOUCH_SLOP_DP},
+                slop::{Move as SlopMove, TOUCH_SLOP_DP},
                 metrics::{self, dpi_of_density, logical_size},
-                touch::{mouse_effect, HitTest, Phase as TouchPhase},
                 ui_bridge::{RawGesture, UiEvent},
             },
             common::{
                 debug_server::LogCategory,
                 event::{self, CommonWindowState, HitTestNode, PlatformWindow},
+                first_finger::{self, FingerAt, FingerEvent, MouseAfter, TouchPhase, Toucher},
                 WindowError,
             },
             headless::CpuBackend,
@@ -167,8 +167,6 @@ pub struct AndroidWindow {
     a11y_scroll: ScrollRefresh,
     /// The clock `a11y_scroll` counts on: the milliseconds since this window was made.
     clock_start: std::time::Instant,
-    /// Touch slop tracker for the primary finger (`android_core::slop`; 8 dp threshold before panning).
-    tap: TapSlop,
 
     /// Marks the frame for CPU re-rasterization and presentation without re-running layout.
     needs_rerender: bool,
@@ -192,9 +190,6 @@ pub struct AndroidWindow {
 
     /// Last touch position (logical px) during an active one-finger pan, or `None` between gestures.
     touch_pan_last: Option<azul_core::geom::LogicalPosition>,
-    /// Pointer ID of the primary finger mirrored to the mouse pipeline (retained by ID until it
-    /// lifts; never reassigned mid-gesture).
-    primary_pointer_id: Option<i32>,
     /// Pointer ID driving the active one-finger pan (transfers to a remaining finger on
     /// `ACTION_POINTER_UP` with `touch_pan_last` re-seeded).
     pan_pointer_id: Option<i32>,
@@ -336,14 +331,12 @@ impl AndroidWindow {
             needs_rerender: false,
             a11y_scroll: ScrollRefresh::new(),
             clock_start: std::time::Instant::now(),
-            tap: TapSlop::default(),
             create_callback,
             views_below: Vec::new(),
             pending_views: Vec::new(),
             view_close_owed: false,
             view_config: config.clone(),
             touch_pan_last: None,
-            primary_pointer_id: None,
             pan_pointer_id: None,
             pan_speed: azul_layout::managers::fling::FingerSpeed::default(),
             #[cfg(feature = "jni")]
@@ -2622,7 +2615,13 @@ fn drain_input(app: &AndroidApp, window: &mut AndroidWindow) {
                 .find(|(id, _)| *id == update.action_pointer_id)
                 .map(|(_, p)| (p.x, p.y));
             let last = window.touch_pan_last.map(|p| (p.x, p.y));
-            if lift.is_some_and(|lift| window.tap.lift_owes_a_move(lift, last)) {
+            let first = window
+                .common
+                .first_fingers
+                .get(&azul_core::window::PRIMARY_POINTER_SEAT);
+            if lift
+                .is_some_and(|lift| first.is_some_and(|first| first.lift_owes_a_move(lift, last)))
+            {
                 let sample = MotionUpdate {
                     action: MotionAction::Move,
                     first_pos: update.first_pos,
@@ -2645,12 +2644,6 @@ fn drain_input(app: &AndroidApp, window: &mut AndroidWindow) {
         // Snapshot previous state — required by the state-diffing event system.
         window.snapshot_window_state_baseline("android.drain_input.motion");
 
-        // Track the primary finger by pointer ID (index 0 changes when fingers lift) and release the
-        // mirrored mouse button as soon as that primary finger lifts.
-        if matches!(update.action, MotionAction::Down) {
-            window.primary_pointer_id = Some(update.action_pointer_id);
-        }
-        let primary_id = window.primary_pointer_id;
         let position_of = |id: i32| -> Option<LogicalPosition> {
             update
                 .positions
@@ -2658,132 +2651,47 @@ fn drain_input(app: &AndroidApp, window: &mut AndroidWindow) {
                 .find(|(pid, _)| *pid == id)
                 .map(|(_, p)| *p)
         };
-        let primary_pos = primary_id.and_then(position_of);
-        let primary_lifting = matches!(update.action, MotionAction::PointerUp)
-            && Some(update.action_pointer_id) == primary_id;
-        // HoverMove uses the single hover pointer; touch events mirror the primary pointer.
-        let mouse_pos = if matches!(update.action, MotionAction::HoverMove) {
-            Some(update.first_pos)
-        } else {
-            primary_pos
+        let key_of = |id: i32| {
+            azul_core::window::touch_point_key(azul_core::window::PRIMARY_POINTER_SEAT, id as u64)
         };
-
-        // Apply 8 dp touch slop (`android_core::slop`) to fingers so tap jitter stays anchored at the
-        // landing point; mouse, stylus, and eraser input bypass slop.
-        let slop_at = |p: LogicalPosition| (p.x, p.y);
-        let mut slop_move: Option<SlopMove> = None;
-        let mut mouse_action = update.action;
-        // A finger that tapped is gone and leaves nothing under it: touch has no hover (see the pass after the click).
-        let mut finger_tapped = false;
-        match update.action {
-            MotionAction::Down => {
-                let tool = update
-                    .touch_points
-                    .iter()
-                    .find(|tp| i32::try_from(tp.id).ok() == primary_id)
-                    .map(|tp| tp.tool_type);
-                let applies = matches!(
-                    tool,
-                    None | Some(
-                        azul_core::window::TouchToolType::Finger | azul_core::window::TouchToolType::Unknown
-                    )
-                );
-                match primary_pos {
-                    Some(p) => window.tap.down(applies, slop_at(p), TOUCH_SLOP_DP),
-                    None => window.tap.cancel(),
-                }
-                // A list still rolls: this finger stops it. It presses nothing (what is under it was flying past), and
-                // it takes the list along from its first move.
-                let stopped = window.common.layout_window.as_mut().is_some_and(|lw| {
-                    lw.scroll_manager
-                        .catch_fling(azul_core::task::Instant::from(std::time::Instant::now()))
-                });
-                if stopped && window.tap.caught_a_roll() {
-                    mouse_action = MotionAction::Cancel;
-                }
-            }
-            MotionAction::Move => {
-                slop_move = primary_pos.map(|p| window.tap.moved(slop_at(p)));
-            }
-            MotionAction::Up => {
-                let lift = window.tap.up();
-                if matches!(lift, SlopLift::Pan) {
-                    mouse_action = MotionAction::Cancel;
-                }
-                finger_tapped = lift.is_a_finger_tap();
-            }
-            MotionAction::PointerUp if primary_lifting => {
-                let lift = window.tap.up();
-                if matches!(lift, SlopLift::Pan) {
-                    mouse_action = MotionAction::Cancel;
-                }
-                finger_tapped = lift.is_a_finger_tap();
-            }
-            MotionAction::Cancel => window.tap.cancel(),
-            _ => {}
-        }
-
         // A finger is a pointer of its own: its key and where it is, taken before the touch state is rebuilt from the event.
         let fingers: Vec<(u64, LogicalPosition)> = update
             .touch_points
             .iter()
             .map(|tp| (azul_core::window::touch_point_key(tp.seat_id, tp.id), tp.position))
             .collect();
-        let finger_gone = matches!(update.action, MotionAction::Up | MotionAction::Cancel);
-        let hit_pos = {
-            let ms = window.common.mouse_state_mut();
-            // Record active pointer device ID for `get_pointer_device_id()`.
-            ms.pointer_device_id = update.device_id;
-            match mouse_action {
-                MotionAction::Down => {
-                    if let Some(p) = mouse_pos {
-                        ms.cursor_position = CursorPosition::InWindow(p);
-                    }
-                    ms.left_down = true;
-                }
-                MotionAction::PointerDown => {
-                    // A second finger landed: the mouse stays on the primary,
-                    // wherever this event says the primary now is.
-                    if let Some(p) = primary_pos {
-                        ms.cursor_position = CursorPosition::InWindow(p);
-                    }
-                }
-                MotionAction::Move | MotionAction::HoverMove => {
-                    // Ignore non-primary fingers, and keep the cursor anchored at its landing point while inside slop.
-                    if !matches!(slop_move, Some(SlopMove::Hold)) {
-                        if let Some(p) = mouse_pos {
-                            ms.cursor_position = CursorPosition::InWindow(p);
-                        }
-                    }
-                }
-                MotionAction::Up => {
-                    ms.left_down = false;
-                }
-                MotionAction::Cancel => {
-                    // On ACTION_CANCEL, release left_down and move cursor OutOfWindow so intercepted
-                    // gestures do not trigger clicks.
-                    ms.left_down = false;
-                    if let CursorPosition::InWindow(p) = ms.cursor_position {
-                        ms.cursor_position = CursorPosition::OutOfWindow(p);
-                    }
-                }
-                MotionAction::PointerUp => {
-                    // Only the primary pointer's lift releases the mirrored mouse button.
-                    if primary_lifting {
-                        ms.left_down = false;
-                    }
-                }
-                _ => {}
-            }
-            // Hit-test at the cursor position (retained after primary lift).
-            let hit_pos = match ms.cursor_position {
-                CursorPosition::InWindow(p) => p,
-                _ => update.first_pos,
-            };
+        // What the event says of the fingers; `None`: a mouse or a stylus that hovers, a button, a wheel.
+        let phase = touch_phase_of(update.action);
+        // One finger lands or lifts at a time, and Android names it; all of them move or are taken away together.
+        let these: Vec<FingerAt> = update
+            .positions
+            .iter()
+            .filter(|(id, _)| match phase {
+                Some(TouchPhase::Began | TouchPhase::Ended) => *id == update.action_pointer_id,
+                Some(TouchPhase::Moved | TouchPhase::Cancelled) | None => true,
+            })
+            .map(|(id, at)| FingerAt {
+                key: key_of(*id),
+                at: *at,
+                is: update
+                    .touch_points
+                    .iter()
+                    .find(|tp| tp.id == *id as u64)
+                    .map_or(Toucher::Finger, |tp| Toucher::from(tp.tool_type)),
+            })
+            .collect();
+        // `ACTION_DOWN` starts a new gesture: no other finger is down, whatever was there before (a mouse that hovered).
+        let down_before = match update.action {
+            MotionAction::Down => 0,
+            _ => window.common.current_window_state().touch_state.num_touches,
+        };
 
-            // Refresh TouchState. Android delivers all currently-active
-            // pointers on every MotionEvent, so the rebuild is
-            // straightforward (no need for the per-ID merge iOS does).
+        // Record active pointer device ID for `get_pointer_device_id()`.
+        window.common.mouse_state_mut().pointer_device_id = update.device_id;
+        // Refresh TouchState. Android delivers all currently-active
+        // pointers on every MotionEvent, so the rebuild is
+        // straightforward (no need for the per-ID merge iOS does).
+        let down_after = {
             let ts = window.common.touch_state_mut();
             match update.action {
                 MotionAction::Up | MotionAction::Cancel => {
@@ -2796,28 +2704,36 @@ fn drain_input(app: &AndroidApp, window: &mut AndroidWindow) {
                 }
             }
             ts.num_touches = ts.touch_points.len();
-            hit_pos
+            ts.num_touches
         };
-        if primary_lifting || matches!(update.action, MotionAction::Up | MotionAction::Cancel) {
-            window.primary_pointer_id = None;
-        }
 
-        // Hit-test at cursor, or nowhere on cancel so hover state clears (`android_core::touch`).
-        match mouse_effect(phase_of(mouse_action), primary_lifting).hit_test {
-            HitTest::AtCursor => window.update_hit_test_at(hit_pos),
-            HitTest::Nowhere => {
-                if let Some(lw) = window.common.layout_window.as_mut() {
-                    lw.hover_manager.push_hit_test(
-                        azul_layout::managers::hover::InputPointId::Mouse,
-                        azul_core::hit_test::FullHitTest::empty(None),
-                    );
+        // The first finger is the mouse (`common::first_finger`), and every finger has a hit test of its own, for its touch
+        // events and for the pan below.
+        let touch = phase.map(|phase| FingerEvent {
+            seat_id: azul_core::window::PRIMARY_POINTER_SEAT,
+            phase,
+            fingers: &these,
+            down_before,
+            down_after,
+            slop: TOUCH_SLOP_DP,
+            mouse_after: MouseAfter::IsGone,
+        });
+        let told = touch
+            .as_ref()
+            .map(|touch| first_finger::tell_the_mouse(window, touch));
+        let slop_move = told.as_ref().and_then(|told| told.slop_move);
+        if touch.is_none() {
+            let hit_pos = {
+                let ms = window.common.mouse_state_mut();
+                if matches!(update.action, MotionAction::HoverMove) {
+                    ms.cursor_position = CursorPosition::InWindow(update.first_pos);
                 }
-            }
-        }
-        // The node under each finger, for ITS touch events (`TouchStart` / `TouchMove` / `TouchEnd`), also where the mouse's hit test
-        // was just taken away: the lift of a pan is a cancelled mouse gesture (no click), and its end must still find the node the
-        // finger was on (a pull of the tab panel never heard its end, and stayed pulled on the screen).
-        if !finger_gone {
+                match ms.cursor_position {
+                    CursorPosition::InWindow(p) => p,
+                    _ => update.first_pos,
+                }
+            };
+            window.update_hit_test_at(hit_pos);
             for (key, position) in &fingers {
                 window.update_touch_hit_test_at(*key, *position);
             }
@@ -2919,15 +2835,18 @@ fn drain_input(app: &AndroidApp, window: &mut AndroidWindow) {
                 let ended = source == ScrollInputSource::TrackpadEnd;
                 if ended || dx.abs() > 0.01 || dy.abs() > 0.01 {
                     let now = Instant::from(std::time::Instant::now());
-                    // The node a pan ENDS on is found by the finger's own hit test: the mouse's was taken away where the pan
-                    // lifts (a cancelled mouse gesture), so the end of the gesture reached no node and the next pan began
-                    // into a gesture that never ended (QA: a real swipe up scrolled the page, the swipe down after it did not).
+                    // The node a pan is on is found by the hit test of the finger that pans: the mouse's is taken away where the
+                    // first finger lifts, so the end of the gesture reached no node and the next pan began into a gesture that
+                    // never ended (QA: a real swipe up scrolled the page, the swipe down after it did not), and a second finger
+                    // that goes on with the pan has no mouse at all.
                     let input = if ended {
                         fingers
                             .first()
                             .map_or(InputPointId::Mouse, |(key, _)| InputPointId::Touch(*key))
                     } else {
-                        InputPointId::Mouse
+                        window
+                            .pan_pointer_id
+                            .map_or(InputPointId::Mouse, |id| InputPointId::Touch(key_of(id)))
                     };
                     if let Some(lw) = window.common.layout_window.as_mut() {
                         let _ = if ended {
@@ -2956,36 +2875,18 @@ fn drain_input(app: &AndroidApp, window: &mut AndroidWindow) {
             }
         }
 
-        let mut r = window.process_window_events(0);
-        // TOUCH HAS NO HOVER. The finger that tapped is gone and leaves nothing under it, so the control it tapped must
-        // not keep its hover face: the click has been delivered, the pointer leaves now (out of the window at its last
-        // position, the hover chain cleared as for a cancelled gesture) and a pass of its own delivers the leave and its
-        // restyle. A mouse or a stylus (a contact the slop does not apply to) still points where it is.
-        if finger_tapped {
-            {
-                let ms = window.common.mouse_state_mut();
-                if let CursorPosition::InWindow(p) = ms.cursor_position {
-                    ms.cursor_position = CursorPosition::OutOfWindow(p);
-                }
+        let mut r = azul_core::events::ProcessEventResult::DoNothing;
+        match (touch.as_ref(), told.as_ref()) {
+            (Some(touch), Some(told)) => {
+                first_finger::deliver(window, touch, told, &mut |_, result| r = r.max(result));
             }
-            if let Some(lw) = window.common.layout_window.as_mut() {
-                lw.hover_manager.push_hit_test(
-                    azul_layout::managers::hover::InputPointId::Mouse,
-                    azul_core::hit_test::FullHitTest::empty(None),
-                );
-            }
-            r = r.max(window.process_window_events(0));
-        }
-        // The fingers that left the screen: their ends have been delivered, their hit tests are done with.
-        if finger_gone {
-            let keys: Vec<u64> = fingers.iter().map(|(key, _)| *key).collect();
-            window.forget_touch_hit_tests(&keys);
+            (Some(_), None) | (None, Some(_)) | (None, None) => r = window.process_window_events(0),
         }
         log_debug!(
             LogCategory::Input,
             "[Android] motion {:?} at {:?} -> {:?}",
             update.action,
-            hit_pos,
+            update.first_pos,
             r,
         );
         // Route heavy results to layout regeneration and lightweight results to repaint/display-list updates.
@@ -3190,18 +3091,15 @@ fn touch_tool_of(tool: ToolType) -> azul_core::window::TouchToolType {
     }
 }
 
-/// The phase of a `MotionEvent` action, as `android_core::touch` reads it.
+/// What a `MotionEvent` action says of the fingers. `None`: it is about none (a hover, a button, a wheel).
 #[cfg(all(target_os = "android", feature = "android-activity"))]
-fn phase_of(action: MotionAction) -> TouchPhase {
+fn touch_phase_of(action: MotionAction) -> Option<TouchPhase> {
     match action {
-        MotionAction::Down => TouchPhase::Down,
-        MotionAction::PointerDown => TouchPhase::PointerDown,
-        MotionAction::Move => TouchPhase::Move,
-        MotionAction::HoverMove => TouchPhase::HoverMove,
-        MotionAction::PointerUp => TouchPhase::PointerUp,
-        MotionAction::Up => TouchPhase::Up,
-        MotionAction::Cancel => TouchPhase::Cancel,
-        _ => TouchPhase::Other,
+        MotionAction::Down | MotionAction::PointerDown => Some(TouchPhase::Began),
+        MotionAction::Move => Some(TouchPhase::Moved),
+        MotionAction::Up | MotionAction::PointerUp => Some(TouchPhase::Ended),
+        MotionAction::Cancel => Some(TouchPhase::Cancelled),
+        _ => None,
     }
 }
 

@@ -10,6 +10,7 @@
 #   ./probe_az_debug.sh 8080 5 8        # explicit form
 
 set -uo pipefail
+. "$(dirname "$0")/debug_key.sh"
 
 PORT="${1:?usage: $0 <port> [expected_before=5] [expected_after=8]}"
 EXPECTED_BEFORE="${2:-5}"
@@ -18,7 +19,7 @@ HOST="http://localhost:${PORT}/"
 
 # Wait up to ~10s for the AZ_DEBUG server to come up.
 attempts=0
-until curl -s --max-time 1 -X POST -d '{"op":"get_html_string"}' "$HOST" -o /tmp/probe_before.json 2>/dev/null && [ -s /tmp/probe_before.json ]; do
+until debug_curl -s --max-time 1 -X POST -d '{"op":"get_html_string"}' "$HOST" -o /tmp/probe_before.json 2>/dev/null && [ -s /tmp/probe_before.json ]; do
     attempts=$((attempts + 1))
     if [ "$attempts" -gt 20 ]; then
         echo "[probe] AZ_DEBUG server on :$PORT did not respond within 10s" >&2
@@ -46,11 +47,11 @@ BEFORE=$(parse_counter /tmp/probe_before.json)
 echo "[probe] BEFORE counter: $BEFORE"
 
 for _ in 1 2 3; do
-    curl -s --max-time 2 -X POST -d '{"op":"click","selector":".__azul-native-button"}' "$HOST" > /dev/null
+    debug_curl -s --max-time 2 -X POST -d '{"op":"click","selector":".__azul-native-button"}' "$HOST" > /dev/null
     sleep 0.3
 done
 
-curl -s --max-time 2 -X POST -d '{"op":"get_html_string"}' "$HOST" -o /tmp/probe_after.json
+debug_curl -s --max-time 2 -X POST -d '{"op":"get_html_string"}' "$HOST" -o /tmp/probe_after.json
 AFTER=$(parse_counter /tmp/probe_after.json)
 echo "[probe] AFTER  counter: $AFTER"
 

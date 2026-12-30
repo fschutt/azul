@@ -99,6 +99,25 @@ fn a_folder_of_websites_that_cannot_be_read_is_not_a_server_without_websites() {
 }
 
 #[test]
+#[cfg(unix)]
+fn the_search_finds_the_proxies_and_not_their_watches() {
+    let dir = TempDir::new("azproxy-fleet-units");
+    let units = dir.path().join(".config/systemd/user");
+    std::fs::create_dir_all(&units).unwrap();
+    for instance in [Instance::default(), Instance::new(Some("shop")).unwrap()] {
+        for unit in [instance.service(), instance.watch_service()] {
+            std::fs::write(units.join(unit), "").unwrap();
+        }
+    }
+    let out = std::process::Command::new("sh").arg("-c").arg(find_script()).env("HOME", dir.path()).output().unwrap();
+    let said = String::from_utf8(out.stdout).unwrap();
+    // the computer of the test may have services of the system
+    let mut found: Vec<&str> = said.lines().filter(|line| line.starts_with("PROXY=user ")).collect();
+    found.sort_unstable();
+    assert_eq!(found, ["PROXY=user -", "PROXY=user shop"]);
+}
+
+#[test]
 fn the_proxies_of_a_server_are_found_with_their_instance_and_mode() {
     let dir = TempDir::new("azproxy-fleet");
     let home = Home::new(dir.path().join("home"));

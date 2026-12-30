@@ -9,7 +9,7 @@
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs, io,
-    net::{IpAddr, Ipv4Addr, Ipv6Addr},
+    net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr},
     path::Path,
 };
 
@@ -43,8 +43,12 @@ pub struct Socket {
     pub protocol: Protocol,
     pub address: IpAddr,
     pub port: u16,
+    /// Whom it talks to. A socket that listens has zeros here.
+    pub there: SocketAddr,
     pub does: Use,
-    /// The number of the socket, by which `/proc` names it.
+    /// The user of the process that opened it.
+    pub user: u32,
+    /// The number of the socket, by which `/proc` names it. 0: no process has it.
     pub inode: u64,
 }
 
@@ -69,7 +73,7 @@ fn address(text: &str) -> Option<(IpAddr, u16)> {
 
 fn socket(protocol: Protocol, line: &str) -> Option<Socket> {
     let words: Vec<&str> = line.split_whitespace().collect();
-    let [_, here, there, state, _, _, _, _, _, inode, ..] = words[..] else { return None };
+    let [_, here, there, state, _, _, _, user, _, inode, ..] = words[..] else { return None };
     let (address_here, port) = address(here)?;
     let (there, there_port) = address(there)?;
     let does = match (protocol, state) {
@@ -78,7 +82,7 @@ fn socket(protocol: Protocol, line: &str) -> Option<Socket> {
         (Protocol::Tcp | Protocol::Udp, "01") => Use::Connected,
         (Protocol::Tcp | Protocol::Udp, _) => Use::Between,
     };
-    Some(Socket { protocol, address: address_here, port, does, inode: inode.parse().ok()? })
+    Some(Socket { protocol, address: address_here, port, there: SocketAddr::new(there, there_port), does, user: user.parse().ok()?, inode: inode.parse().ok()? })
 }
 
 /// All sockets of the machine. `proc` is `/proc`.
@@ -100,6 +104,31 @@ pub fn sockets(proc: &Path) -> Read<Vec<Socket>> {
         }
     }
     Read::Known(all)
+}
+
+/// Who has the other end of a connection inside of this machine.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OtherEnd {
+    /// A process of this user.
+    User(u32),
+    /// The kernel made the connection, and no process has taken it yet. Nobody has read anything from it.
+    Waits,
+}
+
+/// Asks the kernel who has the end `there` of our connection from `here`. [`Read::NotThere`]: that end is gone.
+///
+/// This is a better question than who listens at a port. The one who listens can end, and another program can listen in its place between the answer and
+/// the first byte. A connection that is open stays with the one who has it.
+pub fn other_end(proc: &Path, here: SocketAddr, there: SocketAddr) -> Read<OtherEnd> {
+    sockets(proc).and_then(|all| {
+        let mut ends = all.iter().filter(|socket| socket.protocol == Protocol::Tcp && SocketAddr::new(socket.address, socket.port) == there && socket.there == here);
+        match (ends.next(), ends.next()) {
+            (None, _) => Read::NotThere,
+            (Some(_), Some(_)) => Read::NotKnown(Why::Unreadable),
+            (Some(end), None) if end.inode == 0 => Read::Known(OtherEnd::Waits),
+            (Some(end), None) => Read::Known(OtherEnd::User(end.user)),
+        }
+    })
 }
 
 /// The numbers of the sockets that a process has open.

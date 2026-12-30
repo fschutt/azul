@@ -545,11 +545,7 @@ fn c2_4_a_free_server_is_planned_with_its_address_and_no_refusal_of_the_server()
     with_fleet(|ctl, cfg, api| async move {
         // 2345003 is listed with n3's address; the free number of the recorded list is none, so the
         // registry loses n3 and the same server is free
-        let n3 = ctl.node_by_name("n3").await.unwrap();
-        ctl.client
-            .transaction(&fleet::remove_node_stmts(n3.id))
-            .await
-            .unwrap();
+        free_up_n3(&ctl).await;
         let plan = fleet::provision(
             &cfg,
             "trial",
@@ -898,14 +894,18 @@ fn x_ar1_7_a_node_move_is_refused_while_a_provision_of_the_node_holds_its_lease(
     });
 }
 
-/// `n3` out of the registry: server 2345003 (listed with n3's address, named "n3") is then a
-/// server nobody sits on, and n1's own server stays n1's.
+/// `n3` out of the registry, removed as `node replace` removes it, with the signed word that it was:
+/// server 2345003 (listed with n3's address, named "n3") is then a server nobody sits on, and n1's
+/// own server stays n1's.
 async fn free_up_n3(ctl: &Ctl) {
-    let n3 = ctl.node_by_name("n3").await.unwrap();
-    ctl.client
-        .transaction(&fleet::remove_node_stmts(n3.id))
-        .await
-        .unwrap();
+    let id = ctl.node_by_name("n3").await.unwrap().id;
+    let mut removal = fleet::remove_node_stmts(id);
+    removal.push(azlin_proto::rowsig::node_removed_stmt(
+        &token_master(),
+        id,
+        azlin_proto::units::UnixSecs::new(1),
+    ));
+    ctl.client.transaction(&removal).await.unwrap();
 }
 
 fn has_step(steps: &[String], words: &[&str]) -> bool {
@@ -1254,7 +1254,7 @@ fn m9_node_rescue_plans_under_dry_run_and_names_its_result() {
 }
 
 /// REVIEW28 WO-9, the class: the command layer publishes an epoch through `map::publish_keeping`
-/// (or `map apply`, or `rotate_and_resign`), never by `map::publish`, which keeps nothing. Read
+/// (or `map apply`, or `map::rotate`), never by `map::publish`, which keeps nothing. Read
 /// through the lexer, tests and comments out. The dev stack's own state (`dev.rs`, `devsim.rs`)
 /// is the one place that publishes without keeping, on purpose, and is not read here.
 #[test]

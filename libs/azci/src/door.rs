@@ -27,7 +27,7 @@ use std::{
 use azlin_tls::run_ca::RunCa;
 
 use crate::{
-    azci_json::{self, Ask, Rules, Target},
+    azci_json::{self, Ask, JobRules, Target},
     door_http::{self as http, Answer, Body, Fault, Head, Length},
     door_log::{Line, Log, Verdict},
     door_out::{self, Sending, World},
@@ -177,7 +177,8 @@ static GITHUB: [&str; 6] = ["api.github.com", "uploads.github.com", "github.com"
 
 /// What a door is made of.
 pub struct Setup {
-    pub rules: Rules,
+    /// Those of the job that the door is for.
+    pub rules: JobRules,
     pub vault: Arc<Vault>,
     pub own: Own,
     pub provider: Option<Box<dyn Provider>>,
@@ -196,7 +197,7 @@ pub struct Setup {
 /// door goes nowhere.
 pub static OWN_GIT: &str = "azci.invalid";
 /// Why a host is closed, and the line that opens it.
-pub static NOT_OPEN: &str = "it is not open for this job (\"allow\" in azci.json)";
+pub static NOT_OPEN: &str = "it is not open for this job (\"network\" in azci.json)";
 /// The same for a host that only the workflows name.
 pub static NOT_OPEN_TO_A_HOLDER: &str = "the job holds a secret, and azci.json does not name this host";
 /// The hosts that a native job is answered for here.
@@ -681,25 +682,21 @@ impl Visit<'_> {
         if self.step.holds && !(setup.provider.is_none() && matches!(host, "api.github.com" | "uploads.github.com")) {
             return Way::Closed;
         }
-        for ask in &setup.rules.asks {
-            if let Ask::Redirect { from, to } = ask {
-                if from == host {
-                    return Way::Out { to: to.clone(), redirected: true };
-                }
-            }
-        }
-        let allowed = setup.rules.asks.iter().any(|ask| match ask {
+        let is_open = setup.rules.asks.iter().any(|ask| match ask {
             Ask::Allow { host: pattern, .. } => azci_json::fits(pattern, host),
             // a job that holds a secret reaches the hosts that are named and no other
-            Ask::Open => setup.vault.is_empty(),
-            _ => false,
-        }) || (setup.vault.is_empty() && setup.rules.derived.contains(host))
+            Ask::Open { .. } => setup.vault.is_empty(),
+            Ask::Redirect { .. } | Ask::Github(_) | Ask::MayGo { .. } | Ask::From { .. } | Ask::InJob(_) | Ask::Deploy(_) | Ask::Branch(_) | Ask::Native(_) | Ask::CommitStatus | Ask::Environment(_) | Ask::Without { .. } => false,
+        }) || (setup.vault.is_empty() && setup.rules.names(host))
             // the API of GitHub is answered for a native job: what it asks about another repository goes there, without the word of the run
-            || (setup.straight && ANSWERED.contains(&host));
-        if allowed || setup.vault.hosts().any(|pattern| azci_json::fits(pattern, host)) {
-            Way::Out { to: Target { host: host.to_string(), port: 443, path: String::new() }, redirected: false }
-        } else {
-            Way::Closed
+            || (setup.straight && ANSWERED.contains(&host))
+            // the host of a secret that this job holds
+            || setup.vault.hosts().any(|pattern| azci_json::fits(pattern, host));
+        // a redirect opens nothing: it leads a job on that may reach the host
+        match (is_open, setup.rules.redirect(host)) {
+            (false, _) => Way::Closed,
+            (true, Some(to)) => Way::Out { to: to.clone(), redirected: true },
+            (true, None) => Way::Out { to: Target { host: host.to_string(), port: 443, path: String::new() }, redirected: false },
         }
     }
 
@@ -865,7 +862,7 @@ impl Visit<'_> {
                 Answer::error(403, "azci stopped this")
             }
             None => {
-                let why = if host == OWN_GIT { "a job pushes to its own repository only" } else if tls && self.shared.setup.rules.derived.contains(host) { NOT_OPEN_TO_A_HOLDER } else if tls { NOT_OPEN } else { "nothing leaves without https" };
+                let why = if host == OWN_GIT { "a job pushes to its own repository only" } else if tls && self.shared.setup.rules.names(host) { NOT_OPEN_TO_A_HOLDER } else if tls { NOT_OPEN } else { "nothing leaves without https" };
                 self.refused(host, &head.method, head.path(), why);
                 Answer::error(403, &format!("azci: {host}: {why}"))
             }

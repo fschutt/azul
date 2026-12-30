@@ -51,6 +51,36 @@ fn an_icon_or_a_target_on_another_computer_is_found() {
     assert_eq!(found("a.lnk", b"L\0\0\0\\\\EVIL\\s\0a"), to("EVIL"));
 }
 
+/// Windows reads the name of a computer up to the next `\` or `/`. Whoever has `evil.example` says which computer each of these is.
+#[test]
+fn a_sign_in_a_name_does_not_end_it() {
+    for begin in ["localhost", "127.0.0.1", "files", "nas.example.org", "other", ""] {
+        for sign in ["\u{3002}", "\u{ff0e}", "\u{ff61}", "\u{ad}", "\u{200b}.", "+", "=", ",", ";", "(", "\u{85}", "\u{1}"] {
+            let host = format!("{begin}{sign}evil.example");
+            for way in [format!(r"\\{host}\s\a.ico"), format!("//{host}/s/a.ico"), format!("file://{host}/s"), format!(r"\\?\UNC\{host}\s")] {
+                assert!(matches!(found("a.url", format!("IconFile={way}\r\n").as_bytes()), Leads::To(_)), "{way:?}");
+                assert_eq!(found("a.library-ms", format!("<url>{way}</url>").as_bytes()), to(&host), "{way:?}");
+                let link = [&b"L\0\0\0"[..], two_bytes(&format!("{way}\0")).as_slice()].concat();
+                assert_eq!(found("a.lnk", &link), to(&host), "{way:?}");
+            }
+        }
+    }
+    for known in ["localhost", "127.0.0.1", "FILES", "nas.example.org"] {
+        for way in [format!(r"IconFile=\\{known}"), format!("IconFile=\\\\{known}\r\nIconIndex=0"), format!(r#"IconFile="\\{known}""#)] {
+            assert_eq!(found("a.url", way.as_bytes()), Leads::Here, "{way:?}");
+        }
+        assert_eq!(found("a.library-ms", format!(r"<url>\\{known}</url>").as_bytes()), Leads::Here);
+        assert_eq!(found("a.lnk", &two_bytes(&format!("\\\\{known}\0team"))), Leads::Here);
+    }
+}
+
+/// The name comes from the file of somebody else, and the sentence is printed in a terminal.
+#[test]
+fn the_sentence_shows_each_unseen_sign_as_its_number() {
+    let said = to("a\u{1b}[2J\u{202e}b").refusal().unwrap();
+    assert!(said.contains("<U+001B>[2J<U+202E>b"), "{said:?}");
+}
+
 #[test]
 fn what_nobody_can_read_is_unclear() {
     let cases: [(&str, &[u8]); 6] = [

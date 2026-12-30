@@ -24,8 +24,11 @@ use std::{
     time::{Duration, Instant},
 };
 
+use azlin_run_program::{End, Env, Program as Starts, Ran, Run, Time, SYSTEM};
+
 use crate::{
     apt_index, fsio,
+    own_box_program::{self, Maker},
     own_end::{Answer, BoxEnd, Has, Left, Limit, Lost, NoAnswer, NoBox, NotStarted},
     own_jail::{self, Plan, Request, Under, Without},
     own_limits::{self, Limits},
@@ -46,6 +49,8 @@ const IMAGE_SECONDS: u64 = 2400;
 const HAS_WAIT: Duration = Duration::from_secs(10);
 /// How long a box may take to stand.
 const START_WAIT: Duration = Duration::from_secs(120);
+/// How long the trial of a box may take. It makes the namespaces and ends.
+const TRY_WAIT: Duration = Duration::from_secs(60);
 const MOST_BASE_BYTES: u64 = 256 << 20;
 /// Connections of one box to the door at a time.
 const MOST_WAYS: usize = 512;
@@ -354,7 +359,7 @@ impl Raised {
         for limit in [format!("MemoryMax={}M", limits.memory), "MemorySwapMax=0".to_string(), format!("TasksMax={}", limits.processes), format!("CPUQuota={}%", limits.cpus * 100)] {
             command.arg(format!("--property={limit}"));
         }
-        command.arg("--").arg(std::env::current_exe().map_err(|e| e.to_string())?).arg(own_jail::WORD).arg(&file).env("XDG_RUNTIME_DIR", run_folder());
+        command.arg("--").arg(maker_here()?).arg(own_jail::WORD).arg(&file).env("XDG_RUNTIME_DIR", run_folder());
         let (first, under) = stand(command).inspect_err(|_| drop(gone(name)))?;
         Ok(Raised { first, name: name.to_string(), own: own.to_path_buf(), socket, steps: std::cell::Cell::new(0), under })
     }
@@ -477,7 +482,7 @@ fn open_to_read(folders: &[PathBuf]) -> Result<(), String> {
     Ok(())
 }
 
-/// `azci __box-try`: whether this machine lets azci make a box.
+/// `azci __box-try`: see [`try_here`].
 pub const TRY: &str = "__box-try";
 
 /// Whether this machine can make the box of a native job, else why not. Without one it runs no native job.
@@ -495,12 +500,48 @@ pub fn possible(store: &Path) -> Result<(), NoBox> {
     }
     own_limits::slice().map_err(NoBox::Limits)?;
     let own = std::env::current_exe().map_err(|e| e.to_string())?;
-    let mut tried = Command::new(&own);
-    let said = tried.arg(TRY).stdin(Stdio::null()).output().map_err(|e| e.to_string())?;
-    if said.status.success() {
+    let ran = tried_by(&maker_here()?, TRY_WAIT)?;
+    if ran.went_well() {
         return Ok(());
     }
-    Err(NoBox::Closed { why: last_lines(&String::from_utf8_lossy(&said.stderr)), program: own })
+    let why = why_not(&ran);
+    Err(match own_box_program::maker(&own, Path::new(own_box_program::PROGRAM))? {
+        Maker::Itself | Maker::TheCopy => NoBox::Closed { why, program: own },
+        Maker::ItselfBesideAnother => NoBox::OtherCopy { why, program: own },
+        Maker::ItselfBesideAClosed => NoBox::NotNamed { why },
+    })
+}
+
+/// The program that makes the boxes here: this one, or the copy of it that root made for that.
+fn maker_here() -> Result<PathBuf, String> {
+    let (own, copy) = (std::env::current_exe().map_err(|e| e.to_string())?, Path::new(own_box_program::PROGRAM));
+    Ok(match own_box_program::maker(&own, copy)? {
+        Maker::TheCopy => copy.to_path_buf(),
+        Maker::Itself | Maker::ItselfBesideAnother | Maker::ItselfBesideAClosed => own,
+    })
+}
+
+/// `azci __box-try`: whether this machine lets azci make a box, by itself or by the copy that root made.
+pub fn try_here() -> Result<u8, String> {
+    let maker = maker_here()?;
+    if maker == std::env::current_exe().map_err(|e| e.to_string())? {
+        return own_jail::try_it();
+    }
+    let ran = tried_by(&maker, TRY_WAIT)?;
+    if ran.went_well() { Ok(0) } else { Err(why_not(&ran)) }
+}
+
+/// Lets the azci at `program` try whether it can make a box. One that hangs is ended after `time`.
+fn tried_by(program: &Path, time: Duration) -> Result<Ran, String> {
+    Run::new(Starts::file(program), [TRY], Env::ours(&[SYSTEM]), Time::AtMost(time)).run().map_err(|why| why.to_string())
+}
+
+/// Why a trial made no box: its own words, or how it ended when it did not come to them.
+fn why_not(ran: &Ran) -> String {
+    match ran.end {
+        End::Code(_) => last_lines(&ran.err.text()),
+        End::Signal(_) | End::OverTime(_) | End::Quiet(_) | End::TooMuch | End::Stopped | End::NotKnown(_) => format!("the trial of a box {}", ran.end),
+    }
 }
 
 // ---------------------------------------------------------------------------------------------------------------

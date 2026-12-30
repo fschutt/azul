@@ -146,10 +146,15 @@ impl Scope {
         Scope { kind: ScopeKind::Org, target: String::new() }
     }
 
-    /// A scope of `kind` that names `target` (cleared for the organization, trimmed for the rest).
+    /// A scope of `kind` that names `target` (cleared for the organization, trimmed for the rest). A repository is in small letters, as the stores have it:
+    /// `Alice/Shop` and `alice/shop` are one repository.
     #[must_use]
     pub fn of(kind: ScopeKind, target: &str) -> Scope {
-        let target = if kind.needs_target() { target.trim().to_string() } else { String::new() };
+        let target = match kind {
+            ScopeKind::Org => String::new(),
+            ScopeKind::Repo => target.trim().to_ascii_lowercase(),
+            ScopeKind::Env | ScopeKind::Runner => target.trim().to_string(),
+        };
         Scope { kind, target }
     }
 
@@ -248,6 +253,8 @@ pub enum StoreError {
     Older { known: u64, shown: u64 },
     /// The store shows no such secret, and this computer has seen one.
     Gone { known: u64 },
+    /// The value was saved for a repository in capital letters, and no job gets it: it can be read and deleted, and nothing else.
+    OldLetters,
     /// The active store is not deleted: another one is made active first.
     ActiveStore,
     /// The store that is always there is not deleted.
@@ -288,6 +295,7 @@ impl StoreError {
             StoreError::Conflict { current } => Words::new("azworkspace-kept-err-conflict").arg("version", current),
             StoreError::Older { known, shown } => Words::new("azworkspace-kept-err-older").arg("known", known).arg("shown", shown),
             StoreError::Gone { known } => Words::new("azworkspace-kept-err-gone").arg("known", known),
+            StoreError::OldLetters => Words::new("azworkspace-kept-err-letters"),
             StoreError::ActiveStore => Words::new("azworkspace-store-err-active"),
             StoreError::BuiltInStore => Words::new("azworkspace-store-err-built-in"),
             StoreError::BadName => Words::new("azworkspace-store-err-bad-name"),

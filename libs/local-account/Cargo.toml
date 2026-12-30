@@ -10,6 +10,11 @@ description = """
 """
 publish = false
 
+[features]
+# Enables the test that checks passwords with PAM of this computer (`pam_of_this_computer_answers`). It enters a wrong password, which the
+# system counts as a failed login. Off by default.
+real-pam-tests = []
+
 [dependencies]
 # A password is zeroed when it is dropped.
 zeroize = "1"

@@ -39,6 +39,10 @@ use crate::ctl::config::write_private;
 /// More than any entry of the test has, sealed: its two signatures are about 5 KB.
 pub const ENTRY_MOST: u64 = 64 * 1024;
 
+/// More than `newest.json` gets. What the client library wants to know of the last entry names the ones before it
+/// too: the last 256, and of the older ones a few. As text that is about 50 KB.
+const NEWEST_MOST: u64 = 256 * 1024;
+
 /// What an entry with this mark stands for.
 pub fn root_of(mark: u32) -> FilesRoot {
     let what = "azctl test native, what an entry stands for";
@@ -169,7 +173,7 @@ impl Newest {
         let log = folder.join(LOG);
         std::fs::create_dir_all(&log).map_err(|e| format!("{}: {e}", log.display()))?;
         let file = folder.join(NEWEST);
-        let stands = match bytes_of(&file, ENTRY_MOST) {
+        let stands = match bytes_of(&file, NEWEST_MOST) {
             Read::Known(bytes) => {
                 let stands = serde_json::from_slice(&bytes);
                 Some(stands.map_err(|e| format!("{}: {e}", file.display()))?)
@@ -211,12 +215,12 @@ impl Newest {
         Ok(())
     }
 
-    /// Keeps an entry that this device has made.
+    /// Keeps an entry that this device has made, as it was `written`.
     ///
     /// # Errors
     /// The disk.
-    pub fn keep(&self, entry: Named, bytes: &[u8]) -> Result<(), String> {
-        write_private(&self.file_of(entry), bytes).map_err(|e| format!("{e:#}"))
+    pub fn keep(&self, entry: Named, written: &[u8]) -> Result<(), String> {
+        write_private(&self.file_of(entry), written).map_err(|e| format!("{e:#}"))
     }
 
     /// An entry that this device has made; [`Read::NotThere`] for one of another device.
@@ -283,6 +287,7 @@ pub fn no_entry(why: &NotDone) -> Read<Vec<u8>> {
         NotDone::Refused(_) | NotDone::NoRightAnyMore => Read::NotKnown(Why::Refused),
         NotDone::NoNode(_)
         | NotDone::Later { .. }
+        | NotDone::NoAnswer(_)
         | NotDone::Unknown(_)
         | NotDone::NoMapYet
         | NotDone::Map(_)

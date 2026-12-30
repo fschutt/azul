@@ -23,8 +23,9 @@ fn the_history_and_the_objects_of_the_clone_are_told() {
     assert_eq!(subjects("/pulls/7/commits"), ["second"]);
     assert_eq!((status(&bed, "GET", "/commits?author=ada", Value::Null), status(&bed, "GET", "/commits?since=--output%3Dx", Value::Null)), (501, 422));
     // a day without a time begins at its beginning
-    let today = &crate::clock::iso_time(crate::clock::now_ms())[..10];
-    assert_eq!(subjects(&format!("/commits?sha=change&since={today}")).len(), 2);
+    let first: u64 = git(&bed.local.root, &["show", "-s", "--format=%ct", "main"]).parse().unwrap();
+    let day = &crate::clock::iso_time(first * 1000)[..10];
+    assert_eq!(subjects(&format!("/commits?sha=change&since={day}")).len(), 2);
     let sha = bed.local.facts.field("sha").unwrap().to_string();
     assert_eq!(bed.get(&format!("/commits/{sha}/pulls"))[0]["number"], 7);
     assert_eq!(bed.get("/commits/main/pulls"), json!([]));
@@ -108,6 +109,40 @@ fn a_job_is_told_of_no_branch_that_the_person_never_published() {
     // it was published since
     git(&work, &["update-ref", "refs/remotes/origin/offer", "offer"]);
     assert_eq!((status(&bed, "GET", "/commits/offer", Value::Null), status(&bed, "GET", &format!("/commits/{offer}"), Value::Null)), (200, 200));
+}
+
+/// A tag that the person made for themselves shows its files as a branch does, by the API and to a git of the job.
+#[test]
+fn a_job_is_told_of_no_tag_beside_the_branches_of_the_origin() {
+    let bed = bed("private-tag");
+    let work = bed.local.root.clone();
+    git(&work, &["update-ref", "refs/remotes/origin/main", "main"]);
+    git(&work, &["checkout", "-q", "-b", "offer", "main"]);
+    std::fs::write(work.join("offer.txt"), "the price for acme").unwrap();
+    git(&work, &["add", "."]);
+    git(&work, &["commit", "-q", "-m", "an offer"]);
+    git(&work, &["tag", "draft"]);
+    git(&work, &["tag", "-a", "-m", "for acme", "signed"]);
+    let object = git(&work, &["rev-parse", "refs/tags/signed"]);
+    let main = git(&work, &["rev-parse", "main"]);
+    git(&work, &["checkout", "-q", "main"]);
+    git(&work, &["branch", "-q", "-D", "offer"]);
+    let paths = ["draft", "refs/tags/draft", "signed"].map(|name| [format!("/commits/{name}"), format!("/contents/offer.txt?ref={name}"), format!("/compare/main...{name}")]).concat();
+    let paths: Vec<String> = paths.into_iter().chain(["/git/ref/tags/draft".to_string(), "/git/ref/tags/signed".to_string(), format!("/git/tags/{object}")]).collect();
+    let answers = || paths.iter().map(|path| status(&bed, "GET", path, Value::Null)).collect::<Vec<_>>();
+    assert!(answers().iter().all(|status| *status == 404), "{:?}", paths.iter().zip(answers()).collect::<Vec<_>>());
+    // the lists, and the refs that a git of the job is shown
+    let names = || bed.get("/tags").as_array().unwrap().iter().map(|one| one["name"].as_str().unwrap().to_string()).collect::<Vec<_>>();
+    assert_eq!(names(), ["v1/a"]);
+    assert_eq!(bed.local.objects("tags").into_iter().map(|(name, ..)| name).collect::<Vec<_>>(), ["v1/a"]);
+    // a tag of the history of the origin is told as before
+    assert_eq!((status(&bed, "GET", "/commits/v1/a", Value::Null), status(&bed, "GET", "/git/ref/tags/v1/a", Value::Null)), (200, 200));
+    // the name is free for the job, and means what the job made of it
+    assert_eq!(status(&bed, "POST", "/git/refs", json!({"ref": "refs/tags/draft", "sha": main})), 201);
+    assert_eq!((bed.get("/git/ref/tags/draft")["object"]["sha"].as_str(), names().contains(&"draft".to_string())), (Some(main.as_str()), true));
+    // it was published since
+    git(&work, &["update-ref", "refs/remotes/origin/offer", "signed^{commit}"]);
+    assert_eq!((status(&bed, "GET", "/commits/signed", Value::Null), status(&bed, "GET", &format!("/git/tags/{object}"), Value::Null)), (200, 200));
 }
 
 #[test]

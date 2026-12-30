@@ -4,16 +4,19 @@ mod common;
 
 use std::{sync::Arc, time::Duration};
 
-use azlin_client::{Anchors, Client, ClientSettings, Found, Limits, NoMap, NotDone};
+use azlin_client::{Anchors, Client, ClientSettings, Found, Limits, NoMap, NodeAt, NotDone};
 use azlin_cluster_map::fixture;
 use azlin_contract::native::Verb;
-use azlin_wire::ids::MapEpoch;
+use azlin_wire::{
+    ids::MapEpoch,
+    verbs::{MapBody, MapGetAnswer},
+};
 use azul_testroom::Room;
 use common::{
     bytes_of_folder,
     device::settings,
     seal::sealed,
-    storage::{Proving, Storage},
+    storage::{Fate, Proving, Storage},
     LIMITS, SPACE,
 };
 
@@ -73,6 +76,51 @@ async fn a_client_goes_on_without_any_node_of_its_settings() {
     let (id, bytes) = (pack.id(), pack.bytes().to_vec());
     client.store(SPACE, pack).await.unwrap();
     assert_eq!(client.pack(SPACE, id).await.unwrap(), Found::Here(bytes));
+    client.stop().await;
+}
+
+/// The program was given the address of a server, long ago. The server has moved since, and the map says
+/// where to. The old address does not hide the new one.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_server_that_has_moved_is_found_in_the_map() {
+    let storage = Storage::start(1);
+    let folder = Room::new("client");
+    let client = start(&storage, settings(&storage, &folder)).await;
+    client.ping().await.unwrap();
+    client.stop().await;
+
+    let old = NodeAt {
+        address: azul_testroom::closed_address(),
+        ..storage.nodes()[0]
+    };
+    let with_the_old_one = ClientSettings {
+        nodes: vec![old],
+        limits: Limits {
+            // For the old address.
+            connect: Duration::from_secs(2),
+            ..LIMITS
+        },
+        ..settings(&storage, &folder)
+    };
+    let client = start(&storage, with_the_old_one).await;
+    client.ping().await.unwrap();
+    client.stop().await;
+}
+
+/// A new device has no map yet, and the first node that it asks says "you have the newest one". That is
+/// no map, so the next node is asked.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_node_that_sends_no_map_is_not_the_last_one_asked() {
+    let storage = Storage::start(2);
+    let nothing_new = MapGetAnswer {
+        epoch: MapEpoch::FIRST,
+        body: MapBody::Same,
+    };
+    storage.state().fate(Verb::MapGet, Fate::says(nothing_new));
+    let folder = Room::new("client");
+    let client = start(&storage, settings(&storage, &folder)).await;
+    client.store(SPACE, sealed(SPACE, b"a file")).await.unwrap();
+    assert_eq!(storage.state().count(Verb::MapGet), 2);
     client.stop().await;
 }
 

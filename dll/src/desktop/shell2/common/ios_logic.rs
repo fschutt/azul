@@ -229,19 +229,6 @@ pub fn uti_query_for_descriptor(descriptor: &str) -> Option<UtiQuery> {
     Some(UtiQuery::Identifier(identifier))
 }
 
-/// Selects the primary pointer ID after `touchesBegan:`.
-///
-/// Follows W3C pointer semantics: the first finger becomes primary, later fingers do not take over
-/// if it lifts while others remain down, and a new primary is picked only when all fingers lift.
-#[must_use]
-pub fn primary_after_began(current: Option<u64>, fingers_before: usize, began: &[u64]) -> Option<u64> {
-    match current {
-        Some(_) => current,
-        None if fingers_before == 0 => began.first().copied(),
-        None => None,
-    }
-}
-
 /// What the frame path owes after a pass of `process_window_events`, at the weight the pass
 /// classified it (`ProcessEventResult`'s own ladder, lightest first).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -270,10 +257,6 @@ pub const fn frame_step(result: ProcessEventResult) -> FrameStep {
         | ProcessEventResult::ShouldRegenerateDomAllWindows => FrameStep::Regenerate,
     }
 }
-
-// Touch phase to mirrored mouse plan
-
-use crate::desktop::shell2::android_core::slop::{Lift, Move};
 
 /// UIKit gesture recognizer and scroll view thresholds (points/milliseconds) used by the shell.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -321,125 +304,6 @@ pub fn resolve_open_alias(url: &str) -> &str {
         SETTINGS_URL
     } else {
         url
-    }
-}
-
-/// The phase of a `UITouch` event, as `handle_touch` reads it (`touchesBegan:` ... `touchesCancelled:`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum TouchPhase {
-    /// `touchesBegan:withEvent:`
-    Began,
-    /// `touchesMoved:withEvent:`
-    Moved,
-    /// `touchesEnded:withEvent:`
-    Ended,
-    /// `touchesCancelled:withEvent:`: the system took the gesture over (a system alert, the notification
-    /// centre, an incoming call). UIResponder: "clean up any state"; it is no tap.
-    Cancelled,
-}
-
-/// Where the mirrored mouse's cursor goes.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub enum CursorPlan {
-    /// To the primary finger's position in this event.
-    Follow,
-    /// Where it is: a finger that is not the primary moved, or the primary is still inside the touch slop.
-    Stay,
-    /// Tap landing point (ignoring finger jitter before lift).
-    At((f32, f32)),
-    /// Out of the window at its last position: the gesture ended without a click.
-    Leave,
-}
-
-/// Where the engine's hit test is taken for the event.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum HitPlan {
-    /// At the cursor as this plan leaves it.
-    AtCursor,
-    /// Nowhere: the pointer left, no node is under it and the hover chain is cleared (what a mouse leaving the
-    /// window does on every desktop shell).
-    Nowhere,
-    /// The previous hit test stands (the pointer did not move).
-    Keep,
-}
-
-/// What a phase does to the mirrored mouse.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct MousePlan {
-    /// The left button: `Some(down)` to set it, `None` to leave it.
-    pub left_down: Option<bool>,
-    /// The cursor.
-    pub cursor: CursorPlan,
-    /// The hit test.
-    pub hit: HitPlan,
-    /// The pointer leaves once this event has been delivered: a finger that tapped is gone and leaves nothing
-    /// under it (touch has no hover), so the control it tapped must not keep its hover face. A pass of its own
-    /// follows the click: the leave and its restyle.
-    pub leaves_after: bool,
-}
-
-/// Computes the mirrored mouse update for a touch phase on the primary finger (`primary_in_set`).
-///
-/// Uses `TapSlop` decisions (`slop_move`, `lift`) so small finger jitter stays a tap at the
-/// landing point, pans do not trigger clicks, and cancelled touches leave the window cleanly.
-#[must_use]
-pub fn mouse_plan(
-    phase: TouchPhase,
-    primary_in_set: bool,
-    slop_move: Option<Move>,
-    lift: Option<Lift>,
-) -> MousePlan {
-    const NOTHING: MousePlan = MousePlan {
-        left_down: None,
-        cursor: CursorPlan::Stay,
-        hit: HitPlan::Keep,
-        leaves_after: false,
-    };
-    if !primary_in_set {
-        return NOTHING;
-    }
-    match phase {
-        TouchPhase::Began => MousePlan {
-            left_down: Some(true),
-            cursor: CursorPlan::Follow,
-            hit: HitPlan::AtCursor,
-            leaves_after: false,
-        },
-        TouchPhase::Moved => match slop_move {
-            Some(Move::Hold) => NOTHING,
-            _ => MousePlan {
-                left_down: None,
-                cursor: CursorPlan::Follow,
-                hit: HitPlan::AtCursor,
-                leaves_after: false,
-            },
-        },
-        TouchPhase::Ended => match lift {
-            Some(Lift::Pan) => MousePlan {
-                left_down: Some(false),
-                cursor: CursorPlan::Leave,
-                hit: HitPlan::Nowhere,
-                leaves_after: false,
-            },
-            Some(lift @ Lift::Click { at: Some(landed) }) => MousePlan {
-                left_down: Some(false),
-                cursor: CursorPlan::At(landed),
-                hit: HitPlan::AtCursor,
-                leaves_after: lift.is_a_finger_tap(),
-            },
-            Some(Lift::Click { at: None }) | None => MousePlan {
-                left_down: Some(false),
-                cursor: CursorPlan::Follow,
-                hit: HitPlan::AtCursor,
-                leaves_after: false,
-            },
-        },
-        TouchPhase::Cancelled => MousePlan {
-            left_down: Some(false),
-            cursor: CursorPlan::Leave,
-            hit: HitPlan::Nowhere,
-            leaves_after: false,
-        },
     }
 }
 

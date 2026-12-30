@@ -1054,7 +1054,7 @@ fn go(ws: &mut Ws, place: &Place) {
         Place::Alerts => ws.open_view(Section::Overview, View::Alerts),
         Place::Runners => ws.open_view(Section::Runners, View::Runners),
         Place::Programs(id) => ws.show_server(id, ServerTab::Programs),
-        Place::Mail | Place::Updates | Place::Fleet | Place::People | Place::Network(_) | Place::Backup | Place::Recovery(_) => {}
+        Place::Mail | Place::Updates | Place::Fleet | Place::People | Place::Network(_) | Place::Backup | Place::Recovery(_) | Place::OldKeys => {}
     }
 }
 

@@ -10,7 +10,9 @@ use azlin_seams::{
     AccountKind, ByteCount, ChainSeq, Hash48, MemberKind, PolicyEpoch, RestoreEpoch, Span,
 };
 
-use super::kit::{at, by, device, group, hash, key, keys, member, secret_hash, Kit};
+use super::kit::{
+    at, by, device, group, hash, key, keys, member, only_the_chain_moved, secret_hash, Kit,
+};
 use crate::apply::{apply, Actor, Admitted};
 use crate::devices::{DeviceState, EnrolledBy};
 use crate::effects::{
@@ -1423,10 +1425,7 @@ fn apply_app_op_changes_no_row_but_moves_the_chain() {
     let head = kit.state.head().expect("a head");
     assert_eq!(head.seq.get(), head_before.seq.get() + 1, "the chain moved");
     assert_ne!(head.hash, head_before.hash);
-    // Nothing else did.
-    let mut after = kit.state.clone();
-    after.tip = before.tip.clone();
-    assert_eq!(after, before);
+    only_the_chain_moved(&before, &kit.state);
 }
 
 #[test]

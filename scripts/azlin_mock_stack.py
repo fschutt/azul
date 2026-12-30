@@ -2668,17 +2668,19 @@ class TokenHandler(http.server.BaseHTTPRequestHandler):
 
     def answer(self, status, value):
         body = json.dumps(value).encode('utf-8')
+        # Read and logged, never required (as the token server does until the version
+        # minimum): the client's hello and the call's idempotency key. Every call goes into the
+        # log before its answer is sent: a test that has the answer asks `requests()` at once,
+        # and the call has to be in the list by then.
+        self.server.record({'method': self.command, 'path': self.path, 'status': status,
+                            'client': self.headers.get(azlin_contract.CLIENT_HEADER),
+                            'idempotency': self.headers.get(azlin_contract.IDEMPOTENCY_HEADER)})
         self.send_response(status)
         self.send_header('Content-Type', 'application/json')
         self.send_header('Cache-Control', 'no-store')
         self.send_header('Content-Length', str(len(body)))
         self.end_headers()
         self.wfile.write(body)
-        # Read and logged, never required (as the token server does until the version
-        # minimum): the client's hello and the call's idempotency key.
-        self.server.record({'method': self.command, 'path': self.path, 'status': status,
-                            'client': self.headers.get(azlin_contract.CLIENT_HEADER),
-                            'idempotency': self.headers.get(azlin_contract.IDEMPOTENCY_HEADER)})
 
     def raw_body(self):
         length = int(self.headers.get('Content-Length') or 0)
@@ -2696,29 +2698,29 @@ class TokenHandler(http.server.BaseHTTPRequestHandler):
 
     def html_page(self, status, text):
         body = text.encode('utf-8')
+        self.server.record({'method': self.command, 'path': self.path, 'status': status})
         self.send_response(status)
         self.send_header('Content-Type', 'text/html; charset=utf-8')
         self.send_header('Cache-Control', 'no-store')
         self.send_header('Content-Length', str(len(body)))
         self.end_headers()
         self.wfile.write(body)
-        self.server.record({'method': self.command, 'path': self.path, 'status': status})
 
     def redirect(self, location):
+        self.server.record({'method': self.command, 'path': self.path, 'status': 303})
         self.send_response(303)
         self.send_header('Location', location)
         self.send_header('Content-Length', '0')
         self.end_headers()
-        self.server.record({'method': self.command, 'path': self.path, 'status': 303})
 
     def fake_provider_route(self, state, path, query):
         """The fake providers' pages, the return pages and the bridge; whether it answered."""
         if self.command == 'GET' and path.startswith('_bridge/'):
             # The app cancels these before they load; a browser that gets here sees nothing.
+            self.server.record({'method': self.command, 'path': self.path, 'status': 204})
             self.send_response(204)
             self.send_header('Content-Length', '0')
             self.end_headers()
-            self.server.record({'method': self.command, 'path': self.path, 'status': 204})
             return True
         if self.command == 'GET' and path in ('return/ok', 'return/cancel', 'return/pending'):
             words = {'return/ok': 'Payment received. AzDrive adds your drive in a moment; you '
@@ -2846,12 +2848,12 @@ class TokenHandler(http.server.BaseHTTPRequestHandler):
                     'checkout %s</h1><p>POST JSON to /v1/checkout/%s/pay: {"card_number": '
                     '"4242 4242 4242 4242"} approves.</p>' % (segments[2], segments[2]))
             body = page.encode('utf-8')
+            self.server.record({'method': self.command, 'path': self.path, 'status': 200})
             self.send_response(200)
             self.send_header('Content-Type', 'text/html; charset=utf-8')
             self.send_header('Content-Length', str(len(body)))
             self.end_headers()
             self.wfile.write(body)
-            self.server.record({'method': self.command, 'path': self.path, 'status': 200})
             return
         if self.command == 'POST' and len(segments) == 4 and segments[:2] == ['v1', 'drives'] \
                 and segments[3] == 'credentials':

@@ -6,7 +6,7 @@ AzCtl shows the health of every disk and of the whole cluster. One check reads d
 
 ## How it works
 
-Every file is stored as six parts on six different disks. Any four rebuild it. A dead disk heals into the free space of the other disks, so nothing waits for a new disk. Until the heal finishes, the group is one piece closer to loss, and the alarm "No spare left" goes out when a group has had no spare piece for over an hour.
+Every file is stored as six parts on six different disks. Any four rebuild it. A dead disk heals into the free space of the other disks, so nothing waits for a new disk. Until the heal finishes, the group is one piece closer to loss, and the alarm "Data has no spare left" goes out when a group has had no spare piece for over an hour.
 
 A new disk is tested for three to four days (burn-in: writes, reads and self-tests) before it takes data. Each disk has a state: new, burn-in, in, draining or out.
 

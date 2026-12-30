@@ -734,6 +734,7 @@ azdrive-sync-trash-refused = { $count ->
        *[other] { $count } Dateien bleiben im Papierkorb: { $why }
     }
 azdrive-sync-trash-repository = git hält den Ordner für ein Repository, und dessen Einstellungen können Programme starten
+azdrive-sync-trash-other-folder = dieser Datenträger hat für den Namen ihres Ordners schon einen anderen Ordner
 azdrive-sync-trash-more = …und { $count } weitere
 azdrive-sync-auto-everything = Alles
 azdrive-sync-auto-new-under = Neue Dateien unter { $mb } MB
@@ -2774,6 +2775,7 @@ azdrive-git-tip-click = Klicken, um zu einem anderen Branch zu wechseln ({ $keys
 azdrive-git-tip-unreadable = Dieser Ordner liegt in einem git-Repository, das AzDrive nicht lesen kann: { $detail }
 azdrive-git-no-repository = Dieser Ordner liegt in keinem git-Repository.
 azdrive-git-none-synced = Dieser Ordner wird mit einem Laufwerk synchronisiert. Seine git-Einstellungen können deshalb von anderen stammen und ein Programm starten. AzDrive führt git hier nicht aus. /status zeigt den Branch und die Änderungen.
+azdrive-git-no-hooks = git läuft hier ohne Hooks, zum Beispiel pre-commit. Mit „Im Terminal öffnen“ laufen sie mit.
 azdrive-git-none-another-folder = Öffnen Sie den anderen Ordner zuerst mit /go und führen Sie git dann dort aus.
 azdrive-git-none-inside = In diesem Repository liegt ein weiteres, dessen eigene git-Einstellungen ein Programm starten können. AzDrive führt getippte git-Befehle hier nicht aus.
 azdrive-git-none-settings = AzDrive führt git hier nicht aus: { $why }

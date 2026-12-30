@@ -5,7 +5,7 @@ use std::{collections::BTreeMap, path::Path, sync::Arc};
 use crate::{
     place::{self, NoPlace, Place, LARGEST_NAME},
     read::{Fault, Folder, Is},
-    settings::Settings,
+    settings::{Setting, Settings},
 };
 
 /// The most bytes of the file with the packed refs.
@@ -116,8 +116,8 @@ impl Repository {
 
     /// The remotes that have an address, in the order of the settings. Of several addresses the first one counts, as for a fetch.
     pub fn remotes(&self) -> Vec<Remote> {
-        let first = |name: &str| self.settings.all("remote", Some(name), "url").into_iter().filter_map(|one| one.value.clone()).find(|address| !address.is_empty());
-        self.settings.parts("remote").into_iter().filter_map(|name| Some(Remote { name: name.to_string(), address: first(name)? })).collect()
+        let first = |all: Vec<&Setting>| all.into_iter().filter(|one| one.name == "url").filter_map(|one| one.value.clone()).find(|address| !address.is_empty());
+        self.settings.by_part("remote").into_iter().filter_map(|(name, all)| Some(Remote { name: name.to_string(), address: first(all)? })).collect()
     }
 
     /// The remote that a person means without a name: `origin`, else the first one.

@@ -78,6 +78,7 @@ fn each_tab_fetches_what_it_shows() {
 
 #[test]
 fn the_compute_fields_become_azctl_flags_and_bad_ones_are_refused() {
+    let _words = crate::l10n::in_english();
     let mut forms = Forms::default();
     let a = compute_args(&forms).expect("the defaults");
     let pairs: Vec<(String, String)> = a.chunks(2).map(|c| (c[0].clone(), c[1].clone())).collect();
@@ -102,6 +103,7 @@ fn the_compute_fields_become_azctl_flags_and_bad_ones_are_refused() {
 /// fields start empty and a flag goes only for a field the person typed.
 #[test]
 fn a1_11_a_ladder_parameter_is_sent_only_when_typed() {
+    let _words = crate::l10n::in_english();
     let ladder = ["--floor-fill", "--floor-margin", "--cost-per-tb", "--undercut", "--endings"];
     let mut forms = Forms::default();
     for f in [
@@ -135,6 +137,7 @@ fn a1_11_a_ladder_parameter_is_sent_only_when_typed() {
 
 #[test]
 fn applying_a_draft_and_scheduling_a_change_are_planned_first() {
+    let _words = crate::l10n::in_english();
     let r = crate::actions::prices_apply("default", "").expect("a plan");
     assert_eq!(r.plan_args(), ["prices", "apply", "default", "--dry-run"]);
     assert_eq!(r.label(), "prices apply");

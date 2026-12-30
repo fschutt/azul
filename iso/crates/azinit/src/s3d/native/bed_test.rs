@@ -43,7 +43,7 @@ use futures::Stream;
 use tokio::sync::mpsc;
 
 use super::account::{Account, Around, Home, Move};
-use super::between::{After, Behind, Body, Broke, Gone, Link, Out, Start, EXPORTER_BYTES};
+use super::between::{After, Behind, Body, Broke, ExporterValue, Gone, Link, Out, Start};
 use super::credential::Judge;
 use super::names::{Bucket, Place, Shelf};
 use super::room::Used;
@@ -279,10 +279,11 @@ impl Store for Arc<Desk> {
         match around.accounts.get(bucket.as_str()) {
             None => Read::NotThere,
             Some(row) => {
+                let held = around.frozen.get(bucket.as_str()).copied();
                 let beside = Around {
                     home: Home::Here,
                     moves: Move::No,
-                    frozen_at: around.frozen.get(bucket.as_str()).copied(),
+                    frozen_at: held.map(ByteSize::new),
                 };
                 Read::Known(Account::of(row, beside, LeaderTime::from_secs(around.now)))
             }
@@ -320,7 +321,7 @@ impl Store for Arc<Desk> {
         Ok(())
     }
 
-    fn charge(&self, _bucket: &Bucket, _bytes: usize) {}
+    fn charge(&self, _bucket: &Bucket, _bytes: ByteSize) {}
 
     async fn turn(&self, _bucket: &Bucket, _way: Way) -> Option<Turn> {
         let mut around = Desk::around(self);
@@ -553,11 +554,11 @@ impl Person {
     }
 
     /// The body of `hello` of an app on the connection with this exporter.
-    pub(crate) fn shows(&self, exporter: [u8; EXPORTER_BYTES]) -> HelloBody {
+    pub(crate) fn shows(&self, exporter: ExporterValue) -> HelloBody {
         self.shows_as(HelloFrom::App(self.member), exporter)
     }
 
-    pub(crate) fn shows_as(&self, from: HelloFrom, exporter: [u8; EXPORTER_BYTES]) -> HelloBody {
+    pub(crate) fn shows_as(&self, from: HelloFrom, exporter: ExporterValue) -> HelloBody {
         let exporter = Exporter::from_bytes(exporter);
         let proof =
             sign_hello_proof(&from, &self.account, &exporter, &self.key, &mut Random).unwrap();
@@ -691,8 +692,8 @@ impl Bed {
     }
 
     /// Somebody new on a connection of his own.
-    pub(crate) fn stranger(&self) -> (Guest, [u8; EXPORTER_BYTES]) {
-        let mut exporter = [0; EXPORTER_BYTES];
+    pub(crate) fn stranger(&self) -> (Guest, ExporterValue) {
+        let mut exporter: ExporterValue = [0; 64];
         azlin_proto::random_bytes(&mut exporter);
         (self.verbs.enter(Link { exporter }), exporter)
     }

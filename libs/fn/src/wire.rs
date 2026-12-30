@@ -4,9 +4,7 @@
 use std::{
     collections::BTreeMap,
     io::{self, Read, Write},
-    panic,
     process::exit,
-    sync::{Arc, Mutex, MutexGuard, PoisonError},
 };
 
 use serde_json::{json, Map, Value};
@@ -23,7 +21,7 @@ static TEXT: &str = "text/plain; charset=utf-8";
 ///
 /// A webhook answers with `null` (status 204), a status, a text, or `{ "status": 200, "type": "text/html", "body": "..." }`.
 ///
-/// A panic is a line in the log with its place, and the call has failed.
+/// A panic ends the program: its sentence and its place are in the log, and the call has failed.
 pub fn serve(handler: impl FnOnce(&Call) -> Result<Value, Wrong>) {
     let out = match own_output() {
         Ok(out) => out,
@@ -32,9 +30,7 @@ pub fn serve(handler: impl FnOnce(&Call) -> Result<Value, Wrong>) {
             exit(1);
         }
     };
-    let answers = Arc::new(Mutex::new(Answers { out, stand: Stand::NoCall }));
-    note_panics(&answers);
-    match serve_on(&mut io::stdin().lock(), &answers, handler) {
+    match serve_on(&mut io::stdin().lock(), &mut Answers { out }, handler) {
         Ok(()) => {}
         // The runner has no call for this program any more.
         Err(error) if error.kind() == io::ErrorKind::UnexpectedEof => exit(0),
@@ -45,18 +41,9 @@ pub fn serve(handler: impl FnOnce(&Call) -> Result<Value, Wrong>) {
     }
 }
 
-/// Whether the call has its answer.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Stand {
-    NoCall,
-    Called,
-    Answered,
-}
-
 /// The way back to the runner.
 struct Answers {
-    out: Box<dyn Write + Send>,
-    stand: Stand,
+    out: Box<dyn Write>,
 }
 
 impl Answers {
@@ -71,35 +58,12 @@ impl Answers {
     }
 
     fn json(&mut self, kind: u8, value: &Value) -> io::Result<()> {
-        self.stand = Stand::Answered;
         self.frame(kind, value.to_string().as_bytes())
     }
 
-    fn failed(&mut self, message: &str, place: &str) -> io::Result<()> {
-        self.json(b'E', &json!({ "message": message.chars().take(2000).collect::<String>(), "where": place }))
+    fn failed(&mut self, message: &str) -> io::Result<()> {
+        self.json(b'E', &json!({ "message": message.chars().take(2000).collect::<String>(), "where": "" }))
     }
-}
-
-fn locked(answers: &Mutex<Answers>) -> MutexGuard<'_, Answers> {
-    answers.lock().unwrap_or_else(PoisonError::into_inner)
-}
-
-/// A panic of the code of the site ends the program at once: its sentence goes to the runner before that.
-fn note_panics(answers: &Arc<Mutex<Answers>>) {
-    let answers = Arc::clone(answers);
-    let usual = panic::take_hook();
-    panic::set_hook(Box::new(move |info| {
-        // The lock is held only while a frame is written, and no code of the site runs then.
-        if let Ok(mut answers) = answers.try_lock() {
-            if answers.stand == Stand::Called {
-                let payload = info.payload();
-                let text = payload.downcast_ref::<&str>().map(|text| (*text).to_string()).or_else(|| payload.downcast_ref::<String>().cloned()).unwrap_or_default();
-                // drop: the runner that would hear of it is gone
-                let _ = answers.failed(&format!("panic: {text}"), &info.location().map(ToString::to_string).unwrap_or_default());
-            }
-        }
-        usual(info);
-    }));
 }
 
 fn take(from: &mut dyn Read, kind: u8) -> io::Result<Vec<u8>> {
@@ -119,29 +83,24 @@ fn read_json(from: &mut dyn Read, kind: u8) -> io::Result<Value> {
     Ok(serde_json::from_slice(&take(from, kind)?)?)
 }
 
-fn serve_on(from: &mut dyn Read, answers: &Mutex<Answers>, handler: impl FnOnce(&Call) -> Result<Value, Wrong>) -> io::Result<()> {
+fn serve_on(from: &mut dyn Read, answers: &mut Answers, handler: impl FnOnce(&Call) -> Result<Value, Wrong>) -> io::Result<()> {
     let init = read_json(from, b'I')?;
-    {
-        let mut answers = locked(answers);
-        answers.out.write_all(MAGIC)?;
-        answers.frame(b'R', b"")?;
-    }
+    answers.out.write_all(MAGIC)?;
+    answers.frame(b'R', b"")?;
     let mut request = read_json(from, b'C')?;
     let body = if request.get("hook").is_some() { Some(take(from, b'B')?) } else { None };
     let call = call_of(&init, &mut request, body);
-    locked(answers).stand = Stand::Called;
     let result = handler(&call).and_then(|value| {
         let answer = if call.hook.is_some() { to_a_webhook(value) } else { fields_of(value).map(|fields| (fields, None)) };
         answer.map_err(Failed)
     });
-    let mut answers = locked(answers);
     match result {
         Ok((answer, body)) => {
             answers.json(b'A', &answer)?;
             body.map_or(Ok(()), |body| answers.frame(b'B', body.as_bytes()))
         }
         Err(Refused(sentence)) => answers.json(b'N', &json!({ "message": sentence })),
-        Err(Failed(why)) => answers.failed(&why, ""),
+        Err(Failed(why)) => answers.failed(&why),
     }
 }
 
@@ -209,7 +168,7 @@ fn parts_of(fields: &Map<String, Value>) -> Result<(u64, String, String), String
 /// The output for the frames alone. What the site prints with `println!` goes to the log from here on, like what it prints with `eprintln!`: on the output of
 /// the frames one word of it would spoil the answer.
 #[cfg(target_os = "wasi")]
-fn own_output() -> io::Result<Box<dyn Write + Send>> {
+fn own_output() -> io::Result<Box<dyn Write>> {
     use std::{fs::File, os::fd::FromRawFd};
 
     use crate::network::system::{copy_of, put_in_place_of};
@@ -222,7 +181,7 @@ fn own_output() -> io::Result<Box<dyn Write + Send>> {
 
 /// A program that runs on the computer of its author, for a try without a server.
 #[cfg(not(target_os = "wasi"))]
-fn own_output() -> io::Result<Box<dyn Write + Send>> {
+fn own_output() -> io::Result<Box<dyn Write>> {
     Ok(Box::new(io::stdout()))
 }
 

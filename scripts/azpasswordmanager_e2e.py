@@ -36,6 +36,8 @@ import time
 import urllib.error
 import urllib.request
 
+import debug_key
+
 # The user's shared Azlin config (~/.azlin/config.json) stays out of the test: the app
 # reads and writes one of its own (scripts/azlin_e2e.py does the same for the others).
 if not os.environ.get("AZLIN_CONFIG"):
@@ -111,7 +113,7 @@ class App:
         self.out_path = os.path.join(logs, "azpasswordmanager-%d.stdout" % run)
         self.err_path = os.path.join(logs, "azpasswordmanager-%d.stderr" % run)
         env = dict(os.environ)
-        env.update({"AZ_BACKEND": "headless", "AZ_DEBUG": str(port)})
+        env.update({"AZ_BACKEND": "headless", **debug_key.env(port)})
         self.process = subprocess.Popen(
             [binary, "--data-dir", data, "--size", "1200x760", "--language", "en"] + list(extra), env=env,
             stdin=subprocess.DEVNULL,
@@ -133,7 +135,7 @@ class App:
             "http://127.0.0.1:%d/" % self.port,
             data=json.dumps(body).encode("utf-8"), method="POST",
         )
-        with urllib.request.urlopen(request, timeout=15) as response:
+        with debug_key.urlopen(request, timeout=15) as response:
             return json.loads(response.read().decode("utf-8") or "{}")
 
     def must(self, op, **params):

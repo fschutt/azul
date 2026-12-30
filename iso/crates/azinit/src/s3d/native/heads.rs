@@ -5,6 +5,7 @@
 //! of them hears `conflict` and builds its change once more on the head of the other.
 
 use azlin_proto::raft::ObjectMeta;
+use azlin_proto::units::ByteSize;
 use azlin_seams::RestoreEpoch;
 use azlin_sync_node::HeadValue;
 use azlin_wire::bad::Bad;
@@ -132,7 +133,8 @@ impl<S: Store> Inner<S> {
             (Expected::Never | Expected::Head { .. }, _) => return Err(other_head(&there)),
         };
         let length = bytes.len() as u64;
-        self.fits(&entered.bucket, room, length).await?;
+        let size = ByteSize::new(length);
+        self.fits(&entered.bucket, room, size).await?;
         let turn = self.store.turn(&entered.bucket, Way::In).await;
         let _turn = turn.ok_or(Refused::Busy)?;
         let value = HeadValue::new(bytes);
@@ -149,7 +151,7 @@ impl<S: Store> Inner<S> {
             Err(NodeError::QuotaExceeded) => return Err(self.full(&entered.bucket, room).await),
             Err(why) => return Err(Refused::by_store(&why, "writing a head")),
         };
-        self.store.charge(&entered.bucket, value.as_bytes().len());
+        self.store.charge(&entered.bucket, size);
         let version = match self.commit(&written, &place, &mark, &only_if).await {
             Ok(Verdict::Counts(version)) => version,
             // another device was faster

@@ -47,7 +47,7 @@ use crate::{
     location::Folder,
     mesh::settings::{self, Settings, Stream},
     shell::{self, Shell},
-    step_class::{self, Class, Context, PathState},
+    step_class::{self, Class, Context, InScript, PathState},
 };
 
 /// How long the log of a passed job stays, in minutes, when `ci.toml` says nothing.
@@ -135,9 +135,8 @@ impl Policy {
 pub fn class_of(command: &str) -> Option<Class> {
     let functions = step_class::functions_of(command);
     let path_state = |_: &str| PathState::Missing;
-    let read_text = |_: &str| None;
-    let earlier: Vec<(usize, String, Option<Class>)> = Vec::new();
-    let cx = Context { path_state: &path_state, read_text: &read_text, earlier: &earlier, functions: &functions, artifacts: false, checkout: false };
+    let programs_in = |_: &str, _: &str| InScript::NotThere;
+    let cx = Context { path_state: &path_state, programs_in: &programs_in, earlier: &|_| None, functions: &functions, artifacts: false, checkout: false };
     let mut highest: Option<Class> = None;
     for command in shell::commands(command, Shell::Bash) {
         if let Some(judgement) = step_class::judge(&command, &cx) {

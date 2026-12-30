@@ -674,15 +674,7 @@ fn name_sign(view: &CallView, t: &TileView, small: bool, part: f32, bottom: f32)
     if view.call.pinned == Some(t.tile.key) && !t.me {
         row.add_child(glyph("push_pin", if small { 13 } else { 16 }, ""));
     }
-    row.with_child(
-        Dom::create_span_with_text(ui::tile_name(t).as_str()).with_css(
-            format!(
-                "font-size: {}rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0px;",
-                if small { 0.8125 } else { 1.0 }
-            )
-            .as_str(),
-        ),
-    )
+    row.with_child(ui::name_line(&ui::tile_name(t), if small { "font-size: 0.8125rem;" } else { "font-size: 1rem;" }))
 }
 
 /// The size of the round face in a tile of `r`.
@@ -993,10 +985,11 @@ fn reactions(view: &CallView, window: &Window, geometry: &Geometry) -> Dom {
                 )
                 .with_accessibility_name(AzString::from(format!("{who}: {}", t(reaction.name)).as_str()))
                 .with_child(glyph(reaction.icon, 32, &format!("color: {};", reaction.colour)))
-                .with_child(ui::text(
-                    &who,
-                    "font-size: 0.875rem; max-width: 220px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; color: #eceef0;",
-                )),
+                .with_child(
+                    Dom::create_div()
+                        .with_css("display: flex; flex-direction: row; max-width: 220px; min-width: 0px;")
+                        .with_child(ui::name_line(&who, "font-size: 0.875rem; color: #eceef0;")),
+                ),
         );
     }
     column
@@ -1274,9 +1267,6 @@ fn details(view: &CallView, data: &RefAny, actions: &Actions, window: &Window) -
             .with_child(glyph(icon, 18, &format!("color: {QUIET}; width: 20px;")))
             .with_child(ui::text(words, "font-size: 0.875rem; flex-grow: 1; min-width: 0px;"))
     };
-    if !view.call.words.is_empty() {
-        rows.push(fact("verified_user", &t_args("azmeet-direct-words", &[("words", Arg::from(view.call.words.as_str()))])));
-    }
     rows.push(fact("lock", &t("azmeet-chat-encrypted")));
     if view.people.len() > 1 {
         rows.push(fact(

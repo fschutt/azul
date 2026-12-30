@@ -41,9 +41,12 @@ const MAX_KEYS_PER_MEMBER: usize = 16;
 /// The most bytes of the secrets of one job, packed: they travel behind the envelope of the job.
 pub const MAX_SEALED: usize = 256 << 10;
 
-/// What the signature of the machine covers.
+/// What the signature of the machine covers. Both machines write this text for themselves, and they can have two builds: the map of the one with the window
+/// keeps the order of the writing, so the names are sorted here.
 fn statement(machine: &str, sender: &str, nonce: &str, public: &KemPublic) -> Vec<u8> {
-    json!({"v": 1, "machine": machine, "sender": sender, "nonce": nonce, "suite": public.suite.0, "key": hex(&public.bytes)}).to_string().into_bytes()
+    let mut said = json!({"v": 1, "machine": machine, "sender": sender, "nonce": nonce, "suite": public.suite.0, "key": hex(&public.bytes)});
+    said.sort_all_objects();
+    said.to_string().into_bytes()
 }
 
 /// What the sealed bytes are bound to.

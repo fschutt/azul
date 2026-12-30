@@ -7769,14 +7769,14 @@
             },
             "AzCalendar": {
                 "card": [
-                    "A native calendar with day, week, month, and schedule views, repeating events, reminders, and .ics import/export."
+                    "A native calendar with day, week, month, and timeline views, repeating events, reminders, and .ics import/export."
                 ],
                 "web": "https://calendar.azlin.io",
                 "description": [
                     "AzCalendar is a fast desktop and mobile calendar storing events locally.",
                     "Create AzMeet video meeting links with one click directly from any event.",
                     "",
-                    "- Day, Work Week, Week, Month, Schedule View, and List views.",
+                    "- Day, Work Week, Week, Month, Timeline, and List views.",
                     "- Click or drag across time slots to create events, and zoom the hourly grid.",
                     "- Full event editor with location, all-day toggle, recurrence, reminders, attendees, and notes.",
                     "- Update either a single occurrence or an entire repeating series.",
@@ -7790,7 +7790,7 @@
                     {
                         "title": "Week view at a glance",
                         "text": [
-                            "Switch between Day, Work Week, Week, Month, Schedule, and List views. Click or drag on the grid to add an event."
+                            "Switch between Day, Work Week, Week, Month, Timeline, and List views. Click or drag on the grid to add an event."
                         ],
                         "shots": [
                             {
@@ -7848,7 +7848,7 @@
                 "docs": [
                     "## Exploring your schedule",
                     "",
-                    "AzCalendar opens on your current week. Switch between Day, Work Week, Week, Month, Schedule View, and List view from the View tab or keyboard shortcuts. Hold Ctrl and scroll or pinch in Day and Week views to zoom the hourly grid; zoom levels are saved automatically.",
+                    "AzCalendar opens on your current week. Switch between Day, Work Week, Week, Month, Timeline, and List view from the View tab or keyboard shortcuts. Hold Ctrl and scroll or pinch in Day and Week views to zoom the hourly grid; zoom levels are saved automatically.",
                     "",
                     "<!-- shot:desktop:week -->",
                     "",
@@ -7952,12 +7952,12 @@
                             {
                                 "scene": "start",
                                 "device": "mobile",
-                                "alt": "AzMeet start screen on a phone showing New meeting, Join, and room list."
+                                "alt": "AzMeet start page on a phone showing New meeting, a field for a code or a link, and the next meetings."
                             },
                             {
                                 "scene": "start",
                                 "device": "desktop",
-                                "alt": "AzMeet start screen with New meeting, Chat room, Schedule, Join, and rooms."
+                                "alt": "AzMeet start page with New meeting, a field for a code or a link, the next meetings, and the rooms."
                             }
                         ]
                     },
@@ -8001,7 +8001,7 @@
                             {
                                 "scene": "settings",
                                 "device": "desktop",
-                                "alt": "Audio and Video settings page showing camera picker, mirror toggle, and quality options."
+                                "alt": "Audio & Video settings page showing camera picker, mirror toggle, and quality options."
                             }
                         ]
                     },
@@ -8381,7 +8381,7 @@
                     "",
                     "<!-- shot:desktop:merge -->",
                     "",
-                    "Compare matching cards side by side, pick which field values to keep, combine notes with Keep both notes, or click Not a duplicate to dismiss false matches.",
+                    "Compare matching cards side by side, pick which field values to keep, combine notes with Keep both notes, or click No duplicate to dismiss false matches.",
                     "",
                     "## Keyboard shortcuts",
                     "",
@@ -8496,7 +8496,7 @@
                 "docs": [
                     "## Adding tasks in plain language",
                     "",
-                    "Click Add a task and type natural English or German phrases such as \"Pay rent tomorrow 9am #home !high\". AzTasks highlights dates, times, repeat rules, #tags, lists, and priorities (!low, !medium, !high, or ! to flag) as chips below the field. Click any chip to revert it to plain text.",
+                    "Click Add task and type natural English or German phrases such as \"Pay rent tomorrow 9am #home !high\". AzTasks highlights dates, times, repeat rules, #tags, lists, and priorities (!low, !medium, !high, or ! to flag) as chips below the field. Click any chip to revert it to plain text.",
                     "",
                     "<!-- shot:desktop:sentence -->",
                     "",
@@ -8924,7 +8924,7 @@
                     "",
                     "<!-- shot:mobile:touchpad -->",
                     "",
-                    "Paired devices reconnect automatically on launch. Choose Try it without a Mac on the welcome screen to explore every view in offline demo mode.",
+                    "Paired devices reconnect automatically on launch. Choose Try without Mac on the welcome screen to explore every view in offline demo mode.",
                     "",
                     "## Panning, zooming, and pages",
                     "",
@@ -8940,7 +8940,7 @@
                     "",
                     "## Notifications and unpairing",
                     "",
-                    "AzCompanion uses a dark palette and haptic feedback when an agent finishes. Check Settings to inspect the connection log or tap Forget this Mac to unpair."
+                    "AzCompanion uses a dark palette and haptic feedback when an agent finishes. Check Settings to inspect the connection log or tap Forget Mac to unpair."
                 ],
                 "changelog": [
                     {
@@ -10607,16 +10607,16 @@
                 "docs": [
                     "## Guides",
                     "",
-                    "- [First steps](/apps/workspace/docs/first-steps): The start page with its Set up list, the dashboard and the sidebar.",
+                    "- [First steps](/apps/workspace/docs/first-steps): The start page with its next steps, the dashboard and the sidebar.",
                     "- [First start](/apps/workspace/docs/first-start): Sign in, answer the 13 pages of the first setup and get a working mail address.",
                     "- [Install and update the Azlin apps](/apps/workspace/docs/install-apps): Pick apps, channel and folder, then update, revert or uninstall.",
-                    "- [Add a server](/apps/workspace/docs/add-a-server): Add a server with an SSH key, confirm its code, read its health and upgrade the mail server.",
-                    "- [Connect your domain](/apps/workspace/docs/connect-your-domain): Add the DNS lines for mail, let Cloudflare keep the DNS, get the certificate.",
+                    "- [Add a server](/apps/workspace/docs/add-a-server): Add a server with an SSH key, confirm its fingerprint, read its health and upgrade the mail server.",
+                    "- [Connect your domain](/apps/workspace/docs/connect-your-domain): Add the DNS records for mail, let Cloudflare keep the DNS, get the certificate.",
                     "- [Set up mail](/apps/workspace/docs/set-up-mail): Install the mail server, make mailboxes and read the health of mail.",
-                    "- [Send mail reliably](/apps/workspace/docs/send-mail-reliably): Open port 25 with your server company or send through a relay.",
+                    "- [Send mail reliably](/apps/workspace/docs/send-mail-reliably): Open port 25 with your provider or send through a relay.",
                     "- [People and groups](/apps/workspace/docs/people-and-groups): Roles, departments, teams, projects, group rules and removing a person.",
-                    "- [CI runners](/apps/workspace/docs/ci-runners): Add runner machines, secret names, agents and confidential compute.",
-                    "- [Publish a page](/apps/workspace/docs/publish-a-page): Serve a page from your own Pages VMs or a share link, with versions and rollback.",
+                    "- [CI runners](/apps/workspace/docs/ci-runners): Add runner machines and say what runs they take, which secrets they get and who may send runs.",
+                    "- [Publish a page](/apps/workspace/docs/publish-a-page): Serve a page from your own servers, with versions and rollback.",
                     "- [Mail to your storage](/apps/workspace/docs/mail-to-storage): Copy mail to your team drive and choose what happens to the server copy.",
                     "",
                     "## Signing in",
@@ -10651,7 +10651,7 @@
                     "",
                     "## Setting up company mail",
                     "",
-                    "The mail wizard walks through configuration step by step using a left chapter rail. Stop for now saves progress so you can resume where you left off. Where an external SMTP relay is configured, remember that the relay sees outgoing messages in transit.",
+                    "The mail wizard walks through configuration step by step using a left chapter rail. Pause setup saves progress so you can resume where you left off. Where an external SMTP relay is configured, remember that the relay sees outgoing messages in transit.",
                     "",
                     "<!-- shot:desktop:first-setup -->",
                     "",
@@ -10669,7 +10669,7 @@
                     "",
                     "## Runners and CI secrets",
                     "",
-                    "The Runners page lists CI machines alongside their allowed scopes, secret access policies (secret names only; values stay hidden), and confidential compute settings.",
+                    "The CI page lists the runners alongside their allowed scopes, secret access policies (secret names only; values stay hidden), and confidential computing settings.",
                     "",
                     "<!-- shot:desktop:runners -->",
                     "",
@@ -10806,19 +10806,19 @@
                     {
                         "title": "Channels, direct messages and groups",
                         "text": [
-                            "Conversations are listed in three sections: Requests, Channels and Direct messages. Each shows how many messages you have not read.",
-                            "On a phone the list is a rail that opens as a drawer."
+                            "A team has text channels and voice channels. Requests, direct messages and the channels outside a team are listed together. A number beside a conversation says how many messages you have not read.",
+                            "On a phone the list opens as a drawer."
                         ],
                         "shots": [
                             {
                                 "scene": "conversation",
                                 "device": "mobile",
-                                "alt": "The channel general on a phone: the messages with reactions, a thread line and a file, the narrow rail of conversations and the composer at the foot."
+                                "alt": "The channel general on a phone: messages with reactions, a voice message, a call to join and the field to write in at the foot."
                             },
                             {
                                 "scene": "conversation",
                                 "device": "desktop",
-                                "alt": "The channel general with the conversations at the side in three sections, the messages with reactions, a thread line and a file, and the composer at the foot."
+                                "alt": "The teams at the edge, the channels of a team with its voice channels, the channel general with a voice message and a picture, and the people at the right."
                             }
                         ]
                     },
@@ -10831,26 +10831,26 @@
                             {
                                 "scene": "thread",
                                 "device": "mobile",
-                                "alt": "A thread on a phone in a pane at the foot: the question, the first answer and the field to answer in."
+                                "alt": "A thread on a phone: the question, its answers and the field to answer in."
                             },
                             {
                                 "scene": "thread",
                                 "device": "desktop",
-                                "alt": "A thread beside the list: the question at the top, its three answers under it and the field to answer in."
+                                "alt": "A thread beside the messages: the question at the top, its three answers under it and the field to answer in."
                             }
                         ]
                     },
                     {
                         "title": "People and invite links",
                         "text": [
-                            "People lists everyone in a conversation, with the invite link and a button to copy it.",
+                            "People lists everyone in a conversation. Invite people shows the invite link, with a button to copy it.",
                             "The link holds the key of the conversation. Share it only with the people you want in."
                         ],
                         "shots": [
                             {
                                 "scene": "people",
                                 "device": "desktop",
-                                "alt": "The people of a channel with their initials, the invite link with the button Copy link and the button Leave conversation."
+                                "alt": "The invite link of a team with the button Copy link."
                             }
                         ]
                     },
@@ -10864,7 +10864,7 @@
                             {
                                 "scene": "storage",
                                 "device": "desktop",
-                                "alt": "The page Storage and backup: the switch for the backup, what waits, and the buttons Copy the key, Back up now and Restore from the drive."
+                                "alt": "The page Storage and backup: the switch for the backup, what waits, and the buttons Copy key, Back up now and Restore from drive."
                             }
                         ]
                     }
@@ -10872,11 +10872,11 @@
                 "docs": [
                     "## Starting a conversation",
                     "",
-                    "Click New conversation to create a topic Channel (open to anyone with its invite link), a 1-on-1 Direct message, or a small Group.",
+                    "Click New message and pick one person or several to write to. Click Create team for a team: everyone with its invite link can join. The menu of a team has Create channel and Create voice channel.",
                     "",
                     "## Joining by link",
                     "",
-                    "Click Join by link and paste an invite link. Because the link contains the conversation's encryption key, share it only with intended members. Open People inside a conversation to copy its link.",
+                    "Click Join by link and paste an invite link. Because the link contains the conversation's encryption key, share it only with intended members. Click Invite people in a conversation or in the menu of a team, then Copy link.",
                     "",
                     "## Messages and threads",
                     "",
@@ -190421,9 +190421,11 @@
                                 "require_key": {
                                     "type": "bool",
                                     "doc": [
-                                        "Whether the debug server answers only requests that carry a key made for this run (default: false).",
-                                        "The key is in the address `RemoteControlConfig::running_address` returns; the first visit to that",
-                                        "address hands it to the browser as a cookie. A `debug_port` of 0 asks for a free port."
+                                        "Whether the app itself opens the page of its debug server for the person who uses it (default: false).",
+                                        "Such an app asks `RemoteControlConfig::running_address` for a link when the page is opened, and the",
+                                        "server treats the tests of a project as written by somebody else. A `debug_port` of 0 asks for a",
+                                        "free port. Every debug server answers only requests that carry the key of its run, whatever this says:",
+                                        "the first visit with a link hands a browser the key as a cookie, a script gives the key in `AZ_DEBUG_KEY`."
                                     ]
                                 }
                             }
@@ -190431,8 +190433,9 @@
                         "functions": {
                             "running_address": {
                                 "doc": [
-                                    "`http://127.0.0.1:<port>/` of the running debug server, with `?key=<key>` when the app's config",
-                                    "asked for a key (`RemoteControlConfig::require_key`); `None` when no debug server runs."
+                                    "A link to the running debug server, `http://127.0.0.1:<port>/?enter=<word>`; `None` when no debug server",
+                                    "runs. Each call makes a new one: it works once, and for one minute, so ask for it when the person opens",
+                                    "or copies it."
                                 ],
                                 "fn_args": [],
                                 "returns": {
@@ -290792,6 +290795,79 @@
                                     ]
                                 },
                                 "fn_body": "object.ticket()"
+                            },
+                            "relay_ticket": {
+                                "doc": [
+                                    "Dialing string with this endpoint's id and its relay, without its IP addresses. Empty when not bound, and while the endpoint has no relay. Who connects can still see the IP addresses, unless the endpoint is `relay_only`."
+                                ],
+                                "fn_args": [
+                                    {
+                                        "self": "ref"
+                                    }
+                                ],
+                                "returns": {
+                                    "type": "String",
+                                    "doc": [
+                                        "The ticket string, or an empty string."
+                                    ]
+                                },
+                                "fn_body": "object.relay_ticket()"
+                            },
+                            "id_in_ticket": {
+                                "doc": [
+                                    "Endpoint ID that `ticket` names, as lowercase hex; an endpoint ID names itself. Empty when `ticket` is neither. The connection that `connect` makes comes from this ID."
+                                ],
+                                "fn_args": [
+                                    {
+                                        "self": "ref"
+                                    },
+                                    {
+                                        "ticket": "String"
+                                    }
+                                ],
+                                "arg_docs": {
+                                    "ticket": [
+                                        "Ticket string or endpoint ID."
+                                    ]
+                                },
+                                "returns": {
+                                    "type": "String",
+                                    "doc": [
+                                        "The endpoint ID, or an empty string."
+                                    ]
+                                },
+                                "fn_body": "object.id_in_ticket(ticket)"
+                            },
+                            "unknown_relays_in_ticket": {
+                                "doc": [
+                                    "The relays that `ticket` names, except iroh's public ones and those in `known`: `https://host:port/path/` each, without a user name. `connect` reaches every relay that a ticket names, and whoever runs it sees the IP address of this endpoint; an app that wants to ask first asks here. This connects to nobody. Empty when the ticket names no other relay, and for a text that is no ticket."
+                                ],
+                                "fn_args": [
+                                    {
+                                        "self": "ref"
+                                    },
+                                    {
+                                        "ticket": "String"
+                                    },
+                                    {
+                                        "known": "StringVec"
+                                    }
+                                ],
+                                "arg_docs": {
+                                    "ticket": [
+                                        "Ticket string or endpoint ID."
+                                    ],
+                                    "known": [
+                                        "URLs of the relays that need no question. A text that is no URL counts for nothing."
+                                    ]
+                                },
+                                "returns": {
+                                    "type": "StringVec",
+                                    "doc": [
+                                        "The URLs of the relays that are not known."
+                                    ]
+                                },
+                                "fn_body": "object.unknown_relays_in_ticket(ticket, known)"
                             },
                             "connect": {
                                 "doc": [

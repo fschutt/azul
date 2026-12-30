@@ -331,7 +331,7 @@ def main(argv):
     def start(note):
         """A cold start with the debug server on and the engine's log at `--log`. -> whether the debug server answered."""
         dev.sh(f"am force-stop {pkg}")
-        dev.adb("forward", f"tcp:{PORT}", f"tcp:{PORT}")
+        dev.open_debug_port(PORT)
         dev.sh(f"setprop debug.az.env 'AZ_DEBUG={PORT};AZ_LOG={args.log}'")
         dev.adb("logcat", "-c")
         dev.launch(cold=True)
@@ -419,7 +419,7 @@ def main(argv):
 
     (out / "tap-probe.log").write_text(dev.adb("logcat", "-d", "-v", "threadtime", "AndroidRuntime:E", "DEBUG:I", "*:S", timeout=120), encoding="utf-8")
     dev.sh(f"am force-stop {pkg}")
-    dev.sh("setprop debug.az.env ''")
+    dev.sh(f"setprop debug.az.env ''; setprop {q.debug_key.PHONE_PROPERTY} ''")
     write_steps()
     return 0
 

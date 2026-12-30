@@ -12,6 +12,7 @@
 set -e
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+. "$SCRIPT_DIR/../../scripts/debug_key.sh"
 cd "$SCRIPT_DIR"
 
 DEBUG_PORT=8765
@@ -46,7 +47,7 @@ sleep 2
 
 # Function to send debug command
 send_cmd() {
-    curl -s --connect-timeout 2 -X POST "$DEBUG_URL" -d "$1" 2>/dev/null
+    debug_curl -s --connect-timeout 2 -X POST "$DEBUG_URL" -d "$1" 2>/dev/null
 }
 
 # Function to check if app is running
@@ -67,7 +68,7 @@ trap cleanup EXIT
 # Wait for debug server to be ready
 echo "Waiting for debug server..."
 for i in {1..10}; do
-    if curl -s --connect-timeout 1 -X POST "$DEBUG_URL" -d '{"op": "get_state"}' > /dev/null 2>&1; then
+    if debug_curl -s --connect-timeout 1 -X POST "$DEBUG_URL" -d '{"op": "get_state"}' > /dev/null 2>&1; then
         echo -e "${GREEN}Debug server ready${NC}"
         break
     fi

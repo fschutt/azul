@@ -4,9 +4,13 @@
 //! this program has a name that sorts first, and it says the same twice: once for all, and once in a `Match all` that stands before every other block.
 //! What holds in the end is not worked out here. sshd itself is asked (`sshd -T`), for root and for each account that has a password.
 
-use std::{collections::BTreeSet, path::Path};
+use std::{
+    collections::BTreeSet,
+    fs, io,
+    path::{Path, PathBuf},
+};
 
-use azlin_known::Read;
+use azlin_known::{Read, Why};
 use azlin_orders::server::{Content, Place};
 use zeroize::Zeroizing;
 
@@ -75,7 +79,7 @@ fn check(system: &dyn System, otherwise: SshdNo) -> Result<(), SshdNo> {
 }
 
 /// What `sshd -T` says for an account that comes in at `port`, with the settings on the disk.
-fn settings_for(system: &dyn System, name: &str, port: u16) -> Result<String, SshdNo> {
+pub(super) fn settings_for(system: &dyn System, name: &str, port: u16) -> Result<String, SshdNo> {
     // an address that belongs to nobody (RFC 5737) stands for "somewhere on the internet"
     let who = format!("user={name},host=somewhere.invalid,addr=203.0.113.1,laddr=203.0.113.2,lport={port}");
     match system.ask("sshd", &["-T", "-C", &who]) {
@@ -95,7 +99,7 @@ fn listens_at(text: &str) -> Result<BTreeSet<u16>, SshdNo> {
 }
 
 /// Where sshd listens once it has read the settings on the disk. No other program is believed: each one can call itself `sshd`.
-fn ports(system: &dyn System) -> Result<BTreeSet<u16>, SshdNo> {
+pub(super) fn ports(system: &dyn System) -> Result<BTreeSet<u16>, SshdNo> {
     // a setting for one account or one address cannot change the ports
     settings_for(system, "root", 22).and_then(|text| listens_at(&text))
 }
@@ -119,6 +123,43 @@ pub fn sign_in(system: &dyn System, place: &Place) -> Result<SignIn, SshdNo> {
         }
     }
     Ok(all)
+}
+
+/// The lines `Match` that count for some connections only, for example `Match address 10.0.0.0/8`. What such a block says holds when that connection
+/// comes, and [`settings_for`] cannot ask about each address there is. A block for a user or a group is not among them: there it can.
+///
+/// Not known when a line reads another file than the ones in the folder for additions.
+pub(super) fn matches(place: &Place) -> Read<Vec<String>> {
+    let mut paths = vec![PathBuf::from(SETTINGS)];
+    let folder = Path::new(ADDITION).parent().unwrap_or(Path::new("/"));
+    match place.folder(folder) {
+        Read::Known(()) => match fs::read_dir(place.at(folder)).and_then(Iterator::collect::<io::Result<Vec<_>>>) {
+            Ok(entries) => paths.extend(entries.iter().map(|entry| folder.join(entry.file_name())).filter(|path| path.extension().is_some_and(|end| end == "conf"))),
+            Err(error) => return Read::NotKnown(Why::Failed(error.kind())),
+        },
+        Read::NotThere => {}
+        Read::NotKnown(why) => return Read::NotKnown(why),
+    }
+    let mut found = Vec::new();
+    for path in paths {
+        let content = match place.read(&path, FILE_MOST) {
+            Read::Known(content) => content,
+            Read::NotThere => continue,
+            Read::NotKnown(why) => return Read::NotKnown(why),
+        };
+        for line in String::from_utf8_lossy(&content.bytes).lines() {
+            let words: Vec<String> = line.split_whitespace().map(|word| word.trim_matches('"').to_ascii_lowercase()).collect();
+            match words.split_first() {
+                Some((first, paths)) if first == "include" && !paths.iter().all(|path| path == "/etc/ssh/sshd_config.d/*.conf") => return Read::NotKnown(Why::Refused),
+                // `Match user anna address 10.0.0.0/8`: a word for what is compared, and the value for it
+                Some((first, pairs)) if first == "match" && !pairs.iter().step_by(2).all(|what| matches!(what.as_str(), "user" | "group" | "all")) => {
+                    found.push(line.trim().to_string());
+                }
+                Some(_) | None => {}
+            }
+        }
+    }
+    Read::Known(found)
 }
 
 /// Whether the settings read the folder of the addition, and for everybody: below a `Match` the line would count for some connections only, and that block

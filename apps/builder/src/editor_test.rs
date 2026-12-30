@@ -1,45 +1,49 @@
 use std::cell::RefCell;
 
-use super::{copy_label, start, Outcome};
+use super::{copy_label, line, start, Link, Offer, Outcome};
 
-const ADDRESS: &str = "http://127.0.0.1:41000/?key=0123456789abcdef0123456789abcdef";
+const ADDRESS: &str = "http://127.0.0.1:41000/?enter=0123456789abcdef0123456789abcdef";
 
-#[test]
-fn an_address_the_browser_takes_is_opened_and_needs_no_window() {
-    let asked = RefCell::new(Vec::new());
-    let outcome = start(Some(ADDRESS.to_string()), &|address| {
-        asked.borrow_mut().push(address.to_string());
-        true
-    });
-    assert_eq!(outcome, Outcome::Opened(ADDRESS.to_string()));
-    assert_eq!(*asked.borrow(), [ADDRESS], "the browser was asked for the very address the engine gave");
-    assert_eq!(outcome.notice(), None);
+fn link() -> Link {
+    Link::To(ADDRESS.to_string())
 }
 
 #[test]
-fn an_address_no_browser_takes_is_shown_in_a_window_for_the_user_to_copy() {
-    let outcome = start(Some(ADDRESS.to_string()), &|_| false);
-    assert_eq!(outcome, Outcome::NoBrowser(ADDRESS.to_string()));
-    let notice = outcome.notice().expect("the user has to be told");
-    assert_eq!(notice.address.as_deref(), Some(ADDRESS), "the window carries the address, key and all");
+fn a_link_the_browser_takes_is_opened_and_needs_no_window() {
+    let asked = RefCell::new(Vec::new());
+    let outcome = start(link(), &|address| {
+        asked.borrow_mut().push(address.to_string());
+        true
+    });
+    assert_eq!(outcome, Outcome::Opened);
+    assert_eq!(*asked.borrow(), [ADDRESS], "the browser was asked for the very link the engine made");
+    assert_eq!(outcome.notice(), None);
+}
+
+/// The window offers the button and shows no address: one that stands there for longer than a minute opens nothing.
+#[test]
+fn without_a_browser_the_window_offers_a_new_link_and_shows_no_old_one() {
+    let notice = start(link(), &|_| false).notice().expect("the user has to be told");
+    assert_eq!(notice.offer, Offer::CopyLink);
     assert!(notice.text.contains("could not open your browser"), "{}", notice.text);
+    assert!(notice.text.contains("works once, and for one minute"), "{}", notice.text);
+    assert!(!format!("{notice:?}").contains("127.0.0.1"), "{notice:?}");
 }
 
 #[test]
 fn a_library_without_the_debug_server_is_said_in_plain_words_and_never_opens_the_browser() {
-    let outcome = start(None, &|_| panic!("there is nothing to open"));
+    let outcome = start(Link::NoServer, &|_| panic!("there is nothing to open"));
     assert_eq!(outcome, Outcome::NoServer);
     let notice = outcome.notice().expect("a silent half-working window is the one thing this must not be");
-    assert_eq!(notice.address, None);
+    assert_eq!(notice.offer, Offer::Nothing);
     assert!(notice.text.contains("The editor could not start"), "{}", notice.text);
     assert!(notice.text.contains("built without it"), "{}", notice.text);
-    assert_eq!(outcome.line(), None);
+    assert_eq!(line(&Link::NoServer), None);
 }
 
 #[test]
-fn a_terminal_gets_the_address_whether_or_not_the_browser_opened() {
-    assert_eq!(Outcome::Opened(ADDRESS.to_string()).line(), Some(format!("AzBuilder editor: {ADDRESS}")));
-    assert_eq!(Outcome::NoBrowser(ADDRESS.to_string()).line(), Some(format!("AzBuilder editor: {ADDRESS}")));
+fn a_terminal_gets_a_link() {
+    assert_eq!(line(&link()), Some(format!("AzBuilder editor: {ADDRESS}")));
 }
 
 #[test]

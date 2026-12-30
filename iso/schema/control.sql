@@ -304,7 +304,7 @@ create table if not exists node_config (       -- changes that need no reboot (Â
   sig text);                            -- a token-master generation's signature (rowsig.rs)
 -- Prices: frozen ladders of fixed tiers, signed by the operator's map key (azlin_proto::prices).
 -- The token server reads only price_ladders and price_changes and refuses any row that does not verify.
-create table if not exists price_ladders (     -- one signed version per row; never updated
+create table if not exists price_ladders (     -- one signed version per row; only key_gen and sig change, when the map key is replaced
   version integer primary key,
   body text not null,                                      -- the ladder as JSON (prices::Ladder)
   hash text not null,                                      -- hex BLAKE3 of its canonical bytes

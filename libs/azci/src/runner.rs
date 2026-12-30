@@ -15,9 +15,11 @@ use std::{
 };
 
 use azlin_secrets::Zeroizing;
+use azlin_service_parent::guest;
 
 use crate::{
     cgroup, compiled,
+    disk_names::Fill,
     end::Full,
     engine::Runtime,
     engine_cache::{self, Prepared},
@@ -31,7 +33,9 @@ use crate::{
     package::{FromRegistry, Package},
     profile::{self, Back},
     rights::{self, Asked, Origin},
+    safe_tar::{self, NotPacked, Odd},
     secrets::{self, Copied},
+    step_place::{Time, Whose},
     step_read::{self, Stands},
     tool_use::{self, Used},
 };
@@ -223,8 +227,10 @@ pub static GUEST_PATH: &str = "/usr/local/bin:/usr/local/sbin:/usr/bin:/usr/sbin
 /// With the base, Wasmer is given a folder with the files of bash and coreutils (`--include-webc`), so `wasmer/bash` and its
 /// dependency `wasmer/coreutils` are taken from them and not from the registry. It then runs offline, unless the job
 /// names a package of the registry with `--use`: that one needs the network.
-pub fn wasmer_args(work: Option<&Path>, spec: &Spec, base: Option<&Base>) -> Vec<String> {
-    if let Some(args) = crate::action_js::engine_args(work, spec, base) {
+///
+/// `file` is written when the engine takes one of the variables only from a file, for example `FOO=`. It is in a folder that the guest does not see.
+pub fn wasmer_line(work: Option<&Path>, spec: &Spec, base: Option<&Base>, file: &Path) -> Result<Vec<String>, String> {
+    if let Some(args) = crate::action_js::engine_args(work, spec, base, file) {
         return args;
     }
     let mut wanted = profile::defaults(spec.tools.iter().map(|used| used.name.as_str()));
@@ -253,7 +259,9 @@ pub fn wasmer_args(work: Option<&Path>, spec: &Spec, base: Option<&Base>) -> Vec
     for (name, value) in wanted.variables {
         match variables.iter_mut().find(|(there, _)| *there == name) {
             Some((_, named)) if name == "NODE_OPTIONS" => {
-                named.push(' ');
+                if !named.is_empty() {
+                    named.push(' ');
+                }
                 named.push_str(&value);
             }
             Some(_) => {}
@@ -272,9 +280,7 @@ pub fn wasmer_args(work: Option<&Path>, spec: &Spec, base: Option<&Base>) -> Vec
     if !variables.iter().any(|(name, _)| name == "PATH") {
         variables.insert(0, ("PATH".to_string(), GUEST_PATH.to_string()));
     }
-    for (name, value) in variables {
-        args.extend(["--env".to_string(), format!("{name}={value}")]);
-    }
+    args.extend(guest::words(&variables, &[], file).map_err(|why| why.to_string())?);
     if let Some(seed) = &spec.seed {
         // read-only for the guest: the engine of the pin refuses writes below the mount (--volume-ro)
         args.extend(["--volume-ro".to_string(), format!("{}:{}", seed.display(), crate::cache_seed::GUEST_SEED)]);
@@ -300,7 +306,13 @@ pub fn wasmer_args(work: Option<&Path>, spec: &Spec, base: Option<&Base>) -> Vec
         command = format!("exec 2>&1\n{command}");
     }
     args.extend(["--".to_string(), "-c".to_string(), command]);
-    args
+    Ok(args)
+}
+
+/// The line of a job whose variables all stand on it.
+#[cfg(test)]
+pub fn wasmer_args(work: Option<&Path>, spec: &Spec, base: Option<&Base>) -> Vec<String> {
+    wasmer_line(work, spec, base, Path::new("/no/folder/variables")).unwrap()
 }
 
 /// `/tmp` and the home folder of the guest: a step finds there what the steps before it left.
@@ -322,6 +334,8 @@ pub fn warm_up(store: &Store, engine: &dyn Runtime, like: &Spec) -> Result<(), U
         // over its input: the cat of the registry does not know what kind of file /dev/null is
         command: "cat < /dev/null".to_string(),
         trace: false,
+        // the values of the job are not for this run, which only compiles
+        variables: Vec::new(),
         ..like.clone()
     };
     let base = base_folder(store, &like.tools).map_err(Unready::Failed)?;
@@ -336,8 +350,9 @@ pub fn warm_up(store: &Store, engine: &dyn Runtime, like: &Spec) -> Result<(), U
     let run = |spec: &Spec| -> Result<Prepared, Unready> {
         let own = Prepared::new(store).map_err(Unready::Failed)?;
         engine_cache::open(&own.folder, &shared).map_err(Unready::Failed)?;
-        let args = wasmer_args(None, spec, base.as_ref());
-        let reach = reach_of(store, &Asks { lock, spec, base: base.as_ref(), work: None, via: None, own: &own.folder, shared: &shared }).map_err(Unready::Failed)?;
+        let variables = own.folder.join(VARIABLES);
+        let args = wasmer_line(None, spec, base.as_ref(), &variables).map_err(Unready::Failed)?;
+        let reach = reach_of(store, &Asks { lock, spec, base: base.as_ref(), work: None, via: None, own: &own.folder, shared: &shared, variables: &variables }).map_err(Unready::Failed)?;
         run_engine(&|| engine.command(&args, &reach), &format!("prepare-{}", std::process::id()), limit_mb, &preparing).map(|_| own)
     };
     // the base is signed: what the engine makes of it is for all jobs
@@ -347,6 +362,19 @@ pub fn warm_up(store: &Store, engine: &dyn Runtime, like: &Spec) -> Result<(), U
     }
     // the packages of the job are the code of others: whether they run is seen here, and what the engine makes of them goes
     if spec.packages.is_empty() { Ok(()) } else { run(&spec).map(|_| ()) }
+}
+
+/// The name of the file with the variables that the engine takes only from a file.
+static VARIABLES: &str = "variables";
+
+/// That file of one job. It goes when the engine has ended, however the job came to its end.
+struct Variables(PathBuf);
+
+impl Drop for Variables {
+    fn drop(&mut self) {
+        // drop: most jobs have none, and what stays lies beside the text of the job, which holds the same values
+        let _ = fs::remove_file(&self.0);
+    }
 }
 
 /// What the engine is started for.
@@ -359,13 +387,15 @@ struct Asks<'a> {
     /// The folder of the engine for this job, and the one with the modules that all jobs share.
     own: &'a Path,
     shared: &'a Path,
+    /// Where [`wasmer_line`] wrote the variables that do not stand on the line, if there are any.
+    variables: &'a Path,
 }
 
-/// What of this machine the engine needs for a run: the folders that [`wasmer_args`] mounts, the files that it names, and where the job may connect to.
+/// What of this machine the engine needs for a run: the folders that [`wasmer_line`] mounts, the files that it names, and where the job may connect to.
 fn reach_of(store: &Store, asks: &Asks) -> Result<Reach, String> {
-    let Asks { lock, spec, base, work, via, own, shared } = *asks;
+    let Asks { lock, spec, base, work, via, own, shared, variables } = *asks;
     let mut reach = Reach { cache: Some(own.to_path_buf()), kept: Kept::here(store)?, ..Reach::nothing(lock) };
-    reach.read.extend(shared.exists().then(|| shared.to_path_buf()));
+    reach.read.extend([shared, variables].into_iter().filter(|path| path.exists()).map(Path::to_path_buf));
     reach.read.extend(base.map(|base| base.folder.clone()));
     let mut from_registry = base.is_none();
     for package in &spec.packages {
@@ -410,40 +440,67 @@ pub fn checkout_root() -> Result<PathBuf, String> {
 /// The files git knows (`git ls-files`) that are on disk now.
 pub fn checkout_files(top: &Path) -> Result<Vec<String>, String> {
     let list = crate::git::out_in(top, &["ls-files", "-z"])?;
-    let mut files = Vec::new();
+    let mut files: Vec<String> = Vec::new();
+    // the folder of the last name: no part of it is a link
+    let mut real = "";
     for name in list.split(|b| *b == 0).filter(|n| !n.is_empty()) {
-        let name = std::str::from_utf8(name).map_err(|_| "a file name is not UTF-8")?;
-        // not a file deleted but not yet committed, and not a submodule
-        if fs::symlink_metadata(top.join(name)).is_ok_and(|m| !m.is_dir()) {
-            files.push(name.to_string());
+        let name = crate::git::file_name(name)?;
+        // a file that a merge left with conflicts is in the list once for each side
+        if files.last().is_some_and(|last| last == name) {
+            continue;
+        }
+        let folder = name.rsplit_once('/').map_or("", |(folder, _)| folder);
+        if folder != real {
+            if let Some(link) = crate::step_place::link_on_the_way(top, folder) {
+                return Err(behind_a_link(name, link.strip_prefix(top).unwrap_or(&link)));
+            }
+            real = folder;
+        }
+        match fs::symlink_metadata(top.join(name)) {
+            // a submodule, or a folder in the place of a file that the person deleted. On a Mac also the folder `Ab` in the place of the link `AB`: the
+            // job would go without the link, and nobody would know
+            Ok(meta) if meta.is_dir() => crate::disk_names::check_beside(&top.join(name)).map_err(|why| format!("{name}: {why}"))?,
+            Ok(_) => files.push(name.to_string()),
+            // deleted and not yet committed
+            Err(e) if matches!(e.kind(), std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory) => {}
+            Err(e) => return Err(format!("{name}: {e}")),
         }
     }
     Ok(files)
 }
+
+/// Git writes no file behind a link, but a disk can take two names of a commit for one, for example on a Mac the link `AB` and the folder `Ab`. The file
+/// `Ab/x` is then the one that the link leads to: any file of the person.
+fn behind_a_link(name: &str, link: &Path) -> String {
+    format!("git has the file {name:?}, and {link:?} is a link here. What is behind a link can be any file of this computer, so no job gets it.\nNext: git status shows what differs from the commit. If the commit has two names that this disk takes for one, rename one of them there")
+}
+
+/// The time of a file that was copied for a job: on a Mac that of its source, as a copy that shares its blocks has it.
+const TIME_OF_A_COPY: Time = if cfg!(target_os = "macos") { Time::OfSource } else { Time::Now };
 
 /// Copies the checkout's files into a job's work folder.
 pub fn copy_checkout(from: &Path, to: &Path) -> Result<(), String> {
     copy_files(from, to, &checkout_files(from)?)
 }
 
-/// Copies the files `names` below `from` into `to`; a link stays a link.
+/// Copies the files `names` below `from` into the folder `to`; a link stays a link. The names are those of a commit that anybody can have written, so neither a
+/// file behind a link of the checkout is read nor one behind a link of the copy written, and two names that are one on this disk end the copy.
 pub fn copy_files(from: &Path, to: &Path, names: &[String]) -> Result<(), String> {
+    // the person may have a link to the checkout itself
+    let from = from.canonicalize().map_err(|e| crate::fsio::io_error(from, &e))?;
+    let mut fill = Fill::new(to, Whose::Azci);
     for name in names {
-        let source = from.join(name);
-        let target = to.join(name);
-        let failed = |e: std::io::Error| format!("copying {name}: {e}");
-        if let Some(folder) = target.parent() {
-            fs::create_dir_all(folder).map_err(failed)?;
-        }
-        if fs::symlink_metadata(&source).map_err(failed)?.file_type().is_symlink() {
-            #[cfg(unix)]
-            std::os::unix::fs::symlink(fs::read_link(&source).map_err(failed)?, &target).map_err(failed)?;
+        let failed = |why: String| format!("copying {name}: {why}");
+        let what = match step_read::below(&from, name).map_err(failed)? {
             // the copy would carry the file it leads to, which can be any file of this computer
-            #[cfg(not(unix))]
-            crate::say(&format!("{name} is a link and was left out: on this system the files of a job have no links"));
-            continue;
-        }
-        fs::copy(&source, &target).map_err(failed)?;
+            Stands::Link(_) if cfg!(not(unix)) => {
+                crate::say(&format!("{name} is a link and was left out: on this system the files of a job have no links"));
+                continue;
+            }
+            Stands::Folder(_) => return Err(failed("git has a file of this name, and a folder is there".to_string())),
+            what @ (Stands::File(_) | Stands::Link(_) | Stands::Other(_) | Stands::Nothing) => what,
+        };
+        fill.put(name, what, TIME_OF_A_COPY).map_err(failed)?;
     }
     Ok(())
 }
@@ -470,7 +527,7 @@ fn wrote(job: &Job, back: &Back) -> Result<Vec<String>, String> {
 /// Copies the files a job wrote into the folder `to`. Links are left out. Where `to` has a link and the job made a folder of that name, the folder takes the
 /// place of the link. A `.git` stays out: native steps run in this folder afterwards.
 pub fn copy_outputs(job: &Job, to: &Path, back: &Back) -> Result<(), String> {
-    use crate::step_place::{git_left_out, names_git, put_open, Time, Whose};
+    use crate::step_place::{git_left_out, names_git, put_open};
     let work = job.work();
     let (of_git, names): (Vec<String>, Vec<String>) = wrote(job, back)?.into_iter().partition(|name| names_git(name));
     match of_git.iter().filter(|name| !work.join(name).is_dir()).count() {
@@ -491,26 +548,11 @@ pub fn copy_outputs(job: &Job, to: &Path, back: &Back) -> Result<(), String> {
 
 /// The files a job wrote, as a tar stream on stdout.
 pub fn pack_outputs(job: &Job, back: &Back) -> Result<(), String> {
-    let names: String = wrote(job, back)?
-        .iter()
-        .map(|name| format!("{name}\0"))
-        .collect();
-    let list = job.dir.join("outputs-back");
-    fs::write(&list, names).map_err(|e| format!("{}: {e}", list.display()))?;
-    let status = Command::new("tar")
-        .arg("-C")
-        .arg(job.work())
-        .args(crate::node::tar_create_flags())
-        .args(["--no-recursion", "--null", "-T"])
-        .arg(&list)
-        .args(["-cf", "-"])
-        .status()
-        .map_err(|e| format!("tar: {e}"))?;
-    if status.success() {
-        Ok(())
-    } else {
-        Err(format!("packing the outputs of job {} failed: tar ended with {status}", job.code))
-    }
+    // a program of the job can still run: what is looked at is held open, and that is what is packed
+    safe_tar::pack(&job.work(), &wrote(job, back)?, Odd::LeftOut, std::io::stdout().lock()).map_err(|why| {
+        let (NotPacked::File(why) | NotPacked::Stream(why)) = why;
+        format!("packing the outputs of job {} failed: {why}", job.code)
+    })
 }
 
 /// The first `count` bytes of stdin, and not one more: `tar` reads the rest.
@@ -793,6 +835,8 @@ pub fn supervise(store: &Store, job: &Job) -> Result<(), String> {
     let mut group: Option<cgroup::Group> = None;
     // the folder of the engine: the steps of one job share it, as they share `/tmp`
     let own = job.spec().shared.as_deref().and_then(Path::parent).map_or_else(|| job.dir.clone(), Path::to_path_buf).join("engine");
+    // beside the folder of the job, which the guest sees, and not in it
+    let variables = Variables(job.dir.join(VARIABLES));
     // the engine writes into the log from here on; what azci says of the step goes before it, or after its last byte
     let begins = std::cell::Cell::new(0);
     let child = engine.and_then(|engine| {
@@ -860,7 +904,7 @@ pub fn supervise(store: &Store, job: &Job) -> Result<(), String> {
             .append(true)
             .open(job.log_path())
             .map_err(|e| e.to_string())?;
-        let mut args = wasmer_args(Some(&job.work()), &spec, base.as_ref());
+        let mut args = wasmer_line(Some(&job.work()), &spec, base.as_ref(), &variables.0)?;
         if let Some(via) = &via {
             crate::door_guest::lead(&mut args, via);
         }
@@ -868,8 +912,8 @@ pub fn supervise(store: &Store, job: &Job) -> Result<(), String> {
         let errors = errors.map_err(|e| e.to_string())?;
         let failed = |e: std::io::Error| format!("starting Wasmer: {e}");
         let work = job.work();
-        let reach = reach_of(store, &Asks { lock, spec: &spec, base: base.as_ref(), work: Some(&work), via: via.as_ref(), own: &own, shared: &shared })?;
-        // the tag of this run, in the environment of the engine only: the guest gets its variables as --env words
+        let reach = reach_of(store, &Asks { lock, spec: &spec, base: base.as_ref(), work: Some(&work), via: via.as_ref(), own: &own, shared: &shared, variables: &variables.0 })?;
+        // the tag of this run, in the environment of the engine only: the variables of the guest stand on the line and in the file
         let tagged = host_panic::Watch::new()?;
         watch = Some(tagged.clone());
         // Without secrets and without a trace the output goes to the log as it is; the error output always goes through a relay,
@@ -973,6 +1017,8 @@ pub fn supervise(store: &Store, job: &Job) -> Result<(), String> {
             outcome
         }
     };
+    // the engine has ended
+    drop(variables);
     // the group ends first: a process that is left in it would hold the pipes open, and the relays read until they close
     let group = group.map(cgroup::Group::end);
     // the whole error output is read before the job is judged: the line of a host panic may come last

@@ -138,6 +138,19 @@ fn a_head_without_its_entry_is_excused_by_a_node_that_is_down_and_its_number_is_
     assert_eq!(judge(1), Ok(HeadIs::Late));
 }
 
+/// The client library says nothing of an older entry that it cannot open, so the line of the client is all that
+/// the test hears of it.
+#[test]
+fn other_bytes_for_an_entry_of_the_log_are_a_loss() {
+    let mut ledger = after(&[STORED, COMMITTED]);
+    let told = Told::EntryDamaged {
+        number: 3,
+        why: "a byte has changed".to_string(),
+    };
+    let judged = ledger.hear(&told, Path::new("/kept"));
+    assert!(matches!(judged, Err(Wrong::Lost(_))), "{judged:?}");
+}
+
 /// Only "not now" is excused by a node that is down. "Not there" and other bytes are not.
 #[test]
 fn a_node_that_is_down_excuses_a_pause_and_no_loss() {

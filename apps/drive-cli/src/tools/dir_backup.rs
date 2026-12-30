@@ -35,8 +35,9 @@ use azul_storage::{
 use serde_json::{json, Value};
 
 use super::{
+    around::{self, After, Around, Stored},
     backup::{self, Common},
-    dir_list::{self, Entry, Head, Kind, ListParser, ListText, Listing, Name, Pack},
+    dir_list::{self, Commands, Entry, Head, Kind, ListParser, ListText, Listing, Name, Pack},
     dir_pack::{hash_file, pack_key, settled, unchanged, PackSource, PACK_BYTES},
     dir_scan::{self, path_name, path_of, Pattern, PATTERNS_MAX},
     exit::{self, from_drive, from_ops, Failure},
@@ -450,6 +451,8 @@ struct Done {
     pruned: u64,
     kept: u64,
     prune_error: Option<String>,
+    /// `--pre` and `--post` were refused, or `--post` failed: the stable word and the sentence.
+    command_fault: Option<(&'static str, String)>,
 }
 
 struct Input {
@@ -614,9 +617,8 @@ fn pack_gone(list: &Listing, there: &HashSet<String>) -> Result<(), Failure> {
 }
 
 fn pipeline(cx: &mut Ctx<'_, '_>, common: &Common, server: Option<&Server>, input: &Input, started: u64) -> Result<Done, Failure> {
-    if let Some(pre) = &common.pre {
-        backup::run_hook(cx, "pre", pre, &[])?;
-    }
+    common.files.clone()?;
+    around::before(cx, common)?;
     let (_, public) = keys::recipient(cx.settings)?;
     let session = session::open(cx.settings, cx.parts)?;
     let drive = session.handle.drive();
@@ -628,6 +630,10 @@ fn pipeline(cx: &mut Ctx<'_, '_>, common: &Common, server: Option<&Server>, inpu
         root: path_name(&input.root),
         key_id: public.key_id_hex(),
         base: base.clone(),
+        commands: match common.around {
+            Around::NoneGiven | Around::Allowed { .. } => Commands::Done,
+            Around::Refused(_) => Commands::Refused,
+        },
         ..Head::default()
     };
     // Without an id nobody can say later whose backup it is, and no run removes it.
@@ -709,7 +715,9 @@ fn pipeline(cx: &mut Ctx<'_, '_>, common: &Common, server: Option<&Server>, inpu
         }
         tries += 1;
         let key = retention::object_key(&base, created, KIND);
-        let refs_at = refs_key(&base, created, &mark, done.unread.is_empty());
+        // without its `--pre` a backup can lack what that command writes, so no other one gives way to it
+        let whole = done.unread.is_empty() && list.head.commands == Commands::Done;
+        let refs_at = refs_key(&base, created, &mark, whole);
         put_bytes(drive, &refs_at, refs.as_bytes(), &create).map_err(|e| from_ops(&e, WHAT))?;
         let mut meta = list_meta.clone();
         meta.created = created;
@@ -740,9 +748,16 @@ fn pipeline(cx: &mut Ctx<'_, '_>, common: &Common, server: Option<&Server>, inpu
     }
     // The keep rules look at no backup whose name this computer does not have.
     backup::remember(cx, &common.set, &done.key, server);
-    if !common.keep.is_empty() && done.unread.is_empty() {
-        if let Some(server) = server {
-            prune_after(cx, &mut done, drive, &base, common, server, started);
+    let stored = if done.unread.is_empty() { Stored::Whole } else { Stored::NotWhole };
+    let after = around::after(cx, common, stored, &done.key);
+    done.command_fault = after.fault();
+    if let (Some(server), After::Worked(all)) = (server, &after) {
+        if !common.keep.is_empty() {
+            let (report, error) = backup::keep_rules(cx, common, drive, server, KIND, &done.key, all);
+            done.prune_error = error;
+            if let Some(report) = report {
+                prune_after(&mut done, drive, &base, started, &report);
+            }
         }
     }
     Ok(done)
@@ -769,15 +784,12 @@ fn count(done: &mut Done, list: &Listing) {
     }
 }
 
-/// The keep rules for the folder backups of this server, then the packs that no backup needs.
+/// After the keep rules: the packs that no backup needs.
 /// The backup is stored: what goes wrong here is said beside it and makes no failed backup of it.
-fn prune_after(cx: &Ctx<'_, '_>, done: &mut Done, drive: &dyn Drive, base: &str, common: &Common, server: &Server, now: u64) {
-    let (report, error) = backup::keep_rules(cx, common, drive, server, KIND, &done.key);
-    done.prune_error = error;
-    let Some(report) = report else { return };
+fn prune_after(done: &mut Done, drive: &dyn Drive, base: &str, now: u64, report: &PruneReport) {
     done.pruned = report.pruned.len() as u64;
     done.kept = report.kept.len() as u64;
-    match prune_packs(drive, base, &left_by(&report), now, false) {
+    match prune_packs(drive, base, &left_by(report), now, false) {
         Ok(packs) if packs.failed.is_empty() => {}
         Ok(packs) => done.prune_error = Some(format!("{} old object(s) could not be removed", packs.failed.len())),
         Err(e) => done.prune_error = Some(e.message),
@@ -803,6 +815,9 @@ fn shortfall(done: &Done) -> Option<(i32, &'static str, String)> {
             "incomplete",
             format!("the backup is stored, and {} thing(s) in the folder could not be read: {names}", done.unread.len()),
         ));
+    }
+    if let Some((word, why)) = &done.command_fault {
+        return Some((exit::FAILED, *word, format!("the backup is stored, and no older one was removed. {why}")));
     }
     done.prune_error.as_ref().map(|text| (exit::FAILED, "retention-failed", format!("the backup is stored, and the retention failed: {text}")))
 }
@@ -977,7 +992,10 @@ pub fn dir(cx: &mut Ctx<'_, '_>) -> Result<(), Failure> {
     record.source.clone_from(&common.source);
     record.place = Some(common.place.clone());
     record.warning = track.warning;
-    backup::finish(cx, &common, &record, ping.as_deref());
+    if result.is_err() {
+        backup::after_nothing(cx, &common);
+    }
+    backup::finish(cx, &record, ping.as_deref());
     report(cx, &common, &record, &result?)
 }
 

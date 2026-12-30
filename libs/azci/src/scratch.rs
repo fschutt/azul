@@ -94,7 +94,7 @@ impl Drop for Scratch {
 #[path = "scratch_test.rs"]
 mod tests;
 
-/// A lock that a child keeps after its holder dropped it: a thread starts a child while another thread holds the lock, and the child
+/// A lock that a child keeps after its holder was killed: a thread starts a child while another thread holds the lock, and the child
 /// holds the open file from the fork until its exec. The child waits ahead of its exec until `release`.
 #[cfg(unix)]
 pub struct Kept {
@@ -104,13 +104,15 @@ pub struct Kept {
 
 #[cfg(unix)]
 impl Kept {
-    /// Takes the lock on `path`, starts the child with the open file, and drops the lock when the child waits ahead of its exec.
+    /// Takes the lock on `path`, starts the child with the open file, and closes the file when the child waits ahead of its exec. It does not
+    /// unlock it, as a killed holder does not either.
     pub fn lock(path: &Path) -> Kept {
         use std::{
             io::{Read, Write},
             os::unix::process::CommandExt,
         };
-        let held = crate::fsio::lock_file(path).unwrap().unwrap();
+        let held = crate::private::options_for_lock(path).unwrap();
+        held.try_lock().unwrap();
         let (mut told, mut tell) = std::io::pipe().unwrap();
         let (mut waits, release) = std::io::pipe().unwrap();
         let starter = std::thread::spawn(move || {

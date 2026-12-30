@@ -26,6 +26,17 @@ pub(crate) fn at(secs: u64) -> Stamp {
     UnixTime::from_secs(secs)
 }
 
+/// The newest entry is in `after` and not in `before`, and it changed no row. So the chain is one entry further,
+/// the past has its place and its stamp, and all the rest is as it was.
+pub(crate) fn only_the_chain_moved(before: &TeamState, after: &TeamState) {
+    let head = after.head().expect("a head");
+    let stamp = after.tip().last_at().expect("a stamp");
+    let mut expected = before.clone();
+    expected.tip = after.tip().clone();
+    expected.past.note(head.seq, stamp, &[], &before.groups);
+    assert_eq!(*after, expected);
+}
+
 /// The account of the tests.
 pub(crate) fn account() -> AccountId {
     AccountId::from_bytes([0xAA; 16])

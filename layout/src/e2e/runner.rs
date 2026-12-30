@@ -8998,6 +8998,12 @@ mod close_protocol_tests {
 #[path = "focus_across_virtual_view_tests.rs"]
 mod focus_across_virtual_view_tests;
 
+// ==== a window whose design is in no file asks before it closes ====
+// A child of this module for `run_e2e_test_keeping_runner`.
+#[cfg(test)]
+#[path = "close_question_tests.rs"]
+mod close_question_tests;
+
 // ==== the prompt of an empty field goes only while that field is edited ====
 // A child of this module for `run_e2e_test_keeping_runner`.
 #[cfg(test)]
