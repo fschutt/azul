@@ -232,6 +232,9 @@ impl ComingBack {
             WayStanding::Waits { until } => return Err(Fault::Paper(NotByPaper::TooNew { until })),
             WayStanding::NotKnown => return Err(Fault::Paper(NotByPaper::NotKnown)),
         }
+        if let Some(until) = self.way.barred_until(&log.at(now), now) {
+            return Err(Fault::Paper(NotByPaper::Barred { until }));
+        }
         // Written down before they are sent, so after a lost answer the same computer goes on.
         let draw = || Ok(OwnDevice::draw(&mut OsEntropy)?);
         let own = self.folder.begin_back(&self.address, draw)?;

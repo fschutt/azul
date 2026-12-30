@@ -144,6 +144,14 @@ impl WayBack {
         }
     }
 
+    /// Until when this way brings nobody in, because somebody above the person has stopped what it had begun. `None`: it can.
+    /// Until then it still says no to an order of somebody else ([`WayBack::stop`]).
+    #[must_use]
+    pub fn barred_until(&self, log: &TeamState, now: Stamp) -> Option<Stamp> {
+        let ways = log.member(&self.member())?.recovery.as_ref()?;
+        ways.barred_until(self.way, now)
+    }
+
     /// The entries with which the device `new` comes in, signed by the way. No envelope goes with them: nobody here has the
     /// key of the person, and the one that is sealed to the way lies on the servers already.
     ///
