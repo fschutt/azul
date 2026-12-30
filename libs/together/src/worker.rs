@@ -26,6 +26,7 @@ pub(crate) type Open = Box<dyn FnMut() -> Result<Document, DriveError> + Send>;
 /// Says who somebody with an invitation is, before the document is open: from their endpoint to the other one.
 pub(crate) type Prove = Box<dyn Fn(&[u8; 32], &[u8; 32]) -> Result<Vec<u8>, DriveError> + Send>;
 
+/// What the thread of the folder has to do. `visit` is the number that [`Together`](crate::Together) gave to a connection, and the answer names it again.
 pub(crate) enum Job {
     /// Reads the lines from `from` on; with `all` the signed lists and the keys first.
     Look { from: u64, all: bool },
@@ -40,9 +41,9 @@ pub(crate) enum Job {
     RemoveSnapshot(String),
     Here { me: [u8; 32], word: String },
     Gone([u8; 32]),
-    Prove { handle: u64, me: [u8; 32], to: [u8; 32] },
-    Check { handle: u64, me: [u8; 32], from: [u8; 32], bytes: Vec<u8> },
-    Question { handle: u64, by: Writer, device: [u8; 32], id: u32, bytes: Vec<u8>, now: u64 },
+    Prove { visit: u64, me: [u8; 32], to: [u8; 32] },
+    Check { visit: u64, me: [u8; 32], from: [u8; 32], bytes: Vec<u8> },
+    Question { visit: u64, by: Writer, device: [u8; 32], id: u32, bytes: Vec<u8>, now: u64 },
     /// The device the document lies on says that it is not open to this one any more.
     Over,
     /// Something the app does with the rights: a link made or stopped, somebody put out.
@@ -96,9 +97,9 @@ pub(crate) enum News {
     Snapshots(Vec<String>),
     Snapshot(String, Option<Vec<u8>>),
     Others(Vec<Here>),
-    Proof { handle: u64, bytes: Vec<u8> },
-    Checked { handle: u64, who: Option<(Writer, [u8; 16], Right)> },
-    Answer { handle: u64, id: u32, answer: Answer },
+    Proof { visit: u64, bytes: Vec<u8> },
+    Checked { visit: u64, who: Option<(Writer, [u8; 16], Right)> },
+    Answer { visit: u64, id: u32, answer: Answer },
     /// The folder cannot be reached; `None`: it can again.
     Trouble(Option<String>),
 }
@@ -345,11 +346,11 @@ impl Worker {
             Job::RemoveSnapshot(name) => doc.remove_snapshot(&name)?,
             Job::Here { me, word } => doc.say_here(&me, &word, HERE_SECS)?,
             Job::Gone(me) => doc.say_gone(&me)?,
-            Job::Prove { handle, me, to } => {
+            Job::Prove { visit, me, to } => {
                 let bytes = doc.prove(&me, &to)?;
-                self.tell(News::Proof { handle, bytes });
+                self.tell(News::Proof { visit, bytes });
             }
-            Job::Check { handle, me, from, bytes } => {
+            Job::Check { visit, me, from, bytes } => {
                 let mut who = doc.check_proof(&bytes, &from, &me);
                 // Somebody new may be in the list since it was read; a stranger does not make us read all the time.
                 if who.is_none() && self.checks.take(1.0, crate::together::wall_ms()) {
@@ -360,14 +361,14 @@ impl Worker {
                     self.know(by, person);
                 }
                 self.tell_table(desk.document(), None);
-                self.tell(News::Checked { handle, who });
+                self.tell(News::Checked { visit, who });
             }
-            Job::Question { handle, by, device, id, bytes, now } => {
+            Job::Question { visit, by, device, id, bytes, now } => {
                 let answer = match Question::decode(&bytes) {
                     Some((question, from)) => desk.answer(&by, &device, &question, from, now),
                     None => Answer::Refused,
                 };
-                self.tell(News::Answer { handle, id, answer });
+                self.tell(News::Answer { visit, id, answer });
             }
             Job::Change(change) => {
                 let before = doc.state();

@@ -331,24 +331,31 @@ mod autotest_generated {
     }
 
     #[test]
-    fn display_of_non_finite_numbers_is_not_json() {
-        // Characterization: Display is documented as human-readable, not JSON.
-        assert_eq!(alloc::format!("{}", Json::number(f64::NAN)), "NaN");
-        assert_eq!(alloc::format!("{}", Json::number(f64::INFINITY)), "inf");
-        assert_eq!(
-            alloc::format!("{}", Json::number(f64::NEG_INFINITY)),
-            "-inf"
-        );
+    fn display_of_a_number_json_has_no_word_for_is_null() {
+        for n in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            assert_eq!(alloc::format!("{}", Json::number(n)), "null");
+        }
         // -0.0 loses its sign because f64_as_i64(-0.0) == Some(0).
         assert_eq!(alloc::format!("{}", Json::number(-0.0)), "0");
     }
 
     #[test]
-    fn display_does_not_escape_strings() {
-        // Documented caveat on the Display impl: embedded quotes/newlines are
-        // not escaped, so the output is deliberately not valid JSON.
-        let j = Json::string("a\"b\nc");
-        assert_eq!(alloc::format!("{j}"), "\"a\"b\nc\"");
+    fn a_text_cannot_leave_its_quotes_in_to_string() {
+        let j = Json::string("a\",\"admin\":true,\"x\":\"\\\n\u{1}\u{7f}é");
+        assert_eq!(
+            alloc::format!("{j}"),
+            r#""a\",\"admin\":true,\"x\":\"\\\n\u0001"#.to_owned() + "\u{7f}é\""
+        );
+    }
+
+    #[test]
+    #[cfg(feature = "serde-json")]
+    fn to_string_escapes_every_character_the_way_serde_json_does() {
+        let every: String = (0..=0x100_u32).filter_map(char::from_u32).collect();
+        assert_eq!(
+            alloc::format!("{}", Json::string(every.as_str())),
+            serde_json::to_string(&every).expect("a text")
+        );
     }
 
     #[test]
@@ -752,23 +759,12 @@ mod autotest_generated {
 
     #[test]
     #[cfg(feature = "serde-json")]
-    fn non_finite_numbers_do_not_survive_to_json_string() {
-        // `to_json_string()` emits bare `NaN`/`inf`/`-inf` via Rust float Display (unlike
-        // `to_serde_value()`, which maps them to `null`), so callers cannot round-trip non-finite
-        // numbers through `parse(to_json_string(x))`.
-        for (n, token) in [
-            (f64::NAN, "NaN"),
-            (f64::INFINITY, "inf"),
-            (f64::NEG_INFINITY, "-inf"),
-        ] {
+    fn a_number_json_has_no_word_for_is_null_in_every_writer() {
+        for n in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
             let j = Json::number(n);
             let encoded = j.to_json_string();
-            assert_eq!(encoded.as_str(), token);
-            assert!(
-                Json::parse(encoded.as_str()).is_err(),
-                "{token} is not valid JSON"
-            );
-            // The serde path degrades safely instead.
+            assert_eq!(encoded.as_str(), "null");
+            assert!(Json::parse(encoded.as_str()).expect("valid JSON").is_null());
             assert_eq!(j.to_serde_value(), serde_json::Value::Null);
         }
     }
@@ -1033,13 +1029,13 @@ mod autotest_generated {
 
     #[test]
     #[cfg(feature = "serde-json")]
-    fn to_json_string_escapes_strings_unlike_display() {
+    fn to_json_string_escapes_strings_as_display_does() {
         let j = Json::string("a\"b\nc\\d\u{0}");
         let encoded = j.to_json_string();
         // Valid JSON that re-parses to the identical value...
         assert_eq!(Json::parse(encoded.as_str()).expect("escaped"), j);
-        // ...and it differs from the (documented as non-JSON) Display output.
-        assert_ne!(encoded.as_str(), alloc::format!("{j}"));
+        // ...and `to_string()` says the same.
+        assert_eq!(encoded.as_str(), alloc::format!("{j}"));
     }
 
     #[test]

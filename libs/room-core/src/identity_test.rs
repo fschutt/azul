@@ -21,3 +21,15 @@ fn an_identity_file_is_0600_in_folders_of_0700_under_umask_002() {
         },
     );
 }
+
+/// The key was written through `identity.tmp`: a link with that name sent it into another file.
+#[cfg(unix)]
+#[test]
+fn a_link_beside_the_identity_file_gets_no_key() {
+    let folder = azul_storage::testing::TempDir::new("azmeet-identity-link");
+    let other = folder.path().join("other");
+    std::fs::write(&other, b"mine").unwrap();
+    std::os::unix::fs::symlink(&other, folder.path().join("identity.tmp")).unwrap();
+    load_or_create(&folder.path().join("identity.json")).unwrap();
+    assert_eq!(std::fs::read(&other).unwrap(), b"mine");
+}

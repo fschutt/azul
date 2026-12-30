@@ -60,8 +60,8 @@ pub(crate) struct Wizard {
     pub(crate) progress: InstallProgress,
     /// The progress page's log is open.
     pub(crate) show_log: bool,
-    /// The package manager's command was copied (the page says so).
-    pub(crate) copied: bool,
+    /// What the clipboard answered to the package manager's command (the page says it); `None`: not copied, or no answer yet.
+    pub(crate) copied: Option<azul::dom::CopyAnswer>,
 }
 
 /// How far the install is.
@@ -113,7 +113,7 @@ impl Wizard {
             options: options_page(Channel::Stable, true),
             progress: InstallProgress::default(),
             show_log: false,
-            copied: false,
+            copied: None,
             path,
         }
     }
@@ -274,8 +274,8 @@ fn package_manager_page(w: &Wizard, pm: PackageManager, app: &RefAny) -> Dom {
                 .with_id(s("workspace-pm-copy"))],
         ),
     ];
-    if w.copied {
-        children.push(paragraph(t("azworkspace-copied")));
+    if let Some(answer) = w.copied {
+        children.push(paragraph(t(azul_appkit::copying::trouble(answer).unwrap_or("azworkspace-copied"))));
     }
     pieces::column("padding: 4px 0px;", children)
 }
@@ -636,7 +636,7 @@ extern "C" fn on_page(mut data: RefAny, _info: CallbackInfo, event: WizardPageEv
         }
         WizardPageEventKind::ComponentToggled => {
             w.components.toggle(event.index, event.checked);
-            w.copied = false;
+            w.copied = None;
             println!("AZWORKSPACE_TOTAL {}", needed_bytes(&w.selected()));
         }
         WizardPageEventKind::OptionToggled => {
@@ -671,7 +671,8 @@ extern "C" fn on_copy_command(mut data: RefAny, mut info: CallbackInfo) -> Updat
         link: azul::option::OptionString::None,
         concealed: false,
     });
-    m.wizard.copied = true;
+    m.wizard.copied = None;
+    m.copies(crate::ws_copying::Copied::Command);
     println!("AZWORKSPACE_COPIED {command}");
     Update::RefreshDom
 }

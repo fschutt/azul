@@ -99,7 +99,7 @@ const POSTMASTER: &str = "postmaster@";
 pub fn is_nobodys(ws: &Workspace, book: &Book, place: &Place, entry: &Entry) -> bool {
     let owner = book.owner_of(place, entry);
     match entry.item.kind {
-        RefKind::SshKey | RefKind::Machine | RefKind::DriveMember | RefKind::PageSender => owner.is_none(),
+        RefKind::SshKey | RefKind::OrderKey | RefKind::Machine | RefKind::DriveMember | RefKind::PageSender => owner.is_none(),
         RefKind::SiteMember => owner.is_none_or(|o| ws.person(&o).is_none()),
         RefKind::Mailbox => !entry.item.id.starts_with(POSTMASTER) && book.kept(&entry.item.id).is_none() && owner.is_none_or(|o| ws.person(&o).is_none()),
         RefKind::AppPassword | RefKind::ApiKey | RefKind::MailApp | RefKind::MailGrant | RefKind::AdminPassword | RefKind::PreviewLinks | RefKind::DeployKey | RefKind::ServerAccount => false,

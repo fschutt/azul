@@ -1,5 +1,5 @@
-//! The copy of mail to the drive, set up from the app: what the user gives (the line of [`crate::ws_mail_copy`] and the folder of the drive on this
-//! computer), the four steps that write it on the server, and what the buttons do.
+//! The copy of mail to the drive, set up from the app: what the user gives (the line of [`crate::ws_mail_copy`]), the four steps that write it on the
+//! server, and what the buttons do.
 //!
 //! What was given is kept in the workspace ([`DriveSetup`]), without a secret. The program list is
 //! the one the repository pins (`azlin-deliver/server-binaries.json`), built into the app. The
@@ -10,8 +10,6 @@
 //!
 //! The key of the server comes in the same line. It waits in the memory until the four steps are done, goes to the server with an order of its own, and is
 //! wiped here then ([`DriveUi::held`]). This computer keeps the last digits of the number under which the team has the server.
-
-use std::path::Path;
 
 use azworkspace_core::{
     admin_model::{Action, Install, StepStatus},
@@ -49,15 +47,11 @@ const BUCKET_MAX: usize = 63;
 /// The longest region name.
 const REGION_MAX: usize = 32;
 
-/// The longest folder path.
-const FOLDER_MAX: usize = 1024;
-
 /// What a text field of the form is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum DriveField {
     /// The line of `azdrive cloud mail-server`. It holds a key: in memory only, and it prints as `***`.
     Line,
-    Folder,
     /// The bucket of a drive from before.
     Bucket,
     Region,
@@ -67,7 +61,6 @@ pub(crate) enum DriveField {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct DriveDrafts {
     pub(crate) line: crate::ws_move_dns::KeyDraft,
-    pub(crate) folder: String,
     pub(crate) bucket: String,
     pub(crate) region: String,
 }
@@ -78,7 +71,6 @@ impl DriveDrafts {
     pub(crate) fn get(&self, field: DriveField) -> &str {
         match field {
             DriveField::Line => &self.line.0,
-            DriveField::Folder => &self.folder,
             DriveField::Bucket => &self.bucket,
             DriveField::Region => &self.region,
         }
@@ -92,7 +84,6 @@ impl DriveDrafts {
                 self.line = crate::ws_move_dns::KeyDraft(cap_text(text, crate::ws_mail_copy::LINE_MAX, "azworkspace-limit-name").0);
                 return;
             }
-            DriveField::Folder => (&mut self.folder, FOLDER_MAX),
             DriveField::Bucket => (&mut self.bucket, BUCKET_MAX),
             DriveField::Region => (&mut self.region, REGION_MAX),
         };
@@ -101,14 +92,14 @@ impl DriveDrafts {
 
     /// The form with what the workspace holds (the line is not shown again: an empty field keeps what came out of it).
     pub(crate) fn of(setup: &DriveSetup) -> DriveDrafts {
-        DriveDrafts { bucket: setup.bucket.clone(), region: setup.region.clone(), folder: setup.folder.clone(), ..DriveDrafts::default() }
+        DriveDrafts { bucket: setup.bucket.clone(), region: setup.region.clone(), ..DriveDrafts::default() }
     }
 }
 
 /// The button that Enter in `field` presses.
 pub(crate) fn enter(field: DriveField) -> Option<Act> {
     match field {
-        DriveField::Line | DriveField::Folder | DriveField::Bucket | DriveField::Region => Some(act(DriveAct::Save)),
+        DriveField::Line | DriveField::Bucket | DriveField::Region => Some(act(DriveAct::Save)),
     }
 }
 
@@ -201,21 +192,6 @@ pub(crate) fn pinned_list() -> Outcome<Vec<ServerBinary>> {
     drive_setup::program_list(PINNED_LIST)
 }
 
-/// The folder as typed: empty, or a path that exists on this computer (a sample run does not look).
-fn checked_folder(ws: &Ws, typed: &str) -> Outcome<String> {
-    let folder = typed.trim();
-    if folder.is_empty() {
-        return Ok(String::new());
-    }
-    if folder.chars().count() > FOLDER_MAX || folder.chars().any(char::is_control) {
-        return Err(Words::new("azworkspace-drive-folder-bad"));
-    }
-    if ws.services.sample_dns.is_none() && !Path::new(folder).is_dir() {
-        return Err(Words::new("azworkspace-drive-folder-missing").arg("folder", folder));
-    }
-    Ok(folder.to_string())
-}
-
 /// What the form holds as the inputs, and the key of the server when a line was pasted. Without one the inputs of before stay.
 fn setup_of(ws: &Ws) -> Outcome<(DriveSetup, Option<Key>)> {
     let form = &ws.drafts.drive;
@@ -233,8 +209,7 @@ fn setup_of(ws: &Ws) -> Outcome<(DriveSetup, Option<Key>)> {
     };
     // another bucket has not been told the mailboxes
     let mail_told = if bucket == ws.workspace.drive.bucket { ws.workspace.drive.mail_told.clone() } else { String::new() };
-    let folder = checked_folder(ws, &form.folder)?;
-    Ok((DriveSetup { copy, region: region.to_string(), bucket, folder, upload: ws.workspace.drive.upload.clone(), mail_told }, key))
+    Ok((DriveSetup { copy, region: region.to_string(), bucket, upload: ws.workspace.drive.upload.clone(), mail_told }, key))
 }
 
 // ---- what a button does ----
@@ -595,7 +570,6 @@ pub(crate) fn add_state(state: &mut serde_json::Value, ws: &Ws) {
         "region": ws.workspace.drive.region,
         "sender_known": ws.drive_ui.sender.is_some(),
         "key_waits": ws.drive_ui.held.is_some(),
-        "folder": ws.workspace.drive.folder,
         "waiting": ws.drive_ui.waiting,
         "steps": steps,
         "done": all_done(ws),

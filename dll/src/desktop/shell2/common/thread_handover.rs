@@ -1,10 +1,10 @@
-//! Transfers background threads and in-flight keyring operations when a window closes while
+//! Transfers background threads, open fingerprint prompts and keyring operations when a window closes while
 //! others remain open.
 //!
 //! Closing a window hands its threads and keyring ops to a remaining window so app threads
 //! keep running, callbacks continue receiving write-backs, and node workers retire cleanly
-//! without blocking the closing UI thread. Keyring replies are untagged, so the heir must
-//! inherit the in-flight count to match pending replies.
+//! without blocking the closing UI thread. The heir also gets the answers to the prompts that
+//! the closed window opened (`LayoutWindow::take_prompts_for_heir`).
 
 use azul_core::window::WindowType;
 
@@ -17,7 +17,7 @@ pub const fn can_inherit_work(window_type: WindowType) -> bool {
     !matches!(window_type, WindowType::Menu | WindowType::Tooltip)
 }
 
-/// Transfers `closing`'s background threads and in-flight keyring count to `heir`, syncing its
+/// Transfers `closing`'s background threads and open prompts to `heir`, syncing its
 /// poll timers. Returns `false` if `heir` cannot inherit work (for example, a menu or tooltip).
 pub fn hand_over_background_work<C: PlatformWindow, H: PlatformWindow>(
     closing: &mut C,
@@ -35,12 +35,11 @@ pub fn hand_over_background_work<C: PlatformWindow, H: PlatformWindow>(
         return false;
     };
     let threads = from.take_threads_for_heir();
-    let keyring_ops = core::mem::take(&mut from.keyring_manager.in_flight);
-    to.keyring_manager.mark_requests_dispatched(keyring_ops);
+    let prompts_open = to.adopt_prompts(from.take_prompts_for_heir());
     if to.adopt_handed_over_threads(threads) {
         heir.sync_thread_poll_timer(was_needed);
     }
-    if keyring_ops > 0 {
+    if prompts_open {
         heir.sync_capability_pump_timer();
     }
     true

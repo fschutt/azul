@@ -5,6 +5,7 @@
 //! /var/lib/azlin-root/last    the highest number, and the last order that was more than a look
 //! /var/lib/azlin-root/undo    the old settings, while a change waits for a yes
 //! /var/lib/azlin-root/lock    held while an order is carried out
+//! /var/lib/azlin-root/file    held from the moment at which an order with a file is taken, also while the file arrives
 //! /var/lib/azlin-root/copied  the program as the app copied it, until its first start has put it into its place
 //! ```
 //!
@@ -234,11 +235,20 @@ impl Home {
     ///
     /// [`Refusal::Busy`], or there can be no lock here.
     pub fn lock(&self) -> Result<Held, Refusal> {
-        self.lock_within(PATIENCE)
+        self.lock_within("lock", PATIENCE)
     }
 
-    pub(crate) fn lock_within(&self, patience: Duration) -> Result<Held, Refusal> {
-        let file = self.place.lock_file(&self.file("lock")).map_err(|_| Refusal::State(StatePart::Lock))?;
+    /// Waits until no other order brings a file. An order without one does not wait for it.
+    ///
+    /// # Errors
+    ///
+    /// As for [`Home::lock`].
+    pub(crate) fn lock_for_a_file(&self) -> Result<Held, Refusal> {
+        self.lock_within("file", PATIENCE)
+    }
+
+    pub(crate) fn lock_within(&self, name: &str, patience: Duration) -> Result<Held, Refusal> {
+        let file = self.place.lock_file(&self.file(name)).map_err(|_| Refusal::State(StatePart::Lock))?;
         let until = Instant::now() + patience;
         loop {
             match file.try_lock() {

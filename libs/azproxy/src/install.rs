@@ -33,12 +33,14 @@ use azworkspace_core::{
 };
 
 use crate::{
+    alert::Announced,
     config::{check_bind, valid_bind, Config, Https, DEFAULT_BIND, DEFAULT_PORT},
     home::{split_login, valid_name, Home, ProxyRecord, NAME_MAX, NAME_RULE},
     lan::{discover, is_lan_address, DiscoverSettings},
     random::hex_token,
     remote::{link_guard, pick, pick_key, state, trust_host, Remote, FILE_FUNCTIONS, SCRIPT_SECONDS},
     proxy_protocol::Trusted,
+    server_program::Part,
     tls::Policy,
     unit::{Instance, Mode},
 };
@@ -911,6 +913,9 @@ pub fn run_with(ssh: &dyn SshTransport, home: &Home, args: &InstallArgs, beside:
     let sha256 = hex(&Suite::V1.digest(&[&bytes]));
     on(&Event::step(2, format!("copying {} ({built_for}, {:.1} MiB) to the server", binary.display(), bytes.len() as f64 / (1024.0 * 1024.0))));
     remote.copy(&binary, &format!("{stage}/azproxy"))?;
+    // Only a server that this computer knew before can have a watch that takes the word of its owner. It is told what comes, as before an update.
+    let was_known = home.record(&name).is_ok();
+    let announced = if was_known { crate::alert::before_update(ssh, home, &name, &[(Part::Proxy.bin(), binary.as_path())]) } else { Announced::NoWatch };
 
     on(&Event::step(3, "installing: the user, the folders, the program, the key of the proxy, the service".to_string()));
     staged.is_taken();
@@ -932,7 +937,18 @@ pub fn run_with(ssh: &dyn SshTransport, home: &Home, args: &InstallArgs, beside:
     }
     let configured = ProxyRecord { name: name.clone(), login: login.clone(), ssh_port, key: remote.target.key_path.clone(), bind: pick(&checked, "BIND").unwrap_or_else(|| bind.clone()), port: listening_on, bridge_public, link, version: version.clone(), object: home.record(&name).ok().and_then(|known| known.object), drive: home.record(&name).ok().and_then(|known| known.drive), publisher: home.record(&name).ok().and_then(|known| known.publisher), instance: instance.name().map(str::to_string), peer_port: peer_port_of(&checked), mode };
     home.save_record(&configured)?;
+    match announced {
+        Announced::Told(1..) | Announced::NotTold if changed => {
+            // drop: a watch that does not start again goes silent, and the other servers say so
+            let _ = remote.run(&crate::alert::restart_words(&instance), SCRIPT_SECONDS);
+        }
+        // the watch that runs is of the same program, or there is none
+        Announced::NoWatch | Announced::Told(_) | Announced::NotTold => {}
+    }
     if let Some(prepared) = &runner_files {
+        if was_known {
+            crate::app_install::announce(ssh, home, &name, &instance, prepared);
+        }
         crate::app_install::run(&remote, &instance, prepared, rng, on)?;
     }
 

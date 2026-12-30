@@ -74,3 +74,91 @@ fn a_sheet_that_would_be_too_large_is_refused_and_not_cut() {
     let refused = package_within(&sheets, 5_000).unwrap_err();
     assert!(matches!(&refused, Refusal::Unreadable(why) if why.contains("\"Big\"")), "{refused:?}");
 }
+
+/// One record of an `.xlsb`: its type and its length in the short form of the format, and its data.
+fn bin(kind: u16, data: &[u8]) -> Vec<u8> {
+    let mut out = if kind < 0x80 { vec![kind as u8] } else { vec![(kind & 0x7F) as u8 | 0x80, (kind >> 7) as u8] };
+    assert!(data.len() < 0x80, "one byte of length is enough here");
+    out.push(data.len() as u8);
+    out.extend_from_slice(data);
+    out
+}
+
+fn wide(text: &str) -> Vec<u8> {
+    let units: Vec<u16> = text.encode_utf16().collect();
+    (units.len() as u32).to_le_bytes().into_iter().chain(units.iter().flat_map(|u| u.to_le_bytes())).collect()
+}
+
+/// An `.xlsb` with one sheet: its shared texts, and its cells as row, column, type and data.
+fn xlsb(texts: &[&str], cells: &[(u32, u32, u16, &[u8])]) -> Vec<u8> {
+    let mut book = bin(0x009C, &[&[0u8; 8][..], &wide("rId1"), &wide("Data")].concat());
+    book.extend(bin(0x0090, &[]));
+    book.extend(bin(0x009D, &[]));
+    let mut shared = bin(0x009F, &[(texts.len() as u32).to_le_bytes(), (texts.len() as u32).to_le_bytes()].concat());
+    for text in texts {
+        shared.extend(bin(0x0013, &[&[0u8][..], &wide(text)].concat()));
+    }
+    let mut sheet = [bin(0x0094, &[0; 16]), bin(0x0091, &[])].concat();
+    for (row, column, kind, data) in cells {
+        sheet.extend(bin(0x0000, &row.to_le_bytes()));
+        sheet.extend(bin(*kind, &[&column.to_le_bytes()[..], &[0; 4], data].concat()));
+    }
+    sheet.extend(bin(0x0092, &[]));
+    let rels = br#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Target="worksheets/sheet1.bin"/></Relationships>"#;
+    let mut zip = ZipWriter::new(Cursor::new(Vec::new()));
+    for (name, bytes) in [("xl/workbook.bin", &book[..]), ("xl/_rels/workbook.bin.rels", rels), ("xl/sharedStrings.bin", &shared), ("xl/worksheets/sheet1.bin", &sheet)] {
+        zip.start_file(name, SimpleFileOptions::default()).unwrap();
+        zip.write_all(bytes).unwrap();
+    }
+    zip.finish().unwrap().into_inner()
+}
+
+const REAL: u16 = 0x0005;
+const SHARED: u16 = 0x0007;
+
+#[test]
+fn a_binary_workbook_is_read_cell_by_cell_wherever_the_cells_are() {
+    let number = 1.5f64.to_le_bytes();
+    // the first and the last cell a sheet can have: as a rectangle seventeen billion places
+    let file = xlsb(&["north", "south"], &[(0, 0, REAL, &number), (1, 2, SHARED, &[1, 0, 0, 0]), (1_048_575, 16_383, REAL, &number)]);
+    let sheets = read(&file).expect("reads");
+    assert_eq!(sheets.len(), 1);
+    assert_eq!(sheets[0].name, "Data");
+    assert_eq!(
+        sheets[0].cells,
+        vec![(1, 1, cell(Value::Number(1.5), None, None)), (2, 3, cell(Value::Text("south".into()), None, None)), (1_048_576, 16_384, cell(Value::Number(1.5), None, None))]
+    );
+    let opened = open(&file, &STANDARD, None).expect("opens");
+    assert_eq!((opened.family, opened.origin), (Family::Excel, crate::open::Origin::Legacy));
+}
+
+#[test]
+fn a_cell_in_a_column_no_sheet_has_is_refused() {
+    let number = 1.5f64.to_le_bytes();
+    let file = xlsb(&[], &[(0, 0, REAL, &number), (0, u32::MAX, REAL, &number)]);
+    assert_eq!(read(&file), Err(Refusal::Unreadable("a cell lies outside of its sheet".to_string())));
+}
+
+#[test]
+fn a_cell_that_names_a_text_the_file_does_not_have_is_a_refusal_and_not_the_end_of_the_program() {
+    let file = xlsb(&["a", "b", "c"], &[(0, 0, SHARED, &[5, 0, 0, 0])]);
+    assert_eq!(read(&file), Err(Refusal::Unreadable(crate::foreign::STOPPED.to_string())));
+}
+
+#[test]
+fn a_shared_text_that_every_cell_names_is_counted_for_each() {
+    let cells: Vec<(u32, u32, u16, &[u8])> = (0..100).map(|row| (row, 0, SHARED, &[0, 0, 0, 0][..])).collect();
+    let file = xlsb(&["fifty letters, written once and named a hundred ti"], &cells);
+    assert_eq!(read(&file).expect("reads")[0].cells.len(), 100);
+    // room for the hundred cells and a little more, and none for a hundred copies of the text
+    let cells = 100 * std::mem::size_of::<(u32, u32, Cell)>() as u64;
+    let small = Limits { max_legacy_sheet_bytes: cells / MEMORY_PER_FILE_BYTE + 10, ..STANDARD };
+    assert!(matches!(sheets_of_xlsb(file, Room::new(&small)), Err(Refusal::TotalTooLarge { .. })));
+}
+
+#[test]
+fn a_workbook_with_more_cells_than_the_app_takes_is_refused_and_not_cut() {
+    let mut count = Count(MAX_CELLS - 1);
+    assert_eq!(count.one(), Ok(()));
+    assert_eq!(count.one(), Err(Refusal::TooManyCells { count: 5_000_001, max: 5_000_000 }));
+}

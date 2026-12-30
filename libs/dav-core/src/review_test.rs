@@ -936,7 +936,7 @@ fn case_61_a_series_with_very_many_left_out_dates() {
     for n in [1_000_u32, 4_000] {
         let left: Vec<String> = (0..n).map(|i| format!("EXDATE;TZID=America/New_York:2{:03}0101T{:02}{:02}00", i % 900 + 100, i % 24, i / 24 % 60)).collect();
         let raw = event(&format!("DTSTART;TZID=America/New_York:20260101T090000\r\nDURATION:PT1H\r\nSUMMARY:X\r\nRRULE:FREQ=DAILY\r\n{}", left.join("\r\n")));
-        let begin = std::time::Instant::now();
+        let begin = azul_storage::testing::Worked::new();
         // The series, and one by one the days on which only New York or only Berlin has changed its clocks:
         // 8 to 28 March and 25 to 31 October 2026.
         assert_eq!(views(&raw).len(), 1 + 21 + 7);

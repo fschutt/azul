@@ -799,7 +799,7 @@ fn structured_data(app: &App, slug: &str, version: &str) -> String {
         "offers": { "@type": "Offer", "price": "0", "priceCurrency": "EUR" },
     });
     // a `<` in the text would end the script for a browser
-    format!("<script type=\"application/ld+json\">{}</script>\n", data.to_string().replace('<', "\\u003c"))
+    format!("<script type=\"application/ld+json\">{}</script>\n", super::example_block::in_script(&data.to_string()))
 }
 
 /// `/apps/<slug>/releases`: the builds of the current version, and the changelog of the app from

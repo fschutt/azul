@@ -10,6 +10,11 @@ use core::{fmt, num::ParseIntError};
 pub use azul_simplecss::Error as SimplecssError;
 use azul_simplecss::Tokenizer;
 
+use crate::{
+    limits::ContentLimits,
+    rule_room::{Pairs, Room, RuleRoom},
+};
+
 /// FFI-safe position of a CSS syntax error.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(C)]
@@ -836,11 +841,14 @@ pub fn new_from_str(css_string: &str) -> (Css, Vec<CssParseWarnMsg<'_>>) {
     // Single tokenizer pass; `@keyframes` uses native `AtRule("keyframes")` stop-collection mode
     // between `{` and `}` (enclosing conditions do not gate keyframes yet).
     let mut keyframes: Vec<crate::css::Keyframes> = Vec::new();
+    // One room for all segments: `--><!--` between two rules gives no new one.
+    let mut room = RuleRoom::of(css_string.len(), &ContentLimits::standard());
     let segments = top_level_rule_segments(css_string);
     if segments.len() == 1 && segments[0] == (0, css_string.len()) {
         // No CDO / CDC: the whole sheet in one pass, exactly as before.
         let mut tokenizer = Tokenizer::new(css_string);
-        let (rules, warnings) = new_from_str_inner(css_string, &mut tokenizer, &mut keyframes);
+        let (rules, warnings) =
+            new_from_str_inner(css_string, &mut tokenizer, &mut keyframes, &mut room);
         return (
             Css {
                 rules: rules.into(),
@@ -860,7 +868,7 @@ pub fn new_from_str(css_string: &str) -> (Css, Vec<CssParseWarnMsg<'_>>) {
             continue;
         }
         let mut tokenizer = Tokenizer::new_bound(css_string, start, end);
-        let (r, w) = new_from_str_inner(css_string, &mut tokenizer, &mut keyframes);
+        let (r, w) = new_from_str_inner(css_string, &mut tokenizer, &mut keyframes, &mut room);
         rules.extend(r);
         warnings.extend(w);
     }
@@ -1750,6 +1758,10 @@ fn parse_lang_condition(content: &str) -> Option<DynamicSelector> {
 // O(depth^2) ancestor paths.
 const MAX_NESTING_DEPTH: usize = 1024;
 
+/// What the author of a sheet reads whose rules multiply beyond [`ContentLimits::css_parts`].
+const TOO_MANY_RULES: &str =
+    "the rules inside each other multiply to too many selectors, this one is skipped";
+
 #[allow(clippy::too_many_lines, clippy::cognitive_complexity)] // large but cohesive: single-purpose
                                                                // CSS parser/formatter/dispatch
                                                                // table (one branch per
@@ -1758,6 +1770,7 @@ fn new_from_str_inner<'a>(
     css_string: &'a str,
     tokenizer: &mut Tokenizer<'a>,
     keyframes_out: &mut Vec<crate::css::Keyframes>,
+    room: &mut RuleRoom,
 ) -> (Vec<CssRuleBlock>, Vec<CssParseWarnMsg<'a>>) {
     use azul_simplecss::{Combinator, Token};
 
@@ -1765,10 +1778,13 @@ fn new_from_str_inner<'a>(
     // declarations at this nesting level.
     struct NestingLevel<'a> {
         paths: Vec<Vec<CssPathSelector>>,
+        /// The parts of all `paths` together.
+        parts: usize,
         declarations: BTreeMap<&'a str, (&'a str, ErrorLocationRange)>,
         depth: usize,
         /// The rule's selector list contained an invalid selector (or an ancestor
-        /// rule's did): its declarations and every nested rule are dropped.
+        /// rule's did), or there was no room for its selectors ([`RuleRoom`]): its
+        /// declarations and every nested rule are dropped.
         invalid: bool,
     }
 
@@ -1824,6 +1840,8 @@ fn new_from_str_inner<'a>(
     // Stack for tracking @-rule conditions (e.g., @media, @lang, @os)
     // Each entry contains the conditions and the nesting level where they were introduced
     let mut at_rule_stack: Vec<(Vec<DynamicSelector>, usize)> = Vec::new();
+    // How many conditions are in it.
+    let mut conditions_open = 0_usize;
     // Pending @-rule that needs to be combined with AtStr tokens
     let mut pending_at_rule: Option<&str> = None;
     // Collect multiple AtStr tokens (e.g., "screen", "(min-width: 800px)" for compound media
@@ -2057,6 +2075,9 @@ fn new_from_str_inner<'a>(
                             let props = core::mem::take(&mut cap.props);
                             for sel in cap.selectors.drain(..) {
                                 if let Some(permille) = stop_selector_permille(&sel) {
+                                    if room.take(1, props.len()) == Room::Spent {
+                                        break;
+                                    }
                                     cap.stops.push(crate::css::KeyframeStop {
                                         permille,
                                         props: props.clone().into(),
@@ -2196,6 +2217,7 @@ fn new_from_str_inner<'a>(
 
                     if !conditions.is_empty() {
                         // Push conditions to stack, will be applied to nested rules
+                        conditions_open += conditions.len();
                         at_rule_stack.push((conditions, block_nesting + 1));
                     }
                 }
@@ -2209,6 +2231,7 @@ fn new_from_str_inner<'a>(
                     selector_invalid = false;
                     nesting_stack.push(NestingLevel {
                         paths: Vec::new(),
+                        parts: 0,
                         declarations: std::mem::take(&mut current_declarations),
                         depth: block_nesting,
                         invalid: true,
@@ -2216,6 +2239,35 @@ fn new_from_str_inner<'a>(
                     last_error_location = get_error_location(tokenizer);
                     continue;
                 }
+
+                // A rule for which there is no room is dropped as an invalid one is, and said so.
+                macro_rules! drop_the_rule {
+                    () => {{
+                        warnings.push(CssParseWarnMsg {
+                            warning: CssParseWarnMsgInner::MalformedStructure {
+                                message: TOO_MANY_RULES,
+                            },
+                            location: ErrorLocationRange {
+                                start: last_error_location,
+                                end: get_error_location(tokenizer),
+                            },
+                        });
+                        last_path.clear();
+                        current_paths.clear();
+                        nesting_stack.push(NestingLevel {
+                            paths: Vec::new(),
+                            parts: 0,
+                            declarations: std::mem::take(&mut current_declarations),
+                            depth: block_nesting,
+                            invalid: true,
+                        });
+                        last_error_location = get_error_location(tokenizer);
+                        continue;
+                    }};
+                }
+                let parent_size = nesting_stack
+                    .last()
+                    .map_or((0, 0), |parent| (parent.paths.len(), parent.parts));
 
                 // If we have a selector, push current state onto nesting stack
                 if !current_paths.is_empty() || !last_path.is_empty() {
@@ -2228,46 +2280,53 @@ fn new_from_str_inner<'a>(
                     // Get parent paths and combine with current paths. Beyond
                     // MAX_NESTING_DEPTH, stop combining with the ancestor chain to
                     // bound the O(depth^2) path-cloning (see the const's doc above).
-                    let combined_paths: Vec<Vec<CssPathSelector>> =
-                        if block_nesting > MAX_NESTING_DEPTH {
-                            std::mem::take(&mut current_paths)
-                        } else {
-                            let parent_paths = get_parent_paths(&nesting_stack);
-                            if parent_paths.is_empty() {
-                                current_paths.clone()
-                            } else {
-                                // Combine each parent path with each current path
-                                let mut result = Vec::new();
-                                for parent in &parent_paths {
-                                    for child in &current_paths {
-                                        // A bare nested `::before`/`::after` attaches to the parent
-                                        // selector (e.g. from `with_css`).
-                                        if let Some(tag) = bare_generated_pseudo_element(child) {
-                                            let mut combined = parent.clone();
-                                            push_generated_pseudo_element(&mut combined, tag);
-                                            combined.extend(child[3..].iter().cloned());
-                                            result.push(combined);
-                                            continue;
-                                        }
-                                        // Check if child starts with pseudo-selector
-                                        let is_pseudo_only = child.first().is_some_and(|s| {
-                                            matches!(s, CssPathSelector::PseudoSelector(_))
-                                        });
-                                        let mut combined = parent.clone();
-                                        if !is_pseudo_only && !child.is_empty() {
-                                            combined.push(CssPathSelector::Children);
-                                        }
-                                        combined.extend(child.iter().cloned());
-                                        result.push(combined);
-                                    }
+                    let own_parts: usize = current_paths.iter().map(Vec::len).sum();
+                    let stands_alone = block_nesting > MAX_NESTING_DEPTH || parent_size.0 == 0;
+                    let parts = if stands_alone {
+                        // As long as its text.
+                        own_parts
+                    } else {
+                        match room.take_pairs(parent_size, (current_paths.len(), own_parts)) {
+                            Pairs::Fit(parts) => parts,
+                            Pairs::TooMany => drop_the_rule!(),
+                        }
+                    };
+                    let combined_paths: Vec<Vec<CssPathSelector>> = if stands_alone {
+                        std::mem::take(&mut current_paths)
+                    } else {
+                        let parent_paths = get_parent_paths(&nesting_stack);
+                        // Combine each parent path with each current path
+                        let mut result = Vec::new();
+                        for parent in &parent_paths {
+                            for child in &current_paths {
+                                // A bare nested `::before`/`::after` attaches to the parent
+                                // selector (e.g. from `with_css`).
+                                if let Some(tag) = bare_generated_pseudo_element(child) {
+                                    let mut combined = parent.clone();
+                                    push_generated_pseudo_element(&mut combined, tag);
+                                    combined.extend(child[3..].iter().cloned());
+                                    result.push(combined);
+                                    continue;
                                 }
-                                result
+                                // Check if child starts with pseudo-selector
+                                let is_pseudo_only = child.first().is_some_and(|s| {
+                                    matches!(s, CssPathSelector::PseudoSelector(_))
+                                });
+                                let mut combined = parent.clone();
+                                if !is_pseudo_only && !child.is_empty() {
+                                    combined.push(CssPathSelector::Children);
+                                }
+                                combined.extend(child.iter().cloned());
+                                result.push(combined);
                             }
-                        };
+                        }
+                        result
+                    };
 
                     // Push to nesting stack
                     nesting_stack.push(NestingLevel {
                         paths: combined_paths,
+                        parts,
                         declarations: std::mem::take(&mut current_declarations),
                         depth: block_nesting,
                         invalid: false,
@@ -2277,6 +2336,12 @@ fn new_from_str_inner<'a>(
                     // A nested @-rule inside a rule block inherits the parent's selectors.
                     // Emit declarations collected before this block now (under parent conditions)
                     // and retain subsequent ones for the parent's `}` to preserve source order.
+                    let (paths, parts) = parent_size;
+                    let copied = current_declarations.len().saturating_add(conditions_open);
+                    if room.take(1, parts) == Room::Spent || room.take(paths, copied) == Room::Spent
+                    {
+                        drop_the_rule!();
+                    }
                     let parent_paths = get_parent_paths(&nesting_stack);
                     let before = std::mem::take(&mut current_declarations);
                     if !parent_paths.is_empty() && !before.is_empty() {
@@ -2295,6 +2360,7 @@ fn new_from_str_inner<'a>(
                     }
                     nesting_stack.push(NestingLevel {
                         paths: parent_paths,
+                        parts,
                         declarations: BTreeMap::default(),
                         depth: block_nesting,
                         invalid: false,
@@ -2315,16 +2381,51 @@ fn new_from_str_inner<'a>(
                     });
                 }
 
-                // Collect all conditions from the current @-rule stack
-                let current_conditions: Vec<DynamicSelector> = at_rule_stack
-                    .iter()
-                    .flat_map(|(conds, _)| conds.iter().cloned())
-                    .collect();
+                // Emit CSS blocks for all paths at this level, under the @-rules open around it
+                if let Some(level) = nesting_stack.last() {
+                    if !level.invalid && !level.paths.is_empty() && !current_declarations.is_empty()
+                    {
+                        let copied = current_declarations.len().saturating_add(conditions_open);
+                        match (
+                            room.take(1, level.parts),
+                            room.take(level.paths.len(), copied),
+                        ) {
+                            (Room::Left, Room::Left) => {
+                                let conditions: Vec<DynamicSelector> = at_rule_stack
+                                    .iter()
+                                    .flat_map(|(conds, _)| conds.iter().cloned())
+                                    .collect();
+                                css_blocks.extend(level.paths.iter().map(|path| {
+                                    UnparsedCssRuleBlock {
+                                        path: CssPath {
+                                            selectors: path.clone().into(),
+                                        },
+                                        declarations: current_declarations.clone(),
+                                        conditions: conditions.clone(),
+                                    }
+                                }));
+                            }
+                            (Room::Spent, _) | (Room::Left, Room::Spent) => {
+                                warnings.push(CssParseWarnMsg {
+                                    warning: CssParseWarnMsgInner::MalformedStructure {
+                                        message: TOO_MANY_RULES,
+                                    },
+                                    location: ErrorLocationRange {
+                                        start: last_error_location,
+                                        end: get_error_location(tokenizer),
+                                    },
+                                });
+                            }
+                        }
+                    }
+                }
 
                 // Pop @-rule conditions that are at this nesting level
                 while let Some((_, level)) = at_rule_stack.last() {
                     if *level >= block_nesting {
-                        at_rule_stack.pop();
+                        if let Some((closed, _)) = at_rule_stack.pop() {
+                            conditions_open -= closed.len();
+                        }
                     } else {
                         break;
                     }
@@ -2334,17 +2435,6 @@ fn new_from_str_inner<'a>(
 
                 // Pop from nesting stack if we have one
                 if let Some(level) = nesting_stack.pop() {
-                    // Emit CSS blocks for all paths at this level
-                    if !level.invalid && !level.paths.is_empty() && !current_declarations.is_empty()
-                    {
-                        css_blocks.extend(level.paths.iter().map(|path| UnparsedCssRuleBlock {
-                            path: CssPath {
-                                selectors: path.clone().into(),
-                            },
-                            declarations: current_declarations.clone(),
-                            conditions: current_conditions.clone(),
-                        }));
-                    }
                     // Restore parent declarations
                     current_declarations = level.declarations;
                 }
@@ -5319,7 +5409,12 @@ mod autotest_generated {
         let css_string = "div { width: 100px; }";
         let mut tokenizer = Tokenizer::new(css_string);
         let mut kf = Vec::new();
-        let (rules, warnings) = new_from_str_inner(css_string, &mut tokenizer, &mut kf);
+        let (rules, warnings) = new_from_str_inner(
+            css_string,
+            &mut tokenizer,
+            &mut kf,
+            &mut RuleRoom::of(css_string.len(), &ContentLimits::standard()),
+        );
         assert_eq!(rules.len(), 1);
         assert!(warnings.is_empty());
     }
@@ -5803,7 +5898,12 @@ mod invalid_selector_tests {
     fn parse(css: &str) -> (Vec<CssRuleBlock>, usize) {
         let mut tokenizer = Tokenizer::new(css);
         let mut keyframes = Vec::new();
-        let (rules, warnings) = new_from_str_inner(css, &mut tokenizer, &mut keyframes);
+        let (rules, warnings) = new_from_str_inner(
+            css,
+            &mut tokenizer,
+            &mut keyframes,
+            &mut RuleRoom::of(css.len(), &ContentLimits::standard()),
+        );
         (rules, warnings.len())
     }
 

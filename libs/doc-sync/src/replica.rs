@@ -9,12 +9,12 @@
 use azul_crypto::hash::Digest;
 
 use crate::{
-    carry::{carry, keep, TEXT, WAS},
+    carry::{carry, keep, words, TEXT, WAS},
     edit::{Edit, Pending, Refused},
-    gate::{Entry, Rights, Stop},
+    gate::{AsRead, Entry, Rights, Stop},
     id::{Actor, Id, Person},
     model::{read, Node},
-    op::{get_digest, put_digest, Change, Kind, Line, Op, Owner, Part, Place, Value, What, LINE_MAX},
+    op::{get_digest, put_digest, Change, Kind, Line, Op, Owner, Place, Value, What, LINE_MAX},
     state::{Role, State, Why, KEPT, LIVE, REACH_MAX},
     wire::{Bad, Reader, Writer},
 };
@@ -237,7 +237,7 @@ impl Replica {
         out.me = actor;
         // Folded before the own steps are there: they are no foreign ones for that.
         for entry in tail.into_iter().filter(|e| e.number > out.settled.line).collect::<Vec<_>>() {
-            if out.settled.fold(&entry, rights).is_err() {
+            if out.settled.fold(&entry, &AsRead(rights)).is_err() {
                 break;
             }
             out.tail.push(entry);
@@ -367,6 +367,11 @@ impl Replica {
     #[must_use]
     pub fn is_waiting(&self) -> bool {
         !self.held.is_empty()
+    }
+
+    /// The log says something that this program cannot follow, and the session has found it while it read the log once more.
+    pub(crate) fn stop(&mut self, why: Stop) {
+        self.stopped = Some(why);
     }
 
     fn is_outdated(&self) -> bool {
@@ -801,8 +806,8 @@ impl Replica {
             let before = before.unwrap_or_else(|| self.settled.clone());
             self.rebase(&before, |_| true);
         } else {
-            (self.screen.line, self.screen.high, self.screen.level) =
-                (self.settled.line, self.settled.high, self.settled.level);
+            (self.screen.line, self.screen.high, self.screen.level, self.screen.unjudged) =
+                (self.settled.line, self.settled.high, self.settled.level, self.settled.unjudged);
         }
         // (After one that is not allowed the next ones are refused, too: there is nothing to do again.)
         if own_refused && !out.not_allowed {
@@ -915,6 +920,7 @@ impl Replica {
             let role = Role::Manage;
             let mut edit = Edit { state: &mut self.screen, pending: &mut self.pending, me, now, role, attributes: None };
             let refused = carry(&mut edit, base, &mine, old);
+            // (Refused is only who may not write, and that is asked when the line is written.)
             debug_assert!(refused.is_ok(), "the own steps were not done again: {refused:?}, {:?}", self.pending.changes);
         }
     }
@@ -1008,18 +1014,9 @@ impl Replica {
         for op in left.into_iter().flat_map(|c| c.ops) {
             match op {
                 Op::Insert { place, what: What::Text(text), .. } => texts.push((place.name, text)),
-                Op::Set { field, value, .. } | Op::Keep { field, value, .. } => match value {
-                    Value::Text(text) => texts.push((field, text.to_string())),
-                    // Its rows and columns are not known here; its words are.
-                    Value::Formula(parts) => texts.push((
-                        field,
-                        parts.iter().map(|p| if let Part::Text(t) = p { &**t } else { "?" }).collect(),
-                    )),
-                    Value::Num(bits) => texts.push((field, f64::from_bits(bits).to_string())),
-                    Value::Int(n) => texts.push((field, n.to_string())),
-                    Value::Bytes(bytes) => texts.push((field, format!("({} bytes)", bytes.len()))),
-                    _ => {}
-                },
+                Op::Set { field, value, .. } | Op::Keep { field, value, .. } => {
+                    texts.extend(words(&value).map(|text| (field, text)));
+                }
                 _ => {}
             }
         }
@@ -1037,6 +1034,8 @@ impl Replica {
             self.settled.apply(&change, line);
             self.settled.line = line;
         }
+        // What begins with this state has a log of its own, without the line that was passed over.
+        self.settled.unjudged = None;
         Ok(self.settled.encode())
     }
 

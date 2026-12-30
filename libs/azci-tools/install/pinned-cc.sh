@@ -2,7 +2,8 @@
 # `.` from the commit that they build. Both are pinned files, so two hosts with different systems make the same bytes: Debian with clang 19 and
 # Ubuntu with clang 18 both use the clang inside zig, and the clang of the host is not asked.
 #
-# Before: WORK (a folder that stays between runs), CARGO_FILES (the folder of cargo), HOST (uname -m) and the function die.
+# Before: WORK (a folder that stays between runs), HOST (uname -m) and the function die.
+#   own_cargo_folder            sets CARGO_FILES to a new, empty folder of cargo
 #   pinned_cc_fetch             brings the headers and the compiler into WORK and checks their SHA-256; sets CLANG and CC_NAME
 #   pinned_cc_for ARCH FLAG...  the compiler for ARCH (x86_64 or aarch64) with musl, for the C code in Rust crates: sets CC_... and AR_...
 
@@ -42,6 +43,14 @@ pinned_cc_fetch() {
   CC_NAME="$("$CLANG" clang -dumpversion) of zig $zig"
   printf '#!/bin/sh\nexec %s ar "$@"\n' "$CLANG" > "$WORK/ar"
   chmod 0755 "$WORK/ar"
+}
+
+# A folder of cargo for this build alone, beside WORK. In ~/.cargo the sources of all crates lie unpacked, and cargo compares a crate with
+# Cargo.lock when it downloads it, not when it compiles it: a build script of another project of this user could have changed a file there.
+# It costs one download of the crates for each release. The caller removes "$CARGO_FILES" at its end.
+own_cargo_folder() {
+  CARGO_FILES="$(mktemp -d "$(dirname "$WORK")/cargo-of-this-build.XXXXXXXX")" || die "no new folder for the crates"
+  export CARGO_HOME="$CARGO_FILES"
 }
 
 pinned_cc_for() { # ARCH FLAG...

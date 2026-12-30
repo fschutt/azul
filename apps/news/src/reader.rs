@@ -9,7 +9,7 @@ use azul::{
     dom::{XmlAttributeMap, XmlNode, XmlNodeChild},
     str::{String as AzString, StringPair},
     vec::{StringPairVec, XmlNodeChildVec},
-    xml::{ExternalResourceKind, Xml, XmlTagName},
+    xml::{DocumentExtent, ExternalResourceKind, Xml, XmlTagName},
 };
 
 use azul_appkit::l10n::{t, t_args, Arg};
@@ -373,6 +373,7 @@ fn article_of(
     );
     let xml = Xml {
         root: XmlNodeChildVec::from_vec(vec![element("html", Vec::new(), vec![head, body])]),
+        extent: DocumentExtent::Whole,
     };
     let images = images_of(&xml);
     Article {

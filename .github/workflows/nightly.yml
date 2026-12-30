@@ -44,6 +44,12 @@ jobs:
         run: cargo run --locked -r -p azul-doc -- codegen all
       - name: The commands whose files changed since they passed
         run: python3 scripts/ci/own_ci.py tests --only-with no-libazul --part 1/2 $([ "$(date +%u)" != 7 ] || echo --all)
+      # own_ci.py runs the `cargo test` commands of rust.yml, and this is none. It runs also when a test before it is red.
+      - name: Run azproxy preview (the real program)
+        if: ${{ !cancelled() }}
+        run: |
+          cargo build --locked -p azlin-azproxy --bin azproxy
+          timeout 600 python3 libs/azproxy/smoke-preview.py target/debug/azproxy
       - name: Room for the next part
         if: ${{ always() }}
         run: python3 scripts/ci/own_ci.py clean

@@ -85,6 +85,12 @@ impl Bed {
         fs::read_to_string(self.at(path)).unwrap()
     }
 
+    /// Makes this folder with the ones above it. The mode is named, because a umask of 002 makes folders that a group can write in, and a [`Place`] refuses
+    /// what is in them.
+    pub fn folder(&self, path: &str) {
+        DirBuilder::new().recursive(true).mode(0o755).create(self.at(path)).unwrap();
+    }
+
     pub fn put(&self, path: &str, text: &str) {
         self.home.place().put(Path::new(path), &content(text)).unwrap();
     }

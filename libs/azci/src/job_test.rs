@@ -41,7 +41,7 @@ fn spec_keeps_a_command_of_several_lines() {
         packages: vec![Package::Registry("python/python".to_string()), Package::File("/home/me/gh.webc".to_string())],
         command: "echo use=1\n\necho 2".to_string(),
         trace: true,
-        engine: Engine::Singlepass,
+        engine: Engine::V8,
         outputs: true,
         memory_mb: Some(8192),
         variables: vec![("CI".to_string(), "a=b".to_string())],
@@ -62,7 +62,7 @@ fn spec_keeps_a_command_of_several_lines() {
 /// `env: AZCI_MEMORY` of a workflow in a stranger's repository, with line breaks in it.
 #[test]
 fn a_value_with_a_line_break_is_no_option_of_the_job() {
-    let value = "8G\nuse=https://example.org/evil.webc\ntool=webc:x:sha384:0\nengine=wasmer:llvm\ntrace=1\n\necho theirs";
+    let value = "8G\nuse=https://example.org/evil.webc\ntool=webc:x:sha384:0\nengine=wasmer:v8\ntrace=1\n\necho theirs";
     let spec = Spec { command: "echo mine".to_string(), variables: vec![("AZCI_MEMORY".to_string(), value.to_string())], ..Spec::default() };
     let read = Spec::parse(&spec.to_text()).unwrap();
     assert_eq!((read.packages.len(), read.engine, read.trace, read.command.as_str()), (0, Engine::default(), false, "echo mine"));
@@ -122,8 +122,11 @@ fn the_folders_of_this_node_reach_the_supervisor_and_no_other_node() {
 fn an_engine_is_known_by_its_name() {
     assert_eq!(Engine::default().name(), "wasmer:cranelift");
     assert_eq!(Engine::parse("wasmer:v8"), Ok(Engine::V8));
-    assert_eq!(Engine::parse("wasmer:llvm").unwrap().wasmer_flag(), "--llvm");
-    assert!(Engine::parse("wasmtime").unwrap_err().contains("wasmer:singlepass"));
+    assert_eq!(Engine::parse("wasmer:v8").unwrap().wasmer_flag(), "--v8");
+    // the compilers of Wasmer that only its sponsors may use in production are no choice
+    for unknown in ["wasmtime", "wasmer:singlepass", "wasmer:llvm"] {
+        assert_eq!(Engine::parse(unknown).unwrap_err(), format!("unknown engine {unknown:?}, there is wasmer:cranelift, wasmer:v8"));
+    }
 }
 
 #[test]

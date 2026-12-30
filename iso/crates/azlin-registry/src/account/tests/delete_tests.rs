@@ -25,8 +25,8 @@ fn world_with(account: AccountId) -> World {
     World::with_account(&paid_row(account, AccountKind::Personal, day(100)))
 }
 
-/// S9D-15 `the_delete_cooloff` [M], steps 1 to 3 of section 5.17: a request moves a writable, a
-/// read-only and a locked account to `deleting` and sets the day the purge is due; before that day the
+/// S9D-15 `the_delete_cooloff` [M], steps 1 to 3 of section 5.17: a request moves a writable account
+/// and one that nobody has paid for since a week or since half a year to `deleting` and sets the day the purge is due; before that day the
 /// tick lists nothing; on it the tick lists the account and changes nothing else; a cancel before the
 /// end brings the account back to the state it derives.
 #[test]
@@ -53,8 +53,8 @@ fn s9d_15_the_delete_cooloff() {
             Some(at(300, 0)),
             at(301, 0),
             day(315),
-            AccountState::Locked,
-            holds_of(&[ReadOnlyWhy::Archived]),
+            AccountState::ReadOnly,
+            holds_of(&[ReadOnlyWhy::Unpaid]),
         ),
     ] {
         let mut world = world_with(account);
@@ -293,7 +293,7 @@ fn s9d_15_a_ban_and_a_deletion() {
 }
 
 /// An account the operator marked archived keeps its mark through a deletion: a cancel brings it back
-/// as archived, not as writable; a lapse-locked account that is deleted comes back as the lapse says.
+/// as archived, not as writable.
 #[test]
 fn s9d_15_an_archived_account_keeps_its_mark() {
     let account = account_id(1);
@@ -371,6 +371,6 @@ fn s9d_15_the_holds_a_deletion_carries() {
     assert!(matches!(
         cancelled,
         AccountOutcome::Done(reply)
-            if reply.state == AccountState::Locked && reply.holds == holds_of(&[ReadOnlyWhy::Archived])
+            if reply.state == AccountState::ReadOnly && reply.holds == holds_of(&[ReadOnlyWhy::Unpaid])
     ));
 }

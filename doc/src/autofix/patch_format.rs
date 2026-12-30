@@ -1518,21 +1518,6 @@ impl AutofixPatch {
 
         patch
     }
-
-    /// Load from a JSON file and convert to applicable format
-    pub fn load_and_convert(path: &std::path::Path) -> anyhow::Result<ApiPatch> {
-        Self::load_and_convert_with_context(path, None)
-    }
-
-    /// Load from a JSON file and convert, using existing API data to resolve module names
-    pub fn load_and_convert_with_context(
-        path: &std::path::Path,
-        existing_api: Option<&crate::api::ApiData>,
-    ) -> anyhow::Result<ApiPatch> {
-        let content = std::fs::read_to_string(path)?;
-        let patch: AutofixPatch = serde_json::from_str(&content)?;
-        Ok(patch.to_api_patch_with_context(existing_api))
-    }
 }
 
 fn insert_class_patch(

@@ -11,7 +11,7 @@ use super::{
     *,
 };
 use crate::{
-    mail::program::{Certificate, Domain, KeyKind, Listener, PublicKey, Upgrade, Waiting},
+    mail::program::{Certificate, Domain, KeyKind, Listener, OlderMail, PublicKey, Upgrade, Waiting},
     server::bed::Bed,
     No as RootNo, Order as RootOrder,
 };
@@ -37,11 +37,11 @@ fn lock_down(bed: &Bed) {
     assert_eq!(bed.owned.frame(frame::Order::Keep { of }), Ended::Done(frame::Done::Kept));
 }
 
-fn set_up(bed: &Bed) -> Own {
+pub fn set_up(bed: &Bed) -> Own {
     own(bed, Order::SetUp { version: VERSION, domain: name("example.org"), host: name("mail.example.org") })
 }
 
-fn stand(ended: Own) -> Stand {
+pub fn stand(ended: Own) -> Stand {
     match ended {
         Ended::Done(crate::Done::Mail(Done::Program(ProgramDone::SetUp(stand) | ProgramDone::Looked(stand)))) => stand,
         other => panic!("{other:?}"),
@@ -101,6 +101,19 @@ fn a_folder_that_others_can_write_in_is_not_used() {
     assert_eq!(send(&bed, VERSION, &archive(b"program")), no(ProgramNo::NotWritten));
 }
 
+/// The owner of the server closed `/opt`. The folder stays as it is, and the person hears why the mail server cannot run there.
+#[test]
+fn the_mode_of_opt_is_a_choice_of_the_owner() {
+    let (bed, _) = bed("mail-bring-closed");
+    let folder = bed.owned.bed.at("/opt");
+    fs::create_dir_all(&folder).unwrap();
+    for (mode, ended) in [(0o750, no(ProgramNo::FolderClosed)), (0o711, did(ProgramDone::Brought))] {
+        fs::set_permissions(&folder, Permissions::from_mode(mode)).unwrap();
+        assert_eq!(send(&bed, VERSION, &archive(b"program")), ended);
+        assert_eq!(fs::metadata(&folder).unwrap().mode() & 0o7777, mode, "nobody opens it");
+    }
+}
+
 #[test]
 fn a_new_mail_server_gets_everything_and_the_second_order_changes_nothing() {
     let (bed, world) = ready("mail-set-up");
@@ -121,6 +134,7 @@ fn a_new_mail_server_gets_everything_and_the_second_order_changes_nothing() {
                 keys: vec![PublicKey { selector: "v1-rsa".into(), kind: KeyKind::Rsa, key: "QUJD".to_string() }],
             }]),
             upgrade: Upgrade::None,
+            older_mail: OlderMail::None,
             old_data: Seen::Known(0),
         }
     );
@@ -268,6 +282,47 @@ fn the_mail_stays_when_the_mail_server_goes() {
     assert_eq!(bed.owned.bed.text(CLI), password);
 }
 
+/// The program for orders was killed while the mail server had its first settings to get. That one has the mail, and it goes too.
+#[test]
+fn the_mail_server_of_a_set_up_that_was_cut_off_goes_too() {
+    let (bed, world) = whole("mail-take-away-recovery");
+    world.mode.set(Mode::Recovery);
+    let before = world.called("systemctl stop stalwart-recovery.service");
+    world.fails.borrow_mut().insert("systemctl stop stalwart-recovery");
+    assert!(matches!(own(&bed, Order::TakeAway), Ended::Stopped { .. }));
+    assert!(bed.has(UNIT));
+    world.fails.borrow_mut().clear();
+    assert_eq!(own(&bed, Order::TakeAway), did(ProgramDone::TakenAway));
+    assert_eq!((world.called("systemctl stop stalwart-recovery.service") - before, world.mode.get(), bed.has(UNIT)), (2, Mode::Off, false));
+}
+
+/// 1.5.0 changed the mail when it started and was taken away. An older AzWorkspace knows only 1.4.0, which cannot read that mail.
+#[test]
+fn an_older_version_does_not_start_on_the_mail_of_a_newer_one() {
+    const NOTE: &str = "/var/lib/azlin-root/mail/data-version";
+    let (bed, world) = whole("mail-set-up-older");
+    // a mail server that was set up before the version was noted
+    bed.owned.bed.home.place().remove(Path::new(NOTE)).unwrap();
+    assert_eq!(own(&bed, Order::TakeAway), did(ProgramDone::TakenAway));
+    assert_eq!(bed.owned.bed.text(NOTE), "1.4.0\n");
+    bed.owned.bed.put(NOTE, "1.5.0\n");
+    assert_eq!(set_up(&bed), no(ProgramNo::OlderThanData(Version { major: 1, minor: 5, patch: 0 })));
+    // nobody knows the version: a file that is not whole, and mail from before the file
+    bed.owned.bed.put(NOTE, "1.5\n");
+    assert_eq!(set_up(&bed), no(ProgramNo::DataNotKnown));
+    bed.owned.bed.home.place().remove(Path::new(NOTE)).unwrap();
+    assert_eq!(set_up(&bed), no(ProgramNo::DataNotKnown));
+    assert!(!bed.has(UNIT) && world.mode.get() == Mode::Off);
+    // mail of its own version is no obstacle, and without mail there is nothing to break
+    bed.owned.bed.put(NOTE, "1.4.0\n");
+    assert_eq!(stand(set_up(&bed)).differs, vec![]);
+    assert_eq!(own(&bed, Order::TakeAway), did(ProgramDone::TakenAway));
+    fs::remove_dir_all(bed.owned.bed.at("/var/lib/stalwart")).unwrap();
+    bed.owned.bed.put(NOTE, "1.5.0\n");
+    assert_eq!(stand(set_up(&bed)).differs, vec![]);
+    assert_eq!(bed.owned.bed.text(NOTE), "1.4.0\n", "a note about mail that is gone does not count");
+}
+
 #[test]
 fn only_an_owner_sees_the_password_or_brings_a_program() {
     let (bed, _) = whole("mail-show");
@@ -293,10 +348,10 @@ fn the_machine_says_what_it_is_made_of() {
     assert_eq!((found.address, found.openssh), (Seen::Known(std::net::Ipv4Addr::new(192, 0, 2, 7)), Seen::Known("1:10.0p1-7".into())));
     // without the lists of its packages it would say that none is waiting
     assert_eq!((found.waiting, found.program), (Seen::NotKnown, Program::None));
-    fs::create_dir_all(bed.owned.bed.at("/var/lib/apt/lists")).unwrap();
+    bed.owned.bed.folder("/var/lib/apt/lists");
     bed.owned.bed.put("/var/lib/apt/lists/deb.debian.org_debian_dists_stable_InRelease", "");
     fs::write(bed.owned.bed.at("/proc/meminfo"), "MemTotal:        2030412 kB\nMemFree:          100000 kB\n").unwrap();
-    fs::create_dir_all(bed.owned.bed.at("/usr/lib")).unwrap();
+    bed.owned.bed.folder("/usr/lib");
     bed.owned.bed.put("/usr/lib/os-release", "NAME=\"Debian\"\nPRETTY_NAME=\"Debian GNU/Linux 13 (trixie)\"\n");
     let found = machine();
     assert_eq!((found.system, found.memory), (Seen::Known("Debian GNU/Linux 13 (trixie)".into()), Seen::Known(2_030_412 * 1024)));

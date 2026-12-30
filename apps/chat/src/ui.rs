@@ -290,6 +290,8 @@ pub struct ChatApp {
     pub(crate) folded: BTreeSet<&'static str>,
     pub notice: String,
     pub link_copied: bool,
+    /// The copy that the clipboard has not answered yet.
+    pub(crate) copying: azul_appkit::copying::Copying<actions::Copied>,
     /// The folder of the team drive on this computer, where AzDrive keeps it in sync (`AZCHAT_DRIVE_DIR`): a file inside it is
     /// shared by its link, not copied into the message.
     pub drive_dir: Option<PathBuf>,
@@ -503,6 +505,7 @@ impl ChatApp {
             folded: BTreeSet::new(),
             notice: String::new(),
             link_copied: false,
+            copying: azul_appkit::copying::Copying::default(),
             drive_dir,
             drive_typed: None,
             backup: BackupState { on: backup_on, ..BackupState::default() },
@@ -1237,6 +1240,7 @@ extern "C" fn layout(mut data: RefAny, info: LayoutCallbackInfo) -> Dom {
         .with_callback(EventFilter::Window(WindowEventFilter::VirtualKeyUp), app.clone(), on_key_up)
         .with_callback(EventFilter::Window(WindowEventFilter::WindowFocusReceived), app.clone(), on_window_in_front)
         .with_callback(EventFilter::Window(WindowEventFilter::CloseRequested), app.clone(), on_close_requested)
+        .with_callback(EventFilter::Window(WindowEventFilter::CopyAnswered), app.clone(), on_copy_answer)
         .with_callback(EventFilter::Window(WindowEventFilter::KeyringResult), app, crate::identity::on_keyring_result)
 }
 
@@ -1245,12 +1249,21 @@ extern "C" fn on_close_requested(mut data: RefAny, mut info: CallbackInfo) -> Up
         return Update::DoNothing;
     };
     match s.close_step() {
-        MainClose::Close => Update::DoNothing,
+        MainClose::Close => {
+            // The key of the backup does not outlive the window on the clipboard.
+            azul_appkit::secret_clipboard::forget_copied(&mut info);
+            Update::DoNothing
+        }
         MainClose::Wait | MainClose::Tell => {
             info.prevent_window_close();
             Update::RefreshDom
         }
     }
+}
+
+/// The clipboard has answered a copy of this window.
+extern "C" fn on_copy_answer(mut data: RefAny, mut info: CallbackInfo) -> Update {
+    with_app(&mut data, &mut info, |s, info, _| actions::copy_answered(s, info))
 }
 
 /// The window comes to the front: what arrived in the open conversation meanwhile is read now (its line stays).

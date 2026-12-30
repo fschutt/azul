@@ -91,12 +91,13 @@ if ! debug_curl -s --connect-timeout 2 "$BASE_URL/" > /dev/null 2>&1; then
     echo "Starting focus_nested..."
     pkill -f focus_nested 2>/dev/null || true
     sleep 0.5
-    AZ_DEBUG=$PORT ./focus_nested > /tmp/focus_nested.log 2>&1 &
+    LOG="$(mktemp)" || exit 1
+    AZ_DEBUG=$PORT ./focus_nested > "$LOG" 2>&1 &
     PID=$!
     sleep 3
     if ! debug_curl -s --connect-timeout 2 "$BASE_URL/" > /dev/null 2>&1; then
         echo -e "${RED}Error: Debug server not responding on port $PORT${NC}"
-        echo "Check /tmp/focus_nested.log for errors"
+        echo "Check $LOG for errors"
         exit 1
     fi
 fi

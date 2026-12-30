@@ -644,10 +644,58 @@ fn parse_pool_list_text(bytes: &[u8], least_serial: u64) -> Result<Pool, String>
     Ok(Pool { epoch: serial, issued_s, signers, hosts, lane_required, quorum })
 }
 
+/// The kinds of text that the release key signs. All of them are signed under one domain, so the first line of a text says which kind it is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SignedText {
+    /// Who may write into the shared cache.
+    PoolList,
+    /// Which tools and modules of the store this azci runs.
+    ToolsList,
+    /// The size and the SHA-384 of one program of azci.
+    ProgramRecord,
+    /// The files of a release of azci.
+    ManifestOfAzci,
+    /// The files of a release of any program, or those of the mail server.
+    Manifest,
+}
+
+impl SignedText {
+    pub const ALL: [SignedText; 5] = [SignedText::PoolList, SignedText::ToolsList, SignedText::ProgramRecord, SignedText::ManifestOfAzci, SignedText::Manifest];
+
+    /// How the messages name it.
+    pub fn name(self) -> &'static str {
+        match self {
+            SignedText::PoolList => "pool list",
+            SignedText::ToolsList => "tools list",
+            SignedText::ProgramRecord => "program record",
+            SignedText::ManifestOfAzci => "manifest of azci",
+            SignedText::Manifest => "manifest",
+        }
+    }
+
+    /// The first lines that a text of this kind may have.
+    pub fn first_lines(self) -> Vec<String> {
+        match self {
+            SignedText::PoolList => vec![pool_first_line()],
+            SignedText::ToolsList => vec![crate::tools_list::FIRST_LINE.to_string()],
+            SignedText::ProgramRecord => vec![crate::update_record::FIRST_LINE.to_string()],
+            SignedText::ManifestOfAzci => vec!["azlin-install-manifest 1".to_string(), "azlin-install-manifest 2".to_string()],
+            SignedText::Manifest => vec!["azlin-install-manifest 1".to_string(), "azlin-install-manifest 2".to_string(), "azlin-mail-server 1".to_string()],
+        }
+    }
+}
+
 /// Checks a text of the release as the release check does (the bytes of the file, its detached signature, the release key, domain
-/// `azlin-install-manifest v1`, suite 3 and post-quantum). `what` names the text in the messages (`pool list`, `tools list`); the label
-/// in the first line of the text, which tells the kinds of text apart, is for the reader of the kind.
-pub fn verify_release_text(what: &str, text: &[u8], signature: &[u8], release: &VerifyKeys, most_text: usize) -> Result<(), String> {
+/// `azlin-install-manifest v1`, suite 3 and post-quantum). The first line has to be one of `kind`: a signed manifest, for example, is refused
+/// where a tools list belongs.
+pub fn verify_release_text(kind: SignedText, text: &[u8], signature: &[u8], release: &VerifyKeys, most_text: usize) -> Result<(), String> {
+    let what = kind.name();
+    let first = text.split(|byte| *byte == b'\n').next().unwrap_or(&[]);
+    let known = kind.first_lines();
+    if !known.iter().any(|line| line.as_bytes() == first) {
+        let shown: String = String::from_utf8_lossy(first).chars().filter(|c| c.is_ascii_graphic() || *c == ' ').take(60).collect();
+        return Err(format!("the first line of the {what} is `{shown}`, and `{}` belongs there", known.join("` or `")));
+    }
     if text.len() > most_text {
         return Err(format!("the {what} is {} bytes (at most {most_text})", text.len()));
     }
@@ -668,7 +716,7 @@ pub fn verify_release_text(what: &str, text: &[u8], signature: &[u8], release: &
 
 /// Checks a pool list with [`verify_release_text`] and then reads it. Every field is read from a verified file.
 pub fn verify_pool_list(text: &[u8], signature: &[u8], release: &VerifyKeys, least_serial: u64) -> Result<Pool, String> {
-    verify_release_text("pool list", text, signature, release, MOST_POOL_LIST_BYTES)?;
+    verify_release_text(SignedText::PoolList, text, signature, release, MOST_POOL_LIST_BYTES)?;
     parse_pool_list_text(text, least_serial)
 }
 

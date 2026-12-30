@@ -310,11 +310,11 @@ fn k12_1_the_leader_s_seal_keeps_no_peer_s_exemption() {
         }
         w
     };
-    let mut by_peer = seal(&db, &snap, 10, exempt(), 2, None).unwrap();
-    assert_eq!(
-        by_peer.quota_mut().map(|(_, q)| *q),
-        Some(QuotaCheck::Enforce(StoredBytes(QUOTA as u64))),
-        "K12-1: a peer's exemption is logged"
+    // It is refused and not only held to the quota: with this word the entry would also bring a deleted file back.
+    let by_peer = seal(&db, &snap, 10, exempt(), 2, None);
+    assert!(
+        matches!(by_peer, Err(SealRefusal::Refused(_))),
+        "K12-1: a peer's exemption is logged: {by_peer:?}"
     );
     let mut own = seal(&db, &snap, 10, exempt(), ME, None).unwrap();
     assert_eq!(

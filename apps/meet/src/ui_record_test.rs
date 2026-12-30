@@ -1,7 +1,7 @@
 use super::*;
 
-const WIDE: Window = Window { w: 1280.0, h: 800.0, phone: false, left: 80.0, right: 100.0, keyboard: 0.0 };
-const PHONE: Window = Window { w: 411.0, h: 860.0, phone: true, left: 0.0, right: 0.0, keyboard: 0.0 };
+const WIDE: Window = Window { w: 1280.0, h: 800.0, phone: false, left: 80.0, right: 100.0, keyboard: 0.0, text: 1.0 };
+const PHONE: Window = Window { w: 411.0, h: 860.0, phone: true, left: 0.0, right: 0.0, keyboard: 0.0, text: 1.0 };
 
 fn data() -> RefAny {
     RefAny::new(0u8)
@@ -22,18 +22,18 @@ fn the_strip_takes_its_height_from_the_page_and_has_no_way_to_shut_it() {
     let inside = View { inside: vec![String::from("Ada")], inside_of: vec![7], ..runs.clone() };
     let leaving = View { leaving: vec![String::from("Ada")], ..runs.clone() };
     let both = View { leaving: vec![String::from("Ben")], ..inside.clone() };
-    for window in [WIDE, PHONE] {
+    for window in [WIDE, PHONE, Window { text: 2.0, ..WIDE }] {
         let mut last = 0.0;
         for rec in [&runs, &asked] {
-            let taken = height(rec, window.w);
+            let taken = height(rec, &window);
             assert!(taken > last, "the question has a place of its own");
             last = taken;
         }
-        assert_eq!(height(&both, window.w) - height(&inside, window.w), PLAIN, "one line does not hide the other");
+        assert_eq!(height(&both, &window) - height(&inside, &window), plain_height(&window), "one line does not hide the other");
         for rec in [&runs, &asked, &inside, &leaving, &both] {
             assert!(strip(rec, &data(), &window).is_some());
             let page = below(rec, &window);
-            assert_eq!(page.h + height(rec, window.w), window.h, "nothing lies over it");
+            assert_eq!(page.h + height(rec, &window), window.h, "nothing lies over it");
             assert_eq!((page.left, page.right), (0.0, 0.0), "the window's controls stand beside the strip");
         }
     }
@@ -77,6 +77,56 @@ fn with_many_who_record_some_names_and_a_number_show_and_every_name_with_its_id(
     }
     let _language = azul_appkit::l10n::set_locale("de-DE");
     assert_eq!(on(&SMALL, &four), "Ada, Carl (1398f62c6d) und 2 weitere");
+    let _language = azul_appkit::l10n::set_locale("en-US");
+}
+
+/// The system's text size makes the words of the strip larger. The boxes were made for the normal one, so the second line, with the ids of
+/// the people in it, was half hidden.
+#[test]
+fn the_strip_grows_with_the_text_size_of_the_system() {
+    let _words = crate::l10n::in_english();
+    let carl = direct::with_id("Carl", "1398f62c6d");
+    let rec = View { runs: true, mark: vec![carl.clone()], asks: vec![(7, carl.clone())], leaving: vec![carl.clone()], ..View::default() };
+    for normal in [SMALL, PHONE, WIDE] {
+        let large = Window { text: 1.3, ..normal };
+        for (window, text) in [(normal, 1.0), (large, 1.3), (Window { text: 3.0, ..normal }, LARGEST)] {
+            let two_lines = 2.0 * 14.0 * 1.2 * text;
+            for (height, around) in [(mark_height(&window), 0.0), (plain_height(&window), 8.0)] {
+                assert!(height >= two_lines + around, "{height} px for two lines of {text}");
+            }
+            // the words over the buttons, which are 34 px high, and the gap between them
+            assert!(line_height(&window) >= two_lines + 8.0 + if is_narrow(&window) { 40.0 } else { 0.0 });
+            assert!(strip(&rec, &data(), &window).is_some());
+            // what is too long for a line of larger letters is cut in front of the id, too
+            let name = fitted(&direct::with_id(&"W".repeat(40), "8139770ea8"), line_width(&window));
+            assert!(name.ends_with("(8139770ea8)") && width_of(&name) * text <= window.w - 26.0, "{name}");
+        }
+        assert!(height(&rec, &large) > height(&rec, &normal));
+        // the answers are both in the window, whatever the size
+        let (long, short) = ("Record my voice", "Not my voice");
+        let text = buttons_text(&Window { text: 3.0, ..normal }, &[long, short]);
+        assert!((1.0..=LARGEST).contains(&text));
+        assert!(text == 1.0 || text * (width_of(long) + width_of(short)) + 2.0 * 36.0 <= normal.w - 2.0 * SIDE, "{text}");
+    }
+}
+
+/// The German question whether the own voice may be in the recording is long, and so are the words of its buttons. In a window 700 px wide
+/// its end ("Auch Ihre Stimme?") was in a third line, which nobody saw.
+#[test]
+fn the_question_has_room_for_all_of_its_words_beside_the_buttons() {
+    let _words = crate::l10n::in_english();
+    let _language = azul_appkit::l10n::set_locale("de-DE");
+    let (yes, no) = (t("azmeet-record-yes"), t("azmeet-record-no"));
+    for text in [1.0, 1.3, 2.0] {
+        for w in [640.0, 700.0, 800.0, 960.0, 1280.0, 1600.0, 1920.0] {
+            let window = Window { w, text, ..WIDE };
+            let room = words_width(&window, &[&yes, &no]);
+            for name in [String::from("Ada"), "W".repeat(40)] {
+                let asked = ask_words(&name, room);
+                assert!(width_of(&asked) <= 2.0 * room, "{w} px at {text}: {} in two lines of {room}: {asked}", width_of(&asked));
+            }
+        }
+    }
     let _language = azul_appkit::l10n::set_locale("en-US");
 }
 

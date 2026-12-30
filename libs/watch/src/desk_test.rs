@@ -161,9 +161,9 @@ fn ordinary_sign_ins_of_an_account_from_one_address_are_one_alert_with_a_number(
 #[test]
 fn what_an_app_can_cause_600_times_does_not_hide_what_comes_after_it() {
     let refused = |_| What::Refused { wall: Wall::Runner, count: 1 };
-    let connected = |port| What::Connected { service: "azrun".into(), address: "203.0.113.5".into(), port };
+    let opened = |port| What::Added { item: Item::new(Kind::Port, format!("tcp 0.0.0.0:{port}")), is: Mark::Open { by: 990 }, cause: Cause::NotSaid };
     let child = |number| What::Child { service: "azrun".into(), program: format!("x{number}"), process: 7 };
-    let floods: [&dyn Fn(u16) -> What; 3] = [&refused, &connected, &child];
+    let floods: [&dyn Fn(u16) -> What; 3] = [&refused, &opened, &child];
     let file = |digest: &str| Mark::File { digest: digest.into(), mode: 0o644, owner: 0 };
     let unit = What::Changed { item: Item::new(Kind::Service, "/etc/systemd/system/web.service"), was: file("a"), is: file("b"), cause: Cause::NotSaid };
     let sign_in = What::SignIn { user: "web".into(), has_shell: false, from: Origin::NotKnown };

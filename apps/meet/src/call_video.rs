@@ -669,7 +669,7 @@ pub(crate) fn take_video(
         ));
     }
     let picture = if mine && verdict.decode {
-        decode_picture(input, header.codec, payload, tile_px)
+        decode_picture(input, header, payload, tile_px)
     } else {
         None
     };
@@ -695,20 +695,26 @@ pub(crate) fn take_video(
     new_tile
 }
 
-/// Decodes one packet of a shown stream: a JPEG's picture at once; an H.264 packet goes to the
+/// Decodes one packet of a shown stream: a JPEG's picture at once, when its header says that it is
+/// no larger than the rendition the packet names ([`jpeg_size`]); an H.264 packet goes to the
 /// stream's decoder, whose picture comes out on a later pump ([`drain_decoders`]), as NV12 at the
 /// size of the tile that shows it (`tile_px`, device pixels): scaled once, on the GPU, and never
 /// converted to RGB on the CPU.
 pub(crate) fn decode_picture(
     input: &mut VideoIn,
-    codec: Codec,
+    header: &video_wire::Header,
     payload: &[u8],
     tile_px: Option<(u32, u32)>,
 ) -> Option<RawImage> {
-    let (picture, pictures) = match codec {
-        Codec::Jpeg => match RawImage::decode_image_bytes_any(U8VecRef::from(payload)) {
-            ResultRawImageDecodeImageError::Ok(image) => (Some(image), 1),
-            _ => (None, 0),
+    let (picture, pictures) = match header.codec {
+        Codec::Jpeg => match jpeg_size::jpeg_size(payload, header.height) {
+            jpeg_size::JpegSize::Fits => {
+                match RawImage::decode_image_bytes_any(U8VecRef::from(payload)) {
+                    ResultRawImageDecodeImageError::Ok(image) => (Some(image), 1),
+                    _ => (None, 0),
+                }
+            }
+            jpeg_size::JpegSize::TooLarge { .. } | jpeg_size::JpegSize::Unreadable => (None, 0),
         },
         Codec::H264 => {
             if input.decoder.is_none() {

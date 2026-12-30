@@ -42,17 +42,6 @@ use super::{
 // Top-level entry
 // ============================================================================
 
-/// Every import in one module (the pre-split shape, kept for the tests).
-pub fn emit_foreign_imports(
-    builder: &mut CodeBuilder,
-    ir: &CodegenIR,
-    config: &CodegenConfig,
-) -> Result<()> {
-    emit_foreign_imports_for(builder, ir, config, &|_| true)?;
-    emit_host_invoker_imports(builder, ir, config);
-    Ok(())
-}
-
 /// The imports of every function whose class, and every callback typedef
 /// whose name, `belongs` accepts — one api.json module's worth. The
 /// host-invoker protocol is not per module; see
@@ -212,21 +201,6 @@ pub(super) fn host_invoker_signature(
         parts.push(format!("Ptr {}", paren_if_needed(&raw)));
     }
     format!("{} -> IO ()", parts.join(" -> "))
-}
-
-/// Per-callback-typedef `register<X>Callback` helpers that hide the
-/// inbound-trampoline triplet (mk_inner + set_inner + trampoline) behind a
-/// single user-facing API. The user passes a Haskell function of the
-/// natural shape (`Ptr Arg1 -> ... -> IO Ret`); the helper wraps it,
-/// registers it as the inner, and returns `FunPtr ()` to splice into
-/// libazul's C-ABI parameter. One static slot per kind — the newest
-/// registration wins for the whole kind.
-pub fn emit_callback_register_helpers(
-    builder: &mut CodeBuilder,
-    ir: &CodegenIR,
-    config: &CodegenConfig,
-) -> Result<()> {
-    emit_callback_register_helpers_for(builder, ir, config, &|_| true)
 }
 
 /// The `register<X>Callback` helpers of the callback typedefs `belongs`

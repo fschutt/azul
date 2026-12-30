@@ -36,13 +36,17 @@ pub(crate) fn make_kit() -> RefAny {
         let scratch = Scratch::new("meet").keep(&std::process::id().to_string());
         kit_args.data_dir = Some(scratch.unwrap_or_else(|_| refused_dir()));
     }
-    kit::create_kit(
+    let kit_ref = kit::create_kit(
         args::SPEC,
         ABOUT,
         &keys::SHORTCUTS,
         &ui::APP_CATEGORIES,
         kit_args,
-    )
+    );
+    for (what, license) in azlin_lookalike::CREDITS {
+        kit::add_data_credit(&kit_ref, what, license);
+    }
+    kit_ref
 }
 
 /// What the kit's settings remember (`store::Prefs`).
@@ -93,6 +97,22 @@ pub(crate) fn meeting_name(s: &MeetState) -> String {
         .as_ref()
         .map(|room| room.room_id.clone())
         .unwrap_or_default()
+}
+
+/// The folder name of the call this side is in: its room's id, or the one folder of all direct calls. Empty outside a call.
+pub(crate) fn call_folder(s: &MeetState) -> String {
+    match &s.room {
+        Some(room) if room.direct => store::DIRECT_CALLS_ROOM.to_string(),
+        Some(_) | None => meeting_name(s),
+    }
+}
+
+/// The folder name of the page that shows: the direct calls', or the open room's.
+pub(crate) fn shown_folder(s: &MeetState) -> Option<String> {
+    match ui_screen(s) {
+        ui::UiScreen::Direct => Some(store::DIRECT_CALLS_ROOM.to_string()),
+        _ => s.open_room.clone(),
+    }
 }
 
 /// The record of the meeting just entered (`meeting.json`): this side first. Its link is the bare
@@ -388,11 +408,10 @@ pub(crate) fn batch_landed(s: &mut MeetState, batch: store::Batch) -> bool {
     for (write, why) in &batch.result.failed {
         eprintln!("[azmeet] not saved: {}: {why}", write.key());
     }
-    let notes = s.notes.landed(&batch.result);
-    match s.files.finish(batch) {
-        store::Landed::Changed => true,
-        store::Landed::Same => notes,
-    }
+    let failed = s.notes.not_landed(&batch.result);
+    let files = s.files.finish(batch);
+    let saved = s.notes.landed();
+    files == store::Landed::Changed || failed || saved
 }
 
 extern "C" fn on_saved(mut data: RefAny, mut msg: RefAny, mut info: CallbackInfo) -> Update {
@@ -468,7 +487,7 @@ pub(crate) extern "C" fn on_history_read(mut data: RefAny, mut msg: RefAny, mut 
             }
         }
     }
-    let here = meeting_name(s) == meeting;
+    let here = call_folder(s) == meeting;
     let mut people = record
         .text()
         .map(|text| store::record_people(&text))
@@ -1387,7 +1406,11 @@ pub(crate) extern "C" fn on_copy_link(mut data: RefAny, mut info: CallbackInfo) 
     let out = crate::share::hand_out_link(&mut info, &link, share);
     if let Some(mut s) = data.downcast_mut::<MeetState>() {
         if let Some(room) = s.room.as_mut() {
-            room.copied = out == crate::share::LinkOut::Copied;
+            room.copied = false;
+        }
+        match out {
+            crate::share::LinkOut::Copying => s.copying.asked(crate::share::CopiedText::Meeting),
+            crate::share::LinkOut::Shared => {}
         }
     }
     Update::RefreshDom

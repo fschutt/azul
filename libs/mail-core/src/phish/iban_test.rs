@@ -76,7 +76,7 @@ fn only_right_numbers_are_found_however_they_are_written() {
     for word in ["No. 93 8601 1117 947", "N\u{ba} 93 8601 1117 947", "no 93 8601 1117 947"] {
         assert_eq!(find(word), Vec::<String>::new(), "{word}");
     }
-    let start = std::time::Instant::now();
+    let start = azul_storage::testing::Worked::new();
     let _ = find(&"DE89 ".repeat(50_000));
     assert!(start.elapsed().as_secs() < 10);
 }

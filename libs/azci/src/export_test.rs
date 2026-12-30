@@ -112,11 +112,11 @@ fn a_job_that_names_no_architecture_gets_that_of_this_machine_and_an_unknown_one
     let job = &w.jobs[0];
     assert_eq!(job.platform.arch, Arch::Unknown);
     assert_eq!(runner_arch(job), crate::plan::this_arch());
-    let none = prelude(Arch::Unknown);
+    let none = prelude(Os::Linux, Arch::Unknown);
     assert!(none.contains(" RUNNER_OS=Linux RUNNER_TEMP="), "{none}");
     assert!(!none.contains("RUNNER_ARCH"), "{none}");
-    assert!(prelude(Arch::X64).contains("RUNNER_ARCH=X64 "));
-    assert!(prelude(Arch::Arm64).contains("RUNNER_ARCH=ARM64 "));
+    assert!(prelude(Os::Linux, Arch::X64).contains("RUNNER_ARCH=X64 "));
+    assert!(prelude(Os::Linux, Arch::Arm64).contains("RUNNER_ARCH=ARM64 "));
 }
 
 #[test]

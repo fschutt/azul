@@ -120,6 +120,39 @@ fn a_template_goes_out_as_one_file_and_comes_in_again_whole() {
     assert_eq!(list_templates(&other).expect("listed").len(), 1);
 }
 
+/// A template from a stranger has the id of the person's own: the own one stays as it is, and the other is added beside it. The same file
+/// once more adds nothing.
+#[test]
+fn a_template_that_comes_in_never_takes_the_place_of_one_that_is_there() {
+    let root = temp_root("tpl-same-id");
+    let drive = local_drive(root.clone());
+    let (own, own_pictures) = brand();
+    save_template(&drive, &own, &own_pictures).expect("saved");
+    let theirs = plain("brand", "Brand");
+    let file = root.join("theirs.azshowtpl");
+    std::fs::write(&file, write_file(&theirs, &BTreeMap::new()).expect("a file")).expect("written");
+    for _ in 0..2 {
+        let added = import_template_file(&drive, &file).expect("added");
+        assert_eq!((added.template.id.as_str(), added.template.name.as_str()), ("brand-2", "Brand (2)"));
+        let there = load_template(&drive, "brand").expect("the own one");
+        assert_eq!((there.template, there.media), (own.clone(), own_pictures.clone()));
+        assert_eq!(list_templates(&drive).expect("listed").len(), 2);
+    }
+    // the own one, written to a file and picked again, is there already
+    let key = export_template_file(&drive, "brand").expect("exported");
+    assert_eq!(import_template_file(&drive, &root.join(key)).expect("read").template, own);
+    assert_eq!(list_templates(&drive).expect("listed").len(), 2);
+}
+
+/// The longest id has room for its number, and is a folder's name with it.
+#[test]
+fn a_long_id_with_a_number_is_still_an_id() {
+    let long = format!("{}-{}", "a".repeat(MAX_TITLE_CHARS - 3), "bc");
+    let made = numbered(&long, "-2");
+    assert_eq!(made, format!("{}-2", "a".repeat(MAX_TITLE_CHARS - 3)));
+    assert_eq!(slug(&made), made);
+}
+
 #[test]
 fn a_file_that_is_no_template_is_refused_with_its_reason() {
     let root = temp_root("tpl-refuse");
@@ -127,10 +160,10 @@ fn a_file_that_is_no_template_is_refused_with_its_reason() {
     let file = root.join("deck.azshowtpl");
     std::fs::write(&file, b"{\"format\":\"azshow.deck\",\"version\":1}").expect("written");
     let refused = import_template_file(&drive, &file).expect_err("another format");
-    assert!(refused.contains("azshow.deck"), "{refused}");
+    assert!(format!("{refused:?}").contains("azshow.deck"), "{refused:?}");
     std::fs::write(&file, b"{\"format\":\"azshow.template\",\"version\":99}").expect("written");
     let refused = import_template_file(&drive, &file).expect_err("a newer version");
-    assert!(refused.contains("version 99"), "{refused}");
+    assert!(format!("{refused:?}").contains("version 99"), "{refused:?}");
     assert!(import_template_file(&drive, &root.join("missing.azshowtpl")).is_err());
     assert!(list_templates(&drive).expect("listed").is_empty());
 }

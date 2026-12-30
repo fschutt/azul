@@ -4,7 +4,10 @@
 //! copy, it never touches it. Then what the worker reports back.
 
 use azul::{dom::ClipboardContent, option::OptionString, prelude::*, str::String as AzString, vec::StyledTextRunVec};
-use azul_appkit::l10n::{t, t_args, Arg};
+use azul_appkit::{
+    l10n::{t, t_args, Arg},
+    update::seen::Hole,
+};
 
 use crate::{
     jobs::{self, Job},
@@ -43,7 +46,34 @@ pub(crate) fn updatable_count(m: &Manager) -> usize {
 
 // ==== Callbacks ====
 
-/// Starts checking every installed app (F5, Check for updates, the periodic check).
+/// Whether the timer looks for newer versions of the apps now, whatever page is open. It looks also when no app updates itself: that switch says
+/// who puts a new version in place, and without a look the pages would call an old app up to date.
+pub(crate) fn look_is_due(m: &Manager, now: u64) -> bool {
+    let can_look = m.sample_apps || model::has_source(&m.updates);
+    if m.busy || m.apps.is_empty() || !can_look {
+        return false;
+    }
+    let soon = m.ws.section == crate::ws_nav::Section::Updates || !all_looked_at(m);
+    let every = if soon { crate::CHECK_SOON_SECS } else { crate::CHECK_EVERY_SECS };
+    now.saturating_sub(m.last_check_unix) >= every
+}
+
+/// Whether every installed app was looked at. One that is no longer made has no newer version to look for.
+fn all_looked_at(m: &Manager) -> bool {
+    m.apps.iter().filter(|a| !a.entry.is_retired()).all(|a| !matches!(a.status, Status::Unchecked | Status::Checking))
+}
+
+/// How many apps have an update waiting, as the Overview and Updates say it. `None`: none is known, and not every app could be looked at, so
+/// nobody may say "Up to date".
+pub(crate) fn updates_ready(m: &Manager) -> Option<usize> {
+    let could_look = all_looked_at(m) && !m.apps.iter().any(|a| matches!(a.status, Status::Failed(_)));
+    match updatable_count(m) {
+        0 if !could_look => None,
+        ready => Some(ready),
+    }
+}
+
+/// Starts checking every installed app (F5, the periodic check).
 pub(crate) fn check_all(m: &mut Manager, info: &mut CallbackInfo, app: &RefAny) {
     if m.busy || m.apps.is_empty() {
         return;
@@ -63,15 +93,6 @@ pub(crate) fn check_all(m: &mut Manager, info: &mut CallbackInfo, app: &RefAny) 
     }
     let apps = m.apps.clone();
     jobs::spawn(info, app, Job::Check { apps }, m.fetching());
-}
-
-pub(crate) extern "C" fn on_check(mut data: RefAny, mut info: CallbackInfo) -> Update {
-    let app = data.clone();
-    let Some(mut m) = data.downcast_mut::<Manager>() else {
-        return Update::DoNothing;
-    };
-    check_all(&mut m, &mut info, &app);
-    Update::RefreshDom
 }
 
 pub(crate) extern "C" fn on_update_all(mut data: RefAny, mut info: CallbackInfo) -> Update {
@@ -99,6 +120,11 @@ pub(crate) extern "C" fn on_update_all(mut data: RefAny, mut info: CallbackInfo)
     Update::RefreshDom
 }
 
+/// Whether AzWorkspace looks for new versions by itself: for every app that is still updated, whoever installed it.
+pub(crate) fn has_one_to_check(m: &Manager) -> bool {
+    m.apps.iter().any(|a| !a.entry.is_retired())
+}
+
 /// Updates `apps` on the worker, or at once for the invented apps of a scene.
 fn start_update(m: &mut Manager, info: &mut CallbackInfo, app: &RefAny, apps: Vec<(Installed, Option<azul_appkit::update::Release>)>) {
     m.notice.clear();
@@ -124,7 +150,7 @@ pub(crate) fn sample_update(m: &mut Manager, apps: &[(Installed, Option<azul_app
         registration.updated_unix = now;
         updated(m, a.entry.key, Ok(registration));
     }
-    m.ws.updates_ready = updatable_count(m);
+    m.ws.updates_ready = updates_ready(m);
 }
 
 /// The manager's data and the app of a row's button.
@@ -235,7 +261,8 @@ pub(crate) extern "C" fn on_copy_update_command(mut data: RefAny, mut info: Call
         link: azul::option::OptionString::None,
         concealed: false,
     });
-    m.notice = t_args("azworkspace-copied-command", &[("command", Arg::from(command.as_str()))]);
+    let says = t_args("azworkspace-copied-command", &[("command", Arg::from(command.as_str()))]);
+    m.copies(crate::ws_copying::Copied::UpdateCommand(says));
     println!("AZWORKSPACE_COPIED {command}");
     Update::RefreshDom
 }
@@ -295,18 +322,24 @@ pub(crate) fn updated(m: &mut Manager, key: &str, result: Result<azul_appkit::up
     }
 }
 
-/// An app was rolled back.
+/// An app was rolled back. The version that was left is skipped from now on. That does not hold for one that closes a hole, so with a known hole the
+/// notice says that instead, and the row waits for the next check.
 pub(crate) fn reverted(
     m: &mut Manager,
     key: &str,
     result: Result<(String, azul_appkit::update::Registration), String>,
+    hole: Hole,
 ) {
     let name = model::entry(key).map_or(key, |e| e.name);
     match result {
         Ok((from, registration)) => {
             println!("AZWORKSPACE_REVERTED {key} {}", registration.version);
+            let sentence = match hole {
+                Hole::Known => "azworkspace-reverted-has-hole",
+                Hole::NoneKnown | Hole::NotKnown => "azworkspace-reverted",
+            };
             m.notice = t_args(
-                "azworkspace-reverted",
+                sentence,
                 &[
                     ("app", Arg::from(name)),
                     ("version", Arg::from(registration.version.as_str())),
@@ -318,7 +351,7 @@ pub(crate) fn reverted(
             if let Some(a) = find(m, key) {
                 a.previous = None;
                 a.registration = registration;
-                a.status = if from.is_empty() {
+                a.status = if from.is_empty() || hole == Hole::Known {
                     Status::Unchecked
                 } else {
                     Status::Skipped(from)

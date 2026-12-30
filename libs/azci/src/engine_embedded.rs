@@ -1,5 +1,5 @@
 //! Wasmer inside this program. The engine of the tool store, the fork of Wasmer at one commit (`ENGINE_REV`), is linked as a library
-//! (feature `embedded`, Cranelift and Singlepass only: LLVM stays in `azci-build`). It is not run in the process of AzCI: the
+//! (feature `embedded`, Cranelift only). It is not run in the process of AzCI: the
 //! supervisor starts this same file with the name `azci-wasmer` as `argv[0]` and the arguments of `wasmer`, and `main` hands such a
 //! start to [`serve`]. So the supervisor still has a process to watch, to kill and to measure, a guest that crashes takes no
 //! node agent with it, and the command line is the one of the binary engine, every flag with the same meaning. A link or a copy of

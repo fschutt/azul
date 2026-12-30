@@ -474,10 +474,28 @@ impl Json {
     }
 }
 
-/// Note: the `Display` output is meant for human-readable / debug display.
-/// String values are quoted but **not** JSON-escaped (no backslash escaping
-/// of embedded quotes, newlines, etc.).  Use `to_json_string()` (requires
-/// the `serde-json` feature) when valid JSON output is needed.
+/// `text` as a JSON string: in quotes, with what JSON does not allow inside them escaped.
+fn write_json_string(f: &mut fmt::Formatter<'_>, text: &str) -> fmt::Result {
+    use fmt::Write;
+    f.write_char('"')?;
+    for c in text.chars() {
+        match c {
+            '"' => f.write_str("\\\"")?,
+            '\\' => f.write_str("\\\\")?,
+            '\n' => f.write_str("\\n")?,
+            '\r' => f.write_str("\\r")?,
+            '\t' => f.write_str("\\t")?,
+            '\u{8}' => f.write_str("\\b")?,
+            '\u{c}' => f.write_str("\\f")?,
+            '\0'..='\u{1f}' => write!(f, "\\u{:04x}", u32::from(c))?,
+            other => f.write_char(other)?,
+        }
+    }
+    f.write_char('"')
+}
+
+/// The value as JSON: a text is escaped, a number JSON has no word for (`NaN`, infinity) is `null`.
+/// So `to_string()` can be sent or stored, as `to_json_string()` can.
 impl fmt::Display for Json {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self.value_type {
@@ -487,11 +505,13 @@ impl fmt::Display for Json {
                 let num = self.internal.number_value;
                 if let Some(i) = f64_as_i64(num) {
                     write!(f, "{i}")
-                } else {
+                } else if num.is_finite() {
                     write!(f, "{num}")
+                } else {
+                    f.write_str("null")
                 }
             }
-            JsonType::String => write!(f, "\"{}\"", self.internal.string_value.as_str()),
+            JsonType::String => write_json_string(f, self.internal.string_value.as_str()),
             JsonType::Array | JsonType::Object => {
                 write!(f, "{}", self.internal.string_value.as_str())
             }
@@ -840,23 +860,8 @@ impl Json {
     #[must_use]
     pub fn to_json_string(&self) -> AzString {
         match self.value_type {
-            JsonType::Null => AzString::from(alloc::string::String::from("null")),
-            JsonType::Bool => AzString::from(if self.internal.bool_value {
-                alloc::string::String::from("true")
-            } else {
-                alloc::string::String::from("false")
-            }),
-            JsonType::Number => {
-                let num = self.internal.number_value;
-                f64_as_i64(num).map_or_else(
-                    || AzString::from(alloc::format!("{num}")),
-                    |i| AzString::from(alloc::format!("{i}")),
-                )
-            }
-            JsonType::String => {
-                let escaped =
-                    serde_json::to_string(self.internal.string_value.as_str()).unwrap_or_default();
-                AzString::from(escaped)
+            JsonType::Null | JsonType::Bool | JsonType::Number | JsonType::String => {
+                AzString::from(alloc::format!("{self}"))
             }
             JsonType::Array | JsonType::Object => self.internal.string_value.clone(),
         }

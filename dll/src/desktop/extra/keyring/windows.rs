@@ -6,7 +6,11 @@
 //! because Hello allows PIN fallback. If the Hello key is missing or rotated, the item becomes
 //! `Invalidated`.
 
-use std::{future::IntoFuture, io, ptr};
+use std::{
+    future::IntoFuture,
+    io, ptr,
+    sync::{Mutex, PoisonError},
+};
 
 use azul_core::keyring::{
     KeyringNeed, KeyringProtection, KeyringRequest, KeyringResult, KeyringSupport,
@@ -35,10 +39,8 @@ use winapi::{
 };
 
 use super::{
-    record::{
-        comment_of, hello_account, hello_status, protection_of_comment, HelloStatus,
-        HELLO_CHALLENGE,
-    },
+    parts::{self, Before, Entries, Entry, Version},
+    record::{hello_account, hello_status, HelloStatus, HELLO_CHALLENGE},
     Interaction,
 };
 use crate::desktop::shell2::windows::dlopen::{Advapi32Functions, Win32Libraries};
@@ -62,7 +64,7 @@ pub(super) fn handle(service: &str, req: &KeyringRequest, interaction: Interacti
             KeyringProtection::DeviceUnlocked => {
                 let was_protected = is_protected(service, key.as_str());
                 let label = super::record::comment_of_label(prompt.item_label.as_str());
-                match store(service, key.as_str(), secret.as_str().as_bytes(), label.as_deref()) {
+                match store(service, key.as_str(), secret.as_str().as_bytes(), KeyringProtection::DeviceUnlocked, label.as_deref()) {
                     Ok(()) => {
                         // An item that was protected before is plain now: its Hello key goes.
                         if was_protected {
@@ -109,11 +111,18 @@ pub(super) fn handle(service: &str, req: &KeyringRequest, interaction: Interacti
             let was_protected = is_protected(service, key.as_str());
             match delete(service, key.as_str()) {
                 // Idempotent: a missing target also reports Deleted.
-                Ok(_) => {
+                Ok(before) => {
                     if was_protected {
                         hello_delete(&hello_account(service, key.as_str()));
                     }
-                    KeyringResult::Deleted
+                    match before {
+                        Before::Gone => KeyringResult::Deleted,
+                        // a piece of the secret is still here: no yes, and another try looks for it again
+                        Before::Left(why) => {
+                            crate::plog_warn!("[keyring] entries of \"{}\" may be left: {}", key.as_str(), why);
+                            KeyringResult::Error
+                        }
+                    }
                 }
                 Err(_) => KeyringResult::Error,
             }
@@ -123,7 +132,7 @@ pub(super) fn handle(service: &str, req: &KeyringRequest, interaction: Interacti
 
 /// Whether the credential `service:key` is there and protected (it has a Hello key to remove).
 fn is_protected(service: &str, key: &str) -> bool {
-    matches!(read(service, key), Ok(Some(record)) if record.protection.needs_user())
+    matches!(parts::protection(&Credentials, &target_of(service, key)), Ok(Some(level)) if level.needs_user())
 }
 
 fn store_failed(key: &str, e: &io::Error) -> KeyringResult {
@@ -146,9 +155,9 @@ fn plain_text(bytes: Vec<u8>) -> KeyringResult {
 
 /// What a read of `key` needs: the credential's own record, never a gesture.
 pub(super) fn needs_prompt(service: &str, key: &str) -> KeyringNeed {
-    match read(service, key) {
+    match parts::protection(&Credentials, &target_of(service, key)) {
         Ok(None) => KeyringNeed::NotFound,
-        Ok(Some(record)) => match record.protection {
+        Ok(Some(level)) => match level {
             KeyringProtection::DeviceUnlocked => KeyringNeed::Nothing,
             protection => match hello_key(&hello_account(service, key)) {
                 HelloKey::Present => match protection {
@@ -184,12 +193,14 @@ pub(super) fn support(protection: KeyringProtection) -> KeyringSupport {
     }
 }
 
-/// UTF-16LE, NUL-terminated `"<service>:<key>"` for the credential TargetName.
-fn target_of(service: &str, key: &str) -> Vec<u16> {
+/// `"<service>:<key>"`: the TargetName of the credential.
+fn target_of(service: &str, key: &str) -> String {
     format!("{service}:{key}")
-        .encode_utf16()
-        .chain(std::iter::once(0))
-        .collect()
+}
+
+/// UTF-16LE with a NUL at its end.
+fn wide(text: &str) -> Vec<u16> {
+    text.encode_utf16().chain(std::iter::once(0)).collect()
 }
 
 /// A credential as read: its blob and the level its comment records.
@@ -198,22 +209,67 @@ struct Record {
     protection: KeyringProtection,
 }
 
-/// Writes the credential `service:key` with `blob`; `comment`: the record of a protected item, or the name of a plain one.
-fn store(service: &str, key: &str, blob: &[u8], comment: Option<&str>) -> io::Result<()> {
-    // CredWriteW refuses a longer blob with an error nobody can read; say what is wrong (AZ-W16).
-    if let Some(why) = super::blob_refusal(blob.len()) {
-        return Err(io::Error::new(io::ErrorKind::InvalidInput, why));
+/// Runs `op` after the ones before it in this process. Each request has a thread of its own, and a removal must not take the entries that a store
+/// of the same secret has just written. Only the calls to the Credential Manager stand in it, and no dialog.
+fn in_turn<T>(op: impl FnOnce() -> T) -> T {
+    static TURN: Mutex<()> = Mutex::new(());
+    let _turn = TURN.lock().unwrap_or_else(PoisonError::into_inner);
+    op()
+}
+
+/// Keeps `blob` as the secret `service:key`; `label`: the name of a plain one.
+fn store(service: &str, key: &str, blob: &[u8], protection: KeyringProtection, label: Option<&str>) -> io::Result<()> {
+    let before = in_turn(|| {
+        // the time of this turn: two stores at once would else have the same version
+        let at = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |time| time.as_nanos());
+        parts::store(&Credentials, &target_of(service, key), blob, protection, label, Version { at, by: std::process::id() })
+    })?;
+    match before {
+        Before::Gone => {}
+        Before::Left(why) => crate::plog_warn!("[keyring] \"{}\" is kept; entries of the secret before may be left: {}", key, why),
     }
+    Ok(())
+}
+
+fn read(service: &str, key: &str) -> io::Result<Option<Record>> {
+    Ok(in_turn(|| parts::read(&Credentials, &target_of(service, key)))?.map(|(blob, protection)| Record { blob, protection }))
+}
+
+fn delete(service: &str, key: &str) -> io::Result<Before> {
+    in_turn(|| parts::remove(&Credentials, &target_of(service, key)))
+}
+
+/// The entries of the Credential Manager.
+struct Credentials;
+
+impl Entries for Credentials {
+    fn write(&self, target: &str, blob: &[u8], comment: Option<&str>) -> io::Result<()> {
+        write_entry(target, blob, comment)
+    }
+
+    fn read(&self, target: &str) -> io::Result<Option<Entry>> {
+        read_entry(target)
+    }
+
+    fn remove(&self, target: &str) -> io::Result<()> {
+        remove_entry(target)
+    }
+
+    fn names(&self, start: &str) -> io::Result<Vec<String>> {
+        names_of(start)
+    }
+}
+
+fn write_entry(target: &str, blob: &[u8], comment: Option<&str>) -> io::Result<()> {
     let advapi32 = advapi32()?;
-    let mut target_w = target_of(service, key);
-    let mut user_w: Vec<u16> = service.encode_utf16().chain(std::iter::once(0)).collect();
-    let mut comment_w: Vec<u16> = comment
-        .map(|text| text.encode_utf16().chain(std::iter::once(0)).collect())
-        .unwrap_or_default();
+    let mut target_w = wide(target);
+    // the name of a user is asked for, and nobody reads it: the name of the app, which stands before the first colon
+    let mut user_w = wide(target.split(':').next().filter(|app| !app.is_empty()).unwrap_or("azul"));
+    let mut comment_w = comment.map(wide).unwrap_or_default();
     let mut cred: CREDENTIALW = unsafe { std::mem::zeroed() };
     cred.Type = CRED_TYPE_GENERIC;
     cred.TargetName = target_w.as_mut_ptr();
-    cred.CredentialBlobSize = blob.len() as DWORD; // <= CREDENTIAL_BLOB_MAX, checked above
+    cred.CredentialBlobSize = blob.len() as DWORD; // <= CREDENTIAL_BLOB_MAX, `parts` sees to it
     cred.CredentialBlob = blob.as_ptr() as LPBYTE;
     cred.Persist = CRED_PERSIST_LOCAL_MACHINE;
     cred.UserName = user_w.as_mut_ptr(); // must be non-empty for generic creds
@@ -229,9 +285,9 @@ fn store(service: &str, key: &str, blob: &[u8], comment: Option<&str>) -> io::Re
     Ok(())
 }
 
-fn read(service: &str, key: &str) -> io::Result<Option<Record>> {
+fn read_entry(target: &str) -> io::Result<Option<Entry>> {
     let advapi32 = advapi32()?;
-    let target_w = target_of(service, key);
+    let target_w = wide(target);
     let mut pcred: PCREDENTIALW = ptr::null_mut();
     let ok = unsafe { (advapi32.CredReadW)(target_w.as_ptr(), CRED_TYPE_GENERIC, 0, &mut pcred) };
     if ok == FALSE {
@@ -242,7 +298,7 @@ fn read(service: &str, key: &str) -> io::Result<Option<Record>> {
         return Err(io::Error::from_raw_os_error(err as i32));
     }
     // pcred is one allocated block (inner ptrs point inside it); copy out then free.
-    let record = unsafe {
+    let entry = unsafe {
         let c = &*pcred;
         let len = c.CredentialBlobSize as usize;
         let mut v = vec![0u8; len];
@@ -258,27 +314,62 @@ fn read(service: &str, key: &str) -> io::Result<Option<Record>> {
             }
             Some(String::from_utf16_lossy(std::slice::from_raw_parts(c.Comment, n)))
         };
-        Record {
-            blob: v,
-            protection: protection_of_comment(comment.as_deref()),
-        }
+        Entry { blob: v, comment }
     };
     unsafe { (advapi32.CredFree)(pcred.cast()) };
-    Ok(Some(record))
+    Ok(Some(entry))
 }
 
-fn delete(service: &str, key: &str) -> io::Result<bool> {
+fn remove_entry(target: &str) -> io::Result<()> {
     let advapi32 = advapi32()?;
-    let target_w = target_of(service, key);
+    let target_w = wide(target);
     let ok = unsafe { (advapi32.CredDeleteW)(target_w.as_ptr(), CRED_TYPE_GENERIC, 0) };
     if ok == FALSE {
         let err = unsafe { GetLastError() };
         if err == ERROR_NOT_FOUND {
-            return Ok(false);
+            return Ok(());
         }
         return Err(io::Error::from_raw_os_error(err as i32));
     }
-    Ok(true)
+    Ok(())
+}
+
+/// The names of the generic credentials that begin with `start`. The system brings the credentials whole; only their names are copied.
+fn names_of(start: &str) -> io::Result<Vec<String>> {
+    let advapi32 = advapi32()?;
+    // the system takes `*` for any text, but a key may have one in its name: the filter ends before it, and the names are compared below
+    let filter = wide(&format!("{}*", start.split('*').next().unwrap_or_default()));
+    let mut count: DWORD = 0;
+    let mut list: *mut PCREDENTIALW = ptr::null_mut();
+    let ok = unsafe { (advapi32.CredEnumerateW)(filter.as_ptr(), 0, &mut count, &mut list) };
+    if ok == FALSE {
+        let err = unsafe { GetLastError() };
+        if err == ERROR_NOT_FOUND {
+            return Ok(Vec::new());
+        }
+        return Err(io::Error::from_raw_os_error(err as i32));
+    }
+    if list.is_null() {
+        return Ok(Vec::new());
+    }
+    // `list` is one allocated block with `count` pointers, which point inside it; copy the names out, then free it once.
+    let names = unsafe {
+        std::slice::from_raw_parts(list, count as usize)
+            .iter()
+            .map(|&credential| &*credential)
+            .filter(|credential| credential.Type == CRED_TYPE_GENERIC && !credential.TargetName.is_null())
+            .map(|credential| {
+                let mut len = 0usize;
+                while *credential.TargetName.add(len) != 0 {
+                    len += 1;
+                }
+                String::from_utf16_lossy(std::slice::from_raw_parts(credential.TargetName, len))
+            })
+            .filter(|name| name.starts_with(start))
+            .collect()
+    };
+    unsafe { (advapi32.CredFree)(list.cast()) };
+    Ok(names)
 }
 
 // Windows Hello
@@ -444,8 +535,7 @@ fn store_protected(service: &str, key: &str, secret: &str) -> KeyringResult {
         Ok(sealed) => sealed,
         Err(e) => return store_failed(key, &e),
     };
-    let comment = comment_of(KeyringProtection::UserPresence);
-    match store(service, key, &sealed, comment.as_deref()) {
+    match store(service, key, &sealed, KeyringProtection::UserPresence, None) {
         Ok(()) => KeyringResult::Stored,
         Err(e) => store_failed(key, &e),
     }
@@ -532,3 +622,7 @@ fn unseal(sealed: &[u8], entropy: &[u8]) -> io::Result<Vec<u8>> {
     unsafe { LocalFree(out.pbData.cast()) };
     Ok(opened)
 }
+
+#[cfg(test)]
+#[path = "windows_test.rs"]
+mod windows_test;

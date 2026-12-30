@@ -14,10 +14,10 @@ use azworkspace_core::{
 
 use crate::{
     ws::{Field, Ws},
-    ws_actions::{Act, PathKind},
+    ws_actions::Act,
     ws_groups::person_name,
     ws_groups_ui::chip,
-    ws_look::{button, card, controls, danger, dot, heading, idle_button, muted, path_field, plain, primary, say},
+    ws_look::{button, card, controls, danger, dot, heading, idle_button, muted, plain, primary, say},
     ws_team::{TeamAct, TeamSheet, Whose},
     ws_team_work::Leaves,
 };
@@ -316,7 +316,7 @@ pub(crate) fn place(ws: &Ws, app: &RefAny) -> Vec<Dom> {
         rows.push(pieces::flex_row("gap: 8px; flex-wrap: wrap;", chips));
     }
     if ws.team.drive.is_none() {
-        rows.push(path_field(app, Field::TeamFolder, &ws.drafts.team_folder, "azworkspace-team-folder", "azworkspace-team-folder-placeholder", "workspace-team-folder", PathKind::Folder));
+        rows.extend(crate::ws_folder::question(app, &crate::ws_folder::known(ws), Field::TeamFolder, &ws.drafts.team_folder, "workspace-team-folder"));
     }
     rows
 }

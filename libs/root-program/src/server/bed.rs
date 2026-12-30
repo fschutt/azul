@@ -213,7 +213,7 @@ impl Bed {
         bed.owned.bed.put("/etc/ssh/sshd_config", "Include /etc/ssh/sshd_config.d/*.conf\nPasswordAuthentication yes\n");
         bed.owned.bed.put("/etc/shadow", "root:$y$j9T$abc:1::::::\ndaemon:*:1::::::\nbob:$6$abc:1::::::\nazrun:!:1::::::\n");
         bed.owned.work.borrow_mut().proc = bed.owned.bed.at("/proc");
-        fs::create_dir_all(bed.owned.bed.at("/proc/net")).unwrap();
+        bed.owned.bed.folder("/proc/net");
         bed.listen(&[("sshd", "00000000", 22), ("mariadbd", "00000000", 3306), ("redis", "0100007F", 6379)]);
         bed
     }

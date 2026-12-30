@@ -1,3 +1,5 @@
+use std::{fs, path::PathBuf};
+
 use azul_crypto::rng::OsRng;
 use azul_storage::testing::TempDir;
 
@@ -157,7 +159,7 @@ fn a_folder_that_is_not_there_or_is_a_file_and_a_place_that_cannot_be_written_ar
     let file = bench.folder.join("index.html");
     assert_eq!(make(&bench, &Request { folder: &file, ..request(&bench, &out) }).unwrap_err().code, "sdt-input-folder");
     let nowhere = bench.dir.path().join("no/such/folder/site.sdt");
-    assert_eq!(make(&bench, &request(&bench, &nowhere)).unwrap_err().kind, Kind::Io);
+    assert_eq!(make(&bench, &request(&bench, &nowhere)).unwrap_err().code, "sdt-out-folder");
     assert_eq!(leftovers(bench.dir.path()), 0);
 }
 

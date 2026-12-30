@@ -16,6 +16,8 @@ pub enum Stop {
     Connect,
     /// The page is in a sandbox without scripts or without an address of its own. The preview changes nothing here.
     Sandbox,
+    /// The page has a policy in a `<meta>` tag ([`is_in_page`]). The preview changes nothing in a page.
+    Page,
 }
 
 /// The sentence for the terminal about everything that stops the reload at one page.
@@ -26,9 +28,12 @@ pub fn sentence(stops: &BTreeSet<Stop>) -> String {
         .filter_map(|stop| match stop {
             Stop::Script => Some("the hash of its script to script-src"),
             Stop::Connect => Some("'self' to connect-src"),
-            Stop::Sandbox => None,
+            Stop::Sandbox | Stop::Page => None,
         })
         .collect();
+    if stops.contains(&Stop::Page) {
+        return "A page has a Content-Security-Policy in a <meta> tag, which the preview does not change. When the page does not reload by itself, reload it by hand.".to_string();
+    }
     if stops.contains(&Stop::Sandbox) {
         return "The Content-Security-Policy of a page puts it into a sandbox, so it cannot reload by itself: reload it by hand.".to_string();
     }
@@ -53,6 +58,16 @@ pub fn open(value: &str, hash: &str) -> Opened {
         return Opened { value: value.to_string(), stops };
     }
     Opened { value: policies.join(", "), stops }
+}
+
+/// Whether a page brings a policy of its own: `<meta http-equiv="Content-Security-Policy" content="script-src 'self'">`. What the policy says is not looked at.
+#[must_use]
+pub fn is_in_page(page: &[u8]) -> bool {
+    let page = String::from_utf8_lossy(page).to_ascii_lowercase();
+    page.split("<meta").skip(1).any(|rest| {
+        let tag = rest.split('>').next().unwrap_or(rest);
+        tag.contains("http-equiv") && tag.contains("content-security-policy")
+    })
 }
 
 fn open_one(policy: &str, hash: &str, stops: &mut BTreeSet<Stop>) -> String {

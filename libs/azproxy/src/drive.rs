@@ -2,7 +2,7 @@
 //! opens a folder where the program opens a bucket over https.
 
 use azdrive_cli::{
-    tools::{exit::Failure, session},
+    tools::{exit::Failure, perm::OpenFile, session},
     upload::{Handle, Opener},
 };
 use azul_storage::{Drive, LocalDrive};
@@ -48,7 +48,7 @@ pub fn open(place: &Place, store: &Store, now: u64, opener: &dyn Opener) -> Resu
         Source::Url(_) => Err(Failure::config("place-url", "a public link is not a drive: it is followed by the link code, not opened")),
         Source::Link(_) => {
             let path = store.drive_file();
-            let link = session::read_link(&path)?;
+            let link = session::read_open_link(&OpenFile::open(&path)?)?;
             let (credentials, _) = session::credentials(&link, &path, now)?;
             let handle = opener.open(&link, credentials, &store.state_dir().join("resume")).map_err(|code| session::link_failure(&code, &path))?;
             Ok(Opened::Bucket(handle))

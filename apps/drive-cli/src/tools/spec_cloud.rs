@@ -384,7 +384,8 @@ git-remote-azlin runs it for git clone azlin::drive://<drive id>; git starts it.
         summary: "get new credentials and the node list at once",
         usage: "cloud refresh",
         details: "Gets new credentials and the list of nodes from the token server at once, ahead of \
-the next command that finds them due.",
+the next command that finds them due. On storage servers the answer also says when the paid time of the \
+account ends; after a payment this command takes that line away.",
         flags: &[],
         examples: &["azdrive cloud refresh"],
     },

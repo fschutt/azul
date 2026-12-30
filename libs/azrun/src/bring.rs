@@ -4,7 +4,8 @@
 //!
 //! 0. The disk has room for a copy, or nothing is stopped. No version of the site runs in the new network, and none starts there until the copy is over: the
 //!    folders would be put under it.
-//! 1. The app of the site in the old network ends, and is not started again. A database file that nobody writes to is copied as it is.
+//! 1. The app of the site in the old network ends with its jobs, and is not started again. A database file that nobody writes to is copied as it is. A job
+//!    that must run through, for example one that changes the tables for a new version, is not cut: nothing is stopped then, and the next call tries again.
 //! 2. Its folders are copied beside the ones of the new network, into `bringing/HOST`, with the note [`NOTE`] that says where they are from.
 //! 3. When every file is on the disk, `bringing/HOST` becomes `mounts/HOST` in one step.
 //!
@@ -27,7 +28,7 @@ use crate::{
     files::{self, KEEP_FREE},
     mounts::{self, copy_tree, make_private_dir},
     network::Network,
-    runner::Runner,
+    runner::{Left, Runner},
 };
 
 /// In `mounts/HOST`: the name of the network that the folders are from, and how many files came. No folder of a site begins with a dot.
@@ -126,9 +127,11 @@ pub(crate) fn bring(old: &Runner, new: &Runner, from: &Network, site: &str) -> B
         if !new.keeps_out(site) {
             return Err("a version of it runs in this network already".to_string());
         }
-        say(&format!("the files of the site come over from {from}: its app there ends now"));
-        if !old.leaves(site, Duration::from_secs(old.context().limits.kill_after_seconds + 5)) {
-            return Err("its app in the old network did not end".to_string());
+        say(&format!("the files of the site come over from {from}: its app there is to end"));
+        match old.leaves(site, Duration::from_secs(old.context().limits.kill_after_seconds + 5)) {
+            Left::Ended => {}
+            Left::NotInTime => return Err("its app in the old network or a job of it did not end".to_string()),
+            Left::RunsThrough(name) => return Err(format!("{name} works on its files in the old network just now and is not cut off, so its app there was not stopped")),
         }
         copy(old_home, new_home, from, site)
     };

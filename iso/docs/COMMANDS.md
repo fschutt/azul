@@ -5915,9 +5915,10 @@ Options:
 ```
 
 The opt-in vSwitch (PLAN §8.1 "vSwitch"). Order the private network at the provider and attach the
-block's servers first (the plan lists the steps as warnings). `set` plans, asks, then: per node `POST /admin/vswitch`
-with its admin token (node.toml `[vswitch]`; init brings up `vlan<id>`), waits until every VLAN is
-up (60 s each), then writes the signed rows `vswitch_addr:<id>`; a node dials a peer there only when
+block's servers first (the plan lists the steps as warnings). `set` plans, asks, then gives each node a signed order
+(node.toml `[vswitch]`; init brings up `vlan<id>`), gets in again over a new connection and says yes. Without that yes the
+node has its settings from before back after ten minutes: a wrong VLAN number locks nobody out. When every VLAN is up it
+writes the signed rows `vswitch_addr:<id>`; a node dials a peer there only when
 both have one and it answers. `--off` empties the rows first, then removes the sections. `status`
 exits 1 when a node has a row but its VLAN is not up with that address.
 
@@ -6045,16 +6046,11 @@ Options:
   -h, --help                     Print help
 ```
 
-The node firewall (node.toml `[firewall]`) on or off on running nodes. The plan names, per node, the
-change (`POST /admin/firewall` with its admin token: `enabled`, and `admin_from` when given; without
-it each node keeps its own) and the wait until the node's `/admin/status` says `net.firewall.state`
-is on (or off); then the next node. The run stops at the first node that does not get there.
-`--admin-from` takes IPv4 ranges, comma separated (at most 16; `""` opens the admin port to anyone,
-the token still guards it). The plan warns where each admin port answers from once the firewall is
-on: run azctl from there, or only the rescue system (node.toml on the ESP) undoes it. Off is
-destructive: unless the provider's firewall stands in front, mutual TLS and the admin token are all that
-is left. azctl's copy of the node's node.toml follows. The node writes node.toml through init (the
-same channel as `POST /admin/vswitch`), and init applies the ruleset or removes it within seconds.
+The node firewall (node.toml `[firewall]`) on or off on running nodes. Each node gets an order that is signed with the map
+key, then azctl gets in again over a new connection and says yes, then the next node follows. The run stops at the first node
+that does not keep the change. Without the yes a node has its settings from before back after ten minutes. A node that is not
+for development keeps its firewall on whatever an order says. Off is destructive: unless the provider's firewall stands in
+front, mutual TLS and the admin token are all that is left. azctl's copy of the node's node.toml follows.
 AzCtl: Network > Firewalls, Enable / Disable on each node's row (the confirm shows the plan, the card
 the result).
 

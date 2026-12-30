@@ -96,9 +96,11 @@ pub fn spawn_with(line: &Line, logs: &Arc<Logs>, secrets: &[String], line_bytes:
     let (program, args) = line.argv.split_first().ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "an empty command"))?;
     let heard: RefCell<Option<sys::Ear>> = RefCell::new(None);
     let start = |group: Option<&Group>| -> io::Result<Child> {
-        let mut command = Command::new(program);
+        let (file, words) = crate::walls::line(program, args, line.walls.as_ref())?;
+        let mut command = Command::new(file);
+        command.args(words);
         let stdin = if talk.is_some() { Stdio::piped() } else { Stdio::null() };
-        command.args(args).env_clear().envs(line.env.iter().map(|(name, value)| (name, value))).stdin(stdin).stdout(Stdio::piped()).stderr(Stdio::piped());
+        command.env_clear().envs(line.env.iter().map(|(name, value)| (name, value))).stdin(stdin).stdout(Stdio::piped()).stderr(Stdio::piped());
         if let Some(cwd) = &line.cwd {
             if cwd.is_dir() {
                 command.current_dir(cwd);

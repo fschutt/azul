@@ -798,6 +798,9 @@
         }
       ],
       "wasixcc": true,
+      "fetch": [
+        "bash \"$AZCI_TOOLS/engine/build.sh\" fetch"
+      ],
       "build": [
         "bash \"$AZCI_TOOLS/engine/build.sh\""
       ],

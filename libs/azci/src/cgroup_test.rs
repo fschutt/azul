@@ -1,4 +1,4 @@
-//! The limits of a native step in cgroup v2: the folder, the three files, the text of the log, the end. The cgroups of the tests are
+//! The limits of a step in cgroup v2: the folder, the three files, the text of the log, the end. The cgroups of the tests are
 //! folders of the build, with the files that a real cgroup shows made by the tests.
 #![cfg(unix)]
 
@@ -46,6 +46,11 @@ fn read(dir: &Path, file: &str) -> String {
     fs::read_to_string(dir.join(file)).unwrap_or_else(|e| panic!("{}: {e}", dir.join(file).display()))
 }
 
+/// The folder of a step whose job may hold 12288 MiB.
+fn make(source: &Source, code: &str) -> Result<Group, String> {
+    make_with(source, code, Memory::Megabytes(12288))
+}
+
 #[test]
 fn the_cgroup_of_azci_is_the_path_of_the_line_of_cgroup_v2() {
     assert_eq!(own_path("12:cpu:/x\n0::/user.slice/a.service\n").unwrap(), "/user.slice/a.service");
@@ -56,18 +61,12 @@ fn the_cgroup_of_azci_is_the_path_of_the_line_of_cgroup_v2() {
 }
 
 #[test]
-fn the_limits_of_a_node_are_three_quarters_of_its_memory_and_all_its_cores_but_one() {
-    assert_eq!(Limits::of_node(16384, 8), Limits { memory_mb: 12288, pids: 4096, cpu_percent: 700 });
-    // a small node keeps the floor of a step, and at most the memory the node holds
-    assert_eq!(Limits::of_node(512, 2).memory_mb, 384);
-    assert_eq!(Limits::of_node(300, 2).memory_mb, 256);
-    assert_eq!(Limits::of_node(100, 2).memory_mb, 100);
-    // a node that fails to tell its memory leaves the memory of the step unlimited
-    assert_eq!(Limits::of_node(0, 4).memory_mb, 0);
+fn a_step_may_have_all_cores_of_the_node_but_one() {
+    assert_eq!(Limits::of_node(8), Limits { pids: 4096, cpu_percent: 700 });
     // the text of cpu.max: the quota in microseconds of a period, and `max` where the step may take every core
-    assert_eq!(Limits::of_node(16384, 8).cpu_text(8), "700000 100000");
-    assert_eq!(Limits::of_node(16384, 1).cpu_text(1), "max 100000");
-    assert_eq!(Limits::of_node(16384, 0).cpu_percent, 100);
+    assert_eq!(Limits::of_node(8).cpu_text(8), "700000 100000");
+    assert_eq!(Limits::of_node(1).cpu_text(1), "max 100000");
+    assert_eq!(Limits::of_node(0).cpu_percent, 100);
 }
 
 #[test]
@@ -113,12 +112,12 @@ fn a_limit_that_fails_to_write_is_named_with_its_reason_and_the_others_are_set()
     assert_eq!(lines.len(), 2, "{lines:?}");
     assert!(lines[0].contains("pids.max 4096, cpu.max 700 percent, memory.max 13926 MiB for all steps together"), "{lines:?}");
     assert!(lines[1].starts_with("azci: no cgroup limit: memory.max: "), "{lines:?}");
-    // a node that fails to tell its memory says so, and sets the rest
+    // on a node that fails to tell its memory the step has the limit of its job, and all steps together have none
     let mut unknown = node("unknown-memory", "cpu memory pids\n");
     unknown.memory_mb = 0;
     let group = make(&unknown, "x").unwrap();
-    assert_eq!(group.lost, ["memory of all steps together: the memory of this node is unknown", "memory: the memory of this node is unknown"]);
-    assert!(!group.dir.join("memory.max").exists());
+    assert_eq!(group.lost, ["memory of all steps together: the memory of this node is unknown"]);
+    assert_eq!(read(&group.dir, "memory.max"), (12288u64 << 20).to_string());
 }
 
 #[test]
@@ -198,6 +197,23 @@ fn the_memory_of_the_step_of_all_steps_and_of_the_machine_are_three_reasons() {
     assert_eq!(ended("full-machine", own, "oom 0\noom_kill 1\n", "oom 2\n", "oom 2\n"), Some(Full::MemoryOfMachine));
     // a step without a limit of its own cannot have reached it
     assert_eq!(ended("full-free", Memory::NoLimit, "oom 0\noom_kill 1\n", "oom 0\n", "oom 1\n"), Some(Full::MemoryTogether(13926)));
+}
+
+/// An azci that was ended by force leaves the folder of its step with what the kernel counted there.
+#[test]
+fn what_an_earlier_step_of_the_same_name_used_up_is_not_told_of_this_one() {
+    let source = node("earlier", "cpu memory pids\n");
+    let left = all_of(&source).join("azci-step-again");
+    fs::create_dir_all(&left).unwrap();
+    let again = |now: &str| {
+        fs::write(left.join("memory.events.local"), "oom 2\noom_kill 2\n").unwrap();
+        let group = make_with(&source, "again", Memory::Megabytes(4096)).unwrap();
+        fs::write(left.join("memory.events.local"), now).unwrap();
+        group.end().full
+    };
+    assert_eq!(again("oom 2\noom_kill 2\n"), None);
+    assert_eq!(again("oom 3\noom_kill 3\n"), Some(Full::Memory(4096)));
+    assert_eq!(again("oom 2\noom_kill 3\n"), Some(Full::MemoryOfMachine));
 }
 
 #[test]

@@ -12,7 +12,7 @@ os = ["linux"]
 tools = ["wasixcc"]
 
 [run]
-setup = 'cp "{case}/hello.cpp" .'
+setup = 'cp "$AZCI_CASE/hello.cpp" .'
 command = '''
 export WASIXCC_SYSROOT="$HOME/.wasixcc/sysroot/sysroot-exnref-ehpic" WASIXCC_LINKER_FLAGS=-lunwind
 out="$(wasix++ -fPIC -fno-exceptions hello.cpp -o asyncify.wasm 2>&1)"; code=$?

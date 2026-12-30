@@ -448,12 +448,20 @@ fn the_proof_and_the_further_names_are_in_the_settings_and_a_file_of_an_earlier_
 fn a_host_that_another_site_names_is_answered_and_one_that_is_proven_over_dns_is_not() {
     let dir = TempDir::new("azproxy-acme-site");
     let proxy = proxy_with_account(&dir, THUMB);
-    let responder = Responder::new(&proxy);
+    let answer = || Responder::new(&proxy).answer("www.a.test", "tok");
     let put = |way: Way| perm::write_file(&proxy.site(HOST).unwrap().acme_file(), Settings { way, names: vec!["www.a.test".to_string()], ..settings() }.to_text().as_bytes(), 0o600, true).unwrap();
-    assert_eq!(responder.answer("www.a.test", "tok"), None);
+    assert_eq!(answer(), None);
     put(Way::Http);
+    let responder = Responder::new(&proxy);
     assert_eq!(responder.answer("www.a.test", "tok"), Some(format!("tok.{THUMB}")));
     put(Way::Dns);
+    assert_eq!(answer(), None);
+    // Everybody can ask, so the settings of all sites are not read again for each request, and they are read again after a second.
+    let read = responder.named.lock().unwrap().read;
+    responder.answer("www.a.test", "tok");
+    responder.answer("other.test", "tok");
+    assert!(read.unwrap().elapsed() >= NAMED_EVERY || responder.named.lock().unwrap().read == read);
+    responder.named.lock().unwrap().read = None;
     assert_eq!(responder.answer("www.a.test", "tok"), None);
     let asked = Settings { names: vec!["www.a.test".to_string(), HOST.to_string()], ..settings() };
     assert_eq!(unanswered(&proxy, &asked), ["www.a.test"], "no site stands for it yet");
