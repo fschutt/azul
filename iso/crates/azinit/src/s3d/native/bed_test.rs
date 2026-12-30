@@ -78,6 +78,7 @@ use crate::s3d::ingest::tests::{stage0, Stage0};
 use crate::s3d::map::Signed;
 use crate::s3d::meta::registry::checks::Checker;
 use crate::s3d::meta::registry::issue::{AskedRefresh, Refreshed};
+use crate::s3d::meta::registry::member::{AskedPaper, Paper};
 use crate::s3d::meta::registry::SqlRegistry;
 use crate::s3d::placed::tests::MemMeta;
 use crate::s3d::placed::{write_session, BodyWritten};
@@ -185,6 +186,9 @@ pub(crate) struct World {
     /// What the leader says to a question for a new credential, and the questions that reached him.
     pub(crate) refreshed: Refreshed,
     pub(crate) asked: Vec<AskedRefresh>,
+    /// What the leader says to a question for a paper, and how many of them reached him.
+    pub(crate) paper: Paper,
+    pub(crate) papers: usize,
     /// The orders for the registry that reached the leader, and what he says to the next ones. The registry has its own
     /// tests; what the tests here look at is which order comes of a message, and which answer of what the registry says.
     pub(crate) orders: Vec<Command>,
@@ -261,6 +265,8 @@ impl Desk {
                 rights_of_the_leader: HashMap::new(),
                 refreshed: Refreshed::NotNow,
                 asked: Vec::new(),
+                paper: Paper::NotNow,
+                papers: 0,
                 orders: Vec::new(),
                 replies: VecDeque::new(),
                 stand: None,
@@ -643,6 +649,13 @@ impl Store for Arc<Desk> {
         let mut around = Desk::around(self);
         around.asked.push(asked);
         Ok(around.refreshed.clone())
+    }
+
+    async fn assert_member(&self, _: AskedPaper) -> Result<Paper, NodeError> {
+        self.unread()?;
+        let mut around = Desk::around(self);
+        around.papers += 1;
+        Ok(around.paper.clone())
     }
 
     async fn proof(&self, _whether: &Whether) -> Read<Ended> {
