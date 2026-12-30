@@ -76,7 +76,7 @@ fn a_removal_works_whatever_the_key_epoch() {
         bed.leaves(CAROL);
         let keys = bed.keys_of(newest + 1);
         let refused = bed.is_refused(ALICE, rekey(newest + 1, UpTo::Nothing), keys);
-        assert_eq!(refused, Refused::NamesOldFiles);
+        assert_eq!(refused, Refused::NamesOldFiles(no_head()));
 
         for gone in [BOB, CAROL] {
             let whose = person(gone);
@@ -400,7 +400,7 @@ fn a_new_key_names_the_last_work_of_whoever_left() {
     for before in [1, 3] {
         let op = rekey(3, UpTo::Entry(point(before)));
         let refused = bed.is_refused(ALICE, op, keys.clone());
-        assert_eq!(refused, Refused::NamesOldFiles, "{before}");
+        assert_eq!(refused, Refused::NamesOldFiles(no_head()), "{before}");
     }
     bed.does(ALICE, rekey(3, UpTo::Entry(point(5))), keys);
 }
@@ -531,7 +531,7 @@ fn a_restore_forgets_who_wrote_the_entries_that_are_gone() {
     let end = UpTo::Entry(point(5));
     let keys = bed.keys_of(2);
     let refused = bed.is_refused(ALICE, rekey(2, end), keys.clone());
-    assert_eq!(refused, Refused::NamesOldFiles);
+    assert_eq!(refused, Refused::NamesOldFiles(no_head()));
     let undone = heads::set_back(&bed.reg, account(), SPACE, &end);
     bed.commits(&undone.expect("a registry that answers"));
     bed.does(ALICE, rekey(2, end), keys);

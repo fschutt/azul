@@ -24,6 +24,7 @@ use super::{read, AddsAs, Append, NotAdded};
 use crate::account::AccountRefusal;
 use crate::dispatch::spaces::sealed::{Sealer, Unsound};
 use crate::error::StoreError;
+use crate::restore::history::Floors;
 use crate::store::RegistryRead;
 
 /// What the look at a change finds.
@@ -60,7 +61,9 @@ pub fn look_at(
         Err(why) => return Ok(AtTheDoor::Refused(why)),
     };
     if let AddsAs::First { invitation } = &change.by {
-        if let Err(why) = opens(&change.account, &entries, now) {
+        let mut nobody = TeamState::empty(change.account);
+        Floors::read(rows)?.raise_to_the_newest(&mut nobody)?;
+        if let Err(why) = opens(&nobody, &entries, now) {
             return Ok(AtTheDoor::Refused(why));
         }
         if let Err(why) = may_have_storage(rows, &change.account, invitation.as_ref(), now)? {
@@ -92,13 +95,14 @@ pub fn look_at(
 }
 
 /// Whether the first entry opens this account: its number was made from the key that signs.
-fn opens(account: &AccountId, entries: &[RawEntry], now: LeaderTime) -> Result<(), NotAdded> {
-    let nobody = TeamState::empty(*account);
-    check_change(&nobody, entries, now)?;
+///
+/// `nobody` is the account before its first entry. After a restore of the storage that entry names the restore, like every other.
+fn opens(nobody: &TeamState, entries: &[RawEntry], now: LeaderTime) -> Result<(), NotAdded> {
+    check_change(nobody, entries, now)?;
     let first = entries.first().ok_or(NotAdded::NoEntry)?;
     let trusted = TrustedKeys::new(Vec::new());
-    verify_signatures(&nobody, first, &document_verifier(), &trusted, &EntryCodec)
-        .and_then(|proposal| admit(&nobody, &proposal, now))
+    verify_signatures(nobody, first, &document_verifier(), &trusted, &EntryCodec)
+        .and_then(|proposal| admit(nobody, &proposal, now))
         .map(|_| ())
         .map_err(|why| NotAdded::Rules(RuleSays::from(&why)))
 }
