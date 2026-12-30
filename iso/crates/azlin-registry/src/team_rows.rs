@@ -308,7 +308,7 @@ impl Canon for TeamFact {
             TeamRowKey::Way { member, way } => Ok(TeamFact::Way(WayRow {
                 member,
                 way,
-                number: Epoch::get(r)?,
+                number: <Epoch as Canon>::get(r)?,
                 keys: WayKeys {
                     sign: SignerPublic::get(r)?,
                     seal: SealPublic::get(r)?,

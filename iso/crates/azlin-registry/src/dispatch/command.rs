@@ -6,7 +6,6 @@ use super::enroll::{EnrollCmd, EnrollReply};
 use super::guests::{GuestsCmd, GuestsReply};
 use super::kinds::Kind;
 use super::links::{LinksCmd, LinksReply};
-use super::pay::{PayCmd, PayReply};
 use super::requests::{RequestsCmd, RequestsReply};
 use super::spaces::{SpacesCmd, SpacesReply};
 use super::sync::{SyncCmd, SyncReply};
@@ -53,8 +52,6 @@ pub enum Command {
     Requests(RequestsCmd),
     /// Where a device is reached, and what it wants to hear.
     Watch(WatchCmd),
-    /// What the payments service sells.
-    Pay(PayCmd),
     /// What an account has paid for.
     Entitlement(EntitlementPut),
     /// An order of the operator about an account.
@@ -80,7 +77,6 @@ impl Command {
             Command::Links(cmd) => cmd.kind(),
             Command::Requests(cmd) => cmd.kind(),
             Command::Watch(cmd) => cmd.kind(),
-            Command::Pay(cmd) => cmd.kind(),
             Command::Entitlement(_) => Kind::EntitlementPut,
             Command::Operator(_) => Kind::OperatorRow,
             Command::KeyRevocation(_) => Kind::KeyRevocation,
@@ -113,8 +109,6 @@ pub enum Answer {
     Requests(RequestsReply),
     /// See [`Command::Watch`].
     Watch(WatchReply),
-    /// See [`Command::Pay`].
-    Pay(PayReply),
     /// See [`Command::Entitlement`] and [`Command::Operator`].
     Account(AccountOutcome),
     /// See [`Command::KeyRevocation`].
@@ -143,7 +137,6 @@ impl Answer {
             Answer::Links(reply) => reply.refusal(),
             Answer::Requests(reply) => reply.refusal(),
             Answer::Watch(reply) => reply.refusal(),
-            Answer::Pay(reply) => reply.refusal(),
             Answer::Account(outcome) => match outcome {
                 AccountOutcome::Done(_) | AccountOutcome::Stale { .. } => None,
                 AccountOutcome::Refused(refusal) => Some(refusal),
