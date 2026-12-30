@@ -89,10 +89,10 @@ impl Writers<'_> {
                 Counts::Yes | Counts::NotBefore(_) => true,
                 Counts::No => false,
             });
-            let is_there =
-                then.is_active(&author.member, earliest) || mutant!("spaces_standing_of_who_left");
+            let is_there = is_his && then.is_active(&author.member, earliest);
             let member = then.member_at(&author.member, earliest);
-            let Some(member) = member.filter(|_| is_his && is_there) else {
+            let counts = is_there || mutant!("spaces_standing_of_who_left");
+            let Some(member) = member.filter(|_| counts) else {
                 return Read::NotThere;
             };
             let when = When::At {
