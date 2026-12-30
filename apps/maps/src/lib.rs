@@ -2643,9 +2643,10 @@ pub fn start() {
         }
     };
     if args.stats {
-        // The map widget's own switch: its counters and its tile worker's.
-        // Set before the app starts a single thread.
-        std::env::set_var("AZ_MAP_STATS", "1");
+        // The map widget's own switch: its counters and its tile worker's. It counts in a library for developers; the library that ships
+        // says at the start that it has no such switch. Set before the app starts a single thread.
+        let others = std::env::var("AZ_DEV").unwrap_or_default();
+        std::env::set_var("AZ_DEV", format!("{others} map-stats"));
     }
     let kit_ref = kit::create_kit(SPEC, ABOUT, &SHORTCUTS, &APP_CATEGORIES, args.kit.clone());
     // The words first: everything from here is said in the language chosen (Settings,

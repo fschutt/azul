@@ -19,7 +19,7 @@ fn the_properties_of_a_listing_become_variables() {
     assert_eq!(
         properties.named("AZ_PRESENT"),
         Some("1"),
-        "debug.az.present is the variable AZ_PRESENT"
+        "the name of a property in capitals, behind AZ_"
     );
     assert_eq!(
         properties.named("AZ_EMPTY"),
@@ -107,9 +107,7 @@ fn the_reader_of_the_environment_spawns_no_process() {
 
 #[test]
 fn a_name_nobody_sets_is_unset_and_the_pairs_override_what_the_process_has() {
-    let env = ProcessEnv {
-        properties: AndroidProperties::from_listing(LISTING),
-    };
+    let env = ProcessEnv::with(AndroidProperties::from_listing(LISTING), Build::THIS);
     // the process has no variable of this name
     let never = "AZ_THE_ENV_TEST_NEVER_SETS_THIS";
     assert_eq!(env.var(never), None);
@@ -120,25 +118,52 @@ fn a_name_nobody_sets_is_unset_and_the_pairs_override_what_the_process_has() {
         Err(_) => assert_eq!(env.var("AZ_E2E").as_deref(), Some("/data/local/tmp/x.json")),
     }
     // a pair overrides the process, as the `set_var` it replaces did
-    let overriding = ProcessEnv {
-        properties: AndroidProperties::from_listing("[debug.az.env]: [PATH=/pair]\n"),
-    };
+    let overriding = ProcessEnv::with(AndroidProperties::from_listing("[debug.az.env]: [PATH=/pair]\n"), Build::THIS);
     assert_eq!(overriding.var("PATH").as_deref(), Some("/pair"));
     assert_eq!(
         overriding.var_os("PATH"),
         Some(std::ffi::OsString::from("/pair"))
     );
     // the process overrides a named property
-    let named = ProcessEnv {
-        properties: AndroidProperties {
+    let named = ProcessEnv::with(
+        AndroidProperties {
             pairs: BTreeMap::new(),
             named: BTreeMap::from([(String::from("PATH"), String::from("/named"))]),
         },
-    };
+        Build::THIS,
+    );
     match std::env::var("PATH") {
         Ok(real) => assert_eq!(named.var("PATH"), Some(real)),
         Err(_) => assert_eq!(named.var("PATH").as_deref(), Some("/named")),
     }
+}
+
+/// The door: a phone's properties stand for the environment here, so that this test changes no variable of the test program.
+#[test]
+fn a_switch_for_developers_counts_in_az_dev_and_in_no_library_that_ships() {
+    let env = |value: &str, build| {
+        ProcessEnv::with(AndroidProperties::from_entries([("debug.az.env", value)]), build)
+    };
+    let asked = "AZ_DEV=dump-frame-dir=/tmp/frames hit-debug;AZ_SOUNDS=off";
+    let developers = env(asked, Build::Scripted);
+    assert_eq!(developers.var("AZ_DUMP_FRAME_DIR").as_deref(), Some("/tmp/frames"));
+    assert_eq!(developers.var_os("AZ_DUMP_FRAME_DIR"), Some("/tmp/frames".into()));
+    assert!(developers.is_set("AZ_HIT_DEBUG") && !developers.is_set("AZ_FOCUS_TRACE"));
+    assert_eq!(developers.var("AZ_SOUNDS").as_deref(), Some("off"));
+
+    let shipped = env(asked, Build::Shipped);
+    assert_eq!(shipped.var("AZ_DUMP_FRAME_DIR"), None);
+    assert!(!shipped.is_set("AZ_HIT_DEBUG"));
+    assert_eq!(shipped.var("AZ_SOUNDS").as_deref(), Some("off"), "a choice of a person counts everywhere");
+
+    // The name of a switch as a variable of its own has no effect in an app, and counts for a tool.
+    let own = "AZ_DUMP_FRAME_DIR=/tmp/frames";
+    for build in [Build::Scripted, Build::Shipped] {
+        assert_eq!(env(own, build).var("AZ_DUMP_FRAME_DIR"), None, "{build:?}");
+        assert!(!env(own, build).is_set("AZ_DUMP_FRAME_DIR"), "{build:?}");
+    }
+    let tool = ProcessEnv { switches: Switches::Tool, ..env(own, Build::Shipped) };
+    assert_eq!(tool.var("AZ_DUMP_FRAME_DIR").as_deref(), Some("/tmp/frames"));
 }
 
 #[test]

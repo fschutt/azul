@@ -113,7 +113,7 @@ pub fn usage() -> String {
          tiles),\n                             AZ_MAP_TILE (each tile's fetch / decode / draw \
          ms),\n                             AZMAPS_LAYOUT (each window rebuild, us), \
          AZMAPS_PAN\n                             (each step of a pan: map, move or \
-         rebuild, us).\n                             Also AZMAPS_STATS=1\n    --tiles <URL>            The tile server's URL template \
+         rebuild, us).\n                             AZ_MAP_*: from a library for developers.\n                             Also AZMAPS_STATS=1\n    --tiles <URL>            The tile server's URL template \
          ({z}/{x}/{y}) for this run; else\n                             AZMAPS_TILES, else \
          endpoints.tiles of the shared Azlin config,\n                             else \
          OpenFreeMap's public tiles\n    --routing <URL|PATH>     The routing tiles: their manifest's URL, a manifest.json\n                             or its folder (a {z}/{x}/{y} template works too); else \
