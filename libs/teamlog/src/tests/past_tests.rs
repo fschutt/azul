@@ -5,6 +5,7 @@
 
 use std::collections::BTreeSet;
 
+use azlin_policy::Policy;
 use azlin_seams::sim::Rng;
 use azlin_seams::{AccountKind, ChainSeq, MemberKind, RestoreEpoch, Stamp};
 
@@ -215,12 +216,12 @@ fn whoever_had_something_and_has_it_no_longer_is_in_the_list() {
                         lost += 1;
                         assert!(since.iter().any(|loss| match loss.by {
                             LostBy::Member(member) | LostBy::Device { member, .. } => member == who,
-                            LostBy::InGroups(_) | LostBy::Below(_) => false,
+                            LostBy::InGroups(_) | LostBy::Below(_) | LostBy::Ways(_) => false,
                         }));
                     }
                     let finds = |loss: &Loss| match loss.by {
                         LostBy::Member(who) | LostBy::InGroups(who) => who == member(n),
-                        LostBy::Device { .. } => false,
+                        LostBy::Device { .. } | LostBy::Ways(_) => false,
                         LostBy::Below(top) => {
                             let (_, before) = &after[loss.at.get() as usize - 1];
                             before.effective_groups(&member(n), *now).contains(&top)
@@ -321,12 +322,14 @@ fn a_loss_names_exactly_what_was_lost() {
     let mut expected = Vec::new();
     for (op, by, groups) in steps {
         let name = op.name();
+        let since = kit.next_stamp();
         assert!(kit.step(1, 1, op).applied, "{name}");
         if let Some(by) = by {
             expected.push(Loss {
                 at: newest(&kit.state),
                 by,
                 groups: groups.into_iter().map(group).collect(),
+                since,
             });
         }
         assert_eq!(losses(&kit, before), expected, "{name}");
@@ -512,11 +515,11 @@ fn an_app_stops_at_its_end_without_an_entry() {
 fn a_state_that_begins_with_the_genesis_has_its_first_place() {
     let state = TeamState::genesis_state(
         account(),
-        AccountKind::Business,
+        &Policy::defaults(AccountKind::Business),
         member(1),
         device(1),
-        &keys(1),
         &keys(101),
+        &keys(1),
         hash(9),
         at(1_010),
         RestoreEpoch::ZERO,
