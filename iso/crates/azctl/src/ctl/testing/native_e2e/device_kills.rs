@@ -116,11 +116,14 @@ pub async fn round(
     house.bench.everything_at_home().await?;
 
     let mut broken_off = 0;
+    let mut ends = Vec::new();
     for blow in plan(seed, kills) {
         let came = house.blow(&laptop, &phone, &blow, &text).await;
         let came = came.map_err(|why| format!("seed {seed}, step {}: {why}", blow.number))?;
         broken_off += u32::from(!matches!(came, Came::Done(_)));
+        ends.push((blow, came));
     }
+    a_program_died_at_work(&ends).map_err(|why| format!("seed {seed}: {why}"))?;
 
     let lines = Lines::to(&house.bench.nodes)?;
     let nothing = lines.each();
@@ -140,6 +143,22 @@ pub async fn round(
         whole.files()
     );
     Evidence::looked(kills, "kills", detail)
+}
+
+/// A SIGKILL can come a moment after the program has done its work. When that happens in every step, the round has tested only servers that die.
+fn a_program_died_at_work(ends: &[(Blow, Came)]) -> Result<(), String> {
+    let of_programs = ends.iter().filter(|(blow, _)| blow.dies == Dies::Program);
+    let died: Vec<bool> = of_programs
+        .map(|(_, came)| matches!(came, Came::Killed))
+        .collect();
+    if died.is_empty() || died.contains(&true) {
+        return Ok(());
+    }
+    Err(format!(
+        "in {} steps the program on a computer was to die in the middle of its work, and each time it had ended before. The round says nothing about such a \
+         death",
+        died.len()
+    ))
 }
 
 impl Household<'_, '_> {
