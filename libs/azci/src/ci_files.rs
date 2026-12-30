@@ -11,12 +11,17 @@ use std::path::{Path, PathBuf};
 
 use serde_yaml::Value as Yaml;
 
-use crate::ci_ref::{passes, Kind, RunRef, ACTIONS};
+use crate::{
+    ci_ref::{passes, Kind, RunRef, ACTIONS},
+    git::{InCommit, Repository},
+};
 
 /// The event of no argument: what a push starts.
 pub const DEFAULT_WORD: &str = "ci:push";
 /// A file larger than this is not read.
 const LARGEST_FILE: u64 = 4 << 20;
+/// The most bytes of all of them together.
+const LARGEST_OF_ALL: u64 = 16 << 20;
 /// More workflow files than this in a checkout are not read.
 const MOST_FILES: usize = 500;
 /// The longest name of an event, as `event.rs` takes.
@@ -51,6 +56,27 @@ pub fn event_of(word: &str) -> Result<String, String> {
     } else {
         Err(format!("{word}: an event is named like ci:push, ci:pr, ci:schedule or ci:dispatch"))
     }
+}
+
+/// The files of a commit that can be workflows. Their sizes are looked at before a byte of them is written: git keeps a file once that a commit names
+/// five hundred times.
+pub fn in_commit(repository: &Repository, sha: &str) -> Result<Vec<InCommit>, String> {
+    let is_one = |path: &str| crate::workflow::FOLDERS.iter().filter_map(|place| path.strip_prefix(place)?.strip_prefix('/')).any(|name| !name.is_empty() && !name.contains(['/', '\\']) && !name.starts_with('.'));
+    let mut files = repository.files_of(sha, &crate::workflow::FOLDERS)?;
+    files.retain(|file| is_one(&file.path));
+    if files.len() > MOST_FILES {
+        return Err(format!("{} workflow files: at most {MOST_FILES} are read", files.len()));
+    }
+    let mut all = 0u64;
+    for file in &files {
+        let bytes = file.bytes.ok_or_else(|| format!("{}: git does not have this file", file.path))?;
+        all = all.saturating_add(bytes);
+        if bytes > LARGEST_FILE || all > LARGEST_OF_ALL {
+            let (is, most) = if bytes > LARGEST_FILE { (format!("it is {}", crate::textfmt::size(bytes)), LARGEST_FILE) } else { ("the workflow files up to this one are too much".to_string(), LARGEST_OF_ALL) };
+            return Err(format!("{}: {is}, at most {} are read", file.path, crate::textfmt::size(most)));
+        }
+    }
+    Ok(files)
 }
 
 /// The files of `root` that `event` starts for the ref `at` (`None`: not known, so a file that filters by it is not started).

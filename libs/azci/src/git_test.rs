@@ -686,6 +686,41 @@ fn a_folder_that_an_azci_left_goes_after_a_while() {
     }
 }
 
+#[cfg(unix)]
+#[test]
+fn a_git_that_hangs_is_ended() {
+    let bench = Bench::new("hangs");
+    let repo = bench.0.join("repo");
+    repository(&repo);
+    let open = Repository::at(&repo).unwrap();
+    let mut asks = open.command();
+    asks.args(["-c", "alias.wait=!sleep 600", "wait"]);
+    let why = read_within(&asks, Input::Closed, Duration::from_millis(200)).unwrap_err();
+    assert!(matches!(&why, Trouble::Ended { code: None, said, .. } if said.starts_with("it did not end within")), "{why:?}");
+}
+
+#[test]
+fn a_commit_that_would_fill_the_disk_is_not_written() {
+    let bench = Bench::new("fills");
+    let repo = bench.0.join("repo");
+    repository(&repo);
+    fs::write(repo.join("large"), vec![0u8; 100_000]).unwrap();
+    // one file, kept once, under forty names
+    let id = plain_git(&repo, &["hash-object", "-w", "large"]);
+    for number in 0..40 {
+        plain_git(&repo, &["update-index", "--add", "--cacheinfo", &format!("100644,{id},many/{number}")]);
+    }
+    let commit = plain_git(&repo, &["commit-tree", &plain_git(&repo, &["write-tree"]), "-m", "many"]);
+    let (open, tree) = (Repository::at(&repo).unwrap(), bench.0.join("tree"));
+    let files = open.files_of(&commit, &["many/"]).unwrap();
+    assert!(files.len() == 40 && files.iter().all(|file| file.bytes == Some(100_000) && file.id == id && file.path.starts_with("many/")), "{files:?}");
+    let why = open.add_worktree_on(&tree, &commit, 8_000_000).unwrap_err();
+    assert!(matches!(&why, Trouble::NoRoom { bytes: 4_000_008, .. }), "{why:?}");
+    assert!(!tree.exists() && !repo.join(".git/worktrees").exists());
+    open.add_worktree_on(&tree, &commit, 8_000_016).unwrap();
+    assert_eq!(fs::read_dir(tree.join("many")).unwrap().count(), 40);
+}
+
 #[test]
 fn a_clone_that_lacks_files_says_so() {
     let bench = Bench::new("partial");
@@ -757,7 +792,7 @@ fn a_program_that_is_fed_is_read_at_the_same_time_and_is_ended_when_it_never_end
     };
     let much = vec![b'x'; 4 << 20];
     assert!(fed(&shell("cat"), &much).unwrap() == much);
-    let hangs = fed_within(&shell("cat; exec sleep 600"), &much, Duration::from_millis(200)).unwrap_err();
+    let hangs = read_within(&shell("cat; exec sleep 600"), Input::Bytes(Zeroizing::new(much.clone())), Duration::from_millis(200)).unwrap_err();
     assert!(matches!(&hangs, Trouble::Ended { code: None, said, .. } if said.starts_with("it did not end within")), "{hangs:?}");
     let failed = fed(&shell("cat >/dev/null; echo why >&2; exit 3"), b"x").unwrap_err();
     assert!(matches!(&failed, Trouble::Ended { code: Some(3), said, .. } if said == "why"), "{failed:?}");

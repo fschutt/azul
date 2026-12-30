@@ -58,8 +58,6 @@ const MOST_TAGS: usize = 10_000;
 pub const MOST_RUNS_GOING: usize = 2;
 /// The most questions for the author of a pull request that one look asks `gh`.
 pub const MOST_AUTHOR_ASKS: usize = 10;
-/// The most workflow files of a commit that are looked at.
-const MOST_FILES: usize = 500;
 /// The most accounts that `--accept` names.
 pub const MOST_ACCOUNTS: usize = 50;
 /// The longest pause after a failed question of `gh`, in looks.
@@ -1268,16 +1266,16 @@ impl Git for RealGit {
 
     fn workflows(&self, sha: &str, event: &str, at: &RunRef) -> Result<Option<Files>, String> {
         let folder = self.scratch.join(format!("files-{}-{}", std::process::id(), self.calls.get()));
-        let written = crate::workflow::FOLDERS.iter().try_for_each(|place| {
-            let within = format!("{place}/");
-            let listed = self.git(&["ls-tree", "-r", "--name-only", "-z", sha, "--", &within])?;
-            let files = folder.join(place);
-            fs::create_dir_all(&files).map_err(|e| format!("{}: {e}", files.display()))?;
-            listed.split('\0').filter_map(|path| path.strip_prefix(within.as_str())).filter(|name| !name.is_empty() && !name.contains(['/', '\\']) && !name.starts_with('.')).take(MOST_FILES).try_for_each(|name| {
-                let text = self.git(&["show", &format!("{sha}:{within}{name}")])?;
+        let written = ci_files::in_commit(&Repository::at(&self.repo)?, sha).and_then(|listed| {
+            fs::create_dir_all(&folder).map_err(|e| format!("{}: {e}", folder.display()))?;
+            listed.iter().try_for_each(|file| {
+                let at = folder.join(&file.path);
+                let place = at.parent().ok_or("no folder")?;
+                fs::create_dir_all(place).map_err(|e| format!("{}: {e}", place.display()))?;
+                let text = self.git(&["cat-file", "blob", &file.id])?;
                 // two workflows that are one on this disk: one of them would never start, and nobody would hear of it
-                crate::disk_names::check_beside(&files.join(name))?;
-                fs::write(files.join(name), text).map_err(|e| format!("{name}: {e}"))
+                crate::disk_names::check_beside(&at)?;
+                fs::write(&at, text).map_err(|e| format!("{}: {e}", file.path))
             })
         });
         let found = written.and_then(|()| ci_files::select(&folder, event, Some(at))).map(|selection| {

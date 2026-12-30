@@ -77,6 +77,18 @@ pub enum Trouble {
     EndedInPartialClone { word: String, said: String },
     /// Another program holds the lock of what has to be written.
     Busy(PathBuf),
+    /// The files of this commit would fill the disk. A small commit can name one large file many times.
+    NoRoom { id: String, bytes: u64, free: u64 },
+}
+
+/// A file of a commit.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct InCommit {
+    pub path: String,
+    /// The object with its bytes.
+    pub id: String,
+    /// `None`: git has the name and not the file.
+    pub bytes: Option<u64>,
 }
 
 /// What is not done in a repository that keeps its refs in a table.
@@ -112,6 +124,9 @@ impl fmt::Display for Trouble {
                 write!(to, "git {word}: {said} (this clone was made without all of its files, and azci fetches none on the way: `git fetch --refetch --no-filter` gets them)")
             }
             Trouble::Busy(at) => write!(to, "{} is there: another program writes this just now", at.display()),
+            Trouble::NoRoom { id, bytes, free } => {
+                write!(to, "the files of the commit {} are {}, and the disk has {} free: azci uses at most half of that", crate::textfmt::id8(id), crate::textfmt::size(*bytes), crate::textfmt::size(*free))
+            }
         }
     }
 }
@@ -240,16 +255,13 @@ pub fn held(command: Command, most: u64) -> Command {
     held
 }
 
-/// Runs a git of this file: what it printed.
+/// Runs a git of this file: what it printed. It ends after [`LONGEST`] and at [`MOST_PRINTED`]: a file of a repository can be a pipe that nobody writes
+/// to, and 144 KB of folders in folders can name a million files.
 pub fn out(command: &mut Command) -> Result<Vec<u8>, Trouble> {
-    let done = command.output().map_err(|e| not_started(&e))?;
-    if done.status.success() {
-        return Ok(done.stdout);
-    }
-    Err(Trouble::Ended { word: word_of(command), code: done.status.code(), said: String::from_utf8_lossy(&done.stderr).trim().to_string() })
+    read_within(command, Input::Closed, LONGEST)
 }
 
-/// How long a git may work on a list or a text that it is given. It is there for one that would never end: in this time git reads and packs some 100 GB.
+/// How long a git may work. It is there for one that would never end: in this time git reads and packs some 100 GB.
 const LONGEST: Duration = Duration::from_secs(30 * 60);
 /// The most that such a git prints: a list with a line for each file of a very large checkout is a tenth of it.
 const MOST_PRINTED: usize = 256 << 20;
@@ -259,10 +271,10 @@ const MOST_PRINTED: usize = 256 << 20;
 /// git answers while it still reads. Whoever writes all of the input first and reads after that waits without end once both pipes are full, for example
 /// at `check-attr` with some thousand names of files. Here both go on at the same time.
 pub fn fed(command: &Command, input: &[u8]) -> Result<Vec<u8>, Trouble> {
-    fed_within(command, input, LONGEST)
+    read_within(command, Input::Bytes(Zeroizing::new(input.to_vec())), LONGEST)
 }
 
-fn fed_within(command: &Command, input: &[u8], longest: Duration) -> Result<Vec<u8>, Trouble> {
+fn read_within(command: &Command, input: Input, longest: Duration) -> Result<Vec<u8>, Trouble> {
     let env = Env::WholeOfThePerson { because: "`started` has taken out what git must not get, and that is taken out below" };
     let mut run = Run::new(Program::named(&command.get_program().to_string_lossy()), command.get_args(), env, Time::AtMost(longest));
     for (name, value) in command.get_envs() {
@@ -276,7 +288,7 @@ fn fed_within(command: &Command, input: &[u8], longest: Duration) -> Result<Vec<
     }
     // half a list would be taken for all of it
     let whole = Output::Kept(Cap::first(MOST_PRINTED).ends_over());
-    let ran = run.input(Input::Bytes(Zeroizing::new(input.to_vec()))).out(whole).run().map_err(|why| not_started(&why.into()))?;
+    let ran = run.input(input).out(whole).run().map_err(|why| not_started(&why.into()))?;
     let ended = |code, said| Trouble::Ended { word: word_of(command), code, said };
     match ran.end {
         End::Code(0) => match ran.out.whole() {
@@ -894,6 +906,23 @@ impl Repository {
         line(self.command().args(words)).map_err(|trouble| self.told(trouble))
     }
 
+    /// The files of a commit below these folders, or all of them when `within` names none, with their sizes. No file is read for it. A submodule is none.
+    pub fn files_of(&self, commit: &str, within: &[&str]) -> Result<Vec<InCommit>, Trouble> {
+        let said = self.out(&[&["ls-tree", "-r", "-l", "-z", "--full-tree", commit, "--"][..], within].concat())?;
+        let odd = |line: &[u8]| Trouble::Broken { at: self.folder.clone(), why: format!("git names a file of {commit} in a form that azci does not know: \"{}\"", line.escape_ascii()) };
+        let mut files = Vec::new();
+        for line in said.split(|byte| *byte == 0).filter(|line| !line.is_empty()) {
+            let tab = line.iter().position(|byte| *byte == b'\t').ok_or_else(|| odd(line))?;
+            let head = std::str::from_utf8(&line[..tab]).map_err(|_| odd(line))?;
+            match head.split_ascii_whitespace().collect::<Vec<_>>()[..] {
+                [_, "blob", id, bytes] => files.push(InCommit { path: String::from_utf8_lossy(&line[tab + 1..]).into_owned(), id: id.to_string(), bytes: bytes.parse().ok() }),
+                [_, "commit", _, _] => {}
+                _ => return Err(odd(line)),
+            }
+        }
+        Ok(files)
+    }
+
     /// Whether it was cloned without all of its files.
     pub fn is_partial(&self) -> bool {
         self.settings.last("extensions", None, "partialclone").is_some() || self.has_remote("promisor", |one| one.is_on() == Some(true))
@@ -1495,8 +1524,19 @@ impl Repository {
 
     /// Makes `tree` a worktree of this repository, with the files of the commit `id`. No hook starts and no filter: the files are as the commit has them.
     pub fn add_worktree(&self, tree: &Path, id: &str) -> Result<(), Trouble> {
+        // a system that does not say what is free writes as far as it goes
+        let free = tree.parent().and_then(crate::system::disk_kb).map_or(u64::MAX, |(_, free)| free.saturating_mul(1024));
+        self.add_worktree_on(tree, id, free)
+    }
+
+    /// [`Repository::add_worktree`] on a disk with this many free bytes.
+    fn add_worktree_on(&self, tree: &Path, id: &str, free: u64) -> Result<(), Trouble> {
         if !is_id(id) {
             return Err(Trouble::Broken { at: tree.to_path_buf(), why: format!("{id:?} is no commit") });
+        }
+        let bytes = self.files_of(id, &[])?.iter().filter_map(|file| file.bytes).fold(0, u64::saturating_add);
+        if bytes > free / 2 {
+            return Err(Trouble::NoRoom { id: id.to_string(), bytes, free });
         }
         let list = self.common.join("worktrees");
         fs::create_dir_all(&list).map_err(broken(&list))?;

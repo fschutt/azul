@@ -1657,9 +1657,11 @@ pub fn variable(name: &str) -> Option<String> {
 }
 
 /// The files `git` has at `reference`, as a checkout of their own in `dir`. Returns the folder.
-fn checkout_of(repo: &Path, reference: &str, dir: &Path) -> Result<PathBuf, String> {
+pub(crate) fn checkout_of(repo: &Path, reference: &str, dir: &Path) -> Result<PathBuf, String> {
     let repository = crate::git::Repository::at(repo)?;
     let sha = repository.commit_of(reference).map_err(|why| format!("--ref {reference}: {why}\nNext: azci run ci:push --ref a branch, a tag or a commit that this repository has"))?;
+    // before the files are written: a commit whose workflow files nobody reads has no run
+    crate::ci_files::in_commit(&repository, &sha)?;
     let tree = dir.join("tree");
     repository.add_worktree(&tree, &sha)?;
     Ok(tree)
