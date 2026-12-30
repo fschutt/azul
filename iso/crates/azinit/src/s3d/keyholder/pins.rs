@@ -27,6 +27,7 @@ use azlin_regbase::{KeyEpoch, MapMark, MetaGroupId};
 use azlin_registry::canon::{from_slice, to_vec};
 use azlin_registry::keys::{EpochPin, KeyPins, KeyRows, Pinned};
 
+use crate::s3d::map::MapState;
 use crate::util::durable::DurableFile;
 
 /// The name of the file, in each place that keeps one.
@@ -46,6 +47,18 @@ pub enum Before {
     New,
     /// It has at least one of them, so it had its numbers too.
     Known,
+}
+
+impl Before {
+    /// `has_log`: whether this start found a Raft log. `maps`: what the home of the node's state had of the signed map.
+    #[must_use]
+    pub fn of(has_log: bool, maps: &MapState) -> Before {
+        if has_log || maps.memory().is_some() {
+            Before::Known
+        } else {
+            Before::New
+        }
+    }
 }
 
 /// What stands in the file.
