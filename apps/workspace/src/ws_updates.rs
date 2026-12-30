@@ -15,7 +15,7 @@ use azul_appkit::{
     l10n::{date_text, t, t_args, Arg, DateStyle},
     look::{row, section},
     pieces,
-    update::opened::Hole,
+    update::seen::Hole,
 };
 
 use crate::{

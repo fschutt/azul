@@ -3,17 +3,21 @@
 //! The app writes `start.json` when it starts, and again when its first window was drawn. When no window came, AzWorkspace says "0.3.1 did
 //! not open" beside the app and offers "Go back to 0.3.0". The person decides.
 //!
-//! **The file is only ever shown. Nothing is started, ended or put back because of it**: any program of the person can write it. A file that is
-//! missing or cannot be read, for example of an app without the update kit, says nothing, and no line is shown.
+//! **Nothing is started, ended or put back because of the file**: any program of the person can write it. It is shown, and it decides one thing:
+//! when 0.3.2 is installed over a 0.3.1 that did not open, 0.3.0 stays the version to go back to ([`install::place`]). A file that is missing or
+//! cannot be read, for example of an app without the update kit, says nothing: no line is shown, and 0.3.1 is kept.
 //!
 //! No azul types here: tested without a window.
 
 use std::path::PathBuf;
 
-use azul_app_release::list::List;
 use serde::{Deserialize, Serialize};
 
-use super::{install, read_json, write_json, AppPaths, Release, RELEASE_FILE};
+use super::{
+    install, read_json,
+    seen::{self, Hole},
+    write_json, AppPaths, Release, RELEASE_FILE,
+};
 
 /// How long a window may take, in seconds.
 const WAITS: u64 = 60;
@@ -109,14 +113,6 @@ pub struct DidNotOpen {
     pub hole: Hole,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Hole {
-    Known,
-    NoneKnown,
-    /// There is no signed list beside the version, or it cannot be read.
-    NotKnown,
-}
-
 /// The version in place, when its last start showed no window: 60 seconds have passed since then, or the program has ended. A person who closed it before
 /// its window came sees the line as well, and that does no harm. `is_running` says whether a process is still there.
 #[must_use]
@@ -135,23 +131,10 @@ pub fn did_not_open(
         }
     };
     (is_late && start.version == there.version).then(|| DidNotOpen {
-        hole: hole_of(&there, &paths.key, &back),
+        hole: seen::hole_of(paths, &back),
         version: start.version,
         back,
     })
-}
-
-/// Whether the signed list that came with the version `there` names a hole of `app` in `version`.
-fn hole_of(there: &Release, app: &str, version: &str) -> Hole {
-    let list = there
-        .proof
-        .as_ref()
-        .map(|bundle| List::parse(&bundle.list.text));
-    match list {
-        Some(Ok(list)) if list.safe_from(app).has_hole(version) => Hole::Known,
-        Some(Ok(_)) => Hole::NoneKnown,
-        Some(Err(_)) | None => Hole::NotKnown,
-    }
 }
 
 #[cfg(test)]

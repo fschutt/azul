@@ -340,13 +340,12 @@ pub(crate) fn went_back(m: &mut Manager, key: &str, result: Result<(String, azul
     let name = model::entry(key).map_or(key, |e| e.name);
     match result {
         Ok((left, registration)) => {
-            println!("AZWORKSPACE_WENT_BACK {key} {}", registration.version);
+            println!("AZWORKSPACE_WENT_BACK {key} {left} {}", registration.version);
             m.notice = t_args(
                 "azworkspace-went-back",
                 &[
                     ("app", Arg::from(name)),
                     ("version", Arg::from(registration.version.as_str())),
-                    ("left", Arg::from(left.as_str())),
                 ],
             );
             m.did_not_open.retain(|(other, _)| other != key);

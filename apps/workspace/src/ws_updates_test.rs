@@ -119,7 +119,7 @@ fn a_retired_app_says_that_it_is_no_longer_updated_and_offers_only_uninstall() {
 
 #[test]
 fn an_app_that_did_not_open_after_its_update_says_so_and_offers_the_version_before() {
-    use azul_appkit::update::opened::{DidNotOpen, Hole};
+    use azul_appkit::update::{opened::DidNotOpen, seen::Hole};
     let _words = crate::l10n::in_english();
     let mut m = manager();
     m.apps = sample_installed(1_800_000_000);
