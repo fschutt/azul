@@ -553,6 +553,16 @@ impl Client {
         self.post(node, "/rpc/object/holds", ask, wait).await
     }
 
+    /// `/rpc/box-key`: the public half of the key to which a secret for the peer is sealed. The caller believes it only when the signed map
+    /// names it.
+    pub async fn box_key(&self, node: u64) -> Result<String, ClusterError> {
+        let wait = Duration::from_secs(3);
+        let body = self
+            .send(node, Method::GET, "/rpc/box-key", &[], Bytes::new(), wait)
+            .await?;
+        rpc::decode(&body).map_err(ClusterError::Decode)
+    }
+
     /// `/rpc/gc`: the leader time before which the peer's last clean sweep of the delete queues
     /// had seen every row (none: no clean sweep yet). An old release answers 404.
     pub async fn gc_swept(&self, node: u64) -> Result<Option<i64>, ClusterError> {
