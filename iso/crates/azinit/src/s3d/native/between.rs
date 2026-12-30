@@ -85,7 +85,10 @@ pub enum Broke {
 /// The bytes that follow the header of a question.
 pub trait Body: Send {
     /// The next bytes, `most` at the most and never zero of them. `None`: the client ended the body in
-    /// the ordinary way, and it was as long as the header says.
+    /// the ordinary way, and it was as long as the header says. A call that is given up loses no byte.
+    ///
+    /// A row of documents (`BodyLength::Frames`) has no length as a whole. It ends when the client ends it behind a
+    /// whole document, and between two documents the client may be silent for days.
     ///
     /// Example: a header says 1,000 bytes and the client ends after 900. That is [`Broke::Wrong`] and
     /// never `None`, so no verb can take a part for the whole.
@@ -100,6 +103,13 @@ pub trait Out: Send {
     fn begin(&mut self, start: Start) -> impl Future<Output = Result<(), Gone>> + Send;
 
     fn piece(&mut self, piece: Bytes) -> impl Future<Output = Result<(), Gone>> + Send;
+
+    /// Returns when the client has taken the question back, or its connection is over. It may be called again after it was given up.
+    ///
+    /// The door ends no question for that ([`Behind::answer`]). A verb that only waits asks for it, and stops by itself. Example: a laptop
+    /// asks for a new credential, the leader is slow, and the laptop hangs up and asks another server. The first question must not go on:
+    /// it would look like a second laptop with the same key.
+    fn left(&mut self) -> impl Future<Output = ()> + Send;
 
     /// # Errors
     /// [`Gone`]: the client left before.

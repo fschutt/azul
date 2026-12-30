@@ -791,6 +791,11 @@ impl Out for Got {
         Ok(())
     }
 
+    /// The client of the bed waits for its answer.
+    async fn left(&mut self) {
+        std::future::pending().await
+    }
+
     fn end(&mut self) -> Result<(), Gone> {
         assert!(self.start.is_some() && !self.whole);
         self.whole = true;
