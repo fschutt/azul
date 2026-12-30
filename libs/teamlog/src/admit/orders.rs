@@ -407,8 +407,9 @@ pub(super) fn passkeys_set(
     Ok(Vec::new())
 }
 
-/// `recovery_set` | an own device, and whoever signs along decides how long it waits | at least one way, each with
-/// keys that no other way has and none of the set before had; the next number; no set waits that somebody higher asked for | none.
+/// `recovery_set` | an own device, and whoever signs along decides how long it waits | at least one way; each is
+/// exactly the one of the set before, or it has keys that no other way has and none of the set before had; one is new
+/// or gone; the next number; no set waits that somebody higher asked for | none.
 ///
 /// The members it returns are those above the person whose signatures are enough together. When they are not
 /// enough, the set is not refused: it waits as long as one that nobody signed along.
@@ -422,10 +423,16 @@ pub(super) fn recovery_set(
     if ways.is_empty() {
         return Err(args("a set of ways back in has at least one"));
     }
-    // The old paper is good for the old set only, so no way keeps its keys.
-    let now = subject.recovery.iter().flat_map(|set| set.ways.values());
-    let mut seen: Vec<&WayKeys> = now.collect();
-    for keys in ways.values() {
+    let now = subject.recovery.as_ref().map(|set| &set.ways);
+    if now == Some(ways) {
+        return Err(args("this is the set of ways that counts already"));
+    }
+    let mut seen: Vec<&WayKeys> = now.into_iter().flat_map(BTreeMap::values).collect();
+    for (way, keys) in ways {
+        // It stays as it is. Example: Anna makes a new paper, and the cards of her two contacts go on working.
+        if now.is_some_and(|now| now.get(way) == Some(keys)) {
+            continue;
+        }
         let twice = seen
             .iter()
             .any(|other| other.sign.id() == keys.sign.id() || other.seal == keys.seal);
