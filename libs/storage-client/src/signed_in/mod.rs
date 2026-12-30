@@ -19,6 +19,7 @@
 //! | `new_space` | the first entry and the first key of a space |
 //! | [`orders`] | stops an order that waits, and says how long old versions stay, who reads them, and which file request ends |
 //! | `share` | who gets into a space, and who goes out of it |
+//! | `with_passkey` | a person confirms such an order with a passkey |
 //! | `read` | the way to the servers |
 
 mod bad;
@@ -31,6 +32,7 @@ mod share;
 mod space;
 mod team;
 mod view;
+mod with_passkey;
 
 pub use bad::{BadList, List, WhyNot};
 pub(crate) use keys::keys_of_person;
@@ -42,3 +44,4 @@ pub use read::{
 pub use share::{shared, RightChange, RightStands, SharedAs, SharedWith};
 pub use space::{MemberList, Who};
 pub use team::TeamLog;
+pub use with_passkey::{Confirmed, RightToConfirm};

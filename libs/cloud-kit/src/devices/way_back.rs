@@ -30,7 +30,9 @@ use azlin_keys::strong::{
     KeyBundle,
 };
 use azlin_seams::{Epoch, OsEntropy, Stamp};
-use azlin_teamlog::{Actor, DeviceState, MemberKeyNow, TeamState, TrustedKeys, Which, Wipe};
+use azlin_teamlog::{
+    Actor, DeviceState, MemberKeyNow, PasskeyParty, TeamState, TrustedKeys, Which, Wipe,
+};
 use azlin_wire::verbs::{Adding, KeysOf, Reading, TeamChange, TeamLogAppend};
 use azul_storage::runtime::block_on;
 
@@ -225,7 +227,8 @@ impl ComingBack {
             Err(Fault::SignedOut(_)) => return Err(Fault::Paper(NotByPaper::NotKnown)),
             done => done?,
         }
-        let mut log = TeamLog::new(self.way.account(), TrustedKeys::none());
+        let trusted = TrustedKeys::none().with_passkeys_of(PasskeyParty::of_our_apps());
+        let mut log = TeamLog::new(self.way.account(), trusted);
         let mut now = self.reads(&mut log)?;
         match self.way.standing(&log.at(now)) {
             WayStanding::Counts => {}

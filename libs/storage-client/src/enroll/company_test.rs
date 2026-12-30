@@ -22,21 +22,21 @@ use crate::{
 };
 
 pub(super) const HOUR: u64 = 60 * 60;
-pub(super) const DAY: u64 = 24 * HOUR;
+pub(crate) const DAY: u64 = 24 * HOUR;
 
 /// More than a week after Bob became an admin. From then on he counts in every order that an admin can give.
-pub(super) const LATER: u64 = 10 * DAY;
+pub(crate) const LATER: u64 = 10 * DAY;
 
-pub(super) fn at(seconds: u64) -> Stamp {
+pub(crate) fn at(seconds: u64) -> Stamp {
     Stamp::from_secs(1_800_000_000 + seconds)
 }
 
-pub(super) fn drawn(seed: u64) -> SeededEntropy {
+pub(crate) fn drawn(seed: u64) -> SeededEntropy {
     SeededEntropy::from_u64(seed)
 }
 
 /// What the servers have: the team log, and the envelopes that came with it.
-pub(super) struct Servers {
+pub(crate) struct Servers {
     account: AccountId,
     rows: Vec<TeamRow>,
     pub(super) wraps: Vec<WrappedKey>,
@@ -57,7 +57,7 @@ impl Servers {
     }
 
     /// The team log, read to its end with a head that was signed at that time.
-    pub(super) fn log(&self, now: Stamp) -> TeamLog {
+    pub(crate) fn log(&self, now: Stamp) -> TeamLog {
         let trusted = TrustedKeys::none().with_passkeys_of(PasskeyParty::of_our_apps());
         let mut log = TeamLog::new(self.account, trusted);
         log.take(&self.rows, now).unwrap();
@@ -105,17 +105,17 @@ impl Servers {
 }
 
 /// See the head of this file.
-pub(super) struct Company {
-    pub(super) servers: Servers,
-    pub(super) anna: NewAccount,
+pub(crate) struct Company {
+    pub(crate) servers: Servers,
+    pub(crate) anna: NewAccount,
     pub(super) laptop: OwnDevice,
-    pub(super) bob: NewPerson,
-    pub(super) carol: NewPerson,
+    pub(crate) bob: NewPerson,
+    pub(crate) carol: NewPerson,
 }
 
 impl Company {
     /// The company at [`LATER`], when everything that waited counts.
-    pub(super) fn of(kind: AccountKind) -> Company {
+    pub(crate) fn of(kind: AccountKind) -> Company {
         let who = EntryNames::Person {
             name: Name::new("Anna").unwrap(),
             mail: None,
@@ -160,7 +160,7 @@ impl Company {
         }
     }
 
-    pub(super) fn phone(&self) -> &OwnDevice {
+    pub(crate) fn phone(&self) -> &OwnDevice {
         self.anna.first_device()
     }
 
@@ -168,7 +168,7 @@ impl Company {
         self.bob.first_device()
     }
 
-    pub(super) fn carols(&self) -> &OwnDevice {
+    pub(crate) fn carols(&self) -> &OwnDevice {
         self.carol.first_device()
     }
 
@@ -196,19 +196,19 @@ impl Company {
 
 /// A passkey. Its owner puts a finger on it whenever he is asked.
 #[derive(Clone, Copy)]
-pub(super) struct Passkey(u8);
+pub(crate) struct Passkey(u8);
 
-pub(super) const ANNAS: Passkey = Passkey(1);
-pub(super) const BOBS: Passkey = Passkey(2);
+pub(crate) const ANNAS: Passkey = Passkey(1);
+pub(crate) const BOBS: Passkey = Passkey(2);
 /// It stands in no list.
-pub(super) const A_STRANGERS: Passkey = Passkey(3);
+pub(crate) const A_STRANGERS: Passkey = Passkey(3);
 
 impl Passkey {
     fn key(self) -> Es256Key {
         Es256Key::from_secret(&[self.0; 32]).unwrap()
     }
 
-    fn id(self) -> PasskeyId {
+    pub(crate) fn id(self) -> PasskeyId {
         PasskeyId::new(vec![0x50, self.0]).unwrap()
     }
 
@@ -231,7 +231,7 @@ impl Passkey {
     }
 
     /// The same for anything else that is signed: the hash is what the passkey is asked about.
-    pub(super) fn says_yes_to(self, hash: &Hash48) -> PasskeyProof {
+    pub(crate) fn says_yes_to(self, hash: &Hash48) -> PasskeyProof {
         /// The person was there, and the chip saw who it was.
         const VERIFIED: u8 = 0x05;
         let asked = base64url_nopad(hash.as_bytes());
