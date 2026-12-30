@@ -62,6 +62,18 @@ const AGAIN_MAX: Duration = Duration::from_secs(600);
 /// A round that ended so short a time ago is good for the next deletion as well: two purges in a row ask once.
 const JUST_NOW: Millis = Millis::new(30_000);
 
+/// So far the time in an entry may be ahead of the clock of a server that takes it into its log. A device goes by the same ten minutes.
+const AHEAD_MOST: Millis = Millis::new(600_000);
+
+/// Whether a time lies in the future.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Ahead {
+    /// It has come, or it comes within ten minutes.
+    No,
+    /// It lies so far in the future.
+    By(Millis),
+}
+
 /// The two clocks of a server, read in the same moment.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Moment {
@@ -450,6 +462,21 @@ impl TimeKeeper {
         self.look(moment);
         let health = self.health(&self.known(), moment);
         ClockWord::from(VoterSays::of(moment.wall, health))
+    }
+
+    /// Whether `time`, which stands in an entry of the leader, has not come yet by the clock of this server. A server that does not know
+    /// what time it is says no.
+    #[must_use]
+    pub fn is_ahead(&self, time: LeaderTime) -> Ahead {
+        let moment = self.clocks.moment();
+        match self.look(moment) {
+            TimeSays::Certain(_) => {}
+            TimeSays::NotCertain(_) => return Ahead::No,
+        }
+        match WallTime::from_leader(time).seen_from(moment.wall) {
+            Offset::Ahead(by) if by > AHEAD_MOST => Ahead::By(by),
+            Offset::Ahead(_) | Offset::Behind(_) => Ahead::No,
+        }
     }
 
     /// The word of server `from` has just arrived.

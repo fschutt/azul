@@ -17,8 +17,8 @@ use azlin_metasafety::guard::{PassOver, Retry, Taken};
 use azlin_metasafety::skip::{SkipFault, SkipStore, Waiting};
 use azlin_metasafety::status::StuckLine;
 use azlin_metasafety::{
-    EntryHash, Guard, GuardError, LastApply, LeftAlone, Marker, MarkerFault, MarkerStore, SignedSkip,
-    SkipPlace, Step,
+    EntryHash, Guard, GuardError, LastApply, LeftAlone, Marker, MarkerFault, MarkerStore,
+    SignedSkip, SkipPlace, Step,
 };
 use azlin_proto::placement::sign::MapTrust;
 use azlin_proto::raft::RaftResponse;
