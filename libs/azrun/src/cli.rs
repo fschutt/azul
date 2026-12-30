@@ -17,7 +17,7 @@ use crate::{
     callers::Callers,
     cap::Caps,
     client,
-    engine::{Engine, Landlock},
+    engine::{self, Engine, Landlock},
     instance::Context,
     leftover,
     limits::Limits,
@@ -26,11 +26,13 @@ use crate::{
     networks::Networks,
     plan::{Announce, Mode},
     ports::PortPool,
-    server, sys, unit, VERSION,
+    server, sys, unit,
+    words::Kept,
+    VERSION,
 };
 
 const SERVE_FLAGS: &[&str] = &["--home", "--socket", "--engine", "--tools", "--cache", "--set"];
-const SERVE_SWITCHES: &[&str] = &["--exit-when-stdin-closes", "--no-sandbox-for-tests", "--author-files", "--without-landlock"];
+const SERVE_SWITCHES: &[&str] = &["--exit-when-stdin-closes", "--no-sandbox-for-tests", "--author-files", "--without-walls"];
 
 /// What `main` does before anything else. `azrun serve` that no service manager started gets a process above it, which starts it again after a
 /// crash; in that process this returns the exit code when the runner has ended for good. In the runner itself, and in the host of the
@@ -131,8 +133,9 @@ flags
                         function-queue-seconds
   --exit-when-stdin-closes  ends the runner when its standard input closes, for a proxy that starts it as a child
   --no-sandbox-for-tests    starts the commands as programs of this machine, without Wasmer; for tests only
-  --without-landlock    starts apps also on a kernel that cannot keep a website out of the files of the others (it has no
-                        Landlock): only for a machine whose websites are all your own. The state says so
+  --without-walls       starts apps also where the system cannot keep a website out of the files of the others (a Linux without
+                        Landlock, a Mac whose sandbox does not hold): only for a machine whose websites are all your own. The
+                        state says so
   --author-files        reads the azproxy.json of a folder that is not packaged
 ",
         "state" => "Prints the state of the runner as JSON: the networks, and for each its sites, their live version, every version with its state, port, restarts and memory.
@@ -228,6 +231,8 @@ pub fn run(args: &[String]) -> i32 {
         "print-unit" => print_unit(rest, &mut out),
         // Started by the runner itself, and in no help.
         crate::functions::host::HOST_COMMAND_WORD => sandbox_host(rest),
+        #[cfg(target_os = "macos")]
+        word if word == crate::walls_mac::LOOK_WORD => crate::walls_mac::look(rest, &mut out),
         "state" => call_state(rest, &mut out),
         "logs" => call_logs(rest, &mut out),
         "health" => call_health(rest, &mut out),
@@ -270,7 +275,7 @@ fn serve(args: &[String], out: &mut dyn Write) -> Result<(), String> {
     }
     limits.check().map_err(|why| format!("azrun serve: {why}"))?;
     let began = crate::unit::began(&|name| std::env::var(name).ok());
-    let engine = if flags.switch("--no-sandbox-for-tests") {
+    let mut engine = if flags.switch("--no-sandbox-for-tests") {
         without_a_sandbox(began)?
     } else {
         let program = PathBuf::from(flags.one("--engine").ok_or("azrun serve: --engine PATH is needed (the wasmer of the tools store). Run azrun help serve.")?);
@@ -280,7 +285,8 @@ fn serve(args: &[String], out: &mut dyn Write) -> Result<(), String> {
         Engine::Wasmer {
             program,
             tools: flags.one("--tools").map_or_else(|| home.join("tools"), PathBuf::from),
-            landlock: if flags.switch("--without-landlock") { Landlock::GoWithout } else { Landlock::Needed },
+            // the walls are tried further down, and until then no app could start
+            kept: Kept::EngineOnly,
             cache: flags.one("--cache").map_or_else(|| home.join("engine-cache"), PathBuf::from).join(std::env::consts::ARCH),
         }
     };
@@ -292,6 +298,14 @@ fn serve(args: &[String], out: &mut dyn Write) -> Result<(), String> {
     }
     let socket = flags.one("--socket").map_or_else(|| home.join("azrun.sock"), PathBuf::from);
     let _home = leftover::claim(&home).map_err(|why| format!("azrun serve: {why}"))?;
+    if let Engine::Wasmer { kept, .. } = &mut engine {
+        let asked = if flags.switch("--without-walls") { Landlock::GoWithout } else { Landlock::Needed };
+        let (found, says) = engine::kept_here(asked, &home);
+        *kept = found;
+        if let Some(says) = says {
+            let _ = writeln!(out, "azrun: the walls of the apps: {says}");
+        }
+    }
     let listener = server::bind(&socket).map_err(|why| format!("azrun serve: {why}"))?;
     let left = leftover::sweep(&home);
     if left > 0 {

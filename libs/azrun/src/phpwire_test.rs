@@ -40,7 +40,7 @@ fn argv(plan: &Plan, dir: &Path, command: &[String]) -> (String, String) {
     let tools = dir.join("tools");
     fs::create_dir_all(&tools).unwrap();
     fs::write(tools.join("ab".repeat(32)), "webc").unwrap();
-    let engine = Engine::Wasmer { program: PathBuf::from("/opt/wasmer"), tools, cache: dir.join("cache"), landlock: crate::engine::Landlock::Needed };
+    let engine = Engine::Wasmer { program: PathBuf::from("/opt/wasmer"), tools, cache: dir.join("cache"), kept: crate::words::Kept::FilesAndPorts };
     let line = line(&engine, plan, &[], &secrets, &dir.join("run"), Some(&at(20_001)), command).unwrap();
     let file = line.argv.iter().position(|word| word == "--env-file").and_then(|at| line.argv.get(at + 1));
     (line.argv.join(" "), file.map(|file| fs::read_to_string(file).unwrap()).unwrap_or_default())

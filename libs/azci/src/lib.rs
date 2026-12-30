@@ -173,6 +173,7 @@ mod lost;
 pub mod lock_cases;
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 mod lock_acts;
+mod job_walls;
 mod lock_linux;
 mod lock_mac;
 #[allow(dead_code)]
@@ -186,6 +187,22 @@ pub mod refusal;
 pub mod rights;
 pub mod mesh;
 mod job_memory;
+#[cfg_attr(not(target_os = "macos"), allow(dead_code, reason = "a Mac runs it, and every system compiles it and runs its tests"))]
+mod mac_ask;
+mod mac_box;
+#[cfg_attr(not(target_os = "macos"), allow(dead_code, reason = "a Mac runs it, and every system compiles it and runs its tests"))]
+mod mac_compiler;
+mod mac_files;
+mod mac_job;
+#[cfg_attr(not(target_os = "macos"), allow(dead_code, reason = "a Mac runs it, and every system compiles it and runs its tests"))]
+mod mac_profile;
+mod mac_room;
+mod mac_shared;
+mod mac_start;
+#[cfg_attr(not(target_os = "macos"), allow(dead_code, reason = "a Mac runs it, and every system compiles it and runs its tests"))]
+mod mac_try;
+#[cfg_attr(not(target_os = "macos"), allow(dead_code, reason = "a Mac runs it, and every system compiles it and runs its tests"))]
+mod mac_user;
 mod metrics;
 mod metrics_cmd;
 mod metrics_flow;
@@ -447,6 +464,9 @@ pub fn command(args: &[String]) -> Result<u8, String> {
         Some(own_jail::WORD) => return own_jail::enter(&args[1..]),
         Some(own_jail::STEP) => return own_jail::step(&args[1..]),
         Some(own_box::TRY) => return own_box::try_here(),
+        Some(mac_box::GUARD) => return mac_box::guard(&args[1..]),
+        Some(mac_ask::WORD) => return mac_ask::command(&args[1..]),
+        Some(mac_start::WORD) => return mac_start::command(&args[1..]),
         // `azci __lock-acts` runs inside a job's box and tries to get out of it, for example by opening a key of the person
         Some(lock_acts::WORD) => return lock_acts::command(&args[1..]),
         _ => {}
@@ -498,6 +518,7 @@ pub fn command(args: &[String]) -> Result<u8, String> {
         "uninstall" => return uninstall(&store, rest),
         "list" | "remove" => return mesh::verbs::command(&store, name, rest),
         "native" => native::command(&store, rest)?,
+        mac_try::WORD => return mac_try::command(&store, rest),
         "kvm" => return kvm::command(&store, rest),
         "secret" => secrets::command(rest)?,
         "config" => return azci_approve::command(&store, rest),
@@ -1389,6 +1410,7 @@ fn split_over_nodes(store: &Store, names: &[String], args: &[String], given: &se
     github::add(&mut like.variables, &checkout);
     like.tools = tool_use::fetch_for_job(store, &tool_names, &mut wanted)?;
     let known = known_files::Known::of(&checkout)?;
+    let repo = native_policy::repo_of_remote(&checkout);
     // what the steps write comes into the work folder of one job here
     let place = if names.is_empty() {
         "this machine".to_string()
@@ -1513,7 +1535,7 @@ fn split_over_nodes(store: &Store, names: &[String], args: &[String], given: &se
             let log = result.dir.join(format!("native-{native_ran}.log"));
             let ran = if built {
                 let command = profile::parse(step).command;
-                native::run(store, &command, &results, &log, || say("waiting for step to run"))
+                native::run(store, &command, repo.as_deref(), &results, &log, &mut |line| say(line), || say("waiting for step to run"))
             } else {
                 Err("not run: an earlier step failed".to_string())
             };

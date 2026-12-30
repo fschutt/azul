@@ -166,6 +166,10 @@ pub fn open_read(folder: &File, name: &One<'_>) -> io::Result<File> {
     open(folder, name, FILE_GENERIC_READ)
 }
 
+pub fn clone_file(_from: &File, _folder: &File, _name: &New<'_>) -> io::Result<()> {
+    Err(io::ErrorKind::Unsupported.into())
+}
+
 /// An open of Windows does not wait for a writer, so there is nothing to take back.
 pub fn clear_nonblock(_file: &File) -> io::Result<()> {
     Ok(())

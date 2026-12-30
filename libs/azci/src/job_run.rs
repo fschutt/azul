@@ -21,9 +21,11 @@ use std::{
     time::{Duration, Instant},
 };
 
+use azlin_run_program::variables::{looks, Looks};
 use serde_json::{json, Value};
 
 use crate::{
+    job_walls::Begins,
     action_context::Places,
     docker_run,
     action_fetch, action_js, action_live, artifact_files::MOST_BYTES, check, dircache,
@@ -642,7 +644,7 @@ impl Ran {
             Some(Stop::Full(full)) => full.end(),
             Some(Stop::Over(Limit::Memory { .. })) => StepEnd::OutOfMemory,
             Some(Stop::Over(Limit::MachineFull { .. })) => StepEnd::DiskFull,
-            Some(Stop::Over(Limit::Log { .. } | Limit::Disk { .. } | Limit::Files { .. })) => StepEnd::OverLimit,
+            Some(Stop::Over(Limit::Log { .. } | Limit::Disk { .. } | Limit::Files { .. } | Limit::SharedObjects { .. })) => StepEnd::OverLimit,
             Some(Stop::Over(Limit::JobTime { .. })) => StepEnd::JobTimedOut,
             Some(Stop::Silent | Stop::NoAnswer(_) | Stop::Unknown | Stop::Over(Limit::NotCounted(_))) => StepEnd::NoResult,
             Some(Stop::Limit(_) | Stop::Over(Limit::StepTime { .. }) | Stop::Signal(_)) | None if says_nothing => StepEnd::NoResult,
@@ -997,8 +999,8 @@ impl NativeExec {
         let open = || crate::private::append(&whole).map_err(|e| format!("{}: {e}", whole.display()));
         let (out, errors) = (open()?, open()?);
         let from = out.metadata().map_err(|e| crate::fsio::io_error(&whole, &e))?.len();
-        step.command.stdout(out).stderr(errors);
-        crate::private::like_the_user(&mut step.command);
+        step.prints(out, errors);
+        step.like_the_user();
         let end = own_lane::run_noted(&own.record.job, &own.sealed, step, Duration::from_secs(limit_s), &crate::own_leave::Leave::of_the_person());
         let copied = (|| {
             let mut all = fs::File::open(&whole)?;
@@ -1104,6 +1106,20 @@ pub(crate) fn member_environment(vars: Vec<(String, String)>) -> Vec<(String, St
     vars.into_iter().filter(|(name, value)| MEMBER_NAMES.contains(&name.as_str()) && !crate::own_sources::names_a_login(value)).collect()
 }
 
+/// What the environment of a step begins with, out of the variables of this process, and the names that were left out and are told.
+fn begun_with(begins: Begins, vars: Vec<(String, String)>, keep: Option<&str>, own: Option<&Path>) -> (Vec<(String, String)>, Vec<String>) {
+    match begins {
+        Begins::Empty => (named_by_the_owner(vars, keep), Vec::new()),
+        Begins::WithAList => step_environment(vars, keep, own),
+    }
+}
+
+/// The variables that the owner of this machine names one by one ([`KEEP_VARIABLE`]), and none that looks like a secret. Example: with
+/// `AZCI_STEP_KEEP=MY_FLAG,DEPLOY_KEY` a step gets `MY_FLAG` alone.
+fn named_by_the_owner(vars: Vec<(String, String)>, keep: Option<&str>) -> Vec<(String, String)> {
+    vars.into_iter().filter(|(name, value)| is_kept(name, keep) && looks(name) == Looks::Plain && !crate::own_sources::names_a_login(value)).collect()
+}
+
 /// The line that tells which variables are left out of the steps, at most eight names.
 pub(crate) fn left_out_text(left: &[String]) -> String {
     let shown = left.iter().take(8).cloned().collect::<Vec<_>>().join(", ");
@@ -1131,7 +1147,7 @@ impl Exec for NativeExec {
 
     fn places(&self) -> Places {
         let temp = match &self.own {
-            Some(_) => crate::own_box::TEMPORARY.to_string(),
+            Some(own) => own.sealed.temporary().display().to_string(),
             // as the script around a step names it (`export::prelude`)
             None => ["RUNNER_TEMP", "TMPDIR"].iter().find_map(|name| std::env::var(name).ok().filter(|folder| !folder.is_empty())).unwrap_or_else(|| "/tmp".to_string()),
         };
@@ -1153,7 +1169,9 @@ impl Exec for NativeExec {
         };
         let vars = crate::environment::variables();
         let own = std::env::current_exe().ok();
-        let (mut kept, left) = step_environment(vars, std::env::var(KEEP_VARIABLE).ok().as_deref(), own.as_deref());
+        let keep = std::env::var(KEEP_VARIABLE).ok();
+        let begins = self.own.as_ref().map_or(Begins::WithAList, |own| own.sealed.begins());
+        let (mut kept, left) = begun_with(begins, vars, keep.as_deref(), own.as_deref());
         if let Some(auth) = &self.jobserver {
             kept.retain(|(name, _)| name != "CARGO_MAKEFLAGS" && name != "MAKEFLAGS");
             kept.extend(jobserver_env(auth));
@@ -1166,7 +1184,7 @@ impl Exec for NativeExec {
         if let Some(own) = &self.own {
             let mut variables = own.variables.clone();
             if let (Some(keeper), Some((number, label, _))) = (&self.keeper, &self.step) {
-                if let Some((more, let_in)) = keeper.let_native_in(own.sealed.seen(), *number, label)? {
+                if let Some((more, let_in)) = keeper.let_native_in(own.sealed.seen(), own.sealed.seen_inside(), *number, label)? {
                     variables.extend(more);
                     pass = Some(let_in);
                 }
@@ -1331,7 +1349,11 @@ fn wrapper_text(arch: Arch, place: Place, docker: &str, job_env: &[(String, Stri
     // the files are in the folder of the job, so that the steps after this one find what it wrote there
     text.push_str("export GITHUB_ENV=\"$PWD/.azci-github-env\" GITHUB_PATH=\"$PWD/.azci-github-path\" GITHUB_OUTPUT=\"$PWD/.azci-github-output\"\n");
     text.push_str(": >> \"$GITHUB_ENV\"; : >> \"$GITHUB_PATH\"; : >> \"$GITHUB_OUTPUT\"\n");
-    text.push_str(&export::prelude(arch));
+    let system = match place {
+        Place::Guest => workflow::Os::Linux,
+        Place::Native => own_lane::this_system(),
+    };
+    text.push_str(&export::prelude(system, arch));
     if place == Place::Guest {
         text.push_str(&missing_handler(number));
         text.push_str(SUDO);
@@ -2233,7 +2255,8 @@ fn run_script(exec: &mut dyn Exec, plan: &Plan, scripts: &Scripts, image: Option
         report.set(StepEnd::CouldNotRun, format!("the script could not be written: {} is a link", link.display()));
         return;
     }
-    let _ = fs::remove_file(work.join(missing_file(number)));
+    // drop: one that cannot go is of an earlier try of this step, and only the text of a failure would name its program
+    let _ = crate::step_read::remove_below(&work, &missing_file(number));
     // through open folders: a step before this one can have put a link in the place of the folder of the scripts
     let put = |name: String, text: String| step_place::stream_below(&work, &format!("{WORK}/{name}"), &mut text.as_bytes(), 0o644);
     let docker = match docker_of_step(plan, scripts, image, exec.place(), script, interpreter).and_then(|(functions, line)| match functions {
@@ -2904,7 +2927,7 @@ pub fn command(store: &Store, args: &[String]) -> Result<u8, String> {
         let secrets = crate::offload::secrets_named(&workflow, job);
         return crate::offload::command(store, node, offer, &secrets, &senders_of(&plan), job.reusable.is_some());
     }
-    if let Some(why) = own_at.as_ref().and_then(|_| own_lane::unmet(job).or_else(|| own_lane::other_processor(job))) {
+    if let Some(why) = own_at.as_ref().and_then(|_| own_lane::unmet(job).or_else(|| own_lane::other_system(job)).or_else(|| own_lane::other_processor(job))) {
         let who = own_lane::other_processor(job).map(|_| format!(". {}", crate::processor::who_has(store, job.platform.arch))).unwrap_or_default();
         return Err(format!("the job {}: {why}{who}", job.id));
     }

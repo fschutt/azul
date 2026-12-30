@@ -1046,6 +1046,7 @@ version = "0.2.1"
 dependencies = [
  "aegis",
  "azlin-agent-kit",
+ "azlin-beneath",
  "azlin-compress",
  "azlin-contract",
  "azlin-credits",
@@ -1145,6 +1146,7 @@ dependencies = [
  "anyhow",
  "async-trait",
  "azlin-contain",
+ "azlin-run-program",
  "azlin-sdt",
  "azlin-service-parent",
  "azlin-storage",

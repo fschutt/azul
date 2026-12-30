@@ -1,5 +1,5 @@
-//! The lock of the process that handles files on macOS: a profile of `sandbox-exec`, which is around the process from its start. Its first part is the one of
-//! the engine (`engine_lock_mac.rs`). Paths go into it as parameters, so no name of a folder can write a rule.
+//! The lock of the process that handles files on macOS: a profile of `sandbox-exec`, which is around the process from its start. Paths go into it as
+//! parameters, so no name of a folder can write a rule.
 //!
 //! macOS compares a rule with where a file really lies, so another spelling of `.git` is closed as well, and so is a link to it.
 
@@ -12,10 +12,27 @@ use std::{
 };
 
 use super::{start, May, Place};
-use crate::engine_lock::{
-    system::{PROGRAM, START},
-    Lock,
-};
+use crate::engine_lock::{system::PROGRAM, Lock};
+
+/// The first part of the profile. `system.sb` is a profile of Apple with what every program of a Mac needs to start: the system libraries, facts about the
+/// machine, a few devices. It also opens things that this process has no use for, for example the socket of the system log. In a profile the last rule that
+/// fits counts, so the lines after the import close those again.
+/// The libraries of Homebrew are open because an azci that a developer built on this Mac may be linked to them.
+static START: &str = r#"(version 1)
+(deny default)
+(import "system.sb")
+(deny mach-lookup)
+(deny mach-register)
+(deny network-outbound (literal "/private/var/run/syslog"))
+(deny file-write* (prefix "/cores/"))
+(deny file-read* (literal "/private/etc/master.passwd") (literal "/private/etc/passwd"))
+(deny sysctl-read (sysctl-name-prefix "kern.proc"))
+(allow process-info* (target self))
+(allow signal (target self))
+(allow file-read-metadata)
+(allow file-read* (literal "/private/etc/hosts") (literal "/private/etc/resolv.conf") (subpath "/private/etc/ssl"))
+(allow file-read* file-map-executable (subpath "/opt/homebrew/opt") (subpath "/opt/homebrew/Cellar") (subpath "/opt/homebrew/lib"))
+"#;
 
 /// What the process tries to open once it runs.
 pub static OUTSIDE: &str = "/etc/passwd";

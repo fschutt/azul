@@ -1334,6 +1334,7 @@ fn every_limit_of_a_box_is_an_end_of_its_own_and_none_reads_like_a_code_of_the_p
         (Limit::Log { megabytes: 64 }, StepEnd::OverLimit),
         (Limit::Disk { takes: 1600, most: 1500 }, StepEnd::OverLimit),
         (Limit::Files { has: 9, most: 8 }, StepEnd::OverLimit),
+        (Limit::SharedObjects { most: 8 }, StepEnd::OverLimit),
         (Limit::MachineFull { megabytes: 100, percent_of_files: 50 }, StepEnd::DiskFull),
         (Limit::NotCounted("a folder".to_string()), StepEnd::NoResult),
     ] {
@@ -2351,4 +2352,14 @@ fn the_regress_cases_of_a_job_wait_for_what_azci_prints() {
         looked_at += 1;
     }
     assert!(looked_at > 0, "no case starts a job any more");
+}
+
+#[test]
+fn a_step_that_begins_empty_gets_nothing_of_azci_but_what_the_owner_names() {
+    let names = ["PATH", "HOME", "GITHUB_REPOSITORY", "GITHUB_TOKEN", "RUNNER_TEMP", "AZCI_HOME", "XDG_CONFIG_HOME", "LC_ALL", "CARGO_HOME", "SSL_CERT_FILE", "RUSTC_WRAPPER", "MY_FLAG", "MY_TOKEN", "MY_KEY", "GH_PAT", "SSH_AUTH_SOCK"];
+    let vars = || names.iter().map(|name| ((*name).to_string(), "x".to_string())).collect::<Vec<_>>();
+    assert_eq!(begun_with(Begins::Empty, vars(), None, None), (Vec::new(), Vec::new()));
+    let (kept, _) = begun_with(Begins::Empty, vars(), Some("MY_FLAG, MY_TOKEN, MY_KEY, GH_PAT, SSH_AUTH_SOCK"), None);
+    assert_eq!(kept, [("MY_FLAG".to_string(), "x".to_string())], "a name that looks like a secret stays out also when it is named");
+    assert!(begun_with(Begins::WithAList, vars(), None, None).0.len() > 5);
 }

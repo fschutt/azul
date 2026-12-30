@@ -32,7 +32,7 @@
 1 libs/azci/src/native_setup.rs | SH065, SH075
 1 libs/azci/src/node.rs | SH063
 1 libs/azci/src/offload.rs | SH067
-2 libs/azci/src/own_box.rs | SH066
+1 libs/azci/src/own_box.rs | SH066
 2 libs/azci/src/private.rs | SH075
 1 libs/azci/src/processor.rs | SH075
 1 libs/azci/src/regress.rs | SH067
