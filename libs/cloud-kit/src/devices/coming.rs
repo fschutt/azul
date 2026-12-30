@@ -10,6 +10,7 @@ use azlin_client::{
     first::{AccountAddress, PersonAddress},
     Client, ClientVersion, NotDone,
 };
+use azlin_contract::native::Status;
 use azlin_keys::strong::recovery::WayForm;
 use azlin_seams::{MemberId, OsEntropy};
 use azlin_session::Ended;
@@ -136,8 +137,8 @@ impl PersonComing {
     ///
     /// # Errors
     ///
-    /// [`NotByInvitation::NotComing`]: the text is for somebody else. [`NotByInvitation::TooOld`]: somebody has changed the account since it was made. She sends
-    /// the same answer again and gets another text, and nobody has to read words for it.
+    /// [`NotByInvitation::NotComing`]: the text is for somebody else. [`NotByInvitation::TooOld`]: somebody has changed the account since it was
+    /// made. She sends the same answer again and gets another text, and nobody has to read words for it.
     pub fn comes(
         &self,
         text: &str,
@@ -149,15 +150,17 @@ impl PersonComing {
         let change = change.map_err(NotByInvitation::NotComing)?;
         let sent = block_on(client.add_to_team(self.person.ask(), &change))?;
         let device = self.as_itself(client, version)?;
-        match sent {
+        let is_known = match &sent {
             // The server that is asked next can be a moment behind the one that took the entry.
-            Ok(_) | Err(NotDone::Unknown(_)) => first_credential(&device)?,
-            Err(why) => match device.renew() {
-                // She was in before this call.
-                Ok(()) => {}
-                Err(Fault::SignedOut(Ended::NotKnown)) => return Err(not_in(why)),
-                Err(why) => return Err(why),
-            },
+            Ok(_) | Err(NotDone::Unknown(_)) => first_credential(&device),
+            // She can have been in before this call.
+            Err(_) => device.renew(),
+        };
+        match (is_known, sent) {
+            (Ok(()), _) => {}
+            // The servers do not know this computer, so the first answer says why.
+            (Err(Fault::SignedOut(Ended::NotKnown)), Err(why)) => return Err(not_taken(why)),
+            (Err(why), _) => return Err(why),
         }
 
         // What the log says counts, and not the word of one server.
@@ -174,7 +177,8 @@ impl PersonComing {
             // Mostly there is none yet: somebody shares one with her when she is in. `ThisDevice::look_for_spaces` asks again.
             Err(_the_storage_is_silent) => Vec::new(),
         };
-        self.folder.is_in(self.address, device.own(), spaces)?;
+        let own = (device.own(), self.person.invitation().member);
+        self.folder.is_in(self.address, own, spaces)?;
         Ok(CameIn {
             device,
             role,
@@ -204,8 +208,12 @@ impl PersonComing {
 }
 
 /// Why the servers did not take the entry of somebody whom they do not know.
-fn not_in(why: NotDone) -> Fault {
-    if super::change::may_be_there(&why) {
+fn not_taken(why: NotDone) -> Fault {
+    let is_conflict = match &why {
+        NotDone::Refused(why) => why.to_ask_next().status() == Status::Conflict,
+        _ => false,
+    };
+    if is_conflict {
         // Another entry stands at the place that the text names.
         NotByInvitation::TooOld.into()
     } else {

@@ -69,13 +69,13 @@ mod way_back;
 mod words;
 
 pub use azlin_client::enroll::{
-    Cards, Compared, Invitation, InvitationStands, InvitedAs, NoCards, NoPaper, Paper,
-    PersonStands, SeenAnswer, SeenCode, Vouched, Whom,
+    Cards, Compared, GivenRole, Invitation, InvitationStands, InvitedAs, Needs, NoCards, NoPaper,
+    Paper, PersonStands, SeenAnswer, SeenCode, Sooner, Vouched, Whom,
 };
 pub use azlin_client::first::{AccountAddress, AzlinText, PersonAddress, StorageAddress, Way};
 pub use azlin_client::new_keys::names::{Name, Names};
-pub use azlin_client::signed_in::{RightStands, SharedAs, SharedWith};
 pub use azlin_client::proof::{OrderedBy, Out};
+pub use azlin_client::signed_in::{RightStands, SharedAs, SharedWith};
 pub use azlin_seams::AccountKind;
 pub use azlin_teamlog::{Role, Wipe};
 pub use azlin_wire::ids::Voucher;
@@ -91,7 +91,7 @@ pub use links::{LinkFault, MadeLink, MyLinks, Renewed, Share, SpaceLinks};
 pub use mail_server::{MailServer, RequestIs};
 pub use names::Called;
 pub use new_ways::{Counts, MadeWays, NewWay, OthersThatWait, WayTexts};
-pub use people::{AnswerSeen, Colleague, ColleagueStands, Invited, Invitee, NameIs};
+pub use people::{AnswerSeen, Colleague, ColleagueStands, Decided, Invited, Invitee, NameIs};
 pub use requests::{Came, SpaceRequests};
 pub use send_back::NotSent;
 pub use sign_out::{sign_out, SignedOut, StillOnTheWay};

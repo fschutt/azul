@@ -10,6 +10,9 @@
 //! | Bob | pastes that text, and he is in the account |
 //! | Anna | [`ThisDevice::share`]: Bob is an editor of "Plans", and his computer opens its files |
 //!
+//! Later Bob leaves, and [`ThisDevice::remove_person`] takes him out of the account. The groups and spaces that he was in need new keys then.
+//! The next round of [`ThisDevice::keep_keys`] and [`ThisDevice::keep_keys_of`] makes them, on this computer or on another one.
+//!
 //! She can lose each of these texts and make it again. Only the first line is shown once: its secret stands nowhere, the signed log has a hash of
 //! it. When it is lost, she takes the invitation back ([`ThisDevice::take_back`]) and writes another one.
 
@@ -20,13 +23,16 @@ use std::{
 
 use azlin_chain::Restores;
 use azlin_client::{
-    enroll::{withdraw, Compared, Inside, InvitationStands, InvitedAs, NewInvitation, SeenAnswer},
+    enroll::{
+        remove_member, set_role, suspend_member, withdraw, AdminOrder, Compared, GivenRole, Inside,
+        InvitationStands, InvitedAs, Needs, NewInvitation, NoEntry, NotOrdered, SeenAnswer,
+    },
     first::PersonAddress,
     new_keys::{names::Name, JustRead, NoNewKey},
     signed_in::{orders::NoOrder, shared, RightChange, RightStands, SharedAs, SharedWith},
 };
-use azlin_seams::{GroupId, Hash48, MemberId, MemberKind, OsEntropy, SpaceId};
-use azlin_teamlog::{Member, MemberState, Role, TeamState};
+use azlin_seams::{GroupId, Hash48, MemberId, MemberKind, OsEntropy, SpaceId, Stamp};
+use azlin_teamlog::{Member, MemberState, Role};
 use azlin_wire::verbs::{GrantRevoke, GrantSet};
 use serde::{Deserialize, Serialize};
 
@@ -103,6 +109,17 @@ pub enum AnswerSeen {
     /// The words of another answer to the same invitation were compared before. Somebody else may have read the line, or the other person has begun
     /// anew. The program says that, and the person compares the words of this one.
     Another(SeenAnswer),
+}
+
+/// How an order about somebody else stands.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Decided {
+    /// It is in the signed log and counts.
+    Counts,
+    /// It is in the signed log and counts from this time on. Until then somebody can stop it, so a program does not show it as done.
+    Waits { until: Stamp },
+    /// It was not sent. Other people have to sign it as well, or it takes a passkey.
+    NotSent(Needs),
 }
 
 impl ThisDevice {
@@ -217,9 +234,67 @@ impl ThisDevice {
         // Written down before anybody sees the text. Without the note the person would have to compare the words again.
         let _alone = self.folder().alone()?;
         let mut notes = CompareNotes::read(self.folder())?;
-        notes.compared(answer, &team.at(self.now()?));
+        let log = team.at(self.now()?);
+        notes.compared(answer, |member| {
+            InvitationStands::of(&log, member) == InvitationStands::Open
+        });
         write_json(&self.folder().people(), &notes, true)?;
         Ok(text)
+    }
+
+    /// Takes a person out of the account, with her devices, groups and rights. What she has shared stays where it is, because it belongs to the
+    /// spaces and not to her.
+    ///
+    /// # Errors
+    ///
+    /// The rules of the account refuse it, for example because this person is no administrator, or the storage did not take the entry.
+    pub fn remove_person(&self, member: MemberId) -> Result<Decided, Fault> {
+        self.decides(|inside| remove_member(&member, inside, &mut OsEntropy))
+    }
+
+    /// Stops everything that the devices of a person sign, and leaves her in the list. No order ends it: whoever is suspended can only be removed.
+    /// A program says that before it asks.
+    ///
+    /// # Errors
+    ///
+    /// As for [`ThisDevice::remove_person`].
+    pub fn suspend_person(&self, member: MemberId) -> Result<Decided, Fault> {
+        self.decides(|inside| suspend_member(&member, inside, &mut OsEntropy))
+    }
+
+    /// Gives a person another role.
+    ///
+    /// # Errors
+    ///
+    /// As for [`ThisDevice::remove_person`].
+    pub fn set_person_role(&self, member: MemberId, role: GivenRole) -> Result<Decided, Fault> {
+        self.decides(|inside| set_role(&member, role, inside, &mut OsEntropy))
+    }
+
+    /// Sends an order when nothing is missing, and reads in the log what became of it.
+    fn decides(
+        &self,
+        make: impl Fn(&Inside<'_>) -> Result<AdminOrder, NoEntry>,
+    ) -> Result<Decided, Fault> {
+        let team = self.team()?;
+        let inside = Inside::of(&team, self.own(), self.now()?)?;
+        let order = make(&inside)?;
+        match order.needs(&inside)? {
+            missing @ (Needs::People { .. } | Needs::Passkeys) => {
+                return Ok(Decided::NotSent(missing))
+            }
+            Needs::Time { .. } | Needs::OnlySending => {}
+        }
+        self.changes(Sends::New, |inside, _team| {
+            make(inside)?.change(inside).map_err(not_ordered)
+        })?;
+        let log = self.team()?.at(self.now()?);
+        let waiting = log
+            .waiting()
+            .find(|waiting| waiting.order == *order.order());
+        Ok(waiting.map_or(Decided::Counts, |waiting| Decided::Waits {
+            until: waiting.counts_from,
+        }))
     }
 
     /// With which people and groups of the account a space is shared, and who gets a right in it later.
@@ -348,6 +423,21 @@ fn not_changed(space: SpaceId, why: NoOrder) -> NotChanged {
     }
 }
 
+fn not_ordered(why: NotOrdered) -> Fault {
+    match why {
+        NotOrdered::Entry(why) => why.into(),
+        // The others are about rules, sealed notes and the signatures of other people, and no order here has one.
+        why @ (NotOrdered::Outside(_)
+        | NotOrdered::TooNew(_)
+        | NotOrdered::Empty
+        | NotOrdered::NotAnOrder
+        | NotOrdered::OtherNote
+        | NotOrdered::SignedAlready
+        | NotOrdered::EnoughSigned
+        | NotOrdered::DoesNotCount) => Fault::Computer(why.to_string()),
+    }
+}
+
 fn too_long(why: azlin_teamlog::TooLong) -> Fault {
     Fault::Computer(why.to_string())
 }
@@ -358,14 +448,14 @@ const FORM: u32 = 1;
 /// The answers whose six words were compared on this computer, by the number of the person. Nobody else has to know it, and it is no secret.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(super) struct CompareNotes {
+struct CompareNotes {
     form: u32,
     /// The hash of the answer ([`Compared::mark`]).
     compared: BTreeMap<String, String>,
 }
 
 impl CompareNotes {
-    pub(super) const fn none() -> CompareNotes {
+    const fn none() -> CompareNotes {
         CompareNotes {
             form: FORM,
             compared: BTreeMap::new(),
@@ -385,7 +475,7 @@ impl CompareNotes {
     }
 
     /// A note that cannot be read is the same as another answer: the person compares the words.
-    pub(super) fn knows(&self, seen: SeenAnswer) -> AnswerSeen {
+    fn knows(&self, seen: SeenAnswer) -> AnswerSeen {
         let member = seen.answer().invitation().member;
         let Some(mark) = self.compared.get(&member.to_string()) else {
             return AnswerSeen::New(seen);
@@ -398,13 +488,10 @@ impl CompareNotes {
     }
 
     /// Writes down that the words of this answer were compared, and forgets everybody whose invitation is not open any more.
-    pub(super) fn compared(&mut self, answer: &Compared, log: &TeamState) {
+    fn compared(&mut self, answer: &Compared, is_open: impl Fn(&MemberId) -> bool) {
         let member = answer.answer().invitation().member;
-        self.compared.retain(|member, _| {
-            member
-                .parse()
-                .is_ok_and(|member| InvitationStands::of(log, &member) == InvitationStands::Open)
-        });
+        self.compared
+            .retain(|member, _| member.parse().is_ok_and(|member| is_open(&member)));
         self.compared
             .insert(member.to_string(), answer.mark().to_string());
     }
