@@ -38,7 +38,7 @@ use serde_json::{json, Value};
 use zeroize::Zeroizing;
 
 pub use self::link::Posted;
-use self::link::{administration, ask_the_kernel, Link};
+use self::link::{administration, ask_the_kernel, Link, PATIENCE};
 use super::system::System;
 use crate::mail::{Address, Done, DriveCopy, NewPassword, No, Order, Password};
 
@@ -77,7 +77,7 @@ pub struct Real {
 
 impl MailServer for Real {
     fn post(&self, user: u32, login: &str, body: &[u8]) -> Posted {
-        Link { to: administration(), user, other_end: &ask_the_kernel(&self.proc) }.post("/jmap", login, body)
+        Link { to: administration(), user, other_end: &ask_the_kernel(&self.proc), patience: PATIENCE }.post("/jmap", login, body)
     }
 }
 

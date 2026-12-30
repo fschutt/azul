@@ -107,12 +107,12 @@ impl OwnedServer<'_> {
             No::NotAMailbox => Words::new("azworkspace-password-not-a-mailbox").arg("address", address),
             No::AddressTaken => Words::new("azworkspace-mail-address-taken").arg("address", address),
             No::NoPassword => Words::new("azworkspace-mail-password-unfit"),
+            No::NotStored => self.words("azworkspace-mail-not-stored"),
             No::Administrator
             | No::NotLetIn
             | No::Answer
             | No::Refused
             | No::NoRandom
-            | No::NotStored
             | No::NotWritten
             | No::NotStarted
             | No::OldTokens => self.refused(&no),

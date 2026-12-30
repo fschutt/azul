@@ -22,8 +22,8 @@ pub fn administration() -> SocketAddr {
     SocketAddr::from((Ipv4Addr::LOCALHOST, 8080))
 }
 
-/// How long the mail server may take to answer. A large list takes some seconds.
-const PATIENCE: Duration = Duration::from_secs(90);
+/// How long the mail server may take for a whole answer. A large list takes some seconds.
+pub const PATIENCE: Duration = Duration::from_secs(90);
 /// How long it may take until it takes the connection.
 const TO_TAKE: Duration = Duration::from_secs(10);
 /// The largest answer: a list of all accounts.
@@ -44,6 +44,26 @@ pub struct Link<'a> {
     pub to: SocketAddr,
     pub user: u32,
     pub other_end: &'a dyn Fn(SocketAddr, SocketAddr) -> Read<OtherEnd>,
+    /// How long the whole answer may take, from the first byte of the request on.
+    pub patience: Duration,
+}
+
+/// Reads until a point in time. The limit of a socket alone is one for each read, so an answer that comes byte by byte would never end.
+struct Until<'a> {
+    stream: &'a TcpStream,
+    end: Instant,
+}
+
+impl io::Read for Until<'_> {
+    fn read(&mut self, into: &mut [u8]) -> io::Result<usize> {
+        let left = self.end.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return Err(io::ErrorKind::TimedOut.into());
+        }
+        self.stream.set_read_timeout(Some(left))?;
+        let mut stream = self.stream;
+        stream.read(into)
+    }
 }
 
 /// The question to this kernel.
@@ -59,7 +79,7 @@ impl Link<'_> {
             _ => No::ListenerNotKnown,
         })?;
         let ends = stream.local_addr().and_then(|here| Ok((here, stream.peer_addr()?)));
-        let timed = stream.set_read_timeout(Some(PATIENCE)).and_then(|()| stream.set_write_timeout(Some(PATIENCE)));
+        let timed = stream.set_write_timeout(Some(self.patience));
         let (Ok((here, there)), Ok(())) = (ends, timed) else { return Err(No::ListenerNotKnown) };
         let until = Instant::now() + TO_TAKE;
         loop {
@@ -87,11 +107,12 @@ impl Link<'_> {
             body.len()
         ));
         let mut answer = Zeroizing::new(Vec::with_capacity(1 << 16));
+        let end = Instant::now() + self.patience;
         let talked = stream
             .write_all(head.as_bytes())
             .and_then(|()| stream.write_all(body))
             .and_then(|()| stream.flush())
-            .and_then(|()| (&stream).take(ANSWER_MOST).read_to_end(&mut answer));
+            .and_then(|()| Until { stream: &stream, end }.take(ANSWER_MOST).read_to_end(&mut answer));
         match (talked, read_answer(&answer)) {
             (Ok(_), Some((200, body))) => Posted::Answer(Zeroizing::new(body.to_vec())),
             // these two come before the request is carried out

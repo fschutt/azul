@@ -72,6 +72,7 @@ fn every_no_of_the_mail_server_has_a_sentence() {
         (No::NoMailbox, GONE),
         (No::NotAMailbox, "azworkspace-password-not-a-mailbox"),
         (No::NotThere, "azworkspace-mail-no-server"),
+        (No::NotStored, "azworkspace-mail-not-stored"),
         (No::Refused, "azworkspace-orders-refused"),
     ] {
         assert_eq!(add(ANNA, vec![no(why)]).unwrap_err().key, words);

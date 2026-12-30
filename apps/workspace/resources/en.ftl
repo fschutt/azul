@@ -1737,6 +1737,7 @@ azworkspace-orders-read-only = The disk of { $host } is read-only.
 azworkspace-orders-disk-failed = The disk of { $host } reports an error. The provider of the server has to check it.
 azworkspace-orders-refused = { $host } did not do it. Nothing was changed. ({ $reason })
 azworkspace-orders-half = { $host } did only a part of it. ({ $reason })
+azworkspace-mail-not-stored = { $host } could not save the password for the mail backup. No mailbox was created. Run the setup of the server once more.
 azworkspace-orders-only-owner = Only an owner can do this on { $host }.
 azworkspace-orders-list-changed = Somebody changed the list of { $host } in the meantime. Look at it again.
 azworkspace-signers-unknown = { $name } ({ $role }) can also give orders here. Key: { $key }

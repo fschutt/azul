@@ -1737,6 +1737,7 @@ azworkspace-orders-read-only = Die Festplatte von { $host } lässt sich nicht be
 azworkspace-orders-disk-failed = Die Festplatte von { $host } meldet einen Fehler. Der Anbieter des Servers muss sie prüfen.
 azworkspace-orders-refused = { $host } hat es nicht ausgeführt. Nichts geändert. ({ $reason })
 azworkspace-orders-half = { $host } hat nur einen Teil ausgeführt. ({ $reason })
+azworkspace-mail-not-stored = { $host } konnte das Passwort für die Mail-Sicherung nicht speichern. Es wurde kein Postfach angelegt. Führen Sie die Einrichtung des Servers noch einmal aus.
 azworkspace-orders-only-owner = Das kann auf { $host } nur ein Inhaber.
 azworkspace-orders-list-changed = Die Liste von { $host } wurde inzwischen geändert. Sehen Sie sie sich erneut an.
 azworkspace-signers-unknown = { $name } ({ $role }) kann hier auch Aufträge geben. Schlüssel: { $key }
