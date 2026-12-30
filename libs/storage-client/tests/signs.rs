@@ -18,8 +18,7 @@ use azlin_contract::{
     native::Verb,
     silent::{Heard, Miss, Network, News, Pace, Verdict},
 };
-use azlin_creds::refresh::RefreshRequest;
-use azlin_regbase::{Challenge, Exporter};
+use azlin_regbase::Exporter;
 use azlin_wire::refuse::{Refusal, Revoked, WhatRevoked};
 use azul_testroom::Room;
 use common::{
@@ -153,10 +152,6 @@ impl Account for Keychain {
         // drop: whatever ends the wait, the person is back
         let _ = self.person_is_back.lock().unwrap().recv();
         self.person.hello(exporter)
-    }
-
-    fn renewal(&self, challenge: &Challenge) -> Result<RefreshRequest, NoCredential> {
-        self.person.renewal(challenge)
     }
 }
 
