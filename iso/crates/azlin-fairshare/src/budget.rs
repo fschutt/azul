@@ -6,9 +6,9 @@
 //! stop.
 
 use azlin_proto::time::civil_from_days;
-use azlin_proto::units::{ByteSize, Clock, Throughput, UnixSecs};
+use azlin_proto::units::{ByteSize, Clock, UnixSecs};
 
-use crate::plan::Pace;
+use crate::plan::{Pace, SlowRate};
 
 /// One month of the calendar, in UTC. A later month is greater.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -30,7 +30,7 @@ pub struct BudgetRules {
     /// So many times the size of the plan are fast.
     pub factor: u32,
     /// The pace after that.
-    pub slow: Throughput,
+    pub slow: SlowRate,
 }
 
 /// The downloads of one account in one month, with those of its public links.
