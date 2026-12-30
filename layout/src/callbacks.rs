@@ -1912,8 +1912,7 @@ impl CallbackInfo {
                     // generator is told to write). Applied only after the slice, the focus
                     // reached the next step a step late and `text_input` found none.
                     CallbackChange::SetFocusTarget { .. }
-                    )
-                })
+                )
             })
         })
     }
