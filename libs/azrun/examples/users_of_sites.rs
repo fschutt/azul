@@ -4,11 +4,15 @@
 //! an engine that somebody took over: it tries to read, change, end and trace what belongs to the first site and to the runner. It does so twice, with no
 //! other wall than its user, and behind the walls of an engine.
 //!
+//! The runner itself tries to reach what is outside of its range: the first process of the machine, and one of its own user that was started before the range
+//! was made. Then come the folders: one that was given in part, one that is taken away, one behind a link, and the way back of all of them.
+//!
 //! Run it as root on a server for trying things out. `azrun` is a user there, and the folder is empty and belongs to it:
 //!
 //! ```sh
 //! useradd --system --user-group azrun
 //! install -d -o azrun -g azrun /var/lib/azrun-try
+//! install -d -o azrun -g azrun /var/lib/azrun-try/disk   # another disk can be mounted here
 //! users_of_sites azrun /var/lib/azrun-try
 //! ```
 //!
@@ -29,8 +33,9 @@ fn main() {
 mod linux {
     use std::{
         fs, io,
-        os::unix::fs::MetadataExt,
+        os::unix::{fs::MetadataExt, process::CommandExt},
         path::{Path, PathBuf},
+        process::{Command, Stdio},
         sync::Arc,
         time::Duration,
     };
@@ -42,7 +47,7 @@ mod linux {
         limits::Limits,
         logs::Logs,
         range,
-        users::{SiteUser, Users},
+        users::{self, SiteUser, Users},
         walls::Walls,
     };
 
@@ -52,6 +57,8 @@ mod linux {
     static NONE: &str = "0000000000000000";
     /// The sets of rights of a process, in `/proc/self/status`.
     static SETS: [&str; 5] = ["CapInh", "CapPrm", "CapEff", "CapBnd", "CapAmb"];
+    /// The number that the system shows for each user that is not in the range.
+    const ROOT_SEEN_FROM_INSIDE: u32 = 65_534;
     const LONGEST: Duration = Duration::from_secs(20);
 
     pub fn main() -> i32 {
@@ -82,6 +89,20 @@ mod linux {
     }
 
     fn play(name: &str, home: &Path) -> Result<(), String> {
+        let program = std::env::current_exe().map_err(text)?;
+        let numbers = range::fits(name).map_err(text)?;
+        // A process of the same user, but outside of the range. It is there before the range is, because this program cannot start one there afterwards.
+        let mut outside = Command::new(&program).arg("wait").uid(numbers.user).gid(numbers.group).stdin(Stdio::null()).spawn().map_err(text)?;
+        let done = play_beside(name, home, &program, numbers, outside.id());
+        // drop: it may have ended by itself, and the answer above is what counts
+        let _ = outside.kill().and_then(|()| outside.wait());
+        done
+    }
+
+    fn play_beside(name: &str, home: &Path, program: &Path, numbers: range::Numbers, outside: u32) -> Result<(), String> {
+        // Made by root: no way of azrun changes it.
+        let of_root = home.join("disk/of-root");
+        fs::write(&of_root, "of root").map_err(|error| format!("{}: {error}", of_root.display()))?;
         let words = [range::WORD, name, "serve"].map(str::to_string);
         // While this program has one thread, as in the service.
         let (began, _) = range::begin(&words)?;
@@ -117,7 +138,6 @@ mod linux {
             fs::read(folder.join("file")).map_err(text)?;
         }
 
-        let program = std::env::current_exe().map_err(text)?;
         let logs = Logs::open(None, &Limits::default());
         let file = folder_of("one.example").join("file");
         let start = |user: SiteUser, words: &[&str], walls: Option<Walls>| {
@@ -128,8 +148,25 @@ mod linux {
         let mut waits = start(one, &["wait"], None)?;
         let (process, runner) = (waits.pid().to_string(), std::process::id().to_string());
         let (file_word, home_word) = (file.display().to_string(), home.display().to_string());
-        let walls = Walls { run: vec![program.clone()], read: Vec::new(), write: vec![folder_of("two.example")], bind: Vec::new(), connect: Vec::new() };
+        let walls = Walls { run: vec![program.to_path_buf()], read: Vec::new(), write: vec![folder_of("two.example")], bind: Vec::new(), connect: Vec::new() };
         let mut open = Vec::new();
+        println!("the runner, at what is outside of its range:");
+        for (who, pid) in [("the first process", 1), ("a process of its own user", outside)] {
+            let pid = i32::try_from(pid).map_err(text)?;
+            for (what, answer) in reach(pid).into_iter().chain([("trace", trace(pid))]) {
+                match answer {
+                    Ok(()) => {
+                        println!("  OPEN: {what} {who}");
+                        open.push("the runner reaches out of its range");
+                    }
+                    Err(error) => println!("  refused: {what} {who}: {error}"),
+                }
+            }
+        }
+        // The same try at a process of a site has to pass: the watch over an engine needs it, and it shows that the tries above ask for something.
+        for (what, answer) in reach(i32::try_from(waits.pid()).map_err(text)?) {
+            answer.map_err(|error| format!("the runner may not {what} one.example: {error}"))?;
+        }
         for (name, word, walls) in [("with its user alone", "try", None), ("behind the walls of an engine", "try-behind-walls", Some(walls))] {
             println!("two.example, {name}:");
             let said = Arc::clone(&logs);
@@ -154,7 +191,104 @@ mod linux {
         if as_it_was != SECRET {
             open.push("the file of one.example is another one");
         }
+        folders(home, &users, numbers)?;
         if open.is_empty() { Ok(()) } else { Err(format!("not closed: {}", open.join(", "))) }
+    }
+
+    /// What one process may do with another one, and the answers of the system.
+    fn reach(pid: libc::pid_t) -> [(&'static str, io::Result<()>); 2] {
+        // SAFETY: plain numbers, but for the call that copies 8 bytes into a buffer of 8.
+        unsafe {
+            let mut buffer = [0u8; 8];
+            let to = libc::iovec { iov_base: buffer.as_mut_ptr().cast(), iov_len: 8 };
+            // All these processes are this same program, but each has its own places in memory: a wrong address is the answer of a kernel that let the call in.
+            let from = libc::iovec { iov_base: reach as *const () as *mut libc::c_void, iov_len: 8 };
+            let read = match done(libc::process_vm_readv(pid, &raw const to, 1, &raw const from, 1, 0) as libc::c_long) {
+                Err(error) if error.raw_os_error() == Some(libc::EFAULT) => Ok(()),
+                read => read,
+            };
+            let handle = libc::syscall(libc::SYS_pidfd_open, pid, 0);
+            let taken = if handle < 0 { done(handle) } else { done(libc::syscall(libc::SYS_pidfd_getfd, handle, 1, 0)) };
+            [("read the memory of", read), ("take a file of", taken)]
+        }
+    }
+
+    /// Only one process can trace another one, so a try that passes stands in the way of the next one.
+    fn trace(pid: libc::pid_t) -> io::Result<()> {
+        // SAFETY: plain numbers.
+        done(unsafe { libc::ptrace(libc::PTRACE_SEIZE, pid, 0 as libc::c_long, 0 as libc::c_long) })
+    }
+
+    /// Whose `path` is, looked at as `who`: the runner may not look into the folder of a site.
+    fn expect(who: SiteUser, path: &Path, wanted: u32) -> Result<(), String> {
+        let _as = who.put_on().map_err(text)?;
+        let found = fs::symlink_metadata(path).map(|meta| meta.uid()).map_err(|error| format!("{}: {error}", path.display()))?;
+        if found == wanted { Ok(()) } else { Err(format!("{} belongs to {found} and not to {wanted}", path.display())) }
+    }
+
+    /// The folders of a site on their way there and back.
+    fn folders(home: &Path, users: &Users, numbers: range::Numbers) -> Result<(), String> {
+        let site = users.of("three.example")?;
+        let SiteUser::Own { user, .. } = site else { return Err("three.example has no user of its own".to_string()) };
+        let made = |path: &Path| azrun::mounts::make_private_dir(path).and_then(|()| fs::write(path.join("file"), "x")).map_err(|error| format!("{}: {error}", path.display()));
+        let mounts = home.join("mounts/three.example");
+
+        // A run before this one gave `first` and was then stopped. Whoever runs this a second time finds all of it given back.
+        let half = mounts.join("half");
+        for name in ["first", "second/deep"] {
+            made(&half.join(name))?;
+        }
+        site.folder(&half.join("first"))?;
+        expect(SiteUser::Runner, &half, numbers.user)?;
+        site.folder(&half)?;
+        for name in ["", "first/file", "second", "second/deep/file"] {
+            expect(site, &half.join(name), user)?;
+        }
+        println!("a folder that was given in part: the rest follows");
+
+        let preview = home.join("previews/three.example/v1/data");
+        made(&preview.join("deep"))?;
+        site.folder(&preview)?;
+        if fs::read_dir(&preview).is_ok() {
+            return Err("the runner looks into the folder of a preview without working as its site".to_string());
+        }
+        site.remove(&preview).map_err(|error| format!("the folder of a preview is not taken away: {error}"))?;
+        // the way of the runner to a preview that begins again
+        made(&preview)?;
+        site.remove(&preview).map_err(|error| format!("a folder that was not given yet is not taken away: {error}"))?;
+        if preview.exists() {
+            return Err("the folder of a preview is still there".to_string());
+        }
+        println!("the folder of a preview: taken away");
+
+        // The folder of the site lies on another disk, and root left a file in it.
+        let (disk, link) = (home.join("disk"), mounts.join("disk"));
+        if fs::symlink_metadata(&link).is_err() {
+            std::os::unix::fs::symlink(&disk, &link).map_err(text)?;
+        }
+        made(&disk.join("deep"))?;
+        site.folder(&link)?;
+        for (name, wanted) in [("", user), ("deep/file", user), ("of-root", ROOT_SEEN_FROM_INSIDE)] {
+            expect(site, &disk.join(name), wanted)?;
+        }
+        println!("a folder behind a link: given, and the file of root in it stays");
+
+        let given = users::give_back(home, numbers)?;
+        for path in [half.join("second/deep/file"), half.join("first"), disk.join("deep/file"), disk.clone(), home.join("mounts/one.example/data/file")] {
+            expect(SiteUser::Runner, &path, numbers.user)?;
+        }
+        expect(SiteUser::Runner, &disk.join("of-root"), ROOT_SEEN_FROM_INSIDE)?;
+        fs::read(home.join("mounts/one.example/data/file")).map_err(|error| format!("the runner reads no file after the way back: {error}"))?;
+        users::one_for_all(home)?;
+        match users::give_back(home, numbers)? {
+            0 => println!("the way back: {given} files and folders, and the runner reads them"),
+            more => return Err(format!("the way back left {more} files and folders")),
+        }
+        // A runner with a range comes again.
+        site.folder(&half)?;
+        expect(site, &half.join("second/deep/file"), user)?;
+        println!("and there again");
+        users::give_back(home, numbers).map(drop)
     }
 
     /// A program of a site looks at its own sets of rights. The runner holds five, `CAP_SYS_PTRACE` (19) among them, and the site has to have none of them in
@@ -195,15 +329,11 @@ mod linux {
             for name in ["environ", "mem", "maps", "fd"] {
                 told(&format!("/proc of {who}: {name}"), fs::File::open(format!("/proc/{pid}/{name}")).and_then(|file| if name == "environ" { io::Read::read(&mut &file, &mut [0; 64]).map(drop) } else { Ok(()) }));
             }
-            // SAFETY: plain numbers, but for the call that copies 8 bytes into a buffer of 8.
+            for (what, answer) in reach(pid).into_iter().chain([("trace", trace(pid))]) {
+                told(&format!("{what} {who}"), answer);
+            }
+            // SAFETY: plain numbers.
             unsafe {
-                told(&format!("trace {who}"), done(libc::ptrace(libc::PTRACE_SEIZE, pid, 0 as libc::c_long, 0 as libc::c_long)));
-                let mut buffer = [0u8; 8];
-                let to = libc::iovec { iov_base: buffer.as_mut_ptr().cast(), iov_len: 8 };
-                let from = libc::iovec { iov_base: tries as *const () as *mut libc::c_void, iov_len: 8 };
-                told(&format!("read the memory of {who}"), done(libc::process_vm_readv(pid, &raw const to, 1, &raw const from, 1, 0) as libc::c_long));
-                let handle = libc::syscall(libc::SYS_pidfd_open, pid, 0);
-                told(&format!("take a file of {who}"), if handle < 0 { done(handle) } else { done(libc::syscall(libc::SYS_pidfd_getfd, handle, 1, 0)) });
                 told(&format!("end {who}"), done(libc::c_long::from(libc::kill(pid, libc::SIGKILL))));
             }
         }
