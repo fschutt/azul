@@ -3,6 +3,7 @@
 //! does that it will ask for the local network), the search, the code both screens show, the connection, and the ways it
 //! can fail, each in words and with the one thing to do about it.
 
+use azlin_qr_read::frame::Scan;
 use azul::{
     camera::CameraConfig,
     prelude::*,
@@ -15,7 +16,6 @@ use azul_review_link::view::{FailureKind, Session};
 use super::kit::{card, column, div, icon, px, row, tap, text, Cx};
 use super::Action;
 use crate::env::Platform;
-use crate::scan::Scan;
 use crate::theme as th;
 
 /// The word that names a failure in the resources (`fail-<word>-title`).
