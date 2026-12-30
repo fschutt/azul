@@ -1093,8 +1093,10 @@ fn an_account_counts_until_it_is_locked() {
         ("0a", "'1TB'", (today + 30).to_string()),
         ("0b", "'1TB'", (today - lock + 1).to_string()),
         ("0c", "'1TB'", (today - lock).to_string()),
+        // paid for without an end
+        ("0d", "'1TB'", "null".to_string()),
         // a refund that came before its payment: there is a row, and nothing is paid
-        ("0d", "null", "null".to_string()),
+        ("0e", "null", "null".to_string()),
     ] {
         db.exec(&format!(
             "insert into paid_accounts(account, rev, tier, period_until, version, handed_over, seen, pending, mac) values('{account}', 1, {tier}, {until}, 1, 0, '', '', 'm')"
@@ -1102,6 +1104,6 @@ fn an_account_counts_until_it_is_locked() {
     }
     let (sold, _) = ready(tiers::sold_in(&svc.dbs.accounts, T0)).expect("a read");
     let one = &sold.tiers["1TB"];
-    assert_eq!((one.drives, one.quota_bytes), (2, 2 * TB));
-    assert_eq!(sold.total(), 2 * TB);
+    assert_eq!((one.drives, one.quota_bytes), (3, 3 * TB));
+    assert_eq!(sold.total(), 3 * TB);
 }

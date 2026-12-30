@@ -303,8 +303,8 @@ async fn rows_or_empty<H: HttpPost>(
 const DRIVES_SQL: &str = "select tier, count(*) as n, sum(quota_bytes) as q from drives where status in ('pool', 'active', 'read_only') and deleted_at is null group by tier";
 /// The pool's ready slots per tier: drives made ahead and sold to nobody yet.
 const SLOTS_SQL: &str = "select tier, count(*) as n from drive_pool group by tier";
-/// The accounts of a storage per plan, those whose period ended after the day that is asked for.
-const ACCOUNTS_SQL: &str = "select tier, count(*) as n from paid_accounts where tier is not null and period_until > ? group by tier";
+/// The accounts of a storage per plan, those whose period ended after the day that is asked for and those that have no end.
+const ACCOUNTS_SQL: &str = "select tier, count(*) as n from paid_accounts where tier is not null and (period_until is null or period_until > ?) group by tier";
 
 /// The rows that say what is sold.
 pub(crate) struct SoldRows {
