@@ -326,6 +326,42 @@ fn a_signal_reaches_the_process_itself_and_no_other_one() {
 }
 
 #[test]
+fn a_program_that_works_alone_starts_threads_and_no_process() {
+    // as musl starts a thread; `fork` of glibc, which asks for the signal of its end; a namespace beside a thread is the business of the other filter
+    let (thread, fork) = (0x007D_0F00, 0x0120_0011);
+    for machine in [Machine::X86_64, Machine::Arm64] {
+        let filter = alone(machine);
+        let says = |name: &str, first: u64| run(&filter, machine.way(), number(machine, name), [first, 0, 0, 0, 0, 0]);
+        assert_eq!((says("clone", thread), says("clone", fork)), (OPEN, REFUSED));
+        assert_eq!(says("fchmodat", 0), NOT_THERE);
+        for name in NOT_ALONE {
+            match number_of(name, machine) {
+                Some(there) => assert_eq!(run(&filter, machine.way(), there, [0; 6]), NOT_THERE, "{name}"),
+                // ARM64 came later and has only the newer ones
+                None => assert_eq!(machine, Machine::Arm64, "{name}"),
+            }
+        }
+        // the program starts after this, and it has a disk to write
+        for name in ["execve", "openat", "pwrite64", "ioctl", "fsync", "exit_group"] {
+            assert_eq!(says(name, 0), OPEN, "{name}");
+        }
+        assert_eq!(run(&filter, 0, 0, [0; 6]), END);
+    }
+}
+
+/// The list of a job can get a newer call, for example `fchmodat2`. It has to be closed here then too.
+#[test]
+fn no_call_that_changes_what_is_written_about_a_file_is_left_open() {
+    for machine in [Machine::X86_64, Machine::Arm64] {
+        for (name, _) in list("open", Who::Job { bound: false }, machine) {
+            if ["chmod", "chown", "setxattr", "removexattr", "utime", "fork"].iter().any(|part| name.contains(part)) {
+                assert!(NOT_ALONE.contains(&name), "{name}");
+            }
+        }
+    }
+}
+
+#[test]
 fn a_sandbox_loses_what_only_its_host_needed() {
     for machine in [Machine::X86_64, Machine::Arm64] {
         let filter = last(machine);
