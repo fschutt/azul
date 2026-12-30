@@ -31,6 +31,7 @@ mod team;
 mod view;
 
 pub use bad::{BadList, List, WhyNot};
+pub(crate) use keys::keys_of_person;
 pub use keys::{NoSpaceKey, OpensWith, SpaceKeys};
 pub use new_space::{NewSpace, NoSpace};
 pub use read::{read_keys, read_person, read_space, read_team, NotRead, Remembered};
