@@ -415,6 +415,7 @@ fn sample_sync(now: u64, held: &[String]) -> Services {
         sends: runs(upload.to_string()),
         record: Seen::Known(events.iter().map(|event| serde_json::to_string(event).unwrap_or_default() + "\n").collect()),
         now: Seen::Known(now),
+        version: Seen::Known("azdrive 0.2.0".into()),
     }
 }
 
