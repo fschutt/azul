@@ -1,15 +1,22 @@
 //! A sealed key that comes is told to whoever opens it, and one that does not open to whoever may bring another. The keys, the groups and the team are
 //! real.
 
+use azlin_contract::native::Right;
 use azlin_keys::Epoch;
 use azlin_seams::{ChainSeq, Hash48};
 use azlin_teamlog::{Claim, NextGroupKey, Op};
-use azlin_wire::verbs::WrappedKey;
+use azlin_wire::values::List;
+use azlin_wire::verbs::{NewWraps, WrappedKey};
 
 use super::*;
+use crate::check::tests::bed::{Bed as Rights, ANNA};
+use crate::check::{About, Asker, Known, Places, Whether, Who, Yes};
 use crate::damaged::{Room, Whose, Word};
+use crate::dispatch::spaces::{adds::NewKeys, SpacesCmd};
 use crate::dispatch::team_log::bed::*;
 use crate::dispatch::team_log::AddsAs;
+use crate::dispatch::tests::support::CHECKS;
+use crate::dispatch::{apply_batch, By, Command, Entry};
 use crate::entries::{EntryKey, EntryRow};
 use crate::team_rows::TeamRowOf;
 use crate::testkit::FaultyRead;
@@ -193,6 +200,60 @@ fn several_keys_for_one_person_are_told_once_and_an_entry_tells_for_itself() {
     // only what is told is looked at: the entry itself is no real one
     let events = of_the_team(&bed.fx.reg, &Forgets, &[entry, names, sales], at(100), AT);
     assert_eq!(events.expect("the store answers"), []);
+}
+
+/// The whole way of an order: Alice's laptop brings Bob the key of the names, and the server that applies the entry has the event for his devices. RED
+/// when nobody looks at the keys of the team behind an order.
+#[test]
+fn whoever_brings_a_key_with_an_order_makes_the_event() {
+    let mut bed = company();
+    let account = bed.account;
+    let who = Who {
+        account,
+        member: member(ALICE),
+        device: Some(device(ALICES_LAPTOP)),
+    };
+    let names = bed.names_key();
+    let wrap = bed.wrap_of_names(ALICES_LAPTOP, &names, BOB);
+    let brings = SpacesCmd::KeysAdd(NewKeys {
+        account,
+        member: who.member,
+        device: device(ALICES_LAPTOP),
+        keys: NewWraps {
+            keys: List::new(vec![wrap]).expect("one key"),
+            damaged: List::new(Vec::new()).expect("no place"),
+        },
+    });
+    let known = Known {
+        who,
+        ..Rights::new().known(ANNA)
+    };
+    let whether = Whether {
+        asker: Asker::Known(Box::new(known)),
+        right: Right::Own,
+        about: About::Account,
+    };
+    let yes = Yes {
+        owner: Some(account),
+        space: None,
+        places: Places::default(),
+    };
+    let by = By::Asked {
+        whether: &whether,
+        yes: &yes,
+    };
+    let entry = Entry {
+        ctx: bed.fx.ctx(AT.get(), at(100).as_secs()),
+        checks: &CHECKS,
+    };
+    let order = [Command::Spaces(brings)];
+    let done = apply_batch(&mut bed.fx.reg, &entry, by, &order).expect("the store answers");
+    let [one] = done.as_slice() else {
+        panic!("one order, one answer: {done:?}");
+    };
+    let bob = KeyPeople::Person(member(BOB));
+    let told = arrived(account, KeysAt::Account { account }, bob, AT);
+    assert_eq!(one.events, [told], "{:?}", one.answer);
 }
 
 /// The key on Alice's paper is for the day on which she has lost everything. No device waits for it.
