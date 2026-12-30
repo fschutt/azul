@@ -100,6 +100,37 @@ mod on_a_mac {
         assert_eq!(system::signal_of(&child.wait().unwrap()), Some(libc::SIGKILL));
     }
 
+    /// A program of the job that goes on running has put a link in the place of a file, after `chmod -R` looked at the name and before it changes it. Here
+    /// the link is there from the beginning and is named, which `chmod` follows the same way.
+    #[test]
+    fn what_opens_the_folder_of_a_job_changes_no_file_beside_it() {
+        use std::os::unix::fs::PermissionsExt;
+        let (base, job, _own, _words) = job("cleans", "exit 0");
+        let (inside, beside, link) = (job.join(FILES).join("own"), base.join("key"), job.join(FILES).join("link"));
+        for file in [&inside, &beside] {
+            fs::write(file, "x").unwrap();
+            fs::set_permissions(file, fs::Permissions::from_mode(0o600)).unwrap();
+        }
+        std::os::unix::fs::symlink(&beside, &link).unwrap();
+        let mode = |file: &Path| fs::metadata(file).unwrap().permissions().mode() & 0o777;
+        let changed = |before: Vec<OsString>, file: &Path| {
+            let words: Vec<OsString> = before.into_iter().chain(["/bin/chmod".into(), "0644".into(), file.into()]).collect();
+            quiet(&words).unwrap()
+        };
+        let behind = || mac_profile::cleaning(&real_place(&job).unwrap());
+        assert!(changed(behind(), &inside) && mode(&inside) == 0o644);
+        assert!(!changed(behind(), &link) && mode(&beside) == 0o600);
+        // the control: without the profile it is changed
+        assert!(changed(Vec::new(), &link) && mode(&beside) == 0o644);
+        // and the whole step, with a file that has no rights and that nobody may change, in a folder that nobody may open
+        fs::set_permissions(&beside, fs::Permissions::from_mode(0o600)).unwrap();
+        fs::set_permissions(&inside, fs::Permissions::from_mode(0o000)).unwrap();
+        assert!(quiet(&["/usr/bin/chflags".into(), "uchg".into(), inside.into()]).unwrap());
+        fs::set_permissions(job.join(HOME), fs::Permissions::from_mode(0o000)).unwrap();
+        cleared(&job, &User::Person { uid: crate::native_linux::current_uid() }).unwrap();
+        assert!(!job.exists() && mode(&beside) == 0o600);
+    }
+
     #[test]
     fn a_job_writes_in_its_folders_and_cannot_move_them() {
         let script = "cd \"$1\" || exit 9\necho made > files/made || exit 8\nmv files old && exit 3\nmv home old && exit 4\nrmdir home && exit 5\nmv \"$1\" \"$1-old\" && exit 6\nexit 0";

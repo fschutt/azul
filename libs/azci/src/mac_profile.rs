@@ -152,6 +152,31 @@ pub fn words(reach: &Reach) -> Vec<OsString> {
     words
 }
 
+/// What the two programs get that open the folder of a job which ran as the person, so that it can be removed ([`cleaning`]).
+///
+/// `chflags -R` and `chmod -R` look at a name and then change it by the same name. A program of the job that goes on running puts a link there between the
+/// two, for example to `~/.ssh/id_ed25519`, and without a profile the key of the person gets the rights that were meant for a file of the job. The kernel
+/// compares a rule with where a file really lies, so behind this one the change ends in "Operation not permitted".
+static CLEANING: &str = r#"
+(allow process-exec* file-read* file-test-existence file-map-executable (literal "/usr/bin/chflags") (literal "/bin/chmod"))
+; that the folders above these and above the job are there
+(allow file-read-metadata file-test-existence (path-ancestors "/usr/bin/chflags") (path-ancestors "/bin/chmod") (path-ancestors (param "JOB")))
+; the names in the folder of the job, and of each file its flags, its rights and its list of rights. No bytes of a file are changed
+(allow file-read* file-test-existence file-write-flags file-write-mode file-write-acl (subpath (param "JOB")))
+"#;
+
+/// The text for the programs that open the folder of a job.
+fn text_of_cleaning() -> String {
+    format!("{START}{CLEANING}{LAST}")
+}
+
+/// The words before `/usr/bin/chflags` and `/bin/chmod` that open the folder of a job, for a job that ran as the person. `job` is a real path.
+pub fn cleaning(job: &Path) -> Vec<OsString> {
+    let mut named = OsString::from("JOB=");
+    named.push(job);
+    vec![PROGRAM.into(), "-D".into(), named, "-p".into(), text_of_cleaning().into()]
+}
+
 /// A command from its words.
 pub fn command(words: &[OsString]) -> Option<Command> {
     let (first, rest) = words.split_first()?;

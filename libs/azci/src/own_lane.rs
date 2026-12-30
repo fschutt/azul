@@ -798,63 +798,22 @@ pub fn remove_tree(path: &Path) -> Result<(), String> {
     gone(remove_closed(path)).map_err(|e| format!("{}: {e}", path.display()))
 }
 
-/// Removes a folder whose folders nobody may write, or that is deeper than a program may have files open or a path may be long: what lies two levels
-/// down is moved to the top until nothing does. Everything goes by handles, so a link that a program puts into the way leads nowhere.
-#[cfg(target_os = "linux")]
-fn remove_closed(path: &Path) -> std::io::Result<()> {
-    use std::os::{fd::AsRawFd, unix::fs::PermissionsExt};
-    // the folder behind the last name of the path, open for this user: the handle, and the path that means it
-    let opened = |path: &Path| -> std::io::Result<(fs::File, PathBuf)> {
-        let folder = system::place_of(path, libc::O_DIRECTORY)?;
-        let at = PathBuf::from(format!("/proc/self/fd/{}", folder.as_raw_fd()));
-        fs::set_permissions(&at, fs::Permissions::from_mode(0o700))?;
-        Ok((folder, at))
-    };
-    let names = |at: &Path| fs::read_dir(at)?.map(|entry| entry.map(|entry| entry.file_name())).collect::<std::io::Result<Vec<_>>>();
-    let (_top, top) = opened(path)?;
-    let mut number = 0u64;
-    loop {
-        let all = names(&top)?;
-        if all.is_empty() {
-            break;
-        }
-        for name in all {
-            let entry = top.join(&name);
-            if fs::remove_file(&entry).is_ok() || fs::remove_dir(&entry).is_ok() {
-                continue;
-            }
-            let (_folder, folder) = opened(&entry)?;
-            for inner in names(&folder)? {
-                let from = folder.join(&inner);
-                if fs::remove_file(&from).is_ok() || fs::remove_dir(&from).is_ok() {
-                    continue;
-                }
-                // a folder that moves is written: its way up changes
-                drop(opened(&from)?);
-                loop {
-                    number += 1;
-                    let to = top.join(format!(".azci-{}-{number}", std::process::id()));
-                    if fs::symlink_metadata(&to).is_err() {
-                        fs::rename(&from, &to)?;
-                        break;
-                    }
-                }
-            }
-            fs::remove_dir(&entry)?;
-        }
-    }
-    fs::remove_dir(path)
-}
+/// How many entries of a folder are removed before azci gives up. No checkout has so many; a program that goes on running and makes files faster than
+/// they go would hold azci for ever without this number.
+#[cfg(unix)]
+const MOST_STEPS: usize = 100_000_000;
 
-#[cfg(all(unix, not(target_os = "linux")))]
+/// Removes a folder whose folders nobody may write, or that is deeper than a program may have files open or a path may be long. Everything goes by the
+/// open folders, so a link that a program puts into the way leads nowhere.
+#[cfg(unix)]
 fn remove_closed(path: &Path) -> std::io::Result<()> {
-    use std::os::unix::fs::PermissionsExt;
-    let mut todo = vec![path.to_path_buf()];
-    while let Some(at) = todo.pop() {
-        let _ = fs::set_permissions(&at, fs::Permissions::from_mode(0o700));
-        todo.extend(fs::read_dir(&at).into_iter().flatten().flatten().filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_dir())).map(|entry| entry.path()));
+    use azlin_beneath::theirs::{Cleared, Folder};
+    let name = path.file_name().ok_or(std::io::ErrorKind::InvalidInput)?;
+    let above = path.parent().filter(|above| !above.as_os_str().is_empty()).unwrap_or(Path::new("."));
+    match Folder::open(above)?.clear(name, MOST_STEPS)? {
+        Cleared::All => Ok(()),
+        Cleared::Rest => Err(std::io::Error::other("files come faster than they are removed: a program still works in it")),
     }
-    fs::remove_dir_all(path)
 }
 
 #[cfg(not(unix))]
