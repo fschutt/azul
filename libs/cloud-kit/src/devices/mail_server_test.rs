@@ -104,7 +104,8 @@ impl Anna {
     fn lets_in(&mut self, request: &FileRequest) -> NewApp {
         let app = NewApp::draw(&mut OsEntropy).unwrap();
         self.team_changes(|inside| app.let_in(inside, &mut OsEntropy).unwrap());
-        self.orders(may_send(request.request, app.member())).unwrap();
+        self.orders(may_send(request.request, app.member()))
+            .unwrap();
         app
     }
 

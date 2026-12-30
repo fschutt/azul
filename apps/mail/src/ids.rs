@@ -214,6 +214,19 @@ pub const ACCT_DRIVE_TOKEN: AzString = AzString::from_const_str("__azmail_acct_d
 pub const AZLIN_CREATE_DRIVE: AzString = AzString::from_const_str("__azmail_azlin_create_drive");
 /// The "Code written down" button under a new drive's recovery code.
 pub const AZLIN_CODE_SAVED: AzString = AzString::from_const_str("__azmail_azlin_code_saved");
+/// An Azlin account: a drive token, or an account on Azlin servers.
+pub const SPACE_WAY: AzString = AzString::from_const_str("__azmail_space_way");
+/// An account on Azlin servers: the code of this device.
+pub const SPACE_CONNECT: AzString = AzString::from_const_str("__azmail_space_connect");
+/// The squares of the code.
+pub const SPACE_CODE: AzString = AzString::from_const_str("__azmail_space_code");
+/// The six words that both computers show.
+pub const SPACE_WORDS: AzString = AzString::from_const_str("__azmail_space_words");
+pub const SPACE_COPY: AzString = AzString::from_const_str("__azmail_space_copy");
+pub const SPACE_NEW_CODE: AzString = AzString::from_const_str("__azmail_space_new_code");
+/// The line of the other computer.
+pub const SPACE_LINE: AzString = AzString::from_const_str("__azmail_space_line");
+pub const SPACE_CONTINUE: AzString = AzString::from_const_str("__azmail_space_continue");
 /// "Send it there" and "Don't send", under the question about a server that only DNS names.
 pub const ACCT_HOSTS_SEND: AzString = AzString::from_const_str("__azmail_acct_hosts_send");
 pub const ACCT_HOSTS_KEEP: AzString = AzString::from_const_str("__azmail_acct_hosts_keep");
