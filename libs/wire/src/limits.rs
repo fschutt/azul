@@ -135,6 +135,12 @@ pub const TEAM_CHANGE_ENTRIES_MOST: u32 = 4;
 pub const FIRST_CHANGE_MOST: u64 = 128 * KIB as u64;
 /// Every other body of somebody without a credential.
 pub const STRANGER_BODY_MOST: u64 = 32 * KIB as u64;
+/// An order of the operator to a server, with its signature. Anybody can send one, so the server reads no more than this before it has checked it.
+pub const NODE_ORDER_MOST: u64 = 64 * KIB as u64;
+/// The file of such an order. It is read only behind a good order.
+pub const NODE_ORDER_FILE_MOST: u64 = 3 * MIB;
+/// The answer of a server to an order.
+pub const NODE_ANSWER_MOST: u64 = MIB;
 /// What a new device is told by the one that lets it in: at most 4,096 spaces, those that were used last first.
 pub const NOTE_MOST: u32 = 1024 * KIB;
 /// The guests' accounts that one new key of a space names.

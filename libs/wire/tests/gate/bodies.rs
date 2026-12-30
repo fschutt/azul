@@ -9,13 +9,16 @@ use azlin_wire::{
     frame::{frame, room, FRAME_PREFIX_BYTES},
     head::Header,
     ids::{HeadNumber, RecordNumber, TreeHash},
-    limits::{HEAD_MOST, LOG_ENDS_BODY_MOST, PROOF_MOST, RECORDS_BODY_MOST, REFRESH_ANSWER_MOST},
+    limits::{
+        HEAD_MOST, LOG_ENDS_BODY_MOST, NODE_ORDER_FILE_MOST, NODE_ORDER_MOST, PROOF_MOST,
+        RECORDS_BODY_MOST, REFRESH_ANSWER_MOST,
+    },
     question::{Answer, Ask, Question},
     refuse::{
         Conflict, Forbidden, HowEnded, LogNames, Lost, Missing, NotFound, ObjectNames, ProofSent,
         Refusal, Revoked, WhatRevoked, WhyForbidden,
     },
-    values::{List, Seconds, Setting, Switch, TreeRows},
+    values::{List, OrderFileLength, OrderLength, Seconds, Setting, Switch, TreeRows},
     verbs::*,
 };
 
@@ -409,6 +412,30 @@ fn a_record_is_the_same_whoever_signed_it() {
     ] {
         assert!(!first.says_the_same(&other), "{other:?}");
     }
+}
+
+/// Anybody can bring an order, so the header says where it ends and the file begins, and no header can say a longer order than 64 KiB. A server that
+/// reads the order first knows so how much that is.
+#[test]
+fn an_order_ends_where_its_file_begins() {
+    let body = |order, file| {
+        let (order, file) = (OrderLength::new(order), OrderFileLength::new(file));
+        let what = OrderAsk::CarryOut {
+            order: order?,
+            file: file?,
+        };
+        let desk = OrderDesk::Store;
+        Some(Ask::body(&NodeOrder { desk, what }))
+    };
+    assert_eq!(body(4000, 300), Some(BodyLength::Exactly(4300)));
+    assert_eq!(body(4000, 0), Some(BodyLength::Exactly(4000)));
+    assert_eq!(
+        body(NODE_ORDER_MOST, NODE_ORDER_FILE_MOST),
+        Some(BodyLength::Exactly(NODE_ORDER_MOST + NODE_ORDER_FILE_MOST))
+    );
+    assert_eq!(body(0, 300), None, "a file without an order");
+    assert_eq!(body(NODE_ORDER_MOST + 1, 0), None);
+    assert_eq!(body(4000, NODE_ORDER_FILE_MOST + 1), None);
 }
 
 /// The bytes for a pack start behind the header, so the two are never mixed up: the prefix says where the header ends.

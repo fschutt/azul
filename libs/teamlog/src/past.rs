@@ -28,7 +28,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use azlin_policy::{clamp, effective, Policy, PolicyPatch};
-use azlin_seams::{ChainSeq, DeviceId, GroupId, MemberId, Stamp};
+use azlin_seams::{ChainSeq, DeviceId, GroupId, MemberId, MemberKind, Stamp};
 
 use crate::apply::Actor;
 use crate::devices::{DeviceState, PublicKeys};
@@ -39,7 +39,7 @@ use crate::groups::{GroupFacts, Groups, MemberFacts, Until};
 use crate::member_keys::MemberKeys;
 use crate::members::MemberState;
 use crate::ops::{GroupKind, Op};
-use crate::roles::Role;
+use crate::roles::{is_admin_class, Role};
 use crate::settle::settled_to;
 use crate::state::TeamState;
 use crate::waiting::Waiting;
@@ -804,6 +804,26 @@ impl<'a> Then<'a> {
             .member(id)
             .and_then(|member| member.app.as_ref()?.expires_at);
         joined && ends.is_none_or(|ends| now < ends)
+    }
+
+    /// How many people were an active owner or admin at `now`. An app is none, whatever it may do.
+    ///
+    /// Example: the rule of a company asks for two admins, and one of its two leaves on Friday. On Saturday the
+    /// answer is one, and what needs an admin then needs only the one who is there.
+    ///
+    /// Implements planning/architecture.md section 5.10 (row `admin_quorum`).
+    ///
+    /// Caller: `azlin_spaces::AccountView::admins`.
+    pub fn admins(&self, now: Stamp) -> usize {
+        let people = self
+            .state
+            .members()
+            .filter(|member| member.kind == MemberKind::Person);
+        let is_an_admin = |id: &MemberId| {
+            let then = self.member_at(id, now);
+            self.is_active(id, now) && then.is_some_and(|then| is_admin_class(then.role))
+        };
+        people.filter(|member| is_an_admin(&member.id)).count()
     }
 
     /// The device; `None` when the log did not have it yet.

@@ -46,6 +46,7 @@ use rusqlite::{params, Connection, OptionalExtension, ToSql};
 use super::db::MetaError;
 
 pub mod checks;
+pub mod deletions;
 mod erase;
 pub mod issue;
 pub mod look;
