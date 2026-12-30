@@ -58,6 +58,22 @@ fn a_folder_is_a_parameter_and_never_a_rule() {
     assert_eq!(command(&words).unwrap().get_program(), std::ffi::OsStr::new(PROGRAM));
 }
 
+/// `chflags` and `chmod` go through the folder of a job that ran as the person.
+#[test]
+fn the_programs_that_open_the_folder_of_a_job_change_rights_there_and_no_more() {
+    let odd = "/private/x\")(allow default)(\"";
+    let words = cleaning(Path::new(odd));
+    let text = words.last().and_then(|word| word.to_str()).unwrap();
+    assert!(words.contains(&OsString::from(format!("JOB={odd}"))) && !text.contains("allow default"));
+    assert_eq!(checked(text), Ok(()));
+    assert_eq!(open_as_a_whole(text), ["mach-bootstrap"]);
+    let own = CLEANING.lines().filter(|line| !line.starts_with(';'));
+    let writes: Vec<&str> = own.clone().filter(|line| line.contains("file-write")).collect();
+    assert_eq!(writes, [r#"(allow file-read* file-test-existence file-write-flags file-write-mode file-write-acl (subpath (param "JOB")))"#]);
+    assert!(own.clone().all(|line| !line.contains("process-fork") && !line.contains("network") && !line.contains("mach-lookup")));
+    assert!(text.ends_with(LAST));
+}
+
 #[test]
 fn what_azci_puts_there_is_closed_after_the_folder_of_the_job_is_opened() {
     let rules = rules(Net::Door(1));

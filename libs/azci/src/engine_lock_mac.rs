@@ -55,6 +55,8 @@ fn profile(program: &Path, reach: &Reach) -> Result<(String, Vec<(String, PathBu
     text.push_str("(allow process-exec* file-read* file-test-existence file-map-executable (literal (param \"PROGRAM\")))\n");
     text.push_str("(allow file-read-metadata file-test-existence (path-ancestors (param \"PROGRAM\")))\n");
     let bounds = reach.bounds()?;
+    // these come after all folders: the last rule that fits counts, and one of the folders can lie in another one
+    let mut stay = String::new();
     // The path that is compared with the kept places is the one that the rule names, links followed. macOS compares the rule with where a file really
     // lies when the engine opens it, so a link that somebody puts at the path afterwards leads out of the rule.
     let mut place = |path: &Path, to: To, by: By| -> Result<(), String> {
@@ -71,7 +73,7 @@ fn profile(program: &Path, reach: &Reach) -> Result<(String, Vec<(String, PathBu
             To::Read | To::Connect => {}
             // the folder itself keeps its place. Without this rule an engine gives `home` another name and makes a link to ~/Documents there, and the
             // engine of the next step gets the rule for ~/Documents
-            To::Write => text.push_str(&format!("(deny file-write-unlink (literal (param \"{name}\")))\n")),
+            To::Write => stay.push_str(&format!("(deny file-write-unlink (literal (param \"{name}\")))\n")),
         }
         text.push_str(&format!("(allow file-read-metadata file-test-existence (path-ancestors (param \"{name}\")))\n"));
         named.push((name, real));
@@ -105,6 +107,7 @@ fn profile(program: &Path, reach: &Reach) -> Result<(String, Vec<(String, PathBu
             text.push_str("(allow network-outbound (remote udp \"*:53\") (literal \"/private/var/run/mDNSResponder\"))\n");
         }
     }
+    text.push_str(&stay);
     text.push_str("(deny process-fork)\n(deny file-write-setugid)\n");
     Ok((text, named))
 }

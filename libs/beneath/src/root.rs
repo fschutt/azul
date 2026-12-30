@@ -1882,10 +1882,18 @@ pub(crate) mod sys {
         let c = cstr(name)?;
         // SAFETY: two open descriptors, a valid C string and a plain flag.
         cvt(unsafe { libc::fclonefileat(from.as_raw_fd(), dir.as_raw_fd(), c.as_ptr(), 0) })?;
-        let made = open_read(dir, name)?;
-        // SAFETY: an open descriptor and a plain number.
-        cvt(unsafe { libc::fchflags(made.as_raw_fd(), 0) })?;
-        Ok(())
+        let done = open_read(dir, name).and_then(|made| {
+            // SAFETY: an open descriptor and a plain number.
+            cvt(unsafe { libc::fchflags(made.as_raw_fd(), 0) })
+        });
+        match done {
+            Ok(_) => Ok(()),
+            Err(error) => {
+                // half a copy does not stay. The first error says why; one with the flag "nobody may change it" stays after all
+                drop(unlinkat(dir, name, false));
+                Err(error)
+            }
+        }
     }
 
     #[cfg(not(any(target_os = "macos", target_os = "ios")))]

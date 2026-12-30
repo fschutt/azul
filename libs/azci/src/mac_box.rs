@@ -735,9 +735,15 @@ fn cleared(job: &Path, user: &User) -> Result<(), String> {
     if fs::symlink_metadata(job).is_err() {
         return Ok(());
     }
+    // A program that has left the sight of azci can go on running and change the names in the folder. As the job user it reaches no more with that than
+    // before. For a job that ran as the person the two programs below have the rights of the person, so they get a sandbox of their own.
+    let before = match user {
+        User::Separate(_) => user.words(),
+        User::Person { .. } => mac_profile::cleaning(&real_place(job)?),
+    };
     // files that nobody may remove: a job can set that on its own files
     let open = |program: &str, words: &[&str]| -> Result<(), String> {
-        let mut words: Vec<OsString> = user.words().into_iter().chain([program.into()]).chain(words.iter().map(Into::into)).collect();
+        let mut words: Vec<OsString> = before.iter().cloned().chain([program.into()]).chain(words.iter().map(Into::into)).collect();
         words.push(job.into());
         // not all of them belong to this user, so it reports an error also when all went well: what stays is found below
         quiet(&words).map(drop)
@@ -749,9 +755,16 @@ fn cleared(job: &Path, user: &User) -> Result<(), String> {
     open("/usr/bin/chflags", &["-R", "-P", "nouchg,nouappnd"])?;
     match user {
         User::Separate(_) => open("/bin/rm", &["-rf"])?,
+        // the step below goes by the open folders and through no link
         User::Person { .. } => {}
     }
     crate::own_lane::remove_tree(job)
+}
+
+/// Where the folder of a job really lies. Links are followed in the folders above it, which belong to azci, and not at its own name.
+fn real_place(job: &Path) -> Result<PathBuf, String> {
+    let (Some(above), Some(name)) = (job.parent(), job.file_name()) else { return Err(format!("{} is no folder of a job", job.display())) };
+    Ok(above.canonicalize().map_err(|e| fsio::io_error(above, &e))?.join(name))
 }
 
 /// How long a program of the system may take that goes through all files of a job, for example `chmod -R`.

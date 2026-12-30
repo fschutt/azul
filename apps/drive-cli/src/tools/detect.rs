@@ -80,15 +80,6 @@ static ENGINES: &[Engine] = &[
         placeholder: Some(("DATABASE", "the database to back up; USER and the password file are those of a user who may read it")),
     },
     Engine {
-        name: "sqlite",
-        tools: &["sqlite3"],
-        services: &[],
-        images: &[],
-        port: None,
-        backup: "backup db sqlite FILE",
-        placeholder: Some(("FILE", "the absolute path of the database file (azdrive backup detect --scan DIR finds them)")),
-    },
-    Engine {
         name: "mongodb",
         tools: &["mongodump"],
         services: &["mongod", "mongodb"],
@@ -522,6 +513,8 @@ pub fn run(cx: &mut Ctx<'_, '_>) -> Result<(), Failure> {
         for (file, (job, set)) in sqlite_files.iter().zip(sqlite_names(&sqlite_files)) {
             text.push_str(&sqlite_lines(&file.to_string_lossy(), &job, &set, cx.parts.platform.account));
         }
+    } else {
+        text.push_str("\nA SQLite file needs no tool. azdrive backup detect --scan DIR finds the files below a folder\n");
     }
     for note in &notes {
         text.push_str(&format!("\nnote: {note}\n"));
