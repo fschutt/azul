@@ -29,7 +29,7 @@ use azlin_wire::question::Ask as _;
 use azlin_wire::values::Setting;
 use azlin_wire::verbs::{KeysOf, SpaceKeyGet};
 
-use cluster::{is_no, Asks, Clock, Group};
+use cluster::{is_no, Asks, Became, Clock, Group};
 
 /// Who lets Anna's new laptop in. None of them can do it at once.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -320,7 +320,7 @@ fn a_leader_starts_again_with_a_wrong_clock() -> Result<(), Fault> {
         let held = match clock {
             Clock::Ahead(_) => matches!(how, How::Held(Held::OwnClock(_))),
             Clock::AheadAndSure(_) => matches!(how, How::SlowedByVoters(_)),
-            Clock::Right => false,
+            Clock::Right | Clock::AheadAndAlone(_) | Clock::BehindAndAlone(_) => false,
         };
         check("the leader is held back", held)?;
         story.is_before_the_end(Span::secs(1))?;
@@ -430,6 +430,89 @@ fn a_server_whose_clock_is_ahead_gives_no_key() -> Result<(), Fault> {
             .nobody_opens(&format!("{through:?}: both started again"), &story.asks)?;
     }
     Ok(())
+}
+
+// ---- without signed time ----
+
+/// Somebody owns the line of all servers. He lets no signed answer through and answers the questions for the unsigned time himself: he says that
+/// it is two days later. The programs start again and believe him, because nobody tells them otherwise. People go on working, and no wait ends.
+#[test]
+fn without_signed_time_no_wait_ends() -> Result<(), Fault> {
+    let mut story = Story::of(Through::Paper, 3, 4_080)?;
+    story.passes(Span::hours(1))?;
+    for server in 1..=3 {
+        let clock = Clock::AheadAndAlone(order::PAPER);
+        story.group.sets_clock(server, clock)?;
+    }
+    for server in 1..=3 {
+        story.group.starts_again(server)?;
+    }
+    let agreed = story.group.stamp()?.agreed;
+    check(
+        "nobody can say that this time has passed",
+        matches!(agreed, Passed::Unknown { .. }),
+    )?;
+    story.stays_shut("all clocks say that the 48 hours are over")?;
+
+    for server in 1..=3 {
+        story.group.sets_clock(server, Clock::Right)?;
+    }
+    story.stays_shut("the signed time is back")?;
+    story.is_before_the_end(Span::secs(1))?;
+    story.stays_shut("one second is left")?;
+    // The log is an hour ahead since then. The wait ends when the right clocks have come that far too: late, and not early.
+    story.passes(Span::hours(1))?;
+    story.passes(Span::secs(1))?;
+    story.opens("the clocks say so too")
+}
+
+/// The other way round: he holds the clocks back, and the time of the log stands still for two days. Only then the thief shows Anna's paper. An
+/// order with the time of the day before yesterday has no 48 hours left as soon as somebody writes the right time again, and nobody would have had
+/// the time to say no. So no such wait begins while the time in the log is not the time of the signed clocks, or it counts from then on.
+#[test]
+fn a_wait_that_begins_without_signed_time_is_no_shorter() -> Result<(), Fault> {
+    let (mut account, people) = team(AnnaIs::OneOfTwoOwners, Has::OnlyALaptop, 4_081)?;
+    let mut group = Group::of(3, &account)?;
+    let old = account.now();
+    account.passes(order::PAPER)?;
+    group.passes(order::PAPER);
+    for server in 1..=3 {
+        group.sets_clock(server, Clock::BehindAndAlone(order::PAPER))?;
+    }
+    for server in 1..=3 {
+        group.starts_again(server)?;
+    }
+
+    let laptop = Device::draw(people.anna.id, account.dice())?;
+    let paper = people.anna.paper.typed()?;
+    let lets_in = Draft::new(&paper, add(&laptop)).signed_at(old);
+    account.takes("the paper", lets_in)?;
+    let asks = Asks::of(account.number(), &laptop, account.dice())?;
+    let mut became = group.is_sent(&account)?;
+    group.nobody_opens("without signed time", &asks)?;
+    for server in 1..=3 {
+        group.sets_clock(server, Clock::Right)?;
+    }
+    // The leader still writes the old time: what it writes runs no faster than its steady clock. All clocks agree that this time has passed, and
+    // that alone does not say how long ago. The next leader writes the right time at once.
+    if let Became::Refused(_) = became {
+        became = group.is_sent(&account)?;
+    }
+    group.nobody_opens("the same leader", &asks)?;
+    group.leads(2)?;
+    match became {
+        Became::Taken => {}
+        Became::Refused(_) => group.hears(&account)?,
+    }
+
+    group.regular_work()?;
+    group.nobody_opens("the signed time is back", &asks)?;
+    group.passes(Span::secs(order::PAPER.as_secs() - 1));
+    group.regular_work()?;
+    group.nobody_opens("one second is left", &asks)?;
+    group.passes(Span::secs(1));
+    group.regular_work()?;
+    group.everybody_opens("48 hours after the paper", &asks)
 }
 
 // ---- a wait that ends with a no ----

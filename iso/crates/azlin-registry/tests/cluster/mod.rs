@@ -92,12 +92,51 @@ pub enum Clock {
     /// It is ahead by so much, and so is the signed time that this server gets. Example: somebody owns the line of the server and the keys of
     /// the time servers. Then the server is sure that its clock is right.
     AheadAndSure(Span),
+    /// It is ahead by so much, and no signed time comes through. Example: somebody owns the line of the server. He holds the signed answers back,
+    /// and answers the questions for the unsigned time himself.
+    AheadAndAlone(Span),
+    /// The same, and it is behind by so much.
+    BehindAndAlone(Span),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Runs {
     Yes,
     No,
+}
+
+/// The time in an order, as the leader wrote it.
+#[derive(Clone, Copy, Debug)]
+struct Written {
+    time: LeaderTime,
+    /// Whether most servers said, by clocks that fit the signed time, that this time has passed. [`context`] hands it over with the time.
+    agreed: Passed,
+}
+
+impl Written {
+    const fn by(stamp: &Stamp) -> Written {
+        Written {
+            time: stamp.time,
+            agreed: stamp.agreed,
+        }
+    }
+
+    /// The time that an order of the story had before the servers of this group knew it.
+    const fn long_ago(time: LeaderTime) -> Written {
+        Written {
+            time,
+            agreed: Passed::Yes,
+        }
+    }
+}
+
+/// What became of the entries that somebody sent.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Became {
+    /// They are in the log.
+    Taken,
+    /// The servers do not take them now.
+    Refused(NotAdded),
 }
 
 struct Server {
@@ -125,24 +164,30 @@ const fn new_memory() -> RecentTeams {
 
 impl Server {
     fn wall(&self, truth: u64) -> WallTime {
-        let ahead = match self.clock {
-            Clock::Right => 0,
-            Clock::Ahead(by) | Clock::AheadAndSure(by) => millis(by),
+        let shows = match self.clock {
+            Clock::Right => truth,
+            Clock::Ahead(by) | Clock::AheadAndSure(by) | Clock::AheadAndAlone(by) => {
+                truth.saturating_add(millis(by))
+            }
+            Clock::BehindAndAlone(by) => truth.saturating_sub(millis(by)),
         };
-        WallTime::from_millis(Millis::new(truth.saturating_add(ahead)))
+        WallTime::from_millis(Millis::new(shows))
     }
 
     fn steady(&self, truth: u64) -> SteadyTime {
         SteadyTime::after_start(Millis::new(truth.saturating_sub(self.started)))
     }
 
-    /// Three time servers of three operators have just answered.
+    /// Three time servers of three operators have just answered, or none of them.
     fn signed_time(&self, truth: u64) -> SourceCheck {
+        let now = self.steady(truth);
         let says = match self.clock {
             Clock::Right | Clock::Ahead(_) => truth,
             Clock::AheadAndSure(by) => truth.saturating_add(millis(by)),
+            Clock::AheadAndAlone(_) | Clock::BehindAndAlone(_) => {
+                return assess_sources(&[], now, TimeRules::PLAN.sources())
+            }
         };
-        let now = self.steady(truth);
         let answers = [1, 2, 3].map(|number| SourceReading {
             source: SourceId::new(number),
             kind: SourceKind::Roughtime,
@@ -165,15 +210,15 @@ impl Server {
     /// Applies the orders that are not in its rows yet, and gives the answer to the last one.
     fn reads(
         &mut self,
-        log: &[(LeaderTime, Command)],
+        log: &[(Written, Command)],
         signatures: &SetVerifier,
         passkeys: &PasskeyParty,
     ) -> Result<Option<Answer>, Fault> {
         let mut last = None;
-        for (number, (time, order)) in log.iter().enumerate().skip(self.read) {
+        for (number, (written, order)) in log.iter().enumerate().skip(self.read) {
             let checks = checks_with(&self.teams, signatures, passkeys);
             let entry = Entry {
-                ctx: context(number + 1, *time)?,
+                ctx: context(number + 1, *written)?,
                 checks: &checks,
             };
             let asked = asked_for(order);
@@ -262,7 +307,9 @@ fn asked_for(order: &Command) -> Option<(Whether, Yes)> {
     Some((whether, yes))
 }
 
-fn context(number: usize, time: LeaderTime) -> Result<ApplyCtx, Fault> {
+/// What a server knows about an order beside the order itself.
+fn context(number: usize, written: Written) -> Result<ApplyCtx, Fault> {
+    let Written { time, agreed: _ } = written;
     let number = u64::try_from(number).map_err(Fault::at("the number of an order"))?;
     Ok(ApplyCtx::new(
         MetaGroupId::FIRST,
@@ -458,7 +505,7 @@ pub struct Group {
     /// The time in milliseconds since 1970, whatever the clocks show.
     truth: u64,
     /// The orders, each with the time that its leader wrote into it.
-    log: Vec<(LeaderTime, Command)>,
+    log: Vec<(Written, Command)>,
     /// The latest time in the log.
     last: LeaderTime,
     /// The team log as somebody reads it who makes a change: he has to know for whom to wrap a key.
@@ -506,7 +553,10 @@ impl Group {
         };
         // One server applies the story, each entry at the time that it has there. The others get the same rows.
         while let Some((entries, at)) = group.next_change(account) {
-            group.adds(&entries, at)?;
+            match group.adds(&entries, Written::long_ago(at))? {
+                Became::Taken => {}
+                Became::Refused(why) => return Err(refused(&entries, &why)),
+            }
         }
         let first = group
             .servers
@@ -647,12 +697,12 @@ impl Group {
     /// # Errors
     ///
     /// Not more than half of the servers run, or two of them have come to different rows.
-    fn commits(&mut self, time: LeaderTime, order: Command) -> Result<Answer, Fault> {
+    fn commits(&mut self, written: Written, order: Command) -> Result<Answer, Fault> {
         if self.running().count() <= self.servers.len() / 2 {
             return Err(Fault::new("no more than half of the servers run"));
         }
-        self.log.push((time, order));
-        self.last = time;
+        self.log.push((written, order));
+        self.last = written.time;
         let mut first: Option<(Option<Answer>, [u8; 32])> = None;
         for server in &mut self.servers {
             if server.runs == Runs::No {
@@ -673,11 +723,11 @@ impl Group {
 
     /// The regular work: what is due by now counts. It says where the leader had the time from.
     pub fn regular_work(&mut self) -> Result<How, Fault> {
-        let Stamp { time, how, .. } = self.stamp()?;
+        let stamp = self.stamp()?;
         let order = Command::Tick(TickCmd {
             limit: PageLimit::MAX,
         });
-        let Answer::Tick(done) = self.commits(time, order)? else {
+        let Answer::Tick(done) = self.commits(Written::by(&stamp), order)? else {
             return Err(Fault::new("the regular work has another answer"));
         };
         let teams = done.teams.map_err(Fault::at("the lists of people"))?;
@@ -687,16 +737,28 @@ impl Group {
         )?;
         done.begins
             .map_err(Fault::at("the devices that nobody let in"))?;
-        Ok(how)
+        Ok(stamp.how)
     }
 
-    /// The servers get the entries of the story that they do not have yet.
+    /// The servers get the entries of the story that they do not have yet, and take all of them.
     pub fn hears(&mut self, account: &Account) -> Result<(), Fault> {
         while let Some((entries, _)) = self.next_change(account) {
-            let at = self.stamp()?.time;
-            self.adds(&entries, at)?;
+            let written = Written::by(&self.stamp()?);
+            match self.adds(&entries, written)? {
+                Became::Taken => {}
+                Became::Refused(why) => return Err(refused(&entries, &why)),
+            }
         }
         Ok(())
+    }
+
+    /// The servers get the next entries of the story, and may refuse them. Then the same entries can be sent again later.
+    pub fn is_sent(&mut self, account: &Account) -> Result<Became, Fault> {
+        let (entries, _) = self
+            .next_change(account)
+            .ok_or_else(|| Fault::new("the story has no new entry"))?;
+        let written = Written::by(&self.stamp()?);
+        self.adds(&entries, written)
     }
 
     /// Somebody sends the next entries of the story, and with them a key that is wrapped to this device. Why the servers do not take it.
@@ -708,7 +770,8 @@ impl Group {
         let (entries, _) = self
             .next_change(account)
             .ok_or_else(|| Fault::new("the story has no new entry"))?;
-        let at = self.stamp()?.time;
+        let written = Written::by(&self.stamp()?);
+        let at = written.time;
         let after = self.team_after(&entries, at)?;
         let mut keys = self.seals.keys_with(&entries, &after, at)?;
         let member = after
@@ -724,7 +787,7 @@ impl Group {
             },
             &Receiver::holding(&device.keys.public),
         )?);
-        match self.commits(at, append(self.account, &entries, keys)?)? {
+        match self.commits(written, append(self.account, &entries, keys)?)? {
             Answer::TeamLog(TeamLogReply::Refused(why)) => Ok(why),
             other => Err(Fault(format!(
                 "a key for a device that waits was taken: {other:?}"
@@ -732,11 +795,13 @@ impl Group {
         }
     }
 
-    fn adds(&mut self, entries: &[RawEntry], at: LeaderTime) -> Result<(), Fault> {
+    fn adds(&mut self, entries: &[RawEntry], written: Written) -> Result<Became, Fault> {
+        let at = written.time;
         let after = self.team_after(entries, at)?;
         let keys = self.seals.keys_with(entries, &after, at)?;
-        match self.commits(at, append(self.account, entries, keys)?)? {
+        match self.commits(written, append(self.account, entries, keys)?)? {
             Answer::TeamLog(TeamLogReply::Added(_)) => {}
+            Answer::TeamLog(TeamLogReply::Refused(why)) => return Ok(Became::Refused(why)),
             other => {
                 let first = entries.first().map(|entry| entry.op.name());
                 return Err(Fault(format!("the servers refuse {first:?}: {other:?}")));
@@ -744,7 +809,7 @@ impl Group {
         }
         self.team = after;
         self.sent += entries.len();
-        Ok(())
+        Ok(Became::Taken)
     }
 
     fn team_after(&self, entries: &[RawEntry], at: LeaderTime) -> Result<TeamState, Fault> {
@@ -943,8 +1008,9 @@ impl Group {
             attestation: None,
         };
         // As if this server led and nobody held its clock.
-        let ctx = context(self.log.len() + 1, server.wall(self.truth).whole_secs())?;
-        let applied = apply_refresh(&server.rows, &ctx, &cmd)
+        let now = Written::long_ago(server.wall(self.truth).whole_secs());
+        let ctx = context(self.log.len() + 1, now)?;
+        let applied = apply_refresh(&server.rows, &server.teams, &ctx, &cmd)
             .map_err(Fault::at("asking for a credential"))?;
         Ok(applied.reply)
     }
@@ -1013,6 +1079,11 @@ impl Group {
         };
         self.running().map(say).collect()
     }
+}
+
+fn refused(entries: &[RawEntry], why: &NotAdded) -> Fault {
+    let first = entries.first().map(|entry| entry.op.name());
+    Fault(format!("the servers refuse {first:?}: {why:?}"))
 }
 
 fn voters_of(voters: &[VoterId]) -> Result<VoterClocks, Fault> {
