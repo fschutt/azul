@@ -18,7 +18,7 @@ use azlin_client::first::Event;
 use crate::{
     add_flow,
     paper::{paper_pdf, print_copy, save_private, Saved},
-    storage_page::{paper, StorageEvent, StoragePage, Then},
+    storage_page::{paper, Found, StorageEvent, StoragePage, Then},
     ui_add_drive::everywhere,
     with_state, DriveState, Popup,
 };
@@ -26,6 +26,7 @@ use crate::{
 pub(crate) const PAGE: AzString = AzString::from_const_str("__azdrive_storage_account");
 pub(crate) const NEW: AzString = AzString::from_const_str("__azdrive_storage_new");
 pub(crate) const JOIN: AzString = AzString::from_const_str("__azdrive_storage_join");
+pub(crate) const AGAIN: AzString = AzString::from_const_str("__azdrive_storage_again");
 pub(crate) const PRINT: AzString = AzString::from_const_str("__azdrive_storage_print");
 pub(crate) const SAVE: AzString = AzString::from_const_str("__azdrive_storage_save");
 pub(crate) const OPEN: AzString = AzString::from_const_str("__azdrive_storage_open");
@@ -97,13 +98,18 @@ pub(crate) fn page(p: &StoragePage, app: &RefAny) -> Dom {
     let busy = p.busy.then_some("azdrive-add-wait-step");
     let mut lines = match &p.then {
         Then::Picking => vec![crate::ui_storage_pick::page(&p.picker, app, on_pick)],
-        Then::Ask => vec![
-            words(p.drive_name(), "font-weight: bold; margin-top: 8px;"),
-            foot(vec![
+        Then::Ask => {
+            let is_here = matches!(p.found, Found::Account(_));
+            let new = if is_here { ButtonType::Default } else { ButtonType::Primary };
+            let mut buttons = vec![
                 button(app, "azdrive-storage-have-account", ButtonType::Default, Does::Page(StorageEvent::Join), busy).with_id(JOIN),
-                button(app, "azdrive-storage-new-account", ButtonType::Primary, Does::Page(StorageEvent::NewAccount), busy).with_id(NEW),
-            ]),
-        ],
+                button(app, "azdrive-storage-new-account", new, Does::Page(StorageEvent::NewAccount), busy).with_id(NEW),
+            ];
+            if is_here {
+                buttons.push(button(app, "azdrive-storage-again-drives", ButtonType::Primary, Does::Page(StorageEvent::Again), busy).with_id(AGAIN));
+            }
+            vec![words(p.drive_name(), "font-weight: bold; margin-top: 8px;"), foot(buttons)]
+        }
         Then::Paper { kept, .. } => {
             let first = busy.or((!kept).then_some("azdrive-storage-paper-first"));
             vec![
