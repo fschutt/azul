@@ -1,0 +1,15 @@
+# row: C1
+# why: the days in the control row of an account count for a file that its space still keeps
+# killers: azinit:s3d::native::given_up::tests::only_what_was_given_up_leaves_the_bucket_of_an_account
+# replay: iso/scripts/mutants.sh --patch iso/mutants/days-of-the-bucket-take-hidden.patch   (apply: git apply from the repository root; undo: git apply -R)
+--- a/iso/crates/azinit/src/s3d/repair.rs
++++ b/iso/crates/azinit/src/s3d/repair.rs
+@@ -780,7 +780,7 @@
+     }
+     let mut cut = RetentionCutoffs::default();
+     let of_s3 = |name: &str| Bucket::parse(name).is_none();
+-    for (name, window) in buckets.iter().filter(|(name, _)| of_s3(name)) {
++    for (name, window) in buckets.iter().filter(|(name, _)| of_s3(name) || !name.is_empty()) {
+         // a dev build's window is its own choice: it stands where the row's window is none
+         match dev_window.or(*window) {
+             Some(span) => cut.purge.push((name.clone(), trash.over_before(t, span))),
