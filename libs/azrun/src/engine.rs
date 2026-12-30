@@ -37,8 +37,8 @@ use crate::{
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Engine {
     /// Wasmer: `program` is the engine, `tools` the folder with the packages of the tools store (one file for each digest of
-    /// `[run].runtime`, named by the hexadecimal digits), `compiler` is `cranelift`, `llvm` or `singlepass`.
-    Wasmer { program: PathBuf, tools: PathBuf, compiler: String, cache: PathBuf, landlock: Landlock },
+    /// `[run].runtime`, named by the hexadecimal digits). It compiles with Cranelift.
+    Wasmer { program: PathBuf, tools: PathBuf, cache: PathBuf, landlock: Landlock },
     /// A program of this machine, without a sandbox.
     Direct,
 }
@@ -135,9 +135,9 @@ pub(crate) fn clear_code(run_dir: &Path) -> io::Result<()> {
     }
 }
 
-/// The first words of a line: the engine, how it compiles, its rules for connections, and what the program needs of it.
-fn first_words(program: &Path, compiler: &str, rules: &str, needs: Needs) -> Result<Vec<String>, NoLine> {
-    let mut argv = vec![program.display().to_string(), "run".to_string(), format!("--{compiler}"), "--offline".to_string(), format!("--net={rules}")];
+/// The first words of a line: the engine, its compiler Cranelift, its rules for connections, and what the program needs of it.
+fn first_words(program: &Path, rules: &str, needs: Needs) -> Result<Vec<String>, NoLine> {
+    let mut argv = vec![program.display().to_string(), "run".to_string(), "--cranelift".to_string(), "--offline".to_string(), format!("--net={rules}")];
     match needs {
         Needs::Nothing => {}
         Needs::Napi if NO_NAPI => return Err("the tool node needs a part that the engine has on x86-64 only: take the tool node-quickjs on this server".into()),
@@ -149,10 +149,10 @@ fn first_words(program: &Path, compiler: &str, rules: &str, needs: Needs) -> Res
 /// The line of the process that compiles the package of `plan` into the folder for all sites, and that folder: its program says its version, and
 /// nothing of the site is there but the name of the program. `None` for an app that brings its program itself, and for one without an engine.
 pub(crate) fn compile_line(engine: &Engine, plan: &Plan) -> Option<(Line, PathBuf)> {
-    let (Engine::Wasmer { program, tools, compiler, cache, .. }, Program::Package { sha256, .. }) = (engine, &plan.run.program) else { return None };
+    let (Engine::Wasmer { program, tools, cache, .. }, Program::Package { sha256, .. }) = (engine, &plan.run.program) else { return None };
     let name = plan.run.command.first().filter(|name| name.starts_with(|first: char| first.is_ascii_alphanumeric()) && name.bytes().all(|byte| byte.is_ascii_alphanumeric() || b"-_.".contains(&byte)))?;
     let (store, package) = (compiled::store(cache), package_file(tools, sha256));
-    let mut argv = first_words(program, compiler, &ways::rules(None, &[]), plan.run.program.needs()).ok()?;
+    let mut argv = first_words(program, &ways::rules(None, &[]), plan.run.program.needs()).ok()?;
     argv.extend([package.display().to_string(), "--entrypoint".to_string(), name.clone(), "--".to_string(), "--version".to_string()]);
     let mut env = base_env(&store);
     env.push(("WASMER_CACHE_DIR".to_string(), store.display().to_string()));
@@ -268,8 +268,8 @@ pub fn line(engine: &Engine, plan: &Plan, mounts: &[MountPath], secrets_dir: &Pa
             env.extend(hidden);
             Ok(Line { argv: words, env, cwd: Some(plan.tree.clone()), panic_tag: None, walls: None })
         }
-        Engine::Wasmer { program, tools, compiler, cache, .. } => {
-            let mut argv = first_words(program, compiler, &ways::rules(listens, &ways::doors(plan)), plan.run.program.needs())?;
+        Engine::Wasmer { program, tools, cache, .. } => {
+            let mut argv = first_words(program, &ways::rules(listens, &ways::doors(plan)), plan.run.program.needs())?;
             for mount in mounts {
                 argv.push("--volume".to_string());
                 argv.push(format!("{}:{}", mount.host.display(), mount.guest));

@@ -12,6 +12,9 @@ account published new versions of all three inside a 23-minute window. The only
 change was one line of Cargo.toml pulling in `proc-macro1`. Exposure was 86–107
 minutes. A name-keyed allowlist says yes to every one of those releases.
 
+No lock may hold a crate that deny.toml refuses by name ([bans] deny). That is looked at in every run, whatever --check says: it reads two
+files, and cargo-deny only reports in rust.yml.
+
 Four checks, in increasing cost:
 
   --check vendor    every vendored file matches the registry's published
@@ -115,6 +118,30 @@ def merge_locks(paths: list[Path]) -> list[dict]:
             if key not in seen:
                 seen.add(key)
                 out.append(p)
+    return out
+
+
+DENY_FILE = sc.ROOT / "deny.toml"
+
+
+def refused_names(path: Path) -> dict[str, str]:
+    """The crates of `[bans] deny` in a deny.toml, each with its reason. One entry stands on one line."""
+    text = path.read_text(encoding="utf-8")
+    bans = re.search(r"(?ms)^\[bans\]$(.*?)(?=^\[|\Z)", text)
+    listed = re.search(r"(?ms)^deny = \[$(.*?)^\]$", bans.group(1)) if bans else None
+    if listed is None:
+        raise SystemExit(f"error: {path} has no list `deny` in [bans]")
+    out: dict[str, str] = {}
+    for line in listed.group(1).splitlines():
+        line = line.strip()
+        if not line or line.startswith("#"):
+            continue
+        entry = re.fullmatch(r'\{ crate = "([A-Za-z0-9_-]+)", reason = "([^"]+)" \},', line)
+        if entry is None:
+            raise SystemExit(f"error: {path}: this line of [bans] deny is not {{ crate = \"NAME\", reason = \"WHY\" }}: {line}")
+        out[entry.group(1)] = entry.group(2)
+    if not out:
+        raise SystemExit(f"error: {path} refuses no crate by name")
     return out
 
 
@@ -402,6 +429,11 @@ def main() -> int:
     violations: list[dict] = []
     md = [f"## 📌 Lockfile integrity — {len(lock)} packages "
           f"({len(registry)} from crates.io) in {len(locks)} lock(s): {', '.join(str(p) for p in locks)}", ""]
+
+    refused = refused_names(DENY_FILE)
+    banned = [p for p in lock if p["name"] in refused]
+    violations += [{"kind": "REFUSED", "crate": f'{p["name"]} {p["version"]}', "detail": refused[p["name"]]} for p in banned]
+    md.append(f"- **refused by name (deny.toml)**: {'❌ ' + str(len(banned)) if banned else '✅ none of ' + ', '.join(sorted(refused))}")
 
     if "vendor" in checks:
         problems = verify_vendor(args.vendor, lock)

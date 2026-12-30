@@ -7,6 +7,9 @@
 #                  that is for tries, because the engine then runs only on systems as new as this one. upload.py takes only the engine
 #                  that tools.json pins, and that one is built with AZCI_SYSROOTS.
 #
+# The compiler is Cranelift. The two others of Wasmer, Singlepass and LLVM, have a licence of their own (BUSL-1.1): only sponsors of Wasmer may use
+# them in production. The build ends with an error when cargo would link one of them.
+#
 # The program comes to $CARGO_TARGET_DIR/release/wasmer. N-API (node) is in it on Linux for both processors: V8 is the library that Wasmer
 # publishes, fetched here by its SHA-256 (the build script of wasmer-napi would take what the address gives, and knows none for ARM Linux).
 set -euo pipefail
@@ -15,7 +18,7 @@ die() { printf 'engine/build.sh: %s\n' "$*" >&2; exit 2; }
 [ -n "${CARGO_TARGET_DIR:-}" ] && [ -f lib/cli/Cargo.toml ] || die "ingest.sh wasmer calls this in the source of the engine"
 own="$(rustc -vV | sed -n 's/^host: //p')"
 target="${AZCI_TARGET:-$own}"
-features=cranelift,singlepass,wasm-c-api
+features=cranelift,wasm-c-api
 v8=
 case "$target" in
   x86_64-unknown-linux-gnu) v8="11.9.7/v8-linux-amd64.tar.xz 54e19938a034ee77888b10cf27704b19e317dfbfe8f68d7a5f8ad8968fe731ba" ;;
@@ -59,6 +62,13 @@ if [ "$target" = aarch64-unknown-linux-gnu ]; then
   [ -f "$atomic" ] || die "no libatomic.a for ARM (package libgcc-12-dev or newer)"
   export NAPI_V8_EXTRA_LIBS="$atomic"
 fi
-cargo build --release --locked --target "$target" --manifest-path lib/cli/Cargo.toml --features "$features,napi-v8" --bin wasmer
+chosen=(--locked --target "$target" --manifest-path lib/cli/Cargo.toml --features "$features,napi-v8")
+linked="$(cargo tree "${chosen[@]}" --package wasmer-cli --edges normal,build --prefix none --format '{p}')" || die "cargo does not say what it would link"
+case "$linked" in
+  *wasmer-compiler-singlepass\ * | *wasmer-compiler-llvm\ *) die "Singlepass or LLVM would be in this engine: only sponsors of Wasmer may use them in production" ;;
+  *wasmer-compiler-cranelift\ *) ;;
+  *) die "no compiler would be in this engine" ;;
+esac
+cargo build --release "${chosen[@]}" --bin wasmer
 mkdir -p "$CARGO_TARGET_DIR/release"
 cp "$CARGO_TARGET_DIR/$target/release/wasmer" "$CARGO_TARGET_DIR/release/wasmer"

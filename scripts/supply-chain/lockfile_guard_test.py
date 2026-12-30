@@ -594,6 +594,42 @@ class MetadataOfSeveralWorkspaces(unittest.TestCase):
         self.assertEqual(len(sc.merge_metadata([a, a])["packages"]), 1)
 
 
+class RefusedByName(unittest.TestCase):
+    """The crates that deny.toml refuses by name, for example the two compilers of Wasmer that only its sponsors may use in production."""
+
+    def test_a_lock_with_such_a_crate_is_red_whatever_is_checked(self):
+        for name in ("wasmer-compiler-singlepass", "wasmer-compiler-llvm", "cabac"):
+            text = f'version = 4\n\n[[package]]\nname = "{name}"\nversion = "7.6.0"\nsource = "git+https://example.org/wasmer?rev=1#1"\n'
+            rc, out = Cooldown(self, text, None).run()
+            self.assertEqual(rc, 1, out)
+            self.assertIn(f"REFUSED: {name} 7.6.0", out)
+
+    def test_a_crate_of_another_name_passes(self):
+        text = 'version = 4\n\n[[package]]\nname = "wasmer-compiler-cranelift"\nversion = "7.6.0"\nsource = "git+https://example.org/wasmer?rev=1#1"\n'
+        rc, out = Cooldown(self, text, None).run()
+        self.assertEqual(rc, 0, out)
+
+    def test_no_lock_of_the_repository_has_one(self):
+        refused = lg.refused_names(ROOT / "deny.toml")
+        self.assertLessEqual({"wasmer-compiler-singlepass", "wasmer-compiler-llvm"}, set(refused))
+        locks = subprocess.run(["git", "ls-files", "-z", "--", "Cargo.lock", "*/Cargo.lock"], cwd=ROOT, capture_output=True, text=True, check=True).stdout
+        names = [Path(name) for name in locks.split("\0") if name]
+        self.assertIn(Path("Cargo.lock"), names)
+        for name in names:
+            text = subprocess.run(["git", "show", f":{name}"], cwd=ROOT, capture_output=True, text=True, check=True).stdout
+            found = set(re.findall(r'(?m)^name = "(.+)"$', text)) & set(refused)
+            self.assertEqual(found, set(), f"{name}: {[refused[crate] for crate in sorted(found)]}")
+
+    def test_a_list_that_cannot_be_read_is_an_error(self):
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d) / "deny.toml"
+            for text in ("[bans]\nallow = []\n", "[bans]\ndeny = [\n]\n", "[bans]\ndeny = [\n    \"cabac\",\n]\n",
+                         "[advisories]\ndeny = [\n    { crate = \"a\", reason = \"b\" },\n]\n"):
+                path.write_text(text, encoding="utf-8")
+                with self.assertRaises(SystemExit):
+                    lg.refused_names(path)
+
+
 class HoldBackForALockOfItsOwn(unittest.TestCase):
     def test_a_lock_the_base_ref_does_not_have_holds_no_version(self):
         self.assertEqual(hby.base_versions("origin/no-such-ref-for-this-test", RUNTIME_LOCK), set())

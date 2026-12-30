@@ -124,6 +124,12 @@ deny = [
     # published preflate-rs depends on cabac, and every cabac release is LGPL-3.0-or-later.
     { crate = "cabac", reason = "LGPL-3.0-or-later; azlin-compress uses the vendored azlin-preflate, which does not need it" },
     { crate = "preflate-rs", reason = "every published version depends on cabac (LGPL-3.0-or-later); azlin-compress uses the vendored azlin-preflate instead" },
+    # The Singlepass and LLVM compilers of Wasmer. The rest of Wasmer is MIT; these two are BUSL-1.1, and their grant allows production use only to
+    # sponsors of Wasmer. We use Cranelift. lockfile_guard.py refuses every name of this list in a Cargo.lock (its tests look at the locks of iso/
+    # and apps/azctl too), and libs/azci-tools/engine/build.sh refuses these two in the engine of the tools store, which is
+    # built from Wasmer's own lock.
+    { crate = "wasmer-compiler-singlepass", reason = "BUSL-1.1: production use only for sponsors of Wasmer; we use Cranelift" },
+    { crate = "wasmer-compiler-llvm", reason = "BUSL-1.1: production use only for sponsors of Wasmer; we use Cranelift" },
 ]
 
 [sources]
