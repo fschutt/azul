@@ -11,10 +11,10 @@ use azlin_proto::contract4::native::{CONNECTIONS_PER_DEVICE, OPEN_UPLOAD_SESSION
 use azlin_regbase::ClientVersion;
 use azlin_registry::dispatch::spaces::Message;
 use azlin_wire::question::Question;
-use azlin_wire::verbs::{Hello, LogEntryKind, LogWanted, RecordsOf};
+use azlin_wire::verbs::{Adding, Hello, LogEntryKind, LogWanted, Reading, RecordsOf};
 use futures::StreamExt;
 
-use super::allowed::{Free, Who};
+use super::allowed::{may, Free, Who};
 use super::answer::Refused;
 use super::between::{After, Behind, Body, Link, Out};
 use super::counts::Counts;
@@ -27,7 +27,7 @@ use super::uploads::{Keep, Uploads};
 // with a name of its own: `log` is also the crate that writes the log of this server
 use super::log as space_logs;
 use super::{
-    guests, heads, object_restore, objects, packs, pay, refresh, retention, spaces, watch,
+    guests, heads, object_restore, objects, packs, pay, refresh, retention, spaces, team_log, watch,
 };
 use crate::s3d::placed::BodyWritten;
 
@@ -278,6 +278,33 @@ impl<S: Store> Inner<S> {
                 spaces::space_key_get(self.enter(guest, &ask).await?, ask).await
             }
             Question::KeysAdd(ask) => spaces::keys_add(self.enter(guest, &ask).await?, body).await,
+            Question::TeamLogAppend(ask) => match ask.adding {
+                Adding::Member => {
+                    let allowed = self.enter(guest, &ask).await?;
+                    team_log::team_log_append::<S, may::Signed>(allowed, ask, body).await
+                }
+                Adding::Invited { .. } | Adding::First { .. } => {
+                    let allowed = self.enter(guest, &ask).await?;
+                    team_log::team_log_append::<S, may::Joining>(allowed, ask, body).await
+                }
+                Adding::Recovering => {
+                    let allowed = self.enter(guest, &ask).await?;
+                    team_log::team_log_append::<S, may::Recovering>(allowed, ask, body).await
+                }
+            },
+            Question::TeamLogGet(ask) => match ask.reading {
+                Reading::Member => {
+                    let allowed = self.enter(guest, &ask).await?;
+                    team_log::team_log_get::<S, may::Member>(allowed, ask).await
+                }
+                Reading::Recovering => {
+                    let allowed = self.enter(guest, &ask).await?;
+                    team_log::team_log_get::<S, may::Recovering>(allowed, ask).await
+                }
+            },
+            Question::DeviceRemove(ask) => {
+                team_log::device_remove(self.enter(guest, &ask).await?, ask, body).await
+            }
             Question::MemberGet(ask) => guests::member_get(self, guest, ask).await,
             Question::PackCancel(ask) => packs::pack_cancel(self.enter(guest, &ask).await?).await,
             Question::SessionRefresh(ask) => {
@@ -296,7 +323,6 @@ impl<S: Store> Inner<S> {
             }
             // they need the registry of the accounts, the logs of the spaces, or the shards one by one
             Question::DeviceEnrollBegin(_)
-            | Question::DeviceRemove(_)
             | Question::ShardPut(_)
             | Question::ShardForward(_)
             | Question::ObjectLocate(_)
@@ -308,8 +334,6 @@ impl<S: Store> Inner<S> {
             | Question::LinkLogin(_)
             | Question::RequestUpload(_)
             | Question::InboxList(_)
-            | Question::TeamLogAppend(_)
-            | Question::TeamLogGet(_)
             | Question::ReplicateStream(_)
             | Question::ReplicaStatus(_)
             | Question::SpacePromote(_) => Err(Refused::NotBuilt),
