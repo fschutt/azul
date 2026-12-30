@@ -255,11 +255,11 @@ fn an_unreadable_entry_is_not_known_and_not_the_same() {
         Err(NotTaken::NotKnown(Unknown::NotRead(Why::Refused)))
     );
     // An entry of a program that is newer than this one.
-    let newer = Parts::of(world.log.bytes(&entry).unwrap()).with_form(2);
+    let newer = Parts::of(world.log.bytes(&entry).unwrap()).with_form(3);
     let entry = world.log.add_bytes(number(1), newer).unwrap();
     assert_eq!(
         world.look(&entry),
-        Err(NotTaken::NotKnown(Unknown::Newer { form: 2 }))
+        Err(NotTaken::NotKnown(Unknown::Newer { form: 3 }))
     );
     // A head that is none.
     let shown = ShownHead::from_server(number(1), RestoreEpoch::ZERO, b"main");

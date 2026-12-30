@@ -7,12 +7,12 @@ use azlin_cbor::{encode, Limits, Value};
 use azlin_known::{Read, Why};
 use azlin_seams::sim::Rng;
 use azlin_space_log::testkit::{seal, told, Log, Person};
-use azlin_space_log::versions::MOST_VERSIONS;
+use azlin_space_log::versions::{MOST_ROWS, MOST_VERSIONS};
 use azlin_space_log::walk::to_list;
 use azlin_space_log::{
     goes_on, Author, Checked, Doubt, Entries, EntryName, EntryRef, FileVersion, GoesOn, Kind,
-    ListFault, Lists, LogPoint, NewTable, NoAuthor, NoTable, NotReadOn, NotTaken, Origins, Refusal,
-    Remembered, Sealed, Unknown, VersionId, VersionList,
+    ListFault, Lists, LogPoint, NewTable, NoAuthor, NoTable, NotReadOn, NotTaken, Origins,
+    PathHash, Refusal, Remembered, Row, RowList, Sealed, Unknown, VersionId,
 };
 
 use crate::world::{number, World};
@@ -23,8 +23,9 @@ const NO_TABLE_YET: Sealed = Sealed {
     sum: azlin_seams::Hash48::ZERO,
 };
 
-fn list(versions: &[FileVersion]) -> VersionList {
-    VersionList::new(versions.iter().map(|version| version.id)).unwrap()
+/// The rows of somebody who puts these files into the space.
+fn list(versions: &[FileVersion]) -> RowList {
+    RowList::new(versions.iter().map(|version| Row::New { now: version.id })).unwrap()
 }
 
 impl World {
@@ -235,7 +236,7 @@ fn an_entry_is_kept_as_long_as_a_version_that_it_brought() {
             (&of_anna, kept.contains(&offer)),
         ] {
             assert_eq!(stored.contains(&entry.object()), stays);
-            assert_eq!(stored.contains(&entry.versions_object()), stays);
+            assert_eq!(stored.contains(&entry.rows_object()), stays);
         }
         let new_device = world.new_device();
         for version in &kept {
@@ -474,13 +475,13 @@ fn no_connection_is_no_alarm_and_a_missing_list_is_one() {
     let other = list(&[world.bob.wrote("another file")]);
     world
         .log
-        .exchange(of_bob.versions_object(), seal(&other.to_bytes()));
+        .exchange(of_bob.rows_object(), seal(&other.to_bytes()));
     assert_eq!(
         world.who_wrote(&device, &contract),
         nobody(ListFault::OtherBytes)
     );
     let mut names: BTreeSet<String> = world.log.stored().collect();
-    names.remove(&of_bob.versions_object());
+    names.remove(&of_bob.rows_object());
     world.log.delete_all_but(&names);
     assert_eq!(
         world.who_wrote(&device, &contract),
@@ -656,33 +657,87 @@ fn a_page_holds_as_much_as_its_limit_says() {
     }
 }
 
+/// Bob brings back Anna's version of last week, and the version stays Anna's. What he only gave another name, or took away, he has not brought.
+#[test]
+fn an_entry_brings_what_is_new_and_nothing_else() {
+    let mut world = World::new();
+    let (old, new) = (world.anna.wrote("plan, 1"), world.anna.wrote("plan, 2"));
+    let bobs = world.bob.wrote("bobs plan");
+    let anna = world.anna.author();
+    world.anna_brings(&[old]);
+    world.anna_brings(&[new]);
+    let from = PathHash::of(&["plans", "old.txt"]);
+    let [old_id, new_id, bobs_id] = [old, new, bobs].map(|version| version.id);
+    let rows = RowList::new([
+        Row::Gone { was: bobs_id },
+        Row::Moved {
+            from,
+            version: new_id,
+        },
+        Row::Changed {
+            was: new_id,
+            now: old_id,
+        },
+    ])
+    .unwrap();
+    assert_eq!(rows.gone(), 1);
+    assert_eq!(rows.brought().collect::<Vec<_>>(), [&old_id]);
+    world.log.bring(&world.bob, &rows).unwrap();
+    let device = world.new_device();
+    assert_eq!(world.who_wrote(&device, &old), Ok(anna));
+    assert_eq!(world.who_wrote(&device, &new), Ok(anna));
+    // The entry only says that this one is gone.
+    assert_eq!(
+        world.who_wrote(&device, &bobs),
+        Err(NoAuthor::Nobody(Doubt::Nowhere))
+    );
+}
+
 #[test]
 fn a_list_has_one_form() {
-    let versions = |count: usize| (0..count).map(|at| VersionId::of(&at.to_be_bytes()));
-    let full = VersionList::new(versions(MOST_VERSIONS)).unwrap();
-    let bytes = full.to_bytes();
-    assert_eq!(VersionList::from_bytes(&bytes).as_ref(), Ok(&full));
-    let too_many = VersionList::new(versions(MOST_VERSIONS + 1)).unwrap_err();
-    assert_eq!(too_many.count, MOST_VERSIONS + 1);
-
-    let with = |form: u64, hashes: Vec<u8>| {
-        let value = Value::Array(vec![Value::Uint(form), Value::Bytes(hashes)]);
-        VersionList::from_bytes(&encode(&value, &Limits::OBJECT).unwrap())
+    let row = |at: usize| Row::New {
+        now: VersionId::of(&at.to_be_bytes()),
     };
-    let two = VersionList::new(versions(2)).unwrap();
-    let [low, high] = [0, 1].map(|at| *two.iter().nth(at).unwrap().hash().as_bytes());
-    assert_eq!(with(1, [low, high].concat()), Ok(two));
-    // In the other order, one of them twice, and with a part of a hash.
-    for hashes in [
-        [high, low].concat(),
-        [low, low].concat(),
-        low[..47].to_vec(),
-    ] {
-        assert_eq!(with(1, hashes), Err(ListFault::Unreadable));
+    // The longest rows: a list full of them still fits.
+    let changed = |at: usize| Row::Changed {
+        was: VersionId::of(&at.to_be_bytes()),
+        now: VersionId::of(&[]),
+    };
+    let full = RowList::new((0..MOST_ROWS).map(changed)).unwrap();
+    let bytes = full.to_bytes();
+    assert_eq!(RowList::from_bytes(&bytes).as_ref(), Ok(&full));
+    let too_many = RowList::new((0..=MOST_ROWS).map(row)).unwrap_err();
+    assert_eq!(too_many.count, MOST_ROWS + 1);
+
+    let hash = |of: &VersionId| Value::Bytes(of.hash().as_bytes().to_vec());
+    let written = |row: &Row| match row {
+        Row::New { now } => Value::Array(vec![Value::Uint(1), hash(now)]),
+        other => panic!("{other:?}"),
+    };
+    let with = |form: u64, rows: Vec<Value>| {
+        let value = Value::Array(vec![Value::Uint(form), Value::Array(rows)]);
+        RowList::from_bytes(&encode(&value, &Limits::OBJECT).unwrap())
+    };
+    let two = RowList::new([row(0), row(1)]).unwrap();
+    let [low, high] = [&two.rows()[0], &two.rows()[1]].map(written);
+    let in_order = vec![low.clone(), high.clone()];
+    assert_eq!(with(2, in_order.clone()), Ok(two));
+    // Two empty files can come at once.
+    let twice = with(2, vec![low.clone(), low.clone()]).unwrap();
+    assert_eq!(twice.rows().len(), 2);
+    let longer = Value::Array(vec![
+        Value::Uint(1),
+        hash(&VersionId::of(b"a")),
+        Value::Null,
+    ]);
+    let unknown = Value::Array(vec![Value::Uint(5), hash(&VersionId::of(b"a"))]);
+    for rows in [vec![high, low], vec![longer], vec![unknown]] {
+        assert_eq!(with(2, rows), Err(ListFault::Unreadable));
     }
-    assert_eq!(with(2, low.to_vec()), Err(ListFault::Newer { form: 2 }));
-    for end in 0..50 {
+    assert_eq!(with(1, in_order.clone()), Err(ListFault::Unreadable));
+    assert_eq!(with(3, in_order), Err(ListFault::Newer { form: 3 }));
+    for end in 0..150 {
         let part = &bytes[..end];
-        assert_eq!(VersionList::from_bytes(part), Err(ListFault::Unreadable));
+        assert_eq!(RowList::from_bytes(part), Err(ListFault::Unreadable));
     }
 }

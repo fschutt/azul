@@ -3,7 +3,7 @@
 use azlin_cbor::{decode, encode, Limits, Value};
 use azlin_known::Why;
 use azlin_seams::{Epoch, Hash48, RestoreEpoch, UnixTime};
-use azlin_space_log::testkit::{at, Person};
+use azlin_space_log::testkit::{at, place, Person};
 use azlin_space_log::walk::to_list;
 use azlin_space_log::{
     goes_on, part, Body, Checked, Deletions, Entries, EntryRef, GoesOn, KeyChange, Kind, LookBack,
@@ -284,8 +284,8 @@ fn a_guest_cannot_go_back_in_the_log_of_his_own_account() {
     let by_the_old = write(&mut world, &old_laptop);
     let fell = GoesOn::Refused(Refusal::GuestFell {
         number: number(4),
-        named: azlin_seams::ChainSeq::new(11),
-        before: azlin_seams::ChainSeq::new(12),
+        named: place(6, 11),
+        before: place(6, 12),
     });
     // On the way of one walk.
     assert_eq!(world.goes_on(&from, &world.taken(&by_the_old)), fell);
@@ -1136,8 +1136,8 @@ fn a_restore_does_not_let_a_guests_old_device_back_in() {
     };
     let fell = |at: u64, before: u64| Refusal::GuestFell {
         number: number(at),
-        named: azlin_seams::ChainSeq::new(11),
-        before: azlin_seams::ChainSeq::new(before),
+        named: place(6, 11),
+        before: place(6, before),
     };
     world.log.go_back_to(&third);
     world.guest_writes(&old_laptop, after_the_restore(6));
@@ -1186,8 +1186,8 @@ fn many_places_in_a_row_do_not_push_out_the_one_before_them() {
     });
     let fell = Refusal::GuestFell {
         number: number(10),
-        named: azlin_seams::ChainSeq::new(11),
-        before: azlin_seams::ChainSeq::new(12),
+        named: place(6, 11),
+        before: place(6, 12),
     };
     let by_the_old = world.newest_after(1);
     assert_eq!(world.part(&ours, &by_the_old), Err(fell.into()));
@@ -1216,8 +1216,8 @@ fn the_place_that_the_common_entry_names_counts() {
     });
     let fell = Refusal::GuestFell {
         number: number(6),
-        named: azlin_seams::ChainSeq::new(11),
-        before: azlin_seams::ChainSeq::new(12),
+        named: place(6, 11),
+        before: place(6, 12),
     };
     let by_the_old = world.newest_after(1);
     assert_eq!(world.part(&ours, &by_the_old), Err(fell.into()));
@@ -1244,8 +1244,8 @@ fn a_place_that_a_second_restore_brings_back_counts() {
     let by_the_old = world.newest_after(2);
     let fell = Refusal::GuestFell {
         number: number(7),
-        named: azlin_seams::ChainSeq::new(11),
-        before: azlin_seams::ChainSeq::new(12),
+        named: place(6, 11),
+        before: place(6, 12),
     };
     assert_eq!(world.goes_on(&ours, &by_the_old), GoesOn::Refused(fell));
 }
@@ -1270,8 +1270,8 @@ fn a_false_entry_does_not_let_a_guests_old_device_back_in() {
     let true_one = world.taken(&true_one);
     let fell = |at: u64| Refusal::GuestFell {
         number: number(at),
-        named: azlin_seams::ChainSeq::new(11),
-        before: azlin_seams::ChainSeq::new(12),
+        named: place(6, 11),
+        before: place(6, 12),
     };
 
     assert!(matches!(
