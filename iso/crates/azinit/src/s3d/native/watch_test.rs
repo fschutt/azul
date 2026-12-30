@@ -63,11 +63,6 @@ impl Body for Speaks {
         let piece = self.rest.split_to(most.min(self.rest.len()));
         Ok(Some(piece))
     }
-
-    async fn left(&mut self) {
-        // a line is not taken back while it runs: what the device says ends, and that is `next`
-        std::future::pending().await
-    }
 }
 
 const GOES_ON: u8 = 0;
@@ -89,6 +84,10 @@ impl Out for Hears {
     async fn piece(&mut self, piece: Bytes) -> Result<(), Gone> {
         assert!(self.status.is_none() && !piece.is_empty());
         self.to.send(piece).await.map_err(|_| Gone::Left)
+    }
+
+    async fn left(&mut self) {
+        self.to.closed().await;
     }
 
     fn end(&mut self) -> Result<(), Gone> {

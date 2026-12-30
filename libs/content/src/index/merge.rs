@@ -137,6 +137,10 @@ impl ChunkIndex {
             both.forget(forgotten);
         }
         both.forget_the_oldest();
+        both.cut_packs = self.cut_packs.max(other.cut_packs);
+        both.cut_chunks = self.cut_chunks.max(other.cut_chunks);
+        both.divide();
+        both.stored.change_all();
         Ok((both, report))
     }
 }

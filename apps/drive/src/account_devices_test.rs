@@ -22,7 +22,24 @@ fn listed(number: u8, is_this: bool) -> Listed {
         is_this,
         since: Stamp::from_secs(1_700_000_000),
         waits_until: None,
+        last_seen: None,
+        twice_on: None,
     }
+}
+
+/// Example: a backup of the laptop was put on a second computer, or somebody has copied its folder. The person reads it at the line of the
+/// laptop, and only she decides. The day is the one of the servers, also where it is still the evening before.
+#[test]
+fn a_key_that_two_computers_use_is_said_at_the_line_of_the_computer() {
+    let day = azlin_regbase::DayStart::from_start(Stamp::from_secs(1_798_588_800));
+    let mut copied = listed(2, false);
+    assert_eq!(key_used_twice(&copied), None);
+    assert!(!small_print(&copied).contains("2026"));
+    (copied.twice_on, copied.last_seen) = (day, day);
+    assert!(small_print(&copied).contains("30") && small_print(&copied).contains("2026"), "{}", small_print(&copied));
+    let said = key_used_twice(&copied).expect("a warning");
+    copied.is_this = true;
+    assert_ne!(key_used_twice(&copied).expect("a warning"), said, "this computer has no button to remove itself");
 }
 
 /// What the new computer has on its screen.

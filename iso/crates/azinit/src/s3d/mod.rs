@@ -2520,14 +2520,12 @@ async fn start_beside(
         &meta_dir.join("snapshots"),
         snap_mirror.as_deref(),
         purged,
+        // a registry that follows another root key than this server was set up with answers no question
+        &maps,
     )
     .map_err(|e| meta::sm::open_error(&meta_dir, e))?;
     // every applied entry reaches the object cache, so a changed name gives its blocks back
-    let sm = sm
-        .with_cache(cache.clone())
-        .with_pins(key_pins.clone())
-        // a registry that follows another root key than this server was set up with answers no question
-        .with_maps(maps.clone());
+    let sm = sm.with_cache(cache.clone()).with_pins(key_pins.clone());
     // an entry that stopped this node three times is left alone, and one that the operator had passed over is not applied. A node that
     // cannot read its notes about them does not start
     let sm = raft::stops_door::guarded(sm, &meta_dir, &cfg.map.cluster, Some(&maps), &release)

@@ -1,9 +1,8 @@
 //! Whole stories: a deletion, a fire, and a copy from before it.
 
 use azlin_regbase::{AccountId, LeaderTime};
-use azlin_teamlog::EntitlementVersion;
 
-use crate::journal::{standing, Journal, Paper, Standing, There};
+use crate::journal::{standing, Journal, Standing, There};
 use crate::order::{due_in, NotDue};
 use crate::steps::{begin, go_on, Rows, Went};
 use crate::store::AccountIs;
@@ -91,20 +90,16 @@ fn a_line_alone_erases_no_account() {
     assert_eq!(no_order, Err(NotDue::NoOrder));
 }
 
-/// The payments service sends all its papers again. The one from before the deletion makes no account.
+/// The payments service sends all its papers again. The registry asks for the line first, and that is there in every copy.
 #[test]
-fn an_old_paper_makes_no_erased_account_again() {
+fn the_line_with_the_last_paper_is_in_every_copy() {
     let mut toy = day_thirteen();
     let copy = toy.now.clone();
     let last = toy.now.accounts[&ANNA].paper;
     erase(&mut toy, at_day(14));
-    let newer = EntitlementVersion(last.0 + 1);
     for tables in [&toy.now, &restored(copy, &file(&toy)).now] {
-        let line = tables.lines[&ANNA];
-        for old in 0..=last.0 {
-            assert_eq!(line.paper_is(EntitlementVersion(old)), Paper::Old);
-        }
-        assert_eq!(line.paper_is(newer), Paper::New);
+        assert_eq!(tables.lines[&ANNA].paper, last);
+        assert_ne!(says(tables), Standing::NotErased);
     }
 }
 
