@@ -5,7 +5,7 @@
 //! test of S9A-05 cannot see a wrong boundary: these checks name it.
 
 use azlin_keys::UnixTime;
-use azlin_regbase::{AccountId, DayStart, DeviceId, LeaderTime};
+use azlin_regbase::{AccountId, DayStart, DeviceId, KeyEpoch, LeaderTime, MetaGroupId};
 
 use crate::rows::{DeviceState, RevocationRow, RevocationSubject, RevokeReason};
 use crate::store::{Overlay, RegistryRead};
@@ -79,13 +79,11 @@ fn s9a_07_accounts_step_due_follows_step_due() {
 #[test]
 fn s9a_07_revocations_prunable_follows_prune_after() {
     let mut f = Fixture::new();
-    let nonce = |n: u8| {
-        RevocationSubject::CredentialNonce(crate::base::CredentialNonce::from_bytes([n; 16]))
-    };
-    let row = |n: u8, prune_after: Option<DayStart>| RevocationRow {
-        subject: nonce(n),
+    let key = |n: u32| RevocationSubject::KeyEpoch(MetaGroupId::FIRST, KeyEpoch::new(n));
+    let row = |n: u32, prune_after: Option<DayStart>| RevocationRow {
+        subject: key(n),
         at: day(0),
-        reason: RevokeReason::Operator,
+        reason: RevokeReason::Compromised,
         prune_after,
     };
     f.reg.seed(&[
@@ -101,26 +99,26 @@ fn s9a_07_revocations_prunable_follows_prune_after() {
     );
     assert_eq!(
         f.reg.revocations_prunable(day(2), many).unwrap(),
-        vec![nonce(2), nonce(4)],
+        vec![key(2), key(4)],
         "on the day; ties by subject"
     );
     assert_eq!(
         f.reg.revocations_prunable(day(9), many).unwrap(),
-        vec![nonce(2), nonce(4), nonce(1)]
+        vec![key(2), key(4), key(1)]
     );
     assert_eq!(
         f.reg.revocations_prunable(day(9), PageLimit::ONE).unwrap(),
-        vec![nonce(2)]
+        vec![key(2)]
     );
     // the overlay answers the same boundaries over its own writes
     let mut overlay = Overlay::new(&f.reg);
     overlay.push(&[
-        Change::DeleteRevocation(nonce(2)),
+        Change::DeleteRevocation(key(2)),
         Change::PutRevocation(row(5, Some(day(2)))),
     ]);
     assert_eq!(
         overlay.revocations_prunable(day(2), many).unwrap(),
-        vec![nonce(4), nonce(5)]
+        vec![key(4), key(5)]
     );
 }
 

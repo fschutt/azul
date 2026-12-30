@@ -6,8 +6,8 @@ use core::ops::Bound;
 use azlin_content::PackId;
 use azlin_keys::UnixTime;
 use azlin_regbase::{
-    AccountId, AccountRole, AnchorSet, CredentialNonce, DayStart, DeviceId, KeyEpoch, KeyWindow,
-    LeaderTime, MemberId, MetaGroupId, ObjectName, RequestId, SpaceId, UserGroupId, VoterId,
+    AccountId, AccountRole, AnchorSet, DayStart, DeviceId, KeyEpoch, KeyWindow, LeaderTime,
+    MemberId, MetaGroupId, ObjectName, RequestId, SpaceId, UserGroupId, VoterId,
 };
 use azlin_seams::Hash48;
 
@@ -61,7 +61,7 @@ fn registry() -> (MemRegistry, Keys) {
         Change::AppendLog(LogLine {
             account,
             at: day(1),
-            action: LogAction::Lockdown,
+            action: LogAction::Ban,
             by: None,
             detail: azlin_regbase::SmallText::empty(),
         }),
@@ -498,7 +498,7 @@ fn busy_registry() -> (MemRegistry, Vec<AccountId>) {
         changes.push(Change::AppendLog(LogLine {
             account,
             at: day(n),
-            action: LogAction::Lockdown,
+            action: LogAction::Ban,
             by: None,
             detail: azlin_regbase::SmallText::new("lockdown").unwrap(),
         }));
@@ -604,16 +604,15 @@ fn s9a_05_overlay_sees_its_writes_and_leaves_the_base_alone() {
     changes.push(Change::DeleteRevocation(prunable.subject));
     rewritten.prune_after = Some(day(40));
     changes.push(Change::PutRevocation(rewritten));
-    let nonce = CredentialNonce::from_bytes([0x5a; 16]);
-    let of_a_credential = RevocationRow {
-        subject: RevocationSubject::CredentialNonce(nonce),
+    let of_a_key = RevocationRow {
+        subject: RevocationSubject::KeyEpoch(MetaGroupId::FIRST, KeyEpoch::new(5)),
         at: day(0),
-        reason: RevokeReason::Operator,
+        reason: RevokeReason::Compromised,
         prune_after: Some(day(0)),
     };
-    changes.push(Change::PutRevocation(of_a_credential.clone()));
-    changes.push(Change::DeleteRevocation(of_a_credential.subject));
-    changes.push(Change::PutRevocation(of_a_credential));
+    changes.push(Change::PutRevocation(of_a_key.clone()));
+    changes.push(Change::DeleteRevocation(of_a_key.subject));
+    changes.push(Change::PutRevocation(of_a_key));
     changes.push(Change::PutRevocation(RevocationRow {
         subject: RevocationSubject::Member(account, some_member.member),
         at: day(3),
@@ -753,7 +752,7 @@ fn s9a_05_the_overlay_log_keeps_the_newest_lines_like_a_commit() {
             Change::AppendLog(LogLine {
                 account,
                 at: day(n as u64),
-                action: LogAction::Lockdown,
+                action: LogAction::Ban,
                 by: None,
                 detail: azlin_regbase::SmallText::empty(),
             })

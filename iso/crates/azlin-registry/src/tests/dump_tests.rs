@@ -4,7 +4,9 @@
 //! with more rows than one page is complete.
 
 use azlin_keys::UnixTime;
-use azlin_regbase::{AccountId, CredentialNonce, DayStart, MemberId, SealedBlob, SmallText};
+use azlin_regbase::{
+    AccountId, CredentialNonce, DayStart, KeyEpoch, MemberId, MetaGroupId, SealedBlob, SmallText,
+};
 use azlin_seams::RestoreEpoch;
 
 use crate::digest::{account_digest, registry_digest};
@@ -64,20 +66,18 @@ fn two_accounts() -> (Fixture, AccountId, AccountId) {
         reason: RevokeReason::MemberRemoved,
         prune_after: None,
     }));
-    // revocations that belong to no account: a credential nonce and a key epoch
+    // a revocation that belongs to no account: a key of the group
     changes.push(Change::PutRevocation(RevocationRow {
-        subject: RevocationSubject::CredentialNonce(crate::base::CredentialNonce::from_bytes(
-            [1; 16],
-        )),
+        subject: RevocationSubject::KeyEpoch(MetaGroupId::FIRST, KeyEpoch::new(1)),
         at: day(2),
-        reason: RevokeReason::Operator,
+        reason: RevokeReason::Compromised,
         prune_after: Some(day(3)),
     }));
     for n in 0..7u64 {
         changes.push(Change::AppendLog(LogLine {
             account: a,
             at: day(n),
-            action: LogAction::Lockdown,
+            action: LogAction::Ban,
             by: None,
             detail: SmallText::new("note").unwrap(),
         }));
@@ -136,7 +136,7 @@ fn s9a_10_dump_load_roundtrip() {
     assert!(!dump
         .revocations
         .iter()
-        .any(|r| matches!(r.subject, RevocationSubject::CredentialNonce(..))));
+        .any(|r| matches!(r.subject, RevocationSubject::KeyEpoch(..))));
     let b_devices = f.reg.devices_page(&b, None, PageLimit::MAX).unwrap();
     for device in &b_devices {
         assert!(!dump
@@ -320,11 +320,9 @@ fn s9a_10_loading_an_existing_account_is_refused() {
     );
     let mut forged = dump.clone();
     forged.revocations.push(RevocationRow {
-        subject: RevocationSubject::CredentialNonce(crate::base::CredentialNonce::from_bytes(
-            [9; 16],
-        )),
+        subject: RevocationSubject::KeyEpoch(MetaGroupId::FIRST, KeyEpoch::new(9)),
         at: day(1),
-        reason: RevokeReason::Operator,
+        reason: RevokeReason::Compromised,
         prune_after: None,
     });
     forged.digest = forged.rows_digest();
@@ -352,7 +350,7 @@ fn s9a_10_loading_an_existing_account_is_refused() {
 /// its digest was made to match. A refusal writes nothing.
 #[test]
 fn s9a_10_every_check_of_load_dump_stands_on_its_own() {
-    use crate::base::{CredentialNonce, DeviceId, KeyEpoch, MetaGroupId};
+    use crate::base::DeviceId;
 
     let (f, a, b) = two_accounts();
     let dump = dump_account(&f.reg, &a).unwrap();
@@ -414,16 +412,12 @@ fn s9a_10_every_check_of_load_dump_stands_on_its_own() {
             "a key epoch",
             RevocationSubject::KeyEpoch(MetaGroupId::FIRST, KeyEpoch::new(1)),
         ),
-        (
-            "a credential nonce",
-            RevocationSubject::CredentialNonce(CredentialNonce::from_bytes([7; 16])),
-        ),
     ] {
         let mut forged = dump.clone();
         forged.revocations.push(RevocationRow {
             subject,
             at: day(1),
-            reason: RevokeReason::Operator,
+            reason: RevokeReason::Compromised,
             prune_after: None,
         });
         refuses(&format!("a revocation of {what}"), forged);
