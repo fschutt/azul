@@ -36,7 +36,7 @@ use azlin_proto::hrana::{split_sql, table_of, ColumnError, HranaError, Stmt, Stm
 use azlin_proto::q::{self, Checked, Col, Db, FromRow, Kind, Select, Strict, TrustedCol};
 
 use super::control::Ctl;
-use super::dbmove::rows::{elsewhere, Elsewhere};
+use super::dbmove::rows::{elsewhere, Elsewhere, Why};
 // the tests of this module and its gap tests take it from here
 #[cfg(test)]
 use super::control::SCHEMA_SQL;
@@ -520,13 +520,21 @@ async fn gate_with(ctl: &Ctl, applying: bool) -> anyhow::Result<Gated> {
     gate_at(ctl, applying, (EPOCH, VERSION)).await
 }
 
-/// This computer looks for these databases at the address of `ctl`, and they are not there any more. Whoever went on would find no image,
+/// These databases are not where this computer looks for them, or not all of their rows are there yet. Whoever went on would find no image,
 /// or write one where no server reads it, and `schema apply` would make the old tables anew.
 fn not_known(moved: &[Elsewhere]) -> anyhow::Error {
     let visible = azlin_proto::scrub::visible;
     let all: Vec<String> = moved
         .iter()
-        .map(|m| format!("{} lies at {}", visible(&m.db), visible(&m.url)))
+        .map(|m| {
+            let (db, url) = (visible(&m.db), visible(&m.url));
+            match m.why {
+                Why::NotKnown => format!(
+                    "{db} lies at {url}, and this computer does not know it: another one has moved it there, or a move was cut off"
+                ),
+                Why::HalfCopied => format!("{db} moves to {url}, and not all of its rows are there yet"),
+            }
+        })
         .collect();
     let commands: Vec<String> = moved
         .iter()
@@ -535,8 +543,8 @@ fn not_known(moved: &[Elsewhere]) -> anyhow::Error {
     super::out::err(
         super::out::NOT_CONFIGURED,
         format!(
-            "{}, and this computer does not know it: another one has moved it there, or a move was cut off. Run {} here. No table was read or changed",
-            all.join(", "),
+            "{}. Run {} here. No table was read or changed",
+            all.join("; "),
             commands.join(", ")
         ),
     )
