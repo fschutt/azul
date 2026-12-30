@@ -129,7 +129,6 @@ fn a_row_that_its_server_did_not_sign_never_says_well() {
         Word::read(7, &pubkey(&seed(7)), None, NOW),
         Err(NoWord::NoRow)
     );
-    assert!(!unheard(7).rollout_blockers().is_empty());
 }
 
 /// The word of yesterday is signed too. Somebody writes it back and lets the database note the time of now.

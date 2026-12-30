@@ -274,6 +274,12 @@ impl Word {
         &self.facts
     }
 
+    /// When the database took it, and the clock of the database at the read.
+    #[must_use]
+    pub const fn heard(&self) -> Heard {
+        self.heard
+    }
+
     /// Whether the server said it within the last `within`: the database took it by then, and the server signed it by then too, give or
     /// take [`WORD_FITS`] between the two clocks.
     #[must_use]
@@ -329,16 +335,6 @@ impl Word {
             },
             heard_age: self.heard.age_or_reported(),
         }
-    }
-}
-
-/// The status of a server that said nothing which counts: its number, and everything else unknown. [`NodeStatus::rollout_blockers`]
-/// names it as not ready.
-#[must_use]
-pub fn unheard(server: i64) -> NodeStatus {
-    NodeStatus {
-        node_id: server,
-        ..NodeStatus::default()
     }
 }
 
