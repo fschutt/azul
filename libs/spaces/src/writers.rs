@@ -14,9 +14,8 @@
 //! - The member had joined and was neither suspended nor removed.
 //! - The device belonged to that member and was not taken out. When administrators let it in, its hold
 //!   (section 7.5) is over by the clock of whoever asks, and nobody took it out before that.
-//! - The member, or a group that it was in, had a role that reads and writes. A role that only writes
-//!   ("uploader") is not enough: whoever puts a new state on top of the log has to know the old one. What
-//!   an uploader sends comes in on another way (`azlin-space-kit`, `uploads`).
+//! - The member, or a group that it was in, had a role that reads and writes. An uploader has none: what he
+//!   sends comes in on another way, through a file request.
 //!
 //! ## What the two places cannot say
 //!
@@ -303,10 +302,6 @@ impl<'a> Writers<'a> {
                 },
             });
             let mut due: BTreeSet<Due> = by_the_list.collect();
-            match self.ended_uploads(own, key) {
-                Ok(ended) => due.extend(ended),
-                Err(NotReadSoFar { .. }) => return Read::NotKnown(Why::NoAnswer),
-            }
             for team in self.teams.iter().copied() {
                 match self.taken_out(team, key) {
                     Ok(out) => due.extend(out),
@@ -317,67 +312,6 @@ impl<'a> Writers<'a> {
             }
             Read::Known(due.into_iter().collect())
         })
-    }
-
-    /// The entries of the member list since this key that ended a grant which only writes, when somebody could
-    /// make entries with it.
-    ///
-    /// Such a grant needs another one beside it that reads, and only who knows the groups sees the two
-    /// together. So [`SpaceState::rekey_due`] does not have this reason. Example: Bob is a viewer, and his
-    /// group "sales" is an uploader, so he may change files. Then "sales" has no role any more. Bob has the
-    /// key, and his entries from before would count for ever. Somebody in "sales" who is no viewer never had
-    /// the key, and for him alone the space needs no new one.
-    fn ended_uploads(
-        &self,
-        team: &'a TeamState,
-        key: &EntryRecord,
-    ) -> Result<Vec<Due>, NotReadSoFar> {
-        let mut due = Vec::new();
-        let entries = self.space.chain.entries().iter();
-        for entry in entries.filter(|entry| entry.seq > key.seq) {
-            let grantee = match &entry.op {
-                SpaceOp::Grant { to, .. } => to.grantee(),
-                SpaceOp::Revoke { grantee } => *grantee,
-                SpaceOp::Create { .. }
-                | SpaceOp::Rekey { .. }
-                | SpaceOp::History { .. }
-                | SpaceOp::Keep(_)
-                | SpaceOp::RequestSet(_)
-                | SpaceOp::RequestEnd { .. }
-                | SpaceOp::LogEndAdd { .. }
-                | SpaceOp::Stop { .. } => continue,
-            };
-            let Some(earlier) = place_before(entry.seq) else {
-                continue;
-            };
-            let had = self.caps_at(&grantee, earlier);
-            let has = self.caps_at(&grantee, entry.seq);
-            if had.can_read() || !had.can_write() || has.can_write() {
-                continue;
-            }
-            // An entry of the team's log can have the same second, and nobody knows which one was first.
-            let ends = [entry.at, a_second_after(entry.at)];
-            let places = ends
-                .into_iter()
-                .filter_map(|end| team.last_place_before(end));
-            for place in places {
-                let then = team.at_place(place)?;
-                let caps = |member: &MemberId, place: ChainSeq| {
-                    self.caps((team.account(), member), &then, place, entry.at)
-                };
-                let mut all = team.members().map(|member| member.id);
-                if all.any(|id| lost_a_right(caps(&id, earlier), caps(&id, entry.seq))) {
-                    due.push(Due {
-                        since: entry.at,
-                        reason: DueReason::Grant {
-                            grantee,
-                            reason: RekeyReason::Removal,
-                        },
-                    });
-                }
-            }
-        }
-        Ok(due)
     }
 
     /// Everybody who lost a right in the space with an entry of the team's log since this key.
