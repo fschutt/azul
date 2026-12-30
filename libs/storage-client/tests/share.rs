@@ -146,8 +146,7 @@ impl Account {
 
     /// What Anna's phone does with everything that it has read.
     fn inside<T>(&self, now: Stamp, does: impl FnOnce(&Inside<'_>) -> T) -> T {
-        let (log, stored) = (self.log(now), BTreeSet::new());
-        does(&Inside::of(&log, self.phone(), self.anna.person(), &stored, now).unwrap())
+        does(&Inside::of(&self.log(now), self.phone(), now).unwrap())
     }
 
     /// Anna's phone writes this order into the log.
@@ -620,8 +619,7 @@ fn only_who_has_invited_somebody_lets_him_in() {
     let carol = account.with_bob(at(50));
     let (_, line) = account.invites(60, at(100));
     let dora = opens_the_line(&line, 61);
-    let (log, stored, now) = (account.log(at(110)), BTreeSet::new(), at(110));
-    let inside = Inside::of(&log, carol.first_device(), carol.person(), &stored, now).unwrap();
+    let inside = Inside::of(&account.log(at(110)), carol.first_device(), at(110)).unwrap();
     let refused = compared(&dora).welcome(&inside, &mut drawn(12));
     assert_eq!(
         refused.err(),
