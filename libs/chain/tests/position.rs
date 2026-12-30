@@ -2,7 +2,7 @@
 //!
 //! Implements planning/architecture.md section 5.13 (what a device refuses).
 
-use azlin_chain::{is_earlier, Position};
+use azlin_chain::Position;
 use azlin_regbase::Place;
 use azlin_seams::{ChainSeq, Hash48, RestoreEpoch};
 
@@ -22,17 +22,15 @@ fn at(space_chain: Place, team_log: Place) -> Position {
     }
 }
 
-/// Entry 90 after a restore comes after entry 97 from before it: the restore has taken 97 away.
+/// Bob was taken out with entry 57 of the team log. A restore set the log back to entry 80, so entry 60 is still there. Bob
+/// names entry 40 and says that he had heard of the restore. That does not make it a later place than 60.
 #[test]
-fn a_place_from_before_a_restore_is_the_earlier_one() {
-    let lost = place(0, 97, 1);
-    let new = place(7, 90, 2);
-    assert!(is_earlier(&lost, &new));
-    assert!(!is_earlier(&new, &lost));
-    assert!(!is_earlier(&new, &new));
-    let team = place(7, 5, 3);
-    assert!(at(new, team).reaches(&at(lost, team)));
-    assert!(!at(lost, team).reaches(&at(new, team)));
+fn a_place_is_no_later_one_because_its_author_knew_a_restore() {
+    let team = place(0, 9, 9);
+    let (anna, bob) = (at(team, place(0, 60, 6)), at(team, place(7, 40, 4)));
+    assert!(!bob.reaches(&anna));
+    assert!(anna.reaches(&bob));
+    assert_eq!(bob.later_of(&anna), anna);
 }
 
 /// Along a log nobody has read less than the ones before him, in neither of the two lists.
@@ -43,17 +41,6 @@ fn a_position_reaches_another_one_in_both_lists() {
     assert!(at(low, low).reaches(&at(low, low)));
     assert!(!at(high, low).reaches(&at(low, high)));
     assert!(!at(low, high).reaches(&at(high, low)));
-}
-
-/// Eve signs entry 5 with an invented hash. Anna writes after her and names the true one. Anna has not gone back.
-#[test]
-fn an_invented_hash_makes_nobody_else_go_back() {
-    let (invented, right) = (place(0, 5, 0xEE), place(0, 5, 5));
-    let team = place(0, 9, 9);
-    assert!(at(right, team).reaches(&at(invented, team)));
-    // Whose right is looked up at a new key is looked up at the place that the key names.
-    let key = at(right, team);
-    assert_eq!(at(invented, team).later_of(&key), key);
 }
 
 #[test]

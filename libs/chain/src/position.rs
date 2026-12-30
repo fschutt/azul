@@ -6,7 +6,7 @@ use core::fmt;
 
 use azlin_cbor::Value;
 use azlin_regbase::written::{case, case_of, fields, group, parts};
-use azlin_regbase::{Beside, NotRead, Place, Written};
+use azlin_regbase::{NotRead, Place, Written};
 use azlin_seams::AccountId;
 
 /// How far an author had read the member list of the space and the log of the team.
@@ -23,21 +23,22 @@ pub struct Position {
     pub team_log: Place,
 }
 
+/// The comparisons go by the numbers alone. That is right for places that this device has found in its own lists, with the
+/// answer [`azlin_regbase::Fits::Same`], and for no others: ask that first, for both positions.
+///
+/// Example: Bob was taken out with entry 57 of the team log, and later a restore set the log back to entry 80. Bob names
+/// entry 40 "after the restore". Somebody who compares the numbers of the restores first takes his place for a later one
+/// than entry 60 from before it. Both are in the log of today, and there 40 comes before 60.
 impl Position {
     /// Whether its author had read at least as far as the one of `other`, in both lists. Along the log of a
     /// space this never goes back.
-    ///
-    /// Two places with one number and two hashes say that one of the two authors has invented his. Which one it
-    /// is says the list, and not the order of the entries. So that alone is no step back: otherwise somebody who
-    /// signs an invented hash would keep everybody after him from writing.
     ///
     /// Implements planning/architecture.md section 5.13 (what a device refuses).
     ///
     /// Caller: the walk along a log in libs/space-log.
     #[must_use]
     pub fn reaches(&self, other: &Position) -> bool {
-        !is_earlier(&self.space_chain, &other.space_chain)
-            && !is_earlier(&self.team_log, &other.team_log)
+        self.space_chain.seq >= other.space_chain.seq && self.team_log.seq >= other.team_log.seq
     }
 
     /// The later place in each of the two lists. Of two with one number it is the one of `other`.
@@ -47,28 +48,11 @@ impl Position {
     /// Caller: the check of an entry in libs/space-log, with the place of a new key as `other`.
     #[must_use]
     pub fn later_of(&self, other: &Position) -> Position {
-        let later = |own: Place, other: Place| match own.beside(&other) {
-            Beside::After | Beside::LaterRestore => own,
-            Beside::Same | Beside::OtherHash | Beside::Before | Beside::EarlierRestore => other,
-        };
+        let later = |own: Place, other: Place| if own.seq > other.seq { own } else { other };
         Position {
             space_chain: later(self.space_chain, other.space_chain),
             team_log: later(self.team_log, other.team_log),
         }
-    }
-}
-
-/// Whether somebody who names `place` had read less of a list than somebody who names `other`: he had stopped at
-/// an earlier entry, or had not heard of a restore that the other one knew.
-///
-/// Implements planning/architecture.md section 5.13 (what a device refuses).
-///
-/// Caller: `Position::reaches`; the places of guests in libs/space-log.
-#[must_use]
-pub fn is_earlier(place: &Place, other: &Place) -> bool {
-    match place.beside(other) {
-        Beside::Before | Beside::EarlierRestore => true,
-        Beside::Same | Beside::OtherHash | Beside::After | Beside::LaterRestore => false,
     }
 }
 

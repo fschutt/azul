@@ -92,7 +92,7 @@ pub use heads::{LastEntry, SpaceHead, SpaceLog, TeamHead};
 pub use link::{verify_from_genesis, Admitted, Chain, ChainRefusal, Placement, RefusalClass, Tip};
 pub use peers::{compare_peer, compare_peer_space, compare_peer_team, PeerVerdict};
 pub use pin::{HeadPin, HeadRefusal, PinVerdict, MAX_PINNED_CHAINS};
-pub use position::{is_earlier, Home, Position};
+pub use position::{Home, Position};
 pub use restore::{
     reanchor, rollback_alarm, verify_record, Kept, LogEnd, Moved, Reanchored, Resend, ResendRange,
     RestoreNotice, RestoreOf, RestoreRecord, RestoreRefusal, RestoreRow, RestoreRows, RestoreSig,
