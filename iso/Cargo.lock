@@ -1100,8 +1100,10 @@ dependencies = [
  "azlin-policy",
  "azlin-proto",
  "azlin-regbase",
+ "azlin-registry",
  "azlin-requests",
  "azlin-seams",
+ "azlin-session",
  "azlin-space-log",
  "azlin-spaces",
  "azlin-teamlog",
@@ -1141,6 +1143,19 @@ version = "0.1.0"
 dependencies = [
  "azlin-crypto",
  "azlin-keys",
+ "thiserror 2.0.21",
+ "zeroize",
+]
+
+[[package]]
+name = "azlin-session"
+version = "0.1.0"
+dependencies = [
+ "azlin-contract",
+ "azlin-creds",
+ "azlin-keys",
+ "azlin-regbase",
+ "azlin-seams",
  "thiserror 2.0.21",
  "zeroize",
 ]
