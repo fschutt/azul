@@ -27,6 +27,7 @@ mod space;
 mod space_test;
 
 pub use error::NoNewKey;
+pub(crate) use lists::was_just_now;
 pub use lists::JustRead;
 pub use space::{Files, NextSpaceKey, Outcome, Why};
 
