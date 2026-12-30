@@ -928,8 +928,10 @@ pub fn is_read_only(error: &CloudError) -> bool {
     }
 }
 
-/// This device's name in conflict copies: `$AZCLOUD_DEVICE`, the host's name, else "this
-/// device".
+/// The name of a device when the system does not say one.
+pub const NO_NAME: &str = "this device";
+
+/// This device's name in conflict copies: `$AZCLOUD_DEVICE`, the host's name, else [`NO_NAME`].
 #[must_use]
 pub fn device_name() -> String {
     ["AZCLOUD_DEVICE", "HOSTNAME", "COMPUTERNAME"]
@@ -937,7 +939,7 @@ pub fn device_name() -> String {
         .filter_map(|var| std::env::var(var).ok())
         .map(|name| name.trim().to_string())
         .find(|name| !name.is_empty())
-        .unwrap_or_else(|| String::from("this device"))
+        .unwrap_or_else(|| String::from(NO_NAME))
 }
 
 /// A pairing made now starts as a new one (AZ-S15): what an earlier pairing of the same folder and
