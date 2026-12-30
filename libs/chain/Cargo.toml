@@ -15,7 +15,9 @@ azlin-keys = { path = "../keys", default-features = false }
 azlin-seams = { path = "../seams" }
 # The root over the rows of a restore record.
 azlin-merkle = { path = "../merkle" }
-# The numbers and names that every document of a log uses.
+# The one codec of what is signed.
+azlin-cbor = { path = "../cbor" }
+# Who signs, a place in a signed list, the end of a log.
 azlin-regbase = { path = "../regbase" }
 zeroize = "1.8"
 thiserror = "2"

@@ -36,6 +36,8 @@ azlin-storage = { path = "../storage", optional = true }
 [dev-dependencies]
 # Child processes, named pipes and signals for the tests, so that they need no program of the computer that runs them.
 azlin-testroom = { path = "../testroom" }
+# The server that a function of the tests talks to over HTTPS.
+azlin-tls-server = { path = "../tls-server", features = ["testing"] }
 
 [features]
 default = ["runner"]
@@ -62,10 +64,6 @@ tokio = { version = "1", default-features = false, features = ["rt", "rt-multi-t
 async-trait = { version = "0.1", optional = true }
 webc = { version = "12", default-features = false, optional = true }
 anyhow = { version = "1", optional = true }
-
-[dev-dependencies]
-# The server that a function of the tests talks to over HTTPS.
-azlin-tls-server = { path = "../tls-server", features = ["testing"] }
 
 [lib]
 name = "azrun"

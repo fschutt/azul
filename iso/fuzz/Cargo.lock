@@ -377,6 +377,7 @@ dependencies = [
 name = "azlin-chain"
 version = "0.1.0"
 dependencies = [
+ "azlin-cbor",
  "azlin-keys",
  "azlin-merkle",
  "azlin-regbase",
