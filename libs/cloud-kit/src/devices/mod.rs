@@ -35,6 +35,7 @@
 //! | `link_visit.rs` | opening a link that somebody has sent |
 //! | `send_back.rs` | sending a file to whoever made a link |
 //! | `space_change.rs` | another entry in the list of a space |
+//! | `with_passkey.rs` | an order that the person confirms with a passkey |
 //! | `mail_server.rs` | a mail server that stores a copy of each mail |
 //! | `words.rs` | the six words that both screens show |
 //!
@@ -74,21 +75,25 @@ mod space_change;
 mod this_device;
 mod voice;
 mod way_back;
+mod with_passkey;
 mod words;
 
+pub use anew::{FoundKey, HerPaper, MadeKey, StillComes, WhoHasHerKey};
 pub use azlin_client::enroll::{
-    Cards, Compared, GivenRole, Invitation, InvitationStands, InvitedAs, Needs, NoCards, NoPaper,
-    OldDevices, Paper, PersonStands, SeenAnswer, SeenCode, Sooner, Vouched, Whom,
+    AskAgain, Cards, Compared, GivenRole, Invitation, InvitationStands, InvitedAs, Needs,
+    NewPasskey, NewPasskeyAnswer, NewPasskeyQuestion, NoCards, NoPaper, NoPasskey, NotConfirmed,
+    OldDevices, Paper, Passkey, PasskeyAnswer, PasskeyQuestion, Passkeys, PasskeysWait,
+    PersonStands, SeenAnswer, SeenCode, Sooner, Vouched, Whom,
 };
 pub use azlin_client::first::{AccountAddress, AzlinText, PersonAddress, StorageAddress, Way};
 pub use azlin_client::new_keys::names::{BadName, EntryNames, Name, Names};
 pub use azlin_client::proof::{OrderedBy, Out};
 pub use azlin_client::signed_in::{RightStands, SharedAs, SharedWith};
+pub use azlin_regbase::PasskeyId;
 pub use azlin_seams::AccountKind;
 pub use azlin_session::AccountNotice;
 pub use azlin_teamlog::{Role, Wipe};
 pub use azlin_wire::ids::Voucher;
-pub use anew::{FoundKey, HerPaper, MadeKey, StillComes, WhoHasHerKey};
 pub use change::{FilesThere, Listed, NewKey, TakenOut};
 pub use coming::{CameIn, PersonComing};
 pub use fault::{Fault, NotByInvitation, NotByPaper};
@@ -113,4 +118,5 @@ pub use sign_up::SignUp;
 pub use space_change::NotChanged;
 pub use this_device::{HowNew, SpaceSeen, ThisDevice};
 pub use way_back::{CameBack, ComingBack, PaperNow, Returned, StillHas};
+pub use with_passkey::{About, AccountOrder, Answered, Confirming, Step};
 pub use words::words;
