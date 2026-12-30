@@ -1276,6 +1276,11 @@ azdrive-storage-no-line = Das ist nicht die Zeile vom anderen Computer. Kopieren
 azdrive-storage-other-line = Diese Zeile ist für einen anderen Speicher.
 azdrive-storage-code-anew = Der Code war zu alt. Das ist ein neuer.
 azdrive-storage-not-let-in = Der andere Computer hat diesen noch nicht hinzugefügt.
+azdrive-camera-use = Kamera verwenden
+azdrive-camera-stop = Kamera ausschalten
+azdrive-camera-point = Richten Sie die Kamera auf den Code auf dem anderen Computer.
+azdrive-camera-squares = { $have } von { $of }
+azdrive-camera-newer = Der andere Computer hat eine neuere Version von AzDrive. Aktualisieren Sie AzDrive auf diesem Computer.
 # Ein Link, den jemand gesendet hat (link_window.rs)
 azdrive-openlink-title = Link öffnen
 azdrive-openlink-where = Die Dateien liegen im Speicher { $storage }.
