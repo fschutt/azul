@@ -22,6 +22,7 @@ use crate::{
     checks::{Check, Fix, Level},
     dns_records::{DkimAlgorithm, DkimKey},
     server_orders::{
+        drive::Looked,
         ports,
         program::{Address, Answers, Certificate, Difference, Done, Is, KeyKind, Listener, Machine, Order, Part, Program, Runs, Stand, Upgrade, Version},
         watch::DnsName,
@@ -31,6 +32,7 @@ use crate::{
     stalwart_plan::{host_checks, triple_for, CheckReport, CheckState, HostReport, Spec, StepId, StepState, MAIL_PORTS},
     stalwart_ssh::{Event, HostCheck, Reach},
     timing::unix_from_iso,
+    upgrade::{facts_of, ServerFacts},
     words::{Outcome, Words},
 };
 
@@ -499,6 +501,17 @@ impl MailServer<'_> {
             }
         }
         Ok(checks)
+    }
+
+    /// Which versions are on the server, what its system waits for, and how long the certificate lasts. `drive` is what the server says of the copies.
+    ///
+    /// # Errors
+    ///
+    /// The words of the connection.
+    pub fn facts(&self, drive: &Looked) -> Outcome<ServerFacts> {
+        let Done::Machine(machine) = self.orders.mail(Order::LookAtMachine, &[])? else { return Err(unreadable()) };
+        let Found { stand, around } = self.found()?;
+        Ok(facts_of(&machine, &around, &stand, drive))
     }
 
     /// # Errors

@@ -1502,6 +1502,7 @@ azworkspace-upgrade-updates-unknown = The waiting system updates could not be re
 azworkspace-upgrade-program-unknown = The version of { $name } could not be read.
 azworkspace-upgrade-restart-unknown = Whether the system has to restart could not be read.
 azworkspace-upgrade-cert-unknown = The certificate could not be read.
+azworkspace-upgrade-cert-own = The certificate is a temporary one.
 azworkspace-upgrade-restart-needed = A restart is needed.
 azworkspace-upgrade-cert-days = The certificate is valid for { $days } days.
 azworkspace-upgrade-cert-expired = The certificate has expired.

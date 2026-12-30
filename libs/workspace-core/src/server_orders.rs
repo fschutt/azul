@@ -37,7 +37,7 @@ use azlin_root::{
     app::{lock_down, LockedDown},
     Done, FirewallNo, No, Order, SshdNo,
 };
-pub use azlin_root::{Around, Firewall, Listener, OtherFirewall, Port, Protocol, Seen, SignIn, Updates};
+pub use azlin_root::{Around, Firewall, Listener, OtherFirewall, Port, Protocol, Restart, Seen, SignIn, Updates};
 use azul_crypto::sig::SigningKeys;
 
 use self::signers::Signers;

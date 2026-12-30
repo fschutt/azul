@@ -11,11 +11,18 @@ use crate::{
     cloudflare::Endpoints,
     known::{Read, Why},
     limits::Limits,
+    mail_setup_fake::{SampleMail, OLD},
+    server_orders::{
+        self,
+        drive::{Looked, Service, Services},
+        program::{Certificate, Done, Machine, Order, Program, Stand},
+        Around, Firewall, Seen,
+    },
     stalwart_approved::Approved,
     stalwart_holes::{Hole, Severity},
     stalwart_plan::Release,
     upgrade::{
-        card, due, facts_script, notes_say_read_first, parse_facts, parse_not_after, parse_version, refresh, security_line, Freshness, Newest, Refresh, RefreshState, ReleaseCache, Restart, ServerFacts, Updates, UpgradeCard, UpgradeState, Version,
+        card, due, facts_of, notes_say_read_first, parse_not_after, parse_version, refresh, security_line, Freshness, Newest, Refresh, RefreshState, ReleaseCache, Restart, ServerFacts, Updates, UpgradeCard, UpgradeState, Version,
         ASK_EVERY_SECS, RELEASES_API,
     },
 };
@@ -200,73 +207,54 @@ fn the_page_asks_when_it_opens_and_then_every_six_hours() {
     assert!(due(Some(&cache), NOW + ASK_EVERY_SECS, false));
 }
 
-#[test]
-fn the_script_that_reads_the_server_changes_nothing_and_refuses_a_hostile_host() {
-    let script = facts_script("mail.example.org").unwrap();
-    assert!(script.contains("-servername mail.example.org"));
-    assert!(script.contains("apt list --upgradable"));
-    assert!(script.contains("/usr/local/bin/azdrive version") && !script.contains("azlin-deliver"), "one program, asked with `azdrive version`");
-    for forbidden in ["rm ", "apt-get install", "apt-get upgrade", "systemctl", "> /", "tee "] {
-        assert!(!script.contains(forbidden), "{forbidden}");
-    }
-    for bad in ["", "a;b", "$(reboot)", "mail.example.org; id", "a b", "x`y`", "../x"] {
-        assert_eq!(facts_script(bad), None, "{bad:?}");
-    }
+/// What a server says that has everything, and that waits for a restart.
+fn said() -> (Machine, Around, Stand, Services) {
+    let mail = SampleMail::running(OLD, "example.org");
+    let Ok(Done::Machine(machine)) = mail.give(&Order::LookAtMachine) else { panic!("a machine") };
+    let look = Order::Look { domain: "example.org".to_string().try_into().unwrap(), host: "mail.example.org".to_string().try_into().unwrap() };
+    let Ok(Done::Looked(stand)) = mail.give(&look) else { panic!("a look") };
+    let around = Around {
+        listens: Seen::NotKnown,
+        sign_in: Seen::NotKnown,
+        firewall: Firewall::NotKnown,
+        others: Seen::NotKnown,
+        updates: Seen::NotKnown,
+        restart: Seen::Known(server_orders::Restart::Needed),
+    };
+    let service = || Service { runs: Seen::NotKnown, status: Seen::NotKnown };
+    let drive = Services { reads: service(), sends: service(), record: Seen::NotKnown, now: Seen::NotKnown, version: Seen::Known("azdrive 0.2.0".into()) };
+    (machine, around, stand, drive)
 }
 
 #[test]
-fn what_the_server_printed_is_read_and_what_it_could_not_say_is_not_known() {
-    let out = "AZ-SAID stalwart stalwart 1.2.4\nAZ-CODE stalwart 0\nAZ-SAID azdrive azdrive 0.2.0\nAZ-CODE azdrive 0\nAZ-SAID updates 12\nAZ-SAID updates 3\nAZ-CODE updates 0\n\
-               AZ-SAID restart needed\nAZ-CODE restart 0\nAZ-SAID certificate notAfter=Mar  9 10:00:00 2027 GMT\nAZ-CODE certificate 0\n";
-    let facts = parse_facts(out);
-    assert_eq!(facts.stalwart, Read::Known(v(1, 2, 4)));
-    assert_eq!(facts.drive, Read::Known(v(0, 2, 0)));
-    assert_eq!(parse_facts("AZ-CODE azdrive 44\n").drive, Read::NotThere, "a program that is not there");
-    assert_eq!(facts.updates, Read::Known(Updates { total: 12, security: 3 }));
-    assert_eq!(facts.restart, Read::Known(Restart::Needed));
-    assert_eq!(facts.cert_end, Read::Known(1_804_586_400));
-    let none = parse_facts("AZ-CODE stalwart 1\nAZ-SAID updates 0\nAZ-CODE updates 100\nAZ-SAID certificate noise\nAZ-CODE certificate 0\nrandom noise\n");
-    let not_known = |code| Why::Ended { code };
-    assert_eq!(none.stalwart, Read::NotKnown(not_known(1)));
-    assert_eq!(none.updates, Read::NotKnown(not_known(100)), "apt failed: the 0 it printed says nothing");
-    assert_eq!((none.restart, none.cert_end), (Read::NotKnown(Why::NoAnswer), Read::NotKnown(Why::Unreadable)));
+fn what_a_server_says_of_its_versions_is_read_and_the_rest_is_not_known() {
+    let (mut machine, mut around, mut stand, mut drive) = said();
+    let facts = facts_of(&machine, &around, &stand, &Looked::There(Box::new(drive.clone())));
+    assert_eq!((facts.stalwart, facts.drive), (Read::Known(v(1, 2, 4)), Read::Known(v(0, 2, 0))));
+    assert_eq!((facts.updates, facts.restart), (Read::Known(Updates { total: 12, security: 2 }), Read::Known(Restart::Needed)));
+    assert_eq!(facts.cert_end, Read::Known(4_070_908_800));
+    assert_eq!(facts_of(&machine, &around, &stand, &Looked::NoProgram).drive, Read::NotThere);
+
+    (machine.waiting, around.restart, stand.certificate, drive.version) = (Seen::NotKnown, Seen::NotKnown, Seen::NotKnown, Seen::NotKnown);
+    stand.program = Program::NotKnown;
+    let none = facts_of(&machine, &around, &stand, &Looked::There(Box::new(drive.clone())));
+    assert_eq!((none.stalwart, none.drive, none.cert_end), (Read::NotKnown(Why::NoAnswer), Read::NotKnown(Why::NoAnswer), Read::NotKnown(Why::NoAnswer)));
+    assert_eq!((none.updates, none.restart), (Read::NotKnown(Why::NoAnswer), Read::NotKnown(Why::NoAnswer)), "a count that nobody could make is not 0");
+
+    (stand.certificate, drive.version) = (Seen::Known(Certificate::Authority { ends: "soon".into() }), Seen::Known("no such thing".into()));
+    let odd = facts_of(&machine, &around, &stand, &Looked::There(Box::new(drive)));
+    assert_eq!((odd.drive, odd.cert_end), (Read::NotKnown(Why::Unreadable), Read::NotKnown(Why::Unreadable)));
 }
 
-/// Runs the script in a real shell with a stand-in for `apt`.
 #[test]
-#[cfg(unix)]
-fn an_apt_that_fails_never_says_that_the_system_is_up_to_date() {
-    let dir = azul_storage::testing::TempDir::new("upgrade-facts");
-    let lists = dir.path().join("lists");
-    std::fs::create_dir_all(&lists).unwrap();
-    let program = |name: &str, text: &str| {
-        std::fs::write(dir.path().join(name), format!("#!/bin/sh\n{text}\n")).unwrap();
-        std::fs::set_permissions(dir.path().join(name), std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
-    };
-    let ask = || {
-        let script = facts_script("mail.example.org").unwrap().replace("/var/lib/apt/lists", &lists.display().to_string());
-        let out = std::process::Command::new("sh").args(["-c", &script]).env("PATH", format!("{}:/usr/bin:/bin", dir.path().display())).output().unwrap();
-        parse_facts(&String::from_utf8(out.stdout).unwrap())
-    };
-    program("apt-get", "true");
-    program("openssl", "exit 1");
-    let system = |facts: &ServerFacts| {
-        let r = refresh_with(Some(("v1.2.4", "x")), RefreshState::Fresh, NOW);
-        let line = card_for(&r, Some(facts), NOW, false).system.swap_remove(0);
-        (line.words.key, line.level)
-    };
-    program("apt", "echo 'Listing...'; exit 100");
-    std::fs::write(lists.join("deb_InRelease"), "").unwrap();
-    let failed = ask();
-    assert_eq!(failed.updates, Read::NotKnown(Why::Ended { code: 100 }));
-    assert_eq!(system(&failed), ("azworkspace-upgrade-updates-unknown".to_string(), Level::Warn));
-    assert_eq!(failed.cert_end, Read::NotKnown(Why::Ended { code: 1 }));
-    program("apt", "echo 'Listing...'; echo 'a/noble-security 2 amd64 [upgradable from: 1]'; echo 'b/noble 2 amd64 [upgradable from: 1]'");
-    assert_eq!(ask().updates, Read::Known(Updates { total: 2, security: 1 }));
-    program("apt", "echo 'Listing...'");
-    assert_eq!(system(&ask()), ("azworkspace-upgrade-updates-none".to_string(), Level::Ok));
-    std::fs::remove_file(lists.join("deb_InRelease")).unwrap();
-    assert_eq!(ask().updates, Read::NotKnown(Why::Ended { code: 45 }), "apt never got its lists: that nothing waits means nothing");
+fn a_certificate_that_the_server_made_itself_is_named_as_a_temporary_one() {
+    let (machine, around, mut stand, _) = said();
+    stand.certificate = Seen::Known(Certificate::Own);
+    let facts = facts_of(&machine, &around, &stand, &Looked::NoProgram);
+    let r = refresh_with(Some(("v1.2.4", "x")), RefreshState::Fresh, NOW);
+    let lines: Vec<(String, Level)> = card_for(&r, Some(&facts), NOW, true).system.into_iter().map(|line| (line.words.key, line.level)).collect();
+    assert!(lines.contains(&("azworkspace-upgrade-cert-own".to_string(), Level::Warn)), "{lines:?}");
+    assert!(!lines.iter().any(|(key, _)| key == "azworkspace-upgrade-cert-renews"), "{lines:?}");
 }
 
 #[test]
