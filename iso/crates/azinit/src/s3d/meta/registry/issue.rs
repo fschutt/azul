@@ -20,7 +20,8 @@
 use std::future::Future;
 
 use azlin_creds::{
-    AssertionClaims, GrantClaims, Holder, RefreshAnswerWire, RefreshRequest as Shown, SsoClaim,
+    AssertionClaims, GrantClaims, Holder, RefreshAnswerWire, RefreshRequest as Shown, Scope,
+    Scopes, SsoClaim,
 };
 use azlin_keys::OsEntropy;
 use azlin_regbase::{Exporter, LeaderTime, LogIndex, MetaGroupId, SignerId, SmallText};
@@ -28,8 +29,8 @@ use azlin_registry::account::notices;
 use azlin_registry::dispatch::{Answer, Command, Refresh, Stopped};
 use azlin_registry::error::{ApplyError, Invariant};
 use azlin_registry::session::{
-    apply_refresh, prepare_refresh, Grant, GrantFacts, PendingToken, Prepared, RefreshCmd,
-    RefreshOutcome, RefreshRefusal, RefreshRequest,
+    apply_refresh, prepare_refresh, Grant, GrantFacts, Reaches, RefreshCmd, RefreshOutcome,
+    RefreshRefusal, RefreshRequest,
 };
 use azlin_registry::{ApplyCtx, Refusal, RegistryRead, StoreError};
 use azlin_seams::RestoreEpoch;
@@ -116,7 +117,7 @@ pub struct AskedRefresh {
     pub exporter: Vec<u8>,
 }
 
-/// The body can have a token in it, so it is not printed.
+/// Which account asks is nobody's business in a log.
 impl std::fmt::Debug for AskedRefresh {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(f, "AskedRefresh({} bytes)", self.shown.len())
@@ -126,7 +127,7 @@ impl std::fmt::Debug for AskedRefresh {
 /// What came of it.
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Refreshed {
-    /// An `azlin_creds::RefreshAnswerWire` with the credential, and with a new token for a device.
+    /// An `azlin_creds::RefreshAnswerWire` with the credential, and for a device with the list of its person's devices.
     Granted(Vec<u8>),
     /// The same form, and its `reason` says why there is no credential.
     Refused(Vec<u8>),
@@ -134,7 +135,7 @@ pub enum Refreshed {
     NotNow,
 }
 
-/// A granted answer can have a token in it, so it is not printed.
+/// A credential does not belong into a log.
 impl std::fmt::Debug for Refreshed {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(match self {
@@ -218,11 +219,7 @@ fn before(
         Err(ApplyError::Invariant(why)) => return Ok(Before::Contradiction(why)),
     };
     match &applied.reply {
-        RefreshOutcome::Refused(why) if applied.changes.is_empty() => {
-            return Ok(Before::Refused(why.clone()));
-        }
-        // a token that was used twice ends its session, and that has to be written
-        RefreshOutcome::Refused(_) => {}
+        RefreshOutcome::Refused(why) => return Ok(Before::Refused(why.clone())),
         RefreshOutcome::Granted(grant) => {
             if let Err(why) = claims_of(&grant.facts) {
                 return Ok(Before::NoPaper(why));
@@ -249,7 +246,7 @@ pub async fn refresh(leader: &impl Leads, asked: &AskedRefresh) -> Result<Refres
             Ok(key) => key,
             Err(why) => return Ok(not_now("no credential key", &why)),
         };
-        let Prepared { cmd, pending } = prepare(asked, leader.restores())?;
+        let cmd = prepare(asked, leader.restores())?;
         let (now, question) = (leader.now(), cmd.clone());
         let words = match leader
             .look(move |rows| before(rows, now, &question))
@@ -266,7 +263,7 @@ pub async fn refresh(leader: &impl Leads, asked: &AskedRefresh) -> Result<Refres
         });
         match leader.log(&order).await? {
             Answer::Refresh(RefreshOutcome::Granted(grant)) => {
-                return granted(leader.signs(), key, grant, pending, words).await;
+                return granted(leader.signs(), key, grant, words).await;
             }
             Answer::Refresh(RefreshOutcome::Refused(why)) => return refused(&why),
             Answer::Stopped(Stopped::AnotherKeyIsActive) => {}
@@ -281,8 +278,8 @@ fn not_now(what: &'static str, why: &dyn std::fmt::Debug) -> Refreshed {
     Refreshed::NotNow
 }
 
-/// Draws the new token and the number of the credential, and makes the order.
-fn prepare(asked: &AskedRefresh, restores: RestoreEpoch) -> Result<Prepared, NodeError> {
+/// Draws the number of the credential, and makes the order.
+fn prepare(asked: &AskedRefresh, restores: RestoreEpoch) -> Result<RefreshCmd, NodeError> {
     // the server in between has read the body already, so this is a fault of that server
     let broken = || NodeError::Internal("a question for a credential does not read".into());
     let exporter: [u8; Exporter::LEN] =
@@ -295,17 +292,15 @@ fn prepare(asked: &AskedRefresh, restores: RestoreEpoch) -> Result<Prepared, Nod
         sso: None,
         attestation: None,
     };
-    let prepared = prepare_refresh(&mut OsEntropy, request);
-    prepared.map_err(|why| NodeError::Internal(why.to_string()))
+    let cmd = prepare_refresh(&mut OsEntropy, request);
+    cmd.map_err(|why| NodeError::Internal(why.to_string()))
 }
 
-/// Has the credential signed and writes the answer. The device has its new token from this answer alone. When something
-/// fails here, it comes back with the old one.
+/// Has the credential signed and writes the answer. When something fails here, the device asks again.
 async fn granted(
     signs: &dyn Signs,
     key: SignerId,
     grant: Grant,
-    pending: Option<PendingToken>,
     words: Vec<SmallText>,
 ) -> Result<Refreshed, NodeError> {
     let facts = match claims_of(&grant.facts) {
@@ -316,12 +311,7 @@ async fn granted(
         Ok(credential) => credential,
         Err(why) => return Ok(not_now("it was not signed", &why)),
     };
-    let runs_out = grant.family_expires_at;
-    let token = match pending.map(|token| token.into_answer(grant)).transpose() {
-        Ok(answer) => answer.map(|answer| answer.token.into_family_token()),
-        Err(why) => return Ok(not_now("the token has no session", &why)),
-    };
-    let answer = RefreshAnswerWire::granted(credential, token, runs_out, words);
+    let answer = RefreshAnswerWire::granted(credential, words, grant.own);
     Ok(Refreshed::Granted(written(&answer)?))
 }
 
@@ -330,7 +320,6 @@ fn refused(why: &RefreshRefusal) -> Result<Refreshed, NodeError> {
         RefreshRefusal::DevicePending { hold_until } => (*hold_until, None),
         RefreshRefusal::ClientTooOld { min } => (None, Some(*min)),
         RefreshRefusal::Unauthorized
-        | RefreshRefusal::TokenReuse
         | RefreshRefusal::CredentialsRevoked
         | RefreshRefusal::AccountLocked
         | RefreshRefusal::AccountBanned { .. }
@@ -339,8 +328,7 @@ fn refused(why: &RefreshRefusal) -> Result<Refreshed, NodeError> {
         | RefreshRefusal::AppExpired
         | RefreshRefusal::AppNotActive => (None, None),
     };
-    let answer =
-        RefreshAnswerWire::refused(why.word(), why.spent_nothing(), hold_until, min_client);
+    let answer = RefreshAnswerWire::refused(why.word(), hold_until, min_client);
     Ok(Refreshed::Refused(written(&answer)?))
 }
 
@@ -357,6 +345,9 @@ pub enum NoClaims {
     /// are not looked up yet.
     #[error("the spaces of an app are not looked up yet")]
     SpacesOfAnApp,
+    /// More scopes than a credential holds.
+    #[error("more scopes than a credential holds")]
+    TooManyScopes,
 }
 
 /// The facts of a grant as the ones of a credential. Nothing is added and nothing left out: which key signs is the only
@@ -369,27 +360,29 @@ pub fn claims_of(facts: &GrantFacts) -> Result<GrantClaims, NoClaims> {
         account,
         member,
         device,
-        family,
         policy_epoch,
         issued_at,
         expires_at,
         nonce,
-        scopes,
+        reaches,
         sso,
         holder,
         hardware,
         place,
     } = facts;
-    if scopes.is_some() {
-        return Err(NoClaims::SpacesOfAnApp);
-    }
+    let scopes = match reaches {
+        Reaches::AllOfThePerson => None,
+        Reaches::Apps(_) => return Err(NoClaims::SpacesOfAnApp),
+        Reaches::Recovering => {
+            Some(Scopes::new(vec![Scope::Recovering]).map_err(|_| NoClaims::TooManyScopes)?)
+        }
+    };
     Ok(GrantClaims {
         account: *account,
         member: *member,
         device: *device,
-        family: *family,
         policy_epoch: *policy_epoch,
-        scopes: None,
+        scopes,
         issued_at: *issued_at,
         expires_at: *expires_at,
         nonce: *nonce,

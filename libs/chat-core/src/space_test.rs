@@ -11,6 +11,7 @@ fn a_chat_link_round_trips_and_a_meeting_link_is_none_of_its_business() {
     assert_eq!(read_chat_link(&format!("AZLIN://CHAT/{}#K={}", ROOM.to_uppercase(), SECRET.to_uppercase())).map(|l| l.0), Some(ROOM.to_string()));
     assert_eq!(read_chat_link(&format!("{LINK_PREFIX}{ROOM}")), Some((ROOM.to_string(), None)), "a knock");
     assert_eq!(read_chat_link(&format!("azlin://meet/{ROOM}#{SECRET}")), None);
+    assert_eq!(read_chat_link(&format!("azlin://203.0.113.7:12611/{ROOM}#{SECRET}")), None, "an address is a storage");
     assert_eq!(read_chat_link(&format!("{LINK_PREFIX}short#{SECRET}")), None);
     assert_eq!(read_chat_link("azlin://ch"), None);
 }

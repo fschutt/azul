@@ -93,7 +93,7 @@ pub(super) fn make(view: &impl RegistryRead, entry: &Entry<'_>, cmd: &Make) -> D
         opaque_record: password,
         wraps,
         request_id: match &ask.request {
-            Setting::Is(id) => Some(forms::request(id)),
+            Setting::Is(request) => Some(forms::request(&request.id)),
             Setting::Unset => None,
         },
         comment_log: match &ask.comments {
@@ -113,7 +113,7 @@ pub(super) fn make(view: &impl RegistryRead, entry: &Entry<'_>, cmd: &Make) -> D
     )?;
     let mut changes = Vec::new();
     if let Setting::Is(request) = &ask.request {
-        let paired = pair(view, &cmd.account, &ask.space, request, &ask.link)?;
+        let paired = pair(view, &cmd.account, &ask.space, &request.id, &ask.link)?;
         let paired = paired.ok_or_else(|| contradicts(vec![OptionName::AllowUpload]))?;
         changes.push(put(cmd.account, ShareFact::Request(paired)));
     }
@@ -128,7 +128,11 @@ pub(super) fn make(view: &impl RegistryRead, entry: &Entry<'_>, cmd: &Make) -> D
         changes.push(put(cmd.account, ShareFact::Name(name)));
     }
     // The policy may have made options stricter, so what is kept is not always what was asked.
-    let what = forms::what_of(record.row(), ask.manifest.clone())?;
+    let names = forms::Named {
+        manifest: ask.manifest.clone(),
+        request: ask.request.clone(),
+    };
+    let what = forms::what_of(record.row(), names)?;
     let row = LinkNow {
         what: Said::new(what).map_err(|_| NoLink::BadForm)?,
         parts: cmd.parts.clone(),

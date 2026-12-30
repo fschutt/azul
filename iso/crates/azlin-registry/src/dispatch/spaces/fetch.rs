@@ -97,7 +97,7 @@ impl MayFetch {
                 | WrapKind::Names
                 | WrapKind::Recovery => self.reads.contains(&to),
             },
-            KeyFor::NextKey => self.older.iter().any(|view| view.contains(place.epoch)),
+            KeyFor::LaterKey => self.older.iter().any(|view| view.contains(place.epoch)),
         }
     }
 }
@@ -158,7 +158,7 @@ pub fn part(
     let whose = may.reads.iter().chain(&may.sends).copied();
     let whose = whose.map(KeyFor::Somebody);
     let mut first: BTreeMap<WrapPlace, WrappedKey> = BTreeMap::new();
-    for to in whose.chain([KeyFor::NextKey]) {
+    for to in whose.chain([KeyFor::LaterKey]) {
         let mut found = 0usize;
         each_key(rows, &account, &space, to, from.place(), |key| {
             let place = key.place();

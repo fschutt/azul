@@ -97,7 +97,14 @@ fn key_row(account: AccountId, space: SpaceId, to: KeyFor, place: WrapPlace) -> 
     };
     SpaceRowOf {
         account,
-        fact: SpaceFact::Key(space, KeyRow { to, key }),
+        fact: SpaceFact::Key(
+            space,
+            KeyRow {
+                to,
+                newest: Epoch::new(7).unwrap(),
+                key,
+            },
+        ),
     }
 }
 
@@ -181,7 +188,7 @@ fn rows() -> Vec<SpaceRowOf> {
             place(2, WrapKind::SpaceKey, 9),
         ),
         key_row(ANNA, PHOTOS, KeyFor::Somebody(group), to_member),
-        key_row(ANNA, PHOTOS, KeyFor::NextKey, place(1, WrapKind::Older, 2)),
+        key_row(ANNA, PHOTOS, KeyFor::LaterKey, place(1, WrapKind::Older, 2)),
         took,
         still_waits,
         moved_row(ANNA, PHOTOS, 256, Home::Here),
@@ -310,7 +317,7 @@ fn the_dry_run_reads_the_rows_of_after_the_commit() {
             account: ANNA,
             space: PHOTOS,
             which: Droppable::Key {
-                to: KeyFor::Somebody(member(n)),
+                to: member(n),
                 place: place(1, WrapKind::SpaceKey, n),
             },
         })
