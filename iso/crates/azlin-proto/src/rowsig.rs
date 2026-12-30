@@ -10,10 +10,11 @@
 //!   generation. Nodes only verify ([`Trust::check_row`]).
 //! - **What a node does with a row that does not verify** (once it trusts a generation): a row
 //!   that would GRANT something (a block, a node, a bucket, a config value, a restore) is refused,
-//!   as if it were not there. A row that only takes access away (a revocation, a revoked key, a
-//!   link block) is honoured signed or not, since a Turso writer can take access away anyway by
-//!   deleting rows; what it must not do is undo one, so a node remembers every signed one
-//!   ([`Sticky`]) until it is moot, whatever Turso says later.
+//!   as if it were not there. The same holds for a row that takes access AWAY (a revocation, a
+//!   revoked key, a link block): somebody who can write the database must not be able to sign Anna
+//!   out everywhere, or to close the link that she sent to a customer (`planning/architecture.md`
+//!   4.1). And he must not undo such a row either, so a node remembers every signed one ([`Sticky`])
+//!   until it is moot, whatever Turso says later.
 //! - **Replays:** `nodes`, `buckets` and `node_config` rows carry a `version` inside the
 //!   signature; a node remembers the highest version of each row it has accepted and refuses an
 //!   older one (a signed row from before, put back). A refused older `node_config` row takes
@@ -391,6 +392,10 @@ pub struct Sticky {
     /// Signed link blocks seen and not lifted by a signed lift, by row id.
     #[serde(default)]
     pub link_blocks: BTreeMap<i64, LinkBlock>,
+    /// The blocks that a signed lift has ended, by row id. A new block is a new row, so none of these
+    /// comes back: a row that names one is the older row put back.
+    #[serde(default)]
+    pub lifted_links: BTreeSet<i64>,
     /// The highest version accepted per row key (`nodes`, `buckets`, `node_config`).
     #[serde(default)]
     pub versions: BTreeMap<String, i64>,
@@ -441,6 +446,10 @@ impl Sticky {
         for (id, b) in &older.link_blocks {
             self.link_blocks.entry(*id).or_insert_with(|| b.clone());
         }
+        self.lifted_links.extend(&older.lifted_links);
+        // what one copy knows as lifted is not blocked again because the other one has not heard of it
+        let lifted = &self.lifted_links;
+        self.link_blocks.retain(|id, _| !lifted.contains(id));
         for (k, v) in &older.versions {
             let e = self.versions.entry(k.clone()).or_insert(*v);
             *e = (*e).max(*v);
@@ -875,71 +884,83 @@ impl Judge<'_> {
         true
     }
 
-    /// Every revocation counts; the signed ones are remembered until moot.
+    /// The revocations that a live generation signed, and the ones that this node remembers until they are moot. One that nobody signed is
+    /// refused, and told of: it would cut Anna off, and only somebody who writes the database wants that.
     fn revocations(&mut self, rows: &mut Vec<Revocation>) {
         let now = self.policy.now;
         let live = |r: &Revocation| r.not_before + REVOCATION_MEMORY_SECS.to_i64() > now;
         self.sticky.revocations.retain(live);
-        for r in rows.iter() {
+        let mut count = Vec::with_capacity(rows.len());
+        for r in std::mem::take(rows) {
             let seen = &self.sticky.revocations;
-            let known = seen.iter().any(|x| same_revocation(x, r));
-            if !known && live(r) && self.signed(&revocation_key(r), &revocation_msg(r)).is_ok() {
-                self.sticky.revocations.push(r.clone());
+            // a node that has seen it signed needs no second signature
+            if !seen.iter().any(|x| same_revocation(x, &r)) {
+                if let Err(why) = self.signed(&revocation_key(&r), &revocation_msg(&r)) {
+                    self.refused
+                        .push(format!("revocation of {}: {why}", r.drive));
+                    continue;
+                }
+                if live(&r) {
+                    self.sticky.revocations.push(r.clone());
+                }
             }
+            count.push(r);
         }
         for r in &self.sticky.revocations {
-            if !rows.iter().any(|x| same_revocation(x, r)) {
-                rows.push(r.clone());
+            if !count.iter().any(|x| same_revocation(x, r)) {
+                count.push(r.clone());
             }
         }
+        *rows = count;
     }
 
-    /// A key's `revoked_at` counts signed or not; a signed revocation is remembered until the key
-    /// expires, so a row whose `revoked_at` was cleared stays revoked.
+    /// A key's `revoked_at` counts when it is signed. A signed one is remembered until the key expires, so a row whose `revoked_at` was
+    /// cleared or changed stays revoked.
     fn revoked_keys(&mut self, keys: &mut [crate::control::AccessKey]) {
         let now = self.policy.now;
         let keys_seen = &mut self.sticky.revoked_keys;
         keys_seen.retain(|_, (_, expires)| *expires > now);
-        for k in keys.iter() {
-            let Some(at) = k.revoked_at else { continue };
-            let msg = key_revocation_msg(&k.id, at);
-            if k.expires_at > now && self.signed(&key_revocation_key(&k.id), &msg).is_ok() {
-                let entry = (at, k.expires_at);
-                self.sticky.revoked_keys.insert(k.id.clone(), entry);
-            }
-        }
         for k in keys.iter_mut() {
-            if let (None, Some((at, _))) = (k.revoked_at, self.sticky.revoked_keys.get(&k.id)) {
-                k.revoked_at = Some(*at);
+            if let Some(at) = k.revoked_at {
+                let msg = key_revocation_msg(&k.id, at);
+                match self.signed(&key_revocation_key(&k.id), &msg) {
+                    Ok(()) => {
+                        if k.expires_at > now {
+                            let entry = (at, k.expires_at);
+                            self.sticky.revoked_keys.insert(k.id.clone(), entry);
+                        }
+                        continue;
+                    }
+                    Err(why) => {
+                        let what = format!("the end of access key {}: {why}", k.id);
+                        self.refused.push(what);
+                    }
+                }
             }
+            let remembered = self.sticky.revoked_keys.get(&k.id);
+            k.revoked_at = remembered.map(|(at, _)| *at);
         }
     }
 
-    /// Every unlifted block counts; a signed block is remembered until a signed lift.
+    /// The blocks that a live generation signed, until a signed lift. The database can neither block a link nor open one again.
     fn link_blocks(&mut self, rows: &mut Vec<LinkBlock>) {
-        for l in rows.iter() {
-            if self
-                .signed(&link_block_key(l.id), &link_block_msg(l))
-                .is_err()
-            {
+        for l in std::mem::take(rows) {
+            if let Err(why) = self.signed(&link_block_key(l.id), &link_block_msg(&l)) {
+                self.refused.push(format!("link block {}: {why}", l.id));
                 continue;
             }
-            match l.lifted_at {
-                None => {
-                    self.sticky.link_blocks.insert(l.id, l.clone());
-                }
-                Some(_) => {
-                    self.sticky.link_blocks.remove(&l.id);
-                }
+            if l.lifted_at.is_some() {
+                self.sticky.link_blocks.remove(&l.id);
+                self.sticky.lifted_links.insert(l.id);
+            } else if self.sticky.lifted_links.contains(&l.id) {
+                let why = "it was lifted (a signed row put back)";
+                self.refused.push(format!("link block {}: {why}", l.id));
+            } else {
+                self.sticky.link_blocks.insert(l.id, l);
             }
         }
-        rows.retain(|l| l.lifted_at.is_none());
-        for (id, l) in &self.sticky.link_blocks {
-            if !rows.iter().any(|x| x.id == *id) {
-                rows.push(l.clone());
-            }
-        }
-        rows.sort_by_key(|l| l.id);
+        // in the order of their ids
+        *rows = self.sticky.link_blocks.values().cloned().collect();
     }
 }
 
@@ -1553,12 +1574,23 @@ pub const NODE_REMOVED: &str = "node_removed:";
 /// refused until it is added again under the next id. It counts for a node from the first poll that
 /// reads it on: whoever can write the database and deletes the word before that keeps it from that node.
 pub fn node_removed_stmt(master: &MasterKey, id: i64, now: UnixSecs<OperatorClock>) -> Stmt {
-    config_stmt(master, &format!("{NODE_REMOVED}{id}"), "removed", 0, now.get())
+    config_stmt(
+        master,
+        &format!("{NODE_REMOVED}{id}"),
+        "removed",
+        0,
+        now.get(),
+    )
 }
 
 /// The number of the node that a `node_config` row calls removed ([`node_removed_stmt`]), when one of
 /// `pins` signed the row.
-pub fn removed_by_pins(pins: &[crate::master::Pin], key: &str, value: &str, sig: &RowSig) -> Option<i64> {
+pub fn removed_by_pins(
+    pins: &[crate::master::Pin],
+    key: &str,
+    value: &str,
+    sig: &RowSig,
+) -> Option<i64> {
     let id = key.strip_prefix(NODE_REMOVED)?.parse().ok()?;
     config_signed_by_pins(pins, key, value, sig).then_some(id)
 }
@@ -1818,7 +1850,12 @@ pub fn block_signed_by_pins(pins: &[crate::master::Pin], b: &Block, sig: &RowSig
 
 /// Whether a holder of the token master wrote the setting `key` = `value`, with the generations' public
 /// keys alone.
-pub fn config_signed_by_pins(pins: &[crate::master::Pin], key: &str, value: &str, sig: &RowSig) -> bool {
+pub fn config_signed_by_pins(
+    pins: &[crate::master::Pin],
+    key: &str,
+    value: &str,
+    sig: &RowSig,
+) -> bool {
     signed_by_pins(pins, &config_msg(key, value, sig.version), sig)
 }
 
@@ -3797,15 +3834,63 @@ mod tests {
         assert_eq!(ids(&again), vec![2], "the current row still counts");
     }
 
+    /// Somebody who can write the database signs nobody out, blocks no link and ends no key. The same rows with the operator's signature do
+    /// all three. RED when a row that takes access away counts without a signature.
     #[test]
-    fn a_take_away_row_counts_signed_or_not_and_a_signed_one_outlives_its_row() {
+    fn a_row_without_the_operators_signature_does_not_count() {
+        let m0 = master(0, 1);
+        let t = trust(&m0);
+        let cut = revocation("d-anna", T0 - 60);
+        let block = link_block(7, "offer.pdf");
+        let key = AccessKey {
+            id: "AZKX".into(),
+            bucket: "d-x".into(),
+            secret_sealed: "c2VhbGVk".into(),
+            perms: "rw".into(),
+            created_at: T0 - 86_400,
+            expires_at: T0 + 86_400,
+            revoked_at: Some(T0 - 10),
+            sig: None,
+        };
+        let bare = ControlSnapshot {
+            revocations: vec![cut.clone()],
+            link_blocks: vec![block.clone()],
+            access_keys: vec![key],
+            ..Default::default()
+        };
+        let signed_by = |m: &MasterKey| {
+            let mut snap = bare.clone();
+            let s = &mut snap.sigs;
+            s.insert(revocation_key(&cut), sig(m, revocation_msg(&cut), 0));
+            s.insert(link_block_key(7), sig(m, link_block_msg(&block), 0));
+            let ended = key_revocation_msg("AZKX", T0 - 10);
+            s.insert(key_revocation_key("AZKX"), sig(m, ended, 0));
+            snap
+        };
+        for forged in [bare.clone(), signed_by(&master(0, 66))] {
+            let v = verify_snapshot(forged, &t, &Sticky::default(), &policy(T0));
+            assert!(v.snap.revocations.is_empty(), "Anna stays signed in");
+            assert!(v.snap.link_blocks.is_empty(), "her link stays open");
+            assert_eq!(v.snap.access_keys[0].revoked_at, None, "the key goes on");
+            assert_eq!(v.refused.len(), 3, "each is told of: {:?}", v.refused);
+            assert_eq!(v.sticky, Sticky::default(), "and none is remembered");
+        }
+        let v = verify_snapshot(signed_by(&m0), &t, &Sticky::default(), &policy(T0));
+        assert_eq!(v.snap.revocations, vec![cut]);
+        assert_eq!(v.snap.link_blocks, vec![block]);
+        assert_eq!(v.snap.access_keys[0].revoked_at, Some(T0 - 10));
+        assert!(v.refused.is_empty(), "{:?}", v.refused);
+    }
+
+    /// A signed row that takes access away counts until it is moot or a signed lift ends it, whatever the database says in between.
+    #[test]
+    fn a_signed_row_that_takes_access_away_outlives_its_row() {
         let m0 = master(0, 1);
         let t = trust(&m0);
         let signed = revocation("d-signed", T0 - 60);
-        let bare = revocation("d-bare", T0 - 60);
         let mut snap = ControlSnapshot {
-            revocations: vec![signed.clone(), bare.clone()],
-            link_blocks: vec![link_block(7, "bad.bin"), link_block(8, "bare.bin")],
+            revocations: vec![signed.clone()],
+            link_blocks: vec![link_block(7, "bad.bin")],
             ..Default::default()
         };
         let s = &mut snap.sigs;
@@ -3813,29 +3898,28 @@ mod tests {
         s.insert(revocation_key(&signed), rev);
         let block7 = sig(&m0, link_block_msg(&link_block(7, "bad.bin")), 0);
         s.insert(link_block_key(7), block7);
-        let v = verify_snapshot(snap, &t, &Sticky::default(), &policy(T0));
-        assert_eq!(v.snap.revocations.len(), 2, "both cut off");
-        assert_eq!(v.snap.link_blocks.len(), 2, "both blocked");
+        let v = verify_snapshot(snap.clone(), &t, &Sticky::default(), &policy(T0));
         assert_eq!(v.sticky.revocations, vec![signed.clone()], "remembered");
-        let remembered: Vec<i64> = v.sticky.link_blocks.keys().copied().collect();
-        assert_eq!(remembered, vec![7]);
-        // a Turso writer deletes both revocations and lifts both blocks without a signature
-        let lifted = |id: i64, key: &str| LinkBlock {
+        // a Turso writer deletes the revocation and lifts the block without a signature
+        let lifted = LinkBlock {
             lifted_at: Some(T0),
-            ..link_block(id, key)
+            ..link_block(7, "bad.bin")
         };
         let gone = ControlSnapshot {
-            link_blocks: vec![lifted(7, "bad.bin"), lifted(8, "bare.bin")],
+            link_blocks: vec![lifted.clone()],
             ..Default::default()
         };
         let later = verify_snapshot(gone, &t, &v.sticky, &policy(T0 + 60));
         assert_eq!(later.snap.revocations, vec![signed.clone()], "it stays");
         let blocked: Vec<i64> = later.snap.link_blocks.iter().map(|l| l.id).collect();
-        assert_eq!(
-            blocked,
-            vec![7],
-            "an unsigned lift lifts nothing it did not sign"
-        );
+        assert_eq!(blocked, vec![7], "nobody signed the lift");
+        // the row without its signature again: the node has seen it signed
+        let bare = ControlSnapshot {
+            revocations: vec![signed.clone()],
+            ..Default::default()
+        };
+        let still = verify_snapshot(bare, &t, &v.sticky, &policy(T0 + 60));
+        assert_eq!(still.snap.revocations, vec![signed.clone()]);
         // moot after the longest credential
         let moot = T0 - 60 + REVOCATION_MEMORY_SECS.to_i64();
         let end = verify_snapshot(ControlSnapshot::default(), &t, &later.sticky, &policy(moot));
@@ -3845,13 +3929,20 @@ mod tests {
         );
         // a signed lift does lift
         let mut lift = ControlSnapshot {
-            link_blocks: vec![lifted(7, "bad.bin")],
+            link_blocks: vec![lifted.clone()],
             ..Default::default()
         };
-        let msg = link_block_msg(&lifted(7, "bad.bin"));
+        let msg = link_block_msg(&lifted);
         lift.sigs.insert(link_block_key(7), sig(&m0, msg, 0));
         let open = verify_snapshot(lift, &t, &later.sticky, &policy(T0 + 120));
         assert!(open.snap.link_blocks.is_empty() && open.sticky.link_blocks.is_empty());
+        // and for good: the signed row from before, put back, blocks the link no more
+        let back = verify_snapshot(snap, &t, &open.sticky, &policy(T0 + 180));
+        assert!(back.snap.link_blocks.is_empty(), "lifted for good");
+        // nor does a copy of the memory from before the lift
+        let mut merged = open.sticky.clone();
+        merged.merge_older(&v.sticky);
+        assert!(merged.link_blocks.is_empty() && merged.lifted_links.contains(&7));
     }
 
     #[test]
