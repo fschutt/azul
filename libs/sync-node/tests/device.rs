@@ -611,12 +611,6 @@ impl SpaceAccess for AllowAll {
     fn may_head_get(&self, _device: azlin_seams::DeviceId, _space: SpaceId) -> bool {
         true
     }
-    fn check_record(
-        &self,
-        _record: &azlin_sync_node::SignedRecord,
-    ) -> Result<(), azlin_sync_node::RecordRefused> {
-        Ok(())
-    }
 }
 
 #[test]
