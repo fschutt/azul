@@ -9,7 +9,7 @@ use azlin_linkkit::{
 };
 use azlin_regbase::{new_key_suite, RequestId};
 use azlin_requests::{open, FileState, Joining, Opened};
-use azlin_wire::{ids::Pieces, verbs::LinkOpened};
+use azlin_wire::verbs::{LinkOpened, MayLose, Pieces};
 use azul_crypto::kem::{kem_keygen_from_seed, KemSecret};
 
 use super::*;
@@ -44,7 +44,8 @@ impl Carries for Near {
             return said;
         }
         inbox.came.push((ask, sealed));
-        let pieces = Pieces::default();
+        let may_lose = MayLose::OneServer;
+        let pieces = Pieces::Home { may_lose };
         Ok(Dropped::Now { pieces })
     }
 }

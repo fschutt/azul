@@ -160,7 +160,7 @@ impl Anna {
     }
 
     /// The keys of "Plans" that somebody opens who has these keys of Anna.
-    fn opens(&self, person: &[&KeyBundle], now: Stamp) -> SpaceKeys {
+    pub(super) fn opens(&self, person: &[&KeyBundle], now: Stamp) -> SpaceKeys {
         let person = OpensWith::new(self.new.member(), person.iter().copied()).unwrap();
         SpaceKeys::open(self.list(now).state(), &person, &self.wraps, now).unwrap()
     }
@@ -183,14 +183,14 @@ impl Anna {
     }
 
     /// The phone makes the next key of "Plans".
-    fn next_key(&self, why: Why, now: Stamp) -> Result<NextSpaceKey, NoNewKey> {
+    pub(super) fn next_key(&self, why: Why, now: Stamp) -> Result<NextSpaceKey, NoNewKey> {
         let keys = self.opens_all(now);
         self.reads(self.phone(), now, |lists| {
             NextSpaceKey::make(lists, &keys, why, &NO_FILES, &mut drawn(7))
         })?
     }
 
-    fn servers_take(&mut self, next: &NextSpaceKey, time: Stamp) {
+    pub(super) fn servers_take(&mut self, next: &NextSpaceKey, time: Stamp) {
         self.wraps.extend_from_slice(next.change().keys.as_slice());
         self.plans_takes(next.change().entry.clone(), time);
     }
@@ -388,6 +388,13 @@ fn the_ends_of_the_logs_are_of_this_space_and_of_now() {
     let other = SpaceId::from_bytes([0x52; 16]);
     assert_eq!(makes(other, at(205), at(210)), Err(NoNewKey::EndsOld));
     assert_eq!(makes(PLANS, at(205), at(900)), Err(NoNewKey::EndsOld));
+}
+
+/// A key that is sealed here has to fit into a message.
+#[test]
+fn an_envelope_is_as_long_here_as_on_the_way() {
+    let sealed = azlin_keys::strong::space::ENVELOPE_MOST;
+    assert_eq!(u32::try_from(sealed), Ok(azlin_wire::limits::ENVELOPE_MOST));
 }
 
 #[test]

@@ -63,6 +63,7 @@ fn scopes() -> Scopes {
             log: LogRef::from_bytes([3; 16]),
         },
         Scope::Recovering,
+        Scope::AppItself,
     ];
     Scopes::new(scopes).expect("six scopes")
 }
