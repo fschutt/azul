@@ -55,6 +55,15 @@ pub enum NoGroupKey {
 }
 
 impl GroupKeys {
+    /// Those of a device that has no map. Nobody vouches for any key.
+    pub(crate) fn nobody() -> GroupKeys {
+        GroupKeys {
+            identity: AnchorSet::empty(),
+            numbers: Vec::new(),
+            groups: 0,
+        }
+    }
+
     pub(crate) fn of(map: &ClusterMap) -> GroupKeys {
         let at = |seconds: i64| LeaderTime::from_secs(u64::try_from(seconds).unwrap_or(0));
         // Two keys with one number, or one that cannot be read, vouch for nobody: a certificate finds no signer then.
