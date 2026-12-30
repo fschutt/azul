@@ -14,7 +14,9 @@ use azlin_wire::verbs::SignedRestore;
 use super::plan::{newest_head, sync_of, Plan};
 use super::{paper, ReadBy};
 use crate::dispatch::spaces::bed::{account, point, Bed, ALICE};
+use crate::dispatch::spaces::lists::RecentSpaces;
 use crate::dispatch::sync::heads::hash_of;
+use crate::dispatch::team_log::RecentTeams;
 use crate::store::{Change, MemRegistry, RegistryStore};
 use crate::sync_rows::{
     HeadPlace, HeadRow, HeadStays, HeadWriter, KeptHeads, SpaceSync, SyncFact, SyncRow,
@@ -160,4 +162,15 @@ pub fn record_for(reg: &MemRegistry, space: SpaceId, number: RestoreEpoch) -> Ve
     let paper = paper(reg, &account(), &space, number, ReadBy::Team);
     let paper = paper.expect("a registry that answers").expect("a record");
     believes(paper).expect("a signed record with its proofs")
+}
+
+/// The same account after the storage came back out of what `bed` has now. `teams` is the memory of the new server, which is empty.
+pub fn after_a_restore(bed: &Bed, now: u64, teams: &'static RecentTeams) -> (Bed, RestoreEpoch) {
+    let (store, restore) = comes_back(&bed.reg, now);
+    let mut back = Bed::new(HistoryMode::Full);
+    back.reg = store;
+    back.memory = RecentSpaces::new(10_000);
+    back.teams = teams;
+    back.now = now + 10;
+    (back, restore)
 }

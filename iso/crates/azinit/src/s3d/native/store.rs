@@ -42,6 +42,7 @@ use crate::s3d::memory::cache::Reader;
 use crate::s3d::memory::pressure::{Begin, Body};
 use crate::s3d::meta::registry::issue::{AskedRefresh, Refreshed};
 use crate::s3d::meta::registry::look::{self, Looked as LookedAt};
+use crate::s3d::meta::registry::member::{AskedPaper, Paper};
 use crate::s3d::meta::registry::{right, SqlRegistry};
 use crate::s3d::placed::{self, BodyWritten};
 use crate::s3d::s3::limits::{
@@ -141,6 +142,12 @@ pub trait Store: Send + Sync + 'static {
         &self,
         asked: AskedRefresh,
     ) -> impl Future<Output = Result<Refreshed, NodeError>> + Send;
+
+    /// Has the leader of the metadata group sign a paper that says who somebody is in his account.
+    fn assert_member(
+        &self,
+        asked: AskedPaper,
+    ) -> impl Future<Output = Result<Paper, NodeError>> + Send;
 
     /// The signed entries with which somebody lost a right or his account. `NotKnown`: this server cannot show them now.
     fn proof(&self, whether: &Whether) -> impl Future<Output = Read<Ended>> + Send;
@@ -384,6 +391,10 @@ impl Store for NodeStore {
 
     async fn refresh(&self, asked: AskedRefresh) -> Result<Refreshed, NodeError> {
         self.node.refresh(&asked).await
+    }
+
+    async fn assert_member(&self, asked: AskedPaper) -> Result<Paper, NodeError> {
+        self.node.assert_member(&asked).await
     }
 
     async fn proof(&self, _: &Whether) -> Read<Ended> {

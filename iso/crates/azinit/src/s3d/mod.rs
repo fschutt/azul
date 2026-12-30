@@ -77,6 +77,7 @@ use self::cluster::{Client as ClusterClient, RpcHandler};
 use self::control::Control;
 use self::ec::Layout;
 use self::meta::registry::issue::{self, AskedRefresh, Refreshed};
+use self::meta::registry::member::{self, AskedPaper, Paper};
 use self::meta::registry::{look, upkeep};
 use self::raft::{ProposeError, RaftNode};
 use self::store::{Store, StoreError};
@@ -993,6 +994,14 @@ impl Node {
         .await
     }
 
+    /// Has the leader of the metadata group sign a paper that says who somebody is in his account.
+    pub async fn assert_member(&self, asked: &AskedPaper) -> Result<Paper, NodeError> {
+        self.at_leader("/rpc/registry/member", asked, || async {
+            member::assert_member(self, asked).await
+        })
+        .await
+    }
+
     /// The time of the metadata group: the clock of the server that leads it now, and never less than the time of an entry
     /// that counts. So a device that hears it finds no entry of the future in a list.
     pub async fn group_time(&self) -> Result<azlin_regbase::LeaderTime, NodeError> {
@@ -1612,6 +1621,17 @@ impl Node {
                 let asked = rpc::decode(&body).map_err(bad)?;
                 let r = match self.raft.ensure_linearizable().await {
                     Ok(()) => Some(issue::refresh(self, &asked).await.map_err(internal)?),
+                    Err(_) => None,
+                };
+                Ok(Bytes::from(rpc::encode(&r)))
+            }
+            ("POST", "/rpc/registry/member") => {
+                let asked = rpc::decode(&body).map_err(bad)?;
+                let r = match self.raft.ensure_linearizable().await {
+                    Ok(()) => {
+                        let signed = member::assert_member(self, &asked).await;
+                        Some(signed.map_err(internal)?)
+                    }
                     Err(_) => None,
                 };
                 Ok(Bytes::from(rpc::encode(&r)))

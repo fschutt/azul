@@ -24,6 +24,7 @@ use super::kinds::{Kind, Sender, Touches};
 use super::Command;
 use crate::check::{Asker, Whether, Yes};
 use crate::entries::LogOf;
+use crate::erase_rows::EraseRowKey;
 use crate::error::Invariant;
 use crate::share_rows::ShareFact;
 use crate::space_rows::SpaceFact;
@@ -188,8 +189,20 @@ fn belongs(change: &Change) -> Belongs {
         Change::PutSyncRow(row) => inside(row.account, of_sync(&row.key())),
         Change::DropSyncRow { account, key } => inside(*account, of_sync(key)),
         Change::ChangeObject(change) => inside(change.at.account, Some(change.at.space)),
+        // until somebody has shown its secret an invitation belongs to no account
+        Change::PutInvitation(row) => Belongs {
+            account: row.used_by,
+            space: None,
+        },
+        Change::PutEraseRow(row) => match row.key() {
+            EraseRowKey::Line(account) | EraseRowKey::Under(account) => home(account),
+            EraseRowKey::Kept(account, space) => inside(account, Some(space)),
+        },
+        Change::DropEraseRow { account, .. } => home(*account),
+        Change::TakeOut(out) => home(out.account()),
         Change::PutRevocation(_)
         | Change::DeleteRevocation(_)
+        | Change::DeleteInvitation(_)
         | Change::PutAnchors(_)
         | Change::PutVoters(_)
         | Change::PutIssuer(_)
@@ -201,7 +214,10 @@ fn belongs(change: &Change) -> Belongs {
 
 const fn of_sync(key: &SyncRowKey) -> Option<SpaceId> {
     match key {
-        SyncRowKey::Account | SyncRowKey::Restores | SyncRowKey::Signed(_) => None,
+        SyncRowKey::Account
+        | SyncRowKey::Restores
+        | SyncRowKey::Signed(_)
+        | SyncRowKey::OfTeam(_) => None,
         SyncRowKey::Of(space, _) => Some(*space),
     }
 }

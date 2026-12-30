@@ -84,6 +84,7 @@ use super::verbs::{Inner, Rules};
 use crate::s3d::control::Looked;
 use crate::s3d::map::Signed;
 use crate::s3d::meta::registry::issue::{AskedRefresh, Refreshed};
+use crate::s3d::meta::registry::member::{AskedPaper, Paper};
 use crate::s3d::placed::BodyWritten;
 use crate::s3d::NodeError;
 
@@ -705,6 +706,35 @@ impl<S: Store> Allowed<S, may::Anybody> {
     pub(super) async fn refresh(&self, asked: AskedRefresh) -> Result<Refreshed, Refused> {
         let said = self.inner.free.store.refresh(asked).await;
         said.map_err(|why| Refused::by_store(&why, "giving out a credential"))
+    }
+}
+
+impl<S: Store> Allowed<S, may::Own> {
+    /// Has the leader of the metadata group sign a paper that says who this person is in his account, and gives the first
+    /// second in which it no longer counts. When he says that this one may have none, this server reads as far as he has,
+    /// looks again, and says what it finds.
+    ///
+    /// # Errors
+    /// He was taken out, he asks without a device, or nobody can answer now.
+    pub(super) async fn assert_member(&self) -> Result<(Vec<u8>, LeaderTime), Refused> {
+        let known = match &self.whether.asker {
+            Asker::Known(known) if known.who.device.is_some() => known,
+            // the paper names the device that shows it, and an app has none
+            Asker::Known(_) | Asker::Stranger | Asker::Service(_) | Asker::OtherNode => {
+                return Err(Refused::OutOfScope)
+            }
+        };
+        let store = &self.inner.free.store;
+        let said = store.assert_member(AskedPaper::of(known)).await;
+        match said.map_err(|why| Refused::by_store(&why, "signing who somebody is"))? {
+            Paper::Signed { paper, until } => return Ok((paper, LeaderTime::from_secs(until))),
+            Paper::NotNow => return Err(Refused::NotNow),
+            Paper::MayNot => {}
+        }
+        self.catch_up().await?;
+        self.still().await?;
+        // he may again: somebody let him in again in this moment
+        Err(Refused::NotNow)
     }
 }
 

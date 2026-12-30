@@ -7,6 +7,7 @@ use azlin_proto::placement::prices::PriceAnchor;
 use azlin_proto::placement::rows::price_row;
 use azlin_proto::placement::sign::MapKey;
 use azlin_proto::prices::{self, Book, Ladder, SignedRow};
+use azlin_proto::server_word::HeldMap;
 
 use base64::engine::general_purpose::STANDARD;
 use base64::Engine as _;
@@ -17,6 +18,7 @@ use azinit::util::now;
 use super::config::secret_name;
 use super::control::Ctl;
 use super::keychain;
+use super::map::held::tests::while_they_report;
 use super::map::{self, Draft, NotSignedHere};
 use super::map_tests::with_a_published_epoch;
 use super::operator_card::{self, CardDoc, Words};
@@ -27,9 +29,20 @@ use super::signed_lists::ListKind;
 
 const DAY: i64 = 86_400;
 
+/// The rotation while server 7 says that it holds no map yet.
 async fn rotate(ctl: &Ctl, answer: NotSignedHere<'_>, dry_run: bool) -> anyhow::Result<Action> {
+    rotate_while(ctl, HeldMap::None, answer, dry_run).await
+}
+
+/// The rotation while server 7 says that it holds `held`.
+async fn rotate_while(
+    ctl: &Ctl,
+    held: HeldMap,
+    answer: NotSignedHere<'_>,
+    dry_run: bool,
+) -> anyhow::Result<Action> {
     let root = fixture::root();
-    map::rotate(
+    let rotation = map::rotate(
         ctl,
         "trial",
         map::Root::Open(&root),
@@ -37,8 +50,8 @@ async fn rotate(ctl: &Ctl, answer: NotSignedHere<'_>, dry_run: bool) -> anyhow::
         answer,
         true,
         dry_run,
-    )
-    .await
+    );
+    while_they_report(ctl, &[7], held, rotation).await
 }
 
 fn price_list(version: u64) -> Ladder {
@@ -210,6 +223,32 @@ fn a_draft_on_a_map_from_elsewhere_shows_what_that_map_changes() {
         let unread = window.unread.expect("the window shows it");
         let epochs = (unread.epoch, unread.after_epoch);
         assert_eq!(epochs, (his.epoch, Some(first.epoch)));
+    });
+}
+
+/// The control database was set back to map 1, and server 7 holds map 2, which this computer never saw. The new key is made at once, since the
+/// old one may be stolen. RED when it signs map 1 again as a second map 2.
+#[test]
+fn a_new_map_key_signs_no_map_that_is_older_than_the_one_of_a_server() {
+    let dir = tempfile::tempdir().unwrap();
+    with_a_published_epoch(dir.path(), |ctl, first| async move {
+        let theirs = map::map_key("trial").unwrap().sign(&first.successor(now()));
+        let theirs = HeldMap::Map(theirs.unwrap().mark().unwrap());
+        let done = rotate_while(&ctl, theirs, NotSignedHere::Ask, false).await;
+        let done = done.expect("the key is made");
+        assert_eq!(done.result["gen"], 1);
+        let said = |what: &str| done.warnings.iter().any(|w| w.contains(what));
+        assert!(
+            said("server 7") && said("not signed again"),
+            "{:?}",
+            done.warnings
+        );
+        assert_eq!(newest(&ctl).await, (first.epoch, 0));
+        // the servers have what the database has: the next run signs it, with the same key
+        rotate(&ctl, NotSignedHere::Ask, false)
+            .await
+            .expect("signed");
+        assert_eq!(newest(&ctl).await, (first.epoch + 1, 1));
     });
 }
 
