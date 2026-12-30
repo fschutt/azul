@@ -8,7 +8,7 @@ use std::fmt::Debug;
 use azlin_regbase::{DocumentKey, LeaderTime, LogIndex, SignerId};
 
 use super::support::*;
-use crate::apply::{refusal_defects, ApplyCtx, Refusal};
+use crate::apply::{refusal_defects, ApplyCtx, Refusal, Sure};
 use crate::digest::registry_digest;
 use crate::error::{ApplyError, StoreError};
 use crate::keys::{
@@ -94,14 +94,14 @@ fn s9f_15_apply_is_deterministic_and_pure() {
             }
             Step::Tick => {
                 let retired = first.sweep(now);
-                let ctx = ApplyCtx::new(GROUP, LogIndex::new(number), now);
+                let ctx = ApplyCtx::new(GROUP, LogIndex::new(number), now, Sure::Agreed);
                 let applied = sweep_keys(&Overlay::new(&second), &ctx).unwrap();
                 assert_eq!(applied.reply, retired);
                 second.commit(&applied.changes).unwrap();
             }
             Step::Over(key) => {
                 let applied = first.revoke_applied(key, now);
-                let ctx = ApplyCtx::new(GROUP, LogIndex::new(number), now);
+                let ctx = ApplyCtx::new(GROUP, LogIndex::new(number), now, Sure::Agreed);
                 let there = end_group_key(&Overlay::new(&second), &ctx, key).unwrap();
                 assert_eq!(there, applied, "{key:?}");
                 second.commit(&there.changes).unwrap();
@@ -110,7 +110,7 @@ fn s9f_15_apply_is_deterministic_and_pure() {
             Step::Command(cmd) => {
                 let applied = first.applied(&cmd, now);
                 // The number of the entry is another one on purpose: no key depends on it.
-                let ctx = ApplyCtx::new(GROUP, LogIndex::new(number), now);
+                let ctx = ApplyCtx::new(GROUP, LogIndex::new(number), now, Sure::Agreed);
                 let there = apply_key(&Overlay::new(&second), &ctx, &cmd).unwrap();
                 assert_eq!(there, applied, "{cmd:?}");
                 second.commit(&there.changes).unwrap();
@@ -175,7 +175,7 @@ fn store_failed(error: &StoreError) -> bool {
 fn s9f_16_a_store_failure_is_an_error() {
     let mut world = World::founded(&[1, 2, 3]);
     let check = |world: &World, what: &str, cmd: &KeyCmd, now, expected: KeyOutcome| {
-        let ctx = ApplyCtx::new(GROUP, LogIndex::new(99), now);
+        let ctx = ApplyCtx::new(GROUP, LogIndex::new(99), now, Sure::Agreed);
         let reply = apply_key(&world.reg, &ctx, cmd).unwrap().reply;
         assert_eq!(reply, expected, "{what}");
         every_failed_read_is_named(&world.reg, what, apply_failed, |view| {
@@ -217,7 +217,7 @@ fn s9f_16_a_store_failure_is_an_error() {
     let retire = KeyCmd::Retire { epoch: e(1) };
     check(&world, "the end of a key", &retire, at(31, 0), done);
     let key = world.key_id(KeyKind::Credential, 2);
-    let ctx = ApplyCtx::new(GROUP, LogIndex::new(99), at(31, 0));
+    let ctx = ApplyCtx::new(GROUP, LogIndex::new(99), at(31, 0), Sure::Agreed);
     every_failed_read_is_named(&world.reg, "a revoked key", apply_failed, |view| {
         end_group_key(&view, &ctx, key)
     });
@@ -235,7 +235,7 @@ fn s9f_16_a_store_failure_is_an_error_outside_the_commands_too() {
     world.set_voters(&[1, 2, 3, 4]);
     let missing = world.plan(now).reseal[0];
     let (reg, holder, pinned) = (&world.reg, world.holder(), world.pinned());
-    let ctx = ApplyCtx::new(GROUP, LogIndex::new(99), now);
+    let ctx = ApplyCtx::new(GROUP, LogIndex::new(99), now, Sure::Agreed);
     let entropy = || SeededEntropy::new(16);
 
     every_failed_read_is_named(reg, "the tick", apply_failed, |view| {

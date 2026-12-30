@@ -49,7 +49,7 @@ use azlin_registry::dispatch::team_log::{
     AddsAs, Append, NotAdded, RecentTeams, TeamLogCmd, TeamLogReply,
 };
 use azlin_registry::dispatch::tick::TickCmd;
-use azlin_registry::dispatch::{apply_batch, Answer, By, Checks, Command, Entry};
+use azlin_registry::dispatch::{apply_batch, Answer, By, Checks, Command, Entry, Stopped};
 use azlin_registry::restore::{numbers, out, Plan};
 use azlin_registry::rows::ProofOnConnection;
 use azlin_registry::session::{
@@ -58,7 +58,7 @@ use azlin_registry::session::{
 use azlin_registry::testkit::{connection, first_entry, Fixture};
 use azlin_registry::{
     each_team_row, registry_digest, AccountPolicy, ApplyCtx, Change, Further, LogOf, MemRegistry,
-    PageLimit, RegistryRead as _, StoreError, TeamKeyOf, TeamRowKey,
+    PageLimit, RegistryRead as _, StoreError, Sure, TeamKeyOf, TeamRowKey,
 };
 use azlin_seams::{Epoch, KeyId, RestoreEpoch, SetVerifier, Span};
 use azlin_teamlog::{
@@ -67,7 +67,8 @@ use azlin_teamlog::{
 use azlin_timeguard::rules::TimeRules;
 use azlin_timeguard::{
     assess_sources, time_has_passed, How, Leadership, OperatorId, Passed, SourceCheck, SourceId,
-    SourceKind, SourceReading, Stamp, Stamper, SteadyTime, VoterClocks, VoterSays, WallTime,
+    SourceKind, SourceReading, Stamp, Stamper, SteadyTime, Sure as Fits, VoterClocks, VoterSays,
+    WallTime,
 };
 use azlin_wire::values::{Envelope, List, Setting, Signatures, TeamEntryBytes};
 use azlin_wire::verbs::{KeyOf, KeysOf, SpaceKeyGet, TeamChange, TeamEntry, WrapKind, WrappedKey};
@@ -109,15 +110,18 @@ enum Runs {
 #[derive(Clone, Copy, Debug)]
 struct Written {
     time: LeaderTime,
-    /// Whether most servers said, by clocks that fit the signed time, that this time has passed. [`context`] hands it over with the time.
-    agreed: Passed,
+    /// Whether the servers agree that this time has passed. It stands in the entry beside the time.
+    sure: Sure,
 }
 
 impl Written {
     const fn by(stamp: &Stamp) -> Written {
         Written {
             time: stamp.time,
-            agreed: stamp.agreed,
+            sure: match stamp.sure {
+                Fits::Agreed => Sure::Agreed,
+                Fits::NotAgreed => Sure::NotAgreed,
+            },
         }
     }
 
@@ -125,7 +129,7 @@ impl Written {
     const fn long_ago(time: LeaderTime) -> Written {
         Written {
             time,
-            agreed: Passed::Yes,
+            sure: Sure::Agreed,
         }
     }
 }
@@ -216,6 +220,11 @@ impl Server {
     ) -> Result<Option<Answer>, Fault> {
         let mut last = None;
         for (number, (written, order)) in log.iter().enumerate().skip(self.read) {
+            // A node writes it down with the entry. A question to this server goes by it, and not by its own clock.
+            match written.sure {
+                Sure::Agreed => self.rows.agree_until(written.time),
+                Sure::NotAgreed => {}
+            }
             let checks = checks_with(&self.teams, signatures, passkeys);
             let entry = Entry {
                 ctx: context(number + 1, *written)?,
@@ -309,12 +318,13 @@ fn asked_for(order: &Command) -> Option<(Whether, Yes)> {
 
 /// What a server knows about an order beside the order itself.
 fn context(number: usize, written: Written) -> Result<ApplyCtx, Fault> {
-    let Written { time, agreed: _ } = written;
+    let Written { time, sure } = written;
     let number = u64::try_from(number).map_err(Fault::at("the number of an order"))?;
     Ok(ApplyCtx::new(
         MetaGroupId::FIRST,
         LogIndex::new(number),
         time,
+        sure,
     ))
 }
 
@@ -721,14 +731,21 @@ impl Group {
             .ok_or_else(|| Fault::new("an order without an answer"))
     }
 
-    /// The regular work: what is due by now counts. It says where the leader had the time from.
+    /// The regular work: what is due by now counts. It says where the leader had the time from. When the servers do not agree on the time, no
+    /// server does anything with the order.
     pub fn regular_work(&mut self) -> Result<How, Fault> {
         let stamp = self.stamp()?;
         let order = Command::Tick(TickCmd {
             limit: PageLimit::MAX,
         });
-        let Answer::Tick(done) = self.commits(Written::by(&stamp), order)? else {
-            return Err(Fault::new("the regular work has another answer"));
+        let done = match self.commits(Written::by(&stamp), order)? {
+            Answer::Tick(done) => done,
+            Answer::Stopped(Stopped::TimeNotAgreed) => return Ok(stamp.how),
+            other => {
+                return Err(Fault(format!(
+                    "the regular work has another answer: {other:?}"
+                )))
+            }
         };
         let teams = done.teams.map_err(Fault::at("the lists of people"))?;
         check(

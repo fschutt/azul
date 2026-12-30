@@ -14,7 +14,7 @@ use azlin_regbase::{
 };
 
 use crate::account::{AccountRefusal, AccountWrite, KeyRevocationOutcome};
-use crate::apply::{Applied, ApplyCtx};
+use crate::apply::{Applied, ApplyCtx, Sure};
 use crate::keys::{
     apply_key, identity_command, make_credential_key, open_identity, open_live, plan_rotation,
     reseal_command, sweep_keys, try_waiting_key, EpochPin, HolderError, KeyCmd, KeyError,
@@ -236,7 +236,7 @@ impl World {
     /// The entry after the last one, at this time.
     pub fn ctx(&mut self, now: LeaderTime) -> ApplyCtx {
         self.index += 1;
-        ApplyCtx::new(GROUP, LogIndex::new(self.index), now)
+        ApplyCtx::new(GROUP, LogIndex::new(self.index), now, Sure::Agreed)
     }
 
     /// Applies a command and commits it. After each one the rules that hold for every way are checked, and

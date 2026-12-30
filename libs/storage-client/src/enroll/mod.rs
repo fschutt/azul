@@ -42,7 +42,7 @@ pub use answer::{Answer, NoAnswer, Welcome};
 pub use app::{take_app_out, NewApp};
 pub use cards::{Cards, NewCards, NoCards};
 pub(crate) use entry::Signed;
-pub use entry::{arrived, shown, Arrived, Inside, NoEntry, Shown, IN_TIME};
+pub use entry::{arrived, shown, Arrived, Inside, NoEntry, Shown, WithKey, IN_TIME};
 pub use invite::{
     withdraw, Compared, Invitation, InvitationStands, InvitedAs, NewInvitation, NoInvitation,
     NotWelcome, NotWithdrawn, OtherAnswer, SeenAnswer,
