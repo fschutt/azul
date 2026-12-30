@@ -1159,3 +1159,61 @@ fn x_delta_edge_a_node_whose_clock_is_a_year_off_keeps_its_epoch_and_refuses_an_
         );
     }
 }
+
+/// A server that cannot reach the database hears of the maps from the others. RED when a map that came that way is judged by weaker
+/// rules, is lost with a restart, or sits in the answer for the last poll of the database.
+#[test]
+fn a_map_from_another_server_counts_like_one_of_the_database() {
+    let maps = TwoMaps::new();
+    let dir = tempfile::tempdir().unwrap();
+    let s = node(dir.path());
+    let offer = |row: &MapRow| s.offered(&maps.keys, row, T0);
+    let took = |number: usize| {
+        let (map, row) = &maps.ours[number - 1];
+        Offered::Took(MapMemory::of(row, map).mark().unwrap())
+    };
+    assert_eq!(offer(&maps.row(1)), took(1));
+    // it need not have seen the one between
+    assert_eq!(offer(&maps.row(3)), took(3));
+    assert_eq!(offer(&maps.row(3)), Offered::Same);
+    assert_eq!(offer(&maps.row(1)), Offered::Older);
+    assert_eq!(
+        (s.dispute(), s.status().last_poll),
+        (None, PollReport::default())
+    );
+
+    let mut forged = maps.settled();
+    forged.body = forged.body.replace("\"operator\":\"", "\"operator\":\"X");
+    assert!(matches!(
+        offer(&forged),
+        Offered::Refused(Refusal::BadSignature { .. })
+    ));
+    let mut elsewhere = maps.settled();
+    elsewhere.cluster = "us1".into();
+    assert_eq!(offer(&elsewhere), Offered::Refused(Refusal::OtherCluster));
+    assert_eq!(s.current().map(|c| c.map.epoch), Some(3));
+    // what it hands on is enough for a server that has nothing
+    let next = tempfile::tempdir().unwrap();
+    let after_a_restart = node(dir.path());
+    let held = after_a_restart.current().unwrap();
+    let there = node(next.path()).offered(&after_a_restart.key_rows(), &held.row, T0);
+    assert_eq!(there, took(3));
+}
+
+/// Two servers hold two maps with one number, and neither of them needs the database to notice.
+#[test]
+fn a_second_map_from_another_server_opens_the_dispute() {
+    let maps = TwoMaps::new();
+    let s = node(maps.dir.path());
+    assert!(matches!(
+        s.offered(&maps.keys, &maps.row(2), T0),
+        Offered::Took(_)
+    ));
+    let answer = s.offered(&maps.keys, &maps.other, T0);
+    assert!(matches!(answer, Offered::Refused(_)), "{answer:?}");
+    assert_eq!(s.dispute().map(|d| d.epoch), Some(2));
+    assert!(matches!(
+        node(maps.dir.path()).may_delete(),
+        MayDelete::No(_)
+    ));
+}

@@ -175,6 +175,21 @@ impl Held {
     }
 }
 
+/// What became of a map that another server offered ([`MapState::offered`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Offered {
+    /// It is the map of this server from now on.
+    Took(MapMark),
+    /// This server uses that one already.
+    Same,
+    /// This server has a newer one, and the other server may ask for it.
+    Older,
+    /// It does not count here, or two maps are in dispute.
+    Refused(Refusal),
+    /// It counts, and the disk of this server did not take it. The map before stays in use, and it may be offered again.
+    NotWritten,
+}
+
 /// Whether this node may delete a piece or an old copy now.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum MayDelete {
@@ -291,6 +306,9 @@ pub struct MapState {
     anew_from: RwLock<Option<i64>>,
     /// The map-key rows trusted before ([`MAP_KEYS_FILE`]).
     remembered: RwLock<KeptKeys>,
+    /// Held while a map is judged. A poll and a map from another server can come together, and the older of the two must not be
+    /// written over the newer one.
+    judging: Mutex<()>,
     /// Refusals already logged, so a bad row in Turso is one event, not one per poll.
     logged: Mutex<HashSet<String>>,
     /// Where the next poll goes on when the newest rows of the database are no maps.
@@ -378,6 +396,7 @@ impl MapState {
                 rows: remembered,
                 file: KeysFile::Same,
             }),
+            judging: Mutex::new(()),
             logged: Mutex::new(HashSet::new()),
             walk: Mutex::new(Walk::default()),
             last: RwLock::new(None),
@@ -541,6 +560,64 @@ impl MapState {
     /// Judges one poll's rows: refusals become events (each once), a good newer map is saved
     /// and installed.
     pub fn judge(&self, keys: &[KeyRow], rows: &[MapRow], now: i64) -> PollReport {
+        let report = self.judged(keys, rows, now, |_| true);
+        *self.last.write().unwrap_or_else(|p| p.into_inner()) = Some(report.clone());
+        report
+    }
+
+    /// The rows of the map keys that this server believes, to go with its map to another server. They are all of them: the generation
+    /// that signed the map may be one that the other server has not seen.
+    pub fn key_rows(&self) -> Vec<KeyRow> {
+        let kept = self.remembered.read().unwrap_or_else(|p| p.into_inner());
+        kept.rows.clone()
+    }
+
+    /// Judges the map that another server uses, `row`, with the map keys that came along. It counts by the same rules as a row of the
+    /// database, so a server that cannot reach the database hears of a new map all the same, and whoever took over a server can make
+    /// nobody take a map that the operator did not sign.
+    ///
+    /// A map with the number of the one in use and other content opens the dispute about the two, as in a poll. An older one is no
+    /// event: the other server is behind, and that is its own business.
+    pub fn offered(&self, keys: &[KeyRow], row: &MapRow, now: i64) -> Offered {
+        if row.cluster != self.cluster {
+            return Offered::Refused(Refusal::OtherCluster);
+        }
+        if let Held::Map(current) = self.held() {
+            let memory = &current.memory;
+            if (memory.epoch, memory.hash) == (row.epoch, row.hash_of_body()) {
+                return Offered::Same;
+            }
+        }
+        let keys = keys.get(..MAX_KEY_ROWS).unwrap_or(keys);
+        let rows = std::slice::from_ref(row);
+        let report = self.judged(keys, rows, now, |refusal| {
+            !matches!(refusal, Refusal::Older { .. })
+        });
+        if report.error.is_some() {
+            return Offered::NotWritten;
+        }
+        if report.took.is_some() {
+            // the number of a map that counts is never 0
+            return self
+                .memory()
+                .and_then(|memory| memory.mark().ok())
+                .map_or(Offered::NotWritten, Offered::Took);
+        }
+        match report.refused.into_iter().next() {
+            Some(refused) => Offered::Refused(refused.refusal),
+            None => Offered::Older,
+        }
+    }
+
+    /// Judges `rows`. The refusals for which `counts` says no are neither logged nor in the report.
+    fn judged(
+        &self,
+        keys: &[KeyRow],
+        rows: &[MapRow],
+        now: i64,
+        counts: impl Fn(&Refusal) -> bool,
+    ) -> PollReport {
+        let _one_at_a_time = self.judging.lock().unwrap_or_else(|p| p.into_inner());
         self.not_ahead(UnixSecs::new(now));
         let trust = self.trust(keys);
         // the held map itself, so a successor's disks and servers are checked against it even when Turso no
@@ -551,7 +628,8 @@ impl MapState {
             Held::OnlyMemory { memory, .. } => (Some(memory), None),
             Held::Map(current) => (Some(&current.memory), Some(&current.map)),
         };
-        let out = sign::accept_over(&trust, memory, map, &self.cluster, rows, now);
+        let mut out = sign::accept_over(&trust, memory, map, &self.cluster, rows, now);
+        out.refused.retain(|r| counts(&r.refusal));
         for r in &out.refused {
             self.log_refusal(r, UnixSecs::new(now));
         }
@@ -587,7 +665,6 @@ impl MapState {
         if let Some(dispute) = out.dispute {
             self.keep_dispute(dispute);
         }
-        *self.last.write().unwrap_or_else(|p| p.into_inner()) = Some(report.clone());
         report
     }
 
