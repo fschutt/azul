@@ -800,8 +800,9 @@ fn firewall_peers_pair() {
 /// `/run/azlin/node.toml`; the answer to a change s3d asked for; `Supervisor::given_now`, what a child
 /// gets on its standard input at each start) against the REAL consumer in the children
 /// (`read_settings`, what `init::locks::begin` reads there). init's copy is its own read-only file
-/// (0400), before and after a change; s3d gets the whole of it but the token of the log shipper, and but the
-/// control token when a program beside it asks the control database; that program gets the token; the log
+/// (0400), before and after a change; s3d gets the whole of it but the token of the log shipper, but the
+/// control token when a program beside it asks the control database, and but the seed, instead of which it
+/// has the two keys that are its own; the program beside it gets the token; the log
 /// shipper gets its node id, its database and the roots, and never the seed; a node.toml that does not
 /// parse starts no s3d, and the log shipper still gets its token out of it (that is when the logs
 /// matter); and a control token s3d renewed is the one both get afterwards. Mutation checks, written
@@ -818,6 +819,7 @@ fn node_toml_pair() {
     use crate::init::supervisor::{Beside, Supervisor};
     use crate::s3d::admin::{answer_requests, ConfigRequest, Files};
     use crate::s3d::node_rows::RowsSettings;
+    use azlin_proto::keys::HasStoreKeys;
     use azlin_proto::node_toml::{LogsToml, Net, NodeToml};
     use std::os::unix::fs::{MetadataExt, PermissionsExt};
 
@@ -878,6 +880,10 @@ fn node_toml_pair() {
     let s3d = s3d_gets().expect("s3d is started");
     let mut its_own = n.clone();
     its_own.control_token = of_s3d("eyJ.the.token").into();
+    assert_ne!(s3d.node.seed.0, n.seed.0, "the store has the seed");
+    its_own.seed = s3d.node.seed.clone();
+    let of_the_seed = n.seed.store_keys().sign_pubkey();
+    assert_eq!(s3d.keys.sign_pubkey(), of_the_seed);
     assert_eq!(
         s3d.node.to_toml(),
         its_own.to_toml(),
