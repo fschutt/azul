@@ -21,9 +21,9 @@ use azlin_regbase::{
     written::{case, case_of, parts},
     NotRead as BadText, Written,
 };
-use azlin_seams::{DeviceId, Entropy, Epoch, GroupId, Hash48, KeyId, MemberId, MemberKind, Stamp};
+use azlin_seams::{DeviceId, Entropy, Epoch, GroupId, Hash48, KeyId, MemberId, Stamp};
 use azlin_teamlog::{
-    names_hash, open_names, seal_names, Member, Op, PublicKeys, Role, SealError, SealKey, SealsTo,
+    names_hash, open_names, seal_names, Op, PublicKeys, SealError, SealKey, SealsTo,
 };
 use azlin_wire::{
     values::{Envelope, SealedNames},
@@ -206,7 +206,7 @@ impl EntryNames {
         Ok((SealedNames::new(sealed).ok_or(NoNames::TooLong)?, hash))
     }
 
-    fn text(&self) -> Result<Zeroizing<Vec<u8>>, NoNames> {
+    pub(super) fn text(&self) -> Result<Zeroizing<Vec<u8>>, NoNames> {
         let text = encode(&self.to_value(), &Limits::OBJECT).map_err(|_| NoNames::TooLong)?;
         let length = text.len().saturating_add(1).next_multiple_of(STEP);
         let mut padded = Zeroizing::new(Vec::with_capacity(length));
@@ -216,7 +216,7 @@ impl EntryNames {
         Ok(padded)
     }
 
-    fn read(padded: &[u8]) -> Result<EntryNames, BadText> {
+    pub(super) fn read(padded: &[u8]) -> Result<EntryNames, BadText> {
         let end = padded.iter().rposition(|byte| *byte != 0);
         let text = end.and_then(|end| {
             let (text, rest) = padded.split_at_checked(end)?;
@@ -490,9 +490,9 @@ impl TeamJustRead<'_> {
     ) -> Result<Vec<NewWraps>, NoNewKey> {
         let keys = self.keys()?;
         let mut wraps = Vec::new();
-        for member in self.team.members().filter(|member| may_read(member)) {
-            // Somebody who is out has no key here, and neither has one whose key is due.
-            let Some(to) = keys.public_key(SealsTo::Member(member.id)) else {
+        for member in keys.receivers_of_names() {
+            // Her newest key can be in the hands of a thief, and then she gets this one with her next.
+            let Some(to) = keys.public_key(SealsTo::Member(member)) else {
                 continue;
             };
             let misses = MissingWrap {
@@ -505,18 +505,6 @@ impl TeamJustRead<'_> {
         }
         in_parts(wraps)
     }
-}
-
-fn may_read(member: &Member) -> bool {
-    let is_person = match member.kind {
-        MemberKind::Person => true,
-        MemberKind::App => false,
-    };
-    let is_guest = match member.role {
-        Role::Guest => true,
-        Role::Owner | Role::Admin | Role::GroupAdmin | Role::Helpdesk | Role::Member => false,
-    };
-    is_person && !is_guest
 }
 
 /// Seals the key of the names to whoever misses it, for example a colleague who has a new key since she lost her phone, or
