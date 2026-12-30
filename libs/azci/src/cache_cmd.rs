@@ -462,44 +462,35 @@ fn public_keys_of(path: &str) -> Result<azul_crypto::sig::VerifyKeys, String> {
     cache_trust::release_key_from(Some(text.trim())).map_err(|why| format!("{path}: {}", why.replace("the release key of this build", "the key")))
 }
 
+/// The text of the list with this serial, for the machines whose files of public keys `args` names. It always demands the lane: a reader then takes no
+/// entry that a machine made outside of the WASM lane, or that does not say where it was made.
+fn text_of_pool_list(args: &[String]) -> Result<String, String> {
+    let mut serial = None;
+    let mut issued = crate::clock::now_s();
+    let mut files: Vec<(String, Option<String>)> = Vec::new();
+    let mut host: Option<String> = None;
+    let mut quorum = None;
+    let mut args = args.iter();
+    while let Some(arg) = args.next() {
+        match arg.as_str() {
+            "--host" => host = Some(args.next().cloned().ok_or("--host needs a name")?),
+            "--quorum" => quorum = Some(args.next().and_then(|v| v.parse::<usize>().ok()).ok_or("--quorum needs a number")?),
+            "--serial" => serial = Some(args.next().and_then(|v| v.parse::<u64>().ok()).ok_or("--serial needs a number")?),
+            "--issued" => issued = args.next().and_then(|v| v.parse::<u64>().ok()).ok_or("--issued needs a number of seconds")?,
+            file => files.push((file.to_string(), host.take())),
+        }
+    }
+    let serial = serial.ok_or("--serial N is needed: the number of this list (a higher one replaces a lower)")?;
+    let keys: Vec<_> = files.iter().map(|(f, host)| public_keys_of(f).map(|k| (k, host.clone()))).collect::<Result<_, _>>()?;
+    cache_trust::pool_list_text_full(serial, issued, &keys, true, quorum)
+}
+
 /// `azci cache pool-list text|verify`: the text of a pool list for the person who signs it with the release key, and the check of
 /// the signed pair. No secret is read or written; the release key signs outside of this program (`tools/release_sign.sh FILE`).
 fn pool_list(args: &[String]) -> Result<u8, String> {
     match args.split_first() {
         Some((word, rest)) if word == "text" => {
-            let mut serial = None;
-            let mut issued = crate::clock::now_s();
-            let mut files: Vec<(String, Option<String>)> = Vec::new();
-            let mut host: Option<String> = None;
-            let mut lane_required = false;
-            let mut quorum = None;
-            let mut at = 0;
-            while at < rest.len() {
-                match rest[at].as_str() {
-                    "--host" => {
-                        at += 1;
-                        host = Some(rest.get(at).cloned().ok_or("--host needs a name")?);
-                    }
-                    "--lane-required" => lane_required = true,
-                    "--quorum" => {
-                        at += 1;
-                        quorum = Some(rest.get(at).and_then(|v| v.parse::<usize>().ok()).ok_or("--quorum needs a number")?);
-                    }
-                    "--serial" => {
-                        at += 1;
-                        serial = Some(rest.get(at).and_then(|v| v.parse::<u64>().ok()).ok_or("--serial needs a number")?);
-                    }
-                    "--issued" => {
-                        at += 1;
-                        issued = rest.get(at).and_then(|v| v.parse::<u64>().ok()).ok_or("--issued needs a number of seconds")?;
-                    }
-                    file => files.push((file.to_string(), host.take())),
-                }
-                at += 1;
-            }
-            let serial = serial.ok_or("--serial N is needed: the number of this list (a higher one replaces a lower)")?;
-            let keys: Vec<_> = files.iter().map(|(f, host)| public_keys_of(f).map(|k| (k, host.clone()))).collect::<Result<_, _>>()?;
-            let text = cache_trust::pool_list_text_full(serial, issued, &keys, lane_required, quorum)?;
+            let text = text_of_pool_list(rest)?;
             io::stdout().write_all(text.as_bytes()).map_err(|e| format!("stdout: {e}"))?;
             Ok(0)
         }
@@ -509,13 +500,14 @@ fn pool_list(args: &[String]) -> Result<u8, String> {
             let signature = fs::read(&rest[1]).map_err(|e| format!("{}: {e}", rest[1]))?;
             let pool = cache_trust::verify_pool_list(&text, &signature, &release, 0)?;
             say(&format!(
-                "pool list verified: serial {}, issued {}, {} signers ({}), hosts {}, {}, signed by the release key {}",
+                "pool list verified: serial {}, issued {}, {} signers ({}), hosts {}, {}, {}, signed by the release key {}",
                 pool.epoch,
                 pool.issued_s,
                 pool.ids().len(),
                 pool.ids().join(" "),
                 Some(pool.host_names().join(" ")).filter(|names| !names.is_empty()).unwrap_or_else(|| "not named".to_string()),
                 pool.quorum.map_or_else(|| format!("no quorum line ({} must agree)", if pool.groups() >= 2 { 2 } else { 1 }), |n| format!("quorum {n}")),
+                if pool.lane_required { "only entries of the lanes wasm and pin" } else { "entries that name no lane are taken" },
                 release.bundle_id().to_hex()
             ));
             Ok(0)
