@@ -36,7 +36,7 @@
 //!   late must not take it back. The number of the restore decides, never the time: times are whole
 //!   seconds, and the group can sign a head in the very second of the record;
 //! - the device learns what it holds beyond the survivors and has to send again
-//!   ([`Reanchored::resend_ranges`]);
+//!   ([`Reanchored::resend`]);
 //! - a chain without a row is never touched.
 //!
 //! **One space alone.** The operator can set back the files of one space and nothing else. Then the
@@ -46,6 +46,10 @@
 //! that the group signed between the two, though all of them are still true. The log of the space has its
 //! own check (`azlin-space-log`), with [`VerifiedRestore::log`].
 //!
+//! **More than one restore.** Each row names the restore in whose history its entry stands
+//! ([`RestoreRow::before`]). With these numbers a device that was away for a while finds out what is left
+//! of its own state: that is [`crate::Restores`].
+//!
 //! [`VerifiedRestore`] is the witness of all this. It has private fields and no `Clone`, `Default` or
 //! `From`, so [`verify_record`] is the only way to one (and [`reanchor`], which calls it).
 //!
@@ -53,7 +57,7 @@
 //! // A verified restore cannot be built by hand.
 //! use azlin_chain::{RestoreRecord, VerifiedRestore};
 //! fn forge(record: RestoreRecord) -> VerifiedRestore {
-//!     VerifiedRestore { record, positions: Vec::new(), logs: Vec::new() }
+//!     VerifiedRestore { record, rows: std::collections::BTreeMap::new() }
 //! }
 //! ```
 //!
@@ -66,15 +70,18 @@
 use core::cmp::Ordering;
 use core::fmt;
 use core::num::NonZeroU64;
+use std::collections::BTreeMap;
 
 use azlin_merkle::{
     verify_inclusion, Hash, InclusionProof, LeafIndex, MemStore, Tree, TreeAlg, TreeError, TreeSize,
 };
+use azlin_regbase::Place;
 use azlin_seams::{mutant, ChainSeq, Domain, Hash48, RestoreEpoch, SpaceId, Stamp, VerifyError};
 
 use crate::entry::{Alarm, ChainId, ChainKind, Head};
 use crate::link::RefusalClass;
 use crate::pin::{HeadPin, MAX_PINNED_CHAINS};
+use crate::restores::{Common, Restores};
 
 /// What is signed in front of [`RestoreRecord::signed_bytes`], so that no other signature of the map
 /// key can be taken for one under a restore.
@@ -111,6 +118,16 @@ pub enum LogEnd {
     },
 }
 
+impl LogEnd {
+    /// The number of the last entry; 0 when there is none.
+    pub fn number(self) -> u64 {
+        match self {
+            LogEnd::Empty => 0,
+            LogEnd::Entry { number, .. } => number.get(),
+        }
+    }
+}
+
 /// What a row is about.
 ///
 /// Implements planning/architecture.md section 2.17 (what a restore re-anchors).
@@ -135,54 +152,75 @@ impl fmt::Display for RowName {
 
 /// One row of a restore: what survived of a chain, or of the log of a space.
 ///
+/// `before` is the number of the restore in whose history the last entry stands, 0 when there was none. It
+/// is the number that the head had in the copy, and so not always the last restore. An example: restore 1
+/// goes back to entry 90. Then somebody finds a better copy, which was made before restore 1 and ends with
+/// entry 95. Restore 2 brings that one, and its row says 0 and not 1.
+///
 /// Implements planning/architecture.md section 2.17 (what a restore re-anchors).
 ///
 /// Caller: `ShownRow`, `RestoreRows`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum RestoreRow {
     /// The head of a chain.
-    Chain(Head),
+    Chain {
+        /// The head.
+        head: Head,
+        /// The restore in whose history it stands.
+        before: RestoreEpoch,
+    },
     /// The last entry of the log of a space.
     Log {
         /// The space.
         space: SpaceId,
         /// Its last entry.
         end: LogEnd,
+        /// The restore in whose history that entry stands.
+        before: RestoreEpoch,
     },
 }
 
 impl RestoreRow {
-    /// How long a row is in the tree: what it is, its id, a number and a hash.
-    pub const LEN: usize = 1 + 16 + 8 + 48;
+    /// How long a row is in the tree: what it is, its id, a number, a hash and the number of a restore.
+    pub const LEN: usize = 1 + 16 + 8 + 48 + 8;
 
     /// What the row is about. No two rows of a restore have the same name.
     pub fn name(&self) -> RowName {
         match *self {
-            RestoreRow::Chain(head) => RowName::Chain(head.chain),
+            RestoreRow::Chain { head, .. } => RowName::Chain(head.chain),
             RestoreRow::Log { space, .. } => RowName::Log(space),
         }
     }
 
+    /// The restore in whose history that entry stands; 0 when there was none.
+    pub fn before(&self) -> RestoreEpoch {
+        match *self {
+            RestoreRow::Chain { before, .. } | RestoreRow::Log { before, .. } => before,
+        }
+    }
+
     /// The row as it stands in the tree: 1 for a team log, 2 for a member list, 3 for the log of a
-    /// space; the id of the account or the space; the number, big-endian; the hash. The log of a
-    /// space without an entry has the number 0 and a hash of zeros.
+    /// space; the id of the account or the space; the number, big-endian; the hash; the restore in
+    /// whose history the entry stands, 8 bytes big-endian. The log of a space without an entry has the
+    /// number 0 and a hash of zeros.
     pub fn to_bytes(&self) -> [u8; Self::LEN] {
         let (kind, id, number, hash) = match self {
-            RestoreRow::Chain(head) => {
+            RestoreRow::Chain { head, .. } => {
                 let kind = match head.chain.kind {
                     ChainKind::TeamLog => 1,
                     ChainKind::Space => 2,
                 };
                 (kind, &head.chain.id, head.seq.get(), head.hash)
             }
-            RestoreRow::Log { space, end } => match end {
+            RestoreRow::Log { space, end, .. } => match end {
                 LogEnd::Empty => (3, space.as_bytes(), 0, Hash48::ZERO),
                 LogEnd::Entry { number, hash } => (3, space.as_bytes(), number.get(), *hash),
             },
         };
         let mut out = [0; Self::LEN];
         let number = number.to_be_bytes();
-        let parts: [&[u8]; 4] = [&[kind], id, &number, hash.as_bytes()];
+        let before = self.before().get().to_be_bytes();
+        let parts: [&[u8]; 5] = [&[kind], id, &number, hash.as_bytes(), &before];
         for (to, from) in out.iter_mut().zip(parts.into_iter().flatten()) {
             *to = *from;
         }
@@ -239,8 +277,11 @@ pub struct RestoreSig {
 /// The signed record of a restore. The rows themselves are not in it, only the root of the tree over
 /// them.
 ///
-/// `epoch` is the number of the restore: one above the last, counted from 1. A head belongs to the
-/// history after the restore by this number, not by its time.
+/// `epoch` is the number of the restore: the time in seconds since 1970, and at least one above the highest
+/// number that the storage or the copy knows. A copy may not know the last restores, and whoever brings the
+/// same copy back twice must not give one number to two records. So there are gaps between the numbers, and
+/// the row of a chain says which restore came before ([`RestoreRow::before`]). A head belongs to the history
+/// after the restore by this number, not by its time.
 ///
 /// Implements planning/architecture.md section 2.17 (the positions that survived) and section 6.10 V3
 /// (a restore is announced).
@@ -304,7 +345,7 @@ impl RestoreNotice {
     /// are proved.
     pub fn heads(&self) -> impl Iterator<Item = &Head> {
         self.rows.iter().filter_map(|shown| match &shown.row {
-            RestoreRow::Chain(head) => Some(head),
+            RestoreRow::Chain { head, .. } => Some(head),
             RestoreRow::Log { .. } => None,
         })
     }
@@ -320,6 +361,9 @@ pub enum RowsError {
     /// Two rows for one chain, or for one log. Nobody could say which of them counts.
     #[error("there are two rows for {0}")]
     Twice(RowName),
+    /// A row says that its entry stands in the history of this restore or of a later one.
+    #[error("the row for {0} stands in the history of a restore that is not before this one")]
+    NotBefore(RowName),
     /// The tree cannot be made, for example because there are too many rows.
     #[error("no tree over the rows: {0}")]
     Tree(TreeError),
@@ -369,8 +413,11 @@ impl RestoreRows {
     ///
     /// # Errors
     ///
-    /// The tree cannot be read.
+    /// A row does not stand in the history of an earlier restore, or the tree cannot be read.
     pub fn record(&self, epoch: RestoreEpoch, at: Stamp) -> Result<RestoreRecord, RowsError> {
+        if let Some(row) = self.rows.iter().find(|row| row.before() >= epoch) {
+            return Err(RowsError::NotBefore(row.name()));
+        }
         Ok(RestoreRecord {
             epoch,
             at,
@@ -440,6 +487,21 @@ pub enum RestoreRefusal {
     /// This row does not come after the one before it. In particular no name is there twice.
     #[error("the rows of the restore are not in order at {0}")]
     NotInOrder(RowName),
+    /// This row says that its entry stands in the history of this restore or of a later one. Whoever
+    /// followed such numbers from record to record would go round in a circle.
+    #[error("the row for {0} stands in the history of a restore that is not before this one")]
+    NotBefore(RowName),
+    /// Two signed restores do not fit together: a copy that was made in the history of `earlier` ends
+    /// before the entry with which that history began.
+    #[error("{list} ends earlier in the restore {later} than in the restore {earlier}, from whose history its copy is")]
+    EndsBelow {
+        /// The chain or the log.
+        list: RowName,
+        /// The restore whose row names the other one.
+        later: RestoreEpoch,
+        /// The restore that is named.
+        earlier: RestoreEpoch,
+    },
     /// More rows than a device is shown, or more chains than it follows.
     #[error("the restore record lists more chains than a device follows")]
     TooManyRows,
@@ -448,7 +510,8 @@ pub enum RestoreRefusal {
 impl RestoreRefusal {
     /// What to do about the refusal. A record without the right signature, an older one, a second one
     /// with the same number and a row that the record does not hold are attempts to move the device
-    /// back: an `Alarm`. The same record again and one without a proper form are `Refuse`.
+    /// back: an `Alarm`. The same record again, one without a proper form, and one whose rows the operator
+    /// got wrong are `Refuse`.
     pub fn class(&self) -> RefusalClass {
         match *self {
             RestoreRefusal::Unsigned
@@ -460,6 +523,8 @@ impl RestoreRefusal {
             RestoreRefusal::Replayed { .. }
             | RestoreRefusal::WeakTree
             | RestoreRefusal::NotInOrder(_)
+            | RestoreRefusal::NotBefore(_)
+            | RestoreRefusal::EndsBelow { .. }
             | RestoreRefusal::TooManyRows => RefusalClass::Refuse,
         }
     }
@@ -559,10 +624,7 @@ impl RestoreTrust for StrictTrust<'_> {
 #[derive(Debug)]
 pub struct VerifiedRestore {
     record: RestoreRecord,
-    /// In the order of the chains.
-    positions: Vec<Head>,
-    /// In the order of the spaces.
-    logs: Vec<(SpaceId, LogEnd)>,
+    rows: BTreeMap<RowName, RestoreRow>,
 }
 
 impl VerifiedRestore {
@@ -576,19 +638,29 @@ impl VerifiedRestore {
         self.record.at
     }
 
+    /// The row of a chain or of a log; `None` when it was not shown.
+    pub fn row(&self, list: &RowName) -> Option<&RestoreRow> {
+        self.rows.get(list)
+    }
+
+    /// All rows that were shown, in the order of their names.
+    pub fn rows(&self) -> impl Iterator<Item = &RestoreRow> {
+        self.rows.values()
+    }
+
     /// The chain heads that survived, as far as they were shown, in the order of the chains.
-    pub fn positions(&self) -> &[Head] {
-        &self.positions
+    pub fn positions(&self) -> impl Iterator<Item = &Head> {
+        self.rows.values().filter_map(|row| match row {
+            RestoreRow::Chain { head, .. } => Some(head),
+            RestoreRow::Log { .. } => None,
+        })
     }
 
     /// The surviving position of `chain`; `None` when no row was shown for it.
     pub fn position(&self, chain: &ChainId) -> Option<&Head> {
-        match self
-            .positions
-            .binary_search_by_key(chain, |head| head.chain)
-        {
-            Ok(found) => self.positions.get(found),
-            Err(_) => None,
+        match self.row(&RowName::Chain(*chain)) {
+            Some(RestoreRow::Chain { head, .. }) => Some(head),
+            Some(RestoreRow::Log { .. }) | None => None,
         }
     }
 
@@ -600,10 +672,20 @@ impl VerifiedRestore {
     /// Where the log of `space` ended after the restore; `None` when no row was shown for it. Then
     /// the restore does not cover the files of this space, and a head that says so is refused.
     pub fn log(&self, space: &SpaceId) -> Option<LogEnd> {
-        match self.logs.binary_search_by_key(space, |(space, _)| *space) {
-            Ok(found) => self.logs.get(found).map(|(_, end)| *end),
-            Err(_) => None,
+        match self.row(&RowName::Log(*space)) {
+            Some(RestoreRow::Log { end, .. }) => Some(*end),
+            Some(RestoreRow::Chain { .. }) | None => None,
         }
+    }
+
+    /// Whether two of them are the same restore, whoever signed them.
+    pub(crate) fn says_the_same(&self, other: &VerifiedRestore) -> bool {
+        self.record.says_the_same(&other.record)
+    }
+
+    /// Takes the rows of another answer about the same restore.
+    pub(crate) fn take_rows(&mut self, other: VerifiedRestore) {
+        self.rows.extend(other.rows);
     }
 
     /// Re-anchors `pin` to this restore: every shown chain is SET to its surviving position (the only
@@ -618,6 +700,9 @@ impl VerifiedRestore {
     /// refusal: the operator has set back the files of a space, or the rows of the chains come later.
     /// A server that keeps them back gains nothing by it. It could keep back the whole record as well.
     ///
+    /// Only the newest restore is applied. The older ones, which a device reads to learn how it came there,
+    /// go into its [`Restores`] and nowhere else.
+    ///
     /// # Errors
     ///
     /// `Replayed` for an older restore, and for one that brings nothing new. `AnotherOne` when the pin
@@ -625,7 +710,8 @@ impl VerifiedRestore {
     pub fn apply(&self, pin: &mut HeadPin) -> Result<Reanchored, RestoreRefusal> {
         let epoch = self.epoch();
         let accepted = pin.restore_epoch();
-        if self.positions.is_empty() {
+        let positions: Vec<Head> = self.positions().copied().collect();
+        if positions.is_empty() {
             return match pin.followed() {
                 Some(followed)
                     if epoch == accepted && !followed.record().says_the_same(&self.record) =>
@@ -655,11 +741,9 @@ impl VerifiedRestore {
             Ordering::Less if mutant!("chain_restore_replay_check_off") => None,
             Ordering::Less => return Err(replayed),
         };
-        let news: Vec<Head> = self
-            .positions
-            .iter()
+        let news: Vec<Head> = positions
+            .into_iter()
             .filter(|head| followed.is_none_or(|followed| !followed.has(&head.chain)))
-            .copied()
             .collect();
         if followed.is_some() && news.is_empty() {
             return Err(replayed);
@@ -689,8 +773,9 @@ impl VerifiedRestore {
             }
             moved.push(Moved {
                 chain: head.chain,
-                before: pin.head(&head.chain),
+                before: pin.place(&head.chain),
                 after: *head,
+                restore: epoch,
             });
             pin.anchor(*head, epoch);
         }
@@ -729,8 +814,7 @@ pub fn verify_record(
     if !mutant!("chain_restore_trust_skipped") {
         trust.check(record)?;
     }
-    let mut positions = Vec::new();
-    let mut logs = Vec::new();
+    let mut proved = BTreeMap::new();
     for shown in rows {
         let leaf = record.root.alg().leaf_hash(&shown.row.to_bytes());
         // How many rows there are is the signed number and not the word of whoever sent the proof.
@@ -744,15 +828,14 @@ pub fn verify_record(
         {
             return Err(RestoreRefusal::NotInTheRecord(shown.row.name()));
         }
-        match shown.row {
-            RestoreRow::Chain(head) => positions.push(head),
-            RestoreRow::Log { space, end } => logs.push((space, end)),
+        if shown.row.before() >= record.epoch && !mutant!("chain_restore_row_names_itself") {
+            return Err(RestoreRefusal::NotBefore(shown.row.name()));
         }
+        proved.insert(shown.row.name(), shown.row);
     }
     Ok(VerifiedRestore {
         record: record.clone(),
-        positions,
-        logs,
+        rows: proved,
     })
 }
 
@@ -766,10 +849,12 @@ pub fn verify_record(
 pub struct Moved {
     /// The chain.
     pub chain: ChainId,
-    /// The head the device had pinned before; `None` if it pinned nothing of the chain.
-    pub before: Option<Head>,
+    /// The place the device had pinned before; `None` if it pinned nothing of the chain.
+    pub before: Option<Place>,
     /// The surviving position the pin was set to.
     pub after: Head,
+    /// The restore that did it.
+    pub restore: RestoreEpoch,
 }
 
 /// One chain that has a row and that was NOT re-anchored: its pinned signed head is of
@@ -798,7 +883,7 @@ pub struct Kept {
 ///
 /// Implements planning/architecture.md section 2.17 and section 6.10 V3.
 ///
-/// Caller: `Moved::resend`, `Reanchored::resend_ranges`; the device's resend queue (CHAIN-GLUE).
+/// Caller: `Moved::resend`, `Reanchored::resend`; the device's resend queue (CHAIN-GLUE).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct ResendRange {
     /// The chain.
@@ -810,22 +895,67 @@ pub struct ResendRange {
     pub through: ChainSeq,
 }
 
+/// What a device has to send again of one chain.
+///
+/// Implements planning/architecture.md section 2.17 and section 6.10 V3.
+///
+/// Caller: the device's restore handler, from `Moved::resend`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Resend {
+    /// Nothing: the storage has all that the device had.
+    Nothing,
+    /// This range.
+    Range(ResendRange),
+    /// Where the range begins cannot be said without the row of this chain in the restore `missing`. The
+    /// device asks for it, adds it to its [`Restores`] and asks here again. Until then it can send `sure`:
+    /// what lies behind the survivor is gone in any case.
+    NotRead {
+        /// The restore whose row is missing.
+        missing: RestoreEpoch,
+        /// What is surely gone.
+        sure: Option<ResendRange>,
+    },
+}
+
 impl Moved {
-    /// The range the device must send again: the positions after the survivor up to what it had
-    /// pinned. `None` when the device was not ahead of the survivor.
-    pub fn resend(&self) -> Option<ResendRange> {
+    /// The range the device must send again, up to what it had pinned.
+    ///
+    /// It begins after the last entry that the device's history and the storage's have in common, and with
+    /// more than one restore that is not always the survivor. An example: a laptop was off and stands at
+    /// entry 97. Restore 1 went back to entry 90, others wrote up to 99, and restore 2 brought that state
+    /// back. The survivor is 99, but the laptop's own 91 to 97 are gone since restore 1.
+    ///
+    /// `known` holds the restore that moved this chain, and each earlier one that the device has read.
+    pub fn resend(&self, known: &Restores) -> Resend {
         if mutant!("chain_restore_resend_off") {
-            return None;
+            return Resend::Nothing;
         }
-        let before = self.before?;
-        if before.seq <= self.after.seq {
-            return None;
+        let Some(before) = self.before else {
+            return Resend::Nothing;
+        };
+        let behind = |end: ChainSeq| match end.next() {
+            Some(from) if from <= before.seq => Some(ResendRange {
+                chain: self.chain,
+                from,
+                through: before.seq,
+            }),
+            Some(_) | None => None,
+        };
+        let range = |end: ChainSeq| match behind(end) {
+            Some(range) => Resend::Range(range),
+            None => Resend::Nothing,
+        };
+        if mutant!("chain_restore_resend_from_the_newest_end") {
+            return range(self.after.seq);
         }
-        Some(ResendRange {
-            chain: self.chain,
-            from: self.after.seq.next()?,
-            through: before.seq,
-        })
+        match known.common_chain(&self.chain, self.restore, before.restores) {
+            Common::Whole => Resend::Nothing,
+            Common::UpTo(end) => range(end.seq),
+            Common::NotRead(missing) | Common::NotShown(missing) => Resend::NotRead {
+                missing,
+                sure: behind(self.after.seq),
+            },
+        }
     }
 }
 
@@ -847,9 +977,13 @@ pub struct Reanchored {
 }
 
 impl Reanchored {
-    /// The ranges to send again, one per chain the device was ahead on.
-    pub fn resend_ranges(&self) -> Vec<ResendRange> {
-        self.moved.iter().filter_map(Moved::resend).collect()
+    /// What to send again, one for each chain of which something is gone or may be gone.
+    pub fn resend(&self, known: &Restores) -> Vec<Resend> {
+        self.moved
+            .iter()
+            .map(|moved| moved.resend(known))
+            .filter(|resend| *resend != Resend::Nothing)
+            .collect()
     }
 }
 
