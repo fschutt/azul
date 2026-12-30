@@ -820,7 +820,7 @@ pub(crate) fn run_with(job: WsJob, limits: &Limits, emit: &mut dyn FnMut(WsResul
         WsJob::OldKeys(job) => WsResult::OldKeys(crate::ws_old_keys::run(*job)),
         WsJob::Account(job) => WsResult::Account(Box::new(crate::ws_accounts::run(&job, limits))),
         WsJob::Password(job) => {
-            crate::ws_person::check_password(&job);
+            crate::ws_person::check_password(&job, &mut || emit(WsResult::PasswordChecked));
             WsResult::PasswordChecked
         }
         WsJob::Proof(job) => WsResult::Proof(crate::ws_proof::run(&job)),

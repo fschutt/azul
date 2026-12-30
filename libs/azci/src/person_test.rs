@@ -1,6 +1,6 @@
 use std::collections::VecDeque;
 
-use azlin_local_account::Cause;
+use azlin_local_account::{Cause, More};
 use azlin_secrets::Zeroizing;
 
 use super::*;
@@ -23,7 +23,7 @@ impl Passwords for Account {
         PasswordWay::Pam
     }
 
-    fn check(&self, password: &Zeroizing<String>) -> Checked {
+    fn check(&self, password: &Zeroizing<String>, _: More<'_>) -> Checked {
         if password.as_str() == "correct horse" { Checked::Right } else { Checked::Wrong }
     }
 }
@@ -111,11 +111,47 @@ fn the_password_of_the_account_is_a_yes_and_everything_else_is_none() {
         fn way(&self) -> PasswordWay {
             PasswordWay::Pam
         }
-        fn check(&self, _: &Zeroizing<String>) -> Checked {
+        fn check(&self, _: &Zeroizing<String>, _: More<'_>) -> Checked {
             Checked::NotChecked(Cause::NotAskedForIt)
         }
     }
     assert_eq!(password_at(&mut |_| Typed::Password(Zeroizing::new("x".to_string())), &question(), &LetsIn), Said::NotAsked);
+}
+
+/// A computer that wants the code of a phone after the password.
+#[derive(Debug)]
+struct WithPhone;
+
+impl Passwords for WithPhone {
+    fn way(&self) -> PasswordWay {
+        PasswordWay::Pam
+    }
+
+    fn check(&self, password: &Zeroizing<String>, more: More<'_>) -> Checked {
+        match more("Verification code:") {
+            Some(code) if password.as_str() == "correct horse" && code.as_str() == "123456" => Checked::Right,
+            Some(_) => Checked::Wrong,
+            None => Checked::NotChecked(Cause::AskedForMore),
+        }
+    }
+}
+
+#[test]
+fn a_computer_that_wants_a_code_too_asks_for_it() {
+    let ends = |typed: Vec<Typed>| {
+        let (mut typed, mut lines): (VecDeque<Typed>, Vec<String>) = (typed.into(), Vec::new());
+        let said = password_at(&mut |line| {
+            lines.push(line.to_string());
+            typed.pop_front().expect("no more questions")
+        }, &question(), &WithPhone);
+        (said, lines)
+    };
+    let word = |text: &str| Typed::Password(Zeroizing::new(text.to_string()));
+    let (said, lines) = ends(vec![word("correct horse"), word("123456")]);
+    assert_eq!((said, lines[1].as_str()), (Said::Yes, "Verification code: "));
+    assert_eq!(ends(vec![word("correct horse"), word("1"), word("correct horse"), word("123456")]).0, Said::Yes);
+    assert_eq!(ends(vec![word("correct horse"), Typed::Closed]).0, Said::No);
+    assert_eq!(ends(vec![word("correct horse"), Typed::NoAnswer]).0, Said::NoAnswer);
 }
 
 #[test]
