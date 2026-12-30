@@ -1113,7 +1113,9 @@ dependencies = [
 name = "azlin-registry"
 version = "0.1.0"
 dependencies = [
+ "azlin-cbor",
  "azlin-chain",
+ "azlin-content",
  "azlin-contract",
  "azlin-creds",
  "azlin-keys",
@@ -1126,6 +1128,7 @@ dependencies = [
  "azlin-seams",
  "azlin-space-log",
  "azlin-spaces",
+ "azlin-sync-node",
  "azlin-teamlog",
  "azlin-wire",
  "blake3",
@@ -1278,6 +1281,7 @@ dependencies = [
  "azlin-chain",
  "azlin-crypto",
  "azlin-directory",
+ "azlin-keys",
  "azlin-merkle",
  "azlin-policy",
  "azlin-regbase",

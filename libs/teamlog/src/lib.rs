@@ -44,6 +44,7 @@
 //! | the number of an account | [`account`] | 5.9 |
 //! | the passkeys of a person | [`passkeys`] | 5.9, 7.5 |
 //! | the bytes of an entry: one writer, one reader | [`codec`] | 5.9, 2.5 |
+//! | whom the key of a person is sealed to | [`person_keys`] | 5.5 |
 //! | orders that do not count yet | [`waiting`] | 7.5 |
 //!
 //! Nothing here does I/O, reads a clock or draws entropy by itself: the stamp, the verifier and the
@@ -85,6 +86,7 @@ pub mod members;
 pub mod ops;
 pub mod passkeys;
 pub mod past;
+pub mod person_keys;
 pub mod roles;
 pub mod state;
 pub mod waiting;
@@ -126,6 +128,7 @@ pub use ops::{
     WayKeys, Which, Wipe, APP_BODY_MAX, APP_NAME_MAX_LEN, MOST_PASSKEYS, MOST_WAYS, SEALED_MAX,
 };
 pub use passkeys::{BadPasskeyKey, PasskeyKey, PasskeyParty, PasskeyRefusal, PASSKEY_KEY_MOST};
+pub use person_keys::NoPersonKeys;
 pub use past::{Counts, DeviceThen, Loss, LostBy, MemberThen, NotReadSoFar, Then};
 pub use proposal::{
     Proposal, RawEntry, Signer, TrustedKeys, ASSERTIONS_MAX, COSIGS_MAX, PREIMAGE_MAX,

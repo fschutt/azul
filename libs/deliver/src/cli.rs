@@ -12,7 +12,9 @@ use std::{
     time::Duration,
 };
 
-use azlin_drop::{suite::SUITES, Entropy, OsEntropy};
+use azlin_drop::{Entropy, OsEntropy};
+use azlin_regbase::new_key_suite;
+use base64::{engine::general_purpose::STANDARD, Engine as _};
 use serde_json::{json, Value};
 
 use crate::{
@@ -20,7 +22,8 @@ use crate::{
     disk,
     engine::{lock_state, Engine, PassReport, Paths},
     jmap::{HttpConnect, JmapConnect},
-    journal, restore,
+    journal, letter,
+    restore,
     rules::{mailbox_id, RULES_VERSION},
     status::{self, Status},
     time::{Clock, SystemClock},
@@ -40,7 +43,8 @@ pub struct Parts {
 }
 
 impl Parts {
-    /// The real clock, the real HTTP client, the operating system's random source.
+    /// The real clock, the real HTTP client, the operating system's random source. There is no check of the receipts in this
+    /// version, so mails are copied and none is deleted.
     #[must_use]
     pub fn system() -> Parts {
         Parts {
@@ -99,10 +103,12 @@ pub enum Command {
     Release(Flags),
     /// Puts messages of the storage back into a mailbox; they come on the standard input.
     Restore(Flags),
+    /// Prints the public key with which this server signs the mails, and makes the key when there is none.
+    Key(Flags),
     PrintUnit,
 }
 
-const USAGE: &str = "usage: azdrive deliver run|once|check|status|journal|backlog|hold|release|restore|print-unit [--rules F] [--drop F] [--spool D] [--state D] [--online] [--json] [--tail N] [--all] [--mailbox ADDRESS]";
+const USAGE: &str = "usage: azdrive deliver run|once|check|status|journal|backlog|hold|release|restore|key|print-unit [--rules F] [--drop F] [--spool D] [--state D] [--online] [--json] [--tail N] [--all] [--mailbox ADDRESS]";
 
 /// Reads the arguments (without the program name).
 ///
@@ -151,19 +157,19 @@ pub fn parse(args: &[String]) -> Result<Command, String> {
         "release" => Ok(Command::Release(flags)),
         "restore" if flags.mailbox.is_none() => Err("restore needs --mailbox ADDRESS".to_string()),
         "restore" => Ok(Command::Restore(flags)),
+        "key" => Ok(Command::Key(flags)),
         "print-unit" => Ok(Command::PrintUnit),
         other => Err(format!("unknown command {other}. {USAGE}")),
     }
 }
 
-/// The lines of `azdrive version` that belong to the deliver side: the suites it seals under, the
+/// The lines of `azdrive version` that belong to the deliver side: the suite of the keys it seals to, the
 /// version of the rule file and of the drop file it reads.
 #[must_use]
 pub fn version_lines() -> String {
-    let suites: Vec<String> = SUITES.iter().map(|s| s.id.to_string()).collect();
     format!(
         "SUITES={}\nRULES={RULES_VERSION}\nDROP_FILE={}\n",
-        suites.join(","),
+        new_key_suite().0,
         crate::dropfile::DROP_FILE_VERSION
     )
 }
@@ -273,7 +279,16 @@ pub fn execute(command: &Command, parts: Parts) -> Output {
         Command::Restore(flags) => {
             restore_output(flags, &parts, &mut std::io::BufReader::new(std::io::stdin()))
         }
+        Command::Key(flags) => key_output(flags, parts),
         Command::PrintUnit => out(0, units::DELIVER.to_string()),
+    }
+}
+
+/// `key`: the app writes this public key into the request that takes the mails in, as its only sender.
+fn key_output(flags: &Flags, mut parts: Parts) -> Output {
+    match letter::sender(&flags.paths().state, &mut *parts.entropy) {
+        Ok(key) => out(0, format!("SENDER={}\n", STANDARD.encode(key.public().to_bytes()))),
+        Err(why) => out(1, error_line(why.code())),
     }
 }
 

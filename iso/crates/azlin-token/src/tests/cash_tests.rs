@@ -100,6 +100,7 @@ fn checkout_body(method: &str) -> String {
     let (_, public) = azlin_proto::claim::generate();
     json!({
         "tier": "100GB", "method": method, "months": 12, "country": "DE",
+        "shown": crate::price_tests::shown(1, 1499, "EUR"),
         "claim_key": azlin_proto::b64(&public),
     })
     .to_string()

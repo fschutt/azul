@@ -71,6 +71,7 @@ fn cash_by_post_is_a_pill_of_buy_storage_when_the_token_server_offers_it() {
     let mut dialog = AddDialog::new(1);
     dialog.choose_buy();
     dialog.tiers = TiersState::Loaded(azcloud_kit::Tiers {
+        list: 7,
         tiers: vec![azcloud_kit::Tier {
             id: String::from("100GB"),
             quota_bytes: 100_000_000_000,
@@ -308,6 +309,7 @@ fn a_token_server_whose_tiers_list_cash_offers_cash_by_post_without_payment_opti
     use crate::add_drive::OfferState;
 
     let tiers = |methods: &[&str]| azcloud_kit::Tiers {
+        list: 7,
         tiers: vec![azcloud_kit::Tier {
             id: String::from("100GB"),
             quota_bytes: 100_000_000_000,

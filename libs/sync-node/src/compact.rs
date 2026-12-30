@@ -1,75 +1,34 @@
 //! Compaction of an append log: clients write the records into a pack, and the leader drops them from the
-//! log in the same batch (planning/architecture.md section 5.13 "server-sequenced small sealed records
-//! kept in the metadata group, compacted by clients into packs", section 2.16 "`logs`: the append logs'
-//! small records before compaction", section 2.5 limits "uncompacted append-log bytes per account";
-//! build unit S16, lane W1-S16a).
+//! log (planning/architecture.md section 5.13 "server-sequenced small sealed records kept in the metadata
+//! group, compacted by clients into packs", section 2.16 "`logs`: the append logs' small records before
+//! compaction", section 2.5 limits "uncompacted append-log bytes per account"; build unit S16, lane
+//! W1-S16a).
 //!
-//! NO VERB COMPACTS A LOG (DRIFT X-DELTA-W1S16A-9, the brief's drift 2): the verb table of section 2.5
-//! has `log_append` and `log_get` only. The smallest answer is that `pack_commit` carries
-//! `covers_log: (log id, through seq)` and the leader calls [`AppendLog::compact_through`] in the same
-//! batch; the verb table's change is S5's (X-D-03). The leader makes a [`PackCovers`] from the
-//! `pack_commit` it has applied, and compaction needs it: records are dropped only up to what a
-//! committed pack covers, never beyond, and only from the log the pack names.
+//! The word for it is a signed record of the same log ([`TidyUp`]). The leader does not believe it. The pack
+//! holds the records byte for byte, their frames are open and their contents stay sealed. So the leader runs
+//! the hash over them, and compares each with the row that it still has, with its time and its signatures: the
+//! running hash leaves both out, and a pack with changed signatures would take the proof away who wrote what.
 //!
-//! WHAT THE PROOF IS AND IS NOT. The leader cannot read a pack (it is sealed), so a [`PackCovers`] is
-//! the claim of the device that committed the pack, checked for authority by the node (the device may
-//! append to the space) and for existence by the node (the pack was committed): a device that may
-//! append can claim a pack covers records it does not hold. That is the trust the plan gives a writer
-//! of the space, and the sequence numbers and the signatures let the readers find what is missing.
+//! The packs of a log lie one after the other. A new one begins where the last one ends, or it takes the place of
+//! the last one and goes on from there. Then its first records are compared with the ones of the old pack, because
+//! the rows of those are gone. So no record is ever judged by the hash alone.
+//!
+//! The log changes in the step in which the record itself gets its number. The record stays in the log, so
+//! whoever reads it learns in which pack the older ones lie.
 
+use azlin_regbase::RecordNumber;
 use azlin_seams::{mutant, ByteCount};
 
-use crate::log::{AppendLog, LogId, Seq};
+use crate::log::{record_size, AppendLog, LoggedRecord};
 use crate::quota::AccountLogQuota;
-
-/// The proof that a committed pack covers a log up to a sequence number: the leader makes it from a
-/// `pack_commit` it has applied. It has private fields and no `Clone`, `Default` or `From`: the only
-/// maker is [`PackCovers::from_commit`], and `AppendLog::compact_through` consumes no more than it
-/// covers.
-///
-/// ```compile_fail,E0451
-/// // A pack proof cannot be built by hand.
-/// use azlin_seams::SpaceId;
-/// use azlin_sync_node::{LogId, PackCovers, Seq};
-/// let log = LogId { space: SpaceId::from_bytes([1; 16]), name: [2; 16] };
-/// let _forged = PackCovers { log, through: Seq::FIRST };
-/// ```
-///
-/// Implements planning/architecture.md section 5.13 (records are compacted by clients into packs) and
-/// section 2.5 (`pack_commit`; DRIFT X-DELTA-W1S16A-9: it carries `covers_log`).
-///
-/// Caller: `AppendLog::compact_through`; made by SYNC-APPLY in the batch of a `pack_commit` whose
-/// `covers_log` names this log.
-#[derive(Debug)]
-pub struct PackCovers {
-    log: LogId,
-    through: Seq,
-}
-
-impl PackCovers {
-    /// The proof for a `pack_commit` the leader has applied, whose `covers_log` says that the pack
-    /// holds the records of `log` through `through`. Call it only for such a commit.
-    pub fn from_commit(log: LogId, through: Seq) -> PackCovers {
-        PackCovers { log, through }
-    }
-
-    /// The log the pack covers.
-    pub fn log(&self) -> LogId {
-        self.log
-    }
-
-    /// The last sequence number the pack covers.
-    pub fn through(&self) -> Seq {
-        self.through
-    }
-}
+use crate::record::{BeforeRecord, NotTheRecords, TidyUp};
 
 /// What a compaction freed.
 ///
 /// Implements planning/architecture.md section 5.13 (uncompacted bytes count against the account's
 /// quota: compaction frees them).
 ///
-/// Caller: `AppendLog::compact_through`; SYNC-APPLY deletes the rows that were dropped.
+/// Caller: `AppendLog::compact`; SYNC-APPLY hides the rows that were dropped.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Freed {
     /// How many records were dropped.
@@ -78,23 +37,46 @@ pub struct Freed {
     pub bytes: ByteCount,
 }
 
+/// The last pack of a log, when a new one takes its place.
+///
+/// Implements planning/architecture.md section 5.13 (compacted by clients into packs).
+///
+/// Caller: SYNC-APPLY, for a [`TidyUp`] with `instead_of`.
+#[derive(Clone, Copy, Debug)]
+pub struct OldPack<'a> {
+    /// What the log says about it.
+    pub tidy: &'a TidyUp,
+    /// Its records, from `read_pack`.
+    pub records: &'a [LoggedRecord],
+}
+
 /// Why a compaction is refused. A refusal changes nothing.
 ///
 /// Implements planning/architecture.md section 5.13 and section 2.5 (the statuses: all are
-/// `bad_request` but `QuotaUnderflow`, a fault of the node).
+/// `bad_request` but the last two, a fault of the node).
 ///
-/// Caller: `AppendLog::compact_through`; SYNC-APPLY maps it to a status.
+/// Caller: `AppendLog::compact`; SYNC-APPLY maps it to a status.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum CompactRefusal {
-    /// The proof is for another log.
-    #[error("the pack proof is for another log")]
-    WrongLog,
-    /// The compaction asks for more than the pack covers.
-    #[error("the compaction goes beyond what the pack covers")]
-    BeyondProof,
-    /// The compaction asks for records the log has not got.
-    #[error("the compaction goes beyond the end of the log")]
-    BeyondEnd,
+    /// The pack does not have the records that it is said to have.
+    #[error("{0}")]
+    NotTheRecords(#[from] NotTheRecords),
+    /// This record stands in the pack with another number, time or signature than in the log or in the old pack.
+    #[error("record {seq} is another one in the pack than in the log")]
+    OtherRecord {
+        /// The number of the record in the log.
+        seq: RecordNumber,
+    },
+    /// The stretch ends with a place that is not in this log, or with one that lies in a pack since before.
+    #[error("the stretch of records does not end in this log")]
+    OtherEnd,
+    /// The stretch does not begin where the last pack ends. Whoever reads the packs would miss records, or would
+    /// find some of them twice.
+    #[error("the stretch of records does not begin where the last pack ends")]
+    OtherBegin,
+    /// The pack that it takes the place of is not the last one of this log.
+    #[error("the pack that it takes the place of is not the last one of this log")]
+    OtherPack,
     /// The quota is another account's: the node wired the log to the wrong quota.
     #[error("the quota belongs to another account")]
     WrongQuota,
@@ -105,46 +87,40 @@ pub enum CompactRefusal {
 }
 
 impl AppendLog {
-    /// Drops the records with a sequence number up to and including `through` (they are in a pack now)
-    /// and releases their bytes from `q`. The proof must be for this log and cover `through`; the log
-    /// must hold `through`. A `through` at or below what is already compacted frees nothing and is
-    /// not an error (a repeated batch changes nothing). A refusal changes nothing.
-    pub fn compact_through(
+    /// Drops the records that lie in a pack now, and releases their bytes from `q`. `in_the_pack` are all
+    /// records of the pack, from `read_pack`, and `old` is the pack that it takes the place of. The same records in
+    /// a new pack free nothing, and that is no error. A refusal changes nothing.
+    pub fn compact(
         &mut self,
-        through: Seq,
-        proof: &PackCovers,
+        tidy: &TidyUp,
+        in_the_pack: &[LoggedRecord],
+        old: Option<OldPack<'_>>,
         q: &mut AccountLogQuota,
     ) -> Result<Freed, CompactRefusal> {
-        if proof.log != self.id && !mutant!("sync_compact_wrong_log_allowed") {
-            return Err(CompactRefusal::WrongLog);
-        }
-        if through > proof.through && !mutant!("sync_compact_beyond_proof_allowed") {
-            return Err(CompactRefusal::BeyondProof);
-        }
         if q.account() != self.account {
             return Err(CompactRefusal::WrongQuota);
         }
-        let end = match self.last {
-            Some(last) => last,
-            None => return Err(CompactRefusal::BeyondEnd),
-        };
-        if through > end {
-            return Err(CompactRefusal::BeyondEnd);
+        tidy.check(in_the_pack.iter().map(|row| row.record.text_bytes()))?;
+        let ends_here = self.compacted == Some(tidy.through)
+            || self
+                .records
+                .get(&tidy.through.number)
+                .is_some_and(|row| row.place() == tidy.through);
+        if !ends_here && !mutant!("sync_compact_end_believed") {
+            return Err(CompactRefusal::OtherEnd);
         }
-        if let Some(done) = self.compacted {
-            if through <= done {
-                return Ok(Freed {
-                    records: 0,
-                    bytes: ByteCount::ZERO,
-                });
-            }
-        }
-        // What would go, counted before anything changes.
-        let mut doomed: Vec<Seq> = Vec::new();
+        let mut packed = in_the_pack.iter();
+        self.goes_on(tidy, &mut packed, old)?;
+        // What would go, compared and counted before anything changes. There are as many records in the pack as
+        // here: its texts lead from the end of the last pack to a place of this log.
+        let mut doomed: Vec<RecordNumber> = Vec::new();
         let mut bytes = ByteCount::ZERO;
-        for (seq, logged) in self.records.range(..=through) {
+        for (seq, row) in self.records.range(..=tidy.through.number) {
+            if packed.next() != Some(row) && !mutant!("sync_compact_rows_uncompared") {
+                return Err(CompactRefusal::OtherRecord { seq: *seq });
+            }
             doomed.push(*seq);
-            bytes = bytes.saturating_add(logged.record.size());
+            bytes = bytes.saturating_add(record_size(&row.record));
         }
         if !q.can_release(bytes) {
             return Err(CompactRefusal::QuotaUnderflow);
@@ -157,11 +133,49 @@ impl AppendLog {
             self.records.remove(seq);
         }
         self.bytes = self.bytes.saturating_sub(bytes);
-        self.compacted = Some(through);
+        self.compacted = Some(tidy.through);
         Ok(Freed {
             // `usize` fits `u64` on every supported target (the assertion in azlin-seams).
             records: doomed.len() as u64,
             bytes,
         })
+    }
+
+    /// Whether the pack goes on where the last one ends. Leaves in `packed` what comes after that place.
+    fn goes_on<'a>(
+        &self,
+        tidy: &TidyUp,
+        packed: &mut impl Iterator<Item = &'a LoggedRecord>,
+        old: Option<OldPack<'_>>,
+    ) -> Result<(), CompactRefusal> {
+        let old = match (tidy.instead_of, old) {
+            (None, None) => {
+                let here = match self.compacted {
+                    None => BeforeRecord::First,
+                    Some(place) => BeforeRecord::At { place },
+                };
+                return if tidy.from == here || mutant!("sync_compact_gap_allowed") {
+                    Ok(())
+                } else {
+                    Err(CompactRefusal::OtherBegin)
+                };
+            }
+            (Some(name), Some(old)) if old.tidy.pack == name => old,
+            (None | Some(_), None | Some(_)) => return Err(CompactRefusal::OtherPack),
+        };
+        if self.compacted != Some(old.tidy.through) {
+            return Err(CompactRefusal::OtherPack);
+        }
+        if tidy.from != old.tidy.from {
+            return Err(CompactRefusal::OtherBegin);
+        }
+        old.tidy
+            .check(old.records.iter().map(|row| row.record.text_bytes()))?;
+        for row in old.records {
+            if packed.next() != Some(row) && !mutant!("sync_compact_old_pack_uncompared") {
+                return Err(CompactRefusal::OtherRecord { seq: row.seq });
+            }
+        }
+        Ok(())
     }
 }

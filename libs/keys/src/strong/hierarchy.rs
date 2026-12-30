@@ -1,37 +1,26 @@
-//! The key hierarchy on the strong lane: the member key to a device, the group key to a member,
-//! the space key to a member or a group (planning/architecture.md section 5.5 "Key hierarchy";
-//! crypto audit 2026-12-09, rows CRYPTO-30 to 34).
+//! The key hierarchy on the strong lane: the member key to a device, the group key to a member
+//! (planning/architecture.md section 5.5 "Key hierarchy"; crypto audit 2026-12-09, rows CRYPTO-30 to
+//! 34). The keys of a space are in [`space`](super::space).
 //!
-//! Each function is the sibling of one of `member`, `group` and `space`, with the same checks and
-//! the same contexts (`member/<id>/key`, `group/<id>/epoch/<n>`, `space/<id>/epoch/<n>`). They
-//! write a [`StrongEnvelope`] of suite 3 and sign it with the strong keys of the wrapping device.
-//! The recipient is a [`KemPublic`] of suite 3: the `kem` of a
-//! [`StrongPublic`](super::StrongPublic) for a member or a device, [`group_kem`] for a group.
+//! The contexts are `member/<id>/key` and `group/<id>/epoch/<n>`. Every
+//! function writes a [`StrongEnvelope`] and signs it with the strong keys of the wrapping device.
+//! The recipient is a [`KemPublic`]: the `kem` of a [`StrongPublic`](super::StrongPublic) for a
+//! member or a device, the public half of its key for a group.
 //!
-//! The group key and the space key keep their plaintext (`to_plaintext`, `from_plaintext`): what
-//! changes is the envelope around it.
+//! The key of a group is a KEM key pair of its own ([`new_group_key`]). The team log names the
+//! public half and its number (`group_rekey`). Who gets it, and when a group needs another one,
+//! says the crate `azlin-groupkeys`.
 
-use azul_crypto::kem::{KemPublic, KemSecret};
+use azul_crypto::kem::{kem_keygen, KemPublic, KemSecret};
 use azul_crypto::policy::Policy;
-use zeroize::Zeroizing;
+use azul_crypto::{seal, SuiteId};
 
-use super::{kem_of, open, open_with, wrap, Signer, StrongDirectory, StrongEnvelope, StrongError, StrongKeys, Target};
+use super::{open, wrap, EntropyRng, Signer, StrongDirectory, StrongEnvelope, StrongError, StrongKeys, Target};
 use crate::envelope::Ctx;
-use crate::group::GroupKey;
-use crate::ids::{Epoch, GroupId, MemberId, SpaceId};
+use crate::ids::{Epoch, GroupId, MemberId};
 use crate::member::{KeyBundle, KeyError, PublicBundle};
 use crate::seam::Entropy;
 use crate::sign::VerifyAt;
-use crate::space::SpaceKey;
-
-/// The suite-3 key pair of a group key: the KEM public key to wrap to, and the secret that opens.
-/// A group key has an X25519 secret only, so the pair is derived from that.
-///
-/// Caller: `wrap_space_key` (the target of a space granted to a group), INT-S15-1 (the registry
-/// column of a group's strong key).
-pub fn group_kem(group: &GroupKey) -> Result<(KemPublic, KemSecret), StrongError> {
-    kem_of(&group.recipient_secret())
-}
 
 /// Wraps the member key `m` to the device whose strong KEM key is `to`, for the context
 /// `member/<member id>/key`, signed by the wrapping device. Adding a device is exactly ONE such
@@ -73,111 +62,73 @@ pub fn open_member_key(
     Ok(bundle)
 }
 
-/// Wraps the group key `g` to the member whose strong KEM key is `to`, for the context
-/// `group/<group id>/epoch/<n>`. `group` must be the key's own group.
+/// A new key of a group, from fresh randomness. It is made from no older key: whoever has the one
+/// before learns nothing about this one.
 ///
-/// Caller: S15c2 (`execute` of a rekey), INT-S15-1 (a member joins a group).
-pub fn wrap_group_key_to_member(
+/// # Errors
+///
+/// `Entropy`; `Crypto` for a suite that this build cannot seal with.
+///
+/// Caller: `azlin_groupkeys::reconcile`.
+pub fn new_group_key(suite: SuiteId, ent: &mut dyn Entropy) -> Result<(KemPublic, KemSecret), StrongError> {
+    let mut rng = EntropyRng::new(ent);
+    let made = kem_keygen(suite, &mut rng);
+    made.map_err(|error| rng.explain(error))
+}
+
+/// Wraps key `epoch` of a group to a member of it, or to the key of a group in it, for the context
+/// `group/<group id>/epoch/<n>`.
+///
+/// # Errors
+///
+/// As [`wrap`].
+///
+/// Caller: `azlin_groupkeys::reconcile`.
+pub fn wrap_group_key(
     policy: &Policy,
-    g: &GroupKey,
+    key: &KemSecret,
     group: &GroupId,
+    epoch: Epoch,
     to: &KemPublic,
     signer: &Signer<'_>,
     ent: &mut dyn Entropy,
 ) -> Result<StrongEnvelope, StrongError> {
-    if g.group() != group {
-        return Err(StrongError::Key(KeyError::WrongGroup));
-    }
-    let plaintext = g.to_plaintext();
-    let ctx = Ctx::group_epoch(group, g.epoch);
-    wrap(policy, &Target { to, ctx: &ctx }, plaintext.expose(), signer, ent)
+    let plaintext = key.to_bytes();
+    let ctx = Ctx::group_epoch(group, epoch);
+    wrap(policy, &Target { to, ctx: &ctx }, &plaintext, signer, ent)
 }
 
-/// Opens the wrap of the group key of `epoch` with a member's strong keys. A group key of another
-/// epoch or group is refused as `CtxMismatch` before any decryption.
+/// Opens the wrap of key `epoch` of a group. `named` is the public half that the team log names for
+/// this group and this number, never one that came with the envelope.
 ///
-/// Caller: `open_space_key_via_group`, INT-S15-1.
+/// **The signature is not asked here.** The log says which key is the right one, so a right key is
+/// right whoever has wrapped it. *Example.* Ben's laptop wrapped the key of "sales" to Anna and is
+/// taken out a year later. Anna still opens the envelope. With a wrong key inside, the signature says
+/// whose device made it ([`StrongEnvelope::signer`], [`StrongEnvelope::check`]).
+///
+/// # Errors
+///
+/// `CtxMismatch`: it is for another group or another number. `Crypto`: `me` does not open it, or a byte
+/// was changed. `Key(BundleMismatch)`: another key is inside than the one that the log names.
+///
+/// Caller: `azlin_groupkeys::unlock`.
 pub fn open_group_key(
     policy: &Policy,
     envelope: &StrongEnvelope,
     group: &GroupId,
     epoch: Epoch,
-    member: &StrongKeys,
-    dir: &dyn StrongDirectory,
-    at: VerifyAt,
-) -> Result<GroupKey, StrongError> {
-    let plaintext = open(policy, envelope, member, &Ctx::group_epoch(group, epoch), dir, at)?;
-    GroupKey::from_plaintext(group, epoch, &plaintext).map_err(StrongError::Key)
-}
-
-/// Wraps the space key `k` to `to` (a member's or a group's strong KEM key) for the context
-/// `space/<space id>/epoch/<n>`. `space` must be the key's own space.
-///
-/// Caller: S15c2 (`execute` of a rekey), INT-S15-1 (a grant, a join, `space_create`).
-pub fn wrap_space_key(
-    policy: &Policy,
-    k: &SpaceKey,
-    space: &SpaceId,
-    to: &KemPublic,
-    signer: &Signer<'_>,
-    ent: &mut dyn Entropy,
-) -> Result<StrongEnvelope, StrongError> {
-    if k.space() != space {
-        return Err(StrongError::Key(KeyError::WrongSpace));
+    named: &KemPublic,
+    me: &KemSecret,
+) -> Result<KemSecret, StrongError> {
+    let ctx = Ctx::group_epoch(group, epoch);
+    if envelope.ctx != ctx {
+        return Err(StrongError::CtxMismatch);
     }
-    let plaintext = k.to_plaintext();
-    let ctx = Ctx::space_epoch(space, k.epoch);
-    wrap(policy, &Target { to, ctx: &ctx }, plaintext.expose(), signer, ent)
-}
-
-/// Opens the wrap of the space key of `epoch` with the KEM secret it was wrapped to: a member's
-/// (`StrongKeys::kem_secret`) or a group's (`group_kem`).
-///
-/// Caller: INT-S15-1 (a member reads a space), S15c2 (a keyring adopts what a member opens).
-pub fn open_space_key(
-    policy: &Policy,
-    envelope: &StrongEnvelope,
-    space: &SpaceId,
-    epoch: Epoch,
-    kem: &KemSecret,
-    dir: &dyn StrongDirectory,
-    at: VerifyAt,
-) -> Result<SpaceKey, StrongError> {
-    let plaintext: Zeroizing<Vec<u8>> = open_with(policy, envelope, kem, &Ctx::space_epoch(space, epoch), dir, at)?;
-    SpaceKey::from_plaintext(space, epoch, &plaintext).map_err(StrongError::Key)
-}
-
-/// The group key a space key was wrapped to, as the member reaches it: the group, the epoch of its
-/// key, and the member's own wrap of that group key.
-///
-/// Caller: INT-S15-1 (a member reads a space granted to a group), `open_space_key_via_group`.
-#[derive(Clone, Copy, Debug)]
-pub struct GroupRoute<'a> {
-    /// The group the space is granted to.
-    pub group: &'a GroupId,
-    /// The epoch of the group key the space key was wrapped to.
-    pub group_epoch: Epoch,
-    /// The member's wrap of that group key.
-    pub group_wrap: &'a StrongEnvelope,
-}
-
-/// The whole path for a space granted to a group: the member's keys open the group key of epoch g,
-/// and the group key opens the space key of epoch n. Every envelope's signer is verified through the
-/// directory at `at`.
-///
-/// Caller: INT-S15-1 (a member reads a space granted to a group).
-#[allow(clippy::too_many_arguments)]
-pub fn open_space_key_via_group(
-    policy: &Policy,
-    space_wrap: &StrongEnvelope,
-    space: &SpaceId,
-    epoch: Epoch,
-    route: &GroupRoute<'_>,
-    member: &StrongKeys,
-    dir: &dyn StrongDirectory,
-    at: VerifyAt,
-) -> Result<SpaceKey, StrongError> {
-    let group_key = open_group_key(policy, route.group_wrap, route.group, route.group_epoch, member, dir, at)?;
-    let (_public, secret) = group_kem(&group_key)?;
-    open_space_key(policy, space_wrap, space, epoch, &secret, dir, at)
+    let plaintext = seal::open(policy, me, ctx.as_str().as_bytes(), &envelope.sealed)?;
+    let key = KemSecret::from_bytes(named.suite, &plaintext)?;
+    if key.public()? == *named {
+        Ok(key)
+    } else {
+        Err(StrongError::Key(KeyError::BundleMismatch))
+    }
 }

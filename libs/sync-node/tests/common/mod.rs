@@ -10,16 +10,18 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::num::NonZeroU64;
 
 use azlin_chain::{
-    verify_record, ChainId, Head, LogEnd, RestoreNotice, RestoreRecord, RestoreRow, RestoreRows,
-    RestoreSig, RestoreSigVerifier, RestoreSigner, StrictTrust, VerifiedRestore,
+    verify_record, ChainId, Head, Home, LogEnd, Position, RestoreNotice, RestoreRecord, RestoreRow,
+    RestoreRows, RestoreSig, RestoreSigVerifier, RestoreSigner, StrictTrust, VerifiedRestore,
 };
+use azlin_regbase::{LogName, Place, RecordNumber, RecordPlace, SignerId};
 use azlin_seams::{
-    hash48, signing_input, AccountId, ChainSeq, DeviceId, Domain, FakeScheme, Hash48, KeyId,
-    RestoreEpoch, SigAlg, SignatureVerifier, SpaceId, Stamp, UnixTime, VerifyError, VerifyKey,
+    hash48, signing_input, AccountId, ChainSeq, DeviceId, Domain, Epoch, FakeScheme, Hash48, KeyId,
+    MemberId, RestoreEpoch, SigAlg, SignatureVerifier, SpaceId, Stamp, UnixTime, VerifyError,
 };
 use azlin_sync_node::{
-    record_preimage, HeadRegister, HeadValue, LockTerm, LogId, Record, Requester, RestoreAuth,
-    RestoreRequest, RestoreRequestVerifier, Seq, SpaceAccess, Version,
+    AppendLog, BeforeRecord, DeviceAuthor, HeadRegister, HeadValue, LockTerm, LogId, RecordAuthor,
+    RecordRefused, RecordText, Requester, RestoreAuth, RestoreRequest, RestoreRequestVerifier,
+    SignedRecord, SpaceAccess, Version, What, WhichLog,
 };
 
 // ---------------------------------------------------------------------------------------------
@@ -46,8 +48,8 @@ pub fn version(n: u64) -> Version {
     Version::new(n).expect("a test version is not zero")
 }
 
-pub fn seq(n: u64) -> Seq {
-    Seq::new(n).expect("a test sequence number is not zero")
+pub fn seq(n: u64) -> RecordNumber {
+    RecordNumber::new(n).expect("a test record number is not zero")
 }
 
 pub fn epoch(n: u64) -> RestoreEpoch {
@@ -61,7 +63,9 @@ pub fn value(text: &str) -> HeadValue {
 pub fn log_id(space_n: u8, name_n: u8) -> LogId {
     LogId {
         space: space(space_n),
-        name: [name_n; 16],
+        log: WhichLog::Named {
+            log: LogName::from_bytes([name_n; 16]),
+        },
     }
 }
 
@@ -122,26 +126,97 @@ impl SpaceAccess for FakeAccess {
         self.readers.contains(&(device, space))
     }
 
-    fn may_append(&self, device: DeviceId, space: SpaceId) -> bool {
-        self.writers.contains(&(device, space))
-    }
-
-    fn author_key(&self, device: DeviceId) -> Option<VerifyKey> {
-        self.keys
-            .get(&device)
-            .map(|key| VerifyKey::from_bytes(*key.as_bytes()))
+    fn check_record(&self, record: &SignedRecord) -> Result<(), RecordRefused> {
+        let text = record.text();
+        let RecordAuthor::Device(author) = &text.author else {
+            return Err(RecordRefused::NotAllowed);
+        };
+        let key = self
+            .keys
+            .get(&author.device)
+            .filter(|_| self.writers.contains(&(author.device, text.space)))
+            .ok_or(RecordRefused::NotAllowed)?;
+        FakeScheme
+            .verify(
+                SigAlg::Ed25519,
+                &FakeScheme::public_key(key),
+                &record.signed_bytes(),
+                record.signatures(),
+            )
+            .map_err(RecordRefused::BadSignature)
     }
 }
 
-/// A record of the log `log` by the device `device_n`, signed with its fake key.
-pub fn signed(log: &LogId, device_n: u8, body: &[u8]) -> Record {
-    let author = device(device_n);
-    let preimage = record_preimage(log, author, body);
-    Record {
-        author,
-        body: body.to_vec(),
-        sig: FakeScheme::sign(&device_key(device_n), &preimage),
+// ---------------------------------------------------------------------------------------------
+// Records of a log
+// ---------------------------------------------------------------------------------------------
+
+/// A place in one of the lists that say who may write.
+pub fn list_place(seq: u64, fill: u8) -> Place {
+    Place {
+        seq: ChainSeq::new(seq),
+        hash: hash_of_fill(fill),
+        restores: epoch(0),
     }
+}
+
+/// The device `n` of the member `n` as an author. Nobody looks at its two places here.
+pub fn author(n: u8) -> RecordAuthor {
+    RecordAuthor::Device(DeviceAuthor {
+        home: Home::Here,
+        member: MemberId::from_bytes([n; 16]),
+        device: device(n),
+        signer: SignerId::from_bytes([n; 48]),
+        position: Position {
+            space_chain: list_place(7, 0xC1),
+            team_log: list_place(9, 0xC2),
+        },
+    })
+}
+
+pub fn text(log: LogId, device_n: u8, before: BeforeRecord, what: What) -> RecordText {
+    RecordText {
+        space: log.space,
+        log: log.log,
+        author: author(device_n),
+        key_epoch: Epoch::FIRST,
+        before,
+        what,
+    }
+}
+
+pub fn message(sealed: &[u8]) -> What {
+    What::Message {
+        sealed: sealed.to_vec(),
+    }
+}
+
+/// The record of a text, with the fake signature of the device that it names.
+pub fn signed(text: RecordText) -> SignedRecord {
+    let RecordAuthor::Device(author) = &text.author else {
+        panic!("only a device has a fake key");
+    };
+    let key = device_key(author.device.as_bytes()[0]);
+    let unsigned = SignedRecord::new(text, Vec::new(), Vec::new()).expect("a text that is allowed");
+    let signature = FakeScheme::sign(&key, &unsigned.signed_bytes());
+    SignedRecord::read(unsigned.text_bytes(), signature, Vec::new()).expect("the same text")
+}
+
+/// What stands before the next record of a log, for an author who has read everything.
+pub fn before(log: &AppendLog) -> BeforeRecord {
+    after(log.end())
+}
+
+pub fn after(place: Option<RecordPlace>) -> BeforeRecord {
+    match place {
+        Some(place) => BeforeRecord::At { place },
+        None => BeforeRecord::First,
+    }
+}
+
+/// The next message of the device `device_n` in this log. It has read everything.
+pub fn says(log: &AppendLog, device_n: u8, sealed: &[u8]) -> SignedRecord {
+    signed(text(log.id(), device_n, before(log), message(sealed)))
 }
 
 // ---------------------------------------------------------------------------------------------

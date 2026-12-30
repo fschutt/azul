@@ -743,9 +743,11 @@ dependencies = [
 name = "azlin-entitle"
 version = "0.1.0"
 dependencies = [
- "azlin-keycert",
+ "azlin-creds",
  "azlin-keys",
  "azlin-proto",
+ "azlin-regbase",
+ "azlin-seams",
  "thiserror 2.0.21",
 ]
 
@@ -1091,7 +1093,9 @@ dependencies = [
 name = "azlin-registry"
 version = "0.1.0"
 dependencies = [
+ "azlin-cbor",
  "azlin-chain",
+ "azlin-content",
  "azlin-contract",
  "azlin-creds",
  "azlin-keys",
@@ -1106,6 +1110,7 @@ dependencies = [
  "azlin-session",
  "azlin-space-log",
  "azlin-spaces",
+ "azlin-sync-node",
  "azlin-teamlog",
  "azlin-wire",
  "blake3",
@@ -1251,6 +1256,7 @@ dependencies = [
  "azlin-chain",
  "azlin-crypto",
  "azlin-directory",
+ "azlin-keys",
  "azlin-merkle",
  "azlin-policy",
  "azlin-regbase",
@@ -1268,10 +1274,9 @@ version = "0.1.0"
 name = "azlin-timeguard"
 version = "0.1.0"
 dependencies = [
+ "azlin-crypto",
  "azlin-proto",
  "azlin-regbase",
- "ed25519-dalek 3.0.0",
- "sha2 0.11.0",
  "thiserror 2.0.21",
 ]
 

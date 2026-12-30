@@ -45,8 +45,10 @@ impl KeyId {
         KeyId::of_sealing(public.suite, &public.bytes)
     }
 
-    /// Whether this is the 16-byte id of the same key.
-    fn begins_with(&self, short: &AzxKeyId) -> bool {
+    /// Whether the head of an envelope names this key: its id there has 16 bytes, the first ones of this id.
+    ///
+    /// Caller: [`StrongEnvelope::check`], `azlin_groupkeys::Wrap::fits_its_place`.
+    pub fn begins_with(&self, short: &AzxKeyId) -> bool {
         self.as_bytes().starts_with(&short.0)
     }
 }

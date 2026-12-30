@@ -1,15 +1,16 @@
 //! The shape of the groups: who is a direct member of which group, and which group is the child
-//! of which. The caller builds it from its own source (the team log, the workspace) at the day
-//! that matters: a member whose membership has ended is left out. The key tree reads the shape
-//! and brings the keys in line with it.
+//! of which. It comes from the team log (`KeysNow::receivers_of_group`) at the time of the leader: a
+//! member whose time in a group is over is left out. The key tree reads the shape and makes the
+//! keys and wraps that are missing.
 //!
 //! Membership goes up the tree. A member of a child group opens the key of the parent through
 //! the child's key. So a group lists only its direct members here.
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use azlin_keys::{GroupId, MemberId};
+
 use crate::error::TreeError;
-use crate::ids::{GroupId, MemberId};
 use crate::limits::{cap, TreeLimits, MAX_DEPTH};
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]

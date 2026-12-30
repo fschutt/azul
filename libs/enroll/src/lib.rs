@@ -109,12 +109,14 @@ pub mod cancel;
 pub mod escrow_open;
 pub mod evidence;
 pub mod hold;
+pub mod join_code;
 pub mod limits;
 pub mod notices;
 pub mod path;
 pub mod phrase;
 pub mod release;
 pub mod request;
+pub mod squares;
 
 pub use cancel::{cancel, CancelRefusal, Canceller};
 pub use escrow_open::{

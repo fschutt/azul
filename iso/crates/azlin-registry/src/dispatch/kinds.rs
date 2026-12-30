@@ -58,8 +58,7 @@ kinds! {
     SessionRefresh = 1, "session_refresh", Sender::People;
     /// A new device shows its keys.
     EnrollBegin = 2, "device_enroll_begin", Sender::People;
-    /// A new device claims its place.
-    EnrollFinish = 3, "device_enroll_finish", Sender::People;
+    // 3 was the claim of a new device. With its signed entry in the team log it is in.
     /// Where a device is reached.
     PushRegister = 4, "push_register", Sender::People;
 
@@ -86,6 +85,8 @@ kinds! {
     RequestCreate = 38, "request_create", Sender::People;
     /// Its end.
     RequestRevoke = 39, "request_revoke", Sender::People;
+    /// Wrapped keys for others who may read, from somebody who has the key.
+    KeysAdd = 40, "keys_add", Sender::People;
 
     // files and logs
     /// The next entry of the files.
@@ -110,10 +111,13 @@ kinds! {
     LinkUpdate = 65, "link_update", Sender::People;
     /// Its end.
     LinkRevoke = 66, "link_revoke", Sender::People;
-    /// A password at a link: the wrong ones are counted.
-    LinkLogin = 67, "link_login", Sender::People;
+    // 67 was a password at a link. The leader counts the wrong ones in its memory.
     /// A file for a file request: its files and bytes are counted.
     RequestUpload = 68, "request_upload", Sender::People;
+    /// Somebody opens a link.
+    LinkOpen = 69, "link_open", Sender::People;
+    /// What went out over many links since the last time.
+    LinkCount = 70, "link_count", Sender::Cluster(Job::LinkCounts);
 
     // what services say
     /// What an account has paid for.

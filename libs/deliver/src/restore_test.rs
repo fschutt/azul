@@ -2,18 +2,17 @@
 
 use std::fs;
 
-use azlin_drop::{
-    frame::frame,
-    handover::{name_of_sealed, object_key, Ack},
-    plain, DropPublicRecord, DropSecret, Seeded,
-};
-use serde_json::json;
+use azlin_drop::{frame::frame, Seeded};
+use azlin_requests::{Folder as InLetter, Mail};
 
 use super::*;
 use crate::{
     fake_jmap::{serve, FakeConnect, Stand, Where},
     jmap::HttpConnect,
+    letter,
     rules::{Backlog, MailboxRule, Rules},
+    spool::Spool,
+    test_storage::{Storage, ALL},
     testdir::TestDir,
     time::FixedClock,
 };
@@ -26,7 +25,7 @@ struct Bed {
     stand: Stand,
     clock: FixedClock,
     paths: Paths,
-    secret: DropSecret,
+    storage: Storage,
     http: bool,
 }
 
@@ -58,10 +57,9 @@ impl Bed {
         rules.jmap = base;
         rules.min_free_bytes = 0;
         fs::write(&paths.rules, rules.to_json()).unwrap();
-        let (secret, public) = DropSecret::generate(&mut Seeded::new(b"drive")).unwrap();
-        let record = DropPublicRecord::of(&public);
-        fs::write(&paths.drop_file, json!({ "version": 1, "drive": "d_1", "drop": record }).to_string()).unwrap();
-        Bed { _dir: dir, stand, clock: FixedClock::new(T0), paths, secret, http }
+        let storage = Storage::new(1);
+        fs::write(&paths.drop_file, storage.dropped.to_json()).unwrap();
+        Bed { _dir: dir, stand, clock: FixedClock::new(T0), paths, storage, http }
     }
 
     fn connect(&self) -> Box<dyn JmapConnect> {
@@ -86,16 +84,15 @@ impl Bed {
 
     /// What the storage holds: every sealed file of the spool, opened as a device does, with its ack.
     fn take_from_spool(&self) -> Vec<(DropMeta, Vec<u8>)> {
+        let spool = Spool::open(&self.paths.spool).unwrap();
+        let sender = letter::sender(&self.paths.state, &mut Seeded::new(b"is there already")).unwrap();
+        let names = spool.waiting();
         let mut out = Vec::new();
-        for entry in fs::read_dir(&self.paths.spool).unwrap().flatten() {
-            let file = entry.file_name();
-            let Some(name) = name_of_sealed(file.to_str().unwrap()) else { continue };
-            let bytes = fs::read(entry.path()).unwrap();
-            let opened = azlin_drop::open(&self.secret, &[5], format!("drop:{name}").as_bytes(), &bytes).unwrap();
-            let (meta, message) = plain::decode(&opened).unwrap();
-            out.push((meta, message.to_vec()));
-            let ack = Ack { object: object_key(name).unwrap(), size: bytes.len() as u64, sha256: sha256_hex(&bytes), at: 1 };
-            fs::write(self.paths.spool.join(format!("{name}.ack")), ack.to_json()).unwrap();
+        for name in &names {
+            let (mail, message) = self.storage.read_mail(&spool, &names, name);
+            out.push((line_of(&mail), message));
+            let paper = self.storage.take_in(&spool, name, sender.public(), &ALL);
+            spool.write_ack(name, &paper).unwrap();
         }
         out
     }
@@ -128,6 +125,16 @@ impl Bed {
     fn restore(&self, input: &[u8]) -> Result<Restored, String> {
         run(&self.paths, ANNA, &self.clock, self.connect().as_ref(), &mut &input[..])
     }
+}
+
+/// The line that goes before the message when it is put back.
+fn line_of(mail: &Mail) -> DropMeta {
+    let (folder, place) = match mail.folder() {
+        InLetter::Inbox => (Folder::Inbox, None),
+        InLetter::Junk => (Folder::Spam, None),
+        InLetter::Other(place) => (Folder::Inbox, Some(place.as_str())),
+    };
+    DropMeta::new(mail.received().as_secs(), folder, mail.flags()).of(mail.mailbox().unwrap(), place)
 }
 
 fn fill(bed: &Bed) {

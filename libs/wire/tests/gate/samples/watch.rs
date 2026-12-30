@@ -4,11 +4,11 @@ use azlin_regbase::{LogIndex, MetaGroupEpoch, MetaGroupId, SmallText, SpaceId};
 use azlin_seams::ChainSeq;
 use azlin_wire::{
     ids::{Fingerprint, ObjectName},
-    values::Seconds,
+    values::{Amount, Seconds},
     verbs::*,
 };
 
-use super::{account, device, list, pack, repository, space, Rows};
+use super::{account, device, devices, list, pack, repository, space, Rows, LOG};
 
 fn position() -> Position {
     Position {
@@ -21,6 +21,7 @@ fn position() -> Position {
 pub(super) fn rows(rows: &mut Rows) {
     rows.ask(Watch {
         cursor: list(vec![position()]),
+        first: Amount::of(3000),
     });
     rows.answer::<Watch>(
         "",
@@ -74,10 +75,7 @@ pub(super) fn rows(rows: &mut Rows) {
         "news of objects",
         News::ObjectsWritten {
             space: space(),
-            names: list(vec![
-                ObjectName::Pack { id: pack().1 },
-                repository("log/a7-3f9c"),
-            ]),
+            names: list(vec![ObjectName::Pack { id: pack().1 }, repository(LOG)]),
         },
     );
     news(
@@ -87,6 +85,12 @@ pub(super) fn rows(rows: &mut Rows) {
                 from: space(),
                 to: last,
             }]),
+        },
+    );
+    news(
+        "news of a device that is there",
+        News::PeerOnline {
+            address: devices::address(),
         },
     );
     news("news of nothing", News::Alive);

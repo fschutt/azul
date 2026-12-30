@@ -34,6 +34,7 @@ fn tier(id: &str, gb: u64, month: u64, year: u64) -> Tier {
 
 fn tiers() -> Tiers {
     Tiers {
+        list: 7,
         tiers: vec![tier("100GB", 100, 99, 990), tier("1TB", 1000, 499, 4990)],
         methods: vec!["sepa".to_string()],
         withdrawal_consent: None,

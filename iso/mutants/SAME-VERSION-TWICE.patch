@@ -1,0 +1,15 @@
+# row: batch-entries
+# why: two writes of one object stand in one entry, so both would have the same version
+# killers: azinit:s3d::raft::batch::tests::no_entry_writes_an_object_twice
+# replay: iso/scripts/mutants.sh --patch iso/mutants/SAME-VERSION-TWICE.patch   (apply: git apply from the repository root; undo: git apply -R)
+--- a/iso/crates/azinit/src/s3d/raft/batch.rs
++++ b/iso/crates/azinit/src/s3d/raft/batch.rs
+@@ -445,7 +445,7 @@ fn entries_of(batch: Batch<Waiting>) -> Vec<Vec<Waiting>> {
+             Some(target) => {
+                 let times = written.entry(target.clone()).or_insert(0);
+                 let at = *times;
+-                *times = times.saturating_add(1);
++                *times = times.saturating_add(0);
+                 at
+             }
+         };

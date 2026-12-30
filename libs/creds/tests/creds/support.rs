@@ -1,8 +1,8 @@
 //! Helpers the tests share: a seeded generator (SplitMix64, no dependency), hex, the fixture keys and
 //! anchors (`fixture_anchors`, `issue_fixture`), the placement of the fixture's account (`FixedGroups`,
 //! `placement`: the test double of `AccountGroups`, which exists in test support only), what the
-//! fixture's device and app say in `hello` (`shown`, `shown_app`, `shown_nothing`), manual signing of
-//! hand-made structures (the issuer refuses what the verifier refuses, so the tests that need those sign
+//! fixture's device and app say in `hello` (`shown`, `shown_app`, `shown_nothing`), how the fixture's
+//! device shows an assertion (`held`), manual signing of hand-made structures (the issuer refuses what the verifier refuses, so the tests that need those sign
 //! them themselves), and the crafting of raw credentials around an arbitrary payload value.
 #![allow(dead_code)]
 
@@ -10,17 +10,19 @@ use std::sync::OnceLock;
 
 use azlin_cbor::{encode, IntMapBuilder, Limits, Map, Value};
 use azlin_creds::{
-    AccountGroups, Canonical, CertBody, Certificate, Credential, CredentialClaims,
-    CredentialIssuer, GrantClaims, Holder, NodeTime, Scopes, SeedSigner, Shown, SignError,
-    SignOrder, Signer, VerifierNow, VerifyRules, CREDENTIAL_CERT_V1, CREDENTIAL_V2,
+    sign_shown, AccountGroups, Assertion, Canonical, CertBody, Certificate, Credential,
+    CredentialClaims, CredentialIssuer, GrantClaims, Holder, HolderProof, NodeTime, Scopes,
+    SeedSigner, Shown, ShownPaper, ShownTo, SignError, SignOrder, Signer, VerifierNow, VerifyRules,
+    CREDENTIAL_CERT_V1, CREDENTIAL_V3, SHOWN_V1,
 };
 use azlin_keys::{Entropy, EntropyError, Span};
 use azlin_regbase::{
     document_verifier, new_key_suite, sign_hello_proof, signing_input, AccountId, AnchorSet,
-    CredentialNonce, DeviceId, DocumentKey, Domain, Exporter, FamilyId, HardwareChip, HardwareKey,
-    HardwareKind, HelloFrom, HelloProof, KeyEpoch, KeyWindow, LeaderTime, MemberId, MetaGroupId,
-    PolicyEpoch, SignatureSet, SignerPublic,
+    AnchorsFrom, CredentialNonce, DeviceId, DocumentKey, Domain, Exporter, FamilyId, HardwareChip,
+    HardwareKey, HardwareKind, HelloFrom, HelloProof, KeyEpoch, KeyWindow, LeaderTime, MapEpoch,
+    MapHash, MapMark, MemberId, MetaGroupId, Place, PolicyEpoch, SignatureSet, SignerPublic,
 };
+use azlin_seams::{ChainSeq, Hash48, RestoreEpoch};
 
 /// SplitMix64: the seeded generator of every property test. A failing case prints its seed, and
 /// `SplitMix64::new(seed)` replays it.
@@ -255,6 +257,81 @@ pub fn shown_nothing() -> Shown<'static> {
     }
 }
 
+/// The place in the team log that the papers of the fixture name: entry 58, after two restores.
+pub fn place() -> Place {
+    Place {
+        seq: ChainSeq::new(58),
+        hash: Hash48::from_bytes([0xB7; 48]),
+        restores: RestoreEpoch::new(2),
+    }
+}
+
+/// Another place: the next entry.
+pub fn next_place() -> Place {
+    Place {
+        seq: ChainSeq::new(59),
+        hash: Hash48::from_bytes([0xB8; 48]),
+        restores: RestoreEpoch::new(2),
+    }
+}
+
+/// Anchors from the map with this number.
+pub fn from_map(number: u64) -> AnchorsFrom {
+    let mark = MapMark::new(
+        MapEpoch::new(number).expect("a map has a number from 1 on"),
+        MapHash::of(&format!("map {number}")),
+    );
+    AnchorsFrom::Map(mark.expect("the mark of a map"))
+}
+
+/// To whom the assertions of the tests are shown: the other end of the connection with [`EXPORTER`].
+pub fn to_us() -> ShownTo {
+    ShownTo::Connection { exporter: EXPORTER }
+}
+
+/// An assertion as somebody shows it, with what the receiver sees himself.
+pub struct Held {
+    pub to: ShownTo,
+    pub proof: HolderProof,
+}
+
+impl Held {
+    pub fn paper(&self) -> ShownPaper<'_> {
+        ShownPaper {
+            to: &self.to,
+            proof: &self.proof,
+        }
+    }
+}
+
+/// `paper` as the holder of `key` shows it to `to`.
+pub fn held_by(paper: &Assertion, to: ShownTo, key: &DocumentKey) -> Held {
+    let proof = sign_shown(paper, &to, key, &mut ent()).expect("a proof");
+    Held { to, proof }
+}
+
+/// `paper` as the fixture's device shows it to us.
+pub fn held(paper: &Assertion) -> Held {
+    held_by(paper, to_us(), device_key())
+}
+
+/// The same for the bytes of an assertion. Bytes that are no assertion are refused before anybody looks
+/// at the proof, so a signature of the right key over an empty text stands beside them.
+pub fn held_bytes(bytes: &[u8]) -> Held {
+    match Assertion::decode(bytes) {
+        Ok(paper) => held(&paper),
+        Err(_) => Held {
+            to: to_us(),
+            proof: HolderProof {
+                public: device_key().public().clone(),
+                signatures: device_key()
+                    .sign(&SHOWN_V1, b"", &mut ent())
+                    .expect("a signature"),
+            },
+        },
+    }
+}
+
 /// A hardware key whose public half is a real point of the curve (the generator of P-256), so that the
 /// type takes it. The tests of this crate never sign with it; that a chip's signature is accepted is
 /// tested in azlin-regbase, where the check stands.
@@ -300,7 +377,7 @@ pub fn fixture_anchors(
                 )
             })
             .collect(),
-        map_epoch: 1,
+        from: from_map(1),
     }
 }
 
@@ -370,6 +447,7 @@ pub fn grant() -> GrantClaims {
         sso: None,
         holder: Holder::Key(device_key().public().id()),
         hardware: None,
+        place: place(),
     }
 }
 
@@ -421,6 +499,7 @@ pub fn claims_of(g: GrantClaims) -> CredentialClaims {
         sso: g.sso,
         holder: g.holder,
         hardware: g.hardware,
+        place: g.place,
     }
 }
 
@@ -432,7 +511,7 @@ pub fn signed_credential(
     claims: CredentialClaims,
 ) -> Credential {
     let payload = claims.canonical_bytes().expect("canonical claims");
-    let sig = cred.over(&CREDENTIAL_V2, &payload);
+    let sig = cred.over(&CREDENTIAL_V3, &payload);
     Credential::from_parts(claims, cert.clone(), sig).expect("a credential")
 }
 
@@ -479,7 +558,7 @@ pub const BIG: Limits = Limits {
 /// payload is signed by `cred`, the certificate is `cert`.
 pub fn craft_credential(cred: &TestKey, cert: &Certificate, payload: &Value) -> Vec<u8> {
     let payload_bytes = encode(payload, &BIG).expect("the payload");
-    let sig = cred.over(&CREDENTIAL_V2, &payload_bytes);
+    let sig = cred.over(&CREDENTIAL_V3, &payload_bytes);
     let cert = cert.to_value().expect("the certificate");
     wrapped(&payload_bytes, cert, sig.as_bytes())
 }
@@ -553,6 +632,18 @@ pub fn payload_map_without_holder(c: &CredentialClaims) -> IntMapBuilder {
         .put(8, Value::Uint(c.expires_at.as_secs()))
         .put(9, Value::Uint(u64::from(c.key_epoch.get())))
         .put(10, Value::Bytes(c.nonce.as_bytes().to_vec()))
+        .put(14, place_value(&c.place))
+}
+
+/// A place in the team log as a paper writes it: the number of the entry, its hash, the number of the
+/// newest restore.
+pub fn place_value(place: &Place) -> Value {
+    IntMapBuilder::new()
+        .put(1, Value::Uint(place.seq.get()))
+        .put(2, Value::Bytes(place.hash.as_bytes().to_vec()))
+        .put(3, Value::Uint(place.restores.get()))
+        .build()
+        .expect("a place")
 }
 
 /// A span of `secs` seconds.

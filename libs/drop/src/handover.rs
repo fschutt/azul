@@ -1,8 +1,9 @@
 //! The files two programs pass to each other, and the record that names a drive's public drop key.
 //!
-//! The deliver side (`azdrive deliver`) writes `<name>.azx` into the spool. The sync side (`azdrive sync`) uploads it to `.azlin/drop/<name>`,
-//! reads it back and writes `<name>.ack` (or `<name>.err`). The deliver side reads the ack, compares
-//! it with its own file and only then removes both.
+//! The deliver side (`azdrive deliver`) writes `<name>.ask`, the question to the storage, and `<name>.azx`, the sealed bytes,
+//! into the spool. The sync side (`azdrive sync`) sends both to the storage and writes `<name>.ack` with what the servers of
+//! the storage have signed (or `<name>.err`). The deliver side checks the signatures for its own hash of the bytes and only
+//! then removes the files.
 
 use base64::{engine::general_purpose::STANDARD, Engine as _};
 use serde::{Deserialize, Serialize};
@@ -22,11 +23,13 @@ pub const DROP_KEY_OBJECT: &str = ".azlin/keys/_drop-hybrid.key";
 pub const NAME_LEN: usize = 32;
 /// The extension of a sealed file in the spool.
 pub static SEALED_EXT: &str = "azx";
+/// The extension of the question to the storage that goes with a sealed file.
+pub static ASK_EXT: &str = "ask";
 /// The extension of an ack.
 pub static ACK_EXT: &str = "ack";
 /// The extension of a note that says why a file is not done.
 pub static ERR_EXT: &str = "err";
-/// The most bytes an ack or a note is read with.
+/// The most bytes a note is read with.
 pub const MAX_RECORD_BYTES: usize = 4096;
 
 /// `bytes` as lowercase hexadecimal.
@@ -73,6 +76,12 @@ pub fn sealed_file(name: &str) -> String {
     format!("{name}.{SEALED_EXT}")
 }
 
+/// The spool file of the question that goes with it.
+#[must_use]
+pub fn ask_file(name: &str) -> String {
+    format!("{name}.{ASK_EXT}")
+}
+
 /// The spool file of its ack.
 #[must_use]
 pub fn ack_file(name: &str) -> String {
@@ -105,57 +114,6 @@ pub fn name_of_sealed(file_name: &str) -> Option<&str> {
     valid_name(stem).then_some(stem)
 }
 
-/// What the sync side writes when an upload is read back and matches.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Ack {
-    /// The object key it was uploaded to.
-    pub object: String,
-    /// Bytes read back.
-    pub size: u64,
-    /// SHA-256 of the bytes read back, 64 hexadecimal digits.
-    pub sha256: String,
-    /// When, seconds since 1970.
-    pub at: u64,
-}
-
-impl Ack {
-    /// The JSON text.
-    #[must_use]
-    pub fn to_json(&self) -> String {
-        serde_json::to_string(self).unwrap_or_default()
-    }
-
-    /// An ack from the bytes of its file.
-    ///
-    /// # Errors
-    ///
-    /// [`DropError::BadRecord`]: too big, not JSON, an object outside the drop folder, a hash that
-    /// is not 64 hexadecimal digits.
-    pub fn parse(bytes: &[u8]) -> Result<Ack, DropError> {
-        if bytes.len() > MAX_RECORD_BYTES {
-            return Err(DropError::BadRecord("ack-size"));
-        }
-        let ack: Ack =
-            serde_json::from_slice(bytes).map_err(|_| DropError::BadRecord("ack-json"))?;
-        let name = ack
-            .object
-            .strip_prefix(DROP_PREFIX)
-            .ok_or(DropError::BadRecord("ack-object"))?;
-        if !valid_name(name) {
-            return Err(DropError::BadRecord("ack-object"));
-        }
-        if ack.sha256.len() != 64
-            || !ack
-                .sha256
-                .bytes()
-                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
-        {
-            return Err(DropError::BadRecord("ack-hash"));
-        }
-        Ok(ack)
-    }
-}
-
 /// What the sync side writes when a file is not done: a stable code, when, how many tries.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ErrNote {
@@ -167,6 +125,9 @@ pub struct ErrNote {
 /// The code of a note that says: there is another object of this name, or one that cannot be compared. The
 /// deliver side seals the message again under a new name then.
 pub static OBJECT_TAKEN: &str = "object-taken";
+/// The code of a note that says: the sealed file is not the one that the question speaks of, or the question cannot be read. The
+/// deliver side seals the message again under a new name then.
+pub static FILE_CHANGED: &str = "file-changed";
 
 impl ErrNote {
     /// The JSON text.

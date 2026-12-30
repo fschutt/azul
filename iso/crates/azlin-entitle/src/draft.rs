@@ -2,49 +2,19 @@
 //! (the higher wins)", 5.3 `reg_account` "the latest entitlement, signed by the payments key"; build unit S13, lane
 //! W1-S13a).
 //!
-//! [`EntitlementDraft`] has exactly the fields of `azlin_creds::EntitlementClaims` (S9e; COMMON-W1R R10, conflict
-//! C-03): the plan's fields of 5.11 and `version`. Its `state` words are `Active | Lapsed` and nothing else; the
-//! registry's `read-only` and `locked` are ITS derivation from the period (S9d `derive_state`), never this crate's.
-//! No field names a payer (D37).
+//! [`EntitlementDraft`] has the fields of [`azlin_creds::EntitlementClaims`], counted the way the ledger counts: in
+//! whole days since 1970. [`EntitlementDraft::claims`] turns one into the claims that are signed. Its `state` words are
+//! `Active | Lapsed` and nothing else; the registry's `read-only` and `locked` are ITS derivation from the period, never
+//! this crate's. No field names a payer (D37).
 
+use azlin_creds::{EntitlementClaims, EntitlementFor};
+use azlin_keys::Span;
 use azlin_proto::units::{ByteSize, Days};
+use azlin_regbase::{AccountKind, EntitlementState, Features, RegionSet};
+use azlin_seams::ByteCount;
 
 use crate::ids::{AccountId, Day};
-use crate::plan::{Features, Kind, PlanFacts, Regions};
-
-/// The state word of an entitlement (5.11 `state`): the plan names the field and not its values, so this crate says
-/// two and the registry refuses any other (COMMON-W1R R10; drift row X-DELTA-W1S13A-2).
-///
-/// Seam: first caller is S9e's `EntitlementClaims` at N24, which has the same two words; today the integration maps
-/// them.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum EntState {
-    /// The period is paid, or has no end.
-    Active,
-    /// The period ended unpaid (the daily pass's word, 4.1 "a period ends unpaid, a downgrade").
-    Lapsed,
-}
-
-/// Caller: [`ProvisionalCanon`](crate::ProvisionalCanon) and the ledger in this crate.
-impl EntState {
-    /// The word: `active` or `lapsed`.
-    #[must_use]
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            EntState::Active => "active",
-            EntState::Lapsed => "lapsed",
-        }
-    }
-
-    /// The one byte the provisional canonical form writes for it.
-    #[must_use]
-    pub const fn code(self) -> u8 {
-        match self {
-            EntState::Active => 0,
-            EntState::Lapsed => 1,
-        }
-    }
-}
+use crate::plan::PlanFacts;
 
 /// The state word an entitlement issued on `today` carries for a period that runs until `period_until`: `Lapsed` once
 /// the period's day is past (`period_until < today`), `Active` otherwise, and for a period with no end.
@@ -54,10 +24,10 @@ impl EntState {
 ///
 /// Caller: [`Ledger`](crate::Ledger) and [`AccountState`](crate::AccountState) in this crate.
 #[must_use]
-pub fn state_at(period_until: Option<Day>, today: Day) -> EntState {
+pub fn state_at(period_until: Option<Day>, today: Day) -> EntitlementState {
     match period_until {
-        Some(end) if end < today => EntState::Lapsed,
-        _ => EntState::Active,
+        Some(end) if end < today => EntitlementState::Lapsed,
+        _ => EntitlementState::Active,
     }
 }
 
@@ -71,12 +41,11 @@ pub enum DraftError {
     VersionZero,
 }
 
-/// 5.11 `azlin-entitlement-v2` before it is signed: exactly the fields of the plan plus `version`, which 4.1's "the
+/// An entitlement before it is signed (5.11): exactly the fields of the plan plus `version`, which 4.1's "the
 /// higher wins" needs and 5.11 does not list (drift row X-DELTA-W1S13A-1).
 ///
-/// The struct is built by literal in the tests, so a field added or removed breaks them (N1, N21); the field list
-/// [`EntitlementDraft::FIELDS`] is compared with the plan's text (5.11) and with S9e's `EntitlementClaims` (the test
-/// `draft_fields_equal_s9e_claims`).
+/// The struct is built by literal in the tests, so a field added or removed breaks them (N1, N21), and
+/// [`EntitlementDraft::claims`] names every field of the claims, so a field added there breaks the build.
 ///
 /// Seam: first caller is [`Ledger::apply`](crate::Ledger::apply) in this crate; S13-INT-3 hands the drafts on to
 /// [`hand_over`](crate::hand_over).
@@ -85,7 +54,7 @@ pub struct EntitlementDraft {
     /// The account the entitlement is for.
     pub account: AccountId,
     /// The kind of account (5.11 `kind`).
-    pub kind: Kind,
+    pub kind: AccountKind,
     /// The seats (5.11 `seats`).
     pub seats: u32,
     /// The quota (5.11 `quota_bytes`).
@@ -97,9 +66,9 @@ pub struct EntitlementDraft {
     /// The day the paid period ends; none: no end (an invited account without a limit).
     pub period_until: Option<Day>,
     /// The state word.
-    pub state: EntState,
+    pub state: EntitlementState,
     /// The regions the account may store in (5.11 `regions_allowed`).
-    pub regions_allowed: Regions,
+    pub regions_allowed: RegionSet,
     /// The day the entitlement was issued (a day start: D37, nothing links it to the moment of a payment).
     pub issued_at: Day,
     /// The version: monotone per account, the higher wins (4.1).
@@ -108,8 +77,8 @@ pub struct EntitlementDraft {
 
 /// Caller: the ledger and [`sign`](crate::sign) in this crate.
 impl EntitlementDraft {
-    /// The names of the fields, in the order the canonical form writes them: the plan's fields of 5.11 (with the typed
-    /// names `quota` and `retention` for `quota_bytes` and `retention_days`) and `version`.
+    /// The names of the fields, in the order of the struct: the plan's fields of 5.11 (with the typed names `quota` and
+    /// `retention` for `quota_bytes` and `retention_days`) and `version`.
     pub const FIELDS: [&'static str; 11] = [
         "account",
         "kind",
@@ -130,7 +99,7 @@ impl EntitlementDraft {
         account: AccountId,
         plan: PlanFacts,
         period_until: Option<Day>,
-        state: EntState,
+        state: EntitlementState,
         issued_at: Day,
         version: u64,
     ) -> EntitlementDraft {
@@ -167,5 +136,26 @@ impl EntitlementDraft {
             return Err(DraftError::VersionZero);
         }
         Ok(())
+    }
+
+    /// The claims the payments key signs for this draft: made out for the account, every day as its first second.
+    ///
+    /// Example: `retention: 30` days is 2,592,000 seconds in the claims, and `period_until: Day 20,000` is the second
+    /// 1,728,000,000.
+    #[must_use]
+    pub fn claims(&self) -> EntitlementClaims {
+        EntitlementClaims {
+            whom: EntitlementFor::Account(self.account),
+            kind: self.kind,
+            seats: self.seats,
+            quota: ByteCount::new(self.quota.get()),
+            retention: Span::days(self.retention.get()),
+            features: self.features.clone(),
+            period_until: self.period_until.map(Day::start),
+            state: self.state,
+            regions_allowed: self.regions_allowed.clone(),
+            issued_at: self.issued_at.start(),
+            version: self.version,
+        }
     }
 }
