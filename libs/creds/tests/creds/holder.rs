@@ -394,13 +394,13 @@ fn a_hardware_key_named_twice_is_refused() {
         .expect("the claim is in the payload");
     let mut twice = payload.clone();
     twice.splice(at_entry..at_entry, entry.iter().copied());
-    assert_eq!(twice[0], 0xac, "a map of twelve entries");
-    twice[0] = 0xad;
+    assert_eq!(twice[0], 0xad, "a map of thirteen entries");
+    twice[0] = 0xae;
     for (payload, expected) in [
         (&payload, None),
         (&twice, Some(WireError::Cbor(DecodeError::DuplicateMapKey))),
     ] {
-        let sig = f.cred.over(&azlin_creds::CREDENTIAL_V2, payload);
+        let sig = f.cred.over(&azlin_creds::CREDENTIAL_V3, payload);
         let cert = f.cert.to_value().expect("the certificate");
         let bytes = wrapped(payload, cert, sig.as_bytes());
         assert_eq!(Credential::decode(&bytes).err(), expected);
