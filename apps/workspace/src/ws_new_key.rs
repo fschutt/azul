@@ -177,6 +177,7 @@ pub(crate) fn apply(ws: &mut Ws, answer: NewKeyAnswer) -> Next {
             signing_change::forget(&ws.dir);
             ws.workspace.signing.changed();
             next.jobs = asks(ws);
+            next.jobs.extend(crate::ws_groups_file::again(ws));
         }
         NewKeyAnswer::Made(Err(words)) => {
             if !is_open(ws) {

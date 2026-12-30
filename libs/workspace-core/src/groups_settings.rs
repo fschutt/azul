@@ -20,6 +20,7 @@
 
 use std::{
     fs,
+    io::ErrorKind,
     path::{Path, PathBuf},
 };
 
@@ -36,6 +37,7 @@ use crate::{
     key_store::KeyStore,
     limits::cap_text,
     signed_doc::{open_document, sign_document, signing_keys, stored_signing_keys, write_whole, PublicKeyFile, SignedSettings, KEY_FILE, MAX_SETTINGS_BYTES},
+    signing_change::keys_before,
     words::{Outcome, Words},
 };
 
@@ -223,6 +225,64 @@ pub fn publish_groups_now(
     publish_groups(ws, folder, store, &Policy::default(), &mut OsRng)
 }
 
+/// What became of the file after this computer got a new signing key.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SignedAgain {
+    Yes(PublishedGroups),
+    /// There is no file that this computer signed before, or it says something else than the workspace does.
+    Not,
+}
+
+/// Signs the file in `folder` with the key of today when it has the signature of a key that this computer had before. Without that, the file reads as one
+/// of somebody else.
+///
+/// Who has the old key can write such a file too. So it has to say what `ws` says; another one is left as it is, for a person to look at.
+///
+/// # Errors
+///
+/// As [`publish_groups`], and the words of the store.
+pub fn sign_again(ws: &Workspace, folder: &Path, store: &dyn KeyStore, policy: &Policy, rng: &mut dyn Rng) -> Outcome<SignedAgain> {
+    let Some(signed) = signed_file(folder)? else { return Ok(SignedAgain::Not) };
+    let ours = groups_doc(ws);
+    for old in keys_before(store)? {
+        // the public key beside the file is not asked: it is the new one already when the last try broke off between the two files
+        match open_groups(&signed, policy, &old.verify_keys()) {
+            Ok(doc) if doc == ours => return publish_groups(ws, folder, store, policy, rng).map(SignedAgain::Yes),
+            Ok(_) => return Ok(SignedAgain::Not),
+            // not the signature of this key
+            Err(_) => {}
+        }
+    }
+    Ok(SignedAgain::Not)
+}
+
+/// [`sign_again`] under the default policy and with the random source of the system: what the window calls.
+///
+/// # Errors
+///
+/// As [`sign_again`].
+pub fn sign_again_now(ws: &Workspace, folder: &Path, store: &dyn KeyStore) -> Outcome<SignedAgain> {
+    sign_again(ws, folder, store, &Policy::default(), &mut OsRng)
+}
+
+/// A file of the folder, at most [`MAX_FILE_BYTES`].
+fn part(folder: &Path, name: &str) -> Outcome<Option<Vec<u8>>> {
+    let bad = || Words::new("azworkspace-runners-settings-bad");
+    let path = folder.join(name);
+    match fs::metadata(&path) {
+        Ok(meta) if meta.is_file() && meta.len() <= MAX_FILE_BYTES => fs::read(&path).map(Some).map_err(|_| bad()),
+        Ok(_) => Err(bad()),
+        Err(error) if error.kind() == ErrorKind::NotFound => Ok(None),
+        Err(_) => Err(bad()),
+    }
+}
+
+/// The signed file, not checked yet.
+fn signed_file(folder: &Path) -> Outcome<Option<SignedSettings>> {
+    let Some(bytes) = part(folder, GROUPS_FILE)? else { return Ok(None) };
+    serde_json::from_slice(&bytes).map(Some).map_err(|_| Words::new("azworkspace-runners-settings-bad"))
+}
+
 /// A groups file that was read and whose signature holds, not yet imported.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct GroupsFile {
@@ -253,25 +313,14 @@ pub fn read_groups_file(
         return Err(Words::new("azworkspace-runners-publish-folder-missing")
             .arg("folder", folder.display()));
     }
-    let bad = || Words::new("azworkspace-runners-settings-bad");
-    let read = |name: &str| -> Outcome<Option<Vec<u8>>> {
-        let path = folder.join(name);
-        match fs::metadata(&path) {
-            Ok(meta) if meta.is_file() && meta.len() <= MAX_FILE_BYTES => {
-                fs::read(&path).map(Some).map_err(|_| bad())
-            }
-            Ok(_) => Err(bad()),
-            Err(_) => Ok(None),
-        }
-    };
-    let signed_bytes = read(GROUPS_FILE)?.ok_or_else(|| {
+    let signed = signed_file(folder)?.ok_or_else(|| {
         Words::new("azworkspace-groups-file-missing").arg("folder", folder.display())
     })?;
-    let key_bytes = read(KEY_FILE)?.ok_or_else(|| {
+    let key_bytes = part(folder, KEY_FILE)?.ok_or_else(|| {
         Words::new("azworkspace-groups-key-missing").arg("folder", folder.display())
     })?;
-    let signed: SignedSettings = serde_json::from_slice(&signed_bytes).map_err(|_| bad())?;
-    let public: PublicKeyFile = serde_json::from_slice(&key_bytes).map_err(|_| bad())?;
+    let public: PublicKeyFile = serde_json::from_slice(&key_bytes)
+        .map_err(|_| Words::new("azworkspace-runners-settings-bad"))?;
     let keys = public.keys()?;
     let doc = open_groups(&signed, policy, &keys)?;
     let own_key = stored_signing_keys(store)?
