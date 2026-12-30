@@ -984,7 +984,7 @@ extern "C" fn py_serialize_refany_trampoline(
         None => return Json::null(),
     };
     
-    Python::with_gil(|py| {
+    Python::attach(|py| {
         let py_obj = py_data.bind(py);
 
         // Try custom __az_to_json__ method first
@@ -1024,7 +1024,7 @@ extern "C" fn py_deserialize_refany_trampoline(
     use azul_layout::json::ResultRefAnyString;
     use azul_css::AzString;
     
-    Python::with_gil(|py| {
+    Python::attach(|py| {
         let json_string = json.to_json_string();
         
         // Parse JSON using Python's json module

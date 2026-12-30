@@ -341,6 +341,12 @@ impl PartFile {
         &mut self.file
     }
 
+    /// Where the file is until then, for a writer that opens it by its name.
+    #[must_use]
+    pub fn path(&self) -> &Path {
+        &self.temp
+    }
+
     /// Flushes to disk and renames to the target.
     ///
     /// # Errors
@@ -353,6 +359,22 @@ impl PartFile {
             .map_err(|e| Failure::io(&self.target.display().to_string(), &e))?;
         self.temp = std::path::PathBuf::new();
         Ok(())
+    }
+
+    /// Gives the file the name of the target with `ending` behind it, and leaves the target as it is. Where the file is now comes back.
+    /// `ending` names what the file holds: the same content is there already when the name is taken, and it is replaced.
+    ///
+    /// # Errors
+    ///
+    /// As [`PartFile::commit`].
+    pub fn commit_beside(mut self, ending: &str) -> Result<std::path::PathBuf, Failure> {
+        let mut name = std::mem::take(&mut self.target).into_os_string();
+        name.push(ending);
+        let beside = std::path::PathBuf::from(name);
+        self.target.clone_from(&beside);
+        self.replace = true;
+        self.commit()?;
+        Ok(beside)
     }
 
     /// As [`PartFile::commit`], for a file that somebody else wrote. `asks` hears the open folder and the name that the file gets there, right before it gets it:

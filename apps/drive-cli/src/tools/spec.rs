@@ -350,8 +350,8 @@ command goes on. Names that start with .azlin/ are refused.",
         usage: "backup db <engine> [<database>] [flags] [-- <flags of the dump tool>]",
         details: "Dumps a database with the tool of its engine and uploads the dump, sealed to the \
 public key. The tools are started as separate programs: pg_dump, mysqldump or mariadb-dump, \
-sqlite3, mongodump and redis-cli. The dump streams straight into the upload, compressed and sealed \
-on this computer. Only the tools of sqlite and redis write a file first, and that file is a plain \
+mongodump and redis-cli. azdrive reads a sqlite file itself. The dump streams straight into the upload, compressed and sealed \
+on this computer. The copy of a sqlite file and the dump of redis are written to disk first, and that file is a plain \
 dump on disk.\n\n\
 The object is named <folder>/<set>/<UTC time>.<kind>.azb. A tool that exits with an error ends the \
 command with code 10, and the upload is dropped.\n\n\
@@ -368,7 +368,7 @@ give it a --set of its own.\n\n\
 The --keep rules count and remove the backups that this server made, also in a set that several \
 servers share. Every other backup stays. A container that loses its state folder after each run lacks \
 the means to tell its own backups: it goes on in the older set, keeps every backup, and says in each run \
-what to add. azdrive backup status shows such a set. When sqlite3 finds damage in \
+what to add. azdrive backup status shows such a set. When azdrive finds damage in \
 a sqlite file, the \
 copy is stored, every older backup is kept, and the command ends with code 1.",
         flags: backup_flags![
@@ -632,6 +632,18 @@ Opening needs the secret key, so run it on the computer that holds it.",
                 help: "restore test: a file (mode 0600) with the password of the user",
             },
             FlagSpec {
+                long: "max-size",
+                short: None,
+                value: Some("GIB"),
+                help: "restore test, a dump of sqlite: how large the restored database may become, in GiB; default 20 times the dump, at least 1",
+            },
+            FlagSpec {
+                long: "max-minutes",
+                short: None,
+                value: Some("NUMBER"),
+                help: "restore test of sqlite: how long SQLite may work on the dump and on the check of the new file; default 60 minutes and a second for each MiB",
+            },
+            FlagSpec {
                 long: "secret-file",
                 short: None,
                 value: Some("FILE"),
@@ -654,8 +666,8 @@ Opening needs the secret key, so run it on the computer that holds it.",
         summary: "put a database backup into a new database or file",
         usage: "restore db <engine> <backup> --to <name|path> [--secret-file FILE] [--overwrite-confirm NAME] [--with-access-to-other-databases]",
         details: "Opens the backup with the owner's secret key and gives it to the restore tool of the \
-engine: pg_restore for postgres, mysql for mysql and mariadb, mongorestore for mongodb, sqlite3 for an SQL dump of sqlite. A \
-sqlite file and a redis dump.rdb are written as files. <backup> is an object name ending in .azb, or \
+engine: pg_restore for postgres, mysql for mysql and mariadb, mongorestore for mongodb. azdrive runs an SQL dump of sqlite itself, statement by statement, in the new file alone. A dump of sqlite has a limit on the size of the database and on the time (--max-size, --max-minutes), and a tenth of the free disk stays free: past that the restore stops with exit 10 and the half file is removed. A \
+sqlite file and a redis dump.rdb are written as files. A sqlite file is checked before it gets its name: a damaged one is left as NAME.TIME.damaged, a file that was there stays, and the command stops with exit 65. <backup> is an object name ending in .azb, or \
 a set name for its newest backup. When the newest one is a copy of a damaged database, or was made with its --pre and --post left out, the command stops \
 with exit 65 and names it and the last good one: give the name of the one to take.\n\n\
 The backup is read and checked first (every chunk opened, the SHA-256 compared). Only a backup that \
@@ -694,6 +706,18 @@ of several databases the one with that name is taken.",
                 short: None,
                 value: None,
                 help: "postgres, mysql, mariadb: restore as a user that reaches other databases too; the SQL in the backup can then change them",
+            },
+            FlagSpec {
+                long: "max-size",
+                short: None,
+                value: Some("GIB"),
+                help: "sqlite, a dump of SQL: how large the restored database may become, in GiB; default 20 times the dump, at least 1",
+            },
+            FlagSpec {
+                long: "max-minutes",
+                short: None,
+                value: Some("NUMBER"),
+                help: "sqlite: how long SQLite may work on the dump and on the check of the new file; default 60 minutes and a second for each MiB",
             },
             FlagSpec {
                 long: "secret-file",
@@ -814,7 +838,7 @@ belongs on the owner's computer.",
         summary: "show the databases of this computer and the lines that back them up",
         usage: "backup detect [--scan DIR]",
         details: "Looks at what this computer has and leaves it as it is: the dump tools on the search \
-path (pg_dump, mysqldump, mariadb-dump, sqlite3, mongodump, redis-cli), the running services of \
+path (pg_dump, mysqldump, mariadb-dump, mongodump, redis-cli), the running services of \
 systemd, the containers of docker and podman that run a database image, and whether the default \
 port of each engine answers on 127.0.0.1 (a connect only). For each engine it prints the \
 azdrive backup db line and the azdrive hook install line that would back it up. A word in capitals \
