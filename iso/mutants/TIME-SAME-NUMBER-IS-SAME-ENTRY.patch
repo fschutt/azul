@@ -1,0 +1,15 @@
+# row: time-of-the-group
+# why: a server takes an entry of the future because its log has another one with the same number
+# killers: azinit:s3d::raft::members_test::another_entry_of_tomorrow_with_the_same_number_is_not_taken
+# replay: iso/scripts/mutants.sh --patch iso/mutants/TIME-SAME-NUMBER-IS-SAME-ENTRY.patch   (apply: git apply from the repository root; undo: git apply -R)
+--- a/iso/crates/azinit/src/s3d/raft/ahead.rs
++++ b/iso/crates/azinit/src/s3d/raft/ahead.rs
+@@ -123,7 +123,7 @@
+         }
+         let in_both = own.iter().filter(|one| {
+             self.after.is_some_and(|after| one.id.index <= after.index)
+-                || self.entries.iter().any(|sent| sent.id == one.id)
++                || self.entries.iter().any(|sent| sent.id.index == one.id.index)
+         });
+         Meets::UpTo(in_both.map(|one| one.time).max().unwrap_or(NONE))
+     }
