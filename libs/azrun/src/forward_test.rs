@@ -915,8 +915,11 @@ fn a_visitor_gets_no_picture_of_another_site() {
         }
         text
     };
-    for number in app.tries(20_000) {
-        assert_ne!(read(), "of the other", "request {number} got the picture of the other site");
+    let seen = std::cell::Cell::new(0);
+    for number in app.tries(20_000, &seen) {
+        let text = read();
+        assert_ne!(text, "of the other", "request {number} got the picture of the other site");
+        seen.set(seen.get() + u64::from(text == "of this site"));
     }
     app.stop();
     assert_eq!(read(), "of this site");

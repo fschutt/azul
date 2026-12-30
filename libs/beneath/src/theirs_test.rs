@@ -106,11 +106,15 @@ fn a_folder_that_is_swapped_for_a_link_leads_nowhere_else() {
                 swaps.fetch_add(1, Ordering::Relaxed);
             }
         });
-        // on a busy computer the other thread may get no turn for a while: the tries go on until there were a hundred swaps
-        let (began, mut tries, mut foreign) = (Instant::now(), 0, 0);
-        while tries < 20_000 || (swaps.load(Ordering::Relaxed) < 100 && began.elapsed() < Duration::from_secs(120)) {
+        // on a busy computer the other thread may get no turn for a while: the tries go on until there were a hundred swaps and a hundred good reads
+        let (began, mut tries, mut good, mut foreign) = (Instant::now(), 0, 0, 0);
+        while tries < 20_000 || ((swaps.load(Ordering::Relaxed) < 100 || good < 100) && began.elapsed() < Duration::from_secs(120)) {
             tries += 1;
-            foreign += usize::from(!["", "own"].contains(&read().as_str()));
+            match read().as_str() {
+                "own" => good += 1,
+                "" => {}
+                _ => foreign += 1,
+            }
             let mut walk = own.walk(100).unwrap();
             while let Some(step) = walk.step() {
                 if let Step::Entry(entry) = step {
@@ -121,7 +125,7 @@ fn a_folder_that_is_swapped_for_a_link_leads_nowhere_else() {
         // The other thread ends before a failure is told, or the scope would wait for it.
         stop.store(true, Ordering::Relaxed);
         let swaps = swaps.load(Ordering::Relaxed);
-        assert!(swaps >= 100 && foreign == 0, "{swaps} swaps, {foreign} times something of the other");
+        assert!(swaps >= 100 && good >= 100 && foreign == 0, "{swaps} swaps, {good} good reads, {foreign} times something of the other");
     });
     assert_eq!(read(), "own", "the folder is back in its place");
 }

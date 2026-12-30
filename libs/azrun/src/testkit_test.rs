@@ -131,15 +131,17 @@ impl Swapper {
         Swapper { stop, swaps, thread: Some(thread) }
     }
 
-    /// The numbers 0, 1, 2 and so on, one for each try of a test. They end when there were `least` tries and a hundred swaps meanwhile. On a busy
-    /// computer that takes more tries, and the test still sees the folder in all of its states.
-    pub fn tries(&self, least: usize) -> impl Iterator<Item = usize> + '_ {
-        const SWAPS: u64 = 100;
+    /// The numbers 0, 1, 2 and so on, one for each try of a test. They end when there were `least` tries, a hundred swaps meanwhile and a hundred
+    /// tries that worked: the test adds 1 to `worked` for each of those. On a busy computer that takes more tries. A program that refuses every
+    /// request while the folder is swapped would keep all foreign files safe too, and is red here after two minutes.
+    pub fn tries<'a>(&'a self, least: usize, worked: &'a Cell<u64>) -> impl Iterator<Item = usize> + 'a {
+        const EACH: u64 = 100;
         let (first, began) = (self.swaps.load(Ordering::Relaxed), Instant::now());
         (0..).take_while(move |number| {
-            let swaps = self.swaps.load(Ordering::Relaxed) - first;
-            assert!(swaps >= SWAPS || began.elapsed() < Duration::from_secs(120), "{swaps} swaps in two minutes");
-            *number < least || swaps < SWAPS
+            let (swaps, worked) = (self.swaps.load(Ordering::Relaxed) - first, worked.get());
+            let enough = swaps >= EACH && worked >= EACH;
+            assert!(enough || began.elapsed() < Duration::from_secs(120), "{swaps} swaps in two minutes, and {worked} of {number} tries worked");
+            *number < least || !enough
         })
     }
 

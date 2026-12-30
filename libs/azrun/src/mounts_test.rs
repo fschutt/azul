@@ -188,13 +188,15 @@ fn a_copy_for_a_preview_takes_no_file_of_another_site_along() {
         std::fs::write(folder.join("a"), text).unwrap();
     }
     let app = crate::testkit::Swapper::start(&live.join("2026"), &foreign);
-    for number in app.tries(5_000) {
+    let copied = std::cell::Cell::new(0);
+    for number in app.tries(5_000, &copied) {
         let to = scratch.path().join(format!("copy-{number}"));
         // drop: a folder that is on its way to another name may be an error of the copy; what counts is what was copied
         let _ = copy_tree(&live, &to, 1 << 20, 1000);
         for name in ["2026", "2026.aside"] {
             let text = std::fs::read_to_string(to.join(name).join("a")).unwrap_or_default();
             assert_ne!(text, "of the other", "copy {number}");
+            copied.set(copied.get() + u64::from(text == "of this site"));
         }
     }
     app.stop();

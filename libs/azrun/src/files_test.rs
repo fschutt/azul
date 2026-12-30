@@ -1,4 +1,4 @@
-use std::io::Cursor;
+use std::{cell::Cell, io::Cursor};
 
 use super::*;
 use crate::testkit::{ends, running, test_limits, Scratch, Swapper};
@@ -210,8 +210,11 @@ fn a_site_that_swaps_a_folder_for_a_link_gets_no_file_of_another_site() {
         }
         text
     };
-    for request in app.tries(20_000) {
-        assert_ne!(read(), "of the other", "request {request} got the file of the other site");
+    let own = Cell::new(0);
+    for request in app.tries(20_000, &own) {
+        let text = read();
+        assert_ne!(text, "of the other", "request {request} got the file of the other site");
+        own.set(own.get() + u64::from(text == "of this site"));
     }
     app.stop();
     assert_eq!(read(), "of this site");
@@ -223,9 +226,10 @@ fn a_site_that_swaps_a_folder_for_a_link_puts_no_file_into_the_folder_of_another
     let (folder, foreign) = two_sites(&scratch, 1);
     let app = Swapper::start(&folder.path.join("2026"), &foreign);
     let write = |request: usize| write(&folder, &format!("2026/new-{request}"), Was::None, "x", 1);
-    for request in app.tries(5_000) {
-        // drop: a write in the moment where the folder is a link is refused; what counts is where the file is
-        let _ = write(request);
+    let written = Cell::new(0);
+    for request in app.tries(5_000, &written) {
+        // a write in the moment where the folder is a link is refused; what counts is where the file is
+        written.set(written.get() + u64::from(write(request).is_ok()));
         assert_eq!(fs::read_dir(&foreign).unwrap().count(), 1, "request {request} wrote into the folder of the other site");
     }
     app.stop();
@@ -237,12 +241,19 @@ fn a_site_that_swaps_a_folder_for_a_link_takes_no_file_of_another_site_away() {
     const COUNT: usize = 5_000;
     let scratch = Scratch::new("files");
     let (folder, foreign) = two_sites(&scratch, COUNT);
+    // the open folder stays the same one when the app gives it another name
+    let own = theirs::Folder::open(&folder.path.join("2026")).unwrap();
     let app = Swapper::start(&folder.path.join("2026"), &foreign);
     let remove = |file: usize| remove(&folder, &format!("2026/{file}"), Was::File(12, 5), 10);
     // the first file stays for the end. With more tries than files, the later ones ask for those that were refused before
-    for request in app.tries(COUNT) {
+    let gone = Cell::new(0);
+    for request in app.tries(COUNT, &gone) {
         let file = 1 + request % (COUNT - 1);
+        let there = || own.look(file.to_string()).is_ok();
+        let was_there = there();
+        // Ok says also that there was no such file, which is so in the moment without a folder. What counts is that the file went.
         let _ = remove(file);
+        gone.set(gone.get() + u64::from(was_there && !there()));
         assert!(foreign.join(file.to_string()).exists(), "request {request} took the file {file} of the other site away");
     }
     app.stop();
@@ -257,9 +268,11 @@ fn a_site_that_swaps_a_folder_for_a_link_sees_no_file_of_another_site_in_its_lis
     let (folder, foreign) = two_sites(&scratch, 3);
     fs::write(foreign.join("letter"), "a letter of the other site").unwrap();
     let app = Swapper::start(&folder.path.join("2026"), &foreign);
-    for request in app.tries(5_000) {
+    let own = Cell::new(0);
+    for request in app.tries(5_000, &own) {
         let text = list(&folder).unwrap_or_default();
         assert!(!text.contains("letter"), "list {request} names the file of the other site: {text}");
+        own.set(own.get() + u64::from(text.contains("2026/0")));
     }
     app.stop();
     let text = list(&folder).unwrap();
