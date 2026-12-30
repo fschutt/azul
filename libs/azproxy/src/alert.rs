@@ -2,7 +2,11 @@
 //! of the proxy sees no other processes, and because it has to go on when the proxy is stopped. What the servers of a network tell each other goes
 //! over the links they have ([`crate::peers`]); the owner's computer asks over ssh and signs with the control key.
 
-use std::{io::Write, path::PathBuf, sync::Arc};
+use std::{
+    io::Write,
+    path::{Path, PathBuf},
+    sync::Arc,
+};
 
 use azdrive_cli::tools::exit::{self, Failure};
 use azlin_mesh::Id;
@@ -19,12 +23,15 @@ use crate::{
     control,
     proxylist::{self, ProxyList},
     store::Store,
+    unit::Instance,
 };
 
 /// The word of the watch itself, of a question from the owner's computer, and of an orderly end.
 static SERVE: &str = "serve";
 static ASK: &str = "ask";
 pub(crate) static STOP: &str = "stop";
+/// The word that prints the unit of the watch. An update asks the new program for it, as it asks for the unit of the proxy.
+pub(crate) static UNIT: &str = "unit";
 /// The flags of `azlin_watch::command` that have a value.
 static VALUES: [&str; 4] = ["state", "program", "file", "minutes"];
 
@@ -108,6 +115,9 @@ pub fn run(parsed: &Parsed, env: &Env, out: &mut dyn Write) -> Result<i32, Failu
         return from_afar::run(parsed, env, &servers, out);
     }
     let _ = env;
+    if parsed.positionals.first().is_some_and(|word| word == UNIT) {
+        return print_unit(parsed, std::env::var_os("HOME").map(PathBuf::from).as_deref(), out).map(|()| exit::OK);
+    }
     let store = Store::new(crate::relay::command::root_of(parsed, "alert")?);
     let network = network_of(&store)?.map(|list| list.network);
     let own = Id::of(&store.link_key()?.verify_keys());
@@ -144,6 +154,13 @@ pub fn run(parsed: &Parsed, env: &Env, out: &mut dyn Write) -> Result<i32, Failu
     Ok(exit::OK)
 }
 
+/// Prints the unit of the watch of the proxy with the state folder `--root`. It reads no file of the proxy, so an update may ask as root.
+fn print_unit(parsed: &Parsed, home: Option<&Path>, out: &mut dyn Write) -> Result<(), Failure> {
+    let root = parsed.value("root").ok_or_else(|| Failure::usage("alert unit: say which proxy: --root DIR".to_string()))?;
+    let instance = Instance::of_root(Path::new(root), home).ok_or_else(|| Failure::usage(format!("{root:?} is not the state folder of an installed proxy")))?;
+    say(out, &unit_of(&instance))
+}
+
 #[cfg(not(all(feature = "server", target_os = "linux")))]
 fn serve(_: &Store, _: Option<&str>, _: Desk) -> Result<(), Failure> {
     Err(failed("the watch runs on Linux servers only".to_string()))
@@ -173,7 +190,7 @@ mod here {
         watch::{self, Depth, Host, Runs, Service, Setup},
     };
 
-    use super::{failed, json, proxylist, Arc, Desk, Failure, PathBuf, Store};
+    use super::{failed, json, proxylist, Arc, Desk, Failure, PathBuf, Store, UNIT};
     use crate::{
         acme,
         acme_dns::{Config, Provider},
@@ -277,17 +294,18 @@ mod here {
     }
 
     /// The units that an update puts in place (upgrade.rs, which starts the programs with the same words): the one of the proxy with the state folder
-    /// `root`, and the one of the runner of its apps, when there is one. A service of the user has no runner.
+    /// `root`, the one of this watch, and the one of the runner of its apps, when there is one. A service of the user has no runner.
     pub(super) fn units_of(root: &Path, home: Option<&Path>, program: &Path, runner: Option<&Path>) -> Vec<Unit> {
         let Some(instance) = Instance::of_root(root, home) else { return Vec::new() };
         let flags = instance.instance_flag();
         let words = |words: &[&str]| words.iter().copied().chain(flags.split_whitespace()).map(str::to_string).collect::<Vec<_>>();
         let of_proxy = in_home(&instance.unit_path(), home).map(|file| Unit { file, program: program.to_path_buf(), words: words(&["print-unit", "--root", &root.display().to_string()]) });
+        let of_watch = in_home(&instance.watch_unit_path(), home).map(|file| Unit { file, program: program.to_path_buf(), words: ["alert", UNIT, "--root", &root.display().to_string()].map(str::to_string).to_vec() });
         let of_runner = runner.zip(crate::runner_says::names_of(root)).map(|(runner, names)| {
             let engine = ["--engine", azrun::unit::ENGINE_PATH].map(str::to_string);
             Unit { file: Path::new("/etc/systemd/system").join(names.service()), program: runner.to_path_buf(), words: words(&["print-unit"]).into_iter().chain(engine).collect() }
         });
-        of_proxy.into_iter().chain(of_runner).collect()
+        of_proxy.into_iter().chain(of_watch).chain(of_runner).collect()
     }
 
     impl Azproxy {
@@ -459,6 +477,12 @@ mod here {
 #[cfg(all(feature = "server", target_os = "linux"))]
 pub(crate) use here::answer;
 
+/// The unit of the watch of this proxy, as `alert on` writes it and as an update puts it in place.
+fn unit_of(instance: &Instance) -> String {
+    // a unit of the user names the home itself
+    unit_text(&instance.root().replace("$HOME", "%h"), instance)
+}
+
 /// The unit of the watch. It sees what an ordinary user sees, writes its own folder only, and gets no new privileges.
 #[must_use]
 pub fn unit_text(root: &str, instance: &crate::unit::Instance) -> String {
@@ -502,7 +526,7 @@ mod from_afar {
     use azlin_watch::board::{Board, Life};
     use azworkspace_core::ssh::{HostKey, SshTransport, Target};
 
-    use super::{failed, json, say, unit_text, Arc, Desk, Env, Failure, Id, Parsed, Program, SigningKeys, Switch, Write, ASK, STOP};
+    use super::{failed, json, say, unit_of, Arc, Desk, Env, Failure, Id, Parsed, Program, SigningKeys, Switch, Write, ASK, STOP};
     use crate::{
         cli::{home_of, CliSsh},
         home::{split_login, Home},
@@ -538,13 +562,11 @@ mod from_afar {
     /// files in the folders of keys, and a watch that began again would put them back.
     pub(super) fn script_of(instance: &crate::unit::Instance, to: Switch) -> String {
         let service = instance.watch_service();
-        let (folder, systemctl) = (instance.unit_path().rsplit_once('/').map_or_else(String::new, |(folder, _)| folder.to_string()), instance.systemctl());
-        // a unit of the user names the home itself
-        let root = instance.root().replace("$HOME", "%h");
+        let (unit, systemctl) = (instance.watch_unit_path(), instance.systemctl());
         let begin = format!("set -eu\n{}", instance.privilege());
         match to {
-            Switch::On => format!("{begin}$SUDO mkdir -p \"{folder}\"\n$SUDO tee \"{folder}/{service}\" >/dev/null <<'AZ_UNIT'\n{}AZ_UNIT\n{systemctl} daemon-reload\n{systemctl} enable {service}\n{systemctl} restart {service}\n", unit_text(&root, instance)),
-            Switch::Off => format!("{begin}if [ -f \"{folder}/{service}\" ]; then\n{systemctl} disable {service}\n$AS \"{}\" alert {STOP} --root {} || true # drop: a watch that does not run says no goodbye\n{systemctl} stop {service}\n$SUDO rm -f -- \"{folder}/{service}\"\n{systemctl} daemon-reload\nfi\n", instance.binary(), instance.root_word()),
+            Switch::On => format!("{begin}$SUDO mkdir -p \"$(dirname \"{unit}\")\"\n$SUDO tee \"{unit}\" >/dev/null <<'AZ_UNIT'\n{}AZ_UNIT\n{systemctl} daemon-reload\n{systemctl} enable {service}\n{systemctl} restart {service}\n", unit_of(instance)),
+            Switch::Off => format!("{begin}if [ -f \"{unit}\" ]; then\n{systemctl} disable {service}\n$AS \"{}\" alert {STOP} --root {} || true # drop: a watch that does not run says no goodbye\n{systemctl} stop {service}\n$SUDO rm -f -- \"{unit}\"\n{systemctl} daemon-reload\nfi\n", instance.binary(), instance.root_word()),
         }
     }
 
