@@ -547,6 +547,8 @@ fn on_expect(s: &mut MeetState, handle: u64, peer: RosterPeer) -> bool {
     // Their connection was faster than the word about them.
     if let Some(pos) = s.direct.knocks.iter().position(|k| who.is(&k.id)) {
         let knock = s.direct.knocks.remove(pos);
+        // It is a call and no chat of a room.
+        chat_link::on_disconnected(s, knock.handle);
         hold(s, knock.handle, &knock.id);
         if let Some((newcomer, said)) = s.direct.newcomer_mut(who.id()).zip(knock.joins_as) {
             newcomer.says(said.name, own_claim(s.endpoint.as_ref(), who.id(), &said.ticket));
@@ -556,8 +558,6 @@ fn on_expect(s: &mut MeetState, handle: u64, peer: RosterPeer) -> bool {
 }
 
 /// The person on connection `handle` wants `peer` in the call too. Whom the dialog has to ask about now; `None` for nobody new.
-        // It is a call and no chat of a room.
-        chat_link::on_disconnected(s, knock.handle);
 fn bring(s: &mut MeetState, handle: u64, peer: &RosterPeer, way: Way) -> Option<Reachable> {
     if !s.direct.in_call {
         return None;
