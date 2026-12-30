@@ -100,17 +100,32 @@ pub(crate) fn has_lines(plan: &Plan) -> bool {
 pub fn prepend_for(plan: &Plan) -> Option<String> {
     let front = phprouter::front(plan);
     let mut text = ONCE.to_string();
+    let mut then = THEN.to_string();
     match &front {
         // At an address that is no file PHP names the router there, and the app finds its own.
         Front::Stands { word, .. } => text.push_str(&format!("if (($_SERVER['SCRIPT_FILENAME'] ?? '') === '{GUEST_SECRETS}/{}') {{\n    $_SERVER['SCRIPT_FILENAME'] = {};\n}}\n", phprouter::ROUTER_FILE, phprouter::php_string(word))),
         Front::Unneeded | Front::Missing(_) if has_lines(plan) => {}
         Front::Unneeded | Front::Missing(_) => return None,
     }
+    if let (Front::Stands { path, .. }, true) = (&front, starts_from_a_folder(plan)) {
+        let folder = Path::new(path).parent().unwrap_or(Path::new("/")).join("");
+        text = ONCE_AT_A_ROUTER.to_string() + text.trim_start_matches(ONCE);
+        then = THEN_AT_A_ROUTER.replace("FOLDER_OF_THE_ROUTER", &phprouter::php_string(&folder.display().to_string()));
+    }
     if has_lines(plan) {
         lines(plan, &mut text);
     }
-    text.push_str(THEN);
+    text.push_str(&then);
     Some(text)
+}
+
+/// Whether PHP finds the start file of the app from the folder of each script, as `start.php`, or whether that is known only when it runs
+/// (`${NAME}/start.php`).
+fn starts_from_a_folder(plan: &Plan) -> bool {
+    settings(&plan.run.command, plan).is_ok_and(|(found, _)| match found.prepend {
+        Value::Text(path) | Value::Filled(path) => !path.starts_with('/'),
+        Value::Unsaid | Value::Empty | Value::Unread => false,
+    })
 }
 
 fn lines(plan: &Plan, text: &mut String) {
@@ -197,6 +212,31 @@ if (defined('AZL_STARTED')) {
     return;
 }
 define('AZL_STARTED', true);
+";
+
+/// [`ONCE`] for an app with a router and a start file without a whole path (`auto_prepend_file = start.php`). The first reading is the one before
+/// the router. The next one is by PHP, which has come to a script and looks for the start file from the folder of that script: a file that ran
+/// before the router does not run twice, another one runs now, and where there is none the script does not run, as without the runner.
+static ONCE_AT_A_ROUTER: &str = r"<?php
+// Written by the app runner for this start.
+if (defined('AZL_STARTED')) {
+    if (PHP_SAPI === 'cli-server' && (string) get_cfg_var('azl.first') !== '' && strncmp(get_cfg_var('azl.first'), '/', 1) !== 0) {
+        require_once get_cfg_var('azl.first');
+    }
+    return;
+}
+define('AZL_STARTED', true);
+";
+
+/// [`THEN`] for the same app. Before the router the start file beside the router runs, if there is one. The folder that the address names is not
+/// asked: a visitor could have put a `start.php` there. A job has no router, and PHP looks for the file as it always does.
+static THEN_AT_A_ROUTER: &str = r"if (PHP_SAPI !== 'cli-server' || strncmp((string) get_cfg_var('azl.first'), '/', 1) === 0) {
+    if ((string) get_cfg_var('azl.first') !== '') {
+        require get_cfg_var('azl.first');
+    }
+} elseif (is_file(FOLDER_OF_THE_ROUTER . get_cfg_var('azl.first'))) {
+    require_once FOLDER_OF_THE_ROUTER . get_cfg_var('azl.first');
+}
 ";
 
 /// An app tells a visitor that there is a database error, and the log nothing.
@@ -295,6 +335,32 @@ impl Value {
         }
     }
 
+    /// The names of the variables in it.
+    fn variables(&self) -> impl Iterator<Item = &str> {
+        let text = match self {
+            Value::Filled(text) => text.as_str(),
+            Value::Unsaid | Value::Empty | Value::Text(_) | Value::Unread => "",
+        };
+        text.split("${").skip(1).filter_map(|part| part.split_once('}')).map(|(name, _)| name)
+    }
+
+    /// The text with the values of this environment, when each of its variables is there. `known` are the settings that the version writes itself:
+    /// PHP looks for a variable among them first, so such a one is not taken from the environment.
+    fn filled_in(&self, env: &[(String, String)], known: &[String]) -> Value {
+        let Value::Filled(text) = self else { return self.clone() };
+        let mut whole = String::new();
+        let mut rest = text.as_str();
+        while let Some((before, behind)) = rest.split_once("${") {
+            let Some((name, after)) = behind.split_once('}') else { return self.clone() };
+            let Some((_, value)) = env.iter().find(|(have, _)| have == name).filter(|(_, value)| !value.contains("${") && !known.iter().any(|own| own == name)) else { return self.clone() };
+            whole.push_str(before);
+            whole.push_str(value);
+            rest = after;
+        }
+        whole.push_str(rest);
+        Value::of(&whole)
+    }
+
     fn is_all_variables(&self) -> bool {
         match self {
             Value::Filled(text) => text.split("${").all(|part| part.split_once('}').map_or(part, |(_, behind)| behind).trim().is_empty()),
@@ -357,8 +423,6 @@ pub enum Why {
     Variable(&'static str),
     /// The path of the start file of the app cannot be handed on.
     StartFile,
-    /// The start file of the app has no whole path: PHP finds it from the folder of each script, and the router is in another one.
-    Relative(String),
     /// The list of folders cannot get one more.
     Folders,
     /// The list of the functions that the version takes out cannot be read.
@@ -379,7 +443,6 @@ impl Why {
             Why::File(path) => format!("the settings file {path:?} is none of this version, or cannot be read"),
             Why::Variable(name) => format!("{name} names more settings files"),
             Why::StartFile => "auto_prepend_file is not one plain text".to_string(),
-            Why::Relative(path) => format!("auto_prepend_file does not begin with / ({path:?}), write the whole path"),
             Why::Folders => "open_basedir is not one plain text".to_string(),
             Why::Functions => "disable_functions is not one plain text".to_string(),
             Why::GetCfgVar => "disable_functions takes get_cfg_var out".to_string(),
@@ -399,6 +462,8 @@ pub(crate) struct Settings {
     session_path: Value,
     /// The settings among the ones of [`of_the_server`] that it names.
     named: Vec<String>,
+    /// The names of all settings that were read.
+    known: Vec<String>,
     runs: Runs,
 }
 
@@ -427,7 +492,8 @@ enum Mail {
 impl Settings {
     /// A later value takes the place of an earlier one, as in PHP.
     fn take(&mut self, name: &str, value: Value) {
-        match name.trim() {
+        let name = name.trim();
+        match name {
             "auto_prepend_file" => self.prepend = value,
             "open_basedir" => self.basedir = value,
             "disable_functions" => self.disabled = value,
@@ -436,6 +502,14 @@ impl Settings {
             name if of_the_server(name) => self.named.push(name.to_string()),
             _ => {}
         }
+        // `open_basedir = ${base}:/tmp`, and `base` stands again below it: PHP has filled in the value from above, and in a word behind the file it
+        // would fill in this one.
+        for earlier in [&mut self.prepend, &mut self.basedir, &mut self.disabled] {
+            if earlier.variables().any(|variable| variable == name) {
+                *earlier = Value::Unread;
+            }
+        }
+        self.known.push(name.to_string());
     }
 
     fn sessions(&self, plan: &Plan) -> Sessions {
@@ -540,6 +614,9 @@ pub(crate) fn settings(words: &[String], plan: &Plan) -> Result<(Settings, usize
     }
     for (name, value) in &options.settings {
         found.take(name, Value::in_a_command(value));
+    }
+    for value in [&mut found.prepend, &mut found.basedir, &mut found.disabled] {
+        *value = value.filled_in(&plan.run.env, &found.known);
     }
     found.runs = options.runs;
     Ok((found, options.end))

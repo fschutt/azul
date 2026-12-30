@@ -114,6 +114,7 @@ fn the_settings_of_php_are_read_as_php_reads_them() {
     for (value, read) in [("/app;b", text("/app;b")), (" /app", text(" /app")), ("/app$", text("/app$")), ("/${A}", filled("/${A}")), ("none", Value::Empty), ("'/app'", text("/app")), ("exec;x", text("exec")), ("", Value::Empty)] {
         assert_eq!(Value::in_a_command(value), read, "{value}");
     }
+    let read_settings = |text: &str| Settings { known: Vec::new(), ..super::read_settings(text) };
     assert_eq!(read_settings("auto_prepend_file = '/a.php'\nopen_basedir=/app\nopen_basedir = /data\n; disable_functions = exec\n"), Settings { prepend: text("/a.php"), basedir: text("/data"), ..Settings::default() });
     // A part for a web server never ends, and one without a path or a name is a section like any other.
     for part in ["PATH=/app/old", "Host = old.test", "pathological", "\"PATH=/app/old\""] {
@@ -310,6 +311,20 @@ fn a_command_keeps_its_own_folders_and_its_own_first_file() {
         assert!(!words(&plan, &["php", "-c", "/app/azrun.ini", "x.php"]).contains("azl-prepend.php"), "{alone}");
         assert_eq!(left_out(&plan), ["open_basedir is not one plain text: it runs without mail()"], "{alone}");
     }
+    // What the version says of the variable is known, so the list is read as PHP reads it.
+    for (base, list) in [("", None), ("/app", Some("open_basedir=\"/app:/run/secrets/azl-prepend.php:/run/full\""))] {
+        let mut plan = with_mail(&scratch.path().join("known"), "open_basedir = ${BASE}\ndisable_functions = exec,${MORE}\nauto_prepend_file = /app/a.php\n");
+        plan.run.env.extend([("BASE".to_string(), base.to_string()), ("MORE".to_string(), "passthru".to_string())]);
+        let words = words(&plan, &["php", "-c", "/app/azrun.ini", "x.php"]);
+        assert!(words.contains("-d disable_functions=\"exec,passthru,mail\"") && words.contains("open_basedir=\"") == list.is_some() && list.is_none_or(|list| words.contains(list)), "{base}: {words}");
+    }
+    // A variable that the file sets itself is not the one of the environment, and one that it sets again below has two values.
+    let mut twice = with_mail(&scratch.path().join("twice"), "base = /app\nopen_basedir = ${base}:/tmp\nbase = /data\n");
+    twice.run.command = owned(&["php", "-c", "/app/azrun.ini", "x.php"]);
+    assert_eq!(left_out(&twice), ["open_basedir is not one plain text: it runs without mail()"]);
+    fs::write(twice.tree.join("azrun.ini"), "base = /app\nopen_basedir = ${base}:/tmp\n").unwrap();
+    twice.run.env.push(("base".to_string(), "/other".to_string()));
+    assert!(words(&twice, &["php", "-c", "/app/azrun.ini", "x.php"]).contains("open_basedir=\"${base}:/tmp:/run/secrets/azl-prepend.php"));
     // Nobody knows what PHP reads here: the pages are there, and nothing is laid over what the version says.
     for (unknown, why) in [
         (&["php", "-c", "/etc/php.ini", "x.php"][..], "the settings file \"/etc/php.ini\""),

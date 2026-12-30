@@ -70,7 +70,7 @@ fn an_app_with_a_start_file_of_its_own_has_it_before_its_router() {
     let start = fs::read_to_string(secrets.join(PREPEND_FILE)).unwrap();
     assert!(start.starts_with("<?php\n") && start.ends_with("    require get_cfg_var('azl.first');\n}\n") && !start.contains("DB_USER") && !start.contains("function mail("), "{start}");
     let router = fs::read_to_string(secrets.join(ROUTER_FILE)).unwrap();
-    assert!(router.ends_with("\nrequire '/run/secrets/azl-prepend.php';\nreturn require '/app/public/azrun-router.php';\n"), "{router}");
+    assert!(router.ends_with("\n    require '/run/secrets/azl-prepend.php';\n}\nreturn require '/app/public/azrun-router.php';\n"), "{router}");
     // Its list of folders gets the two files and not the secrets beside them, and the folder that says what is full.
     let line = |command: &str| with_prepend(words(command), &plan, &secrets).join(" ");
     let ours = "-d auto_prepend_file=/run/secrets/azl-prepend.php -d azl.first=\"/app/azrun-start.php\" -d open_basedir=\"/app:/run/secrets/azl-prepend.php:/run/secrets/azl-router.php:/run/full\"";
@@ -96,12 +96,11 @@ fn an_app_without_a_router_or_a_start_file_stays_as_it_is() {
 #[test]
 fn a_router_that_runs_without_the_start_file_is_named() {
     let scratch = Scratch::new("router-missing");
-    let relative = "auto_prepend_file = start.php\n";
+    let parts = "auto_prepend_file = \"/app/a\" \"b.php\"\n";
     for (ini, command, why, said) in [
         (PACKAGED, "php -c /app/azrun.ini -S 127.0.0.1:1 --what /app r.php", Why::Word("--what".to_string()), "\"--what\""),
         (PACKAGED, "php -c /etc/php.ini -S 127.0.0.1:1 r.php", Why::File("/etc/php.ini".to_string()), "\"/etc/php.ini\""),
-        (relative, SERVER, Why::Relative("start.php".to_string()), "\"start.php\""),
-        ("auto_prepend_file = \"/app/a\" \"b.php\"\n", SERVER, Why::StartFile, "auto_prepend_file"),
+        (parts, SERVER, Why::StartFile, "auto_prepend_file"),
     ] {
         let plan = app(scratch.path(), ini, command);
         assert!(why.text().contains(said), "{}", why.text());
@@ -122,15 +121,60 @@ fn a_router_that_runs_without_the_start_file_is_named() {
     plan.run.command = words("php -c /app/azrun.ini -S 127.0.0.1:1 ${PORT}.php");
     assert_eq!(left_out(&plan), ["the router \"${PORT}.php\" of the command is known only when it starts: the app runs without the answers that are asked ahead"]);
     // An app that also misses its mail for this reason hears it in one line, and mail() is not taken out of PHP where nothing stands in for it.
-    let mut plan = with_mail(scratch.path(), relative);
+    let mut plan = with_mail(scratch.path(), parts);
     plan.run.command = words(SERVER);
     let secrets = mounts::write_secrets(&scratch.path().join("run"), &plan).unwrap();
     assert_eq!(with_prepend(words(SERVER), &plan, &secrets), words(SERVER));
     let said = left_out(&plan);
-    assert!(said.len() == 1 && said[0].contains("write the whole path: the app runs without mail(), its start file"), "{said:?}");
+    assert!(said.len() == 1 && said[0].contains("is not one plain text: the app runs without mail(), its start file"), "{said:?}");
+}
+
+/// `auto_prepend_file = start.php`: PHP finds the file from the folder of each script. The app has its mail and its start file at every address.
+#[test]
+fn a_start_file_without_a_whole_path_costs_the_app_nothing() {
+    let scratch = Scratch::new("router-folder");
+    let mut plan = with_mail(scratch.path(), "auto_prepend_file = start.php\n");
+    plan.run.command = words(SERVER);
+    let secrets = mounts::write_secrets(&scratch.path().join("run"), &plan).unwrap();
+    assert_eq!(left_out(&plan), Vec::<String>::new());
+    let line = with_prepend(words(SERVER), &plan, &secrets).join(" ");
+    assert!(line.contains("-d azl.first=\"start.php\" -d disable_functions=\"mail\" -d azl.mail=1") && line.ends_with(" /run/secrets/azl-router.php"), "{line}");
+    let start = fs::read_to_string(secrets.join(PREPEND_FILE)).unwrap();
+    assert!(start.contains("is_file('/app/public/' . get_cfg_var('azl.first'))") && start.contains("function mail("), "{start}");
+    // The value of a variable of the version is known, so this one has a whole path.
+    fs::write(plan.tree.join("azrun.ini"), "auto_prepend_file = ${APP_DIR}/start.php\n").unwrap();
+    plan.run.env.push(("APP_DIR".to_string(), "/app".to_string()));
+    let secrets = mounts::write_secrets(&scratch.path().join("run"), &plan).unwrap();
+    assert!(with_prepend(words(SERVER), &plan, &secrets).contains(&"azl.first=\"/app/start.php\"".to_string()));
+    assert!(!fs::read_to_string(secrets.join(PREPEND_FILE)).unwrap().contains("is_file("));
     // A job of the same app has no router: PHP finds its start file by itself, and so does the one of the runner.
+    fs::write(plan.tree.join("azrun.ini"), "auto_prepend_file = start.php\n").unwrap();
     let job = with_prepend(words("php -c /app/azrun.ini job.php"), &plan, &secrets).join(" ");
     assert!(job.contains("-d azl.first=\"start.php\" -d disable_functions=\"mail\" -d azl.mail=1 job.php"), "{job}");
+}
+
+/// With a real PHP: the start file beside the router runs once, the one of a folder below it runs for the scripts of that folder, and one that a
+/// visitor has put beside other files runs for nothing but a script there.
+#[test]
+fn php_finds_a_start_file_from_the_folder_of_the_script_with_the_runner_too() {
+    if !has_php() {
+        return;
+    }
+    let scratch = Scratch::new("router-folder-php");
+    let plan = app(scratch.path(), "", "php -n -d auto_prepend_file=${START}/start.php -S 127.0.0.1:PORT -t /app/public /app/public/router.php");
+    let here = Here::new(&scratch.path().join("run"), &plan);
+    here.put("public/router.php", "<?php\nif (is_file(__DIR__ . parse_url($_SERVER['REQUEST_URI'], PHP_URL_PATH))) { return false; }\necho 'router ', $seen ?? 'nothing';\n");
+    here.put("public/start.php", "<?php\nfunction from_start() {}\n$seen = ($seen ?? '') . 'root ';\n");
+    here.put("public/below/start.php", "<?php\n$seen = ($seen ?? '') . 'below ';\n");
+    for name in ["public/page.php", "public/below/page.php", "public/bare/page.php"] {
+        here.put(name, "<?php echo 'page ', $seen ?? 'nothing';");
+    }
+    here.put("public/bare/note.txt", "a file\n");
+    let server = Server::start(&here.words(&with_prepend(plan.run.command.clone(), &plan, &here.secrets)), &[("START", ".")]);
+    for (path, body) in [("/a-post/", "router root "), ("/below/a-post/", "router root "), ("/page.php", "page root "), ("/below/page.php", "page root below "), ("/bare/note.txt", "a file\n")] {
+        assert_eq!(server.get(path).1, body, "{path}");
+    }
+    assert!(!server.get("/bare/page.php").1.contains("page root"), "without its start file PHP runs no script");
 }
 
 struct Server {
