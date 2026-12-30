@@ -5,7 +5,7 @@ mod common;
 use azlin_guest_proof::testkit::{
     answer, device, invitation, member, neighbours, Company, Servers,
 };
-use azlin_guest_proof::{Account, Head, Keys, NoProof, To, WhoIsWrong};
+use azlin_guest_proof::{Account, Head, Keys, NoProof, WhoIsWrong};
 use azlin_known::{Read, Why};
 use azlin_regbase::{document_verifier, Place};
 use azlin_seams::{ChainSeq, Hash48, MemberKind, RestoreEpoch};
@@ -327,12 +327,8 @@ fn a_row_that_is_not_shown_is_not_known() {
 fn only_the_two_rows_beside_it_show_that_somebody_is_not_there() {
     let servers = Servers::default();
     let theirs = company();
-    let about_nine = theirs.shows(&whose(9), To::Colleague).expect("an answer");
-    let head = theirs.head(&servers);
     let mut phone = Phone::of(&servers, &theirs);
-    phone
-        .takes(&whose(9), &head, &about_nine, theirs.now())
-        .expect("a right answer");
+    phone.asks(&theirs, &whose(9)).expect("a right answer");
     let at = Moment {
         place: theirs.place().seq,
         time: theirs.now(),
@@ -342,6 +338,7 @@ fn only_the_two_rows_beside_it_show_that_somebody_is_not_there() {
     assert_eq!(stood, Read::NotThere);
 
     // The neighbours of device 9 are not those of device 3, which is there.
+    let (head, about_nine) = theirs.answers(&servers, &whose(9));
     let mut other = Phone::of(&servers, &theirs);
     let taken = other.takes(&whose(3), &head, &about_nine, theirs.now());
     assert_eq!(taken, Err(NoProof::Row(NoRow::NotBeside)));

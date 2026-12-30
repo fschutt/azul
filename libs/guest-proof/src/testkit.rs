@@ -40,7 +40,7 @@ use azul_crypto::kem::kem_keygen_from_seed;
 use azul_crypto::registry::SUITE_STRONG_1024;
 
 use crate::entries::read;
-use crate::show::{show, NotShown, To};
+use crate::show::{show, NotShown};
 
 /// The member number `n`.
 pub fn member(n: u8) -> MemberId {
@@ -417,21 +417,21 @@ impl Company {
         servers.sign(self.head_with(rows.root()))
     }
 
-    /// The answer of an honest storage to a guest.
+    /// The answer of an honest storage.
     pub fn answers(&self, servers: &Servers, who: &WhoIs) -> (Signed<TeamHead>, MemberProof) {
-        let proof = self.shows(who, To::Guest).expect("an answer");
+        let proof = self.shows(who).expect("an answer");
         (self.head(servers), proof)
     }
 
     /// The body of that answer, or why there is none.
-    pub fn shows(&self, who: &WhoIs, to: To) -> Result<MemberProof, NotShown<NoSuchEntry>> {
+    pub fn shows(&self, who: &WhoIs) -> Result<MemberProof, NotShown<NoSuchEntry>> {
         let team = self.settled();
         let rows = team.rows().expect("a tree");
         let mut entry = |place: ChainSeq| {
             let found = self.log.get(place.get() as usize);
             found.map(|(sent, _)| sent.clone()).ok_or(NoSuchEntry)
         };
-        show(&team, &rows, who, to, self.now, &mut entry)
+        show(&team, &rows, who, self.now, &mut entry)
     }
 }
 

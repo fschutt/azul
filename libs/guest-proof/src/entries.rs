@@ -260,7 +260,7 @@ impl Account {
                 present: false,
             } => {
                 self.by_a_member(entry, check)?;
-                self.direct(*member, *group).ended(place, Direct::Out);
+                self.direct(*member, *group).changed(place, Direct::Out);
             }
             Op::GroupMember {
                 group,

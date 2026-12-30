@@ -8,7 +8,7 @@ use azlin_regbase::{CosignedBy, SignerId, Way};
 use azlin_seams::{ChainSeq, DeviceId, GroupId, MemberId, Stamp};
 use azlin_teamlog::rows::{is_in, is_in_everyone, GroupRow, NoRow, RowId, RowWay, Shown, TeamRows};
 use azlin_teamlog::{
-    MemberState, Op, OpName, RawEntry, Role, Signer, TeamState, WaySet, MAX_GROUP_DEPTH,
+    GroupKind, MemberState, Op, OpName, RawEntry, Role, Signer, TeamState, WaySet, MAX_GROUP_DEPTH,
 };
 use azlin_wire::limits::{PROOF_ENTRIES_MOST, PROOF_MOST, PROOF_ROWS_MOST};
 use azlin_wire::values::{List, Setting, TeamStateRow, TreePlace, TreeRows};
@@ -25,23 +25,6 @@ use crate::entries::read as read_entry;
 ///
 /// Caller: `show`.
 pub const LOOK_BACK_MOST: u32 = 4096;
-
-/// Who gets the answer.
-///
-/// Implements planning/architecture.md section 5.12.
-///
-/// Caller: `show`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum To {
-    /// A member of the account. He may read its whole log.
-    Colleague,
-    /// Somebody who asks over a space. He gets no row of anybody who has no part in the answer.
-    ///
-    /// That somebody is not there is shown by the two rows beside the missing one, and these belong to any two
-    /// people of the company. Whoever asks for a hundred invented numbers would have a list of the staff. So a
-    /// guest is refused instead ([`NotShown::NobodyLikeThat`]).
-    Guest,
-}
 
 /// Bytes that an entry or a row needs in the answer besides its own (est.).
 const AROUND: usize = 64;
@@ -76,15 +59,9 @@ pub enum NotShown<E> {
     /// when about ten administrators have let in one another in a row.
     #[error("the proof is larger than an answer")]
     TooLong,
-    /// The account has nobody like that, and whoever asked is a guest. He hears the same as for somebody whom he
-    /// may not ask about.
-    #[error("there is nobody like that, and a guest gets no proof of it")]
-    NobodyLikeThat,
 }
 
 /// Makes the answer to a question about `who`.
-///
-/// `to` is whoever gets it: a guest gets no neighbours.
 ///
 /// `team` is the state at the head of the log, settled to `signed`, the time of the signed head. `rows` is the
 /// tree over exactly this state, and its root stands in the head. `read` gives the entry at a place.
@@ -103,7 +80,6 @@ pub fn show<E>(
     team: &TeamState,
     rows: &TeamRows,
     who: &WhoIs,
-    to: To,
     signed: Stamp,
     read: &mut dyn FnMut(ChainSeq) -> Result<TeamEntry, E>,
 ) -> Result<MemberProof, NotShown<E>> {
@@ -129,11 +105,6 @@ pub fn show<E>(
             }
         }
         WhoIs::InGroup { member, group } => answer.in_group(*member, *group, signed)?,
-    }
-    match (to, answer.has.nobody) {
-        (To::Colleague, _) | (To::Guest, None) => {}
-        (To::Guest, Some(id)) if answer.says_that_he_left(&id) => answer.has.nobody = None,
-        (To::Guest, Some(_)) => return Err(NotShown::NobodyLikeThat),
     }
     answer.proof()
 }
@@ -416,9 +387,13 @@ impl<E> Answer<'_, E> {
             return Ok(());
         };
         self.needs([Need::Member(id)])?;
-        let everyone = team.group_row(&group);
-        if everyone.is_some_and(|everyone| is_in_everyone(&member, &everyone, now)) {
+        let whole = team.group_row(&group);
+        if let Some(everyone) = whole.filter(|group| group.kind == GroupKind::Everyone) {
+            // Nobody has a row in this one: his own row says whether he is in it, and since when he is not.
             self.has.others.insert(RowId::Group(group));
+            if !is_in_everyone(&member, &everyone, now) {
+                self.has.nobody = Some(RowId::InGroup { group, member: id });
+            }
             return Ok(());
         }
         let mut best: Option<(bool, ChainSeq, GroupId, Vec<GroupRow>)> = None;
@@ -457,21 +432,6 @@ impl<E> Answer<'_, E> {
             places.extend(team.places_of_group(&above.id));
         }
         self.while_there_is_room(places)
-    }
-
-    /// Whether the answer says without the neighbours that this one has left: he is out of the account, or the entry
-    /// that took him out of the group is in it.
-    fn says_that_he_left(&self, id: &RowId) -> bool {
-        let RowId::InGroup { group, member } = id else {
-            return false;
-        };
-        let row = self.team.member_row(member);
-        let mut entries = self.has.entries.values().map(|(_, entry)| &entry.op);
-        row.is_some_and(|row| row.out_from.is_some())
-            || entries.any(|op| {
-                matches!(op, Op::GroupMember { group: of, member: who, present: false }
-                    if of == group && who == member)
-            })
     }
 
     /// The entries about groups say how it was at an earlier place. The rows say how it is now, so these are
