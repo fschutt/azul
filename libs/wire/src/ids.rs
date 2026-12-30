@@ -431,7 +431,6 @@ written! {
     RequestId: Kind::Exactly(16),
     DropId: Kind::Exactly(16),
     LogName: Kind::Exactly(16),
-    PeerId: Kind::Exactly(32),
     RecordNumber: Kind::Number {
         least: 1,
         most: u64::MAX,

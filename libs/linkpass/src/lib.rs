@@ -39,8 +39,19 @@ const NOBODY: Context = Context("azlin-linkpass link that is not there v1");
 pub const PASSWORD_MIN: usize = 4;
 /// The longest password, in bytes.
 pub const PASSWORD_MAX: usize = 1024;
+/// The bytes of a challenge.
+pub const CHALLENGE_LEN: usize = 1 + 16 + 12;
 /// The bytes of a record.
-pub const RECORD_LEN: usize = 1 + 16 + 12 + 32;
+pub const RECORD_LEN: usize = CHALLENGE_LEN + 32;
+/// The cost of the password of every link. It is worked out in a browser too, also on a phone, where a tab
+/// does not get the 512 MiB of [`COST_PHONE`]. Whoever guesses needs the whole link first, because the
+/// password is mixed with its key, and the servers count his tries. All links have the same cost: a link
+/// that is not there has it too ([`Record::of_nobody`]), and nobody sees the difference.
+pub const COST_LINK: KdfCost = KdfCost {
+    memory_kib: 128 * 1024,
+    passes: 3,
+    lanes: 4,
+};
 /// The wrong passwords a link takes in an hour.
 pub const GUESSES_PER_HOUR: u32 = 5;
 const HOUR: u64 = 3600;
@@ -72,6 +83,49 @@ pub struct Challenge {
     pub salt: [u8; 16],
     /// The cost of the password hash.
     pub cost: KdfCost,
+}
+
+impl Challenge {
+    /// The bytes that travel to whoever wants to open the link: a version, the salt, and the cost (memory in
+    /// KiB, passes, lanes; big-endian).
+    #[must_use]
+    pub fn to_bytes(&self) -> [u8; CHALLENGE_LEN] {
+        let mut out = [0; CHALLENGE_LEN];
+        let numbers = [self.cost.memory_kib, self.cost.passes, self.cost.lanes];
+        let bytes = [1]
+            .into_iter()
+            .chain(self.salt)
+            .chain(numbers.into_iter().flat_map(u32::to_be_bytes));
+        for (to, from) in out.iter_mut().zip(bytes) {
+            *to = from;
+        }
+        out
+    }
+
+    /// Reads [`Challenge::to_bytes`] back. A cost that no device can pay is refused by [`answer`].
+    ///
+    /// # Errors
+    ///
+    /// [`PassError::Record`]: another version, or a byte too few or too many.
+    pub fn from_bytes(bytes: &[u8]) -> Result<Challenge, PassError> {
+        fn take<const N: usize>(rest: &mut &[u8]) -> Result<[u8; N], PassError> {
+            let (head, tail) = rest.split_first_chunk::<N>().ok_or(PassError::Record)?;
+            *rest = tail;
+            Ok(*head)
+        }
+        let mut rest = bytes;
+        let version = take::<1>(&mut rest)?;
+        let salt = take(&mut rest)?;
+        let cost = KdfCost {
+            memory_kib: u32::from_be_bytes(take(&mut rest)?),
+            passes: u32::from_be_bytes(take(&mut rest)?),
+            lanes: u32::from_be_bytes(take(&mut rest)?),
+        };
+        if version != [1] || !rest.is_empty() {
+            return Err(PassError::Record);
+        }
+        Ok(Challenge { salt, cost })
+    }
 }
 
 /// What the server keeps.
@@ -174,12 +228,9 @@ impl Record {
         let (front, back) = drawn.split_at(16);
         salt.copy_from_slice(front);
         stored.copy_from_slice(back);
-        // the cost that every link has that our programs make
+        let cost = COST_LINK;
         Ok(Record {
-            challenge: Challenge {
-                salt,
-                cost: COST_PHONE,
-            },
+            challenge: Challenge { salt, cost },
             stored,
         })
     }
@@ -190,16 +241,11 @@ impl Record {
         stored_of(proof).is_ok_and(|stored| ct_eq(&stored, &self.stored))
     }
 
-    /// The bytes a server keeps: a version, the salt, the cost, the hash of the proof.
+    /// The bytes a server keeps: the ones of the challenge, and the hash of the proof.
     #[must_use]
     pub fn to_bytes(&self) -> Vec<u8> {
-        let cost = self.challenge.cost;
         let mut out = Vec::with_capacity(RECORD_LEN);
-        out.push(1);
-        out.extend_from_slice(&self.challenge.salt);
-        for number in [cost.memory_kib, cost.passes, cost.lanes] {
-            out.extend_from_slice(&number.to_be_bytes());
-        }
+        out.extend_from_slice(&self.challenge.to_bytes());
         out.extend_from_slice(&self.stored);
         out
     }
@@ -210,27 +256,13 @@ impl Record {
     ///
     /// [`PassError::Record`].
     pub fn from_bytes(bytes: &[u8]) -> Result<Record, PassError> {
-        fn take<'a, const N: usize>(rest: &mut &'a [u8]) -> Option<[u8; N]> {
-            let (head, tail) = rest.split_at_checked(N)?;
-            *rest = tail;
-            head.try_into().ok()
-        }
-        let mut rest = bytes;
-        let read = |rest: &mut &[u8]| {
-            let version: [u8; 1] = take(rest)?;
-            let salt = take(rest)?;
-            let cost = KdfCost {
-                memory_kib: u32::from_be_bytes(take(rest)?),
-                passes: u32::from_be_bytes(take(rest)?),
-                lanes: u32::from_be_bytes(take(rest)?),
-            };
-            let stored = take(rest)?;
-            (version == [1] && rest.is_empty()).then_some(Record {
-                challenge: Challenge { salt, cost },
-                stored,
-            })
-        };
-        read(&mut rest).ok_or(PassError::Record)
+        let (challenge, stored) = bytes
+            .split_at_checked(CHALLENGE_LEN)
+            .ok_or(PassError::Record)?;
+        Ok(Record {
+            challenge: Challenge::from_bytes(challenge)?,
+            stored: stored.try_into().map_err(|_| PassError::Record)?,
+        })
     }
 }
 

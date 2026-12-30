@@ -26,7 +26,7 @@ fn round(silent: &[(u8, Miss)], news: Vec<News<NodeId>>) -> Looked {
             Sign {
                 at,
                 heard,
-                says: None,
+                health: None,
             },
         )
     };
@@ -128,7 +128,8 @@ fn no_text_speaks_of_health() {
             News::Silent(server(1), Miss::NoAnswer),
             News::Silent(server(1), Miss::NoProof),
             News::Back(server(1)),
-            News::NobodyAnswers,
+            News::NobodyAnswers(Miss::NoAnswer),
+            News::NobodyAnswers(Miss::NoProof),
             News::SomebodyAnswers,
         ] {
             let said = t_text(&said(&news)).to_lowercase();

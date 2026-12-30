@@ -33,6 +33,7 @@ use azlin_contract::ReadOnlyWhy;
 use azlin_regbase::{AccountId, AnchorSet, DayStart, LeaderTime, SignedBytes};
 
 use super::ban;
+use super::held::noted;
 use super::lifecycle::{derive_state, log_line, plus, settle, step_lines, Detail};
 use super::refusal::{
     refused, stale, unchanged, AccountOutcome, AccountRefusal, AccountReply, AccountWrite,
@@ -315,7 +316,7 @@ where
     };
     let mut edited = edit.row;
     edited.operator_seq = facts.seq;
-    let after = settle(&edited, ctx.now);
+    let after = noted(view, settle(&edited, ctx.now))?;
     let mut changes = vec![Change::PutAccount(after.clone())];
     // a deletion in progress sets the lapse aside: a row that leaves it as it is logs no lapse step
     if row.state != AccountState::Deleting || after.state != AccountState::Deleting {

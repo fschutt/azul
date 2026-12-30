@@ -5,9 +5,8 @@
 
 use azlin_contract::native::{
     FrameError, LimitId, LimitValue, RequestFrame, ResponseFrame, Status, Verb, VerbRange,
-    FEATURES_KNOWN, FLAG_IDEMPOTENT, FLAG_ZERO_RTT, READ_BEFORE_REPEAT, REQUEST_LAYOUT,
-    REQUEST_PREFIX_BYTES, RESERVED_RANGE, RESPONSE_LAYOUT, RESPONSE_PREFIX_BYTES, RETRY_ATTEMPTS,
-    ZERO_RTT_VERBS,
+    FEATURES_KNOWN, FLAG_ZERO_RTT, FREED_VERBS, REQUEST_LAYOUT, REQUEST_PREFIX_BYTES,
+    RESERVED_RANGE, RESPONSE_LAYOUT, RESPONSE_PREFIX_BYTES, RETRY_ATTEMPTS, ZERO_RTT_VERBS,
 };
 use azlin_contract::signed::{DomainSource, SIGNED_DOMAINS};
 
@@ -49,19 +48,19 @@ pub fn golden_frames() -> Vec<(&'static str, String)> {
             frame_hex(RequestFrame::join(Verb::Hello, 0, &[0xa0], &[])),
         ),
         (
-            "request `pack_put`, idempotent, the header `{2: \"x\"}`, the body `ab`",
+            "request `pack_put`, no flags, the header `{2: \"x\"}`, the body `ab`",
             frame_hex(RequestFrame::join(
                 Verb::PackPut,
-                FLAG_IDEMPOTENT,
+                0,
                 &[0xa1, 0x02, 0x61, 0x78],
                 b"ab",
             )),
         ),
         (
-            "request `shard_put`, idempotent and 0-RTT, the empty header, the body `x`",
+            "request `shard_put`, 0-RTT, the empty header, the body `x`",
             frame_hex(RequestFrame::join(
                 Verb::ShardPut,
-                FLAG_IDEMPOTENT | FLAG_ZERO_RTT,
+                FLAG_ZERO_RTT,
                 &[0xa0],
                 b"x",
             )),
@@ -116,7 +115,6 @@ pub fn render() -> String {
     line("");
     line("| Bit | Mask | Meaning |");
     line("|---|---|---|");
-    line(&format!("| 0 | `0x{FLAG_IDEMPOTENT:04x}` | idempotent |"));
     line(&format!("| 1 | `0x{FLAG_ZERO_RTT:04x}` | 0-RTT allowed |"));
     line("");
     line("Every other bit is reserved: a request that sets one is answered `bad_request`. The 0-RTT flag is allowed");
@@ -162,6 +160,16 @@ pub fn render() -> String {
         "that is not in the table, the reserved range `0x{RESERVED_RANGE:02x}` included, is answered `unsupported_verb`."
     ));
     line("");
+    line(&format!(
+        "The numbers {} had a verb once and get none again: an old program that still sends one is refused, and never",
+        FREED_VERBS
+            .iter()
+            .map(|n| format!("`0x{n:04x}`"))
+            .collect::<Vec<_>>()
+            .join(" and ")
+    ));
+    line("understood as something else.");
+    line("");
     line("| Number | Verb | Range |");
     line("|---|---|---|");
     for v in Verb::ALL {
@@ -204,11 +212,8 @@ pub fn render() -> String {
     line(&format!(
         "Retries are bounded: {RETRY_ATTEMPTS} attempts (**est.**), with jittered backoff; then the error surfaces. A lost"
     ));
-    line("connection or a timeout counts as **elsewhere** for verbs flagged idempotent; for the verbs");
-    line(&format!(
-        "{} the client first reads whether the write landed.",
-        names(READ_BEFORE_REPEAT)
-    ));
+    line("connection or a timeout counts as **elsewhere**: every write can be sent twice. The second time the answer says that");
+    line("it is there already, with the same values.");
     line("");
     line("## Limits");
     line("");
