@@ -126,7 +126,7 @@ fn a_word_about_money_is_no_request_for_it() {
 
 #[test]
 fn a_text_made_to_take_long_does_not() {
-    let start = azul_storage::testing::Worked::new();
+    let start = std::time::Instant::now();
     for text in [
         "code an uns ".repeat(60_000) + " anyone",
         "ä".repeat(300_000),
