@@ -5,11 +5,11 @@ use std::num::NonZeroU64;
 use std::ops::ControlFlow;
 
 use azlin_chain::{LastEntry, SpaceHead, SpaceLog};
-use azlin_regbase::{AccountId, LeaderTime, Place, SpaceId};
+use azlin_regbase::{AccountId, LeaderTime, Place, RequestId, SpaceId};
 use azlin_seams::{ChainSeq, Epoch, KeyId, MemberId};
 use azlin_space_log::EntryRef;
 use azlin_spaces::{
-    chain_visible_to, EpochChainView, Grant, GrantRole, Grantee, Source, SpaceState,
+    chain_visible_to, EpochChainView, Grant, GrantRole, Grantee, Source, SpaceRole, SpaceState,
 };
 use azlin_teamlog::{KeysNow, NewestKey, TeamState};
 use azlin_wire::head::Header;
@@ -26,7 +26,9 @@ use crate::dispatch::team_log::{team_now, NoTeam};
 use crate::dispatch::Checks;
 use crate::entries::{EntryKey, LogOf};
 use crate::error::StoreError;
-use crate::space_rows::{each_space_row, Further, KeyFor, SpaceFact, SpacePart, SpaceRowKey};
+use crate::space_rows::{
+    each_space_row, Further, KeyFor, KeyRow, SpaceFact, SpacePart, SpaceRowKey,
+};
 use crate::store::RegistryRead;
 
 /// The most keys in one answer. A sealed key has up to 8 KiB.
@@ -48,6 +50,7 @@ pub struct NoRight;
 /// reach back to. Whoever only sends files gets the address of his file request and no key.
 #[derive(Clone, Debug)]
 pub struct MayFetch {
+    manages: BTreeSet<Grantee>,
     reads: BTreeSet<Grantee>,
     sends: BTreeSet<Grantee>,
     older: Vec<EpochChainView>,
@@ -89,7 +92,10 @@ pub fn may_fetch(
         // The holder of a link has no older keys by the list.
         Source::Share(_) => None,
     });
+    let manages = reads.iter();
+    let manages = manages.filter(|grant| grant.role.word() == SpaceRole::Manager);
     Ok(MayFetch {
+        manages: manages.map(|grant| grant.grantee).collect(),
         older: since.map(|place| chain_visible_to(list, place)).collect(),
         reads: reads.iter().map(|grant| grant.grantee).collect(),
         sends: sends.iter().map(|grant| grant.grantee).collect(),
@@ -100,6 +106,17 @@ impl MayFetch {
     /// Whether he may have the key of the space himself, and not only the address of a file request.
     pub(super) fn has_the_key(&self) -> bool {
         !self.reads.is_empty()
+    }
+
+    /// Whether he may send files to this request.
+    pub(super) fn sends_to(&self, list: &SpaceState, request: &RequestId) -> bool {
+        let mut roles = self.sends.iter().filter_map(|to| list.grant(to));
+        roles.any(|grant| grant.role == GrantRole::Uploader { request: *request })
+    }
+
+    /// Whether he may seal this older key to the newest one: he may change the key of the space, and by the list he may read that far back himself.
+    pub(super) fn links(&self, older: Epoch) -> bool {
+        !self.manages.is_empty() && self.older.iter().any(|view| view.contains(older))
     }
 
     /// Whoever may read key 6 and not key 5 gets key 6 itself, and not key 5 wrapped to it.
@@ -178,21 +195,28 @@ pub fn part(
     let mut first: BTreeMap<WrapPlace, WrappedKey> = BTreeMap::new();
     for to in whose.chain([KeyFor::LaterKey]) {
         let mut found = 0usize;
-        each_key(rows, &account, &space, to, from.place(), |key| {
-            let place = key.place();
-            let is_behind = first.len() > most
-                && first
-                    .last_key_value()
-                    .is_some_and(|(last, _)| place > *last);
-            if found > most || is_behind {
-                return ControlFlow::Break(());
-            }
-            if from.holds(&place) && may.reaches(to, &place) {
-                found = found.saturating_add(1);
-                first.insert(place, key);
-            }
-            ControlFlow::Continue(())
-        })?;
+        each_key(
+            rows,
+            &account,
+            &space,
+            to,
+            from.place(),
+            |KeyRow { key, .. }| {
+                let place = key.place();
+                let is_behind = first.len() > most
+                    && first
+                        .last_key_value()
+                        .is_some_and(|(last, _)| place > *last);
+                if found > most || is_behind {
+                    return ControlFlow::Break(());
+                }
+                if from.holds(&place) && may.reaches(to, &place) {
+                    found = found.saturating_add(1);
+                    first.insert(place, key);
+                }
+                ControlFlow::Continue(())
+            },
+        )?;
         // One more than the part has room for, so that it can say whether more follows.
         while first.len() > most.saturating_add(1) {
             first.pop_last();
@@ -217,11 +241,11 @@ fn each_key(
     space: &SpaceId,
     to: KeyFor,
     place: WrapPlace,
-    mut each: impl FnMut(WrappedKey) -> ControlFlow<()>,
+    mut each: impl FnMut(KeyRow) -> ControlFlow<()>,
 ) -> Result<(), StoreError> {
     let from = SpaceRowKey::Of(*space, SpacePart::Key { to, place });
     each_space_row(rows, account, from, |row| match row.fact {
-        SpaceFact::Key(of, row) if of == *space && row.to == to => Ok(match each(row.key) {
+        SpaceFact::Key(of, row) if of == *space && row.to == to => Ok(match each(row) {
             ControlFlow::Continue(()) => Further::Yes,
             ControlFlow::Break(()) => Further::Enough,
         }),
@@ -232,6 +256,22 @@ fn each_key(
         | SpaceFact::Took(..)
         | SpaceFact::Moved(..) => Ok(Further::Enough),
     })
+}
+
+/// The same from the key with this number on, with what the group noted beside each one.
+pub(super) fn each_key_from(
+    rows: &(impl RegistryRead + ?Sized),
+    account: &AccountId,
+    space: &SpaceId,
+    to: KeyFor,
+    oldest: Epoch,
+    each: impl FnMut(KeyRow) -> ControlFlow<()>,
+) -> Result<(), StoreError> {
+    let begin = Begin {
+        oldest,
+        after: None,
+    };
+    each_key(rows, account, space, to, begin.place(), each)
 }
 
 /// Everybody who should have the newest key of a space and has no wrap of it, and everybody who sends to a file request and does not have its
@@ -318,6 +358,9 @@ pub(super) fn has(
 /// The most entries of a member list in one answer.
 pub const LIST_PART: u64 = 256;
 
+/// The most bytes of them. One entry can have the signatures of 16 administrators, and 256 of these would be 40 megabytes.
+const LIST_BYTES: usize = 4 << 20;
+
 /// Which entries of a member list go into one answer.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Entries {
@@ -360,7 +403,8 @@ pub struct ListPart {
     pub rest: Rest,
 }
 
-/// The entries of a member list from `from` on, at most `most` and at most [`LIST_PART`], with the times at which they came.
+/// The entries of a member list from `from` on, at most `most`, with the times at which they came. A part ends early when it gets too long, and says
+/// so.
 ///
 /// # Errors
 ///
@@ -386,10 +430,16 @@ pub fn list_part(
     };
     let log = LogOf::Space(*space);
     let mut part = Vec::new();
+    let mut bytes = 0_usize;
     for seq in first.get()..=last.get() {
         let seq = ChainSeq::new(seq);
         let row = rows.log_entry(account, &EntryKey { log, seq })?;
         let row = row.ok_or(StoreError::Corrupt("a member list with a gap"))?;
+        bytes = bytes.saturating_add(row.entry.len());
+        if bytes > LIST_BYTES && !part.is_empty() {
+            let rest = Rest::More;
+            return Ok(ListPart { rows: part, rest });
+        }
         part.push(ListedEntry {
             seq,
             time: row.time,

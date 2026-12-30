@@ -44,7 +44,7 @@ const LAPTOP: u8 = 55;
 
 // ---- the cast ------------------------------------------------------------------------------------------------
 
-fn team() -> SignedKit {
+pub(crate) fn team() -> SignedKit {
     static MADE: OnceLock<SignedKit> = OnceLock::new();
     MADE.get_or_init(make_team).clone()
 }
@@ -128,7 +128,7 @@ fn is_in(kit: &SignedKit, n: u8) -> bool {
 }
 
 /// How long the order of this entry waits; `None` when it counted at once.
-fn waits(effects: &Effects) -> Option<Span> {
+pub(crate) fn waits(effects: &Effects) -> Option<Span> {
     effects.registry.iter().find_map(|row| match row {
         RegistryDelta::Waiting(waiting) => waiting
             .counts_from
@@ -140,7 +140,7 @@ fn waits(effects: &Effects) -> Option<Span> {
 }
 
 /// The entry with the order that began to wait.
-fn asked(effects: &Effects) -> Place {
+pub(crate) fn asked(effects: &Effects) -> Place {
     let waiting = effects.registry.iter().find_map(|row| match row {
         RegistryDelta::Waiting(waiting) => Some(waiting.place),
         _ => None,
@@ -159,7 +159,7 @@ fn ends(effects: &Effects) -> Vec<WaitEnd> {
 }
 
 /// Everybody who reads this log from its first entry gets the same state.
-fn everybody_reads_the_same(kit: &SignedKit) {
+pub(crate) fn everybody_reads_the_same(kit: &SignedKit) {
     let entries: Vec<RawEntry> = kit.log.iter().map(|(entry, _)| entry.clone()).collect();
     let stamps: Vec<Stamp> = kit.log.iter().map(|(_, stamp)| *stamp).collect();
     let read = replay(
@@ -183,7 +183,7 @@ fn no_role(op: OpName, role: Option<Role>) -> Result<(), Refusal> {
 }
 
 /// An order that changes no row.
-fn notes() -> Op {
+pub(crate) fn notes() -> Op {
     Op::App {
         name: AppName::new("notes").expect("valid"),
         body: vec![1],
@@ -683,6 +683,39 @@ fn the_thief_of_a_second_laptop_makes_no_new_paper_at_once() {
     // Her paper ends it and takes him out.
     let out = kit.must_push(entry_of(&kit, Who::Paper, everything_of_annas()));
     assert_eq!(ends(&out), [WaitEnd::DeviceOut]);
+}
+
+/// Anna sells her old phone, and later her second laptop is stolen. Only the second one is a lock: her links from
+/// before that moment do not open any more.
+#[test]
+fn a_lock_is_written_down_beside_the_person_and_a_sold_phone_is_none() {
+    let mut kit = team();
+    let locked_at = |kit: &SignedKit| kit.state.member(&member(ANNA)).expect("Anna").locked_at;
+    kit.must(4, device_add_op(ANNA, 90));
+    kit.wait(Span::days(365));
+    kit.must(LAPTOP, device_remove_op(PHONE));
+    assert_eq!(locked_at(&kit), None);
+    let lock = Op::DeviceRemove {
+        which: Which::AllBut {
+            member: member(ANNA),
+            device: device(LAPTOP),
+        },
+        wipe: Wipe::Erase,
+    };
+    kit.send_unseen(LAPTOP, lock).expect("admitted");
+    assert!(!is_in(&kit, 90));
+    let out = kit
+        .state
+        .device(&device(90))
+        .expect("the laptop")
+        .revoked_at;
+    assert!(out.is_some());
+    assert_eq!(locked_at(&kit), out);
+    // Nobody's finger was there, so the files go a day later. The moment of the lock stays: a link that she made in
+    // between is hers.
+    assert_eq!(ends(&kit.wait(Span::hours(24))), [WaitEnd::Counts]);
+    assert_eq!(locked_at(&kit), out);
+    everybody_reads_the_same(&kit);
 }
 
 /// A phone asks for a new set alone, and an admin brings a second laptop in. Thirty days later the set counts, and

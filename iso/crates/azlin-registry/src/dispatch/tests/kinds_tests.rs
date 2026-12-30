@@ -36,6 +36,7 @@ fn what_no_person_may_send_is_named_here() {
             (Kind::GroupKey, Sender::Cluster(Job::Keys)),
             (Kind::Tick, Sender::Cluster(Job::Tick)),
             (Kind::Map, Sender::Cluster(Job::Map)),
+            (Kind::AccountErase, Sender::Cluster(Job::Tick)),
         ]
     );
 }
@@ -76,9 +77,7 @@ fn a_right_in_a_space_writes_into_one_space() {
             continue;
         };
         let in_a_space = match right {
-            Right::Read | Right::Change | Right::Append | Right::Drop => true,
-            // ending links: they can be links of many spaces
-            Right::Manage => *kind != Kind::LinkRevoke,
+            Right::Read | Right::Change | Right::Append | Right::Manage | Right::Drop => true,
             Right::Anybody
             | Right::Own
             | Right::Member

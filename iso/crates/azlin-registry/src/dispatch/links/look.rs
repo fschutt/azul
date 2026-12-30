@@ -17,6 +17,7 @@ use azlin_wire::verbs::{AskedLink, LinkExpiry, LinkOpened};
 
 use crate::check::{may, rows, About, Asker, Known, May, NoRow, Whether};
 use crate::dispatch::team_log::{team_now, NoTeam, TeamStates};
+use crate::erase_rows::Owner;
 use crate::error::StoreError;
 use crate::rows::MemberState;
 use crate::share_rows::{
@@ -45,10 +46,13 @@ pub fn find<R: RegistryRead + ?Sized>(
     match asked {
         AskedLink::Id { link } => {
             let owner = view.share_owner(&SharedId::Link(*link))?;
-            Ok(owner.map(|account| (account, *link)))
+            Ok(owner
+                .and_then(Owner::account)
+                .map(|account| (account, *link)))
         }
         AskedLink::Slug { slug } => {
-            let Some(account) = view.share_owner(&SharedId::Name(slug.clone()))? else {
+            let owner = view.share_owner(&SharedId::Name(slug.clone()))?;
+            let Some(account) = owner.and_then(Owner::account) else {
                 return Ok(None);
             };
             let row = view.share_row(&account, &ShareRowKey::Name(slug.clone()))?;
@@ -142,6 +146,27 @@ pub fn has<R: RegistryRead + ?Sized>(
         asker: Asker::Known(Box::new(by.clone())),
         right,
         about: About::Space(space),
+    };
+    Ok(matches!(may(view, teams, &whether, now)?, May::Yes(_)))
+}
+
+/// Whether somebody may change this link now: whoever made it, as long as he reads in its space, or whoever manages that space.
+///
+/// `link_update` asks this, and so does the list of the links before it gives out the key of one.
+///
+/// # Errors
+/// The store did not answer. That is never a no.
+pub fn may_change<R: RegistryRead + ?Sized>(
+    view: &R,
+    teams: &dyn TeamStates,
+    by: &Known,
+    link: &PublicLinkId,
+    now: LeaderTime,
+) -> Result<bool, StoreError> {
+    let whether = Whether {
+        asker: Asker::Known(Box::new(by.clone())),
+        right: Right::Manage,
+        about: About::Link(*link.as_bytes()),
     };
     Ok(matches!(may(view, teams, &whether, now)?, May::Yes(_)))
 }

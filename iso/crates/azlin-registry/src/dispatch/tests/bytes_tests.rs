@@ -6,10 +6,11 @@ use azlin_cluster_map::fixture;
 use azlin_cluster_map::map::Rule;
 use azlin_contract::{DriveAccess, ReadOnlyWhy};
 use azlin_creds::{certify, OwnDevice, SeedSigner};
+use azlin_erasure::Went;
 use azlin_keys::{Epoch, UnixTime};
 use azlin_regbase::{
-    ClientVersion, CredentialNonce, DayStart, HardwareChip, HardwareSignature, KeyEpoch, MemberId,
-    MetaGroupId, Place, PolicyEpoch, ProofPurpose, SealedBlob, SignedBytes, SmallText, SpaceId,
+    AsksFrom, ClientVersion, CredentialNonce, DayStart, HardwareChip, HardwareSignature, KeyEpoch,
+    MemberId, MetaGroupId, Place, PolicyEpoch, SealedBlob, SignedBytes, SmallText, SpaceId,
     VoterId, Way,
 };
 use azlin_seams::{ChainSeq, Hash48, KeyId, RestoreEpoch};
@@ -26,13 +27,14 @@ use crate::account::{
 };
 use crate::canon::{from_slice, to_vec, Canon};
 use crate::check::AccountSays;
-use crate::devices;
+use crate::devices::{BeginSweep, RevocationSweep};
 use crate::dispatch::map::{MapCmd, MapRefused, MapReply, SentMap};
 use crate::dispatch::sync::SyncSwept;
 use crate::dispatch::team_log::due::{Contradicts, TeamsSettled};
 use crate::dispatch::tick::{TickCmd, Ticked};
 use crate::dispatch::{Answer, Broken, Command, Refresh, Stopped};
 use crate::entries::LogOf;
+use crate::erase::{EraseCmd, EraseRefused, EraseReply};
 use crate::error::Invariant;
 use crate::keys::{EpochPin, KeyCmd, KeyOutcome, KeyRefusal, KeySweep};
 use crate::rows::{AccountState, AppScopes, Holds, KeyFailure, KeyKind};
@@ -80,31 +82,38 @@ fn refresh(fx: &Fixture, subject: RefreshSubject) -> Command {
 fn orders() -> Vec<Command> {
     let fx = Fixture::personal();
     let key = signing_key(1);
-    let proof = |purpose, subject: &[u8; 16]| key_proof(purpose, &fx.account, subject, 9, &key);
-    let of_the_phone = proof(ProofPurpose::Refresh, fx.device.as_bytes());
-    let with_its_chip = of_the_phone
-        .clone()
-        .with_hardware(HardwareSignature::from_bytes([7; HardwareSignature::LEN]));
+    let proof = |from| key_proof(&from, &fx.account, 9, &key);
+    let of_the_phone = |last, attempt| {
+        proof(AsksFrom::Device {
+            device: fx.device,
+            last,
+            attempt,
+        })
+    };
+    let last = Some(CredentialNonce::from_bytes([4; 16]));
+    let its_chip = HardwareSignature::from_bytes([7; HardwareSignature::LEN]);
     let app = MemberId::from_bytes([8; 16]);
     let mut orders: Vec<Command> = [
         RefreshSubject::Device {
             device: fx.device,
-            proof: of_the_phone,
+            proof: of_the_phone(None, 1),
             last: None,
+            attempt: 1,
         },
         RefreshSubject::Device {
             device: fx.device,
-            proof: with_its_chip,
-            last: Some(CredentialNonce::from_bytes([4; 16])),
+            proof: of_the_phone(last, 3).with_hardware(its_chip),
+            last,
+            attempt: 3,
         },
         RefreshSubject::App {
             member: app,
-            proof: proof(ProofPurpose::Refresh, app.as_bytes()),
+            proof: proof(AsksFrom::App(app)),
         },
         RefreshSubject::Recovering {
             member: fx.owner,
             way: Way::Code,
-            proof: proof(ProofPurpose::Recovery, fx.owner.as_bytes()),
+            proof: proof(AsksFrom::Recovery(fx.owner)),
         },
     ]
     .into_iter()
@@ -129,11 +138,23 @@ fn orders() -> Vec<Command> {
         Command::Tick(TickCmd {
             limit: PageLimit::MAX,
         }),
+        Command::Erase(EraseCmd::Begin {
+            account: fx.account,
+            order: Place {
+                seq: ChainSeq::new(41),
+                hash: Hash48::from_bytes([0x41; 48]),
+                restores: RestoreEpoch::ZERO,
+            },
+        }),
+        Command::Erase(EraseCmd::GoOn {
+            account: fx.account,
+        }),
         Command::Map(MapCmd::First {
             issuer: fixture::issuer(),
             map: map(),
         }),
         Command::Map(MapCmd::Next(map())),
+        Command::Map(MapCmd::Keys(map().keys)),
     ]);
     orders
 }
@@ -144,7 +165,10 @@ fn map() -> SentMap {
     let map = fixture::grid(1, 1, 1, Rule::ONE_SERVER, fixture::even);
     SentMap {
         row: key.sign(&map).expect("a signature"),
-        key: fixture::vouched(&key, 5),
+        keys: vec![
+            fixture::vouched(&key, 5),
+            fixture::vouched(&fixture::map_key(2), 9),
+        ],
     }
 }
 
@@ -277,12 +301,18 @@ fn answers() -> Vec<Answer> {
             .into_iter()
             .map(|why| Answer::Refresh(RefreshOutcome::Refused(why))),
     );
+    answers.push(Answer::Refresh(RefreshOutcome::NotTheNewest { attempt: 3 }));
     answers.extend(stopped.into_iter().map(Answer::Stopped));
     answers.extend(
-        [MapReply::Taken, MapReply::Settled, MapReply::Same]
-            .into_iter()
-            .chain(MapRefused::VARIANTS.map(MapReply::Refused))
-            .map(Answer::Map),
+        [
+            MapReply::Taken,
+            MapReply::Settled,
+            MapReply::Same,
+            MapReply::KeysTaken,
+        ]
+        .into_iter()
+        .chain(MapRefused::VARIANTS.map(MapReply::Refused))
+        .map(Answer::Map),
     );
     answers.extend(accounts.into_iter().map(Answer::Account));
     answers.extend(
@@ -292,6 +322,12 @@ fn answers() -> Vec<Answer> {
             InvitationOutcome::Refused(AccountRefusal::InvitationOver),
         ]
         .map(Answer::Invitation),
+    );
+    answers.extend(
+        [EraseReply::Begun, EraseReply::Went(Went::Gone)]
+            .into_iter()
+            .chain(EraseRefused::VARIANTS.map(EraseReply::Refused))
+            .map(Answer::Erase),
     );
     answers.extend([
         Answer::KeyRevocation(KeyRevocationOutcome::Done(KeyRevocationReply {
@@ -312,10 +348,8 @@ fn answers() -> Vec<Answer> {
                 }],
                 more: true,
             }),
-            holds: Ok(devices::SweepReport {
-                activated: 1,
+            begins: Ok(BeginSweep {
                 expired: 2,
-                pruned: 3,
                 more: true,
             }),
             revocations: Err(broken),
@@ -381,6 +415,10 @@ fn every_order_has_one_form() {
 #[test]
 fn every_answer_has_one_form() {
     answers().iter().for_each(has_one_form);
+    has_one_form(&RevocationSweep {
+        pruned: 3,
+        more: true,
+    });
 }
 
 #[test]
@@ -393,7 +431,7 @@ fn an_order_stands_in_the_log_with_these_bytes() {
     let stopped = Answer::Stopped(Stopped::AnotherKeyIsActive);
     assert_eq!(to_vec(&stopped), [0, 3]);
     assert!(from_slice::<Command>(&[0]).is_err());
-    assert!(from_slice::<Command>(&[17]).is_err());
+    assert!(from_slice::<Command>(&[18]).is_err());
 }
 
 #[test]

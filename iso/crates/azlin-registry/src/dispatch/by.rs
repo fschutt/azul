@@ -24,7 +24,7 @@ use super::kinds::{Kind, Sender, Touches};
 use super::Command;
 use crate::check::{Asker, Whether, Yes};
 use crate::entries::LogOf;
-use crate::erase_rows::EraseRowKey;
+use crate::erase_rows::{EraseDrop, EraseRow, Taken};
 use crate::error::Invariant;
 use crate::share_rows::ShareFact;
 use crate::space_rows::SpaceFact;
@@ -189,17 +189,32 @@ fn belongs(change: &Change) -> Belongs {
         Change::PutSyncRow(row) => inside(row.account, of_sync(&row.key())),
         Change::DropSyncRow { account, key } => inside(*account, of_sync(key)),
         Change::ChangeObject(change) => inside(change.at.account, Some(change.at.space)),
-        // until somebody has shown its secret an invitation belongs to no account
+        // Until somebody has shown its secret, an invitation belongs to no account.
         Change::PutInvitation(row) => Belongs {
             account: row.used_by,
             space: None,
         },
-        Change::PutEraseRow(row) => match row.key() {
-            EraseRowKey::Line(account) | EraseRowKey::Under(account) => home(account),
-            EraseRowKey::Kept(account, space) => inside(account, Some(space)),
+        Change::PutEraseRow(row) => match row {
+            EraseRow::Line(line) => home(line.account),
+            EraseRow::Under(erasing) => home(erasing.account),
+            EraseRow::Kept(account, kept) => inside(*account, Some(kept.space)),
         },
-        Change::DropEraseRow { account, .. } => home(*account),
-        Change::TakeOut(out) => home(out.account()),
+        Change::DropEraseRow { account, which } => match which {
+            EraseDrop::Under => home(*account),
+            EraseDrop::Kept(space) => inside(*account, Some(*space)),
+        },
+        Change::TakeOut(out) => match out.what() {
+            Taken::Account
+            | Taken::AccountLog
+            | Taken::Member(_)
+            | Taken::Device(_)
+            | Taken::Group(_)
+            | Taken::ShareRow(_) => home(out.account()),
+            Taken::SpaceRow(key) => inside(out.account(), key.space()),
+            Taken::Entries { space, .. } | Taken::Mark(space) => {
+                inside(out.account(), Some(*space))
+            }
+        },
         Change::PutRevocation(_)
         | Change::DeleteRevocation(_)
         | Change::DeleteInvitation(_)
@@ -207,6 +222,7 @@ fn belongs(change: &Change) -> Belongs {
         | Change::PutVoters(_)
         | Change::PutIssuer(_)
         | Change::PutTakenMap(_)
+        | Change::AddMapKey(_)
         | Change::PutKeyEpoch(_)
         | Change::DeleteKeyEpoch(_) => Belongs::default(),
     }

@@ -19,7 +19,7 @@ use azlin_content::{
 };
 use zeroize::Zeroizing;
 
-use crate::list::{Changed, Unpack};
+use crate::list::{Unpack, Unreadable};
 
 /// Unpacks the files of a link, and packs none.
 #[derive(Clone, Debug, Default)]
@@ -58,9 +58,9 @@ impl Unpack for Unpacker {
         transform: &TransformRef,
         pieces: &[u8],
         size: FileSize,
-    ) -> Result<Zeroizing<Vec<u8>>, Changed> {
+    ) -> Result<Zeroizing<Vec<u8>>, Unreadable> {
         let [id, version] = transform.id.to_be_bytes();
-        let id = TransformId::from_bytes(id, version).map_err(|_| Changed)?;
+        let id = TransformId::from_bytes(id, version).map_err(unreadable)?;
         let limits = Limits {
             max_decoded_len: size.get(),
             ..Limits::default()
@@ -68,12 +68,21 @@ impl Unpack for Unpacker {
         // The writer grows with the bytes that come, not with what the list says.
         let mut file = Zeroizing::new(Vec::new());
         inverse_guarded(id, pieces, &mut *file, &limits, 1, self.notes.as_deref())
-            .map_err(|_| Changed)?;
+            .map_err(unreadable)?;
         if u64::try_from(file.len()) == Ok(size.get()) {
             Ok(file)
         } else {
-            Err(Changed)
+            Err(Unreadable::Changed)
         }
+    }
+}
+
+/// `azlin-compress` says "unsupported" for a transform of a later version, for one that was left out of this program, and for a file that takes
+/// more work than this version gives it.
+fn unreadable(why: Error) -> Unreadable {
+    match why {
+        Error::Unsupported(_) => Unreadable::NotInThisProgram,
+        Error::Damaged(_) | Error::Limit(_) | Error::Io(_) | Error::Codec(_) => Unreadable::Changed,
     }
 }
 

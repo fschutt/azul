@@ -1,6 +1,9 @@
+use azlin_known::Why;
 use azlin_proto::contract4::native::Status;
+use azlin_regbase::LeaderTime;
 use azlin_seams::RestoreEpoch;
 
+use super::super::test_bed::{map_number, name_of, pack, part};
 use super::*;
 use crate::s3d::store::StoreError;
 
@@ -38,13 +41,40 @@ fn a_read_that_fails_is_not_not_found() {
 /// protocol has one.
 #[test]
 fn every_refusal_can_be_written() {
-    let version = ObjectVersion::new(7).unwrap();
+    let ended = || Ended {
+        how: HowEnded::OnDay {
+            time: LeaderTime::from_secs(7),
+        },
+        proof: Bytes::from_static(b"the entries that say so"),
+    };
+    let hash = PackName::from_bytes([7; 32]);
     let all = [
         (Refused::Stranger, Status::Forbidden),
         (Refused::NotProven, Status::Forbidden),
         (Refused::Expired, Status::Forbidden),
         (Refused::OutOfScope, Status::Forbidden),
-        (Refused::Ended, Status::Forbidden),
+        (
+            Refused::NoCredential(Bytes::from_static(b"why there is none")),
+            Status::Forbidden,
+        ),
+        (Refused::Ended(Read::Known(ended())), Status::Forbidden),
+        // without the entry that ended it he only hears that he should ask again
+        (
+            Refused::Ended(Read::NotKnown(Why::NoAnswer)),
+            Status::RetryAfter,
+        ),
+        (Refused::Ended(Read::NotThere), Status::RetryAfter),
+        (
+            Refused::Revoked(WhatRevoked::Device, Read::Known(ended())),
+            Status::Revoked,
+        ),
+        (
+            Refused::Revoked(WhatRevoked::Device, Read::NotKnown(Why::NoAnswer)),
+            Status::Revoked,
+        ),
+        (Refused::NoPerson, Status::Forbidden),
+        (Refused::NotYet, Status::Forbidden),
+        (Refused::Forbidden(WhyForbidden::Policy), Status::Forbidden),
         (
             Refused::Behind {
                 leader: Leader::Electing,
@@ -55,7 +85,11 @@ fn every_refusal_can_be_written() {
         (Refused::ReadOnly, Status::Forbidden),
         (Refused::SecondCaller, Status::BadRequest),
         (Refused::Shut, Status::Revoked),
-        (Refused::Missing(Missing::Object), Status::NotFound),
+        (Refused::Missing(Missing::Space), Status::NotFound),
+        (
+            Refused::NoObjects(vec![part("log/2"), name_of(&pack(10)), part("log/2")]),
+            Status::NotFound,
+        ),
         (Refused::NotReadable, Status::RetryAfter),
         (Refused::NotNow, Status::RetryAfter),
         (Refused::TooFew, Status::RetryAfter),
@@ -64,9 +98,10 @@ fn every_refusal_can_be_written() {
         (Refused::TooFast { seconds: u64::MAX }, Status::RetryAfter),
         (Refused::TooManyUploads, Status::RetryAfter),
         (Refused::Busy, Status::Overloaded),
+        (Refused::NoRoomWhileAway, Status::RetryAfter),
         (
             Refused::OldMap {
-                newest: MapEpoch::FIRST,
+                newest: map_number(4),
             },
             Status::MapStale,
         ),
@@ -83,8 +118,24 @@ fn every_refusal_can_be_written() {
             },
             Status::Conflict,
         ),
-        (Refused::OtherVersion { now: version }, Status::Conflict),
-        (Refused::NothingToReplace, Status::Conflict),
+        (Refused::OtherBytes { hash }, Status::Conflict),
+        (
+            Refused::OtherKey {
+                epoch: Epoch::new(2).unwrap(),
+            },
+            Status::Conflict,
+        ),
+        (Refused::Lost(Lost::NoObject), Status::Conflict),
+        (
+            Refused::ByTheRegistry(
+                BadRequest {
+                    why: WhyBad::NotAllowed,
+                }
+                .into(),
+                Bytes::new(),
+            ),
+            Status::BadRequest,
+        ),
         (
             Refused::Full {
                 used: u64::MAX,
@@ -108,7 +159,8 @@ fn every_refusal_can_be_written() {
         assert_eq!(refusal.status(), wanted, "{shown}");
         assert!(refusal.body().fits(body.len() as u64).is_ok(), "{shown}");
         let header = refusal.encode().unwrap();
-        assert_eq!(Refusal::decode(wanted, &header), Ok(refusal), "{shown}");
+        let read = Refusal::decode(wanted, &header).unwrap();
+        assert_eq!(read.to_check(), refusal, "{shown}");
     }
     assert_eq!(Refused::Left.told(), Told::Nothing);
 }
@@ -143,4 +195,54 @@ fn too_few_servers_and_a_lost_answer_are_two_answers() {
     assert_eq!(why(few.after_a_step()), WhyWait::Node);
     assert_eq!(why(lost.after_a_step()), WhyWait::Node);
     assert_eq!(Refused::NotReadable.after_a_step(), Refused::NotReadable);
+}
+
+/// The names of objects that are missing go out as the body, each once and in order. RED when the body is not one that a
+/// device reads: it then does not know what to send again.
+#[test]
+fn the_objects_that_are_missing_are_named() {
+    let (one, two) = (part("log/1"), part("log/2"));
+    let refused = Refused::NoObjects(vec![two.clone(), one.clone(), two.clone()]);
+    let Told::Refusal(refusal, body) = refused.told() else {
+        panic!("nobody hears it");
+    };
+    let what = Missing::Object;
+    assert_eq!(refusal, NotFound { what }.into());
+    let names = ObjectNames::read(&body).unwrap().names;
+    assert_eq!(names.into_vec(), [one, two]);
+}
+
+/// "Your right has ended" makes a device close a folder, and "your device was removed" makes it stop. RED when one of them
+/// goes out without the entries that prove it and does not say so: a server that somebody took over could then empty the
+/// computers of a company with one word.
+#[test]
+fn an_end_goes_out_with_its_proof_or_says_that_there_is_none() {
+    let proof = Bytes::from_static(b"the entries that say so");
+    let how = HowEnded::OnDay {
+        time: LeaderTime::from_secs(7),
+    };
+    let ended = |proof: &Bytes| {
+        Read::Known(Ended {
+            how,
+            proof: proof.clone(),
+        })
+    };
+    let forbidden = Forbidden {
+        why: WhyForbidden::Ended { how },
+    };
+    let told = Told::Refusal(forbidden.into(), proof.clone());
+    assert_eq!(Refused::Ended(ended(&proof)).told(), told);
+
+    let what = WhatRevoked::Member;
+    let revoked = |proof| Refusal::from(Revoked { what, proof });
+    let told = Refused::Revoked(what, ended(&proof)).told();
+    assert_eq!(told, Told::Refusal(revoked(ProofSent::Follows), proof));
+    let not_here = Told::Refusal(revoked(ProofSent::NotHere), Bytes::new());
+    for unknown in [
+        ended(&Bytes::new()),
+        Read::NotThere,
+        Read::NotKnown(Why::Unreadable),
+    ] {
+        assert_eq!(Refused::Revoked(what, unknown).told(), not_here);
+    }
 }

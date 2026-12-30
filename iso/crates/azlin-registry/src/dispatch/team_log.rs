@@ -37,7 +37,7 @@ pub mod state;
 
 use std::sync::Arc;
 
-use azlin_regbase::{AccountId, Again, MemberId};
+use azlin_regbase::{AccountId, Again, LeaderTime, MemberId};
 use azlin_seams::{ChainSeq, Hash48};
 use azlin_teamlog as log;
 use azlin_teamlog::{
@@ -48,16 +48,16 @@ use azlin_wire::head::Header;
 use azlin_wire::ids::Voucher;
 use azlin_wire::verbs::{EntryAdded, TeamChange, TeamEntry};
 
+pub use new_account::lies_under;
 pub use recent::RecentTeams;
 pub use refused::NotAdded;
-pub use state::{member_policy, policy_of, team_now, NoTeam, TeamStates};
+pub use state::{locked_at, member_policy, policy_of, team_now, NoTeam, TeamStates};
 
-use super::{account_takes, AccountNeeds, Entry, Halt, Kind, Order, Reply, Stopped};
+use super::{account_takes, AccountNeeds, Checks, Entry, Halt, Kind, Order, Reply, Stopped};
 use crate::apply::{Applied, Refusal};
 use crate::canon::{Canon, Reader, Writer};
 use crate::entries::{EntryKey, EntryRow, LogMark, LogOf, ENTRY_LENGTH_MOST};
 use crate::error::{ApplyError, CanonError, StoreError};
-use crate::restore::history::Floors;
 use crate::store::{Overlay, RegistryRead};
 
 use keys::NotKept;
@@ -156,7 +156,11 @@ impl Order for TeamLogCmd {
 
     fn kind(&self) -> Kind {
         match self {
-            TeamLogCmd::Append(_) => Kind::TeamLogAppend,
+            TeamLogCmd::Append(change) => match change.by {
+                AddsAs::Member => Kind::TeamLogAppend,
+                AddsAs::Invited { .. } | AddsAs::First { .. } => Kind::TeamLogJoin,
+                AddsAs::Recovering => Kind::TeamLogRecover,
+            },
             TeamLogCmd::DeviceRemove(_) => Kind::DeviceRemove,
         }
     }
@@ -409,23 +413,29 @@ fn signed_by_whom_it_says(by: &AddsAs, sent: &[Sent]) -> Result<bool, NotAdded> 
 enum Stands {
     /// It is the next one.
     Next,
-    /// It was taken before, and this is its last entry.
-    Already(EntryRow),
+    /// It was taken before, and these are the values of its last entry.
+    Already(EntryAdded),
 }
 
+/// Whether the change is the next one. When it is not, somebody without a credential hears where the log ends only when the change shows that he
+/// belongs to the account ([`door::belongs_to_it`]): he may name any account that he likes.
 fn place(
-    view: &impl RegistryRead,
+    view: &(impl RegistryRead + ?Sized),
+    checks: &Checks<'_>,
     change: &Append,
     sent: &[Sent],
     end: Option<&EntryRow>,
-) -> Result<Stands, Stop> {
-    let first = &sent.first().ok_or(NotAdded::NoEntry)?.raw;
+    now: LeaderTime,
+) -> Result<Result<Stands, NotAdded>, StoreError> {
+    let Some(first) = sent.first().map(|one| &one.raw) else {
+        return Ok(Err(NotAdded::NoEntry));
+    };
     let (next, before) = match end {
         Some(end) => (end.key.seq.next(), end.hash),
         None => (Some(ChainSeq::MIN), Hash48::from_bytes([0; 48])),
     };
     if next == Some(first.seq) && first.prev == before {
-        return Ok(Stands::Next);
+        return Ok(Ok(Stands::Next));
     }
     let mut last = None;
     for one in sent {
@@ -440,18 +450,24 @@ fn place(
             break;
         }
     }
-    match (last, end) {
-        (Some(last), _) => Ok(Stands::Already(last)),
-        (None, None) => Err(NotAdded::NotBegun.into()),
-        (None, Some(end)) => Err(NotAdded::NotNewest {
-            seq: end.key.seq,
-            hash: end.hash,
+    Ok(match (last, end) {
+        (Some(last), _) => Ok(Stands::Already(EntryAdded {
+            seq: last.key.seq,
+            hash: last.hash,
+            time: last.time,
+            again: Again::Already,
+        })),
+        (None, None) => Err(NotAdded::NotBegun),
+        (None, Some(end)) => {
+            door::belongs_to_it(view, checks, change, sent, now)?.and(Err(NotAdded::NotNewest {
+                seq: end.key.seq,
+                hash: end.hash,
+            }))
         }
-        .into()),
-    }
+    })
 }
 
-/// The state of the team before the change. An account without an entry has nobody in it, and its first entry names the newest restore too.
+/// The state of the team before the change. An account without an entry has nobody in it.
 fn begin(
     view: &impl RegistryRead,
     entry: &Entry<'_>,
@@ -464,11 +480,7 @@ fn begin(
             let state = state::team_at(view, entry.checks.teams, mark)?;
             Ok(TeamState::clone(&state))
         }
-        (None, None) => {
-            let mut state = TeamState::empty(*account);
-            Floors::read(view)?.raise_to_the_newest(&mut state)?;
-            Ok(state)
-        }
+        (None, None) => state::before_the_first(view, account),
         (Some(_), None) | (None, Some(_)) => {
             Err(StoreError::Corrupt("a team log without its mark"))
         }
@@ -520,13 +532,9 @@ fn append(
 
     // A device that sends again because the answer got lost hears that it stands there, also when the account takes no change any more.
     let end = view.log_end(&account, &LogOf::Team)?;
-    if let Stands::Already(last) = place(view, change, &sent, end.as_ref())? {
-        return Ok(Applied::nothing(TeamLogReply::Added(EntryAdded {
-            seq: last.key.seq,
-            hash: last.hash,
-            time: last.time,
-            again: Again::Already,
-        })));
+    match place(view, entry.checks, change, &sent, end.as_ref(), now)?? {
+        Stands::Next => {}
+        Stands::Already(added) => return Ok(Applied::nothing(TeamLogReply::Added(added))),
     }
     for one in &sent {
         account_takes(view, &account, needs_of(&one.raw.op), now)?;

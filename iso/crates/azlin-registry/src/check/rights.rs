@@ -24,7 +24,7 @@
 //! | `OwnUpload` | somebody known; the server's list of uploads decides the rest |
 //! | `OtherNode` | whoever showed the key of a server over the connection |
 //! | `Service` | whoever brings a paper of the payments service or the operator: its signature is checked in the order |
-//! | `Joining` | whoever names an invitation into an account, one to open an account, or an account that somebody has paid for |
+//! | `Joining` | whoever names an invitation into an account, one to open an account, or an account that somebody has paid for; everybody, where the map says that accounts are free |
 //! | `Recovering` | whoever came back with a printed code or two contacts, for ten minutes |
 //!
 //! Two lists of a space are read by the owners and admins of its account too, also when they are not
@@ -37,8 +37,10 @@
 
 pub mod shares;
 
+use std::cell::Cell;
 use std::sync::Arc;
 
+use azlin_cluster_map::map::SignUp;
 use azlin_contract::native::Right;
 use azlin_contract::BucketOp;
 use azlin_creds::{AppPerms, Scope, ScopedOp, Scopes};
@@ -54,8 +56,9 @@ use super::asked::{About, Asker, Known, May, Places, Reach, Whether, Yes};
 use super::{account, rows, NoRow};
 use crate::dispatch::team_log::{team_now, NoTeam, TeamStates};
 use crate::entries::{EntryKey, LogOf};
+use crate::erase_rows::{kept, open_to, OpenTo, Owner};
 use crate::error::StoreError;
-use crate::rows::{DeviceState, MemberState, RevocationSubject};
+use crate::rows::{DeviceState, MemberState};
 use crate::space_rows::{SpaceFact, SpacePart, SpaceRowKey};
 use crate::store::RegistryRead;
 
@@ -76,6 +79,7 @@ pub fn may<R: RegistryRead + ?Sized>(
         view: &view,
         teams,
         now,
+        open: Cell::new(None),
     };
     match look.answer(whether) {
         Ok(yes) => Ok(May::Yes(yes)),
@@ -112,12 +116,21 @@ impl From<NoRow> for No {
 enum With<'a> {
     /// The one of a device.
     Device,
-    /// The one of an app, which names what it reaches.
-    App(&'a Scopes),
+    /// The one of an app.
+    App(AppReach<'a>),
     /// The one of a link, which names the link.
     Link(&'a Scopes),
     /// The one of somebody who comes back without a device.
     ComingBack,
+}
+
+/// How far the credential of an app reaches. Its grants have to allow the thing in either case.
+#[derive(Clone, Copy)]
+enum AppReach<'a> {
+    /// As far as the grants say at this moment. A mail server that is let into one more space uses it at once.
+    Grants,
+    /// Only into the spaces that these name, and there no further than they say.
+    Named(&'a Scopes),
 }
 
 fn with(known: &Known) -> Result<With<'_>, No> {
@@ -130,15 +143,18 @@ fn with(known: &Known) -> Result<With<'_>, No> {
     if scopes.allows(&ScopedOp::Recovering) {
         return Ok(With::ComingBack);
     }
+    if scopes.allows(&ScopedOp::AppItself) {
+        return Ok(With::App(AppReach::Grants));
+    }
     let of_an_app = |scope: &Scope| match scope {
-        Scope::App(_) => true,
+        Scope::App(_) | Scope::AppItself => true,
         Scope::LinkRead { .. }
         | Scope::RequestUpload { .. }
         | Scope::LogAppend { .. }
         | Scope::Recovering => false,
     };
     if scopes.as_slice().iter().any(of_an_app) {
-        Ok(With::App(scopes))
+        Ok(With::App(AppReach::Named(scopes)))
     } else {
         Ok(With::Link(scopes))
     }
@@ -228,6 +244,9 @@ struct Look<'a> {
     view: &'a dyn RegistryRead,
     teams: &'a dyn TeamStates,
     now: LeaderTime,
+    /// What was read last about an erased account. The space mostly belongs to the account of whoever
+    /// asks, and then the same three rows are not read twice.
+    open: Cell<Option<(AccountId, OpenTo)>>,
 }
 
 impl Look<'_> {
@@ -355,6 +374,18 @@ impl Look<'_> {
         }
     }
 
+    /// What of an account is still open to people, when somebody has deleted it.
+    fn open_to(&self, account: AccountId) -> Result<OpenTo, No> {
+        if let Some((of, open)) = self.open.get() {
+            if of == account {
+                return Ok(open);
+            }
+        }
+        let open = open_to(&self.view, account)?;
+        self.open.set(Some((account, open)));
+        Ok(open)
+    }
+
     // ---- who asks ----
 
     /// Whether the credential still counts. Its signatures were checked when the connection began;
@@ -365,6 +396,12 @@ impl Look<'_> {
             return Err(No::Is(May::Expired));
         }
         let with = with(known)?;
+        match self.open_to(who.account)? {
+            // Whose account has spaces that stay, still reads them.
+            OpenTo::All | OpenTo::KeptSpaces => {}
+            // The answer to `session_refresh` says that the account is gone.
+            OpenTo::Nobody => return Err(No::Is(May::Expired)),
+        }
         // First how far this server has read. Without that, somebody who was let in a second ago
         // would hear "there is no such person".
         let team = self.team(&who.account)?.ok_or(No::Is(May::Behind))?;
@@ -384,10 +421,6 @@ impl Look<'_> {
         }
 
         let revoked = |what| Err(No::Is(May::Revoked(what)));
-        let one = RevocationSubject::CredentialNonce(known.nonce);
-        if self.view.revocation(&one)?.is_some() {
-            return revoked(WhatRevoked::Credential);
-        }
         if let With::Link(_) = with {
             // Whether a link stays when somebody leaves is decided about the link. So here counts
             // its row, and not the person who made it.
@@ -425,6 +458,11 @@ impl Look<'_> {
                     // far, or its clock is behind.
                     DeviceState::Pending => return Err(No::Is(May::Behind)),
                 }
+            }
+            // The answer with this credential never came to the device, and it has asked again since. So
+            // whoever has it took it from somewhere else.
+            if row.is_lost(&known.nonce) {
+                return Err(No::Is(May::Expired));
             }
         }
         match (row.kind, &with, &row.app) {
@@ -531,11 +569,29 @@ impl Look<'_> {
         self.by_grants(caller, &row, needs)
     }
 
+    /// Whether somebody still reads in a space of this account. Its rows go away while the account is
+    /// erased, so this is asked before they are read.
+    ///
+    /// Example: Anna has deleted her account, and a court wants her to keep "contracts". Bob can still
+    /// read there. Everything else of hers sounds to him as if it had never been.
+    fn is_open(&self, account: AccountId, space: SpaceId) -> Result<bool, No> {
+        Ok(match self.open_to(account)? {
+            OpenTo::All => true,
+            OpenTo::KeptSpaces => kept(&self.view, account, space)?.is_some(),
+            OpenTo::Nobody => false,
+        })
+    }
+
     /// The space as it is now. `None`: nobody has made one with this number.
     fn space(&self, space: SpaceId) -> Result<Option<SpaceRow>, No> {
-        let Some(owner) = self.view.space_owner(&space)? else {
+        let owner = self.view.space_owner(&space)?;
+        // One of an erased account is no space any more.
+        let Some(owner) = owner.and_then(Owner::account) else {
             return Ok(None);
         };
+        if !self.is_open(owner, space)? {
+            return Err(No::Is(May::Never));
+        }
         let key = SpaceRowKey::Of(space, SpacePart::Now);
         let row = self.view.space_row(&owner, &key)?;
         match row.map(|row| row.fact) {
@@ -574,8 +630,9 @@ impl Look<'_> {
             return Err(No::Is(if ended { May::Ended } else { May::Never }));
         }
         let reaches = match &caller.with {
-            With::Device => true,
-            With::App(scopes) => needs.within(scopes, space.space),
+            With::App(AppReach::Named(scopes)) => needs.within(scopes, space.space),
+            // the grants were looked up above
+            With::Device | With::App(AppReach::Grants) => true,
             With::Link(_) | With::ComingBack => false,
         };
         if needs.met_by(caps) && reaches {
@@ -646,8 +703,9 @@ impl Look<'_> {
         }
         let reaches = match &caller.with {
             With::Device => true,
-            With::App(scopes) => Needs::Anything.within(scopes, space),
-            With::Link(_) | With::ComingBack => false,
+            With::App(AppReach::Named(scopes)) => Needs::Anything.within(scopes, space),
+            // a space that is not there yet has no grant, so an app that lives by its grants begins none
+            With::App(AppReach::Grants) | With::Link(_) | With::ComingBack => false,
         };
         if !reaches {
             return Err(No::Is(May::Smaller));
@@ -691,8 +749,9 @@ impl Look<'_> {
             About::Invitation { account, member } => self.invited(account, member),
             // Without this question every number that somebody draws would open the door.
             About::NewAccount { account, voucher } => {
+                self.takes_somebody_in(account)?;
                 let paid = self.view.account(account)?.is_some();
-                if !paid && !self.invited_to_open(account, voucher.as_ref())? {
+                if !paid && !self.invited_to_open(voucher.as_ref())? && !self.is_free()? {
                     return Err(No::Is(May::Never));
                 }
                 Ok(Yes {
@@ -715,23 +774,33 @@ impl Look<'_> {
         }
     }
 
-    /// Whether the operator has invited somebody to open an account, and nobody has done it yet.
-    /// The order looks at the paper itself again: here it only has to be there.
-    fn invited_to_open(&self, account: &AccountId, voucher: Option<&Hash48>) -> Result<bool, No> {
-        let Some(hash) = voucher else {
-            return Ok(false);
-        };
-        let Some(invitation) = self.view.invitation(hash)? else {
-            return Ok(false);
-        };
-        let free = match invitation.used_by {
-            None => true,
-            Some(by) => by == *account,
-        };
-        Ok(free && DayStart::of(self.now) < invitation.over_from)
+    /// Whether everybody who asks gets an account. The map says so, with the signature of the operator.
+    fn is_free(&self) -> Result<bool, No> {
+        Ok(match self.view.taken_map()?.map(|taken| taken.sign_up) {
+            Some(SignUp::Free(_)) => true,
+            Some(SignUp::Paid | SignUp::Invited) | None => false,
+        })
+    }
+
+    /// Whether the operator has given out this secret. One that was used or is over counts here too: only whoever has the link knows
+    /// it, and the order tells him which of the two it is. It takes neither of them.
+    fn invited_to_open(&self, voucher: Option<&Hash48>) -> Result<bool, No> {
+        Ok(match voucher {
+            Some(hash) => self.view.invitation(hash)?.is_some(),
+            None => false,
+        })
+    }
+
+    /// An account that is erased takes nobody in, not even when somebody pays for it again.
+    fn takes_somebody_in(&self, account: &AccountId) -> Result<(), No> {
+        match self.open_to(*account)? {
+            OpenTo::All => Ok(()),
+            OpenTo::KeptSpaces | OpenTo::Nobody => Err(No::Is(May::Never)),
+        }
     }
 
     fn invited(&self, account: &AccountId, member: &MemberId) -> Result<Yes, No> {
+        self.takes_somebody_in(account)?;
         let row = rows::member(&self.view, account, member)?;
         let team = self.team(account)?.ok_or(No::Is(May::Never))?;
         let in_the_log = team.member(member).ok_or(No::Is(May::Never))?;

@@ -14,6 +14,7 @@ macro_rules! say {
 }
 
 pub mod abroad;
+pub mod account_invite;
 pub mod acme;
 pub mod alerts;
 pub mod api;
@@ -85,8 +86,10 @@ pub mod operation;
 pub mod operator_card;
 pub mod out;
 pub mod overflow;
+pub mod pay_deliver;
 pub mod pay_preflight;
 pub mod payments;
+pub mod payments_key;
 pub mod paysetup;
 pub mod prices;
 pub mod prices_charts;
@@ -357,6 +360,11 @@ pub enum Cmd {
         #[command(subcommand)]
         cmd: DiskCmd,
     },
+    /// The accounts of the storage.
+    Account {
+        #[command(subcommand)]
+        cmd: AccountCmd,
+    },
     /// The cluster map: show, plan (the dry run), apply (sign and publish), progress, the rule,
     /// datacenters, the operator's map key.
     Map {
@@ -460,6 +468,11 @@ pub enum Cmd {
     Reports {
         #[command(subcommand)]
         cmd: Option<ReportsCmd>,
+    },
+    /// What was paid for, from the payments site to the storage.
+    Pay {
+        #[command(subcommand)]
+        cmd: PayCmd,
     },
     /// Chargebacks, SEPA returns and refunds (§18.10): accept a loss, stop a mandate; never a drive.
     Payments {
@@ -1923,6 +1936,38 @@ pub enum GoliveCmd {
 }
 
 #[derive(Subcommand, Debug)]
+pub enum AccountCmd {
+    /// A plan for somebody who has no account yet: a link that opens one account. A new cluster takes nobody without it.
+    Invite(account_invite::InviteArgs),
+}
+
+#[derive(Subcommand, Debug)]
+pub enum PayCmd {
+    /// One run: reads what the payment companies sent, and brings the storage what was paid for. A timer starts it every minute.
+    Deliver {
+        /// The payments site, e.g. https://pay.example
+        #[arg(long)]
+        site: String,
+        /// The azlin:// line of the storage (`azctl map address` shows it).
+        #[arg(long)]
+        storage: String,
+        /// The file with the key that the site takes this command with.
+        #[arg(long)]
+        key_file: std::path::PathBuf,
+        /// Where this computer keeps the list of the servers between two runs.
+        #[arg(long)]
+        folder: std::path::PathBuf,
+    },
+    /// After the payments key was stolen and the site has a new one: every account gets a new entitlement.
+    SignAgain {
+        #[arg(long)]
+        site: String,
+        #[arg(long)]
+        key_file: std::path::PathBuf,
+    },
+}
+
+#[derive(Subcommand, Debug)]
 pub enum PaymentsCmd {
     /// The reversals of the last days (open ones first) with their checkout; `--all` every kind.
     List {
@@ -2891,20 +2936,15 @@ pub enum MapCmd {
         #[arg(long, default_value = map::DEFAULT_CLUSTER)]
         cluster: String,
     },
-    /// Name the key that the first server made for the metadata group. It certifies the keys that sign in every device.
+    /// The key that the first server made for the metadata group. It certifies the keys that sign in every device.
     GroupKey {
-        /// The server whose key counts (default: the first one that has made one).
-        #[arg(long)]
-        server: Option<u32>,
-        #[arg(long, default_value = map::DEFAULT_CLUSTER)]
-        cluster: String,
+        #[command(subcommand)]
+        cmd: map::GroupKeyCmd,
     },
-    /// Name the key that signs what somebody has paid for: base64, on one line of a file.
+    /// The key that signs what somebody has paid for.
     PaymentsKey {
-        #[arg(long)]
-        file: std::path::PathBuf,
-        #[arg(long, default_value = map::DEFAULT_CLUSTER)]
-        cluster: String,
+        #[command(subcommand)]
+        cmd: map::PaymentsKeyCmd,
     },
     /// Set how many servers vote in the metadata group: 1, 3 or 5. Three vote by themselves as soon as three servers may; five
     /// only by this command.
@@ -3976,7 +4016,7 @@ pub enum TestCmd {
     },
     /// Real storage servers and the real client, each in a process of its own: what the client was told is
     /// there after a server was killed, also with a second one before the repair, and a wrong key gets nothing.
-    #[cfg(feature = "dev")]
+    #[cfg(all(feature = "dev", feature = "native-test"))]
     Native {
         /// Only this test (it may be given more than once); without it all of them.
         #[arg(long, value_enum)]
@@ -4004,7 +4044,7 @@ pub enum TestCmd {
         folder: std::path::PathBuf,
     },
     /// One client of `azctl test native`. That test starts it.
-    #[cfg(feature = "dev")]
+    #[cfg(all(feature = "dev", feature = "native-test"))]
     NativeDevice {
         /// The file with what this client does.
         #[arg(long)]
@@ -6266,7 +6306,7 @@ async fn run(
                 }
                 return Ok(testing::summary(&suites));
             }
-            #[cfg(feature = "dev")]
+            #[cfg(all(feature = "dev", feature = "native-test"))]
             TestCmd::Native {
                 only,
                 rounds,
@@ -6290,7 +6330,7 @@ async fn run(
                 let suite = testing::native_e2e::run(&args).await?;
                 return Ok(testing::summary(&[suite]));
             }
-            #[cfg(feature = "dev")]
+            #[cfg(all(feature = "dev", feature = "native-test"))]
             TestCmd::NativeDevice { orders } => {
                 return testing::native_e2e::device::run(&orders).await;
             }
@@ -8506,13 +8546,31 @@ async fn run(
                         |_| format!("draft sign-up: {}\n", map::sign_up_words(&d.map.sign_up)),
                     )?;
                 }
-                MapCmd::GroupKey { server, cluster } => {
+                MapCmd::GroupKey {
+                    cmd: map::GroupKeyCmd::Set { server, cluster },
+                } => {
                     let named = map::group_key(&ctl, &e, &cluster, server).await?;
                     out::emit(&named, ToString::to_string)?;
                 }
-                MapCmd::PaymentsKey { file, cluster } => {
-                    let named = map::payments_key(&ctl, &e, &cluster, &file).await?;
+                MapCmd::GroupKey {
+                    cmd: map::GroupKeyCmd::Revoke { ended },
+                } => {
+                    let role = azlin_keycert::Role::Group;
+                    let a = map::revoke_key(&ctl, &e, role, &ended, yes).await?;
+                    out::emit(&a, |a| action_text(a, map::revoke_text))?;
+                }
+                MapCmd::PaymentsKey {
+                    cmd: map::PaymentsKeyCmd::Set { file, cluster },
+                } => {
+                    let named = map::payments_key(&ctl, &e, &cluster, file.as_deref()).await?;
                     out::emit(&named, ToString::to_string)?;
+                }
+                MapCmd::PaymentsKey {
+                    cmd: map::PaymentsKeyCmd::Revoke { ended },
+                } => {
+                    let role = azlin_keycert::Role::Payments;
+                    let a = map::revoke_key(&ctl, &e, role, &ended, yes).await?;
+                    out::emit(&a, |a| action_text(a, map::revoke_text))?;
                 }
                 MapCmd::Voters {
                     count,
@@ -9330,6 +9388,41 @@ async fn run(
                 let http = acme::LiveHttp(http::client(std::time::Duration::from_secs(30))?);
                 let d = pay_preflight::doc(&cfg, &e, &http).await?;
                 out::emit(&d, pay_preflight::text)?;
+            }
+        },
+        Cmd::Account { cmd } => {
+            let e = env_of(&cfg, &env)?;
+            let ctl = ctl_for(&cfg, &e).await?;
+            match cmd {
+                AccountCmd::Invite(args) => {
+                    let invited = account_invite::invite(&ctl, &e, &args).await?;
+                    out::emit(&invited, account_invite::text)?;
+                }
+            }
+        }
+        // no environment and no control database: a computer that has neither runs this
+        Cmd::Pay { cmd } => match cmd {
+            PayCmd::Deliver {
+                site,
+                storage,
+                key_file,
+                folder,
+            } => {
+                let between = pay_deliver::Between {
+                    site,
+                    storage,
+                    key_file,
+                    folder,
+                };
+                let round = pay_deliver::deliver(&between).await?;
+                out::emit(&round, |round| format!("{}\n", pay_deliver::text(round)))?;
+                return Ok(finding(round.is_whole()));
+            }
+            PayCmd::SignAgain { site, key_file } => {
+                let accounts = pay_deliver::all_again(&site, &key_file).await?;
+                out::emit(&serde_json::json!({ "accounts": accounts }), |_| {
+                    format!("{accounts} accounts get a new entitlement; `azctl pay deliver` brings them\n")
+                })?;
             }
         },
         Cmd::Payments { cmd } => {

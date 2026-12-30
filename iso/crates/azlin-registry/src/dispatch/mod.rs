@@ -51,6 +51,7 @@ pub mod watch;
 use std::borrow::Cow;
 
 use azlin_contract::BucketOp;
+use azlin_erasure::Standing;
 use azlin_regbase::{AccountId, LeaderTime, SignerId};
 use azlin_seams::SignatureVerifier;
 use azlin_teamlog::PasskeyParty;
@@ -68,6 +69,8 @@ use crate::account::{
 };
 use crate::apply::{Applied, ApplyCtx, Code, Refusal};
 use crate::check::{rows, takes, AccountSays, NoRow, Which};
+use crate::erase;
+use crate::erase_rows::standing_of;
 use crate::error::{ApplyError, Invariant, StoreError};
 use crate::events::from_changes::from_changes;
 use crate::events::{DerivedEvent, Effect};
@@ -286,6 +289,29 @@ fn is_active(view: &impl RegistryRead, ctx: &ApplyCtx, key: &SignerId) -> Result
     }))
 }
 
+/// Whether the account of an order still takes it when somebody has deleted the account.
+///
+/// Example: Anna has deleted hers last year, and somebody brings the paper once more that says what she had
+/// paid for. Without this question the paper would make the account again.
+fn still_takes(view: &impl RegistryRead, command: &Command) -> Result<bool, StoreError> {
+    // A refresh asks this itself, and only behind the signature: a stranger does not hear what has become of an
+    // account. The other one is the work itself, and it can come once more when the account is gone already.
+    if matches!(command, Command::Refresh(_) | Command::Erase(_)) {
+        return Ok(true);
+    }
+    let Some(account) = command.account() else {
+        return Ok(true);
+    };
+    Ok(match standing_of(view, account)? {
+        Standing::NotErased => true,
+        // A space with a hold on it stays until somebody ends the hold.
+        Standing::Erasing => command.kind() == Kind::HoldSet,
+        // The registry was restored from a backup that is older than the deletion. The account is closed until
+        // the operator has said it again, and that order names no account here.
+        Standing::SetAside | Standing::Gone => false,
+    })
+}
+
 /// Applies one order, whoever sent it: its changes, its events and its answer. Nobody outside of this
 /// crate calls it, because who sent an order has to be asked first: [`apply_batch`] does.
 ///
@@ -297,6 +323,10 @@ pub(crate) fn apply(
     command: &Command,
 ) -> Result<Applied<Answer>, ApplyError> {
     let ctx = &entry.ctx;
+    if !still_takes(view, command)? {
+        let stopped = Answer::Stopped(Stopped::NoSuchAccount);
+        return Ok(Applied::nothing(stopped));
+    }
     match command {
         Command::Refresh(Refresh { cmd, signs_with }) => {
             if !is_active(view, ctx, signs_with)? {
@@ -332,6 +362,9 @@ pub(crate) fn apply(
         Command::GroupKey(cmd) => Ok(apply_key(view, ctx, cmd)?.map(Answer::GroupKey)),
         Command::Tick(cmd) => Ok(tick::tick(view, entry, cmd)?.map(Answer::Tick)),
         Command::Map(cmd) => Ok(map::apply_map(view, ctx, cmd)?.map(Answer::Map)),
+        Command::Erase(cmd) => {
+            Ok(erase::apply(view, entry.checks.teams, ctx, cmd)?.map(Answer::Erase))
+        }
     }
 }
 

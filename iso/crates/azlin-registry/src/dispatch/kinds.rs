@@ -137,7 +137,7 @@ kinds! {
     /// The version of a folder that it shows.
     LinkRepoint = 71, "link_repoint", Sender::People(Right::Change, Touches::OneSpace);
     /// Its end.
-    LinkRevoke = 66, "link_revoke", Sender::People(Right::Manage, Touches::WhatItLooksUp);
+    LinkRevoke = 66, "link_revoke", Sender::People(Right::Own, Touches::WhatItLooksUp);
     // 67 was a password at a link. The leader counts the wrong ones in its memory.
     /// A file for a file request: its files and bytes are counted.
     RequestUpload = 68, "request_upload", Sender::People(Right::Drop, Touches::OneSpace);
@@ -161,4 +161,6 @@ kinds! {
     Tick = 97, "tick", Sender::Cluster(Job::Tick);
     /// A signed map: its keys and the servers that vote.
     Map = 98, "map", Sender::Cluster(Job::Map);
+    /// One step of the deletion of an account.
+    AccountErase = 99, "account_erase", Sender::Cluster(Job::Tick);
 }

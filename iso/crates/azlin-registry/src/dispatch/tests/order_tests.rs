@@ -3,12 +3,19 @@
 use std::cell::Cell;
 
 use azlin_contract::ReadOnlyWhy;
-use azlin_regbase::AccountId;
+use azlin_erasure::{Erased, Went};
+use azlin_regbase::{AccountId, DayStart, SignedBytes};
+use azlin_teamlog::EntitlementVersion;
 
 use super::support::{credential_key, entry, gets_a_key, refresh};
+use crate::account::EntitlementPut;
 use crate::apply::{refusal_defects, Applied, Refusal};
 use crate::check::AccountSays;
-use crate::dispatch::{apply, order, AccountNeeds, Answer, Entry, Kind, Order, Reply, Stopped};
+use crate::dispatch::{
+    apply, order, AccountNeeds, Answer, Command, Entry, Kind, Order, Reply, Stopped,
+};
+use crate::erase::{EraseCmd, EraseReply};
+use crate::erase_rows::EraseRow;
 use crate::error::{ApplyError, Invariant, StoreError};
 use crate::keys::KeyOutcome;
 use crate::rows::{AccountState, Holds, KeyState};
@@ -141,6 +148,36 @@ fn an_account_that_is_not_there_takes_no_order() {
     for needs in [AccountNeeds::Writes, AccountNeeds::Open] {
         assert_eq!(send(&fx.reg, &fx, nobody, needs), (Ok(missing.clone()), 0));
     }
+}
+
+/// Somebody brings a paper of the payments service once more, for an account that was erased last year. It must
+/// not make the account again.
+#[test]
+fn an_erased_account_takes_no_order() {
+    let mut fx = Fixture::personal();
+    let paper = Command::Entitlement(EntitlementPut {
+        account: fx.account,
+        signed: SignedBytes::new(vec![1; 90]).expect("a paper"),
+    });
+    let gone = Applied::nothing(Answer::Stopped(Stopped::NoSuchAccount));
+    let before = apply(&fx.reg, &entry(&fx, 10), &paper).expect("the store answers");
+    assert_ne!(before, gone);
+    fx.reg.seed(&[Change::PutEraseRow(EraseRow::Line(Erased {
+        account: fx.account,
+        paper: EntitlementVersion(7),
+        day: DayStart::of(entry(&fx, 10).ctx.now),
+    }))]);
+    let after = apply(&fx.reg, &entry(&fx, 10), &paper);
+    assert_eq!(after, Ok(gone));
+    // the work itself goes on, also when it comes once more
+    let step = Command::Erase(EraseCmd::GoOn {
+        account: fx.account,
+    });
+    let step = apply(&fx.reg, &entry(&fx, 10), &step).expect("the store answers");
+    assert_eq!(
+        step.reply,
+        Answer::Erase(EraseReply::Went(Went::NotUnderWay))
+    );
 }
 
 #[test]

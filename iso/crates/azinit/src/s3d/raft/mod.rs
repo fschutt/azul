@@ -15,6 +15,7 @@
 )]
 
 mod batch;
+pub mod clock;
 pub mod group;
 pub mod network;
 pub mod stops;
@@ -35,6 +36,8 @@ use openraft::raft::{AppendEntriesRequest, AppendEntriesResponse};
 use openraft::{BasicNode, ChangeMembers, Config, Raft, RaftMetrics};
 use serde::{Deserialize, Serialize};
 
+use self::clock::gate::{deletes, Deletes};
+use self::clock::TimeKeeper;
 pub use self::group::{Group, OwnCopy};
 use super::meta::{LogStore, StateMachine};
 
@@ -169,7 +172,7 @@ pub struct RaftNode {
     /// What a new core starts from: the same log and state machine.
     id: u64,
     config: Arc<Config>,
-    net: network::Factory,
+    net: network::Links,
     log: LogStore,
     sm: StateMachine,
     /// Set by [`RaftNode::shutdown`]: a core that stops then stays stopped.
@@ -196,6 +199,8 @@ pub struct RaftNode {
     queue: batch::Queue,
     /// Whoever logs holds it until the entries are applied, so that the next ones are tried on what these left.
     turn: tokio::sync::Mutex<()>,
+    /// Whether this server knows what time it is ([`RaftNode::time`]).
+    time: Arc<TimeKeeper>,
 }
 
 /// How long a proposal waits for its entry to commit and apply: a leader cut off from its
@@ -827,6 +832,8 @@ impl RaftNode {
         }
     }
 
+    /// Starts the node `id`. Until [`RaftNode::time`] was told whom to ask, this server does not know what time it is, and logs no entry
+    /// that deletes by it.
     pub async fn start(
         id: u64,
         config: Config,
@@ -834,7 +841,24 @@ impl RaftNode {
         log: LogStore,
         sm: StateMachine,
     ) -> Result<Arc<RaftNode>, String> {
+        let time = TimeKeeper::of_this_server(id);
+        RaftNode::start_with(id, config, net, log, sm, time).await
+    }
+
+    /// [`RaftNode::start`] with the clocks of a test.
+    async fn start_with(
+        id: u64,
+        config: Config,
+        net: network::Factory,
+        log: LogStore,
+        sm: StateMachine,
+        time: Arc<TimeKeeper>,
+    ) -> Result<Arc<RaftNode>, String> {
         let config = Arc::new(config.validate().map_err(|e| e.to_string())?);
+        let net = network::Links {
+            factory: net,
+            time: time.clone(),
+        };
         // the fast (test) timings restart fast too
         let first = if config.heartbeat_interval < 500 {
             Duration::from_millis(100)
@@ -870,7 +894,7 @@ impl RaftNode {
         };
         let queue = batch::Queue::new().map_err(|e| e.to_string())?;
         let words = Words::load(&log);
-        let asker = std::sync::RwLock::new(ping_asker(net.client.clone()));
+        let asker = std::sync::RwLock::new(ping_asker(net.factory.client.clone()));
         let node = Arc::new(RaftNode {
             raft: std::sync::RwLock::new(raft),
             last_start_error: std::sync::Mutex::new(start_error),
@@ -885,6 +909,7 @@ impl RaftNode {
             heard: std::sync::Mutex::default(),
             queue,
             turn: tokio::sync::Mutex::new(()),
+            time,
             words,
             asker,
             no_votes_until,
@@ -909,6 +934,12 @@ impl RaftNode {
     /// runs (a start that failed): then the node answers as one whose core stopped.
     pub fn handle(&self) -> Option<Raft<TypeConfig>> {
         self.raft.read().unwrap_or_else(|p| p.into_inner()).clone()
+    }
+
+    /// What this server knows about the time. [`TimeKeeper::begin`] says whom it asks; [`TimeKeeper::now`] is asked before this server
+    /// deletes something of its own by its clock.
+    pub fn time(&self) -> &Arc<TimeKeeper> {
+        &self.time
     }
 
     /// A readiness `reason` with why no core runs, where none does: the operator reads it in
@@ -1074,6 +1105,7 @@ impl RaftNode {
         }
         self.full_told.store(false, Ordering::Relaxed);
         self.gate(&req).await.map_err(ProposeError::NotProposed)?;
+        self.time_gate(&req).await?;
         match batch::way_of(&req)? {
             batch::Way::Together(place) => self.queue.write(req, place, PROPOSE_WAIT).await,
             batch::Way::Alone => {
@@ -1081,6 +1113,42 @@ impl RaftNode {
                 let answer = answers.into_iter().flatten().next();
                 answer.unwrap_or_else(|| Err(batch::no_answer()))
             }
+        }
+    }
+
+    /// An entry that deletes many things because time went by waits until the time is certain: the clock of this server, those of most
+    /// voters and the date in the entry have to fit what the signed time servers say. Every other entry passes.
+    ///
+    /// All entries come through here, so there is no way past it. Example: the leader's clock was set to next year. The tick that ends
+    /// kept versions hears "not logged", and the versions stay. An upload in the same second is logged.
+    #[allow(clippy::result_large_err)] // openraft's error types, as they come
+    async fn time_gate(&self, req: &RaftRequest) -> Result<(), ProposeError> {
+        let (kind, up_to) = match deletes(req) {
+            Deletes::NotByTime => return Ok(()),
+            Deletes::ByTime { kind, up_to } => (kind, up_to),
+        };
+        let Some(raft) = self.handle() else {
+            return Err(ProposeError::NotProposed(NO_CORE.into()));
+        };
+        // the watch's guard is let go at the end of the block
+        let (leader, voters) = {
+            let metrics = raft.metrics();
+            let metrics = metrics.borrow();
+            let membership = metrics.membership_config.membership();
+            (
+                metrics.current_leader,
+                membership.get_joint_config().clone(),
+            )
+        };
+        // only the leader hears the clocks of the others
+        if leader != Some(self.id) {
+            return Err(ProposeError::NotLeader(leader));
+        }
+        match self.time.permit(kind, &voters, up_to).await {
+            Ok(_) => Ok(()),
+            Err(why) => Err(ProposeError::NotProposed(format!(
+                "it deletes what is older than a date, and the time is not certain, so it waits: {why}"
+            ))),
         }
     }
 
@@ -1697,10 +1765,12 @@ impl RaftNode {
     /// A new leader does not know that until an entry of its own term counts. Example: all servers lose power. Entry 950
     /// was saved, and the disks of all of them say "900 counts" when they start again. Until then the new leader says 900,
     /// and that is not kept.
+    ///
+    /// The answer also says what the clock of this server shows ([`clock::ClockWord`]).
     pub async fn append(
         &self,
         req: AppendEntriesRequest<TypeConfig>,
-    ) -> Result<AppendEntriesResponse<u64>, Box<RaftError<u64>>> {
+    ) -> Result<network::Appended, Box<RaftError<u64>>> {
         let Some(raft) = self.handle() else {
             return Err(Box::new(RaftError::Fatal(openraft::error::Fatal::Stopped)));
         };
@@ -1719,7 +1789,10 @@ impl RaftNode {
             // a leader of an earlier term: what it says does not count any more
             AppendEntriesResponse::HigherVote(_) => {}
         }
-        Ok(answer)
+        Ok(network::Appended {
+            raft: answer,
+            clock: self.time.word(),
+        })
     }
 
     /// How far this server's copy of the metadata is.

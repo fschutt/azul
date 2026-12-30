@@ -5,7 +5,8 @@ use azlin_regbase::AccountKind;
 use azlin_seams::KeyId;
 use azlin_space_log::{EntryNumber, UpTo};
 use azlin_spaces::{GrantRole, Grantee, HistoryDays, HistoryMode, Keep, SpaceKind, SpaceOp};
-use azlin_wire::verbs::{WrapKind, WrappedKey};
+use azlin_wire::refuse::{Conflict, Lost};
+use azlin_wire::verbs::{KeyOf, WrapKind, WrapPlace, WrappedKey};
 
 use super::bed::*;
 use super::fetch::NoRight;
@@ -49,14 +50,6 @@ fn one_of_each(bed: &Bed) -> Vec<(SpaceOp, Vec<WrappedKey>)> {
         ),
         (revoke(person(BOB)), Vec::new()),
     ]
-}
-
-fn sent(entry: SentEntry, keys: Vec<WrappedKey>) -> Sent {
-    Sent {
-        account: account(),
-        space: SPACE,
-        change: change(entry, keys),
-    }
 }
 
 /// Bob and Carol are taken out while nothing else about the keys is as it should be: the space has had one key or several, and nobody can make a
@@ -133,7 +126,7 @@ fn a_change_that_is_sent_again_is_there_once() {
     let mut bed = Bed::before();
     let mut orders = Vec::new();
     for (op, keys) in one_of_each(&bed) {
-        let cmd = order(sent(bed.entry(ALICE, op.clone()), keys), &op);
+        let cmd = sent(&op, bed.entry(ALICE, op.clone()), keys);
         let added = bed.gives(&cmd).expect("the change is right");
         assert_eq!(added.again, Again::Now);
         orders.push((cmd, added));
@@ -169,24 +162,16 @@ fn a_change_after_an_older_entry_hears_of_the_newest() {
 /// An app may be allowed to give a space a new key and nothing else. That is asked by the name of the message.
 #[test]
 fn an_entry_comes_only_with_its_own_message() {
-    const MESSAGES: [fn(Sent) -> SpacesCmd; 8] = [
-        SpacesCmd::Create,
-        SpacesCmd::KeyRotate,
-        SpacesCmd::HistorySet,
-        SpacesCmd::GrantSet,
-        SpacesCmd::GrantRevoke,
-        SpacesCmd::RetentionSet,
-        SpacesCmd::RequestCreate,
-        SpacesCmd::RequestRevoke,
-    ];
     let mut bed = Bed::before();
     for (op, keys) in one_of_each(&bed) {
-        let sent = sent(bed.entry(ALICE, op.clone()), keys.clone());
-        let own = order(sent.clone(), &op);
+        let own = sent(&op, bed.entry(ALICE, op.clone()), keys.clone());
         for message in MESSAGES {
-            let cmd = message(sent.clone());
-            if cmd != own {
-                assert_eq!(bed.gives(&cmd), Err(Refused::OtherMessage), "{cmd:?}");
+            if message != own.message {
+                let other = Sent {
+                    message,
+                    ..own.clone()
+                };
+                assert_eq!(bed.gives(&other), Err(Refused::OtherMessage), "{other:?}");
             }
         }
         bed.does(ALICE, op, keys);
@@ -278,9 +263,11 @@ fn a_second_root_space_is_refused() {
     assert_eq!(root, Some(SpaceFact::Root(SPACE)));
 
     let entry = bed.entry_in(OTHER_SPACE, ALICE, op.clone(), bed.team_place());
-    let mut second = sent(entry, vec![key]);
-    second.space = OTHER_SPACE;
-    let said = bed.gives(&SpacesCmd::Create(second));
+    let second = Sent {
+        space: OTHER_SPACE,
+        ..sent(&op, entry, vec![key])
+    };
+    let said = bed.gives(&second);
     let none = Places {
         space: None,
         ..bed.places()
@@ -337,10 +324,8 @@ fn a_change_without_its_key_changes_nothing() {
     let mut bed = Bed::new(HistoryMode::Full);
     let before = registry_digest(&bed.reg);
     let refused = bed.is_refused(ALICE, grant(person(BOB), GrantRole::Viewer), Vec::new());
-    let missing = KeyRefused::NoneFor {
-        to: person(BOB),
-        epoch: epoch(1),
-    };
+    let his = bed.key_of(&person(BOB)).expect("a key of his own");
+    let missing = no_key_for(&person(BOB), his, 1);
     assert_eq!(refused, Refused::Key(missing));
     assert_eq!(registry_digest(&bed.reg), before);
 }
@@ -438,7 +423,7 @@ fn whoever_is_taken_out_hears_it() {
     let mut bed = Bed::new(HistoryMode::Full);
     bed.lets_in(person(BOB), GrantRole::Editor);
     let op = revoke(person(BOB));
-    let cmd = order(sent(bed.entry(ALICE, op.clone()), Vec::new()), &op);
+    let cmd = SpacesCmd::Change(sent(&op, bed.entry(ALICE, op.clone()), Vec::new()));
     let applied = bed.applies(&bed.reg, &NoMemory, &cmd);
     let changes = applied.expect("a registry that answers").changes;
     let events = from_changes(&bed.reg, &changes, Fixture::new().ctx(9, bed.now).index);
@@ -457,7 +442,7 @@ fn an_unpaid_account_takes_somebody_out() {
     let mut bed = Bed::new(HistoryMode::Full);
     let op = grant(person(BOB), GrantRole::Editor);
     let keys = vec![bed.key_for(&person(BOB), 1)];
-    let bobs = order(sent(bed.entry(ALICE, op.clone()), keys), &op);
+    let bobs = sent(&op, bed.entry(ALICE, op.clone()), keys);
     let added = bed.gives(&bobs).expect("a right for Bob");
     let mut row = Fixture::new().account_row(account(), AccountKind::Team);
     row.state = AccountState::ReadOnly;
@@ -471,8 +456,8 @@ fn an_unpaid_account_takes_somebody_out() {
 
     let op = grant(person(CAROL), GrantRole::Viewer);
     let keys = vec![bed.key_for(&person(CAROL), 1)];
-    let cmd = order(sent(bed.entry(ALICE, op.clone()), keys), &op);
-    let applied = bed.applies(&bed.reg, &NoMemory, &cmd);
+    let cmd = sent(&op, bed.entry(ALICE, op.clone()), keys);
+    let applied = bed.applies(&bed.reg, &NoMemory, &SpacesCmd::Change(cmd));
     let says = Refused::Account(AccountSays::ReadOnly(ReadOnlyWhy::Unpaid));
     let reply = applied.map(|applied| applied.reply);
     assert_eq!(reply, Ok(Answer::Spaces(SpacesReply::Refused(says))));
@@ -500,7 +485,8 @@ fn a_read_that_fails_is_no_refusal() {
     bed.lets_in(team_of(SALES), GrantRole::Editor);
     bed.moves_the_head(BOB, 2);
     let op = rekey(2, UpTo::Entry(point(2)));
-    let cmd = order(sent(bed.entry(ALICE, op.clone()), bed.keys_of(2)), &op);
+    let entry = bed.entry(ALICE, op.clone());
+    let cmd = SpacesCmd::Change(sent(&op, entry, bed.keys_of(2)));
     let mut nth = 1;
     loop {
         let rows = FaultyRead::new(&bed.reg, nth);
@@ -544,6 +530,34 @@ fn every_refusal_can_be_told() {
         assert_eq!(refusal_defects(&refused), Vec::<&str>::new(), "{refused}");
         assert!(refused.spent_nothing(), "{refused}");
     }
+}
+
+/// A refusal says in its header how long the body behind it is, and a client takes an answer with another body for a broken one. So the two fit for each
+/// refusal, and the status that the server counts is the one that the client hears.
+#[test]
+fn every_refusal_has_the_body_that_it_announces() {
+    for refused in every_refusal() {
+        let (says, body) = refused.told();
+        assert_eq!(says.body().fits(body.len() as u64), Ok(()), "{refused}");
+        assert_eq!(refused.code(), says.status(), "{refused}");
+    }
+}
+
+/// Bob has no key for the device that wants to know what is missing. It hears for which space, and at which place, so that it can make this one key.
+#[test]
+fn a_refusal_names_the_key_that_is_missing() {
+    let mut bed = Bed::new(HistoryMode::Full);
+    let his = bed.key_of(&person(BOB)).expect("a key of his own");
+    let refused = bed.is_refused(ALICE, grant(person(BOB), GrantRole::Viewer), Vec::new());
+    let lost = Lost::NoWrap {
+        of: KeyOf::Space { space: SPACE },
+        place: WrapPlace {
+            epoch: epoch(1),
+            kind: WrapKind::SpaceKey,
+            recipient: his,
+        },
+    };
+    assert_eq!(refused.told(), (Conflict { with: lost }.into(), Vec::new()));
 }
 
 /// The largest number of an entry does not come back as the first one.

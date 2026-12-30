@@ -11,6 +11,10 @@ description = "Azlin linkkit: the client side of links: URLs, keys and 'Only thi
 publish = false
 
 [features]
+default = ["pictures"]
+# With `unpack`: photos and documents that were rewritten to take less room (azlin-compress, feature `pictures`). Off with
+# `default-features = false`, for a program on a server.
+pictures = ["azlin-compress?/pictures"]
 # The decoders of azlin-compress (zstd, brotli, Lepton): whoever reads the files of a link needs them, whoever only makes or
 # checks a link does not.
 unpack = ["dep:azlin-compress"]
@@ -24,7 +28,7 @@ azlin-cbor = { path = "../cbor" }
 # The way to a storage that the apps do not know: an azlin:// address behind the key of the link.
 azlin-cluster-map = { path = "../cluster-map" }
 # The sealed list of a link is a pack, and its files are pieces in packs.
-azlin-compress = { path = "../compress", optional = true }
+azlin-compress = { path = "../compress", default-features = false, optional = true }
 azlin-content = { path = "../content" }
 azlin-contract = { path = "../contract" }
 azlin-crypto = { path = "../crypto", default-features = false }

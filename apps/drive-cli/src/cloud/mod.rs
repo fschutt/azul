@@ -22,7 +22,8 @@
 //! | `servers` (feature `encryption`) | the same commands for an account on storage servers (azlin/1): `signup --storage`, `join`, `invite`, `devices`, `lockdown`, the files |
 //! | [`files`] | `up`, `down`, `ls`, `rm`, and the encrypted drive and the drive index they open |
 //! | `folder` (test builds only, feature `test-hooks`) | `sync`: one pass of AzDrive's sync, for `azctl test native` |
-//! | `keys` (feature `encryption`) | `encryption`, `encrypt`, `unlock`, `recover`, `rotate`, `reencrypt`, `packs`, `leaving`, `mail-key`, `git-remote` |
+//! | `keys` (feature `encryption`) | `encryption`, `encrypt`, `unlock`, `recover`, `rotate`, `reencrypt`, `packs`, `leaving`, `git-remote` |
+//! | `mail_server` (feature `encryption`) | `mail-server`: lets a mail server of the person store a copy of each mail |
 //! | [`https`] | the transport of the kit: HTTPS with the trusted roots of the shared config |
 //!
 //! No global state: the transports and the dialer are handed in.
@@ -47,6 +48,8 @@ mod folder;
 pub mod https;
 #[cfg(feature = "encryption")]
 mod keys;
+#[cfg(feature = "encryption")]
+mod mail_server;
 mod operator;
 #[cfg(feature = "encryption")]
 mod servers;
@@ -101,7 +104,7 @@ fn refuse_dry_run_where_it_is_not_read(command: &str, args: &Args) -> Result<()>
 /// may ask a token server about another drive by mistake.
 #[cfg(feature = "encryption")]
 static WITH_AN_ACCOUNT: &[&str] = &[
-    "signup", "invite", "join", "status", "devices", "encryption", "encrypt", "unlock", "recover", "mail-key", "rotate", "reencrypt",
+    "signup", "invite", "join", "status", "devices", "encryption", "encrypt", "unlock", "recover", "mail-server", "rotate", "reencrypt",
     "packs", "leaving", "git-remote", "info", "refresh", "transport", "up", "down", "ls", "rm", "sync", "share", "lockdown",
     "lockdown-cancel", "restore", "restore-status", "gc",
 ];
@@ -133,8 +136,6 @@ fn run_verb(args: &Args, net: &Net) -> Result<Output> {
         #[cfg(feature = "encryption")]
         "recover" => keys::cmd_recover(&settings, net, args),
         #[cfg(feature = "encryption")]
-        "mail-key" => keys::cmd_mail_key(&settings, net, args),
-        #[cfg(feature = "encryption")]
         "rotate" => keys::cmd_rotate(&settings, net, args),
         #[cfg(feature = "encryption")]
         "reencrypt" => keys::cmd_reencrypt(&settings, net, args),
@@ -145,7 +146,7 @@ fn run_verb(args: &Args, net: &Net) -> Result<Output> {
         #[cfg(feature = "encryption")]
         "git-remote" => keys::cmd_git_remote(&settings, net, args),
         #[cfg(not(feature = "encryption"))]
-        "encryption" | "encrypt" | "unlock" | "recover" | "mail-key" | "rotate" | "reencrypt"
+        "encryption" | "encrypt" | "unlock" | "recover" | "rotate" | "reencrypt"
         | "packs" | "leaving" | "git-remote" => {
             bail!("{command}: this azdrive was built without the feature `encryption`")
         }
@@ -162,7 +163,9 @@ fn run_verb(args: &Args, net: &Net) -> Result<Output> {
         #[cfg(not(all(feature = "encryption", feature = "test-hooks")))]
         "sync" => account::cmd_not_through_the_encryption(command),
         "share" => account::cmd_not_through_the_encryption(command),
-        "devices" => bail!("devices: this state folder has no account on storage servers (azdrive cloud signup --storage)"),
+        "devices" | "mail-server" => {
+            bail!("{command}: this state folder has no account on storage servers (azdrive cloud signup --storage)")
+        }
         "lockdown" => account::cmd_lockdown(&settings, net, args),
         "lockdown-cancel" => account::cmd_lockdown_cancel(&settings, net, args),
         "restore" => account::cmd_restore(&settings, net, args),

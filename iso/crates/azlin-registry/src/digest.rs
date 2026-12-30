@@ -12,7 +12,7 @@
 //!   policy patches, each in key order, behind a marker and only when the account has one of them:
 //!   an account without groups keeps the digest it had before the groups existed. It does not
 //!   change when another account changes. A revocation is tied to an account through its subject:
-//!   a device row of the account, or a member of it; a credential nonce or a key epoch is tied to
+//!   a device row of the account, or a member of it; a key epoch is tied to
 //!   none (DRIFT X-DELTA-W1S9A-13: a revocation row of a device whose row was deleted is not part of
 //!   its account's digest or dump).
 //! - [`registry_digest`] (domain `azlin-registry-state-v1`): the whole registry: the digest of
@@ -93,6 +93,8 @@ const CLUSTER_FOLLOWS: u8 = 8;
 const INVITATIONS_FOLLOW: u8 = 9;
 /// The digest of the rows about erased accounts follows, behind everything else (only when there is one).
 const ERASED_FOLLOW: u8 = 10;
+/// The map keys follow, behind the newest map (only when there is one).
+const MAP_KEYS_FOLLOW: u8 = 11;
 
 /// Where a digest's message goes: a hasher, or a buffer for a test that wants to read it.
 pub(crate) trait Sink {
@@ -398,6 +400,11 @@ fn write_registry(r: &impl RegistryRead, sink: &mut impl Sink) -> Result<(), Sto
         w.u8(CLUSTER_FOLLOWS);
         issuer.put(&mut w);
         r.taken_map()?.put(&mut w);
+    }
+    let map_keys = r.map_keys()?;
+    if !map_keys.is_empty() {
+        w.u8(MAP_KEYS_FOLLOW);
+        map_keys.put(&mut w);
     }
     sink.put(w.as_bytes());
     let keys = collect_pages(

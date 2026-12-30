@@ -32,6 +32,7 @@ use std::time::Duration;
 use azlin_mesh::{open as link, Member};
 use azlin_proto::admin_doc::PeerLink;
 use azlin_proto::budget::{Budget, Over};
+use azlin_proto::placement::{endpoints::MAX_LIST, sign::MAX_BODY};
 use azlin_proto::raft::Locator;
 use azlin_proto::rpc;
 use azlin_proto::units::{deadline_for, ByteSize, Secs, Throughput};
@@ -134,6 +135,9 @@ pub const PIECE_CORRUPT: (StatusCode, &str) = (StatusCode::UNPROCESSABLE_ENTITY,
 /// append of at most 64 entries of at most 2048 chunk refs each, a 3 MiB snapshot chunk, and one
 /// piece.
 pub const RPC_BODY_MAX: usize = 96 * 1024 * 1024;
+/// The longest answer to `/rpc/papers`: the lists up to their limit with the one that goes over it, and a map. Their texts stand
+/// in the JSON as strings, which can double them.
+const PAPERS_MAX: usize = 2 * (super::papers::ANSWER_MAX + MAX_LIST + MAX_BODY);
 /// Cluster connections at once: peers hold a few each; a flood of handshakes is bounded.
 pub const MAX_CONNECTIONS: usize = 256;
 /// How long a peer's handshake with both proofs and a request's head may take: the S3 front's, one
@@ -479,13 +483,6 @@ impl Client {
         body: Bytes,
         timeout: Duration,
     ) -> Result<Bytes, ClusterError> {
-        let by = Instant::now() + timeout;
-        let addr = self.addr_of(node).ok_or(ClusterError::UnknownNode(node))?;
-        if self.blackhole.load(std::sync::atomic::Ordering::Relaxed) {
-            self.blackholed
-                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-            return Err(ClusterError::Unreachable("blackhole".into()));
-        }
         // the name in the address is for a reader of a log: who is there was proved on the link
         let mut request = Request::builder()
             .method(method)
@@ -496,7 +493,26 @@ impl Client {
         let request = request
             .body(Full::new(body))
             .map_err(|e| ClusterError::Unsent(e.to_string()))?;
-        let (status, body) = self.conns.ask(node, &addr, request, by).await?;
+        let most = ByteSize::of_len(RPC_BODY_MAX);
+        self.sent(node, request, timeout, most).await
+    }
+
+    /// Sends a request that is written already, and reads at most `most` bytes of its answer.
+    async fn sent(
+        &self,
+        node: u64,
+        request: Request<Full<Bytes>>,
+        timeout: Duration,
+        most: ByteSize,
+    ) -> Result<Bytes, ClusterError> {
+        let by = Instant::now() + timeout;
+        let addr = self.addr_of(node).ok_or(ClusterError::UnknownNode(node))?;
+        if self.blackhole.load(std::sync::atomic::Ordering::Relaxed) {
+            self.blackholed
+                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            return Err(ClusterError::Unreachable("blackhole".into()));
+        }
+        let (status, body) = self.conns.ask(node, &addr, request, by, most).await?;
         if status != StatusCode::OK {
             return Err(ClusterError::Remote(
                 status.as_u16(),
@@ -571,9 +587,14 @@ impl Client {
         have: &super::papers::Have,
     ) -> Result<super::papers::Bundle, ClusterError> {
         let body = serde_json::to_vec(have).map_err(|e| ClusterError::Unsent(e.to_string()))?;
-        let (body, wait) = (Bytes::from(body), Duration::from_secs(10));
+        let request = Request::builder()
+            .method(Method::POST)
+            .uri(format!("http://n{node}/rpc/papers"))
+            .body(Full::new(Bytes::from(body)))
+            .map_err(|e| ClusterError::Unsent(e.to_string()))?;
+        let most = ByteSize::of_len(PAPERS_MAX);
         let answer = self
-            .send(node, Method::POST, "/rpc/papers", &[], body, wait)
+            .sent(node, request, Duration::from_secs(10), most)
             .await?;
         serde_json::from_slice(&answer).map_err(|e| ClusterError::Decode(e.to_string()))
     }

@@ -20,6 +20,7 @@ use crate::account::{
 };
 use crate::apply::Refusal;
 use crate::check::Who;
+use crate::erase::{EraseCmd, EraseReply};
 use crate::keys::{KeyCmd, KeyOutcome};
 use crate::session::{RefreshCmd, RefreshOutcome};
 
@@ -69,6 +70,8 @@ pub enum Command {
     Map(MapCmd),
     /// A plan for the first who shows a secret. It comes with the same question as [`Command::Entitlement`].
     Invitation(InvitationPut),
+    /// One step of the deletion of an account.
+    Erase(EraseCmd),
 }
 
 impl Command {
@@ -91,6 +94,7 @@ impl Command {
             Command::Tick(_) => Kind::Tick,
             Command::Map(_) => Kind::Map,
             Command::Invitation(_) => Kind::EntitlementPut,
+            Command::Erase(_) => Kind::AccountErase,
         }
     }
 
@@ -111,6 +115,7 @@ impl Command {
             Command::Requests(cmd) => Some(cmd.account()),
             Command::Watch(cmd) => Some(cmd.account()),
             Command::Entitlement(cmd) => Some(cmd.account),
+            Command::Erase(cmd) => Some(cmd.account()),
             Command::Operator(_)
             | Command::KeyRevocation(_)
             | Command::GroupKey(_)
@@ -154,10 +159,14 @@ impl Command {
                 // these are signed, and the order looks up who signed them
                 SyncCmd::LogAppend(_) | SyncCmd::Order(_) | SyncCmd::RestoreAsOf(_) => None,
             },
+            Command::Spaces(cmd) => match cmd {
+                SpacesCmd::KeysAdd(new) => Some(new.sent_by()),
+                // it is signed, and the order looks up who signed it
+                SpacesCmd::Change(_) => None,
+            },
             Command::Refresh(_)
             | Command::Enroll(_)
             | Command::TeamLog(_)
-            | Command::Spaces(_)
             | Command::Guests(_)
             | Command::Requests(_)
             | Command::Entitlement(_)
@@ -166,7 +175,8 @@ impl Command {
             | Command::KeyRevocation(_)
             | Command::GroupKey(_)
             | Command::Tick(_)
-            | Command::Map(_) => None,
+            | Command::Map(_)
+            | Command::Erase(_) => None,
         }
     }
 }
@@ -206,6 +216,8 @@ pub enum Answer {
     Map(MapReply),
     /// See [`Command::Invitation`].
     Invitation(InvitationOutcome),
+    /// See [`Command::Erase`].
+    Erase(EraseReply),
 }
 
 impl Answer {
@@ -240,12 +252,16 @@ impl Answer {
             },
             Answer::Tick(_) => None,
             Answer::Map(reply) => match reply {
-                MapReply::Taken | MapReply::Settled | MapReply::Same => None,
+                MapReply::Taken | MapReply::Settled | MapReply::Same | MapReply::KeysTaken => None,
                 MapReply::Refused(refusal) => Some(refusal),
             },
             Answer::Invitation(outcome) => match outcome {
                 InvitationOutcome::Open | InvitationOutcome::Already => None,
                 InvitationOutcome::Refused(refusal) => Some(refusal),
+            },
+            Answer::Erase(reply) => match reply {
+                EraseReply::Begun | EraseReply::Went(_) => None,
+                EraseReply::Refused(refusal) => Some(refusal),
             },
         }
     }

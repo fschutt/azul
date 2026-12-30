@@ -3,7 +3,7 @@
 
 use azlin_creds::{AppPerms, RefreshFrom};
 use azlin_proto::contract4::native::Status;
-use azlin_regbase::{sign_key_proof, ClientVersion, LeaderTime, ProofPurpose};
+use azlin_regbase::{sign_key_proof, AsksFrom, ClientVersion, LeaderTime};
 use azlin_registry::check::May;
 use azlin_wire::refuse::{Forbidden, Refusal, WhatRevoked, WhyForbidden, WhyWait};
 
@@ -17,9 +17,8 @@ use crate::s3d::meta::registry::member::Paper;
 fn question(bed: &Bed, exporter: ExporterValue) -> Vec<u8> {
     let app = bed.authority.app(ALICE, &[(HERS, AppPerms::READ)]);
     let proof = sign_key_proof(
-        ProofPurpose::AppRefresh,
+        &AsksFrom::App(app.member),
         &app.account,
-        app.member.as_bytes(),
         &Exporter::from_bytes(exporter),
         &app.key,
         &mut azlin_keys::OsEntropy,
@@ -110,6 +109,12 @@ async fn a_no_of_the_leader_is_told_and_not_now_is_no_no() {
     bed.desk.around().refreshed = Refreshed::NotNow;
     let got = bed.ask(&guest, SessionRefresh {}, &shown).await;
     assert_eq!(got.waits(), WhyWait::Node);
+
+    // "you have asked again since" is no refusal either: the device goes on above that number
+    bed.desk.around().refreshed = Refreshed::NotTheNewest(b"the number".to_vec());
+    let got = bed.ask(&guest, SessionRefresh {}, &shown).await;
+    assert_eq!((got.status(), got.whole), (Status::Ok, true));
+    assert_eq!(got.body, b"the number");
 }
 
 /// RED when bytes that are no question cost the leader a round.

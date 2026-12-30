@@ -301,7 +301,7 @@ fn ends_of(
         SpaceEnds::Signed(ends) => {
             let told = ends.told();
             let is_ours = told.space == lists.who.list().space();
-            if is_ours && was_just_now(told.at, lists.who.now()) {
+            if is_ours && was_just_now(told.at, lists.now) {
                 Ok(Setting::Is(ends.clone()))
             } else {
                 Err(NoNewKey::EndsOld)
@@ -310,7 +310,11 @@ fn ends_of(
     }
 }
 
-fn signed(text: &EntryText, me: &OwnDevice, ent: &mut dyn Entropy) -> Result<SpaceEntry, NoNewKey> {
+pub(crate) fn signed(
+    text: &EntryText,
+    me: &OwnDevice,
+    ent: &mut dyn Entropy,
+) -> Result<SpaceEntry, NoNewKey> {
     let written = write_entry(text).map_err(|_| NoNewKey::TooLong)?;
     let signatures = me
         .signing_key()?
@@ -326,7 +330,7 @@ fn signed(text: &EntryText, me: &OwnDevice, ent: &mut dyn Entropy) -> Result<Spa
 }
 
 /// The list as it stands when the servers take this entry now.
-fn with(
+pub(crate) fn with(
     lists: &JustRead<'_>,
     text: &EntryText,
     entry: &SpaceEntry,
@@ -343,7 +347,7 @@ fn with(
 }
 
 /// The envelopes with this key, as messages carry them.
-fn sealed(
+pub(crate) fn sealed(
     lists: &JustRead<'_>,
     key: &SpaceKey,
     older: OlderKey<'_>,
@@ -360,7 +364,7 @@ fn sealed(
         newest: NamedSpaceKey::of(key),
         receivers,
     };
-    let policy = Policy::strongest().at(lists.who.now().as_secs());
+    let policy = Policy::strongest().at(lists.now.as_secs());
     let stored = BTreeSet::new();
     let made = make_missing(&policy, &now, key, older, &stored, &signer, ent)?;
     let space = *key.space();
@@ -380,7 +384,7 @@ fn sealed(
 }
 
 /// The envelopes in messages of at most 1,000.
-fn in_parts(wraps: Vec<WrappedKey>) -> Result<Vec<NewWraps>, NoNewKey> {
+pub(super) fn in_parts(wraps: Vec<WrappedKey>) -> Result<Vec<NewWraps>, NoNewKey> {
     let parts = wraps.chunks(ENVELOPES_MOST as usize).map(|part| {
         let keys = List::new(part.to_vec())?;
         Some(NewWraps { keys })

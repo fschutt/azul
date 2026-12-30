@@ -46,7 +46,7 @@ pub struct Native;
 impl Opener for Native {
     fn open(&self, link: &MailLink, state: &Path) -> Result<Box<dyn Storage>, Failure> {
         let key = ServerKey::read(&link.key).map_err(|why| Failure::new(Reach::Refused, why.code()))?;
-        let account = ServerAccount::new(key, version()).map_err(|_| FOLDER)?;
+        let account = ServerAccount::new(key, version());
         // One thread is enough: this program sends one file after the other.
         let runtime = Builder::new_current_thread().enable_all().build().map_err(|_| FOLDER)?;
         let Way { mut anchors, nodes } = Way::by_text(&link.storage);
@@ -104,12 +104,15 @@ struct Open {
 
 impl Open {
     fn renew(&self) -> Result<(), Failure> {
-        let renews = Renews::of(Arc::clone(&self.account));
+        // This program asks from one place, so none of its other parts asks now.
+        let renews = Renews::of(Arc::clone(&self.account)).map_err(|_| DOWN)?;
         match self.runtime.block_on(self.client.refresh(renews)) {
             Err(why) => Err(not_done(&why)),
             Ok(Err(why)) => Err(not_taken(why)),
             Ok(Ok(Answered::Refused(why))) => Err(no_credential(&why)),
             Ok(Ok(Answered::Renewed { .. })) => Ok(()),
+            // The servers count more questions of this server than it has asked, and three of them in a row said so.
+            Ok(Ok(Answered::AskAgain)) => Err(DOWN),
         }
     }
 
@@ -242,8 +245,12 @@ fn not_taken(why: NotTaken) -> Failure {
         // Two histories of one team: somebody shows a false one.
         NotTaken::OtherHistory => OTHER_STORAGE,
         // The fault of one server. The next question goes to another one.
-        NotTaken::Unreadable | NotTaken::ForSomebodyElse | NotTaken::NoToken => DOWN,
-        NotTaken::NotKept(_) => FOLDER,
+        NotTaken::Unreadable
+        | NotTaken::ForSomebodyElse
+        | NotTaken::NotGivenOut(_)
+        | NotTaken::Older
+        | NotTaken::OlderList
+        | NotTaken::GivenUp => DOWN,
     }
 }
 

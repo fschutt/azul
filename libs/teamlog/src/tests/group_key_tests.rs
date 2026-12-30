@@ -424,6 +424,34 @@ fn whoever_administers_neither_the_group_nor_one_above_it_gives_it_no_key() {
     assert_eq!(refusal(&mut kit, 3, rekey(8, 1)), Refusal::SubjectUnknown);
 }
 
+/// A device asks before it makes a key, and the answer is that of the rule which its entry meets.
+#[test]
+fn a_device_knows_before_whether_its_key_would_be_taken() {
+    let mut kit = company();
+    for n in [1, 3, 5, 6, 7, 9, 77] {
+        for g in [1, 2, 3, 4, 8] {
+            let now = kit.state.tip().last_at().expect("a genesis");
+            let said = kit.state.may_rekey(&device(n), &group(g), now);
+            let next = match kit.state.group_key(&group(g)) {
+                Some(newest) => newest.epoch.get() + 1,
+                None => 1,
+            };
+            let taken = match kit.send(n, rekey(g, next)) {
+                Ok(_) => Claim::Yes,
+                Err(_) => Claim::No,
+            };
+            assert_eq!(said, taken, "device {n}, group {g}");
+        }
+    }
+    let named = kit.state.group_keys_of(&group(4));
+    let numbers: Vec<u32> = named.iter().map(|named| named.key.epoch.get()).collect();
+    assert_eq!(
+        numbers,
+        [1, 2, 3],
+        "from the owner, the admin and the group admin"
+    );
+}
+
 #[test]
 fn a_new_key_has_the_next_number_and_is_another_one() {
     let mut kit = company();

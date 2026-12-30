@@ -11,9 +11,9 @@ use azlin_keys::strong::{sign_of, Ctx, KeyBundle, StrongKeys, Target, STRONG_SUI
 use azlin_keys::{strong, Epoch, KeyId, Span, UnixTime};
 use azlin_policy::Policy;
 use azlin_regbase::{
-    document_verifier, AccountId, AnchorSet, CosignedBy, Cosigner, DayStart, DeviceId, DocumentKey,
-    EntitlementState, Features, LeaderTime, MemberId, RegionSet, SealPublic, SignatureSet,
-    SignedBytes, StrongColumns, UserGroupId, Way,
+    document_verifier, AccountId, AnchorSet, ClientVersion, CosignedBy, Cosigner, DayStart,
+    DeviceId, DocumentKey, EntitlementState, Features, LeaderTime, MemberId, RegionSet, SealPublic,
+    SignatureSet, SignedBytes, StrongColumns, UserGroupId, Way,
 };
 use azlin_seams::{
     AccountKind, ByteCount, ChainSeq, Hash48, MemberKind, RestoreEpoch, SetVerifier,
@@ -28,7 +28,7 @@ use azlin_wire::values::{Envelope, List, Setting, Signatures, TeamEntryBytes};
 use azlin_wire::verbs::{KeyOf, TeamChange, TeamEntry, WrapAdded, WrapKind, WrappedKey};
 use azul_crypto::policy::Policy as SealingRules;
 
-use super::door::{look_at, AtTheDoor};
+use super::door::{look_at, Stays};
 use super::due::{settle_due, TeamsSettled};
 use super::later;
 use super::new_account::lies_under;
@@ -37,6 +37,7 @@ use super::{AddsAs, Append, NotAdded, RecentTeams, TeamLogCmd, TeamLogReply};
 use crate::account::{EntitlementError, EntitlementFacts, EntitlementVerifier};
 use crate::apply::Applied;
 use crate::dispatch::tests::support::{CHECKS, TODAY};
+use crate::dispatch::tick::{tick, TickCmd, Ticked};
 use crate::dispatch::{apply, Answer, Checks, Command, Entry};
 use crate::entries::LogMark;
 use crate::error::ApplyError;
@@ -136,6 +137,19 @@ pub fn says(by: u8, op: Op) -> Says {
     }
 }
 
+/// Who signs with the key of this number: a printed paper, or a device.
+fn signer(by: u8) -> Signer {
+    let paper_of = |person| Signer::Recovery {
+        member: member(person),
+        way: Way::Code,
+    };
+    match by {
+        ALICES_PAPER | ALICES_NEW_PAPER => paper_of(ALICE),
+        BOBS_PAPER => paper_of(BOB),
+        _ => Signer::Device(device(by)),
+    }
+}
+
 /// The newest entry of a log.
 pub type End = Option<(ChainSeq, Hash48)>;
 
@@ -149,6 +163,9 @@ impl TeamStates for Forgets {
 
     fn keep(&self, _: &LogMark, _: Arc<TeamState>) {}
 }
+
+/// The version of the program with which everybody works.
+pub const PROGRAM: ClientVersion = ClientVersion::new(2, 1, 0);
 
 /// The secret in the link that the operator has sent to somebody.
 pub const LINK: Voucher = Voucher::from_bytes([0x4c; 32]);
@@ -534,6 +551,16 @@ impl Bed {
         says(ALICES_LAPTOP, phone)
     }
 
+    /// Her laptop is gone. She lets her phone in with her paper, and it counts after two days. On that day a device gets the key, so none
+    /// comes with this change.
+    pub fn phone_comes_with_the_paper(&self, now: u64) -> TeamChange {
+        let order = Says {
+            by: ALICES_PAPER,
+            ..self.phone_order()
+        };
+        self.change(vec![order], Vec::new(), now)
+    }
+
     /// Her laptop was stolen. The phone takes it out and makes a new key, for itself and for the paper.
     pub fn laptop_goes(&self, now: u64) -> TeamChange {
         self.goes(ALICES_LAPTOP, ALICES_PHONE, now)
@@ -626,7 +653,7 @@ impl Bed {
             prev,
             at: at(signed),
             epoch: self.restores,
-            signer: Signer::Device(device(says.by)),
+            signer: signer(says.by),
             op: says.op.clone(),
         });
         let bytes = bytes.expect("a short entry");
@@ -665,9 +692,13 @@ impl Bed {
     }
 
     /// What the server says to which somebody sends this change, before the group hears of it.
-    pub fn at_the_door(&self, by: AddsAs, change: TeamChange, now: u64) -> AtTheDoor {
-        let looked = look_at(&self.fx.reg, &*self.teams, &self.sent(by, change), at(now));
-        looked.expect("the store answers")
+    pub fn at_the_door(&self, by: AddsAs, change: TeamChange, now: u64) -> Result<(), Stays> {
+        let sent = self.sent(by, change);
+        let looked = self.at(now, |entry| {
+            look_at(&self.fx.reg, entry.checks, &sent, PROGRAM, entry.ctx.now)
+        });
+        let signatures = looked.expect("the store answers")?;
+        signatures.hold(&sent).map_err(Stays::Unsound)
     }
 
     /// The team as this server knows it.
@@ -722,6 +753,14 @@ impl Bed {
     pub fn due(&self, now: u64) -> Applied<TeamsSettled> {
         let done = self.at(now, |entry| settle_due(&self.fx.reg, entry, PageLimit::MAX));
         done.expect("the store answers")
+    }
+
+    /// One run of the regular work, with all its parts. At most `limit` lists. What it says is written.
+    pub fn tick(&mut self, now: u64, limit: PageLimit) -> Ticked {
+        let done = self.at(now, |entry| tick(&self.fx.reg, entry, &TickCmd { limit }));
+        let done = done.expect("the store answers");
+        self.fx.commit(&done).expect("the store takes it");
+        done.reply
     }
 
     fn at<T>(&self, now: u64, does: impl FnOnce(&Entry<'_>) -> T) -> T {

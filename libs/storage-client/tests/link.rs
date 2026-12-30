@@ -10,9 +10,11 @@ use std::{
 
 use azlin_chain::TeamHead;
 use azlin_client::{
-    Client, ClientSettings, EndOf, Found, Limits, NoLink, NoStart, NodeAt, NodeId, NotDone, Trouble,
+    Client, ClientSettings, EndOf, Found, Limits, Lost, NoLink, NoStart, NodeAt, NodeId, NotDone,
+    Trouble,
 };
 use azlin_contract::native::Verb;
+use azlin_creds::RefreshAnswerWire;
 use azlin_mesh::{
     proof::{self, NoProof},
     NetworkKind, SUITE,
@@ -22,13 +24,13 @@ use azlin_wire::{
     head::Header,
     refuse::{ProofSent, Refusal, Revoked, WhatRevoked},
     values::{List, Setting, Signatures, TeamEntryBytes},
-    verbs::{RightProof, TeamEntry},
+    verbs::{RightProof, SessionRefreshAnswer, TeamEntry},
 };
 use azul_crypto::{rng::OsRng, sig::sig_keygen};
 use azul_testroom::Room;
 use common::{
     device::settings,
-    group::{first_entry, NOW},
+    group::{first_entry, Group, NOW},
     person::{Renews, ACCOUNT},
     seal::sealed,
     storage::{Fate, Proving, Storage},
@@ -283,8 +285,9 @@ async fn a_connection_that_nobody_uses_is_closed_and_made_again() {
     client.stop().await;
 }
 
-/// The credential of a device ran out. A node lets nobody in with it, so the question for the next
-/// one goes over a connection without it, and the key signs what the node drew for that connection.
+/// The credential of a device ran out, or it is a new device. A node lets nobody in with it, so the question for the next one goes over a
+/// connection without it, and the key signs what the node drew for that connection. The device has no map either, and a stranger gets none. So
+/// it fetches the map with the credential that has just come, and then sees whether that one counts.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_new_credential_comes_over_a_connection_without_the_old_one() {
     let storage = Storage::start(1);
@@ -292,28 +295,136 @@ async fn a_new_credential_comes_over_a_connection_without_the_old_one() {
     let client = Client::start(settings(&storage, &folder)).await.unwrap();
     let person = storage.person();
     client.sign_in(Arc::new(person.clone()));
-    let answer = client.refresh(Renews(person.clone())).await.unwrap();
-    let expected = person.next_credential();
-    assert_eq!(answer.credential.as_deref(), Some(expected));
+    let answer = client.refresh(Renews::of(person)).await.unwrap();
+    assert_eq!(new_one(&answer), person.next_credential());
     assert_eq!(person.was_asked(), 0, "a hello with the old credential");
+    assert_eq!(storage.state().count(Verb::MapGet), 1);
     client.stop().await;
 }
 
-/// The answer to a `session_refresh` got lost. A second question that overtakes the first one would make the
-/// storage take this device for a thief, so the client does not ask again by itself.
+/// The device was off for a month. The storage signs its credentials with another key by now, and only the newest map says so. The device
+/// has the map from before.
 #[tokio::test(flavor = "multi_thread")]
-async fn a_lost_refresh_is_not_repeated() {
+async fn a_credential_by_a_new_key_counts_after_the_new_map_is_here() {
+    let storage = Storage::start(1);
+    let folder = Room::new("client");
+    let client = Client::start(settings(&storage, &folder)).await.unwrap();
+    let person = storage.person();
+    client.sign_in(Arc::new(person.clone()));
+    client.ping().await.unwrap();
+    client.stop().await;
+    let (before, group) = (person.was_asked(), Group::default());
+    person.gets_next(group.credential(person.key_id()));
+    storage.state().group = Arc::new(group);
+    storage.publish_map(2);
+
+    let client = Client::start(settings(&storage, &folder)).await.unwrap();
+    client.sign_in(Arc::new(person.clone()));
+    let answer = client.refresh(Renews::of(person)).await.unwrap();
+    assert_eq!(new_one(&answer), person.next_credential());
+    assert_eq!(
+        person.was_asked(),
+        before,
+        "a hello with the old credential"
+    );
+    client.stop().await;
+}
+
+/// The credential in this answer.
+fn new_one(answer: &RefreshAnswerWire) -> &[u8] {
+    match answer {
+        RefreshAnswerWire::Granted { credential, .. } => credential,
+        RefreshAnswerWire::Refused { .. } | RefreshAnswerWire::NotTheNewest { .. } => {
+            panic!("no credential: {answer:?}")
+        }
+    }
+}
+
+/// The servers that were asked for a new credential.
+fn asked_for_a_credential(storage: &Storage) -> Vec<usize> {
+    let state = storage.state();
+    let asked = state.asked.iter();
+    let asked = asked.filter(|(_, verb)| *verb == Verb::SessionRefresh);
+    asked.map(|(node, _)| *node).collect()
+}
+
+/// The answer to a `session_refresh` got lost. The key is still there, so the next server is asked at once, with a question that has a
+/// number of its own.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_lost_refresh_is_asked_at_the_next_server() {
     let storage = Storage::start(2);
     let folder = Room::new("client");
     let client = Client::start(settings(&storage, &folder)).await.unwrap();
     client.sign_in(Arc::new(storage.person().clone()));
     storage.state().fate(Verb::SessionRefresh, Fate::AnswerLost);
-    let why = client
-        .refresh(Renews(storage.person().clone()))
-        .await
-        .unwrap_err();
-    assert!(matches!(why, NotDone::Unknown(_)), "{why:?}");
-    assert_eq!(storage.state().count(Verb::SessionRefresh), 1);
+    let person = storage.person();
+    let answer = client.refresh(Renews::of(person)).await.unwrap();
+    assert_eq!(new_one(&answer), person.next_credential());
+    let mut asked = asked_for_a_credential(&storage);
+    asked.sort_unstable();
+    assert_eq!(asked, [0, 1]);
+    client.stop().await;
+}
+
+/// The program was started again, and begins to count its questions from 1. The storage has heard five already, and says so. The next question
+/// goes to another server, and gets its answer. With one server alone that one is asked again.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_renewal_that_does_not_count_goes_to_another_server() {
+    for servers in [1, 2] {
+        let storage = Storage::start(servers);
+        let folder = Room::new("client");
+        let client = Client::start(settings(&storage, &folder)).await.unwrap();
+        let person = storage.person();
+        client.sign_in(Arc::new(person.clone()));
+        person.has_renewed(5);
+        let answer = client.refresh(Renews::of(person)).await.unwrap();
+        assert_eq!(new_one(&answer), person.next_credential());
+        let mut asked = asked_for_a_credential(&storage);
+        asked.sort_unstable();
+        let expected: &[usize] = if servers == 1 { &[0, 0] } else { &[0, 1] };
+        assert_eq!(asked, expected);
+        client.stop().await;
+    }
+}
+
+/// A server that somebody has taken over sends a credential that it made up. No key of the storage has signed it, so the device does not keep
+/// it, and another server is asked.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_credential_that_a_server_made_up_is_not_kept() {
+    let storage = Storage::start(2);
+    let folder = Room::new("client");
+    let client = Client::start(settings(&storage, &folder)).await.unwrap();
+    let person = storage.person();
+    client.sign_in(Arc::new(person.clone()));
+    let made_up = Group::default().credential(person.key_id());
+    let answer = RefreshAnswerWire::granted(made_up, Vec::new(), Vec::new());
+    let says = Fate::says_with(SessionRefreshAnswer {}, &answer.encode().unwrap());
+    storage.state().fate(Verb::SessionRefresh, says);
+    let answer = client.refresh(Renews::of(person)).await.unwrap();
+    assert_eq!(new_one(&answer), person.next_credential());
+    let mut asked = asked_for_a_credential(&storage);
+    asked.sort_unstable();
+    assert_eq!(asked, [0, 1]);
+    assert_eq!(person.was_asked(), 0, "a hello with the old credential");
+    client.stop().await;
+}
+
+/// Each server says that it has heard a later question. The client does not go round among them for ever, and says that it has no answer.
+#[tokio::test(flavor = "multi_thread")]
+async fn servers_that_never_give_an_answer_that_counts_do_not_keep_a_device_busy() {
+    let storage = Storage::start(2);
+    let folder = Room::new("client");
+    let client = Client::start(settings(&storage, &folder)).await.unwrap();
+    client.sign_in(Arc::new(storage.person().clone()));
+    let answer = RefreshAnswerWire::NotTheNewest { attempt: 1 }.encode();
+    let says = Fate::says_with(SessionRefreshAnswer {}, &answer.unwrap());
+    for _ in 0..20 {
+        storage.state().fate(Verb::SessionRefresh, says.clone());
+    }
+    let refresh = client.refresh(Renews::of(storage.person()));
+    let why = refresh.await.unwrap_err();
+    assert_eq!(why, NotDone::Unknown(Lost::Odd));
+    assert_eq!(storage.state().count(Verb::SessionRefresh), 3);
     client.stop().await;
 }
 
@@ -377,8 +488,7 @@ async fn a_silent_server_holds_nobody_up() {
                 client.ping().await.unwrap();
                 &[0]
             } else {
-                let renews = Renews(storage.person().clone());
-                client.refresh(renews).await.unwrap();
+                client.refresh(Renews::of(storage.person())).await.unwrap();
                 &[]
             };
             let took = begin.elapsed();

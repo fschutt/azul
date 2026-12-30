@@ -12,6 +12,10 @@
 //! its output was decoded and compared with the input; anything else (an error, a mismatch,
 //! the budget, the memory cap) means no transform, and the file is compressed per segment as
 //! it is.
+//!
+//! A program built without the feature `pictures` has neither Lepton nor azlin-preflate. It knows
+//! the ids above, but makes no transform ([`wanted`] is `None` for every file) and undoes none:
+//! [`inverse`] of 1 or 2 is [`Error::Unsupported`].
 
 use std::io::{Read, Write};
 
@@ -23,15 +27,23 @@ use crate::{
     options::{Limits, Options},
 };
 
+#[cfg(feature = "pictures")]
 mod allowance;
+#[cfg(feature = "pictures")]
 pub(crate) mod deflate;
+#[cfg(feature = "pictures")]
 pub(crate) mod jpeg;
+#[cfg(feature = "pictures")]
 mod lepton;
+#[cfg(feature = "pictures")]
 mod lepton_header;
 pub(crate) mod marker;
+#[cfg(feature = "pictures")]
 pub(crate) mod records;
+#[cfg(feature = "pictures")]
 pub(crate) mod scan;
 pub(crate) mod wall;
+#[cfg(feature = "pictures")]
 mod work;
 
 /// Removes the poison pill's markers in a folder that expired ([`marker`]'s module doc); the
@@ -46,6 +58,15 @@ pub const JPEG_VERSION: u8 = 1;
 /// The id byte of the container (deflate and Lepton) transform, and its version.
 pub const TRANSFORM_CONTAINERS: u8 = 2;
 pub const CONTAINERS_VERSION: u8 = 1;
+
+/// The most plain text one byte of deflate data can stand for (a 258-byte match in under two
+/// bits, RFC 1951).
+pub(crate) const MAX_DEFLATE_EXPANSION: u64 = 1032;
+
+/// What a program without the feature `pictures` says about a file with transform 1 or 2.
+#[cfg(not(feature = "pictures"))]
+const NOT_IN_THIS_PROGRAM: &str = "the part that rebuilds recompressed pictures and documents is \
+                                   not in this program (feature `pictures`)";
 
 /// A transform, as a container names it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -130,10 +151,14 @@ pub enum Forward {
 }
 
 /// Whether a file of `kind` and `len` bytes goes through a whole-file transform under
-/// `options` (the caller must then hold the whole file in memory), and which.
+/// `options` (the caller must then hold the whole file in memory), and which. Always `None` in a
+/// program without the feature `pictures`.
 #[must_use]
 pub fn wanted(kind: Kind, len: u64, options: &Options) -> Option<TransformId> {
-    if !options.transforms || len > options.limits.max_transform_input {
+    if !cfg!(feature = "pictures")
+        || !options.transforms
+        || len > options.limits.max_transform_input
+    {
         return None;
     }
     if kind.holds_deflate_streams() {
@@ -156,7 +181,7 @@ pub fn max_transformed_len(id: TransformId, max_decoded_len: u64) -> u64 {
         TransformId::None => max_decoded_len,
         TransformId::Jpeg => max_decoded_len.saturating_add(max_decoded_len / 16 + 4096),
         TransformId::Containers => max_decoded_len
-            .saturating_mul(records::MAX_DEFLATE_EXPANSION)
+            .saturating_mul(MAX_DEFLATE_EXPANSION)
             .saturating_add(4096),
     }
 }
@@ -219,15 +244,17 @@ pub fn forward(input: &[u8], kind: Kind, options: &Options) -> Forward {
 /// [`forward`] on this thread, without the marker.
 fn forward_here(input: &[u8], kind: Kind, options: &Options) -> Forward {
     let applied = match wanted(kind, input.len() as u64, options) {
-        None | Some(TransformId::None) => {
-            return Forward::NotApplied(String::from("no transform for this kind or size"))
-        }
+        None | Some(TransformId::None) => Err(String::from("no transform for this kind or size")),
+        #[cfg(not(feature = "pictures"))]
+        Some(TransformId::Jpeg | TransformId::Containers) => Err(String::from(NOT_IN_THIS_PROGRAM)),
+        #[cfg(feature = "pictures")]
         Some(TransformId::Jpeg) => jpeg::forward(input, kind, options).map(|(bytes, jpeg)| Transformed {
             id: TransformId::Jpeg,
             bytes,
             jpeg,
             deflate: DeflateStats::default(),
         }),
+        #[cfg(feature = "pictures")]
         Some(TransformId::Containers) => {
             deflate::forward(input, kind, options).map(|(bytes, jpeg, deflate)| Transformed {
                 id: TransformId::Containers,
@@ -283,7 +310,7 @@ pub fn inverse<R: Read, W: Write>(
     limits: &Limits,
     threads: usize,
 ) -> Result<u64, Error> {
-    let allowed = match id {
+    match id {
         TransformId::None => {
             let copied = std::io::copy(&mut reader.take(limits.max_decoded_len.saturating_add(1)), writer)?;
             if copied > limits.max_decoded_len {
@@ -291,10 +318,29 @@ pub fn inverse<R: Read, W: Write>(
                     "the decoded file would be larger than the cap",
                 )));
             }
-            return Ok(copied);
+            Ok(copied)
         }
-        TransformId::Jpeg => records::Allowed::Jpeg,
-        TransformId::Containers => records::Allowed::Containers,
-    };
-    records::decode_records(reader, &mut records::WriterSink { writer }, allowed, limits, threads)
+        #[cfg(feature = "pictures")]
+        TransformId::Jpeg => records::decode_records(
+            reader,
+            &mut records::WriterSink { writer },
+            records::Allowed::Jpeg,
+            limits,
+            threads,
+        ),
+        #[cfg(feature = "pictures")]
+        TransformId::Containers => records::decode_records(
+            reader,
+            &mut records::WriterSink { writer },
+            records::Allowed::Containers,
+            limits,
+            threads,
+        ),
+        #[cfg(not(feature = "pictures"))]
+        TransformId::Jpeg | TransformId::Containers => {
+            // Neither the stream nor the threads are of use here: the decoder is not in this program.
+            let _ = threads;
+            Err(Error::Unsupported(String::from(NOT_IN_THIS_PROGRAM)))
+        }
+    }
 }

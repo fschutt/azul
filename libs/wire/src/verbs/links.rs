@@ -278,7 +278,16 @@ choice! {
         ///
         /// The title and the message are sealed with the key of the link, so they come anew with it: what is `Unset` here is gone. With a second question
         /// for them the link would have texts that nobody can open, until that question arrives.
-        4 Rotate { to: PublicLinkId, kind: LinkKind, subfolders: Switch, audience: Audience, manifest: ObjectName, request: Setting<LinkRequest>, title: Setting<SealedTitle>, message: Setting<SealedMessage> },
+        4 Rotate {
+            to: PublicLinkId,
+            kind: LinkKind,
+            subfolders: Switch,
+            audience: Audience,
+            manifest: ObjectName,
+            request: Setting<LinkRequest>,
+            title: Setting<SealedTitle>,
+            message: Setting<SealedMessage>,
+        },
         5 Pause,
         6 Resume,
     }
@@ -372,6 +381,9 @@ words! {
         /// Several people reported it. It stays like this until the operator has decided.
         2 Reports,
         3 Operator,
+        /// Whoever made the link has locked all her other devices since, and nobody has brought it back. [`LinkUpdating::Resume`] does. Example: Anna's
+        /// laptop is stolen, and she locks everything but her phone. Her links wait, because the thief may have made some of them.
+        4 Lock,
     }
 }
 
@@ -384,7 +396,7 @@ choice! {
         2 Rotated { again: Again, changed: LinkRevision },
         /// This would let somebody open the link with a key that he should no longer have. It needs [`LinkUpdating::Rotate`].
         3 NeedsNewKey { options: List<LinkOption, 1, OPTIONS> },
-        /// Reports or the operator paused it, and nobody changes it now.
+        /// Reports or the operator paused it, and nobody changes it now. It never says `Owner` or `Lock`: such a link can be changed as before.
         4 Frozen { by: PausedBy },
         /// The link was ended.
         5 Over,
@@ -550,7 +562,8 @@ choice! {
     /// Whether a link works.
     LinkState {
         1 Open,
-        2 Paused { by: List<PausedBy, 1, 3> },
+        /// By everybody who is in the list. Somebody can have paused a link herself before she locked her other devices: then it says `Owner` and `Lock`.
+        2 Paused { by: List<PausedBy, 1, 4> },
         3 Ended { time: LeaderTime },
     }
 }
