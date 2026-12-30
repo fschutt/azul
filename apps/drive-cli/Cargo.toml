@@ -18,6 +18,8 @@ publish = false
 [dependencies]
 # The mark of a build whose features weaken a check. Only such a feature brings it.
 azlin-build-marker = { path = "../../libs/build-marker", optional = true }
+# What an app may ask of the storage, and the answers (`storage check`).
+azlin-contract = { path = "../../libs/contract" }
 azlin-deliver = { path = "../../libs/deliver" }
 azlin-drop = { path = "../../libs/drop" }
 # Which files of a restored folder git would obey (`restore dir`).
@@ -75,7 +77,7 @@ default = ["cloud", "encryption"]
 cloud = ["dep:azlin-cloud-kit", "dep:azlin-appkit-config", "dep:anyhow", "dep:dirs"]
 # Encrypted drives, on by default ("we always encrypt and compress"): `signup` makes the drive encrypted, `up` / `down` / `ls` / `rm`
 # go through the encryption and the drive index, `encryption`, `encrypt`, `unlock`, `recover`, `rotate`, `reencrypt`, `packs`,
-# `mail-drop`, `git-remote`; `invite` seals the drive key into the join code and `join` takes it. The keys live in the state
+# `mail-key`, `git-remote`; `invite` seals the drive key into the join code and `join` takes it. The keys live in the state
 # folder's secrets file.
 encryption = ["cloud", "azlin-cloud-kit/encryption", "azlin-storage/encryption"]
 # A TEST build (the E2E scripts against a local stack): `--token-url`, `--profile`, `--s3-url` and their variables

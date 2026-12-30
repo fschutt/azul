@@ -137,7 +137,7 @@ pub(crate) fn applicable_grants<'a>(
 pub fn access(state: &SpaceState, principal: &Principal, now: Stamp) -> Caps {
     let mut caps = Caps::NONE;
     for grant in applicable_grants(state, principal) {
-        caps = union(caps, role_caps(grant.role));
+        caps = union(caps, role_caps(grant.role.word()));
     }
     if let Some(archived_at) = state.archived {
         if archived_at <= now && !mutant!("spaces_access_archived_writable") {

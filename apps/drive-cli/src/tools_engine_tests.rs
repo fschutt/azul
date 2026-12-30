@@ -11,8 +11,8 @@ use zeroize::Zeroizing;
 use crate::{
     testdir::TestDir,
     tools::{
+        backup_report::{self, Kind},
         engines::{self, DbOptions, How, Method},
-        ping::{self, Kind},
         proc::{ChildReader, ExitInfo, ProcSpec, Runner, SystemRunner},
         status::{self, RunRecord},
     },
@@ -337,17 +337,17 @@ fn set_names_are_file_names() {
 
 #[test]
 fn a_ping_url_gets_its_suffix_and_never_shows_in_a_message() {
-    assert_eq!(ping::url_for("https://hc.example/abc", Kind::Start), "https://hc.example/abc/start");
-    assert_eq!(ping::url_for("https://hc.example/abc/", Kind::Success), "https://hc.example/abc");
-    assert_eq!(ping::url_for("https://hc.example/abc", Kind::Fail), "https://hc.example/abc/fail");
-    assert!(ping::valid_url("https://hc-ping.com/1234"));
-    assert!(ping::valid_url("http://localhost:8080/x"));
-    assert!(ping::valid_url("http://[::1]:8080/x"));
+    assert_eq!(backup_report::url_for("https://hc.example/abc", Kind::Start), "https://hc.example/abc/start");
+    assert_eq!(backup_report::url_for("https://hc.example/abc/", Kind::Success), "https://hc.example/abc");
+    assert_eq!(backup_report::url_for("https://hc.example/abc", Kind::Fail), "https://hc.example/abc/fail");
+    assert!(backup_report::valid_url("https://hc-ping.com/1234"));
+    assert!(backup_report::valid_url("http://localhost:8080/x"));
+    assert!(backup_report::valid_url("http://[::1]:8080/x"));
     for bad in ["http://hc.example/x", "http://localhost.example/x", "http://127.0.0.1.example/x", "http://localhost@hc.example/x", "ftp://x", "https://a b", "", "https://x\n"] {
-        assert!(!ping::valid_url(bad), "{bad:?}");
+        assert!(!backup_report::valid_url(bad), "{bad:?}");
     }
-    assert_eq!(ping::without("GET https://hc.example/abc failed", "https://hc.example/abc"), "GET <ping url> failed");
-    assert_eq!(ping::without("x", ""), "x");
+    assert_eq!(backup_report::without("GET https://hc.example/abc failed", "https://hc.example/abc"), "GET <ping url> failed");
+    assert_eq!(backup_report::without("x", ""), "x");
 }
 
 #[cfg(unix)]

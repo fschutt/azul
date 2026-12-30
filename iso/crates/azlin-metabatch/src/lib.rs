@@ -11,8 +11,13 @@
 //! - [`stats`]: what the capacity page shows (batches, waits, the peak of requests a second);
 //! - [`replica`]: [`replica_decision`], where a read may be answered ("Reads go to any replica where that is safe").
 //!
-//! The groups, the account move, the export, the union Bloom rule and the headroom (`groups`, `moves`, `export`, `bloom`,
-//! `headroom`) are lane W1-S34b's; their files are stubs until it fills them.
+//! And what several groups need:
+//!
+//! - [`groups`]: which group answers for an account, which tables only the first group has, what a new group needs;
+//! - [`moves`]: [`next_step`], the way of an account from one group into another, one step at a time;
+//! - [`export`]: what the account takes along, and the check before the new group writes any of it;
+//! - [`bloom`]: [`union`], one filter of the pieces that are still needed, out of the filters of all groups;
+//! - [`headroom`]: when it is time for another group.
 //!
 //! Pure logic (planning/architecture.md 1.4 rules 1 and 3): no clock, no I/O, no randomness, no hash iteration order.
 //! The caller passes the monotonic time in and runs the loop; S34-int is that caller (the leader loop in
@@ -46,6 +51,21 @@ pub use batcher::{
     Batch, BatchLimits, Batcher, FlushReason, Limit, LimitsError, Refused, DEFAULT_MAX_BYTES,
     DEFAULT_MAX_QUEUED_PER_ACCOUNT, DEFAULT_MAX_QUEUED_TOTAL, DEFAULT_MAX_REQUESTS,
     DEFAULT_MAX_WAIT, INTERNAL_COST_MAX, INTERNAL_MAX,
+};
+pub use bloom::{union, BloomParams, GroupFilter, UnionError, UnionFilter};
+pub use export::{
+    export_all, import_all, AccountPart, ExportError, ImportError, MoveManifest, PartBlob,
+    PartError, PartName, RegistryPart, Stored,
+};
+pub use groups::{
+    join_decision, next_delete_group, route, scope_of, validate_new_group, AccountHold, DcKey,
+    GroupError, GroupInfo, Join, MetaDisk, Moving, Placed, Placement, PlacementView, RouteAnswer,
+    RouteOp, StoredGroup, TableScope, VoterPlacement,
+};
+pub use headroom::{advice, meta_db_estimate, Advice, Capacity, GroupLoad, PerSecond};
+pub use moves::{
+    next_step, MapSays, MoveBook, MoveError, MoveOrder, NewSide, NotCancelled, NotStarted, OldSide,
+    Seen, Step, Wish, COPY_KEPT, MAX_OPEN_MOVES,
 };
 pub use queue::{AccountKey, Cost, MonoTime, Request, RequestId};
 pub use replica::{

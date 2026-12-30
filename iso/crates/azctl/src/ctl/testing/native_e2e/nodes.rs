@@ -28,6 +28,7 @@ use super::pieces::{self, Checked, ChunkId, Held, Homes, Named};
 use super::relay::Front;
 use crate::ctl::dev::{self, Datacenters, DevNode, NativeDoor, NativeOpts, UpOpts};
 use crate::ctl::devsim::{self, Joins, Sizing, StoreKind};
+use crate::ctl::first_address::{self, Asked};
 use crate::ctl::look;
 use crate::ctl::map;
 use crate::ctl::testing::dev_helpers::{self, DevView};
@@ -356,6 +357,44 @@ impl Nodes {
         let root = self.view.dev.map_root;
         let root = root.ok_or("dev.json names no root key of the map")?;
         Ok(root.to_string())
+    }
+
+    /// The line of the storage for a person: the first one that `azctl map address` prints. A device that has it
+    /// needs nothing else.
+    ///
+    /// # Errors
+    /// The cluster has no signed map, or the map names no server for a new device.
+    pub async fn line(&self) -> Result<String, String> {
+        let asked = Asked {
+            cluster: dev::DEV_CLUSTER.to_string(),
+            dns: None,
+            qr: false,
+        };
+        let printed = first_address::show(&self.view.ctl(), dev::DEV_ENV, &asked).await;
+        let printed = printed.map_err(|e| format!("azctl map address: {e:#}"))?;
+        let first = printed.lines.into_iter().next();
+        Ok(first.ok_or("azctl map address prints no line")?.text)
+    }
+
+    /// Whether each node leaves its old port shut, at which it once answered S3.
+    ///
+    /// # Errors
+    /// One takes a connection there, or this computer cannot tell.
+    pub async fn no_old_door(&self) -> Result<(), String> {
+        for node in &self.view.nodes {
+            let port = ("127.0.0.1", node.s3);
+            match tokio::net::TcpStream::connect(port).await {
+                Err(e) if e.kind() == std::io::ErrorKind::ConnectionRefused => {}
+                Err(e) => return Err(format!("the old port of {}: {e}", node.name)),
+                Ok(_) => {
+                    return Err(format!(
+                        "{} still answers at its old port {}: S3 is built in",
+                        node.name, node.s3
+                    ));
+                }
+            }
+        }
+        Ok(())
     }
 
     pub fn names(&self) -> Vec<String> {

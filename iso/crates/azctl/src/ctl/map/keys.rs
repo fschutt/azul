@@ -1,13 +1,16 @@
 //! The map key on the operator's computer: how it is made and replaced, and which map keys this computer believes.
 //!
 //! The root key of the cluster vouches for every map key ([`super::root`]). The entry of the map key in the keychain names that
-//! root, and from this name alone azctl knows whose maps are good. The rows of the table `map_keys` bring the newer keys and are
+//! root and the cluster, and from these two names alone azctl knows whose maps are good. An environment has one map key, so its control
+//! database is that of one cluster; a second cluster of the operator is another environment, also under the same root key. The rows of the table `map_keys` bring the newer keys and are
 //! checked against it: whoever writes there can add a row, and no row of his counts.
 
 use azlin_proto::args;
-use azlin_proto::placement::names::{MapKeyId, RootId};
+use azlin_proto::placement::names::{ClusterName, MapKeyId, RootId};
 use azlin_proto::placement::rows;
-use azlin_proto::placement::sign::{key_trust, KeyRow, MapKey, MapKeyCard, MapTrust, RootKey};
+use azlin_proto::placement::sign::{
+    key_trust, Issuer, KeyRow, MapKey, MapKeyCard, MapTrust, RootKey, Uses,
+};
 use serde::Serialize;
 
 use azinit::util::now;
@@ -109,14 +112,14 @@ pub async fn key_rows(ctl: &Ctl) -> anyhow::Result<Vec<KeyRow>> {
 /// # Errors
 /// The keychain has no map key or could not be read, or the database does not answer: whose maps are good is not known then.
 pub async fn own_trust(ctl: &Ctl, env: &str) -> anyhow::Result<MapTrust> {
-    trust_from(ctl, &own_root(env)?).await
+    trust_from(ctl, &own_issuer(env)?).await
 }
 
-/// [`own_trust`] for a root key that is known in another way: the person has just opened it.
-pub(super) async fn trust_from(ctl: &Ctl, root: &RootId) -> anyhow::Result<MapTrust> {
+/// [`own_trust`] for a root key and a cluster that are known in another way: the person has just opened the root key ([`issuer_of`]).
+pub(super) async fn trust_from(ctl: &Ctl, issuer: &Issuer) -> anyhow::Result<MapTrust> {
     let offered = key_rows(ctl).await?;
     let held = ctl.seen.read(Seen::map_keys)?;
-    let trust = key_trust(Some(root), &held, &offered);
+    let trust = key_trust(Some(issuer), &held, &offered);
     remember(ctl, trust.rows()).await?;
     Ok(trust)
 }
@@ -125,12 +128,33 @@ async fn remember(ctl: &Ctl, rows: &[KeyRow]) -> anyhow::Result<()> {
     ctl.seen.change(|seen| seen.keep_map_keys(rows)).await
 }
 
-/// The name of the cluster's root key, from the open half of the map key in this keychain: nobody is asked for a fingerprint.
+/// The cluster in which `root`, a root key that the person has opened, vouches for the map keys of `env`. The map key of this computer
+/// says it. Without one it is the cluster of the first row that this root key has signed.
+///
+/// # Errors
+/// It has signed none: it is the file of another cluster. Or the keychain or the database does not answer.
+pub(super) async fn issuer_of(ctl: &Ctl, env: &str, root: RootId) -> anyhow::Result<Issuer> {
+    if let Some(card) = own_card_checked(env)?.filter(|card| card.issuer.root == root) {
+        return Ok(card.issuer);
+    }
+    let mut rows = ctl.seen.read(Seen::map_keys)?;
+    rows.extend(key_rows(ctl).await?);
+    let signed = |issuer: &Issuer| {
+        issuer.root == root && !key_trust(Some(issuer), &[], &rows).trusted().is_empty()
+    };
+    let mut claimed = rows.iter().filter_map(KeyRow::claimed_issuer);
+    claimed
+        .find(signed)
+        .ok_or_else(|| no_key_of_this_root(Some(root)))
+}
+
+/// The cluster's root key and the name of the cluster, from the open half of the map key in this keychain: nobody is asked for a
+/// fingerprint.
 ///
 /// # Errors
 /// The keychain has no map key, or could not be read.
-pub fn own_root(env: &str) -> anyhow::Result<RootId> {
-    own_card_checked(env)?.map(|card| card.root).ok_or_else(|| {
+pub fn own_issuer(env: &str) -> anyhow::Result<Issuer> {
+    own_card_checked(env)?.map(|card| card.issuer).ok_or_else(|| {
         out::err(
             out::NOT_CONFIGURED,
             format!(
@@ -170,6 +194,8 @@ pub struct KeyDoc {
     pub gen: u32,
     /// What the servers get as `[map] root` in node.toml.
     pub root: RootId,
+    /// The one cluster that the key signs for.
+    pub cluster: ClusterName,
     /// The name of the key: what two people compare instead of its 3,500 characters.
     pub key: MapKeyId,
     pub generations: Vec<Generation>,
@@ -182,6 +208,8 @@ pub struct KeyDoc {
 pub struct Generation {
     pub gen: u32,
     pub key: MapKeyId,
+    /// What the root key lets it sign.
+    pub signs: String,
     pub counts: Counts,
 }
 
@@ -199,7 +227,8 @@ pub enum Counts {
 pub fn key_doc(own: &MapKeyCard, trust: &MapTrust) -> KeyDoc {
     KeyDoc {
         gen: own.gen,
-        root: own.root,
+        root: own.issuer.root,
+        cluster: own.issuer.cluster,
         key: own.key,
         generations: trust
             .trusted()
@@ -207,6 +236,7 @@ pub fn key_doc(own: &MapKeyCard, trust: &MapTrust) -> KeyDoc {
             .map(|pin| Generation {
                 gen: pin.gen,
                 key: pin.key.map_key_id(),
+                signs: pin.uses.to_string(),
                 counts: trust
                     .retires_at(pin.gen)
                     .map_or(Counts::Current, Counts::Until),
@@ -223,15 +253,15 @@ pub fn key_doc(own: &MapKeyCard, trust: &MapTrust) -> KeyDoc {
 #[must_use]
 pub fn key_text(doc: &KeyDoc) -> String {
     let mut text = format!(
-        "map key g{} {}\nnode.toml: [map] root = \"{}\"\n",
-        doc.gen, doc.key, doc.root
+        "map key g{} {} of cluster {}\nnode.toml: [map] root = \"{}\"\n",
+        doc.gen, doc.key, doc.cluster, doc.root
     );
     for g in &doc.generations {
         let counts = match g.counts {
             Counts::Current => "signs now".to_string(),
             Counts::Until(end) => format!("counts until {}", azlin_proto::time::rfc3339(end)),
         };
-        text.push_str(&format!("  g{} {}: {counts}\n", g.gen, g.key));
+        text.push_str(&format!("  g{} {}: {counts} ({})\n", g.gen, g.key, g.signs));
     }
     for why in &doc.refused {
         text.push_str(&format!("  does not count: {why}\n"));
@@ -298,13 +328,28 @@ pub async fn key_init(ctl: &Ctl, env: &str) -> anyhow::Result<(MapKey, bool)> {
     key_init_with(ctl, env, Root::NotNamed).await
 }
 
-/// `map key init`: the root key of a new cluster, its first map key (generation 0) in the keychain, and the root's word for it in
-/// the table `map_keys`. A map key that is there is kept, and its row is put back when it is missing. Whether the key is new.
+/// [`key_init_for`] with the name that a cluster has when nobody gives it another one.
 ///
 /// # Errors
-/// The root key is needed and not named, the keychain does not read or does not take the key, the table has the keys of a cluster
-/// that this computer does not know, or the database does not answer.
+/// As [`key_init_for`].
 pub async fn key_init_with(ctl: &Ctl, env: &str, root: Root<'_>) -> anyhow::Result<(MapKey, bool)> {
+    key_init_for(ctl, env, super::DEFAULT_CLUSTER, root).await
+}
+
+/// `map key init`: the root key of a new cluster, its first map key (generation 0) in the keychain, and the root's word for it in
+/// the table `map_keys`. The key signs for `cluster` alone. A map key that is there is kept, and its row is put back when it is missing.
+/// Whether the key is new.
+///
+/// # Errors
+/// `cluster` is no name of a cluster, or this computer's map key signs for another one. The root key is needed and not named, the keychain does not read or does not take the key, the table has the keys of a cluster
+/// that this computer does not know, or the database does not answer.
+pub async fn key_init_for(
+    ctl: &Ctl,
+    env: &str,
+    cluster: &str,
+    root: Root<'_>,
+) -> anyhow::Result<(MapKey, bool)> {
+    let cluster = ClusterName::parse(cluster).map_err(|e| out::err(out::USAGE, e.to_string()))?;
     let rows = key_rows(ctl).await?;
     // a key is made only where the keychain says it holds none: one that did not read stops here,
     // and the `Absent` of this read is the licence `create` writes through (a key another azctl
@@ -315,6 +360,7 @@ pub async fn key_init_with(ctl: &Ctl, env: &str, root: Root<'_>) -> anyhow::Resu
             let key = MapKey::from_entry(&entry).map_err(|e| {
                 keychain::not_read("the map key", &format!("{}: {e}", key_name(env)))
             })?;
+            of_cluster(key.issuer(), env, cluster.as_str())?;
             row_in_place(ctl, env, &key, root).await?;
             return Ok((key, false));
         }
@@ -331,8 +377,12 @@ pub async fn key_init_with(ctl: &Ctl, env: &str, root: Root<'_>) -> anyhow::Resu
         ));
     }
     let root = root.found(env)?;
-    let key = MapKey::generate(0, root.id())?;
-    let row = root.vouch(&key, now())?;
+    let issuer = Issuer {
+        root: root.id(),
+        cluster,
+    };
+    let key = MapKey::generate(0, issuer)?;
+    let row = root.vouch(&key, Uses::ALL, 0, now())?;
     keychain::create(none, &key_name(env), &key.entry())
         .map_err(|e| anyhow::anyhow!("the keychain did not take the map key: {e}"))?;
     remember(ctl, std::slice::from_ref(&row)).await?;
@@ -340,11 +390,28 @@ pub async fn key_init_with(ctl: &Ctl, env: &str, root: Root<'_>) -> anyhow::Resu
     Ok((key, true))
 }
 
+/// Whether the map key of `env` signs for `cluster`.
+///
+/// # Errors
+/// It is the key of another cluster.
+pub fn of_cluster(own: Issuer, env: &str, cluster: &str) -> anyhow::Result<()> {
+    if own.cluster.as_str() == cluster {
+        return Ok(());
+    }
+    Err(out::err(
+        out::REFUSED,
+        format!(
+            "the map key of {env} signs for the cluster {} and for no other one, so nothing is signed for {cluster}. A second cluster gets an environment of its own, with its own control database; it can have the same root key",
+            own.cluster
+        ),
+    ))
+}
+
 /// Sees to it that the table has the row of `key`: the one this computer kept, else the root's word once more.
 async fn row_in_place(ctl: &Ctl, env: &str, key: &MapKey, root: Root<'_>) -> anyhow::Result<()> {
     let card = key.card();
     let rows = key_rows(ctl).await?;
-    let good = key_trust(Some(&card.root), &[], &rows);
+    let good = key_trust(Some(&card.issuer), &[], &rows);
     if good.rows().iter().any(|r| r.is_of(&card)) {
         return remember(ctl, good.rows()).await;
     }
@@ -358,13 +425,14 @@ async fn row_in_place(ctl: &Ctl, env: &str, key: &MapKey, root: Root<'_>) -> any
         ));
     }
     let held = ctl.seen.read(Seen::map_keys)?;
-    let kept = key_trust(Some(&card.root), &held, &[]);
+    let kept = key_trust(Some(&card.issuer), &held, &[]);
     let row = match kept.rows().iter().find(|r| r.is_of(&card)) {
         Some(row) => row.clone(),
         None => {
             let root = root.open(env)?;
-            same_root(&root, card.root)?;
-            root.vouch(key, now())?
+            same_root(&root, card.issuer.root)?;
+            // nobody knows here any more whether the generations before were stolen, so none of them signs beside this one
+            root.vouch(key, Uses::ALL, card.gen, now())?
         }
     };
     remember(ctl, std::slice::from_ref(&row)).await?;
@@ -387,15 +455,44 @@ fn same_root(at_hand: &RootKey, wanted: RootId) -> anyhow::Result<()> {
 async fn insert_key_row(ctl: &Ctl, r: &KeyRow) -> anyhow::Result<()> {
     ctl.client
         .execute(
-            "insert into map_keys (gen, pubkey, vouch, activated_at, created_at) values (?, ?, ?, ?, ?)",
-            args![r.gen, r.pubkey.as_str(), r.vouch.as_str(), r.activated_at, now()],
+            "insert into map_keys (gen, cluster, uses, lowest, pubkey, vouch, activated_at, created_at) values (?, ?, ?, ?, ?, ?, ?, ?)",
+            args![
+                r.gen,
+                r.cluster.as_str(),
+                r.uses.as_str(),
+                r.lowest,
+                r.pubkey.as_str(),
+                r.vouch.as_str(),
+                r.activated_at,
+                now()
+            ],
         )
         .await?;
     Ok(())
 }
 
+/// What becomes of the map key that is replaced.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OldKey {
+    /// It signs for one more day, so everybody has time to get the next one.
+    SignsOneMoreDay,
+    /// Somebody else has it, or may have it. The root's word for the next key ends it at once, for everybody who has that word, whatever
+    /// his clock says.
+    EndsNow,
+}
+
+impl OldKey {
+    /// The lowest generation that still signs beside the one after `newest`.
+    const fn lowest(self, newest: u32) -> u32 {
+        match self {
+            OldKey::SignsOneMoreDay => newest,
+            OldKey::EndsNow => newest.saturating_add(1),
+        }
+    }
+}
+
 /// `map key rotate`: the next generation of the map key, which the root key vouches for, becomes the keychain's key. The one
-/// before stays as `<env>/map-key-g<N>` and signs for one more day. The caller ([`super::rotate()`]) signs everything again with the
+/// before stays as `<env>/map-key-g<N>`, and `old_key` says how long it signs. The caller ([`super::rotate()`]) signs everything again with the
 /// new one.
 ///
 /// It is the way out of two troubles. The map key was stolen: the root key names the next one, which a stolen map key cannot do.
@@ -415,7 +512,12 @@ async fn insert_key_row(ctl: &Ctl, r: &KeyRow) -> anyhow::Result<()> {
 /// # Errors
 /// The root key is needed and not named, or is the one of another cluster; the newest generation is one whose key is on another
 /// computer; the keychain or the database does not answer.
-pub async fn key_rotate_with(ctl: &Ctl, env: &str, root: Root<'_>) -> anyhow::Result<MapKey> {
+pub async fn key_rotate_with(
+    ctl: &Ctl,
+    env: &str,
+    root: Root<'_>,
+    old_key: OldKey,
+) -> anyhow::Result<MapKey> {
     let old = match map_key_read(env) {
         keychain::Read::Found(key) => Some(key),
         keychain::Read::Absent => None,
@@ -426,7 +528,7 @@ pub async fn key_rotate_with(ctl: &Ctl, env: &str, root: Root<'_>) -> anyhow::Re
     };
     let next = match &old {
         Some(old) => {
-            let trust = trust_from(ctl, &old.root()).await?;
+            let trust = trust_from(ctl, &old.issuer()).await?;
             match trust.trusted().last().filter(|newest| newest.gen > old.gen) {
                 // no further key is made: the published one is in this keychain, or this ends here
                 Some(newest) => {
@@ -439,7 +541,7 @@ pub async fn key_rotate_with(ctl: &Ctl, env: &str, root: Root<'_>) -> anyhow::Re
                     let root = root.open(env)?;
                     same_root(&root, old.root())?;
                     keep(&kept_key_name(env, old.gen), old)?;
-                    next_key(ctl, env, &root, old.gen, keep).await?
+                    next_key(ctl, env, &root, old.issuer(), (old.gen, old_key), keep).await?
                 }
             }
         }
@@ -451,11 +553,12 @@ pub async fn key_rotate_with(ctl: &Ctl, env: &str, root: Root<'_>) -> anyhow::Re
                 ));
             }
             let root = root.open(env)?;
-            let trust = trust_from(ctl, &root.id()).await?;
+            let issuer = issuer_of(ctl, env, root.id()).await?;
+            let trust = trust_from(ctl, &issuer).await?;
             let Some(newest) = trust.newest() else {
                 return Err(no_key_of_this_root(Some(root.id())));
             };
-            next_key(ctl, env, &root, newest, keep).await?
+            next_key(ctl, env, &root, issuer, (newest, old_key), keep).await?
         }
     };
     ctl.seen
@@ -478,17 +581,18 @@ pub(super) fn no_key_of_this_root(root: Option<RootId>) -> anyhow::Error {
     )
 }
 
-/// The generation after `newest`, kept in the keychain first and then published.
+/// The generation after `newest`, for the cluster of `issuer`, kept in the keychain first and then published.
 async fn next_key(
     ctl: &Ctl,
     env: &str,
     root: &RootKey,
-    newest: u32,
+    issuer: Issuer,
+    (newest, old_key): (u32, OldKey),
     keep: impl Fn(&str, &MapKey) -> anyhow::Result<()>,
 ) -> anyhow::Result<MapKey> {
     let gen = newest.saturating_add(1);
-    let next = MapKey::generate(gen, root.id())?;
-    let row = root.vouch(&next, now())?;
+    let next = MapKey::generate(gen, issuer)?;
+    let row = root.vouch(&next, Uses::ALL, old_key.lowest(newest), now())?;
     keep(&kept_key_name(env, gen), &next)?;
     insert_key_row(ctl, &row).await?;
     remember(ctl, std::slice::from_ref(&row)).await?;

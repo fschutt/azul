@@ -46,6 +46,7 @@ pub mod disks;
 pub mod firewall;
 pub mod format;
 pub mod health;
+pub mod invitation;
 pub mod jobs;
 pub mod liveness;
 pub mod locks;

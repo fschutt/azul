@@ -16,7 +16,7 @@ fn the_wire_carries_what_the_libraries_write() {
         (
             "an entry of the chain of a space",
             SPACE_ENTRY_MOST,
-            azlin_spaces::PREIMAGE_MAX.get(),
+            u64::from(azlin_spaces::ENTRY_LIMITS.max_input),
         ),
         (
             "its other signers",

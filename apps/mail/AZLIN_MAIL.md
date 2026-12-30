@@ -6,8 +6,8 @@ Azlin drive): every message is one `.eml` object under `mail/`, and what the use
 plain S3 calls (SigV4, path style); the token server only hands out the drive's credentials.
 Everything is browsable as files in AzDrive.
 
-Incoming mail is not AzMail's job: later the customer's own Cloudflare Email Worker writes each
-message into `mail/Inbox/` (or `mail/Spam/`) by the naming rule below (section 9). Sending stays
+Incoming mail comes from the drive's own mail server, which seals each message for the drive. AzMail
+and the Azlin Bridge file it into `mail/Inbox/` (or `mail/Spam/`) by the naming rule below (section 9). Sending stays
 on this computer (section 8).
 
 ## 1. Layout
@@ -41,7 +41,7 @@ mail/.index/                          reserved for a folder summary cache (not w
 ```
 
 - `<stamp>`: when the message arrived in the drive, UTC, `YYYYMMDDTHHMMSSZ` (the SigV4 date
-  format). The Worker's receive time for incoming mail; the time it was written for a sent mail
+  format). The mail server's receive time for incoming mail; the time it was written for a sent mail
   or a draft; the Date header for imported mail.
 - `<hash>`: the first 16 hex digits (64 bits) of SHA-256 over the exact bytes.
 
@@ -53,7 +53,7 @@ What this buys:
 - **Collision-free.** Two different messages get different hashes; with 64 bits a mailbox of a
   million messages has a collision chance of about 3 in 100 million, and the stamp in front
   makes it smaller still (both would have to arrive in the same second).
-- **Idempotent.** The same bytes stored twice (a Worker retry, a second upload of the same sent
+- **Idempotent.** The same bytes stored twice (a message that the mail server sent twice, a second upload of the same sent
   mail after a crash) land on the same key: no duplicate.
 - **Sorted.** Keys sort by arrival time, so a folder listing comes in time order and the
   newest mail is on the last listing page.
@@ -241,16 +241,12 @@ or relays mail.
 
 ## 9. The seam for incoming mail
 
-The customer's Cloudflare Email Worker (`apps/mail-worker`) files each message with the
-customer's bucket credentials. An Azlin drive is always encrypted: the Worker seals the message to
-the drive's drop key (AZD1) and puts it at `.azlin/drop/<random>`, and a device of the drive opens
-it and files it into the encrypted `mail/` folders. A Worker without the drop key **fails
-closed**: it files nothing and the delivery fails, so the sending server tries again - it never
-writes the mail into an encrypted drive's bucket in the clear. Only a bucket that is not an Azlin
-drive, and only when the Worker's configuration says `AZLIN_PLAIN_DRIVE = "yes"`, gets the plain
-seam: name = stamp of now + `-` + the first 16 hex digits of SHA-256 of the bytes; PutObject
-`mail/Inbox/<name>.eml` (or `mail/Spam/` on its own spam verdict). Nothing else: there is no
-index to update (the listing is the index) and no state to write (unread is no marker).
+The drive's own mail server (`azdrive deliver` beside Stalwart, `libs/deliver`) seals a copy of each
+new message to the drive's public drop key and uploads it to `.azlin/drop/<random>` with a key that
+can only add there. A device of the drive opens the copy, files it into the encrypted `mail/` folders
+and deletes the drop. The server never holds a key that opens a copy, and no message is ever written
+into the bucket in the clear. `azdrive cloud mail-key` makes the key pair and shows its public half,
+which AzWorkspace asks for. The contract between the server and the drive is `libs/deliver/CONTRACT.md`.
 
 ## 10. Testing it locally
 

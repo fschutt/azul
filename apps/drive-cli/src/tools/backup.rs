@@ -43,13 +43,13 @@ use zeroize::Zeroizing;
 use super::{
     args::{self, Parsed},
     around::{self, After, AllWorked, Around, Stored},
+    backup_report::{self, Kind},
     config::{self, Settings},
     dir_backup, dir_restore,
     engines::{self, DbOptions, DumpPlan, How, Method},
     exit::{self, from_ops, Failure},
     files::LS_MAX,
     keys, only_root, perm,
-    ping::{self, Kind},
     platform::Account,
     proc::{ChildReader, ExitInfo, ProcSpec},
     proof::{self, Judged},
@@ -667,7 +667,7 @@ fn record_of(common: &Common, track: &Track, started: u64, finished: u64, result
 
 fn ping_base(cx: &mut Ctx<'_, '_>) -> Option<String> {
     let url = cx.settings.ping_url.clone()?;
-    if ping::valid_url(&url) {
+    if backup_report::valid_url(&url) {
         Some(url)
     } else {
         warn(cx, "AZDRIVE_PING_URL is not an https URL, so nothing is pinged");
@@ -686,9 +686,9 @@ fn send_ping(cx: &mut Ctx<'_, '_>, base: Option<&str>, kind: Kind, body: &str) {
     let Some(base) = base else {
         return;
     };
-    let url = ping::url_for(base, kind);
+    let url = backup_report::url_for(base, kind);
     if let Err(message) = cx.parts.pinger.ping(&url, body) {
-        let clean = ping::without(&message, base);
+        let clean = backup_report::without(&message, base);
         warn(cx, &format!("the ping did not go through: {clean}"));
     }
 }

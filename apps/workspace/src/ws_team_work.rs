@@ -299,7 +299,7 @@ impl Stop {
                     // It is written, and this computer would not see when somebody takes it away.
                     Work::NoteLine { .. } => "azworkspace-team-unfinished-note",
                     Work::FixMembers | Work::FixSpace { .. } | Work::FixLog { .. } | Work::TakeBackMembers | Work::TakeBackSpace { .. } | Work::SayAgainMembers => "azworkspace-team-unfinished",
-                    Work::SayAgainSpace { .. } | Work::SayAgainLog { .. } | Work::TakeInIndex { .. } | Work::RaiseVersion => "azworkspace-team-unfinished",
+                    Work::SayAgainSpace { .. } | Work::SayAgainLog { .. } | Work::TakeInIndex { .. } => "azworkspace-team-unfinished",
                     Work::SettleMembers | Work::SettleSpace { .. } | Work::SettleLog { .. } => "azworkspace-team-undecided",
                 },
                 &left.why,
@@ -665,7 +665,7 @@ fn is_undecided(work: &Work) -> bool {
     match work {
         Work::SettleMembers | Work::SettleSpace { .. } | Work::SettleLog { .. } => true,
         Work::FixMembers | Work::FixSpace { .. } | Work::FixLog { .. } | Work::TakeBackMembers | Work::TakeBackSpace { .. } => false,
-        Work::SayAgainMembers | Work::SayAgainSpace { .. } | Work::SayAgainLog { .. } | Work::RaiseVersion | Work::EndOldCodes => false,
+        Work::SayAgainMembers | Work::SayAgainSpace { .. } | Work::SayAgainLog { .. } | Work::EndOldCodes => false,
         Work::TakeInIndex { .. } => false,
         Work::NewKeys | Work::CloseLogs { .. } | Work::NoteLine { .. } => false,
     }

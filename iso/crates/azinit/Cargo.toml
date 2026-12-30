@@ -109,6 +109,10 @@ time = { workspace = true }
 azlin-syscalls = { workspace = true }
 
 [dev-dependencies]
+# made-up accounts, devices and keys for the tests of the registry in the database of a server
+azlin-registry = { workspace = true, features = ["testkit"] }
+# Writes what the node reads at its first start.
+azlin-node-setup = { workspace = true, features = ["testing"] }
 tempfile = { workspace = true }
 # randomness for the credentials that the tests of the door make
 azlin-keys = { workspace = true }

@@ -289,8 +289,16 @@ pub(super) fn encrypted_drive(
     net: &Net,
     args: &Args,
 ) -> Result<azul_storage::encrypted::EncryptedDrive<Arc<dyn azul_storage::Drive>>> {
+    drive_of(&encrypted_account(settings, net, args)?, args)
+}
+
+/// The same for an account that is open already.
+#[cfg(feature = "encryption")]
+pub(super) fn drive_of(
+    account: &Account,
+    args: &Args,
+) -> Result<azul_storage::encrypted::EncryptedDrive<Arc<dyn azul_storage::Drive>>> {
     use azcloud_kit::encryption::OpenRefusal;
-    let account = encrypted_account(settings, net, args)?;
     let keyring = account.state().secrets();
     let device = account.state().device(args.value("--device-name"))?;
     let provider = index_provider(account.state(), &device.name, announced_restore(account.record().restore.clone()));

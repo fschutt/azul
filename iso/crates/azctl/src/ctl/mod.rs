@@ -55,6 +55,7 @@ pub mod fatimg;
 pub mod file_lock;
 pub mod finance;
 pub mod firewall;
+pub mod first_address;
 pub mod fleet;
 pub mod git;
 pub mod github;
@@ -2842,6 +2843,17 @@ pub enum MapCmd {
         #[arg(long, default_value = map::DEFAULT_CLUSTER)]
         cluster: String,
     },
+    /// The azlin:// line with which a new device finds the storage, and the TXT records for a name.
+    Address {
+        #[arg(long, default_value = map::DEFAULT_CLUSTER)]
+        cluster: String,
+        /// Compare the TXT records at this name with the map.
+        #[arg(long)]
+        dns: Option<String>,
+        /// Show the first line as a QR code too.
+        #[arg(long)]
+        qr: bool,
+    },
     /// Start a draft (on top of the published epoch, or the first epoch with `--rule`).
     Init {
         #[arg(long, default_value = map::DEFAULT_CLUSTER)]
@@ -2966,8 +2978,11 @@ pub enum OperatorCardCmd {
 
 #[derive(Subcommand, Debug)]
 pub enum MapKeyCmd {
-    /// The root key of a new cluster in a file of its own, sealed with a passphrase, and the first map key in this keychain.
+    /// The root key of a new cluster in a file of its own, sealed with a passphrase, and the first map key in this keychain. The map key
+    /// signs for this one cluster.
     Init {
+        #[arg(long, default_value = map::DEFAULT_CLUSTER)]
+        cluster: String,
         #[command(flatten)]
         root: map::RootArgs,
     },
@@ -2982,9 +2997,12 @@ pub enum MapKeyCmd {
         /// The `plan_hash` of the plan that you have read: what it shows as not signed on this computer is right
         #[arg(long, conflicts_with = "leave_unread")]
         plan_hash: Option<String>,
-        /// Do not sign what was not signed on this computer. It ends in a day, with the old key
+        /// Do not sign what was not signed on this computer. It ends with the old key
         #[arg(long)]
         leave_unread: bool,
+        /// Somebody else has the old key, or may have it: it ends at once, and not after a day
+        #[arg(long)]
+        stolen: bool,
     },
 }
 
@@ -3933,6 +3951,12 @@ pub enum TestCmd {
         /// How often in each round a second server is killed before the pieces are at home.
         #[arg(long, default_value_t = 10, value_parser = clap::value_parser!(u32).range(1..))]
         second_kills: u32,
+        /// How often in each round a server or the program is killed in the middle of the sync of a folder.
+        #[arg(long, default_value_t = 12, value_parser = clap::value_parser!(u32).range(1..))]
+        sync_kills: u32,
+        /// The program azdrive, built with the feature `test-hooks`. The two tests of signed-in devices need it.
+        #[arg(long)]
+        azdrive: Option<std::path::PathBuf>,
         /// The number from which the plan of the kills is made. Each round takes the next one.
         #[arg(long, default_value_t = 1)]
         seed: u64,
@@ -6209,6 +6233,8 @@ async fn run(
                 rounds,
                 kills,
                 second_kills,
+                sync_kills,
+                azdrive,
                 seed,
                 folder,
             } => {
@@ -6217,6 +6243,8 @@ async fn run(
                     rounds,
                     kills,
                     second_kills,
+                    sync_kills,
+                    azdrive,
                     seed,
                     folder,
                 };
@@ -8368,6 +8396,12 @@ async fn run(
                     let d = map::show(&ctl, &e, &cluster).await?;
                     out::emit(&d, map::show_text)?;
                 }
+                MapCmd::Address { cluster, dns, qr } => {
+                    let asked = first_address::Asked { cluster, dns, qr };
+                    let doc = first_address::show(&ctl, &e, &asked).await?;
+                    out::emit(&doc, first_address::text_of)?;
+                    return Ok(finding(doc.is_right()));
+                }
                 MapCmd::Init { cluster, rule } => {
                     let (mut d, _) = map::draft(&ctl, &e, &cluster).await?;
                     if d.base_epoch == 0 && d.map.servers.is_empty() {
@@ -8513,10 +8547,10 @@ async fn run(
                     )?;
                 }
                 MapCmd::Key { cmd } => match cmd {
-                    MapKeyCmd::Init { root } => {
+                    MapKeyCmd::Init { cluster, root } => {
                         let file = root.file();
-                        let (k, made) =
-                            map::key_init_with(&ctl, &e, map::Root::of(file.as_ref())).await?;
+                        let root = map::Root::of(file.as_ref());
+                        let (k, made) = map::key_init_for(&ctl, &e, &cluster, root).await?;
                         out::emit(
                             &serde_json::json!({ "gen": k.gen, "root": k.root(), "made": made }),
                             |_| {
@@ -8544,6 +8578,7 @@ async fn run(
                         dry_run,
                         plan_hash,
                         leave_unread,
+                        stolen,
                     } => {
                         let not_signed_here = match &plan_hash {
                             Some(hash) => map::NotSignedHere::Read(hash),
@@ -8552,7 +8587,13 @@ async fn run(
                         };
                         let file = root.file();
                         let root = map::Root::of(file.as_ref());
-                        let a = map::rotate(&ctl, &e, root, not_signed_here, yes, dry_run).await?;
+                        let old_key = if stolen {
+                            map::OldKey::EndsNow
+                        } else {
+                            map::OldKey::SignsOneMoreDay
+                        };
+                        let a = map::rotate(&ctl, &e, root, old_key, not_signed_here, yes, dry_run)
+                            .await?;
                         out::emit(&a, |a| action_text(a, map::rotate::rotate_text))?;
                     }
                 },

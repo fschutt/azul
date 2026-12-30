@@ -9,6 +9,7 @@ use http_body_util::{BodyExt, Full};
 use hyper::body::Incoming;
 use hyper::{Request, Response};
 
+use azinit::util::serve::{serve_conn, ConnLimits, Permits};
 use azlin_token::{MapRoot, Request as TokRequest, Service};
 
 pub struct Opts {
@@ -619,6 +620,10 @@ pub async fn main(args: Vec<String>) -> anyhow::Result<i32> {
         .ensure_schema()
         .await
         .map_err(|e| anyhow::anyhow!("token schema: {e}"))?;
+    service
+        .dev_tax_settings(azinit::util::now())
+        .await
+        .map_err(|e| anyhow::anyhow!("the tax settings: {}", azlin_token::error_code(&e)))?;
     let listener = tokio::net::TcpListener::bind(&o.listen).await?;
     log::info!(
         "token server on {} (dev={}, long-lived={})",
@@ -638,72 +643,150 @@ pub async fn main(args: Vec<String>) -> anyhow::Result<i32> {
                 .await;
         }
     });
-    loop {
-        let (stream, peer) = listener.accept().await?;
+    let answer = move |request: TokRequest| {
         let service = service.clone();
-        tokio::spawn(async move {
-            let svc = hyper::service::service_fn(move |req: Request<Incoming>| {
-                let service = service.clone();
-                async move {
-                    let method = req.method().to_string();
-                    let path = req.uri().path().to_string();
-                    let query = req.uri().query().map(String::from);
-                    let headers: Vec<(String, String)> = req
-                        .headers()
-                        .iter()
-                        .filter_map(|(k, v)| {
-                            v.to_str()
-                                .ok()
-                                .map(|v| (k.as_str().to_string(), v.to_string()))
-                        })
-                        .collect();
-                    // bounded while it is read (RCONTROL17 RC8)
-                    let limited = http_body_util::Limited::new(
-                        req.into_body(),
-                        azlin_token::MAX_BODY_BYTES.to_usize(),
+        async move { service.handle(request, azinit::util::now()).await }
+    };
+    take_connections(listener, answer, Limits::SERVER).await
+}
+
+/// What a connection to this server is held to.
+#[derive(Debug, Clone, Copy)]
+struct Limits {
+    /// The time for the head of a request, and for its body, and how long the peer may take nothing of the answer.
+    conn: ConnLimits,
+    body: Duration,
+    /// Connections at once.
+    connections: usize,
+}
+
+impl Limits {
+    const SERVER: Limits = Limits {
+        conn: ConnLimits::http1(Duration::from_secs(10), Duration::from_secs(30)),
+        body: Duration::from_secs(30),
+        connections: 512,
+    };
+}
+
+/// Answers every connection of `listener`, held to `limits`. A connection too many is closed at once, and a peer that is
+/// slow loses its own connection only.
+async fn take_connections<A, F>(
+    listener: tokio::net::TcpListener,
+    answer: A,
+    limits: Limits,
+) -> anyhow::Result<i32>
+where
+    A: Fn(TokRequest) -> F + Clone + Send + Sync + 'static,
+    F: std::future::Future<Output = azlin_token::Response> + Send + 'static,
+{
+    let permits = Permits::new(limits.connections);
+    loop {
+        let (stream, peer) = match listener.accept().await {
+            Ok(taken) => taken,
+            Err(e) => {
+                // too many open files, for example: that ends when connections end
+                log::warn!("token server: a connection was not taken: {e}");
+                tokio::time::sleep(Duration::from_millis(100)).await;
+                continue;
+            }
+        };
+        let permit = match permits.admit() {
+            Ok(permit) => permit,
+            Err(refused) => {
+                if refused.tell {
+                    log::warn!(
+                        "token server: {} connections are open, no more are taken",
+                        permits.max()
                     );
-                    let resp = match limited.collect().await {
-                        Ok(b) => {
-                            let request = TokRequest {
-                                method,
-                                path,
-                                query,
-                                headers,
-                                body: b.to_bytes().to_vec(),
-                                client_ip: Some(peer.ip().to_string()),
-                            };
-                            service.handle(request, azinit::util::now()).await
-                        }
-                        Err(e) if e.is::<http_body_util::LengthLimitError>() => {
-                            let why = "the request body is too large";
-                            azlin_token::Response::error(413, "body_too_large", why)
-                        }
-                        Err(e) => {
-                            let why = format!("the request body could not be read: {e}");
-                            azlin_token::Response::error(400, "bad_request", why)
-                        }
+                }
+                continue;
+            }
+        };
+        let answer = answer.clone();
+        tokio::spawn(async move {
+            let _permit = permit;
+            let svc = hyper::service::service_fn(move |req: Request<Incoming>| {
+                let answer = answer.clone();
+                async move {
+                    let resp = match request_of(req, peer.ip(), limits.body).await {
+                        Ok(request) => answer(request).await,
+                        Err(refusal) => refusal,
                     };
-                    let mut b = Response::builder().status(resp.status);
-                    for (k, v) in &resp.headers {
-                        b = b.header(k, v);
-                    }
-                    let answer = b
-                        .body(Full::new(Bytes::from(resp.body)))
-                        .unwrap_or_else(|e| {
-                            log::error!("token server: an answer could not be built: {e}");
-                            let mut r =
-                                Response::new(Full::new(Bytes::from_static(b"internal error")));
-                            *r.status_mut() = hyper::StatusCode::INTERNAL_SERVER_ERROR;
-                            r
-                        });
-                    Ok::<_, std::convert::Infallible>(answer)
+                    Ok::<_, std::convert::Infallible>(http_answer(resp))
                 }
             });
-            let _ = hyper::server::conn::http1::Builder::new()
-                .serve_connection(hyper_util::rt::TokioIo::new(stream), svc)
-                .await;
+            if let Err(e) = serve_conn(stream, svc, panicked, limits.conn).await {
+                log::debug!("token server: a connection ended: {e}");
+            }
         });
     }
+}
+
+/// The request with its whole body, read within `body` and up to the size that this server takes.
+async fn request_of(
+    req: Request<Incoming>,
+    ip: std::net::IpAddr,
+    body: Duration,
+) -> Result<TokRequest, azlin_token::Response> {
+    let method = req.method().to_string();
+    let path = req.uri().path().to_string();
+    let query = req.uri().query().map(String::from);
+    let headers: Vec<(String, String)> = req
+        .headers()
+        .iter()
+        .filter_map(|(k, v)| {
+            v.to_str()
+                .ok()
+                .map(|v| (k.as_str().to_string(), v.to_string()))
+        })
+        .collect();
+    // bounded while it is read (RCONTROL17 RC8)
+    let limited =
+        http_body_util::Limited::new(req.into_body(), azlin_token::MAX_BODY_BYTES.to_usize());
+    let read = match tokio::time::timeout(body, limited.collect()).await {
+        Ok(read) => read,
+        Err(_) => {
+            let why = "the request body took too long";
+            return Err(azlin_token::Response::error(408, "body_too_slow", why));
+        }
+    };
+    match read {
+        Ok(b) => Ok(TokRequest {
+            method,
+            path,
+            query,
+            headers,
+            body: b.to_bytes().to_vec(),
+            client_ip: Some(ip.to_string()),
+        }),
+        Err(e) if e.is::<http_body_util::LengthLimitError>() => {
+            let why = "the request body is too large";
+            Err(azlin_token::Response::error(413, "body_too_large", why))
+        }
+        Err(e) => {
+            let why = format!("the request body could not be read: {e}");
+            Err(azlin_token::Response::error(400, "bad_request", why))
+        }
+    }
+}
+
+fn http_answer(resp: azlin_token::Response) -> Response<Full<Bytes>> {
+    let mut b = Response::builder().status(resp.status);
+    for (k, v) in &resp.headers {
+        b = b.header(k, v);
+    }
+    b.body(Full::new(Bytes::from(resp.body)))
+        .unwrap_or_else(|e| {
+            log::error!("token server: an answer could not be built: {e}");
+            panicked()
+        })
+}
+
+/// The answer in the place of one that this server failed to make.
+fn panicked() -> Response<Full<Bytes>> {
+    let mut r = Response::new(Full::new(Bytes::from_static(b"internal error")));
+    *r.status_mut() = hyper::StatusCode::INTERNAL_SERVER_ERROR;
+    r
 }
 
 /// `azctl token keys [--file KEYS.json] [--year YYYY] [--json]`: the blind-RSA issuer keys of every
@@ -816,6 +899,10 @@ fn keys_document(
             .collect::<Vec<_>>(),
     })
 }
+
+#[cfg(test)]
+#[path = "token_native_test.rs"]
+mod limit_tests;
 
 #[cfg(test)]
 mod tests {

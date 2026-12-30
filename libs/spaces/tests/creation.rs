@@ -13,7 +13,7 @@ use std::collections::BTreeSet;
 
 use azlin_policy::AuditLevel;
 use azlin_seams::{AccountKind, AccountRole, MemberKind};
-use azlin_spaces::{Authority, HistoryMode, SpaceKind, SpaceRefusal, SpaceRole};
+use azlin_spaces::{Authority, GrantRole, HistoryMode, SpaceKind, SpaceRefusal, SpaceRole};
 use common::*;
 
 const KINDS: [SpaceKind; 7] = [
@@ -206,7 +206,7 @@ fn member_creates_a_conversation_when_the_account_view_allows() {
     assert!(w
         .state
         .grant(&m(5))
-        .is_some_and(|grant| grant.role == SpaceRole::Manager && grant.is_active()));
+        .is_some_and(|grant| grant.role == GrantRole::Manager && grant.is_active()));
     // The members of a conversation are its manager's to grant: a direct message of two.
     w.do_by(5, grant_op(m(8), SpaceRole::Editor));
     // A helpdesk member and a group admin do the same where the view says members may.

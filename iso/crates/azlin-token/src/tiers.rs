@@ -26,10 +26,10 @@ use azlin_proto::args;
 use azlin_proto::hrana::{HranaError, HttpPost, Rows, Stmt};
 use azlin_proto::ladder::{self, GB};
 use azlin_proto::placement::map::ClusterMap;
-use azlin_proto::placement::names::RootId;
+use azlin_proto::placement::names::{ClusterName, RootId};
 use azlin_proto::placement::rows;
 use azlin_proto::placement::sign::{
-    self as mapsign, KeyRow, MapMemory, MapRefusal, MapRow, MapTrust, Refusal,
+    self as mapsign, Issuer, KeyRow, MapMemory, MapRefusal, MapRow, MapTrust, Refusal,
 };
 use azlin_proto::prices::{
     self, Book, Capacity, Closed, FillSample, FillTrend, Gate, Ladder, LadderTier, RowRefusal,
@@ -41,6 +41,7 @@ use serde_json::{json, Value};
 
 use azlin_contract::{Legal, RetentionAddon, SignedLadderWire, TiersAnswer};
 
+use crate::tax_settings::{self, Reading};
 use crate::{log_err, Config, Problem, Response, Service};
 
 /// How long a price view is used before it is read again.
@@ -61,7 +62,7 @@ pub const MAX_OPERATOR_CARD: usize = 32 * 1024;
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum MapRoot {
     /// Not set. On a production server nothing verifies then, so nothing is sold; a dev server believes the root key that the first
-    /// row of `map_keys` names.
+    /// row of `map_keys` for its cluster names.
     #[default]
     NotNamed,
     /// The name of the root key, as `[map] root` of node.toml: the map keys that this key vouches for sign the prices and the map.
@@ -79,11 +80,16 @@ impl MapRoot {
         }
     }
 
-    /// The root key to believe, given the rows of `map_keys`.
-    fn believed(self, dev: bool, rows: &[KeyRow]) -> Option<RootId> {
+    /// The root key to believe, about the map keys of `cluster` alone, given the rows of `map_keys`. None as well when `cluster` is no
+    /// name that a cluster can have.
+    fn believed(self, dev: bool, cluster: &str, rows: &[KeyRow]) -> Option<Issuer> {
+        let cluster = ClusterName::parse(cluster).ok()?;
         match self {
-            MapRoot::Named(root) => Some(root),
-            MapRoot::NotNamed if dev => rows.iter().find_map(KeyRow::claimed_root),
+            MapRoot::Named(root) => Some(Issuer { root, cluster }),
+            MapRoot::NotNamed if dev => {
+                let mut claimed = rows.iter().filter_map(KeyRow::claimed_issuer);
+                claimed.find(|issuer| issuer.cluster == cluster)
+            }
             MapRoot::NotNamed | MapRoot::Unreadable => None,
         }
     }
@@ -151,25 +157,25 @@ pub struct PriceRows {
     changes: Vec<SignedRow>,
 }
 
-/// The highest version of the price list that this server took, for each root key and each generation of its map keys.
+/// The highest version of the price list that this server took, for each root key with its cluster and each generation of the map keys.
 ///
 /// When the database suddenly ends with a lower version, rows were deleted, or a backup was restored; then the server goes on with what
 /// it has read before. But a version counts here only as long as its key: somebody who stole map key 0 signed list 900 with it, the
 /// operator replaced the key and left list 900 out. A day later key 0 has ended, and list 8 of the operator is the newest one again.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct ListMarks(BTreeMap<(RootId, u32), u64>);
+pub struct ListMarks(BTreeMap<(Issuer, u32), u64>);
 
 impl ListMarks {
     /// The highest version under a key that signs at `now`; 0 when there is none.
     fn taken(&self, trust: &MapTrust, now: UnixSecs<WorkerClock>) -> u64 {
         let counts =
-            |root: &RootId, gen: u32| trust.root() == Some(root) && trust.accepts(gen, now.get());
-        let taken = self.0.iter().filter(|((root, gen), _)| counts(root, *gen));
+            |of: &Issuer, gen: u32| trust.issuer() == Some(of) && trust.accepts(gen, now.get());
+        let taken = self.0.iter().filter(|((of, gen), _)| counts(of, *gen));
         taken.map(|(_, version)| *version).max().unwrap_or(0)
     }
 
-    fn keep(&mut self, root: RootId, key_gen: u32, version: u64) {
-        let highest = self.0.entry((root, key_gen)).or_default();
+    fn keep(&mut self, issuer: Issuer, key_gen: u32, version: u64) {
+        let highest = self.0.entry((issuer, key_gen)).or_default();
         *highest = version.max(*highest);
     }
 }
@@ -339,7 +345,7 @@ fn signed_row(r: &azlin_proto::hrana::Row, id: &str) -> SignedRow {
 /// restored `ctl` that ends with map 5 does not bring map 5 back once map 7 was taken, and whoever deletes the row of map key 2 there
 /// does not make key 1 count again, also not after a restart. The sale waits until azctl has put back what is missing.
 ///
-/// The names have the root key in them: another root is another cluster, and it counts from the beginning.
+/// The names have the root key and the cluster in them: with another root or in another cluster it counts from the beginning.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 struct Marks {
     /// The highest number of a map that was taken; 0 before the first.
@@ -348,20 +354,16 @@ struct Marks {
     key_gen: u32,
 }
 
-fn epoch_mark(root: &RootId, cluster: &str) -> String {
-    format!("map_epoch:{root}:{cluster}")
+fn epoch_mark(of: &Issuer) -> String {
+    format!("map_epoch:{}:{}", of.root, of.cluster)
 }
 
-fn key_mark(root: &RootId) -> String {
-    format!("map_key_gen:{root}")
+fn key_mark(of: &Issuer) -> String {
+    format!("map_key_gen:{}:{}", of.root, of.cluster)
 }
 
-async fn marks<H: HttpPost>(
-    svc: &Service<H>,
-    root: &RootId,
-    cluster: &str,
-) -> Result<Marks, HranaError> {
-    let (epoch, key_gen) = (epoch_mark(root, cluster), key_mark(root));
+async fn marks<H: HttpPost>(svc: &Service<H>, issuer: &Issuer) -> Result<Marks, HranaError> {
+    let (epoch, key_gen) = (epoch_mark(issuer), key_mark(issuer));
     let sql = "select name, value from credit_marks where name in (?, ?)";
     let rows = rows_or_empty(&svc.dbs.biz, sql, args![epoch.clone(), key_gen.clone()]).await?;
     let mark = |name: &str| {
@@ -396,13 +398,7 @@ async fn load<H: HttpPost>(svc: &Service<H>, now: i64) -> Result<PriceView, Hran
     let cluster = pc.cluster().to_string();
     let max = i64::try_from(prices::MAX_ROWS).unwrap_or(256);
     // the card before the lists: after a rotation of the map key the lists are signed first, so a new card never comes with old lists
-    let like = format!("{}%", crate::tax::S3_PERMISSION_PREFIX);
-    let permits = rows_or_empty(
-        &svc.dbs.biz,
-        "select key, value from tax_settings where key like ? or key = ?",
-        args![like, OPERATOR_CARD_KEY],
-    )
-    .await?;
+    let settings = rows_or_empty(&svc.dbs.biz, tax_settings::ALL_SQL, args![]).await?;
     let ladders = rows_or_empty(
         &svc.dbs.ctl,
         "select version, body, hash, key_gen, sig, created_at from price_ladders order by version desc limit ?",
@@ -428,34 +424,41 @@ async fn load<H: HttpPost>(svc: &Service<H>, now: i64) -> Result<PriceView, Hran
     let body_max = i64::try_from(mapsign::MAX_BODY).unwrap_or(i64::MAX);
     let maps = rows_or_empty(&svc.dbs.ctl, &maps_sql, args![body_max, cluster.clone()]).await?;
     let (sold, slots) = sold_now(svc).await?;
-    let s3_permitted: BTreeSet<String> = permits
-        .iter()
-        .filter_map(|r| {
-            r.str("key")
-                .strip_prefix(crate::tax::S3_PERMISSION_PREFIX)
-                .map(|c| c.to_ascii_uppercase())
-        })
-        .collect();
+    let mut problems = Vec::new();
+    // a permission counts only in a set that is all there and the operator's
+    let s3_permitted: BTreeSet<String> = match svc.tax_trust(now).await {
+        Ok(trust) => match tax_settings::of_rows(&settings, &trust) {
+            Reading::Known(settings) => settings.s3_permitted().collect(),
+            Reading::NotThere => BTreeSet::new(),
+            Reading::NotOurs => {
+                problems.push("the tax settings do not carry the operator's seal".to_string());
+                BTreeSet::new()
+            }
+        },
+        Err(e) => {
+            problems.push(format!("the tax settings: {}", crate::error_code(&e)));
+            BTreeSet::new()
+        }
+    };
 
-    let operator_card = permits
+    let operator_card = settings
         .iter()
         .find(|r| r.str("key") == OPERATOR_CARD_KEY)
         .map(|r| r.str("value"))
         .filter(|card| !card.is_empty() && card.len() <= MAX_OPERATOR_CARD);
 
-    let mut problems = Vec::new();
     let key_rows: Vec<KeyRow> = keys.iter().filter_map(rows::key_row).collect();
-    let root = pc.map_root.believed(cfg.dev, &key_rows);
-    let marks = match &root {
-        Some(root) => marks(svc, root, &cluster).await?,
+    let issuer = pc.map_root.believed(cfg.dev, &cluster, &key_rows);
+    let marks = match &issuer {
+        Some(issuer) => marks(svc, issuer).await?,
         None => Marks::default(),
     };
     let held = {
         let st = svc.state.lock().unwrap_or_else(|p| p.into_inner());
         st.map_key_rows.clone()
     };
-    let listed = mapsign::key_trust(root.as_ref(), &[], &key_rows).newest();
-    let mut trust = mapsign::key_trust(root.as_ref(), &held, &key_rows);
+    let listed = mapsign::key_trust(issuer.as_ref(), &[], &key_rows).newest();
+    let mut trust = mapsign::key_trust(issuer.as_ref(), &held, &key_rows);
     let newest_key = trust.newest().unwrap_or(0);
     let highest = marks.key_gen.max(newest_key);
     if listed.unwrap_or(0) < highest {
@@ -470,9 +473,9 @@ async fn load<H: HttpPost>(svc: &Service<H>, now: i64) -> Result<PriceView, Hran
         problems.push("no price ladder and no map counts until then, nothing is sold".to_string());
         trust = MapTrust::default();
     }
-    if let Some(root) = root.as_ref().filter(|_| newest_key > marks.key_gen) {
+    if let Some(issuer) = issuer.as_ref().filter(|_| newest_key > marks.key_gen) {
         // kept before the key counts: were it not kept, a restart could go back behind it
-        keep_mark(svc, key_mark(root), u64::from(newest_key)).await?;
+        keep_mark(svc, key_mark(issuer), u64::from(newest_key)).await?;
     }
     let trusted = !trust.trusted().is_empty();
     match pc.map_root {
@@ -507,9 +510,10 @@ async fn load<H: HttpPost>(svc: &Service<H>, now: i64) -> Result<PriceView, Hran
             refusal: Refusal::Older { held: marks.epoch },
         });
     }
-    if let Some((_, map)) = outcome.take.as_ref().filter(|(_, m)| m.epoch > marks.epoch) {
+    let higher = outcome.take.as_ref().map(|(_, map)| map.epoch);
+    if let (Some(issuer), Some(epoch)) = (&issuer, higher.filter(|epoch| *epoch > marks.epoch)) {
         // kept before the map counts, for the same reason
-        keep_mark(svc, epoch_mark(&map.root, &cluster), map.epoch).await?;
+        keep_mark(svc, epoch_mark(issuer), epoch).await?;
     }
     let map_refused: Vec<String> = outcome
         .refused
@@ -552,9 +556,9 @@ async fn load<H: HttpPost>(svc: &Service<H>, now: i64) -> Result<PriceView, Hran
         }
     }
     let signed = azlin_priceview::signed_rows(&book, &read.ladders);
-    if let Some(root) = trust.root() {
+    if let Some(issuer) = trust.issuer() {
         for (version, row) in &signed {
-            st.ladder_marks.keep(*root, row.key_gen, *version);
+            st.ladder_marks.keep(*issuer, row.key_gen, *version);
         }
     }
     Ok(PriceView {
@@ -737,7 +741,7 @@ pub async fn answer<H: HttpPost>(
         .query_param("country")
         .and_then(|c| azlin_tax::Country::parse(c.trim()));
     if let Some(c) = country {
-        crate::tax::refuse_country(&svc.dbs.biz, c).await?;
+        crate::tax::refuse_country(&svc.dbs.biz, &svc.tax_trust(now).await?, c).await?;
     }
     let asked = req
         .query_param("currency")

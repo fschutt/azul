@@ -72,8 +72,6 @@ macro_rules! amount {
 }
 
 amount! {
-    /// Seconds since 1970 by the clock of one node. It says how far two clocks are apart, and no rule about time takes it.
-    NodeTime = 0, TIME_MOST;
     /// Seconds since a program was started.
     Uptime = 0, TIME_MOST;
     /// Milliseconds to wait before the next try.
@@ -94,6 +92,8 @@ amount! {
     HeadCount = 1, HEADS_MOST as u64;
     /// The records that somebody wants in one answer to `log_get`.
     RecordCount = 1, RECORDS_MOST as u64;
+    /// The files that somebody wants in one answer to `inbox_list`.
+    InboxCount = 1, INBOX_MOST as u64;
     /// The entries of a signed log that somebody wants in one answer.
     EntryCount = 1, ENTRIES_MOST as u64;
     /// Days, for a lock.
@@ -270,26 +270,26 @@ carried! {
     HeadBytes = HEAD_MOST as u32;
     /// A key wrapped to somebody, `azlin_keys::envelope`. The server keeps it and cannot open it.
     Envelope = ENVELOPE_MOST;
-    /// One record of a log, sealed by its author.
-    RecordBytes = RECORD_MOST;
+    /// The signed bytes of a record of a log, `azlin_sync_node::record::RecordText`. What a message says in them is sealed; an order is open.
+    RecordBytes = RECORD_TEXT_MOST;
     /// The signed bytes of an entry in the chain of a space, with their domain in front.
     SpaceEntryBytes = SPACE_ENTRY_MOST;
     /// The signed bytes of an entry in the team log, with their domain in front.
     TeamEntryBytes = TEAM_ENTRY_MOST;
     /// The names and mail addresses of an entry in the team log, sealed with a key that only the members have.
     SealedNames = NAMES_SEALED_MOST;
-    /// `clientDataJSON` or `authenticatorData` of a passkey.
-    PasskeyDocument = PASSKEY_DOCUMENT_MOST;
-    /// The signature of a passkey, in the form that its algorithm has.
-    PasskeySignature = PASSKEY_SIGNATURE_MOST;
+    /// One row of the tree over an account: a member, a device or a group, as they are after the newest entry of the team log. `azlin_teamlog`
+    /// writes and reads it.
+    TeamStateRow = TEAM_STATE_ROW_MOST;
     /// What the server keeps of the password of a link.
     PasswordRecord = PASSWORD_RECORD_MOST;
+    /// What the device that lets a new one in tells it, sealed to the new one: how far both lists go, and the last entry of each space. The hash
+    /// of these bytes stands in the signed entry, because anybody can seal something to a public key.
+    SealedNote = NOTE_MOST;
     /// The title of a link, sealed with its key.
     SealedTitle = TITLE_MOST;
     /// The message of a link, sealed with its key.
     SealedMessage = MESSAGE_MOST;
-    /// The public key to which somebody seals, `azlin_regbase::SealPublic::to_bytes`.
-    SealKey = REQUEST_KEY_MOST;
     /// A piece of the tables of an account, in the form in which an account moves.
     Segment = SEGMENT_MOST;
 }

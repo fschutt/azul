@@ -72,9 +72,9 @@ pub enum Heard {
     Answer,
     /// Nobody answered in time.
     Nothing,
-    /// Somebody answered at the address and did not prove the key of the server. For the person that is the same as no
-    /// answer: the server is not there.
-    OtherKey,
+    /// Somebody answered at the address and did not prove the key of the server. It can be another computer, or a server
+    /// that speaks another version. It is no sign of life of the server that was meant.
+    NoProof,
     /// The question never left this computer.
     NotAsked,
 }
@@ -86,6 +86,18 @@ pub enum Network {
     Gone,
     /// The program has no way to ask. It is taken as [`Network::There`]: an answer decides, as always.
     NotKnown,
+}
+
+impl Network {
+    /// Out of what the system says about "connected". `None`: the program has not asked, or cannot.
+    #[must_use]
+    pub const fn from_connected(connected: Option<bool>) -> Network {
+        match connected {
+            Some(true) => Network::There,
+            Some(false) => Network::Gone,
+            None => Network::NotKnown,
+        }
+    }
 }
 
 /// One round of questions: each server once.
@@ -140,8 +152,8 @@ struct Quiet {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Miss {
     NoAnswer,
-    /// Another computer answers at its address.
-    OtherKey,
+    /// Whoever answers at its address does not prove to be this server.
+    NoProof,
 }
 
 /// What a person can be told after a round.
@@ -296,7 +308,7 @@ impl<Id: Ord + Clone> Watch<Id> {
             // It says nothing about the server.
             Heard::NotAsked => return,
             Heard::Nothing => Miss::NoAnswer,
-            Heard::OtherKey => Miss::OtherKey,
+            Heard::NoProof => Miss::NoProof,
         };
         match self.quiet.get_mut(id) {
             Some(quiet) => {

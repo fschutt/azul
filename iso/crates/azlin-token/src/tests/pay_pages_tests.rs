@@ -5,7 +5,7 @@ use azul_pay::bridge::{parse_bridge, BridgeMessage, Outcome};
 use azul_pay::url::WebUrl;
 use serde_json::Value;
 
-use super::routes::pay_site_serves;
+use super::routes::{pay_page, pay_site_serves};
 use super::stripe;
 use crate::tests::{post, ready, service};
 use crate::Request;
@@ -27,9 +27,40 @@ fn header<'a>(r: &'a crate::Response, name: &str) -> &'a str {
 }
 
 #[test]
-fn the_stripe_fields_page_loads_stripe_js_and_its_own_script_only() {
+fn the_card_page_pays_this_server_whatever_the_link_says() {
+    let body = |account| {
+        let r = pay_page("/fields/stripe/v1", account).expect("the page");
+        (r.status, String::from_utf8_lossy(&r.body).into_owned())
+    };
+    let (status, html) = body(Some("pk_live_ours1"));
+    assert_eq!(status, 200);
+    assert!(html.contains("data-account=\"pk_live_ours1\""), "{html}");
+    // no account, a secret key by mistake, and text that would change the page
+    for account in [
+        None,
+        Some(""),
+        Some("sk_live_secret"),
+        Some("pk_live_x\"><script>"),
+    ] {
+        let (status, html) = body(account);
+        assert_eq!(status, 404, "{account:?}: {html}");
+        assert!(!html.contains("sk_live"), "{html}");
+    }
+    // a server without Stripe has no such page
     let r = ready(service(false).handle(get("/fields/stripe/v1", None), 0));
+    assert_eq!(r.status, 404);
+    // the script asks the page for the account and never the link
+    let r = pay_page("/fields/stripe/v1.js", None).expect("the script");
+    let js = String::from_utf8_lossy(&r.body).into_owned();
+    assert!(js.contains("dataset.account"), "{js}");
+    assert!(!js.contains("'pk'") && !js.contains("\"pk\""), "{js}");
+}
+
+#[test]
+fn the_stripe_fields_page_loads_stripe_js_and_its_own_script_only() {
+    let r = pay_page("/fields/stripe/v1", Some("pk_test_x")).expect("the page");
     assert_eq!(r.status, 200);
+    assert_eq!(header(&r, "cross-origin-opener-policy"), "same-origin");
     assert!(
         header(&r, "content-type").starts_with("text/html"),
         "{:?}",

@@ -23,6 +23,7 @@
 //! | [`family`] | the token family rules: classify, rotate, reissue, revoke |
 //! | [`digest`] | `registry_digest` and `account_digest`: the checkpoint's "hash of the registry state" |
 //! | [`dump`] | `dump_account` and `load_dump`: an account moves between groups whole |
+//! | [`entries`] | `EntryRow`: the entries of the team log and of the member lists, as they were signed |
 //! | [`groups`] | `GroupWrite` and `group_changes`: the registry's side of the team log's group entries |
 //! | [`error`] | the typed errors |
 //! | `testkit` | the fixtures and wrappers every lane's tests use (feature `testkit`, and `cfg(test)`) |
@@ -60,6 +61,7 @@ pub mod store;
 pub mod apply;
 pub mod digest;
 pub mod dump;
+pub mod entries;
 pub mod events;
 pub mod family;
 pub mod groups;
@@ -83,6 +85,10 @@ pub use apply::{refusal_defects, Applied, ApplyCtx, Class, Code, Refusal};
 pub use columns::{Column, ColumnKind, TimeKind, REGISTRY_COLUMNS};
 pub use digest::{account_digest, registry_digest};
 pub use dump::{dump_account, load_dump, AccountDump, DUMP_MAGIC_GROUPS};
+pub use entries::{
+    each_entry, entries_digest, EntriesLimit, EntryKey, EntryRow, LogMark, LogOf,
+    ENTRIES_PAGE_MOST, ENTRY_COLUMNS, ENTRY_LENGTH_MOST, MARK_COLUMNS,
+};
 pub use error::{ApplyError, CanonError, DumpError, FamilyError, Invariant, StoreError};
 pub use events::{
     audience_devices, Audience, DerivedEvent, Effect, EventKind, EventSubject, LogSubject,
