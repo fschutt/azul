@@ -365,7 +365,7 @@ pub mod parsed {
 
     // Mock font module for testing
     pub use crate::font::mock::MockFont;
-    use crate::glyph_parts::{size_of_cff, size_of_glyf, Size};
+    use crate::glyph_parts::{size_of_cff, size_of_glyf, Room, Size};
     use crate::text3::cache::LayoutFontMetrics;
 
     /// Cached GSUB table for glyph substitution operations.
@@ -749,6 +749,8 @@ pub mod parsed {
         // (only the pure-Rust queue RwLock is lifted; Mutex is Leaf-stubbed). Reuse
         // rust_fontconfig::StLock (no-atomic single-threaded bypass). One of the 3 RwLocks total.
         pub(crate) glyph_cache: Arc<rust_fontconfig::StLock<BTreeMap<u16, Arc<OwnedGlyph>>>>,
+        /// How much more `glyph_cache` and the decoder take in.
+        pub(crate) glyph_room: Arc<Room>,
         /// Glyph outline decoder state.
         ///
         /// - `Loaded(Some(arc))`: `LocaGlyf` is already loaded (owning its own `Box<[u8]>` copy of
@@ -832,6 +834,7 @@ pub mod parsed {
                 is_variable_font: self.is_variable_font,
                 tracking: self.tracking.clone(),
                 glyph_cache: Arc::clone(&self.glyph_cache),
+                glyph_room: Arc::clone(&self.glyph_room),
                 // `LocaGlyfState` is `Clone` — for `Loaded` this is an
                 // `Arc::clone`; for `Deferred` it's an `Arc::clone` of
                 // the bytes + the `OnceLock`, so a clone of a face
@@ -1773,6 +1776,7 @@ pub mod parsed {
                 is_variable_font: has_gvar,
                 tracking,
                 glyph_cache: Arc::new(rust_fontconfig::StLock::new(BTreeMap::new())),
+                glyph_room: Arc::new(Room::of_font(font_bytes.len())),
                 // Eager path: `from_bytes` loaded LocaGlyf immediately
                 // (or set None if the font has no loca+glyf). Lazy
                 // callers use `from_bytes_shared` which replaces this
@@ -2266,7 +2270,9 @@ pub mod parsed {
                 return record;
             };
             // (not on the web build, which draws no glyph: below)
-            if !cfg!(feature = "web_lift") && size_of_glyf(&mut loca_glyf, gid) == Size::TooLarge {
+            if !cfg!(feature = "web_lift")
+                && size_of_glyf(&mut loca_glyf, gid, &self.glyph_room) == Size::TooLarge
+            {
                 return record;
             }
 
@@ -2373,6 +2379,9 @@ pub mod parsed {
         fn decode_cff_glyph_into(&self, gid: u16, record: &mut OwnedGlyph) {
             use allsorts::cff::{outline::CFFOutlines, CFF};
 
+            if self.glyph_room.is_full() {
+                return;
+            }
             let Some(ref original) = self.original_bytes else {
                 return;
             };
@@ -2396,6 +2405,7 @@ pub mod parsed {
             let mut collector = GlyphOutlineCollector::new();
             if outlines.visit(gid, None, &mut collector).is_ok() {
                 record.outline = collector.into_outlines();
+                self.glyph_room.take(record.outline.iter().map(|line| line.operations.as_slice().len()).sum());
                 let (min_x, min_y, max_x, max_y) = compute_outline_bbox(&record.outline);
                 record.bounding_box = OwnedGlyphBoundingBox {
                     min_x,
@@ -3244,6 +3254,7 @@ pub mod parsed {
                 is_variable_font: false,
                 tracking: None,
                 glyph_cache: Arc::new(rust_fontconfig::StLock::new(BTreeMap::new())),
+                glyph_room: Arc::new(Room::of_font(0)),
                 loca_glyf: LocaGlyfState::Loaded(None),
                 space_width: None,
                 cmap_subtable: None,

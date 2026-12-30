@@ -4,6 +4,10 @@
 //! each of them can be named as often as one likes. Six glyphs that each name the next one a hundred times are 1,000,000,000,000 drawings
 //! in a font of 5 KB, and a letter or a PDF brings its own fonts. `allsorts` limits how deep the parts go and not how many there are, so the
 //! glyph is walked here first, in the same order, and the walk stops at [`PARTS_MAX`]. A glyph over it stays empty; its width stays.
+//!
+//! The glyphs that were drawn are kept, so all of them together have a limit too ([`Room`]).
+
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use allsorts::{
     cff::{
@@ -28,14 +32,48 @@ const DEEPEST: u8 = 6;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Size {
     Fits,
-    /// More than [`PARTS_MAX`], or it is a part of itself.
+    /// More than [`PARTS_MAX`], or it is a part of itself, or the font has no [`Room`] left.
     TooLarge,
 }
 
-/// The size of glyph `gid` of a TrueType font.
-pub(crate) fn size_of_glyf(font: &mut LocaGlyf, gid: u16) -> Size {
+/// How many points the kept glyphs of one font can still have.
+///
+/// A point in a file takes about two bytes, so a font has fewer points than bytes. But thousands of glyphs can name the same drawing, or
+/// say "the same again" 65,535 times in 600 bytes: a font of 200 KB can ask for gigabytes. When the room is full, further glyphs stay empty.
+#[derive(Debug)]
+pub(crate) struct Room(AtomicUsize);
+
+impl Room {
+    /// For the accented letters and syllables of a small font, which name the same drawings again and again.
+    const SPARE: usize = 2_000_000;
+
+    /// The room of a font of `bytes` bytes.
+    pub(crate) const fn of_font(bytes: usize) -> Self {
+        Self(AtomicUsize::new(bytes.saturating_add(Self::SPARE)))
+    }
+
+    pub(crate) fn is_full(&self) -> bool {
+        self.0.load(Ordering::Relaxed) == 0
+    }
+
+    pub(crate) fn take(&self, points: usize) {
+        // (the closure always gives a value, so this cannot fail)
+        let _ = self
+            .0
+            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |left| Some(left.saturating_sub(points)));
+    }
+}
+
+/// The size of glyph `gid` of a TrueType font, taken off the `room` of the font.
+pub(crate) fn size_of_glyf(font: &mut LocaGlyf, gid: u16, room: &Room) -> Size {
+    if room.is_full() {
+        return Size::TooLarge;
+    }
     let mut left = PARTS_MAX;
-    match walk(font, gid, 0, &mut left) {
+    let walked = walk(font, gid, 0, &mut left);
+    // (what was read on the way is kept too, also when it was too much)
+    room.take(if walked.is_some() { PARTS_MAX - left } else { PARTS_MAX });
+    match walked {
         Some(()) => Size::Fits,
         None => Size::TooLarge,
     }

@@ -82,6 +82,22 @@ fn a_glyph_of_a_million_million_parts_stays_empty_and_keeps_its_width() {
     let _ = lines(8); // it ends
 }
 
+/// Every glyph is within its limit, and all of them together are 800,000 triangles from 50 KB.
+#[test]
+fn a_font_of_many_large_glyphs_stops_filling_the_memory() {
+    let first = parse(MOCK_MONO_TTF).lookup_glyph_index('A' as u32).expect("an A");
+    // a triangle, a hundred of them, and then forty times 20,000 (each of them 80,201 parts and points)
+    let mut drawings = vec![triangle(), made_of(first, 100)];
+    drawings.extend((0..40).map(|_| made_of(first + 1, 200)));
+    let font = font_with(first, &drawings);
+    let lines = |glyph: u16| font.get_or_decode_glyph(first + glyph).expect("a glyph").outline.len();
+    let all: Vec<usize> = (2..42).map(lines).collect();
+    let drawn = all.iter().filter(|lines| **lines == 20_000).count();
+    assert!((20..30).contains(&drawn), "2,000,000 and the bytes of the font are 25 of them: {all:?}");
+    assert!(all[drawn..].iter().all(|lines| *lines == 0), "nothing after that: {all:?}");
+    assert_eq!(lines(2), 20_000, "what was drawn stays");
+}
+
 /// An INDEX of a `CFF ` table.
 fn index(entries: &[Vec<u8>]) -> Vec<u8> {
     let mut bytes = u16::try_from(entries.len()).expect("few").to_be_bytes().to_vec();
