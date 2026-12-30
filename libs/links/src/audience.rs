@@ -148,7 +148,8 @@ impl Audience {
     ///
     /// Caller: `update` (`Change::Audience`).
     pub fn changes_without_rotation(&self, to: &Audience) -> bool {
-        let inside = |audience: &Audience| matches!(audience, Audience::Members | Audience::Groups { .. });
+        let inside =
+            |audience: &Audience| matches!(audience, Audience::Members | Audience::Groups { .. });
         (inside(self) && inside(to))
             || (matches!(self, Audience::SignedIn) && inside(to))
             || (inside(self) && matches!(to, Audience::SignedIn))

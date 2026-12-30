@@ -279,8 +279,8 @@ impl From<WireError> for CredError {
 ///
 /// The checks run in this order: `ClockUntrusted`, `Malformed`, `LifetimeTooLong`, `WrongAccount`,
 /// `CertMalformed`, `NotYetValid`, `Expired`, `CertWindow`, `UnknownIdentity`, `IdentityWindow`,
-/// `BadCert`, `BadSignature`, `UnknownAccount`, `GroupMismatch`. The last two are the placement check and
-/// run only after both signatures verified.
+/// `BadCert`, `BadSignature`, `UnknownAccount`, `GroupMismatch`, `Proof`. The last three are the placement
+/// check and the signature of the holder, and run only after both signatures verified.
 ///
 /// Caller: `verify_assertion` (the services A2 to A5 map each to their own answer).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
@@ -330,6 +330,10 @@ pub enum AssertError {
     /// group the account lives on (drift row X-DELTA-W1S9E-3, decision D-W1S9E3). An ALARM.
     #[error("the assertion is certified by a group that does not own the account")]
     GroupMismatch,
+    /// The assertion is good, and the key that it names did not sign that it is shown here: another key
+    /// signed, or it was shown on another connection, in another room, or to another service.
+    #[error("the assertion's holder: {0}")]
+    Proof(ProofError),
 }
 
 impl AssertError {

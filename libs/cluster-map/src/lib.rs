@@ -34,6 +34,7 @@
     )
 )]
 
+pub mod address;
 pub mod dispute;
 #[cfg(any(test, feature = "fixtures"))]
 #[allow(

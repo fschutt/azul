@@ -60,5 +60,5 @@ pub use azlin_cluster_map::address::{
     StorageAddress,
 };
 pub use contact::{begin, Begun, Met, NotAccepted, Stranger};
-pub use pick::{Contact, Done, Event, Fault, Picker, Step, Work};
+pub use pick::{Contact, Done, Event, Fault, Picker, Question, Step, Work};
 pub use way::{look_up, NoRecords, Way};

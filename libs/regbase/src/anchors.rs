@@ -13,6 +13,8 @@
 //! keys) and a list may be empty: an empty set returns NO key, and a caller refuses when it gets
 //! none: an empty anchor set is never "no check" (COMMON-r30 rule 18).
 
+use azlin_cluster_map::mark::{Beside as MapBeside, MapMark};
+
 use crate::document::{SignerId, SignerPublic};
 use crate::error::BoundError;
 use crate::ids::MetaGroupId;
@@ -69,9 +71,34 @@ impl KeyWindow {
     }
 }
 
+/// Which signed map an [`AnchorSet`] was taken from.
+///
+/// The number alone does not say it: two operators can sign two maps with the number 7 at the same time,
+/// and one of them can name an identity key that the other one has dropped.
+///
+/// Caller: [`AnchorSet::from`], azlin-registry's `KeyPins`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default)]
+pub enum AnchorsFrom {
+    /// No map was ever read. This is older than every map.
+    #[default]
+    NoMap,
+    /// This one.
+    Map(MapMark),
+}
+
+impl AnchorsFrom {
+    /// What the map of these anchors is to the map `known`, the newest one that a server has checked.
+    pub fn beside(&self, known: &MapMark) -> MapBeside {
+        match self {
+            AnchorsFrom::NoMap => MapBeside::Older,
+            AnchorsFrom::Map(mark) => mark.beside(known),
+        }
+    }
+}
+
 /// The keys the voters of one metadata group verify with: the payments key (entitlements), the
 /// operator key (operator rows) and the identity key of each metadata group (certificates of
-/// credential keys), each with its window, plus the epoch of the map they came from.
+/// credential keys), each with its window, plus the map they came from.
 ///
 /// Implements planning/architecture.md section 2.4 and section 2.11; DRIFT D-5.
 ///
@@ -85,8 +112,8 @@ pub struct AnchorSet {
     pub operator: Vec<KeyWindow>,
     /// The identity keys' windows, per metadata group.
     pub identity: Vec<(MetaGroupId, KeyWindow)>,
-    /// The epoch of the cluster map these anchors were taken from.
-    pub map_epoch: u64,
+    /// The cluster map these anchors were taken from.
+    pub from: AnchorsFrom,
 }
 
 impl AnchorSet {

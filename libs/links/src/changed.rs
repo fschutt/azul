@@ -173,7 +173,10 @@ impl Changed {
     /// state. "Already" is asked first: after a change was made, its sender still names the number
     /// from before.
     pub fn turn(&self, seen: u64, mark: &ChangeMark) -> Turn {
-        let before = self.kept.iter().any(|made| made.seen == seen && made.mark == *mark);
+        let before = self
+            .kept
+            .iter()
+            .any(|made| made.seen == seen && made.mark == *mark);
         if before && !azlin_seams::mutant!("links_change_twice_refused") {
             return Turn::Already;
         }
