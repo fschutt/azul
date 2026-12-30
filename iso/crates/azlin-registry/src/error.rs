@@ -47,7 +47,7 @@ pub enum StoreError {
 /// data"; Raft apply is the exception: every voter applies the same entry, so the leader dry-runs
 /// each batch and answers `bad_request` for the entry that breaks one).
 ///
-/// The name is a stable machine word of the lane that found it (`family_without_device`).
+/// The name is a stable machine word of the lane that found it (`device_without_member`).
 ///
 /// Caller: `ApplyError::Invariant`; S9i (`invariants.rs`) and every apply function.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
@@ -80,25 +80,6 @@ pub enum ApplyError {
     /// An invariant is broken.
     #[error("{0}")]
     Invariant(#[from] Invariant),
-}
-
-/// Why a token family refuses a transition (the rules of `family`).
-///
-/// Caller: `family::rotate`, `family::reissue_unused`; S9b, S9c.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
-pub enum FamilyError {
-    /// The presented token is not one a family rotates on: only `Current` and `LostAnswer` do.
-    #[error("the presented token is not rotatable")]
-    NotRotatable,
-    /// The token of a lost answer was presented meanwhile: the answer did arrive.
-    #[error("the token was already presented")]
-    AlreadyUsed,
-    /// The family is revoked.
-    #[error("the family is revoked")]
-    Revoked,
-    /// The generation counter would wrap.
-    #[error("the family's generation counter is exhausted")]
-    GenerationOverflow,
 }
 
 /// Why bytes are not the canonical form of a value (the strict decoder of [`crate::canon`]).

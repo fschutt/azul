@@ -1,4 +1,4 @@
-//! The registry's tables, apply plumbing and family rules, and the session, devices, account, keys,
+//! The registry's tables and apply plumbing, and the session, devices, account, keys,
 //! check and dispatch units of the metadata group (planning/architecture.md section 2.4 "The
 //! metadata group and the session plane", section 5.3 "Registry: accounts, members, devices",
 //! section 5.10 "The account policy", section 5.11 "Access", section 5.13 "events"; build unit S9,
@@ -14,13 +14,12 @@
 //! | module | what |
 //! |---|---|
 //! | [`canon`] | the canonical byte form of every row, the strict decoder, the declaration macros |
-//! | [`rows`] | one struct per table of section 5.3 (`reg_account`, `reg_member`, `reg_device`, `reg_family`, `reg_revocation`, the account log, the key epochs, the groups) |
+//! | [`rows`] | one struct per table of section 5.3 (`reg_account`, `reg_member`, `reg_device`, `reg_revocation`, the account log, the key epochs, the groups) |
 //! | [`columns`] | the list of every column (`REGISTRY_COLUMNS`), what the schema gate reads |
 //! | [`policy`] | `AccountPolicy`: the fields the registry reads, as data (no defaults: azlin-policy's) |
 //! | [`store`] | `RegistryRead` (bounded pages, a failed read is an error), `Change`, `RegistryStore`, `MemRegistry`, `Overlay` (the leader's dry run) |
 //! | [`apply`] | `ApplyCtx`, `Applied`, the `Refusal` trait over azlin-contract's status codes |
 //! | [`events`] | `DerivedEvent`, `Audience`, `audience_devices`, `Effect` (section 5.13) |
-//! | [`family`] | the token family rules: classify, rotate, reissue, revoke |
 //! | [`digest`] | `registry_digest` and `account_digest`: the checkpoint's "hash of the registry state" |
 //! | [`dump`] | `dump_account` and `load_dump`: an account moves between groups whole |
 //! | [`entries`] | `EntryRow`: the entries of the team log and of the member lists, as they were signed |
@@ -68,7 +67,6 @@ pub mod digest;
 pub mod dump;
 pub mod entries;
 pub mod events;
-pub mod family;
 pub mod groups;
 pub mod said;
 pub mod share_rows;
@@ -99,16 +97,16 @@ pub use entries::{
     each_entry, entries_digest, EntriesLimit, EntryKey, EntryRow, LogMark, LogOf,
     ENTRIES_PAGE_MOST, ENTRY_COLUMNS, ENTRY_LENGTH_MOST, MARK_COLUMNS,
 };
-pub use error::{ApplyError, CanonError, DumpError, FamilyError, Invariant, StoreError};
+pub use error::{ApplyError, CanonError, DumpError, Invariant, StoreError};
 pub use events::{
     audience_devices, Audience, DerivedEvent, Effect, EventKind, EventSubject, LogSubject,
 };
 pub use groups::{day_not_before, group_changes, GroupWrite};
 pub use policy::{AccountPolicy, PolicyCore, PolicyRest};
 pub use rows::{
-    AccountRow, AccountState, AppFacts, DeviceRow, DeviceState, EnrolledBy, FamilyRow, GroupKind,
-    GroupMemberRow, GroupPolicyRow, GroupRole, GroupRow, GroupState, Holds, KeyEpochRow, LogLine,
-    MemberRow, MemberState, RevocationRow, RevocationSubject, RevokeReason, VoterSet,
+    AccountRow, AccountState, AppFacts, DeviceRow, DeviceState, EnrolledBy, GroupKind,
+    GroupMemberRow, GroupPolicyRow, GroupRole, GroupRow, GroupState, Holds, KeyEpochRow, LastGiven,
+    LogLine, MemberRow, MemberState, RevocationRow, RevocationSubject, RevokeReason, VoterSet,
 };
 pub use said::Said;
 pub use share_rows::{
