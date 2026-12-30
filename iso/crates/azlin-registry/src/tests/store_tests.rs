@@ -934,7 +934,7 @@ fn s9a_06_a_commit_that_cannot_be_made_writes_nothing() {
         .commit(&[Change::PutDevice(row), Change::PutAnchors(too_many)]);
     assert_eq!(result, Err(StoreError::TooLarge("anchors")));
     let of_no_map = AnchorSet {
-        operator: vec![KeyWindow {
+        payments: vec![KeyWindow {
             public: filler_signer(1),
             not_before: at(0),
             not_after: None,

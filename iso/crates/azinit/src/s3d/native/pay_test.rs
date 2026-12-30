@@ -90,20 +90,19 @@ impl PolicyDefaults for Policies {
     }
 }
 
-/// A registry that knows one payments key and one key of the operator.
+/// A registry that knows one payments key and the identity key of one metadata group.
 struct Group {
     registry: MemRegistry,
     entries: u64,
 }
 
 impl Group {
-    fn new(payments: KeyWindow, operator: KeyWindow) -> Group {
+    fn new(payments: KeyWindow, identity: KeyWindow) -> Group {
         let mut registry = MemRegistry::new();
         let anchors = AnchorSet {
             payments: vec![payments],
-            operator: vec![operator],
+            identity: vec![(MetaGroupId::FIRST, identity)],
             from: from_map(1),
-            ..AnchorSet::empty()
         };
         registry.commit(&[Change::PutAnchors(anchors)]).unwrap();
         Group {
@@ -214,7 +213,7 @@ fn a_plan_that_is_smaller_than_what_she_holds_stops_the_files_in_the_same_step()
 /// RED when a key that is none of the payments service gives storage away, also when the server in front has old keys.
 #[test]
 fn only_a_payments_key_that_still_counts_gives_storage() {
-    let (pay, operator) = (key(1), key(2));
+    let (pay, of_the_group) = (key(1), key(2));
     // one changed byte of the signature
     let mut changed = signed(&pay, plan(1, 1_000));
     let last = changed.len() - 1;
@@ -226,9 +225,9 @@ fn only_a_payments_key_that_still_counts_gives_storage() {
     let guest = invitation(&link(), 1_000);
     for (what, key_now, body) in [
         (
-            "the operator's key",
+            "the key of the metadata group",
             trusted(&pay),
-            signed(&operator, plan(1, 1_000)),
+            signed(&of_the_group, plan(1, 1_000)),
         ),
         (
             "nobody's key",
@@ -253,7 +252,7 @@ fn only_a_payments_key_that_still_counts_gives_storage() {
         ),
     ] {
         for put in [Group::put, Group::put_unseen] {
-            let mut group = Group::new(key_now.clone(), trusted(&operator));
+            let mut group = Group::new(key_now.clone(), trusted(&of_the_group));
             assert_eq!(
                 put(&mut group, body.clone()),
                 Err(Refused::NotProven),

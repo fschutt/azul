@@ -366,7 +366,6 @@ pub fn fixture_anchors(
     let identity = signer(identity_seed);
     AnchorSet {
         payments: Vec::new(),
-        operator: Vec::new(),
         identity: windows
             .iter()
             .map(|(from, until)| {
