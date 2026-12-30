@@ -42,6 +42,7 @@
 //! - A repository inside of an output folder of the person: Linux cannot close a folder in an open one. `step_place` refuses its `.git`.
 //! - A file that comes into an open folder after azci asked git.
 //! - Without the lock (`engine_lock = "off"`, or Windows, where azci has none yet) the same code runs in azci itself. The state of the machine says so.
+//!   On Windows the engine is refused meanwhile, so only native jobs and jobs for other machines get their files this way.
 
 use std::{
     ffi::OsString,
@@ -58,7 +59,7 @@ use crate::{
     artifact_files::{self, Handed, Taken},
     cache_step::{self, FileInfo, StepEntry},
     dircache,
-    engine_lock::{Lock, Setting},
+    engine_lock::{Lock, Refusal, Setting},
     job::Store,
     job_run::plain_relative,
     known_files::{Known, Opens},
@@ -266,7 +267,16 @@ impl<'a> Place<'a> {
 /// How this machine handles the files of strangers.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Worker {
-    lock: Lock,
+    held: Held,
+}
+
+/// What holds the process that handles them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Held {
+    By(Lock),
+    /// By nothing: azci has no lock for this system, for example Windows. Native jobs and jobs for other machines need their files there, so azci copies
+    /// them itself, and [`Worker::warning`] says so. An engine is refused there ([`Refusal::NoneForThisSystem`]).
+    NoLockForThisSystem,
 }
 
 /// How long the process may be silent.
@@ -283,13 +293,30 @@ enum Patience {
 const ON_A_DISK: Patience = Patience::AtMost(Duration::from_secs(600));
 
 impl Worker {
-    /// The one of this machine. Where the system has no lock, no file of a stranger is touched, unless the owner of the machine switched the lock off.
+    /// The one of this machine. A Linux without Landlock and a Mac without `sandbox-exec` touch no file of a stranger, unless the owner of the machine
+    /// switched the lock off.
     pub fn of(store: &Store) -> Result<Worker, String> {
         Worker::with(settings::load(store).jobs_engine_lock.unwrap_or_default())
     }
 
     fn with(setting: Setting) -> Result<Worker, String> {
-        Lock::with(setting).map(|lock| Worker { lock }).map_err(|why| format!("azci copies and unpacks files only in a process that the system locks to their folders. {why}"))
+        Worker::held_by(Lock::with(setting))
+    }
+
+    fn held_by(lock: Result<Lock, Refusal>) -> Result<Worker, String> {
+        match lock {
+            Ok(lock) => Ok(Worker { held: Held::By(lock) }),
+            Err(Refusal::NoneForThisSystem) => Ok(Worker { held: Held::NoLockForThisSystem }),
+            Err(why @ (Refusal::NoLandlock | Refusal::NoSandboxExec)) => Err(format!("azci copies and unpacks files only in a process that the system locks to their folders. {why}")),
+        }
+    }
+
+    /// The line for the state of a machine that has no lock for the copying of files. With `engine_lock = "off"` the line of the engine says it.
+    pub fn warning(self) -> Option<&'static str> {
+        match self.held {
+            Held::By(_) => None,
+            Held::NoLockForThisSystem => Some("The copying of files runs WITHOUT a lock: AzCI has none for this system"),
+        }
     }
 
     /// The one of a machine with the lock.
@@ -578,13 +605,13 @@ impl Worker {
     /// The folders of `places` are those of the order, in its sequence.
     #[allow(clippy::too_many_arguments, reason = "the two streams, the folders and the names are what a task is made of")]
     fn run(self, order: Order, places: &[Place<'_>], names: &[String], stream: Option<File>, out: Option<File>, patience: Patience, tell: &mut dyn FnMut(Tell)) -> Result<Made, NotPacked> {
-        match self.lock {
+        match self.held {
             #[cfg(any(target_os = "linux", target_os = "macos"))]
-            Lock::Linux { .. } | Lock::Mac => start::run(self.lock, order, places, names, stream, out, patience, tell),
+            Held::By(lock @ (Lock::Linux { .. } | Lock::Mac)) => start::run(lock, order, places, names, stream, out, patience, tell),
             // no such lock is made there
             #[cfg(not(any(target_os = "linux", target_os = "macos")))]
-            Lock::Linux { .. } | Lock::Mac => Err(NotPacked::File("this system has no lock for the files".to_string())),
-            Lock::Off | Lock::NotBuilt => {
+            Held::By(Lock::Linux { .. } | Lock::Mac) => Err(NotPacked::File("this system has no lock for the files".to_string())),
+            Held::By(Lock::Off) | Held::NoLockForThisSystem => {
                 let _ = patience;
                 let folders: Vec<PathBuf> = places.iter().map(|place| place.folder.to_path_buf()).collect();
                 act(order, &folders, names, stream, out, tell)

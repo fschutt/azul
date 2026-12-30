@@ -36,7 +36,7 @@ pub struct Held {
 pub fn ready(lock: Lock, places: &[Place<'_>]) -> Result<Held, String> {
     let version = match lock {
         Lock::Linux { landlock } => landlock,
-        Lock::Mac | Lock::Off | Lock::NotBuilt => return Err("this is no lock of Linux".to_string()),
+        Lock::Mac | Lock::Off => return Err("this is no lock of Linux".to_string()),
     };
     let held = rules::begun(version).map_err(|e| format!("the lock of the process for the files: {e}"))?;
     for place in places {

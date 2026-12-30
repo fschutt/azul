@@ -114,11 +114,15 @@ fn a_kept_place_that_cannot_be_seen_ends_the_start() {
 fn the_state_says_when_there_is_no_lock() {
     assert_eq!(Lock::with(Setting::Off), Ok(Lock::Off));
     assert!(state(Ok(Lock::Off)).contains("WITHOUT its lock"));
-    assert!(state(Ok(Lock::NotBuilt)).contains("WITHOUT a lock"));
     // the lock has no gap on an older kernel that a person has to know of
     assert_eq!(state(Ok(Lock::Linux { landlock: 3 })).replace("Landlock 3", "Landlock 6"), state(Ok(Lock::Linux { landlock: 6 })));
-    let refused = state(Err(Refusal::NoLandlock.to_string()));
-    assert!(refused.contains("WASM jobs are refused") && refused.contains("engine_lock = \"off\""), "{refused}");
+    for why in [Refusal::NoLandlock, Refusal::NoSandboxExec, Refusal::NoneForThisSystem] {
+        let refused = state(Err(why.to_string()));
+        assert!(refused.contains("WASM jobs are refused") && refused.contains("engine_lock = \"off\""), "{refused}");
+    }
+    if !cfg!(any(target_os = "linux", target_os = "macos")) {
+        assert_eq!(Lock::with(Setting::On), Err(Refusal::NoneForThisSystem));
+    }
     let settings = |text: &str| crate::mesh::settings::parse(text, "ci.toml").jobs_engine_lock;
     assert_eq!(settings("[jobs]\nengine_lock = \"off\""), Some(Setting::Off));
     // a misspelt word such as "of" leaves the lock on

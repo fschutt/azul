@@ -10,6 +10,17 @@ use crate::{git_wire::tests::git, scratch::Scratch};
 pub(super) static ARGS: [&str; 5] = ["file_worker::tests::the_process_inside", "--exact", "--nocapture", "--test-threads", "1"];
 pub(super) static WORDS: &str = "AZCI_TEST_FILE_WORDS";
 
+/// Example: Windows. Its native jobs get their files and the state says that no lock holds the copying, but a Linux without Landlock copies no file.
+#[test]
+fn a_system_that_azci_has_no_lock_for_still_copies_files_and_says_so() {
+    let worker = Worker::held_by(Err(Refusal::NoneForThisSystem)).unwrap();
+    assert!(worker.warning().unwrap().contains("WITHOUT a lock"));
+    assert_eq!(Worker::held_by(Ok(Lock::Off)).unwrap().warning(), None);
+    for why in [Refusal::NoLandlock, Refusal::NoSandboxExec] {
+        assert!(Worker::held_by(Err(why)).is_err_and(|text| text.contains(&why.to_string())), "{why:?}");
+    }
+}
+
 /// The process itself. The name of the last folder says whether it does its work, tries to get out, or ends without a word.
 #[test]
 fn the_process_inside() {

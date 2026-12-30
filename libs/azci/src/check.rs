@@ -2333,11 +2333,15 @@ fn agent_notes(root: &Path) -> Vec<String> {
     notes
 }
 
-/// That the engine and the copying of files run without a lock here, or why no job runs: on Windows, or with `engine_lock = "off"`.
+/// That the engine or the copying of files runs without a lock here, or why no WASM job runs: on Windows, or with `engine_lock = "off"`.
 fn lock_note(store: &crate::job::Store) -> Option<String> {
     match crate::engine_lock::Lock::of(store) {
         Ok(lock) => lock.warning().map(str::to_string),
-        Err(why) => Some(why),
+        Err(why) => {
+            // drop: a worker that is refused has the same reason, which stands in `why`
+            let files = crate::file_worker::Worker::of(store).ok().and_then(crate::file_worker::Worker::warning);
+            Some(files.map_or(why.clone(), |files| format!("{why}. {files}")))
+        }
     }
 }
 

@@ -67,8 +67,8 @@
 //!
 //! # Windows
 //!
-//! The tool store has no engine for Windows. One that `AZCI_WASMER` names runs with the empty environment and WITHOUT a lock; the state and the log of
-//! each job say so.
+//! AzCI has no lock for an engine there, so WASM jobs are refused as on a Linux without Landlock. The tool store has no engine for Windows either; one that
+//! `AZCI_WASMER` names runs after the owner has written `engine_lock = "off"`. Files are copied without a lock (`file_worker.rs`), and `azci check` says so.
 
 use std::{
     fs::File,
@@ -115,8 +115,6 @@ pub enum Lock {
     Mac,
     /// The owner switched it off.
     Off,
-    /// azci has none for this system.
-    NotBuilt,
 }
 
 /// Why no engine starts.
@@ -127,6 +125,8 @@ pub enum Lock {
 pub enum Refusal {
     NoLandlock,
     NoSandboxExec,
+    /// azci has no lock for this system, for example Windows.
+    NoneForThisSystem,
 }
 
 impl std::fmt::Display for Refusal {
@@ -134,6 +134,7 @@ impl std::fmt::Display for Refusal {
         let what = match self {
             Refusal::NoLandlock => "this kernel has no Landlock (Linux 5.13 or newer has it, unless it was started without)",
             Refusal::NoSandboxExec => "this macOS has no /usr/bin/sandbox-exec",
+            Refusal::NoneForThisSystem => "AzCI has no lock for the engine on this system yet",
         };
         write!(f, "WASM jobs are refused on this machine: {what}, so nothing would hold a program that breaks out of the engine. On a machine that runs only your own code you can write engine_lock = \"off\" under [jobs] in the ci.toml of AzCI")
     }
@@ -159,7 +160,7 @@ impl Lock {
 
     #[cfg(not(any(target_os = "linux", target_os = "macos")))]
     fn here() -> Result<Lock, Refusal> {
-        Ok(Lock::NotBuilt)
+        Err(Refusal::NoneForThisSystem)
     }
 
     /// The line for the log of a job that runs without one.
@@ -167,7 +168,6 @@ impl Lock {
         match self {
             Lock::Linux { .. } | Lock::Mac => None,
             Lock::Off => Some("the engine runs WITHOUT its lock, and so does the copying of files: engine_lock = \"off\" stands in the ci.toml of this machine"),
-            Lock::NotBuilt => Some("the engine runs WITHOUT a lock, and so does the copying of files: AzCI has none for this system"),
         }
     }
 }
@@ -179,7 +179,7 @@ pub fn state(lock: Result<Lock, String>) -> String {
             format!("the engine of WASM jobs is locked: Landlock {landlock}, a list of system calls, connections made by azci")
         }
         Ok(Lock::Mac) => "the engine of WASM jobs is locked: a profile of sandbox-exec, no list of system calls; it can read the command lines and environments of the other programs of this user".to_string(),
-        Ok(lock @ (Lock::Off | Lock::NotBuilt)) => lock.warning().unwrap_or_default().to_string(),
+        Ok(lock @ Lock::Off) => lock.warning().unwrap_or_default().to_string(),
         Err(why) => why,
     }
 }
@@ -355,7 +355,7 @@ impl Start {
         #[cfg(target_os = "macos")]
         let mut command = match reach.lock {
             Lock::Mac => system::command(program, args, arg0, reach)?,
-            Lock::Linux { .. } | Lock::Off | Lock::NotBuilt => plain(program, args, arg0),
+            Lock::Linux { .. } | Lock::Off => plain(program, args, arg0),
         };
         #[cfg(not(target_os = "macos"))]
         let mut command = plain(program, args, arg0);
@@ -370,7 +370,7 @@ impl Start {
         #[cfg(target_os = "linux")]
         let lock = match reach.lock {
             Lock::Linux { landlock } => Some(system::ready(&mut command, program, arg0, landlock, reach)?),
-            Lock::Mac | Lock::Off | Lock::NotBuilt => None,
+            Lock::Mac | Lock::Off => None,
         };
         Ok(Start {
             command,
