@@ -15,7 +15,7 @@ use std::{
     thread::{self, Builder},
 };
 
-use azlin_chain::LogEnd;
+use azlin_chain::{LogEnd, RestoreRow};
 use azlin_client::{Client, Found, HeadStep, History, Instead, Moved, Named, Ours, Unneeded};
 use azlin_cluster_map::fixture::map_key;
 use azlin_known::Read;
@@ -172,4 +172,23 @@ async fn a_start_an_upload_and_a_deletion_fit_on_a_small_stack() {
     let order = anna.orders(gone.order());
     let gone = gone.ordered(order).unwrap();
     on_a_small_stack(anna.client.delete(&gone)).unwrap();
+}
+
+/// Whoever opens an account has no map. The record of the restore comes first, and then the list of the first servers for its signature.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_record_of_a_restore_fits_on_a_small_stack() {
+    let storage = Storage::start(1);
+    let folder = Room::new("client");
+    let row = RestoreRow::Log {
+        space: SPACE,
+        end: LogEnd::Empty,
+        before: RestoreEpoch::ZERO,
+    };
+    storage.announce_rows(&[map_key(0)], 1, vec![row]);
+    let client = Client::start(settings(&storage, &folder)).await.unwrap();
+    let newest = on_a_small_stack(client.newest_restore()).unwrap();
+    assert!(matches!(newest, Found::Here(_)), "{newest:?}");
+    client.sign_in(Arc::new(storage.person().clone()));
+    let first = on_a_small_stack(client.restore_of_team(RestoreEpoch::new(1))).unwrap();
+    assert!(matches!(first, Found::Here(_)), "{first:?}");
 }
