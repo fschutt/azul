@@ -354,7 +354,16 @@ pub(crate) fn storage_done(info: &mut CallbackInfo, app: &RefAny, s: &mut DriveS
         return;
     };
     let from_dialog = dialog(s).is_some();
-    for (at, entry) in drives.entries(&name).into_iter().enumerate() {
+    let entries = drives.entries(&name);
+    let first = entries.first().map(|entry| entry.id.clone());
+    // "Show my drives": what is in the list already keeps its name there.
+    let new: Vec<DriveEntry> = entries.into_iter().filter(|entry| s.slot_index(&entry.id).is_none()).collect();
+    if let (true, Some(there)) = (new.is_empty() && from_dialog, first) {
+        cancel(s);
+        go(info, app, s, Place::folder(&there, ""), true);
+        return;
+    }
+    for (at, entry) in new.into_iter().enumerate() {
         let saved = save_entry(s.drives_file.as_deref(), &entry);
         // The first one closes the dialog and opens; the others join the list.
         add_slot(info, app, s, entry, None, from_dialog && at == 0, false);
