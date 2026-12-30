@@ -38,8 +38,8 @@ const MOST_FILE_WORDS: u64 = 256;
 const PEER_TIME: Duration = Duration::from_secs(10);
 /// The time it has for a file, and for an answer before which it reads one.
 const FILE_TIME: Duration = Duration::from_secs(300);
-/// After this time a server is asked for no further file in one look: the other ones have their turn. What is left comes with the next look.
-const LOOK_TIME: Duration = Duration::from_secs(60);
+/// [`Takes::each`] of a server that runs.
+pub(super) const LOOK_TIME: Duration = Duration::from_secs(60);
 /// A version that was refused is asked for again after this many seconds: what stood against it (no app runner, no room, no approval) may be
 /// gone then, and a large file is not sent every minute until that.
 const REFUSED_SECONDS: u64 = 6 * 3600;
@@ -140,6 +140,8 @@ pub struct Takes<'a> {
     /// The fingerprint of the key of this server.
     pub own: &'a str,
     pub partners: &'a [&'a dyn Partner],
+    /// After this time a server is asked for no further file in one look: the other ones have their turn. What is left comes with the next look.
+    pub each: Duration,
 }
 
 fn text_of(bytes: &[u8]) -> Result<String, String> {
@@ -151,11 +153,11 @@ fn spent_by(spent: &[(&str, Duration)], id: &str) -> Duration {
     spent.iter().filter(|(have, _)| *have == id).map(|(_, time)| *time).sum()
 }
 
-fn over(peer: &dyn Partner, rest: &str) -> String {
-    format!("{} took over {} seconds: {rest}", peer.name(), LOOK_TIME.as_secs())
-}
-
 impl Takes<'_> {
+    fn over(&self, peer: &dyn Partner, rest: &str) -> String {
+        format!("{} took over {} seconds: {rest}", peer.name(), self.each.as_secs())
+    }
+
     /// One look at every other server. One line for each thing taken and each one refused. `spoke` hears each site of which another server said what it knows of its
     /// deploy keys.
     #[must_use]
@@ -217,8 +219,8 @@ impl Takes<'_> {
             if settings.contains(&host) {
                 continue;
             }
-            if since.elapsed() > LOOK_TIME {
-                lines.push(over(peer, "the rest waits for the next look"));
+            if since.elapsed() > self.each {
+                lines.push(self.over(peer, "the rest waits for the next look"));
                 return None;
             }
             settings.push(host);
@@ -257,8 +259,8 @@ impl Takes<'_> {
                     continue;
                 }
             }
-            if since.elapsed() > LOOK_TIME {
-                lines.push(over(peer, "its other sites wait for the next look"));
+            if since.elapsed() > self.each {
+                lines.push(self.over(peer, "its other sites wait for the next look"));
                 break;
             }
             asked.push(host);
@@ -297,8 +299,8 @@ impl Takes<'_> {
                 lines.push(format!("{host}: version {version} of {} is not taken: no publisher is pinned to this site yet", told.peer.name()));
                 continue;
             };
-            if since.elapsed() > LOOK_TIME {
-                lines.push(over(told.peer, "its other versions wait for the next look"));
+            if since.elapsed() > self.each {
+                lines.push(self.over(told.peer, "its other versions wait for the next look"));
                 break;
             }
             let (came, line) = self.version(told.peer, &site, host, version, pinned, now);
@@ -339,8 +341,8 @@ impl Takes<'_> {
                 continue;
             }
             let peer = told.peer.id();
-            if spent_by(&spent, peer) > LOOK_TIME {
-                lines.push(format!("{host}: {}, or for another server", over(told.peer, "this site waits for the next look")));
+            if spent_by(&spent, peer) > self.each {
+                lines.push(format!("{host}: {}, or for another server", self.over(told.peer, "this site waits for the next look")));
                 continue;
             }
             let Ok(site) = self.store.site(host) else { continue };
@@ -450,7 +452,7 @@ impl Takes<'_> {
         // Each server has its own time: one that names a certificate that ends late and is slow holds up nobody but itself.
         let mut spent: Vec<(&str, Duration)> = Vec::new();
         for (host, _, peer) in offers {
-            if done.contains(&host) || asked.contains(&(host, peer.id())) || spent_by(&spent, peer.id()) > LOOK_TIME {
+            if done.contains(&host) || asked.contains(&(host, peer.id())) || spent_by(&spent, peer.id()) > self.each {
                 continue;
             }
             asked.push((host, peer.id()));
@@ -485,7 +487,7 @@ impl Takes<'_> {
             if old || asked.contains(&host) || !here.iter().any(|name| name == host) || crate::pause::held(self.store.root(), self.network, host).is_some_and(|held| held.issued >= issued) {
                 continue;
             }
-            if since.elapsed() > LOOK_TIME {
+            if since.elapsed() > self.each {
                 break;
             }
             asked.push(host);
@@ -519,8 +521,8 @@ impl Takes<'_> {
                 self.note_database(host, issued, database, &mut lines);
                 continue;
             }
-            if since.elapsed() > LOOK_TIME {
-                lines.push(over(peer, "its other releases wait for the next look"));
+            if since.elapsed() > self.each {
+                lines.push(self.over(peer, "its other releases wait for the next look"));
                 break;
             }
             asked.push(host);
@@ -573,8 +575,8 @@ impl Takes<'_> {
                 spoke(host);
                 continue;
             }
-            if since.elapsed() > LOOK_TIME {
-                lines.push(over(peer, "its other deploy keys wait for the next look"));
+            if since.elapsed() > self.each {
+                lines.push(self.over(peer, "its other deploy keys wait for the next look"));
                 break;
             }
             let Ok(bytes) = peer.ask(&format!("deploys {host}"), crate::deploykey::share::MOST_BYTES, FILE_TIME) else { continue };
@@ -604,8 +606,8 @@ impl Takes<'_> {
                     continue;
                 }
             }
-            if since.elapsed() > LOOK_TIME {
-                lines.push(over(peer, "its other versions of deploy keys wait for the next look"));
+            if since.elapsed() > self.each {
+                lines.push(self.over(peer, "its other versions of deploy keys wait for the next look"));
                 break;
             }
             if let Err(failure) = crate::deploykey::share::fits(&site, signed, self.limits, now) {

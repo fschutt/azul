@@ -425,7 +425,7 @@ impl Hub {
         }
         let linked: Vec<Linked> = asked.into_iter().filter(|peer| !peer.is_gone()).map(|peer| Linked { joined: Arc::clone(&joined), peer }).collect();
         let partners: Vec<&dyn Partner> = linked.iter().map(|one| one as &dyn Partner).collect();
-        Takes { store: &self.store, limits, network: joined.net.network(), own: &self.own, partners: &partners }.look(self.now(), spoke)
+        Takes { store: &self.store, limits, network: joined.net.network(), own: &self.own, partners: &partners, each: super::takes::LOOK_TIME }.look(self.now(), spoke)
     }
 
     /// Says once why a caller at an address of the signed list got no link, or why his ended.

@@ -229,7 +229,7 @@ fn true_file(other: &Other, id: &Digest, to: &Path, most: u64) -> Result<(), Not
 /// One look of `store` at `partners`.
 pub(crate) fn look_with(store: &Store, limits: &Limits, partners: &[&dyn Partner], now: u64) -> Vec<String> {
     let own = crate::control::proxy_fingerprint(store).unwrap();
-    Takes { store, limits, network: "main", own: &own, partners }.look(now, &mut |_| ())
+    Takes { store, limits, network: "main", own: &own, partners, each: LOOK_TIME }.look(now, &mut |_| ())
 }
 
 fn look(store: &Store, partners: &[&dyn Partner], now: u64) -> Vec<String> {
