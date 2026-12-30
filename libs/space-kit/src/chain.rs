@@ -44,8 +44,8 @@ use azlin_seams::{
 };
 use azlin_spaces::{
     admit, apply, entry_hash, role_caps, verify_entry_in_another_form, AccountView, Actor, EntryText, Fits, GrantRole, GrantTo, Grantee,
-    GuestSays, HistoryDays, HistoryMode, PasskeyProof, Payer, PersonSays, Place, Read, RekeyReason, RequestId, SignerFacts, SpaceEntry,
-    SpaceKind, SpaceOp, SpaceRole, SpaceState, StampsBy, TakenOut, UpTo, Why,
+    GuestSays, HistoryDays, HistoryMode, PasskeyProof, Payer, PersonSays, Place, Read, RekeyReason, RequestId, SignerFacts, SignerThen,
+    SpaceEntry, SpaceKind, SpaceOp, SpaceRole, SpaceState, StampsBy, TakenOut, UpTo, Why,
 };
 use azul_storage::{Drive, DriveError};
 use serde::{Deserialize, Serialize};
@@ -393,6 +393,18 @@ impl AccountView for View<'_> {
         } else {
             Fits::NotKnown
         }
+    }
+    /// Asked for places that a restore took away, and `fits` answers with none of those.
+    fn last_common(&self, _of: AccountId, _place: &Place) -> Read<ChainSeq> {
+        Read::NotKnown(Why::NoAnswer)
+    }
+    /// Asked at the end of a wait. No entry of these logs waits, because the devices say the time themselves.
+    fn place_before(&self, _time: UnixTime) -> Read<ChainSeq> {
+        Read::NotKnown(Why::NoAnswer)
+    }
+    /// The same.
+    fn signer_at(&self, _device: DeviceId, _time: UnixTime) -> Read<SignerThen> {
+        Read::NotKnown(Why::NoAnswer)
     }
     /// Nobody: every entry says how far its author had read the people log, and this view ends there. Who is out since then is asked in
     /// [`Chain::known_outside`].

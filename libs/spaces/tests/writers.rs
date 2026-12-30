@@ -1377,7 +1377,8 @@ fn a_new_key_is_judged_at_the_place_that_it_names() {
     let again = team.place();
     let with_a_key = |w: &World, place, now| {
         let place = w.account.log.place(place);
-        let writers = Writers::new(&w.state, &[&team.state], &team.restores, now);
+        let teams = [&team.state];
+        let writers = Writers::new(&w.state, &teams, &team.restores, now);
         writers.with_a_new_key(&author(5), &place)
     };
     let (counts, falls) = (

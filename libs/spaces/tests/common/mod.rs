@@ -23,8 +23,9 @@ use azlin_seams::{
 use azlin_spaces::{
     admit, apply, verify_entry, AccountView, Actor, Admitted, Cosig, EntryText, Fits, GrantRole,
     GrantTo, Grantee, GuestSays, HistoryDays, HistoryMode, PasskeyProof, Payer, PersonSays, Place,
-    Read, RekeyReason, RequestId, SignerFacts, SpaceEffects, SpaceEntry, SpaceKind, SpaceOp,
-    SpaceProposal, SpaceRefusal, SpaceRole, SpaceState, StampsBy, Standing, TakenOut, UpTo, Why,
+    Read, RekeyReason, RequestId, SignerFacts, SignerThen, SpaceEffects, SpaceEntry, SpaceKind,
+    SpaceOp, SpaceProposal, SpaceRefusal, SpaceRole, SpaceState, StampsBy, Standing, TakenOut,
+    UpTo, Why,
 };
 use azlin_teamlog::{account_number, AccountRandom};
 use azul_crypto::registry::SUITE_STRONG_1024;
@@ -370,6 +371,9 @@ pub struct FakeAccount {
     pub person: PersonSays,
     pub history: Read<HistoryDays>,
     pub stamps_by: StampsBy,
+    /// The time of each entry of the team log, for the tests in which one comes while another entry waits. An
+    /// entry that is not here is older than everything that a test asks about.
+    pub written: BTreeMap<ChainSeq, Stamp>,
 }
 
 impl FakeAccount {
@@ -395,6 +399,7 @@ impl FakeAccount {
             person: PersonSays::Yes,
             history: Read::Known(HistoryDays::LEAST),
             stamps_by: StampsBy::Leader,
+            written: BTreeMap::new(),
         };
         for n in 1..=12u8 {
             account_view.add_person(n, role_of(n), MemberKind::Person);
@@ -453,6 +458,11 @@ impl FakeAccount {
             at: seq(place),
             had,
         });
+    }
+
+    /// The entry `place` of the team log has this time.
+    pub fn is_from(&mut self, place: u64, time: Stamp) {
+        self.written.insert(seq(place), time);
     }
 
     /// The external member `n` leaves his own account with the entry `place` of its log.
@@ -545,6 +555,48 @@ impl AccountView for FakeAccount {
         match &self.guests {
             Read::Known(log) if of == account(2) => place.fits(log),
             Read::Known(_) | Read::NotThere | Read::NotKnown(_) => Fits::NotReadYet,
+        }
+    }
+
+    fn last_common(&self, of: AccountId, place: &Place) -> Read<ChainSeq> {
+        let kept = match &self.guests {
+            _ if of == self.id => self.log.kept_since(place.restores),
+            Read::Known(log) if of == account(2) => log.kept_since(place.restores),
+            Read::Known(_) | Read::NotThere | Read::NotKnown(_) => Kept::NotKnown,
+        };
+        match kept {
+            Kept::UpTo(last) => Read::Known(last.min(place.seq)),
+            Kept::Nothing => Read::NotThere,
+            Kept::NotKnown => Read::NotKnown(Why::NoAnswer),
+        }
+    }
+
+    fn place_before(&self, time: Stamp) -> Read<ChainSeq> {
+        if self.log_is_damaged {
+            return Read::NotKnown(Why::NoAnswer);
+        }
+        let later = self.written.iter().find(|(_, at)| **at >= time);
+        match later {
+            Some((place, _)) => match place.get().checked_sub(1) {
+                Some(before) => Read::Known(seq(before)),
+                None => Read::NotThere,
+            },
+            None => Read::Known(self.log.newest),
+        }
+    }
+
+    /// The people as they are now. A test that wants to know about an earlier time asks before it changes them.
+    fn signer_at(&self, device_id: DeviceId, _time: Stamp) -> Read<SignerThen> {
+        if self.log_is_damaged {
+            return Read::NotKnown(Why::NoAnswer);
+        }
+        match self.facts_of(device_id) {
+            Some(facts) => Read::Known(SignerThen {
+                facts,
+                groups: self.groups_of(facts.member),
+                external_sharing: self.policy.external_sharing,
+            }),
+            None => Read::NotThere,
         }
     }
 

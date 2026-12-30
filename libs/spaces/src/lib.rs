@@ -139,6 +139,7 @@ macro_rules! words {
 pub mod access;
 pub mod admit;
 pub mod apply;
+mod authority;
 pub mod charge;
 pub mod codec;
 pub mod epochs;
@@ -151,16 +152,19 @@ pub mod proposal;
 pub mod request;
 pub mod role;
 pub mod state;
+pub mod tables;
+pub mod waits;
 pub mod writers;
 
 pub use access::{access, Principal};
 pub use admit::{
-    admit, AccountView, GuestSays, PersonSays, SignerFacts, SpaceRefusal, StampsBy, Standing,
-    TakenOut,
+    admit, AccountView, GuestSays, PersonSays, SignerFacts, SignerThen, SpaceRefusal, StampsBy,
+    Standing, TakenOut,
 };
 pub use apply::{
-    apply, replay, Admitted, ChainWrapNeed, Obligation, ReplayRefusal, ReplayStep, SpaceDelta,
-    SpaceEffects, SpaceNotice, StopServing, WaitEnd, WrapNeed,
+    apply, apply_stored, replay, Admitted, ChainWrapNeed, Judged, KeysLater, Obligation,
+    ReplayRefusal, ReplayStep, RequestWrapNeed, SpaceDelta, SpaceEffects, SpaceNotice, StopServing,
+    WaitEnd, WrapNeed,
 };
 pub use charge::{charge, Charge, ChargeRefusal};
 pub use codec::{read_entry, write_entry, EntryFault, ENTRY_LIMITS};
@@ -185,8 +189,10 @@ pub use request::{FileRequest, RequestRow};
 pub use role::{role_caps, union, Caps, GrantRole, SpaceRole};
 pub use state::{
     Actor, Authority, EntryRecord, LogEndRow, SpaceRow, SpaceState, Waiting, MAX_CAPABILITIES,
-    MAX_ENTRIES, MAX_GRANTS, STATE_HASH_DOMAIN,
+    MAX_ENTRIES, MAX_GRANTS, MAX_LOG_ENDS, MAX_REQUESTS, STATE_HASH_DOMAIN,
 };
+pub use tables::check_tables;
+pub use waits::settle;
 pub use writers::{Due, DueReason, Writers};
 
 /// The ids of the mutation guards of this crate (`azlin_seams::mutant!`), each at one decision that a
@@ -199,7 +205,7 @@ pub use writers::{Due, DueReason, Writers};
 /// as a parameter of the process).
 ///
 /// Seam: the mutant hold of lane W1-S16b, S47a (the escalation lane attacks the same rules).
-pub const MUTANT_IDS: [&str; 76] = [
+pub const MUTANT_IDS: [&str; 85] = [
     "spaces_access_archived_writable",
     "spaces_access_external_ignores_account",
     "spaces_access_groups_ignored",
@@ -222,6 +228,7 @@ pub const MUTANT_IDS: [&str; 76] = [
     "spaces_cosigner_role_unchecked",
     "spaces_creation_role_unchecked",
     "spaces_device_active_unchecked",
+    "spaces_ended_request_reopened",
     "spaces_epoch_any_key",
     "spaces_epoch_current_only",
     "spaces_epoch_planted_authorized",
@@ -241,12 +248,15 @@ pub const MUTANT_IDS: [&str; 76] = [
     "spaces_history_needs_no_manage",
     "spaces_last_manager_check_off",
     "spaces_leave_any_grantee",
+    "spaces_log_end_changed",
     "spaces_lost_manager_needs_no_key",
     "spaces_member_active_unchecked",
+    "spaces_new_manager_takes_out_an_old_one",
     "spaces_override_any_role",
     "spaces_override_for_external",
     "spaces_override_not_orphaned",
     "spaces_override_quorum_skipped",
+    "spaces_person_never_asked",
     "spaces_place_hash_unchecked",
     "spaces_rekey_admin_override",
     "spaces_rekey_chain_in_forward",
@@ -258,6 +268,7 @@ pub const MUTANT_IDS: [&str; 76] = [
     "spaces_rekey_removal_unread",
     "spaces_rekey_team_log_ahead",
     "spaces_rekey_wraps_revoked",
+    "spaces_request_over_the_policy",
     "spaces_revoke_needs_no_authority",
     "spaces_revoke_no_rekey_due",
     "spaces_revoke_no_stop_serving",
@@ -268,6 +279,8 @@ pub const MUTANT_IDS: [&str; 76] = [
     "spaces_signer_window_open_ended",
     "spaces_standing_ignores_groups",
     "spaces_standing_uses_revoked",
+    "spaces_stop_by_anybody",
+    "spaces_table_unchecked",
     "spaces_union_is_intersection",
     "spaces_uploader_reads",
     "spaces_view_future_position_answered",
@@ -275,5 +288,7 @@ pub const MUTANT_IDS: [&str; 76] = [
     "spaces_view_unreadable_as_unauthorized",
     "spaces_viewer_writes",
     "spaces_visible_uses_current_mode",
+    "spaces_wait_ends_unjudged",
     "spaces_writer_at_his_own_place",
+    "spaces_writer_ignores_the_wait",
 ];
