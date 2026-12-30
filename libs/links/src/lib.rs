@@ -15,6 +15,7 @@
 //! | [`bounds`] | `apply_policy`: the account's `link_policy` refuses some options and forces others | S16c1 |
 //! | [`record`] | `LinkRecord` (`reg_link`), `LinkRow`, the counters, the wraps, the grants | S16c1 |
 //! | [`changed`] | `Changed`: the number of a link, a change from somebody who has not seen the newest state, a change that comes twice | |
+//! | [`makers`] | `rules_for`: who makes a link, and for whom at most | |
 //! | `update` | `update_all`, `rotate_to`, `pause`, `unpause`, `revoke`, `repoint`: changing a link | S16c1 |
 //! | [`id`] | `PublicLinkId` (60 random bits, 12 base32 characters) and `Slug` | S16c1 |
 //! | `resolve`, `counters`, `credential`, `misses`, `open_log`, `notify` | `link_resolve`, the human step, the 15-minute credential, the miss budget, the open log | S16c2 |
@@ -162,6 +163,7 @@ pub mod bounds;
 pub mod changed;
 pub mod id;
 pub mod kind;
+pub mod makers;
 pub mod options;
 pub mod record;
 pub mod strength;
@@ -185,6 +187,7 @@ pub use id::{
     SLUG_MIN_LEN,
 };
 pub use kind::LinkKind;
+pub use makers::{inside, rules_for, Maker, NotAMaker, Standing};
 pub use options::{
     LinkOptions, Notify, Rights, Sealed, SealedError, MAX_EXPIRES_AFTER_OPEN, MAX_IDLE_EXPIRY,
     MESSAGE_MAX_LEN, SEALED_MAX_LEN, SEALED_MIN_LEN, TITLE_MAX_LEN,

@@ -163,6 +163,8 @@ pub struct RequestNow {
     /// What a manager signed. The member list says it, and nobody changes it here.
     pub row: RequestRow,
     pub counted: Counted,
+    /// The link that shows this request to its visitors, if there is one. When the link is over, the request takes nothing any more.
+    pub link: Option<PublicLinkId>,
 }
 
 impl RequestNow {
@@ -546,6 +548,7 @@ impl Canon for RequestNow {
         self.row.ended_at.put(w);
         w.u32(self.counted.files);
         self.counted.bytes.put(w);
+        self.link.put(w);
     }
 
     fn get(r: &mut Reader<'_>) -> Result<RequestNow, CanonError> {
@@ -560,6 +563,7 @@ impl Canon for RequestNow {
                 files: r.u32()?,
                 bytes: <ByteCount as Canon>::get(r)?,
             },
+            link: Option::<PublicLinkId>::get(r)?,
         })
     }
 }
