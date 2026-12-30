@@ -776,6 +776,8 @@ fn cloud_state(s: &DriveState, index: usize) -> (&'static str, String, usize) {
         ("sync", t("azdrive-side-state-busy"), busy)
     } else if let Some((glyph, says)) = crate::sync_view::sidebar_state(s, id) {
         (glyph, says, 0)
+    } else if let Some(why) = s.unlocks.why_closed(id) {
+        ("cloud_off", azul_appkit::l10n::t_text(why), 0)
     } else if slot.locked() {
         ("lock", t("azdrive-side-state-locked"), 0)
     } else if slot.drive.is_some() {

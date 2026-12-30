@@ -57,8 +57,8 @@ pub enum WhyLeftOut {
 /// Makes the index of a space again.
 ///
 /// `found` has every pack that the storage lists, with its summary or the reason why there is none.
-/// `remembered` is an older index of the same space, if this device has a copy of one. Only which packs were
-/// taken out is taken from it: no packs come back into use because the newest index was lost.
+/// `remembered` is an older index of the same space, if this device has a copy of one. Only two things are taken
+/// from it, which no pack says about itself: which packs were taken out, and which places are false.
 ///
 /// It goes into the next entry, once [`Rebuilt::index`] has found it complete.
 #[must_use]
@@ -69,6 +69,7 @@ pub fn rebuild(
 ) -> Rebuilt {
     let mut index = ChunkIndex::of_a_new_space(space);
     let mut taken_out = Vec::new();
+    let mut falsely = Vec::new();
     if let Some(old) = remembered.filter(|old| old.space == space) {
         index.at = old.at;
         index.gone.clone_from(&old.gone);
@@ -78,6 +79,7 @@ pub fn rebuild(
                 taken_out.push((*id, at));
             }
         }
+        falsely.extend(old.false_places());
     }
     let mut left_out = Vec::new();
     for (id, summary) in found {
@@ -95,6 +97,9 @@ pub fn rebuild(
         if let Some(row) = index.packs.get_mut(&id) {
             row.state = PackState::Retired { at };
         }
+    }
+    if let Some(at) = index.at {
+        index.note_false(falsely, at);
     }
     Rebuilt { index, left_out }
 }

@@ -885,8 +885,8 @@ transaction[^database-transaction] covers each applied batch. The work is split 
   (ranged), `object_locate` (direct shard reads), `object_delete`, `pack_cancel`, `object_list`,
   `object_restore`.
   - **`pack_put`** says which class of object the pack will be: a pack of files, an object of the repository or a drop.
-    A full account can still record a deletion, because the node takes objects of the repository up to 64 MiB beyond the
-    quota, and it refuses a file before the body comes. A `pack_commit` with a name of another class is refused.
+    A full account can still record a deletion and tidy up, because the node takes objects of the repository and packs
+    of records beyond the quota: 64 MiB or 1/4096 of the plan, whichever is more, for all devices together. It refuses a file before the body comes. A `pack_commit` with a name of another class is refused.
   - **`pack_cancel`**: uploads, deletes and copies can be cancelled at any time; unfinished data becomes garbage at once
     and is never visible.
   - **`object_list`**: the objects of a space, a part of the list at a time. With it a device finds the packs that a
@@ -935,7 +935,9 @@ new message does not compile before it has one. There is no "other" and no "none
   may sign (5.9), for a space by the table of its own list.
 - **`OwnUpload`**: whoever began this upload, with the same device.
 - **`OtherNode`**: a server of this cluster, by its key in the signed map.
-- **`Service`**: the payments service or the operator, by a key that the signed map names.
+- **`Service`**: whoever brings a paper that a payments key or a map key of the operator has signed. The paper proves
+  itself, so who brings it needs no credential: the app that has just paid may do it. The node checks the signature
+  before it asks the metadata group, and the group checks it again.
 - **`Joining`**: somebody without a credential who names an open invitation, or the number of a new account that is
   paid, invited or free and has no first entry yet. Both are looked up before the body is read.
 - **`Recovering`**: whoever has proven a way back into an account (7.5). It holds for ten minutes, and only for reading
@@ -985,6 +987,9 @@ signature backs it:
   at the same moment. From then on the device counts with a clock that only runs forward. "At most 10 minutes old" and
   the end of every wait (5.9, 7.5) are compared with this time and not with the clock on the wall. Without it the device
   says "cannot tell yet whether this is the newest".
+- **The leader's time of an entry is checked, not believed.** No entry of a signed list lies after the time of the
+  signed head over it, and none more than ten minutes after the signed time. Otherwise the reader takes nothing of the
+  answer. So a wrong time ends no wait early.
 - **Every write can be sent twice.** Whoever asks draws the id, or the entry names the one before it. The second time
   the answer is "it is there already" with the same values. So a lost answer never makes a second link or a second
   message.
@@ -1337,7 +1342,9 @@ a tree **datacenter > server > disk**, plus:
   `meta_eligible` and the voter count (2.4);
 - `cluster_version` (the formats nodes may write, raised only by a finalize, 2.20) and `placement_version` (which
   placement function readers and writers use; it changes only with a planned map change);
-- the metadata groups' identity keys (2.4), the payments keys, and the seeds (2.3);
+- the metadata groups' identity keys (2.4), the payments keys, and the seeds (2.3). The first identity key comes from
+  the first server: AzCtl takes it only from a row with that server's own signature, shows its
+  check code, and signs the next map with it;
 - `key_numbers`: for each metadata group, for its identity key and for its credential key, the highest number that was given out and the
   lowest that may still sign. Every server keeps them outside the group's database, and one that joins takes them from the map.
   Without them a database that was set back to last week would make a key good again that was stolen and replaced since. There is one
@@ -2016,8 +2023,9 @@ against growing one box further.
     epoch[^epoch] (5.13), key epochs and rekey wraps, and the entitlement[^entitlement].
   - **The operator signs it with the map key.** The group's own signature counts for nothing here (E4): whoever holds the
     servers has that key too, and could take back whatever he likes.
-  - Signed are the number of the restore, the time, the number of rows and the root of a Merkle tree[^merkle-tree] over the
-    rows (SHA-384). A row is the head of a chain, or the number and the hash of the last entry of a space's log. A device
+  - Signed are the number of the restore, whether it is about the whole storage or about one space, the time, the number
+    of rows and the root of a Merkle tree[^merkle-tree] over the rows (SHA-384). A device takes no record that is about
+    another space. A row is the head of a chain, or the number and the hash of the last entry of a space's log. A device
     gets the record and only the rows that it may see, each with the proof that it stands in the tree. So a guest does not
     learn which other spaces there are. A row that is missing means that this restore does not cover the chain or the
     space, and the device goes on refusing what is older than its own.
@@ -3022,9 +3030,14 @@ Further rules:
 - **Node-written rows are signed by the node**, because an unsigned `node_status` could hide lost redundancy from the
   watcher, and lost redundancy pages.
 - **Operator rows that take access away are signed too.** Link blocks, takedowns, bans, legal holds and operator-wide
-  revocations in `ctl` carry the operator key's signature, and nodes ignore unsigned ones. So a Turso[^turso] insider or
+  revocations in `ctl` carry the signature of a map key that may sign `orders`. Nodes ignore unsigned ones, and the
+  metadata group checks each one again with the map keys that it keeps itself. So a Turso[^turso] insider or
   a leaked AzCtl token can neither block a link nor revoke a device nor hold a space (a hold would also block erasure,
   5.17). More than about 20 (est.) such rows in an hour raise an alert in AzCtl.
+- **What the operator signed also reaches a server without a database.** AzCtl gives the map and the endpoints documents
+  (below) to every server that it reaches, and the servers pass them on: in the answer to a ping each says by one hash
+  which ones it has, and whoever has others asks for the newer ones. The signature and the number decide, never the way.
+  A new server gets its first endpoints document in the answer to its join request in `fleet`.
 - **Evidence of a crash**: each node keeps a crash and log ring[^ring-buffer] on its first data disk, and the kernel
   keeps its panic output in reserved memory (pstore[^pstore]). Both go to `bulk` after the next good boot. A "diagnose"
   entry in the signed ISO's[^iso-image] boot menu writes the ring to the `AZLINESP` volume, for a node that no longer
@@ -3091,7 +3104,8 @@ Rules for tokens:
     separates them is the signature on every row they write.
   - The one token a server holds before approval is the `fleet` token in its `node.json` (2.2), because `fleet` grants
     nothing (signed rows, reconstructible).
-  - Turso invalidates all tokens of a database at once (one click in its web UI). Removing one node, or a `node.json`
+  - Turso invalidates all tokens of a database at once (one click in its web UI), also new ones. So a planned rotation
+    makes new tokens and lets the old ones run out by their date. Removing one node, or a `node.json`
     that may have leaked, therefore means new tokens for that database for every other node, through the next endpoints
     document (`azctl db rotate`, below).
 - **Rotating tokens and moving databases** (`azctl db rotate <db>`, `azctl db move <db> --to <url>`):
@@ -3104,11 +3118,12 @@ Rules for tokens:
   4. Each node tests the new tokens before it switches (1.4 rule 9): a read on every new URL, plus a write of its own
      heartbeat row for `fleet`, `tele` and `bulk`. It switches when the test passes. Otherwise it keeps the old tokens,
      shows `db <name>: new token refused` in its status line, and reports the failure to `tele` over the old connection.
-  5. AzCtl shows which nodes have switched. After the grace period, once every node has switched, it revokes the old
-     tokens and deletes the old database.
+  5. AzCtl shows which nodes have switched. After the grace period, once every node has switched, it deletes the old
+     database. After a rotation the old tokens run out by their date.
+  6. When a token was stolen (`azctl db rotate <db> --stolen`), all tokens of the database end first. The nodes work
+     with their copies until the new document reaches them.
   - The endpoints document never travels only through the database being changed, because a node locked out of it could
     not read it.
-  - Turso revokes per database (as far as known; check).
 - **Writers enforce their own caps** (ring sizes, time-to-live values (TTLs)[^ttl], rows per node). A failed write to
   `fleet`, `tele` or `bulk` is dropped and counted, never fatal.
 - **The update path needs only `rel` and `ctl`, read-only**, so a log flood can never block an update.
@@ -3153,7 +3168,9 @@ Each database's descriptor, inside the signed endpoints document (JSON):
     "url": "libsql://ctl.example.net",
     "auth": { "bearer": "<sealed to this node>" },
     "roots": "turso",
-    "fallback": ["libsql://ctl-b.example.net"]
+    "fallback": [
+      { "url": "libsql://ctl-b.example.net", "auth": { "bearer": "<sealed to this node>" }, "roots": "system" }
+    ]
   }
 }
 ```
@@ -3171,8 +3188,9 @@ Each database's descriptor, inside the signed endpoints document (JSON):
   - basic auth depends on the sqld version (check).
 
   One sqld can host all eight databases as namespaces.
-- **The signed endpoints document** holds, per database, the primary and the fallbacks plus the tokens
-  sealed[^sealed-box] to each node. It is signed with the map key and passed between nodes like the map. A node that
+- **The signed endpoints document** (`azlin-endpoints-v1`) is one text for each server. It has exactly the databases
+  that this server may open, each with its primary, up to four fallbacks that it only reads, and a token for each
+  address. A token is sealed[^sealed-box] to this server for this address, so nobody can move it into another document. It is signed with the map key and passed between nodes like the map. A node that
   cannot reach its database asks a peer for the newest one; an unsigned answer cannot redirect it. Rotating and moving
   databases: 4.1.
 - **A standby copy of every control database** (Turso must never be able to lock Azlin out):
@@ -3307,7 +3325,10 @@ It extends what exists:
 4. **Authority is a signature[^digital-signature], never a row** (rule 7).
 5. **Revocation is immediate at the server and forward-only in cryptography.**
 6. **Every format is versioned and extensible**: deterministic Concise Binary Object Representation (CBOR)[^cbor] (RFC
-   8949 §4.2), unknown fields are ignored, and must-understand fields are listed in `crit`.
+   8949 §4.2), unknown fields are ignored, and must-understand fields are listed in `crit`. A signed
+   paper (5.11) is the exception: it is refused when it has a field that the reader does not know, in what is signed
+   and around it. *Example:* a newer credential says "for this space only". An older server that skipped the field
+   would open all spaces.
 7. **Nothing app-specific**: apps get generic capabilities[^capability], member kinds, record types and log ops.
 8. **Derived data is content**: captions, embeddings[^embedding] and optical character recognition (OCR) text are
    computed on devices, sealed with space keys and synced like files (5.16).
@@ -3555,8 +3576,10 @@ flowchart TB
     without asking for the code, and a change that leaves out a way is refused.
   - The first set comes with the first entry of the account or with `member_join`, so nobody is without a way back. At
     setup the app checks that the paper code was written down by asking for 4 of its 5 groups.
-  - A new set takes the place of the old one in one step, wraps and all. From then on the old code opens and signs
-    nothing. When somebody else may have the old code, the member key and the keys of all spaces that it opens are due
+  - In a new set each way is new or stays exactly as it is, and at least one is new or gone. So whoever makes a new
+    paper need not visit the two contacts again.
+  - A new set takes the place of the old one in one step, wraps and all. From then on an old code that is not in it
+    opens and signs nothing. When somebody else may have the old code, the member key and the keys of all spaces that it opens are due
     (5.6) at the moment in which the new set counts.
   - **A passkey[^passkey] that Apple or Google keeps is no way back.** It opens with the phone's PIN, so a thief with
     the phone would stand as high as the owner of the paper. It stays the sign that a person is there (5.9).
@@ -4283,8 +4306,10 @@ and a duplicate is recognized by its index.
   cursor from an older epoch, one older than the ring, or one ahead of the ring gets `resync`. The device and the node
   then compare their lists instead of the device fetching every head, using range-based set
   reconciliation[^range-based-set-reconciliation]:
-  1. The device sends fingerprints (the XOR (exclusive or) of `BLAKE3(space ‖ version)`[^blake3]) over ranges of its
-     sorted space list.
+  1. The device sends fingerprints (the XOR (exclusive or) of `BLAKE3(exporter ‖ space ‖ version)`[^blake3]) over
+     ranges of its sorted space list. The exporter is the 64 bytes that only the two ends of this connection know, the
+     same that `hello` signs. Without it somebody who shares some hundred spaces with a person could choose their
+     versions so that a change in another space does not show.
   2. The node answers which ranges differ.
   3. They split those ranges until single spaces remain.
 
@@ -4347,8 +4372,14 @@ and a duplicate is recognized by its index.
   - **What counts**: a record up to the end that a new key names (5.6) counts by its author's right at the place that it
     names. After that end, a record with the old key counts only when its author still had the right at the new key. One
     that does not count is folded away with a line that says so, never dropped without a word.
-  - **Tidying up is a signed record too.** It names the pack, the first and the last record, and how many they are. The
-    node runs the hash over the records in the pack before it hides the old ones.
+  - **Tidying up is a signed record too.** It names the pack by its whole hash, the first and the last record, and how
+    many they are. The node runs the hash over the records in the pack before it hides the old ones.
+  - **The same text twice counts once**, at its first place. Two messages with the same words differ, because each names
+    what stood before it.
+  - **The numbers have no gap.** Only after a restore of the whole storage does a log go on with the number of its last
+    record in the copy plus 2^32, and the signed record of the restore says that there was one. Every other gap is an
+    alarm.
+  - **An order is never refused for lack of room** (5.8), and neither is tidying up. The limit counts messages.
   - **What stays open**: a server can hold back the newest message, because nobody has named it yet. So a message shows
     "arrived" only when a signed record of another device stands on it.
 - **Transfers between devices use iroh-blobs**: LAN sync's pack fetches, and the compute mesh's files and artefacts.
@@ -5974,7 +6005,8 @@ one.
 - **A new set of ways back** (5.5) is always made by a device of the person, because only her devices have the key that
   it wraps. Who signs beside the device decides the wait: a second owner or admin none, the paper code 48 hours, two
   contacts 14 days, and a single device alone 30 days. Whoever has only lost the paper loses nothing by the 30 days,
-  because the old ways go on. A device that came in by the paper or the contacts has waited already.
+  because the old ways go on. A device that came in by the paper or the contacts has waited already, and one that an
+  admin let in does not wait when no device was left that had the person's key.
 - **A way back signs in like a device,** with its own key over the connection, and gets a credential for ten minutes.
   With it the person reads the team log, throws out her own devices, lets one in and stops what stands lower. So a
   recovery is an entry of the team log like every other one. The keys that wait for the way are given only to the new

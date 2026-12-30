@@ -32,7 +32,7 @@ use crate::testkit::{filler_signer, from_map, CountingRead, FaultyRead, SeededRn
 enum Cmd {
     Put {
         tag: String,
-        facts: crate::account::EntitlementFacts,
+        facts: super::support::Paper,
     },
     BadPut {
         tag: String,
@@ -570,6 +570,11 @@ fn s9d_21_refusals_are_named_in_2_5() {
             Code::Conflict,
             "account_banned",
         ),
+        (
+            AccountRefusal::KindGoesDown,
+            Code::Conflict,
+            "kind_goes_down",
+        ),
     ];
     assert_eq!(table.len(), AccountRefusal::ALL.len());
     let mut words = BTreeSet::new();
@@ -654,6 +659,7 @@ fn s9d_22_events() {
             not_after: None,
             revoked_from: None,
         }],
+        from: from_map(5),
         ..AnchorSet::default()
     })]);
     let revoked = world.revoke_applied(

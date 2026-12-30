@@ -278,14 +278,14 @@ impl Company {
         let sign = |device: &DeviceId| {
             let mut drawn = Drawn::new(&[device.as_bytes(), &bytes]);
             let set = self.key(device).sign(&TEAM_LOG_DOMAIN, text, &mut drawn);
-            Signatures::new(set.expect("a signature").as_bytes().to_vec()).expect("a set")
+            set.expect("a signature")
         };
         let cosigners = along.iter().map(|device| Cosigner {
             by: CosignedBy::Device { device: *device },
             signatures: sign(device),
         });
         TeamEntry {
-            signatures: sign(by),
+            signatures: Signatures::new(sign(by).as_bytes().to_vec()).expect("a set"),
             cosigners: List::new(cosigners.collect()).expect("few"),
             passkeys: List::new(Vec::new()).expect("none"),
             names: Setting::Is(SealedNames::new(b"sealed names".to_vec()).expect("short")),

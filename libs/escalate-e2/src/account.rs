@@ -253,6 +253,7 @@ impl Account {
             &self.trusted,
             &EntryCodec,
             &[self.now],
+            self.now,
         );
         let taken = verify_signatures(&self.state, &entry, &verifier(), &self.trusted, &EntryCodec)
             .and_then(|proposal| admit(&self.state, &proposal, self.now));
@@ -412,6 +413,7 @@ impl Account {
             &self.trusted,
             &EntryCodec,
             &stamps,
+            self.now,
         )
         .map_err(Fault::at("reading the log from the first entry"))?;
         settle(&mut read, self.now);

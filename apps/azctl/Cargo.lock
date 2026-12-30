@@ -847,6 +847,7 @@ name = "azlin-creds"
 version = "0.1.0"
 dependencies = [
  "azlin-cbor",
+ "azlin-chain",
  "azlin-keys",
  "azlin-regbase",
  "azlin-seams",
@@ -1198,6 +1199,7 @@ version = "0.1.0"
 dependencies = [
  "azlin-cbor",
  "azlin-chain",
+ "azlin-cluster-map",
  "azlin-content",
  "azlin-contract",
  "azlin-creds",

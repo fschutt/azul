@@ -2,9 +2,10 @@
 //! request ([`Sent`]).
 
 use azlin_content::PackName;
+use azlin_regbase::written::{fields, group};
 use azlin_regbase::{
-    sender_message, sign_sender, verify_sender, DeviceId, DropId, LeaderTime, NoAddress,
-    PeerAddress, PeerId, ProofError, RequestId, Sent, Written,
+    document_verifier, sender_message, sign_sender, verify_sender, DeviceId, DropId, LeaderTime,
+    NoAddress, PeerAddress, PeerId, ProofError, RequestId, Sent, SignatureSet, Written,
 };
 
 use crate::common::{signing_key, Counting};
@@ -26,6 +27,34 @@ fn address(until: u64) -> PeerAddress {
     .unwrap()
 }
 
+/// What the server passes on when it writes `new` into field `number` of the address and leaves the signatures as they are.
+fn with_field(address: &PeerAddress, number: u64, new: &impl Written) -> PeerAddress {
+    let value = address.to_value();
+    let mut fields = fields::<4>(&value).unwrap().map(Clone::clone);
+    fields[usize::try_from(number).unwrap() - 1] = new.to_value();
+    PeerAddress::from_value(&group(fields)).unwrap()
+}
+
+/// `azlin-peer-v1`, a zero byte, the device, the address, the time in eight bytes. The text is signed by hand here.
+#[test]
+fn the_text_of_an_address_is_pinned() {
+    let key = signing_key(1);
+    let mut body = Vec::new();
+    body.extend([2; 16]);
+    body.extend([3; 32]);
+    body.extend([0, 0, 0, 0, 0x6b, 0x49, 0xd2, 0x00]);
+    assert_eq!(NOW, 0x6b49_d200);
+    let text = [b"azlin-peer-v1\0".as_slice(), &body].concat();
+    let value = address(NOW).to_value();
+    let [_, _, _, signatures] = fields::<4>(&value).unwrap();
+    let signatures = SignatureSet::from_value(signatures).unwrap();
+    assert_eq!(
+        key.public().check(&document_verifier(), &text, &signatures),
+        Ok(())
+    );
+    assert_eq!(address(NOW).device(), DeviceId::from_bytes([2; 16]));
+}
+
 /// The server says that Anna's phone is at an address of its own. It has no signature of the phone for that, and
 /// with the old one its address is not the one that was signed.
 #[test]
@@ -36,18 +65,10 @@ fn an_address_that_the_server_changed_is_not_used() {
         good.check(key.public(), at(NOW)),
         Ok(PeerId::from_bytes([3; 32]))
     );
-    let own = PeerAddress {
-        peer: PeerId::from_bytes([9; 32]),
-        ..good.clone()
-    };
-    let of_another_device = PeerAddress {
-        device: DeviceId::from_bytes([9; 16]),
-        ..good.clone()
-    };
-    let longer = PeerAddress {
-        until: at(NOW + 601),
-        ..good.clone()
-    };
+    let own = with_field(&good, 2, &PeerId::from_bytes([9; 32]));
+    let of_another_device = with_field(&good, 1, &DeviceId::from_bytes([9; 16]));
+    let longer = with_field(&good, 3, &at(NOW + 601));
+    assert_eq!(with_field(&good, 3, &at(NOW + 600)), good, "the control");
     for changed in [own, of_another_device, longer] {
         assert_eq!(
             changed.check(key.public(), at(NOW)),
