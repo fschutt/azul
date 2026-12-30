@@ -75,6 +75,9 @@ static JOB: &str = r#"
 ; operation not permitted", without the second ssh-keygen says "Unable to save public key to ./k.pub: Operation not permitted". The last one changes
 ; whether a handle waits: rustc without it says "failed to create jobserver: Operation not permitted"
 (allow system-fcntl (fcntl-command F_DUPFD F_DUPFD_CLOEXEC F_GETFL F_SETFL))
+; what a program of the job asks for its own files: `File::sync_all` of Rust and `File.Sync` of Go (F_FULLFSYNC), and the locks of sqlite on a part of a file.
+; Refused, a test that writes a database fails
+(allow system-fcntl (fcntl-command F_FULLFSYNC F_GETLK F_SETLK F_SETLKW))
 ; to go back to its own user, which is all that a program without rights can do with it. codesign without it ends by signal 6: "UNIX error exception: 1"
 (allow syscall-unix (syscall-number SYS_seteuid))
 ; the programs of the job, and no other one
