@@ -1149,7 +1149,7 @@ impl Setup {
     /// The own store is `AZCI_TOOLS` (any location), or the database of `AZCI_SQLITE` or
     /// `AZCI_TURSO_URL`.
     pub fn from_env() -> Result<Setup, String> {
-        let own = match variable("AZCI_TOOLS") {
+        let own = match variable(OWN_TOOLS) {
             Some(at) => Some(Location::parse(&at, variable("AZCI_TOOLS_TOKEN"))),
             None => Database::own()?.map(Location::Database),
         };
@@ -1161,6 +1161,9 @@ impl Setup {
     }
 }
 
+/// The variable that names a tool store of the user's own, wherever it is.
+static OWN_TOOLS: &str = "AZCI_TOOLS";
+
 /// What a run says first when its tools come from a store of the user's own: a variable that somebody has set long ago would otherwise switch the
 /// signed list off without a word.
 pub fn own_store_line() -> Option<String> {
@@ -1168,7 +1171,7 @@ pub fn own_store_line() -> Option<String> {
 }
 
 fn own_store_line_in(get: &dyn Fn(&str) -> Option<String>) -> Option<String> {
-    ["AZCI_TOOLS", "AZCI_SQLITE", "AZCI_TURSO_URL"].iter().find_map(|name| {
+    [OWN_TOOLS, crate::tools::OWN_FILE, crate::tools::OWN_SERVER].into_iter().find_map(|name| {
         let at = get(name).filter(|at| !at.is_empty())?;
         // an address can carry a token behind the question mark
         let at = at.split('?').next().unwrap_or_default();
