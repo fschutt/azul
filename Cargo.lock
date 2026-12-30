@@ -2182,6 +2182,7 @@ dependencies = [
 name = "azlin-office-core"
 version = "0.1.0"
 dependencies = [
+ "azlin-contain",
  "calamine",
  "md-5 0.10.6",
  "office-crypto",
