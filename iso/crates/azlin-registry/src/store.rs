@@ -237,6 +237,9 @@ macro_rules! registry_read_methods {
             /// Every map key that the group knows, each with the word of the root key, in the order of their numbers. The ones that
             /// were replaced are among them: their successors end them, and `azlin_cluster_map::keys::key_trust` reads all of them.
             fn map_keys(&self) -> Vec<azlin_cluster_map::keys::KeyRow>;
+            /// The latest time on which the servers agreed ([`Sure::Agreed`](crate::apply::Sure)): the time of the newest entry that says
+            /// so. Waits end by this one, and never by the clock of one server: see [`settles_to`](crate::apply::settles_to).
+            fn agreed_time(&self) -> LeaderTime;
             /// The key epoch rows of one metadata group in key order; at most
             /// [`KEY_EPOCHS_PER_GROUP_MAX`].
             fn key_epochs(&self, group: MetaGroupId) -> Vec<KeyEpochRow>;
@@ -678,6 +681,9 @@ pub fn anchors_fit(anchors: &AnchorSet) -> Result<(), StoreError> {
     })
 }
 
+/// After every other time.
+const ALWAYS: LeaderTime = LeaderTime::from_secs(u64::MAX);
+
 /// The in-memory registry: the implementation every test and the simulation uses, with the same
 /// answers a SQL store gives (bounded pages in key order, work lists oldest first).
 ///
@@ -688,6 +694,8 @@ pub fn anchors_fit(anchors: &AnchorSet) -> Result<(), StoreError> {
 /// state).
 #[derive(Clone, Debug, Default)]
 pub struct MemRegistry {
+    /// See [`MemRegistry::agree_until`]. In a node it is written with each entry whose time is agreed.
+    agreed_time: Option<LeaderTime>,
     accounts: BTreeMap<AccountId, AccountRow>,
     /// What the objects of each account have. In a node their own tables say it.
     stored: BTreeMap<AccountId, ByteCount>,
@@ -749,6 +757,11 @@ impl MemRegistry {
     /// Puts an object there, as `pack_commit` does in a node.
     pub fn put_object(&mut self, at: ObjectAt, fact: ObjectFact) {
         self.sync.put_object(at, fact);
+    }
+
+    /// Says up to which time the servers agree from now on. Before the first call they agree on every time.
+    pub fn agree_until(&mut self, time: LeaderTime) {
+        self.agreed_time = Some(time);
     }
 
     /// How many accounts there are.
@@ -1244,6 +1257,10 @@ impl RegistryRead for MemRegistry {
 
     fn map_keys(&self) -> Result<Vec<KeyRow>, StoreError> {
         Ok(self.map_keys.values().cloned().collect())
+    }
+
+    fn agreed_time(&self) -> Result<LeaderTime, StoreError> {
+        Ok(self.agreed_time.unwrap_or(ALWAYS))
     }
 
     fn key_epochs(&self, group: MetaGroupId) -> Result<Vec<KeyEpochRow>, StoreError> {
@@ -2219,6 +2236,10 @@ impl<R: RegistryRead> RegistryRead for Overlay<'_, R> {
         // one that stands is never replaced
         rows.extend(self.base.map_keys()?.into_iter().map(|row| (row.gen, row)));
         Ok(rows.into_values().collect())
+    }
+
+    fn agreed_time(&self) -> Result<LeaderTime, StoreError> {
+        self.base.agreed_time()
     }
 
     fn key_epochs(&self, group: MetaGroupId) -> Result<Vec<KeyEpochRow>, StoreError> {

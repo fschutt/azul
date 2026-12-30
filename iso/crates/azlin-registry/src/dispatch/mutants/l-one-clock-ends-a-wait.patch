@@ -1,0 +1,15 @@
+# row: W1S9I-l-one-clock-ends-a-wait
+# why: a server whose clock runs a day ahead makes somebody an admin a day early
+# killers: azlin-registry:waits_go_by_the_time_of_the_group_and_not_by_one_clock
+diff --git a/iso/crates/azlin-registry/src/apply.rs b/iso/crates/azlin-registry/src/apply.rs
+--- a/iso/crates/azlin-registry/src/apply.rs
++++ b/iso/crates/azlin-registry/src/apply.rs
+@@ -120,7 +120,7 @@
+     view: &(impl RegistryRead + ?Sized),
+     now: LeaderTime,
+ ) -> Result<LeaderTime, StoreError> {
+-    Ok(now.min(view.agreed_time()?))
++    view.agreed_time().map(|_| now)
+ }
+ 
+ /// The servers do not agree on the time, so no wait begins now. This is for the moment, and the same request can come again.
