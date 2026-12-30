@@ -453,13 +453,13 @@ impl DeployPlan {
     /// The lines that do the same in a terminal: [`DeployPlan::command`], and before it `azproxy package FOLDER --site HOST` for a PHP site.
     #[must_use]
     pub fn commands(&self, source: &DeploySource) -> Vec<String> {
-        self.pack_line(source).map(Line::finish).into_iter().chain([self.command(source)]).collect()
+        self.pack_line(source).map(|line| line.finish()).into_iter().chain([self.command(source)]).collect()
     }
 
     /// The arguments of the command that a PHP site needs before it is deployed; `None` for everything else.
     #[must_use]
     pub fn pack_args(&self, source: &DeploySource) -> Option<Vec<String>> {
-        self.pack_line(source).map(Line::args)
+        self.pack_line(source).map(|line| line.args())
     }
 
     fn pack_line(&self, source: &DeploySource) -> Option<Line> {
