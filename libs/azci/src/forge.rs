@@ -19,9 +19,9 @@ use std::{
     time::Duration,
 };
 
-use serde_json::Value;
-
 use azlin_known::text_of;
+use azlin_run_program::{Cap, End, Env, Output, Program, Ran, Run, Time};
+use serde_json::Value;
 
 use crate::{job::Store, ledger::{shown, Full, Ledger}};
 
@@ -376,20 +376,27 @@ pub trait Gh {
 
 pub struct RealGh;
 
-fn gh(args: &[String]) -> Result<std::process::Output, String> {
-    // `gh run download` writes the artifacts into a folder of the user: gh makes them with the umask of the user
-    let mut command = Command::new("gh");
+/// The longest that GitHub is waited for: the log of a run is the largest answer.
+const GH_WITHIN: Duration = Duration::from_secs(10 * 60);
+
+fn gh(args: &[String]) -> Result<Ran, String> {
+    let env = Env::WholeOfThePerson { because: "gh takes the login and the server from GH_TOKEN, GH_HOST and GH_CONFIG_DIR" };
     // not in the folder that azci was started in: gh asks git there, and that one obeys the settings of the repository
-    command.args(args).current_dir(std::env::temp_dir()).stdin(Stdio::null());
-    crate::private::like_the_user(&mut command);
-    command
-        .output()
-        .map_err(|e| format!("gh: {e}; install the GitHub command line and log in with `gh auth login`"))
+    let run = Run::new(Program::on_path("gh"), args, env, Time::AtMost(GH_WITHIN)).folder(std::env::temp_dir());
+    let ran = run.out(Output::Kept(Cap::first(MOST_ANSWER))).run().map_err(|e| format!("{e}; {LOG_IN}"))?;
+    match ran.end {
+        End::Code(_) => Ok(ran),
+        end => Err(format!("gh {end}")),
+    }
 }
 
+/// The largest answer that is read. A longer log is cut at its end.
+const MOST_ANSWER: usize = 64 << 20;
+static LOG_IN: &str = "install the GitHub command line and log in with `gh auth login`";
+
 /// The first line of what `gh` said on stderr, without more than 300 characters.
-fn why(output: &std::process::Output) -> String {
-    let text = String::from_utf8_lossy(&output.stderr);
+fn why(errors: &[u8]) -> String {
+    let text = String::from_utf8_lossy(errors);
     let line = text.lines().find(|l| !l.trim().is_empty()).unwrap_or("no message");
     line.chars().take(300).collect()
 }
@@ -422,7 +429,7 @@ impl Gh for RealGh {
         }
         args.push(endpoint.to_string());
         let output = gh(&args)?;
-        parse_reply(&String::from_utf8_lossy(&output.stdout)).ok_or_else(|| format!("gh api {endpoint}: no answer: {}", why(&output)))
+        parse_reply(&output.out.text()).ok_or_else(|| format!("gh api {endpoint}: no answer: {}", why(&output.err.bytes)))
     }
 
     fn dispatch(&self, repo: &str, workflow: &str, branch: &str, inputs: &[(String, String)]) -> Result<(), String> {
@@ -432,41 +439,45 @@ impl Gh for RealGh {
             args.push(format!("{name}={value}"));
         }
         let output = gh(&args)?;
-        if output.status.success() {
+        if output.went_well() {
             Ok(())
         } else {
-            Err(format!("gh workflow run {workflow}: {}", why(&output)))
+            Err(format!("gh workflow run {workflow}: {}", why(&output.err.bytes)))
         }
     }
 
     fn download(&self, repo: &str, run: u64, dir: &Path) -> Result<(), String> {
         let dir = std::path::absolute(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
         let args = vec!["run".to_string(), "download".to_string(), run.to_string(), "--repo".to_string(), repo.to_string(), "--dir".to_string(), dir.display().to_string()];
-        let output = gh(&args)?;
+        // the artifacts go into a folder of the user: gh makes the files with the umask of the user
+        let mut command = Command::new("gh");
+        command.args(args).current_dir(std::env::temp_dir()).stdin(Stdio::null());
+        crate::private::like_the_user(&mut command);
+        let output = command.output().map_err(|e| format!("gh: {e}; {LOG_IN}"))?;
         if output.status.success() {
             Ok(())
         } else {
-            Err(format!("gh run download {run}: {}", why(&output)))
+            Err(format!("gh run download {run}: {}", why(&output.stderr)))
         }
     }
 
     fn delete(&self, endpoint: &str) -> Result<(), String> {
         let args = vec!["api".to_string(), "-X".to_string(), "DELETE".to_string(), "--silent".to_string(), endpoint.to_string()];
         let output = gh(&args)?;
-        if output.status.success() {
+        if output.went_well() {
             Ok(())
         } else {
-            Err(format!("gh api DELETE {endpoint}: {}", why(&output)))
+            Err(format!("gh api DELETE {endpoint}: {}", why(&output.err.bytes)))
         }
     }
 
     fn logs(&self, endpoint: &str) -> Result<String, String> {
         let args = vec!["api".to_string(), "--allow-escape-sequences".to_string(), endpoint.to_string()];
         let output = gh(&args)?;
-        if output.status.success() {
-            Ok(String::from_utf8_lossy(&output.stdout).into_owned())
+        if output.went_well() {
+            Ok(output.out.text().into_owned())
         } else {
-            Err(format!("gh api {endpoint}: {}", why(&output)))
+            Err(format!("gh api {endpoint}: {}", why(&output.err.bytes)))
         }
     }
 }

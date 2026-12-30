@@ -431,6 +431,7 @@ fn unattended_requested() -> bool {
 fn android_property(name: &str) -> String {
     use azlin_run_program::{Env, Program, Run, Time};
     let limit = Time::AtMost(std::time::Duration::from_secs(5));
+    // drop: a property that nobody can read counts as one that is not set
     Run::new(Program::file("/system/bin/getprop"), [name], Env::Empty, limit).run().map(|ran| ran.out.text().trim().to_string()).unwrap_or_default()
 }
 

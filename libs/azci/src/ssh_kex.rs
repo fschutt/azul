@@ -6,7 +6,7 @@
 //! exchanges first and then the classical default of ssh; the install of such a node says in one line when it used a classical one.
 //! The choice is kept in the file of the node (`kex=classical`).
 
-use azlin_run_program::Program;
+use azlin_run_program::{find, Places, Program};
 
 use azul_crypto::compat::SSH_KEX;
 
@@ -31,6 +31,7 @@ impl Kex {
     ///
     /// Without the flag, when this ssh knows no post-quantum exchange: see [`option`].
     pub fn of_this_computer(allow_classical: bool) -> Result<Kex, String> {
+        find("ssh", Places::Path).map_err(|_| "there is no ssh on the PATH of this computer: install OpenSSH")?;
         let known = local_names();
         option(&known, allow_classical)?;
         Ok(Kex { allow_classical, known: Some(known) })
