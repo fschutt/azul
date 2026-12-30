@@ -14,6 +14,7 @@ use azworkspace_core::{
     admin_model::{Action, Mailbox, Person, Role, PERMISSIONS},
     checks::Level,
     groups::{permission_rows, Closure, GroupRole},
+    leaving::Leaving,
     words::Words,
 };
 
@@ -151,14 +152,17 @@ fn unlisted_card(ws: &Ws, app: &RefAny, id: &str) -> Dom {
     card("workspace-person-detail", rows)
 }
 
-/// "This is me" and "This is not me": who sits here is the entry, or is not. An entry that is theirs says so. A shared workspace has it in its signed
-/// list, and no button changes it.
+/// "This is me" and "This is not me": who sits here is the entry, or is not. An entry that is theirs says so. In a shared workspace the signed list says
+/// who somebody is: there "This is not me" of an owner asks whom the workspace belongs to.
 fn me_or_not(ws: &Ws, app: &RefAny, person: &Person) -> Vec<Dom> {
     let button = |label: &str, id: &str, what: PeopleAct| controls(vec![ws_look::button(app, label, id, Act::Ask(Box::new(act(what))))]);
     if is_mine(ws, person) {
         let mut rows = vec![muted(&t("azworkspace-people-you")).with_id("workspace-person-you")];
-        if ws.team.file.is_none() && !ws.team.busy && person.role == Role::Owner {
-            rows.push(button("azworkspace-people-not-me", "workspace-person-not-me", PeopleAct::NotMe));
+        if !ws.team.busy && person.role == Role::Owner {
+            rows.push(match &ws.team.file {
+                None => button("azworkspace-people-not-me", "workspace-person-not-me", PeopleAct::NotMe),
+                Some(_) => controls(vec![ws_look::button(app, "azworkspace-people-not-me", "workspace-person-not-me", act(PeopleAct::Sheet(GroupSheet::HandOver)))]),
+            });
         }
         rows
     } else if may_be_me(ws, person) {
@@ -373,6 +377,11 @@ pub(crate) fn person_card(ws: &Ws, app: &RefAny, id: &str) -> Dom {
         Some(why) => {
             rows.push(controls(vec![ws_look::idle_button(app, "azworkspace-people-remove", "workspace-person-remove", remove, &why.key)]));
             rows.extend(say_why(&why).map(|words| muted(&words).with_id("workspace-person-remove-why")));
+            // of an owner somebody asks first
+            let may_ask = ws.actor_role().is_some_and(|role| role.allows(Action::ManageOwners));
+            if may_ask && ws.workspace.leaving(id, &ws.actor(), ws.clock()) == Leaving::NotAsked {
+                rows.push(controls(vec![ws_look::button(app, "azworkspace-owner-ask", "workspace-person-ask-to-leave", Act::Ask(Box::new(act(PeopleAct::AskToLeave(id.to_string())))))]));
+            }
         }
     }
     card("workspace-person-detail", rows)
