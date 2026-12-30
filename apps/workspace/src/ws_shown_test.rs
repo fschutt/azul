@@ -53,7 +53,7 @@ fn an_empty_workspace_lists_what_fits_the_person() {
 fn a_shop_has_a_short_sidebar() {
     let rows = rows(&new_one(SHOP));
     assert!(rows.iter().any(|row| row == "all"));
-    for quiet in ["servers", "runners", "databases", "mail.sending", "domains.names", "pages.sitekeys", "settings.storage"] {
+    for quiet in ["servers", "runners", "databases", "mail.sending", "domains.names", "pages.sitevisitors", "settings.storage"] {
         assert!(!rows.iter().any(|row| row == quiet), "{quiet} in {rows:?}");
     }
 }

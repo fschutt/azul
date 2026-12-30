@@ -4713,7 +4713,7 @@ azworkspace-databases-stmt-refused = Abgelehnt
 # Eine Site: Monitor, Versionen, Zustand
 azworkspace-view-site-visitors = Besucher
 azworkspace-view-site-load = Auslastung
-azworkspace-view-site-monitor = Statistik
+azworkspace-view-site-monitor = Letzte 24 Stunden
 azworkspace-view-site-versions = Versionen
 azworkspace-view-site-health = Zustand
 azworkspace-view-site-changes = Änderungen

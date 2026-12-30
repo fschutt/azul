@@ -280,7 +280,12 @@ impl Section {
 impl View {
     /// Whether the sidebar has a row for it. A page without one is opened from another page, and the row of its section stands for it.
     pub(crate) const fn has_row(self) -> bool {
-        !matches!(self, View::Keys)
+        !matches!(self, View::Keys) && !self.is_of_a_website()
+    }
+
+    /// Whether it is a page of one website: it is opened from the website, as one of its tabs.
+    pub(crate) const fn is_of_a_website(self) -> bool {
+        matches!(self, View::SiteVisitors | View::SiteLoad | View::SiteMonitor | View::SiteVersions | View::SiteHealth | View::SiteChanges | View::SiteKeys)
     }
 
     /// Whom the view is for, in a section that is listed: the table, one line for each.
@@ -311,13 +316,8 @@ impl View {
             View::Pages => For::Everybody,
             View::Links => TECHNICAL,
             View::Requests => EVERYTHING,
-            View::SiteVisitors => For::Everybody,
-            View::SiteLoad => TECHNICAL,
-            View::SiteMonitor => TECHNICAL,
-            View::SiteVersions => TECHNICAL,
-            View::SiteHealth => TECHNICAL,
-            View::SiteChanges => EVERYTHING,
-            View::SiteKeys => TECHNICAL,
+            // they have no row: they are the tabs of a website
+            View::SiteVisitors | View::SiteLoad | View::SiteMonitor | View::SiteVersions | View::SiteHealth | View::SiteChanges | View::SiteKeys => EVERYTHING,
             View::Databases => For::Everybody,
             View::Updates => For::Everybody,
             View::Fleet => TECHNICAL,

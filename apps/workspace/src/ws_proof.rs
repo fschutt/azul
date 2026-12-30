@@ -455,6 +455,7 @@ fn of_site(act: &SiteAct) -> Wants {
         SiteAct::Keys(KeysAct::Look | KeysAct::New | KeysAct::Renew(_) | KeysAct::Enough(_) | KeysAct::May(_) | KeysAct::Days(_) | KeysAct::Place(_) | KeysAct::CopyShown | KeysAct::Let(_))
         | SiteAct::Out(OutAct::Toggle | OutAct::Look | OutAct::Previews | OutAct::Test)
         | SiteAct::Pick(_)
+        | SiteAct::Open { .. }
         | SiteAct::Look
         | SiteAct::Refresh
         | SiteAct::Numbers(_)

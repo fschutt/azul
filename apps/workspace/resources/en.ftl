@@ -4713,7 +4713,7 @@ azworkspace-databases-stmt-refused = Refused
 # One site: Monitor, Versions, Health
 azworkspace-view-site-visitors = Visitors
 azworkspace-view-site-load = Load
-azworkspace-view-site-monitor = Statistics
+azworkspace-view-site-monitor = Last 24 hours
 azworkspace-view-site-versions = Versions
 azworkspace-view-site-health = Health
 azworkspace-view-site-changes = Changes

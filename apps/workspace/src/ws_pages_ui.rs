@@ -151,6 +151,10 @@ pub(crate) fn page_card(model: &Workspace, deploy: &DeployUi, files: &crate::ws_
         code(&page.file),
         pieces::flex_row("gap: 8px; align-items: center;", vec![dot(row.level), plain(&ws_look::say(&row.state))]),
     ];
+    // what its servers count and keep: only a page that servers serve has it
+    if crate::ws_site::sites(model).iter().any(|site| site.page == id) {
+        rows.push(crate::ws_site_ui::ways(app, id));
+    }
     if !may {
         rows.push(muted(&t("azworkspace-pages-not-allowed")).with_id("workspace-page-not-allowed"));
     }

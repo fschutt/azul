@@ -1416,6 +1416,10 @@ impl Ws {
             crate::ws_sshkeys::step_back(self);
             return true;
         }
+        if self.view().is_of_a_website() {
+            self.open_view(Section::Pages, View::Pages);
+            return true;
+        }
         let elsewhere = self.section != Section::Overview;
         if elsewhere {
             self.open_section(Section::Overview);

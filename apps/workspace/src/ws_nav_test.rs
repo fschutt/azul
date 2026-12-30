@@ -220,6 +220,19 @@ fn every_section_has_a_view_for_everybody() {
     }
 }
 
+/// Seven rows of the sidebar were about one website, and each asked first which one.
+#[test]
+fn the_pages_of_one_website_have_no_row_in_the_sidebar() {
+    let with_a_row: Vec<View> = Section::Pages.views().iter().copied().filter(|view| view.has_row()).collect();
+    assert_eq!(with_a_row, [View::Pages, View::Links, View::Requests]);
+    // each of them is a tab, and none stands under two
+    use crate::ws_site_ui::SiteTab;
+    let of_tabs: Vec<View> = SiteTab::ALL.iter().flat_map(|tab| tab.views()).copied().filter(|view| *view != View::Pages).collect();
+    for view in Section::Pages.views().iter().filter(|view| view.is_of_a_website()) {
+        assert_eq!(of_tabs.iter().filter(|one| *one == view).count(), 1, "{view:?}");
+    }
+}
+
 /// What a shop has in its sidebar, view by view.
 #[test]
 fn a_shop_and_a_team_see_no_view_of_an_administrator() {
@@ -229,7 +242,7 @@ fn a_shop_and_a_team_see_no_view_of_an_administrator() {
         Section::all().filter(|section| section.is_for().fits(&wants)).flat_map(of).collect::<Vec<View>>()
     };
     assert_eq!(views(&[Want::Office]), [View::Overview, View::Domains, View::Mail, View::Mailboxes, View::Sync, View::People, View::Groups, View::General, View::Account, View::Notices, View::Channel]);
-    assert_eq!(views(&[Want::Website]), [View::Overview, View::Domains, View::Pages, View::SiteVisitors, View::General, View::Account, View::Notices, View::Channel]);
+    assert_eq!(views(&[Want::Website]), [View::Overview, View::Domains, View::Pages, View::General, View::Account, View::Notices, View::Channel]);
 }
 
 #[test]

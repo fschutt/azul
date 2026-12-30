@@ -111,7 +111,7 @@ pub(crate) fn needs(act: &Act) -> Need {
         Act::Networks(NetworksAct::Sheet(_) | NetworksAct::Create(_) | NetworksAct::Member { .. } | NetworksAct::PageNetwork { .. } | NetworksAct::Enter) => servers(NETWORKS),
         Act::Databases(DatabasesAct::Back) => Need::Person,
         Act::Databases(_) => servers(DATABASES),
-        Act::Site(SiteAct::Pick(_) | SiteAct::Look | SiteAct::Numbers(_) | SiteAct::Changes(_) | SiteAct::Adv(AdvAct::Toggle | AdvAct::Look) | SiteAct::Out(OutAct::Toggle | OutAct::Look)) => Need::Person,
+        Act::Site(SiteAct::Pick(_) | SiteAct::Open { .. } | SiteAct::Look | SiteAct::Numbers(_) | SiteAct::Changes(_) | SiteAct::Adv(AdvAct::Toggle | AdvAct::Look) | SiteAct::Out(OutAct::Toggle | OutAct::Look)) => Need::Person,
         Act::Site(SiteAct::Adv(_)) => servers(DATABASES),
         Act::Site(SiteAct::Refresh | SiteAct::Out(OutAct::Previews | OutAct::Save | OutAct::Off | OutAct::Test)) => servers(PAGES),
         Act::Site(SiteAct::Keys(KeysAct::Look | KeysAct::CopyShown)) => Need::Person,
