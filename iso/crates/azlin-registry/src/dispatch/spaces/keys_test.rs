@@ -164,20 +164,38 @@ impl Laptop {
     }
 }
 
+/// The key of this space with this number and the byte `id` in all places of its id.
+fn named(space: SpaceId, number: u32, id: u8) -> NamedSpaceKey {
+    NamedSpaceKey {
+        space,
+        epoch: epoch(number),
+        id: KeyId::from_bytes([id; KeyId::LEN]),
+    }
+}
+
 /// Everything about the key that comes is right but one thing.
 #[test]
 fn a_key_is_what_it_says_on_its_outside() {
-    let mut bed = Bed::before();
+    // The first entry of the list names key 1, and its id has a 1 in all places.
+    let mut bed = Bed::new(HistoryMode::Full);
     let (bobs, stranger, carol) = (Laptop::new(0x41), Laptop::new(0x42), Laptop::new(0x43));
     bobs.is_bobs(&mut bed);
-    let team = bed.team();
+    let (team, list) = (bed.team(), bed.list());
+    let there = Named {
+        list: &list,
+        entry: None,
+    };
     let kem = |of: &Laptop| KeyId::of_kem(&of.keys.public().expect("public halves").kem);
-    let first = Ctx::space_epoch(&SPACE, epoch(1));
+    let (key_for_carol, older_for_carol) = {
+        let (epoch, to) = (epoch(1), kem(&carol));
+        (WrapName::Key { epoch, to }, WrapName::Older { epoch, to })
+    };
+    let first = named(SPACE, 1, 1).ctx(&key_for_carol);
     let key = |kind, sealed: Vec<u8>| WrappedKey {
         envelope: Envelope::new(sealed).expect("a short envelope"),
         ..wrapped(kind, kem(&carol), 1)
     };
-    let says = |key: WrappedKey| sound(&SPACE, &device(bobs.n), &[key], &team);
+    let says = |key: WrappedKey| sound(&device(bobs.n), &[key], &there, &team);
     let wrong = |why| {
         Err(Unsound {
             epoch: epoch(1),
@@ -187,25 +205,42 @@ fn a_key_is_what_it_says_on_its_outside() {
 
     let right = bobs.seals(&first, &carol.keys, bobs.n);
     assert_eq!(says(key(WrapKind::SpaceKey, right.clone())), Ok(()));
-    let link = bobs.seals(&Ctx::chain(&SPACE, epoch(1)), &carol.keys, bobs.n);
+    let link = named(SPACE, 1, 1).ctx(&older_for_carol);
+    let link = bobs.seals(&link, &carol.keys, bobs.n);
     assert_eq!(says(key(WrapKind::Older, link.clone())), Ok(()));
 
-    let of = |about: &Ctx| key(WrapKind::SpaceKey, bobs.seals(about, &carol.keys, bobs.n));
+    let of = |named: NamedSpaceKey| {
+        let sealed = bobs.seals(&named.ctx(&key_for_carol), &carol.keys, bobs.n);
+        key(WrapKind::SpaceKey, sealed)
+    };
     for (key, why, what) in [
         (
-            of(&Ctx::space_epoch(&OTHER_SPACE, epoch(1))),
+            of(named(OTHER_SPACE, 1, 1)),
             WhyUnsound::Context,
             "it is of another space",
         ),
         (
-            of(&Ctx::space_epoch(&SPACE, epoch(2))),
+            of(named(SPACE, 2, 1)),
             WhyUnsound::Context,
-            "it is another key",
+            "it has another number",
+        ),
+        (
+            of(named(SPACE, 1, 2)),
+            WhyUnsound::Context,
+            "the list names another key 1",
+        ),
+        (
+            WrappedKey {
+                epoch: epoch(2),
+                ..of(named(SPACE, 2, 2))
+            },
+            WhyUnsound::Context,
+            "no entry names a key 2",
         ),
         (
             key(WrapKind::SpaceKey, link),
             WhyUnsound::Context,
-            "it is the key for the next one",
+            "it is the key for whoever has the next one",
         ),
         (
             key(WrapKind::MemberKey, right.clone()),
@@ -242,14 +277,57 @@ fn a_key_is_what_it_says_on_its_outside() {
             "it is no sealed key",
         ),
     ] {
-        assert_eq!(says(key), wrong(why), "{what}");
+        let expected = Err(Unsound {
+            epoch: key.epoch,
+            why,
+        });
+        assert_eq!(says(key), expected, "{what}");
     }
     // The log of the team does not know the device that signed the change.
-    let unknown = sound(
-        &SPACE,
-        &device(stranger.n),
-        &[key(WrapKind::SpaceKey, right)],
-        &team,
-    );
+    let right = key(WrapKind::SpaceKey, right);
+    let unknown = sound(&device(stranger.n), &[right], &there, &team);
     assert_eq!(unknown, wrong(WhyUnsound::Signer));
+}
+
+/// The list does not name a new key yet. The entry that comes with it does.
+#[test]
+fn a_new_key_is_the_one_that_its_entry_names() {
+    let mut bed = Bed::new(HistoryMode::Full);
+    let (bobs, carol) = (Laptop::new(0x41), Laptop::new(0x43));
+    bobs.is_bobs(&mut bed);
+    let (team, list) = (bed.team(), bed.list());
+    let to = KeyId::of_kem(&carol.keys.public().expect("public halves").kem);
+    let op = rekey(2, UpTo::Nothing);
+    let SpaceOp::Rekey { key_id, .. } = &op else {
+        panic!("no new key: {op:?}")
+    };
+    let sealed = |id: KeyId| {
+        let new = NamedSpaceKey {
+            space: SPACE,
+            epoch: epoch(2),
+            id,
+        };
+        let about = new.ctx(&WrapName::Key {
+            epoch: epoch(2),
+            to,
+        });
+        let sealed = bobs.seals(&about, &carol.keys, bobs.n);
+        WrappedKey {
+            envelope: Envelope::new(sealed).expect("a short envelope"),
+            ..wrapped(WrapKind::SpaceKey, to, 2)
+        }
+    };
+    let comes = |id| {
+        let named = Named {
+            list: &list,
+            entry: Some(&op),
+        };
+        sound(&device(bobs.n), &[sealed(id)], &named, &team)
+    };
+    assert_eq!(comes(*key_id), Ok(()));
+    let another = Unsound {
+        epoch: epoch(2),
+        why: WhyUnsound::Context,
+    };
+    assert_eq!(comes(KeyId::from_bytes([1; KeyId::LEN])), Err(another));
 }

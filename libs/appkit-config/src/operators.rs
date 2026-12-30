@@ -298,9 +298,11 @@ fn no_letter_to_an_eye(c: char) -> bool {
     stroke || (c.is_numeric() && !c.is_ascii_digit())
 }
 
+/// Whether a storage may have this name: a person reads it, so it has no letters that look like others and no control characters.
+///
 /// Whether `name` may stand on a card: 2 to [`MAX_NAME_CHARS`] letters, digits, spaces and `. - & ' +`, at least two
 /// letters, of one alphabet, and nothing that reads like Azlin.
-fn check_name(name: &str) -> Result<(), CardError> {
+pub fn check_name(name: &str) -> Result<(), CardError> {
     let refused = |why: &str| Err(CardError::Refused(format!("its name {why}")));
     let count = name.chars().count();
     if name.trim() != name || count < 2 || count > MAX_NAME_CHARS || name.len() > MAX_NAME_BYTES {

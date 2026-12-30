@@ -67,6 +67,7 @@ use azul_storage::{
     DriveError,
 };
 
+pub use fault::not_done;
 pub use log::{Alarm, Standing};
 pub use note::Left;
 pub use seal::Keys;

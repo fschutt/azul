@@ -205,7 +205,7 @@ impl Canon for HeadIs {
 
     fn get(r: &mut Reader<'_>) -> Result<HeadIs, CanonError> {
         const NO_NUMBER: CanonError = CanonError::BadValue("HeadNumber");
-        let restores = RestoreEpoch::get(r)?;
+        let restores = <RestoreEpoch as Canon>::get(r)?;
         let at = match Option::<(u64, Hash48)>::get(r)? {
             None => None,
             Some((number, hash)) => Some((HeadNumber::new(number).ok_or(NO_NUMBER)?, hash)),
