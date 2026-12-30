@@ -2234,9 +2234,6 @@ pub async fn start(cfg: NodeToml, a: Args) -> anyhow::Result<Arc<Node>> {
         .or_else(|| a.release.clone().filter(|_| a.kind.is_dev()))
         .unwrap_or_else(|| azlin_proto::version().to_string());
 
-    // control plane: the compiled-in URL (a release build always has one); node.toml's `control_url`
-    // counts in dev builds and in test builds without a compiled-in URL (the VM suites)
-    let control_url = control_url(a.kind, cfg.control_url.as_deref());
     if let Some(n) = cfg.dev.read_slots {
         s3::limits::set_read_slots(n);
     }
@@ -2250,14 +2247,10 @@ pub async fn start(cfg: NodeToml, a: Args) -> anyhow::Result<Arc<Node>> {
             .dns_min_ttl_secs
             .map(azlin_proto::units::Secs::to_i64),
     );
-    let client = control_url.as_deref().map(|u| {
-        crate::util::http::control_client_trusting(
-            u,
-            Some(cfg.control_token.expose_owned()),
-            Some(&dns),
-            &cfg.tls.control_roots,
-        )
-    });
+    // control plane: the compiled-in URL (a release build always has one); node.toml's `control_url`
+    // counts in dev builds and in test builds without a compiled-in URL (the VM suites)
+    let rows = node_rows::Rows::Itself(node_rows::RowsSettings::of(&cfg));
+    let client = rows.client(&dns, a.kind);
     if client.is_none() {
         log::warn!(target: "azlin::control", "no control URL: serving from the cache only");
     }
@@ -2648,8 +2641,6 @@ pub async fn start(cfg: NodeToml, a: Args) -> anyhow::Result<Arc<Node>> {
     tokio::spawn(placed::liveness_loop(node.clone()));
     // the off-site copy of the one-server stage, when node.toml names a target
     tokio::spawn(offsite::copier_loop(node.clone()));
-    // the control database's daily export into that copy (B10), on the nodes node_config names
-    tokio::spawn(turso_export::export_loop(node.clone()));
     if node.control.client().is_some() {
         tokio::spawn(node_token::token_loop(node.clone()));
     }
