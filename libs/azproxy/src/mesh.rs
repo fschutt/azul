@@ -44,7 +44,7 @@ impl Request {
     /// # Errors
     ///
     /// A usage failure (64) for a name that cannot be a network, a place that is none (the range is named), a label without a place;
-    /// a failure (78) for a network file that is damaged; a refusal (2) for a network that is full when the server is named with
+    /// a failure (78) for a network file that is damaged, without `--network` of any network: the server may be in that one; a refusal (2) for a network that is full when the server is named with
     /// `--name` and is no member of it.
     pub fn read(parsed: &Parsed, home: &Home) -> Result<Request, Failure> {
         let network = parsed.value("network").map(str::to_string);
@@ -60,7 +60,10 @@ impl Request {
         };
         let named = parsed.value("name");
         // Without `--network` it is `default`, also here, before the server is touched.
-        let joins = network.clone().or_else(|| named.and_then(|proxy| joined_without_a_word(home, proxy)));
+        let joins = match &network {
+            Some(name) => Some(name.clone()),
+            None => joined_without_a_word(home, named)?,
+        };
         if let Some(name) = &joins {
             if home.network_names().iter().any(|known| known == name) {
                 let members = home.network(name)?;
@@ -100,18 +103,33 @@ pub fn km_text(km: u32) -> String {
 impl Request {
     /// The request with the network that the installed server `proxy` joins: the one that was named, else `default`. It stays without one for a
     /// server that is in a network and gets its program again: `azproxy install root@example.org` twice does not move it out of `shop`.
-    #[must_use]
-    pub fn or_default(mut self, home: &Home, proxy: &str) -> Request {
+    ///
+    /// # Errors
+    ///
+    /// A failure (78) for a network that cannot be read: the server may be in it.
+    pub fn or_default(mut self, home: &Home, proxy: &str) -> Result<Request, Failure> {
         if self.network.is_none() {
-            self.network = joined_without_a_word(home, proxy);
+            self.network = joined_without_a_word(home, Some(proxy))?;
         }
-        self
+        Ok(self)
     }
 }
 
-/// The network that `proxy` joins when nobody named one: `default`, or none for a server that is in a network already.
-fn joined_without_a_word(home: &Home, proxy: &str) -> Option<String> {
-    crate::machines::networks_of(home, proxy).is_empty().then(|| DEFAULT.to_string())
+/// The network that `proxy` joins when nobody named one: `default`, or none for a server that is in a network already, also when another computer of the
+/// owner put it in. `None` for a server whose name is not known yet.
+///
+/// A network that cannot be read may have the server, and then `default` would give it the websites of other servers with their certificates. So the
+/// person says where it belongs.
+fn joined_without_a_word(home: &Home, proxy: Option<&str>) -> Result<Option<String>, Failure> {
+    let mut is_in_one = false;
+    for name in home.network_names() {
+        let servers = crate::networks::all_servers(home, &name).map_err(|failure| {
+            let file = home.networks_dir().join(&name);
+            Failure { message: format!("install: the network {name} cannot be read ({}: {}), and the server may be in it. Say which network it is for: --network NAME", file.display(), failure.message), ..failure }
+        })?;
+        is_in_one |= proxy.is_some_and(|proxy| servers.iter().any(|server| server == proxy));
+    }
+    Ok((!is_in_one).then(|| DEFAULT.to_string()))
 }
 
 /// The text of an install without its last line when that line is `Next: ...` (the text is returned as it is otherwise).

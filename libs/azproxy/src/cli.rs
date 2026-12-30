@@ -2265,7 +2265,7 @@ fn install_command(parsed: &Parsed, env: &Env, out: &mut dyn Write, err: &mut dy
     let installed = crate::install::run(&ssh, &home, &args, env.exe_dir.as_deref(), &mut |key| crate::remote::ask_on_terminal(&label, key), &mut azul_crypto::rng::OsRng, &mut report, err)?;
     let text = String::from_utf8_lossy(&report).into_owned();
     // Only now is it known what the server is called, and so whether it is in a network already.
-    let mesh_request = mesh_request.or_default(&home, &installed.name);
+    let mesh_request = mesh_request.or_default(&home, &installed.name)?;
     // The network says what comes next, so the line of the install itself is left out.
     say(out, if mesh_request.network.is_some() { crate::mesh::without_next(&text) } else { &text })?;
     // Before the server is put into the network here: another computer may have put more servers in, or this very one.

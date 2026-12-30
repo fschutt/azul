@@ -341,7 +341,7 @@ fn a_server_that_is_alone_in_its_network_goes_in_one_step_and_the_next_one_joins
     let _removed = remove(&Scripted::new(1), &home, "one", How::Forget, None, 1).unwrap();
     assert!(home.names().is_empty() && home.network("default").unwrap().members.is_empty());
     let install = crate::args::parse(crate::help::find("install").unwrap(), &["root@example.org".to_string()]).unwrap();
-    assert_eq!(crate::mesh::Request::read(&install, &home).unwrap().or_default(&home, "two").network.as_deref(), Some("default"));
+    assert_eq!(crate::mesh::Request::read(&install, &home).unwrap().or_default(&home, "two").unwrap().network.as_deref(), Some("default"));
 }
 
 #[test]
