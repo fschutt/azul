@@ -88,6 +88,7 @@ fn inventory(seed: &Seed, models: &[&str]) -> (Inventory, BTreeMap<String, Strin
 
 fn draft_with_server(seed: &Seed) -> Draft {
     let mut d = Draft::first(fixture::first("eu1", Rule::ONE_SERVER, T0));
+    d.map.payments = vec![fixture::payments_key(T0)];
     let dc = map::ensure_dc(&mut d.map, "ams1", "ams");
     map::put_server(
         &mut d.map,
@@ -192,6 +193,35 @@ fn only_disks_with_a_passed_burn_in_come_in() {
     let plan = map::plan_doc(None, &d, &ev2, 0, map::DEFAULT_LINK_BYTES_PER_SEC);
     assert!(plan.ok, "{:?}", plan.warnings);
     assert!(plan.warnings.iter().any(|w| w.contains("one server")));
+}
+
+/// Every server takes a map without a payments key for its files, and the metadata group refuses it: nobody could open an account. RED when
+/// the plan calls such a map ready, or does not name the command that helps.
+#[test]
+fn a_map_that_the_metadata_group_would_refuse_is_not_ready() {
+    let seed = Seed([4; 32]);
+    let mut d = draft_with_server(&seed);
+    let (inv, serials) = inventory(&seed, &["WDC WUH721816ALE6L4"; 8]);
+    map::confirm_server(&mut d, 7, &inv, &serials).unwrap();
+    for k in d.map.disks.iter_mut() {
+        k.state = DiskState::In;
+    }
+    d.map.payments.clear();
+    let published = d.map;
+    let mut next = Draft::on(&published, T0);
+    next.map.operator = "Nord".into();
+    let plan =
+        |d: &Draft| map::plan_doc(Some(&published), d, &[], 0, map::DEFAULT_LINK_BYTES_PER_SEC);
+    let without = plan(&next);
+    assert!(!without.ok);
+    let text = map::plan_text(&without);
+    assert!(text.contains("azctl map payments-key set"), "{text}");
+    assert!(text.contains("not ready to apply"), "{text}");
+
+    let key = fixture::payments_key(T0).key;
+    map::name_payments_key(&mut next.map, &key, T0).unwrap();
+    let with = plan(&next);
+    assert!(with.ok, "{:?}", with.error);
 }
 
 #[test]
