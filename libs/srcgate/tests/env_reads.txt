@@ -191,6 +191,7 @@
 2 libs/service-parent/src/above.rs
 2 libs/service-parent/src/lib.rs
 2 libs/sim/src/bin/simrun.rs
+1 libs/srcgate/src/gate.rs | cargo tells a test the folder of its package; with the compiled-in one alone a gate read another checkout
 1 libs/start-mode/src/lib.rs
 1 libs/storage-azul/src/azul_transport.rs
 2 libs/storage-sdk/src/seams.rs
