@@ -29,7 +29,7 @@ use crate::{
     fixtures::{authored, container_with, in_network, keyset, Keyset, HOST, SITE},
     limits::Limits,
     peers::takes::{
-        tests::{live_text, look_with, words_of, Log, Other},
+        tests::{live_text, look_with, on_network, words_of, Log, Other},
         NotGiven, Partner,
     },
     records::{generate_control_key, public_text},
@@ -242,6 +242,7 @@ fn the_servers_of_a_site_hear_of_settings_and_sign_outs_in_a_round_and_nobody_el
     // All three are in one network. The settings of the site name a and b.
     in_network("main", 1, &net.keys, &[("a", &a), ("b", &b), ("c", &stranger)]);
     for proxy in [&a, &b, &stranger] {
+        crate::netsite::accept(proxy, &on_network(&net.site_keys, &net.keys, |_| ()), NOW).unwrap();
         net.deploy(proxy, 1);
     }
     assert_eq!(net.apply(&a, &net.signed(None, &[&a, &b], &users())).0, 0);

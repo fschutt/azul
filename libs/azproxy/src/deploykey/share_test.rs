@@ -10,8 +10,9 @@ use crate::{
         Secret,
     },
     fixtures::{in_network, HOST},
+    netsite,
     peers::takes::{
-        tests::{live_text, look_with, words_of, Log, Other},
+        tests::{live_text, look_with, on_network, words_of, Log, Other},
         Partner,
     },
 };
@@ -29,6 +30,9 @@ impl Two {
         let b = proxy_of(&bed.dir, "b", &bed.owner);
         bed.owner_puts_on(&b.ensure_site(HOST).unwrap(), 1, CLOSED);
         in_network("main", 1, &bed.owner, &[("a", &bed.proxy), ("b", &b)]);
+        for store in [&bed.proxy, &b] {
+            netsite::accept(store, &on_network(&bed.publisher, &bed.owner, |_| ()), NOW).unwrap();
+        }
         Two { bed, b, log: Log::default() }
     }
 

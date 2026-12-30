@@ -233,7 +233,7 @@ impl<'a> Peer<'a> {
     #[must_use]
     pub fn pause(&self, host: &str) -> Option<String> {
         crate::pause::held_in(&self.proxy, self.list, host)?;
-        crate::pause::held_text(&self.proxy, &self.list.network, host)
+        crate::pause::held_text(&self.proxy, host)
     }
 }
 

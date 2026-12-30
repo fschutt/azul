@@ -128,10 +128,16 @@ mod remote {
         vec![output(0, "AZ-RC=0\nAZ-LINE=applied page seq 3\nAZ-LINE=1 applied, 0 refused\nAZ-STATE=changed\n", "")]
     }
 
+    /// This computer has a control key and the signed list of the network, without which it signs no release for it.
+    fn signed(bench: &Bench) {
+        let keys = bench.home.control_keys(true).unwrap().keys;
+        crate::fixtures::keep_list(&bench.home, &crate::fixtures::no_servers("main"), &keys);
+    }
+
     #[test]
     fn the_mode_and_a_rollout_are_signed_for_each_proxy_and_a_build_this_computer_did_not_make_is_refused() {
         let bench = bench();
-        bench.home.control_keys(true).unwrap();
+        signed(&bench);
         let out = bench.dir.path().join("pages.sdt");
         pack(&bench.home, &request(&bench, &out, 1), &mut OsRng).unwrap();
         std::fs::write(bench.folder.join("index.html"), b"<h1>two</h1>").unwrap();
@@ -169,7 +175,7 @@ mod remote {
     fn a_server_that_is_new_for_a_site_goes_on_with_it_when_the_site_lives_on_a_file() {
         for (word, goes_on) in [(format!(" {}", crate::app_database::ON_A_FILE), true), (String::new(), false)] {
             let bench = bench();
-            bench.home.control_keys(true).unwrap();
+            signed(&bench);
             let out = bench.dir.path().join("pages.sdt");
             pack(&bench.home, &request(&bench, &out, 1), &mut OsRng).unwrap();
             let mut answers = vec![output(0, &format!("AZ-RC=0\nAZ-LINE=applied rollout seq 3: site pages.test: everyone gets the new version (100%){word}\nAZ-STATE=changed\n"), "")];

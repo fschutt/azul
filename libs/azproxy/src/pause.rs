@@ -14,7 +14,7 @@
 //!
 //! * The signature is the one of the control key, over every byte before the line `sig`, with the domain [`DOMAIN`]. Who hands the text on
 //!   does not matter: a server that a stranger took over can hold it back and never make one.
-//! * A server keeps the one that was issued last for each network (`<state>/pauses/NETWORK/HOST.txt`; the latest of them counts), also
+//! * A server keeps the one that was issued last (`pauses/HOST.txt` in the folder of the network, [`crate::store::rooms`]), also
 //!   before it has the site: a new server gets the word before the first version, so it never shows a paused site for a moment.
 //! * Neither a pause nor its end gets old: a server that was off for months hears of both. An old text that somebody kept takes nothing
 //!   back, because the later one counts, and every server hands on the last one.
@@ -156,8 +156,8 @@ fn dir(store: &Store) -> PathBuf {
     store.room_root().join("pauses")
 }
 
-fn file(store: &Store, network: &str, host: &str) -> Option<PathBuf> {
-    (crate::home::valid_name(network) && valid_site_name(host)).then(|| dir(store).join(network).join(format!("{host}.txt")))
+fn file(store: &Store, host: &str) -> Option<PathBuf> {
+    valid_site_name(host).then(|| dir(store).join(format!("{host}.txt")))
 }
 
 /// The names in a folder; none when it is not there. A folder that cannot be read is said in the log: until it can, the sites in it are
@@ -176,42 +176,35 @@ fn names(folder: &Path) -> Vec<String> {
     }
 }
 
-/// The networks of which the server holds a word.
-fn networks(store: &Store) -> Vec<String> {
-    names(&dir(store))
-}
-
 /// Whether any site of this server is paused.
 #[must_use]
 pub fn any(store: &Store) -> bool {
-    networks(store).iter().any(|network| {
-        names(&dir(store).join(network)).iter().filter_map(|name| name.strip_suffix(".txt")).any(|host| since(store, host).is_some())
-    })
+    names(&dir(store)).iter().filter_map(|name| name.strip_suffix(".txt")).any(|host| since(store, host).is_some())
 }
 
-/// The signed text that the server holds for `host` in `network`.
+/// The signed text that the server holds for `host`.
 #[must_use]
-pub fn held_text(store: &Store, network: &str, host: &str) -> Option<String> {
-    String::from_utf8(perm::read_capped(&file(store, network, host)?, MAX_BYTES as u64).ok()?).ok()
+pub fn held_text(store: &Store, host: &str) -> Option<String> {
+    String::from_utf8(perm::read_capped(&file(store, host)?, MAX_BYTES as u64).ok()?).ok()
 }
 
-/// [`held`], when it is a word about the network of `list` and not about another one with the same name.
+/// [`held`], when it is a word about the network of `list`.
 #[must_use]
 pub fn held_in(store: &Store, list: &ServerList, host: &str) -> Option<Pause> {
-    held(store, &list.network, host).filter(|pause| list.is_of(&pause.network, &pause.origin))
+    held(store, host).filter(|pause| list.is_of(&pause.network, &pause.origin))
 }
 
-/// What the server holds for `host` in `network` (the signature was checked when it was taken).
+/// What the server holds for `host` (the signature was checked when it was taken).
 #[must_use]
-pub fn held(store: &Store, network: &str, host: &str) -> Option<Pause> {
-    let text = held_text(store, network, host)?;
+pub fn held(store: &Store, host: &str) -> Option<Pause> {
+    let text = held_text(store, host)?;
     Pause::parse_body(split_signed(&text).ok()?.0).ok()
 }
 
 /// Since when `host` is paused here; `None` for a site that is shown.
 #[must_use]
 pub fn since(store: &Store, host: &str) -> Option<u64> {
-    networks(store).iter().filter_map(|network| held(store, network, host)).max_by_key(|pause| (pause.issued, pause.paused)).filter(|pause| pause.paused).map(|pause| pause.issued)
+    held(store, host).filter(|pause| pause.paused).map(|pause| pause.issued)
 }
 
 /// `HOST ISSUED` for each text of the network of `list` that is held here, one line each, at most [`crate::released::MOST_RELEASES`].
@@ -237,12 +230,10 @@ pub fn accept(store: &Store, text: &str, now: u64) -> Result<Option<Pause>, Fail
     if pause.issued < crate::released::marks(store, &pause.host).take {
         return Err(refused("pause-older", format!("the pause of {} is not taken: the site was taken away after it", pause.host)));
     }
-    let path = file(store, &pause.network, &pause.host).ok_or_else(|| refused("pause-malformed", "it names no network and no site".to_string()))?;
+    let path = file(store, &pause.host).ok_or_else(|| refused("pause-malformed", "it names no site".to_string()))?;
     perm::make_private_dir(&dir(store))?;
-    perm::make_private_dir(&dir(store).join(&pause.network))?;
     let _lock = azlin_sdt::filelock::hold(&azlin_sdt::filelock::beside(&path)).map_err(|error| Failure::new(exit::IO, "io", error.detail.clone()))?;
-    // The word about another network with this name gives way: the two were signed on different computers, and their times say nothing.
-    if let Some(before) = held(store, &pause.network, &pause.host).filter(|before| before.origin == pause.origin) {
+    if let Some(before) = held(store, &pause.host) {
         if before == pause {
             return Ok(None);
         }
@@ -263,13 +254,11 @@ pub fn accept(store: &Store, text: &str, now: u64) -> Result<Option<Pause>, Fail
 ///
 /// An IO failure (74).
 pub fn forget(store: &Store, host: &str) -> Result<(), Failure> {
-    for path in networks(store).iter().filter_map(|network| file(store, network, host)) {
-        match std::fs::remove_file(&path) {
-            Err(error) if error.kind() != std::io::ErrorKind::NotFound => return Err(Failure::io(&path.display().to_string(), &error)),
-            _ => {}
-        }
+    let Some(path) = file(store, host) else { return Ok(()) };
+    match std::fs::remove_file(&path) {
+        Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(Failure::io(&path.display().to_string(), &error)),
+        Ok(()) | Err(_) => Ok(()),
     }
-    Ok(())
 }
 
 /// Whether visitors of a site get the page of a pause: the host is paused, or another host that its live version names, because that is the

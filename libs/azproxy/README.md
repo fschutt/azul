@@ -342,7 +342,7 @@ so and the same command finishes it.
   The `deploy` line is printed only for a network with no site.
 * A server that was off during a deploy, or joins later, takes the sites of its network from the others (`netsite.rs`). `deploy --network`
   signs a short text for each site: its host, the key that signs its versions, its mode, whether only some visitors see it, and the build
-  that was approved. A server keeps the texts (`<state>/network-sites/NETWORK/HOST.txt`), makes each site it does not have and takes the highest
+  that was approved. A server keeps the texts (`network-sites/HOST.txt` in the folder of the network, `store/rooms.rs`), makes each site it does not have and takes the highest
   version the others show. `site remove --network` signs that the site is gone, and a server that was off removes it then. A site given to
   one server with `--proxy` stays there. The certificate comes from the others too (`certshare.rs`),
   sealed to the key of the server that asks: for a server that has none, or whose own ends within 30 days. So a renewal on one server

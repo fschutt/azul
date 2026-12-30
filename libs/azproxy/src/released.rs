@@ -409,7 +409,6 @@ pub fn accept(store: &Store, text: &str, now: u64, record_days: u64) -> Result<T
     if now > release.issued.saturating_add(record_days.saturating_mul(86_400)) {
         return Err(refused("release-expired", format!("the release was signed more than {record_days} days ago (the setting record-days): the owner deploys again")));
     }
-    let root = store.root();
     perm::make_private_dir(&dir(store))?;
     let path = file(store, &release.host);
     let _lock = azlin_sdt::filelock::hold(&azlin_sdt::filelock::beside(&path)).map_err(|error| Failure::new(exit::IO, "io", error.detail.clone()))?;

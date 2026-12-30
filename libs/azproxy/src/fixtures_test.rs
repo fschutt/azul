@@ -74,7 +74,7 @@ pub fn give_list(list: &ServerList, owner: &SigningKeys, stores: &[&Store]) {
     for store in stores {
         let _state = crate::control::trust(store, &crate::records::public_text(&owner.verify_keys()), false).unwrap();
         let _taken = crate::serverlist::accept(store, &text).unwrap();
-        assert_eq!(crate::serverlist::held(&store, &list.network).unwrap().as_ref(), Some(list), "the server took the list and is in it");
+        assert_eq!(crate::serverlist::held(&crate::store::rooms::again(store).unwrap(), &list.network).unwrap().as_ref(), Some(list), "the server took the list and is in it");
     }
 }
 
@@ -83,7 +83,7 @@ pub fn give_list(list: &ServerList, owner: &SigningKeys, stores: &[&Store]) {
 pub fn in_network(network: &str, serial: u64, owner: &SigningKeys, servers: &[(&str, &Store)]) -> ServerList {
     let mut members: Vec<Member> = Vec::new();
     for (at, (name, store)) in servers.iter().enumerate() {
-        crate::commands::make_keys(&store, crate::commands::Keys::Missing, &mut Vec::new()).unwrap();
+        crate::commands::make_keys(store, crate::commands::Keys::Missing, &mut Vec::new()).unwrap();
         members.push(member_of(name, store, &format!("203.0.113.{}", at + 1)));
     }
     members.sort_by(|left, right| left.name.cmp(&right.name));

@@ -3,7 +3,7 @@ use azul_storage::testing::TempDir;
 
 use super::*;
 use crate::{
-    fixtures::{container, in_network, keyset, Keyset, SITE},
+    fixtures::{container, in_network, keyset, server_at, Keyset, SITE},
     peers::takes::tests::{leaves, moves_to},
     records::generate_control_key,
 };
@@ -70,7 +70,7 @@ fn a_site_that_was_taken_from_this_server_comes_back_by_a_later_word_only() {
     assert!(waits_for_first(&store.site(HOST).unwrap()));
     assert_eq!(load_publisher(&store.site(HOST).unwrap()).unwrap(), Some(keys.owner.publisher()));
     control::remove_site(&store, HOST, NOW, NOW + 3).unwrap();
-    assert!(held(&store, "main", HOST).unwrap().is_none() && settle_all(&store, &Limits::default(), NOW).is_empty());
+    assert!(held(&store, HOST).unwrap().is_none() && settle_all(&store, &Limits::default(), NOW).is_empty());
     assert_eq!(give(&text(&keys, NOW + 2)).unwrap_err().code, "network-site-older");
     assert!(store.site_names().is_empty());
     assert_eq!(give(&text(&keys, NOW + 4)).unwrap().len(), 2);
@@ -114,72 +114,89 @@ fn a_text_changes_nothing_of_a_site_that_is_here() {
     assert_eq!((load_publisher(&site).unwrap(), Plan::load(&site).unwrap().mode), (Some(keys.owner.publisher()), Mode::Auto));
 }
 
-/// The owner moved the server from the network `main` to the network `other`, and the site was in both. When `other` takes it away it goes, though the word of `main`
-/// lies here still.
+/// The state folder of a server that is in the network `main`, with a folder for each network.
+fn server(owner: &SigningKeys, dir: &TempDir) -> PathBuf {
+    let root = dir.path().join("server");
+    crate::store::rooms::Base::new(&root).begin(&mut OsRng).unwrap();
+    in_network("main", 1, owner, &[("a", &server_at(&root))]);
+    root
+}
+
+/// The owner moved the server from the network `main` to the network `other`. What he said of the site in `main` stays there with the site: in `other` the site comes
+/// and goes by the words of `other` alone, and a word of `main` is refused.
 #[test]
-fn a_site_goes_when_the_network_that_the_server_is_in_takes_it_away() {
+fn a_site_comes_and_goes_by_the_words_of_the_network_that_the_server_is_in() {
     let dir = TempDir::new("azproxy-netsite");
     let (_, owner) = generate_control_key(&mut OsRng).unwrap();
-    let store = bench(&owner, &dir);
+    let root = server(&owner, &dir);
     let keys = keyset();
-    let give = |network: &str, issued: u64, gone: bool| apply(&store, &sign(&NetworkSite { network: network.to_string(), origin: crate::fixtures::ORIGIN, gone, ..text(&keys, issued) }, &owner, NOW, &mut OsRng).unwrap(), NOW).unwrap();
-    give("main", NOW, false);
-    moves_to(&store, "other", 1, &owner);
-    assert!(settle_all(&store, &Limits::default(), NOW).is_empty() && store.site_names() == [HOST], "a move alone takes no site away");
-    give("other", NOW + 1, false);
-    assert_eq!((list_text(&store, &crate::fixtures::no_servers("main")), list_text(&store, &crate::fixtures::no_servers("other"))), (format!("{HOST} {NOW}\n"), format!("{HOST} {}\n", NOW + 1)));
-    let lines = give("other", NOW + 2, true);
-    assert!(lines.iter().any(|line| line.contains("took it away")) && store.site_names().is_empty(), "{lines:?}");
-    assert!(settle_all(&store, &Limits::default(), NOW).is_empty() && store.site_names().is_empty(), "the word of main does not bring it back");
-    leaves(&store, &owner);
-    assert!(settle_all(&store, &Limits::default(), NOW).is_empty() && store.site_names().is_empty(), "nor does it when the server is in no network");
+    let signed = |network: &str, issued: u64, gone: bool| sign(&NetworkSite { network: network.to_string(), gone, ..text(&keys, issued) }, &owner, NOW, &mut OsRng).unwrap();
+    let give = |network: &str, issued: u64, gone: bool| apply(&server_at(&root), &signed(network, issued, gone), NOW);
+    give("main", NOW + 50, false).unwrap();
+    let main = server_at(&root);
+    moves_to(&main, "other", 1, &owner);
+    let other = server_at(&root);
+    assert_ne!(main.root(), other.root());
+    assert!(hosts(&other).unwrap().is_empty() && other.site_names().is_empty() && settle_all(&other, &Limits::default(), NOW).is_empty());
+    assert_eq!(give("main", NOW + 60, true).unwrap_err().code, "network-site-network");
+    // earlier than the word of the other network, which says nothing here
+    give("other", NOW + 1, false).unwrap();
+    assert_eq!(other.site_names(), [HOST]);
+    let lines = give("other", NOW + 2, true).unwrap();
+    assert!(lines.iter().any(|line| line.contains("took it away")) && other.site_names().is_empty(), "{lines:?}");
+    assert!(settle_all(&other, &Limits::default(), NOW).is_empty() && other.site_names().is_empty());
+    leaves(&other, &owner);
+    let alone = server_at(&root);
+    assert!(settle_all(&alone, &Limits::default(), NOW).is_empty() && alone.site_names().is_empty(), "nor does it come back when the server is in no network");
+    // what was in the first network lies there as it was
+    assert_eq!((main.site_names(), held(&main, HOST).unwrap().map(|text| (text.gone, text.issued))), (vec![HOST.to_string()], Some((false, NOW + 50))));
 }
 
 /// The network `other` had a site of this name long ago, and the owner took it away there. Then he put it on `main`, and now a server of `main` moves to `other`: its new
-/// neighbours tell it the old word, and the site with its files stays, for what he said last is that it is here.
+/// neighbours tell it the old word, and the folder of the site in `main` stays with its files.
 #[test]
 fn a_word_from_before_takes_no_site_away_that_the_owner_put_here_later() {
     let dir = TempDir::new("azproxy-netsite");
     let (_, owner) = generate_control_key(&mut OsRng).unwrap();
-    let store = bench(&owner, &dir);
+    let root = server(&owner, &dir);
     let keys = keyset();
-    let signed = |network: &str, issued: u64, gone: bool| sign(&NetworkSite { network: network.to_string(), origin: crate::fixtures::ORIGIN, gone, ..text(&keys, issued) }, &owner, NOW, &mut OsRng).unwrap();
-    apply(&store, &signed("main", NOW, false), NOW).unwrap();
-    moves_to(&store, "other", 1, &owner);
-    apply(&store, &signed("other", NOW - 500, true), NOW).unwrap();
-    assert_eq!((settle_all(&store, &Limits::default(), NOW), store.site_names()), (Vec::new(), vec![HOST.to_string()]));
+    let signed = |network: &str, issued: u64, gone: bool| sign(&NetworkSite { network: network.to_string(), gone, ..text(&keys, issued) }, &owner, NOW, &mut OsRng).unwrap();
+    let main = server_at(&root);
+    apply(&main, &signed("main", NOW, false), NOW).unwrap();
+    moves_to(&main, "other", 1, &owner);
+    let other = server_at(&root);
+    apply(&other, &signed("other", NOW - 500, true), NOW).unwrap();
+    assert!(settle_all(&other, &Limits::default(), NOW).is_empty() && other.site_names().is_empty());
+    assert_eq!(main.site_names(), [HOST]);
 }
 
-/// A server that was moved to another network, which took the site away. The text of the other cannot be read, or its marks cannot: nobody knows then that
-/// the site is gone, and it stays.
+/// The text cannot be read, or the marks cannot: nobody knows then that the site is gone, and it stays.
 #[test]
-fn a_site_stays_as_long_as_a_text_or_a_mark_cannot_be_read() {
+fn a_site_stays_as_long_as_its_text_or_its_marks_cannot_be_read() {
     let dir = TempDir::new("azproxy-netsite");
     let (_, owner) = generate_control_key(&mut OsRng).unwrap();
     let store = bench(&owner, &dir);
     let keys = keyset();
-    let signed = |network: &str, issued: u64, gone: bool| sign(&NetworkSite { network: network.to_string(), origin: crate::fixtures::ORIGIN, gone, ..text(&keys, issued) }, &owner, NOW, &mut OsRng).unwrap();
+    let signed = |issued: u64, gone: bool| sign(&NetworkSite { gone, ..text(&keys, issued) }, &owner, NOW, &mut OsRng).unwrap();
     let look = || settle_all(&store, &Limits::default(), NOW);
-    apply(&store, &signed("main", NOW, false), NOW).unwrap();
-    moves_to(&store, "other", 1, &owner);
-    apply(&store, &signed("other", NOW + 1, false), NOW).unwrap();
-    let main = file(&store, "main", HOST);
+    let main = crate::fixtures::no_servers("main");
+    apply(&store, &signed(NOW, false), NOW).unwrap();
+    let path = file(&store, HOST);
     // a folder in its place is an error of the disk for whoever reads it
-    fs::remove_file(&main).unwrap();
-    fs::create_dir(&main).unwrap();
-    assert!(apply(&store, &signed("other", NOW + 2, true), NOW).is_err());
-    assert!(held(&store, "main", HOST).is_err() && is_wanted(&store, &crate::fixtures::no_servers("main"), HOST, NOW + 9).is_err());
+    fs::remove_file(&path).unwrap();
+    fs::create_dir(&path).unwrap();
+    assert!(apply(&store, &signed(NOW + 2, true), NOW).is_err());
+    assert!(held(&store, HOST).is_err() && is_wanted(&store, &main, HOST, NOW + 9).is_err());
     assert!(look().len() == 1 && look().is_empty(), "said once");
     assert_eq!(store.site_names(), [HOST]);
     // damaged: it is asked for anew, and the next one takes its place
-    fs::remove_dir(&main).unwrap();
-    fs::write(&main, "azproxy-netw").unwrap();
+    fs::remove_dir(&path).unwrap();
+    fs::write(&path, "azproxy-netw").unwrap();
     assert_eq!((look().len(), store.site_names()), (1, vec![HOST.to_string()]));
-    assert_eq!(list_text(&store, &crate::fixtures::no_servers("main")), "");
-    assert!(is_wanted(&store, &crate::fixtures::no_servers("main"), HOST, NOW).unwrap());
-    moves_to(&store, "main", 3, &owner);
-    accept(&store, &signed("main", NOW + 3, true), NOW).unwrap();
-    // now both say that it is gone, and the marks cannot be read
+    assert_eq!(list_text(&store, &main), "");
+    assert!(is_wanted(&store, &main, HOST, NOW).unwrap());
+    accept(&store, &signed(NOW + 3, true), NOW).unwrap();
+    // now it says that the site is gone, and the marks cannot be read
     let marks = marks_file(&store, HOST);
     fs::create_dir_all(marks.parent().unwrap()).unwrap();
     fs::write(&marks, "take 5\n").unwrap();
@@ -197,7 +214,7 @@ fn a_site_stays_while_the_word_of_its_own_network_cannot_be_read() {
     let keys = keyset();
     let signed = |issued: u64, gone: bool| sign(&NetworkSite { gone, ..text(&keys, issued) }, &owner, NOW, &mut OsRng).unwrap();
     apply(&store, &signed(NOW, false), NOW).unwrap();
-    fs::write(file(&store, "main", HOST), "azproxy-netw").unwrap();
+    fs::write(file(&store, HOST), "azproxy-netw").unwrap();
     assert_eq!((settle_all(&store, &Limits::default(), NOW).len(), store.site_names()), (1, vec![HOST.to_string()]));
     let lines = apply(&store, &signed(NOW + 1, true), NOW).unwrap();
     assert!(lines.iter().any(|line| line.contains("took it away")) && store.site_names().is_empty(), "{lines:?}");
@@ -211,14 +228,14 @@ fn an_order_to_this_server_holds_when_its_files_cannot_be_read() {
     let store = bench(&owner, &dir);
     let signed = sign(&text(&keyset(), NOW), &owner, NOW, &mut OsRng).unwrap();
     apply(&store, &signed, NOW).unwrap();
-    let main = file(&store, "main", HOST);
+    let main = file(&store, HOST);
     fs::remove_file(&main).unwrap();
     fs::create_dir(&main).unwrap();
     fs::create_dir_all(marks_file(&store, HOST).parent().unwrap()).unwrap();
     fs::write(marks_file(&store, HOST), "take 5\n").unwrap();
     control::remove_site(&store, HOST, NOW + 9, NOW + 9).unwrap();
     assert!(store.site_names().is_empty() && main.is_dir());
-    assert_eq!(super::marks(store.root(), HOST).unwrap().take, NOW + 10);
+    assert_eq!(super::marks(&store, HOST).unwrap().take, NOW + 10);
     fs::remove_dir(&main).unwrap();
     fs::write(&main, &signed).unwrap();
     assert!(settle_all(&store, &Limits::default(), NOW + 20).is_empty() && store.site_names().is_empty());
@@ -320,7 +337,7 @@ fn the_owner_signs_a_site_once_and_again_when_something_changed() {
     control::remove_site(&store, HOST, NOW + 70, NOW + 70).unwrap();
     let gone = NetworkSite { gone: true, ..text(&keys, NOW + 70) };
     assert_eq!(say(&gone, NOW + 70), Some(servers.to_vec()));
-    assert!(held(&store, "main", HOST).unwrap().is_some_and(|held| held.gone) && store.site_names().is_empty());
+    assert!(held(&store, HOST).unwrap().is_some_and(|held| held.gone) && store.site_names().is_empty());
     // Taken from one server after that: the note says still that the network does not have it.
     forget_last(&home, "main", HOST).unwrap();
     assert_eq!(last(&home, "main", HOST).unwrap().map(|site| site.gone), Some(true));
@@ -343,7 +360,7 @@ fn the_owner_signs_a_site_once_and_again_when_something_changed() {
     // Another computer of the owner has a clock that is ahead: this command is the last word all the same.
     accept(&store, &sign(&NetworkSite { closed: true, ..text(&keys, NOW + 3_600) }, &owner, NOW, &mut OsRng).unwrap(), NOW).unwrap();
     assert_eq!(say(&NetworkSite { mode: Mode::Auto, ..text(&keys, NOW + 90) }, NOW + 90), Some(servers.to_vec()));
-    assert_eq!(held(&store, "main", HOST).unwrap().map(|held| (held.issued, held.closed)), Some((NOW + 3_601, false)));
+    assert_eq!(held(&store, HOST).unwrap().map(|held| (held.issued, held.closed)), Some((NOW + 3_601, false)));
     let given = ssh.given.lock().unwrap().clone();
     assert!(given.windows(2).all(|two| two[0] < two[1]), "{given:?}");
 }

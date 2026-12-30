@@ -559,7 +559,8 @@ const NOBODY: &str = "nobody.example.org";
 /// What `asker` hears to a question.
 fn hears(peer: &Peer, question: &str) -> (String, String) {
     let (word, body) = peer.ask(question, 4 * 1024 * 1024, ANSWER).unwrap();
-    (word, String::from_utf8(body.to_vec()).unwrap())
+    // An answer can be a file, which is no text.
+    (word, String::from_utf8_lossy(&body).into_owned())
 }
 
 /// b was in a network with the site, and the owner moved it to the network of a. It goes on showing the site to its own visitors. a, in the hands of a stranger, asks b for

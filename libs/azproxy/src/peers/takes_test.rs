@@ -257,7 +257,7 @@ pub(crate) fn leaves(store: &Store, owner: &SigningKeys) {
 /// The owner takes `store` out of its network and puts it into `network`, whose list has the serial `serial` then and no other server.
 pub(crate) fn moves_to(store: &Store, network: &str, serial: u64, owner: &SigningKeys) {
     leaves(store, owner);
-    in_network(network, serial, owner, &[("a", store)]);
+    in_network(network, serial, owner, &[("a", &crate::store::rooms::again(store).unwrap())]);
 }
 
 /// Puts version `version` of the test site, signed by `keys`, on `proxy`.

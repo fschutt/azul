@@ -646,7 +646,6 @@ pub(crate) fn remove_site(store: &Store, host: &str, now: u64, issued: u64) -> R
 /// Deletes what opens a door elsewhere and is of no use to a site that is gone: the private key of its certificate, and the passwords of other
 /// services. The own keys of its app stay with its files, which cannot be read without them.
 fn drop_keys(store: &Store, host: &str) -> Result<(), Failure> {
-    let root = store.root();
     for path in crate::takeaway::doors(store, host)? {
         let gone = if path.is_dir() { fs::remove_dir_all(&path) } else { fs::remove_file(&path) };
         if let Some(error) = gone.err().filter(|error| error.kind() != std::io::ErrorKind::NotFound) {

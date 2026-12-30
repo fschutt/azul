@@ -20,10 +20,9 @@
 //!   network (`deploy` with `--network`) and when it takes the site away from it (`site remove` with `--network`), and only then: a site that
 //!   the owner gave to ONE server stays there. A server that a stranger took over can hold a text back, and never make one.
 //! * A server takes a text of a network whose signed list it holds and which it is a member of ([`accept`]). It keeps the one that was issued
-//!   last (`<state>/network-sites/NETWORK/HOST.txt`), also the word that the site is gone: a server that was off must not bring it back.
-//! * The id says which network of that name is meant. A server that was moved, or whose network was founded again, goes on with the sites that it has, and hands
-//!   nothing of them to the servers of the network where it is now ([`crate::mayhave`]).
-//! * A server is in one network. The texts of the one that it was in before stay beside the new ones: they keep a site here of which the new network says nothing.
+//!   last (`network-sites/HOST.txt` in the folder of the network, [`crate::store::rooms`]), also the word that the site is gone: a server that was off must not bring it back.
+//! * The id says which network of that name is meant. A server that was moved, or whose network was founded again, holds no text of the one before: it works in
+//!   another folder, and gives the servers of the network where it is now nothing of the old one ([`crate::mayhave`]).
 //! * A text or a mark that cannot be read is not the same as none: nothing is made and nothing is taken away then, and the log says it.
 //! * The text does not end after `record-days`, as an order does: a server that joins in two years has to know what the network serves.
 //! * `closed yes`: only some visitors may see the site. The settings that say who name their servers, so a new server gets them from the
@@ -193,8 +192,8 @@ pub fn dir(store: &Store) -> PathBuf {
     store.room_root().join("network-sites")
 }
 
-fn file(store: &Store, network: &str, host: &str) -> PathBuf {
-    dir(store).join(network).join(format!("{host}.txt"))
+fn file(store: &Store, host: &str) -> PathBuf {
+    dir(store).join(format!("{host}.txt"))
 }
 
 /// What lies where a text or a note should be. A file that cannot be read is an error and none of these: nobody knows then what it says, and
@@ -218,17 +217,17 @@ fn read(path: &Path, max: u64) -> Result<Found<String>, Failure> {
     }
 }
 
-/// The text of `host` in `network` with its signature, and what it says (read without the signature, which was checked when it was taken).
-fn look(store: &Store, network: &str, host: &str) -> Result<Found<(String, NetworkSite)>, Failure> {
-    if !crate::home::valid_name(network) || !valid_site_name(host) {
+/// The text of `host` with its signature, and what it says (read without the signature, which was checked when it was taken).
+fn look(store: &Store, host: &str) -> Result<Found<(String, NetworkSite)>, Failure> {
+    if !valid_site_name(host) {
         return Ok(Found::Nothing);
     }
-    let text = match read(&file(store, network, host), released::MAX_RELEASE_BYTES as u64)? {
+    let text = match read(&file(store, host), released::MAX_RELEASE_BYTES as u64)? {
         Found::Good(text) => text,
         Found::Nothing => return Ok(Found::Nothing),
         Found::Damaged => return Ok(Found::Damaged),
     };
-    let site = released::body_of(&text).and_then(|body| NetworkSite::parse_body(body).ok()).filter(|site| site.host == host && site.network == network);
+    let site = released::body_of(&text).and_then(|body| NetworkSite::parse_body(body).ok()).filter(|site| site.host == host);
     Ok(site.map_or(Found::Damaged, |site| Found::Good((text, site))))
 }
 
@@ -238,28 +237,27 @@ fn look(store: &Store, network: &str, host: &str) -> Result<Found<(String, Netwo
 ///
 /// As [`held_in`].
 pub fn held_text(store: &Store, list: &ServerList, host: &str) -> Result<Option<String>, Failure> {
-    whole(store, &list.network, host).map(|found| found.filter(|(_, site)| list.is_of(&site.network, &site.origin)).map(|(text, _)| text))
+    whole(store, host).map(|found| found.filter(|(_, site)| list.is_of(&site.network, &site.origin)).map(|(text, _)| text))
 }
 
-/// What the server holds for `host` in the network of `list`. A text of another network that has the same name is none.
+/// What the server holds for `host` in the network of `list`.
 ///
 /// # Errors
 ///
 /// A failure (74) for a file that cannot be read, and for a damaged one: the next text of the owner or of a peer takes its place.
 pub fn held_in(store: &Store, list: &ServerList, host: &str) -> Result<Option<NetworkSite>, Failure> {
-    Ok(held(store, &list.network, host)?.filter(|site| list.is_of(&site.network, &site.origin)))
+    Ok(held(store, host)?.filter(|site| list.is_of(&site.network, &site.origin)))
 }
 
-/// What the server holds for `host` under the name `network`, whichever network of that name is meant.
-fn held(store: &Store, network: &str, host: &str) -> Result<Option<NetworkSite>, Failure> {
-    whole(store, network, host).map(|found| found.map(|(_, site)| site))
+fn held(store: &Store, host: &str) -> Result<Option<NetworkSite>, Failure> {
+    whole(store, host).map(|found| found.map(|(_, site)| site))
 }
 
-fn whole(store: &Store, network: &str, host: &str) -> Result<Option<(String, NetworkSite)>, Failure> {
-    match look(store, network, host)? {
+fn whole(store: &Store, host: &str) -> Result<Option<(String, NetworkSite)>, Failure> {
+    match look(store, host)? {
         Found::Nothing => Ok(None),
         Found::Good(both) => Ok(Some(both)),
-        Found::Damaged => Err(damaged(&file(store, network, host), "the next text of the owner, or of another server, takes its place. When none comes: azproxy site remove HOST --proxy NAME, with the name of this server, and then a deploy")),
+        Found::Damaged => Err(damaged(&file(store, host), "the next text of the owner, or of another server, takes its place. When none comes: azproxy site remove HOST --proxy NAME, with the name of this server, and then a deploy")),
     }
 }
 
@@ -283,69 +281,26 @@ fn names(folder: &Path, good: &dyn Fn(&str) -> Option<String>) -> Result<Vec<Str
     Ok(names)
 }
 
-/// The networks whose texts the server holds.
-fn networks(store: &Store) -> Result<Vec<String>, Failure> {
-    names(&dir(store), &|name| crate::home::valid_name(name).then(|| name.to_string()))
-}
-
-/// The hosts of the texts of `network` that the server holds.
-fn hosts_of(store: &Store, network: &str) -> Result<Vec<String>, Failure> {
-    names(&dir(store).join(network), &|name| name.strip_suffix(".txt").filter(|host| valid_site_name(host)).map(str::to_string))
-}
-
 /// The hosts of the texts that the server holds, sorted.
 ///
 /// # Errors
 ///
 /// A failure (74) for a folder that cannot be read.
 pub fn hosts(store: &Store) -> Result<Vec<String>, Failure> {
-    let mut hosts: Vec<String> = Vec::new();
-    for network in networks(store)? {
-        hosts.extend(hosts_of(store, &network)?);
-    }
-    hosts.sort();
-    hosts.dedup();
-    Ok(hosts)
-}
-
-/// The texts that say whether `host` is on this server, the one that was issued last first. The word of the network that the server is in puts aside the older words of
-/// the networks before: a site that is taken away there goes, also when a network from before has it still. A later word of one of those stays. Example: `blog` took
-/// the site away in June, the owner put it on `shop` in August, and in December this server moves from `shop` to `blog`. The site stays.
-///
-/// An error when one of them is not known: what the others say is not the whole then.
-fn that_count(store: &Store, host: &str) -> Result<Vec<NetworkSite>, Failure> {
-    let mut texts = held_everywhere(store, host)?;
-    if let Some(list) = serverlist::mine(store)? {
-        let is_of_it = |text: &NetworkSite| list.is_of(&text.network, &text.origin);
-        if let Some(word) = texts.iter().find(|text| is_of_it(text)).map(|text| text.issued) {
-            texts.retain(|text| is_of_it(text) || text.issued > word);
-        }
-    }
-    Ok(texts)
-}
-
-/// The texts of `host` in all networks that this server was in, the one that was issued last first.
-fn held_everywhere(store: &Store, host: &str) -> Result<Vec<NetworkSite>, Failure> {
-    let mut texts: Vec<NetworkSite> = Vec::new();
-    for network in networks(store)? {
-        texts.extend(held(store, &network, host)?);
-    }
-    texts.sort_by_key(|text| std::cmp::Reverse(text.issued));
-    Ok(texts)
+    names(&dir(store), &|name| name.strip_suffix(".txt").filter(|host| valid_site_name(host)).map(str::to_string))
 }
 
 /// `HOST ISSUED` for the texts of the network of `list` that this server holds, one line each: the sites that are there, then those that are gone, the last
 /// ones first, at most [`MOST`]. One that cannot be read is not offered to a peer; [`settle_all`] says why.
 #[must_use]
 pub fn list_text(proxy: &Store, list: &ServerList) -> String {
-    let root = proxy.root();
-    let mut texts: Vec<NetworkSite> = hosts_of(store, &list.network).unwrap_or_default().iter().filter_map(|host| held_in(store, list, host).ok().flatten()).collect();
+    let mut texts: Vec<NetworkSite> = hosts(proxy).unwrap_or_default().iter().filter_map(|host| held_in(proxy, list, host).ok().flatten()).collect();
     texts.sort_by_key(|site| (site.gone, std::cmp::Reverse(site.issued)));
     texts.iter().take(MOST).map(|site| format!("{} {}\n", site.host, site.issued)).collect()
 }
 
 /// Whether this server asks a peer for its text of `host`, issued at `issued`: it is later than the one held here, and than the order that took the
-/// site away from here. A damaged text is asked for anew, and so is one of another network with the same name.
+/// site away from here. A damaged text is asked for anew.
 ///
 /// # Errors
 ///
@@ -354,13 +309,13 @@ pub fn is_wanted(store: &Store, list: &ServerList, host: &str, issued: u64) -> R
     if issued < marks(store, host)?.take {
         return Ok(false);
     }
-    Ok(match look(store, &list.network, host)? {
+    Ok(match look(store, host)? {
         Found::Good((_, held)) => held.issued < issued || !list.is_of(&held.network, &held.origin),
         Found::Nothing | Found::Damaged => true,
     })
 }
 
-/// What a server remembers for a host beside its texts, whatever the network.
+/// What a server remembers for a host beside its text.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Marks {
     /// A text that was issued before this is not taken: the site was taken away from this server after it.
@@ -462,19 +417,17 @@ pub fn accept(store: &Store, text: &str, now: u64) -> Result<Taken, Failure> {
     let owner = control::read_trusted(store)?.ok_or_else(|| refused("no-owner-control-key", "this server trusts no owner key yet: run azproxy trust with the public control key of the owner".to_string()))?;
     let site = open(&owner, text, now).map_err(|refusal| Failure::new(exit::REFUSED, refusal.code, refusal.text))?;
     serverlist::has_to_be_in(store, &site.network, &site.origin, "network-site-network")?;
-    let root = store.root();
     perm::make_private_dir(&dir(store))?;
-    perm::make_private_dir(&dir(store).join(&site.network))?;
-    let path = file(store, &site.network, &site.host);
+    let path = file(store, &site.host);
     let _lock = azlin_sdt::filelock::hold(&azlin_sdt::filelock::beside(&path)).map_err(|error| Failure::new(exit::IO, "io", error.detail.clone()))?;
     let too_early = |why: &str, dated: u64| format!("the text of {} is not taken: {why}, dated {dated}", site.host);
     let take = marks(store, &site.host)?.take;
     if site.issued < take {
         return Err(refused("network-site-older", too_early("the site was taken away from this server after it", take - 1)));
     }
-    // A damaged text is replaced, and so is one of another network with this name: the two were signed on different computers, and their times say nothing.
-    match look(store, &site.network, &site.host)? {
-        Found::Good((_, before)) if before.origin == site.origin => {
+    // A damaged text is replaced.
+    match look(store, &site.host)? {
+        Found::Good((_, before)) => {
             if before.issued > site.issued {
                 return Err(refused("network-site-older", too_early("this server holds a later one", before.issued)));
             }
@@ -485,7 +438,7 @@ pub fn accept(store: &Store, text: &str, now: u64) -> Result<Taken, Failure> {
                 return Err(refused("network-site-conflict", too_early("this server holds another one of the same second", before.issued)));
             }
         }
-        Found::Good(_) | Found::Nothing | Found::Damaged => {}
+        Found::Nothing | Found::Damaged => {}
     }
     perm::write_file(&path, text.as_bytes(), 0o600, true)?;
     Ok(Taken::New(site))
@@ -502,24 +455,22 @@ pub fn waits_for_first(site: &Store) -> bool {
     first_file(site).is_file() && live_of(site).is_none()
 }
 
-/// Does what the texts that are held for `host` say: makes the site when a network has it, or takes it away when none has it any more. The line
-/// for the log when something changed.
+/// Does what the text that is held for `host` says: makes the site when the network has it, or takes it away when it has it no more. The line for the log when
+/// something changed.
 ///
 /// # Errors
 ///
 /// The refusal of [`crate::store::room_for`]; an IO failure (74), also for a text or a mark that cannot be read: nothing was changed then.
 pub fn settle(store: &Store, limits: &Limits, host: &str, now: u64) -> Result<Option<String>, Failure> {
-    let mut texts = that_count(store, host)?;
-    if texts.iter().any(|text| !text.gone) {
-        // One that could not be read when the owner took the site away from this server lies there still.
-        let take = marks(store, host)?.take;
-        texts.retain(|text| text.gone || text.issued >= take);
+    let Some(text) = held(store, host)? else { return Ok(None) };
+    // One that could not be read when the owner took the site away from this server lies there still.
+    if !text.gone && text.issued < marks(store, host)?.take {
+        return Ok(None);
     }
-    let Some(last) = texts.first() else { return Ok(None) };
     let site = store.site(host)?;
     let there = site.root().is_dir();
-    let Some(text) = texts.iter().find(|text| !text.gone) else {
-        if last.issued < marks(store, host)?.done {
+    if text.gone {
+        if text.issued < marks(store, host)?.done {
             return Ok(None);
         }
         if !there {
@@ -527,9 +478,9 @@ pub fn settle(store: &Store, limits: &Limits, host: &str, now: u64) -> Result<Op
             followed(store, host)?;
             return Ok(None);
         }
-        let said = control::remove_site(store, host, now, last.issued)?;
-        return Ok(Some(format!("{said}: the owner took it away from the network {}", last.network)));
-    };
+        let said = control::remove_site(store, host, now, text.issued)?;
+        return Ok(Some(format!("{said}: the owner took it away from the network {}", text.network)));
+    }
     // A site that is here without a version and without a publisher was begun and not finished: the power may have gone.
     if !there || (load_publisher(&site)?.is_none() && live_of(&site).is_none()) {
         crate::store::room_for(store, host, limits)?;
@@ -562,7 +513,7 @@ pub fn settle(store: &Store, limits: &Limits, host: &str, now: u64) -> Result<Op
 pub fn settle_all(store: &Store, limits: &Limits, now: u64) -> Vec<String> {
     let hosts = match hosts(store) {
         Ok(hosts) => hosts,
-        Err(failure) => return say_once(store, "-all", format!("the sites of the networks are not known: {}", failure.message)).into_iter().collect(),
+        Err(failure) => return say_once(store, "-all", format!("the sites of the network are not known: {}", failure.message)).into_iter().collect(),
     };
     hosts
         .iter()
@@ -578,11 +529,11 @@ pub fn settle_all(store: &Store, limits: &Limits, now: u64) -> Vec<String> {
 #[must_use]
 pub fn not_yet(store: &Store, host: &str, closed: bool) -> Option<String> {
     let site = store.site(host).ok()?;
-    let texts = match held_everywhere(store, host) {
-        Ok(texts) => texts,
+    let text = match held(store, host) {
+        Ok(text) => text,
         Err(failure) => return Some(format!("{host}: who may see it is not known: {}", failure.message)),
     };
-    let closed = closed || texts.iter().any(|text| !text.gone && text.closed);
+    let closed = closed || text.is_some_and(|text| !text.gone && text.closed);
     // Settings that cannot be read are not none.
     let known = !matches!(crate::visitor::access::held_text(&site), Ok(None));
     (closed && !known).then(|| format!("{host}: only some visitors may see it, and this server is not in the settings that say who: the owner deploys it to the network once more"))
@@ -619,62 +570,50 @@ pub fn apply(store: &Store, text: &str, now: u64) -> Result<Vec<String>, Failure
 }
 
 /// The site is taken away from this server by an order of the time `issued`: no text from before brings it back. The word that it is gone from
-/// a network stays, for the servers that did not hear it, and so does a text that cannot be read: it may be such a word, and the order holds all the
+/// the network stays, for the servers that did not hear it, and so does a text that cannot be read: it may be such a word, and the order holds all the
 /// same. Called before the folder of the site goes, [`followed`] after it.
 ///
 /// # Errors
 ///
 /// An IO failure (74).
 pub fn forget(store: &Store, host: &str, issued: u64) -> Result<(), Failure> {
-    let root = store.root();
     // drop: a note that stays costs only that one line is not said a second time
     let _ = fs::remove_file(said_file(store, host));
-    // First the mark, then the texts: a text that a server hands over in between is refused as an earlier one.
-    let networks = networks(store)?;
-    let mut last = issued;
-    for network in &networks {
-        match look(store, network, host) {
-            Ok(Found::Good((_, text))) => last = last.max(text.issued),
-            // drop: the order holds all the same, and a text that cannot be read stays where it is
-            Ok(Found::Nothing | Found::Damaged) | Err(_) => {}
-        }
-    }
+    // First the mark, then the text: one that a server hands over in between is refused as an earlier one.
+    let last = match look(store, host) {
+        Ok(Found::Good((_, text))) => text.issued.max(issued),
+        // drop: the order holds all the same, and a text that cannot be read stays where it is
+        Ok(Found::Nothing | Found::Damaged) | Err(_) => issued,
+    };
     raise(store, host, Marks { take: last.saturating_add(1), done: 0 }, By::Order)?;
-    for network in networks {
-        let path = file(store, &network, host);
-        let _lock = azlin_sdt::filelock::hold(&azlin_sdt::filelock::beside(&path)).map_err(|error| Failure::new(exit::IO, "io", error.detail.clone()))?;
-        match look(store, &network, host) {
-            Ok(Found::Good((_, text))) if text.gone => continue,
-            Err(_) => continue,
-            Ok(Found::Good(_) | Found::Nothing | Found::Damaged) => {}
-        }
-        match fs::remove_file(&path) {
-            Ok(()) => {}
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-            Err(error) => return Err(Failure::io(&path.display().to_string(), &error)),
-        }
+    if !dir(store).is_dir() {
+        return Ok(());
     }
-    Ok(())
+    let path = file(store, host);
+    let _lock = azlin_sdt::filelock::hold(&azlin_sdt::filelock::beside(&path)).map_err(|error| Failure::new(exit::IO, "io", error.detail.clone()))?;
+    match look(store, host) {
+        Ok(Found::Good((_, text))) if text.gone => return Ok(()),
+        Err(_) => return Ok(()),
+        Ok(Found::Good(_) | Found::Nothing | Found::Damaged) => {}
+    }
+    match fs::remove_file(&path) {
+        Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(Failure::io(&path.display().to_string(), &error)),
+        Ok(()) | Err(_) => Ok(()),
+    }
 }
 
-/// The site is away: the words that it is gone are followed, and a site of that name that comes later stays. Only once the folder is away, so
+/// The site is away: the word that it is gone is followed, and a site of that name that comes later stays. Only once the folder is away, so
 /// that a server whose power goes in between takes it away at the next look.
 ///
 /// # Errors
 ///
 /// An IO failure (74).
 pub fn followed(store: &Store, host: &str) -> Result<(), Failure> {
-    let root = store.root();
-    let mut last = None;
-    for network in networks(store)? {
-        match look(store, &network, host) {
-            Ok(Found::Good((_, text))) if text.gone => last = last.max(Some(text.issued)),
-            // drop: one that cannot be read is followed once it can be
-            Ok(Found::Good(_) | Found::Nothing | Found::Damaged) | Err(_) => {}
-        }
+    match look(store, host) {
+        Ok(Found::Good((_, text))) if text.gone => raise(store, host, Marks { done: text.issued.saturating_add(1), take: 0 }, By::Network),
+        // drop: one that cannot be read is followed once it can be
+        Ok(Found::Good(_) | Found::Nothing | Found::Damaged) | Err(_) => Ok(()),
     }
-    let Some(last) = last else { return Ok(()) };
-    raise(store, host, Marks { done: last.saturating_add(1), take: 0 }, By::Network)
 }
 
 #[cfg(feature = "install")]
