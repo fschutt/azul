@@ -158,4 +158,10 @@ async fn a_leader_is_up_to_date_as_long_as_a_majority_answers_it() {
     m.millis_since_quorum_ack = Some(0);
     m.last_applied = at(3, 8_999);
     assert_eq!(own_copy(&m, &heard, now, LONG), OwnCopy::Behind);
+
+    // a disk error stopped it, and its last words stand there for ever
+    m.last_applied = at(4, 9_000);
+    assert_eq!(own_copy(&m, &heard, now, LONG), OwnCopy::UpToDate);
+    m.running_state = Err(openraft::error::Fatal::Stopped);
+    assert_eq!(own_copy(&m, &heard, now, LONG), OwnCopy::NotKnown);
 }

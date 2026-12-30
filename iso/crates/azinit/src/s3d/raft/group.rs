@@ -196,6 +196,10 @@ impl Heard {
 /// Its own log alone does not say it. A server that was taken out of the group is at the end of its log for ever, and
 /// so is one that has just been sent the first piece of a long one.
 pub(super) fn own_copy(m: &Metrics, heard: &Heard, now: Instant, for_long: Duration) -> OwnCopy {
+    if m.running_state.is_err() {
+        // a core that a full disk stopped says for ever what it said last
+        return OwnCopy::NotKnown;
+    }
     match m.state {
         ServerState::Leader => leading(m, for_long),
         ServerState::Learner
