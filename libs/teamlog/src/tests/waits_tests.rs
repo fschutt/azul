@@ -14,7 +14,7 @@ use std::sync::OnceLock;
 use azlin_chain::{RefusalClass, SeenHead, StampedBeforeHead};
 use azlin_policy::{AdminQuorum, DeviceApproval, PolicyPatch};
 use azlin_regbase::{Place, Way};
-use azlin_seams::{AccountKind, ChainSeq, FakeSets, Span, Stamp};
+use azlin_seams::{AccountKind, ChainSeq, FakeSets, MemberKind, Span, Stamp};
 
 use super::kit::{
     account, at, delegate_key, device, device_add_op, device_remove_op, group, key, member,
@@ -125,7 +125,7 @@ fn number_of_the_set(kit: &SignedKit) -> Option<u32> {
 }
 
 /// Whether the device may sign at the time of the next entry.
-fn is_in(kit: &SignedKit, n: u8) -> bool {
+pub(crate) fn is_in(kit: &SignedKit, n: u8) -> bool {
     kit.settled().device_is_active_at(&device(n), kit.stamp())
 }
 
@@ -151,7 +151,7 @@ pub(crate) fn asked(effects: &Effects) -> Place {
 }
 
 /// How the waits ended, in the order in which they did.
-fn ends(effects: &Effects) -> Vec<WaitEnd> {
+pub(crate) fn ends(effects: &Effects) -> Vec<WaitEnd> {
     let rows = effects.registry.iter();
     rows.filter_map(|row| match row {
         RegistryDelta::WaitingOver { how, .. } => Some(*how),
@@ -1916,6 +1916,26 @@ fn whoever_comes_new_brings_his_ways_back_in() {
     assert_eq!(check(&[join.clone(), passkeys.clone()]), missing);
     assert_eq!(check(&[join.clone(), annas]), missing);
     assert_eq!(check(&[join, passkeys, his_ways]), Ok(()));
+}
+
+/// Bob stands beside Anna in the kitchen, and her laptop sends his invitation and his first device in one change.
+#[test]
+fn whoever_is_invited_and_joins_in_one_change_brings_his_ways_back_in_too() {
+    let kit = team();
+    let invite = kit.entry_by(1, &[], invite_op(7, &[]));
+    let join = kit.entry(Signer::Device(device(7)), join_op(7, 7), &[1], None);
+    let his_ways = kit.entry_by(7, &[], ways_op(7, 1, &[(Way::Code, 70)]));
+    let check = |entries: &[RawEntry]| check_change(&kit.state, entries, kit.stamp());
+    let both = [invite.clone(), join.clone()];
+    assert_eq!(check(&both), Err(BadChange::NoWayBackIn));
+    assert_eq!(check(&[invite.clone(), join.clone(), his_ways]), Ok(()));
+    // A server that writes files into a space has no paper.
+    let mut a_program = invite;
+    let Op::MemberInvite { kind, .. } = &mut a_program.op else {
+        panic!("an invitation");
+    };
+    *kind = MemberKind::App;
+    assert_eq!(check(&[a_program, join]), Ok(()));
 }
 
 // ---- the state and its past ----------------------------------------------------------------------------------
