@@ -11,8 +11,8 @@ mod common;
 
 use azlin_seams::AccountKind;
 use azlin_spaces::{
-    Grantee, HistoryMode, Payer, RekeyReason, Source, SpaceDelta, SpaceKind, SpaceNotice,
-    SpaceOpName, SpaceRole, StopServing, WrapNeed,
+    GrantRole, Grantee, HistoryMode, Payer, RekeyReason, Source, SpaceDelta, SpaceKind,
+    SpaceNotice, SpaceOpName, SpaceRole, StopServing, WrapNeed,
 };
 use common::*;
 
@@ -63,12 +63,16 @@ fn grant_effect_names_the_wraps_a_new_member_needs() {
         .iter()
         .filter_map(|row| match row {
             SpaceDelta::Grant(grant) => Some(grant),
-            SpaceDelta::Space(_) => None,
+            SpaceDelta::Space(_)
+            | SpaceDelta::Request(_)
+            | SpaceDelta::LogEnd(_)
+            | SpaceDelta::Waiting(_)
+            | SpaceDelta::WaitingOver { .. } => None,
         })
         .collect();
     assert_eq!(grants.len(), 1);
     assert_eq!(grants[0].grantee, m(10));
-    assert_eq!(grants[0].role, SpaceRole::Editor);
+    assert_eq!(grants[0].role, GrantRole::Editor);
     assert_eq!(grants[0].cap_bytes, Some(bytes(500)));
     assert_eq!(grants[0].payer, Payer::Grantee);
     assert!(grants[0].is_active());
@@ -139,7 +143,11 @@ fn revoke_effect_lists_the_wraps_to_stop_serving() {
             .iter()
             .filter_map(|row| match row {
                 SpaceDelta::Grant(grant) => Some(grant),
-                SpaceDelta::Space(_) => None,
+                SpaceDelta::Space(_)
+                | SpaceDelta::Request(_)
+                | SpaceDelta::LogEnd(_)
+                | SpaceDelta::Waiting(_)
+                | SpaceDelta::WaitingOver { .. } => None,
             })
             .collect();
         assert_eq!(ended.len(), 1);
@@ -200,7 +208,7 @@ fn a_grant_update_keeps_where_the_access_began() {
     // A new role that keeps the reading keeps the beginning (it is where a joiner joined).
     w.do_by(1, grant_op(m(7), SpaceRole::Editor));
     let updated = w.state.grant(&m(7)).expect("row").clone();
-    assert_eq!(updated.role, SpaceRole::Editor);
+    assert_eq!(updated.role, GrantRole::Editor);
     assert_eq!(updated.source, began.source);
     assert_eq!(updated.added_at, began.added_at);
     // An uploader that becomes a viewer begins to read: a new beginning.
