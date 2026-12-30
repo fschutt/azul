@@ -36,8 +36,17 @@ pub(super) async fn put_map_key(ctl: &Ctl, key: &MapKey) {
     let row = fixture::vouched(key, T0);
     ctl.client
         .execute(
-            "insert into map_keys (gen, pubkey, vouch, activated_at, created_at) values (?, ?, ?, ?, ?)",
-            args![row.gen, row.pubkey.as_str(), row.vouch.as_str(), row.activated_at, T0],
+            "insert into map_keys (gen, cluster, uses, lowest, pubkey, vouch, activated_at, created_at) values (?, ?, ?, ?, ?, ?, ?, ?)",
+            args![
+                row.gen,
+                row.cluster.as_str(),
+                row.uses.as_str(),
+                row.lowest,
+                row.pubkey.as_str(),
+                row.vouch.as_str(),
+                row.activated_at,
+                T0
+            ],
         )
         .await
         .expect("the map key");

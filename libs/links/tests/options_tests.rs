@@ -216,7 +216,7 @@ fn the_strength_the_apps_show_follows_the_chosen_audience() {
         (Audience::Anyone, Strength::Key),
         (Audience::SignedIn, Strength::Server),
         (groups(&[1]), Strength::Server),
-        (groups(&[]), Strength::Server),
+        (Audience::Members, Strength::Server),
         (people(&[10]), Strength::Key),
         (Audience::Approval, Strength::Key),
     ];
@@ -310,7 +310,7 @@ fn the_audience_answers_the_questions_of_the_rules() {
             needs_request: false,
         },
         Row {
-            audience: groups(&[]),
+            audience: Audience::Members,
             class: AudienceClass::Members,
             signed_in: true,
             named: false,
@@ -353,7 +353,7 @@ fn audiences_are_sets_so_two_replicas_hold_the_same_state() {
     assert_eq!(people(&[11, 10, 11]), people(&[10, 11]));
     assert_eq!(groups(&[2, 1, 2]), groups(&[1, 2]));
     assert_ne!(people(&[10]), people(&[10, 11]));
-    assert_ne!(groups(&[1]), groups(&[]));
+    assert_ne!(groups(&[1]), Audience::Members);
 }
 
 #[test]

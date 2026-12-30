@@ -12,10 +12,9 @@
 //! it. The invitation is used up by the join (the member is Active, no longer Invited), so the same
 //! secret opens nothing twice, and a secret opens only the member whose invitation carries its hash.
 
-use azlin_seams::{hash32, DeviceId, Hash32, MemberId, Stamp};
+use azlin_seams::{hash48, DeviceId, Hash48, MemberId, Stamp};
 
-use crate::admit::{check_keys, Invalid, Refusal};
-use crate::devices::PublicKeys;
+use crate::admit::{Invalid, Refusal};
 use crate::members::MemberState;
 use crate::ops::InviteSecret;
 use crate::roles::is_admin_class;
@@ -36,16 +35,14 @@ pub const INVITE_HASH_DOMAIN: &str = "azlin-teamlog-invite-v1";
 /// secret").
 ///
 /// Caller: `check_join`, the joiner's and the inviter's devices (they make the hash of a fresh secret).
-pub fn invite_hash(secret: &InviteSecret) -> Hash32 {
-    hash32(INVITE_HASH_DOMAIN, &[&secret.0])
+pub fn invite_hash(secret: &InviteSecret) -> Hash48 {
+    hash48(INVITE_HASH_DOMAIN, &[&secret.0])
 }
 
 /// The arguments of a `member_join`, borrowed from the op.
 pub(crate) struct JoinArgs<'a> {
     pub(crate) member: &'a MemberId,
     pub(crate) device: &'a DeviceId,
-    pub(crate) member_keys: &'a PublicKeys,
-    pub(crate) device_keys: &'a PublicKeys,
     pub(crate) secret: &'a InviteSecret,
 }
 
@@ -62,7 +59,7 @@ pub(crate) struct JoinArgs<'a> {
 pub(crate) fn check_join(
     state: &TeamState,
     args: &JoinArgs<'_>,
-    cosigners: &[DeviceId],
+    cosigners: &[&DeviceId],
     now: Stamp,
 ) -> Result<Vec<MemberId>, Refusal> {
     let member = state.member(args.member).ok_or(Refusal::InviteInvalid)?;
@@ -97,9 +94,6 @@ pub(crate) fn check_join(
     }
     if state.devices().count() >= MAX_DEVICES {
         return Err(Refusal::Invalid(Invalid::Limit("devices")));
-    }
-    for keys in [args.member_keys, args.device_keys] {
-        check_keys(keys)?;
     }
     Ok(vec![confirmer])
 }

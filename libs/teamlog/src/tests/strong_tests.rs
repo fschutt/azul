@@ -43,8 +43,7 @@ fn strong_keys(seed: u8) -> (SigningKeys, PublicKeys) {
 fn signed_by(entry: &RawEntry, keys: &SigningKeys, rng_seed: u8) -> RawEntry {
     let mut rng = SeqRng::counting(rng_seed, 1 << 16);
     let mut entry = entry.clone();
-    entry.sig = sign_set(&policy(), keys, &entry.preimage, &mut rng)
-        .expect("a signature set");
+    entry.sig = sign_set(&policy(), keys, &entry.preimage, &mut rng).expect("a signature set");
     entry
 }
 
@@ -136,10 +135,7 @@ fn the_signing_bundle_has_one_exact_form() {
         let mut broken = keys.clone();
         change(&mut broken);
         assert!(
-            matches!(
-                check_keys(&broken),
-                Err(Refusal::Invalid(Invalid::Args(_)))
-            ),
+            matches!(check_keys(&broken), Err(Refusal::Invalid(Invalid::Args(_)))),
             "{what}"
         );
     };

@@ -1893,7 +1893,7 @@ mod tests {
         }
     }
 
-    /// Puts `bytes` into the drive's `folder` as the Worker would; returns its key. The drive says
+    /// Puts `bytes` into the drive's `folder` as another device would; returns its key. The drive says
     /// the mail arrived at `stamp` (the file's date): the sweep sets the clock of this computer against
     /// what the drive says, not against the minute the test ran.
     fn deliver(f: &Fixture, folder: &str, bytes: &[u8], stamp: i64) -> String {

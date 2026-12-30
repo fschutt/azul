@@ -71,6 +71,8 @@ impl From<io::Error> for Trouble {
 pub(crate) enum Name {
     /// The newest signed map of the storage that this device has taken.
     Map,
+    /// The signed list of the seeds that a person has accepted. It counts until the first map is here.
+    Seeds,
     /// The newest head that this device has seen in a space.
     Seen(SpaceId),
     /// The upload of one pack into a space.
@@ -81,6 +83,7 @@ impl Name {
     fn text(self) -> String {
         match self {
             Name::Map => "map".to_string(),
+            Name::Seeds => "seeds".to_string(),
             Name::Seen(space) => format!("seen-{space}"),
             Name::Upload(space, pack) => format!("upload-{space}-{pack}"),
         }

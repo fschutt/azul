@@ -23,36 +23,25 @@ fn bytes_of(packet: &Packet, base: u32, offset: u32) -> Vec<u8> {
     }
 }
 
-/// Whether the chain lets `packet` in: the first rule that matches decides, and the chain drops what
-/// no rule matches.
-fn lets_in(rules: &[Vec<Expr>], peers: &[Ipv4Addr], packet: Packet) -> bool {
+/// Whether a chain lets a packet through: the first rule that matches decides, and the chain drops
+/// what no rule matches. `look` is what the kernel puts into the register for a step that loads
+/// something; none: the packet does not have it, and the rule does not match.
+pub(super) fn walk(
+    rules: &[Vec<Expr>],
+    peers: &[Ipv4Addr],
+    look: &dyn Fn(&Expr) -> Option<Vec<u8>>,
+) -> bool {
     for rule in rules {
         let mut register: Vec<u8> = Vec::new();
         for step in rule {
             let goes_on = match step {
-                Expr::Meta(META_IIF) => {
-                    register = 2u32.to_ne_bytes().to_vec();
-                    true
-                }
-                Expr::Meta(META_NFPROTO) => {
-                    register = vec![NFPROTO_IPV4];
-                    true
-                }
-                Expr::Meta(META_L4PROTO) => {
-                    register = vec![packet.protocol];
-                    true
-                }
-                Expr::Meta(key) => panic!("a rule asks for the meta key {key}"),
-                // the state "new": neither established, related nor invalid
-                Expr::Ct(_) => {
-                    register = 8u32.to_ne_bytes().to_vec();
-                    true
-                }
-                Expr::Payload { base, offset, len } => {
-                    register = bytes_of(&packet, *base, *offset);
-                    assert_eq!(register.len(), *len as usize);
-                    true
-                }
+                Expr::Meta(_) | Expr::Ct(_) | Expr::Payload { .. } => match look(step) {
+                    Some(bytes) => {
+                        register = bytes;
+                        true
+                    }
+                    None => false,
+                },
                 Expr::Bitwise { mask, xor } => {
                     register = register
                         .iter()
@@ -62,7 +51,10 @@ fn lets_in(rules: &[Vec<Expr>], peers: &[Ipv4Addr], packet: Packet) -> bool {
                         .collect();
                     true
                 }
-                Expr::Cmp(op, value) => (register == *value) == (*op == CMP_EQ),
+                Expr::Cmp(CMP_EQ, value) => register == *value,
+                Expr::Cmp(CMP_NEQ, value) => register != *value,
+                Expr::Cmp(CMP_GTE, value) => register >= *value,
+                Expr::Cmp(op, _) => panic!("a rule compares with the operator {op}"),
                 Expr::Lookup(_) => peers.iter().any(|p| p.octets().as_slice() == register),
                 Expr::Verdict(code) => return *code == NF_ACCEPT,
             };
@@ -74,7 +66,26 @@ fn lets_in(rules: &[Vec<Expr>], peers: &[Ipv4Addr], packet: Packet) -> bool {
     false
 }
 
-fn with_door(port: u16) -> NodeToml {
+/// Whether the input chain lets `packet` in.
+fn lets_in(rules: &[Vec<Expr>], peers: &[Ipv4Addr], packet: Packet) -> bool {
+    walk(rules, peers, &|step| {
+        Some(match step {
+            Expr::Meta(META_IIF) => 2u32.to_ne_bytes().to_vec(),
+            Expr::Meta(META_NFPROTO) => vec![NFPROTO_IPV4],
+            Expr::Meta(META_L4PROTO) => vec![packet.protocol],
+            // the state "new": neither established, related nor invalid
+            Expr::Ct(_) => 8u32.to_ne_bytes().to_vec(),
+            Expr::Payload { base, offset, len } => {
+                let bytes = bytes_of(&packet, *base, *offset);
+                assert_eq!(bytes.len(), *len as usize);
+                bytes
+            }
+            other => panic!("a rule asks for {other:?}"),
+        })
+    })
+}
+
+pub(super) fn with_door(port: u16) -> NodeToml {
     NodeToml {
         native: Some(NativeToml {
             address: ListenAddress::Every,

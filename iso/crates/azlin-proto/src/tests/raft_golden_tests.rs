@@ -349,6 +349,20 @@ fn examples() -> Vec<(&'static str, RaftRequest)> {
                 k: 3,
             },
         ),
+        (
+            "batch",
+            RaftRequest::Batch {
+                requests: vec![
+                    RaftRequest::Proposed {
+                        id: [6; 16],
+                        from: 2,
+                        at: AT,
+                        inner: Box::new(put()),
+                    },
+                    RaftRequest::Noop,
+                ],
+            },
+        ),
     ]
 }
 
@@ -823,6 +837,13 @@ fn response_examples() -> Vec<(&'static str, RaftResponse)> {
                 next: Some("p/a".into()),
             },
         ),
+        (
+            "batch",
+            RaftResponse::Batch(vec![
+                RaftResponse::Ok,
+                RaftResponse::Error("no room".into()),
+            ]),
+        ),
     ]
 }
 
@@ -923,4 +944,35 @@ fn rf12_every_variant_nested_in_an_entry_has_an_example() {
     ] {
         assert!(all.contains(variant), "no example holds {variant}");
     }
+}
+
+/// A batch speaks for its entries: it needs the protocol of the newest of them, carries the latest of their times,
+/// and nobody but the leader may send one, whoever sent the entries in it.
+#[test]
+fn a_batch_says_of_itself_what_its_entries_say() {
+    let at = |at| RaftRequest::Retention {
+        at,
+        uploads_before: 0,
+        cold_before: 0,
+        purge: Vec::new(),
+    };
+    let batch = |requests| RaftRequest::Batch { requests };
+    let empty = batch(Vec::new());
+    assert_eq!((empty.protocol(), empty.time()), (BATCH_PROTOCOL, None));
+    assert!(empty.each().is_empty());
+    assert!(!empty.is_user_write());
+
+    let mixed = batch(vec![at(7), put(), at(5)]);
+    assert_eq!(mixed.protocol(), BATCH_PROTOCOL);
+    assert_eq!(mixed.time(), put().time().max(Some(7)));
+    assert_eq!(batch(vec![at(5), at(9), at(7)]).time(), Some(9));
+    assert!(mixed.is_user_write());
+    assert!(!batch(vec![at(5)]).is_user_write());
+    assert_eq!(put().origin(), Origin::Member);
+    assert_eq!(mixed.origin(), Origin::Leader);
+    assert_eq!((mixed.bucket(), mixed.key()), (None, None));
+
+    // one entry alone is a list of itself
+    assert_eq!(mixed.each(), [at(7), put(), at(5)]);
+    assert_eq!(put().each(), [put()]);
 }

@@ -63,7 +63,7 @@ pub const FIRST: i64 = 1;
 /// written by the test `rf12_pin_schema_hashes` under `UPDATE_PINS=1`, never by hand. It carries on the pin that was
 /// control.sql's alone up to version 4.
 #[cfg_attr(not(test), allow(dead_code))]
-pub const SCHEMA_SHA256: &str = "608022fc41bd354d4bcbafbdeeb88b0bb35e45a0381aed0fab5215bb46de36c7";
+pub const SCHEMA_SHA256: &str = "0c7e3d6258a46a01f70e417d5eaec15d197835defce44fff99ab6ebb73179355";
 
 /// The same for `ops`: `common.sql` and `ops.sql`.
 #[cfg_attr(not(test), allow(dead_code))]
@@ -98,7 +98,7 @@ pub const SCHEMA_PINS: &[(Db, &str, &str)] = &[
 /// higher one (`repin`, in the tests), so no change gets its pin without its version and
 /// migration, or its squash.
 #[cfg_attr(not(test), allow(dead_code))]
-pub const SCHEMA_SHA256_AT: (i64, i64) = (1, 11);
+pub const SCHEMA_SHA256_AT: (i64, i64) = (1, 12);
 
 /// The numbered steps after [`FIRST`]: version `n` is what a database at `n - 1` runs to get there
 /// (`(2, include_str!("../../../../schema/migrations/002.sql"))`, ..).
@@ -113,6 +113,7 @@ pub const STEPS: &[(i64, &str)] = &[
     (9, include_str!("../../../../schema/migrations/009.sql")),
     (10, include_str!("../../../../schema/migrations/010.sql")),
     (11, include_str!("../../../../schema/migrations/011.sql")),
+    (12, include_str!("../../../../schema/migrations/012.sql")),
 ];
 
 /// What a database says about its schema.

@@ -51,6 +51,7 @@ azlin-metasafety = { path = "crates/azlin-metasafety" }
 azlin-timeguard = { path = "crates/azlin-timeguard" }
 azlin-clusterkeys = { path = "crates/azlin-clusterkeys" }
 azlin-keycert = { path = "crates/azlin-keycert" }
+azlin-node-setup = { path = "crates/azlin-node-setup" }
 azlin-oprows = { path = "crates/azlin-oprows" }
 azlin-activate = { path = "crates/azlin-activate" }
 azlin-fairshare = { path = "crates/azlin-fairshare" }
@@ -86,6 +87,12 @@ azlin-cluster-map = { path = "../libs/cluster-map" }
 azlin-sync-node = { path = "../libs/sync-node" }
 # the log of a space, one signed entry for each time its head moves: the real test of azctl writes and reads one
 azlin-space-log = { path = "../libs/space-log" }
+# The signed log of a team, the member lists of the spaces, the chains both are made of, and the rules an admin sets for the team.
+# The servers check with them what a device has signed.
+azlin-teamlog = { path = "../libs/teamlog" }
+azlin-spaces = { path = "../libs/spaces" }
+azlin-chain = { path = "../libs/chain" }
+azlin-policy = { path = "../libs/policy" }
 # A program that is started, the filter of system calls.
 azlin-run-program = { path = "../libs/run-program" }
 azlin-syscalls = { path = "../libs/syscalls" }

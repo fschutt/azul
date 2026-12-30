@@ -2,7 +2,7 @@
 //! customer keeps the price of the version they bought until a change with notice moves it, and
 //! big tiers are sold only while the capacity covers their full quota.
 
-use crate::placement::fixture::{map_key, map_key_of, root, vouched};
+use crate::placement::fixture::{issuer, map_key, map_key_of, root, vouched};
 use crate::placement::map::{ClusterMap, Dc, Disk, DiskState, Rule, Server};
 use crate::placement::sign::{key_trust, MapKey, MapTrust, Refusal};
 use crate::prices::*;
@@ -13,7 +13,7 @@ const TB: u64 = 1_000_000_000_000;
 const GB: u64 = 1_000_000_000;
 
 fn anchored(key: &MapKey) -> MapTrust {
-    key_trust(Some(&root().id()), &[], &[vouched(key, T0)])
+    key_trust(Some(&issuer()), &[], &[vouched(key, T0)])
 }
 
 /// The user's ladder as version `version`, sold from `from`.

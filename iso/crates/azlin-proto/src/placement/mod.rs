@@ -33,7 +33,7 @@ pub mod rows;
 #[cfg(any(test, feature = "pins"))]
 pub use azlin_cluster_map::fixture;
 pub use azlin_cluster_map::{
-    map, names, open, seeds, sign, DATA_SHARDS, PARITY_SHARDS, PG_BITS, PG_COUNT, SHARDS,
+    map, mark, names, open, seeds, sign, DATA_SHARDS, PARITY_SHARDS, PG_BITS, PG_COUNT, SHARDS,
 };
 pub use map::{
     ClusterMap, Dc, DcId, Disk, DiskId, DiskState, MapError, Rule, Server, ServerId, ServerState,

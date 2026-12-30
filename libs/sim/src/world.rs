@@ -881,12 +881,14 @@ impl World {
             }
             PinVerdict::Refused(refusal) => {
                 self.note_refusal(node, Cause::LostTimeline, refusal.class());
-                self.push_alarm(node, refusal.alarm(chain));
+                if let Some(alarm) = refusal.alarm(chain) {
+                    self.push_alarm(node, alarm);
+                }
             }
             PinVerdict::RefusedOlder { .. } => {
                 self.note_refusal(node, Cause::Other, RefusalClass::Refuse);
             }
-            PinVerdict::BadSignature => {
+            PinVerdict::BadSignature | PinVerdict::OtherList => {
                 self.note_refusal(node, Cause::Other, RefusalClass::Refuse);
             }
             PinVerdict::Advanced | PinVerdict::Unchanged | PinVerdict::Full => {}

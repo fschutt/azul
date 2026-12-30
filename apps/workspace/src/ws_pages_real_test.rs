@@ -55,7 +55,7 @@ impl SshTransport for Lists {
         }
         // the login of a server is its name
         let Some((name, sites)) = self.0.iter().find(|(name, _)| *name == target.user) else { return UnreachableSsh.run(target, script, timeout) };
-        let listing = Listing { proxies: vec![ProxySites { proxy: (*name).to_string(), address: "a".to_string(), sites: Ok(sites.clone()), memory: None, peers: None, disk: None }] };
+        let listing = Listing { proxies: vec![ProxySites { proxy: (*name).to_string(), address: "a".to_string(), sites: Ok(sites.clone()), memory: None, peers: None, disk: None, before: Ok(Vec::new()) }] };
         Ok(Output { code: 0, stdout: format!("AZ-RC=0\nAZ-JSON={}\n", listing.to_json()), stderr: String::new(), truncated: false, ..Output::default() })
     }
 }
@@ -364,9 +364,9 @@ fn the_listing_of_the_servers_becomes_one_report_for_each_site() {
     shop.previews = PreviewInfo { count: 1, open: 1, loaded: None, last_end: 1_800_003_600, ends: vec![(4, 1_800_003_600)] };
     let listing = Listing {
         proxies: vec![
-            ProxySites { proxy: "web1".to_string(), address: "a".to_string(), sites: Ok(vec![shop, site("blog.example.org", 1, &[])]), memory: None, peers: None, disk: None },
-            ProxySites { proxy: "web2".to_string(), address: "b".to_string(), sites: Ok(vec![site("shop.example.org", 3, &[])]), memory: None, peers: None, disk: None },
-            ProxySites { proxy: "web3".to_string(), address: "c".to_string(), sites: Err("connection refused".to_string()), memory: None, peers: None, disk: None },
+            ProxySites { proxy: "web1".to_string(), address: "a".to_string(), sites: Ok(vec![shop, site("blog.example.org", 1, &[])]), memory: None, peers: None, disk: None, before: Ok(Vec::new()) },
+            ProxySites { proxy: "web2".to_string(), address: "b".to_string(), sites: Ok(vec![site("shop.example.org", 3, &[])]), memory: None, peers: None, disk: None, before: Ok(Vec::new()) },
+            ProxySites { proxy: "web3".to_string(), address: "c".to_string(), sites: Err("connection refused".to_string()), memory: None, peers: None, disk: None, before: Ok(Vec::new()) },
         ],
     };
     let json = serde_json::to_vec(&listing.to_json()).unwrap();
@@ -380,13 +380,13 @@ fn the_listing_of_the_servers_becomes_one_report_for_each_site() {
     let share = |live: u64, percent: u8| {
         let mut shop = site("shop.example.org", live, &[]);
         shop.rollout = Some(RolloutInfo { percent, new_version: Some(4), new_root: "04".repeat(32), old_version: Some(3), old_root: Some("03".repeat(32)) });
-        let listing = Listing { proxies: vec![ProxySites { proxy: "web1".to_string(), address: "a".to_string(), sites: Ok(vec![shop]), memory: None, peers: None, disk: None }] };
+        let listing = Listing { proxies: vec![ProxySites { proxy: "web1".to_string(), address: "a".to_string(), sites: Ok(vec![shop]), memory: None, peers: None, disk: None, before: Ok(Vec::new()) }] };
         sites_of_listing(&serde_json::to_vec(&listing.to_json()).unwrap()).unwrap()[0].proxies[0].rollout
     };
     assert_eq!(share(3, 0), None, "nobody gets it: it waits");
     assert_eq!(share(4, 100), None, "it is the live version, and a rollback goes to the one before");
     assert_eq!(share(3, 100), Some((4, 100)), "the server has not taken it yet");
-    let down = Listing { proxies: vec![ProxySites { proxy: "web3".to_string(), address: "c".to_string(), sites: Err("refused".to_string()), memory: None, peers: None, disk: None }] };
+    let down = Listing { proxies: vec![ProxySites { proxy: "web3".to_string(), address: "c".to_string(), sites: Err("refused".to_string()), memory: None, peers: None, disk: None, before: Ok(Vec::new()) }] };
     assert_eq!(sites_of_listing(&serde_json::to_vec(&down.to_json()).unwrap()), Err(PagesError::Unreachable));
     assert!(matches!(sites_of_listing(b"not json"), Err(PagesError::Failed(_))));
 }
@@ -394,7 +394,7 @@ fn the_listing_of_the_servers_becomes_one_report_for_each_site() {
 /// The app does not answer on one server, its backup failed there, and a file is damaged: each is one trouble of that server alone.
 #[test]
 fn a_network_has_no_website_yet_when_every_server_says_so() {
-    let server = |name: &str, sites| ProxySites { proxy: name.to_string(), address: "a".to_string(), sites, memory: None, peers: None, disk: None };
+    let server = |name: &str, sites| ProxySites { proxy: name.to_string(), address: "a".to_string(), sites, memory: None, peers: None, disk: None, before: Ok(Vec::new()) };
     let of = |proxies: Vec<ProxySites>| websites_of(&serde_json::to_vec(&Listing { proxies }.to_json()).unwrap());
     let silent = || server("web2", Err("connection refused".to_string()));
     assert_eq!(of(vec![server("web1", Ok(Vec::new())), server("web2", Ok(Vec::new()))]), Ok(Websites::NoneYet));
@@ -415,7 +415,7 @@ fn what_a_server_says_does_not_work_reaches_the_report_of_the_page() {
         ..Services::default()
     };
     shop.problem = Some("in one line".to_string());
-    let sites = |sites| ProxySites { proxy: "web".to_string(), address: "a".to_string(), sites: Ok(sites), memory: None, peers: None, disk: None };
+    let sites = |sites| ProxySites { proxy: "web".to_string(), address: "a".to_string(), sites: Ok(sites), memory: None, peers: None, disk: None, before: Ok(Vec::new()) };
     let listing = Listing { proxies: vec![ProxySites { proxy: "web1".to_string(), ..sites(vec![shop]) }, ProxySites { proxy: "web2".to_string(), ..sites(vec![site("shop.example.org", 3, &[])]) }] };
     let read = sites_of_listing(&serde_json::to_vec(&listing.to_json()).unwrap()).unwrap();
     let [first, second] = read[0].proxies.as_slice() else { panic!("two servers: {read:?}") };
@@ -459,7 +459,7 @@ fn budget_refusals_map_to_refused_errors_and_memory_fields_parse() {
     pinned.memory_index_bytes = 512;
     pinned.memory_body_bytes = 1024;
     pinned.app_cache_bytes = 256;
-    let listing = Listing { proxies: vec![ProxySites { proxy: "web1".to_string(), address: "a".to_string(), sites: Ok(vec![pinned]), memory: None, peers: None, disk: None }] };
+    let listing = Listing { proxies: vec![ProxySites { proxy: "web1".to_string(), address: "a".to_string(), sites: Ok(vec![pinned]), memory: None, peers: None, disk: None, before: Ok(Vec::new()) }] };
     let sites = sites_of_listing(&serde_json::to_vec(&listing.to_json()).unwrap()).unwrap();
     let p = &sites[0].proxies[0];
     assert_eq!((p.pinned, p.memory_index_bytes, p.memory_body_bytes, p.app_cache_bytes), (true, 512, 1024, 256));
@@ -532,7 +532,7 @@ fn a_call_for_the_database_is_done_when_every_server_that_is_there_did_it() {
 /// A site that answers is never given another database.
 #[test]
 fn the_place_of_a_new_site_is_free_begun_or_taken() {
-    let sites = |name: &str, sites| ProxySites { proxy: name.to_string(), address: "a".to_string(), sites, memory: None, peers: None, disk: None };
+    let sites = |name: &str, sites| ProxySites { proxy: name.to_string(), address: "a".to_string(), sites, memory: None, peers: None, disk: None, before: Ok(Vec::new()) };
     let shop = |live: bool, staged: &[u64], app: Option<Word>| {
         let mut one = site("shop.example.org", 1, staged);
         one.live = one.live.filter(|_| live);

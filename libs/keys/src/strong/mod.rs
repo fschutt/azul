@@ -57,6 +57,7 @@ use crate::sign::{DeviceDirectory, SignKeypair, VerifyAt};
 use crate::space::{check_link_pair, dedup_is_consistent, SpaceKey, CHAIN_MAX};
 
 pub mod hierarchy;
+pub mod person;
 pub mod recovery;
 pub mod texts;
 
@@ -117,6 +118,8 @@ pub enum StrongError {
     /// The recovery code or a share of it refused: a bad text, a split that cannot be made, a
     /// share that does not fit the others.
     Code(RecoveryError),
+    /// The ways back refused: a set that is none, or a change that leaves one out.
+    Ways(recovery::WaysError),
     /// A chain link of this epoch did not open, and why.
     ChainOpen {
         /// The epoch of the link (the older one).
@@ -139,6 +142,7 @@ impl fmt::Display for StrongError {
             StrongError::Key(e) => write!(f, "{e}"),
             StrongError::ChainLink { epoch, fault } => write!(f, "the chain link of epoch {}: {fault}", epoch.get()),
             StrongError::Code(e) => write!(f, "{e}"),
+            StrongError::Ways(e) => write!(f, "{e}"),
             StrongError::ChainOpen { epoch, because } => write!(f, "the chain link of epoch {} did not open: {because}", epoch.get()),
         }
     }
@@ -863,6 +867,10 @@ mod guard_test;
 #[cfg(test)]
 #[path = "recovery_test.rs"]
 mod recovery_test;
+
+#[cfg(test)]
+#[path = "person_test.rs"]
+mod person_test;
 
 #[cfg(test)]
 #[path = "texts_test.rs"]

@@ -30,11 +30,12 @@ use std::sync::{Arc, Mutex, RwLock};
 use azlin_known::{Read as Known, Why};
 use azlin_proto::args;
 use azlin_proto::outcome::Read;
-use azlin_proto::placement::names::RootId;
+use azlin_proto::placement::names::{ClusterName, RootId};
 use azlin_proto::placement::open::{SignedMap, SignedSeeds};
 use azlin_proto::placement::rows::{key_row, map_row, POLL_BUDGET, POLL_ROWS};
 use azlin_proto::placement::sign::{
-    self, key_trust, Dispute, KeyRow, MapMemory, MapRefusal, MapRow, MapTrust, Refusal, MAX_BODY,
+    self, key_trust, Dispute, Issuer, KeyRow, MapMemory, MapRefusal, MapRow, MapTrust, Refusal,
+    MAX_BODY,
 };
 use azlin_proto::placement::ClusterMap;
 use bytes::Bytes;
@@ -191,13 +192,13 @@ struct MapFile {
 impl MapFile {
     /// The map in the file, checked like one from the database. The time does not count here: a map that was taken while its key still
     /// signed stays the map of the cluster after that key has ended.
-    fn checked(self, root: Option<&RootId>) -> Held {
+    fn checked(self, issuer: Option<&Issuer>) -> Held {
         let MapFile {
             memory, row, key, ..
         } = self;
-        let trust = key_trust(root, &[], std::slice::from_ref(&key));
+        let trust = key_trust(issuer, &[], std::slice::from_ref(&key));
         let copy = Box::new((row.clone(), key.clone()));
-        let current = sign::verify_row(&trust, &row, i64::MIN)
+        let current = sign::verify_taken(&trust, &row)
             .map_err(|refusal| refusal.to_string())
             .and_then(|map| Current::of(row, map, key));
         let why = match current {
@@ -232,11 +233,20 @@ enum Root {
 }
 
 impl Root {
-    const fn id(&self) -> Option<&RootId> {
+    const fn id(&self) -> Option<RootId> {
         match self {
-            Root::NodeToml(id) | Root::FirstSeen(id) => Some(id),
+            Root::NodeToml(id) | Root::FirstSeen(id) => Some(*id),
             Root::NoneSeen | Root::Nobody => None,
         }
+    }
+
+    /// Whose word this node believes: the root key's, about the map keys of `cluster` alone. None as well when `cluster` is no name that a
+    /// cluster can have: no key signs for such a one.
+    fn issuer(&self, cluster: &str) -> Option<Issuer> {
+        Some(Issuer {
+            root: self.id()?,
+            cluster: ClusterName::parse(cluster).ok()?,
+        })
     }
 }
 
@@ -301,7 +311,8 @@ pub fn event_kind(r: &azlin_proto::placement::sign::Refusal) -> azlin_proto::eve
 }
 
 impl MapState {
-    /// The state from the files in the state home. `root` is the one that node.toml names. Without it a dev build keeps the first root that
+    /// The state from the files in the state home. `cluster` and `root` are the ones that node.toml names: a map key counts when that root
+    /// key vouches for it in that cluster. Without a root a dev build keeps the first root that
     /// it sees, and a release build takes no map.
     ///
     /// The cached map is checked again like a new one. When it does not hold up, its memory is kept, so the node still refuses anything
@@ -333,7 +344,7 @@ impl MapState {
         let (held, anew_from) = match files.read::<MapFile>(MAP_FILE) {
             Read::Found(f) => {
                 let anew_from = f.anew_from;
-                (f.checked(root.id()), anew_from)
+                (f.checked(root.issuer(cluster).as_ref()), anew_from)
             }
             Read::Absent | Read::Failed(_) => (Held::NoMap, None),
         };
@@ -440,16 +451,18 @@ impl MapState {
         }
     }
 
-    /// The root this node starts from. A dev build that has seen none keeps the first one that vouches for one of `rows`, and only when it
-    /// can write it down: after a restart it would take another one.
-    fn root(&self, rows: &[KeyRow]) -> Option<RootId> {
+    /// The root key that this node starts from, and its cluster. A dev build that has seen no root key keeps the first one that vouches in
+    /// `rows` for a key of this cluster, and only when it can write it down: after a restart it would take another one.
+    fn issuer(&self, rows: &[KeyRow]) -> Option<Issuer> {
         let mut root = self.root.write().unwrap_or_else(|p| p.into_inner());
         match *root {
-            Root::NodeToml(id) | Root::FirstSeen(id) => Some(id),
-            Root::Nobody => None,
+            Root::NodeToml(_) | Root::FirstSeen(_) | Root::Nobody => root.issuer(&self.cluster),
             Root::NoneSeen => {
-                let vouches = |id: &RootId| !key_trust(Some(id), &[], rows).trusted().is_empty();
-                let id = rows.iter().filter_map(KeyRow::claimed_root).find(vouches)?;
+                let ours = |issuer: &Issuer| issuer.cluster.as_str() == self.cluster;
+                let vouches =
+                    |issuer: &Issuer| !key_trust(Some(issuer), &[], rows).trusted().is_empty();
+                let mut claimed = rows.iter().filter_map(KeyRow::claimed_issuer);
+                let id = claimed.find(|issuer| ours(issuer) && vouches(issuer))?.root;
                 if let Some(dir) = &self.dir {
                     if let Err(e) = write_json(&dir.join(MAP_PINS_FILE), &RootFile { root: id }) {
                         log::error!(target: "azlin::map", "the first root key is not taken: {e}");
@@ -458,16 +471,16 @@ impl MapState {
                 }
                 log::warn!(target: "azlin::map", "node.toml names no root key: this dev build keeps the first one it saw, {id}");
                 *root = Root::FirstSeen(id);
-                Some(id)
+                root.issuer(&self.cluster)
             }
         }
     }
 
     /// The map keys this node trusts, given Turso's `map_keys` rows; remembers what it trusted.
     pub fn trust(&self, rows: &[KeyRow]) -> MapTrust {
-        let root = self.root(rows);
+        let issuer = self.issuer(rows);
         let mut kept = self.remembered.write().unwrap_or_else(|p| p.into_inner());
-        let trust = key_trust(root.as_ref(), &kept.rows, rows);
+        let trust = key_trust(issuer.as_ref(), &kept.rows, rows);
         let keep = trust.rows();
         if !keep.is_empty() && (*keep != *kept.rows || kept.file == KeysFile::Behind) {
             *kept = KeptKeys {
@@ -746,7 +759,7 @@ fn same_again(
     rows: &[MapRow],
 ) -> Option<(MapRow, ClusterMap)> {
     let listed = rows.iter().filter(|r| r.epoch == memory.epoch);
-    let mut good = listed.filter_map(|r| Some((r, sign::verify_row(trust, r, i64::MIN).ok()?)));
+    let mut good = listed.filter_map(|r| Some((r, sign::verify_taken(trust, r).ok()?)));
     good.find(|(row, map)| MapMemory::of(row, map).same_map(memory))
         .map(|(row, map)| (row.clone(), map))
 }

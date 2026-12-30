@@ -16,10 +16,13 @@
 //! (an `Admitted` made against another state of the chain) is not applied at all
 //! (`Effects::applied == false`, state untouched).
 
+use std::collections::BTreeMap;
+
 use azlin_chain::{Admitted as ChainAdmitted, ChainEntry, ChainId};
 use azlin_policy::{apply as apply_patch, next_epoch, PolicyPatch};
+use azlin_regbase::{SignerId, Way};
 use azlin_seams::{
-    AccountId, ChainSeq, DeviceId, GroupId, Hash48, KeyId, MemberId, MemberKind, RestoreEpoch,
+    AccountId, ChainSeq, DeviceId, Epoch, GroupId, Hash48, MemberId, MemberKind, RestoreEpoch,
     Stamp,
 };
 
@@ -29,8 +32,8 @@ use crate::effects::{
     RevocationSubject,
 };
 use crate::groups::{Group, GroupFacts, MemberFacts};
-use crate::members::{Invite, Member, MemberState};
-use crate::ops::{Op, PolicyScope};
+use crate::members::{InRole, Invite, Member, MemberState};
+use crate::ops::{Op, PolicyScope, Which, Wipe};
 use crate::roles::needs_scope;
 use crate::state::{
     Delegation, EntitlementFacts, PendingOpen, TeamState, MAX_DELEGATIONS, MAX_PENDING_ESCROW_OPENS,
@@ -61,11 +64,11 @@ pub(crate) struct EntryMeta {
 /// Who acted, as `admit` resolved it.
 ///
 /// Implements planning/architecture.md section 5.9 (`signer`: a device, a delegate key or the payments
-/// key).
+/// key) and section 7.5 (the ways back in).
 ///
-/// Caller: `Admitted`, `admit.rs`.
+/// Caller: `Admitted`, `admit.rs`, `Waiting::by`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Actor {
+pub enum Actor {
     /// A device of a member (for a `genesis` and a `member_join` the device is the new one).
     Device {
         /// The device that signed.
@@ -73,17 +76,24 @@ pub(crate) enum Actor {
         /// Its member.
         member: MemberId,
     },
+    /// A member who has no device any more, with one of his ways back in.
+    Recovery {
+        /// The member.
+        member: MemberId,
+        /// The way.
+        way: Way,
+    },
     /// A delegate key.
-    Delegate(KeyId),
+    Delegate(SignerId),
     /// The payments service's key.
     Payments,
 }
 
 impl Actor {
-    /// The member behind the signer, when a device signed.
-    pub(crate) fn member(&self) -> Option<MemberId> {
+    /// The member behind the signer; `None` for a key that belongs to a service.
+    pub fn member(&self) -> Option<MemberId> {
         match self {
-            Actor::Device { member, .. } => Some(*member),
+            Actor::Device { member, .. } | Actor::Recovery { member, .. } => Some(*member),
             Actor::Delegate(_) | Actor::Payments => None,
         }
     }
@@ -257,12 +267,14 @@ pub fn apply(state: &mut TeamState, a: Admitted) -> Effects {
     if state.is_empty() != matches!(a.op, Op::Genesis { .. }) {
         return Effects::not_applied();
     }
-    let before = state.reach_of(&a.op, a.stamp);
+    let before = state.reaches_of(&a.op, a.stamp);
     match apply_op(state, &a) {
         Some(out) => {
             state.tip = next_tip;
-            let after = state.reach_of(&a.op, a.stamp);
-            state.past.note_loss(a.meta.seq, &before, &after);
+            for reach in &before {
+                let after = state.reach_again(&a.op, reach, a.stamp);
+                state.past.note_loss(a.meta.seq, reach, &after);
+            }
             state
                 .past
                 .note(a.meta.seq, a.stamp, &out.registry, &state.groups);
@@ -313,6 +325,7 @@ fn apply_op(state: &mut TeamState, a: &Admitted) -> Option<Out> {
             device,
             member_keys,
             device_keys,
+            random: _,
         } => {
             // planning/architecture.md section 5.9: `genesis`, the first owner device; seq 0, prev
             // zero, account empty (`apply` checked it); pins `genesis_hash`.
@@ -343,6 +356,7 @@ fn apply_op(state: &mut TeamState, a: &Admitted) -> Option<Out> {
             member,
             device,
             keys,
+            note: _,
         } => {
             // `device_add`: the member's own device approves at once; admins approve by quorum and the
             // new device starts Pending until `hold_until` (policy `enroll_hold`).
@@ -370,25 +384,7 @@ fn apply_op(state: &mut TeamState, a: &Admitted) -> Option<Out> {
             state.devices.insert(*device, row.clone());
             Out::rows(vec![RegistryDelta::Device(row)])
         }
-        Op::DeviceRemove { device } => {
-            // `device_remove`: revokes the device (a revoked device signs nothing, for ever).
-            let found = state.devices.get_mut(device)?;
-            if found.state == DeviceState::Revoked {
-                return None;
-            }
-            found.state = DeviceState::Revoked;
-            found.revoked_at = Some(stamp);
-            found.log_seq = seq;
-            let row = found.clone();
-            Out::rows(vec![
-                RegistryDelta::Device(row),
-                RegistryDelta::Revocation {
-                    subject: RevocationSubject::Device(*device),
-                    at: stamp,
-                    reason: RevocationReason::DeviceRemoved,
-                },
-            ])
-        }
+        Op::DeviceRemove { which, wipe } => device_remove(state, which, *wipe, stamp, seq),
         Op::MemberInvite {
             member,
             kind,
@@ -414,6 +410,10 @@ fn apply_op(state: &mut TeamState, a: &Admitted) -> Option<Out> {
                 managed,
                 state: MemberState::Invited,
                 keys: None,
+                key_epoch: Epoch::FIRST,
+                in_role: InRole::Since(stamp),
+                passkeys: BTreeMap::new(),
+                recovery: None,
                 invite: Some(Invite {
                     hash: *invite_hash,
                     inviter: a.actor.member(),
@@ -484,6 +484,9 @@ fn apply_op(state: &mut TeamState, a: &Admitted) -> Option<Out> {
             let found = state.members.get_mut(member)?;
             if found.state == MemberState::Removed {
                 return None;
+            }
+            if found.role != *role {
+                found.in_role = InRole::Since(stamp);
             }
             found.role = *role;
             found.admin_scope = if needs_scope(*role) {
@@ -638,18 +641,18 @@ fn apply_op(state: &mut TeamState, a: &Admitted) -> Option<Out> {
             holders,
         } => {
             // `escrow_set`: the escrow public key and the holder set.
-            state.escrow_pub = Some(*escrow_pub);
+            state.escrow_pub = Some(escrow_pub.clone());
             state.escrow_holders = holders.clone();
             Out::rows(vec![RegistryDelta::AccountEscrow {
-                escrow_pub: *escrow_pub,
+                escrow_pub: escrow_pub.clone(),
                 holders: holders.iter().copied().collect(),
             }])
         }
         Op::AuditKeySet { audit_pub } => {
             // `audit_key_set`.
-            state.audit_pub = Some(*audit_pub);
+            state.audit_pub = Some(audit_pub.clone());
             Out::rows(vec![RegistryDelta::AccountAudit {
-                audit_pub: *audit_pub,
+                audit_pub: audit_pub.clone(),
             }])
         }
         Op::AdminQuorumSet { quorum } => {
@@ -706,27 +709,28 @@ fn apply_op(state: &mut TeamState, a: &Admitted) -> Option<Out> {
         Op::Delegate { key, ops, expires } => {
             // `delegate`: names a key and the exact ops; an empty set revokes.
             let granted_by = a.actor.member()?;
+            let id = key.id();
             if ops.is_empty() {
-                state.delegations.remove(key)?;
+                state.delegations.remove(&id)?;
                 return Out::rows(vec![RegistryDelta::Delegation {
-                    key: *key,
+                    key: id,
                     delegation: None,
                 }]);
             }
-            if !state.delegations.contains_key(key) && state.delegations.len() >= MAX_DELEGATIONS {
+            if !state.delegations.contains_key(&id) && state.delegations.len() >= MAX_DELEGATIONS {
                 return None;
             }
             let row = Delegation {
-                key: *key,
+                key: key.clone(),
                 ops: ops.clone(),
                 expires: *expires,
                 granted_by,
                 granted_at: stamp,
                 log_seq: seq,
             };
-            state.delegations.insert(*key, row.clone());
+            state.delegations.insert(id, row.clone());
             Out::rows(vec![RegistryDelta::Delegation {
-                key: *key,
+                key: id,
                 delegation: Some(row),
             }])
         }
@@ -755,7 +759,46 @@ fn apply_op(state: &mut TeamState, a: &Admitted) -> Option<Out> {
         }
         // `app:<name>/...`: stored and served, never interpreted: no row changes.
         Op::App { .. } => Out::rows(Vec::new()),
+        // `admit` answers `NotYet` for these, so no `Admitted` with one of them exists.
+        Op::DeviceRefuse { .. }
+        | Op::MemberRekey { .. }
+        | Op::GroupRekey { .. }
+        | Op::PasskeysSet { .. }
+        | Op::RecoverySet { .. }
+        | Op::Stop { .. }
+        | Op::AccountDelete => None,
     }
+}
+
+/// Takes out devices: one, all of a member, or all but one. A revoked device signs nothing, for ever.
+/// Each device has a row and a revocation of its own, so whoever reads them does not have to know which
+/// devices the member had.
+fn device_remove(
+    state: &mut TeamState,
+    which: &Which,
+    wipe: Wipe,
+    stamp: Stamp,
+    seq: ChainSeq,
+) -> Option<Out> {
+    let hit = state.devices_hit_by(which);
+    if hit.is_empty() {
+        return None;
+    }
+    let mut registry = Vec::with_capacity(hit.len().saturating_mul(2));
+    for id in &hit {
+        let found = state.devices.get_mut(id)?;
+        found.state = DeviceState::Revoked;
+        found.revoked_at = Some(stamp);
+        found.log_seq = seq;
+        registry.push(RegistryDelta::Device(found.clone()));
+        registry.push(RegistryDelta::Revocation {
+            subject: RevocationSubject::Device(*id),
+            at: stamp,
+            reason: RevocationReason::DeviceRemoved,
+            wipe,
+        });
+    }
+    Out::rows(registry)
 }
 
 /// `member_remove`: the member is removed, every device of it is revoked, it leaves every group, and
@@ -795,6 +838,7 @@ fn member_remove(
         subject: RevocationSubject::Member(*member),
         at: stamp,
         reason: RevocationReason::MemberRemoved,
+        wipe: Wipe::Keep,
     });
     Out::rows(registry)
 }

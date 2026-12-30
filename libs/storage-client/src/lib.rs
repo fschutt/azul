@@ -52,12 +52,15 @@
 //! | `client` | start, stop, and the way of one question |
 //! | `link`, `pool`, `tls` | one connection with its proof, all connections, the encryption |
 //! | `nodes`, `chart` | which servers there are, from the signed map |
+//! | [`first`] | the way from an `azlin://` text to a client, and the question to the person before it |
 //! | `repeat` | what is asked again, where and when |
 //! | `uploads`, `journal` | a pack on its way, and the note that survives a crash |
 //! | `objects`, `unneeded` | reading, listing, deleting, and what may be deleted |
 //! | `claimed`, `stored` | what a server has told, and when a pack is safe |
+//! | `question`, `rows` | when a person is asked before files go, and what a changed file does on this disk |
 //! | `heads`, `head`, `memory` | the newest state of a space, and what this device knows of it |
 //! | `restored` | the signed notice that the storage was set back to a copy |
+//! | [`enroll`] | opening an account, letting a device in and taking one out |
 //! | `disk`, `tasks`, `turns` | small files, the tasks of this client, one after the other |
 
 #![forbid(unsafe_code)]
@@ -67,7 +70,9 @@ mod chart;
 mod claimed;
 mod client;
 mod disk;
+pub mod enroll;
 mod fault;
+pub mod first;
 mod head;
 mod heads;
 mod journal;
@@ -77,8 +82,10 @@ mod node;
 mod nodes;
 mod objects;
 mod pool;
+mod question;
 mod repeat;
 mod restored;
+mod rows;
 mod settings;
 mod stored;
 mod tasks;
@@ -94,14 +101,20 @@ pub use client::{Client, NoStart};
 pub use disk::Trouble;
 pub use fault::{Lost, NoLink, NotDone};
 pub use head::{
-    Base, Common, HeadStep, History, Moved, NotReady, Ours, Refusal, Survivor, Theirs, Unsure,
+    Base, Common, HeadStep, History, Moved, NewHead, NotReady, Ours, Refusal, Survivor, Theirs,
+    Unsure,
 };
 pub use memory::BadHead;
 pub use node::{NodeAt, NodeId};
 pub use objects::{Found, Page, Part};
+pub use question::{
+    losses, question, Change, Files, Question, Recently, Since, Unreadable, ALL_FROM, AT_ONCE,
+    A_DAY, FEW, MANY_AT_ONCE, UNREADABLE_FROM,
+};
 pub use restored::NoNotice;
+pub use rows::{on_this_disk, Compared, Done, First, Todo, Where};
 pub use settings::{BadLimit, ClientSettings, Limits};
-pub use stored::{MayLose, Pieces, Stored};
+pub use stored::{MayLose, Pieces, Stored, TooFewReceipts};
 pub use tls::NoTls;
 pub use unneeded::{Instead, Named, StillNeeded, Unneeded};
 pub use uploads::{Committed, Resumed, Step, Uploads};

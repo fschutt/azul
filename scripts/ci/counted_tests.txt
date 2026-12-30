@@ -10,7 +10,7 @@
 # sim: its tests are the files in tests/; the library and the program have none, and an empty test binary is red.
 beneath     | 50 | -       | -p azlin-beneath
 storage     | 1742 | -       | -p azlin-storage --features encryption,sealed-stream,index-cache,testing
-cloud-kit   | 1168 | -       | -p azlin-cloud-kit --features encryption,state-db
+cloud-kit   | 1166 | -       | -p azlin-cloud-kit --features encryption,state-db
 drive       | 1092 | libazul | -p azlin-drive --lib
 drive-cli   | 394 | -       | -p azlin-drive-cli
 bridge      | 231 | -       | -p azlin-bridge --lib

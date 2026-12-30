@@ -18,7 +18,7 @@ fn x_delta_sync7_3_dry_run_is_refused_by_every_command_that_does_not_read_it() {
         "encrypt",
         "unlock",
         "recover",
-        "mail-drop",
+        "mail-key",
         "rotate",
         "reencrypt",
         "packs",
@@ -108,7 +108,6 @@ fn x_delta_sync8_8_run_refuses_a_dry_run_the_command_does_not_read_before_it_ask
         transports: Arc::new(|| Box::new(Down) as Box<dyn Transport>),
         dialer: None,
         of_operator: Box::new(|_| Arc::new(|| Box::new(Down) as Box<dyn Transport>)),
-        of_others: Arc::new(|| Box::new(Down) as Box<dyn Transport>),
     };
     let args = Args::parse(&argv("reencrypt --erase-old-versions --yes --dry-run")).unwrap();
     let refused = run_verb(&args, &net).expect_err("refused").to_string();
