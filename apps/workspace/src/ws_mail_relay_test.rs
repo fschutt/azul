@@ -11,7 +11,7 @@ use azul_appkit::azlin_config::AzlinConfig;
 use azul_storage::testing::TempDir;
 use azworkspace_core::{
     admin_model::sample,
-    ssh::{HostKey, Output, SshTransport},
+    ssh::{HostKey, Output, SshTransport, Target},
     words::Outcome,
 };
 

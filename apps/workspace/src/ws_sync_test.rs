@@ -43,7 +43,7 @@ fn doors(ws: &mut Ws, door: SampleDoor) -> Arc<SampleDoor> {
 /// The rules the servers got last, by address.
 fn rules_given(door: &SampleDoor) -> BTreeMap<String, Then> {
     let last = door.drive_orders().into_iter().rev().find_map(|order| if let Order::SetRules { rules } = order { Some(rules) } else { None });
-    last.expect("rules").iter().map(|(address, then)| (address.as_str().to_string(), *then)).collect()
+    last.expect("rules").iter().map(|(address, then)| (address.to_string(), *then)).collect()
 }
 
 /// What a server answers whose reading service wrote `status`.
@@ -164,7 +164,7 @@ fn every_mailbox_has_a_rule_and_one_address_that_is_none_stops_them_all() {
 }
 
 fn ruled(ws: &Ws) -> Vec<String> {
-    rules_of(ws, &[]).expect("rules").iter().map(|(address, _)| address.as_str().to_string()).collect()
+    rules_of(ws, &[]).expect("rules").iter().map(|(address, _)| address.to_string()).collect()
 }
 
 #[test]

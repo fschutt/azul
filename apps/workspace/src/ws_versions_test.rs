@@ -4,7 +4,7 @@ use azworkspace_core::{
     admin_model::sample,
     limits::Limits,
     ssh_keys::KeyRef,
-    known::Read,
+    known::{Read, Why},
     upgrade::{RefreshState, Restart, ServerFacts, Updates, Version},
 };
 
@@ -17,6 +17,12 @@ use crate::{
     ws_nav::Section,
     ws_servers::ServerTab,
 };
+
+/// A server that answered nothing.
+fn silent() -> ServerFacts {
+    let none = Why::NoAnswer;
+    ServerFacts { stalwart: Read::NotKnown(none), drive: Read::NotKnown(none), updates: Read::NotKnown(none), restart: Read::NotKnown(none), cert_end: Read::NotKnown(none) }
+}
 
 /// The sample workspace with the key of its server.
 fn window() -> Ws {
@@ -140,7 +146,7 @@ fn the_lines_of_the_certificate_are_told_from_the_lines_of_the_system() {
         updates: Read::Known(Updates { total: 2, security: 0 }),
         restart: Read::Known(Restart::Needed),
         cert_end: Read::Known(1_800_000_000 + 40 * 86_400),
-        ..upgrade::parse_facts("")
+        ..silent()
     };
     let refresh = Refresh { cache: azworkspace_core::upgrade::ReleaseCache::default(), state: RefreshState::Offline(Words::new("azworkspace-upgrade-offline")) };
     let full = upgrade::card(&refresh, &Default::default(), Some(&facts), 1_800_000_000, true);
@@ -152,7 +158,7 @@ fn the_lines_of_the_certificate_are_told_from_the_lines_of_the_system() {
 
 #[test]
 fn a_card_is_yellow_for_a_newer_version_and_grey_when_nothing_is_known() {
-    let facts = ServerFacts { stalwart: Read::Known(Version { major: 1, minor: 2, patch: 4 }), ..upgrade::parse_facts("") };
+    let facts = ServerFacts { stalwart: Read::Known(Version { major: 1, minor: 2, patch: 4 }), ..silent() };
     let known = Refresh {
         cache: azworkspace_core::upgrade::ReleaseCache {
             etag: None,
@@ -171,7 +177,7 @@ fn a_card_is_yellow_for_a_newer_version_and_grey_when_nothing_is_known() {
     let approved = azworkspace_core::stalwart_approved::Approved { holes: Vec::new(), ..Default::default() };
     assert_eq!(mail_level(&upgrade::card(&known, &approved, Some(&facts), 1_800_000_000, false)), Some(Level::Warn));
     let unknown = Refresh { cache: azworkspace_core::upgrade::ReleaseCache::default(), state: RefreshState::Offline(Words::new("azworkspace-upgrade-offline")) };
-    assert_eq!(mail_level(&upgrade::card(&unknown, &approved, Some(&upgrade::parse_facts("")), 1_800_000_000, false)), None, "the version of the server is not known");
+    assert_eq!(mail_level(&upgrade::card(&unknown, &approved, Some(&silent()), 1_800_000_000, false)), None, "the version of the server is not known");
     // with its holes known the card says so, whatever the web answers
     let full = upgrade::card(&unknown, &Default::default(), Some(&facts), 1_800_000_000, false);
     assert!(full.security.is_some() && mail_level(&full) == full.security.as_ref().map(|line| line.level));

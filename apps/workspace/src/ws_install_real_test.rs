@@ -15,11 +15,11 @@ use std::{
 use azul_storage::testing::TempDir;
 use azworkspace_core::{
     installs::{InstallBackend, InstallError, InstallPlan, InstallStage, Program},
+    secret_stores::Zeroizing,
     ssh::{Account, Command, Door, HostKey, Output, Reached, SshTransport, Target},
     ssh_upgrade::{KeyChange, Like},
     words::{Outcome, Words},
 };
-use zeroize::Zeroizing;
 
 use super::{azci_install_args, error_of, install_args, AzproxyInstall, ACCOUNT_SCRIPT, AZCI_USER, TEST_KEY};
 use crate::ws_fakes::UnreachableSsh;

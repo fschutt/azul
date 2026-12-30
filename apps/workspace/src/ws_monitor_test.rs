@@ -478,7 +478,7 @@ fn an_answer_with_nothing_in_it_ends_the_look_and_changes_nothing_else() {
     ws.monitor.invented = false;
     ws.monitor.busy = true;
     let at = now();
-    let answer = Answer::Looked { collected: Collected::default(), looked: Vec::new(), fetched: Vec::new(), checked: Vec::new(), at };
+    let answer = Answer::Looked { collected: Collected::default(), looked: Vec::new(), fetched: Vec::new(), checked: Vec::new(), heard: Vec::new(), at };
     let next = apply(&mut ws, answer);
     assert!(!ws.monitor.busy && !next.save && next.jobs.is_empty());
     assert_eq!(ws.monitor.engine.looked_at, at);

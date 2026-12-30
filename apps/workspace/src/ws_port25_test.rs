@@ -730,7 +730,7 @@ fn the_port25_note_is_0600_in_a_folder_of_0700_under_umask_002() {
         "the_port25_note_is_0600_in_a_folder_of_0700_under_umask_002",
         |base| {
             let path = base.join("state").join("port25.json");
-            run(Job::Keep { path: path.clone(), text: "{}".to_string() }, &Limits::default());
+            run(Job::Keep { path: path.clone(), text: "{}".to_string() }, &Limits::default(), &mut |_| {});
             assert_eq!(mode_bits(&path), 0o600, "the note");
             assert_eq!(mode_bits(path.parent().unwrap()), 0o700, "its folder");
         },

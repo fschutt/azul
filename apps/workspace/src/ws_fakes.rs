@@ -31,6 +31,7 @@ use azworkspace_core::{
     domain_connect::{Signed, UrlSigner},
     mail_relay::RelayEntry,
     mail_setup_fake::{SampleMail, OLD},
+    secret_stores::Zeroizing,
     server_files::ServerBinary,
     server_orders::{
         accounts::Opens,
@@ -50,7 +51,6 @@ use azworkspace_core::{
     words::{Outcome, Words},
     zone_net::{ServerEntry, ZoneNet},
 };
-use zeroize::Zeroizing;
 
 use crate::{
     ws_mail_fakes::{knocked, reputation, Port25Sample},
