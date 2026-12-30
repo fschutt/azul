@@ -2418,7 +2418,7 @@ async fn frozen_stmts(node: &Node, t: i64) -> (Vec<Stmt>, std::collections::BTre
         // the record is signed with this node's identity (B2-6): the node id and the signature
         // ride with the bytes, so a reader can tell the leader's row from one any node token wrote
         stmts.push(azlin_proto::nodesig::frozen_insert(
-            &node.cfg.seed,
+            &node.store_keys,
             node.node_id,
             &bucket,
             &sealed,
@@ -3405,7 +3405,7 @@ pub async fn heartbeat_loop(node: Arc<Node>) {
                 group_key: word::group_key(&node).await,
             };
             let facts = word::facts(&node, &m, counted, now());
-            match azlin_proto::server_word::SignedFacts::sign(&facts, &node.cfg.seed) {
+            match azlin_proto::server_word::SignedFacts::sign(&facts, &node.store_keys) {
                 Ok(word) => {
                     send_signal(client, SIGNAL_WORD, &[word.stmt()], &mut sent).await;
                 }
@@ -4077,7 +4077,7 @@ fn iroh_id(node: &Node) -> Option<String> {
     #[cfg(feature = "iroh")]
     {
         Some(azlin_proto::hex(
-            node.cfg.seed.identity().verifying_key().as_bytes(),
+            node.store_keys.identity().verifying_key().as_bytes(),
         ))
     }
     #[cfg(not(feature = "iroh"))]

@@ -22,6 +22,7 @@ use crate::effects::{Effects, RegistryDelta, RevocationReason, RevocationSubject
 use crate::members::InRole;
 use crate::ops::{Op, Wipe};
 use crate::order::NEW_IN_THE_ROLE;
+use crate::roles::Role;
 use crate::state::{Life, TeamState};
 use crate::waiting::{WaitEnd, Waiting};
 
@@ -132,6 +133,56 @@ pub fn settle_and_hold(state: &mut TeamState, until: Stamp) {
         member.passkey_missed_until = missed.map(|end| held(end, until));
     }
     state.past.hold_the_waits(until);
+}
+
+/// When the next wait of this state is over, after `until`. `None`: no more is open. It looks at the same waits as
+/// [`settle_and_hold`].
+///
+/// Example: Bob became an admin last Monday and a new phone waits until Sunday at noon. On Saturday the answer is Sunday at
+/// noon, and on Sunday evening it is Monday, when his first seven days in the role are over.
+///
+/// Up to this time a state that was settled to `until` says for every clock what counts. So a server that cannot say how
+/// late it is needs the copy of [`settle_and_hold`] only for a later one, and gives a new entry a time before it.
+///
+/// Implements planning/architecture.md section 7.5.
+///
+/// Caller: the registry glue (`append`, `team_now`).
+pub fn next_end(state: &TeamState, until: Stamp) -> Option<Stamp> {
+    let orders = state.waiting.values().map(|waiting| waiting.counts_from);
+    let devices = state
+        .devices
+        .values()
+        .filter_map(|device| match device.state {
+            DeviceState::Pending { hold_until } => Some(hold_until),
+            DeviceState::Active | DeviceState::Revoked => None,
+        });
+    let opens = state
+        .pending_opens
+        .values()
+        .filter_map(|open| open.ready_at);
+    let people = state.members.values().flat_map(|member| {
+        let first_days = match member.role {
+            Role::Owner | Role::Admin => [member.in_role, member.admin_since],
+            // No order asks how long somebody has one of these.
+            Role::GroupAdmin | Role::Helpdesk | Role::Member | Role::Guest => {
+                [InRole::FromTheStart; 2]
+            }
+        };
+        let first_days = first_days.map(|since| match since {
+            InRole::FromTheStart => None,
+            InRole::Since(at) => at.checked_add(NEW_IN_THE_ROLE),
+        });
+        first_days
+            .into_iter()
+            .chain([member.passkey_missed_until])
+            .flatten()
+    });
+    orders
+        .chain(devices)
+        .chain(opens)
+        .chain(people)
+        .filter(|end| *end > until)
+        .min()
 }
 
 /// The newest entry of the log is later than the signed head that covers it.

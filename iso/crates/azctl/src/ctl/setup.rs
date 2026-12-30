@@ -7,6 +7,7 @@
 //! an argument. Reading never unlocks a signing key: the token master and the map key are seen
 //! through the public halves the key store keeps beside them.
 
+use azlin_proto::hrana::{Client, HranaError, HttpPost};
 use azlin_proto::placement::sign::{MapKeyCard, PublicKeys};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -207,6 +208,20 @@ pub async fn status(cfg: &CtlConfig, env: &str) -> SetupDoc {
     }
 }
 
+/// `(table, column)` of every table, each as it is at the address where azctl reads and writes it.
+async fn columns_of<H: HttpPost>(client: &Client<H>) -> Result<Vec<(String, String)>, HranaError> {
+    let mut have = Vec::new();
+    for (place, at) in client.places() {
+        for row in at.query(COLUMNS_SQL, Vec::new()).await?.iter() {
+            let (table, column) = (row.str("t"), row.str("c"));
+            if client.moved().of_table(&table) == place {
+                have.push((table, column));
+            }
+        }
+    }
+    Ok(have)
+}
+
 /// Whether `map_keys` (generation, public key) holds this computer's map key, whose open half is
 /// `card`; none without a key here or without that generation's row.
 pub fn map_key_same(card: Option<&MapKeyCard>, map_keys: &[(u32, String)]) -> Option<bool> {
@@ -233,11 +248,8 @@ async fn control_state(cfg: &CtlConfig, env: &str) -> (ControlState, Vec<(u32, S
     c.url = Some(ctl.url.clone());
     // a local database takes the token its seed makes
     c.token = c.token || c.local;
-    let have = match ctl.rows(COLUMNS_SQL, Vec::new()).await {
-        Ok(rows) => rows
-            .iter()
-            .filter_map(|r| Some((r.get("t")?.clone(), r.get("c")?.clone())))
-            .collect::<Vec<_>>(),
+    let have = match columns_of(&ctl.client).await {
+        Ok(columns) => columns,
         Err(e) => {
             c.reachable = Some(false);
             c.problem = Some(e.to_string());
@@ -766,7 +778,6 @@ pub async fn turso_create(
     group: &str,
     dry_run: bool,
 ) -> anyhow::Result<Action> {
-    use azlin_proto::hrana::HttpPost;
     let store = cfg.secrets.repo.is_some();
     let mut a = Action::new(
         "setup turso-create",

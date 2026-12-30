@@ -7,7 +7,7 @@
 use std::path::Path;
 
 use azlin_proto::inventory::disk_tag;
-use azlin_proto::keys::Seed;
+use azlin_proto::keys::HasStoreKeys;
 use serde::{Deserialize, Serialize};
 
 use crate::s3d::health::{LabelState, LabelsAnswer};
@@ -94,11 +94,11 @@ impl ToldBy {
     }
 
     /// The name of the disk in the map and in the reports.
-    pub(crate) fn tag(&self, seed: &Seed) -> String {
+    pub(crate) fn tag(&self, keys: &impl HasStoreKeys) -> String {
         match self {
-            ToldBy::Serial(serial) => disk_tag(seed, serial),
-            ToldBy::FileSystem(id) => disk_tag(seed, &format!("file system {id}")),
-            ToldBy::Name(dev) => disk_tag(seed, &format!("name {dev}")),
+            ToldBy::Serial(serial) => disk_tag(keys, serial),
+            ToldBy::FileSystem(id) => disk_tag(keys, &format!("file system {id}")),
+            ToldBy::Name(dev) => disk_tag(keys, &format!("name {dev}")),
         }
     }
 

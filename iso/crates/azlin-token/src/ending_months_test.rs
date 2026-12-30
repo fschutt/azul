@@ -41,6 +41,19 @@ impl World {
         ));
     }
 
+    /// A plan of one month at a time that was paid `times` times and has handed out `issued` months.
+    fn plan_paid(&self, id: &str, times: i64, issued: i64) {
+        self.order(id, 1);
+        self.db.exec(&format!(
+            "update checkouts set recurring = 1, provider = 'stripe', provider_method = 'card', tokens_issued = {issued} where id = '{id}'"
+        ));
+        for _ in 1..times {
+            self.db.exec(&format!(
+                "insert into payment_events(at, checkout_id, kind, amount_cents, vat_country) values({T}, '{id}', 'paid', {PRICE}, 'DE')"
+            ));
+        }
+    }
+
     /// Puts one month on `account` at `now`; the number that the app keeps.
     fn month(&self, account: &str, now: i64) -> MonthNumber {
         let mut token = period_token(&self.db);
@@ -97,7 +110,7 @@ impl World {
     }
 }
 
-/// Anna buys two months, uses twelve days and wants her money back. She pays for twelve days, and her storage ends tonight.
+/// Anna buys two months, uses them for thirteen days and wants her money back. She pays for thirteen days, and her storage ends tomorrow.
 #[test]
 fn whoever_gives_a_month_back_pays_for_the_days_that_he_used() {
     let w = world();
@@ -109,13 +122,59 @@ fn whoever_gives_a_month_back_pays_for_the_days_that_he_used() {
     assert_eq!(w.days(ANNA), 61, "looking changes nothing");
     let done = w.end("ck_1", On::Months(&months), now).unwrap();
     assert_eq!(shown.due_cents, done.due_cents);
-    // the first day was the rest of the day on which she paid, and it is no day of the month
-    assert_eq!((done.back_hours, done.used_hours), (48 * 24, 12 * 24));
-    assert_eq!(done.value_cents, 12 * 24);
-    assert_eq!(done.due_cents, 2 * PRICE - 12 * 24);
-    assert_eq!(w.days(ANNA), 13);
+    // today is the 13th day, and the one that came on top on the first day is still there
+    assert_eq!((done.back_hours, done.used_hours), (47 * 24, 13 * 24));
+    assert_eq!(done.value_cents, 13 * 24);
+    assert_eq!(done.due_cents, 2 * PRICE - 13 * 24);
+    assert_eq!(w.days(ANNA), 14);
     // the storage gets a new paper, and it is the one that says the new end
     assert_eq!(w.number("version", ANNA), 3);
+}
+
+/// Who buys, stores and gives back on the same day, again and again, pays for each of these days. RED when the first day costs nothing.
+#[test]
+fn an_account_without_time_is_no_place_to_store_for_free() {
+    let w = world();
+    for round in 0..4 {
+        let id = format!("ck_{round}");
+        let now = T + round * 15 * DAY;
+        w.order(&id, 1);
+        let month = [w.month(ANNA, now)];
+        let done = w.end(&id, On::Months(&month), now + 20 * 3_600).unwrap();
+        assert_eq!(
+            (done.used_hours, done.due_cents),
+            (24, PRICE - 24),
+            "{round}"
+        );
+    }
+}
+
+/// Anna pays every month and has paid six times. She ends it with twenty days left, and gets the money for the days that go off her
+/// account. RED when the plan counts as one month: then she loses the days and gets nothing.
+#[test]
+fn a_plan_that_is_paid_every_month_gives_back_what_is_left_of_the_last_one() {
+    let w = world();
+    w.plan_paid("ck_1", 6, 6);
+    let months: Vec<MonthNumber> = (0..6).map(|_| w.month(ANNA, T)).collect();
+    assert_eq!(w.days(ANNA), 181);
+    let now = T + 161 * DAY;
+    let done = w.end("ck_1", On::Months(&months), now).unwrap();
+    // today is used, and one day came on top on the first day
+    assert_eq!(done.back_hours, 18 * 24);
+    assert_eq!((done.used_hours, done.paid_hours), (162 * 24, 180 * 24));
+    assert_eq!(done.due_cents, 18 * 24);
+    assert_eq!(w.days(ANNA), 163);
+}
+
+/// The order gave two months and one was paid. RED when days go off the account and no money goes back for them.
+#[test]
+fn a_month_that_nobody_paid_for_stays_where_it_is() {
+    let w = world();
+    w.plan_paid("ck_1", 1, 2);
+    let months = [w.month(ANNA, T), w.month(ANNA, T)];
+    let done = w.end("ck_1", On::Months(&months), T + 40 * DAY).unwrap();
+    assert_eq!((done.back_hours, done.due_cents), (0, 0));
+    assert_eq!(w.days(ANNA), 61);
 }
 
 /// Mallory pays for a month and puts it on his own account. He names Anna's account number, which everybody knows with whom she
@@ -209,9 +268,9 @@ fn an_end_that_was_cut_goes_on() {
             assert!(cut.is_err(), "{step}, lost: {lost}");
             w.db.assert_spent();
             let done = w.end("ck_1", On::Months(&month), T + DAY).unwrap();
-            assert_eq!(done.back_hours, 29 * 24, "{step}, lost: {lost}");
-            assert_eq!(done.due_cents, 29 * 24, "{step}, lost: {lost}");
-            assert_eq!(w.days(ANNA), 2, "{step}, lost: {lost}");
+            assert_eq!(done.back_hours, 28 * 24, "{step}, lost: {lost}");
+            assert_eq!(done.due_cents, 28 * 24, "{step}, lost: {lost}");
+            assert_eq!(w.days(ANNA), 3, "{step}, lost: {lost}");
         }
     }
 }

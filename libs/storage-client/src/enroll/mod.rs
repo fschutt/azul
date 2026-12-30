@@ -42,6 +42,7 @@ mod own_keys;
 mod paper;
 mod person;
 mod renew;
+mod rules;
 mod stop;
 mod take_out;
 mod way_back;
@@ -69,6 +70,10 @@ pub use opens::{person_key, NoPersonKey};
 pub use own_keys::{NoKeys, OwnDevice};
 pub use paper::{paper_text, NoPaper, Paper};
 pub use renew::{missing_wraps, new_ways, ways_with, NewWays, Renewed};
+pub use rules::{
+    delegate, end_delegation, open_escrow, set_admin_quorum, set_audit_key, set_escrow, set_rules,
+    AdminOrder, Needs, NotOrdered, Sooner, Until,
+};
 pub use stop::{refuse, stop, NoStop};
 pub use take_out::{MayForget, NoLock, SignOut, TakeOut, Whom};
 pub use way_back::{OldDevices, WayBack, WayStanding};
