@@ -190,13 +190,13 @@ where
 ///
 /// The entry that installs a map REPLACES the anchors; without this a new map would forget a revocation
 /// and the thief's entitlements would verify again. A key that is not in `incoming` at all verifies
-/// nothing (`UnknownKey`), and a key that comes back in a later map after one that dropped it is a
-/// question for the operator who signs maps (DRIFT X-DELTA-W1S9D-21).
+/// nothing (`UnknownKey`). One that comes back in a later map, after a map that dropped it, is still
+/// revoked: the list beside the newest map remembers it ([`crate::cluster_rows::RevokedKeys`]).
 ///
 /// Implements planning/architecture.md section 2.4 and X-D-11; D-W1S9E3.
 ///
-/// Seam: called by S9i's anchors installation (`dispatch/anchors.rs`, the `PutAnchors` entry built from
-/// the signed map) with the anchors the registry holds and the ones the map gives.
+/// Caller: the order that takes a new signed map (`dispatch/map.rs`), with the anchors that the registry
+/// holds and the ones that the map gives.
 pub fn carry_revocations(stored: &AnchorSet, incoming: AnchorSet) -> AnchorSet {
     let mut carried = incoming;
     for window in carried.payments.iter_mut() {

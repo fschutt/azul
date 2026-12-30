@@ -285,7 +285,7 @@ pub(super) fn with(row: Option<ObjectRow>, name: &ObjectName, fact: &ObjectFact)
 }
 
 /// See [`Step::history`].
-pub(super) fn history_of(space: &SpaceRow, account: &AccountRow) -> Span {
+pub(crate) fn history_of(space: &SpaceRow, account: &AccountRow) -> Span {
     let days = |days: HistoryDays| Span::days(u32::from(days.get()));
     match space.history_days {
         Some(own) => days(own),

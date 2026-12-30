@@ -806,6 +806,8 @@ async fn a_typed_call_of_a_leased_row_keyed_by_an_argument_is_refused_and_never_
         "node move",
         "node replace",
         "offsite restore",
+        "meta skip",
+        "meta retry",
     ] {
         let e = admit_typed(&cfg, "trial", row, false).await.expect_err(row);
         assert_eq!(out::kind_of(&e), out::FAILED, "{row}: {e:#}");

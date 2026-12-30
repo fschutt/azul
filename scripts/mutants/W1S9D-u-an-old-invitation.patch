@@ -1,0 +1,19 @@
+# row: W1S9D-u-an-old-invitation
+# why: somebody finds the letter with an invitation years later, and it still opens an account
+# killers: azlin-creds:an_invitation_opens_nothing_after_its_last_day
+# replay: python3 iso/scripts/mutants.py --workdir . --patch scripts/mutants/W1S9D-u-an-old-invitation.patch   (from the root of the repository)
+# mutant: invitation_without_a_day
+# guard: `GenuineEntitlement::for_secret` compares the last day of the paper with the time of the entry.
+--- a/libs/creds/src/entitlement.rs
++++ b/libs/creds/src/entitlement.rs
+@@ -528,8 +528,8 @@
+         let paper = self.when(EntitlementFor::who_shows(secret))?;
+         // a paper without a last day is no invitation: neither signed nor read
+         match paper.period_until() {
+-            Some(over_from) if now < over_from.start() => Ok(paper),
+-            Some(_) | None => Err(EntitlementError::Over),
++            Some(_) => Ok(paper),
++            None => Err(EntitlementError::Over),
+         }
+     }
+ 
