@@ -691,10 +691,6 @@ const MUTANTS: &[(&str, &str)] = &[
         "an_invented_place_is_refused_with_a_removal_too",
     ),
     (
-        "spaces_private_any_account",
-        "private_member_space_only_for_family_accounts",
-    ),
-    (
         "spaces_rekey_admin_override",
         "an_admin_who_is_not_a_manager_cannot_rekey",
     ),
@@ -917,7 +913,7 @@ fn every_named_check_of_the_brief_is_a_test() {
         // 8 creation by members
         "member_creates_a_conversation_when_the_account_view_allows",
         "member_creation_refused_when_it_does_not",
-        "private_member_space_only_for_family_accounts",
+        "a_private_space_is_the_own_one_of_its_member",
         // 9 the access view
         "revoke_is_immediate_in_the_access_view",
         "access_view_equals_a_naive_model_over_5000_seeded_random_chains",
