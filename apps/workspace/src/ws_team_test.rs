@@ -243,6 +243,50 @@ fn an_owner_whom_another_one_wants_out_is_told() {
     assert_eq!(anna.workspace.leaving(&him, &anna.actor(), azul_appkit::update::unix_now()), azworkspace_core::leaving::Leaving::NotAsked);
 }
 
+/// Ben closes a key of somebody. Anna's page of the log shows it with his name, as he signed it; and when the file of his computer is written anew
+/// without the entry, his own page says that it is missing.
+#[test]
+fn the_log_of_rights_is_signed_in_the_shared_space() {
+    use azworkspace_core::access::{audit, shared::Source};
+    let (at_anna, at_ben, folder) = (Desk::new("team-anna"), Desk::new("team-ben"), TempDir::new("team-folder"));
+    let mut anna = anna(&at_anna, &folder);
+    let mut ben = ben_the_administrator(&at_ben, &folder, &mut anna);
+    let event = |seq: u64, by: &str, act: audit::Act| audit::Event { seq, at: 1_800_000_000 + seq, by: by.to_string(), person: "person-9".to_string(), act, place: None, items: Vec::new(), why: None };
+    let (him, her) = (id(&anna, "ben"), id(&anna, "anna"));
+    // the entry says that Anna did it, and Ben's computer signs it
+    audit::append(at_ben.dir.path(), &[event(1, &him, audit::Act::Started), event(2, &her, audit::Act::TakenAway)]).unwrap();
+    look(&mut ben);
+    assert_eq!(ben.team.file.as_ref().unwrap().access_shared, 2);
+    assert!(ben.team.log.is_empty(), "nobody looks at the page");
+    anna.sheet = Sheet::Groups(GroupSheet::Log);
+    look(&mut anna);
+    let member = ben.team.file.as_ref().unwrap().member.clone();
+    let shown: Vec<_> = anna.team.log.iter().map(|entry| (entry.event.act, entry.source.clone())).collect();
+    assert_eq!(shown, [(audit::Act::TakenAway, Source::Of(member.clone())), (audit::Act::Started, Source::Of(member))]);
+    // his file is another one now, and every line of it fits
+    std::fs::remove_file(at_ben.dir.path().join(audit::FILE)).unwrap();
+    audit::append(at_ben.dir.path(), &[event(1, &him, audit::Act::Started)]).unwrap();
+    assert_eq!(audit::check(at_ben.dir.path()).unwrap().broken_at, None);
+    ben.sheet = Sheet::Groups(GroupSheet::Log);
+    look(&mut ben);
+    let shown: Vec<_> = ben.team.log.iter().map(|entry| (entry.event.act, entry.source.clone())).collect();
+    assert_eq!(shown, [(audit::Act::TakenAway, Source::NotInTheFile)]);
+}
+
+/// What was done before the workspace was shared stays on the computer.
+#[test]
+fn the_log_of_before_the_sharing_is_not_shared() {
+    use azworkspace_core::access::audit;
+    let (at_anna, folder) = (Desk::new("team-anna"), TempDir::new("team-folder"));
+    let old = audit::Event { seq: 1, at: 1_700_000_000, by: "person-1".to_string(), person: "person-9".to_string(), act: audit::Act::Started, place: None, items: Vec::new(), why: None };
+    audit::append(at_anna.dir.path(), &[old]).unwrap();
+    let mut anna = anna(&at_anna, &folder);
+    look(&mut anna);
+    assert_eq!(anna.team.file.as_ref().unwrap().access_shared, 1);
+    let log = anna.team.service.clone().unwrap().space(team::SPACE, false).unwrap().log(azworkspace_core::access::shared::LOG).unwrap();
+    assert_eq!(log.end().unwrap(), 0);
+}
+
 /// He writes himself another role, into the file of his computer and past his program into the folder.
 #[test]
 fn a_member_gives_himself_nothing() {
@@ -600,7 +644,7 @@ fn dora(desk: &Desk, anna: &Ws, role: azlin_space_kit::Role) -> (Service, Arriva
     let service = anna.team.service.clone().unwrap();
     let code = service.invite_member("person-90").unwrap();
     let place = anna.team.file.as_ref().unwrap().place.clone();
-    let job = Job { call: Call::Join { code, account: "dora-key".to_string() }, place, file: None, send: Vec::new(), service: None, keyring: desk.keys.clone(), dir: desk.dir.path().to_path_buf(), drives: None, now: 1 };
+    let job = Job { call: Call::Join { code, account: "dora-key".to_string() }, place, file: None, send: Vec::new(), service: None, keyring: desk.keys.clone(), dir: desk.dir.path().to_path_buf(), drives: None, now: 1, shows_log: false };
     let found = crate::ws_team_work::run(job).result.unwrap();
     let her = Arrival { person: "person-90".to_string(), member: found.file.member.clone() };
     if role == azlin_space_kit::Role::Manager {
@@ -838,7 +882,7 @@ fn another_account_of_the_computer_is_a_stranger() {
     let mut hers = anna.team.file.clone().unwrap();
     hers.state.read = 0;
     let desk = Desk::new("team-other-account");
-    let found = crate::ws_team_work::run(Job { call: Call::AddComputer, place: hers.place.clone(), file: Some(hers), send: Vec::new(), service: anna.team.service.take(), keyring: at_anna.keys.clone(), dir: desk.dir.path().to_path_buf(), drives: None, now: 1 });
+    let found = crate::ws_team_work::run(Job { call: Call::AddComputer, place: hers.place.clone(), file: Some(hers), send: Vec::new(), service: anna.team.service.take(), keyring: at_anna.keys.clone(), dir: desk.dir.path().to_path_buf(), drives: None, now: 1, shows_log: false });
     assert!(found.result.as_ref().is_ok_and(|found| found.code.is_some()));
     let _next = apply(&mut anna, found);
     assert!(anna.team.code.is_none() && anna.team.service.is_none() && anna.sheet == Sheet::None);

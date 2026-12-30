@@ -5525,6 +5525,10 @@ azworkspace-access-log-whole = { $count ->
     [one] 1 Eintrag, unverändert
    *[other] { $count } Einträge, unverändert
 }
+azworkspace-access-log-missing = { $count ->
+    [one] Ein Eintrag wurde von diesem Computer signiert und fehlt in seiner Datei
+   *[other] { $count } Einträge wurden von diesem Computer signiert und fehlen in seiner Datei
+}
 azworkspace-access-log-broken = Zeile { $line } wurde geändert oder fehlt
 azworkspace-access-rule-nowhere = Noch nicht aktiv
 azworkspace-access-hand-forwarding = Weiterleitungen, Verteiler und Hooks prüfen, die diese Person eingerichtet haben kann
