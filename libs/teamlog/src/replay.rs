@@ -34,6 +34,12 @@ use crate::verify::{as_stored, verify_signatures};
 /// The state stands at the stamp of the newest entry. Whoever compares it with a signed head settles it to the
 /// time of the head first ([`settle`]).
 ///
+/// `head` is the time of the signed head that covers the entries. An entry that lies after it is refused, and that
+/// is an alarm: a head is signed after its entries. Example: a thief has used the cards of two contacts, and his
+/// laptop waits for 14 days. A server that works for him gives the next entry the time of a day in two weeks.
+/// Without this question the laptop would be in at once. Whether the head itself lies ahead of the clock is the
+/// question of whoever takes the head.
+///
 /// Implements planning/architecture.md section 5.9 (a device verifies the chain it keeps) and section
 /// 12 E1 (the same pure check on every device).
 ///
@@ -46,8 +52,12 @@ pub fn replay(
     trusted: &TrustedKeys,
     decoder: &dyn EntryDecoder,
     stamps: &[Stamp],
+    head: Stamp,
 ) -> Result<TeamState, (usize, Refusal)> {
-    each(start, entries, stamps, |state, entry| {
+    each(start, entries, stamps, |state, entry, stamp| {
+        if stamp > head {
+            return Err(Refusal::StampedAhead { stamp, head });
+        }
         verify_signatures(state, entry, v, trusted, decoder)
     })
 }
@@ -80,14 +90,16 @@ pub fn replay_stored(
     entries: &[RawEntry],
     stamps: &[Stamp],
 ) -> Result<TeamState, (usize, Refusal)> {
-    each(start, entries, stamps, as_stored)
+    each(start, entries, stamps, |state, entry, _| {
+        as_stored(state, entry)
+    })
 }
 
 fn each(
     start: TeamState,
     entries: &[RawEntry],
     stamps: &[Stamp],
-    check: impl Fn(&TeamState, &RawEntry) -> Result<Proposal, Refusal>,
+    check: impl Fn(&TeamState, &RawEntry, Stamp) -> Result<Proposal, Refusal>,
 ) -> Result<TeamState, (usize, Refusal)> {
     if stamps.len() != entries.len() {
         return Err((
@@ -97,7 +109,8 @@ fn each(
     }
     let mut state = start;
     for (index, (entry, stamp)) in entries.iter().zip(stamps.iter()).enumerate() {
-        one(&mut state, entry, *stamp, &check).map_err(|why| (index, why))?;
+        let check = |state: &TeamState, entry: &RawEntry| check(state, entry, *stamp);
+        one(&mut state, entry, *stamp, check).map_err(|why| (index, why))?;
     }
     Ok(state)
 }

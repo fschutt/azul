@@ -12,6 +12,7 @@
 //! | [`kinds`] | the table of the orders: number, word, who sends it |
 //! | [`origin`] | the services and the jobs of the cluster |
 //! | [`tick`] | the regular work |
+//! | [`map`] | the signed map of the cluster: its keys and the servers that vote |
 //! | [`enroll`], [`team_log`], [`spaces`], [`sync`], [`guests`], [`links`], [`requests`], [`watch`] | the orders of one part of azlin/1 each |
 //!
 //! # How a part adds its orders
@@ -35,6 +36,7 @@ pub mod enroll;
 pub mod guests;
 pub mod kinds;
 pub mod links;
+pub mod map;
 pub mod origin;
 pub mod requests;
 pub mod spaces;
@@ -314,7 +316,8 @@ pub fn apply(
             Ok(applied.map(Answer::KeyRevocation))
         }
         Command::GroupKey(cmd) => Ok(apply_key(view, ctx, cmd)?.map(Answer::GroupKey)),
-        Command::Tick(cmd) => Ok(tick::tick(view, ctx, cmd)?.map(Answer::Tick)),
+        Command::Tick(cmd) => Ok(tick::tick(view, entry, cmd)?.map(Answer::Tick)),
+        Command::Map(cmd) => Ok(map::apply_map(view, ctx, cmd)?.map(Answer::Map)),
     }
 }
 
@@ -378,7 +381,10 @@ fn fault_of_the_order(why: StoreError) -> Result<Invariant, StoreError> {
         StoreError::NotItsSpace => Ok(Invariant::new("space_of_another_account")),
         StoreError::NotItsShare => Ok(Invariant::new("share_of_another_account")),
         StoreError::TooLarge(_) => Ok(Invariant::new("change_too_large")),
-        StoreError::Unavailable | StoreError::BadPage | StoreError::Corrupt(_) => Err(why),
+        StoreError::Unavailable
+        | StoreError::BadPage
+        | StoreError::Corrupt(_)
+        | StoreError::NeedsUpdate => Err(why),
     }
 }
 

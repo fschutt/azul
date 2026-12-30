@@ -232,9 +232,9 @@ fn s9c_01_an_approval_needs_a_pending_device_of_that_member() {
     assert_eq!(refusal(&applied), DeviceRefusal::MemberNotActive);
 }
 
-/// S9C-02 `quorum_and_recovery_enrollments_wait_the_hold` [M] (7.5; 5.10 `enroll_hold_s` "48 h for
+/// S9C-02 `quorum_and_recovery_enrollments_wait_the_hold` [M] (7.5; "48 h for
 /// any enrollment without the person's own device"): the device stays pending with `hold_until` =
-/// now + the policy's hold, EXACT (not a day start); the sweep one second before does nothing and at
+/// now + 48 hours, EXACT (not a day start); the sweep one second before does nothing and at
 /// `hold_until` activates it (`hold_until` stays as history).
 #[test]
 fn s9c_02_quorum_and_recovery_enrollments_wait_the_hold() {
@@ -298,29 +298,9 @@ fn assert_no_effect_but_changes<R: std::fmt::Debug>(applied: &crate::apply::Appl
     );
 }
 
-/// S9C-02 (continued): the hold is the POLICY's (not a constant), and a quorum enrollment needs the
-/// quorum the team log verified.
+/// S9C-02 (continued): a quorum enrollment needs the quorum the team log verified.
 #[test]
-fn s9c_02_the_hold_is_the_policys_and_a_quorum_must_be_met() {
-    for hours in [1u32, 7, 100] {
-        let mut w = World::business();
-        let (account, alice) = (w.account, w.alice);
-        assert!(w.f.set_account(account, |row| {
-            row.policy.core.enroll_hold = Span::hours(hours);
-        }));
-        let n = new_device(41);
-        w.begin(alice, &n);
-        let applied = w.run(NOW, DeviceCmd::EnrollApprove(w.quorum_facts(alice, &n)));
-        let hold = at(NOW + u64::from(hours) * 3_600);
-        assert_eq!(
-            reply(&applied),
-            DeviceReply::Enrolled {
-                hold_until: Some(hold)
-            },
-            "{hours} h"
-        );
-        assert_eq!(w.device(n.id).hold_until, Some(hold));
-    }
+fn s9c_02_a_quorum_must_be_met() {
     let mut w = World::business();
     let alice = w.alice;
     let n = new_device(42);

@@ -210,11 +210,29 @@ header! {
 
 impl Body for SignedPromote {
     fn check(&self) -> Result<(), Bad> {
+        if self.order.home == self.order.to {
+            return Err(Bad::NotAllowed { field: "to" });
+        }
         let passkeys = self.passkeys.as_slice().len();
         match self.order.by {
             OrderedBy::Admin { .. } if passkeys == 0 => Err(Bad::Missing { field: "passkeys" }),
             OrderedBy::Operator if passkeys > 0 => Err(Bad::NotAllowed { field: "passkeys" }),
             OrderedBy::Admin { .. } | OrderedBy::Operator => Ok(()),
+        }
+    }
+}
+
+impl SignedPromote {
+    /// Whether the order is about the space of the question. The node looked up the right of the sender for that space only.
+    ///
+    /// # Errors
+    ///
+    /// The order is about another one.
+    pub fn answers(&self, asked: &SpacePromote) -> Result<(), Bad> {
+        if self.order.space == asked.space {
+            Ok(())
+        } else {
+            Err(Bad::NotAllowed { field: "space" })
         }
     }
 }

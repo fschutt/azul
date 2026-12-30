@@ -11,7 +11,9 @@
 use azlin_proto::raft::{OrderFrom, RaftRequest, RaftResponse};
 use azlin_regbase::{AccountId, LeaderTime, LogIndex, MetaGroupId};
 use azlin_registry::canon::{from_slice, to_vec};
-use azlin_registry::dispatch::{apply_batch, Answer, Answered, Command, Entry, Kind, Sender};
+use azlin_registry::dispatch::{
+    apply_batch, Answer, Answered, Command, Entry, Kind, Sender, Stopped,
+};
 use azlin_registry::ApplyCtx;
 use rusqlite::Transaction;
 
@@ -24,7 +26,7 @@ use crate::s3d::NodeError;
 /// Who may have an order of this kind logged.
 fn from(kind: Kind) -> OrderFrom {
     match kind.sender() {
-        Sender::People | Sender::Service => OrderFrom::Somebody,
+        Sender::People | Sender::Service(_) => OrderFrom::Somebody,
         Sender::Cluster(_) => OrderFrom::Leader,
     }
 }
@@ -67,13 +69,29 @@ pub enum NotAnswered {
     /// That is the answer to another question.
     #[error("the metadata group gave another answer than one of the registry: {0}")]
     Other(String),
+    /// The order did not get as far as its own rules, for example because the account is not paid for.
+    #[error("the registry stopped the order: {0:?}")]
+    Stopped(Stopped),
 }
 
-/// What the registry said to an order.
+/// What the registry said to the order of a person or a service.
+///
+/// # Errors
+/// The group gave no answer of the registry, or the registry stopped the order before its own rules. A message then says
+/// "the account is read only" without a line of its own.
+pub fn answer(said: RaftResponse) -> Result<Answer, NotAnswered> {
+    match every_answer(said)? {
+        Answer::Stopped(why) => Err(NotAnswered::Stopped(why)),
+        answer => Ok(answer),
+    }
+}
+
+/// What the registry said, also when it stopped the order. This is for the leader's own work: when another key is active
+/// by now, it signs with that one.
 ///
 /// # Errors
 /// The group gave no answer of the registry.
-pub fn answer(said: RaftResponse) -> Result<Answer, NotAnswered> {
+pub fn every_answer(said: RaftResponse) -> Result<Answer, NotAnswered> {
     match said {
         RaftResponse::Registry { answer, objects: _ } => {
             from_slice(&answer).map_err(|why| NotAnswered::Other(why.to_string()))
@@ -98,8 +116,13 @@ impl From<NotAnswered> for NodeError {
 
 impl From<NotAnswered> for Refused {
     fn from(why: NotAnswered) -> Refused {
-        log::error!(target: "azlin::registry", "{why}");
-        Refused::NotReadable
+        match why {
+            NotAnswered::Stopped(why) => why.into(),
+            NotAnswered::Refused(_) | NotAnswered::Other(_) => {
+                log::error!(target: "azlin::registry", "{why}");
+                Refused::NotReadable
+            }
+        }
     }
 }
 

@@ -40,6 +40,10 @@ pub enum StoreError {
     /// somebody could show his files under the address of somebody else's link.
     #[error("a row of a link or a file request that this account does not have")]
     NotItsShare,
+    /// An order holds something that only a later release of this program reads, such as a map of a new form. Nothing is written, and this
+    /// server stops before the entry until it is updated. The others take the order, so a refusal here would be another answer than theirs.
+    #[error("an order needs a later release of this program")]
+    NeedsUpdate,
 }
 
 /// A broken invariant of the registry (planning/architecture.md section 1.4 rule 11: "A broken

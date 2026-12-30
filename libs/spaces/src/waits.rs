@@ -28,7 +28,7 @@ use azlin_policy::ExternalSharing;
 use azlin_seams::{mutant, AccountRole, ChainSeq, Stamp};
 
 use crate::admit::{caps_of, AccountView, SpaceRefusal};
-use crate::apply::{perform, plan, Counted, SpaceDelta, SpaceEffects, WaitEnd};
+use crate::apply::{perform, plan, Counted, ReplayRefusal, SpaceDelta, SpaceEffects, WaitEnd};
 use crate::grant::Grantee;
 use crate::keep::Keep;
 use crate::ops::{GrantTo, SpaceOp};
@@ -130,7 +130,10 @@ pub(crate) fn settled(
 
 /// An entry waits whose time is over, and its row does not say how the wait ended.
 #[derive(Clone, Copy, Debug)]
-pub(crate) struct NoOutcome;
+pub(crate) struct NoOutcome {
+    /// That entry.
+    pub(crate) entry: ChainSeq,
+}
 
 /// The same with the outcomes that were kept. See [`crate::apply_stored`].
 pub(crate) fn settled_as_stored(
@@ -138,10 +141,11 @@ pub(crate) fn settled_as_stored(
     now: Stamp,
 ) -> Result<Option<Settled>, NoOutcome> {
     settled_by(state, now, |state, waiting| {
-        match state.stored_ends.get(&waiting.place.seq) {
+        let entry = waiting.place.seq;
+        match state.stored_ends.get(&entry) {
             Some(how @ (WaitEnd::Counts | WaitEnd::NotAllowedAnyMore)) => Ok(*how),
             // Such an end comes with an entry of the list, and that one stands before this moment.
-            Some(WaitEnd::Stopped | WaitEnd::Overtaken) | None => Err(NoOutcome),
+            Some(WaitEnd::Stopped | WaitEnd::Overtaken) | None => Err(NoOutcome { entry }),
         }
     })
 }
@@ -358,13 +362,38 @@ pub fn settle(
     if !account.same_account(state.account) {
         return Err(SpaceRefusal::WrongAccount);
     }
-    let Some(settled) = settled(state, account, now)? else {
-        return Ok(SpaceEffects::applied());
+    let settled = settled(state, account, now)?;
+    Ok(take_over(state, settled))
+}
+
+/// The same for a list that the node reads from its rows: each wait ends as its row says ([`crate::Judged`]),
+/// and nobody is asked again. Call it after [`crate::apply_stored`] of all entries, with the time up to which
+/// the node had ended the waits when it wrote the rows.
+///
+/// # Errors
+///
+/// [`ReplayRefusal::NotApplied`]: the time of this entry has come, and its row does not say how the wait ended.
+/// The state stays as it was.
+///
+/// Implements planning/architecture.md section 7.5 and section 5.9.
+///
+/// Caller: the node, when it reads a member list from its rows (SPACES-APPLY).
+pub fn settle_stored(state: &mut SpaceState, now: Stamp) -> Result<SpaceEffects, ReplayRefusal> {
+    match settled_as_stored(state, now) {
+        Ok(settled) => Ok(take_over(state, settled)),
+        Err(NoOutcome { entry }) => Err(ReplayRefusal::NotApplied { at: entry }),
+    }
+}
+
+/// Puts the state after the waits into the place of the one before them.
+fn take_over(state: &mut SpaceState, settled: Option<Settled>) -> SpaceEffects {
+    let Some(settled) = settled else {
+        return SpaceEffects::applied();
     };
     *state = settled.state;
     let mut effects = settled.effects;
     if let Some(row) = state.row() {
         effects.rows.insert(0, SpaceDelta::Space(row));
     }
-    Ok(effects)
+    effects
 }

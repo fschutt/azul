@@ -19,6 +19,9 @@ description = """
 publish = false
 
 [dependencies]
+# Asks all day whether the servers of a storage are there, and the page shows which one is silent.
+azlin-client = { path = "../../libs/storage-client" }
+azlin-contract = { path = "../../libs/contract" }
 # The id, the names and the icon of the app at run time, from its app.toml and icon.png.
 azlin-app-identity = { path = "../../libs/app-identity" }
 azul = { path = "../../dll", package = "azul-dll", default-features = false, features = ["link-dynamic"] }

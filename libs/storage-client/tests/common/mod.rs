@@ -3,6 +3,7 @@
 #![allow(dead_code)] // Each test file uses a part of it.
 
 pub mod device;
+pub mod group;
 pub mod person;
 pub mod seal;
 pub mod storage;

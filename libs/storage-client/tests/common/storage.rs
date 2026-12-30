@@ -12,13 +12,15 @@ use std::{
     time::Duration,
 };
 
-use azlin_chain::{LogEnd, RestoreNotice, RestoreRow, RestoreRows, RestoreSig, RestoreSigner};
+use azlin_chain::{
+    LogEnd, RestoreNotice, RestoreRow, RestoreRows, RestoreSig, RestoreSigner, SpaceLog,
+};
 use azlin_client::{Anchors, NodeAt, NodeId};
 use azlin_cluster_map::{
     fixture,
     keys::MapKey,
     map::Rule,
-    names::{LinkId, MapHash},
+    names::{LinkId, MapHash as MapName},
     open::SignedMap,
 };
 use azlin_content::{PackId, PackName};
@@ -27,24 +29,25 @@ use azlin_mesh::{
     proof::{self, Part},
     NetworkKind, SUITE,
 };
-use azlin_regbase::{Challenge, ClientVersion, Exporter, Features, LeaderTime};
-use azlin_seams::{Epoch, Hash48, RestoreEpoch, SpaceId};
-use azlin_sync_node::HeadValue;
+use azlin_regbase::{ClientVersion, DocumentKey, Exporter, Features};
+use azlin_seams::{Epoch, Hash48, RestoreEpoch, SpaceId, Span, Stamp};
+use azlin_sync_node::{HeadValue, Order, SignedRecord, What};
 use azlin_wire::{
+    body::Body,
     head::Header,
-    ids::{HeadNumber, MapEpoch, ObjectName, ObjectVersion, UploadId},
+    ids::{Again, HeadNumber, MapEpoch, MapHash, MapMark, Named, ObjectName, UploadId},
     question::{Answer, Answered, Question},
     refuse::{
-        self, Conflict, Forbidden, Lagging, Leader, MapStale, Missing, NotFound, QuotaExceeded,
-        QuotaLine, Refusal, RetryAfter, WhyForbidden, WhyWait,
+        self, Conflict, Forbidden, Lagging, Leader, MapStale, Missing, NotFound, ObjectNames,
+        QuotaExceeded, QuotaLine, Refusal, RetryAfter, WhyForbidden, WhyWait,
     },
-    values::{Amount, List, NodeTime, ObjectLength, ReadBytes, ReadLength, Wait},
+    values::{
+        Amount, List, ObjectLength, PublicKey, ReadBytes, ReadLength, Setting, ShardPlace,
+        Signatures, Told, Wait,
+    },
     verbs::*,
 };
-use azul_crypto::{
-    rng::OsRng,
-    sig::{sig_keygen, SigningKeys},
-};
+use azul_crypto::{rng::OsRng, sig::SigningKeys};
 use noq::{crypto::rustls::QuicServerConfig, Connection, Incoming, RecvStream, SendStream, VarInt};
 use rustls::{
     pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer},
@@ -52,7 +55,10 @@ use rustls::{
     sign::CertifiedKey,
 };
 
-use super::person::Person;
+use super::{
+    group::{later, Group, NOW},
+    person::{Person, Random},
+};
 
 /// What happens to the next question with a verb, instead of an ordinary answer.
 #[derive(Clone, Debug)]
@@ -83,7 +89,6 @@ impl Fate {
 pub struct Object {
     pub bytes: Vec<u8>,
     pub hash: PackName,
-    pub version: ObjectVersion,
 }
 
 #[derive(Clone, Debug)]
@@ -99,14 +104,23 @@ struct Upload {
     class: ObjectClass,
     hash: PackName,
     bytes: Vec<u8>,
-    done: Option<ObjectVersion>,
+    /// It was committed.
+    is_done: bool,
 }
 
 /// What the nodes of a storage share.
 pub struct State {
-    pub map: Option<(MapEpoch, Vec<u8>)>,
+    pub group: Arc<Group>,
+    /// The signed map, and which one it is.
+    pub map: Option<(MapMark, Vec<u8>)>,
     pub objects: BTreeMap<(SpaceId, ObjectName), Object>,
+    /// What was deleted and can still come back.
+    pub hidden: BTreeMap<(SpaceId, ObjectName), Object>,
+    /// The orders that were carried out.
+    pub orders: Vec<SignedRecord>,
     pub heads: BTreeMap<SpaceId, Head>,
+    /// The highest number that a head of a space ever had. After a restore the numbers go on from there.
+    highest: BTreeMap<SpaceId, HeadNumber>,
     /// The restore that set a space back to a copy. A space that is not here was never set back.
     pub restores: BTreeMap<SpaceId, RestoreEpoch>,
     /// The notices of restores, as documents.
@@ -146,6 +160,10 @@ pub struct State {
     pub taken_out: BTreeSet<usize>,
     /// The node that leads.
     pub leader: usize,
+    /// What these nodes hold for the time of the storage. All others say [`NOW`].
+    pub clocks: BTreeMap<usize, Stamp>,
+    /// The metadata group has only a few of its members now, and signs nothing.
+    pub signs_nothing: bool,
 }
 
 impl State {
@@ -173,13 +191,13 @@ impl State {
 
     /// The nodes throw away every upload that was not committed, as after a day.
     pub fn forget_uploads(&mut self) {
-        self.uploads.retain(|_, upload| upload.done.is_some());
+        self.uploads.retain(|_, upload| upload.is_done);
     }
 
     pub fn open_uploads(&self) -> usize {
         self.uploads
             .values()
-            .filter(|upload| upload.done.is_none())
+            .filter(|upload| !upload.is_done)
             .count()
     }
 
@@ -195,7 +213,26 @@ impl State {
             value,
             restores: RestoreEpoch::new(restores),
         };
+        self.put(space, head);
+    }
+
+    fn put(&mut self, space: SpaceId, head: Head) {
+        let highest = self.highest.entry(space).or_insert(head.number);
+        *highest = head.number.max(*highest);
         self.heads.insert(space, head);
+    }
+
+    /// The number of the next entry of a space without a head.
+    fn first_number(&self, space: SpaceId) -> HeadNumber {
+        match self.highest.get(&space) {
+            Some(highest) if self.restores.contains_key(&space) => highest.next().unwrap(),
+            Some(_) | None => HeadNumber::FIRST,
+        }
+    }
+
+    /// The time, as this node says it.
+    fn time_of(&self, node: usize) -> Stamp {
+        self.clocks.get(&node).copied().unwrap_or(NOW)
     }
 }
 
@@ -229,6 +266,8 @@ struct Node {
     index: usize,
     /// The ids of all nodes, for the name of the one that leads.
     ids: Arc<Mutex<Vec<NodeId>>>,
+    key: DocumentKey,
+    /// The same key, for the proof on a connection.
     keys: SigningKeys,
     proving: Proving,
     person: Person,
@@ -247,11 +286,17 @@ impl Storage {
     }
 
     pub fn without_map() -> Storage {
+        let group = Arc::new(Group::default());
         Storage {
+            person: Person::new(&group),
             state: Arc::new(Mutex::new(State {
+                group,
                 map: None,
                 objects: BTreeMap::new(),
+                hidden: BTreeMap::new(),
+                orders: Vec::new(),
                 heads: BTreeMap::new(),
+                highest: BTreeMap::new(),
                 restores: BTreeMap::new(),
                 notices: BTreeMap::new(),
                 full: false,
@@ -273,25 +318,29 @@ impl Storage {
                 unlisted: BTreeSet::new(),
                 taken_out: BTreeSet::new(),
                 leader: 0,
+                clocks: BTreeMap::new(),
+                signs_nothing: false,
             })),
             ids: Arc::new(Mutex::new(Vec::new())),
             nodes: Vec::new(),
-            person: Person::new(),
         }
     }
 
     /// One node more, with keys of its own. Says its id and its address.
     pub fn add_node(&mut self, proving: Proving) -> NodeAt {
-        let (public, keys) = sig_keygen(SUITE, &mut OsRng).unwrap();
+        let key = DocumentKey::generate(&mut Random).unwrap();
+        // Two bytes name the suite, and the seeds follow.
+        let keys = SigningKeys::from_bytes(SUITE, &key.secret()[2..]).unwrap();
         let any = SocketAddr::from((Ipv4Addr::LOCALHOST, 0));
         let endpoint = noq::Endpoint::server(server_config(), any).unwrap();
         let at = NodeAt {
-            id: NodeId::of(&public),
+            id: NodeId::of(&keys.verify_keys()),
             address: endpoint.local_addr().unwrap(),
         };
         let node = Arc::new(Node {
             index: self.nodes.len(),
             ids: Arc::clone(&self.ids),
+            key,
             keys,
             proving,
             person: self.person.clone(),
@@ -315,17 +364,17 @@ impl Storage {
 
     /// The same with another map key. The root has vouched for it.
     pub fn publish_map_by(&self, key: &MapKey, epoch: u64) {
-        let epoch = MapEpoch::new(epoch).unwrap();
-        let map = self.signed_map(key, epoch);
-        self.state().map = Some((epoch, map));
+        let map = self.signed_map(key, MapEpoch::new(epoch).unwrap());
+        self.state().map = Some(map);
     }
 
     /// The operator says with these keys that the storage was set back to a copy, and that the log of
     /// this space ends there with `end`.
     pub fn announce(&self, keys: &[MapKey], number: u64, space: SpaceId, end: LogEnd) {
         let number = RestoreEpoch::new(number);
-        let rows = RestoreRows::new([RestoreRow::Log { space, end }]).unwrap();
-        let mut record = rows.record(number, time()).unwrap();
+        let before = RestoreEpoch::ZERO;
+        let rows = RestoreRows::new([RestoreRow::Log { space, end, before }]).unwrap();
+        let mut record = rows.record(number, NOW).unwrap();
         let signed = record.signed_bytes();
         let signature = |key: &MapKey| RestoreSig {
             by: RestoreSigner::MapKey,
@@ -339,11 +388,16 @@ impl Storage {
         self.state().notices.insert((space, number), bytes);
     }
 
-    pub fn signed_map(&self, key: &MapKey, epoch: MapEpoch) -> Vec<u8> {
+    /// A map with all the nodes, and which one it is.
+    pub fn signed_map(&self, key: &MapKey, epoch: MapEpoch) -> (MapMark, Vec<u8>) {
         let mut map = fixture::first(CLUSTER, Rule::ONE_SERVER, 0);
         map.epoch = epoch.get();
         map.dcs.push(fixture::dc(1));
-        let taken_out = self.state().taken_out.clone();
+        let taken_out = {
+            let state = self.state();
+            state.group.stands_in(&mut map);
+            state.taken_out.clone()
+        };
         for (number, node) in (1..).zip(&self.nodes) {
             if taken_out.contains(&(number as usize - 1)) {
                 continue;
@@ -356,12 +410,12 @@ impl Storage {
         }
         // Each map names the one before it. Whoever reads one map alone cannot see whether that is so.
         if epoch != MapEpoch::FIRST {
-            map.prev = MapHash::from_bytes([7; 48]);
+            map.prev = MapName::from_bytes([7; 48]);
         }
         let row = key.sign(&map).expect("signs");
-        SignedMap::of(&row, &fixture::vouched(key, 0))
-            .to_bytes()
-            .expect("bytes")
+        let signed = SignedMap::of(&row, &fixture::vouched(key, 0));
+        let bytes = signed.to_bytes().expect("bytes");
+        (row.mark().expect("a number"), bytes)
     }
 
     pub fn anchors() -> Anchors {
@@ -569,8 +623,10 @@ fn written<A: Answer>(answer: &Answered<A>, body: &[u8]) -> Vec<u8> {
     bytes
 }
 
-fn time() -> LeaderTime {
-    LeaderTime::from_secs(1_800_000_000)
+/// The name of a map with this number that nobody has.
+pub fn some_map(number: u64) -> MapMark {
+    let hash = MapHash::from_bytes([5; 48]);
+    MapMark::new(MapEpoch::new(number).unwrap(), hash).unwrap()
 }
 
 impl Node {
@@ -583,15 +639,22 @@ impl Node {
     ) -> Vec<u8> {
         match question {
             Question::Hello(hello) => self.hello(state, &hello, body, exporter),
-            Question::Ping(_) => done(
-                PingAnswer {
+            Question::Ping(ping) => {
+                let time = if state.signs_nothing {
+                    Told::NotThere
+                } else {
+                    let time = state.time_of(self.index);
+                    Told::Known(state.group.says_time(&ping.nonce, time))
+                };
+                let answer = PingAnswer {
                     load: Load::Free,
                     says: NodeSays::Alive,
-                },
-                &[],
-            ),
-            Question::MapGet(map) => {
-                let Some((epoch, bytes)) = &state.map else {
+                    time,
+                };
+                done(answer, &[])
+            }
+            Question::MapGet(asked) => {
+                let Some((map, bytes)) = &state.map else {
                     return refused(
                         NotFound {
                             what: Missing::Object,
@@ -599,55 +662,34 @@ impl Node {
                         &[],
                     );
                 };
-                match map.has {
-                    HasMap::Epoch { epoch: has } if has == *epoch => done(
-                        MapGetAnswer {
-                            epoch: *epoch,
-                            body: MapBody::Same,
-                        },
-                        &[],
-                    ),
-                    _ => done(
-                        MapGetAnswer {
-                            epoch: *epoch,
-                            body: MapBody::Map,
-                        },
-                        bytes,
-                    ),
-                }
+                let has = HasMap::Map { map: *map };
+                let (body, bytes) = if asked.has == has {
+                    (MapBody::Same, &[][..])
+                } else {
+                    (MapBody::Map, &bytes[..])
+                };
+                done(MapGetAnswer { map: *map, body }, bytes)
             }
-            Question::SessionRefresh(_) => self.person.refresh(body),
+            Question::SessionRefresh(_) => {
+                let exporter = Exporter::from_bytes(*exporter);
+                self.person.refresh(body, &exporter)
+            }
             Question::PackPut(put) => pack_put(state, &put, body),
-            Question::PackCommit(commit) => pack_commit(state, &commit),
+            Question::PackCommit(commit) => self.pack_commit(state, &commit),
             Question::ObjectGet(get) => self.object_get(state, &get),
-            Question::ObjectDelete(delete) => {
-                let names = ObjectDeleteBody::decode(body)
-                    .expect("the names")
-                    .names
-                    .into_vec();
-                let outcomes = names.into_iter().map(|name| {
-                    match state.objects.remove(&(delete.space, name)) {
-                        Some(_) => Deleted::Gone,
-                        None => Deleted::NotThere,
-                    }
-                });
-                let outcomes = List::new(outcomes.collect()).unwrap();
-                done(
-                    ObjectDeleteAnswer {},
-                    &Deletions { outcomes }.encode().unwrap(),
-                )
-            }
+            Question::ObjectDelete(delete) => object_delete(state, delete.space, body),
+            Question::ObjectRestore(restore) => object_restore(state, restore.space, body),
             Question::PackCancel(cancel) => {
                 let key = u128::from_be_bytes(*cancel.upload.as_bytes());
                 let outcome = match state.uploads.remove(&key) {
-                    Some(Upload { done: None, .. }) => Cancelled::Now,
-                    Some(Upload { done: Some(_), .. }) => Cancelled::Committed,
+                    Some(Upload { is_done: false, .. }) => Cancelled::Now,
+                    Some(Upload { is_done: true, .. }) => Cancelled::Committed,
                     None => Cancelled::NotThere,
                 };
                 done(PackCancelAnswer { outcome }, &[])
             }
             Question::ObjectList(list) => object_list(state, &list),
-            Question::HeadGet(get) => self.head_get(state, &get),
+            Question::HeadGet(get) => self.head_get(state, get.space),
             Question::HeadSet(cas) => head_set(state, &cas, body),
             other => panic!("this client does not ask that: {other:?}"),
         }
@@ -677,14 +719,10 @@ impl Node {
         let answer = HelloAnswer {
             features: Features::empty(),
             limits: NodeLimits::of_the_contract(),
-            map: state
-                .map
-                .as_ref()
-                .map_or(MapEpoch::FIRST, |(epoch, _)| *epoch),
-            time: NodeTime::new(1_800_000_000).unwrap(),
+            map: state.map.as_ref().map_or(some_map(1), |(map, _)| *map),
             load: Load::Free,
             smallest: ClientVersion::new(0, 0, 1),
-            challenge: CHALLENGE,
+            stand: Setting::Unset,
         };
         done(answer, &[])
     }
@@ -699,7 +737,7 @@ impl Node {
                     return refused(missing(Missing::Restore), &[]);
                 };
                 let hash = azlin_content::pack::pack_name(document);
-                return part_of(document, hash, ObjectVersion::FIRST, get);
+                return part_of(document, hash, get);
             }
         };
         if state.late.contains(&self.index) {
@@ -714,7 +752,7 @@ impl Node {
                 &[],
             );
         };
-        part_of(&object.bytes, object.hash, object.version, get)
+        part_of(&object.bytes, object.hash, get)
     }
 
     /// "I have not come as far, ask that one."
@@ -725,11 +763,14 @@ impl Node {
         refused(Lagging { leader }, &[])
     }
 
-    fn head_get(&self, state: &State, get: &HeadGet) -> Vec<u8> {
-        if let Some(head) = state.lies.get(&self.index) {
+    fn head_get(&self, state: &State, space: SpaceId) -> Vec<u8> {
+        let of_a_head = |head: &Head, seen| {
             let (head, value) = shown(head);
-            let seen = Seen::Leader;
-            return done(HeadGetAnswer { head, seen }, &value);
+            let signed = Setting::Unset;
+            done(HeadGetAnswer { head, seen, signed }, &value)
+        };
+        if let Some(head) = state.lies.get(&self.index) {
+            return of_a_head(head, Seen::Leader);
         }
         if state.late.contains(&self.index) {
             return self.lagging(state);
@@ -739,17 +780,103 @@ impl Node {
         } else {
             Seen::MaybeOld
         };
-        let (head, value) = now(state, get.space);
-        done(HeadGetAnswer { head, seen }, &value)
+        if let Some(head) = state.heads.get(&space) {
+            return of_a_head(head, seen);
+        }
+        let restores = state.last_restore_of(space);
+        let signed = if state.signs_nothing {
+            Setting::Unset
+        } else {
+            let next = state.first_number(space).get().try_into().unwrap();
+            let log = SpaceLog::Never { next, restores };
+            let time = state.time_of(self.index);
+            Setting::Is(state.group.says_head(space, log, time))
+        };
+        let head = HeadNow::Never { restores };
+        done(HeadGetAnswer { head, seen, signed }, &[])
+    }
+
+    fn pack_commit(&self, state: &mut State, commit: &PackCommit) -> Vec<u8> {
+        let key = u128::from_be_bytes(*commit.upload.as_bytes());
+        let Some(upload) = state.uploads.get_mut(&key) else {
+            return refused(missing(Missing::Upload), &[]);
+        };
+        assert_eq!(upload.space, commit.space);
+        assert_eq!(upload.class, commit.name.class());
+        if let ObjectName::Pack { id } = &commit.name {
+            assert_eq!(*id, upload.pack);
+        }
+        let object = Named {
+            name: commit.name.clone(),
+            hash: upload.hash,
+        };
+        let place = (commit.space, commit.name.clone());
+        let again = match state.objects.get(&place) {
+            // The same bytes again have the same answer again, with new receipts.
+            Some(there) if there.hash == upload.hash => Again::Already,
+            Some(there) => {
+                let with = refuse::Lost::OtherBytes { hash: there.hash };
+                return refused(Conflict { with }, &[]);
+            }
+            None => {
+                let object = Object {
+                    bytes: upload.bytes.clone(),
+                    hash: upload.hash,
+                };
+                state.objects.insert(place, object);
+                state.commits.push(commit.name.clone());
+                Again::Now
+            }
+        };
+        upload.is_done = true;
+        let answer = PackCommitAnswer {
+            again,
+            time: NOW,
+            pieces: ON_ONE_SERVER,
+        };
+        let receipts = match &state.map {
+            Some((map, _)) => self.receipts(commit.space, object, *map),
+            None => Vec::new(),
+        };
+        done(answer, &receipts)
+    }
+
+    /// The receipt of this node for all six parts of an object.
+    fn receipts(&self, space: SpaceId, object: Named, map: MapMark) -> Vec<u8> {
+        let node = NodeId::of(&self.keys.verify_keys());
+        let parts = (0..6).map(|part| ShardPlace::new(part).unwrap());
+        let text = ReceiptText {
+            node: azlin_wire::ids::NodeId::from_bytes(bytes_of(&node)),
+            space,
+            name: object.name,
+            hash: object.hash,
+            parts: List::new(parts.collect()).unwrap(),
+            map,
+            time: NOW,
+        };
+        let bytes = text.encode().unwrap();
+        let signatures = self.key.sign(&PACK_RECEIPT_V1, &bytes, &mut Random);
+        let receipt = PackReceipt {
+            text,
+            signatures: Signatures::new(signatures.unwrap().as_bytes().to_vec()).unwrap(),
+            public: PublicKey::new(self.key.public().to_bytes()).unwrap(),
+        };
+        let receipts = List::new(vec![receipt]).unwrap();
+        PackReceipts { receipts }.encode().unwrap()
     }
 }
+
+/// All parts of an object lie on the one node that took it.
+const ON_ONE_SERVER: Pieces = Pieces::Home {
+    may_lose: MayLose::NoServer,
+};
 
 const fn missing(what: Missing) -> NotFound {
     NotFound { what }
 }
 
 /// The part of an object that was asked for.
-fn part_of(bytes: &[u8], hash: PackName, version: ObjectVersion, get: &ObjectGet) -> Vec<u8> {
+fn part_of(bytes: &[u8], hash: PackName, get: &ObjectGet) -> Vec<u8> {
     let from = (get.from.get() as usize).min(bytes.len());
     let part = match get.much {
         HowMuch::ToTheEnd => &bytes[from..],
@@ -761,7 +888,6 @@ fn part_of(bytes: &[u8], hash: PackName, version: ObjectVersion, get: &ObjectGet
     let answer = ObjectGetAnswer {
         whole: ReadLength::new(bytes.len() as u64).unwrap(),
         hash,
-        version,
         length: ReadBytes::new(part.len() as u64).unwrap(),
     };
     done(answer, part)
@@ -772,9 +898,6 @@ fn bytes_of(id: &NodeId) -> [u8; 48] {
     let text = id.to_string();
     std::array::from_fn(|at| u8::from_str_radix(&text[2 * at..2 * at + 2], 16).unwrap())
 }
-
-/// The challenge of every connection here.
-pub const CHALLENGE: Challenge = Challenge::from_bytes([9; 16]);
 
 /// The head of a space with its value.
 fn now(state: &State, space: SpaceId) -> (HeadNow, Vec<u8>) {
@@ -797,8 +920,8 @@ fn shown(head: &Head) -> (HeadNow, Vec<u8>) {
 
 fn pack_put(state: &mut State, put: &PackPut, body: &[u8]) -> Vec<u8> {
     match &state.map {
-        Some((epoch, _)) if put.map != *epoch => return refused(MapStale { epoch: *epoch }, &[]),
-        _ => {}
+        Some((map, _)) if put.map != *map => return refused(MapStale { map: *map }, &[]),
+        Some(_) | None => {}
     }
     if state.full && put.class == ObjectClass::Pack {
         return refused(
@@ -823,7 +946,7 @@ fn pack_put(state: &mut State, put: &PackPut, body: &[u8]) -> Vec<u8> {
         class: put.class,
         hash: put.hash,
         bytes: body.to_vec(),
-        done: None,
+        is_done: false,
     };
     state.uploads.insert(number, upload);
     let upload = UploadId::from_bytes(number.to_be_bytes());
@@ -836,54 +959,70 @@ fn pack_put(state: &mut State, put: &PackPut, body: &[u8]) -> Vec<u8> {
     )
 }
 
-fn pack_commit(state: &mut State, commit: &PackCommit) -> Vec<u8> {
-    let key = u128::from_be_bytes(*commit.upload.as_bytes());
-    let Some(upload) = state.uploads.get_mut(&key) else {
-        return refused(
-            NotFound {
-                what: Missing::Upload,
-            },
-            &[],
-        );
+/// The signed order in the body of a question, with the objects that it names.
+fn order_of(body: &[u8]) -> (SignedRecord, Vec<Named>) {
+    let record = Record::decode(body).expect("a record");
+    let signatures = record.signatures.as_bytes().to_vec();
+    let passkeys = record.passkeys.into_vec();
+    let record = SignedRecord::read(record.text.as_bytes(), signatures, passkeys);
+    let record = record.expect("the text of a record");
+    let names = match &record.text().what {
+        What::Order(Order::Delete { names } | Order::Back { names }) => names.clone(),
+        other => panic!("this storage does not know this order: {other:?}"),
     };
-    assert_eq!(upload.space, commit.space);
-    assert_eq!(upload.class, commit.name.class());
-    if let ObjectName::Pack { id } = &commit.name {
-        assert_eq!(*id, upload.pack);
+    (record, names)
+}
+
+/// Notes an order. The same one a second time is no second order.
+fn noted(state: &mut State, order: SignedRecord) -> Again {
+    if state.orders.contains(&order) {
+        return Again::Already;
     }
-    // The same upload again has the same answer again.
-    if let Some(version) = upload.done {
-        return done(
-            PackCommitAnswer {
-                version,
-                time: time(),
-            },
-            &[],
-        );
-    }
-    let name = (commit.space, commit.name.clone());
-    if let Some(there) = state.objects.get(&name) {
-        let with = refuse::Lost::Version {
-            version: there.version,
-        };
-        return refused(Conflict { with }, &[]);
-    }
-    let version = ObjectVersion::FIRST;
-    upload.done = Some(version);
-    let object = Object {
-        bytes: upload.bytes.clone(),
-        hash: upload.hash,
-        version,
-    };
-    state.objects.insert(name, object);
-    state.commits.push(commit.name.clone());
-    done(
-        PackCommitAnswer {
-            version,
-            time: time(),
-        },
-        &[],
-    )
+    state.orders.push(order);
+    Again::Now
+}
+
+/// Hides objects. For thirty days they can come back.
+fn object_delete(state: &mut State, space: SpaceId, body: &[u8]) -> Vec<u8> {
+    let (order, names) = order_of(body);
+    assert_eq!(order.text().space, space);
+    let outcomes = names.into_iter().map(|Named { name, hash }| {
+        let place = (space, name);
+        match state.objects.get(&place).or(state.hidden.get(&place)) {
+            None => Deleted::NotThere,
+            Some(there) if there.hash != hash => Deleted::Changed { hash: there.hash },
+            Some(_) => {
+                if let Some(object) = state.objects.remove(&place) {
+                    state.hidden.insert(place, object);
+                }
+                Deleted::Gone
+            }
+        }
+    });
+    let outcomes = List::new(outcomes.collect()).unwrap();
+    let again = noted(state, order);
+    let body = Deletions { outcomes }.encode().unwrap();
+    done(ObjectDeleteAnswer { again }, &body)
+}
+
+/// Brings hidden objects back.
+fn object_restore(state: &mut State, space: SpaceId, body: &[u8]) -> Vec<u8> {
+    let (order, names) = order_of(body);
+    assert_eq!(order.text().space, space);
+    let outcomes = names.into_iter().map(|Named { name, .. }| {
+        let place = (space, name);
+        if let Some(object) = state.hidden.remove(&place) {
+            state.objects.insert(place.clone(), object);
+        }
+        match state.objects.get(&place) {
+            Some(_) => Returned::There,
+            None => Returned::NotThere,
+        }
+    });
+    let outcomes = List::new(outcomes.collect()).unwrap();
+    let again = noted(state, order);
+    let body = Returns { outcomes }.encode().unwrap();
+    done(ObjectRestoreAnswer { again }, &body)
 }
 
 fn object_list(state: &State, list: &ObjectList) -> Vec<u8> {
@@ -891,8 +1030,11 @@ fn object_list(state: &State, list: &ObjectList) -> Vec<u8> {
         After::Start => None,
         After::Name { name } => Some(name),
     };
-    let mut objects: Vec<Listed> = state
-        .objects
+    let (of, hidden_until) = match list.which {
+        WhichObjects::There => (&state.objects, Setting::Unset),
+        WhichObjects::Hidden => (&state.hidden, Setting::Is(later(Span::days(30)))),
+    };
+    let mut objects: Vec<Listed> = of
         .iter()
         .filter(|((space, name), _)| *space == list.space && name.class() == list.class)
         .filter(|((_, name), _)| after.is_none_or(|after| name > after))
@@ -900,8 +1042,10 @@ fn object_list(state: &State, list: &ObjectList) -> Vec<u8> {
         .map(|((_, name), object)| Listed {
             name: name.clone(),
             length: ObjectLength::new(object.bytes.len() as u64).unwrap(),
-            version: object.version,
-            time: time(),
+            hash: object.hash,
+            time: NOW,
+            hidden_until: hidden_until.clone(),
+            needed: Needed::Free,
         })
         .collect();
     let most = list.most.get() as usize;
@@ -920,7 +1064,7 @@ fn object_list(state: &State, list: &ObjectList) -> Vec<u8> {
 fn head_set(state: &mut State, cas: &HeadSet, body: &[u8]) -> Vec<u8> {
     let (head, value) = now(state, cas.space);
     let number = match (cas.expected, head) {
-        (Expected::Never, HeadNow::Never { .. }) => HeadNumber::FIRST,
+        (Expected::Never, HeadNow::Never { .. }) => state.first_number(cas.space),
         (
             Expected::Head { number, hash },
             HeadNow::At {
@@ -929,13 +1073,9 @@ fn head_set(state: &mut State, cas: &HeadSet, body: &[u8]) -> Vec<u8> {
                 ..
             },
         ) if number == there && hash == that => there.next().unwrap(),
-        _ => {
-            return refused(
-                Conflict {
-                    with: refuse::Lost::Head { head },
-                },
-                &value,
-            )
+        (Expected::Never | Expected::Head { .. }, _) => {
+            let with = refuse::Lost::Head { head };
+            return refused(Conflict { with }, &value);
         }
     };
     // After the head, as the server does it: an entry that has arrived is told as the head that won.
@@ -943,25 +1083,38 @@ fn head_set(state: &mut State, cas: &HeadSet, body: &[u8]) -> Vec<u8> {
         let with = refuse::Lost::KeyEpoch { epoch: state.key };
         return refused(Conflict { with }, &[]);
     }
-    let value = HeadValue::new(body.to_vec());
+    let new = NewHead::read(body).expect("a new head");
+    let is_there = |object: &Named| {
+        let there = state.objects.get(&(cas.space, object.name.clone()));
+        there.is_some_and(|there| there.hash == object.hash)
+    };
+    let needs = new.needs.into_vec();
+    let lacks: Vec<ObjectName> = needs
+        .into_iter()
+        .filter(|object| !is_there(object))
+        .map(|object| object.name)
+        .collect();
+    if !lacks.is_empty() {
+        let names = List::new(lacks).unwrap();
+        let names = ObjectNames { names }.write().unwrap();
+        return refused(missing(Missing::Object), &names);
+    }
+    let value = HeadValue::new(new.entry.as_bytes().to_vec());
     let hash = value.hash();
     let restores = state.last_restore_of(cas.space);
-    state.heads.insert(
-        cas.space,
-        Head {
-            number,
-            value,
-            restores,
-        },
-    );
+    let head = Head {
+        number,
+        value,
+        restores,
+    };
+    state.put(cas.space, head);
     state.moves += 1;
-    done(
-        HeadSetAnswer {
-            number,
-            hash,
-            restores,
-            time: time(),
-        },
-        &[],
-    )
+    let answer = HeadSetAnswer {
+        again: Again::Now,
+        number,
+        hash,
+        time: NOW,
+        pieces: ON_ONE_SERVER,
+    };
+    done(answer, &[])
 }

@@ -26,8 +26,12 @@ impl EntryHash {
         EntryHash(sha384_parts(&[DOMAIN, entry]))
     }
 
-    /// Reads 96 hexadecimal digits in lower case, the one way it is written.
-    pub(crate) fn parse(text: &str) -> Option<EntryHash> {
+    /// Reads 96 hexadecimal digits in lower case, the one way it is written. Other text gives `None`.
+    ///
+    /// Caller: the server that reads back which entries it passed over, and `azctl`, which takes the
+    /// hash out of the status of a server.
+    #[must_use]
+    pub fn parse(text: &str) -> Option<EntryHash> {
         unhex(text)
             .and_then(|bytes| <[u8; EntryHash::LEN]>::try_from(bytes).ok())
             .map(EntryHash)

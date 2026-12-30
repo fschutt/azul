@@ -82,6 +82,9 @@ const SHARE_ROWS_FOLLOW: u8 = 6;
 /// The digest of the rows about the files and logs of the account before it follows (only when it has one).
 const SYNC_ROWS_FOLLOW: u8 = 7;
 
+/// The root key of the cluster and the newest map follow (only when the registry has taken a map).
+const CLUSTER_FOLLOWS: u8 = 8;
+
 /// Where a digest's message goes: a hasher, or a buffer for a test that wants to read it.
 pub(crate) trait Sink {
     /// Appends bytes to the message.
@@ -359,6 +362,11 @@ fn write_registry(r: &impl RegistryRead, sink: &mut impl Sink) -> Result<(), Sto
     let mut w = Writer::new();
     r.anchors()?.put(&mut w);
     r.voters()?.put(&mut w);
+    if let Some(issuer) = r.issuer()? {
+        w.u8(CLUSTER_FOLLOWS);
+        issuer.put(&mut w);
+        r.taken_map()?.put(&mut w);
+    }
     sink.put(w.as_bytes());
     let keys = collect_pages(
         |after, limit| r.key_epochs_page(after, limit),

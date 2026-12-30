@@ -172,7 +172,7 @@ impl Team {
         let trusted = TrustedKeys::new(Vec::new());
         let before = self.state.clone();
         let after =
-            azlin_teamlog::replay(before, &[entry], &Sets, &trusted, &self.decoder, &[at(now)]);
+            azlin_teamlog::replay(before, &[entry], &Sets, &trusted, &self.decoder, &[at(now)], at(now));
         self.state = after.expect("the entry of the team log is right");
     }
 

@@ -14,7 +14,8 @@ use azlin_regbase::Way;
 use azlin_seams::{Epoch, MemberId, Stamp};
 
 use crate::devices::PublicKeys;
-use crate::ops::{Op, WayKeys};
+use crate::member_keys::WaysStand;
+use crate::ops::WayKeys;
 use crate::state::TeamState;
 
 /// Why somebody has no keys that count.
@@ -92,23 +93,19 @@ impl TeamState {
             })
             .collect::<Result<Vec<PersonDevice>, StrongError>>()?;
         let counts = found.recovery.as_ref().ok_or(NoPersonKeys::NoWayBack)?;
-        let waiting = self
-            .waiting()
-            .filter_map(|waiting| match &waiting.order {
-                Op::RecoverySet {
-                    member: whose,
-                    number,
-                    ways,
-                } if whose == member => Some(set(*number, ways)),
-                _ => None,
-            })
-            .collect::<Result<Vec<WaySet>, StrongError>>()?;
+        let mut waiting = Vec::new();
+        for ways in self.ways_of(member) {
+            match ways.stands {
+                WaysStand::Counts => {}
+                WaysStand::Waits(_) => waiting.push(set(ways.number, ways.ways)?),
+            }
+        }
         Ok(Person {
             member: *member,
             key: PersonKey {
                 epoch: found.key_epoch,
                 keys: strong(keys)?,
-                since: found.log_seq,
+                since: found.key_seq,
             },
             devices,
             ways: StandingWays::new(set(counts.number, &counts.ways)?, waiting)?,
