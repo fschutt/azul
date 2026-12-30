@@ -50,7 +50,7 @@ use azlin_registry::dispatch::team_log::{
 };
 use azlin_registry::dispatch::tick::TickCmd;
 use azlin_registry::dispatch::{apply_batch, Answer, By, Checks, Command, Entry};
-use azlin_registry::restore::{numbers, Plan};
+use azlin_registry::restore::{numbers, out, Plan};
 use azlin_registry::rows::ProofOnConnection;
 use azlin_registry::session::{
     apply_refresh, RefreshCmd, RefreshOutcome, RefreshRefusal, RefreshSubject,
@@ -1309,9 +1309,12 @@ impl Group {
 
     /// All servers have burnt down. The operator signs a restore, and new servers begin with the rows of the copy.
     ///
-    /// Whatever a new storage has to know that is not in the copy is handed over here, and in no test.
+    /// One thing did not burn: the list beside the copies of all who were taken out. A server writes a line of it before it says "this device is
+    /// out", so it goes up to the fire.
     pub fn comes_back(&mut self, copy: &Backup) -> Result<Restored, Fault> {
         let at = self.now();
+        let beside = out::list(&self.at_the_leader()?.rows)
+            .map_err(Fault::at("the list beside the copies"))?;
         let number = numbers::next(at, self.restores)
             .ok_or_else(|| Fault::new("a restore without a number"))?;
         let plan = Plan::read(&copy.rows, number, at).map_err(Fault::at("reading the copy"))?;
@@ -1342,6 +1345,7 @@ impl Group {
         let mut rows = copy.rows.clone();
         plan.write(&mut rows, notice.record.signatures.clone())
             .map_err(Fault::at("writing the rows of the new storage"))?;
+        out::keep_out(&mut rows, &beside).map_err(Fault::at("whoever was out stays out"))?;
         for server in &mut self.servers {
             server.runs = Runs::Yes;
             server.started = self.truth;
