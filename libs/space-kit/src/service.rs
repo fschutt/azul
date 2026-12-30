@@ -164,6 +164,12 @@ pub enum Work {
         /// The space.
         space: String,
     },
+    /// To tell the person that changes of this device to the files of a space are not in the space ([`crate::Space::lost_changes`]). It stays until
+    /// [`crate::Space::lost_changes_are_known`].
+    TellLostChanges {
+        /// The space.
+        space: String,
+    },
     /// To decide between two histories of the list of the members, with the word of an owner.
     SettleMembers,
     /// The same in a space.
