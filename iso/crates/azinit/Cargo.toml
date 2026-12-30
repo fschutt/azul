@@ -36,6 +36,8 @@ dev = ["local"]
 fuzzing = []
 
 [dependencies]
+# whether somebody of another account still belongs to his team
+azlin-guest-proof = { workspace = true }
 # the signed prices that a server shows (`price_list`)
 azlin-priceview = { workspace = true }
 azlin-mesh = { workspace = true, features = ["tokio"] }
@@ -123,6 +125,7 @@ time = { workspace = true }
 azlin-syscalls = { workspace = true }
 
 [dev-dependencies]
+azlin-guest-proof = { workspace = true, features = ["testkit"] }
 # the rows of a space in a test
 azlin-spaces = { workspace = true }
 # made-up accounts, devices and keys for the tests of the registry in the database of a server
