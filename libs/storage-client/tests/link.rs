@@ -10,7 +10,7 @@ use azlin_client::{
 use azlin_contract::native::Verb;
 use azlin_mesh::{
     proof::{self, NoProof},
-    SUITE,
+    NetworkKind, SUITE,
 };
 use azul_crypto::{rng::OsRng, sig::sig_keygen};
 use azul_testroom::Room;
@@ -66,6 +66,31 @@ async fn nothing_is_sent_to_a_node_with_another_key() {
             0,
             "the person was asked for a signature"
         );
+    }
+}
+
+/// A server has the very keys that the client looks for, and proves them for this connection, but as a
+/// server of a CI or a proxy network. Example: somebody uses the keys of his storage server for a CI
+/// server too. It hears no byte, and the person hears that this is no storage server.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_server_of_a_ci_network_is_no_storage_server() {
+    for kind in [NetworkKind::Ci, NetworkKind::Proxy] {
+        let mut storage = Storage::without_map();
+        storage.add_node(Proving::As(kind));
+        let folder = Room::new("client");
+        let client = Client::start(settings(&storage, &folder)).await.unwrap();
+        client.sign_in(Arc::new(storage.person().clone()));
+
+        let why = NoLink::NoProof(NoProof::OtherKind(kind));
+        assert_eq!(
+            why.to_string(),
+            "the server at this address is no storage server"
+        );
+        assert_eq!(client.ping().await.unwrap_err(), NotDone::NoNode(why));
+        client.stop().await;
+        let state = storage.state();
+        assert_eq!((state.heard, state.asked.len()), (0, 0));
+        assert_eq!(storage.person().was_asked(), 0);
     }
 }
 

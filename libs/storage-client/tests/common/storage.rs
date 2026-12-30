@@ -23,7 +23,10 @@ use azlin_cluster_map::{
 };
 use azlin_content::{PackId, PackName};
 use azlin_contract::native::{RequestPrefix, Verb, REQUEST_PREFIX_BYTES};
-use azlin_mesh::{proof, SUITE};
+use azlin_mesh::{
+    proof::{self, Part},
+    NetworkKind, SUITE,
+};
 use azlin_regbase::{Challenge, ClientVersion, Exporter, Features, LeaderTime};
 use azlin_seams::{Epoch, Hash48, RestoreEpoch, SpaceId};
 use azlin_sync_node::HeadValue;
@@ -189,6 +192,8 @@ pub enum Proving {
     Honestly,
     /// With bytes that somebody recorded on another connection.
     With(Vec<u8>),
+    /// With its own keys, for this connection, as a server of a network of this kind.
+    As(NetworkKind),
     /// Honestly, after so long. Until then it listens and notes in [`State::early`] what comes.
     Late(Duration),
 }
@@ -401,6 +406,12 @@ async fn serve(node: Arc<Node>, incoming: Incoming) -> Option<()> {
     let own = match &node.proving {
         Proving::Honestly => proof::make_for_client(&node.keys, &exporter, &mut OsRng).ok()?,
         Proving::With(bytes) => bytes.clone(),
+        Proving::As(kind) => {
+            let (keys, name) = (&node.keys, proof::CLIENT_NETWORK);
+            let own = NodeId::of(&keys.verify_keys());
+            let part = Part::ForClient;
+            proof::make(keys, part, *kind, name, &own, &exporter, &mut OsRng).ok()?
+        }
         Proving::Late(wait) => {
             let came = tokio::time::timeout(*wait, first_sign_of(&connection)).await;
             let was_asked = node.person.was_asked() > 0;

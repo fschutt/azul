@@ -57,6 +57,9 @@ impl fmt::Display for NoLink {
             NoLink::OtherNode => {
                 out.write_str("another server answers at the address of the storage server")
             }
+            NoLink::NoProof(NoProof::OtherKind(_)) => {
+                out.write_str("the server at this address is no storage server")
+            }
             NoLink::NoProof(why) => write!(out, "the server at this address: {why}"),
             NoLink::Silent => out.write_str("the storage server did not answer in time"),
             NoLink::Full => out.write_str("the storage server takes no new connection now"),
