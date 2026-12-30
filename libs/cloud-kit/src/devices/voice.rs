@@ -13,8 +13,9 @@ use std::{
 };
 
 use azlin_client::{
-    enroll::OwnDevice, Account, Client, ClientVersion, HelloNeeds, Holder, Introduction, Lost,
-    NoCredential, NotDone, Renewal, Renewed,
+    enroll::{NoKeys, OwnDevice, WayBack},
+    Account, Client, ClientVersion, HelloNeeds, Holder, Introduction, Lost, NoCredential, NotDone,
+    Renewal, Renewed,
 };
 use azlin_creds::{OwnDevice as Seen, RefreshAnswerWire, RefreshRequest};
 use azlin_regbase::{DocumentKey, Exporter, HelloProof};
@@ -40,27 +41,45 @@ const MOST: u64 = 1024 * 1024;
 const OTHER_ASKS: Duration = Duration::from_secs(20);
 const LOOK_AGAIN: Duration = Duration::from_millis(100);
 
-/// The file with the credential. It is no secret: the credential names a key, and only that key makes it worth something.
-pub(super) struct Credential {
-    file: PathBuf,
-    locks: LockDir,
+/// Where the credential is between two questions.
+pub(super) enum Credential {
+    /// In a file that all programs of this computer share. It is no secret: the credential names a key, and only that key makes it worth
+    /// something.
+    InFile { file: PathBuf, locks: LockDir },
+    /// In the memory of this program and nowhere else. A computer that comes with the paper has it for ten minutes.
+    InMemory,
+}
+
+/// Held by the one program that asks.
+pub(super) enum Alone {
+    Locked {
+        _until_dropped: HeldLock,
+    },
+    /// No other program shares the credential.
+    Always,
 }
 
 impl Keep for Credential {
-    type Alone = HeldLock;
+    type Alone = Alone;
 
-    fn alone(&self) -> Result<HeldLock, NotAlone> {
-        self.locks.lock(ASKS, Duration::ZERO).map_err(|why| {
-            if why.is_busy() {
-                NotAlone::Taken
-            } else {
-                NotAlone::Fault(KeepFault::NotWritten)
-            }
-        })
+    fn alone(&self) -> Result<Alone, NotAlone> {
+        match self {
+            Credential::InMemory => Ok(Alone::Always),
+            Credential::InFile { locks, .. } => match locks.lock(ASKS, Duration::ZERO) {
+                Ok(held) => Ok(Alone::Locked {
+                    _until_dropped: held,
+                }),
+                Err(why) if why.is_busy() => Err(NotAlone::Taken),
+                Err(_no_right_or_no_disk) => Err(NotAlone::Fault(KeepFault::NotWritten)),
+            },
+        }
     }
 
     fn read(&self) -> Result<Stored, KeepFault> {
-        let file = match File::open(&self.file) {
+        let Credential::InFile { file, .. } = self else {
+            return Ok(Stored::Nothing);
+        };
+        let file = match File::open(file) {
             Ok(file) => file,
             Err(why) if why.kind() == ErrorKind::NotFound => return Ok(Stored::Nothing),
             Err(_no_right_or_no_disk) => return Err(KeepFault::NotRead),
@@ -71,12 +90,17 @@ impl Keep for Credential {
         Ok(Stored::Record(record))
     }
 
-    fn write(&self, _alone: &HeldLock, record: &[u8]) -> Result<(), KeepFault> {
-        write_atomic(&self.file, record, true).map_err(|_| KeepFault::NotWritten)
+    fn write(&self, _alone: &Alone, record: &[u8]) -> Result<(), KeepFault> {
+        match self {
+            Credential::InMemory => Ok(()),
+            Credential::InFile { file, .. } => {
+                write_atomic(file, record, true).map_err(|_| KeepFault::NotWritten)
+            }
+        }
     }
 }
 
-/// This computer, as the servers hear it.
+/// This computer, as the servers hear it: as a device of the account, or as somebody who has only the paper.
 pub(super) struct Voice {
     session: Session<Credential>,
     key: Arc<DocumentKey>,
@@ -94,23 +118,42 @@ impl Voice {
         version: ClientVersion,
     ) -> Result<Voice, Fault> {
         let key = own.signing_key()?;
-        let me = Me {
-            account,
-            who: Who::Device {
-                device: own.id(),
-                key: key.public().id(),
-            },
+        let who = Who::Device {
+            device: own.id(),
+            key: key.public().id(),
         };
-        let keep = Credential {
+        let keep = Credential::InFile {
             file: folder.credential(),
             locks: folder.locks(),
         };
-        Ok(Voice {
+        Ok(Voice::of(Me { account, who }, key, keep, version))
+    }
+
+    /// Whoever has the paper speaks with the key that comes out of its code. The servers let this key read the team log and add a computer, for
+    /// ten minutes, and do nothing else.
+    pub(super) fn by_paper(way: &WayBack, version: ClientVersion) -> Result<Voice, Fault> {
+        let key = DocumentKey::from_secret(&way.signing_key().secret()).map_err(NoKeys::from)?;
+        let who = Who::Recovering {
+            member: way.member(),
+            way: way.way(),
+            key: key.public().id(),
+        };
+        let account = way.account();
+        Ok(Voice::of(
+            Me { account, who },
+            key,
+            Credential::InMemory,
+            version,
+        ))
+    }
+
+    fn of(me: Me, key: DocumentKey, keep: Credential, version: ClientVersion) -> Voice {
+        Voice {
             session: Session::open(me, keep),
             key: Arc::new(key),
             version,
             seen: Mutex::new(Vec::new()),
-        })
+        }
     }
 
     /// The devices of the person with the day on which each was seen last. Empty until this program has got a credential itself.
