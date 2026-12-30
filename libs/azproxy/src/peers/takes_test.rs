@@ -844,6 +844,34 @@ fn put_certificate(store: &Store, chain: &[u8], key: &[u8]) {
     azdrive_cli::tools::perm::write_file(&site.bundle_file(), &crate::certs::join_bundle(chain, key), 0o600, true).unwrap();
 }
 
+/// The server `a`, which a stranger has taken over, names a certificate that ends in years, so it is asked first, and it lets the question wait for longer than a
+/// server may take in one look. The renewal that `c` has comes in the same look.
+#[test]
+fn a_slow_server_uses_up_its_own_time_and_not_that_of_the_next_one() {
+    let dir = TempDir::new("azproxy-takes");
+    let ([b, c], keys, owner) = staged(&dir, ["b", "c"]);
+    on_main(&[&b, &c], &keys, &owner, Mode::Staged);
+    let pki = crate::pki::make_with(&[HOST], (NOW - 86_400, NOW + 10 * 86_400), 1, 2);
+    put_certificate(&c, &pki.chain_pem, &pki.key_pem);
+    let shown = certificates(&c).sha256;
+    assert_eq!(certificates(&b).state, crate::certs::State::SelfSigned);
+    let each = Duration::from_millis(50);
+    let answers = |words: &str| match words {
+        "live" => Ok(format!("cert {HOST} 00 {}\n", NOW + 900 * 86_400).into_bytes()),
+        words if words.starts_with("certificate ") => {
+            std::thread::sleep(each * 2);
+            cut()
+        }
+        _ => Ok(Vec::new()),
+    };
+    let (slow, of_c) = (Bent::new(&answers, &no_file), Other::of(&c, &b));
+    let own = crate::control::proxy_fingerprint(&b).unwrap();
+    let lines = Takes { store: &b, limits: &Limits::default(), network: "main", own: &own, partners: &[&slow, &of_c], each }.look(NOW, &mut |_| ());
+    assert!(slow.asked().contains(&format!("certificate {HOST}")), "it was asked, and before c");
+    assert!(lines.iter().any(|line| line.contains("certificate") && line.ends_with("from c")), "{lines:?}");
+    assert_eq!(certificates(&b).sha256, shown);
+}
+
 /// The certificate goes from `a` to a server that has none, and the renewed one after it.
 #[test]
 fn a_certificate_and_its_renewal_reach_the_other_servers() {
