@@ -45,6 +45,7 @@ pub mod devices;
 pub mod entries;
 pub mod grow;
 pub mod home;
+pub mod joining;
 pub mod keys;
 pub mod kills;
 pub mod nodes;

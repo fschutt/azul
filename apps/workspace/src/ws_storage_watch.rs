@@ -39,7 +39,8 @@ fn notice(storage: &str, news: &News<NodeAt>) -> Outgoing {
         News::Silent(at, Miss::NoAnswer) => of_server(at, "azworkspace-node-silent-title", "azworkspace-node-silent-body"),
         News::Silent(at, Miss::NoProof) => of_server(at, "azworkspace-node-no-proof-title", "azworkspace-node-no-proof-body"),
         News::Back(at) => of_server(at, "azworkspace-node-back-title", "azworkspace-node-back-body"),
-        News::NobodyAnswers => of_all("azworkspace-node-none-title", "azworkspace-node-none-body"),
+        News::NobodyAnswers(Miss::NoAnswer) => of_all("azworkspace-node-none-title", "azworkspace-node-none-body"),
+        News::NobodyAnswers(Miss::NoProof) => of_all("azworkspace-node-nobody-proves-title", "azworkspace-node-nobody-proves-body"),
         News::SomebodyAnswers => of_all("azworkspace-node-again-title", "azworkspace-node-again-body"),
     }
 }
@@ -53,7 +54,13 @@ pub(crate) fn lines(boards: &Boards) -> Vec<Line> {
 fn lines_of(storage: &str, standing: &Standing) -> Vec<Line> {
     let line = |id, level, words| Line { id, level, source: storage.to_string(), words, fix: None, place: Place::Alerts };
     match &standing.verdict {
-        Verdict::NobodyAnswers => vec![line(storage_id(storage), Level::Fail, Words::new("azworkspace-node-none"))],
+        Verdict::NobodyAnswers(miss) => {
+            let key = match miss {
+                Miss::NoAnswer => "azworkspace-node-none",
+                Miss::NoProof => "azworkspace-node-nobody-proves",
+            };
+            vec![line(storage_id(storage), Level::Fail, Words::new(key))]
+        }
         // The others hold copies of what lies on a silent server, so the storage still works.
         Verdict::Silent(silent) => {
             let of_server = |(id, miss): &(NodeId, Miss)| {
@@ -67,8 +74,9 @@ fn lines_of(storage: &str, standing: &Standing) -> Vec<Line> {
             };
             silent.iter().filter_map(of_server).collect()
         }
-        // Without a network the window knows as little about the servers as before its first question.
-        Verdict::NoNetwork | Verdict::NotYet | Verdict::AllAnswer => Vec::new(),
+        // Without a network the window knows as little about the servers as before its first question. A server that this
+        // network does not reach is no fault as long as the others answer.
+        Verdict::NoNetwork | Verdict::NotYet | Verdict::NotAllAsked(_) | Verdict::AllAnswer => Vec::new(),
     }
 }
 
