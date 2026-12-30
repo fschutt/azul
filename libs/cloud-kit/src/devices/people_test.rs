@@ -3,7 +3,7 @@
 use azlin_client::enroll::{Invitation, NewPerson};
 use azlin_regbase::Place;
 use azlin_seams::{AccountId, ChainSeq, DeviceId, RestoreEpoch};
-use azlin_teamlog::{Actor, InviteSecret};
+use azlin_teamlog::{Actor, InviteSecret, Which, Wipe};
 
 use super::*;
 
@@ -132,16 +132,20 @@ fn an_order_that_waits_stands_beside_the_person_whom_it_is_about() {
         waits(role, day),
         waits(Op::MemberSuspend { member: CAROL }, day),
         waits(
-            Op::DeviceRevoke {
-                device: DeviceId::from_bytes([4; 16]),
-                wipe: azlin_teamlog::Wipe::Keep,
+            Op::DeviceRemove {
+                which: Which::One {
+                    device: DeviceId::from_bytes([4; 16]),
+                },
+                wipe: Wipe::Keep,
             },
             day,
         ),
     ];
     let of = |whom: MemberId| {
         let found = later(all.iter(), &whom).into_iter();
-        found.map(|later| (later.is, later.from)).collect::<Vec<_>>()
+        found
+            .map(|later| (later.is, later.from))
+            .collect::<Vec<_>>()
     };
     let bobs = [(LaterIs::Role(Role::Admin), day), (LaterIs::Out, next_day)];
     assert_eq!(of(BOB), bobs, "the earliest first");
