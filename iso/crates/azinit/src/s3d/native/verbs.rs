@@ -1,7 +1,8 @@
 //! The questions of `azlin/1` and what the node does for each. This part knows who is asking and what he may do;
 //! it knows no socket (`door.rs`).
 //!
-//! Each verb is a function that ends in an answer or in a [`Refused`], and one function sends either of them.
+//! Each verb is a function that ends in an answer or in a [`Refused`], and one function sends either of them. It gets
+//! an [`super::allowed::Allowed`] with the right that the question needs; there it says how a new one is written.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -12,15 +13,17 @@ use azlin_wire::question::Question;
 use azlin_wire::verbs::Hello;
 use futures::StreamExt;
 
+use super::allowed::Free;
 use super::answer::Refused;
 use super::between::{After, Behind, Body, Link, Out};
 use super::counts::Counts;
 use super::credential::Judge;
 use super::limit::in_time;
-use super::reply::tell;
+use super::reply::{tell, Reply};
 use super::session::{Guest, Who};
 use super::store::Store;
 use super::uploads::{Keep, Uploads};
+use super::{heads, objects, packs};
 use crate::s3d::placed::BodyWritten;
 
 /// The numbers that the verbs go by.
@@ -68,7 +71,8 @@ impl<S: Store> Clone for Verbs<S> {
 
 /// What all questions share.
 pub(super) struct Inner<S: Store> {
-    pub(super) store: Arc<S>,
+    /// What needs no right. The rest of the store hangs on [`super::allowed::Allowed`].
+    pub(super) free: Free<S>,
     pub(super) judge: Judge,
     pub(super) devices: Counts<Who>,
     pub(super) uploads: Uploads,
@@ -79,7 +83,7 @@ impl<S: Store> Verbs<S> {
     #[must_use]
     pub fn new(store: S, judge: Judge, rules: Rules) -> Verbs<S> {
         let inner = Inner {
-            store: Arc::new(store),
+            free: Free::new(store),
             judge,
             devices: Counts::new(rules.connections_per_device),
             uploads: Uploads::new(rules.uploads_per_device, rules.keep),
@@ -118,7 +122,7 @@ impl<S: Store> Inner<S> {
         }
         log::info!(target: "azlin::native", "azlin/1: {} uploads without a commit are given up", left.len());
         let all = futures::stream::iter(&left);
-        all.for_each_concurrent(16, |written| self.store.forget(written))
+        all.for_each_concurrent(16, |written| self.free.forget(written))
             .await;
     }
 
@@ -131,7 +135,7 @@ impl<S: Store> Inner<S> {
     ) -> After {
         let said = self.hello(guest, ask, body).await;
         let done = said.is_ok();
-        let status = tell(&*self.store, said, out).await;
+        let status = tell(&self.free, said, out).await;
         match (guest.session(), status) {
             // the credential that was refused was a new one, and the old one still holds
             (Some(_), Ok(_)) if done => After::Known,
@@ -145,40 +149,40 @@ impl<S: Store> Inner<S> {
     }
 }
 
-impl<S: Store> Behind for Verbs<S> {
-    type Guest = Guest;
-
-    fn enter(&self, link: Link) -> Guest {
-        Guest::new(link)
-    }
-
-    async fn answer(
-        &self,
+impl<S: Store> Inner<S> {
+    /// What comes of a question. For each one that needs a right, [`Inner::enter`] comes before its handler, and the
+    /// handler gets what `enter` made.
+    async fn said(
+        self: &Arc<Self>,
         guest: &Guest,
         question: Question,
         body: &mut impl Body,
-        out: &mut impl Out,
-    ) -> After {
-        let inner = &self.inner;
-        let limit = inner.rules.answer;
-        let said = match question {
-            Question::Hello(ask) => return inner.hello_and_after(guest, ask, body, out).await,
-            Question::Ping(_) => inner.ping(),
-            Question::MapGet(ask) => inner.map_get(guest, ask),
-            Question::PackPut(ask) => inner.pack_put(guest, ask, body).await,
-            Question::PackCommit(ask) => inner.pack_commit(guest, ask).await,
+    ) -> Result<Reply<S>, Refused> {
+        match question {
+            // it changes the connection, so it is answered before this
+            Question::Hello(_) => Err(Refused::SecondCaller),
+            Question::Ping(_) => self.ping(),
+            Question::MapGet(ask) => self.map_get(guest, ask),
+            Question::PackPut(ask) => {
+                packs::pack_put(self.enter(guest, &ask).await?, ask, body).await
+            }
+            Question::PackCommit(ask) => {
+                packs::pack_commit(self.enter(guest, &ask).await?, ask).await
+            }
             Question::ObjectGet(ask) => {
-                in_time(limit, Refused::TooFew, inner.object_get(guest, ask)).await
+                objects::object_get(self.enter(guest, &ask).await?, ask).await
             }
-            Question::ObjectDelete(ask) => inner.object_delete(guest, ask, body).await,
-            Question::PackCancel(ask) => inner.pack_cancel(guest, ask).await,
+            Question::ObjectDelete(ask) => {
+                objects::object_delete(self.enter(guest, &ask).await?, body).await
+            }
+            Question::PackCancel(ask) => packs::pack_cancel(self.enter(guest, &ask).await?).await,
             Question::ObjectList(ask) => {
-                in_time(limit, Refused::TooFew, inner.object_list(guest, ask)).await
+                objects::object_list(self.enter(guest, &ask).await?, ask).await
             }
-            Question::HeadGet(ask) => {
-                in_time(limit, Refused::TooFew, inner.head_get(guest, ask)).await
+            Question::HeadGet(ask) => heads::head_get(self.enter(guest, &ask).await?, ask).await,
+            Question::HeadSet(ask) => {
+                heads::head_set(self.enter(guest, &ask).await?, ask, body).await
             }
-            Question::HeadSet(ask) => inner.head_set(guest, ask, body).await,
             // they need the registry of the accounts, the logs of the spaces, or the shards one by one
             Question::PriceList(_)
             | Question::SessionRefresh(_)
@@ -226,9 +230,36 @@ impl<S: Store> Behind for Verbs<S> {
             | Question::ReplicateStream(_)
             | Question::ReplicaStatus(_)
             | Question::SpacePromote(_) => Err(Refused::NotBuilt),
+        }
+    }
+}
+
+impl<S: Store> Behind for Verbs<S> {
+    type Guest = Guest;
+
+    fn enter(&self, link: Link) -> Guest {
+        Guest::new(link)
+    }
+
+    async fn answer(
+        &self,
+        guest: &Guest,
+        question: Question,
+        body: &mut impl Body,
+        out: &mut impl Out,
+    ) -> After {
+        let inner = &self.inner;
+        let said = match question {
+            Question::Hello(ask) => return inner.hello_and_after(guest, ask, body, out).await,
+            question if question.verb().only_reads() => {
+                let work = inner.said(guest, question, body);
+                in_time(inner.rules.answer, Refused::TooFew, work).await
+            }
+            // a question that writes knows itself from when on something may have been done
+            question => inner.said(guest, question, body).await,
         };
         // that the client left changes nothing for the others on this connection
-        let _ = tell(&*inner.store, said, out).await;
+        let _ = tell(&inner.free, said, out).await;
         After::Same
     }
 }
