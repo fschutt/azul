@@ -264,19 +264,24 @@ fn a_code_does_not_help_against_a_removal_or_a_lock() {
         ),
         (
             "a locked account",
-            |fx| edit_account(fx, |row| row.state = AccountState::Locked),
+            |fx| {
+                owner_becomes(fx, AccountRole::Member);
+                edit_account(fx, |row| row.state = AccountState::Locked);
+            },
             RefreshRefusal::AccountLocked,
         ),
         (
             "a ban whose grace is over",
-            |fx| edit_account(fx, |row| row.ban_until = Some(day(2))),
+            |fx| {
+                owner_becomes(fx, AccountRole::Member);
+                edit_account(fx, |row| row.ban_until = Some(day(2)));
+            },
             RefreshRefusal::AccountBanned { until: day(2) },
         ),
         (
             "an old client",
             |fx| {
-                let id = fx.owner;
-                edit_member(fx, id, |row| row.role = AccountRole::Member);
+                owner_becomes(fx, AccountRole::Member);
                 let min = ClientVersion::new(2, 0, 0);
                 edit_account(fx, |row| row.min_client = Some(min));
             },
@@ -296,6 +301,23 @@ fn a_code_does_not_help_against_a_removal_or_a_lock() {
 fn owner_is(fx: &mut Fixture, state: MemberState) {
     let id = fx.owner;
     edit_member(fx, id, |row| row.state = state);
+}
+
+fn owner_becomes(fx: &mut Fixture, role: AccountRole) {
+    let id = fx.owner;
+    edit_member(fx, id, |row| row.role = role);
+}
+
+/// A thief has deleted Emil's archived account with Emil's laptop. Emil has only his paper, and with it he stops the deletion.
+#[test]
+fn the_paper_of_an_owner_opens_an_archived_account_to_stop_its_deletion() {
+    let (mut fx, key) = with_paper();
+    edit_account(&mut fx, |row| row.state = AccountState::Archived);
+    let grant = with_code(&fx, &key);
+    let grant = grant_of(&grant);
+    assert_eq!(grant.access, DriveAccess::Closed);
+    assert_eq!(grant.facts.reaches, Reaches::Recovering);
+    assert_eq!(grant.facts.expires_at, stamp(NOW + 600));
 }
 
 /// Whoever has only his paper cannot sign in at the company on this device. His next device will have to.

@@ -169,10 +169,11 @@ impl Requests {
         &self.dir
     }
 
-    /// The file of a request, of a decision (`accept`, `refuse`, `ask`) or of the answer (`result`).
+    /// The file of a request, of a decision (`accept`, `refuse`, `ask`) or of the answer (`result`). The handle goes
+    /// through [`handle_of`], so `../../notes` is `notes` in this folder.
     #[must_use]
     pub fn file(&self, handle: &str, ending: &str) -> PathBuf {
-        self.dir.join(format!("{handle}.{ending}"))
+        self.dir.join(format!("{}.{ending}", handle_of(handle)))
     }
 
     /// The open requests at `now` (seconds since 1970), at most [`MAX_REQUESTS`], the one that ends first first. A file that is too
@@ -210,14 +211,19 @@ impl Requests {
     ///
     /// # Errors
     ///
-    /// For a verb that is not one of [`VERBS`], and when the file cannot be written.
+    /// For a verb that is not one of [`VERBS`], when the answer of before cannot be taken away, and when the file cannot be written.
     pub fn write_decision(&self, handle: &str, verb: &str, from: &str, code: &str) -> Result<(), String> {
         if !VERBS.contains(&verb) {
             return Err(format!("no decision called {verb:?}"));
         }
-        let handle = handle_of(handle);
-        let _ = fs::remove_file(self.file(&handle, "result"));
-        write_private(&self.file(&handle, verb), format!("{from}\n{}", digits_of(code)).as_bytes())
+        let before = self.file(handle, "result");
+        match fs::remove_file(&before) {
+            Ok(()) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            // it would be read as the answer to this decision
+            Err(e) => return Err(format!("the answer of before is still there: {}: {e}", before.display())),
+        }
+        write_private(&self.file(handle, verb), format!("{from}\n{}", digits_of(code)).as_bytes())
     }
 
     /// The decision that waits for the request `handle`, taken away: the verb, who decided, the digits of the code.

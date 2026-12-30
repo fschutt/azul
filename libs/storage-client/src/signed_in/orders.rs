@@ -1,4 +1,4 @@
-//! The orders about a space that give nobody a right: an order that waits is stopped, newcomers read what is older or do
+//! The orders about a space that go out without a key: an order that waits is stopped, newcomers read what is older or do
 //! not, old versions stay for so long, a file request ends, and a key gets the end of a log that it left out.
 //!
 //! Each of them is one signed entry in the member list of the space. The function reads the entry here first, by the rules
@@ -20,12 +20,15 @@
 //! 2. Whatever came back, the member list is read again. [`SpaceOrder::place`] fits it when the entry is in it. When
 //!    another entry stands there, somebody was faster, and the order is made once more behind his.
 //!
-//! Who gets into a space and who goes out of it are orders as well. They come with keys, and they have a place of their own.
+//! Who gets into a space and who goes out of it are orders as well. They come with keys, and they have a place of their own
+//! ([`RightChange`](super::RightChange)). For a space that has lost its last manager there is
+//! [`names_manager`](super::names_manager), and in a company two people sign that.
 
 use azlin_regbase::{PasskeyId, PasskeyProof, Place, RecordPlace, RequestId};
 use azlin_seams::{Entropy, Epoch, Hash48, SpaceId, Stamp};
 use azlin_spaces::{
-    entry_hash, takes, EntryText, HistoryMode, Keep, LogName, SpaceOp, SpaceRefusal, Takes,
+    entry_hash, takes, Authority, EntryText, HistoryMode, Keep, LogName, SpaceOp, SpaceRefusal,
+    Takes,
 };
 use azlin_wire::{
     values::{List, Setting},
@@ -88,6 +91,8 @@ pub struct SpaceOrder<Q> {
     change: SpaceChange,
     place: Place,
     counts: Counts,
+    /// What let this person give the order.
+    pub(super) authority: Authority,
 }
 
 impl<Q: Clone> SpaceOrder<Q> {
@@ -223,7 +228,7 @@ pub fn keep(lists: &JustRead<'_>, keep: Keep, ent: &mut dyn Entropy) -> Result<K
     }
 }
 
-/// An order that is signed by this device and that the servers take only with a passkey of the person.
+/// An order that is signed by this device and that waits for a passkey of the person.
 #[derive(Clone, Debug)]
 pub struct PasskeyAsked<Q> {
     draft: Draft<Q>,
@@ -292,14 +297,14 @@ impl<Q> PasskeyAsked<Q> {
 
 /// An order that this device has signed. Nobody has judged it yet.
 #[derive(Clone, Debug)]
-struct Draft<Q> {
-    ask: Q,
-    text: EntryText,
-    entry: SpaceEntry,
+pub(super) struct Draft<Q> {
+    pub(super) ask: Q,
+    pub(super) text: EntryText,
+    pub(super) entry: SpaceEntry,
 }
 
 impl<Q> Draft<Q> {
-    fn sign(
+    pub(super) fn sign(
         lists: &JustRead<'_>,
         ask: Q,
         op: SpaceOp,
@@ -310,23 +315,31 @@ impl<Q> Draft<Q> {
         Ok(Draft { ask, text, entry })
     }
 
-    fn judged(self, lists: &JustRead<'_>) -> Result<SpaceOrder<Q>, NoOrder> {
+    pub(super) fn judged(self, lists: &JustRead<'_>) -> Result<SpaceOrder<Q>, NoOrder> {
         let after = with(lists, &self.text, &self.entry)?;
         let place = after.place().ok_or(NoNewKey::ListsShort)?;
         let mut waiting = after.state().waiting();
         let own = waiting.find(|waiting| waiting.place.seq == place.seq);
+        let entry = after.state().chain().get(place.seq);
+        let authority = entry.ok_or(NoNewKey::ListsShort)?.authority();
         Ok(SpaceOrder {
             ask: self.ask,
-            change: SpaceChange {
-                entry: self.entry,
-                keys: List::new(Vec::new()).ok_or(NoNewKey::TooLong)?,
-                ends: Setting::Unset,
-                guests: Setting::Unset,
-            },
+            change: alone(self.entry)?,
             place,
             counts: own.map_or(Counts::AtOnce, |own| Counts::From(own.counts_from)),
+            authority,
         })
     }
+}
+
+/// The message with this entry and no key.
+pub(super) fn alone(entry: SpaceEntry) -> Result<SpaceChange, NoNewKey> {
+    Ok(SpaceChange {
+        entry,
+        keys: List::new(Vec::new()).ok_or(NoNewKey::TooLong)?,
+        ends: Setting::Unset,
+        guests: Setting::Unset,
+    })
 }
 
 fn space_of(lists: &JustRead<'_>) -> SpaceId {

@@ -1,6 +1,6 @@
 use azlin_creds::CredentialClaims;
 use azlin_regbase::{
-    verify_key_proof, DeviceId, KeyEpoch, LeaderTime, ProofKeys, RefusalWord, SmallText, Way,
+    verify_key_proof, DeviceId, KeyEpoch, LeaderTime, ProofKeys, RefusalWord, Way,
 };
 use azlin_seams::RestoreEpoch;
 
@@ -69,11 +69,7 @@ fn shows(after: u64) -> Arc<[u8]> {
 }
 
 fn is_renewed(saved: Saved) -> Answered {
-    Answered::Renewed {
-        notices: Vec::new(),
-        own: own(),
-        saved,
-    }
+    Answered::Renewed { own: own(), saved }
 }
 
 // ---- an answer is lost ----
@@ -459,7 +455,7 @@ fn list_from(number: u32) -> List {
 }
 
 fn sent(claims: CredentialClaims) -> RefreshAnswerWire {
-    RefreshAnswerWire::granted(signed(claims), Vec::new(), own())
+    RefreshAnswerWire::granted(signed(claims), None, own())
 }
 
 /// Somebody has taken over one server. It makes up a credential for the laptop, from a time or a restore that
@@ -567,18 +563,54 @@ fn a_copied_key_is_said_and_locks_nobody_out() {
     let (session, _) = device();
     let mut own = own();
     own[0].twice_on = Some(own[0].last_seen);
-    let notices = vec![SmallText::new("period_ends_soon").unwrap()];
-    let new = credential(claims(HOUR));
-    let answer = RefreshAnswerWire::granted(new, notices.clone(), own.clone());
+    let answer = RefreshAnswerWire::granted(credential(claims(HOUR)), None, own.clone());
     let answered = gets(&session, answer, at(1)).unwrap();
     let saved = Saved::Yes;
-    let expected = Answered::Renewed {
-        notices,
-        own,
-        saved,
-    };
+    let expected = Answered::Renewed { own, saved };
     assert_eq!(answered, expected);
     assert_eq!(session.show(at(1)), Show::This(shows(HOUR)));
+}
+
+/// A new credential, and with it the word that the paid time of the account ends.
+fn ends_soon(claims: CredentialClaims) -> (RefreshAnswerWire, AccountNotice) {
+    let notice = AccountNotice::EndsSoon {
+        ends_on: own()[0].last_seen,
+    };
+    let answer = RefreshAnswerWire::granted(credential(claims), Some(notice), own());
+    (answer, notice)
+}
+
+/// The mail program gets the next credential, and the servers say that the paid time ends. AzDrive is started an hour later
+/// and asks nobody, because the credential is good. It says the same. Then somebody has paid, and the line goes away.
+#[test]
+fn every_program_of_the_device_says_that_the_paid_time_ends() {
+    let (mail, shelf) = device();
+    assert_eq!(mail.notice(), None);
+    let (answer, notice) = ends_soon(claims(HOUR));
+    assert_eq!(gets(&mail, answer, at(1)), Ok(is_renewed(Saved::Yes)));
+    assert_eq!(mail.notice(), Some(notice));
+
+    let drive = Session::open(laptop(), shelf.clone());
+    assert_eq!(drive.show(at(HOUR)), Show::This(shows(HOUR)));
+    assert_eq!(drive.notice(), Some(notice));
+
+    let paid = gets(&drive, granted(claims(2 * HOUR)), at(HOUR));
+    assert_eq!(paid, Ok(is_renewed(Saved::Yes)));
+    assert_eq!(drive.notice(), None);
+    assert_eq!(mail.begin().err(), Some(NotNow::Renewed));
+    assert_eq!(mail.notice(), None);
+    assert_eq!(Session::open(laptop(), shelf).notice(), None);
+}
+
+/// A server gives an old credential out once more. The device does not take it, and what stood beside it counts as little.
+#[test]
+fn an_answer_that_is_not_taken_says_nothing_about_the_account() {
+    let (session, _) = device();
+    let said = gets(&session, granted(claims(2 * HOUR)), at(1));
+    assert_eq!(said, Ok(is_renewed(Saved::Yes)));
+    let (old, _) = ends_soon(claims(HOUR));
+    assert_eq!(gets(&session, old, at(2)), Err(NotTaken::Older));
+    assert_eq!(session.notice(), None);
 }
 
 // ---- when to ask ----

@@ -4,16 +4,17 @@ mod common;
 
 use std::sync::Arc;
 
-use azlin_chain::{LogRecordEnd, Signed, SignedEnds};
+use azlin_chain::{LogRecordEnd, Signed, SignedEnds, TeamHead};
 use azlin_client::{
     Claimed, Client, Handed, LeftNote, Lost, NoWord, NotDone, OlderHeads, Prices, SpaceEnds,
-    WrapsLeft,
+    Teller, WrapsLeft,
 };
 use azlin_cluster_map::prices::SignedPrices;
 use azlin_content::{pack::pack_name, PackId, PackName};
 use azlin_contract::native::Verb;
 use azlin_regbase::{LeaderTime, LogName, MemberId, RecordNumber, RecordPlace};
 use azlin_seams::{ChainSeq, Epoch, Hash48, KeyId, RestoreEpoch, SpaceId, Span};
+use azlin_spaces::TableName;
 use azlin_sync_node::{HoldOn, LockKind, Order};
 use azlin_wire::{
     body::Body,
@@ -35,16 +36,16 @@ use azlin_wire::{
         NewWraps, ObjectHealth, ObjectVerifyAnswer, ObjectVerifyBody, Ordered, Outcomes, PastHead,
         Pieces, PriceListAnswer, PriceTable, PushRegister, PushRegisterAnswer, Reach,
         RequestUpload, RequestUploadAnswer, Rest, RestoreAsOf, RestoreAsOfAnswer, RestoreOf,
-        RestoreSigned, Restored, RestoredRow, Restoring, SignUp, SignedRestore, SpaceKeyGetAnswer,
-        Survived, TeamChange, TeamEntry, TeamLogAppend, WrapAdded, WrapKind, WrappedKey,
-        WrappedKeys, WrapsAdded, Writer,
+        RestoreSigned, Restored, RestoredRow, Restoring, RightProof, SignUp, SignedRestore,
+        SpaceKeyGetAnswer, Survived, TeamChange, TeamEntry, TeamLogAppend, WrapAdded, WrapKind,
+        WrappedKey, WrappedKeys, WrapsAdded, Writer,
     },
 };
 use azul_testroom::Room;
 use bytes::Bytes;
 use common::{
     device::{settings, Device, Shared},
-    group::{later, NOW},
+    group::{earlier, first_entry, later, Group, NOW},
     person::{ACCOUNT, DEVICE},
     storage::{Fate, Storage},
     OTHER_SPACE, SPACE,
@@ -314,6 +315,49 @@ async fn what_is_no_list_of_keys_has_a_call_of_its_own() {
     app.hears(Verb::SpaceKeyGet, [says]);
     let told = shown(app.client.missing_keys(of, key).await);
     assert_eq!(told, Ok(vec![bob]));
+    app.client.stop().await;
+}
+
+/// Bob wants to send his invoice to a request of another department, and asks who made it. One server sends bytes that are no proof, so the next one is
+/// asked. Its proof can be read and does not show it. That is found out only by the check, which says that it doubts the answer, and the next question goes
+/// to another server.
+#[tokio::test(flavor = "multi_thread")]
+async fn who_made_a_request_is_asked_at_another_server() {
+    let app = App::beside(3).await;
+    let group = Arc::clone(&app.storage.state().group);
+    let entry = TeamEntry {
+        entry: TeamEntryBytes::new(vec![1, 2]).unwrap(),
+        signatures: Signatures::new(vec![3]).unwrap(),
+        cosigners: List::new(Vec::new()).unwrap(),
+        passkeys: List::new(Vec::new()).unwrap(),
+        names: Setting::Unset,
+    };
+    let shown = RightProof {
+        team: List::new(vec![entry]).unwrap(),
+        space: List::new(Vec::new()).unwrap(),
+        team_head: group.sign(TeamHead {
+            account: ACCOUNT,
+            place: first_entry(),
+            state: Hash48::from_bytes([7; 48]),
+            signed: NOW,
+        }),
+        space_head: Setting::Unset,
+        certificate: group.certificate(),
+    };
+    let rest = Rest::End;
+    let proof = || Fate::says_with(SpaceKeyGetAnswer { rest }, &shown.write().unwrap());
+    let rubbish = Fate::says_with(SpaceKeyGetAnswer { rest }, b"no proof");
+    app.hears(Verb::SpaceKeyGet, [rubbish, proof(), proof()]);
+    let request = RequestId::from_bytes([6; 16]);
+    let mut teller = Teller::default();
+    for _ in 0..2 {
+        let ask = app.client.who_made_request_by(SPACE, request, &mut teller);
+        assert_eq!(ask.await.unwrap().to_show(), &shown);
+        teller.doubt();
+    }
+    let mut asked = app.asked(Verb::SpaceKeyGet);
+    asked.sort_unstable();
+    assert_eq!(asked, [0, 1, 2]);
     app.client.stop().await;
 }
 
@@ -710,6 +754,46 @@ async fn the_ends_of_another_space_are_not_those_of_this_one() {
     app.client.stop().await;
 }
 
+/// The group that signs gets a new key every 30 days. In March a device reads messages from before the key of January, and it cannot check the signature
+/// under the table of that time any more. The entry of the key names the table. So the right one counts, and a server that shows another one is left.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_ends_of_a_key_from_january_are_read_in_march() {
+    let app = App::beside(2).await;
+    let in_january = Group::default();
+    let table = |last| -> Signed<SignedEnds> {
+        let end = LogRecordEnd {
+            log: LogName::from_bytes([7; 16]),
+            end: record(last),
+        };
+        in_january.sign(SignedEnds {
+            account: ACCOUNT,
+            space: SPACE,
+            at: earlier(Span::days(60)),
+            ends: vec![end],
+        })
+    };
+    let says = |ends: &Signed<SignedEnds>| {
+        let page = LogPage::Ends;
+        Fate::says_with(LogGetAnswer { page }, &ends.write().unwrap())
+    };
+    let (ours, shorter) = (table(4), table(3));
+    let named = TableName::of(&ours.write().unwrap());
+    let key = Epoch::new(2).unwrap();
+    app.hears(Verb::LogGet, [says(&shorter), says(&ours)]);
+    let told = app.client.log_ends_of_key(SPACE, key, &named).await;
+    assert_eq!(told, Ok(Some(ours)));
+    let asked = app.asked(Verb::LogGet);
+    assert_ne!(asked[0], asked[1]);
+
+    let page = LogPage::NoEnds;
+    let hidden = Fate::says(LogGetAnswer { page });
+    let shorter = (0..9).map(|_| says(&shorter));
+    app.hears(Verb::LogGet, [hidden].into_iter().chain(shorter));
+    let told = app.client.log_ends_of_key(SPACE, key, &named).await;
+    assert_eq!(told, Ok(None));
+    app.client.stop().await;
+}
+
 /// The log of orders has its own calls. An order that somebody hands in as a message stays on this device.
 #[tokio::test(flavor = "multi_thread")]
 async fn an_order_is_no_message() {
@@ -740,8 +824,20 @@ async fn a_file_in_a_request_is_stored_only_with_receipts() {
     let pieces = Pieces::Home { may_lose };
     let receipts = List::new(Vec::new()).unwrap();
     let nobody = DropReceipts { receipts }.write().unwrap();
-    let cases: [(Dropped, &[u8], Handed); 4] = [
+    let cases: [(Dropped, &[u8], Handed); 6] = [
         (Dropped::Now { pieces }, &nobody[..], Handed::TooFew),
+        // In a storage with one server this is a file that lies there. The server names nobody, because the sender has only the address.
+        (
+            Dropped::Already {
+                pieces: Pieces::Home {
+                    may_lose: MayLose::NoServer,
+                },
+            },
+            &nobody[..],
+            Handed::TooFew,
+        ),
+        // A device has filed it, and no server has anything to sign for.
+        (Dropped::TakenOut, b"", Handed::TakenOut),
         (Dropped::Already { pieces }, b"receipts", Handed::TooFew),
         (Dropped::IdTaken, b"", Handed::IdTaken),
         (Dropped::OtherSender, b"", Handed::OtherSender),

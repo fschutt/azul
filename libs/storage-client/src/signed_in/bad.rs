@@ -1,8 +1,11 @@
 //! Why a list that came from a server is not taken.
 
+use std::collections::BTreeSet;
+
+use azlin_guest_proof::NoProof;
 use azlin_regbase::Place;
-use azlin_seams::{ChainSeq, RestoreEpoch, SpaceId, Stamp};
-use azlin_spaces::SpaceRefusal;
+use azlin_seams::{AccountId, ChainSeq, RestoreEpoch, SpaceId, Stamp};
+use azlin_spaces::{SpaceRefusal, ToAsk};
 use azlin_teamlog::Refusal;
 
 /// Which list.
@@ -20,10 +23,6 @@ pub enum WhyNot {
     /// Its bytes are no entry, or they stand at another place than the server says.
     #[error("it is no entry of this list")]
     NoEntry,
-    /// A head is signed after the entries that it covers. Whoever puts an entry into next week wants an order that waits
-    /// to count today.
-    #[error("it is said to have come at {} (seconds since 1970), and the head of the list was signed at {}", .stamp.as_secs(), .head.as_secs())]
-    AfterHead { stamp: Stamp, head: Stamp },
     #[error(transparent)]
     Team(#[from] Refusal),
     #[error(transparent)]
@@ -58,6 +57,13 @@ pub enum BadList {
     /// the servers wants a wait to be over that is not.
     #[error("the signed head is from {} (seconds since 1970), and it is {} now", .signed.as_secs(), .now.as_secs())]
     HeadAhead { signed: Stamp, now: Stamp },
+    /// The entries give another team than the one that the metadata group has signed. Nobody signs the time of an entry, so
+    /// this is where a false one is found. Example: somebody has broken into one server. It shows the entry that takes
+    /// Bob's laptop out, and writes last week beside it. The signed team says today.
+    #[error(
+        "the entries up to number {at} give another team than the one that the servers have signed"
+    )]
+    AnotherTeam { at: ChainSeq },
     /// The newest signed head that a server has is an old one. An answer can be held up on its way, or somebody shows the
     /// list of last night, in which the stolen phone still counts. Nobody can say which.
     #[error("the newest signed head that the server gives is from {} (seconds since 1970), and it is {} now: it may keep entries back", .signed.as_secs(), .now.as_secs())]
@@ -70,6 +76,25 @@ pub enum BadList {
     /// company. That says nothing bad about anybody.
     #[error("entry {at} of the list names something that this device has not read yet")]
     NotReadSoFar { at: ChainSeq },
+    /// An entry goes by the team of another account, whose log this device may not read. Somebody has to ask the servers about
+    /// these people first. The entries before it are taken, and the rest is given to the list once more afterwards. Whoever
+    /// reads with [`read_space`](super::read_space) never sees this.
+    #[error("entry {at} of the list goes by the team of another account, and nobody has asked about it yet")]
+    AskFirst {
+        at: ChainSeq,
+        who: BTreeSet<ToAsk>,
+        /// What it is when the servers say no more about them. Example: an entry names Anna's own laptop, and the
+        /// signature is not from it. A guest could have a device with the same number, so somebody asks. When no guest
+        /// has one, it is an alarm.
+        otherwise: Box<BadList>,
+    },
+    /// What a server has shown of the team of another account cannot come from an honest one. Example: a device that no
+    /// entry of that team has brought in.
+    #[error("what the server shows of the team of {account} does not hold: {why}")]
+    NoProof {
+        account: AccountId,
+        why: Box<NoProof>,
+    },
 }
 
 impl BadList {
@@ -81,10 +106,13 @@ impl BadList {
             | BadList::TwoHistories { .. }
             | BadList::LeavesOut { .. }
             | BadList::Entry { .. }
-            | BadList::HeadAhead { .. } => true,
-            BadList::HeadOld { .. } | BadList::SetBack { .. } | BadList::NotReadSoFar { .. } => {
-                false
-            }
+            | BadList::HeadAhead { .. }
+            | BadList::AnotherTeam { .. }
+            | BadList::NoProof { .. } => true,
+            BadList::HeadOld { .. }
+            | BadList::SetBack { .. }
+            | BadList::NotReadSoFar { .. }
+            | BadList::AskFirst { .. } => false,
         }
     }
 }

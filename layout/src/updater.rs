@@ -1724,6 +1724,51 @@ const OCI_MANIFEST_ACCEPT: &str = "application/vnd.oci.image.manifest.v1+json, \
                                    application/vnd.docker.distribution.manifest.v2+json, \
                                    application/vnd.oci.image.index.v1+json";
 
+/// Whether the address a registry names for its sign-in may be asked: `https`, and a host that
+/// belongs to the registry. Any other address is the registry's word alone, and the program would ask
+/// it from inside the person's own network (a router's page, another machine's port).
+///
+/// Hosts that belong together share the domain above the registry's own name: `registry-1.docker.io`
+/// signs in at `auth.docker.io`, `registry.gitlab.com` at `gitlab.com`. A registry whose name has only
+/// two parts (`ghcr.io`), or that is an IP address, signs in at itself or, for a name, below itself.
+#[cfg(feature = "http")]
+fn check_sign_in_address(realm: &str, registry: &str) -> Result<(), String> {
+    let host_of = |address: &str| {
+        azul_core::url::Url::parse(address)
+            .map(|url| (url.scheme, url.host.as_str().to_ascii_lowercase()))
+            .map_err(|e| format!("cannot read the address {address}: {e}"))
+    };
+    let (scheme, host) = host_of(realm)?;
+    if !scheme.as_str().eq_ignore_ascii_case("https") {
+        return Err(format!(
+            "the registry's sign-in address is not https: {realm}"
+        ));
+    }
+    let (_, registry_host) = host_of(&format!("https://{registry}/"))?;
+    if !host.is_empty() && host == registry_host {
+        return Ok(());
+    }
+    let is_ip = |host: &str| {
+        host.trim_matches(['[', ']'])
+            .parse::<std::net::IpAddr>()
+            .is_ok()
+    };
+    let domain = match registry_host.split_once('.') {
+        Some((_, above)) if above.contains('.') => above,
+        _ => registry_host.as_str(),
+    };
+    let below = host
+        .strip_suffix(domain)
+        .is_some_and(|front| front.is_empty() || front.ends_with('.'));
+    if below && domain.contains('.') && !is_ip(&host) && !is_ip(&registry_host) {
+        Ok(())
+    } else {
+        Err(format!(
+            "the registry {registry} sends the sign-in to a host that is not its own: {realm}"
+        ))
+    }
+}
+
 /// Resolves a release from a container registry, doing the registry's
 /// anonymous token dance when it asks for one.
 ///
@@ -1755,6 +1800,7 @@ fn resolve_oci(
             .ok_or("registry returned 401 with no WWW-Authenticate challenge")?;
         let (realm, service, scope) = parse_www_authenticate(&challenge)
             .ok_or_else(|| format!("cannot read the registry challenge: {challenge}"))?;
+        check_sign_in_address(&realm, &oci.registry)?;
         let scope = if scope.is_empty() {
             format!("repository:{}:pull", oci.repository)
         } else {
@@ -2842,11 +2888,11 @@ fn can_meet(release: &ReleaseInfo, policy: &UpdatePolicy) -> Result<(), String> 
     }
 }
 
-/// What [`download_update`] did — enough to log an honest story
+/// What the download inside [`download_and_verify`] did — enough to log an honest story
 /// ("resumed at byte N", "already staged").
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DownloadOutcome {
-    /// The fully staged artifact.
+    /// The fully staged artifact. Only [`VerifiedArtifact`] says that it was checked.
     pub path: PathBuf,
     /// Bytes that were ALREADY on disk from an interrupted attempt
     /// (0 = fresh download).
@@ -2921,18 +2967,15 @@ fn staged_artifact_name(download_url: &str, version: &str) -> String {
 /// window to the next, and nothing larger than 2 GiB is taken (the partial file of a refused
 /// download is deleted, so the next attempt starts clean).
 ///
-/// Verification beyond the transport (digest/minisign) is the documented
-/// next rung.
+/// Private, because the file it names may be unchecked: a release without a pin passes here. A
+/// caller outside this module gets a file only from [`download_and_verify`], which asks the policy.
 ///
 /// # Errors
 ///
 /// Returns a description on transport or filesystem failure.
 #[cfg(feature = "http")]
 #[cfg(not(any(target_os = "ios", target_os = "android", feature = "store_app")))]
-pub fn download_update(
-    release: &ReleaseInfo,
-    staging_dir: &Path,
-) -> Result<DownloadOutcome, String> {
+fn download_update(release: &ReleaseInfo, staging_dir: &Path) -> Result<DownloadOutcome, String> {
     download_update_capped(release, staging_dir, MAX_UPDATE_BYTES)
 }
 
@@ -3013,7 +3056,7 @@ fn download_update_capped(
     })
 }
 
-/// [`download_update`] plus the FULL verification story - the one entry point the update worker
+/// The download plus the FULL verification story - the one entry point the update worker
 /// and the install dialog use, so no staged artifact reaches [`apply_update`] without passing
 /// what `policy` demands on THIS call: under [`UpdatePolicy::Signed`] the signature chain
 /// ([`verify_release_signature`]), under [`UpdatePolicy::DigestOnly`] the digest pin (a release
@@ -4314,6 +4357,44 @@ mod tests {
         assert_eq!(service, "ghcr.io");
         assert_eq!(scope, "repository:o/r:pull");
         assert!(parse_www_authenticate("Basic realm=\"x\"").is_none());
+    }
+
+    #[test]
+    fn a_registry_signs_in_only_at_its_own_domain_over_https() {
+        for (realm, registry) in [
+            ("https://ghcr.io/token", "ghcr.io"),
+            ("https://auth.docker.io/token", "registry-1.docker.io"),
+            ("https://gitlab.com/jwt/auth", "registry.gitlab.com"),
+            (
+                "https://Auth.Example.com:5001/token",
+                "registry.example.com:5000",
+            ),
+            ("https://192.168.1.5/token", "192.168.1.5:5000"),
+        ] {
+            assert_eq!(
+                check_sign_in_address(realm, registry),
+                Ok(()),
+                "{realm} {registry}"
+            );
+        }
+        for (realm, registry) in [
+            ("http://ghcr.io/token", "ghcr.io"),
+            ("http://192.168.1.1/reboot", "ghcr.io"),
+            ("https://192.168.1.1/reboot", "ghcr.io"),
+            ("https://10.168.1.5/token", "192.168.1.5"),
+            ("https://localhost/token", "registry.example.com"),
+            ("https://evil.io/token", "ghcr.io"),
+            ("https://notghcr.io/token", "ghcr.io"),
+            ("https://ghcr.io@evil.io/token", "ghcr.io"),
+            ("https://ghcr.io.evil.io/token", "ghcr.io"),
+            ("file:///etc/passwd", "ghcr.io"),
+            ("/token", "ghcr.io"),
+        ] {
+            assert!(
+                check_sign_in_address(realm, registry).is_err(),
+                "{realm} {registry}"
+            );
+        }
     }
 
     /// LAW: an OCI release is digest-pinned BY CONSTRUCTION — the layer

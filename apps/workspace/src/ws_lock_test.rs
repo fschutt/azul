@@ -465,7 +465,7 @@ fn a_sheet_with_a_secret_or_a_question_closes_and_a_form_stays() {
         Sheet::Vm(VmSheet::End { seq: 1 }),
         Sheet::Buy(BuySheet::Confirm),
     ];
-    let stays = [Sheet::None, form(), Sheet::Rule, Sheet::Key, Sheet::Ssh(SshSheet::Key(SshKeySheet::New)), Sheet::Secrets(SecretSheet::New), Sheet::SiteKeys(KeySheet::New), Sheet::NewSite(NewSheet::Form)];
+    let stays = [Sheet::None, form(), Sheet::Rule, Sheet::Key, Sheet::Ssh(SshSheet::Key(SshKeySheet::New)), Sheet::Secrets(SecretSheet::New), Sheet::SiteKeys(KeySheet::New), Sheet::NewSite(NewSheet::From), Sheet::NewSite(NewSheet::Form)];
     for (sheets, expected) in [(closes.to_vec(), AfterLock::Closes), (stays.to_vec(), AfterLock::Stays)] {
         for sheet in sheets {
             assert_eq!(after_lock(&sheet), expected, "{sheet:?}");

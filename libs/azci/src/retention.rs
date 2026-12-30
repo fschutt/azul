@@ -255,10 +255,26 @@ pub fn free_up(store: &Store, bytes: u64) -> Option<String> {
     let freed = swept.bytes + swept.log_bytes;
     // then the logs and artifacts of runs that ended, the oldest first
     let runs = if freed < bytes { crate::ci_outputs::sweep(store, u64::MAX, 0, at) } else { crate::kept_places::Kept::default() };
-    (swept.folders + swept.logs + runs.count > 0).then(|| {
+    // then the git packages that no run uses now: they can be fetched again
+    let packages = if freed + runs.bytes < bytes { packages(store, 0) } else { 0 };
+    let mut lines = Vec::new();
+    if swept.folders + swept.logs + runs.count > 0 {
         let freed = crate::textfmt::size(freed + runs.bytes);
-        format!("removed {} job folders and {} logs of finished jobs and the files of {} runs, {freed}", swept.folders, swept.logs, runs.count)
-    })
+        lines.push(format!("removed {} job folders and {} logs of finished jobs and the files of {} runs, {freed}", swept.folders, swept.logs, runs.count));
+    }
+    if packages > 0 {
+        lines.push(format!("removed git packages, {}", crate::textfmt::size(packages)));
+    }
+    (!lines.is_empty()).then(|| lines.join("; "))
+}
+
+/// Brings the git packages of `Cargo.lock` files under `most` bytes, says what stays although it should go, and gives the bytes that went.
+fn packages(store: &Store, most: u64) -> u64 {
+    let cleared = crate::git_packages::Shelf::of(&store.root).sweep(most, std::time::SystemTime::now());
+    for why in &cleared.failed {
+        eprintln!("AzCI: a git package stays: {why}");
+    }
+    cleared.bytes
 }
 
 /// What every start of azci does: the sweep once a minute, with a line on stderr when it removed folders.
@@ -294,6 +310,10 @@ pub fn sweep_at_start(store: &Store) {
     let runs = crate::ci_outputs::sweep(store, days, most, at);
     if runs.count > 0 {
         eprintln!("AzCI: removed the logs and artifacts of {} runs, {}", runs.count, crate::textfmt::size(runs.bytes));
+    }
+    let bytes = packages(store, crate::git_packages::MOST_KEPT);
+    if bytes > 0 {
+        eprintln!("AzCI: removed the git packages that were used longest ago, {}", crate::textfmt::size(bytes));
     }
     let kept = crate::kept_places::sweep(store, at);
     if kept.count > 0 {

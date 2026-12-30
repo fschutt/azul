@@ -1,0 +1,18 @@
+# row: W1S9D-c2-an-unpaid-account-closes-itself
+# why: nobody has paid for half a year, and the account is locked by itself: no file comes out any more, because of a bill
+# killers: azlin-registry:an_account_unpaid_for_a_year_still_reads_and_can_be_deleted
+#   azlin-registry:s9d_06_the_unpaid_timeline
+#   azlin-registry:s9d_16_derive_state_is_total_and_consistent
+diff --git a/iso/crates/azlin-registry/src/account/lifecycle.rs b/iso/crates/azlin-registry/src/account/lifecycle.rs
+--- a/iso/crates/azlin-registry/src/account/lifecycle.rs
++++ b/iso/crates/azlin-registry/src/account/lifecycle.rs
+@@ -296,7 +296,8 @@
+         Lapse::Current => {}
+         Lapse::ReadOnly => holds = plus(holds, ReadOnlyWhy::Unpaid),
+     }
+-    let state = if ban_over {
++    let half_a_year = a.period_until.and_then(|last| last.plus_days(Span::days(180)));
++    let state = if ban_over || half_a_year.is_some_and(|day| now > day.start()) {
+         AccountState::Locked
+     } else if holds.is_empty() {
+         AccountState::Writable

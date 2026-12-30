@@ -1,6 +1,6 @@
 //! Who hears a piece of news, and who does not.
 
-use azlin_regbase::{DeviceId, LogIndex, MemberId, PolicyEpoch};
+use azlin_regbase::{DeviceId, LogIndex, MemberId, PolicyEpoch, UserGroupId};
 use azlin_registry::space_rows::{SpaceFact, SpaceRowOf, Took};
 use azlin_registry::testkit::Fixture;
 use azlin_registry::{Change, MemRegistry};
@@ -12,7 +12,7 @@ use azlin_wire::verbs::{News, Watch};
 
 use super::*;
 use crate::s3d::feed::test_source::{device, may_all};
-use crate::s3d::native::test_bed::{Bed, Desk, ALICE, BOB, HERS, HIS, HOUR};
+use crate::s3d::native::test_bed::{Bed, Desk, Fault, ALICE, BOB, HERS, HIS, HOUR};
 
 type Watcher = Allowed<Arc<Desk>, may::Own>;
 
@@ -59,6 +59,56 @@ async fn news_of_a_space_is_for_those_who_may_read_there_now() {
     assert_eq!(another, Hears::Yes);
     let account = hears(&allowed, Whom::Listeners, Sees::Watchers).await;
     assert_eq!(account, Hears::Yes);
+}
+
+/// Somebody waits for a key of a space. Whoever cannot give it does not hear that: a guest, who brings no keys for others, and whoever was taken out.
+#[tokio::test]
+async fn that_somebody_waits_for_a_key_is_for_those_who_may_give_it() {
+    let bed = Bed::new();
+    let (who, allowed) = watcher(&bed, 1).await;
+    let (givers, managers) = (Sees::Givers(HERS), Sees::Managers(HERS));
+    for sees in [givers, managers] {
+        assert_eq!(hears(&allowed, Whom::Listeners, sees).await, Hears::Yes);
+    }
+    // the space belongs to Bob, and she is a guest there
+    bed.desk.around().rights.insert(who.member, may_all(BOB));
+    let reads = hears(&allowed, Whom::Listeners, Sees::Readers(HERS)).await;
+    assert_eq!(reads, Hears::Yes);
+    for sees in [givers, managers] {
+        assert_eq!(hears(&allowed, Whom::Listeners, sees).await, Hears::No);
+    }
+    bed.desk.around().rights.insert(who.member, may_all(ALICE));
+    bed.desk.around().out_of.insert((who.member, HERS));
+    for sees in [givers, managers] {
+        assert_eq!(hears(&allowed, Whom::Listeners, sees).await, Hears::No);
+    }
+    // a wrap that a whole group opens is replaced only by whoever manages the space
+    let of_managers = needs(managers).map(|(_, right, _)| right);
+    assert_eq!(of_managers, Some(Right::Manage));
+}
+
+/// Somebody waits for the key of a group or of the names. No entry of the team log says that she is one of those who have it, so her device hears
+/// nothing. When the log cannot be read, that is an answer of its own.
+#[tokio::test]
+async fn that_somebody_waits_for_a_key_of_a_group_is_for_the_group() {
+    let bed = Bed::new();
+    let (who, allowed) = watcher(&bed, 1).await;
+    let group = UserGroupId::from_bytes([4; 16]);
+    for circle in [
+        Circle::Group(group),
+        Circle::AdminsInGroup(group),
+        Circle::Staff,
+    ] {
+        let whom = Whom::Circle(circle);
+        let said = hears(&allowed, whom, Sees::Watchers).await;
+        assert_eq!(said, Hears::No, "{circle:?}");
+        // that is known only after the log was asked
+        assert!(!is_for_others(whom, &who), "{circle:?}");
+        bed.desk.around().fault = Some(Fault::NoRows);
+        let refused = allowed.hears(&item(whom, Sees::Watchers)).await;
+        assert_eq!(refused, Err(Refused::NotReadable), "{circle:?}");
+        bed.desk.around().fault = None;
+    }
 }
 
 /// A right that ended, a credential that ran out and a server that cannot tell are three answers, and none is "no news".

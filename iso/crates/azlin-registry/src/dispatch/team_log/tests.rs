@@ -1,14 +1,14 @@
 //! What a change of the team log writes, and when nothing of it is written.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use azlin_cluster_map::map::{FreeAccount, SignUp};
 use azlin_contract::ReadOnlyWhy;
 use azlin_erasure::Erased;
 use azlin_regbase::{
-    AccountId, AccountRole, Again, DayStart, DeviceId, LeaderTime, MemberId, SpaceId, Way,
+    AccountId, AccountRole, Again, DayStart, DeviceId, LeaderTime, MemberId, Place, SpaceId, Way,
 };
-use azlin_seams::{AccountKind, ChainSeq, Epoch, Hash48};
+use azlin_seams::{AccountKind, ChainSeq, Epoch, Hash48, RestoreEpoch};
 use azlin_spaces::{GrantRole, HistoryMode};
 use azlin_teamlog::{note_hash, EntitlementVersion, Op, Role, Which, Wipe};
 use azlin_wire::ids::Voucher;
@@ -440,6 +440,60 @@ fn an_invitation_opens_one_account_and_not_two() {
     assert_eq!(digest(&bed), before);
 }
 
+/// A company is invited, pays, or gets free storage, and the app draws the account of a private person. In such an account one admin would be
+/// enough for everything, and nobody would write down what he does. The server says which kind it is, so the app draws it again, and the link
+/// of the invitation is still good. A person who wants the stricter rules of a team gets them.
+#[test]
+fn a_company_never_begins_with_the_rules_of_a_private_person() {
+    let softer = |kind| NotAdded::SofterRules { kind };
+    let (team, business) = (AccountKind::Team, AccountKind::Business);
+    let invited = AddsAs::First {
+        invitation: Some(LINK),
+    };
+    let refused = |bed: &mut Bed, by, kind| {
+        bed.draws = AccountKind::Personal;
+        let soft = bed.first_change(0);
+        let door = bed.at_the_door(by, soft.clone(), 0);
+        assert_eq!(door, Err(Stays::Refused(softer(kind))));
+        assert_eq!(bed.refused(by, soft, 0), softer(kind));
+        bed.draws = kind;
+        let right = bed.first_change(0);
+        assert_eq!(bed.at_the_door(by, right.clone(), 0), Ok(()));
+        bed.must(by, right, 0);
+    };
+
+    let mut paid = Bed::empty();
+    let row = paid.fx.account_row(paid.account, business);
+    paid.fx.reg.seed(&[Change::PutAccount(row)]);
+    paid.draws = team;
+    let of_a_team = paid.first_change(0);
+    assert_eq!(paid.refused(paid.first(), of_a_team, 0), softer(business));
+    let first = paid.first();
+    refused(&mut paid, first, business);
+
+    // Nobody has paid for these two.
+    let mut bed = Bed::without_a_row();
+    bed.invite_for_an_account();
+    refused(&mut bed, invited, team);
+    let mut bed = Bed::without_a_row();
+    let free = |kind| {
+        SignUp::Free(FreeAccount {
+            kind,
+            bytes: 5_000_000_000,
+            seats: 1,
+        })
+    };
+    bed.map_says(free(team));
+    let first = bed.first();
+    refused(&mut bed, first, team);
+
+    let mut bed = Bed::without_a_row();
+    bed.map_says(free(AccountKind::Personal));
+    bed.draws = team;
+    let stricter = bed.first_change(0);
+    bed.must(first, stricter, 0);
+}
+
 /// The hash of the secret stands in the row of the invitation, and every server has the row. Somebody has broken into the leader and writes
 /// an order of his own with all that he can find there. The others hash what he shows, and no invitation lies under that.
 #[test]
@@ -715,6 +769,167 @@ fn an_order_that_waits_counts_when_its_time_has_come() {
     assert_eq!(role(&bed, BOB), Some((Role::Admin, MemberState::Active)));
     assert_eq!(mark(&bed).due, None);
     assert_eq!(settles(&mut bed, 21 + A_DAY), 0);
+}
+
+/// Alice has suspended the wrong person and brings him back. His laptop is in as before, without a new invitation. A program on her laptop has to
+/// wait for a day with this, so somebody who was stopped is not in again a second later.
+#[test]
+fn a_suspended_person_comes_back_with_his_devices() {
+    let mut bed = Bed::with_bob();
+    bed.alice_gets_a_passkey(20);
+    let bob = member(BOB);
+    // Something that his laptop may sign alone and that counts at once: he has no passkey.
+    let signs = |bed: &Bed, now| {
+        let order = Op::PasskeysSet {
+            member: bob,
+            passkeys: BTreeMap::new(),
+        };
+        bed.change(vec![says(BOBS_LAPTOP, order)], Vec::new(), now)
+    };
+    let now = 20 + A_DAY;
+    let out = says(ALICES_LAPTOP, Op::MemberSuspend { member: bob });
+    let out = bed.change(vec![out], Vec::new(), now);
+    bed.must(AddsAs::Member, out, now);
+    let suspended = Some((Role::Member, MemberState::Suspended));
+    assert_eq!(role(&bed, BOB), suspended);
+    let stopped = signs(&bed, now);
+    assert_eq!(
+        bed.refused(AddsAs::Member, stopped, now),
+        NotAdded::Rules(RuleSays::SignerNotActive)
+    );
+
+    let program = says(ALICES_LAPTOP, Op::MemberResume { member: bob });
+    let program = bed.change(vec![program], Vec::new(), now + 10);
+    bed.must(AddsAs::Member, program, now + 10);
+    assert_eq!(role(&bed, BOB), suspended);
+    assert_eq!(mark(&bed).due, Some(at(now + 10 + A_DAY)));
+
+    let back = alice_says(Op::MemberResume { member: bob });
+    let back = bed.change(vec![back], Vec::new(), now + 20);
+    bed.must(AddsAs::Member, back, now + 20);
+    assert_eq!(role(&bed, BOB), Some((Role::Member, MemberState::Active)));
+    assert_eq!(device_state(&bed, BOBS_LAPTOP), Some(DeviceState::Active));
+    let signed = signs(&bed, now + 20);
+    bed.must(AddsAs::Member, signed, now + 20);
+    // The order of the program has ended, else it would end the next suspension.
+    assert_eq!(mark(&bed).due, None);
+}
+
+/// Alice deletes the account with her finger on the passkey, and it counts after two weeks. Until then nothing new comes in. A week later she
+/// thinks better of it, and the account is as it was. A program on her laptop cannot begin it, because it has no finger.
+#[test]
+fn a_deletion_that_waits_is_stopped() {
+    let mut bed = Bed::open();
+    bed.alice_gets_a_passkey(20);
+    let state = |bed: &Bed| {
+        let row = bed.fx.reg.account(&bed.account);
+        row.expect("the store answers").map(|row| row.state)
+    };
+    let a_group = |bed: &Bed, now| {
+        let order = says(ALICES_LAPTOP, new_group(1));
+        bed.change(vec![order], Vec::new(), now)
+    };
+
+    let now = 20 + A_DAY;
+    let program = says(ALICES_LAPTOP, Op::AccountDelete);
+    let program = bed.change(vec![program], Vec::new(), now);
+    assert_eq!(
+        bed.refused(AddsAs::Member, program, now),
+        NotAdded::Rules(RuleSays::PersonMissing)
+    );
+    assert_eq!(state(&bed), Some(AccountState::Writable));
+    let deletes = bed.change(vec![alice_says(Op::AccountDelete)], Vec::new(), now);
+    bed.must(AddsAs::Member, deletes, now);
+    assert_eq!(state(&bed), Some(AccountState::Deleting));
+    assert_eq!(mark(&bed).due, Some(at(now + 14 * A_DAY)));
+    let (seq, hash) = bed.end.expect("a log with an entry");
+
+    let later = now + 7 * A_DAY;
+    let group = a_group(&bed, later);
+    assert_eq!(
+        bed.refused(AddsAs::Member, group, later),
+        NotAdded::Account(AccountSays::ReadOnly(ReadOnlyWhy::Closing))
+    );
+    let entry = Place {
+        seq,
+        hash,
+        restores: RestoreEpoch::ZERO,
+    };
+    let stop = says(ALICES_LAPTOP, Op::Stop { entry });
+    let stop = bed.change(vec![stop], Vec::new(), later);
+    bed.must(AddsAs::Member, stop, later);
+    assert_eq!(state(&bed), Some(AccountState::Writable));
+    assert_eq!(mark(&bed).due, None);
+    let group = a_group(&bed, later);
+    bed.must(AddsAs::Member, group, later);
+    assert_eq!(settles(&mut bed, now + 15 * A_DAY), 0);
+    assert_eq!(state(&bed), Some(AccountState::Writable));
+}
+
+/// Nobody has paid for years, and the operator has marked the account as archived. Alice deletes it, and a week later she thinks better of
+/// it. The mark stays through both, and the account takes nothing else: no group, and also no new phone. Next month a thief deletes it with
+/// her laptop. Her paper is enough for the stop.
+#[test]
+fn an_archived_account_takes_its_deletion_and_the_stop_of_it() {
+    let mut bed = Bed::open();
+    bed.alice_gets_a_passkey(20);
+    let mark = Holds::empty()
+        .with(ReadOnlyWhy::Archived)
+        .expect("a reason that is kept");
+    assert!(bed.fx.set_account(bed.account, |row| {
+        row.state = AccountState::Archived;
+        row.holds = mark;
+    }));
+    let is = |bed: &Bed| {
+        let row = bed.fx.reg.account(&bed.account);
+        row.expect("the store answers")
+            .map(|row| (row.state, row.holds))
+    };
+    let takes_nothing_else = |bed: &mut Bed, now| {
+        let group = bed.change(vec![says(ALICES_LAPTOP, new_group(1))], Vec::new(), now);
+        for change in [group, bed.phone_comes(now)] {
+            assert_eq!(
+                bed.refused(AddsAs::Member, change, now),
+                NotAdded::Account(AccountSays::Closed)
+            );
+        }
+    };
+
+    let now = 20 + A_DAY;
+    takes_nothing_else(&mut bed, now);
+    let deletes = bed.change(vec![alice_says(Op::AccountDelete)], Vec::new(), now);
+    bed.must(AddsAs::Member, deletes, now);
+    assert_eq!(is(&bed), Some((AccountState::Deleting, mark)));
+    let (seq, hash) = bed.end.expect("a log with an entry");
+
+    let later = now + 7 * A_DAY;
+    takes_nothing_else(&mut bed, later);
+    let entry = Place {
+        seq,
+        hash,
+        restores: RestoreEpoch::ZERO,
+    };
+    let stop = says(ALICES_LAPTOP, Op::Stop { entry });
+    let stop = bed.change(vec![stop], Vec::new(), later);
+    bed.must(AddsAs::Member, stop, later);
+    assert_eq!(is(&bed), Some((AccountState::Archived, mark)));
+    assert_eq!(settles(&mut bed, now + 15 * A_DAY), 0);
+
+    let next_month = now + 30 * A_DAY;
+    let deletes = bed.change(vec![alice_says(Op::AccountDelete)], Vec::new(), next_month);
+    bed.must(AddsAs::Member, deletes, next_month);
+    assert_eq!(is(&bed), Some((AccountState::Deleting, mark)));
+    let (seq, hash) = bed.end.expect("a log with an entry");
+    let entry = Place {
+        seq,
+        hash,
+        restores: RestoreEpoch::ZERO,
+    };
+    let stop = says(ALICES_PAPER, Op::Stop { entry });
+    let stop = bed.change(vec![stop], Vec::new(), next_month + 60);
+    bed.must(AddsAs::Recovering, stop, next_month + 60);
+    assert_eq!(is(&bed), Some((AccountState::Archived, mark)));
+    assert_eq!(settles(&mut bed, next_month + 15 * A_DAY), 0);
 }
 
 /// Alice makes Bob an admin and Carol a manager of the photos on the same afternoon, both without a passkey. The next day one run lets both count.
@@ -1302,6 +1517,9 @@ fn refusals() -> Vec<NotAdded> {
         NotAdded::Together(Apart::LockWithoutNewKey),
         NotAdded::Rules(RuleSays::RoleTooNew),
         NotAdded::TimeNotAgreed,
+        NotAdded::SofterRules {
+            kind: AccountKind::Business,
+        },
     ]
 }
 

@@ -7,7 +7,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use azlin_keys::{strong::recovery::WayForm, SeededEntropy};
 use azlin_regbase::{PasskeyDocument, PasskeyId, PasskeyProof, PasskeySignature};
-use azlin_seams::{AccountId, AccountKind, ChainSeq, MemberId, Stamp};
+use azlin_seams::{AccountId, AccountKind, ChainSeq, Hash48, MemberId, Stamp};
 use azlin_teamlog::{Op, PasskeyKey, PasskeyParty, Role, TrustedKeys};
 use azlin_wire::verbs::{TeamChange, TeamEntry, TeamRow, WrappedKey};
 use azul_crypto::compat::{base64url_nopad, es256_signature_to_der, sha256, Es256Key};
@@ -21,43 +21,43 @@ use crate::{
     signed_in::TeamLog,
 };
 
-pub(super) const HOUR: u64 = 60 * 60;
-pub(super) const DAY: u64 = 24 * HOUR;
+pub(crate) const HOUR: u64 = 60 * 60;
+pub(crate) const DAY: u64 = 24 * HOUR;
 
 /// More than a week after Bob became an admin. From then on he counts in every order that an admin can give.
-pub(super) const LATER: u64 = 10 * DAY;
+pub(crate) const LATER: u64 = 10 * DAY;
 
-pub(super) fn at(seconds: u64) -> Stamp {
+pub(crate) fn at(seconds: u64) -> Stamp {
     Stamp::from_secs(1_800_000_000 + seconds)
 }
 
-pub(super) fn drawn(seed: u64) -> SeededEntropy {
+pub(crate) fn drawn(seed: u64) -> SeededEntropy {
     SeededEntropy::from_u64(seed)
 }
 
 /// What the servers have: the team log, and the envelopes that came with it.
-pub(super) struct Servers {
+pub(crate) struct Servers {
     account: AccountId,
     rows: Vec<TeamRow>,
-    pub(super) wraps: Vec<WrappedKey>,
+    pub(crate) wraps: Vec<WrappedKey>,
 }
 
 impl Servers {
-    pub(super) fn take(&mut self, change: &TeamChange, time: Stamp) {
+    pub(crate) fn take(&mut self, change: &TeamChange, time: Stamp) {
         self.take_entries(change.entries.as_slice(), time);
         self.wraps.extend_from_slice(change.keys.as_slice());
     }
 
     fn take_entries(&mut self, entries: &[TeamEntry], time: Stamp) {
         for entry in entries {
-            let seq = ChainSeq::new(self.rows.len() as u64 + 1);
+            let seq = ChainSeq::new(self.rows.len() as u64);
             let entry = entry.clone();
             self.rows.push(TeamRow { seq, time, entry });
         }
     }
 
     /// The team log, read to its end with a head that was signed at that time.
-    pub(super) fn log(&self, now: Stamp) -> TeamLog {
+    pub(crate) fn log(&self, now: Stamp) -> TeamLog {
         let trusted = TrustedKeys::none().with_passkeys_of(PasskeyParty::of_our_apps());
         let mut log = TeamLog::new(self.account, trusted);
         log.take(&self.rows, now).unwrap();
@@ -65,7 +65,7 @@ impl Servers {
     }
 
     /// Reads the log on this device, and does something with it at once.
-    pub(super) fn read_on<T>(
+    pub(crate) fn read_on<T>(
         &self,
         device: &OwnDevice,
         now: Stamp,
@@ -75,7 +75,7 @@ impl Servers {
     }
 
     /// The device signs these orders, and the servers take them.
-    pub(super) fn order(&mut self, device: &OwnDevice, orders: Vec<Op>, now: Stamp) {
+    pub(crate) fn order(&mut self, device: &OwnDevice, orders: Vec<Op>, now: Stamp) {
         let signed = self.read_on(device, now, |inside| {
             inside.sign(orders, &mut drawn(90)).unwrap().entries
         });
@@ -105,17 +105,17 @@ impl Servers {
 }
 
 /// See the head of this file.
-pub(super) struct Company {
-    pub(super) servers: Servers,
-    pub(super) anna: NewAccount,
-    pub(super) laptop: OwnDevice,
-    pub(super) bob: NewPerson,
-    pub(super) carol: NewPerson,
+pub(crate) struct Company {
+    pub(crate) servers: Servers,
+    pub(crate) anna: NewAccount,
+    pub(crate) laptop: OwnDevice,
+    pub(crate) bob: NewPerson,
+    pub(crate) carol: NewPerson,
 }
 
 impl Company {
     /// The company at [`LATER`], when everything that waited counts.
-    pub(super) fn of(kind: AccountKind) -> Company {
+    pub(crate) fn of(kind: AccountKind) -> Company {
         let who = EntryNames::Person {
             name: Name::new("Anna").unwrap(),
             mail: None,
@@ -160,25 +160,25 @@ impl Company {
         }
     }
 
-    pub(super) fn phone(&self) -> &OwnDevice {
+    pub(crate) fn phone(&self) -> &OwnDevice {
         self.anna.first_device()
     }
 
-    pub(super) fn bobs(&self) -> &OwnDevice {
+    pub(crate) fn bobs(&self) -> &OwnDevice {
         self.bob.first_device()
     }
 
-    pub(super) fn carols(&self) -> &OwnDevice {
+    pub(crate) fn carols(&self) -> &OwnDevice {
         self.carol.first_device()
     }
 
     /// Anna's phone does something with the log that it has just read.
-    pub(super) fn on_the_phone<T>(&self, now: Stamp, does: impl FnOnce(&Inside<'_>) -> T) -> T {
+    pub(crate) fn on_the_phone<T>(&self, now: Stamp, does: impl FnOnce(&Inside<'_>) -> T) -> T {
         self.servers.read_on(self.phone(), now, does)
     }
 
     /// The order goes from Anna to Bob as a message. He reads it on his device and signs beside her.
-    pub(super) fn bob_signs(&self, order: &AdminOrder, now: Stamp) -> AdminOrder {
+    pub(crate) fn bob_signs(&self, order: &AdminOrder, now: Stamp) -> AdminOrder {
         let sent = order.for_another().unwrap();
         self.servers.read_on(self.bobs(), now, |inside| {
             let read = AdminOrder::read(inside, &sent).unwrap();
@@ -188,7 +188,7 @@ impl Company {
     }
 
     /// The servers take the order at this moment.
-    pub(super) fn takes(&mut self, order: &AdminOrder, now: Stamp) {
+    pub(crate) fn takes(&mut self, order: &AdminOrder, now: Stamp) {
         let change = self.on_the_phone(now, |inside| order.change(inside).unwrap());
         self.servers.take(&change, now);
     }
@@ -196,12 +196,12 @@ impl Company {
 
 /// A passkey. Its owner puts a finger on it whenever he is asked.
 #[derive(Clone, Copy)]
-pub(super) struct Passkey(u8);
+pub(crate) struct Passkey(u8);
 
-pub(super) const ANNAS: Passkey = Passkey(1);
-pub(super) const BOBS: Passkey = Passkey(2);
+pub(crate) const ANNAS: Passkey = Passkey(1);
+pub(crate) const BOBS: Passkey = Passkey(2);
 /// It stands in no list.
-pub(super) const A_STRANGERS: Passkey = Passkey(3);
+pub(crate) const A_STRANGERS: Passkey = Passkey(3);
 
 impl Passkey {
     fn key(self) -> Es256Key {
@@ -226,10 +226,15 @@ impl Passkey {
     }
 
     /// What the browser gives back when the program asks about this order.
-    pub(super) fn confirms(self, order: &AdminOrder) -> PasskeyProof {
+    pub(crate) fn confirms(self, order: &AdminOrder) -> PasskeyProof {
+        self.says_yes_to(&order.hash())
+    }
+
+    /// The same for anything else that is signed: the hash is what the passkey is asked about.
+    pub(crate) fn says_yes_to(self, hash: &Hash48) -> PasskeyProof {
         /// The person was there, and the chip saw who it was.
         const VERIFIED: u8 = 0x05;
-        let asked = base64url_nopad(order.hash().as_bytes());
+        let asked = base64url_nopad(hash.as_bytes());
         let client = format!(
             r#"{{"type":"webauthn.get","challenge":"{asked}","origin":"https://workspace.azlin.io","crossOrigin":false}}"#
         );

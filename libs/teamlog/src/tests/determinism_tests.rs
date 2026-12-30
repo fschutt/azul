@@ -259,7 +259,7 @@ fn words_of(person: Person) -> String {
 fn the_table_says_what_the_brief_says() {
     // The table of section 5.9, typed here as words, column by column: who may sign (a group admin and
     // helpdesk "in scope"), the member's own device, a delegate key, the quorum, and whether a person is asked.
-    let brief: [(OpName, &str); 31] = [
+    let brief: [(OpName, &str); 32] = [
         (OpName::Genesis, " | own:false | delegable:false | none | if_any"),
         (
             OpName::DeviceAdd,
@@ -377,6 +377,10 @@ fn the_table_says_what_the_brief_says() {
         (
             OpName::AccountDelete,
             "owner admin | own:false | delegable:false | always:admin_change | and_wait:336h",
+        ),
+        (
+            OpName::MemberResume,
+            "owner admin | own:false | delegable:false | subject_admin:admin_change | or_day",
         ),
     ];
     for (op, words) in brief {

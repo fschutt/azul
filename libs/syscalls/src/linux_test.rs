@@ -524,3 +524,34 @@ fn a_program_that_works_alone_makes_no_process_and_leaves_the_mode_of_a_file() {
     assert_ne!(end, End::Exit(0));
     assert_eq!(mode(), before);
 }
+
+/// Tells the test program that it is the process with a second thread.
+static THREADS: &str = "AZLIN_SYSCALLS_THREADS";
+
+/// The process closes the filter on itself while another thread runs. It says what that thread is answered.
+#[test]
+fn the_process_with_two_threads() {
+    if std::env::var_os(THREADS).is_none() {
+        return;
+    }
+    let (closed, wait) = channel::<()>();
+    let machine = Machine::here().unwrap();
+    // it exists before the filter
+    let other = std::thread::spawn(move || {
+        wait.recv().unwrap();
+        // without a filter the kernel says that 0 is no namespace, or that the right for it is missing
+        call(number_of("setns", machine).unwrap(), [0; 3])
+    });
+    // SAFETY: plain numbers.
+    assert_eq!(unsafe { libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1 as libc::c_ulong, 0 as libc::c_ulong, 0 as libc::c_ulong, 0 as libc::c_ulong) }, 0);
+    install(Who::Engine).unwrap();
+    closed.send(()).unwrap();
+    println!("GOT {}", other.join().unwrap());
+}
+
+#[test]
+fn a_thread_that_runs_already_gets_the_filter_too() {
+    let out = Command::new(std::env::current_exe().unwrap()).args(["the_process_with_two_threads", "--nocapture", "--test-threads", "1"]).env(THREADS, "x").output().unwrap();
+    let text = String::from_utf8_lossy(&out.stdout).into_owned();
+    assert!(text.contains(&format!("GOT {}\n", libc::ENOSYS)), "{text}\n{}", String::from_utf8_lossy(&out.stderr));
+}

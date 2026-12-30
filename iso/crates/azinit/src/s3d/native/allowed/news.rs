@@ -10,6 +10,7 @@ use std::sync::Arc;
 use azlin_known::{Read, Why};
 use azlin_regbase::{AccountId, AccountRole, SpaceId};
 use azlin_registry::entries::EntriesLimit;
+use azlin_registry::events::keys::{Belongs, Circle};
 use azlin_registry::events::Audience;
 use azlin_registry::rows::MemberState;
 use azlin_registry::space_rows::{SpacePart, SpaceRowKey};
@@ -50,6 +51,25 @@ impl From<bool> for Hears {
     }
 }
 
+/// From which accounts somebody can be who hears of a space.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Home {
+    Anywhere,
+    /// Only from the one that has the space.
+    ThatOfTheSpace,
+}
+
+/// What somebody has to be allowed to do in a space, and whose member he has to be. `None`: whoever may watch hears it.
+const fn needs(sees: Sees) -> Option<(SpaceId, Right, Home)> {
+    match sees {
+        Sees::Watchers => None,
+        Sees::Readers(space) => Some((space, Right::Read, Home::Anywhere)),
+        Sees::Writers(space) => Some((space, Right::Change, Home::Anywhere)),
+        Sees::Givers(space) => Some((space, Right::Read, Home::ThatOfTheSpace)),
+        Sees::Managers(space) => Some((space, Right::Manage, Home::ThatOfTheSpace)),
+    }
+}
+
 impl<S: Store> Allowed<S, may::Own> {
     /// Gives back the place among the questions of the account. A watch goes on for days, and a company with 1,000 laptops
     /// would have no place left for its files. The feed counts the watches by itself.
@@ -75,6 +95,9 @@ impl<S: Store> Allowed<S, may::Own> {
     }
 
     /// Whether he may do this in a space now.
+    ///
+    /// The state of the account that has the space does not count. A watch only says that there is something new, and a device that hears nothing
+    /// takes its copy for the newest one. It gets the files and the names behind it from questions that do ask for the state.
     ///
     /// # Errors
     /// This server cannot tell. That is no "he may not".
@@ -110,21 +133,34 @@ impl<S: Store> Allowed<S, may::Own> {
     /// He may not watch any more, or this server cannot tell.
     pub async fn hears(&self, item: &Item) -> Result<Hears, Refused> {
         self.still().await?;
-        let in_space = match item.sees {
-            Sees::Watchers => None,
-            Sees::Readers(space) => Some((space, Right::Read)),
-            Sees::Writers(space) => Some((space, Right::Change)),
-        };
-        if let Some((space, right)) = in_space {
-            match self.in_space(space, right).await? {
-                InSpace::Yes { .. } => {}
-                InSpace::No => return Ok(Hears::No),
+        if let Some((space, right, from)) = needs(item.sees) {
+            let who = self.who().ok_or(Refused::Stranger)?;
+            match (self.in_space(space, right).await?, from) {
+                (InSpace::Yes { .. }, Home::Anywhere) => {}
+                (InSpace::Yes { owner }, Home::ThatOfTheSpace) if owner == who.account => {}
+                (InSpace::Yes { .. }, Home::ThatOfTheSpace) | (InSpace::No, _) => {
+                    return Ok(Hears::No)
+                }
             }
         }
         match item.whom {
             Whom::Listeners => Ok(Hears::Yes),
             Whom::Devices(audience) => self.is_among(audience).await,
+            Whom::Circle(circle) => self.is_in(circle).await,
         }
+    }
+
+    /// Whether he is one of these people of his team, as the team is now.
+    async fn is_in(&self, circle: Circle) -> Result<Hears, Refused> {
+        let who = self.who().ok_or(Refused::Stranger)?;
+        let now = self.free().now();
+        let belongs = self.look_with(move |rows, checks| {
+            circle.has(rows, checks.teams, &who.account, &who.member, now)
+        });
+        Ok(match belongs.await? {
+            Belongs::Yes => Hears::Yes,
+            Belongs::No => Hears::No,
+        })
     }
 
     /// Whether his device is one of these. That it is not taken out was asked before.
@@ -178,7 +214,8 @@ fn among(who: &Who, audience: Audience) -> Among {
 #[must_use]
 pub fn is_for_others(whom: Whom, who: &Who) -> bool {
     match whom {
-        Whom::Listeners => false,
+        // the registry has to be asked
+        Whom::Listeners | Whom::Circle(_) => false,
         Whom::Devices(audience) => among(who, audience) == Among::No,
     }
 }

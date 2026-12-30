@@ -1,7 +1,7 @@
 [
   {
     "name": "azworkspace_phone_address",
-    "description": "Page 4 of the first setup on the phone's layout (Pixel 8, 412 x 915, flora), who looks after your domain: the field and Look it up, the one sentence that says who sold the domain and where its names are, a tile for each company with Cloudflare first and the reason under it, the company the lookup chose marked, and the three plain lines. Then a company the app does not know, a name that is wanted with the answers and the sellers' buttons, and the screen that waits for the name.",
+    "description": "Page 1 of the first setup on the phone's layout (Pixel 8, 412 x 915, flora), who looks after your domain: the field and Look it up, the one sentence that says who sold the domain and where its names are, a tile for each company with Cloudflare first and the reason under it, the company the lookup chose marked, and the three plain lines. Then a company the app does not know, a name that is wanted with the answers and the sellers' buttons, and the screen that waits for the name.",
     "only_on": [
       "linux",
       "windows",
@@ -50,7 +50,7 @@
       },
       {
         "op": "azworkspace_scene",
-        "name": "onboarding-4-list"
+        "name": "onboarding-1-list"
       },
       {
         "op": "wait_frame"
@@ -103,7 +103,7 @@
       {
         "op": "assert_response",
         "path": "result.page",
-        "equals": 4
+        "equals": 1
       },
       {
         "op": "azworkspace_state"
@@ -130,7 +130,7 @@
       },
       {
         "op": "azworkspace_scene",
-        "name": "onboarding-4"
+        "name": "onboarding-1"
       },
       {
         "op": "wait_frame"
@@ -198,7 +198,7 @@
       },
       {
         "op": "azworkspace_scene",
-        "name": "onboarding-4-unknown"
+        "name": "onboarding-1-unknown"
       },
       {
         "op": "wait_frame"
@@ -250,7 +250,7 @@
       },
       {
         "op": "azworkspace_scene",
-        "name": "onboarding-4-name"
+        "name": "onboarding-1-name"
       },
       {
         "op": "wait_frame"
@@ -318,7 +318,7 @@
       },
       {
         "op": "azworkspace_scene",
-        "name": "onboarding-4-waiting"
+        "name": "onboarding-1-waiting"
       },
       {
         "op": "wait_frame"

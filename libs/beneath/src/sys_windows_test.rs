@@ -26,7 +26,7 @@ use windows_sys::Win32::{
 
 use super::{win, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_SHARE_READ, JUNCTION};
 use crate::{
-    theirs::{Cleared, Folder, Refused, Step},
+    theirs::{Cleared, Folder, Refused, Stands, Step},
     Foreign, Kind, Modes, Rel, Walked, Who,
 };
 
@@ -120,6 +120,20 @@ fn no_step_goes_through_a_junction() {
     own.remove_file("moved").unwrap();
     assert!(matches!(own.look("moved"), Err(Refused::Missing)));
     assert!(untouched(&dir));
+}
+
+#[test]
+fn what_stands_at_a_name_is_opened_in_one_step_and_no_junction_is_gone_through() {
+    let (dir, own) = two("win-stands");
+    junction(&dir.path().join("own\\way"), &dir.path().join("other"));
+    let Ok(Stands::Folder(sub)) = own.stands("sub") else { panic!("{:?}", own.stands("sub")) };
+    let Ok(Stands::File(mut file, stat)) = sub.stands("a") else { panic!("{:?}", sub.stands("a")) };
+    let mut text = String::new();
+    file.read_to_string(&mut text).unwrap();
+    assert_eq!((text.as_str(), stat.kind), ("own", Kind::File));
+    assert!(matches!(own.stands("way"), Ok(Stands::Link(to)) if to == dir.path().join("other")));
+    assert!(matches!(own.stands("gone"), Err(Refused::Missing)));
+    assert!(matches!(own.stands("sub\\a"), Err(Refused::NoName)));
 }
 
 /// A call of Windows that renames to `way\new` goes through the junction `way`. So a target with a separator in it does not get that far.

@@ -585,14 +585,6 @@ impl ParagraphRegistry {
         self.paragraphs.get(id)
     }
 
-    /// Get all paragraphs for a section prefix (e.g., "css22-box-8.3")
-    pub fn get_by_section(&self, prefix: &str) -> Vec<&SpecParagraph> {
-        self.paragraphs
-            .values()
-            .filter(|p| p.id.starts_with(prefix))
-            .collect()
-    }
-
     /// Search for annotations in source files and return found locations
     pub fn find_annotations_in_file(
         &self,

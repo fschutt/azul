@@ -264,6 +264,17 @@ fn a_command_is_sent_on_the_standard_input_and_its_exit_code_is_data() {
     assert!(!output.truncated);
 }
 
+/// The key opens only the program for orders: it answers what it got with a line of its own, and with the code 0.
+#[cfg(unix)]
+#[test]
+fn a_script_that_met_the_program_for_orders_did_not_run() {
+    let dir = TempDir::new("ssh-only-orders");
+    let ssh = program(&dir, "ssh", "cat >/dev/null\necho 'Welcome'\necho 'AZANSWER1 {\"refused\":{\"unreadable\":\"envelope\"}}'");
+    let transport = with_programs(ssh, "unused".to_string());
+    let error = transport.run(&target(&dir), "true", Duration::from_secs(10)).unwrap_err();
+    assert_eq!((error.key.as_str(), error.get("host")), ("azworkspace-ssh-only-orders", Some("mail.example.org")));
+}
+
 #[cfg(unix)]
 #[test]
 fn exit_code_255_is_ssh_itself_failing_and_becomes_words() {

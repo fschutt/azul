@@ -16,6 +16,11 @@ fn main() -> ExitCode {
     if azci::engine_embedded::is_run_call(std::env::args_os().nth(1).as_deref()) {
         return azci::engine_embedded::run_hidden();
     }
+    // the process that copies the files of strangers: it opens nothing before its lock is closed
+    if azci::file_worker::is_call(std::env::args_os().nth(1).as_deref()) {
+        let words: Vec<std::ffi::OsString> = std::env::args_os().skip(2).collect();
+        return azci::file_worker::serve(&words);
+    }
     // the listener and the watcher keep running: what no service manager started gets a process above it that starts it again after a crash
     if azci::keeps_running(std::env::args_os().nth(1).as_deref(), std::env::args_os().nth(2).as_deref()) {
         if let azlin_service_parent::Part::Over(code) = azlin_service_parent::begin("AzCI", &azci::ASKS_FOR_A_START) {

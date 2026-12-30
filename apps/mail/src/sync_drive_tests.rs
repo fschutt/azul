@@ -99,6 +99,7 @@ fn job(local: &TempDir, locks: &TempDir) -> (SyncInit, AzlinSession) {
         auth: AuthKind::Password,
         folder: None,
         azlin: Some(AzlinLink {
+            at: crate::account::DriveAt::Bucket,
             token_url: String::from(TOKEN_SERVER),
             drive_id: String::from(DRIVE),
         }),
@@ -126,6 +127,7 @@ fn job(local: &TempDir, locks: &TempDir) -> (SyncInit, AzlinSession) {
             KeyringNamespace::azlin_shared(),
             &locks.0,
         ),
+        mailboxes: crate::space_mail::Mailboxes::default(),
         background: keyring,
         contacts: None,
         store_first: false,
@@ -332,7 +334,7 @@ fn x_delta_apps4_4_mail_another_device_moved_follows_its_object_on_the_drives_th
 /// place the wait of the drops joins the sync's report - was entered by no test: the sentence test built the
 /// report by hand, `file_drops` was tested on its own, and deleting the line (or assigning `None`) kept every
 /// test green while the user was never told that mail waits. This enters `sync_drive_over`, the function
-/// `sync_drive` is made of, with the production `file_drops` over a drive whose `_drop.key` is sealed under K1
+/// `sync_drive` is made of, with the production `file_drops` over a drive whose drop key is sealed under K1
 /// while the keyring holds a newer key (its own key change did not finish): the report says so, in a sentence,
 /// the sync went on, and the drop and its key file are where they were.
 #[cfg(feature = "encryption")]
@@ -341,10 +343,7 @@ fn x_delta_keys5_4_the_sync_of_the_app_tells_the_user_that_mail_waits_for_a_drop
 ) {
     use azul_storage::{
         crypto::{
-            device,
-            drops::{self, DropFolder, DROP_KEY_FILE},
-            keys::RecoveryKdf,
-            DriveKey,
+            device, hybrid_drop::HYBRID_DROP_KEY_FILE, keys::RecoveryKdf, DriveKey,
         },
         meta::{MemoryBucket, RestoreSource},
         ops::list_all,
@@ -359,27 +358,15 @@ fn x_delta_keys5_4_the_sync_of_the_app_tells_the_user_that_mail_waits_for_a_drop
     let cheap = RecoveryKdf::with_cost(64, 1, 1).unwrap();
     let (k1, _code) =
         device::setup_new_drive(bucket.as_ref(), keys.as_ref(), DRIVE, cheap).unwrap();
-    let permit = device::drop_key_permit(bucket.as_ref(), keys.as_ref(), DRIVE, &k1).unwrap();
-    let public = drops::enable_drop(&permit, bucket.as_ref(), &k1, DRIVE).unwrap();
     let raw = b"From: ben@example.net\r\nSubject: Lunch\r\n\r\nNoon.\r\n";
-    let drop_key = drops::new_drop_key().unwrap();
-    let sealed = drops::seal_drop(
-        &public,
-        DRIVE,
-        &drop_key,
-        NOW as u64,
-        DropFolder::Inbox,
-        raw,
-    )
-    .unwrap();
-    bucket.put(&drop_key, &sealed).unwrap();
+    crate::testutil::leave_a_mail(bucket.as_ref(), keys.as_ref(), DRIVE, NOW as u64, &[], raw);
     // This computer's own key change did not finish: it holds K2 (the newest), with K1 before it.
     let k2 = DriveKey::generate().unwrap();
     device::store_drive_key(keys.as_ref(), DRIVE, &k2).unwrap();
     let (previous, next) = device::rotation_key_entries(DRIVE);
     let _previous = device::stash(keys.as_ref(), &previous, &k1).unwrap();
     let _next = device::stash(keys.as_ref(), &next, &k2).unwrap();
-    let drop_key_file = bucket.get(DROP_KEY_FILE).unwrap();
+    let drop_key_file = bucket.get(HYBRID_DROP_KEY_FILE).unwrap();
     let encrypted: Arc<dyn Drive> = crate::mail_drive::wrap_auto(
         bucket.clone(),
         DRIVE,
@@ -421,7 +408,7 @@ fn x_delta_keys5_4_the_sync_of_the_app_tells_the_user_that_mail_waits_for_a_drop
         "{said:?}"
     );
     assert_eq!(
-        bucket.get(DROP_KEY_FILE).unwrap(),
+        bucket.get(HYBRID_DROP_KEY_FILE).unwrap(),
         drop_key_file,
         "the drop key file is as it was"
     );

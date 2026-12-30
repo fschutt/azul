@@ -4,6 +4,7 @@
 # clock test starts, because a static program takes no preloaded clock), azrun, azci (static) and azci-glibc (for the
 # clock test); both hold the public release key of the repository. The musl headers are the ones of the package musl-dev, installed or unpacked.
 set -euo pipefail
+export LC_ALL=C   # `[0-9]` below is the ten digits only; in en_US.UTF-8 bash takes the digits of other writings too
 SHA=${1:?full commit id}; WHAT=${2:-all}
 [[ $SHA =~ ^[0-9a-f]{40}$ ]] || { echo "not a full commit id: $SHA"; exit 2; }
 W=$HOME/warm/mesh; SRC=$W/src; OUT=$W/out/${SHA:0:10}; T=x86_64-unknown-linux-musl

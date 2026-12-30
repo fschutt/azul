@@ -67,6 +67,40 @@ impl RecoveryRefusal {
     }
 }
 
+/// What the payments say about an account of a storage, besides what they say about a token or a voucher.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AccountRefusal {
+    /// 404 `no_such_account`: nobody has ever paid for it here.
+    NoSuchAccount,
+    /// 409 `no_end`: it is paid for without an end, so a month would be lost in it. The token is good for another account.
+    NoEnd,
+    /// 409 `too_long`: it is paid for a hundred years already.
+    TooLong,
+}
+
+impl AccountRefusal {
+    /// The refusal a word names.
+    #[must_use]
+    pub fn parse(word: &str) -> Option<AccountRefusal> {
+        match word {
+            "no_such_account" => Some(AccountRefusal::NoSuchAccount),
+            "no_end" => Some(AccountRefusal::NoEnd),
+            "too_long" => Some(AccountRefusal::TooLong),
+            _ => None,
+        }
+    }
+
+    /// The `error` word.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            AccountRefusal::NoSuchAccount => "no_such_account",
+            AccountRefusal::NoEnd => "no_end",
+            AccountRefusal::TooLong => "too_long",
+        }
+    }
+}
+
 /// Why a useless-token refusal of a redemption may be the SERVER's fault and not the token's: the
 /// token server that lost an issuer key, verifies with another one or has its issuer year set
 /// wrong refuses every token of that issuer alike, and a client that gives each one up on that
@@ -132,6 +166,8 @@ pub enum Refusal {
     Claim(ClaimRefusal),
     /// A recovery route's own refusal (the contract does not name these yet).
     Recovery(RecoveryRefusal),
+    /// The site's word about an account of a storage.
+    Account(AccountRefusal),
     /// A word the contract does not name, or none: `status` and the word as the server wrote
     /// it (empty when its answer carried none).
     Unclassified { status: u16, code: String },
@@ -150,7 +186,7 @@ fn family<T: DeserializeOwned + PartialEq>(word: &str, catch_all: &T) -> Option<
 impl Refusal {
     /// The refusal the server's `status` and `code` word say. Families in this order: the
     /// pick-up's, the codes nodes and token server share, a checkout's, a redemption's, a
-    /// proof's; anything else is [`Refusal::Unclassified`].
+    /// proof's; then the site's about an account; anything else is [`Refusal::Unclassified`].
     #[must_use]
     pub fn decode(status: u16, code: &str) -> Refusal {
         let word = code.trim();
@@ -172,6 +208,9 @@ impl Refusal {
         if let Some(recovery) = RecoveryRefusal::parse(word) {
             return Refusal::Recovery(recovery);
         }
+        if let Some(account) = AccountRefusal::parse(word) {
+            return Refusal::Account(account);
+        }
         Refusal::Unclassified {
             status,
             code: word.to_string(),
@@ -188,6 +227,7 @@ impl Refusal {
             Refusal::Service(r) => r.as_str(),
             Refusal::Claim(r) => r.as_str(),
             Refusal::Recovery(r) => r.as_str(),
+            Refusal::Account(r) => r.as_str(),
             Refusal::Unclassified { code, .. } => code,
         }
     }
@@ -262,6 +302,7 @@ impl Refusal {
             | Refusal::Service(_)
             | Refusal::Claim(_)
             | Refusal::Recovery(_)
+            | Refusal::Account(_)
             | Refusal::Unclassified { .. } => None,
         }
     }
@@ -304,6 +345,12 @@ impl Refusal {
         }
     }
 
+    /// Nobody has ever paid for this account here.
+    #[must_use]
+    pub fn is_no_such_account(&self) -> bool {
+        matches!(self, Refusal::Account(AccountRefusal::NoSuchAccount))
+    }
+
     /// The answer of a route the server does not have: a 404 without a word of the contract.
     #[must_use]
     pub fn is_route_missing(&self) -> bool {
@@ -339,6 +386,12 @@ impl TokenError {
     #[must_use]
     pub fn is_no_such_checkout(&self) -> bool {
         self.refusal().is_some_and(|r| r.is_no_such_checkout())
+    }
+
+    /// Nobody has ever paid for this account at the site ([`Refusal::is_no_such_account`]).
+    #[must_use]
+    pub fn is_no_such_account(&self) -> bool {
+        self.refusal().is_some_and(|r| r.is_no_such_account())
     }
 
     /// Azlin Storage is not sold to the buyer's country ([`Refusal::is_blocked_country`]).

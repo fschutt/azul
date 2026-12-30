@@ -542,9 +542,17 @@ pub fn scenarios() -> Vec<Scenario> {
         edit_account(fx, |row| row.ban_until = Some(day(4)))
     });
     device("ban_over", |fx| {
+        let id = fx.owner;
+        edit_member(fx, id, |row| row.role = AccountRole::Member);
         edit_account(fx, |row| row.ban_until = Some(day(2)))
     });
     device("locked", |fx| {
+        let id = fx.owner;
+        edit_member(fx, id, |row| row.role = AccountRole::Member);
+        edit_account(fx, |row| row.state = AccountState::Locked)
+    });
+    // the owner may delete the account, or stop that
+    device("locked_for_its_owner", |fx| {
         edit_account(fx, |row| row.state = AccountState::Locked)
     });
     device("erased", |fx| {

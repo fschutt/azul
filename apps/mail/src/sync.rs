@@ -315,6 +315,38 @@ pub enum Problem {
     RuleFolderGone(String),
 }
 
+/// Why new mails stay in the storage of an account on Azlin servers. Nothing of them is deleted.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Waits {
+    /// An alarm: the mail server seals to a key that is not the one of this account.
+    FalseKey,
+    /// The signed list of the space does not let them in by themselves.
+    Manager,
+    /// This device has no key that opens them.
+    NoKey,
+    /// A newer program sealed them.
+    Update,
+    /// They are not what the mail server signed, or no mail.
+    Damaged,
+    /// Pieces of them are missing, and no other one has come for an hour.
+    Pieces,
+}
+
+impl Waits {
+    /// The sentence about it, with the number of the mails as `count`.
+    #[must_use]
+    pub const fn key(self) -> &'static str {
+        match self {
+            Waits::FalseKey => "azmail-space-false-key",
+            Waits::Manager => "azmail-space-waits-manager",
+            Waits::NoKey => "azmail-space-waits-key",
+            Waits::Update => "azmail-space-waits-update",
+            Waits::Damaged => "azmail-space-waits-damaged",
+            Waits::Pieces => "azmail-space-waits-pieces",
+        }
+    }
+}
+
 /// The whole sync's outcome. Every field is judged in [`crate::imap_actions::imap_sentences`] and in
 /// [`crate::azlin_sync::drive_sentences`], which take it apart by name: a new one has to be placed there.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -331,6 +363,8 @@ pub struct SyncReport {
     /// mail waits in the drive and nothing was deleted; the sync of the folders went on. `None`: the
     /// drops were filed, or there were none.
     pub drops_waiting: Option<crate::mail_drive::DropsWait>,
+    /// An account's on Azlin servers: how many new mails stay in the storage, by the reason.
+    pub waiting: std::collections::BTreeMap<Waits, u64>,
     /// Why the holding area could not be swept this time (the text of the
     /// error); nothing was deleted then. `None`: it was swept, or there was nothing to sweep.
     pub sweep_failed: Option<String>,

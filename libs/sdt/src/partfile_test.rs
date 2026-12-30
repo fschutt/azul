@@ -113,3 +113,16 @@ fn a_new_name_is_never_taken_from_a_file_that_came_in_between() {
     let names: Vec<String> = fs::read_dir(dir.path()).unwrap().map(|entry| entry.unwrap().file_name().into_string().unwrap()).collect();
     assert_eq!(names, ["azproxy.json"], "no part file stays");
 }
+
+#[cfg(unix)]
+#[test]
+fn a_private_part_file_is_read_by_its_owner_alone_and_so_is_the_target() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = TempDir::new("sdt-part");
+    let target = dir.path().join("list.txt");
+    let mut part = PartFile::create_private(&target, &mut SeqRng::counting(1, 64)).unwrap();
+    part.write_all(b"mine").unwrap();
+    assert_eq!(fs::metadata(part.part_path()).unwrap().permissions().mode() & 0o777, 0o600);
+    part.commit().unwrap();
+    assert_eq!(fs::metadata(&target).unwrap().permissions().mode() & 0o777, 0o600);
+}

@@ -425,7 +425,7 @@ fn share_tab(s: &DriveState, app: &RefAny) -> RibbonTab {
             vec![
                 large(button(s, app, "upload", "azdrive-ribbon-upload", Action::Upload)),
                 large(button(s, app, "download", "azdrive-ribbon-download", Action::Download)),
-                large(button(s, app, "link", crate::links::share_words(s), Action::Share)),
+                large(button(s, app, "link", actions::share_words(s), Action::Share)),
             ],
         ))
         .with_group(group(

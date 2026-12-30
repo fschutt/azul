@@ -65,6 +65,7 @@ libs/srcgate | tests-by-hand | harmless | more tests run with it
 libs/storage | release-gate | harmless | one more test runs before a release
 libs/syscalls | tests-by-hand | harmless | more tests run with it
 libs/workspace-core | tests-by-hand | harmless | more tests run with it
+libs/workspace-testbeds | real-sshd-tests | harmless | more tests run with it
 
 # ---- helpers for the tests of other crates: code that a program without tests never names ----
 core | tls-testing | harmless | throwaway certificates and a server on this computer that only a test starts
@@ -148,13 +149,14 @@ libs/forge | default os-keyring | harmless | parts of the library
 libs/forge-ui | default | harmless | turns nothing on
 libs/icons-haiku | default azul | harmless | how it is linked
 libs/importer | default ui | harmless | parts of the library
-libs/keys | default os-rng pq binding | harmless | where the random numbers come from, and an older form that is read
+libs/keys | default os-rng | harmless | where the random numbers come from
 libs/localai | loader | harmless | opens the library with the model
 libs/mail-core | default encryption | harmless | parts of the library
 libs/mesh | default tokio | harmless | parts of the library
 libs/office-core | odf docx legacy crypto calamine pptx | harmless | formats that it reads
 libs/optimize | site | harmless | packs a whole site
 libs/pim | default | harmless | turns nothing on
+libs/qr-read | default azul | harmless | how it is linked
 libs/review-link | default azul link-dynamic | harmless | how it is linked
 libs/routing | default http | harmless | parts of the library
 libs/seams | os-rng | harmless | where the random numbers of the system come from

@@ -50,7 +50,7 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 /// overflow) and there is no `From<u64>`: a time is made with [`UnixTime::from_secs`], which a
 /// reviewer can grep.
 ///
-/// Caller: every lane that stamps, expires or compares (S15c2 `FreshHead`, S9 registry stamps,
+/// Caller: every lane that stamps, expires or compares (S9 registry stamps,
 /// S17 the team log, `VerifyAt::Time`); azlin-seams names it `Stamp`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct UnixTime(u64);
@@ -88,7 +88,7 @@ impl UnixTime {
 /// A length of time: whole seconds. The constructors for minutes, hours and days take a `u32`, so
 /// they cannot overflow; the arithmetic between spans is checked.
 ///
-/// Caller: every lane that bounds a time (S15c2 `FreshHead`'s maximum age, S9 windows, S17
+/// Caller: every lane that bounds a time (S9 windows, S17
 /// holds); azlin-seams re-exports it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Span(u64);
@@ -285,7 +285,7 @@ impl Entropy for FailingEntropy {
 /// A source of the current time, a parameter of everything that stamps, expires or compares
 /// (planning/architecture.md section 1.4 rule 1). An unreadable clock is an error, never 0.
 ///
-/// Caller: S15c2 (`FreshHead::check`), S9/S17 stamps, every expiry and age check.
+/// Caller: S9/S17 stamps, every expiry and age check.
 pub trait Clock {
     /// The current time, or why it cannot be read.
     fn now(&self) -> Result<UnixTime, ClockError>;
@@ -403,13 +403,13 @@ impl Clock for ManualClock {
 }
 
 // ---------------------------------------------------------------------------------------------
-// The space chain, as the key rules see it (P-S15a-5 / C-14: moved here from S15c2)
+// The space chain, as the key rules see it
 // ---------------------------------------------------------------------------------------------
 
 /// What a chain entry is that commits an epoch's key id: the first epoch of a space
 /// (`space_create`) or a later one (`space_rekey`) (planning/architecture.md section 5.9).
 ///
-/// Caller: S16b (the chain entries), S15c2 (`authorize_epoch`'s rule 1).
+/// Caller: S16b (the chain entries).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum CommitKind {
     /// The `space_create` entry: commits the first epoch.
@@ -422,14 +422,14 @@ pub enum CommitKind {
 /// signed `space_rekey` (or `space_create`) chain entry from an authorized device commits to its
 /// key id" (planning/architecture.md section 5.5).
 ///
-/// Caller: S16b (`SpaceChains` builds them from verified entries), S15c2 (`authorize_epoch`).
+/// Caller: S16b (`SpaceChains` builds them from verified entries).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct Commitment {
     /// The space the entry belongs to.
     pub space: SpaceId,
     /// The epoch whose key the entry commits to.
     pub epoch: Epoch,
-    /// The key id the entry commits to (`SpaceKey::key_id` of S15c1).
+    /// The key id the entry commits to (`SpaceKey::key_id`).
     pub key_id: KeyId,
     /// The device that signed the entry.
     pub signer: DeviceId,
@@ -443,8 +443,7 @@ pub struct Commitment {
 /// commitment for this epoch") and `Err` ("the chain cannot be read") are different answers: an
 /// unreadable chain is Unknown, never "not authorized" and never "no commitment".
 ///
-/// Seam: S16b's `SpaceChains` implements it over the verified `azlin-space-chain-v1` entries;
-/// S15c2's `authorize_epoch` and `RekeyPlan::is_stale` call it.
+/// Seam: S16b's `SpaceChains` implements it over the verified `azlin-space-chain-v1` entries.
 pub trait SpaceChainView {
     /// The commitment of `space`'s chain to the key of `epoch`; `Ok(None)` when the readable chain
     /// holds none.
@@ -469,7 +468,7 @@ type SignerWindows = Vec<(ChainSeq, Option<ChainSeq>)>;
 ///
 /// Under the feature `test-support`.
 ///
-/// Seam: tests of S15c2 (`authorize_epoch`, `RekeyPlan::is_stale`) and S16b.
+/// Seam: tests of S16b.
 #[cfg(any(test, feature = "test-support"))]
 #[derive(Clone, Debug, Default)]
 pub struct MapChainView {

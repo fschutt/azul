@@ -1560,6 +1560,7 @@ mod engine {
 #[cfg(az_db_engine)]
 mod sync {
     use azul_core::json::Json;
+    use azul_layout::auth_session::{is_private_on_the_way, percent_encode};
 
     use super::*;
 
@@ -1755,6 +1756,17 @@ mod sync {
             state.sync_error = None;
             return Vec::new();
         };
+        // The token opens the whole backup.
+        if state.config.auth_token.is_some() && !is_private_on_the_way(&url) {
+            return fail(
+                state,
+                DbSyncState::Error,
+                String::from(
+                    "the address of the backup is not https: everybody on the way could read \
+                     the token",
+                ),
+            );
+        }
         // Own the scope: `apply_remote` needs `state` mutably further down.
         let scope: Option<DbScope> = scope
             .cloned()
@@ -1815,9 +1827,9 @@ mod sync {
         let stores = scope_stores(scope);
         let pull_url = format!(
             "{url}/pull?db={}&since={}&stores={}",
-            state.config.local_name.as_str(),
-            cursor,
-            stores
+            percent_encode(state.config.local_name.as_str()),
+            percent_encode(&cursor),
+            percent_encode(&stores)
         );
         let body = match http(state, false, &pull_url, Vec::new()) {
             Transport::Ok(status, body) if (200..300).contains(&status) => body,
@@ -2074,6 +2086,21 @@ mod tests {
         let status = db.sync_now_blocking(OptionDbScope::None);
         assert_eq!(status.state, DbSyncState::Disconnected);
         assert_eq!(status.pending_push_ops, 1);
+    }
+
+    /// The token opens the whole backup, so it does not go to an address that others on the way can read. Without the check the
+    /// sync asks that server, with the token in the request.
+    #[test]
+    fn a_token_is_not_sent_without_https() {
+        let config = DbConfig::new(AzString::from(":memory:"))
+            .with_schema(memory_db_schema())
+            .with_backup_sync_url(AzString::from("http://backup.invalid"))
+            .with_auth_token(AzString::from("token-that-must-not-leave"));
+        let db = Db::open_blocking(config).expect("opens");
+        assert!(db.set(AzString::from("notes"), DbValue::Integer(1), DbValue::Null));
+        let status = db.sync_now_blocking(OptionDbScope::None);
+        assert_eq!(status.state, DbSyncState::Error);
+        assert_eq!(status.pending_push_ops, 1, "the change waits");
     }
 
     #[test]

@@ -1360,8 +1360,8 @@ const app = {
                             html += '</select></div>';
                         }
                     } else {
-                        html += '<div class="form-group"><label class="form-label">' + p.name + ' (' + p.type + ')</label>' +
-                            '<input type="' + (p.type === 'number' ? 'number' : 'text') + '" class="form-control step-param-input" data-name="' + p.name + '" data-type="' + p.type + '" placeholder="' + (p.placeholder || '') + '" value="' + (p.value !== undefined ? p.value : '') + '"></div>';
+                        html += '<div class="form-group"><label class="form-label">' + esc(p.name) + ' (' + esc(p.type) + ')</label>' +
+                            '<input type="' + (p.type === 'number' ? 'number' : 'text') + '" class="form-control step-param-input" data-name="' + esc(p.name) + '" data-type="' + esc(p.type) + '" placeholder="' + esc(p.placeholder || '') + '" value="' + esc(p.value !== undefined ? p.value : '') + '"></div>';
                     }
                 });
             }

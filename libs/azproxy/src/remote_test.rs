@@ -6,12 +6,13 @@ use crate::scripted::{output, Scripted};
 #[test]
 fn every_key_the_ssh_layer_returns_has_a_sentence_and_an_exit_status() {
     let words = |key: &str| Words::new(key).arg("host", "h.example").arg("user", "u").arg("offer", "a, b").arg("folder", "/x").arg("known_hosts", "/home/u/known_hosts");
-    for key in ["azworkspace-ssh-kex-refused", "azworkspace-ssh-local-no-pq-kex", "azworkspace-ssh-auth-failed", "azworkspace-ssh-host-key-changed", "azworkspace-ssh-refused", "azworkspace-ssh-unreachable", "azworkspace-ssh-no-such-host", "azworkspace-ssh-key-unusable", "azworkspace-ssh-timeout", "azworkspace-ssh-no-client", "azworkspace-ssh-copy-failed", "azworkspace-ssh-copy-unsupported", "azworkspace-ssh-host-invalid", "azworkspace-ssh-user-invalid", "azworkspace-ssh-port-invalid", "azworkspace-ssh-key-write-failed", "azworkspace-ssh-failed"] {
+    for key in ["azworkspace-ssh-kex-refused", "azworkspace-ssh-local-no-pq-kex", "azworkspace-ssh-auth-failed", "azworkspace-ssh-only-orders", "azworkspace-ssh-host-key-changed", "azworkspace-ssh-refused", "azworkspace-ssh-unreachable", "azworkspace-ssh-no-such-host", "azworkspace-ssh-key-unusable", "azworkspace-ssh-timeout", "azworkspace-ssh-no-client", "azworkspace-ssh-copy-failed", "azworkspace-ssh-copy-unsupported", "azworkspace-ssh-host-invalid", "azworkspace-ssh-user-invalid", "azworkspace-ssh-port-invalid", "azworkspace-ssh-key-write-failed", "azworkspace-ssh-failed"] {
         let text = describe(&words(key));
         assert!(!text.contains("azworkspace-") && !text.contains('?'), "{key}: {text}");
     }
     assert_eq!(failure_of(&words("azworkspace-ssh-auth-failed")).exit, 77);
     assert_eq!(failure_of(&words("azworkspace-ssh-unreachable")).exit, 75);
+    assert_eq!(failure_of(&words("azworkspace-ssh-only-orders")).exit, exit::REFUSED);
     assert_eq!(failure_of(&words("azworkspace-ssh-key-unusable")).exit, 78);
     // ssh ended or ran out of time without a reason: the script may have done its work, so it is "look again", not "failed"
     for key in ["azworkspace-ssh-failed", "azworkspace-ssh-timeout"] {

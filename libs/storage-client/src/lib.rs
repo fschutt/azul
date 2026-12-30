@@ -125,14 +125,19 @@ pub use azlin_regbase::ClientVersion;
 pub use azlin_sync_node::Served;
 pub use azlin_wire::{
     claimed::Claimed,
-    ids::Named,
-    verbs::{EntitlementTaken, Health, MayLose, OwnSpace, Pieces, Platform, SpaceIs, WhyNever},
+    ids::{DeskSalt, Named},
+    limits::NODE_ORDER_FILE_MOST,
+    verbs::{
+        EntitlementTaken, Health, MayLose, OrderDesk, Others, OwnSpace, Pieces, Platform, SpaceIs,
+        UnmanagedSpace, WhyNever,
+    },
 };
 pub use calls::{
     AddsToSpace, Assertion, Beside, Handed, LeftNote, LinkPage, LogPart, OlderHeads, Prices,
     Renewal, Renewed, SpaceEnds, SpacePart, Spaces, TeamPart, WhoIsThere, WrapsLeft,
 };
 pub use changes::{Changes, Differing, Places, Reads, Told};
+pub use chart::Seller;
 pub use client::{Client, NoStart};
 pub use clock::{ComputerClock, NoTime, Now};
 pub use disk::Trouble;

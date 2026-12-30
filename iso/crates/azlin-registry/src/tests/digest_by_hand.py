@@ -90,8 +90,8 @@ def registry():
     a = ([acct + b"\1" + account] + section([m_owner, m_app])
          + section([d_active, d_pending, d_revoked]) + section([r_device, r_member]) + section(log))
     first = u64(1_700_000_000)
-    anchors = (many([signer(0xE2) + first + NONE + NONE])
-               + many([signer(0xE3) + first + some(u64(1_900_000_000)) + some(u64(1_850_000_000))])
+    anchors = (many([signer(0xE2) + first + NONE + NONE,
+                     signer(0xE3) + first + some(u64(1_900_000_000)) + some(u64(1_850_000_000))])
                + many([u16(0) + signer(0xE4) + first + NONE + NONE])
                + u8(1) + u64(6) + map_hash("map 6"))
     key = (u16(0) + u8(1) + u32(3) + signer(0xF1) + some(blob(rep(0xF2, 60))) + u64(1_799_000_000)

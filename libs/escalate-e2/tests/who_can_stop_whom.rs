@@ -222,6 +222,41 @@ fn nobody_stops_what_stands_as_high_or_higher() {
     }
 }
 
+/// Somebody has a copy of Anna's paper. Without the bar he would begin again a second after each stop, until nobody looks
+/// for one weekend. So one stop is enough: for a month the way does nothing but say no.
+#[test]
+fn one_stop_from_above_bars_the_way_for_a_month() -> Result<(), Fault> {
+    let (mut account, people) = team(AnnaIs::Colleague, Has::LaptopAndPhone, 1024)?;
+    let ways = Ways::of(&people)?;
+    let all_but_a_second = Span::secs(order::BARRED.as_secs() - 1);
+    for (begun, stopper) in [
+        (Row::Paper, Row::Above),
+        (Row::Contacts, Row::Above),
+        (Row::Contacts, Row::Paper),
+    ] {
+        let what = format!("{stopper:?} stops {begun:?}");
+        let (barred, other) = match begun {
+            Row::Contacts => (&ways.contacts, &ways.paper),
+            Row::Above | Row::Paper | Row::OwnDevice => (&ways.paper, &ways.contacts),
+        };
+        let phone = people.phone()?;
+        check(&what, account.way_counts(barred, phone)?)?;
+        let (_, sent) = begins_a_device(&mut account, &people, &ways, begun)?;
+        let stop = by_row(&people, &ways, stopper, begun, sent.stop())?;
+        account.takes(&what, stop)?;
+        check(
+            "it says for how long",
+            account.is_barred(barred, phone, order::BARRED)?,
+        )?;
+        check("the other way goes on", account.way_counts(other, phone)?)?;
+        account.passes(all_but_a_second)?;
+        check("one second is left", !account.way_counts(barred, phone)?)?;
+        account.passes(Span::secs(1))?;
+        check("the month is over", account.way_counts(barred, phone)?)?;
+    }
+    account.a_sleeper_reads_the_same()
+}
+
 /// For an owner only another owner stands above. The admins hear of it, and they stop nothing.
 #[test]
 fn an_admin_does_not_stop_the_paper_of_an_owner() -> Result<(), Fault> {
@@ -253,6 +288,8 @@ fn a_stop_counts_until_the_last_second_and_not_after_it() -> Result<(), Fault> {
     account.passes(Span::secs(1))?;
     check("the first one is out", !account.works(&first)?)?;
 
+    // The paper brings nobody in for a month now. Then it tries once more.
+    account.passes(order::BARRED)?;
     let second = Device::draw(people.anna.id, account.dice())?;
     let sent = account.takes("the paper again", Draft::new(&paper, add(&second)))?;
     account.passes(order::PAPER)?;
@@ -553,6 +590,8 @@ fn a_second_yes_never_makes_a_waiting_device_easier_to_stop() -> Result<(), Faul
                     account.takes("a stop from above", stop)?;
                 }
             }
+            // A stop from above bars the paper and the contacts, and the next try begins with them.
+            account.passes(order::BARRED)?;
         }
         account.a_sleeper_reads_the_same()?;
     }

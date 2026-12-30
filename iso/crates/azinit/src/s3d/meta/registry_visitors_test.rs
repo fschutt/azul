@@ -4,8 +4,9 @@ use azlin_creds::Credential;
 use azlin_linkpass::guesses::GUESSES_OF_ONE;
 use azlin_linkpass::{Challenge, CHALLENGE_LEN, COST_LINK};
 use azlin_links::{ChangeMark, Changed, Pauses};
+use azlin_proto::raft::Sure;
 use azlin_regbase::{DropId, LogIndex, MetaGroupId, RequestId, SpaceId};
-use azlin_registry::check::Who;
+use azlin_registry::check::{SignedWith, Who};
 use azlin_registry::share_rows::{ShareFact, ShareRowOf};
 use azlin_registry::{ApplyCtx, Change};
 use azlin_wire::ids::ObjectName;
@@ -46,7 +47,8 @@ fn stranger(n: u8) -> Stands<'static> {
     }
 }
 
-fn link(n: u8, audience: Audience, password: Setting<PasswordRecord>) -> LinkNow {
+/// A link of Anna that shows one file. It has no other options.
+pub(crate) fn link(n: u8, audience: Audience, password: Setting<PasswordRecord>) -> LinkNow {
     let options = LinkOptions {
         audience,
         app_only: Switch::Off,
@@ -216,11 +218,16 @@ fn with_its_credential(open: &OpenLink) -> Known {
             device: claims.device,
         },
         nonce: claims.nonce,
+        signed_with: SignedWith {
+            group: paper.certificate().group,
+            epoch: claims.key_epoch,
+        },
         rules: claims.policy_epoch,
         place: claims.place,
         reach: Reach::Only(claims.scopes.clone().unwrap()),
         since: claims.issued_at,
         until: claims.expires_at,
+        signed_in: claims.sso.as_ref().map(|sso| sso.auth_time),
     }
 }
 
@@ -248,8 +255,9 @@ async fn a_link_that_is_not_there_answers_a_login_like_a_wrong_password() {
         "{last:?}"
     );
     // the right password does not help him now, and somebody else still has his own tries
-    let right = site.login(LOCKED, LoginStep::First, &[], &stranger(LOCKED));
-    assert!(matches!(told(&right.await).0, LoginOutcome::TooMany { .. }));
+    let him = stranger(LOCKED);
+    let right = site.login(LOCKED, LoginStep::First, &[], &him).await;
+    assert!(matches!(told(&right).0, LoginOutcome::TooMany { .. }));
     let other = site.types(LOCKED, &RIGHT, &stranger(9)).await;
     assert_eq!(other, LoginOutcome::Right);
 }
@@ -398,7 +406,8 @@ async fn whoever_was_taken_out_does_not_go_on_with_a_link_for_people() {
     let there = visit(&site.leader, &new, &asked).await.unwrap();
     assert_eq!(outcome(&there), LinkOpened::SignIn);
 
-    let ctx = ApplyCtx::new(MetaGroupId::FIRST, LogIndex::new(99), site.leader.now());
+    let now = site.leader.now();
+    let ctx = ApplyCtx::new(MetaGroupId::FIRST, LogIndex::new(99), now, Sure::Agreed);
     take_out(&site.leader.sm.lock().conn, &ctx, DEVICE);
     let shows_the_newer = Stands {
         known: Some(&newer),

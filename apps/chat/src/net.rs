@@ -521,7 +521,7 @@ fn register_job(server: &str, room: &str, invite_key: &str, what: What) -> Job {
 fn call_job(chat: &ChatRoom, me: &Identity, call: Call, now: u64) -> Job {
     let headers = if call.signed {
         let ts = chat.server_now(now);
-        Vec::from(me.request_headers(call.method, &call.path, ts, &call.body))
+        Vec::from(me.request_headers(&call.to_sign(&chat.server, ts)))
     } else {
         Vec::new()
     };

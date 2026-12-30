@@ -665,18 +665,18 @@ pub(super) fn shape_with_font_fallback<T: ParsedFontTrait>(
     // function fires once per text segment, ~hundreds of times per render of a
     // real DOM, and the `eprintln!` machinery takes a stderr lock and
     // allocates the formatted string. Invisible in release unless
-    // `TextSettings::trace_font_fallback` (`AZ_FONT_FALLBACK_DEBUG=1`) is set.
+    // `TextSettings::trace_font_fallback` (`AZ_FONT_FALLBACK_DEBUG=1`) is set. The lines say
+    // how many letters a text has, never which: it can be a letter somebody writes.
     let dbg = tally.settings.trace_font_fallback;
 
     let segments = split_text_by_font_coverage(text, font_chain, loaded_fonts, tally);
 
     if dbg && segments.len() > 1 {
         eprintln!(
-            "[FONT FALLBACK] text needs {} font segments for '{}' ({}..{} bytes)",
-            segments.len(),
-            text.chars().take(40).collect::<String>(),
-            0,
-            text.len()
+            "[FONT FALLBACK] a text of {} letters ({} bytes) needs {} font segments",
+            text.chars().count(),
+            text.len(),
+            segments.len()
         );
     }
 
@@ -696,8 +696,8 @@ pub(super) fn shape_with_font_fallback<T: ParsedFontTrait>(
             } // [g123] split→0 segments (resolve_char failed all)
             if dbg {
                 eprintln!(
-                    "[FONT FALLBACK] no font could render any char in '{}'",
-                    text.chars().take(20).collect::<String>()
+                    "[FONT FALLBACK] no font has any of the {} letters of a text",
+                    text.chars().count()
                 );
             }
             tally.note_font_deficit();
@@ -714,9 +714,9 @@ pub(super) fn shape_with_font_fallback<T: ParsedFontTrait>(
             } // [g123] loaded_fonts.get MISS
             if dbg {
                 eprintln!(
-                    "[FONT FALLBACK] font {:?} not in loaded_fonts for '{}'",
+                    "[FONT FALLBACK] font {:?} not in loaded_fonts for a text of {} letters",
                     font_id,
-                    text.chars().take(20).collect::<String>()
+                    text.chars().count()
                 );
             }
             tally.note_font_deficit();
@@ -776,8 +776,8 @@ pub(super) fn shape_with_font_fallback<T: ParsedFontTrait>(
         let segment_text = &text[*seg_start..*seg_end];
         if dbg {
             eprintln!(
-                "[FONT FALLBACK] text='{segment_text}' uses font {font_id:?} (bytes \
-                 {seg_start}..{seg_end})"
+                "[FONT FALLBACK] {} letters use font {font_id:?} (bytes {seg_start}..{seg_end})",
+                segment_text.chars().count()
             );
         }
         let mut seg_clusters = shape_text_with_caps(

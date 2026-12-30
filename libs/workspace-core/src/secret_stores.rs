@@ -450,6 +450,10 @@ pub enum CheckError {
     Unavailable,
     /// It has one, and it did not work now: nobody was asked.
     NotNow,
+    /// The account of the person has no password that could be typed.
+    NoPassword,
+    /// The computer did not check the password that was typed: its rules ask for something else.
+    NotChecked,
 }
 
 impl CheckError {
@@ -461,6 +465,8 @@ impl CheckError {
             CheckError::Cancelled => "azworkspace-kept-check-cancelled",
             CheckError::Unavailable => "azworkspace-kept-check-unavailable",
             CheckError::NotNow => "azworkspace-kept-check-not-now",
+            CheckError::NoPassword => "azworkspace-kept-check-no-password",
+            CheckError::NotChecked => "azworkspace-kept-check-not-checked",
         })
     }
 }

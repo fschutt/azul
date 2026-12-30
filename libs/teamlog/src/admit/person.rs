@@ -55,13 +55,22 @@ pub(super) fn helpers(c: &Ctx<'_>, counted: &[MemberId]) -> Vec<CosignedBy> {
                 && Some(device.member) != signer
                 && device.state.is_active_at(c.now)
         }),
-        CosignedBy::Recovery { member, .. } => is_a_set && is_about(c, member),
+        CosignedBy::Recovery { member, way } => is_a_set && signs_along(c, member, *way),
     };
     c.cosigners.iter().filter(counts).copied().collect()
 }
 
 fn is_about(c: &Ctx<'_>, member: &MemberId) -> bool {
     whom_it_is_about(c.state, c.op) == Some(*member)
+}
+
+/// Whether this way back in of the person counts beside his device: nobody who stands higher has stopped it.
+fn signs_along(c: &Ctx<'_>, member: &MemberId, way: Way) -> bool {
+    let set = c
+        .state
+        .member(member)
+        .and_then(|found| found.recovery.as_ref());
+    is_about(c, member) && set.is_some_and(|set| set.barred_until(way, c.now).is_none())
 }
 
 /// The members above the person who signed a set of ways along, when they are enough together to let somebody in;
@@ -91,7 +100,7 @@ pub(super) fn enough_above(c: &Ctx<'_>) -> Vec<MemberId> {
 /// The ways of the person that signed a set of ways along.
 fn ways_beside(c: &Ctx<'_>) -> Vec<Way> {
     let ways = c.cosigners.iter().filter_map(|by| match by {
-        CosignedBy::Recovery { member, way } if is_about(c, member) => Some(*way),
+        CosignedBy::Recovery { member, way } if signs_along(c, member, *way) => Some(*way),
         CosignedBy::Recovery { .. } | CosignedBy::Device { .. } => None,
     });
     ways.collect()
@@ -240,6 +249,7 @@ fn by_the_order(c: &Ctx<'_>, counted: &[MemberId]) -> Result<When, Refusal> {
         | Op::MemberJoin { .. }
         | Op::MemberRole { .. }
         | Op::MemberSuspend { .. }
+        | Op::MemberResume { .. }
         | Op::MemberRemove { .. }
         | Op::MemberManaged { .. }
         | Op::GroupCreate { .. }
@@ -411,6 +421,7 @@ fn facts(c: &Ctx<'_>) -> PersonFacts {
         | Op::DeviceRemove { .. }
         | Op::MemberInvite { .. }
         | Op::MemberJoin { .. }
+        | Op::MemberResume { .. }
         | Op::MemberManaged { .. }
         | Op::GroupCreate { .. }
         | Op::GroupMember { .. }
@@ -469,6 +480,7 @@ fn gives(c: &Ctx<'_>) -> Gives {
         | Op::MemberJoin { .. }
         | Op::MemberRole { .. }
         | Op::MemberSuspend { .. }
+        | Op::MemberResume { .. }
         | Op::MemberRemove { .. }
         | Op::MemberManaged { .. }
         | Op::GroupCreate { .. }

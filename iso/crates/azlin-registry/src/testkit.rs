@@ -38,6 +38,7 @@ use crate::account::{
     KeyRevocationVerifier, OperatorError, RevokedKind,
 };
 use crate::apply::{Applied, ApplyCtx, Sure};
+use crate::check::SignedWith;
 use crate::devices::{device_revoked_events, revoke_device, revoke_member, Cut, DeviceOutcome};
 use crate::entries::{EntriesLimit, EntryKey, EntryRow, LogMark, LogOf};
 use crate::error::{ApplyError, StoreError};
@@ -369,6 +370,13 @@ pub fn signing_key(seed: u8) -> DocumentKey {
     let seed = 0x6b65_7900 | (u64::from(seed) << 1);
     made(DocumentKey::generate(&mut SeededEntropy::new(seed)))
 }
+
+/// The first key of the first metadata group, for a test that writes down who has shown a credential. The
+/// registry of a test says nothing about this key, unless the test puts it there.
+pub const FIRST_KEY: SignedWith = SignedWith {
+    group: MetaGroupId::FIRST,
+    epoch: KeyEpoch::new(1),
+};
 
 /// The connection of a test: its exporter is one repeated byte.
 pub fn connection(byte: u8) -> Exporter {
@@ -1438,18 +1446,20 @@ pub fn golden_changes() -> Vec<Change> {
         },
     ];
     let anchors = AnchorSet {
-        payments: vec![KeyWindow {
-            public: filler_signer(0xe2),
-            not_before: UnixTime::from_secs(1_700_000_000),
-            not_after: None,
-            revoked_from: None,
-        }],
-        operator: vec![KeyWindow {
-            public: filler_signer(0xe3),
-            not_before: UnixTime::from_secs(1_700_000_000),
-            not_after: Some(UnixTime::from_secs(1_900_000_000)),
-            revoked_from: Some(UnixTime::from_secs(1_850_000_000)),
-        }],
+        payments: vec![
+            KeyWindow {
+                public: filler_signer(0xe2),
+                not_before: UnixTime::from_secs(1_700_000_000),
+                not_after: None,
+                revoked_from: None,
+            },
+            KeyWindow {
+                public: filler_signer(0xe3),
+                not_before: UnixTime::from_secs(1_700_000_000),
+                not_after: Some(UnixTime::from_secs(1_900_000_000)),
+                revoked_from: Some(UnixTime::from_secs(1_850_000_000)),
+            },
+        ],
         identity: vec![(
             MetaGroupId::FIRST,
             KeyWindow {

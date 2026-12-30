@@ -13,6 +13,7 @@ use azlin_seams::{Hash48, RestoreEpoch};
 use azlin_teamlog::Op;
 
 use super::super::bed_tests::{opened_by, Opened, DEVICE, NOW, TEN_MINUTES};
+use super::super::issue::Signs;
 use super::super::leader_tests::Leader;
 use super::*;
 
@@ -143,7 +144,7 @@ async fn whoever_was_taken_out_gets_no_paper() {
         (
             "the account",
             account(AccountState::Locked),
-            account(AccountState::Active),
+            account(AccountState::Writable),
         ),
     ] {
         leader.commit(&[out]);

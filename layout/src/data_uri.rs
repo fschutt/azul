@@ -30,17 +30,32 @@ pub fn base64_payload(uri: &str) -> Option<Vec<u8>> {
 /// ONCE per URI - a page DOM rebuilt as it scrolls back into view gets the
 /// same picture / font again - and forgotten oldest first, so a document
 /// that scrolls through a thousand pages does not keep a thousand fonts.
+/// What is kept has at most [`Self::max_bytes`] in all, however few that is:
+/// a page of a hundred letters can embed a picture of 512 MB.
 #[derive(Debug)]
 pub struct UriMemo<T> {
     capacity: usize,
-    entries: Mutex<VecDeque<(u64, T)>>,
+    max_bytes: usize,
+    entries: Mutex<VecDeque<Kept<T>>>,
+}
+
+/// One remembered thing of a [`UriMemo`].
+#[derive(Debug)]
+struct Kept<T> {
+    key: u64,
+    bytes: usize,
+    made: T,
 }
 
 impl<T: Clone> UriMemo<T> {
+    /// Remembers `capacity` things of `max_bytes` in all. The newest one is
+    /// kept even when it alone is larger: a page that shows it is built again
+    /// and again, and the page holds the thing anyway.
     #[must_use]
-    pub const fn new(capacity: usize) -> Self {
+    pub const fn new(capacity: usize, max_bytes: usize) -> Self {
         Self {
             capacity,
+            max_bytes,
             entries: Mutex::new(VecDeque::new()),
         }
     }
@@ -51,37 +66,62 @@ impl<T: Clone> UriMemo<T> {
         self.capacity
     }
 
+    /// How many bytes the remembered things have at most, the newest one aside.
+    #[must_use]
+    pub const fn max_bytes(&self) -> usize {
+        self.max_bytes
+    }
+
     /// The thing `make` made of `uri`'s bytes ([`base64_payload`]), made
-    /// again only when `uri` has been forgotten. `None` when the URI carries
+    /// again only when `uri` has been forgotten. `make` says with it how many
+    /// bytes it has in memory. `None` when the URI carries
     /// no bytes or `make` makes nothing of them (not remembered).
-    pub fn get_or_make(&self, uri: &str, make: impl FnOnce(Vec<u8>) -> Option<T>) -> Option<T> {
+    pub fn get_or_make(
+        &self,
+        uri: &str,
+        make: impl FnOnce(Vec<u8>) -> Option<(T, usize)>,
+    ) -> Option<T> {
         let key = {
             let mut h = std::collections::hash_map::DefaultHasher::new();
             uri.hash(&mut h);
             h.finish()
         };
-        if let Some((_, made)) = self
+        if let Some(kept) = self
             .entries
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .iter()
-            .find(|(k, _)| *k == key)
+            .find(|kept| kept.key == key)
         {
-            return Some(made.clone());
+            return Some(kept.made.clone());
         }
         // Made outside the lock: a font parses for milliseconds.
-        let made = make(base64_payload(uri)?)?;
+        let (made, bytes) = make(base64_payload(uri)?)?;
         let mut entries = self.entries.lock().unwrap_or_else(PoisonError::into_inner);
         // Made meanwhile by another thread: ONE thing per URI (two would be
         // two fonts to every cache keyed by identity).
-        if let Some((_, first)) = entries.iter().find(|(k, _)| *k == key) {
-            return Some(first.clone());
+        if let Some(first) = entries.iter().find(|kept| kept.key == key) {
+            return Some(first.made.clone());
         }
-        if entries.len() >= self.capacity {
-            entries.pop_front();
+        let mut total = entries
+            .iter()
+            .fold(bytes, |sum, kept| sum.saturating_add(kept.bytes));
+        while entries.len() >= self.capacity || total > self.max_bytes {
+            let Some(oldest) = entries.pop_front() else {
+                break;
+            };
+            total = total.saturating_sub(oldest.bytes);
         }
-        entries.push_back((key, made.clone()));
+        entries.push_back(Kept {
+            key,
+            bytes,
+            made: made.clone(),
+        });
         drop(entries);
         Some(made)
     }
 }
+
+#[cfg(test)]
+#[path = "data_uri_test.rs"]
+mod data_uri_test;

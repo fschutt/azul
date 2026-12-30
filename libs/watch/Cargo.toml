@@ -19,6 +19,8 @@ path = "src/lib.rs"
 azlin-crypto = { path = "../crypto", default-features = false, features = ["os-rng"] }
 # Who a server is: the id that the signed list names.
 azlin-mesh = { path = "../mesh" }
+# Asks the package manager: a time limit, because the watch must not stand still.
+azlin-run-program = { path = "../run-program" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 

@@ -9,6 +9,7 @@
 //! On the side of the store:
 //! - [`keys::Keys`]: what the rest of the node asks about the keys of the group: a credential with these facts, the next step of the keys.
 //! - [`papers`]: the four documents that the group signs for everybody: the heads of a team log and of a space, the time, the ends of logs.
+//! - [`standing`]: what a server asks when somebody shows it a credential.
 //! - [`ask`]: how the leader gets the box keys of the other voters.
 //! - [`way`]: how a question reaches the keeper, in the same process or in another one ([`far`]).
 //!
@@ -65,6 +66,7 @@ pub mod others;
 pub mod papers;
 pub mod pins;
 pub mod program;
+pub mod standing;
 pub mod way;
 pub mod words;
 

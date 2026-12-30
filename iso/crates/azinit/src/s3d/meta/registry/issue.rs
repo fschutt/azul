@@ -20,12 +20,12 @@
 use std::future::Future;
 
 use azlin_creds::{
-    AssertionClaims, GrantClaims, Holder, RefreshAnswerWire, RefreshRequest as Shown, Scope,
-    Scopes, ScopesError, SsoClaim,
+    AccountNotice, AssertionClaims, GrantClaims, Holder, RefreshAnswerWire,
+    RefreshRequest as Shown, Scope, Scopes, ScopesError, SsoClaim,
 };
 use azlin_keys::OsEntropy;
-use azlin_regbase::{Exporter, LeaderTime, LogIndex, MetaGroupId, SignerId, SmallText};
-use azlin_registry::account::notices;
+use azlin_regbase::{Exporter, LeaderTime, LogIndex, MetaGroupId, SignerId};
+use azlin_registry::account::notice;
 use azlin_registry::dispatch::team_log::TeamStates;
 use azlin_registry::dispatch::{Answer, Checks, Command, Refresh, Stopped};
 use azlin_registry::error::{ApplyError, Invariant};
@@ -212,8 +212,8 @@ impl Leads for Node {
 
 /// What the leader's own rows say before anything is written.
 enum Before {
-    /// Nothing speaks against it. The words are for the person: his paid time ends soon.
-    Yes(Vec<SmallText>),
+    /// Nothing speaks against it. The person hears this about his account, for example that its paid time ends soon.
+    Yes(Option<AccountNotice>),
     Refused(RefreshRefusal),
     /// The device has asked once more since.
     NotTheNewest {
@@ -252,9 +252,7 @@ fn before(
         }
     }
     let account = view.account(&cmd.account)?;
-    let words = account.iter().flat_map(|row| notices(row, now));
-    let words = words.filter_map(|notice| SmallText::new(notice.kind.as_str()).ok());
-    Ok(Before::Yes(words.collect()))
+    Ok(Before::Yes(account.and_then(|row| notice(&row, now))))
 }
 
 /// Gives a device, an app or somebody who comes back with his paper code a new credential, or says why not.
@@ -275,11 +273,11 @@ pub async fn refresh(leader: &impl Leads, asked: &AskedRefresh) -> Result<Refres
         let restores = leader.look(|rows| newest_of_storage(rows)).await?;
         let cmd = prepare(asked, restores)?;
         let (now, question) = (leader.now()?, cmd.clone());
-        let words = match leader
+        let hears = match leader
             .look_with(move |rows, checks| before(rows, checks.teams, now, &question))
             .await?
         {
-            Before::Yes(words) => words,
+            Before::Yes(hears) => hears,
             Before::Refused(why) => return refused(&why),
             Before::NotTheNewest { attempt } => return not_the_newest(attempt),
             Before::Contradiction(why) => return Ok(not_now("the rows contradict", &why)),
@@ -291,7 +289,7 @@ pub async fn refresh(leader: &impl Leads, asked: &AskedRefresh) -> Result<Refres
         });
         match leader.log(&order).await? {
             Answer::Refresh(RefreshOutcome::Granted(grant)) => {
-                return granted(leader.signs(), key, grant, words).await;
+                return granted(leader.signs(), key, grant, hears).await;
             }
             Answer::Refresh(RefreshOutcome::Refused(why)) => return refused(&why),
             Answer::Refresh(RefreshOutcome::NotTheNewest { attempt }) => {
@@ -332,7 +330,7 @@ async fn granted(
     signs: &dyn Signs,
     key: SignerId,
     grant: Grant,
-    words: Vec<SmallText>,
+    hears: Option<AccountNotice>,
 ) -> Result<Refreshed, NodeError> {
     let facts = match claims_of(&grant.facts) {
         Ok(facts) => facts,
@@ -342,7 +340,7 @@ async fn granted(
         Ok(credential) => credential,
         Err(why) => return Ok(not_now("it was not signed", &why)),
     };
-    let answer = RefreshAnswerWire::granted(credential, words, grant.own);
+    let answer = RefreshAnswerWire::granted(credential, hears, grant.own);
     Ok(Refreshed::Granted(written(&answer)?))
 }
 

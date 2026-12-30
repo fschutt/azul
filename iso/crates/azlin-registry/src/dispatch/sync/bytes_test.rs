@@ -6,7 +6,7 @@ use std::fmt::Debug;
 use azlin_content::pack::{pack_id, pack_name};
 use azlin_contract::ReadOnlyWhy;
 use azlin_regbase::{ObjectName, Place, RecordNumber, RecordPlace};
-use azlin_seams::{ByteCount, ChainSeq, Epoch};
+use azlin_seams::{ByteCount, ChainSeq, Epoch, Span};
 use azlin_sync_node::Order;
 use azlin_wire::ids::HeadHash;
 
@@ -79,12 +79,17 @@ fn every_refusal() -> Vec<NoSync> {
             | BadRecord::LockTime,
         )
         | NoSync::LogsFull { .. }
+        | NoSync::LogsOfOne { .. }
+        | NoSync::TooManyHeads { .. }
+        | NoSync::BeingSetBack { .. }
+        | NoSync::TimeNotAgreed
         | NoSync::TooManyLogs
         | NoSync::Account(_)
         | NoSync::NoSuchHead
         | NoSync::NoSuchRestore
         | NoSync::OtherRestore { .. }
-        | NoSync::BadRestore => (),
+        | NoSync::BadRestore
+        | NoSync::OnTheWay => (),
     };
     let head = |at, value: &[u8]| {
         NoSync::OtherHead(HeadIs {
@@ -117,6 +122,17 @@ fn every_refusal() -> Vec<NoSync> {
             used: ByteCount::new(8),
             most: ByteCount::new(9),
         },
+        NoSync::LogsOfOne {
+            used: ByteCount::new(8),
+            most: ByteCount::new(9),
+        },
+        NoSync::TooManyHeads {
+            wait: Span::secs(30),
+        },
+        NoSync::BeingSetBack {
+            wait: Span::secs(30),
+        },
+        NoSync::TimeNotAgreed,
         NoSync::TooManyLogs,
         NoSync::Account(AccountSays::Banned),
         NoSync::Account(AccountSays::Closed),
@@ -128,6 +144,7 @@ fn every_refusal() -> Vec<NoSync> {
             newest: RestoreEpoch::new(6),
         },
         NoSync::BadRestore,
+        NoSync::OnTheWay,
     ];
     let not_his = [
         NotHis::Stranger,
@@ -178,6 +195,7 @@ fn an_answer_says_whether_it_was_done_now() {
         all.push(SyncReply::Head(HeadDone { again, at }));
         all.push(SyncReply::Appended(Appended { again, place, time }));
     }
+    all.push(SyncReply::GoesOn);
     all.iter().for_each(comes_back);
     has_bytes_of_its_own(&all);
 }

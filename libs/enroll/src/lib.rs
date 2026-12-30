@@ -54,4 +54,4 @@ pub mod phrase;
 pub mod squares;
 
 pub use join_code::OWN_DEVICE_LIFE;
-pub use phrase::{phrase_of, Phrase};
+pub use phrase::{phrase_of, phrase_of_answer, Phrase};

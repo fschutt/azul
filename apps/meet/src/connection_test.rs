@@ -2,6 +2,7 @@
 //! setting binds nothing.
 
 use super::*;
+use crate::reachable::reachable_test::{at, BEN, CARL};
 use crate::{make_kit, room_at_start, rooms, MeetState};
 
 #[test]
@@ -139,4 +140,47 @@ fn a_peer_that_is_here_again_is_listed_once_and_the_end_of_the_old_connection_en
     s.recordings.heard(ada, crate::record::Word::Started(3), 0);
     assert!(crate::forget_peer(&mut s, 1).is_none(), "the old connection is forgotten already");
     assert_eq!(s.recordings.theirs().count(), 1, "the mark stays while she records");
+}
+
+/// Two relays that answer nothing (the discard port and the one after it): binding does not wait for them.
+const RELAYS: [&str; 2] = ["http://127.0.0.1:9", "http://127.0.0.1:10"];
+
+/// Ada with an endpoint and a room on the screen, whose chat goes over connection 1; connection 2 is somebody nobody knows yet.
+fn with_a_room_open() -> MeetState {
+    let mut s = MeetState::new("Ada", make_kit());
+    s.room = Some(room_at_start("http://127.0.0.1:8790".to_string(), rooms::Relay::Custom(RELAYS[0].to_string()), "--worker"));
+    assert!(ensure_endpoint(&mut s, false));
+    chat_link::open(&mut s, "room-a");
+    s.chat_known.insert(BEN.to_string(), "room-a".to_string());
+    crate::peer_connected(&mut s, 1, BEN.to_string());
+    crate::peer_connected(&mut s, 2, CARL.to_string());
+    assert!(s.chat_conns.len() == 1 && s.chat_pending.len() == 1 && s.direct.knocks.len() == 1);
+    s
+}
+
+/// The new endpoint numbers its connections from the start again: number 1 is somebody else, and would get the chat of the room.
+#[test]
+fn a_changed_relay_forgets_the_connections_of_the_endpoint_before() {
+    let _words = crate::l10n::in_english();
+    let mut s = with_a_room_open();
+    let before = s.room.as_ref().map(|room| room.node_id.clone());
+    rebind_endpoint(&mut s, rooms::Relay::Custom(RELAYS[1].to_string()));
+    assert_ne!(s.room.as_ref().map(|room| room.node_id.clone()), before, "another endpoint");
+    assert!(s.chat_conns.is_empty() && s.chat_pending.is_empty() && s.direct.knocks.is_empty());
+    assert!(s.chat_link.as_ref().is_some_and(|link| link.room == "room-a"), "its people are connected anew");
+}
+
+#[test]
+fn a_relay_that_is_chosen_while_somebody_calls_is_used_after_the_call() {
+    let _words = crate::l10n::in_english();
+    let mut s = with_a_room_open();
+    let relay_of = |s: &MeetState| s.room.as_ref().map(|room| room.relay.clone());
+    let (first, second) = (relay_of(&s), rooms::Relay::Custom(RELAYS[1].to_string()));
+    s.direct.incoming = Some(crate::direct::Incoming { handle: 3, who: at(CARL), name: String::from("Carl"), words: String::new() });
+    rebind_endpoint(&mut s, second.clone());
+    retry_bind(&mut s);
+    assert!(relay_of(&s) == first && s.chat_conns.len() == 1, "Carl can be answered");
+    s.direct.incoming = None;
+    retry_bind(&mut s);
+    assert!(relay_of(&s) == Some(second) && s.chat_conns.is_empty());
 }

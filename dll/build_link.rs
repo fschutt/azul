@@ -351,19 +351,17 @@ fn link_shared(target: &str, src: &Path, is_system: bool, out_dir: &str, bin_dir
     if target.contains("windows-msvc") {
         let import_lib = dir.join("azul.dll.lib");
         if import_lib.exists() {
-            let _ = fs::copy(&import_lib, link_dir.join("azul.dll.lib"));
+            warn_when_failed(copy_library(&import_lib, &link_dir.join("azul.dll.lib")));
         }
     }
     if src != dst && src.exists() {
-        let _ = fs::copy(&src, &dst);
-        if target.contains("apple") {
+        let copied = copy_library(&src, &dst);
+        if copied.is_ok() && target.contains("apple") {
             // Point the install name at this `OUT_DIR` copy so dev/test binaries load it
             // instead of the empty stub cdylib that Cargo writes into `target/<profile>/deps/`.
-            let _ = Command::new("install_name_tool")
-                .args(["-id", &dst.display().to_string()])
-                .arg(&dst)
-                .status();
+            warn_when_failed(set_install_name(Path::new("install_name_tool"), &dst));
         }
+        warn_when_failed(copied);
     }
     // Rebuild and re-copy when the source dylib changes so the `OUT_DIR` copy never goes stale.
     if src.exists() {
@@ -379,18 +377,67 @@ fn link_shared(target: &str, src: &Path, is_system: bool, out_dir: &str, bin_dir
         // target/{release,debug}/
         let dst1 = bd.join(lib_name);
         if src != dst1 && src.exists() {
-            let _ = fs::copy(&src, &dst1);
+            warn_when_failed(copy_library(&src, &dst1));
         }
         // target/{release,debug}/examples/ (may not exist on a first build)
         let examples_dir = bd.join("examples");
-        if fs::create_dir_all(&examples_dir).is_ok() {
-            let _ = fs::copy(&src, examples_dir.join(lib_name));
+        if fs::create_dir_all(&examples_dir).is_ok() && src.exists() {
+            warn_when_failed(copy_library(&src, &examples_dir.join(lib_name)));
         }
         // target/{release,debug}/deps/
         let deps_dir = bd.join("deps");
-        if deps_dir.is_dir() {
-            let _ = fs::copy(&src, deps_dir.join(lib_name));
+        if deps_dir.is_dir() && src.exists() {
+            warn_when_failed(copy_library(&src, &deps_dir.join(lib_name)));
         }
+    }
+}
+
+/// Copies a library. The error names both files and what the system said.
+///
+/// `AZ_LINK_PATH` can name the library in `target/release/deps`, where one of the copies goes. A file that is copied
+/// onto itself is empty afterwards, and `fs::copy` calls that a success. So the same path, also through a symlink, is left
+/// as it is. Cargo also makes `target/release/libazul.so` and the one in `deps` two names of one file (a hard link):
+/// the old name is removed first, and the library keeps its bytes under the other one.
+fn copy_library(from: &Path, to: &Path) -> Result<(), String> {
+    if let (Ok(from), Ok(to)) = (fs::canonicalize(from), fs::canonicalize(to)) {
+        if from == to {
+            return Ok(());
+        }
+    }
+    let removed = match fs::remove_file(to) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
+        _ => Ok(()),
+    };
+    match removed.and_then(|()| fs::copy(from, to)) {
+        Ok(_) => Ok(()),
+        Err(e) => Err(format!(
+            "could not copy {} to {}: {e}. Programs may load an older or an empty libazul",
+            from.display(),
+            to.display()
+        )),
+    }
+}
+
+/// Writes the path of a library for macOS into the library: a program that links it looks for it there.
+/// `tool` is `install_name_tool`, which comes with the developer tools of Apple.
+fn set_install_name(tool: &Path, library: &Path) -> Result<(), String> {
+    let why = match Command::new(tool).arg("-id").arg(library).arg(library).output() {
+        Ok(out) if out.status.success() => return Ok(()),
+        Ok(out) => format!("it ended with {}: {}", out.status, String::from_utf8_lossy(&out.stderr).trim()),
+        Err(e) => format!("it could not be started: {e}"),
+    };
+    Err(format!(
+        "{} could not set the install name of {}, {why}. Programs may load the empty stub library instead",
+        tool.display(),
+        library.display()
+    ))
+}
+
+/// Shows a failed step as a warning of cargo, which is one line. The build goes on, because on Windows
+/// a copy also fails while a program that runs holds the old DLL.
+fn warn_when_failed(step: Result<(), String>) {
+    if let Err(why) = step {
+        println!("cargo:warning={}", why.replace(['\r', '\n'], " "));
     }
 }
 

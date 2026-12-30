@@ -24,19 +24,32 @@ fn hollow(store: &ModelStore, spec: &ModelSpec) {
 }
 
 #[test]
-fn the_runtime_is_looked_for_in_the_variable_then_in_the_folders_of_the_app_then_in_the_models_folder() {
-    let places = runtime_candidates(Some("/opt/azul/runtime.so"), Some(Path::new("/app/bin")), Path::new("/data/models"));
-    assert_eq!(places.len(), 4);
-    assert_eq!(places[0], Path::new("/opt/azul/runtime.so"));
-    assert_eq!(places[1], Path::new("/app/bin").join(RUNTIME_DIR).join(runtime_file_name()));
-    assert_eq!(places[2], Path::new("/app/bin").join(FRAMEWORKS_DIR).join(runtime_file_name()));
-    assert_eq!(places[3], Path::new("/data/models").join(RUNTIME_DIR).join(runtime_file_name()));
+fn the_runtime_is_looked_for_in_the_folders_of_the_app_and_nowhere_else() {
+    let places = runtime_candidates(None, Some(Path::new("/app/bin")));
+    let of_the_app = [RUNTIME_DIR, FRAMEWORKS_DIR].map(|folder| Path::new("/app/bin").join(folder).join(runtime_file_name()));
+    assert_eq!(places, of_the_app);
     // The program of a macOS app has it beside it, inside the `.app`.
     let bundle = Path::new("/Applications/Azlin Mail.app/Contents/MacOS");
-    assert_eq!(runtime_candidates(None, Some(bundle), Path::new("/data/models"))[0], bundle.join(runtime_file_name()));
-    // A variable that is empty or blank names nothing; no executable folder is no place.
-    let places = runtime_candidates(Some("  "), None, Path::new("/data/models"));
-    assert_eq!(places, vec![Path::new("/data/models").join(RUNTIME_DIR).join(runtime_file_name())]);
+    assert_eq!(runtime_candidates(None, Some(bundle))[0], bundle.join(runtime_file_name()));
+    // The variable of a measurement comes first. One that is empty or blank names nothing; no executable folder is no place.
+    let places = runtime_candidates(Some("/opt/azul/runtime.so"), Some(Path::new("/app/bin")));
+    assert_eq!(places[0], Path::new("/opt/azul/runtime.so"));
+    assert_eq!(places[1..], of_the_app);
+    assert!(runtime_candidates(Some("  "), None).is_empty());
+}
+
+/// Another program of the account put a library into the folder of the models, where the app itself only writes models.
+#[cfg(not(feature = "bench-inputs"))] // a measurement names its library in the environment
+#[test]
+fn a_library_in_the_folder_of_the_models_is_never_opened() {
+    let dir = TestDir::new("local-runtime-models");
+    let store = ModelStore::at(dir.path());
+    hollow(&store, &QWEN3_0_6B);
+    let theirs = dir.path().join(RUNTIME_DIR);
+    std::fs::create_dir_all(&theirs).expect("folder");
+    std::fs::write(theirs.join(runtime_file_name()), b"not a library").expect("file");
+    let Err(AiError::RuntimeMissing { places, .. }) = super::open_runtime() else { panic!("the test has no runtime beside it") };
+    assert!(!places.is_empty() && places.iter().all(|place| !Path::new(place).starts_with(dir.path())), "{places:?}");
 }
 
 #[test]
@@ -55,40 +68,39 @@ fn the_runtime_file_has_the_name_of_the_platform() {
 fn only_a_file_counts_as_the_runtime_and_a_missing_one_says_where_it_looked() {
     let dir = TestDir::new("local-runtime");
     let root = dir.path();
-    assert_eq!(find_runtime_in(None, None, root), None);
+    assert_eq!(find_runtime_in(None, Some(root)), None);
     // A folder of that name is not a library.
     let place = root.join(RUNTIME_DIR).join(runtime_file_name());
     std::fs::create_dir_all(&place).expect("folder");
-    assert_eq!(find_runtime_in(None, None, root), None);
-    let Err(AiError::RuntimeMissing { file, places }) = open_runtime_in(None, None, root) else { panic!("no runtime is an error with the places") };
+    assert_eq!(find_runtime_in(None, Some(root)), None);
+    let Err(AiError::RuntimeMissing { file, places }) = open_runtime_in(None, Some(root)) else { panic!("no runtime is an error with the places") };
     assert_eq!(file, runtime_file_name());
     assert!(places.iter().any(|p| Path::new(p) == place), "{places:?}");
     // A file that is not a library is refused by the system loader, with its sentence.
     std::fs::remove_dir(&place).expect("remove the folder");
     std::fs::write(&place, b"not a library").expect("file");
-    assert_eq!(find_runtime_in(None, None, root), Some(place));
-    let Err(AiError::Backend(why)) = open_runtime_in(None, None, root) else { panic!("a file that is not a library is refused") };
+    assert_eq!(find_runtime_in(None, Some(root)), Some(place));
+    let Err(AiError::Backend(why)) = open_runtime_in(None, Some(root)) else { panic!("a file that is not a library is refused") };
     assert!(why.starts_with("the runtime cannot be opened"), "{why}");
 }
 
 #[test]
 fn a_runtime_that_ships_next_to_the_app_or_in_its_frameworks_is_found_there() {
     let dir = TestDir::new("local-runtime-shipped");
-    let models = dir.path().join("models");
     let app = dir.path().join("app");
     std::fs::create_dir_all(&app).expect("app folder");
-    assert_eq!(find_runtime_in(None, Some(&app), &models), None);
+    assert_eq!(find_runtime_in(None, Some(&app)), None);
     let frameworks = app.join(FRAMEWORKS_DIR);
     std::fs::create_dir_all(&frameworks).expect("frameworks folder");
     std::fs::write(frameworks.join(runtime_file_name()), b"x").expect("library");
-    assert_eq!(find_runtime_in(None, Some(&app), &models), Some(frameworks.join(runtime_file_name())));
+    assert_eq!(find_runtime_in(None, Some(&app)), Some(frameworks.join(runtime_file_name())));
     // `runtime/` comes before Frameworks, and a file that lies loose beside the program is not taken: a web page can save one there.
     let ours = app.join(RUNTIME_DIR);
     std::fs::create_dir_all(&ours).expect("runtime folder");
     std::fs::write(app.join(runtime_file_name()), b"x").expect("library");
-    assert_eq!(find_runtime_in(None, Some(&app), &models), Some(frameworks.join(runtime_file_name())));
+    assert_eq!(find_runtime_in(None, Some(&app)), Some(frameworks.join(runtime_file_name())));
     std::fs::write(ours.join(runtime_file_name()), b"x").expect("library");
-    assert_eq!(find_runtime_in(None, Some(&app), &models), Some(ours.join(runtime_file_name())));
+    assert_eq!(find_runtime_in(None, Some(&app)), Some(ours.join(runtime_file_name())));
 }
 
 /// The proof of the packaging: the library as the bundles carry it (`scripts/ci/localai_runtime.sh` made it, `AZLIN_LOCALAI_SHIPPED_RUNTIME`
@@ -100,12 +112,11 @@ fn the_runtime_as_the_bundles_carry_it_is_found_next_to_the_program_and_opens() 
     let staged = std::env::var("AZLIN_LOCALAI_SHIPPED_RUNTIME").expect("AZLIN_LOCALAI_SHIPPED_RUNTIME names the library");
     let dir = TestDir::new("local-runtime-shipped-real");
     let app = dir.path().join("app");
-    let models = dir.path().join("models");
     let ours = app.join(RUNTIME_DIR);
     std::fs::create_dir_all(&ours).expect("app folder");
     std::fs::copy(&staged, ours.join(runtime_file_name())).expect("the library in the folder of the app");
-    assert_eq!(find_runtime_in(None, Some(&app), &models), Some(ours.join(runtime_file_name())));
-    match open_runtime_in(None, Some(&app), &models) {
+    assert_eq!(find_runtime_in(None, Some(&app)), Some(ours.join(runtime_file_name())));
+    match open_runtime_in(None, Some(&app)) {
         Ok(runtime) => {
             assert!(runtime.cpu_ok());
             println!("AZLIN_PROOF_RUNTIME opened {} next to the program", runtime_file_name());
@@ -116,18 +127,16 @@ fn the_runtime_as_the_bundles_carry_it_is_found_next_to_the_program_and_opens() 
 }
 
 #[test]
-fn a_missing_runtime_is_said_in_the_words_of_the_app_with_the_place_next_to_the_app_first() {
+fn a_missing_runtime_is_said_in_the_words_of_the_app_with_the_place_next_to_the_app() {
     let dir = TestDir::new("local-runtime-words");
     let app = dir.path().join("app");
-    let Err(error) = open_runtime_in(None, Some(&app), &dir.path().join("models")) else { panic!("no runtime on this device") };
+    let Err(error) = open_runtime_in(None, Some(&app)) else { panic!("no runtime on this device") };
     assert_eq!(error.key(), "ai-error-runtime-missing");
     assert!(crate::words::keys().contains(&error.key()), "the key is one of the words of the crate");
     let args = error.args();
     assert_eq!(args[0], ("file", runtime_file_name().to_string()));
     assert_eq!(args[1].0, "places");
-    // the place of the app comes before the models folder
-    let at = |p: &Path| args[1].1.find(&p.display().to_string()).expect("the place is named");
-    assert!(at(&app) < at(&dir.path().join("models")), "{}", args[1].1);
+    assert!(args[1].1.contains(&app.display().to_string()), "{}", args[1].1);
     assert_eq!(Said::of(&error), Some(Said { key: "ai-error-runtime-missing", args }));
     // another failure has no words of its own: the app says the sentence of the runtime
     assert_eq!(Said::of(&AiError::Backend("x".to_string())), None);

@@ -191,7 +191,7 @@ impl Teller<'_> {
         format!("changed: {count} {}\n{}", if count == 1 { "file" } else { "files" }, self.news(taken))
     }
 
-    /// The reason in one line; the tab shows the same.
+    /// The reason in one line; the tab shows the same, but with `--lan`.
     fn failed(&self, failure: &Failure) -> String {
         format!("not shown, the last good version stays: {}\n", failure.message.split_whitespace().collect::<Vec<&str>>().join(" "))
     }

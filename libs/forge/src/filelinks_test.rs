@@ -114,7 +114,7 @@ fn a_text_full_of_links_is_read_in_one_pass() {
     // A million bytes with an address in every line: this must not take the square of it.
     let line = format!("https://codeberg.org/attachments/{UUID} /uploads/ ");
     let text = line.repeat(1_000_000 / line.len());
-    let started = std::time::Instant::now();
+    let started = azul_storage::testing::Worked::new();
     assert_eq!(uploads_in(ForgeKind::Forgejo, "codeberg.org", &repo(), &text).len(), 1);
     assert!(started.elapsed().as_secs() < 10);
 }

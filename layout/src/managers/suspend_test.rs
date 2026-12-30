@@ -1,4 +1,4 @@
-use std::time::{Duration, Instant, SystemTime};
+use std::time::Duration;
 
 use super::*;
 
@@ -7,10 +7,7 @@ struct Clocks(Moment);
 
 impl Clocks {
     fn new() -> Self {
-        Self(Moment {
-            wall: SystemTime::now(),
-            steady: Instant::now(),
-        })
+        Self(Moment::now())
     }
 
     /// The machine runs for `s` seconds.
@@ -66,6 +63,16 @@ fn a_sleep_nobody_announced_is_found_by_the_clocks() {
     assert_eq!(w.look(c.run(600)), None, "an idle app that ran is not suspended");
     assert_eq!(w.look(c.sleep(90)), secs(90));
     assert_eq!(w.look(c.run(1)), None, "found once");
+}
+
+/// The clocks of the system itself: a program that only waits has not slept, and what it waits for is on both.
+#[test]
+fn s0694_a_program_that_runs_did_not_sleep() {
+    let before = Moment::now();
+    std::thread::sleep(Duration::from_millis(50));
+    let after = Moment::now();
+    assert!(after.steady > before.steady, "the clock runs while the machine is awake");
+    assert_eq!(before.sleep_until(&after), None);
 }
 
 /// The frame after the wake can be earlier than the platform's word of it.

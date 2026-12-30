@@ -1,11 +1,11 @@
 use std::{panic::{catch_unwind, AssertUnwindSafe}, rc::Rc};
 
-use azlin_orders::Ended;
+use azlin_orders::{frame, Ended, Role};
 
 use super::{
     super::{
         fake::{archive, own, send, Mode, Newer, World, NEWER, POWER, VERSION},
-        program_test::{did, look, no, whole},
+        program_test::{did, look, no, set_up, stand, whole},
     },
     *,
 };
@@ -65,6 +65,7 @@ fn to_the_end(bed: &Bed, world: &Rc<World>) -> Upgrade {
         Upgrade::None | Upgrade::Works { .. } | Upgrade::NotKnown => panic!("{ended:?}"),
     };
     assert_eq!(files::program(place), Program::Is(version));
+    assert_eq!(data::version(place), Read::Known(version), "the mail is from the version that runs");
     assert_eq!((world.mode.get(), world.enabled.get(), world.alone.get()), (Mode::Service, true, false), "everybody reaches it");
     let has: BTreeSet<String> = world.letters().into_iter().collect();
     assert!(world.took.borrow().iter().all(|letter| has.contains(letter)), "a letter is lost: {has:?} of {:?}", world.took.borrow());
@@ -130,7 +131,7 @@ fn only_names_that_an_upgrade_gives_are_old_data() {
     for name in ["copying", "1.3.0-1790000000", "1.4.0-1790000000-went-back"] {
         assert!(is_old(name), "{name}");
     }
-    for name in ["upgrade", "upgrade-ended", "1.3.0", "1.3.0-", "1.3.0--went-back", "1.3-1790000000", "1.3.0-1790000000-old", "1.3.0-1790000000-went-back-went-back", "copying-1"] {
+    for name in ["upgrade", "upgrade-ended", "copy-before", "1.3.0", "1.3.0-", "1.3.0--went-back", "1.3-1790000000", "1.3.0-1790000000-old", "1.3.0-1790000000-went-back-went-back", "copying-1"] {
         assert!(!is_old(name), "{name}");
     }
 }
@@ -232,6 +233,16 @@ fn nothing_else_changes_the_mail_server_meanwhile() {
     assert_eq!((look(&bed).upgrade, run(&bed, &world)), (Upgrade::NotKnown, Some(Went::Again)));
 }
 
+/// systemd got the word to begin, and the answer did not come. The service may be copying the mail already.
+#[test]
+fn a_start_without_an_answer_leaves_the_plan() {
+    let (bed, world) = with_newer("mail-upgrade-no-answer");
+    world.no_answer.borrow_mut().insert("systemctl start --no-block azlin-mail-upgrade");
+    assert_eq!(upgrade(&bed), did(ProgramDone::UpgradeBegun));
+    assert_eq!(own(&bed, ProgramOrder::TakeAway), no(ProgramNo::Upgrading));
+    assert!(matches!(to_the_end(&bed, &world), Upgrade::Done { .. }));
+}
+
 #[test]
 fn what_is_in_the_way_is_said_before_the_mail_server_stops() {
     let (bed, world) = whole("mail-upgrade-no");
@@ -257,4 +268,151 @@ fn what_is_in_the_way_is_said_before_the_mail_server_stops() {
     fs::rename(&data, &other).unwrap();
     std::os::unix::fs::symlink(&other, &data).unwrap();
     refused(ProgramNo::DataElsewhere);
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// the copy before a set-up
+
+const NOTE: &str = "/var/lib/azlin-root/mail/data-version";
+const OLDER: Version = Version { major: 1, minor: 3, patch: 0 };
+
+/// A server whose mail server was taken away, with mail that is from 1.3.0.
+fn with_older_mail(name: &str) -> (Bed, Rc<World>) {
+    let (bed, world) = whole(name);
+    assert_eq!(own(&bed, ProgramOrder::TakeAway), did(ProgramDone::TakenAway));
+    bed.owned.bed.put(NOTE, "1.3.0\n");
+    (bed, world)
+}
+
+/// The copies of that mail that are whole.
+fn copies_of_it(bed: &Bed) -> Vec<String> {
+    let names = fs::read_dir(bed.owned.bed.at(FOLDER)).unwrap().map(|entry| entry.unwrap().file_name().into_string().unwrap());
+    names.filter(|name| name.starts_with("1.3.0-")).collect()
+}
+
+/// No new version came near the mail.
+fn is_as_it_was(bed: &Bed, world: &Rc<World>) {
+    assert_eq!((world.mode.get(), bed.has(files::UNIT), bed.owned.bed.text(NOTE), copies_of_it(bed)), (Mode::Off, false, "1.3.0\n".to_string(), vec![]));
+}
+
+/// 1.3.0 was taken away and its mail stayed. 1.4.0 changes that mail at its first start, and after an error nobody could go back without the copy.
+#[test]
+fn older_mail_is_copied_before_a_newer_version_starts_on_it() {
+    let (bed, world) = with_older_mail("mail-set-up-on-older");
+    world.size.set(1_400_000);
+    assert_eq!(set_up(&bed), no(ProgramNo::NoRoom));
+    world.size.set(1000);
+    // a mail server that runs without its service would change the mail under the copy
+    world.listen(998, &[22, 25]);
+    assert_eq!(set_up(&bed), no(ProgramNo::PortTaken(25)));
+    world.listen(0, &[22]);
+    assert!(!bed.has(BEFORE) && !bed.has(WORKER_UNIT));
+    is_as_it_was(&bed, &world);
+
+    assert_eq!(set_up(&bed), did(ProgramDone::CopyBegun));
+    assert_eq!((world.called("cp "), look(&bed).older_mail), (0, OlderMail::Copies { of: OLDER, to: VERSION }), "the order only begins it");
+    is_as_it_was(&bed, &world);
+    assert_eq!(run(&bed, &world), Some(Went::Ended));
+    let found = look(&bed);
+    assert_eq!((found.program, found.older_mail, found.old_data), (Program::None, OlderMail::None, Seen::Known(world.size.get() * 1024)));
+    assert_eq!((copies_of_it(&bed).len(), bed.owned.bed.text(NOTE).as_str()), (1, "1.4.0\n"));
+    assert!(bed.has(&format!("{FOLDER}/{}/data/kept", copies_of_it(&bed)[0])));
+    // the next order finds the copy, and the one after it finds mail of its own version
+    for _ in 0..2 {
+        assert_eq!((stand(set_up(&bed)).differs, copies_of_it(&bed).len(), bed.owned.bed.text(NOTE).as_str()), (vec![], 1, "1.4.0\n"));
+    }
+    assert_eq!(own(&bed, ProgramOrder::DeleteOldData), did(ProgramDone::OldDataDeleted));
+    assert_eq!(copies_of_it(&bed), Vec::<String>::new());
+}
+
+/// With much mail the copy takes hours. The mail server waits for it, and nothing else does: whoever has to go goes at once.
+#[test]
+fn a_person_is_removed_while_old_mail_is_copied() {
+    let (bed, world) = with_older_mail("mail-set-up-removes");
+    let _clara = bed.owned.let_in("Clara", Role::Admin);
+    assert_eq!(set_up(&bed), did(ProgramDone::CopyBegun));
+    assert_eq!(bed.owned.lines().len(), 2);
+    let bed = Rc::new(bed);
+    let orders = {
+        let bed = bed.clone();
+        move || {
+            let alone = bed.owned.lines()[..1].to_vec();
+            assert_eq!(bed.owned.set_keys(alone), Ended::Done(frame::Done::KeysSet));
+            // the orders about the mail server get their answer too, and leave the mail alone
+            for order in [ProgramOrder::TakeAway, ProgramOrder::DeleteOldData, ProgramOrder::Restart] {
+                assert_eq!(own(&bed, order), no(ProgramNo::Upgrading));
+            }
+            assert_eq!(set_up(&bed), no(ProgramNo::Upgrading));
+        }
+    };
+    *world.during_copy.borrow_mut() = Some(Box::new(orders));
+    assert_eq!(run(&bed, &world), Some(Went::Ended));
+    assert!(world.during_copy.borrow().is_none(), "the orders came while the mail was copied");
+    assert_eq!((bed.owned.lines().len(), copies_of_it(&bed).len()), (1, 1));
+}
+
+#[test]
+fn older_mail_that_was_not_copied_stays_as_it_was_and_that_is_said() {
+    let (bed, world) = with_older_mail("mail-set-up-no-copy");
+    world.fails.borrow_mut().insert("cp");
+    assert_eq!(set_up(&bed), did(ProgramDone::CopyBegun));
+    assert_eq!(run(&bed, &world), Some(Went::Ended));
+    assert_eq!((look(&bed).older_mail, bed.has(WORKER_UNIT)), (OlderMail::NotCopied { of: OLDER }, false));
+    is_as_it_was(&bed, &world);
+    // the next set-up begins again, and then nobody hears of it any more
+    world.fails.borrow_mut().clear();
+    assert_eq!(set_up(&bed), did(ProgramDone::CopyBegun));
+    // a file that nobody can read is no yes
+    let kept = bed.owned.bed.text(BEFORE);
+    bed.owned.bed.put(BEFORE, "{");
+    assert_eq!((set_up(&bed), look(&bed).older_mail, run(&bed, &world)), (no(ProgramNo::UpgradeNotKnown), OlderMail::NotKnown, Some(Went::Again)));
+    is_as_it_was(&bed, &world);
+    bed.owned.bed.put(BEFORE, &kept);
+    assert_eq!(run(&bed, &world), Some(Went::Ended));
+    let found = stand(set_up(&bed));
+    assert_eq!((found.differs, found.older_mail, copies_of_it(&bed).len()), (vec![], OlderMail::None, 1));
+}
+
+/// The power goes before each single call of a program, or the call ends with an error. The copy is there, or the mail is as it was.
+#[test]
+fn older_mail_is_safe_whatever_happens_to_its_copy() {
+    #[derive(Clone, Copy, Debug)]
+    enum What {
+        Power,
+        Error,
+    }
+    let begun = |name: &str| {
+        let (bed, world) = with_older_mail(name);
+        assert_eq!(set_up(&bed), did(ProgramDone::CopyBegun));
+        (bed, world)
+    };
+    let (bed, world) = begun("mail-set-up-copy");
+    let before = world.calls.borrow().len();
+    assert_eq!(run(&bed, &world), Some(Went::Ended));
+    let calls = world.calls.borrow().len() - before;
+    assert!(calls >= 3, "{calls}");
+    for (call, what) in (0..calls).flat_map(|call| [(call, What::Power), (call, What::Error)]) {
+        let (bed, world) = begun(&format!("mail-set-up-copy-{call}-{what:?}"));
+        match what {
+            What::Power => world.off_at.set(Some(call)),
+            What::Error => world.fails_at.set(Some(call)),
+        }
+        for _ in 0..4 {
+            match run(&bed, &world) {
+                Some(Went::Ended) => break,
+                Some(Went::Again) => {}
+                None => world.starts_anew(),
+            }
+        }
+        assert!(!bed.has(WORKER_UNIT), "{call} {what:?}");
+        match look(&bed).older_mail {
+            OlderMail::None => assert_eq!((copies_of_it(&bed).len(), bed.owned.bed.text(NOTE).as_str()), (1, "1.4.0\n"), "{call} {what:?}"),
+            OlderMail::NotCopied { of: OLDER } => {
+                is_as_it_was(&bed, &world);
+                assert_eq!((set_up(&bed), run(&bed, &world)), (did(ProgramDone::CopyBegun), Some(Went::Ended)));
+            }
+            other => panic!("{call} {what:?}: {other:?}"),
+        }
+        assert_eq!(stand(set_up(&bed)).differs, vec![], "{call} {what:?}");
+    }
 }

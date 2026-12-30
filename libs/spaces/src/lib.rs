@@ -177,7 +177,10 @@ pub use apply::{
     WrapNeed,
 };
 pub use authority::{takes, Takes};
-pub use by_proofs::{settle_by_proofs, take_by_proofs, ByProofs, HeadsOf, NotTaken};
+pub use by_proofs::{
+    guest_let_in, settle_by_proofs, signed_by_a_guest, take_by_proofs, ByProofs, HeadsOf, LetIn,
+    NotTaken,
+};
 pub use charge::{charge, Charge, ChargeRefusal};
 pub use codec::{read_entry, write_entry, EntryFault, ENTRY_LIMITS};
 pub use epochs::{chain_visible_to, epoch_authorized, EpochChainView, EpochRecord, SpaceChains};
@@ -219,7 +222,7 @@ pub use writers::{Due, DueReason, Writers};
 /// as a parameter of the process).
 ///
 /// Seam: the mutant hold of lane W1-S16b, S47a (the escalation lane attacks the same rules).
-pub const MUTANT_IDS: [&str; 93] = [
+pub const MUTANT_IDS: [&str; 95] = [
     "spaces_access_archived_writable",
     "spaces_access_external_ignores_account",
     "spaces_access_groups_ignored",
@@ -270,9 +273,11 @@ pub const MUTANT_IDS: [&str; 93] = [
     "spaces_member_active_unchecked",
     "spaces_new_manager_takes_out_an_old_one",
     "spaces_override_any_role",
+    "spaces_override_brings_the_key",
     "spaces_override_for_external",
     "spaces_override_not_orphaned",
     "spaces_override_quorum_skipped",
+    "spaces_override_stopped_by_a_guest",
     "spaces_person_never_asked",
     "spaces_place_hash_unchecked",
     "spaces_quorum_of_people_who_are_not_there",

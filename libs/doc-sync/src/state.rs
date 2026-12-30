@@ -26,7 +26,7 @@ use crate::{
         DEPTH_MAX, ITEMS_MAX, TEXT_STEP, VALUE_MAX,
     },
     seq::{byte_at, Seq, Span, Stuff},
-    wire::{Bad, Reader, Writer},
+    wire::{Bad, Reader, Writer, MAX_N},
 };
 
 /// The line of a change that is in no log yet.
@@ -151,6 +151,9 @@ pub(crate) struct State {
     /// The newest rights a line was signed with.
     pub high: u64,
     pub level: u16,
+    /// A manager raised the document to this level. This program does not know it, and no list of releases named it, so the line was passed over. The state
+    /// may lack steps because of it: it is saved on the device only, and is never a snapshot for others.
+    pub unjudged: Option<u16>,
     pub next: BTreeMap<Actor, u64>,
     pub recs: BTreeMap<Id, Rec>,
     pub places: BTreeMap<Place, Seq>,
@@ -408,6 +411,17 @@ impl State {
             }
         }
         out
+    }
+
+    /// Whether `owner` is in more items, one in the other, than a step may write in. A window that shows a document goes down into each item, and a
+    /// document that is a hundred thousand items deep would end the program.
+    fn is_too_deep(&self, mut owner: Owner) -> bool {
+        for _ in 0..=DEPTH_MAX {
+            let (Owner::Item(item) | Owner::Cell(item, _)) = owner else { return false };
+            let Some(place) = self.home_of(item) else { return false };
+            owner = place.owner;
+        }
+        true
     }
 
     /// Whether something stands in `item` that the author of the deletion `del` had not seen: they did not
@@ -1505,6 +1519,7 @@ impl State {
             horizon: h,
             high: self.high,
             level: self.level,
+            unjudged: self.unjudged,
             next,
             recs,
             places,
@@ -1619,10 +1634,17 @@ impl State {
         hash_role(HashRole::Content, &self.encode())
     }
 
-    /// The bytes of a snapshot: the same for the same steps, however they arrived.
+    /// The bytes of a snapshot: the same for the same steps, however they arrived. A state with a raise that was passed over has another form, so no program
+    /// takes it for a snapshot of the document.
     pub(crate) fn encode(&self) -> Vec<u8> {
         let mut w = Writer::new();
-        w.num(1);
+        match self.unjudged {
+            None => w.num(1),
+            Some(level) => {
+                w.num(2);
+                w.num(u64::from(level));
+            }
+        }
         w.num(u64::from(self.level));
         w.num(self.line);
         w.num(self.horizon);
@@ -1699,15 +1721,19 @@ impl State {
     pub(crate) fn decode(bytes: &[u8]) -> Result<State, Bad> {
         let mut r = Reader::new(bytes);
         let r = &mut r;
-        match r.num()? {
-            1 => {}
+        let unjudged = match r.num()? {
+            1 => None,
+            2 => Some(u16::try_from(r.num()?).map_err(|_| Bad::Form)?),
             other => return Err(Bad::Unknown(other)),
-        }
+        };
         let level = u16::try_from(r.num()?).map_err(|_| Bad::Form)?;
         if level == 0 || level > crate::op::LEVEL {
             return Err(Bad::Unknown(u64::from(level)));
         }
-        let mut s = State { level, line: r.small()?, horizon: r.small()?, high: r.num()?, ..State::default() };
+        if unjudged.is_some_and(|unjudged| unjudged.checked_sub(1) != Some(level)) {
+            return Err(Bad::Form);
+        }
+        let mut s = State { level, unjudged, line: r.small()?, horizon: r.small()?, high: r.num()?, ..State::default() };
         for _ in 0..r.count()? {
             let id = r.id()?;
             s.next.insert(id.actor, id.n);
@@ -1770,20 +1796,36 @@ impl State {
             }
             s.regs.insert((owner, name), writes);
         }
-        let mut items = 0u64;
+        let (mut all, mut items) = (0u64, 0u64);
+        let mut runs: Vec<Run> = Vec::new();
         for _ in 0..r.count()? {
             let place = get_place(r)?;
             let spans = get_spans(r)?;
-            if place.kind != Kind::Axis {
-                items += spans.iter().filter(|s| s.stuff == Stuff::Items).map(|s| s.len).sum::<u64>();
-                if items > ITEMS_ALL {
+            for span in &spans {
+                // Each length is a number that somebody else wrote. Example: 4,096 runs of 2^52 items each are 2^64 together, which a sum in 64 bits
+                // takes for none at all.
+                all = all.saturating_add(span.len);
+                if place.kind != Kind::Axis && span.stuff == Stuff::Items {
+                    items = items.saturating_add(span.len);
+                }
+                let given = s.next.get(&span.id.actor).copied().unwrap_or(0);
+                if all > MAX_N || items > ITEMS_ALL || span.id.n.saturating_add(span.len) > given {
                     return Err(Bad::Form);
                 }
+                runs.push(Run { from: span.id, len: span.len });
             }
             s.places.insert(place, Seq::build(spans)?);
         }
+        // One step made each element, in one place. (An item that is in itself, too, would have no end for whoever shows it.)
+        runs.sort_unstable();
+        if runs.windows(2).any(|two| matches!(two, [a, b] if b.from < a.from.plus(a.len))) {
+            return Err(Bad::Form);
+        }
         r.end()?;
         s.derive();
+        if s.places.keys().any(|place| s.is_too_deep(place.owner)) {
+            return Err(Bad::Form);
+        }
         Ok(s)
     }
 }

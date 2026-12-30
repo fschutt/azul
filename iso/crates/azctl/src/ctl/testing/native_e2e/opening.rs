@@ -14,7 +14,7 @@ use std::thread::sleep;
 use std::time::{Duration, Instant};
 
 use azlin_client::{Client, Limits};
-use azlin_cloud_kit::devices::{
+use azcloud_kit::devices::{
     connect, here, words, AccountKind, AzlinText, EntryNames, Fault, Here, Joining, Name, SeenCode,
     SignUp, StorageAddress, ThisDevice, Way,
 };
@@ -83,7 +83,7 @@ fn signs_up(path: &Path, storage: &StorageAddress) -> Result<ThisDevice, Fault> 
     let device = match here(&folder)? {
         Here::In(_) => ThisDevice::open(&folder, &starts())?,
         // This program invites nobody and has no paper, so somebody else has used the folder.
-        Here::Coming(_) | Here::Back(_) => return Err(Fault::HasAccount),
+        Here::Coming(_) | Here::LetIn(_) | Here::Back(_) => return Err(Fault::HasAccount),
         Here::Nobody | Here::Opening(_) => {
             let who = EntryNames::Person {
                 name: Name::new("Anna").map_err(|why| Fault::Computer(why.to_string()))?,

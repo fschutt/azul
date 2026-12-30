@@ -329,11 +329,11 @@ fn call_gemini_api(
         },
     };
 
-    let url = format!("{}?key={}", GEMINI_API_URL, api_key);
-
     let agent = crate::reftest::make_https_agent();
     let response: GeminiResponse = agent
-        .post(&url)
+        .post(GEMINI_API_URL)
+        // not in the address, which servers and proxies write into their logs
+        .header("x-goog-api-key", api_key)
         .header("Content-Type", "application/json")
         .send_json(&request)
         .map_err(|e| anyhow::anyhow!("Gemini API request failed: {}", e))?

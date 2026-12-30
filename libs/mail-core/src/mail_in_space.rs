@@ -30,6 +30,8 @@ use crate::mail_in::{Inbox, Lying, MailIn, TakenIn};
 
 /// The mailbox in a space.
 pub struct SpaceMail {
+    /// It knows the time of the servers.
+    device: ThisDevice,
     drive: SpaceDrive,
     requests: SpaceRequests,
     /// What has stayed in each request. Two threads of an app do not take the same mail in at once.
@@ -44,6 +46,7 @@ impl SpaceMail {
     /// The lists or the keys of the space could not be read.
     pub fn open(device: &ThisDevice, space: SpaceId, name: &str) -> Result<SpaceMail, DriveError> {
         Ok(SpaceMail {
+            device: device.clone(),
             drive: device.drive(space, name, Some(device.folder_of(space)))?,
             requests: device.requests(space),
             passes: Mutex::new(BTreeMap::new()),
@@ -73,6 +76,7 @@ impl SpaceMail {
     pub fn receive(&self) -> Result<TakenIn, DriveError> {
         let mut passes = self.passes.lock().unwrap_or_else(PoisonError::into_inner);
         let mut all = TakenIn::default();
+        let now = self.device.now()?;
         for row in self.requests.all()? {
             if row.request.writer.is_none() {
                 continue;
@@ -84,7 +88,7 @@ impl SpaceMail {
             };
             let key = self.requests.secret(&row)?;
             let pass = passes.entry(request).or_default();
-            let taken = pass.pass(&inbox, &row, key.as_ref(), self.drive.files().as_ref())?;
+            let taken = pass.pass(&inbox, &row, key.as_ref(), now, self.drive.files().as_ref())?;
             all.delivered += taken.delivered;
             all.stay.extend(taken.stay);
         }

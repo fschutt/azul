@@ -8,12 +8,12 @@
 //! 2. A message of this device is not lost ([`AzlinLog::post`]). It waits here until this device has read it in the log. When the storage was set back to an
 //!    older copy, the device writes its own messages again at the end.
 //! 3. A message whose key is missing says that, and never "no text" ([`Says::KeyIsMissing`]).
-//! 4. A newer state never gives way to an older one. When a server shows other records than before, the ones that were read stay, and a person hears of
-//!    it. The only way back is a restore that the operator has signed.
+//! 4. A newer state never gives way to an older one. When a server shows other records than before, another server is asked, up to three of them. When all
+//!    say the same, the records that were read stay, and a person hears of it. The only way back is a restore that the operator has signed.
 //!
-//! Example: Anna's laptop has read up to 57. A server that was set back to yesterday's disk shows it 40 records, with another one at 41. The laptop shows its 57
-//! records, says that the server shows other ones, and writes nothing. When the operator announces the restore, it takes the 40, writes the three messages
-//! of Anna behind 40 once more, and names the others that are gone, so their authors can be asked.
+//! Example: Anna's laptop has read up to 57. All servers show it 40 records, with another one at 41. The laptop shows its 57 records, says that the storage shows
+//! other ones, and writes nothing. It is another matter when the number of the new record 41 names a restore, and the laptop has read the signed record of
+//! this restore. Then it takes the 40, writes the three messages of Anna behind 40 once more, and names the others that are gone, so their authors can be asked.
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -22,22 +22,26 @@ use std::{
     sync::{Arc, Mutex, MutexGuard, PoisonError},
 };
 
+use azlin_chain::{Restores, VerifiedRestore};
 use azlin_known::{Read, Why as NotRead};
 use azlin_regbase::{LogName, RecordNumber, RecordPlace};
 use azlin_seams::{hash48, DeviceId, Epoch, Hash48, OsEntropy, RestoreEpoch, SpaceId, Stamp};
 use azlin_space_log::Writer;
-use azlin_sync_node::{BeforeFits, BeforeRecord, DeviceAuthor, RecordAuthor, RecordText, SignedRecord, What, WhichLog, LOG_RECORD_V2};
+use azlin_sync_node::{
+    BeforeFits, BeforeRecord, DeviceAuthor, NotInThisLog, NotSetBack, ReadUpTo, RecordAuthor, RecordText, SignedRecord, Stands as Stood, What, WhichLog, LOG_RECORD_V2,
+};
 use azul_storage::DriveError;
 
 use super::{
     became::{became, Became},
-    fetch::{Followed, Of},
+    fetch::{Followed, Of, Reached},
     judge::{author_of, Wait},
     known::{Home, HowNew, Knows},
     lines::{heard, By, Line, Lines, NoKey, Says},
-    note::{Folder, OwnNote},
+    note::{Folder, OwnNote, Restored},
     own::{Changed, Entry, Own, OwnState, Queue, Step, TakenBack},
     text::{MessageId, SealedFor, Stands, Words},
+    way::{Asked, NoAnswer, Next},
 };
 use crate::{
     log::Written,
@@ -56,6 +60,13 @@ pub enum Trouble {
     /// From this number on the storage shows other records than the ones that this device has read, and nobody has signed a reason. The lines are the ones
     /// from before. Nothing is written into the log until the storage shows the same ones again, or its operator announces that it was set back.
     OtherRecords { from: RecordNumber },
+    /// The storage shows this record and not the one before it. The places of a log have no gap, so it hides one. The lines end before the gap.
+    LeftOut { at: RecordNumber },
+    /// The storage says that it was set back by this restore, and this device has not got the signed record of it. Without that nobody knows whether it is true.
+    /// The lines are the ones from before.
+    RestoreNotRead { restore: RestoreEpoch },
+    /// A server shows the old record `first` a second time, under a new number. It counts once. Example: "yes, please pay" of last week again today.
+    ShownAgain { at: RecordNumber, first: RecordNumber },
     /// Whoever wrote this record had read other ones before it, also after this device has read the whole log once more. Somebody was shown another
     /// conversation, or he has invented it.
     ReadOtherwise { at: RecordNumber, by: By },
@@ -72,7 +83,8 @@ pub enum Trouble {
 /// A line for a program that works the log off in its order.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Said {
-    /// Its number. The numbers go up and leave some out.
+    /// Its place in the log, from 1 on. The numbers go up and leave some out. After a restore of the storage another line can have the same one, and then
+    /// `mark` is another one too.
     pub number: u64,
     /// The mark of all lines that count on this device, up to and with this one. A program that keeps the number and the mark of its last line, and reads from
     /// that number on, sees whether what it has worked off is still the log. Example: Bob is taken out, and his line 6 counts no more. Then line 7 has another
@@ -172,6 +184,8 @@ struct Reading {
     gone: Vec<Line>,
     /// Troubles that stay for this run of the program.
     kept: Vec<Trouble>,
+    /// The servers that were doubted in this look.
+    asked: Asked,
 }
 
 /// What the disk has of the lines.
@@ -199,7 +213,7 @@ impl AzlinLog {
         let space = home.space();
         let folder = Folder::new(of_the_space, space, log);
         let mut kept = Vec::new();
-        let nothing = || OwnNote { queue: Queue::default(), restores: RestoreEpoch::ZERO };
+        let nothing = || OwnNote { queue: Queue::default(), restored: ReadUpTo::BEGIN.into() };
         let own = match folder.own() {
             Read::Known(own) => own,
             Read::NotThere => nothing(),
@@ -209,7 +223,8 @@ impl AzlinLog {
             }
             Read::NotKnown(why @ (NotRead::Refused | NotRead::Failed(_) | NotRead::Ended { .. } | NotRead::NoAnswer)) => return Err(DriveError::Io(why.to_string())),
         };
-        let lines = folder.rows();
+        let mut lines = folder.rows(&home.restores());
+        lines.comes_after(own.restored.restore, own.restored.since);
         let reading = Reading {
             on_disk: OnDisk::First(lines.rows().len()),
             lines,
@@ -217,6 +232,7 @@ impl AzlinLog {
             asked_for: BTreeSet::new(),
             gone: Vec::new(),
             kept,
+            asked: Asked::default(),
         };
         Ok(AzlinLog {
             home,
@@ -240,7 +256,7 @@ impl AzlinLog {
         let mut own = self.own();
         let mut queue = own.queue.clone();
         queue.push(id, now(), text.to_string());
-        self.folder.write_own(&queue, own.restores)?;
+        self.folder.write_own(&queue, own.restored)?;
         own.queue = queue;
         Ok(id)
     }
@@ -262,7 +278,7 @@ impl AzlinLog {
         let taken = queue.take_back(id);
         match &taken {
             TakenBack::Text(_) => {
-                self.folder.write_own(&queue, own.restores)?;
+                self.folder.write_own(&queue, own.restored)?;
                 own.queue = queue;
             }
             TakenBack::MayBeThere | TakenBack::NotHere => {}
@@ -278,12 +294,18 @@ impl AzlinLog {
     pub fn look(&self) -> Result<Seen> {
         let mut reading = self.reading();
         let reading = &mut *reading;
+        reading.asked = Asked::default();
         let mut reached = self.read_on(reading)?;
         let (mut knows, mut lines) = self.judged(reading)?;
         self.settle(reading, &lines, knows.as_ref())?;
-        let sending = match reached {
-            Followed::Others { .. } => Sending::Waits(corrupt("a log of the space", "the storage shows other records than before")),
-            Followed::ToTheEnd | Followed::Behind | Followed::NoPack { .. } => {
+        let is_another_log = match reached {
+            Reached::Others { .. } | Reached::LeftOut { .. } | Reached::NoRecord { .. } => is_whole(reached),
+            // The next line of this device names the last record that it has read. That is right too when older ones are missing.
+            Reached::ToTheEnd | Reached::Behind | Reached::NoPack { .. } => Ok(()),
+        };
+        let sending = match is_another_log {
+            Err(why) => Sending::Waits(why),
+            Ok(()) => {
                 let to_send = self.own().queue.to_send(reading.lines.rows());
                 let is_nothing = to_send.is_empty();
                 let sending = self.send(to_send, reading.lines.before(), &knows)?;
@@ -315,7 +337,7 @@ impl AzlinLog {
     /// The disk did not take it.
     pub fn begin_anew(&self) -> Result<()> {
         let mut reading = self.reading();
-        let nothing = Lines::new(self.space, self.log, BeforeRecord::First);
+        let nothing = reading.lines.anew();
         self.folder.write_rows(&nothing, 0)?;
         reading.lines = nothing;
         reading.on_disk = OnDisk::First(0);
@@ -335,6 +357,7 @@ impl AzlinLog {
 
     fn write(&self, text: &str, stands: Stands, after: Option<u64>) -> Written {
         let mut reading = self.reading();
+        reading.asked = Asked::default();
         match self.write_now(&mut reading, text, stands, after) {
             Ok(written) => written,
             Err(why) => Written::unsent(why),
@@ -344,11 +367,8 @@ impl AzlinLog {
     /// An error is one from before the text was sent.
     fn write_now(&self, reading: &mut Reading, text: &str, stands: Stands, after: Option<u64>) -> Result<Written> {
         Words::check(text)?;
-        match self.read_on(reading)? {
-            Followed::ToTheEnd | Followed::Behind => {}
-            Followed::Others { .. } | Followed::NoPack { .. } => return Err(corrupt("a log of the space", "the storage shows other records than before, so nothing is written into it")),
-        }
-        let end = reading.lines.end().map_or(0, |end| end.number.get());
+        is_whole(self.read_on(reading)?)?;
+        let end = reading.lines.end().map_or(0, |end| place_in(end.number));
         if after.is_some_and(|after| after != end) {
             return Ok(Written::Theirs);
         }
@@ -378,7 +398,7 @@ impl AzlinLog {
 
     /// Reads a record in the log that a server says is there.
     fn found(&self, reading: &mut Reading, record: &SignedRecord, number: RecordNumber) -> Written {
-        let unsure = |why| Written::Unsure { number: number.get(), why };
+        let unsure = |why| Written::Unsure { number: place_in(number), why };
         let lines = match self.read_on(reading).and_then(|_| self.judged(reading)) {
             Ok((_, lines)) => lines,
             Err(why) => return unsure(why),
@@ -387,13 +407,13 @@ impl AzlinLog {
         let Some((_, line)) = both.find(|(row, _)| row.record.text_bytes() == record.text_bytes()) else {
             return unsure(DriveError::Transport(String::from("the storage says that the line is there, and does not show it yet")));
         };
-        let number = line.place.number.get();
+        let number = place_in(line.place.number);
         match &line.says {
             Says::Text { .. } | Says::KeyIsMissing { .. } => match self.keep(reading) {
                 Ok(()) => Written::Done(number),
                 Err(why) => Written::Unnoted { number, why },
             },
-            Says::Twice { first } => Written::Done(first.get()),
+            Says::Twice { first } => Written::Done(place_in(*first)),
             Says::TooLate => Written::Theirs,
             Says::DoesNotCount(_) => Written::Refused(no_right()),
             Says::NotYet(wait) => unsure(DriveError::Transport(wait.to_string())),
@@ -401,57 +421,125 @@ impl AzlinLog {
         }
     }
 
-    /// Reads the log on to its end, and follows a restore that is signed.
-    fn read_on(&self, reading: &mut Reading) -> Result<Followed> {
-        let knows = self.home.knows(HowNew::Minutes)?;
-        if self.follow_restore(reading, knows.as_ref())? == Restore::Followed {
-            return Ok(Followed::ToTheEnd);
-        }
-        let first = self.of().follow(&mut reading.lines)?;
-        let second = match first {
-            // One server can have a fault of its own, and the next question may go to another one.
-            Followed::Others { .. } => self.of().follow(&mut reading.lines)?,
-            Followed::ToTheEnd | Followed::Behind | Followed::NoPack { .. } => first,
-        };
-        if matches!(second, Followed::Others { .. } | Followed::NoPack { .. }) {
-            let knows = self.home.knows(HowNew::Now)?;
-            if self.follow_restore(reading, knows.as_ref())? == Restore::Followed {
-                return Ok(Followed::ToTheEnd);
+    /// Reads the log on to its end, and follows each restore whose signed record this device has.
+    fn read_on(&self, reading: &mut Reading) -> Result<Reached> {
+        let mut how = HowNew::Minutes;
+        loop {
+            let knows = self.home.knows(how)?;
+            let restores = self.home.restores();
+            let mut followed = self.to_the_end(&mut reading.lines, &mut reading.asked, &restores, knows.as_ref())?;
+            if followed == Followed::Reached(Reached::Behind) {
+                followed = self.where_it_ends(&reading.lines, &restores)?;
+            }
+            reading.lines.have_come(self.home.time());
+            match followed {
+                // The record of the restore can have come since the lists were read. All servers were asked, so each of them is asked again.
+                Followed::Reached(Reached::NoRecord { .. }) if how == HowNew::Minutes => {
+                    how = HowNew::Now;
+                    reading.asked = Asked::default();
+                }
+                Followed::Reached(reached) => return Ok(reached),
+                Followed::SetBack(back) => {
+                    let mut fresh = reading.lines.clone();
+                    fresh.set_back(back).map_err(|why| corrupt("a log of the space", why.to_string()))?;
+                    self.go_over(reading, fresh, knows.as_ref())?;
+                }
+                Followed::ReadAnew => {
+                    let fresh = self.whole(&reading.lines, &mut reading.asked, &restores, knows.as_ref())?;
+                    self.go_over(reading, fresh, knows.as_ref())?;
+                }
             }
         }
-        Ok(second)
     }
 
-    /// The storage was set back since this device has read the log, and its operator has signed that. Then the log is read from its beginning, whatever it has.
-    fn follow_restore(&self, reading: &mut Reading, knows: &dyn Knows) -> Result<Restore> {
-        let newest = knows.restores();
-        if newest <= self.own().restores {
-            return Ok(Restore::NoNews);
+    /// Reads on. When a server shows something that cannot be right, what it has shown is forgotten, and another one is asked.
+    fn to_the_end(&self, lines: &mut Lines, asked: &mut Asked, restores: &Restores, knows: &dyn Knows) -> Result<Followed> {
+        let of = Of { way: self.home.way(), space: self.space, log: self.log, restores, knows };
+        loop {
+            let had = lines.had();
+            let followed = match of.follow(lines, asked) {
+                Ok(followed) => followed,
+                Err(why @ NoAnswer::Odd(_)) => {
+                    lines.go_back_to(had, restores);
+                    match asked.doubt() {
+                        Next::AnotherServer => continue,
+                        Next::Nobody => return Err(why.into()),
+                    }
+                }
+                // What came before the network went away was no lie.
+                Err(why @ (NoAnswer::Asked(_) | NoAnswer::Here(_))) => return Err(why.into()),
+            };
+            match followed {
+                Followed::SetBack(_) | Followed::ReadAnew | Followed::Reached(Reached::ToTheEnd | Reached::Behind) => return Ok(followed),
+                Followed::Reached(Reached::Others { .. } | Reached::LeftOut { .. } | Reached::NoRecord { .. }) => {
+                    lines.go_back_to(had, restores);
+                    match asked.doubt() {
+                        Next::AnotherServer => {}
+                        Next::Nobody => return Ok(followed),
+                    }
+                }
+                Followed::Reached(Reached::NoPack { through }) => match asked.doubt() {
+                    Next::AnotherServer => {}
+                    // A device that has nothing yet begins behind what is gone, and says so.
+                    Next::Nobody if lines.rows().is_empty() && lines.begin() == BeforeRecord::First => *lines = Lines::new(self.space, self.log, ReadUpTo::at(through)),
+                    Next::Nobody => return Ok(followed),
+                },
+            }
         }
-        let followed = if reading.lines.rows().is_empty() {
-            Restore::NoNews
-        } else {
-            let fresh = self.whole()?;
-            let gone = self.change_to(reading, fresh, knows)?;
-            reading.gone.extend(gone);
-            // First the lines and then the number of the restore. The other way round, a power cut in between would leave the former lines on the disk with
-            // the word that they are the ones after the restore.
-            self.keep(reading)?;
-            Restore::Followed
+    }
+
+    /// A server has not got the last record that is here. Either it is behind the others, or the storage was set back and nobody has written into this log
+    /// since. The signed table with the ends of the logs says which of the two it is.
+    fn where_it_ends(&self, lines: &Lines, restores: &Restores) -> Result<Followed> {
+        let behind = Ok(Followed::Reached(Reached::Behind));
+        let newest = restores.of_the_storage().next_back().filter(|newest| newest.epoch() > lines.up_to().restore);
+        let Some(restored) = newest.map(VerifiedRestore::at) else {
+            return behind;
         };
+        // A table from before the restore names records that are gone. So a server could keep them alive here with an old one.
+        let Some(ends) = self.home.way().ends_now(self.space)?.filter(|ends| ends.at > restored) else {
+            return behind;
+        };
+        let end = ends.end(&self.log).map_or(BeforeRecord::First, |place| BeforeRecord::At { place });
+        let from = match end {
+            BeforeRecord::At { place } => place.number,
+            BeforeRecord::First => RecordNumber::FIRST,
+        };
+        match lines.ends_at(end, restores) {
+            Ok(back) => Ok(Followed::SetBack(back)),
+            Err(NotSetBack::NotRead) => Ok(Followed::Reached(Reached::Others { from })),
+            Err(NotSetBack::Record(NotInThisLog::ReadAnew)) => Ok(Followed::ReadAnew),
+            Err(NotSetBack::Record(NotInThisLog::RestoreNotRead { restore })) => Ok(Followed::Reached(Reached::NoRecord { restore })),
+            // Somebody has written since the restore, and this server does not show it. Another one does.
+            Err(NotSetBack::NoRestore | NotSetBack::ReadOn | NotSetBack::Record(_)) => behind,
+        }
+    }
+
+    /// Goes over to the log as a signed restore has left it.
+    fn go_over(&self, reading: &mut Reading, fresh: Lines, knows: &dyn Knows) -> Result<()> {
+        let gone = self.change_to(reading, fresh, knows)?;
+        reading.gone.extend(gone);
+        // First the lines and then the number of the restore. The other way round, a power cut in between would leave the former lines on the disk with
+        // the word that they are the ones after the restore.
+        self.keep(reading)?;
+        let restored = Restored::from(reading.lines.up_to());
         // The own messages behind the restore are in the queue now, and both are written together.
         let mut own = self.own();
-        self.folder.write_own(&own.queue, newest)?;
-        own.restores = newest;
-        Ok(followed)
+        self.folder.write_own(&own.queue, restored)?;
+        own.restored = restored;
+        Ok(())
     }
 
-    /// The log as the storage has it, from its beginning.
-    fn whole(&self) -> Result<Lines> {
-        let mut lines = Lines::new(self.space, self.log, BeforeRecord::First);
-        match self.of().follow(&mut lines)? {
-            Followed::ToTheEnd => Ok(lines),
-            Followed::Behind | Followed::Others { .. } | Followed::NoPack { .. } => Err(corrupt("a log of the space", "the storage contradicts itself")),
+    /// The log as the storage has it, from its first record on.
+    fn whole(&self, lines: &Lines, asked: &mut Asked, restores: &Restores, knows: &dyn Knows) -> Result<Lines> {
+        let mut fresh = lines.anew();
+        match self.to_the_end(&mut fresh, asked, restores, knows)? {
+            Followed::Reached(Reached::ToTheEnd) => {
+                fresh.have_come(self.home.time());
+                Ok(fresh)
+            }
+            Followed::Reached(reached) => is_whole(reached).and(Err(contradicts())),
+            Followed::SetBack(_) | Followed::ReadAnew => Err(contradicts()),
         }
     }
 
@@ -473,7 +561,7 @@ impl AzlinLog {
         let mut own = self.own();
         let mut queue = own.queue.clone();
         queue.put_before(mine);
-        self.folder.write_own(&queue, own.restores)?;
+        self.folder.write_own(&queue, own.restored)?;
         own.queue = queue;
         reading.on_disk = match reading.on_disk {
             OnDisk::First(there) | OnDisk::ThenOthers(there) => OnDisk::ThenOthers(there.min(same)),
@@ -517,14 +605,17 @@ impl AzlinLog {
         if devices.is_empty() {
             return Changed::No;
         }
-        // Without an answer the next look tries it once more.
-        let Ok(mut fresh) = self.whole() else {
+        // Not the server that has shown what is here. Without an answer the next look tries it once more.
+        if reading.asked.doubt() == Next::Nobody {
+            return Changed::No;
+        }
+        let Ok(mut fresh) = self.whole(&reading.lines, &mut reading.asked, &self.home.restores(), knows) else {
             return Changed::No;
         };
         for device in devices {
             *reading.read_anew.entry(device).or_default() += 1;
         }
-        let is_as_long = fresh.end().map(|end| end.number) >= reading.lines.end().map(|end| end.number);
+        let is_as_long = fresh.begin() == reading.lines.begin() && fresh.end().map(|end| end.number) >= reading.lines.end().map(|end| end.number);
         if !is_as_long || odd(&fresh.say(knows)).len() >= there.len() {
             return Changed::No;
         }
@@ -601,8 +692,7 @@ impl AzlinLog {
         let text = RecordText {
             space: self.space,
             log: WhichLog::Named { log: self.log },
-            author: RecordAuthor::Device(me),
-            key_epoch: key.epoch,
+            author: RecordAuthor::Device(DeviceAuthor { key_epoch: key.epoch, ..me }),
             before,
             what: What::Message { sealed: words.seal(&key, &place)? },
         };
@@ -618,7 +708,7 @@ impl AzlinLog {
         let mut own = self.own();
         let mut queue = own.queue.clone();
         queue.step(id, step);
-        self.folder.write_own(&queue, own.restores)?;
+        self.folder.write_own(&queue, own.restored)?;
         own.queue = queue;
         Ok(())
     }
@@ -630,7 +720,7 @@ impl AzlinLog {
         let mut queue = own.queue.clone();
         match queue.settle(&By::Device { member, device }, lines, reading.lines.rows()) {
             Changed::Yes => {
-                self.folder.write_own(&queue, own.restores)?;
+                self.folder.write_own(&queue, own.restored)?;
                 own.queue = queue;
             }
             Changed::No => {}
@@ -651,10 +741,6 @@ impl AzlinLog {
         }
     }
 
-    fn of(&self) -> Of<'_> {
-        Of { way: self.home.way(), space: self.space, log: self.log }
-    }
-
     fn reading(&self) -> MutexGuard<'_, Reading> {
         // Each record is taken whole, so what is here is right after a panic too.
         self.reading.lock().unwrap_or_else(PoisonError::into_inner)
@@ -673,21 +759,18 @@ impl AzlinLog {
     pub fn read(&self, from: u64, most: usize) -> Result<Part> {
         let mut reading = self.reading();
         let reading = &mut *reading;
-        match self.read_on(reading)? {
-            Followed::ToTheEnd | Followed::Behind => {}
-            Followed::Others { from } => return Err(corrupt("a log of the space", format!("the storage shows other records than before, from {from} on"))),
-            Followed::NoPack { through } => return Err(corrupt("a log of the space", format!("the storage has lost the records up to {through}"))),
-        }
+        reading.asked = Asked::default();
+        is_whole(self.read_on(reading)?)?;
         let (_, lines) = self.judged(reading)?;
         // drop: the next start of the program reads again what the disk did not take
         drop(self.keep(reading));
         Ok(part(lines, from, most))
     }
 
-    /// The number of the last record that this device has read. 0: none.
+    /// The place of the last record that this device has read. 0: none.
     #[must_use]
     pub fn end(&self) -> u64 {
-        self.reading().lines.end().map_or(0, |end| end.number.get())
+        self.reading().lines.end().map_or(0, |end| place_in(end.number))
     }
 
     /// The place with this number, with the running hash over everything up to it. A program that keeps the one of its last line sees when what it had read is
@@ -702,10 +785,10 @@ fn part(lines: Vec<Line>, from: u64, most: usize) -> Part {
     let mut part = Part { lines: Vec::new(), then: Then::End };
     let mut mark = Hash48::ZERO;
     for Line { place, taken, by, says, .. } in lines {
-        let number = place.number.get();
+        let number = place_in(place.number);
         let why = match says {
             Says::Text { at, text, .. } => {
-                mark = hash48(COUNTED, &[mark.as_bytes(), &number.to_be_bytes(), place.running.as_bytes()]);
+                mark = hash48(COUNTED, &[mark.as_bytes(), &place.number.get().to_be_bytes(), place.running.as_bytes()]);
                 if number < from {
                     continue;
                 }
@@ -730,24 +813,46 @@ fn part(lines: Vec<Line>, from: u64, most: usize) -> Part {
     part
 }
 
-/// Whether the log was read anew after a signed restore.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Restore {
-    NoNews,
-    Followed,
+/// The place of a record, for a program that counts them. The whole number names the restore too, and is no count.
+fn place_in(number: RecordNumber) -> u64 {
+    u64::from(number.place())
+}
+
+fn contradicts() -> DriveError {
+    corrupt("a log of the space", "the storage contradicts itself")
+}
+
+/// Whether this device has the log as the storage has it, or the reason why it does not. Without that no program writes into it or works it off.
+fn is_whole(reached: Reached) -> Result<()> {
+    let why = match reached {
+        Reached::ToTheEnd | Reached::Behind => return Ok(()),
+        Reached::Others { from } => format!("the storage shows other records than before, from {from} on"),
+        Reached::LeftOut { at } => format!("the storage shows record {at}, and not the one before it"),
+        Reached::NoPack { through } => format!("the storage has lost the records up to {}", through.number),
+        Reached::NoRecord { restore } => format!("the storage says that restore {restore} has set it back, and this device has not got the signed record of that"),
+    };
+    Err(corrupt("a log of the space", why))
 }
 
 impl Reading {
-    fn troubles(&mut self, reached: Followed, lines: &[Line]) -> Vec<Trouble> {
+    fn troubles(&mut self, reached: Reached, lines: &[Line]) -> Vec<Trouble> {
         let mut troubles = Vec::new();
         match reached {
-            Followed::Others { from } => troubles.push(Trouble::OtherRecords { from }),
-            Followed::NoPack { through } => troubles.push(Trouble::OlderAreGone { through }),
-            Followed::ToTheEnd | Followed::Behind => {}
+            Reached::Others { from } => troubles.push(Trouble::OtherRecords { from }),
+            Reached::LeftOut { at } => troubles.push(Trouble::LeftOut { at }),
+            Reached::NoPack { through } => troubles.push(Trouble::OlderAreGone { through: through.number }),
+            Reached::NoRecord { restore } => troubles.push(Trouble::RestoreNotRead { restore }),
+            Reached::ToTheEnd | Reached::Behind => {}
         }
         match self.lines.begin() {
             BeforeRecord::At { place } => troubles.push(Trouble::OlderAreGone { through: place.number }),
             BeforeRecord::First => {}
+        }
+        for row in self.lines.rows() {
+            match row.stood {
+                Stood::Again { first } => troubles.push(Trouble::ShownAgain { at: row.place.number, first }),
+                Stood::First | Stood::NotCheckedYet => {}
+            }
         }
         for line in lines {
             if let Some((_, at)) = read_otherwise(line) {
@@ -800,7 +905,8 @@ fn read_otherwise(line: &Line) -> Option<(DeviceId, RecordNumber)> {
         return None;
     };
     match (&line.says, line.before) {
-        (Says::DoesNotCount(_) | Says::NotYet(_), _) | (_, BeforeFits::Same | BeforeFits::HeSawNothing | BeforeFits::NotReadYet) => None,
+        // Whoever had read records that went with a restore was shown nothing false.
+        (Says::DoesNotCount(_) | Says::NotYet(_), _) | (_, BeforeFits::Same | BeforeFits::HeSawNothing | BeforeFits::NotReadYet | BeforeFits::LostWithRestore) => None,
         (_, BeforeFits::OtherRecords | BeforeFits::NotShownHere) => Some((device, line.place.number)),
     }
 }

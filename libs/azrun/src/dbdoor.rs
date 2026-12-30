@@ -22,10 +22,22 @@ use azlin_contain::Wall;
 
 use crate::ports::{Lease, PortPool};
 
-/// The most connections of one app through one door at once.
+/// The most connections of one app through all of its doors at once. Each has two threads of the runner, which has them for the visitors of every site too.
 const MOST: usize = 128;
 /// How many ports are tried when another program takes one between the lease and the bind.
 const TRIES: usize = 5;
+
+/// The connections through the doors of one app that are open.
+#[derive(Clone, Debug, Default)]
+pub struct Connections(Arc<AtomicUsize>);
+
+impl Connections {
+    /// One more; `None` when the app has [`MOST`].
+    fn one_more(&self) -> Option<Open> {
+        let open = Open(Arc::clone(&self.0));
+        (self.0.fetch_add(1, Ordering::SeqCst) < MOST).then_some(open)
+    }
+}
 
 /// An open door; it closes when this is dropped. Connections that run go on to their end.
 #[derive(Debug)]
@@ -35,18 +47,18 @@ pub struct DbDoor {
 }
 
 impl DbDoor {
-    /// Opens a port of `ports` that leads to `socket`.
+    /// Opens a port of `ports` that leads to `socket`. `connections` are the ones of the app, through this door and its others.
     ///
     /// # Errors
     ///
     /// A sentence when no port is free or no thread can be started.
-    pub fn open(ports: &Arc<PortPool>, socket: &Path) -> Result<DbDoor, String> {
+    pub fn open(ports: &Arc<PortPool>, socket: &Path, connections: &Connections) -> Result<DbDoor, String> {
         for _ in 0..TRIES {
             let lease = ports.lease().ok_or("no free port for a door of the app")?;
             let Ok(listener) = TcpListener::bind((Ipv4Addr::LOCALHOST, lease.port())) else { continue };
             let stop = Arc::new(AtomicBool::new(false));
-            let (flag, socket) = (Arc::clone(&stop), socket.to_path_buf());
-            thread::Builder::new().name(format!("azrun-db-{}", lease.port())).spawn(move || crate::fault::again("azrun", "a door to a database", &|| flag.load(Ordering::SeqCst), &mut || accept(&listener, &socket, &flag))).map_err(|error| format!("cannot start a thread: {error}"))?;
+            let (flag, socket, connections) = (Arc::clone(&stop), socket.to_path_buf(), connections.clone());
+            thread::Builder::new().name(format!("azrun-db-{}", lease.port())).spawn(move || crate::fault::again("azrun", "a door to a database", &|| flag.load(Ordering::SeqCst), &mut || accept(&listener, &socket, &flag, &connections))).map_err(|error| format!("cannot start a thread: {error}"))?;
             return Ok(DbDoor { lease, stop });
         }
         Err("no port for a door of the app can be opened".to_string())
@@ -66,6 +78,7 @@ impl Drop for DbDoor {
     }
 }
 
+/// Counts one connection until this is dropped.
 struct Open(Arc<AtomicUsize>);
 
 impl Drop for Open {
@@ -74,8 +87,7 @@ impl Drop for Open {
     }
 }
 
-fn accept(listener: &TcpListener, socket: &Path, stop: &AtomicBool) {
-    let count = Arc::new(AtomicUsize::new(0));
+fn accept(listener: &TcpListener, socket: &Path, stop: &AtomicBool, connections: &Connections) {
     for stream in listener.incoming() {
         if stop.load(Ordering::SeqCst) {
             return;
@@ -84,10 +96,9 @@ fn accept(listener: &TcpListener, socket: &Path, stop: &AtomicBool) {
             thread::sleep(Duration::from_millis(50));
             continue;
         };
-        let before = count.fetch_add(1, Ordering::SeqCst);
-        let open = Open(Arc::clone(&count));
+        let Some(open) = connections.one_more() else { continue };
         // A door whose proxy is away closes the connection: the driver of the app says that the server has gone.
-        let Some(relay) = (before < MOST).then(|| UnixStream::connect(socket).ok()).flatten() else { continue };
+        let Ok(relay) = UnixStream::connect(socket) else { continue };
         let _ = app.set_nodelay(true);
         let _ = thread::Builder::new().name("azrun-db".to_string()).spawn(move || {
             let _open = open;
@@ -99,12 +110,15 @@ fn accept(listener: &TcpListener, socket: &Path, stop: &AtomicBool) {
 /// Passes the bytes both ways until one side ends.
 fn pass(app: &TcpStream, relay: &UnixStream) {
     thread::scope(|scope| {
-        let _ = thread::Builder::new().spawn_scoped(scope, || {
+        let other_way = thread::Builder::new().spawn_scoped(scope, || {
             crate::fault::hold("azrun", &Wall::new(), "one way of a connection to a database", || copy(app, relay));
             // The app is gone: the relay sees the end, and its last words are not waited for.
             let _ = relay.shutdown(Shutdown::Both);
         });
-        copy(relay, app);
+        // Without a thread for the other way the database would never hear a question: the connection ends at once, and the app asks again.
+        if other_way.is_ok() {
+            copy(relay, app);
+        }
         let _ = app.shutdown(Shutdown::Both);
         let _ = relay.shutdown(Shutdown::Both);
     });

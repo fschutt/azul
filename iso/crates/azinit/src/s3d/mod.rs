@@ -79,6 +79,7 @@ use self::control::Control;
 use self::ec::Layout;
 use self::meta::registry::issue::{self, AskedRefresh, Refreshed};
 use self::meta::registry::member::{self, AskedPaper, Paper};
+use self::meta::registry::row::{self, AskedRow, RowSays};
 use self::meta::registry::visitors::{self, AskedVisit, Visited, Visits};
 use self::meta::registry::{look, upkeep};
 use self::raft::{ProposeError, RaftNode};
@@ -1009,6 +1010,19 @@ impl Node {
         .await
     }
 
+    /// Has the leader of the metadata group look for an object for somebody. Whether he may see it is looked up beside it.
+    pub async fn row_for(&self, asked: &AskedRow) -> Result<RowSays, NodeError> {
+        self.at_leader("/rpc/registry/row", asked, || async {
+            row::row(&self.sm, asked, self.clock()).await
+        })
+        .await
+    }
+
+    /// What time it is on this server.
+    fn clock(&self) -> azlin_regbase::LeaderTime {
+        azlin_regbase::LeaderTime::from_secs(u64::try_from(crate::util::now()).unwrap_or(0))
+    }
+
     /// The time of the metadata group: what the server that leads it would write into an entry now. So a device that hears it finds no
     /// entry of the future in a list. While the servers do not agree on the time nobody gets one: a device that waits for the end of its
     /// 48 hours would take a false one for the end.
@@ -1659,6 +1673,17 @@ impl Node {
                 };
                 Ok(Bytes::from(rpc::encode(&r)))
             }
+            ("POST", "/rpc/registry/row") => {
+                let asked = rpc::decode(&body).map_err(bad)?;
+                let r = match self.raft.ensure_linearizable().await {
+                    Ok(()) => {
+                        let said = row::row(&self.sm, &asked, self.clock()).await;
+                        Some(said.map_err(internal)?)
+                    }
+                    Err(_) => None,
+                };
+                Ok(Bytes::from(rpc::encode(&r)))
+            }
             ("POST", "/rpc/registry/identity") => {
                 let order: Vec<u8> = rpc::decode(&body).map_err(bad)?;
                 let r = match self.raft.ensure_linearizable().await {
@@ -2100,20 +2125,14 @@ async fn main_with(a: Args, started: Started<StoreSettings>) -> anyhow::Result<i
     // the kernel log joins the ring under init only
     crate::util::logging::tail_kmsg();
     crate::util::set_clock_offset(cfg.dev.clock_offset_secs);
-    // before anything starts: a key in node.toml that is none is a fault of the configuration
-    let judge = match &cfg.native {
-        Some(native) => Some(
-            native::credential::Judge::new(&native.anchors)
-                .map_err(|e| Fault::config(format!("{}: {e}", a.node_toml.display())))?,
-        ),
-        None => None,
-    };
     let beside = node_rows::Beside::take(&mut handed.lines)
         .map_err(|e| anyhow::anyhow!("a line from init: {e}"))?;
+    let has_door = cfg.native.is_some();
     let node = start_beside(cfg, keys, a, beside).await?;
-    let native = match judge {
-        Some(judge) => native_door(handed, judge, &node)?,
-        None => None,
+    let native = if has_door {
+        native_door(handed, &node)?
+    } else {
+        None
     };
     disks::resume(&node);
     #[cfg(feature = "dev")]
@@ -2210,11 +2229,7 @@ impl NativeDoor {
 }
 
 /// Takes the questions of the program `door` when init gave the lines to it, and opens the door here when init gave its sockets. None: it gave neither.
-fn native_door(
-    handed: Handed,
-    judge: native::credential::Judge,
-    node: &Arc<Node>,
-) -> anyhow::Result<Option<NativeDoor>> {
+fn native_door(handed: Handed, node: &Arc<Node>) -> anyhow::Result<Option<NativeDoor>> {
     let Handed {
         native: sockets,
         mut lines,
@@ -2240,6 +2255,7 @@ fn native_door(
     let sizes = native::limits::Sizes::of(memory, &limits);
     let fair = native::limits::Fair::new(sizes, native::limits::pace::Rates::STANDARD);
     let store = native::store::NodeStore::new(Arc::clone(node), shares, fair, Arc::clone(&feed));
+    let judge = native::credential::Judge::new();
     let verbs = native::verbs::Verbs::new(store, judge, native::verbs::Rules::STANDARD);
     let front = match connections {
         #[cfg(target_os = "linux")]
@@ -2691,8 +2707,10 @@ async fn start_beside(
         {
             let (control, kind) = (control.clone(), a.kind);
             move || {
-                let newest = control.map().and_then(|map| map.current());
-                raft::clock::servers::listed(newest.as_ref().map(|new| &new.map.time_servers), kind)
+                control.map().map_or_else(
+                    || raft::clock::servers::listed(None, kind),
+                    |map| raft::clock::servers::by_the_map(&map.held(), kind),
+                )
             }
         },
         dns.clone(),
@@ -4301,7 +4319,7 @@ pub fn used_in(
 /// - a share's write stays in its grant's bucket and prefix, a part by its upload's key, and
 ///   gets the grant's cap (K12-1);
 /// - a write that adds bytes gets its bucket's quota; only the leader's own keeps an
-///   exemption (K12-1);
+///   exemption, and one of another server that has one is refused (K12-1);
 /// - once every node reads protocol 6, it goes under its proposer's request id, scoped to that
 ///   proposer ([`azlin_proto::raft::scoped_request_id`]), with the proposer and the time.
 pub fn seal_entry(
@@ -4377,6 +4395,12 @@ pub fn seal_entry(
     // on an encrypted drive a deletion is an entry of its log and a new head: an account of azlin/1 has a
     // little more room for these, so that it can delete when it is full (`native::room`)
     let entry_line = native::room::of_entry(&req, v.snap, orphaned, frozen_at);
+    // A write of a restore may bring back a deleted file, and goes past the quota. No other server can show that the operator ordered one.
+    if from != v.me && matches!(req.quota_mut(), Some((_, QuotaCheck::Exempt(_)))) {
+        return Err(SealRefusal::Refused(
+            "only the leader itself writes the files of a restore back".into(),
+        ));
+    }
     stamp_quota(&mut req, v.snap, orphaned, from != v.me).map_err(SealRefusal::UnknownBucket)?;
     if let (Some(frozen_at), Some((_, quota))) = (frozen_at, req.quota_mut()) {
         *quota = s3::auth::index_quota(*quota, frozen_at);

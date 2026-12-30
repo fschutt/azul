@@ -10,12 +10,14 @@
 //! ```
 //!
 //! Every space is asked about like the question of a phone that opens it. So whoever was taken out does not find it here, and an app finds the spaces
-//! of its grants. An owner without a role in a space does not find it either: he is no reader there.
+//! of its grants. An owner without a role in a space does not find it either: he is no reader there. Only the list in [`no_manager`] shows him the
+//! spaces of the account that nobody takes care of.
 
 use std::cmp::min;
 
 use azlin_contract::native::Right;
 use azlin_regbase::{AccountId, LeaderTime, SpaceId};
+use azlin_spaces::SpaceRow;
 use azlin_wire::limits::SPACES_MOST;
 use azlin_wire::verbs::{OwnSpace, Rest, SpaceIs};
 
@@ -25,6 +27,8 @@ use crate::entries::EntriesLimit;
 use crate::error::StoreError;
 use crate::space_rows::{SpaceFact, SpacePart, SpaceRowKey};
 use crate::store::{PageLimit, RegistryRead};
+
+pub mod no_manager;
 
 /// A part of the list, or why he hears none.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -93,7 +97,7 @@ pub fn own_spaces(
                 spaces.push(OwnSpace {
                     space,
                     account: owner,
-                    state: state_of(rows, &owner, space, now)?,
+                    state: state_of(&row_of(rows, &owner, space)?, now),
                 });
             }
             May::Never | May::Smaller | May::Ended => {}
@@ -115,34 +119,49 @@ pub fn next_space(
     account: &AccountId,
     after: Option<&SpaceId>,
 ) -> Result<Option<SpaceId>, StoreError> {
-    let from = match after {
-        None => SpaceId::from_bytes([0; 16]),
-        Some(after) => match u128::from_be_bytes(*after.as_bytes()).checked_add(1) {
-            Some(next) => SpaceId::from_bytes(next.to_be_bytes()),
-            // there is no higher number
-            None => return Ok(None),
-        },
+    let Some(from) = first_behind(after) else {
+        return Ok(None);
     };
-    let from = SpaceRowKey::Of(from, SpacePart::Now);
     let page = rows.space_rows_page(account, &from, EntriesLimit::new(1)?)?;
     Ok(page.first().and_then(|row| row.key().space()))
 }
 
-fn state_of(
+/// Where the first space behind this one can begin. `None`: there is no higher number.
+fn first_behind(after: Option<&SpaceId>) -> Option<SpaceRowKey> {
+    let first = match after {
+        None => SpaceId::from_bytes([0; 16]),
+        Some(after) => {
+            let next = u128::from_be_bytes(*after.as_bytes()).checked_add(1)?;
+            SpaceId::from_bytes(next.to_be_bytes())
+        }
+    };
+    Some(SpaceRowKey::Of(first, SpacePart::Now))
+}
+
+fn row_of(
     rows: &dyn RegistryRead,
     owner: &AccountId,
     space: SpaceId,
-    now: LeaderTime,
-) -> Result<SpaceIs, StoreError> {
+) -> Result<SpaceRow, StoreError> {
     let key = SpaceRowKey::Of(space, SpacePart::Now);
-    let row = rows.space_row(owner, &key)?;
-    let Some(SpaceFact::Now(row)) = row.map(|row| row.fact) else {
-        return Err(StoreError::Corrupt("a space without its row"));
-    };
-    Ok(match row.archived_at {
+    match rows.space_row(owner, &key)?.map(|row| row.fact) {
+        Some(SpaceFact::Now(row)) => Ok(row),
+        Some(
+            SpaceFact::Root(_)
+            | SpaceFact::Grant(..)
+            | SpaceFact::Key(..)
+            | SpaceFact::Took(..)
+            | SpaceFact::Moved(..),
+        )
+        | None => Err(StoreError::Corrupt("a space without its row")),
+    }
+}
+
+fn state_of(space: &SpaceRow, now: LeaderTime) -> SpaceIs {
+    match space.archived_at {
         Some(since) if since <= now => SpaceIs::Archived { since },
         Some(_) | None => SpaceIs::InUse,
-    })
+    }
 }
 
 #[cfg(test)]

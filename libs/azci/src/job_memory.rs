@@ -95,28 +95,65 @@ pub fn line(full: Full) -> String {
     }
 }
 
-/// Anonymous, shared and swapped-out memory of one process in kilobytes, from its `/proc/<pid>/status`: a compiled module that is read from a file is
-/// not counted, the system takes it back when it needs the room.
-pub fn held_kb(status: &str) -> u64 {
-    ["RssAnon", "RssShmem", "VmSwap"]
-        .iter()
-        .filter_map(|key| {
-            let line = status.lines().find_map(|line| line.strip_prefix(key)?.strip_prefix(':'))?;
-            line.split_whitespace().next()?.parse::<u64>().ok()
-        })
-        .sum()
+/// What one process holds, in kilobytes. A compiled module that is read from a file is not counted: the system takes it back when it needs the room.
+#[cfg(any(target_os = "linux", test))]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Held {
+    /// Its own memory, also what lies in the swap file.
+    pub own_kb: u64,
+    /// The files in memory that it has mapped.
+    pub mapped_kb: u64,
+}
+
+/// Reads the `/proc/<pid>/status` of a process.
+#[cfg(any(target_os = "linux", test))]
+pub fn held(status: &str) -> Held {
+    let kb = |key: &str| {
+        let line = status.lines().find_map(|line| line.strip_prefix(key)?.strip_prefix(':'));
+        line.and_then(|line| line.split_whitespace().next()?.parse::<u64>().ok()).unwrap_or(0)
+    };
+    Held { own_kb: kb("RssAnon") + kb("VmSwap"), mapped_kb: kb("RssShmem") }
+}
+
+/// What the processes of a job hold together, with the files in memory that they have open. A file that is open and mapped stands in both numbers, and
+/// Linux does not say which part of `mapped_kb` it is, so the larger of the two counts.
+#[cfg(any(target_os = "linux", test))]
+pub fn together_kb(processes: Held, open_files_kb: u64) -> u64 {
+    processes.own_kb + processes.mapped_kb.max(open_files_kb)
+}
+
+/// The files in memory that a process has open (`memfd_create`): which file, by its device and number, and its kilobytes. They are memory of the machine
+/// also while nobody has mapped them, and then no number of a process shows them. A file that several processes have open is one entry.
+///
+/// Not seen: a file that a process has sent into a socket and closed. With cgroups the kernel counts that one too.
+#[cfg(target_os = "linux")]
+fn files_in_memory(process: &str, found: &mut std::collections::BTreeMap<(u64, u64), u64>) {
+    use std::os::unix::{ffi::OsStrExt, fs::MetadataExt};
+    for open in std::fs::read_dir(format!("{process}/fd")).into_iter().flatten().flatten().map(|entry| entry.path()) {
+        // the system shows such a file as `/memfd:its-name (deleted)`
+        if !std::fs::read_link(&open).is_ok_and(|to| to.as_os_str().as_bytes().starts_with(b"/memfd:")) {
+            continue;
+        }
+        if let Ok(is) = std::fs::metadata(&open) {
+            // a block has 512 bytes here on every disk
+            found.insert((is.dev(), is.ino()), is.blocks() / 2);
+        }
+    }
 }
 
 /// What the process and everything it started hold, in megabytes. 0 on a system that is not read here.
 #[cfg(target_os = "linux")]
 pub fn used_mb(root: u32) -> u64 {
-    let mut kb = 0;
+    let mut all = Held::default();
+    let mut files = std::collections::BTreeMap::new();
     let mut found = vec![root];
     let mut at = 0;
     while at < found.len() && found.len() < 4096 {
         let folder = format!("/proc/{}", found[at]);
         at += 1;
-        kb += std::fs::read_to_string(format!("{folder}/status")).map_or(0, |text| held_kb(&text));
+        let one = std::fs::read_to_string(format!("{folder}/status")).map_or_else(|_| Held::default(), |text| held(&text));
+        all = Held { own_kb: all.own_kb + one.own_kb, mapped_kb: all.mapped_kb + one.mapped_kb };
+        files_in_memory(&folder, &mut files);
         // a child is listed by the thread that started it
         let threads = std::fs::read_dir(format!("{folder}/task")).into_iter().flatten().flatten().map(|entry| entry.path().join("children"));
         for children in threads.filter_map(|file| std::fs::read_to_string(file).ok()) {
@@ -127,7 +164,7 @@ pub fn used_mb(root: u32) -> u64 {
             }
         }
     }
-    kb >> 10
+    together_kb(all, files.values().sum()) >> 10
 }
 
 #[cfg(target_os = "macos")]

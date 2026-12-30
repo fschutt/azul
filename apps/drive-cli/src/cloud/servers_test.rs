@@ -48,8 +48,8 @@ fn opens(said: &str, input: &str) -> Result<Opens, String> {
 /// Whoever puts the line of `azdrive cloud invite` behind `--storage` would open a second account instead of joining the first.
 #[test]
 fn the_line_for_a_computer_that_joins_opens_no_new_account() {
-    let Opens { storage, voucher } = opens(&storage_line(), "").unwrap();
-    assert_eq!(voucher, None);
+    let Opens { storage, kind, voucher } = opens(&storage_line(), "").unwrap();
+    assert_eq!((kind, voucher), (AccountKind::Personal, None));
     let joins = AccountAddress { storage, account: AccountNumber::from_bytes([7; 16]) };
     let refused = opens(&joins.to_string(), "").err().unwrap();
     assert!(refused.contains("azdrive cloud join"), "{refused}");
@@ -57,16 +57,17 @@ fn the_line_for_a_computer_that_joins_opens_no_new_account() {
     assert!(opens("https://example.org", "").is_err());
 }
 
-/// `ps` shows the arguments of every program to everybody on the computer. RED when the secret of an invitation is taken from there.
+/// `ps` shows the arguments of every program to everybody on the computer. RED when the secret of an invitation is taken from there, and when somebody who
+/// was invited for a company opens a private account.
 #[test]
 fn an_invitation_opens_an_account_from_standard_input_and_never_from_an_argument() {
     let Opens { storage, .. } = opens(&storage_line(), "").unwrap();
-    let line = InvitedAddress { storage, secret: InvitationSecret::from_bytes([0x5e; 32]) }.to_string();
+    let line = InvitedAddress { storage, secret: InvitationSecret::from_bytes([0x5e; 32]), kind: AccountKind::Business }.to_string();
     let refused = opens(&line, "").err().unwrap();
     assert!(refused.contains("--storage -"), "{refused}");
     assert!(!refused.contains("5e5e"), "the refusal shows the secret: {refused}");
     let taken = opens("-", &format!("{line}\n")).unwrap();
-    assert_eq!(taken.voucher, Some(Voucher::from_bytes([0x5e; 32])));
+    assert_eq!((taken.kind, taken.voucher), (AccountKind::Business, Some(Voucher::from_bytes([0x5e; 32]))));
     assert!(opens("-", "").is_err(), "no line came");
 }
 

@@ -1,10 +1,9 @@
 //! Whether the package manager put a file there. It is asked only when a file has changed. Whoever is root can forge its answer, so a file that it
 //! knows makes an alert lighter and never makes it go away.
 
-use std::{
-    path::Path,
-    process::{Command, Stdio},
-};
+use std::{path::Path, time::Duration};
+
+use azlin_run_program::{End, Env, Output, Program, Run, Time, SYSTEM};
 
 /// Who knows the files of the packages.
 pub trait Packages: Send {
@@ -52,8 +51,10 @@ fn names(text: &str, path: &str) -> bool {
 }
 
 fn said(program: &str, words: &[&str]) -> Option<(bool, String)> {
-    let output = Command::new(program).args(words).env("LC_ALL", "C").stdin(Stdio::null()).stderr(Stdio::null()).output().ok()?;
-    Some((output.status.success(), String::from_utf8_lossy(&output.stdout).into_owned()))
+    let limit = Time::AtMost(Duration::from_secs(120));
+    let ran = Run::new(Program::file(program), words, Env::ours(&[SYSTEM]), limit).plain_words().err(Output::Dropped).run().ok()?;
+    let End::Code(code) = ran.end else { return None };
+    Some((code == 0, String::from_utf8_lossy(ran.out.whole().ok()?).into_owned()))
 }
 
 /// The package manager of this server.

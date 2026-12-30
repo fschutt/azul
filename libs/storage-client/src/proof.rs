@@ -10,6 +10,11 @@
 //! | [`Out`] with [`Disk::Keep`], or [`OutOfSpace`] | the same, and it says who ordered it |
 //! | [`Out`] with [`Disk::EraseInADay`] | it writes down [`Out::entry`] and the time of its own clock, and looks again a day later |
 //! | [`Out`] with [`Disk::Erase`] | it deletes the files |
+//! | [`Out`] with [`What::Member`] or [`What::Account`] | it closes and keeps everything, and it says who ordered it |
+//! | [`Out`] with [`What::Suspended`] | the same, with every key: that can be taken back, so it asks again when it starts the next time |
+//!
+//! Files are deleted only by an order about this one device that says so. An administrator of one group or somebody of the helpdesk can lock people
+//! out, and the entries do not show whether that member was one of theirs. So nothing is ever deleted because of that.
 //!
 //! Example: somebody has broken into a server and says "you are out, delete everything" to each computer of a company. He has no entry that an
 //! administrator has signed, so every computer closes, keeps its files, and asks another server.
@@ -36,6 +41,7 @@ use crate::{
     group::GroupKey,
     never::NoWord,
     signed_in::{BadList, MemberList, TeamLog},
+    teller::Teller,
 };
 
 /// Why this device does not go by what a server says about a right. It closes, keeps everything, and asks again.
@@ -143,16 +149,49 @@ impl Client {
     /// The number of a space proves nothing about its list. So the program keeps [`MadeBy::first_entry`] with the address of the request, and another one
     /// in a later answer is an alarm.
     ///
+    /// When the entries of one server do not show it, another one is asked. Example: the disk of server 2 came back from a copy of Friday, and it does
+    /// not know yet that Carl manages the space. The next server does.
+    ///
     /// # Errors
     ///
-    /// [`NotShown`]. Then nothing is sent.
+    /// [`NotShown`]. Then nothing is sent. When one of the servers has lied, it is that ([`NotShown::is_alarm`]).
     pub async fn checked_request(
+        &self,
+        account: AccountId,
+        of: (SpaceId, RequestId),
+        log: Option<&TeamLog>,
+    ) -> Result<MadeBy, NotShown> {
+        let mut teller = Teller::default();
+        let mut alarm = None;
+        loop {
+            let why = match self.request_by(account, of, log, &mut teller).await {
+                Ok(made) => return Ok(made),
+                Err(why) => why,
+            };
+            let asks_another = match &why {
+                NotShown::Entries(_) => teller.goes_to_another(),
+                NotShown::Asked(why) => teller.asks_another(why),
+                NotShown::OnlyAWord | NotShown::OwnList(_) => false,
+            };
+            if why.is_alarm() && alarm.is_none() {
+                alarm = Some(why.clone());
+            }
+            if !asks_another {
+                return Err(alarm.unwrap_or(why));
+            }
+        }
+    }
+
+    /// The answer of one server, checked.
+    async fn request_by(
         &self,
         account: AccountId,
         (space, request): (SpaceId, RequestId),
         log: Option<&TeamLog>,
+        teller: &mut Teller,
     ) -> Result<MadeBy, NotShown> {
-        let proof = self.who_made_request(space, request).await?.to_check();
+        let proof = self.who_made_request_by(space, request, teller);
+        let proof = proof.await?.to_check();
         let now = self.time().await?.ok();
         let log = log.filter(|log| log.account() == account).cloned();
         let certificate = proof.certificate.clone();
@@ -235,7 +274,8 @@ fn out_of_a_space(
 
 /// The team log as the check compares with it. `None`: this device has read nothing of it.
 fn own<'a>(log: &'a TeamLog, team: &'a TeamState) -> Option<OwnLog<'a>> {
-    log.place().map(|_| OwnLog { team, log })
+    let (_, signed) = log.place().zip(log.signed())?;
+    Some(OwnLog { team, log, signed })
 }
 
 /// Both heads, signed by the group a moment ago.

@@ -238,11 +238,51 @@ fn a_typing_error_costs_one_line() {
     }
     assert!(typing.line("").is_ok(), "an empty line");
     assert!(typing.line(root[0]).is_ok());
-    let twice = typing.line(root[0]).expect_err("twice");
-    assert_eq!(twice, KitError::Twice(Part::Root));
     let early = typing.line(last).expect_err("too early");
     assert_eq!(early, KitError::NotWhole);
     assert!(!format!("{typing:?}").contains("root"), "{typing:?}");
+}
+
+/// RED when somebody who took a line from the sheet of last year can never finish: every line is right by itself, and the last one is refused
+/// for ever.
+#[test]
+fn lines_of_two_sheets_are_put_right() {
+    let last_year = kit_with(OffSite::None);
+    let (new, old) = (kit(), last_year.to_text());
+    let text = new.to_text();
+    let begins = |text: &str, word: &str| {
+        let mut lines = text.lines();
+        lines.find(|line| line.starts_with(word)).map(String::from)
+    };
+    let last = begins(&text, "all:").expect("the last line");
+
+    // the wrong line is typed once more, from the right sheet
+    let mut typing = Typing::default();
+    for line in text.lines().filter(|line| *line != last) {
+        assert!(typing.line(line).is_ok());
+    }
+    let other = begins(&old, "copy-url:").expect("a line");
+    assert!(typing.line(&other).is_ok());
+    assert_eq!(typing.line(&last).expect_err("mixed"), KitError::NotWhole);
+    let right = begins(&text, "copy-url:").expect("a line");
+    assert!(typing.line(&right).is_ok());
+    let Ok(Typed::Whole(read)) = typing.line(&last) else {
+        panic!("the lines are of one sheet now")
+    };
+    same(&read, &new);
+
+    // or he begins anew: the first line of a sheet takes every line before it away
+    let mut typing = Typing::default();
+    for line in text.lines().filter(|line| *line != last) {
+        assert!(typing.line(line).is_ok());
+    }
+    let mut whole = None;
+    for line in old.lines() {
+        if let Typed::Whole(read) = typing.line(line).expect("a line") {
+            whole = Some(read);
+        }
+    }
+    same(&whole.expect("the sheet of last year"), &last_year);
 }
 
 #[test]

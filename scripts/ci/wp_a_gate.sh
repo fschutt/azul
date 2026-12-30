@@ -31,7 +31,7 @@ case "$step" in
     # what is wrong first (the errors), then every warning that points into the apps
     awk '/^error/ {p=1} p' "$link/out.txt" | head -600
     echo "=== diagnostics that point into the apps"
-    grep -B2 -A10 -E '^\s+--> examples/azul-(meet|calendar|calendar-core|appkit)/' "$link/out.txt" | head -400
+    grep -B2 -A10 -E '^\s+--> (apps/(meet|calendar)|libs/(calendar-core|appkit))/' "$link/out.txt" | head -400
     ;;
   test)
     cargo build -p azul-dll --features build-dll 2>&1 | tail -3

@@ -202,8 +202,18 @@ choice! {
 }
 
 choice! {
+    /// Where a device looks at its keys: those of the people, the groups and the names of an account, or those of one space.
+    #[derive(Copy)]
+    KeysAt {
+        1 Account { account: AccountId },
+        2 Space { space: SpaceId },
+    }
+}
+
+choice! {
     /// What a node says while a device watches. The cases 4, 5 and 6 come to every device of the person, whatever it asked for, and none of them is
-    /// ever left out. When a device is slow, the cases 8, 9 and 10 are left out first.
+    /// ever left out. When a device is slow, the cases 8, 9 and 10 are left out first. The cases 14 and 15 are hints: a device that hears none of them
+    /// still asks for its keys from time to time.
     ///
     /// All of it is only the server's word. After `Revoked` the device asks for the proof and does nothing before it has read it.
     News {
@@ -227,6 +237,18 @@ choice! {
         /// The answer to [`Wish::Compare`]: the parts that are not the same. An empty list says that all of them are.
         12 Differ { spans: List<SpaceSpan, 0, RANGES_MOST> },
         13 Alive,
+        /// A sealed key has come for this person, to one of her devices, to herself, or to a group in which she is, and the key has no new number.
+        /// Example: her phone has sealed her key to her new laptop. The device asks for its keys again. Which key it is and who sealed it, it reads and
+        /// checks itself.
+        14 KeyArrived { at: KeysAt },
+        /// Somebody waits for a key here, because the one that lies there does not open ([`crate::verbs::CalledDamaged`]). Only devices that may give
+        /// this key hear it. The node does not say who waits: the device asks with [`crate::verbs::KeysOf::Missing`]. It waits a random time before,
+        /// at most ten minutes, so the thousand devices of a big group do not all ask at once.
+        ///
+        /// A node says this for the same place at most once an hour: the first time at once, and what comes in between together, when the hour is over.
+        /// Otherwise one person who calls all the wraps to him damaged makes every device of a space ask some ninety times a day. No wait is lost by it,
+        /// because the news names no person and no key, and the list that the device then reads has everybody in it.
+        15 KeyAwaited { at: KeysAt },
     }
 }
 

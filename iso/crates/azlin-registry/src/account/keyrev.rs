@@ -249,7 +249,7 @@ fn end_payments_key(
 /// The anchors a new signed map installs, with the revocations of the STORED anchors carried over: a
 /// payments window of `incoming` that names a key some stored window has revoked gets the earliest
 /// `revoked_from` of the stored windows of that key and of its own. The rest of `incoming` (the other
-/// windows, the operator and identity lists, the map epoch) is returned as it came.
+/// windows, the identity list, the map epoch) is returned as it came.
 ///
 /// The entry that installs a map REPLACES the anchors; without this a new map would forget a revocation
 /// and the thief's entitlements would verify again. A key that is not in `incoming` at all verifies

@@ -41,6 +41,9 @@ impl Rights for All {
     fn role(&self, _: Person, _: u64) -> Option<Role> {
         Some(Role::Manage)
     }
+    fn released_level(&self) -> u16 {
+        0
+    }
 }
 
 struct Nowhere;

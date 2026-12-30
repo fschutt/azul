@@ -144,15 +144,47 @@ fn check(typed: &Typed) -> Checked {
         match is_his {
             // ERROR_LOGON_FAILURE: the sentence about a wrong name or password
             Ok(false) => Checked::Wrong(1326),
-            Ok(true) if is_blank(typed) => Checked::Blank,
-            Ok(true) => Checked::His,
+            Ok(true) => match line_of(typed) {
+                Line::Blank => Checked::Blank,
+                Line::Typed | Line::Card => Checked::His,
+                Line::NotKnown => Checked::Failed,
+            },
             Err(_) => Checked::Failed,
         }
     }
 }
 
-/// Whether the password in `typed` is an empty line. A PIN or a card is not a password.
-fn is_blank(typed: &Typed) -> bool {
+/// What the person signed in with.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Line {
+    /// An empty line.
+    Blank,
+    /// A password.
+    Typed,
+    /// A card with its PIN: there is no password that could be empty.
+    Card,
+    /// Windows does not tell. It may have been an empty line, so this is no proof of who sits here.
+    NotKnown,
+}
+
+impl Line {
+    /// `kind` is the first number of what the dialog gave (`KERB_LOGON_SUBMIT_TYPE`), `password_is_empty` what Windows unpacked.
+    fn of(kind: Option<u32>, password_is_empty: Option<bool>) -> Self {
+        match (kind, password_is_empty) {
+            // KerbSmartCardLogon, KerbSmartCardUnlockLogon, KerbCertificateLogon, KerbCertificateUnlockLogon
+            (Some(6 | 8 | 13 | 15), _) => Self::Card,
+            (_, Some(true)) => Self::Blank,
+            (_, Some(false)) => Self::Typed,
+            (_, None) => Self::NotKnown,
+        }
+    }
+}
+
+fn line_of(typed: &Typed) -> Line {
+    let kind = (typed.len >= 4).then(|| {
+        // SAFETY: the dialog allocated `len` bytes, which are four at least.
+        unsafe { core::ptr::read_unaligned(typed.data.cast::<u32>()) }
+    });
     let mut name = [0u16; 514];
     let mut domain = [0u16; 338];
     let mut password = [0u16; 257];
@@ -171,12 +203,12 @@ fn is_blank(typed: &Typed) -> bool {
             &mut password_len,
         )
     };
-    let is_blank = read.is_ok() && password[0] == 0;
+    let password_is_empty = read.is_ok().then_some(password[0] == 0);
     for unit in &mut password {
         // SAFETY: a place of a local.
         unsafe { core::ptr::write_volatile(unit, 0) };
     }
-    is_blank
+    Line::of(kind, password_is_empty)
 }
 
 /// Whether the user of `token` is the one who runs this process.
@@ -198,3 +230,7 @@ unsafe fn user_of(token: HANDLE) -> windows::core::Result<Vec<u64>> {
     GetTokenInformation(token, TokenUser, Some(room.as_mut_ptr().cast()), (room.len() * 8) as u32, &mut len)?;
     Ok(room)
 }
+
+#[cfg(test)]
+#[path = "windows_password_test.rs"]
+mod tests;

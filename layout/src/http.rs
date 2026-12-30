@@ -12,7 +12,10 @@ use azul_css::{
 };
 
 #[cfg(all(feature = "http", not(target_arch = "wasm32")))]
-use crate::http_tls::{ClassicalHosts, TlsRefused};
+use crate::{
+    http_redirect::{shown, step, Step, To},
+    http_tls::{ClassicalHosts, TlsRefused},
+};
 
 // ============================================================================
 // Error types (C-compatible, single field per variant)
@@ -242,6 +245,9 @@ pub struct HttpRequestConfig {
     /// - Warning: exposes HTTPS connections to MITM attacks; use only for testing or self-signed certificates absent from the Mozilla root store.
     pub disable_tls_cert_verification: bool,
     /// Whether to automatically follow HTTP redirects (default: `true`, up to 10 hops); `false` returns the raw `3xx` response and `Location` header directly.
+    ///
+    /// - A redirect to another host or port takes along only headers that say nothing about the app (`Accept`, `Range`, `If-None-Match` and the like), so a key in a header of your own stays with the server you named. `Authorization` and `Cookie` never go along.
+    /// - A redirect from `https` to `http` is an error.
     pub follow_redirects: bool,
 }
 
@@ -2169,6 +2175,7 @@ impl fmt::Display for HttpMethod {
 /// Maps a ureq transport error onto the C-ABI-safe [`HttpError`].
 #[cfg(all(feature = "http", not(target_arch = "wasm32")))]
 fn map_ureq_error(url: &str, e: &ureq::Error) -> HttpError {
+    let url = shown(url);
     match e {
         // The resolver gave up: the name is the problem, not a slow server.
         ureq::Error::Timeout(ureq::Timeout::Resolve) => {
@@ -2211,10 +2218,11 @@ fn map_ureq_error(url: &str, e: &ureq::Error) -> HttpError {
 
 /// Turns a ureq response into the C-ABI [`HttpResponse`], enforcing
 /// `config.max_response_size` both on the advertised `Content-Length` and on
-/// the actual number of bytes read.
+/// the actual number of bytes read. `passed` names every URL the request was sent to, in order.
 #[cfg(all(feature = "http", not(target_arch = "wasm32")))]
 fn decode_response(
     response: ureq::http::Response<ureq::Body>,
+    passed: Vec<AzString>,
     config: &HttpRequestConfig,
 ) -> HttpResult<HttpResponse> {
     use std::io::Read;
@@ -2222,18 +2230,8 @@ fn decode_response(
     use ureq::ResponseExt as _;
 
     let status_code = response.status().as_u16();
-    // Where the request ended: ureq follows redirects (up to 10) and records
-    // the last URI on the response.
     let final_url = AzString::from(response.get_uri().to_string());
-    // Every URL the request passed through (`save_redirect_history`), or the
-    // one it was sent to.
-    let redirect_history: StringVec = response
-        .get_redirect_history()
-        .map_or_else(
-            || alloc::vec![final_url.clone()],
-            |uris| uris.iter().map(|u| AzString::from(u.to_string())).collect(),
-        )
-        .into();
+    let redirect_history: StringVec = passed.into();
     let content_type = AzString::from(
         response
             .headers()
@@ -2325,6 +2323,8 @@ pub fn http_request_with_config(
     content_type: &str,
     config: &HttpRequestConfig,
 ) -> HttpResult<HttpResponse> {
+    use ureq::ResponseExt as _;
+
     // A pooled agent was built without this request's timeout, so every request
     // below sets it on itself; for a one-off agent that restates the same value.
     let agent = match &config.client {
@@ -2375,10 +2375,16 @@ pub fn http_request_with_config(
             }
         }
     };
-    let timeout = Some(std::time::Duration::from_secs(config.timeout_secs));
+    let started = std::time::Instant::now();
+    let whole = std::time::Duration::from_secs(config.timeout_secs);
     let phase = |secs: u64| (secs > 0).then(|| std::time::Duration::from_secs(secs));
     let send_timeout = phase(config.send_timeout_secs);
     let recv_timeout = phase(config.recv_timeout_secs);
+    let most_redirects = if config.follow_redirects {
+        crate::http_redirect::MOST_REDIRECTS
+    } else {
+        0
+    };
 
     // One request through the http crate's builder, whatever the verb: ureq's
     // typed builders exist for the standard verbs only, and this way the
@@ -2386,54 +2392,102 @@ pub fn http_request_with_config(
     // verb outside the standard set unless the request allows it, so every
     // request does. A body goes when the verb takes one, or when a DELETE
     // says what it removes (a signed request).
-    let sends_body = method.takes_body()
-        || (matches!(method, HttpMethod::Delete) && body.is_some_and(|b| !b.is_empty()));
-    let mut builder = ureq::http::Request::builder()
-        .method(method.as_str())
-        .uri(url);
-    if !config.user_agent.as_str().is_empty() {
-        builder = builder.header("User-Agent", config.user_agent.as_str());
-    }
-    if sends_body && !content_type.is_empty() {
-        builder = builder.header("Content-Type", content_type);
-    }
-    for header in config.headers.as_slice() {
-        builder = builder.header(header.name.as_str(), header.value.as_str());
-    }
-    // Up to 10 redirects, ureq's default, or none: the redirect itself is
-    // then the answer. The history names every URL either way.
-    let max_redirects = if config.follow_redirects { 10 } else { 0 };
-    let response = if sends_body {
-        let request = builder
-            .body(body.unwrap_or(&[]))
-            .map_err(|e| HttpError::invalid_url(format!("{url}: {e}").into()))?;
-        let request = agent
-            .configure_request(request)
-            .timeout_global(timeout)
-            .timeout_send_body(send_timeout)
-            .timeout_recv_body(recv_timeout)
-            .max_redirects(max_redirects)
-            .save_redirect_history(true)
-            .allow_non_standard_methods(true)
-            .build();
-        agent.run(request).map_err(|e| map_ureq_error(url, &e))?
-    } else {
-        let request = builder
-            .body(())
-            .map_err(|e| HttpError::invalid_url(format!("{url}: {e}").into()))?;
-        let request = agent
-            .configure_request(request)
-            .timeout_global(timeout)
-            .timeout_send_body(send_timeout)
-            .timeout_recv_body(recv_timeout)
-            .max_redirects(max_redirects)
-            .save_redirect_history(true)
-            .allow_non_standard_methods(true)
-            .build();
-        agent.run(request).map_err(|e| map_ureq_error(url, &e))?
+    let send = |method: HttpMethod, url: &str, body: Option<&[u8]>, to: Option<To>| {
+        let mut builder = ureq::http::Request::builder()
+            .method(method.as_str())
+            .uri(url);
+        if !config.user_agent.as_str().is_empty() {
+            builder = builder.header("User-Agent", config.user_agent.as_str());
+        }
+        if body.is_some() && !content_type.is_empty() {
+            builder = builder.header("Content-Type", content_type);
+        }
+        for header in config.headers.as_slice() {
+            // A redirect takes along what `To::takes` says, the first request everything.
+            if to.is_none_or(|to| to.takes(header)) {
+                builder = builder.header(header.name.as_str(), header.value.as_str());
+            }
+        }
+        // The time of the request is one for all its redirects.
+        let timeout = Some(whole.saturating_sub(started.elapsed()));
+        match body {
+            Some(body) => {
+                let request = builder
+                    .body(body)
+                    .map_err(|e| HttpError::invalid_url(format!("{}: {e}", shown(url)).into()))?;
+                let request = agent
+                    .configure_request(request)
+                    .timeout_global(timeout)
+                    .timeout_send_body(send_timeout)
+                    .timeout_recv_body(recv_timeout)
+                    .max_redirects(0)
+                    .allow_non_standard_methods(true)
+                    .build();
+                agent.run(request).map_err(|e| map_ureq_error(url, &e))
+            }
+            None => {
+                let request = builder
+                    .body(())
+                    .map_err(|e| HttpError::invalid_url(format!("{}: {e}", shown(url)).into()))?;
+                let request = agent
+                    .configure_request(request)
+                    .timeout_global(timeout)
+                    .timeout_send_body(send_timeout)
+                    .timeout_recv_body(recv_timeout)
+                    .max_redirects(0)
+                    .allow_non_standard_methods(true)
+                    .build();
+                agent.run(request).map_err(|e| map_ureq_error(url, &e))
+            }
+        }
     };
 
-    decode_response(response, config)
+    let sends_body = method.takes_body()
+        || (matches!(method, HttpMethod::Delete) && body.is_some_and(|b| !b.is_empty()));
+    let mut response = send(method, url, sends_body.then(|| body.unwrap_or(&[])), None)?;
+    let mut passed = alloc::vec![AzString::from(response.get_uri().to_string())];
+    let mut method = method;
+    let mut to = To::SameServer;
+    // ureq would follow a redirect with every header but two: the app's own keys would go to whatever server the answer names. So
+    // each redirect is a request of its own here.
+    while most_redirects > 0 {
+        let asked = response.get_uri().to_string();
+        let location = match response
+            .headers()
+            .get("Location")
+            .map(|value| value.to_str())
+        {
+            None => None,
+            Some(Ok(text)) => Some(text),
+            Some(Err(_)) => {
+                return Err(HttpError::other(
+                    format!(
+                        "{}: a redirect to an address that is no text",
+                        shown(&asked)
+                    )
+                    .into(),
+                ));
+            }
+        };
+        let hop = match step(response.status().as_u16(), method, &asked, location) {
+            Step::Answer => break,
+            Step::Refused(why) => {
+                return Err(HttpError::other(format!("{}: {why}", shown(&asked)).into()));
+            }
+            Step::Follow(hop) => hop,
+        };
+        if passed.len() > most_redirects {
+            return Err(HttpError::other(
+                format!("{}: more than {most_redirects} redirects", shown(url)).into(),
+            ));
+        }
+        method = hop.method;
+        to = to.and(hop.to);
+        response = send(method, &hop.url, None, Some(to))?;
+        passed.push(AzString::from(response.get_uri().to_string()));
+    }
+
+    decode_response(response, passed, config)
 }
 
 /// Stub: `http` feature disabled.

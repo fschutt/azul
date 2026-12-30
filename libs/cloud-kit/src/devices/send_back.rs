@@ -85,8 +85,12 @@ impl From<SealError> for NotSent {
     fn from(why: SealError) -> NotSent {
         match why {
             SealError::TooLong => NotSent::TooLong,
-            // The other three are errors of opening.
-            SealError::NotSealed | SealError::NotOpened | SealError::Newer | SealError::NoFile => {
+            // The others are errors of opening.
+            SealError::NotSealed
+            | SealError::NotOpened
+            | SealError::OtherKey
+            | SealError::Newer
+            | SealError::NoFile => {
                 NotSent::NotSealed
             }
         }
@@ -204,7 +208,8 @@ impl LinkVisit {
             first: first.map_or(Setting::Unset, Setting::Is),
         };
         match self.ways().send(ask, sealed) {
-            Ok(Dropped::Now { .. } | Dropped::Already { .. }) => Ok(Put::There),
+            // Somebody who has read it already has it.
+            Ok(Dropped::Now { .. } | Dropped::Already { .. } | Dropped::TakenOut) => Ok(Put::There),
             Ok(Dropped::IdTaken) => Ok(Put::IdTaken),
             Ok(Dropped::NoFirst) => Err(NotSent::Gone),
             Ok(Dropped::Over) => Err(NotSent::Over),

@@ -754,11 +754,10 @@ fn held(db: &MetaDb, key: &str) -> (Option<(String, u64)>, usize, (u64, u64)) {
 /// proposal sent twice, an entry re-proposed after a leader change - is refused by the object's
 /// ETag, which the apply transaction compares itself; no clock takes part. The swap e1 -> e2 is
 /// applied once; the same swap applied again as a plain entry, and under its request id after the
-/// leader's memory of the id is gone, stamped by a leader whose clock is far in the past, honest, a
-/// year ahead, and at the end of time (`leader_stamp`: its own clock, but no earlier than the
-/// group's time while that is at most ten minutes ahead), answers PreconditionFailed every time and
-/// leaves the object, its versions and the bucket's usage as they were. Inside the memory's window
-/// the same id answers its first answer (K2-3) and writes nothing.
+/// leader's memory of the id is gone, with a time far in the past, the right one, one a year ahead
+/// and the last one there is, answers PreconditionFailed every time and leaves the object, its
+/// versions and the bucket's usage as they were. Inside the memory's window the same id answers its
+/// first answer (K2-3) and writes nothing.
 #[test]
 fn a_replayed_conditional_put_is_refused_whatever_the_clock_says() {
     const T0: i64 = 1_800_000_000;
@@ -785,19 +784,8 @@ fn a_replayed_conditional_put_is_refused_whatever_the_clock_says() {
     let again = apply(&mut db, 3, &proposed(7, 2, T0 + 5, swap(T0 + 5)));
     assert_eq!(again, first, "K2-3: the first answer");
     assert_eq!(held(&db, "k"), settled);
-    // the stamps of leaders whose clocks are decades behind, right, a year ahead and absurd
-    let floor = T0 + 5;
-    let stamps = [
-        azlin_proto::raft::leader_stamp(0, floor),
-        azlin_proto::raft::leader_stamp(floor - 10, floor),
-        azlin_proto::raft::leader_stamp(floor + YEAR, floor),
-        azlin_proto::raft::leader_stamp(i64::MAX, floor),
-    ];
-    assert_eq!(
-        stamps,
-        [0, floor, floor + YEAR, i64::MAX],
-        "a clock within ten minutes behind the group's time stamps the group's, a clock further off stamps its own"
-    );
+    // decades behind, right, a year ahead and absurd. A leader writes none of the wrong ones, and the ETag does not lean on that
+    let stamps = [0, T0 + 5, T0 + YEAR, i64::MAX];
     // a plain entry: nothing remembers it, the ETag alone refuses it
     for (n, at) in stamps.into_iter().enumerate() {
         let plain = apply(&mut db, 4 + n as u64, &swap(at));

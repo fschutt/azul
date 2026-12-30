@@ -32,6 +32,9 @@ use picture::Trick;
 use typing::Slip;
 use words::{Front, Lists, Part, Wanted};
 
+/// The data in this library that is not its own, each with its licence, for the About of an app that brings it.
+pub const CREDITS: [(&str, &str); 2] = [("Public Suffix List (publicsuffix.org)", "MPL-2.0"), ("Unicode security data (unicode.org)", "Unicode-3.0")];
+
 /// The most names [`Known`] holds. More are not taken in.
 pub const MOST_KNOWN: usize = 20_000;
 /// Labels shorter than this are compared by their picture only: between short names one letter is a different name.

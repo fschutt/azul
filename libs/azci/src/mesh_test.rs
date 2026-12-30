@@ -134,7 +134,7 @@ fn a_linux_step_whose_program_every_runner_leaves_off_its_list_ends_with_the_lin
     let outcomes = spread(&runners, 1, &steps, |_| {});
     assert_eq!(outcomes.iter().map(|o| o.passed).collect::<Vec<_>>(), [true, false, true]);
     assert_eq!(outcomes[1].ending, crate::native_linux::split_note("qemu-img"));
-    assert!(outcomes[1].ending.ends_with("azci native allow linux qemu-img"), "{}", outcomes[1].ending);
+    assert!(outcomes[1].ending.ends_with("azci native allow linux qemu-img --repo OWNER/NAME"), "{}", outcomes[1].ending);
 }
 
 #[test]
@@ -169,7 +169,7 @@ fn a_guest_step_that_no_runner_can_take_ends_with_the_device_and_the_line_to_typ
     let ending = &outcomes[0].ending;
     assert!(ending.starts_with("no runner has /dev/kvm"), "{ending}");
     assert!(ending.contains("azci kvm test"), "{ending}");
-    assert!(ending.ends_with("azci native allow linux qemu-system-x86_64"), "{ending}");
+    assert!(ending.ends_with("azci native allow linux qemu-system-x86_64 --repo OWNER/NAME"), "{ending}");
 }
 
 #[test]

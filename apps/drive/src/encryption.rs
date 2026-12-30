@@ -55,6 +55,7 @@ use azul::{
         ButtonOnClickCallbackType, TextInputOnTextInputCallbackType, TimerCallbackInfo,
         TimerCallbackReturn,
     },
+    dom::CopyAnswer,
     prelude::*,
     str::String as AzString,
     task::{Timer, TimerId},
@@ -867,11 +868,11 @@ pub(crate) struct Sheet {
     /// The sheet of a NEW drive's code (encrypted as it was made): nothing to move into the
     /// encryption afterwards.
     pub new_drive: bool,
-    /// "Copy" put the code on the clipboard (cleared again after
-    /// [`azul_appkit::secret_clipboard::CLEAR_SECRET_MS`]). The sheet takes the code off the
-    /// clipboard when it leaves a step whether or not this is set: the text on the page is
-    /// selectable, and a Cmd-C of it is a copy this flag never heard of.
-    pub copied: bool,
+    /// What the clipboard answered to "Copy" of the code (cleared again after
+    /// [`azul_appkit::secret_clipboard::CLEAR_SECRET_MS`]); `None`: not copied, or no answer yet. The sheet takes the code off the
+    /// clipboard when it leaves a step whatever this says: the text on the page is
+    /// selectable, and a Cmd-C of it is a copy this field never heard of.
+    pub copied: Option<CopyAnswer>,
     /// The code this one replaces, as typed under "I was hacked: new keys": it signs the new
     /// code's registration at the token server (F12 C). A secret: never printed.
     pub previous_code: Option<Zeroizing<String>>,
@@ -921,7 +922,7 @@ impl Sheet {
             after_rotation: false,
             kit_note: String::new(),
             new_drive: false,
-            copied: false,
+            copied: None,
             previous_code: None,
             extra: false,
             checking: false,
@@ -964,13 +965,12 @@ impl Sheet {
         })
     }
 
-    /// What the sheet says after "Copy".
+    /// What the sheet says after "Copy", under the code: that it is copied, or that it is not. The code stays on the sheet until its
+    /// groups are typed back.
     pub(crate) fn copied_note(&self) -> String {
-        if self.copied {
-            t("azdrive-enc-code-copied")
-        } else {
-            String::new()
-        }
+        self.copied.map_or_else(String::new, |answer| {
+            t(azul_appkit::copying::trouble(answer).unwrap_or("azdrive-enc-code-copied"))
+        })
     }
 
     /// The sheet of a new drive's code.
@@ -1297,7 +1297,7 @@ pub(crate) fn dialog_parts(dialog: &Dialog, s: &DriveState, app: &RefAny) -> (St
                             .with_id(crate::ids::SHEET_COPY),
                     ),
             );
-            if sheet.copied {
+            if sheet.copied.is_some() {
                 body.add_child(line(&sheet.copied_note()).with_css("font-size: 12px;"));
             }
             // The emergency kit: Print, Save as PDF, Save to a USB stick, and its QR code - once
@@ -1710,7 +1710,7 @@ pub(crate) fn guard_unfinished_setup(
 }
 
 extern "C" fn on_copy_code(mut data: RefAny, mut info: CallbackInfo) -> Update {
-    with_state(&mut data, &mut info, |info, app, s| {
+    with_state(&mut data, &mut info, |info, _app, s| {
         let Some(Popup::Encryption(Dialog::Sheet(sheet))) = s.popup.as_mut() else {
             return;
         };
@@ -1721,10 +1721,25 @@ extern "C" fn on_copy_code(mut data: RefAny, mut info: CallbackInfo) -> Update {
             sheet.code.as_str(),
             "AZDRIVE_CODE_CLIPBOARD_CLEARED",
         );
-        sheet.copied = true;
-        println!("AZDRIVE_CODE_COPIED {}", sheet.drive_id);
-        let _ = app;
+        // The sheet says "Copied" when the clipboard has the code ([`code_answered`]).
+        sheet.copied = None;
+        let drive_id = sheet.drive_id.clone();
+        s.copying.asked(crate::copying::Copied::RecoveryCode { drive_id });
     })
+}
+
+/// The clipboard has answered the copy of the recovery code of `drive_id`: its sheet says so.
+pub(crate) fn code_answered(s: &mut DriveState, drive_id: &str, answer: CopyAnswer) {
+    let Some(Popup::Encryption(Dialog::Sheet(sheet))) = s.popup.as_mut() else {
+        return;
+    };
+    if sheet.drive_id != drive_id {
+        return;
+    }
+    sheet.copied = Some(answer);
+    if crate::copying::is_there(answer) {
+        println!("AZDRIVE_CODE_COPIED {drive_id}");
+    }
 }
 
 /// Whether a drive that was just made is encrypted as part of its making: every new Azlin
@@ -2521,7 +2536,7 @@ extern "C" fn on_sheet_hide(mut data: RefAny, mut info: CallbackInfo) -> Update 
             return;
         };
         crate::ui_bridge::clipboard_forget(info, sheet.code.as_str());
-        sheet.copied = false;
+        sheet.copied = None;
         sheet.hide_code();
     })
 }
@@ -5324,10 +5339,16 @@ pub(crate) mod tests {
         assert_eq!(Sheet::new("d_new", code.to_text()).title(), "Recovery code");
         assert_eq!(sheet.copied_note(), "");
         let copied = Sheet {
-            copied: true,
+            copied: Some(CopyAnswer::Accepted),
             ..Sheet::new("d_new", code.to_text())
         };
         assert!(copied.copied_note().contains("cleared in a minute"), "{}", copied.copied_note());
+        let refused = Sheet {
+            copied: Some(CopyAnswer::Refused(azul::dom::CopyRefusal::System)),
+            ..Sheet::new("d_new", code.to_text())
+        };
+        assert!(refused.copied_note().starts_with("Not copied"), "{}", refused.copied_note());
+        assert!(!refused.checking, "the code stays on the sheet");
         let mut state = crate::recovery_health::RecoveryState::new("d_new");
         assert!(!setup_unfinished(None), "a drive without encryption");
         assert!(!setup_unfinished(Some(&state)), "no code made yet");

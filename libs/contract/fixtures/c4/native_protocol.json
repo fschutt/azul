@@ -100,7 +100,7 @@
         ["open_upload_sessions_per_device", "open upload sessions per device", "count 64", "retry_after"],
         ["request_header", "request header", "bytes 16384", "bad_request"],
         ["log_append_record", "log_append record", "bytes 65536", "bad_request"],
-        ["uncompacted_log_bytes_per_account", "uncompacted append-log bytes per account (they count against its quota)", "bytes 1073741824", "quota_exceeded"],
+        ["uncompacted_log_bytes_per_account", "uncompacted append-log bytes per account (they count against its quota)", "bytes 2147483648", "quota_exceeded"],
         ["watch_streams_per_node", "watch streams per node", "count 50000", "overloaded"],
         ["spaces_per_watch", "spaces in one watch subscription", "count 20000", "bad_request"],
         ["queued_events_per_space_kind", "queued events per watcher", "one per (space, kind)", "-"]

@@ -8,7 +8,7 @@ use std::process::{Command, Stdio};
 use std::time::Duration;
 
 use azlin_proto::creds::Perms;
-use azlin_proto::node_toml::{AnchorsToml, Dev, ListenAddress, NativeToml, Ports};
+use azlin_proto::node_toml::{Dev, ListenAddress, NativeToml, Ports};
 use azlin_proto::placement::map::{AccountKind, FreeAccount, SignUp};
 use azlin_proto::placement::names::RootId;
 use azlin_proto::units::ByteSize;
@@ -1854,12 +1854,10 @@ pub async fn register_node(
 /// restarts, so a client finds it again. A VM is a machine of its own and listens as a server does; it
 /// has no port here, because QEMU passes it the TCP ports of [`spawn_vm`] only.
 fn native_of(vm: bool, idx: u16) -> (NativeToml, Option<u16>) {
-    let anchors = AnchorsToml::default();
     if vm {
         let native = NativeToml {
             address: ListenAddress::Every,
             port: azlin_proto::node_toml::NATIVE_PORT,
-            anchors,
         };
         return (native, None);
     }
@@ -1867,7 +1865,6 @@ fn native_of(vm: bool, idx: u16) -> (NativeToml, Option<u16>) {
     let native = NativeToml {
         address: ListenAddress::Only(std::net::Ipv4Addr::LOCALHOST.into()),
         port: here,
-        anchors,
     };
     (native, Some(here))
 }

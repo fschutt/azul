@@ -48,12 +48,7 @@ pub fn files_of(program: &Path) -> (PathBuf, PathBuf) {
 /// Checks a record against the release key and then against `program`: the label first, then the signature, then every line. A
 /// record that verified and says something else than the file is another file's record.
 pub fn verify(text: &[u8], signature: &[u8], release: &VerifyKeys, program: &Program) -> Result<(), String> {
-    let first = text.split(|b| *b == b'\n').next().unwrap_or(&[]);
-    if first != FIRST_LINE.as_bytes() {
-        let shown: String = String::from_utf8_lossy(first).chars().filter(|c| c.is_ascii_graphic() || *c == ' ').take(60).collect();
-        return Err(format!("the first line of the program record is `{shown}`, and `{FIRST_LINE}` belongs there"));
-    }
-    cache_trust::verify_release_text("program record", text, signature, release, MOST_RECORD_BYTES)?;
+    cache_trust::verify_release_text(cache_trust::SignedText::ProgramRecord, text, signature, release, MOST_RECORD_BYTES)?;
     let made = text_of(program);
     if text == made.as_bytes() {
         return Ok(());
@@ -87,7 +82,7 @@ pub fn sha384_in(program: &Path, release: &VerifyKeys) -> Option<String> {
     let (record, signature) = files_of(program);
     let text = read_part(&record, "signed record", MOST_RECORD_BYTES).ok()?;
     let sig = read_part(&signature, "signature of the record", cache_trust::MOST_SIG_BYTES).ok()?;
-    cache_trust::verify_release_text("program record", &text, &sig, release, MOST_RECORD_BYTES).ok()?;
+    cache_trust::verify_release_text(cache_trust::SignedText::ProgramRecord, &text, &sig, release, MOST_RECORD_BYTES).ok()?;
     let text = String::from_utf8(text).ok()?;
     let digest = text.strip_prefix(FIRST_LINE)?.lines().find_map(|line| line.strip_prefix("sha384 "))?;
     (digest.len() == 96 && digest.bytes().all(|b| b.is_ascii_hexdigit())).then(|| digest.to_ascii_lowercase())

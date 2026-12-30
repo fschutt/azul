@@ -1,8 +1,8 @@
 use super::*;
 use crate::{make_kit, room_at_start, rooms, snapshot, MeetState, Remote, ViewMode};
 
-const DESKTOP: Window = Window { w: 1280.0, h: 800.0, phone: false, left: 0.0, right: 100.0, keyboard: 0.0 };
-const PHONE: Window = Window { w: 411.0, h: 860.0, phone: true, left: 0.0, right: 0.0, keyboard: 0.0 };
+const DESKTOP: Window = Window { w: 1280.0, h: 800.0, phone: false, left: 0.0, right: 100.0, keyboard: 0.0, text: 1.0 };
+const PHONE: Window = Window { w: 411.0, h: 860.0, phone: true, left: 0.0, right: 0.0, keyboard: 0.0, text: 1.0 };
 
 #[test]
 fn the_bar_begins_with_the_devices_and_ends_with_leave() {

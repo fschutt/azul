@@ -17,17 +17,8 @@ fn is_false(b: &bool) -> bool {
 }
 
 // Helper function to check if a string is empty (for skip_serializing_if)
-fn is_empty_string(s: &str) -> bool {
-    s.is_empty()
-}
 
 // Helper function to check if an Option<String> is None or empty
-fn is_none_or_empty(opt: &Option<String>) -> bool {
-    match opt {
-        None => true,
-        Some(s) => s.is_empty(),
-    }
-}
 
 // Helper function to check if an Option<Vec<String>> is None or empty
 fn is_none_or_empty_vec(opt: &Option<Vec<String>>) -> bool {
@@ -182,54 +173,8 @@ impl ApiData {
         self.0.keys().last().map(|s| s.as_str())
     }
 
-    /// Get versions sorted by date (oldest first)
-    /// Returns list of (version_name, version_index) where index is 1-based
-    /// Oldest version gets index 1 (Az1), second oldest gets index 2 (Az2), etc.
-    pub fn get_versions_by_date(&self) -> Vec<(String, usize)> {
-        let mut versions: Vec<_> = self.0.iter().collect();
-
-        // Sort by date (oldest first)
-        versions.sort_by(|a, b| a.1.date.cmp(&b.1.date));
-
-        // Return with 1-based index
-        versions
-            .into_iter()
-            .enumerate()
-            .map(|(idx, (name, _))| (name.clone(), idx + 1))
-            .collect()
-    }
-
-    /// Get the prefix for a specific version (e.g., "Az1", "Az2", etc.)
-    /// Based on the version's position when sorted by date
-    pub fn get_version_prefix(&self, version_name: &str) -> Option<String> {
-        // Always return "Az" without version number
-        if self.0.contains_key(version_name) {
-            Some("Az".to_string())
-        } else {
-            None
-        }
-    }
-
-    /// Get the default prefix (uses "Az" without version number)
-    pub fn get_default_prefix() -> &'static str {
-        "Az"
-    }
-
     // Search across all versions and modules for a class definition by name.
     // Returns Option<(version_str, module_name, class_name, &ClassData)>
-    pub fn find_class_definition<'a>(
-        &'a self,
-        search_class_name: &str,
-    ) -> Option<(&'a str, &'a str, &'a str, &'a ClassData)> {
-        for (version_str, version_data) in &self.0 {
-            if let Some((module_name, class_name, class_data)) =
-                version_data.find_class(search_class_name)
-            {
-                return Some((version_str, module_name, class_name, class_data));
-            }
-        }
-        None
-    }
 
     /// Create ApiData from a JSON string
     pub fn from_str(json_str: &str) -> anyhow::Result<Self> {
@@ -600,30 +545,6 @@ impl Language {
             Language::Python => "Python",
         }
     }
-
-    pub fn is_cpp(&self) -> bool {
-        matches!(
-            self,
-            Language::Cpp03
-                | Language::Cpp11
-                | Language::Cpp14
-                | Language::Cpp17
-                | Language::Cpp20
-                | Language::Cpp23
-        )
-    }
-
-    pub fn cpp_std_flag(&self) -> Option<&'static str> {
-        match self {
-            Language::Cpp03 => Some("-std=c++03"),
-            Language::Cpp11 => Some("-std=c++11"),
-            Language::Cpp14 => Some("-std=c++14"),
-            Language::Cpp17 => Some("-std=c++17"),
-            Language::Cpp20 => Some("-std=c++20"),
-            Language::Cpp23 => Some("-std=c++23"),
-            _ => None,
-        }
-    }
 }
 
 /// Dialect configuration for language groups (e.g., C++ with multiple standards)
@@ -718,27 +639,6 @@ pub struct Installation {
 }
 
 impl Installation {
-    /// Get the list of top-level languages (excluding dialect variants shown separately)
-    pub fn get_top_level_languages(&self) -> Vec<&str> {
-        let mut langs: Vec<&str> = Vec::new();
-        let dialect_keys: BTreeSet<&str> = self.dialects.keys().map(|s| s.as_str()).collect();
-
-        for (key, config) in &self.languages {
-            // Skip if this is a dialect variant (has dialectOf set)
-            if config.dialect_of.is_some() {
-                continue;
-            }
-            langs.push(key.as_str());
-        }
-
-        // Add dialect groups
-        for key in &dialect_keys {
-            langs.push(key);
-        }
-
-        langs
-    }
-
     /// The documented routes for a language that apply to `os`
     /// (`linux` / `macos` / `windows`), in display order.
     pub fn variants_for(&self, lang: &str, os: &str) -> Vec<&InstallVariant> {
@@ -751,27 +651,6 @@ impl Installation {
                     .collect()
             })
             .unwrap_or_default()
-    }
-
-    /// Get dialect configuration for a language group
-    pub fn get_dialect(&self, group: &str) -> Option<&DialectConfig> {
-        self.dialects.get(group)
-    }
-
-    /// Check if a language is a dialect of a group
-    pub fn is_dialect(&self, lang: &str) -> bool {
-        self.languages
-            .get(lang)
-            .and_then(|c| c.dialect_of.as_ref())
-            .is_some()
-    }
-
-    /// Get the dialect group for a language (if any)
-    pub fn get_dialect_group(&self, lang: &str) -> Option<&str> {
-        self.languages
-            .get(lang)
-            .and_then(|c| c.dialect_of.as_ref())
-            .map(|s| s.as_str())
     }
 }
 
@@ -1340,19 +1219,6 @@ pub struct ClassData {
 }
 
 impl ClassData {
-    /// Check if this type has a custom `impl Clone` (not #[derive(Clone)])
-    /// Returns true if custom_impls contains "Clone" OR legacy clone field is Some(false)
-    pub fn has_custom_clone(&self) -> bool {
-        if let Some(ref impls) = self.custom_impls {
-            if impls.iter().any(|s| s == "Clone") {
-                return true;
-            }
-        }
-        // Legacy: clone: false means "don't derive Clone" which implies custom impl needed
-        // clone: true or None means "derive Clone automatically"
-        false
-    }
-
     /// Check if this type has a custom `impl Drop` (not automatic)
     /// Returns true if custom_impls contains "Drop" OR legacy custom_destructor is true
     pub fn has_custom_drop(&self) -> bool {
@@ -1363,12 +1229,6 @@ impl ClassData {
         }
         // Legacy: custom_destructor: true means custom Drop impl
         self.custom_destructor.unwrap_or(false)
-    }
-
-    /// Check if Clone can be derived automatically (not custom impl)
-    /// Returns true if no custom Clone impl exists
-    pub fn can_derive_clone(&self) -> bool {
-        !self.has_custom_clone() && self.clone.unwrap_or(true)
     }
 
     /// Check if a specific trait has a custom implementation
@@ -1396,19 +1256,9 @@ impl ClassData {
         self.has_custom_impl(trait_name)
     }
 
-    /// Check if type has PartialEq (either derived or custom)
-    pub fn has_partial_eq(&self) -> bool {
-        self.has_trait("PartialEq")
-    }
-
     /// Check if type has Eq (either derived or custom)
     pub fn has_eq(&self) -> bool {
         self.has_trait("Eq")
-    }
-
-    /// Check if type has PartialOrd (either derived or custom)
-    pub fn has_partial_ord(&self) -> bool {
-        self.has_trait("PartialOrd")
     }
 
     /// Check if type has Ord (either derived or custom)
@@ -1568,70 +1418,6 @@ pub struct CallbackArgData {
 // The API structures are deeply nested with Vec<IndexMap<>>, Option<>, etc.
 // These helpers make it easy to extract all type references for recursive discovery.
 
-/// Extract all type references from a ClassData
-pub fn extract_types_from_class_data(class_data: &ClassData) -> BTreeSet<String> {
-    let mut types = BTreeSet::new();
-
-    // Extract from struct fields
-    if let Some(struct_fields) = &class_data.struct_fields {
-        for field_map in struct_fields {
-            for (_field_name, field_data) in field_map {
-                types.extend(extract_types_from_field_data(field_data));
-            }
-        }
-    }
-
-    // Extract from enum variants
-    if let Some(enum_fields) = &class_data.enum_fields {
-        for variant_map in enum_fields {
-            for (_variant_name, variant_data) in variant_map {
-                types.extend(extract_types_from_enum_variant(variant_data));
-            }
-        }
-    }
-
-    // Extract from functions
-    if let Some(functions) = &class_data.functions {
-        for (_fn_name, fn_data) in functions {
-            types.extend(extract_types_from_function_data(fn_data));
-        }
-    }
-
-    // Extract from callback_typedef
-    if let Some(callback_def) = &class_data.callback_typedef {
-        types.extend(extract_types_from_callback_definition(callback_def));
-    }
-
-    // Extract from type_alias generic arguments
-    if let Some(type_alias) = &class_data.type_alias {
-        // Add the target type (e.g., CssPropertyValue)
-        if let Some(base_type) = extract_base_type_if_not_opaque(&type_alias.target) {
-            types.insert(base_type);
-        }
-        // Add all generic arguments (e.g., LayoutZIndex from CssPropertyValue<LayoutZIndex>)
-        for generic_arg in &type_alias.generic_args {
-            if let Some(base_type) = extract_base_type_if_not_opaque(generic_arg) {
-                types.insert(base_type);
-            }
-        }
-    }
-
-    types
-}
-
-/// Extract type from FieldData
-/// Skips types behind pointers (they don't need to be in the API)
-pub fn extract_types_from_field_data(field_data: &FieldData) -> BTreeSet<String> {
-    let mut types = BTreeSet::new();
-
-    // Skip types behind pointers - they're opaque and don't need to be exposed
-    if let Some(base_type) = extract_base_type_if_not_opaque(&field_data.r#type) {
-        types.insert(base_type);
-    }
-
-    types
-}
-
 /// Extract types from FieldData INCLUDING pointer types
 /// Used for unused type analysis where we need ALL references
 pub fn extract_types_from_field_data_all(field_data: &FieldData) -> BTreeSet<String> {
@@ -1640,20 +1426,6 @@ pub fn extract_types_from_field_data_all(field_data: &FieldData) -> BTreeSet<Str
     // Include types behind pointers for reachability analysis
     if let Some(base_type) = extract_base_type_including_pointers(&field_data.r#type) {
         types.insert(base_type);
-    }
-
-    types
-}
-
-/// Extract types from EnumVariantData
-/// Skips types behind pointers
-pub fn extract_types_from_enum_variant(variant_data: &EnumVariantData) -> BTreeSet<String> {
-    let mut types = BTreeSet::new();
-
-    if let Some(variant_type) = &variant_data.r#type {
-        if let Some(base_type) = extract_base_type_if_not_opaque(variant_type) {
-            types.insert(base_type);
-        }
     }
 
     types
@@ -1927,23 +1699,6 @@ pub fn extract_base_type_if_not_opaque(type_str: &str) -> Option<String> {
     }
 
     Some(base_type)
-}
-
-/// Collect all type references from the entire API
-pub fn collect_all_referenced_types_from_api(api_data: &crate::api::ApiData) -> BTreeSet<String> {
-    let mut types = BTreeSet::new();
-
-    // Include callback_typedefs - they can be referenced and need patches
-    // (e.g. FooDestructorType is referenced from FooDestructor enum)
-    for version_data in api_data.0.values() {
-        for (_module_name, module_data) in &version_data.api {
-            for (_class_name, class_data) in &module_data.classes {
-                types.extend(extract_types_from_class_data(class_data));
-            }
-        }
-    }
-
-    types
 }
 
 /// Collect all type references from the entire API, along with reference chains
@@ -2594,61 +2349,6 @@ fn find_unused_types_simulating_removal(
     });
 
     unused
-}
-
-/// Generate removal patches for unused types
-///
-/// Creates patch files that will remove unused types from the API when applied.
-/// One patch file is created per module, containing all removal operations for that module.
-pub fn generate_removal_patches(unused_types: &[UnusedTypeInfo]) -> Vec<crate::patch::ApiPatch> {
-    use std::collections::BTreeMap;
-
-    use crate::patch::{ApiPatch, ClassPatch, ModulePatch, VersionPatch};
-
-    // Group unused types by version and module
-    let mut grouped: BTreeMap<String, BTreeMap<String, Vec<String>>> = BTreeMap::new();
-
-    for unused in unused_types {
-        grouped
-            .entry(unused.version_name.clone())
-            .or_default()
-            .entry(unused.module_name.clone())
-            .or_default()
-            .push(unused.type_name.clone());
-    }
-
-    // Create one patch per module
-    let mut patches = Vec::new();
-
-    for (version_name, modules) in grouped {
-        for (module_name, type_names) in modules {
-            let mut module_patch = ModulePatch::default();
-
-            for type_name in type_names {
-                module_patch.classes.insert(
-                    type_name,
-                    ClassPatch {
-                        remove: Some(true),
-                        ..Default::default()
-                    },
-                );
-            }
-
-            let mut version_patch = VersionPatch::default();
-            version_patch
-                .modules
-                .insert(module_name.clone(), module_patch);
-
-            let mut api_patch = ApiPatch::default();
-            api_patch
-                .versions
-                .insert(version_name.clone(), version_patch);
-
-            patches.push(api_patch);
-        }
-    }
-
-    patches
 }
 
 /// Remove empty modules from the API data

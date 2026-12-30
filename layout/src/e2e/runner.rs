@@ -47,7 +47,7 @@ use azul_core::{
 use azul_css::system::SystemStyle;
 use azul_layout::{
     callbacks::{CallbackChange, CallbackInfo, CallbackInfoRefData, ExternalSystemCallbacks},
-    window::{LayoutWindow, RecordedText, MAX_EVENT_RECURSION_DEPTH},
+    window::{is_text_of_a_field, LayoutWindow, RecordedText, MAX_EVENT_RECURSION_DEPTH},
     window_state::FullWindowState,
 };
 use rust_fontconfig::FcFontCache;
@@ -1399,6 +1399,7 @@ impl Runner {
                 &lw.permission_manager,
                 &lw.biometric_manager,
                 &lw.keyring_manager,
+                &lw.clipboard_manager,
                 // The start and the end of a scroll gesture (`ScrollStart` / `ScrollEnd`).
                 &lw.scroll_manager,
                 // An input method's composition (`CompositionStart` / `Update` / `End`).
@@ -1455,6 +1456,7 @@ impl Runner {
             lw.permission_manager.clear_pending_changed();
             lw.biometric_manager.clear_pending_event();
             lw.keyring_manager.clear_pending_event();
+            lw.clipboard_manager.clear_pending_event();
             // One start and one end per gesture: `get_pending_events` takes `&self`.
             lw.scroll_manager.pending_scroll_phase.clear();
             // One CompositionStart / Update / End per IME step, as in the DLL:
@@ -1927,10 +1929,25 @@ impl Runner {
                     now.clone(),
                     azul_core::events::EventData::None,
                 ));
+                // Goes up to the boxes around the field, as in the shell's windows.
+                focus_events.push(azul_core::events::SyntheticEvent::new(
+                    azul_core::events::EventType::FocusOut,
+                    azul_core::events::EventSource::User,
+                    old_node,
+                    now.clone(),
+                    azul_core::events::EventData::None,
+                ));
             }
             if let Some(new_node) = new_focus {
                 focus_events.push(azul_core::events::SyntheticEvent::new(
                     azul_core::events::EventType::Focus,
+                    azul_core::events::EventSource::User,
+                    new_node,
+                    now.clone(),
+                    azul_core::events::EventData::None,
+                ));
+                focus_events.push(azul_core::events::SyntheticEvent::new(
+                    azul_core::events::EventType::FocusIn,
                     azul_core::events::EventSource::User,
                     new_node,
                     now,
@@ -2029,16 +2046,17 @@ impl Runner {
     }
 
     /// The DLL's `tell_recorded_text`: the callbacks of its field hear of the text that was just recorded before it
-    /// lands, whoever recorded it: they read what will stand there, and may veto it. Several texts wait: they are told
-    /// when they have landed ([`LayoutWindow::apply_text_changeset`]).
+    /// lands, whoever recorded it: they read what will stand there, and may veto it. Several texts wait: the pass told
+    /// the oldest, and the others are told when they have landed ([`LayoutWindow::apply_text_changeset`]).
     fn tell_recorded_text(&mut self) -> (ProcessEventResult, RecordedText) {
         use azul_core::{callbacks::Update, events::EventProvider};
 
         let now = self.now();
-        let events = self.layout_window.text_input_manager.get_pending_events(now);
-        if events.len() != 1 {
+        let waiting = &self.layout_window.text_input_manager;
+        if waiting.pending_changesets.len() != 1 {
             return (ProcessEventResult::DoNothing, RecordedText::Accepted);
         }
+        let events = waiting.get_pending_events(now);
         let (mut result, update, vetoed, _) = self.dispatch_events_propagated(&events);
         if matches!(update, Update::RefreshDom | Update::RefreshDomAllWindows) {
             result = result.max(ProcessEventResult::ShouldRegenerateDomCurrentWindow);
@@ -2074,12 +2092,11 @@ impl Runner {
     fn dispatch_text_notifications(&mut self) -> ProcessEventResult {
         use azul_core::{
             callbacks::Update,
-            events::{EventData, EventSource, EventType, SyntheticEvent},
+            events::{EventSource, EventType, SyntheticEvent},
         };
 
         let mut result = ProcessEventResult::DoNothing;
-        let edited = self.layout_window.take_text_edit_notifications();
-        let changed = self.layout_window.take_text_changed_notifications();
+        let (edited, changed) = self.layout_window.take_text_events();
         let now = self.now();
         for (event_type, targets) in [
             (EventType::Input, edited),
@@ -2090,14 +2107,8 @@ impl Runner {
             }
             let events: Vec<_> = targets
                 .into_iter()
-                .map(|node| {
-                    SyntheticEvent::new(
-                        event_type,
-                        EventSource::User,
-                        node,
-                        now.clone(),
-                        EventData::None,
-                    )
+                .map(|(node, data)| {
+                    SyntheticEvent::new(event_type, EventSource::User, node, now.clone(), data)
                 })
                 .collect();
             let (dispatch_result, update, _, _) = self.dispatch_events_propagated(&events);
@@ -2133,6 +2144,8 @@ impl Runner {
             /// Which event this callback answers: a `preventDefault` vetoes
             /// THIS event's default action and nothing else in the pass.
             event_type: azul_core::events::EventType,
+            /// Whose event it is: the callback reads the caret of that keyboard.
+            seat_id: u64,
             /// The event's index in `events`: propagation is controlled per
             /// event (the dll's dispatcher does the same).
             event_index: usize,
@@ -2153,7 +2166,13 @@ impl Runner {
 
                 for filter in &event_filters {
                     match filter {
-                        EventFilter::Hover(_) => {
+                        // FocusIn and FocusOut say "this element or one inside it": the box around a
+                        // field hears them too.
+                        EventFilter::Hover(_)
+                        | EventFilter::Focus(
+                            azul_core::events::FocusEventFilter::FocusIn
+                            | azul_core::events::FocusEventFilter::FocusOut,
+                        ) => {
                             // The shell's plan (core's, one for both): along the
                             // path that goes on past a `VirtualView` page's root
                             // at its host; a key along the hovered node's path
@@ -2176,6 +2195,7 @@ impl Runner {
                                     node_id,
                                     callback_data,
                                     event_type: event.event_type,
+                                    seat_id: azul_layout::managers::hover::seat_of_event(event),
                                     event_index,
                                 });
                             }
@@ -2199,6 +2219,8 @@ impl Runner {
                             );
                             let focused = if is_transition {
                                 Some(event.target)
+                            } else if is_text_of_a_field(event.event_type) {
+                                Some(lw.listener_of_text(event.target))
                             } else {
                                 focused_node
                             };
@@ -2220,6 +2242,7 @@ impl Runner {
                                         node_id,
                                         callback_data: cb.clone(),
                                         event_type: event.event_type,
+                                        seat_id: azul_layout::managers::hover::seat_of_event(event),
                                         event_index,
                                     });
                                 }
@@ -2250,6 +2273,10 @@ impl Runner {
                                                 node_id,
                                                 callback_data: cb.clone(),
                                                 event_type: event.event_type,
+                                                seat_id:
+                                                    azul_layout::managers::hover::seat_of_event(
+                                                        event,
+                                                    ),
                                                 event_index,
                                             });
                                         }
@@ -2275,6 +2302,10 @@ impl Runner {
                                                 node_id,
                                                 callback_data: cb.clone(),
                                                 event_type: event.event_type,
+                                                seat_id:
+                                                    azul_layout::managers::hover::seat_of_event(
+                                                        event,
+                                                    ),
                                                 event_index,
                                             });
                                         }
@@ -2301,6 +2332,7 @@ impl Runner {
                                         node_id,
                                         callback_data: cb.clone(),
                                         event_type: event.event_type,
+                                        seat_id: azul_layout::managers::hover::seat_of_event(event),
                                         event_index,
                                     });
                                 }
@@ -2363,6 +2395,7 @@ impl Runner {
 
             let (changes, update) = {
                 let lw = &mut self.layout_window;
+                lw.text_edit_manager.heard_seat = planned.seat_id;
                 lw.invoke_single_callback_at(
                     hit_node,
                     &mut callback,
@@ -2405,10 +2438,17 @@ impl Runner {
             }
         }
 
+        let is_answering = events
+            .iter()
+            .any(|event| is_text_of_a_field(event.event_type));
+        let edits = &mut self.layout_window.text_edit_manager;
+        edits.heard_seat = azul_core::window::PRIMARY_POINTER_SEAT;
+        let was_answering = core::mem::replace(&mut edits.is_answering, is_answering);
         let mut changes_result = ProcessEventResult::DoNothing;
         for change in &all_changes {
             changes_result = changes_result.max(self.apply_user_change(change));
         }
+        self.layout_window.text_edit_manager.is_answering = was_answering;
 
         let merged_update = all_updates
             .iter()
@@ -3769,15 +3809,11 @@ impl Runner {
                 self.apply_paste(&content)
             }
             CallbackChange::SetCopyContent { target: _, content } => {
-                self.layout_window
-                    .clipboard_manager
-                    .set_copy_content(content.clone());
+                self.take_copy(content);
                 ProcessEventResult::DoNothing
             }
             CallbackChange::SetCutContent { target: _, content } => {
-                self.layout_window
-                    .clipboard_manager
-                    .set_copy_content(content.clone());
+                self.take_copy(content);
                 ProcessEventResult::DoNothing
             }
             CallbackChange::CreateNewWindow { .. } => {
@@ -4284,6 +4320,17 @@ impl Runner {
                 }
             }
         }
+    }
+
+    /// A copy that a callback asked for goes into the window's own copy content, and the callback hears of it as from a
+    /// desktop that took it (`CopyAnswered` in the next pass).
+    fn take_copy(&mut self, content: &azul_layout::managers::selection::ClipboardContent) {
+        use azul_core::clipboard::CopyAnswer;
+        use azul_layout::managers::clipboard::AppCopy;
+
+        let clipboard = &mut self.layout_window.clipboard_manager;
+        clipboard.set_copy_content(content.clone());
+        clipboard.copy_has(AppCopy::of(content, AppCopy::Answered(CopyAnswer::Accepted)));
     }
 
     /// The `CallbackChange::Paste` arm - the same arm as the dll's
@@ -4885,8 +4932,7 @@ impl Runner {
                     // owe the host its Input dispatch (drained at pass tail).
                     self.layout_window
                         .text_edit_manager
-                        .pending_edit_notifications
-                        .push(*target);
+                        .owe_edit_notice(*target, azul_core::window::PRIMARY_POINTER_SEAT);
                     (r, false)
                 } else {
                     (ProcessEventResult::DoNothing, false)
@@ -7006,6 +7052,102 @@ mod tests {
             s.lost_on_a, 1,
             "the node that LOST focus must get its FocusLost callback"
         );
+    }
+
+    /// The box around two fields hears each time the focus comes to one of them or leaves it.
+    ///
+    /// Example: a form saves on the `FocusOut` of its box. FocusOut goes up from the field to the
+    /// box, in a window of the shell and in a scenario; `FocusLost` stays with the field itself.
+    #[test]
+    fn the_box_around_a_field_hears_the_focus_come_and_go() {
+        use azul_core::{
+            dom::{IdOrClass, TabIndex},
+            events::FocusEventFilter,
+        };
+
+        #[derive(Debug, Default)]
+        struct Heard {
+            came: u32,
+            went: u32,
+            lost: u32,
+        }
+
+        extern "C" fn came(mut data: RefAny, _: CallbackInfo) -> Update {
+            if let Some(mut heard) = data.downcast_mut::<Heard>() {
+                heard.came += 1;
+            }
+            Update::DoNothing
+        }
+        extern "C" fn went(mut data: RefAny, _: CallbackInfo) -> Update {
+            if let Some(mut heard) = data.downcast_mut::<Heard>() {
+                heard.went += 1;
+            }
+            Update::DoNothing
+        }
+        extern "C" fn lost(mut data: RefAny, _: CallbackInfo) -> Update {
+            if let Some(mut heard) = data.downcast_mut::<Heard>() {
+                heard.lost += 1;
+            }
+            Update::DoNothing
+        }
+
+        let mut heard = RefAny::new(Heard::default());
+        let field = |class: &str| {
+            let mut d = Dom::create_div()
+                .with_ids_and_classes(vec![IdOrClass::Class(class.into())].into());
+            d.set_tab_index(TabIndex::Auto);
+            d.with_child(Dom::create_text_do_not_use_without_block_level_wrapper(
+                class,
+            ))
+        };
+        let form = Dom::create_div()
+            .with_callback(
+                EventFilter::Focus(FocusEventFilter::FocusIn),
+                heard.clone(),
+                came as usize,
+            )
+            .with_callback(
+                EventFilter::Focus(FocusEventFilter::FocusOut),
+                heard.clone(),
+                went as usize,
+            )
+            .with_callback(
+                EventFilter::Focus(FocusEventFilter::FocusLost),
+                heard.clone(),
+                lost as usize,
+            )
+            .with_child(field("a"))
+            .with_child(field("b"));
+        let mut dom = Dom::create_body().with_child(form);
+        let (css, _) = azul_css::parser2::new_from_str(
+            "* { margin: 0; padding: 0; } body { font-size: 16px; width: 400px; height: 200px; } \
+             .a, .b { display: block; width: 120px; height: 30px; }",
+        );
+        let styled_dom = StyledDom::create(&mut dom, css);
+
+        let test: super::E2eTest = serde_json::from_value(serde_json::json!({
+            "name": "focus_in_and_out_of_a_box",
+            "setup": { "window_width": 400, "window_height": 200, "dpi": 96 },
+            "steps": [
+                { "op": "wait_frame" },
+                { "op": "click", "selector": ".a" },
+                { "op": "wait_frame" },
+                { "op": "get_focus_state" },
+                { "op": "assert_response", "contains": "div.a" },
+                { "op": "key_down", "key": "Tab" },
+                { "op": "wait_frame" },
+                { "op": "get_focus_state" },
+                { "op": "assert_response", "contains": "div.b" }
+            ]
+        }))
+        .expect("scenario json");
+        let (result, _runner) = run_e2e_test_keeping_runner(&test, Some(styled_dom));
+        assert_eq!(result.status, "pass", "{:#?}", result.steps);
+
+        let heard = heard.downcast_ref::<Heard>().expect("the counter");
+        assert_eq!(heard.came, 2, "the focus came to A and then to B");
+        assert_eq!(heard.went, 1, "the focus left A");
+        assert_eq!(heard.lost, 0, "FocusLost is for the field, not for the box");
     }
 
     /// THE FOCUS RING reached by the REAL keyboard path.

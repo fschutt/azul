@@ -8,19 +8,14 @@
 #     cargo +nightly fuzz build                   # what CI does; it never runs them
 #     cargo +nightly fuzz run envelope_decode     # an hour on a quiet machine
 #
-# Five targets, one per parser of the crate: four PRE-DECLARED by lane W1-S15a for the later lanes,
-# so that no later lane edits this file (each creates only its own target file under
-# `fuzz_targets/`), and the one of W1-S15a itself:
+# Three targets:
 #
-#     envelope_decode   W1-S15b  `Envelope::from_cbor`, `check_shape`, `open`
-#     reg_wrap_row      W1-S15c2 `reg_wrap::validate_row` on a row's bytes
-#     contact_text      W1-S15d  the contact, share and recovery-request text forms, `RecoveryCode::parse`
-#     bound_secret      W1-S15e  `BoundSecret::from_bytes` (needs the feature `binding`, on below)
-#     id_text           W1-S15a  the text parsers of the ids and the epoch (the target file is in place)
+#     envelope_decode   what another device or a server hands over as bytes: an envelope, a public key, a share
+#     contact_text      what a person types: the code from the paper, the text of a contact's card
+#     id_text           the text parsers of the ids and the epoch
 #
-# The entry points are the same the lanes' unit tests run on a few thousand fixed inputs. A
-# target whose file does not exist yet makes `cargo fuzz build` fail until its lane lands; `corpus/`
-# is not committed.
+# tests/fuzz_inputs.rs runs the same entry functions on some thousand fixed inputs. A target file and its `[[bin]]` come
+# together (tests/skeleton.rs checks it). `corpus/` is not committed.
 [package]
 name = "azlin-keys-fuzz"
 version = "0.0.0"
@@ -32,7 +27,8 @@ cargo-fuzz = true
 
 [dependencies]
 libfuzzer-sys = "0.4"
-azlin-keys = { path = "..", features = ["test-support", "pq", "binding"] }
+azlin-keys = { path = "..", features = ["test-support"] }
+azlin-crypto = { path = "../../crypto", default-features = false }
 
 # Not a member of azul's workspace: it needs nightly and libfuzzer, and keeps both out of the
 # lockfile of the apps.
@@ -58,10 +54,3 @@ path = "fuzz_targets/id_text.rs"
 test = false
 doc = false
 bench = false
-
-# The two targets of lanes W1-S15c2 and W1-S15e are declared again when their parsers land: CI builds this
-# project now (srcgate's ci_storage_gate), and a [[bin]] whose file does not exist stops the whole build
-# ("can't find bin `bound_secret`"). Their files and entries come together:
-#
-#     reg_wrap_row  W1-S15c2  fuzz_targets/reg_wrap_row.rs  `reg_wrap::validate_row` on a row's bytes
-#     bound_secret  W1-S15e   fuzz_targets/bound_secret.rs  `BoundSecret::from_bytes` (needs the feature `binding`)

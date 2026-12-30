@@ -89,7 +89,8 @@ pub enum Outcome {
     Unchanged,
     /// The new programs failed, for the reason `why`; the old ones run again.
     RolledBack { why: Why, sites: Vec<SiteCheck> },
-    /// The new programs failed, and the old ones do not answer either. A person has to look at the server.
+    /// The new programs failed, and the old ones do not answer either, or some files are of one release and some of the other. A person has to look at
+    /// the server.
     Broken { why: Why },
     /// The script began, and how it ended is not known. The server counts as changed.
     Unknown { why: String },
@@ -180,6 +181,7 @@ fn script(task: Task, stage: &str, sent: &[Sent], serial: u128, only: &[String],
         r#"{privilege}STAGE={stage}
 BIN={binary}
 UNIT={unit}
+WUNIT={watch_unit}
 SERVICE={service}
 CONF={config}
 ROOT={root}
@@ -200,6 +202,7 @@ PROBE=''
 SITES=''
 RUNNER=0
 RWAS=''
+MIXED=0
 # the client made the folder. Without it nobody waits for this script any more, and it was said that nothing was changed
 if ! [ -d "$STAGE" ]; then echo 'AZ-ERROR=late' >&2; exit 52; fi
 : > "$STAGE/began"
@@ -217,15 +220,24 @@ commit() {{
   $SUDO test -f "$1.new" || return 0
   $SUDO mv -f -- "$1.keep" "$1.prev" && $SUDO mv -f -- "$1.new" "$1"
 }}
-# there is a program under the name at every moment
-swap() {{
-  $SUDO test -f "$1.prev" || return 0
-  second "$1" "$1.other" && $SUDO mv -f -- "$1.prev" "$1" && $SUDO mv -f -- "$1.other" "$1.prev"
+# FILE: a second name for the file that is there, before the first one changes places. One that somebody took away since the update stays away: `alert off`
+# removes the unit of the watch, and the other programs still go back
+aside() {{
+  if ! $SUDO test -f "$1.prev" || ! $SUDO test -f "$1"; then return 0; fi
+  # the new file never came to its place: the kept one is the one that is there
+  if $SUDO cmp -s "$1.prev" "$1"; then return 0; fi
+  second "$1" "$1.other"
 }}
+# there is a program under the name at every moment
+turn() {{
+  $SUDO test -f "$1.other" || return 0
+  $SUDO mv -f -- "$1.prev" "$1" && $SUDO mv -f -- "$1.other" "$1.prev"
+}}
+swap() {{ each aside && each turn; }}
 forget() {{ $SUDO rm -f -- "$1.prev"; }}
 clean() {{ $SUDO rm -f -- "$1.new" "$1.keep" "$1.other"; }}
 each() {{
-  for K in "$BIN" "$UNIT" "$RBIN" "$RUNIT" "$ENGINE"; do
+  for K in "$BIN" "$UNIT" "$WUNIT" "$RBIN" "$RUNIT" "$ENGINE"; do
     [ -n "$K" ] || continue
     "$1" "$K" || return 1
   done
@@ -383,6 +395,8 @@ main() {{
       if ! $SUDO "$STAGE/azproxy" print-unit --root "$ROOT"{instance_flag} > "$STAGE/unit" 2>/dev/null || ! [ -s "$STAGE/unit" ]; then echo 'AZ-ERROR=unit'; return 44; fi
       prepare "$BIN" "$STAGE/azproxy" 0755 || READY=0
       if $SUDO test -f "$UNIT"; then prepare "$UNIT" "$STAGE/unit" 0644 || READY=0; fi
+      # the watch, where it is on. A release that prints no unit for it leaves the one that is there
+      if $SUDO test -f "$WUNIT" && $SUDO "$STAGE/azproxy" alert {alert_unit} --root "$ROOT" > "$STAGE/wunit" 2>/dev/null && [ -s "$STAGE/wunit" ]; then prepare "$WUNIT" "$STAGE/wunit" 0644 || READY=0; fi
     fi
     if [ -n "$WANT_RUNNER" ]; then
       if ! $SUDO "$STAGE/azrun" print-unit{instance_flag} --engine {ENGINE_PATH} > "$STAGE/runit" 2>/dev/null || ! [ -s "$STAGE/runit" ]; then each clean; echo 'AZ-ERROR=unit'; return 44; fi
@@ -394,13 +408,21 @@ main() {{
     if [ "$READY" = 0 ]; then each clean; echo 'AZ-ERROR=disk'; return 49; fi
     # what this update leaves alone keeps no older one: it would be of another release
     each forget
-    if ! each commit; then each swap; each forget; each clean; echo 'AZ-ERROR=disk'; return 49; fi
+    if ! each commit; then
+      if swap; then each forget; each clean; echo 'AZ-ERROR=disk'; return 49; fi
+      MIXED=1
+    fi
   else
     if [ "$RUNNER" = 1 ] && {{ $SUDO test -f "$RBIN.prev" || $SUDO test -f "$RUNIT.prev" || $SUDO test -f "$ENGINE.prev"; }}; then WANT_RUNNER=back; fi
-    each swap
+    if ! each aside; then each clean; echo 'AZ-ERROR=disk'; return 49; fi
+    each turn || MIXED=1
   fi
   start
-  if healthy; then
+  if [ "$MIXED" = 1 ]; then
+    # some files are of one release and some of the other: the kept ones stay for the person who looks
+    echo 'AZ-WHY=some files could not be put in their places'
+    echo 'AZ-RESULT=broken'
+  elif healthy; then
     echo 'AZ-RESULT=done'
     # what was taken back is not kept: a second rollback never starts it, an update brings it again
     if [ "$TASK" = back ]; then each forget
@@ -410,11 +432,11 @@ main() {{
   else
     echo "AZ-WHY=$WHY"
     said
-    each swap
+    swap || MIXED=1
     # a program that failed is not kept: a rollback never starts it
-    if [ "$TASK" = upgrade ]; then each forget; fi
+    if [ "$TASK" = upgrade ] && [ "$MIXED" = 0 ]; then each forget; fi
     start
-    if healthy; then echo 'AZ-RESULT=back'; else echo 'AZ-RESULT=broken'; fi
+    if [ "$MIXED" = 0 ] && healthy; then echo 'AZ-RESULT=back'; else echo 'AZ-RESULT=broken'; fi
   fi
   each clean
   echo "VERSION=$("$BIN" version 2>/dev/null | head -n 1)"
@@ -428,7 +450,7 @@ SAID=$(main 2>/dev/null < /dev/null) || RC=$?
 printf '%s\n' "$SAID"
 printf '%s\n' "$SAID" | sed -n 's/^AZ-ERROR=/AZ-ERROR=/p' >&2
 # and it stays in the folder until it was read
-rm -rf -- "$STAGE/azproxy" "$STAGE/azrun" "$STAGE/wasmer" "$STAGE/php" "$STAGE/old" "$STAGE/before" "$STAGE/before.tls" "$STAGE/round" "$STAGE/round.tls" "$STAGE/after" "$STAGE/unit" "$STAGE/runit" "$STAGE/serial"
+rm -rf -- "$STAGE/azproxy" "$STAGE/azrun" "$STAGE/wasmer" "$STAGE/php" "$STAGE/old" "$STAGE/before" "$STAGE/before.tls" "$STAGE/round" "$STAGE/round.tls" "$STAGE/after" "$STAGE/unit" "$STAGE/wunit" "$STAGE/runit" "$STAGE/serial"
 if printf '%s\nAZ-EXIT=%s\n' "$SAID" "$RC" > "$STAGE/answer"; then mv -f -- "$STAGE/answer" "$STAGE/ended"; fi
 exit $RC
 "#,
@@ -436,6 +458,8 @@ exit $RC
         stage = sh_quote(stage),
         binary = instance.binary(),
         unit = instance.unit_path(),
+        watch_unit = instance.watch_unit_path(),
+        alert_unit = crate::alert::UNIT,
         service = instance.service(),
         config = instance.config_path(),
         root = instance.root_word(),
@@ -665,7 +689,8 @@ fn upgrade_with(ssh: &dyn SshTransport, home: &Home, source: &ServerSource, rele
     let announced = crate::alert::before_update(ssh, home, name, &coming);
     let outcome = change(&remote, &stage, &script(Task::Upgrade, &stage, &sent, release.serial, &[], &instance)?, pause)?;
     match announced {
-        Announced::NoWatch => {}
+        // an engine or a package is no program that the watch looks at, and nothing of its own changed: it goes on
+        Announced::NoWatch | Announced::Told(0) => {}
         // an update that could not be announced goes on: the watch then tells it as a change that nobody announced
         Announced::Told(_) | Announced::NotTold => {
             // drop: a watch that does not start again goes silent, and the other servers say so

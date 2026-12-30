@@ -55,7 +55,7 @@ use azlin_registry::rows::ProofOnConnection;
 use azlin_registry::session::{
     apply_refresh, RefreshCmd, RefreshOutcome, RefreshRefusal, RefreshSubject,
 };
-use azlin_registry::testkit::{connection, first_entry, Fixture};
+use azlin_registry::testkit::{connection, first_entry, Fixture, FIRST_KEY};
 use azlin_registry::{
     each_team_row, registry_digest, AccountPolicy, ApplyCtx, Change, Further, LogOf, MemRegistry,
     PageLimit, RegistryRead as _, StoreError, Sure, TeamKeyOf, TeamRowKey,
@@ -422,12 +422,14 @@ impl Asks {
         Ok(Known {
             who: self.who(),
             nonce: NONCE,
+            signed_with: FIRST_KEY,
             rules: rules_of(server, &self.account)?,
             place,
             reach: Reach::AllOfThePerson,
             since: LeaderTime::from_secs(0),
             // Its time never ends. What says no has to be something else.
             until: LeaderTime::from_secs(u64::MAX),
+            signed_in: None,
         })
     }
 }
@@ -1032,12 +1034,16 @@ impl Group {
     }
 
     fn may(&self, server: &Server, known: Known, right: Right) -> Result<May, Fault> {
+        let now = server.wall(self.truth).whole_secs();
         let whether = Whether {
-            asker: Asker::Known(Box::new(known)),
+            // given out a moment ago
+            asker: Asker::Known(Box::new(Known {
+                since: now,
+                ..known
+            })),
             right,
             about: About::Account,
         };
-        let now = server.wall(self.truth).whole_secs();
         may(&server.rows, &server.teams, &whether, now).map_err(Fault::at("asking for a right"))
     }
 
@@ -1085,11 +1091,13 @@ impl Group {
                     device: None,
                 },
                 nonce: NONCE,
+                signed_with: FIRST_KEY,
                 rules: rules_of(server, &self.account)?,
                 place: self.end_of_the_log(server)?,
                 reach: reach.clone(),
                 since: LeaderTime::from_secs(0),
                 until: LeaderTime::from_secs(u64::MAX),
+                signed_in: None,
             };
             self.may(server, known, right)
         };

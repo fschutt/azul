@@ -562,6 +562,10 @@ fn emit_byref_twin(
 }
 
 #[cfg(test)]
+#[path = "../../../../../scripts/ci/leave_out.rs"]
+mod leave_out;
+
+#[cfg(test)]
 pub(crate) mod tests {
     use super::super::super::ir::{EnumVariantDef, FieldDef, FunctionKind, TypeCategory};
     use super::*;
@@ -867,18 +871,22 @@ pub(crate) mod tests {
         assert_eq!(brace_balance("fn f() void {\n}}"), -1);
     }
 
-    /// The real check, when a Zig toolchain is on PATH: the emitted file must parse.
+    /// Zig itself parses the emitted file. AZ_ZIG has the path of the program, for example
+    /// `/tmp/zig-x86_64-linux-0.16.0/zig` (scripts/ci/tool_for_tests.py loads it for our test runs);
+    /// without AZ_ZIG it is the `zig` on PATH.
     #[test]
-    fn azul_zig_passes_zig_ast_check_when_zig_is_installed() {
-        let probe = std::process::Command::new("zig").arg("version").output();
+    fn azul_zig_passes_zig_ast_check() {
+        let zig = std::env::var_os("AZ_ZIG").unwrap_or_else(|| "zig".into());
+        let probe = std::process::Command::new(&zig).arg("version").output();
         if !probe.map(|o| o.status.success()).unwrap_or(false) {
-            eprintln!("zig not found on PATH; skipping ast-check");
+            let why = format!("`{}` does not start, and `zig ast-check` reads azul.zig", zig.to_string_lossy());
+            super::leave_out::leave_out(super::leave_out::Needs::Zig, &why);
             return;
         }
         let z = super::super::generate(&fixture_ir(), &CodegenConfig::c_header()).unwrap();
         let path = std::env::temp_dir().join(format!("azul_zig_ast_check_{}.zig", std::process::id()));
         std::fs::write(&path, &z).unwrap();
-        let out = std::process::Command::new("zig").arg("ast-check").arg(&path).output().unwrap();
+        let out = std::process::Command::new(&zig).arg("ast-check").arg(&path).output().unwrap();
         let _ = std::fs::remove_file(&path);
         assert!(
             out.status.success(),

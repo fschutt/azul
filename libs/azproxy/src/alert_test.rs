@@ -51,22 +51,35 @@ fn the_unit_sees_the_processes_and_writes_its_own_folder_only() {
     assert!(user.contains("ExecStart=%h/.local/bin/azproxy alert serve --root %h/") && !user.contains("User=") && user.contains("WantedBy=default.target"), "{user}");
 }
 
+#[test]
+fn the_program_prints_the_unit_that_alert_on_writes() {
+    let print = |root: &str| {
+        let mut out = Vec::new();
+        print_unit(&parsed(&format!("unit --root {root}")), Some(Path::new("/home/ada")), &mut out).map(|()| String::from_utf8(out).unwrap())
+    };
+    assert_eq!(print("/var/lib/azproxy-shop").unwrap(), unit_text("/var/lib/azproxy-shop", &Instance::new(Some("shop")).unwrap()));
+    let of_user = Instance::new(None).unwrap().in_mode(Mode::User);
+    assert_eq!(print("/home/ada/.local/share/azproxy").unwrap(), unit_text("%h/.local/share/azproxy", &of_user));
+    #[cfg(feature = "install")]
+    assert!(from_afar::script_of(&of_user, Switch::On).contains(&print("/home/ada/.local/share/azproxy").unwrap()));
+    assert_eq!(print("/srv/trial").unwrap_err().exit, 64, "a folder that no install makes");
+}
+
 #[cfg(all(feature = "server", target_os = "linux"))]
 #[test]
 fn the_dns_hook_of_a_website_is_known_below_the_proxy_only() {
-    use azlin_watch::watch::{Connects, Depth, Host, Service};
+    use azlin_watch::watch::{Depth, Host, Service};
 
     let dir = azul_storage::testing::TempDir::new("azproxy-alert-hook");
     let store = Store::new(dir.path());
     let host = here::Azproxy { store: store.clone(), units: Vec::new(), refused: Arc::default() };
-    let service = |program: &'static str| Service { program, word: "serve", starts: &[], depth: Depth::All, connects: Connects::NotLimited };
+    let service = |program: &'static str| Service { program, word: "serve", starts: &[], depth: Depth::All };
     let words = "/bin/sh /opt/hook.sh present example.org abc";
-    let end = "/bin/sh -c kill -9 -$0 4321";
-    assert!(!host.is_named(&service("azproxy"), words) && !host.is_named(&service("azproxy"), end), "no website has a hook");
+    assert!(!host.is_named(&service("azproxy"), words), "no website has a hook");
     // the settings are read when a program is judged, so a hook that was named while the watch runs is known too
     let site = store.ensure_site("example.org").unwrap();
     crate::acme_dns::Config::hook(&crate::acme::CommandHook::new("/opt/hook.sh"), 30).unwrap().save(&site).unwrap();
-    assert!(host.is_named(&service("azproxy"), words) && host.is_named(&service("azproxy"), end));
+    assert!(host.is_named(&service("azproxy"), words));
     assert!(!host.is_named(&service("azrun"), words) && !host.is_named(&service("azproxy"), "/bin/sh /opt/other.sh present example.org abc"));
 }
 
@@ -129,6 +142,8 @@ fn the_watch_is_stopped_right_behind_its_goodbye() {
     assert_eq!(lines[0], "$SUDO systemctl disable alert-azproxy-shop.service");
     assert!(lines[1].starts_with("$AS \"/usr/local/bin/azproxy\" alert stop --root '/var/lib/azproxy-shop'"), "{text}");
     assert_eq!(lines[2], "$SUDO systemctl stop alert-azproxy-shop.service");
+    let unit = "/etc/systemd/system/alert-azproxy-shop.service";
+    assert_eq!(lines[3], format!("$SUDO rm -f -- \"{unit}\" \"{unit}.prev\""), "what an update kept goes too");
 }
 
 /// The program of the test prints the words that it is started with.
@@ -140,14 +155,15 @@ fn the_units_of_a_proxy_and_its_runner_are_printed_as_an_update_does_it() {
     use azlin_watch::watch::Host;
 
     let echo = Path::new("/bin/echo");
-    let host = |root: &str, runner| here::Azproxy { store: Store::new(root), units: here::units_of(Path::new(root), Some(Path::new("/home/ada")), echo, runner), refused: Arc::default() };
-    let shop = host("/var/lib/azproxy-shop", Some(echo));
+    let host = |root: &str| here::Azproxy { store: Store::new(root), units: here::units_of(Path::new(root), Some(Path::new("/home/ada")), echo, echo), refused: Arc::default() };
+    let shop = host("/var/lib/azproxy-shop");
     let (of_proxy, of_runner) = (Path::new("/etc/systemd/system/azproxy-shop.service"), Path::new("/etc/systemd/system/azrun-shop.service"));
     assert_eq!((shop.printer(of_proxy).as_deref(), shop.printer(of_runner).as_deref()), (Some(echo), Some(echo)));
     assert_eq!(shop.printed(of_proxy).unwrap(), "print-unit --root /var/lib/azproxy-shop --instance shop\n");
     assert_eq!(shop.printed(of_runner).unwrap(), "print-unit --instance shop --engine /usr/local/lib/azrun/wasmer\n");
+    assert_eq!(shop.printed(Path::new("/etc/systemd/system/alert-azproxy-shop.service")).unwrap(), "alert unit --root /var/lib/azproxy-shop\n");
     assert_eq!(shop.printer(Path::new("/etc/systemd/system/azproxy.service")), None, "another proxy");
-    let of_user = host("/home/ada/.local/share/azproxy", None);
+    let of_user = host("/home/ada/.local/share/azproxy");
     assert_eq!(of_user.printed(Path::new("/home/ada/.config/systemd/user/azproxy.service")).unwrap(), "print-unit --root /home/ada/.local/share/azproxy --mode user\n");
-    assert_eq!(host("/srv/trial", Some(echo)).units.len(), 0, "a folder that no install makes");
+    assert_eq!(host("/srv/trial").units.len(), 0, "a folder that no install makes");
 }

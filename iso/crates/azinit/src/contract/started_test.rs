@@ -13,7 +13,6 @@ fn node() -> NodeToml {
     node.native = Some(NativeToml {
         address: ListenAddress::Every,
         port: 0,
-        anchors: Default::default(),
     });
     node.logs = Some(LogsToml {
         address: "libsql://logs.example".into(),

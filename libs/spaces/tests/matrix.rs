@@ -14,6 +14,7 @@ mod common;
 use azlin_seams::{AccountKind, AccountRole, MemberKind};
 use azlin_spaces::{
     admit, Authority, HistoryMode, SpaceKind, SpaceOp, SpaceOpName, SpaceRefusal, SpaceRole,
+    WrapNeed,
 };
 use common::*;
 
@@ -421,6 +422,35 @@ fn admin_override_needs_the_admin_quorum() {
     assert!(admitted.cosigners().is_empty());
 }
 
+/// Greta alone managed "Plans", and she has left the company. Bob, an administrator, never was in the space. He gives it to
+/// Carol, who comes from outside too. He has no key that he could seal for her, so nobody asks him for one.
+#[test]
+fn an_admin_names_a_manager_without_the_key() {
+    let mut w = World::new(AccountKind::Team);
+    w.do_by(1, create_op(SpaceKind::Shared, HistoryMode::Full, 7, 1));
+    w.do_by(7, grant_op(m(9), SpaceRole::Viewer));
+    w.account.suspend(7);
+    let effects = w.do_by(2, grant_op(m(8), SpaceRole::Manager));
+    let need = WrapNeed {
+        to: m(8),
+        epoch: epoch(1),
+    };
+    assert!(w.state.grant(&m(8)).is_some_and(|grant| grant.is_active()));
+    assert_eq!(effects.wraps, []);
+    assert_eq!(effects.later.wraps, [need]);
+
+    // A manager has the key. When he lets somebody in he brings it along.
+    let effects = w.do_by(8, grant_op(m(10), SpaceRole::Viewer));
+    let own = WrapNeed { to: m(10), ..need };
+    assert_eq!(effects.wraps, [own]);
+    assert_eq!(effects.later.wraps, []);
+
+    // Dave (9) reads in the space already and has the key. For him nobody has to bring one.
+    w.account.suspend(8);
+    let effects = w.do_by(2, grant_op(m(9), SpaceRole::Manager));
+    assert_eq!((effects.wraps, effects.later.wraps), (vec![], vec![]));
+}
+
 #[test]
 fn the_admin_quorum_is_never_larger_than_the_number_of_admins() {
     let manager_for_8 = grant_op(m(8), SpaceRole::Manager);
@@ -495,6 +525,39 @@ fn admin_override_adds_managers_only_and_only_to_an_orphaned_space() {
             op: SpaceOpName::Grant
         }
     );
+}
+
+/// Anna (1) shares a space with Carol of another company (guest 1), makes her a manager and leaves. Whether Carol
+/// still belongs to her company nobody has to know: an administrator can name somebody of this company, and only
+/// then can the role of Carol end.
+#[test]
+fn a_guest_who_manages_alone_does_not_stop_an_administrator() {
+    let mut w = World::created(AccountKind::Business, SpaceKind::Shared, HistoryMode::Full);
+    w.do_by(1, grant_op(x(1), SpaceRole::Manager));
+    let names_bob = grant_op(m(8), SpaceRole::Manager);
+    let no = SpaceRefusal::NotAManager {
+        op: SpaceOpName::Grant,
+    };
+    let early = w.try_admit_as(device(2), names_bob.clone(), &[device(1)]);
+    assert_eq!(refusal_of(early), no, "Anna manages it");
+
+    w.do_by(1, revoke_op(m(1)));
+    assert_eq!(w.refused_by(2, revoke_op(x(1))), SpaceRefusal::LastManager);
+    assert_eq!(
+        w.refused_by(2, names_bob.clone()),
+        SpaceRefusal::QuorumShort { have: 1, need: 2 }
+    );
+    let admitted = w.try_admit_as(device(2), names_bob.clone(), &[device(1)]);
+    let admitted = admitted.expect("nobody of the company manages it");
+    assert_eq!(admitted.authority(), Authority::AdminOverride);
+    w.submit_as(device(2), names_bob, &[device(1)])
+        .expect("applied");
+    let carol = w.state.grant(&x(1)).expect("the row is there");
+    assert!(carol.is_active() && carol.role.word() == SpaceRole::Manager);
+
+    let another = w.try_admit_as(device(2), grant_op(m(9), SpaceRole::Manager), &[device(1)]);
+    assert_eq!(refusal_of(another), no, "Bob manages it now");
+    w.do_by(2, revoke_op(x(1)));
 }
 
 #[test]

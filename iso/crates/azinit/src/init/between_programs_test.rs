@@ -33,7 +33,6 @@ fn a_server_has_only_the_programs_that_its_node_toml_asks_for() {
     door.native = Some(NativeToml {
         address: azlin_proto::node_toml::ListenAddress::Every,
         port: 0,
-        anchors: Default::default(),
     });
     // the line `proofs` is one between the door and the program with the keys
     assert_eq!(

@@ -13,7 +13,7 @@ use tokio::sync::mpsc;
 use super::allowed::Free;
 use super::answer::{Refused, Told};
 use super::between::{Body, Broke, Gone, Out, Start};
-use super::names::Bucket;
+use super::limits::Share;
 use super::store::Store;
 use crate::s3d::NodeError;
 
@@ -34,7 +34,8 @@ enum Rest<S: Store> {
 
 /// A part of an object on its way to a client.
 pub struct Object<S: Store> {
-    pub bucket: Bucket,
+    /// For whom the bytes count.
+    pub share: Share,
     /// It was read before the answer began. So a client whose object cannot be read hears that, and does not
     /// see an answer that breaks off.
     pub first: Bytes,
@@ -210,7 +211,7 @@ async fn pour<S: Store>(
     out: &mut impl Out,
 ) -> Result<(), Gone> {
     let Object {
-        bucket,
+        share,
         first,
         mut rest,
         length,
@@ -229,7 +230,7 @@ async fn pour<S: Store>(
             return Err(Gone::Left);
         };
         left = after;
-        store.charge(&bucket, ByteSize::of_len(piece.len()));
+        store.charge(&share, ByteSize::of_len(piece.len()));
         pieces(piece, out).await?;
         next = if left == 0 { None } else { rest.recv().await };
     }

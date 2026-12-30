@@ -10,7 +10,7 @@ tools = ["fd"]
 network = true
 
 [run]
-command = "\"{wasmer}\" run \"$AZCI_TOOL_FD\" --entrypoint fd -- --version"
+command = "\"$AZCI_WASMER\" run \"$AZCI_TOOL_FD\" --entrypoint fd -- --version"
 timeout = 180
 
 [pass]

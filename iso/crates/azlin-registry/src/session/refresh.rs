@@ -19,8 +19,12 @@
 //!    principal (not active, expired) and, for an app with an attestation policy, the facts;
 //! 3. the standing of the account: whether it is being erased, a ban whose grace is over, a lock, the
 //!    version of the program. In the 14 days before an account is erased its people still read. After them it is
-//!    closed, except for the spaces of it that have to stay for a while. When the operator has closed an account,
-//!    only a recovery way still gets a credential for it;
+//!    closed, except for the spaces of it that have to stay for a while. When the operator has closed an account
+//!    because the wrong person may be in it, only a recovery way still gets a credential for it. When he has marked
+//!    it as archived, or the days of a ban are over, its owners and admins still get one: with it they read the team
+//!    log, delete the account, and stop an order that waits, for example this deletion ([`crate::check`]). Whoever
+//!    comes with his paper reads and stops, because only a device signs that an account is deleted. A banned account
+//!    is not deleted, the operator holds it ([`crate::account::delete`]);
 //! 4. for a device, the sign-in at the company.
 //!
 //! The version of the program, the sign-in at the company and the life of a credential come from the strictest
@@ -50,6 +54,7 @@ use azlin_seams::RestoreEpoch;
 
 use crate::apply::{Applied, ApplyCtx};
 use crate::check::access;
+use crate::check::rights::leads;
 use crate::dispatch::team_log::TeamStates;
 use crate::entries::team_place;
 use crate::erase_rows::{open_to, OpenTo};
@@ -522,11 +527,23 @@ fn account_of(
     Ok(Account { row, left })
 }
 
-/// What the account lets this refresh have: a ban whose grace is over refuses, a locked account
-/// refuses, an old client refuses; then the credential's access and its end.
+/// Whether somebody still comes into an account that is closed, to delete it or to stop its deletion.
+///
+/// Example: Emil has not paid for years, and the operator has marked his account as archived. Nobody reads a
+/// file any more. Emil deletes the account, and a week later he thinks better of it. An app of his gets
+/// nothing, because it neither deletes an account nor stops a deletion.
+const fn ends_it(subject: &RefreshSubject, role: AccountRole) -> bool {
+    match subject {
+        RefreshSubject::Device { .. } | RefreshSubject::Recovering { .. } => leads(role),
+        RefreshSubject::App { .. } => false,
+    }
+}
+
+/// What the account lets this refresh have: a closed account refuses everybody but those who may end it, and
+/// an old client is refused; then the credential's access and its end.
 ///
 /// A ban within its grace reads only: its credentials end within [`BANNED_CREDENTIAL_TTL`] and never
-/// after the grace (the token server's `issue_creds`).
+/// after the grace (the token server's `issue_creds`). One for a closed account is as short.
 fn account_terms(
     account: &Account,
     rules: &Rules,
@@ -536,14 +553,19 @@ fn account_terms(
 ) -> Result<Terms, Halt> {
     let Account { row: account, left } = account;
     // `ban_until` is the end of the grace (DRIFT X-DELTA-W1S9B-3): reads until then, nothing after
-    let grace = match account.ban_until {
-        Some(until) if ctx.now >= until.start() => {
-            return Err(RefreshRefusal::AccountBanned { until }.into())
-        }
-        other => other,
+    let (grace, over) = match account.ban_until {
+        Some(until) if ctx.now >= until.start() => (None, Some(until)),
+        other => (other, None),
     };
     let access = match (access(account, ctx.now), left) {
-        (DriveAccess::Closed, _) => return Err(RefreshRefusal::AccountLocked.into()),
+        (DriveAccess::Closed, Left::All) if ends_it(&cmd.subject, role) => DriveAccess::Closed,
+        (DriveAccess::Closed, _) => {
+            return Err(match over {
+                Some(until) => RefreshRefusal::AccountBanned { until },
+                None => RefreshRefusal::AccountLocked,
+            }
+            .into())
+        }
         (DriveAccess::Writable, Left::KeptSpaces) => DriveAccess::ReadOnly(ReadOnlyWhy::Closing),
         (access, Left::All | Left::KeptSpaces) => access,
     };
@@ -552,12 +574,15 @@ fn account_terms(
         .now
         .checked_add(rules.lives())
         .ok_or(Invariant::new("credential_expiry_overflows"))?;
-    if let Some(until) = grace {
+    if grace.is_some() || access == DriveAccess::Closed {
         let cap = ctx
             .now
             .checked_add(BANNED_CREDENTIAL_TTL)
             .ok_or(Invariant::new("credential_expiry_overflows"))?;
-        expires_at = expires_at.min(cap).min(until.start());
+        expires_at = expires_at.min(cap);
+    }
+    if let Some(until) = grace {
+        expires_at = expires_at.min(until.start());
     }
     Ok(Terms { access, expires_at })
 }
