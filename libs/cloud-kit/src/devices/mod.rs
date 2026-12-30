@@ -73,7 +73,7 @@ pub use azlin_client::enroll::{
     Paper, PersonStands, SeenAnswer, SeenCode, Sooner, Vouched, Whom,
 };
 pub use azlin_client::first::{AccountAddress, AzlinText, PersonAddress, StorageAddress, Way};
-pub use azlin_client::new_keys::names::{Name, Names};
+pub use azlin_client::new_keys::names::{BadName, EntryNames, Name, Names};
 pub use azlin_client::proof::{OrderedBy, Out};
 pub use azlin_client::signed_in::{RightStands, SharedAs, SharedWith};
 pub use azlin_seams::AccountKind;

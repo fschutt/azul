@@ -12,7 +12,6 @@ use azul_storage::footprint::Allow;
 use super::*;
 use crate::{devices::folder::Stage, state::StateDir};
 
-
 const BOB: MemberId = MemberId::from_bytes([7; 16]);
 
 fn address() -> AccountAddress {

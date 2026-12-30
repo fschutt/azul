@@ -288,6 +288,13 @@ pub struct Names {
 }
 
 impl Names {
+    /// The names in a log, with what the servers have sealed for this person (`wraps`). Without the key among them all names
+    /// are missing.
+    #[must_use]
+    pub fn read(log: &TeamLog, person: &OpensWith, wraps: &[WrappedKey], now: Stamp) -> Names {
+        Names::of(log, open_key(log, person, wraps, now))
+    }
+
     /// Reads the names in a log. A later entry counts before an earlier one: a group can get a new name. What does not
     /// open, or is no name, is left out.
     #[must_use]
@@ -385,7 +392,7 @@ pub async fn read_names(
     now: Stamp,
 ) -> Result<Names, NotRead> {
     let wraps = client.wrapped_keys(KeysOf::Owner, Epoch::FIRST).await?;
-    Ok(Names::of(log, open_key(log, person, &wraps, now)))
+    Ok(Names::read(log, person, &wraps, now))
 }
 
 /// The key of the names, and the envelopes for this person that did not give it.
@@ -519,18 +526,18 @@ pub async fn keep_names(
     names: &Names,
     ent: &mut (dyn Entropy + Send),
 ) -> Result<(), NotKept> {
-    tell_damaged(client, names.damaged()).await?;
+    let told = tell_damaged(client, names.damaged()).await;
     let Some(key) = names.key() else {
-        return Ok(());
+        return Ok(told?);
     };
     let missing = match client.missing_keys(KeyOf::Names, Epoch::FIRST).await {
         Ok(missing) => missing.to_check(),
         // The server knows of a newer log, in which this person has no claim to the key.
-        Err(NotDone::Refused(_)) => return Ok(()),
+        Err(NotDone::Refused(_)) => return Ok(told?),
         Err(why) => return Err(why.into()),
     };
     for part in lists.names_key_for_others(key, &missing, ent)? {
         client.add_keys(&part).await?;
     }
-    Ok(())
+    Ok(told?)
 }

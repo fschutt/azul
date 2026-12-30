@@ -21,7 +21,9 @@
 use azlin_known::Read;
 use azlin_proto::contract4::native::Verb;
 use azlin_proto::raft::{RaftRequest, RaftResponse};
-use azlin_regbase::{AccountId, DeviceId};
+use azlin_regbase::{AccountId, DeviceId, LeaderTime};
+use azlin_registry::check::Who;
+use azlin_registry::dispatch::proof::{of_request, Shown};
 use azlin_registry::dispatch::spaces::fetch::{list_part, space_head_of, ListPart, Part};
 use azlin_registry::dispatch::spaces::give::{given, Given, NotGiven};
 use azlin_registry::dispatch::spaces::keys::KeyRefused;
@@ -29,15 +31,16 @@ use azlin_registry::dispatch::spaces::sealed::{Sealer, Unsound};
 use azlin_registry::dispatch::spaces::{
     Added, Message, NewKeys, Refused as NotTaken, Sent, SpacesCmd, SpacesReply,
 };
-use azlin_registry::dispatch::{Answer, Command};
+use azlin_registry::dispatch::{Answer, Checks, Command};
+use azlin_registry::{RegistryRead, StoreError};
 use azlin_wire::frame::frame;
 use azlin_wire::refuse::{Missing, WhyForbidden};
-use azlin_wire::values::{List, Rows};
+use azlin_wire::values::{List, Rows, SealedNote};
 use azlin_wire::verbs::{
-    EntryAdded, GrantRevoke, GrantSet, KeyOf, KeysAdd, KeysAddAnswer, KeysOf, MissingWraps,
-    NewWraps, RequestCreate, RequestRevoke, Rest, RetentionSet, SpaceChainGet, SpaceChainGetAnswer,
-    SpaceCreate, SpaceHistorySet, SpaceKeyGet, SpaceKeyGetAnswer, SpaceKeyRotate, WhyUnsound,
-    WrapAdded, WrappedKey, WrappedKeys, WrapsAdded,
+    EntryAdded, GrantRevoke, GrantSet, KeyOf, KeysAdd, KeysAddAnswer, KeysOf, MissingWrap,
+    MissingWraps, NewWraps, RequestCreate, RequestRevoke, Rest, RetentionSet, SpaceChainGet,
+    SpaceChainGetAnswer, SpaceCreate, SpaceHistorySet, SpaceKeyGet, SpaceKeyGetAnswer,
+    SpaceKeyRotate, WhyUnsound, WrapAdded, WrappedKey, WrappedKeys, WrapsAdded,
 };
 use bytes::Bytes;
 
@@ -267,6 +270,39 @@ pub(super) async fn space_chain_get<S: Store>(
 
 // ---- space_key_get ----
 
+/// What the question for keys finds. All of it comes out of one state.
+enum Found {
+    Keys(Part),
+    Missing {
+        wraps: Vec<MissingWrap>,
+        rest: Rest,
+    },
+    Note(SealedNote),
+    /// Who has made a file request, and with which key.
+    Request(Shown),
+    Not(NotGiven),
+}
+
+fn find(
+    rows: &dyn RegistryRead,
+    checks: &Checks<'_>,
+    who: &Who,
+    account: &AccountId,
+    ask: &SpaceKeyGet,
+    now: LeaderTime,
+) -> Result<Found, StoreError> {
+    Ok(match given(rows, checks, who, account, ask, now)? {
+        Given::Keys(part) => Found::Keys(part),
+        Given::Missing { wraps, rest } => Found::Missing { wraps, rest },
+        Given::Note(note) => Found::Note(note),
+        Given::RequestProof { space, request } => {
+            let shown = of_request(rows, checks, account, &space, &request, now)?;
+            Found::Request(shown)
+        }
+        Given::Not(why) => Found::Not(why),
+    })
+}
+
 /// The sealed keys of somebody.
 ///
 /// "There is no key for you" is said only when this server has read as far as the leader. Example: Anna lets Bob in, and his phone asks another
@@ -281,9 +317,9 @@ pub(super) async fn space_key_get<S: Store>(
     let now = allowed.free().now();
     let has_read_on = allowed.catch_up().await;
     let looked =
-        allowed.look_with(move |rows, checks| given(rows, checks, &who, &account, &ask, now));
+        allowed.look_with(move |rows, checks| find(rows, checks, &who, &account, &ask, now));
     match looked.await? {
-        Given::Keys(Part { keys, rest }) => {
+        Found::Keys(Part { keys, rest }) => {
             if keys.is_empty() {
                 has_read_on?;
             }
@@ -291,22 +327,52 @@ pub(super) async fn space_key_get<S: Store>(
             let answer = SpaceKeyGetAnswer { rest };
             Reply::checked(answer, "sealed keys", &WrappedKeys { keys })
         }
-        Given::Missing { wraps, rest } => {
+        Found::Missing { wraps, rest } => {
             has_read_on?;
             let wraps = List::new(wraps).ok_or(Refused::NotReadable)?;
             let answer = SpaceKeyGetAnswer { rest };
             Reply::checked(answer, "who has no key", &MissingWraps { wraps })
         }
-        Given::Note(note) => {
+        Found::Note(note) => {
             let answer = SpaceKeyGetAnswer { rest: Rest::End };
             Reply::bytes(answer, Bytes::from(note.as_bytes().to_vec()))
         }
-        Given::RequestProof { .. } => Err(Refused::NotBuilt),
-        Given::Not(why) => {
+        Found::Request(shown) => proof_of_a_request(&allowed, shown).await,
+        Found::Not(why) => {
             has_read_on?;
             Err(not_given(why))
         }
     }
+}
+
+/// The entry that made a file request, with everything that a device needs to check it. Whoever only sends files cannot read the list of the space, and
+/// takes the key for his files from here.
+async fn proof_of_a_request<S: Store>(
+    allowed: &Allowed<S, may::Own>,
+    shown: Shown,
+) -> Result<Reply<S>, Refused> {
+    let unsigned = match shown {
+        Shown::Proof(unsigned) => unsigned,
+        Shown::NotHere(why) => {
+            log::error!(target: "azlin::native", "azlin/1: the proof of a file request cannot be made: {why:?}");
+            return Err(Refused::NotReadable);
+        }
+    };
+    let Read::Known(team) = allowed.free().team_head(unsigned.team).await else {
+        // This server is no voter, for example, and another one has the key.
+        return Err(Refused::NotReadable);
+    };
+    let space = match unsigned.space {
+        None => None,
+        Some(head) => match allowed.free().space_head(head).await {
+            Read::Known(head) => Some(head),
+            Read::NotThere | Read::NotKnown(_) => return Err(Refused::NotReadable),
+        },
+    };
+    // A list can have grown since the rows were read. The next question gets a head and entries that fit.
+    let proof = unsigned.signed(team, space).ok_or(Refused::NotReadable)?;
+    let answer = SpaceKeyGetAnswer { rest: Rest::End };
+    Reply::checked(answer, "the proof of a file request", &proof)
 }
 
 const fn not_given(why: NotGiven) -> Refused {

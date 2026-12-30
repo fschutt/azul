@@ -9,13 +9,15 @@
 
 mod common;
 
+use azlin_chain::{SeenHead, StampedBeforeHead};
 use azlin_seams::sim::Rng;
 use azlin_seams::AccountKind;
 use azlin_spaces::{
-    access, apply, capability_hash, replay, verify_entry, Grantee, HistoryMode, Payer, Principal,
-    ReplayRefusal, ReplayStep, SignerFacts, SpaceEntry, SpaceKind, SpaceOp, SpaceRefusal,
-    SpaceRole,
+    access, apply, capability_hash, replay, verify_entry, Grantee, HistoryMode, Payer, Place,
+    Principal, ReplayRefusal, ReplayStep, SignerFacts, SpaceEntry, SpaceKind, SpaceOp,
+    SpaceRefusal, SpaceRole,
 };
+use azlin_teamlog::Heads;
 use common::*;
 
 fn created() -> World {
@@ -429,6 +431,45 @@ fn replay_equals_incremental_state_hash() {
     a.do_by(1, grant_op(m(5), SpaceRole::Viewer));
     b.do_by(2, grant_op(m(5), SpaceRole::Viewer));
     assert_ne!(a.state.state_hash(), b.state.state_hash());
+}
+
+/// The list of last night ended at entry 19. Entry 20 comes today, and a server that somebody has broken into says that
+/// it came an hour before that.
+#[test]
+fn a_head_from_before_refuses_an_older_stamp() {
+    let (w, recorded) = recorded_chain();
+    let last = recorded.last().expect("20 entries");
+    let place_of = |record: &Recorded| Place {
+        seq: record.entry.text.seq,
+        hash: record.entry.hash,
+        restores: record.entry.text.epoch,
+    };
+    let read = |ends_at: &Recorded, later: u64| {
+        let signed = at(last.now.as_secs() + later);
+        let heads = Heads {
+            seen: Some(SeenHead {
+                place: place_of(ends_at),
+                signed,
+            }),
+            now: signed,
+        };
+        let steps = steps_of(&w, &recorded);
+        let read = replay(space(1), account(1), steps, &w.account, heads);
+        read.map(|state| state.state_hash())
+    };
+    let too_old = ReplayRefusal::Refused {
+        at: seq(20),
+        why: SpaceRefusal::StampedBeforeHead(StampedBeforeHead {
+            stamp: last.now,
+            head: at(last.now.as_secs() + 3_600),
+        }),
+    };
+    let before = &recorded[18];
+    assert_eq!(read(before, 3_600), Err(too_old));
+    // The clock of a new leader can be a minute behind the one of the old leader.
+    assert_eq!(read(before, 60), Ok(w.state.state_hash()));
+    // The head of last night can have the entry, and then its time says nothing against it.
+    assert_eq!(read(last, 3_600), Ok(w.state.state_hash()));
 }
 
 #[test]

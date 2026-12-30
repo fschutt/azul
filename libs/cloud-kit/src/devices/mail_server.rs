@@ -23,26 +23,19 @@ use azlin_client::{
     enroll::{take_app_out, NewApp, NoKeys},
     Anchors, NotDone,
 };
-use azlin_keys::strong::{request::wrap_request_key, Signer};
 use azlin_regbase::{new_key_suite, DocumentKey, RequestId, SealPublic, SignerPublic};
 use azlin_requests::key::request_key;
-use azlin_seams::{
-    AccountId, ByteCount, Entropy, Epoch, KeyId, MemberId, MemberKind, OsEntropy, SpaceId,
-};
+use azlin_seams::{AccountId, ByteCount, MemberId, MemberKind, OsEntropy, SpaceId};
 use azlin_spaces::{
     FileRequest, Grant, GrantRole, GrantTo, Grantee, Payer, RequestRow, SpaceOp, SpaceState,
 };
 use azlin_teamlog::{MemberState, TeamState};
-use azlin_wire::{
-    values::Envelope,
-    verbs::{GrantRevoke, GrantSet, KeyOf, RequestCreate, WrapKind, WrappedKey},
-};
-use azul_crypto::{kem::KemPublic, policy::Policy};
+use azlin_wire::verbs::{GrantRevoke, GrantSet, RequestCreate};
 
 use super::{
     change::Sends,
     fault::Fault,
-    space_change::{too_long, Behind, NotChanged, SpaceOrder},
+    space_change::{NotChanged, SpaceOrder},
     this_device::{HowNew, ThisDevice},
 };
 
@@ -115,12 +108,12 @@ impl ThisDevice {
         self.changes(Sends::New, |inside, _team| {
             Ok(app.let_in(inside, &mut OsEntropy)?)
         })?;
-        let (member, to) = (app.member(), app.public()?.kem);
+        let member = app.member();
         self.changes_space(space, GrantSet { space }, |behind| {
-            if grant_of(behind.list.state(), &member).is_some() {
-                return Ok(None);
-            }
-            may_send(behind, &request, (member, &to), &mut OsEntropy).map(Some)
+            Ok(match grant_of(behind.list.state(), &member) {
+                Some(_) => None,
+                None => Some(may_send(request.request, member)),
+            })
         })?;
         let old_key_counts = self.older_out(space, request.request, member).err();
         Ok(MailServer {
@@ -236,46 +229,17 @@ fn mailbox(
     }
 }
 
-/// The right of an app to send files to a request, with the public key of the request sealed to the app. The servers want this envelope from
-/// everybody who gives such a right. The mail server does not open it: it gets the public key from this computer.
-fn may_send(
-    behind: &Behind<'_>,
-    request: &FileRequest,
-    (app, to): (MemberId, &KemPublic),
-    ent: &mut dyn Entropy,
-) -> Result<SpaceOrder, NotChanged> {
-    let key = KemPublic {
-        suite: request.key.suite(),
-        bytes: request.key.keys().to_vec(),
-    };
-    let policy = Policy::strongest().at(behind.now.as_secs());
-    let (device, keys) = (behind.me.id(), behind.me.strong()?);
-    let signer = Signer {
-        device: &device,
-        keys: &keys,
-    };
-    let sealed = wrap_request_key(&policy, &request.request, &key, to, &signer, ent)
-        .map_err(NoKeys::from)?;
-    Ok(SpaceOrder {
+/// The right of an app to send files to a request. It brings no key: the mail server gets the public key of the request from this computer.
+const fn may_send(request: RequestId, app: MemberId) -> SpaceOrder {
+    SpaceOrder {
         op: SpaceOp::Grant {
             to: GrantTo::Member(app),
-            role: GrantRole::Uploader {
-                request: request.request,
-            },
+            role: GrantRole::Uploader { request },
             cap_bytes: None,
             payer: Payer::Owner,
         },
-        keys: vec![WrappedKey {
-            kind: WrapKind::RequestAddress,
-            // A request keeps its key, so there is only this number.
-            epoch: Epoch::FIRST,
-            recipient: KeyId::of_kem(to),
-            of: KeyOf::Space {
-                space: behind.list.space(),
-            },
-            envelope: Envelope::new(sealed.to_bytes()).ok_or_else(too_long)?,
-        }],
-    })
+        keys: Vec::new(),
+    }
 }
 
 /// The other apps that may send files to this request.

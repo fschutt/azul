@@ -170,7 +170,7 @@ pub fn share_with<D: Drive>(
             let folder = last_part(path);
             for (inside, entry) in drive.all_entries(path)? {
                 // What a sync keeps in the folder says which files were deleted there, and by which device.
-                if entry.object.is_some() && !Protected::in_bookkeeping(&inside[path.len()..]) {
+                if entry.is_file() && !Protected::in_bookkeeping(&inside[path.len()..]) {
                     files.push((inside.clone(), format!("{folder}/{}", &inside[path.len()..])));
                 }
             }
@@ -192,7 +192,7 @@ pub fn share_with<D: Drive>(
         let shared = drive.share_file(&path, &key)?;
         // Looked at afterwards, and it must be the same file: else its size and hash are those of another one.
         let now = drive.entry(&path)?;
-        let Some(object) = now.object.filter(|object| object.id == shared.object) else {
+        let Some(object) = now.object().filter(|object| object.id == shared.object) else {
             return Err(DriveError::Conflict { key: path });
         };
         let url = match (presign, left()) {

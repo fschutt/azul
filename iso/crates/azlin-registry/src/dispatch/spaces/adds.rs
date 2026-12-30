@@ -41,9 +41,7 @@ use azlin_wire::verbs::{
     CalledDamaged, KeyOf, NewWraps, WrapAdded, WrapKind, WrapPlace, WrappedKey, WrapsAdded,
 };
 
-use super::fetch::{
-    each_key_from, lies_there, may_fetch, should_have, wrap_at, Lies, MayFetch, Reader,
-};
+use super::fetch::{each_key_from, may_fetch, wrap_at, MayFetch, Reader};
 use super::keys::{last_public_key, seals_to, KeyRefused};
 use super::sealed::Inside;
 use super::take::{broken, failed, Stop};
@@ -56,7 +54,7 @@ use crate::dispatch::Entry;
 use crate::error::StoreError;
 use crate::space_rows::{KeyFor, KeyRow, SpaceFact, SpaceRowOf};
 use crate::store::{Change, RegistryRead};
-use crate::team_rows::{TeamFact, TeamRowOf};
+use crate::team_rows::{TeamFact, TeamKey, TeamRowOf};
 
 /// Sealed keys that a device brings for others.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -135,11 +133,7 @@ pub(super) fn add(
             KeyOf::Member { .. } | KeyOf::Group { .. } | KeyOf::Names => {
                 let added = later::one(view, &team, &account, &new.device, key, now);
                 let (outcome, row) = added.map_err(failed)?;
-                let row = row.map(|key| TeamRowOf {
-                    account,
-                    fact: TeamFact::Key(key),
-                });
-                changes.extend(row.map(Change::PutTeamRow));
+                changes.extend(row.map(|key| of_the_team(account, key)));
                 outcome
             }
         };
@@ -157,8 +151,12 @@ pub(super) fn add(
                 changes.extend(rows.into_iter().map(|row| put(space, row)));
                 said
             }
-            // The rows of the team have no place for it yet, so nobody hears that it was written down.
-            KeyOf::Member { .. } | KeyOf::Group { .. } | KeyOf::Names => CalledDamaged::NotYours,
+            KeyOf::Member { .. } | KeyOf::Group { .. } | KeyOf::Names => {
+                let said = later::damaged(view, &team, &account, &new.device, at, now);
+                let (said, row) = said.map_err(failed)?;
+                changes.extend(row.map(|key| of_the_team(account, key)));
+                said
+            }
         });
     }
     let too_many = || broken("an_answer_with_too_many_outcomes");
@@ -171,6 +169,12 @@ pub(super) fn add(
         effects: Vec::new(),
         reply: SpacesReply::Keys(WrapsAdded { outcomes, damaged }),
     })
+}
+
+/// The row of a key of a person, a group or the names.
+fn of_the_team(account: AccountId, key: TeamKey) -> Change {
+    let fact = TeamFact::Key(key);
+    Change::PutTeamRow(TeamRowOf { account, fact })
 }
 
 /// What all keys of one message are compared with.
@@ -190,7 +194,7 @@ struct OneSpace {
     /// What whoever brings the keys may have themselves.
     brings: MayFetch,
     /// Who should have a key at which place.
-    should: BTreeMap<WrapPlace, Vec<(Grantee, Inside)>>,
+    should: BTreeMap<WrapPlace, Vec<Grantee>>,
     /// The same for the last key of somebody who has to make a new one first.
     due: BTreeSet<WrapPlace>,
     /// The older keys that came with this message, sealed to the newest one.
@@ -215,7 +219,7 @@ impl<R: RegistryRead> Spaces<'_, R> {
 }
 
 impl<R: RegistryRead> Looks<'_, R> {
-    /// `None`: there is no such space in this account, or whoever brings the keys has no right in it.
+    /// `None`: there is no such space in this account, or whoever brings the keys may not have the key of it.
     fn space(&self, space: &SpaceId) -> Result<Option<OneSpace>, StoreError> {
         let spaces = self.entry.checks.spaces;
         let list = list_now(self.view, spaces, &self.new.account, space)?;
@@ -231,20 +235,21 @@ impl<R: RegistryRead> Looks<'_, R> {
             };
             may_fetch(&by, &list, self.team, self.now).ok()
         });
+        let brings = brings.filter(MayFetch::has_the_key);
         let (Some(brings), Some(newest)) = (brings, list.key_epoch()) else {
             return Ok(None);
         };
-        let mut should: BTreeMap<WrapPlace, Vec<(Grantee, Inside)>> = BTreeMap::new();
+        let mut should: BTreeMap<WrapPlace, Vec<Grantee>> = BTreeMap::new();
         let mut due = BTreeSet::new();
-        for grant in list.active_grants() {
-            let inside = should_have(grant, newest);
+        let inside = Inside::Key(newest);
+        for grant in list.active_grants().filter(|grant| grant.reads()) {
             let Some(whom) = seals_to(&grant.grantee) else {
                 continue;
             };
             match self.keys.of(whom) {
                 NewestKey::Good { id } => {
-                    let there = should.entry(inside.place(id)).or_default();
-                    there.push((grant.grantee, inside));
+                    let whose = should.entry(inside.place(id)).or_default();
+                    whose.push(grant.grantee);
                 }
                 NewestKey::Due => {
                     let old = last_public_key(self.team, whom);
@@ -270,10 +275,6 @@ impl<R: RegistryRead> Looks<'_, R> {
         key: &WrappedKey,
     ) -> Result<(WrapAdded, Vec<KeyRow>), StoreError> {
         let no = |why| Ok((why, Vec::new()));
-        // Whoever only sends files to a request has its address and no key.
-        if !of.brings.has_the_key() {
-            return no(WrapAdded::NoClaim);
-        }
         let whose = match of.whose(key) {
             Ok(whose) => whose,
             Err(why) => return no(why),
@@ -284,17 +285,16 @@ impl<R: RegistryRead> Looks<'_, R> {
                 return no(WrapAdded::Unsound { why });
             }
             let called = match to {
-                KeyFor::Somebody(whom) => {
-                    match lies_there(self.view, &of.list, whom, inside, key.recipient)? {
-                        Lies::Nowhere => Called::Never,
-                        Lies::Here(called) => {
-                            match called.room_for(self.new.device, of.whose_wrap(&whom)) {
-                                Room::Open(called) => called,
-                                Room::Taken => continue,
-                            }
+                KeyFor::Somebody(whom) => match wrap_at(self.view, &of.list, whom, key.place())? {
+                    None => Called::Never,
+                    Some(lies) => {
+                        let whose = of.whose_wrap(&whom);
+                        match lies.called.room_for(self.new.device, whose) {
+                            Room::Open(called) => called,
+                            Room::Taken => continue,
                         }
                     }
-                }
+                },
                 KeyFor::LaterKey => {
                     if of.linked.contains(&key.epoch) || self.is_linked(of, key.epoch)? {
                         continue;
@@ -399,14 +399,12 @@ impl OneSpace {
     fn whose(&self, key: &WrappedKey) -> Result<Vec<(KeyFor, Inside)>, WrapAdded> {
         match key.kind {
             WrapKind::SpaceKey if key.epoch != self.newest => Err(WrapAdded::NotNewest),
-            // The key of a file request has always the first number.
-            WrapKind::RequestAddress if key.epoch != Epoch::FIRST => Err(WrapAdded::NotNewest),
-            WrapKind::SpaceKey | WrapKind::RequestAddress => {
+            WrapKind::SpaceKey => {
                 let place = key.place();
                 match self.should.get(&place) {
                     Some(whose) => Ok(whose
                         .iter()
-                        .map(|(to, inside)| (KeyFor::Somebody(*to), *inside))
+                        .map(|to| (KeyFor::Somebody(*to), Inside::Key(self.newest)))
                         .collect()),
                     None if self.due.contains(&place) => Err(WrapAdded::KeyDue),
                     None => Err(WrapAdded::NoClaim),
