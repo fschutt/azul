@@ -1371,6 +1371,19 @@ impl Bed {
         (name, got.done())
     }
 
+    /// Deletes an object of Alice as the leader does it. Nobody looks at locks or at the head here.
+    pub(crate) fn hide(&self, name: &ObjectName) {
+        let place = Place::object(&ALICE, &HERS, name);
+        let delete = RaftRequest::Delete {
+            bucket: place.bucket().as_str().to_string(),
+            key: place.key().to_string(),
+            at: NOW as i64,
+            if_match: None,
+        };
+        let said = self.desk.group.apply(&delete);
+        assert!(matches!(said, RaftResponse::Deleted { .. }), "{said:?}");
+    }
+
     /// Reads an object of Alice from its beginning to its end.
     pub(crate) async fn read(&self, guest: &Guest, name: &ObjectName) -> Got {
         self.ask(guest, get(name, 0, HowMuch::ToTheEnd), b"").await

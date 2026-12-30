@@ -35,19 +35,6 @@ fn did(again: Again, outcomes: &[Deleted]) -> SyncReply {
     })
 }
 
-/// Deletes an object of Alice as the leader does it. Nobody looks at locks or at the head here.
-fn hide(bed: &Bed, name: &ObjectName) {
-    let place = Place::object(&ALICE, &HERS, name);
-    let delete = RaftRequest::Delete {
-        bucket: place.bucket().as_str().to_string(),
-        key: place.key().to_string(),
-        at: NOW as i64,
-        if_match: None,
-    };
-    let said = bed.desk.group.apply(&delete);
-    assert!(matches!(said, RaftResponse::Deleted { .. }), "{said:?}");
-}
-
 async fn list(
     bed: &Bed,
     guest: &Guest,
@@ -365,7 +352,7 @@ async fn deleted_objects_have_a_list_of_their_own() {
     let alice = bed.alice().await;
     let (stays, _) = bed.store(&alice, HERS, &pack(500)).await;
     let (goes, _) = bed.store(&alice, HERS, &pack(500)).await;
-    hide(&bed, &goes);
+    bed.hide(&goes);
     for (which, wanted) in [(WhichObjects::There, stays), (WhichObjects::Hidden, goes)] {
         let ask = ObjectList {
             space: HERS,
