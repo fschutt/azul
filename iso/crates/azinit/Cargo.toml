@@ -52,8 +52,8 @@ noq = { workspace = true }
 azlin-wire = { workspace = true }
 # The accounts, devices and sessions of the metadata group.
 azlin-registry = { workspace = true }
-# the leader draws the numbers of a credential
-azlin-keys = { workspace = true }
+# the leader draws the numbers of a credential, with random numbers of the system
+azlin-keys = { workspace = true, features = ["os-rng"] }
 azlin-teamlog = { workspace = true }
 # The queue of the metadata group's leader, and what keeps one entry from stopping the group.
 azlin-metabatch = { workspace = true }

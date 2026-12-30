@@ -7908,6 +7908,12 @@ async fn run(
             }
         }
         Cmd::Kit {
+            cmd: kit::command::KitCmd::Make { args },
+        } => {
+            let e = env_of(&cfg, &env)?;
+            kit::command::make_sheet(&cfg, &e, args).await?;
+        }
+        Cmd::Kit {
             cmd: kit::command::KitCmd::Check,
         } => {
             let e = env_of(&cfg, &env)?;
