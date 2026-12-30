@@ -212,13 +212,12 @@ fn a_new_list_is_newer_than_every_other_and_sealed_to_its_server() {
         let tokens = [tokens_for(1, "for one"), tokens_for(2, "for two")];
         let new = sign(&ctl, &map, &trust(), &key, &tokens).await;
         let new = new.expect("two lists");
-        let numbers: Vec<u64> = new.iter().map(|list| list.number).collect();
-        assert_eq!(numbers, [7, 1]);
-        hand_out(&ctl, &new).await.expect("handed out");
+        let numbers: Vec<u64> = new.lists.iter().map(|list| list.number).collect();
+        assert_eq!((numbers, new.without.len()), (vec![7, 1], 0));
+        assert_eq!(hand_out(&ctl, &new).await.expect("handed out"), 0);
 
-        let there = newest(&ctl, &trust(), &[1, 2], |_| true)
-            .await
-            .expect("a read");
+        let there = newest(&ctl, &trust(), &[1, 2], |_| true).await;
+        let there = there.expect("a read").lists;
         let opened = |list: ServerId, by: u64| {
             let me = key_of(by).box_key();
             there[&list].open(list, |bound, envelope| me.open_strong(bound, envelope))
@@ -234,8 +233,127 @@ fn a_new_list_is_newer_than_every_other_and_sealed_to_its_server() {
         );
 
         let again = sign(&ctl, &map, &trust(), &key, &tokens).await;
-        let again = again.expect("two more");
+        let again = again.expect("two more").lists;
         assert_eq!((again[0].number, again[1].number), (8, 2));
+    });
+}
+
+/// RED when server 1, which somebody took over, keeps the operator from giving server 2 a new token: that is the day on which he needs it.
+#[test]
+fn a_server_that_can_get_no_list_does_not_hold_up_the_others() {
+    let dir = tempfile::tempdir().expect("a folder");
+    with_two_servers(dir.path(), |ctl| async move {
+        strong_rows(&ctl).await;
+        reports(&ctl, 1, |facts| {
+            facts.databases = HeldList::Uses { number: u64::MAX };
+        })
+        .await;
+        let (map, key) = (map_with(&[1, 2]), fixture::map_key(0));
+        // server 3 has no row in the database
+        let tokens = [1, 2, 3].map(|id| tokens_for(id, "a token"));
+        let new = sign(&ctl, &map, &trust(), &key, &tokens).await;
+        let new = new.expect("server 2 gets a list");
+        let of: Vec<_> = new.lists.iter().map(|l| (l.server, l.number)).collect();
+        assert_eq!(of, [(2, 1)]);
+        let without: Vec<ServerId> = new.without.iter().map(|w| w.server).collect();
+        assert_eq!(without, [1, 3]);
+        let line = new.without[0].to_string();
+        assert!(line.contains("n1") && line.contains("highest"), "{line}");
+
+        hand_out(&ctl, &new).await.expect("handed out");
+        let there = newest(&ctl, &trust(), &[1, 2, 3], |_| true).await;
+        let there: Vec<ServerId> = there.expect("a read").lists.into_keys().collect();
+        assert_eq!(there, [2]);
+    });
+}
+
+/// A server reads its newest rows and no more. RED when somebody writes enough rows above the operator's list and the servers stay without
+/// a new one, or when the operator does not hear of it.
+#[test]
+fn rows_of_somebody_else_do_not_hide_a_list() {
+    let dir = tempfile::tempdir().expect("a folder");
+    with_two_servers(dir.path(), |ctl| async move {
+        strong_rows(&ctl).await;
+        let key = fixture::map_key(0);
+        let other = fixture::map_key_of(&fixture::root_of(9), 0, 9);
+        let list = |number, by: &MapKey| {
+            let list = fixture::databases_at(2, number, by, |_| url_of(Db::Ctl));
+            put(2, number, &list).expect("a row")
+        };
+        let mut rows = vec![list(3, &key)];
+        rows.extend((10..30).map(|number| list(number, &other)));
+        // a text sorts above every number
+        let strange = "insert into database_lists (server, number, key_gen, sig, body, made_at) values (2, ?, 0, 's', 'b', 1)";
+        for number in ["high", "higher"] {
+            rows.push(Stmt::new(strange, args![number]));
+        }
+        ctl.client.transaction(&rows).await.expect("the rows");
+
+        let there = newest(&ctl, &trust(), &[1, 2], |_| true).await;
+        let there = there.expect("a read");
+        assert_eq!(there.lists[&2].number(), 3);
+        assert!(there.none_counts.is_empty(), "server 1 has no row at all");
+        let map = map_with(&[1, 2]);
+        let new = sign(&ctl, &map, &trust(), &key, &[tokens_for(2, "new")]).await;
+        let new = new.expect("a list");
+        assert_eq!(new.lists[0].number, 4);
+        assert_eq!(hand_out(&ctl, &new).await.expect("handed out"), 22);
+        let sql = "select number from database_lists where server = 2 order by number desc";
+        let left = ctl.client.query(sql, vec![]).await.expect("a read");
+        let left: Vec<i64> = left.iter().map(|r| r.int("number").expect("one")).collect();
+        assert_eq!(left, [4, 3]);
+    });
+}
+
+/// RED when the map key is replaced, no list of a server counts any more, and no sentence says so.
+#[test]
+fn a_server_whose_lists_all_count_for_nobody_is_named() {
+    let dir = tempfile::tempdir().expect("a folder");
+    with_two_servers(dir.path(), |ctl| async move {
+        let other = fixture::map_key_of(&fixture::root_of(9), 0, 9);
+        for number in 1..=8 {
+            let his = fixture::databases_at(2, number, &other, |_| url_of(Db::Ctl));
+            let his = put(2, number, &his).expect("a row");
+            ctl.client.transaction(&[his]).await.expect("the row");
+        }
+        let there = newest(&ctl, &trust(), &[1, 2], |_| true).await;
+        let there = there.expect("a read");
+        assert_eq!(there.none_counts, BTreeSet::from([2]));
+
+        let keys = [fixture::map_key(0), fixture::map_key(1)];
+        let rows = keys
+            .each_ref()
+            .map(|key| fixture::vouched(key, T0 + i64::from(key.gen)));
+        let both = key_trust(Some(&fixture::issuer()), &[], &rows);
+        let own = addresses(&url_of(Db::Ctl), &Moved::default());
+        let again = sign_lists_again(&ctl, &both, &keys[1], &own, &[1, 2]).await;
+        let again = again.expect("no error");
+        assert_eq!((again.lists, again.left.len()), (0, 1), "{again:?}");
+        assert!(again.left[0].contains("--server 2"), "{again:?}");
+    });
+}
+
+/// RED when an azctl that has not heard of the move signs the next list: it leads the server back to the old address, where the tables are
+/// gone.
+#[test]
+fn no_list_leads_a_server_back_to_the_old_address() {
+    let dir = tempfile::tempdir().expect("a folder");
+    with_two_servers(dir.path(), |ctl| async move {
+        strong_rows(&ctl).await;
+        let key = fixture::map_key(0);
+        let at_ctl = ctl.url.clone();
+        let after_the_move = fixture::databases_at(1, 5, &key, |db| match db {
+            Database::Rel => url_of(Db::Rel),
+            _ => at_ctl.clone(),
+        });
+        let row = put(1, 5, &after_the_move).expect("a row");
+        ctl.client.transaction(&[row]).await.expect("the row");
+        let map = map_with(&[1, 2]);
+        let tokens = [tokens_for(1, "new"), tokens_for(2, "new")];
+        let e = sign(&ctl, &map, &trust(), &key, &tokens).await;
+        let e = e.expect_err("rel lies elsewhere").to_string();
+        assert!(e.contains("azctl db move rel"), "{e}");
+        assert!(e.contains(&url_of(Db::Rel)), "{e}");
     });
 }
 
@@ -269,9 +387,8 @@ fn a_new_map_key_signs_no_list_that_leads_to_somebody_elses_database() {
         let again = again.expect("signed again");
         assert_eq!(again.lists, 1);
         assert!(again.left[0].contains("list 4 of server 2"), "{again:?}");
-        let there = newest(&ctl, &both, &[1, 2], |_| true)
-            .await
-            .expect("a read");
+        let there = newest(&ctl, &both, &[1, 2], |_| true).await;
+        let there = there.expect("a read").lists;
         let one = there[&1].signed();
         assert_eq!((there[&1].number(), one.key_gen), (3, 1));
         assert_eq!(one.body, ours.body, "no server has to try anything");
@@ -290,7 +407,7 @@ fn a_new_map_key_signs_no_list_that_leads_to_somebody_elses_database() {
         let again = sign_lists_again(&ctl, &all, &third, &own, &[1]).await;
         assert_eq!(again.expect("signed again").lists, 1);
         let there = newest(&ctl, &all, &[1], |gen| gen == 2).await;
-        assert_eq!(there.expect("a read")[&1].number(), 3);
+        assert_eq!(there.expect("a read").lists[&1].number(), 3);
     });
 }
 
@@ -303,5 +420,10 @@ fn no_list_follows_the_highest_number() {
     assert_eq!(next_number(None, Some(&uses(u64::MAX))), None);
     let most = u64::try_from(i64::MAX).expect("a number");
     assert_eq!(next_number(None, Some(&uses(most))), None);
-    assert_eq!(next_number(None, Some(&uses(most - 1))), Some(most));
+    assert_eq!(
+        next_number(None, Some(&uses(most - 1))),
+        None,
+        "no read finds it"
+    );
+    assert_eq!(next_number(None, Some(&uses(most - 2))), Some(most - 1));
 }
