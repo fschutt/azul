@@ -212,3 +212,20 @@ pub fn is_windows_device_name(stem: &str) -> bool {
         })
     })
 }
+
+/// Whether some disk reads `name` as the hidden folder `.` and `word`, for example `.git`. The rules are those of git itself (`is_hfs_dotgit`,
+/// `is_ntfs_dotgit`): upper and lower case, code points that a Mac does not see, a stream of Windows behind a colon, dots and spaces at the end,
+/// and the short name `GIT~1`.
+///
+/// `word` is in lower case and has at most six letters: a short name of Windows keeps no more of it.
+#[must_use]
+pub(crate) fn reads_as(name: &str, word: &str) -> bool {
+    let unseen = |c: char| matches!(u32::from(c), 0x200c..=0x200f | 0x202a..=0x202e | 0x206a..=0x206f | 0xfeff);
+    let seen: String = name.chars().take_while(|c| *c != ':').filter(|c| !unseen(*c)).collect();
+    let seen = seen.trim_end_matches(['.', ' ']).to_lowercase();
+    let short = |rest: &str| {
+        rest.strip_prefix('~')
+            .is_some_and(|number| !number.is_empty() && number.bytes().all(|b| b.is_ascii_digit()))
+    };
+    seen.strip_prefix('.') == Some(word) || seen.strip_prefix(word).is_some_and(short)
+}

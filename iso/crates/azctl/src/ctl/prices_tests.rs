@@ -25,7 +25,7 @@ fn decided(version: u64, from: i64) -> Ladder {
 fn book(ladders: &[Ladder]) -> Book {
     let key = fixture::map_key(0);
     let trust = azlin_proto::placement::sign::key_trust(
-        Some(&key.root()),
+        Some(&key.issuer()),
         &[],
         &[fixture::vouched(&key, 0)],
     );

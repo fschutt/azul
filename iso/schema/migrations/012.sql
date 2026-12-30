@@ -1,0 +1,3 @@
+-- 012: what the root key says about a map key, and the hash of the map that a server holds, schema version 12: nothing for this step to run beyond the schema
+-- files' additive apply. map_keys.cluster, .uses, .lowest and node_status.map_hash come from `MIGRATIONS` and from the additive apply over control.sql. A row
+-- of map_keys from before counts for nobody, because the root's word for it names no cluster: `azctl map key rotate` makes the next key.

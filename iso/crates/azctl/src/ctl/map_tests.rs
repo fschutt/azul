@@ -1204,11 +1204,14 @@ fn k3_5_a_rotation_cut_off_after_its_publish_keeps_the_published_key_and_finishe
         assert!(made && g0.gen == 0);
         // the new key cannot be kept: nothing is published, the current key stays g0
         *store.refuse.lock().unwrap() = Some(super::config::secret_name("trial", "map-key-g1"));
-        assert!(
-            map::key_rotate_with(&ctl, "trial", map::Root::Open(&fixture::root()))
-                .await
-                .is_err()
-        );
+        assert!(map::key_rotate_with(
+            &ctl,
+            "trial",
+            map::Root::Open(&fixture::root()),
+            map::OldKey::SignsOneMoreDay
+        )
+        .await
+        .is_err());
         let rows = map::key_rows(&ctl).await.unwrap();
         assert!(
             rows.iter().all(|r| r.gen == 0),
@@ -1217,11 +1220,14 @@ fn k3_5_a_rotation_cut_off_after_its_publish_keeps_the_published_key_and_finishe
         assert_eq!(map::map_key("trial").map(|k| k.gen), Some(0));
         // kept, published, then the current key's write fails
         *store.refuse.lock().unwrap() = Some(super::config::secret_name("trial", "map-key"));
-        assert!(
-            map::key_rotate_with(&ctl, "trial", map::Root::Open(&fixture::root()))
-                .await
-                .is_err()
-        );
+        assert!(map::key_rotate_with(
+            &ctl,
+            "trial",
+            map::Root::Open(&fixture::root()),
+            map::OldKey::SignsOneMoreDay
+        )
+        .await
+        .is_err());
         // the fault fired after the publish: generation 1 is published, the current key is g0
         let rows = map::key_rows(&ctl).await.unwrap();
         let g1 = rows
@@ -1244,9 +1250,14 @@ fn k3_5_a_rotation_cut_off_after_its_publish_keeps_the_published_key_and_finishe
         );
         // the keychain back: the re-run finishes the rotation with that key
         *store.refuse.lock().unwrap() = None;
-        let k = map::key_rotate_with(&ctl, "trial", map::Root::Open(&fixture::root()))
-            .await
-            .unwrap();
+        let k = map::key_rotate_with(
+            &ctl,
+            "trial",
+            map::Root::Open(&fixture::root()),
+            map::OldKey::SignsOneMoreDay,
+        )
+        .await
+        .unwrap();
         assert_eq!((k.gen, k.public().to_string()), (1, g1.pubkey.clone()));
         assert_eq!(map::map_key("trial").map(|k| k.gen), Some(1));
         assert_eq!(map::key_rows(&ctl).await.unwrap().len(), 2);
@@ -1288,11 +1299,14 @@ fn a_rerun_without_the_published_generations_key_is_refused_and_changes_nothing(
             .unwrap();
         // cut off after the publish: generation 1's row is in, the current key is still g0
         *store.refuse.lock().unwrap() = Some(super::config::secret_name("trial", "map-key"));
-        assert!(
-            map::key_rotate_with(&ctl, "trial", map::Root::Open(&fixture::root()))
-                .await
-                .is_err()
-        );
+        assert!(map::key_rotate_with(
+            &ctl,
+            "trial",
+            map::Root::Open(&fixture::root()),
+            map::OldKey::SignsOneMoreDay
+        )
+        .await
+        .is_err());
         *store.refuse.lock().unwrap() = None;
         let rows = || async { map::key_rows(&ctl).await.unwrap().len() };
         assert_eq!(rows().await, 2, "generation 1 published");
@@ -1308,8 +1322,13 @@ fn a_rerun_without_the_published_generations_key_is_refused_and_changes_nothing(
                 None => drop(store.items.lock().unwrap().remove(&kept)),
                 Some(k) => drop(store.items.lock().unwrap().insert(kept.clone(), k.clone())),
             }
-            let refused =
-                map::key_rotate_with(&ctl, "trial", map::Root::Open(&fixture::root())).await;
+            let refused = map::key_rotate_with(
+                &ctl,
+                "trial",
+                map::Root::Open(&fixture::root()),
+                map::OldKey::SignsOneMoreDay,
+            )
+            .await;
             let why = refused.err().map(|e| format!("{e:#}")).unwrap_or_default();
             assert!(why.contains("does not hold its key"), "{held:?}: {why}");
             assert_eq!(
@@ -1365,7 +1384,16 @@ where
 async fn rotate(ctl: &super::control::Ctl) -> anyhow::Result<super::out::Action> {
     let root = fixture::root();
     let ask = map::NotSignedHere::Ask;
-    map::rotate(ctl, "trial", map::Root::Open(&root), ask, true, false).await
+    map::rotate(
+        ctl,
+        "trial",
+        map::Root::Open(&root),
+        map::OldKey::SignsOneMoreDay,
+        ask,
+        true,
+        false,
+    )
+    .await
 }
 
 /// `map show` says what the draft on this computer changes, in the words of `map plan`: here one server is
@@ -2058,9 +2086,14 @@ fn a_changed_row_in_the_table_keeps_no_older_map_key_good() {
     let dir = tempfile::tempdir().unwrap();
     with_a_published_epoch(dir.path(), |ctl, _| async move {
         let root = fixture::root();
-        map::key_rotate_with(&ctl, "trial", map::Root::Open(&root))
-            .await
-            .unwrap();
+        map::key_rotate_with(
+            &ctl,
+            "trial",
+            map::Root::Open(&root),
+            map::OldKey::SignsOneMoreDay,
+        )
+        .await
+        .unwrap();
         let ends = || async { map::own_trust(&ctl, "trial").await.unwrap().retires_at(0) };
         let end = ends().await.expect("a newer key is there");
         for sql in [
@@ -2074,8 +2107,16 @@ fn a_changed_row_in_the_table_keeps_no_older_map_key_good() {
         let row = fixture::vouched_by(&his, &fixture::map_key_of(&his, 2, 1), 0);
         ctl.client
             .execute(
-                "insert into map_keys (gen, pubkey, vouch, activated_at, created_at) values (?, ?, ?, ?, 0)",
-                azlin_proto::args![row.gen, row.pubkey.as_str(), row.vouch.as_str(), row.activated_at],
+                "insert into map_keys (gen, cluster, uses, lowest, pubkey, vouch, activated_at, created_at) values (?, ?, ?, ?, ?, ?, ?, 0)",
+                azlin_proto::args![
+                row.gen,
+                row.cluster.as_str(),
+                row.uses.as_str(),
+                row.lowest,
+                row.pubkey.as_str(),
+                row.vouch.as_str(),
+                row.activated_at
+            ],
             )
             .await
             .unwrap();

@@ -9,12 +9,12 @@
 //! types, so the tests read them. A local environment's map is edited the same way; there Add a
 //! server and Add a disk start them in the environment itself.
 
-use azul::{prelude::*, widgets::Popover};
 use azctl::api::{
     Capacity, Change, DcTile, DiskState, DiskTile, Edit, EditError, EditorDoc, KeyState, KeyUse,
     MapField, MapPart, Mark, MoveState, Preview, Problem, RebalanceDoc, RebalanceView, RuleChoice,
     RuleOption, ServerTile, Shape, StepLine, Survives, TestGap, Tracker, TrustedFor, UnreadMap,
 };
+use azul::{prelude::*, widgets::Popover};
 use serde_json::Value;
 
 use crate::forms::Field;
@@ -55,7 +55,10 @@ pub enum MapBody {
 /// The commands whose documents [`read_body`] reads (the E2E's fake answers them as JSON).
 #[must_use]
 pub fn handles(command: &str) -> bool {
-    matches!(command, "map editor" | "map edit" | "map preview" | "map key")
+    matches!(
+        command,
+        "map editor" | "map edit" | "map preview" | "map key"
+    )
 }
 
 /// A document of one of [`handles`]' commands.
@@ -139,19 +142,34 @@ pub enum MapAct {
     Apply,
     /// Add a server to this datacenter: the Add-server steps, or in the local environment one
     /// more server there.
-    AddServer { dc: String },
+    AddServer {
+        dc: String,
+    },
     /// One more disk for this server of the local environment.
-    AddDisk { server: String },
+    AddDisk {
+        server: String,
+    },
     /// Look at this computer's cluster-map key, or make one.
-    Key { create: bool },
+    Key {
+        create: bool,
+    },
 }
 
 /// A typed call into `key`'s slot as a fetch of the Servers page (its answer replaces the
 /// slot's document); the job's id.
-fn run(app: &RefAny, s: &mut AzCtl, info: &mut CallbackInfo, key: &str, call: Call, long: bool) -> Option<u64> {
+fn run(
+    app: &RefAny,
+    s: &mut AzCtl,
+    info: &mut CallbackInfo,
+    key: &str,
+    call: Call,
+    long: bool,
+) -> Option<u64> {
     let args = call.args();
     let spec = crate::JobSpec {
-        purpose: crate::Purpose::Fetch { key: key.to_string() },
+        purpose: crate::Purpose::Fetch {
+            key: key.to_string(),
+        },
         args: args.clone(),
         page: Page::Servers,
         label: args.join(" "),
@@ -258,7 +276,12 @@ pub(crate) fn act(app: &RefAny, s: &mut AzCtl, info: &mut CallbackInfo, a: MapAc
             } else {
                 // the Add-server steps register it, with this datacenter filled in
                 s.forms.set(Field::SrvDc, &dc);
-                crate::act_on(app, s, info, Act::Section(Page::Servers, place::SERVERS_ADD));
+                crate::act_on(
+                    app,
+                    s,
+                    info,
+                    Act::Section(Page::Servers, place::SERVERS_ADD),
+                );
             }
         }
         MapAct::AddDisk { server } => {
@@ -371,13 +394,23 @@ pub(crate) fn poll(app: &RefAny, s: &mut AzCtl, info: &mut CallbackInfo) {
     if !shown || s.env.is_none() || !s.map.watching || s.fetching(MOVES_KEY) {
         return;
     }
-    crate::fetch(app, s, info, Fetch::new(MOVES_KEY, &MOVES), Page::Servers, false);
+    crate::fetch(
+        app,
+        s,
+        info,
+        Fetch::new(MOVES_KEY, &MOVES),
+        Page::Servers,
+        false,
+    );
 }
 
 /// The page's fetches of the editor: its view and one look at the moves.
 #[must_use]
 pub fn fetches() -> Vec<Fetch> {
-    vec![Fetch::new(EDITOR_KEY, &EDITOR), Fetch::new(MOVES_KEY, &MOVES)]
+    vec![
+        Fetch::new(EDITOR_KEY, &EDITOR),
+        Fetch::new(MOVES_KEY, &MOVES),
+    ]
 }
 
 // ==== the words (no azul types) ====
@@ -389,7 +422,11 @@ pub const LINKS: [&str; 6] = ["", "1", "10", "25", "40", "100"];
 /// azctl's own estimate takes it. None: azctl's standard.
 #[must_use]
 pub fn link_of(gbit: &str) -> Option<u64> {
-    let g: f64 = gbit.trim().parse().ok().filter(|g: &f64| g.is_finite() && *g > 0.0)?;
+    let g: f64 = gbit
+        .trim()
+        .parse()
+        .ok()
+        .filter(|g: &f64| g.is_finite() && *g > 0.0)?;
     #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)] // a speed far below 2^63
     Some((g * 100_000_000.0) as u64)
 }
@@ -403,7 +440,10 @@ pub fn link_choices() -> Vec<(String, String)> {
             let words = if g.is_empty() {
                 t_args(
                     "azctl-mapedit-link-standard",
-                    &[("gbit", Arg::from(azctl::api::DEFAULT_LINK_BYTES_PER_SEC / 100_000_000))],
+                    &[(
+                        "gbit",
+                        Arg::from(azctl::api::DEFAULT_LINK_BYTES_PER_SEC / 100_000_000),
+                    )],
                 )
             } else {
                 format!("{g} Gbit/s")
@@ -452,12 +492,14 @@ pub fn rule_words(choice: RuleChoice) -> String {
             "azctl-mapedit-rule-three-servers",
             &[("servers", Arg::from(servers)), ("per", per)],
         ),
-        RuleChoice::ThreeDcsOneServer => {
-            t_args("azctl-mapedit-rule-dcs-one-server", &[("dcs", Arg::from(dcs))])
-        }
-        RuleChoice::ThreeDcsTwoServers => {
-            t_args("azctl-mapedit-rule-dcs-two-servers", &[("dcs", Arg::from(dcs))])
-        }
+        RuleChoice::ThreeDcsOneServer => t_args(
+            "azctl-mapedit-rule-dcs-one-server",
+            &[("dcs", Arg::from(dcs))],
+        ),
+        RuleChoice::ThreeDcsTwoServers => t_args(
+            "azctl-mapedit-rule-dcs-two-servers",
+            &[("dcs", Arg::from(dcs))],
+        ),
         RuleChoice::ThreeDcs => t_args("azctl-mapedit-rule-dcs", &[("dcs", Arg::from(dcs))]),
         RuleChoice::ManyDcs => t_args("azctl-mapedit-rule-many-dcs", &[("perdc", per_dc)]),
         RuleChoice::Custom { .. } => t_args(
@@ -517,9 +559,22 @@ pub fn why_lines(s: &Survives, shape: Shape) -> Vec<String> {
         )
     };
     vec![
-        t_args("azctl-mapedit-why-disk", &[("spare", Arg::from(u32::from(shape.spare)))]),
-        level(s.server, s.per_server, "azctl-mapedit-why-server-ok", "azctl-mapedit-why-server-bad"),
-        level(s.dc, s.per_dc, "azctl-mapedit-why-dc-ok", "azctl-mapedit-why-dc-bad"),
+        t_args(
+            "azctl-mapedit-why-disk",
+            &[("spare", Arg::from(u32::from(shape.spare)))],
+        ),
+        level(
+            s.server,
+            s.per_server,
+            "azctl-mapedit-why-server-ok",
+            "azctl-mapedit-why-server-bad",
+        ),
+        level(
+            s.dc,
+            s.per_dc,
+            "azctl-mapedit-why-dc-ok",
+            "azctl-mapedit-why-dc-bad",
+        ),
     ]
 }
 
@@ -541,9 +596,10 @@ pub fn shape_words(shape: Shape, placeable: bool) -> String {
 /// What a key of the map is for.
 fn key_use_words(of: KeyUse) -> String {
     match of {
-        KeyUse::Identity { group } => {
-            t_args("azctl-mapedit-key-identity", &[("group", Arg::from(u32::from(group)))])
-        }
+        KeyUse::Identity { group } => t_args(
+            "azctl-mapedit-key-identity",
+            &[("group", Arg::from(u32::from(group)))],
+        ),
         KeyUse::Payments => t("azctl-mapedit-key-payments"),
     }
 }
@@ -555,7 +611,10 @@ fn trusted_words(time: TrustedFor) -> String {
         None => t_args("azctl-mapedit-trusted-on", &[("from", Arg::from(from))]),
         Some(until) => t_args(
             "azctl-mapedit-trusted-until",
-            &[("from", Arg::from(from)), ("until", Arg::from(format::utc(until.get())))],
+            &[
+                ("from", Arg::from(from)),
+                ("until", Arg::from(format::utc(until.get()))),
+            ],
         ),
     }
 }
@@ -571,11 +630,15 @@ fn part_words(part: &MapPart) -> String {
         }
         MapPart::Disk { disk, server } => t_args(
             "azctl-mapedit-part-disk",
-            &[("disk", Arg::from(disk.to_string())), ("server", Arg::from(server))],
+            &[
+                ("disk", Arg::from(disk.to_string())),
+                ("server", Arg::from(server)),
+            ],
         ),
-        MapPart::Group { group } => {
-            t_args("azctl-mapedit-part-group", &[("group", Arg::from(u32::from(*group)))])
-        }
+        MapPart::Group { group } => t_args(
+            "azctl-mapedit-part-group",
+            &[("group", Arg::from(u32::from(*group)))],
+        ),
     }
 }
 
@@ -588,6 +651,7 @@ fn field_words(field: MapField) -> String {
         MapField::Placement => t("azctl-mapedit-field-placement"),
         MapField::GroupBits => t("azctl-mapedit-field-group-bits"),
         MapField::VoteCount => t("azctl-mapedit-field-votes"),
+        MapField::Receipts => t("azctl-mapedit-field-receipts"),
         MapField::Pieces => t("azctl-mapedit-field-pieces"),
         MapField::EveryDc => t("azctl-mapedit-field-every-dc"),
         MapField::EveryServer => t("azctl-mapedit-field-every-server"),
@@ -621,7 +685,10 @@ fn value_words(field: MapField, value: Option<&str>) -> String {
 #[must_use]
 pub fn change_words(c: &Change) -> String {
     let disk_args = |disk: u32, server: &str| {
-        vec![("disk", Arg::from(disk.to_string())), ("server", Arg::from(server))]
+        vec![
+            ("disk", Arg::from(disk.to_string())),
+            ("server", Arg::from(server)),
+        ]
     };
     match c {
         Change::FirstMap {
@@ -640,7 +707,10 @@ pub fn change_words(c: &Change) -> String {
         ),
         Change::Rule { from, to } => t_args(
             "azctl-mapedit-change-rule",
-            &[("from", Arg::from(rule_words(*from))), ("to", Arg::from(rule_words(*to)))],
+            &[
+                ("from", Arg::from(rule_words(*from))),
+                ("to", Arg::from(rule_words(*to))),
+            ],
         ),
         Change::ClassRule { class, from, to } => t_args(
             "azctl-mapedit-change-class-rule",
@@ -664,16 +734,20 @@ pub fn change_words(c: &Change) -> String {
                 ("rule", Arg::from(rule_words(*rule))),
             ],
         ),
-        Change::ClassLeaves { class } => {
-            t_args("azctl-mapedit-change-class-gone", &[("name", Arg::from(class))])
-        }
+        Change::ClassLeaves { class } => t_args(
+            "azctl-mapedit-change-class-gone",
+            &[("name", Arg::from(class))],
+        ),
         Change::Operator { from, to } => t_args(
             "azctl-mapedit-change-operator",
             &[("from", Arg::from(from)), ("to", Arg::from(to))],
         ),
         Change::Voters { servers } => t_args(
             "azctl-mapedit-change-voters",
-            &[("count", Arg::from(servers.len())), ("servers", Arg::from(servers.join(", ")))],
+            &[
+                ("count", Arg::from(servers.len())),
+                ("servers", Arg::from(servers.join(", "))),
+            ],
         ),
         Change::MayVote { servers } if servers.is_empty() => t("azctl-mapedit-change-may-vote-all"),
         Change::MayVote { servers } => t_args(
@@ -724,9 +798,17 @@ pub fn change_words(c: &Change) -> String {
                     ("apps", Arg::from(apps)),
                 ],
             );
-            let at_once = (*ready > 0)
-                .then(|| t_args("azctl-mapedit-change-server-ready", &[("disks", Arg::from(*ready))]));
-            [Some(joins), at_once, Some(known_by)].into_iter().flatten().collect::<Vec<_>>().join(". ")
+            let at_once = (*ready > 0).then(|| {
+                t_args(
+                    "azctl-mapedit-change-server-ready",
+                    &[("disks", Arg::from(*ready))],
+                )
+            });
+            [Some(joins), at_once, Some(known_by)]
+                .into_iter()
+                .flatten()
+                .collect::<Vec<_>>()
+                .join(". ")
         }
         Change::ServerDrains { name } => {
             t_args("azctl-mapedit-change-drain", &[("name", Arg::from(name))])
@@ -746,9 +828,10 @@ pub fn change_words(c: &Change) -> String {
             "azctl-mapedit-change-barred",
             &[("name", Arg::from(name)), ("key", Arg::from(link))],
         ),
-        Change::ServerDropped { name } => {
-            t_args("azctl-mapedit-change-server-gone", &[("name", Arg::from(name))])
-        }
+        Change::ServerDropped { name } => t_args(
+            "azctl-mapedit-change-server-gone",
+            &[("name", Arg::from(name))],
+        ),
         Change::DiskJoins {
             disk,
             server,
@@ -760,9 +843,10 @@ pub fn change_words(c: &Change) -> String {
             args.push(("state", Arg::from(state_words(*state))));
             t_args("azctl-mapedit-change-disk", &args)
         }
-        Change::DiskDropped { disk, server } => {
-            t_args("azctl-mapedit-change-disk-gone", &disk_args(*disk, server.as_str()))
-        }
+        Change::DiskDropped { disk, server } => t_args(
+            "azctl-mapedit-change-disk-gone",
+            &disk_args(*disk, server.as_str()),
+        ),
         Change::DiskState {
             disk,
             server,
@@ -809,7 +893,10 @@ pub fn change_words(c: &Change) -> String {
         ),
         Change::KeyLeaves { of, key } => t_args(
             "azctl-mapedit-change-key-gone",
-            &[("use", Arg::from(key_use_words(*of))), ("key", Arg::from(key))],
+            &[
+                ("use", Arg::from(key_use_words(*of))),
+                ("key", Arg::from(key)),
+            ],
         ),
         Change::Value {
             of,
@@ -835,9 +922,10 @@ pub fn step_words(st: &StepLine) -> String {
     let server = |id: u32| st.server.clone().unwrap_or_else(|| id.to_string());
     let what = match &st.edit {
         Edit::AddDc { name, .. } => t_args("azctl-mapedit-step-dc", &[("name", Arg::from(name))]),
-        Edit::SetRule { rule } => {
-            t_args("azctl-mapedit-step-rule", &[("rule", Arg::from(rule_words(*rule)))])
-        }
+        Edit::SetRule { rule } => t_args(
+            "azctl-mapedit-step-rule",
+            &[("rule", Arg::from(rule_words(*rule)))],
+        ),
         Edit::SetDiskShare { disk, weight_milli } => t_args(
             "azctl-mapedit-step-share",
             &[
@@ -854,9 +942,10 @@ pub fn step_words(st: &StepLine) -> String {
                 ("state", Arg::from(state_words(*state))),
             ],
         ),
-        Edit::DrainServer { server: id } => {
-            t_args("azctl-mapedit-step-drain", &[("server", Arg::from(server(*id)))])
-        }
+        Edit::DrainServer { server: id } => t_args(
+            "azctl-mapedit-step-drain",
+            &[("server", Arg::from(server(*id)))],
+        ),
         Edit::RemoveServer { server: id, dead } => t_args(
             if *dead {
                 "azctl-mapedit-step-dead"
@@ -896,7 +985,10 @@ pub fn problem_words(p: &Problem) -> String {
     match p {
         Problem::Outdated { base, published } => t_args(
             "azctl-mapedit-problem-outdated",
-            &[("base", Arg::from(*base)), ("published", Arg::from(*published))],
+            &[
+                ("base", Arg::from(*base)),
+                ("published", Arg::from(*published)),
+            ],
         ),
         Problem::TooFewDisks { have, need } => t_args(
             "azctl-mapedit-problem-too-few-disks",
@@ -939,18 +1031,26 @@ pub fn problem_words(p: &Problem) -> String {
         }
         Problem::Untested { disk, server, gap } => t_args(
             gap.map_or("azctl-mapedit-problem-test-pending", gap_key),
-            &[("disk", Arg::from(disk.to_string())), ("server", Arg::from(server))],
+            &[
+                ("disk", Arg::from(disk.to_string())),
+                ("server", Arg::from(server)),
+            ],
         ),
-        Problem::Waiting { server } => {
-            t_args("azctl-mapedit-problem-waiting", &[("server", Arg::from(server))])
-        }
+        Problem::Waiting { server } => t_args(
+            "azctl-mapedit-problem-waiting",
+            &[("server", Arg::from(server))],
+        ),
         Problem::Rebuild { disk, server } => t_args(
             "azctl-mapedit-problem-rebuild",
-            &[("disk", Arg::from(disk.to_string())), ("server", Arg::from(server))],
+            &[
+                ("disk", Arg::from(disk.to_string())),
+                ("server", Arg::from(server)),
+            ],
         ),
-        Problem::EmptyDc { name } => {
-            t_args("azctl-mapedit-problem-empty-dc", &[("name", Arg::from(name))])
-        }
+        Problem::EmptyDc { name } => t_args(
+            "azctl-mapedit-problem-empty-dc",
+            &[("name", Arg::from(name))],
+        ),
         Problem::StillMoving { epochs } => {
             let list: Vec<String> = epochs.iter().map(u64::to_string).collect();
             t_args(
@@ -970,12 +1070,14 @@ pub fn problem_words(p: &Problem) -> String {
 pub fn refused_words(e: &EditError) -> String {
     match e {
         EditError::DcName => t("azctl-mapedit-refused-dc-name"),
-        EditError::DcExists { name } => {
-            t_args("azctl-mapedit-refused-dc-exists", &[("name", Arg::from(name))])
-        }
-        EditError::NoDisk { disk } => {
-            t_args("azctl-mapedit-refused-no-disk", &[("disk", Arg::from(disk.to_string()))])
-        }
+        EditError::DcExists { name } => t_args(
+            "azctl-mapedit-refused-dc-exists",
+            &[("name", Arg::from(name))],
+        ),
+        EditError::NoDisk { disk } => t_args(
+            "azctl-mapedit-refused-no-disk",
+            &[("disk", Arg::from(disk.to_string()))],
+        ),
         EditError::NoServer { server } => t_args(
             "azctl-mapedit-refused-no-server",
             &[("server", Arg::from(server.to_string()))],
@@ -993,15 +1095,18 @@ pub fn refused_words(e: &EditError) -> String {
             "azctl-mapedit-refused-rule",
             &[("total", Arg::from(u32::from(Shape::PROTOCOL.pieces())))],
         ),
-        EditError::StillHoldsData { server } => {
-            t_args("azctl-mapedit-refused-holds-data", &[("server", Arg::from(server))])
-        }
-        EditError::OnlyVoter { server } => {
-            t_args("azctl-mapedit-refused-only-voter", &[("server", Arg::from(server))])
-        }
-        EditError::NothingToEmpty { server } => {
-            t_args("azctl-mapedit-refused-nothing-to-empty", &[("server", Arg::from(server))])
-        }
+        EditError::StillHoldsData { server } => t_args(
+            "azctl-mapedit-refused-holds-data",
+            &[("server", Arg::from(server))],
+        ),
+        EditError::OnlyVoter { server } => t_args(
+            "azctl-mapedit-refused-only-voter",
+            &[("server", Arg::from(server))],
+        ),
+        EditError::NothingToEmpty { server } => t_args(
+            "azctl-mapedit-refused-nothing-to-empty",
+            &[("server", Arg::from(server))],
+        ),
         EditError::NothingToUndo => t("azctl-mapedit-refused-nothing-to-undo"),
         EditError::ChangedElsewhere => t("azctl-mapedit-refused-elsewhere"),
     }
@@ -1032,10 +1137,14 @@ pub fn capacity_rows(before: Option<&Capacity>, after: &Capacity) -> Vec<(String
         }),
     ];
     if after.joining > 0 || before.is_some_and(|b| b.joining > 0) {
-        rows.push(row("azctl-mapedit-space-joining", &|c: &Capacity| size(c.joining)));
+        rows.push(row("azctl-mapedit-space-joining", &|c: &Capacity| {
+            size(c.joining)
+        }));
     }
     if after.leaving > 0 || before.is_some_and(|b| b.leaving > 0) {
-        rows.push(row("azctl-mapedit-space-leaving", &|c: &Capacity| size(c.leaving)));
+        rows.push(row("azctl-mapedit-space-leaving", &|c: &Capacity| {
+            size(c.leaving)
+        }));
     }
     rows
 }
@@ -1093,13 +1202,20 @@ impl Term {
             Term::Piece => ("azctl-mapedit-term-piece", "azctl-mapedit-term-piece-means"),
             Term::Group => ("azctl-mapedit-term-group", "azctl-mapedit-term-group-means"),
             Term::Datacenter => ("azctl-mapedit-term-dc", "azctl-mapedit-term-dc-means"),
-            Term::FailureDomain => ("azctl-mapedit-term-domain", "azctl-mapedit-term-domain-means"),
+            Term::FailureDomain => (
+                "azctl-mapedit-term-domain",
+                "azctl-mapedit-term-domain-means",
+            ),
             Term::Share => ("azctl-mapedit-term-share", "azctl-mapedit-term-share-means"),
             Term::DiskTest => ("azctl-mapedit-term-test", "azctl-mapedit-term-test-means"),
-            Term::MapVersion => ("azctl-mapedit-term-version", "azctl-mapedit-term-version-means"),
-            Term::Unpublished => {
-                ("azctl-mapedit-term-unpublished", "azctl-mapedit-term-unpublished-means")
-            }
+            Term::MapVersion => (
+                "azctl-mapedit-term-version",
+                "azctl-mapedit-term-version-means",
+            ),
+            Term::Unpublished => (
+                "azctl-mapedit-term-unpublished",
+                "azctl-mapedit-term-unpublished-means",
+            ),
             Term::Rule => ("azctl-mapedit-term-rule", "azctl-mapedit-term-rule-means"),
         }
     }
@@ -1146,29 +1262,34 @@ const DC_BOX: &str = "display: flex; flex-direction: column; min-width: 260px; f
 const DC_ROW: &str =
     "display: flex; flex-direction: row; flex-wrap: wrap; align-items: flex-start; min-width: 0px;";
 /// A server's box inside its datacenter.
-const SERVER_BOX: &str = "display: flex; flex-direction: column; min-width: 0px; margin: 6px 0px 0px 0px; \
+const SERVER_BOX: &str =
+    "display: flex; flex-direction: column; min-width: 0px; margin: 6px 0px 0px 0px; \
      padding: 6px 8px; border-radius: 4px; border: 1px solid rgba(128, 128, 128, 0.40); \
      background: rgba(128, 128, 128, 0.07);";
 /// A server's head: the anchor of its details.
-const SERVER_HEAD: &str = "display: flex; flex-direction: row; align-items: center; flex-wrap: wrap; \
+const SERVER_HEAD: &str =
+    "display: flex; flex-direction: row; align-items: center; flex-wrap: wrap; \
      gap: 6px; cursor: pointer; min-width: 0px;";
 /// A disk's tile; its state's tone follows.
 const DISK_TILE: &str = "display: flex; flex-direction: column; width: 70px; min-height: 46px; \
      margin: 4px 6px 0px 0px; padding: 3px 5px; border-radius: 3px; box-sizing: border-box; \
      cursor: pointer; flex-shrink: 0; font-size: 10px;";
 /// A disk tile's lines.
-const TILE_LINE: &str = "font-size: 10px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;";
+const TILE_LINE: &str =
+    "font-size: 10px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;";
 /// What changes: new things dashed, things that go struck through and faded.
 const NEW_CSS: &str = "border: 2px dashed rgba(128, 128, 128, 0.9);";
 const GONE_CSS: &str = "text-decoration: line-through; opacity: 0.55;";
 const LEAVING_CSS: &str = "border: 2px dotted rgba(128, 128, 128, 0.9);";
 /// A fill bar's track and its filled part.
-const FILL_TRACK: &str = "height: 4px; margin-top: 2px; border-radius: 2px; background: rgba(0, 0, 0, 0.25);";
+const FILL_TRACK: &str =
+    "height: 4px; margin-top: 2px; border-radius: 2px; background: rgba(0, 0, 0, 0.25);";
 /// A term of the glossary in running text: dotted, it opens its meaning on a click.
 const TERM: &str = "text-decoration: underline; text-decoration-style: dotted; cursor: pointer; \
      margin-right: 10px; font-size: 12px;";
 /// A popover's panel.
-const POP: &str = "display: flex; flex-direction: column; width: 380px; padding: 10px 12px; font-size: 12px;";
+const POP: &str =
+    "display: flex; flex-direction: column; width: 380px; padding: 10px 12px; font-size: 12px;";
 
 /// The extra look of a thing marked `m`.
 fn mark_css(m: Mark) -> &'static str {
@@ -1235,13 +1356,15 @@ pub mod id {
 
 /// The Map sub-page: the editor's cards, or what shows before its first view.
 pub fn view(s: &AzCtl, app: &RefAny, col: &mut Dom) {
-    let doc = crate::view::slot(s, app, EDITOR_KEY, "azctl-mapedit-slot", col)
-        .and_then(|d| match &d.body {
-            Body::MapEditor(b) => match &**b {
-                MapBody::Editor(e) => Some(e),
+    let doc =
+        crate::view::slot(s, app, EDITOR_KEY, "azctl-mapedit-slot", col).and_then(|d| {
+            match &d.body {
+                Body::MapEditor(b) => match &**b {
+                    MapBody::Editor(e) => Some(e),
+                    _ => None,
+                },
                 _ => None,
-            },
-            _ => None,
+            }
         });
     let Some(d) = doc else {
         col.add_child(crate::view::pending(s, EDITOR_KEY, "azctl-mapedit-slot"));
@@ -1260,7 +1383,12 @@ pub fn view(s: &AzCtl, app: &RefAny, col: &mut Dom) {
         );
     }
     protection_card(col, d);
-    if let Some(v) = s.map.moves.as_ref().filter(|v| s.map.watching || v.doc.state != MoveState::Idle) {
+    if let Some(v) = s
+        .map
+        .moves
+        .as_ref()
+        .filter(|v| s.map.watching || v.doc.state != MoveState::Idle)
+    {
         moves_card(col, v);
     }
     if s.map.previewing {
@@ -1281,7 +1409,10 @@ fn term(which: Term) -> Dom {
         anchor,
         vcol(
             POP,
-            vec![para(tr(word), "font-weight: 700; padding-bottom: 4px;"), para(which.meaning(), "")],
+            vec![
+                para(tr(word), "font-weight: 700; padding-bottom: 4px;"),
+                para(which.meaning(), ""),
+            ],
         ),
     )
     .dom()
@@ -1289,7 +1420,10 @@ fn term(which: Term) -> Dom {
 
 /// Every term of the editor, each opening what it means.
 fn glossary_row() -> Dom {
-    let mut row = hrow("flex-wrap: wrap; gap: 2px; padding-top: 6px;", vec![quiet(tr("azctl-mapedit-words"))]);
+    let mut row = hrow(
+        "flex-wrap: wrap; gap: 2px; padding-top: 6px;",
+        vec![quiet(tr("azctl-mapedit-words"))],
+    );
     for x in Term::ALL {
         row.add_child(term(x));
     }
@@ -1300,7 +1434,10 @@ fn glossary_row() -> Dom {
 /// and the change survive, and why.
 fn protection_card(col: &mut Dom, d: &EditorDoc) {
     let mut body = vcol("min-width: 0px;", Vec::new());
-    body.add_child(para(shape_words(d.shape, d.after.placeable), "font-weight: 600;"));
+    body.add_child(para(
+        shape_words(d.shape, d.after.placeable),
+        "font-weight: 600;",
+    ));
     body.add_child(hrow(
         "gap: 6px; padding: 2px 0px 6px 0px;",
         vec![
@@ -1326,7 +1463,11 @@ fn protection_card(col: &mut Dom, d: &EditorDoc) {
         t_args(after_key, &[("line", Arg::from(survives_line(&d.after)))]),
         "font-weight: 600;",
     ));
-    if let Some(b) = d.before.as_ref().filter(|b| **b != d.after && !d.changes.is_empty()) {
+    if let Some(b) = d
+        .before
+        .as_ref()
+        .filter(|b| **b != d.after && !d.changes.is_empty())
+    {
         body.add_child(quiet(t_args(
             "azctl-mapedit-survives-published",
             &[("line", Arg::from(survives_line(b)))],
@@ -1337,8 +1478,13 @@ fn protection_card(col: &mut Dom, d: &EditorDoc) {
     }
     body.add_child(glossary_row());
     col.add_child(
-        ui::card_help("azctl-mapedit-protection", "azctl-mapedit-protection-tip", Vec::new(), body)
-            .with_id(ids::id(id::PROTECTION)),
+        ui::card_help(
+            "azctl-mapedit-protection",
+            "azctl-mapedit-protection-tip",
+            Vec::new(),
+            body,
+        )
+        .with_id(ids::id(id::PROTECTION)),
     );
 }
 
@@ -1346,8 +1492,13 @@ fn protection_card(col: &mut Dom, d: &EditorDoc) {
 fn space_card(col: &mut Dom, d: &EditorDoc) {
     let body = facts_words(capacity_rows(d.capacity_before.as_ref(), &d.capacity_after));
     col.add_child(
-        ui::card_help("azctl-mapedit-space", "azctl-mapedit-space-tip", Vec::new(), body)
-            .with_id(ids::id(id::SPACE)),
+        ui::card_help(
+            "azctl-mapedit-space",
+            "azctl-mapedit-space-tip",
+            Vec::new(),
+            body,
+        )
+        .with_id(ids::id(id::SPACE)),
     );
 }
 
@@ -1374,7 +1525,12 @@ fn picture_card(col: &mut Dom, s: &AzCtl, d: &EditorDoc, app: &RefAny) {
             "azctl-mapedit-dc-metro-placeholder",
             130.0,
         ),
-        button("azctl-mapedit-dc-add", id::DC_ADD, app, Act::Map(MapAct::AddDc)),
+        button(
+            "azctl-mapedit-dc-add",
+            id::DC_ADD,
+            app,
+            Act::Map(MapAct::AddDc),
+        ),
     ]));
     if d.layout.is_empty() {
         body.add_child(quiet(tr("azctl-mapedit-empty")));
@@ -1399,15 +1555,27 @@ fn picture_card(col: &mut Dom, s: &AzCtl, d: &EditorDoc, app: &RefAny) {
         Tone::Muted,
     )];
     col.add_child(
-        ui::card_help("azctl-mapedit-picture", "azctl-mapedit-picture-tip", head, body)
-            .with_id(ids::id(id::PICTURE)),
+        ui::card_help(
+            "azctl-mapedit-picture",
+            "azctl-mapedit-picture-tip",
+            head,
+            body,
+        )
+        .with_id(ids::id(id::PICTURE)),
     );
 }
 
 /// What the colours and the marks of the picture mean.
 fn legend() -> Dom {
     let sample = |words: String, tone: Tone, extra: &str| {
-        para(words, &format!("{} {} {extra} width: auto; min-height: 0px; cursor: default;", DISK_TILE, tone.css()))
+        para(
+            words,
+            &format!(
+                "{} {} {extra} width: auto; min-height: 0px; cursor: default;",
+                DISK_TILE,
+                tone.css()
+            ),
+        )
     };
     hrow(
         "flex-wrap: wrap; gap: 4px; padding-top: 8px;",
@@ -1446,7 +1614,9 @@ fn dc_box(
             "azctl-mapedit-add-server",
             &add_id,
             app,
-            Act::Map(MapAct::AddServer { dc: dc.name.clone() }),
+            Act::Map(MapAct::AddServer {
+                dc: dc.name.clone(),
+            }),
             t(if d.local {
                 "azctl-mapedit-add-server-local-tip"
             } else {
@@ -1455,8 +1625,11 @@ fn dc_box(
         ),
     };
     head.push(add);
-    let mut b = vcol(&format!("{DC_BOX} {}", mark_css(dc.mark)), vec![hrow("gap: 6px;", head)])
-        .with_id(ids::id(&format!("map-dc-{}", dc.id)));
+    let mut b = vcol(
+        &format!("{DC_BOX} {}", mark_css(dc.mark)),
+        vec![hrow("gap: 6px;", head)],
+    )
+    .with_id(ids::id(&format!("map-dc-{}", dc.id)));
     if dc.servers.is_empty() {
         b.add_child(quiet(tr("azctl-mapedit-dc-no-server")));
     }
@@ -1467,7 +1640,10 @@ fn dc_box(
 }
 
 /// The life doc's row of a map disk (its bay, what it holds, its test), when the node said.
-fn life_of(life: Option<&crate::servers::LifeDoc>, disk: u32) -> Option<&crate::servers::LifeRowBody> {
+fn life_of(
+    life: Option<&crate::servers::LifeDoc>,
+    disk: u32,
+) -> Option<&crate::servers::LifeRowBody> {
     life?.disks.iter().find(|r| r.map_disk == Some(disk))
 }
 
@@ -1517,20 +1693,37 @@ pub fn server_facts(srv: &ServerTile) -> Vec<String> {
         &[
             ("name", Arg::from(&srv.name)),
             ("id", Arg::from(srv.id.to_string())),
-            ("disks", Arg::from(srv.disks.iter().filter(|k| k.state != DiskState::Out).count())),
+            (
+                "disks",
+                Arg::from(
+                    srv.disks
+                        .iter()
+                        .filter(|k| k.state != DiskState::Out)
+                        .count(),
+                ),
+            ),
         ],
     )];
     if let Some(p) = &srv.profile {
-        v.push(t_args("azctl-mapedit-server-profile", &[("profile", Arg::from(p))]));
+        v.push(t_args(
+            "azctl-mapedit-server-profile",
+            &[("profile", Arg::from(p))],
+        ));
     }
     if let (Some(used), Some(total)) = (srv.used, srv.total) {
         v.push(t_args(
             "azctl-mapedit-server-fill",
-            &[("used", Arg::from(size(used))), ("total", Arg::from(size(total)))],
+            &[
+                ("used", Arg::from(size(used))),
+                ("total", Arg::from(size(total))),
+            ],
         ));
     }
     match srv.heard_at {
-        Some(at) => v.push(t_args("azctl-mapedit-server-heard", &[("at", Arg::from(format::utc(at)))])),
+        Some(at) => v.push(t_args(
+            "azctl-mapedit-server-heard",
+            &[("at", Arg::from(format::utc(at)))],
+        )),
         None => v.push(t("azctl-mapedit-server-never-heard")),
     }
     if srv.waiting {
@@ -1541,8 +1734,20 @@ pub fn server_facts(srv: &ServerTile) -> Vec<String> {
 
 /// A server's details and its actions: empty it, remove it (once it is empty), mark it dead,
 /// and in the local environment add a disk.
-fn server_details(s: &AzCtl, d: &EditorDoc, srv: &ServerTile, facts: &[String], app: &RefAny) -> Dom {
-    let mut body = vcol(POP, vec![para(srv.name.clone(), "font-weight: 700; font-size: 14px; padding-bottom: 4px;")]);
+fn server_details(
+    s: &AzCtl,
+    d: &EditorDoc,
+    srv: &ServerTile,
+    facts: &[String],
+    app: &RefAny,
+) -> Dom {
+    let mut body = vcol(
+        POP,
+        vec![para(
+            srv.name.clone(),
+            "font-weight: 700; font-size: 14px; padding-bottom: 4px;",
+        )],
+    );
     for f in facts {
         body.add_child(para(f.clone(), ""));
     }
@@ -1561,7 +1766,11 @@ fn server_details(s: &AzCtl, d: &EditorDoc, srv: &ServerTile, facts: &[String], 
             Act::Map(MapAct::Edit(Edit::DrainServer { server: srv.id })),
         )
     } else {
-        unable("azctl-mapedit-server-empty", "azctl-mapedit-server-nothing-to-empty", &format!("{stem}-empty"))
+        unable(
+            "azctl-mapedit-server-empty",
+            "azctl-mapedit-server-nothing-to-empty",
+            &format!("{stem}-empty"),
+        )
     });
     if !gone {
         actions.push(if srv.removable {
@@ -1575,7 +1784,11 @@ fn server_details(s: &AzCtl, d: &EditorDoc, srv: &ServerTile, facts: &[String], 
                 })),
             )
         } else {
-            unable("azctl-mapedit-server-remove", "azctl-mapedit-server-remove-not-yet", &format!("{stem}-remove"))
+            unable(
+                "azctl-mapedit-server-remove",
+                "azctl-mapedit-server-remove-not-yet",
+                &format!("{stem}-remove"),
+            )
         });
         actions.push(button(
             "azctl-mapedit-server-dead",
@@ -1613,7 +1826,10 @@ pub fn disk_facts(k: &DiskTile, bay: Option<&str>, live_bytes: Option<u64>) -> V
         &[
             ("disk", Arg::from(k.id.to_string())),
             ("tag", Arg::from(&k.tag)),
-            ("size", Arg::from(size(u64::from(k.capacity_gb).saturating_mul(1_000_000_000)))),
+            (
+                "size",
+                Arg::from(size(u64::from(k.capacity_gb).saturating_mul(1_000_000_000))),
+            ),
         ],
     )];
     if let Some(b) = bay.filter(|b| !b.is_empty()) {
@@ -1622,14 +1838,23 @@ pub fn disk_facts(k: &DiskTile, bay: Option<&str>, live_bytes: Option<u64>) -> V
     v.push(match k.was {
         Some(was) => t_args(
             "azctl-mapedit-disk-state-change",
-            &[("from", Arg::from(state_words(was))), ("to", Arg::from(state_words(k.state)))],
+            &[
+                ("from", Arg::from(state_words(was))),
+                ("to", Arg::from(state_words(k.state))),
+            ],
         ),
-        None => t_args("azctl-mapedit-disk-state", &[("state", Arg::from(state_words(k.state)))]),
+        None => t_args(
+            "azctl-mapedit-disk-state",
+            &[("state", Arg::from(state_words(k.state)))],
+        ),
     });
     v.push(match k.weight_was {
         Some(was) => t_args(
             "azctl-mapedit-disk-share-change",
-            &[("from", Arg::from(share_words(was))), ("to", Arg::from(share_words(k.weight_milli)))],
+            &[
+                ("from", Arg::from(share_words(was))),
+                ("to", Arg::from(share_words(k.weight_milli))),
+            ],
         ),
         None => t_args(
             "azctl-mapedit-disk-share",
@@ -1640,7 +1865,10 @@ pub fn disk_facts(k: &DiskTile, bay: Option<&str>, live_bytes: Option<u64>) -> V
         ),
     });
     if let Some(bytes) = live_bytes {
-        v.push(t_args("azctl-mapedit-disk-holds", &[("bytes", Arg::from(size(bytes)))]));
+        v.push(t_args(
+            "azctl-mapedit-disk-holds",
+            &[("bytes", Arg::from(size(bytes)))],
+        ));
     }
     v
 }
@@ -1649,21 +1877,38 @@ pub fn disk_facts(k: &DiskTile, bay: Option<&str>, live_bytes: Option<u64>) -> V
 fn disk_fill(k: &DiskTile, live_bytes: Option<u64>) -> Option<f64> {
     let total = u64::from(k.capacity_gb).saturating_mul(1_000_000_000);
     #[allow(clippy::cast_precision_loss)] // disk sizes far below 2^52 bytes
-    live_bytes.filter(|_| total > 0).map(|b| (b as f64 / total as f64).clamp(0.0, 1.0))
+    live_bytes
+        .filter(|_| total > 0)
+        .map(|b| (b as f64 / total as f64).clamp(0.0, 1.0))
 }
 
 /// A disk's tile: its bay (or tag), size, share, state colour, how far its test is and how full
 /// it is; a click shows its details.
-fn disk_tile(srv: &ServerTile, k: &DiskTile, life: Option<&crate::servers::LifeDoc>, app: &RefAny) -> Dom {
+fn disk_tile(
+    srv: &ServerTile,
+    k: &DiskTile,
+    life: Option<&crate::servers::LifeDoc>,
+    app: &RefAny,
+) -> Dom {
     let row = life_of(life, k.id);
     let bay = row.map(|r| r.slot.as_str()).filter(|b| !b.is_empty());
     let live = row.and_then(|r| r.live_bytes);
     let facts = disk_facts(k, bay, live);
     let mut tile = vcol(
-        &format!("{DISK_TILE} {} {}", state_tone(k.state).css(), mark_css(k.mark)),
+        &format!(
+            "{DISK_TILE} {} {}",
+            state_tone(k.state).css(),
+            mark_css(k.mark)
+        ),
         vec![
-            para(bay.unwrap_or(&k.tag).to_string(), &format!("{TILE_LINE} font-weight: 700;")),
-            para(size(u64::from(k.capacity_gb).saturating_mul(1_000_000_000)), TILE_LINE),
+            para(
+                bay.unwrap_or(&k.tag).to_string(),
+                &format!("{TILE_LINE} font-weight: 700;"),
+            ),
+            para(
+                size(u64::from(k.capacity_gb).saturating_mul(1_000_000_000)),
+                TILE_LINE,
+            ),
             para(share_words(k.weight_milli), TILE_LINE),
         ],
     );
@@ -1672,7 +1917,10 @@ fn disk_tile(srv: &ServerTile, k: &DiskTile, life: Option<&crate::servers::LifeD
         .flatten();
     if let Some(p) = testing {
         tile.add_child(para(
-            t_args("azctl-mapedit-disk-testing", &[("percent", Arg::from(permille_words(p)))]),
+            t_args(
+                "azctl-mapedit-disk-testing",
+                &[("percent", Arg::from(permille_words(p)))],
+            ),
             TILE_LINE,
         ));
     }
@@ -1699,7 +1947,10 @@ fn disk_details(
         vec![para(
             t_args(
                 "azctl-mapedit-disk-title",
-                &[("disk", Arg::from(k.id.to_string())), ("server", Arg::from(&srv.name))],
+                &[
+                    ("disk", Arg::from(k.id.to_string())),
+                    ("server", Arg::from(&srv.name)),
+                ],
             ),
             "font-weight: 700; font-size: 14px; padding-bottom: 4px;",
         )],
@@ -1746,12 +1997,21 @@ fn disk_details(
                             disk: k.id,
                             weight_milli: *w,
                         })),
-                        t_args("azctl-mapedit-share-to-tip", &[("share", Arg::from(share_words(*w)))]),
+                        t_args(
+                            "azctl-mapedit-share-to-tip",
+                            &[("share", Arg::from(share_words(*w)))],
+                        ),
                     )
                 }
             })
             .collect();
-        body.add_child(hrow("gap: 4px; padding-top: 4px;", vec![quiet(tr("azctl-mapedit-disk-shares")), ui::info("azctl-mapedit-term-share-means")]));
+        body.add_child(hrow(
+            "gap: 4px; padding-top: 4px;",
+            vec![
+                quiet(tr("azctl-mapedit-disk-shares")),
+                ui::info("azctl-mapedit-term-share-means"),
+            ],
+        ));
         body.add_child(form_row(shares));
     }
     body
@@ -1769,12 +2029,18 @@ fn rule_card(col: &mut Dom, s: &AzCtl, d: &EditorDoc, app: &RefAny) {
     let limits = |current: u8| {
         let mut v = vec![(
             String::new(),
-            t_args("azctl-mapedit-as-now", &[("n", Arg::from(u32::from(current)))]),
+            t_args(
+                "azctl-mapedit-as-now",
+                &[("n", Arg::from(u32::from(current)))],
+            ),
         )];
         v.extend((1..=pieces).map(|n| (n.to_string(), n.to_string())));
         v
     };
-    body.add_child(para(tr("azctl-mapedit-custom"), "font-weight: 600; padding-top: 8px;"));
+    body.add_child(para(
+        tr("azctl-mapedit-custom"),
+        "font-weight: 600; padding-top: 8px;",
+    ));
     body.add_child(form_row(vec![
         pick(
             "azctl-mapedit-per-server",
@@ -1785,12 +2051,30 @@ fn rule_card(col: &mut Dom, s: &AzCtl, d: &EditorDoc, app: &RefAny) {
             id::PER_SERVER,
             130.0,
         ),
-        pick("azctl-mapedit-per-dc", Field::MapPerDc, &limits(now.max_per_dc), s, app, id::PER_DC, 130.0),
-        button("azctl-mapedit-custom-use", id::CUSTOM, app, Act::Map(MapAct::CustomRule)),
+        pick(
+            "azctl-mapedit-per-dc",
+            Field::MapPerDc,
+            &limits(now.max_per_dc),
+            s,
+            app,
+            id::PER_DC,
+            130.0,
+        ),
+        button(
+            "azctl-mapedit-custom-use",
+            id::CUSTOM,
+            app,
+            Act::Map(MapAct::CustomRule),
+        ),
     ]));
     col.add_child(
-        ui::card_help("azctl-mapedit-rules", "azctl-mapedit-rules-tip", Vec::new(), body)
-            .with_id(ids::id(id::RULES)),
+        ui::card_help(
+            "azctl-mapedit-rules",
+            "azctl-mapedit-rules-tip",
+            Vec::new(),
+            body,
+        )
+        .with_id(ids::id(id::RULES)),
     );
 }
 
@@ -1825,7 +2109,10 @@ fn rule_row(o: &RuleOption, shape: Shape, app: &RefAny) -> Dom {
         words.add_child(note(
             t_args(
                 "azctl-mapedit-rule-needs",
-                &[("servers", Arg::from(o.needs_servers)), ("dcs", Arg::from(o.needs_dcs))],
+                &[
+                    ("servers", Arg::from(o.needs_servers)),
+                    ("dcs", Arg::from(o.needs_dcs)),
+                ],
             ),
             Tone::Warn,
         ));
@@ -1848,26 +2135,44 @@ fn changes_card(col: &mut Dom, s: &AzCtl, d: &EditorDoc, app: &RefAny) {
         body.add_child(text(format!("\u{2022} {}", change_words(c))));
     }
     if !d.steps.is_empty() {
-        body.add_child(para(tr("azctl-mapedit-steps"), "font-weight: 600; padding-top: 6px;"));
+        body.add_child(para(
+            tr("azctl-mapedit-steps"),
+            "font-weight: 600; padding-top: 6px;",
+        ));
         for st in &d.steps {
             body.add_child(quiet(step_words(st)));
         }
     }
     for p in &d.problems {
-        body.add_child(note(problem_words(p), if p.blocks() { Tone::Bad } else { Tone::Warn }));
+        body.add_child(note(
+            problem_words(p),
+            if p.blocks() { Tone::Bad } else { Tone::Warn },
+        ));
     }
     let undo = if d.can_undo {
-        button("azctl-mapedit-undo", id::UNDO, app, Act::Map(MapAct::Edit(Edit::Undo)))
+        button(
+            "azctl-mapedit-undo",
+            id::UNDO,
+            app,
+            Act::Map(MapAct::Edit(Edit::Undo)),
+        )
     } else if d.steps.is_empty() {
         unable("azctl-mapedit-undo", "azctl-mapedit-undo-none", id::UNDO)
     } else {
-        unable("azctl-mapedit-undo", "azctl-mapedit-refused-elsewhere", id::UNDO)
+        unable(
+            "azctl-mapedit-undo",
+            "azctl-mapedit-refused-elsewhere",
+            id::UNDO,
+        )
     };
     let discard = if draft {
         // a click asks first: Discard cannot be undone
         Popover::create(
-            tip_words(para(tr("azctl-mapedit-discard"), TERM), t("azctl-mapedit-discard-tip"))
-                .with_id(ids::id(id::DISCARD)),
+            tip_words(
+                para(tr("azctl-mapedit-discard"), TERM),
+                t("azctl-mapedit-discard-tip"),
+            )
+            .with_id(ids::id(id::DISCARD)),
             vcol(
                 POP,
                 vec![
@@ -1883,26 +2188,47 @@ fn changes_card(col: &mut Dom, s: &AzCtl, d: &EditorDoc, app: &RefAny) {
         )
         .dom()
     } else {
-        unable("azctl-mapedit-discard", "azctl-mapedit-no-changes", id::DISCARD)
+        unable(
+            "azctl-mapedit-discard",
+            "azctl-mapedit-no-changes",
+            id::DISCARD,
+        )
     };
     let preview = if draft {
-        primary("azctl-mapedit-preview", id::PREVIEW_OPEN, app, Act::Map(MapAct::Preview))
+        primary(
+            "azctl-mapedit-preview",
+            id::PREVIEW_OPEN,
+            app,
+            Act::Map(MapAct::Preview),
+        )
     } else {
-        unable("azctl-mapedit-preview", "azctl-mapedit-no-changes", id::PREVIEW_OPEN)
+        unable(
+            "azctl-mapedit-preview",
+            "azctl-mapedit-no-changes",
+            id::PREVIEW_OPEN,
+        )
     };
     body.add_child(form_row(vec![undo, discard, preview]));
     body.add_child(key_row(s, app));
     let head = vec![badge(
         if draft {
-            t_args("azctl-mapedit-changes-count", &[("n", Arg::from(d.changes.len()))])
+            t_args(
+                "azctl-mapedit-changes-count",
+                &[("n", Arg::from(d.changes.len()))],
+            )
         } else {
             t("azctl-mapedit-changes-none")
         },
         if draft { Tone::Warn } else { Tone::Muted },
     )];
     col.add_child(
-        ui::card_help("azctl-mapedit-changes", "azctl-mapedit-changes-tip", head, body)
-            .with_id(ids::id(id::CHANGES)),
+        ui::card_help(
+            "azctl-mapedit-changes",
+            "azctl-mapedit-changes-tip",
+            head,
+            body,
+        )
+        .with_id(ids::id(id::CHANGES)),
     );
 }
 
@@ -1922,9 +2248,19 @@ fn key_row(s: &AzCtl, app: &RefAny) -> Dom {
         Some(_) => t("azctl-mapedit-key-missing"),
     };
     let mut row = vec![quiet(words), ui::spacer()];
-    row.push(button("azctl-mapedit-key-check", id::KEY_CHECK, app, Act::Map(MapAct::Key { create: false })));
+    row.push(button(
+        "azctl-mapedit-key-check",
+        id::KEY_CHECK,
+        app,
+        Act::Map(MapAct::Key { create: false }),
+    ));
     if key_state(s).is_some_and(|k| !k.present) {
-        row.push(button("azctl-mapedit-key-create", id::KEY_CREATE, app, Act::Map(MapAct::Key { create: true })));
+        row.push(button(
+            "azctl-mapedit-key-create",
+            id::KEY_CREATE,
+            app,
+            Act::Map(MapAct::Key { create: true }),
+        ));
     }
     hrow("gap: 6px; padding-top: 6px; flex-wrap: wrap;", row)
 }
@@ -1933,17 +2269,28 @@ fn key_row(s: &AzCtl, app: &RefAny) -> Dom {
 /// after, what stands in the way, the word to type when protection drops; Apply.
 fn preview_card(col: &mut Dom, s: &AzCtl, app: &RefAny) {
     let mut body = vcol("min-width: 0px;", Vec::new());
-    let Some(p) = crate::view::slot(s, app, PREVIEW_KEY, "azctl-mapedit-preview-slot", &mut body).and_then(|d| match &d.body {
-        Body::MapEditor(b) => match &**b {
-            MapBody::Preview(p) => Some(p),
+    let Some(p) = crate::view::slot(s, app, PREVIEW_KEY, "azctl-mapedit-preview-slot", &mut body)
+        .and_then(|d| match &d.body {
+            Body::MapEditor(b) => match &**b {
+                MapBody::Preview(p) => Some(p),
+                _ => None,
+            },
             _ => None,
-        },
-        _ => None,
-    }) else {
-        body.add_child(crate::view::pending(s, PREVIEW_KEY, "azctl-mapedit-preview-slot"));
+        })
+    else {
+        body.add_child(crate::view::pending(
+            s,
+            PREVIEW_KEY,
+            "azctl-mapedit-preview-slot",
+        ));
         col.add_child(
-            ui::card_help("azctl-mapedit-preview-card", "azctl-mapedit-preview-card-tip", Vec::new(), body)
-                .with_id(ids::id(id::PREVIEW)),
+            ui::card_help(
+                "azctl-mapedit-preview-card",
+                "azctl-mapedit-preview-card-tip",
+                Vec::new(),
+                body,
+            )
+            .with_id(ids::id(id::PREVIEW)),
         );
         return;
     };
@@ -1962,16 +2309,35 @@ fn preview_card(col: &mut Dom, s: &AzCtl, app: &RefAny) {
         let list: Vec<String> = p.promoted.iter().map(u32::to_string).collect();
         rows.push((
             t("azctl-mapedit-preview-promoted"),
-            t_args("azctl-mapedit-preview-promoted-value", &[("disks", Arg::from(list.join(", ")))]),
+            t_args(
+                "azctl-mapedit-preview-promoted-value",
+                &[("disks", Arg::from(list.join(", ")))],
+            ),
         ));
     }
     body.add_child(facts_words(rows));
     body.add_child(form_row(vec![
-        pick("azctl-mapedit-link", Field::MapLink, &link_choices(), s, app, id::LINK, 200.0),
-        button("azctl-mapedit-estimate", "map-estimate", app, Act::Map(MapAct::Preview)),
+        pick(
+            "azctl-mapedit-link",
+            Field::MapLink,
+            &link_choices(),
+            s,
+            app,
+            id::LINK,
+            200.0,
+        ),
+        button(
+            "azctl-mapedit-estimate",
+            "map-estimate",
+            app,
+            Act::Map(MapAct::Preview),
+        ),
     ]));
     for pr in &p.problems {
-        body.add_child(note(problem_words(pr), if pr.blocks() { Tone::Bad } else { Tone::Warn }));
+        body.add_child(note(
+            problem_words(pr),
+            if pr.blocks() { Tone::Bad } else { Tone::Warn },
+        ));
     }
     let mut actions = Vec::new();
     if let Some(word) = &p.confirm_word {
@@ -1990,23 +2356,45 @@ fn preview_card(col: &mut Dom, s: &AzCtl, app: &RefAny) {
         ));
     }
     actions.push(if p.ok {
-        primary("azctl-mapedit-apply", id::APPLY, app, Act::Map(MapAct::Apply))
+        primary(
+            "azctl-mapedit-apply",
+            id::APPLY,
+            app,
+            Act::Map(MapAct::Apply),
+        )
     } else {
-        unable("azctl-mapedit-apply", "azctl-mapedit-apply-blocked", id::APPLY)
+        unable(
+            "azctl-mapedit-apply",
+            "azctl-mapedit-apply-blocked",
+            id::APPLY,
+        )
     });
-    actions.push(button("azctl-mapedit-preview-close", id::PREVIEW_CLOSE, app, Act::Map(MapAct::ClosePreview)));
+    actions.push(button(
+        "azctl-mapedit-preview-close",
+        id::PREVIEW_CLOSE,
+        app,
+        Act::Map(MapAct::ClosePreview),
+    ));
     body.add_child(form_row(actions));
     body.add_child(quiet(tr("azctl-mapedit-apply-signs")));
     let head = vec![badge(
         t_args(
             "azctl-mapedit-preview-versions",
-            &[("from", Arg::from(p.from_epoch)), ("to", Arg::from(p.to_epoch))],
+            &[
+                ("from", Arg::from(p.from_epoch)),
+                ("to", Arg::from(p.to_epoch)),
+            ],
         ),
         if p.drops { Tone::Bad } else { Tone::Muted },
     )];
     col.add_child(
-        ui::card_help("azctl-mapedit-preview-card", "azctl-mapedit-preview-card-tip", head, body)
-            .with_id(ids::id(id::PREVIEW)),
+        ui::card_help(
+            "azctl-mapedit-preview-card",
+            "azctl-mapedit-preview-card-tip",
+            head,
+            body,
+        )
+        .with_id(ids::id(id::PREVIEW)),
     );
 }
 
@@ -2015,7 +2403,10 @@ fn preview_card(col: &mut Dom, s: &AzCtl, app: &RefAny) {
 pub fn unread_words(unread: &UnreadMap) -> String {
     let epoch = ("epoch", Arg::from(unread.epoch));
     match unread.after_epoch {
-        Some(since) => t_args("azctl-mapedit-unread", &[epoch, ("since", Arg::from(since))]),
+        Some(since) => t_args(
+            "azctl-mapedit-unread",
+            &[epoch, ("since", Arg::from(since))],
+        ),
         None => t_args("azctl-mapedit-unread-all", &[epoch]),
     }
 }
@@ -2045,8 +2436,16 @@ pub fn preview_rows(p: &Preview) -> Vec<(String, String)> {
             t_args(
                 "azctl-mapedit-preview-time-value",
                 &[
-                    ("time", Arg::from(format::duration(i64::try_from(p.seconds).unwrap_or(i64::MAX)))),
-                    ("speed", Arg::from(format!("{}/s", size(p.link_bytes_per_sec)))),
+                    (
+                        "time",
+                        Arg::from(format::duration(
+                            i64::try_from(p.seconds).unwrap_or(i64::MAX),
+                        )),
+                    ),
+                    (
+                        "speed",
+                        Arg::from(format!("{}/s", size(p.link_bytes_per_sec))),
+                    ),
                 ],
             ),
         ),
@@ -2057,18 +2456,27 @@ pub fn preview_rows(p: &Preview) -> Vec<(String, String)> {
     rows.push((t("azctl-mapedit-preview-after"), survives_line(&p.after)));
     rows.push((
         t("azctl-mapedit-preview-during"),
-        t_args("azctl-mapedit-preview-during-value", &[("line", Arg::from(survives_line(&p.during)))]),
+        t_args(
+            "azctl-mapedit-preview-during-value",
+            &[("line", Arg::from(survives_line(&p.during)))],
+        ),
     ));
     if !p.rebuilds.is_empty() {
         rows.push((
             t("azctl-mapedit-preview-rebuilds"),
-            t_args("azctl-mapedit-preview-rebuilds-value", &[("n", Arg::from(p.rebuilds.len()))]),
+            t_args(
+                "azctl-mapedit-preview-rebuilds-value",
+                &[("n", Arg::from(p.rebuilds.len()))],
+            ),
         ));
     }
     if p.loosened_groups > 0 {
         rows.push((
             t("azctl-mapedit-preview-loosened"),
-            t_args("azctl-mapedit-preview-loosened-value", &[("n", Arg::from(p.loosened_groups))]),
+            t_args(
+                "azctl-mapedit-preview-loosened-value",
+                &[("n", Arg::from(p.loosened_groups))],
+            ),
         ));
     }
     rows
@@ -2077,7 +2485,11 @@ pub fn preview_rows(p: &Preview) -> Vec<(String, String)> {
 /// The data moving after a change: the Local page's storage view in short (its words from
 /// [`crate::moves`]): what this run moved, what is left, the rate, the time to go, each server.
 fn moves_card(col: &mut Dom, v: &RebalanceView) {
-    let tone = if v.doc.state == MoveState::Idle { Tone::Ok } else { Tone::Warn };
+    let tone = if v.doc.state == MoveState::Idle {
+        Tone::Ok
+    } else {
+        Tone::Warn
+    };
     let mut body = vcol("min-width: 0px;", Vec::new());
     body.add_child(hrow(
         "gap: 8px;",
@@ -2097,14 +2509,27 @@ fn moves_card(col: &mut Dom, v: &RebalanceView) {
         body.add_child(quiet(t_args(key, &[("epoch", Arg::from(e))])));
     }
     for n in &v.doc.nodes {
-        body.add_child(para(crate::moves::node_line(n), "font-weight: 600; padding-top: 4px;"));
+        body.add_child(para(
+            crate::moves::node_line(n),
+            "font-weight: 600; padding-top: 4px;",
+        ));
         if n.error.is_none() {
-            body.add_child(ui::meter(crate::moves::node_fraction(n), &[], Tone::Ok, &crate::moves::node_line(n)));
+            body.add_child(ui::meter(
+                crate::moves::node_fraction(n),
+                &[],
+                Tone::Ok,
+                &crate::moves::node_line(n),
+            ));
         }
     }
     col.add_child(
-        ui::card_help("azctl-mapedit-moves", "azctl-mapedit-moves-tip", Vec::new(), body)
-            .with_id(ids::id(id::MOVES)),
+        ui::card_help(
+            "azctl-mapedit-moves",
+            "azctl-mapedit-moves-tip",
+            Vec::new(),
+            body,
+        )
+        .with_id(ids::id(id::MOVES)),
     );
 }
 

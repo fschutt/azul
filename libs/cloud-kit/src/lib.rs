@@ -97,8 +97,6 @@ pub mod bucket;
 pub mod bundle;
 pub mod cash;
 pub mod claim;
-#[cfg(feature = "encryption")]
-pub mod cloudflare;
 pub mod device_key;
 pub mod drive;
 #[cfg(feature = "encryption")]
