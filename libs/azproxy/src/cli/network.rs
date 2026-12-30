@@ -213,7 +213,12 @@ impl Servers<'_> {
         self.home.record(server)?;
         if network != networks::DEFAULT || self.home.network_names().iter().any(|name| name == network) {
             // Before anything is changed: a server that left its network has to find a place in the other one.
-            let there = networks::all_servers(self.home, network)?;
+            if let Saved::Damaged(_) = serverlist::saved(self.home, network)? {
+                // The servers of the network have it, and the newest one takes the place of the damaged one.
+                let _turn = serverlist::catch_up(self.ssh, self.home, network, About::Network, out, err)?.turn;
+            }
+            let _is_readable = self.home.network(network)?;
+            let there = serverlist::members(self.home, network);
             if there.len() >= MAX_MEMBERS && !there.iter().any(|member| member == server) {
                 return Err(Failure::new(exit::REFUSED, "sdt-network-full", format!("the network {network} has {MAX_MEMBERS} servers, the most there can be. Nothing was changed")));
             }

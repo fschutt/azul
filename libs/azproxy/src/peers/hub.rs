@@ -528,8 +528,10 @@ impl Hub {
                 stay.push(have.map_or_else(|| Arc::new(Peer::new(joined.net.me(), &links, &id)), Arc::clone));
             }
         }
+        // One that the list names no more has ended for good in the crate, with the question above. Any other one may be asked again by the same links: its links end
+        // for now, when this server cannot say at this moment who is in its network.
         for gone in peers.iter().filter(|have| !stay.iter().any(|keep| Arc::ptr_eq(keep, have))) {
-            gone.dismiss();
+            gone.cut();
         }
         *peers = stay;
     }
