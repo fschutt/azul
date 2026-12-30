@@ -1636,6 +1636,7 @@ dependencies = [
  "azlin-crypto",
  "azlin-deliver",
  "azlin-drop",
+ "azlin-foreign-folder",
  "azlin-metrics",
  "azlin-storage",
  "azlin-testroom",

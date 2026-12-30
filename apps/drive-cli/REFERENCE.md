@@ -686,7 +686,7 @@ azdrive restore db mysql mysql-shop --to shop --overwrite-confirm shop --secret-
 Make a folder again from a folder backup.
 
 ```text
-azdrive restore dir <set|object> --to PATH [--at TIME] [--force] [--setuid] [--secret-file FILE]
+azdrive restore dir <set|object> --to PATH [--at TIME] [--force] [--setuid] [--with-hooks] [--secret-file FILE]
 ```
 
 Makes the folder of a backup of azdrive backup dir. With the name of a set it takes the newest backup, and with --at the newest one made at or before that time. --to says where the folder goes. When it is missing, the command says where the folder was and stops: everyone who holds the public key can make a backup, so that path is yours to confirm.
@@ -695,7 +695,11 @@ The folder is made beside the target under another name. Every file is compared 
 
 A target that is there is refused with exit 73. With --force the old folder is renamed to <name>.before-<time> and stays beside the new one until you remove it.
 
-Links, modes and times come back. A link that leads out of the folder comes back as well, and the command names it: what is behind it lies outside of the backup. The owners and groups come back by their names when root restores; for every other user the files belong to that user, and the command says how many. A program loses its set-user-id and set-group-id bits, and keeps them with --setuid. Restoring needs the secret key, which belongs on the owner's computer.
+Links, modes and times come back. A link that leads out of the folder comes back as well, and the command names it: what is behind it lies outside of the backup. The owners and groups come back by their names when root restores; for every other user the files belong to that user, and the command says how many. A program loses its set-user-id and set-group-id bits, and keeps them with --setuid.
+
+The hooks and settings of a git repository can start programs. They come back beside the repository, as hooks.restored and config.restored, and the command names them. The repository works with a config that says only how its data is kept. Look at the two and give them their old names, or put them in place right away with --with-hooks.
+
+Restoring needs the secret key, which belongs on the owner's computer.
 
 Flags:
 
@@ -703,6 +707,7 @@ Flags:
 - `--to PATH`: the folder to make
 - `--force`: take the place of a folder that is there; the old one is renamed and kept
 - `--setuid`: keep the set-user-id and set-group-id bits of programs, for a backup you trust
+- `--with-hooks`: put the hooks and settings of git repositories in place, for a backup you trust
 - `--secret-file FILE`: the secret key that opens the backup (a file written by azdrive keygen)
 - `--folder DIR`: the remote folder of all backups; default backups
 - `--dry-run`: say which backup would go where, and leave everything as it is

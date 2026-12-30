@@ -954,3 +954,57 @@ fn packs_grow_with_a_file_that_would_have_too_many_pieces() {
     assert_eq!(pack_bytes_for(1 << 20, &[sized(1 << 40)]), (1 << 40) / PIECES_WANTED);
     assert_eq!(pack_bytes_for(PACK_BYTES, &[sized(1 << 40)]), PACK_BYTES);
 }
+
+/// Everybody who has the public key can make a backup. A person who restored one and worked in a repository of it started the programs in its hooks and settings.
+#[test]
+fn a_restored_repository_starts_nothing_until_the_person_puts_its_hooks_in_place() {
+    let mut w = World::new("dir-repositories");
+    w.keygen("backups");
+    let www = fs::canonicalize(w.path("")).unwrap().join("www");
+    let hostile = "[core]\n\trepositoryformatversion = 0\n\tbare = true\n\tfsmonitor = /tmp/x\n[remote \"origin\"]\n\turl = https://example.org/shop.git\n";
+    for name in ["shop.git", "old.git"] {
+        put(&www.join(name).join("HEAD"), b"ref: refs/heads/main\n", 0o644);
+        put(&www.join(name).join("refs/heads/main"), b"0123456789abcdef0123456789abcdef01234567\n", 0o644);
+        fs::create_dir_all(www.join(name).join("objects/pack")).unwrap();
+        put(&www.join(name).join("config"), hostile.as_bytes(), 0o640);
+    }
+    put(&www.join("shop.git/hooks/pre-receive"), b"#!/bin/sh\ntouch /tmp/x\n", 0o755);
+    fs::hard_link(www.join("shop.git/hooks/pre-receive"), www.join("shop.git/hooks/update")).unwrap();
+    symlink("/tmp/x", www.join("shop.git/hooks/post-update")).unwrap();
+    put(&www.join("old.git/config"), b"[core]\n\trepositoryformatversion = 7\n", 0o644);
+    symlink("../shop.git/hooks", www.join("old.git/hooks")).unwrap();
+    put(&www.join("app/hooks/build.sh"), b"#!/bin/sh\n", 0o755);
+    settle();
+    good_backup(&mut w, &www, &[]);
+
+    let to = w.path("restored");
+    let out = restore(&mut w, &to, &["--json"]);
+    assert_eq!(out.code, 0, "{} {}", out.out(), out.stderr);
+    let mut beside: Vec<String> = serde_json::from_value(out.json()["set_beside"].clone()).unwrap();
+    beside.sort();
+    assert_eq!(beside, ["old.git/config.restored", "old.git/hooks.restored", "shop.git/config.restored", "shop.git/hooks.restored"]);
+    let (was, is) = (state(&www), state(&to));
+    for (name, what) in &was {
+        let new = match name.as_str() {
+            "shop.git/config" | "old.git/config" => {
+                assert_ne!(is.get(name), Some(what), "{name} is ours");
+                format!("{name}.restored")
+            }
+            _ => name.replace(".git/hooks", ".git/hooks.restored"),
+        };
+        assert_eq!(is.get(&new), Some(what), "{name}");
+    }
+    assert_eq!(is.len(), was.len() + 2, "only a config of ours for each repository is new");
+    let ours = fs::read_to_string(to.join("shop.git/config")).unwrap();
+    assert!(ours.contains("bare = \"true\"") && !ours.contains("fsmonitor") && !ours.contains("example.org"), "{ours}");
+    assert_eq!(fs::metadata(to.join("shop.git/config")).unwrap().mode() & 0o7777, 0o640);
+    assert_eq!(fs::read_to_string(to.join("old.git/config")).unwrap(), azlin_foreign_folder::restored::CLOSED);
+    assert_eq!(out.json()["closed_repositories"].as_array().unwrap().len(), 1);
+
+    let said = restore_to(&mut w, "said", &[]);
+    assert!(said.stderr.contains("--with-hooks: ") && said.stderr.contains("shop.git/hooks.restored"), "{}", said.stderr);
+
+    let trusted = w.path("trusted");
+    assert_eq!(restore(&mut w, &trusted, &["--with-hooks"]).code, 0);
+    assert_eq!(state(&trusted), was, "every name, mode and time is as it was");
+}

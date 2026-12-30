@@ -7,17 +7,22 @@
 //!   new one: nothing is deleted.
 //! * Files and folders are made first and links last, so no write goes through a link of the backup.
 //! * Everyone who has the public key can make a backup. So the path in the list is only shown, `--to`
-//!   says where the folder goes, and a set-user-id bit comes back only with `--setuid`.
+//!   says where the folder goes, and a set-user-id bit comes back only with `--setuid`. For the same reason the settings
+//!   and hooks of a git repository come beside it, under names that git does not read. `--with-hooks` puts them in place.
 
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
     fs::{self, File, FileTimes, OpenOptions},
-    io::{self, Write},
+    io::{self, Read, Write},
     path::{Path, PathBuf},
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
 use azlin_drop::DropSecret;
+use azlin_foreign_folder::{
+    carried::CONFIG_BYTES,
+    restored::{self, Aside, Part},
+};
 use azul_storage::{
     beneath::{InnerLink, Rel},
     key::last_segment,
@@ -250,7 +255,7 @@ fn new_file(path: &Path) -> io::Result<File> {
 
 /// Writes the content of the files into the folder.
 struct Files<'a> {
-    root: &'a Path,
+    places: &'a Places<'a>,
     entries: &'a [Entry],
     /// The file that was written to last. A file can go on in a later pack, after others.
     open: Option<(usize, File)>,
@@ -264,7 +269,7 @@ impl Take for Files<'_> {
             let Some(entry) = self.entries.get(at) else {
                 return Err(io::Error::from(io::ErrorKind::InvalidData));
             };
-            let path = path_of(self.root, &entry.path);
+            let path = self.places.of(&entry.path);
             let file = if self.made.insert(at) { new_file(&path)? } else { OpenOptions::new().append(true).open(&path)? };
             self.open = Some((at, file));
         }
@@ -275,11 +280,58 @@ impl Take for Files<'_> {
     }
 }
 
+/// Where the settings and hooks of the git repositories of a backup go.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) enum Hooks {
+    /// Beside the repository, as `hooks.restored` and `config.restored`: git starts none of the programs in them.
+    #[default]
+    Beside,
+    InPlace,
+}
+
+/// Where each thing of a backup goes in the new folder.
+struct Places<'a> {
+    root: &'a Path,
+    aside: Vec<Aside<'a>>,
+    /// The new last name, by the whole old one.
+    names: HashMap<Vec<u8>, String>,
+}
+
+impl<'a> Places<'a> {
+    fn new(root: &'a Path, entries: &'a [Entry], hooks: Hooks) -> Places<'a> {
+        let aside = match hooks {
+            Hooks::Beside => restored::aside(entries.iter().map(|e| e.path.0.as_slice())),
+            Hooks::InPlace => Vec::new(),
+        };
+        let old = |one: &Aside<'_>| entries.get(one.at).map(|entry| (entry.path.0.clone(), one.name.clone()));
+        let names = aside.iter().filter_map(old).collect();
+        Places { root, aside, names }
+    }
+
+    /// The name in the new folder. What lies in a folder with another name goes with it.
+    fn named(&self, name: &Name) -> Name {
+        if self.names.is_empty() {
+            return name.clone();
+        }
+        let (mut old, mut new) = (Name(Vec::new()), Name(Vec::new()));
+        for part in name.0.split(|b| *b == b'/') {
+            old = old.join(part);
+            new = new.join(self.names.get(&old.0).map_or(part, String::as_bytes));
+        }
+        new
+    }
+
+    fn of(&self, name: &Name) -> PathBuf {
+        path_of(self.root, &self.named(name))
+    }
+}
+
 /// How the files are given back.
 #[derive(Default)]
 pub(super) struct How {
     /// Keep the set-user-id and set-group-id bits of programs.
     pub setuid: bool,
+    pub hooks: Hooks,
     /// The numbers of this computer for the numbers of the backup, where the name has another one.
     pub users: HashMap<u32, u32>,
     pub groups: HashMap<u32, u32>,
@@ -316,6 +368,10 @@ pub(super) struct Lacks {
     /// Links that are there as in the backup and lead out of the folder, or can when others are followed first: `name -> place`.
     /// A backup of `/etc` has many of them. In one that a stranger made, such a link can show a program a file of this computer.
     pub links_out: Vec<String>,
+    /// The settings and hooks of git repositories, with the names that they have now: `shop.git/hooks.restored`.
+    pub beside: Vec<String>,
+    /// The repositories that git opens only with their own settings, because nobody here knows how their data is kept: `name: why`.
+    pub closed: Vec<String>,
 }
 
 /// Whether a link stays in the folder, whatever the other links in it are.
@@ -365,9 +421,9 @@ fn no_room(e: &io::Error, path: &Path, what: &str) -> Failure {
 }
 
 /// Makes the links of a backup with `make`. One that the disk does not take is noted as missing.
-fn make_links(entries: &[Entry], root: &Path, how: &How, lacks: &mut Lacks, make: fn(&Path, &Path) -> io::Result<()>) {
+fn make_links(entries: &[Entry], places: &Places<'_>, how: &How, lacks: &mut Lacks, make: fn(&Path, &Path) -> io::Result<()>) {
     for entry in entries.iter().filter(|e| e.kind == Kind::Link) {
-        let path = path_of(root, &entry.path);
+        let path = places.of(&entry.path);
         let Some(to) = entry.link.as_ref().filter(|to| make(&os_path(to), &path).is_ok()) else {
             lacks.links_missing.push(entry.path.shown());
             continue;
@@ -384,6 +440,44 @@ fn make_links(entries: &[Entry], root: &Path, how: &How, lacks: &mut Lacks, make
     }
 }
 
+/// The settings of a repository, which lie beside it at `path` now.
+fn settings_at(path: &Path, kind: Kind) -> Result<Vec<u8>, String> {
+    match kind {
+        Kind::File | Kind::Same => {
+            let mut text = Vec::new();
+            // one byte more shows that there is more
+            let read = File::open(path).and_then(|file| file.take(CONFIG_BYTES as u64 + 1).read_to_end(&mut text));
+            read.map(|_| text).map_err(|e| format!("its config cannot be read: {e}"))
+        }
+        Kind::Link | Kind::Folder | Kind::Unread => Err("its config is no file".to_string()),
+    }
+}
+
+/// Gives each repository whose settings lie beside it a `config` of ours, so that git can read its data.
+fn make_settings(entries: &[Entry], places: &Places<'_>, how: &How, lacks: &mut Lacks, what: &str) -> Result<(), Failure> {
+    let config = |one: &Aside<'_>| Name(one.folder.to_vec()).join(Part::Config.name().as_bytes());
+    for one in &places.aside {
+        let Some(entry) = entries.get(one.at).filter(|entry| entry.kind != Kind::Unread) else { continue };
+        lacks.beside.push(places.named(&entry.path).shown());
+        // Linux keeps `Config` and `config` apart, and git there reads the second one
+        let is_other = entry.path != config(one) && places.names.contains_key(&config(one).0);
+        if one.part != Part::Config || is_other {
+            continue;
+        }
+        let theirs = settings_at(&places.of(&entry.path), entry.kind);
+        let ours = theirs.and_then(|theirs| restored::settings(&theirs).map_err(|why| why.to_string()));
+        let text = ours.unwrap_or_else(|why| {
+            lacks.closed.push(format!("{}: {why}", places.named(&Name(one.folder.to_vec())).shown()));
+            restored::CLOSED.to_string()
+        });
+        let path = places.of(&config(one)).with_file_name(Part::Config.name());
+        new_file(&path).and_then(|mut file| file.write_all(text.as_bytes())).map_err(|e| no_room(&e, &os_path(&config(one)), what))?;
+        let mode = if entry.kind == Kind::File { entry.mode & 0o777 } else { 0o644 };
+        finish_one(&path, &Entry { kind: Kind::File, mode, ..entry.clone() }, how, lacks);
+    }
+    Ok(())
+}
+
 /// Makes the folder of a backup in `root`, which is there and empty.
 ///
 /// # Errors
@@ -392,20 +486,21 @@ fn make_links(entries: &[Entry], root: &Path, how: &How, lacks: &mut Lacks, make
 /// answers. What was made until then is still there: the caller removes it.
 pub(super) fn build(drive: &dyn Drive, opened: &Opened, secret: &DropSecret, root: &Path, how: &How, what: &str) -> Result<(Replayed, Lacks), Failure> {
     let entries = &opened.list.entries;
+    let places = Places::new(root, entries, how.hooks);
     let of = |kind: Kind| entries.iter().filter(move |e| e.kind == kind);
     for entry in of(Kind::Folder).filter(|e| !e.path.0.is_empty()) {
-        let path = path_of(root, &entry.path);
+        let path = places.of(&entry.path);
         let mut builder = fs::DirBuilder::new();
         #[cfg(unix)]
         std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
         builder.create(&path).map_err(|e| no_room(&e, &os_path(&entry.path), what))?;
     }
     for entry in of(Kind::File).filter(|e| e.pieces.is_empty()) {
-        let path = path_of(root, &entry.path);
+        let path = places.of(&entry.path);
         new_file(&path).map_err(|e| no_room(&e, &os_path(&entry.path), what))?;
     }
     let mut files = Files {
-        root,
+        places: &places,
         entries,
         open: None,
         made: HashSet::new(),
@@ -414,11 +509,11 @@ pub(super) fn build(drive: &dyn Drive, opened: &Opened, secret: &DropSecret, roo
     drop(files);
     let mut lacks = Lacks::default();
     for entry in of(Kind::File) {
-        finish_one(&path_of(root, &entry.path), entry, how, &mut lacks);
+        finish_one(&places.of(&entry.path), entry, how, &mut lacks);
     }
     for entry in of(Kind::Same) {
-        let path = path_of(root, &entry.path);
-        let first = path_of(root, entry.link.as_ref().unwrap_or(&entry.path));
+        let path = places.of(&entry.path);
+        let first = places.of(entry.link.as_ref().unwrap_or(&entry.path));
         if fs::hard_link(&first, &path).is_err() {
             // A disk without second names gets a copy.
             fs::copy(&first, &path).map_err(|e| no_room(&e, &os_path(&entry.path), what))?;
@@ -426,11 +521,12 @@ pub(super) fn build(drive: &dyn Drive, opened: &Opened, secret: &DropSecret, roo
             finish_one(&path, same, how, &mut lacks);
         }
     }
-    make_links(entries, root, how, &mut lacks, make_link);
+    make_links(entries, &places, how, &mut lacks, make_link);
+    make_settings(entries, &places, how, &mut lacks, what)?;
     // Last, and the deepest first: making something in a folder changes its time.
     let folders: Vec<&Entry> = of(Kind::Folder).collect();
     for entry in folders.into_iter().rev() {
-        finish_one(&path_of(root, &entry.path), entry, how, &mut lacks);
+        finish_one(&places.of(&entry.path), entry, how, &mut lacks);
     }
     Ok((report, lacks))
 }
@@ -619,6 +715,7 @@ pub fn dir(cx: &mut Ctx<'_, '_>) -> Result<(), Failure> {
     strangers.extend(more);
     let how = How {
         setuid: cx.parsed.has("setuid"),
+        hooks: if cx.parsed.has("with-hooks") { Hooks::InPlace } else { Hooks::Beside },
         users,
         groups,
     };
@@ -664,6 +761,8 @@ pub fn dir(cx: &mut Ctx<'_, '_>) -> Result<(), Failure> {
             "not_set": lacks.others,
             "links_missing": lacks.links_missing,
             "links_out": lacks.links_out,
+            "set_beside": lacks.beside,
+            "closed_repositories": lacks.closed,
         }))?;
         return whole(cx, commands, &left_out, &lacks.links_missing);
     }
@@ -682,12 +781,31 @@ pub fn dir(cx: &mut Ctx<'_, '_>) -> Result<(), Failure> {
         let names = strangers.iter().take(20).cloned().collect::<Vec<_>>().join(", ");
         let _ = writeln!(cx.io.stderr, "azdrive: warning: this computer has no user or group {names}. Their files keep the number of the other computer");
     }
+    if !lacks.beside.is_empty() {
+        cx.note(&format!(
+            "restore dir: settings and hooks of git repositories can start programs, so they lie beside the repositories. Look at them and give them their old names, or restore with --with-hooks: {}",
+            first(&lacks.beside)
+        ));
+    }
     say_lacks(cx, &lacks);
     whole(cx, commands, &left_out, &lacks.links_missing)
 }
 
+/// The first of these names, and how many more there are.
+fn first(names: &[String]) -> String {
+    let more = if names.len() > 20 { format!(" and {} more", names.len() - 20) } else { String::new() };
+    format!("{}{more}", names.iter().take(20).cloned().collect::<Vec<_>>().join(", "))
+}
+
 fn say_lacks(cx: &mut Ctx<'_, '_>, lacks: &Lacks) {
-    let first = |names: &[String]| names.iter().take(20).cloned().collect::<Vec<_>>().join(", ");
+    if !lacks.closed.is_empty() {
+        let _ = writeln!(
+            cx.io.stderr,
+            "azdrive: warning: git opens {} repositories only with their own settings, because their data is kept in a way that azdrive does not know. Look at config.restored in each and name it config: {}",
+            lacks.closed.len(),
+            first(&lacks.closed)
+        );
+    }
     if lacks.owners > 0 {
         let _ = writeln!(
             cx.io.stderr,

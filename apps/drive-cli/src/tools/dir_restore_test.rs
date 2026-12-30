@@ -59,7 +59,7 @@ fn a_restore_that_could_not_make_a_link_is_not_ok() {
     let dir = TestDir::new("restore-no-links");
     let link = Entry { link: Some(Name(b"index.html".to_vec())), ..Entry::new(Name(b"home".to_vec()), Kind::Link) };
     let mut lacks = Lacks::default();
-    make_links(&[link], &dir.join(""), &How::default(), &mut lacks, |_, _| Err(io::ErrorKind::Unsupported.into()));
+    make_links(&[link], &Places::new(&dir.join(""), &[], Hooks::Beside), &How::default(), &mut lacks, |_, _| Err(io::ErrorKind::Unsupported.into()));
     assert_eq!(lacks.links_missing, ["home"]);
     let said = what_is_missing(Commands::Done, &[], &lacks.links_missing).expect("the restore ends with code 3");
     assert!(said.contains("1 link(s) could not be made") && said.contains("home"), "{said}");
