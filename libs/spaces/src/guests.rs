@@ -87,6 +87,21 @@ pub enum InGroup {
     Yes,
 }
 
+/// The moment that a question to [`OtherTeam`] is about.
+///
+/// Implements planning/architecture.md section 5.12.
+///
+/// Caller: `OtherTeam::device`, `OtherTeam::in_group`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Moment {
+    /// The place of the log of that account.
+    pub place: ChainSeq,
+    /// The earliest time that fits the place, for rights that end on a day.
+    pub time: UnixTime,
+    /// The clock of whoever asks. It decides whether the hold of a new device is over.
+    pub now: UnixTime,
+}
+
 /// What somebody knows of the team of another account, from proofs that were checked.
 ///
 /// Every answer is about a place of the log of that account. A place behind the newest one that a signed head
@@ -105,29 +120,16 @@ pub trait OtherTeam: fmt::Debug {
     /// The newest place that a signed head has shown.
     fn newest(&self) -> Read<ChainSeq>;
 
-    /// How this device of this member stood at `place`. `now` is the clock of whoever asks, and it decides
-    /// whether the hold of a new device is over.
+    /// How this device of this member stood at that moment.
     ///
     /// [`Read::NotThere`]: a signed head has shown that the account has no such device.
-    fn device(
-        &self,
-        device: &DeviceId,
-        member: &MemberId,
-        place: ChainSeq,
-        now: UnixTime,
-    ) -> Read<Stood>;
+    fn device(&self, device: &DeviceId, member: &MemberId, at: &Moment) -> Read<Stood>;
 
     /// How the member stands by the newest answer about him.
     fn member(&self, member: &MemberId) -> Read<Belongs>;
 
-    /// Whether the member was in the group at `place` and at `time`.
-    fn in_group(
-        &self,
-        member: &MemberId,
-        group: &GroupId,
-        place: ChainSeq,
-        time: UnixTime,
-    ) -> Read<InGroup>;
+    /// Whether the member was in the group at that moment.
+    fn in_group(&self, member: &MemberId, group: &GroupId, at: &Moment) -> Read<InGroup>;
 }
 
 /// Something that has to be asked with `member_get` before an author can be judged.
@@ -262,21 +264,26 @@ impl<'a> Writers<'a> {
         at: &Position,
         entry: &EntryRecord,
     ) -> Read<Writer> {
-        let stood = other.device(&author.device, &author.member, place, self.now);
+        let moment = Moment {
+            place,
+            time: entry.at,
+            now: self.now,
+        };
+        let stood = other.device(&author.device, &author.member, &moment);
         stood.and_then(|stood| {
             let may = match stood {
                 Stood::Is(key) => Writer::May(key),
                 Stood::NotYet { until } => Writer::NotYet { until },
                 Stood::Out { .. } | Stood::IsNot => return Read::Known(Writer::MayNot),
             };
-            self.caps_by_proofs(other, &author.member, at.space_chain, place, entry.at)
-                .map(|caps| {
-                    if caps.can_make_entries() {
-                        may
-                    } else {
-                        Writer::MayNot
-                    }
-                })
+            let caps = self.caps_by_proofs(other, &author.member, at.space_chain, &moment);
+            caps.map(|caps| {
+                if caps.can_make_entries() {
+                    may
+                } else {
+                    Writer::MayNot
+                }
+            })
         })
     }
 
@@ -287,8 +294,7 @@ impl<'a> Writers<'a> {
         other: &dyn OtherTeam,
         member: &MemberId,
         list: ChainSeq,
-        place: ChainSeq,
-        time: UnixTime,
+        moment: &Moment,
     ) -> Read<Caps> {
         let (account, member) = (other.account(), *member);
         if account != self.space.account() {
@@ -300,7 +306,7 @@ impl<'a> Writers<'a> {
         }
         let mut open = None;
         for (group, caps) in self.groups_that_write(list) {
-            match other.in_group(&member, &group, place, time) {
+            match other.in_group(&member, &group, moment) {
                 Read::Known(InGroup::Yes) => return Read::Known(caps),
                 Read::NotThere => {}
                 Read::NotKnown(why) => open = Some(why),
@@ -339,13 +345,18 @@ impl<'a> Writers<'a> {
         };
         let list = newest.seq;
         other.newest().and_then(|place| {
-            let stood = other.device(&author.device, &author.member, place, self.now);
+            let moment = Moment {
+                place,
+                time: self.now,
+                now: self.now,
+            };
+            let stood = other.device(&author.device, &author.member, &moment);
             stood.and_then(|stood| match stood {
                 Stood::IsNot => Read::NotThere,
                 Stood::Out { since } => Read::Known(MayWrite::NoMore { since }),
                 // The hold ends by itself, so it is no right that somebody has lost.
                 Stood::Is(_) | Stood::NotYet { .. } => {
-                    let caps = self.caps_by_proofs(other, &author.member, list, place, self.now);
+                    let caps = self.caps_by_proofs(other, &author.member, list, &moment);
                     caps.map(|caps| {
                         if caps.can_make_entries() {
                             MayWrite::Still
@@ -360,8 +371,8 @@ impl<'a> Writers<'a> {
         })
     }
 
-    /// The time of the newest entry of the member list that changed the own grant of this person; without one
-    /// the time of the first entry.
+    /// The time from which the newest change of this person's own grant counts; without one the time of the first
+    /// entry.
     fn grant_ended(&self, account: AccountId, member: MemberId) -> UnixTime {
         let grantee = if account == self.space.account() {
             Grantee::Member(member)
@@ -369,12 +380,12 @@ impl<'a> Writers<'a> {
             Grantee::External { account, member }
         };
         let changed = self.roles.get(&grantee).and_then(|line| line.last());
-        let entries = self.space.chain.entries();
-        let entry = match changed {
-            Some((place, _)) => entries.iter().find(|entry| entry.seq == *place),
-            None => entries.first(),
-        };
-        entry.map_or(self.now, |entry| entry.at)
+        let first = self.space.chain.entries().first();
+        match (changed, first) {
+            (Some(role), _) => role.counts_from,
+            (None, Some(first)) => first.at,
+            (None, None) => self.now,
+        }
     }
 
     /// What somebody has to ask before [`azlin_space_log::Members::writer`] can answer for this author. Empty
@@ -412,7 +423,16 @@ impl<'a> Writers<'a> {
             ask.push(device);
             return ask;
         };
-        match other.device(&author.device, &author.member, place, self.now) {
+        let entry = match self.entry_at(at.space_chain) {
+            Read::Known(entry) => entry,
+            Read::NotThere | Read::NotKnown(_) => return ask,
+        };
+        let moment = Moment {
+            place,
+            time: entry.at,
+            now: self.now,
+        };
+        match other.device(&author.device, &author.member, &moment) {
             Read::NotKnown(_) => {
                 ask.push(device);
                 return ask;
@@ -421,10 +441,7 @@ impl<'a> Writers<'a> {
             // That is an answer, whatever his role is.
             Read::Known(Stood::Out { .. } | Stood::IsNot) | Read::NotThere => return ask,
         }
-        let Read::Known(entry) = self.entry_at(at.space_chain) else {
-            return ask;
-        };
-        let caps = self.caps_by_proofs(other, &author.member, at.space_chain, place, entry.at);
+        let caps = self.caps_by_proofs(other, &author.member, at.space_chain, &moment);
         match caps {
             Read::Known(_) | Read::NotThere => {}
             Read::NotKnown(_) => {

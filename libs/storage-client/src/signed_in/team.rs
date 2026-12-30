@@ -1,0 +1,379 @@
+//! The team log, as this device has read and checked it.
+
+use std::{fmt, sync::Arc};
+
+use azlin_keys::strong::person::PersonKey;
+use azlin_regbase::{
+    document_verifier, Beside, EntryRead, Fits, Kept, PasskeyProof, Place, ReadList,
+};
+use azlin_seams::{AccountId, ChainSeq, DeviceId, Hash48, MemberId, RestoreEpoch, Stamp};
+use azlin_spaces::PersonSays;
+use azlin_teamlog::{
+    apply_stored, read_entry, replay, settle, EntryCodec, NotAnEntry, Op, RawEntry, SentEntry,
+    TeamState, TrustedKeys,
+};
+use azlin_webauthn::{says_yes, Assertion, Party};
+use azlin_wire::{
+    values::Setting,
+    verbs::{TeamEntry, TeamRow},
+};
+
+use super::{
+    bad::{BadList, WhyNot},
+    keys::strong_of,
+};
+
+/// An entry and the time at which the servers took it.
+struct Line {
+    entry: RawEntry,
+    time: Stamp,
+}
+
+/// The log of one team from its first entry on.
+///
+/// The number of the account is made of the keys in the first entry, so a server cannot show the log of another account.
+#[derive(Clone)]
+pub struct TeamLog {
+    /// After the last entry, without those orders that wait and count by now.
+    state: TeamState,
+    /// Shared between the copies: a reader checks a longer copy, and only then takes it.
+    lines: Vec<Arc<Line>>,
+    trusted: TrustedKeys,
+}
+
+impl TeamLog {
+    /// Nothing is read yet. `trusted` are the keys that stand in no log: those of the payments service, and the name
+    /// for which passkeys are made.
+    #[must_use]
+    pub fn new(account: AccountId, trusted: TrustedKeys) -> TeamLog {
+        TeamLog {
+            state: TeamState::empty(account),
+            lines: Vec::new(),
+            trusted,
+        }
+    }
+
+    #[must_use]
+    pub fn account(&self) -> AccountId {
+        self.state.account()
+    }
+
+    /// The team as it is at `now`. An order can wait: a second owner is taken out on Friday, and that counts on Sunday.
+    /// Nobody writes an entry on Sunday, so whoever asks says what time it is.
+    #[must_use]
+    pub fn at(&self, now: Stamp) -> TeamState {
+        let mut state = self.state.clone();
+        settle(&mut state, now);
+        state
+    }
+
+    /// The last entry that was read. `None`: nothing was.
+    #[must_use]
+    pub fn place(&self) -> Option<Place> {
+        let head = self.state.head()?;
+        Some(Place {
+            seq: head.seq,
+            hash: head.hash,
+            restores: self.state.tip().epoch(),
+        })
+    }
+
+    /// The number of the entry that comes next. `None`: every number is used.
+    #[must_use]
+    pub fn next(&self) -> Option<ChainSeq> {
+        self.state.tip().next_seq()
+    }
+
+    /// When the servers took this entry.
+    #[must_use]
+    pub fn time_of(&self, at: ChainSeq) -> Option<Stamp> {
+        self.line(at).map(|line| line.time)
+    }
+
+    /// The hash of the note that came beside the entry which let this device in. `None`: no such entry was read, or it
+    /// names no note.
+    #[must_use]
+    pub fn note_for(&self, new: &DeviceId) -> Option<Hash48> {
+        let let_in = self
+            .lines
+            .iter()
+            .rev()
+            .find_map(|line| match &line.entry.op {
+                Op::DeviceAdd { device, note, .. } if device == new => Some(*note),
+                _other_order => None,
+            });
+        let_in.flatten()
+    }
+
+    /// Whether the entry with this hash was read. A device asks that about an entry of its own whose answer got lost.
+    #[must_use]
+    pub fn has(&self, entry: &Hash48) -> bool {
+        self.lines
+            .iter()
+            .rev()
+            .any(|line| line.entry.hash == *entry)
+    }
+
+    fn line(&self, at: ChainSeq) -> Option<&Line> {
+        let found = self
+            .lines
+            .binary_search_by_key(&at, |line| line.entry.seq)
+            .ok()?;
+        self.lines.get(found).map(Arc::as_ref)
+    }
+
+    /// Checks the entries that a server has sent, and adds them. They follow the last one that was read.
+    ///
+    /// # Errors
+    ///
+    /// One of them does not count. Then none of them is added.
+    pub fn take(&mut self, rows: &[TeamRow]) -> Result<(), BadList> {
+        let mut entries = Vec::with_capacity(rows.len());
+        let mut times = Vec::with_capacity(rows.len());
+        for row in rows {
+            let entry = raw(&row.entry).ok().filter(|entry| entry.seq == row.seq);
+            let entry = entry.ok_or(BadList::Entry {
+                at: row.seq,
+                why: WhyNot::NoEntry,
+            })?;
+            entries.push(entry);
+            times.push(row.time);
+        }
+        let verifier = document_verifier();
+        let state = replay(
+            self.state.clone(),
+            &entries,
+            &verifier,
+            &self.trusted,
+            &EntryCodec,
+            &times,
+        );
+        self.state = state.map_err(|(index, why)| BadList::Entry {
+            // `replay` names one of the entries that it got.
+            at: rows.get(index).map_or(ChainSeq::MIN, |row| row.seq),
+            why: why.into(),
+        })?;
+        let lines = entries.into_iter().zip(times);
+        self.lines
+            .extend(lines.map(|(entry, time)| Arc::new(Line { entry, time })));
+        Ok(())
+    }
+
+    /// Whether the log goes as far as it has to, once the server has said that there is no further entry. `head` is the
+    /// place that the servers have signed, and `known` the last one that this device remembers from earlier.
+    ///
+    /// # Errors
+    ///
+    /// See [`BadList`].
+    pub fn check_end(&self, head: &Place, known: Option<&Place>) -> Result<(), BadList> {
+        check_end(self, self.place(), head, known)
+    }
+
+    /// Every key that this member had, the first one first. The log names each with its public half.
+    pub(super) fn keys_of(&self, member: &MemberId) -> Vec<PersonKey> {
+        let mut state = TeamState::empty(self.account());
+        let mut keys: Vec<PersonKey> = Vec::new();
+        for line in &self.lines {
+            // Each of these entries has counted before, when it was read.
+            if apply_stored(&mut state, &line.entry, line.time).is_err() {
+                break;
+            }
+            let Some(row) = state.member(member) else {
+                continue;
+            };
+            if keys.last().is_some_and(|last| last.epoch == row.key_epoch) {
+                continue;
+            }
+            if let Some(Ok(public)) = row.keys.as_ref().map(strong_of) {
+                keys.push(PersonKey {
+                    epoch: row.key_epoch,
+                    keys: public,
+                    since: line.entry.seq,
+                });
+            }
+        }
+        keys
+    }
+
+    /// Whether this person said yes to the entry of a space with one of the passkeys that `team` has for her.
+    pub(super) fn person_says(
+        &self,
+        team: &TeamState,
+        member: &MemberId,
+        entry: &Hash48,
+        answers: &[PasskeyProof],
+    ) -> PersonSays {
+        let Some(member) = team.member(member) else {
+            return PersonSays::NotKnown;
+        };
+        if member.passkeys.is_empty() {
+            return PersonSays::HasNone;
+        }
+        // Without the name for which our passkeys are made nobody can check one.
+        let Some(party) = self.trusted.party() else {
+            return PersonSays::NotKnown;
+        };
+        let party = Party {
+            rp_id: &party.name,
+            origins: &party.origins,
+        };
+        let said_yes = answers.iter().any(|answer| {
+            let assertion = Assertion {
+                auth_data: answer.authenticator_data.as_bytes(),
+                client_data_json: answer.client_data.as_bytes(),
+                signature_der: answer.signature.as_bytes(),
+            };
+            member.passkeys.get(&answer.passkey).is_some_and(|key| {
+                says_yes(key.as_bytes(), &assertion, entry.as_bytes(), &party).is_ok()
+            })
+        });
+        if said_yes {
+            PersonSays::Yes
+        } else {
+            PersonSays::No
+        }
+    }
+
+    /// The team at one moment after the other, from the first entry on.
+    pub(super) fn walk(&self) -> Walk<'_> {
+        Walk {
+            log: self,
+            next: 0,
+            state: TeamState::empty(self.account()),
+        }
+    }
+}
+
+/// [`TeamLog::check_end`], for both lists.
+pub(super) fn check_end(
+    list: &impl ReadList,
+    last: Option<Place>,
+    head: &Place,
+    known: Option<&Place>,
+) -> Result<(), BadList> {
+    if let Some(known) = known {
+        match known.fits(list) {
+            Fits::Same | Fits::LostWithRestore => {}
+            Fits::OtherHash => return Err(BadList::TwoHistories { at: known.seq }),
+            Fits::NotReadYet if known.restores > list.restores() => {
+                return Err(BadList::SetBack {
+                    restores: known.restores,
+                });
+            }
+            Fits::NotReadYet => {
+                return Err(BadList::EndsBefore {
+                    known: *known,
+                    shown: last.map(|last| last.seq),
+                });
+            }
+            // The place is from before a restore, and this device has not read what the restore took away.
+            Fits::NotKnown => {
+                return Err(BadList::SetBack {
+                    restores: list.restores(),
+                });
+            }
+        }
+    }
+    let Some(last) = last else {
+        return Err(BadList::LeavesOut { head: head.seq });
+    };
+    match last.beside(head) {
+        Beside::Same => Ok(()),
+        Beside::OtherHash => Err(BadList::TwoHistories { at: head.seq }),
+        Beside::Before => Err(BadList::LeavesOut { head: head.seq }),
+        // The entries came from a server that knows more than the one that gave the head.
+        Beside::After | Beside::LaterRestore => Err(BadList::EndsBefore {
+            known: last,
+            shown: Some(head.seq),
+        }),
+        Beside::EarlierRestore => Err(BadList::SetBack {
+            restores: head.restores,
+        }),
+    }
+}
+
+impl ReadList for TeamLog {
+    fn restores(&self) -> RestoreEpoch {
+        self.state.tip().epoch()
+    }
+
+    fn entry(&self, seq: ChainSeq) -> EntryRead {
+        match self.line(seq) {
+            Some(line) => EntryRead::Hash(line.entry.hash),
+            None => EntryRead::NotReadYet,
+        }
+    }
+
+    /// Only the signed notices of the restores say it, and they are not read here yet.
+    fn kept_since(&self, _restores: RestoreEpoch) -> Kept {
+        Kept::NotKnown
+    }
+}
+
+/// The names in the log are left out.
+impl fmt::Debug for TeamLog {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "TeamLog({}, {} entries)",
+            self.account(),
+            self.lines.len()
+        )
+    }
+}
+
+/// The team at one moment after the other. The member list of a space is read with it: each of its entries is judged by
+/// the team and by the rules of its own time.
+///
+/// Example: in March the company allows guests, and Anna lets one in. In May it forbids them. Whoever reads the list in
+/// June with the rules of June would refuse the entry of March, and with it everything after it.
+pub(super) struct Walk<'a> {
+    log: &'a TeamLog,
+    next: usize,
+    state: TeamState,
+}
+
+impl Walk<'_> {
+    /// The team for an entry that the servers took at `time`, and whose author had read the team log up to `read`:
+    /// everything from before that time, and everything that he had read.
+    ///
+    /// A removal in the same second that he had not read is left out. Nobody can say which of the two was first, and
+    /// when it was the removal, the servers have refused the entry already.
+    ///
+    /// `time` never falls from one call to the next, for the times of a list never do.
+    pub(super) fn go_to(&mut self, time: Stamp, read: ChainSeq) -> Result<&TeamState, BadList> {
+        while let Some(line) = self.log.lines.get(self.next) {
+            if line.time >= time && line.entry.seq > read {
+                break;
+            }
+            apply_stored(&mut self.state, &line.entry, line.time).map_err(|why| {
+                BadList::Entry {
+                    at: line.entry.seq,
+                    why: why.into(),
+                }
+            })?;
+            self.next += 1;
+        }
+        settle(&mut self.state, time);
+        Ok(&self.state)
+    }
+}
+
+/// The entry of a message, as the rules of the log read it. Its signatures are not checked yet.
+fn raw(sent: &TeamEntry) -> Result<RawEntry, NotAnEntry> {
+    read_entry(SentEntry {
+        entry: sent.entry.as_bytes().to_vec(),
+        signatures: sent.signatures.as_bytes().to_vec(),
+        cosigners: sent
+            .cosigners
+            .as_slice()
+            .iter()
+            .map(|cosigner| (cosigner.by, cosigner.signatures.as_bytes().to_vec()))
+            .collect(),
+        passkeys: sent.passkeys.as_slice().to_vec(),
+        names: match &sent.names {
+            Setting::Is(names) => Some(names.as_bytes().to_vec()),
+            Setting::Unset => None,
+        },
+    })
+}

@@ -5,8 +5,9 @@
 mod common;
 
 use azlin_policy::{
-    apply, AccountKind, AdminQuorum, AudienceClass, AudienceSet, AuditLevel, DeviceApproval,
-    ExternalSharing, Field, ManagedDefault, PaddingPolicy, Policy, PolicyPatch, UpdatePolicy,
+    apply, AccountKind, AdminQuorum, AudienceClass, AudienceSet, AuditLevel, ClientVersion,
+    DeviceApproval, ExternalSharing, Field, LinkMakers, ManagedDefault, PaddingPolicy, Policy,
+    PolicyPatch, UpdatePolicy,
 };
 use azlin_seams::sim::Rng;
 use azlin_seams::{ByteCount, Span};
@@ -53,16 +54,6 @@ fn rows() -> Vec<Row> {
             by_hand: |p| p.sso_max_age = Some(Span::hours(8)),
         },
         Row {
-            field: Field::EnrollHold,
-            patch: |p| p.enroll_hold = Some(Span::hours(96)),
-            by_hand: |p| p.enroll_hold = Span::hours(96),
-        },
-        Row {
-            field: Field::PasskeyRecovery,
-            patch: |p| p.passkey_recovery = Some(true),
-            by_hand: |p| p.passkey_recovery = true,
-        },
-        Row {
             field: Field::EscrowOpenWait,
             patch: |p| p.escrow_open_wait = Some(Span::hours(24)),
             by_hand: |p| p.escrow_open_wait = Span::hours(24),
@@ -76,6 +67,11 @@ fn rows() -> Vec<Row> {
             field: Field::AdminQuorum,
             patch: |p| p.admin_quorum = Some(AdminQuorum::new(3).expect("3 is a quorum")),
             by_hand: |p| p.admin_quorum = AdminQuorum::new(3).expect("3 is a quorum"),
+        },
+        Row {
+            field: Field::LinkMakers,
+            patch: |p| p.link_policy.makers = Some(LinkMakers::Managers),
+            by_hand: |p| p.link_policy.makers = LinkMakers::Managers,
         },
         Row {
             field: Field::LinkAudiences,
@@ -173,6 +169,11 @@ fn rows() -> Vec<Row> {
             field: Field::Padding,
             patch: |p| p.padding = Some(PaddingPolicy::Full),
             by_hand: |p| p.padding = PaddingPolicy::Full,
+        },
+        Row {
+            field: Field::MinClient,
+            patch: |p| p.min_client = Some(ClientVersion::new(1, 2, 0)),
+            by_hand: |p| p.min_client = ClientVersion::new(1, 2, 0),
         },
     ]
 }

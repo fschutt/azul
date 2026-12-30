@@ -1,36 +1,34 @@
 //! The calls that read, list and delete, and those about the node itself.
 
-use std::{collections::BTreeSet, sync::Arc, time::Duration};
+use std::collections::BTreeSet;
 
 use azlin_content::{
     pack::{pack_id, pack_name},
     PackId,
 };
-use azlin_creds::refresh::RefreshAnswerWire;
 use azlin_seams::SpaceId;
+use azlin_sync_node::{Order, SignedRecord, What};
 use azlin_wire::{
+    claimed::Claimed,
     head::Header,
-    ids::ObjectName,
+    ids::{Named, ObjectClass, ObjectName},
     limits::NAMES_MOST,
-    question::Answered,
-    refuse::{Forbidden, Missing, NotFound, Refusal, RetryAfter, WhyForbidden, WhyWait},
-    values::{Count, List, ReadBytes, ReadLength},
+    refuse::{Missing, NotFound, Refusal},
+    values::{Count, ReadBytes, ReadLength},
     verbs::{
-        After, Deleted, Deletions, HowMuch, Listed, ObjectClass, ObjectDelete, ObjectDeleteBody,
-        ObjectGet, ObjectList, Objects, Ping, PingAnswer, Rest, SessionRefresh, Wanted,
+        After, Deleted, Deletions, HowMuch, Listed, ObjectDelete, ObjectGet, ObjectList,
+        ObjectRestore, Objects, PingAnswer, Rest, Returned, Returns, Wanted, WhichObjects,
     },
 };
-use azul_crypto::rng::OsRng;
 use bytes::Bytes;
 
 use crate::{
-    claimed::Claimed,
+    calls::signed,
     client::{unwritable, Client, Unanswered},
     fault::{Lost, NoLink, NotDone},
-    link::{Broke, Sending},
-    node::NodeAt,
     nodes::Whom,
-    unneeded::Unneeded,
+    signs::ping,
+    unneeded::DeleteOrder,
 };
 
 /// How many pages of a list are read. A storage with as many packs has some 400 TB in one space, so a
@@ -59,6 +57,28 @@ pub struct Part {
 }
 
 /// A page of a list.
+///
+/// It comes as [`Claimed`], and that is not the thing itself:
+///
+/// ```compile_fail,E0308
+/// fn as_it_is(told: azlin_client::Claimed<azlin_client::Page>) -> azlin_client::Page {
+///     told
+/// }
+/// ```
+///
+/// ```compile_fail,E0277
+/// // And there is no way to make it one without a word.
+/// fn made_true(told: azlin_client::Claimed<azlin_client::Page>) -> azlin_client::Page {
+///     told.into()
+/// }
+/// ```
+///
+/// ```
+/// // The control of the two above.
+/// fn shown(told: &azlin_client::Claimed<azlin_client::Page>) -> usize {
+///     told.to_show().objects.len()
+/// }
+/// ```
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Page {
     pub objects: Vec<Listed>,
@@ -170,6 +190,7 @@ impl Client {
         &self,
         space: SpaceId,
         class: ObjectClass,
+        which: WhichObjects,
         after: After,
     ) -> Result<Claimed<Page>, NotDone> {
         let most = Count::new(u64::from(NAMES_MOST)).ok_or_else(unwritable)?;
@@ -177,6 +198,7 @@ impl Client {
             Ok(ObjectList {
                 space,
                 class,
+                which,
                 after: after.clone(),
                 most,
             })
@@ -197,16 +219,21 @@ impl Client {
                 After::Name { name } => Some(name),
             };
             for object in &objects {
-                if object.name.class() != class || last.is_some_and(|last| *last >= object.name) {
+                let is_of_the_class = match class {
+                    // A pack with the records of a log has the name of a pack.
+                    ObjectClass::Records => object.name.class() == ObjectClass::Pack,
+                    ObjectClass::Pack | ObjectClass::Repository | ObjectClass::Drop => {
+                        object.name.class() == class
+                    }
+                };
+                if !is_of_the_class || last.is_some_and(|last| *last >= object.name) {
                     return Err(NotDone::NoAnswer(Lost::Odd));
                 }
                 last = Some(&object.name);
             }
             let rest = answer.said.to_ask_next().rest;
-            if objects.is_empty() && rest == Rest::More {
-                return Err(NotDone::NoAnswer(Lost::Odd));
-            }
-            Ok(Claimed::new(Page { objects, rest }))
+            rest.check_count(objects.len()).map_err(odd)?;
+            Ok(Claimed::of(Page { objects, rest }))
         }))
         .await
     }
@@ -231,9 +258,10 @@ impl Client {
         for _ in 0..PAGES_MOST {
             // The list is in the order of the ids, so after the last one that is asked for nothing comes.
             let Some(last) = left.last().copied() else {
-                return Ok(Claimed::new(Vec::new()));
+                return Ok(Claimed::of(Vec::new()));
             };
-            let page = self.list(space, ObjectClass::Pack, after).await?;
+            let page = self.list(space, ObjectClass::Pack, WhichObjects::There, after);
+            let page = page.await?;
             let Page { objects, rest } = page.to_ask_next();
             for object in objects {
                 if let ObjectName::Pack { id } = &object.name {
@@ -246,36 +274,34 @@ impl Client {
                     name: object.name.clone(),
                 },
                 (Rest::More | Rest::End, _) => {
-                    return Ok(Claimed::new(left.into_iter().collect()));
+                    return Ok(Claimed::of(left.into_iter().collect()));
                 }
             };
         }
         Err(NotDone::NoAnswer(Lost::Odd))
     }
 
-    /// Deletes objects that nobody needs any more. Says for each one what the storage has done with it,
-    /// in the order of [`Unneeded::objects`].
+    /// Hides objects that nobody needs any more, and the storage deletes them when their time is over. Says for each one what it has done
+    /// with it, in the order of [`Unneeded::objects`]. The signed order goes into the log of orders, so everybody can see later who deleted
+    /// what.
+    ///
+    /// [`Unneeded::objects`]: crate::Unneeded::objects
     ///
     /// # Errors
     ///
-    /// The storage could not be asked. After [`NotDone::Unknown`] some of them may be gone; the same
+    /// The storage could not be asked. After [`NotDone::Unknown`] some of them may be hidden; the same
     /// call again says which.
     pub async fn delete(
         &self,
-        unneeded: &Unneeded,
-    ) -> Result<Claimed<Vec<(ObjectName, Deleted)>>, NotDone> {
-        let space = unneeded.space();
-        let names = unneeded.objects().iter().map(|object| object.name.clone());
-        let names = names.collect();
-        let question = ObjectDeleteBody {
-            names: List::<ObjectName, 1, NAMES_MOST>::new(names).ok_or_else(unwritable)?,
-        };
-        let body = Bytes::from(question.encode().map_err(|_| unwritable())?);
+        order: &DeleteOrder,
+    ) -> Result<Claimed<Vec<(Named, Deleted)>>, NotDone> {
+        let (space, objects) = (order.unneeded().space(), order.unneeded().objects());
+        let body = signed(order.record())?;
         self.until_stopped(Box::pin(async {
             // The note of an upload goes first. Otherwise it would say of a pack that it is in the
             // storage, after this device itself has deleted it.
-            for name in question.names.as_slice() {
-                if let ObjectName::Pack { id } = name {
+            for object in objects {
+                if let ObjectName::Pack { id } = &object.name {
                     self.forget(space, *id).await?;
                 }
             }
@@ -284,11 +310,41 @@ impl Client {
             let answer = answer.map_err(Unanswered::into_not_done)?;
             let odd = |_| NotDone::Unknown(Lost::Odd);
             let deletions = Deletions::decode(&answer.body).map_err(odd)?;
-            let pairs = deletions.pairs(&question).map_err(odd)?;
-            let pairs = pairs.into_iter();
-            Ok(Claimed::new(
+            let pairs = deletions.pairs(objects).map_err(odd)?.into_iter();
+            Ok(Claimed::of(
                 pairs
-                    .map(|(name, became)| (name.clone(), *became))
+                    .map(|(object, became)| (object.clone(), *became))
+                    .collect(),
+            ))
+        }))
+        .await
+    }
+
+    /// Brings hidden objects back. The signed order names them ([`Order::Back`]). Says for each one what became of it.
+    ///
+    /// # Errors
+    ///
+    /// The storage could not be asked, or the record is another order. After [`NotDone::Unknown`] some of them may be back; the same call
+    /// again says which.
+    pub async fn restore(
+        &self,
+        order: &SignedRecord,
+    ) -> Result<Claimed<Vec<(Named, Returned)>>, NotDone> {
+        let What::Order(Order::Back { names: objects }) = &order.text().what else {
+            return Err(unwritable());
+        };
+        let space = order.text().space;
+        let body = signed(order)?;
+        self.until_stopped(Box::pin(async {
+            let make = |_| Ok(ObjectRestore { space });
+            let answer = self.ask(make, body, Returns::MOST, Whom::Leader).await;
+            let answer = answer.map_err(Unanswered::into_not_done)?;
+            let odd = |_| NotDone::Unknown(Lost::Odd);
+            let returns = Returns::decode(&answer.body).map_err(odd)?;
+            let pairs = returns.pairs(objects).map_err(odd)?.into_iter();
+            Ok(Claimed::of(
+                pairs
+                    .map(|(object, became)| (object.clone(), *became))
                     .collect(),
             ))
         }))
@@ -302,112 +358,10 @@ impl Client {
     /// No node could be asked.
     pub async fn ping(&self) -> Result<Claimed<PingAnswer>, NotDone> {
         self.until_stopped(Box::pin(async {
-            let answer = self
-                .ask(|_| Ok(Ping {}), Bytes::new(), 0, Whom::Anybody)
-                .await;
+            let ping = ping()?;
+            let make = |_| Ok(ping.clone());
+            let answer = self.ask(make, Bytes::new(), 0, Whom::Anybody).await;
             Ok(answer.map_err(Unanswered::into_not_done)?.said)
-        }))
-        .await
-    }
-
-    /// Gets a new credential for the account of [`Client::sign_in`]. The question goes over a
-    /// connection of its own, on which this device is a stranger: the old credential may have run
-    /// out, and then a node lets nobody in with it.
-    ///
-    /// The caller writes the answer down before he does anything else: the old token is worth
-    /// nothing any more. The next question of the client then asks the account for the new
-    /// credential.
-    ///
-    /// A refusal is an answer too, and says why ([`RefreshAnswerWire::reason`]).
-    ///
-    /// # Errors
-    ///
-    /// No node could be asked, or the program could not make the question. After
-    /// [`NotDone::Unknown`] the storage may have given out a new token that did not arrive. The
-    /// caller asks again with the old one after a while: the storage takes it once more as long as
-    /// nobody has used the new one. The client does not do that by itself. If the lost question
-    /// were still on its way, it would come after the second one, and the storage would take the
-    /// second token for a stolen one.
-    pub async fn refresh(&self) -> Result<RefreshAnswerWire, NotDone> {
-        self.until_stopped(Box::pin(async {
-            let account = self
-                .pool
-                .account()
-                .ok_or(NotDone::NoNode(NoLink::NoCredential))?;
-            let tour = self
-                .nodes
-                .tour(Whom::Leader, &mut OsRng)
-                .map_err(NotDone::NoNode)?;
-            let mut last = NotDone::NoNode(NoLink::NoneKnown);
-            let mut left: Vec<NodeAt> = tour.once(&self.limits).collect();
-            while !left.is_empty() {
-                let reached = Box::pin(self.pool.stranger(left.clone(), &self.nodes)).await;
-                let (at, node) = match reached {
-                    Ok(reached) => reached,
-                    // None of them answers.
-                    Err((_, why)) => {
-                        last = NotDone::NoNode(why);
-                        break;
-                    }
-                };
-                left.retain(|other| *other != at);
-                let link = match Box::pin(self.pool.greet(node, self.chart.has(), None)).await {
-                    Ok(link) => link,
-                    Err(why) => {
-                        last = NotDone::NoNode(why);
-                        continue;
-                    }
-                };
-                let challenge = link.node().to_ask_next().challenge;
-                let account = Arc::clone(&account);
-                let made = self.tasks.blocking(move || {
-                    let request = account
-                        .renewal(&challenge)
-                        .map_err(|_| NoLink::NoCredential)?;
-                    request.encode().map_err(|_| NoLink::NoCredential)
-                });
-                let body = made
-                    .await
-                    .map_err(|_| NotDone::Stopped)?
-                    .map_err(NotDone::NoNode)?;
-                let body = Bytes::copy_from_slice(&body);
-                let sending = Sending::new(SessionRefresh {}, body).ok_or_else(unwritable)?;
-                let answered = link.ask(&sending, self.limits.answer).await;
-                link.close();
-                last = match answered {
-                    Ok((
-                        Answered::Done(_)
-                        | Answered::Refused(Refusal::Forbidden(Forbidden {
-                            why: WhyForbidden::Refresh,
-                        })),
-                        body,
-                    )) => {
-                        let odd = |_| NotDone::Unknown(Lost::Odd);
-                        let answer = RefreshAnswerWire::decode(&body).map_err(odd)?;
-                        // The next question says `hello` with the new credential.
-                        self.pool.forget_links();
-                        return Ok(answer);
-                    }
-                    Ok((Answered::Refused(why), _)) => match why {
-                        Refusal::RetryAfter(RetryAfter {
-                            why: WhyWait::Node, ..
-                        }) => {
-                            return Err(NotDone::Unknown(Lost::NotSaid));
-                        }
-                        Refusal::RetryAfter(RetryAfter {
-                            why: WhyWait::TooFew,
-                            wait,
-                        }) => NotDone::Later {
-                            why: Claimed::new(why),
-                            after: Duration::from_millis(wait.get()),
-                        },
-                        why => NotDone::Refused(Claimed::new(why)),
-                    },
-                    Err(Broke::NotSent) => NotDone::NoNode(NoLink::Ended),
-                    Err(Broke::Lost(lost)) => return Err(NotDone::Unknown(lost)),
-                };
-            }
-            Err(last)
         }))
         .await
     }

@@ -67,6 +67,64 @@ fn n2_the_period_is_kept_in_the_store_and_the_plan_comes_from_the_book() {
     assert!(d.features.contains("sso") && d.features.contains("audit"));
 }
 
+/// Days of tier `t` from a token, with what the days that are left are worth in it.
+fn bought(a: u8, t: &str, days: u32, id: u64, rest: Rest) -> Event {
+    Event::PeriodGranted {
+        account: acct(a),
+        tier: tier(t),
+        days: Days::new(days),
+        rest,
+        source: Source {
+            id: eid(id),
+            kind: SourceKind::Token,
+        },
+    }
+}
+
+#[test]
+fn a_month_of_a_bigger_plan_does_not_make_the_days_of_the_small_one_bigger() {
+    let book = book();
+    let mut l = ledger(&book);
+    apply(&mut l, 1000, bought(1, "P1", 360, 1, Rest::DayForDay));
+
+    // 360 days of the small plan are left: a month of the big one alone would make them 390 big days
+    assert_eq!(
+        l.apply(day(1000), bought(1, "T5", 30, 2, Rest::DayForDay)),
+        Err(LedgerError::RestNotWeighed)
+    );
+    let st = state(&l, 1);
+    assert_eq!(
+        (st.tier, st.period_until, st.version),
+        (Some(tier("P1")), Some(day(1360)), 1)
+    );
+
+    // they are worth 12 big days
+    let d = apply(
+        &mut l,
+        1000,
+        bought(1, "T5", 30, 2, Rest::Worth(Days::new(12))),
+    )
+    .draft
+    .unwrap();
+    assert_eq!((d.period_until, d.version), (Some(day(1042)), 2));
+
+    // the same plan again: the days that are left stay, whatever somebody says that they are worth
+    let d = apply(
+        &mut l,
+        1000,
+        bought(1, "T5", 30, 3, Rest::Worth(Days::new(0))),
+    )
+    .draft
+    .unwrap();
+    assert_eq!(d.period_until, Some(day(1072)));
+
+    // no day is left: there is nothing to weigh
+    let d = apply(&mut l, 1100, bought(1, "P1", 30, 4, Rest::DayForDay))
+        .draft
+        .unwrap();
+    assert_eq!(d.period_until, Some(day(1130)));
+}
+
 #[test]
 fn n3_the_same_source_twice_is_one_effect() {
     let book = book();
@@ -512,6 +570,7 @@ fn events_that_break_the_rules_of_their_shape_are_refused_and_change_nothing() {
         account: acct(1),
         tier: tier("P1"),
         days: Days::new(30),
+        rest: Rest::DayForDay,
         source: Source {
             id: eid(45),
             kind: SourceKind::Refund,

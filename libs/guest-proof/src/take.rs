@@ -1,0 +1,445 @@
+//! Takes an answer to `member_get`, or refuses it whole.
+//!
+//! An answer is checked in this order, and what does not hold changes the memory in no way:
+//!
+//! 1. The head: it is about the account, the metadata group signed it, at most 10 minutes ago, and it goes on
+//!    from everything that this device has seen of the log.
+//! 2. Each row leads to the root in the head.
+//! 3. The entries, from the lowest place up (`entries.rs`). Then the rows: each is about somebody whom an entry
+//!    brought in.
+//! 4. Everybody who signed one of the entries, by his row: he was there before the entry.
+//! 5. The answer is about the one that was asked for.
+
+use azlin_chain::{DocumentVerifier, HeadAge, HeadPin, PinVerdict, Signed, TeamHead};
+use azlin_known::Read;
+use azlin_regbase::Beside;
+use azlin_seams::{ChainSeq, GroupId, MemberId, SignatureVerifier, Stamp};
+use azlin_spaces::{InGroup, Moment, OtherTeam};
+use azlin_teamlog::rows::{self, MemberRow, NoRow, Row, RowId, RowWay};
+use azlin_teamlog::{DeviceState, MemberState};
+use azlin_wire::values::Setting;
+use azlin_wire::verbs::{MemberProof, Neighbours, ProvenRow, WhoIs};
+
+use crate::account::{Account, Direct, GroupHeld, Seen, Was};
+use crate::entries::{read, Check, Hand};
+use crate::refuse::{NoProof, SignedLie};
+
+/// What checks the signatures.
+///
+/// Implements planning/architecture.md section 5.12.
+///
+/// Caller: `Account::take`.
+#[derive(Clone, Copy)]
+pub struct Keys<'a> {
+    /// The keys of the metadata group that keeps the account.
+    pub documents: &'a dyn DocumentVerifier,
+    /// The signatures of people and devices.
+    pub signatures: &'a dyn SignatureVerifier,
+}
+
+/// Where a head comes from.
+///
+/// Implements planning/architecture.md section 5.12.
+///
+/// Caller: `Account::take`.
+#[derive(Debug)]
+pub enum Head<'a> {
+    /// It has just come with an answer.
+    New {
+        /// The newest heads that this device has seen from the metadata group of the account.
+        pin: &'a mut HeadPin,
+        /// The time that a metadata group has signed, or later by a clock that only runs forward.
+        now: Stamp,
+    },
+    /// It was new when it came, and this device kept the answer. The kept answers are taken in the order in
+    /// which they came.
+    ///
+    /// What such an answer says holds up to its place. Somebody who has left after it is still in there, so
+    /// after a start the program asks again before it gives anybody a key.
+    Kept,
+}
+
+impl Account {
+    /// Checks an answer and remembers what it shows. `who` is what was asked.
+    ///
+    /// Example: a file in the shared folder is signed by a device of which nobody knows anything. The client
+    /// asks for it, gives the answer in here, and asks `Writers::writer` again.
+    ///
+    /// # Errors
+    ///
+    /// [`NoProof`]: the answer shows nothing, and this account is as it was before. Whoever was asked about
+    /// stays "not known". [`NoProof::who_is_wrong`] says whether to ask again.
+    ///
+    /// Implements planning/architecture.md section 5.12.
+    ///
+    /// Caller: the client.
+    pub fn take(
+        &mut self,
+        who: &WhoIs,
+        head: &Signed<TeamHead>,
+        proof: &MemberProof,
+        how: Head<'_>,
+        keys: &Keys<'_>,
+    ) -> Result<(), NoProof> {
+        self.is_signed(head, how, keys)?;
+        let mut then = self.clone();
+        then.goes_on_to(head)?;
+        let rows = open_rows(&head.says, proof)?;
+        let hands = then.take_entries(&head.says, proof, &rows, keys)?;
+        for row in rows {
+            then.take_row(row, &head.says)?;
+        }
+        then.take_neighbours(who, &head.says, proof)?;
+        for hand in &hands {
+            then.was_there(hand, &head.says)?;
+        }
+        then.is_about(who, &head.says, proof)?;
+        let when = |head: &TeamHead| (head.place.seq, head.signed);
+        if then
+            .newest
+            .is_none_or(|newest| when(&newest.says) <= when(&head.says))
+        {
+            then.newest = Some(*head);
+        }
+        *self = then;
+        Ok(())
+    }
+
+    fn is_signed(
+        &self,
+        head: &Signed<TeamHead>,
+        how: Head<'_>,
+        keys: &Keys<'_>,
+    ) -> Result<(), NoProof> {
+        if head.says.account != self.account {
+            return Err(NoProof::OtherAccount);
+        }
+        let (pin, now) = match how {
+            Head::New { pin, now } => (pin, now),
+            Head::Kept => {
+                let checked = head.check(self.account, keys.documents);
+                return checked.map(|_| ()).map_err(|_| NoProof::HeadNotSigned);
+            }
+        };
+        if let HeadAge::TooOld { by } = HeadAge::of(head.says.signed, now) {
+            return Err(NoProof::TooOld { by });
+        }
+        match pin.offer_team(self.account, head.clone(), keys.documents) {
+            PinVerdict::Advanced | PinVerdict::Unchanged => Ok(()),
+            PinVerdict::BadSignature => Err(NoProof::HeadNotSigned),
+            PinVerdict::OtherList => Err(NoProof::OtherAccount),
+            verdict @ (PinVerdict::RefusedOlder { .. }
+            | PinVerdict::Fork(_)
+            | PinVerdict::Refused(_)
+            | PinVerdict::Full) => Err(NoProof::Head(verdict)),
+        }
+    }
+
+    /// The head against the newest one that was taken, and against every place that was named.
+    fn goes_on_to(&mut self, head: &Signed<TeamHead>) -> Result<(), NoProof> {
+        let place = head.says.place;
+        let two_histories = NoProof::TwoHistories { place: place.seq };
+        if let Some(known) = &self.newest {
+            let is_of_the_same_time = known.says.signed == head.says.signed;
+            match place.beside(&known.says.place) {
+                Beside::Same if is_of_the_same_time && known.says.state != head.says.state => {
+                    return Err(NoProof::Lie(Box::new(SignedLie {
+                        known: known.clone(),
+                        came: head.clone(),
+                    })))
+                }
+                // An order that waits can come to its end between two heads of one place.
+                Beside::Same | Beside::After => {}
+                Beside::OtherHash => return Err(two_histories),
+                Beside::LaterRestore => self.forget(),
+                Beside::Before | Beside::EarlierRestore => {
+                    let newest = known.says.place.seq;
+                    return Err(NoProof::Head(PinVerdict::RefusedOlder { newest }));
+                }
+            }
+        }
+        let Some(named) = self.least else {
+            return Ok(());
+        };
+        match named.beside(&place) {
+            Beside::Same | Beside::Before | Beside::EarlierRestore => Ok(()),
+            Beside::After | Beside::LaterRestore => Err(NoProof::TooEarly {
+                named,
+                shown: place,
+            }),
+            Beside::OtherHash => Err(two_histories),
+        }
+    }
+
+    fn take_entries(
+        &mut self,
+        head: &TeamHead,
+        proof: &MemberProof,
+        rows: &[Row],
+        keys: &Keys<'_>,
+    ) -> Result<Vec<Hand>, NoProof> {
+        let mut check = Check {
+            signatures: keys.signatures,
+            rows: rows.iter().filter_map(of_a_member).collect(),
+            hands: Vec::new(),
+        };
+        let mut before: Option<ChainSeq> = None;
+        for (number, sent) in proof.entries.as_slice().iter().enumerate() {
+            let entry = read(sent).map_err(|_not_an_entry| NoProof::NotAnEntry { number })?;
+            let place = entry.seq;
+            if entry.account != self.account {
+                return Err(NoProof::AnotherAccount { came: entry.hash });
+            }
+            let goes_up = before.is_none_or(|before| before < place);
+            if !goes_up || place > head.place.seq || entry.epoch > head.place.restores {
+                return Err(NoProof::OutOfOrder { place });
+            }
+            // A place that was named before the newest restore may be lost, so it says nothing here.
+            let least = self
+                .least
+                .filter(|least| least.restores == head.place.restores);
+            let mut named = [Some(head.place), least].into_iter().flatten();
+            if named.any(|named| named.seq == place && named.hash != entry.hash) {
+                return Err(NoProof::TwoHistories { place });
+            }
+            self.entry(&entry, &mut check)?;
+            before = Some(place);
+        }
+        Ok(check.hands)
+    }
+
+    fn take_row(&mut self, row: Row, head: &TeamHead) -> Result<(), NoProof> {
+        // An order that waits can have come to its end after the newest entry, so it can count from the next
+        // place on.
+        let can_be_out = |out: Option<ChainSeq>| {
+            out.is_none_or(|out| out <= head.place.seq || Some(out) == head.place.seq.next())
+        };
+        let place = head.place.seq;
+        match row {
+            Row::State(_) => {}
+            Row::Member(row) => {
+                let person = self.members.get_mut(&row.id);
+                let person = person.ok_or(NoProof::NobodyBroughtInMember(row.id))?;
+                let is_right = match row.state {
+                    MemberState::Invited | MemberState::Pending => row.out_from.is_none(),
+                    MemberState::Active => {
+                        if person.joined.is_none() {
+                            return Err(NoProof::NobodyBroughtInMember(row.id));
+                        }
+                        row.out_from.is_none()
+                    }
+                    MemberState::Suspended | MemberState::Removed => row.out_from.is_some(),
+                };
+                if !is_right || person.kind != row.kind || !can_be_out(row.out_from) {
+                    return Err(NoProof::AnotherMember(row.id));
+                }
+                let came = seen(row, head);
+                person.row = Some(newer_of(person.row, came, |row| row.out_from)?);
+            }
+            Row::Device(row) => {
+                let machine = self.devices.get_mut(&row.id);
+                let machine = machine.ok_or(NoProof::NobodyBroughtInDevice(row.id))?;
+                let is_right = match row.state {
+                    DeviceState::Pending { .. } | DeviceState::Active => row.out_from.is_none(),
+                    DeviceState::Revoked => row.out_from.is_some(),
+                };
+                let is_the_one = machine.member == row.member && machine.key.id() == row.key;
+                if !is_right || !is_the_one || !can_be_out(row.out_from) {
+                    return Err(NoProof::AnotherDevice(row.id));
+                }
+                let came = seen(row, head);
+                machine.row = Some(newer_of(machine.row, came, |row| row.out_from)?);
+            }
+            Row::Group(row) => {
+                let held = GroupHeld {
+                    parent: row.parent,
+                    kind: row.kind,
+                    ends: row.ends,
+                };
+                let line = self.groups.entry(row.id).or_default();
+                line.row(place, held, Some(row.changed));
+            }
+            Row::InGroup(row) => {
+                let held = Direct::In {
+                    role: row.role,
+                    ends: row.ends,
+                };
+                self.direct(row.member, row.group).row(place, held, None);
+            }
+        }
+        Ok(())
+    }
+
+    /// Two rows that stand beside each other in the tree show that there is none between them.
+    fn take_neighbours(
+        &mut self,
+        who: &WhoIs,
+        head: &TeamHead,
+        proof: &MemberProof,
+    ) -> Result<(), NoProof> {
+        let Setting::Is(Neighbours { before, after }) = &proof.neighbours else {
+            return Ok(());
+        };
+        let (before, after) = (way_beside(before), way_beside(after));
+        let is_none = |id: &RowId| {
+            let size = proof.size.get();
+            rows::is_none(id, before.as_ref(), after.as_ref(), size, &head.state)
+        };
+        let place = head.place.seq;
+        match who {
+            WhoIs::Device { device } => {
+                let id = RowId::Device(*device);
+                is_none(&id)?;
+                if self.devices.contains_key(device) {
+                    return Err(NoProof::RowIsGone);
+                }
+                self.nobody.insert(id, place);
+            }
+            WhoIs::Member { member } => {
+                let id = RowId::Member(*member);
+                is_none(&id)?;
+                if self.members.contains_key(member) {
+                    return Err(NoProof::RowIsGone);
+                }
+                self.nobody.insert(id, place);
+            }
+            WhoIs::InGroup { member, group } => {
+                // Either he is not in the group itself, or not in one below it that he was in before.
+                let of_member = self.in_groups.get(member).into_iter().flatten();
+                let known = of_member.map(|(group, _)| *group);
+                let is_out = |group: &GroupId| {
+                    let id = RowId::InGroup {
+                        group: *group,
+                        member: *member,
+                    };
+                    is_none(&id).is_ok()
+                };
+                let out_of = known.chain([*group]).find(is_out);
+                let out_of = out_of.ok_or(NoRow::NotBeside)?;
+                self.direct(*member, out_of).row(place, Direct::Out, None);
+            }
+        }
+        Ok(())
+    }
+
+    /// Whoever signed an entry was there before it.
+    fn was_there(&self, hand: &Hand, head: &TeamHead) -> Result<(), NoProof> {
+        let place = hand.place;
+        let not_shown = NoProof::SignerNotShown { place };
+        let Some(before) = place.get().checked_sub(1) else {
+            return Err(not_shown);
+        };
+        let Some(device) = self.devices.get(&hand.device) else {
+            return Err(not_shown);
+        };
+        let at = Moment {
+            place: ChainSeq::new(before),
+            time: hand.at,
+            now: head.signed,
+        };
+        match self.both(device, &at) {
+            Was::There => Ok(()),
+            Was::Out { .. } => Err(NoProof::SignerWasOut { place }),
+            Was::Waits { .. } => Err(NoProof::NoRight { place }),
+            Was::NotYet | Was::NotKnown => Err(not_shown),
+        }
+    }
+
+    fn is_about(&self, who: &WhoIs, head: &TeamHead, proof: &MemberProof) -> Result<(), NoProof> {
+        let place = head.place.seq;
+        let is_nobody = |id: RowId| self.nobody.get(&id) == Some(&place);
+        let member = |member| {
+            let person = self.members.get(member).and_then(|person| person.row);
+            person.is_some_and(|row| row.head == place)
+        };
+        let is_answered = match who {
+            WhoIs::Device { device } => match self.devices.get(device) {
+                Some(found) => {
+                    found.row.is_some_and(|row| row.head == place) && member(&found.member)
+                }
+                None => is_nobody(RowId::Device(*device)),
+            },
+            WhoIs::Member { member: id } => member(id) || is_nobody(RowId::Member(*id)),
+            WhoIs::InGroup { member: id, group } => {
+                let now = Moment {
+                    place,
+                    time: head.signed,
+                    now: head.signed,
+                };
+                let is_in = || self.in_group(id, group, &now) == Read::Known(InGroup::Yes);
+                member(id) && (matches!(proof.neighbours, Setting::Is(_)) || is_in())
+            }
+        };
+        if is_answered {
+            Ok(())
+        } else {
+            Err(NoProof::NotAsked)
+        }
+    }
+}
+
+fn open_rows(head: &TeamHead, proof: &MemberProof) -> Result<Vec<Row>, NoRow> {
+    let size = proof.size.get();
+    let sent = proof.rows.as_slice().iter();
+    sent.map(|row| rows::open(&way_of(row), size, &head.state))
+        .collect()
+}
+
+fn of_a_member(row: &Row) -> Option<(MemberId, MemberRow)> {
+    match row {
+        Row::Member(row) => Some((row.id, *row)),
+        Row::State(_) | Row::Device(_) | Row::Group(_) | Row::InGroup(_) => None,
+    }
+}
+
+fn seen<T>(row: T, head: &TeamHead) -> Seen<T> {
+    Seen {
+        row,
+        head: head.place.seq,
+        signed: head.signed,
+    }
+}
+
+/// Of two rows of one person or device the one that says more, when both can be true.
+///
+/// Two answers can cross each other on their way, so the one that comes second can be the older one.
+fn newer_of<T: Copy>(
+    known: Option<Seen<T>>,
+    came: Seen<T>,
+    out_from: impl Fn(&T) -> Option<ChainSeq>,
+) -> Result<Seen<T>, NoProof> {
+    let Some(known) = known else {
+        return Ok(came);
+    };
+    let is_older = (came.head, came.signed) < (known.head, known.signed);
+    let (old, new) = if is_older {
+        (came, known)
+    } else {
+        (known, came)
+    };
+    match (out_from(&old.row), out_from(&new.row)) {
+        (None, None) => Ok(new),
+        // He was out by the first of the two heads.
+        (Some(before), Some(now)) if before == now => Ok(Seen {
+            signed: old.signed,
+            ..new
+        }),
+        (None, Some(out)) if out > old.head => Ok(new),
+        (Some(_), Some(_) | None) | (None, Some(_)) => Err(NoProof::CameBack),
+    }
+}
+
+fn way_of(row: &ProvenRow) -> RowWay {
+    RowWay {
+        row: row.row.as_bytes().to_vec(),
+        place: row.place.get(),
+        path: row.path.as_slice().to_vec(),
+    }
+}
+
+fn way_beside(row: &Setting<ProvenRow>) -> Option<RowWay> {
+    match row {
+        Setting::Unset => None,
+        Setting::Is(row) => Some(way_of(row)),
+    }
+}

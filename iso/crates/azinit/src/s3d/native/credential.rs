@@ -11,8 +11,8 @@ use azlin_known::Read;
 use azlin_proto::node_toml::{AnchorKey, AnchorsToml, IdentityAnchor, KeyAnchor};
 use azlin_proto::units::UnixSecs;
 use azlin_regbase::{
-    AccountId, AnchorSet, BoundError, Exporter, HardwareSignature, HelloProof, KeyWindow,
-    LeaderTime, MetaGroupId, SetError, SignatureSet, SignerPublic,
+    AccountId, AnchorSet, AnchorsFrom, BoundError, Exporter, HardwareSignature, HelloProof,
+    KeyWindow, LeaderTime, MetaGroupId, SetError, SignatureSet, SignerPublic,
 };
 use azlin_wire::verbs::{Hardware, HelloBody, Proof};
 use tokio::sync::Semaphore;
@@ -61,8 +61,8 @@ impl Judge {
             payments: windows("payments", &anchors.payments)?,
             operator: windows("operator", &anchors.operator)?,
             identity: identities(&anchors.identity)?,
-            // they come from node.toml and not out of a map
-            map_epoch: 0,
+            // they stand in node.toml
+            from: AnchorsFrom::NoMap,
         };
         anchors.check().map_err(NoAnchors::TooMany)?;
         if anchors.identity.is_empty() {

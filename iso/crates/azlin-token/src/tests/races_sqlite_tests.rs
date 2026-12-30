@@ -721,7 +721,7 @@ fn a_pick_up_that_lost_the_race_mints_nothing() {
 
 // ---- prices: the lock, one key -------------------------------------------------------------
 
-use crate::price_tests::{decided, with_price, T0};
+use crate::price_tests::{at_most, decided, shown, with_price, T0};
 
 /// A server selling ladder 1 (1 TB at 59.99 a year) and, since yesterday, ladder 2 (69.99), with
 /// checkout `ck_old` of 1 TB on ladder 1 in `status`: the issue key that renews it.
@@ -740,7 +740,7 @@ fn renew(svc: &crate::Service<Sqlite>, key: &str) -> crate::Response {
     let (_, public) = azlin_proto::claim::generate();
     let body = json!({
         "tier": "1TB", "method": "sepa", "months": 12, "country": "DE",
-        "claim_key": azlin_proto::b64(&public),
+        "shown": at_most(5999, "EUR"), "claim_key": azlin_proto::b64(&public),
         "renews": {"checkout_id": "ck_old", "issue_key": key},
     });
     ready(svc.handle(post("/v1/checkout", &body.to_string()), T0))
@@ -886,7 +886,7 @@ fn two_checkouts_under_one_key_at_once_answer_the_first() {
     let (_, public) = azlin_proto::claim::generate();
     let order = json!({
         "tier": "1TB", "method": "sepa", "months": 12, "country": "DE",
-        "claim_key": azlin_proto::b64(&public),
+        "shown": shown(1, 5999, "EUR"), "claim_key": azlin_proto::b64(&public),
     })
     .to_string();
     let send = || ready(svc.handle(keyed(post("/v1/checkout", &order), KEY), T0));

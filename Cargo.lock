@@ -1333,21 +1333,29 @@ dependencies = [
  "azlin-contract",
  "azlin-creds",
  "azlin-crypto",
+ "azlin-enroll",
+ "azlin-keys",
  "azlin-known",
+ "azlin-merkle",
  "azlin-mesh",
+ "azlin-policy",
  "azlin-regbase",
  "azlin-seams",
  "azlin-space-log",
+ "azlin-spaces",
  "azlin-srcgate",
  "azlin-sync-node",
+ "azlin-teamlog",
  "azlin-testroom",
  "azlin-tls",
+ "azlin-webauthn",
  "azlin-wire",
  "bytes",
  "noq",
  "rustls",
  "thiserror 2.0.21",
  "tokio",
+ "zeroize",
 ]
 
 [[package]]
@@ -1372,26 +1380,47 @@ name = "azlin-cloud-kit"
 version = "0.1.0"
 dependencies = [
  "azlin-appkit-config",
+ "azlin-chain",
+ "azlin-client",
  "azlin-cluster-map",
+ "azlin-content",
  "azlin-contract",
+ "azlin-creds",
  "azlin-crypto",
+ "azlin-enroll",
  "azlin-foreign-folder",
+ "azlin-keys",
+ "azlin-known",
  "azlin-linkkit",
+ "azlin-mesh",
+ "azlin-regbase",
  "azlin-run-program",
+ "azlin-seams",
+ "azlin-session",
+ "azlin-space-log",
+ "azlin-spaces",
  "azlin-srcgate",
  "azlin-storage",
+ "azlin-sync-node",
+ "azlin-teamlog",
  "azlin-testroom",
+ "azlin-tls",
+ "azlin-wire",
  "base64 0.22.1",
+ "bytes",
  "ed25519-dalek 2.2.0",
  "fluent-syntax",
  "getrandom 0.2.17",
  "libc",
  "miniz_oxide 0.8.9",
+ "noq",
  "num-bigint-dig",
  "rsa 0.10.0",
+ "rustls",
  "serde",
  "serde_json",
  "sha2 0.10.9",
+ "tokio",
  "turso-azul",
  "unicode-normalization",
  "zeroize",
@@ -1401,6 +1430,7 @@ dependencies = [
 name = "azlin-cluster-map"
 version = "0.1.0"
 dependencies = [
+ "azlin-contract",
  "azlin-crypto",
  "base64 0.22.1",
  "serde",
@@ -1743,6 +1773,7 @@ dependencies = [
  "azlin-policy",
  "azlin-regbase",
  "azlin-seams",
+ "base64 0.22.1",
  "thiserror 2.0.21",
 ]
 
@@ -1813,9 +1844,13 @@ dependencies = [
 name = "azlin-escalate-e2"
 version = "0.1.0"
 dependencies = [
- "azlin-enroll",
+ "azlin-crypto",
+ "azlin-keys",
  "azlin-policy",
+ "azlin-regbase",
  "azlin-seams",
+ "azlin-teamlog",
+ "base64 0.22.1",
 ]
 
 [[package]]
@@ -1823,11 +1858,11 @@ name = "azlin-escalate-e34"
 version = "0.1.0"
 dependencies = [
  "azlin-chain",
+ "azlin-cluster-map",
  "azlin-crypto",
- "azlin-escrow",
+ "azlin-escalate-e2",
  "azlin-idtoken",
  "azlin-seams",
- "azlin-sync-node",
  "base64 0.22.1",
  "serde_json",
 ]
@@ -1992,6 +2027,7 @@ dependencies = [
  "azlin-crypto",
  "azlin-linkkit",
  "azlin-storage",
+ "getrandom 0.2.17",
  "serde_json",
 ]
 
@@ -1999,9 +2035,16 @@ dependencies = [
 name = "azlin-linkkit"
 version = "0.1.0"
 dependencies = [
+ "azlin-cbor",
+ "azlin-cluster-map",
+ "azlin-content",
+ "azlin-contract",
  "azlin-crypto",
+ "azlin-keys",
  "azlin-linkpass",
  "azlin-links",
+ "azlin-regbase",
+ "azlin-wire",
  "base64 0.22.1",
  "thiserror 2.0.21",
  "zeroize",
@@ -2945,6 +2988,7 @@ dependencies = [
  "azlin-chain",
  "azlin-crypto",
  "azlin-directory",
+ "azlin-keys",
  "azlin-merkle",
  "azlin-policy",
  "azlin-regbase",

@@ -5,6 +5,7 @@
 //! node that leads, and the commit of an upload is for the node that has its bytes.
 
 use std::{
+    collections::BTreeMap,
     sync::Mutex,
     time::{Duration, Instant},
 };
@@ -124,6 +125,16 @@ impl Nodes {
             }
         }
         all
+    }
+
+    /// Each server that may be asked, with all of its addresses.
+    pub(crate) fn servers(&self) -> BTreeMap<NodeId, Vec<NodeAt>> {
+        let known = held(&self.known);
+        let mut servers: BTreeMap<NodeId, Vec<NodeAt>> = BTreeMap::new();
+        for node in self.all(&known) {
+            servers.entry(node.id).or_default().push(node);
+        }
+        servers
     }
 
     /// The order in which the nodes are asked for one question.

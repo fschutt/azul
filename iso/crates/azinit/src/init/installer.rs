@@ -46,7 +46,7 @@ use rustix::{io::Errno, net::RecvFlags, process::Signal};
 
 use self::{disk::OnDisk, door::Settings, network::Answers};
 use super::{
-    net,
+    net, net_cards,
     page::FromIso,
     power::Request,
     reconcile::Once,
@@ -61,7 +61,7 @@ use crate::{
     initlog, initwarn,
     util::{
         logrec::Source,
-        safe_fs,
+        present, safe_fs,
         sys_raw::{self, RunAs},
     },
 };
@@ -85,7 +85,7 @@ const FOR_THE_CLAIM: Duration = Duration::from_secs(60);
 const WITHOUT_ORDERS: Duration = Duration::from_secs(60 * 60);
 /// How often the disks are looked at, once a second, before the server does something else than start a node.
 const FIRST_LOOKS: u32 = 5;
-/// The time between two later looks, when no order comes.
+/// The time between two later looks, when no order comes. A disk behind a controller can be found minutes after the start.
 const LOOK_AGAIN: Duration = Duration::from_secs(60);
 /// The most connections at once.
 const GUESTS: usize = 24;
@@ -230,7 +230,7 @@ fn try_to_start(mark: Option<&str>, waited: Waited, said: &mut Once) -> Tried {
         ) => node,
         (Does::TakesOrders { .. }, _) => return Tried::No(FromIso::WaitsForAzCtl),
         (Does::Stays(shows), _) => {
-            status::set_waits_for("one disk with a node, and this server has several");
+            status::set_waits_for("several of its disks have a node");
             return Tried::No(shows);
         }
     };
@@ -290,10 +290,13 @@ pub fn run(rx: &mpsc::Receiver<Request>) -> Power {
     }
     let mut office = given.as_ref().and_then(|given| {
         Office::open(given)
-            .inspect_err(|why| initwarn!("iso: this server cannot take orders: {why}"))
+            .inspect_err(|why| {
+                initwarn!("iso: this server cannot take orders: {why}");
+                status::set_waits_for(why);
+            })
             .ok()
     });
-    status::set_from_iso(shows);
+    status::set_from_iso(shown(shows, office.as_ref()));
 
     let began = Instant::now();
     let mut looked = began;
@@ -311,7 +314,7 @@ pub fn run(rx: &mpsc::Receiver<Request>) -> Power {
         let quiet = match office.as_mut().map(|office| office.look(&ended)) {
             Some(Stands::SetUp) => return leave(mark.as_deref().unwrap_or_default()),
             // the disks belong to the orders as long as they come
-            Some(Stands::TakesOrders { quiet }) if quiet < WITHOUT_ORDERS => continue,
+            Some(Stands::TakesOrders { quiet }) if quiet < LOOK_AGAIN => continue,
             Some(Stands::TakesOrders { quiet }) => quiet,
             None => began.elapsed(),
         };
@@ -326,8 +329,16 @@ pub fn run(rx: &mpsc::Receiver<Request>) -> Power {
         };
         match try_to_start(mark.as_deref(), waited, &mut said) {
             Tried::Loaded => return Power::Kexec,
-            Tried::No(shows) => status::set_from_iso(shows),
+            Tried::No(shows) => status::set_from_iso(shown(shows, office.as_ref())),
         }
+    }
+}
+
+/// What the screen says. A server that cannot take orders does not say that it waits for them.
+fn shown(shows: FromIso, office: Option<&Office>) -> FromIso {
+    match (shows, office) {
+        (FromIso::WaitsForAzCtl, None) => FromIso::TakesNoOrders,
+        (shows, _) => shows,
     }
 }
 
@@ -423,21 +434,22 @@ impl Office {
     /// Sets the network up, takes the claim, and opens the port.
     fn open(given: &Given) -> Result<Office, String> {
         let Given { node, claim, owner } = given;
+        let nets = net_cards::at_this_server(&net_cards::nets_of(node));
+        let dns: Vec<String> = node.dns.iter().map(ToString::to_string).collect();
         let net::Configured {
             resolvers: _,
             leases,
             wanting,
-        } = net::configure_given(node);
+        } = net::configure(&nets, &dns);
         // the reverse-path filter would refuse the answer to a first question for an address
-        if network::has_address(node, &leases) {
+        if network::has_address(&nets, &leases) {
             super::sysctls_after_network();
         }
-        let is_written = Answers::here(node, &leases).write(Path::new(FOLDER));
+        let is_written = Answers::here(&nets, &leases).write(Path::new(FOLDER));
         if let Err(error) = is_written {
             // the owner's computer then shows that the addresses are not known
             initwarn!("iso: the addresses were not noted: {error}");
         }
-        let dns = node.dns.iter().map(ToString::to_string).collect();
         net::renewal_thread(leases, wanting, dns, super::sysctls_after_network);
         status::set_phase(status::NET);
 
@@ -482,7 +494,9 @@ impl Office {
         }
         self.guests.retain(|guest| !guest.is_gone());
 
-        if self.set_up_since.is_none() && orders::is_set_up(Path::new(FOLDER)).exists() {
+        if self.set_up_since.is_none()
+            && present::present(&orders::is_set_up(Path::new(FOLDER))).unwrap_or(false)
+        {
             self.set_up_since = Some(Instant::now());
         }
         if let Some(since) = self.set_up_since {

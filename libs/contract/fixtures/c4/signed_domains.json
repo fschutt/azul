@@ -45,6 +45,7 @@
         ["azlin-pack-receipt-v1", "a server says which parts of an object are on its disks, in the answer to `pack_commit`", "proposed"],
         ["azlin-restore-record-v1", "the record of a restore: its number, the time and the root over its rows (2.17), signed by the operator with the map key", "proposed"],
         ["azlin-meta-skip-v1", "every voter passes over one entry of the metadata group that none of them can apply (2.4), signed by the operator with the map key", "proposed"],
+        ["azlin-endpoints-v1", "where a server finds the databases of the operator, and with which token (4.1, 4.2), signed by the operator with the map key", "proposed"],
         ["azlin-promote-order-v2", "the order that makes another region the home of a space, `space_promote` (2.10)", "proposed"],
         ["azlin-space-kit-people-v1", "space-kit: a change of who may use a space", "proposed"],
         ["azlin-space-kit-log-v1", "space-kit: a line of a log", "proposed"],

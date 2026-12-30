@@ -15,8 +15,9 @@ use serde_json::json;
 use azlin_proto::prices::TierState;
 
 use azlin_contract::{
-    CheckoutAnswer, CheckoutId, CheckoutRefusal, CheckoutStatusWire, DeclineWire, IdempotentScope,
-    MailTo, Months, ReceiptWire, Rfc3339, Settles,
+    Cents, CheckoutAnswer, CheckoutId, CheckoutRefusal, CheckoutStatusWire, Currency, DeclineWire,
+    IdempotentScope, MailTo, Months, PriceNow, ReceiptWire, Rfc3339, Settles, ShownPrice,
+    SHOWN_FIELD,
 };
 use serde::Serialize;
 
@@ -218,6 +219,42 @@ struct Priced {
     renews: Option<String>,
     /// What the answer tells the app about its price lock.
     lock: serde_json::Value,
+}
+
+impl Priced {
+    /// This price in the words of the contract, which compares it with the one the buyer was shown.
+    fn now(&self) -> Result<PriceNow, Response> {
+        let wrong = || Response::error(500, "internal", "the price of this order cannot be said");
+        let price = Cents {
+            amount: u64::try_from(self.amount).map_err(|_| wrong())?,
+            currency: Currency::parse(&self.currency).map_err(|_| wrong())?,
+        };
+        Ok(match self.renews {
+            Some(_) => PriceNow::Renewal { price },
+            None => PriceNow::List {
+                list: self.version,
+                price,
+            },
+        })
+    }
+}
+
+/// Refuses an order that does not name what it costs ([`PriceNow::agreed`]), with the price now in the answer: the operator may have
+/// put another list on sale while the buyer read the old one.
+fn agreed(body: &serde_json::Value, now: &PriceNow) -> Result<(), Response> {
+    let shown = match body.get(SHOWN_FIELD) {
+        None | Some(serde_json::Value::Null) => None,
+        Some(v) => Some(
+            serde_json::from_value::<ShownPrice>(v.clone()).map_err(|_| {
+                let why = "the price that was shown does not read as one";
+                Response::error(400, "bad_request", why)
+            })?,
+        ),
+    };
+    now.agreed(shown.as_ref()).map_err(|refusal| {
+        let why = "the order does not name what it costs now; no order was made";
+        Response::refused(refusal, why)
+    })
 }
 
 /// A checkout refused for its period: `allowed` the periods the order may name instead.
@@ -505,9 +542,12 @@ async fn claim_lock<H: HttpPost>(
     }
 }
 
-/// `POST /v1/checkout {"tier", "method", "months", "claim_kem", "vat_country"?, "renews"?}`: a new
+/// `POST /v1/checkout {"tier", "method", "months", "shown", "claim_kem", "vat_country"?, "renews"?}`: a new
 /// customer buys from the active signed ladder while the tier fits the capacity; a renewal names
 /// its earlier checkout (`renews`: `checkout_id`, `issue_key`) and keeps that checkout's price.
+///
+/// The order names the price that the buyer was shown (`shown`, [`ShownPrice`]). Is it not the one that this server works out from
+/// its own checked lists, the answer is 409 `price_changed` with the price `now`, and no order is made.
 ///
 /// A checkout named by an `x-azlin-idempotency` key keeps its answer: the same order sent again
 /// under that key (its answer was lost) gets the first checkout back, another order under it is
@@ -631,6 +671,8 @@ pub async fn create_checkout<H: HttpPost>(svc: &Service<H>, req: &Request, now: 
         let why = "cash by post is taken in EUR only";
         return Err(Response::error(400, "cash_unavailable", why));
     }
+    // before anything of the order is written, taken or sent to a provider
+    agreed(&body, &priced.now()?)?;
     let amount = priced.amount;
     // PRICES §18: the evidence and the VAT the order screen shows; a blocked country stops here
     let vat = crate::tax::provisional(

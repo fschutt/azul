@@ -23,10 +23,21 @@
 //! It is the highest one and not the one of that single entry. Example: after that a manager whose phone was
 //! off takes somebody else out, and his entry honestly names place 30.
 //!
-//! A place that was lost when a server was set back to a copy is forgotten. The log has another entry there
-//! now, or none.
+//! When a server was set back to a copy, a place can be lost. Then the last entry before it that the copy still
+//! had counts instead. Example: an entry names place 75, and the copy ends with entry 45. The log has another
+//! entry 75 now, or none, and the author had read the first 45.
 //!
 //! The same for a guest and the log of his own account, whose place stands in his grant.
+//!
+//! ## A grant that had to wait
+//!
+//! It gives its role from the end of the wait on, and one that was stopped gives none ([`crate::settle`] says
+//! which). Until the next entry of the member list comes, the new editor has no other place to name than one from
+//! before the end of the wait. So for somebody who names such a place the waited role counts on top of what he
+//! had there. A device that asks too early hears [`Writer::NotYet`].
+//!
+//! A guest is looked up at the end of the wait too: if he left his own account while the grant waited, it gives
+//! him no role.
 //!
 //! ## What counts
 //!
@@ -69,18 +80,60 @@ use std::collections::{BTreeMap, BTreeSet};
 use azlin_chain::{ChainId, Common, Restores};
 use azlin_known::{Read, Why};
 use azlin_regbase::Place;
-use azlin_seams::{mutant, AccountId, ChainSeq, DeviceId, MemberId, UnixTime};
+use azlin_seams::{mutant, AccountId, ChainSeq, DeviceId, MemberId, RestoreEpoch, UnixTime};
 use azlin_space_log::{Author, Home, KeyChange, MayWrite, Members, Position, WithTheKey, Writer};
 use azlin_teamlog::{Counts, DeviceState, LostBy, NotReadSoFar, TeamState, Then};
 
+use crate::apply::WaitEnd;
 use crate::grant::Grantee;
+use crate::guests::OtherTeam;
 use crate::ops::{GrantTo, RekeyReason, SpaceOp};
 use crate::role::{role_caps, union, Caps, SpaceRole};
 use crate::state::{EntryRecord, SpaceState};
 
-/// For each entry of the member list that named a later place of a team log than all before it: that entry, and
-/// the place.
-type Highest = Vec<(ChainSeq, Place)>;
+/// For each entry of the member list whose author had read more of a team log than all before him: that entry,
+/// and how far he had read.
+pub(crate) type Highest = Vec<(ChainSeq, ChainSeq)>;
+
+/// A role that a grantee got, or the end of one.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Role {
+    /// The entry of the member list that says so.
+    pub(crate) entry: ChainSeq,
+    /// The first place of the member list at which nothing older counts beside it. It is the entry itself. For
+    /// one that had to wait it is the first entry after the end of the wait, and `None` as long as there is
+    /// none.
+    pub(crate) alone_from: Option<ChainSeq>,
+    /// The time from which it counts.
+    pub(crate) counts_from: UnixTime,
+    /// The role; `None` for the end of it.
+    pub(crate) role: Option<SpaceRole>,
+}
+
+impl Role {
+    fn caps(&self) -> Caps {
+        self.role.map_or(Caps::NONE, role_caps)
+    }
+
+    /// Whether it had to wait.
+    fn waited(&self) -> bool {
+        self.alone_from != Some(self.entry)
+    }
+
+    /// Whether it counts beside an older role for somebody who names this place.
+    fn counts_beside(&self, place: ChainSeq) -> bool {
+        self.entry <= place && self.alone_from.is_none_or(|alone| alone > place)
+    }
+}
+
+/// Which moment of the member list is meant.
+#[derive(Clone, Copy, Debug)]
+enum When {
+    /// The place that an author names, and the earliest time that fits.
+    At { place: ChainSeq, earliest: UnixTime },
+    /// This time.
+    On(UnixTime),
+}
 
 /// The checked member list of a space together with the checked team logs that it speaks of.
 ///
@@ -90,15 +143,19 @@ type Highest = Vec<(ChainSeq, Place)>;
 /// Caller: the client and the node, for `azlin_space_log::Space::members`.
 #[derive(Debug)]
 pub struct Writers<'a> {
-    space: &'a SpaceState,
+    pub(crate) space: &'a SpaceState,
     teams: &'a [&'a TeamState],
-    now: UnixTime,
-    /// For each grantee the places of the member list at which its role changed, and what it was from
-    /// there on.
-    roles: BTreeMap<Grantee, Vec<(ChainSeq, Option<SpaceRole>)>>,
+    /// What proofs have shown of accounts whose log is not at hand.
+    pub(crate) others: &'a [&'a dyn OtherTeam],
+    pub(crate) now: UnixTime,
+    /// For each grantee its roles, in the order in which they began to count.
+    pub(crate) roles: BTreeMap<Grantee, Vec<Role>>,
     /// How far the authors of the entries had read the log of a team: that of the own account, and those of the
     /// guests. An account is missing when the record of one of its restores was not read.
-    named: BTreeMap<AccountId, Highest>,
+    pub(crate) named: BTreeMap<AccountId, Highest>,
+    /// How far the author of the newest key had read the log of the own team. `None` when the space has only
+    /// its first key, or when nobody can say it.
+    key_read_to: Option<ChainSeq>,
 }
 
 impl<'a> Writers<'a> {
@@ -113,40 +170,37 @@ impl<'a> Writers<'a> {
         restores: &Restores,
         now: UnixTime,
     ) -> Writers<'a> {
-        let mut roles: BTreeMap<Grantee, Vec<(ChainSeq, Option<SpaceRole>)>> = BTreeMap::new();
-        for record in space.chain.entries() {
-            let (grantee, role) = match &record.op {
-                SpaceOp::Create { first_manager, .. } => {
-                    (Grantee::Member(*first_manager), Some(SpaceRole::Manager))
-                }
-                SpaceOp::Grant { to, role, .. } => (to.grantee(), Some(role.word())),
-                SpaceOp::Revoke { grantee } => (*grantee, None),
-                SpaceOp::Rekey { .. }
-                | SpaceOp::History { .. }
-                | SpaceOp::Keep(_)
-                | SpaceOp::RequestSet(_)
-                | SpaceOp::RequestEnd { .. }
-                | SpaceOp::LogEndAdd { .. }
-                | SpaceOp::Stop { .. } => continue,
-            };
-            roles.entry(grantee).or_default().push((record.seq, role));
-        }
         let of_a_team = |team: &&TeamState| {
-            let highest = highest_places(space, team, restores)?;
+            let known = team.tip().epoch();
+            let highest = highest_places(space, team.account(), known, restores)?;
             Some((team.account(), highest))
         };
+        let key = space.key_changes().last();
+        let key = key.and_then(|change| space.chain.get(change.at.space_chain));
+        let own = teams.iter().find(|team| team.account() == space.account);
+        let key_read_to = key.zip(own).and_then(|(key, own)| {
+            let known = own.tip().epoch();
+            still_there(restores, space.account, &key.team, known)
+        });
         Writers {
             space,
             teams,
+            others: &[],
             now,
-            roles,
+            roles: roles_of(space),
             named: teams.iter().filter_map(of_a_team).collect(),
+            key_read_to,
         }
     }
 
     /// The place of a team log at which somebody is looked up who names `own` himself, and `place` of the
     /// member list. See the module documentation.
-    fn looked_up_at(&self, account: AccountId, own: ChainSeq, place: ChainSeq) -> Read<ChainSeq> {
+    pub(crate) fn looked_up_at(
+        &self,
+        account: AccountId,
+        own: ChainSeq,
+        place: ChainSeq,
+    ) -> Read<ChainSeq> {
         if mutant!("spaces_writer_at_his_own_place") {
             return Read::Known(own);
         }
@@ -155,20 +209,33 @@ impl<'a> Writers<'a> {
         };
         let until = highest.partition_point(|(entry, _)| *entry <= place);
         let named = highest.iter().take(until).next_back();
-        Read::Known(named.map_or(own, |(_, named)| named.seq.max(own)))
+        Read::Known(named.map_or(own, |(_, named)| own.max(*named)))
     }
 
-    /// What the grantee's own grant allowed after the entry at `place` of the member list.
-    fn caps_at(&self, grantee: &Grantee, place: ChainSeq) -> Caps {
-        let changes = self.roles.get(grantee).into_iter().flatten();
-        match changes.rev().find(|(since, _)| *since <= place) {
-            Some((_, Some(role))) => role_caps(*role),
-            Some((_, None)) | None => Caps::NONE,
-        }
+    /// The roles of this grantee that count for somebody who names `place` of the member list.
+    fn roles_at(&self, grantee: &Grantee, place: ChainSeq) -> impl Iterator<Item = &Role> {
+        let roles = self.roles.get(grantee).map_or(&[][..], Vec::as_slice);
+        let is_there = move |role: &&Role| role.alone_from.is_some_and(|alone| alone <= place);
+        let newest = roles.iter().rev().find(is_there);
+        let beside = roles.iter().filter(move |role| role.counts_beside(place));
+        newest.into_iter().chain(beside)
+    }
+
+    /// What the grantee's own grant allows somebody who names `place` of the member list.
+    pub(crate) fn caps_at(&self, grantee: &Grantee, place: ChainSeq) -> Caps {
+        let roles = self.roles_at(grantee, place);
+        roles.map(Role::caps).fold(Caps::NONE, union)
+    }
+
+    /// What the grantee's own grant allowed at this time.
+    fn caps_then(&self, grantee: &Grantee, time: UnixTime) -> Caps {
+        let roles = self.roles.get(grantee).into_iter().flatten();
+        let newest = roles.rev().find(|role| role.counts_from <= time);
+        newest.map_or(Caps::NONE, Role::caps)
     }
 
     /// The entry of the member list at this place.
-    fn entry_at(&self, place: ChainSeq) -> Read<&'a EntryRecord> {
+    pub(crate) fn entry_at(&self, place: ChainSeq) -> Read<&'a EntryRecord> {
         let entries = self.space.chain.entries();
         let found = entries.partition_point(|entry| entry.seq < place);
         match entries.get(found) {
@@ -178,13 +245,17 @@ impl<'a> Writers<'a> {
     }
 
     /// The log of the team of this account.
-    fn team(&self, account: AccountId) -> Option<&'a TeamState> {
+    pub(crate) fn team(&self, account: AccountId) -> Option<&'a TeamState> {
         let mut teams = self.teams.iter().copied();
         teams.find(|team| team.account() == account)
     }
 
     /// The team of this account as it stood at `place` of its log.
-    fn team_at(&self, account: AccountId, place: ChainSeq) -> Read<(&'a TeamState, Then<'a>)> {
+    pub(crate) fn team_at(
+        &self,
+        account: AccountId,
+        place: ChainSeq,
+    ) -> Read<(&'a TeamState, Then<'a>)> {
         let Some(team) = self.team(account) else {
             return Read::NotKnown(Why::NoAnswer);
         };
@@ -194,46 +265,107 @@ impl<'a> Writers<'a> {
         }
     }
 
-    /// What a member could do in the space at `place` of the member list and at this time, with the team of
-    /// its account as `then`.
-    fn caps(
-        &self,
-        (account, member): (AccountId, &MemberId),
-        then: &Then<'_>,
-        place: ChainSeq,
-        time: UnixTime,
-    ) -> Caps {
+    /// What a member could do in the space at this moment of the member list, with the team of its account as
+    /// `then`.
+    fn caps(&self, (account, member): (AccountId, &MemberId), then: &Then<'_>, when: When) -> Caps {
+        let time = match when {
+            When::At { earliest, .. } => earliest,
+            When::On(time) => time,
+        };
         if !then.is_active(member, time) {
             return Caps::NONE;
         }
         let member = *member;
+        let caps = |grantee: Grantee| match when {
+            When::At { place, .. } => {
+                let roles = self.roles_at(&grantee, place);
+                let roles = roles.filter(|role| self.was_there((account, &member), then, role));
+                roles.map(Role::caps).fold(Caps::NONE, union)
+            }
+            When::On(time) => self.caps_then(&grantee, time),
+        };
         if account != self.space.account {
-            return self.caps_at(&Grantee::External { account, member }, place);
+            return caps(Grantee::External { account, member });
         }
         then.groups_of(&member, time)
             .into_iter()
             .map(Grantee::Group)
             .chain([Grantee::Member(member)])
-            .map(|grantee| self.caps_at(&grantee, place))
+            .map(caps)
             .fold(Caps::NONE, union)
     }
 
-    /// The last place of the member list and the team as they stood at this time by the stamps of the
-    /// entries; `None` before the first one of either.
-    fn lists_on(&self, team: &'a TeamState, time: UnixTime) -> Option<(ChainSeq, Then<'a>)> {
-        let entries = self.space.chain.entries();
-        let read = entries.partition_point(|entry| entry.at <= time);
-        let newest = entries.get(read.checked_sub(1)?)?;
-        let then = match team.at_place(team.last_place_before(a_second_after(time))?) {
-            Ok(then) => then,
-            Err(_not_read_so_far) => return None,
+    /// Whether a guest still belonged to his account when his grant began to count. [`crate::settle`] asks this
+    /// for the members of the own account, and nobody has to be asked again when the grant did not wait.
+    fn was_there(
+        &self,
+        (account, member): (AccountId, &MemberId),
+        then: &Then<'_>,
+        role: &Role,
+    ) -> bool {
+        if account == self.space.account || !role.waited() {
+            return true;
+        }
+        let team = self.team(account);
+        let last = team.and_then(|team| Some((team, team.last_place_before(role.counts_from)?)));
+        match last {
+            Some((team, place)) if place > then.place() => match team.at_place(place) {
+                Ok(at_its_end) => at_its_end.is_active(member, role.counts_from),
+                Err(_not_read_so_far) => false,
+            },
+            Some(_) | None => true,
+        }
+    }
+
+    /// Until when a grant waits that will let this member write, when it stands in the list at or before
+    /// `place`.
+    fn waits_until(
+        &self,
+        (account, member): (AccountId, &MemberId),
+        then: &Then<'_>,
+        (place, time): (ChainSeq, UnixTime),
+    ) -> Option<UnixTime> {
+        let is_his = |grantee: &Grantee| match grantee {
+            Grantee::Member(id) => account == self.space.account && id == member,
+            Grantee::Group(group) => {
+                account == self.space.account && then.groups_of(member, time).contains(group)
+            }
+            Grantee::External {
+                account: of,
+                member: id,
+            } => *of == account && id == member,
+            Grantee::Capability(_) => false,
         };
-        Some((newest.seq, then))
+        let waiting = self.space.waiting.range(..=place);
+        let his = waiting.filter(|(entry, _)| {
+            let change = self
+                .space
+                .chain
+                .get(**entry)
+                .and_then(|it| new_role(&it.op));
+            change.is_some_and(|(grantee, role)| {
+                role.is_some_and(|role| role_caps(role).can_make_entries()) && is_his(&grantee)
+            })
+        });
+        his.map(|(_, waiting)| waiting.counts_from).min()
+    }
+
+    /// The team as it stood at this time by the stamps of the entries; `None` before the first entry of its log
+    /// or of the member list.
+    fn team_on(&self, team: &'a TeamState, time: UnixTime) -> Option<Then<'a>> {
+        let first = self.space.chain.entries().first()?;
+        if first.at > time {
+            return None;
+        }
+        match team.at_place(team.last_place_before(a_second_after(time))?) {
+            Ok(then) => Some(then),
+            Err(_not_read_so_far) => None,
+        }
     }
 
     fn caps_on(&self, team: &'a TeamState, member: &MemberId, time: UnixTime) -> Caps {
-        match self.lists_on(team, time) {
-            Some((place, then)) => self.caps((team.account(), member), &then, place, time),
+        match self.team_on(team, time) {
+            Some(then) => self.caps((team.account(), member), &then, When::On(time)),
             None => Caps::NONE,
         }
     }
@@ -253,6 +385,7 @@ impl<'a> Writers<'a> {
         };
         let team = match self.team(account) {
             Some(team) if self.space.is_created() => team,
+            None if self.space.is_created() => return self.still_by_proofs(author),
             Some(_) | None => return Read::NotKnown(Why::NoAnswer),
         };
         let member = &author.member;
@@ -261,16 +394,17 @@ impl<'a> Writers<'a> {
             return Read::NotThere;
         }
         let could = |time: UnixTime| {
-            self.lists_on(team, time).is_some_and(|(place, then)| {
+            self.team_on(team, time).is_some_and(|then| {
                 let device = then.device(&author.device);
-                let caps = self.caps((account, member), &then, place, time);
+                let caps = self.caps((account, member), &then, When::On(time));
                 device.is_some_and(|device| device.state != DeviceState::Revoked)
                     && caps.can_make_entries()
             })
         };
         // His right can only have changed at one of these times.
         let entries = self.space.chain.entries().iter().map(|entry| entry.at);
-        let mut times: BTreeSet<UnixTime> = entries.chain(team.stamps()).collect();
+        let waited = self.roles.values().flatten().map(|role| role.counts_from);
+        let mut times: BTreeSet<UnixTime> = entries.chain(team.stamps()).chain(waited).collect();
         let newest = times.last().copied().into_iter();
         let latest = newest.fold(self.now, UnixTime::max);
         if could(latest) {
@@ -315,7 +449,7 @@ impl<'a> Writers<'a> {
                 let looked_up = self.looked_up_at(account, team.seq, place);
                 let then = looked_up.and_then(|looked_up| self.team_at(account, looked_up));
                 then.map(|(_, then)| {
-                    let caps = self.caps((account, &author.member), &then, place, self.now);
+                    let caps = self.caps((account, &author.member), &then, When::On(self.now));
                     let device = then.device(&author.device);
                     let is_there = device.is_some_and(|it| it.state != DeviceState::Revoked);
                     if is_there && caps.can_make_entries() {
@@ -338,7 +472,8 @@ impl<'a> Writers<'a> {
     /// key says so.
     ///
     /// [`Read::NotKnown`]: the member list or the log of the team is not at hand, or the log was not read as
-    /// far back as this needs. Of a guest whose team's log is not at hand nothing is said.
+    /// far back as this needs, or the time of a waiting entry has come and [`crate::settle`] was not called. Of
+    /// a guest whose team's log is not at hand nothing is said.
     ///
     /// Implements planning/architecture.md section 5.6 ("When a new key is due").
     ///
@@ -350,6 +485,10 @@ impl<'a> Writers<'a> {
         let Some(own) = self.team(self.space.account) else {
             return Read::NotKnown(Why::NoAnswer);
         };
+        let mut waiting = self.space.waiting.values();
+        if waiting.any(|waiting| waiting.counts_from <= self.now) {
+            return Read::NotKnown(Why::NoAnswer);
+        }
         let newest_key = self.space.key_changes().last();
         let place = newest_key.map_or(ChainSeq::MIN, |change| change.at.space_chain);
         self.entry_at(place).and_then(|key| {
@@ -384,9 +523,14 @@ impl<'a> Writers<'a> {
             // The key says how far its author had read the log of the team. For the log of a guest, and for
             // the first key of the space, only the time says it. Of two things in the same second nobody
             // knows which was first, and one key more does no harm.
-            let is_known_to_the_key = match self.space.key_changes().last() {
-                Some(change) if account == self.space.account => loss.at <= change.at.team_log,
-                Some(_) | None => after.stamp() < key.at,
+            let has_a_new_key = !self.space.key_changes().is_empty();
+            let is_known_to_the_key = if has_a_new_key && account == self.space.account {
+                let Some(read_to) = self.key_read_to else {
+                    return Err(NotReadSoFar { asked: loss.at });
+                };
+                loss.at <= read_to
+            } else {
+                after.stamp() < key.at
             };
             if is_known_to_the_key {
                 continue;
@@ -399,11 +543,11 @@ impl<'a> Writers<'a> {
             // Whoever made the key can have missed an entry from before it. Then the space needs the next
             // one from the moment on at which it had this one, for what the lists said at that moment.
             let since = after.stamp().max(key.at);
-            let Some((place, _)) = self.lists_on(team, since) else {
+            if self.team_on(team, since).is_none() {
                 return Err(NotReadSoFar { asked: loss.at });
-            };
+            }
             let caps = |then: &Then<'_>, member: &MemberId| {
-                self.caps((account, member), then, place, since)
+                self.caps((account, member), then, When::On(since))
             };
             let out = |member: MemberId| Due {
                 since,
@@ -425,6 +569,14 @@ impl<'a> Writers<'a> {
                                 member,
                                 device,
                             },
+                        });
+                    }
+                }
+                LostBy::Ways(member) => {
+                    if caps(&before, &member).can_read() {
+                        due.push(Due {
+                            since,
+                            reason: DueReason::Ways { account, member },
                         });
                     }
                 }
@@ -458,6 +610,48 @@ impl<'a> Writers<'a> {
             }
         }
         due
+    }
+}
+
+impl Writers<'_> {
+    /// Whether an author may write whose account's log is at hand. He is looked up at `place` of that log.
+    /// `entry` is the entry of the member list that he names.
+    pub(crate) fn by_the_log(
+        &self,
+        account: AccountId,
+        place: ChainSeq,
+        author: &Author,
+        at: &Position,
+        entry: &EntryRecord,
+    ) -> Read<Writer> {
+        self.team_at(account, place).and_then(|(team, then)| {
+            let Some(device) = then.device(&author.device) else {
+                return match team.device(&author.device) {
+                    Some(_came_later) => Read::Known(Writer::MayNot),
+                    None => Read::NotThere,
+                };
+            };
+            if device.member != author.member {
+                return Read::Known(Writer::MayNot);
+            }
+            let earliest = then.stamp().max(entry.at);
+            let who = (account, &author.member);
+            let place = at.space_chain;
+            let caps = self.caps(who, &then, When::At { place, earliest });
+            if !caps.can_make_entries() {
+                return match self.waits_until(who, &then, (place, earliest)) {
+                    Some(until) if until > self.now => Read::Known(Writer::NotYet { until }),
+                    // Its time has come, and nobody has settled the list yet.
+                    Some(_) => Read::NotKnown(Why::NoAnswer),
+                    None => Read::Known(Writer::MayNot),
+                };
+            }
+            match device.counts(self.now) {
+                Counts::Yes => Read::Known(Writer::May(device.keys.signer().clone())),
+                Counts::NotBefore(until) => Read::Known(Writer::NotYet { until }),
+                Counts::No => Read::Known(Writer::MayNot),
+            }
+        })
     }
 }
 
@@ -507,6 +701,14 @@ pub enum DueReason {
         /// The device.
         device: DeviceId,
     },
+    /// This member can read in the space and has other ways back in now. Whoever has the old paper may have his
+    /// key.
+    Ways {
+        /// The account of the member.
+        account: AccountId,
+        /// The member.
+        member: MemberId,
+    },
 }
 
 /// Whether the right to read, to write or to manage is gone.
@@ -516,11 +718,86 @@ fn lost_a_right(before: Caps, after: Caps) -> bool {
     lost(Caps::can_read) || lost(Caps::can_make_entries) || managed
 }
 
-/// The places of this team log that the entries of the member list name, each one that is later than all
-/// before it. `None` when the record of a restore is missing: then nobody can say which places were lost.
-fn highest_places(space: &SpaceState, team: &TeamState, restores: &Restores) -> Option<Highest> {
-    let account = team.account();
-    let list = ChainId::team_log(account);
+/// Whose role an entry changes, and which one it has then.
+fn new_role(op: &SpaceOp) -> Option<(Grantee, Option<SpaceRole>)> {
+    match op {
+        SpaceOp::Create { first_manager, .. } => {
+            Some((Grantee::Member(*first_manager), Some(SpaceRole::Manager)))
+        }
+        SpaceOp::Grant { to, role, .. } => Some((to.grantee(), Some(role.word()))),
+        SpaceOp::Revoke { grantee } => Some((*grantee, None)),
+        SpaceOp::Rekey { .. }
+        | SpaceOp::History { .. }
+        | SpaceOp::Keep(_)
+        | SpaceOp::RequestSet(_)
+        | SpaceOp::RequestEnd { .. }
+        | SpaceOp::LogEndAdd { .. }
+        | SpaceOp::Stop { .. } => None,
+    }
+}
+
+/// The roles of every grantee, in the order in which they began to count. A grant that waits is not among them,
+/// and one that was stopped never is.
+fn roles_of(space: &SpaceState) -> BTreeMap<Grantee, Vec<Role>> {
+    let mut roles: BTreeMap<Grantee, Vec<Role>> = BTreeMap::new();
+    let mut begins = |entry: &EntryRecord, alone_from, counts_from| {
+        if let Some((grantee, role)) = new_role(&entry.op) {
+            roles.entry(grantee).or_default().push(Role {
+                entry: entry.seq,
+                alone_from,
+                counts_from,
+                role,
+            });
+        }
+    };
+    let over = space.waits_over.iter();
+    let counts = over.filter(|(_, over)| over.how == WaitEnd::Counts);
+    let mut waited: Vec<(UnixTime, ChainSeq)> = counts
+        .map(|(entry, over)| (over.counts_from, *entry))
+        .collect();
+    waited.sort_unstable();
+    let entry_of = |(time, entry): (UnixTime, ChainSeq)| Some((time, space.chain.get(entry)?));
+    let mut waited = waited.into_iter().filter_map(entry_of).peekable();
+    for entry in space.chain.entries() {
+        while let Some((time, earlier)) = waited.next_if(|(time, _)| *time <= entry.at) {
+            begins(earlier, Some(entry.seq), time);
+        }
+        let had_to_wait =
+            space.waiting.contains_key(&entry.seq) || space.waits_over.contains_key(&entry.seq);
+        if !had_to_wait || mutant!("spaces_writer_ignores_the_wait") {
+            begins(entry, Some(entry.seq), entry.at);
+        }
+    }
+    for (time, entry) in waited {
+        begins(entry, None, time);
+    }
+    roles
+}
+
+/// How much of what somebody had read is still in the log of this account after `known` restores, when he names
+/// `named`: that place, or the last entry that the copies had. `None` when the record of a restore is missing.
+fn still_there(
+    restores: &Restores,
+    account: AccountId,
+    named: &Place,
+    known: RestoreEpoch,
+) -> Option<ChainSeq> {
+    match restores.common_chain(&ChainId::team_log(account), named.restores, known) {
+        Common::Whole => Some(named.seq),
+        Common::UpTo(last) => Some(last.seq.min(named.seq)),
+        Common::NotRead(_) | Common::NotShown(_) => None,
+    }
+}
+
+/// How far the authors of the member list had read the log of `account`, for each one who had read more than all
+/// before him. `known` is how many restores this log went through. `None` when the record of a restore is
+/// missing: then nobody can say which places were lost.
+pub(crate) fn highest_places(
+    space: &SpaceState,
+    account: AccountId,
+    known: RestoreEpoch,
+    restores: &Restores,
+) -> Option<Highest> {
     let mut highest = Highest::new();
     for record in space.chain.entries() {
         let named = if account == space.account {
@@ -531,16 +808,9 @@ fn highest_places(space: &SpaceState, team: &TeamState, restores: &Restores) -> 
                 None => continue,
             }
         };
-        let is_there = match restores.common_chain(&list, named.restores, team.tip().epoch()) {
-            Common::Whole => true,
-            Common::UpTo(last) => named.seq <= last.seq,
-            Common::NotRead(_) | Common::NotShown(_) => return None,
-        };
-        let is_later = highest
-            .last()
-            .is_none_or(|(_, before)| before.seq < named.seq);
-        if is_there && is_later {
-            highest.push((record.seq, named));
+        let read = still_there(restores, account, &named, known)?;
+        if highest.last().is_none_or(|(_, before)| *before < read) {
+            highest.push((record.seq, read));
         }
     }
     Some(highest)
@@ -597,6 +867,9 @@ impl Members for Writers<'_> {
             }
             Home::Elsewhere { account, log } => (account, log),
         };
+        if self.team(here).is_none() || self.team(account).is_none() {
+            return self.writer_by_proofs(author, at);
+        }
         // A guest names a place of the team's log as well. No later entry may name an older one, so with a
         // made-up number he would keep everybody else from writing.
         let team_here = self.team_at(here, at.team_log);
@@ -604,26 +877,8 @@ impl Members for Writers<'_> {
             .and_then(|_| self.entry_at(at.space_chain))
             .and_then(|entry| {
                 let looked_up = self.looked_up_at(account, place, at.space_chain);
-                let then = looked_up.and_then(|looked_up| self.team_at(account, looked_up));
-                then.and_then(|(team, then)| {
-                    let Some(device) = then.device(&author.device) else {
-                        return match team.device(&author.device) {
-                            Some(_came_later) => Read::Known(Writer::MayNot),
-                            None => Read::NotThere,
-                        };
-                    };
-                    let earliest = then.stamp().max(entry.at);
-                    let who = (account, &author.member);
-                    let caps = self.caps(who, &then, at.space_chain, earliest);
-                    if device.member != author.member || !caps.can_make_entries() {
-                        return Read::Known(Writer::MayNot);
-                    }
-                    match device.counts(self.now) {
-                        Counts::Yes => Read::Known(Writer::May(device.keys.signer().clone())),
-                        Counts::NotBefore(until) => Read::Known(Writer::NotYet { until }),
-                        Counts::No => Read::Known(Writer::MayNot),
-                    }
-                })
+                looked_up
+                    .and_then(|looked_up| self.by_the_log(account, looked_up, author, at, entry))
             })
     }
 

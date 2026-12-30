@@ -29,3 +29,21 @@ fn the_hash_of_a_text_is_the_golden_one() {
     assert_eq!(MapHash::of(text).to_string(), want);
     assert_ne!(MapHash::of(""), MapHash::NONE);
 }
+
+fn box_key(suite: u16, byte: u8) -> KemPublic {
+    KemPublic {
+        suite: azul_crypto::ids::SuiteId(suite),
+        bytes: vec![byte; 1_665],
+    }
+}
+
+/// The name of a box key, computed by another program: SHA-384 over `azlin-box-id-v1`, a zero byte, the suite as two bytes and the key.
+#[test]
+fn the_name_of_a_box_key_is_the_golden_one() {
+    let want = "8149b19661ae58a7e7a64715c9484c0f73e40a8744e88520f89e504ab9c796d2\
+                947ae5f52c41ddfa6ebe243bff87cc88";
+    assert_eq!(BoxId::of(&box_key(3, 7)).to_string(), want);
+    assert_ne!(BoxId::of(&box_key(3, 8)).to_string(), want);
+    // the suite is part of the name: the same bytes of another suite are another key
+    assert_ne!(BoxId::of(&box_key(5, 7)).to_string(), want);
+}

@@ -41,7 +41,7 @@ fn as_member(service: &Service) -> Visitor<'_> {
     Visitor { service: Some(service), device: [2; 16], log_ok: true, ..Visitor::default() }
 }
 
-fn refused(result: Result<SharedLink>) -> String {
+fn refused<T>(result: Result<T>) -> String {
     denied(result.map(|_| ()))
 }
 
@@ -433,7 +433,7 @@ fn all_visitors_together_have_so_many_wrong_passwords() {
         Visitor { device: token, password: Some(password), ..anyone() }
     };
     // Most of the hour is written into the link: each try costs a second.
-    lab.open(&link, &with(1, "birne")).unwrap_err();
+    assert!(refused(lab.open(&link, &with(1, "birne"))).contains("wrong"));
     let desk = Computer::new(lab.dir.path(), "visitor").desk();
     crate::links::links_test::set_wrong_passwords(&desk, &link.id, azlin_linkpass::guesses::GUESSES_OF_ALL - 1);
     lab.open(&link, &with(2, "apfel baum")).unwrap();

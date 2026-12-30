@@ -1005,6 +1005,17 @@ fn block_card(s: &AzCtl, app: &RefAny, b: &BlockStatus) -> Dom {
                 rows,
                 app,
             ));
+            let iso_left_in: Vec<&str> =
+                lb.nodes.iter().filter(|n| n.iso_left_in()).map(|n| n.name.as_str()).collect();
+            if !iso_left_in.is_empty() {
+                body.add_child(ui::note(
+                    t_args(
+                        "azctl-overview-iso-left-in",
+                        &[("servers", Arg::from(iso_left_in.join(", ")))],
+                    ),
+                    Tone::Warn,
+                ));
+            }
         }
     }
     let live_button = if s.fetching(&live_key) {

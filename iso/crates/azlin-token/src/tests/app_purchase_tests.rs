@@ -10,7 +10,7 @@
 use std::sync::{Arc, Mutex};
 
 use azcloud_kit::token::{
-    CheckoutFor, CheckoutStatus, CheckoutVia, OptionsQuery, TokenError, TokenServer,
+    CheckoutFor, CheckoutStatus, CheckoutVia, OptionsQuery, Quote, TokenError, TokenServer,
 };
 use azcloud_kit::vault::RenewalLock;
 use azcloud_kit::{period, ClaimKey, DriveBundle, SharedKeyring};
@@ -203,6 +203,20 @@ fn by_card() -> CheckoutVia<'static> {
     }
 }
 
+/// What the buyer reads in this shop: 1TB for EUR 59.99 a year, by list 1. It is the price of the free lock as well.
+fn shown() -> Quote {
+    Quote {
+        list: 1,
+        price: azlin_contract::Cents {
+            amount: 5999,
+            currency: azlin_contract::Currency::parse("EUR").expect("a currency"),
+        },
+        tier: "1TB".into(),
+        months: 12,
+        at_most: false,
+    }
+}
+
 fn lock(checkout: &str, issue_key: &str) -> RenewalLock {
     RenewalLock {
         checkout_id: checkout.into(),
@@ -219,7 +233,7 @@ fn buy(shop: &Wire) -> (ClaimKey, String, DriveBundle) {
     let client = shop.client();
     let claim = ClaimKey::generate().expect("a key");
     let (order, _) = client
-        .checkout_via("1TB", 12, &by_card(), &claim, CheckoutFor::NewDrive)
+        .checkout_via(&shown(), &by_card(), &claim, CheckoutFor::NewDrive)
         .expect("an order");
     let id = order.checkout_id;
     let waiting = client.checkout_status(&id, &claim).expect("a status");
@@ -381,7 +395,7 @@ fn the_app_renews_and_reads_its_months() {
     ] {
         let claim = ClaimKey::generate().expect("a key");
         let (order, _) = client
-            .checkout_via("1TB", 12, &by_card(), &claim, kind)
+            .checkout_via(&shown(), &by_card(), &claim, kind)
             .expect("an order");
         shop.pay();
         shop.later(60);
@@ -406,7 +420,7 @@ fn the_app_gives_an_order_up_and_orders_by_cash() {
     let client = shop.client();
     let claim = ClaimKey::generate().expect("a key");
     let (order, _) = client
-        .checkout_via("1TB", 12, &by_card(), &claim, CheckoutFor::NewDrive)
+        .checkout_via(&shown(), &by_card(), &claim, CheckoutFor::NewDrive)
         .expect("an order");
     let ended = client.abandon_checkout(&order.checkout_id).expect("ended");
     assert!(ended.is_over(), "{ended:?}");
@@ -416,7 +430,7 @@ fn the_app_gives_an_order_up_and_orders_by_cash() {
     ));
     let claim = ClaimKey::generate().expect("a key");
     let (order, answer) = client
-        .checkout_cash("1TB", 12, "DE", None, true, &claim, CheckoutFor::NewDrive)
+        .checkout_cash(&shown(), "DE", None, true, &claim, CheckoutFor::NewDrive)
         .expect("an order by cash");
     assert!(
         answer["activation_code"]
@@ -495,8 +509,7 @@ fn the_apps_other_calls_are_understood() {
     // an order that goes on in the browser
     let (order, _) = client
         .checkout_via(
-            "1TB",
-            12,
+            &shown(),
             &by_card(),
             &claim,
             CheckoutFor::PeriodTokens { upgrade: false },
@@ -528,7 +541,7 @@ fn the_published_app_buys_with_its_old_key() {
     let claim = ClaimKey::from_base64(OLD_CLAIM).expect("an old key");
     let new = CheckoutFor::NewDrive;
     let (order, _) = client
-        .checkout_via("1TB", 12, &by_card(), &claim, new)
+        .checkout_via(&shown(), &by_card(), &claim, new)
         .expect("an order");
     shop.pay();
     shop.later(60);
@@ -547,7 +560,7 @@ fn a_drive_paid_by_cash_weeks_later_opens() {
     let client = shop.client();
     let claim = ClaimKey::generate().expect("a key");
     let (order, _) = client
-        .checkout_cash("1TB", 12, "DE", None, true, &claim, CheckoutFor::NewDrive)
+        .checkout_cash(&shown(), "DE", None, true, &claim, CheckoutFor::NewDrive)
         .expect("an order by cash");
     let id = order.checkout_id;
     shop.later(49 * 86_400);
@@ -589,7 +602,7 @@ fn an_order_whose_key_does_not_read_is_never_sold_without_a_drive() {
         let claim = ClaimKey::generate().expect("a key");
         let new = CheckoutFor::NewDrive;
         let (order, _) = client
-            .checkout_via("1TB", 12, &by_card(), &claim, new)
+            .checkout_via(&shown(), &by_card(), &claim, new)
             .expect("an order");
         let id = order.checkout_id;
         let events = shop.paid_events();
@@ -649,7 +662,7 @@ fn a_new_token_master_ends_no_order_and_no_paid_drive() {
         let (claim, paid, _) = buy(&shop);
         let kind = CheckoutFor::PeriodTokens { upgrade: false };
         let (order, _) = client
-            .checkout_via("1TB", 12, &by_card(), &claim, kind)
+            .checkout_via(&shown(), &by_card(), &claim, kind)
             .expect("an order");
         let events = shop.paid_events();
         shop.server.rotate(shop.now() as u64);
@@ -713,7 +726,8 @@ fn a_sign_up_somebody_else_sealed_is_not_handed_out() {
 fn another_key_under_one_idempotency_key_is_refused() {
     let shop = shop();
     let order = |claim: &ClaimKey| {
-        let body = json!({"tier": "1TB", "method": "sepa", "months": 12, "claim_kem": claim.public_base64()});
+        let body = json!({"tier": "1TB", "method": "sepa", "months": 12, "claim_kem": claim.public_base64(),
+                          "shown": shown().shown(CheckoutFor::NewDrive)});
         let req = crate::grant_tests::keyed(
             crate::tests::post("/v1/checkout", &body.to_string()),
             crate::grant_tests::KEY,
@@ -747,22 +761,20 @@ fn order(client: &TokenServer<'_>, what: &str, claim: &ClaimKey) {
     let earlier = lock("ck_earlier", EARLIER_KEY);
     let (new, via) = (CheckoutFor::NewDrive, by_card());
     let sent = match what {
-        "a new drive, by a provider" => {
-            client.checkout_via("1TB", 12, &via, claim, new).map(|_| ())
-        }
+        "a new drive, by a provider" => client.checkout_via(&shown(), &via, claim, new).map(|_| ()),
         "a new drive, by cash" => client
-            .checkout_cash("1TB", 12, "DE", None, true, claim, new)
+            .checkout_cash(&shown(), "DE", None, true, claim, new)
             .map(|_| ()),
         "the next months under the price lock" => client
-            .checkout_via("1TB", 12, &via, claim, CheckoutFor::Renewal(&earlier))
+            .checkout_via(&shown(), &via, claim, CheckoutFor::Renewal(&earlier))
             .map(|_| ()),
         "period tokens for a drive" => {
             let tokens = CheckoutFor::PeriodTokens { upgrade: false };
             client
-                .checkout_via("1TB", 12, &via, claim, tokens)
+                .checkout_via(&shown(), &via, claim, tokens)
                 .map(|_| ())
         }
-        _ => client.checkout("1TB", 12, "sepa", claim, new).map(|_| ()),
+        _ => client.checkout(&shown(), "sepa", claim, new).map(|_| ()),
     };
     sent.unwrap_or_else(|e| panic!("{what}: {e}"));
 }

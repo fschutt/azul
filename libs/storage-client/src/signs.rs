@@ -18,7 +18,7 @@ use std::{
 use azlin_chain::TimeQuestion;
 use azlin_contract::silent::{Heard, Network, News, Pace, Round, Verdict, Watch};
 use azlin_wire::{
-    question::Answered,
+    claimed::Claimed,
     verbs::{Health, NodeSays, Ping, PingAnswer},
 };
 use azul_crypto::{rng::OsRng, Rng};
@@ -27,7 +27,6 @@ use tokio::time::Instant;
 
 use crate::{
     account::HelloNeeds,
-    claimed::Claimed,
     client::{unwritable, Client},
     fault::{Lost, NoLink, NotDone},
     link::{Broke, Link, Sending},
@@ -308,7 +307,7 @@ pub(crate) fn ping() -> Result<Ping, NotDone> {
 fn health_in(answer: &PingAnswer) -> Option<Claimed<Health>> {
     match &answer.says {
         NodeSays::Alive => None,
-        NodeSays::Operator { health, .. } => Some(Claimed::new(*health)),
+        NodeSays::Operator { health, .. } => Some(Claimed::of(*health)),
     }
 }
 
@@ -490,11 +489,11 @@ impl Client {
     /// says nothing about the server.
     async fn told_over(&self, link: &Link, ping: &Sending<Ping>) -> Option<Told> {
         match link.ask(ping, self.limits.connect).await {
-            Ok((Answered::Done(answer), _)) => Some(Told {
+            Ok((Ok(answer), _)) => Some(Told {
                 heard: Heard::Answer,
-                health: health_in(&answer),
+                health: health_in(answer.to_show()),
             }),
-            Ok((Answered::Refused(_), _)) => Some(Told::only(Heard::Answer)),
+            Ok((Err(_), _)) => Some(Told::only(Heard::Answer)),
             Err(Broke::NotSent | Broke::Lost(Lost::Ended)) => None,
             Err(Broke::Lost(Lost::Late)) => Some(Told::only(Heard::Nothing)),
             // It said something.

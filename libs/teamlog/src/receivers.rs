@@ -10,13 +10,13 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use azlin_seams::{ChainSeq, Epoch, GroupId, KeyId, MemberId, Stamp};
+use azlin_seams::{ChainSeq, GroupId, KeyId, MemberId, Stamp};
 
 use crate::effective::{counts_for_everyone, GUEST_MEMBERSHIP_GOES_UP};
 use crate::group_keys::GroupKeyNow;
-use crate::members::Member;
+use crate::member_keys::MemberKeyNow;
 use crate::ops::GroupKind;
-use crate::past::{LostBy, NotReadSoFar, Then};
+use crate::past::{NotReadSoFar, Then};
 use crate::state::TeamState;
 
 // A group in a group gets one wrap for all its people. If a guest were in his own group only, he would open
@@ -73,23 +73,6 @@ pub enum Claim {
     No,
 }
 
-/// Which entry named the newest keys of each member. It belongs to the past of the log (`past.rs`) and is no
-/// part of the state hash.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub(crate) struct MemberKeys(BTreeMap<MemberId, (Epoch, ChainSeq)>);
-
-impl MemberKeys {
-    /// Notes a member as he is after the entry at `at`.
-    ///
-    /// Caller: `Past::note`.
-    pub(crate) fn note(&mut self, at: ChainSeq, member: &Member) {
-        let known = self.0.get(&member.id).map(|(epoch, _)| *epoch);
-        if member.keys.is_some() && known != Some(member.key_epoch) {
-            self.0.insert(member.id, (member.key_epoch, at));
-        }
-    }
-}
-
 /// The keys of a team at one time.
 ///
 /// Implements planning/architecture.md section 5.6.
@@ -101,8 +84,6 @@ pub struct KeysNow<'a> {
     newest: Then<'a>,
     now: Stamp,
     groups: BTreeMap<GroupId, GroupKeyNow<'a>>,
-    /// Members with a device that was taken out after they got their newest keys.
-    lost_a_device: BTreeSet<MemberId>,
 }
 
 impl TeamState {
@@ -124,34 +105,8 @@ impl TeamState {
             state: self,
             now: now.max(newest.stamp()),
             groups: self.group_keys_now(now)?,
-            lost_a_device: self.lost_a_device(&newest)?,
             newest,
         })
-    }
-
-    /// The members whose newest keys somebody outside may have: a device was taken out, and the keys of the
-    /// member were on it.
-    fn lost_a_device(&self, newest: &Then<'_>) -> Result<BTreeSet<MemberId>, NotReadSoFar> {
-        let named = &self.past.member_keys.0;
-        for member in self.members().filter(|member| member.keys.is_some()) {
-            if named.get(&member.id).map(|(epoch, _)| *epoch) != Some(member.key_epoch) {
-                return Err(NotReadSoFar {
-                    asked: ChainSeq::MIN,
-                });
-            }
-        }
-        let mut lost = BTreeSet::new();
-        for loss in newest.taken_out_after(ChainSeq::MIN) {
-            match loss.by {
-                LostBy::Device { member, .. } => {
-                    if named.get(&member).is_some_and(|(_, at)| loss.at > *at) {
-                        lost.insert(member);
-                    }
-                }
-                LostBy::Member(_) | LostBy::InGroups(_) | LostBy::Below(_) => {}
-            }
-        }
-        Ok(lost)
     }
 }
 
@@ -184,16 +139,12 @@ impl<'a> KeysNow<'a> {
         if !self.newest.is_active(id, self.now) {
             return NewestKey::Nobody;
         }
-        match self
-            .state
-            .member(id)
-            .and_then(|member| member.keys.as_ref())
-        {
-            Some(_) if self.lost_a_device.contains(id) => NewestKey::Due,
-            Some(keys) => NewestKey::Good {
-                id: KeyId::of_sealing(keys.suite(), keys.kem_pub()),
+        match self.state.member_key_now(id) {
+            MemberKeyNow::Good { keys, .. } => NewestKey::Good {
+                id: KeyId::of_sealing(keys.columns().suite(), keys.columns().kem_pub()),
             },
-            None => NewestKey::NoneYet,
+            MemberKeyNow::Due(_) => NewestKey::Due,
+            MemberKeyNow::NobodyThere => NewestKey::NoneYet,
         }
     }
 

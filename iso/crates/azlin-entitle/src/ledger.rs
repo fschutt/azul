@@ -88,13 +88,27 @@ pub struct Source {
     pub kind: SourceKind,
 }
 
+/// What becomes of the days that an account has left when it gets new ones.
+///
+/// Example: an account has 360 days of 100 GB left and gets one month of 5 TB. If each day stayed a day, it would have 5 TB
+/// for 390 days at the price of 100 GB. So its 360 days count as what they are worth in the plan of 5 TB, for example 12.
+///
+/// Caller: `azlin_token::paid`, which knows the prices.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Rest {
+    /// Each day that is left stays a day. When the plan changes, only the operator may say so: [`LedgerError::RestNotWeighed`].
+    DayForDay,
+    /// The days that are left are worth this many days in the new plan. Without a change of the plan they stay as they are.
+    Worth(Days),
+}
+
 /// What happens to an account's plan or period (4.1's flows).
 ///
 /// Seam: first caller is S13-INT-3 (the payment modules, the webhooks, AzCtl's `account invite`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Event {
     /// Days were paid for: a blind period token redeemed on the account side, a voucher, a cash code, a store purchase.
-    /// The account takes the plan `tier` the days were bought in (drift row X-DELTA-W1S13A-13).
+    /// The account takes the plan `tier` the days were bought in.
     PeriodGranted {
         /// The account.
         account: AccountId,
@@ -102,6 +116,8 @@ pub enum Event {
         tier: TierId,
         /// How many days, 1 to [`Days::MAX`].
         days: Days,
+        /// What becomes of the days that the account has left.
+        rest: Rest,
         /// The once-only key and kind (not a reversal).
         source: Source,
     },
@@ -195,6 +211,12 @@ pub enum LedgerError {
     /// The source's kind does not fit the event (a refund granting days, a token reducing them).
     #[error("the source's kind does not fit the event")]
     WrongSourceKind,
+    /// Days that somebody paid for change the plan of an account that has days left, and the event does not say what
+    /// those are worth in the new plan.
+    #[error(
+        "the plan changes while days are left, and nobody said what they are worth in the new one"
+    )]
+    RestNotWeighed,
     /// A reduction names its own id as the grant it undoes.
     #[error("a reduction cannot undo itself")]
     BadChain,
@@ -352,7 +374,11 @@ fn decide<P: PlanBook + ?Sized>(
 ) -> Result<Decision, LedgerError> {
     match event {
         Event::PeriodGranted {
-            tier, days, source, ..
+            tier,
+            days,
+            rest,
+            source,
+            ..
         } => {
             if !source.kind.is_grant() {
                 return Err(LedgerError::WrongSourceKind);
@@ -380,8 +406,18 @@ fn decide<P: PlanBook + ?Sized>(
                     effect: Effect::Applied,
                 });
             }
-            let base = match state.period_until {
-                Some(end) if end > today => end,
+            let changes = state.tier.as_ref().is_some_and(|had| had != tier);
+            let base = match (state.period_until, rest) {
+                (Some(end), _) if end > today && !changes => end,
+                (Some(end), Rest::DayForDay) if end > today => {
+                    if source.kind != SourceKind::Operator {
+                        return Err(LedgerError::RestNotWeighed);
+                    }
+                    end
+                }
+                (Some(end), Rest::Worth(days)) if end > today => {
+                    today.plus(*days).ok_or(LedgerError::DayOverflow)?
+                }
                 _ => today,
             };
             let end = base.plus(Days::new(net)).ok_or(LedgerError::DayOverflow)?;

@@ -47,9 +47,6 @@ mod objects;
 mod packs;
 mod seal;
 
-#[cfg(test)]
-mod testkit;
-
 use std::{
     path::PathBuf,
     sync::{Arc, Mutex, MutexGuard, PoisonError},

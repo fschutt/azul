@@ -87,6 +87,22 @@ const CROSS_ALLOWED: &[(&str, &str, &str)] = &[
         "report_doc",
         "A11: as A10",
     ),
+    // the servers' databases, which lie beside `ctl`: each row goes before `rel`, `fleet` or `tele` can move
+    (
+        "iso/crates/azctl/src/ctl/approvers.rs",
+        "IMAGES_IN_USE",
+        "azctl::ctl::running: the servers in ctl, what each says in tele, the images in rel",
+    ),
+    (
+        "iso/crates/azinit/src/s3d/control.rs",
+        "poll_snapshot",
+        "the buckets that are held in ctl, then their rows in fleet",
+    ),
+    (
+        "iso/crates/azlin-proto/src/watcher.rs",
+        "read_tables_noting",
+        "the servers and the tokens made for them in ctl, the end of the one in use in tele",
+    ),
 ];
 
 /// The statements that put a table's name in at run time, `(file, item, why the guard and not the source covers it)`: a `{}` in a table position that no
