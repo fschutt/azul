@@ -474,15 +474,6 @@ impl Handed {
         }
     }
 
-    /// What the owner has to hear about the file of the list, when there is something.
-    fn about_file(&self) -> Option<String> {
-        match &self.in_file {
-            InFile::Yes | InFile::NotKept => None,
-            InFile::No(why) => Some(format!("the new list is not safe on the disk: {why}")),
-            InFile::InPlaceOfDamaged(why) => Some(why.clone()),
-        }
-    }
-
     /// What is not done, for the `error` of a command in JSON.
     fn error(&self) -> Option<String> {
         let others = self.not_yet_at();
@@ -539,6 +530,15 @@ impl ListChange {
         match self.in_file {
             InFile::Yes | InFile::InPlaceOfDamaged(_) | InFile::NotKept => self.handed_to.end(),
             InFile::No(_) => End::NotDone,
+        }
+    }
+
+    /// What the owner has to hear about the file of the list, when there is something.
+    fn about_file(&self) -> Option<String> {
+        match &self.in_file {
+            InFile::Yes | InFile::NotKept => None,
+            InFile::No(why) => Some(format!("the new list is not safe on the disk: {why}")),
+            InFile::InPlaceOfDamaged(why) => Some(why.clone()),
         }
     }
 
