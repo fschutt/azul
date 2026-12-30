@@ -15,7 +15,7 @@ struct Bench {
     store: Store,
     public: String,
     secret: SigningKeys,
-    proxy: String,
+    proxy: crate::records::ForServer,
 }
 
 /// A proxy with its key, and an owner with a control key. The proxy trusts nobody yet.
@@ -24,7 +24,7 @@ fn bench() -> Bench {
     let store = Store::new(dir.path().join("root"));
     commands::make_keys(&store, commands::Keys::Missing, &mut Vec::new()).unwrap();
     let (public, secret) = generate_control_key(&mut OsRng).unwrap();
-    let proxy = records::fingerprint(&store.bridge_public().unwrap());
+    let proxy = crate::serverlist::here(&store).unwrap();
     Bench { dir, store, public: public_text(&public), secret, proxy }
 }
 
@@ -122,7 +122,7 @@ fn a_record_that_fails_a_check_changes_nothing_takes_no_counter_and_does_not_sto
     let bench = trusting();
     make_site(&bench, "a.example.org");
     make_site(&bench, "b.example.org");
-    let other_proxy = Record { proxy: "ff".repeat(16), ..removal(&bench, 1, "a.example.org") };
+    let other_proxy = Record { proxy: crate::records::ForServer::alone("ff".repeat(16)), ..removal(&bench, 1, "a.example.org") };
     let future = Record { issued: NOW + MAX_SKEW_SECONDS + 1, ..removal(&bench, 1, "a.example.org") };
     let (_, stranger) = generate_control_key(&mut OsRng).unwrap();
     let forged = sign(&stranger, &removal(&bench, 1, "a.example.org"), NOW, &mut OsRng).unwrap();

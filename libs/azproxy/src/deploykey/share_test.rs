@@ -43,7 +43,7 @@ impl Two {
     /// The next list, given to `to`, for the servers `servers`.
     fn give(&self, change: &Change, servers: &[&Store], to: &[&Store], now: u64) {
         let held = [&self.bed.proxy, &self.b].iter().filter_map(|store| list::held(&store.site(HOST).unwrap(), NOW).unwrap()).max_by_key(|keys| keys.serial);
-        let ids: Vec<String> = servers.iter().map(|store| crate::control::proxy_fingerprint(store).unwrap()).collect();
+        let ids: Vec<crate::records::ForServer> = servers.iter().map(|store| crate::serverlist::here(store).unwrap()).collect();
         let keys = next(HOST, &ids, held.as_ref(), change, now).unwrap();
         let text = sign_list(&keys, &self.bed.owner, NOW, &mut OsRng).unwrap();
         for store in to {

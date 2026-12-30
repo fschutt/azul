@@ -20,12 +20,12 @@ use crate::{
 };
 
 const NOW: u64 = 1_800_000_000;
-const A: Origin = [0xa0; 16];
-const B: Origin = [0xb0; 16];
-const UPLOADS: &str = "\n[[run.mount]]\nguest = \"/data/uploads\"\npersist = \"uploads\"\nquota_mb = 10\n";
+pub(crate) const A: Origin = [0xa0; 16];
+pub(crate) const B: Origin = [0xb0; 16];
+pub(crate) const UPLOADS: &str = "\n[[run.mount]]\nguest = \"/data/uploads\"\npersist = \"uploads\"\nquota_mb = 10\n";
 const CACHE: &str = "\n[[run.mount]]\nguest = \"/data/cache\"\npersist = \"cache\"\nquota_mb = 10\npreview = \"empty\"\n";
 
-struct Bed {
+pub(crate) struct Bed {
     dir: TempDir,
     base: Base,
     owner: SigningKeys,
@@ -33,10 +33,12 @@ struct Bed {
 }
 
 /// A server with its keys that trusts the owner and is in network A.
-fn bed() -> Bed {
+pub(crate) fn bed() -> Bed {
     let dir = TempDir::new("azproxy-served");
     let base = Base::new(dir.path().join("state"));
     let _first = base.begin(&mut OsRng).unwrap();
+    // The server can run apps.
+    fs::write(base.root().join("azrun.sock"), "").unwrap();
     let (_, owner) = generate_control_key(&mut OsRng).unwrap();
     make_keys(&server_at(base.root()), Keys::Missing, &mut Vec::new()).unwrap();
     let _trusted = crate::control::trust(&server_at(base.root()), &public_text(&owner.verify_keys()), false).unwrap();
@@ -46,11 +48,15 @@ fn bed() -> Bed {
 }
 
 impl Bed {
-    fn goes_to(&self, network: Origin) -> Store {
+    pub(crate) fn goes_to(&self, network: Origin) -> Store {
         self.base.enter(Whose::Network(network), crate::store::rooms::PATIENCE, &|_| Ok(())).unwrap().store().clone()
     }
 
-    fn now(&self) -> Store {
+    fn goes_to_no_network(&self) {
+        let _room = self.base.enter(crate::store::rooms::no_network(&mut OsRng).unwrap(), crate::store::rooms::PATIENCE, &|_| Ok(())).unwrap();
+    }
+
+    pub(crate) fn now(&self) -> Store {
         server_at(self.base.root())
     }
 
@@ -60,24 +66,25 @@ impl Bed {
 
     /// The owner publishes `version` in the network of now. `more` are further lines of its `sdt.toml`.
     fn publishes(&self, version: u64, more: &str) {
-        let (bytes, _) = container_with(&self.keys, &authored(more), SITE, version, &[("index.html", b"hello")]);
+        let text = if more.contains("[run]") { authored(more).replace("kind = \"static\"", "kind = \"wasix\"") } else { authored(more) };
+        let (bytes, _) = container_with(&self.keys, &text, SITE, version, &[("index.html", b"hello")]);
         let path = self.dir.path().join(format!("push-{version}.sdt"));
         fs::write(&path, bytes).unwrap();
         crate::push::accept(&self.now().ensure_site(HOST).unwrap(), &Limits::default(), NOW, &path, crate::push::Put::AsSet).unwrap();
     }
 
-    fn publishes_app(&self, version: u64, mounts: &str) {
-        self.publishes(version, &format!("\n[run]\nruntime = {{ tool = \"php\", version = \"8.3.38\", sha256 = \"sha256-{}\" }}\ncommand = [\"php\"]\n{mounts}", "f2".repeat(32)));
+    pub(crate) fn publishes_app(&self, version: u64, mounts: &str) {
+        self.publishes(version, &format!("\n[run]\nruntime = {{ tool = \"php\", version = \"8.3.38\", sha256 = \"sha256-{}\" }}\ncommand = [\"php\", \"-S\", \"127.0.0.1:${{PORT}}\"]\n{mounts}", "f2".repeat(32)));
     }
 
     /// The version that visitors get and whether its copy is one of before; `None` when no copy answers.
-    fn shown(&self) -> Option<(u64, bool)> {
+    pub(crate) fn shown(&self) -> Option<(u64, bool)> {
         let copy = Served::look(&self.now()).unwrap().copy(HOST).unwrap()?;
         let version = live_of(copy.site()).map_or(0, |(version, _)| version);
         Some((version, matches!(copy, Copy::Before(_))))
     }
 
-    fn old(&self) -> OldSite {
+    pub(crate) fn old(&self) -> OldSite {
         Served::look(&self.now()).unwrap().before(HOST).unwrap().unwrap()
     }
 
@@ -93,7 +100,7 @@ impl Bed {
     fn lets_in(&self, people: &[&str], signed_out: u64) {
         let team = people.iter().map(|name| Member { id: (*name).to_string(), name: (*name).to_string(), email: format!("{name}@example.org"), groups: Vec::new() }).collect();
         let settings = Settings { mode: Mode::Team, team, ..Settings::default() };
-        let access = Access { signed_out, ..Access::first(HOST, vec![self.id()], settings, NOW, &mut OsRng).unwrap() };
+        let access = Access { signed_out, ..Access::first(HOST, vec![crate::serverlist::here(&self.now()).unwrap()], settings, NOW, &mut OsRng).unwrap() };
         let text = crate::visitor::access::sign(&access, &self.owner, NOW, &mut OsRng).unwrap();
         let _taken = access::accept(&self.now(), &text, access::From::Owner(&Limits::default()), NOW).unwrap();
     }
@@ -154,7 +161,7 @@ fn the_word_that_the_site_is_gone_from_the_network_ends_the_copy_of_before() {
     let bed = bed();
     bed.publishes(7, "");
     let b = bed.goes_to(B);
-    let site = NetworkSite { network: "main".to_string(), origin: B, host: HOST.to_string(), publisher: bed.keys.owner.publisher(), mode: crate::plan::Mode::Staged, closed: false, approval: None, start: None, gone: true, issued: NOW };
+    let site = NetworkSite { network: "main".to_string(), origin: B, list: 1, host: HOST.to_string(), publisher: bed.keys.owner.publisher(), mode: crate::plan::Mode::Staged, closed: false, approval: None, start: None, gone: true, issued: NOW };
     let folder = netsite::dir(&b);
     fs::create_dir_all(&folder).unwrap();
     fs::write(folder.join(format!("{HOST}.txt")), netsite::sign(&site, &bed.owner, NOW, &mut OsRng).unwrap()).unwrap();
@@ -162,6 +169,30 @@ fn the_word_that_the_site_is_gone_from_the_network_ends_the_copy_of_before() {
     // A text that nobody can read may say the same.
     fs::write(folder.join(format!("{HOST}.txt")), "damaged").unwrap();
     assert!(Served::look(&bed.now()).unwrap().copy(HOST).is_err());
+}
+
+/// The owner took the site out of network B, and then the server of A came into B with its copy. RED when the word from before ends this copy, which nobody took away.
+#[test]
+fn a_word_from_before_the_server_came_ends_no_copy() {
+    for (signed_under, shown) in [(4, Some((7, true))), (5, None), (6, None)] {
+        let bed = bed();
+        bed.publishes(7, "");
+        let own = crate::fixtures::member_of("a", &bed.now(), "203.0.113.1");
+        let mut list = crate::fixtures::no_servers("main");
+        (list.origin, list.serial, list.members) = (B, 5, vec![own]);
+        // A server that is in a network goes out of it first.
+        bed.goes_to_no_network();
+        let _in = crate::serverlist::accept(&bed.now(), &crate::fixtures::signed_list(&list, &bed.owner)).unwrap();
+        assert_eq!(crate::serverlist::entered_with(&bed.now()).unwrap(), 5);
+        let gone = NetworkSite { network: "main".to_string(), origin: B, list: signed_under, host: HOST.to_string(), publisher: bed.keys.owner.publisher(), mode: crate::plan::Mode::Staged, closed: false, approval: None, start: None, gone: true, issued: NOW };
+        // The text comes from another server, at any time after the entry.
+        let _said = netsite::apply(&bed.now(), &netsite::sign(&gone, &bed.owner, NOW, &mut OsRng).unwrap(), NOW).unwrap();
+        assert_eq!(bed.shown(), shown, "signed under list {signed_under}");
+        // A version that the owner pushed meanwhile is not taken away by the old word either.
+        bed.publishes(1, "");
+        let _line = netsite::settle(&bed.now(), &Limits::default(), HOST, NOW).unwrap();
+        assert_eq!(bed.shown(), Some((1, false)));
+    }
 }
 
 #[test]
@@ -214,7 +245,7 @@ fn the_signed_answer_says_which_server_takes_its_files_over() {
     let folder = netsite::dir(&b);
     fs::create_dir_all(&folder).unwrap();
     let says = |start: Option<Signed>| {
-        let site = NetworkSite { network: "main".to_string(), origin: B, host: HOST.to_string(), publisher: bed.keys.owner.publisher(), mode: crate::plan::Mode::Staged, closed: false, approval: None, start, gone: false, issued: NOW };
+        let site = NetworkSite { network: "main".to_string(), origin: B, list: 1, host: HOST.to_string(), publisher: bed.keys.owner.publisher(), mode: crate::plan::Mode::Staged, closed: false, approval: None, start, gone: false, issued: NOW };
         fs::write(folder.join(format!("{HOST}.txt")), netsite::sign(&site, &bed.owner, NOW, &mut OsRng).unwrap()).unwrap();
         waits(&b, HOST, &bed.old())
     };
@@ -230,12 +261,13 @@ fn the_signed_answer_says_which_server_takes_its_files_over() {
 /// The app needs a password that a person sets. RED when the new version takes over without it: it does not start, and the copy that worked never comes back.
 #[test]
 fn a_site_waits_for_the_secrets_that_only_a_person_can_give_it() {
-    let secrets = |names: &str| format!("\nsecrets = [{names}]\n");
+    let secrets = |names: [&str; 2]| format!("secrets = {names:?}\n\n[run.env]\n{}", names.map(|name| format!("{name} = \"${{secret:{name}}}\"\n")).concat());
     let sets = |store: &Store, name: &str| {
         fs::create_dir_all(store.secrets_dir().join(HOST)).unwrap();
         fs::write(store.secrets_dir().join(HOST).join(name), "a word of a person").unwrap();
     };
-    for (names, name) in [("\"APP_KEY\", \"DB_PASSWORD\"", "DB_PASSWORD"), ("\"APP_KEY\", \"SMTP_PASSWORD\"", "SMTP_PASSWORD")] {
+    for name in ["DB_PASSWORD", "SMTP_PASSWORD"] {
+        let names = ["APP_KEY", name];
         let bed = bed();
         bed.publishes_app(7, &secrets(names));
         sets(&bed.now(), name);
@@ -269,7 +301,7 @@ fn a_site_that_was_taken_away_before_its_first_version_does_not_bring_the_copy_o
     bed.publishes(7, "");
     let b = bed.goes_to(B);
     let says = |gone: bool, issued: u64| {
-        let site = NetworkSite { network: "main".to_string(), origin: B, host: HOST.to_string(), publisher: bed.keys.owner.publisher(), mode: crate::plan::Mode::Staged, closed: false, approval: None, start: None, gone, issued };
+        let site = NetworkSite { network: "main".to_string(), origin: B, list: 1, host: HOST.to_string(), publisher: bed.keys.owner.publisher(), mode: crate::plan::Mode::Staged, closed: false, approval: None, start: None, gone, issued };
         fs::create_dir_all(netsite::dir(&b)).unwrap();
         fs::write(netsite::dir(&b).join(format!("{HOST}.txt")), netsite::sign(&site, &bed.owner, NOW, &mut OsRng).unwrap()).unwrap();
         netsite::settle(&b, &Limits::default(), HOST, NOW).unwrap();

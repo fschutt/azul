@@ -345,13 +345,9 @@ fn the_end_of_a_server_does_not_wait_for_another_one_that_says_nothing() {
 fn alone(name: &str) {
     let dir = TempDir::new("alone");
     let said = dir.path().join("said.txt");
-    let (out, errors) = (
-        std::fs::File::create(&said).unwrap(),
-        std::fs::OpenOptions::new()
-            .append(true)
-            .open(&said)
-            .unwrap(),
-    );
+    // Both write at the end of the file, else the one writes over what the other said.
+    let end_of_it = || std::fs::OpenOptions::new().create(true).append(true).open(&said).unwrap();
+    let (out, errors) = (end_of_it(), end_of_it());
     let path = format!("{}::{name}", module_path!().split_once("::").unwrap().1);
     let mut program = std::process::Command::new(std::env::current_exe().unwrap());
     let mut child = program
@@ -490,7 +486,10 @@ fn counts_what_a_server_that_changes_its_network_leaves_behind() {
         list_of(to.0, &[&b, to.1], &[&b, to.1]);
         look_around(&[&a, &b, &c]);
         assert_eq!(b.hub().joined().unwrap().net.network(), to.0);
-        assert!(get(to.1, "/x").starts_with("HTTP/1.1 200"));
+        soon(SOON, "the other server hands its visitor to b", || {
+            look_around(&[&a, &b, &c]);
+            get(to.1, "/x").starts_with("HTTP/1.1 200")
+        });
     };
     let change = || {
         turn(("other", &c), ("main", &a));
@@ -711,7 +710,7 @@ fn a_server_that_may_not_have_a_closed_site_gets_no_file_of_it_for_the_right_dig
     let ids = |nodes: &[&Node]| {
         nodes
             .iter()
-            .map(|node| node.hub().own().to_string())
+            .map(|node| crate::serverlist::here(&node.store).unwrap())
             .collect::<Vec<_>>()
     };
     let users = serde_json::json!({ "mode": "users", "require": ["/members/*"], "users": { "table": "users", "id": "id", "login": "login", "hash": "hash", "kinds": ["bcrypt"] } });

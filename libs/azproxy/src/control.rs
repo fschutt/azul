@@ -29,7 +29,7 @@ use crate::{
     app_database::Holds,
     limits::Limits,
     plan::{Grant, Mode, Plan, Rollout},
-    records::{self, Body, Entry, PageState, PreviewGrant, Record, Refusal, MAX_SKEW_SECONDS},
+    records::{self, Body, Entry, ForServer, NotFor, PageState, PreviewGrant, Record, Refusal, MAX_SKEW_SECONDS},
     released::Database,
     site::AppOf,
     store::Store,
@@ -287,7 +287,7 @@ pub fn apply(store: &Store, bundle: &str, now: u64) -> Result<Report, Failure> {
 /// wrote, so that a record that was applied is accepted again.
 pub fn apply_with(store: &Store, bundle: &str, now: u64, record_days: u64) -> Result<Report, Failure> {
     let owner = read_trusted(store)?.ok_or_else(|| Failure::new(exit::REFUSED, "no-owner-control-key", "this proxy trusts no owner key yet: run azproxy trust with the public control key of the owner"))?;
-    let proxy = proxy_fingerprint(store)?;
+    let proxy = crate::serverlist::here(store)?;
     let entries = records::parse_bundle(bundle).map_err(|refusal| Failure::new(exit::REFUSED, refusal.code, refusal.text))?;
     perm::make_private_dir(&dir(store))?;
     let _counters = azlin_sdt::filelock::hold(&azlin_sdt::filelock::beside(&seen_file(store))).map_err(|error| Failure::new(exit::IO, "io", error.detail.clone()))?;
@@ -326,10 +326,12 @@ pub fn proxy_fingerprint(store: &Store) -> Result<String, Failure> {
 }
 
 /// One record: its checks, and what it does. Nothing is changed unless every check passes.
-fn one(store: &Store, owner: &VerifyKeys, proxy: &str, seen: &Seen, now: u64, record_days: u64, entry: &Entry) -> Result<(Record, String, bool), Refusal> {
+fn one(store: &Store, owner: &VerifyKeys, proxy: &ForServer, seen: &Seen, now: u64, record_days: u64, entry: &Entry) -> Result<(Record, String, bool), Refusal> {
     let record = records::open(owner, now, entry)?;
-    if record.proxy != proxy {
-        return Err(Refusal::new("record-proxy", "this record is made for another proxy"));
+    match records::not_for(std::slice::from_ref(&record.proxy), proxy) {
+        None => {}
+        Some(NotFor::OtherServers) => return Err(Refusal::new("record-proxy", "this record is made for another proxy")),
+        Some(NotFor::OtherNetwork) => return Err(Refusal::new("record-network", "this record is made for this proxy in another network than it is in now: give the order again")),
     }
     if record.issued > now.saturating_add(MAX_SKEW_SECONDS) {
         return Err(Refusal::new("record-future", format!("this record is dated {} seconds ahead of the clock of this proxy (the most is {MAX_SKEW_SECONDS})", record.issued - now)));

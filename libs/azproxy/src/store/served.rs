@@ -71,22 +71,31 @@ pub fn end_before(store: &Store, host: &str) -> Result<(), Failure> {
 }
 
 /// What is written down on this server about the files of the copy of before. For a server in a network the owner says it in the text of the site
-/// ([`crate::netsite::Start`]), and only [`Start::Brought`] is noted here.
+/// ([`crate::netsite::Start`]), and only how far the copy is ([`crate::takeover`]) is noted here.
 #[must_use]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Start {
     /// The owner of a server without a network wants the site to have them. They are not copied yet.
     FromBefore,
     Empty,
+    /// The files are being copied, and the app of the copy of before does not run.
+    Copying,
+    /// The copy failed, and the app of before runs again until the next try.
+    NotCopied,
     /// The uploads and the secrets that azproxy made for the app were copied.
     Brought,
 }
+
+/// All of them, for the reader of the note.
+static STARTS: [Start; 5] = [Start::FromBefore, Start::Empty, Start::Copying, Start::NotCopied, Start::Brought];
 
 impl Start {
     fn word(self) -> &'static str {
         match self {
             Start::FromBefore => "from-before",
             Start::Empty => "empty",
+            Start::Copying => "copying",
+            Start::NotCopied => "not-copied",
             Start::Brought => "brought",
         }
     }
@@ -107,7 +116,13 @@ pub fn start_of(store: &Store, host: &str) -> Result<Option<Start>, Failure> {
         return Ok(None);
     }
     let text = Store::read_text(&path)?;
-    [Start::FromBefore, Start::Empty, Start::Brought].into_iter().find(|start| start.word() == text.trim()).map(Some).ok_or_else(|| Failure::config("start-unread", format!("{} says neither from-before nor empty nor brought", path.display())))
+    STARTS.into_iter().find(|start| start.word() == text.trim()).map(Some).ok_or_else(|| Failure::config("start-unread", format!("{} says none of {}", path.display(), STARTS.map(Start::word).join(", "))))
+}
+
+/// How long ago the note about `host` was written; `None` without one, and for a clock that was set back since.
+#[must_use]
+pub fn since_noted(store: &Store, host: &str) -> Option<std::time::Duration> {
+    fs::metadata(start_file(store, host)).and_then(|meta| meta.modified()).ok()?.elapsed().ok()
 }
 
 /// Notes the answer of the owner, or that the files are here.
@@ -356,7 +371,7 @@ fn waits_for_files(now: &Store, host: &str, old: &OldSite) -> Result<Option<Wait
         (Some(netsite::Start::Empty), _) | (None, Some(Start::Empty)) => return Ok(None),
         // The ones of another server count, and they come from there.
         (Some(netsite::Start::FromBefore(server)), _) if server != crate::control::proxy_fingerprint(now)? => return Ok(None),
-        (Some(netsite::Start::FromBefore(_)), _) | (None, Some(Start::FromBefore | Start::Brought)) => Waits::ForTheUploads,
+        (Some(netsite::Start::FromBefore(_)), _) | (None, Some(Start::FromBefore | Start::Copying | Start::NotCopied | Start::Brought)) => Waits::ForTheUploads,
         (None, None) => Waits::ForTheAnswerAboutTheUploads,
     };
     Ok(old.has_something_to_take_over()?.then_some(wait))
@@ -473,6 +488,12 @@ impl OldSite {
     /// Example: the files of the shop were on eu2. The owner took eu2 out of the network, and moved eu1 out of it later. The shop runs on eu2 with its files; if eu1
     /// started it too, two shops would work on one database and send each mail twice.
     pub fn app(&self, name: &str) -> OldApp {
+        // What it wrote while its files are copied would be missing in the network of now.
+        match self.after.first().map(|now| start_of(now, &self.host)) {
+            Some(Ok(Some(Start::Copying))) => return OldApp::Stopped("its files are copied into the network of now".to_string()),
+            Some(Err(failure)) => return OldApp::Stopped(failure.message),
+            Some(Ok(Some(Start::FromBefore | Start::Empty | Start::NotCopied | Start::Brought) | None)) | None => {}
+        }
         let store = self.site.proxy();
         let own = match crate::control::proxy_fingerprint(&store) {
             Ok(own) => own,
@@ -498,4 +519,4 @@ impl OldSite {
 
 #[cfg(test)]
 #[path = "served_test.rs"]
-mod tests;
+pub(crate) mod tests;

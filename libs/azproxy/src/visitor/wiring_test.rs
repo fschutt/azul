@@ -78,7 +78,7 @@ impl Net {
 
     /// The signed settings that follow what `from` holds, for `servers`.
     fn signed(&self, from: Option<&Store>, servers: &[&Store], settings: &Value) -> String {
-        let ids: Vec<String> = servers.iter().map(|proxy| proxy_fingerprint(proxy).unwrap()).collect();
+        let ids: Vec<crate::records::ForServer> = servers.iter().map(|proxy| crate::serverlist::here(proxy).unwrap()).collect();
         let held = from.and_then(|proxy| access::held(&proxy.site(HOST).unwrap(), self.now()).unwrap());
         let next = super::owner::next(HOST, &ids, held.as_ref(), &super::owner::Change::Settings(settings.clone()), self.now(), &mut OsRng).unwrap();
         access::sign(&next, &self.keys, self.now(), &mut OsRng).unwrap().to_string()
@@ -832,7 +832,7 @@ pub(crate) mod owner_side {
         std::fs::remove_file(&record).unwrap();
         let report = change(&ssh, &home, &["a", "b"], &Change::SignOutAll, Trust::Own).unwrap();
         assert_eq!(words(&report.answers), [("a", "done"), ("b", "done"), (&id[..12], "not-known")]);
-        assert!(report.answers.end() == End::NotKnown && report.access.servers.contains(&id) && report.left.is_empty());
+        assert!(report.answers.end() == End::NotKnown && report.access.names(&id) && report.left.is_empty());
         // The owner took it out here: no command waits for it any more.
         std::fs::write(&record, text).unwrap();
         home.retire_record("c", NOW).unwrap();

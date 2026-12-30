@@ -504,8 +504,9 @@ fn a_publisher_that_is_not_a_key_is_refused_before_anything_is_written_and_no_pi
     let place = dir.path().join("place.txt");
     std::fs::write(&place, "azproxy-place 1\nfolder /srv\nobject a.sdt\nfollow latest\n").unwrap();
     let root = dir.path().join("lib");
+    assert_eq!(go(&env, &format!("keygen --root {}", root.display())).0, 0);
     assert_eq!(go(&env, &format!("connect {} --root {} --publisher abc", place.display(), root.display())).0, 64);
-    assert!(!root.exists());
+    assert!(!root.join("now").join("sites").exists());
     assert_eq!(go(&env, &format!("connect {} --root {} --no-pin --publisher {}", place.display(), root.display(), "ab".repeat(32))).0, 64);
     let (code, _, err) = go(&env, &format!("connect {} --root {} --no-pin --site pages.test", place.display(), root.display()));
     assert_eq!(code, 0, "{err}");
@@ -1171,7 +1172,7 @@ mod cert_acme {
 
 #[test]
 fn trust_and_apply_take_a_signed_removal_once_and_the_settings_reach_the_next_start() {
-    use crate::records::{bundle_text, fingerprint, generate_control_key, public_text, sign, Body, PageState, Record};
+    use crate::records::{bundle_text, generate_control_key, public_text, sign, Body, PageState, Record};
 
     let dir = TempDir::new("azproxy-cli");
     let env = env(&dir);
@@ -1179,7 +1180,7 @@ fn trust_and_apply_take_a_signed_removal_once_and_the_settings_reach_the_next_st
     let root_flag = format!("--root {}", root.display());
     assert_eq!(go(&env, &format!("keygen {root_flag}")).0, 0);
     let store = crate::fixtures::server_at(root.clone());
-    let proxy = fingerprint(&store.bridge_public().unwrap());
+    let proxy = crate::serverlist::here(&store).unwrap();
     let (public, secret) = generate_control_key(&mut OsRng).unwrap();
     let key_file = dir.path().join("owner-control.pub");
     std::fs::write(&key_file, public_text(&public)).unwrap();
@@ -1303,7 +1304,7 @@ fn signed_records_for_a_file_ask_nothing_send_nothing_and_name_the_proxy_by_its_
     assert!(out.contains("signed 1 record for web") && out.contains(&format!("azproxy apply {}", file.display())), "{out}");
     let entries = parse_bundle(&std::fs::read_to_string(&file).unwrap()).unwrap();
     let record = open(&public_from_text(&public).unwrap(), env.now, &entries[0]).unwrap();
-    assert_eq!(record.proxy, fingerprint(&[4; 32]));
+    assert_eq!(record.proxy, crate::records::ForServer::alone(fingerprint(&[4; 32])));
     assert_eq!(record.body, Body::Page { host: "a.example.org".to_string(), state: PageState::Removed });
     let (code, out, _) = go(&env, &format!("set poll-seconds=30 sites=4 --proxy web --out {}", file.display()));
     assert_eq!(code, 0, "{out}");
@@ -2105,10 +2106,10 @@ fn a_deploy_to_a_paused_site_does_not_say_that_everybody_sees_it() {
     let env = env(&dir);
     let (root, site) = local_proxy(&dir, &env);
     let _server = crate::fixtures::visited(&root);
-    assert_eq!(go(&env, &format!("deploy {} --root {}", site.display(), root.display())).0, 0);
-    let store = crate::fixtures::server_at(&root);
     let keys = Home::new(env.home.clone().unwrap()).control_keys(false).unwrap();
-    crate::fixtures::in_network("main", 1, &keys.keys, &[("a", &store)]);
+    crate::fixtures::in_network("main", 1, &keys.keys, &[("a", &crate::fixtures::server_at(&root))]);
+    let store = crate::fixtures::server_at(&root);
+    assert_eq!(go(&env, &format!("deploy {} --root {}", site.display(), root.display())).0, 0);
     let pause = crate::pause::Pause { network: "main".to_string(), origin: crate::fixtures::ORIGIN, host: "pages.test".to_string(), paused: true, issued: env.now };
     crate::pause::accept(&store, &crate::pause::sign(&pause, &keys.keys, env.now, &mut OsRng).unwrap(), env.now).unwrap();
     std::fs::write(site.join("index.html"), b"<h1>two</h1>").unwrap();
@@ -2612,7 +2613,7 @@ fn a_site_that_was_taken_from_the_network_is_not_brought_to_a_new_server() {
         home.save_network(&azlin_sdt::network::Network { name: network.to_string(), epoch: 1, members: vec!["fra1".to_string()] }).unwrap();
     }
     for (network, host, gone) in [("main", "gone.test", true), ("main", "both.test", true), ("other", "both.test", false), ("main", "here.test", false)] {
-        let text = NetworkSite { network: network.to_string(), origin: crate::fixtures::ORIGIN, host: host.to_string(), publisher: [3; 32], mode: crate::plan::Mode::Auto, closed: false, approval: None, start: None, gone, issued: 1_800_000_000 };
+        let text = NetworkSite { network: network.to_string(), origin: crate::fixtures::ORIGIN, list: 1, host: host.to_string(), publisher: [3; 32], mode: crate::plan::Mode::Auto, closed: false, approval: None, start: None, gone, issued: 1_800_000_000 };
         crate::netsite::note(&home, &text).unwrap();
     }
     let torn = home.dir().join("network-sites/main/torn.test.txt");

@@ -1284,8 +1284,13 @@ fn tell_site(job: &Job<'_>, target: &Target, standing: folders::Staging, servers
         Ok(Subject::File(file)) => file.sig.publisher,
         Ok(_) | Err(_) => return Spread::ByTheOwnerOnly,
     };
-    let origin = match crate::serverlist::origin_of(job.home, network) {
-        Ok(origin) => origin,
+    // An answer that was signed once goes on in each later text. A note that cannot be read may hold one.
+    let known = crate::serverlist::list_of(job.home, network).and_then(|list| {
+        let last = crate::netsite::last(job.home, network, &target.host).map_err(|failure| Failure { message: format!("{}. It may say whether the site takes over the files of the network before, so nothing is signed: when the file is taken away, a server that has such files asks again", failure.message), ..failure })?;
+        Ok((list, last.filter(|site| !site.gone).and_then(|site| site.start)))
+    });
+    let (list, start) = match known {
+        Ok(known) => known,
         Err(failure) => {
             // drop: a reader that went away ends no command that is under way
             let _ = writeln!(err, "azproxy: a server that was off does not hear of {}: {}", target.host, failure.message);
@@ -1294,14 +1299,14 @@ fn tell_site(job: &Job<'_>, target: &Target, standing: folders::Staging, servers
     };
     let site = crate::netsite::NetworkSite {
         network: network.to_string(),
-        origin,
+        origin: list.origin,
+        list: list.serial,
         host: target.host.clone(),
         publisher,
         mode: if standing == folders::Staging::Staged { crate::plan::Mode::Staged } else { crate::plan::Mode::Auto },
         closed: crate::visitor::known::asks_for_sign_in(job.home, &target.host),
         approval: crate::approval::remembered(job.home, &target.host),
-        // An answer that was signed once goes on in each later text.
-        start: crate::netsite::last(job.home, network, &target.host).ok().flatten().filter(|site| !site.gone).and_then(|site| site.start),
+        start,
         gone: false,
         issued: job.env.now,
     };
@@ -1375,8 +1380,8 @@ fn site_gone(env: &Env, home: &Home, parsed: &Parsed, host: &str, err: &mut dyn 
     let Ok(members) = home.network(network).map(|network| network.members) else { return };
     // the key is only for whoever reads the text: a damaged note is no reason to say nothing
     let before = crate::netsite::last(home, network, host).unwrap_or_default();
-    let origin = match crate::serverlist::origin_of(home, network) {
-        Ok(origin) => origin,
+    let list = match crate::serverlist::list_of(home, network) {
+        Ok(list) => list,
         Err(failure) => {
             // drop: a reader that went away ends no command that is under way
             let _ = writeln!(err, "azproxy: a server that was off does not hear that {host} is gone from {network}: {}", failure.message);
@@ -1385,7 +1390,8 @@ fn site_gone(env: &Env, home: &Home, parsed: &Parsed, host: &str, err: &mut dyn 
     };
     let gone = crate::netsite::NetworkSite {
         network: network.to_string(),
-        origin,
+        origin: list.origin,
+        list: list.serial,
         host: host.to_string(),
         publisher: before.map_or([0; 32], |site| site.publisher),
         mode: crate::plan::Mode::Auto,
@@ -2612,14 +2618,14 @@ fn leave_out_gone(home: &Home, listing: &mut sitelist::Listing, network: &str, n
 fn tell_listing(env: &Env, home: &Home, listing: &sitelist::Listing, network: &str, new: &str, own: Option<&[u8; 32]>, err: &mut dyn Write) -> Vec<String> {
     let mut known: Vec<String> = Vec::new();
     let Ok(members) = home.network(network).map(|network| network.members) else { return known };
-    let ours = match folders::of_network(home, network).and_then(|ours| Ok((ours, crate::serverlist::origin_of(home, network)?))) {
+    let ours = match folders::of_network(home, network).and_then(|ours| Ok((ours, crate::serverlist::list_of(home, network)?))) {
         Ok(ours) => ours,
         Err(failure) => {
             let _ = writeln!(err, "azproxy: {new} does not take the sites of {network} by itself: {}", failure.message);
             return known;
         }
     };
-    let (ours, origin) = ours;
+    let (ours, list) = ours;
     for site in listing.proxies.iter().filter(|proxy| proxy.proxy != new).filter_map(|proxy| proxy.sites.as_ref().ok()).flatten() {
         if site.live.is_none() || site.follows.is_some() || known.contains(&site.host) {
             continue;
@@ -2641,7 +2647,8 @@ fn tell_listing(env: &Env, home: &Home, listing: &sitelist::Listing, network: &s
         let Some(bound) = bound else { continue };
         let text = crate::netsite::NetworkSite {
             network: network.to_string(),
-            origin,
+            origin: list.origin,
+            list: list.serial,
             host: site.host.clone(),
             publisher,
             mode: match bound.staging {
@@ -3070,6 +3077,26 @@ struct Aim {
     valid_days: Option<u64>,
 }
 
+impl Aim {
+    /// The proxy and its network, as a record names them.
+    fn server(&self, home: &Home) -> Result<records::ForServer, Failure> {
+        match &self.root {
+            Some(store) => crate::serverlist::here(store),
+            None => server_of(home, &self.fingerprint),
+        }
+    }
+}
+
+#[cfg(feature = "install")]
+fn server_of(home: &Home, id: &str) -> Result<records::ForServer, Failure> {
+    crate::serverlist::for_servers(home, &[id.to_string()], &[]).map(|mut servers| servers.remove(0))
+}
+
+#[cfg(not(feature = "install"))]
+fn server_of(_home: &Home, _id: &str) -> Result<records::ForServer, Failure> {
+    Err(no_ssh())
+}
+
 /// The days of `--valid-days`, from 1 to 366.
 fn valid_days_of(command: &str, parsed: &Parsed) -> Result<Option<u64>, Failure> {
     let Some(text) = parsed.value("valid-days") else {
@@ -3306,7 +3333,7 @@ fn note_dated(_home: &Home, _host: &str, _dated: u64) {}
 fn send_records_to(held: &crate::keychain::HeldControl, out_file: Option<&str>, env: &Env, aim: &Aim, home: &Home, bodies: Vec<Body>, restart: bool, out: &mut dyn Write, err: &mut dyn Write) -> Result<Vec<String>, Failure> {
     let count = bodies.len();
     let dated = dated_for(home, &bodies, env.now);
-    let bundle = issue::issue_valid(&held.keys, &aim.fingerprint, &home.issued_file(&aim.fingerprint), bodies, dated, aim.valid_days, &mut azul_crypto::rng::OsRng)?;
+    let bundle = issue::issue_valid(&held.keys, &aim.server(home)?, &home.issued_file(&aim.fingerprint), bodies, dated, aim.valid_days, &mut azul_crypto::rng::OsRng)?;
     if let Some(days) = aim.valid_days {
         say(out, &format!("the records end {days} day{} from now: a proxy of this version applies them until then and refuses them after; a proxy of an older version refuses a record that has an end (record-malformed)\n", if days == 1 { "" } else { "s" }))?;
     }

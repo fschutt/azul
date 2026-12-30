@@ -8,7 +8,7 @@
 //! database) stays on its server. An app that misses such a secret here does not start here; the server that has it runs the app, and
 //! `azproxy status` says what to set.
 
-use std::{fs, io, time::UNIX_EPOCH};
+use std::{fs, io, path::Path, time::UNIX_EPOCH};
 
 use azdrive_cli::tools::{exit::Failure, perm};
 use azlin_sdt::{
@@ -104,7 +104,7 @@ fn elsewhere_file(store: &Store, app: &str, name: &str) -> std::path::PathBuf {
 pub fn note_elsewhere(store: &Store, app: &str, name: &str, server: Option<&str>) {
     let file = elsewhere_file(store, app, name);
     match server {
-        Some(server) if elsewhere(store, app, name).as_deref() != Some(server) => {
+        Some(server) if elsewhere(store, app, name).ok().flatten().as_deref() != Some(server) => {
             let dir = store.secrets_dir().join(".elsewhere");
             let _ = perm::make_private_dir(&store.secrets_dir()).and_then(|()| perm::make_private_dir(&dir)).and_then(|()| perm::make_private_dir(&dir.join(app))).and_then(|()| perm::write_file(&file, server.as_bytes(), 0o600, true));
         }
@@ -115,9 +115,21 @@ pub fn note_elsewhere(store: &Store, app: &str, name: &str, server: Option<&str>
 }
 
 /// The id of the server that has the secret, by the note of [`note_elsewhere`].
-#[must_use]
-pub fn elsewhere(store: &Store, app: &str, name: &str) -> Option<String> {
-    fs::read_to_string(elsewhere_file(store, app, name)).ok().map(|text| text.trim().to_string()).filter(|id| !id.is_empty())
+///
+/// # Errors
+///
+/// An IO failure (74) for a note that cannot be read. Without it a server would make a secret of its own that a person has set elsewhere.
+pub fn elsewhere(store: &Store, app: &str, name: &str) -> Result<Option<String>, Failure> {
+    text_in(&elsewhere_file(store, app, name))
+}
+
+/// The text of a file, `None` when it is not there or empty.
+fn text_in(file: &Path) -> Result<Option<String>, Failure> {
+    match perm::read_capped(file, MOST_VALUE as u64) {
+        Ok(bytes) => Ok(String::from_utf8(bytes).ok().map(|text| text.trim().to_string()).filter(|text| !text.is_empty())),
+        Err(failure) if failure.code == "file-missing" => Ok(None),
+        Err(failure) => Err(failure),
+    }
 }
 
 /// Notes that the value of `name` was made here (or by another server of the network).
@@ -128,9 +140,12 @@ pub fn mark_made(store: &Store, app: &str, name: &str, value: &str) {
 }
 
 /// Whether azproxy marked this value of `name` as made by itself.
-#[must_use]
-pub fn is_marked(store: &Store, app: &str, name: &str, value: &str) -> bool {
-    fs::read_to_string(mark(store, app, name)).is_ok_and(|text| text.trim() == mark_text(name, value))
+///
+/// # Errors
+///
+/// An IO failure (74) for a mark that cannot be read: nobody knows then whether a person set the secret.
+pub fn is_marked(store: &Store, app: &str, name: &str, value: &str) -> Result<bool, Failure> {
+    text_in(&mark(store, app, name)).map(|text| text.is_some_and(|text| text == mark_text(name, value)))
 }
 
 /// The secrets of `app` that azproxy made and that are still the ones it made.
@@ -149,21 +164,33 @@ pub fn made(store: &Store, app: &str) -> Result<Vec<Secret>, Failure> {
     let mut found = Vec::new();
     for entry in entries.take(MOST) {
         let Ok(name) = entry.map_err(|error| failed(&error))?.file_name().into_string() else { continue };
-        if text_of(store, app, &name)?.is_some() {
-            found.extend(Secret::read(store, app, &name).filter(|secret| secret.made > 0));
+        let Some(value) = text_of(store, app, &name)? else { continue };
+        if is_marked(store, app, &name, &value)? {
+            found.extend(Secret::read(store, app, &name));
         }
     }
     Ok(found)
 }
 
+/// Copies the secrets that azproxy made for `app` in the network before into the folder of the one of now, and says how many. One that is here already stays.
+///
+/// # Errors
+///
+/// As [`made`], and the failure of a file that cannot be written.
+pub fn bring(before: &Store, now: &Store, app: &str) -> Result<usize, Failure> {
+    let mut brought = 0;
+    for secret in made(before, app)? {
+        if text_of(now, app, &secret.name)?.is_none() {
+            secret.keep(now, app).map_err(|why| Failure::new(azdrive_cli::tools::exit::IO, "io", why))?;
+            brought += 1;
+        }
+    }
+    Ok(brought)
+}
+
 /// The text of a secret; `None` when it is not there or empty.
 fn text_of(store: &Store, app: &str, name: &str) -> Result<Option<String>, Failure> {
-    let file = folder(store, app).join(name);
-    match perm::read_capped(&file, MOST_VALUE as u64) {
-        Ok(bytes) => Ok(String::from_utf8(bytes).ok().map(|text| text.trim().to_string()).filter(|text| !text.is_empty())),
-        Err(failure) if failure.code == "file-missing" => Ok(None),
-        Err(failure) => Err(failure),
-    }
+    text_in(&folder(store, app).join(name))
 }
 
 /// Which of the secrets `names` of `app` are not here and come from a person alone: the password of a database, one that he set on another server, and one that
@@ -182,8 +209,11 @@ pub fn lacks(store: &Store, app: &str, names: &[String], before: &Store) -> Resu
         if is_from_the_relay || !name_ok(name) || text_of(store, app, name)?.is_some() {
             continue;
         }
-        let set_before = text_of(before, app, name)?.is_some_and(|value| !is_marked(before, app, name, &value));
-        if relay.names.contains(name) || crate::takeaway::is_database_password(name) || elsewhere(store, app, name).is_some() || set_before {
+        let set_before = match text_of(before, app, name)? {
+            Some(value) => !is_marked(before, app, name, &value)?,
+            None => false,
+        };
+        if relay.names.contains(name) || crate::takeaway::is_database_password(name) || elsewhere(store, app, name)?.is_some() || set_before {
             missing.push(name.clone());
         }
     }
@@ -202,7 +232,8 @@ impl Secret {
         if value.is_empty() {
             return None;
         }
-        let ours = is_marked(store, app, name, &value);
+        // One whose mark cannot be read counts as one that a person set, and is handed to nobody.
+        let ours = is_marked(store, app, name, &value).unwrap_or(false);
         let made = if ours { fs::metadata(&file).and_then(|meta| meta.modified()).ok().and_then(|at| at.duration_since(UNIX_EPOCH).ok()).map_or(0, |at| at.as_secs()) } else { 0 };
         Some(Secret { name: name.to_string(), value, made })
     }

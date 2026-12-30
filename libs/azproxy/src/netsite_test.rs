@@ -12,7 +12,7 @@ const NOW: u64 = 1_800_000_000;
 const HOST: &str = "site.example.org";
 
 fn text(keys: &Keyset, issued: u64) -> NetworkSite {
-    NetworkSite { network: "main".to_string(), origin: crate::fixtures::ORIGIN, host: HOST.to_string(), publisher: keys.owner.publisher(), mode: Mode::Staged, closed: false, approval: None, start: None, gone: false, issued }
+    NetworkSite { network: "main".to_string(), origin: crate::fixtures::ORIGIN, list: 1, host: HOST.to_string(), publisher: keys.owner.publisher(), mode: Mode::Staged, closed: false, approval: None, start: None, gone: false, issued }
 }
 
 /// A server that trusts the owner and is in the network `main`, without a site.
@@ -27,13 +27,13 @@ fn a_text_is_written_the_one_way_and_anything_else_is_refused() {
     let site = NetworkSite { closed: true, approval: Some(ApprovedBuild { publisher: [3; 32], root: [4; 32], later: true }), ..text(&keyset(), NOW) };
     let body = site.body();
     assert_eq!(NetworkSite::parse_body(&body).unwrap(), site);
-    for (from, to) in [("closed yes", "closed YES"), ("mode staged", "mode later"), ("state here", "state away"), ("issued 1", "issued 01"), ("network main", "network ma in"), ("site site.", "site ../"), (" later\n", " sometimes\n"), ("azproxy-network-site 1", "azproxy-network-site 2")] {
+    for (from, to) in [("closed yes", "closed YES"), ("list 1\n", "list 01\n"), ("list 1\n", ""), ("mode staged", "mode later"), ("state here", "state away"), ("issued 1", "issued 01"), ("network main", "network ma in"), ("site site.", "site ../"), (" later\n", " sometimes\n"), ("azproxy-network-site 1", "azproxy-network-site 2")] {
         let bad = body.replacen(from, to, 1);
         assert_ne!(bad, body, "{from}");
         assert!(NetworkSite::parse_body(&bad).is_err(), "{to}");
     }
     assert!(NetworkSite::parse_body(&format!("{body}more\n")).is_err());
-    assert!(site.says_the_same(&NetworkSite { issued: 5, ..site.clone() }) && !site.says_the_same(&NetworkSite { closed: false, ..site.clone() }));
+    assert!(site.says_the_same(&NetworkSite { issued: 5, list: 9, ..site.clone() }) && !site.says_the_same(&NetworkSite { closed: false, ..site.clone() }));
 }
 
 /// What the site begins with is a line only when the owner was asked, so every other text is written as before.

@@ -279,7 +279,7 @@ pub(crate) fn secrets_of(store: &Store, host: &str, names: &[String], relay: Opt
 
 /// Whether the proxy made this value itself: it has its mark, or the form of the ones that were made before there were marks.
 fn is_made(store: &Store, host: &str, name: &str, value: &str) -> bool {
-    crate::peers::secrets::is_marked(store, host, name, value) || (value.len() == 64 && value.bytes().all(|byte| byte.is_ascii_hexdigit()))
+    crate::peers::secrets::is_marked(store, host, name, value).unwrap_or(false) || (value.len() == 64 && value.bytes().all(|byte| byte.is_ascii_hexdigit()))
 }
 
 /// The names of the secrets of `site` that are in the mark of a program ([`given::Mark`]). The passwords that its relay gives it are no part of

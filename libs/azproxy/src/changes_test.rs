@@ -84,7 +84,7 @@ fn a_signed_record_is_noted_with_the_key_that_signed_it() {
     std::fs::write(&file, records::public_text(&public)).unwrap();
     assert_eq!(bench.go("", &format!("trust {} --root ROOT", file.display())).0, 0);
     assert_eq!(bench.go("", &format!("trust {} --root ROOT", file.display())).0, 0, "the same key again changes nothing");
-    let proxy = records::fingerprint(&bench.store.bridge_public().unwrap());
+    let proxy = crate::serverlist::here(&bench.store).unwrap();
     let signed = |seq: u64, body: Body| records::sign(&secret, &Record { proxy: proxy.clone(), seq, issued: NOW, until: None, body }, NOW, &mut OsRng).unwrap();
     let host = SITE.to_string();
     let bundle = records::bundle_text(&[

@@ -365,7 +365,7 @@ pub(super) fn on_network(node: &Node, network: &str, origin: Origin) {
     // A store of these tests is one folder for all of its networks: a text for the next one has to be a later one.
     let before = std::fs::read_to_string(netsite::dir(&node.store).join(format!("{HOST}.txt"))).ok();
     let issued = before.and_then(|text| text.lines().find_map(|line| line.strip_prefix("issued ")?.parse::<u64>().ok())).map_or(NOW, |issued| issued + 1);
-    let site = NetworkSite { network: network.to_string(), origin, host: HOST.to_string(), publisher: [3; 32], mode: Shows::Auto, closed: false, approval: None, start: None, gone: false, issued };
+    let site = NetworkSite { network: network.to_string(), origin, list: 1, host: HOST.to_string(), publisher: [3; 32], mode: Shows::Auto, closed: false, approval: None, start: None, gone: false, issued };
     let _taken = netsite::accept(&node.store, &netsite::sign(&site, owner(), NOW, &mut OsRng).unwrap(), NOW).unwrap();
 }
 
@@ -1435,7 +1435,7 @@ fn a_secret_of_which_nobody_knows_what_is_said_is_neither_made_nor_taken_away() 
     a.hub().settle_secrets();
     assert_eq!(a.hub().held_secrets(HOST), [made]);
     assert_eq!(a.hub().missing_secret(HOST, "MAIL_PASSWORD"), Missing::Wait);
-    assert!(super::secrets::elsewhere(&a.store, HOST, "MAIL_PASSWORD").is_none(), "nobody said that a person set it");
+    assert!(super::secrets::elsewhere(&a.store, HOST, "MAIL_PASSWORD").unwrap().is_none(), "nobody said that a person set it");
 }
 
 #[test]
@@ -1785,7 +1785,7 @@ fn only_the_server_that_takes_the_files_over_makes_a_secret() {
     start(&mut [&mut a, &mut b]);
     let says = |start: netsite::Start, issued: u64| {
         for node in [&a, &b] {
-            let site = NetworkSite { network: "main".to_string(), origin: node.hub().roster().list.as_ref().unwrap().origin, host: HOST.to_string(), publisher: [3; 32], mode: Shows::Auto, closed: false, approval: None, start: Some(start.clone()), gone: false, issued };
+            let site = NetworkSite { network: "main".to_string(), origin: node.hub().roster().list.as_ref().unwrap().origin, list: 1, host: HOST.to_string(), publisher: [3; 32], mode: Shows::Auto, closed: false, approval: None, start: Some(start.clone()), gone: false, issued };
             let _taken = netsite::accept(&node.store, &netsite::sign(&site, owner(), NOW, &mut OsRng).unwrap(), NOW).unwrap();
         }
     };

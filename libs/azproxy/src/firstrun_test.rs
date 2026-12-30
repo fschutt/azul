@@ -58,7 +58,7 @@ fn a_record_carries_the_longest_order_and_nothing_of_it_in_the_clear() {
     let host = format!("{}.example.org", "a.".repeat(118) + "a");
     let long = Wish { values: vec![("title".into(), "x".repeat(MOST_PLAIN - 120))], ..wish() };
     let order = seal(&store.bridge_public().unwrap(), &host, Do::Setup, [7; 16], &long, &mut OsRng).unwrap();
-    let record = Record { proxy: "0".repeat(32), seq: u64::MAX >> 12, issued: NOW, until: None, body: Body::Setup { host, order } };
+    let record = Record { proxy: crate::records::ForServer::alone("0".repeat(32)), seq: u64::MAX >> 12, issued: NOW, until: None, body: Body::Setup { host, order } };
     let line = record.to_line();
     assert!(line.len() <= records::MAX_RECORD_BYTES, "{}", line.len());
     assert!(!line.contains(PASSWORD));

@@ -26,7 +26,7 @@ struct Setup {
     sim: Arc<LinkSim>,
     secret: SigningKeys,
     public: String,
-    proxy: String,
+    proxy: crate::records::ForServer,
     limits: Limits,
     /// The bundle that is at the link.
     published: RefCell<Option<String>>,
@@ -37,7 +37,7 @@ fn setup(trusting: bool) -> Setup {
     let store = Store::new(dir.path().join("lib"));
     store.ensure().unwrap();
     perm::write_file(&store.bridge_key_file(), crate::fixtures::keyset().bridge.to_text().as_bytes(), 0o600, true).unwrap();
-    let proxy = control::proxy_fingerprint(&store).unwrap();
+    let proxy = crate::serverlist::here(&store).unwrap();
     let (public, secret) = generate_control_key(&mut OsRng).unwrap();
     let public = public_text(&public);
     if trusting {
@@ -64,7 +64,7 @@ impl Setup {
     fn publish(&self, bodies: Vec<Body>) {
         let new = issue(&self.secret, &self.proxy, &self.dir.path().join("issued.txt"), bodies, NOW, &mut OsRng).unwrap();
         let text = match self.published.borrow().as_deref() {
-            Some(before) => merge(before, &new, &self.proxy).unwrap().0,
+            Some(before) => merge(before, &new, &self.proxy.id).unwrap().0,
             None => new,
         };
         self.sim.put(ID, text.as_bytes());
@@ -402,7 +402,7 @@ fn an_order_is_not_used_up_in_a_folder_that_the_server_went_out_of() {
     let public = public_text(&public);
     control::trust(&store, &public, false).unwrap();
     set_link(&store, LINK).unwrap();
-    let proxy = control::proxy_fingerprint(&store).unwrap();
+    let proxy = crate::serverlist::here(&store).unwrap();
     let mut setup = Setup { dir, store, sim: LinkSim::new(), secret, public, proxy, limits: Limits::default(), published: RefCell::new(None) };
     setup.publish(vec![removal("a.example.org")]);
     base.enter(rooms::Whose::Network([1; 16]), rooms::PATIENCE, &|_| Ok(())).unwrap();

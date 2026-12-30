@@ -736,7 +736,12 @@ chmod 0700 "$TMP"
 chmod 0600 "$TMP/key"
 cat > "$TMP/settings" <<'@MARKER@'
 @SETTINGS@@MARKER@
-if ! $SUDO "$BIN" acme-check@CONFIG@ --root "$ROOT" --site "$SITE" --key-file "$TMP/key" --settings-file "$TMP/settings" > "$TMP/check" 2> "$TMP/why"; then echo "AZ-ERROR=$(head -c 400 "$TMP/why" | tr '\n' ' ')" >&2; exit 43; fi
+# The program follows the link to the folder of the network, so it runs as the user that can change this link, and reads files of its own.
+OWN=$($AS mktemp -d)
+trap '$AS rm -rf "$OWN"; rm -rf "$TMP"' EXIT
+az_put 0600 "$OWN/key" < "$TMP/key"
+az_put 0600 "$OWN/settings" < "$TMP/settings"
+if ! $AS "$BIN" acme-check@CONFIG@ --root "$ROOT" --site "$SITE" --key-file "$OWN/key" --settings-file "$OWN/settings" > "$TMP/check" 2> "$TMP/why"; then echo "AZ-ERROR=$(head -c 400 "$TMP/why" | tr '\n' ' ')" >&2; exit 43; fi
 cat "$TMP/check"
 if command -v ss > /dev/null 2>&1; then
   P80=$($SUDO ss -H -ltnp 'sport = :80' 2> /dev/null | head -n 1) || P80=''
@@ -817,6 +822,7 @@ if [ "$NEED" = 1 ]; then
   sleep 3
 fi
 OUT=$($AS "$BIN" status@CONFIG@ --root "$ROOT" --site "$SITE" 2> /dev/null) || OUT=''
+az_stays
 echo "AZ-ACME-CERT=$(printf '%s\n' "$OUT" | sed -n 's/^certificate  *//p' | head -n 1)"
 echo "AZ-ACME-NOTE=$(printf '%s\n' "$OUT" | sed -n 's/^cert note  *//p' | head -n 1)"
 echo "AZ-ACME-DONE=$(order)"

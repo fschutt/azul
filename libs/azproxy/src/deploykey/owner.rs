@@ -14,7 +14,7 @@ use super::{
     ticket::Do,
     Secret,
 };
-use crate::{control, limits::Limits, records::Refusal, store::Store};
+use crate::{limits::Limits, records::{ForServer, Refusal}, store::Store};
 
 /// What a new key is to be.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -108,12 +108,12 @@ fn refused(refusal: Refusal) -> Failure {
     Failure::new(exit::REFUSED, refusal.code, refusal.text)
 }
 
-/// The list that follows `held` (or the first one of `site`) with `change`, for the servers with the fingerprints `servers`.
+/// The list that follows `held` (or the first one of `site`) with `change`, for `servers`.
 ///
 /// # Errors
 ///
 /// A usage failure for a wish out of range; `deploy-name` for a name that is taken, `deploy-many` over the most keys, `deploy-no-key`.
-pub fn next(site: &str, servers: &[String], held: Option<&Keys>, change: &Change, now: u64) -> Result<Keys, Failure> {
+pub fn next(site: &str, servers: &[ForServer], held: Option<&Keys>, change: &Change, now: u64) -> Result<Keys, Failure> {
     let refuse = |code: &'static str, words: String| Failure::new(exit::REFUSED, code, words);
     let mut keys = held.cloned().unwrap_or_else(|| empty(site));
     match change {
@@ -249,10 +249,9 @@ pub fn change_here(proxy: &Store, site: &str, change: &Change, control_key: &Sig
     let folder = proxy.site(site)?;
     let held = list::held(&folder, now)?;
     let mut servers = held.as_ref().map(|held| held.servers.clone()).unwrap_or_default();
-    let own = control::proxy_fingerprint(proxy)?;
-    if !servers.contains(&own) {
-        servers.push(own);
-    }
+    let own = crate::serverlist::here(proxy)?;
+    servers.retain(|server| server.id != own.id);
+    servers.push(own);
     let held = base(site, held.as_slice(), &list::stopped_here(&folder).unwrap_or_default());
     let keys = next(site, &servers, held.as_ref(), change, now)?;
     let text = list::sign(&keys, control_key, now, rng).map_err(refused)?;
@@ -305,6 +304,7 @@ mod remote {
         deploykey::list::{self, Keys},
         home::Home,
         outcome::{self, Answer, Answers, Cause, End, Reason},
+        serverlist::for_servers,
         visitor::owner::{hand_one, id_of, run_command},
     };
 
@@ -425,10 +425,10 @@ mod remote {
     /// An IO failure (74), a note that cannot be read (78): then it stays. The failures of [`change`].
     pub fn gone(ssh: &dyn SshTransport, home: &Home, from: &[String], site: &str, now: u64, rng: &mut dyn Rng, err: &mut dyn Write) -> Result<End, Failure> {
         let Some(keys) = remembered(home, site, now)? else { return Ok(End::Done) };
-        if keys.servers.iter().all(|id| from.contains(id)) {
+        if keys.servers.iter().all(|server| from.contains(&server.id)) {
             return forget(home, site, now).map(|()| End::Done);
         }
-        let mut left: Vec<String> = home.names().into_iter().filter(|name| id_of(home, name).is_ok_and(|id| keys.servers.contains(&id) && !from.contains(&id))).collect();
+        let mut left: Vec<String> = home.names().into_iter().filter(|name| id_of(home, name).is_ok_and(|id| keys.names(&id) && !from.contains(&id))).collect();
         left.sort();
         if left.is_empty() {
             // Only servers that this computer does not know: its keys go on there.
@@ -493,7 +493,7 @@ mod remote {
     /// The servers of this computer that a list names and that are not among `asked`: the site is there too, whatever network was named.
     fn others(home: &Home, held: Option<&Keys>, asked: &[String]) -> Vec<String> {
         let Some(held) = held else { return Vec::new() };
-        let mut names: Vec<String> = home.names().into_iter().filter(|name| !asked.contains(name)).filter(|name| id_of(home, name).is_ok_and(|id| held.servers.contains(&id))).collect();
+        let mut names: Vec<String> = home.names().into_iter().filter(|name| !asked.contains(name)).filter(|name| id_of(home, name).is_ok_and(|id| held.names(&id))).collect();
         names.sort();
         names
     }
@@ -552,7 +552,7 @@ mod remote {
         let known: Vec<String> = asked.iter().filter_map(|(name, _)| id_of(home, name).ok()).collect();
         // Nor one that the owner took out of this computer: no list waits for it, and the next one does not name it.
         let gone = crate::visitor::known::removed(home)?;
-        let (removed, unknown) = held.iter().flat_map(|held| &held.servers).filter(|id| !known.contains(id)).cloned().partition(|id| gone.contains(id));
+        let (removed, unknown) = held.iter().flat_map(|held| &held.servers).map(|server| &server.id).filter(|id| !known.contains(id)).cloned().partition(|id| gone.contains(id));
         let names: Vec<String> = asked.iter().map(|(name, _)| name.clone()).collect();
         let mut said = asked.into_iter().map(|(_, holding)| outcome::of(holding));
         let servers = Answers::ask(&names, |_| said.next().unwrap_or_else(|| Answer::NotAsked(Reason::new(Cause::NotForIt, "it was not asked"))));
@@ -634,7 +634,8 @@ mod remote {
             Signs::Asked => change,
             Signs::ListAgain => &Change::Servers,
         };
-        let keys = next(site, &ids, read.held.as_ref(), next_change, now)?;
+        let servers = for_servers(home, &ids, read.held.as_ref().map(|held| held.servers.as_slice()).unwrap_or_default())?;
+        let keys = next(site, &servers, read.held.as_ref(), next_change, now)?;
         let text = list::sign(&keys, &home.control_keys(false)?.keys, now, rng).map_err(refused)?;
         // Before it goes out: a stop that reaches no server is still what the next change starts from.
         let path = note_file(home, site);

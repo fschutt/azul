@@ -21,6 +21,7 @@ use crate::{
     deploykey::{share as deploys, take},
     limits::Limits,
     netsite,
+    records::ForServer,
     released,
     serverlist::{LinkId, ServerList},
     store::{Store, SIGNED_FILE},
@@ -120,9 +121,9 @@ pub fn is_shared(proxy: &Store, list: &ServerList, host: &str) -> bool {
     }
 }
 
-fn settings(site: &Store, id: &str, now: u64) -> Settings {
+fn settings(site: &Store, server: &ForServer, now: u64) -> Settings {
     match access::held(site, now) {
-        Ok(Some(access)) if access.servers.iter().any(|server| server == id) => Settings::NameTheServer(Box::new(access)),
+        Ok(Some(access)) if access.servers.contains(server) => Settings::NameTheServer(Box::new(access)),
         Ok(Some(_)) | Err(_) => Settings::NameOthers,
         // The site had settings once: it is closed until they are back.
         Ok(None) if access::is_marked(site) => Settings::NameOthers,
@@ -142,7 +143,7 @@ impl<'a> Peer<'a> {
     #[must_use]
     pub fn may_have(&'a self, host: &'a str) -> MayHave<'a> {
         let Ok(site) = self.proxy.site(host) else { return MayHave::Nothing };
-        let access = match (word(self.proxy, self.list, host), settings(&site, &self.id, self.now)) {
+        let access = match (word(self.proxy, self.list, host), settings(&site, &ForServer::in_network(self.id.clone(), self.list.origin), self.now)) {
             (Word::Away | Word::Silent | Word::NotRead, _) => return MayHave::Nothing,
             // With `closed: true` and no settings: they are still to come, and only they say for whom the site is.
             (Word::On { .. }, Settings::NameOthers) | (Word::On { closed: true }, Settings::Open) => return MayHave::ThatItIsClosed,

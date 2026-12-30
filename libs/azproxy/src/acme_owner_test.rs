@@ -419,7 +419,7 @@ mod ssh_flow {
             assert!(script.contains("SITE=www.example.test\n"), "{step:?}");
         }
         let check = script(&plan, &Instance::default(), Step::Check, &mut SeqRng::new(&[0xab; 64])).unwrap();
-        assert!(check.contains("<<'AZPROXY_END_ABABABABABABABAB'\n-----BEGIN PRIVATE KEY-----") && check.contains("acme-check --root \"$ROOT\" --site \"$SITE\" --key-file \"$TMP/key\" --settings-file \"$TMP/settings\""), "{check}");
+        assert!(check.contains("<<'AZPROXY_END_ABABABABABABABAB'\n-----BEGIN PRIVATE KEY-----") && check.contains("$AS \"$BIN\" acme-check --root \"$ROOT\" --site \"$SITE\" --key-file \"$OWN/key\" --settings-file \"$OWN/settings\""), "{check}");
         assert!(!check.contains("acme-hold") && !check.contains("$ROOM/acme/"), "the check writes nothing");
         assert!(check.contains("AZ-ACME-PORT80=ours") && check.contains("sport = :80"));
     }

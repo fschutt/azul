@@ -699,10 +699,43 @@ fn a_server_goes_in_and_out_by_its_lists_and_works_in_a_new_folder_each_time() {
     let taken = accept(&store, &sign(list(1, &[&own, &other]), &owner));
     assert!(!matches!(taken, Ok(Taken::New { .. })), "{taken:?}");
     assert_eq!(joined(&now(&store)).unwrap(), Joined::NoNetwork);
-    let _in = accept(&store, &sign(list(3, &[&own, &other]), &owner)).unwrap();
+    // The list names the key of its links as removed for ever, so it comes back with a new one, as with `azproxy network add`.
+    let removed = own;
+    now(&store).new_link_key().unwrap();
+    let own = member_of("a", &now(&store), "203.0.113.1");
+    let _in = accept(&store, &sign(List { removed: vec![Removed { id: removed.link, serial: 2 }], ..list(3, &[&own, &other]) }, &owner)).unwrap();
     assert_eq!(mine(&now(&store)).unwrap().unwrap().serial, 3);
     let rooms: std::collections::BTreeSet<_> = [&store, &first, &now(&store)].into_iter().map(|store| store.room_root().to_path_buf()).collect();
     assert_eq!(rooms.len(), 3);
+    assert_eq!((entered_with(&first).unwrap(), entered_with(&store).unwrap(), entered_with(&now(&store)).unwrap()), (1, 0, 3));
+    fs::write(now(&store).room_root().join(ENTERED), "three").unwrap();
+    assert_eq!(entered_with(&now(&store)).unwrap_err().code, "entered-unread");
+}
+
+/// A person signed an order for the server, and somebody held it back until the server was in another network. RED when the order is followed there.
+#[test]
+fn an_order_for_a_server_in_one_network_does_nothing_in_another() {
+    use crate::{control::apply, records::{bundle_text, sign as sign_record, Body, Record}};
+    let dir = TempDir::new("azproxy-list");
+    let (public, owner) = generate_control_key(&mut OsRng).unwrap();
+    let store = with_folders(&dir, &public);
+    let alone = here(&store).unwrap();
+    assert_eq!(alone.network, None);
+    let own = member_of("a", &store, "203.0.113.1");
+    let _in = accept(&store, &sign(list(1, &[&own]), &owner)).unwrap();
+    let now = now(&store);
+    let inside = here(&now).unwrap();
+    assert_eq!((inside.id.clone(), inside.network), (alone.id.clone(), Some(mine(&now).unwrap().unwrap().origin)));
+    let elsewhere = ForServer::in_network(alone.id.clone(), [0x77; 16]);
+    for (seq, server, code) in [(1, alone, Some("record-network")), (2, elsewhere, Some("record-network")), (3, ForServer { id: "0".repeat(32), ..inside.clone() }, Some("record-proxy")), (4, inside, None)] {
+        let record = Record { proxy: server, seq, issued: NOW, until: None, body: Body::Proxy { limits: vec![("sites".to_string(), 4)] } };
+        assert_eq!(Record::from_line(&record.to_line()).unwrap(), record);
+        let report = apply(&now, &bundle_text(&[sign_record(&owner, &record, NOW, &mut OsRng).unwrap()]), NOW).unwrap();
+        match code {
+            Some(code) => assert!(report.applied == 0 && report.lines[0].contains(code), "{:?}", report.lines),
+            None => assert_eq!(report.applied, 1, "{:?}", report.lines),
+        }
+    }
 }
 
 #[test]

@@ -4,12 +4,12 @@
 //!
 //! ```text
 //! azproxy-access 1
-//! {"v":1,"site":"shop.example.org","servers":["32 HEX"],"serial":4,"issued":1800000000,"signed_out":0,"settings":{...},"subject_key":"HEX","keys":[...]}
+//! {"v":1,"site":"shop.example.org","servers":["32 HEX@32 HEX"],"serial":4,"issued":1800000000,"signed_out":0,"settings":{...},"subject_key":"HEX","keys":[...]}
 //! sig HEX
 //! ```
 //!
-//! `servers` are the fingerprints of the servers that the file is for. A server hands it to no other one, whatever networks they share, and
-//! takes none that does not name it.
+//! `servers` are the servers that the file is for, each with the network in which it is one ([`ForServer`]). A server hands it to no other one,
+//! whatever networks they share, and takes none that does not name it in the network where it is now.
 //!
 //! Which of two files is the newer one is decided by the serial, then by the time it was signed, then by its hash: two changes that were made
 //! at the same moment end on every server with the same one.
@@ -46,7 +46,7 @@ use zeroize::{Zeroize, Zeroizing};
 use crate::{
     control,
     limits::Limits,
-    records::{Refusal, FINGERPRINT_DIGITS, MAX_SIGNATURE_HEX, MAX_SKEW_SECONDS},
+    records::{not_for, ForServer, NotFor, Refusal, FINGERPRINT_DIGITS, MAX_SIGNATURE_HEX, MAX_SKEW_SECONDS},
     service_state::{ServiceState, Word},
     store::Store,
 };
@@ -548,8 +548,8 @@ fn fresh(rng: &mut dyn Rng) -> Result<Zeroizing<[u8; 32]>, Refusal> {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Access {
     pub site: String,
-    /// The fingerprints ([`crate::records::fingerprint`]) of the servers that the file is for.
-    pub servers: Vec<String>,
+    /// The servers that the file is for.
+    pub servers: Vec<ForServer>,
     /// For new settings the time they were made, or one more than the serial before when that is higher: settings that a server holds which did
     /// not answer are older, however often they were changed. A change that leaves the settings as they are (a new key, a new server, a sign-out)
     /// has one more than the file it was made from, so that it never puts old settings over newer ones that a silent server holds.
@@ -571,7 +571,7 @@ impl Access {
     /// # Errors
     ///
     /// `entropy` when the random source does not answer.
-    pub fn first(site: &str, servers: Vec<String>, settings: Settings, now: u64, rng: &mut dyn Rng) -> Result<Access, Refusal> {
+    pub fn first(site: &str, servers: Vec<ForServer>, settings: Settings, now: u64, rng: &mut dyn Rng) -> Result<Access, Refusal> {
         Ok(Access { site: site.to_string(), servers, serial: now, issued: now, signed_out: 0, settings, subject_key: fresh(rng)?, keys: vec![SiteKey { from: 0, secret: fresh(rng)? }] })
     }
 
@@ -580,6 +580,12 @@ impl Access {
     pub fn family(&self) -> String {
         let text = [b"azproxy-access-family 1\0".as_slice(), self.subject_key.as_slice()].concat();
         azlin_sdt::text::hex(&azul_crypto::hash::blake3_256(&Zeroizing::new(text))[..8])
+    }
+
+    /// Whether the server with this fingerprint is one of those that the file is for, whatever network it was in.
+    #[must_use]
+    pub fn names(&self, id: &str) -> bool {
+        self.servers.iter().any(|server| server.id == id)
     }
 
     /// The next one, with other settings. The keys stay.
@@ -595,7 +601,7 @@ impl Access {
 
     /// The next one, for other servers. The settings and the keys stay.
     #[must_use]
-    pub fn for_servers(&self, servers: Vec<String>, now: u64) -> Access {
+    pub fn for_servers(&self, servers: Vec<ForServer>, now: u64) -> Access {
         Access { servers, ..self.following(now) }
     }
 
@@ -654,7 +660,7 @@ impl Access {
     #[must_use]
     pub fn body(&self) -> Zeroizing<String> {
         let mut line = json!({
-            "v": 1, "site": self.site, "servers": self.servers, "serial": self.serial, "issued": self.issued, "signed_out": self.signed_out,
+            "v": 1, "site": self.site, "servers": self.servers.iter().map(ToString::to_string).collect::<Vec<_>>(), "serial": self.serial, "issued": self.issued, "signed_out": self.signed_out,
             "settings": self.settings.to_json(true),
             "subject_key": hex(&*self.subject_key),
             "keys": self.keys.iter().map(|key| json!({"from": key.from, "secret": hex(&*key.secret)})).collect::<Vec<_>>(),
@@ -681,10 +687,8 @@ impl Access {
         if !crate::store::valid_site_name(&site) {
             return Err(malformed(format!("{site:?} is no host name")));
         }
-        let servers = all.texts("servers", MAX_SERVERS, FINGERPRINT_DIGITS)?;
-        if servers.is_empty() || servers.iter().any(|id| id.len() != FINGERPRINT_DIGITS || !id.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))) {
-            return Err(malformed("the access file names no server that it is for"));
-        }
+        let words = all.texts("servers", MAX_SERVERS, 2 * FINGERPRINT_DIGITS + 1)?;
+        let servers = words.iter().map(|word| ForServer::of_word(word)).collect::<Option<Vec<_>>>().filter(|servers| !servers.is_empty()).ok_or_else(|| malformed("the access file names no server that it is for"))?;
         let number = |name: &str| all.number(name, 0, u64::from(u32::MAX) * 1_000)?.ok_or_else(|| malformed(format!("the access file has no {name}")));
         let list = all.get("keys").and_then(Value::as_array).filter(|list| (1..=MAX_KEYS).contains(&list.len())).ok_or_else(|| malformed(format!("the access file has 1 to {MAX_KEYS} keys")))?;
         let mut keys: Vec<SiteKey> = Vec::with_capacity(list.len());
@@ -853,8 +857,10 @@ pub fn accept(proxy: &Store, text: &str, from: From<'_>, now: u64) -> Result<Tak
     let refuse = |code: &'static str, words: String| Failure::new(exit::REFUSED, code, words);
     let owner = owner_of(proxy)?;
     let access = open(&owner, text, now).map_err(|refusal| refuse(refusal.code, refusal.text))?;
-    if !access.servers.contains(&control::proxy_fingerprint(proxy)?) {
-        return Err(refuse("access-not-here", format!("the access settings of {} are for other servers", access.site)));
+    match not_for(&access.servers, &crate::serverlist::here(proxy)?) {
+        None => {}
+        Some(NotFor::OtherServers) => return Err(refuse("access-not-here", format!("the access settings of {} are for other servers", access.site))),
+        Some(NotFor::OtherNetwork) => return Err(refuse("access-network", format!("the access settings of {} are for this server in another network than it is in now: azproxy access set --site {} makes the ones for this network", access.site, access.site))),
     }
     let site = match from {
         _ if proxy.site_names().contains(&access.site) => proxy.site(&access.site)?,

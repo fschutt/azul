@@ -517,7 +517,7 @@ fn a_list_that_is_damaged_closes_the_previews_and_the_door() {
     assert!(bed.upload(&secret, Do::Live, 3, CLOSED).is_err());
     assert_eq!(bed.live(), 1);
     // The owner sends a new one, and all of it is back.
-    let own = crate::control::proxy_fingerprint(&bed.proxy).unwrap();
+    let own = crate::serverlist::here(&bed.proxy).unwrap();
     let held = list::Keys::parse_body(list::unsigned(&good)).unwrap();
     let again = next(HOST, &[own], Some(&held), &Change::Servers, NOW + 1).unwrap();
     accept(&bed.proxy, &sign(&again, &bed.owner, NOW, &mut azul_crypto::rng::OsRng).unwrap(), NOW).unwrap();

@@ -204,6 +204,8 @@ pub mod strict;
 #[cfg(feature = "server")]
 pub mod sync;
 pub mod takeaway;
+#[cfg(feature = "server")]
+pub mod takeover;
 pub mod tickets;
 pub mod tls;
 pub mod traffic;

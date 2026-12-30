@@ -135,7 +135,8 @@ mod remote_pages {
             let result = (|| -> Result<(), Failure> {
                 let record = home.record(name)?;
                 let fingerprint = records::fingerprint(&record.bridge_public);
-                let bundle = issue::issue(&held.keys, &fingerprint, &home.issued_file(&fingerprint), bodies.to_vec(), now, rng)?;
+                let server = crate::serverlist::for_servers(home, std::slice::from_ref(&fingerprint), &[])?.remove(0);
+                let bundle = issue::issue(&held.keys, &server, &home.issued_file(&fingerprint), bodies.to_vec(), now, rng)?;
                 issue::deliver(ssh, home, name, &bundle, false, rng, &mut out, &mut err).map(|_| ())
             })();
             proxies.push(report_of(name, result, &out));

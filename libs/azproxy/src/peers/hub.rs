@@ -1236,7 +1236,8 @@ impl Hub {
         let partners = self.partners(name);
         for secret in self.secret_names(name) {
             let set_there = partners.iter().find(|peer| Hub::told_of(peer, name, &secret) == Some(None));
-            let before = secrets::elsewhere(&self.store, name, &secret);
+            // A note that cannot be read stays: it is no word that nobody has the secret.
+            let Ok(before) = secrets::elsewhere(&self.store, name, &secret) else { continue };
             // Nothing was heard of that server since this one started, or it says something of the secret that this version cannot read.
             let stands = before.as_ref().is_some_and(|id| partners.iter().any(|peer| peer.id == *id && peer.report().is_none_or(|report| report.site(name).is_some_and(|site| site.is_unclear(&secret)))));
             let set_here = Secret::read(&self.store, name, &secret).is_some_and(|own| own.made == 0);
@@ -1275,8 +1276,11 @@ impl Hub {
 
     fn look_for_secret(&self, partners: &[Arc<Peer>], name: &str, secret: &str) -> Missing {
         self.note_secrets(name);
-        if let Some(id) = secrets::elsewhere(&self.store, name, secret) {
-            return Missing::Set(partners.iter().find(|peer| peer.id == id).map_or(id, |peer| peer.name.clone()));
+        match secrets::elsewhere(&self.store, name, secret) {
+            Ok(None) => {}
+            Ok(Some(id)) => return Missing::Set(partners.iter().find(|peer| peer.id == id).map_or(id, |peer| peer.name.clone())),
+            // It may say that a person set the secret on another server.
+            Err(_) => return Missing::Wait,
         }
         let since = *lock(&self.waits).entry(name.to_string()).or_insert_with(Instant::now);
         let late = since.elapsed() >= Duration::from_secs(SECRET_SECONDS);
@@ -1501,7 +1505,7 @@ impl Hub {
                 continue;
             }
             for secret in self.secret_names(&site.host) {
-                let Some(id) = secrets::elsewhere(&self.store, &site.host, &secret) else { continue };
+                let Ok(Some(id)) = secrets::elsewhere(&self.store, &site.host, &secret) else { continue };
                 if let Some(peer) = self.partners(&site.host).into_iter().find(|peer| peer.id == id) {
                     found.push(format!("{}: the secret {secret} was set on {} and is not here, so the app runs there: azproxy set --site {} --secret {secret} --network {}", site.host, peer.name, site.host, peer.network));
                 }

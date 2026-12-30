@@ -40,6 +40,7 @@ use azul_crypto::rng::OsRng;
 use crate::{
     control,
     position::Position,
+    records::ForServer,
     store::{rooms, Store},
 };
 
@@ -288,6 +289,21 @@ pub fn mine(store: &Store) -> Result<Option<ServerList>, Failure> {
     }
 }
 
+/// This server and the network that it is in: what a text that is signed for one server has to name.
+///
+/// # Errors
+///
+/// As [`mine`], and the failure of the key of this server.
+pub fn here(store: &Store) -> Result<ForServer, Failure> {
+    let network = match store.room_name().map(|name| name.whose()) {
+        Some(rooms::Whose::Network(origin)) => Some(origin),
+        Some(rooms::Whose::NoNetwork(_)) => None,
+        // The one folder of a test has only its list.
+        None => mine(store)?.map(|list| list.origin),
+    };
+    Ok(ForServer { id: control::proxy_fingerprint(store)?, network })
+}
+
 /// The check before a signed text of `network`, founded as `origin`, is taken: the list that the server holds has to name it. Example: the word about a pause in
 /// `shop` is refused with `code` by a server that was taken out of `shop`, and by one that is in a `shop` that was founded again since.
 ///
@@ -383,6 +399,25 @@ pub fn accept(store: &Store, text: &str) -> Result<Taken, Failure> {
     }
 }
 
+/// The file with the serial of the list with which the server came into the network, in the folder of the network.
+static ENTERED: &str = "entered-with";
+
+/// The serial of the list with which the server came into the network whose folder `store` is. What the owner signed under an earlier list was signed when the server
+/// was not in the network yet. 0 for a folder without a network, and for the one folder of a test.
+///
+/// # Errors
+///
+/// An IO failure (74), and a config failure (78) for a file that says no number.
+pub fn entered_with(store: &Store) -> Result<u64, Failure> {
+    let path = store.room_root().join(ENTERED);
+    match fs::symlink_metadata(&path) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(0),
+        Err(error) => return Err(Failure::io(&path.display().to_string(), &error)),
+        Ok(_) => {}
+    }
+    Store::read_text(&path)?.trim().parse().map_err(|_| Failure::config("entered-unread", format!("{} says no number of a list", path.display())))
+}
+
 /// The lock under which a server comes into a network or goes out of one.
 fn one_at_a_time(store: &Store, patience: Duration) -> Result<fs::File, Failure> {
     let path = azlin_sdt::filelock::beside(&store.base_root().join("network"));
@@ -403,6 +438,9 @@ fn join(store: &Store, network: &str, origin: Origin, text: &str, own: &LinkId) 
         }
         let result = offer(new, network, text, own)?;
         let is_out = matches!(result, Taken::Out { .. });
+        if let Taken::New { serial, .. } | Taken::Same { serial, .. } | Taken::InPlaceOfDamaged { serial, .. } = &result {
+            perm::write_file(&new.room_root().join(ENTERED), format!("{serial}\n").as_bytes(), 0o600, true)?;
+        }
         *taken.borrow_mut() = Some(result);
         if is_out { Err(Failure::new(exit::REFUSED, "list-left", format!("the newest list of {network} {NOT_NAMED}"))) } else { Ok(()) }
     });
@@ -485,7 +523,7 @@ pub(crate) fn leave_when_out(store: &Store, network: &str) -> Result<Stays, Fail
 #[cfg(feature = "install")]
 pub mod owner;
 #[cfg(feature = "install")]
-pub use owner::{build, origin_of, catch_up, is_behind, is_leaving, is_settled, last_change, members, publish_change, tell_again, forget, who_waits, publish_now, publish_quietly, renew, saved, undelivered, will_leave, will_leave_no_more, About, CaughtUp, Change, Found, Hears, Leavers, Newest, Published, Renewed, Saved, TakenOver, Turn};
+pub use owner::{build, for_servers, list_of, origin_of, catch_up, is_behind, is_leaving, is_settled, last_change, members, publish_change, tell_again, forget, who_waits, publish_now, publish_quietly, renew, saved, undelivered, will_leave, will_leave_no_more, About, CaughtUp, Change, Found, Hears, Leavers, Newest, Published, Renewed, Saved, TakenOver, Turn};
 
 #[cfg(test)]
 #[path = "serverlist_test.rs"]

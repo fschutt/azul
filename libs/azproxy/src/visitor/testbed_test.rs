@@ -316,7 +316,7 @@ impl Bed {
     pub fn signed_twice(&self, change: &owner::Change) -> (String, String) {
         let now = self.now();
         let held = access::held(&self.nodes[0].store, now).unwrap();
-        let next = owner::next(HOST, &self.ids(), held.as_ref(), change, now, &mut OsRng).unwrap();
+        let next = owner::next(HOST, &self.ids().into_iter().map(crate::records::ForServer::alone).collect::<Vec<_>>(), held.as_ref(), change, now, &mut OsRng).unwrap();
         let sign = || access::sign(&next, &self.keys, now, &mut OsRng).unwrap().to_string();
         (sign(), sign())
     }

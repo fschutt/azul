@@ -27,6 +27,7 @@ use crate::{
     fleet::Holding,
     home::{proxy_failure, Home},
     mesh::Resolve,
+    records::ForServer,
 };
 
 /// Below this many the owner hears how many servers can still be taken out of a network: the list names every one of them for ever.
@@ -132,17 +133,52 @@ pub fn saved(home: &Home, network: &str) -> Result<Saved, Failure> {
     })
 }
 
-/// The id of the network `network`, for a text that this computer signs for it. The servers take no text for a network that they are not in, and only the list says
-/// which one of that name is meant.
+/// The list of the network `network`, for a text that this computer signs for it: the servers take no text for a network that they are not in, and only the list
+/// says which one of that name is meant ([`ServerList::origin`]).
 ///
 /// # Errors
 ///
 /// (78, `no-list`) without a list that can be read, with the command that brings one; the failure of a file that cannot be read.
-pub fn origin_of(home: &Home, network: &str) -> Result<Origin, Failure> {
+pub fn list_of(home: &Home, network: &str) -> Result<ServerList, Failure> {
     match saved(home, network)? {
-        Saved::List(list) => Ok(list.origin),
+        Saved::List(list) => Ok(list),
         Saved::Nothing | Saved::Damaged(_) => Err(Failure::config("no-list", format!("this computer has no server list of the network {network} that it can read, so it signs nothing for it. Next: azproxy network move SERVER {network}, with a server that is in it"))),
     }
+}
+
+/// The id of the network `network`.
+///
+/// # Errors
+///
+/// As [`list_of`].
+pub fn origin_of(home: &Home, network: &str) -> Result<Origin, Failure> {
+    list_of(home, network).map(|list| list.origin)
+}
+
+/// The servers with the fingerprints `ids` as a signed text names them: each with the network whose list, signed by this computer, names it. One that no list names
+/// and that this computer knows is in no network; one that it does not know keeps what `before`, the text that is replaced, says.
+///
+/// # Errors
+///
+/// (78) for a list that cannot be read: it could name one of them.
+pub fn for_servers(home: &Home, ids: &[String], before: &[ForServer]) -> Result<Vec<ForServer>, Failure> {
+    let mut lists: Vec<ServerList> = Vec::new();
+    for network in home.network_names() {
+        match saved(home, &network)? {
+            Saved::List(list) => lists.push(list),
+            Saved::Nothing => {}
+            Saved::Damaged(why) => return Err(Failure::config("list-damaged", format!("the list of the network {network} on this computer cannot be read, and it could name the server that this is for: {why}"))),
+        }
+    }
+    // The last one that was signed says where a server is that was just moved.
+    lists.sort_by_key(|list| std::cmp::Reverse(list.issued));
+    let known: Vec<String> = home.names().iter().filter_map(|name| home.record(name).ok()).map(|record| crate::records::fingerprint(&record.bridge_public)).collect();
+    let one = |id: &String| {
+        let listed = lists.iter().find(|list| list.member(id).is_some()).map(|list| ForServer::in_network(id.clone(), list.origin));
+        let said = || before.iter().find(|server| server.id == *id).filter(|_| !known.contains(id)).cloned();
+        listed.or_else(said).unwrap_or_else(|| ForServer::alone(id.clone()))
+    };
+    Ok(ids.iter().map(one).collect())
 }
 
 /// Puts a file of the list out of the way, for a person who looks for the reason. Example: `main.txt` becomes `main.txt.damaged`.

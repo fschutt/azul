@@ -140,7 +140,7 @@ impl Uploads {
     pub fn wait_for_the_others(&self, now: u64) {
         let Some(proxy) = self.proxy.get() else { return };
         let own = crate::control::proxy_fingerprint(proxy).unwrap_or_default();
-        let shared = |host: &String| proxy.site(host).ok().and_then(|site| list::held(&site, now).ok().flatten()).is_some_and(|keys| !keys.keys.is_empty() && keys.servers.iter().any(|server| *server != own));
+        let shared = |host: &String| proxy.site(host).ok().and_then(|site| list::held(&site, now).ok().flatten()).is_some_and(|keys| !keys.keys.is_empty() && keys.servers.iter().any(|server| server.id != own));
         let sites: BTreeSet<String> = proxy.site_names().into_iter().filter(shared).collect();
         *locked(&self.shut_at) = Some(Instant::now());
         self.deaf.store(!sites.is_empty(), Ordering::SeqCst);

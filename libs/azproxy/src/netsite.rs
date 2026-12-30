@@ -6,6 +6,7 @@
 //! azproxy-network-site 1
 //! network main
 //! origin <the id of the network, 32 hexadecimal digits>
+//! list 4
 //! site pages.example.org
 //! publisher <the key whose versions the site takes, 64 hexadecimal digits>
 //! mode staged
@@ -24,6 +25,9 @@
 //!   last (`network-sites/HOST.txt` in the folder of the network, [`crate::store::rooms`]), also the word that the site is gone: a server that was off must not bring it back.
 //! * The id says which network of that name is meant. A server that was moved, or whose network was founded again, holds no text of the one before: it works in
 //!   another folder, and gives the servers of the network where it is now nothing of the old one ([`crate::mayhave`]).
+//! * `list` is the serial of the signed list of the network when the owner signed the text. A word that a site is gone counts on a server that was in the network
+//!   then. One from before the server came in is about the other servers: the copy that this server brings along from its network before goes on. The serials are
+//!   compared and not the times, because two computers of the owner may have clocks that differ.
 //! * A text or a mark that cannot be read is not the same as none: nothing is made and nothing is taken away then, and the log says it.
 //! * The text does not end after `record-days`, as an order does: a server that joins in two years has to know what the network serves.
 //! * `closed yes`: only some visitors may see the site. The settings that say who name their servers, so a new server gets them from the
@@ -100,6 +104,8 @@ pub struct NetworkSite {
     pub network: String,
     /// The id of the network ([`crate::serverlist::ServerList::origin`]): the name alone does not say which one is meant.
     pub origin: Origin,
+    /// The serial of the list of the network when the owner signed this.
+    pub list: u64,
     pub host: String,
     /// The key that signs the versions of the site.
     pub publisher: [u8; 32],
@@ -132,9 +138,10 @@ impl NetworkSite {
     #[must_use]
     pub fn body(&self) -> String {
         format!(
-            "{HEADER}\nnetwork {}\norigin {}\nsite {}\npublisher {}\nmode {}\nclosed {}\napproval {}\n{}state {}\nissued {}\n",
+            "{HEADER}\nnetwork {}\norigin {}\nlist {}\nsite {}\npublisher {}\nmode {}\nclosed {}\napproval {}\n{}state {}\nissued {}\n",
             self.network,
             hex(&self.origin),
+            self.list,
             self.host,
             hex(&self.publisher),
             self.mode.word(),
@@ -165,6 +172,7 @@ impl NetworkSite {
         };
         let network = field("network")?.to_string();
         let origin = unhex::<16>(field("origin")?).ok_or_else(|| malformed("the id of a network is 32 hexadecimal digits"))?;
+        let list = field("list")?.parse::<u64>().map_err(|_| malformed("the serial of the list is a whole number"))?;
         let host = field("site")?.to_string();
         let publisher = unhex::<32>(field("publisher")?).ok_or_else(|| malformed("the publisher is a key: 64 hexadecimal digits"))?;
         let mode = if one_of(field("mode")?, Mode::Staged.word(), Mode::Auto.word())? { Mode::Staged } else { Mode::Auto };
@@ -182,7 +190,7 @@ impl NetworkSite {
         if !valid_site_name(&host) {
             return Err(malformed(format!("{host:?} cannot name a site")));
         }
-        let site = NetworkSite { network, origin, host, publisher, mode, closed, approval, start, gone, issued };
+        let site = NetworkSite { network, origin, list, host, publisher, mode, closed, approval, start, gone, issued };
         // The one way to write it: a number with a zero in front, a line more or a capital digit is refused.
         if site.body() != text {
             return Err(malformed("the text is not written the one way it is written"));
@@ -193,7 +201,7 @@ impl NetworkSite {
     /// Whether this text says what `other` says, whenever the two were signed.
     #[must_use]
     pub fn says_the_same(&self, other: &NetworkSite) -> bool {
-        NetworkSite { issued: other.issued, ..self.clone() } == *other
+        NetworkSite { issued: other.issued, list: other.list, ..self.clone() } == *other
     }
 }
 
@@ -284,13 +292,21 @@ pub fn held_in(store: &Store, list: &ServerList, host: &str) -> Result<Option<Ne
     Ok(held(store, host)?.filter(|site| list.is_of(&site.network, &site.origin)))
 }
 
-/// Whether the owner took `host` away from the network whose folder `store` is.
+/// Whether the owner took `host` away from the network whose folder `store` is, since the server came into it.
 ///
 /// # Errors
 ///
-/// As [`held_in`].
+/// As [`held_in`] and [`serverlist::entered_with`].
 pub(crate) fn is_gone(store: &Store, host: &str) -> Result<bool, Failure> {
-    held(store, host).map(|text| text.is_some_and(|text| text.gone))
+    match held(store, host)? {
+        Some(text) if text.gone => is_about(store, &text),
+        Some(_) | None => Ok(false),
+    }
+}
+
+/// Whether the word that a site is gone is about this server too: it was in the network when the owner signed it.
+fn is_about(store: &Store, text: &NetworkSite) -> Result<bool, Failure> {
+    Ok(text.list >= serverlist::entered_with(store)?)
 }
 
 /// Whether the owner said that only some visitors may see `host`.
@@ -535,9 +551,12 @@ pub fn settle(store: &Store, limits: &Limits, host: &str, now: u64) -> Result<Op
         if text.issued < marks(store, host)?.done {
             return Ok(None);
         }
-        if !there {
+        let is_about = is_about(store, &text)?;
+        if !there || !is_about {
             // It is followed: a site of that name that the owner puts here later stays, and a copy from the network before does not come back with it.
-            crate::store::served::end_before(store, host)?;
+            if is_about {
+                crate::store::served::end_before(store, host)?;
+            }
             followed(store, host)?;
             return Ok(None);
         }
@@ -773,7 +792,12 @@ mod owner {
         let keys = home.control_keys(false)?;
         // One that is dated further ahead than a server takes was taken by none.
         let after = before.filter(|before| before.issued <= now.saturating_add(MAX_SKEW_SECONDS)).map_or(0, |before| before.issued.saturating_add(1));
-        let mut site = NetworkSite { issued: site.issued.max(now).saturating_add(1).max(after), ..site.clone() };
+        // The list that was signed last, also for a text that is made from an older one.
+        let list = match serverlist::saved(home, &site.network)? {
+            serverlist::Saved::List(list) if list.is_of(&site.network, &site.origin) => list.serial,
+            serverlist::Saved::List(_) | serverlist::Saved::Nothing | serverlist::Saved::Damaged(_) => site.list,
+        };
+        let mut site = NetworkSite { list, issued: site.issued.max(now).saturating_add(1).max(after), ..site.clone() };
         let first = site.issued;
         let told = released::tell_all(ssh, home, servers, now, first, rng, &mut |issued, rng| {
             site.issued = issued;

@@ -20,7 +20,7 @@ use super::{
     journal::{self, Journal},
     token::{Purpose, Ring},
 };
-use crate::store::Store;
+use crate::{records::ForServer, store::Store};
 
 /// The most bytes that a server hands over or takes.
 pub const MOST_BYTES: u64 = journal::MOST_BYTES + 512 * 1024;
@@ -29,12 +29,13 @@ pub const MOST_BYTES: u64 = journal::MOST_BYTES + 512 * 1024;
 /// kept brings none back.
 const PROOF_SECONDS: u64 = 86_400;
 
-/// What this server holds for the site whose folder is `site`, for the server with the fingerprint `asker`. `None` when it holds nothing or
-/// something it cannot read, and when the site is not one of that server.
+/// What this server holds for the site whose folder is `site`, for the server with the fingerprint `asker` in the network of this one. `None` when it holds
+/// nothing or something it cannot read, and when the site is not one of that server there.
 #[must_use]
 pub fn export(site: &Store, asker: &str, now: u64) -> Option<Vec<u8>> {
     let access = access::held(site, now).ok()??;
-    access.servers.iter().any(|server| server == asker).then(|| given(site, &access, now))?
+    let asker = ForServer { id: asker.to_string(), ..crate::serverlist::here(&site.proxy()).ok()? };
+    access.servers.contains(&asker).then(|| given(site, &access, now))?
 }
 
 /// As [`export`], for a server that `access`, the settings that this server holds, names: [`crate::mayhave`] has looked.

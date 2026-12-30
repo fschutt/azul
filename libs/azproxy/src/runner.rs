@@ -269,6 +269,11 @@ impl Runner<'_> {
         self.store.current().ok().flatten().and_then(|dir| dir.file_name().map(std::ffi::OsString::from))
     }
 
+    /// Whether the files of the copy of before are being copied for the site of now ([`crate::takeover`]).
+    fn takes_over(&self, log: &mut dyn FnMut(&str)) -> bool {
+        self.shared.of_before().is_some_and(|old| crate::takeover::look(old, log) == crate::takeover::Copy::UnderWay)
+    }
+
     /// Looks until `stop` is set, `poll-seconds` apart, and says on `log` when what a look found changes.
     pub fn run(&self, clock: &Clock, stop: &AtomicBool, log: &mut dyn FnMut(&str)) {
         let mut last: Option<(State, u64, String)> = None;
@@ -328,7 +333,8 @@ impl Runner<'_> {
             refresh.look(self.store.root(), self.shared, log);
             relay.look(self.store, self.shared, crate::app::runner_group(self.store), clock(), log);
             outside.look(self.store, self.shared, crate::app::runner_group(self.store), clock(), log);
-            let mut hurry = crate::app::sync(self.store, self.shared, clock(), &mut app_note, log);
+            let copies = self.takes_over(log);
+            let mut hurry = crate::app::sync(self.store, self.shared, clock(), &mut app_note, log) || copies;
             let mut hurry_functions = functions.look(self.store, self.shared, clock(), log);
             if let Some(keeper) = self.keeper {
                 if let (_, Some(line)) = keeper.look(self.store, self.limits, clock()) {
@@ -384,7 +390,8 @@ impl Runner<'_> {
                     if hurry {
                         // The doors know which version still answers: a preview gets its own as soon as the live one is ready.
                         outside.look(self.store, self.shared, crate::app::runner_group(self.store), clock(), log);
-                        hurry = crate::app::sync(self.store, self.shared, clock(), &mut app_note, log);
+                        let copies = self.takes_over(log);
+                        hurry = crate::app::sync(self.store, self.shared, clock(), &mut app_note, log) || copies;
                     }
                     if hurry_functions || self.shared.functions().is_some_and(|functions| functions.take_lost()) {
                         hurry_functions = functions.look(self.store, self.shared, clock(), log);

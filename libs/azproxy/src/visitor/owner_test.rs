@@ -6,8 +6,8 @@ use crate::visitor::testbed::{users, NOW};
 
 const SITE: &str = "site.example.org";
 
-fn ids() -> Vec<String> {
-    vec!["00112233445566778899aabbccddeeff".to_string()]
+fn ids() -> Vec<ForServer> {
+    vec![ForServer::alone("00112233445566778899aabbccddeeff")]
 }
 
 #[test]

@@ -6,11 +6,11 @@ use crate::plan::{HASH_BYTES, MAX_GRANTS, MAX_GRANT_SECONDS};
 const PROXY: &str = "00112233445566778899aabbccddeeff";
 
 fn page(seq: u64, host: &str, state: PageState) -> Record {
-    Record { proxy: PROXY.to_string(), seq, issued: 1_800_000_000, until: None, body: Body::Page { host: host.to_string(), state } }
+    Record { proxy: ForServer::alone(PROXY), seq, issued: 1_800_000_000, until: None, body: Body::Page { host: host.to_string(), state } }
 }
 
 fn limits(seq: u64) -> Record {
-    Record { proxy: PROXY.to_string(), seq, issued: 1_800_000_000, until: None, body: Body::Proxy { limits: vec![("poll-seconds".to_string(), 30), ("sites".to_string(), 4)] } }
+    Record { proxy: ForServer::alone(PROXY), seq, issued: 1_800_000_000, until: None, body: Body::Proxy { limits: vec![("poll-seconds".to_string(), 30), ("sites".to_string(), 4)] } }
 }
 
 fn keys() -> (VerifyKeys, SigningKeys) {
@@ -189,16 +189,32 @@ fn the_fingerprint_of_a_proxy_is_32_digits_and_differs_from_proxy_to_proxy() {
     assert!(one.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')));
     assert_eq!(one, fingerprint(&[1; 32]));
     assert_ne!(one, fingerprint(&[2; 32]));
-    assert!(Record::from_line(&Record { proxy: one, ..limits(1) }.to_line()).is_ok(), "a fingerprint is what a record names");
+    assert!(Record::from_line(&Record { proxy: ForServer::alone(one), ..limits(1) }.to_line()).is_ok(), "a fingerprint is what a record names");
+}
+
+#[test]
+fn a_server_is_named_with_its_network_the_one_way() {
+    let digits = "0a".repeat(16);
+    for server in [ForServer::alone(PROXY), ForServer::in_network(PROXY, [0x0a; 16])] {
+        assert_eq!(ForServer::of_word(&server.to_string()), Some(server));
+    }
+    for bad in ["", "@", &format!("{PROXY}@"), &format!("@{digits}"), &format!("{PROXY}@{}", digits.to_uppercase()), &format!("{PROXY}@{digits}@"), &format!("{PROXY}@{}", &digits[1..]), &PROXY[1..]] {
+        assert_eq!(ForServer::of_word(bad), None, "{bad:?}");
+    }
+    let here = ForServer::in_network(PROXY, [1; 16]);
+    let other = ForServer::in_network(digits, [1; 16]);
+    assert_eq!(not_for(&[other.clone(), here.clone()], &here), None);
+    assert_eq!(not_for(&[other.clone(), ForServer::alone(PROXY)], &here), Some(NotFor::OtherNetwork));
+    assert_eq!(not_for(&[other], &here), Some(NotFor::OtherServers));
 }
 
 fn rollout(seq: u64, new: [u8; 32], old: Option<[u8; 32]>, percent: u8) -> Record {
-    Record { proxy: PROXY.to_string(), seq, issued: 1_800_000_000, until: None, body: Body::Rollout { host: "a.example.org".to_string(), new, old, percent } }
+    Record { proxy: ForServer::alone(PROXY), seq, issued: 1_800_000_000, until: None, body: Body::Rollout { host: "a.example.org".to_string(), new, old, percent } }
 }
 
 fn preview(seq: u64, until: &[u64]) -> Record {
     let grants = until.iter().map(|until| PreviewGrant { root: [1; 32], token: [7; HASH_BYTES], until: *until }).collect();
-    Record { proxy: PROXY.to_string(), seq, issued: 1_800_000_000, until: None, body: Body::Preview { host: "a.example.org".to_string(), grants } }
+    Record { proxy: ForServer::alone(PROXY), seq, issued: 1_800_000_000, until: None, body: Body::Preview { host: "a.example.org".to_string(), grants } }
 }
 
 #[test]
@@ -341,8 +357,8 @@ fn the_end_of_a_record_is_from_one_hour_to_366_days_after_it_was_issued_and_is_a
 
 #[test]
 fn a_pin_record_round_trips_with_a_bool_and_has_its_own_counter() {
-    let pin_on = Record { proxy: PROXY.to_string(), seq: 4, issued: 1_800_000_000, until: None, body: Body::Pin { host: "pages.example.org".to_string(), pinned: true } };
-    let pin_off = Record { proxy: PROXY.to_string(), seq: 5, issued: 1_800_000_000, until: None, body: Body::Pin { host: "pages.example.org".to_string(), pinned: false } };
+    let pin_on = Record { proxy: ForServer::alone(PROXY), seq: 4, issued: 1_800_000_000, until: None, body: Body::Pin { host: "pages.example.org".to_string(), pinned: true } };
+    let pin_off = Record { proxy: ForServer::alone(PROXY), seq: 5, issued: 1_800_000_000, until: None, body: Body::Pin { host: "pages.example.org".to_string(), pinned: false } };
     assert_eq!(pin_on.to_line(), format!("{{\"v\":1,\"kind\":\"pin\",\"proxy\":\"{PROXY}\",\"seq\":4,\"issued\":1800000000,\"host\":\"pages.example.org\",\"pinned\":true}}"));
     assert_eq!(pin_off.to_line(), format!("{{\"v\":1,\"kind\":\"pin\",\"proxy\":\"{PROXY}\",\"seq\":5,\"issued\":1800000000,\"host\":\"pages.example.org\",\"pinned\":false}}"));
     assert_eq!(Record::from_line(&pin_on.to_line()).unwrap(), pin_on);
@@ -364,7 +380,7 @@ fn a_pin_record_round_trips_with_a_bool_and_has_its_own_counter() {
 #[test]
 fn a_client_record_round_trips_and_has_its_own_counter() {
     for order in crate::webclient::switch::Order::ALL {
-        let record = Record { proxy: PROXY.to_string(), seq: 4, issued: 1_800_000_000, until: None, body: Body::Client { host: "pages.example.org".to_string(), order } };
+        let record = Record { proxy: ForServer::alone(PROXY), seq: 4, issued: 1_800_000_000, until: None, body: Body::Client { host: "pages.example.org".to_string(), order } };
         assert_eq!(record.to_line(), format!("{{\"v\":1,\"kind\":\"client\",\"proxy\":\"{PROXY}\",\"seq\":4,\"issued\":1800000000,\"host\":\"pages.example.org\",\"switch\":\"{}\"}}", order.word()));
         assert_eq!(Record::from_line(&record.to_line()).unwrap(), record);
         assert_eq!((record.kind(), record.counter().as_str()), ("client", "client:pages.example.org"));

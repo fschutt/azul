@@ -17,7 +17,7 @@ use super::{
     take::{self, Done},
     ticket::{self, Do, Signed},
 };
-use crate::{limits::Limits, records::MAX_SKEW_SECONDS, site::Live, store::{Store, SIGNED_FILE}};
+use crate::{limits::Limits, records::{ForServer, MAX_SKEW_SECONDS}, site::Live, store::{Store, SIGNED_FILE}};
 
 /// The most tickets that a server hands over or takes: the open previews, what waits and what is live.
 pub const MOST_TICKETS: usize = 16;
@@ -28,11 +28,16 @@ const LATE_SECONDS: u64 = 7 * 86_400;
 /// The most bytes of what a server hands over.
 pub const MOST_BYTES: u64 = (list::MAX_BYTES + list::MAX_KEYS * 80 + MOST_TICKETS * (ticket::MAX_BYTES + 64)) as u64 * 2;
 
+/// Whether the list names the server with the fingerprint `asker` as one of the network that this server is in.
+fn is_for(keys: &list::Keys, site: &Store, asker: &str) -> bool {
+    crate::serverlist::here(&site.proxy()).is_ok_and(|here| keys.servers.contains(&ForServer { id: asker.to_string(), ..here }))
+}
+
 /// What this server holds for the server with the fingerprint `asker`: the list and the tickets. `None` when there is no list that names it.
 #[must_use]
 pub fn export(site: &Store, asker: &str, now: u64) -> Option<Vec<u8>> {
     let keys = list::held(site, now).ok()??;
-    if !keys.servers.iter().any(|server| server == asker) {
+    if !is_for(&keys, site, asker) {
         return None;
     }
     let text = list::held_text(site).ok()??;
@@ -154,7 +159,7 @@ pub fn fits(site: &Store, signed: &Signed, limits: &Limits, now: u64) -> Result<
 #[must_use]
 pub fn package(site: &Store, asker: &str, root: &[u8; 32], now: u64) -> Option<PathBuf> {
     let keys = list::held(site, now).ok()??;
-    if !keys.servers.iter().any(|server| server == asker) || !take::tickets(site).iter().any(|signed| signed.ticket.build == *root) {
+    if !is_for(&keys, site, asker) || !take::tickets(site).iter().any(|signed| signed.ticket.build == *root) {
         return None;
     }
     Some(site.version_dir(root)?.join(SIGNED_FILE)).filter(|path| path.is_file())

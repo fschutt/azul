@@ -64,13 +64,13 @@ fn the_one_made_first_wins_and_a_secret_that_was_set_never_gives_way() {
 #[test]
 fn the_note_that_another_server_has_a_secret_stays_until_it_is_taken_away() {
     let dir = TempDir::new("secrets");
-    assert_eq!(elsewhere(&Store::new(dir.path()), APP, "SMTP_PASSWORD"), None);
+    assert_eq!(elsewhere(&Store::new(dir.path()), APP, "SMTP_PASSWORD").unwrap(), None);
     note_elsewhere(&Store::new(dir.path()), APP, "SMTP_PASSWORD", Some("abc"));
     note_elsewhere(&Store::new(dir.path()), APP, "SMTP_PASSWORD", Some("abc"));
-    assert_eq!(elsewhere(&Store::new(dir.path()), APP, "SMTP_PASSWORD").as_deref(), Some("abc"));
+    assert_eq!(elsewhere(&Store::new(dir.path()), APP, "SMTP_PASSWORD").unwrap().as_deref(), Some("abc"));
     note_elsewhere(&Store::new(dir.path()), APP, "SMTP_PASSWORD", None);
     note_elsewhere(&Store::new(dir.path()), APP, "SMTP_PASSWORD", None);
-    assert_eq!(elsewhere(&Store::new(dir.path()), APP, "SMTP_PASSWORD"), None);
+    assert_eq!(elsewhere(&Store::new(dir.path()), APP, "SMTP_PASSWORD").unwrap(), None);
 }
 
 #[test]
