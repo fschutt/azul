@@ -19,7 +19,7 @@ fn rf12_pin_schema_hashes() {
     let mut moves = Vec::new();
     let mut refused = Vec::new();
     for (db, name, pinned) in SCHEMA_PINS {
-        let sql = azlin_proto::schema::sql(*db).expect("a database with a pin has a schema");
+        let sql = azlin_proto::schema::alone(*db);
         match repin(
             SCHEMA_SHA256_AT,
             pinned,
@@ -31,7 +31,7 @@ fn rf12_pin_schema_hashes() {
             Err(why) => refused.push(format!(
                 "{} ({}): {why}",
                 db.name(),
-                azlin_proto::schema::file_name(*db).unwrap_or("?")
+                azlin_proto::schema::file_name(*db)
             )),
         }
     }
@@ -45,12 +45,12 @@ fn rf12_pin_schema_hashes() {
     }
 }
 
-/// Every database that has a schema file has a pin, and no pin names a database without one (ARCH29 9.12.3): a file added to
-/// `azlin_proto::schema::BUILT` without its pin is no change the pin test could see.
+/// Each of the eight databases has one pin (ARCH29 9.12.3): the pin test reads the pins, so it would not see a change in the file of a
+/// database that has none.
 #[test]
 fn every_built_database_has_a_schema_pin() {
     let pinned: Vec<Db> = SCHEMA_PINS.iter().map(|(db, _, _)| *db).collect();
-    assert_eq!(pinned, azlin_proto::schema::BUILT);
+    assert_eq!(pinned, Db::ALL);
     let mut names: Vec<&str> = SCHEMA_PINS.iter().map(|(_, name, _)| *name).collect();
     names.sort_unstable();
     names.dedup();
@@ -633,6 +633,10 @@ const V10_SQL: &str = include_str!("../../../../schema/fixtures/control-v10.sql"
 /// [`FIXTURES`] pins its hash.
 const V11_SQL: &str = include_str!("../../../../schema/fixtures/control-v11.sql");
 
+/// The five files as version 12 had them, before each of the eight databases had a file and a server signed what it says about itself (version
+/// 13). Never edited: [`FIXTURES`] pins its hash.
+const V12_SQL: &str = include_str!("../../../../schema/fixtures/control-v12.sql");
+
 /// tax.sql as version 4 had it: the file the five tax tables were in until version 5 moved them into biz.sql, which a database of
 /// version 4 (or older: the file did not change) has beside the tables of [`V4_SQL`]. Never edited: its hash is pinned in
 /// [`t2_12_every_step_starts_from_a_fixture_that_is_never_edited`].
@@ -694,6 +698,11 @@ const FIXTURES: &[(i64, &str, &str)] = &[
         11,
         V11_SQL,
         "dd6a600ac710679508da5f1060c605cc4416a1be16a4c6289ffb3bdcc7cf1396",
+    ),
+    (
+        12,
+        V12_SQL,
+        "2f8cdfca1b1d45805b203f6416825221592fd2078a4ca43021ae7ef28d43ae6e",
     ),
 ];
 
@@ -967,6 +976,10 @@ fn arch31_4p_a_split_ctl_applies_its_own_schema_file_only() {
             }
         };
         assert!(has("blocks").await && has("schema_meta").await && has("leases").await);
+        // the four that lie beside ctl until somebody moves them
+        for beside in ["images", "disk_states", "node_status", "node_logs"] {
+            assert!(has(beside).await, "{beside}");
+        }
         for moved in [
             "drives",
             "checkouts",
@@ -981,9 +994,10 @@ fn arch31_4p_a_split_ctl_applies_its_own_schema_file_only() {
 }
 
 /// The steps from version 5 on add tables and columns (the credits, the seals and the closings, the end of an order, the
-/// links between the servers, the mark of a drive's first recovery key, what a map key may sign), and version 9 takes the one of version 8 away: from each of their fixtures a database comes to the schema a fresh one has, object for object.
+/// links between the servers, the mark of a drive's first recovery key, what a map key may sign, the signature of a server under its own
+/// row), and version 9 takes the one of version 8 away: from each of their fixtures a database comes to the schema a fresh one has, object for object.
 #[test]
-fn t2_12_a_database_migrated_from_version_5_to_11_has_the_schema_a_fresh_one_has() {
+fn t2_12_a_database_migrated_from_version_5_to_12_has_the_schema_a_fresh_one_has() {
     let shape_of = |from: Option<(i64, &'static str)>| -> Vec<String> {
         let seen = Arc::new(Mutex::new(Vec::new()));
         let dir = tempfile::tempdir().unwrap();
@@ -1019,6 +1033,7 @@ fn t2_12_a_database_migrated_from_version_5_to_11_has_the_schema_a_fresh_one_has
         (9, V9_SQL),
         (10, V10_SQL),
         (11, V11_SQL),
+        (12, V12_SQL),
     ] {
         let migrated = shape_of(Some(from));
         let only_in = |a: &[String], b: &[String]| -> Vec<String> {

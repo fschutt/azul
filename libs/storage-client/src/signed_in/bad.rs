@@ -1,0 +1,75 @@
+//! Why a list that came from a server is not taken.
+
+use azlin_regbase::Place;
+use azlin_seams::{ChainSeq, RestoreEpoch, SpaceId};
+use azlin_spaces::SpaceRefusal;
+use azlin_teamlog::Refusal;
+
+/// Which list.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum List {
+    /// The log of the team.
+    Team,
+    /// The member list of this space.
+    Space(SpaceId),
+}
+
+/// Why an entry is not taken.
+#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum WhyNot {
+    /// Its bytes are no entry, or they stand at another place than the server says.
+    #[error("it is no entry of this list")]
+    NoEntry,
+    #[error(transparent)]
+    Team(#[from] Refusal),
+    #[error(transparent)]
+    Space(#[from] SpaceRefusal),
+}
+
+/// Why this device does not go by a list that a server has shown. What it knew before stays as it is.
+#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum BadList {
+    /// The list ends before a place that this device has seen. Somebody took entries away, or shows the list of last
+    /// month. A removal can be among what is missing, so nothing is written and nobody gets a key.
+    #[error("the server shows an older list than the one that this device has seen: it ends before entry {}", .known.seq)]
+    EndsBefore {
+        /// The place that this device remembers.
+        known: Place,
+        /// The last entry that was shown. `None`: there is none.
+        shown: Option<ChainSeq>,
+    },
+    /// Another entry stands at a place that this device has seen, or the signed head names another one than the list
+    /// has. Two people are shown two different lists.
+    #[error("the list has another entry {at} than the one that this device has seen")]
+    TwoHistories { at: ChainSeq },
+    /// The signed head names a later entry than the last one that came, and the server says that there are no more.
+    #[error(
+        "the server leaves out entries: the list goes up to {head}, and the entries end before it"
+    )]
+    LeavesOut { head: ChainSeq },
+    /// An entry does not hold. The servers have checked each one when it came in, so this one never was in the list.
+    #[error("entry {at} of the list does not count: {why}")]
+    Entry { at: ChainSeq, why: WhyNot },
+    /// The storage was set back to a copy, and this device has not read the signed notice of it. Until then it cannot
+    /// say which entries were lost.
+    #[error("the storage was set back to a copy (number {restores}), and this device has not read the notice of it yet")]
+    SetBack { restores: RestoreEpoch },
+    /// An entry goes by something that this device does not have: a later entry of the team log, or the log of a guest's
+    /// company. That says nothing bad about anybody.
+    #[error("entry {at} of the list names something that this device has not read yet")]
+    NotReadSoFar { at: ChainSeq },
+}
+
+impl BadList {
+    /// Whether the person has to hear of it. The two others are over when this device has read more.
+    #[must_use]
+    pub const fn is_alarm(&self) -> bool {
+        match self {
+            BadList::EndsBefore { .. }
+            | BadList::TwoHistories { .. }
+            | BadList::LeavesOut { .. }
+            | BadList::Entry { .. } => true,
+            BadList::SetBack { .. } | BadList::NotReadSoFar { .. } => false,
+        }
+    }
+}

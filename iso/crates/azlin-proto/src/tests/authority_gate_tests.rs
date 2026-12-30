@@ -353,10 +353,8 @@ fn x_delta_node_data_2_the_judge_fails_a_basis_that_names_nothing() {
 /// change: this list only goes down, and a table that is listed and no longer granted fails the test as a stale allowance.
 const WATCHER_READS_PRIVATE_UNTIL_U4: &[&str] = &["payment_events"];
 
-/// ARCH31-4P U1 (ARCH29 9.12.1, 4.1 one writer each): every table's home is the file that creates it, once. A
-/// table of `ops`, `accounts` or `biz` is created in that database's file and in no other; `schema_meta` and
-/// `leases` in `common.sql` alone; every other table in `control.sql`; and the five files together create each
-/// table once.
+/// Every table's home is the file that creates it, once: a table of `tele` is created in `tele.sql` and in no other file, `schema_meta` and
+/// `leases` in `common.sql` alone, and all files together create each table once.
 #[test]
 fn arch31_4p_every_tables_home_is_the_file_that_creates_it() {
     use crate::authority::Home;
@@ -366,14 +364,9 @@ fn arch31_4p_every_tables_home_is_the_file_that_creates_it() {
         schema_tables(sql).into_iter().map(|t| t.name).collect()
     };
     let common = names_of(schema::COMMON);
-    let per_db: Vec<(Db, BTreeSet<String>)> = schema::BUILT
-        .iter()
-        .map(|db| {
-            (
-                *db,
-                names_of(schema::own_sql(*db).expect("a built database has a file")),
-            )
-        })
+    let per_db: Vec<(Db, BTreeSet<String>)> = Db::ALL
+        .into_iter()
+        .map(|db| (db, names_of(schema::own_sql(db))))
         .collect();
     let mut seen: BTreeSet<String> = common.clone();
     for (db, names) in &per_db {
@@ -437,8 +430,49 @@ fn arch31_4p_every_tables_home_is_the_file_that_creates_it() {
     }
 }
 
+/// A provider gives a token for a whole database. So a role that writes one table of a database writes all of it, and what [`TABLES`] says
+/// about a table holds only where the token for its database says no more. The servers read `ctl` and `rel` and write neither: whoever
+/// breaks into a server changes no bucket, no map and no release.
+#[test]
+fn no_role_does_more_with_a_table_than_its_token_does_with_the_database() {
+    use crate::authority::{access, Access, Home};
+    use crate::q::Db;
+    for t in TABLES {
+        let Home::One(db) = t.home else { continue };
+        for role in [Role::Node, Role::Watcher, Role::TokenServer] {
+            if role == Role::Watcher && WATCHER_READS_PRIVATE_UNTIL_U4.contains(&t.name) {
+                continue;
+            }
+            // the token server's and the operator's verbs are "all" on every table, also on those of a database it has no token for
+            let verbs = match (role, access(role, db)) {
+                (Role::TokenServer, Access::None) => continue,
+                _ => t.verbs(role),
+            };
+            let enough = match access(role, db) {
+                Access::None => verbs == Verb::NONE,
+                Access::Read => !verbs.writes(),
+                Access::ReadWrite => true,
+            };
+            assert!(
+                enough,
+                "{role:?} has {:?} on {}, and its token for {} is {:?}",
+                verbs.actions(),
+                t.name,
+                db.name(),
+                access(role, db)
+            );
+        }
+    }
+    for db in [Db::Ctl, Db::Rel] {
+        assert_eq!(access(Role::Node, db), Access::Read, "{}", db.name());
+    }
+    for db in Db::ALL {
+        assert_eq!(access(Role::Node, db), db.node_scope(), "{}", db.name());
+    }
+}
+
 /// ARCH31-4P U1 (ARCH29 9.12.3): the token table has no row that gives a node or the export node a token for a
-/// private database, `Db::node_scope` agrees with it, and the schema files exist for the databases that are built.
+/// private database, and `Db::node_scope` agrees with it.
 #[test]
 fn arch31_4p_a_node_holds_no_token_for_a_private_database() {
     use crate::authority::{access, Access, TOKENS};
@@ -474,6 +508,10 @@ fn arch31_4p_a_statements_databases_are_the_homes_of_its_tables() {
     );
     assert_eq!(databases_of("select * from blocks"), [Db::Ctl]);
     assert_eq!(databases_of("select * from sites"), [Db::Ops]);
+    assert_eq!(
+        databases_of("select * from nodes n join node_status s on s.node_id = n.id"),
+        [Db::Ctl, Db::Tele]
+    );
     assert!(databases_of("select * from leases").is_empty());
     assert!(databases_of("select * from objects").is_empty());
     assert_eq!(

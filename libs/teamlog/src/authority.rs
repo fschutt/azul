@@ -27,9 +27,11 @@
 //!   X-DELTA-W1S47A-2).
 
 use azlin_policy::QuorumClass;
+use azlin_seams::Span;
 
 use crate::ops::OpName;
-use crate::roles::Role;
+use crate::order::{AN_OWNER_CAN_SAY_NO, BEFORE_THE_ACCOUNT_IS_DELETED};
+use crate::roles::{is_admin_class, Role};
 
 /// How far a role acts.
 ///
@@ -126,6 +128,104 @@ impl QuorumRule {
     }
 }
 
+/// Whether an order needs a person, and what happens without one. A person is a passkey from the signed
+/// list of the member, used with a finger, a face or a PIN over the hash of this entry. The key of a
+/// device alone is none: a program that runs on Anna's laptop while she makes coffee can sign with it.
+///
+/// Implements planning/architecture.md section 5.9 and section 7.5.
+///
+/// Caller: `PersonRule::of`, `admit.rs`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Person {
+    /// Nobody is asked, and the order counts at once: it takes something away.
+    Never,
+    /// With a passkey when the person has one in the list, without one when not. At once.
+    PersonIfAny,
+    /// At once with a passkey. Without one after 24 hours, and until then it can be stopped.
+    PersonOrDay,
+    /// A passkey of everybody whose signature is needed, and then this wait. Without one it is refused.
+    PersonAndWait(Span),
+    /// As above, and the wait stands in the policy: an escrow opening.
+    PersonAndWaitOfThePolicy,
+    /// Who signs decides how long it waits (`order.rs`).
+    ByTheOrder,
+}
+
+/// The column `person` of the table. For some orders the case decides: the role of the one whom it is
+/// about, or whether it gives something or only takes.
+///
+/// Implements planning/architecture.md section 5.9 and section 7.5.
+///
+/// Caller: `Row::person`, `admit.rs`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PersonRule {
+    /// The same in every case.
+    Always(Person),
+    /// `Never` for an order that only takes away, this value for one that gives or loosens. Example: a
+    /// stricter policy counts at once, a looser one asks for a person.
+    WhenItGives(Person),
+    /// Against another owner `PersonAndWait`, and he can say no. Against an admin, and for a role up to
+    /// admin or owner, `PersonOrDay`. For everybody else `Never`.
+    ByTheRole,
+}
+
+/// Whether an order gives or loosens something.
+///
+/// Implements planning/architecture.md section 7.5.
+///
+/// Caller: `PersonFacts`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Gives {
+    /// It only takes away: a stricter rule, a passkey that goes, a delegation that ends.
+    Takes,
+    /// It gives something new, or it erases what is on somebody's disk.
+    Gives,
+}
+
+/// What the case says about the column `person`.
+///
+/// Implements planning/architecture.md section 7.5.
+///
+/// Caller: `PersonRule::of`, `admit.rs`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PersonFacts {
+    /// The role of the member whom it is about, before the order.
+    pub had: Option<Role>,
+    /// The role that a `member_role` gives him.
+    pub gets: Option<Role>,
+    /// Whether it gives something.
+    pub gives: Gives,
+}
+
+impl PersonRule {
+    /// What the row says in this case.
+    ///
+    /// Implements planning/architecture.md section 7.5.
+    ///
+    /// Caller: `admit.rs`, the tests, which go through every row.
+    pub fn of(self, facts: PersonFacts) -> Person {
+        match self {
+            PersonRule::Always(person) => person,
+            PersonRule::WhenItGives(person) => match facts.gives {
+                Gives::Gives => person,
+                Gives::Takes => Person::Never,
+            },
+            PersonRule::ByTheRole => match (facts.had, facts.gets) {
+                (had, gets) if had == gets => Person::Never,
+                (Some(Role::Owner), _) => Person::PersonAndWait(AN_OWNER_CAN_SAY_NO),
+                (Some(had), gets) => {
+                    if is_admin_class(had) || gets.is_some_and(is_admin_class) {
+                        Person::PersonOrDay
+                    } else {
+                        Person::Never
+                    }
+                }
+                (None, _) => Person::Never,
+            },
+        }
+    }
+}
+
 /// One row of the authority table.
 ///
 /// Implements planning/architecture.md section 5.9 (the table of ops and who may sign).
@@ -147,6 +247,8 @@ pub struct Row {
     pub delegable: bool,
     /// The quorum.
     pub quorum: QuorumRule,
+    /// Whether it needs a person, and what happens without one.
+    pub person: PersonRule,
 }
 
 const fn account(role: Role) -> Grant {
@@ -199,6 +301,7 @@ const GENESIS: Row = Row {
     own_member: false,
     delegable: false,
     quorum: QuorumRule::Never,
+    person: PersonRule::Always(Person::PersonIfAny),
 };
 
 const DEVICE_ADD: Row = Row {
@@ -207,6 +310,7 @@ const DEVICE_ADD: Row = Row {
     own_member: true,
     delegable: false,
     quorum: QuorumRule::NotOwnDevice(QuorumClass::QuorumEnrollment),
+    person: PersonRule::Always(Person::ByTheOrder),
 };
 
 const DEVICE_REMOVE: Row = Row {
@@ -215,6 +319,7 @@ const DEVICE_REMOVE: Row = Row {
     own_member: true,
     delegable: false,
     quorum: QuorumRule::SubjectIsAdminClass(QuorumClass::AdminChange),
+    person: PersonRule::WhenItGives(Person::PersonOrDay),
 };
 
 const MEMBER_INVITE: Row = Row {
@@ -223,6 +328,7 @@ const MEMBER_INVITE: Row = Row {
     own_member: false,
     delegable: true,
     quorum: QuorumRule::Never,
+    person: PersonRule::Always(Person::Never),
 };
 
 const MEMBER_JOIN: Row = Row {
@@ -231,6 +337,7 @@ const MEMBER_JOIN: Row = Row {
     own_member: false,
     delegable: false,
     quorum: QuorumRule::Never,
+    person: PersonRule::Always(Person::PersonIfAny),
 };
 
 const MEMBER_ROLE: Row = Row {
@@ -239,6 +346,7 @@ const MEMBER_ROLE: Row = Row {
     own_member: false,
     delegable: false,
     quorum: QuorumRule::RoleChangeIsAdminClass(QuorumClass::AdminChange),
+    person: PersonRule::ByTheRole,
 };
 
 const MEMBER_SUSPEND: Row = Row {
@@ -247,6 +355,7 @@ const MEMBER_SUSPEND: Row = Row {
     own_member: false,
     delegable: true,
     quorum: QuorumRule::SubjectIsAdminClass(QuorumClass::AdminChange),
+    person: PersonRule::ByTheRole,
 };
 
 const MEMBER_REMOVE: Row = Row {
@@ -255,6 +364,7 @@ const MEMBER_REMOVE: Row = Row {
     own_member: false,
     delegable: false,
     quorum: QuorumRule::SubjectIsAdminClass(QuorumClass::AdminChange),
+    person: PersonRule::ByTheRole,
 };
 
 const MEMBER_MANAGED: Row = Row {
@@ -263,6 +373,7 @@ const MEMBER_MANAGED: Row = Row {
     own_member: false,
     delegable: false,
     quorum: QuorumRule::ManagedToPrivate(QuorumClass::EscrowChange),
+    person: PersonRule::Always(Person::Never),
 };
 
 const GROUP_CREATE: Row = Row {
@@ -271,6 +382,7 @@ const GROUP_CREATE: Row = Row {
     own_member: false,
     delegable: false,
     quorum: QuorumRule::Never,
+    person: PersonRule::Always(Person::Never),
 };
 
 const GROUP_MEMBER: Row = Row {
@@ -279,6 +391,7 @@ const GROUP_MEMBER: Row = Row {
     own_member: false,
     delegable: false,
     quorum: QuorumRule::Never,
+    person: PersonRule::Always(Person::Never),
 };
 
 const GROUP_MOVE: Row = Row {
@@ -287,6 +400,7 @@ const GROUP_MOVE: Row = Row {
     own_member: false,
     delegable: false,
     quorum: QuorumRule::MoveLoosensPolicy(QuorumClass::PolicyChange),
+    person: PersonRule::WhenItGives(Person::PersonOrDay),
 };
 
 const POLICY_SET: Row = Row {
@@ -295,6 +409,7 @@ const POLICY_SET: Row = Row {
     own_member: false,
     delegable: false,
     quorum: QuorumRule::Always(QuorumClass::PolicyChange),
+    person: PersonRule::WhenItGives(Person::PersonOrDay),
 };
 
 const ESCROW_SET: Row = Row {
@@ -303,6 +418,7 @@ const ESCROW_SET: Row = Row {
     own_member: false,
     delegable: false,
     quorum: QuorumRule::Always(QuorumClass::EscrowChange),
+    person: PersonRule::Always(Person::PersonOrDay),
 };
 
 const AUDIT_KEY_SET: Row = Row {
@@ -311,6 +427,7 @@ const AUDIT_KEY_SET: Row = Row {
     own_member: false,
     delegable: false,
     quorum: QuorumRule::Always(QuorumClass::PolicyChange),
+    person: PersonRule::Always(Person::Never),
 };
 
 const ADMIN_QUORUM_SET: Row = Row {
@@ -319,6 +436,7 @@ const ADMIN_QUORUM_SET: Row = Row {
     own_member: false,
     delegable: false,
     quorum: QuorumRule::Always(QuorumClass::PolicyChange),
+    person: PersonRule::Always(Person::PersonOrDay),
 };
 
 const ESCROW_OPEN: Row = Row {
@@ -327,6 +445,7 @@ const ESCROW_OPEN: Row = Row {
     own_member: false,
     delegable: false,
     quorum: QuorumRule::Always(QuorumClass::EscrowOpen),
+    person: PersonRule::Always(Person::PersonAndWaitOfThePolicy),
 };
 
 const DELEGATE: Row = Row {
@@ -335,6 +454,7 @@ const DELEGATE: Row = Row {
     own_member: false,
     delegable: false,
     quorum: QuorumRule::Always(QuorumClass::AdminChange),
+    person: PersonRule::WhenItGives(Person::PersonOrDay),
 };
 
 const ENTITLEMENT: Row = Row {
@@ -343,6 +463,7 @@ const ENTITLEMENT: Row = Row {
     own_member: false,
     delegable: false,
     quorum: QuorumRule::Never,
+    person: PersonRule::Always(Person::Never),
 };
 
 /// The four group ops that sit next to the table v0 are signed as `group_member` is: an owner and an
@@ -355,6 +476,7 @@ const GROUP_KIND: Row = Row {
     own_member: false,
     delegable: false,
     quorum: QuorumRule::Never,
+    person: PersonRule::Always(Person::Never),
 };
 
 const GROUP_RENAME: Row = Row {
@@ -363,6 +485,7 @@ const GROUP_RENAME: Row = Row {
     own_member: false,
     delegable: false,
     quorum: QuorumRule::Never,
+    person: PersonRule::Always(Person::Never),
 };
 
 const GROUP_STATE: Row = Row {
@@ -371,6 +494,7 @@ const GROUP_STATE: Row = Row {
     own_member: false,
     delegable: false,
     quorum: QuorumRule::Never,
+    person: PersonRule::Always(Person::Never),
 };
 
 const GROUP_ROLE: Row = Row {
@@ -379,6 +503,7 @@ const GROUP_ROLE: Row = Row {
     own_member: false,
     delegable: false,
     quorum: QuorumRule::Never,
+    person: PersonRule::Always(Person::Never),
 };
 
 const APP: Row = Row {
@@ -387,6 +512,7 @@ const APP: Row = Row {
     own_member: false,
     delegable: false,
     quorum: QuorumRule::Never,
+    person: PersonRule::Always(Person::Never),
 };
 
 /// `device_refuse`: an own device, or an owner or admin.
@@ -396,6 +522,7 @@ const DEVICE_REFUSE: Row = Row {
     own_member: true,
     delegable: false,
     quorum: QuorumRule::Never,
+    person: PersonRule::Always(Person::Never),
 };
 
 /// `member_rekey`: an own device.
@@ -405,6 +532,7 @@ const MEMBER_REKEY: Row = Row {
     own_member: true,
     delegable: false,
     quorum: QuorumRule::Never,
+    person: PersonRule::Always(Person::Never),
 };
 
 /// `group_rekey`: an owner or admin, and whoever administers the group.
@@ -414,6 +542,7 @@ const GROUP_REKEY: Row = Row {
     own_member: false,
     delegable: false,
     quorum: QuorumRule::Never,
+    person: PersonRule::Always(Person::Never),
 };
 
 /// `passkeys_set`: an own device.
@@ -423,6 +552,7 @@ const PASSKEYS_SET: Row = Row {
     own_member: true,
     delegable: false,
     quorum: QuorumRule::Never,
+    person: PersonRule::WhenItGives(Person::PersonOrDay),
 };
 
 /// `recovery_set`: an own device. Who signs along decides how long the set waits.
@@ -432,6 +562,7 @@ const RECOVERY_SET: Row = Row {
     own_member: true,
     delegable: false,
     quorum: QuorumRule::Never,
+    person: PersonRule::Always(Person::ByTheOrder),
 };
 
 /// `stop`: who may end a wait depends on what waits, so no role stands here.
@@ -441,6 +572,7 @@ const STOP: Row = Row {
     own_member: true,
     delegable: false,
     quorum: QuorumRule::Never,
+    person: PersonRule::Always(Person::Never),
 };
 
 /// `account_delete`: the owners and admins, as many as an escrow opening asks for.
@@ -450,6 +582,7 @@ const ACCOUNT_DELETE: Row = Row {
     own_member: false,
     delegable: false,
     quorum: QuorumRule::Always(QuorumClass::AdminChange),
+    person: PersonRule::Always(Person::PersonAndWait(BEFORE_THE_ACCOUNT_IS_DELETED)),
 };
 
 /// The authority table v0, one row for each op, in the order of `OpName::ALL`.
