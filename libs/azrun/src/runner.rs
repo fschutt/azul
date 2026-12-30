@@ -277,6 +277,8 @@ impl Runner {
     /// As [`Runner::announce`].
     pub fn add(self: &Arc<Runner>, mut plan: Plan) -> Result<Value, ApiError> {
         plan.user = self.ctx.users.of(&plan.site).map_err(|why| ApiError::new(500, why))?;
+        // Before the lock of all sites: a large folder of uploads takes a while, and the watchdog asks for the state meanwhile.
+        mounts::take_over(&self.ctx.home, &plan).map_err(|why| ApiError::new(500, why))?;
         let limits = &self.ctx.limits;
         let mut sites = locked(&self.sites);
         let running_total: usize = sites.values().map(|site| site.versions.values().filter(|instance| running(instance)).count()).sum();

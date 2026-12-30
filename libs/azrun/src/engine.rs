@@ -353,7 +353,7 @@ pub fn line(engine: &Engine, plan: &Plan, mounts: &[MountPath], secrets_dir: &Pa
         if plan.outside.as_ref().is_some_and(|outside| outside.hosts.is_some()) && !plan.run.env.iter().any(|(name, _)| name == "SSL_CERT_FILE") {
             plain.push(("SSL_CERT_FILE".to_string(), format!("/run/secrets/{}", crate::outside::AUTHORITIES_FILE)));
         }
-        words = crate::phpwire::with_prepend(crate::phpwire::tuned(words, plan, run_dir, port.is_some()), plan, secrets_dir);
+        words = crate::phpwire::with_prepend(crate::phpwire::tuned(words, plan, run_dir, port.is_some()), plan);
     }
     match engine {
         Engine::Direct => {

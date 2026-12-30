@@ -72,7 +72,7 @@ fn an_app_with_a_start_file_of_its_own_has_it_before_its_router() {
     let router = fs::read_to_string(secrets.join(ROUTER_FILE)).unwrap();
     assert!(router.ends_with("\nrequire '/run/secrets/azl-prepend.php';\nreturn require '/app/public/azrun-router.php';\n"), "{router}");
     // Its list of folders gets the two files and not the secrets beside them, and the folder that says what is full.
-    let line = |command: &str| with_prepend(words(command), &plan, &secrets).join(" ");
+    let line = |command: &str| with_prepend(words(command), &plan).join(" ");
     let ours = "-d auto_prepend_file=/run/secrets/azl-prepend.php -d azl.first=\"/app/azrun-start.php\" -d open_basedir=\"/app:/run/secrets/azl-prepend.php:/run/secrets/azl-router.php:/run/full\"";
     assert_eq!(line(SERVER), format!("php -c /app/azrun.ini -S 127.0.0.1:1 -t /app/public {ours} /run/secrets/azl-router.php"));
     // PHP reads the start file of a job by itself, so its command stays.
@@ -88,7 +88,7 @@ fn an_app_without_a_router_or_a_start_file_stays_as_it_is() {
         let plan = app(scratch.path(), ini, command);
         assert_eq!((front(&plan), router_for(&plan), prepend_for(&plan)), (Front::Unneeded, None, None), "{command}");
         let secrets = mounts::write_secrets(&scratch.path().join("run"), &plan).unwrap();
-        assert_eq!(with_prepend(words(command), &plan, &secrets), words(command));
+        assert_eq!(with_prepend(words(command), &plan), words(command));
     }
 }
 
@@ -114,7 +114,7 @@ fn a_router_that_runs_without_the_start_file_is_named() {
     let plan = app(scratch.path(), "auto_prepend_file = /app/${DIR}/start.php\n", SERVER);
     let secrets = mounts::write_secrets(&scratch.path().join("run"), &plan).unwrap();
     assert_eq!((left_out(&plan), front(&plan)), (Vec::new(), Front::Stands { path: "/app/public/azrun-router.php".to_string(), word: "/app/public/azrun-router.php".to_string() }));
-    assert!(with_prepend(words(SERVER), &plan, &secrets).contains(&"azl.first=\"/app/${DIR}/start.php\"".to_string()));
+    assert!(with_prepend(words(SERVER), &plan).contains(&"azl.first=\"/app/${DIR}/start.php\"".to_string()));
     // An app without a start file of its own is told only what it misses.
     let mut plan = plan_in(scratch.path(), Processes::One, "");
     plan.run.command = words("php -c /app/azrun.ini -S 127.0.0.1:1 --what /app r.php");
@@ -125,11 +125,11 @@ fn a_router_that_runs_without_the_start_file_is_named() {
     let mut plan = with_mail(scratch.path(), relative);
     plan.run.command = words(SERVER);
     let secrets = mounts::write_secrets(&scratch.path().join("run"), &plan).unwrap();
-    assert_eq!(with_prepend(words(SERVER), &plan, &secrets), words(SERVER));
+    assert_eq!(with_prepend(words(SERVER), &plan), words(SERVER));
     let said = left_out(&plan);
     assert!(said.len() == 1 && said[0].contains("write the whole path: the app runs without mail(), its start file"), "{said:?}");
     // A job of the same app has no router: PHP finds its start file by itself, and so does the one of the runner.
-    let job = with_prepend(words("php -c /app/azrun.ini job.php"), &plan, &secrets).join(" ");
+    let job = with_prepend(words("php -c /app/azrun.ini job.php"), &plan).join(" ");
     assert!(job.contains("-d azl.first=\"start.php\" -d disable_functions=\"mail\" -d azl.mail=1 job.php"), "{job}");
 }
 
@@ -248,7 +248,7 @@ fn every_address_has_the_start_file_once_and_the_app_sees_nothing_else() {
     here.put("public/note.txt", "a file\n");
     here.put("public/router.php", "<?php\n$top = 'global';\n$path = parse_url($_SERVER['REQUEST_URI'], PHP_URL_PATH);\nif ($path === '/gone/') { http_response_code(404); echo 'gone'; return true; }\nif (is_file(__DIR__ . $path)) { return false; }\nrequire 'page.php';\n");
     here.put("public/page.php", "<?php\nfunction top(): string { global $top; return (string) $top; }\n$server = array_intersect_key($_SERVER, array_flip(['SCRIPT_FILENAME', 'SCRIPT_NAME', 'PHP_SELF', 'PATH_INFO', 'QUERY_STRING', 'DOCUMENT_ROOT']));\necho json_encode([$server, __DIR__, getcwd(), top(), $_GET]), '|', function_exists('from_start') ? from_start() . $times : 'no start file';\n");
-    let ours = here.words(&with_prepend(plan.run.command.clone(), &plan, &here.secrets));
+    let ours = here.words(&with_prepend(plan.run.command.clone(), &plan));
     assert!(ours.last().unwrap().ends_with(ROUTER_FILE), "{ours:?}");
     let with = Server::start(&ours, &[]);
     // A newer PHP reads the start file before the router by itself. Without the setting only the router of the runner can bring it, so this
@@ -312,7 +312,7 @@ fn a_readable_address_has_the_mail_the_proxy_and_the_name_of_its_request() {
     let mails = TcpListener::bind("127.0.0.1:0").unwrap();
     let port = mails.local_addr().unwrap().port().to_string();
     let env = [("DB_USER", "azl"), ("HTTPS_PROXY", "http://v1:the-other-password@127.0.0.1:20011"), ("SMTP_PORT", port.as_str()), ("SMTP_USER", "v1"), ("SMTP_PASSWORD", "password-of-the-door")];
-    let server = Server::start(&here.words(&with_prepend(plan.run.command.clone(), &plan, &here.secrets)), &env);
+    let server = Server::start(&here.words(&with_prepend(plan.run.command.clone(), &plan)), &env);
     let mail_server = thread::spawn(move || [one_mail(&mails), one_mail(&mails)]);
     let name = "0123456789abcdef0123";
     for (path, file) in [("/contact/", "router.php"), ("/page.php", "page.php")] {

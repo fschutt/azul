@@ -151,6 +151,24 @@ pub fn copy_tree(from: &Path, to: &Path, max_bytes: u64, max_entries: usize) -> 
     Ok(())
 }
 
+/// Gives the live folders that this version uses to its site, with everything in them, where they still belong to the runner ([`SiteUser::folder`]). One that
+/// is not there yet is made by [`prepare`].
+///
+/// # Errors
+///
+/// As [`SiteUser::folder`].
+pub fn take_over(home: &Path, plan: &Plan) -> Result<(), String> {
+    for mount in &plan.run.mounts {
+        if let MountSource::Persist { name, version_scope, .. } = &mount.source {
+            let live = live_folder(home, &plan.site, name, plan.version, *version_scope);
+            if live.is_dir() {
+                plan.user.folder(&live)?;
+            }
+        }
+    }
+    Ok(())
+}
+
 /// The folders of a version, made and filled as its mode says. `has_been_live` says whether the site has or had a live version, one that is
 /// still starting among them.
 ///
@@ -198,6 +216,7 @@ pub fn drop_preview(home: &Path, site: &str, version: u64, user: SiteUser) {
         // drop: what stays here goes when a preview of this number starts again
         let _ = user.remove(&one.path());
     }
+    // drop: a folder in it stayed, and goes as said above
     let _ = fs::remove_dir(&folder);
 }
 

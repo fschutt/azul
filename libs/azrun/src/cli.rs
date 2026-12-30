@@ -413,6 +413,7 @@ fn users_of_the_unit(names: &unit::Names) -> Result<words::Users, String> {
     match range::fits(&names.user()) {
         Ok(_) => Ok(words::Users::Each),
         Err(why @ range::NoRange::Forbidden(_)) => {
+            crate::users::one_for_all(Path::new(&names.home())).map_err(|folders| format!("azrun print-unit: {why}. {folders}"))?;
             eprintln!("azrun print-unit: one user for all sites, because {why}");
             Ok(words::Users::One)
         }

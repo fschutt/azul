@@ -162,10 +162,10 @@ fn write(path: &Path, text: &str) {
 
 /// A program that says `version`, prints the unit of its version, and answers a probe with what the file `codes/<program that is
 /// installed>` holds, over HTTPS with `tls/<program that is installed>`. A version with a word in capitals is a program with a fault:
-/// `NOUNIT` prints no unit, `MUTE` cannot ask.
+/// `NOUNIT` prints no unit, `MUTE` cannot ask. The unit of `USERS` gives each site a user of its own.
 fn fake(dir: &Path, name: &str, version: &str) -> String {
     format!(
-        "#!/bin/sh\ncase \"$1\" in\n  version | --version) echo '{name} {version}' ;;\n  print-unit) case '{version}' in *NOUNIT*) exit 1 ;; esac; echo 'unit of {version}' ;;\n  probe) case '{version}' in *MUTE*) exit 75 ;; esac; V=$(\"{bin}\" version); D=$(cat \"{dir}/deaf/$V\" 2>/dev/null || echo 0); if [ \"$D\" -gt 0 ]; then echo $((D - 1)) > \"{dir}/deaf/$V\"; exit 1; fi; case \" $* \" in *' --tls '*) cat \"{dir}/tls/$V\" 2>/dev/null ;; *) N=$(cat \"{dir}/starts/$V\" 2>/dev/null || echo 0); if [ \"$N\" -gt 0 ]; then case \" $* \" in *' --site '*) echo $((N - 1)) > \"{dir}/starts/$V\" ;; esac; echo AZ-HTTP=503; else cat \"{dir}/codes/$V\" 2>/dev/null; fi ;; esac ;;\nesac\n",
+        "#!/bin/sh\ncase \"$1\" in\n  version | --version) echo '{name} {version}' ;;\n  print-unit) case '{version}' in *NOUNIT*) exit 1 ;; *USERS*) echo 'ExecStart=!/x' ;; esac; echo 'unit of {version}' ;;\n  probe) case '{version}' in *MUTE*) exit 75 ;; esac; V=$(\"{bin}\" version); D=$(cat \"{dir}/deaf/$V\" 2>/dev/null || echo 0); if [ \"$D\" -gt 0 ]; then echo $((D - 1)) > \"{dir}/deaf/$V\"; exit 1; fi; case \" $* \" in *' --tls '*) cat \"{dir}/tls/$V\" 2>/dev/null ;; *) N=$(cat \"{dir}/starts/$V\" 2>/dev/null || echo 0); if [ \"$N\" -gt 0 ]; then case \" $* \" in *' --site '*) echo $((N - 1)) > \"{dir}/starts/$V\" ;; esac; echo AZ-HTTP=503; else cat \"{dir}/codes/$V\" 2>/dev/null; fi ;; esac ;;\nesac\n",
         bin = dir.join("bin/azproxy").display(),
         dir = dir.display()
     )
@@ -192,6 +192,7 @@ impl Server {
             &at.join("path/systemctl"),
             &format!("#!/bin/sh\necho \"$*\" >> {d}/systemctl.log\ncase \"$1\" in\n  is-active) if [ -e {d}/stopped ] || [ -e \"{d}/stopped-$2\" ]; then echo inactive; exit 3; fi; case \"$({d}/bin/azproxy version)$({d}/bin/azrun version)$({d}/bin/wasmer version)\" in *DOWN*) echo failed ;; *) echo active ;; esac ;;\n  show) echo 0 ;;\nesac\n", d = at.display()),
         );
+        write(&at.join("path/chown"), &format!("#!/bin/sh\necho \"chown $*\" >> {d}/systemctl.log\n", d = at.display()));
         write(&at.join("path/sleep"), "#!/bin/sh\nexit 0\n");
         // the clock goes ten seconds on with every look, because `sleep` takes no time
         write(&at.join("path/date"), &format!("#!/bin/sh\nN=$(($(cat {d}/clock 2>/dev/null || echo 0) + 10)); echo $N > {d}/clock; echo $N\n", d = at.display()));
@@ -281,7 +282,7 @@ impl Server {
         let of_the_runner = runner_as("azrun");
         assert!(text.contains(&of_the_runner));
         let mut text = text.replacen(&line, &format!("SUDO=''\nAS=''\nPATH={}:$PATH\n", self.at("path").display()), 1).replacen(&of_the_runner, "RAS=''\n", 1);
-        for (name, file) in [("BIN", "bin/azproxy"), ("RBIN", "bin/azrun"), ("UNIT", "unit"), ("RUNIT", "runit"), ("CONF", "conf"), ("ROOT", "root"), ("SOCKET", "azrun.sock"), ("ENGINE", "bin/wasmer"), ("TOOLS", "tools")] {
+        for (name, file) in [("BIN", "bin/azproxy"), ("RBIN", "bin/azrun"), ("UNIT", "unit"), ("RUNIT", "runit"), ("CONF", "conf"), ("ROOT", "root"), ("SOCKET", "azrun.sock"), ("ENGINE", "bin/wasmer"), ("TOOLS", "tools"), ("RHOME", "home")] {
             let lines: Vec<String> = text.lines().map(|line| if line.starts_with(&format!("{name}=")) { format!("{name}={}", self.at(file).display()) } else { line.to_string() }).collect();
             text = lines.join("\n") + "\n";
         }
@@ -719,8 +720,40 @@ fn the_same_program_again_changes_nothing_and_nothing_kept_is_said() {
 fn the_folder_of_the_proxy_never_changes_its_owner() {
     // the runner reads the versions through its group: a chown of the folder takes the sites of the kind wasix down
     for task in [Task::Upgrade, Task::Back] {
-        assert!(!script(task, "/tmp/x", &[], 7, &[], &Instance::default()).unwrap().contains("chown"));
+        let text = script(task, "/tmp/x", &[], 7, &[], &Instance::default()).unwrap();
+        let lines: Vec<&str> = text.lines().filter(|line| line.contains("chown")).map(str::trim).collect();
+        assert_eq!(lines, ["if $SUDO test -d \"$RHOME/$D\"; then $SUDO chown -R -h \"$RUSER:$RUSER\" \"$RHOME/$D\"; fi"], "only in the home of the runner");
     }
+}
+
+/// The new runner gave the folders to the users of the sites. The one before it has the same user for all of them and could not read them.
+#[test]
+fn the_folders_of_the_sites_go_back_with_a_runner_that_has_one_user_for_all() {
+    let given = |server: &Server| {
+        let log = fs::read_to_string(server.at("systemctl.log")).unwrap_or_default();
+        log.lines().filter(|line| line.starts_with("chown") || line.contains("azrun.service") && !line.starts_with("is-active") && !line.starts_with("show")).map(|line| line.replace(&server.dir.path().display().to_string(), "")).collect::<Vec<String>>()
+    };
+    let new = || {
+        let server = Server::new();
+        fs::create_dir_all(server.at("home/mounts")).unwrap();
+        fs::create_dir_all(server.at("home/apps")).unwrap();
+        fs::write(server.at("home/users"), "1965883394 pages.test\n").unwrap();
+        server
+    };
+    let back = ["restart azrun.service", "stop azrun.service", "chown -R -h azrun:azrun /home/mounts", "chown -R -h azrun:azrun /home/apps", "restart azrun.service"];
+    // The new one does not come up, and a person asks for the way back.
+    let server = new();
+    assert!(matches!(server.run(Task::Upgrade, &[server.send(Part::Runner, "0.3.0-USERS-DOWN")]).unwrap(), Outcome::RolledBack { .. }));
+    assert_eq!(given(&server), back);
+    let server = new();
+    server.run(Task::Upgrade, &[server.send(Part::Runner, "0.3.0-USERS")]).unwrap();
+    assert!(matches!(server.run(Task::Back, &[]).unwrap(), Outcome::Done(_)));
+    assert_eq!(given(&server), back);
+    // Both give each site a user: the folders stay as they are.
+    let server = new();
+    server.run(Task::Upgrade, &[server.send(Part::Runner, "0.3.0-USERS")]).unwrap();
+    server.run(Task::Upgrade, &[server.send(Part::Runner, "0.4.0-USERS-DOWN")]).unwrap();
+    assert_eq!(given(&server), ["restart azrun.service"; 3]);
 }
 
 #[test]

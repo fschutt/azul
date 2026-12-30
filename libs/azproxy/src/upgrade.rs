@@ -188,6 +188,8 @@ RUNIT='{runner_unit}'
 RSERVICE={runner_service}
 ENGINE='{engine}'
 TOOLS={runner_home}/tools
+RHOME={runner_home}
+RUSER={runner_user}
 {runner_as}SOCKET={socket}
 WANT_PROXY='{want_proxy}'
 WANT_RUNNER='{want_runner}'
@@ -221,6 +223,16 @@ commit() {{
 swap() {{
   $SUDO test -f "$1.prev" || return 0
   second "$1" "$1.other" && $SUDO mv -f -- "$1.prev" "$1" && $SUDO mv -f -- "$1.other" "$1.prev"
+}}
+# the way back. The runner that comes back can be one that has the same user for all sites, and it cannot read the folders that this one gave to the users of
+# the sites: they go to its user while no app runs. No link is followed, because the runner may write in its home. The names are PLACES in unit.rs of azrun
+back() {{
+  each swap
+  if [ "$RUNNER" = 0 ] || [ -z "$WANT_RUNNER" ] || $SUDO grep -q '^ExecStart=!' "$RUNIT" || ! $SUDO test -f "$RHOME/users"; then return 0; fi
+  {systemctl} stop "$RSERVICE"
+  for D in {places}; do
+    if $SUDO test -d "$RHOME/$D"; then $SUDO chown -R -h "$RUSER:$RUSER" "$RHOME/$D"; fi
+  done
 }}
 forget() {{ $SUDO rm -f -- "$1.prev"; }}
 clean() {{ $SUDO rm -f -- "$1.new" "$1.keep" "$1.other"; }}
@@ -397,7 +409,7 @@ main() {{
     if ! each commit; then each swap; each forget; each clean; echo 'AZ-ERROR=disk'; return 49; fi
   else
     if [ "$RUNNER" = 1 ] && {{ $SUDO test -f "$RBIN.prev" || $SUDO test -f "$RUNIT.prev" || $SUDO test -f "$ENGINE.prev"; }}; then WANT_RUNNER=back; fi
-    each swap
+    back
   fi
   start
   if healthy; then
@@ -410,7 +422,7 @@ main() {{
   else
     echo "AZ-WHY=$WHY"
     said
-    each swap
+    back
     # a program that failed is not kept: a rollback never starts it
     if [ "$TASK" = upgrade ]; then each forget; fi
     start
@@ -441,6 +453,8 @@ exit $RC
         root = instance.root_word(),
         runner_service = names.service(),
         runner_home = names.home(),
+        runner_user = names.user(),
+        places = azrun::unit::PLACES.map(|(place, _)| place).join(" "),
         runner_as = runner_as(&names.user()),
         package = package_function("$RAS"),
         socket = names.socket(),

@@ -50,11 +50,13 @@ fn a_full_range_refuses_the_next_site_by_name() {
 #[test]
 fn a_number_that_owns_a_folder_is_not_given_again() {
     let own = rustix::process::getuid().as_raw();
-    for place in PLACES {
+    for (place, steps) in PLACES {
         let scratch = Scratch::new("users");
-        fs::create_dir_all(scratch.path().join(place).join("tuesday.example/uploads")).unwrap();
+        let folder = ["tuesday.example", "v3", "uploads"][3 - steps..].iter().fold(scratch.path().join(place), |above, name| above.join(name));
+        fs::create_dir_all(&folder).unwrap();
         // The folder belongs to the user of this test, so the range is laid around that one.
         let range = Numbers { first: own.saturating_sub(5), count: 100, ..numbers(0) };
+        assert_eq!(folders(scratch.path()).map(|(path, _)| path).collect::<Vec<PathBuf>>(), [folder]);
         assert_eq!(number(&open(scratch.path(), range), "wednesday.example"), own + 1, "{place}");
     }
 }

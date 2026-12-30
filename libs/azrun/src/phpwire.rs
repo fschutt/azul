@@ -685,9 +685,12 @@ fn read_settings(text: &str) -> Settings {
 /// The words of a command of this version, with the settings that make PHP read the start file, and with the router of the runner where the app
 /// has one. A command that is not PHP, and an app that has no such file, stay as they are; so does a command whose settings cannot be read here
 /// ([`left_out`]): its pages are there, and that is all.
+///
+/// The start file itself is not looked for: only the site may look into its folder. It is there when [`prepend_for`] has a text, because
+/// [`crate::mounts::write_secrets`] writes that text or ends the start of the version.
 #[must_use]
-pub fn with_prepend(mut words: Vec<String>, plan: &Plan, secrets_dir: &Path) -> Vec<String> {
-    if words.first().is_none_or(|word| word != "php") || !secrets_dir.join(PREPEND_FILE).is_file() {
+pub fn with_prepend(mut words: Vec<String>, plan: &Plan) -> Vec<String> {
+    if words.first().is_none_or(|word| word != "php") || prepend_for(plan).is_none() {
         return words;
     }
     let Ok((found, end)) = readable(&words, plan) else { return words };

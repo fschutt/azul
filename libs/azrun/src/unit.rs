@@ -142,6 +142,10 @@ fn plain(path: &str) -> bool {
     path.starts_with('/') && path.len() <= 200 && !path.contains("..") && path.bytes().all(|b| b.is_ascii_alphanumeric() || b"/._-".contains(&b))
 }
 
+/// The folders of the home in which folders of the sites lie, and how many steps down. Example: `previews/blog.example/v3/uploads` is three steps down.
+/// The update of azproxy gives them back when it goes back to a runner with one user for all sites.
+pub static PLACES: [(&str, usize); 6] = [("mounts", 2), ("old", 2), ("notes", 2), ("engine-cache", 2), ("previews", 3), ("apps", 3)];
+
 /// Whether the service of this unit gives each site a user of its own.
 #[must_use]
 pub fn users_of(text: &str) -> Users {

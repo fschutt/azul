@@ -481,6 +481,7 @@ pub fn own_group(command: &mut Command, rules: Option<Rules>) {
 pub fn own_group_as(command: &mut Command, rules: Option<Rules>, user: crate::users::SiteUser, folder: Option<std::ffi::CString>) {
     use std::os::unix::process::CommandExt;
     command.process_group(0);
+    // drop: they are plain values, and only Linux has walls and users for a process
     #[cfg(not(target_os = "linux"))]
     let _ = (rules, user);
     #[cfg(target_os = "linux")]
