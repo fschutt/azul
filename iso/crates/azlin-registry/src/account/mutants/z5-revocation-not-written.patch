@@ -5,10 +5,10 @@
 diff --git a/iso/crates/azlin-registry/src/account/keyrev.rs b/iso/crates/azlin-registry/src/account/keyrev.rs
 --- a/iso/crates/azlin-registry/src/account/keyrev.rs
 +++ b/iso/crates/azlin-registry/src/account/keyrev.rs
-@@ -176,7 +176,7 @@
-         return Ok(Applied::nothing(reply));
+@@ -246,7 +246,7 @@
+         return Applied::nothing(reply);
      }
-     Ok(Applied {
+     Applied {
 -        changes: vec![Change::PutAnchors(revoked)],
 +        changes: Vec::new(),
          events: Vec::new(),

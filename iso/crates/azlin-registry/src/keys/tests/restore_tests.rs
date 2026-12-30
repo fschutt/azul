@@ -4,13 +4,14 @@
 use azlin_regbase::AnchorsFrom;
 
 use super::support::*;
+use crate::account::AccountWrite;
 use crate::canon::{Canon, Reader, Writer};
 use crate::keys::{
     key_status, open_identity, open_live, plan_rotation, try_waiting_key, AnchorsFault, EpochPin,
-    ForceWhy, KeyCmd, KeyError, KeyOutcome, KeyPins, KeyRows, KeyTrouble, OperatorNeed, PinFault,
-    Pinned, PlanError,
+    ForceWhy, KeyError, KeyOutcome, KeyPins, KeyRows, KeyTrouble, OperatorNeed, PinFault, Pinned,
+    PlanError,
 };
-use crate::rows::{KeyKind, KeyState, RevokeReason};
+use crate::rows::{KeyKind, KeyState};
 use crate::store::{Change, RegistryRead, RegistryStore};
 use crate::testkit::{another_map, from_map, map_mark, signing_key};
 
@@ -69,12 +70,8 @@ fn an_older_key_does_not_sign_again_after_a_restore() {
 fn a_revoked_key_does_not_come_back_with_the_restore_either() {
     let mut world = World::founded(&[1, 2, 3]);
     let copy = world.clone();
-    let revoke = KeyCmd::Revoke {
-        kind: KeyKind::Credential,
-        epoch: e(1),
-        reason: RevokeReason::Compromised,
-    };
-    assert_eq!(world.apply(&revoke, at(1, 0)), KeyOutcome::Done);
+    let revoked = world.revoke(KeyKind::Credential, 1, at(1, 0));
+    assert_eq!(revoked, Ok(AccountWrite::Updated));
 
     let mut world = restored(&copy, &world);
     assert_eq!(world.active(), Some(e(1)));
@@ -241,12 +238,8 @@ fn pins_never_go_back() {
     assert_eq!(numbers(&world), (2, 1), "key 2 is made, key 1 signs");
     world.lead(at(30, 0));
     assert_eq!(numbers(&world), (2, 2));
-    let revoke = KeyCmd::Revoke {
-        kind: KeyKind::Credential,
-        epoch: e(2),
-        reason: RevokeReason::Operator,
-    };
-    assert_eq!(world.apply(&revoke, at(31, 0)), KeyOutcome::Done);
+    let revoked = world.revoke(KeyKind::Credential, 2, at(31, 0));
+    assert_eq!(revoked, Ok(AccountWrite::Updated));
     assert_eq!(numbers(&world), (2, 3), "nothing up to key 2 signs");
 
     let before = world.pins;
@@ -381,12 +374,8 @@ fn after_a_restore_the_key_before_the_active_one_ends_as_well() {
     let copy = world.clone();
     // After the copy: key 1 is revoked, and key 2 is replaced by key 3.
     for epoch in [1, 2] {
-        let revoke = KeyCmd::Revoke {
-            kind: KeyKind::Credential,
-            epoch: e(epoch),
-            reason: RevokeReason::Compromised,
-        };
-        assert_eq!(world.apply(&revoke, at(30, 60)), KeyOutcome::Done);
+        let revoked = world.revoke(KeyKind::Credential, epoch, at(30, 60));
+        assert_eq!(revoked, Ok(AccountWrite::Updated));
     }
     world.lead(at(30, 60));
     let mut world = restored(&copy, &world);

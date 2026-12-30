@@ -30,7 +30,7 @@ use crate::dispatch::{Answer, Broken, Command, Refresh, Stopped};
 use crate::entries::LogOf;
 use crate::error::Invariant;
 use crate::keys::{EpochPin, KeyCmd, KeyOutcome, KeyRefusal, KeySweep};
-use crate::rows::{AccountState, Holds, KeyFailure, KeyKind, RevokeReason};
+use crate::rows::{AccountState, Holds, KeyFailure, KeyKind};
 use crate::session::{
     self, AttestationFacts, DeviceProof, Grant, GrantFacts, RefreshCmd, RefreshOutcome,
     RefreshRefusal, RefreshSubject, SsoFacts,
@@ -191,11 +191,6 @@ fn key_orders() -> Vec<KeyCmd> {
             blob,
         },
         KeyCmd::Retire { epoch },
-        KeyCmd::Revoke {
-            kind: KeyKind::Identity,
-            epoch,
-            reason: RevokeReason::VARIANTS[0],
-        },
     ]
 }
 

@@ -16,7 +16,7 @@
 //! | [`entitlement`] | [`apply_entitlement`]: a payments-key-signed entitlement applied to `reg_account`; the seams [`EntitlementVerifier`] and [`PolicyDefaults`] |
 //! | [`ban`] | the ban's rules, [`MAX_BAN_GRACE`] |
 //! | [`operator`] | [`apply_operator`]: lock, unlock, ban, unban, public links, the archive mark, each a row SIGNED by the operator and ordered by a per-account sequence number; the seam [`OperatorVerifier`] |
-//! | [`keyrev`] | [`apply_key_revocation`]: the operator's signed row that sets `revoked_from` in the stored window of a payments key (it only moves earlier), and [`carry_revocations`] for the entry that installs a new map; the seam [`KeyRevocationVerifier`] |
+//! | [`keyrev`] | [`apply_key_revocation`]: the operator's signed row that ends a key: a payments key (`revoked_from` in its stored window, which only moves earlier) or a key of the metadata group, and [`carry_revocations`] for the entry that installs a new map; the seam [`KeyRevocationVerifier`] |
 //! | [`delete`] | [`apply_delete`]: the state facts of the 14-day cool-off, and when a purge is due |
 //!
 //! # The model in one paragraph
@@ -65,7 +65,7 @@ pub use invitation::{sweep_invitations, InvitationSweep};
 pub use invited::{apply_invitation, InvitationOutcome, InvitationPut};
 pub use keyrev::{
     apply_key_revocation, carry_revocations, KeyRevocationCmd, KeyRevocationFacts,
-    KeyRevocationOutcome, KeyRevocationReply, KeyRevocationVerifier,
+    KeyRevocationOutcome, KeyRevocationReply, KeyRevocationVerifier, RevokedKind,
 };
 pub use lifecycle::{
     derive_state, settle, sweep_accounts, AccountSweep, Derived, Detail, LOCK_AFTER, PURGE_DUE_MAX,
