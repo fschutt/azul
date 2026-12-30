@@ -813,7 +813,7 @@ unsafe fn controller_created(
         return;
     };
     let was = views.busy;
-    views.busy = true;
+    views.busy = Busy::OwnCall;
     let failure = unsafe { attach(views, window, id, result, controller) };
     if let Some(views) = unsafe { views_of(window) } {
         views.busy = was;
@@ -945,22 +945,61 @@ unsafe fn navigation_starting(window: HWND, id: WebViewId, args: *mut c_void) {
     }
 }
 
-/// Ask the app about a navigation of view `id` at once. A handler that ran
-/// inside the backend's own call (`busy`) has no window to ask: it goes
-/// ahead.
+/// Who has the web views of a window at the moment.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Busy {
+    /// Nobody: the app can be asked.
+    No,
+    /// The backend is inside a call of its own to `WebView2`, for example the navigation that the app ordered.
+    OwnCall,
+    /// The app's callbacks run, for an earlier navigation.
+    AppAnswers,
+}
+
+/// What happens to a navigation before the app is asked.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Navigation {
+    AskTheApp,
+    /// The app ordered it.
+    Goes,
+    /// The app cannot be asked, and one page may not go where the app would not let it: cancelled.
+    Cancelled,
+}
+
+impl Busy {
+    /// A callback of the app may show a dialog, whose message loop hands the next navigation to this program. The app cannot answer
+    /// two questions at a time, and "not asked" is not "yes".
+    pub(crate) const fn navigation(self) -> Navigation {
+        match self {
+            Self::No => Navigation::AskTheApp,
+            Self::OwnCall => Navigation::Goes,
+            Self::AppAnswers => Navigation::Cancelled,
+        }
+    }
+}
+
+/// Ask the app about a navigation of view `id` at once: whether it goes ahead.
 unsafe fn decide_now(window: HWND, id: WebViewId, url: String, is_redirect: bool) -> bool {
+    // A window that goes has nobody who could say yes.
     let Some(ptr) = registry::get_window(window) else {
-        return true;
+        return false;
     };
     let win = unsafe { &mut *ptr };
     let request = {
         let Some(views) = win.webviews.as_mut() else {
-            return true;
+            return false;
         };
-        if views.busy {
-            return true;
+        match views.busy.navigation() {
+            Navigation::AskTheApp => {}
+            Navigation::Goes => return true,
+            Navigation::Cancelled => {
+                crate::plog_warn!(
+                    "[webview] a navigation was cancelled: the app still answers an earlier one"
+                );
+                return false;
+            }
         }
-        views.busy = true;
+        views.busy = Busy::AppAnswers;
         views.last_request += 1;
         views.last_request
     };
@@ -977,9 +1016,9 @@ unsafe fn decide_now(window: HWND, id: WebViewId, url: String, is_redirect: bool
         win.request_redraw();
     }
     let Some(views) = win.webviews.as_mut() else {
-        return true;
+        return false;
     };
-    views.busy = false;
+    views.busy = Busy::No;
     views.decided.remove(&request).unwrap_or(true)
 }
 
@@ -1041,18 +1080,18 @@ unsafe fn report_later(window: HWND, id: WebViewId, event: WebViewEvent) {
         return;
     };
     let win = unsafe { &mut *ptr };
-    let busy = match win.webviews.as_mut() {
+    let free = match win.webviews.as_mut() {
         Some(views) => {
             views.reports.push(WebViewReport {
                 id,
                 request: 0,
                 event,
             });
-            views.busy
+            views.busy == Busy::No
         }
         None => return,
     };
-    if !busy {
+    if free {
         win.pump_webviews_if_any();
     }
 }
@@ -1180,7 +1219,7 @@ pub struct WebView2Views {
     last_request: u64,
     /// Inside a call of the backend's own, or a decision: a handler run
     /// from there must not dispatch.
-    busy: bool,
+    busy: Busy,
 }
 
 impl WebView2Views {
@@ -1196,7 +1235,7 @@ impl WebView2Views {
             reports: Vec::new(),
             decided: BTreeMap::new(),
             last_request: 0,
-            busy: false,
+            busy: Busy::No,
         }
     }
 
@@ -1214,7 +1253,7 @@ impl WebView2Views {
     /// inside it does not dispatch.
     fn guarded<T>(&mut self, f: impl FnOnce(&mut Self) -> T) -> T {
         let was = self.busy;
-        self.busy = true;
+        self.busy = Busy::OwnCall;
         let out = f(self);
         self.busy = was;
         out
@@ -1353,7 +1392,7 @@ impl WebViewBackend for WebView2Views {
 
 impl Drop for WebView2Views {
     fn drop(&mut self) {
-        self.busy = true;
+        self.busy = Busy::OwnCall;
         for view in core::mem::take(&mut self.views).into_values() {
             view.tear_down();
         }

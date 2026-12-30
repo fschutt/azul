@@ -1,8 +1,8 @@
 //! Linux permission backend via `xdg-desktop-portal` (`org.freedesktop.portal.Desktop`).
 //!
 //! - Uses `org.freedesktop.portal.Camera::AccessCamera` and `org.freedesktop.portal.Device::AccessDevice`.
-//! - Outside Flatpak/Snap, when no portal is reachable, reports `Granted(Full)` and logs that the
-//!   kernel is not enforcing device-file access.
+//! - Outside Flatpak/Snap, when no portal is reachable, reports `Granted(Full)`: nothing stands between
+//!   the program and the camera there. In a sandbox the same means that nobody was asked: `NotDetermined`.
 //! - Runs blocking portal dialogs on a one-shot worker thread and pushes results into
 //!   `AsyncPermissionResults` for the capability pump.
 //! - Geolocation permission is handled by `extra/geolocation/linux.rs` via GeoClue2 `Start`.
@@ -13,8 +13,11 @@ use std::{
     time::Duration,
 };
 
-use azul_layout::managers::permission::{
-    AsyncPermissionResults, Capability, PermissionDiffEvent, PermissionQuality, PermissionState,
+use azul_layout::managers::{
+    notification::wire::in_flatpak_sandbox,
+    permission::{
+        AsyncPermissionResults, Capability, PermissionDiffEvent, PermissionQuality, PermissionState,
+    },
 };
 
 /// Portal Response codes (org.freedesktop.portal.Request::Response).
@@ -157,15 +160,45 @@ fn portal_access_blocking(capability: Capability) -> PermissionState {
     }
 }
 
-/// Documented policy when no portal is reachable: the kernel auto-grants to
-/// any process that can open the device file, so report Granted{Full} and
-/// log that the platform is not enforcing.
-fn no_portal_fallback(capability: Capability, why: &str) -> PermissionState {
-    crate::plog_warn!(
-        "[permission] linux: {} for {:?} — no portal enforcement, reporting Granted (kernel \
-         auto-grants to processes with device-file access)",
-        why,
-        capability
-    );
-    PermissionState::Granted(PermissionQuality::Full)
+/// Whether the system keeps this program away from the devices.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Sandbox {
+    /// An ordinary program: it opens what its user may open.
+    Outside,
+    /// Flatpak or Snap: a device is reached only after the person said yes.
+    Inside,
 }
+
+impl Sandbox {
+    fn of_this_process() -> Self {
+        let flatpak_id = std::env::var("FLATPAK_ID").ok();
+        let flatpak = in_flatpak_sandbox(
+            std::path::Path::new("/.flatpak-info").exists(),
+            flatpak_id.as_deref(),
+        );
+        if flatpak || std::env::var_os("SNAP").is_some() {
+            Self::Inside
+        } else {
+            Self::Outside
+        }
+    }
+
+    /// The answer when no portal could be asked.
+    const fn without_a_portal(self) -> PermissionState {
+        match self {
+            Self::Outside => PermissionState::Granted(PermissionQuality::Full),
+            Self::Inside => PermissionState::NotDetermined,
+        }
+    }
+}
+
+/// No portal could be asked about `capability`, for the reason `why`.
+fn no_portal_fallback(capability: Capability, why: &str) -> PermissionState {
+    let state = Sandbox::of_this_process().without_a_portal();
+    crate::plog_warn!("[permission] linux: {why} for {capability:?}, nobody was asked: {state:?}");
+    state
+}
+
+#[cfg(test)]
+#[path = "linux_test.rs"]
+mod tests;
