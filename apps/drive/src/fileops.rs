@@ -127,7 +127,7 @@ pub fn typed_name(
         return Ok(old.to_string());
     }
     check_name(typed)?;
-    let hidden = browse::extension_of(old).filter(|_| !show_extensions && !is_folder);
+    let hidden = browse::hidden_extension(old, is_folder, show_extensions);
     let name = match hidden {
         Some(ext) => format!("{typed}.{ext}"),
         None => typed.to_string(),

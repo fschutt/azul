@@ -143,8 +143,8 @@ impl Entry {
         }
     }
 
-    /// The name as Explorer shows it: without the extension when
-    /// "File name extensions" is off (a folder keeps its whole name).
+    /// The name as Explorer shows it: a document without its extension when "File name extensions"
+    /// is off (a folder and a program keep the whole name).
     #[must_use]
     pub fn display_name(&self, show_extensions: bool) -> String {
         shown_name(&self.name, self.is_folder, show_extensions)
@@ -170,17 +170,22 @@ impl Entry {
     }
 }
 
-/// The name `name` as the window shows it: a file's without its extension while extensions are
-/// hidden.
+/// The name `name` as the window shows it: a document's without its extension while extensions are
+/// hidden ([`hidden_extension`]).
 #[must_use]
 pub fn shown_name(name: &str, is_folder: bool, show_extensions: bool) -> String {
-    if show_extensions || is_folder {
-        return name.to_string();
-    }
-    match extension_of(name) {
+    match hidden_extension(name, is_folder, show_extensions) {
         Some(ext) => name[..name.len() - ext.len() - 1].to_string(),
         None => name.to_string(),
     }
+}
+
+/// The extension that the window leaves out of a name. It is one of a kind of document that this
+/// app knows. Every other one is shown: `invoice.pdf.command` is a program, and as `invoice.pdf` it
+/// would look like a document.
+#[must_use]
+pub fn hidden_extension(name: &str, is_folder: bool, show_extensions: bool) -> Option<&str> {
+    extension_of(name).filter(|ext| !show_extensions && !is_folder && kind_key(ext).is_some())
 }
 
 /// The extension of a file name, without its dot and without case folding:
@@ -1291,6 +1296,10 @@ mod tests {
         assert_eq!(f.display_name(false), "report.final");
         assert_eq!(folder("v1.2").display_name(false), "v1.2", "a folder has no extension");
         assert_eq!(file(".env", 1, 0).display_name(false), ".env");
+        // A member calls a program like a document, and its last ending is the only sign of it.
+        for name in ["invoice.pdf.command", "invoice.pdf.exe", "photo.jpg.lnk", "plan.docx.desktop", "setup.SCR"] {
+            assert_eq!(file(name, 1, 0).display_name(false), name);
+        }
         assert!(file(".env", 1, 0).is_hidden());
         assert!(folder(".azdrive-trash").is_hidden());
         assert!(!file("env", 1, 0).is_hidden());
