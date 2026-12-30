@@ -61,6 +61,7 @@ pub mod net;
 pub mod net_cards;
 pub mod netx;
 pub mod nl;
+pub mod orders;
 pub mod own_settings;
 pub mod page;
 pub mod panic;
@@ -107,12 +108,14 @@ pub const LOGSHIP_DIR: &str = crate::contract::files::LOGSHIP_DIR;
 /// The directories under `/run/azlin` that s3d writes, each its own (uid 1000, 0700). `/run/azlin`
 /// itself stays root's (0755), so s3d cannot replace node.toml, the ESP mount points or the log
 /// ring with a symlink. init reads what s3d leaves there only through `util::safe_fs`.
-pub const S3D_DIRS: [&str; 4] = [
+pub const S3D_DIRS: [&str; 5] = [
     crate::s3d::upgrade::NEXT_DIR,
     crate::s3d::disks::REQUEST_DIR,
     crate::s3d::admin::CONFIG_DIR,
     // The block's peers for the node firewall.
     firewall::PEERS_DIR,
+    // The orders of the operator to the machine.
+    crate::contract::orders::passed_on::FOLDER,
 ];
 
 /// Makes `path` a directory owned by `uid` with `mode`. An existing one must be a real directory,
@@ -987,6 +990,7 @@ pub fn main(args: &[String]) {
         supervisor::S3D_UID,
         node.is_some_and(|n| n.meta.dir.is_some()),
     );
+    let mut orders = orders::Orders::at_the_start(std::time::Instant::now());
     let disks_began = std::time::Instant::now();
     let mut disks_ready = false;
     let mut data_dirs: Vec<String> = Vec::new();
@@ -1108,6 +1112,17 @@ pub fn main(args: &[String]) {
                             s.renew();
                         }
                     }
+                    Some(Reply::Orders(looked)) => {
+                        orders.done(looked.waits, std::time::Instant::now());
+                        match looked.node_toml {
+                            orders::NodeTomlIs::Written => {
+                                for s in children.all_mut() {
+                                    s.renew();
+                                }
+                            }
+                            orders::NodeTomlIs::AsBefore => {}
+                        }
+                    }
                     Some(
                         Reply::Rollback(None)
                         | Reply::Requests
@@ -1199,6 +1214,9 @@ pub fn main(args: &[String]) {
                         // the disks again: a metadata SSD or a data disk that enumerated late, a
                         // log ring that fell back to tmpfs (REVIEW28 B7-6, B7-14)
                         jobs.reconcile(disk_recs.clone());
+                    } else if orders.due(now) && jobs.orders(cfg.source) {
+                        // the last one: the store hands orders on, and one after the other must not hold up a rollback
+                        orders.asked(now);
                     }
                 }
                 children.start_due();

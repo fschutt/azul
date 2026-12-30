@@ -25,7 +25,7 @@ use azlin_seams::Span;
 use azlin_timeguard::{Stamp, Sure, VoterSays};
 use bytes::Bytes;
 use hyper::StatusCode;
-use openraft::raft::AppendEntriesRequest;
+use openraft::raft::{AppendEntriesRequest, AppendEntriesResponse};
 use openraft::{BasicNode, CommittedLeaderId, Entry, EntryPayload, LogId, Vote};
 use tokio::time::Instant;
 
@@ -587,24 +587,71 @@ async fn a_leader_whose_clock_jumps_ahead_ends_no_wait_and_lets_another_one_lead
     }
 }
 
-/// What server 2, which leads in term 5, sends: an entry with each of these times, the first one with the number `first`. Those up to
-/// `counts` are on most servers.
-fn from_two(first: u64, times: &[i64], counts: Option<u64>) -> AppendEntriesRequest<TypeConfig> {
-    let of = |index| LogId::new(CommittedLeaderId::new(5, 2), index);
-    let entry = |(index, at): (u64, &i64)| {
-        let mut request = put("k", 0);
-        request.stamp(*at, Sure::Agreed);
-        Entry {
-            log_id: of(index),
-            payload: EntryPayload::Normal(request),
-        }
-    };
-    AppendEntriesRequest {
-        vote: Vote::new_committed(5, 2),
-        prev_log_id: first.checked_sub(1).map(of),
-        entries: (first..).zip(times).map(entry).collect(),
-        leader_commit: counts.map(of),
+/// Entry `index`, which server 2 wrote when it led in `term`.
+fn id(term: u64, index: u64) -> LogId<u64> {
+    LogId::new(CommittedLeaderId::new(term, 2), index)
+}
+
+/// A file is saved at `at`.
+fn saved_at(id: LogId<u64>, at: i64) -> Entry<TypeConfig> {
+    let mut request = put("k", 0);
+    request.stamp(at, Sure::Agreed);
+    Entry {
+        log_id: id,
+        payload: EntryPayload::Normal(request),
     }
+}
+
+/// The first entry of a new leader. It has no time.
+fn begins(id: LogId<u64>) -> Entry<TypeConfig> {
+    Entry {
+        log_id: id,
+        payload: EntryPayload::Blank,
+    }
+}
+
+/// Server 2, which leads in `term`, sends these entries. `after` is the one before them, and those up to `counts` are on most servers.
+fn sends(
+    term: u64,
+    after: Option<LogId<u64>>,
+    entries: Vec<Entry<TypeConfig>>,
+    counts: Option<LogId<u64>>,
+) -> AppendEntriesRequest<TypeConfig> {
+    AppendEntriesRequest {
+        vote: Vote::new_committed(term, 2),
+        prev_log_id: after,
+        entries,
+        leader_commit: counts,
+    }
+}
+
+/// The same in term 5: an entry with each of these times, the first one with the number `first`.
+fn from_two(first: u64, times: &[i64], counts: Option<u64>) -> AppendEntriesRequest<TypeConfig> {
+    let entry = |(index, at): (u64, &i64)| saved_at(id(5, index), *at);
+    sends(
+        5,
+        first.checked_sub(1).map(|before| id(5, before)),
+        (first..).zip(times).map(entry).collect(),
+        counts.map(|counts| id(5, counts)),
+    )
+}
+
+/// Server 1 does not know the time yet, and takes entry 0 of now and entry 1 of tomorrow. It does not hear that they count.
+async fn with_an_entry_of_tomorrow(world: &Arc<World>) -> (Server, i64) {
+    let server = Server::with_clocks(1, keeper(1, &world.clock(0))).await;
+    let tomorrow = world.secs() + DAY;
+    let both = from_two(0, &[world.secs(), tomorrow], None);
+    let answer = server.raft.append(both).await;
+    assert!(
+        matches!(&answer, Ok(done) if done.raft == AppendEntriesResponse::Success),
+        "{answer:?}"
+    );
+    (server, tomorrow)
+}
+
+async fn learns_the_time(server: &Server, world: &Arc<World>) {
+    server.raft.time().begin(world.clone());
+    wait_until_certain(server.raft.time()).await;
 }
 
 /// A leader sends an entry of tomorrow, because its program has a fault. A server that knows what time it is does not write it into its
@@ -667,30 +714,102 @@ async fn while_the_log_is_ahead_files_are_still_saved() {
     server.raft.shutdown().await;
 }
 
-/// A server does not know the time yet and takes an entry of tomorrow, which does not count at that moment. Then it learns the time. RED when
-/// it refuses the next message: with it comes the word that the entry counts, and while the other server is away nobody could write
+/// An entry of tomorrow is in the log and does not count yet, and then the server learns the time. RED when it refuses the next message:
+/// with it comes the word that the entry counts, and while the other server is away nobody could write
 /// (iso/mutants/TIME-ONLY-WHAT-WAS-APPLIED.patch).
 #[tokio::test]
 async fn an_entry_that_is_in_the_log_and_does_not_count_yet_lets_the_next_one_in() {
     let world = World::at_noon();
-    let clock = world.clock(0);
-    let server = Server::with_clocks(1, keeper(1, &clock)).await;
-    let tomorrow = world.secs() + DAY;
-    let first = from_two(0, &[tomorrow], None);
-    let answer = server.raft.append(first).await;
-    assert!(answer.is_ok(), "{answer:?}");
-
-    server.raft.time().begin(world.clone());
-    wait_until_certain(server.raft.time()).await;
-    let later = from_two(1, &[tomorrow + 1], Some(0));
+    let (server, tomorrow) = with_an_entry_of_tomorrow(&world).await;
+    learns_the_time(&server, &world).await;
+    let later = from_two(2, &[tomorrow + 1], Some(0));
     let answer = server.raft.append(later).await;
+    assert!(
+        matches!(answer, Err(NotAppended::Ahead { index: 2, .. })),
+        "{answer:?}"
+    );
+    let next = from_two(2, &[tomorrow], Some(1));
+    let answer = server.raft.append(next).await;
+    assert!(answer.is_ok(), "{answer:?}");
+    server.raft.shutdown().await;
+}
+
+/// All servers start again, and a new leader sends the entry of tomorrow once more, with its own first entry. RED when a server refuses what
+/// it has in its log already: each leader would send it again, and nobody could write until tomorrow.
+#[tokio::test]
+async fn after_a_restart_an_entry_of_the_own_log_is_no_news() {
+    let world = World::at_noon();
+    let (server, _) = with_an_entry_of_tomorrow(&world).await;
+    server.raft.shutdown().await;
+    let Server { dir, .. } = server;
+    let server = Server::in_folder(1, keeper(1, &world.clock(0)), dir).await;
+    learns_the_time(&server, &world).await;
+    let tomorrow = world.secs() + DAY;
+    let again = vec![saved_at(id(5, 1), tomorrow), begins(id(6, 2))];
+    let answer = server
+        .raft
+        .append(sends(6, Some(id(5, 0)), again, None))
+        .await;
+    assert!(answer.is_ok(), "{answer:?}");
+    // the entry before the next one has no time, and the one before that is of tomorrow
+    let next = vec![saved_at(id(6, 3), tomorrow)];
+    let answer = server
+        .raft
+        .append(sends(6, Some(id(6, 2)), next, None))
+        .await;
+    assert!(answer.is_ok(), "{answer:?}");
+    server.raft.shutdown().await;
+}
+
+/// A new leader does not know how far the logs of the others go. It begins far back and comes nearer. RED when a server only remembers what
+/// came last.
+#[tokio::test]
+async fn a_new_leader_that_begins_far_back_can_send_the_rest() {
+    let world = World::at_noon();
+    let (server, tomorrow) = with_an_entry_of_tomorrow(&world).await;
+    learns_the_time(&server, &world).await;
+    let far_back = vec![saved_at(id(5, 0), world.secs())];
+    let rest = vec![saved_at(id(5, 1), tomorrow), begins(id(6, 2))];
+    for message in [
+        sends(6, None, far_back, None),
+        sends(6, Some(id(5, 0)), rest, None),
+    ] {
+        let answer = server.raft.append(message).await;
+        assert!(answer.is_ok(), "{answer:?}");
+    }
+    server.raft.shutdown().await;
+}
+
+/// Another leader wrote an entry of tomorrow with the number of the one in the log. RED when the number alone lets it in.
+#[tokio::test]
+async fn another_entry_of_tomorrow_with_the_same_number_is_not_taken() {
+    let world = World::at_noon();
+    let (server, tomorrow) = with_an_entry_of_tomorrow(&world).await;
+    learns_the_time(&server, &world).await;
+    let other = vec![saved_at(id(6, 1), tomorrow)];
+    let answer = server
+        .raft
+        .append(sends(6, Some(id(5, 0)), other, None))
+        .await;
     assert!(
         matches!(answer, Err(NotAppended::Ahead { index: 1, .. })),
         "{answer:?}"
     );
-    let next = from_two(1, &[tomorrow], Some(0));
-    let answer = server.raft.append(next).await;
-    assert!(answer.is_ok(), "{answer:?}");
+    server.raft.shutdown().await;
+}
+
+/// The leader sends an entry of tomorrow that goes on from one that this server does not have. RED when the server only refuses: the leader
+/// has to hear that the entries before are missing, else it sends the same message for ever.
+#[tokio::test]
+async fn a_leader_hears_that_entries_are_missing_also_when_the_log_is_ahead() {
+    let world = World::at_noon();
+    let (server, tomorrow) = with_an_entry_of_tomorrow(&world).await;
+    learns_the_time(&server, &world).await;
+    let answer = server.raft.append(from_two(9, &[tomorrow], None)).await;
+    assert!(
+        matches!(&answer, Ok(done) if done.raft == AppendEntriesResponse::Conflict),
+        "{answer:?}"
+    );
     server.raft.shutdown().await;
 }
 

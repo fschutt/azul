@@ -81,6 +81,7 @@ fn any_op(rng: &mut Rng, now: u64) -> Op {
         },
         7 if some == 0 => Op::MemberSuspend { member: member(a) },
         7 if some == 1 => Op::MemberRemove { member: member(a) },
+        7 if some == 2 => Op::MemberResume { member: member(a) },
         8 | 9 => Op::DeviceAdd {
             member: member(a),
             device: device(b),

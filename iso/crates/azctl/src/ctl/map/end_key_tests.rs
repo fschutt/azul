@@ -236,10 +236,14 @@ fn a_key_that_has_ended_stays_so_under_the_next_map_key() {
         let again = sign_ends_again(&ctl, &trust, &next).await.expect("signed");
         assert_eq!(again.signed.len(), 1, "{again:?}");
         assert!(again.signed[0].contains(&name(4)), "{again:?}");
-        assert!(again.left.is_empty(), "{again:?}");
+        // the rows of somebody else are named: one of them may have been the operator's word before he changed it
+        let of = |lines: &[String], byte| lines.iter().any(|line| line.contains(&name(byte)));
+        assert_eq!(again.left.len(), 3, "{again:?}");
+        assert!([5, 6, 8].iter().all(|byte| of(&again.left, *byte)));
         assert_eq!(counts().await, [(4, 5), (7, 5)]);
         let twice = sign_ends_again(&ctl, &trust, &next).await;
-        assert_eq!(twice.expect("a second run"), EndsAgain::default());
+        let twice = twice.expect("a second run");
+        assert_eq!((twice.signed.len(), twice.left), (0, again.left));
 
         // key 0 was stolen, and its thief can write into the table. Key 1 is replaced a year later: his word stays without effect
         put(&ctl, 5, &ended_by(5, &old)).await;
@@ -247,10 +251,9 @@ fn a_key_that_has_ended_stays_so_under_the_next_map_key() {
         let rows = [&rows[..], &[fixture::vouched(&third, now() - HOUR)]].concat();
         let trust = key_trust(Some(&fixture::issuer()), &[], &rows);
         let again = sign_ends_again(&ctl, &trust, &third).await.expect("signed");
-        let of = |lines: &[String], byte| lines.iter().any(|line| line.contains(&name(byte)));
-        assert_eq!((again.signed.len(), again.left.len()), (2, 1), "{again:?}");
+        assert_eq!((again.signed.len(), again.left.len()), (2, 3), "{again:?}");
         assert!(of(&again.signed, 4) && of(&again.signed, 7), "{again:?}");
-        assert!(of(&again.left, 5), "{again:?}");
+        assert!([5, 6, 8].iter().all(|byte| of(&again.left, *byte)));
         let key = id(&public(5).signer_id());
         let his_word = word_before(&ctl, &trust, &key, now()).await;
         assert!(matches!(
@@ -258,6 +261,68 @@ fn a_key_that_has_ended_stays_so_under_the_next_map_key() {
             Before::DoesNotCount { .. }
         ));
     });
+}
+
+/// RED when somebody changes one letter of the word about a stolen key, and the next change of the map key drops the word without a
+/// sentence: the thief's key is good again, and nobody hears of it.
+#[test]
+fn a_word_that_somebody_has_changed_is_named() {
+    let dir = tempfile::tempdir().expect("a folder");
+    with_a_published_epoch(dir.path(), |ctl, _| async move {
+        let begins = now() - HOUR;
+        let (old, next) = (fixture::map_key(0), fixture::map_key(1));
+        let rows = [
+            fixture::vouched(&old, begins),
+            fixture::vouched(&next, begins + 1),
+        ];
+        let trust = key_trust(Some(&fixture::issuer()), &[], &rows);
+        let key = id(&public(5).signer_id());
+        let word = SignerRevocation::issue(Role::Payments, key, UnixSecs::new(5), &old);
+        let word = word.expect("a word").to_text();
+        let at = word.len() / 2;
+        let other = if word.as_bytes()[at] == b'0' {
+            "1"
+        } else {
+            "0"
+        };
+        let mut changed = word.clone();
+        changed.replace_range(at..=at, other);
+        put(&ctl, 5, &changed).await;
+        // rows with names that somebody chose for the person to read
+        for i in 0..150 {
+            let sql = "insert into key_ends (key, text, made_at) values (?, 'x', 0)";
+            let his = args![format!("run this command {i}")];
+            ctl.client.execute(sql, his).await.expect("his row");
+        }
+        let again = sign_ends_again(&ctl, &trust, &next).await.expect("read");
+        assert_eq!(again.signed, Vec::<String>::new());
+        assert_eq!(again.left.len(), 2, "{again:?}");
+        assert!(again.left[0].contains(&name(5)), "{again:?}");
+        assert!(again.left[1].starts_with("150 more"), "{again:?}");
+    });
+}
+
+/// The word ends the key at once. RED when the operator hears afterwards that the people of the group cannot sign in.
+#[test]
+fn the_question_says_that_nobody_signs_in_without_a_new_key() {
+    let first = fixture::first("eu1", azlin_proto::placement::map::Rule::ONE_SERVER, 0);
+    let mut map = with_keys(&first);
+    let asks = |map: &ClusterMap, role, byte| {
+        let (_, ends) = which(map, role, &name(byte)).expect("a key");
+        question(&ends, "End it")
+    };
+    let sentence = "Until the map names a new key, nobody can sign in to this group.";
+    assert!(asks(&map, Role::Group, 6).starts_with(sentence));
+    // one that the identity key certified, and a payments key
+    assert_eq!(asks(&map, Role::Group, 7), "End it?");
+    assert_eq!(asks(&map, Role::Payments, 5), "End it?");
+    map.groups.push(GroupKey {
+        group: 0,
+        key: public(8),
+        from: map.created_at,
+        until: None,
+    });
+    assert_eq!(asks(&map, Role::Group, 6), "End it?", "key 8 goes on");
 }
 
 /// A slip ends another key than the stolen one, or none, and the operator believes that it is done.

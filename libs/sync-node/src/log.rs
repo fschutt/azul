@@ -27,15 +27,15 @@ use crate::record::{SignedRecord, WhichLog};
 /// Caller: the registry, for the bytes that a row counts against [`LOG_CAP`].
 pub const RECORD_OVERHEAD: ByteCount = ByteCount::new(64);
 
-/// The most bytes of messages that all logs of one account have in the registry, before a device puts them into a pack: 1 GiB
+/// The most bytes of messages that all logs of one account have in the registry, before a device puts them into a pack: 2 GiB
 /// (the limits table of planning/architecture.md section 2.5; an estimate). One limit for the account and not one for
-/// each log: a bot that writes into a hundred logs fills one gibibyte and not a hundred. An order, and the word that old
+/// each log: a bot that writes into a hundred logs fills two gibibytes and not two hundred. An order, and the word that old
 /// records lie in a pack, are taken in any case. Otherwise a full account could neither delete nor make room.
 ///
 /// Implements planning/architecture.md section 2.5 (limits) and section 5.13 (append logs).
 ///
 /// Caller: the registry.
-pub const LOG_CAP: ByteCount = ByteCount::gib(1);
+pub const LOG_CAP: ByteCount = ByteCount::gib(2);
 
 /// Which log: a space, and which one of its logs.
 ///

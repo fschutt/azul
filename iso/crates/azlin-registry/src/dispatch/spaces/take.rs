@@ -187,6 +187,7 @@ pub(super) fn take(
         KeyRefused::NotThere { .. }
         | KeyRefused::NotNeeded { .. }
         | KeyRefused::OfSomethingElse { .. }
+        | KeyRefused::NobodyOpens { .. }
         | KeyRefused::NoPublicKey(_) => Refused::ReadOn(places),
     })?;
 

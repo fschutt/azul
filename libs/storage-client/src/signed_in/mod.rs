@@ -14,6 +14,7 @@
 //! | `team` | the team log, entry by entry, and the team as it was at an earlier time |
 //! | `space` | the member list of a space, each entry judged by the team of its own time |
 //! | `view` | what the rules of a space ask about the team |
+//! | `others` | the people of other accounts in a space, each shown by the servers with a proof |
 //! | `keys` | the keys of a space, opened, each compared with the signed list |
 //! | `new_space` | the first entry and the first key of a space |
 //! | [`orders`] | stops an order that waits, and says how long old versions stay, who reads them, and which file request ends |
@@ -24,6 +25,7 @@ mod bad;
 mod keys;
 mod new_space;
 pub mod orders;
+mod others;
 mod read;
 mod share;
 mod space;
@@ -34,7 +36,9 @@ pub use bad::{BadList, List, WhyNot};
 pub(crate) use keys::keys_of_person;
 pub use keys::{NoSpaceKey, OpensWith, SpaceKeys};
 pub use new_space::{NewSpace, NoSpace};
-pub use read::{read_keys, read_person, read_space, read_team, NotRead, Remembered};
+pub use read::{
+    read_guests, read_keys, read_person, read_space, read_team, NotRead, Remembered,
+};
 pub use share::{shared, RightChange, RightStands, SharedAs, SharedWith};
 pub use space::{MemberList, Who};
 pub use team::TeamLog;
