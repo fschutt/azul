@@ -24,17 +24,20 @@ pub enum RefreshSubject {
     Device {
         /// Which device.
         device: DeviceId,
-        /// Its signature (`ProofPurpose::Refresh`), and the one of the key in its chip when it has one.
+        /// Its signature (`AsksFrom::Device`), and the one of the key in its chip when it has one. `last` and
+        /// `attempt` stand in the signed message.
         proof: ProofOnConnection,
         /// The credential that it got last, as it says. `None` when it has none. See
         /// [`last`](super::last).
         last: Option<CredentialNonce>,
+        /// How often it has asked with this `last`, this question included.
+        attempt: u32,
     },
     /// An app principal of the account (a member of kind `app`).
     App {
         /// The member id of the principal.
         member: MemberId,
-        /// Its signature (`ProofPurpose::AppRefresh`).
+        /// Its signature (`AsksFrom::App`).
         proof: ProofOnConnection,
     },
     /// Somebody who comes back with one of his recovery ways.
@@ -43,7 +46,7 @@ pub enum RefreshSubject {
         member: MemberId,
         /// Which of his ways.
         way: Way,
-        /// The signatures of the key of the way (`ProofPurpose::Recovery`). It has no hardware key.
+        /// The signatures of the key of the way (`AsksFrom::Recovery`). It has no hardware key.
         proof: ProofOnConnection,
     },
 }
