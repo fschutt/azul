@@ -65,7 +65,7 @@ create trigger if not exists master_generations_never_deleted before delete on m
 create table if not exists revocations (     -- immediate cut-off of a drive or member, polled by nodes
   id integer primary key,
   drive text not null, member text, not_before integer not null, created_at integer not null,
-  sig text);                            -- AZLINSEC17: honoured signed or not; signed ones outlive the row
+  sig text);                            -- counts only when signed; a signed one outlives the row
 create table if not exists access_keys (     -- optional long-lived keys for third-party tools only
   id text primary key,                  -- the S3 access key ID
   bucket text not null references buckets(name),
@@ -116,7 +116,7 @@ create table if not exists link_blocks (
   id integer primary key, bucket text not null, link_id text,   -- a public link, or
   object_key text,                                             -- one object (when the link maps to it)
   reason text not null, report_id integer, created_at integer not null, lifted_at integer,
-  sig text);                            -- AZLINSEC17: a block counts signed or not; only a signed lift lifts
+  sig text);                            -- a block counts only when signed; only a signed lift lifts
 create table if not exists node_config (       -- changes that need no reboot (§7.7 rule 8), read on each poll
   key text primary key, value text not null,
   version integer not null default 0,   -- AZLINSEC17: signed; a node refuses an older one (a replay)

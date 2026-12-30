@@ -117,10 +117,8 @@ fn line_of(
         // It asked to be let in, and nobody answered for weeks. In the copy it still waits for an answer, and gets none there either.
         RevokeReason::NeverApproved => return Ok(None),
         RevokeReason::Cancelled
-        | RevokeReason::Lockdown
         | RevokeReason::DeviceRemoved
         | RevokeReason::MemberRemoved
-        | RevokeReason::Operator
         | RevokeReason::Compromised
         | RevokeReason::BeforeRestore => {}
     }
