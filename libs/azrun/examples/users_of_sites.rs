@@ -49,6 +49,9 @@ mod linux {
     static SECRET: &str = "the secret of one.example";
     /// The rights of the runner: CHOWN 0, KILL 5, SETGID 6, SETUID 7, SYS_PTRACE 19.
     static RIGHTS: &str = "00000000000800e1";
+    static NONE: &str = "0000000000000000";
+    /// The sets of rights of a process, in `/proc/self/status`.
+    static SETS: [&str; 5] = ["CapInh", "CapPrm", "CapEff", "CapBnd", "CapAmb"];
     const LONGEST: Duration = Duration::from_secs(20);
 
     pub fn main() -> i32 {
@@ -59,7 +62,9 @@ mod linux {
                 std::thread::sleep(3 * LONGEST);
                 Ok(())
             }
-            ["try", process, runner, file, home] => tries(process, runner, Path::new(file), Path::new(home)),
+            ["try", process, runner, file, home] => own_rights().and_then(|()| tries(process, runner, Path::new(file), Path::new(home))),
+            // Landlock lets an engine read no folder of a process, also not its own.
+            ["try-behind-walls", process, runner, file, home] => tries(process, runner, Path::new(file), Path::new(home)),
             [name, home] => play(name, Path::new(home)),
             _ => Err("users_of_sites USER FOLDER".to_string()),
         };
@@ -81,7 +86,7 @@ mod linux {
         // While this program has one thread, as in the service.
         let (began, _) = range::begin(&words)?;
         let status = fs::read_to_string("/proc/self/status").map_err(text)?;
-        for (field, wanted) in [("CapEff", RIGHTS), ("CapPrm", RIGHTS), ("CapBnd", RIGHTS), ("CapInh", "0000000000000000"), ("CapAmb", "0000000000000000"), ("NoNewPrivs", "1")] {
+        for (field, wanted) in [("CapEff", RIGHTS), ("CapPrm", RIGHTS), ("CapBnd", NONE), ("CapInh", NONE), ("CapAmb", NONE), ("NoNewPrivs", "1")] {
             let found = status.lines().find_map(|line| line.strip_prefix(field)?.strip_prefix(':')).map(str::trim);
             if found != Some(wanted) {
                 return Err(format!("{field} of the runner is {found:?} and not {wanted}"));
@@ -122,15 +127,14 @@ mod linux {
         };
         let mut waits = start(one, &["wait"], None)?;
         let (process, runner) = (waits.pid().to_string(), std::process::id().to_string());
-        let words = ["try", &process, &runner, &file.display().to_string(), &home.display().to_string()].map(str::to_string);
-        let words: Vec<&str> = words.iter().map(String::as_str).collect();
+        let (file_word, home_word) = (file.display().to_string(), home.display().to_string());
         let walls = Walls { run: vec![program.clone()], read: Vec::new(), write: vec![folder_of("two.example")], bind: Vec::new(), connect: Vec::new() };
         let mut open = Vec::new();
-        for (name, walls) in [("with its user alone", None), ("behind the walls of an engine", Some(walls))] {
+        for (name, word, walls) in [("with its user alone", "try", None), ("behind the walls of an engine", "try-behind-walls", Some(walls))] {
             println!("two.example, {name}:");
             let said = Arc::clone(&logs);
             let before = said.tail(usize::MAX).len();
-            let mut taken_over = start(two, &words, walls)?;
+            let mut taken_over = start(two, &[word, &process, &runner, &file_word, &home_word], walls)?;
             let ended = taken_over.wait_for(LONGEST, Duration::from_secs(1)).map_err(|_| "the tries take too long".to_string())?;
             for line in said.tail(usize::MAX).iter().skip(before) {
                 println!("  {line}");
@@ -151,6 +155,20 @@ mod linux {
             open.push("the file of one.example is another one");
         }
         if open.is_empty() { Ok(()) } else { Err(format!("not closed: {}", open.join(", "))) }
+    }
+
+    /// A program of a site looks at its own sets of rights. The runner holds five, `CAP_SYS_PTRACE` (19) among them, and the site has to have none of them in
+    /// any set, the ceiling included.
+    fn own_rights() -> Result<(), String> {
+        let status = fs::read_to_string("/proc/self/status").map_err(text)?;
+        for set in SETS {
+            let found = status.lines().find_map(|line| line.strip_prefix(set)?.strip_prefix(':')).map(str::trim);
+            println!("own rights: {set} {}", found.unwrap_or("is missing"));
+            if found != Some(NONE) {
+                return Err(format!("a program of a site has rights: {set} is {found:?}"));
+            }
+        }
+        Ok(())
     }
 
     /// What a taken-over engine of two.example does. Each line of the output is one try and the answer of the system.

@@ -209,8 +209,12 @@ mod linux {
     /// - 0, `CAP_CHOWN`: gives a new folder to the user of its site.
     /// - 5, `CAP_KILL`: ends a process of a site.
     /// - 6 and 7, `CAP_SETGID` and `CAP_SETUID`: start a process as the user of its site.
-    /// - 19, `CAP_SYS_PTRACE`: takes a copy of a socket of an app, to connect it for the app ([`azlin_syscalls::ways`]). Whoever may become a user can look
-    ///   into its processes anyway, so this right gives no more than number 7.
+    /// - 19, `CAP_SYS_PTRACE`: the watch over an engine takes a copy of a socket of the app, to connect it for the app ([`azlin_syscalls::ways`]), and the
+    ///   kernel lets a process of another user do that only with this right. Whoever may become a user can look into its processes anyway, so it gives no
+    ///   more than number 7.
+    ///
+    /// All five count inside of the namespace only, for its users. A program that the runner starts gets none of them: they are in no set that passes on,
+    /// and the ceiling (the bounding set) is empty.
     const KEPT: [u32; 5] = [0, 5, 6, 7, 19];
     /// The writer of the two lists ends with 0, with the number of an error of the system, or with this: nobody told it to write.
     const NO_WORD: i32 = 252;
@@ -328,10 +332,12 @@ mod linux {
     /// Becomes the user of the runner, with the rights of [`KEPT`] and no others, and proves that root is gone.
     fn become_the_runner(numbers: Numbers) -> Result<(), NoRange> {
         let (user, group) = (numbers.user, numbers.group);
-        for right in (0..64u32).filter(|right| !KEPT.contains(right)) {
+        // The ceiling for this process and for all that it starts goes down to no right at all. What it holds already stays: the ceiling counts when a
+        // program starts and when a right is added.
+        for right in 0..64u32 {
             // SAFETY: a plain question. The kernel answers 1 for a right that is there, and with an error for a number that it does not know.
             if unsafe { libc::syscall(libc::SYS_prctl, libc::PR_CAPBSET_READ, libc::c_ulong::from(right), 0 as libc::c_ulong, 0 as libc::c_ulong, 0 as libc::c_ulong) } == 1 {
-                prctl("a right that is given away", libc::PR_CAPBSET_DROP, libc::c_ulong::from(right), 0)?;
+                prctl("the ceiling of the rights", libc::PR_CAPBSET_DROP, libc::c_ulong::from(right), 0)?;
             }
         }
         // The rights would go together with the user otherwise.
