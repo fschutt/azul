@@ -315,6 +315,8 @@ pub fn may_go_better(why: &Fault) -> bool {
         | Fault::BadCredential(_)
         | Fault::NoPersonKey(_)
         | Fault::NotOpened(_)
+        | Fault::OtherKind { .. }
+        | Fault::NoRestore(_)
         | Fault::Passkey(_)
         | Fault::NotLetIn(_)
         | Fault::NotTakenOut(_)

@@ -7,12 +7,11 @@
 
 use std::sync::Mutex;
 
-use azlin_chain::{verify_record, RestoreNotice, RestoreRefusal, StrictTrust, VerifiedRestore};
 use azlin_cluster_map::{
     keys::{Issuer, KeyRow, MapTrust},
     map::SignUp,
     names::{ClusterName, RootId},
-    open::{open, open_seeds, Anchors, Opened, Refused, Seen},
+    open::{open, open_seeds, Anchors, Opened, Refused, Seen, SignedMap},
     pay_at::PayAt,
     seeds::SeedList,
 };
@@ -24,7 +23,6 @@ use crate::{
     disk::Trouble,
     group::GroupKeys,
     node::{id_of, NodeAt},
-    restored::ByMapKey,
     stored::Holders,
     turns::held,
 };
@@ -189,20 +187,28 @@ impl Chart {
             .filter(|named| is_news(named, known.mark.as_ref()));
     }
 
-    /// The check of the notice of a restore: that the key of our newest map has signed it, and that
-    /// each row stands in what was signed. For the same threads as [`Chart::opener`].
-    pub(crate) fn checker(
+    /// The key of our newest map, by which the notice of a restore is checked. Without a map no signature counts.
+    pub(crate) fn trust(&self) -> MapTrust {
+        let known = held(&self.known);
+        match &known.key {
+            Some(key) => key.trust_alone(&known.anchors.root),
+            None => MapTrust::default(),
+        }
+    }
+
+    /// The same for a stranger, who has no map: the key under a list of the seeds, when the list counts here. For the same threads as [`Chart::opener`].
+    pub(crate) fn trust_of_list(
         &self,
-    ) -> impl FnOnce(&RestoreNotice) -> Result<VerifiedRestore, RestoreRefusal> + Send + 'static
-    {
-        let trust = {
-            let known = held(&self.known);
-            match &known.key {
-                Some(key) => key.trust_alone(&known.anchors.root),
-                None => MapTrust::default(),
-            }
-        };
-        move |notice| verify_record(notice, &StrictTrust::new(&ByMapKey(trust)))
+    ) -> impl FnOnce(&[u8]) -> Result<MapTrust, Refused> + Send + 'static {
+        let (anchors, seen) = self.by_what();
+        move |bytes| {
+            open_seeds(bytes, &anchors, &seen)?;
+            let signed = SignedMap::from_bytes(bytes);
+            let signed = signed.map_err(|why| Refused::Unreadable {
+                why: why.to_string(),
+            })?;
+            Ok(signed.key.trust_alone(&anchors.root))
+        }
     }
 
     /// By what a signature of a metadata group is believed. None: there is no map yet.
