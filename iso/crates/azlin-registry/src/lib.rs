@@ -25,6 +25,7 @@
 //! | [`dump`] | `dump_account` and `load_dump`: an account moves between groups whole |
 //! | [`entries`] | `EntryRow`: the entries of the team log and of the member lists, as they were signed |
 //! | [`space_rows`] | `SpaceRowOf`: what a space is now, who may do what in it, and its wrapped keys |
+//! | [`team_rows`] | `TeamRowOf`: the wrapped keys of persons and groups, the notes for new devices, the ways back |
 //! | [`groups`] | `GroupWrite` and `group_changes`: the registry's side of the team log's group entries |
 //! | [`error`] | the typed errors |
 //! | `testkit` | the fixtures and wrappers every lane's tests use (feature `testkit`, and `cfg(test)`) |
@@ -67,6 +68,7 @@ pub mod events;
 pub mod family;
 pub mod groups;
 pub mod space_rows;
+pub mod team_rows;
 
 pub mod account;
 pub mod check;
@@ -105,6 +107,10 @@ pub use rows::{
 pub use space_rows::{
     each_space_row, space_rows_digest, Droppable, Further, KeyFor, KeyRow, Moved, SpaceFact,
     SpacePart, SpaceRowKey, SpaceRowOf, Took, SPACE_ROW_COLUMNS,
+};
+pub use team_rows::{
+    each_team_row, team_rows_digest, KeyOfASpace, TeamFact, TeamKey, TeamKeyOf, TeamRowKey,
+    TeamRowOf, WayRow, TEAM_ROW_COLUMNS,
 };
 pub use store::{
     Change, GroupMemberKey, LogSeq, MemRegistry, Overlay, PageLimit, RegistryRead, RegistryStore,
