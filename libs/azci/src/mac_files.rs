@@ -10,6 +10,8 @@ use std::{
     path::{Component, Path, PathBuf},
 };
 
+use azlin_beneath::{InnerLink, Rel, WhyGit};
+
 use crate::{fsio, own_limits::Limits};
 
 /// The most names of files that are told one by one.
@@ -149,21 +151,61 @@ fn one_in(old: &Path, new: &Path, what: &Seen, opens: Opens) -> Result<(), Strin
     }
 }
 
-/// Whether a link at `rel` stays in the folder, by its words alone.
-fn stays_inside(rel: &Path, target: &Path) -> bool {
-    let mut deep = rel.components().count().saturating_sub(1);
-    target.components().all(|part| match part {
-        Component::Normal(_) => {
-            deep += 1;
-            true
+/// The text of a link that the job made at `rel`, when it stays in the folder whatever other links the job made. The rule and an example with two links
+/// that only together lead out are in `libs/beneath/src/link.rs`.
+fn inner_link(rel: &Path, target: &Path) -> Result<InnerLink, String> {
+    // it may name files of the repository: that one belongs to the job, and git runs in it only behind the locks
+    let at = Rel::parse_with_git(rel, WhyGit::RepositoryOfTheJob).map_err(|why| why.to_string())?;
+    InnerLink::read(&at, target).map_err(|why| why.to_string())
+}
+
+/// The most links that one path may go through, as on the disk.
+const MOST_LINKS: usize = 32;
+
+/// Where the disk ends when it follows `target` from the folder `at`, both below `top`. `None`: outside of `top`, or in a circle. Each name is asked of the
+/// disk, so `DOCS` finds the link `docs` on a disk for which both are one name. A name that is not there yet counts as a plain one: whoever writes to it
+/// later makes it in that place.
+fn lands(top: &Path, at: &Path, target: &Path, links: &mut usize) -> Option<PathBuf> {
+    let mut at = at.to_path_buf();
+    for part in target.components() {
+        match part {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                if at == top || !at.pop() {
+                    return None;
+                }
+            }
+            Component::Normal(name) => {
+                let next = at.join(name);
+                at = match fs::symlink_metadata(&next) {
+                    Ok(meta) if meta.file_type().is_symlink() => {
+                        *links = links.checked_sub(1)?;
+                        lands(top, &at, &fs::read_link(&next).ok()?, links)?
+                    }
+                    Ok(_) | Err(_) => next,
+                };
+            }
+            Component::RootDir | Component::Prefix(_) => return None,
         }
-        Component::CurDir => true,
-        Component::ParentDir if deep > 0 => {
-            deep -= 1;
-            true
-        }
-        Component::ParentDir | Component::RootDir | Component::Prefix(_) => false,
-    })
+    }
+    Some(at)
+}
+
+/// Makes the links that the job made, and takes those away again whose way leads out of the folder. A job alone cannot make such a link ([`inner_link`]). It
+/// can name one of the person: `docs -> /Users/me/notes` stands in the checkout, and the job makes `mine -> docs/diary`.
+fn links_out(to: &Path, links: &[(&PathBuf, InnerLink)], left: &mut Vec<String>) -> Result<(), String> {
+    for (rel, link) in links {
+        let at = to.join(rel);
+        gone(&at, fs::symlink_metadata(&at).is_ok())?;
+        link_to(Path::new(link.text()), &at)?;
+    }
+    // when all of them stand: one can go through another that comes later in the list
+    let out: Vec<&PathBuf> = links.iter().map(|(rel, _)| *rel).filter(|rel| lands(to, to, rel, &mut MOST_LINKS.clone()).is_none()).collect();
+    for rel in out {
+        gone(&to.join(rel), true)?;
+        left.push(format!("{}: a link whose way goes through one that leads out of the folder", rel.display()));
+    }
+    Ok(())
 }
 
 /// Copies what the job changed back to `to`. All programs of the job have ended, so the files stay the same while they are read.
@@ -173,6 +215,7 @@ pub fn taken_out(from: &Path, to: &Path, before: &List, limits: Limits) -> Resul
     let names = names_of(from, &now)?;
     let mut left = Vec::new();
     let mut room = limits.disk << 20;
+    let mut links = Vec::new();
     let changed: BTreeSet<&PathBuf> = now.iter().filter(|(rel, what)| before.get(*rel) != Some(what)).map(|(rel, _)| rel).collect();
     for rel in changed {
         let (new, at) = (from.join(rel), to.join(rel));
@@ -189,11 +232,10 @@ pub fn taken_out(from: &Path, to: &Path, before: &List, limits: Limits) -> Resul
                 fs::create_dir(&at).map_err(|e| fsio::io_error(&at, &e))?;
             }
             Seen::Link(_) | Seen::File { .. } if folder_there => left.push(format!("{}: a folder of this name is here", rel.display())),
-            Seen::Link(target) if stays_inside(rel, target) => {
-                gone(&at, there.is_some())?;
-                link_to(target, &at)?;
-            }
-            Seen::Link(_) => left.push(format!("{}: a link that leads out of the folder", rel.display())),
+            Seen::Link(target) => match inner_link(rel, target) {
+                Ok(link) => links.push((rel, link)),
+                Err(why) => left.push(format!("{}: {why}", rel.display())),
+            },
             Seen::File { inode, .. } if names.get(inode).is_some_and(|names| *names == Names::AlsoOutside) => {
                 left.push(format!("{}: the file has another name outside of the folder", rel.display()));
             }
@@ -214,6 +256,7 @@ pub fn taken_out(from: &Path, to: &Path, before: &List, limits: Limits) -> Resul
             Seen::Other => left.push(format!("{}: no file, no folder and no link", rel.display())),
         }
     }
+    links_out(to, &links, &mut left)?;
     let more = left.len().saturating_sub(MOST_TOLD);
     left.truncate(MOST_TOLD);
     let mut told: Vec<String> = left.into_iter().map(|line| format!("not taken from the job: {line}")).collect();
