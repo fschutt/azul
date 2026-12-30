@@ -16,6 +16,7 @@ use azlin_seams::{ChainSeq, RestoreEpoch};
 use azlin_teamlog::{EntitlementVersion, WayKeys};
 
 use crate::apply::Applied;
+use crate::dispatch::team_log::bed::Bed;
 use crate::dispatch::team_log::RecentTeams;
 use crate::erase_rows::EraseRow;
 use crate::rows::{
@@ -171,6 +172,12 @@ pub fn app_cmd(fx: &Fixture, member: MemberId, proof: ProofOnConnection) -> Refr
 /// The memory of a server that has just started: it has no team in it yet.
 pub fn memory() -> RecentTeams {
     RecentTeams::new(8)
+}
+
+/// The group does the work on the team log that is due: an order that has waited long enough counts.
+pub fn settles(bed: &mut Bed, now: u64) {
+    let applied = bed.due(now);
+    bed.fx.commit(&applied).unwrap();
 }
 
 /// Applies a command at `unix` seconds (the entry's index is 7), failing the test on an `Err`.

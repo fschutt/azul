@@ -74,6 +74,9 @@ pub const FILES_MOST: usize = 10_000;
 pub const NAME_MOST: usize = 4096;
 /// The longest address of a pack in a bucket: a signed one with a session token has some thousand bytes.
 pub const ADDRESS_MOST: usize = 8192;
+/// The largest file that is stored in a smaller form and read, in bytes, and the largest such form. It has to stand in
+/// the memory as a whole. The apps make one of files up to 64 MiB.
+pub const PACKED_MOST: u64 = 256 << 20;
 /// Of the CBOR. The piece that holds it is not larger.
 const LIMITS: Limits = Limits {
     max_input: MAX_CHUNK.get(),
@@ -229,6 +232,13 @@ impl SharedFile {
         self.transform
             .as_ref()
             .map_or(self.size, |transform| transform.out_len)
+    }
+
+    /// Whether it comes back only as a whole, and is too large for that.
+    fn fits_no_memory(&self) -> bool {
+        self.transform
+            .as_ref()
+            .is_some_and(|transform| self.size.get().max(transform.out_len.get()) > PACKED_MOST)
     }
 
     fn is_sound(&self) -> bool {
@@ -640,6 +650,47 @@ pub struct Need {
     pub length: u32,
 }
 
+impl SharedList {
+    /// Where the piece `piece` of the file `file` lies, both counted from 0. `None` when there is none.
+    #[must_use]
+    pub fn need(&self, file: usize, piece: usize) -> Option<Need> {
+        let chunk = self.files.get(file)?.chunks.get(piece)?;
+        Some(Need {
+            pack: chunk.pack,
+            from: chunk.offset.get(),
+            length: chunk.stored_len.get(),
+        })
+    }
+
+    /// Opens the bytes `sealed` of [`SharedList::need`]. For a file with a transform they are a part of its smaller form.
+    ///
+    /// # Errors
+    ///
+    /// See [`Unreadable`].
+    pub fn open_piece(
+        &self,
+        file: usize,
+        piece: usize,
+        sealed: &[u8],
+        unpack: &dyn Unpack,
+    ) -> Result<Zeroizing<Vec<u8>>, Unreadable> {
+        let file = self.files.get(file).ok_or(Unreadable::Changed)?;
+        let chunk = file.chunks.get(piece).ok_or(Unreadable::Changed)?;
+        if file.fits_no_memory() {
+            return Err(Unreadable::NotInThisProgram);
+        }
+        Ok(open_chunk(
+            &self.space,
+            &chunk.full,
+            &chunk.id(),
+            sealed,
+            chunk.raw_len,
+            OpenAs::Share,
+            unpack,
+        )?)
+    }
+}
+
 /// A file that is being read, piece by piece, so a file of any size goes through a small memory. Every
 /// piece is checked before anybody sees it, and [`Reading::end`] says whether the file is whole.
 ///
@@ -693,12 +744,7 @@ impl Reading {
     /// What to fetch now. `None` after the last piece.
     #[must_use]
     pub fn needs(&self) -> Option<Need> {
-        let chunk = self.file()?.chunks.get(self.given)?;
-        Some(Need {
-            pack: chunk.pack,
-            from: chunk.offset.get(),
-            length: chunk.stored_len.get(),
-        })
+        self.list.need(self.file, self.given)
     }
 
     /// Where the pack of the next piece downloads, for a list of a bucket.
@@ -723,16 +769,7 @@ impl Reading {
     ) -> Result<Zeroizing<Vec<u8>>, Unreadable> {
         let list = Arc::clone(&self.list);
         let file = list.files.get(self.file).ok_or(Unreadable::Changed)?;
-        let chunk = file.chunks.get(self.given).ok_or(Unreadable::Changed)?;
-        let piece = open_chunk(
-            &list.space,
-            &chunk.full,
-            &chunk.id(),
-            sealed,
-            chunk.raw_len,
-            OpenAs::Share,
-            unpack,
-        )?;
+        let piece = list.open_piece(self.file, self.given, sealed, unpack)?;
         self.given += 1;
         let bytes = match &file.transform {
             None => piece,

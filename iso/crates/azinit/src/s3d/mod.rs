@@ -66,7 +66,7 @@ use std::time::Duration;
 use azlin_proto::node_toml::{Dev, NodeToml};
 use azlin_proto::outcome::{MayHaveApplied, Read, ReadFailed};
 use azlin_proto::raft::{
-    ChunkRef, ListPage, Locator, ObjectMeta, QuotaCheck, RaftRequest, RaftResponse,
+    ChunkRef, ListPage, Locator, ObjectMeta, QuotaCheck, RaftRequest, RaftResponse, Sure,
 };
 use azlin_proto::rpc::{self, ProposeReply};
 use bytes::Bytes;
@@ -2213,7 +2213,7 @@ fn native_door(
     let feed = feed::Feed::new(Arc::new(copy), feed::Room::STANDARD);
     tokio::spawn(Arc::clone(&feed).run());
     // the streams of news, of which one customer gets a fifth at most
-    let sizes = native::limits::Sizes::of(memory, &settings.limits);
+    let sizes = native::limits::Sizes::of(memory, &limits);
     let fair = native::limits::Fair::new(sizes, native::limits::pace::Rates::STANDARD);
     let store = native::store::NodeStore::new(Arc::clone(node), shares, fair, Arc::clone(&feed));
     let verbs = native::verbs::Verbs::new(store, judge, native::verbs::Rules::STANDARD);
@@ -4294,7 +4294,8 @@ pub fn seal_entry(
         }
     }
     let at = leader_now_over(v.db, v.now);
-    req.stamp(at);
+    // the clocks of the voters are not asked here yet: until they are, no order of the registry begins or ends a wait
+    req.stamp(at, Sure::NotAgreed);
     // a write through a share fits the cap its signed grant names; a share revoked or
     // read-only meanwhile writes nothing (S14)
     if let RaftRequest::Charged {

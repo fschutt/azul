@@ -4,7 +4,7 @@
 use azlin_chain::{Home, Position};
 use azlin_content::pack::pack_name;
 use azlin_proto::contract4::native::Status;
-use azlin_regbase::{AccountKind, LeaderTime, MemberId, RecordPlace, SignerId};
+use azlin_regbase::{AccountKind, LeaderTime, MemberId, RecordPlace, SignerId, SpaceId};
 use azlin_registry::check::May;
 use azlin_registry::dispatch::sync::records::bytes_of;
 use azlin_registry::sync_rows::{LogEndRow, RecordRow, SyncFact, SyncRow};

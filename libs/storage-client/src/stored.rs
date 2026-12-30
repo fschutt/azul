@@ -201,9 +201,16 @@ pub(crate) fn judge(
 ) -> Result<(Stored, MayLose), TooFewReceipts> {
     let good = receipts.iter().filter(|one| is_about(one, space, object));
     let good = good
-        .filter_map(|one| signed(holders, one))
+        .filter_map(|one| Some((one.text.map, signed(holders, one)?)))
         .collect::<Vec<_>>();
-    let may_lose = weigh(&good, holders.enough).ok_or(TooFewReceipts)?;
+    // The number of a part says which piece it is within one map only. Example: server 2 has signed "part 3" by map 7, and server 4
+    // "part 3" by map 8, and these are two pieces. So the receipts of each map are counted for themselves.
+    let by_each_map = good.iter().map(|(map, _)| {
+        let same = good.iter().filter(|(other, _)| other == map);
+        let same = same.map(|(_, one)| one.clone()).collect::<Vec<_>>();
+        weigh(&same, holders.enough)
+    });
+    let may_lose = by_each_map.flatten().max().ok_or(TooFewReceipts)?;
     let object = object.clone();
     Ok((Stored { space, object }, may_lose))
 }

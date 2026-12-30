@@ -6,7 +6,7 @@
 use azlin_contract::native::Right;
 use azlin_keys::OsEntropy;
 use azlin_proto::raft::{
-    ObjectMeta, OrderFrom, QuotaCheck, RaftRequest, RaftResponse, StoredBytes,
+    ObjectMeta, OrderFrom, QuotaCheck, RaftRequest, RaftResponse, StoredBytes, Sure,
 };
 use azlin_regbase::{
     AsksFrom, ClientVersion, CredentialNonce, DocumentKey, PeerAddress, PeerId, Place, PolicyEpoch,
@@ -438,6 +438,7 @@ fn what_the_devices_are_to_hear_is_written_with_the_change_or_not_at_all() {
         let logged = Logged {
             from: OrderFrom::Somebody,
             at: 1_800_000_000,
+            sure: Sure::Agreed,
             order: &order,
             objects: None,
         };

@@ -18,7 +18,7 @@ use crate::session::{
 };
 use crate::testkit::key_proof;
 
-use super::support::{grant_of, memory, nonce, refusal_of};
+use super::support::{grant_of, memory, nonce, refusal_of, settles};
 
 /// The key that comes out of the code on a paper, as [`Bed`] makes it.
 fn key_on(paper: u8) -> DocumentKey {
@@ -80,12 +80,6 @@ fn with_a_new_paper() -> Bed {
     let change = bed.change(vec![says(ALICES_LAPTOP, other_ways)], vec![for_it], 20);
     bed.must(AddsAs::Member, change, 20);
     bed
-}
-
-/// The group does the work that is due.
-fn settles(bed: &mut Bed, now: u64) {
-    let applied = bed.due(now);
-    bed.fx.commit(&applied).unwrap();
 }
 
 /// One device alone changes the ways back, so that waits for 30 days. Until then the code on the new paper signs nobody
