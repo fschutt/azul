@@ -12,18 +12,19 @@ use std::num::NonZeroU64;
 
 use azlin_chain::{
     reanchor, rollback_alarm, verify_record, Alarm, ChainId, ChainKind, Head, HeadPin, HeadRefusal,
-    Kept, LogEnd, Moved, PinVerdict, RefusalClass, ResendRange, RestoreNotice, RestoreRefusal,
-    RestoreRow, RestoreRows, RestoreSigner, RowName, RowsError, StrictTrust, VerifiedRestore,
-    MAX_SHOWN_ROWS,
+    Kept, LogEnd, Moved, PinVerdict, RefusalClass, Resend, ResendRange, RestoreNotice,
+    RestoreRefusal, RestoreRow, RestoreRows, RestoreSigner, RowName, RowsError, StrictTrust,
+    VerifiedRestore, MAX_SHOWN_ROWS,
 };
 use azlin_merkle::{LeafIndex, MemStore, Tree, TreeAlg, TreeSize};
+use azlin_regbase::Place;
 use azlin_seams::{Hash48, SpaceId, VerifyError};
 
 mod common;
 use common::{
     at, chain_rows, epoch, group_head, group_head_in, group_key, group_signed, head_at, map_key,
-    map_signed, map_signed_at, restore_notice, restore_sig, seq, sign_record, space, team_log,
-    AmbiguousIfClone, AmbiguousIfDefault, FakeHeadVerifier, FakeRestoreVerifier,
+    map_signed, map_signed_at, read, restore_notice, restore_sig, seq, sign_record, space,
+    team_log, AmbiguousIfClone, AmbiguousIfDefault, FakeHeadVerifier, FakeRestoreVerifier,
 };
 
 /// A device that pinned the team log at 10, the space 1 at 4 and the space 2 at 20.
@@ -186,7 +187,12 @@ fn restore_record_signed_by_map_key_reanchors_every_listed_chain() {
     let verifier = FakeRestoreVerifier;
     let strict = StrictTrust::new(&verifier);
     let mut pin = device();
-    let before_team_log = pin.head(&team_log(1));
+    let before_team_log = pin.place(&team_log(1));
+    let known = |head: Head| Place {
+        seq: head.seq,
+        hash: head.hash,
+        restores: epoch(0),
+    };
     let rec = map_signed(1, survivors(), true);
 
     let (verified, done) = reanchor(&mut pin, &rec, &strict).expect("the map key signed it");
@@ -205,24 +211,27 @@ fn restore_record_signed_by_map_key_reanchors_every_listed_chain() {
             Moved {
                 chain: team_log(1),
                 before: before_team_log,
-                after: head_at(team_log(1), 6, 0)
+                after: head_at(team_log(1), 6, 0),
+                restore: epoch(1),
             },
             Moved {
                 chain: space(1),
-                before: Some(head_at(space(1), 4, 0)),
-                after: head_at(space(1), 4, 0)
+                before: Some(known(head_at(space(1), 4, 0))),
+                after: head_at(space(1), 4, 0),
+                restore: epoch(1),
             },
             Moved {
                 chain: space(2),
-                before: Some(head_at(space(2), 20, 0)),
-                after: head_at(space(2), 25, 0)
+                before: Some(known(head_at(space(2), 20, 0))),
+                after: head_at(space(2), 25, 0),
+                restore: epoch(1),
             },
         ]
     );
     // The witness reads like the record.
     assert_eq!(verified.epoch(), epoch(1));
     assert_eq!(verified.at(), rec.record.at);
-    assert_eq!(verified.positions(), survivors().as_slice());
+    assert!(verified.positions().eq(survivors().iter()));
     assert_eq!(
         verified.position(&space(2)),
         Some(&head_at(space(2), 25, 0))
@@ -392,6 +401,15 @@ fn restore_older_than_newest_head_without_record_stays_refused_as_rollback() {
     assert_eq!(rollback_alarm(&pin, &restore_notice(9, Vec::new())), None);
 }
 
+/// The entries `from` to `through` of a chain are to be sent again.
+fn again(chain: ChainId, from: u64, through: u64) -> Resend {
+    Resend::Range(ResendRange {
+        chain,
+        from: seq(from),
+        through: seq(through),
+    })
+}
+
 #[test]
 fn reanchor_returns_the_positions_the_device_must_send_again() {
     let verifier = FakeRestoreVerifier;
@@ -414,33 +432,22 @@ fn reanchor_returns_the_positions_the_device_must_send_again() {
     let rec = map_signed(1, positions, false);
     let (_, done) = reanchor(&mut pin, &rec, &strict).expect("the map key");
 
+    let known = read(&[&rec]);
+    let of_the_team = again(team_log(1), 7, 10);
+    let of_the_space = again(space(3), 2, 9);
+    assert_eq!(done.resend(&known), vec![of_the_team, of_the_space]);
+    // Per chain: ahead of the survivor, level with it, behind it, not pinned before.
+    let each: Vec<Resend> = done.moved.iter().map(|m| m.resend(&known)).collect();
     assert_eq!(
-        done.resend_ranges(),
-        vec![
-            ResendRange {
-                chain: team_log(1),
-                from: seq(7),
-                through: seq(10)
-            },
-            ResendRange {
-                chain: space(3),
-                from: seq(2),
-                through: seq(9)
-            },
+        each,
+        [
+            of_the_team,
+            Resend::Nothing,
+            Resend::Nothing,
+            of_the_space,
+            Resend::Nothing,
         ]
     );
-    // Per chain: ahead of the survivor, level with it, behind it, not pinned before.
-    assert_eq!(
-        done.moved[0].resend().map(|r| (r.from, r.through)),
-        Some((seq(7), seq(10)))
-    );
-    assert_eq!(done.moved[1].resend(), None, "level with the survivor");
-    assert_eq!(done.moved[2].resend(), None, "behind the survivor");
-    assert_eq!(
-        done.moved[3].resend().map(|r| (r.from, r.through)),
-        Some((seq(2), seq(9)))
-    );
-    assert_eq!(done.moved[4].resend(), None, "pinned nothing before");
     // Nothing to send again for a record that moves no pin back.
     let mut quiet = device();
     let rec = map_signed(
@@ -449,7 +456,7 @@ fn reanchor_returns_the_positions_the_device_must_send_again() {
         false,
     );
     let (_, done) = reanchor(&mut quiet, &rec, &strict).expect("level or ahead");
-    assert!(done.resend_ranges().is_empty());
+    assert!(done.resend(&read(&[&rec])).is_empty());
     // The largest position has no position after it to send again.
     let mut top = HeadPin::new();
     let verifier_h = FakeHeadVerifier::group();
@@ -460,12 +467,8 @@ fn reanchor_returns_the_positions_the_device_must_send_again() {
     let rec = map_signed(1, vec![head_at(space(5), 7, 0)], false);
     let (_, done) = reanchor(&mut top, &rec, &strict).expect("back");
     assert_eq!(
-        done.resend_ranges(),
-        vec![ResendRange {
-            chain: space(5),
-            from: seq(8),
-            through: seq(u64::MAX)
-        }]
+        done.resend(&read(&[&rec])),
+        vec![again(space(5), 8, u64::MAX)]
     );
 }
 
@@ -547,7 +550,7 @@ fn a_malformed_record_is_refused_before_its_signatures_are_looked_at() {
     // A tree with the same chain twice, even with the same head, cannot be made.
     let twice = [head_at(team_log(1), 6, 0), head_at(team_log(1), 6, 0)];
     assert_eq!(
-        RestoreRows::new(twice.map(RestoreRow::Chain)).err(),
+        RestoreRows::new(twice.map(chain_row)).err(),
         Some(RowsError::Twice(team))
     );
     // A server that shows a row twice, or two rows in the wrong order, is refused.
@@ -761,19 +764,8 @@ fn a_late_record_cannot_reanchor_behind_a_newer_head() {
     assert_eq!(pin.head(&space(1)), Some(head_at(space(1), 3, 0)));
     assert_eq!(pin.head(&space(2)), Some(head_at(space(2), 18, 0)));
     assert_eq!(
-        done.resend_ranges(),
-        vec![
-            ResendRange {
-                chain: space(1),
-                from: seq(4),
-                through: seq(4)
-            },
-            ResendRange {
-                chain: space(2),
-                from: seq(19),
-                through: seq(20)
-            },
-        ]
+        done.resend(&read(&[&rec])),
+        vec![again(space(1), 4, 4), again(space(2), 19, 20)]
     );
     // The floor is the record's epoch in any case, and the witness still lists all three chains.
     assert_eq!(pin.restore_epoch(), epoch(1));
@@ -880,6 +872,15 @@ fn log_row(fill: u8, number: u64, variant: u8) -> RestoreRow {
             number: NonZeroU64::new(number).expect("entries are counted from 1"),
             hash: Hash48::from_bytes([variant; 48]),
         },
+        before: epoch(0),
+    }
+}
+
+/// The row of a chain, from a copy that was made before any restore.
+fn chain_row(head: Head) -> RestoreRow {
+    RestoreRow::Chain {
+        head,
+        before: epoch(0),
     }
 }
 
@@ -887,9 +888,9 @@ fn log_row(fill: u8, number: u64, variant: u8) -> RestoreRow {
 /// that `may_see` allows.
 fn two_spaces(number: u64, may_see: impl Fn(&RowName) -> bool) -> RestoreNotice {
     let rows = RestoreRows::new([
-        RestoreRow::Chain(head_at(team_log(1), 6, 0)),
-        RestoreRow::Chain(head_at(space(1), 3, 0)),
-        RestoreRow::Chain(head_at(space(2), 18, 0)),
+        chain_row(head_at(team_log(1), 6, 0)),
+        chain_row(head_at(space(1), 3, 0)),
+        chain_row(head_at(space(2), 18, 0)),
         log_row(1, 40, 0),
         log_row(2, 50, 0),
     ])
@@ -930,7 +931,7 @@ fn a_row_that_the_signed_record_does_not_hold_is_refused() {
     };
     // An older position of the chain, and an older entry of the log.
     refused("a changed head", chain, &|notice| {
-        notice.rows[0].row = RestoreRow::Chain(head_at(space(1), 2, 0));
+        notice.rows[0].row = chain_row(head_at(space(1), 2, 0));
     });
     refused("a changed number", log, &|notice| {
         notice.rows[1].row = log_row(1, 39, 0);
@@ -942,6 +943,7 @@ fn a_row_that_the_signed_record_does_not_hold_is_refused() {
         notice.rows[1].row = RestoreRow::Log {
             space: SpaceId::from_bytes([1; 16]),
             end: LogEnd::Empty,
+            before: epoch(0),
         };
     });
     // The row of the member list, shown as if it were one of the log of files, and the other way.
@@ -953,6 +955,7 @@ fn a_row_that_the_signed_record_does_not_hold_is_refused() {
                 number: NonZeroU64::new(head.seq.get()).expect("not 0"),
                 hash: head.hash,
             },
+            before: epoch(0),
         };
         notice.rows[1].index = notice.rows[0].index;
         notice.rows[1].path = notice.rows[0].path.clone();
@@ -960,8 +963,8 @@ fn a_row_that_the_signed_record_does_not_hold_is_refused() {
     });
     // A true row of another restore, with its true proof there.
     let other = RestoreRows::new([
-        RestoreRow::Chain(head_at(space(1), 1, 0)),
-        RestoreRow::Chain(head_at(space(7), 1, 0)),
+        chain_row(head_at(space(1), 1, 0)),
+        chain_row(head_at(space(7), 1, 0)),
     ])
     .expect("two different rows")
     .show(|name| is_of(name, 1))
@@ -1039,12 +1042,8 @@ fn the_rows_of_one_restore_can_come_one_after_the_other() {
     assert_eq!(pin.restore_epoch(), epoch(1));
     let (_, done) = reanchor(&mut pin, &second, &strict).expect("the rows of the second space");
     assert_eq!(
-        done.resend_ranges(),
-        vec![ResendRange {
-            chain: space(2),
-            from: seq(19),
-            through: seq(20)
-        }]
+        done.resend(&read(&[&first, &second])),
+        vec![again(space(2), 19, 20)]
     );
     assert_eq!(pin.seq(&space(1)), Some(seq(3)));
     assert_eq!(pin.seq(&space(2)), Some(seq(18)));
@@ -1163,7 +1162,7 @@ fn every_field_of_the_record_is_signed_and_the_tree_must_be_strong() {
         assert_eq!(verify_record(&notice, &strict).err(), Some(bad), "{what}");
     }
 
-    let row = RestoreRow::Chain(head_at(space(1), 3, 0));
+    let row = chain_row(head_at(space(1), 3, 0));
     let mut weak = Tree::with_alg(TreeAlg::Sha256, MemStore::new()).expect("an empty tree");
     weak.append(&row.to_bytes()).expect("one row");
     let mut notice = two_spaces(1, |name| *name == row.name());
@@ -1187,11 +1186,13 @@ fn a_row_and_a_record_have_one_byte_form() {
         seq: seq(0x0102),
         hash: Hash48::from_bytes([9; 48]),
     };
-    let row = |kind: u8, id: [u8; 16], number: u64, hash: u8| {
+    let row = |kind: u8, id: [u8; 16], number: u64, hash: u8, before: u64| {
         let mut bytes = vec![kind];
         bytes.extend_from_slice(&id);
         bytes.extend_from_slice(&number.to_be_bytes());
         bytes.extend_from_slice(&[hash; 48]);
+        bytes.extend_from_slice(&before.to_be_bytes());
+        assert_eq!(bytes.len(), 81);
         bytes
     };
     let of_space = Head {
@@ -1201,12 +1202,17 @@ fn a_row_and_a_record_have_one_byte_form() {
     let empty = RestoreRow::Log {
         space: SpaceId::from_bytes([5; 16]),
         end: LogEnd::Empty,
+        before: epoch(0x0304),
+    };
+    let after = |head| RestoreRow::Chain {
+        head,
+        before: epoch(0x0304),
     };
     let cases = [
-        (RestoreRow::Chain(head), row(1, head.chain.id, 0x0102, 9)),
-        (RestoreRow::Chain(of_space), row(2, [5; 16], 0x0102, 9)),
-        (log_row(5, 0x0102, 9), row(3, [5; 16], 0x0102, 9)),
-        (empty, row(3, [5; 16], 0, 0)),
+        (after(head), row(1, head.chain.id, 0x0102, 9, 0x0304)),
+        (after(of_space), row(2, [5; 16], 0x0102, 9, 0x0304)),
+        (log_row(5, 0x0102, 9), row(3, [5; 16], 0x0102, 9, 0)),
+        (empty, row(3, [5; 16], 0, 0, 0x0304)),
     ];
     for (made, wanted) in cases {
         assert_eq!(made.to_bytes().to_vec(), wanted, "{made:?}");
@@ -1221,7 +1227,7 @@ fn a_row_and_a_record_have_one_byte_form() {
     wanted.extend_from_slice(&1u64.to_be_bytes());
     // The id of the tree with SHA-384, and the root: with one row it is the hash of that row.
     wanted.push(2);
-    let leaf = TreeAlg::Sha384.leaf_hash(&row(1, head.chain.id, 0x0102, 9));
+    let leaf = TreeAlg::Sha384.leaf_hash(&row(1, head.chain.id, 0x0102, 9, 0));
     wanted.extend_from_slice(leaf.as_bytes());
     assert_eq!(record.signed_bytes(), wanted);
 }

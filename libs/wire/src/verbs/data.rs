@@ -280,6 +280,9 @@ header! {
         2 must place: TreePlace,
         /// The hashes beside the way from the row to the root, beginning at the row.
         3 must path: List<TreeHash, 0, TREE_PATH_MOST>,
+        /// The restore in whose history the entry of this row stands, 0 when there was none. It is signed in the row. Example: restore 2 brings a copy from
+        /// before restore 1, so its row says 0.
+        4 must before: RestoreEpoch,
     }
 }
 
