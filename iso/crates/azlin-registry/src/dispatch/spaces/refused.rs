@@ -31,8 +31,8 @@ pub enum Refused {
     OtherSpace,
     #[error("an entry of this kind does not come with this message")]
     OtherMessage,
-    /// The number of a new space is random. When it is taken, the device takes another one.
-    #[error("this number of a space is taken")]
+    /// The number of a new space or of a new file request is random. When it is taken, the device takes another one.
+    #[error("another space or file request has this number")]
     NumberTaken,
     #[error("there is no such space")]
     NoSpace,
@@ -111,7 +111,7 @@ impl Refusal for Refused {
             Refused::NotAnEntry(_) => "no_entry",
             Refused::OtherSpace => "other_space",
             Refused::OtherMessage => "other_message",
-            Refused::NumberTaken => "space_number_taken",
+            Refused::NumberTaken => "number_taken",
             Refused::NoSpace => "no_space",
             Refused::NotNewest { .. } => "not_the_newest_entry",
             Refused::ReadOn(_) => "read_the_lists_again",
@@ -172,8 +172,8 @@ impl Refused {
         };
         let later = |wait, why| WireRefusal::from(RetryAfter { wait, why });
         let plain = match self {
-            // The program that asked has a fault: it asks the same rules before it sends something. The number of a new space is random, so nobody
-            // meets one that is taken by accident.
+            // The program that asked has a fault: it asks the same rules before it sends something. The number of a new space or of a file request is
+            // random, so nobody meets one that is taken by accident.
             Refused::NotAnEntry(_)
             | Refused::OtherSpace
             | Refused::OtherMessage
