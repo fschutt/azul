@@ -1,9 +1,8 @@
 //! Whose program holds the other end of a connection.
 //!
-//! The servers listen on 127.0.0.1, which every account of the computer reaches, without TLS. A stranger who listens on the
-//! bridge's port while the bridge does not run gets the password from a mail program that connects by itself. The password is
-//! worth nothing to him when the bridge talks to the programs of its own person only: [`owner_of`] asks the system after
-//! each accept, and what the system does not say counts as a stranger ([`crate::net::serve`]).
+//! A server on `127.0.0.1` is reached by every account of the computer. So a stranger can ask it, and he can listen on its port while it
+//! does not run, for example on that of the mail bridge, where a mail program sends its password by itself. [`owner_of`] asks the system
+//! after each accept. What the system does not say is an answer of its own ([`Owner::Unknown`]), and a server treats it as a stranger.
 //!
 //! - **Linux**: `/proc/net/tcp` and `tcp6` name the account of every connection.
 //! - **macOS**: libproc shows the open sockets of a person's own programs, and nothing of the others'. The connection is in
@@ -17,7 +16,7 @@ use std::net::SocketAddr;
 #[must_use]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Owner {
-    /// A program of the account the bridge runs as.
+    /// A program of the account that this program runs as.
     Same,
     /// Windows' "WebClient" service, which opens network drives for every account. Whose drive it is, it does not say.
     FilesService,

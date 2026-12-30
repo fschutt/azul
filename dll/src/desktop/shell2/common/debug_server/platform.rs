@@ -14,7 +14,9 @@ use azul_layout::e2e::links::Secret;
 #[cfg(feature = "debug-server")]
 use azul_layout::{e2e::links::Links, settings::{DebugKey, DEBUG_KEY_VAR}};
 
-use super::{caller, guard::{Access, Guard}};
+use azlin_run_program::peer;
+
+use super::guard::{Access, Guard};
 #[cfg(feature = "debug-server")]
 use super::guard::Opener;
 
@@ -442,7 +444,7 @@ fn handle_http_connection(
     let path = guard.inside(parts[1]);
 
     // Who may ask: this computer's own names, the server's own page, and only whoever holds the key.
-    let access = guard.judge(method, parts[1], &request, &|| caller::of(stream), std::time::Instant::now());
+    let access = guard.judge(method, parts[1], &request, &|| peer::owner_of(stream), std::time::Instant::now());
     match access {
         Access::Open => {}
         Access::Enter { to } => {

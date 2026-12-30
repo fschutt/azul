@@ -34,7 +34,7 @@ azul-layout = { path = "../layout", version = "0.0.24", default-features = false
 # The Sync SDK (api.json's `storage`). Its types are in every build with azul-core, so the C API is the same everywhere;
 # without the feature `storage` each method answers `Unsupported`.
 azlin-storage-sdk = { path = "../libs/storage-sdk", default-features = false, features = ["std"], optional = true }
-# Runs other programs (`gsettings`, `apt-get`): a time limit, caps, and the end of what they started.
+# Runs other programs (`gsettings`, `apt-get`): a time limit, caps, and the end of what they started. Says whose program a connection is.
 azlin-run-program = { path = "../libs/run-program", optional = true }
 # A panic of its decoders is an error of that file and not the end of the program: `App::run` says when the panic hooks are set.
 azlin-contain = { path = "../libs/contain", optional = true }
@@ -763,9 +763,9 @@ crash-mail = ["telemetry", "azul-layout?/crash-mail"]
 
 # The debug server, the inspector and the scenario runner: a port and a few MB. In `build-dll` only, never in `dist`. The code is
 # azul-layout's (`e2e-server-http`); here is the socket. `json` is needed for the operations on the app's state.
-debug-server = ["json", "azul-layout/e2e-server-http", "azul-layout/codegen", "spmc", "azul-css?/codegen"]
+debug-server = ["json", "dep:azlin-run-program", "azul-layout/e2e-server-http", "azul-layout/codegen", "spmc", "azul-css?/codegen"]
 # Runs scenarios (`AZ_E2E=script.json`) without the debug server's port and debugger.
-e2e-scripting = ["json", "azul-layout/e2e-server", "azul-layout/codegen", "azul-css?/codegen"]
+e2e-scripting = ["json", "dep:azlin-run-program", "azul-layout/e2e-server", "azul-layout/codegen", "azul-css?/codegen"]
 
 # The library's allocator. The program keeps its own. Both together do not compile.
 allocator_mimalloc = ["dep:mimalloc"]

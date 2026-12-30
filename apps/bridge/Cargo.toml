@@ -65,25 +65,13 @@ base64 = "0.22"
 dirs = "6"
 # No console window for the bridge that a window starts on Windows.
 azlin-start-mode = { path = "../../libs/start-mode" }
+# Whose program a connection is: only those of the same account get in.
+azlin-run-program = { path = "../../libs/run-program" }
 # The tray item (feature `tray`: the azul-bridge-tray binary) - azul's TrayIconData, linked as
 # the apps link libazul (AZ_LINK_PATH). Not in the default build.
 azul = { path = "../../dll", package = "azul-dll", default-features = false, features = ["link-dynamic"], optional = true }
 # The certificates of the shared config, for the tray's program (`with_shared_trust`).
 azlin-app-identity = { path = "../../libs/app-identity", optional = true }
-
-# Whose program a connection is (src/peer.rs). libc and windows-sys 0.61.2 are in Cargo.lock already.
-[target.'cfg(unix)'.dependencies]
-libc = "0.2"
-
-[target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61", default-features = false, features = [
-    "Win32_Foundation",
-    "Win32_NetworkManagement_IpHelper",
-    "Win32_Networking_WinSock",
-    "Win32_Security",
-    "Win32_System_Services",
-    "Win32_System_Threading",
-] }
 
 [features]
 default = ["encryption"]

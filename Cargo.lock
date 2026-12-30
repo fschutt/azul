@@ -1185,6 +1185,7 @@ dependencies = [
  "azlin-contacts-core",
  "azlin-mail-core",
  "azlin-pim",
+ "azlin-run-program",
  "azlin-start-mode",
  "azlin-storage",
  "azlin-storage-azul",
@@ -1196,13 +1197,11 @@ dependencies = [
  "chrono",
  "dirs 6.0.0",
  "getrandom 0.2.17",
- "libc",
  "md-5 0.11.0",
  "roxmltree 0.21.2",
  "serde",
  "serde_json",
  "ureq",
- "windows-sys 0.61.2",
 ]
 
 [[package]]

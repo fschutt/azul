@@ -41,6 +41,7 @@ mod find;
 pub mod git;
 #[cfg(windows)]
 pub mod job;
+pub mod peer;
 mod pipes;
 pub mod process;
 mod running;
