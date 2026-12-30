@@ -164,8 +164,11 @@ pub fn request(req: &KeyringRequest, results: &SharedQueue<KeyringResult>) {
     });
     if ok.is_none() {
         // No Java helper, no activity: answer rather than hang.
-        crate::plog_warn!("[keyring] android: no answer from the helper; the request is answered Unavailable");
-        let _ = OPEN.answer(handle, KeyringResult::Unavailable);
+        if OPEN.answer(handle, KeyringResult::Unavailable) {
+            crate::plog_warn!("[keyring] android: no answer from the helper; the request is answered Unavailable");
+        } else {
+            crate::plog_warn!("[keyring] android: the helper failed after its answer; the app keeps that answer");
+        }
     }
 }
 

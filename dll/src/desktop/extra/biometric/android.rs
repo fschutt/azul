@@ -49,7 +49,11 @@ pub fn request(prompt: &BiometricPrompt, results: &SharedQueue<BiometricResult>)
     });
     if ok.is_none() {
         // No JNI / Java helper -- resolve the round-trip rather than hang.
-        let _ = OPEN.answer(handle, BiometricResult::Error);
+        if OPEN.answer(handle, BiometricResult::Error) {
+            crate::plog_warn!("[biometric] android: the helper could not be asked; the request is answered Error");
+        } else {
+            crate::plog_warn!("[biometric] android: the helper failed after its answer; the app keeps that answer");
+        }
     }
 }
 
@@ -144,7 +148,11 @@ pub unsafe extern "system" fn Java_com_azul_biometric_AzulBiometric_nativeOnBiom
     handle: jni::sys::jlong,
     result_code: jni::sys::jint,
 ) {
-    let _ = OPEN.answer(handle as u64, map_result(result_code));
+    if OPEN.answer(handle as u64, map_result(result_code)) {
+        crate::plog_info!("[biometric] android: the helper answered with code {result_code}");
+    } else {
+        crate::plog_warn!("[biometric] android: an answer (code {result_code}) of a request that has its answer already is dropped");
+    }
 }
 
 #[cfg(test)]
