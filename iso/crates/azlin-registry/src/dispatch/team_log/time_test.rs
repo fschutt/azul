@@ -2,7 +2,7 @@
 //! from every time server. No wait begins then and none ends, and whatever takes a right away goes on.
 
 use azlin_regbase::{LeaderTime, Place};
-use azlin_teamlog::{InRole, Op, Role, TeamState};
+use azlin_teamlog::{InRole, MemberState, Op, Role, TeamState};
 
 use super::bed::*;
 use super::state::{team_as_it_stands, team_at};
@@ -121,6 +121,45 @@ fn nobody_becomes_admin_without_agreed_time() {
     let down = becomes(&bed, Role::Member, now + 50);
     bed.must(AddsAs::Member, down, now + 50);
     assert_eq!(role(&bed, now + 50), Some(Role::Member));
+}
+
+/// Bob is an admin and suspended. When he comes back, his first seven days begin again, and that has to wait until the servers agree on the time.
+/// Alice needs him today, so she brings him back as a member.
+#[test]
+fn a_suspended_admin_comes_back_only_as_a_member_without_agreed_time() {
+    let mut bed = Bed::with_bob();
+    bed.alice_gets_a_passkey(20);
+    let now = 20 + A_DAY;
+    let bob = member(BOB);
+    let is = |bed: &Bed, now| {
+        let team = bed.team(now);
+        team.member(&bob).map(|bob| (bob.role, bob.state))
+    };
+    for order in [bob_is_admin(), Op::MemberSuspend { member: bob }] {
+        let change = bed.change(vec![alice_says(order)], Vec::new(), now);
+        bed.must(AddsAs::Member, change, now);
+    }
+    let suspended = Some((Role::Admin, MemberState::Suspended));
+    assert_eq!(is(&bed, now), suspended);
+
+    bed.loses_the_time(now);
+    let later = now + 10;
+    let back = || alice_says(Op::MemberResume { member: bob });
+    let as_admin = bed.change(vec![back()], Vec::new(), later);
+    let refused = bed.refused(AddsAs::Member, as_admin, later);
+    assert_eq!(refused, NotAdded::TimeNotAgreed);
+    assert_eq!(is(&bed, later), suspended);
+
+    let down = Op::MemberRole {
+        member: bob,
+        role: Role::Member,
+        admin_scope: None,
+    };
+    for order in [alice_says(down), back()] {
+        let change = bed.change(vec![order], Vec::new(), later);
+        bed.must(AddsAs::Member, change, later);
+    }
+    assert_eq!(is(&bed, later), Some((Role::Member, MemberState::Active)));
 }
 
 /// The servers have just come up and do not agree how late it is, and Alice opens her account. She is its owner from the first entry on and

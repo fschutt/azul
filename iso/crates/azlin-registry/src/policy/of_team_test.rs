@@ -1,7 +1,9 @@
 //! The rules of an account in the columns of the registry.
 
+use azlin_cluster_map::map::CLUSTER_VERSION;
 use azlin_policy::{Field, Policy, PolicyPatch};
 use azlin_regbase::AccountKind;
+use azlin_seams::hash48;
 
 use super::*;
 use crate::canon::{from_slice, to_vec};
@@ -39,6 +41,36 @@ fn an_account_begins_with_the_rules_of_its_kind() {
         ByKind.policy_for(AccountKind::Personal),
         ByKind.policy_for(AccountKind::Business),
         "a company does not begin with the rules of one person"
+    );
+}
+
+/// Every table of rules that a release had, with the first `cluster_version` for which it counts. The newest one stands last.
+const TABLES: [(u32, &str); 1] = [(
+    1,
+    // It comes from the first run of this test.
+    "000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000",
+)];
+
+/// Every server fills the row of a new account from the table of its own program, and compares the first entry with it. During an update two
+/// programs run side by side. Example: in the new one a team begins with two admins. One server takes the first entry of a team and another
+/// refuses it, and from then on they do not have the same rows.
+#[test]
+fn a_new_table_of_rules_needs_a_new_cluster_version() {
+    let rows = KINDS.map(|kind| {
+        let row = to_vec(&ByKind.policy_for(kind));
+        [row, to_vec(&min_client(&Policy::defaults(kind)))].concat()
+    });
+    let parts: Vec<&[u8]> = rows.iter().map(Vec::as_slice).collect();
+    let table = hash48("azlin-test-rules-of-the-kinds", &parts).to_string();
+
+    let versions = TABLES.map(|(version, _)| version);
+    assert!(versions.is_sorted_by(|one, next| one < next));
+    let (counts_from, newest) = TABLES[TABLES.len() - 1];
+    assert!(counts_from <= CLUSTER_VERSION);
+    assert_eq!(
+        table, newest,
+        "The rules of a kind have changed. Do not replace the hash. Raise CLUSTER_VERSION and add a line for it. The new rules count when the \
+         `cluster_version` of the signed map is that high, and until then every server goes on with the old ones."
     );
 }
 
