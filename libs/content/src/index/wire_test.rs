@@ -4,7 +4,7 @@ use azlin_cbor::{decode, encode, Limits, Map, Value};
 
 use super::{
     samples_test::{chunk, entry, id, index, pack, space},
-    ChunkIndex, Fault, NotOpened, NotRead, PackIs, ShardName, Shards,
+    ChunkIndex, FalsePlace, Fault, NotOpened, NotRead, PackIs, ShardName, Shards,
 };
 use crate::ids::PackSummary;
 
@@ -74,7 +74,21 @@ fn a_stored_index_is_read_as_it_was() {
     let empty = ChunkIndex::of_a_new_space(space(7));
     let small = index(1, &[pack(1, 5000, &[(1, 1000)])]);
     let forgetful = small.written_long_after(entry(900), entry(400));
-    for index in [empty, small, forgetful, a_large_one(20), a_large_one(2_000)] {
+    let mut with_a_false_place = a_large_one(20);
+    let place = FalsePlace {
+        chunk: chunk(17),
+        pack: id(2),
+    };
+    with_a_false_place.note_false([place], entry(8));
+    assert_eq!(with_a_false_place.place(&chunk(17)), None);
+    for index in [
+        empty,
+        small,
+        forgetful,
+        with_a_false_place,
+        a_large_one(20),
+        a_large_one(2_000),
+    ] {
         let stored = save(&index);
         assert_eq!(open(&stored), Ok(index));
     }

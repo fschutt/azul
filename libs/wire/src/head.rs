@@ -218,6 +218,16 @@ macro_rules! choice {
             $($(#[$note])* $case $({ $($part: $type,)+ })?,)+
         }
 
+        impl $name {
+            /// The number of the case, as a message has it.
+            #[must_use]
+            pub const fn number(&self) -> u64 {
+                match self {
+                    $($name::$case { .. } => $number,)+
+                }
+            }
+        }
+
         impl $crate::head::Worth for $name {
             const KIND: $crate::shape::Kind = $crate::shape::Kind::Choice(&[$($crate::shape::Case {
                 number: $number,

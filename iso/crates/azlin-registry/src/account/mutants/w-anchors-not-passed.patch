@@ -5,12 +5,12 @@
 diff --git a/iso/crates/azlin-registry/src/account/entitlement.rs b/iso/crates/azlin-registry/src/account/entitlement.rs
 --- a/iso/crates/azlin-registry/src/account/entitlement.rs
 +++ b/iso/crates/azlin-registry/src/account/entitlement.rs
-@@ -263,7 +263,7 @@
+@@ -267,7 +267,7 @@
      V: EntitlementVerifier + ?Sized,
      D: PolicyDefaults + ?Sized,
  {
 -    let anchors = view.anchors()?;
 +    let anchors = AnchorSet::empty();
-     let facts = match ver.verify(&cmd.signed, &anchors, ctx.now) {
+     let facts = match ver.verify(&cmd.signed, &cmd.account, &anchors, ctx.now) {
          Ok(facts) => facts,
          Err(EntitlementError::NotYetIssued) => {

@@ -1,16 +1,17 @@
 //! S9D-01 to S9D-05, S9D-07, S9D-17 and S9D-18: the entitlement path.
 
 use azlin_contract::ReadOnlyWhy;
+use azlin_creds::{sign_entitlement, EntitlementClaims, EntitlementFor, SeedSigner};
 use azlin_keys::Span;
 use azlin_regbase::{
     AccountKind, AnchorSet, ClientVersion, DayStart, EntitlementState, Features, KeyWindow,
-    LogIndex, MetaGroupId, PolicyEpoch, RegionId, RegionSet, SealedBlob, SmallText,
+    LogIndex, MetaGroupId, PolicyEpoch, RegionId, RegionSet, SealedBlob, SignedBytes, SmallText,
 };
 use azlin_seams::ByteCount;
 
 use super::support::{
     account_id, at, ctx_at, day, done, facts, holds_of, op_facts, policy_of, row_of, signed,
-    FakeDefaults, FnVerifier, World,
+    FakeDefaults, FnVerifier, Paper, World,
 };
 use crate::account::{
     apply_entitlement, AccountOutcome, AccountRefusal, AccountWrite, DeleteFacts, Detail,
@@ -21,7 +22,7 @@ use crate::columns::REGISTRY_COLUMNS;
 use crate::digest::{account_digest, registry_digest};
 use crate::rows::{AccountRow, AccountState, Holds, LogAction, LogLine};
 use crate::store::{Change, RegistryStore};
-use crate::testkit::{filler_seal_key, filler_signer, from_map};
+use crate::testkit::{filler_seal_key, filler_signer, from_map, signing_key, SeededEntropy};
 
 fn small(word: &str) -> SmallText {
     SmallText::new(word).unwrap()
@@ -452,6 +453,64 @@ fn s9d_03_the_higher_version_wins() {
     assert_eq!(row.seats, 6);
 }
 
+/// The payments service signs version 7 of Anna's plan, stops before it writes the paper down, and signs
+/// version 7 again when it runs again. The random numbers in the second signature are others, so the bytes are
+/// others too. She has the plan already, and there is no conflict in that.
+#[test]
+fn s9d_03_a_second_signature_over_the_same_claims_is_a_repeat() {
+    let account = account_id(1);
+    let mut world = World::new();
+    let payments = SeedSigner::new(signing_key(0x51));
+    let sign = |seats: u32, random: u64| {
+        let mut paper = facts(account, 7);
+        paper.seats = seats;
+        let EntitlementFacts {
+            kind,
+            seats,
+            quota,
+            retention,
+            features,
+            period_until,
+            state,
+            regions_allowed,
+            issued_at,
+            version,
+        } = paper.facts.clone();
+        let claims = EntitlementClaims {
+            whom: EntitlementFor::Account(account),
+            kind,
+            seats,
+            quota,
+            retention,
+            features,
+            period_until,
+            state,
+            regions_allowed,
+            issued_at,
+            version,
+        };
+        let signed = sign_entitlement(&payments, claims, &mut SeededEntropy::new(random)).unwrap();
+        (SignedBytes::new(signed.encode().unwrap()).unwrap(), paper)
+    };
+    let mut put = |(signed, paper): (SignedBytes, Paper)| {
+        let signed = world.ver.teach_bytes(signed, paper);
+        world.put_signed(account, signed, at(1, 0)).reply
+    };
+    let (first, second) = (sign(1, 1), sign(1, 2));
+    assert_ne!(first.0, second.0, "two signatures");
+    let write = |outcome: AccountOutcome| match outcome {
+        AccountOutcome::Done(reply) => Some(reply.write),
+        AccountOutcome::Stale { .. } | AccountOutcome::Refused(_) => None,
+    };
+    assert_eq!(write(put(first)), Some(AccountWrite::Created));
+    assert_eq!(write(put(second)), Some(AccountWrite::Unchanged));
+    // the same version with one seat more is another plan
+    assert_eq!(
+        put(sign(2, 3)),
+        AccountOutcome::Refused(AccountRefusal::EntitlementConflict)
+    );
+}
+
 /// S9D-03, property: 300 sets of 8 entitlements (versions 1 to 8, the kind never going down with the
 /// version), each submitted once or twice in a random order: every order ends with the same row, the
 /// row of the highest version.
@@ -459,7 +518,7 @@ fn s9d_03_the_higher_version_wins() {
 fn s9d_03_every_order_ends_with_the_highest_version() {
     let account = account_id(1);
     let mut rng = crate::testkit::SeededRng::new(0x9d03_0001);
-    let entitlements: Vec<EntitlementFacts> = (1..=8u64)
+    let entitlements: Vec<Paper> = (1..=8u64)
         .map(|version| {
             let mut f = facts(account, version);
             f.kind = AccountKind::ALL[usize::try_from((version - 1) / 2).unwrap()];
@@ -597,14 +656,14 @@ fn s9d_05_kind_changes() {
     assert_eq!(row.policy, admin_set.policy);
     assert_eq!(row.policy_epoch, PolicyEpoch::new(2));
 
-    // down: a conflict, and nothing changes
+    // down: a refusal of its own, and nothing changes
     let held = world.account(&account);
     let mut down = facts(account, 4);
     down.kind = AccountKind::Personal;
     let refused = world.put_applied("v4", down, at(3, 0));
     assert_eq!(
         refused.reply,
-        AccountOutcome::Refused(AccountRefusal::EntitlementConflict)
+        AccountOutcome::Refused(AccountRefusal::KindGoesDown)
     );
     assert!(refused.changes.is_empty());
     assert_eq!(world.account(&account), held);
@@ -658,7 +717,7 @@ fn s9d_05_the_order_of_the_kinds() {
         } else {
             assert_eq!(
                 outcome,
-                AccountOutcome::Refused(AccountRefusal::EntitlementConflict),
+                AccountOutcome::Refused(AccountRefusal::KindGoesDown),
                 "{from:?} to {to:?}"
             );
             assert_eq!(world.account(&account).kind, from.1);
@@ -935,7 +994,7 @@ fn s9d_18_an_unknown_feature_is_kept() {
 fn s9d_02_an_old_entitlement_is_applied() {
     let account = account_id(1);
     let mut world = World::new();
-    let mut old: EntitlementFacts = facts(account, 1);
+    let mut old = facts(account, 1);
     old.issued_at = DayStart::of(azlin_keys::UnixTime::from_secs(86_400 * 30));
     let outcome = world.put("old", old, at(10, 0));
     assert!(matches!(outcome, AccountOutcome::Done(_)));

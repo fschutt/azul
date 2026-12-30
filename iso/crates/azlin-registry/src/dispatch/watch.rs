@@ -8,9 +8,9 @@
 //!
 //! A device says this for itself only. The two ways do not change each other.
 
+use azlin_cbor::Limits;
 use azlin_regbase::{
-    AccountId, DeviceId, LeaderTime, MemberId, NoAddress, PeerAddress, PeerId, SealedBlob,
-    SignatureSet,
+    AccountId, DeviceId, LeaderTime, MemberId, NoAddress, PeerAddress, SealedBlob, Written,
 };
 
 use super::{AccountNeeds, Entry, Kind, Order, Reply};
@@ -21,6 +21,9 @@ use crate::error::{ApplyError, CanonError};
 use crate::events::{Audience, DerivedEvent, EventKind, EventSubject};
 use crate::rows::{DeviceRow, DeviceState};
 use crate::store::{Change, RegistryRead};
+
+/// The most bytes of an address with its signatures.
+const ADDRESS_MOST: usize = 16 * 1024;
 
 /// What a device says about the ways to it.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -183,7 +186,7 @@ fn new_row(row: &DeviceRow, way: &Way, now: LeaderTime) -> Result<DeviceRow, NoR
         Way::NoPush => new.push_sealed = None,
         Way::NoPeer => new.p2p_id = None,
         Way::Peer(address) => {
-            if address.device != row.device {
+            if address.device() != row.device {
                 return Err(NoReach::OfAnother);
             }
             // a row whose keys no longer count has signed nothing that counts
@@ -222,19 +225,18 @@ impl Reply for WatchReply {
 // ---- the bytes in the log ----
 
 fn put_address(w: &mut Writer, address: &PeerAddress) {
-    address.device.put(w);
-    w.raw(address.peer.as_bytes());
-    address.until.put(w);
-    address.signatures.put(w);
+    // the device, the address, the time and two signatures are 5 KiB, so the limits of a header always hold them
+    match azlin_cbor::encode(&address.to_value(), &Limits::HEADER) {
+        Ok(bytes) => w.blob(&bytes),
+        // an empty address is none, so the reader refuses it
+        Err(_) => w.blob(&[]),
+    }
 }
 
 fn get_address(r: &mut Reader<'_>) -> Result<PeerAddress, CanonError> {
-    Ok(PeerAddress {
-        device: DeviceId::get(r)?,
-        peer: PeerId::from_bytes(r.array::<32>()?),
-        until: LeaderTime::get(r)?,
-        signatures: SignatureSet::get(r)?,
-    })
+    let bad = CanonError::BadValue("PeerAddress");
+    let value = azlin_cbor::decode(r.blob(ADDRESS_MOST)?, &Limits::HEADER).map_err(|_| bad)?;
+    PeerAddress::from_value(&value).map_err(|_| bad)
 }
 
 impl Canon for Way {
