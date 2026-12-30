@@ -1714,11 +1714,9 @@ fn cert_acme_command(parsed: &Parsed, env: &Env, out: &mut dyn Write, err: &mut 
 #[cfg(feature = "install")]
 fn cert_acme_remote(env: &Env, home: &Home, scope: acme_owner::Scope<'_>, ask: &acme_owner::Ask<'_>, connect: acme_owner::Connect<'_>, sleep: &dyn Fn(u64), out: &mut dyn Write, err: &mut dyn Write) -> Result<i32, Failure> {
     let ssh = CliSsh::of(env);
-    if ask.new_account {
-        account::renew(env, &ssh, home, &scope, out, err)?;
-    }
-    // The account is new already, and the servers have it.
-    let done = acme_owner::run_remote(&ssh, home, scope, &acme_owner::Ask { new_account: false, ..ask.clone() }, connect, &mut azul_crypto::rng::OsRng, sleep, out, err);
+    // An account of this computer is new already then, and the servers have it.
+    let is_changed = ask.new_account && account::renew(env, &ssh, home, &scope, out, err)?;
+    let done = acme_owner::run_remote(&ssh, home, scope, &acme_owner::Ask { new_account: ask.new_account && !is_changed, ..ask.clone() }, connect, &mut azul_crypto::rng::OsRng, sleep, out, err);
     accounts_go_on(env, home, out, err);
     done
 }
@@ -1780,6 +1778,10 @@ fn cert_hook_command(parsed: &Parsed, env: &Env, host: &str, target: &CertTarget
     if parsed.has("staging") {
         acme_owner::say_staging(err);
     }
+    #[cfg(feature = "install")]
+    if let CertTarget::Network(name) = target {
+        acme_owner::only_one_account(&CliSsh::of(env), &home, name, &directory, parsed.has("new-account"), err)?;
+    }
     let settings = acme::Settings { directory, email: parsed.value("email").map(str::to_string), agree_terms: parsed.has("accept-terms"), dns_wait: wait_of(parsed, "dns-wait", acme::DNS_WAIT_DEFAULT, 0, acme::DNS_WAIT_MAX)? };
     let request = acme::Request { host, names: &names, scope: &holder.scope, settings, renew: parsed.has("renew"), new_account: parsed.has("new-account"), limits: &limits, now: env.now };
     let transport = acme_connect(&home, env.now)(&request.settings.directory).map_err(|why| acme_owner::no_transport(&why))?;
@@ -1807,7 +1809,7 @@ fn acme_command(parsed: &Parsed, env: &Env, out: &mut dyn Write, err: &mut dyn W
     let host = match words.as_slice() {
         ["off", host] => host,
         ["accounts"] | ["take-account", _] => return account::on_server(parsed, env, &words, out),
-        [word @ ("new-account" | "go-on")] => return change_account(parsed, env, word, out, err),
+        [word @ ("new-account" | "go-on" | "done")] => return change_account(parsed, env, word, out, err),
         _ => return Err(Failure::usage("acme: say what to do: azproxy acme off HOST, acme new-account --network NAME, or acme go-on (to ask for a certificate: azproxy cert HOST --acme)")),
     };
     let host = host_of_site("acme off", host)?;
@@ -2091,7 +2093,7 @@ fn remove_steps(ssh: &dyn azworkspace_core::ssh::SshTransport, parsed: &Parsed, 
     for network in &networks {
         let caught = crate::serverlist::catch_up(ssh, &home, network, about, &mut lines, err);
         // Whatever stops the rest, the next list that is signed goes without it.
-        crate::serverlist::will_leave(&home, network, &[name])?;
+        crate::serverlist::will_leave(ssh, &home, network, &[name])?;
         let members = home.change_network(network, |members| members.remove(name).map_err(|error| crate::home::proxy_failure(&error)));
         let (caught, count) = match (caught, members) {
             (Ok(caught), Ok((members, _))) => (caught, members.members.len()),

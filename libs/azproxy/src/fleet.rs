@@ -691,7 +691,7 @@ pub fn leave(ssh: &dyn SshTransport, home: &Home, name: &str, now: u64) -> Resul
     for network in networks_of(home, name)? {
         let caught = serverlist::catch_up(ssh, home, &network, About::Without(name), &mut std::io::sink(), &mut std::io::sink())?;
         // whatever stops the rest, the next list that is signed goes without it
-        serverlist::will_leave(home, &network, &[name])?;
+        serverlist::will_leave(ssh, home, &network, &[name])?;
         let (members, _) = home.change_network(&network, |members| members.remove(name).map_err(|error| proxy_failure(&error)))?;
         // the servers that stay, the ones without a login here too; a list that was never signed is known to no server
         let stay: Vec<String> = serverlist::members(home, &network).into_iter().filter(|server| server != name).collect();

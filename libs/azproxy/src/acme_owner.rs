@@ -607,7 +607,7 @@ pub fn off_local(proxy: &Store, host: &str, now: u64, out: &mut dyn Write) -> Re
 }
 
 #[cfg(feature = "install")]
-pub use remote::{bundle_of, off_script, run_off, run_on, run_remote, script, Reply, Step};
+pub use remote::{bundle_of, keys_on, off_script, only_one_account, run_off, run_on, run_remote, script, Reply, Step};
 
 #[cfg(feature = "install")]
 mod remote {
@@ -616,6 +616,7 @@ mod remote {
 
     use super::{agree, off_next, off_words, over_dns, prepare, unconfirmed, Ask, Before, Connect, Facts, Plan, Reported, Scope};
     use crate::{
+        acme,
         acme_site::{self, Way},
         certs,
         home::{split_login, Home},
@@ -879,6 +880,60 @@ echo 'AZ-STATE=changed'
         Ok((remote, instance))
     }
 
+    /// The accounts that `server` has in the network that it is in now, each with the thumbprint of its key.
+    fn accounts_on(ssh: &dyn SshTransport, home: &Home, server: &str) -> Result<Vec<(acme::AccountName, String)>, Failure> {
+        let unread = || Failure::new(exit::TRY_LATER, "answer-unread", format!("{server} did not say which ACME accounts it has"));
+        let answer = crate::relay::remote::ask(ssh, home, server, &["acme", "accounts", "--json"], None)?;
+        let one = |one: &serde_json::Value| -> Option<(acme::AccountName, String)> {
+            let thumbprint = one["thumbprint"].as_str().filter(|word| crate::acme_change::is_thumbprint(word))?;
+            Some((acme::AccountName::parse(one["name"].as_str()?).ok()?, thumbprint.to_string()))
+        };
+        answer["accounts"].as_array().ok_or_else(unread)?.iter().map(|account| one(account).ok_or_else(unread)).collect()
+    }
+
+    /// The thumbprints of the accounts of the network `scope` on `server`. `None` when it did not say them, and for a server that this computer has no login for.
+    pub fn keys_on(ssh: &dyn SshTransport, home: &Home, server: &str, scope: &str) -> Option<Vec<String>> {
+        let all = accounts_on(ssh, home, server).ok()?;
+        Some(all.into_iter().filter(|(account, _)| account.network() == Some(scope)).map(|(_, key)| key).collect())
+    }
+
+    /// A network has one account at an authority. When this computer has no key of it, another computer of the owner may have made it. A second one would take the place
+    /// of the first on every server, and nobody would end the first. So this is refused, unless the owner says with `--new-account` that the other computer is gone.
+    ///
+    /// # Errors
+    ///
+    /// (2, `account-elsewhere`) when a server has an account of it; (75) when a server does not answer, so that nobody knows.
+    pub fn only_one_account(ssh: &dyn SshTransport, home: &Home, network: &str, directory: &str, is_new: bool, err: &mut dyn Write) -> Result<(), Failure> {
+        let holder = holder_of(home, Scope::Network(network))?;
+        if acme::account_file(home, &holder.scope, directory)?.exists() {
+            return Ok(());
+        }
+        let account = acme::AccountName::of(&holder.scope, directory)?;
+        for server in servers_of(home, Scope::Network(network))? {
+            let has_it = match accounts_on(ssh, home, &server) {
+                Ok(all) => all.iter().any(|(name, _)| *name == account),
+                Err(_) if is_new => false,
+                Err(failure) => return Err(Failure::new(exit::TRY_LATER, "account-not-known", format!("cert: whether another computer of yours made the ACME account of {network} is not known: {}. Nothing was changed. Next: the same command when {server} answers", failure.message))),
+            };
+            match (has_it, is_new) {
+                (false, _) => {}
+                (true, false) => {
+                    return Err(Failure::new(
+                        exit::REFUSED,
+                        "account-elsewhere",
+                        format!("cert: another computer of yours made the ACME account of {network}, and this one does not have its key. Nothing was changed. Run this command on that computer. When that computer is gone: the same command here with --new-account"),
+                    ));
+                }
+                (true, true) => {
+                    // drop: a reader that went away ends no command that is under way
+                    let _ = writeln!(err, "azproxy: {network} gets an ACME account of this computer. The old one is not ended, because its key is on another computer of yours: a server that was taken out before can order certificates for your websites with it until the authority forgets the proofs (30 days at Let's Encrypt). To end it at once, on that computer: azproxy acme new-account --network {network}");
+                    return Ok(());
+                }
+            }
+        }
+        Ok(())
+    }
+
     fn holder_of(home: &Home, scope: Scope<'_>) -> Result<crate::acme::Holder, Failure> {
         match scope {
             Scope::Network(network) => crate::serverlist::origin_of(home, network).map(|origin| crate::acme::Holder::network(network, &origin)),
@@ -1064,6 +1119,9 @@ echo 'AZ-STATE=changed'
             Scope::Network(network) => Some(network.to_string()),
             Scope::Proxy(_) => None,
         };
+        if let Some(network) = &network {
+            only_one_account(ssh, home, network, &agreed.directory, ask.new_account, err)?;
+        }
         let plan = Plan { network, ..prepare(home, &holder, ask, &before, agreed, rng, out, err)? };
         let ordering: Option<String> = if count > 1 { orderer::orderer(&names, &plan.host).map(str::to_string) } else { None };
         let steps = if ordering.is_some() { 4 } else { 3 };

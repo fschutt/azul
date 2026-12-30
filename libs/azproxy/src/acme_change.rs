@@ -23,8 +23,9 @@
 //! The key goes from this computer to each server, and never from one server to another. A server gets it only when it holds the signed list without the ones that
 //! went out: one with an older list still takes them for members ([`crate::serverlist::bring_newest`]).
 //!
-//! The key may be on another computer of the owner. Then this one can neither end the account nor replace it. It notes the thumbprint of the old key in
-//! `leaves/SCOPE`, and `azproxy status` says what to type on the other computer until no server has that key any more.
+//! The key may be on another computer of the owner. Then this one can neither end the account nor replace it. When a server is taken out here, the servers are asked
+//! which keys they have ([`Shown`]), and `leaves/SCOPE` keeps the answer. `azproxy status` says what to type on the other computer until every server that stays shows
+//! another key.
 
 use std::{collections::BTreeSet, fs, io::Write, path::PathBuf};
 
@@ -118,9 +119,50 @@ pub struct Leaving {
     pub scope: String,
     /// The name of the network, `None` for the account of one proxy alone.
     pub network: Option<String>,
+    /// These know an account that this computer has the key of.
     pub servers: Vec<Gone>,
-    /// The thumbprints of the old keys, when another computer of the owner made the account. Empty until a server said them.
-    pub keys: Vec<String>,
+    /// These were taken out here and know an account that another computer of the owner made.
+    pub elsewhere: Vec<(Gone, Shown)>,
+}
+
+/// Which keys the servers of a network had when one of them was taken out.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Shown {
+    /// The thumbprints of all of them.
+    Keys(Vec<String>),
+    /// None showed a key, and not every one answered.
+    NotKnown,
+}
+
+impl Shown {
+    const NOT_KNOWN: &'static str = "not-known";
+
+    fn word(&self) -> String {
+        match self {
+            Shown::Keys(keys) => keys.join(","),
+            Shown::NotKnown => Shown::NOT_KNOWN.to_string(),
+        }
+    }
+
+    fn of_word(word: &str) -> Option<Shown> {
+        if word == Shown::NOT_KNOWN {
+            return Some(Shown::NotKnown);
+        }
+        word.split(',').all(is_thumbprint).then(|| Shown::Keys(word.split(',').map(str::to_string).collect()))
+    }
+
+    /// The removal was typed again, and the servers were asked again.
+    fn join(&mut self, more: &Shown) {
+        match (&mut *self, more) {
+            (_, Shown::NotKnown) => {}
+            (Shown::NotKnown, Shown::Keys(_)) => *self = more.clone(),
+            (Shown::Keys(have), Shown::Keys(more)) => {
+                have.extend(more.iter().cloned());
+                have.sort_unstable();
+                have.dedup();
+            }
+        }
+    }
 }
 
 /// Notes that `servers` go out, before the list without them is kept: they know the accounts of `scope`. The note goes with [`begin`], or when the server stays
@@ -134,11 +176,33 @@ pub fn went_out(home: &Home, scope: &str, network: Option<&str>, servers: &[Gone
         return Ok(());
     }
     let _lock = home.lock()?;
-    // A note that cannot be read is written anew, so that it keeps no server in. Nothing is lost by it: the new key goes to the servers that are in the network then.
-    let before = leaving_of(home, scope).ok().flatten();
-    let (mut all, keys) = before.map(|leaving| (leaving.servers, leaving.keys)).unwrap_or_default();
+    let Leaving { servers: mut all, elsewhere, .. } = noted_or_none(home, scope);
     all.extend(servers.iter().filter(|server| !all.contains(server)).cloned().collect::<Vec<_>>());
-    write_leaving(home, &Leaving { scope: scope.to_string(), network: network.map(str::to_string), servers: all, keys })
+    write_leaving(home, &Leaving { scope: scope.to_string(), network: network.map(str::to_string), servers: all, elsewhere })
+}
+
+/// Notes that `servers` go out of `network`, whose account another computer of the owner made. `shown`: the keys that the servers have at this moment.
+///
+/// # Errors
+///
+/// An IO failure (74).
+pub fn went_out_elsewhere(home: &Home, scope: &str, network: &str, servers: &[Gone], shown: &Shown) -> Result<(), Failure> {
+    let _lock = home.lock()?;
+    let Leaving { servers: known, mut elsewhere, .. } = noted_or_none(home, scope);
+    for server in servers {
+        match elsewhere.iter_mut().find(|(noted, _)| noted == server) {
+            Some((_, before)) => before.join(shown),
+            None => elsewhere.push((server.clone(), shown.clone())),
+        }
+    }
+    write_leaving(home, &Leaving { scope: scope.to_string(), network: Some(network.to_string()), servers: known, elsewhere })
+}
+
+/// The note as it is. One that cannot be read is written anew, so that it keeps no server in. Nothing is lost by it on the computer with the key: the new one goes
+/// to the servers that are in the network then.
+fn noted_or_none(home: &Home, scope: &str) -> Leaving {
+    // drop: the reason is said by the commands that need the note
+    leaving_of(home, scope).ok().flatten().unwrap_or_else(|| Leaving { scope: scope.to_string(), network: None, servers: Vec::new(), elsewhere: Vec::new() })
 }
 
 /// Notes that the servers `names` came into the network with the id `scope`: they wait for the key of each account of it that this computer has.
@@ -160,18 +224,6 @@ pub fn came_in(home: &Home, scope: &str, names: &[String]) -> Result<(), Failure
     Ok(())
 }
 
-/// Notes the thumbprints of the old keys that the servers of the network named, for an account that another computer of the owner made.
-///
-/// # Errors
-///
-/// An IO failure (74).
-pub fn note_keys(home: &Home, leaving: &Leaving, keys: Vec<String>) -> Result<(), Failure> {
-    let _lock = home.lock()?;
-    // drop: a note that was damaged meanwhile is written anew
-    let now = leaving_of(home, &leaving.scope).ok().flatten().unwrap_or_else(|| leaving.clone());
-    write_leaving(home, &Leaving { keys, ..now })
-}
-
 /// The accounts of `scope` are changed for the servers `gone`, or there is none. A server that is noted besides them stays noted.
 ///
 /// # Errors
@@ -183,46 +235,60 @@ pub fn settled(home: &Home, scope: &str, gone: &[Gone]) -> Result<(), Failure> {
         Ok(None) => Ok(()),
         Ok(Some(leaving)) => {
             let servers = leaving.servers.iter().filter(|server| !gone.contains(server)).cloned().collect();
-            write_leaving(home, &Leaving { servers, keys: Vec::new(), ..leaving })
+            write_leaving(home, &Leaving { servers, ..leaving })
         }
         Err(_) => remove(&leaves_file(home, scope)),
     }
 }
 
+/// The account of another computer that the servers `gone` know is changed, or the owner said so.
+///
+/// # Errors
+///
+/// An IO failure (74); a note that cannot be read (78).
+pub fn settled_elsewhere(home: &Home, scope: &str, gone: &[Gone]) -> Result<(), Failure> {
+    let _lock = home.lock()?;
+    let Some(leaving) = leaving_of(home, scope)? else { return Ok(()) };
+    let elsewhere = leaving.elsewhere.iter().filter(|(server, _)| !gone.contains(server)).cloned().collect();
+    write_leaving(home, &Leaving { elsewhere, ..leaving })
+}
+
 fn write_leaving(home: &Home, leaving: &Leaving) -> Result<(), Failure> {
     let file = leaves_file(home, &leaving.scope);
-    if leaving.servers.is_empty() {
+    if leaving.servers.is_empty() && leaving.elsewhere.is_empty() {
         return remove(&file);
     }
     for folder in [acme::acme_dir(home), acme::acme_dir(home).join("leaves")] {
         perm::make_private_dir(&folder)?;
     }
     let whose = leaving.network.as_ref().map_or_else(|| "alone".to_string(), |network| format!("network {network}"));
-    let servers = leaving.servers.iter().map(|server| match &server.link {
-        Some(link) => format!("out {} {link}\n", server.name),
-        None => format!("out {}\n", server.name),
-    });
-    let keys = leaving.keys.iter().map(|key| format!("key {key}\n"));
-    perm::write_file(&file, format!("{whose}\n{}", servers.chain(keys).collect::<String>()).as_bytes(), 0o600, true)
+    let entry = |server: &Gone| server.link.map_or_else(|| server.name.clone(), |link| format!("{} {link}", server.name));
+    let servers = leaving.servers.iter().map(|server| format!("out {}\n", entry(server)));
+    let elsewhere = leaving.elsewhere.iter().map(|(server, shown)| format!("elsewhere {} {}\n", shown.word(), entry(server)));
+    perm::write_file(&file, format!("{whose}\n{}", servers.chain(elsewhere).collect::<String>()).as_bytes(), 0o600, true)
 }
 
 /// A line of the note of [`Leaving`].
 enum Noted {
     Out(Gone),
-    Key(String),
+    Elsewhere(Gone, Shown),
 }
 
 impl Noted {
     fn read(line: &str) -> Option<Noted> {
+        let entry = |text: &str| {
+            let (name, link) = match text.split_once(' ') {
+                Some((name, link)) => (name, Some(LinkId::parse(link)?)),
+                None => (text, None),
+            };
+            crate::home::valid_name(name).then(|| Gone { name: name.to_string(), link })
+        };
         match line.split_once(' ')? {
-            ("out", rest) => {
-                let (name, link) = match rest.split_once(' ') {
-                    Some((name, link)) => (name, Some(LinkId::parse(link)?)),
-                    None => (rest, None),
-                };
-                crate::home::valid_name(name).then(|| Noted::Out(Gone { name: name.to_string(), link }))
+            ("out", rest) => entry(rest).map(Noted::Out),
+            ("elsewhere", rest) => {
+                let (shown, rest) = rest.split_once(' ')?;
+                Some(Noted::Elsewhere(entry(rest)?, Shown::of_word(shown)?))
             }
-            ("key", key) => is_thumbprint(key).then(|| Noted::Key(key.to_string())),
             _ => None,
         }
     }
@@ -247,14 +313,14 @@ pub fn leaving_of(home: &Home, scope: &str) -> Result<Option<Leaving>, Failure> 
             Some(name) => Some(name.to_string()).filter(|name| crate::home::valid_name(name)).map(Some)?,
             None => (first == "alone").then_some(None)?,
         };
-        let (mut servers, mut keys) = (Vec::new(), Vec::new());
+        let (mut servers, mut elsewhere) = (Vec::new(), Vec::new());
         for line in lines {
             match Noted::read(line)? {
                 Noted::Out(server) => servers.push(server),
-                Noted::Key(key) => keys.push(key),
+                Noted::Elsewhere(server, shown) => elsewhere.push((server, shown)),
             }
         }
-        (!servers.is_empty()).then(|| Leaving { scope: scope.to_string(), network, servers, keys })
+        (!servers.is_empty() || !elsewhere.is_empty()).then(|| Leaving { scope: scope.to_string(), network, servers, elsewhere })
     };
     read().map(Some).ok_or_else(|| torn(&file))
 }

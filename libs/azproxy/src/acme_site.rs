@@ -713,13 +713,14 @@ pub fn change_account(proxy: &Store, account: &AccountName, key_pem: &str) -> Re
     Ok(had)
 }
 
-/// The thumbprint of the key that this server has of `account`. `None` for a file that cannot be read.
+/// The thumbprint of `account` on this server. One that got the settings from another server has it without the key. `None` for files that cannot be read.
 #[must_use]
 pub fn thumbprint_of(proxy: &Store, account: &AccountName) -> Option<String> {
-    acme::read_key(&proxy.acme_account_file(account), "the account key").ok().map(|key| acme::thumbprint(&key))
+    let of_key = acme::read_key(&proxy.acme_account_file(account), "the account key").ok().map(|key| acme::thumbprint(&key));
+    of_key.or_else(|| Store::read_text(&proxy.acme_thumbprint_file(account)).ok().map(|text| text.trim().to_string()))
 }
 
-/// The accounts that this server has a key of, in the network that it is in now.
+/// The accounts that this server has a key of, or the thumbprint alone, in the network that it is in now.
 ///
 /// # Errors
 ///
@@ -730,8 +731,16 @@ pub fn accounts(proxy: &Store) -> Result<Vec<AccountName>, Failure> {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
         read => read.and_then(Iterator::collect::<std::io::Result<Vec<_>>>).map_err(|error| Failure::io(&folder.display().to_string(), &error))?,
     };
-    let mut found: Vec<AccountName> = read.iter().filter_map(|entry| AccountName::parse(entry.file_name().to_str()?.strip_suffix(".key")?).ok()).collect();
+    let mut found: Vec<AccountName> = read
+        .iter()
+        .filter_map(|entry| {
+            let name = entry.file_name();
+            let name = name.to_str()?;
+            AccountName::parse(name.strip_suffix(".key").or_else(|| name.strip_suffix(".thumbprint"))?).ok()
+        })
+        .collect();
     found.sort_by(|one, other| one.as_str().cmp(other.as_str()));
+    found.dedup();
     Ok(found)
 }
 

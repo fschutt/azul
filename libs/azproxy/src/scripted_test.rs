@@ -32,6 +32,8 @@ pub struct Scripted {
     pub answers: Mutex<Vec<Outcome<Output>>>,
     /// The text of the server list `main` that the server says it holds whenever it is asked, besides the answers in turn.
     pub list: Mutex<Option<String>>,
+    /// The ACME accounts with their thumbprints that it says it has then.
+    pub accounts: Mutex<Vec<(String, String)>>,
 }
 
 /// Standard base64 with padding, as `known_hosts` writes a key.
@@ -66,7 +68,7 @@ impl Scripted {
     pub fn on(host: &str, port: u16, seed: u8) -> Scripted {
         let line = ed25519_line(host, port, seed);
         let fingerprint = azworkspace_core::ssh_keys::fingerprint_of_line(&line).unwrap();
-        Scripted { key: HostKey { line, algorithm: "ssh-ed25519".to_string(), fingerprint }, scripts: Mutex::new(Vec::new()), copies: Mutex::new(Vec::new()), answers: Mutex::new(Vec::new()), list: Mutex::new(None) }
+        Scripted { key: HostKey { line, algorithm: "ssh-ed25519".to_string(), fingerprint }, scripts: Mutex::new(Vec::new()), copies: Mutex::new(Vec::new()), answers: Mutex::new(Vec::new()), list: Mutex::new(None), accounts: Mutex::new(Vec::new()) }
     }
 
     pub fn new(seed: u8) -> Scripted {
@@ -83,6 +85,10 @@ impl SshTransport for Scripted {
         if let Some(list) = self.list.lock().unwrap().as_ref().filter(|_| script.contains("LIST_READ=yes")) {
             let lines: String = list.lines().map(|line| format!("LISTED={line}\n")).collect();
             return output(0, &format!("\nLISTED={}main.txt\n{lines}\nLIST_READ=yes\n", crate::fleet::LIST_MARK), "");
+        }
+        if self.list.lock().unwrap().is_some() && script.contains("AZ-JSON=") && script.contains("accounts") {
+            let accounts: Vec<_> = self.accounts.lock().unwrap().iter().map(|(name, thumbprint)| serde_json::json!({ "name": name, "thumbprint": thumbprint })).collect();
+            return output(0, &format!("AZ-RC=0\nAZ-JSON={}\nAZ-ERR=\n", serde_json::json!({ "ok": true, "accounts": accounts })), "");
         }
         self.scripts.lock().unwrap().push(script.to_string());
         let mut answers = self.answers.lock().unwrap();

@@ -262,7 +262,7 @@ fn a_removal_is_noted_until_the_accounts_are_changed_or_the_server_stays() {
     went_out(&bed.home, SCOPE, Some("main"), &[out("web3", 3)]).unwrap();
     went_out(&bed.home, SCOPE, Some("main"), &[out("web3", 3)]).unwrap();
     went_out(&bed.home, "web3", None, std::slice::from_ref(&alone)).unwrap();
-    let note = |scope: &str, network: Option<&str>, servers: &[Gone]| Leaving { scope: scope.to_string(), network: network.map(str::to_string), servers: servers.to_vec(), keys: Vec::new() };
+    let note = |scope: &str, network: Option<&str>, servers: &[Gone]| Leaving { scope: scope.to_string(), network: network.map(str::to_string), servers: servers.to_vec(), elsewhere: Vec::new() };
     let noted = || leaving(&bed.home).unwrap().into_iter().map(|(_, leaving)| leaving.unwrap()).collect::<Vec<_>>();
     assert_eq!(noted(), [note(SCOPE, Some("main"), &[out("web2", 2), out("web3", 3)]), note("web3", None, &[alone])]);
     // It came back to this computer: it was out of the network all the same.
@@ -271,18 +271,35 @@ fn a_removal_is_noted_until_the_accounts_are_changed_or_the_server_stays() {
     // The list still names web3.
     let _changed = begin(&bed.home, SCOPE, &[out("web2", 2)], &["web1".to_string(), "web3".to_string()], &mut *bed.rng.borrow_mut()).unwrap();
     assert_eq!(noted(), [note(SCOPE, Some("main"), &[out("web3", 3)])]);
-    // Without a key here the note stays, with the keys that the servers named.
-    let other = "c".repeat(32);
-    went_out(&bed.home, &other, Some("shop"), &[out("web9", 9)]).unwrap();
-    assert_eq!(begin(&bed.home, &other, &[out("web9", 9)], &[], &mut *bed.rng.borrow_mut()).unwrap(), []);
-    note_keys(&bed.home, &note(&other, Some("shop"), &[out("web9", 9)]), vec!["k".repeat(43)]).unwrap();
-    assert_eq!(leaving_of(&bed.home, &other).unwrap().unwrap().keys, ["k".repeat(43)]);
-    settled(&bed.home, &other, &[out("web9", 9)]).unwrap();
     settled(&bed.home, SCOPE, &[out("web3", 3)]).unwrap();
     assert_eq!(noted(), []);
     *bed.is_away.borrow_mut() = true;
     let _open = bed.finish();
     assert!(open(&bed.home).unwrap()[0].line("the network main").contains("so web2 can still use its key"));
+}
+
+/// The account is one of another computer. RED when a change of an account of this one takes the note away, when a removal that is typed again forgets what the servers
+/// said the first time, or when a second leaving gets the keys of the first.
+#[test]
+fn a_leaving_from_the_account_of_another_computer_keeps_the_keys_of_its_moment() {
+    let bed = bed();
+    let [first, second] = ["k", "m"].map(|letter| letter.repeat(43));
+    let keys = |keys: &[&String]| Shown::Keys(keys.iter().map(ToString::to_string).collect());
+    went_out(&bed.home, SCOPE, Some("main"), &[out("web2", 2)]).unwrap();
+    went_out_elsewhere(&bed.home, SCOPE, "main", &[out("web3", 3)], &Shown::NotKnown).unwrap();
+    went_out_elsewhere(&bed.home, SCOPE, "main", &[out("web3", 3)], &keys(&[&first])).unwrap();
+    went_out_elsewhere(&bed.home, SCOPE, "main", &[out("web3", 3)], &Shown::NotKnown).unwrap();
+    went_out_elsewhere(&bed.home, SCOPE, "main", &[out("web4", 4)], &keys(&[&first, &second])).unwrap();
+    went_out_elsewhere(&bed.home, SCOPE, "main", &[out("web5", 5)], &Shown::NotKnown).unwrap();
+    let noted = || leaving_of(&bed.home, SCOPE).unwrap().map(|leaving| (leaving.servers.len(), leaving.elsewhere));
+    let all = vec![(out("web3", 3), keys(&[&first])), (out("web4", 4), keys(&[&first, &second])), (out("web5", 5), Shown::NotKnown)];
+    assert_eq!(noted(), Some((1, all.clone())));
+    let _changed = begin(&bed.home, SCOPE, &[out("web2", 2)], &["web1".to_string()], &mut *bed.rng.borrow_mut()).unwrap();
+    assert_eq!(noted(), Some((0, all.clone())));
+    settled_elsewhere(&bed.home, SCOPE, &[out("web4", 4)]).unwrap();
+    assert_eq!(noted(), Some((0, vec![all[0].clone(), all[2].clone()])));
+    settled_elsewhere(&bed.home, SCOPE, &[out("web3", 3), out("web5", 5)]).unwrap();
+    assert_eq!(noted(), None);
 }
 
 /// RED when a note that was cut off is read as one without servers, stops the change of another network, or is in the way of the command that writes it anew.
@@ -294,7 +311,7 @@ fn a_torn_note_stops_the_change_of_its_own_network_alone() {
     let folder = acme::acme_dir(&bed.home).join("leaves");
     // What a power cut leaves behind while a note is written.
     std::fs::write(folder.join(format!(".{SCOPE}.azdrive-tmp-1-1")), "network main\nweb2\n").unwrap();
-    for bad in ["", "network main\n", "network main\nout web2", "network ../x\nout web2\n", "somebody\nout web2\n", "network main\nout ../web2\n", "network main\nout web2 5b5b\n", "network main\nweb2\n", "network main\nkey x\n"] {
+    for bad in ["", "network main\n", "network main\nout web2", "network ../x\nout web2\n", "somebody\nout web2\n", "network main\nout ../web2\n", "network main\nout web2 5b5b\n", "network main\nweb2\n", "network main\nelsewhere x web2\n", "network main\nelsewhere web2\n"] {
         std::fs::write(folder.join(SCOPE), bad).unwrap();
         let notes = leaving(&bed.home).unwrap();
         assert!(matches!(notes.as_slice(), [(torn, Err(failure)), (good, Ok(_))] if torn == SCOPE && failure.code == "acme-note" && *good == other), "{bad:?}: {notes:?}");

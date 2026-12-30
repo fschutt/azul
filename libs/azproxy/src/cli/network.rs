@@ -194,13 +194,14 @@ fn delete(home: &Home, name: &str, which: Delete, ask: &mut dyn FnMut(&str) -> b
             if let Some(scope) = &list {
                 // drop: a note that cannot be read goes with the network
                 let noted = acme_change::leaving_of(home, scope).ok().flatten();
-                let gone = noted.as_ref().map(|noted| noted.servers.clone()).unwrap_or_default();
+                let (gone, elsewhere) = noted.map(|noted| (noted.servers, noted.elsewhere)).unwrap_or_default();
                 // An account whose key file is damaged cannot be ended by anybody.
-                if acme_change::begin(home, scope, &gone, &[], &mut azul_crypto::rng::OsRng)?.is_empty() {
-                    if noted.is_some_and(|noted| !noted.keys.is_empty()) {
-                        say(out, &format!("Another computer of yours made the ACME account of {name}, and the servers that were in it still know its key. On that computer: azproxy network delete {name}\n"))?;
-                    }
-                    acme_change::settled(home, scope, &gone)?;
+                let _changed = acme_change::begin(home, scope, &gone, &[], &mut azul_crypto::rng::OsRng)?;
+                acme_change::settled(home, scope, &gone)?;
+                if !elsewhere.is_empty() {
+                    let who = elsewhere.iter().map(|(server, _)| server.name.as_str()).collect::<Vec<_>>().join(", ");
+                    say(out, &format!("When another computer of yours made an ACME account of {name}, these still know its key: {who}. On that computer: azproxy acme new-account --network {name}\n"))?;
+                    acme_change::settled_elsewhere(home, scope, &elsewhere.into_iter().map(|(server, _)| server).collect::<Vec<_>>())?;
                 }
             }
         }
@@ -584,7 +585,7 @@ impl Servers<'_> {
             Way::Out => "is out of it",
         };
         say(out, &format!("network {network}: {server} {words}, {count} server{}\n", if count == 1 { "" } else { "s" }))?;
-        serverlist::will_leave(home, network, left)?;
+        serverlist::will_leave(ssh, home, network, left)?;
         // Compared with the list that was signed last, not with the members before: a list that could not be signed, or that a server missed, is
         // made up for.
         let names_it = |list: &ServerList| list.members.iter().any(|member| member.name == server);

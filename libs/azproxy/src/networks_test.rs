@@ -93,7 +93,7 @@ fn a_server_that_only_the_list_of_a_network_names_cannot_be_asked() {
     assert!(cannot_be_asked(&home).unwrap().is_empty());
     blog_of_two_computers(&home);
     assert_eq!(cannot_be_asked(&home).unwrap(), ["two"]);
-    crate::serverlist::will_leave(&home, "blog", &["two"]).unwrap();
+    crate::serverlist::will_leave(&crate::scripted::Scripted::new(1), &home, "blog", &["two"]).unwrap();
     assert!(cannot_be_asked(&home).unwrap().is_empty());
 }
 

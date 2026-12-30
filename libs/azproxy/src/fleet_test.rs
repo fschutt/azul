@@ -423,7 +423,7 @@ fn a_removal_that_nobody_had_is_sent_again_to_the_server_that_left_too() {
     let (servers, home) = crate::scripted::Servers::new(&["one"]);
     servers.found(&home, "main", &["one"]);
     assert_eq!(serverlist::last_change(&home, "main").unwrap(), serverlist::Change::OnServers);
-    serverlist::will_leave(&home, "main", &["one"]).unwrap();
+    serverlist::will_leave(&servers, &home, "main", &["one"]).unwrap();
     home.save_network(&Network { name: "main".to_string(), epoch: 1, members: Vec::new() }).unwrap();
     servers.silence("one", true);
     assert_eq!(serverlist::publish_now(&servers, &home, "main").unwrap_err().code, "nobody-says");
@@ -434,7 +434,7 @@ fn a_removal_that_nobody_had_is_sent_again_to_the_server_that_left_too() {
     assert_eq!(serverlist::last_change(&home, "main").unwrap(), serverlist::Change::OnServers);
     // It is taken out while it is silent, and nobody else is there. Once this computer has no login for it, nobody is left to hear of it.
     for undelivered in ["", "one\n"] {
-        serverlist::will_leave(&home, "main", &["one"]).unwrap();
+        serverlist::will_leave(&servers, &home, "main", &["one"]).unwrap();
         std::fs::write(home.dir().join("lists/main.undelivered"), undelivered).unwrap();
         assert_eq!(serverlist::last_change(&home, "main").unwrap(), serverlist::Change::HereOnly, "{undelivered:?}");
         let login = home.dir().join("proxies/one");

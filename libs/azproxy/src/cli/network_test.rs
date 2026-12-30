@@ -952,24 +952,35 @@ fn a_server_that_does_not_take_the_list_gets_no_key() {
     assert_eq!((left, account.on(&servers, "two"), account.open(&home)), (Left::Something, old, Some(names(&["two"]))), "{}", String::from_utf8_lossy(&err));
 }
 
+/// `name` still knows a key of the account of `main` that another computer made: what `azproxy status` says on `home`.
+fn is_open_elsewhere(home: &Home, name: &str) -> bool {
+    let next = format!("another computer of yours made, and {name} still knows its key. On that computer: azproxy acme new-account --network main");
+    account::open_lines(home).iter().any(|line| line.contains(&next))
+}
+
+/// The servers `all` in `main`, the account of the first computer on the servers `there`, and the second computer.
+fn two_computers(all: &[&str], there: &[&str]) -> (Servers, Home, Account, Home) {
+    let mut every = vec!["four"];
+    every.extend(all);
+    let (servers, first) = Servers::new(&every);
+    servers.found(&first, "main", all);
+    let account = Account::of(&servers, &first, "main", there);
+    let second = second(&servers, &first, &every, all[0]);
+    (servers, first, account, second)
+}
+
 /// The first computer made the account, and the second one takes `three` out. RED when nobody ends the account that `three` knows, because the computer that
-/// has the key never compares the lists, or when the second one says that all is done.
+/// has the key never compares the lists, or when the second one says nothing of it. The removal itself is done.
 #[test]
 fn a_server_that_another_computer_took_out_ends_the_account_too() {
-    let (servers, first) = Servers::new(&["one", "three", "two"]);
-    servers.found(&first, "main", &["one", "three", "two"]);
-    let account = Account::of(&servers, &first, "main", &["one", "three", "two"]);
+    let all = ["one", "three", "two"];
+    let (servers, first, account, second) = two_computers(&all, &all);
     let old = account.here();
-    let second = second(&servers, &first, &["one", "three", "two"], "one");
-    let (status, out, err) = typed(&servers, &second, "remove three");
-    assert_eq!(status.unwrap(), exit::TRY_LATER, "{out}{err}");
-    let next = "three still knows its key. On that computer: azproxy acme new-account --network main";
-    assert!(err.contains(next), "{err}");
-    let shown = |home: &Home| account::open_lines(home).iter().any(|line| line.contains(next));
-    assert!(shown(&second), "{:?}", account::open_lines(&second));
-    // Typed again before the first computer did its part.
-    assert_eq!(typed(&servers, &second, "move one main").0.unwrap(), exit::TRY_LATER);
-    assert!(shown(&second) && account.here() == old);
+    let (_, err) = done(&servers, &second, "remove three");
+    assert!(err.contains("three still knows its key") && is_open_elsewhere(&second, "three"), "{err}");
+    // Another command before the first computer did its part.
+    done(&servers, &second, "move one main");
+    assert!(is_open_elsewhere(&second, "three") && account.here() == old);
 
     let (_, out, err) = typed(&servers, &first, "move one main");
     let new = account.here();
@@ -977,6 +988,112 @@ fn a_server_that_another_computer_took_out_ends_the_account_too() {
     assert_eq!((account.on(&servers, "one"), account.on(&servers, "two"), account.open(&first)), (new.clone(), new, Some(Vec::new())), "{out}{err}");
     done(&servers, &second, "move one main");
     assert_eq!(account::open_lines(&second), Vec::<String>::new());
+}
+
+/// The first computer changed the account after `three` went, and then `two` goes. RED when the second computer compares with the key that `three` knew: the servers
+/// show another one already, and nobody says that `two` knows it.
+#[test]
+fn each_leaving_is_compared_with_the_key_of_its_own_moment() {
+    let all = ["one", "three", "two"];
+    let (servers, first, account, second) = two_computers(&all, &all);
+    done(&servers, &second, "remove three");
+    let _open = typed(&servers, &first, "move one main");
+    let next = account.here();
+    done(&servers, &second, "remove two");
+    done(&servers, &second, "move one main");
+    assert!(is_open_elsewhere(&second, "two") && !is_open_elsewhere(&second, "three"), "{:?}", account::open_lines(&second));
+    let _open = typed(&servers, &first, "move one main");
+    assert!(account.here() != next);
+    done(&servers, &second, "move one main");
+    assert_eq!(account::open_lines(&second), Vec::<String>::new());
+}
+
+/// `four` came in by the second computer and has no key. RED when its word is enough while `one`, which has the old key, is off.
+#[test]
+fn a_server_that_is_silent_or_has_no_key_does_not_show_another_one() {
+    let (servers, _first, _account, second) = two_computers(&["one", "three"], &["one", "three"]);
+    done(&servers, &second, "remove three");
+    done(&servers, &second, "move four main");
+    assert!(is_open_elsewhere(&second, "three"));
+    servers.silence("one", true);
+    let _open = typed(&servers, &second, "move four main");
+    assert!(is_open_elsewhere(&second, "three"), "{:?}", account::open_lines(&second));
+}
+
+/// `four` takes the place of `one`, and has no certificate yet. RED when only the servers that stay are asked: `one` alone can say the key that it knows.
+#[test]
+fn the_server_that_goes_is_asked_before_it_goes() {
+    let (servers, _first, account, second) = two_computers(&["one"], &["one"]);
+    done(&servers, &second, "move four main");
+    done(&servers, &second, "remove one");
+    assert!(is_open_elsewhere(&second, "one"), "{:?}", account::open_lines(&second));
+    // A server that has the settings from another one has the thumbprint without the key.
+    crate::acme_site::keep_thumbprint(servers.store("four"), &account.name, &account.here().unwrap()).unwrap();
+    done(&servers, &second, "remove four");
+    assert!(is_open_elsewhere(&second, "one") && is_open_elsewhere(&second, "four"));
+}
+
+/// RED when nobody says that the last server knows the key, or when a network that never had an account gets a note.
+#[test]
+fn with_no_server_left_the_note_stays_until_the_network_is_deleted() {
+    let (servers, _first, _account, second) = two_computers(&["one"], &["one"]);
+    done(&servers, &second, "remove one");
+    let _open = account::go_on(&env_of(&second), &servers, &second, &mut Vec::new(), &mut Vec::new());
+    assert!(is_open_elsewhere(&second, "one"));
+    let (out, _) = done(&servers, &second, "delete main");
+    assert!(out.contains("these still know its key: one. On that computer: azproxy acme new-account --network main"), "{out}");
+    assert_eq!(account::open_lines(&second), Vec::<String>::new());
+
+    let (servers, home) = Servers::new(&["one"]);
+    servers.found(&home, "main", &["one"]);
+    done(&servers, &home, "remove one");
+    assert_eq!(account::open_lines(&home), Vec::<String>::new());
+}
+
+/// `two` was off when `three` went, and nobody else had a key. RED when that counts as no account, or when the word of the owner does not end it.
+#[test]
+fn what_nobody_could_say_is_open_until_the_owner_says_that_it_is_done() {
+    let (servers, _first, _account, second) = two_computers(&["one", "three", "two"], &["two"]);
+    servers.silence("two", true);
+    let _late = typed(&servers, &second, "remove three");
+    servers.silence("two", false);
+    done(&servers, &second, "move one main");
+    let lines = account::open_lines(&second);
+    assert!(matches!(lines.as_slice(), [line] if line.contains("not every server answered when three went out") && line.ends_with("azproxy acme done --network main")), "{lines:?}");
+    let words: Vec<String> = ["done", "--network", "main"].iter().map(ToString::to_string).collect();
+    let parsed = args::parse(help::find("acme").unwrap(), &words).unwrap();
+    let mut out = Vec::new();
+    assert_eq!(account::command(&parsed, &env_of(&second), "done", &mut out, &mut Vec::new()).unwrap(), exit::OK);
+    assert!(String::from_utf8(out).unwrap().contains("three"));
+    assert_eq!(account::open_lines(&second), Vec::<String>::new());
+}
+
+/// The first computer let go of `main` and has the key still. Then the second one took `three` out. RED when the first one takes the network back and gives the old key
+/// to everybody again.
+#[test]
+fn a_network_that_was_forgotten_and_comes_back_gets_a_new_account() {
+    let all = ["one", "three", "two"];
+    let (servers, first, account, second) = two_computers(&all, &all);
+    let old = account.here();
+    let ((status, out, err), _) = typed_by(&servers, &first, &["delete", "main", "--forget", "--yes"], false);
+    assert_eq!((status.unwrap(), account.here()), (exit::OK, old.clone()), "{out}{err}");
+    done(&servers, &second, "remove three");
+    done(&servers, &first, "create main");
+    let (_, out, err) = typed(&servers, &first, "move one main");
+    let new = account.here();
+    assert!(new.is_some() && new != old, "{out}{err}");
+    assert_eq!((account.on(&servers, "one"), account.on(&servers, "two")), (new.clone(), new), "{out}{err}");
+}
+
+/// RED when the sentence about a server that only the second computer reaches names a command that does nothing there.
+#[test]
+fn a_server_without_a_login_here_gets_its_key_by_the_command_on_the_other_computer() {
+    let (servers, first, account, second) = two_computers(&["one"], &["one"]);
+    done(&servers, &second, "move four main");
+    forgets(&first, "four");
+    let (_, _, err) = typed(&servers, &first, "move one main");
+    assert!(err.contains("On that one: azproxy cert HOST --acme --new-account"), "{err}");
+    assert_eq!(account.open(&first), Some(names(&["four"])));
 }
 
 /// The list of the first computer is damaged, so it cannot compare. RED when the account goes on that `three` knows.

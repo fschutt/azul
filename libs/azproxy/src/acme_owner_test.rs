@@ -479,6 +479,41 @@ mod ssh_flow {
         assert!(ssh.scripts().last().unwrap().contains("PRIVATE KEY"));
     }
 
+    /// Another computer of the owner made the account of `main`. RED when this one puts a second key on every server and says nothing of the first, or when
+    /// `--new-account` does not put one key on all of them.
+    #[test]
+    fn a_second_account_of_a_network_is_made_only_when_the_owner_says_that_the_first_computer_is_gone() {
+        let foreign = "k".repeat(43);
+        let file = |home: &Home| acme::account_file(home, &main_id(), DIRECTORY).unwrap();
+        let bed = |answers: Vec<_>| {
+            let (dir, home, ssh) = setup(answers);
+            *ssh.accounts.lock().unwrap() = vec![(acme::AccountName::of(&main_id(), DIRECTORY).unwrap().as_str().to_string(), foreign.clone())];
+            (dir, home, ssh)
+        };
+        let order = |home: &Home, ssh: &Scripted, new_account: bool| {
+            let mut err = Vec::new();
+            let done = run_remote(ssh, home, Scope::Network("main"), &Ask { new_account, ..ask() }, &connect_to(&authority()), &mut rng(), &no_sleep, &mut Vec::new(), &mut err);
+            (done, String::from_utf8(err).unwrap())
+        };
+        let (_dir, home, ssh) = bed(vec![looked(""), looked("")]);
+        assert_eq!(order(&home, &ssh, false).0.unwrap_err().code, "account-elsewhere");
+        assert!(!file(&home).exists() && after_the_look(&ssh).is_empty(), "no key is made, and nothing goes to a server");
+
+        // The servers do not know the new key yet, so this stops at the check. It tells which key the same randomness makes.
+        let (_dir, home, ssh) = bed(vec![looked(""), looked(""), output(0, &facts("x", "on", "80", "ours"), ""), output(0, &facts("x", "on", "80", "ours"), "")]);
+        assert_eq!(order(&home, &ssh, true).0.unwrap_err().code, "acme-not-ready");
+        let thumb = acme::thumbprint(&acme::read_key(&file(&home), "the key").unwrap());
+        let bundle = bundle_for(&[HOST]);
+        let checked = || output(0, &facts(&thumb, "on", "80", "ours"), "");
+        let (_dir, home, ssh) = bed(vec![looked(""), looked(""), checked(), checked(), output(0, &armed(&thumb), ""), output(0, &armed(&thumb), ""), output(0, &went("issued", OK_NOTE), ""), output(0, &took(&bundle), ""), output(0, &put_in_place(), ""), output(0, &went("", OK_NOTE), "")]);
+        let (done, err) = order(&home, &ssh, true);
+        assert_eq!(done.unwrap(), 0, "{err}");
+        assert!(err.contains("The old one is not ended") && err.contains("30 days at Let's Encrypt"), "{err}");
+        let key = acme::key_pem(&acme::read_key(&file(&home), "the key").unwrap());
+        let body = key.lines().nth(1).unwrap();
+        assert!(matches!(after_the_look(&ssh).as_slice(), [_, _, one, two, ..] if one.contains(body) && two.contains(body)), "both servers get this key");
+    }
+
     #[test]
     fn one_server_orders_the_certificate_and_this_computer_puts_it_on_the_other_and_the_person_reads_each() {
         assert_eq!(crate::orderer::orderer(&["web1", "web2"], HOST), Some(ORDERS), "the server that these tests say orders is the one the function names");

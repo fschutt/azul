@@ -24,7 +24,7 @@ use azworkspace_core::ssh::SshTransport;
 
 use super::{refusal, unread, Member, Origin, ServerList, MOST_ADDRESSES};
 use crate::{
-    acme_change::{self, Gone},
+    acme_change::{self, Gone, Shown},
     fleet::Holding,
     home::{proxy_failure, Home, NetworkNotes},
     mesh::Resolve,
@@ -292,25 +292,57 @@ pub fn is_leaving(home: &Home, network: &str, server: &str) -> bool {
 }
 
 /// Notes that the servers `names` were taken out of `network`: the next lists go without them, until every server has one. [`catch_up`] for a command that
-/// puts such a server in takes its note away. Their account at the certificate authority ends now, also when nobody is there to take a list without them.
+/// puts such a server in takes its note away. Their account at the certificate authority ends now, also when nobody is there to take a list without them. When
+/// another computer of the owner made it, the servers are asked which keys they have, while the ones that go still have their folder of this network.
 ///
 /// # Errors
 ///
-/// The disk.
-pub fn will_leave(home: &Home, network: &str, names: &[&str]) -> Result<(), Failure> {
+/// An IO failure (74).
+pub fn will_leave(ssh: &dyn SshTransport, home: &Home, network: &str, names: &[&str]) -> Result<(), Failure> {
+    if !names.is_empty() {
+        note_the_accounts(ssh, home, network, names)?;
+    }
     let mut all = leaving(home, network)?;
     all.extend(names.iter().map(ToString::to_string));
-    save_leaving(home, network, all)?;
-    if names.is_empty() {
+    save_leaving(home, network, all)
+}
+
+fn note_the_accounts(ssh: &dyn SshTransport, home: &Home, network: &str, names: &[&str]) -> Result<(), Failure> {
+    let known = match mine(home, network)? {
+        Mine::List(known) => known,
+        // Without a list no certificate was ordered. In the place of a damaged one comes the one of a server, and [`note_members`] compares that.
+        Mine::Nothing | Mine::Damaged(_) => return Ok(()),
+    };
+    let list = known.list();
+    let gone: Vec<Gone> = list.servers.iter().filter(|server| names.contains(&server.name.as_str())).map(gone).collect();
+    let scope = azlin_sdt::text::hex(&list.origin);
+    if gone.is_empty() {
         return Ok(());
     }
-    match mine(home, network)? {
-        Mine::List(known) => {
-            let gone: Vec<Gone> = known.list().servers.iter().filter(|server| names.contains(&server.name.as_str())).map(gone).collect();
-            acme_change::went_out(home, &azlin_sdt::text::hex(&known.list().origin), Some(network), &gone)
+    if !acme_change::accounts_of(home, &scope)?.is_empty() {
+        return acme_change::went_out(home, &scope, Some(network), &gone);
+    }
+    match shown_by(ssh, home, &scope, list.servers.iter().map(|server| server.name.as_str())) {
+        Some(shown) => acme_change::went_out_elsewhere(home, &scope, network, &gone, &shown),
+        None => Ok(()),
+    }
+}
+
+/// The keys of the accounts of the network `scope` that `servers` have now. `None` when all of them answered and none has one: there is no account.
+fn shown_by<'a>(ssh: &dyn SshTransport, home: &Home, scope: &str, servers: impl Iterator<Item = &'a str>) -> Option<Shown> {
+    let (mut keys, mut is_whole) = (Vec::new(), true);
+    for server in servers {
+        match crate::acme_owner::keys_on(ssh, home, server, scope) {
+            Some(more) => keys.extend(more),
+            None => is_whole = false,
         }
-        // Without a list no certificate was ordered. In the place of a damaged one comes the one of a server, and [`note_members`] compares that.
-        Mine::Nothing | Mine::Damaged(_) => Ok(()),
+    }
+    keys.sort_unstable();
+    keys.dedup();
+    match (keys.is_empty(), is_whole) {
+        (false, _) => Some(Shown::Keys(keys)),
+        (true, true) => None,
+        (true, false) => Some(Shown::NotKnown),
     }
 }
 
@@ -318,27 +350,34 @@ fn gone(server: &azlin_mesh::list::Server) -> Gone {
     Gone { name: server.name.clone(), link: Some(server.id) }
 }
 
-/// Notes what the list `next` changes for the ACME accounts of the network, before this computer keeps it. A server that is not in it any more knows the key of the
-/// account, so the network gets a new one, and a server that is new waits for the key. Every list that this computer signs or takes over passes here, so it does
-/// not matter which computer of the owner took the server out.
+/// Notes what the list `next` changes for the ACME accounts of the network that this computer has the key of, before the list is kept. A server that is not in it
+/// any more knows the key, so the network gets a new account, and a server that is new waits for the key. Every list that this computer signs or takes over passes
+/// here, so it does not matter which computer of the owner took the server out. The one without the key that did it has a note of its own ([`will_leave`]).
 fn note_members(home: &Home, last: &Mine, next: &azlin_mesh::list::List) -> Result<(), Failure> {
     let scope = azlin_sdt::text::hex(&next.origin);
-    let before: &[azlin_mesh::list::Server] = match last {
-        Mine::List(known) => &known.list().servers,
-        Mine::Nothing | Mine::Damaged(_) => &[],
-    };
-    let is_in = |servers: &[azlin_mesh::list::Server], id: &super::LinkId| servers.iter().any(|server| server.id == *id);
-    let mut out: Vec<Gone> = before.iter().filter(|server| !is_in(&next.servers, &server.id)).map(gone).collect();
-    if let (Mine::Damaged(_), false) = (last, acme_change::accounts_of(home, &scope)?.is_empty()) {
-        // Nobody can say who was in the damaged list. Each server that was ever taken out counts, and the network gets one new account too many at the worst.
-        let names: Vec<(String, super::LinkId)> = home.names().into_iter().filter_map(|name| home.record(&name).ok().map(|record| (name, record.link))).collect();
-        out.extend(next.removed.iter().map(|removed| {
-            let known = names.iter().find(|(_, link)| *link == removed.id).map(|(name, _)| name.clone());
-            // This computer has no name for it. The first digits of its key tell it from the others.
-            let name = known.unwrap_or_else(|| format!("server-{}", removed.id.to_string().chars().take(8).collect::<String>()));
-            Gone { name, link: Some(removed.id) }
-        }));
+    if acme_change::accounts_of(home, &scope)?.is_empty() {
+        return Ok(());
     }
+    let is_in = |servers: &[azlin_mesh::list::Server], id: &super::LinkId| servers.iter().any(|server| server.id == *id);
+    let (before, out): (&[azlin_mesh::list::Server], Vec<Gone>) = match last {
+        Mine::List(known) => {
+            let before: &[azlin_mesh::list::Server] = &known.list().servers;
+            (before, before.iter().filter(|server| !is_in(&next.servers, &server.id)).map(gone).collect())
+        }
+        // The list is damaged, or this computer let go of the network and takes it back. Nobody can say who was in it then. Each server that was ever taken out
+        // counts, and the network gets one new account too many at the worst.
+        Mine::Nothing | Mine::Damaged(_) => {
+            let names: Vec<(String, super::LinkId)> = home.names().into_iter().filter_map(|name| home.record(&name).ok().map(|record| (name, record.link))).collect();
+            let out = next.removed.iter().map(|removed| {
+                let known = names.iter().find(|(_, link)| *link == removed.id).map(|(name, _)| name.clone());
+                // This computer has no name for it. The first digits of its key tell it from the others.
+                let name = known.unwrap_or_else(|| format!("server-{}", removed.id.to_string().chars().take(8).collect::<String>()));
+                Gone { name, link: Some(removed.id) }
+            });
+            let nobody: &[azlin_mesh::list::Server] = &[];
+            (nobody, out.collect())
+        }
+    };
     acme_change::went_out(home, &scope, Some(&next.network), &out)?;
     let new: Vec<String> = next.servers.iter().filter(|server| !is_in(before, &server.id)).map(|server| server.name.clone()).collect();
     acme_change::came_in(home, &scope, &new)

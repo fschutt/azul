@@ -48,7 +48,7 @@ mod over_ssh {
 
     use crate::{
         acme::{AccountName, Holder},
-        acme_change::{self, Changed, Gone, Had, Leaving, Left, OldAccount, Ways, Whose},
+        acme_change::{self, Changed, Gone, Had, Leaving, Left, OldAccount, Shown, Ways, Whose},
         args::Parsed,
         cli::{acme_connect, home_of, network_holder, say, CliSsh, Env},
         home::Home,
@@ -115,7 +115,7 @@ mod over_ssh {
     /// Hands an account key to a server. For the account of a network the server holds the newest list first ([`serverlist::bring_newest`]).
     fn give(ssh: &dyn SshTransport, home: &Home, server: &str, account: &AccountName, pem: &str) -> Result<Had, Failure> {
         if home.record(server).is_err() {
-            return Err(Failure::new(exit::REFUSED, "no-login", "this computer has no login for it: another computer of the owner put it into the network. On that one: azproxy acme new-account".to_string()));
+            return Err(Failure::new(exit::REFUSED, "no-login", "this computer has no login for it: another computer of yours put it into the network. On that one: azproxy cert HOST --acme --new-account".to_string()));
         }
         match network_of(home, account) {
             NetworkOf::Known(network) => serverlist::bring_newest(ssh, home, &network, server)?,
@@ -160,7 +160,20 @@ mod over_ssh {
         Done { gone: Vec<Gone>, staying: Vec<String> },
     }
 
+    /// The list of the network that a note is about. `None` when another network has the name now.
+    fn list_of(home: &Home, leaving: &Leaving) -> Result<Option<serverlist::ServerList>, Failure> {
+        let Some(network) = &leaving.network else { return Ok(None) };
+        match serverlist::saved(home, network)? {
+            Saved::Damaged(why) => Err(Failure::config("list-damaged", why)),
+            Saved::List(list) if list.id() == leaving.scope => Ok(Some(list)),
+            Saved::List(_) | Saved::Nothing => Ok(None),
+        }
+    }
+
     fn removal(home: &Home, leaving: &Leaving) -> Result<Removal, Failure> {
+        if leaving.servers.is_empty() {
+            return Ok(Removal::NotYet);
+        }
         let Some(network) = &leaving.network else {
             let is_here = leaving.servers.iter().any(|server| home.record(&server.name).is_ok());
             return Ok(if is_here { Removal::NotYet } else { Removal::Done { gone: leaving.servers.clone(), staying: Vec::new() } });
@@ -170,12 +183,7 @@ mod over_ssh {
         if !home.network_names().contains(network) {
             return Err(is_gone());
         }
-        let list = match serverlist::saved(home, network)? {
-            Saved::Damaged(why) => return Err(Failure::config("list-damaged", why)),
-            Saved::List(list) if list.id() == leaving.scope => list,
-            // Another network has the name now.
-            Saved::List(_) | Saved::Nothing => return Err(is_gone()),
-        };
+        let list = list_of(home, leaving)?.ok_or_else(is_gone)?;
         let gone: Vec<Gone> = leaving.servers.iter().filter(|server| serverlist::is_out(home, &list, server)).cloned().collect();
         if gone.is_empty() {
             return Ok(Removal::NotYet);
@@ -244,21 +252,18 @@ mod over_ssh {
             let name = holder_name(leaving);
             let begun = removal(home, leaving).and_then(|removal| match removal {
                 // The removal said what to do, and `azproxy status` names it.
-                Removal::NotYet => Ok(None),
+                Removal::NotYet => Ok(Vec::new()),
                 Removal::Done { gone, staying } => {
                     let changed = acme_change::begin(home, &leaving.scope, &gone, &staying, &mut OsRng)?;
-                    let elsewhere = if changed.is_empty() { look_elsewhere(ssh, home, leaving, &gone, &staying)? } else { Elsewhere::Nowhere };
-                    Ok(Some((changed, elsewhere)))
+                    if changed.is_empty() && (leaving.network.is_none() || staying.is_empty()) {
+                        // There is no key: none was ever made, or it went with the last server.
+                        acme_change::settled(home, &leaving.scope, &gone)?;
+                    }
+                    Ok(changed)
                 }
             });
             match begun {
-                Ok(None) => {}
-                Ok(Some((_, Elsewhere::Open(line)))) => {
-                    (open, had_account) = (Left::Something, true);
-                    // drop: as above
-                    let _ = writeln!(err, "azproxy: {line}");
-                }
-                Ok(Some((changed, Elsewhere::Nowhere))) => {
+                Ok(changed) => {
                     had_account = had_account || !changed.is_empty();
                     say_lost(&changed, &name, err);
                 }
@@ -266,6 +271,20 @@ mod over_ssh {
                     open = Left::Something;
                     // drop: as above
                     let _ = writeln!(err, "azproxy: {name} keeps its ACME account, whose key {} still knows: {}. It is written down. To try it again: azproxy acme go-on", names_of(&leaving.servers), failure.message);
+                }
+            }
+            // Nothing can be done about these on this computer, so the command is as good as done.
+            match elsewhere(ssh, home, leaving) {
+                Ok(rest) => {
+                    had_account = had_account || !rest.is_empty();
+                    for line in &rest {
+                        // drop: as above
+                        let _ = writeln!(err, "azproxy: {line}");
+                    }
+                }
+                Err(failure) => {
+                    // drop: as above
+                    let _ = writeln!(err, "azproxy: whether another computer of yours changed the ACME account of {name} is not known: {}", failure.message);
                 }
             }
         }
@@ -276,62 +295,54 @@ mod over_ssh {
         After { left, had_account }
     }
 
-    /// Whether another computer of the owner still has to change the account that `gone` know.
-    enum Elsewhere {
-        /// There is no account of the network, or it is changed already.
-        Nowhere,
-        /// What is open, in a sentence.
-        Open(String),
+    /// The servers of a note that know an account of another computer, and are out by the list of this one.
+    fn out_elsewhere(home: &Home, leaving: &Leaving) -> Result<Vec<(Gone, Shown)>, Failure> {
+        if leaving.elsewhere.is_empty() {
+            return Ok(Vec::new());
+        }
+        let list = list_of(home, leaving)?;
+        // Without the list nobody can be in it.
+        let is_out = |server: &Gone| list.as_ref().is_none_or(|list| serverlist::is_out(home, list, server));
+        Ok(leaving.elsewhere.iter().filter(|(server, _)| is_out(server)).cloned().collect())
     }
 
-    fn made_elsewhere(network: &str, gone: &[Gone]) -> String {
-        format!("the network {network} has an ACME account that another computer of yours made, and {} still knows its key. On that computer: azproxy acme new-account --network {network}", names_of(gone))
+    /// What is open about an account of another computer of the owner, in sentences. This one can neither end the account nor replace it. A leaving is settled only when
+    /// every server that stays shows a key, and none of the keys that were there when the server went. A server that is silent or has no key shows nothing, and with
+    /// no server left nobody does.
+    fn elsewhere(ssh: &dyn SshTransport, home: &Home, leaving: &Leaving) -> Result<Vec<String>, Failure> {
+        let out = out_elsewhere(home, leaving)?;
+        let (Some(network), false) = (&leaving.network, out.is_empty()) else { return Ok(Vec::new()) };
+        let is_known = |shown: &Shown| match shown {
+            Shown::Keys(_) => true,
+            Shown::NotKnown => false,
+        };
+        let now = if out.iter().any(|(_, shown)| is_known(shown)) { keys_of_all(ssh, home, &keepers(home, network)?, &leaving.scope) } else { None };
+        let is_over = |shown: &Shown| match (shown, &now) {
+            (Shown::Keys(before), Some(now)) => !before.iter().any(|key| now.contains(key)),
+            (Shown::NotKnown, _) | (Shown::Keys(_), None) => false,
+        };
+        let (over, open): (Vec<_>, Vec<_>) = out.into_iter().partition(|(_, shown)| is_over(shown));
+        if !over.is_empty() {
+            acme_change::settled_elsewhere(home, &leaving.scope, &over.into_iter().map(|(server, _)| server).collect::<Vec<_>>())?;
+        }
+        Ok(open.iter().map(|(server, shown)| line_elsewhere(network, server, shown)).collect())
     }
 
-    fn not_said(network: &str, gone: &[Gone]) -> String {
-        format!("whether the network {network} has an ACME account is not known yet. If it has one, {} still knows its key", names_of(gone))
+    /// The keys that `servers` have for the network `scope`. `None` unless there is a server and each one shows a key.
+    fn keys_of_all(ssh: &dyn SshTransport, home: &Home, servers: &[String], scope: &str) -> Option<Vec<String>> {
+        let mut keys = Vec::new();
+        for server in servers {
+            keys.extend(crate::acme_owner::keys_on(ssh, home, server, scope).filter(|keys| !keys.is_empty())?);
+        }
+        (!keys.is_empty()).then_some(keys)
     }
 
-    /// The thumbprints of the accounts of `scope` that `server` has a key of. `None` when it did not say it.
-    fn thumbprints(ssh: &dyn SshTransport, home: &Home, server: &str, scope: &str) -> Option<Vec<String>> {
-        let answer = remote::ask(ssh, home, server, &["acme", "accounts", "--json"], None).ok()?;
-        let is_of = |one: &serde_json::Value| one["name"].as_str().and_then(|name| AccountName::parse(name).ok()).is_some_and(|account| account.network() == Some(scope));
-        Some(answer["accounts"].as_array()?.iter().filter(|one| is_of(one)).filter_map(|one| one["thumbprint"].as_str().map(str::to_string)).collect())
-    }
-
-    /// For a network whose account this computer has no key of. It can neither end the account nor replace it, so it asks the servers which key they have: the note
-    /// stays until none of them has one of the keys that `gone` know.
-    fn look_elsewhere(ssh: &dyn SshTransport, home: &Home, leaving: &Leaving, gone: &[Gone], staying: &[String]) -> Result<Elsewhere, Failure> {
-        let done = || acme_change::settled(home, &leaving.scope, gone).map(|()| Elsewhere::Nowhere);
-        let Some(network) = &leaving.network else { return done() };
-        if staying.is_empty() {
-            return done();
+    fn line_elsewhere(network: &str, server: &Gone, shown: &Shown) -> String {
+        let name = &server.name;
+        match shown {
+            Shown::Keys(_) => format!("the network {network} has an ACME account that another computer of yours made, and {name} still knows its key. On that computer: azproxy acme new-account --network {network}"),
+            Shown::NotKnown => format!("whether the network {network} has an ACME account of another computer of yours is not known: not every server answered when {name} went out. If there is one, {name} still knows its key. On that computer: azproxy acme new-account --network {network}. When it is done, or when there is none: azproxy acme done --network {network}"),
         }
-        let (mut said, mut silent): (Vec<String>, bool) = (Vec::new(), false);
-        let mut has_none = false;
-        for server in staying.iter().filter(|server| home.record(server).is_ok()) {
-            match thumbprints(ssh, home, server, &leaving.scope) {
-                Some(keys) => {
-                    has_none = has_none || keys.is_empty();
-                    said.extend(keys.into_iter().filter(|key| acme_change::is_thumbprint(key)));
-                }
-                None => silent = true,
-            }
-        }
-        said.sort_unstable();
-        said.dedup();
-        if leaving.keys.is_empty() {
-            if !said.is_empty() {
-                acme_change::note_keys(home, leaving, said)?;
-                return Ok(Elsewhere::Open(made_elsewhere(network, gone)));
-            }
-            // One server that has none is enough: they all have the same accounts.
-            return if has_none { done() } else { Ok(Elsewhere::Open(not_said(network, gone))) };
-        }
-        if silent || said.iter().any(|key| leaving.keys.contains(key)) {
-            return Ok(Elsewhere::Open(made_elsewhere(network, gone)));
-        }
-        done()
     }
 
     fn holder_name(leaving: &Leaving) -> String {
@@ -372,6 +383,21 @@ mod over_ssh {
         Ok(left)
     }
 
+    /// `acme done --network NAME`: the word of the owner that the account of the other computer is changed, or that there is none. Used when a server did not answer
+    /// while another one was taken out, because nothing else can settle that.
+    fn done_elsewhere(home: &Home, parsed: &Parsed, out: &mut dyn Write) -> Result<i32, Failure> {
+        let network = parsed.value("network").ok_or_else(|| Failure::usage("acme done: say which network: --network NAME"))?;
+        let scope = network_holder(home, network)?.scope;
+        let gone: Vec<Gone> = acme_change::leaving_of(home, &scope)?.map(|leaving| leaving.elsewhere.into_iter().map(|(server, _)| server).collect()).unwrap_or_default();
+        if gone.is_empty() {
+            say(out, &format!("Nothing is open about an ACME account of {network} that another computer made\n"))?;
+            return Ok(exit::OK);
+        }
+        acme_change::settled_elsewhere(home, &scope, &gone)?;
+        say(out, &format!("Taken from the notes of this computer, because you said that it is done: {} and the ACME account of {network}\n", names_of(&gone)))?;
+        Ok(exit::OK)
+    }
+
     pub(in crate::cli) fn command(parsed: &Parsed, env: &Env, word: &str, out: &mut dyn Write, err: &mut dyn Write) -> Result<i32, Failure> {
         let (home, ssh) = (home_of(env)?, CliSsh::of(env));
         if word == "go-on" {
@@ -385,6 +411,9 @@ mod over_ssh {
                 Left::Something => Left::Something,
             }));
         }
+        if word == "done" {
+            return done_elsewhere(&home, parsed, out);
+        }
         // Another computer of the owner may have taken a server out: with the newest list one change is enough.
         if let Some(network) = parsed.value("network").filter(|network| !parsed.has("proxy") && home.network_names().iter().any(|name| name == network)) {
             let _turn = serverlist::catch_up(&ssh, &home, network, About::Network, out, err)?.turn;
@@ -393,13 +422,14 @@ mod over_ssh {
         let changed = change_now(&home, &holder, &servers)?;
         say_lost(&changed, &holder.name, err);
         if changed.is_empty() {
-            return Err(Failure::new(exit::REFUSED, "no-account", format!("this computer has no ACME account of {}. The first certificate makes one: azproxy cert HOST --acme", holder.name)));
+            return Err(Failure::new(exit::REFUSED, "no-account", format!("this computer has no ACME account of {}. The first certificate makes one: azproxy cert HOST --acme. When another computer of yours made it and is gone: azproxy cert HOST --acme --new-account", holder.name)));
         }
         finish(env, &ssh, &home, out, err).map(status)
     }
 
-    /// `cert HOST --acme --new-account`: a new account on every server before the certificate is ordered with it. Without an account yet, the order makes the first.
-    pub(in crate::cli) fn renew(env: &Env, ssh: &dyn SshTransport, home: &Home, scope: &crate::acme_owner::Scope<'_>, out: &mut dyn Write, err: &mut dyn Write) -> Result<(), Failure> {
+    /// `cert HOST --acme --new-account`: a new account on every server before the certificate is ordered with it. Whether there was one: without a key here, the order makes
+    /// it.
+    pub(in crate::cli) fn renew(env: &Env, ssh: &dyn SshTransport, home: &Home, scope: &crate::acme_owner::Scope<'_>, out: &mut dyn Write, err: &mut dyn Write) -> Result<bool, Failure> {
         let (holder, servers) = match scope {
             crate::acme_owner::Scope::Network(network) => (network_holder(home, network)?, keepers(home, network)?),
             crate::acme_owner::Scope::Proxy(name) => (Holder::proxy(name), vec![(*name).to_string()]),
@@ -410,7 +440,7 @@ mod over_ssh {
             // drop: what is open is said and written down, and the order goes on with the new account
             let _ = finish(env, ssh, home, out, err)?;
         }
-        Ok(())
+        Ok(!changed.is_empty())
     }
 
     /// What is open, a line each, for `azproxy status` and `azproxy network`.
@@ -426,6 +456,15 @@ mod over_ssh {
             Saved::Nothing => Vec::new(),
             Saved::Damaged(why) => return Err(Failure::config("list-damaged", why)),
         })
+    }
+
+    /// What is open about an account of another computer, by the notes alone: no server is asked.
+    fn lines_elsewhere(home: &Home, leaving: &Leaving) -> Vec<String> {
+        let network = leaving.network.as_deref().unwrap_or_default();
+        match out_elsewhere(home, leaving) {
+            Ok(out) => out.iter().map(|(server, shown)| line_elsewhere(network, server, shown)).collect(),
+            Err(failure) => vec![format!("ACME account of the network {network}: whether another computer of yours changed it is not known: {}", failure.message)],
+        }
     }
 
     /// `only`: the id of the network whose lines are wanted.
@@ -444,17 +483,21 @@ mod over_ssh {
                 };
                 let name = holder_name(leaving);
                 match removal(home, leaving) {
+                    Ok(Removal::NotYet) if leaving.servers.is_empty() => None,
                     // A server that the list still names is in the network, and may know the key.
                     Ok(Removal::NotYet) => leaving.network.is_none().then(|| format!("ACME account of {name}: it is changed when {} is out, and that removal did not end", names_of(&leaving.servers))),
-                    Ok(Removal::Done { gone, .. }) => Some(match &leaving.network {
-                        Some(network) if !leaving.keys.is_empty() => made_elsewhere(network, &gone),
-                        Some(network) if acme_change::accounts_of(home, scope).is_ok_and(|accounts| accounts.is_empty()) => not_said(network, &gone),
-                        Some(_) | None => format!("ACME account of {name}: {} was taken out and may still know its key", names_of(&gone)),
-                    }),
+                    Ok(Removal::Done { gone, .. }) => Some(format!("ACME account of {name}: {} was taken out and may still know its key", names_of(&gone))),
                     Err(failure) => Some(format!("ACME account of {name}: {} may still know its key: {}", names_of(&leaving.servers), failure.message)),
                 }
             };
-            notes.iter().filter(|(scope, _)| only.is_none_or(|only| only == scope)).filter_map(line).collect()
+            let mut lines = Vec::new();
+            for note in notes.iter().filter(|(scope, _)| only.is_none_or(|only| only == scope)) {
+                lines.extend(line(note));
+                if let (_, Ok(leaving)) = note {
+                    lines.extend(lines_elsewhere(home, leaving));
+                }
+            }
+            lines
         }));
         lines
     }
