@@ -16,7 +16,9 @@
 //! - [`Pacer`] keeps the accounts to the plan while they send and receive.
 //! - [`DownloadBudget`] is about money and not about room: after three times the size of the plan in one month the
 //!   downloads of an account become slow, because the provider of the server charges for them.
-//! - [`ServedToday`] counts what each public link has given out today. `azlin_links` decides with it.
+//!
+//! What the public links of an account may give out in a day is not here: `azlin_links` says how much, and the leader of
+//! the metadata group counts it for all servers together.
 //!
 //! **An account counts, never a connection.** A hundred connections of one account are one line in every table here.
 //!
@@ -43,7 +45,6 @@ mod budget;
 mod engine;
 mod pacer;
 mod plan;
-mod today;
 mod waterfill;
 mod weight;
 
@@ -51,7 +52,6 @@ pub use budget::{BudgetRules, DownloadBudget, MonthKey};
 pub use engine::{Config, ConfigError, FairShare, LinkSample, Observed, Reading, Stats};
 pub use pacer::{Admit, Pacer};
 pub use plan::{Direction, Grant, Pace, Plan, SlowRate, Standing, Standstill};
-pub use today::{ServedToday, TodayFull, TodayLimits};
 pub use waterfill::{water_fill, Demand};
 pub use weight::{Permille, PermilleError, PlanWeights, Weight, WeightError, WeightOf};
 
