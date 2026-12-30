@@ -50,7 +50,8 @@ pub enum Order {
     /// What the server is, and everything that stands against this image on it, all at once. It comes first, before the large file of the image is sent.
     /// Nothing is changed.
     LookAtServer { image: SignedImage },
-    /// Which disks there are. Nothing is changed.
+    /// Which disks there are. Nothing is changed. To find out whether somebody has a disk that no list names, the program opens each free disk and
+    /// partition for itself for a moment. On a server at work another program that wants the same one at that moment can be refused once.
     ListDisks,
     /// Makes a disk blank that was used before. These places become zeros: the first GiB, where a node keeps its settings and its keys, the last MiB, and
     /// the first and the last MiB of each partition. The rest stays readable for somebody who looks for it, so the app never says that a disk was erased.
