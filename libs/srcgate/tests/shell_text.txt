@@ -14,10 +14,8 @@
 1 iso/crates/azctl/src/ctl/secrets.rs | SH068: stays
 1 iso/crates/azctl/src/ctl/servers.rs | SH075
 1 libs/appkit/src/login_item.rs | SH043
-3 libs/azci-tools/bash-wasix/build.sh | SH057
 1 libs/azci-tools/clang/prove.sh | SH057: stays, the line is the test itself
 1 libs/azci-tools/regress/run_case.py | SH058: stays, the shell runs the command that the case holds, and no value is put into it
-1 libs/azci/build-release.sh | SH057
 1 libs/azci/native-box-smoke.sh | SH057: stays, the line is the test itself
 1 libs/azci/native-box-tries.sh | SH057: stays, the line is the test itself
 1 libs/azci/src/action_context.rs | SH073: stays, a workflow runs unchanged, and GitHub pastes a secret into a run line as well
@@ -69,7 +67,6 @@
 2 libs/mail-core/src/rules.rs | SH080: stays
 1 libs/metrics/src/host.rs | SH048
 2 libs/orders/src/send.rs | SH061: stays, the one value in both is the name of our program, a constant of letters, digits and `-` that is checked when it is compiled
-1 libs/php-client/runtime/build.sh | SH057
 1 libs/sdt/src/browser_check.rs | SH071: stays
 6 libs/workspace-core/src/access/mail.rs | SH005, SH006
 1 libs/workspace-core/src/access/model.rs | SH075

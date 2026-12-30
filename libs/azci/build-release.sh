@@ -69,10 +69,9 @@ export SOURCE_DATE_EPOCH AZCI_COMMIT="$SHA"
 export WASMER_REPRODUCIBLE_BUILD=1
 # the public release key: without it the program trusts no program record of ours and no list of the cache pool
 unset AZCI_RELEASE_PUBLIC_KEY AZPROXY_RELEASE_PUBLIC_KEY
-keys="$(python3 -I scripts/release_keys.py env)" || die "no public release key"
-eval "$keys"
-[ -n "${AZCI_RELEASE_PUBLIC_KEY:-}" ] || die "scripts/release_keys.py gave no key for azci"
-export AZCI_RELEASE_PUBLIC_KEY
+AZCI_RELEASE_PUBLIC_KEY="$(python3 -I scripts/release_keys.py key)" || die "no public release key"
+[ -n "$AZCI_RELEASE_PUBLIC_KEY" ] || die "scripts/release_keys.py gave no key for azci"
+export AZCI_RELEASE_PUBLIC_KEY AZPROXY_RELEASE_PUBLIC_KEY="$AZCI_RELEASE_PUBLIC_KEY"
 rustup target add x86_64-unknown-linux-musl aarch64-unknown-linux-musl > /dev/null
 
 TARGETS=''
