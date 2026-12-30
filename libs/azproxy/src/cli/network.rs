@@ -297,7 +297,8 @@ impl Servers<'_> {
             Ok(seen) => {
                 let stay: Vec<String> = seen.sites.into_iter().filter(|site| !of_network.contains(site)).collect();
                 if !stay.is_empty() {
-                    say(out, &format!("{server} keeps these sites and still answers with them, and no deploy to a network brings them a new version: {}. To take one away: azproxy site remove HOST --proxy {server}\n", stay.join(", ")))?;
+                    let commands: String = stay.iter().map(|site| format!("  azproxy site remove {site} --proxy {server}\n")).collect();
+                    say(out, &format!("{server} still answers for these sites, and they get no new version there any more: {}. To take one away:\n{commands}", stay.join(", ")))?;
                 }
             }
             Err(failure) => say(out, &format!("{server} did not say which sites it keeps ({}). It still answers with the ones that it has. To take one away: azproxy site remove HOST --proxy {server}\n", failure.message))?,
