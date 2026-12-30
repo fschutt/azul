@@ -37,6 +37,8 @@ pub(crate) mod window_target;
 pub mod frame_stats;
 /// Pure state reducer for mobile GL context, surface, and renderer lifecycle.
 pub mod gpu_lifecycle;
+/// The mark that a start of the app leaves while a graphics driver is tried.
+pub mod gpu_trial;
 /// Which renderer a phone window gets: `AZ_BACKEND` and `hw_accel`, what the GPU bring-up said stage by
 /// stage, the one decision, the failure plan of a test run (`AZ_GPU_FAIL`) and the one line the QA harness reads.
 pub mod gpu_select;
@@ -50,12 +52,16 @@ pub mod capability_pump;
 /// shell makes about it, and the values the platforms take.
 pub mod capture_exclusion;
 pub mod clipboard;
+/// What an app hears of a copy it asked for (`CallbackInfo::get_copy_answer`).
+pub mod copy_answer;
 /// `WindowCreateOptions::create_callback`: the one function a shell calls to fire it (a phone shell dropped it).
 pub mod create_callback;
 pub mod debug_server;
 #[cfg(feature = "e2e-test")]
 pub mod e2e_test;
 pub mod event;
+/// A finger that moves scrolls what is under it, on the systems that tell one finger at a time.
+pub mod finger_pan;
 /// The first finger on a touch screen is the mouse of its window: the press and the release of every platform's touch.
 pub mod first_finger;
 /// First-frame layout gate (skips redundant layout when the constructor already ran one).

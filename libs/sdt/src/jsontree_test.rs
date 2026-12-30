@@ -85,7 +85,7 @@ fn a_hostile_file_is_refused_at_its_cap_and_never_takes_the_stack() {
     assert!(parse(&many).unwrap_err().what.contains("more than 100000 values"));
     assert!(parse(&" ".repeat(MAX_FILE_BYTES + 1)).unwrap_err().what.contains("the most is 1048576"));
     let twice: String = (0..50_000).map(|at| format!("\"k{at}\":0,")).collect();
-    let started = std::time::Instant::now();
+    let started = azul_storage::testing::Worked::new();
     assert!(parse(&format!("{{{twice}\"k0\":1}}")).unwrap_err().what.contains("written twice"));
     assert!(started.elapsed().as_secs() < 20, "the time grows with the size and not with its square");
 }

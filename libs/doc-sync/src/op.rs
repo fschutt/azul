@@ -7,7 +7,9 @@
 //! **What a new version may do.** The rules by which a known kind is refused or applied never change, or two
 //! versions of the app would read one log differently. Something new is a new kind behind a higher level: a
 //! manager raises the document's level first ([`Line::Raise`]), and an app that does not know the level stops
-//! there and says so. A kind above the document's level is refused by everybody, old and new.
+//! there and says so, when the signed list of releases names the level. Without that word it goes on, signs no
+//! snapshot, and reads the log again when the list names it. A kind above the document's level is refused by
+//! everybody, old and new.
 
 use std::{collections::BTreeMap, sync::Arc};
 
@@ -375,11 +377,11 @@ impl Change {
 pub enum Line {
     Changes(Vec<Change>),
     /// A snapshot of the state after the line `covers` is stored under `digest`. Everybody lets go of
-    /// what only an author who had not read the line `floor` could still need.
+    /// what only an author who had not read the line `floor` could still need. It is at least [`HISTORY`](crate::HISTORY) lines before `covers`, or 0.
     Mark { covers: u64, digest: Digest, floor: u64 },
     /// The snapshot is not what the log says; nobody opens it.
     Reject { digest: Digest },
-    /// From here on steps of this level are allowed.
+    /// From here on steps of this level are allowed. It counts when it is the level right after the document's.
     Raise { level: u16 },
 }
 

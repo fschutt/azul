@@ -70,7 +70,7 @@ fn asks_file(proxy: &Store, host: &str) -> PathBuf {
 /// A config failure (78) for a file that is damaged, an IO failure (74).
 pub fn load(proxy: &Store, host: &str) -> Result<Option<Approval>, Failure> {
     let path = file(proxy, host);
-    if !path.exists() {
+    if !Store::is_there(&path)? {
         return Ok(None);
     }
     let damaged = || Failure::config("approval-file", format!("{} is damaged: the site takes no new version until the approval is sent again", path.display()));
@@ -248,7 +248,7 @@ impl Approval {
     /// What the approved build asks for; `None` before the proxy took it.
     fn approved_asks(&self, proxy: &Store, host: &str) -> Result<Option<Asks>, Failure> {
         let path = asks_file(proxy, host);
-        if !path.exists() {
+        if !Store::is_there(&path)? {
             return Ok(None);
         }
         let damaged = || Failure::config("approval-file", format!("{} is damaged: send the approval again", path.display()));

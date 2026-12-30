@@ -22,6 +22,36 @@ fn text(read: Read<Content>) -> Read<String> {
 
 static FILE: &str = "/etc/a.conf";
 
+/// The power went after the folder was made and before it got its mode. A service that has to read a file in it would never get in.
+#[test]
+fn a_folder_that_was_left_closed_is_opened_the_next_time() {
+    let (_room, place) = place("place-folder");
+    let (folder, mode) = (Path::new("/etc/azlin"), |place: &Place| fs::metadata(place.at(Path::new("/etc/azlin"))).unwrap().mode() & 0o7777);
+    place.make_folder(folder, 0o700).unwrap();
+    place.make_folder(folder, 0o755).unwrap();
+    assert_eq!(mode(&place), 0o755);
+    // and one that is to be closed does not stay open
+    place.make_folder(folder, 0o700).unwrap();
+    assert_eq!(mode(&place), 0o700);
+    // one that others can write in is refused as before
+    fs::set_permissions(place.at(folder), Permissions::from_mode(0o777)).unwrap();
+    assert_eq!(place.make_folder(folder, 0o755), Err(Why::Refused));
+    assert_eq!(mode(&place), 0o777);
+}
+
+#[test]
+fn a_folder_of_the_owner_keeps_its_mode() {
+    let (_room, place) = place("place-folder-of-the-owner");
+    let folder = Path::new("/etc/opt");
+    let mode = || fs::metadata(place.at(folder)).unwrap().mode() & 0o7777;
+    assert_eq!((place.find_or_make_folder(folder, 0o755), mode()), (Ok(0o755), 0o755));
+    fs::set_permissions(place.at(folder), Permissions::from_mode(0o750)).unwrap();
+    assert_eq!((place.find_or_make_folder(folder, 0o755), mode()), (Ok(0o750), 0o750));
+    // one that others can write in is refused all the same
+    fs::set_permissions(place.at(folder), Permissions::from_mode(0o777)).unwrap();
+    assert_eq!((place.find_or_make_folder(folder, 0o755), mode()), (Err(Why::Refused), 0o777));
+}
+
 #[test]
 fn a_file_is_replaced_whole_with_its_mode() {
     let (room, place) = place("place-put");
@@ -102,6 +132,13 @@ fn a_file_for_a_service_is_made_whole_and_belongs_to_it() {
     place.put_for(path, &content("hunter2", 0o600), Account { user: own.uid(), group: own.gid() }).unwrap();
     let about = fs::symlink_metadata(place.at(path)).unwrap();
     assert!(about.is_file() && about.mode() & 0o7777 == 0o600);
+    // root reads it again when it belongs to root or to the service, and never one of a third account or one that others can write
+    let (root, service) = (own.uid() + 1, own.uid());
+    assert_eq!((only_of(&[root, service], &about), only_of(&[root, root + 1], &about)), (Ok(()), Err(Why::Refused)));
+    assert_eq!(text(place.read_for(path, 10, Account { user: root, group: own.gid() })), Read::Known("hunter2".to_string()));
+    fs::set_permissions(place.at(path), Permissions::from_mode(0o620)).unwrap();
+    assert_eq!(text(place.read_for(path, 10, Account { user: service, group: own.gid() })), Read::NotKnown(Why::Refused));
+    fs::set_permissions(place.at(path), Permissions::from_mode(0o600)).unwrap();
     assert_eq!((fs::read_to_string(place.at(path)).unwrap().as_str(), fs::read_to_string(place.at(Path::new("/shadow"))).unwrap().as_str()), ("hunter2", "x"));
 
     // whoever is not root cannot give a file away: the old one stays, and nothing else is left

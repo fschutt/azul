@@ -1023,6 +1023,7 @@ fn deploy_site(job: &Job<'_>, target: &Target, out: &mut dyn Write, err: &mut dy
         // Of a site in the mode staged the rollout said so above.
         if away && target.standing != folders::Staging::Staged {
             let words = match spread {
+                #[cfg(feature = "install")]
                 Spread::ByTheServers => "a server that was not reached takes it from the others when it is there again",
                 Spread::ByTheOwnerOnly => "a server that was not reached does not have it: deploy again when it is there",
             };
@@ -1290,9 +1291,9 @@ fn site_order(parsed: &Parsed, env: &Env, rest: &[&str], what: azrun::words::Do,
 /// Whether the servers of a network tell each other of a site.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[must_use]
-#[cfg_attr(not(feature = "install"), allow(dead_code))]
 enum Spread {
-    /// A server of the network holds the word of the owner and hands it to the others.
+    /// A server of the network holds the word of the owner and hands it to the others. Only a program that signs can bring this about.
+    #[cfg(feature = "install")]
     ByTheServers,
     /// None holds it: a server that was off hears of the site by the next deploy.
     ByTheOwnerOnly,
@@ -3470,15 +3471,16 @@ fn send_records_all(parsed: &Parsed, env: &Env, aims: &[Aim], home: &Home, bodie
     Ok(answers)
 }
 
-/// A server of the network holds the release, so that one that was not reached hears of it from there.
+/// Whether a server of the network holds the release, so that one that was not reached hears of it from there. Only a program that signs can give it to them.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[cfg_attr(not(feature = "install"), allow(dead_code))]
 enum Told {
     /// No server holds it: one that was not reached never hears of it.
     Nobody,
     /// It names the version that goes, so every server knows whether it is for it.
+    #[cfg(feature = "install")]
     WithTheOld,
     /// It is for everybody and does not name the version that goes, because this computer does not know it.
+    #[cfg(feature = "install")]
     WithoutTheOld,
 }
 
@@ -4100,9 +4102,11 @@ fn not_everywhere(host: &str, again: &str, parsed: &Parsed, seen: &Answers<()>, 
     };
     let have: Vec<String> = seen.rows().iter().filter(|(_, answer)| !without(answer)).map(|(server, _)| server.clone()).collect();
     if have.len() < seen.rows().len() {
-        let more = match told {
+        let more: Option<&str> = match told {
             Told::Nobody => None,
+            #[cfg(feature = "install")]
             Told::WithTheOld => Some(""),
+            #[cfg(feature = "install")]
             Told::WithoutTheOld => Some(", unless it shows a newer version"),
         };
         if let Some(more) = more {

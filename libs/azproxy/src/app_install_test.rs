@@ -94,7 +94,7 @@ fn the_script_of_the_runner_parses_and_names_the_user_the_unit_the_group_and_the
         "useradd --system --user-group --home-dir \"$RHOME\" --no-create-home --shell /usr/sbin/nologin azrun",
         "print-unit --engine \"$ENGINE\"",
         "printf '%s\\n' 40 > \"$STAGE/share\"\n$SUDO install -m 0644 \"$STAGE/share\" /usr/local/lib/azrun/memory-percent\n",
-        "SupplementaryGroups=%s\\n' azrun",
+        "cat > \"$STAGE/dropin\" <<'AZ_DROPIN'\n[Service]\nSupplementaryGroups=azrun\nAZ_DROPIN\n",
         "if ! id -nG azproxy | tr ' ' '\\n' | grep -qx azrun; then",
         "$SUDO usermod -aG azrun azproxy",
         &format!("for H in {} {}; do", tools[0], tools[1]),
@@ -106,6 +106,7 @@ fn the_script_of_the_runner_parses_and_names_the_user_the_unit_the_group_and_the
         "AZ-ERROR=link",
         "systemctl restart azproxy.service",
         "SOCKET=present",
+        "if [ \"$CHANGED\" = 1 ]; then $SUDO systemctl try-restart alert-azproxy.service",
     ] {
         assert!(script.contains(line), "{line}\n{script}");
     }
@@ -117,11 +118,37 @@ fn the_script_of_the_runner_parses_and_names_the_user_the_unit_the_group_and_the
     let bare = runner_script("/tmp/stage", &"11".repeat(32), &"22".repeat(32), &[], None, &blog, &blog_names);
     parses(&bare);
     assert!(bare.contains("id -nG azproxy-blog | tr ' ' '\\n' | grep -qx azrun-blog") && bare.contains("$SUDO usermod -aG azrun-blog azproxy-blog"), "the user of each instance joins the group of its own runner\n{bare}");
-    for line in ["RHOME=/var/lib/azrun-blog", "UNIT=/etc/systemd/system/azrun-blog.service", "DROPIN_DIR=/etc/systemd/system/azproxy-blog.service.d", "print-unit --instance blog --engine \"$ENGINE\"", "/run/azrun-blog/azrun.sock"] {
+    for line in ["RHOME=/var/lib/azrun-blog", "UNIT=/etc/systemd/system/azrun-blog.service", "DROPIN_DIR=/etc/systemd/system/azproxy-blog.service.d", "print-unit --instance blog --engine \"$ENGINE\"", "/run/azrun-blog/azrun.sock", "try-restart alert-azproxy-blog.service"] {
         assert!(bare.contains(line), "{line}\n{bare}");
     }
     assert!(!bare.contains("memory-percent"), "the server keeps the share it has");
     assert!(!bare.contains("for H in"), "a server with no package has no loop for them");
+}
+
+/// The watch of the server is told the same text, account and program that the script puts there. Fails when one of them is written in two ways: then the owner's
+/// own install rings.
+#[test]
+fn what_the_watch_is_told_is_what_the_script_makes() {
+    let dir = TempDir::new("app-install-watch");
+    let prepared = read(find_files(&folder(&dir, &[]), TRIPLE).unwrap(), "x86_64").unwrap();
+    for (instance, user) in [(None, "azrun"), (Some("blog"), "azrun-blog")] {
+        let (instance, names) = (Instance::new(instance).unwrap(), Names::new(instance).unwrap());
+        let script = runner_script("/tmp/stage", &prepared.azrun_sha, &prepared.engine_sha, &[], None, &instance, &names);
+        let (_, rest) = script.split_once("<<'AZ_DROPIN'\n").unwrap();
+        let (dropin, _) = rest.split_once("AZ_DROPIN\n").unwrap();
+        let folder = script.lines().find_map(|line| line.strip_prefix("DROPIN_DIR=")).unwrap();
+        assert!(script.contains("\"$STAGE/dropin\" \"$DROPIN_DIR/azrun.conf\""));
+        let home = script.lines().find_map(|line| line.strip_prefix("RHOME=")).unwrap();
+        assert!(script.contains(&format!("--shell /usr/sbin/nologin {user}\n")));
+        assert_eq!(
+            makes(&prepared, &instance, &names).unwrap(),
+            [
+                (Item::new(Kind::Program, "/usr/local/bin/azrun"), Comes::As { digest: azlin_watch::digest(&elf(0x3e)) }),
+                (Item::new(Kind::Service, format!("{folder}/azrun.conf")), Comes::As { digest: azlin_watch::digest(dropin.as_bytes()) }),
+                (Item::new(Kind::User, user), Comes::Account { home: home.to_string(), shell: "/usr/sbin/nologin".to_string() }),
+            ]
+        );
+    }
 }
 
 struct Bench {
@@ -315,10 +342,12 @@ fn a_server_gets_the_runner_from_the_signed_release_once() {
         let copies: Vec<String> = ssh.copies.lock().unwrap().iter().map(|(_, remote)| remote.rsplit('/').next().unwrap().to_string()).collect();
         (done.map_err(|failure| failure.code), copies)
     };
-    assert_eq!(go(&all, vec![look(""), output(0, PROBE, ""), good]), (Ok(()), ["azrun", "wasmer", "tool-1"].map(str::to_string).to_vec()));
+    // before anything is copied the server is asked whether it has a watch
+    let no_watch = || output(0, "", "");
+    assert_eq!(go(&all, vec![look(""), no_watch(), output(0, PROBE, ""), good]), (Ok(()), ["azrun", "wasmer", "tool-1"].map(str::to_string).to_vec()));
     // One that is there and does not run is put there again.
     let azrun = |active: &str| format!("AZRUN_ACTIVE={active}\nAZRUN_SHA={}\nAZRUN_VERSION=azrun 0.1.0\n", "11".repeat(32));
-    assert_eq!(go(&all, vec![look(&azrun("failed")), output(0, PROBE, ""), output(0, "SOCKET=present\nRUNNER=active\nPROXY=active\nVERSION=azrun 0.1.0\nAZ-STATE=changed\n", "")]).1.len(), 3);
+    assert_eq!(go(&all, vec![look(&azrun("failed")), no_watch(), output(0, PROBE, ""), output(0, "SOCKET=present\nRUNNER=active\nPROXY=active\nVERSION=azrun 0.1.0\nAZ-STATE=changed\n", "")]).1.len(), 3);
     // Nothing is copied to a server where it runs, that runs an older azproxy, none or one it does not name, or that the release has no engine for.
     assert_eq!(go(&all, vec![look(&azrun("active"))]), (Ok(()), Vec::new()));
     assert_eq!(go(&all, vec![output(0, &format!("ARCH=x86_64\nAZPROXY_ACTIVE=active\nAZPROXY_SHA={}\nAZPROXY_VERSION=azproxy 0.3.0\n", "cc".repeat(32)), "")]), (Err("old-proxy".to_string()), Vec::new()));

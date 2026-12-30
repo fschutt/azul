@@ -132,16 +132,11 @@ fn header_value(header: &[u8], name: &str) -> Option<Vec<u8>> {
     let field = mime::fields(header)
         .into_iter()
         .find(|f| f.name.eq_ignore_ascii_case(name))?;
-    let mut value: Vec<u8> = field
-        .value
-        .iter()
-        .copied()
-        .filter(|b| *b != b'\r' && *b != b'\n')
-        .collect();
-    while value.first().is_some_and(|b| *b == b' ' || *b == b'\t') {
-        value.remove(0);
-    }
-    while value.last().is_some_and(|b| *b == b' ' || *b == b'\t') {
+    let blank = |b: &u8| *b == b' ' || *b == b'\t';
+    // (the blanks at the front are passed over, not taken out one by one: another person's header can be millions of them)
+    let mut value: Vec<u8> =
+        field.value.iter().copied().filter(|b| *b != b'\r' && *b != b'\n').skip_while(blank).collect();
+    while value.last().is_some_and(blank) {
         value.pop();
     }
     (!value.is_empty()).then_some(value)
@@ -428,6 +423,14 @@ mod tests {
         Message-ID: <m1@example.org>\r\n\
         \r\n\
         Hello\r\nBen\r\n";
+
+    /// Each blank was taken out at the front by itself, and moved the others: hours for one letter.
+    #[test]
+    fn four_million_blanks_before_a_subject_are_passed_over_at_once() {
+        let header = [b"Subject:".to_vec(), vec![b' '; 4_000_000], b"Hi \t\r\n".to_vec()].concat();
+        assert_eq!(header_value(&header, "Subject"), Some(b"Hi".to_vec()));
+        assert_eq!(header_value(b"Subject: \t \r\n", "Subject"), None);
+    }
 
     #[test]
     fn strings_are_quoted_when_they_can_be_and_literals_otherwise() {

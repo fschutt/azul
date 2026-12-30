@@ -124,14 +124,32 @@ fn last(lines: &[Line], now: u64) -> Dom {
     pieces::column("gap: 4px; min-width: 0px;", rows).with_id("workspace-outside-last")
 }
 
+/// Whether the address of a mail is shown to whoever looks at the page.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Address {
+    Shown,
+    Hidden,
+}
+
+impl Address {
+    /// It is the one of a customer: only somebody who may change the mail server sees it. The others see how many mails there are.
+    const fn for_whom(may_change: bool) -> Address {
+        if may_change {
+            Address::Shown
+        } else {
+            Address::Hidden
+        }
+    }
+}
+
 /// How many mails of previews went to nobody, and the last address.
-fn kept_back(back: &KeptBack, now: u64) -> Option<Dom> {
-    let text = match back {
-        KeptBack::None => return None,
-        KeptBack::Mails { mails, at, to } => format!("{}, {}", t_args("azworkspace-outside-kept-back", &[("count", Arg::from(*mails)), ("to", Arg::from(to.as_str()))]), ago_seconds(now.saturating_sub(*at))),
-        KeptBack::NotKnown => t("azworkspace-outside-kept-back-unknown"),
-    };
-    Some(line(Level::Warn, &text).with_id("workspace-outside-kept-back"))
+fn kept_back_words(back: &KeptBack, now: u64, address: Address) -> Option<String> {
+    Some(match (back, address) {
+        (KeptBack::None, _) => return None,
+        (KeptBack::Mails { mails, at, .. }, Address::Hidden) => format!("{}, {}", t_args("azworkspace-outside-kept-back-count", &[("count", Arg::from(*mails))]), ago_seconds(now.saturating_sub(*at))),
+        (KeptBack::Mails { mails, at, to }, Address::Shown) => format!("{}, {}", t_args("azworkspace-outside-kept-back", &[("count", Arg::from(*mails)), ("to", Arg::from(to.as_str()))]), ago_seconds(now.saturating_sub(*at))),
+        (KeptBack::NotKnown, _) => t("azworkspace-outside-kept-back-unknown"),
+    })
 }
 
 /// Whether the switch for the mails of the previews is on.
@@ -183,7 +201,7 @@ fn reach(reach: &Reach, now: u64) -> Dom {
 }
 
 /// The form of the mail server, the test, and the last mails.
-fn mail(st: &OutUi, held: &Held, f: &Facts<'_>, app: &RefAny, may: bool, why_not: &'static str) -> Vec<Dom> {
+fn mail(st: &OutUi, held: &Held, f: &Facts<'_>, app: &RefAny, may: bool, why_not: &'static str, address: Address) -> Vec<Dom> {
     let text = |which: OutField, label: &str, placeholder: &str, id: &str| field(app, Field::Out(which), st.text(which), label, placeholder, id, FIELD);
     let kept = held.server().is_some_and(|server| !server.user.is_empty());
     let mut buttons = vec![gbutton(app, "azworkspace-outside-save", "workspace-outside-save", act(OutAct::Save), may, why_not)];
@@ -207,7 +225,7 @@ fn mail(st: &OutUi, held: &Held, f: &Facts<'_>, app: &RefAny, may: bool, why_not
         switch(app, "workspace-outside-previews", &t("azworkspace-outside-previews"), is_on(st.previews()), act(OutAct::Previews), may),
         controls(buttons),
     ];
-    rows.extend(kept_back(&held.kept_back, f.now));
+    rows.extend(kept_back_words(&held.kept_back, f.now, address).map(|text| line(Level::Warn, &text).with_id("workspace-outside-kept-back")));
     if held.server().is_some() {
         rows.push(pieces::flex_row(
             "gap: 10px; flex-wrap: wrap; align-items: flex-end; min-width: 0px;",
@@ -228,7 +246,8 @@ pub(crate) fn part(ui: &SiteUi, shown: &Site, model: &Workspace, f: &Facts<'_>, 
         return toggle.with_id("workspace-outside");
     }
     let running = ui.out.running.contains(&shown.host);
-    let may = f.may_manage_servers(model) && !running;
+    let may_change = f.may_manage_servers(model);
+    let may = may_change && !running;
     let mut rows = vec![controls(vec![toggle, button(app, "azworkspace-site-look", "workspace-outside-look", act(OutAct::Look))]), heading(&t("azworkspace-outside-mail"))];
     if running {
         rows.push(muted(&t("azworkspace-outside-running")).with_id("workspace-outside-running"));
@@ -238,7 +257,7 @@ pub(crate) fn part(ui: &SiteUi, shown: &Site, model: &Workspace, f: &Facts<'_>, 
     match ui.out.held.as_ref().filter(|_| ui.out.host.as_deref() == Some(shown.host.as_str())) {
         None => rows.push(muted(&t("azworkspace-advdb-unknown")).with_id("workspace-outside-unknown")),
         Some(held) => {
-            rows.extend(mail(&ui.out, held, f, app, may, if running { "azworkspace-outside-running" } else { "azworkspace-pages-not-allowed" }));
+            rows.extend(mail(&ui.out, held, f, app, may, if running { "azworkspace-outside-running" } else { "azworkspace-pages-not-allowed" }, Address::for_whom(may_change)));
             rows.extend([heading(&t("azworkspace-outside-hosts")), reach(&held.reach, f.now)]);
         }
     }

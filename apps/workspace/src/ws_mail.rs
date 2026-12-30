@@ -87,8 +87,8 @@ fn area(m: &Manager, app: &RefAny, lines: &[Line]) -> Dom {
     let state = mail_state(&ws.workspace);
     let next = match state {
         MailState::NotSet => Some(primary(app, "azworkspace-area-mail-start", "workspace-mail-start", Act::Start(crate::ws_guide::Step::Email))),
-        // the step that is next has its button in the list
-        MailState::SettingUp => None,
+        // the step that is next has its button in the list; the pages go on where they were paused
+        MailState::SettingUp => ws.workspace.onboarding.resume_page().map(|_| button(app, "azworkspace-ob-back-title", "workspace-mail-continue", Act::Start(crate::ws_guide::Step::Email))),
         MailState::Works | MailState::Trouble => Some(primary(app, "azworkspace-area-mail-add", "workspace-mail-add", Act::OpenView(Section::Mail, 1))),
     };
     let mut children = vec![status_card(m, app, lines, next)];

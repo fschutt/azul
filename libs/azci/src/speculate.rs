@@ -359,7 +359,7 @@ pub fn run(
         engine: like.engine,
         ..Spec::default()
     };
-    let result = runner::prepare(store, &spec, crate::rights::Asked::Judged, |work| runner::copy_checkout(checkout, work))?;
+    let result = runner::prepare(store, &spec, crate::rights::Asked::Judged, |work| runner::copy_checkout(crate::file_worker::Worker::of(store)?, checkout, work))?;
 
     // a copy for each step, all of the same state, before anything is committed
     let mut copies = Vec::new();

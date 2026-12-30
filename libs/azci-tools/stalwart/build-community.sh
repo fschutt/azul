@@ -105,7 +105,7 @@ WRAPPER
 fetch() { # DIR URL COMMIT TAG
   [ -d "$1/.git" ] || git init -q "$1"
   git -C "$1" fetch -q --depth 1 "$2" "refs/tags/$4" < /dev/null
-  [ "$(git -C "$1" rev-parse 'FETCH_HEAD^{commit}')" = "$3" ] || die "$4 of $2 is not the pinned commit $3"
+  case "$(git -C "$1" rev-parse 'FETCH_HEAD^{commit}')" in "$3") ;; *) die "$4 of $2 is not the pinned commit $3" ;; esac
   git -C "$1" checkout -q -f --detach 'FETCH_HEAD^{commit}' && git -C "$1" clean -q -ffdx
 }
 SRC="$WORK/stalwart-$VERSION-community"

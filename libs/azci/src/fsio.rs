@@ -32,12 +32,16 @@ pub fn read_text_capped(path: &Path, most: u64) -> Result<String, String> {
 
 /// [`read_text_capped`] with the name that its errors carry given: a path shown relative to a folder, for example.
 pub fn read_text_capped_as(path: &Path, name: &str, most: u64) -> Result<String, String> {
+    text_of(open_to_read(path).map_err(|e| format!("{name}: {e}"))?, name, most)
+}
+
+/// Opens a file for a reader who then looks at the open file, and not at the name again: a pipe does not hold the opening until somebody writes.
+pub fn open_to_read(path: &Path) -> std::io::Result<fs::File> {
     let mut options = fs::OpenOptions::new();
     options.read(true);
-    // the open file is looked at, and a pipe does not hold its opening until somebody writes
     #[cfg(unix)]
     std::os::unix::fs::OpenOptionsExt::custom_flags(&mut options, libc::O_NONBLOCK | libc::O_NOCTTY);
-    text_of(options.open(path).map_err(|e| format!("{name}: {e}"))?, name, most)
+    options.open(path)
 }
 
 /// The text of an open file, as [`read_text_capped_as`] gives it.
@@ -109,6 +113,14 @@ pub fn same_bytes(one: &Path, other: &Path) -> std::io::Result<bool> {
 /// The lock on a file, held until this is dropped. The system drops it with the process, however it ends.
 #[derive(Debug)]
 pub struct Lock(fs::File);
+
+impl Lock {
+    /// A second handle on the locked file, for a program that keeps the lock when this process ends without dropping it. Example: the guard of a job on a
+    /// Mac ends the programs of the job after azci was killed, and the next job waits for that. When this is dropped the lock is free for both.
+    pub fn handle(&self) -> std::io::Result<fs::File> {
+        self.0.try_clone()
+    }
+}
 
 impl Drop for Lock {
     /// Unlocks the file, and does not leave that to its closing: a program that another thread starts at this moment has a copy of every open file from

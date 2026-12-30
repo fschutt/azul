@@ -92,7 +92,9 @@ use std::{
 use azlin_secrets::Zeroizing;
 
 use crate::{
+    file_worker::Worker,
     job::{Code, Spec, Status, Store},
+    known_files::Known,
     lost::{self, Health},
     metrics::Kind,
     metrics_flow::{Recorder, LOCAL},
@@ -352,7 +354,8 @@ pub struct OverSsh<'a> {
     /// The secrets of a job on this node, packed.
     pub secrets: Zeroizing<Vec<u8>>,
     pub checkout: &'a Path,
-    pub files: &'a [String],
+    /// The files of the checkout.
+    pub known: &'a Known,
     /// What the steps write comes here.
     pub results: &'a Path,
     /// The node as it was before its first step.
@@ -385,7 +388,7 @@ impl Runner for OverSsh<'_> {
             outputs: true,
             ..self.like.clone()
         };
-        let files = match profile::files(&step, self.files, self.checkout) {
+        let files = match profile::files(&step, self.known.files(), self.checkout) {
             Ok(files) => files,
             // the step asks for what is not there: that is no fault of the node
             Err(why) => return Ok(failed(why)),
@@ -412,7 +415,7 @@ impl Runner for OverSsh<'_> {
             watch.event(name, index, Kind::ToolEnd);
         }
         let job = given
-            .and_then(|()| node::send(&self.node, &spec, &self.secrets, self.checkout, &files))
+            .and_then(|()| node::send(&self.node, &spec, &self.secrets, Worker::of(self.store)?, self.known, &files))
             .map_err(|what| Gone { what, job: None })?;
         if let Some(watch) = &self.watch {
             watch.bind(name, &job, index);
@@ -430,7 +433,7 @@ impl Runner for OverSsh<'_> {
                 job: Some(job),
             });
         }
-        node::fetch_outputs(&self.node, &job, self.results, &step.back).map_err(|what| Gone {
+        Worker::of(self.store).and_then(|worker| node::fetch_outputs(&self.node, &job, worker, self.results, &step.back)).map_err(|what| Gone {
             what,
             job: Some(job.clone()),
         })?;
@@ -477,7 +480,7 @@ impl Runner for Here<'_> {
         };
         // this machine does not drop out: what goes wrong fails the step
         let started = runner::start_in(self.store, &spec, &self.secrets, crate::rights::Origin::Here, Some(self.checkout), |work| {
-            runner::copy_checkout(self.checkout, work)
+            runner::copy_checkout(Worker::of(self.store)?, self.checkout, work)
         });
         let job = match started {
             Ok(job) => job,
@@ -490,7 +493,7 @@ impl Runner for Here<'_> {
         if let Some(watch) = &self.watch {
             watch.ended(LOCAL, &job.code.to_string());
         }
-        if let Err(why) = runner::copy_outputs(&job, self.results, &step.back) {
+        if let Err(why) = Worker::of(self.store).and_then(|worker| runner::copy_outputs(worker, &job, self.results, &step.back)) {
             return Ok(failed(why));
         }
         Ok(Outcome {

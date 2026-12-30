@@ -36,7 +36,7 @@ use azul_layout::{
     callbacks::{Callback as LayoutCallback, CallbackInfo, ExternalSystemCallbacks},
     event_determination::determine_all_events,
     hit_test::FullHitTest,
-    window::{LayoutWindow, RecordedText, ScrollbarDragState},
+    window::{is_text_of_a_field, LayoutWindow, RecordedText, ScrollbarDragState},
     window_state::{self, FullWindowState},
     window_top::{press_owner, LastPresses, PressOwner, PressUse, TitlebarDoubleClick, WindowPart},
 };
@@ -2096,6 +2096,8 @@ pub struct CommonWindowState {
     pub last_hovered_node: Option<HitTestNode>,
     /// The first finger on the touch screen of each seat: it is the mouse of its seat (`first_finger`).
     pub first_fingers: super::first_finger::FirstFingers,
+    /// The finger that scrolls, on the systems that tell one finger at a time (`finger_pan`).
+    pub finger_pan: super::finger_pan::FingerPan,
     /// WebRender document ID. `None` only during X11/Wayland initialization.
     pub document_id: Option<DocumentId>,
     /// WebRender ID namespace. `None` only during X11/Wayland initialization.
@@ -2422,6 +2424,7 @@ impl CommonWindowState {
             cpu_hit_tester: None,
             last_hovered_node: None,
             first_fingers: super::first_finger::FirstFingers::new(),
+            finger_pan: super::finger_pan::FingerPan::default(),
             document_id: None,
             id_namespace: None,
             render_api: None,
@@ -3195,26 +3198,95 @@ pub trait PlatformWindow {
         &mut self,
         content: &azul_layout::managers::selection::ClipboardContent,
     ) -> Published {
-        let published = ClipboardCopy::of(content)
-            .map_or(Published::Refused, |copy| self.write_clipboard_copy(&copy));
+        self.publish_encoded(ClipboardCopy::of(content).as_ref())
+    }
+
+    /// [`Self::publish_copy`] for a content that is encoded already; `None` when it could not be.
+    fn publish_encoded(&mut self, copy: Option<&ClipboardCopy>) -> Published {
+        let published = copy.map_or(Published::Refused, |copy| self.write_clipboard_copy(copy));
         match published {
-            Published::Done | Published::NotKnown => {}
+            Published::Done | Published::NotKnown | Published::NotYet(_) => {}
             // Only the log: the copy is where the person wants it, and a sound would say that it is not.
             Published::Unmarked => log_warn!(
                 super::debug_server::LogCategory::Resources,
                 "[copy] a secret is on the clipboard without a mark: a clipboard history on this system may keep it"
             ),
-            Published::Refused => {
-                log_warn!(
-                    super::debug_server::LogCategory::Resources,
-                    "[copy] the clipboard did not take the copy"
-                );
-                if let Some(lw) = self.get_layout_window_mut() {
-                    lw.sound_manager.play(azul_core::sound::SystemSound::Error);
-                }
-            }
+            Published::Refused => self.note_refused_copy(),
         }
         published
+    }
+
+    /// The log and the system's sound for a copy that is not on the clipboard.
+    fn note_refused_copy(&mut self) {
+        log_warn!(
+            super::debug_server::LogCategory::Resources,
+            "[copy] the clipboard did not take the copy"
+        );
+        if let Some(lw) = self.get_layout_window_mut() {
+            lw.sound_manager.play(azul_core::sound::SystemSound::Error);
+        }
+    }
+
+    /// A copy that a callback asked for (`CallbackInfo::set_clipboard_content`): puts it on the clipboard and sees to it that
+    /// the app hears the answer (`EventType::CopyAnswered`).
+    fn publish_app_copy(&mut self, content: &azul_layout::managers::selection::ClipboardContent) {
+        use azul_core::clipboard::CopyRefusal;
+
+        if let Some(lw) = self.get_layout_window_mut() {
+            lw.clipboard_manager.set_copy_content(content.clone());
+        }
+        let copy = ClipboardCopy::of(content);
+        let refusal = if copy.is_some() {
+            CopyRefusal::System
+        } else {
+            CopyRefusal::Content
+        };
+        let published = self.publish_encoded(copy.as_ref());
+        let state = super::copy_answer::at_once(published, refusal, azul_core::task::Instant::now());
+        self.tell_app_copy(azul_layout::managers::clipboard::AppCopy::of(content, state));
+    }
+
+    /// Where a copy of the app stands, for the window whose callbacks hear the answer: a popup is a part of the window that
+    /// opened it, and it is often closed before the answer comes, so its copy goes to that window (`transient::post_app_copy`).
+    fn tell_app_copy(&mut self, copy: azul_layout::managers::clipboard::AppCopy) {
+        if super::transient::post_app_copy(self.get_current_window_state(), &copy) {
+            self.request_regeneration_all_windows();
+            return;
+        }
+        if let Some(lw) = self.get_layout_window_mut() {
+            lw.clipboard_manager.copy_has(copy);
+        }
+        // The event fires in a pass, and an idle window has none.
+        self.sync_capability_pump_timer();
+    }
+
+    /// What became of a copy that this window's system answers late ([`Published::NotYet`]).
+    fn copy_outcome(&self, receipt: azul_layout::managers::clipboard::CopyReceipt) -> Published {
+        super::clipboard::copy_outcome(receipt)
+    }
+
+    /// Asks the system again about a copy of the app that it has not answered, and gives up after a second.
+    fn settle_waiting_copy(&mut self) {
+        use azul_core::clipboard::CopyAnswer;
+
+        let Some((receipt, waited_ms)) = self.get_layout_window().and_then(|lw| {
+            let (receipt, since) = lw.clipboard_manager.waiting_copy()?;
+            let waited = azul_core::task::Instant::now().duration_since(since);
+            Some((receipt, waited.as_millis_u64()))
+        }) else {
+            return;
+        };
+        let Some(answer) = super::copy_answer::later(self.copy_outcome(receipt), waited_ms) else {
+            return;
+        };
+        match answer {
+            CopyAnswer::Refused(_) => self.note_refused_copy(),
+            CopyAnswer::Accepted | CopyAnswer::AcceptedUnmarked | CopyAnswer::NotKnown => {}
+        }
+        if let Some(lw) = self.get_layout_window_mut() {
+            lw.clipboard_manager
+                .copy_has(azul_layout::managers::clipboard::AppCopy::Answered(answer));
+        }
     }
 
     /// Reads the system clipboard via this window (see [`Self::write_clipboard_copy`]).
@@ -3897,18 +3969,17 @@ pub trait PlatformWindow {
     }
 
     /// The callbacks of its field hear of the text that was just recorded before it lands, whoever recorded it: they
-    /// read what will stand there, and may veto it. Several texts wait: they are told when they have landed
-    /// ([`azul_layout::window::LayoutWindow::apply_text_changeset`]).
+    /// read what will stand there, and may veto it. Several texts wait: the pass told the oldest, and the others are told
+    /// when they have landed ([`azul_layout::window::LayoutWindow::apply_text_changeset`]).
     fn tell_recorded_text(&mut self) -> (ProcessEventResult, RecordedText) {
         use azul_core::{callbacks::Update, events::EventProvider};
 
         let now = azul_core::task::Instant::now();
-        let events = self
-            .get_layout_window()
-            .map_or_else(Vec::new, |lw| lw.text_input_manager.get_pending_events(now));
-        if events.len() != 1 {
+        let waiting = self.get_layout_window().map(|lw| &lw.text_input_manager);
+        let Some(waiting) = waiting.filter(|waiting| waiting.pending_changesets.len() == 1) else {
             return (ProcessEventResult::DoNothing, RecordedText::Accepted);
-        }
+        };
+        let events = waiting.get_pending_events(now);
         let (mut result, update, vetoed, _) = self.dispatch_events_propagated(&events);
         if matches!(update, Update::RefreshDom | Update::RefreshDomAllWindows) {
             result = result.max(ProcessEventResult::ShouldRegenerateDomCurrentWindow);
@@ -3928,15 +3999,12 @@ pub trait PlatformWindow {
     fn dispatch_text_notifications(&mut self) -> ProcessEventResult {
         use azul_core::{
             callbacks::Update,
-            events::{EventData, EventSource, EventType, SyntheticEvent},
+            events::{EventSource, EventType, SyntheticEvent},
         };
 
         let mut result = ProcessEventResult::DoNothing;
         let (edited, changed) = match self.get_layout_window_mut() {
-            Some(lw) => (
-                lw.take_text_edit_notifications(),
-                lw.take_text_changed_notifications(),
-            ),
+            Some(lw) => lw.take_text_events(),
             None => return result,
         };
         if !edited.is_empty() {
@@ -3953,14 +4021,8 @@ pub trait PlatformWindow {
             }
             let events: Vec<_> = targets
                 .into_iter()
-                .map(|node| {
-                    SyntheticEvent::new(
-                        event_type,
-                        EventSource::User,
-                        node,
-                        now.clone(),
-                        EventData::None,
-                    )
+                .map(|(node, data)| {
+                    SyntheticEvent::new(event_type, EventSource::User, node, now.clone(), data)
                 })
                 .collect();
             let (dispatch_result, update, _, _) = self.dispatch_events_propagated(&events);
@@ -4433,6 +4495,10 @@ pub trait PlatformWindow {
                 thread,
                 owner: None,
             });
+        }
+        // ... or copied something: this window hears the answer.
+        if let Some(copy) = outcome.app_copy {
+            self.tell_app_copy(copy);
         }
     }
 
@@ -5656,14 +5722,14 @@ pub trait PlatformWindow {
             // === Debug Server Management ===
             #[cfg(feature = "debug-server")]
             CallbackChange::StartHttpServer { port } => {
-                let component_map = std::sync::Arc::new(std::sync::Mutex::new(
-                    azul_core::xml::ComponentMap::default(),
-                ));
-                let (_handle, rx) =
-                    crate::desktop::shell2::common::debug_server::start_debug_server_with_startup(
-                        *port,
-                        self.get_app_shared().startup_handle(),
-                    );
+                let started = match super::debug_server::start_by_the_app(*port, self.get_app_shared()) {
+                    Ok(started) => started,
+                    // the port is taken, say: the app goes on without a server, and `RemoteControlConfig::running_address` names none
+                    Err(why) => {
+                        eprintln!("{why}");
+                        return ProcessEventResult::DoNothing;
+                    }
+                };
                 let app_data = self.get_app_data().borrow().clone();
                 let window_id = self
                     .get_current_window_state()
@@ -5677,8 +5743,8 @@ pub trait PlatformWindow {
                 let debug_timer = azul_layout::e2e::create_debug_timer(
                     app_data,
                     get_system_time_fn,
-                    rx,
-                    component_map,
+                    started.requests,
+                    started.components,
                     window_id,
                 );
 
@@ -6547,11 +6613,7 @@ pub trait PlatformWindow {
             // === Clipboard ===
             CallbackChange::SetCopyContent { target: _, content } => {
                 // Commit `On::Copy` override directly to the OS clipboard.
-                if let Some(lw) = self.get_layout_window_mut() {
-                    lw.clipboard_manager.set_copy_content(content.clone());
-                }
-                // drop: publish_copy has told the person, and no step of a copy waits for the answer
-                let _ = self.publish_copy(content);
+                self.publish_app_copy(content);
                 ProcessEventResult::DoNothing
             }
 
@@ -6559,11 +6621,7 @@ pub trait PlatformWindow {
                 // A user On::Cut callback overrode the clipboard content. Commit it
                 // to the OS clipboard (deletion of the selected text is handled by
                 // the CutToClipboard shortcut / user code, as before).
-                if let Some(lw) = self.get_layout_window_mut() {
-                    lw.clipboard_manager.set_copy_content(content.clone());
-                }
-                // drop: publish_copy has told the person, and no step of a copy waits for the answer
-                let _ = self.publish_copy(content);
+                self.publish_app_copy(content);
                 ProcessEventResult::DoNothing
             }
 
@@ -7665,10 +7723,11 @@ pub trait PlatformWindow {
                             .set_paste_content(clipboard_content);
                         let affected = layout_window.record_text_input_for_seat(*seat_id, &text);
                         if affected.is_empty() {
-                            ProcessEventResult::DoNothing
-                        } else {
-                            ProcessEventResult::ShouldUpdateDisplayListCurrentWindow
+                            return ProcessEventResult::DoNothing;
                         }
+                        // Its field hears of it as the first person's does, and a password puts its dots in for it.
+                        let (heard, _) = self.tell_recorded_text();
+                        heard.max(ProcessEventResult::ShouldUpdateDisplayListCurrentWindow)
                     }
                     KeyboardShortcut::Undo | KeyboardShortcut::Redo => {
                         let is_undo = matches!(shortcut, KeyboardShortcut::Undo);
@@ -8465,7 +8524,12 @@ pub trait PlatformWindow {
 
                 for filter in &event_filters {
                     match filter {
-                        EventFilter::Hover(_) => {
+                        // FocusIn and FocusOut say "this element or one inside it": the box around a field hears them too.
+                        EventFilter::Hover(_)
+                        | EventFilter::Focus(
+                            azul_core::events::FocusEventFilter::FocusIn
+                            | azul_core::events::FocusEventFilter::FocusOut,
+                        ) => {
                             // W3C Capture -> Target -> Bubble propagation across DOMs (continuing from a VirtualView root to its host).
                             let layout_results = &layout_window.layout_results;
                             let virtual_views = &layout_window.virtual_view_manager;
@@ -8492,10 +8556,13 @@ pub trait PlatformWindow {
                         }
                         EventFilter::Focus(_) => {
                             // Target focus events to the originating seat's focus, except focus-transition
-                            // events (`Blur`, `FocusOut`, `Change`, `Focus`, `FocusIn`) which name their own node.
+                            // events (`Blur`, `Change`, `Focus`) which name their own node, and the text of a field,
+                            // which its own callbacks hear.
                             let event_seat = azul_layout::managers::hover::seat_of_event(event);
                             let seat_focus = if is_focus_transition(event.event_type) {
                                 Some(event.target)
+                            } else if is_text_of_a_field(event.event_type) {
+                                Some(layout_window.listener_of_text(event.target))
                             } else if event_seat == azul_core::window::PRIMARY_POINTER_SEAT {
                                 focused_node
                             } else {
@@ -8687,6 +8754,7 @@ pub trait PlatformWindow {
                 dom: planned.dom_id,
                 node: NodeHierarchyItemId::from_crate_internal(Some(planned.node_id)),
             };
+            borrows.layout_window.text_edit_manager.heard_seat = planned.seat_id;
             let (changes, update) = borrows.layout_window.invoke_single_callback_at(
                 hit_node,
                 &mut callback,
@@ -8774,6 +8842,16 @@ pub trait PlatformWindow {
             }
         }
 
+        borrows.layout_window.text_edit_manager.heard_seat =
+            azul_core::window::PRIMARY_POINTER_SEAT;
+        let is_answering = events
+            .iter()
+            .any(|event| is_text_of_a_field(event.event_type));
+        let was_answering = core::mem::replace(
+            &mut borrows.layout_window.text_edit_manager.is_answering,
+            is_answering,
+        );
+
         // Drop borrows before calling apply_user_change on self
         drop(borrows);
         if let Some(asker) = first_refresher {
@@ -8787,6 +8865,7 @@ pub trait PlatformWindow {
             changes_result = changes_result.max(r);
         }
         if let Some(lw) = self.get_layout_window_mut() {
+            lw.text_edit_manager.is_answering = was_answering;
             for (timer_id, owner) in node_timers {
                 // Only a timer that is still running: a later change of the
                 // same pass may have removed it again.
@@ -9135,6 +9214,13 @@ pub trait PlatformWindow {
                 self.get_common_mut()
                     .request_regeneration(azul_core::callbacks::RelayoutReason::RefreshDom);
             }
+        }
+
+        // The app hears now of what assistive technology wrote, not with the person's next key; and a password shows its
+        // dots before the next frame.
+        if self.dispatch_text_notifications() >= ProcessEventResult::ShouldIncrementalRelayout {
+            self.get_common_mut()
+                .request_regeneration(azul_core::callbacks::RelayoutReason::RefreshDom);
         }
 
         self.get_common_mut().a11y_dirty = true;
@@ -10204,6 +10290,7 @@ pub trait PlatformWindow {
             if let Some(lw) = self.get_layout_window_mut() {
                 super::capability_pump::pump(lw);
             }
+            self.settle_waiting_copy();
             self.sync_capability_pump_timer();
             // The app's lifecycle events a system callback (or the debug server) queued: the app's handler runs now,
             // on the loop thread, like a menu click (`desktop::lifecycle`).
@@ -10293,6 +10380,10 @@ pub trait PlatformWindow {
                 &w.media_session_manager,
                 // Include media-player playback provider.
                 &w.media_player_manager,
+                // The reports of HID devices (`HidReport`).
+                &w.hid_manager,
+                // Include the answer to a copy a callback asked for.
+                &w.clipboard_manager,
             )
         });
 
@@ -10312,7 +10403,7 @@ pub trait PlatformWindow {
         if let Some(p) = system_style_provider.as_ref() {
             event_providers.push(p as &dyn azul_core::events::EventProvider);
         }
-        if let Some((tm, sm, gm, geo, pm, bm, km, ed, scroll, te, dev, dial, media, player)) =
+        if let Some((tm, sm, gm, geo, pm, bm, km, ed, scroll, te, dev, dial, media, player, hid, copy)) =
             providers_ref
         {
             event_providers.push(tm as &dyn azul_core::events::EventProvider);
@@ -10329,6 +10420,8 @@ pub trait PlatformWindow {
             event_providers.push(dial as &dyn azul_core::events::EventProvider);
             event_providers.push(media as &dyn azul_core::events::EventProvider);
             event_providers.push(player as &dyn azul_core::events::EventProvider);
+            event_providers.push(hid as &dyn azul_core::events::EventProvider);
+            event_providers.push(copy as &dyn azul_core::events::EventProvider);
         }
 
         // Get current timestamp
@@ -10417,6 +10510,8 @@ pub trait PlatformWindow {
             w.file_drop_manager.mark_events_delivered();
             w.sensor_manager.clear_pending_event();
             w.gamepad_manager.clear_pending_event();
+            // The reports themselves stay for the callback (`CallbackInfo::get_hid_reports`) until the next pump.
+            w.hid_manager.clear_pending_event();
             w.media_session_manager.clear_pending_requests();
             w.geolocation_manager.clear_pending_event();
             // The answer to a request is an event for a callback of the window's DOM. One that came
@@ -10426,6 +10521,7 @@ pub trait PlatformWindow {
                 w.permission_manager.clear_pending_changed();
                 w.biometric_manager.clear_pending_event();
                 w.keyring_manager.clear_pending_event();
+                w.clipboard_manager.clear_pending_event();
             }
             w.eyedropper_manager.clear_pending_event();
             // Media playback (11c): `get_pending_events` takes `&self`, so a
@@ -10580,6 +10676,12 @@ pub trait PlatformWindow {
                 None
             }
         };
+
+        // A gamepad moves the focus only in the window that has the keyboard, since every window of the
+        // app gets the presses. Not in the pass that brings the keyboard either: a window that slept
+        // reads the presses of that time now.
+        let presses_are_for_this_window =
+            activation_result.is_none() && self.get_current_window_state().window_focused;
 
         // Pause caret blink while unfocused and resume when refocused if editing remains active.
         {
@@ -11437,7 +11539,8 @@ pub trait PlatformWindow {
                                             let old_text =
                                                 lw.extract_text_from_inline_content(&old_inline);
                                             use azul_layout::managers::text_input::TextInputSource;
-                                            lw.text_input_manager.record_input(
+                                            lw.text_input_manager.record_input_for_seat(
+                                                key_seat,
                                                 *target,
                                                 "\n".to_string(),
                                                 old_text,
@@ -11461,9 +11564,7 @@ pub trait PlatformWindow {
                                     // Applied outside the record pipeline's event
                                     // window — owe the host its Input dispatch.
                                     if let Some(lw) = self.get_layout_window_mut() {
-                                        lw.text_edit_manager
-                                            .pending_edit_notifications
-                                            .push(*target);
+                                        lw.text_edit_manager.owe_edit_notice(*target, key_seat);
                                     }
                                 }
 
@@ -11697,7 +11798,7 @@ pub trait PlatformWindow {
         let gamepad_pressed = self
             .get_layout_window_mut()
             .map_or(0, |lw| lw.gamepad_manager.take_pending_pressed());
-        if !prevent_default && gamepad_pressed != 0 {
+        if !prevent_default && gamepad_pressed != 0 && presses_are_for_this_window {
             use azul_layout::managers::focus_cursor::FocusResolution;
 
             let action =

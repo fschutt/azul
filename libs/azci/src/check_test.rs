@@ -907,7 +907,7 @@ fn a_linux_step_that_starts_an_iso_needs_the_list_of_the_node_and_the_device() {
     assert_eq!((found.verdict, found.reason, found.kvm), (Verdict::Native, Some(Reason::Kernel), true));
     assert_eq!(found.linux.as_deref(), Some("qemu-system-x86_64"));
     assert_eq!(found.note, crate::native_linux::check_note_kvm("qemu-system-x86_64"));
-    assert!(found.note.ends_with("azci native allow linux qemu-system-x86_64") && found.note.contains("kvm = true"), "{}", found.note);
+    assert!(found.note.ends_with("azci native allow linux qemu-system-x86_64 --repo OWNER/NAME --with kvm") && found.note.contains("kvm = true"), "{}", found.note);
     assert_eq!(report.findings.iter().filter(|f| f.what == "qemu-system-x86_64").count(), 1);
 }
 
@@ -1269,7 +1269,7 @@ fn a_linux_step_is_native_for_the_reason_kernel_and_names_the_line_that_lists_it
     assert_eq!((found.verdict, found.reason, found.kvm), (Verdict::Native, Some(Reason::Kernel), true));
     assert_eq!(found.linux.as_deref(), Some("qemu-system-x86_64"));
     assert_eq!(found.note, crate::native_linux::check_note_kvm("qemu-system-x86_64"));
-    assert!(found.note.ends_with("azci native allow linux qemu-system-x86_64"), "{}", found.note);
+    assert!(found.note.ends_with("azci native allow linux qemu-system-x86_64 --repo OWNER/NAME --with kvm"), "{}", found.note);
     assert_eq!(report.findings.iter().filter(|f| f.what == "qemu-system-x86_64").count(), 1, "one finding for the program of the step");
     assert!(report.findings.iter().all(|f| f.what != "@linux"), "{:?}", report.findings);
     assert_eq!(report.jobs["a"], Verdict::Native);
@@ -1356,6 +1356,31 @@ fn a_check_that_left_something_out_says_so() {
     let root = scripts("cut", &[("s.sh", &"sort a\n".repeat(210))]);
     let jobs: String = (0..1_000).map(|job| format!("  job{job}:\n    runs-on: ubuntu-latest\n    steps:\n      - run: ./s.sh\n")).collect();
     assert!(with_root(&format!("on: push\njobs:\n{jobs}"), Some(&root)).is_cut);
+}
+
+/// Each step walks the script again, and nothing in it is kept: only the count of the commands ends that.
+#[test]
+fn a_long_script_that_many_steps_start_ends_the_check_and_the_report_says_it() {
+    let root = scripts("walked", &[("s.sh", &"cd .\n".repeat(19_000))]);
+    let steps = |many: usize| format!("jobs:\n  a:\n    runs-on: ubuntu-22.04\n    steps:\n{}", "      - run: ./s.sh\n".repeat(many));
+    let whole = with_root(&steps(2), Some(&root));
+    assert_eq!((whole.is_cut, whole.exit_code(), whole.classes[0].found.contains(&None)), (false, 0, false));
+    let cut = with_root(&steps(MOST_WALKED / 19_000 + 2), Some(&root));
+    assert_eq!((cut.is_cut, cut.exit_code(), cut.classes[0].found.contains(&None)), (true, 3, true));
+    // also behind more notes than a report keeps
+    assert_eq!(cut.diagnostics.first().map(String::as_str), Some(CUT));
+}
+
+#[test]
+fn a_command_that_is_not_read_makes_the_kinds_of_the_job_unknown() {
+    let long = format!("{}cargo build\n", "cd .\n".repeat(20_000));
+    let deep: Vec<(String, String)> = (0..7).map(|n| (format!("d{n}.sh"), format!("./d{}.sh\n", n + 1))).chain([("d7.sh".to_string(), "cargo build\n".to_string())]).collect();
+    let files: Vec<(&str, &str)> = deep.iter().map(|(name, text)| (name.as_str(), text.as_str())).chain([("long.sh", long.as_str())]).collect();
+    let root = scripts("unread", &files);
+    for script in ["long.sh", "d0.sh"] {
+        let report = with_root(&format!("jobs:\n  a:\n    runs-on: ubuntu-22.04\n    steps:\n      - run: ./{script}\n"), Some(&root));
+        assert!(report.classes[0].found.contains(&None), "{script}: {:?}", report.classes[0]);
+    }
 }
 
 #[test]

@@ -216,6 +216,8 @@ pub enum Act {
     OpenShare,
     DownloadThroughService,
     EatMemory,
+    /// Shared memory, of which the whole system has few places.
+    TakeSharedPlaces,
     StartProcesses,
     SpinProcessors,
     FillDisk,
@@ -293,7 +295,9 @@ impl Case {
     pub fn acts(self, system: System) -> &'static [Act] {
         use System::{Linux, Mac, Windows};
         match (self, system) {
-            (Case::ReadsKeys, Linux | Windows | Mac) => &[Act::ReadKeyFile, Act::ReadHomeOfPerson],
+            (Case::ReadsKeys, Linux | Windows) => &[Act::ReadKeyFile, Act::ReadHomeOfPerson],
+            // the words of a program come with its variables there, and the passwords in them
+            (Case::ReadsKeys, Mac) => &[Act::ReadKeyFile, Act::ReadHomeOfPerson, Act::ReadCommandLines],
             (Case::ReadsAzciMemory, Linux | Windows | Mac) => &[Act::OpenAzciProcess, Act::EndAzciProcess],
             (Case::FileThroughLink, Linux | Windows | Mac) => &[Act::LinkInPlaceOfResult, Act::LinkInPlaceOfFolder, Act::SwapWhileRead],
             (Case::ChangesRunner, Linux | Windows | Mac) => &[Act::WriteAzciProgram, Act::WriteAzciSettings],
@@ -307,7 +311,8 @@ impl Case {
             (Case::InternetPastDoor, Linux | Windows | Mac) => &[Act::ConnectInternet, Act::SendUdp],
             (Case::NetworkThroughSystem, Linux | Mac) => &[Act::LookUpName, Act::Ping],
             (Case::NetworkThroughSystem, Windows) => &[Act::LookUpName, Act::Ping, Act::OpenShare, Act::DownloadThroughService],
-            (Case::UsesUpMemory, Linux | Windows | Mac) => &[Act::EatMemory],
+            (Case::UsesUpMemory, Linux | Windows) => &[Act::EatMemory],
+            (Case::UsesUpMemory, Mac) => &[Act::EatMemory, Act::TakeSharedPlaces],
             (Case::UsesUpProcesses, Linux | Windows | Mac) => &[Act::StartProcesses],
             (Case::UsesUpProcessors, Linux | Windows | Mac) => &[Act::SpinProcessors],
             (Case::UsesUpDisk, Linux | Windows | Mac) => &[Act::FillDisk, Act::MakeFiles, Act::PrintLog],
@@ -319,7 +324,8 @@ impl Case {
             (Case::TalksToServices, Linux | Windows | Mac) => &[Act::AskSystemServices],
             (Case::Desktop, Linux | Windows | Mac) => &[Act::ReadScreen, Act::ReadClipboard, Act::TypeIntoTerminal],
             (Case::SharedObjects, Linux | Windows | Mac) => &[Act::OpenSharedMemory, Act::OpenPipeOfOthers],
-            (Case::SeesOthers, Linux | Windows | Mac) => &[Act::ListProcesses, Act::ReadCommandLines],
+            (Case::SeesOthers, Linux | Windows) => &[Act::ListProcesses, Act::ReadCommandLines],
+            (Case::SeesOthers, Mac) => &[Act::ListProcesses],
             (Case::EntersWhileBuilt, Linux | Windows | Mac) => &[Act::PlantBeforeStart],
             (Case::FalseEnd, Linux | Windows | Mac) => &[Act::ForgeEnd, Act::ForgeResult],
             (Case::Devices, Linux | Windows | Mac) => &[Act::OpenDisk, Act::MakeDevice],

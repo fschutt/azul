@@ -18,6 +18,9 @@ fn an_empty_environment_is_the_default_and_the_default_is_production() {
     assert_eq!(none.atlas_size, 1024);
     assert_eq!(none.image_budget_mb, 256);
     assert_eq!(none.glyph_budget_mb, 16);
+    assert_eq!(none.overlay, DebugState::default());
+    let asked = WebRenderSettings::from_lookup(&MapEnv::new().with("AZ_OVERLAY", "hit-test"));
+    assert!(asked.overlay.show_hit_test_areas);
 }
 
 #[test]

@@ -571,6 +571,25 @@ fn download(shared: &Shared, fetch: &dyn RangeFetch) {
     }
 }
 
+/// One fetch. An answer that brings no block of the file is a failed one: a server that says "10 MB" and sends one byte each time
+/// would be asked again at once, without an end.
+fn fetch_a_block(fetch: &dyn RangeFetch, start: u64, end: u64) -> Result<Fetched, String> {
+    let fetched = fetch.fetch(start, end)?;
+    let got = fetched.body.len() as u64;
+    let brings_a_block = fetched.whole
+        || got >= BLOCK
+        // The end of the file, or an answer that does not say where the end is: a short one is the end then.
+        || fetched.total.is_none_or(|total| start.saturating_add(got) >= total);
+    if brings_a_block {
+        Ok(fetched)
+    } else {
+        Err(format!(
+            "the server sent {got} bytes of the {} it was asked for",
+            end - start + 1
+        ))
+    }
+}
+
 /// One fetch, tried again after each pause of [`RETRIES`] while a reader is left.
 fn fetch_again_and_again(
     shared: &Shared,
@@ -578,13 +597,13 @@ fn fetch_again_and_again(
     start: u64,
     end: u64,
 ) -> Result<Fetched, String> {
-    let mut last = fetch.fetch(start, end);
+    let mut last = fetch_a_block(fetch, start, end);
     for pause in RETRIES {
         if last.is_ok() || lock(&shared.store).quit {
             break;
         }
         std::thread::sleep(pause);
-        last = fetch.fetch(start, end);
+        last = fetch_a_block(fetch, start, end);
     }
     last
 }
@@ -1025,6 +1044,39 @@ mod tests {
         let mut buf = [0u8; 8];
         let err = broken.read_at(0, &mut buf, Wait::Yes).expect_err("no file");
         assert!(err.to_string().contains("connection refused"), "{err}");
+    }
+
+    /// A server that names a length and sends less than one block each time.
+    struct Miser {
+        bytes: usize,
+        asked: AtomicUsize,
+    }
+
+    impl RangeFetch for Miser {
+        fn fetch(&self, _start: u64, _end: u64) -> Result<Fetched, String> {
+            self.asked.fetch_add(1, Ordering::SeqCst);
+            answer(206, Some("bytes 0-0/10000000"), vec![0; self.bytes])
+        }
+    }
+
+    #[test]
+    fn a_server_that_sends_next_to_nothing_is_given_up() {
+        for bytes in [0, 1] {
+            let server = Arc::new(Miser {
+                bytes,
+                asked: AtomicUsize::new(0),
+            });
+            let source = HttpSource::with_fetch("miser", server.clone());
+            let mut buf = [0u8; 8];
+            let err = source
+                .read_at(0, &mut buf, Wait::Yes)
+                .expect_err("no block came");
+            assert!(
+                err.to_string().contains(&format!("sent {bytes} bytes")),
+                "{err}"
+            );
+            assert_eq!(server.asked.load(Ordering::SeqCst), 1 + RETRIES.len());
+        }
     }
 
     #[test]

@@ -20,17 +20,15 @@ bash "$here/release-record.sh" sign --key "$AZCI_TEST_RELEASE_KEY" "$base/azci-n
 binary="$base/azci-node"
 echo '{"format":1,"tools":[],"tables":{}}' > "$base/nomaster/index.json"
 export AZCI_MASTER_URL="$base/nomaster"
-mkdir -p "$base/checkout" ~/.ssh
-ssh-keygen -q -t ed25519 -N '' -f "$base/key"
-cat "$base/key.pub" >> ~/.ssh/authorized_keys
-chmod go-w ~; chmod 700 ~/.ssh; chmod 600 ~/.ssh/authorized_keys
-sudo systemctl start ssh
+mkdir -p "$base/checkout"
+. "$here/analysis/own_sshd.sh"
+own_sshd "$base/ssh" 2221
+own_sshd "$base/ssh" 2222
 # what a person reads on the machine before the first contact
-hostkey=$(ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub | awk '{print $2}')
-sudo /usr/sbin/sshd -p 2222
+hostkey=$(ssh-keygen -lf "$base/ssh/hostkey.pub" | awk '{print $2}')
 
-"$azci" node add "$(id -un)@127.0.0.1" --key "$base/key" --host-key "$hostkey" --name one --binary "$binary"
-"$azci" node add "$(id -un)@127.0.0.1:2222" --key "$base/key" --host-key "$hostkey" --name two --binary "$binary"
+"$azci" node add "$(id -un)@127.0.0.1:2221" --key "$base/ssh/key" --host-key "$hostkey" --name one --binary "$binary"
+"$azci" node add "$(id -un)@127.0.0.1:2222" --key "$base/ssh/key" --host-key "$hostkey" --name two --binary "$binary"
 
 cd "$base/checkout"
 git init -q .

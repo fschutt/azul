@@ -4,7 +4,7 @@ use std::{path::PathBuf, sync::Mutex};
 
 use azlin_orders::{
     answer_line,
-    frame::{CameTo, Facts, Last, LastOrder, Looked, Undo},
+    frame::{BuiltFor, CameTo, Facts, Last, LastOrder, Looked, Undo},
     send::{Command, Door, Reached},
     Claimed, Digest, Entry, Keys, Number, OrderSet, OsRng, PublicKey, Release, ServerId, Signer, StatePart, Unsure, Zeroizing,
 };
@@ -48,11 +48,11 @@ pub(super) fn framed(answer: Framed) -> (Door, Reached<Words>) {
 }
 
 fn looked(orders: u32) -> (Door, Reached<Words>) {
-    looked_with(orders, Order::RELEASE)
+    looked_with(orders, Order::RELEASE, Processor::X86_64)
 }
 
-fn looked_with(orders: u32, version: Release) -> (Door, Reached<Words>) {
-    let program = Facts { name: Order::NAME.to_string(), orders, version, sha384: Digest::of(b"program") };
+fn looked_with(orders: u32, version: Release, processor: Processor) -> (Door, Reached<Words>) {
+    let program = Facts { name: Order::NAME.to_string(), orders, version, sha384: Digest::of(b"program"), built_for: BuiltFor::Linux(processor) };
     framed(Ended::Done(frame::Done::Looked(Looked { program, keys: list(&[]), last: LastOrder::None, undo: Undo::Quiet })))
 }
 
@@ -65,14 +65,18 @@ pub(super) fn list(admins: &[&str]) -> Keys {
 
 /// Runs `work` against a server that gives these answers, and sees that it asked for all of them.
 pub(super) fn with<T>(answers: Vec<(Door, Reached<Words>)>, work: impl FnOnce(&OwnedServer<'_>, &mut Known) -> T) -> T {
+    with_key(&sig_keygen(default_suite(false), &mut OsRng).unwrap().1, answers, work)
+}
+
+/// [`with`], for a computer that signs its orders with these keys.
+pub(super) fn with_key<T>(keys: &SigningKeys, answers: Vec<(Door, Reached<Words>)>, work: impl FnOnce(&OwnedServer<'_>, &mut Known) -> T) -> T {
     let ssh = Server(Mutex::new(answers));
     let target = Target { host: "one.example.org".into(), port: 22, user: "root".into(), key_path: PathBuf::from("id"), known_hosts: PathBuf::from("known_hosts") };
-    let keys = sig_keygen(default_suite(false), &mut OsRng).unwrap().1;
     let program = |processor| match processor {
         Processor::X86_64 => Ok(b"program".to_vec()),
         Processor::Aarch64 => Err(Words::new("azworkspace-ssh-no-client")),
     };
-    let server = OwnedServer { ssh: &ssh, target: &target, keys: &keys, name: "Anna", program: &program, limit: Duration::from_secs(1) };
+    let server = OwnedServer { ssh: &ssh, target: &target, keys, name: "Anna", program: &program, limit: Duration::from_secs(1) };
     let came = work(&server, &mut Known { server: ServerId([5; 32]), last: Number::new(41), changed: Number::NONE });
     assert!(ssh.0.lock().unwrap().is_empty(), "the server was asked for less");
     came
@@ -100,7 +104,7 @@ fn a_server_whose_disk_was_set_back_is_noticed_once() {
     let says = |number: Option<u64>| {
         let by = Signer { name: "Anna".into(), key: Digest::of(b"anna") };
         let last = number.map_or(LastOrder::None, |number| LastOrder::Was(Last { number: Number::new(number), order: "lock-down".to_string(), by, came_to: CameTo::Done }));
-        let program = Facts { name: Order::NAME.to_string(), orders: Order::VERSION, version: Order::RELEASE, sha384: Digest::of(b"program") };
+        let program = Facts { name: Order::NAME.to_string(), orders: Order::VERSION, version: Order::RELEASE, sha384: Digest::of(b"program"), built_for: BuiltFor::Linux(Processor::X86_64) };
         framed(Ended::Done(frame::Done::Looked(Looked { program, keys: list(&[]), last, undo: Undo::Quiet })))
     };
     let look = |kept: u64, number| {
@@ -122,9 +126,8 @@ fn a_server_whose_disk_was_set_back_is_noticed_once() {
 #[test]
 fn a_server_that_keeps_an_old_program_says_why() {
     let old = Release::read("0.0.0").unwrap();
-    let why = |mut answers: Vec<_>| {
-        answers.insert(0, looked_with(Order::VERSION, old));
-        match with(answers, |owned, known| owned.take_orders(Some(*known), &mut OsRng)) {
+    let why = |processor| {
+        match with(vec![looked_with(Order::VERSION, old, processor)], |owned, known| owned.take_orders(Some(*known), &mut OsRng)) {
             Ok(Taken { program: ProgramThere::Old { says, why }, .. }) => {
                 assert_eq!((says.key.as_str(), says.get("version")), ("azworkspace-orders-old-program", Some("0.0.0")));
                 why.key
@@ -132,9 +135,9 @@ fn a_server_that_keeps_an_old_program_says_why() {
             other => panic!("{other:?}"),
         }
     };
-    let on = |machine| (Door::Machine, prints(machine));
-    assert_eq!(why(vec![on("Linux x86_64\n")]), "azworkspace-orders-file-older");
-    assert_eq!(why(vec![on("Linux aarch64\n")]), "azworkspace-ssh-no-client");
+    // the machine is not asked with `uname`: the program says what it was built for
+    assert_eq!(why(Processor::X86_64), "azworkspace-orders-file-older");
+    assert_eq!(why(Processor::Aarch64), "azworkspace-ssh-no-client");
 }
 
 #[test]

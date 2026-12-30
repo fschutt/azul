@@ -8,7 +8,7 @@ use std::{
     time::Duration,
 };
 
-use azlin_run_program::{End, Env, Program, Time, DESKTOP, SYSTEM};
+use azlin_run_program::{End, Env, Input, Output, Program, Run as Start, Time, DESKTOP, SYSTEM};
 
 /// The service manager of a system.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -102,21 +102,30 @@ struct Task {
 
 const MOST_TASK_BYTES: usize = 64 << 10;
 
-/// What a scheduled task runs: `program` again, with the words, the folder and the variables of the file.
-fn of_the_task(program: &Path, words: &[String]) -> Result<std::process::Command, String> {
+/// What the file says that the words of a scheduled task name.
+fn of_the_task(words: &[String]) -> Result<Task, String> {
     let [file] = words else { return Err(format!("{TASK} wants one word: the file of the task")) };
     let bytes = crate::fsio::read_capped(Path::new(file), MOST_TASK_BYTES)?;
-    let task: Task = serde_json::from_slice(&bytes).map_err(|e| format!("{file}: {e}"))?;
-    let mut command = std::process::Command::new(program);
-    command.args(task.args).current_dir(task.folder).envs(task.env);
-    Ok(command)
+    serde_json::from_slice(&bytes).map_err(|e| format!("{file}: {e}"))
+}
+
+/// The service of a scheduled task: `program` with the words, the folder and the variables of the file.
+fn start_of(program: PathBuf, task: Task) -> Start {
+    let env = Env::WholeOfThePerson { because: "Windows gives a task the variables of the login, as systemd gives a service those of the user" };
+    let time = Time::NoLimit { because: "a service runs until the person ends it" };
+    let start = Start::new(Program::File(program), task.args, env, time).folder(task.folder).input(Input::Closed).out(Output::Ours).err(Output::Ours);
+    // the jobs that a listener started are processes of their own and go on when it is started again, as `KillMode=process` says in a unit of systemd
+    task.env.into_iter().fold(start, |start, (name, value)| start.variable(name, value)).what_it_leaves_may_stay()
 }
 
 /// `azci __task FILE`: runs until the service ends, and ends with its exit code.
 pub fn run_task(words: &[String]) -> Result<u8, String> {
     let program = std::env::current_exe().map_err(|e| e.to_string())?;
-    let ended = of_the_task(&program, words)?.status().map_err(|e| format!("{}: {e}", program.display()))?;
-    Ok(ended.code().and_then(|code| u8::try_from(code).ok()).unwrap_or(1))
+    let ran = start_of(program, of_the_task(words)?).run().map_err(|why| why.to_string())?;
+    Ok(match ran.end {
+        End::Code(code) => u8::try_from(code).unwrap_or(1),
+        End::Signal(_) | End::OverTime(_) | End::Quiet(_) | End::TooMuch | End::Stopped | End::NotKnown(_) => 1,
+    })
 }
 
 /// What neither a service of azci nor anything it starts needs, as far as the systemd of a user can take it away: new rights, sockets of odd parts of

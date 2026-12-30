@@ -31,10 +31,6 @@ pub struct DriveSetup {
     /// The region of that bucket (`auto` where the storage has none).
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub region: String,
-    /// The folder of the drive on this computer: where the signed settings of the runners are
-    /// written. Empty: none is chosen.
-    #[serde(default)]
-    pub folder: String,
     /// The key the mail server has: what tells it from another one, never the key.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub upload: Option<KeyNote>,
@@ -47,7 +43,7 @@ impl DriveSetup {
     /// Nothing is given yet.
     #[must_use]
     pub fn is_empty(&self) -> bool {
-        self.copy.is_none() && self.bucket.is_empty() && self.folder.is_empty() && self.upload.is_none()
+        self.copy.is_none() && self.bucket.is_empty() && self.upload.is_none()
     }
 
     /// It is known where the copies go.

@@ -1559,6 +1559,7 @@ mod autotest_generated {
             WindowEventFilter::BiometricResult,
             WindowEventFilter::ScreenColorPicked,
             WindowEventFilter::KeyringResult,
+            WindowEventFilter::CopyAnswered,
         ] {
             let hover = w
                 .to_hover_event_filter()
@@ -2193,7 +2194,8 @@ mod autotest_generated {
             EventType::PermissionChanged => EventType::BiometricResult,
             EventType::BiometricResult => EventType::ScreenColorPicked,
             EventType::ScreenColorPicked => EventType::KeyringResult,
-            EventType::KeyringResult => EventType::DocumentEdit,
+            EventType::KeyringResult => EventType::CopyAnswered,
+            EventType::CopyAnswered => EventType::DocumentEdit,
             EventType::DocumentEdit => EventType::TextChanged,
             EventType::TextChanged => EventType::DeviceConnected,
             EventType::DeviceConnected => EventType::DeviceDisconnected,
@@ -2310,6 +2312,7 @@ mod autotest_generated {
             (EventType::BiometricResult, EventData::None),
             (EventType::ScreenColorPicked, EventData::None),
             (EventType::KeyringResult, EventData::None),
+            (EventType::CopyAnswered, EventData::None),
             (EventType::LongPress, EventData::None),
             (EventType::Play, EventData::None),
             (EventType::PenDown, EventData::None),
@@ -3194,6 +3197,7 @@ mod autotest_generated {
             EventData::TextInput(TextInputEventData {
                 inserted_text: text.clone(),
                 old_text: String::new(),
+                seat_id: crate::window::PRIMARY_POINTER_SEAT,
             }),
         );
         let newer = SyntheticEvent::new(
@@ -3204,6 +3208,7 @@ mod autotest_generated {
             EventData::TextInput(TextInputEventData {
                 inserted_text: text.clone(),
                 old_text: text.clone(),
+                seat_id: crate::window::PRIMARY_POINTER_SEAT,
             }),
         );
         let out = deduplicate_synthetic_events(vec![ev, newer]);
@@ -4422,6 +4427,7 @@ fn planning_and_matching_agree_for_every_event_and_filter() {
         HoverEventFilter::BiometricResult,
         HoverEventFilter::ScreenColorPicked,
         HoverEventFilter::KeyringResult,
+        HoverEventFilter::CopyAnswered,
     ];
     const FOCUS: &[FocusEventFilter] = &[
         FocusEventFilter::MouseOver,
@@ -4545,6 +4551,7 @@ fn planning_and_matching_agree_for_every_event_and_filter() {
         WindowEventFilter::BiometricResult,
         WindowEventFilter::ScreenColorPicked,
         WindowEventFilter::KeyringResult,
+        WindowEventFilter::CopyAnswered,
     ];
     const COMPONENT: &[ComponentEventFilter] = &[
         ComponentEventFilter::AfterMount,
@@ -4649,6 +4656,7 @@ fn planning_and_matching_agree_for_every_event_and_filter() {
         EventType::BiometricResult,
         EventType::ScreenColorPicked,
         EventType::KeyringResult,
+        EventType::CopyAnswered,
         EventType::DocumentEdit,
         EventType::TextChanged,
     ];

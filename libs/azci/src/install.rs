@@ -227,6 +227,7 @@ fn describe_ssh(words: &Words) -> String {
         "azworkspace-ssh-kex-refused" => format!("{} offers no post-quantum key exchange (it offers: {})", get("host"), get("offer")),
         "azworkspace-ssh-local-no-pq-kex" => "the ssh of this computer knows no post-quantum key exchange".to_string(),
         "azworkspace-ssh-auth-failed" => format!("{} refused the key for {}", get("host"), get("user")),
+        "azworkspace-ssh-only-orders" => format!("{} runs no scripts for this key: it opens only azlin-root there. An owner of the server lets it open a shell in AzWorkspace", get("host")),
         "azworkspace-ssh-host-key-changed" => format!("the host key of {} is not the one that was confirmed (confirmed keys are in {}). Nothing was sent", get("host"), get("known_hosts")),
         "azworkspace-ssh-refused" => format!("{} refused the connection", get("host")),
         "azworkspace-ssh-unreachable" => format!("{} did not answer", get("host")),
@@ -251,6 +252,7 @@ fn failure_of_ssh(words: &Words) -> Failure {
         "azworkspace-ssh-auth-failed" | "azworkspace-ssh-host-key-changed" => ("ssh-denied", EXIT_DENIED),
         "azworkspace-ssh-refused" | "azworkspace-ssh-unreachable" | "azworkspace-ssh-no-such-host" | "azworkspace-ssh-timeout" => ("ssh-unreachable", EXIT_TRY_LATER),
         "azworkspace-ssh-kex-refused" | "azworkspace-ssh-local-no-pq-kex" => ("ssh-kex", EXIT_REFUSED),
+        "azworkspace-ssh-only-orders" => ("ssh-only-orders", EXIT_REFUSED),
         "azworkspace-ssh-key-unusable" | "azworkspace-ssh-host-invalid" | "azworkspace-ssh-user-invalid" | "azworkspace-ssh-port-invalid" | "azworkspace-ssh-no-client" => ("ssh-config", EXIT_CONFIG),
         _ => ("ssh-failed", EXIT_FAILED),
     };

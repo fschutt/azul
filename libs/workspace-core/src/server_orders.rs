@@ -20,6 +20,7 @@ pub mod program;
 pub mod relays;
 pub mod signers;
 pub mod watch;
+pub mod ways_in;
 
 use std::{collections::BTreeSet, fmt::Debug, time::Duration};
 

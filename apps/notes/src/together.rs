@@ -25,6 +25,10 @@ impl AppState {
 impl Program for AppState {
     const NAME: &'static str = "AzNotes";
 
+    fn kit(&self) -> &RefAny {
+        &self.kit
+    }
+
     fn with_others(&self) -> &WithOthers {
         &self.shared
     }

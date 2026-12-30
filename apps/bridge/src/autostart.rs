@@ -122,6 +122,35 @@ pub fn is_enabled(system: System, home: &Path, config: &Path) -> bool {
     login_item::is_enabled(&places(system, home, config), &NAMES)
 }
 
+/// Whether macOS has the login item loaded: then it starts the bridge again after a crash, also when the file of the item is gone.
+#[cfg(any(target_os = "macos", test))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Loaded {
+    Yes,
+    No,
+}
+
+/// What `launchctl list io.azlin.bridge` says with its end: the code 0 for a job that is loaded, another code for one that is not.
+///
+/// # Errors
+///
+/// It ended without a code, for example because it was over its time limit. Then the job may be loaded.
+#[cfg(any(target_os = "macos", test))]
+pub fn loaded(end: azlin_run_program::End) -> Result<Loaded, String> {
+    use azlin_run_program::End;
+    match end {
+        End::Code(0) => Ok(Loaded::Yes),
+        End::Code(_) => Ok(Loaded::No),
+        End::Signal(_) | End::OverTime(_) | End::Quiet(_) | End::TooMuch | End::Stopped | End::NotKnown(_) => {
+            Err(format!("macOS does not say whether it still starts the bridge: launchctl {end}"))
+        }
+    }
+}
+
+#[cfg(test)]
+#[path = "autostart_test.rs"]
+mod loaded_test;
+
 #[cfg(test)]
 mod tests {
     use azul_storage::testing::TempDir;

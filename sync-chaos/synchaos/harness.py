@@ -200,10 +200,13 @@ def clean(top):
                     pass
     for dirpath, dirnames, filenames in os.walk(top):
         for n in dirnames:
-            try:
-                os.chmod(os.path.join(dirpath, n), 0o755)
-            except OSError:
-                pass
+            # os.walk names a link to a folder here too, and chmod would change the folder behind it
+            p = os.path.join(dirpath, n)
+            if not os.path.islink(p):
+                try:
+                    os.chmod(p, 0o755)
+                except OSError:
+                    pass
     for dirpath, dirnames, filenames in os.walk(top):
         for n in filenames:
             p = os.path.join(dirpath, n)

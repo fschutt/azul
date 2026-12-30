@@ -224,6 +224,7 @@ fn reason(status: u16) -> &'static str {
         422 => "Unprocessable Entity",
         501 => "Not Implemented",
         502 => "Bad Gateway",
+        503 => "Service Unavailable",
         _ => "Answer",
     }
 }

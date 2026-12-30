@@ -4,6 +4,10 @@
 //! Serves pre-rendered HTML routes (`/` and `/{route}`), lifted wasm modules (`/az/mini.*.wasm`,
 //! `/az/cb/...`, `/az/layout/...`, `/az/fn/...`), `/az/loader.js`, `/az/manifest.json`, collected
 //! images/fonts (`/az/img/{id}`, `/az/font/{id}`), and `POST /az/exec/{node_id}` callback dispatch.
+//!
+//! The callbacks of the app run here for whoever has the `auth_token`, and for nobody when no token is set. The pages press no button of
+//! this server: their callbacks run in the browser. A web page somewhere else can send a `POST` to a port of this computer, and so can
+//! every other account of it; without the token both get a 403.
 
 use std::{
     borrow::Cow,
@@ -21,8 +25,10 @@ use azlin_tls_server::Wire;
 
 use azul_core::{
     callbacks::{CoreCallback, LayoutCallback},
+    local_host::names_this_computer,
     refany::RefAny,
-    resources::AppConfig,
+    resources::{AppConfig, RouteMatch},
+    window::StringPairVec,
 };
 use azul_layout::window_state::FullWindowState;
 use rust_fontconfig::{registry::FcFontRegistry, FcFontCache};
@@ -77,7 +83,7 @@ pub struct WebServerState {
     pub layout_wasms: Vec<LayoutWasm>,
     /// Per-boundary-function wasm modules served under `/az/fn/` (empty when sharding is disabled).
     pub boundary_wasms: Vec<BoundaryWasm>,
-    /// Default layout callback used by `re_render_body`.
+    /// The layout of the window, for `re_render_body` in an app without routes.
     pub layout_callback: LayoutCallback,
     /// Pre-rendered routes keyed by route pattern.
     pub rendered_routes: HashMap<String, RenderedRoute>,
@@ -508,19 +514,33 @@ fn answer_clear_http(mut wire: Wire, tls: &WebTls, limits: &Limits) -> io::Resul
     Ok(())
 }
 
+/// The words of a refusal for a request that calls this computer by a name of the internet.
+static REFUSED_HOST: &str = "This server answers on this computer only: ask for it as localhost.";
+/// The words of a refusal while no token is set.
+static REFUSED_WITHOUT_TOKEN: &str = "This server runs callbacks only with a token: start the app with auth_token=... in AZ_BACKEND.";
+
+/// Whether the `Host` header of a request may name this server. One that listens on `127.0.0.1` without a certificate is `localhost` or an
+/// IP address and never a web site: a site whose name was made to point here could read the pages of the app, with the state in them. On a
+/// public address the name is not known here, and with a certificate a browser compares the name itself.
+fn is_asked_by_its_name(state: &WebServerState, host: Option<&str>) -> bool {
+    let only_this_computer = state.web_config.bind.ip().is_loopback() && state.tls.is_none();
+    !only_this_computer || host.map_or(true, names_this_computer)
+}
+
 /// What is refused before the body of a request is read.
 fn refusal_before_body(state: &WebServerState, request: &Request) -> Option<Response<'static>> {
+    if !is_asked_by_its_name(state, request.host.as_deref()) {
+        return Some(Response::text(403, REFUSED_HOST));
+    }
     // Reject oversized payloads using the configured cap (default 16 MiB).
     if request.content_length > state.web_config.max_body_bytes as u64 {
         return Some(Response::text(413, "Payload Too Large"));
     }
     if request.method == Method::Post && request.path.starts_with("/az/exec/") {
-        // Enforce Bearer auth_token using constant_time_eq when configured.
-        if !auth_check(
-            state.web_config.auth_token.as_deref(),
-            request.authorization.as_deref(),
-        ) {
-            return Some(Response::text(401, "Unauthorized"));
+        match may_press(state.web_config.auth_token.as_deref(), request.authorization.as_deref()) {
+            Press::Allowed => {}
+            Press::WrongToken => return Some(Response::text(401, "Unauthorized")),
+            Press::NoTokenSet => return Some(Response::text(403, REFUSED_WITHOUT_TOKEN)),
         }
         // Reject empty / non-digit node IDs with 400 rather than falling through to re-render.
         if parse_node_id(&request.path).is_none() {
@@ -653,55 +673,60 @@ fn answer<'a>(shared: &'a Shared, request: &Request) -> Response<'a> {
                 }
             }
 
-            let html = re_render_body(state);
+            let html = re_render_body(state, &route_pattern);
             page(html.into_bytes())
         }
 
         ("GET", "/favicon.ico") => Response::text(204, ""),
 
         // Route matching
-        ("GET", path) => {
-            // Try to match against registered routes
-            if let Some(route) = state.rendered_routes.get(path) {
-                page(route.html.as_bytes())
-            } else {
-                // Try parameterized route matching
-                for route in state.rendered_routes.values() {
-                    if azul_core::resources::match_route(&route.pattern, path).is_some() {
-                        // For parameterized routes, we'd need to re-render with params.
-                        // For now, serve the template HTML (Phase 0 limitation).
-                        return page(route.html.as_bytes());
-                    }
-                }
-                // Fall back to root route
-                if let Some(root) = state.rendered_routes.get("/") {
-                    page(root.html.as_bytes())
-                } else if let Some(first) = state.rendered_routes.values().next() {
-                    page(first.html.as_bytes())
-                } else {
-                    Response::text(404, "No routes configured")
-                }
-            }
-        }
+        // For parameterized routes, we'd need to re-render with params.
+        // For now, serve the template HTML (Phase 0 limitation).
+        ("GET", path) => match route_for(state, path).or_else(|| first_route(state)) {
+            Some(route) => page(route.html.as_bytes()),
+            None => Response::text(404, "No routes configured"),
+        },
 
         _ => Response::text(404, "Not Found"),
     }
 }
 
-/// Re-render the page body by calling the layout callback again.
-fn re_render_body(state: &WebServerState) -> String {
+/// Renders the page of the route `pattern` again, as it was made at the start: with the pattern and without the parameters of
+/// the address. An app without routes has one page, the layout of its window.
+fn re_render_body(state: &WebServerState, pattern: &str) -> String {
+    let routed = !state.config.routes.as_ref().is_empty();
+    let route = state.rendered_routes.get(pattern).filter(|_| routed);
+    let active = route.map(|route| RouteMatch {
+        pattern: route.pattern.clone().into(),
+        params: StringPairVec::from_const_slice(&[]),
+    });
     let app_data = state.app_data.lock().unwrap_or_else(|e| e.into_inner());
-    let output = super::html_render::render_initial_page(
+    super::html_render::render_page_again(
         &app_data,
-        &state.layout_callback,
+        route.map_or(&state.layout_callback, |route| &route.layout_callback),
         &state.window_state,
         &state.fc_cache,
-        state.font_registry.as_ref().map(|r| r.as_ref()),
         &state.mini_wasm,
-        None,
+        active.as_ref(),
         state.config.bundled_fonts.as_ref(),
-    );
-    output.html
+        &state.images,
+        &state.fonts,
+    )
+}
+
+/// The route of the page `path`. When several patterns fit, for example `/:kind/:id` and `/note/:id` for `/note/7`, the app's
+/// own choice.
+fn route_for<'s>(state: &'s WebServerState, path: &str) -> Option<&'s RenderedRoute> {
+    let routes = &state.rendered_routes;
+    let by_pattern = || state.config.match_route_for_path(path).and_then(|(route, _)| routes.get(route.pattern.as_str()));
+    routes.get(path).or_else(by_pattern)
+}
+
+/// The page for whoever names none that is there: `/`, or the route that the app registered first.
+fn first_route(state: &WebServerState) -> Option<&RenderedRoute> {
+    let routes = &state.rendered_routes;
+    let registered = || state.config.routes.as_ref().iter().find_map(|route| routes.get(route.pattern.as_str()));
+    routes.get("/").or_else(registered)
 }
 
 /// Resolves the source route from the `Referer` header, falling back to `/` or the first route.
@@ -717,25 +742,12 @@ fn referer_route(state: &WebServerState, referer: Option<&str>) -> String {
                     .unwrap_or_else(|| "/".to_string())
             })
             .unwrap_or_else(|| r.to_string());
-        let path = path.split(['?', '#']).next().unwrap_or("/").to_string();
-        if state.rendered_routes.contains_key(&path) {
-            return path;
-        }
-        for route in state.rendered_routes.values() {
-            if azul_core::resources::match_route(&route.pattern, &path).is_some() {
-                return route.pattern.clone();
-            }
+        let path = path.split(['?', '#']).next().unwrap_or("/");
+        if let Some(route) = route_for(state, path) {
+            return route.pattern.clone();
         }
     }
-    if state.rendered_routes.contains_key("/") {
-        return "/".to_string();
-    }
-    state
-        .rendered_routes
-        .keys()
-        .next()
-        .cloned()
-        .unwrap_or_else(|| "/".to_string())
+    first_route(state).map_or_else(|| "/".to_string(), |route| route.pattern.clone())
 }
 
 /// Invokes a callback server-side inside `catch_unwind` using a transient `LayoutWindow`
@@ -840,18 +852,31 @@ pub(crate) fn parse_node_id(path: &str) -> Option<u32> {
     id_str.parse().ok()
 }
 
-/// Validates `Authorization: Bearer <token>` against `expected` in constant time
-/// (always returns `true` when `expected` is `None`).
-pub(crate) fn auth_check(expected: Option<&str>, provided: Option<&str>) -> bool {
+/// Whether a request may run a callback of the app.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Press {
+    Allowed,
+    /// It has no token or another one.
+    WrongToken,
+    /// The app was started without a token, so nobody may.
+    NoTokenSet,
+}
+
+/// Compares `Authorization: Bearer <token>` with the token of the server, in constant time.
+pub(crate) fn may_press(expected: Option<&str>, provided: Option<&str>) -> Press {
     let Some(expected) = expected else {
-        return true;
+        return Press::NoTokenSet;
     };
     let provided = provided.unwrap_or("");
     let token = provided
         .strip_prefix("Bearer ")
         .or_else(|| provided.strip_prefix("bearer "))
         .unwrap_or("");
-    constant_time_eq(expected.as_bytes(), token.as_bytes())
+    if constant_time_eq(expected.as_bytes(), token.as_bytes()) {
+        Press::Allowed
+    } else {
+        Press::WrongToken
+    }
 }
 
 /// Constant-time byte slice comparison (returns early on length mismatch).
@@ -1031,28 +1056,17 @@ mod tests {
         assert_eq!(parse_node_id("/az/other/42"), None);
     }
 
-    // auth_check
-
     #[test]
-    fn exec_passes_when_no_auth_token_configured() {
-        // No token -> every header passes (including no header).
-        assert!(auth_check(None, None));
-        assert!(auth_check(None, Some("Bearer anything")));
-        assert!(auth_check(None, Some("garbage")));
-    }
-
-    #[test]
-    fn exec_requires_auth_token_when_set() {
-        // Configured token, no header -> reject.
-        assert!(!auth_check(Some("s3cr3t"), None));
-        // Configured token, wrong prefix -> reject.
-        assert!(!auth_check(Some("s3cr3t"), Some("Basic s3cr3t")));
-        // Configured token, wrong token -> reject.
-        assert!(!auth_check(Some("s3cr3t"), Some("Bearer wrong")));
-        // Configured token, correct token -> accept.
-        assert!(auth_check(Some("s3cr3t"), Some("Bearer s3cr3t")));
-        // Lowercase `bearer` prefix accepted (some clients).
-        assert!(auth_check(Some("s3cr3t"), Some("bearer s3cr3t")));
+    fn a_callback_runs_only_with_the_token() {
+        for provided in [None, Some("Bearer anything"), Some("Bearer "), Some("garbage")] {
+            assert_eq!(may_press(None, provided), Press::NoTokenSet, "{provided:?}");
+        }
+        for provided in [None, Some("Basic s3cr3t"), Some("Bearer wrong"), Some("Bearer ")] {
+            assert_eq!(may_press(Some("s3cr3t"), provided), Press::WrongToken, "{provided:?}");
+        }
+        for provided in ["Bearer s3cr3t", "bearer s3cr3t"] {
+            assert_eq!(may_press(Some("s3cr3t"), Some(provided)), Press::Allowed, "{provided}");
+        }
     }
 
     #[test]

@@ -2,7 +2,8 @@
 //!
 //! ```text
 //! Download    the app fetches the archive, compares its hash, and sends it with `Bring`
-//! Service     `SetUp`: account, files, service and settings in one go
+//! Service     `SetUp`: account, files, service and settings in one go. On the mail of an older version the server copies that mail first, by itself, and
+//!             the step says so. With much mail that takes hours, so nobody waits for it here: a later set-up goes on when the copy is there
 //! Configure   what `SetUp` says about the settings. After it there is nothing left to do here
 //! Firewall    `OpenPort` for each port of a mail server
 //! Verify      `Look`
@@ -24,7 +25,7 @@ use crate::{
     server_orders::{
         drive::Looked,
         ports,
-        program::{Address, Answers, Certificate, Difference, Done, Is, KeyKind, Listener, Machine, Order, Part, Program, Runs, Stand, Upgrade, Version},
+        program::{Address, Answers, Certificate, Difference, Done, Is, KeyKind, Listener, Machine, OlderMail, Order, Part, Program, Runs, Stand, Upgrade, Version},
         watch::DnsName,
         Around, Firewall, Opened, Port, Protocol, Seen,
     },
@@ -340,6 +341,33 @@ impl MailServer<'_> {
         Ok(())
     }
 
+    /// Gives the order that makes the account, the files, the service and the settings.
+    ///
+    /// # Errors
+    ///
+    /// `azworkspace-mail-setup-copies`: the server copies the mail of an older version, and nothing is set up yet.
+    fn give_set_up(&self, stand: &Stand) -> Outcome<Stand> {
+        let copies = match stand.older_mail {
+            OlderMail::Copies { .. } => return Err(Words::new("azworkspace-mail-setup-copies")),
+            OlderMail::NotCopied { .. } => "azworkspace-mail-setup-copies-again",
+            OlderMail::None | OlderMail::NotKnown => "azworkspace-mail-setup-copies",
+        };
+        let order = Order::SetUp { version: self.version(stand)?, domain: name_of(&self.spec.domain)?, host: name_of(&self.spec.mail_host)? };
+        match self.orders.mail(order, &[])? {
+            Done::SetUp(stand) => Ok(stand),
+            Done::CopyBegun => Err(Words::new(copies)),
+            Done::Machine(_)
+            | Done::Looked(_)
+            | Done::Brought
+            | Done::UpgradeBegun
+            | Done::CertificateAsked
+            | Done::Restarted
+            | Done::OldDataDeleted
+            | Done::Administrator { .. }
+            | Done::TakenAway => Err(unreadable()),
+        }
+    }
+
     /// Does `step` and looks at the server again.
     fn act(&self, step: StepId, found: &Found) -> Outcome<Found> {
         match step {
@@ -347,11 +375,7 @@ impl MailServer<'_> {
                 self.bring(self.version(&found.stand)?)?;
                 Ok(Found { stand: self.look()?, around: found.around.clone() })
             }
-            StepId::Service | StepId::Configure => {
-                let order = Order::SetUp { version: self.version(&found.stand)?, domain: name_of(&self.spec.domain)?, host: name_of(&self.spec.mail_host)? };
-                let Done::SetUp(stand) = self.orders.mail(order, &[])? else { return Err(unreadable()) };
-                Ok(Found { stand, around: found.around.clone() })
-            }
+            StepId::Service | StepId::Configure => Ok(Found { stand: self.give_set_up(&found.stand)?, around: found.around.clone() }),
             StepId::Firewall => {
                 self.open_ports()?;
                 Ok(Found { stand: found.stand.clone(), around: self.orders.around()? })
@@ -574,6 +598,13 @@ pub fn health_checks(stand: &Stand, now: i64) -> Vec<Check> {
         return std::iter::once(line("upgrade", Level::Warn, "azworkspace-upgrade-card-running")).chain(disk_check(stand)).collect();
     }
     let mut checks = Vec::new();
+    match stand.older_mail {
+        // the mail server is not set up yet, and that is as it should be
+        OlderMail::Copies { .. } => return std::iter::once(line("older-mail", Level::Warn, "azworkspace-mail-setup-copies")).chain(disk_check(stand)).collect(),
+        OlderMail::NotCopied { .. } => checks.push(line("older-mail", Level::Fail, "azworkspace-upgrade-trouble-copy")),
+        OlderMail::NotKnown => checks.push(line("older-mail", Level::Warn, "azworkspace-upgrade-marker-unreadable")),
+        OlderMail::None => {}
+    }
     // a closed port of a mail server that is off is no fault of its own
     let closed = match stand.runs {
         Seen::Known(Runs::Yes) => {

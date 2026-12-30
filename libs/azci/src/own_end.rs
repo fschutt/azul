@@ -42,6 +42,8 @@ pub enum Limit {
     Log { megabytes: u64 },
     Disk { takes: u64, most: u64 },
     Files { has: u64, most: u64 },
+    /// Shared memory, message queues and semaphores, of which the system has few places for all.
+    SharedObjects { most: u64 },
     /// The machine itself has hardly any room, whoever took it.
     MachineFull { megabytes: u64, percent_of_files: u64 },
     /// What azci cannot count is over the limit.
@@ -92,14 +94,32 @@ pub enum NoBox {
     Cgroups,
     /// The limits of all jobs together could not be set.
     Limits(String),
+    /// A Mac with a processor of Intel.
+    IntelMac,
+    /// The sandbox profile of a Mac does not hold.
+    Profile(crate::mac_box::NoProfile),
+    /// The person at this Mac has not let native jobs run here.
+    NotAllowed,
+    /// `azci run --native`: it would copy a checkout of the person in and out.
+    MacCommand,
+    /// A job of somebody else needs a user of its own on a Mac.
+    NoUser(crate::mac_user::Lack),
+    /// Without that user a job of the person needs a yes for its repository.
+    NoYes(crate::mac_user::Lack),
+    /// This azci has a variable with a password in its environment, and a job without a user of its own has only the sandbox between it and that.
+    AzciHolds { variable: String },
     /// The last test of the box on this machine got through these locks, so it starts no job.
     LetThrough(Vec<crate::lock_cases::Case>),
+    /// The box could not be tested with this azci since the machine started, so nobody knows whether its locks hold. The text says what stopped the test.
+    NotTried(String),
     /// The administrator of the machine has to open it once for this program.
     Closed { why: String, program: PathBuf },
     /// The same, and the copy of azci that may make boxes here ([`crate::own_box_program`]) is another build than this program.
     OtherCopy { why: String, program: PathBuf },
     /// The same, and the administrator did not name this account for that copy ([`crate::own_box_access`]).
     NotNamed { why: String },
+    /// The free megabytes of the disk of a Mac, what the job needs and how that is known, and what stays free beside it.
+    NoRoom { free: u64, needs: u64, from: crate::mac_room::From, stays: u64 },
     /// The free megabytes of the disk, and what is needed.
     Disk { free: u64, needs: u64 },
     FewFiles { percent: u64 },
@@ -277,7 +297,7 @@ impl BoxEnd {
             BoxEnd::Passed => Some(0),
             BoxEnd::Code(code) => Some(i32::from(code.get())),
             BoxEnd::Limit(Limit::Memory { .. }) => Some(137),
-            BoxEnd::Limit(Limit::StepTime { .. } | Limit::JobTime { .. } | Limit::Log { .. } | Limit::Disk { .. } | Limit::Files { .. } | Limit::MachineFull { .. } | Limit::NotCounted(_)) => Some(system::LIMIT_EXIT),
+            BoxEnd::Limit(Limit::StepTime { .. } | Limit::JobTime { .. } | Limit::Log { .. } | Limit::Disk { .. } | Limit::Files { .. } | Limit::SharedObjects { .. } | Limit::MachineFull { .. } | Limit::NotCounted(_)) => Some(system::LIMIT_EXIT),
             BoxEnd::Cancelled | BoxEnd::TakenBack(_) => Some(130),
             BoxEnd::NotStarted(_) => Some(127),
             BoxEnd::Signal(_) | BoxEnd::NoAnswer(_) => None,
@@ -310,6 +330,7 @@ impl fmt::Display for Limit {
             Limit::MachineFull { megabytes, percent_of_files } => {
                 write!(f, "the disk is nearly full ({megabytes} MB and {percent_of_files} percent of its files are free): the job was ended before the files of the others broke")
             }
+            Limit::SharedObjects { most } => write!(f, "the job was ended: it has more than {most} places of shared memory, message queues and semaphores"),
             Limit::NotCounted(why) => write!(f, "the job was ended: its files cannot be counted: {why}"),
         }
     }
@@ -357,6 +378,17 @@ impl fmt::Display for NoBox {
         const CLOSED: &str = "a native job runs in a closed box, and";
         match self {
             NoBox::System => write!(f, "{CLOSED} azci makes one on Linux on x86-64 and ARM64 only"),
+            NoBox::IntelMac => f.write_str("native jobs need a Mac with Apple silicon"),
+            NoBox::NotAllowed => f.write_str("this Mac runs no native jobs. The person at it lets it: azci native allow macos"),
+            NoBox::MacCommand => f.write_str("on a Mac a job of a workflow runs natively, and a single command does not"),
+            NoBox::Profile(why) => write!(f, "{CLOSED} {why}"),
+            NoBox::NoUser(lack) => write!(f, "a native job of somebody else runs as a user of its own, and {lack}"),
+            NoBox::NoYes(lack) => write!(
+                f,
+                "without a user of its own only the sandbox keeps the job from your files and from the passwords in your other programs, a program that it starts can go on running after the job, and {lack}. To run it all the same: azci native allow macos {} OWNER/NAME",
+                crate::native::RUN_AS_ME
+            ),
+            NoBox::AzciHolds { variable } => write!(f, "only the sandbox would keep the job from {variable} in the environment of this azci: start azci without it"),
             NoBox::Test => write!(f, "{CLOSED} the program of a test makes none"),
             NoBox::Cgroups => write!(f, "{CLOSED} its limits need cgroups of version 2"),
             NoBox::Limits(why) => write!(f, "{CLOSED} {why}"),
@@ -364,6 +396,7 @@ impl fmt::Display for NoBox {
                 let cases: Vec<&str> = cases.iter().map(|case| case.words()).collect();
                 write!(f, "no native job runs here: in the last try of the box a job could {}. azci check --machine tries it again", cases.join(", "))
             }
+            NoBox::NotTried(why) => write!(f, "no native job runs here before its box was tried, and the try did not get to its end: {why}. azci check --machine tries it again"),
             NoBox::Closed { why, program } => write!(f, "{CLOSED} {why}. The administrator of the machine changes that once: sudo {} native box{}", program.display(), crate::own_box_setup::for_this_account()),
             NoBox::OtherCopy { why, program } => {
                 let copy = crate::own_box_program::PROGRAM;
@@ -374,6 +407,7 @@ impl fmt::Display for NoBox {
                 write!(f, "{CLOSED} {why}. {copy} may make it here, and this account cannot start it. The administrator of the machine changes that: sudo {copy} native box{}", crate::own_box_setup::for_this_account())
             }
             NoBox::Disk { free, needs } => write!(f, "the disk has {free} MB free, and a native job needs {needs} MB: what it may still take and what stays free beside it"),
+            NoBox::NoRoom { free, needs, from, stays } => write!(f, "the disk has {free} MB free. The job needs {needs} MB ({from}), and {stays} MB stay free beside it"),
             NoBox::FewFiles { percent } => write!(f, "the disk has room for only {percent} percent of its files, and a native job starts at 10"),
             NoBox::Cancelled => f.write_str("the job was cancelled while it waited for room on this machine"),
             NoBox::NoMemoryFor { minutes } => write!(f, "the memory for native jobs was taken for {minutes} minutes, and a job of another machine waits no longer"),

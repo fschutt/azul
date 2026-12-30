@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """release_keys.py: the PUBLIC release key in the programs that fetch programs of ours.
 
-    release_keys.py env            the two variables for a shell:  eval "$(python3 scripts/release_keys.py env)"
+    release_keys.py key            prints the key, for a script:  AZCI_RELEASE_PUBLIC_KEY="$(python3 scripts/release_keys.py key)"
     release_keys.py check FILE...  fails when a program does not hold the key (an .apk is looked into)
 
 AzWorkspace installs azci and azproxy on servers. It takes them from signed manifests, and checks those with the public key that was compiled into
@@ -84,9 +84,8 @@ def missing(path, key=None):
 
 def main(argv):
     try:
-        if argv == ["env"]:
-            for name, value in environment().items():
-                print(f"export {name}={value}")
+        if argv == ["key"]:
+            print(environment()["AZCI_RELEASE_PUBLIC_KEY"])
             return 0
         if len(argv) > 1 and argv[0] == "check":
             problems = [p for p in map(missing, argv[1:]) if p]

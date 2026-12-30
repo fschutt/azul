@@ -76,18 +76,20 @@ pub(crate) fn look(dir: &Path, networks: &[String], pages: &dyn PagesBackend) ->
 
 /// Ends it for the keys of `take`: here at once, then on every server, and looks again.
 ///
-/// # Errors
-///
-/// The list of the senders cannot be written, or a network refused.
-pub(crate) fn take(dir: &Path, networks: &[String], pages: &dyn PagesBackend, take: &Take, now: u64) -> Result<Taken, Off> {
+/// A network that refuses, or a list here that cannot be written, does not keep the other ones open: it is in [`Taken::stuck`] with the reason.
+pub(crate) fn take(dir: &Path, networks: &[String], pages: &dyn PagesBackend, take: &Take, now: u64) -> Taken {
     let keys: Vec<String> = take.items.iter().filter(|item| item.kind == RefKind::PageSender).map(|item| item.id.to_ascii_lowercase()).collect();
-    let _signing = hold_signing(dir).map_err(Off::refused)?;
-    let new = end_senders(dir, &keys, now).map_err(Off::refused)?;
+    let mut faults: Vec<Off> = Vec::new();
+    // held until the end
+    let signing = hold_signing(dir);
+    let new = signing.as_ref().map_err(Words::clone).and_then(|_held| end_senders(dir, &keys, now)).unwrap_or_else(|why| {
+        faults.push(Off::refused(why));
+        Vec::new()
+    });
     // publisher and what is live
     let mut rows: Vec<(String, LiveRow)> = Vec::new();
     let mut taken = Taken::default();
     let mut left: Vec<String> = Vec::new();
-    let mut refused: Option<Off> = None;
     let mut miss = |names: Vec<String>| {
         for name in names {
             if !taken.missed.contains(&name) {
@@ -103,7 +105,10 @@ pub(crate) fn take(dir: &Path, networks: &[String], pages: &dyn PagesBackend, ta
                 miss(vec![network.clone()]);
                 continue;
             }
-            Err(error) => return Err(off(&error)),
+            Err(error) => {
+                faults.push(off(&error));
+                continue;
+            }
         };
         let mut plans: Vec<AskAgainPlan> = Vec::new();
         for site in &found.sites {
@@ -122,7 +127,7 @@ pub(crate) fn take(dir: &Path, networks: &[String], pages: &dyn PagesBackend, ta
                 // the look after it says who has it still
                 Err(PagesError::Unreachable) => {}
                 // one site that is refused does not keep the others open
-                Err(error) => refused = Some(off(&error)),
+                Err(error) => faults.push(off(&error)),
             }
         }
         match read(pages, network) {
@@ -133,26 +138,34 @@ pub(crate) fn take(dir: &Path, networks: &[String], pages: &dyn PagesBackend, ta
                 miss(after.silent);
             }
             Err(PagesError::Unreachable) => miss(vec![network.clone()]),
-            Err(error) => return Err(off(&error)),
+            Err(error) => faults.push(off(&error)),
         }
-    }
-    if let Some(refused) = refused {
-        return Err(refused);
     }
     let mut after: Vec<String> = Vec::new();
     let seen: Vec<LiveRow> = rows.iter().map(|(_, row)| row.clone()).collect();
     for key in &keys {
         let theirs: Vec<LiveRow> = rows.iter().filter(|(of, _)| of == key).map(|(_, row)| row.clone()).collect();
-        let found = note_live(dir, key, new.contains(key), &theirs, &seen).map_err(Off::refused)?;
-        after.extend(found.into_iter().map(|(proxy, host, version)| format!("{host} {version} ({proxy})")));
+        match note_live(dir, key, new.contains(key), &theirs, &seen) {
+            Ok(found) => after.extend(found.into_iter().map(|(proxy, host, version)| format!("{host} {version} ({proxy})"))),
+            Err(why) => faults.push(Off::refused(why)),
+        }
     }
     if !after.is_empty() {
         taken.open = Some(Words::new("azworkspace-access-pages-after").arg("names", after.join(", ")));
     }
-    for item in &take.items {
-        (if left.iter().any(|key| item.id.eq_ignore_ascii_case(key)) { &mut taken.left } else { &mut taken.gone }).push(item.clone());
+    // where nobody could look, nobody can say that a sender is out
+    let (left, others): (Vec<Ref>, Vec<Ref>) = take.items.iter().cloned().partition(|item| left.iter().any(|key| item.id.eq_ignore_ascii_case(key)));
+    taken.left = left;
+    let mut others = if faults.is_empty() {
+        taken.gone = others;
+        Vec::new()
+    } else {
+        others
+    };
+    for off in faults {
+        taken.stuck_with(std::mem::take(&mut others), off);
     }
-    Ok(taken)
+    taken
 }
 
 #[cfg(all(test, unix))]

@@ -10,7 +10,7 @@ tools = ["nc"]
 network = true
 
 [run]
-command = "\"{wasmer}\" run \"$AZCI_TOOL_NC\" --entrypoint nc -- -h"
+command = "\"$AZCI_WASMER\" run \"$AZCI_TOOL_NC\" --entrypoint nc -- -h"
 timeout = 180
 
 [pass]

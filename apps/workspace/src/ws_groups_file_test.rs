@@ -26,7 +26,7 @@ fn window(name: &str) -> Ws {
     ws.groups_ui.today = Some(day_of(1_800_000_000));
     let dir = std::env::temp_dir().join(format!("azworkspace-groups-file-window-{}-{name}", std::process::id()));
     std::fs::create_dir_all(&dir).expect("a folder");
-    ws.workspace.drive.folder = dir.to_string_lossy().into_owned();
+    ws.workspace.folder = dir.to_string_lossy().into_owned();
     ws.open_section(Section::People);
     ws.tab = 1;
     ws
@@ -52,7 +52,7 @@ fn ben(ws: &mut Ws) {
 fn second_computer(first: &Ws, name: &str) -> Ws {
     let mut ws = window(name);
     ws.workspace.groups = Groups::default();
-    ws.workspace.drive.folder = first.workspace.drive.folder.clone();
+    ws.workspace.folder = first.workspace.folder.clone();
     ws
 }
 
@@ -61,7 +61,7 @@ fn second_computer(first: &Ws, name: &str) -> Ws {
 #[test]
 fn without_a_folder_the_buttons_say_so_and_start_no_work() {
     let mut ws = window("no-folder");
-    ws.workspace.drive.folder.clear();
+    ws.workspace.folder.clear();
     assert_eq!(jobs_of(&mut ws, FileAct::Write), 0);
     assert_eq!(notice_key(&ws), Some("azworkspace-publish-needs-folder"));
     assert_eq!(jobs_of(&mut ws, FileAct::Read), 0);
@@ -121,7 +121,7 @@ fn a_new_signing_key_signs_the_file_again() {
     ben(&mut ws);
     assert!(again(&ws).is_none());
     let mut ws = window("again-no-folder");
-    ws.workspace.drive.folder.clear();
+    ws.workspace.folder.clear();
     assert!(again(&ws).is_none());
 }
 
@@ -254,18 +254,21 @@ fn the_card_is_on_the_groups_tab_with_its_buttons_and_the_key_note() {
     for id in ["workspace-groups-file", "workspace-groups-file-title", "workspace-groups-file-folder", "workspace-groups-file-write", "workspace-groups-file-read"] {
         assert!(has_id(&page, id), "{id}");
     }
-    assert!(!has_id(&page, "workspace-groups-file-no-folder") && !has_id(&page, "workspace-groups-file-not-allowed"));
+    assert!(!has_id(&page, "workspace-groups-file-folder-field") && !has_id(&page, "workspace-groups-file-not-allowed"));
 }
 
 #[test]
-fn without_a_folder_the_card_offers_the_button_for_it_and_a_member_is_told_why_the_buttons_are_off() {
+fn without_a_folder_the_card_asks_for_one_and_a_member_is_told_why_the_buttons_are_off() {
     let _words = crate::l10n::in_english();
     let mut m = crate::Manager::for_test(PathBuf::from("/azworkspace-test-nothing-is-written-here/config.json"), azul_appkit::azlin_config::AzlinConfig::parse("{}").0.updates);
     m.ws = window("card-no-folder");
-    m.ws.workspace.drive.folder.clear();
+    m.ws.workspace.folder.clear();
     let page = crate::ws_groups_ui::page(&m, &app());
-    assert!(has_id(&page, "workspace-groups-file-no-folder") && has_id(&page, "workspace-groups-file-give-folder"));
+    assert!(has_id(&page, "workspace-groups-file-folder-field") && has_id(&page, "workspace-groups-file-give-folder"));
     ben(&mut m.ws);
+    let page = crate::ws_groups_ui::page(&m, &app());
+    assert!(has_id(&page, "workspace-groups-file-not-allowed") && !has_id(&page, "workspace-groups-file-folder-field"));
+    m.ws.workspace.folder = "/srv/company".to_string();
     let page = crate::ws_groups_ui::page(&m, &app());
     assert!(has_id(&page, "workspace-groups-file-not-allowed"));
     assert!(has_id(&page, "workspace-groups-file-write"), "the buttons are there, off");

@@ -1,0 +1,175 @@
+[
+ {
+  "name": "azcalendar_print_says_what_the_save_dialog_answered",
+  "description": "Print on the Print page hands the printout to the system's save dialog, and the page says what came of it. The answer comes from the library itself (`azul_appkit::share::copy_answer` reads it): a place was chosen, and the page names the saved file; the dialog was closed, and the sentence of the printout before is gone. On a computer the Print page is a window of its own, which a scene does not reach, so this runs in the shape of a phone; a real phone has the share sheet instead of the dialog.",
+  "only_on": [
+   "linux",
+   "macos",
+   "windows"
+  ],
+  "steps": [
+   {
+    "op": "set_mode",
+    "mode": "light"
+   },
+   {
+    "op": "set_theme",
+    "theme": "flora"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled"
+   },
+   {
+    "op": "azcal_reset"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled"
+   },
+   {
+    "op": "azcal_load_sample"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled"
+   },
+   {
+    "op": "azcal_page",
+    "page": "print"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled"
+   },
+   {
+    "op": "assert_exists",
+    "selector": "#__azcal_print-run"
+   },
+   {
+    "op": "assert_not_exists",
+    "selector": "#__azcal_print-message"
+   },
+   {
+    "op": "mock",
+    "set": {
+     "save_bytes": {
+      "accept": true
+     }
+    }
+   },
+   {
+    "op": "scroll_into_view",
+    "selector": "#__azcal_print-run",
+    "block": "center",
+    "behavior": "instant"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled"
+   },
+   {
+    "op": "click",
+    "selector": "#__azcal_print-run"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled"
+   },
+   {
+    "op": "assert_saved_file",
+    "name_ends_with": ".pdf",
+    "mime": "application/pdf",
+    "min_len": 1024
+   },
+   {
+    "op": "find_node_by_text",
+    "text": "Saved AzCalendar"
+   },
+   {
+    "op": "assert_response",
+    "contains": "\"found\":true"
+   },
+   {
+    "op": "print",
+    "text": "picture: the printout is saved: the page says so and names the file"
+   },
+   {
+    "op": "take_screenshot"
+   },
+   {
+    "op": "mock",
+    "set": {
+     "save_bytes": {
+      "accept": false
+     }
+    }
+   },
+   {
+    "op": "click",
+    "selector": "#__azcal_print-run"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled"
+   },
+   {
+    "op": "assert_not_exists",
+    "selector": "#__azcal_print-message"
+   },
+   {
+    "op": "find_node_by_text",
+    "text": "Saved AzCalendar"
+   },
+   {
+    "op": "assert_response",
+    "contains": "\"found\":false"
+   },
+   {
+    "op": "assert_no_unmocked_requests"
+   },
+   {
+    "op": "print",
+    "text": "picture: the save dialog was closed without a place: the page says nothing"
+   },
+   {
+    "op": "take_screenshot"
+   }
+  ]
+ }
+]

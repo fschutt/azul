@@ -870,7 +870,7 @@ async fn start_workers(
         let version = devworkers::wrangler_version(w);
         if version.as_deref() != Some(devworkers::WRANGLER_VERSION) {
             say!(
-                "warning: wrangler {} ({}) is not the pinned {}, and no npx is there to fetch that one: a Worker may not start (install Node.js, whose npx fetches it)",
+                "warning: wrangler {} ({}) is not the pinned {}, and no npm is there to install that one: a Worker may not start (install Node.js, whose npm installs it)",
                 version.as_deref().unwrap_or("of no known version"),
                 w.display(),
                 devworkers::WRANGLER_VERSION
@@ -884,14 +884,15 @@ async fn start_workers(
             .into_iter()
             .collect::<Vec<_>>(),
     );
+    let wrangler = runner.wrangler(&checkout, dir)?;
     let i = inputs(s, dir, p).await?;
     for w in ws {
         say!(
             "the {} Worker: starting with {}",
             w.name(),
-            runner.words().0.display()
+            wrangler.display()
         );
-        devworkers::start(dir, *w, &runner, &checkout, worker_port(s, *w), &i, &path)?;
+        devworkers::start(dir, *w, &wrangler, &checkout, worker_port(s, *w), &i, &path)?;
     }
     for w in ws {
         let url = format!("http://127.0.0.1:{}{}", worker_port(s, *w), w.health_path());

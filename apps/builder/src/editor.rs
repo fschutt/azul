@@ -13,6 +13,8 @@
 //!   is taken): a window says so. The downloaded AzBuilder is linked with one, so this is a build that was put
 //!   together by hand.
 
+use azul::dom::{CopyAnswer, CopyRefusal};
+
 /// What the engine answers when it is asked for a link to the editor.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Link {
@@ -33,12 +35,38 @@ pub enum Outcome {
     NoServer,
 }
 
-/// The words of the button that copies the link: what it does, then that it did.
-pub const fn copy_label(copied: bool) -> &'static str {
-    if copied {
-        "Link copied"
-    } else {
-        "Copy link"
+/// The link and the clipboard, as the button that copies it says.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum LinkCopy {
+    /// Not copied, or the clipboard has not answered yet.
+    #[default]
+    NotYet,
+    /// The clipboard has the link.
+    Done,
+    /// The clipboard did not take the link.
+    Refused,
+}
+
+impl LinkCopy {
+    /// What the answer of the clipboard makes of it.
+    pub const fn of(answer: CopyAnswer) -> Self {
+        match answer {
+            CopyAnswer::Accepted => Self::Done,
+            // The link is not copied as a secret (it works once, on this computer), so no mark can be missing.
+            CopyAnswer::AcceptedUnmarked => Self::Done,
+            CopyAnswer::Refused(CopyRefusal::Content | CopyRefusal::System) => Self::Refused,
+            // The person can press the button again.
+            CopyAnswer::NotKnown => Self::NotYet,
+        }
+    }
+
+    /// The words of the button that copies the link: what it does, then what became of it.
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::NotYet => "Copy link",
+            Self::Done => "Link copied",
+            Self::Refused => "Link not copied. Try again",
+        }
     }
 }
 

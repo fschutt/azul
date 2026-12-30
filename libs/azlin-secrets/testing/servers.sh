@@ -56,6 +56,6 @@ start_sqld() {
     SQLD_RW=$(sqld_token "$1" '{"a":"rw"}')
     SQLD_RO=$(sqld_token "$1" '{"a":"ro"}')
     docker run -d -p "127.0.0.1:$2:8080" -e SQLD_AUTH_JWT_KEY="$public" \
-        ghcr.io/tursodatabase/libsql-server:latest > "$1/sqld.id"
+        ghcr.io/tursodatabase/libsql-server:v0.24.32@sha256:dedf5273da945d90f3b85fe367ed8f821349117ac2c488bf43c4a6bf9f2123e0 > "$1/sqld.id"
     wait_for "http://127.0.0.1:$2/health"
 }

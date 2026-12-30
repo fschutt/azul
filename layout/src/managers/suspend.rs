@@ -9,7 +9,7 @@
 //!
 //! A window that lost the focus, or is minimised, is not suspended.
 
-#[cfg(not(target_family = "wasm"))]
+#[cfg(not(any(windows, target_family = "wasm")))]
 use std::time::Instant;
 use std::time::{Duration, SystemTime};
 
@@ -45,18 +45,36 @@ pub const SLEEP_GAP: Duration = Duration::from_secs(2);
 /// parts in a hundred thousand, which is seconds over some days without a look.
 const DRIFT_PART: u32 = 1000;
 
-/// The clock that only runs forward. std has neither clock for wasm, where no system tells of a suspension: every moment is the same there.
-#[cfg(not(target_family = "wasm"))]
+/// The clock that only runs forward and stands still while the machine sleeps. `Instant` does so on macOS, Linux, Android and iOS. On
+/// Windows it runs on in a sleep, so the time the machine was awake since it started is taken there ([`awake`]). std has neither clock for
+/// wasm, where no system tells of a suspension: every moment is the same there.
+#[cfg(not(any(windows, target_family = "wasm")))]
 pub type Steady = Instant;
+#[cfg(windows)]
+pub type Steady = Duration;
 #[cfg(target_family = "wasm")]
 pub type Steady = ();
+
+/// How long the machine has been awake since it started.
+#[cfg(windows)]
+fn awake() -> Duration {
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn QueryUnbiasedInterruptTime(time: *mut u64) -> i32;
+    }
+    let mut ticks = 0_u64;
+    // SAFETY: the call writes one u64 to the address, which is that of a local of this function. It fails only for a null address.
+    unsafe { QueryUnbiasedInterruptTime(&raw mut ticks) };
+    // a tick is 100 ns
+    Duration::from_micros(ticks / 10)
+}
 
 /// One moment on both clocks.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Moment {
     /// The time of day: it runs on while the machine sleeps, and can be set.
     pub wall: SystemTime,
-    /// The clock that only runs forward; it stands still in a sleep (macOS, Linux, Android, iOS).
+    /// The clock that only runs forward; it stands still in a sleep.
     pub steady: Steady,
 }
 
@@ -67,7 +85,10 @@ impl Moment {
     pub fn now() -> Self {
         Self {
             wall: SystemTime::now(),
+            #[cfg(not(windows))]
             steady: Instant::now(),
+            #[cfg(windows)]
+            steady: awake(),
         }
     }
 
@@ -81,9 +102,14 @@ impl Moment {
         }
     }
 
-    #[cfg(not(target_family = "wasm"))]
+    #[cfg(not(any(windows, target_family = "wasm")))]
     fn steady_until(&self, later: &Self) -> Duration {
         later.steady.saturating_duration_since(self.steady)
+    }
+
+    #[cfg(windows)]
+    fn steady_until(&self, later: &Self) -> Duration {
+        later.steady.saturating_sub(self.steady)
     }
 
     #[cfg(target_family = "wasm")]

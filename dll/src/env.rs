@@ -4,6 +4,9 @@
 //! settings `from_lookup` builders. `libs/srcgate/tests/env_gate.rs` enforces that
 //! no other file in `azul-dll` calls `std::env::var` or `var_os`.
 //!
+//! The library that ships answers for the variables in [`dev_switches::OPEN`]. For the other names of ours the answer comes from
+//! `AZ_DEV`, in a build for developers: see [`dev_switches`].
+//!
 //! On Android, [`ProcessEnv::new`] also reads `debug.az.*` system properties once via bionic:
 //! - `debug.az.env`: semicolon-separated `KEY=VALUE` pairs (overrides process env).
 //! - `debug.az.<name>`: mapped to `AZ_<NAME>` (fallback when process env is unset; empty values ignored).
@@ -12,21 +15,66 @@ use std::collections::BTreeMap;
 
 use azul_css::env::EnvSource;
 
+use crate::dev_switches::{self, Build, DevSwitches, Door};
+
 /// Process environment reader (plus Android `debug.az.*` system properties captured at creation).
 ///
 /// Create once via [`ProcessEnv::new`] and pass as `&dyn EnvSource` to `from_lookup` builders.
 #[derive(Debug, Clone)]
 pub struct ProcessEnv {
     properties: AndroidProperties,
+    switches: Switches,
+}
+
+/// Where the names come from that [`dev_switches::door`] closes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Switches {
+    /// From `AZ_DEV`: an app.
+    Dev(DevSwitches),
+    /// From the environment, name by name: a program for developers only, [`ProcessEnv::of_a_tool`].
+    Tool,
 }
 
 impl ProcessEnv {
     /// Creates a process environment reader (reads Android `debug.az.*` properties once on Android).
     #[must_use]
     pub fn new() -> Self {
-        Self {
-            properties: AndroidProperties::read(),
+        Self::with(AndroidProperties::read(), Build::THIS)
+    }
+
+    /// The reader of a tool that developers start by hand, such as the lifter of the web build: each of its variables counts, by its
+    /// own name. An app uses [`ProcessEnv::new`].
+    #[must_use]
+    pub fn of_a_tool() -> Self {
+        Self { properties: AndroidProperties::read(), switches: Switches::Tool }
+    }
+
+    fn with(properties: AndroidProperties, build: Build) -> Self {
+        let mut env = Self { properties, switches: Switches::Dev(DevSwitches::default()) };
+        env.switches = Switches::Dev(DevSwitches::parse(&env.dev(), build));
+        env
+    }
+
+    /// Says on stderr which switches in the environment have no effect ([`dev_switches::without_effect`]). Once, at the start of an app.
+    pub fn tell_without_effect(&self) {
+        for line in dev_switches::without_effect(&self.dev(), |name| self.asked(name).is_some(), Build::THIS) {
+            eprintln!("[azul] {line}");
         }
+    }
+
+    /// The text of `AZ_DEV`, empty when it is not set. Bytes that are no text become `\u{FFFD}`: such a word is no switch, and the
+    /// start of the app names it.
+    fn dev(&self) -> String {
+        self.asked(dev_switches::DEV).map_or_else(String::new, |text| text.to_string_lossy().into_owned())
+    }
+
+    /// The value of `name` in the environment and the properties, whoever may read it.
+    fn asked(&self, name: &str) -> Option<std::ffi::OsString> {
+        self.properties
+            .pair(name)
+            .map(std::ffi::OsString::from)
+            .or_else(|| std::env::var_os(name))
+            .or_else(|| self.properties.named(name).map(std::ffi::OsString::from))
     }
 }
 
@@ -38,19 +86,22 @@ impl Default for ProcessEnv {
 
 impl EnvSource for ProcessEnv {
     fn var(&self, name: &str) -> Option<String> {
-        self.properties
-            .pair(name)
-            .map(str::to_owned)
-            .or_else(|| std::env::var(name).ok())
-            .or_else(|| self.properties.named(name).map(str::to_owned))
+        match (&self.switches, dev_switches::door(name)) {
+            (Switches::Dev(switches), Door::Developers) => switches.value(name).map(str::to_owned),
+            (Switches::Dev(_), Door::Open) | (Switches::Tool, _) => self
+                .properties
+                .pair(name)
+                .map(str::to_owned)
+                .or_else(|| std::env::var(name).ok())
+                .or_else(|| self.properties.named(name).map(str::to_owned)),
+        }
     }
 
     fn var_os(&self, name: &str) -> Option<std::ffi::OsString> {
-        self.properties
-            .pair(name)
-            .map(std::ffi::OsString::from)
-            .or_else(|| std::env::var_os(name))
-            .or_else(|| self.properties.named(name).map(std::ffi::OsString::from))
+        match (&self.switches, dev_switches::door(name)) {
+            (Switches::Dev(switches), Door::Developers) => switches.value(name).map(std::ffi::OsString::from),
+            (Switches::Dev(_), Door::Open) | (Switches::Tool, _) => self.asked(name),
+        }
     }
 }
 

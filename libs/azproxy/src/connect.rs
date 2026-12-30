@@ -10,7 +10,11 @@ use std::path::{Path, PathBuf};
 
 use azdrive_cli::{
     link::{Creds, MAX_CREDENTIALS_BYTES},
-    tools::{exit::Failure, perm, session},
+    tools::{
+        exit::Failure,
+        perm::{self, OpenFile},
+        session,
+    },
 };
 use azlin_sdt::text::hex;
 use zeroize::Zeroizing;
@@ -37,9 +41,9 @@ pub struct Bundle {
 fn raw_credentials(link: &azdrive_cli::link::DriveLink, link_path: &Path) -> Result<Creds, Failure> {
     match &link.credentials_file {
         Some(file) => {
-            let file = Path::new(file);
-            perm::check_private(file, "it holds the credentials")?;
-            let bytes = perm::read_capped(file, MAX_CREDENTIALS_BYTES as u64)?;
+            let file = OpenFile::open(Path::new(file))?;
+            file.check_private("it holds the credentials")?;
+            let bytes = file.read(MAX_CREDENTIALS_BYTES as u64)?;
             serde_json::from_slice(&bytes).map_err(|_| session::link_failure("link-bad:credentials", link_path))
         }
         None => link.credentials.clone().ok_or_else(|| session::link_failure("link-bad:credentials", link_path)),
@@ -52,7 +56,7 @@ fn raw_credentials(link: &azdrive_cli::link::DriveLink, link_path: &Path) -> Res
 ///
 /// The failures of reading the link and its credentials, and (77) credentials that have ended.
 pub fn link_json(link_path: &Path, now: u64) -> Result<Zeroizing<String>, Failure> {
-    let link = session::read_link(link_path)?;
+    let link = session::read_open_link(&OpenFile::open(link_path)?)?;
     session::credentials(&link, link_path, now)?;
     let creds = raw_credentials(&link, link_path)?;
     let mut credentials = serde_json::json!({ "access_key_id": creds.access_key_id, "secret_access_key": creds.secret_access_key });
@@ -90,7 +94,7 @@ pub fn prepare(place_file: &Path, server_drive_file: &Path, now: u64, publisher:
     let (drive_json, drive) = match &place.source {
         Source::Link(path) => {
             let json = link_json(path, now)?;
-            let link = session::read_link(path)?;
+            let link = session::read_open_link(&OpenFile::open(path)?)?;
             let drive = azlin_sdt::proxy::bucket_drive(&link.endpoint, &link.bucket);
             place.source = Source::Link(server_drive_file.to_path_buf());
             (Some(json), Some(drive))

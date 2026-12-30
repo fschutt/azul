@@ -31,8 +31,7 @@ pub static LOG_REQUEST_VARS: [&str; 6] = [
 /// The filter string of the `log` crates, read when `AZ_LOG` is unset ([`crate::rust_log`]).
 const RUST_LOG_VAR: &str = "RUST_LOG";
 
-/// One-shot diagnostic tags silenced via `AZ_SUPPRESS` (or its `AZ_SUPRESS` alias),
-/// case-insensitive.
+/// One-shot diagnostic tags silenced via `AZ_SUPPRESS`, case-insensitive.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct SuppressSet {
     tags: Vec<String>,
@@ -75,7 +74,7 @@ impl SuppressSet {
 /// build that goes through `DomBuilder`.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct DiagSettings {
-    /// `AZ_SUPPRESS` (`AZ_SUPRESS`): the findings that are not said.
+    /// `AZ_SUPPRESS`: the findings that are not said.
     pub suppress: SuppressSet,
     /// `AZ_CASCADE_TRACE` is set: trace the cascade passes.
     pub cascade_trace: bool,
@@ -98,10 +97,7 @@ impl DiagSettings {
     /// What the environment `env` asks for.
     #[must_use]
     pub fn from_lookup(env: &dyn EnvSource) -> Self {
-        let list = env
-            .var("AZ_SUPPRESS")
-            .or_else(|| env.var("AZ_SUPRESS"))
-            .unwrap_or_default();
+        let list = env.var("AZ_SUPPRESS").unwrap_or_default();
         Self {
             suppress: SuppressSet::from_list(&list),
             cascade_trace: env.var("AZ_CASCADE_TRACE").is_some(),
@@ -240,14 +236,13 @@ impl TextAntialiasing {
     /// Parses text anti-aliasing settings from `env`, falling back to defaults for unset values.
     ///
     /// - `AZ_TEXT_AA`: `lcd` | `legacy` | `grayscale` | `none`
-    /// - `AZ_LCD_BLEND=legacy`: legacy alias for `AZ_TEXT_AA=legacy` when `AZ_TEXT_AA` is unset or `lcd`
     /// - `AZ_LCD_CONTRAST`, `AZ_LCD_CHROMA_LIMIT`, `AZ_LCD_COVERAGE_GAMMA`: `0..=255`
-    /// - `AZ_LCD_PRETILE=0` or `AZ_NO_LCD_PRETILE`: disables pre-blended tiles
+    /// - `AZ_LCD_PRETILE=0`: disables pre-blended tiles
     #[must_use]
     pub fn from_lookup(env: &dyn EnvSource) -> Self {
         let default = Self::default();
         let asked = env.var("AZ_TEXT_AA");
-        let mut mode = match asked.as_deref() {
+        let mode = match asked.as_deref() {
             Some(s) if s.eq_ignore_ascii_case("none") || s == "0" => TextAntialiasMode::Aliased,
             Some(s)
                 if s.eq_ignore_ascii_case("grayscale") || s.eq_ignore_ascii_case("greyscale") =>
@@ -258,15 +253,6 @@ impl TextAntialiasing {
             Some(s) if s.eq_ignore_ascii_case("lcd") => TextAntialiasMode::Lcd,
             _ => TextAntialiasMode::PlatformDefault,
         };
-        if matches!(
-            mode,
-            TextAntialiasMode::PlatformDefault | TextAntialiasMode::Lcd
-        ) && env
-            .var("AZ_LCD_BLEND")
-            .is_some_and(|v| v.eq_ignore_ascii_case("legacy"))
-        {
-            mode = TextAntialiasMode::LcdLegacy;
-        }
         let level = |name: &str, default: u8| {
             env.var(name)
                 .and_then(|v| v.parse::<u8>().ok())
@@ -277,8 +263,7 @@ impl TextAntialiasing {
             lcd_contrast: level("AZ_LCD_CONTRAST", default.lcd_contrast),
             lcd_chroma_limit: level("AZ_LCD_CHROMA_LIMIT", default.lcd_chroma_limit),
             lcd_coverage_gamma: level("AZ_LCD_COVERAGE_GAMMA", default.lcd_coverage_gamma),
-            lcd_pretile: env.var("AZ_LCD_PRETILE").is_none_or(|v| v.trim() != "0")
-                && env.var("AZ_NO_LCD_PRETILE").is_none(),
+            lcd_pretile: env.var("AZ_LCD_PRETILE").is_none_or(|v| v.trim() != "0"),
         }
     }
 }

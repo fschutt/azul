@@ -21,6 +21,7 @@ azshare-state-offline = Änderungen lassen sich gerade nicht senden.
 azshare-state-over = Dieses Dokument ist nicht mehr mit Ihnen geteilt. Sie haben eine Kopie.
 azshare-state-not-kept = Dieses Gerät kann die Änderungen nicht speichern.
 azshare-state-not-taken = Ihre letzten Änderungen sind für die anderen noch nicht gespeichert. Sie liegen auf diesem Gerät. Schließen und öffnen Sie das Dokument, um es noch einmal zu versuchen.
+azshare-state-needs-update = Nur lesen. Aktualisieren Sie die App, um das Dokument zu bearbeiten.
 azshare-state-read-only = Nur lesen
 azshare-not-made = Der Link konnte nicht erstellt werden.
 azshare-left-behind = Text, den Sie hier früher geschrieben haben, ließ sich nicht in dieses Dokument einfügen. Er liegt in { $folder }.

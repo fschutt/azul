@@ -56,7 +56,7 @@ fn leaves_file(home: &Home, scope: &str) -> PathBuf {
 }
 
 fn key_file(home: &Home, account: &AccountName) -> PathBuf {
-    acme::acme_dir(home).join(format!("{}.key", account.as_str()))
+    acme::key_in(&acme::acme_dir(home), account.as_str())
 }
 
 /// The names of the files in `folder` that end with `ending`, without it. A folder that is not there has none.
@@ -77,7 +77,7 @@ fn remove(path: &PathBuf) -> Result<(), Failure> {
 
 /// The accounts that this computer has a key of.
 fn accounts(home: &Home) -> Result<Vec<AccountName>, Failure> {
-    Ok(stems(&acme::acme_dir(home), ".key")?.iter().filter_map(|stem| AccountName::parse(stem).ok()).collect())
+    Ok(stems(&acme::acme_dir(home), acme::KEY_ENDING)?.iter().filter_map(|stem| AccountName::parse(stem).ok()).collect())
 }
 
 /// The accounts of `scope` ([`acme::Holder::scope`]) that this computer has a key of.
@@ -126,20 +126,32 @@ pub struct Leaving {
 }
 
 /// Which keys the servers of a network had when one of them was taken out.
+///
+/// Example for [`Shown::Partly`]: another computer changed the account from the key `a` to `b`. `four` was off then and still has `a`. Now `three` is taken out
+/// while `one` and `two` are silent, so `a` is all that is heard, and `three` knows `b`. When all servers show `b` later, that says nothing about `three`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Shown {
-    /// The thumbprints of all of them.
+    /// Every server answered. The thumbprints of all of them.
     Keys(Vec<String>),
+    /// Not every server answered. The thumbprints of the others: the server that went may know a newer key.
+    Partly(Vec<String>),
+    /// It was [`Shown::Partly`], and later every server that stays showed a key. All thumbprints from both times: whatever the server that went knows is one of
+    /// them, or was replaced before.
+    Since(Vec<String>),
     /// None showed a key, and not every one answered.
     NotKnown,
 }
 
 impl Shown {
     const NOT_KNOWN: &'static str = "not-known";
+    const PARTLY: &'static str = "partly:";
+    const SINCE: &'static str = "since:";
 
     fn word(&self) -> String {
         match self {
             Shown::Keys(keys) => keys.join(","),
+            Shown::Partly(keys) => format!("{}{}", Shown::PARTLY, keys.join(",")),
+            Shown::Since(keys) => format!("{}{}", Shown::SINCE, keys.join(",")),
             Shown::NotKnown => Shown::NOT_KNOWN.to_string(),
         }
     }
@@ -148,19 +160,49 @@ impl Shown {
         if word == Shown::NOT_KNOWN {
             return Some(Shown::NotKnown);
         }
-        word.split(',').all(is_thumbprint).then(|| Shown::Keys(word.split(',').map(str::to_string).collect()))
+        let (kind, keys): (fn(Vec<String>) -> Shown, &str) = match (word.strip_prefix(Shown::PARTLY), word.strip_prefix(Shown::SINCE)) {
+            (Some(keys), _) => (Shown::Partly, keys),
+            (None, Some(keys)) => (Shown::Since, keys),
+            (None, None) => (Shown::Keys, word),
+        };
+        keys.split(',').all(is_thumbprint).then(|| kind(keys.split(',').map(str::to_string).collect()))
     }
 
-    /// The removal was typed again, and the servers were asked again.
-    fn join(&mut self, more: &Shown) {
-        match (&mut *self, more) {
-            (_, Shown::NotKnown) => {}
-            (Shown::NotKnown, Shown::Keys(_)) => *self = more.clone(),
-            (Shown::Keys(have), Shown::Keys(more)) => {
-                have.extend(more.iter().cloned());
-                have.sort_unstable();
-                have.dedup();
-            }
+    fn keys(&self) -> &[String] {
+        match self {
+            Shown::Keys(keys) | Shown::Partly(keys) | Shown::Since(keys) => keys,
+            Shown::NotKnown => &[],
+        }
+    }
+
+    /// The keys of `self` and `more`, each once.
+    fn all_keys(&self, more: &[String]) -> Vec<String> {
+        let mut all = [self.keys(), more].concat();
+        all.sort_unstable();
+        all.dedup();
+        all
+    }
+
+    /// The removal was typed again, and the servers were asked again. The last answers say how much is known: the server that goes was in the network until then.
+    fn join(&self, again: &Shown) -> Shown {
+        let keys = self.all_keys(again.keys());
+        match again {
+            Shown::Keys(_) => Shown::Keys(keys),
+            Shown::Since(_) => Shown::Since(keys),
+            Shown::Partly(_) => Shown::Partly(keys),
+            Shown::NotKnown if keys.is_empty() => Shown::NotKnown,
+            Shown::NotKnown => Shown::Partly(keys),
+        }
+    }
+
+    /// What is known when every server that stays shows a key now, and `now` are all of them. `None`: the leaving is settled, because the account was changed since.
+    #[must_use]
+    pub fn compared(&self, now: &[String]) -> Option<Shown> {
+        match self {
+            Shown::Keys(before) | Shown::Since(before) => before.iter().any(|key| now.contains(key)).then(|| self.clone()),
+            Shown::Partly(_) => Some(Shown::Since(self.all_keys(now))),
+            // Only the owner knows whether there is an account at all.
+            Shown::NotKnown => Some(Shown::NotKnown),
         }
     }
 }
@@ -191,7 +233,7 @@ pub fn went_out_elsewhere(home: &Home, scope: &str, network: &str, servers: &[Go
     let Leaving { servers: known, mut elsewhere, .. } = noted_or_none(home, scope);
     for server in servers {
         match elsewhere.iter_mut().find(|(noted, _)| noted == server) {
-            Some((_, before)) => before.join(shown),
+            Some((_, before)) => *before = before.join(shown),
             None => elsewhere.push((server.clone(), shown.clone())),
         }
     }
@@ -239,6 +281,19 @@ pub fn settled(home: &Home, scope: &str, gone: &[Gone]) -> Result<(), Failure> {
         }
         Err(_) => remove(&leaves_file(home, scope)),
     }
+}
+
+/// What is known by now about the keys of the servers in `known`, which are noted already.
+///
+/// # Errors
+///
+/// An IO failure (74); a note that cannot be read (78).
+pub fn known_since(home: &Home, scope: &str, known: &[(Gone, Shown)]) -> Result<(), Failure> {
+    let _lock = home.lock()?;
+    let Some(leaving) = leaving_of(home, scope)? else { return Ok(()) };
+    let now = |(server, before): &(Gone, Shown)| (server.clone(), known.iter().find(|(noted, _)| noted == server).map_or_else(|| before.clone(), |(_, now)| now.clone()));
+    let elsewhere = leaving.elsewhere.iter().map(now).collect();
+    write_leaving(home, &Leaving { elsewhere, ..leaving })
 }
 
 /// The account of another computer that the servers `gone` know is changed, or the owner said so.
@@ -359,7 +414,7 @@ pub fn stays(home: &Home, server: &str) -> Result<(), Failure> {
 /// An IO failure (74).
 pub fn drop_notes(home: &Home, scope: &str) -> Result<(), Failure> {
     let is_of = |name: &str| name.strip_prefix("account-").and_then(|rest| rest.strip_prefix(scope)).is_some_and(|rest| rest.starts_with('-'));
-    for ending in [".key", ".who"] {
+    for ending in [acme::KEY_ENDING, ".who"] {
         for stem in stems(&ended_dir(home), ending)?.iter().filter(|stem| is_of(stem)) {
             remove(&ended_dir(home).join(format!("{stem}{ending}")))?;
         }
@@ -421,14 +476,14 @@ impl Rest {
 ///
 /// An IO failure (74).
 pub fn open(home: &Home) -> Result<Vec<Rest>, Failure> {
-    let old = stems(&ended_dir(home), ".key")?;
+    let old = stems(&ended_dir(home), acme::KEY_ENDING)?;
     let mut names: BTreeSet<String> = old.iter().filter_map(|stem| stem.rsplit_once('.').map(|(name, _)| name.to_string())).collect();
     names.extend(stems(&acme::acme_dir(home).join("waits"), "")?);
     let mut rests = Vec::new();
     for account in names.iter().filter_map(|name| AccountName::parse(name).ok()) {
         let old = old.iter().filter_map(|stem| {
             let (name, thumbprint) = stem.rsplit_once('.')?;
-            (name == account.as_str()).then(|| OldKey { thumbprint: thumbprint.to_string(), file: ended_dir(home).join(format!("{stem}.key")), who: who_knows(home, stem) })
+            (name == account.as_str()).then(|| OldKey { thumbprint: thumbprint.to_string(), file: acme::key_in(&ended_dir(home), stem), who: who_knows(home, stem) })
         });
         let (waits, torn) = waits(home, &account).map_or_else(|failure| (Vec::new(), Some(failure.message)), |waits| (waits, None));
         rests.push(Rest { old: old.collect(), waits, torn, account });
@@ -471,7 +526,7 @@ fn write_waits(home: &Home, account: &AccountName, servers: &[String]) -> Result
 pub(crate) fn keep_old(home: &Home, account: &AccountName, key: &Es256Key) -> Result<(), Failure> {
     perm::make_private_dir(&ended_dir(home))?;
     let stem = format!("{}.{}", account.as_str(), acme::thumbprint(key));
-    perm::write_file(&ended_dir(home).join(format!("{stem}.key")), acme::key_pem(key).as_bytes(), 0o600, true)
+    perm::write_file(&acme::key_in(&ended_dir(home), &stem), acme::key_pem(key).as_bytes(), 0o600, true)
 }
 
 /// An account that got a new key ([`begin`]).

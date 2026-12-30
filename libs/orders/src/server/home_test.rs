@@ -74,9 +74,9 @@ fn one_order_at_a_time() {
     let bed = Bed::new("home-lock", "toy");
     bed.home.make().unwrap();
     let held = bed.home.lock().unwrap();
-    assert_eq!(bed.home.lock_within(Duration::from_millis(150)).err(), Some(Refusal::Busy));
+    assert_eq!(bed.home.lock_within("lock", Duration::from_millis(150)).err(), Some(Refusal::Busy));
     drop(held);
-    assert!(bed.home.lock_within(Duration::ZERO).is_ok());
+    assert!(bed.home.lock_within("lock", Duration::ZERO).is_ok());
 }
 
 #[test]

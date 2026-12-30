@@ -12,6 +12,8 @@ use std::collections::VecDeque;
 use azul_core::audio::{AudioConfig, AudioFrame, OptionAudioFrame};
 use azul_css::{corety::OptionU8Vec, AzString, F32Vec, U8Vec};
 
+use crate::desktop::extra::shared_handle;
+
 #[cfg(all(any(target_os = "macos", target_os = "ios"), feature = "libloading"))]
 use super::opus_apple::{OpusDecoderEngine, OpusEncoderEngine};
 
@@ -132,8 +134,9 @@ pub struct AudioEncoder {
 impl Clone for AudioEncoder {
     fn clone(&self) -> Self {
         AudioEncoder {
-            ptr: self.ptr,
-            run_destructor: false,
+            // SAFETY: this handle owns `ptr`, or it is null.
+            ptr: unsafe { shared_handle::another::<EncoderInner>(self.ptr) },
+            run_destructor: !self.ptr.is_null(),
         }
     }
 }
@@ -161,7 +164,7 @@ impl AudioEncoder {
     pub fn create(config: AudioConfig, bitrate_kbps: u32) -> AudioEncoder {
         match EncoderInner::open(config, bitrate_kbps) {
             Ok(inner) => AudioEncoder {
-                ptr: Box::into_raw(Box::new(inner)) as *mut c_void,
+                ptr: shared_handle::owned(inner),
                 run_destructor: true,
             },
             Err(why) => {
@@ -231,9 +234,8 @@ impl AudioEncoder {
     /// Release the encoder. (Drop does this too.)
     pub fn close(&mut self) {
         if self.run_destructor && !self.ptr.is_null() {
-            unsafe {
-                drop(Box::from_raw(self.ptr as *mut EncoderInner));
-            }
+            // SAFETY: the handle owns `ptr` and forgets it below.
+            drop(unsafe { shared_handle::release::<EncoderInner>(self.ptr) });
         }
         self.ptr = core::ptr::null_mut();
         self.run_destructor = false;
@@ -303,8 +305,9 @@ pub struct AudioDecoder {
 impl Clone for AudioDecoder {
     fn clone(&self) -> Self {
         AudioDecoder {
-            ptr: self.ptr,
-            run_destructor: false,
+            // SAFETY: this handle owns `ptr`, or it is null.
+            ptr: unsafe { shared_handle::another::<DecoderInner>(self.ptr) },
+            run_destructor: !self.ptr.is_null(),
         }
     }
 }
@@ -331,7 +334,7 @@ impl AudioDecoder {
     pub fn create(config: AudioConfig) -> AudioDecoder {
         match DecoderInner::open(config) {
             Ok(inner) => AudioDecoder {
-                ptr: Box::into_raw(Box::new(inner)) as *mut c_void,
+                ptr: shared_handle::owned(inner),
                 run_destructor: true,
             },
             Err(why) => {
@@ -376,9 +379,8 @@ impl AudioDecoder {
     /// Release the decoder. (Drop does this too.)
     pub fn close(&mut self) {
         if self.run_destructor && !self.ptr.is_null() {
-            unsafe {
-                drop(Box::from_raw(self.ptr as *mut DecoderInner));
-            }
+            // SAFETY: the handle owns `ptr` and forgets it below.
+            drop(unsafe { shared_handle::release::<DecoderInner>(self.ptr) });
         }
         self.ptr = core::ptr::null_mut();
         self.run_destructor = false;

@@ -3,12 +3,15 @@
 
 use azul::{
     callbacks::{ButtonOnClickCallbackType, CallbackInfo, ModalOnCloseCallbackType, RefAny, TextInputOnTextInputCallbackType, Update},
+    css::EventFilter,
     dom::Dom,
     str::String as AzString,
     widgets::{Modal, ModalState, OnTextInputReturn, TextInput, TextInputState, TextInputValid},
+    window::WindowEventFilter,
 };
 use azlin_together::{invite::Invite, Maker, Right};
 use azul_appkit::{
+    copying::{trouble, Copying},
     l10n::{label, short_date, t, t_args, Arg},
     pieces::{block, button, column, flex_row, primary, text},
 };
@@ -53,6 +56,8 @@ pub struct Share {
     pub name: String,
     /// The key of the sentence under the buttons.
     pub said: Option<&'static str>,
+    /// A link was copied and the clipboard has not answered yet: "Link copied" is said then.
+    pub copying: Copying<()>,
 }
 
 /// Whose document the window shows.
@@ -116,6 +121,15 @@ extern "C" fn on_close<S: ShareHost>(mut data: RefAny, mut info: CallbackInfo, _
     host.act(&mut info, &app, Act::Close)
 }
 
+/// The clipboard has answered the copy of a link: the sheet says that it is copied, or why it is not.
+extern "C" fn on_copy_answer<S: ShareHost>(mut data: RefAny, mut info: CallbackInfo) -> Update {
+    let Some(mut host) = data.downcast_mut::<S>() else { return Update::DoNothing };
+    let share = host.share();
+    let Some(heard) = share.copying.heard(&mut info) else { return Update::DoNothing };
+    share.said = Some(trouble(heard.answer).unwrap_or("azshare-copied"));
+    Update::RefreshDom
+}
+
 fn act_button<S: ShareHost>(words: &str, id: &str, first: bool, app: &RefAny, act: Act) -> Dom {
     let data = RefAny::new(Click { app: app.clone(), act });
     let call = on_click::<S> as ButtonOnClickCallbackType;
@@ -146,6 +160,7 @@ pub const fn state_key(says: Says) -> Option<&'static str> {
         Says::Over => Some("azshare-state-over"),
         Says::NotKept => Some("azshare-state-not-kept"),
         Says::NotTaken => Some("azshare-state-not-taken"),
+        Says::NeedsUpdate => Some("azshare-state-needs-update"),
         Says::ReadOnly => Some("azshare-state-read-only"),
         Says::Live => None,
     }
@@ -170,7 +185,7 @@ fn copy_words(says: Says, source: &Source) -> Option<String> {
         Says::Opening => None,
         // This device reads nothing of it any more.
         Says::Over => Some(t_args("azshare-text-was-copy", &[name])),
-        Says::Offline | Says::NotKept | Says::NotTaken | Says::ReadOnly | Says::Live => {
+        Says::Offline | Says::NotKept | Says::NotTaken | Says::NeedsUpdate | Says::ReadOnly | Says::Live => {
             Some(t_args("azshare-text-is-copy", &[name, ("percent", Arg::from(u32::from(*percent)))]))
         }
     }
@@ -299,6 +314,7 @@ pub fn sheet<S: ShareHost>(share: &Share, live: Option<&LiveDoc>, whose: Whose, 
         .with_on_close(app.clone(), on_close::<S> as ModalOnCloseCallbackType)
         .dom()
         .with_id(AzString::from(SHEET))
+        .with_callback(EventFilter::Window(WindowEventFilter::CopyAnswered), app.clone(), on_copy_answer::<S>)
 }
 
 /// The invitation in the field, or the sentence that says it is none.

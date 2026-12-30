@@ -547,3 +547,14 @@ fn the_variants_and_the_variant_names_are_told_apart() {
     assert_eq!(classify("variants/zstd/a/b.html", &limits).unwrap(), (Part::Variant(Variant::Zstd), "/a/b.html".to_string()));
     assert_eq!(classify("sdt.toml", &limits).unwrap().0, Part::Meta);
 }
+
+/// The names are read before the signature: a file of 512 MiB that is all names took over 2 GiB of memory.
+#[test]
+fn names_that_no_list_of_digests_can_hold_are_refused_before_they_are_read() {
+    let names: Vec<String> = ["a", "b", "c", "d"].iter().map(|letter| format!("files/{}", letter.repeat(400))).collect();
+    let entries: Vec<Raw> = [raw("sdt.toml", b"t"), raw("sdt.sig", b"s")].into_iter().chain(names.iter().map(|name| raw(name, b"x"))).collect();
+    let bytes = assemble(&entries, b"", b"");
+    let error = open(&bytes, &Limits { meta_bytes: 1000, ..limits() }).unwrap_err();
+    assert!(error.detail.contains("--limit meta-bytes=") && error.detail.contains("lists each of them"), "{error}");
+    assert_eq!(open(&bytes, &limits()).unwrap().entries.len(), 6);
+}

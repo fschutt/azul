@@ -472,6 +472,7 @@ impl PagesBackend for FakePages {
         let from = match source {
             DeploySource::Folder(_) => "folder",
             DeploySource::Project { framework, .. } => framework.id(),
+            DeploySource::Php(_) => "php",
             DeploySource::Sdt(_) => "sdt",
         };
         world.start(format!("deploy {} v{} to {} ({from})", plan.site.host, plan.version, plan.site.network))?;

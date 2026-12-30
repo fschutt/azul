@@ -11,7 +11,7 @@
 //!
 //! [`read`] and [`crate::shared_files::save`] block (an azul `Thread`); [`TaskFiles`] is the app's side.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 use azul_storage::{Drive, DriveError};
 use chrono::{DateTime, Local, NaiveDateTime, Utc};
@@ -286,20 +286,28 @@ impl TaskFiles {
         }
     }
 
-    /// Queues the delete of the task with the file `key`: of every file it has, and of a sync tool's copies that
-    /// hold no more than they do.
-    pub fn delete(&mut self, queue: &mut WriteQueue, key: &str) {
-        let id = id_in(key);
-        let mut files: Vec<String> =
-            self.known.keys().filter(|k| *k != key && id.is_some() && id_in(k) == id).map(str::to_string).collect();
-        files.push(key.to_string());
-        for file in files {
-            for copy in self.known.held_copies(&file) {
-                self.known.delete_at_once(&copy);
-                queue.delete(copy);
+    /// Queues the delete of the tasks with the files `keys`: of every file each of them has, and of a sync tool's copies that
+    /// hold no more than they do. The names of the store are gone through once, however many tasks go.
+    pub fn delete(&mut self, queue: &mut WriteQueue, keys: &[String]) {
+        let ids: HashSet<String> = keys.iter().filter_map(|key| id_in(key)).collect();
+        let mut files_of: HashMap<String, Vec<String>> = HashMap::new();
+        for file in self.known.keys() {
+            if let Some(id) = id_in(file).filter(|id| ids.contains(id)) {
+                files_of.entry(id).or_default().push(file.to_string());
             }
-            self.known.delete_at_once(&file);
-            queue.delete(file);
+        }
+        for key in keys {
+            let mut files = id_in(key).and_then(|id| files_of.remove(&id)).unwrap_or_default();
+            files.retain(|file| file != key);
+            files.push(key.clone());
+            for file in files {
+                for copy in self.known.held_copies(&file) {
+                    self.known.delete_at_once(&copy);
+                    queue.delete(copy);
+                }
+                self.known.delete_at_once(&file);
+                queue.delete(file);
+            }
         }
     }
 

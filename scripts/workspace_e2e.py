@@ -157,8 +157,9 @@ def checked(app, before):
 
 
 def check(app):
+    """The page Updates looks by itself every ten minutes and has no button for it; F5 looks at once."""
     before = app.count("AZWORKSPACE_CHECKED")
-    app.click(selector="#workspace-check")
+    app.key("F5")
     return checked(app, before)
 
 

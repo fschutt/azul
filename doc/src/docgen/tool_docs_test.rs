@@ -1,3 +1,5 @@
+use std::collections::{BTreeMap, BTreeSet};
+
 use super::*;
 use crate::docgen::{apps, product_docs, product_page, tool_pages};
 
@@ -166,6 +168,98 @@ fn every_command_in_the_list_of_the_docs_of_azci_is_a_command_of_its_help() {
         named += 1;
     }
     assert!(named >= 30, "{named} commands are named");
+}
+
+/// What the help of azci says of each command: its name, with `cache ` before the ones of cache_help.rs, and every word and option of
+/// its usage lines, its examples and its list of flags.
+fn azci_help() -> BTreeMap<String, BTreeSet<String>> {
+    let words = |text: &str| -> BTreeSet<String> { text.split(|c: char| !(c.is_ascii_alphanumeric() || c == '-' || c == '_')).filter(|w| !w.is_empty()).map(str::to_string).collect() };
+    let mut out = BTreeMap::new();
+    for (file, before, flag_is) in [("help_text.rs", "", ": Flag = (\""), ("cache_help.rs", "cache ", ": Flag = flag(\"")] {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../libs/azci/src").join(file);
+        let text = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+        // `const JSON: Flag = ("--json", ...)`: a command names the flag by the constant
+        let shared: Vec<(&str, &str)> = text
+            .lines()
+            .filter_map(|line| line.strip_prefix("const ")?.split_once(flag_is))
+            .filter_map(|(name, rest)| Some((name, rest.split('"').next()?)))
+            .collect();
+        for block in text.split("{\n        name: \"").skip(1) {
+            let name = block.split('"').next().unwrap();
+            let mut said = words(block);
+            let named: Vec<String> = shared.iter().filter(|(constant, _)| said.contains(*constant)).map(|(_, flag)| (*flag).to_string()).collect();
+            said.extend(named);
+            out.insert(format!("{before}{name}"), said);
+        }
+    }
+    out
+}
+
+/// The command lines of azci in a page: the lines of its code blocks, with or without a prompt, and what stands between backticks.
+fn azci_lines(text: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut is_code = false;
+    for line in text.lines() {
+        if line.starts_with("```") {
+            is_code = !is_code;
+        } else if is_code {
+            let line = line.trim();
+            out.extend(Some(line.strip_prefix("$ ").unwrap_or(line)).filter(|l| l.starts_with("azci ")).map(str::to_string));
+        } else {
+            out.extend(line.split('`').skip(1).step_by(2).filter(|l| l.starts_with("azci ")).map(str::to_string));
+        }
+    }
+    out
+}
+
+/// What azci does not know in a command line. `None`: its help has the command, its second word and every option.
+fn unknown_to_azci(help: &BTreeMap<String, BTreeSet<String>>, line: &str) -> Option<String> {
+    // what follows ` -- ` is the command of the job, and what follows ` # ` is a comment
+    let own = line.split(" -- ").next().unwrap_or(line).split(" #").next().unwrap_or(line);
+    let words: Vec<&str> = own.split_whitespace().skip(1).collect();
+    // a word of azci has no digit; the code of a job has some (`h86-vbn3-664`)
+    let is_word = |w: &str| w.starts_with(|c: char| c.is_ascii_lowercase()) && w.chars().all(|c| c.is_ascii_lowercase() || c == '-');
+    let first = words.first().filter(|w| is_word(w))?;
+    let second = words.get(1).filter(|w| is_word(w));
+    let both = second.map(|second| format!("{first} {second}"));
+    let (said, is_whole) = match both.as_ref().and_then(|both| help.get(both)) {
+        Some(said) => (said, true),
+        None => match help.get(*first) {
+            Some(said) => (said, false),
+            None if *first == "cache" && second.is_none() => return None,
+            None => return Some(format!("no command {}", both.as_deref().filter(|_| *first == "cache").unwrap_or(first))),
+        },
+    };
+    if let Some(second) = second.filter(|second| !is_whole && !said.contains(**second)) {
+        return Some(format!("no word {second} after {first}"));
+    }
+    words.iter().flat_map(|w| w.split(['[', ']', '|', ','])).filter(|w| w.starts_with('-') && w.len() > 1).find(|w| !said.contains(*w)).map(|flag| format!("no option {flag}"))
+}
+
+/// Somebody copies a line of the site into a terminal: azci has to know it. `azci accept NAME` stood on a page and wants a code too.
+#[test]
+fn azci_knows_every_command_line_that_the_site_shows() {
+    let help = azci_help();
+    assert!(help.len() >= 70, "{} commands were read from the help", help.len());
+    let doc = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let read = |file: &str| std::fs::read_to_string(doc.join(file)).unwrap_or_else(|e| panic!("{file}: {e}"));
+    let mut lines = azci_lines(&family_md(CI_MD, "ci"));
+    lines.extend(azci_lines(&read("docs_pages/workspace/ci-runners.md")));
+    // the steps of the pages /ci and of the install page: one string for each line of a terminal
+    for file in ["product_pages.toml", "tool_pages.toml"] {
+        let text = read(file);
+        let typed = text.lines().map(|l| l.trim().trim_end_matches(',').trim_matches('"')).map(|l| l.strip_prefix("$ ").unwrap_or(l));
+        lines.extend(typed.filter(|l| l.starts_with("azci ")).map(str::to_string));
+    }
+    let wrong: Vec<String> = lines.iter().filter_map(|line| unknown_to_azci(&help, line).map(|why| format!("`{line}`: {why}"))).collect();
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    assert!(lines.len() >= 300, "{} lines were found", lines.len());
+
+    // the check finds what it is for
+    for line in ["azci requests", "azci node hello", "azci run --fast ci:push", "azci cache wash"] {
+        assert!(unknown_to_azci(&help, line).is_some(), "{line}");
+    }
+    assert_eq!(unknown_to_azci(&help, "azci run --node box -- 'cargo test --fast'"), None);
 }
 
 // ---- the links, the menus, the sitemap and the search ---------------------------------------------------

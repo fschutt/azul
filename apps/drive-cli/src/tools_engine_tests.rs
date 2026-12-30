@@ -6,6 +6,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
+use azlin_run_program::End;
 use zeroize::Zeroizing;
 
 use crate::{
@@ -13,7 +14,7 @@ use crate::{
     tools::{
         backup_report::{self, Kind},
         engines::{self, DbOptions, How, Method},
-        proc::{ChildReader, ExitInfo, ProcSpec, Runner, SystemRunner},
+        proc::{ChildReader, ExitInfo, ProcSpec, Runner, SystemRunner, CAPTURE_MAX},
         status::{self, RunRecord},
     },
     tools_harness::{FakeRunner, Program},
@@ -390,7 +391,7 @@ fn a_real_child_streams_its_output_and_a_failure_comes_at_the_end() {
     assert_eq!(bytes, b"partial", "what was printed is delivered, the end carries the verdict");
     assert!(error.to_string().contains("tool ended with status 3: boom: it broke"), "{error}");
     let exit: &ExitInfo = reader.failure().unwrap();
-    assert_eq!(exit.code, Some(3));
+    assert_eq!(exit.end, End::Code(3));
     assert!(exit.stderr_tail.contains("boom"));
 }
 
@@ -407,8 +408,7 @@ fn a_real_child_gets_its_variables_and_closed_input_and_a_missing_program_is_not
     let error = runner.start(&ProcSpec::new("/nonexistent/azdrive-tool", &[])).err().unwrap();
     assert_eq!(error.kind(), std::io::ErrorKind::NotFound);
     let signal = runner.capture(&ProcSpec::new("/bin/sh", &["-c", "kill -9 $$"])).unwrap();
-    assert_eq!(signal.exit.code, None);
-    assert_eq!(signal.exit.describe(), "a signal");
+    assert_eq!(signal.exit.how(), "ended with a signal");
 
     assert_eq!(runner.find("sh"), Some(PathBuf::from("/bin/sh")));
     assert_eq!(runner.find("azdrive-no-such-tool"), None);
@@ -427,15 +427,34 @@ fn a_child_that_is_not_read_to_the_end_is_stopped_when_its_reader_is_dropped() {
     drop(reader);
 }
 
+/// A hook that starts a service again: the service holds the output open for as long as it runs, and the backup goes on without its end.
+#[cfg(unix)]
+#[test]
+fn a_command_that_leaves_a_service_running_is_not_waited_for() {
+    let began = std::time::Instant::now();
+    let captured = sh().work(&ProcSpec::new("/bin/sh", &["-c", "sleep 40 & echo started"])).unwrap();
+    assert!(captured.exit.success());
+    assert_eq!(captured.stdout, b"started\n");
+    assert!(began.elapsed() < std::time::Duration::from_secs(20), "{:?}", began.elapsed());
+}
+
+#[cfg(unix)]
+#[test]
+fn only_the_beginning_of_a_long_output_is_kept() {
+    let captured = sh().capture(&ProcSpec::new("/bin/sh", &["-c", "head -c 300000 /dev/zero"])).unwrap();
+    assert!(captured.cut);
+    assert_eq!(captured.stdout.len(), CAPTURE_MAX);
+}
+
 #[test]
 fn the_stderr_of_a_failure_is_kept_short_and_clean() {
     let exit = ExitInfo {
-        code: Some(1),
+        end: End::Code(1),
         stderr_tail: "a\tb".to_string(),
     };
     assert_eq!(ChildReader::failure_message("pg_dump", &exit), "pg_dump ended with status 1: a\tb");
     let none = ExitInfo {
-        code: None,
+        end: End::Signal(9),
         stderr_tail: "  \n".to_string(),
     };
     assert_eq!(ChildReader::failure_message("pg_dump", &none), "pg_dump ended with a signal");

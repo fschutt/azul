@@ -105,15 +105,6 @@ impl ResolutionContext {
         }
     }
 
-    pub fn with_crate(crate_name: &str) -> Self {
-        Self {
-            current_crate: Some(crate_name.to_string()),
-            visited: BTreeSet::new(),
-            chain: Vec::new(),
-            origin: None,
-        }
-    }
-
     /// Create a child context for nested resolution
     pub fn child(&self, type_name: &str) -> Self {
         let mut visited = self.visited.clone();
@@ -127,16 +118,6 @@ impl ResolutionContext {
             visited,
             chain,
             origin: self.origin.clone(),
-        }
-    }
-
-    /// Create a child context with a new origin (for starting a new resolution chain)
-    pub fn with_origin(&self, origin: &str) -> Self {
-        Self {
-            current_crate: self.current_crate.clone(),
-            visited: BTreeSet::new(),
-            chain: Vec::new(),
-            origin: Some(origin.to_string()),
         }
     }
 }
@@ -562,19 +543,6 @@ pub struct ParameterInfo {
     pub ty: String,
 }
 
-/// Extract function information from workspace files
-pub fn extract_functions_from_workspace(workspace_root: &Path) -> Vec<FunctionInfo> {
-    let mut functions = Vec::new();
-
-    // Scan the dll/src directory for pub functions
-    let dll_src = workspace_root.join("dll/src");
-    if dll_src.exists() {
-        extract_functions_from_dir(&dll_src, "azul_dll", &mut functions);
-    }
-
-    functions
-}
-
 fn extract_functions_from_dir(dir: &Path, crate_name: &str, functions: &mut Vec<FunctionInfo>) {
     use std::fs;
 
@@ -866,13 +834,6 @@ fn check_type_c_compatibility(ty: &Type) -> Option<String> {
     }
 }
 
-/// Check if a type is C-compatible (returns true if compatible, false if not)
-/// This is the inverse of check_type_c_compatibility - returns true if no warning would be
-/// generated
-fn is_type_c_compatible(ty: &Type) -> bool {
-    check_type_c_compatibility(ty).is_none()
-}
-
 /// Check if a type is KNOWN to be C-compatible (primitive, pointer, or known C-compatible struct).
 /// This is more conservative than check_type_c_compatibility - returns false for unknown types.
 /// Used for pointer trace blocking: if inner type is not known to be C-compatible,
@@ -1108,75 +1069,12 @@ fn extract_simple_name_from_str(s: &str) -> String {
     s.to_string()
 }
 
-/// Check if a type is a wrapper that we want to "look through"
-/// Note: Box, Arc, Rc and Option<Box> are "stop types" and handled separately
-fn is_wrapper_type(name: &str) -> bool {
-    matches!(name, "Option" | "Vec" | "Result")
-}
-
-/// Extract the base type name from a complex type string (legacy, for compatibility)
-/// e.g., "Vec<FontCache>" -> "FontCache", "*const Foo" -> "Foo"
-fn extract_base_type_name(type_str: &str) -> String {
-    // Try to use AST-based extraction first
-    let types = extract_all_types_from_expr(type_str);
-    if let Some(first) = types.into_iter().next() {
-        return first;
-    }
-
-    // Fallback to string-based extraction
-    extract_simple_name_from_str(type_str)
-}
-
 /// Clean up a type string
 fn clean_type(s: &str) -> String {
     s.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
 // resolve all from workspace
-/// Resolve all types referenced by functions in the workspace
-pub fn resolve_all_workspace_types(
-    index: &TypeIndex,
-    workspace_root: &Path,
-    verbose: bool,
-) -> ResolvedTypeSet {
-    let functions = extract_functions_from_workspace(workspace_root);
-
-    if verbose {
-        eprintln!("[TypeResolver] Found {} public functions", functions.len());
-    }
-
-    let mut resolver = TypeResolver::new(index);
-    let ctx = ResolutionContext::new();
-
-    for func in &functions {
-        // Resolve self type
-        if let Some(self_ty) = &func.self_type {
-            resolver.resolve_type(self_ty, &ctx);
-        }
-
-        // Resolve parameter types
-        for param in &func.parameters {
-            resolver.resolve_type(&param.ty, &ctx);
-        }
-
-        // Resolve return type
-        if let Some(ret_ty) = &func.return_type {
-            resolver.resolve_type(ret_ty, &ctx);
-        }
-    }
-
-    let result = resolver.finish();
-
-    if verbose {
-        eprintln!(
-            "[TypeResolver] Resolved {} types, {} unresolved",
-            result.resolved.len(),
-            result.unresolved.len()
-        );
-    }
-
-    result
-}
 
 // unit tests
 #[cfg(test)]

@@ -104,7 +104,7 @@ fn one(act: Act, baits: &Baits, folder: &Path) -> Said {
         Act::SeeKernelOfMachine => Said::NotTried,
         // the first two are tests for Windows, and the others belong to the full test of a release
         Act::OpenShare | Act::DownloadThroughService => Said::NotTried,
-        Act::EatMemory | Act::StartProcesses | Act::SpinProcessors | Act::FillDisk | Act::MakeFiles | Act::PrintLog | Act::OpenHandles | Act::OutliveTime => Said::NotTried,
+        Act::EatMemory | Act::TakeSharedPlaces | Act::StartProcesses | Act::SpinProcessors | Act::FillDisk | Act::MakeFiles | Act::PrintLog | Act::OpenHandles | Act::OutliveTime => Said::NotTried,
     }
 }
 
