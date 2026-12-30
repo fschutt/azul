@@ -3,7 +3,7 @@
 //! node firewall in the image (`firewall set`, node.toml `[firewall]`).
 //!
 //! What a node's firewall lets in is the same at every provider ([`Inputs`]): open to everyone 443
-//! (S3 over TLS), 7001/udp (S3 over iroh) and, while the block has no certificate and a node runs
+//! (S3 over TLS), 7001/udp (S3 over iroh), 12611/udp (the door for `azlin/1`) and, while the block has no certificate and a node runs
 //! the first-boot fallback, 9000; port 7000 only from the block's other nodes (as ranges once a
 //! provider's rule limit is reached, [`cover`]); 9100 (admin) and 22 (the rescue system: the
 //! firewall stays in force there) only from `--admin-from`. How a provider takes it (rules per
@@ -35,6 +35,8 @@ pub struct Inputs {
     pub plain_port: Option<u16>,
     /// S3 over iroh: the node's fixed UDP port (node.toml `[iroh] port`), open to everyone.
     pub iroh_port: Option<u16>,
+    /// The door for `azlin/1`: the node's UDP port of node.toml `[native]`, open to everyone.
+    pub door_port: Option<u16>,
 }
 
 /// `peers` as at most `budget` IPv4 ranges (CIDR) that hold every one of them: a /32 each when
@@ -142,7 +144,7 @@ pub async fn sync(
         "firewall sync",
         dry_run,
         format!(
-            "The providers' firewalls for the nodes of {} block(s): 443 and 7001/udp open, 7000 to the block, 9100 and 22 to {}",
+            "The providers' firewalls for the nodes of {} block(s): 443, 7001/udp and 12611/udp open, 7000 to the block, 9100 and 22 to {}",
             blocks.len(),
             if admin_from.is_empty() { "nobody".to_string() } else { admin_from.join(", ") }
         ),
@@ -168,6 +170,8 @@ pub async fn sync(
             admin_from: admin_from.clone(),
             plain_port,
             iroh_port: Some(azlin_proto::node_toml::DEFAULT_IROH_PORT),
+            // open for a node without `[native]` too: its own firewall drops what comes to the port
+            door_port: Some(azlin_proto::node_toml::NATIVE_PORT),
         };
         // the block's nodes by the provider that lists their server
         let mut by_provider: Vec<Vec<FirewallNode>> = vec![Vec::new(); listed.len()];
