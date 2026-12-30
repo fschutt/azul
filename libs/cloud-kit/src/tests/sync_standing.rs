@@ -18,7 +18,7 @@ use crate::{
     store::{Conditional, RemoteObject, RemoteStore},
     sync::{
         evict_file,
-        local::hash_bytes,
+        local::{hash_bytes, BaseEntry, LocalIndex},
         problems::{Code, Problem, Severity},
         remote::{index_key, RemoteIndex},
         session::{AutoDownload, SyncSession, SyncStates, INDEX_FILE},
@@ -293,6 +293,38 @@ fn a_backup_says_that_a_line_for_a_repository_has_no_effect() {
     a.write(".azcloudignore", b"*.bak\n");
     a.pass();
     assert_eq!(a.pass().0.behind(), None, "the person took the line out");
+}
+
+/// The `.git` of a project came to the drive through a line of another member, before such a line lost its effect. The file here goes on, the one on the
+/// drive stays as it was, and nobody heard of it.
+#[test]
+fn a_repository_that_is_on_the_drive_and_syncs_no_longer_is_told() {
+    let store = Arc::new(S3Bucket::new());
+    let (a, b) = (paired("standing-line", &store, |_| {}), paired("standing-had", &store, |_| {}));
+    a.write(".azcloudignore", b"!.git\n");
+    a.pass();
+    b.pass();
+    b.write("shop/.git/config", b"[core]");
+    let index_path = b.state.path().join(INDEX_FILE);
+    let load = || LocalIndex::load(&index_path).unwrap().expect("a base");
+    // No pass sends such a file any more, so what an earlier version knew of it is written by hand.
+    let st = azul_storage::beneath::stat_path(&b.folder.path().join("shop/.git/config")).unwrap();
+    let any = load().files[".azcloudignore"].clone();
+    let synced = BaseEntry { size: st.size, mtime_ns: st.mtime_ns, ctime_ns: st.ctime_ns, ino: st.ino, dev: st.dev, ..any };
+    let pass = || {
+        let mut index = load();
+        index.files.insert(String::from("shop/.git/config"), synced.clone());
+        index.save(&index_path).unwrap();
+        let (states, _) = b.pass();
+        let of_the_file = |p: &Problem| p.code == Code::IgnoreChange && p.key == ".azcloudignore";
+        (states, b.session.problems().problems.into_iter().find(of_the_file).expect("a row for the ignore file"))
+    };
+    let (states, row) = pass();
+    assert!(row.detail.contains("1 files that came to the drive") && row.detail.contains("shop/.git/config"), "{}", row.detail);
+    assert_eq!((row.severity, states.behind()), (Severity::Warning, None), "the drive has it as it is here");
+    b.write("shop/.git/config", b"[core]\n\tbare = false\n");
+    let (states, row) = pass();
+    assert_eq!((row.severity, behind(&states).why), (Severity::Error, Why::Ignored), "edited since: {}", row.detail);
 }
 
 /// A member wrote a line into the ignore file of a shared drive. The new files of everybody else stayed on their computers, and they took them for sent.
