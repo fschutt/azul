@@ -1,5 +1,7 @@
 //! The lists are real ones, signed with real keys. Only the servers are missing: what they would take is put into the lists here.
 
+use std::collections::BTreeSet;
+
 use azlin_client::{
     enroll::{Inside, NewAccount, OwnDevice},
     signed_in::{MemberList, NewSpace, TeamLog},
@@ -77,14 +79,8 @@ impl Anna {
 
     /// A change of the team, signed by the laptop.
     fn team_changes(&mut self, make: impl Fn(&Inside<'_>) -> TeamChange) {
-        let log = self.team.at(self.now);
-        let change = make(&Inside {
-            log: &log,
-            me: self.new.first_device(),
-            person: self.new.person(),
-            stored: &Default::default(),
-            now: self.now,
-        });
+        let (me, person, stored) = (self.new.first_device(), self.new.person(), BTreeSet::new());
+        let change = make(&Inside::of(&self.team, me, person, &stored, self.now).unwrap());
         team_takes(&mut self.team, &change, self.now);
     }
 
