@@ -501,7 +501,8 @@ against the loss of another server only after the repair.
   k + 1; they move home when the datacenter returns. Existing data reads at k: no margin, so every affected group
   pages after an hour.
 - **For an outage expected to last days** the plan has `azctl map set datacenters.<dc>.state out`. **There is no command
-  for it yet.** It will rebuild the data in the remaining datacenters under the relaxed rule, moving about three quarters of the stored bytes across the link
+  for it yet: while the only server of a datacenter is away, nothing is rebuilt, however long it takes.** So bring that
+  server back, with its disks, and do not switch off another one meanwhile. The command will rebuild the data in the remaining datacenters under the relaxed rule, moving about three quarters of the stored bytes across the link
   between them, and the same command with `in` takes the datacenter back.
 - **A datacenter lost for good** needs a fourth to restore the 2-per-datacenter rule; until then the relaxed rule
   holds.
