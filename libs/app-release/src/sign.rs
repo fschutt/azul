@@ -37,7 +37,7 @@ pub struct Plan {
     /// For every app of the release but the ones whose hole it closes: those get it at once.
     pub rollout: Rollout,
     /// The lowest version without a known hole, for each app by its key; the key `*` is for every app of the release. An app that is not named keeps the
-    /// value of the list before. The version of the release itself: this release closes a hole.
+    /// value of the list before. The version of the release itself: this release closes a hole. `NotYet`: it has one, and there is no fix.
     pub safe_from: BTreeMap<String, SafeFrom>,
     /// What is new, for each app by its key: the language and the sentence. The key `*` is for every app.
     pub notes: BTreeMap<String, Vec<(String, String)>>,
@@ -217,24 +217,27 @@ fn name_holes(
         );
     }
     for release in releases {
-        let was = before.map_or(&SafeFrom::NoHoleKnown, |b| b.safe_from(&release.app));
+        let online = before.and_then(|b| b.newest(&release.app));
+        let (was, offered) = online.map_or((&SafeFrom::NoHoleKnown, "none"), |r| {
+            (&r.safe_from, r.version.as_str())
+        });
         let named = plan
             .safe_from
             .get(&release.app)
             .or_else(|| plan.safe_from.get("*"));
         let safe_from = named.unwrap_or(was).clone();
-        if safe_from.is_below(was) {
+        if safe_from.forgets(was, offered) {
             return refuse(
                 Why::Older,
                 format!(
-                    "{} is safe from {} on in the list before, this one says {}: a known hole is never forgotten",
+                    "{} {offered} has safe-from {} in the list before, this one says {}: a known hole is never forgotten",
                     release.app,
                     was.text(),
                     safe_from.text()
                 ),
             );
         }
-        if safe_from.has_hole(&release.version) {
+        if safe_from.is_above(&release.version) {
             return refuse(
                 Why::Unreadable,
                 format!(
@@ -256,7 +259,7 @@ fn name_holes(
 /// Whether `release` is the first version of its app without the hole.
 fn closes_hole(release: &AppRelease) -> bool {
     match &release.safe_from {
-        SafeFrom::NoHoleKnown => false,
+        SafeFrom::NoHoleKnown | SafeFrom::NotYet => false,
         SafeFrom::Version(safe) => {
             version::compare(safe, &release.version) == std::cmp::Ordering::Equal
         }
@@ -329,13 +332,19 @@ pub fn preview(list: &List, before: Option<&List>) -> String {
             r.version,
             files.join(", ")
         ));
-        if closes_hole(r) {
-            out.push_str(&format!(
-                "  {:<20} closes a hole: every version below {} is told that it has one\n",
-                "", r.version
-            ));
-        } else if let SafeFrom::Version(safe) = &r.safe_from {
-            out.push_str(&format!("  {:<20} safe from {safe} on\n", ""));
+        let hole = match &r.safe_from {
+            SafeFrom::NoHoleKnown => None,
+            SafeFrom::Version(_) if closes_hole(r) => Some(format!(
+                "closes a hole: every version below {} is told that it has one",
+                r.version
+            )),
+            SafeFrom::Version(safe) => Some(format!("safe from {safe} on")),
+            SafeFrom::NotYet => {
+                Some("has a known hole and no fix: every version is told so".to_string())
+            }
+        };
+        if let Some(hole) = hole {
+            out.push_str(&format!("  {:<20} {hole}\n", ""));
         }
         if kept {
             let hashes: Vec<String> = r

@@ -22,9 +22,9 @@
 //! One text for all apps: one signature, one request, and nobody can put the versions of two days together. An app may stand in it
 //! with several versions: while 0.3.1 is on its way to everyone, a computer that does not get it yet still gets 0.3.0.
 //!
-//! `safe-from 0.2.4`: every version of the app below 0.2.4 has a security hole that is known. `safe-from none`: none is known. The line is in every
-//! release, from the first list on. So an app that was away for some versions still knows that its update closes a hole: with 0.2.3 installed, 0.3.0 is
-//! urgent, although the hole was closed in 0.2.4 and 0.3.0 closes none itself.
+//! `safe-from 0.2.4`: every version of the app below 0.2.4 has a security hole that is known. `safe-from none`: none is known. `safe-from not-yet`:
+//! every version has one, and there is no fix. The line is in every release, from the first list on. So an app that was away for some versions still
+//! knows that its update closes a hole: with 0.2.3 installed, 0.3.0 is urgent, although the hole was closed in 0.2.4 and 0.3.0 closes none itself.
 //!
 //! The last word of a `file` line is the program inside the package, and may hold spaces.
 
@@ -421,15 +421,15 @@ impl List {
             // A newer version of an app does not forget a hole that an older one names.
             let forgets = |r: &AppRelease| {
                 if version::newer(&r.version, &release.version) {
-                    r.safe_from.is_below(&release.safe_from)
+                    r.safe_from.forgets(&release.safe_from, &release.version)
                 } else {
-                    release.safe_from.is_below(&r.safe_from)
+                    release.safe_from.forgets(&r.safe_from, &r.version)
                 }
             };
             if list.of(&release.app).any(forgets) {
                 return refuse(
                     Why::Unreadable,
-                    format!("the list has two versions of {}, and the newer one has the lower safe-from", release.app),
+                    format!("the list has two versions of {}, and the newer one forgets a hole of the older one", release.app),
                 );
             }
             list.releases.push(release);

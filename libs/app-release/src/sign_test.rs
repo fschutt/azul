@@ -328,6 +328,35 @@ fn a_closed_hole_goes_to_everyone_at_once_and_stays_in_the_lists_after() {
         "{all:?}"
     );
 
+    // 0.3.3 has a hole that nobody can close yet. The list after it remembers that, until a newer version is the fix.
+    let open = made(
+        "0.3.3",
+        4,
+        Rollout::Everyone,
+        &[("azwriter", "not-yet")],
+        Some(&all),
+    )
+    .unwrap();
+    assert!(preview(&open, Some(&all)).contains("no fix"));
+    let still = made("0.3.4", 5, slow(5), &[], Some(&open)).unwrap();
+    assert_eq!(still.safe_from("azwriter"), &SafeFrom::NotYet);
+    assert_eq!(
+        still.newest("azwriter").unwrap().rollout,
+        slow(5),
+        "it closes nothing"
+    );
+    let same = made("0.3.3", 5, slow(5), &[("azwriter", "0.3.3")], Some(&open));
+    assert_eq!(
+        same.unwrap_err().why,
+        Why::Older,
+        "0.3.3 cannot be its own fix"
+    );
+    let closed = made("0.3.5", 6, slow(6), &[("azwriter", "0.3.5")], Some(&still)).unwrap();
+    assert_eq!(
+        closed.newest("azwriter").unwrap().rollout,
+        Rollout::Everyone
+    );
+
     let refused =
         |safe: &[(&str, &str)]| made("0.3.2", 2, slow(2), safe, Some(&fix)).unwrap_err().why;
     assert_eq!(

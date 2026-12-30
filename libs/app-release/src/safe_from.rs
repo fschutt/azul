@@ -3,10 +3,11 @@
 //! ```text
 //! safe-from 0.2.4      every version below 0.2.4 has one
 //! safe-from none       none is known
+//! safe-from not-yet    every version has one, also the one on offer, and there is no fix
 //! ```
 //!
-//! The line stands beside every version on offer, and it never goes down from one list to the next. The versions are ordered by
-//! [`crate::version`]: 8.4.10 is above 8.4.9, and `1.2.0-p1` is below `1.2.0`.
+//! The line stands beside every version on offer, and no list forgets a hole that the one before it named. The versions are ordered by
+//! [`crate::version`]: 8.4.10 is above 8.4.9, and `1.2.0-rc.1` is below `1.2.0`. An ending such as `-p101` is refused.
 
 use crate::{
     refusal::{refuse, Refusal, Why},
@@ -20,14 +21,17 @@ pub enum SafeFrom {
     NoHoleKnown,
     /// Every version below this one.
     Version(String),
+    /// All of them: nobody has a fix.
+    NotYet,
 }
 
 impl SafeFrom {
-    /// Reads `none` or a version.
+    /// Reads `none`, `not-yet` or a version.
     #[must_use]
     pub fn parse(value: &str) -> Option<SafeFrom> {
         match value {
             "none" => Some(SafeFrom::NoHoleKnown),
+            "not-yet" => Some(SafeFrom::NotYet),
             version if version::is_version(version) => Some(SafeFrom::Version(version.to_string())),
             _ => None,
         }
@@ -37,14 +41,21 @@ impl SafeFrom {
     ///
     /// # Errors
     ///
-    /// [`Why::Unreadable`]: neither `none` nor a version, or one above `offered`. Nobody could get a version without the hole then.
+    /// [`Why::Unreadable`]: none of the three values, or `offered` is no version, or the value is a version above `offered`. Nobody could
+    /// get that one: the line has to say `not-yet` then.
     pub fn read(value: &str, offered: &str) -> Result<SafeFrom, Refusal> {
+        if !version::is_version(offered) {
+            return refuse(
+                Why::Unreadable,
+                "a safe-from beside something that is no version",
+            );
+        }
         match SafeFrom::parse(value) {
             None => refuse(
                 Why::Unreadable,
-                "a safe-from that is no version and not none",
+                "a safe-from that is no version, not none and not not-yet",
             ),
-            Some(safe) if safe.has_hole(offered) => {
+            Some(safe) if safe.is_above(offered) => {
                 refuse(Why::Unreadable, "a safe-from above the version on offer")
             }
             Some(safe) => Ok(safe),
@@ -57,25 +68,42 @@ impl SafeFrom {
         match self {
             SafeFrom::NoHoleKnown => "none",
             SafeFrom::Version(version) => version,
+            SafeFrom::NotYet => "not-yet",
         }
     }
 
-    /// Whether `version` has a known hole. An update of such a version is a security fix.
+    /// Whether `version` has a known hole. An update from a version that has one to a version that has none is a security fix.
+    /// A text that is no version has one: nobody can say that it is above the hole.
     #[must_use]
     pub fn has_hole(&self, version: &str) -> bool {
         match self {
             SafeFrom::NoHoleKnown => false,
-            SafeFrom::Version(safe) => version::newer(safe, version),
+            SafeFrom::Version(safe) => {
+                !version::is_version(version) || version::newer(safe, version)
+            }
+            SafeFrom::NotYet => true,
         }
     }
 
-    /// Whether this names fewer versions than `before`: a hole that was known would be forgotten.
+    /// Whether this names a safe version that is newer than `offered`.
     #[must_use]
-    pub fn is_below(&self, before: &SafeFrom) -> bool {
+    pub fn is_above(&self, offered: &str) -> bool {
+        match self {
+            SafeFrom::Version(safe) => version::newer(safe, offered),
+            SafeFrom::NoHoleKnown | SafeFrom::NotYet => false,
+        }
+    }
+
+    /// Whether this forgets a hole that `before` named, the value beside the older version `offered`.
+    ///
+    /// After `not-yet` beside 0.2.5 only a version above 0.2.5 can be the fix: `safe-from 0.2.5` would call the version safe that has the hole.
+    #[must_use]
+    pub fn forgets(&self, before: &SafeFrom, offered: &str) -> bool {
         match (self, before) {
-            (_, SafeFrom::NoHoleKnown) => false,
-            (SafeFrom::NoHoleKnown, SafeFrom::Version(_)) => true,
+            (_, SafeFrom::NoHoleKnown) | (SafeFrom::NotYet, _) => false,
+            (SafeFrom::NoHoleKnown, SafeFrom::Version(_) | SafeFrom::NotYet) => true,
             (SafeFrom::Version(now), SafeFrom::Version(before)) => version::newer(before, now),
+            (SafeFrom::Version(now), SafeFrom::NotYet) => !version::newer(now, offered),
         }
     }
 }
