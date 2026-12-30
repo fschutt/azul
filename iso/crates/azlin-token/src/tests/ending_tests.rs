@@ -93,7 +93,8 @@ impl World {
         ));
         self.device(name, made);
         self.db.exec(&format!(
-            "insert into drive_members(drive, member, role, added_at) values('{name}', 'owner', 'owner', {made})"
+            "insert into drive_time(drive) values('{name}'); \
+             insert into drive_members(drive, member, role, added_at) values('{name}', 'owner', 'owner', {made})"
         ));
     }
 
@@ -413,6 +414,26 @@ fn time_from_a_gift_code_never_becomes_money() {
         w.ended("ck_3", Some("d_b"), &stored(T, now), now).due_cents,
         0
     );
+}
+
+/// The row that says which part of a drive's time was a gift is gone. Read as "none of it", the twelve months of the gift
+/// code would be paid out as money. So the order stays as it is, and the operator reads why.
+#[test]
+fn a_missing_drive_time_is_not_known_and_never_zero() {
+    let w = world();
+    w.drive_until("d_a", T - 400 * DAY, T + DAY);
+    w.gift("d_a", 12, T);
+    let order = w.buy("ck_1", 1, false, T);
+    w.put(&order, "d_a", T);
+    let (now, before) = (T + 3 * DAY, w.state("d_a"));
+    w.db.exec("delete from drive_time where drive = 'd_a'");
+    let refused = w.end("ck_1", Some("d_a"), &stored(T, now), now);
+    assert!(matches!(refused, Err(Refused::TimeNotKnown)), "{refused:?}");
+    assert_eq!(w.state("d_a"), before, "the drive keeps its time");
+    assert_eq!(w.order_status("ck_1"), "approved");
+    let back = "from payment_events where kind != 'paid'";
+    assert_eq!(w.db.count(back), 0, "nothing is paid back");
+    assert_eq!(w.db.count("from drive_time"), 0, "nor is the row made up");
 }
 
 /// Money back in the middle of a renewal: a month that is under way is given or taken, never both.
@@ -843,7 +864,7 @@ fn a_voucher_on_a_locked_drive_stays_a_voucher_when_the_drive_comes_back() {
     w.db.exec(&format!(
         "update drives set status = 'archived', period_until = {paid} where id = 'd_a'; \
          insert into drive_archives(drive, bucket, locked_at, period_until, state, proof_at) values('d_a', 'd-a', {}, {old}, 'locked', 1); \
-         insert into drive_time(drive, until) values('d_a', {paid})",
+         update drive_time set until = {paid} where drive = 'd_a'",
         old + 104 * DAY
     ));
     let held = [master()];

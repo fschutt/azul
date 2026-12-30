@@ -178,8 +178,6 @@ pub enum Work {
         /// The log.
         log: String,
     },
-    /// To raise the version of the account.
-    RaiseVersion,
     /// To end the join codes that are too old.
     EndOldCodes,
     /// To give every space a new key after somebody went.
@@ -633,7 +631,6 @@ impl Service {
             self.inner.note(Work::SettleMembers, &settled);
         }
         self.inner.say_again();
-        self.inner.note(Work::RaiseVersion, &self.raise());
         self.inner.note(Work::EndOldCodes, &self.inner.end_old_codes());
         let due = || -> Result<bool> {
             // A device that is out, or locked out, has nothing to do here.
@@ -653,16 +650,6 @@ impl Service {
     pub fn unfinished(&self) -> Vec<Unfinished> {
         let unfinished = self.inner.unfinished.lock().unwrap_or_else(PoisonError::into_inner);
         unfinished.iter().map(|(work, why)| Unfinished { work: work.clone(), why: why.clone() }).collect()
-    }
-
-    /// Raises the version of an older account, when this device is one of an owner. Older programs say then that they have to be updated.
-    fn raise(&self) -> Result<()> {
-        if !self.inner.is_owner()? || self.inner.people()?.format >= crate::people::FORMAT {
-            return Ok(());
-        }
-        let mut people = self.inner.people()?;
-        people.raise(self.inner.host.drive.as_ref(), &self.inner.me.keys)?;
-        self.inner.remember(&people)
     }
 
     fn over(host: Host, me: Me, people: People) -> Result<Service> {
@@ -707,9 +694,7 @@ impl Service {
         save_stored(&host, &stored)?;
         let account = people.account;
         let people = People::load(host.drive.as_ref(), kept(&host, &stored)?)?.unwrap_or(people);
-        let service = Service::over(host, Me { keys, member, names, account }, people)?;
-        service.inner.note(Work::RaiseVersion, &service.raise());
-        Ok(service)
+        Service::over(host, Me { keys, member, names, account }, people)
     }
 
     /// Whether `text` has the form of a join code of this crate.
@@ -1600,29 +1585,19 @@ impl Inner {
     /// Ends the join codes that are too old, for good: until an entry says so, a clock that is set back
     /// could still join with one.
     pub(crate) fn end_old_codes(&self) -> Result<()> {
-        let (old, at_once) = {
+        let nothing_to_do = {
             let people = self.people()?;
-            // What is left of the log then is for what an owner does.
-            let old = if people.is_nearly_full() { Vec::new() } else { people.too_old() };
-            (old, people.format > 1)
+            // What is left of the log when it is nearly full is for what an owner does.
+            people.is_nearly_full() || !people.has_old_codes()
         };
-        if old.is_empty() {
+        if nothing_to_do {
             return Ok(());
         }
-        if at_once {
-            return match self.append(&PeopleOp::Expire, None) {
-                Ok(_) | Err(DriveError::Conflict { .. }) => self.clear_packages(),
-                Err(e) => Err(e),
-            };
+        match self.append(&PeopleOp::Expire, None) {
+            // Another device did it, or somebody joined in time.
+            Ok(_) | Err(DriveError::Conflict { .. }) => self.clear_packages(),
+            Err(e) => Err(e),
         }
-        for id in old {
-            match self.append(&PeopleOp::Withdraw { invite: hex(id.as_bytes()) }, None) {
-                // Another device did it, or somebody joined in time.
-                Ok(_) | Err(DriveError::Conflict { .. }) => {}
-                Err(e) => return Err(e),
-            }
-        }
-        self.clear_packages()
     }
 
     /// Deletes the packages of the join codes that are over.

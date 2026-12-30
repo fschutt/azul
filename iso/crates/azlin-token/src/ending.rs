@@ -342,6 +342,9 @@ pub enum Refused {
     NoDrive,
     /// The drive's record is not one of ours.
     Unverified,
+    /// Which part of the drive's time was a gift is written down nowhere. Every drive has such a row from its first
+    /// day, so somebody took it away.
+    TimeNotKnown,
     /// Something changed in between, again and again.
     Moved,
     Db(HranaError),
@@ -358,6 +361,9 @@ impl std::fmt::Display for Refused {
             Refused::Unverified => {
                 f.write_str("the drive's record does not verify; nothing was changed")
             }
+            Refused::TimeNotKnown => f.write_str(
+                "the row that says which part of the drive's time was a gift is gone; nothing was changed",
+            ),
             Refused::Moved => f.write_str("the order or the drive changed meanwhile; run it again"),
             Refused::Db(e) => write!(f, "{e}"),
         }
@@ -387,9 +393,13 @@ async fn place<H: HttpPost>(
     if !read.row.trust(macs.held).allows(read.required) {
         return Err(Refused::Unverified);
     }
-    let sql = "select d.created_at, t.until, t.free_until, t.began, t.ended, (select max(k.last_used_at) from drive_tokens k where k.drive = d.id) as seen from drives d left join drive_time t on t.drive = d.id where d.id = ?";
+    let sql = "select d.created_at, t.drive as timed, t.until, t.free_until, t.began, t.ended, (select max(k.last_used_at) from drive_tokens k where k.drive = d.id) as seen from drives d left join drive_time t on t.drive = d.id where d.id = ?";
     let rows = books.accounts.query(sql, args![id]).await?;
     let r = rows.first().ok_or(Refused::NoDrive)?;
+    if r.opt_str("timed").is_none() {
+        // read as "no part of it was a gift", the gifts would be paid out as money
+        return Err(Refused::TimeNotKnown);
+    }
     let f = &read.row.fields;
     let time = |column: &str| r.opt_i64(column).map(Now::new);
     let place = Place {
@@ -629,6 +639,13 @@ pub(crate) async fn waiting<H: HttpPost>(biz: &Client<H>) -> Result<Option<Strin
             open.len()
         )
     }))
+}
+
+/// The statement beside a new drive: nothing of its time was a gift yet. So a drive without this row is one whose row
+/// was taken away.
+#[must_use]
+pub(crate) fn new_drive(drive: &str) -> Stmt {
+    Stmt::new("insert into drive_time(drive) values(?)", args![drive])
 }
 
 /// The statement beside a voucher that is spent on `drive`: its time until `until` came from a voucher.

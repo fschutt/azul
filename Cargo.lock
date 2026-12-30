@@ -1692,6 +1692,7 @@ dependencies = [
  "azlin-appkit-config",
  "azlin-build-marker",
  "azlin-cloud-kit",
+ "azlin-contract",
  "azlin-crypto",
  "azlin-deliver",
  "azlin-drop",

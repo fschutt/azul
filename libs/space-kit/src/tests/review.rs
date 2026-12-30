@@ -379,36 +379,13 @@ fn an_entry_goes_into_a_gap_at_the_end_of_a_block() {
     assert!(hers.is_err(), "the entry 1000 lies there, and she wrote 999: {hers:?}");
 }
 
-/// A folder in which the entry that raises the version of the account is refused while `on` is set: as if no owner had opened it yet.
-struct NoRaise {
-    below: ServiceFolder,
-    on: Arc<std::sync::atomic::AtomicBool>,
-}
-
-impl azul_storage::DriveDelegate for NoRaise {
-    fn below(&self) -> &dyn Drive {
-        &self.below
-    }
-    fn put_if(&self, key: &str, bytes: &[u8], condition: &Precondition) -> Result<Option<String>> {
-        if self.on.load(std::sync::atomic::Ordering::SeqCst) && key.starts_with("people/") {
-            let entry: serde_json::Value = serde_json::from_slice(bytes).unwrap();
-            let raw = crate::util::unb64("", entry["body"].as_str().unwrap()).unwrap();
-            if serde_json::from_slice::<serde_json::Value>(&raw).unwrap()["v"] == 2 {
-                return Err(crate::util::denied("not yet"));
-            }
-        }
-        self.below().put_if(key, bytes, condition)
-    }
-}
-
-azul_storage::delegate_drive!(NoRaise);
-
+/// A log begins with the entry of whoever writes in it first. An entry that names no log says nothing, and is refused for everybody: for whoever was there
+/// and for whoever comes later. (In version 1 of the account it meant "these are all logs", and two honest readers did not agree on who may say so.)
 #[test]
-fn two_honest_readers_disagree_about_an_entry_from_before_the_raise() {
+fn two_honest_readers_agree_about_an_entry_that_begins_no_log() {
     let dir = folder();
-    let on = Arc::new(std::sync::atomic::AtomicBool::new(true));
     let pc = Computer::new(dir.path(), "owner");
-    let owner = Service::connect(Host { drive: Arc::new(NoRaise { below: ServiceFolder::new(dir.path()), on: Arc::clone(&on) }), ..pc.host() }, "owner").unwrap();
+    let owner = pc.connect().unwrap();
     let anna = Computer::new(dir.path(), "anna").join(&owner.invite_member("anna").unwrap()).unwrap();
     let carla_pc = Computer::new(dir.path(), "carla");
     let carla = carla_pc.join(&owner.invite_member("carla").unwrap()).unwrap();
@@ -416,34 +393,30 @@ fn two_honest_readers_disagree_about_an_entry_from_before_the_raise() {
     space.drive().unwrap().put("a.txt", b"one").unwrap();
     space.grant("anna", Role::Editor).unwrap();
     space.grant("carla", Role::Manager).unwrap();
-    // Two logs, as version 1 wrote them.
-    put_old_line(&space.log("web").unwrap(), &anna, 1);
-    put_old_line(&space.log("rules").unwrap(), &carla, 1);
+    space.log("web").unwrap().append("one").unwrap();
     let carlas = carla.space("books", false).unwrap();
     carlas.drive().unwrap();
-    // Anna's changed program notes one of them, which nobody may do yet. Carla's program reads that, and runs on.
-    let web = key(&space.log("web").unwrap(), 1).split('/').nth(1).unwrap().to_string();
-    let (chain, len) = space.with_chain(|chain, people| Ok((chain.clone(), people.next))).unwrap();
-    chain_test::forge(&ServiceFolder::new(dir.path()), &chain, &anna.inner.me.keys, len, ChainOp::Logs { folders: vec![web] });
-    carlas.role().unwrap();
-    on.store(false, std::sync::atomic::Ordering::SeqCst);
-    let owner = pc.connect().unwrap();
-    carlas.drive().unwrap();
-    let rules = |space: Space| space.log("rules").unwrap().read(1, 5).unwrap().len();
-    let read = (rules(carlas), rules(owner.space("books", false).unwrap()), rules(carla_pc.connect().unwrap().space("books", false).unwrap()));
-    assert_eq!(read, (1, 1, 1), "the lines of the log \"rules\" for carla, for the owner, and for carla started again");
+    for by in [&anna, &carla] {
+        let (chain, len) = space.with_chain(|chain, people| Ok((chain.clone(), people.next))).unwrap();
+        chain_test::forge(&ServiceFolder::new(dir.path()), &chain, &by.inner.me.keys, len, ChainOp::Logs { folders: Vec::new() });
+        carlas.role().unwrap();
+    }
+    carlas.log("rules").unwrap().append("two").unwrap();
+    let read = |space: Space| {
+        let count = |name| space.log(name).unwrap().read(1, 5).unwrap().len();
+        (count("web"), count("rules"))
+    };
+    let read = [read(carlas), read(pc.connect().unwrap().space("books", false).unwrap()), read(carla_pc.connect().unwrap().space("books", false).unwrap())];
+    assert_eq!(read, [(1, 1); 3], "the lines of the two logs for carla, for the owner, and for carla started again");
 }
 
 #[test]
-fn a_member_from_the_time_of_version_1_shuts_the_account() {
+fn a_member_who_is_out_does_not_shut_the_account() {
     let dir = folder();
-    let on = Arc::new(std::sync::atomic::AtomicBool::new(true));
     let pc = Computer::new(dir.path(), "owner");
-    let owner = Service::connect(Host { drive: Arc::new(NoRaise { below: ServiceFolder::new(dir.path()), on: Arc::clone(&on) }), ..pc.host() }, "owner").unwrap();
+    let owner = pc.connect().unwrap();
     let anna = Computer::new(dir.path(), "anna").join(&owner.invite_member("anna").unwrap()).unwrap();
     let people = owner.inner.people_now().unwrap().clone();
-    on.store(false, std::sync::atomic::Ordering::SeqCst);
-    let owner = pc.connect().unwrap();
     owner.remove_member("anna", true).unwrap();
     let drive = ServiceFolder::new(dir.path());
     for seq in people.next..owner.inner.people_now().unwrap().next {
@@ -454,21 +427,25 @@ fn a_member_from_the_time_of_version_1_shuts_the_account() {
     assert!(again.is_ok(), "{again:?}");
 }
 
+/// A line in the form of version 1 did not name the state it was written in. It counts for nobody now, whoever signed it, and stops nobody.
 #[test]
-fn a_viewer_writes_lines_of_version_1_after_the_raise() {
+fn a_line_in_the_form_of_version_1_counts_for_nobody() {
     let dir = folder();
-    let on = Arc::new(std::sync::atomic::AtomicBool::new(true));
     let pc = Computer::new(dir.path(), "owner");
-    let owner = Service::connect(Host { drive: Arc::new(NoRaise { below: ServiceFolder::new(dir.path()), on: Arc::clone(&on) }), ..pc.host() }, "owner").unwrap();
+    let owner = pc.connect().unwrap();
     let vera = Computer::new(dir.path(), "vera").join(&owner.invite_member("vera").unwrap()).unwrap();
     let space = owner.space("books", true).unwrap();
     space.drive().unwrap().put("a.txt", b"one").unwrap();
     space.grant("vera", Role::Viewer).unwrap();
-    put_old_line(&space.log("web").unwrap(), &owner, 1);
-    on.store(false, std::sync::atomic::Ordering::SeqCst);
-    let space = pc.connect().unwrap().space("books", false).unwrap();
-    space.drive().unwrap();
-    put_old_line(&space.log("web").unwrap(), &vera, 1);
-    let by: Vec<_> = space.log("web").unwrap().read(1, 9).unwrap().into_iter().map(|line| (line.by, line.role)).collect();
-    assert_eq!(by, [("owner".to_string(), None)]);
+    let web = space.log("web").unwrap();
+    put_old_line(&web, &owner, 1);
+    web.append("one").unwrap();
+    put_old_line(&web, &vera, 1);
+    put_old_line(&web, &owner, 1);
+    web.append("two").unwrap();
+    for space in [owner.space("books", false).unwrap(), pc.connect().unwrap().space("books", false).unwrap(), vera.space("books", false).unwrap()] {
+        let lines: Vec<_> = space.log("web").unwrap().read(1, 9).unwrap().into_iter().map(|line| (line.by, line.role, line.text)).collect();
+        let owners = |text: &str| (String::from("owner"), Some(Role::Manager), String::from(text));
+        assert_eq!(lines, [owners("one"), owners("two")]);
+    }
 }

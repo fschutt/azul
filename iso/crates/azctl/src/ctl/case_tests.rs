@@ -30,6 +30,7 @@ async fn customer(ctl: &Ctl, now: i64) {
         format!("insert into blocks(id, name, endpoint, box_pubkey, k, m, backend, created_at) values(1, 'b1', 'http://127.0.0.1:9000', '{}', 2, 1, 'local', 1)", block.public_b64()),
         format!("insert into buckets(name, block_id, quota_bytes, created_at) values('b-a', 1, 100, {now})"),
         format!("insert into drives(id, bucket, block_id, tier, quota_bytes, status, period_until, created_at) values('d_a', 'b-a', 1, '100GB', 100, 'active', {}, {})", day(now) + 58 * DAY, day(now) - 10 * DAY),
+        "insert into drive_time(drive) values('d_a')".to_string(),
         format!("insert into drive_tokens(family, drive, member, current_hash, created_at) values('f_a', 'd_a', 'pickup-1', 'x', {now})"),
         format!("insert into device_keys(id, drive, family, pubkey, created_at, mac) values('dk_1', 'd_a', 'f_a', '{KEY}', {now}, '{}')", key_mac(&master, "d_a")),
         format!("insert into checkouts(id, tier, method, months, amount_cents, status, created_at, approved_at, currency, provider, vat_country, tokens_issued) values('ck_1', '100GB', 'card', 1, 720, 'approved', {0}, {0}, 'EUR', 'stripe', 'DE', 1)", day(now) - 10 * DAY),
