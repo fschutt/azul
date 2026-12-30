@@ -2,6 +2,7 @@
 //! disks, and the part of all of it that one account may use at a time. [`NodeStore`] is the node. The tests
 //! have a second one, whose metadata group and disks they can take away.
 
+use std::borrow::Cow;
 use std::future::Future;
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
@@ -15,9 +16,11 @@ use azlin_mesh::Id;
 use azlin_proto::placement::sign::MapTrust;
 use azlin_proto::raft::{ObjectMeta, QuotaCheck, RaftRequest, RaftResponse};
 use azlin_proto::units::ByteSize;
-use azlin_regbase::{AccountId, LeaderTime, Place as PlaceInLog};
+use azlin_regbase::{AccountId, AnchorSet, LeaderTime, Place as PlaceInLog, SignerId};
+use azlin_registry::check::SignedWith;
 use azlin_registry::dispatch::team_log::{team_now, NoTeam};
 use azlin_registry::dispatch::Checks;
+use azlin_registry::keys::KeyStanding;
 use azlin_registry::{RegistryRead, StoreError};
 use azlin_wire::ids::NodeId;
 use azlin_wire::refuse::Leader;
@@ -29,10 +32,12 @@ use tokio::sync::mpsc;
 use super::account::{Account, Around, Home, Move};
 use super::allowed::{By, May, Said, Seen, Whether};
 use super::answer::Ended;
-use super::limits::Fair;
+use super::limits::{Fair, Share};
 use super::listed::{self, Row};
 use super::names::{Bucket, Place, Shelf};
+use super::operator::Desks;
 use super::pay::Prices;
+use super::proofs::Proofs;
 use super::room::Used;
 use crate::s3d::control::Looked;
 use crate::s3d::feed::Feed;
@@ -44,6 +49,7 @@ use crate::s3d::meta::registry::issue::{AskedRefresh, Refreshed};
 use crate::s3d::meta::registry::look::{self, Looked as LookedAt};
 use crate::s3d::meta::registry::member::{AskedPaper, Paper};
 use crate::s3d::meta::registry::right;
+use crate::s3d::meta::registry::row::{AskedRow, RowSays};
 use crate::s3d::meta::registry::visitors::{AskedVisit, Visited};
 use crate::s3d::offsite::journal;
 use crate::s3d::placed::{self, BodyWritten};
@@ -98,7 +104,7 @@ pub struct TooFast {
 /// is the word of the group and not of a server that lags behind. For a list, and for rows of the registry, a handler asks
 /// for [`Store::catch_up`] first.
 pub trait Store: Send + Sync + 'static {
-    /// One question of an account. It counts until this is dropped.
+    /// One question. It counts for whom [`Store::enter`] is told until this is dropped.
     type Seat: Send + Sync + 'static;
     /// One body that moves. Its place is free again when this is dropped.
     type Turn: Send + Sync + 'static;
@@ -117,6 +123,17 @@ pub trait Store: Send + Sync + 'static {
     /// Whether somebody may do something, by the rows that this server has read. That it cannot read them is
     /// `NotKnown`, and never a yes or a no.
     fn may(&self, whether: &Whether) -> impl Future<Output = Read<May>> + Send;
+
+    /// The identity keys that vouch for credentials now: those of the newest signed map that this server or its registry has. As long as there
+    /// is no map at all, [`AnchorSet::from`] says so.
+    fn identity_keys(&self) -> impl Future<Output = Read<AnchorSet>> + Send;
+
+    /// How the key `key` stands that has signed a credential, by the rows of this server and by the numbers that it keeps beside them.
+    fn key_standing(
+        &self,
+        signed: SignedWith,
+        key: SignerId,
+    ) -> impl Future<Output = Read<KeyStanding>> + Send;
 
     /// Reads rows of the registry when somebody may see them. `whether` is looked up in the same state, so no answer is
     /// newer than the right to see it.
@@ -161,7 +178,8 @@ pub trait Store: Send + Sync + 'static {
     /// Has the leader of the metadata group answer somebody who has the address of a link.
     fn visit(&self, asked: AskedVisit) -> impl Future<Output = Result<Visited, NodeError>> + Send;
 
-    /// The signed entries with which somebody lost a right or his account. `NotKnown`: this server cannot show them now.
+    /// The signed entries with which somebody lost a right or his account. `NotKnown`: this server cannot show them now. `NotThere`: nobody
+    /// signed any, or there are more than a message holds.
     fn proof(&self, whether: &Whether) -> impl Future<Output = Read<Ended>> + Send;
 
     /// How far this server has read the team log of an account. `NotThere`: the log has no entry yet.
@@ -190,6 +208,9 @@ pub trait Store: Send + Sync + 'static {
     /// The keys whose signature this server believes when it is about the map.
     fn map_keys(&self) -> MapTrust;
 
+    /// The desks for the orders of the operator. `None`: this store has none.
+    fn desks(&self) -> Option<&Desks>;
+
     /// What an account costs here, as this server has read it.
     fn prices(&self) -> Read<Arc<Prices>>;
 
@@ -213,26 +234,35 @@ pub trait Store: Send + Sync + 'static {
     /// The signed list of the servers that somebody without a credential can ask.
     fn seeds(&self) -> Read<Arc<Signed>>;
 
-    /// Counts one more question of an account.
+    /// Counts one more question.
     ///
     /// # Errors
-    /// It has too many at the same time, or asked too many in the last seconds.
-    fn enter(&self, bucket: &Bucket, moves: Moves) -> Result<Self::Seat, TooFast>;
+    /// Whoever it counts for has too many at the same time, or asked too many in the last seconds.
+    fn enter(&self, who: &Share, moves: Moves) -> Result<Self::Seat, TooFast>;
 
-    /// Counts bytes that came in or went out for an account.
-    fn charge(&self, bucket: &Bucket, bytes: ByteSize);
+    /// Counts bytes that came in or went out for somebody.
+    fn charge(&self, who: &Share, bytes: ByteSize);
 
     /// Waits for a place among the bodies that move at the same time. `None`: there is none now, or the body of
     /// `size` is large and the node cannot read how much memory it has.
     fn turn(
         &self,
-        bucket: &Bucket,
+        who: &Share,
         way: Way,
         size: ByteSize,
     ) -> impl Future<Output = Option<Self::Turn>> + Send;
 
     fn used(&self, bucket: &Bucket) -> impl Future<Output = Result<Used, NodeError>> + Send;
 
+    /// The row of an object for somebody. The leader looks up whether he may see it in the state that the row comes from: this server can be
+    /// behind him, and would show Bob a file that is newer than the entry that took him out.
+    fn row_for(
+        &self,
+        whether: &Whether,
+        place: &Place,
+    ) -> impl Future<Output = Result<RowSays, NodeError>> + Send;
+
+    /// The row of an object for the work of this server: whether an upload counted. It is not for telling anybody what lies there.
     fn row(
         &self,
         place: &Place,
@@ -298,6 +328,18 @@ pub struct Shares {
     pub rates: &'static BucketRates,
 }
 
+/// Under which name the counters of [`Shares`] know somebody. No bucket has a space in its name, so nobody is taken for a customer.
+fn counted_as(who: &Share) -> Cow<'_, str> {
+    match who {
+        Share::Of(bucket) => Cow::Borrowed(bucket.as_str()),
+        Share::VisitorsOf(bucket) => Cow::Owned(format!("visitors of {}", bucket.as_str())),
+        Share::Network(from) => {
+            let network = u128::from_be_bytes(from.to_bytes());
+            Cow::Owned(format!("from {network:032x}"))
+        }
+    }
+}
+
 /// The node itself.
 pub struct NodeStore {
     node: Arc<Node>,
@@ -305,18 +347,23 @@ pub struct NodeStore {
     fair: Fair,
     feed: Arc<Feed>,
     signs: GroupSigns,
+    proofs: Arc<Proofs>,
+    desks: Desks,
 }
 
 impl NodeStore {
     #[must_use]
     pub fn new(node: Arc<Node>, shares: Shares, fair: Fair, feed: Arc<Feed>) -> NodeStore {
         let signs = GroupSigns::new(node.keys.clone());
+        let desks = Desks::of(&node);
         NodeStore {
             node,
             shares,
             fair,
             feed,
             signs,
+            proofs: Arc::new(Proofs::new()),
+            desks,
         }
     }
 }
@@ -380,6 +427,26 @@ impl Store for NodeStore {
         }
     }
 
+    async fn identity_keys(&self) -> Read<AnchorSet> {
+        match self.node.keys.identity_keys_now().await {
+            Ok(keys) => Read::Known(keys),
+            Err(why) => {
+                log::warn!(target: "azlin::native", "azlin/1: which identity keys count cannot be read now: {why}");
+                Read::NotKnown(Why::NoAnswer)
+            }
+        }
+    }
+
+    async fn key_standing(&self, signed: SignedWith, key: SignerId) -> Read<KeyStanding> {
+        match self.node.keys.standing(signed, key, self.now()).await {
+            Ok(standing) => Read::Known(standing),
+            Err(why) => {
+                log::warn!(target: "azlin::native", "azlin/1: how the key of a credential stands cannot be read now: {why}");
+                Read::NotKnown(Why::NoAnswer)
+            }
+        }
+    }
+
     async fn look_with<T: Send + 'static>(
         &self,
         whether: &Whether,
@@ -416,9 +483,8 @@ impl Store for NodeStore {
         self.node.visit(&asked).await
     }
 
-    async fn proof(&self, _: &Whether) -> Read<Ended> {
-        // nobody signs the heads of the logs yet, and without them the entries prove nothing
-        Read::NotKnown(Why::NoAnswer)
+    async fn proof(&self, whether: &Whether) -> Read<Ended> {
+        self.proofs.of_an_end(self, &self.node.sm, whether).await
     }
 
     async fn stand(&self, account: &AccountId) -> Read<PlaceInLog> {
@@ -473,6 +539,10 @@ impl Store for NodeStore {
         let map = self.node.control.map();
         // without a map no key counts
         map.map_or_else(MapTrust::default, |map| map.trust(&[]))
+    }
+
+    fn desks(&self) -> Option<&Desks> {
+        Some(&self.desks)
     }
 
     fn prices(&self) -> Read<Arc<Prices>> {
@@ -541,9 +611,9 @@ impl Store for NodeStore {
         }
     }
 
-    fn enter(&self, bucket: &Bucket, moves: Moves) -> Result<KeySlot, TooFast> {
-        let name = bucket.as_str();
-        let seat = self.shares.questions.try_enter(name);
+    fn enter(&self, who: &Share, moves: Moves) -> Result<KeySlot, TooFast> {
+        let name = counted_as(who);
+        let seat = self.shares.questions.try_enter(&name);
         let seat = seat.ok_or(TooFast { seconds: 1 })?;
         let state = self.node.control.get();
         let rates = Rates::parse(
@@ -551,22 +621,23 @@ impl Store for NodeStore {
             state.config("bucket_bytes_per_sec"),
         );
         let bytes = matches!(moves, Moves::Bytes);
-        match self.shares.rates.admit(name, rates, mono_now(), bytes) {
+        match self.shares.rates.admit(&name, rates, mono_now(), bytes) {
             Ok(()) => Ok(seat),
             Err(seconds) => Err(TooFast { seconds }),
         }
     }
 
-    fn charge(&self, bucket: &Bucket, bytes: ByteSize) {
-        self.shares.rates.charge(bucket.as_str(), bytes.get());
+    fn charge(&self, who: &Share, bytes: ByteSize) {
+        self.shares.rates.charge(&counted_as(who), bytes.get());
     }
 
-    async fn turn(&self, bucket: &Bucket, way: Way, size: ByteSize) -> Option<WriteSlot> {
+    async fn turn(&self, who: &Share, way: Way, size: ByteSize) -> Option<WriteSlot> {
         let places = match way {
             Way::In => self.shares.writes,
             Way::Out => self.shares.reads,
         };
-        let place = tokio::time::timeout(TURN, places.acquire(bucket.as_str()));
+        let name = counted_as(who);
+        let place = tokio::time::timeout(TURN, places.acquire(&name));
         // policy: no place within the time is "none now", and the client is sent to another node
         let place = place.await.ok().flatten();
         match self.node.pressure.begin(Body::Of(size)) {
@@ -578,6 +649,10 @@ impl Store for NodeStore {
     async fn used(&self, bucket: &Bucket) -> Result<Used, NodeError> {
         let used = self.node.quota_used(bucket.as_str()).await;
         used.map_err(|why| NodeError::Internal(why.to_string()))
+    }
+
+    async fn row_for(&self, whether: &Whether, place: &Place) -> Result<RowSays, NodeError> {
+        self.node.row_for(&AskedRow::of(whether, place)).await
     }
 
     async fn row(&self, place: &Place) -> Result<Option<ObjectMeta>, NodeError> {

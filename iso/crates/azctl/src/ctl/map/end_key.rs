@@ -305,6 +305,9 @@ pub struct EndsAgain {
 /// writes into the table today that the payments key has ended. When map key 2 takes the place of key 1, this word goes into
 /// [`EndsAgain::left`].
 ///
+/// A row that is no word of the operator goes there too. *Example:* somebody has changed one letter in the word about a key that was
+/// stolen. Now the word counts for nobody, and the person has to say it again.
+///
 /// # Errors
 /// The database does not answer. What was signed stays, and another run signs the rest.
 pub async fn sign_ends_again(
@@ -312,28 +315,33 @@ pub async fn sign_ends_again(
     trust: &MapTrust,
     by: &MapKey,
 ) -> anyhow::Result<EndsAgain> {
-    let sql = "select key, text from key_ends where key > ? order by key limit 100";
+    let sql =
+        "select rowid as at, key, text from key_ends where rowid > ? order by rowid limit 100";
     let mut again = EndsAgain::default();
-    let mut last = String::new();
+    let mut no_words = Vec::new();
+    let mut at = i64::MIN;
     let gens = trust.trusted().iter().map(|pin| pin.gen);
     let before = gens.filter(|gen| *gen < by.gen).max();
     loop {
-        let page = ctl.client.query(sql, args![last.as_str()]).await?;
+        let page = ctl.client.query(sql, args![at]).await?;
         if page.is_empty() {
+            again.left.extend(say_no_words(&no_words));
             return Ok(again);
         }
         for row in page.iter() {
-            last = row.text("key")?;
-            let text = row.text("text")?;
-            let Ok(word) = SignerRevocation::parse(&text) else {
+            at = row.int("at")?;
+            // azctl writes texts; another value there is somebody else's
+            let (key, text) = (row.str("key"), row.str("text"));
+            let word = SignerRevocation::parse(&text).ok();
+            let Some(word) = word.filter(|word| digits(&word.key) == key) else {
+                no_words.push(key);
                 continue;
             };
-            if digits(&word.key) != last || word.voucher == by.public().map_key_id() {
-                continue;
-            }
             let (role, since) = (word.role, rfc3339(word.from.get()));
-            let named = format!("the {role} key {last}, which has ended since {since}");
+            let named = format!("the {role} key {key}, which has ended since {since}");
             match word.check(trust, now()) {
+                // a run before has signed it already
+                Ok(()) if word.voucher == by.public().map_key_id() => continue,
                 Ok(()) => {}
                 Err(RestoreSigRefusal::RetiredKey { key_gen }) if Some(key_gen) == before => {}
                 Err(RestoreSigRefusal::RetiredKey { key_gen }) => {
@@ -347,7 +355,10 @@ pub async fn sign_ends_again(
                     RestoreSigRefusal::UnknownKey { .. }
                     | RestoreSigRefusal::NotItsUse { .. }
                     | RestoreSigRefusal::BadSignature { .. },
-                ) => continue,
+                ) => {
+                    no_words.push(key);
+                    continue;
+                }
             }
             let new = SignerRevocation::issue(word.role, word.key, word.from, by)
                 .map_err(|e| e.to_string())
@@ -357,7 +368,7 @@ pub async fn sign_ends_again(
                 });
             match new {
                 Ok(new) => {
-                    let put = args![last.as_str(), new.to_text(), now(), text];
+                    let put = args![key.as_str(), new.to_text(), now(), text];
                     if ctl.client.execute(PUT, put).await? == 0 {
                         let why = "somebody else has just written about this key";
                         again.left.push(format!("{named}: {why}"));
@@ -368,6 +379,48 @@ pub async fn sign_ends_again(
                 Err(why) => again.left.push(format!("{named}: {why}")),
             }
         }
+    }
+}
+
+/// So many rows that are no word of the operator are named. Whoever writes into the table can write any number of them.
+const NAMED: usize = 20;
+
+/// The sentences about the rows for `keys`, which are no word of the operator.
+fn say_no_words(keys: &[String]) -> Vec<String> {
+    let is_a_key = |key: &&String| {
+        key.len() == 2 * SignerId::LEN && key.bytes().all(|b| b.is_ascii_hexdigit())
+    };
+    // the name of any other row is a text that somebody chose for the person to read
+    let mut said: Vec<String> = keys
+        .iter()
+        .filter(is_a_key)
+        .take(NAMED)
+        .map(|key| {
+            format!(
+                "the row about the key {key} in key_ends is no word of the operator, or somebody has changed it: it ends no key. If this key has ended, `azctl map payments-key revoke` or `azctl map group-key revoke` says it again"
+            )
+        })
+        .collect();
+    match keys.len().saturating_sub(said.len()) {
+        0 => {}
+        more => said.push(format!(
+            "{more} more rows in key_ends are no word of the operator"
+        )),
+    }
+    said
+}
+
+/// What the end of the only identity key of a metadata group means for its people.
+const NOBODY_SIGNS_IN: &str = "Until the map names a new key, nobody can sign in to this group.";
+
+/// The question before the word is signed. A program with `--json` gets the question alone, so it has the worst of it too.
+fn question(ends: &Ends, what: &str) -> String {
+    match ends {
+        Ends::Named { named, last: true } => match named.of {
+            Owner::Group(_) => format!("{NOBODY_SIGNS_IN} {what}?"),
+            Owner::Payments => format!("{what}?"),
+        },
+        Ends::Named { last: false, .. } | Ends::Certified => format!("{what}?"),
     }
 }
 
@@ -392,7 +445,7 @@ fn what_stops(ends: &Ends, role: Role, from: &str) -> Vec<String> {
             if *last {
                 stops.push(match role {
                     Role::Payments => "the map names no other payments key: nobody can raise his plan until it does. The payments service makes a new key, and `azctl map payments-key set --file FILE` puts it into the map".to_string(),
-                    Role::Group => "the map names no other key of this metadata group: no device signs in until it does".to_string(),
+                    Role::Group => format!("{NOBODY_SIGNS_IN} This word ends the key at once, so have the map with the new key ready before you go on"),
                 });
             }
         }
@@ -495,7 +548,8 @@ pub async fn revoke_key(
             say!("{line}");
         }
     }
-    if !confirm(&format!("end {whose} ({code}) since {since}?"), yes)? {
+    let what = format!("End {whose} ({code}) since {since}");
+    if !confirm(&question(&ends, &what), yes)? {
         return Err(refused("cancelled".to_string()));
     }
 

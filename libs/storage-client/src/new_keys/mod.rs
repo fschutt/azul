@@ -25,7 +25,20 @@
 //! | a device whose lists are older than ten minutes | gets [`NoNewKey::ListsOld`], and reads them first |
 //! | several devices that see the same at once | each waits for a time of its own ([`wait_first`]), then looks again |
 //!
-//! The keys of a person are made in [`enroll`](crate::enroll): there it is the device of the person herself that makes
+//! A program calls them when a list has new entries, when a server gives a hint ([`Following`](crate::Following)), and once a day,
+//! because a server can leave a hint out:
+//!
+//! | hint | what is called |
+//! |---|---|
+//! | [`KeyAwaited`](azlin_wire::verbs::News::KeyAwaited) for an account | after [`wait_first`]: [`keep_groups`], then [`keep_names`](names::keep_names) |
+//! | [`KeyAwaited`](azlin_wire::verbs::News::KeyAwaited) for a space | after [`wait_first`]: [`keep_space`] |
+//! | [`KeyArrived`](azlin_wire::verbs::News::KeyArrived) for an account | [`read_person`](crate::signed_in::read_person), [`read_groups`], [`read_names`](names::read_names) |
+//! | [`KeyArrived`](azlin_wire::verbs::News::KeyArrived) for a space | [`read_keys`](crate::signed_in::read_keys) |
+//!
+//! *Example.* Bob came in a minute ago and sees numbers in place of names. Anna's phone gives him the key, a server says
+//! `KeyArrived`, and his laptop asks for the names again and shows them.
+//!
+//! //! The keys of a person are made in [`enroll`](crate::enroll): there it is the device of the person herself that makes
 //! them.
 
 mod damaged;
@@ -34,6 +47,7 @@ mod groups;
 mod lists;
 pub mod names;
 mod round;
+mod servers;
 mod space;
 
 #[cfg(test)]
@@ -43,16 +57,19 @@ mod groups_test;
 #[cfg(test)]
 mod names_test;
 #[cfg(test)]
+mod round_test;
+#[cfg(test)]
 mod space_test;
 
-pub use damaged::{tell_damaged, Damaged};
+pub(crate) use damaged::tell_damaged;
+pub use damaged::Damaged;
 pub use error::NoNewKey;
 pub use groups::{read_groups, NextGroupKeys};
 pub(crate) use lists::was_just_now;
 pub use lists::{JustRead, TeamJustRead};
 pub use round::{keep_groups, keep_space, NotKept, Round};
 pub(crate) use space::{sealed, signed, with};
-pub use space::{Files, NextSpaceKey, Outcome, Why};
+pub use space::{Files, NextSpaceKey, Outcome, ReadSoFar, Why};
 
 use std::time::Duration;
 

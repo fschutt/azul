@@ -5,7 +5,7 @@
 
 use azlin_contract::ReadOnlyWhy;
 use azlin_regbase::ObjectName;
-use azlin_seams::{ByteCount, Epoch, RestoreEpoch};
+use azlin_seams::{ByteCount, Epoch, RestoreEpoch, Span};
 use azlin_wire::body::Body;
 use azlin_wire::head::Header;
 use azlin_wire::ids::{HeadHash, HeadNumber};
@@ -13,10 +13,10 @@ use azlin_wire::refuse::{
     BadRequest, Conflict, Forbidden, Lost, Missing, NotFound, ObjectNames, QuotaExceeded,
     QuotaLine, Refusal as WireRefusal, RetryAfter, RightPlaces, WhyBad, WhyForbidden, WhyWait,
 };
-use azlin_wire::values::{Amount, List, Setting};
+use azlin_wire::values::{Amount, List, Setting, Wait};
 use azlin_wire::verbs::HeadNow;
 
-use crate::apply::{Code, Refusal};
+use crate::apply::{Code, Refusal, TimeNotAgreed};
 use crate::check::{AccountSays, Places};
 use crate::dispatch::spaces::refused::A_MINUTE;
 
@@ -96,11 +96,26 @@ pub enum NoSync {
     OldPlaces(Places),
     NotHis(NotHis),
     Record(BadRecord),
-    /// The logs of the account have no more room. The devices pack old records, then there is room again.
+    /// The logs of the account have no more room, not even for somebody who has no record there. The devices pack old records, then there is room again.
     LogsFull {
         used: ByteCount,
         most: ByteCount,
     },
+    /// He has used his share of the room for the logs. Others can still write.
+    LogsOfOne {
+        used: ByteCount,
+        most: ByteCount,
+    },
+    /// He has written too many heads in a short time.
+    TooManyHeads {
+        wait: Span,
+    },
+    /// The operator is setting the files of the space back, so nobody writes a new head in these seconds.
+    BeingSetBack {
+        wait: Span,
+    },
+    /// The servers do not agree on the time, so no order can begin to wait.
+    TimeNotAgreed,
     /// The space has as many logs as a new key can name.
     TooManyLogs,
     /// The account lets no object go now. Example: somebody used its recovery code, and nothing may be erased before that is cleared up.
@@ -109,7 +124,7 @@ pub enum NoSync {
     NoSuchHead,
     /// There is no restore with this number.
     NoSuchRestore,
-    /// The number of the restore is not the next one, or another restore has it.
+    /// The number of the restore is not above that of every other one, or another restore has it.
     OtherRestore {
         newest: RestoreEpoch,
     },
@@ -117,6 +132,12 @@ pub enum NoSync {
     BadRestore,
     /// The order is about an object that may still come out of the copy: the storage was lost, and its files are being written back.
     OnTheWay,
+}
+
+impl From<TimeNotAgreed> for NoSync {
+    fn from(_: TimeNotAgreed) -> NoSync {
+        NoSync::TimeNotAgreed
+    }
 }
 
 impl NoSync {
@@ -160,11 +181,15 @@ impl NoSync {
             )
             | NoSync::BadHead
             | NoSync::BadRestore => bad(WhyBad::NotAllowed),
-            NoSync::LogsFull { used, most } => quota(used.get(), most.get()),
+            NoSync::LogsFull { used, most } => quota(QuotaLine::Logs, used.get(), most.get()),
+            NoSync::LogsOfOne { used, most } => quota(QuotaLine::LogsOfOne, used.get(), most.get()),
             NoSync::TooManyLogs => {
                 let most = u64::from(azlin_wire::limits::LOG_ENDS_MOST);
-                quota(most, most)
+                quota(QuotaLine::Logs, most, most)
             }
+            NoSync::TooManyHeads { wait } => later(*wait, WhyWait::Questions),
+            NoSync::BeingSetBack { wait } => later(*wait, WhyWait::SetBack),
+            NoSync::TimeNotAgreed => later(UNTIL_SOMEBODY_LOOKS, WhyWait::Time),
             NoSync::Account(AccountSays::ReadOnly(ReadOnlyWhy::Unpaid)) => {
                 forbidden(WhyForbidden::Unpaid)
             }
@@ -205,9 +230,26 @@ fn missing_objects(names: &[ObjectName]) -> (WireRefusal, Vec<u8>) {
     }
 }
 
-fn quota(used: u64, limit: u64) -> WireRefusal {
+/// When the servers do not know the time, somebody has to look after their clocks.
+const UNTIL_SOMEBODY_LOOKS: Span = Span::minutes(5);
+
+const LONGEST: Wait = match Wait::new(Wait::MOST) {
+    Some(wait) => wait,
+    None => panic!("the longest wait is no wait"),
+};
+
+fn later(wait: Span, why: WhyWait) -> WireRefusal {
+    let wait = wait.as_secs().max(1).saturating_mul(1_000);
+    RetryAfter {
+        wait: Wait::new(wait).unwrap_or(LONGEST),
+        why,
+    }
+    .into()
+}
+
+fn quota(line: QuotaLine, used: u64, limit: u64) -> WireRefusal {
     QuotaExceeded {
-        line: QuotaLine::Logs,
+        line,
         used: Amount::of(used),
         limit: Amount::of(limit),
     }
@@ -243,6 +285,10 @@ impl Refusal for NoSync {
                 BadRecord::LockTime => "lock_time_not_possible",
             },
             NoSync::LogsFull { .. } => "logs_full",
+            NoSync::LogsOfOne { .. } => "share_of_the_logs_used",
+            NoSync::TooManyHeads { .. } => "too_many_heads",
+            NoSync::BeingSetBack { .. } => "files_are_set_back_now",
+            NoSync::TimeNotAgreed => "time_not_agreed",
             NoSync::TooManyLogs => "too_many_logs",
             NoSync::Account(why) => why.reason(),
             NoSync::NoSuchHead => "no_such_head",

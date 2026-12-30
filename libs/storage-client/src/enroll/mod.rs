@@ -13,8 +13,12 @@
 //! six words ([`NewPerson`]), Bob reads them to Anna, and her computer signs beside his first entry ([`Compared::welcome`]).
 //!
 //! Somebody who has lost his devices and his paper comes back with the help of an owner or an administrator
-//! ([`Vouched::let_in_for`]), and his new device makes his next key ([`Renewed::anew`]). What waits in the log can be ended
+//! ([`Vouched::let_in_for`]), and his new device makes his next key ([`Renewed::anew`]). When somebody else can have his paper, a new one
+//! counts at once with an owner beside him ([`NewSet`]). What waits in the log can be ended
 //! until it counts ([`stop()`]). The orders about somebody else, his role and whether he stays, are in `members.rs`.
+//!
+//! The groups of a team are made and changed in `groups.rs` ([`make_group`]), and the rules of the account in `rules.rs`
+//! ([`set_rules`]). An order that needs a second person or a passkey is an [`AdminOrder`].
 //!
 //! A program can be in an account as well, with a key of its own and no person behind it. The mail server of a company is
 //! one: a device of an admin invites it and signs its first entry ([`NewApp`]).
@@ -31,11 +35,13 @@ mod app;
 mod cards;
 mod entry;
 mod for_another;
+mod groups;
 mod invite;
 mod invited;
 mod join;
 mod members;
 mod new_account;
+mod new_set;
 mod note;
 mod opens;
 mod own_keys;
@@ -54,9 +60,13 @@ pub use anew::NotAnew;
 pub use answer::{Answer, NoAnswer, Welcome};
 pub use app::{take_app_out, NewApp};
 pub use cards::{Cards, NewCards, NoCards};
-pub(crate) use entry::{Order, Signed};
 pub use entry::{arrived, shown, Arrived, Inside, NoEntry, Shown, WithKey, IN_TIME};
+pub(crate) use entry::{Order, Signed};
 pub use for_another::{take_out_for, NoHelp, Theirs};
+pub use groups::{
+    end_project, make_group, move_group, people_in, people_out, rename_group, set_group_kind,
+    set_group_role, set_group_state, GroupChange, NewGroup, NoGroupOrder,
+};
 pub use invite::{
     withdraw, Compared, Invitation, InvitationStands, InvitedAs, NewInvitation, NoInvitation,
     NotWelcome, NotWithdrawn, OtherAnswer, SeenAnswer,
@@ -67,6 +77,7 @@ pub use members::{
     delete_account, make_private, remove_member, set_role, suspend_member, GivenRole,
 };
 pub use new_account::NewAccount;
+pub use new_set::{NewSet, NoNewSet, SetCounts, SetSooner};
 pub use note::{BadNote, DeviceNote, Foreknown, SpaceNote, NOTE_SPACES};
 pub(crate) use opens::wraps_of;
 pub use opens::{person_key, NoPersonKey};
@@ -78,5 +89,5 @@ pub use rules::{
     AdminOrder, Needs, NotOrdered, Sooner, Until,
 };
 pub use stop::{refuse, stop, NoStop};
-pub use take_out::{MayForget, NoLock, SignOut, TakeOut, Whom};
+pub use take_out::{lock_without_new_key, NoLock, SignOut, TakeOut, Whom};
 pub use way_back::{OldDevices, WayBack, WayStanding};

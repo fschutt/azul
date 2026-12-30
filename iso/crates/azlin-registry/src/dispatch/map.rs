@@ -398,17 +398,34 @@ fn keys_of(map: &ClusterMap, mark: MapMark, stored: &AnchorSet) -> Result<Anchor
     for one in &map.payments {
         payments.push(window(&one.key, one.from, one.until)?);
     }
-    // There may be none: the servers that vote make the key of their group, and for that they need the
-    // first map.
+    Ok(AnchorSet {
+        payments,
+        // the map does not say which key signs the orders of the operator, so it changes none
+        operator: stored.operator.clone(),
+        ..identity_keys(map, mark)?
+    })
+}
+
+/// The identity keys of the metadata groups that `map` names, and no other keys. `mark` is the number and
+/// the hash of this map.
+///
+/// There may be none: the servers that vote make the key of their group, and for that they need the first
+/// map.
+///
+/// # Errors
+///
+/// [`MapRefused::Unreadable`]: one of them is no key, or its time is before 1970.
+///
+/// Caller: a server that checks a credential with its own newest map, [`apply_map`].
+pub fn identity_keys(map: &ClusterMap, mark: MapMark) -> Result<AnchorSet, MapRefused> {
     let mut identity = Vec::with_capacity(map.groups.len());
     for one in &map.groups {
         let key = window(&one.key, one.from, one.until)?;
         identity.push((MetaGroupId::new(one.group), key));
     }
     Ok(AnchorSet {
-        payments,
-        // the map does not say which key signs the orders of the operator, so it changes none
-        operator: stored.operator.clone(),
+        payments: Vec::new(),
+        operator: Vec::new(),
         identity,
         from: AnchorsFrom::Map(mark),
     })

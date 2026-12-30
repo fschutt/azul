@@ -229,7 +229,7 @@ pub struct CredentialClaims {
     pub expires_at: LeaderTime,
     /// The epoch of the credential key that signed it; the certificate's epoch must equal it.
     pub key_epoch: KeyEpoch,
-    /// The nonce a revocation of this one credential names.
+    /// The number of this one credential. The row of the device keeps the numbers of those that never reached it, and those do not count.
     pub nonce: CredentialNonce,
     /// The single sign-on fact, when the account requires one.
     pub sso: Option<SsoClaim>,

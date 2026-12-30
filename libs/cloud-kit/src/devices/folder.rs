@@ -4,8 +4,10 @@
 //! |---|---|
 //! | `account/account.json` | the line of the storage with the number of the account, and the spaces that this computer knows. No secret. |
 //! | `account/credential` | what the servers gave last. It names a key of this computer and is worth nothing without that key. |
+//! | `account/people.json` | for which people that this person has invited the six words were compared. No secret. |
 //! | `account/client/` | the client: which entries and heads it has seen, and which uploads are on their way |
 //! | `account/spaces/<number>/` | the copy of the index of one space |
+//! | `account/months/` | the orders and the months of the account, sealed with a key in the keychain ([`months`](super::months)) |
 //! | `account-left/` | the same after somebody has signed out here, until it is deleted |
 //! | the keychain ([`AccountFolder::with_keys`]) | the keys of this computer, and a new account or a new person until the servers have it |
 
@@ -22,7 +24,11 @@ use azlin_client::{
     Client, ClientSettings, NoStart, NotDone, Trouble,
 };
 use azlin_seams::{MemberId, SpaceId};
-use azul_storage::{keyring::KeyringStore, runtime::block_on};
+use azul_storage::{
+    footprint::KeyEntry,
+    keyring::{KeyringNamespace, KeyringStore},
+    runtime::block_on,
+};
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
 use serde::{Deserialize, Serialize};
 use zeroize::Zeroizing;
@@ -30,22 +36,29 @@ use zeroize::Zeroizing;
 use super::fault::Fault;
 use crate::{
     lock::{HeldLock, LockDir},
+    shared::SharedKeyring,
     state::{create_private_dir, read_json, write_json, StateDir},
+    vault::{LocalVault, VaultSeal},
 };
 
 const DIR: &str = "account";
 const LEFT: &str = "account-left";
 const RECORD: &str = "account.json";
 const CREDENTIAL: &str = "credential";
+const PEOPLE: &str = "people.json";
 const CLIENT: &str = "client";
 const SPACES: &str = "spaces";
 const LOCKS: &str = "locks";
+const MONTHS: &str = "months";
 
 /// The form of `account.json`.
 const FORM: u32 = 1;
 
 /// How long a program waits for another one that writes `account.json`.
 const OTHER_WRITES: Duration = Duration::from_secs(10);
+
+/// How long one waits for another one that asks the site which takes the money.
+const SITE_ASKED: Duration = Duration::from_secs(120);
 
 /// What a program starts its client with: its version, its system, its limits and its cryptography. The folder is handed to it, and the root
 /// key and the first servers out of the line of the storage.
@@ -60,6 +73,9 @@ pub enum Here {
     Opening(AccountAddress),
     /// Somebody was invited into this account. Her keys are drawn, and whoever invited her has not let her in yet, or nobody knows it.
     Coming(AccountAddress),
+    /// Somebody who is in the account has let this computer in, and it counts when a wait is over. [`ThisDevice::open`](super::ThisDevice::open)
+    /// goes on with it.
+    LetIn(AccountAddress),
     /// Somebody came with the paper or with two cards. This computer was let in with them, and it counts when the wait is over.
     Back(AccountAddress),
     /// This computer is one of the devices of an account. Whether it still is, only the servers know.
@@ -95,6 +111,11 @@ pub fn here(folder: &AccountFolder) -> Result<Here, Fault> {
             address,
             ..
         }) => Here::Coming(address),
+        Some(Record {
+            stage: Stage::LetIn,
+            address,
+            ..
+        }) => Here::LetIn(address),
         Some(Record {
             stage: Stage::Back,
             address,
@@ -187,6 +208,7 @@ fn not_started(why: NoStart) -> Fault {
 pub(super) enum Stage {
     Opening,
     Coming,
+    LetIn,
     Back,
     In,
 }
@@ -340,6 +362,41 @@ impl AccountFolder {
         self.dir().join(CREDENTIAL)
     }
 
+    pub(super) fn people(&self) -> PathBuf {
+        self.dir().join(PEOPLE)
+    }
+
+    /// What was paid for `address`, as this computer has it, and its name.
+    pub(super) fn months(&self, address: &AccountAddress) -> (String, LocalVault) {
+        let id = self.months_name(address);
+        let dir = self.dir().join(MONTHS);
+        let keys = SharedKeyring::with_lock_root(
+            Arc::clone(&self.keys),
+            KeyringNamespace::azlin_shared(),
+            &dir.join(LOCKS),
+        );
+        let vault = LocalVault::new(&dir, dir.join(format!("{id}.json")), &id);
+        (id, vault.sealed(VaultSeal::new(keys)))
+    }
+
+    /// Two programs with one keychain have a file each, and so a key each.
+    fn months_name(&self, address: &AccountAddress) -> String {
+        match self.program {
+            Some(program) => format!("{}-{program}", address.account),
+            None => address.account.to_string(),
+        }
+    }
+
+    /// Whoever asks the site about the orders and the months of this account holds this.
+    pub(super) fn alone_with_months(&self) -> Result<HeldLock, Fault> {
+        self.held(MONTHS, SITE_ASKED)
+    }
+
+    /// Where this account keeps the names of the map keys that signed prices.
+    pub(super) fn keys(&self) -> &Arc<dyn KeyringStore> {
+        &self.keys
+    }
+
     pub(super) fn space(&self, space: SpaceId) -> PathBuf {
         self.dir().join(SPACES).join(space.to_string())
     }
@@ -348,10 +405,13 @@ impl AccountFolder {
         LockDir::new(self.dir().join(LOCKS))
     }
 
-    /// Whoever changes the record or the keys holds this.
-    fn alone(&self) -> Result<HeldLock, Fault> {
-        let held = self.locks().lock(RECORD, OTHER_WRITES);
-        held.map_err(|why| {
+    /// Whoever changes the record, the keys or the file of the people holds this.
+    pub(super) fn alone(&self) -> Result<HeldLock, Fault> {
+        self.held(RECORD, OTHER_WRITES)
+    }
+
+    fn held(&self, what: &str, wait: Duration) -> Result<HeldLock, Fault> {
+        self.locks().lock(what, wait).map_err(|why| {
             if why.is_busy() {
                 Fault::Busy
             } else {
@@ -409,7 +469,7 @@ impl AccountFolder {
         self.clears(&alone)?;
         match self.record()? {
             Some(Record {
-                stage: Stage::In | Stage::Coming | Stage::Back,
+                stage: Stage::In | Stage::Coming | Stage::LetIn | Stage::Back,
                 ..
             }) => Err(Fault::HasAccount),
             Some(Record {
@@ -464,6 +524,24 @@ impl AccountFolder {
             Ok(draw()?.to_secret_bytes())
         })?;
         Ok(OwnDevice::from_secret_bytes(&kept)?)
+    }
+
+    /// Keeps the keys of a computer that was let in and has to wait. When this program ends today, the next one goes on with them tomorrow: with
+    /// new keys it would have to wait anew.
+    pub(super) fn waits(&self, address: &AccountAddress, own: &OwnDevice) -> Result<(), Fault> {
+        let mine = own.to_secret_bytes();
+        let kept = self.begin_with(Stage::LetIn, Named::Device, *address, || Ok(mine.clone()))?;
+        if *kept == *mine {
+            Ok(())
+        } else {
+            // An earlier try waits here already, and it is nearer to its end.
+            Err(Fault::HasAccount)
+        }
+    }
+
+    /// Forgets them. Whoever let this computer in has taken it out again, or the person gives up.
+    pub(super) fn forgets_let_in(&self, address: &AccountAddress) -> Result<(), Fault> {
+        self.forgets(Stage::LetIn, Named::Device, address)
     }
 
     /// Keeps a secret and writes down for which account it is, or gives the one that is there for the same account and the same step.
@@ -556,6 +634,8 @@ impl AccountFolder {
                 let gone = self.keys.delete(&self.entry(named, &record.address));
                 gone.map_err(Fault::Keychain)?;
             }
+            let months = KeyEntry::VaultKey.name(&self.months_name(&record.address));
+            self.keys.delete(&months).map_err(Fault::Keychain)?;
         }
         match std::fs::remove_dir_all(&left) {
             Err(why) if why.kind() != ErrorKind::NotFound => Err(Fault::Computer(why.to_string())),

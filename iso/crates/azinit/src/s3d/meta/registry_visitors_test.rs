@@ -4,8 +4,9 @@ use azlin_creds::Credential;
 use azlin_linkpass::guesses::GUESSES_OF_ONE;
 use azlin_linkpass::{Challenge, CHALLENGE_LEN, COST_LINK};
 use azlin_links::{ChangeMark, Changed, Pauses};
+use azlin_proto::raft::Sure;
 use azlin_regbase::{DropId, LogIndex, MetaGroupId, RequestId, SpaceId};
-use azlin_registry::check::Who;
+use azlin_registry::check::{SignedWith, Who};
 use azlin_registry::share_rows::{ShareFact, ShareRowOf};
 use azlin_registry::{ApplyCtx, Change};
 use azlin_wire::ids::ObjectName;
@@ -46,7 +47,8 @@ fn stranger(n: u8) -> Stands<'static> {
     }
 }
 
-fn link(n: u8, audience: Audience, password: Setting<PasswordRecord>) -> LinkNow {
+/// A link of Anna that shows one file. It has no other options.
+pub(crate) fn link(n: u8, audience: Audience, password: Setting<PasswordRecord>) -> LinkNow {
     let options = LinkOptions {
         audience,
         app_only: Switch::Off,
@@ -216,6 +218,10 @@ fn with_its_credential(open: &OpenLink) -> Known {
             device: claims.device,
         },
         nonce: claims.nonce,
+        signed_with: SignedWith {
+            group: paper.certificate().group,
+            epoch: claims.key_epoch,
+        },
         rules: claims.policy_epoch,
         place: claims.place,
         reach: Reach::Only(claims.scopes.clone().unwrap()),
@@ -398,7 +404,8 @@ async fn whoever_was_taken_out_does_not_go_on_with_a_link_for_people() {
     let there = visit(&site.leader, &new, &asked).await.unwrap();
     assert_eq!(outcome(&there), LinkOpened::SignIn);
 
-    let ctx = ApplyCtx::new(MetaGroupId::FIRST, LogIndex::new(99), site.leader.now());
+    let now = site.leader.now();
+    let ctx = ApplyCtx::new(MetaGroupId::FIRST, LogIndex::new(99), now, Sure::Agreed);
     take_out(&site.leader.sm.lock().conn, &ctx, DEVICE);
     let shows_the_newer = Stands {
         known: Some(&newer),

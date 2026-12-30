@@ -5,7 +5,7 @@
 //! this from next Monday on".
 
 use azlin_regbase::{DeviceId, MemberId};
-use azlin_seams::{ChainSeq, Hash48};
+use azlin_seams::{AccountKind, ChainSeq, Hash48};
 use azlin_teamlog as log;
 use azlin_teamlog::{BadChange, DeviceState};
 use azlin_wire::verbs::WrapPlace;
@@ -56,6 +56,8 @@ pub enum NotAdded {
     /// The time in the log stands still then, and it jumps when they know it again. A new device that begins its two days in between would be
     /// in too early.
     TimeNotAgreed,
+    /// The account is one of this kind, and its first entry has softer rules. The app draws it again.
+    SofterRules { kind: AccountKind },
 }
 
 impl From<TimeNotAgreed> for NotAdded {
@@ -80,6 +82,7 @@ variants_in_bytes! { NotAdded {
     13 => Invitation(why),
     14 => LeftOut { member, place },
     15 => TimeNotAgreed,
+    16 => SofterRules { kind },
 } }
 
 impl Refusal for NotAdded {
@@ -95,6 +98,7 @@ impl Refusal for NotAdded {
             | NotAdded::LeftOut { .. }
             | NotAdded::OtherAccount
             | NotAdded::NotWhatItSays
+            | NotAdded::SofterRules { .. }
             | NotAdded::NotBegun => Code::BadRequest,
             NotAdded::Key(why) => match why {
                 // The device reads the log again, wraps the newest keys, and sends once more.
@@ -129,6 +133,7 @@ impl Refusal for NotAdded {
             NotAdded::Together(why) => why.as_str(),
             NotAdded::Rules(why) => why.as_str(),
             NotAdded::TimeNotAgreed => TimeNotAgreed.reason(),
+            NotAdded::SofterRules { .. } => "rules_softer_than_the_kind",
         }
     }
 
@@ -253,6 +258,8 @@ closed_enum! {
         NobodyThere = 24 => "nobody_there",
         /// The entry says something that cannot be.
         Invalid = 25 => "entry_makes_no_sense",
+        /// Somebody who stands higher has stopped an order of this way back, so for 30 days it signs only a stop.
+        WayIsBarred = 26 => "way_back_is_barred",
     }
 }
 
@@ -286,6 +293,7 @@ impl From<&log::Refusal> for RuleSays {
             Why::TooNewInTheRole { .. } => RuleSays::RoleTooNew,
             Why::LastDevice => RuleSays::LastDevice,
             Why::KeyRefused => RuleSays::KeyWasRefused,
+            Why::WayIsBarred { .. } => RuleSays::WayIsBarred,
             Why::AnotherOneWaits => RuleSays::AnotherOneWaits,
             Why::AccountDeleted => RuleSays::AccountDeleted,
             Why::PolicyForbids(_) => RuleSays::Policy,
@@ -321,6 +329,7 @@ impl RuleSays {
             | RuleSays::RoleTooNew
             | RuleSays::LastDevice
             | RuleSays::KeyWasRefused
+            | RuleSays::WayIsBarred
             | RuleSays::AccountDeleted
             | RuleSays::Policy
             | RuleSays::LastOwner

@@ -42,7 +42,7 @@ use crate::codec::Part;
 use crate::devices::{Device, DeviceState};
 use crate::effective::{counts_for_everyone, goes_up};
 use crate::groups::{Group, GroupFacts, MemberFacts};
-use crate::members::{Member, MemberState};
+use crate::members::{Away, LogMoment, Member, MemberState, MOST_AWAY};
 use crate::ops::{GroupKind, GroupRole, GroupState};
 use crate::roles::Role;
 use crate::state::{TeamState, MAX_GROUP_DEPTH};
@@ -61,7 +61,8 @@ pub const ROW_NAME_DOMAIN: &str = "azlin-teamlog-row-name-v1";
 /// Caller: `leaf`.
 pub const ROW_DOMAIN: &str = "azlin-teamlog-row-v1";
 
-/// The most bytes of a row. The longest one has about 150.
+/// The most bytes of a row. Most have about 150. The longest one is that of a member who was suspended and came back 16
+/// times ([`MOST_AWAY`]), with about 900.
 ///
 /// Implements planning/architecture.md section 1.4 rule 4 (everything has a limit, stated up front).
 ///
@@ -70,9 +71,9 @@ pub const ROW_MOST: u32 = 1024;
 
 const ROW: Limits = Limits {
     max_input: ROW_MOST,
-    max_depth: 5,
-    max_items: 8,
-    max_total_items: 48,
+    max_depth: 6,
+    max_items: 16,
+    max_total_items: 256,
     max_text: 48,
 };
 
@@ -121,7 +122,7 @@ impl RowId {
 /// Implements planning/architecture.md section 5.3 (`reg_member`).
 ///
 /// Caller: `Row::Member`; azlin-guest-proof.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct MemberRow {
     /// His number.
     pub id: MemberId,
@@ -140,6 +141,9 @@ pub struct MemberRow {
     pub out_from: Option<ChainSeq>,
     /// The time from which that counts. It is there exactly when the place is.
     pub out_at: Option<Stamp>,
+    /// The times in which he was locked and which are over, oldest first, at most [`MOST_AWAY`]. What his devices signed
+    /// in one of them counts for nobody ([`Away::covers`]).
+    pub away: Vec<Away>,
 }
 
 /// A device, as its row says it.
@@ -207,7 +211,7 @@ pub struct InGroupRow {
 /// Implements planning/architecture.md section 5.12.
 ///
 /// Caller: `open`; azlin-guest-proof.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Row {
     /// The hash of the whole state.
     State(Hash48),
@@ -249,6 +253,7 @@ impl Row {
                     ends,
                     out_from,
                     out_at,
+                    away,
                 } = row;
                 let row = group([
                     id.put(),
@@ -259,6 +264,7 @@ impl Row {
                     ends.put(),
                     out_from.map(OwnNumber).put(),
                     out_at.put(),
+                    Value::Array(away.iter().map(put_away).collect()),
                 ]);
                 case(2, [row])
             }
@@ -317,6 +323,42 @@ impl Row {
     }
 }
 
+fn put_away(Away { from, to }: &Away) -> Value {
+    group([
+        OwnNumber(from.place).put(),
+        from.at.put(),
+        OwnNumber(to.place).put(),
+        to.at.put(),
+    ])
+}
+
+/// The times in which a member was locked. Each one ends after it began, and the next one begins after that.
+fn take_away(value: &Value) -> Result<Vec<Away>, NotRead> {
+    let list = value.as_array().ok_or(NotRead::OtherKind)?;
+    if list.len() > MOST_AWAY {
+        return Err(NotRead::OverLimit);
+    }
+    let is_before = |a: LogMoment, b: LogMoment| a.place <= b.place && a.at <= b.at;
+    let mut all: Vec<Away> = Vec::with_capacity(list.len());
+    for one in list {
+        let [from, from_at, to, to_at] = fields(one)?;
+        let from = LogMoment {
+            place: OwnNumber::take(from)?.0,
+            at: Part::take(from_at)?,
+        };
+        let to = LogMoment {
+            place: OwnNumber::take(to)?.0,
+            at: Part::take(to_at)?,
+        };
+        let is_next = all.last().is_none_or(|last| is_before(last.to, from));
+        if !is_next || !is_before(from, to) {
+            return Err(NotRead::NotAllowed);
+        }
+        all.push(Away { from, to });
+    }
+    Ok(all)
+}
+
 /// Words of a state that no entry has, so they have no number in the codec of the entries.
 impl Part for MemberState {
     fn put(&self) -> Value {
@@ -366,7 +408,7 @@ impl Part for DeviceState {
 }
 
 /// A row as it travels.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 enum Travels {
     /// With everything that it says.
     Open(Row),
@@ -424,7 +466,7 @@ fn take(value: &Value) -> Result<Travels, NotRead> {
         }
         2 => {
             let [row] = parts(rest)?;
-            let [id, kind, role, role_from, state, ends, out_from, out_at] = fields(row)?;
+            let [id, kind, role, role_from, state, ends, out_from, out_at, away] = fields(row)?;
             Row::Member(MemberRow {
                 id: Part::take(id)?,
                 kind: Part::take(kind)?,
@@ -434,6 +476,7 @@ fn take(value: &Value) -> Result<Travels, NotRead> {
                 ends: Part::take(ends)?,
                 out_from: number(out_from)?,
                 out_at: Part::take(out_at)?,
+                away: take_away(away)?,
             })
         }
         3 => {
@@ -631,7 +674,7 @@ impl TeamRows {
         };
         let is_there = self.rows.get(place).is_some_and(|(at, _)| *at == name);
         if is_there {
-            let open = |_name: &Hash48, row: &Row| Ok(Travels::Open(*row));
+            let open = |_name: &Hash48, row: &Row| Ok(Travels::Open(row.clone()));
             let way = self.way(place, open)?;
             return way.map(Shown::There).ok_or(NoRow::NotBeside);
         }
@@ -798,6 +841,7 @@ fn member_row(member: &Member) -> MemberRow {
         ends: member.app.as_ref().and_then(|app| app.expires_at),
         out_from: member.out_from,
         out_at: member.out_at,
+        away: member.away.clone(),
     }
 }
 

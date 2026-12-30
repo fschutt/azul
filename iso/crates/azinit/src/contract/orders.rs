@@ -18,6 +18,7 @@
 //! Example: the operator turns the private network on with a wrong number, and the server cannot be reached any more. Nobody says yes over a new
 //! connection, and ten minutes later the old settings are back.
 
+use azlin_links::PublicLinkId;
 use azlin_mesh::Id;
 use azlin_orders::{
     Attached, Digest, Does, Entry, HexBytes, Keys, NoKeys, OrderSet, PublicKey, Release, Role,
@@ -36,6 +37,7 @@ use azlin_wire::verbs::OrderDesk;
 use serde::{Deserialize, Serialize};
 
 pub mod desk;
+pub mod passed_on;
 
 // ---- for which desk, and by whom ------------------------------------------------------------------------------------------------
 
@@ -134,8 +136,14 @@ pub enum StoreOrder {
     Logs,
     /// The entitlement that this account has, as it was signed.
     ShowAccount {
-        #[serde(with = "account")]
+        #[serde(with = "as_text")]
         account: AccountId,
+    },
+    /// Which account a public link belongs to. Somebody reported the link, and the order that blocks it names the account. The id that the link had
+    /// before its owner gave it a new key works too.
+    WhoseLink {
+        #[serde(with = "as_text")]
+        link: PublicLinkId,
     },
     /// The map and the lists of the databases, for a cluster whose control database is gone. The file is a [`crate::s3d::papers::Bundle`]. Each paper
     /// in it has a signature of its own, so this order brings papers and decides about none of them.
@@ -211,6 +219,7 @@ pub enum StoreDone {
         lines: String,
     },
     Account(ItsPaper),
+    LinkOf(ItsAccount),
     Papers(PapersCame),
     DowngradeAllowed {
         version: String,
@@ -254,6 +263,18 @@ pub enum ItsPaper {
     None,
     /// The storage has no such account.
     NoAccount,
+}
+
+/// Whom a link belongs to. That the server could not read its rows is none of these ([`StoreNo::NotNow`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum ItsAccount {
+    Is {
+        #[serde(with = "as_text")]
+        account: AccountId,
+    },
+    /// There is no link with this id, and there was none.
+    NoLink,
 }
 
 /// What became of the papers in the file.
@@ -337,6 +358,7 @@ impl OrderSet for StoreOrder {
             StoreOrder::Status => "status",
             StoreOrder::Logs => "logs",
             StoreOrder::ShowAccount { .. } => "show-account",
+            StoreOrder::WhoseLink { .. } => "whose-link",
             StoreOrder::TakePapers { .. } => "take-papers",
             StoreOrder::AllowDowngrade(_) => "allow-downgrade",
             StoreOrder::Drain => "drain",
@@ -373,6 +395,7 @@ impl OrderSet for StoreOrder {
             StoreOrder::Status
             | StoreOrder::Logs
             | StoreOrder::ShowAccount { .. }
+            | StoreOrder::WhoseLink { .. }
             | StoreOrder::Disks
             | StoreOrder::DiskLives
             | StoreOrder::Offsite
@@ -407,6 +430,7 @@ impl OrderSet for StoreOrder {
             StoreOrder::Status
             | StoreOrder::Logs
             | StoreOrder::ShowAccount { .. }
+            | StoreOrder::WhoseLink { .. }
             | StoreOrder::AllowDowngrade(_)
             | StoreOrder::Drain
             | StoreOrder::Undrain
@@ -432,19 +456,24 @@ impl OrderSet for StoreOrder {
     }
 }
 
-/// An account in an order: its 32 hexadecimal digits.
-mod account {
-    use std::str::FromStr as _;
+/// The number of an account or of a link, as a person sees it. There is one way to write it, and another one is refused.
+mod as_text {
+    use std::fmt::Display;
+    use std::str::FromStr;
 
-    use azlin_regbase::AccountId;
     use serde::{de::Error as _, Deserialize as _, Deserializer, Serializer};
 
-    pub(super) fn serialize<S: Serializer>(id: &AccountId, to: S) -> Result<S::Ok, S::Error> {
-        to.collect_str(id)
+    pub(super) fn serialize<T: Display, S: Serializer>(it: &T, to: S) -> Result<S::Ok, S::Error> {
+        to.collect_str(it)
     }
 
-    pub(super) fn deserialize<'de, D: Deserializer<'de>>(from: D) -> Result<AccountId, D::Error> {
-        AccountId::from_str(&String::deserialize(from)?).map_err(D::Error::custom)
+    pub(super) fn deserialize<'de, T, D>(from: D) -> Result<T, D::Error>
+    where
+        T: FromStr,
+        T::Err: Display,
+        D: Deserializer<'de>,
+    {
+        T::from_str(&String::deserialize(from)?).map_err(D::Error::custom)
     }
 }
 
@@ -506,6 +535,23 @@ impl NetSettings {
                 .vswitch
                 .clone()
                 .map_or(PrivateNet::None, PrivateNet::Is),
+        }
+    }
+}
+
+impl NetSettings {
+    /// These settings after `change`.
+    #[must_use]
+    pub fn with(self, change: &NetChange) -> NetSettings {
+        match change {
+            NetChange::Firewall(filter) => NetSettings {
+                filter: *filter,
+                ..self
+            },
+            NetChange::Vswitch(private) => NetSettings {
+                private: private.clone(),
+                ..self
+            },
         }
     }
 }

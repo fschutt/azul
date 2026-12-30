@@ -28,6 +28,7 @@ use super::{
     own_keys::{document_key, NoKeys, OwnDevice},
     person::{key_in, only_entries, way_for_log},
 };
+use crate::signed_in::{keys_of_person, TeamLog};
 
 /// The keys that come out of a way back. They are in the memory only, and nobody has to keep them.
 #[derive(Debug)]
@@ -208,5 +209,31 @@ impl WayBack {
         let of_ways = keys.iter().filter(|key| key.kind == WrapKind::Recovery);
         let me = (&seal, self.keys.seal_secret());
         open_newest(of_ways, &member, &named, me, now)
+    }
+
+    /// Every key of the person that this way opens, the newest first. It can be a way that does not count any more.
+    ///
+    /// Example: Anna had lost everything, and her new laptop has made a key without the one before
+    /// ([`Renewed::anew`](super::Renewed::anew)). A year later she finds her old paper in a book. It lets nobody in, but it opens the key
+    /// that she had then. With that key behind her own ones in [`OpensWith`](crate::signed_in::OpensWith) her laptop opens the space in
+    /// which she was alone, and the next round over the spaces seals it to her newest key.
+    ///
+    /// `keys` is what `space_key_get` gives a device of hers for `KeysOf::Owner`.
+    ///
+    /// # Errors
+    ///
+    /// [`NoPersonKey::NotGiven`]: the paper opens no key of hers.
+    pub fn person_keys(
+        &self,
+        log: &TeamLog,
+        keys: &[WrappedKey],
+        now: Stamp,
+    ) -> Result<Vec<KeyBundle>, NoPersonKey> {
+        let opened = keys_of_person(log, &self.member(), self.keys.seal_secret(), keys, now);
+        let opened = opened.map_err(NoPersonKey::NotYours)?.keys;
+        if opened.is_empty() {
+            return Err(NoPersonKey::NotGiven);
+        }
+        Ok(opened)
     }
 }

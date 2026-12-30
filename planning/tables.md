@@ -264,7 +264,7 @@ bullets of `architecture.md`. A line that starts with `# R` names the line range
 | `space_chain_get` | `Read` | and owners and admins of the account |
 | `space_history_set` | `Signed` | - |
 | `keys_add` | `Own` | each wrap for itself, and only of a key that the sender may have too; a wrap is called damaged only by the one to whom it is sealed |
-| `space_list` | `Own` | only the spaces in which this person or this app has a role now |
+| `space_list` | `Own` | only the spaces in which this person or this app has a role now; the list of those without a manager: `Member`, and only owners and admins of the account |
 | `link_create` | `Read` | and the account's rule about who may make links (5.10); never a guest of another account |
 | `link_update` | `Manage` | or whoever made the link; a newer version of the same file also with `Change` |
 | `link_revoke` | `Own` | then `Manage` for each link by itself, or whoever made it |
@@ -317,10 +317,17 @@ bullets of `architecture.md`. A line that starts with `# R` names the line range
 | open upload sessions per device | 64 | `retry_after` |
 | request header | 16 KiB | `bad_request` |
 | `log_append` record | 64 KiB | `bad_request` |
-| uncompacted append-log bytes per account (they count against its quota) | 1 GiB | `quota_exceeded`; the account's devices get a notice to compact (5.13) |
+| uncompacted append-log bytes per account (they count against its quota) | 2 GiB | `quota_exceeded`; the account's devices get a notice to compact (5.13) |
 | `watch` streams per node | 50,000 | `overloaded`; the device goes to its backup home node (5.13) |
 | spaces in one `watch` subscription | 20,000 | `bad_request` |
 | queued events per watcher | one per (space, kind) | coalesced; security kinds are never dropped (5.13) |
+
+What the metadata group counts for each person of an account:
+
+| What | Default **est.** | At the limit |
+|---|---|---|
+| bytes in the logs | no more than is free afterwards, so 1 GiB for a person who is alone | `quota_exceeded`, and the answer says that it is his share |
+| new heads | 10,000 at once, then one every 30 seconds | `retry_after` |
 
 ### 2.5 table: the fields of every header and body
 
@@ -459,7 +466,7 @@ without parts anywhere it is the number alone. `{..}` is a map inside, `0 to 8 t
 | RetentionSet | `retention_set` question | 1 space: 16 bytes | 19 |
 | RetryAfter | `retry_after` refusal | 1 wait: 1 to 3600000; 2 why: (1 Uploads / 2 Questions / 3 Node / 4 TooFew / 5 NoRoomWhileAway / 6 Time / 7 SetBack) | 9 |
 | Returns | `object_restore` body | 1 outcomes: 1 to 1000 times [(1 There / 2 Erased / 3 NotThere / 4 NotKnown: why (1 Refused / 2 TooLong / 3 Unreadable / 4 Failed / 5 NoAnswer))] | 3005 |
-| Revoked | `revoked` refusal | 1 what: (1 Credential / 2 Device / 3 Member / 4 Account); 2 proof: (1 Follows / 2 NotHere) | 5 |
+| Revoked | `revoked` refusal | 1 what: (1 Device / 2 Member / 3 Account); 2 proof: (1 Follows / 2 NotHere) | 5 |
 | RightProof | `forbidden` body, `space_key_get` body | 1 team: 0 to 32 times [{1 entry: 1 to 65536 bytes; 2 signatures: 1 to 7168 bytes; 3 cosigners: 0 to 16 times [{1 by: (1 Device: device 16 bytes / 2 Recovery: member 16 bytes, way (1 Code / 2 Contacts)); 2 signatures: 1 to 7168 bytes}]; 4 passkeys: 0 to 16 times [{1 passkey: 1 to 1023 bytes; 2 client_data: 1 to 16384 bytes; 3 authenticator_data: 1 to 16384 bytes; 4 signature: 1 to 1024 bytes}]; 5 names: (1 Unset / 2 Is: value 1 to 4096 bytes)}]; 2 space: 0 to 32 times [{1 entry: 1 to 16384 bytes; 2 signatures: 1 to 7168 bytes; 3 cosigners: 0 to 16 times [{1 by: (1 Device: device 16 bytes / 2 Recovery: member 16 bytes, way (1 Code / 2 Contacts)); 2 signatures: 1 to 7168 bytes}]; 4 passkeys: 0 to 16 times [{1 passkey: 1 to 1023 bytes; 2 client_data: 1 to 16384 bytes; 3 authenticator_data: 1 to 16384 bytes; 4 signature: 1 to 1024 bytes}]}]; 3 team_head: {1 account: 16 bytes; 2 place: {1 seq: number; 2 hash: 48 bytes; 3 restores: number}; 3 state: 48 bytes; 4 signed: 0 to 253402300799; 5 signer: 48 bytes; 6 signatures: 1 to 7168 bytes}; 4 space_head: (1 Unset / 2 Is: value {1 account: 16 bytes; 2 space: 16 bytes; 3 place: {1 seq: number; 2 hash: 48 bytes; 3 restores: number}; 4 log: (1 Never: restores number / 2 At: entry {1 number: number from 1; 2 hash: 48 bytes}, restores number); 5 signed: 0 to 253402300799; 6 signer: 48 bytes; 7 signatures: 1 to 7168 bytes}); 5 certificate: 1 to 12288 bytes | 46274072 |
 | SessionRefresh | `session_refresh` question | none | 1 |
 | SessionRefreshAnswer | `session_refresh` answer | none | 1 |
@@ -478,7 +485,7 @@ without parts anywhere it is the number alone. `{..}` is a map inside, `0 to 8 t
 | SpaceKeyGet | `space_key_get` question | 1 of: (1 Owner / 2 Space: space 16 bytes / 3 Group: group 16 bytes / 4 Note / 5 Missing: of (1 Member: member 16 bytes / 2 Group: group 16 bytes / 3 Space: space 16 bytes / 4 Names) / 6 Request: space 16 bytes, request 16 bytes); 2 from: 1 to 4294967295; 3 after: (1 Unset / 2 Is: value {1 epoch: 1 to 4294967295; 2 kind: (1 MemberKey / 2 GroupKey / 3 SpaceKey / 4 Escrow / 5 Older / 6 Names / 7 Recovery); 3 recipient: 32 bytes}) | 91 |
 | SpaceKeyGetAnswer | `space_key_get` answer | 1 rest: (1 End / 2 More) | 3 |
 | SpaceKeyRotate | `space_key_rotate` question | 1 space: 16 bytes | 19 |
-| SpaceList | `space_list` question | 1 after: (1 Unset / 2 Is: value 16 bytes) | 21 |
+| SpaceList | `space_list` question | 1 which: (1 Mine / 2 WithoutManager: without (1 Unset / 2 Is: value 16 bytes)); 2 after: (1 Unset / 2 Is: value 16 bytes) | 43 |
 | SpaceListAnswer | `space_list` answer | 1 rest: (1 End / 2 More) | 3 |
 | SpacePromote | `space_promote` question | 1 space: 16 bytes | 19 |
 | SpacePromoteAnswer | `space_promote` answer | 1 again: (1 Now / 2 Already); 2 head: (1 Never / 2 Head: number number from 1); 3 time: 0 to 253402300799 | 25 |
@@ -489,10 +496,11 @@ without parts anywhere it is the number alone. `{..}` is a map inside, `0 to 8 t
 | TeamLogGet | `team_log_get` question | 1 from: number; 2 most: 1 to 256; 3 reading: (1 Member / 2 Recovering) | 17 |
 | TeamLogGetAnswer | `team_log_get` answer | 1 head: {1 account: 16 bytes; 2 place: {1 seq: number; 2 hash: 48 bytes; 3 restores: number}; 3 state: 48 bytes; 4 signed: 0 to 253402300799; 5 signer: 48 bytes; 6 signatures: 1 to 7168 bytes}; 2 rows: 0 to 1000; 3 rest: (1 End / 2 More) | 7384 |
 | TeamRow | `team_log_get` body | 1 seq: number; 2 time: 0 to 253402300799; 3 entry: {1 entry: 1 to 65536 bytes; 2 signatures: 1 to 7168 bytes; 3 cosigners: 0 to 16 times [{1 by: (1 Device: device 16 bytes / 2 Recovery: member 16 bytes, way (1 Code / 2 Contacts)); 2 signatures: 1 to 7168 bytes}]; 4 passkeys: 0 to 16 times [{1 passkey: 1 to 1023 bytes; 2 client_data: 1 to 16384 bytes; 3 authenticator_data: 1 to 16384 bytes; 4 signature: 1 to 1024 bytes}]; 5 names: (1 Unset / 2 Is: value 1 to 4096 bytes)} | 749259 |
+| UnmanagedSpaces | `space_list` body | 1 spaces: 0 to 1000 times [{1 space: 16 bytes; 2 state: (1 InUse / 2 Archived: since 0 to 253402300799); 3 others: (1 SomebodyIsIn / 2 Nobody)}] | 33005 |
 | UnsupportedVerb | `unsupported_verb` refusal | none | 1 |
 | Watch | `watch` question | 1 cursor: 0 to 64 times [{1 group: 0 to 65535; 2 epoch: number; 3 index: number}]; 2 first: number | 1614 |
 | WatchAnswer | `watch` answer | 1 alive: 1 to 315360000 | 7 |
-| WatchNews | `watch` body | 1 at: {1 group: 0 to 65535; 2 epoch: number; 3 index: number}; 2 news: (1 HeadChanged: space 16 bytes, number number from 1 / 2 TeamLog: account 16 bytes, seq number, op text of 0 to 64 bytes, subject (1 Account / 2 Member: member 16 bytes / 3 Device: device 16 bytes) / 3 SpaceLog: space 16 bytes / 4 Revoked: what (1 Device: device 16 bytes / 2 Member: member 16 bytes) / 5 KeyEpoch: of (1 Space: space 16 bytes / 2 Group: group 16 bytes), epoch 1 to 4294967295 / 6 PolicyChanged: epoch 0 to 4294967295 / 7 InboxItem: request 16 bytes, waiting number / 8 ObjectsWritten: space 16 bytes, names 1 to 64 times [(1 Pack: id 16 bytes / 2 Repository: name text of 1 to 160 bytes / 3 Drop: request 16 bytes, drop 16 bytes)] / 9 PeerOnline: address {1 device: 16 bytes; 2 peer: 32 bytes; 3 until: 0 to 253402300799; 4 signatures: 1 to 7168 bytes} / 10 LinkUsed: link 0 to 1152921504606846975, downloads number / 11 Resync / 12 Differ: spans 0 to 256 times [{1 from: 16 bytes; 2 to: 16 bytes}] / 13 Alive) | 10545 |
+| WatchNews | `watch` body | 1 at: {1 group: 0 to 65535; 2 epoch: number; 3 index: number}; 2 news: (1 HeadChanged: space 16 bytes, number number from 1 / 2 TeamLog: account 16 bytes, seq number, op text of 0 to 64 bytes, subject (1 Account / 2 Member: member 16 bytes / 3 Device: device 16 bytes) / 3 SpaceLog: space 16 bytes / 4 Revoked: what (1 Device: device 16 bytes / 2 Member: member 16 bytes) / 5 KeyEpoch: of (1 Space: space 16 bytes / 2 Group: group 16 bytes), epoch 1 to 4294967295 / 6 PolicyChanged: epoch 0 to 4294967295 / 7 InboxItem: request 16 bytes, waiting number / 8 ObjectsWritten: space 16 bytes, names 1 to 64 times [(1 Pack: id 16 bytes / 2 Repository: name text of 1 to 160 bytes / 3 Drop: request 16 bytes, drop 16 bytes)] / 9 PeerOnline: address {1 device: 16 bytes; 2 peer: 32 bytes; 3 until: 0 to 253402300799; 4 signatures: 1 to 7168 bytes} / 10 LinkUsed: link 0 to 1152921504606846975, downloads number / 11 Resync / 12 Differ: spans 0 to 256 times [{1 from: 16 bytes; 2 to: 16 bytes}] / 13 Alive / 14 KeyArrived: at (1 Account: account 16 bytes / 2 Space: space 16 bytes) / 15 KeyAwaited: at (1 Account: account 16 bytes / 2 Space: space 16 bytes)) | 10545 |
 | WatchWish | `watch` body | 1 wish: (1 Spaces: wanted 1 to 1000 times [{1 space: 16 bytes; 2 level: (1 Off / 2 Notify / 3 Sync / 4 Live)}] / 2 Compare: ranges 1 to 256 times [{1 from: 16 bytes; 2 to: 16 bytes; 3 fingerprint: 32 bytes}]) | 21007 |
 | WrappedKeys | `space_key_get` body | 1 keys: 0 to 1000 times [{1 kind: (1 MemberKey / 2 GroupKey / 3 SpaceKey / 4 Escrow / 5 Older / 6 Names / 7 Recovery); 2 epoch: 1 to 4294967295; 3 recipient: 32 bytes; 4 of: (1 Member: member 16 bytes / 2 Group: group 16 bytes / 3 Space: space 16 bytes / 4 Names); 5 envelope: 1 to 10240 bytes}] | 10308005 |
 | WrapsAdded | `keys_add` body | 1 outcomes: 0 to 1000 times [(1 Stored / 2 AlreadyThere / 3 NotNewest / 4 NoClaim / 5 KeyDue / 6 Unsound: why (1 Suite / 2 Recipient / 3 Context / 4 Signer / 5 Signature))]; 2 damaged: 0 to 32 times [(1 Noted / 2 NotYours / 3 NotThere / 4 TooOften)] | 3040 |
@@ -1310,6 +1318,8 @@ original layout). The bullet versions are in architecture.md.
 | `objects_written` | object keys before the commit (others prefetch) |
 | `peer_online` | device, iroh id (LAN sync) |
 | `link_used` | link, downloads |
+| `key_arrived` | account or space |
+| `key_awaited` | account or space |
 
 ### 5.13 table: `watch` levels (level, when, delivery)
 (also in bullets in architecture.md)

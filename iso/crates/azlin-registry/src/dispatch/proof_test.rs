@@ -12,11 +12,11 @@ use azlin_spaces::{FileRequest, GrantRole, HistoryMode, SpaceOp};
 use azlin_teamlog::{Op, Role, Which, Wipe};
 use azlin_wire::values::Setting;
 
-use super::super::spaces::bed::*;
+use super::super::spaces::bed::{self, *};
 use super::super::spaces::NoMemory;
 use super::*;
 use crate::check::{About, Known, Reach};
-use crate::testkit::{FaultyRead, SeededEntropy};
+use crate::testkit::{FaultyRead, SeededEntropy, FIRST_KEY};
 
 fn who(n: u8) -> Who {
     Who {
@@ -32,11 +32,13 @@ fn asks(bed: &Bed, who: Who, about: About) -> Whether {
         asker: Asker::Known(Box::new(Known {
             who,
             nonce: CredentialNonce::from_bytes([1; 16]),
+            signed_with: FIRST_KEY,
             rules: PolicyEpoch::new(1),
             place: bed.team_place(),
             reach: Reach::AllOfThePerson,
-            since: at(0),
+            since: at(bed.now),
             until: at(bed.now + 3_600),
+            signed_in: None,
         })),
         right: Right::Read,
         about,
@@ -133,12 +135,12 @@ fn whoever_left_gets_the_entry_and_his_app_gets_none() {
 fn whoever_is_out_of_a_space_gets_the_last_entry_that_ended_a_right_of_his() {
     let mut bed = Bed::new(HistoryMode::Full);
     bed.lets_in(person(CAROL), GrantRole::Viewer);
-    bed.lets_in(team_of(SALES), GrantRole::Viewer);
+    bed.lets_in(bed::team_of(SALES), GrantRole::Viewer);
     let of_the_space = || About::Space(SPACE);
     assert!(is_not_here(&hears(&bed, who(CAROL), of_the_space())));
     bed.does(ALICE, revoke(person(CAROL)), Vec::new());
     assert!(is_not_here(&hears(&bed, who(CAROL), of_the_space())));
-    bed.does(ALICE, revoke(team_of(SALES)), Vec::new());
+    bed.does(ALICE, revoke(bed::team_of(SALES)), Vec::new());
     let last = list_place(&bed);
     bed.lets_in(person(DAVE), GrantRole::Viewer);
 

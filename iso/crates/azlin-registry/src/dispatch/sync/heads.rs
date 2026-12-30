@@ -23,6 +23,8 @@ use azlin_wire::verbs as wire;
 use super::author::Writers;
 use super::objects::first_needed;
 use super::refused::{HeadIs, NoSync};
+use super::restore::being_set_back;
+use super::shares::one_more_head;
 use super::step::{after, thing, Step, Stop, Thing, OTHER_ROW};
 use super::{HeadDone, HeadSet};
 use crate::dispatch::spaces::heads as moves;
@@ -31,7 +33,7 @@ use crate::restore::coming::ComesBack;
 use crate::space_rows::Moved;
 use crate::store::RegistryRead;
 use crate::sync_rows::{
-    ByHead, Gone, HeadPlace, HeadRow, HeadStays, HeadWriter, KeptHeads, Lock, ObjectSeen,
+    ByHead, Gone, HeadPlace, HeadRow, HeadStays, HeadWriter, KeptHeads, Lock, ObjectSeen, Person,
     SpaceSync, SyncFact, SyncPart,
 };
 
@@ -54,6 +56,7 @@ pub(super) fn set<V: RegistryRead>(
             None => Err(NoSync::OtherHead(head_is(step, &sync)?).into()),
         };
     }
+    being_set_back(step)?;
     // After the head: whoever has an old head reads the newer one in any case, and learns of the key with it.
     let newest = step.space.key_epoch;
     if set.ask.key_epoch != newest {
@@ -61,6 +64,11 @@ pub(super) fn set<V: RegistryRead>(
     }
     are_there(step, set.new.needs.as_slice())?;
     let author = writers.mover(&step.space, &set.by)?;
+    let person = Person::Member {
+        account: set.by.account,
+        member: set.by.member,
+    };
+    one_more_head(step, person)?;
 
     let locked = locked_by_the_rule(step.space.new_objects, step.now);
     let place = put_head(

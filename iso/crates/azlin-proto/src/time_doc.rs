@@ -114,10 +114,8 @@ pub enum ClockState {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ClockDoubt {
-    /// The settings of the cluster name no time servers.
+    /// The time servers that the map of the cluster names cannot be asked, for example because a key is none.
     NoServers,
-    /// The setting that names them does not read.
-    ServersNotReadable,
     /// No time server was asked since this server started.
     NotAsked,
     /// Too few of them answered.

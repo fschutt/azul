@@ -109,7 +109,8 @@ variants_in_bytes! { SyncReply {
     3 => Ordered(done),
     4 => Restored(answer),
     5 => No(why),
-    6 => FilesBack,
+    6 => GoesOn,
+    7 => FilesBack,
 } }
 
 variants_in_bytes! { OrderSays {
@@ -195,7 +196,11 @@ variants_in_bytes! { NoSync {
     13 => NoSuchRestore,
     14 => OtherRestore { newest },
     15 => BadRestore,
-    16 => OnTheWay,
+    16 => LogsOfOne { used, most },
+    17 => TooManyHeads { wait },
+    18 => BeingSetBack { wait },
+    19 => TimeNotAgreed,
+    20 => OnTheWay,
 } }
 
 variants_in_bytes! { NotHis {
@@ -239,7 +244,7 @@ impl Canon for HeadIs {
 
 // ---- the regular work ----
 
-fields_in_bytes! { SyncSwept { heads, objects, orders, records, later, lost } }
+fields_in_bytes! { SyncSwept { heads, objects, orders, without_effect, records, later, lost } }
 
 #[cfg(test)]
 #[path = "bytes_test.rs"]

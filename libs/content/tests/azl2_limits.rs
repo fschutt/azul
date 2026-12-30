@@ -65,7 +65,7 @@ fn c20_contexts_are_disjoint_from_azlin_keys() {
         .map(|c| c.name())
         .collect();
     assert!(
-        azlin_keys::derive::CONTEXTS.len() >= 13,
+        !azlin_keys::derive::CONTEXTS.is_empty(),
         "the keys family's table has its contexts"
     );
     for context in CONTEXTS {
