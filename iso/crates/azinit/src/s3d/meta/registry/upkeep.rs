@@ -3,7 +3,8 @@
 //! - **The signed map.** The registry gets the newest one, with the keys it checks with and the servers that vote ([`super::map`]).
 //! - **The keys of the group.** The key that signs the credentials lives for thirty days. Seven days before its end the leader makes the
 //!   next one, tries it, and lets it take over on the day. A server that has a vote since a minute ago gets its sealed copies.
-//! - **What is due.** The rows of a device that nobody let in end after a week, and so does the data of an account that was closed long enough ago.
+//! - **What is due.** The rows of a device that nobody let in end after a week, and a step that waited for its day counts.
+//! - **The accounts that go.** What their owners have deleted fourteen days ago goes, some hundred rows with each entry ([`deletions`]).
 //!
 //! Every look begins with the rows, so there is no place where the work could be stopped half way: a leader that dies between two steps
 //! leaves rows in which the next leader finds the step that is missing.
@@ -34,6 +35,7 @@ use azlin_registry::{ApplyCtx, ApplyError, RegistryRead, StoreError};
 use tokio::time::MissedTickBehavior;
 
 use super::checks::Follows;
+use super::deletions;
 use super::issue::Leads;
 use super::look::follows;
 use super::map::Bringer;
@@ -160,7 +162,8 @@ pub async fn run(node: Arc<Node>) {
             }
         }
         if number % LOOKS_TO_WHAT_IS_DUE == 0 {
-            let faults = do_what_is_due(&*node).await;
+            let mut faults = do_what_is_due(&*node).await;
+            faults.extend(deletions::go_on(&*node, &*node).await);
             for fault in faults.iter().filter(|fault| !due.contains(fault)) {
                 crate::event!(log::Level::Error, "meta_corrupt", "{fault}");
             }
