@@ -64,8 +64,8 @@ impl Client {
             let asked = Arc::clone(&renewal);
             let write = move |exporter: &Exporter| {
                 let request = asked.question(exporter)?.encode();
-                let body = Bytes::copy_from_slice(&request.map_err(|_| NoCredential)?);
-                Sending::new(SessionRefresh {}, body).ok_or(NoCredential)
+                let body = request.map_err(|_| NoCredential)?;
+                Sending::new(SessionRefresh {}, Bytes::from(body)).ok_or(NoCredential)
             };
             let body = match self.ask_as_stranger(write, 0, Whom::Leader).await {
                 Ok(answer) => answer.body,
