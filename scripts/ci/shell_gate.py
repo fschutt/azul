@@ -20,10 +20,14 @@ RULES = {
     "request-without-limit": "curl and wget wait for ever for a server that is silent. Take --max-time, or --speed-limit with --speed-time (wget: --timeout), or fetch of libs/azci-tools/fetch.sh",
     "newest-version": "the newest version is another program tomorrow, and nobody has read it. Name the version, and its SHA-256 where it is a file",
     "ssh-key-stays": "a key in ~/.ssh/authorized_keys stays there after the script, and it opens the ssh server of the computer. libs/azci/analysis/own_sshd.sh starts one of the user on 127.0.0.1 that knows only the key of the test",
+    "range-of-a-language": "in en_US.UTF-8 the bash of Linux finds `١` between 0 and 9 and, in a regular expression, `é` between a and z, so a check that wants digits lets other signs through. Set `export LC_ALL=C` at the top of the script; where its programs need the language of the user, write `(LC_ALL=C; [[ ... ]])` or `*[!0123456789]*`",
     "job-without-limit": "a job that hangs holds its machine for six hours. Give it timeout-minutes, three times of what it takes",
 }
 REASON = re.compile(r"# shell: \S+(?: \S+){2,}")
 PIPEFAIL = re.compile(r"set -[a-zA-Z]*o pipefail|set -[a-zA-Z]+ -o pipefail|shopt -so pipefail")
+# a check of a word: `*[!0-9]*` in a case or an if, `=~ ^[0-9a-f]+$`. C.UTF-8 compares the signs by their numbers too
+RANGE = re.compile(r"\*\[[!^][^\]]*\w-\w|=~[^;]*\[\^?[^\]]*\w-\w")
+ONE_LANGUAGE = re.compile(r"^\s*(?:export\s[^#\n]*\b)?LC_ALL=(?:C|C\.UTF-8)(?=\s*(?:[;#]|$)|\s+\w+=)", re.M)
 # where a command begins: at the start of a line, behind a sign of the shell, behind a word such as `if`, and behind `NAME=value`
 BEGIN = r"(?:^|[;&|({`!]|\$\(|\b(?:if|then|do|else|while|until|sudo|exec|nice|env|run:)(?=\s))\s*(?:\w+=\S*\s+)*"
 
@@ -40,8 +44,9 @@ def commands(lines):
 
 def shell(text, strict):
     """`strict`: the shell runs with pipefail."""
-    found = []
+    found, one_language = [], bool(ONE_LANGUAGE.search(text))
     for n, code in commands(text.splitlines()):
+        if RANGE.search(code) and not one_language and "(LC_ALL=C;" not in code: found.append(("range-of-a-language", n))
         # `bash -c "a | grep -q b"` is a shell of its own, without pipefail
         here = re.sub(r"\b(?:ba|da|z)?sh -c \"(?:[^\"\\]|\\.)*\"", "", code)
         if strict and re.search(r"(?<!\|)\|&?\s*[ef]?grep\s+(?:-\S+\s+)*(?:-[a-zA-Z]*q|--quiet)", here): found.append(("grep-q-after-a-pipe", n))
@@ -141,6 +146,11 @@ CASES = [  # (file, text, the rules it must find): a rule that a change has brok
     ("a.sh", "# shell: the server of this test\ncurl http://127.0.0.1/\ncurl http://127.0.0.1/ # shell: our server\n", ["request-without-limit"]),
     ("a.sh", "npx --yes tool@latest\n# not tool@latest\nfetch https://example.org/a/b/releases/latest/download/c\n", ["newest-version"] * 2),
     ("a.sh", "cat key.pub >> ~/.ssh/authorized_keys\ntest -n \"${CI:-}\" || { echo no; exit 1; }\ncat key.pub >> \"$HOME/.ssh/authorized_keys\"\n", ["ssh-key-stays"] * 2),
+    ("a.sh", "case \"$1\" in '' | *[!0-9]*) exit 2 ;; esac\n[[ $1 =~ ^[0-9a-f]{40}$ ]] || exit 2\n# LC_ALL=C\n", ["range-of-a-language"] * 2),
+    ("a.sh", "LC_ALL=C sort a\ncase \"$1\" in *[!0-9]*) exit 2 ;; esac\n", ["range-of-a-language"]),
+    ("a.sh", "export LC_ALL=C TZ=UTC\ncase \"$1\" in *[!0-9]*) exit 2 ;; esac\n", []),
+    ("a.sh", "(LC_ALL=C; [[ $1 =~ ^[0-9]+$ ]]) || exit 2\n", []),
+    ("a.sh", "ls x-[0-9]*\ncase \"$1\" in *[!0123456789]*) exit 2 ;; esac\n[[ $1 =~ ^v ]] || exit 2\n", []),
     (".github/workflows/a.yml", "on: push\njobs:\n  a:\n    runs-on: x\n    steps:\n      - run: a\n        timeout-minutes: 3\n  b:\n    timeout-minutes: 5\n    steps: []\n  c:\n    uses: ./d.yml\n", ["job-without-limit"]),
     (".github/workflows/a.yml", "jobs:\n  a:\n    timeout-minutes: 5\n    steps:\n      - shell: bash\n        run: ls | grep -q x\n      - run: ls | grep -q x\n      - run: |\n          curl -O https://example.org/a\n", ["grep-q-after-a-pipe", "request-without-limit"]),
 ]

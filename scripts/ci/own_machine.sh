@@ -18,7 +18,7 @@ settings() {
   while IFS= read -r line || [ -n "$line" ]; do
     number=$((number + 1))
     [[ $line =~ ^[[:space:]]*(#.*)?$ ]] && continue
-    [[ $line =~ ^[A-Z_][A-Z0-9_]*=[^\'\"\$\`]*$ ]] || stop "$1, line $number is not NAME=VALUE (no export, no quotes, no \$)"
+    (LC_ALL=C; [[ $line =~ ^[A-Z_][A-Z0-9_]*=[^\'\"\$\`]*$ ]]) || stop "$1, line $number is not NAME=VALUE (no export, no quotes, no \$)"
     export "${line?}"
   done < "$1"
 }
@@ -44,7 +44,7 @@ REPOSITORY=${REPOSITORY:-fschutt/azul}; NAME=${REPOSITORY#*/}
 [ -x "$AZCI" ] || stop "$AZCI is no program"
 mkdir -p "$FOLDER"; FOLDER=$(realpath "$FOLDER"); CLONE=$FOLDER/$NAME
 # cron, systemd and the shell each read a path in their own way
-[[ $FOLDER$NAME =~ ^[A-Za-z0-9/._-]+$ ]] || stop "$FOLDER: take a folder of letters, digits, dots, - and _"
+(LC_ALL=C; [[ $FOLDER$NAME =~ ^[A-Za-z0-9/._-]+$ ]]) || stop "$FOLDER: take a folder of letters, digits, dots, - and _"
 command -v crontab > /dev/null || stop "no crontab on this machine"
 "$AZCI" __box-try 2> /dev/null || stop "this machine lets azci make no boxes. Its administrator types once: sudo $AZCI native box --for $(id -un)"
 

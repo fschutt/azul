@@ -158,7 +158,7 @@ WORK="$(mktemp -d)"
 trap 'rm -rf "${WORK:?}"' EXIT
 failed=0
 for what in "$@"; do
-  [ -f "$what" ] || [[ "$what" =~ ^Az[A-Za-z]+$ ]] || { echo "sideload: $what is neither a file nor an app name" >&2; exit 2; }
+  [ -f "$what" ] || (LC_ALL=C; [[ "$what" =~ ^Az[A-Za-z]+$ ]]) || { echo "sideload: $what is neither a file nor an app name" >&2; exit 2; }
 done
 for what in "$@"; do
   # a subshell with its own `set -e`, not `install_app || ...`: on the left of || bash ignores every failure inside the function

@@ -34,6 +34,7 @@
 # A run id is typed by hand and used in a path: `set -f` stops the expansion of globs in the words below, and every id must be digits.
 set -uo pipefail
 set -f
+export LC_ALL=C   # `[0-9]` below is the ten digits only; in en_US.UTF-8 bash takes the digits of other writings too
 MODE="${1:-}"
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO="$(cd "$HERE/../../.." && pwd)"

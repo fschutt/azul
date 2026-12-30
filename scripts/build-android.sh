@@ -126,7 +126,7 @@ LINK_PLATFORM="$PLATFORM"
 LINK_API=0
 for candidate in "$ANDROID_HOME"/platforms/android-*; do
     api="${candidate##*android-}"
-    case "$api" in ''|*[!0-9]*) continue ;; esac
+    case "$api" in ''|*[!0123456789]*) continue ;; esac
     if (( api >= 36 && api > LINK_API )) && [[ -f "$candidate/android.jar" ]]; then
         LINK_API="$api"
         LINK_PLATFORM="$candidate"
@@ -316,7 +316,7 @@ printf '%s' "$EXTRA_PERMISSIONS_XML" > "$PERM_FILE"
 AUTH_REDIRECT_XML=""
 AUTH_SCHEME="$(echo "${AZ_ANDROID_AUTH_SCHEME:-}" | tr -d '[:space:]')"
 if [[ -n "$AUTH_SCHEME" && "${HAS_JAVA:-0}" == "1" ]]; then
-    if [[ ! "$AUTH_SCHEME" =~ ^[A-Za-z][A-Za-z0-9+.-]*$ ]]; then
+    if ! (LC_ALL=C; [[ "$AUTH_SCHEME" =~ ^[A-Za-z][A-Za-z0-9+.-]*$ ]]); then
         echo "AZ_ANDROID_AUTH_SCHEME=$AUTH_SCHEME is no URL scheme" >&2
         exit 7
     fi

@@ -73,6 +73,7 @@
 #      refuses the retired key from then on, whether or not it ever saw the statement).
 
 set -euo pipefail
+export LC_ALL=C   # `[0-9]` below is the ten digits only; in en_US.UTF-8 bash takes the digits of other writings too
 
 die() { printf 'sign-release: %s\n' "$*" >&2; exit 1; }
 note() { printf '  %s\n' "$*" >&2; }
