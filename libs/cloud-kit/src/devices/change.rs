@@ -75,12 +75,7 @@ impl ThisDevice {
         }
         let seen = self.voice().seen().clone();
         let days = |device: &DeviceId| seen.iter().find(|seen| seen.device == *device);
-        let names = match self.names() {
-            Ok(names) => names,
-            Err(alarm) if alarm.is_alarm() => return Err(alarm),
-            // The list is good without the names.
-            Err(_no_names_now) => Names::default(),
-        };
+        let names = self.names_if_known()?;
         let now = self.now()?;
         let log = self.team()?.at(now);
         let member = self.member(&log)?;
@@ -103,6 +98,8 @@ impl ThisDevice {
 
     /// Lets a new computer into the account of the person. Its code was read, and the person has said that both screens show the same words.
     /// The answer is the line that the new computer has to get.
+    ///
+    /// The code can have the name of the new computer with it ([`Vouched::called`]), for example "Anna's phone". It cannot be changed later.
     ///
     /// The new computer also gets a note of what this one has seen: how long the lists are, and the newest state of each space. With it a
     /// server cannot show the new one an older state.
@@ -228,7 +225,13 @@ impl ThisDevice {
             }
             let now = self.now()?;
             let (person, stored) = (person(&team, now)?, BTreeSet::new());
-            let change = make(&self.inside(&team, &person, &stored, now)?, &team)?;
+            let names = match sends {
+                Sends::New => self.names_if_known()?,
+                // A name comes with somebody or something new.
+                Sends::Away => Names::default(),
+            };
+            let inside = self.inside(&team, &person, &stored, now)?;
+            let change = make(&inside.with_names(&names), &team)?;
             let mine = last_of(&change).ok_or(Fault::NotConfirmed)?;
             sent.push(mine);
             match self.send(sends, &change) {
@@ -245,7 +248,7 @@ impl ThisDevice {
         Err(last)
     }
 
-    fn send(&self, sends: Sends, change: &TeamChange) -> Result<EntryAdded, Fault> {
+    pub(super) fn send(&self, sends: Sends, change: &TeamChange) -> Result<EntryAdded, Fault> {
         let mut again = 1;
         loop {
             let sent = self.asked(|| Ok(block_on(sends.send(self.client(), change))??));

@@ -78,25 +78,27 @@ code is shown once: on the screen, or in the file --recovery-out names, which on
 Keep it: the code alone recovers the drive. The path is tested first, and a path that fails the \
 test stops the command before any drive is made. With --storage the account is opened on the storage \
 servers of that azlin:// line, and --recovery-out is needed: the paper in that file brings the account \
-back when every computer of it is lost. A line with an invitation holds a secret, so it is read from \
+back when every computer of it is lost. It also needs --name, the name that the people whom you let into \
+your spaces read, and --device-name can name this computer. Both are sealed: no server can read them, and \
+they cannot be changed later. A line with an invitation holds a secret, so it is read from \
 standard input: --storage -",
         flags: &[
             valued("storage", "LINE", "open the account on these storage servers: the azlin:// line of the storage, or - for a line on standard input"),
             valued("tier", "SIZE", "the size of the drive; default 100GB"),
-            valued("name", "NAME", "the name of the drive; default Azlin Storage"),
+            valued("name", "NAME", "the name of the drive; default Azlin Storage. With --storage it is your own name"),
             valued("recovery-out", "FILE", "write the recovery code into this file"),
             valued("operator", "NAME", "the storage operator to sign up at, by its name or fingerprint; default: Azlin"),
         ],
         examples: &[
             "azdrive cloud signup --recovery-out ./recovery.txt",
-            "azdrive cloud signup --storage 'azlin://203.0.113.7:12611/KEY?map=ROOT' --recovery-out ./paper.txt",
-            "azdrive cloud signup --storage - --recovery-out ./paper.txt < invitation.txt",
+            "azdrive cloud signup --storage 'azlin://203.0.113.7:12611/KEY?map=ROOT' --name Anna --recovery-out ./paper.txt",
+            "azdrive cloud signup --storage - --name Anna --recovery-out ./paper.txt < invitation.txt",
         ],
     },
     CommandSpec {
         name: "cloud invite",
         summary: "make a join code for another device",
-        usage: "cloud invite [--member NAME] [--code-file FILE --words WORDS] [--out FILE]",
+        usage: "cloud invite [--member NAME] [--code-file FILE --words WORDS [--new-device-name NAME]] [--out FILE]",
         details: "Makes a join code for another device. The code is a secret: whoever has it joins \
 the drive once. It carries the key of an encrypted drive, sealed for the device that joins, so that \
 device reads the files too. The code is printed, or with --out it goes into a file that only you \
@@ -107,6 +109,7 @@ answer is a line that it needs. That line is no secret.",
         flags: &[
             valued("code-file", "FILE", "the file with the code that the new computer shows; - reads standard input"),
             valued("words", "WORDS", "the six words on the screen of the new computer"),
+            valued("new-device-name", "NAME", "what your list of devices calls the new computer; it cannot be changed later"),
             valued("member", "NAME", "the member the code is for: a family of tokens of its own"),
             valued("out", "FILE", "write the code, or the line, into this file instead of printing it"),
         ],
@@ -224,6 +227,21 @@ already, --yes puts this in its place.",
             switch("yes", "also when others wait that would then never count"),
         ],
         examples: &["azdrive cloud way-back --recovery-out ./paper.txt --cards-out ./card.txt"],
+    },
+    CommandSpec {
+        name: "cloud sign-out",
+        summary: "sign out on this computer and delete its keys",
+        usage: "cloud sign-out --yes [--leave-uploads]",
+        details: "For a computer that you sell or give away, in an account on storage servers. It takes itself \
+out of the account and deletes its keys and what it has seen of the storage. The files in your folders \
+stay. When some files have not reached the storage yet, nothing is done and it says how many. Another \
+device of yours, your paper or your cards let you in again. For a computer that is gone, use azdrive cloud \
+lockdown on another one.",
+        flags: &[
+            switch("yes", "do it"),
+            switch("leave-uploads", "also when some files have not reached the storage; your other devices never get them"),
+        ],
+        examples: &["azdrive cloud sign-out --yes"],
     },
     CommandSpec {
         name: "cloud rotate",

@@ -60,7 +60,8 @@ header! {
 // ---- wrapped keys ----
 
 words! {
-    /// Which key is wrapped, and to whom. The answer to `space_key_get` goes by the order of these numbers.
+    /// Which key is wrapped, and to whom. The answer to `space_key_get` goes by the order of these numbers. The number 8 stays free: it was the key of a
+    /// file request, which comes with its proof now ([`KeysOf::Request`]).
     WrapKind {
         /// The key of a person, wrapped to one of his devices.
         1 MemberKey,
@@ -76,8 +77,6 @@ words! {
         6 Names,
         /// The key of a person, wrapped to one of his ways back: his printed code, or his contacts.
         7 Recovery,
-        /// The address of a file request, sealed to somebody who may only send files into the space.
-        8 RequestAddress,
     }
 }
 
@@ -117,7 +116,7 @@ impl WrapKind {
                 matches!(of, KeyOf::Member { .. })
             }
             WrapKind::GroupKey => matches!(of, KeyOf::Group { .. }),
-            WrapKind::SpaceKey | WrapKind::RequestAddress => matches!(of, KeyOf::Space { .. }),
+            WrapKind::SpaceKey => matches!(of, KeyOf::Space { .. }),
             WrapKind::Older => matches!(of, KeyOf::Member { .. } | KeyOf::Space { .. }),
             WrapKind::Names => matches!(of, KeyOf::Names),
         }
@@ -511,12 +510,12 @@ choice! {
         /// key, and when a newer one is there the answer is `conflict`. Example: a group has a new key, and nobody has wrapped it to Anna's new
         /// phone yet. It is the word of the server, so the device wraps only for people whom its own lists name.
         5 Missing { of: KeyOf },
-        /// The proof that the key of a file request comes from somebody who manages the space, for those who may only send files to it and cannot read
-        /// the list of the space. The body is a [`crate::verbs::RightProof`] of at most [`PROOF_MOST`] bytes, and its last entry of the space is the
+        /// The key of a file request, with the proof that somebody who manages the space has made it. It is for those who may only send files to it and
+        /// cannot read the list of the space. The body is a [`crate::verbs::RightProof`] of at most [`PROOF_MOST`] bytes, and its last entry of the space is the
         /// `request_set` of this request. `not_found` says that there is no such request, or that it is not open to the one who asks.
         ///
-        /// Example: Bob may send files to the request "invoices". Its key came to him sealed, and he cannot tell who sealed it. He asks this, checks
-        /// that a manager signed the entry with that key, and sends his files. Another key in the entry is an alarm, and he sends nothing.
+        /// Example: Bob may send files to the request "invoices". He asks this and checks that a manager signed the entry with the key. Then he seals
+        /// his files to it. With a key that nobody vouches for, a hacked server could read them.
         6 Request { space: SpaceId, request: RequestId },
     }
 }
@@ -727,7 +726,7 @@ header! {
     ///
     /// The same message says which wraps do not open. Example: a program on Mallory's laptop seals rubbish to Anna as "the key of sales". What lies there
     /// is not replaced, so nobody would hear that Anna has no key. Her phone calls the wrap damaged. The node notes it, and Anna is again in the
-    /// list of those who miss the key ([`KeysOf::Missing`]). A wrap that another device has sealed then takes the place.
+    /// list of those who miss the key ([`KeysOf::Missing`]). Who may then bring another one says [`WrapAdded::AlreadyThere`].
     KeysAdd {}
 }
 
@@ -735,8 +734,8 @@ header! {
     /// The body of `keys_add`. The wraps may belong to several groups and spaces. One of the two lists may be empty.
     NewWraps {
         1 must keys: List<WrappedKey, 0, ENVELOPES_MOST>,
-        /// Where wraps lie that do not open. Only the one to whom a wrap is sealed can say so: a person, a device for its own, and for a group
-        /// somebody who is in it.
+        /// Where wraps lie that do not open. Only the one to whom a wrap is sealed can say so: a device for its own, a person for his newest key, and
+        /// for a group somebody who is in it, when the group may read the space.
         ///
         /// Nothing is taken away for it. Example: Mallory has Anna's laptop for an hour and calls the links to her older keys damaged. They still
         /// lie there when Anna comes back with her printed code, and she reads the files of last year.
@@ -745,8 +744,7 @@ header! {
 }
 
 impl Body for NewWraps {
-    /// No place stands in both lists. A wrap that is called damaged makes room for one of another device, never for one of the device that said so: a
-    /// thief with one device could otherwise replace the only good one.
+    /// No place stands in both lists: whoever calls a wrap damaged can never bring the next one with the same device ([`WrapAdded::AlreadyThere`]).
     fn check(&self) -> Result<(), Bad> {
         let (keys, damaged) = (self.keys.as_slice(), self.damaged.as_slice());
         if keys.is_empty() && damaged.is_empty() {
@@ -776,8 +774,18 @@ choice! {
     #[derive(Copy)]
     WrapAdded {
         1 Stored,
-        /// There is a wrap of this key to this recipient, and it stays. A thief with a device could otherwise replace the only good one. Only one
-        /// that was called damaged makes room, and only for a wrap of another device.
+        /// There is a wrap of this key to this recipient, and it stays. A thief with a device could otherwise replace the only good one.
+        ///
+        /// Only a wrap that was called damaged ([`NewWraps::damaged`]) makes room for another one, and not for one of any device:
+        ///
+        /// | the wrap is sealed to | who may bring the next one |
+        /// |---|---|
+        /// | a person or a device | another device than the one that called it damaged, if it may bring this wrap at all |
+        /// | a group, and it is the key of a space | the same, and it has to be a device of a manager of the space |
+        /// | a group, and it is the key of another group | the same, and it has to be a device of an admin |
+        ///
+        /// Example: Mallory may only read the space, through "sales". Her phone calls the wrap for "sales" damaged, though it is good, and her
+        /// laptop brings rubbish for it. It hears `AlreadyThere`. Otherwise nobody in "sales" could open the space any more.
         2 AlreadyThere,
         /// No signed entry names this key, or there is a newer one.
         3 NotNewest,
@@ -792,7 +800,8 @@ choice! {
 words! {
     /// What became of the word that a wrap is damaged.
     CalledDamaged {
-        /// The node keeps the word beside the wrap. The wrap is still given out, until another device has left a new one.
+        /// The node keeps the word beside the wrap. The wrap is still given out, until a new one has taken its place. Who may bring that one says
+        /// [`WrapAdded::AlreadyThere`].
         1 Noted,
         /// It is sealed to somebody else. The node says this before it looks whether such a wrap is there, so nobody learns who has which key.
         2 NotYours,
