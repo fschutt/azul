@@ -37,7 +37,7 @@ use crate::account::{
     apply_key_revocation, KeyRevocationCmd, KeyRevocationFacts, KeyRevocationOutcome,
     KeyRevocationVerifier, OperatorError, RevokedKind,
 };
-use crate::apply::{Applied, ApplyCtx};
+use crate::apply::{Applied, ApplyCtx, Sure};
 use crate::devices::{device_revoked_events, revoke_device, revoke_member, Cut, DeviceOutcome};
 use crate::entries::{EntriesLimit, EntryKey, EntryRow, LogMark, LogOf};
 use crate::error::{ApplyError, StoreError};
@@ -1206,6 +1206,7 @@ impl Fixture {
             MetaGroupId::FIRST,
             LogIndex::new(index),
             UnixTime::from_secs(unix),
+            Sure::Agreed,
         )
     }
 

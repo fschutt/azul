@@ -17,7 +17,7 @@ use azlin_regbase::{
     VoterId,
 };
 
-use crate::apply::{refusal_defects, ApplyCtx};
+use crate::apply::{refusal_defects, ApplyCtx, Sure};
 use crate::canon::{from_slice, to_vec};
 use crate::cluster_rows::TakenMap;
 use crate::digest::registry_digest;
@@ -49,7 +49,7 @@ impl Group {
 
     fn hears(&mut self, cmd: &MapCmd) -> MapReply {
         let now = UnixTime::from_secs(1_800_000_000);
-        let ctx = ApplyCtx::new(MetaGroupId::FIRST, LogIndex::new(1), now);
+        let ctx = ApplyCtx::new(MetaGroupId::FIRST, LogIndex::new(1), now, Sure::Agreed);
         let applied = apply_map(&self.reg, &ctx, cmd).expect("the store answers");
         self.reg.commit(&applied.changes).expect("a commit");
         applied.reply
@@ -192,7 +192,7 @@ fn a_newer_map_brings_its_keys_and_voters_in_one_step() {
     });
     let cmd = MapCmd::Next(signed(&two));
     let now = UnixTime::from_secs(1_800_000_000);
-    let ctx = ApplyCtx::new(MetaGroupId::FIRST, LogIndex::new(2), now);
+    let ctx = ApplyCtx::new(MetaGroupId::FIRST, LogIndex::new(2), now, Sure::Agreed);
     let applied = apply_map(&group.reg, &ctx, &cmd).expect("the store answers");
     assert_eq!(applied.reply, MapReply::Taken);
     let kinds: Vec<&str> = applied
@@ -535,6 +535,7 @@ fn a_map_key_of_a_later_release_stops_this_server_and_is_not_refused() {
         MetaGroupId::FIRST,
         LogIndex::new(2),
         UnixTime::from_secs(1_800_000_000),
+        Sure::Agreed,
     );
     let applied = apply_map(&group.reg, &ctx, &MapCmd::Keys(vec![row]));
     assert_eq!(applied, Err(StoreError::NeedsUpdate.into()));
