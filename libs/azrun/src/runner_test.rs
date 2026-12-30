@@ -544,3 +544,73 @@ fn while_the_folders_of_a_preview_are_copied_everybody_else_is_served_and_the_pr
     assert!(locked(&runner.sites)["blog.test"].copying.is_empty());
     runner.shutdown();
 }
+
+/// The files of a site go to another network while the folders of its preview are copied, which takes minutes. The preview would work here on a site
+/// that is somewhere else.
+#[test]
+fn a_preview_does_not_start_in_a_network_that_its_site_left_while_it_was_copied() {
+    let rig = rig(test_limits());
+    let runner = runner(&rig);
+    let live = live_version(&runner, &rig, 1, "");
+    let folder = live.mounts().iter().find(|path| path.persist.is_some()).unwrap().host.clone();
+    for number in 0..300 {
+        std::fs::write(folder.join(format!("{number}.txt")), b"x").unwrap();
+    }
+    let preview = plan_full(&rig, 2, Mode::Preview, "memory_mb = 64", "", "");
+    let error = thread::scope(|scope| {
+        let start = scope.spawn(|| runner.add(preview));
+        loop {
+            let sites = locked(&runner.sites);
+            if sites["blog.test"].copying.contains_key(&2) {
+                // While this lock is held the copy is not over for the runner.
+                locked(&runner.leaving).insert("blog.test".to_string());
+                break;
+            }
+            drop(sites);
+            assert!(!start.is_finished(), "the copy was over before anybody saw it");
+            thread::yield_now();
+        }
+        start.join().unwrap().unwrap_err()
+    });
+    assert_eq!(error.status, 409, "{error:?}");
+    assert!(!rig.ctx.home.join("previews/blog.test/v2").exists(), "nothing of the copy stays");
+    assert!(!locked(&runner.sites)["blog.test"].versions.contains_key(&2));
+    runner.shutdown();
+}
+
+#[test]
+fn no_files_come_to_a_site_while_a_preview_is_copied_from_its_folders() {
+    let rig = rig(test_limits());
+    let runner = runner(&rig);
+    let live = live_version(&runner, &rig, 1, "");
+    runner.stop_version("blog.test", 1).unwrap();
+    assert!(live.wait_ended(Duration::from_secs(20)));
+    locked(&runner.sites).get_mut("blog.test").unwrap().copying.insert(2, "/versions/2".into());
+    assert!(!runner.keeps_out("blog.test") && locked(&runner.leaving).is_empty());
+    locked(&runner.sites).get_mut("blog.test").unwrap().copying.clear();
+    assert!(runner.keeps_out("blog.test"));
+    runner.shutdown();
+}
+
+#[test]
+fn a_version_that_gets_no_place_is_refused_before_anything_is_copied_for_it() {
+    let rig = rig(Limits { instances: 1, ..test_limits() });
+    let runner = runner(&rig);
+    let live = live_version(&runner, &rig, 1, "");
+    let error = runner.add(plan_full(&rig, 2, Mode::Preview, "memory_mb = 64", "", "")).unwrap_err();
+    assert!(error.status == 429 && error.text.contains("runs 1 versions"), "{error:?}");
+    assert!(!rig.ctx.home.join("previews").exists());
+    assert!(live.is_running());
+    runner.shutdown();
+}
+
+#[test]
+fn a_place_counts_from_the_moment_it_is_taken_until_it_is_given_back() {
+    let census = crate::instance::Census::default();
+    let first = census.place(1, |taken| taken).unwrap();
+    assert_eq!(census.place(1, |taken| taken).map(drop), Err(1), "a version that is about to start counts");
+    drop(first);
+    let second = census.place(1, |taken| taken).unwrap();
+    assert_eq!(second.start(|| Err("it does not start")).err(), Some("it does not start"));
+    assert!(census.place(1, |taken| taken).is_ok());
+}
