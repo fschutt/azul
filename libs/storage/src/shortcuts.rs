@@ -20,7 +20,9 @@ const SEPARATORS: [char; 2] = ['\\', '/'];
 
 /// What ends the name of a computer, besides a separator. Every other sign belongs to it, because Windows reads on. Example:
 /// `localhost\u{3002}evil.example` is a computer of `evil.example`: this full stop of Japanese texts counts as a dot in the name of a computer.
-const ENDS: [char; 6] = ['\0', '\r', '\n', '"', '<', '>'];
+const ENDS: [char; 4] = ['\0', '"', '<', '>'];
+/// The end of a line ends a name as well, but for `.library-ms`: an address there goes on in the next line.
+const LINE_ENDS: [char; 2] = ['\r', '\n'];
 
 /// How a shortcut is written.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -250,9 +252,12 @@ fn is_this_computer(host: &str) -> bool {
 
 /// The computer that a way names where the separators `run` stand between `before` and `after`.
 fn host_at<'a>(kind: Kind, before: &str, run: &str, after: &'a str) -> Option<&'a str> {
-    let end = after.find(|c: char| SEPARATORS.contains(&c) || ENDS.contains(&c)).unwrap_or(after.len());
-    let (host, then) = after.split_at(end);
-    let is_name = host.contains(char::is_alphanumeric);
+    let ends = |c: char| SEPARATORS.contains(&c) || ENDS.contains(&c) || kind != Kind::Xml && LINE_ENDS.contains(&c);
+    let (host, then) = after.split_at(after.find(ends).unwrap_or(after.len()));
+    // The space in front of `</url>` is the layout of the file.
+    let host = if then.starts_with('<') { host.trim_ascii_end() } else { host };
+    // Windows writes `㎎㏌` as `mgin` before it asks for the computer, so each sign that is not of ASCII counts as a letter.
+    let is_name = host.contains(|c: char| c.is_ascii_alphanumeric() || !c.is_ascii());
     let two = run.len() >= 2;
     // `\\?\UNC\files\team`
     if before.eq_ignore_ascii_case("unc") {
@@ -283,8 +288,8 @@ fn host_at<'a>(kind: Kind, before: &str, run: &str, after: &'a str) -> Option<&'
             Some(_) => two && run.contains('\\'),
             // `docs\\a` is a way below a folder. In a `.lnk` the byte before a text is its length.
             None if kind != Kind::Link && before.ends_with(char::is_alphanumeric) => false,
-            // `//nologo C:\a.vbs` is an option of a program, `//files/team` a way
-            None => two && (run.contains('\\') || then.starts_with(SEPARATORS) && !host.contains(' ')),
+            // `//nologo C:\a.vbs` is an option of a program, which only a `.lnk` has, and `//files/team` a way
+            None => two && (run.contains('\\') || then.starts_with(SEPARATORS) && !(kind == Kind::Link && host.contains(' '))),
         }
     };
     let is_drive = matches!(host.as_bytes(), [_, b':' | b'|']) && then.starts_with(SEPARATORS);

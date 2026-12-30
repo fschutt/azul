@@ -144,7 +144,10 @@ pub use self::{
     rules::Rules,
 };
 pub use crate::store::{Conditional, RemoteObject, RemoteStore};
-use self::made_here::{MadeHere, Origin};
+use self::{
+    made_here::{MadeHere, Origin},
+    rules::IgnoreFile,
+};
 use crate::{
     error::{fail, CloudError, CloudResult, Context},
     period::hex,
@@ -4982,7 +4985,7 @@ fn run_pass<R: SyncRemote + ?Sized>(
     let mut folders_back: BTreeSet<String>;
     // The folders whose letters the drive changed, by the name that the last pass knew, with the new one.
     let mut respelled: Vec<(String, String)> = Vec::new();
-    let (committed, actions, folder_actions, merged, etag, scan, base_after, restore_epoch) = loop {
+    let (committed, actions, folder_actions, merged, etag, scan, base_after, restore_epoch, ignore_file) = loop {
         attempt += 1;
         report.problems.truncate(told);
         report.told.clone_from(&told_counts);
@@ -5204,19 +5207,23 @@ fn run_pass<R: SyncRemote + ?Sized>(
         }
         // An ignore file that is not known here may leave out any file that is new here.
         let mut waits = BTreeSet::new();
-        let unknown = match root.rules.ignore_file() {
-            rules::IgnoreFile::Unreadable(why) => {
+        let ignore_file = match root.rules.ignore_file() {
+            // One way: the folder's own ignore file counts, and the drive's never comes.
+            IgnoreFile::Known if !hooks.backup && is_ignore_file_to_come(&root.rules, &scan, base, &remote) => IgnoreFile::ToCome,
+            told => told.clone(),
+        };
+        let unknown = match &ignore_file {
+            IgnoreFile::Unreadable(why) => {
                 waits = maybe_left_out(&scan, base, base_folders);
                 Some((Code::Unreadable, format!("cannot be read ({why}): new files and deletes wait here until it can")))
             }
-            // One way: the folder's own ignore file counts, and the drive's never comes.
-            rules::IgnoreFile::Known if !hooks.backup && is_ignore_file_to_come(&root.rules, &scan, base, &remote) => {
+            IgnoreFile::ToCome => {
                 waits = maybe_left_out(&scan, base, base_folders);
                 waits.remove(rules::IGNORE_FILE);
                 let why = String::from("the drive has another version of it: new files and deletes wait here until it has come");
                 (!waits.is_empty()).then_some((Code::Settling, why))
             }
-            rules::IgnoreFile::Known => None,
+            IgnoreFile::Known => None,
         };
         if let Some((code, why)) = unknown {
             if !report.problems.iter().any(|p| p.code == code && p.key == rules::IGNORE_FILE) {
@@ -5541,6 +5548,7 @@ fn run_pass<R: SyncRemote + ?Sized>(
                 scan,
                 base_after,
                 restore_epoch,
+                ignore_file,
             );
         }
         if hooks.cancelled() {
@@ -5571,6 +5579,7 @@ fn run_pass<R: SyncRemote + ?Sized>(
                     scan,
                     base_after,
                     restore_epoch,
+                    ignore_file,
                 );
             }
             None => {
@@ -5642,8 +5651,12 @@ fn run_pass<R: SyncRemote + ?Sized>(
     }
     // Taken in again and not told by this pass whether it is here (locked, a folder that could not be
     // read): the mark stays until one can tell.
-    // So with an ignore file that could not be read: what was left out stays marked.
-    let unknown = matches!(root.rules.ignore_file(), rules::IgnoreFile::Unreadable(_));
+    // So with an ignore file that could not be read or has not come from the drive yet, as while its two versions wait for the person's answer:
+    // without the mark, the next pass takes an edited file for one that was synced all the time, and sends it.
+    let unknown = match ignore_file {
+        IgnoreFile::Known => false,
+        IgnoreFile::Unreadable(_) | IgnoreFile::ToCome => true,
+    };
     for (key, entry) in &mut index.files {
         let untold = entry.left_out && !entry.cloud_only && (unknown || !scan.files.contains_key(key));
         entry.left_out = untold || root.rules.excluded(key).is_some();
