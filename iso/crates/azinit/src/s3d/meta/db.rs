@@ -32,6 +32,9 @@ use azlin_proto::restore_status::RestoreRan;
 use azlin_proto::rpc::UploadMeta;
 use rusqlite::{params, Connection, OptionalExtension, Transaction};
 
+use super::registry::checks::CHECKS;
+use super::registry::order::{self, Logged};
+use super::registry::right;
 pub use crate::s3d::store::volume::COLD_BASE;
 
 /// The object metadata of this block, one SQLite database.
@@ -466,6 +469,7 @@ impl MetaDb {
         let conn = crate::util::sqlite::open(path)?;
         conn.busy_timeout(std::time::Duration::from_secs(30))?;
         conn.execute_batch(SCHEMA)?;
+        conn.execute_batch(super::registry::SCHEMA)?;
         migrate(&conn)?;
         sync_retained(&conn)?;
         Ok(MetaDb { conn })
@@ -542,6 +546,7 @@ impl MetaDb {
     pub fn open_memory() -> Result<MetaDb> {
         let conn = Connection::open_in_memory()?;
         conn.execute_batch(SCHEMA)?;
+        conn.execute_batch(super::registry::SCHEMA)?;
         Ok(MetaDb { conn })
     }
 
@@ -640,8 +645,14 @@ impl MetaDb {
     /// The latest leader time an applied entry carried (K8-8): a leader stamps no earlier than
     /// it ([`azlin_proto::raft::leader_stamp`]). 0 before any.
     pub fn leader_time(&self) -> Result<i64> {
-        Ok(self
-            .meta_get(LEADER_TIME)?
+        Self::leader_time_in(&self.conn)
+    }
+
+    /// [`MetaDb::leader_time`] as the transaction of an entry sees it.
+    pub fn leader_time_in(conn: &Connection) -> Result<i64> {
+        let mut time = conn.prepare_cached("select value from sm_meta where key=?1")?;
+        let time: Option<Vec<u8>> = time.query_row([LEADER_TIME], |row| row.get(0)).optional()?;
+        Ok(time
             .and_then(|b| <[u8; 8]>::try_from(b.as_slice()).ok())
             .map_or(0, i64::from_be_bytes))
     }
@@ -659,6 +670,25 @@ impl MetaDb {
             RaftRequest::Proposed { .. } => {
                 RaftResponse::Error("a proposed entry inside another entry".into())
             }
+            // the state machine takes a batch apart before this
+            RaftRequest::Batch { .. } => {
+                RaftResponse::Error("a batch of entries inside another entry".into())
+            }
+            RaftRequest::Registry {
+                from,
+                at,
+                order,
+                objects,
+            } => {
+                let logged = Logged {
+                    from: *from,
+                    at: *at,
+                    order,
+                    objects: objects.as_deref(),
+                };
+                order::apply(tx, index, &logged, &CHECKS)?
+            }
+            RaftRequest::Asked { by, inner } => right::apply(tx, index, by, inner)?,
             RaftRequest::Charged {
                 share,
                 cap_bytes,
@@ -2723,7 +2753,8 @@ fn apply_proposed(
             if let RaftRequest::Commit { proof, .. } | RaftRequest::PartCommit { proof, .. } =
                 inner.uncharged()
             {
-                if !matches!(resp, RaftResponse::Written { .. }) {
+                // whoever lost his right may have got it back: his server looks once more and asks again
+                if !matches!(resp, RaftResponse::Written { .. } | RaftResponse::RightGone) {
                     if let Some(s) = session_row(tx, &proof.session)? {
                         if s.committed.is_none() {
                             orphan(tx, &s, at)?;

@@ -186,6 +186,9 @@ fn variant_index(r: &RaftRequest) -> usize {
         RaftRequest::RestorePage { .. } => 26,
         RaftRequest::PutIfAbsent { .. } => 27,
         RaftRequest::PieceMissing { .. } => 28,
+        RaftRequest::Batch { .. } => 29,
+        RaftRequest::Registry { .. } => 30,
+        RaftRequest::Asked { .. } => 31,
     }
 }
 

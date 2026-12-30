@@ -58,111 +58,54 @@
 use std::marker::PhantomData;
 use std::sync::Arc;
 
-use azlin_creds::{AppPerms, Scope, ScopedOp, Scopes};
 use azlin_known::{Read, Why};
 use azlin_proto::contract4::native::Verb;
 use azlin_proto::raft::{RaftRequest, RaftResponse};
 use azlin_proto::units::ByteSize;
-use azlin_regbase::{AccountId, LeaderTime, Place as ListPlace, SpaceId};
+use azlin_regbase::{AccountId, LeaderTime, SpaceId};
 use azlin_registry::{RegistryRead, StoreError};
-use azlin_wire::ids::{ObjectName, RequestId, UploadId};
 use azlin_wire::question::Ask;
-use azlin_wire::refuse::Missing;
+use azlin_wire::refuse::{Missing, WhatRevoked};
 use azlin_wire::verbs::Load;
 
 use super::account::Account;
 use super::answer::Refused;
 use super::limit::End;
 use super::names::Bucket;
-use super::session::{Guest, Who};
+use super::session::Guest;
 use super::store::{Moves, Standing, Store, TooFast};
 use super::uploads::{Upload, Uploads};
 use super::verbs::{Inner, Rules};
 use crate::s3d::control::Looked;
 use crate::s3d::map::Signed;
+use crate::s3d::meta::registry::issue::{AskedRefresh, Refreshed};
 use crate::s3d::placed::BodyWritten;
 use crate::s3d::NodeError;
 
 pub use azlin_proto::contract4::native::Right;
+/// Who asks for what, and what the registry says to it. The leader of the metadata group reads the same question once
+/// more, in the step in which it applies the change.
+pub use azlin_registry::check::{About, Asker, Known, May, Reach, Whether, Who, Yes};
 
 pub mod objects;
 pub mod orders;
 
-/// What a question is about. Its header says it, so it is known before the body comes.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum About {
-    /// Whoever asks, or his account.
-    Account,
-    Space(SpaceId),
-    /// One object of a space. A link opens this one and no other.
-    Object(SpaceId, ObjectName),
-    /// An upload that somebody began.
-    Upload(UploadId),
-    /// A file request, by its address.
-    Request(RequestId),
-    /// A link, by the bytes of its id. The registry knows in which space it is and who made it.
-    Link([u8; 8]),
-}
-
-impl About {
-    /// The space that the header names.
-    const fn space(&self) -> Option<SpaceId> {
-        match self {
-            About::Space(space) | About::Object(space, _) => Some(*space),
-            About::Account | About::Upload(_) | About::Request(_) | About::Link(_) => None,
-        }
-    }
-
-    /// What somebody hears who never had a right there: the same as when it does not exist. So nobody finds out which
-    /// ids are taken.
-    fn not_there(&self) -> Refused {
-        match self {
-            About::Space(_) | About::Object(_, _) => Refused::Missing(Missing::Space),
-            About::Upload(_) => Refused::Missing(Missing::Upload),
-            About::Request(_) => Refused::Missing(Missing::Request),
-            About::Link(_) => Refused::Missing(Missing::Link),
-            // everybody knows his own account
-            About::Account => Refused::OutOfScope,
-        }
+/// What somebody hears who never had a right there: the same as when it does not exist. So nobody finds out which ids
+/// are taken.
+fn not_there(about: &About) -> Refused {
+    match about {
+        About::Space(_) | About::Object(_, _) => Refused::Missing(Missing::Space),
+        About::Upload(_) => Refused::Missing(Missing::Upload),
+        About::Request(_) => Refused::Missing(Missing::Request),
+        About::Link(_) => Refused::Missing(Missing::Link),
+        About::Invitation { .. } => Refused::Missing(Missing::Person),
+        // everybody knows his own account, and whoever makes a new one drew its number himself
+        About::Account | About::NewAccount(_) => Refused::OutOfScope,
     }
 }
 
-/// A question that says which right it needs. There is no "none": one that a stranger may ask says [`Right::Anybody`].
-/// This goes as soon as the questions of `libs/wire` say it themselves.
-pub trait HasRight: Ask {
-    fn right(&self) -> Right;
-}
-
-macro_rules! rights {
-    ($($right:ident: $($question:ident)+;)+) => {
-        $($(impl HasRight for azlin_wire::verbs::$question {
-            fn right(&self) -> Right {
-                Right::$right
-            }
-        })+)+
-    };
-}
-
-rights! {
-    Anybody: Hello Ping MapGet PriceList SessionRefresh DeviceEnrollBegin DeviceEnrollFinish LinkResolve LinkLogin;
-    Own: Watch MemberAssert PushRegister SpaceKeyGet;
-    Member: TeamLogGet MemberGet;
-    Read: ObjectLocate ObjectList HeadGet HeadList LogGet SpaceChainGet LinkCreate LinkList ObjectVerify LockGet
-        ReplicaStatus;
-    Open: ObjectGet;
-    Change: PackPut PackCommit ObjectDelete HeadSet InboxList;
-    Append: LogAppend;
-    Drop: RequestUpload;
-    Manage: LinkUpdate LinkRevoke;
-    Signed: DeviceRemove SpaceCreate SpaceKeyRotate RetentionSet SpaceHistorySet GrantSet GrantRevoke RequestCreate
-        RequestRevoke TeamLogAppend LockSet HoldSet SpacePromote;
-    OwnUpload: ShardPut ShardForward PackCancel;
-    OtherNode: ReplicateStream;
-    Service: RestoreAsOf EntitlementPut;
-}
-
-/// A question whose header says all that [`Inner::enter`] needs.
-pub trait Asked: HasRight {
+/// A question whose header says all that [`Inner::enter`] needs. Which right it needs says [`Ask::right`].
+pub trait Asked: Ask {
     fn about(&self) -> About;
 
     /// Whether an object moves with it.
@@ -171,79 +114,11 @@ pub trait Asked: HasRight {
     }
 }
 
-/// How far a credential reaches by itself, whatever the registry says about its holder.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Reach {
-    /// It is the credential of a device. What its person may do says the registry.
-    AllOfThePerson,
-    /// An app or a link: no more than these.
-    Only(Scopes),
-}
-
-/// Somebody who has shown a credential.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Known {
-    pub who: Who,
-    pub reach: Reach,
-    /// When the credential ends.
-    pub until: LeaderTime,
-}
-
-/// Who asks.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Asker {
-    Known(Known),
-    /// He has shown no credential. Some rights need none: whoever has the address of a file request may use it.
-    Stranger,
-}
-
-/// The question to the registry whether somebody may do something.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Whether {
-    pub asker: Asker,
-    pub right: Right,
-    pub about: About,
-}
-
-/// How far the lists were read in which a right was looked up. It travels with a change to the leader of the metadata
-/// group, whose lists may go further: somebody may have been taken out meanwhile.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub struct Places {
-    /// In the team log of the account. `None`: the right does not come from there.
-    pub team: Option<ListPlace>,
-    /// In the member list of the space.
-    pub space: Option<ListPlace>,
-}
-
-/// What the registry says about a [`Whether`]. That it could not be read is none of these: see [`Read`].
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum May {
-    Yes(Yes),
-    /// He never had a right there.
-    Never,
-    /// He has a right there, and not this one: a viewer who writes.
-    Smaller,
-    /// He had one, and it ended.
-    Ended,
-    /// His credential was given out at a place of the team log that this server has not read yet.
-    Behind,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Yes {
-    /// Whose account it is about. For the guest of a space that is another one than his own. `None`: it is about no
-    /// account, for example a price list.
-    pub owner: Option<AccountId>,
-    /// The space, when the header does not name it: a file request belongs to one.
-    pub space: Option<SpaceId>,
-    pub places: Places,
-}
-
 /// Who wants a change of the metadata.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum By {
-    /// Somebody who asked for it, and how far the lists were read when his right was looked up.
-    Asker { whether: Whether, places: Places },
+    /// Somebody who asked for it. The leader looks up his right once more, by the newest rows.
+    Asker(Whether),
     /// This server clears away something of its own: an upload that nobody comes for any more.
     OwnWork,
 }
@@ -375,7 +250,6 @@ pub struct Allowed<S: Store, R: Kind> {
     inner: Arc<Inner<S>>,
     whether: Whether,
     verb: Verb,
-    places: Places,
     held: R::Held,
     /// The question counts for its account until this is dropped. `None`: it is about no account.
     seat: Option<S::Seat>,
@@ -510,7 +384,8 @@ impl<S: Store> Inner<S> {
         let Yes {
             owner,
             space: found,
-            places,
+            // the leader looks in newer lists than these
+            places: _,
         } = self.look_up(&whether).await?;
         let store = &self.free.store;
         stands_for(store.standing(), work_of(right))?;
@@ -549,7 +424,6 @@ impl<S: Store> Inner<S> {
             inner: Arc::clone(self),
             whether,
             verb: Q::VERB,
-            places,
             held,
             seat,
             right: PhantomData,
@@ -571,12 +445,16 @@ impl<S: Store> Inner<S> {
 
     async fn refused(&self, whether: &Whether, may: &May) -> Refused {
         match may {
-            May::Never => whether.about.not_there(),
+            May::Never => not_there(&whether.about),
             May::Smaller => Refused::OutOfScope,
-            May::Ended => Refused::Ended,
+            May::Ended => Refused::Ended(self.free.store.proof(whether).await),
             May::Behind => Refused::Behind {
                 leader: self.free.store.leader().await,
             },
+            May::Expired => Refused::Expired,
+            // whoever took this one credential back says nothing about the device or its person
+            May::Revoked(what @ WhatRevoked::Credential) => Refused::Revoked(*what, Read::NotThere),
+            May::Revoked(what) => Refused::Revoked(*what, self.free.store.proof(whether).await),
             // nobody refuses somebody who may
             May::Yes(_) => Refused::NotReadable,
         }
@@ -615,7 +493,9 @@ fn in_time_of(whether: &Whether, now: LeaderTime) -> Result<(), Refused> {
         (_, HangsOn::SomethingElse) => Ok(()),
         (Asker::Known(known), HangsOn::TheCredential) if now < known.until => Ok(()),
         (Asker::Known(_), HangsOn::TheCredential) => Err(Refused::Expired),
-        (Asker::Stranger, HangsOn::TheCredential) => Err(Refused::Stranger),
+        (Asker::Stranger | Asker::Service(_) | Asker::OtherNode, HangsOn::TheCredential) => {
+            Err(Refused::Stranger)
+        }
     }
 }
 
@@ -641,10 +521,10 @@ impl NotDone {
 impl<S: Store, R: Kind> Allowed<S, R> {
     /// Who asks. `None`: somebody without a credential, whose right needs none.
     #[must_use]
-    pub const fn who(&self) -> Option<Who> {
+    pub fn who(&self) -> Option<Who> {
         match &self.whether.asker {
             Asker::Known(known) => Some(known.who),
-            Asker::Stranger => None,
+            Asker::Stranger | Asker::Service(_) | Asker::OtherNode => None,
         }
     }
 
@@ -690,11 +570,8 @@ impl<S: Store, R: Kind> Allowed<S, R> {
         }
     }
 
-    fn by(&self, places: Places) -> By {
-        By::Asker {
-            whether: self.whether.clone(),
-            places,
-        }
+    fn by(&self) -> By {
+        By::Asker(self.whether.clone())
     }
 
     /// Asks the leader of the metadata group for a change. When he says that the right is gone, this server reads as far
@@ -703,7 +580,7 @@ impl<S: Store, R: Kind> Allowed<S, R> {
     /// Only the calls of [`objects`] and [`orders`] reach this, and each of them says for which rights it is.
     async fn propose(&self, request: RaftRequest) -> Result<RaftResponse, NotDone> {
         let store = &self.inner.free.store;
-        let first = store.propose(self.by(self.places), request.clone()).await;
+        let first = store.propose(self.by(), request.clone()).await;
         match first.map_err(NotDone::Store)? {
             Said::Done(said) => return Ok(said),
             Said::RightGone => {}
@@ -711,8 +588,8 @@ impl<S: Store, R: Kind> Allowed<S, R> {
         store.catch_up().await.map_err(NotDone::Store)?;
         let yes = self.inner.look_up(&self.whether).await;
         // he may again: somebody gave him the right back in this moment
-        let Yes { places, .. } = yes.map_err(NotDone::NoRight)?;
-        let second = store.propose(self.by(places), request).await;
+        yes.map_err(NotDone::NoRight)?;
+        let second = store.propose(self.by(), request).await;
         match second.map_err(NotDone::Store)? {
             Said::Done(said) => Ok(said),
             Said::RightGone => Err(NotDone::NoRight(Refused::NotNow)),
@@ -733,6 +610,17 @@ impl<S: Store> Allowed<S, may::OwnUpload> {
             return None;
         };
         self.inner.uploads.find(id, &self.who()?)
+    }
+}
+
+impl<S: Store> Allowed<S, may::Anybody> {
+    /// Asks the leader of the metadata group for a new credential. The proof in the question decides.
+    ///
+    /// # Errors
+    /// Nobody can answer now.
+    pub(super) async fn refresh(&self, asked: AskedRefresh) -> Result<Refreshed, Refused> {
+        let said = self.inner.free.store.refresh(asked).await;
+        said.map_err(|why| Refused::by_store(&why, "giving out a credential"))
     }
 }
 

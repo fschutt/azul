@@ -19,6 +19,7 @@ use azlin_proto::raft::{QuotaCheck, RaftRequest, StoredBytes};
 use azlin_proto::units::ByteSize;
 
 use super::account::Writes;
+use super::mark::{Holds, Mark};
 use super::names::{self, Bucket};
 
 /// The bytes of an account.
@@ -138,12 +139,13 @@ pub fn of_entry(
 
 fn look(entry: &RaftRequest) -> Option<(&str, Seen)> {
     match entry {
+        RaftRequest::Asked { inner, .. } => look(inner),
         RaftRequest::Commit {
             bucket, key, meta, ..
         }
         | RaftRequest::Put {
             bucket, key, meta, ..
-        } => match names::what_lies_at(bucket, key)?.writes() {
+        } => match written(bucket, key, &meta.etag)? {
             Writes::Index if meta.size.get() <= INDEX_OBJECT_MAX => {
                 Some((bucket.as_str(), Seen::Named))
             }
@@ -164,6 +166,22 @@ fn look(entry: &RaftRequest) -> Option<(&str, Seen)> {
         // this protocol.
         _ => None,
     }
+}
+
+/// What an object is by its place and its mark. `None`: it has no place of this protocol.
+fn written(bucket: &str, key: &str, mark: &str) -> Option<Writes> {
+    let name = names::what_lies_at(bucket, key)?;
+    Some(match Mark::parse(mark) {
+        Some(Mark {
+            holds: Holds::Records,
+            ..
+        }) => Writes::Index,
+        Some(Mark {
+            holds: Holds::Files,
+            ..
+        })
+        | None => Writes::of(name.class()),
+    })
 }
 
 #[cfg(test)]
