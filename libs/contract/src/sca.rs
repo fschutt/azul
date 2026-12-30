@@ -13,8 +13,12 @@
 //! e-mail is involved. The payer side stores none (D37).
 //!
 //! The unpaid clock does not change. A month that is not paid ends the period. Fourteen days
-//! later the drive is read-only. Ninety days after that, on day 104, it is locked and archived
-//! ([`crate::unpaid_promise`]). A confirmation made at any time pays the month like any payment.
+//! later the drive is read-only. It stays read-only until somebody pays: no date closes it. Only
+//! the operator closes it, by hand, when he moves its files to an offline copy. A confirmation
+//! made at any time pays the month like any payment.
+//!
+//! [`Standing::Locked`] and [`Banner::days_to_lock`] count to a lock on day 104. Only the pages of
+//! the first AzDrive and their token server have one, and both types go with those pages.
 
 use std::fmt;
 
@@ -197,8 +201,8 @@ impl fmt::Display for ActionRefusal {
 }
 
 /// Where a drive stands on the unpaid clock. The clock is the contract's. The period ends.
-/// [`WRITABLE_GRACE_SECS`] later the drive is read-only. [`READ_ONLY_SECS`] after that it is
-/// locked.
+/// [`WRITABLE_GRACE_SECS`] later the drive is read-only. At the token server of the first AzDrive
+/// it is locked [`READ_ONLY_SECS`] after that. An account in the registry has no such day.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Standing {
     /// The paid period runs until `until` (seconds since 1970).
@@ -218,7 +222,9 @@ pub fn standing(period_until: i64, now: i64) -> Standing {
     let read_only_at = period_until.saturating_add(WRITABLE_GRACE_SECS);
     let locked_at = read_only_at.saturating_add(READ_ONLY_SECS);
     if now < period_until {
-        Standing::Running { until: period_until }
+        Standing::Running {
+            until: period_until,
+        }
     } else if now < read_only_at {
         Standing::Writable {
             read_only_at,
