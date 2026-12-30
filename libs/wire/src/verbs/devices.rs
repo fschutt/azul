@@ -139,7 +139,7 @@ header! {
     /// device, all but one, or all of them, and whether they are to erase themselves. A device that still waits for its approval goes with an entry
     /// too, `device_refuse`.
     ///
-    /// The entry counts at once. The device that is out gets it as the proof beside `revoked` ([`crate::verbs::EndProof`]), and what it does on its own
+    /// The entry counts at once. The device that is out gets it as the proof beside `revoked` ([`crate::verbs::RightProof`]), and what it does on its own
     /// disk it does because of the entry, and never because a server says so.
     DeviceRemove {}
 }

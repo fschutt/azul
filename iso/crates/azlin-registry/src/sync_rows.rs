@@ -1649,6 +1649,41 @@ impl SyncTable {
     pub(crate) fn object(&self, at: &ObjectAt) -> Option<ObjectFact> {
         self.objects.get(at).copied()
     }
+
+    /// The objects of a space behind `after`, in the order of their names.
+    pub(crate) fn objects(
+        &self,
+        account: &AccountId,
+        space: &SpaceId,
+        after: Option<&ObjectName>,
+        limit: PageLimit,
+    ) -> Vec<(ObjectName, ObjectFact)> {
+        self.objects
+            .range((objects_from(account, space, after), Bound::Unbounded))
+            .take_while(|(at, _)| at.account == *account && at.space == *space)
+            .take(limit.get())
+            .map(|(at, fact)| (at.name.clone(), *fact))
+            .collect()
+    }
+}
+
+/// Where the objects of a space begin, or go on behind `after`.
+fn objects_from(
+    account: &AccountId,
+    space: &SpaceId,
+    after: Option<&ObjectName>,
+) -> Bound<ObjectAt> {
+    let at = |name: ObjectName| ObjectAt {
+        account: *account,
+        space: *space,
+        name,
+    };
+    match after {
+        Some(name) => Bound::Excluded(at(name.clone())),
+        None => Bound::Included(at(ObjectName::Pack {
+            id: PackId::from_bytes([0; 16]),
+        })),
+    }
 }
 
 /// What a store answers to a change of an object that is something else by now.
@@ -1769,6 +1804,49 @@ impl SyncOver {
             Some(fact) => Ok(*fact),
             None => base.object(at),
         }
+    }
+
+    /// The objects of a space behind `after`, in the order of their names.
+    pub(crate) fn objects(
+        &self,
+        base: &impl RegistryRead,
+        account: &AccountId,
+        space: &SpaceId,
+        after: Option<&ObjectName>,
+        limit: PageLimit,
+    ) -> Result<Vec<(ObjectName, ObjectFact)>, StoreError> {
+        let mut rows: BTreeMap<ObjectName, ObjectFact> = BTreeMap::new();
+        let ours = self
+            .objects
+            .range((objects_from(account, space, after), Bound::Unbounded))
+            .take_while(|(at, _)| at.account == *account && at.space == *space);
+        let mut changed: BTreeSet<&ObjectName> = BTreeSet::new();
+        for (at, fact) in ours {
+            changed.insert(&at.name);
+            if let Some(fact) = fact {
+                rows.insert(at.name.clone(), *fact);
+            }
+        }
+        let mut theirs = 0_usize;
+        let mut start = after.cloned();
+        loop {
+            let page = base.objects_page(account, space, start.as_ref(), limit)?;
+            let full = page.len() == limit.get();
+            let last = page.last().map(|(name, _)| name.clone());
+            for (name, fact) in page {
+                if !changed.contains(&name) {
+                    theirs = theirs.saturating_add(1);
+                    rows.insert(name, fact);
+                }
+            }
+            match last {
+                Some(last) if full && theirs < limit.get() && start.as_ref() < Some(&last) => {
+                    start = Some(last);
+                }
+                Some(_) | None => break,
+            }
+        }
+        Ok(rows.into_iter().take(limit.get()).collect())
     }
 }
 

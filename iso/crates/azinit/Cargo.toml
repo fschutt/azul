@@ -20,6 +20,11 @@ path = "src/main.rs"
 name = "locks"
 harness = false
 
+# The same for the programs that touch a disk.
+[[test]]
+name = "disks"
+harness = false
+
 [features]
 # Needed for "S3 over iroh" feature: S3 HTTP/1.1 requests, but on iroh streams, ALPN azlin/s3/1.
 iroh = ["dep:iroh", "dep:n0-error"]

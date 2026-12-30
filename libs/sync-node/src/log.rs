@@ -108,7 +108,7 @@ impl LoggedRecord {
 ///
 /// Caller: the registry, when it gives a record its place; `ReadLog`.
 pub fn number_after(last: Option<RecordNumber>, restores: u32) -> Option<RecordNumber> {
-    let last = last.map_or(0, |last| last.get());
+    let last = get(last);
     let more = match restores {
         0 => 1,
         _ if mutant!("sync_number_goes_on_after_a_restore") => 1,
@@ -120,9 +120,16 @@ pub fn number_after(last: Option<RecordNumber>, restores: u32) -> Option<RecordN
 /// How often the whole storage was set back between two records with these numbers, 0 when one follows the other. `None`:
 /// there is a record between the two, or `number` does not lie behind `last`.
 pub(crate) fn restores_between(last: Option<RecordNumber>, number: RecordNumber) -> Option<u32> {
-    let last_number = last.map_or(0, |last| last.get());
-    let Ok(restores) = u32::try_from(number.get().checked_sub(last_number)? / ABOVE_A_COPY) else {
+    let Ok(restores) = u32::try_from(number.get().checked_sub(get(last))? / ABOVE_A_COPY) else {
         return None;
     };
     (number_after(last, restores) == Some(number)).then_some(restores)
+}
+
+/// The number, and 0 for a log without a record.
+fn get(last: Option<RecordNumber>) -> u64 {
+    match last {
+        Some(last) => last.get(),
+        None => 0,
+    }
 }
