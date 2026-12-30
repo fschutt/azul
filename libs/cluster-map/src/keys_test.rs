@@ -49,6 +49,22 @@ fn the_name_of_a_signing_key_is_the_registrys() {
     );
 }
 
+/// The registry and the servers write the number of the suite before a key.
+#[test]
+fn a_key_of_another_suite_is_no_key_of_a_map() {
+    let with_suite = |suite: [u8; 2]| [suite.as_slice(), &[7; PUBLIC_BYTES]].concat();
+    let key = PublicKeys::from_bytes(&[7; PUBLIC_BYTES]);
+    assert_eq!(PublicKeys::from_signer(&with_suite([0, 3])), key);
+    for bytes in [
+        with_suite([0, 1]),
+        vec![0],
+        vec![7; PUBLIC_BYTES],
+        Vec::new(),
+    ] {
+        assert_eq!(PublicKeys::from_signer(&bytes), Err(NotAKey));
+    }
+}
+
 #[test]
 fn a_stored_map_key_reads_back_and_is_never_printed() {
     let key = map_key(3);
