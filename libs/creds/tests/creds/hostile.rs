@@ -258,6 +258,7 @@ fn s9e_18_a_field_of_the_wrong_type_or_length_is_refused_not_repaired() {
         .put(9, Value::Uint(u64::from(EPOCH.get())))
         .put(10, Value::Bytes(vec![0x55; 16]))
         .put(13, holder_value(&claims.holder))
+        .put(14, place_value(&claims.place))
         .crit(&[13]);
     for (name, bad) in [
         ("text", Value::Text("account".to_string())),
@@ -286,6 +287,7 @@ fn s9e_18_a_field_of_the_wrong_type_or_length_is_refused_not_repaired() {
         .put(9, Value::Uint(7))
         .put(10, Value::Bytes(vec![0x55; 16]))
         .put(13, holder_value(&claims.holder))
+        .put(14, place_value(&claims.place))
         .crit(&[13])
         .build()
         .expect("a payload");

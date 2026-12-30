@@ -198,7 +198,6 @@ questions! {
     SessionRefresh -> SessionRefreshAnswer,
     Watch -> WatchAnswer,
     DeviceEnrollBegin -> DeviceEnrollBeginAnswer,
-    DeviceEnrollFinish -> DeviceEnrollFinishAnswer,
     DeviceRemove -> EntryAdded,
     MemberAssert -> MemberAssertAnswer,
     PushRegister -> PushRegisterAnswer,

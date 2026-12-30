@@ -182,6 +182,14 @@ The checkout API is the payments service's, on `pay.azlin.io`.
   - A closed tier answers 409 `{"error": "tier_unavailable", "message": "temporarily unavailable", "waitlist": true,
     "reason"}` and counts in `capacity_refusals`.
   - The answer carries `price_version` and `price_lock`.
+- **An order names the price that was shown** (`shown`, `azlin_contract::ShownPrice`). A new order names the list, the
+  amount and the currency: `{"of": "list", "list": 7, "price": {"amount": 499, "currency": "EUR"}}`. A renewal under a
+  price lock names the most that it may cost: `{"of": "at_most", "price": {...}}`.
+  - The service works out the price from its own checked list. When the order names another one, or none, it answers 409
+    `{"error": "price_changed", "now": {"amount", "currency"}}` and makes no order.
+  - Example: the page shows 4.99 of list 7, and list 8 with 5.99 goes on sale before the click. The order is refused, the
+    page loads list 8, and the buyer decides again.
+  - A recurring plan stays at the amount of its order: the provider charges what the order's session named.
 - **A renewal** names its earlier checkout: `"renews": {"checkout_id", "issue_key"}` (the issue key from that
   checkout's sealed signup, which only its app holds).
   - It must be paid, of the same tier, and its lock unused by a paid renewal.

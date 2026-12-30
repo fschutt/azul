@@ -229,4 +229,53 @@ fn keys(rows: &mut Rows) {
             ]),
         },
     );
+    rows.ask_too(
+        " for those who have no wrap",
+        SpaceKeyGet {
+            of: KeysOf::Missing {
+                of: KeyOf::Space { space: space() },
+            },
+            from: Epoch::new(3).unwrap(),
+            after: Setting::Unset,
+        },
+    );
+    rows.add(
+        "space_key_get",
+        "body with those who have no wrap",
+        &MissingWraps {
+            wraps: list(vec![MissingWrap {
+                kind: WrapKind::GroupKey,
+                recipient: key(),
+            }]),
+        },
+    );
+
+    rows.ask(KeysAdd {});
+    rows.add(
+        "keys_add",
+        "body",
+        &NewWraps {
+            keys: list(vec![wrapped(
+                WrapKind::GroupKey,
+                KeyOf::Group { group: group() },
+            )]),
+        },
+    );
+    rows.answer::<KeysAdd>("", &KeysAddAnswer {});
+    rows.add(
+        "keys_add",
+        "body of the answer",
+        &WrapsAdded {
+            outcomes: list(vec![
+                WrapAdded::Stored,
+                WrapAdded::AlreadyThere,
+                WrapAdded::NotNewest,
+                WrapAdded::NoClaim,
+                WrapAdded::KeyDue,
+                WrapAdded::Unsound {
+                    why: WhyUnsound::Context,
+                },
+            ]),
+        },
+    );
 }

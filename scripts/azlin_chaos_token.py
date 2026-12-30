@@ -220,8 +220,11 @@ class World:
         if key:
             headers[azlin_contract.IDEMPOTENCY_HEADER] = key
         try:
-            status, value, _ = self.client.call(method, path, body, bearer=bearer,
-                                                headers=headers)
+            if (method, path) == ('POST', '/v1/checkout'):
+                status, value, _ = self.client.order(body, headers=headers)
+            else:
+                status, value, _ = self.client.call(method, path, body, bearer=bearer,
+                                                    headers=headers)
         except LOST:
             return None
         return status, value

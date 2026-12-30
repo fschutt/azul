@@ -6,12 +6,13 @@
 //! | what happened | what follows |
 //! |---|---|
 //! | no connection | the next address, of the same node or of another one |
-//! | no answer, and a repeat does no harm | another node |
-//! | no answer to `head_set`, `log_append`, `team_log_append` | the caller first reads whether it was done |
+//! | no answer to a write | another node: when it was done, the answer says that it is there already |
+//! | no answer to `head_set` | the caller first reads whether it was done, because another device may have gone on since |
 //! | no answer to a question that only reads | another node, and nobody says that something may have been done |
 //! | `overloaded`, `lagging` | another node, or the leader |
 //! | `retry_after`, `not_ready` | the same after the wait that the node names |
 //! | `retry_after` because too few nodes are there | another node after the wait: this one may be the one that is cut off |
+//! | `retry_after` because one is away and the others are full | the same after the wait: they all say it |
 //! | `retry_after` because the node itself has to wait | a write may have been done: as for no answer |
 //! | `map_stale` | the same after the newer map |
 //! | `conflict` and every fatal status | the caller hears it at once |
@@ -22,13 +23,13 @@ use std::time::Duration;
 
 use azlin_contract::native::{Status, Verb};
 use azlin_wire::{
+    claimed::Claimed,
     refuse::{Forbidden, Refusal, RetryAfter, WhyForbidden, WhyWait},
     values::Wait,
 };
 use azul_crypto::Rng;
 
 use crate::{
-    claimed::Claimed,
     fault::{Lost, NoLink, NotDone},
     settings::Limits,
 };
@@ -111,15 +112,14 @@ impl Attempts {
         }
     }
 
-    /// After an attempt that left and got no answer. The verb says whether it may be repeated as it
-    /// was.
+    /// After an attempt that left and got no answer.
     pub(crate) fn no_answer(&mut self, verb: Verb, lost: Lost, rng: &mut dyn Rng) -> Next {
         if verb.only_reads() {
             return self.again(At::Other, None, NotDone::NoAnswer(lost), rng);
         }
         // Also after a look has shown that it was not done yet: it may still be on its way.
         self.lost = Some(lost);
-        if !verb.repeats_without_reading() {
+        if is_looked_for(verb) {
             self.made += 1;
             return Next::Look(lost);
         }
@@ -157,29 +157,38 @@ impl Attempts {
     }
 
     /// After an answer that is a refusal.
-    pub(crate) fn refused(&mut self, verb: Verb, why: Refusal, rng: &mut dyn Rng) -> Next {
+    pub(crate) fn refused(
+        &mut self,
+        verb: Verb,
+        refusal: Claimed<Refusal>,
+        rng: &mut dyn Rng,
+    ) -> Next {
+        let why = refusal.to_ask_next();
         let is_the_node = |wait: &RetryAfter| wait.why == WhyWait::Node;
-        let node_waits = matches!(&why, Refusal::RetryAfter(wait) if is_the_node(wait));
+        let node_waits = matches!(why, Refusal::RetryAfter(wait) if is_the_node(wait));
         if node_waits && !verb.only_reads() {
             self.lost = Some(Lost::NotSaid);
-            if !verb.repeats_without_reading() {
+            if is_looked_for(verb) {
                 self.made += 1;
                 return Next::Look(Lost::NotSaid);
             }
         }
         if let Refusal::Forbidden(Forbidden {
-            why: WhyForbidden::Ended,
+            why: WhyForbidden::Ended { .. },
         }) = why
         {
             return self.end(NotDone::NoRightAnyMore);
         }
-        let Some(at) = place_for(&why) else {
-            return self.end(NotDone::Refused(Claimed::new(why)));
+        let Some(at) = place_for(why) else {
+            return self.end(NotDone::Refused(refusal));
         };
-        let asked = wait_of(&why);
+        let asked = wait_of(why);
         let after = asked.unwrap_or(SHORTEST);
-        let why = Claimed::new(why);
-        self.again(at, asked, NotDone::Later { why, after }, rng)
+        let end = NotDone::Later {
+            why: refusal,
+            after,
+        };
+        self.again(at, asked, end, rng)
     }
 
     fn end(&mut self, why: NotDone) -> Next {
@@ -232,6 +241,15 @@ impl Attempts {
     }
 }
 
+/// Whether the caller looks what became of a write of this kind before he sends it again.
+///
+/// Every write may be sent twice: the second time the answer says that it is there already. For a head
+/// that is not enough. Example: this device sets head 7, the answer gets lost, and another device sets
+/// head 8 on top of it. The repeat would hear that head 8 stands there, and nothing about its own.
+const fn is_looked_for(verb: Verb) -> bool {
+    matches!(verb, Verb::HeadSet)
+}
+
 /// Where the question goes after this refusal, of the question itself or of the `hello` before it.
 /// None: it is not repeated.
 const fn place_for(why: &Refusal) -> Option<At> {
@@ -239,7 +257,9 @@ const fn place_for(why: &Refusal) -> Option<At> {
         Refusal::RetryAfter(wait) => match wait.why {
             // This node may be the one that is cut off, and the others are still enough.
             WhyWait::TooFew => Some(At::Other),
-            WhyWait::Uploads | WhyWait::Questions | WhyWait::Node => place_after(why.status()),
+            WhyWait::Uploads | WhyWait::Questions | WhyWait::Node | WhyWait::NoRoomWhileAway => {
+                place_after(why.status())
+            }
         },
         why => place_after(why.status()),
     }

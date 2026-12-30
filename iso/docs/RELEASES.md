@@ -225,6 +225,20 @@ copy the disk image of the newest active image covering the server's profile ove
 which checks its SHA-256 before `dd` and writes the profile's boot arguments into the ESP's `limine.conf`; the
 rescue system never fetches a URL.
 
+A server that starts from the ISO is no node and stores nothing. It is a rescue system of our own, for a provider that
+has a drive for an ISO and no rescue system. The released ISO has an empty place of 32 KiB, `azlin/start.cpi`. AzCtl
+writes there what one server needs: its network, a join code that works once, and the public key of this computer.
+Every other byte stays as it was released, so the rest can be compared with the release. The provider keeps the file, so
+no key that lasts is in it.
+
+- The server takes the signed orders of that one computer, on port 443. They are the orders of the rescue system
+  (`azlin-node-setup`): list the disks, write the image to the one that the person picked, give it its settings.
+- Nothing is written before the order that names the disk and all that is on it.
+- Do not put such an ISO at an address on the internet, where some providers want to fetch it from: whoever has the
+  address has the join code. Take the rescue system there.
+- When the ISO stays in the drive, the server starts the release on its disk and never the one of the ISO. The log of
+  the node then says `iso-in-drive`. A release that is older than the node may run does not start this way.
+
 ## Testing without hardware
 
 `azctl test chaos --processes --scenario rolling-upgrade` publishes a dev image signed with the run's key and

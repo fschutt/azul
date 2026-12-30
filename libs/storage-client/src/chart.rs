@@ -14,12 +14,15 @@ use azlin_cluster_map::{
     seeds::SeedList,
 };
 use azlin_known::Read;
-use azlin_wire::{ids::MapEpoch, verbs::HasMap};
+use azlin_regbase::MapBeside;
+use azlin_wire::{ids::MapMark, verbs::HasMap};
 
 use crate::{
     disk::Trouble,
+    group::GroupKeys,
     node::{id_of, NodeAt},
     restored::ByMapKey,
+    stored::Holders,
     turns::held,
 };
 
@@ -31,8 +34,15 @@ struct Known {
     met: Seen,
     /// The key that signed the newest map, with the word of the root for it.
     key: Option<KeyRow>,
-    /// The newest number that a node has named. Nobody has proved it: it is a reason to ask.
-    named: Option<MapEpoch>,
+    /// What the newest map says about the keys of the metadata groups.
+    groups: Option<GroupKeys>,
+    /// What it says about receipts.
+    holders: Option<Holders>,
+    /// Which map this device has, its number and its hash.
+    mark: Option<MapMark>,
+    /// A map that a node has named and that this device does not have. Nobody has proved it: it is a
+    /// reason to ask.
+    named: Option<MapMark>,
 }
 
 impl Known {
@@ -72,6 +82,9 @@ impl Chart {
                 seen: Seen::Never,
                 met: Seen::Never,
                 key: None,
+                groups: None,
+                holders: None,
+                mark: None,
                 named: None,
             }),
             fetching: tokio::sync::Mutex::new(()),
@@ -92,21 +105,21 @@ impl Chart {
     /// than the one that is here now. For a thread that is there for such work
     /// ([`Tasks::blocking`](crate::tasks::Tasks::blocking)).
     pub(crate) fn opener(&self) -> impl FnOnce(&[u8]) -> Result<Opened, Refused> + Send + 'static {
-        let (anchors, seen) = {
-            let known = held(&self.known);
-            (known.anchors.clone(), known.newest())
-        };
+        let (anchors, seen) = self.by_what();
         move |bytes| open(bytes, &anchors, &seen)
+    }
+
+    /// By what a map is checked here, for a proof that somebody else will check in the same way.
+    pub(crate) fn by_what(&self) -> (Anchors, Seen) {
+        let known = held(&self.known);
+        (known.anchors.clone(), known.newest())
     }
 
     /// The same check for a list of the seeds, which a stranger gets in place of the map.
     pub(crate) fn seeds_opener(
         &self,
     ) -> impl FnOnce(&[u8]) -> Result<SeedList, Refused> + Send + 'static {
-        let (anchors, seen) = {
-            let known = held(&self.known);
-            (known.anchors.clone(), known.newest())
-        };
+        let (anchors, seen) = self.by_what();
         move |bytes| open_seeds(bytes, &anchors, &seen)
     }
 
@@ -127,10 +140,17 @@ impl Chart {
         let mut known = held(&self.known);
         known.seen = opened.seen();
         known.key = Some(opened.key.clone());
+        known.groups = Some(GroupKeys::of(&opened.map));
+        known.holders = Some(Holders::of(&opened.map));
         // An `azlin://` text does not name the storage. The first map does, and an operator can have
         // several storages under one key.
         known.anchors.cluster = Some(opened.map.cluster.clone());
-        known.named = known.named.filter(|named| named.get() > opened.epoch());
+        // A map that was opened has a number and a hash. Without them no upload could name it, and every
+        // question for a pack would fail with "no map yet".
+        known.mark = opened.mark().ok();
+        known.named = known
+            .named
+            .filter(|named| is_news(named, known.mark.as_ref()));
     }
 
     /// The check of the notice of a restore: that the key of our newest map has signed it, and that
@@ -149,39 +169,58 @@ impl Chart {
         move |notice| verify_record(notice, &StrictTrust::new(&ByMapKey(trust)))
     }
 
-    pub(crate) fn epoch(&self) -> Option<MapEpoch> {
-        match held(&self.known).seen {
-            Seen::Never => None,
-            Seen::At { epoch, .. } => MapEpoch::new(epoch),
-        }
+    /// By what a signature of a metadata group is believed. None: there is no map yet.
+    pub(crate) fn groups(&self) -> Option<GroupKeys> {
+        held(&self.known).groups.clone()
+    }
+
+    /// Whose receipts count, and how many are enough. None: there is no map yet.
+    pub(crate) fn holders(&self) -> Option<Holders> {
+        held(&self.known).holders.clone()
+    }
+
+    /// Which map this device goes by.
+    pub(crate) fn mark(&self) -> Option<MapMark> {
+        held(&self.known).mark
     }
 
     /// What a node hears about our map.
     pub(crate) fn has(&self) -> HasMap {
-        match self.epoch() {
-            Some(epoch) => HasMap::Epoch { epoch },
+        match self.mark() {
+            Some(map) => HasMap::Map { map },
             None => HasMap::Never,
         }
     }
 
     /// A node goes by this map.
-    pub(crate) fn hear_of(&self, epoch: MapEpoch) {
+    pub(crate) fn hear_of(&self, map: MapMark) {
         let mut known = held(&self.known);
-        known.named = known.named.max(Some(epoch));
+        if is_news(&map, known.mark.as_ref()) && is_news(&map, known.named.as_ref()) {
+            known.named = Some(map);
+        }
     }
 
     /// Whether there is a reason to ask for a map.
     pub(crate) fn wants_one(&self) -> bool {
-        let named = held(&self.known).named;
-        match self.epoch() {
-            None => true,
-            Some(epoch) => named.is_some_and(|named| named > epoch),
-        }
+        let known = held(&self.known);
+        known.mark.is_none() || known.named.is_some()
     }
 
     /// Nobody had a newer one. The next node that names one is a new reason.
     pub(crate) fn is_newest(&self) {
         held(&self.known).named = None;
+    }
+}
+
+/// Whether a map that a node has named is a reason to ask for it, when this device has `ours`.
+///
+/// Another map with the same number is none. To ask for it would change nothing: this device refuses it
+/// ([`Refused::Fork`]), and a node that goes by it says so to each question that names a map
+/// (`map_stale`).
+fn is_news(named: &MapMark, ours: Option<&MapMark>) -> bool {
+    match ours.map(|ours| named.beside(ours)) {
+        None | Some(MapBeside::Newer) => true,
+        Some(MapBeside::Same | MapBeside::Older | MapBeside::AnotherWithThisNumber) => false,
     }
 }
 

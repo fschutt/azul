@@ -164,8 +164,9 @@ pub struct PriceRows {
 
 /// The highest version of the price list that this server took, for each root key with its cluster and each generation of the map keys.
 ///
-/// When the database suddenly ends with a lower version, rows were deleted, or a backup was restored; then the server goes on with what
-/// it has read before. But a version counts here only as long as its key: somebody who stole map key 0 signed list 900 with it, the
+/// When the control database suddenly ends with a lower version, rows were deleted, or a backup was restored; then the server goes on with
+/// what it has read before. The marks lie in the other database as well ([`marks`]), so a server that was started after the restore knows
+/// that list 7 is not the last one, and sells nothing by it. But a version counts here only as long as its key: somebody who stole map key 0 signed list 900 with it, the
 /// operator replaced the key and left list 900 out. A day later key 0 has ended, and list 8 of the operator is the newest one again.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ListMarks(BTreeMap<(Issuer, u32), u64>);
@@ -351,12 +352,14 @@ fn signed_row(r: &azlin_proto::hrana::Row, id: &str) -> SignedRow {
 /// does not make key 1 count again, also not after a restart. The sale waits until azctl has put back what is missing.
 ///
 /// The names have the root key and the cluster in them: with another root or in another cluster it counts from the beginning.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 struct Marks {
     /// The highest number of a map that was taken; 0 before the first.
     epoch: u64,
     /// The highest generation of a map key that was believed.
     key_gen: u32,
+    /// The highest version of a price list that was taken, by the generation of the map key that signed it.
+    lists: BTreeMap<u32, u64>,
 }
 
 fn epoch_mark(of: &Issuer) -> String {
@@ -367,10 +370,16 @@ fn key_mark(of: &Issuer) -> String {
     format!("map_key_gen:{}:{}", of.root, of.cluster)
 }
 
+/// The start of the names of the marks for the price lists; the generation of the map key follows.
+fn list_marks(of: &Issuer) -> String {
+    format!("price_list:{}:{}:", of.root, of.cluster)
+}
+
 async fn marks<H: HttpPost>(svc: &Service<H>, issuer: &Issuer) -> Result<Marks, HranaError> {
-    let (epoch, key_gen) = (epoch_mark(issuer), key_mark(issuer));
-    let sql = "select name, value from credit_marks where name in (?, ?)";
-    let rows = rows_or_empty(&svc.dbs.biz, sql, args![epoch.clone(), key_gen.clone()]).await?;
+    let (epoch, key_gen, lists) = (epoch_mark(issuer), key_mark(issuer), list_marks(issuer));
+    let sql = "select name, value from credit_marks where name in (?, ?) or name like ?";
+    let named = args![epoch.clone(), key_gen.clone(), format!("{lists}%")];
+    let rows = rows_or_empty(&svc.dbs.biz, sql, named).await?;
     let mark = |name: &str| {
         let row = rows.iter().find(|r| r.str("name") == name);
         row.map_or(0, |r| r.i64("value"))
@@ -378,7 +387,31 @@ async fn marks<H: HttpPost>(svc: &Service<H>, issuer: &Issuer) -> Result<Marks, 
     Ok(Marks {
         epoch: u64::try_from(mark(&epoch)).unwrap_or(0),
         key_gen: u32::try_from(mark(&key_gen)).unwrap_or(0),
+        lists: rows
+            .iter()
+            .filter_map(|r| {
+                let gen = r.str("name").strip_prefix(&lists)?.parse().ok()?;
+                Some((gen, u64::try_from(r.i64("value")).ok()?))
+            })
+            .collect(),
     })
+}
+
+/// Keeps the highest version of the lists in `signed` for each map key that signed them, where it is higher than what `known` says.
+async fn keep_lists<H: HttpPost>(
+    svc: &Service<H>,
+    issuer: &Issuer,
+    known: &Marks,
+    signed: &BTreeMap<u64, SignedList>,
+) -> Result<(), HranaError> {
+    // by version, so the last one of a key is its highest
+    let highest: BTreeMap<u32, u64> = signed.iter().map(|(v, row)| (row.key_gen, *v)).collect();
+    for (gen, version) in highest {
+        if known.lists.get(&gen).is_none_or(|kept| *kept < version) {
+            keep_mark(svc, format!("{}{gen}", list_marks(issuer)), version).await?;
+        }
+    }
+    Ok(())
 }
 
 /// Keeps `value` for [`marks`]. Two servers may write at the same time, so the number only rises.
@@ -502,6 +535,11 @@ async fn load<H: HttpPost>(svc: &Service<H>, now: i64) -> Result<PriceView, Hran
     for r in &refused {
         problems.push(format!("{} row {} refused: {}", r.table, r.id, r.refusal));
     }
+    if let Some(issuer) = trust.issuer() {
+        // kept before anything is sold by them, like the number of the map below
+        let signed = azlin_priceview::signed_rows(&book, &read.ladders);
+        keep_lists(svc, issuer, &marks, &signed).await?;
+    }
     let map_rows: Vec<MapRow> = maps.iter().map(rows::map_row).collect();
 
     let held = {
@@ -548,16 +586,28 @@ async fn load<H: HttpPost>(svc: &Service<H>, now: i64) -> Result<PriceView, Hran
         st.map_key_rows = trust.rows().to_vec();
     }
     // a lower newest version than one taken before: rows were deleted; keep what was taken
+    if let Some(issuer) = trust.issuer() {
+        for (gen, version) in &marks.lists {
+            st.ladder_marks.keep(*issuer, *gen, *version);
+        }
+    }
     let top = book.newest().map_or(0, |l| l.version);
     let taken = st.ladder_marks.taken(&trust, UnixSecs::new(now));
     if top < taken {
-        problems.push(format!(
-            "the newest signed price ladder is version {top}, but version {taken} was taken before: rows were deleted; the rows read before stay"
-        ));
+        let missing = format!(
+            "the newest signed price ladder is version {top}, but version {taken} was taken before: rows were deleted, or a backup was restored"
+        );
         if let Some(prev) = &st.prices {
+            problems.push(format!("{missing}; the rows read before stay"));
             read = prev.rows.clone();
             // by the keys of now: what a replaced key signed ends with it, also here
             (book, _) = prices::Book::from_rows(&trust, &read.ladders, &read.changes, now);
+        } else {
+            // this server was started after that and never saw the later list, so it cannot know today's prices
+            problems.push(format!(
+                "{missing}. Nothing is sold until `azctl prices apply` has signed the prices of today again"
+            ));
+            (book, read) = (Book::default(), PriceRows::default());
         }
     }
     let signed = azlin_priceview::signed_rows(&book, &read.ladders);
