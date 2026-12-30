@@ -597,7 +597,7 @@ impl MapKey {
 }
 
 /// `<name of the root key>:<name of the cluster>`, as it stands in a stored map key and in its card.
-fn issuer_in(text: &str) -> Option<Issuer> {
+pub(crate) fn issuer_in(text: &str) -> Option<Issuer> {
     let (root, cluster) = text.split_once(':')?;
     Some(Issuer {
         root: RootId::parse(root).ok()?,

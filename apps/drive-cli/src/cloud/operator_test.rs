@@ -16,7 +16,7 @@ fn card(name: &str, serial: u64) -> Operator {
         contact: "help@nord.example".into(),
         serial,
         test: false,
-        price_keys: Vec::new(),
+        prices: None,
     };
     Operator::read(&sign_card(&keys, &body, &mut OsRng).unwrap()).unwrap()
 }
