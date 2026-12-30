@@ -12,7 +12,8 @@ use azlin_keys::strong::{Ctx, StrongEnvelope};
 use azlin_policy::Policy;
 use azlin_regbase::{
     bundle_lens, document_verifier, new_key_suite, AccountId, AccountKind, AccountRole, Again,
-    CosignedBy, LogName, MemberKind, Place, RequestId, SealPublic, SignerPublic, StrongColumns,
+    CosignedBy, DocumentKey, LogName, MemberKind, Place, RequestId, SealPublic, SignatureSet,
+    SignerPublic, StrongColumns,
 };
 use azlin_seams::{
     ChainSeq, DeviceId, Epoch, FakeScheme, GroupId, Hash48, KeyId, MemberId, RestoreEpoch, SigAlg,
@@ -25,7 +26,7 @@ use azlin_spaces::{
 };
 use azlin_teamlog::{
     account_number, entry_bytes, AccountRandom, DecodedEntry, GroupRole, InviteSecret, NewestKey,
-    NextGroupKey, Op, PublicKeys, Role, SealsTo, Signer, TeamState,
+    NextGroupKey, Op, PublicKeys, Role, SealsTo, Signer, TeamState, TEAM_LOG_DOMAIN,
 };
 use azlin_wire::head::Header as _;
 use azlin_wire::ids::Cosigner;
@@ -59,7 +60,7 @@ use crate::error::ApplyError;
 use crate::rows::{DeviceState, MemberState};
 use crate::space_rows::{KeyFor, Moved, SpaceFact, SpaceRowKey, SpaceRowOf};
 use crate::store::{Change, MemRegistry, RegistryRead, RegistryStore};
-use crate::testkit::Fixture;
+use crate::testkit::{Fixture, SeededEntropy};
 
 /// Owner of the account and manager of the space.
 pub const ALICE: u8 = 1;
@@ -163,6 +164,15 @@ fn signatures(n: u8, preimage: &[u8]) -> Signatures {
     Signatures::new(sign(n, preimage)).expect("a short signature")
 }
 
+/// The signatures of somebody who signs along. They are real ones of a key that nobody has seen, because only a whole set has this type. It was looked at
+/// before the entry came into the list, and nobody does so again.
+pub fn signs_along(n: u8, text: &[u8]) -> SignatureSet {
+    let entropy = &mut SeededEntropy::new(u64::from(n));
+    let key = DocumentKey::generate(entropy).expect("a key");
+    let set = key.sign(&TEAM_LOG_DOMAIN, text, entropy);
+    set.expect("a signature")
+}
+
 /// The set of signatures of a device is here the hash that [`FakeScheme`] makes with the first 32 bytes of the public key. What the metadata group signs has
 /// real signatures.
 pub struct Sets;
@@ -235,9 +245,10 @@ pub fn envelope(about: &Ctx, by: u8, to: &KeyId) -> Envelope {
     let nobody = nobody.to_bytes();
     let text = about.to_string();
     let length = |bytes: &[u8]| u32::try_from(bytes.len()).expect("short").to_be_bytes();
+    let device = device(by);
     let bytes = [
         b"AZLS\x01".as_slice(),
-        device(by).as_bytes(),
+        device.as_bytes(),
         &length(text.as_bytes())[2..],
         text.as_bytes(),
         &length(&sealed),
@@ -568,7 +579,7 @@ impl Bed {
         let bytes = entry_bytes(&entry).expect("a short entry");
         let along = cosigners.iter().map(|n| Cosigner {
             by: CosignedBy::Device { device: device(*n) },
-            signatures: signatures(*n, &bytes),
+            signatures: signs_along(*n, &bytes),
         });
         let whole = TeamEntry {
             entry: TeamEntryBytes::new(bytes.clone()).expect("a short entry"),
