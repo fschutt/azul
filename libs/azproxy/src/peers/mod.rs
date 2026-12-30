@@ -119,3 +119,6 @@ pub fn lines(name: &str, seen: &Value) -> String {
 #[cfg(test)]
 #[path = "hub_test.rs"]
 mod hub_tests;
+#[cfg(test)]
+#[path = "joined_test.rs"]
+mod joined_tests;

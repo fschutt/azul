@@ -82,7 +82,7 @@ pub(super) fn soon(most: Duration, what: &str, mut is_so: impl FnMut() -> bool) 
 
 /// The runner of a node: what it says of its state, what it does with a visitor, and what it was asked. It listens until it is dropped.
 pub(super) struct FakeRunner {
-    seen: Arc<Mutex<Vec<String>>>,
+    pub(super) seen: Arc<Mutex<Vec<String>>>,
     /// `ready`, `starting` or `failed`: the state of version 1.
     word: Arc<Mutex<String>>,
     /// The version that is live, 0 for none; version 1 stays as `word` says beside another one.
@@ -215,7 +215,7 @@ pub(super) struct Node {
     pub(super) hub: Option<Arc<Hub>>,
     /// Where visitors ask, and where the other servers do.
     pub(super) addr: SocketAddr,
-    peer_addr: SocketAddr,
+    pub(super) peer_addr: SocketAddr,
     stops: Vec<Stop>,
     pub(super) runner: Option<FakeRunner>,
 }
