@@ -384,7 +384,8 @@ async fn try_login(copy: &DavClient) -> anyhow::Result<WriteTried> {
             | DavError::TooLarge(..)
             | DavError::Unusable(_)
             | DavError::Sealed(_)
-            | DavError::Damaged(_),
+            | DavError::Damaged(_)
+            | DavError::Later(_),
         ) => Ok(WriteTried::NoAnswer),
     }
 }
@@ -641,7 +642,8 @@ async fn login_now(copy: &DavClient) -> LoginNow {
             | DavError::TooLarge(..)
             | DavError::Unusable(_)
             | DavError::Sealed(_)
-            | DavError::Damaged(_),
+            | DavError::Damaged(_)
+            | DavError::Later(_),
         ) => LoginNow::NoAnswer,
     }
 }
