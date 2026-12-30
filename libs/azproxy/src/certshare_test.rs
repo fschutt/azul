@@ -228,4 +228,12 @@ fn a_certificate_whose_key_went_gives_way_at_once_and_does_not_come_back() {
     assert!(wants(&b, HOST, &list, &new, end, NOW) && !wants(&b, HOST, &list, &hex(&shown), end, NOW));
     look(&a, HOST);
     assert!(!wants(&a, HOST, &list, &new, end, NOW), "nobody told a that its key is out");
+    // A second server goes and has the key of the second certificate: a server that was off offers the first one, which ends later and is out as well.
+    put(&b, HOST, &pki::make(&[HOST], (pki::LONG.0, end), 2));
+    for removals in [1, 2] {
+        let _lines = cert_out::look(&site, HOST, removals, &limits, NOW).unwrap();
+    }
+    let second = look(&b, HOST).sha256.unwrap();
+    assert!(second != shown && cert_out::is_out(&site, &second) && wants(&b, HOST, &list, &new, end, NOW));
+    assert!(!wants(&b, HOST, &list, &hex(&shown), NOW + 80 * 86_400, NOW), "the first one came back");
 }

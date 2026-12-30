@@ -234,12 +234,21 @@ fn a_list_without_a_server_gives_a_new_certificate_and_ends_the_old_one() {
     let _taken = crate::serverlist::accept(&one, Signed::sign(without, &owner, &mut OsRng).unwrap().text()).unwrap();
     let log = pass(NOW + 20, 3);
     assert!(matches!(log.as_slice(), [line] if line.contains("a new one is ordered")), "{log:?}");
-    let log = pass(NOW + 20 + FIRST + APART, 4);
+    // The weekly limit of the authority holds for this order too: it is asked once, and again when its time is over.
+    authority.with(|state| state.rate_limited = true);
+    let due = NOW + 20 + FIRST + APART;
+    let log = pass(due, 4);
+    assert!(log.iter().any(|line| line.contains("the authority's limit: ")), "{log:?}");
+    authority.with(|state| state.rate_limited = false);
+    let log = pass(due + APART, 5);
+    assert!(!log.iter().any(|line| line.contains("asking ca.test for a certificate")), "before its time: {log:?}");
+    let due = due + DAY;
+    let log = pass(due, 6);
     assert!(log.iter().any(|line| line.contains("asking ca.test for a certificate: a server that was taken out of the network has the key")), "{log:?}");
     assert_eq!(authority.state.lock().unwrap().orders, 2);
-    let _noted = pass(NOW + 500, 5);
+    let _noted = pass(due + 120, 7);
     assert!(is_out(&site, &old) && shown_out(&site).is_none());
-    let log = pass(NOW + 500 + LATER, 6);
+    let log = pass(due + 120 + LATER, 8);
     assert!(matches!(log.as_slice(), [line] if line.contains("has taken the certificate")), "{log:?}");
     assert_eq!((taken_back(&authority).len(), authority.state.lock().unwrap().orders), (1, 2));
 }
