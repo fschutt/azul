@@ -16,8 +16,8 @@ use std::collections::BTreeSet;
 use azlin_keys::{ChainSeq, Epoch};
 use azlin_links::PublicLinkId;
 use azlin_regbase::{
-    AccountId, AccountRole, DeviceId, FamilyId, LogIndex, MemberId, PeerAddress, PolicyEpoch,
-    SmallText, SpaceId, UserGroupId,
+    AccountId, AccountRole, DeviceId, LogIndex, MemberId, PeerAddress, PolicyEpoch, SmallText,
+    SpaceId, UserGroupId,
 };
 use azlin_wire::ids::HeadNumber;
 
@@ -43,7 +43,7 @@ closed_enum! {
         HeadChanged = 0 => "head_changed",
         /// An entry was appended to the team log or a space chain.
         LogAppended = 1 => "log_appended",
-        /// A family, device or member was revoked.
+        /// A device or member was revoked.
         Revoked = 2 => "revoked",
         /// A space or group key moved to a new epoch.
         KeyEpoch = 3 => "key_epoch",
@@ -98,8 +98,6 @@ pub enum LogSubject {
 /// Caller: `DerivedEvent::subject`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum EventSubject {
-    /// A token family (`revoked`).
-    Family(FamilyId),
     /// A device (`revoked`, `wipe_requested`).
     Device(DeviceId),
     /// A member (`revoked`).

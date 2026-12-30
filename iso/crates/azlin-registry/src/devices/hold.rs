@@ -184,14 +184,7 @@ pub fn sweep_holds(
         let stale = stale_begins(view, today)?;
         more |= stale.len() > room;
         for row in stale.into_iter().take(room) {
-            revoke_device(
-                view,
-                &row,
-                today,
-                RevokeReason::NeverApproved,
-                None,
-                &mut changes,
-            )?;
+            revoke_device(&row, today, RevokeReason::NeverApproved, None, &mut changes);
             expired += 1;
         }
     }

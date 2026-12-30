@@ -677,6 +677,10 @@ const MUTANTS: &[(&str, &str)] = &[
         "a_copy_whose_hash_is_not_that_of_its_text_is_corrupt",
     ),
     (
+        "spaces_head_unchecked",
+        "an_entry_later_than_the_signed_head_is_an_alarm",
+    ),
+    (
         "spaces_history_needs_no_manage",
         "grant_by_editor_viewer_uploader_refused",
     ),
@@ -833,6 +837,10 @@ const MUTANTS: &[(&str, &str)] = &[
     (
         "spaces_wait_ends_unjudged",
         "the_rules_are_asked_again_at_the_end_of_a_wait",
+    ),
+    (
+        "spaces_waits_unlimited",
+        "sixty_four_orders_of_one_person_wait_and_no_more",
     ),
     (
         "spaces_writer_at_his_own_place",

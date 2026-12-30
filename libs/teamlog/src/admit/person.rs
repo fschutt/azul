@@ -44,12 +44,16 @@ fn enough_were_seen(c: &Ctx<'_>, people: &BTreeSet<MemberId>) -> Seen {
 }
 
 /// Everybody whose signature beside the signer's counted: the devices of the `counted` members, and for a set of
-/// ways the ways that the person has now.
+/// ways the ways that the person has now. A second device of the signer is nobody else: an order that a stolen
+/// phone gave, with a laptop of the thief beside it, ends when the phone is out.
 pub(super) fn helpers(c: &Ctx<'_>, counted: &[MemberId]) -> Vec<CosignedBy> {
     let is_a_set = matches!(c.op, Op::RecoverySet { .. });
+    let signer = c.actor().member();
     let counts = |by: &&CosignedBy| match by {
         CosignedBy::Device { device } => c.state.device(device).is_some_and(|device| {
-            counted.contains(&device.member) && device.state.is_active_at(c.now)
+            counted.contains(&device.member)
+                && Some(device.member) != signer
+                && device.state.is_active_at(c.now)
         }),
         CosignedBy::Recovery { member, .. } => is_a_set && is_about(c, member),
     };

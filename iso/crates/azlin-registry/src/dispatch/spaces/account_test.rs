@@ -1,150 +1,157 @@
 //! What the log of a team says to the rules of a space.
 
-use azlin_keys::{DirectoryError, StrongKey};
-use azlin_policy::{ExternalSharing, Policy, PolicyPatch};
-use azlin_seams::{ChainSeq, DeviceDirectory, Hash32, VerifyAt};
-use azlin_spaces::{AccountView, Grantee};
-use azlin_teamlog::{Op, PolicyScope, PublicKeys};
+use azlin_regbase::AccountKind;
+use azlin_spaces::Grantee;
+use azlin_teamlog::Op;
 
-use super::super::bed::*;
+use super::super::bed::{account as bed_account, *};
 use super::*;
+use crate::testkit::FaultyRead;
 
-fn account<'a>(bed: &'a Bed, signer: u8, now: u64) -> Account<'a> {
-    let team = &bed.team.state;
-    match Account::new(team, &device(signer), RootSpace::NotYet, at(now)) {
-        Ok(account) => account,
-        Err(NoTeam) => panic!("the log has entries"),
-    }
+/// Asks one thing of the account of Alice, as it is at this time.
+fn asks<T>(bed: &Bed, now: u64, ask: impl Fn(&Account<'_, crate::store::MemRegistry>) -> T) -> T {
+    let team = bed.team();
+    let party = crate::dispatch::tests::support::CHECKS.passkeys;
+    let policy = Policy::defaults(AccountKind::Team);
+    let account = Account::new(&bed.reg, &team, party, policy, RootSpace::NotYet, at(now));
+    ask(&account.expect("the log has entries"))
 }
 
 #[test]
-fn whoever_left_the_team_is_no_member_and_gets_no_key() {
+fn whoever_left_the_team_is_no_member_and_the_loss_is_named() {
     let mut bed = Bed::before();
     let there = |bed: &Bed| {
-        let account = account(bed, ALICE, 3_000);
-        (
-            account.is_member(member(BOB)),
-            account.gets_keys(&person(BOB)),
-            account.groups_of(member(BOB)),
-        )
+        asks(bed, bed.now, |account| {
+            (
+                account.is_member(member(BOB)),
+                account.groups_of(member(BOB)),
+            )
+        })
     };
-    assert_eq!(there(&bed), (true, true, vec![group(SALES)]));
-    let before = bed.team.place();
-    bed.team.leaves(BOB, 2_000);
-    assert_eq!(there(&bed), (false, false, Vec::new()));
-    let account = account(&bed, ALICE, 3_000);
-    let out = account.taken_out_after(before);
-    let [out] = out.as_slice() else {
-        panic!("one removal: {out:?}");
+    assert_eq!(there(&bed), (true, vec![group(SALES)]));
+    let before = bed.team_place().seq;
+    bed.leaves(BOB);
+    assert_eq!(there(&bed), (false, Vec::new()));
+    let left = bed.team_place().seq;
+    let out = |after| asks(&bed, bed.now, |a| a.taken_out_after(bed_account(), after));
+    let Read::Known(losses) = out(before) else {
+        panic!("the whole log is there");
     };
-    assert_eq!(out.at, bed.team.place());
-    assert!(out.had.contains(&person(BOB)) && out.had.contains(&team_of(SALES)));
-    assert_eq!(account.taken_out_after(bed.team.place()), Vec::new());
+    let had: BTreeSet<Grantee> = losses.iter().flat_map(|loss| loss.had.clone()).collect();
+    assert_eq!(had, [person(BOB), team_of(SALES)].into());
+    assert!(losses.iter().all(|loss| loss.at == left), "{losses:?}");
+    assert_eq!(out(left), Read::Known(Vec::new()));
+    let another = AccountId::from_bytes([0xbb; 16]);
+    let of_another = asks(&bed, bed.now, |a| a.taken_out_after(another, before));
+    assert!(matches!(of_another, Read::NotKnown(_)));
 }
 
-/// A new key is never made without a word to somebody of whom this log knows nothing.
+/// Bob was in the group, left it and came back. Only the time since he came back counts.
 #[test]
-fn a_grantee_that_the_log_does_not_know_is_not_left_out() {
-    let bed = Bed::before();
-    let account = account(&bed, ALICE, 3_000);
-    let guest = Grantee::External {
-        account: AccountId::from_bytes([0xbb; 16]),
-        member: member(BOB),
-    };
-    for to in [guest, Grantee::Capability(Hash32::from_bytes([1; 32]))] {
-        assert!(account.gets_keys(&to), "{to:?}");
-    }
-    assert!(!account.gets_keys(&team_of(33)), "there is no such group");
-}
-
-/// The policy of the account allows guests, the one of "sales" does not. Bob is in "sales" and Dave is not.
-#[test]
-fn the_strictest_policy_counts_for_the_signer() {
+fn the_time_in_a_group_begins_again_after_a_break() {
     let mut bed = Bed::before();
-    let loose = Policy::defaults(AccountKind::Team).external_sharing;
-    assert_ne!(
-        loose,
-        ExternalSharing::SameWorkspaceOnly,
-        "the test needs a policy that a group can tighten"
-    );
-    let patch = PolicyPatch {
-        external_sharing: Some(ExternalSharing::SameWorkspaceOnly),
-        ..PolicyPatch::none()
+    let since = |bed: &Bed, n| asks(bed, bed.now, |a| a.in_group_since(member(n), group(SALES)));
+    bed.now += 1_000;
+    bed.puts(BOB, SALES, false);
+    assert_eq!(since(&bed, BOB), Read::NotThere);
+    bed.now += 1_000;
+    let back = bed.now;
+    bed.puts(BOB, SALES, true);
+    // Other things happen to the group and to him, and he stays in it.
+    bed.gives_a_group_its_key(SALES, 2);
+    bed.puts(DAVE, SALES, true);
+    assert_eq!(since(&bed, BOB), Read::Known(at(back)));
+    let Read::Known(carols) = since(&bed, CAROL) else {
+        panic!("she is in it");
     };
-    let tighter = Op::PolicySet {
-        scope: PolicyScope::Group(group(SALES)),
-        patch,
-    };
-    bed.team.adds(ALICE, &[], tighter, 1_500);
-    let of = |signer| account(&bed, signer, 3_000).policy().external_sharing;
-    assert_eq!(
-        (of(BOB), of(DAVE)),
-        (ExternalSharing::SameWorkspaceOnly, loose)
-    );
+    assert!(carols < at(back - 2_000), "she never left it: {carols:?}");
 }
 
 /// An administrator lets in a second laptop for Bob, so it has to wait. Until then it signs nothing.
 #[test]
 fn a_device_signs_only_while_it_counts() {
     let mut bed = Bed::before();
-    let second = DeviceId::from_bytes([0x99; 16]);
-    let keys = PublicKeys::of_strong([0; 32], vec![0; 1_665], vec![0x99; PublicKeys::STRONG_LEN]);
+    let second = device(0x99);
     let add = Op::DeviceAdd {
         member: member(BOB),
         device: second,
-        keys: keys.expect("the bundle has the right length"),
+        keys: keys(0x99),
+        note: None,
     };
-    bed.team.adds(ALICE, &[], add, 2_000);
-    let hold = match bed.team.state.device(&second).expect("the device").state {
-        DeviceState::Pending { hold_until } => hold_until.as_secs(),
-        other => panic!("no hold: {other:?}"),
+    bed.team_adds(ALICE, &[], add);
+    let state = bed.team().device(&second).expect("the device").state;
+    let DeviceState::Pending { hold_until } = state else {
+        panic!("it does not wait: {state:?}");
     };
-    let key =
-        |bed: &Bed, now| account(bed, ALICE, now).strong_key(&second, VerifyAt::Time(at(now)));
-    let bundle = StrongKey::Bundle(vec![0x99; PublicKeys::STRONG_LEN]);
+    let hold = hold_until.as_secs();
+    let key = |bed: &Bed, now| asks(bed, now, |a| a.strong_key(&second, VerifyAt::Time(at(now))));
+    let bundle = StrongKey::Bundle(keys(0x99).signer().keys().to_vec());
     assert_eq!(key(&bed, hold - 1), Err(DirectoryError::NotYetActive));
     assert_eq!(key(&bed, hold), Ok(bundle));
-    bed.team
-        .adds(ALICE, &[], Op::DeviceRemove { device: second }, hold);
-    assert_eq!(key(&bed, hold + 1), Err(DirectoryError::Revoked));
-    let account = account(&bed, ALICE, 3_000);
-    let unknown = account.strong_key(&device(77), VerifyAt::Now);
+    bed.now = hold + 10;
+    bed.team_adds(BOB, &[], Op::DeviceRemove { device: second });
+    assert_eq!(key(&bed, bed.now), Err(DirectoryError::Revoked));
+    let unknown = asks(&bed, bed.now, |a| a.strong_key(&device(77), VerifyAt::Now));
     assert_eq!(unknown, Err(DirectoryError::Unknown));
-    let which_log = account.strong_key(&device(ALICE), VerifyAt::ChainSeq(ChainSeq::MIN));
-    assert_eq!(which_log, Err(DirectoryError::Unavailable));
 }
 
-/// A credential counts for hours. Whoever left the team is out at once.
+/// The keys are those of now. An older time or a place gets no answer, because the answer could be wrong.
 #[test]
-fn a_removed_person_or_device_is_not_there() {
+fn a_key_of_an_earlier_time_is_not_answered() {
+    let bed = Bed::before();
+    for when in [
+        VerifyAt::Time(at(bed.now - 1)),
+        VerifyAt::Time(at(bed.now + 1)),
+        VerifyAt::ChainSeq(ChainSeq::MIN),
+    ] {
+        let said = asks(&bed, bed.now, |a| a.strong_key(&device(ALICE), when));
+        assert_eq!(said, Err(DirectoryError::Unavailable), "{when:?}");
+    }
+}
+
+/// An order of Carol waits a day, and Carol leaves meanwhile. The rules ask who she was when the day was over.
+#[test]
+fn whoever_signed_is_looked_up_at_the_time_that_counts() {
     let mut bed = Bed::before();
-    let now = at(3_000);
-    assert!(is_there(&asks(BOB), &bed.team.state, now));
-    let with_a_strangers_laptop = Asker {
-        with: With::Device(device(CAROL)),
-        ..asks(BOB)
+    let while_there = bed.now;
+    bed.now += 1_000;
+    bed.leaves(CAROL);
+    let then = |time| asks(&bed, bed.now, |a| a.signer_at(device(CAROL), at(time)));
+    let Read::Known(before) = then(while_there) else {
+        panic!("she was there");
     };
-    assert!(!is_there(&with_a_strangers_laptop, &bed.team.state, now));
-    let elsewhere = Asker {
-        account: AccountId::from_bytes([0xbb; 16]),
-        ..asks(BOB)
+    assert!(before.facts.member_active && before.facts.device_active);
+    assert_eq!(before.groups, [group(SALES)]);
+    match then(bed.now) {
+        Read::Known(after) => {
+            assert!(!after.facts.member_active, "she is gone");
+            assert_eq!(after.groups, []);
+        }
+        Read::NotThere => {}
+        Read::NotKnown(why) => panic!("the whole log is there: {why:?}"),
+    }
+    assert_eq!(then(0), Read::NotThere, "before the first entry");
+}
+
+/// The disk fails while a rule looks for an old entry. The rule hears "not known", and whoever called it sees that it was the disk.
+#[test]
+fn a_failed_read_is_kept_beside_the_answer() {
+    let bed = Bed::before();
+    let team = bed.team();
+    let party = crate::dispatch::tests::support::CHECKS.passkeys;
+    let rows = FaultyRead::new(&bed.reg, 1);
+    let policy = Policy::defaults(AccountKind::Team);
+    let account = Account::new(&rows, &team, party, policy, RootSpace::NotYet, at(bed.now));
+    let account = account.expect("the log has entries");
+    let newest = bed.team_place();
+    assert_eq!(account.fits(bed_account(), &newest), Fits::NotKnown);
+    assert_eq!(account.failure(), Some(StoreError::Unavailable));
+    assert_eq!(account.fits(bed_account(), &newest), Fits::Same);
+    let invented = Place {
+        hash: Hash48::from_bytes([1; 48]),
+        ..newest
     };
-    assert!(!is_there(&elsewhere, &bed.team.state, now));
-    bed.team.adds(
-        ALICE,
-        &[],
-        Op::DeviceRemove {
-            device: device(CAROL),
-        },
-        2_000,
-    );
-    assert!(!is_there(&asks(CAROL), &bed.team.state, now));
-    bed.team.leaves(BOB, 2_000);
-    assert!(!is_there(&asks(BOB), &bed.team.state, now));
-    let as_an_app = Asker {
-        with: With::App,
-        ..asks(BOB)
-    };
-    assert!(!is_there(&as_an_app, &bed.team.state, now));
-    assert!(is_there(&asks(ALICE), &bed.team.state, now));
+    assert_eq!(account.fits(bed_account(), &invented), Fits::OtherHash);
+    let another = AccountId::from_bytes([0xbb; 16]);
+    assert_eq!(account.fits(another, &newest), Fits::NotReadYet);
 }

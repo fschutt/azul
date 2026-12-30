@@ -1,4 +1,5 @@
-use azlin_keys::strong::{StrongEnvelope, StrongError};
+use azlin_keys::strong::hierarchy::{group_ctx, new_group_key};
+use azlin_keys::strong::{self, Signer, StrongEnvelope, StrongError, Target, STRONG_SUITE};
 use azlin_keys::KeyId;
 use azul_crypto::CryptoError;
 
@@ -22,7 +23,7 @@ fn read(named: Vec<KeyRecord>, stored: Vec<Wrap>) -> ReadTree {
 /// The same envelope with one byte of the sealed part changed.
 fn broken(scene: &Scene, wrap: &Wrap) -> Wrap {
     let mut bytes = wrap.envelope.to_bytes();
-    let head = 4 + 1 + 16 + 2 + wrap.envelope.ctx().as_str().len() + 4;
+    let head = 4 + 1 + 16 + 2 + wrap.envelope.ctx().to_string().len() + 4;
     bytes[head + wrap.envelope.sealed_len() - 1] ^= 1;
     Wrap {
         envelope: StrongEnvelope::from_bytes(&scene.policy, &bytes).unwrap(),
@@ -150,25 +151,39 @@ fn a_wrap_opens_only_at_its_place_and_for_its_receiver() {
 
 #[test]
 fn a_wrong_key_in_a_wrap_does_not_open_and_says_who_made_it() {
-    // A thief has the device of somebody in Docs. He wraps the key of Sales to Anna and calls it that of Docs.
+    // A thief has the device of somebody in Docs. He seals the key of Sales to Anna and says that it is that of Docs.
     let mut scene = Scene::new();
     let secret = scene.ring.get(&g(SALES), epoch(1)).unwrap();
-    let key = KeyRef {
-        group: g(DOCS),
-        epoch: epoch(1),
-        secret,
-    };
     let thief = crate::testkit::device_keys(9);
-    let signer = azlin_keys::strong::Signer {
+    let signer = Signer {
         device: &device(9),
         keys: &thief,
     };
     let to = &scene.people[&m(1)].public;
-    let wrong = seal_key(&scene.policy, &key, to, &signer, &mut scene.rng).unwrap();
-    let slot = wrong.slot();
-    scene.tree.wraps.insert(slot, wrong);
+    let (named, mut stored) = rows(&scene.tree);
+    let slot = (g(DOCS), epoch(1), scene.id_of(1));
+    let ctx = group_ctx(
+        &g(DOCS),
+        epoch(1),
+        &scene.tree.named[&(g(DOCS), epoch(1))].public,
+    );
+    let target = Target { to, ctx: &ctx };
+    let envelope = strong::wrap(
+        &scene.policy,
+        &target,
+        &secret.to_bytes(),
+        &signer,
+        &mut scene.rng,
+    )
+    .unwrap();
+    for wrap in stored.iter_mut().filter(|wrap| wrap.slot() == slot) {
+        wrap.envelope = envelope.clone();
+    }
+    // No server and no list can see that. Anna sees it when she opens it.
+    let again = read(named, stored);
+    assert_eq!(again.refused, vec![]);
     let anna = &scene.people[&m(1)].secret;
-    let opened = unlock(&scene.tree, &[anna], &scene.policy).unwrap();
+    let opened = unlock(&again.tree, &[anna], &scene.policy).unwrap();
     assert!(opened.ring.is_empty());
     assert_eq!(opened.failed.len(), 1);
     assert_eq!(
@@ -176,6 +191,33 @@ fn a_wrong_key_in_a_wrap_does_not_open_and_says_who_made_it() {
         (slot, device(9))
     );
     assert!(matches!(opened.failed[0].why, StrongError::Key(_)));
+}
+
+#[test]
+fn a_wrap_of_the_key_that_lost_does_not_count() {
+    // Two laptops made a key 1 of Docs at the same time, and the log has the other one.
+    let mut scene = Scene::new();
+    let (named, mut stored) = rows(&scene.tree);
+    let (_, lost) = new_group_key(STRONG_SUITE, &mut scene.rng).unwrap();
+    let key = KeyRef {
+        group: g(DOCS),
+        epoch: epoch(1),
+        secret: &lost,
+    };
+    let laptop = crate::testkit::device_keys(9);
+    let signer = Signer {
+        device: &device(9),
+        keys: &laptop,
+    };
+    let to = &scene.people[&m(1)].public;
+    let of_the_lost = seal_key(&scene.policy, &key, to, &signer, &mut scene.rng).unwrap();
+    let slot = of_the_lost.slot();
+    for wrap in stored.iter_mut().filter(|wrap| wrap.slot() == slot) {
+        *wrap = of_the_lost.clone();
+    }
+    let again = read(named, stored);
+    let why = WhyRefused::OtherPlace;
+    assert_eq!(again.refused, vec![Refused { slot, why }]);
 }
 
 #[test]

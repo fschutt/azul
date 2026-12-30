@@ -72,6 +72,42 @@ pub fn settle(state: &mut TeamState, now: Stamp) -> Effects {
     all
 }
 
+/// The newest entry of the log is later than the signed head that covers it.
+///
+/// Implements planning/architecture.md section 7.5.
+///
+/// Caller: `settle_to_head`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+#[error(
+    "the newest entry came at {} (seconds since 1970), and the head that covers it was signed at {}",
+    .entry.as_secs(),
+    .head.as_secs()
+)]
+pub struct EntryAfterHead {
+    /// The leader's stamp of the newest entry.
+    pub entry: Stamp,
+    /// The time of the head.
+    pub head: Stamp,
+}
+
+/// [`settle`] for whoever compares the state with a head that the metadata group has signed at the time `head`: the
+/// state that the head means is the one of its own time.
+///
+/// # Errors
+///
+/// [`EntryAfterHead`]. That is an alarm, and nothing of the server's answer is taken: an entry with the time of a day
+/// in two weeks ends waits that are not over. The state is as it was then.
+///
+/// Implements planning/architecture.md section 7.5.
+///
+/// Caller: a device that reads the log on (`azlin_guest_proof::compare`), a metadata node before it signs.
+pub fn settle_to_head(state: &mut TeamState, head: Stamp) -> Result<Effects, EntryAfterHead> {
+    match state.tip().last_at() {
+        Some(entry) if entry > head => Err(EntryAfterHead { entry, head }),
+        Some(_) | None => Ok(settle(state, head)),
+    }
+}
+
 /// The time of one order has come.
 fn count(state: &mut TeamState, waiting: &Waiting) -> Effects {
     let asked = waiting.place.seq;

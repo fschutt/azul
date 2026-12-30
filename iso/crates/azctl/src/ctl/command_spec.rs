@@ -358,6 +358,7 @@ pub const COMMANDS: &[CommandSpec] = &[
     read("map plan"),
     change("map apply").on(MAP).plan(),
     change("map settle").on(MAP).plan(),
+    change("map drop-rows").on(MAP).plan(),
     read("map progress"),
     local("map draft").on(MAP),
     change("map key init").on(MAP),

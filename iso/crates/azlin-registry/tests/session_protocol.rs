@@ -12,15 +12,15 @@ use azlin_creds::{
 };
 use azlin_keys::UnixTime;
 use azlin_regbase::{
-    AnchorSet, AnchorsFrom, ClientVersion, DocumentKey, Exporter, KeyEpoch, KeyWindow, MetaGroupId,
-    Place, SignerId,
+    AnchorSet, ClientVersion, DocumentKey, Exporter, KeyEpoch, KeyWindow, MetaGroupId, Place,
+    SignerId,
 };
 use azlin_registry::{
     entries::team_place,
     session::{
         apply_refresh, prepare_refresh, Grant, RefreshOutcome, RefreshRequest as AtTheLeader,
     },
-    testkit::{connection, first_entry, keys_with, signing_key, Fixture, SeededEntropy},
+    testkit::{connection, first_entry, from_map, keys_with, signing_key, Fixture, SeededEntropy},
     Change, DeviceRow, DeviceState, EntryKey, EntryRow, LogOf, RegistryRead,
 };
 use azlin_seams::{hash48, RestoreEpoch};
@@ -71,7 +71,7 @@ impl Server {
                     revoked_from: None,
                 },
             )],
-            from: AnchorsFrom::NoMap,
+            from: from_map(1),
         };
         let mut random = SeededEntropy::new(41);
         let credential_key = signing_key(2);

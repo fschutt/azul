@@ -1,18 +1,33 @@
 //! The team as the rules of a space ask about it, read from the log of the team.
 //!
-//! [`Account`] answers for one entry: the team at its newest place, the policy of whoever signed, and the time that the
-//! leader wrote. It keeps nothing for the next entry, because in between somebody may have left.
+//! [`Account`] answers for one entry: the team at its newest place, the policy of whoever signed, and the time that the leader wrote. It
+//! keeps nothing for the next entry, because in between somebody may have left.
+//!
+//! The rules ask for the hash of an old entry of the team log, and for that the store has to be read in the middle of a rule. When the store
+//! does not answer, the rule gets "not known" and refuses, and the failure is kept beside it ([`Account::failure`]). Whoever called the rule
+//! then gives the whole step up. Otherwise a server with a bad disk would refuse an entry that all others take, and from then on it would have
+//! another member list than they.
+
+use std::cell::Cell;
+use std::collections::BTreeSet;
 
 use azlin_keys::{DirectoryError, StrongKey};
-use azlin_policy::{clamp, Policy};
+use azlin_known::{Read, Why};
+use azlin_policy::Policy;
+use azlin_regbase::{EntryRead, Fits, Kept, PasskeyProof, Place, ReadList};
 use azlin_seams::{
-    AccountId, AccountKind, ChainSeq, DeviceDirectory, DeviceId, GroupId, MemberId, Stamp,
-    VerifyAt, VerifyKey,
+    AccountId, ChainSeq, DeviceDirectory, DeviceId, GroupId, Hash48, MemberId, MemberKind,
+    RestoreEpoch, Stamp, VerifyAt, VerifyKey,
 };
-use azlin_spaces::{AccountView, Grantee, SignerFacts, SpaceKind, TakenOut};
-use azlin_teamlog::{Device, DeviceState, TeamState, Then};
+use azlin_spaces::{
+    AccountView, Actor, GuestSays, HistoryDays, PersonSays, SignerFacts, SignerThen, SpaceKind,
+    StampsBy, TakenOut,
+};
+use azlin_teamlog::{Device, DeviceState, PasskeyParty, TeamState, Then};
 
-use super::{Asker, With};
+use crate::entries::{EntryKey, LogOf};
+use crate::error::StoreError;
+use crate::store::RegistryRead;
 
 /// Whether the account has its root space.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -21,49 +36,57 @@ pub enum RootSpace {
     There,
 }
 
-/// The log of the team has no entry here. Every account has one, so this server has not read it.
+/// The log of the team has no entry. Every account has one, so nobody has opened this one yet.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
-#[error("the log of the team is not read here")]
+#[error("the log of the team has no entry")]
 pub struct NoTeam;
 
 /// The team at its newest place, for one entry.
-pub struct Account<'a> {
+pub struct Account<'a, R: ?Sized> {
     team: &'a TeamState,
+    /// For whom the passkeys of our people are made.
+    passkeys: &'a PasskeyParty,
     then: Then<'a>,
+    /// The number of the newest entry of the team log.
+    newest: ChainSeq,
     policy: Policy,
     root: RootSpace,
     now: Stamp,
+    rows: &'a R,
+    failed: Cell<Option<StoreError>>,
 }
 
-impl<'a> Account<'a> {
+impl<'a, R: RegistryRead + ?Sized> Account<'a, R> {
+    /// `policy` are the rules that hold for whoever signed the entry.
+    ///
     /// # Errors
     ///
     /// The log is empty.
     pub fn new(
+        rows: &'a R,
         team: &'a TeamState,
-        signer: &DeviceId,
+        passkeys: &'a PasskeyParty,
+        policy: Policy,
         root: RootSpace,
         now: Stamp,
-    ) -> Result<Account<'a>, NoTeam> {
-        let head = team.head().ok_or(NoTeam)?;
+    ) -> Result<Account<'a, R>, NoTeam> {
+        let newest = team.head().ok_or(NoTeam)?.seq;
         Ok(Account {
             team,
-            then: team.at_place(head.seq).map_err(|_| NoTeam)?,
-            policy: policy_for(team, signer, now),
+            passkeys,
+            then: team.at_place(newest).map_err(|_| NoTeam)?,
+            newest,
+            policy,
             root,
             now,
+            rows,
+            failed: Cell::new(None),
         })
     }
 
-    /// Whether a new key of the space goes to him. Somebody who left the team keeps his row in the list of the space
-    /// until a manager takes it out, and gets no key any more. The same goes for a group that is gone.
-    pub(super) fn gets_keys(&self, to: &Grantee) -> bool {
-        match to {
-            Grantee::Member(member) => self.is_member(*member),
-            Grantee::Group(group) => self.has_group(*group),
-            // This log does not know them. So nobody leaves them out here without a word.
-            Grantee::External { .. } | Grantee::Capability(_) => true,
-        }
+    /// The failure of the store behind an answer "not known", if there was one.
+    pub fn failure(&self) -> Option<StoreError> {
+        self.failed.get()
     }
 
     fn found(&self, device: &DeviceId) -> Result<&'a Device, DirectoryError> {
@@ -71,61 +94,81 @@ impl<'a> Account<'a> {
     }
 
     fn key_at(&self, device: &DeviceId, at: VerifyAt) -> Result<&'a Device, DirectoryError> {
-        let time = match at {
-            VerifyAt::Now => self.now,
-            VerifyAt::Time(time) => time,
-            // It does not say of which log.
-            VerifyAt::ChainSeq(_) => return Err(DirectoryError::Unavailable),
-        };
+        match at {
+            VerifyAt::Now => {}
+            VerifyAt::Time(time) if time == self.now => {}
+            // This is the team at one time. A place does not say of which log it is.
+            VerifyAt::Time(_) | VerifyAt::ChainSeq(_) => return Err(DirectoryError::Unavailable),
+        }
         let device = self.found(device)?;
         match device.state {
             DeviceState::Active => Ok(device),
-            DeviceState::Pending { hold_until } if hold_until <= time => Ok(device),
+            DeviceState::Pending { hold_until } if hold_until <= self.now => Ok(device),
             DeviceState::Pending { .. } => Err(DirectoryError::NotYetActive),
             DeviceState::Revoked => Err(DirectoryError::Revoked),
         }
     }
 }
 
-/// The strictest policy of the account and of all groups in which the signer is. Example: the account allows guests and
-/// the group "legal" does not. Somebody of "legal" lets no guest in, whatever other groups he is in.
-fn policy_for(team: &TeamState, signer: &DeviceId, now: Stamp) -> Policy {
-    let member = team.device(signer).map(|device| device.member);
-    let groups = member.map(|member| team.effective_groups(&member, now));
-    let of_groups = groups.into_iter().flatten();
-    of_groups
-        .filter_map(|group| team.effective_policy_of(&group))
-        .fold(team.policy().clone(), |strictest, of_group| {
-            clamp(&strictest, &of_group)
-        })
-}
-
-impl DeviceDirectory for Account<'_> {
+impl<R: RegistryRead + ?Sized> DeviceDirectory for Account<'_, R> {
+    /// The Ed25519 part of the keys, the first 32 bytes. Nobody checks an entry with this part alone: [`DeviceDirectory::strong_key`] always
+    /// has the whole of them.
     fn verify_key(&self, device: &DeviceId, at: VerifyAt) -> Result<VerifyKey, DirectoryError> {
-        let device = self.key_at(device, at)?;
-        Ok(VerifyKey::from_bytes(device.keys.sign))
+        let keys = self.key_at(device, at)?.keys.signer().keys();
+        let first = keys.first_chunk::<32>();
+        first
+            .map(|key| VerifyKey::from_bytes(*key))
+            .ok_or(DirectoryError::Unavailable)
     }
 
     fn strong_key(&self, device: &DeviceId, at: VerifyAt) -> Result<StrongKey, DirectoryError> {
         let device = self.key_at(device, at)?;
-        Ok(match &device.keys.strong {
-            Some(bundle) => StrongKey::Bundle(bundle.clone()),
-            None => StrongKey::OnlyClassic,
-        })
+        Ok(StrongKey::Bundle(device.keys.signer().keys().to_vec()))
     }
 }
 
-impl AccountView for Account<'_> {
+/// The log of the team as far as this server has it.
+impl<R: RegistryRead + ?Sized> ReadList for Account<'_, R> {
+    fn restores(&self) -> RestoreEpoch {
+        self.team.tip().epoch()
+    }
+
+    fn entry(&self, seq: ChainSeq) -> EntryRead {
+        if seq > self.newest {
+            return EntryRead::NotReadYet;
+        }
+        let key = EntryKey {
+            log: LogOf::Team,
+            seq,
+        };
+        match self.rows.log_entry(&self.team.account(), &key) {
+            Ok(Some(row)) => EntryRead::Hash(row.hash),
+            // The log has no gaps, so a missing row is a damaged store and not a short log.
+            Ok(None) => {
+                let gap = StoreError::Corrupt("a team log with a gap");
+                self.failed.set(Some(gap));
+                EntryRead::NotKnown
+            }
+            Err(why) => {
+                self.failed.set(Some(why));
+                EntryRead::NotKnown
+            }
+        }
+    }
+
+    /// The rows do not say how much of the log a restore kept.
+    fn kept_since(&self, _: RestoreEpoch) -> Kept {
+        Kept::NotKnown
+    }
+}
+
+impl<R: RegistryRead + ?Sized> AccountView for Account<'_, R> {
     fn policy(&self) -> &Policy {
         &self.policy
     }
 
-    fn kind(&self) -> AccountKind {
-        self.team.kind()
-    }
-
-    /// Everybody may share a folder and begin a conversation. The other kinds belong to the whole account, so an
-    /// administrator makes them. The policy has no field for this.
+    /// Everybody may share a folder and begin a conversation. The other kinds belong to the whole account, so an administrator makes them. The
+    /// policy has no field for this.
     fn members_may_create(&self, kind: SpaceKind) -> bool {
         match kind {
             SpaceKind::Shared | SpaceKind::Conversation => true,
@@ -174,35 +217,140 @@ impl AccountView for Account<'_> {
         })
     }
 
-    fn team_log(&self) -> ChainSeq {
-        self.then.place()
+    /// The time of an entry is the one that the leader of the group wrote.
+    fn stamps_by(&self) -> StampsBy {
+        StampsBy::Leader
     }
 
-    fn taken_out_after(&self, place: ChainSeq) -> Vec<TakenOut> {
-        let losses = self.then.taken_out_after(place);
-        losses.map(TakenOut::from).collect()
-    }
-}
-
-/// Whether the person and the device that ask are in the team now. A credential counts for hours, and a removal at once.
-pub(super) fn is_there(by: &Asker, team: &TeamState, now: Stamp) -> bool {
-    let Some(head) = team.head() else {
-        return false;
-    };
-    let is_member = match team.at_place(head.seq) {
-        Ok(then) => then.is_active(&by.member, now),
-        Err(_) => false,
-    };
-    let device_counts = match by.with {
-        With::Device(device) => {
-            let is_his = team
-                .device(&device)
-                .is_some_and(|it| it.member == by.member);
-            is_his && team.device_is_active_at(&device, now)
+    fn fits(&self, of: AccountId, place: &Place) -> Fits {
+        if self.same_account(of) {
+            place.fits(self)
+        } else {
+            // The log of another account is not at hand here.
+            Fits::NotReadYet
         }
-        With::App => true,
-    };
-    by.account == team.account() && is_member && device_counts
+    }
+
+    /// The rows do not say how much of the log a restore kept.
+    fn last_common(&self, _: AccountId, _: &Place) -> Read<ChainSeq> {
+        Read::NotKnown(Why::NoAnswer)
+    }
+
+    fn taken_out_until(&self, place: ChainSeq, time: Stamp) -> Read<Vec<TakenOut>> {
+        let here = self.team.account();
+        let losses = self.team.taken_out_until(place, time);
+        let losses = losses.iter().map(|loss| TakenOut::new(loss, here, here));
+        Read::Known(losses.collect())
+    }
+
+    fn signer_at(&self, device: DeviceId, time: Stamp) -> Read<SignerThen> {
+        let Some(place) = self.team.last_place_before(time) else {
+            return Read::NotThere;
+        };
+        let Ok(then) = self.team.at_place(place) else {
+            return Read::NotKnown(Why::NoAnswer);
+        };
+        let Some(found) = then.device(&device) else {
+            return Read::NotThere;
+        };
+        let id = found.member;
+        let (Some(member), Some(now)) = (then.member_at(&id, time), self.team.member(&id)) else {
+            return Read::NotThere;
+        };
+        Read::Known(SignerThen {
+            facts: SignerFacts {
+                device,
+                member: id,
+                account: self.team.account(),
+                member_kind: now.kind,
+                device_active: found.state.is_active_at(time),
+                member_active: then.is_active(&id, time),
+                account_role: member.role,
+            },
+            groups: then.groups_of(&id, time),
+            external_sharing: then.policy_for(&id, time).external_sharing,
+        })
+    }
+
+    fn taken_out_after(&self, of: AccountId, place: ChainSeq) -> Read<Vec<TakenOut>> {
+        if !self.same_account(of) {
+            return Read::NotKnown(Why::NoAnswer);
+        }
+        let losses = self.then.taken_out_after(place);
+        Read::Known(losses.map(|loss| TakenOut::new(loss, of, of)).collect())
+    }
+
+    fn member_kind(&self, member: MemberId) -> Read<MemberKind> {
+        match self.team.member(&member) {
+            Some(member) => Read::Known(member.kind),
+            None => Read::NotThere,
+        }
+    }
+
+    /// Goes back over the places at which something about him or about the groups changed, until one before which he was not in the group. The log
+    /// can have 50,000 entries, and between two of these places nothing changes.
+    fn in_group_since(&self, member: MemberId, group: GroupId) -> Read<Stamp> {
+        let is_in = |then: &Then<'_>| then.groups_of(&member, self.now).contains(&group);
+        if !is_in(&self.then) {
+            return Read::NotThere;
+        }
+        let of_him = self.team.places_of_member(&member);
+        let mut places: BTreeSet<ChainSeq> = of_him.map(|(place, _)| place).collect();
+        for any in self.team.groups().iter() {
+            places.extend(self.team.places_of_group(&any.id));
+            places.extend(self.team.places_in_group(&member, &any.id));
+        }
+        for place in places.into_iter().rev() {
+            let before = place.get().checked_sub(1).map(ChainSeq::new);
+            let was_in = match before.map(|before| self.team.at_place(before)) {
+                Some(Ok(then)) => is_in(&then),
+                Some(Err(_)) => return Read::NotKnown(Why::NoAnswer),
+                // It is the first entry of the log.
+                None => false,
+            };
+            if !was_in {
+                return match self.team.at_place(place) {
+                    Ok(then) => Read::Known(then.stamp()),
+                    Err(_) => Read::NotKnown(Why::NoAnswer),
+                };
+            }
+        }
+        Read::NotKnown(Why::NoAnswer)
+    }
+
+    /// The policy has no field for it.
+    fn history_days(&self) -> Read<HistoryDays> {
+        Read::NotKnown(Why::NoAnswer)
+    }
+
+    /// The log of another account is not at hand here.
+    fn guest(&self, _: AccountId, _: MemberId) -> Read<GuestSays> {
+        Read::NotKnown(Why::NoAnswer)
+    }
+
+    fn person_says(&self, who: &Actor, entry: &Hash48, passkeys: &[PasskeyProof]) -> PersonSays {
+        if !self.same_account(who.account) {
+            return PersonSays::NotKnown;
+        }
+        let Some(member) = self.team.member(&who.member) else {
+            return PersonSays::NotKnown;
+        };
+        if member.passkeys.is_empty() {
+            return PersonSays::HasNone;
+        }
+        let said_yes = passkeys.iter().any(|answer| {
+            let key = member.passkeys.get(&answer.passkey);
+            key.is_some_and(|key| {
+                let said = key.said_yes(answer, entry.as_bytes(), self.passkeys);
+                said.is_ok()
+            })
+        });
+        if said_yes {
+            PersonSays::Yes
+        } else {
+            PersonSays::No
+        }
+    }
 }
 
 #[cfg(test)]
