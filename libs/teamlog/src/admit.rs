@@ -23,7 +23,7 @@
 //! 3. the op, in this order: the role gate (`RoleMaySignNo`), the subject (`SubjectUnknown`, a state the
 //!    op cannot act on), the scope (`OutOfScope`), the rank rules (`RoleMaySignNo`), the conditions of
 //!    the op (`LastOwner`, `GroupCycle`, `PolicyForbids`, `InviteInvalid`, `Invalid`), and then the
-//!    quorum (`QuorumShort`);
+//!    quorum (`QuorumShort`), and whether the keys that it names are keys;
 //! 4. the person (`AssertionMissing`), and with it when the order counts: at once, or after a wait in which
 //!    it can be stopped (the column `person` of the table, `order.rs` for a device and the ways back in).
 //!
@@ -32,7 +32,6 @@
 //! The table of who may sign what is `authority.rs` (data); this file is the procedure that reads it and
 //! the conditions no row can say. Every function below quotes the row of the table it implements.
 
-use std::borrow::Cow;
 use std::collections::BTreeSet;
 
 use azlin_chain::{ChainRefusal, Placement, RefusalClass};
@@ -66,7 +65,7 @@ use crate::order::{
 use crate::passkeys::PasskeyRefusal;
 use crate::proposal::{Proposal, RawEntry, VerifiedSigner};
 use crate::roles::{at_most, is_admin_class, needs_scope, Role};
-use crate::settle::{is_due, settle};
+use crate::settle::settled_to;
 use crate::state::{
     Delegation, Life, TeamState, MAX_DELEGATIONS, MAX_DEVICES, MAX_ESCROW_HOLDERS, MAX_GROUPS,
     MAX_GROUPS_PER_MEMBER, MAX_GROUP_DEPTH, MAX_MEMBERS, MAX_PENDING_ESCROW_OPENS,
@@ -76,6 +75,7 @@ use crate::waiting::{Waiting, When};
 mod group_rekey;
 mod orders;
 mod person;
+mod seal_keys;
 
 /// The ids of the twelve mutation guards of this crate (`azlin_seams::mutant!`, the feature
 /// `azlin-seams/mutants`), each at the one decision that a privilege escalation would turn off, with the
@@ -1170,6 +1170,7 @@ pub fn admit(state: &TeamState, p: &Proposal, now: Stamp) -> Result<Admitted, Re
         who,
     };
     let counted = authorize(&c)?;
+    seal_keys::can_be_sealed_to(c.op)?;
     let when = person::when(&c, &counted)?;
     let helpers = person::helpers(&c, &counted);
     Ok(Admitted::new(
@@ -1181,17 +1182,6 @@ pub fn admit(state: &TeamState, p: &Proposal, now: Stamp) -> Result<Admitted, Re
         e.sealed.clone(),
     )
     .counting(when, helpers, person::seen(&c)))
-}
-
-/// The state in which every order counts whose wait is over at `now`. A copy is made only when there is one.
-fn settled_to(state: &TeamState, now: Stamp) -> Cow<'_, TeamState> {
-    if is_due(state, now) {
-        let mut settled = state.clone();
-        settle(&mut settled, now);
-        Cow::Owned(settled)
-    } else {
-        Cow::Borrowed(state)
-    }
 }
 
 /// Whether an order whose wait is over is still allowed. Its signers are judged again, and by the rules of

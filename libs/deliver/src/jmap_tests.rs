@@ -11,7 +11,7 @@ use crate::{
     letter,
     rules::{Backlog, MailboxRule, Rules},
     spool::Spool,
-    test_storage::{Receipts, Storage, ALL},
+    test_storage::{Storage, ALL},
     testdir::TestDir,
     time::FixedClock,
 };
@@ -247,7 +247,6 @@ fn the_engine_runs_end_to_end_over_the_http_client() {
         Box::new(clock.clone()),
         Box::new(HttpConnect),
         Box::new(Seeded::new(b"run")),
-        Box::new(Receipts),
     )
     .unwrap();
     engine.set_free(Box::new(|_| Some(u64::MAX)));

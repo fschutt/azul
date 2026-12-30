@@ -14,4 +14,8 @@ publish = false
 [dependencies]
 azlin-seams = { path = "../seams" }
 azlin-policy = { path = "../policy" }
-azlin-enroll = { path = "../enroll" }
+azlin-regbase = { path = "../regbase" }
+azlin-teamlog = { path = "../teamlog" }
+azlin-keys = { path = "../keys", features = ["test-support"] }
+azlin-crypto = { path = "../crypto", default-features = false }
+base64 = "0.22"

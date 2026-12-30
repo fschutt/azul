@@ -12,9 +12,9 @@
 
 use azlin_policy::{
     apply, check_tightens, distinct_people, effective, next_epoch, quorum_met, required_people,
-    AccountKind, AdminQuorum, AudienceClass, AudienceSet, AuditLevel, DeviceApproval,
-    ExternalSharing, Field, ManagedDefault, PaddingPolicy, Policy, PolicyEpoch, PolicyPatch,
-    QuorumClass, Signatory, UpdatePolicy,
+    AccountKind, AdminQuorum, AudienceClass, AudienceSet, AuditLevel, ClientVersion,
+    DeviceApproval, ExternalSharing, Field, LinkMakers, ManagedDefault, PaddingPolicy, Policy,
+    PolicyEpoch, PolicyPatch, QuorumClass, Signatory, UpdatePolicy, ANY_CLIENT,
 };
 use azlin_seams::sim::Rng;
 use azlin_seams::{ByteCount, MemberId, Span};
@@ -99,27 +99,19 @@ fn bound(rng: &mut Rng) -> Option<Span> {
 /// Sets one field of a patch to a random in-range value from a small pool.
 fn set_field(patch: &mut PolicyPatch, field: Field, rng: &mut Rng) {
     match field {
-        Field::CredentialTtl => patch.credential_ttl = Some(some_span(rng, &[1, 2, 6, 12, 24])),
+        Field::CredentialTtl => patch.credential_ttl = Some(some_span(rng, &[1, 2, 6, 12])),
         Field::DeviceApproval => {
-            patch.device_approval = pick(
-                rng,
-                DeviceApproval::ALL,
-            );
+            patch.device_approval = pick(rng, DeviceApproval::ALL);
         }
         Field::MaxDevicesPerMember => {
-            patch.max_devices_per_member = pick(rng, &[1u8, 3, 5, 10, 20]);
+            patch.max_devices_per_member = pick(rng, &[2u8, 3, 5, 10, 20]);
         }
         Field::ManagedDefault => {
-            patch.managed_default = pick(
-                rng,
-                ManagedDefault::ALL,
-            );
+            patch.managed_default = pick(rng, ManagedDefault::ALL);
         }
         Field::SsoRequired => patch.sso_required = Some(flip(rng)),
         Field::SsoMaxAge => patch.sso_max_age = Some(bound(rng)),
-        Field::EnrollHold => patch.enroll_hold = Some(some_span(rng, &[1, 24, 48, 72])),
-        Field::PasskeyRecovery => patch.passkey_recovery = Some(flip(rng)),
-        Field::EscrowOpenWait => patch.escrow_open_wait = Some(some_span(rng, &[1, 24, 72, 120])),
+        Field::EscrowOpenWait => patch.escrow_open_wait = Some(some_span(rng, &[24, 48, 72, 120])),
         Field::AuditLevel => {
             patch.audit_level = pick(rng, AuditLevel::ALL);
         }
@@ -129,6 +121,7 @@ fn set_field(patch: &mut PolicyPatch, field: Field, rng: &mut Rng) {
                 patch.admin_quorum = Some(quorum);
             }
         }
+        Field::LinkMakers => patch.link_policy.makers = pick(rng, LinkMakers::ALL),
         Field::LinkAudiences => {
             let mut set = AudienceSet::NONE;
             for class in AudienceClass::ALL {
@@ -158,16 +151,23 @@ fn set_field(patch: &mut PolicyPatch, field: Field, rng: &mut Rng) {
         }
         Field::BrowserDevices => patch.browser_devices = Some(flip(rng)),
         Field::ExternalSharing => {
-            patch.external_sharing = pick(
-                rng,
-                ExternalSharing::ALL,
-            );
+            patch.external_sharing = pick(rng, ExternalSharing::ALL);
         }
         Field::Updates => {
             patch.updates = pick(rng, UpdatePolicy::ALL);
         }
         Field::Padding => {
             patch.padding = pick(rng, PaddingPolicy::ALL);
+        }
+        Field::MinClient => {
+            patch.min_client = pick(
+                rng,
+                &[
+                    ANY_CLIENT,
+                    ClientVersion::new(1, 0, 0),
+                    ClientVersion::new(2, 1, 0),
+                ],
+            );
         }
     }
 }

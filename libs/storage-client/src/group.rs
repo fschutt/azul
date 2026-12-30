@@ -61,7 +61,6 @@ impl GroupKeys {
         GroupKeys {
             identity: AnchorSet {
                 identity: map.groups.iter().filter_map(window).collect(),
-                map_epoch: map.epoch,
                 ..AnchorSet::empty()
             },
             numbers: map.key_numbers.clone(),

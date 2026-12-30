@@ -491,7 +491,7 @@ impl Client {
         match link.ask(ping, self.limits.connect).await {
             Ok((Ok(answer), _)) => Some(Told {
                 heard: Heard::Answer,
-                health: health_in(&answer),
+                health: health_in(answer.to_show()),
             }),
             Ok((Err(_), _)) => Some(Told::only(Heard::Answer)),
             Err(Broke::NotSent | Broke::Lost(Lost::Ended)) => None,

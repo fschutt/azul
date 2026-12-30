@@ -37,8 +37,8 @@ use crate::schema;
 
 /// The schemas the registry keeps, oldest first, each with its version (`schema_meta.version`): a
 /// fixture for every version before the current one (`iso/schema/fixtures/control-v2.sql`, the schema
-/// before 6583142ed, which azctl's migration tests read too: one copy), and the live schema (`schema::all()`: the five files
-/// in one script, since version 5 the schema of one database that holds the whole set) as the current one. A schema change that raises [`hrana::SCHEMA_VERSION`] adds the schema it leaves
+/// before 6583142ed, which azctl's migration tests read too: one copy), and the live schema (`schema::all()`: every file
+/// in one script, the schema of one database that holds the whole set) as the current one. A schema change that raises [`hrana::SCHEMA_VERSION`] adds the schema it leaves
 /// behind here, in the same commit.
 pub const SCHEMAS: &[(u32, &str)] = &[
     (2, include_str!("../../../schema/fixtures/control-v2.sql")),
@@ -51,7 +51,8 @@ pub const SCHEMAS: &[(u32, &str)] = &[
     (9, include_str!("../../../schema/fixtures/control-v9.sql")),
     (10, include_str!("../../../schema/fixtures/control-v10.sql")),
     (11, include_str!("../../../schema/fixtures/control-v11.sql")),
-    (12, crate::schema::all()),
+    (12, include_str!("../../../schema/fixtures/control-v12.sql")),
+    (13, crate::schema::all()),
 ];
 
 /// The oldest schema version the registry keeps.
@@ -321,20 +322,18 @@ pub fn check<S: Sql>(schemas: &[(u32, &str)], entries: &[Entry]) -> Result<Repor
 }
 
 /// Every entry against the schemas of the DATABASES (ARCH29 9.12.3, version 5): a statement prepares on the schema of the database its tables
-/// live in ([`schema::sql`], `common.sql` and its own file) and is refused on each of the others ("no such table"), so a statement that
+/// live in ([`schema::alone`], `common.sql` and its own file) and is refused on each of the others ("no such table"), so a statement that
 /// reads a table of one database through the handle of another fails here and not in production; a statement that names the tables of two
 /// databases is a finding of its own (one statement, one database). A statement that names no table of the matrix (`Every` tables only, or a
-/// node's own SQLite tables) names no database and is not judged. The databases are those with a schema file ([`schema::BUILT`]);
-/// the node-written tables, which have no database of their own before 4b and 4c, live in `ctl`'s file.
+/// node's own SQLite tables) names no database and is not judged.
 ///
 /// # Errors
 /// Every problem found, each a sentence naming the statement.
 pub fn check_databases<S: Sql>(entries: &[Entry]) -> Result<(), Vec<String>> {
     let mut problems = Vec::new();
     let mut open: Vec<(Db, S)> = Vec::new();
-    for db in schema::BUILT {
-        let Some(sql) = schema::sql(db) else { continue };
-        match S::open(sql) {
+    for db in Db::ALL {
+        match S::open(schema::alone(db)) {
             Ok(s) => open.push((db, s)),
             Err(e) => problems.push(format!("the schema of {} does not apply: {e}", db.name())),
         }

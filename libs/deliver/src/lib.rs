@@ -58,6 +58,8 @@ mod jmap_tests;
 #[cfg(test)]
 mod journal_tests;
 #[cfg(test)]
+mod names_test;
+#[cfg(test)]
 mod rules_tests;
 #[cfg(test)]
 mod spool_tests;

@@ -8,19 +8,20 @@
 //! Without a signed time nobody says "there is nothing new" and nobody says "the server lies". It is not known then.
 
 use std::{
+    collections::BTreeMap,
     sync::Mutex,
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
 use azlin_chain::{TimeAnswer, TimeQuestion, TimeRefusal};
+use azlin_regbase::MetaGroupId;
 use azlin_seams::{Span, Stamp};
 use azlin_wire::values::Told;
 use bytes::Bytes;
 
 use crate::{
     client::{Client, Unanswered},
-    disk::Name,
-    fault::NotDone,
+    fault::{NoLink, NotDone},
     group::{GroupKey, NoGroupKey},
     nodes::Whom,
     signs::ping,
@@ -73,8 +74,11 @@ struct Set {
 #[derive(Debug)]
 struct Known {
     set: Option<Set>,
-    /// The latest time that this device has seen signed, also before the last start. No earlier one counts after it.
-    latest: Option<Stamp>,
+    /// The latest time that each group has signed for this device since the program runs. No earlier one of it counts after it.
+    ///
+    /// It never goes to the disk. An old answer does not fit to a new question anyway, so this only notices a group whose clock went
+    /// back. And one answer from the year 2100, written down, would lock this device out for good.
+    latest: BTreeMap<MetaGroupId, Stamp>,
 }
 
 /// The time of the storage on this device.
@@ -82,24 +86,30 @@ struct Known {
 pub(crate) struct Clock(Mutex<Known>);
 
 impl Clock {
-    /// `latest` is what the device wrote down before.
-    pub(crate) const fn new(latest: Option<Stamp>) -> Clock {
-        Clock(Mutex::new(Known { set: None, latest }))
+    pub(crate) const fn new() -> Clock {
+        Clock(Mutex::new(Known {
+            set: None,
+            latest: BTreeMap::new(),
+        }))
     }
 
-    /// The latest signed time, for the check of the next answer.
-    pub(crate) fn latest(&self) -> Option<Stamp> {
-        held(&self.0).latest
+    /// The latest time that this group has signed, for the check of the next answer.
+    pub(crate) fn latest(&self, group: MetaGroupId) -> Option<Stamp> {
+        held(&self.0).latest.get(&group).copied()
     }
 
     /// Takes a time that was checked ([`azlin_chain::TimeAnswer::check`]).
-    pub(crate) fn set(&self, time: Stamp, at: Reading) {
+    pub(crate) fn set(&self, group: MetaGroupId, time: Stamp, at: Reading) {
         let mut known = held(&self.0);
         // Two answers can come in the other order than they were signed.
-        if known.latest.is_some_and(|latest| latest > time) {
+        if known
+            .latest
+            .get(&group)
+            .is_some_and(|latest| *latest > time)
+        {
             return;
         }
-        known.latest = Some(time);
+        known.latest.insert(group, time);
         known.set = Some(Set { time, at });
     }
 
@@ -145,6 +155,9 @@ pub enum NoTime {
     OtherKey,
     #[error(transparent)]
     Refused(#[from] TimeRefusal),
+    /// Two servers have named an earlier time than the storage had signed before.
+    #[error("the clocks of the storage servers differ")]
+    ClocksDiffer,
 }
 
 impl Client {
@@ -195,13 +208,32 @@ impl Client {
     pub(crate) async fn asked_time(&self) -> Result<Result<Stamp, NoTime>, NotDone> {
         let ping = ping()?;
         let make = |_| Ok(ping.clone());
-        let answer = self.ask(make, Bytes::new(), 0, Whom::Anybody).await;
-        let answer = answer.map_err(Unanswered::into_not_done)?;
-        let at = Reading::now();
-        match answer.said.to_check().time {
-            Told::Known(time) => self.believe_time(ping.nonce, time, at).await,
-            Told::NotThere | Told::NotKnown(_) | Told::SignedByAnother => {
-                Ok(Err(NoTime::NotSigned))
+        let mut whom = Whom::Anybody;
+        loop {
+            let is_second = matches!(whom, Whom::Others(_));
+            let answer = match self.ask(make, Bytes::new(), 0, whom).await {
+                Ok(answer) => answer,
+                Err(Unanswered::Over(NotDone::NoNode(NoLink::NoneKnown))) if is_second => {
+                    return Ok(Err(NoTime::ClocksDiffer));
+                }
+                Err(why) => return Err(why.into_not_done()),
+            };
+            let at = Reading::now();
+            let time = match answer.said.to_check().time {
+                Told::Known(time) => self.believe_time(ping.nonce, time, at).await?,
+                Told::NotThere | Told::NotKnown(_) | Told::SignedByAnother => {
+                    Err(NoTime::NotSigned)
+                }
+            };
+            match time {
+                // The clock of this server went back, or that of the one before was ahead. A second one says which.
+                Err(NoTime::Refused(TimeRefusal::Earlier { .. })) if !is_second => {
+                    whom = Whom::Others(vec![answer.from]);
+                }
+                Err(NoTime::Refused(TimeRefusal::Earlier { .. })) => {
+                    return Ok(Err(NoTime::ClocksDiffer));
+                }
+                time => return Ok(time),
             }
         }
     }
@@ -213,7 +245,8 @@ impl Client {
         answer: TimeAnswer,
         at: Reading,
     ) -> Result<Result<Stamp, NoTime>, NotDone> {
-        let (key, latest) = (self.group_key(), self.clock.latest());
+        let group = answer.time.says.group;
+        let (key, latest) = (self.group_key(), self.clock.latest(group));
         let checking = self.tasks.blocking(move || {
             let key = key()?;
             if !key.is_named_by(&answer.time) {
@@ -225,19 +258,9 @@ impl Client {
             Ok(time) => time,
             Err(why) => return Ok(Err(why)),
         };
-        // First on the disk: a time that counted before a restart counts after it.
-        self.on_disk(move |folder| folder.write(Name::Time, &time.as_secs().to_be_bytes()))
-            .await?
-            .map_err(NotDone::Disk)?;
-        self.clock.set(time, at);
+        self.clock.set(group, time, at);
         Ok(Ok(time))
     }
-}
-
-/// The time that this device wrote down. `None`: the bytes are none of ours.
-pub(crate) fn from_kept(bytes: &[u8]) -> Option<Stamp> {
-    let seconds = <[u8; 8]>::try_from(bytes).ok()?;
-    Some(Stamp::from_secs(u64::from_be_bytes(seconds)))
 }
 
 #[cfg(test)]

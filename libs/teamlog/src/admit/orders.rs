@@ -387,7 +387,7 @@ pub(super) fn passkeys_set(
 }
 
 /// `recovery_set` | an own device, and whoever signs along decides how long it waits | at least one way, each with
-/// keys of its own; the next number; no set waits that somebody higher asked for | none.
+/// keys that no other way has and none of the set before had; the next number; no set waits that somebody higher asked for | none.
 ///
 /// The members it returns are those above the person whose signatures are enough together. When they are not
 /// enough, the set is not refused: it waits as long as one that nobody signed along.
@@ -401,13 +401,15 @@ pub(super) fn recovery_set(
     if ways.is_empty() {
         return Err(args("a set of ways back in has at least one"));
     }
-    let mut seen: Vec<&WayKeys> = Vec::new();
+    // The old paper is good for the old set only, so no way keeps its keys.
+    let now = subject.recovery.iter().flat_map(|set| set.ways.values());
+    let mut seen: Vec<&WayKeys> = now.collect();
     for keys in ways.values() {
         let twice = seen
             .iter()
             .any(|other| other.sign.id() == keys.sign.id() || other.seal == keys.seal);
         if twice {
-            return Err(args("two ways back in have the same key"));
+            return Err(args("another way back in has this key"));
         }
         seen.push(keys);
     }

@@ -62,7 +62,10 @@
 
 use std::{
     collections::{BTreeMap, BTreeSet},
-    sync::Arc,
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc,
+    },
     time::{Duration, Instant},
 };
 
@@ -78,6 +81,8 @@ use zeroize::Zeroizing;
 
 use crate::{
     chain::{Chain, ChainOp, Outside, LOOKS, LOOK_AGAIN},
+    desk::{Entries, FarFolder},
+    guest_lists::{Served, Source},
     keys::{id16, PublicKeys, SecretKeys},
     names::Named,
     older::not_arrived,
@@ -583,6 +588,12 @@ impl Me {
 pub struct Document {
     /// The drive of the account.
     drive: Arc<dyn Drive>,
+    /// The same, when it is the device of somebody else that serves this one document. It shows only some entries of the two lists (`guest_lists`).
+    far: Option<Arc<FarFolder>>,
+    /// Somebody signed something here whom the lists do not know: that device is asked about them.
+    has_met_stranger: AtomicBool,
+    /// How often the two lists were read anew because more of their entries are shown.
+    loads: u64,
     space: SpaceId,
     /// The name of its folder.
     folder: [u8; 16],
@@ -650,6 +661,42 @@ fn parts(bytes: &[u8]) -> Option<(&[u8], &[u8])> {
     rest.split_at_checked(u32::from_le_bytes(*len) as usize)
 }
 
+/// Who signed a line or a key file, as the file says it.
+pub(crate) fn writer_in(file: &[u8]) -> Option<Writer> {
+    Some(serde_json::from_slice::<Version>(parts(file)?.0).ok()?.by)
+}
+
+/// The two signed lists, the one of the people and the one of `space`.
+fn read_both(drive: &dyn Drive, source: Source, space: SpaceId) -> Result<(People, Chain)> {
+    let gone = || denied("the document is not there");
+    let people = match source {
+        Source::Drive => People::load(drive, Kept::default())?,
+        Source::Desk => People::load_shown(drive)?,
+    };
+    let mut people = people.ok_or_else(gone)?;
+    let first = people.spaces.get(&space).map(|record| record.first).ok_or_else(gone)?;
+    let chain = match source {
+        Source::Drive => Chain::load(drive, &mut people, space, &first)?,
+        Source::Desk => Chain::load_shown(drive, &mut people, space, &first)?,
+    };
+    Ok((people, chain.ok_or_else(gone)?))
+}
+
+/// The same as the device shows them that serves the document. When an entry does not hold without one that was hidden, that device is asked again: it shows
+/// more as soon as somebody else is needed. At last all entries are asked for anew.
+fn read_both_there(far: &FarFolder, space: SpaceId) -> Result<(People, Chain)> {
+    for _ in 1..LOOKS {
+        match read_both(far, Source::Desk, space) {
+            Err(DriveError::NotArrived { .. }) => match far.look_again()? {
+                Entries::Others => {}
+                Entries::Same => far.forget_lists(),
+            },
+            done => return done,
+        }
+    }
+    read_both(far, Source::Desk, space)
+}
+
 /// What the file for guests has to hold: the newest key, how many keys are here, and the links that stand.
 #[derive(PartialEq, Eq)]
 struct Handed {
@@ -699,7 +746,9 @@ impl Space {
         let ready = self.ready()?;
         let folder = ready.names.folder(Named::Document, name)?;
         let me = Me::Member(Arc::clone(&self.svc), SpaceKeys::of(&ready));
-        let mut doc = Document::over(Arc::clone(&self.svc.host.drive), self.id, folder, me)?;
+        let drive = Arc::clone(&self.svc.host.drive);
+        let lists = read_both(drive.as_ref(), Source::Drive, self.id)?;
+        let mut doc = Document::over(drive, lists, self.id, folder, me);
         doc.refresh()?;
         Ok(doc)
     }
@@ -721,17 +770,34 @@ impl SpaceKeys {
 
 impl Document {
     /// Opens the document of a permission link. `drive` is where the document's folder and the two logs of the
-    /// space can be read: the drive itself, or the device that serves them. `guest` is a number the
-    /// program drew for this person and keeps for the link.
+    /// space can be read. `guest` is a number the program drew for this person and keeps for the link.
     ///
     /// # Errors
     ///
     /// `Denied` for a link that is over or never was one.
     pub fn open_link(drive: Arc<dyn Drive>, secret: &str, guest: [u8; 16]) -> Result<Document> {
         let ticket = Ticket::read(secret)?;
+        let lists = read_both(drive.as_ref(), Source::Drive, SpaceId::from_bytes(ticket.space))?;
+        Document::of_ticket(drive, None, lists, &ticket, guest)
+    }
+
+    /// The same, for somebody who cannot read the folder: `far` is the device of the person whose link it is. It shows the entries of the two lists that are
+    /// about whoever writes this document, and says of each other one only that it is hidden.
+    ///
+    /// # Errors
+    ///
+    /// As [`Document::open_link`]; and that device cannot be reached.
+    pub fn open_far(far: Arc<FarFolder>, secret: &str, guest: [u8; 16]) -> Result<Document> {
+        let ticket = Ticket::read(secret)?;
+        let lists = read_both_there(&far, SpaceId::from_bytes(ticket.space))?;
+        let drive: Arc<dyn Drive> = Arc::clone(&far) as Arc<dyn Drive>;
+        Document::of_ticket(drive, Some(far), lists, &ticket, guest)
+    }
+
+    fn of_ticket(drive: Arc<dyn Drive>, far: Option<Arc<FarFolder>>, lists: (People, Chain), ticket: &Ticket, guest: [u8; 16]) -> Result<Document> {
         let keys = SecretKeys::of_secret(&ticket.secret)?;
         let me = Me::Guest { keys, link: ticket.link, guest };
-        let mut doc = Document::over(drive, SpaceId::from_bytes(ticket.space), ticket.folder, me)?;
+        let mut doc = Document { far, ..Document::over(drive, lists, SpaceId::from_bytes(ticket.space), ticket.folder, me) };
         if *doc.people.account.as_bytes() != ticket.account {
             return Err(corrupt("a link", "the place it leads to holds another account"));
         }
@@ -742,14 +808,13 @@ impl Document {
         Ok(doc)
     }
 
-    fn over(drive: Arc<dyn Drive>, space: SpaceId, folder: [u8; 16], me: Me) -> Result<Document> {
-        let gone = || denied("the document is not there");
-        let mut people = People::load(drive.as_ref(), Kept::default())?.ok_or_else(gone)?;
-        let first = people.spaces.get(&space).map(|record| record.first).ok_or_else(gone)?;
-        let chain = Chain::load(drive.as_ref(), &mut people, space, &first)?.ok_or_else(gone)?;
+    fn over(drive: Arc<dyn Drive>, (people, chain): (People, Chain), space: SpaceId, folder: [u8; 16], me: Me) -> Document {
         let names = chain.keys_of_document(&hex(&folder));
-        Ok(Document {
+        Document {
             drive,
+            far: None,
+            has_met_stranger: AtomicBool::new(false),
+            loads: 0,
             space,
             folder,
             me,
@@ -772,7 +837,7 @@ impl Document {
             tags: BTreeMap::new(),
             looked_over: None,
             unclear: None,
-        })
+        }
     }
 
     // ==== names ====
@@ -854,6 +919,12 @@ impl Document {
         self.exchanges
     }
 
+    /// Another number than before: more entries of the two lists are shown to this guest, so more devices are known ([`Document::devices`]).
+    #[must_use]
+    pub fn loads(&self) -> u64 {
+        self.loads
+    }
+
     /// How many entries the two logs have, as far as they were read.
     #[must_use]
     pub fn state(&self) -> State {
@@ -926,7 +997,7 @@ impl Document {
         let (Some(people), Some(chain)) = (self.people.head_as_of(state.people), self.chain.head_as_of(state.chain)) else {
             return None;
         };
-        if self.chain.done_before(state.chain).last().is_none_or(|done| done.people > state.people) {
+        if self.chain.people_named_before(state.chain).is_none_or(|people| people > state.people) {
             return None;
         }
         let hash = hash48(STATE_HASH, &[people.as_bytes(), chain.as_bytes()]);
@@ -954,11 +1025,12 @@ impl Document {
     /// The drive cannot be read, or a log does not hold. `Denied` when the document is not open to this device any more.
     pub fn refresh(&mut self) -> Result<bool> {
         let searches = !self.lacks.is_empty() && self.is_search_due();
-        if matches!(self.me, Me::Guest { .. }) && !searches && self.is_all_read()? {
+        let has_met_stranger = self.has_met_stranger.swap(false, Ordering::Relaxed);
+        if matches!(self.me, Me::Guest { .. }) && !searches && !has_met_stranger && self.is_all_read()? {
             self.refreshed = Some(Instant::now());
             return Ok(false);
         }
-        let before = (self.state(), self.newest_key(), self.histories);
+        let before = (self.state(), self.newest_key(), self.histories, self.loads);
         self.read_lists()?;
         if self.is_sharing() && self.is_new_key_due() {
             // Reading goes on without it. Whoever writes hears what it waits for.
@@ -975,7 +1047,7 @@ impl Document {
         }
         self.look_over()?;
         self.refreshed = Some(Instant::now());
-        Ok(before != (self.state(), self.newest_key(), self.histories))
+        Ok(before != (self.state(), self.newest_key(), self.histories, self.loads))
     }
 
     /// Whether nothing stands behind the last entries that were read: two questions at once, and not
@@ -1032,17 +1104,61 @@ impl Document {
     }
 
     /// Reads what came to the two logs.
-    fn read_lists(&mut self) -> Result<()> {
+    pub(crate) fn read_lists(&mut self) -> Result<()> {
+        let Some(far) = self.far.clone() else { return self.with_lists(Document::read_on) };
+        let entries = far.look_again()?;
         self.with_lists(|doc| {
-            doc.people.refresh(doc.drive.as_ref())?;
-            doc.chain.refresh(doc.drive.as_ref(), &mut doc.people).map(|_| ())
+            match entries {
+                Entries::Same => match doc.read_on() {
+                    Err(DriveError::NotArrived { .. }) => {}
+                    done => return done,
+                },
+                Entries::Others => {}
+            }
+            // An entry that was hidden is shown now, and what was read behind it does not know of it.
+            let (people, chain) = read_both_there(&far, doc.space)?;
+            if people.account != doc.people.account {
+                return Err(corrupt("the lists", "the device that serves the document has another account now"));
+            }
+            (doc.people, doc.chain) = (people, chain);
+            doc.loads += 1;
+            Ok(())
         })
+    }
+
+    fn read_on(&mut self) -> Result<()> {
+        self.people.refresh(self.drive.as_ref())?;
+        self.chain.refresh(self.drive.as_ref(), &mut self.people).map(|_| ())
+    }
+
+    /// Whether the lists here know the key of `by`.
+    fn knows(&self, by: &Writer) -> bool {
+        match by {
+            Writer::Device(device) => self.people.devices.contains_key(&DeviceId::from_bytes(*device)),
+            Writer::Link { link, .. } => self.chain.doors.contains_key(&hex(link)),
+        }
+    }
+
+    /// Asks the device that serves the document about `by`, whom the lists here do not know. The entries about somebody are hidden until they have written
+    /// something. (In a folder that is read directly nothing is hidden, and there an unknown device is none of the account.)
+    fn get_to_know(&mut self, by: &Writer) -> Result<()> {
+        if self.far.is_some() && !self.knows(by) {
+            self.read_lists()?;
+        }
+        Ok(())
+    }
+
+    /// The same with the next [`Document::refresh`].
+    fn note_stranger(&self, by: &Writer) {
+        if self.far.is_some() && !self.knows(by) {
+            self.has_met_stranger.store(true, Ordering::Relaxed);
+        }
     }
 
     /// Does something that may read the two logs. When one of them has another history then than before (`places`), what was
     /// known by the old one is looked at anew. (The keys stay: each is named by what it was worked out from.)
     fn with_lists(&mut self, act: impl FnOnce(&mut Document) -> Result<()>) -> Result<()> {
-        let before = self.state();
+        let (before, loads) = (self.state(), self.loads);
         let heads = |doc: &Document| (doc.people.head_as_of(before.people), doc.chain.head_as_of(before.chain));
         let were = heads(self);
         let done = act(self);
@@ -1052,7 +1168,7 @@ impl Document {
             self.reached = None;
             self.histories += 1;
         }
-        if is_other || self.state() != before {
+        if is_other || self.state() != before || self.loads != loads {
             self.names = self.chain.keys_of_document(&hex(&self.folder));
         }
         done
@@ -1157,7 +1273,7 @@ impl Document {
     }
 
     /// Whether somebody has the newest key who must not read any more.
-    fn is_new_key_due(&self) -> bool {
+    pub(crate) fn is_new_key_due(&self) -> bool {
         self.is_somebody_gone() || self.links_over()
     }
 
@@ -1356,20 +1472,20 @@ impl Document {
         let Some((raw, sig)) = parts(&bytes) else { return Ok(None) };
         let Ok(body) = serde_json::from_slice::<GuestsBody>(raw) else { return Ok(None) };
         let ours = body.v == FORMAT && body.space == hex(self.space.as_bytes()) && body.doc == hex(&self.folder) && self.id_of(&body.key) == *id;
-        let is_known = |doc: &Document| match body.by {
-            Writer::Device(device) => doc.people.devices.contains_key(&DeviceId::from_bytes(device)),
-            // A guest makes no key.
-            Writer::Link { .. } => false,
-        };
+        // A guest makes no key.
+        if !ours || matches!(body.by, Writer::Link { .. }) {
+            return Ok(None);
+        }
+        self.get_to_know(&body.by)?;
         // (As with a line: the signature first, and nobody waits for what anybody can write.)
-        if !ours || (is_known(self) && !self.verify(&body.by, GUESTS_DOMAIN, raw, sig)) {
+        if self.knows(&body.by) && !self.verify(&body.by, GUESTS_DOMAIN, raw, sig) {
             return Ok(None);
         }
         if self.is_ahead(body.state) {
             self.reach(body.state)?;
         }
         let is_named = self.ends(body.state).is_some_and(|ends| hex(ends.as_bytes()) == body.ends) && self.name_at(body.state.chain) == Some(body.key);
-        let holds = is_known(self) && is_named && self.right_of(&body.by, body.state) >= Some(Right::Edit) && self.verify(&body.by, GUESTS_DOMAIN, raw, sig);
+        let holds = self.knows(&body.by) && is_named && self.right_of(&body.by, body.state) >= Some(Right::Edit) && self.verify(&body.by, GUESTS_DOMAIN, raw, sig);
         Ok(holds.then_some(body))
     }
 
@@ -1539,6 +1655,9 @@ impl Document {
             let Some((raw, sig)) = parts(&bytes) else { continue };
             let Ok(body) = serde_json::from_slice::<LineBody>(raw) else { continue };
             let ours = body.v == FORMAT && body.space == hex(self.space.as_bytes()) && body.doc == hex(&self.folder) && body.number == number;
+            if ours {
+                self.get_to_know(&body.by)?;
+            }
             let named = self.ends(body.state).is_some_and(|ends| hex(ends.as_bytes()) == body.ends);
             if ours && named && self.verify(&body.by, LINE_DOMAIN, raw, sig) {
                 return Ok(body.state);
@@ -1572,12 +1691,9 @@ impl Document {
             return over(line);
         }
         let state = body.state;
+        self.get_to_know(&body.by)?;
         // The signature first: nobody waits for something anybody can write.
-        let is_known = |doc: &Document| match body.by {
-            Writer::Device(id) => doc.people.devices.contains_key(&DeviceId::from_bytes(id)),
-            Writer::Link { link, .. } => doc.chain.doors.contains_key(&hex(&link)),
-        };
-        if is_known(self) && !self.verify(&body.by, LINE_DOMAIN, raw, sig) {
+        if self.knows(&body.by) && !self.verify(&body.by, LINE_DOMAIN, raw, sig) {
             return over(line);
         }
         if self.is_ahead(state) {
@@ -1589,7 +1705,7 @@ impl Document {
         if self.is_ahead(state) {
             return Ok(Judged::Ahead(self.missing(state)));
         }
-        if !is_known(self) || !self.verify(&body.by, LINE_DOMAIN, raw, sig) {
+        if !self.knows(&body.by) || !self.verify(&body.by, LINE_DOMAIN, raw, sig) {
             return over(line);
         }
         let is_of_this_history = self.ends(state).is_some_and(|ends| hex(ends.as_bytes()) == body.ends);
@@ -1824,6 +1940,7 @@ impl Document {
         let Some((raw, sig)) = parts(bytes) else { return false };
         let Ok(body) = serde_json::from_slice::<LineBody>(raw) else { return false };
         let ours = body.v == FORMAT && body.space == hex(self.space.as_bytes()) && body.doc == hex(&self.folder) && body.number == number;
+        self.note_stranger(&body.by);
         ours && self.right_now(&body.by) >= Some(Right::Comment) && self.verify(&body.by, LINE_DOMAIN, raw, sig)
     }
 
@@ -2140,6 +2257,7 @@ impl Document {
         let ours = body.v == 1 && body.space == hex(self.space.as_bytes()) && body.doc == hex(&self.folder);
         // (An hour at the most, whatever it says: a clock that is far ahead does not make it stay.)
         let stands = body.until >= now() && body.until <= now().saturating_add(3600) && body.word.len() <= WORD_MAX;
+        self.note_stranger(&body.by);
         let right = self.right_now(&body.by)?;
         if !ours || !stands || !self.verify(&body.by, NOTE_DOMAIN, raw, sig) {
             return None;
@@ -2228,6 +2346,7 @@ impl Document {
             && body.doc == hex(&self.folder)
             && body.from == hex(from)
             && body.to == hex(to);
+        self.note_stranger(&body.by);
         let right = self.right_now(&body.by)?;
         (ours && self.verify(&body.by, PROOF_DOMAIN, raw, sig)).then_some(())?;
         Some((body.by, self.person_of(&body.by)?, right))
@@ -2239,6 +2358,19 @@ impl Document {
         let (Me::Member(svc, _), Writer::Device(id)) = (&self.me, by) else { return None };
         let member: MemberId = self.people.devices.get(&DeviceId::from_bytes(*id))?.member;
         svc.name_of(&self.people, &member).ok()
+    }
+
+    /// The member whose device `by` is; `None` for somebody with a link, and for a device that the lists do not know.
+    pub(crate) fn member_of(&self, by: &Writer) -> Option<MemberId> {
+        match by {
+            Writer::Device(device) => self.people.devices.get(&DeviceId::from_bytes(*device)).map(|device| device.member),
+            Writer::Link { .. } => None,
+        }
+    }
+
+    /// What this device has read of the lists, for the guests that it serves the document `folder` to: its own folder, in hex.
+    pub(crate) fn served<'a>(&'a self, folder: &'a str) -> Served<'a> {
+        Served { people: &self.people, chain: &self.chain, folder, histories: self.histories }
     }
 
     pub(crate) fn space_id(&self) -> &SpaceId {
