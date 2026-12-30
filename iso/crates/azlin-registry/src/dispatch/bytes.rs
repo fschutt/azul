@@ -288,9 +288,7 @@ empty_so_far!(enroll::EnrollCmd, enroll::EnrollReply);
 
 empty_so_far!(guests::GuestsCmd, guests::GuestsReply);
 
-empty_so_far!(links::LinksCmd, links::LinksReply);
 
-empty_so_far!(requests::RequestsCmd, requests::RequestsReply);
 
 empty_so_far!(sync::SyncCmd, sync::SyncReply);
 

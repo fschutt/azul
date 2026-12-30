@@ -616,6 +616,7 @@ dependencies = [
  "azlin-metasafety",
  "azlin-node-setup",
  "azlin-orders",
+ "azlin-priceview",
  "azlin-proto",
  "azlin-regbase",
  "azlin-registry",

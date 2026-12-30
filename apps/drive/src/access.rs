@@ -128,6 +128,9 @@ fn encrypted(s: &DriveState, drive_id: &str) -> bool {
         return false;
     };
     let slot = &s.slots[index];
+    if slot.entry.space().is_some() {
+        return true;
+    }
     if slot.entry.azlin().is_none() {
         return false;
     }
