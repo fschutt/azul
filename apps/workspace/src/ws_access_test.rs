@@ -298,6 +298,21 @@ fn a_sample_run_does_nothing_by_itself() {
     assert!(!due(&w.ws, NOW + 10 * 86_400));
 }
 
+/// A mail server with much mail is upgraded for hours, and the window watches it. A removal that is not finished goes on beside it.
+#[test]
+fn what_is_due_does_not_wait_for_an_upgrade_that_is_watched() {
+    let mut w = Window::new("access-beside-upgrade");
+    w.ws.services.sample_dns = None;
+    let is_due = |ws: &Ws| due(ws, NOW + 10 * 86_400);
+    assert!(is_due(&w.ws));
+    w.ws.running = 1;
+    assert!(!is_due(&w.ws));
+    w.ws.upgrade.step = crate::ws_upgrade::Step::Running;
+    assert!(is_due(&w.ws));
+    w.ws.running = 2;
+    assert!(!is_due(&w.ws), "other work comes first");
+}
+
 /// The second try waited for an open keyring, which a save does not need: a change of the morning was not on the disk in the evening.
 #[test]
 fn a_failed_save_is_tried_again_without_the_keyring_and_beside_other_work() {

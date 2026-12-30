@@ -39,8 +39,10 @@ pub enum Order {
     /// Puts this version beside the one that runs. The archive follows the order as a file. Nothing starts it.
     Bring { version: Version, sha384: Digest, bytes: u64 },
     /// Makes everything that is missing, and leaves alone what is as it should be. It needs the firewall of this program: from the first moment on nobody
-    /// reaches the mail server who was not let in. The mail of an older version is copied first ([`Stand::old_data`]), because this version changes it.
-    /// With much mail that takes long.
+    /// reaches the mail server who was not let in.
+    ///
+    /// This version changes the mail of an older one that was taken away, so that mail is copied first. A service on the server does it, because it takes
+    /// long with much mail: the answer is [`Done::CopyBegun`], [`Stand::older_mail`] says how far it is, and then this order is given once more.
     SetUp { version: Version, domain: DnsName, host: DnsName },
     /// Begins to put this version in the place of the one that runs. The rest is done by a service on the server, whatever becomes of the connection, and
     /// [`Stand::upgrade`] says how far it is. The new version works on the data only after there is a copy of them, and nobody else reaches it until it was
@@ -66,6 +68,8 @@ pub enum Done {
     Brought,
     /// How the mail server stands now.
     SetUp(Stand),
+    /// The mail of an older version is copied, and nothing is set up yet ([`Order::SetUp`]).
+    CopyBegun,
     /// It has begun, and [`Order::Look`] shows how far it is.
     UpgradeBegun,
     /// It asks for the certificate by itself. That takes a moment, and [`Order::Look`] shows when it is there.
@@ -125,9 +129,23 @@ pub struct Stand {
     pub certificate: Seen<Certificate>,
     pub domains: Seen<Vec<Domain>>,
     pub upgrade: Upgrade,
+    pub older_mail: OlderMail,
     /// The bytes that upgrades left on the disk: the data as they were before, and those of a version that went again. No mail server uses them.
-    /// [`Seen::NotKnown`] while an upgrade works.
+    /// [`Seen::NotKnown`] while an upgrade works or older mail is copied.
     pub old_data: Seen<u64>,
+}
+
+/// The copy that [`Order::SetUp`] makes of the mail of an older version.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum OlderMail {
+    /// No copy is made: there is no older mail, or it was copied and the new version can be set up.
+    None,
+    /// It goes on by itself, also when the server starts anew. While it does, every order that changes the mail server is refused with [`No::Upgrading`].
+    Copies { of: Version, to: Version },
+    /// The mail could not be read or the copy could not be written. The mail is as it was, and [`Order::SetUp`] begins again.
+    NotCopied { of: Version },
+    NotKnown,
 }
 
 /// The last upgrade of the mail server.
@@ -368,7 +386,7 @@ pub enum No {
     Setting(Part),
     /// There is no certificate for a domain that it does not have.
     NoDomain,
-    /// An upgrade works on the mail server.
+    /// An upgrade works on the mail server, or older mail is copied for it.
     Upgrading,
     /// The file that says whether an upgrade works cannot be read.
     UpgradeNotKnown,

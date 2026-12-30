@@ -84,6 +84,8 @@ pub struct World {
     pub off_at: Cell<Option<usize>>,
     /// How large its data are, in kilobytes.
     pub size: Cell<u64>,
+    /// What somebody does while its data are copied, once.
+    pub during_copy: RefCell<Option<Box<dyn FnOnce()>>>,
 }
 
 /// How a newer version is.
@@ -349,6 +351,10 @@ impl System for Rc<World> {
             (["du", "-s", "-k", "--", data], _) => Answered::Well(format!("{}\t{data}\n", self.size.get())).into(),
             (["cp", "--archive", "--reflink=auto", "--no-target-directory", "--", from, to], _) => {
                 assert_eq!(self.mode.get(), Mode::Off, "a copy of data that change is none");
+                let during = self.during_copy.borrow_mut().take();
+                if let Some(during) = during {
+                    during();
+                }
                 let (from, to) = (self.place.at(Path::new(from)), self.place.at(Path::new(to)));
                 fs::create_dir_all(to.join("data")).unwrap();
                 fs::copy(from.join("data/kept"), to.join("data/kept")).unwrap();
@@ -448,6 +454,7 @@ pub fn bed(name: &str) -> (Bed, Rc<World>) {
         fails_at: Cell::new(None),
         off_at: Cell::new(None),
         size: Cell::new(1000),
+        during_copy: RefCell::default(),
     });
     world.listen(0, &[22]);
     let mut work = bed.owned.work.borrow_mut();

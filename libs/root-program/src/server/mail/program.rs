@@ -43,6 +43,7 @@ use azlin_orders::{
 use self::{
     files::Wanted,
     settings::{Did, Stop},
+    upgrade::First,
 };
 use super::{
     administrator::{restart, until_it_answers, SERVICE, TO_START},
@@ -181,6 +182,7 @@ fn look(here: Here<'_>, domain: &DnsName, host: &DnsName) -> Stand {
         certificate: Seen::NotKnown,
         domains: Seen::NotKnown,
         upgrade: upgrade::stands(here.place),
+        older_mail: upgrade::older_mail(here.place),
         old_data: upgrade::old_data(here.system, here.place),
     };
     if let Ok(settings) = settings::read(here.server, here.place) {
@@ -323,16 +325,19 @@ fn in_recovery(here: Here<'_>, version: Version, work: impl FnOnce() -> Result<(
 
 fn set_up(here: Here<'_>, version: Version, domain: &DnsName, host: &DnsName, rng: &mut dyn Rng) -> Carried<Done, No> {
     let Here { server, system, place, .. } = here;
-    let ready = may_set_up(here, version).map_err(No::Program).and_then(|on| match on {
-        StartsOn::ItsOwn => Ok(()),
-        StartsOn::MailOf(of) => upgrade::copy_before(here, of),
+    let first = may_set_up(here, version).map_err(No::Program).and_then(|on| match on {
+        StartsOn::ItsOwn => Ok(First::Nothing),
+        StartsOn::MailOf(of) => upgrade::copy_before(here, of, version),
     });
-    if let Err(no) = ready {
-        return Carried::No(no);
-    }
-    // before it starts, so that no data are there without a version
-    if data::ran(place, version).is_err() {
-        return Carried::No(No::NotWritten);
+    // the version is noted before it starts, so that no data are there without one
+    let ready = first.and_then(|first| match first {
+        First::Nothing => upgrade::forget_copy(place).and_then(|()| data::ran(place, version).map_err(|_| No::NotWritten)).map(|()| first),
+        First::CopyBegun => Ok(first),
+    });
+    match ready {
+        Ok(First::Nothing) => {}
+        Ok(First::CopyBegun) => return done(ProgramDone::CopyBegun),
+        Err(no) => return Carried::No(no),
     }
     let mut did = Did::Nothing;
     let stopped = |stop: Stop, did: Did| match (stop, did) {
