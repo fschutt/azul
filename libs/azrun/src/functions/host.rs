@@ -31,7 +31,7 @@ use std::{
     path::{Path, PathBuf},
     process::{Child, ChildStdin, Command, Stdio},
     sync::{
-        atomic::{AtomicBool, AtomicU64, Ordering},
+        atomic::{AtomicBool, Ordering},
         mpsc::{channel, Receiver, Sender},
         Arc, Condvar, Mutex, MutexGuard, PoisonError,
     },
@@ -197,7 +197,6 @@ pub struct Sandboxes {
     own: Mutex<BTreeMap<(String, u64), Arc<Own>>>,
     own_folder: PathBuf,
     /// The number of the next folder: a version that ended and comes back does not get the one that is being removed.
-    next_folder: AtomicU64,
     pub(super) turns: Turns,
     pub(super) limits: ProgramLimits,
     pub(super) caps: Arc<Caps>,
@@ -246,7 +245,6 @@ impl Sandboxes {
             hosts: Mutex::default(),
             own: Mutex::default(),
             own_folder,
-            next_folder: AtomicU64::new(0),
             turns: turns(&caps, &ProgramLimits::default()),
             limits: ProgramLimits::default(),
             caps,
@@ -282,7 +280,10 @@ impl Sandboxes {
         if let Some(have) = own.get(&key).filter(|have| have.is(&set.tree, module)) {
             return Ok(Arc::clone(have));
         }
-        let folder = self.own_folder.join(format!("v{}-{}", set.version, self.next_folder.fetch_add(1, Ordering::SeqCst)));
+        // A name that never comes again: a folder is removed by its name, and whoever used it last may end when another one has begun.
+        let mut random = [0u8; 8];
+        OsRng.fill(&mut random).map_err(|error| format!("no random bytes: {error}"))?;
+        let folder = self.own_folder.join(format!("v{}-{}", set.version, azlin_sdt::text::hex(&random)));
         let made = Arc::new(Own::new(&set.site, &set.tree, module, called, folder)?);
         // The same version with other files, which a site under development has.
         if let Some(before) = own.insert(key, Arc::clone(&made)) {
