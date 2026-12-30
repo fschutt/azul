@@ -55,7 +55,7 @@ use crate::{
     guest_lists::{not_shown, Hidden, Source},
     keys::{id16, policy, PublicKeys, SecretKeys},
     names::{Carried, NameRule},
-    people::{Device, People, PeopleOp, Rank},
+    people::{Device, Member, People, PeopleOp, Rank},
     places::{self, is_newer, Act, Added, Behind, Fork, Kept, Loose, Fixed, Places, Settles, Side, Step, Two, Unfixed, HEAVIEST},
     uploads::{name_of, BOXES},
     util::{b64, conflict, corrupt, denied, hex, invalid, now, of_the_drive, unb64, unhex, Result, RECORD_LIMIT},
@@ -415,6 +415,13 @@ impl AccountView for View<'_> {
     /// [`Chain::known_outside`].
     fn taken_out_after(&self, _of: AccountId, _place: ChainSeq) -> Read<Vec<TakenOut>> {
         Read::Known(Vec::new())
+    }
+    /// The owners as of the entry. `facts` calls nobody else an owner or an admin.
+    fn admins(&self) -> Read<usize> {
+        let is_one = |(id, member): &(&MemberId, &Member)| {
+            self.people.is_member(id, self.len) && member.rank_as_of(self.len) == Rank::Owner
+        };
+        Read::Known(self.people.members.iter().filter(is_one).count())
     }
     fn member_kind(&self, member: MemberId) -> Read<MemberKind> {
         if self.people.members.contains_key(&member) {

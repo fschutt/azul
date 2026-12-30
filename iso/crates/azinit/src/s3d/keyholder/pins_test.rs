@@ -226,6 +226,48 @@ fn numbers_that_are_on_no_disk_do_not_count() {
     );
 }
 
+/// Two servers whose mirror did not take the numbers 4, 4. Its older copy says 3, 3, and the disk with the newest one is lost afterwards.
+#[test]
+fn an_older_copy_is_never_the_last_one() {
+    let (named, mark) = map(1, 3, 3);
+    let failed = |disks: &Disks| {
+        let pins = disks.start(Before::New);
+        pins.seen_map(&named, mark).unwrap();
+        let mirror = disks.mirror.path().join(FILE);
+        crate::util::durable::fail_next_stage(&mirror);
+        assert_eq!(credential(pins.looked_at(&rows(4, [3])).unwrap()), (4, 4));
+        assert!(!mirror.exists(), "the older copy is gone");
+        pins
+    };
+    let disks = Disks::new();
+    drop(failed(&disks));
+    std::fs::remove_file(disks.home.path().join(FILE)).unwrap();
+    assert_eq!(disks.start(Before::Known).now(), Pinned::Missing);
+    // with a look in between, the mirror has the newest one
+    let disks = Disks::new();
+    let pins = failed(&disks);
+    pins.catch_up();
+    drop(pins);
+    std::fs::remove_file(disks.home.path().join(FILE)).unwrap();
+    assert_eq!(credential(disks.start(Before::Known).now()), (4, 4));
+}
+
+/// When no place takes the new numbers, the old ones are all that this server has.
+#[test]
+fn a_copy_is_removed_only_when_another_disk_has_the_newest() {
+    let disks = Disks::new();
+    let pins = disks.start(Before::New);
+    let (named, mark) = map(1, 3, 3);
+    pins.seen_map(&named, mark).unwrap();
+    for folder in disks.folders() {
+        crate::util::durable::fail_next_stage(&folder.join(FILE));
+    }
+    pins.looked_at(&rows(4, [3])).unwrap_err();
+    drop(pins);
+    assert!(disks.folders().iter().all(|f| f.join(FILE).exists()));
+    assert_eq!(credential(disks.start(Before::Known).now()), (3, 3));
+}
+
 #[test]
 fn a_server_that_was_taken_out_keeps_its_numbers() {
     let disks = Disks::new();

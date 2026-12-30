@@ -373,6 +373,37 @@ async fn a_person_connects_a_storage_with_two_presses() {
     client.stop().await;
 }
 
+/// Three lines that Bob can get, and what each of them brings him. The one from Anna leads into her account. If it read as an invitation of
+/// the operator, Bob would open an account of his own and wonder where Anna's files are.
+#[test]
+fn an_invitation_into_an_account_opens_no_account_of_ones_own() {
+    let server = "203.0.113.7:12611".parse().unwrap();
+    let key = LinkId::from_bytes([0xa1; 48]);
+    let storage = StorageAddress::new(server, key, fixture::root().id()).unwrap();
+    let storage = storage.to_string();
+    let account = format!("{storage}&account={}", "0f".repeat(16));
+    let from_anna = format!("{account}&person={}", "3c".repeat(50));
+    let from_the_operator = format!("{storage}&invite={}", "5e".repeat(32));
+    let mut found = Vec::new();
+    for text in [&storage, &account, &from_anna, &from_the_operator] {
+        let mut page = Picker::new();
+        assert_eq!(page.on(Event::Typed(text.clone())), None);
+        assert!(page.on(Event::Connect).is_some(), "{text}");
+        let names = (page.account(), page.person(), page.invitation());
+        found.push((names.0.is_some(), names.1.is_some(), names.2.is_some()));
+        if let Some(person) = page.person() {
+            assert_eq!(person.to_string(), from_anna);
+        }
+    }
+    let is = [
+        (false, false, false),
+        (true, false, false),
+        (false, true, false),
+        (false, false, true),
+    ];
+    assert_eq!(found, is);
+}
+
 /// Somebody has given his storage the name of another one. The app knows that name, and there is no question that a person could
 /// answer wrongly.
 #[tokio::test(flavor = "multi_thread")]

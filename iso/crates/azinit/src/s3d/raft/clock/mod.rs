@@ -137,7 +137,7 @@ fn millis_of(wall: WallTime) -> Millis {
 /// Why nobody was asked for the time.
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum NoServers {
-    /// The settings of the cluster have no list.
+    /// The settings of the cluster have an empty list.
     #[error(
         "the settings of the cluster name no time servers (`azctl node-config {}`)",
         servers::KEY

@@ -6,24 +6,32 @@
 
 use std::fmt;
 
-use crate::crashloop::{Stuck, STOPS_BEFORE_GIVING_UP};
+use crate::crashloop::STOPS_BEFORE_GIVING_UP;
+use crate::guard::LeftAlone;
 
 /// The word of the notice's reason, for the table of notices.
 pub const STUCK_REASON: &str = "stuck-entry";
 
 /// The line of the status and the text of the notice.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct StuckLine(pub Stuck);
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StuckLine(pub LeftAlone);
 
 impl fmt::Display for StuckLine {
     fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let Stuck { index, entry } = self.0;
-        write!(
-            out,
-            "entry {index} ({}) stopped this server {STOPS_BEFORE_GIVING_UP} times and is not tried again; \
-             `azctl meta skip {index}` looks whether it can be passed over",
-            entry.short()
-        )
+        let index = self.0.at().index;
+        let entry = self.0.at().entry.short();
+        match &self.0 {
+            LeftAlone::Stops(_) => write!(
+                out,
+                "entry {index} ({entry}) stopped this server {STOPS_BEFORE_GIVING_UP} times and is not tried again; \
+                 `azctl meta skip {index}` looks whether it can be passed over"
+            ),
+            LeftAlone::SkipDoesNotHold { why, .. } => write!(
+                out,
+                "entry {index} ({entry}) was to be passed over, and the word for it does not count any more: {why}; \
+                 `azctl meta skip {index}` signs it again"
+            ),
+        }
     }
 }
 
