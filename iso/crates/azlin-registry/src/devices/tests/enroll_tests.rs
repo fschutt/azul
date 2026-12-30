@@ -2,7 +2,7 @@
 //! evidence), S9C-06 (limits per person) and S9C-07 (begin is idempotent): begin, approve and
 //! cancel (planning/architecture.md section 7.5).
 
-use azlin_keys::Span;
+use azlin_keys::{ChainSeq, Span};
 use azlin_regbase::{
     AccountId, AccountRole, DeviceId, HardwareChip, MemberId, MemberKind, SealedBlob, SmallText,
     StrongColumns,
@@ -70,6 +70,7 @@ fn s9c_01_an_own_device_approves_and_the_device_is_active_at_once() {
     assert_eq!(
         event.subject,
         EventSubject::TeamLog {
+            seq: ChainSeq::new(50),
             op: SmallText::new("device_add").unwrap(),
             subject: LogSubject::Device(n.id),
         }
