@@ -1,15 +1,16 @@
 //! The session: `hello`, `ping`, `map_get`, `price_list`, `session_refresh`.
 
-use azlin_contract::native::{LimitId, LimitValue, Verb};
-use azlin_regbase::{Challenge, ClientVersion, Features, LeaderTime, LogIndex, SmallText};
+use azlin_contract::native::{LimitId, LimitValue, Right, Verb};
+use azlin_regbase::{ClientVersion, Features, LeaderTime, LogIndex, SmallText};
 
 use crate::{
     body::BodyLength,
     head::Header,
-    ids::{HardwareSignature, MapEpoch, NodeId, PricesNumber},
+    ids::{HardwareSignature, MapMark, NodeId, Nonce, PricesNumber},
     limits::{HELLO_BODY_MOST, MAP_MOST, PRICES_MOST, REFRESH_ANSWER_MOST, REFRESH_BODY_MOST},
     question::{Answer, Ask},
-    values::{Amount, CredentialBytes, NodeTime, PublicKey, Signatures, Told, Uptime},
+    values::{Amount, CredentialBytes, PublicKey, Setting, Signatures, Told, Uptime},
+    verbs::{papers::SignedTime, places::Place},
 };
 
 // ---- hello ----
@@ -44,7 +45,7 @@ choice! {
     #[derive(Copy)]
     HasMap {
         1 Never,
-        2 Epoch { epoch: MapEpoch },
+        2 Map { map: MapMark },
     }
 }
 
@@ -77,14 +78,13 @@ header! {
         /// The features that both sides have. A field that belongs to another feature is refused from now on.
         1 must features: Features,
         2 must limits: NodeLimits,
-        3 must map: MapEpoch,
-        /// How far the client's clock is off.
-        4 must time: NodeTime,
-        5 must load: Load,
+        3 must map: MapMark,
+        4 must load: Load,
         /// An older client than this can do nothing else here than ask for its update.
-        6 must smallest: ClientVersion,
-        /// What a device signs when it renews its credential with its key and not with its token. It is good for this connection.
-        7 must challenge: Challenge,
+        5 must smallest: ClientVersion,
+        /// How far this server has read the team log of the caller. `Unset` for somebody without an account. A device that knows a later place asks
+        /// another server: this one may not have heard yet that somebody was let in, or taken out.
+        6 must stand: Setting<Place>,
     }
 }
 
@@ -166,6 +166,10 @@ impl Ask for Hello {
     const VERB: Verb = Verb::Hello;
     type Answer = HelloAnswer;
 
+    fn right(&self) -> Right {
+        Right::Anybody
+    }
+
     fn body(&self) -> BodyLength {
         match self.caller {
             Caller::Stranger => BodyLength::None,
@@ -179,8 +183,11 @@ impl Answer for HelloAnswer {}
 // ---- ping ----
 
 header! {
-    /// Is somebody there? It also keeps a connection open.
-    Ping {}
+    /// Is somebody there? It also keeps a connection open, and it brings the time.
+    Ping {
+        /// The device draws it. The signed time in the answer is over this number, so it is not one of yesterday.
+        1 must nonce: Nonce,
+    }
 }
 
 words! {
@@ -223,12 +230,19 @@ header! {
     PingAnswer {
         1 must load: Load,
         2 must says: NodeSays,
+        /// The time as the metadata group signed it. Somebody without a credential gets `NotThere`: a signature for each stranger would cost more than
+        /// his question. `NotKnown` says that the group did not answer this server.
+        3 must time: Told<SignedTime>,
     }
 }
 
 impl Ask for Ping {
     const VERB: Verb = Verb::Ping;
     type Answer = PingAnswer;
+
+    fn right(&self) -> Right {
+        Right::Anybody
+    }
 }
 
 impl Answer for PingAnswer {}
@@ -249,7 +263,7 @@ words! {
         1 Same,
         /// The signed map.
         2 Map,
-        /// For a stranger: the signed list of the seeds, the servers that he can ask. He checks its signature, and the key of the node, before he
+        /// For a stranger and for a link: the signed list of the seeds, the servers that he can ask. He checks its signature, and the key of the node, before he
         /// sends anything secret.
         3 Seeds,
     }
@@ -257,8 +271,8 @@ words! {
 
 header! {
     MapGetAnswer {
-        /// The number of the map that this node goes by.
-        1 must epoch: MapEpoch,
+        /// The map that this node goes by.
+        1 must map: MapMark,
         2 must body: MapBody,
     }
 }
@@ -266,6 +280,10 @@ header! {
 impl Ask for MapGet {
     const VERB: Verb = Verb::MapGet;
     type Answer = MapGetAnswer;
+
+    fn right(&self) -> Right {
+        Right::Anybody
+    }
 }
 
 impl Answer for MapGetAnswer {
@@ -301,7 +319,7 @@ choice! {
     PriceTable {
         /// The operator has not signed one. This is not "it costs nothing".
         1 None,
-        /// The body is the list, signed by the operator.
+        /// The body is the list, signed by the operator, and the word of the root key for each key that signed it.
         2 Signed { number: PricesNumber },
     }
 }
@@ -317,6 +335,10 @@ header! {
 impl Ask for PriceList {
     const VERB: Verb = Verb::PriceList;
     type Answer = PriceListAnswer;
+
+    fn right(&self) -> Right {
+        Right::Anybody
+    }
 }
 
 impl Answer for PriceListAnswer {
@@ -331,7 +353,9 @@ impl Answer for PriceListAnswer {
 // ---- session_refresh ----
 
 header! {
-    /// Asks for a new credential. The body is an `azlin_creds::RefreshRequest`.
+    /// Asks for a new credential. The body is an `azlin_creds::RefreshRequest`, because it can have a token in it and that crate wipes one from the memory.
+    /// It has one of three forms: a device with its key, somebody who has no key and shows his token, or a person who comes back with his printed
+    /// code or his contacts. Each signature is over this connection, so it is worth nothing on another one.
     SessionRefresh {}
 }
 
@@ -344,6 +368,10 @@ header! {
 impl Ask for SessionRefresh {
     const VERB: Verb = Verb::SessionRefresh;
     type Answer = SessionRefreshAnswer;
+
+    fn right(&self) -> Right {
+        Right::Anybody
+    }
 
     fn body(&self) -> BodyLength {
         BodyLength::UpTo(REFRESH_BODY_MOST)

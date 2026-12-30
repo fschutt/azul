@@ -27,7 +27,7 @@ pub const TREE_ROWS_MOST: u64 = MAX_LEAVES.0;
 /// The most hashes in the proof of one row.
 pub const TREE_PATH_MOST: u32 = MAX_PROOF_HASHES as u32;
 
-/// The most names in one `object_delete`, and the most entries in one answer to `object_list`.
+/// The most names in one order, such as the one of an `object_delete`, and the most entries in one answer to `object_list`.
 pub const NAMES_MOST: u32 = 1000;
 
 /// The most bytes of the name of an object of the repository, `log/00000000000000a7-3f9c`.
@@ -64,8 +64,8 @@ pub const TIME_MOST: u64 = 253_402_300_799;
 /// The other servers that `overloaded` names.
 pub const OTHERS_MOST: u32 = 8;
 
-/// The most bytes of the signed prices of an operator.
-pub const PRICES_MOST: u64 = 64 * KIB as u64;
+/// The most bytes of the answer to `price_list`: the signed prices of an operator, and the rows of the keys that signed them.
+pub const PRICES_MOST: u64 = MIB;
 /// The most bytes of a signed document of `azlin_creds`: an entitlement, a member assertion, an attestation of a sign-on service.
 pub const DOCUMENT_MOST: u32 = 24 * KIB;
 
@@ -92,6 +92,10 @@ pub const WRITTEN_MOST: u32 = 64;
 pub const STRIPE_MOST: u32 = 4 * 1024 * KIB;
 /// The shards of one stripe, data and parity together.
 pub const SHARDS_MOST: u32 = 32;
+/// The servers that sign for one pack.
+pub const RECEIPTS_MOST: u32 = 32;
+/// The objects that one new head needs, and those that it frees: its own entry and what one change can name.
+pub const NEEDS_MOST: u32 = 1025;
 /// The token of an upload that a client codes itself.
 pub const SESSION_TOKEN_MOST: u32 = KIB;
 /// The signed receipt for one shard.
@@ -99,8 +103,17 @@ pub const RECEIPT_MOST: u64 = 8 * KIB as u64;
 
 /// The heads in one answer to `head_list`.
 pub const HEADS_MOST: u32 = HISTORY_PAGE_MAX as u32;
-/// The bytes of one record of a log, without its signatures.
+/// The sealed bytes of one message in a log.
 pub const RECORD_MOST: u32 = RECORD_MAX.get() as u32;
+/// The signed bytes of one record. An order that names 1,000 objects with their hashes is the longest.
+pub const RECORD_TEXT_MOST: u32 = 256 * KIB;
+/// The body of `log_append`: a message, what its text says besides, and one set of signatures. An order does not come this way and may be longer.
+pub const LOG_APPEND_MOST: u64 = (RECORD_MOST + 16 * KIB) as u64;
+/// The logs in one table of ends, and the bytes of the table.
+pub const LOG_ENDS_MOST: u32 = 20_000;
+pub const LOG_ENDS_BODY_MOST: u64 = 4 * MIB;
+/// The logs that a refused new key names, because its table does not have them.
+pub const LOGS_NAMED_MOST: u32 = 1000;
 /// The records in one answer to `log_get`.
 pub const RECORDS_MOST: u32 = READ_PAGE_MAX as u32;
 /// The bytes of such an answer: the page of `azlin_sync_node`, and what CBOR adds to 256 records.
@@ -113,6 +126,28 @@ pub const ENVELOPES_MOST: u32 = 1000;
 /// The signed bytes of one entry of the chain of a space (`azlin_spaces::PREIMAGE_MAX`), and of the team log (`azlin_teamlog::PREIMAGE_MAX`).
 pub const SPACE_ENTRY_MOST: u32 = 16 * KIB;
 pub const TEAM_ENTRY_MOST: u32 = 64 * KIB;
+/// The entries in one change of the team log. All of them are taken, or none.
+pub const TEAM_CHANGE_ENTRIES_MOST: u32 = 4;
+/// The first change of an account or of a person who joins: his keys, his wraps and his ways back have about 44 KB. The node looks up the invitation
+/// or the number of the account before it reads this body.
+pub const FIRST_CHANGE_MOST: u64 = 128 * KIB as u64;
+/// Every other body of somebody without a credential.
+pub const STRANGER_BODY_MOST: u64 = 32 * KIB as u64;
+/// What a new device is told by the one that lets it in: at most 4,096 spaces, those that were used last first.
+pub const NOTE_MOST: u32 = 1024 * KIB;
+/// The guests' accounts that one new key of a space names.
+pub const GUESTS_MOST: u32 = 1024;
+/// The entries in a proof that somebody belongs to an account, or that a right has ended, and the bytes of the whole proof.
+pub const PROOF_ENTRIES_MOST: u32 = 32;
+pub const PROOF_MOST: u64 = 256 * KIB as u64;
+/// The rows of the tree over an account that one answer shows: the one that was asked for, or its two neighbours.
+pub const PROOF_ROWS_MOST: u32 = 4;
+/// The bytes of one such row.
+pub const TEAM_STATE_ROW_MOST: u32 = 16 * KIB;
+/// The hashes on the way from one device's number to the root of the signed time: a million may ask at once.
+pub const TIME_PATH_MOST: u32 = 20;
+/// The id of a passkey. WebAuthn allows no longer one.
+pub const PASSKEY_ID_MOST: u32 = 1023;
 /// The other signers of one entry, and its passkeys.
 pub const COSIGNERS_MOST: u32 = 16;
 /// The sealed names of an entry of the team log.
@@ -141,9 +176,6 @@ pub const LINK_CHANGES_MOST: u32 = 32;
 pub const LINKS_MOST: u32 = 1000;
 /// The longest time that an option of a link can name: ten years, in seconds.
 pub const SPAN_MOST: u64 = 3650 * 86_400;
-
-/// The public key to which files are sealed that come in through a file request. In suite 3 it has 1,667 bytes.
-pub const REQUEST_KEY_MOST: u32 = 4 * KIB;
 
 /// The regions that keep a copy of one space.
 pub const REPLICAS_MOST: u32 = 8;

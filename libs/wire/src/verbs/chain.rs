@@ -4,32 +4,32 @@
 //! What an entry says stands in its signed bytes, and `azlin_teamlog` and `azlin_spaces` read them. Nothing of it is said a second time in a
 //! header, because then the two could differ.
 
-use azlin_contract::native::Verb;
-use azlin_regbase::{DeviceId, LeaderTime, SignerId, SpaceId, UserGroupId};
-use azlin_seams::{ChainSeq, Epoch, Hash48, KeyId, RestoreEpoch};
+use azlin_contract::native::{Right, Verb};
+use azlin_regbase::{AccountId, LeaderTime, MemberId, SpaceId, UserGroupId};
+use azlin_seams::{ChainSeq, Epoch, Hash48, KeyId};
 
 use crate::{
     bad::Bad,
-    body::BodyLength,
+    body::{Body, BodyLength},
     head::Header,
-    limits::{COSIGNERS_MOST, ENVELOPES_MOST},
+    ids::Voucher,
+    limits::{
+        COSIGNERS_MOST, ENVELOPES_MOST, FIRST_CHANGE_MOST, GUESTS_MOST, LOG_ENDS_BODY_MOST,
+        TEAM_CHANGE_ENTRIES_MOST,
+    },
     question::{Answer, Ask},
     values::{
-        EntryCount, Envelope, List, PasskeyDocument, PasskeySignature, Rows, SealedNames, Setting,
-        Signatures, SpaceEntryBytes, TeamEntryBytes,
+        EntryCount, Envelope, List, Rows, SealedNames, SealedNote, Setting, Signatures,
+        SpaceEntryBytes, TeamEntryBytes,
     },
-    verbs::{data::Rest, space::Expected},
+    verbs::{
+        data::Rest,
+        papers::{SignedEnds, SpaceHead, TeamHead},
+        places::{Again, Cosigner, PasskeyProof, Place},
+    },
 };
 
 // ---- entries ----
-
-header! {
-    /// The signature of somebody else under the same bytes, where an entry needs more than one person.
-    Cosigner {
-        1 must device: DeviceId,
-        2 must signatures: Signatures,
-    }
-}
 
 header! {
     /// An entry of the chain of a space.
@@ -38,16 +38,8 @@ header! {
         1 must entry: SpaceEntryBytes,
         2 must signatures: Signatures,
         3 must cosigners: List<Cosigner, 0, COSIGNERS_MOST>,
-    }
-}
-
-header! {
-    /// A passkey says yes to an entry: what the browser or the phone signed, as `azlin_webauthn` checks it.
-    PasskeyProof {
-        1 must device: DeviceId,
-        2 must client_data: PasskeyDocument,
-        3 must authenticator_data: PasskeyDocument,
-        4 must signature: PasskeySignature,
+        /// The passkeys, for an entry that needs a person at the keyboard, such as a lock that nobody can take back.
+        4 must passkeys: List<PasskeyProof, 0, COSIGNERS_MOST>,
     }
 }
 
@@ -68,7 +60,7 @@ header! {
 // ---- wrapped keys ----
 
 words! {
-    /// Which key is wrapped, and to whom.
+    /// Which key is wrapped, and to whom. The answer to `space_key_get` goes by the order of these numbers.
     WrapKind {
         /// The key of a person, wrapped to one of his devices.
         1 MemberKey,
@@ -82,6 +74,10 @@ words! {
         5 Older,
         /// The key of the names in the team log, wrapped to a member.
         6 Names,
+        /// The key of a person, wrapped to one of his ways back: his printed code, or his contacts.
+        7 Recovery,
+        /// The address of a file request, sealed to somebody who may only send files into the space.
+        8 RequestAddress,
     }
 }
 
@@ -100,40 +96,18 @@ header! {
 // ---- the answers that these verbs have together ----
 
 header! {
-    /// The entry stands in its log. The one before it could not have been another: otherwise the answer is `conflict` with
-    /// [`crate::refuse::Lost::Entry`].
+    /// The entry stands in its list. The one before it could not have been another: otherwise the answer is `conflict` with
+    /// [`crate::refuse::Lost::Entry`]. Of several entries in one [`TeamChange`] it is the last one.
     EntryAdded {
         1 must seq: ChainSeq,
         2 must hash: Hash48,
         3 must time: LeaderTime,
+        /// `Already` when the same bytes stood at this place before.
+        4 must again: Again,
     }
 }
 
 impl Answer for EntryAdded {}
-
-header! {
-    /// The newest entry of a signed log, signed by the metadata group. A device gives a key to somebody only when it has one of these that is at most
-    /// ten minutes old: a server that keeps the newest entries for itself cannot make it give the key to a member who was removed.
-    SignedHead {
-        1 must seq: ChainSeq,
-        2 must hash: Hash48,
-        /// The newest restore that brought back the metadata. A `restore_as_of` does not count here: its record has no row for a chain.
-        3 must restores: RestoreEpoch,
-        4 must signed: LeaderTime,
-        5 must signer: SignerId,
-        6 must signatures: Signatures,
-    }
-}
-
-header! {
-    /// A part of a signed log. The body is a row of [`TeamRow`] or [`SpaceRow`], one for each entry.
-    EntriesAnswer {
-        1 must head: SignedHead,
-        /// How many entries follow. When fewer come, the answer broke off.
-        2 must rows: Rows,
-        3 must rest: Rest,
-    }
-}
 
 header! {
     /// One entry of the team log, as the metadata group took it.
@@ -153,34 +127,39 @@ header! {
     }
 }
 
-impl Answer for EntriesAnswer {
-    fn body(&self) -> BodyLength {
-        const EACH: u64 = if TeamRow::MOST > SpaceRow::MOST {
-            TeamRow::MOST
-        } else {
-            SpaceRow::MOST
-        };
-        BodyLength::Frames { each: EACH }
-    }
-
-    fn check(&self) -> Result<(), Bad> {
-        self.rest.check(self.rows)
-    }
-}
-
 // ---- the team log ----
 
-header! {
-    /// Adds an entry to the team log of the account. The body is a [`TeamChange`].
-    TeamLogAppend {}
+choice! {
+    /// As whom somebody writes into the team log. The node looks it up before it reads the body.
+    #[derive(Copy)]
+    Adding {
+        /// He has a credential of the account.
+        1 Member,
+        /// He has an open invitation, and this is his first entry.
+        2 Invited { account: AccountId, member: MemberId },
+        /// The account has no entry yet. `voucher` is the secret that came with the payment, when somebody paid before the account was there.
+        3 First { account: AccountId, voucher: Setting<Voucher> },
+        /// He proved a way back with `session_refresh`, and this entry brings his new device.
+        4 Recovering,
+    }
 }
 
 header! {
-    /// The body of `team_log_append`: an entry, and the keys that belong to it. Both count together or not at all. Example: a member is added to a
-    /// group, and the key of the group is wrapped to him.
+    /// Adds entries to the team log of the account. The body is a [`TeamChange`].
+    TeamLogAppend {
+        1 must adding: Adding,
+    }
+}
+
+header! {
+    /// The body of `team_log_append` and of `device_remove`: entries, and the keys that belong to them. All of it counts together or not at all.
+    /// Example: a member is added to a group, and the key of the group is wrapped to him.
     TeamChange {
-        1 must entry: TeamEntry,
+        /// In the order in which they follow each other. Each counts at its own time.
+        1 must entries: List<TeamEntry, 1, TEAM_CHANGE_ENTRIES_MOST>,
         2 must keys: List<WrappedKey, 0, ENVELOPES_MOST>,
+        /// For a device that is let in. The entry names its hash.
+        3 must note: Setting<SealedNote>,
     }
 }
 
@@ -188,8 +167,28 @@ impl Ask for TeamLogAppend {
     const VERB: Verb = Verb::TeamLogAppend;
     type Answer = EntryAdded;
 
+    fn right(&self) -> Right {
+        match self.adding {
+            Adding::Member => Right::Signed,
+            Adding::Invited { .. } | Adding::First { .. } => Right::Joining,
+            Adding::Recovering => Right::Recovering,
+        }
+    }
+
     fn body(&self) -> BodyLength {
-        BodyLength::UpTo(TeamChange::MOST)
+        match self.adding {
+            Adding::Member | Adding::Recovering => BodyLength::UpTo(TeamChange::MOST),
+            Adding::Invited { .. } | Adding::First { .. } => BodyLength::UpTo(FIRST_CHANGE_MOST),
+        }
+    }
+}
+
+words! {
+    /// As whom somebody reads the team log.
+    Reading {
+        1 Member,
+        /// He proved a way back with `session_refresh`, and has no device yet.
+        2 Recovering,
     }
 }
 
@@ -198,24 +197,93 @@ header! {
     TeamLogGet {
         1 must from: ChainSeq,
         2 must most: EntryCount,
+        3 must reading: Reading,
+    }
+}
+
+header! {
+    /// A part of the team log. The body is a row of [`TeamRow`], one for each entry.
+    TeamLogGetAnswer {
+        1 must head: TeamHead,
+        /// How many entries follow. When fewer come, the answer broke off.
+        2 must rows: Rows,
+        3 must rest: Rest,
     }
 }
 
 impl Ask for TeamLogGet {
     const VERB: Verb = Verb::TeamLogGet;
-    type Answer = EntriesAnswer;
+    type Answer = TeamLogGetAnswer;
+
+    fn right(&self) -> Right {
+        match self.reading {
+            Reading::Member => Right::Member,
+            Reading::Recovering => Right::Recovering,
+        }
+    }
+}
+
+impl Answer for TeamLogGetAnswer {
+    fn body(&self) -> BodyLength {
+        BodyLength::Frames {
+            each: TeamRow::MOST,
+        }
+    }
+
+    fn check(&self) -> Result<(), Bad> {
+        self.rest.check(self.rows)
+    }
 }
 
 // ---- the chain of a space ----
 
 header! {
-    /// The body of the verbs that add an entry to the chain of a space: the entry, and the keys that belong to it. Both count together or not at
-    /// all.
+    /// How far the author of a new key had read in the team log of a guest's account.
+    #[derive(Copy)]
+    GuestPlace {
+        1 must account: AccountId,
+        2 must place: Place,
+    }
+}
+
+header! {
+    /// The one body of all verbs that add an entry to the chain of a space: `space_create`, `space_key_rotate`, `space_history_set`, `grant_set`,
+    /// `grant_revoke`, `retention_set`, `request_create`, `request_revoke`. Everything in it counts together or not at all.
+    ///
+    /// The verb is there for a person who reads a log of the server. What happens says the entry alone; that it is of the kind and of the space that
+    /// the question names is asked in one place, by the node and by the device.
     SpaceChange {
         1 must entry: SpaceEntry,
         2 must keys: List<WrappedKey, 0, ENVELOPES_MOST>,
+        /// How far each log of the space went when the key was made. The entry of a new key names the hash of this.
+        3 must ends: Setting<SignedEnds>,
+        /// For a new key of a space with guests, each account once and in order. The entry names the hash of this too.
+        4 must guests: Setting<List<GuestPlace, 0, GUESTS_MOST>>,
     }
 }
+
+impl Body for SpaceChange {
+    fn check(&self) -> Result<(), Bad> {
+        if let Setting::Is(ends) = &self.ends {
+            ends.check()?;
+        }
+        match &self.guests {
+            Setting::Is(guests)
+                if !guests
+                    .as_slice()
+                    .is_sorted_by(|one, next| one.account < next.account) =>
+            {
+                Err(Bad::NotAllowed { field: "guests" })
+            }
+            Setting::Is(_) | Setting::Unset => Ok(()),
+        }
+    }
+}
+
+const _: () = assert!(
+    SignedEnds::MOST <= LOG_ENDS_BODY_MOST,
+    "the longest table of the ends does not fit into its limit"
+);
 
 header! {
     /// Makes a space. The body is a [`SpaceChange`] with the entry `space_create`, the first of its chain, and the first key.
@@ -228,25 +296,31 @@ impl Ask for SpaceCreate {
     const VERB: Verb = Verb::SpaceCreate;
     type Answer = EntryAdded;
 
+    fn right(&self) -> Right {
+        Right::Signed
+    }
+
     fn body(&self) -> BodyLength {
         BodyLength::UpTo(SpaceChange::MOST)
     }
 }
 
 header! {
-    /// Gives a space its next key. The body is a [`SpaceChange`] with the entry `space_rekey` and the new key, wrapped to everybody who stays.
+    /// Gives a space its next key. The body is a [`SpaceChange`] with the entry `space_rekey` and the new key, wrapped to everybody who stays. The entry
+    /// names the last change of the files and the ends of the logs with the old key. When one of them is not the last any more, the answer is
+    /// `conflict` with [`crate::refuse::Lost::Head`] or [`crate::refuse::Lost::Ends`], and the device makes the key again.
     SpaceKeyRotate {
         1 must space: SpaceId,
-        /// The head of the space that is the last one with the old key. The node takes the entry only while this is still the head; otherwise it answers
-        /// `conflict` with the head that is there, and the device tries again. So no honest change is ever stuck behind the new key, and a change
-        /// after this one with the old key is refused.
-        2 must last: Expected,
     }
 }
 
 impl Ask for SpaceKeyRotate {
     const VERB: Verb = Verb::SpaceKeyRotate;
     type Answer = EntryAdded;
+
+    fn right(&self) -> Right {
+        Right::Signed
+    }
 
     fn body(&self) -> BodyLength {
         BodyLength::UpTo(SpaceChange::MOST)
@@ -265,6 +339,10 @@ impl Ask for SpaceHistorySet {
     const VERB: Verb = Verb::SpaceHistorySet;
     type Answer = EntryAdded;
 
+    fn right(&self) -> Right {
+        Right::Signed
+    }
+
     fn body(&self) -> BodyLength {
         BodyLength::UpTo(SpaceChange::MOST)
     }
@@ -281,6 +359,10 @@ header! {
 impl Ask for GrantSet {
     const VERB: Verb = Verb::GrantSet;
     type Answer = EntryAdded;
+
+    fn right(&self) -> Right {
+        Right::Signed
+    }
 
     fn body(&self) -> BodyLength {
         BodyLength::UpTo(SpaceChange::MOST)
@@ -299,6 +381,10 @@ impl Ask for GrantRevoke {
     const VERB: Verb = Verb::GrantRevoke;
     type Answer = EntryAdded;
 
+    fn right(&self) -> Right {
+        Right::Signed
+    }
+
     fn body(&self) -> BodyLength {
         BodyLength::UpTo(SpaceChange::MOST)
     }
@@ -314,9 +400,35 @@ header! {
     }
 }
 
+header! {
+    /// A part of the chain of a space. The body is a row of [`SpaceRow`], one for each entry.
+    SpaceChainGetAnswer {
+        1 must head: SpaceHead,
+        /// How many entries follow. When fewer come, the answer broke off.
+        2 must rows: Rows,
+        3 must rest: Rest,
+    }
+}
+
 impl Ask for SpaceChainGet {
     const VERB: Verb = Verb::SpaceChainGet;
-    type Answer = EntriesAnswer;
+    type Answer = SpaceChainGetAnswer;
+
+    fn right(&self) -> Right {
+        Right::Read
+    }
+}
+
+impl Answer for SpaceChainGetAnswer {
+    fn body(&self) -> BodyLength {
+        BodyLength::Frames {
+            each: SpaceRow::MOST,
+        }
+    }
+
+    fn check(&self) -> Result<(), Bad> {
+        self.rest.check(self.rows)
+    }
 }
 
 // ---- space_key_get ----
@@ -329,6 +441,19 @@ choice! {
         1 Owner,
         2 Space { space: SpaceId },
         3 Group { group: UserGroupId },
+        /// The note for a new device, a [`SealedNote`]. It is no key: the body of the answer is the note alone, and `not_found` says that nobody
+        /// left one.
+        4 Note,
+    }
+}
+
+header! {
+    /// One wrap of the list that `space_key_get` gives, by the three values that the list goes by. No two wraps have the same three.
+    #[derive(Copy, PartialOrd, Ord)]
+    WrapPlace {
+        1 must epoch: Epoch,
+        2 must kind: WrapKind,
+        3 must recipient: KeyId,
     }
 }
 
@@ -338,29 +463,83 @@ header! {
         1 must of: KeysOf,
         /// The oldest key that the device still needs.
         2 must from: Epoch,
+        /// The last wrap of the part before this one. The number of its key alone would not do. Example: key 7 is wrapped to Bob and to two of his
+        /// groups, and the part ends after the first. "After key 7" would leave two wraps out, and "from key 7" would bring the same part again.
+        3 must after: Setting<WrapPlace>,
     }
 }
 
 header! {
-    /// The body is a [`WrappedKeys`].
+    /// The body is a [`WrappedKeys`], and for [`KeysOf::Note`] a [`SealedNote`].
     SpaceKeyGetAnswer {
-        /// The key that counts now.
-        1 must newest: Epoch,
-        /// Whether there are more. The next question begins after the last key of this answer.
-        2 must rest: Rest,
+        /// Whether there are more. The next question names the last wrap of this part.
+        1 must rest: Rest,
+    }
+}
+
+impl SpaceKeyGetAnswer {
+    /// The place that the next question names, out of the body of this answer. Nothing when this was the last part.
+    ///
+    /// # Errors
+    ///
+    /// The wraps are not in order, one of them stood in a part before, or more is to come after a part without any: the client would ask the same
+    /// question for ever.
+    pub fn next(&self, asked: &SpaceKeyGet, body: &WrappedKeys) -> Result<Option<WrapPlace>, Bad> {
+        body.check()?;
+        self.rest.check_count(body.keys.as_slice().len())?;
+        let first = body.keys.as_slice().first().map(WrappedKey::place);
+        let old = match (asked.after, first) {
+            (Setting::Is(after), Some(first)) => first <= after,
+            (Setting::Unset, Some(first)) => first.epoch < asked.from,
+            (_, None) => false,
+        };
+        if old {
+            return Err(Bad::NotAllowed { field: "keys" });
+        }
+        Ok(match self.rest {
+            Rest::End => None,
+            Rest::More => body.keys.as_slice().last().map(WrappedKey::place),
+        })
     }
 }
 
 header! {
-    /// The body of the answer to `space_key_get`.
+    /// The body of the answer to `space_key_get`, in the order of [`WrapPlace`].
     WrappedKeys {
         1 must keys: List<WrappedKey, 0, ENVELOPES_MOST>,
+    }
+}
+
+impl WrappedKey {
+    /// Where the wrap stands in the list.
+    #[must_use]
+    pub const fn place(&self) -> WrapPlace {
+        WrapPlace {
+            epoch: self.epoch,
+            kind: self.kind,
+            recipient: self.recipient,
+        }
+    }
+}
+
+impl Body for WrappedKeys {
+    fn check(&self) -> Result<(), Bad> {
+        let keys = self.keys.as_slice();
+        if keys.is_sorted_by(|one, next| one.place() < next.place()) {
+            Ok(())
+        } else {
+            Err(Bad::NotAllowed { field: "keys" })
+        }
     }
 }
 
 impl Ask for SpaceKeyGet {
     const VERB: Verb = Verb::SpaceKeyGet;
     type Answer = SpaceKeyGetAnswer;
+
+    fn right(&self) -> Right {
+        Right::Own
+    }
 }
 
 impl Answer for SpaceKeyGetAnswer {

@@ -2,20 +2,24 @@
 
 use std::{fmt, num::NonZeroU64};
 
-use azlin_cbor::Value;
+use azlin_cbor::{IntMapBuilder, Value};
+pub use azlin_cluster_map::{
+    mark::{MapEpoch, MapMark},
+    names::MapHash,
+};
 use azlin_content::{PackId, PackName};
 use azlin_links::{PublicLinkId, Slug, ID_BITS, SLUG_MAX_LEN, SLUG_MIN_LEN};
 use azlin_regbase::{
-    AccountId, Challenge, DeviceId, FamilyId, LogIndex, MemberId, MetaGroupEpoch, MetaGroupId,
+    AccountId, DeviceId, FamilyId, LogIndex, MemberId, MetaGroupEpoch, MetaGroupId,
     RegionId, SignerId, SpaceId, UserGroupId,
 };
 use azlin_seams::{ChainSeq, Epoch, Hash48, KeyId, PolicyEpoch, RestoreEpoch};
 
 use crate::{
     bad::Bad,
-    head::Worth,
+    head::{Entries, Worth},
     limits::{REPOSITORY_NAME_MOST, REPOSITORY_NAME_PARTS},
-    shape::Kind,
+    shape::{Field, Kind, Need},
 };
 
 pub(crate) fn number(value: &Value, field: &'static str) -> Result<u64, Bad> {
@@ -48,7 +52,6 @@ foreign_id! {
     SpaceId = 16,
     PackId = 16,
     PackName = 32,
-    Challenge = 16,
     AccountId = 16,
     MemberId = 16,
     DeviceId = 16,
@@ -205,6 +208,8 @@ id! {
     ChipPublic = 65,
     /// Where a device answers other devices of the same people directly: its iroh id.
     PeerId = 32,
+    /// 32 random bytes that a device draws for one question, so that it knows the answer to be new.
+    Nonce = 32,
     /// What a browser or an app keeps so that a link can count devices. It is random, and no address.
     DeviceToken = 16,
     /// One check of the password of a link, from its first message to its second.
@@ -278,18 +283,115 @@ macro_rules! counter {
 }
 
 counter! {
-    /// The number of a signed map.
-    MapEpoch,
-    /// The number of a version of one object.
+    /// The number of a version of one object. Only the servers use it among each other: a device knows an object by its hash.
     ObjectVersion,
     /// The number of a head. Each change raises it by one, a restore too.
     HeadNumber,
     /// The place of a record in its log.
     RecordNumber,
+    /// How often a link was changed. Whoever changes a link names the number that he saw, so nobody undoes the change of somebody else.
+    LinkRevision,
     /// The number of a signed list of prices.
     PricesNumber,
     /// The number of an entitlement, the signed document that says what an account has paid for.
     EntitlementNumber,
+}
+
+/// The number of a signed map.
+impl Worth for MapEpoch {
+    const KIND: Kind = Kind::Number {
+        least: 1,
+        most: u64::MAX,
+    };
+
+    fn to_value(&self) -> Value {
+        Value::Uint(self.get())
+    }
+
+    fn from_value(value: &Value, field: &'static str) -> Result<Self, Bad> {
+        MapEpoch::new(number(value, field)?).ok_or(Bad::OverLimit { field })
+    }
+}
+
+/// The SHA-384 hash of the text of a signed map.
+impl Worth for MapHash {
+    const KIND: Kind = Kind::Exactly(48);
+
+    fn to_value(&self) -> Value {
+        Value::Bytes(self.bytes().to_vec())
+    }
+
+    fn from_value(value: &Value, field: &'static str) -> Result<Self, Bad> {
+        bytes_of::<48>(value, field).map(MapHash::from_bytes)
+    }
+}
+
+/// Which map somebody means: its number and its hash, because two maps can have one number. Whoever has none says [`crate::verbs::HasMap::Never`]; the
+/// hash of no map, 48 zeros, is refused here.
+impl Worth for MapMark {
+    const KIND: Kind = Kind::Group(&[
+        Field {
+            key: 1,
+            name: "number",
+            need: Need::Must,
+            kind: MapEpoch::KIND,
+        },
+        Field {
+            key: 2,
+            name: "hash",
+            need: Need::Must,
+            kind: MapHash::KIND,
+        },
+    ]);
+
+    fn to_value(&self) -> Value {
+        let map = IntMapBuilder::new()
+            .put(1, self.number().to_value())
+            .put(2, self.hash().to_value());
+        // The two keys differ, so this cannot fail.
+        map.build().unwrap_or(Value::Null)
+    }
+
+    fn from_value(value: &Value, field: &'static str) -> Result<Self, Bad> {
+        let map = Entries::of(value, field)?;
+        MapMark::new(map.must(1, "number")?, map.must(2, "hash")?)
+            .map_err(|_| Bad::NotAllowed { field: "hash" })
+    }
+}
+
+/// The secret of an account that somebody has paid for and that nobody has opened yet. Whoever shows it is the first one in.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct Voucher([u8; 32]);
+
+impl Voucher {
+    #[must_use]
+    pub const fn from_bytes(bytes: [u8; 32]) -> Voucher {
+        Voucher(bytes)
+    }
+
+    #[must_use]
+    pub const fn as_bytes(&self) -> &[u8; 32] {
+        &self.0
+    }
+}
+
+/// It is a secret, so it does not show itself.
+impl fmt::Debug for Voucher {
+    fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
+        out.write_str("Voucher(..)")
+    }
+}
+
+impl Worth for Voucher {
+    const KIND: Kind = Kind::Exactly(32);
+
+    fn to_value(&self) -> Value {
+        Value::Bytes(self.0.to_vec())
+    }
+
+    fn from_value(value: &Value, field: &'static str) -> Result<Self, Bad> {
+        bytes_of::<32>(value, field).map(Voucher)
+    }
 }
 
 /// Which key of a space or of a group is meant. The first is 1, and each removal of a member makes the next one.

@@ -1,19 +1,26 @@
-//! The devices of a person: `device_enroll_begin`, `device_enroll_finish`, `device_remove`, `account_lockdown`, `member_assert`, `push_register`.
+//! The devices of a person: `device_enroll_begin`, `device_enroll_finish`, `device_remove`, `member_assert`, `push_register`.
 //!
 //! A new device begins, somebody approves it with the entry `device_add` of the team log ([`crate::verbs::TeamLogAppend`]), and the device finishes. It
 //! has no credential before the end, so it asks as a stranger.
 
-use azlin_contract::native::Verb;
-use azlin_regbase::{AccountId, Challenge, DeviceId, LeaderTime, MemberId};
+use azlin_contract::native::{Right, Verb};
+use azlin_regbase::{AccountId, DeviceId, LeaderTime, MemberId};
 
 use crate::{
     body::BodyLength,
     head::Header,
-    ids::{ChipPublic, PeerId},
-    limits::{DOCUMENT_MOST, EVIDENCE_PIECES_MOST, PUSH_TOKEN_MOST, REFRESH_ANSWER_MOST},
+    ids::ChipPublic,
+    limits::{
+        DOCUMENT_MOST, EVIDENCE_PIECES_MOST, PUSH_TOKEN_MOST, REFRESH_ANSWER_MOST,
+        STRANGER_BODY_MOST,
+    },
     question::{Answer, Ask},
-    values::{Amount, DeviceKeys, EvidenceBytes, List, SealedLabel, Setting, Signatures},
-    verbs::session::Hardware,
+    values::{DeviceKeys, EvidenceBytes, List, SealedLabel, Setting, Signatures},
+    verbs::{
+        chain::{EntryAdded, TeamChange},
+        papers::PeerAddress,
+        session::Hardware,
+    },
 };
 
 // ---- device_enroll_begin ----
@@ -28,23 +35,20 @@ header! {
 }
 
 words! {
-    /// By which way a person gets to his data on a new device: those of `azlin_enroll::Path` that end with a device.
+    /// Who lets a new device in. Whoever has no device any more comes back in another way: his printed code or his contacts sign an entry of the
+    /// team log themselves ([`crate::verbs::Way`]).
     EnrollWay {
         /// One of his other devices approves it.
         1 OwnDevice,
         /// So many admins as the policy asks for approve it.
         2 Admins,
-        3 RecoveryCode,
-        /// Two of the three people to whom he gave a part of his code.
-        4 Contacts,
-        5 Passkey,
         /// The recovery key of the company.
-        6 Escrow,
+        3 Escrow,
     }
 }
 
 words! {
-    /// What a piece of evidence is. They are those of `azlin_enroll::EvidenceKind`.
+    /// What a piece of evidence is.
     EvidenceKind {
         /// The words that both devices showed were compared.
         1 Phrase,
@@ -52,11 +56,8 @@ words! {
         /// The company's sign-on service says who it is, `azlin-sso-attest-v1`.
         3 SignOn,
         4 Escrow,
-        5 RecoveryCode,
-        6 Contacts,
-        7 Passkey,
         /// The device belongs to the company, or its chip is a real one.
-        8 Device,
+        5 Device,
     }
 }
 
@@ -92,7 +93,8 @@ header! {
         /// The name of the device, sealed to its owner.
         3 must label: Setting<SealedLabel>,
         4 must way: EnrollWay,
-        5 must evidence: List<Evidence, 0, EVIDENCE_PIECES_MOST>,
+        /// At least one: without the word of somebody who knows the person, a stranger could use up the places of his waiting devices.
+        5 must evidence: List<Evidence, 1, EVIDENCE_PIECES_MOST>,
     }
 }
 
@@ -125,8 +127,13 @@ impl Ask for DeviceEnrollBegin {
     const VERB: Verb = Verb::DeviceEnrollBegin;
     type Answer = DeviceEnrollBeginAnswer;
 
+    fn right(&self) -> Right {
+        Right::Anybody
+    }
+
     fn body(&self) -> BodyLength {
-        BodyLength::UpTo(Enrollment::MOST)
+        // Eight pieces of the longest kind are more than a stranger may send. The node reads no more than this.
+        BodyLength::UpTo(STRANGER_BODY_MOST)
     }
 }
 
@@ -144,13 +151,11 @@ header! {
 }
 
 header! {
-    /// The body of `device_enroll_finish`: the device shows that it has the keys that it named, `azlin_regbase::KeyProof` for
-    /// `ProofPurpose::EnrollFinish`.
+    /// The body of `device_enroll_finish`: the device shows that it has the keys that it named. Both signatures are over this connection, as in
+    /// `hello`, for `azlin_regbase::ProofPurpose::EnrollFinish`.
     EnrollmentProof {
-        /// The one of the answer to `hello` on this connection.
-        1 must challenge: Challenge,
-        2 must signatures: Signatures,
-        3 must hardware: Setting<Hardware>,
+        1 must signatures: Signatures,
+        2 must hardware: Setting<Hardware>,
     }
 }
 
@@ -177,6 +182,10 @@ impl Ask for DeviceEnrollFinish {
     const VERB: Verb = Verb::DeviceEnrollFinish;
     type Answer = DeviceEnrollFinishAnswer;
 
+    fn right(&self) -> Right {
+        Right::Anybody
+    }
+
     fn body(&self) -> BodyLength {
         BodyLength::UpTo(EnrollmentProof::MOST)
     }
@@ -193,89 +202,26 @@ impl Answer for DeviceEnrollFinishAnswer {
 
 // ---- device_remove ----
 
-words! {
-    /// Which device goes.
-    Removing {
-        /// One that is in use. The body is a [`crate::verbs::TeamChange`] with the entry `device_remove`.
-        1 InUse,
-        /// One that still waits for its approval, or for the end of its hold. Any other device of the person and any admin can stop it. It is in no
-        /// log yet, so there is no body.
-        2 Waiting,
-    }
-}
-
-words! {
-    /// Whether the device is asked to delete what it has.
-    Wipe {
-        1 Keep,
-        /// It deletes its copies and its keys when it comes online the next time. A thief who keeps it offline is not stopped by this; that its credential
-        /// ends does stop him.
-        2 Erase,
-    }
-}
-
 header! {
-    /// Takes a device away from its person.
-    DeviceRemove {
-        1 must device: DeviceId,
-        2 must which: Removing,
-        3 must wipe: Wipe,
-    }
-}
-
-words! {
-    DeviceRemoved {
-        /// Its credential and its tokens have ended.
-        1 Now,
-        /// Somebody else was faster.
-        2 Already,
-    }
-}
-
-header! {
-    DeviceRemoveAnswer {
-        1 must outcome: DeviceRemoved,
-    }
+    /// Takes devices away from a person. The body is a [`TeamChange`] with the entry `device_remove`, and everything stands there under a signature: one
+    /// device, all but one, or all of them, and whether they are to erase themselves. A device that still waits for its approval goes with an entry
+    /// too, `device_refuse`.
+    ///
+    /// The entry counts at once. The device that is out gets it as the proof beside `revoked` ([`crate::verbs::EndProof`]), and what it does on its own
+    /// disk it does because of the entry, and never because a server says so.
+    DeviceRemove {}
 }
 
 impl Ask for DeviceRemove {
     const VERB: Verb = Verb::DeviceRemove;
-    type Answer = DeviceRemoveAnswer;
+    type Answer = EntryAdded;
+
+    fn right(&self) -> Right {
+        Right::Signed
+    }
 
     fn body(&self) -> BodyLength {
-        match self.which {
-            Removing::InUse => BodyLength::UpTo(crate::verbs::TeamChange::MOST),
-            Removing::Waiting => BodyLength::None,
-        }
-    }
-}
-
-impl Answer for DeviceRemoveAnswer {}
-
-// ---- account_lockdown ----
-
-header! {
-    /// "Lock everything but this device": every other device of the person loses its credential at once, those that wait for an approval too. It is for
-    /// the moment in which somebody notices that a device is gone.
-    AccountLockdown {}
-}
-
-header! {
-    /// The body is an `azlin_creds::RefreshAnswerWire` with the next token of this device: its old one has ended with the others.
-    AccountLockdownAnswer {
-        /// How many devices lost their credential. With none left the answer is the same, and the number is 0.
-        1 must revoked: Amount,
-    }
-}
-
-impl Ask for AccountLockdown {
-    const VERB: Verb = Verb::AccountLockdown;
-    type Answer = AccountLockdownAnswer;
-}
-
-impl Answer for AccountLockdownAnswer {
-    fn body(&self) -> BodyLength {
-        BodyLength::UpTo(REFRESH_ANSWER_MOST)
+        BodyLength::UpTo(TeamChange::MOST)
     }
 }
 
@@ -288,7 +234,7 @@ header! {
 }
 
 header! {
-    /// The body is an assertion of `azlin_creds`, good for a few minutes.
+    /// The body is an assertion of `azlin_creds`, good for a few minutes, and only for whoever has the key that it names.
     MemberAssertAnswer {
         1 must until: LeaderTime,
     }
@@ -297,6 +243,10 @@ header! {
 impl Ask for MemberAssert {
     const VERB: Verb = Verb::MemberAssert;
     type Answer = MemberAssertAnswer;
+
+    fn right(&self) -> Right {
+        Right::Own
+    }
 }
 
 impl Answer for MemberAssertAnswer {
@@ -309,13 +259,12 @@ impl Answer for MemberAssertAnswer {
 
 choice! {
     /// How a device is reached while it does not `watch`.
-    #[derive(Copy)]
     Reach {
         /// Through Apple's or Google's push service. The body is the token, sealed to the push relay, so the storage cannot read it.
         1 Push,
         2 NoPush,
         /// By other devices of the same people, directly.
-        3 Peer { peer: PeerId },
+        3 Peer { address: PeerAddress },
         4 NoPeer,
     }
 }
@@ -334,6 +283,10 @@ header! {
 impl Ask for PushRegister {
     const VERB: Verb = Verb::PushRegister;
     type Answer = PushRegisterAnswer;
+
+    fn right(&self) -> Right {
+        Right::Own
+    }
 
     fn body(&self) -> BodyLength {
         match self.reach {
