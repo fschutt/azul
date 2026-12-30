@@ -24,6 +24,16 @@ use serde_json::json;
 
 pub mod abi;
 
+// The module imports nothing, so it has no random source either. A crate below it asks for one when it makes a new key for
+// a map, which no page does. It would get an error, and no bytes that only look random.
+#[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+getrandom::register_custom_getrandom!(no_random_bytes);
+
+#[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+fn no_random_bytes(_: &mut [u8]) -> Result<(), getrandom::Error> {
+    Err(getrandom::Error::UNSUPPORTED)
+}
+
 /// How many plain bytes one step of a [`Reading`] answers at most.
 pub const PIECE: u64 = 4 << 20;
 /// Up to this size the sealed object is asked for at once.
