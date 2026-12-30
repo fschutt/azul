@@ -5,17 +5,18 @@
 //! the rule for them from here.
 //!
 //! ```text
-//! 1, 2, ... 90, 91, ... 100          the server burns down. The copy of the evening before ends with 90
-//! 1, 2, ... 90, 4294967386, ...      4294967386 is 90 plus 2^32
+//! 1, 2, ... 90, 91, ... 100      Friday: the server burns down. The copy of the evening before ends with 90
+//! 1, 2, ... 90, F·2^32 + 91      the first message after the restore F
+//! 1, 2, ... 90, S·2^32 + 91      Saturday: the same copy is brought back once more, by the restore S
 //! ```
 //!
 //! After a restore the server does not know that there were ten more records. If it called the next one 91, a phone that
-//! has read the lost 91 could not say which of the two somebody means. Nothing that was written in between can have
-//! reached a number so far above. So a device knows two ways in which the numbers go on, and every other gap is
-//! a record that somebody leaves out.
+//! has read the lost 91 could not say which of the two somebody means. So the number of a record says after which
+//! restore it was written ([`RecordNumber::restore`]), and the places count on without a gap ([`RecordNumber::place`]).
+//! Every gap in the places is a record that somebody leaves out.
 
 use azlin_regbase::{RecordNumber, RecordPlace};
-use azlin_seams::{mutant, ByteCount, Hash48, SpaceId, Stamp};
+use azlin_seams::{mutant, ByteCount, Hash48, RestoreEpoch, SpaceId, Stamp};
 
 use crate::record::{SignedRecord, WhichLog};
 
@@ -35,13 +36,6 @@ pub const RECORD_OVERHEAD: ByteCount = ByteCount::new(64);
 ///
 /// Caller: the registry.
 pub const LOG_CAP: ByteCount = ByteCount::gib(1);
-
-/// How far the numbers of a log go on above the last one in a copy, for each time that the whole storage was set back.
-///
-/// Implements planning/architecture.md section 5.13 (server-sequenced records) and section 2.17 (after a restore).
-///
-/// Caller: `number_after`, `ReadLog`.
-pub const ABOVE_A_COPY: u64 = 1 << 32;
 
 /// Which log: a space, and which one of its logs.
 ///
@@ -97,32 +91,28 @@ impl LoggedRecord {
 }
 
 /// The number of the next record of a log. `last` is the number of the last one that is there, `None` for a log without a
-/// record. `restores` says how often the whole storage was set back since that one was written, or in all when there is
-/// none: a new log can have been there before, with records that the copy does not know.
+/// record. `restore` is the newest restore of the **whole storage** that the space came through, 0 without one.
 ///
-/// `restore_as_of` sets back the files of one space. Its logs go on with the next number, so it does not count here.
+/// `restore_as_of` sets back the files of one space. Its logs go on, so it does not count here.
 ///
-/// `None`: the log has used every number.
+/// `None`: `restore` is an earlier one than the last record names, or has a number of 2^32 or more, or the log has used
+/// every place.
 ///
 /// Implements planning/architecture.md section 5.13 (server-sequenced records) and section 2.17 (after a restore).
 ///
-/// Caller: the registry, when it gives a record its place; `ReadLog`.
-pub fn number_after(last: Option<RecordNumber>, restores: u32) -> Option<RecordNumber> {
-    let last = last.map_or(0, |last| last.get());
-    let more = match restores {
-        0 => 1,
-        _ if mutant!("sync_number_goes_on_after_a_restore") => 1,
-        times => u64::from(times).checked_mul(ABOVE_A_COPY)?,
+/// Caller: the registry, when it gives a record its place; `write_pack`, `TidyUp::open`.
+pub fn number_after(last: Option<RecordNumber>, restore: RestoreEpoch) -> Option<RecordNumber> {
+    let (place, before) = match last {
+        Some(last) => (last.place(), last.restore()),
+        None => (0, RestoreEpoch::ZERO),
     };
-    RecordNumber::new(last.checked_add(more)?)
-}
-
-/// How often the whole storage was set back between two records with these numbers, 0 when one follows the other. `None`:
-/// there is a record between the two, or `number` does not lie behind `last`.
-pub(crate) fn restores_between(last: Option<RecordNumber>, number: RecordNumber) -> Option<u32> {
-    let last_number = last.map_or(0, |last| last.get());
-    let Ok(restores) = u32::try_from(number.get().checked_sub(last_number)? / ABOVE_A_COPY) else {
+    if restore < before {
         return None;
+    }
+    let restore = if mutant!("sync_number_goes_on_after_a_restore") {
+        before
+    } else {
+        restore
     };
-    (number_after(last, restores) == Some(number)).then_some(restores)
+    RecordNumber::at(restore, place.checked_add(1)?)
 }

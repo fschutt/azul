@@ -132,7 +132,7 @@ pub fn write(tx: &Connection, events: &[DerivedEvent]) -> Result<()> {
 ///
 /// # Errors
 /// The database did not take it.
-pub fn forget(tx: &Connection, account: &AccountId) -> Result<()> {
+pub fn forget(tx: &Connection, account: &AccountId) -> rusqlite::Result<()> {
     tx.execute(
         "delete from feed where account = ?1",
         params![account.as_bytes()],
@@ -815,7 +815,8 @@ pub fn heads(
                 | SyncFact::Restore(_, _)
                 | SyncFact::Ends(_, _)
                 | SyncFact::Restores(_)
-                | SyncFact::Signed(_),
+                | SyncFact::Signed(_)
+                | SyncFact::OfTeam(_),
             ) => return Err(damaged("the row of a space says something else")),
         };
         heads.push((*space, head));

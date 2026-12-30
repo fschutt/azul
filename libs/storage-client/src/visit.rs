@@ -3,15 +3,16 @@
 //! What is asked in which order is in `azlin_linkkit::visit`, for the apps and for the page in a browser. An app gives each of its questions
 //! to a [`Visitor`].
 //!
-//! All questions of a visit that has no credential yet go over one connection. A server remembers there that the password was right, and it
-//! tells nobody else. When the storage has given a credential for the link, a second visitor begins with it.
+//! All questions of a visit that has no credential of the link yet go over one connection. A server remembers there that the password was
+//! right, and it tells nobody else. When the storage has given a credential for the link, a second visitor begins with it.
 
 use azlin_wire::{
     claimed::Claimed,
+    head::Header,
     limits::OBJECT_MOST,
     question::{Answered, Ask},
     values::CredentialBytes,
-    verbs::{LinkLogin, LinkResolve, ObjectGet},
+    verbs::{LinkLogin, LinkResolve, ObjectGet, OpenLink},
 };
 use azul_crypto::rng::OsRng;
 use bytes::Bytes;
@@ -27,8 +28,12 @@ use crate::{
 /// As whom somebody visits a link.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum VisitsAs {
-    /// As nobody. The server says what stands in front of the link, and checks its password.
+    /// As nobody. The server says what stands in front of the link, and checks its password. When the link is for people with an account, it
+    /// says `SignIn`.
     Nobody,
+    /// As the person of this program, with the credential of [`Client::sign_in`]. A link for the members of a team, for a group or for people
+    /// with names opens only this way.
+    Person,
     /// With the credential that the storage has given for this link. It reads what the link shows, for a quarter of an hour.
     Link(CredentialBytes),
 }
@@ -41,7 +46,11 @@ pub trait AsksOnAVisit: Ask + Send + Sync + 'static {
     }
 }
 
-impl AsksOnAVisit for LinkResolve {}
+impl AsksOnAVisit for LinkResolve {
+    fn bytes(&self) -> u64 {
+        OpenLink::MOST
+    }
+}
 impl AsksOnAVisit for LinkLogin {}
 impl AsksOnAVisit for ObjectGet {
     fn bytes(&self) -> u64 {
@@ -56,11 +65,13 @@ pub struct Visitor {
 }
 
 impl Client {
-    /// Begins a visit. This program speaks for its account as before, and the server does not hear about it on this connection.
+    /// Begins a visit, on a connection of its own. This program speaks for its account as before. The server hears who that is on this
+    /// connection only with [`VisitsAs::Person`].
     ///
     /// # Errors
     ///
-    /// No server could be reached, or it did not take the credential of the link.
+    /// No server could be reached, or it did not take the credential. For [`VisitsAs::Person`] while nobody is signed in:
+    /// [`NoLink::NoCredential`](crate::NoLink::NoCredential).
     pub async fn visit(&self, visits_as: VisitsAs) -> Result<Visitor, NotDone> {
         self.until_stopped(Box::pin(async {
             let tour = self.nodes.tour(Whom::Anybody, &mut OsRng);
@@ -68,7 +79,8 @@ impl Client {
             let to = to.map_err(NotDone::NoNode)?;
             let reached = Box::pin(self.pool.stranger(to, &self.nodes)).await;
             let (_, node) = reached.map_err(|(_, why)| NotDone::NoNode(why))?;
-            let link = Box::pin(self.pool.greet_on_a_visit(node, visits_as)).await;
+            let map = self.chart.has();
+            let link = Box::pin(self.pool.greet_on_a_visit(node, map, visits_as)).await;
             Ok(Visitor {
                 link: link.map_err(NotDone::NoNode)?,
                 limits: self.limits,

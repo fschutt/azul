@@ -540,6 +540,7 @@ dependencies = [
  "azlin-creds",
  "azlin-crypto",
  "azlin-drr",
+ "azlin-keycert",
  "azlin-keys",
  "azlin-known",
  "azlin-mesh",
@@ -927,6 +928,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "azlin-erasure"
+version = "0.1.0"
+dependencies = [
+ "azlin-keys",
+ "azlin-proto",
+ "azlin-regbase",
+ "azlin-seams",
+ "azlin-sync-node",
+ "azlin-teamlog",
+ "azlin-timeguard",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "azlin-fonts-calmet"
 version = "0.1.0"
 dependencies = [
@@ -963,6 +978,15 @@ name = "azlin-icons-haiku"
 version = "0.1.0"
 dependencies = [
  "azul-dll",
+]
+
+[[package]]
+name = "azlin-keycert"
+version = "0.1.0"
+dependencies = [
+ "azlin-proto",
+ "azlin-regbase",
+ "thiserror 2.0.21",
 ]
 
 [[package]]
@@ -1216,6 +1240,7 @@ dependencies = [
  "azlin-contract",
  "azlin-creds",
  "azlin-crypto",
+ "azlin-erasure",
  "azlin-keys",
  "azlin-known",
  "azlin-links",
@@ -1387,6 +1412,16 @@ dependencies = [
  "azlin-webauthn",
  "thiserror 2.0.21",
  "zeroize",
+]
+
+[[package]]
+name = "azlin-timeguard"
+version = "0.1.0"
+dependencies = [
+ "azlin-crypto",
+ "azlin-proto",
+ "azlin-regbase",
+ "thiserror 2.0.21",
 ]
 
 [[package]]

@@ -20,11 +20,13 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
-use azlin_client::{Account, ClientVersion, HelloNeeds, Holder, Introduction, NoCredential, Renewal};
+use azlin_client::{Account, ClientVersion, HelloNeeds, Holder, Introduction, NoCredential, Renewal, Renewed};
 use azlin_creds::refresh::{RefreshAnswerWire, RefreshRequest};
 use azlin_keys::OsEntropy;
 use azlin_regbase::{AccountId, DocumentKey, Exporter, MemberId};
-use azlin_session::{Answered, Keep, KeepFault, LocalTime, Me, NotAlone, NotTaken, Sent, Session, Show, Signs, Stored, Who};
+use azlin_session::{
+    Answered, Keep, KeepFault, LocalTime, Me, NotAlone, NotNow, NotTaken, Question, QuestionNumber, Session, Show, Signs, Stored, Turn, Who,
+};
 use azlin_wire::values::CredentialBytes;
 use serde::Deserialize;
 use zeroize::Zeroizing;
@@ -192,20 +194,18 @@ fn held<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 impl ServerAccount {
-    /// # Errors
-    ///
-    /// Not with a key: only a sign-in that is kept in some place can be unreadable.
-    pub fn new(key: ServerKey, version: ClientVersion) -> Result<ServerAccount, KeepFault> {
+    #[must_use]
+    pub fn new(key: ServerKey, version: ClientVersion) -> ServerAccount {
         let ServerKey { account, member, key } = key;
         let who = Who::App {
             member,
             key: key.public().id(),
         };
-        Ok(ServerAccount {
+        ServerAccount {
             key,
-            session: Session::open(Me { account, who }, InMemory)?,
+            session: Session::open(Me { account, who }, InMemory),
             version,
-        })
+        }
     }
 
     /// What it would show to a server of the storage now.
@@ -232,20 +232,24 @@ impl Account for ServerAccount {
     }
 }
 
-/// One question for the next credential.
+/// One renewal of the credential, from the first server that is asked to the one whose answer counts.
 pub struct Renews {
     account: Arc<ServerAccount>,
-    /// The question that is on its way.
-    sent: Mutex<Option<Sent<InMemory>>>,
+    turn: Turn<InMemory>,
+    /// The question that went out last. An answer to an earlier one comes too late.
+    last: Mutex<Option<QuestionNumber>>,
 }
 
 impl Renews {
-    #[must_use]
-    pub const fn of(account: Arc<ServerAccount>) -> Renews {
-        Renews {
+    /// # Errors
+    ///
+    /// Another part of this program asks already.
+    pub fn of(account: Arc<ServerAccount>) -> Result<Renews, NotNow> {
+        Ok(Renews {
+            turn: account.session.begin()?,
             account,
-            sent: Mutex::new(None),
-        }
+            last: Mutex::new(None),
+        })
     }
 }
 
@@ -253,22 +257,27 @@ impl Renewal for Renews {
     type Answered = Result<Answered, NotTaken>;
 
     fn question(&self, exporter: &Exporter) -> Result<RefreshRequest, NoCredential> {
-        let ServerAccount { key, session, version } = &*self.account;
-        let mut sent = held(&self.sent);
-        // The question before this one got no answer. It is over with this line: a question that is signed with a key may go out as often
-        // as one likes, for each connection anew.
-        *sent = None;
-        let turn = session.begin(now()).map_err(|_| NoCredential)?;
-        let asked = turn.question(exporter, *version, Signs::Key(key), &mut OsEntropy, now());
-        let (request, on_its_way) = asked.map_err(|_| NoCredential)?;
-        *sent = Some(on_its_way);
+        let ServerAccount { key, version, .. } = &*self.account;
+        let asked = self.turn.question(exporter, *version, Signs::Key(key), &mut OsEntropy);
+        let Question { request, number } = asked.map_err(|_| NoCredential)?;
+        *held(&self.last) = Some(number);
         Ok(request)
     }
 
-    fn answered(self, answer: RefreshAnswerWire) -> Result<Answered, NotTaken> {
-        let sent = self.sent.into_inner().unwrap_or_else(PoisonError::into_inner);
+    fn answered(&self, answer: RefreshAnswerWire) -> Renewed<Self::Answered> {
         // The client gives an answer only to a question that went out.
-        sent.ok_or(NotTaken::Unreadable)?.answered(answer, now())
+        let Some(number) = held(&self.last).take() else {
+            return Renewed::AskAnother;
+        };
+        match self.turn.answered(number, answer, now()) {
+            // The fault of this server, or a count that this program has caught up with now. The next server can give an answer that counts.
+            Ok(Answered::AskAgain) | Err(NotTaken::Unreadable | NotTaken::ForSomebodyElse | NotTaken::Older | NotTaken::OlderList) => {
+                Renewed::AskAnother
+            }
+            answer @ (Ok(Answered::Renewed { .. } | Answered::Refused(_)) | Err(NotTaken::OtherHistory | NotTaken::GivenUp)) => {
+                Renewed::Over(answer)
+            }
+        }
     }
 }
 

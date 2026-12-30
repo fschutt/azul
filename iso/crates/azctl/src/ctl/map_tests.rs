@@ -3,17 +3,23 @@
 
 use std::collections::BTreeMap;
 
+use azlin_proto::control::Heard;
 use azlin_proto::inventory::{
     disk_tag, BurnInRecord, BurnInResult, DiskRole, InvDisk, Inventory, Nic, SmartSummary,
 };
 use azlin_proto::keys::Seed;
+use azlin_proto::pghealth::PgHealth;
 use azlin_proto::placement::fixture;
 use azlin_proto::placement::gate::Evidence;
 use azlin_proto::placement::map::{ClusterMap, DiskId, DiskState, Rule, Server};
+use azlin_proto::placement::mark::{MapEpoch, MapMark};
 use azlin_proto::placement::sign::{self, MapKey, MapMemory, MapRow};
+use azlin_proto::server_word::{HeldMap, PlacedPieces};
 
+use super::map::held::tests::while_they_report;
 use super::map::{self, Draft};
 use super::servers;
+use super::words::tests::{pubkey_of, says, write};
 
 const T0: i64 = 1_760_000_000;
 
@@ -547,27 +553,17 @@ fn map_apply_refuses_a_draining_disk_out_until_its_drain_settles() {
                 .map_err(|e| format!("{e:#}"))
             }
         };
-        let now = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_secs() as i64;
         let drain_epoch = draining.epoch;
-        let beat = |reported_at: i64, settled: u64| {
-            let ctl = &ctl;
-            async move {
-                let health = azlin_proto::pghealth::PgHealth {
+        let mark = key.sign(&draining).unwrap().mark().unwrap();
+        let beat = |settled: u64| {
+            says(&ctl, 7, move |facts| {
+                facts.map = HeldMap::Map(mark);
+                facts.placed = PlacedPieces::Report(Box::new(PgHealth {
                     epoch: Some(drain_epoch),
                     settled_epoch: Some(settled),
                     ..Default::default()
-                };
-                ctl.client
-                    .execute(
-                        "insert or replace into node_status(node_id, reported_at, map_epoch, pg_health) values(7, ?, ?, ?)",
-                        azlin_proto::args![reported_at, drain_epoch, serde_json::to_string(&health).unwrap()],
-                    )
-                    .await
-                    .unwrap();
-            }
+                }));
+            })
         };
         // no server heard at all
         let why = apply()
@@ -576,14 +572,14 @@ fn map_apply_refuses_a_draining_disk_out_until_its_drain_settles() {
         assert!(why.contains("no server of the map reported"), "{why}");
         assert!(why.contains(&format!("[{disk}]")), "{why}");
         // heard, but settled only under the epoch before the drain
-        beat(now, first.epoch).await;
+        beat(first.epoch).await;
         let why = apply().await.expect_err("an unsettled drain went out");
         assert!(
             why.contains(&format!("epochs [{drain_epoch}] are unsettled")),
             "{why}"
         );
         // settled under the drain's epoch: the plan goes through
-        beat(now, drain_epoch).await;
+        beat(drain_epoch).await;
         let plan = apply().await.expect("a settled drain goes out");
         // and it names what it publishes (X-AR4-25): the map of the cluster, a database record
         assert!(plan.is_destructive() && plan.dry_run, "{plan:?}");
@@ -600,7 +596,11 @@ fn map_apply_refuses_a_draining_disk_out_until_its_drain_settles() {
             plan.targets()
         );
         // the same report, but stale: nobody vouches for it any more
-        beat(now - 3_600, drain_epoch).await;
+        write(
+            &ctl,
+            "update node_status set received_at = received_at - 3600",
+        )
+        .await;
         let why = apply().await.expect_err("a stale report let the disk out");
         assert!(why.contains("no server of the map reported"), "{why}");
         let n = ctl
@@ -1094,9 +1094,8 @@ fn the_epochs_a_restored_database_lacks_are_named_until_every_one_is_kept() {
     assert!(map::records_dir("trial").ends_with("trial/maps"));
 }
 
-/// The hostile act: somebody runs server 8 and lets its heartbeat say that it holds map 9,223,372,036,854,775,807. Nobody signs a
-/// heartbeat. `map apply` answers at once instead of looking for that many maps, it names the server, and a draft that removes it is
-/// not held up by what it says.
+/// The hostile act: somebody runs server 8 and lets it sign that it holds map 9,223,372,036,854,775,807. `map apply` answers at once
+/// instead of looking for that many maps, it names the server, and a draft that removes it is not held up by what it says.
 #[test]
 fn a_server_that_says_a_huge_map_number_is_named_and_can_be_removed() {
     let dir = tempfile::tempdir().unwrap();
@@ -1104,18 +1103,17 @@ fn a_server_that_says_a_huge_map_number_is_named_and_can_be_removed() {
         let key = map::map_key("trial").unwrap();
         let mut second = first.successor(T0);
         let dc = second.servers[0].dc;
-        map::put_server(&mut second, fixture::server(8, dc)).unwrap();
+        let his = Server {
+            sign_pubkey: pubkey_of(8),
+            ..fixture::server(8, dc)
+        };
+        map::put_server(&mut second, his).unwrap();
         map::publish(&ctl, &key.sign(&second).unwrap())
             .await
             .unwrap();
-        let now = azlin_proto::control::DB_NOW_SQL;
-        ctl.client
-            .execute(
-                &format!("insert into node_status (node_id, received_at, reported_at, map_epoch) values (8, {now}, {now}, ?)"),
-                azlin_proto::args![i64::MAX],
-            )
-            .await
-            .unwrap();
+        let huge = MapEpoch::new(i64::MAX.unsigned_abs()).unwrap();
+        let huge = MapMark::new(huge, sign::map_hash(&second)).unwrap();
+        says(&ctl, 8, |facts| facts.map = HeldMap::Map(huge)).await;
         let mut draft = Draft::on(&second, T0);
         draft.map.operator = "Nord".into();
         map::save_draft("trial", &draft).unwrap();
@@ -1384,7 +1382,7 @@ where
 async fn rotate(ctl: &super::control::Ctl) -> anyhow::Result<super::out::Action> {
     let root = fixture::root();
     let ask = map::NotSignedHere::Ask;
-    map::rotate(
+    let rotation = map::rotate(
         ctl,
         "trial",
         map::Root::Open(&root),
@@ -1392,8 +1390,8 @@ async fn rotate(ctl: &super::control::Ctl) -> anyhow::Result<super::out::Action>
         ask,
         true,
         false,
-    )
-    .await
+    );
+    while_they_report(ctl, &[7], HeldMap::None, rotation).await
 }
 
 /// `map show` says what the draft on this computer changes, in the words of `map plan`: here one server is
@@ -1658,22 +1656,6 @@ fn skip_burnin_outside_dev_is_refused_and_no_disk_comes_in() {
     });
 }
 
-/// A `node_status` row as `Ctl::rows` gives it (a null is an empty text), read with the control
-/// database's clock beside it.
-fn heartbeat(
-    db_now: i64,
-    received_at: Option<i64>,
-    reported_at: Option<i64>,
-) -> BTreeMap<String, String> {
-    let text = |v: Option<i64>| v.map(|v| v.to_string()).unwrap_or_default();
-    BTreeMap::from([
-        ("node_id".to_string(), "1".to_string()),
-        ("db_now".to_string(), db_now.to_string()),
-        ("received_at".to_string(), text(received_at)),
-        ("reported_at".to_string(), text(reported_at)),
-    ])
-}
-
 /// ARCH27 K8-5: the settled gate read the operator's clock minus the node's `reported_at`. A
 /// computer ten minutes ahead dropped every node (a third unsettled epoch was published), and a
 /// node whose clock ran ahead and that died counted as live and held every map change. A
@@ -1681,43 +1663,26 @@ fn heartbeat(
 /// says.
 #[test]
 fn k8_5_a_heartbeat_s_age_is_read_on_the_control_database_s_clock() {
-    let fresh = azlin_proto::units::Secs::mins(10);
     let now = 2_000_000_000;
+    let heard = |received_at, reported_at| {
+        Heard::new(now, received_at, reported_at).within(azlin_proto::pghealth::SETTLED_FRESH)
+    };
     // taken 30 s ago by the database, though the node's clock runs 700 s behind
-    assert!(map::heard_recently(
-        &heartbeat(now, Some(now - 30), Some(now - 730)),
-        fresh
-    ));
+    assert!(heard(Some(now - 30), Some(now - 730)));
     // taken 11 minutes ago: gone, though the node's clock ran an hour ahead
-    assert!(!map::heard_recently(
-        &heartbeat(now, Some(now - 660), Some(now + 3_000)),
-        fresh
-    ));
+    assert!(!heard(Some(now - 660), Some(now + 3_000)));
     // a node of a release before received_at: its own stamp, and one from the future is not fresh
-    assert!(map::heard_recently(
-        &heartbeat(now, None, Some(now - 100)),
-        fresh
-    ));
-    assert!(!map::heard_recently(
-        &heartbeat(now, None, Some(now + 3_600)),
-        fresh
-    ));
-    assert!(!map::heard_recently(
-        &heartbeat(now, None, Some(now - 601)),
-        fresh
-    ));
-    // never heard, or no database clock in the row
-    assert!(!map::heard_recently(&heartbeat(now, None, None), fresh));
-    let mut no_clock = heartbeat(now, Some(now), Some(now));
-    no_clock.remove("db_now");
-    assert!(!map::heard_recently(&no_clock, fresh));
+    assert!(heard(None, Some(now - 100)));
+    assert!(!heard(None, Some(now + 3_600)));
+    assert!(!heard(None, Some(now - 601)));
+    // never heard
+    assert!(!heard(None, None));
 }
 
-/// TESTREVIEW27 (report 6, MAJOR on 0540a1a6): the K8-5 test above ran `heard_recently` alone,
-/// so `settling` (`map apply`'s settled gate) and `servers_epoch` back on `now() - reported_at`
-/// stayed green. Here both read a control database's `node_status`: server 1 was heard 30 s ago
-/// though its clock runs 730 s behind, server 3 10 s ago, and server 2 died 11 minutes ago with
-/// its clock an hour ahead. Only 1 and 3 count; once every row is stale, nobody vouches for the
+/// TESTREVIEW27 (report 6, MAJOR on 0540a1a6): the K8-5 test above looks at one age alone, so `settling` (`map apply`'s settled gate) and
+/// what the servers hold could go back to `now() - reported_at` and stay green. Here both read the words in a control database: server
+/// 1 was heard 30 s ago though its clock runs 730 s behind, server 3 10 s ago, and server 2 died 11 minutes ago with
+/// its clock an hour ahead. Only 1 and 3 count; once every word is old, nobody vouches for the
 /// newest epoch and a change that takes a draining disk out waits for it.
 #[test]
 fn unsettled_reads_db_now_and_servers_with_only_stale_rows_hold_the_apply() {
@@ -1732,6 +1697,7 @@ fn unsettled_reads_db_now_and_servers_with_only_stale_rows_hold_the_apply() {
                 dc,
                 name: format!("ams1-s{id}"),
                 cluster_addr: format!("10.0.0.{id}:9001"),
+                sign_pubkey: pubkey_of(u64::from(id)),
                 ..fixture::server(id, dc)
             });
         }
@@ -1748,25 +1714,23 @@ fn unsettled_reads_db_now_and_servers_with_only_stale_rows_hold_the_apply() {
         let now = azlin_proto::control::DB_NOW_SQL;
         // (node, heard by the database this long ago, its own clock's lead, settled, map epoch)
         for (id, ago, lead, settled, holds) in [
-            (1i64, 30i64, -730i64, 5u64, 5i64),
+            (1u64, 30i64, -730i64, 5u64, 5u64),
             (2, 660, 3_600, 3, 9),
             (3, 10, 0, 4, 5),
         ] {
-            let health = serde_json::to_string(&azlin_proto::pghealth::PgHealth {
-                settled_epoch: Some(settled),
-                ..Default::default()
+            let holds = MapMark::new(MapEpoch::new(holds).unwrap(), sign::map_hash(&published));
+            says(&ctl, id, |facts| {
+                facts.said_at += lead - ago;
+                facts.map = HeldMap::Map(holds.unwrap());
+                facts.placed = PlacedPieces::Report(Box::new(PgHealth {
+                    settled_epoch: Some(settled),
+                    ..Default::default()
+                }));
             })
-            .unwrap();
-            ctl.client
-                .execute(
-                    &format!(
-                        "insert into node_status (node_id, received_at, reported_at, map_epoch, pg_health) \
-                         values (?, {now} - ?, {now} - ? + ?, ?, ?)"
-                    ),
-                    azlin_proto::args![id, ago, ago, lead, holds, health],
-                )
-                .await
-                .unwrap();
+            .await;
+            let took =
+                format!("update node_status set received_at = {now} - {ago} where node_id = {id}");
+            write(&ctl, &took).await;
         }
         let s = map::settling(&ctl, &published).await.unwrap();
         assert_eq!(
@@ -1778,21 +1742,19 @@ fn unsettled_reads_db_now_and_servers_with_only_stale_rows_hold_the_apply() {
             "server 2 (stale, clock ahead) counted, or server 1 (clock behind) did not"
         );
         assert_eq!(map::unsettled(&ctl, &published).await.unwrap(), vec![5]);
+        let held = || async {
+            let servers = map::held::members(&published);
+            map::held::recently(&map::held::words(&ctl, &servers).await.unwrap())
+        };
+        let own = |server| map::HeldEpoch {
+            epoch: 5,
+            hash: Some(sign::map_hash(&published)),
+            by: map::Holder::Server(server),
+        };
         assert_eq!(
-            map::servers_epoch(&ctl, &[1, 2, 3])
-                .await
-                .unwrap()
-                .map(|held| held.epoch),
-            Some(5),
+            held().await,
+            [own(1), own(3)],
             "the dead server's epoch 9 counted"
-        );
-        assert_eq!(
-            map::servers_epoch(&ctl, &[1]).await.unwrap(),
-            Some(map::HeldEpoch {
-                epoch: 5,
-                hash: None,
-                by: map::Holder::Server(1)
-            })
         );
 
         // every heartbeat 700 s old by the database: nobody vouches for epoch 5
@@ -1826,8 +1788,7 @@ fn unsettled_reads_db_now_and_servers_with_only_stale_rows_hold_the_apply() {
             Some(vec![5]),
             "the apply is held"
         );
-        let nobody = map::servers_epoch(&ctl, &[1, 2, 3]).await.unwrap();
-        assert_eq!(nobody, None);
+        assert_eq!(held().await, []);
     });
 }
 
@@ -1837,23 +1798,16 @@ fn unsettled_reads_db_now_and_servers_with_only_stale_rows_hold_the_apply() {
 /// the clock-off bound (CLOCK_AHEAD_SECS) counts as just heard; one an hour ahead still does not.
 #[test]
 fn an_old_release_node_a_few_seconds_ahead_counts_as_heard() {
-    let fresh = azlin_proto::units::Secs::mins(10);
     let now = 2_000_000_000;
-    for ahead in [1, 2, azlin_proto::alerts::CLOCK_AHEAD_SECS.to_i64()] {
-        assert!(
-            map::heard_recently(&heartbeat(now, None, Some(now + ahead)), fresh),
-            "{ahead} s ahead"
-        );
+    let bound = azlin_proto::alerts::CLOCK_AHEAD_SECS.to_i64();
+    let heard = |ahead: i64| {
+        Heard::new(now, None, Some(now + ahead)).within(azlin_proto::pghealth::SETTLED_FRESH)
+    };
+    for ahead in [1, 2, bound] {
+        assert!(heard(ahead), "{ahead} s ahead");
     }
-    assert!(!map::heard_recently(
-        &heartbeat(
-            now,
-            None,
-            Some(now + azlin_proto::alerts::CLOCK_AHEAD_SECS.to_i64() + 1)
-        ),
-        fresh
-    ));
-    let h = azlin_proto::control::Heard::new(now, None, Some(now + 2));
+    assert!(!heard(bound + 1));
+    let h = Heard::new(now, None, Some(now + 2));
     assert_eq!(h.age_or_reported(), Some(azlin_proto::units::Secs::ZERO));
 }
 
@@ -2194,63 +2148,48 @@ fn a_server_with_another_map_under_the_same_number_stops_the_next_one() {
         let mut draft = Draft::on(&first, T0);
         draft.map.operator = "Nord".into();
         map::save_draft("trial", &draft).unwrap();
-        let says = |hash: Option<String>| {
-            let ctl = &ctl;
-            let epoch = i64::try_from(first.epoch).unwrap();
-            async move {
-                let now = azlin_proto::control::DB_NOW_SQL;
-                ctl.client
-                    .execute(
-                        &format!("insert or replace into node_status (node_id, received_at, reported_at, map_epoch, map_hash) values (7, {now}, {now}, ?, ?)"),
-                        azlin_proto::args![epoch, hash],
-                    )
-                    .await
-                    .unwrap();
-            }
+        let holds = |map: &ClusterMap| {
+            let mark = map::map_key("trial").unwrap().sign(map).unwrap().mark();
+            says(&ctl, 7, move |facts| {
+                facts.map = HeldMap::Map(mark.unwrap())
+            })
         };
         let plan = || map::apply(&ctl, "trial", "eu1", 1, true, true, false, None);
         let mut other = first.clone();
         other.operator = "Somebody else".into();
 
-        says(Some(sign::map_hash(&other).to_string())).await;
+        holds(&other).await;
         let why = format!("{:#}", plan().await.expect_err("two maps, one number"));
         assert!(
             why.contains("server 7") && why.contains("map settle"),
             "{why}"
         );
 
-        for hash in [None, Some(sign::map_hash(&first).to_string())] {
-            says(hash).await;
-            if let Err(e) = plan().await {
-                let why = format!("{e:#}");
-                assert!(!why.contains("map settle"), "{why}");
-            }
-        }
+        holds(&first).await;
+        plan().await.expect("the published one");
     });
 }
 
 /// `map progress` counts a server as up to date only when it names the published map, number and hash.
 #[test]
 fn a_server_has_the_published_map_only_with_its_hash() {
+    let mark = |map: &ClusterMap| fixture::map_key(0).sign(map).unwrap().mark().unwrap();
     let first = fixture::grid(1, 1, 1, Rule::ONE_SERVER, fixture::even);
-    let row = fixture::map_key(0).sign(&first).unwrap();
-    let published = Some(row.mark().unwrap());
-    let epoch = first.epoch;
-    let own = Some(sign::map_hash(&first));
-    let other = Some(sign::map_hash(&first.successor(T0)));
-    for (named, hash, is) in [
-        (Some(epoch), own, map::Holds::Published),
-        (Some(epoch), other, map::Holds::AnotherWithThisNumber),
-        (Some(epoch), None, map::Holds::NumberOnly),
-        (Some(epoch + 1), other, map::Holds::Newer),
-        (Some(epoch - 1), other, map::Holds::Older),
-        (None, None, map::Holds::NotSaid),
+    let second = first.successor(T0);
+    let mut other = second.clone();
+    other.operator = "Somebody else".into();
+    let published = Some(mark(&second));
+    for (held, is) in [
+        (&second, map::Holds::Published),
+        (&other, map::Holds::AnotherWithThisNumber),
+        (&second.successor(T0), map::Holds::Newer),
+        (&first, map::Holds::Older),
     ] {
-        assert_eq!(
-            map::Holds::of(named, hash, published),
-            is,
-            "{named:?} {hash:?}"
-        );
+        assert_eq!(map::Holds::of(Some(mark(held)), published), is);
     }
-    assert_eq!(map::Holds::of(Some(epoch), own, None), map::Holds::NotSaid);
+    assert_eq!(map::Holds::of(None, published), map::Holds::NotSaid);
+    assert_eq!(
+        map::Holds::of(Some(mark(&second)), None),
+        map::Holds::NotSaid
+    );
 }

@@ -37,6 +37,7 @@ pub fn not_done(key: &str, why: NotDone) -> DriveError {
         )
         | NotDone::NoAnswer(Lost::Late | Lost::Ended | Lost::Cut | Lost::NotSaid | Lost::Earlier)
         | NotDone::Unknown(_)
+        | NotDone::NoWord(_)
         | NotDone::NoMapYet => DriveError::Transport(why.to_string()),
     }
 }

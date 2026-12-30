@@ -127,11 +127,12 @@ pub enum Class {
     OffsiteSnapshotStale,
     RestoreAltered,
     RestoreUnreported,
+    MemoryUnread,
 }
 
 impl Class {
     /// Every class, in the order of [`RULES`].
-    pub const ALL: [Class; 63] = [
+    pub const ALL: [Class; 64] = [
         Class::BlockDown,
         Class::BlockSecondFault,
         Class::NodeDown,
@@ -195,6 +196,7 @@ impl Class {
         Class::OffsiteSnapshotStale,
         Class::RestoreAltered,
         Class::RestoreUnreported,
+        Class::MemoryUnread,
     ];
 
     /// The class's entry in the text table.
@@ -268,6 +270,8 @@ pub const TIME_SYNC_SECS: crate::units::Secs = crate::units::Secs::new(3600);
 /// the future of the reader's, means the node's clock is off.
 pub const CLOCK_AHEAD_SECS: crate::units::Secs = crate::units::Secs::new(120);
 pub const FIREWALL_SECS: crate::units::Secs = crate::units::Secs::new(600);
+/// A node looks at its memory every 2 seconds. After so long without an answer it is no slip.
+pub const MEMORY_UNREAD_SECS: crate::units::Secs = crate::units::Secs::new(120);
 pub const DNS_FALLBACK_SECS: crate::units::Secs = crate::units::Secs::new(1800);
 pub const DNS_STALE_SECS: crate::units::Secs = crate::units::Secs::new(900);
 /// A certificate notifies this long before it ends: two weeks to renew it.
@@ -344,7 +348,7 @@ pub const RESOLVED_NOTICE_SECS: crate::units::Secs = crate::units::Secs::new(86_
 pub const TEST_EXPIRES_SECS: crate::units::Secs = crate::units::Secs::new(86_400);
 
 /// The text table: one entry per [`Class`], in the enum's order.
-pub static RULES: [Rule; 63] = [
+pub static RULES: [Rule; 64] = [
     Rule {
         class: Class::BlockDown,
         id: "block-down",
@@ -1164,6 +1168,19 @@ pub static RULES: [Rule; 63] = [
         clear_secs: Secs::ZERO,
         event: true,
     },
+    Rule {
+        class: Class::MemoryUnread,
+        id: "memory-unread",
+        severity: Severity::Warning,
+        subject: SubjectKind::Node,
+        title: "node {node} (block {block}) cannot read how much memory it has left",
+        cleared: "node {node} (block {block}) reads its memory again",
+        todo: "The node goes on with what runs and with small transfers, and it sends uploads and downloads of more than 4 MiB to the other nodes. Its log names the reason (`azctl node logs {node}`, target azlin::memory): /proc/meminfo is not there, may not be read, or has no `MemAvailable`. A kernel or a release that hides it does so on every node it is rolled out to, so stop a rollout first. A restart changes it only if the file is there afterwards.",
+        when: "the node reports for 2 minutes that it cannot read its free memory",
+        dedup_secs: Secs::hours(6),
+        clear_secs: Secs::mins(5),
+        event: false,
+    },
 ];
 
 /// What [`Class::rule`] answers if the table ever lacked a class; never reached (a test checks
@@ -1303,6 +1320,9 @@ pub struct NodeConditions {
     /// `s3-latency` leave the outage to `dc-loss` meanwhile.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub dc_down_ago: Option<crate::units::Secs>,
+    /// Since when the node cannot read how much memory it has left. Until it can, it begins no large transfer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub memory_unread_since: Option<i64>,
 }
 
 impl NodeConditions {
@@ -2515,6 +2535,9 @@ fn node_alerts(f: &Facts, n: &NodeFacts, block_down: bool) -> (Vec<Alert>, NodeN
         }
         if lasted(c.firewall_failed_since, FIREWALL_SECS.to_i64()) {
             out.push(alert(Class::Firewall));
+        }
+        if lasted(c.memory_unread_since, MEMORY_UNREAD_SECS.to_i64()) {
+            out.push(alert(Class::MemoryUnread));
         }
         if lasted(c.dns_fallback_since, DNS_FALLBACK_SECS.to_i64()) {
             out.push(alert(Class::DnsFallback));

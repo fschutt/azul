@@ -78,10 +78,12 @@ pub fn prepare_refresh(
             device,
             proof,
             last,
+            attempt,
         } => RefreshSubject::Device {
             device,
             proof: ProofOnConnection { exporter, proof },
             last,
+            attempt,
         },
         RefreshFrom::App { member, proof } => RefreshSubject::App {
             member,
