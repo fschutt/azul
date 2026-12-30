@@ -78,6 +78,7 @@ mod voice;
 mod way_back;
 mod words;
 
+pub use anew::{FoundKey, HerPaper, MadeKey, StillComes, WhoHasHerKey};
 pub use azlin_client::enroll::{
     Cards, Compared, GivenRole, Invitation, InvitationStands, InvitedAs, Needs, NoCards, NoPaper,
     OldDevices, Paper, PersonStands, SeenAnswer, SeenCode, Sooner, Vouched, Whom,
@@ -90,7 +91,6 @@ pub use azlin_seams::AccountKind;
 pub use azlin_session::AccountNotice;
 pub use azlin_teamlog::{Role, Wipe};
 pub use azlin_wire::ids::Voucher;
-pub use anew::{FoundKey, HerPaper, MadeKey, StillComes, WhoHasHerKey};
 pub use change::{FilesThere, Listed, NewKey, TakenOut};
 pub use coming::{CameIn, PersonComing};
 pub use fault::{Fault, NotByInvitation, NotByPaper};

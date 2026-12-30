@@ -22,7 +22,7 @@ use azlin_client::{
         read_space, read_team, BadList, List, MemberList, NewSpace, NoSpaceKey, NotRead, OpensWith,
         Remembered, SpaceKeys, TeamLog, Who, WhyNot,
     },
-    Client,
+    Client, Found,
 };
 use azlin_cluster_map::fixture::map_key;
 use azlin_contract::native::Verb;
@@ -1330,4 +1330,69 @@ async fn a_restore_that_the_operator_has_not_signed_takes_nothing_back() {
     assert_eq!(read, Err(NotRead::List { list, why }));
     assert_eq!(team.place(), known);
     phone.stop().await;
+}
+
+/// Bob opens an account on Saturday. His computer has read no log yet, so it asks for the newest restore and names it. Nothing of his log was in
+/// the copy, and the record says that with no word about him. RED when his first entry names no restore, or when his computer then takes its own
+/// log for one that somebody has cut.
+#[tokio::test(flavor = "multi_thread")]
+async fn after_a_restore_of_the_storage_a_new_account_is_opened_by_a_device() {
+    let storage = Storage::start(3);
+    let folder = Room::new("client");
+    AfterFriday::new().0.is_announced(&storage);
+    let computer = client(&storage, &folder).await;
+    let newest = match computer.newest_restore().await.unwrap() {
+        Found::Here(record) => record.epoch(),
+        Found::NotThere => panic!("it was announced"),
+    };
+    assert_eq!(newest, THURSDAY);
+
+    let who = called("Bob");
+    let bob = NewAccount::draw(AccountKind::Personal, &who, at(400), &mut drawn(30)).unwrap();
+    let opens = |after| {
+        let change = bob.first_change_at(at(400), after, WayForm::ForTests, &mut drawn(31));
+        let entries = change.unwrap().entries.as_slice().to_vec();
+        let rows = (0..).zip(entries).map(|(seq, entry)| TeamRow {
+            seq: ChainSeq::new(seq),
+            time: at(400),
+            entry,
+        });
+        rows.collect::<Vec<_>>()
+    };
+    // The team is the same one as without a restore: no fact about it names one.
+    let mut without = TeamLog::new(bob.account(), TrustedKeys::none());
+    without.take(&opens(RestoreEpoch::ZERO), at(500)).unwrap();
+    let state = without.at(at(500)).rows().unwrap().root();
+
+    let rows = opens(newest);
+    let last = rows.last().unwrap();
+    let place = Place {
+        seq: last.seq,
+        hash: azlin_teamlog::entry_hash(last.entry.entry.as_bytes()),
+        restores: THURSDAY,
+    };
+    for _ in 0..2 {
+        let mut node = storage.state();
+        let head = node.group.sign(TeamHead {
+            account: bob.account(),
+            place,
+            state,
+            signed: at(500),
+        });
+        let answer = TeamLogGetAnswer {
+            head,
+            rows: Rows::new(rows.len() as u64).unwrap(),
+            rest: Rest::End,
+        };
+        let body: Vec<u8> = rows.iter().flat_map(|row| frame(row).unwrap()).collect();
+        node.fate(Verb::TeamLogGet, Fate::says_with(answer, &body));
+    }
+    let mut log = TeamLog::new(bob.account(), TrustedKeys::none());
+    let read = read_team(&computer, &mut log, Reading::Member).await;
+    read.unwrap();
+    assert_eq!(log.place(), Some(place));
+    let team = log.at(at(500));
+    let device = bob.first_device().id();
+    assert!(team.device_is_active_at(&device, at(500)));
+    computer.stop().await;
 }
