@@ -710,17 +710,17 @@ fn answer<'a>(shared: &'a Shared, request: &Request) -> Response<'a> {
 /// Re-render the page body by calling the layout callback again.
 fn re_render_body(state: &WebServerState) -> String {
     let app_data = state.app_data.lock().unwrap_or_else(|e| e.into_inner());
-    let output = super::html_render::render_initial_page(
+    super::html_render::render_page_again(
         &app_data,
         &state.layout_callback,
         &state.window_state,
         &state.fc_cache,
-        state.font_registry.as_ref().map(|r| r.as_ref()),
         &state.mini_wasm,
         None,
         state.config.bundled_fonts.as_ref(),
-    );
-    output.html
+        &state.images,
+        &state.fonts,
+    )
 }
 
 /// Resolves the source route from the `Referer` header, falling back to `/` or the first route.
