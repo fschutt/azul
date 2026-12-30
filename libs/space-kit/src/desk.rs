@@ -35,6 +35,8 @@ const WORDS_MAX: usize = 100;
 const WORD_FOR: Duration = Duration::from_secs(180);
 /// The most guests a desk keeps the budget of.
 const GUESTS_MAX: usize = 256;
+/// All who come by one link may use as much as so many devices.
+const LINK_DEVICES: f64 = 16.0;
 
 /// Which key of the document a question is about.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -248,14 +250,28 @@ struct Budget {
 }
 
 impl Budget {
-    fn new(now: u64) -> Budget {
+    /// As much as `devices` of them may use.
+    fn new(devices: f64, now: u64) -> Budget {
+        let of = |most: f64, each: f64| Bucket::new(most * devices, each * devices, now);
         Budget {
-            questions: Bucket::new(1_000.0, 200.0, now),
-            bytes: Bucket::new(80e6, 4e6, now),
-            lines: Bucket::new(20.0, 1.0, now),
-            line_bytes: Bucket::new(4e6, 100e3, now),
-            words: Bucket::new(5.0, 0.2, now),
+            questions: of(1_000.0, 200.0),
+            bytes: of(80e6, 4e6),
+            lines: of(20.0, 1.0),
+            line_bytes: of(4e6, 100e3),
+            words: of(5.0, 0.2),
         }
+    }
+
+    /// Whether `question` may be asked now. `is_there`: whether the line that it wants to add has a number that is taken.
+    fn take(&mut self, question: &Question, is_there: impl Fn() -> bool, now: u64) -> bool {
+        self.questions.take(1.0, now)
+            && match question {
+                // (Whoever comes too late for a number has added nothing.)
+                Question::AddLine(..) if is_there() => true,
+                Question::AddLine(_, bytes) => self.lines.take(1.0, now) && self.line_bytes.take(bytes.len() as f64, now),
+                Question::SayHere(_) => self.words.take(1.0, now),
+                _ => self.bytes.take(PIECE_MAX as f64, now),
+            }
     }
 }
 
@@ -264,6 +280,9 @@ impl Budget {
 pub struct Desk {
     doc: Document,
     guests: BTreeMap<[u8; 32], Budget>,
+    /// What all who come by one link may still use together. A guest makes the key of their device themselves: with a new key for each question the budget
+    /// of a device would stop nobody.
+    links: BTreeMap<[u8; 16], Budget>,
     /// The devices that said that they are here, the link they came by, and when they said it last.
     words: BTreeMap<[u8; 32], (Option<[u8; 16]>, Instant)>,
     /// Which entries of the two signed lists the guests read.
@@ -281,7 +300,13 @@ impl Desk {
     /// Serves the folder of `doc`, opened by a member on the device it lies on.
     #[must_use]
     pub fn new(doc: Document) -> Desk {
-        Desk { doc, guests: BTreeMap::new(), words: BTreeMap::new(), lists: GuestLists::default() }
+        Desk {
+            doc,
+            guests: BTreeMap::new(),
+            links: BTreeMap::new(),
+            words: BTreeMap::new(),
+            lists: GuestLists::default(),
+        }
     }
 
     /// The document, to read what changed.
@@ -299,17 +324,11 @@ impl Desk {
             let quiet = self.guests.iter().min_by_key(|(_, budget)| budget.questions.at).map(|(device, _)| *device);
             quiet.map(|device| self.guests.remove(&device));
         }
-        let budget = self.guests.entry(*device).or_insert_with(|| Budget::new(now));
-        if !budget.questions.take(1.0, now) {
-            return Answer::Later;
-        }
-        let fits = match question {
-            // (Whoever comes too late for a number has added nothing.)
-            Question::AddLine(number, _) if self.doc.has_line(*number) => true,
-            Question::AddLine(_, bytes) => budget.lines.take(1.0, now) && budget.line_bytes.take(bytes.len() as f64, now),
-            Question::SayHere(_) => budget.words.take(1.0, now),
-            _ => budget.bytes.take(PIECE_MAX as f64, now),
-        };
+        let doc = &self.doc;
+        let is_there = || matches!(question, Question::AddLine(number, _) if doc.has_line(*number));
+        // The device first: what is too much for one device takes nothing from the others of its link.
+        let fits = self.guests.entry(*device).or_insert_with(|| Budget::new(1.0, now)).take(question, is_there, now)
+            && link_of(by).is_none_or(|link| self.links.entry(link).or_insert_with(|| Budget::new(LINK_DEVICES, now)).take(question, is_there, now));
         if !fits {
             return Answer::Later;
         }

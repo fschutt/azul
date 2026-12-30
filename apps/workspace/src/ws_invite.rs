@@ -12,6 +12,7 @@
 
 use std::time::{Duration, Instant};
 
+use azlin_foreign_folder::place::is_on_another_computer;
 use azlin_space_kit::Service;
 use azul::prelude::*;
 use azul_appkit::{
@@ -414,6 +415,12 @@ pub(crate) fn link_came(ws: &mut Ws, link: &str) {
     }
 }
 
+/// What the field for the folder begins with. Windows signs in at the computer of `\\host\share` as soon as somebody looks there, and sends it a proof of
+/// the person's password. So such a folder is not taken from a link: the person opens it and chooses it.
+fn folder_of_link(path: &str, is_windows: bool) -> String {
+    if is_on_another_computer(path, is_windows) { String::new() } else { path.to_string() }
+}
+
 /// Reads the invitation in `text`. It is only looked at: the folder that it names is touched after the yes.
 fn read(ws: &mut Ws, text: &str) {
     let found = Invitation::find(text).map_err(|why| why.words()).and_then(|found| match found.lasts(crate::ws_actions::now()) {
@@ -423,7 +430,7 @@ fn read(ws: &mut Ws, text: &str) {
     match found {
         Ok(found) => {
             match &found.meeting {
-                Meeting::Folder(path) => ws.drafts.team_folder.clone_from(path),
+                Meeting::Folder(path) => ws.drafts.team_folder = folder_of_link(path, cfg!(windows)),
                 Meeting::Drive { name } | Meeting::Bucket { name, .. } => ws.team.drive = ws.team.drives.iter().find(|(_, drive)| drive == name).map(|(id, _)| id.clone()),
             }
             ws.drafts.team_code.clear();
@@ -479,6 +486,9 @@ fn join_page(ws: &Ws, app: &RefAny) -> (Vec<Dom>, Main) {
             match &found.meeting {
                 Meeting::Drive { name } | Meeting::Bucket { name, .. } if ws.team.drive.is_none() && ws.drafts.team_folder.trim().is_empty() => {
                     Main::Held { label: t("azworkspace-guide-join"), why: t_args("azworkspace-join-no-drive", &[("name", Arg::from(name.as_str()))]) }
+                }
+                Meeting::Folder(path) if ws.team.drive.is_none() && ws.drafts.team_folder.trim().is_empty() => {
+                    Main::Held { label: t("azworkspace-guide-join"), why: t_args("azworkspace-join-own-folder", &[("path", Arg::from(path.as_str()))]) }
                 }
                 Meeting::Folder(_) | Meeting::Drive { .. } | Meeting::Bucket { .. } => go_or_wait(ws, "azworkspace-guide-join", TeamAct::JoinNext),
             }

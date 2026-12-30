@@ -45,6 +45,7 @@ use webrender::{
 use crate::{
     desktop::{
         shell2::common::debug_server::LogCategory,
+        webrender_settings::WebRenderSettings,
         wr_translate2::{
             translate_image_key, wr_translate_border_radius, wr_translate_color_f,
             wr_translate_pipeline_id,
@@ -159,20 +160,18 @@ fn push_text_decoration_rect(
     builder.push_rect(&info, rect, color_f);
 }
 
-/// Returns whether `AZ_OVERLAY=hit-test` enabled the hit-test debug overlay (cached once per process).
+/// Returns whether `AZ_OVERLAY=hit-test` enabled the hit-test debug overlay.
 fn show_hit_test_overlay() -> bool {
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| azul_core::window::DebugState::from_lookup(&crate::env::ProcessEnv::new()).show_hit_test_areas)
+    WebRenderSettings::of_the_process().overlay.show_hit_test_areas
 }
 
-/// Returns whether display list hit-test areas are emitted to WebRender (`AZ_WR_HIT_TEST=1`, off by default; cached once per process).
+/// Returns whether display list hit-test areas are emitted to WebRender (`AZ_WR_HIT_TEST=1`, off by default).
 ///
 /// Backends answer hit tests via `CommonWindowState::perform_hit_test`, so skipping WebRender
 /// hit-test items avoids translating them and rebuilding WebRender's hit tester on every scroll or
 /// dynamic property update.
 fn wr_hit_test_items() -> bool {
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var("AZ_WR_HIT_TEST").map(|v| v == "1").unwrap_or(false))
+    WebRenderSettings::of_the_process().hit_test_items
 }
 
 /// Reserved scroll ID and primary spatial key for a view's picture-cache slice frame
@@ -187,7 +186,7 @@ thread_local! {
 }
 
 /// Returns whether child view DOMs (rendered as WebRender iframes) are wrapped in an explicit
-/// non-scrolling scroll frame (`AZ_WR_VIEW_SLICE=0` disables; cached once per process).
+/// non-scrolling scroll frame (`AZ_WR_VIEW_SLICE=0` disables).
 ///
 /// WebRender's picture cache slices by scroll root, and an iframe pipeline root is never a scroll
 /// root (`SceneSpatialTree::find_scroll_root`). Wrapping view content creates a slice below the
@@ -198,8 +197,7 @@ fn view_content_scroll_frames() -> bool {
     if let Some(on) = VIEW_CONTENT_FRAMES.with(core::cell::Cell::get) {
         return on;
     }
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| !std::env::var("AZ_WR_VIEW_SLICE").is_ok_and(|v| v == "0"))
+    WebRenderSettings::of_the_process().view_slice
 }
 
 /// Reserved scroll ID and primary spatial key for a view's zoomed-content frame
@@ -224,9 +222,7 @@ pub(crate) fn zoom_frames_enabled() -> bool {
     if let Some(on) = ZOOM_FRAMES.with(core::cell::Cell::get) {
         return on && view_content_scroll_frames();
     }
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| !std::env::var("AZ_WR_ZOOM_TILES").is_ok_and(|v| v == "0"))
-        && view_content_scroll_frames()
+    WebRenderSettings::of_the_process().zoom_tiles && view_content_scroll_frames()
 }
 
 /// Extracts the uniform positive scale `s` when `m` is strictly `[s 0 0 0 / 0 s 0 0 / 0 0 1 0 / tx ty 0 1]`

@@ -10,7 +10,7 @@ tools = ["tree"]
 network = true
 
 [run]
-command = "\"{wasmer}\" run \"$AZCI_TOOL_TREE\" --entrypoint tree -- --version"
+command = "\"$AZCI_WASMER\" run \"$AZCI_TOOL_TREE\" --entrypoint tree -- --version"
 timeout = 180
 
 [pass]

@@ -3,8 +3,8 @@
 //! The address a program hands to the system's opener stands in the list of programs for a moment, where every account of the computer
 //! reads it, and a terminal or a log keeps the address that was printed. So no address carries the key of the run. It carries a word made
 //! for this one address: the server trades it for the cookie that holds the key, once, and only within [`LINK_LIFE`]. A word that somebody
-//! finds later opens nothing. On Linux the server also asks the system who sends the word, and gives nothing to a program of another account
-//! that was faster than the browser.
+//! finds later opens nothing. The server also asks the system who sends the word, and gives nothing to a program of another account that was
+//! faster than the browser.
 
 use std::{
     fmt,

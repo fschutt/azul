@@ -4,7 +4,7 @@
 //! Request-driven, mirroring [`crate::managers::biometric`]:
 //!
 //! - A **callback** calls `CallbackInfo::keyring_store/get/delete(...)`, which parks a
-//!   [`KeyringRequest`] in the request queue of the app's [`KeyringChannels`].
+//!   [`KeyringRequest`] in the request queue of its window's [`KeyringChannels`].
 //! - The dll **layout pass** drains it and dispatches to the platform backend
 //!   (`dll::desktop::extra::keyring`) — Keychain / `KeyStore` / libsecret / `CredentialLocker`. A
 //!   biometry-bound `Get` shows the OS prompt; the outcome is parked in the result queue.
@@ -12,12 +12,12 @@
 //!   [`KeyringManager::set_last_result`]; callbacks read it with
 //!   `CallbackInfo::get_keyring_result()`.
 //!
-//! No platform deps (`SUPER_PLAN_2` §0.5). The queues are [`KeyringChannels`], owned by the app
-//! (`AppServices`) and shared by its windows, as in the biometric manager.
+//! No platform deps (`SUPER_PLAN_2` §0.5). The queues are [`KeyringChannels`]; each window has its
+//! own, as in the biometric manager.
 
 use alloc::vec::Vec;
 
-use super::shared_queue::SharedQueue;
+use super::{open_prompts::take_answers, shared_queue::SharedQueue};
 
 // `KeyringRequest` / `KeyringResult` live in `azul-core` so they cross the
 // FFI without a cyclic dep on `azul-layout`. Re-exported for the existing
@@ -126,8 +126,8 @@ impl EventProvider for KeyringManager {
 
 /// The two queues between a window's callbacks and the platform's keyring: the ops a callback
 /// asked for (each with the namespace its callback named), and the outcomes the platform parked.
-/// Every window of an app holds clones of the app's pair (`LayoutWindow::join_app`); the dll
-/// layout pass drains the requests once per pass and dispatches each to the platform backend.
+/// Each window has queues of its own ([`Self::for_window`]); its pass takes the requests and hands
+/// each to the platform backend.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct KeyringChannels {
     /// Ops a callback queued, each with the namespace its callback named.
@@ -135,12 +135,34 @@ pub struct KeyringChannels {
     /// Outcomes the platform backend parked, on any thread (a biometry-bound `Get` resolves from
     /// the OS prompt's reply), for the layout pass to fold into the manager.
     pub results: SharedQueue<KeyringResult>,
+    /// The `results` of windows that closed while an answer was due: this window took their open
+    /// prompts over (`LayoutWindow::adopt_prompts`).
+    pub results_of_closed: Vec<SharedQueue<KeyringResult>>,
 }
 
 // A queue operation hands items over or says whether the item was taken: a caller that only
 // wants the queue emptied, or the event parked, rightly ignores the answer.
 #[allow(clippy::must_use_candidate)]
 impl KeyringChannels {
+    /// The channels of a window that joins the app of `self`: a prompt that this window asks for is
+    /// started by this window, and the answer comes back to it. When two windows shared one queue,
+    /// the one whose pass came first took both.
+    #[must_use]
+    pub fn for_window(&self) -> Self {
+        Self {
+            requests: SharedQueue::default(),
+            results: SharedQueue::default(),
+            results_of_closed: Vec::new(),
+        }
+    }
+
+    /// Takes the answers for this window, also those it took over from a closed window. `awaited` is
+    /// the number of prompts that have no answer yet.
+    #[must_use]
+    pub fn take_answers(&mut self, awaited: u32) -> Vec<KeyringResult> {
+        take_answers(&self.results, &mut self.results_of_closed, awaited)
+    }
+
     /// Queue a keyring op from a callback, in the app's own namespace.
     pub fn push_request(&self, request: KeyringRequest) {
         self.push_request_in(KeyringNamespace::app(), request);
@@ -173,19 +195,9 @@ impl KeyringChannels {
         !self.requests.is_empty()
     }
 
-    /// Take every parked keyring result, in arrival order (a test clears the queue with it). A
-    /// window's pass takes only its own: [`Self::drain_results_up_to`].
+    /// Take every parked keyring result, in arrival order (a test clears the queue with it).
     pub fn drain_results(&self) -> Vec<KeyringResult> {
         self.results.drain()
-    }
-
-    /// Take the oldest `max` parked keyring results. A window passes the number of its ops in
-    /// flight, so it takes only answers it waits for: the answers are not tagged with the window
-    /// that asked, and with several windows open another window's pass would otherwise take one,
-    /// fire the `KeyringResult` event there, and leave the asking window's callback waiting
-    /// forever.
-    pub fn drain_results_up_to(&self, max: usize) -> Vec<KeyringResult> {
-        self.results.drain_up_to(max)
     }
 }
 
@@ -280,24 +292,22 @@ mod tests {
     }
 
     /// A window takes only the answers to the ops it sent out: with two windows open, the other
-    /// one's pass leaves them in the channel for the window whose callback waits for them.
+    /// one's pass leaves them for the window whose callback waits for them, also when both wait.
     #[test]
-    fn a_window_takes_at_most_as_many_keyring_results_as_it_has_ops_in_flight() {
-        let owner = KeyringChannels::default();
+    fn a_window_takes_only_the_keyring_results_of_the_ops_it_sent_out() {
+        let app = KeyringChannels::default();
+        let (mut asking, mut other) = (app.for_window(), app.for_window());
 
-        owner.results.push(KeyringResult::NotFound);
-        owner.results.push(KeyringResult::Stored);
-        assert!(
-            owner.drain_results_up_to(0).is_empty(),
-            "a window that asked nothing takes nothing"
-        );
+        asking.results.push(KeyringResult::NotFound);
+        asking.results.push(KeyringResult::Stored);
+        assert!(other.take_answers(0).is_empty(), "a window that asked nothing takes nothing");
+        assert!(other.take_answers(1).is_empty(), "its own answer is still due");
         assert_eq!(
-            owner.drain_results_up_to(1),
-            alloc::vec![KeyringResult::NotFound],
+            asking.take_answers(2),
+            alloc::vec![KeyringResult::NotFound, KeyringResult::Stored],
             "the oldest answer first"
         );
-        assert_eq!(owner.drain_results_up_to(5), alloc::vec![KeyringResult::Stored]);
-        assert!(owner.drain_results().is_empty());
+        assert!(asking.drain_results().is_empty());
     }
 }
 

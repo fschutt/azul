@@ -11,8 +11,8 @@ os = ["linux"]
 tools = ["wasixcc"]
 
 [run]
-setup = 'wasixcc "{case}/spawn-open-fd.c" -o spawn-open-fd.wasm'
-command = '"{wasmer}" run spawn-open-fd.wasm --volume "{work}:/app"'
+setup = 'wasixcc "$AZCI_CASE/spawn-open-fd.c" -o spawn-open-fd.wasm'
+command = '"$AZCI_WASMER" run spawn-open-fd.wasm --volume "$AZCI_WORK:/app"'
 timeout = 120
 
 [pass]

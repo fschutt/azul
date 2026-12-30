@@ -752,3 +752,20 @@ fn only_what_serves_a_page_is_offered() {
     assert_eq!(PageMode::Proxy.choices(), [PageMode::Proxy]);
     assert_eq!(PageMode::Link.choices(), [PageMode::Link, PageMode::Proxy]);
 }
+
+#[test]
+fn the_records_of_a_domain_are_those_of_its_mail_and_of_each_of_its_websites() {
+    let (mut ws, vms, id) = with_page(PageMode::Proxy);
+    let limits = Limits::default();
+    let c = ctx(ANNA, &limits);
+    ws.set_page_address(&c, &id, "www.example.org").expect("an address");
+    let mail = ws.lines_to_have("example.org").len();
+    assert_eq!(ws.records_to_have("example.org").len(), mail, "a website without a server has no record yet");
+    ws.set_page_vm(&c, &id, &vms[0], true).expect("a server");
+    let all = ws.records_to_have("example.org");
+    assert_eq!(all.iter().filter(|(used, _)| *used == UsedFor::Mail).count(), mail);
+    let of_the_website: Vec<&str> = all.iter().filter(|(used, _)| *used == UsedFor::Website(id.clone())).map(|(_, record)| record.fqdn.as_str()).collect();
+    assert_eq!(of_the_website, ["www.example.org"]);
+    assert_eq!(ws.websites_at("EXAMPLE.org").len(), 1);
+    assert!(ws.websites_at("example.com").is_empty() && ws.records_to_have("example.com").is_empty());
+}

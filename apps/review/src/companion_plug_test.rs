@@ -348,7 +348,7 @@ fn a_code_is_an_offer_a_phone_can_read_and_a_new_one_replaces_the_old() {
     let first = g.offer().expect("open").text.clone();
     let offer = PairingOffer::parse(&first).expect("the text is an offer the phone reads");
     assert!(!offer.ticket.is_empty());
-    assert!(g.offer().is_some_and(|o| o.opened_at == now && !o.copied));
+    assert!(g.offer().is_some_and(|o| o.opened_at == now && o.copy_says.is_none()));
     assert!(!g.log().iter().any(|l| l.contains(&first)), "the code holds the secret: it is not in the log");
     g.begin_pairing(now + 10).expect("another");
     assert_ne!(g.offer().expect("open").text, first, "the one-time secret is new: the old code does not work");
@@ -476,16 +476,28 @@ fn a_phone_that_goes_while_it_is_asked_about_is_no_longer_asked_about() {
 }
 
 #[test]
-fn the_copy_of_a_code_is_marked_and_handed_back_and_a_closed_window_has_nothing_to_copy() {
+fn a_code_is_called_copied_when_the_clipboard_has_taken_it_and_a_closed_window_has_nothing_to_copy() {
+    use azul::dom::{CopyAnswer, CopyRefusal};
     let net = net();
     let (mut g, now) = listening(&net, &on());
-    assert_eq!(g.mark_copied(), None, "no code is open");
+    let says = |g: &Glue| g.offer().and_then(|offer| offer.copy_says);
+    assert_eq!(g.copy_offer(), None, "no code is open");
     g.begin_pairing(now).expect("a code");
     let text = g.offer().expect("open").text.clone();
-    assert_eq!(g.mark_copied(), Some(text));
-    assert!(g.offer().is_some_and(|o| o.copied));
+    assert!(!g.copy_answered(|copying| copying.answered(CopyAnswer::Accepted)), "somebody else copied");
+    assert_eq!(says(&g), None);
+
+    assert_eq!(g.copy_offer().as_deref(), Some(text.as_str()));
+    assert_eq!(says(&g), None, "the clipboard has not answered");
+    assert!(g.copy_answered(|copying| copying.answered(CopyAnswer::Refused(CopyRefusal::System))));
+    assert_eq!(says(&g), Some("kit-clip-refused"));
+
+    assert_eq!(g.copy_offer().as_deref(), Some(text.as_str()));
+    assert_eq!(says(&g), None, "a new try");
+    assert!(g.copy_answered(|copying| copying.answered(CopyAnswer::Accepted)));
+    assert_eq!(says(&g), Some("azreview-companion-copied"));
     g.cancel_pairing();
-    assert_eq!(g.mark_copied(), None);
+    assert_eq!(g.copy_offer(), None);
 }
 
 #[test]

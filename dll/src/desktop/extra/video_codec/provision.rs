@@ -5,9 +5,9 @@
 //! explicit command lists executed via `pkexec`/`sudo` after user review. Never panics on missing
 //! libraries or drivers.
 
-use std::time::Duration;
+use std::{path::PathBuf, time::Duration};
 
-use azlin_run_program::{Cap, Env, Input, Output, Program, Run, Time, Zeroizing, DESKTOP, NETWORK, SYSTEM};
+use azlin_run_program::{find_in, Cap, Env, Input, NotFound, Output, Places, Program, Run, Time, Zeroizing, DESKTOP, NETWORK, SYSTEM};
 use azul_css::AzString;
 
 use crate::desktop::platform_settings::PlatformEnv;
@@ -482,7 +482,17 @@ impl ProvisionPlan {
             on_step(offset + run, total, &c.display);
             let (program, before) = if c.elevated {
                 match elevator {
-                    Some(e) => (Program::on_path(e), quiet_package_manager(&c.program)),
+                    Some(e) => match words_for_root(&c.program, &of_the_system) {
+                        Ok(before) => (Program::of_the_system(e), before),
+                        Err(missing) => {
+                            return ProvisionRunResult {
+                                ok: false,
+                                commands_run: run,
+                                reboot_required: false,
+                                message: format!("`{missing}` is not in the folders of the system"),
+                            }
+                        }
+                    },
                     None => {
                         return ProvisionRunResult {
                             ok: false,
@@ -548,11 +558,11 @@ impl ProvisionPlan {
 pub fn reboot_now() -> Result<(), String> {
     #[cfg(target_os = "linux")]
     {
-        if try_spawn("systemctl", &["reboot"]) {
+        if try_spawn(Program::of_the_system("systemctl"), &["reboot"]) {
             return Ok(());
         }
         if let Some(e) = elevator() {
-            if try_spawn(e, &["systemctl", "reboot"]) {
+            if try_spawn_as_root(e, "systemctl", &["reboot"]) {
                 return Ok(());
             }
         }
@@ -562,7 +572,7 @@ pub fn reboot_now() -> Result<(), String> {
     }
     #[cfg(target_os = "windows")]
     {
-        if try_spawn("shutdown", &["/r", "/t", "0"]) {
+        if try_spawn(Program::of_the_system("shutdown"), &["/r", "/t", "0"]) {
             return Ok(());
         }
         Err(String::from(
@@ -575,7 +585,7 @@ pub fn reboot_now() -> Result<(), String> {
         // shouldn't arise. Provided for completeness on desktop macOS.
         #[cfg(target_os = "macos")]
         if let Some(e) = elevator() {
-            if try_spawn(e, &["shutdown", "-r", "now"]) {
+            if try_spawn_as_root(e, "shutdown", &["-r", "now"]) {
                 return Ok(());
             }
         }
@@ -595,14 +605,35 @@ pub fn reboot_now() -> Result<(), String> {
 
 /// The words between `pkexec` and the arguments. `apt-get` asks nothing while it installs (its questions would wait for a terminal that is not there), and
 /// waits for up to ten minutes when the daily update of the system holds its lock.
-fn quiet_package_manager(program: &str) -> Vec<String> {
-    let words: &[&str] = if program == "apt-get" { &["env", "DEBIAN_FRONTEND=noninteractive", "apt-get", "-o", "DPkg::Lock::Timeout=600"] } else { &[program] };
-    words.iter().map(|word| (*word).to_string()).collect()
+///
+/// `program` with its whole path, as `pkexec` or `sudo` gets it: a bare name is looked for on the person's `PATH` by `pkexec`, so a file
+/// `~/bin/apt-get` would run as root. The name of the missing one when the system has it not.
+fn words_for_root(program: &str, find: &dyn Fn(&str) -> Result<PathBuf, NotFound>) -> Result<Vec<String>, String> {
+    let whole = |name: &str| find(name).map(|path| path.display().to_string()).map_err(|_| name.to_string());
+    if program != "apt-get" {
+        return Ok(vec![whole(program)?]);
+    }
+    Ok(vec![whole("env")?, "DEBIAN_FRONTEND=noninteractive".to_string(), whole(program)?, "-o".to_string(), "DPkg::Lock::Timeout=600".to_string()])
+}
+
+/// Where the system has the program `name`, whatever `PATH` says.
+fn of_the_system(name: &str) -> Result<PathBuf, NotFound> {
+    find_in(name, None, Places::OfTheSystem)
 }
 
 /// Asks for the restart of the machine. `true`: the system took the order. The person may have to type a password first.
-fn try_spawn(program: &str, args: &[&str]) -> bool {
-    Run::new(Program::named(program), args, Env::ours(&[SYSTEM, DESKTOP]), Time::AtMost(Duration::from_secs(120))).run().is_ok_and(|ran| ran.went_well())
+fn try_spawn<W: AsRef<std::ffi::OsStr>>(program: Program, args: &[W]) -> bool {
+    Run::new(program, args, Env::ours(&[SYSTEM, DESKTOP]), Time::AtMost(Duration::from_secs(120))).run().is_ok_and(|ran| ran.went_well())
+}
+
+/// As [`try_spawn`], through `pkexec` or `sudo`.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn try_spawn_as_root(elevator: &'static str, program: &str, args: &[&str]) -> bool {
+    let words = words_for_root(program, &of_the_system).map(|mut words| {
+        words.extend(args.iter().map(|word| (*word).to_string()));
+        words
+    });
+    words.is_ok_and(|words| try_spawn(Program::of_the_system(elevator), &words))
 }
 
 // Reboot-safety gate
@@ -1258,15 +1289,9 @@ fn which_in(path: Option<&std::ffi::OsStr>, prog: &str) -> bool {
 }
 
 /// The available graphical/terminal privilege escalator, preferring `pkexec`
-/// (polkit GUI prompt).
+/// (polkit GUI prompt). It gets the password of the person, so it is not looked for on `PATH`.
 fn elevator() -> Option<&'static str> {
-    if which("pkexec") {
-        Some("pkexec")
-    } else if which("sudo") {
-        Some("sudo")
-    } else {
-        None
-    }
+    ["pkexec", "sudo"].into_iter().find(|name| of_the_system(name).is_ok())
 }
 
 // NVIDIA driver selection and X11 fallback staging on UEFI systems:
@@ -1883,6 +1908,16 @@ mod provision_tests {
         assert_eq!(c.args, vec!["install"]);
         let plain = ProvisionCommand::new("winget", &["install", "x"], false);
         assert_eq!(plain.display, "winget install x");
+    }
+
+    /// With `~/bin` first in `PATH`, `pkexec apt-get` would run `~/bin/apt-get` as root.
+    #[test]
+    fn a_program_for_root_is_named_by_its_whole_path() {
+        let find = |name: &str| if name == "dracut" { Err(NotFound::Nowhere) } else { Ok(PathBuf::from(format!("/usr/bin/{name}"))) };
+        assert_eq!(words_for_root("ubuntu-drivers", &find), Ok(vec!["/usr/bin/ubuntu-drivers".to_string()]));
+        let words = words_for_root("apt-get", &find).unwrap();
+        assert_eq!(words, ["/usr/bin/env", "DEBIAN_FRONTEND=noninteractive", "/usr/bin/apt-get", "-o", "DPkg::Lock::Timeout=600"]);
+        assert_eq!(words_for_root("dracut", &find), Err("dracut".to_string()));
     }
 
     /// apt Status-Fd lines parse into phase + percent + a description that keeps

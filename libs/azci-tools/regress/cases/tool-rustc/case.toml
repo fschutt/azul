@@ -10,7 +10,7 @@ tools = ["rustc"]
 network = false
 
 [run]
-command = "\"{wasmer}\" run --stack-size 33554432 \"$AZCI_TOOL_RUSTC\" --entrypoint rustc -- --version"
+command = "\"$AZCI_WASMER\" run --stack-size 33554432 \"$AZCI_TOOL_RUSTC\" --entrypoint rustc -- --version"
 timeout = 180
 
 [pass]

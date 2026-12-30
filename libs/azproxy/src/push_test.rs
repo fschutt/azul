@@ -165,6 +165,21 @@ fn a_file_of_the_kind_wasix_is_refused_with_the_reason() {
     assert!(failure.message.contains("kind wasix needs the app runner, and this proxy has none") && failure.message.contains("azproxy install --runner"), "{}", failure.message);
 }
 
+/// The runner starts only programs that listen: the person hears it at `accept`, not from the log of an app that never came up.
+#[test]
+fn a_program_that_listens_on_no_port_is_refused_before_it_is_live() {
+    let setup = setup();
+    let run = "\n[run]\nruntime = { tool = \"php\", version = \"8.3.38\", sha256 = \"sha256-f201cfa808fb34f2aa284861ab11ea7c7186dde303024f945f13f0b137f9c407\" }\ncommand = [\"php\", \"job.php\"]\nserver = false\n";
+    let text = crate::fixtures::authored(run).replace("kind = \"static\"", "kind = \"wasix\"");
+    let (bytes, _) = crate::fixtures::container_with(&setup.keys, &text, SITE, 1, &small_site());
+    let path = setup.dir.path().join("app.sdt");
+    std::fs::write(&path, bytes).unwrap();
+    std::fs::write(setup.store.root().join("azrun.sock"), b"").unwrap();
+    let refused = accept(&setup.store.ensure_site(crate::fixtures::HOST).unwrap(), &setup.limits, 500, &path, crate::push::Put::AsSet).unwrap_err();
+    assert_eq!(refused.exit, 2, "{}", refused.message);
+    assert!(refused.message.contains("server = false") && refused.message.contains("sdt-run-no-port"), "{}", refused.message);
+}
+
 /// A file of the kind wasix for the site `HOST`, and the store of that site in the real layout (`state/sites/HOST`).
 fn wasix_in_a_site(setup: &Setup) -> (std::path::PathBuf, Store) {
     let run = "\n[run]\nruntime = { tool = \"php\", version = \"8.3.38\", sha256 = \"sha256-f201cfa808fb34f2aa284861ab11ea7c7186dde303024f945f13f0b137f9c407\" }\ncommand = [\"php\", \"-S\", \"127.0.0.1:${PORT}\"]\n";

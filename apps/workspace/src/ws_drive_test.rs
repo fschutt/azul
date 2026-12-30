@@ -23,7 +23,7 @@ fn window() -> (Ws, Arc<SampleDoor>) {
     if let Some(server) = ws.workspace.servers.first_mut() {
         server.key = Some(made_key());
     }
-    ws.workspace.onboarding.storage = StorageAnswer { skipped: false, server: "storage.example.org".to_string(), drive: "team-drive".to_string() };
+    ws.workspace.onboarding.storage = StorageAnswer { server: "storage.example.org".to_string(), drive: "team-drive".to_string() };
     let door = Arc::new(SampleDoor::default());
     ws.services.door = door.clone();
     (ws, door)
@@ -119,40 +119,16 @@ fn the_region_of_a_bucket_is_auto_when_empty_and_a_saved_line_stays_when_the_fie
 }
 
 #[test]
-fn the_folder_must_exist_on_a_real_run_and_is_not_looked_for_in_a_sample() {
-    let (mut ws, _door) = window();
-    let _opened = ws_actions::reduce(&mut ws, act(DriveAct::Sheet(DriveSheet::Form)));
-    ws.drafts.drive.line.0 = line();
-    ws.drafts.drive.folder = "/azworkspace-test-no-such-folder".to_string();
-    let _sample = ws_actions::reduce(&mut ws, act(DriveAct::Save));
-    assert_eq!(ws.workspace.drive.folder, "/azworkspace-test-no-such-folder", "a sample run does not look");
-    // a real run (no sample DNS) looks for the folder
-    let (mut ws, _door) = window();
-    ws.services.sample_dns = None;
-    let _opened = ws_actions::reduce(&mut ws, act(DriveAct::Sheet(DriveSheet::Form)));
-    ws.drafts.drive.line.0 = line();
-    ws.drafts.drive.folder = "/azworkspace-test-no-such-folder".to_string();
-    let _real = ws_actions::reduce(&mut ws, act(DriveAct::Save));
-    assert_eq!((notice(&ws), ws.notice.as_ref().and_then(|w| w.get("folder"))), (Some("azworkspace-drive-folder-missing"), Some("/azworkspace-test-no-such-folder")));
-    assert!(ws.workspace.drive.is_empty());
-    ws.drafts.drive.folder = "/tmp/bad\u{7}name".to_string();
-    let _control = ws_actions::reduce(&mut ws, act(DriveAct::Save));
-    assert_eq!(notice(&ws), Some("azworkspace-drive-folder-bad"));
-}
-
-#[test]
 fn what_is_typed_is_cut_to_what_each_field_holds_and_enter_saves() {
     let mut drafts = DriveDrafts::default();
     drafts.set(DriveField::Bucket, &"b".repeat(200));
     drafts.set(DriveField::Region, &"r".repeat(200));
-    drafts.set(DriveField::Folder, &"f".repeat(5000));
     drafts.set(DriveField::Line, &"k".repeat(100_000));
     assert_eq!(
-        (drafts.get(DriveField::Bucket).len(), drafts.get(DriveField::Region).len(), drafts.get(DriveField::Folder).len(), drafts.get(DriveField::Line).len()),
-        (63, 32, 1024, crate::ws_mail_copy::LINE_MAX)
+        (drafts.get(DriveField::Bucket).len(), drafts.get(DriveField::Region).len(), drafts.get(DriveField::Line).len()),
+        (63, 32, crate::ws_mail_copy::LINE_MAX)
     );
     assert_eq!(enter(DriveField::Bucket), Some(act(DriveAct::Save)));
-    assert_eq!(enter(DriveField::Folder), Some(act(DriveAct::Save)));
     assert_eq!(enter(DriveField::Line), Some(act(DriveAct::Save)));
     let mut text = crate::ws::Drafts::default();
     text.set(&Field::Drive(DriveField::Bucket), "mail-drops");

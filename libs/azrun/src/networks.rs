@@ -72,7 +72,7 @@ impl Networks {
     ///
     /// # Errors
     ///
-    /// 429 for one network more than [`MOST`], 503 while the program ends, 500 when its folder cannot be made.
+    /// 429 for one network more than [`MOST`], 503 while the program ends or when the system has no thread left, 500 when its folder cannot be made.
     pub fn of(&self, network: &Network) -> Result<Arc<Runner>, ApiError> {
         let mut table = locked(&self.table);
         if let Some(runner) = table.runners.get(network) {
@@ -86,9 +86,26 @@ impl Networks {
         }
         let home = self.home_of(network);
         mounts::make_private_dir(&home).map_err(|error| ApiError::new(500, format!("{}: {error}", home.display())))?;
-        let runner = Runner::start(Arc::new(self.ctx.in_the_home(home)), self.sdt_mode);
+        let runner = Runner::start(Arc::new(self.ctx.in_the_home(home)), self.sdt_mode)?;
         table.runners.insert(network.clone(), Arc::clone(&runner));
         Ok(runner)
+    }
+
+    /// Whether a call has named this network before, so that its runner is there.
+    #[must_use]
+    pub fn knows(&self, network: &Network) -> bool {
+        locked(&self.table).runners.contains_key(network)
+    }
+
+    /// Deletes a piece of what waits to be deleted in the networks that nobody has named since this program began ([`crate::gone`]). The runner of a
+    /// network does that for its own, and a network that the server left has none.
+    pub fn empty_the_others(&self) {
+        for home in std::fs::read_dir(self.ctx.home.join(FOLDER)).into_iter().flatten().flatten() {
+            let network = home.file_name().to_str().and_then(Network::parse);
+            if network.is_some_and(|network| !self.knows(&network)) {
+                crate::gone::empty(&home.path());
+            }
+        }
     }
 
     fn all(&self) -> Vec<(Network, Arc<Runner>)> {

@@ -430,7 +430,8 @@ impl<'a> Prog<'a> {
             bad: false,
             ecosystem: "go".to_string(),
             action: "compile".to_string(),
-            lane: String::new(),
+            // as for a compile of rustc: the word of the machine, never of the job
+            lane: crate::mesh::settings::cache_lane_setting().unwrap_or_default(),
         };
         match self.chain.save(&key, &entry, &[body]) {
             Ok(()) => self.event("stored", took_ms, &format!("{} bytes", entry.outputs[0].size)),

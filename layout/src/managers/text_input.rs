@@ -235,36 +235,29 @@ const fn event_source_of(source: TextInputSource) -> CoreEventSource {
 }
 
 impl EventProvider for TextInputManager {
-    /// Get pending text input events: one Input event per QUEUED changeset, in
-    /// the order they were recorded.
+    /// The `Input` of the oldest text, with what it puts in and what stood there. A callback reads and changes the oldest
+    /// one (`CallbackInfo::get_text_changeset`), so an event for each made the second letter of a pass come as the first
+    /// one again: a password got "aa" for "ab". The fields of the others hear when their text stands there
+    /// ([`crate::window::LayoutWindow::apply_text_changeset`]).
     ///
-    /// The event data includes the old text and inserted text so callbacks can
-    /// query the changeset. Each event is labelled with the source of ITS OWN
-    /// edit, so a keyboard edit and an accessibility edit queued in the same
-    /// pass keep their own `EventSource`.
+    /// Note: no `Change` events here - those come when focus is lost or Enter is pressed (handled elsewhere).
     fn get_pending_events(&self, timestamp: Instant) -> Vec<SyntheticEvent> {
         self.pending_changesets
-            .iter()
+            .front()
             .map(|queued| {
-                // Generate Input event (fires on every keystroke).
-                // Carry the edit details on the event itself (inserted/old text) so
-                // callbacks read them straight off the event — like other event
-                // types — without having to query `get_pending_changeset()`. The
-                // edited node is available via `SyntheticEvent.target`.
-                //
-                // Note: We don't generate Change events here - those are generated
-                // when focus is lost or Enter is pressed (handled elsewhere)
                 SyntheticEvent::new(
                     EventType::Input,
                     event_source_of(queued.source),
                     queued.edit.node,
-                    timestamp.clone(),
+                    timestamp,
                     EventData::TextInput(TextInputEventData {
                         inserted_text: queued.edit.inserted_text.as_str().to_string(),
                         old_text: queued.edit.old_text.as_str().to_string(),
+                        seat_id: queued.seat_id,
                     }),
                 )
             })
+            .into_iter()
             .collect()
     }
 }

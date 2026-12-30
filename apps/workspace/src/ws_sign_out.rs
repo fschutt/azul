@@ -131,7 +131,7 @@ pub(crate) fn after_sign_out(job: &WsJob) -> AfterSignOut {
         WsJob::MakeMailbox { .. } => Dropped(Left::Mailbox),
         WsJob::TestMail { .. } => Dropped(Left::TestMail),
         WsJob::Discover { .. } | WsJob::Identify { .. } | WsJob::Available { .. } | WsJob::CfCheck { .. } | WsJob::CfWrite { .. } | WsJob::ApplyLink { .. } => Dropped(Left::Names),
-        WsJob::ImportKey { .. } | WsJob::MakeKey { .. } | WsJob::KeepShare { .. } => Dropped(Left::Keys),
+        WsJob::CfKeep { .. } | WsJob::ImportKey { .. } | WsJob::MakeKey { .. } | WsJob::KeepShare { .. } => Dropped(Left::Keys),
         WsJob::PageConnect(_) | WsJob::NewSite(_) => Dropped(Left::Page),
         WsJob::Programs(_) => Dropped(Left::Install),
         WsJob::Mail(job) => next(job.kind(), Left::MailServer),
@@ -234,6 +234,7 @@ fn never_began(ws: &mut Ws, job: &WsJob) {
         WsJob::NewSite(_) => ws.newsite_ui.making = false,
         // "Another install is running"
         WsJob::Programs(_) => ws.programs_ui.run = None,
+        WsJob::Mail(job) => crate::ws_mail_work::never_began(ws, job),
         WsJob::Fleet(_)
         | WsJob::Save { .. }
         | WsJob::Discover { .. }
@@ -241,6 +242,7 @@ fn never_began(ws: &mut Ws, job: &WsJob) {
         | WsJob::Available { .. }
         | WsJob::Wait { .. }
         | WsJob::CfCheck { .. }
+        | WsJob::CfKeep { .. }
         | WsJob::CfWrite { .. }
         | WsJob::Look { .. }
         | WsJob::ApplyLink { .. }
@@ -259,7 +261,6 @@ fn never_began(ws: &mut Ws, job: &WsJob) {
         | WsJob::Facts { .. }
         | WsJob::Sync(_)
         | WsJob::KeepShare { .. }
-        | WsJob::Mail(_)
         | WsJob::Drive(_)
         | WsJob::GroupsFile(_)
         | WsJob::Vm(_)

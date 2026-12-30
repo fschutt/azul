@@ -10,7 +10,7 @@ mkdir -p nomaster
 echo '{"format":1,"tools":[],"tables":{}}' > nomaster/index.json
 '''
 command = '''
-"$AZCI_BIN" export {case}/.github/workflows/flow.yml --dir ex --job j 2>&1
+"$AZCI_BIN" export "$AZCI_CASE"/.github/workflows/flow.yml --dir ex --job j 2>&1
 n=$(grep -l "target/codegen" ex/*.sh 2>/dev/null | wc -l)
 echo "MEASURE scripts_with_input $n"
 '''

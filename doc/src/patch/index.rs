@@ -14,18 +14,6 @@ use indexmap::IndexMap;
 use quote::ToTokens;
 use syn::{File, Item, UseTree};
 
-use crate::api::{EnumVariantData, FieldData};
-
-/// Information discovered about a type from source code parsing
-#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
-pub struct OracleTypeInfo {
-    pub correct_path: Option<String>,
-    pub fields: IndexMap<String, FieldData>,
-    pub variants: IndexMap<String, EnumVariantData>,
-    pub repr: Option<String>,
-    pub is_enum: bool,
-}
-
 /// Check if a type name is imported via a `use` statement in the given source.
 /// If so, this file is NOT the definition site for that type.
 fn is_type_imported_in_use_statement(source: &str, type_name: &str) -> bool {
@@ -851,13 +839,6 @@ impl WorkspaceIndex {
         (score, is_from_macro)
     }
 
-    /// Calculate match score for a type in source code
-    /// Higher score = more likely to be the actual definition
-    fn calculate_match_score(&self, source: &str, type_name: &str) -> i32 {
-        let (score, _is_from_macro) = self.calculate_match_score_with_macro_info(source, type_name);
-        score
-    }
-
     /// Deduce the full type path from file path and type name
     /// Example: css/src/props/layout/position.rs + LayoutInsetBottom
     ///       -> azul_css::props::layout::position::LayoutInsetBottom
@@ -943,73 +924,6 @@ impl WorkspaceIndex {
         full_path.push_str(type_name);
 
         Ok(full_path)
-    }
-
-    /// Convert a ParsedTypeInfo to API format
-    pub fn to_oracle_info(&self, type_info: &ParsedTypeInfo) -> OracleTypeInfo {
-        match &type_info.kind {
-            TypeKind::Struct {
-                fields,
-                repr,
-                derives,
-                ..
-            } => {
-                let mut api_fields = IndexMap::new();
-                for (name, field) in fields {
-                    api_fields.insert(
-                        name.clone(),
-                        FieldData {
-                            r#type: field.ty.clone(),
-                            ref_kind: field.ref_kind,
-                            arraysize: None,
-                            doc: field.doc.clone(),
-                            derive: None,
-                        },
-                    );
-                }
-                OracleTypeInfo {
-                    correct_path: Some(type_info.full_path.clone()),
-                    fields: api_fields,
-                    variants: IndexMap::new(),
-                    repr: repr.clone(),
-                    is_enum: false,
-                }
-            }
-            TypeKind::Enum { variants, repr, .. } => {
-                let mut api_variants = IndexMap::new();
-                for (name, variant) in variants {
-                    api_variants.insert(
-                        name.clone(),
-                        EnumVariantData {
-                            r#type: variant.ty.clone(),
-                            doc: variant.doc.clone(),
-                            ref_kind: Default::default(),
-                        },
-                    );
-                }
-                OracleTypeInfo {
-                    correct_path: Some(type_info.full_path.clone()),
-                    fields: IndexMap::new(),
-                    variants: api_variants,
-                    repr: repr.clone(),
-                    is_enum: true,
-                }
-            }
-            TypeKind::TypeAlias { .. } => OracleTypeInfo {
-                correct_path: Some(type_info.full_path.clone()),
-                fields: IndexMap::new(),
-                variants: IndexMap::new(),
-                repr: None,
-                is_enum: false,
-            },
-            TypeKind::CallbackTypedef { .. } => OracleTypeInfo {
-                correct_path: Some(type_info.full_path.clone()),
-                fields: IndexMap::new(),
-                variants: IndexMap::new(),
-                repr: None,
-                is_enum: false,
-            },
-        }
     }
 }
 
@@ -1120,18 +1034,6 @@ where
     }
 
     Ok(())
-}
-
-/// Parse a single Rust file and extract basic info
-fn parse_rust_file(
-    file_path: &Path,
-    project_root: &Path,
-    crate_names: &BTreeMap<PathBuf, String>,
-) -> Result<ParsedFile> {
-    let source = fs::read_to_string(file_path)
-        .with_context(|| format!("Failed to read {}", file_path.display()))?;
-
-    parse_rust_file_from_content(file_path, &source, project_root, crate_names)
 }
 
 /// Parse a Rust file from already-read content (more efficient for parallel processing)

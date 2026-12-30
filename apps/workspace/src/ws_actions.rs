@@ -5,7 +5,7 @@
 
 use azul::prelude::*;
 use azworkspace_core::{
-    admin_model::{Added, ConnectPath, Goal, Lock, MailDomain, Page, Person, Role, ServerRole},
+    admin_model::{Added, ConnectPath, Lock, MailDomain, Page, Person, Role, ServerRole},
     advanced::{self, PtrSpec},
     checks::Fix,
     cloudflare::InTheWay,
@@ -65,6 +65,8 @@ pub(crate) enum Act {
     Reveal(Field),
     /// "Browse" of a path field: the dialog of the system fills it.
     Browse(Field, PathKind),
+    /// Puts a folder that the workspace uses already into a field ([`crate::ws_folder`]).
+    TakeFolder(Field, String),
     /// Something that cannot be taken back: the question about it is opened first ([`crate::ws_question`]).
     Ask(Box<Act>),
     /// The person said yes to the question.
@@ -105,6 +107,8 @@ pub(crate) enum Act {
     CfWrite { domain: String, in_the_way: InTheWay },
     /// "Move mail": from now on new mail comes to our server.
     MoveMail(String),
+    /// "Save": the typed key goes into the keychain, for the website and for "Advanced" too.
+    CfKeep(String),
     /// "Take the key away".
     CfForget(String),
     /// The page of a link in the browser.
@@ -242,11 +246,8 @@ pub(crate) enum Act {
     /// "Start again": the answers go; servers and domains made so far stay.
     StartAgain,
     GoTo(Page),
-    Choose(Goal),
     /// "Look it up": who keeps the DNS of the web address, and who sold it.
     QuickAddress,
-    /// An answer of the question at the foot of a page (0 the right one, 1 the other).
-    PickAnswer(usize),
     /// A company of the list, or "I manage my DNS myself".
     Pick(Pick),
     /// "I have no domain yet".
@@ -269,8 +270,6 @@ pub(crate) enum Act {
     WaitNo,
     /// Sets up the mail server now.
     InstallNow,
-    /// "Skip storage": the question is left for later in Settings.
-    SkipStorage,
     // ---- the install on a server ----
     /// Looks at the steps of the install on the server (nothing is changed).
     LookInstall(String),
@@ -313,6 +312,8 @@ pub(crate) enum Effect {
     /// Write the workspace.
     Save,
     Copy(String),
+    /// A text on the clipboard, and what the window says when it is there ([`crate::ws_copying`]).
+    CopySays(String, Words),
     /// A secret on the clipboard: its history does not keep it, and it goes from there after a minute, with "Sign out" and with the window.
     CopySecret(azworkspace_core::secret_stores::Zeroizing<String>),
     /// The secrets that were copied go from the clipboard now.
@@ -343,7 +344,7 @@ impl Effect {
     const fn is_system_dialog(&self) -> bool {
         match self {
             Effect::PickFolder | Effect::PickSdt | Effect::PickRepository | Effect::PickWorkflow | Effect::Browse(_) | Effect::SaveAs { .. } | Effect::HandOn(_) => true,
-            Effect::Job(_) | Effect::Save | Effect::Copy(_) | Effect::CopySecret(_) | Effect::ForgetCopied | Effect::OpenUrl(_) | Effect::AskPerson(_) | Effect::Say(_) => false,
+            Effect::Job(_) | Effect::Save | Effect::Copy(_) | Effect::CopySays(..) | Effect::CopySecret(_) | Effect::ForgetCopied | Effect::OpenUrl(_) | Effect::AskPerson(_) | Effect::Say(_) => false,
         }
     }
 }
@@ -421,13 +422,6 @@ fn look_versions(ws: &mut Ws, out: &mut Vec<Effect>) {
 fn next_page(ws: &mut Ws, out: &mut Vec<Effect>) {
     let page = ws.workspace.onboarding.page;
     match page {
-        Page::Goal if ws.workspace.onboarding.goal == Some(Goal::Look) => {
-            // looking around needs no setup: the app opens
-            ws.workspace.onboarding.finished = true;
-            ws.onboarding_open = false;
-            out.push(Effect::Save);
-            return;
-        }
         Page::WebAddress => {
             if let Some(key) = ws_picker::blocked(ws) {
                 ws.notice = Some(Words::new(key));
@@ -507,7 +501,6 @@ fn next_page(ws: &mut Ws, out: &mut Vec<Effect>) {
             return;
         }
         Page::Done => {
-            ws.workspace.onboarding.finished = true;
             ws.onboarding_open = false;
             out.push(Effect::Save);
             return;
@@ -619,7 +612,7 @@ fn add_whose(ws: &mut Ws, unless: Whose, name: &str, local: &str, domain: MailDo
     }
 }
 
-/// What the user chose on page 4 is kept with the domain: the company that looks after it, or that
+/// What the user chose on page 1 is kept with the domain: the company that looks after it, or that
 /// the lines are copied by hand.
 fn keep_pick(ws: &mut Ws, domain: &str) {
     let (provider, path) = match ws.onboard.picker.pick {
@@ -852,7 +845,7 @@ fn write_lines(ws: &mut Ws, domain: String, in_the_way: InTheWay, out: &mut Vec<
 
 /// The text of the lines of a domain for a copy button.
 fn lines_of(ws: &Ws, domain: &str) -> Vec<azworkspace_core::dns_records::Expected> {
-    ws.workspace.lines_to_have(domain)
+    ws.workspace.records_to_have(domain).into_iter().map(|(_, record)| record).collect()
 }
 
 /// Whether the app makes this repair on the server itself.
@@ -979,10 +972,9 @@ pub(crate) fn reduce(ws: &mut Ws, act: Act) -> Vec<Effect> {
             match step {
                 crate::ws_guide::Step::Website | crate::ws_guide::Step::Files | crate::ws_guide::Step::People | crate::ws_guide::Step::Ci | crate::ws_guide::Step::Domain => {}
                 crate::ws_guide::Step::Email => {
-                    // whoever chose the email is not asked again what he wants
-                    let setup = &mut ws.workspace.onboarding;
-                    if setup.page < Page::WebAddress {
-                        (setup.goal, setup.page, setup.furthest) = (Some(Goal::Mail), Page::WebAddress, setup.furthest.max(Page::WebAddress));
+                    // the mail was set up once and its server is gone: from the first page, not from "Email is ready"
+                    if ws.workspace.onboarding.finished {
+                        out.extend(reduce(ws, Act::StartAgain));
                     }
                     out.extend(reduce(ws, Act::Resume));
                 }
@@ -1047,6 +1039,7 @@ pub(crate) fn reduce(ws: &mut Ws, act: Act) -> Vec<Effect> {
             ws.browsing = Some(field);
             out.push(Effect::Browse(pick));
         }
+        Act::TakeFolder(field, folder) => ws.keep_draft(&field, &folder),
         Act::CloseSheet => {
             ws.close_sheet();
         }
@@ -1284,7 +1277,6 @@ pub(crate) fn reduce(ws: &mut Ws, act: Act) -> Vec<Effect> {
             out.push(Effect::Save);
         }
         Act::GoTo(page) => ws.workspace.onboarding.go_to(page),
-        Act::Choose(goal) => ws.workspace.onboarding.goal = Some(goal),
         Act::CfCheck(domain) => {
             match ws_cloudflare::token(ws, &domain) {
                 Ok((company, token)) => {
@@ -1310,6 +1302,16 @@ pub(crate) fn reduce(ws: &mut Ws, act: Act) -> Vec<Effect> {
                 }
             }
         },
+        Act::CfKeep(domain) if !ws.domain_view_of(&domain).is_some_and(ws_cloudflare::may_write) => ws.notice = Some(Words::new("azworkspace-cf-need-check")),
+        Act::CfKeep(domain) => match ws_cloudflare::token(ws, &domain) {
+            Ok((company, ws_cloudflare::KeyFrom::Typed(typed))) => {
+                let services = ws.services.clone();
+                work(ws, "azworkspace-busy-zone-key", WsJob::CfKeep { domain, company, typed, services }, &mut out);
+            }
+            // a button from before: the field is empty by now, and the saved key is in use
+            Ok((_, ws_cloudflare::KeyFrom::Saved(_))) => {}
+            Err(words) => ws.notice = Some(words),
+        },
         Act::CfForget(domain) => {
             ws.drafts.cf_token = ws_cloudflare::PastedKey::None;
             let view = ws.domain_view(&domain);
@@ -1326,7 +1328,6 @@ pub(crate) fn reduce(ws: &mut Ws, act: Act) -> Vec<Effect> {
                 work(ws, "azworkspace-busy-who", WsJob::Identify { typed, services }, &mut out);
             }
         }
-        Act::PickAnswer(which) => ws.onboard.picked = (which < 2).then_some(which),
         Act::Pick(pick) => ws.onboard.picker.pick = Some(pick),
         Act::NoDomain => {
             ws.onboard.picker.mode = Mode::NoDomain;
@@ -1368,10 +1369,6 @@ pub(crate) fn reduce(ws: &mut Ws, act: Act) -> Vec<Effect> {
         Act::WaitNo => {
             ws.onboard.picker.wait = None;
             ws.onboard.picker.mode = Mode::NoDomain;
-        }
-        Act::SkipStorage => {
-            ws.workspace.onboarding.storage.skipped = true;
-            next_page(ws, &mut out);
         }
         Act::InstallNow => {
             let server = ws.workspace.onboarding.server.clone().or_else(|| ws.server_open.clone());
@@ -1501,11 +1498,9 @@ pub(crate) fn reduce(ws: &mut Ws, act: Act) -> Vec<Effect> {
             look_at(ws, &name, &mut out);
         }
     }
-    // what a quick check said and the answer to the question belong to their page: another page
-    // starts without them
+    // what a look at the domain said belongs to its page: another page starts without it
     if ws.workspace.onboarding.page != page_before {
         ws.onboard.quick = crate::ws_onboard::Quick::Idle;
-        ws.onboard.picked = None;
     }
     crate::ws_ci::look_at_list(ws, &mut out);
     out
@@ -1578,6 +1573,7 @@ pub(crate) fn enter_in(app: &mut RefAny, info: &mut CallbackInfo, field: &Field)
         Field::AccountName => Some(Act::Login(crate::ws_login::LoginAct::SaveName)),
         Field::TeamCode => Some(Act::Team(crate::ws_team::TeamAct::JoinNext)),
         Field::InviteName => Some(Act::Team(crate::ws_team::TeamAct::InviteNext)),
+        Field::SharedFolder => Some(Act::GroupsFile(crate::ws_groups_file::FileAct::Keep)),
         Field::TeamFolder | Field::OwnName => match app.downcast_ref::<Manager>().map(|m| (m.ws.sheet.clone(), m.ws.flows.shown())) {
             Some((Sheet::Team(crate::ws_team::TeamSheet::Share), _)) => Some(Act::Team(crate::ws_team::TeamAct::Share)),
             Some((Sheet::None, Some(crate::ws_flow::Flow::Invite))) => Some(Act::Team(crate::ws_team::TeamAct::InviteNext)),
@@ -1727,14 +1723,21 @@ fn carry_out(app: &mut RefAny, info: &mut CallbackInfo, act: Act, by_timer: bool
     let changes = effects.contains(&Effect::Save);
     guard.ws.team.changed |= changes;
     let save = if changes { guard.ws.take_save() } else { None };
+    if let Some(copied) = effects.iter().rev().find_map(crate::ws_copying::copy_of) {
+        guard.copies(copied);
+    }
     drop(guard);
     let opens_dialog = effects.iter().any(Effect::is_system_dialog);
     let opened = std::time::SystemTime::now();
+    // what the work below counts on is on its way to the disk before it: for example that a script gets a shell (`Way::note_script`)
+    if let Some(save) = save {
+        ws_jobs::spawn(info, &handle, save, limits.clone());
+    }
     for effect in effects {
         match effect {
             Effect::Job(job) => ws_jobs::spawn(info, &handle, *job, limits.clone()),
             Effect::Save => {}
-            Effect::Copy(text) => ws_look::copy_text(info, &text),
+            Effect::Copy(text) | Effect::CopySays(text, _) => ws_look::copy_text(info, &text),
             Effect::CopySecret(text) => ws_look::copy_secret(info, &text),
             Effect::ForgetCopied => azul_appkit::secret_clipboard::forget_copied(info),
             Effect::HandOn(text) => match info.share(azul::dialog::ShareRequest::text(text.as_str())) {
@@ -1772,9 +1775,6 @@ fn carry_out(app: &mut RefAny, info: &mut CallbackInfo, act: Act, by_timer: bool
             Effect::AskPerson(why) => crate::ws_person::ask(info, &why),
             Effect::Say(line) => println!("{line}"),
         }
-    }
-    if let Some(save) = save {
-        ws_jobs::spawn(info, &handle, save, limits);
     }
     if opens_dialog {
         if let Some(mut m) = app.downcast_mut::<Manager>() {

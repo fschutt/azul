@@ -179,6 +179,9 @@ fn serve(options: &Options) -> Result<(), String> {
     if !address.ip().is_loopback() && !options.behind_proxy {
         return Err(format!("{address} is not the loopback and this service speaks plain http: say --plain-http-behind-proxy when a TLS terminator is in front, or listen on 127.0.0.1"));
     }
+    if options.client_header.is_some() && !options.behind_proxy {
+        return Err("--client-header is for a proxy in front, which writes that header: say --plain-http-behind-proxy too. Without a proxy each client would choose the name it is counted by".to_string());
+    }
     let mut entries = Vec::new();
     for (index, spec) in options.keys.iter().enumerate() {
         let (path, name) = match spec.split_once('=') {

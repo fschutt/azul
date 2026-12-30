@@ -25,11 +25,16 @@ use azdrive_cli::tools::{
     perm,
 };
 use azlin_sdt::{text::hex, Suite};
+use azlin_watch::{
+    item::{Item, Kind},
+    signed::Comes,
+};
 use azul_crypto::Rng;
 use azrun::unit::{Names, BINARY_PATH};
 use azworkspace_core::{ssh::SshTransport, stalwart_plan::sh_quote};
 
 use crate::{
+    alert::Announced,
     fleet,
     home::Home,
     install::{elf_arch, parse_probe, probe_script, Event, Facts, BINARY_MAX},
@@ -43,6 +48,9 @@ pub use azrun::unit::ENGINE_PATH;
 
 /// The most packages one install puts in the tools folder.
 pub const TOOLS_MAX: usize = 16;
+
+/// Nobody signs in as the user of the runner.
+const NO_SHELL: &str = "/usr/sbin/nologin";
 
 /// The files of this computer that the runner install copies.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -225,6 +233,7 @@ pub fn runner_script(stage: &str, azrun_sha: &str, engine_sha: &str, tools: &[St
             list = tools.join(" ")
         )
     };
+    let dropin = group_lines(&user);
     // Only root writes this file. The unit is made from it now and at each update.
     let share = memory.map_or_else(String::new, |percent| format!("printf '%s\\n' {percent} > \"$STAGE/share\"\n$SUDO install -m 0644 \"$STAGE/share\" {}\n", names.share_file()));
     format!(
@@ -247,7 +256,7 @@ if ! "$STAGE/azrun" version >/dev/null 2>&1; then echo 'AZ-ERROR=binary-does-not
 CHANGED=0
 RESTART=0
 if ! id {user} >/dev/null 2>&1; then
-  $SUDO useradd --system --user-group --home-dir "$RHOME" --no-create-home --shell /usr/sbin/nologin {user}
+  $SUDO useradd --system --user-group --home-dir "$RHOME" --no-create-home --shell {NO_SHELL} {user}
   CHANGED=1
 fi
 {guard}$SUDO install -d -m 0750 -o {user} -g {user} "$RHOME" "$RHOME/tools"
@@ -274,7 +283,8 @@ if ! $SUDO test -f "$UNIT" || ! $SUDO cmp -s "$STAGE/unit" "$UNIT"; then
   RESTART=1
   CHANGED=1
 fi
-printf '[Service]\nSupplementaryGroups=%s\n' {user} > "$STAGE/dropin"
+cat > "$STAGE/dropin" <<'AZ_DROPIN'
+{dropin}AZ_DROPIN
 PROXY_RESTART=0
 if ! $SUDO test -f "$DROPIN_DIR/azrun.conf" || ! $SUDO cmp -s "$STAGE/dropin" "$DROPIN_DIR/azrun.conf"; then
   $SUDO install -d -m 0755 "$DROPIN_DIR"
@@ -308,6 +318,8 @@ if [ "$(systemctl is-active {service} 2>/dev/null || true)" != active ]; then
   $SUDO journalctl -u {service} -n 12 --no-pager 2>&1 | sed 's/^/LOG=/' || true
 fi
 echo "VERSION=$("$BIN" version | head -n 1)"
+# a watch that runs already knows neither the runner nor the group that may ask it: it starts again
+if [ "$CHANGED" = 1 ]; then $SUDO systemctl try-restart {watch_service} 2>/dev/null || true; fi # drop: a server without a watch has no such service, and the runner is installed either way
 if [ "$CHANGED" = 1 ]; then echo 'AZ-STATE=changed'; else echo 'AZ-STATE=unchanged'; fi
 "#,
         stage = sh_quote(stage),
@@ -316,7 +328,34 @@ if [ "$CHANGED" = 1 ]; then echo 'AZ-STATE=changed'; else echo 'AZ-STATE=unchang
         privilege = privilege_line(&user),
         guard = link_guard("\"$RHOME\""),
         proxy_user = instance.user(),
+        watch_service = instance.watch_service(),
     )
+}
+
+/// The file beside the unit of the proxy that lets it ask the runner: the group of the runner's user.
+fn group_lines(runner_user: &str) -> String {
+    format!("[Service]\nSupplementaryGroups={runner_user}\n")
+}
+
+/// What the install makes on the server and the watch there looks at: the program, the account, and the group of the proxy. The unit and the link that
+/// switches it on are not here: the watch asks the announced program for its unit. The engine and the packages are no items of the watch.
+fn makes(prepared: &Prepared, instance: &Instance, names: &Names) -> Result<Vec<(Item, Comes)>, String> {
+    let dropin = format!("/etc/systemd/system/{}.d/azrun.conf", instance.service());
+    Ok(vec![
+        (Item::new(Kind::Program, BINARY_PATH), Comes::As { digest: azlin_watch::command::program_digest(&prepared.files.azrun)? }),
+        (Item::new(Kind::Service, dropin), Comes::As { digest: azlin_watch::digest(group_lines(&names.user()).as_bytes()) }),
+        (Item::new(Kind::User, names.user()), Comes::Account { home: names.home(), shell: NO_SHELL.to_string() }),
+    ])
+}
+
+/// Tells the watch of the server `name`, when one runs there, what [`run`] is about to make, so that the owner's own command is no alarm.
+pub fn announce(ssh: &dyn SshTransport, home: &Home, name: &str, instance: &Instance, prepared: &Prepared) {
+    // drop: the install itself is next, and says what is wrong with the name or the file
+    let Ok(comes) = Names::new(instance.name()).and_then(|names| makes(prepared, instance, &names)) else { return };
+    match crate::alert::before_runner(ssh, home, name, &comes) {
+        // the install goes on whatever the watch answers: one that was not told reports the runner
+        Announced::NoWatch | Announced::Told(_) | Announced::NotTold => {}
+    }
 }
 
 /// The SHA-256 of a program or a package of this computer, read to at most [`BINARY_MAX`] bytes; a program is checked against the CPU of the
@@ -359,6 +398,7 @@ pub fn add(ssh: &dyn SshTransport, home: &Home, source: &ServerSource, release: 
     }
     // drop: a split has a first part always, and an empty CPU is refused by the check of the programs
     let prepared = read(of_release(source, release, &seen.triple)?, seen.triple.split('-').next().unwrap_or_default())?;
+    announce(ssh, home, name, &instance, &prepared);
     run(&remote, &instance, &prepared, rng, on)
 }
 

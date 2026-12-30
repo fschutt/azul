@@ -72,6 +72,8 @@ pub enum Says {
     NotKept,
     /// The others do not count the last changes, though they were written twice. They are kept on this device.
     NotTaken,
+    /// The document needs a newer version of this program: it can be read here, and not changed.
+    NeedsUpdate,
     ReadOnly,
     /// It goes to the others.
     Live,
@@ -639,8 +641,7 @@ impl LiveDoc {
             Standing::Offline(_) => Says::Offline,
             Standing::NotTaken => Says::NotTaken,
             _ if report.right.is_some_and(|r| r < Right::Edit) => Says::ReadOnly,
-            // Somebody wrote it with a newer version of the program.
-            Standing::NeedsNewerApp(_) => Says::ReadOnly,
+            Standing::NeedsNewerApp(_) => Says::NeedsUpdate,
             _ => Says::Live,
         }
     }

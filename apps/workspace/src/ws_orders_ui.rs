@@ -6,7 +6,7 @@ use azul_appkit::{
     pieces,
 };
 use azworkspace_core::{
-    admin_model::{Lock, Server, TakesOrders},
+    admin_model::{KeyOpens, Lock, Server, TakesOrders},
     checks::Level,
     server_orders::{
         accounts::Opens,
@@ -134,14 +134,14 @@ pub(crate) fn state(ws: &Ws, app: &RefAny, server: &Server) -> Dom {
     let is_owner = ws.ssh_ui.signers.get(&server.id).is_some_and(|signers| signers.role() == Role::Owner);
     let press = |label: &str, id: &str, opens: Opens| button(app, label, id, act(LockAct::KeyOpens { server: server.id.clone(), opens }));
     let change = match opens_noted(ws, &server.id) {
-        Opens::OnlyOrders if is_owner => Some(press("azworkspace-lock-scripts-allow", "workspace-server-scripts-allow", Opens::Shell)),
-        Opens::Shell if runs_without_scripts(ws, &server.id) => Some(press("azworkspace-lock-scripts-refuse", "workspace-server-scripts-refuse", Opens::OnlyOrders)),
-        Opens::OnlyOrders | Opens::Shell => None,
+        KeyOpens::OnlyOrders if is_owner => Some(press("azworkspace-lock-scripts-allow", "workspace-server-scripts-allow", Opens::Shell)),
+        KeyOpens::Shell | KeyOpens::ShellForAScript if runs_without_scripts(ws, &server.id) => Some(press("azworkspace-lock-scripts-refuse", "workspace-server-scripts-refuse", Opens::OnlyOrders)),
+        KeyOpens::OnlyOrders | KeyOpens::Shell | KeyOpens::ShellForAScript => None,
     };
     let key = match server.orders {
         TakesOrders::NotYet | TakesOrders::Yes { lock: Lock::Open, .. } => "azworkspace-lock-state-open",
-        TakesOrders::Yes { lock: Lock::Down { .. }, opens: Opens::Shell, .. } => "azworkspace-lock-state-down",
-        TakesOrders::Yes { lock: Lock::Down { .. }, opens: Opens::OnlyOrders, .. } => "azworkspace-lock-state-orders",
+        TakesOrders::Yes { lock: Lock::Down { .. }, opens: KeyOpens::Shell | KeyOpens::ShellForAScript, .. } => "azworkspace-lock-state-down",
+        TakesOrders::Yes { lock: Lock::Down { .. }, opens: KeyOpens::OnlyOrders, .. } => "azworkspace-lock-state-orders",
     };
     let mut parts = vec![muted(&t(key)).with_id("workspace-server-lock-state")];
     parts.extend(change);

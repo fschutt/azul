@@ -29,6 +29,7 @@ use crate::{
     jobs,
     plan::host_ok,
     words::{Do, For, Silence, Stage, Why},
+    works::Kind,
 };
 
 /// The site is set up; for an order: by this run, or by one before it.
@@ -215,17 +216,25 @@ impl Desk {
 }
 
 /// What a process gets on its standard input, and the last sentence it says to the owner.
-#[derive(Clone, Default)]
+#[derive(Clone)]
 pub struct Talk {
     pub input: Vec<u8>,
     /// What the log must not show.
     pub hide: Vec<String>,
+    /// What becomes of the process when the folders of the site are to be copied.
+    pub for_a_copy: Kind,
     said: Arc<Mutex<String>>,
 }
 
 impl Talk {
-    fn new(value: &Value, hide: Vec<String>) -> Talk {
-        Talk { input: format!("{value}\n").into_bytes(), hide, said: Arc::default() }
+    fn new(value: &Value, hide: Vec<String>, for_a_copy: Kind) -> Talk {
+        Talk { input: format!("{value}\n").into_bytes(), hide, for_a_copy, said: Arc::default() }
+    }
+
+    /// The question whether `site` is set up. It is asked every few seconds until somebody sets the site up, and it changes nothing: a copy of the folders that waited
+    /// for it could meet one each time.
+    fn look(site: &str) -> Talk {
+        Talk::new(&json!({ "do": "check", "site": site }), Vec::new(), Kind::MayBeCut)
     }
 
     /// Looks at a line of the output, whose secrets are replaced already.
@@ -417,7 +426,7 @@ impl Instance {
     fn carry_out(self: &Arc<Instance>, setup: &Setup, order: &Order, beside_app: bool) -> Ended {
         let lease = setup.timeout_seconds + self.kill_after().as_secs() + LEASE_MARGIN;
         let value = json!({ "do": order.what.word(), "id": order.id, "holder": order.holder, "issued": order.issued, "lease_seconds": lease, "site": self.plan.host, "values": object(&order.values), "secrets": object(&order.secrets) });
-        run(self, setup, order.what.word(), &Talk::new(&value, hidden(&order.secrets)), self.kill_after(), beside_app)
+        run(self, setup, order.what.word(), &Talk::new(&value, hidden(&order.secrets), Kind::RunsThrough), self.kill_after(), beside_app)
     }
 
     /// Holds the version back until its site is set up. Returns false when the version is to stop.
@@ -430,7 +439,7 @@ impl Instance {
             if self.is_stopping() {
                 return false;
             }
-            let look = run(self, &setup, "setup-check", &Talk::new(&json!({ "do": "check", "site": self.plan.host }), Vec::new()), self.kill_after(), false);
+            let look = run(self, &setup, "setup-check", &Talk::look(&self.plan.host), self.kill_after(), false);
             let order = if may_set_up { self.desk().take() } else { None };
             match (look.answer, order) {
                 (Answer::SetUp, None) => return true,

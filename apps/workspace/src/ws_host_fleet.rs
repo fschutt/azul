@@ -2,7 +2,7 @@
 //! does with what the screen asks.
 
 use azul::prelude::*;
-use azworkspace_core::server_orders::accounts::Opens;
+use azworkspace_core::admin_model::KeyOpens;
 
 use crate::{
     ws::{Sheet, Ws},
@@ -54,9 +54,12 @@ pub(crate) fn reduce(ws: &mut Ws, act: FleetAct, out: &mut Vec<Effect>) {
     }
     // the look reads the folder of azproxy with a script
     if let FleetAct::Adopt(server) = &act {
-        if opens_noted(ws, server) == Opens::OnlyOrders {
-            with_scripts(ws, server, Then::Adopt, out);
-            return;
+        match opens_noted(ws, server) {
+            KeyOpens::OnlyOrders | KeyOpens::ShellForAScript => {
+                with_scripts(ws, server, Then::Adopt, out);
+                return;
+            }
+            KeyOpens::Shell => {}
         }
     }
     let pre = Pre::of(ws);
@@ -79,8 +82,13 @@ pub(crate) fn forget_job(ws: &Ws, server: &str) -> Option<WsJob> {
     ws_fleet::forget(&ws.workspace, &f, server).map(|job| WsJob::Fleet(Box::new(job)))
 }
 
-/// The look for what a server runs already: the sign-in worked, and no program of it is known.
+/// The look for what a server runs already: the sign-in worked, and no program of it is known. It is a script, so a server that takes only orders from this
+/// computer is not asked, and its card says that nobody looked. The button on it asks after the key opens a shell again.
 pub(crate) fn find_job(ws: &Ws, server: &str) -> Option<WsJob> {
+    match opens_noted(ws, server) {
+        KeyOpens::OnlyOrders | KeyOpens::ShellForAScript => return None,
+        KeyOpens::Shell => {}
+    }
     let pre = Pre::of(ws);
     let f = facts!(ws, pre, false);
     ws_fleet::find(&ws.workspace, &f, server).map(|job| WsJob::Fleet(Box::new(job)))

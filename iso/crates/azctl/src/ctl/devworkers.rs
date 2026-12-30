@@ -9,8 +9,10 @@
 //! - watcher: iso/azworker/watcher, the paging rules (wasm), paging the stack's test webhook;
 //! - meet: cf-workers/meet, AzMeet's rendezvous (JS), on the apps' database.
 //!
-//! wrangler runs as the one on the PATH or in Homebrew's folders, else as Node.js's npx there,
-//! fetching the pinned version. Each Worker is its process group's leader, so a stop ends the
+//! wrangler runs as the one on the PATH or in Homebrew's folders when it is the pinned version.
+//! Else Node.js's npm there installs the one of the lock file in scripts/workers/local: wrangler
+//! and the packages below it each with their hash, and none of them runs a script while it is
+//! installed. Each Worker is its process group's leader, so a stop ends the
 //! workerd it started too.
 
 use std::ffi::OsString;
@@ -21,9 +23,9 @@ use serde_json::Value;
 
 use super::tools::{self, Program};
 
-/// wrangler, pinned: an older one runs the Workers under an older compatibility date than their
+/// wrangler, pinned to the version of the lock file ([`locked_dir`]): an older one runs the Workers under an older compatibility date than their
 /// wrangler.toml asks for (it says so and falls back), a newer one is not what was tested.
-pub const WRANGLER_VERSION: &str = "4.148.0";
+pub const WRANGLER_VERSION: &str = "4.168.0";
 
 /// How long a Worker may take to answer: the Rust Workers compile on their first start
 /// (worker-build, wasm-opt), minutes rather than seconds.
@@ -86,13 +88,13 @@ impl Worker {
 pub enum Runner {
     /// A wrangler program.
     Wrangler(PathBuf),
-    /// Node.js's npx, fetching the pinned wrangler.
-    Npx(PathBuf),
+    /// Node.js's npm, which installs the wrangler of the lock file.
+    Npm(PathBuf),
 }
 
 impl Runner {
     /// The first wrangler in `dirs` (in their order) when it is the pinned version, else the
-    /// first npx, which fetches the pinned one, else that wrangler of another version: an older
+    /// first npm, which installs the pinned one, else that wrangler of another version: an older
     /// one's workerd may not run the Rust Workers' wasm at all. `exists` looks at the disk,
     /// `version` asks a wrangler for its version.
     pub fn find_in(
@@ -108,8 +110,8 @@ impl Runner {
         {
             return Some(Runner::Wrangler(w.clone()));
         }
-        first(Program::Npx)
-            .map(Runner::Npx)
+        first(Program::Npm)
+            .map(Runner::Npm)
             .or_else(|| wrangler.map(Runner::Wrangler))
     }
 
@@ -120,7 +122,7 @@ impl Runner {
         reason = "ARCH30-3 B tool discovery: a runner that cannot be looked at is 'not installed', and the command says what to install"
     )]
     pub fn find() -> Option<Runner> {
-        // wrangler and npx are looked for in the same places (Node.js's)
+        // wrangler and npm are looked for in the same places (Node.js's)
         Runner::find_in(
             &tools::search_dirs(Program::Wrangler),
             &|p: &Path| p.is_file(),
@@ -128,28 +130,128 @@ impl Runner {
         )
     }
 
-    /// Its folder: node is beside npx (and usually beside wrangler), and wrangler, a Node.js
+    /// Its folder: node is beside npm (and usually beside wrangler), and wrangler, a Node.js
     /// program, finds it on the PATH.
     pub fn dir(&self) -> Option<&Path> {
         match self {
-            Runner::Wrangler(p) | Runner::Npx(p) => p.parent(),
+            Runner::Wrangler(p) | Runner::Npm(p) => p.parent(),
         }
     }
 
-    /// The program and the words before the Worker's own arguments.
-    pub fn words(&self) -> (PathBuf, Vec<String>) {
+    /// The wrangler to start: the one that is installed here, or the one of the lock file, which
+    /// npm installs into `checkout` first. `dir` is the state folder: npm keeps its cache there.
+    ///
+    /// # Errors
+    /// npm did not install it, with what npm said.
+    pub fn wrangler(&self, checkout: &Path, dir: &Path) -> anyhow::Result<PathBuf> {
         match self {
-            Runner::Wrangler(p) => (p.clone(), vec!["dev".to_string()]),
-            Runner::Npx(p) => (
-                p.clone(),
-                vec![
-                    "--yes".to_string(),
-                    format!("wrangler@{WRANGLER_VERSION}"),
-                    "dev".to_string(),
-                ],
-            ),
+            Runner::Wrangler(p) => Ok(p.clone()),
+            Runner::Npm(npm) => {
+                let folder = locked_dir(checkout);
+                let program = folder
+                    .join("node_modules")
+                    .join(".bin")
+                    .join(Program::Wrangler.file_name());
+                let version = |of: &Path| version_of_package(of, "wrangler");
+                let wanted = version(&folder)?;
+                let installed = folder.join("node_modules").join("wrangler");
+                let is_there = super::look::file(&installed.join("package.json"))?
+                    && version(&installed)? == wanted;
+                if !is_there {
+                    install_locked(npm, &folder, &dir.join("stack").join("npm-home"))?;
+                }
+                Ok(program)
+            }
         }
     }
+}
+
+/// The folder of the lock file for wrangler in the checkout `checkout`.
+pub fn locked_dir(checkout: &Path) -> PathBuf {
+    checkout.join("scripts").join("workers").join("local")
+}
+
+/// The version that the `package.json` in `folder` gives for `name`: its own, or the one it asks for.
+fn version_of_package(folder: &Path, name: &str) -> anyhow::Result<String> {
+    let file = folder.join("package.json");
+    let text = std::fs::read_to_string(&file)
+        .map_err(|e| anyhow::anyhow!("{} cannot be read: {e}", file.display()))?;
+    let of: Value = serde_json::from_str(&text)
+        .map_err(|e| anyhow::anyhow!("{} is no package.json: {e}", file.display()))?;
+    let version = if of.get("name").and_then(Value::as_str) == Some(name) {
+        of.get("version")
+    } else {
+        of.get("devDependencies").and_then(|d| d.get(name))
+    };
+    version
+        .and_then(Value::as_str)
+        .map(str::to_string)
+        .ok_or_else(|| anyhow::anyhow!("{} names no version of {name}", file.display()))
+}
+
+/// How long npm may take to fetch wrangler and what is below it (about 200 MB).
+const INSTALL: tools::Limits = tools::Limits::overall(Duration::from_secs(20 * 60));
+
+/// What npm may see of the environment: where programs and temporary files are. No token of the
+/// person or of azctl is among it.
+const NPM_SEES: [&str; 10] = [
+    "PATH",
+    "TMPDIR",
+    "TEMP",
+    "TMP",
+    "LANG",
+    "LC_ALL",
+    "SystemRoot",
+    "ComSpec",
+    "PATHEXT",
+    "windir",
+];
+
+/// Installs into `folder` what its lock file says: each package with its hash, or npm refuses. No
+/// package runs a script of its own.
+fn install_locked(npm: &Path, folder: &Path, home: &Path) -> anyhow::Result<()> {
+    std::fs::create_dir_all(home)?;
+    say!(
+        "wrangler {WRANGLER_VERSION} is installed into {} (about 200 MB)",
+        folder.display()
+    );
+    let purpose = "install wrangler for the local Workers";
+    let mut c = install_command(npm, folder, home);
+    let o = tools::run(&mut c, Program::Npm, purpose, INSTALL)?.finished(
+        Program::Npm,
+        "ci",
+        INSTALL,
+    )?;
+    if o.status.success() {
+        Ok(())
+    } else {
+        Err(tools::failure(Program::Npm, "ci", &o))
+    }
+}
+
+/// The start of npm for [`install_locked`]. node, which runs it, lies beside it.
+fn install_command(npm: &Path, folder: &Path, home: &Path) -> std::process::Command {
+    let mut c = crate::ctx::command(npm);
+    c.env_clear();
+    for name in NPM_SEES {
+        if let Some(value) = crate::ctx::var_os(name) {
+            c.env(name, value);
+        }
+    }
+    let mut dirs: Vec<PathBuf> = npm.parent().map(Path::to_path_buf).into_iter().collect();
+    if let Some(p) = crate::ctx::var_os("PATH") {
+        dirs.extend(std::env::split_paths(&p));
+    }
+    if let Ok(path) = std::env::join_paths(dirs) {
+        c.env("PATH", path);
+    }
+    c.env("HOME", home)
+        .env("USERPROFILE", home)
+        .env("APPDATA", home)
+        .env("npm_config_cache", home.join("cache"))
+        .args(["ci", "--ignore-scripts", "--no-audit", "--no-fund"])
+        .current_dir(folder);
+    c
 }
 
 /// The version `wrangler --version` says (the last word of its answer that is a version).
@@ -379,7 +481,7 @@ pub fn worker_args(port: u16, persist: &Path, vars: &[(String, String)]) -> Vec<
 }
 
 /// Starts `w` from the checkout `checkout` on `port` as a process of the state folder `dir`: its
-/// `.dev.vars` written, its local state in `dir/stack/workers/<name>`, wrangler with `path` as
+/// `.dev.vars` written, its local state in `dir/stack/workers/<name>`, `wrangler` with `path` as
 /// its PATH (node must be on it: wrangler is a Node.js program).
 ///
 /// # Errors
@@ -388,7 +490,7 @@ pub fn worker_args(port: u16, persist: &Path, vars: &[(String, String)]) -> Vec<
 pub fn start(
     dir: &Path,
     w: Worker,
-    runner: &Runner,
+    wrangler: &Path,
     checkout: &Path,
     port: u16,
     i: &Inputs,
@@ -405,9 +507,8 @@ pub fn start(
     super::config::write_private(&wdir.join(".dev.vars"), vars.as_bytes())?;
     let persist = dir.join("stack").join("workers").join(w.name());
     std::fs::create_dir_all(&persist)?;
-    let (program, lead) = runner.words();
-    let mut cmd = crate::ctx::command(&program);
-    cmd.args(lead)
+    let mut cmd = crate::ctx::command(wrangler);
+    cmd.arg("dev")
         .args(worker_args(port, &persist, &worker_vars(w, i)))
         .current_dir(&wdir)
         .env("PATH", path)

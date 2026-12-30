@@ -45,6 +45,8 @@ const EOCD64_SIG: u32 = 0x0606_4b50;
 const LOCATOR_SIG: u32 = 0x0706_4b50;
 const LOCAL_FIXED: usize = 30;
 const CENTRAL_FIXED: usize = 46;
+/// The most bytes of the ZIP64 field of an entry in the central directory: its head and three numbers.
+const CENTRAL_EXTRA: usize = 28;
 const EOCD_LEN: usize = 22;
 const EOCD64_LEN: usize = 56;
 const LOCATOR_LEN: usize = 20;
@@ -541,6 +543,17 @@ pub fn open<R: ReadAt + ?Sized>(source: &R, limits: &Limits) -> Result<ZipIndex>
     let least = (CENTRAL_FIXED + 1) as u64;
     if directory.size < directory.entries.saturating_mul(least) {
         return Err(SdtError::zip("sdt-zip-directory", format!("the central directory is {} bytes and {} entries need at least {} bytes", directory.size, count_text(directory.entries), directory.entries.saturating_mul(least))));
+    }
+    // The names are read before the signature is, and they are kept. Each of them stands in the digest list of sdt.toml too, so a file whose names are
+    // longer than sdt.toml may be is not worth reading: it would be refused after gigabytes of names.
+    let names = directory.size.saturating_sub(directory.entries.saturating_mul((CENTRAL_FIXED + CENTRAL_EXTRA) as u64));
+    if names > limits.meta_bytes as u64 {
+        return Err(SdtError::cap(
+            "meta-bytes",
+            format!("the names of the entries are at least {}, and {META_ENTRY}, which lists each of them, is at most {}", bytes_text(names), bytes_text(limits.meta_bytes as u64)),
+            raise_text(limits.meta_bytes as u64, names, Limits::hard().meta_bytes as u64, true),
+            "",
+        ));
     }
     if directory.offset > directory.end || directory.end > size {
         return Err(SdtError::zip("sdt-zip-directory", "the central directory lies outside the file"));

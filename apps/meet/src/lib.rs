@@ -210,6 +210,7 @@ mod direct;
 mod direct_call;
 mod identity;
 mod ids;
+mod jpeg_size;
 /// A room's invite key from the invite secret of its link (CRYPTO.md section 4); public, since
 /// AzCalendar's meeting links are made with it too (it includes the file: `azlin-room-core`'s).
 pub use azul_room_core::invite;
@@ -978,6 +979,8 @@ struct MeetState {
     peer_chat: Vec<(String, chatroom::Changes)>,
     /// The room view's "Copy link" was clicked.
     room_copied: bool,
+    /// The copy that the clipboard has not answered yet.
+    copying: azul_appkit::copying::Copying<share::CopiedText>,
     /// Who is on the stage of the speaker view, from the levels of the audio each peer sends.
     speaker: speaker::ActiveSpeaker,
     /// What the call's side panel shows.
@@ -1209,6 +1212,7 @@ impl MeetState {
             direct: direct::DirectState::default(),
             peer_chat: Vec::new(),
             room_copied: false,
+            copying: azul_appkit::copying::Copying::default(),
             speaker: speaker::ActiveSpeaker::new(),
             panel: SidePanel::Closed,
             chat_drafts: BTreeMap::new(),
@@ -2323,6 +2327,8 @@ fn apply_link_event(s: &mut MeetState, event: &IrohEvent) -> bool {
         IrohEventKind::PeerConnected => peer_connected(s, event.peer, event.text.as_str().to_string()),
         IrohEventKind::PeerDisconnected => {
             if chat_link::on_disconnected(s, event.peer) {
+                // (perhaps it was waiting for a hello, too)
+                s.direct.knocks.retain(|k| k.handle != event.peer);
                 return false;
             }
             s.pending.retain(|p| p.handle != event.peer);
@@ -2330,21 +2336,19 @@ fn apply_link_event(s: &mut MeetState, event: &IrohEvent) -> bool {
             let Some(gone) = forget_peer(s, event.peer) else {
                 return direct_changed;
             };
-            eprintln!(
-                "[azmeet] {}: {} disconnected: {}",
-                s.name,
-                short_id(&gone.node_id),
-                event.text.as_str()
-            );
-            s.link_status = format!("disconnected: {}", event.text.as_str());
+            // (the other side can write what it likes there)
+            let why = said::one_line(event.text.as_str());
+            eprintln!("[azmeet] {}: {} disconnected: {why}", s.name, short_id(&gone.node_id));
+            s.link_status = format!("disconnected: {why}");
             network_changed(s, false);
             // The last other person of a direct call left: the call is over.
             direct_call::end_if_alone(s);
             true
         }
         IrohEventKind::Error => {
-            eprintln!("[azmeet] {}: iroh error: {}", s.name, event.text.as_str());
-            s.link_status = format!("error: {}", event.text.as_str());
+            let why = said::one_line(event.text.as_str());
+            eprintln!("[azmeet] {}: iroh error: {why}", s.name);
+            s.link_status = format!("error: {why}");
             true
         }
         IrohEventKind::Message => apply_peer_state(s, event.peer, event.data.as_ref()),
@@ -3038,18 +3042,22 @@ fn display_name() -> String {
 /// The account's full name: on macOS what `id -F` says, elsewhere the first field of the
 /// account's GECOS entry (`getent passwd`); `None` when the system keeps none.
 fn account_full_name() -> Option<String> {
-    let output = if cfg!(target_os = "macos") {
-        std::process::Command::new("id").arg("-F").output().ok()?
+    use azlin_run_program::{Env, Program, Run, Time, SYSTEM};
+    // the window may wait for it, and `getent` can ask a server of the company
+    let ask = |program, words: &[&str]| Run::new(Program::of_the_system(program), words, Env::ours(&[SYSTEM]), Time::AtMost(std::time::Duration::from_millis(500))).run().ok();
+    let ran = if cfg!(target_os = "macos") {
+        ask("id", &["-F"])?
     } else if cfg!(unix) {
-        let user = std::env::var("USER").ok()?;
-        std::process::Command::new("getent").args(["passwd", &user]).output().ok()?
+        // no name of an account begins with `-`: it would be an option
+        let user = std::env::var("USER").ok().filter(|user| !user.starts_with('-'))?;
+        ask("getent", &["passwd", &user])?
     } else {
         return None;
     };
-    if !output.status.success() {
+    if !ran.went_well() {
         return None;
     }
-    let text = String::from_utf8_lossy(&output.stdout);
+    let text = ran.out.text();
     if cfg!(target_os = "macos") {
         full_name_of(text.trim())
     } else {

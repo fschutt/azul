@@ -1809,11 +1809,6 @@ pub fn should_skip_class(struct_def: &StructDef) -> bool {
     )
 }
 
-/// Check if a struct is a VecRef type (borrowed slice)
-pub fn is_vecref_type(struct_def: &StructDef) -> bool {
-    matches!(struct_def.category, TypeCategory::VecRef)
-}
-
 /// Check if a struct should render as a type alias instead of a class
 pub fn renders_as_type_alias(struct_def: &StructDef) -> bool {
     // Option/Result wrappers always get a real class, even when their inner
@@ -1826,11 +1821,6 @@ pub fn renders_as_type_alias(struct_def: &StructDef) -> bool {
     }
     // Empty structs with Copy derive are just type aliases
     struct_def.fields.is_empty() && struct_def.traits.is_copy
-}
-
-/// Check if this is a simple enum (no data in variants)
-pub fn is_simple_enum(enum_def: &EnumDef) -> bool {
-    !enum_def.is_union
 }
 
 // ============================================================================
@@ -1919,11 +1909,6 @@ pub fn arg_to_cpp_type_ex(
     }
 }
 
-/// Convert a function argument to C++ type (without callback substitution)
-pub fn arg_to_cpp_type(arg: &FunctionArg, ir: &CodegenIR, config: &CodegenConfig) -> String {
-    arg_to_cpp_type_ex(arg, ir, config, false)
-}
-
 /// Get C++ return type for a function
 pub fn get_cpp_return_type(return_type: Option<&str>, ir: &CodegenIR) -> String {
     match return_type {
@@ -1960,17 +1945,6 @@ pub fn get_cpp_return_type(return_type: Option<&str>, ir: &CodegenIR) -> String 
             }
         }
     }
-}
-
-/// Generate C++ function argument signature
-pub fn generate_args_signature(
-    args: &[FunctionArg],
-    ir: &CodegenIR,
-    config: &CodegenConfig,
-    is_method: bool,
-    class_name: &str,
-) -> String {
-    generate_args_signature_ex(args, ir, config, is_method, class_name, false)
 }
 
 /// Generate C++ argument signature with optional callback substitution
@@ -2010,17 +1984,6 @@ pub fn array_ptr_cpp_type(arg: &FunctionArg, config: &CodegenConfig) -> String {
     } else {
         format!("const {}*", config.apply_prefix(&arg.type_name))
     }
-}
-
-/// Generate C++ function call arguments
-pub fn generate_call_args(
-    args: &[FunctionArg],
-    ir: &CodegenIR,
-    config: &CodegenConfig,
-    is_method: bool,
-    class_name: &str,
-) -> String {
-    generate_call_args_ex(args, ir, config, is_method, class_name, false)
 }
 
 /// Generate C++ function call arguments with optional callback substitution
@@ -2445,7 +2408,8 @@ pub fn generate_reflect_macro(standard: CppStandard) -> String {
              (uintptr_t)(fromJsonFn))\r\n\r\n",
         );
         code.push_str("#define AZ_REFLECT_FULL(structName, serializeFn, deserializeFn) \\\r\n");
-        code.push_str("    static const uint64_t structName##_type_id_storage = 0; \\\r\n");
+        // not const: see `type_id_holder` below
+        code.push_str("    static uint64_t structName##_type_id_storage = 0; \\\r\n");
         code.push_str(
             "    static uint64_t structName##_type_id() { return \
              (uint64_t)(&structName##_type_id_storage); } \\\r\n",
@@ -2530,10 +2494,12 @@ pub fn generate_template_reflection(standard: CppStandard) -> String {
     code.push_str(
         "    // static. The address is unique per T and has program-lifetime storage.\r\n",
     );
+    code.push_str("    // It is not const: a linker may give equal read-only data one address\r\n");
+    code.push_str("    // (/OPT:ICF), and then two types have one number.\r\n");
     code.push_str("    template<class T>\r\n");
-    code.push_str("    struct type_id_holder { static const uint64_t value; };\r\n");
+    code.push_str("    struct type_id_holder { static uint64_t value; };\r\n");
     code.push_str("    template<class T>\r\n");
-    code.push_str("    const uint64_t type_id_holder<T>::value = 0;\r\n\r\n");
+    code.push_str("    uint64_t type_id_holder<T>::value = 0;\r\n\r\n");
     code.push_str("    // Destroy-in-place ONLY: `ptr` points into a Rust-side allocation\r\n");
     code.push_str("    // (AzRefAny_newC memcpys the model into its own alloc and deallocates\r\n");
     code.push_str("    // that alloc itself right after invoking this destructor). A `delete`\r\n");
@@ -3571,3 +3537,7 @@ fn field_accessor_docs(standard: CppStandard) -> String {
     code.push_str("//\r\n");
     code
 }
+
+#[cfg(test)]
+#[path = "type_number_test.rs"]
+mod type_number_test;

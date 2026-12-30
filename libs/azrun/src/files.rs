@@ -100,7 +100,7 @@ fn parts_of(path: &str) -> Option<Vec<&str>> {
 pub fn list(folder: &Folder) -> Result<String, String> {
     let wrong = |at: &Path, error: &dyn Display| format!("{}: {error}", at.display());
     let too_many = || format!("the folder holds more than {MOST_FILES} files, the most that every server can have");
-    let top = theirs::Folder::open(&folder.path).map_err(|refused| wrong(&folder.path, &refused))?;
+    let top = mounts::of_app(&folder.path).map_err(|refused| wrong(&folder.path, &refused))?;
     let mut text = format!("mark {}\n", folder.notes.mark(&folder.path).map_err(|error| wrong(&folder.path, &error))?);
     let mut count = 0usize;
     let mut walk = top.walk(2 * MOST_FILES).map_err(|refused| wrong(&folder.path, &refused))?;
@@ -126,7 +126,7 @@ pub fn list(folder: &Folder) -> Result<String, String> {
 pub(crate) fn open(base: &Path, path: &str) -> Option<(File, Stat)> {
     let mut parts = parts_of(path)?;
     let name = parts.pop()?;
-    theirs::Folder::open(base).and_then(|top| top.below(parts)?.read(name)).ok()
+    mounts::of_app(base).and_then(|top| top.below(parts)?.read(name)).ok()
 }
 
 /// Whether the folders of a path are made when they are missing.
@@ -140,14 +140,14 @@ enum Folders {
 fn place<'a>(folder: &Folder, path: &'a str, folders: Folders) -> Result<(theirs::Folder, &'a str), ApiError> {
     let mut parts = parts_of(path).ok_or_else(|| ApiError::new(400, "the path is no plain path inside the folder"))?;
     let name = parts.pop().unwrap_or_default();
-    let opened = theirs::Folder::open(&folder.path).and_then(|top| match folders {
+    let opened = mounts::of_app(&folder.path).and_then(|top| match folders {
         Folders::Made => top.below_made(parts, mounts::PRIVATE),
         Folders::AsTheyAre => top.below(parts),
     });
     opened.map(|at| (at, name)).map_err(|refused| match refused {
         Refused::Missing => ApiError::new(404, "there is no such file"),
         Refused::Another => ApiError::new(409, "a part of the path is no folder here"),
-        Refused::Taken | Refused::NoName | Refused::Git | Refused::HeldOpen | Refused::NotPossible | Refused::Io(_) => ApiError::new(500, refused.to_string()),
+        Refused::Changed | Refused::Taken | Refused::NoName | Refused::Git | Refused::HeldOpen | Refused::NotPossible | Refused::Io(_) => ApiError::new(500, refused.to_string()),
     })
 }
 
@@ -341,7 +341,7 @@ pub fn put<R: Read>(folder: &Folder, path: &str, was: Was, date: u64, quota_mb: 
     if length > MOST_BYTES || length > quota_mb.saturating_mul(1024 * 1024) {
         return Err(ApiError::new(413, "the file is over the quota of the folder"));
     }
-    mounts::make_private_dir(&folder.path).map_err(|error| ApiError::new(500, error.to_string()))?;
+    mounts::made_for_app(&folder.path).map_err(|error| ApiError::new(500, error.to_string()))?;
     let (at, name) = place(folder, path, Folders::Made)?;
     if !was.holds(&at, name)? {
         return Err(ApiError::new(409, CHANGED));
@@ -443,7 +443,7 @@ pub fn answer_for<R: BufRead>(folder: &Folder, request: &Request, reader: &mut R
     let asked = |key: &str| asked(request, key);
     let gone = |_| ApiError::new(500, "the caller went away");
     if request.path() == "/v1/files" {
-        mounts::make_private_dir(&folder.path).map_err(|error| ApiError::new(500, error.to_string()))?;
+        mounts::made_for_app(&folder.path).map_err(|error| ApiError::new(500, error.to_string()))?;
         let text = list(folder).map_err(|why| ApiError::new(507, why))?;
         return http::write_answer(writer, 200, &[("Content-Type", "text/plain; charset=utf-8".to_string())], text.as_bytes()).map_err(gone);
     }

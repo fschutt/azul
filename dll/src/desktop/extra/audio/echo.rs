@@ -17,6 +17,8 @@ use core::ffi::c_void;
 use azul_core::audio::AudioFrame;
 use azul_css::F32Vec;
 
+use crate::desktop::extra::shared_handle;
+
 /// The echo tail an app should ask for when it does not know better (ms): a laptop's speaker to
 /// its microphone, the room, and the audio buffers of both sides.
 pub const DEFAULT_TAIL_MS: u32 = 300;
@@ -459,8 +461,9 @@ pub struct EchoCanceller {
 impl Clone for EchoCanceller {
     fn clone(&self) -> Self {
         EchoCanceller {
-            ptr: self.ptr,
-            run_destructor: false,
+            // SAFETY: this handle owns `ptr`, or it is null.
+            ptr: unsafe { shared_handle::another::<std::sync::Mutex<EchoStream>>(self.ptr) },
+            run_destructor: !self.ptr.is_null(),
         }
     }
 }
@@ -489,9 +492,9 @@ impl EchoCanceller {
         if sample_rate == 0 || tail_ms == 0 {
             return EchoCanceller::default();
         }
-        let inner = Box::new(std::sync::Mutex::new(EchoStream::new(sample_rate, tail_ms)));
+        let inner = std::sync::Mutex::new(EchoStream::new(sample_rate, tail_ms));
         EchoCanceller {
-            ptr: Box::into_raw(inner) as *mut c_void,
+            ptr: shared_handle::owned(inner),
             run_destructor: true,
         }
     }
@@ -583,9 +586,8 @@ impl EchoCanceller {
     /// Release the canceller. (Drop does this too.)
     pub fn close(&mut self) {
         if self.run_destructor && !self.ptr.is_null() {
-            unsafe {
-                drop(Box::from_raw(self.ptr as *mut std::sync::Mutex<EchoStream>));
-            }
+            // SAFETY: the handle owns `ptr` and forgets it below.
+            drop(unsafe { shared_handle::release::<std::sync::Mutex<EchoStream>>(self.ptr) });
         }
         self.ptr = core::ptr::null_mut();
         self.run_destructor = false;

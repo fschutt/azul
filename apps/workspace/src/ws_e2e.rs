@@ -15,7 +15,7 @@
 use azul::{error::CustomE2eOpResult, json::Json, prelude::*, str::String as AzString, time::SystemTimeDiff};
 use azworkspace_core::{
     cloudflare::InTheWay,
-    admin_model::{self, Goal, Mailbox, Onboarding, Page, StepStatus, Went, Workspace},
+    admin_model::{self, Mailbox, Onboarding, Page, StepStatus, Went, Workspace},
     checks::{Check, Fix, Level},
     dns_records::{self, State},
     domain_connect::Route,
@@ -75,6 +75,8 @@ pub(crate) static SCENES: &[&str] = &[
     "server-history",
     "domains",
     "names-connect",
+    "names-websites",
+    "names-website-only",
     "names-checklist",
     "names-checklist-unknown",
     "names-own-servers",
@@ -138,25 +140,19 @@ pub(crate) static SCENES: &[&str] = &[
     "sheet-password-ended",
     "sheet-password",
     "onboarding-1",
+    "onboarding-1-list",
+    "onboarding-1-unknown",
+    "onboarding-1-name",
+    "onboarding-1-waiting",
     "onboarding-2",
     "onboarding-3",
-    "onboarding-3-answered",
     "onboarding-4",
-    "onboarding-4-answered",
-    "onboarding-4-list",
-    "onboarding-4-unknown",
-    "onboarding-4-name",
-    "onboarding-4-waiting",
     "onboarding-5",
     "onboarding-6",
-    "onboarding-6-answered",
     "onboarding-7",
     "onboarding-8",
     "onboarding-9",
     "onboarding-10",
-    "onboarding-11",
-    "onboarding-12",
-    "onboarding-13",
     "onboarding-welcome-back",
     "empty",
     "empty-domains",
@@ -522,7 +518,7 @@ pub(crate) fn reset(ws: &mut Ws, workspace: Workspace) {
     // no job of a scenario has a thread: nothing runs
     let _none = ws.recount(&[]);
     ws.notice = None;
-    ws.updates_ready = 0;
+    ws.updates_ready = Some(0);
     ws.onboard = Transient::default();
     ws.groups_ui = crate::ws_groups::GroupsUi::default();
     ws.runners_ui = crate::ws_runners::RunnersUi::default();
@@ -763,7 +759,7 @@ fn sync_page(ws: &mut Ws, name: &str) {
         server.key = Some(made_key());
     }
     if name != "mail-sync-none" {
-        ws.workspace.onboarding.storage = admin_model::StorageAnswer { skipped: false, server: "storage.azlin.io".to_string(), drive: "team-drive".to_string() };
+        ws.workspace.onboarding.storage = admin_model::StorageAnswer { server: "storage.azlin.io".to_string(), drive: "team-drive".to_string() };
     }
     if name == "mail-sync-missing" {
         ws.services.door = std::sync::Arc::new(ws_fakes::SampleDoor::with_sync(ws_fakes::SyncSample::Missing));
@@ -779,6 +775,24 @@ fn sync_page(ws: &mut Ws, name: &str) {
         press(ws, Act::Sync(crate::ws_sync::SyncAct::Backlog(anna, azworkspace_core::server_orders::drive::OldMail::Stays)));
         ws.notice = None;
     }
+}
+
+/// The page of a domain that has a website and no mail.
+fn website_domain(ws: &mut Ws) {
+    reset(ws, azworkspace_core::pages_sample::sample_with_pages());
+    let limits = ws.limits.clone();
+    let actor = ws.workspace.people.iter().find(|person| person.role == admin_model::Role::Owner).map(|person| person.id.clone()).unwrap_or_default();
+    let today = ws.today();
+    let c = azworkspace_core::pages::PagesCtx { actor: &actor, today, limits: &limits };
+    let page = ws.workspace.pages.list.first().map(|page| page.id.clone()).unwrap_or_default();
+    let made = ws.workspace.add_domain("shop.example", &limits).map(drop).and_then(|()| ws.workspace.set_page_address(&c, &page, "www.shop.example"));
+    if let Err(words) = made {
+        ws.notice = Some(words);
+    }
+    discover_all(ws);
+    ws.open_section(Section::Domains);
+    ws.tab = 1;
+    ws.domain_open = Some("shop.example".to_string());
 }
 
 /// The names page of the sample domain, whose lines are all found, with the card of the
@@ -837,7 +851,7 @@ fn cloudflare_page(ws: &mut Ws) {
     ws.domain_open = Some(CASE_CONNECT.to_string());
 }
 
-/// Page 4 with nothing typed and nothing looked up.
+/// Page 1 with nothing typed and nothing looked up.
 fn address_page_empty(ws: &mut Ws) {
     onboarding_at(ws, Page::WebAddress);
     ws.onboard = Transient::default();
@@ -1023,19 +1037,16 @@ fn trouble(ws: &mut Ws) {
     if let Some(mail) = ws.workspace.people.last_mut().and_then(|person| person.mail.as_mut()) {
         mail.mailbox = Mailbox::No;
     }
-    ws.updates_ready = 1;
+    ws.updates_ready = Some(1);
 }
 
 /// The first setup on `page`, with what the pages before it would have kept.
 #[allow(clippy::too_many_lines)] // one match: a page, its state
 fn onboarding_at(ws: &mut Ws, page: Page) {
-    let mut start = Workspace { onboarding: Onboarding { page, furthest: page, goal: Some(Goal::Mail), ..Onboarding::default() }, ..Workspace::default() };
-    if page <= Page::Goal {
-        start.onboarding.goal = None;
-    }
+    let start = Workspace { onboarding: Onboarding { page, furthest: page, finished: page == Page::Done, ..Onboarding::default() }, ..Workspace::default() };
     reset(ws, start);
     ws.onboarding_open = true;
-    ws.drafts.domain = if page > Page::Storage { "example.org".to_string() } else { String::new() };
+    ws.drafts.domain = "example.org".to_string();
     ws.drafts.server_port = "22".to_string();
     ws.drafts.server_user = "azlin".to_string();
     if page >= Page::Server {
@@ -1096,8 +1107,6 @@ fn onboarding_at(ws: &mut Ws, page: Page) {
         if page == Page::Fingerprint {
             ws.sheet = Sheet::HostKey { host: "203.0.113.7".to_string(), port: 22, key: host_key(), changed: false };
         }
-    } else if page >= Page::WebAddress {
-        ws.workspace.onboarding.domain = String::new();
     }
     if page == Page::WebAddress {
         // "Look up" pressed for example.org: sold by Namecheap, its DNS at Cloudflare
@@ -1160,6 +1169,14 @@ pub(crate) fn scene(ws: &mut Ws, name: &str) -> Result<(), String> {
             ws.tab = 1;
             ws.domain_open = Some(CASE_CONNECT.to_string());
         }
+        "names-websites" => {
+            reset(ws, azworkspace_core::pages_sample::sample_with_pages());
+            discover_all(ws);
+            ws.open_section(Section::Domains);
+            ws.tab = 1;
+            ws.domain_open = Some(CASE_CONNECT.to_string());
+        }
+        "names-website-only" => website_domain(ws),
         "names-checklist" => {
             reset(ws, admin_model::sample());
             add_case(ws, CASE_NO_TEMPLATE, 3);
@@ -1350,34 +1367,23 @@ pub(crate) fn scene(ws: &mut Ws, name: &str) -> Result<(), String> {
             let found = azworkspace_core::test_mail::TestMail { address: "ben@example.org".to_string(), tried: azworkspace_core::test_mail::Tried::Arrived { seconds: 2 } };
             ws.mail_test = Some(crate::ws::MailTest { address: "ben@example.org".to_string(), check: Some(azworkspace_core::test_mail::check_of(&found)) });
         }
-        "onboarding-4-list" => address_page_empty(ws),
-        "onboarding-4-unknown" => {
+        "onboarding-1-list" => address_page_empty(ws),
+        "onboarding-1-unknown" => {
             address_page_empty(ws);
             ws.drafts.domain = CASE_UNKNOWN.to_string();
             press(ws, Act::QuickAddress);
         }
-        "onboarding-4-name" => {
+        "onboarding-1-name" => {
             address_page_empty(ws);
             press(ws, Act::NoDomain);
             check_names(ws, &["my-mail.com", "my-mail.dev", "my-mail.de", "my-mail.org"]);
         }
-        "onboarding-4-waiting" => {
+        "onboarding-1-waiting" => {
             address_page_empty(ws);
             press(ws, Act::NoDomain);
             check_names(ws, &["my-mail.org"]);
             press(ws, Act::Bought("my-mail.org".to_string()));
             press(ws, Act::WaitLook);
-        }
-        "onboarding-3-answered" | "onboarding-4-answered" | "onboarding-6-answered" => {
-            // the question at the foot of the page, answered: the right answer, and on the key
-            // page the other one (it gets a kind line too)
-            let page = match name {
-                "onboarding-3-answered" => Page::Storage,
-                "onboarding-4-answered" => Page::WebAddress,
-                _ => Page::Key,
-            };
-            onboarding_at(ws, page);
-            press(ws, Act::PickAnswer(usize::from(page == Page::Key)));
         }
         "onboarding-welcome-back" => {
             onboarding_at(ws, Page::Fingerprint);
@@ -1431,11 +1437,11 @@ pub(crate) fn manager_scene(m: &mut Manager, name: &str) {
             m.apps = crate::model::sample_installed(azul_appkit::update::unix_now());
             m.sample_apps = true;
             m.notice.clear();
-            m.ws.updates_ready = crate::apps::updatable_count(m);
+            m.ws.updates_ready = crate::apps::updates_ready(m);
         }
         "install-card" | "install-open" => {
             m.apps.clear();
-            m.ws.updates_ready = 0;
+            m.ws.updates_ready = Some(0);
             // a computer that can fetch: a build without an update key offers no install, and only one with test hooks believes
             // `allow_unsigned`. The key is nobody's (the hash of three letters), so nothing can be installed with it.
             m.keys = &["1:3:cb00753f45a35e8bb5a03d699ac65007272c32ab0eded1631a8b605a43ff5bed8086072ba1e7cc2358baeca134c825a7"];
@@ -1501,11 +1507,6 @@ pub(crate) fn state_json(ws: &Ws) -> String {
         "picked": match ws.onboard.picker.pick {
             Some(crate::ws_picker::Pick::Provider(id)) => id,
             Some(crate::ws_picker::Pick::Advanced) => "advanced",
-            None => "none",
-        },
-        "answer": match ws.onboard.picked {
-            Some(0) => "right",
-            Some(_) => "other",
             None => "none",
         },
         "names_checked": ws.onboard.picker.names.len(),
@@ -1582,7 +1583,7 @@ static OPS: [Op; 4] = [
     Op {
         name: STATE,
         summary: "what the window holds: section, tab, view, sheet, the first setup, the domains and their routes",
-        description: "Answers one JSON object: phone, section, tab, view, sheet, onboarding_open, page, stopped, finished, servers, domains (name, route, connect_offered, advanced, provider), people, to_look_at, running, notice, picker_mode, picked, answer, names_checked, versions_looked, newest_known, sample_dns, monitor (dashboard, range, panels, series, firing, incidents, history, silences, pane, rules, gaps, editor, export, import, kept, busy). A scenario reads one with assert_response and a path such as result.section.",
+        description: "Answers one JSON object: phone, section, tab, view, sheet, onboarding_open, page, stopped, finished, servers, domains (name, route, connect_offered, advanced, provider), people, to_look_at, running, notice, picker_mode, picked, names_checked, versions_looked, newest_known, sample_dns, monitor (dashboard, range, panels, series, firing, incidents, history, silences, pane, rules, gaps, editor, export, import, kept, busy). A scenario reads one with assert_response and a path such as result.section.",
         args: "[]",
     },
     Op {

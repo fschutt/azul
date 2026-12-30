@@ -10,7 +10,7 @@ tools = ["lz4"]
 network = true
 
 [run]
-command = "\"{wasmer}\" run \"$AZCI_TOOL_LZ4\" --entrypoint lz4 -- --version"
+command = "\"$AZCI_WASMER\" run \"$AZCI_TOOL_LZ4\" --entrypoint lz4 -- --version"
 timeout = 180
 
 [pass]

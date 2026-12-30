@@ -37,6 +37,17 @@ def double(locks):
     return out
 
 
+def added(before, after):
+    """The packages of a lock that another one does not have, as (name, version, source, checksum)."""
+    def of(lock):
+        found = set()
+        for block in lock.split("[[package]]")[1:]:
+            rows = dict(re.findall(r'^(name|version|source|checksum) = "([^"]+)"', block, re.M))
+            found.add((rows.get("name"), rows.get("version"), rows.get("source"), rows.get("checksum")))
+        return found
+    return sorted(of(after) - of(before), key=str)
+
+
 def vendor(root, locks, out, locked):
     sync = [word for lock in locks if lock != "Cargo.lock" for word in ("--sync", str(pathlib.Path(lock).with_name("Cargo.toml")))]
     command = ["cargo", "vendor", *(["--locked"] if locked else []), "--versioned-dirs", *sync, str(out)]
@@ -71,6 +82,11 @@ def main():
                         (tree / file).write_text(text)
                 part = out if number == 0 else pathlib.Path(scratch) / rev
                 vendor(tree, locks, part, False)
+                # cargo has to take the other commit out of the lock here, so it runs without --locked. It may take away and never add.
+                for lock in locks:
+                    strange = added((root / lock).read_text(), (tree / lock).read_text())
+                    if strange:
+                        sys.exit(f"vendor.py: in the round of {rev[:12]} cargo took packages that {lock} does not name: {strange}")
                 for name, version, at, commit in sorted({p for lock in locks for p in packages((root / lock).read_text())}):
                     if at == url and commit == rev and not (part / f"{name}-{version}").is_dir():
                         sys.exit(f"vendor.py: {name} {version} of {rev[:12]} is not in its round")

@@ -6,7 +6,7 @@
 set -uo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT="$PWD"
-T="${GH_TEST_DIR:-${TMPDIR:-/tmp}/gh-shim-test.$$}"
+T="${GH_TEST_DIR:-$(mktemp -d)}" || exit 2
 mkdir -p "$T/bin" "$T/dist" "$T/up" "$T/dl" "$T/stale"
 PORT="${GH_TEST_PORT:-$((20000 + RANDOM % 20000))}"
 # fetch: the token of this test, no server knows it

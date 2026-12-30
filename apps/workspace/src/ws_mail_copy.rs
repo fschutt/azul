@@ -30,11 +30,11 @@ use azworkspace_core::{
 
 use crate::{
     ws::{Field, Services, Ws},
-    ws_actions::{work, Effect, PathKind},
+    ws_actions::{work, Effect},
     ws_drive::{act, mail_server_id, pinned_list, refused, DriveAct, DriveField, Job},
     ws_group_sheets::said,
     ws_jobs::{Next, WsJob, WsResult},
-    ws_look::{button, controls, field, muted, path_field, plain, primary, secret_field},
+    ws_look::{button, controls, field, muted, plain, primary, secret_field},
     ws_orders::Way,
 };
 
@@ -152,8 +152,7 @@ pub(crate) fn ask(ws: &mut Ws, out: &mut Vec<Effect>) {
 /// "Copy command".
 pub(crate) fn copy(ws: &mut Ws, out: &mut Vec<Effect>) {
     if let Some(command) = sender_of(ws).map(command) {
-        out.push(Effect::Copy(command));
-        ws.notice = Some(Words::new("azworkspace-drive-command-copied"));
+        out.push(Effect::CopySays(command, Words::new("azworkspace-drive-command-copied")));
     }
 }
 
@@ -191,7 +190,6 @@ pub(crate) fn form(ws: &Ws, app: &RefAny) -> Vec<Dom> {
     if let Some(short) = ws.workspace.drive.request_short() {
         rows.push(muted(&t_args("azworkspace-drive-line-kept", &[("request", Arg::from(short.as_str()))])).with_id("workspace-drive-line-kept"));
     }
-    rows.push(path_field(app, Field::Drive(DriveField::Folder), &drafts.folder, "azworkspace-drive-folder", "azworkspace-drive-folder-placeholder", "workspace-drive-folder", PathKind::Folder));
     rows.push(field(app, Field::Drive(DriveField::Bucket), &drafts.bucket, "azworkspace-drive-bucket", "azworkspace-drive-bucket-placeholder", "workspace-drive-bucket", "gap: 3px;"));
     rows.push(field(app, Field::Drive(DriveField::Region), &drafts.region, "azworkspace-drive-region", "azworkspace-drive-region-placeholder", "workspace-drive-region", "gap: 3px;"));
     rows.push(controls(vec![

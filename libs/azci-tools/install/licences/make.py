@@ -4,7 +4,8 @@
 PROGRAM is one of
   engine, php                          the rows of parts.tsv with that first word
   crates:MANIFEST:PACKAGE:TARGET:FEATURES   the Rust crates that cargo links into PACKAGE of the workspace MANIFEST for TARGET, without its
-                                       default features
+                                       default features. The crates of the workspace itself have the licence of the program and are not
+                                       named, but for those that bring a licence file of their own (two compilers of Wasmer do)
 
 Every crate must have a text of its own in its folder, or a sister of the same project that has it, or a licence whose text is known ([`assumed`]). One that has neither
 ends this script with an error: then somebody has to look.
@@ -71,13 +72,18 @@ def crates(manifest, package, target, features):
     tree = cargo("tree", "-p", package, "--target", target, "-e", "normal", "--prefix", "none", "--no-dedupe", "-f", "{p}", *chosen)
     wanted = {tuple(line.split()[:2]) for line in tree.split("\n") if line.strip()}
     known = json.loads(cargo("metadata", "--format-version", "1", "--manifest-path", manifest, "--locked", "--filter-platform", target))
+    yield from rows_of(known, wanted)
+
+
+def rows_of(known, wanted):
+    """The rows of the crates in `wanted` ((name, "v" + version)), from the answer of `cargo metadata`."""
     own = set(known["workspace_members"])
     missing = []
     for crate in sorted(known["packages"], key=lambda c: (c["name"], c["version"])):
-        if (crate["name"], "v" + crate["version"]) not in wanted or crate["id"] in own:
+        if (crate["name"], "v" + crate["version"]) not in wanted or crate["id"] in own and not crate["license_file"]:
             continue
         texts = own_texts(crate)
-        licence = crate["license"] or "see the text"
+        licence = crate["license"] or ("BUSL-1.1" if any("Business Source License 1.1" in text for text in texts) else "see the text")
         if not texts and crate["repository"] and crate["license"]:
             sisters = (c for c in known["packages"] if (c["repository"], c["license"]) == (crate["repository"], crate["license"]))
             texts = next(filter(None, map(own_texts, sisters)), [])
@@ -91,7 +97,8 @@ def crates(manifest, package, target, features):
                     continue
                 case _:
                     raise ValueError(what)
-        yield crate["name"], crate["version"], licence, f"https://crates.io/crates/{crate['name']}/{crate['version']}", texts
+        source = crate["repository"] if crate["id"] in own else f"https://crates.io/crates/{crate['name']}/{crate['version']}"
+        yield crate["name"], crate["version"], licence, source, texts
     if missing:
         sys.exit("make.py: no licence text for " + ", ".join(missing))
 

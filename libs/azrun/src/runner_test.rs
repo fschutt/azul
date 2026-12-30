@@ -55,6 +55,35 @@ fn a_new_version_takes_over_and_the_old_one_drains_and_ends() {
     runner.shutdown();
 }
 
+/// The disk counts as nearly full here, whatever it has.
+#[test]
+fn an_app_over_its_quota_ends_when_the_disk_is_nearly_full_and_one_within_it_goes_on() {
+    let rig = rig(Limits { stay_free_bytes: u64::MAX / 4, ..test_limits() });
+    let runner = runner(&rig);
+    let instance = live_version(&runner, &rig, 1, "");
+    runner.keep_the_disk_free();
+    thread::sleep(Duration::from_millis(300));
+    assert_eq!(instance.state(), State::Ready, "its folder db is empty");
+    std::fs::write(rig.ctx.home.join("mounts/blog.test/db/log"), vec![0u8; 3 * 1024 * 1024]).unwrap();
+    wait_until("the end of the app", || matches!(instance.state(), State::Failed(_)));
+    let State::Failed(why) = instance.state() else { panic!("{:?}", instance.state()) };
+    assert!(why.contains("the folder db holds 3 MiB, its quota is 1 MiB"), "{why}");
+    runner.shutdown();
+}
+
+/// With room on the disk the same app is told that its folder is full, and goes on.
+#[test]
+fn an_app_over_its_quota_goes_on_while_the_disk_has_room() {
+    let rig = rig(Limits { stay_free_bytes: 0, ..test_limits() });
+    let runner = runner(&rig);
+    let instance = live_version(&runner, &rig, 1, "");
+    std::fs::write(rig.ctx.home.join("mounts/blog.test/db/log"), vec![0u8; 3 * 1024 * 1024]).unwrap();
+    runner.keep_the_disk_free();
+    thread::sleep(Duration::from_millis(300));
+    assert_eq!(instance.state(), State::Ready);
+    runner.shutdown();
+}
+
 #[test]
 fn a_version_with_overlap_leaves_the_old_one_running() {
     let rig = rig(test_limits());
@@ -334,6 +363,26 @@ fn a_switch_that_is_asked_for_twice_happens_once_and_leaves_the_version_up() {
     runner.shutdown();
 }
 
+/// RED when a site goes to another network between the jobs of a switch and the switch: the tables would be those of the new version, and the old one would be live.
+#[test]
+fn a_site_does_not_leave_its_network_in_the_middle_of_a_switch() {
+    let rig = rig(test_limits());
+    let runner = runner(&rig);
+    live_version(&runner, &rig, 1, "");
+    let dir = rig.scratch.path().join("jobs");
+    std::fs::create_dir_all(&dir).unwrap();
+    runner.add(plan_with_a_long_job(&rig, Mode::Live, &dir)).unwrap();
+    wait_until("the job to run", || dir.join("hold.started").exists());
+    assert_eq!(runner.leaves("blog.test", Duration::from_secs(20)), Left::RunsThrough("the switch to v2".to_string()));
+    wait_until("the version to be live", || site_of(&runner)["live"] == 2);
+    assert!(dir.join("hold.ended").exists());
+    wait_until("the site to leave", || runner.leaves("blog.test", Duration::from_secs(20)) == Left::Ended);
+    assert_eq!(runner.add(plan_with_a_long_job(&rig, Mode::Live, &dir)).unwrap_err().status, 409);
+    runner.stays("blog.test");
+    live_version(&runner, &rig, 3, "");
+    runner.shutdown();
+}
+
 /// The same for a preview that goes live, announced by a proxy that looks again and again.
 #[test]
 fn a_preview_that_goes_live_stays_up_however_often_the_proxy_asks() {
@@ -485,4 +534,104 @@ fn a_folder_that_is_no_version_is_refused_with_a_sentence() {
     assert_eq!(error.status, 400, "{error:?}");
     assert!(error.text.contains("sdt.toml"), "{error:?}");
     runner.shutdown();
+}
+
+/// The uploads of a site are some gigabytes, and a preview gets a copy of them. The pages of all sites waited for the copy, and so did the question
+/// of systemd whether the runner works.
+#[test]
+fn while_the_folders_of_a_preview_are_copied_everybody_else_is_served_and_the_preview_is_starting() {
+    let rig = rig(test_limits());
+    let runner = runner(&rig);
+    let live = live_version(&runner, &rig, 1, "");
+    locked(&runner.sites).get_mut("blog.test").unwrap().copying.insert(2, "/versions/2".into());
+    let copying = Copying { runner: &runner, site: "blog.test", version: 2 };
+    let view = runner.state(None).unwrap()["sites"]["blog.test"]["versions"].clone();
+    assert_eq!((view[0]["state"].as_str(), view[1]["version"].as_u64(), view[1]["state"].as_str()), (Some("ready"), Some(2), Some("starting")));
+    assert_eq!(Arc::as_ptr(&runner.lookup("blog.test", None).unwrap()), Arc::as_ptr(&live));
+    let visitor = runner.lookup("blog.test", Some(2)).map(|_| ()).unwrap_err();
+    assert_eq!((visitor.status, visitor.app), (503, Stands::Starting), "a visitor of the preview waits, as at any start");
+    thread::scope(|scope| {
+        let stop = scope.spawn(|| runner.stop_version("blog.test", 2));
+        thread::sleep(Duration::from_millis(200));
+        assert!(!stop.is_finished(), "a call about the preview waits for it");
+        drop(copying.over());
+        assert_eq!(stop.join().unwrap().unwrap_err().status, 404);
+    });
+    // A copy that does not come to its end leaves nothing behind.
+    std::fs::write(live.mounts().iter().find(|path| path.persist.is_some()).unwrap().host.join("large"), vec![0u8; 2 << 20]).unwrap();
+    let error = runner.add(plan_full(&rig, 2, Mode::Preview, "memory_mb = 64", "", "")).unwrap_err();
+    assert!(error.status == 500 && error.text.contains("stops here"), "{error:?}");
+    assert!(locked(&runner.sites)["blog.test"].copying.is_empty());
+    assert!(!rig.ctx.home.join("previews/blog.test/v2").exists(), "what was copied until then takes room on a disk that may be full");
+    runner.shutdown();
+}
+
+/// The files of a site go to another network while the folders of its preview are copied, which takes minutes. The preview would work here on a site
+/// that is somewhere else.
+#[test]
+fn a_preview_does_not_start_in_a_network_that_its_site_left_while_it_was_copied() {
+    let rig = rig(test_limits());
+    let runner = runner(&rig);
+    let live = live_version(&runner, &rig, 1, "");
+    let folder = live.mounts().iter().find(|path| path.persist.is_some()).unwrap().host.clone();
+    for number in 0..300 {
+        std::fs::write(folder.join(format!("{number}.txt")), b"x").unwrap();
+    }
+    let preview = plan_full(&rig, 2, Mode::Preview, "memory_mb = 64", "", "");
+    let error = thread::scope(|scope| {
+        let start = scope.spawn(|| runner.add(preview));
+        loop {
+            let sites = locked(&runner.sites);
+            if sites["blog.test"].copying.contains_key(&2) {
+                // While this lock is held the copy is not over for the runner.
+                locked(&runner.leaving).insert("blog.test".to_string());
+                break;
+            }
+            drop(sites);
+            assert!(!start.is_finished(), "the copy was over before anybody saw it");
+            thread::yield_now();
+        }
+        start.join().unwrap().unwrap_err()
+    });
+    assert_eq!(error.status, 409, "{error:?}");
+    assert!(!rig.ctx.home.join("previews/blog.test/v2").exists(), "nothing of the copy stays");
+    assert!(!locked(&runner.sites)["blog.test"].versions.contains_key(&2));
+    runner.shutdown();
+}
+
+#[test]
+fn no_files_come_to_a_site_while_a_preview_is_copied_from_its_folders() {
+    let rig = rig(test_limits());
+    let runner = runner(&rig);
+    let live = live_version(&runner, &rig, 1, "");
+    runner.stop_version("blog.test", 1).unwrap();
+    assert!(live.wait_ended(Duration::from_secs(20)));
+    locked(&runner.sites).get_mut("blog.test").unwrap().copying.insert(2, "/versions/2".into());
+    assert!(!runner.keeps_out("blog.test") && locked(&runner.leaving).is_empty());
+    locked(&runner.sites).get_mut("blog.test").unwrap().copying.clear();
+    assert!(runner.keeps_out("blog.test"));
+    runner.shutdown();
+}
+
+#[test]
+fn a_version_that_gets_no_place_is_refused_before_anything_is_copied_for_it() {
+    let rig = rig(Limits { instances: 1, ..test_limits() });
+    let runner = runner(&rig);
+    let live = live_version(&runner, &rig, 1, "");
+    let error = runner.add(plan_full(&rig, 2, Mode::Preview, "memory_mb = 64", "", "")).unwrap_err();
+    assert!(error.status == 429 && error.text.contains("runs 1 versions"), "{error:?}");
+    assert!(!rig.ctx.home.join("previews").exists());
+    assert!(live.is_running());
+    runner.shutdown();
+}
+
+#[test]
+fn a_place_counts_from_the_moment_it_is_taken_until_it_is_given_back() {
+    let census = crate::instance::Census::default();
+    let first = census.place(1, |taken| taken).unwrap();
+    assert_eq!(census.place(1, |taken| taken).map(drop), Err(1), "a version that is about to start counts");
+    drop(first);
+    let second = census.place(1, |taken| taken).unwrap();
+    assert_eq!(second.start(|| Err("it does not start")).err(), Some("it does not start"));
+    assert!(census.place(1, |taken| taken).is_ok());
 }

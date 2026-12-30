@@ -8,8 +8,9 @@ use crate::{
     ws_host::{carry, facts, next_of, Pre},
     ws_jobs::{Next, WsJob},
     ws_changes::ChangesAct,
-    ws_nav::View,
+    ws_nav::{Section, View},
     ws_numbers::NumbersAct,
+    ws_pages::PagesAct,
     ws_site_keys::{Done, KeysAct},
     ws_site_keys_ui,
     ws_site::{self, Answer, Out, SiteAct},
@@ -33,7 +34,26 @@ fn carry_out(ws: &mut Ws, asked: Out, out: &mut Vec<Effect>) {
     }
 }
 
+/// Goes to a tab of the website `page`. A page that no server serves (any more) has the first tab only.
+fn open_tab(ws: &mut Ws, page: String, view: View, out: &mut Vec<Effect>) {
+    let site = ws_site::sites(&ws.workspace).into_iter().find(|site| site.page == page);
+    match site.filter(|_| view.is_of_a_website()) {
+        Some(site) => {
+            ws.open_view(Section::Pages, view);
+            reduce(ws, SiteAct::Pick(site.host), out);
+        }
+        None => {
+            ws.open_view(Section::Pages, View::Pages);
+            crate::ws_host_pages::reduce(ws, PagesAct::OpenPage(page), out);
+        }
+    }
+}
+
 pub(crate) fn reduce(ws: &mut Ws, act: SiteAct, out: &mut Vec<Effect>) {
+    let act = match act {
+        SiteAct::Open { page, view } => return open_tab(ws, page, view, out),
+        act => act,
+    };
     if let SiteAct::Keys(KeysAct::Enough(old)) = &act {
         ws.workspace.access.key_is_there(&old.host, &old.name);
         out.push(Effect::Save);

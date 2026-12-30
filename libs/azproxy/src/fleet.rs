@@ -409,15 +409,14 @@ done
     )
 }
 
-/// The script that reads what a record needs: the settings, the public key of the proxy, the key it takes records from, its lists.
-#[must_use]
-pub fn adopt_script(instance: &Instance) -> String {
-    format!(
-        r#"set -u
-{privilege}ROOT={root}
-BIN={binary}
-CONF={config}
-if ! $SUDO test -x "$BIN" || ! $SUDO test -f "$CONF" || ! $SUDO test -d "$ROOT"; then echo 'AZ-ERROR=not-installed' >&2; exit 40; fi
+/// The first lines of a script for the server of `instance`. They give the values their names, and what stands behind them is a constant text that uses the
+/// names: `ROOT` is the folder of the proxy, `BIN` its program, `CONF` its settings file. No value goes into a script at another place.
+fn names_of(instance: &Instance) -> String {
+    format!("set -u\n{}ROOT={}\nBIN={}\nCONF={}\n", instance.privilege(), instance.root_word(), instance.binary(), instance.config_path())
+}
+
+/// Reads what a record needs, behind [`names_of`]. [`read_lists`] comes after it.
+static ADOPT: &str = r#"if ! $SUDO test -x "$BIN" || ! $SUDO test -f "$CONF" || ! $SUDO test -d "$ROOT"; then echo 'AZ-ERROR=not-installed' >&2; exit 40; fi
 # keygen makes a key where there is none, and nothing is made here
 if ! $SUDO test -f "$ROOT/bridge.key" || ! $SUDO test -f "$ROOT/link.key"; then echo 'AZ-ERROR=no-key' >&2; exit 45; fi
 echo "VERSION=$("$BIN" version | head -n 1)"
@@ -425,13 +424,12 @@ for K in bind port https-bind redirect-port; do echo "$K=$($SUDO sed -n "s/^$K /
 $AS "$BIN" keygen --root "$ROOT" | grep -E '^(BRIDGE_PUBLIC|LINK_ID)='
 $AS cat "$ROOT/control/owner.pub" 2>/dev/null | tr '\n' ' ' | sed 's/^/OWNER=/'
 echo
-{read_lists}"#,
-        privilege = instance.privilege(),
-        root = instance.root_word(),
-        binary = instance.binary(),
-        config = instance.config_path(),
-        read_lists = read_lists(),
-    )
+"#;
+
+/// The script that reads what a record needs: the settings, the public key of the proxy, the key it takes records from, its lists.
+#[must_use]
+pub fn adopt_script(instance: &Instance) -> String {
+    [names_of(instance).as_str(), ADOPT, &read_lists()].concat()
 }
 
 /// The networks in the answer of [`adopt_script`] and [`list_script`], each with the text of its file as the server has it.
@@ -449,19 +447,16 @@ fn texts_in(output: &Output) -> Vec<(String, String)> {
     texts
 }
 
+/// The parts of [`list_script`] before and behind the lists.
+static HAS_A_PROXY: &str = r#"if ! $SUDO test -d "$ROOT"; then echo 'AZ-ERROR=not-installed' >&2; exit 40; fi
+"#;
+static ALL_READ: &str = r"printf '\nLIST_READ=yes\n'
+";
+
 /// The script that reads which server lists a server holds.
 #[must_use]
 pub fn list_script(instance: &Instance) -> String {
-    format!(
-        r#"set -u
-{privilege}ROOT={root}
-if ! $SUDO test -d "$ROOT"; then echo 'AZ-ERROR=not-installed' >&2; exit 40; fi
-{read_lists}printf '\nLIST_READ=yes\n'
-"#,
-        privilege = instance.privilege(),
-        root = instance.root_word(),
-        read_lists = read_lists(),
-    )
+    [names_of(instance).as_str(), HAS_A_PROXY, &read_lists(), ALL_READ].concat()
 }
 
 /// What a server says about the network that a command asks it for.
@@ -566,6 +561,12 @@ fn known_in(texts: &[(String, String)], owner: &VerifyKeys) -> Vec<Known> {
     texts.iter().filter_map(read).collect()
 }
 
+/// Makes a new key for the links, behind [`names_of`].
+static NEW_LINK_KEY: &str = r#"set -e
+if ! $SUDO test -x "$BIN" || ! $SUDO test -d "$ROOT"; then echo 'AZ-ERROR=not-installed' >&2; exit 40; fi
+$AS "$BIN" keygen --root "$ROOT" --new-link-key | grep -E '^LINK_ID='
+"#;
+
 /// Makes a new key for the links of the server `name` on it, and keeps its id in the record. A server that was taken out of a network comes back with a new one:
 /// the list names the old id as removed for ever.
 ///
@@ -574,18 +575,7 @@ fn known_in(texts: &[(String, String)], owner: &VerifyKeys) -> Vec<Known> {
 /// A server that this computer does not know (2) or that does not answer, one where no azproxy is, the disk (74).
 pub fn renew_link_key(ssh: &dyn SshTransport, home: &Home, name: &str) -> Result<LinkId, Failure> {
     let record = home.record(name)?;
-    let instance = record.server()?;
-    let script = format!(
-        r#"set -eu
-{privilege}ROOT={root}
-BIN={binary}
-if ! $SUDO test -x "$BIN" || ! $SUDO test -d "$ROOT"; then echo 'AZ-ERROR=not-installed' >&2; exit 40; fi
-$AS "$BIN" keygen --root "$ROOT" --new-link-key | grep -E '^LINK_ID='
-"#,
-        privilege = instance.privilege(),
-        root = instance.root_word(),
-        binary = instance.binary(),
-    );
+    let script = [names_of(&record.server()?).as_str(), NEW_LINK_KEY].concat();
     let output = sign_in(ssh, home, &record)?.run_ok(&script, SCRIPT_SECONDS, "making a new key for the links")?;
     let link = pick_key(&output, "LINK_ID").and_then(|text| LinkId::parse(&text)).ok_or_else(|| Failure::new(exit::FAILED, "no-key", "the server did not say the id of its new key"))?;
     home.save_record(&ProxyRecord { link, ..record })?;

@@ -17,8 +17,14 @@ fn sites(dir: &TempDir, json: &str, files: &[(&str, &str)]) -> Sites {
     sites
 }
 
+/// A preview with `--lan`.
 fn preview() -> Preview {
     Preview::new("192.168.1.20".parse().unwrap(), 5)
+}
+
+/// A preview for this computer.
+fn alone() -> Preview {
+    Preview::new("127.0.0.1".parse().unwrap(), 5)
 }
 
 fn head(line: &str, headers: &str) -> Vec<u8> {
@@ -48,7 +54,7 @@ fn only_a_request_for_this_computer_is_answered() {
 #[test]
 fn the_tab_hears_of_a_new_version_and_of_a_folder_that_cannot_be_packed() {
     let dir = TempDir::new("azproxy-preview");
-    let (sites, preview) = (sites(&dir, PLAIN, &[("index.html", "x")]), preview());
+    let (sites, preview) = (sites(&dir, PLAIN, &[("index.html", "x")]), alone());
     let news = || serde_json::from_str::<serde_json::Value>(&text(&preview.first(&head("GET /_azl/preview", "Host: localhost\r\n"), &sites, NOW).unwrap())).unwrap();
     assert_eq!(news(), json!({ "turn": 5, "trouble": null }));
     preview.failed("azproxy.json: a comma is missing");
@@ -77,12 +83,29 @@ fn what_a_preview_does_not_run_is_said_by_name_and_the_files_are_shown() {
     assert_eq!(named, [Cannot::App("node-quickjs 0.2.5".to_string())]);
 }
 
+#[test]
+fn on_the_network_the_tab_hears_of_the_trouble_and_no_path_of_this_computer() {
+    let dir = TempDir::new("azproxy-preview");
+    let sites = sites(&dir, PLAIN, &[("index.html", "x")]);
+    let shown = |preview: &Preview| {
+        preview.failed("/home/anna/shop/azproxy.json cannot be read");
+        text(&preview.first(&head("GET /_azl/preview", "Host: localhost\r\n"), &sites, NOW).unwrap())
+    };
+    assert!(shown(&alone()).contains("/home/anna/shop/azproxy.json cannot be read"));
+    let far = shown(&preview());
+    assert!(!far.contains("anna") && far.contains(TROUBLE_ON_THE_NETWORK), "{far}");
+}
+
 /// What a tab gets for `path` of a site with one page and one file.
 fn dressed(headers: &str, path: &str) -> Response {
+    dressed_by(&preview(), PLAIN, headers, path)
+}
+
+fn dressed_by(preview: &Preview, json: &str, headers: &str, path: &str) -> Response {
     let dir = TempDir::new("azproxy-preview");
-    let site = Arc::new(load(dir.path(), PLAIN, 1, &[("index.html", b"<h1>one</h1>".to_vec()), ("a.css", b"a{}".to_vec())]));
+    let site = Arc::new(load(dir.path(), json, 1, &[("index.html", b"<h1>one</h1>".to_vec()), ("a.css", b"a{}".to_vec())]));
     let asked = http::parse(&head(&format!("GET {path}"), &format!("Host: localhost\r\n{headers}"))).unwrap();
-    preview().dressed(&asked, NOW, |asked| (http::respond(Some(&site), asked, NOW), Some(Arc::clone(&site)))).0
+    preview.dressed(&asked, NOW, |asked| (http::respond(Some(&site), asked, NOW), Some(Arc::clone(&site)))).0
 }
 
 #[test]
@@ -103,6 +126,16 @@ fn a_file_stays_as_it_is_and_is_asked_for_each_time() {
     assert!(file.header("ETag").is_some());
     let page = dressed("Accept: */*\r\n", "/");
     assert_eq!(page.header("Content-Length"), Some("12"), "a program that reads the page gets no script");
+}
+
+#[test]
+fn a_file_that_a_tab_opens_by_itself_is_not_kept_either() {
+    let json = PLAIN.replace(" } }", " },\n  \"headers\": [{ \"match\": \"/*\", \"set\": { \"Cache-Control\": \"public, max-age=31536000\" } }] }");
+    for accept in ["text/html,image/*", "text/css"] {
+        let file = dressed_by(&preview(), &json, &format!("Accept: {accept}\r\n"), "/a.css");
+        assert_eq!((file.status, file.header("Cache-Control")), (200, Some("no-cache")), "{accept}");
+        assert!(!file.extra.iter().any(|(name, _)| name.eq_ignore_ascii_case("Cache-Control")), "{accept}");
+    }
 }
 
 /// `{SCRIPT}` as the browser reads it out of the page: up to the first `</script`.
@@ -130,4 +163,18 @@ fn a_strict_policy_lets_the_reload_through_and_everything_else_stays_as_on_a_ser
     assert_eq!(preview.policies_to_say(), Vec::<String>::new(), "it is said once");
     // What is no page has the header of the site.
     assert_eq!(answer("*/*").header("Content-Security-Policy"), Some("default-src 'none'; script-src 'self'"));
+}
+
+#[test]
+fn a_page_with_a_policy_of_its_own_stays_as_it_is_and_the_terminal_says_so() {
+    let dir = TempDir::new("azproxy-preview");
+    let page = "<meta http-equiv=\"Content-Security-Policy\" content=\"script-src 'self'\"><h1>one</h1>";
+    let site = Arc::new(load(dir.path(), PLAIN, 1, &[("index.html", page.as_bytes().to_vec())]));
+    let preview = preview();
+    let asked = http::parse(&head("GET /", "Host: localhost\r\nAccept: text/html")).unwrap();
+    let answer = || preview.dressed(&asked, NOW, |asked| (http::respond(Some(&site), asked, NOW), Some(Arc::clone(&site)))).0;
+    assert!(text(&answer()).starts_with(page));
+    let _again = answer();
+    let said = preview.policies_to_say();
+    assert!(said.len() == 1 && said[0].contains("<meta> tag"), "said once: {said:?}");
 }

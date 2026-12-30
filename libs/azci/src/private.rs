@@ -74,6 +74,47 @@ pub fn make_folder(folder: &Path) -> io::Result<()> {
     }
 }
 
+/// A new folder in the folder for temporary files, for this user alone. It goes with this value.
+///
+/// On Linux all users of a computer share the folder above it. So its name has random letters, and a name that is taken is an error: whoever made a
+/// folder there first could have put links into it.
+pub struct NewFolder(PathBuf);
+
+impl NewFolder {
+    /// `azci-update-` gives `/tmp/azci-update-k3Vx...`.
+    pub fn in_temp(front: &str) -> Result<NewFolder, String> {
+        let path = std::env::temp_dir().join(crate::door_secrets::word(front)?);
+        make_new_folder(&path).map_err(|e| crate::fsio::io_error(&path, &e))?;
+        Ok(NewFolder(path))
+    }
+
+    pub fn path(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl Drop for NewFolder {
+    fn drop(&mut self) {
+        // drop: small files in the folder for temporary files, which the system empties
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+/// Makes one folder with mode 0700. A name that is taken is an error.
+fn make_new_folder(folder: &Path) -> io::Result<()> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        fs::DirBuilder::new().mode(0o700).create(folder)
+    }
+    #[cfg(not(unix))]
+    {
+        fs::create_dir(folder)?;
+        restrict_to_user(folder);
+        Ok(())
+    }
+}
+
 /// The folder at the top of the part of `folder` that is missing, `None` when `folder` is there.
 #[cfg(any(not(unix), test))]
 fn topmost_missing(folder: &Path) -> Option<PathBuf> {
@@ -95,12 +136,9 @@ fn restrict_to_user(folder: &Path) {
         Ok(domain) if !domain.is_empty() => format!("{domain}\\{name}"),
         _ => name,
     };
-    let _ = std::process::Command::new("icacls")
-        .args(icacls_arguments(folder, &user))
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .status();
+    let words = icacls_arguments(folder, &user);
+    // drop: the folder then keeps the access of the one that it lies in, which is that of the user
+    let _ = crate::question::answer(azlin_run_program::Program::of_the_system("icacls"), &words.iter().map(String::as_str).collect::<Vec<_>>());
 }
 
 /// The variable that keeps the umask of the user for the programs that azci starts for the user.
@@ -126,10 +164,19 @@ pub fn user_umask(variable: Option<&str>, closed: u32) -> u32 {
     variable.and_then(|text| u32::from_str_radix(text.trim(), 8).ok()).filter(|mask| *mask <= 0o777).unwrap_or(closed)
 }
 
+fn noted_umask() -> Option<String> {
+    std::env::var(UMASK_VARIABLE).ok()
+}
+
+/// The umask that the user has himself, as `main` noted it at the start; `closed` when nobody noted one.
+pub fn umask_of_the_user(closed: u32) -> u32 {
+    user_umask(noted_umask().as_deref(), closed)
+}
+
 /// A program that runs the work of the user (a step, a hook, the compiler of a build) gets the umask of the user back, so that its
 /// files are the ones the user expects.
 pub fn like_the_user(command: &mut std::process::Command) {
-    like_the_user_from(command, std::env::var(UMASK_VARIABLE).ok().as_deref());
+    like_the_user_from(command, noted_umask().as_deref());
 }
 
 /// [`like_the_user`] with the text of the umask given (octal digits).

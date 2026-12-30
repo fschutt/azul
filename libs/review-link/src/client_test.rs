@@ -19,6 +19,7 @@ use crate::store::MemoryStore;
 const MAC_ID: &str = "ab12ab12ab12ab12ab12ab12ab12ab12";
 const PHONE_ID: &str = "cd34cd34cd34cd34cd34cd34cd34cd34";
 const MAC_TICKET: &str = "mac-ticket-1";
+const OTHER_TICKET: &str = "another-macs-ticket";
 
 // ---- a link played by hand
 
@@ -43,6 +44,12 @@ impl ScriptLink {
 
     fn say(&self, event: LinkEvent) {
         self.lock().inbox.push(event);
+    }
+
+    /// The dial that was made last fails.
+    fn dial_fails(&self, text: &str) {
+        let ticket = self.connects().pop().expect("a dial");
+        self.say(LinkEvent::DialFailed { ticket, text: text.to_string() });
     }
 
     fn frame(&self, peer: PeerHandle, frame: &Frame) {
@@ -78,6 +85,11 @@ impl Link for ScriptLink {
 
     fn ticket(&self) -> String {
         String::new()
+    }
+
+    /// Every ticket of these tests is one of the Mac, but for the one of the other Mac.
+    fn id_in_ticket(&self, ticket: &str) -> String {
+        if ticket == OTHER_TICKET { "ee".repeat(16) } else { MAC_ID.to_string() }
     }
 
     fn connect(&mut self, _now: Millis, ticket: &str) -> Result<(), String> {
@@ -682,6 +694,55 @@ fn a_connection_to_another_key_than_the_pairing_made_is_not_served() {
     assert!(rig.phone.diagnostics().iter().any(|d| d.contains("another endpoint")), "{:?}", rig.phone.diagnostics());
 }
 
+/// The kept Mac is off and was dialed when the person scans the code of a new one. The old dial fails while the new Mac is dialed: that is no
+/// answer of the new Mac.
+#[test]
+fn the_late_failure_of_an_old_dial_does_not_end_the_dial_of_a_new_mac() {
+    let mut rig = Rig::saved();
+    rig.poll();
+    let other = PairingOffer { ticket: OTHER_TICKET.into(), secret: [4; PAIRING_SECRET_BYTES] };
+    rig.phone.begin_pairing(rig.now, &other.to_text()).expect("an offer");
+    rig.poll();
+    rig.link.say(LinkEvent::DialFailed { ticket: MAC_TICKET.into(), text: "no answer".into() });
+    rig.poll();
+    assert_eq!(rig.session(), Session::Searching { attempt: 1 });
+    rig.connect_as(1, &"ee".repeat(16));
+    assert_eq!(rig.link.disconnected(), Vec::<PeerHandle>::new());
+    assert_eq!(count(&rig.link.sent(), "hello"), 1, "the new Mac is greeted");
+}
+
+/// The kept Mac wakes up in that moment, and its connection comes first: it is not the Mac whose code was scanned.
+#[test]
+fn the_late_connection_of_an_old_dial_is_not_taken_for_the_new_mac() {
+    let mut rig = Rig::saved();
+    rig.poll();
+    let other = PairingOffer { ticket: OTHER_TICKET.into(), secret: [4; PAIRING_SECRET_BYTES] };
+    rig.phone.begin_pairing(rig.now, &other.to_text()).expect("an offer");
+    rig.connect_as(1, MAC_ID);
+    assert_eq!(rig.link.disconnected(), [1]);
+    assert!(rig.link.sent().is_empty(), "the old Mac is told nothing");
+    rig.connect_as(2, &"ee".repeat(16));
+    assert_eq!(rig.link.disconnected(), [1], "the dial of the new Mac went on");
+    assert_eq!(count(&rig.link.sent(), "hello"), 1);
+}
+
+/// One address, dialed again after ten seconds without an answer: the first dial's failure comes later and is not the second one's.
+#[test]
+fn the_late_failure_of_a_dial_leaves_the_next_dial_of_the_same_address_alone() {
+    let mut rig = Rig::unpaired();
+    rig.phone.begin_pairing(rig.now, &offer().to_text()).expect("an offer");
+    rig.poll();
+    rig.phone.retry(rig.now);
+    rig.poll();
+    assert_eq!(rig.link.connects(), [MAC_TICKET, MAC_TICKET]);
+    rig.link.dial_fails("no answer");
+    rig.poll();
+    assert_eq!(rig.failed(), None, "the first dial was given up by the second try");
+    rig.link.dial_fails("no answer");
+    rig.poll();
+    assert_eq!(rig.failed(), Some(FailureKind::NotFound));
+}
+
 #[test]
 fn a_connection_nobody_asked_for_is_let_go() {
     let mut rig = Rig::unpaired();
@@ -830,7 +891,7 @@ fn a_dial_that_fails_is_tried_again_with_waits_that_double_up_to_eight_seconds_a
         rig.phone.poll(rig.now);
         if rig.link.connects().len() > before {
             dials.push(rig.now);
-            rig.link.say(LinkEvent::Failed { text: "connection refused".into() });
+            rig.link.dial_fails("connection refused");
             rig.phone.poll(rig.now);
         }
         if seen == 0 && rig.failed() == Some(FailureKind::AddressChanged) {
@@ -853,7 +914,7 @@ fn a_dial_that_fails_is_tried_again_with_waits_that_double_up_to_eight_seconds_a
 fn a_dial_that_fails_before_the_link_was_ever_up_is_searching_and_after_it_was_up_is_lost() {
     let mut rig = Rig::saved();
     rig.poll();
-    rig.link.say(LinkEvent::Failed { text: "no answer".into() });
+    rig.link.dial_fails("no answer");
     rig.poll();
     assert_eq!(rig.session(), Session::Searching { attempt: 1 });
     let mut up = Rig::active();
@@ -998,13 +1059,13 @@ fn a_failure_the_system_caused_by_not_allowing_the_local_network_is_a_permission
     let mut pairing = Rig::unpaired();
     pairing.phone.begin_pairing(pairing.now, &offer().to_text()).expect("an offer");
     pairing.poll();
-    pairing.link.say(LinkEvent::Failed { text: format!("{PERMISSION_PREFIX} the local network is off for this app") });
+    pairing.link.dial_fails(&format!("{PERMISSION_PREFIX} the local network is off for this app"));
     pairing.poll();
     assert_eq!(pairing.failed(), Some(FailureKind::NoPermission));
     // a phone that is paired keeps trying, slowly, and shows the same
     let mut saved = Rig::saved();
     saved.poll();
-    saved.link.say(LinkEvent::Failed { text: format!("{PERMISSION_PREFIX} off") });
+    saved.link.dial_fails(&format!("{PERMISSION_PREFIX} off"));
     saved.poll();
     assert_eq!(saved.failed(), Some(FailureKind::NoPermission));
     saved.advance(RECONNECT_SLOW_MS + 50);
@@ -1025,7 +1086,7 @@ fn the_failure_of_a_dial_for_a_pairing_is_not_found_and_retry_dials_the_offer_ag
     let mut rig = Rig::unpaired();
     rig.phone.begin_pairing(rig.now, &offer().to_text()).expect("an offer");
     rig.poll();
-    rig.link.say(LinkEvent::Failed { text: "no answer".into() });
+    rig.link.dial_fails("no answer");
     rig.poll();
     assert_eq!(rig.failed(), Some(FailureKind::NotFound));
     rig.advance(60_000);
@@ -1137,7 +1198,7 @@ fn the_macs_key_is_the_last_thing_the_phone_dials_after_the_addresses_it_saved()
     let mut rig = Rig::with_store(MemoryStore::with(store));
     for _ in 0..4 {
         rig.poll();
-        rig.link.say(LinkEvent::Failed { text: "no answer".into() });
+        rig.link.dial_fails("no answer");
         rig.advance(RECONNECT_MAX_MS + 100);
     }
     assert_eq!(rig.link.connects()[..4], ["first-ticket", "second-ticket", MAC_ID, "first-ticket"], "the key after the addresses, then round again");
@@ -1147,7 +1208,7 @@ fn the_macs_key_is_the_last_thing_the_phone_dials_after_the_addresses_it_saved()
 fn a_mac_that_announces_itself_is_dialed_by_its_key_at_once() {
     let mut rig = Rig::saved();
     rig.poll();
-    rig.link.say(LinkEvent::Failed { text: "no answer".into() });
+    rig.link.dial_fails("no answer");
     rig.poll();
     assert_eq!(rig.link.connects(), [MAC_TICKET]);
     rig.discovery.appear(Nearby::from_announcement(MAC_ID, "", vec![]));
@@ -1739,7 +1800,7 @@ fn a_mac_that_announces_itself_while_a_dial_is_out_or_the_link_is_up_changes_not
 fn a_mac_that_is_not_ours_announcing_itself_does_not_make_the_phone_dial_before_its_time() {
     let mut rig = Rig::saved();
     rig.poll();
-    rig.link.say(LinkEvent::Failed { text: "no answer".into() });
+    rig.link.dial_fails("no answer");
     rig.poll();
     assert_eq!(rig.link.connects(), [MAC_TICKET]);
     // another Mac on the network announces itself: not the phone's, so the wait for the next dial is not cut short
@@ -1774,7 +1835,7 @@ fn an_announcement_that_comes_while_a_young_dial_is_out_does_not_choose_the_next
     rig.discovery.appear(Nearby::from_announcement(MAC_ID, "", vec![]));
     rig.poll();
     assert_eq!(rig.link.connects(), ["first-ticket"], "the dial may be about to answer");
-    rig.link.say(LinkEvent::Failed { text: "no answer".into() });
+    rig.link.dial_fails("no answer");
     rig.advance(RECONNECT_MAX_MS + 100);
     assert_eq!(rig.link.connects(), ["first-ticket", "second-ticket"], "the next address in the saved order, as if nothing had been announced: not the key");
 }

@@ -318,7 +318,7 @@ fn a_job_that_passed_comes_back_with_its_files_and_its_report_and_the_branch_is_
         json_to: Some(json_to.as_path()),
         allow_public: false,
     };
-    assert_eq!(run(&forge, &repo, &offer, &[], &dir.join("runs"), NOW), Ok(0));
+    assert_eq!(run(Worker::locked(), &forge, &repo, &offer, &[], &dir.join("runs"), NOW), Ok(0));
     let branch = "ci-wip/azci-forge-no_std_check-1000000";
     assert_eq!(repo.pushed.borrow().as_slice(), &[("c0ffee".to_string(), branch.to_string())]);
     let requests = forge.requests.borrow();
@@ -349,7 +349,7 @@ fn a_job_that_failed_is_exit_1_with_its_files_and_the_branch_is_gone_too() {
         json_to: None,
         allow_public: false,
     };
-    assert_eq!(run(&forge, &repo, &offer, &[], &dir.join("runs"), NOW), Ok(1));
+    assert_eq!(run(Worker::locked(), &forge, &repo, &offer, &[], &dir.join("runs"), NOW), Ok(1));
     assert!(collect.join("tool-bin/tool").is_file());
     assert_eq!(forge.deleted.borrow().len(), 1);
 }
@@ -361,7 +361,7 @@ fn a_dispatch_that_fails_still_deletes_the_branch_it_pushed() {
     forge.dispatch_error = Some("GitHub answered 422".to_string());
     let repo = FakeRepo::default();
     let offer = Offer { root: dir.clone(), file: "f.yml", job: "j", runner: "ubuntu-22.04".to_string(), forward: &[], assume: &[], collect: None, json_to: None, allow_public: false };
-    assert_eq!(run(&forge, &repo, &offer, &[], &dir.join("runs"), NOW), Err("GitHub answered 422".to_string()));
+    assert_eq!(run(Worker::locked(), &forge, &repo, &offer, &[], &dir.join("runs"), NOW), Err("GitHub answered 422".to_string()));
     assert_eq!(forge.deleted.borrow().as_slice(), &[Target::Ref("ci-wip/azci-forge-j-1000000".to_string())]);
     assert!(forge.fetched.borrow().is_empty());
 }
@@ -372,7 +372,7 @@ fn a_push_that_fails_dispatches_nothing_and_deletes_no_branch_of_its_own() {
     let forge = FakeForge::new(true);
     let repo = FakeRepo { push_error: Some("git push: rejected".to_string()), ..FakeRepo::default() };
     let offer = Offer { root: dir.clone(), file: "f.yml", job: "j", runner: "ubuntu-22.04".to_string(), forward: &[], assume: &[], collect: None, json_to: None, allow_public: false };
-    assert!(run(&forge, &repo, &offer, &[], &dir.join("runs"), NOW).unwrap_err().contains("rejected"));
+    assert!(run(Worker::locked(), &forge, &repo, &offer, &[], &dir.join("runs"), NOW).unwrap_err().contains("rejected"));
     assert!(forge.requests.borrow().is_empty());
     assert!(forge.deleted.borrow().is_empty());
 }
@@ -384,7 +384,7 @@ fn the_branches_an_earlier_run_left_are_deleted_when_they_are_a_day_old_and_ours
     forge.refs = vec!["ci-wip/azci-forge-old-100".to_string(), "ci-wip/azci-forge-new-999999".to_string(), "ci-wip/other-1".to_string()];
     let repo = FakeRepo::default();
     let offer = Offer { root: dir.clone(), file: "f.yml", job: "j", runner: "ubuntu-22.04".to_string(), forward: &[], assume: &[], collect: None, json_to: None, allow_public: false };
-    assert_eq!(run(&forge, &repo, &offer, &[], &dir.join("runs"), NOW), Ok(0));
+    assert_eq!(run(Worker::locked(), &forge, &repo, &offer, &[], &dir.join("runs"), NOW), Ok(0));
     assert_eq!(
         forge.deleted.borrow().as_slice(),
         &[Target::Ref("ci-wip/azci-forge-old-100".to_string()), Target::Ref("ci-wip/azci-forge-j-1000000".to_string())]
@@ -409,12 +409,12 @@ fn the_files_asked_for_that_did_not_come_back_are_an_error_that_names_the_run() 
         json_to: None,
         allow_public: false,
     };
-    let why = run(&forge, &repo, &offer, &[], &dir.join("runs"), NOW).unwrap_err();
+    let why = run(Worker::locked(), &forge, &repo, &offer, &[], &dir.join("runs"), NOW).unwrap_err();
     assert!(why.contains("uploaded no azci-forge-out") && why.contains("runs/77"), "{why}");
     assert_eq!(forge.deleted.borrow().len(), 1, "the branch is deleted all the same");
     // and without files asked for, a job that wrote none is only its exit code
     let offer = Offer { root: dir.clone(), file: "f.yml", job: "j", runner: "ubuntu-22.04".to_string(), forward: &[], assume: &[], collect: None, json_to: None, allow_public: false };
-    assert_eq!(run(&forge, &FakeRepo::default(), &offer, &[], &dir.join("runs2"), NOW), Ok(1));
+    assert_eq!(run(Worker::locked(), &forge, &FakeRepo::default(), &offer, &[], &dir.join("runs2"), NOW), Ok(1));
 }
 
 #[test]
@@ -427,7 +427,7 @@ fn the_files_of_the_assumed_jobs_are_what_the_commit_is_given() {
     let assume = vec![("build".to_string(), assumed.to_path_buf())];
     let offer = Offer { root: dir.to_path_buf(), file: "f.yml", job: "j", runner: "ubuntu-22.04".to_string(), forward: &[], assume: &assume, collect: None, json_to: None, allow_public: false };
     let extras = gather(&assume, MOST_EXTRA_BYTES).unwrap();
-    assert_eq!(run(&forge, &repo, &offer, &extras, &dir.join("runs"), NOW), Ok(0));
+    assert_eq!(run(Worker::locked(), &forge, &repo, &offer, &extras, &dir.join("runs"), NOW), Ok(0));
     let commits = repo.commits.borrow();
     assert_eq!(commits[0].0, vec!["azci-forge/assume/build/one.txt".to_string()]);
     assert_eq!(commits[0].1, "AzCI: job j of f.yml");
@@ -510,12 +510,12 @@ fn an_edited_file_of_the_checkout_goes_to_a_public_repository_only_with_the_flag
     forge.public = Ok(true);
     let repo = FakeRepo { changed: vec!["src/lib.rs".to_string()], ..FakeRepo::default() };
     let mut offer = Offer { root: dir.clone(), file: "f.yml", job: "j", runner: "ubuntu-22.04".to_string(), forward: &[], assume: &[], collect: None, json_to: None, allow_public: false };
-    let why = run(&forge, &repo, &offer, &[], &dir.join("runs"), NOW).unwrap_err();
+    let why = run(Worker::locked(), &forge, &repo, &offer, &[], &dir.join("runs"), NOW).unwrap_err();
     assert!(why.contains("is public") && why.contains("src/lib.rs"), "{why}");
     assert!(repo.commits.borrow().is_empty() && repo.pushed.borrow().is_empty() && forge.requests.borrow().is_empty());
     assert!(forge.deleted.borrow().is_empty());
     offer.allow_public = true;
-    assert_eq!(run(&forge, &repo, &offer, &[], &dir.join("runs"), NOW), Ok(0));
+    assert_eq!(run(Worker::locked(), &forge, &repo, &offer, &[], &dir.join("runs"), NOW), Ok(0));
     assert_eq!(repo.pushed.borrow().len(), 1);
 }
 
@@ -527,11 +527,11 @@ fn the_assumed_files_go_to_a_public_repository_only_with_the_flag_too() {
     let repo = FakeRepo::default();
     let offer = Offer { root: dir.clone(), file: "f.yml", job: "j", runner: "ubuntu-22.04".to_string(), forward: &[], assume: &[], collect: None, json_to: None, allow_public: false };
     let extras = vec![Extra { path: "azci-forge/assume/build/one.txt".to_string(), bytes: b"1".to_vec(), exec: false }];
-    let why = run(&forge, &repo, &offer, &extras, &dir.join("runs"), NOW).unwrap_err();
+    let why = run(Worker::locked(), &forge, &repo, &offer, &extras, &dir.join("runs"), NOW).unwrap_err();
     assert!(why.contains("azci-forge/assume/build/one.txt"), "{why}");
     assert!(repo.pushed.borrow().is_empty());
     // a checkout with its history alone sends zero extra files, so the repository stays unasked
-    assert_eq!(run(&forge, &repo, &offer, &[], &dir.join("runs"), NOW), Ok(0));
+    assert_eq!(run(Worker::locked(), &forge, &repo, &offer, &[], &dir.join("runs"), NOW), Ok(0));
     assert_eq!(forge.asked_public.get(), 1);
 }
 
@@ -628,14 +628,14 @@ fn the_files_that_come_back_are_capped_in_count_and_in_bytes() {
         fs::write(from.join(name), text).unwrap();
     }
     let to = scratch("back-to");
-    assert_eq!(copy_capped(&from, &to.join("all"), Whose::Person, 3, 12), Ok(3));
+    assert_eq!(copy_capped(Worker::locked(), &from, &to.join("all"), Whose::Person, 3, 12), Ok(3));
     assert_eq!(fs::read_to_string(to.join("all/sub/c.txt")).unwrap(), "cccc");
-    let why = copy_capped(&from, &to.join("count"), Whose::Person, 2, 1 << 30).unwrap_err();
+    let why = copy_capped(Worker::locked(), &from, &to.join("count"), Whose::Person, 2, 1 << 30).unwrap_err();
     assert!(why.contains("more than 2 files") && why.contains("sub/c.txt"), "{why}");
-    let why = copy_capped(&from, &to.join("bytes"), Whose::Person, 10, 11).unwrap_err();
+    let why = copy_capped(Worker::locked(), &from, &to.join("bytes"), Whose::Person, 10, 11).unwrap_err();
     assert!(why.contains("more than 10 files or 11 bytes") && why.contains("sub/c.txt"), "{why}");
     // the cap in bytes counts every file: 12 bytes fit a cap of 12
-    assert_eq!(copy_capped(&from, &to.join("exact"), Whose::Person, 10, 12), Ok(3));
+    assert_eq!(copy_capped(Worker::locked(), &from, &to.join("exact"), Whose::Person, 10, 12), Ok(3));
 }
 
 #[cfg(unix)]
@@ -647,7 +647,7 @@ fn the_files_that_come_back_do_not_go_through_a_link_of_the_folder() {
     for link in ["agents", "alone"] {
         std::os::unix::fs::symlink(&*outside, to.join(link)).unwrap();
     }
-    let copied = copy_capped(&from, &to, Whose::Person, 10, 1 << 20);
+    let copied = copy_capped(Worker::locked(), &from, &to, Whose::Person, 10, 1 << 20);
     assert!(!outside.join("new.plist").exists(), "the file went through the link");
     let why = copied.unwrap_err();
     assert!(why.contains("agents") && why.contains("link"), "{why}");
@@ -664,11 +664,11 @@ fn a_git_folder_among_the_files_that_come_back_stays_out() {
         fs::create_dir_all(from.join(name).parent().unwrap()).unwrap();
         fs::write(from.join(name), "of the job").unwrap();
     }
-    let copied = copy_capped(&from, &to, Whose::Person, 10, 1 << 20);
+    let copied = copy_capped(Worker::locked(), &from, &to, Whose::Person, 10, 1 << 20);
     assert_eq!(fs::read_to_string(to.join(".git/config")).unwrap(), "of the person");
     assert!(!to.join("sub/.git").exists());
     assert_eq!(copied, Ok(1), "the files that came");
     assert_eq!(fs::read_to_string(to.join("sub/new.txt")).unwrap(), "of the job");
     // the next job of a run gets the files as they are
-    assert_eq!(copy_capped(&from, &to.join("store"), Whose::Azci, 10, 1 << 20), Ok(3));
+    assert_eq!(copy_capped(Worker::locked(), &from, &to.join("store"), Whose::Azci, 10, 1 << 20), Ok(3));
 }

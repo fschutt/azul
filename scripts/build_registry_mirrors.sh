@@ -23,7 +23,8 @@
 # the matching secret exists — see scripts/publish_upstream.sh. Signing of the
 # apt/rpm/pacman/apk metadata is the same kind of opt-in (AZUL_*_KEY secrets);
 # unsigned, the docs say [trusted=yes] / gpgcheck=0 / SigLevel=Never /
-# --allow-untrusted, which is what they mean.
+# --allow-untrusted, which is what they mean. A key that is there has to sign:
+# when it cannot, the channel fails and nothing goes out without a signature.
 #
 # UPDATE MODEL — every endpoint above is a STABLE, VERSION-INDEPENDENT path. The
 # version only ever appears INSIDE the tree (maven coordinates, the formula's
@@ -77,6 +78,35 @@ md5_of()    { md5sum     "$1" | cut -d' ' -f1; }
 integrity_of() { printf 'sha512-%s' "$(openssl dgst -sha512 -binary "$1" | base64 | tr -d '\n')"; }
 
 first() { ls -1 "$1" 2>/dev/null | head -1; }
+
+# The keys that sign the package lists lie here and never below $SITE: that directory is published as it is.
+KEYS="$(mktemp -d)" || { echo "::error::no directory for the signing keys"; exit 1; }
+chmod 700 "$KEYS"
+trap 'rm -rf "$KEYS"' EXIT
+
+# Takes one private key (base64 of the armored key) into a keyring of its own and sets GPG_HOME and GPG_KEY. Of its own, so
+# that a channel signs with its key and publishes that one alone.
+take_gpg_key() { # $1 channel, $2 the key
+  GPG_HOME="$KEYS/$1"
+  mkdir -m 700 "$GPG_HOME" || return 1
+  if ! printf '%s' "$2" | base64 -d | gpg --homedir "$GPG_HOME" --batch --import >/dev/null 2>&1; then
+    echo "::error::[$1] the signing key cannot be read (base64 of an armored private key)"
+    return 1
+  fi
+  GPG_KEY="$(gpg --homedir "$GPG_HOME" --batch --with-colons --list-secret-keys 2>/dev/null | awk -F: '$1 == "fpr" { print $10; exit }')"
+  [ -n "$GPG_KEY" ] || { echo "::error::[$1] the signing key holds no private key"; return 1; }
+}
+
+# Signs one file and reads the signature back.
+gpg_sign() { # $1 channel, $2 file, $3 its signature, $4.. more options (--armor)
+  local channel="$1" file="$2" signature="$3"; shift 3
+  if gpg --homedir "$GPG_HOME" --batch --yes "$@" --local-user "$GPG_KEY" --detach-sign -o "$signature" "$file" \
+     && gpg --homedir "$GPG_HOME" --batch --verify "$signature" "$file" >/dev/null 2>&1; then
+    return 0
+  fi
+  echo "::error::[$channel] the key is there and $(basename "$file") could not be signed - nothing is published without a signature"
+  return 1
+}
 
 # The paths in a jar, one per line. The checks below search in this text and not in a pipe from unzip: `grep -q` leaves at the
 # first match, unzip then dies while it writes the next of 28000 names, and with pipefail the pipe counts as "no match". A jar
@@ -641,6 +671,13 @@ build_rpm() {
   local r="$SITE/ui/rpm"
   mkdir -p "$r"
   cp "$ART"/artifacts-rpm/*.rpm "$r/" 2>/dev/null || true
+  # The packages first: the list holds their checksums. `gpgcheck=1` asks for a signature in each package and
+  # `repo_gpgcheck=1` for one on the list.
+  if [ -n "${AZUL_RPM_GPG_KEY:-}" ]; then
+    take_gpg_key rpm "$AZUL_RPM_GPG_KEY" || return 1
+    GNUPGHOME="$GPG_HOME" rpmsign --define "_gpg_name $GPG_KEY" --addsign "$r"/*.rpm >/dev/null \
+      || { echo "::error::[rpm] AZUL_RPM_GPG_KEY is there and rpmsign (package rpm) could not sign the packages"; return 1; }
+  fi
   if command -v createrepo_c >/dev/null 2>&1; then
     createrepo_c "$r" >/dev/null 2>&1 && echo "  [rpm] built repodata (createrepo_c)" \
       || { echo "::error::[rpm] createrepo_c failed - 'dnf install azul' has no repodata to read"; return 1; }
@@ -655,17 +692,13 @@ build_rpm() {
   # same shape as the apt key. Unsigned, azul.repo says gpgcheck=0 - which is
   # what it means - and the docs say so too.
   local gpg_lines="gpgcheck=0"
-  if [ -n "${AZUL_RPM_GPG_KEY:-}" ] && command -v gpg >/dev/null 2>&1; then
-    if printf '%s' "$AZUL_RPM_GPG_KEY" | base64 -d | gpg --batch --import >/dev/null 2>&1 \
-       && gpg --batch --yes --armor --detach-sign -o "$r/repodata/repomd.xml.asc" "$r/repodata/repomd.xml" \
-       && gpg --batch --armor --export > "$r/azul.gpg.key"; then
-      gpg_lines="gpgcheck=1
+  if [ -n "${AZUL_RPM_GPG_KEY:-}" ]; then
+    gpg_sign rpm "$r/repodata/repomd.xml" "$r/repodata/repomd.xml.asc" --armor || return 1
+    gpg --homedir "$GPG_HOME" --batch --armor --export "$GPG_KEY" > "$r/azul.gpg.key" || return 1
+    gpg_lines="gpgcheck=1
 repo_gpgcheck=1
 gpgkey=$BASE/ui/rpm/azul.gpg.key"
-      echo "  [rpm] repodata signed (repomd.xml.asc + azul.gpg.key)"
-    else
-      echo "::warning::[rpm] AZUL_RPM_GPG_KEY present but signing failed - publishing unsigned"
-    fi
+    echo "  [rpm] packages and repodata signed (repomd.xml.asc + azul.gpg.key)"
   fi
   # A ready-to-use .repo for `dnf config-manager --add-repo .../azul.repo`;
   # yum + zypper read the same baseurl.
@@ -1033,29 +1066,33 @@ build_pacman() {
   local arch_dir="$SITE/ui/arch/x86_64"
   mkdir -p "$arch_dir"
   cp "$ART"/artifacts-arch/*.pkg.tar.zst "$arch_dir/"
-  local sign=""
+  # The key stays out of the container. `SigLevel = Required` asks for a signature beside each package and each list, and
+  # gpg writes the same ones here as repo-add --sign does there.
+  local pkg
   if [ -n "${AZUL_PACMAN_GPG_KEY:-}" ]; then
-    # Signing runs inside the container too (repo-add --sign needs gpg there):
-    # the key is handed over as a file that is deleted right after.
-    printf '%s' "$AZUL_PACMAN_GPG_KEY" | base64 -d > "$arch_dir/.signing-key.asc"
-    sign='gpg --batch --import .signing-key.asc >/dev/null 2>&1 && repo-add --sign'
+    take_gpg_key pacman "$AZUL_PACMAN_GPG_KEY" || return 1
+    for pkg in "$arch_dir"/*.pkg.tar.zst; do
+      gpg_sign pacman "$pkg" "$pkg.sig" || return 1
+    done
+    gpg --homedir "$GPG_HOME" --batch --armor --export "$GPG_KEY" > "$SITE/ui/arch/azul.gpg.key" || return 1
   fi
-  local cmd="${sign:-repo-add} azul.db.tar.gz ./*.pkg.tar.zst"
+  local cmd="repo-add azul.db.tar.gz ./*.pkg.tar.zst"
   if command -v repo-add >/dev/null 2>&1; then
     ( cd "$arch_dir" && bash -c "$cmd" >/dev/null 2>&1 )
   else
     in_distro archlinux:base@sha256:82b1b08faae9d61e3e7e13d562f4d09114d939105b0d59ff34140f3bd418593a "$arch_dir" bash -c "$cmd" >/dev/null 2>&1
   fi
   local rc=$?
-  rm -f "$arch_dir/.signing-key.asc"
   if [ "$rc" -eq 0 ] && [ -s "$arch_dir/azul.db.tar.gz" ]; then
     # pacman fetches <repo>.db; repo-add leaves a symlink, which Pages would
     # not serve — ship real files.
     for f in db files; do
       rm -f "$arch_dir/azul.$f"; cp "$arch_dir/azul.$f.tar.gz" "$arch_dir/azul.$f"
-      [ -f "$arch_dir/azul.$f.tar.gz.sig" ] && cp "$arch_dir/azul.$f.tar.gz.sig" "$arch_dir/azul.$f.sig"
+      if [ -n "${AZUL_PACMAN_GPG_KEY:-}" ]; then
+        gpg_sign pacman "$arch_dir/azul.$f" "$arch_dir/azul.$f.sig" || return 1
+      fi
     done
-    echo "  [pacman] built ui/arch/x86_64/azul.db ($(ls "$arch_dir"/*.pkg.tar.zst | wc -l | tr -d ' ') package(s)$([ -n "$sign" ] && echo ', signed'))"
+    echo "  [pacman] built ui/arch/x86_64/azul.db ($(ls "$arch_dir"/*.pkg.tar.zst | wc -l | tr -d ' ') package(s)$([ -n "${AZUL_PACMAN_GPG_KEY:-}" ] && echo ', signed'))"
   else
     echo "::error::[pacman] repo-add failed (rc=$rc) — the .pkg.tar.zst is hosted but 'pacman -Sy azul' has no db to find it in"
     return 1
@@ -1074,6 +1111,13 @@ build_pacman() {
 # gcc — a glibc libazul.so cannot be linked there at all.
 # `apk index` builds the index; the runner has none, so it runs in alpine.
 # --------------------------------------------------------------------------
+# A signature is the first file of the index, with the name of the key.
+index_is_signed() { # $1 APKINDEX.tar.gz
+  local first_file
+  first_file="$(tar -tzf "$1" 2>/dev/null | sed -n 1p)"
+  case "$first_file" in .SIGN.RSA*.azul.rsa.pub) return 0 ;; *) return 1 ;; esac
+}
+
 build_apk_arch() { # $1 arch (apk's name for it), $2 dir holding that arch's .apk
   local arch="$1" src="$2"
   local apk_dir="$SITE/ui/alpine/$arch"
@@ -1095,8 +1139,15 @@ build_apk_arch() { # $1 arch (apk's name for it), $2 dir holding that arch's .ap
   # install route the site documents already says `apk add --allow-untrusted`.
   local cmd="apk index --allow-untrusted --rewrite-arch $arch -o APKINDEX.tar.gz ./*.apk"
   if [ -n "${AZUL_APK_SIGN_KEY:-}" ]; then
-    printf '%s' "$AZUL_APK_SIGN_KEY" | base64 -d > "$apk_dir/azul.rsa"
-    cmd="$cmd && apk add -q abuild openssl && abuild-sign -k azul.rsa APKINDEX.tar.gz && openssl rsa -in azul.rsa -pubout -out ../azul.rsa.pub"
+    # The name of the key is part of the signature: a client looks for /etc/apk/keys/azul.rsa.pub. The public half is written
+    # here and not in the container, which sees the directory of one arch only.
+    mkdir -p "$KEYS/apk" || return 1
+    if ! printf '%s' "$AZUL_APK_SIGN_KEY" | base64 -d > "$KEYS/apk/azul.rsa" \
+       || ! openssl rsa -in "$KEYS/apk/azul.rsa" -pubout -out "$SITE/ui/alpine/azul.rsa.pub" 2>/dev/null; then
+      echo "::error::[apk] AZUL_APK_SIGN_KEY cannot be read (base64 of an RSA private key)"
+      return 1
+    fi
+    cmd="$cmd && apk add -q abuild && abuild-sign -k /keys/azul.rsa APKINDEX.tar.gz"
   fi
   # Keep the output: this step used to discard it, so a channel that had never
   # run once died with a bare "rc=99" and no reason anywhere in the log.
@@ -1107,13 +1158,16 @@ build_apk_arch() { # $1 arch (apk's name for it), $2 dir holding that arch's .ap
     # abuild-sign needs root inside the container for `apk add`; the files it
     # writes are chowned back below.
     if [ -n "${AZUL_APK_SIGN_KEY:-}" ]; then
-      docker run --rm -v "$(cd "$apk_dir" && pwd):/repo" -w /repo alpine:3.20@sha256:d9e853e87e55526f6b2917df91a2115c36dd7c696a35be12163d44e6e2a4b6bc sh -c "$cmd" >"$apk_log" 2>&1
+      docker run --rm -v "$(cd "$apk_dir" && pwd):/repo" -v "$KEYS/apk:/keys:ro" -w /repo alpine:3.20@sha256:d9e853e87e55526f6b2917df91a2115c36dd7c696a35be12163d44e6e2a4b6bc sh -c "$cmd" >"$apk_log" 2>&1
     else
       in_distro alpine:3.20 "$apk_dir" sh -c "$cmd" >"$apk_log" 2>&1
     fi
   fi
   local rc=$?
-  rm -f "$apk_dir/azul.rsa"
+  if [ "$rc" -eq 0 ] && [ -n "${AZUL_APK_SIGN_KEY:-}" ] && ! index_is_signed "$apk_dir/APKINDEX.tar.gz"; then
+    echo "::error::[apk] AZUL_APK_SIGN_KEY is there and the index for $arch carries no signature - nothing is published without one"
+    rc=1
+  fi
   if [ "$rc" -eq 0 ] && [ -s "$apk_dir/APKINDEX.tar.gz" ]; then
     # The log lives inside the directory we are about to publish: never ship it.
     rm -f "$apk_log"

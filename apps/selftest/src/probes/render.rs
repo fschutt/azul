@@ -76,12 +76,14 @@ fn renderer(ctx: &mut Ctx<'_>) -> Step {
 /// The `[render]` lines of this process's own log, in order (Android: `logcat --pid`, an app may read its own lines).
 #[cfg(target_os = "android")]
 fn own_render_lines() -> Option<Vec<String>> {
-    let out = std::process::Command::new("logcat")
-        .args(["-d", "-v", "raw", &format!("--pid={}", std::process::id()), "-s", "RustStdoutStderr:I"])
-        .output()
-        .ok()?;
+    use azlin_run_program::{Cap, Env, Output, Program, Run, Time};
+    let own = format!("--pid={}", std::process::id());
+    let words = ["-d", "-v", "raw", own.as_str(), "-s", "RustStdoutStderr:I"];
+    let run = Run::new(Program::file("/system/bin/logcat"), words, Env::Empty, Time::AtMost(std::time::Duration::from_secs(20)));
+    let ran = run.out(Output::Kept(Cap::last(4 << 20))).run().ok()?;
     Some(
-        String::from_utf8_lossy(&out.stdout)
+        ran.out
+            .text()
             .lines()
             .filter(|line| line.contains("[render]"))
             .map(str::to_string)

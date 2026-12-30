@@ -93,41 +93,28 @@ impl AuthSession {
     }
 }
 
-/// A fresh PKCE pair and state for one sign-in, from the OS's random source.
+/// A fresh PKCE pair and state for one sign-in, from the OS's random source. All three are empty when the system gives no random
+/// numbers: a secret that somebody could guess is none, and a sign-in without a state does not start (`AuthSession::start`).
 #[must_use]
 pub fn create_pkce() -> AuthPkce {
+    pkce_from(|entropy| getrandom::getrandom(entropy).is_ok())
+}
+
+/// [`create_pkce`] with the random source `fill`, which says whether it gave numbers.
+fn pkce_from(fill: impl FnOnce(&mut [u8]) -> bool) -> AuthPkce {
     let mut entropy = [0_u8; PKCE_ENTROPY_LEN];
-    if getrandom::getrandom(&mut entropy).is_err() {
-        fallback_entropy(&mut entropy);
-    }
-    let pkce = AuthPkce::from_entropy(&entropy).unwrap_or_else(|| AuthPkce {
+    let pkce = if fill(&mut entropy) {
+        AuthPkce::from_entropy(&entropy)
+    } else {
+        crate::plog_error!("[auth_session] the system gives no random numbers: no sign-in");
+        None
+    };
+    entropy.fill(0);
+    pkce.unwrap_or_else(|| AuthPkce {
         code_verifier: AzString::default(),
         code_challenge: AzString::default(),
         state: AzString::default(),
-    });
-    entropy.fill(0);
-    pkce
-}
-
-/// Where the OS's random source failed (it does not on any platform azul runs on): std's
-/// `RandomState`, whose keys the OS seeded, hashing a counter and the clock. Unpredictable to
-/// anyone without the process's keys.
-fn fallback_entropy(out: &mut [u8]) {
-    use std::{
-        collections::hash_map::RandomState,
-        hash::{BuildHasher, Hasher},
-    };
-    let nanos = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| d.as_nanos());
-    for (i, chunk) in out.chunks_mut(8).enumerate() {
-        let mut hasher = RandomState::new().build_hasher();
-        hasher.write_usize(i);
-        hasher.write_u128(nanos);
-        let bytes = hasher.finish().to_le_bytes();
-        let n = chunk.len().min(bytes.len());
-        chunk[..n].copy_from_slice(&bytes[..n]);
-    }
+    })
 }
 
 /// Returns a simulated sign-in response via [`fake_answer`] when `test-hooks` fake sign-in is
@@ -163,10 +150,15 @@ fn begin_with(
             &message,
         ))
     };
-    if !(authorize_url.starts_with("https://") || authorize_url.starts_with("http://")) {
+    if !auth::is_private_on_the_way(authorize_url) {
         return failed(String::from(
-            "the authorize URL is no web address: a sign-in starts at the provider's https page",
+            "a sign-in starts at the provider's https page: everybody on the way could read and \
+             change any other",
         ));
+    }
+    // Without it nobody could tell the provider's answer from a request that a page of a stranger sent here.
+    if auth::state_of(authorize_url).is_none() {
+        return failed(String::from("the authorize URL has no state"));
     }
     let redirect = match auth::parse_redirect(redirect_uri) {
         Ok(redirect) => redirect,
@@ -477,6 +469,38 @@ mod tests {
             RawWindowHandle::Unsupported,
         ));
         assert_eq!(refused.status, AuthSessionStatus::Failed);
+    }
+
+    /// No sign-in begins on a page that others on the way can change, nor without a state.
+    #[test]
+    fn a_sign_in_over_http_or_without_a_state_does_not_start() {
+        let hooks = headless_hooks(Some("{redirect_uri}?code=x&state={state}"));
+        let status = |authorize_url: &str| {
+            let request =
+                AuthRequest::create(AzString::from(authorize_url), AzString::from(REDIRECT));
+            at_once(begin_with(&hooks, &request, RawWindowHandle::Unsupported)).status
+        };
+        for refused in [
+            "http://accounts.example/auth?state=s",
+            "http://127.0.0.1.accounts.example/auth?state=s",
+            "https://accounts.example/auth?client_id=c",
+            "https://accounts.example/auth?state=",
+        ] {
+            assert_eq!(status(refused), AuthSessionStatus::Failed, "{refused}");
+        }
+        assert_eq!(status(AUTH), AuthSessionStatus::Redirected);
+        // A provider on this computer, for the tests of an app.
+        let local = "http://127.0.0.1:8080/auth?state=s";
+        assert_eq!(status(local), AuthSessionStatus::Redirected);
+    }
+
+    /// Mutation: other numbers in place of the system's: the state is not empty, and the sign-in starts with a secret that
+    /// somebody may guess.
+    #[test]
+    fn without_random_numbers_there_is_no_secret() {
+        let none = pkce_from(|_| false);
+        assert_eq!(none.code_verifier.as_str(), "");
+        assert_eq!(none.state.as_str(), "");
     }
 
     #[test]

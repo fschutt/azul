@@ -191,30 +191,33 @@ fn report_undeliverable(turn: &HotkeyTurn) {
     }
 }
 
-/// Executes one hotkey turn against `windows`, delivering presses, scheduling relayouts, and
+/// Executes one hotkey turn against `count` windows, delivering presses, scheduling relayouts, and
 /// invoking `after` for windows requesting redraw/regeneration.
+///
+/// `still_there` gives the window of an index. It is asked before each use: the callback of a hotkey may close a window of the turn.
 #[cfg(any(target_os = "macos", target_os = "windows"))]
 fn run_turn<W: PlatformWindow>(
     app: &SharedGlobalHotkeys,
     turn: HotkeyTurn,
-    windows: &[*mut W],
+    count: usize,
+    still_there: impl Fn(usize) -> Option<*mut W>,
     mut after: impl FnMut(&mut W, ProcessEventResult),
 ) {
     report_undeliverable(&turn);
-    let mut results = vec![ProcessEventResult::DoNothing; windows.len()];
+    let mut results = vec![ProcessEventResult::DoNothing; count];
     for (index, delivery) in turn.deliveries {
-        let Some(&ptr) = windows.get(index) else {
+        let Some(ptr) = still_there(index) else {
             continue;
         };
-        // SAFETY: the registry's pointers are valid for this loop turn; one
-        // window is borrowed at a time.
+        // SAFETY: the registry knows the window now; one window is borrowed at a time.
         let window = unsafe { &mut *ptr };
         results[index] = results[index].max(deliver(window, app, delivery));
     }
     for index in turn.relayout {
-        let Some(&ptr) = windows.get(index) else {
+        let Some(ptr) = still_there(index) else {
             continue;
         };
+        // SAFETY: as above.
         let window = unsafe { &mut *ptr };
         window.request_regeneration(azul_core::callbacks::RelayoutReason::Other);
         results[index] =
@@ -224,7 +227,8 @@ fn run_turn<W: PlatformWindow>(
         if matches!(result, ProcessEventResult::DoNothing) {
             continue;
         }
-        if let Some(&ptr) = windows.get(index) {
+        if let Some(ptr) = still_there(index) {
+            // SAFETY: as above.
             after(unsafe { &mut *ptr }, result);
         }
     }
@@ -301,7 +305,15 @@ pub(crate) fn pump_macos_windows() {
     // SAFETY: registry pointers are valid for this loop turn.
     let live: Vec<WindowSeq> = windows.iter().map(|w| seq_of(unsafe { &**w })).collect();
     let turn = app.begin_turn(&live);
-    run_turn(&app, turn, &windows, |window, _| window.request_redraw());
+    let still_there = |index: usize| {
+        let ptr = *windows.get(index)?;
+        crate::desktop::shell2::macos::registry::get_all_window_ptrs()
+            .contains(&ptr)
+            .then_some(ptr)
+    };
+    run_turn(&app, turn, windows.len(), still_there, |window, _| {
+        window.request_redraw();
+    });
 }
 
 /// Windows: one hotkey turn over every window. Called from the run loop
@@ -313,15 +325,20 @@ pub(crate) fn pump_win32_windows() {
     let Some(app) = app() else {
         return;
     };
-    let windows: Vec<*mut crate::desktop::shell2::windows::Win32Window> =
-        registry::get_all_window_handles()
-            .into_iter()
-            .filter_map(registry::get_window)
-            .collect();
-    // SAFETY: registry pointers are valid for this loop turn.
-    let live: Vec<WindowSeq> = windows.iter().map(|w| seq_of(unsafe { &**w })).collect();
+    let mut windows = Vec::new();
+    let mut live: Vec<WindowSeq> = Vec::new();
+    for handle in registry::get_all_window_handles() {
+        if let Some(ptr) = registry::get_window(handle) {
+            windows.push(handle);
+            // SAFETY: the registry knows the window now.
+            live.push(seq_of(unsafe { &*ptr }));
+        }
+    }
     let turn = app.begin_turn(&live);
-    run_turn(&app, turn, &windows, |window, _| window.request_redraw());
+    let still_there = |index: usize| windows.get(index).copied().and_then(registry::get_window);
+    run_turn(&app, turn, windows.len(), still_there, |window, _| {
+        window.request_redraw();
+    });
 }
 
 /// X11 / Wayland: poll the grab connection, then one hotkey turn over every
@@ -332,24 +349,31 @@ pub(crate) fn pump_linux_windows() {
     let Some(app) = app() else {
         return;
     };
-    let windows: Vec<*mut LinuxWindow> = registry::get_all_window_ids()
-        .into_iter()
-        .filter_map(|id| unsafe { registry::get_window(id) })
-        .collect();
-    // SAFETY: registry pointers are valid for this loop turn.
-    let live: Vec<WindowSeq> = windows
-        .iter()
-        .map(|w| match unsafe { &**w } {
+    let mut windows = Vec::new();
+    let mut live: Vec<WindowSeq> = Vec::new();
+    for id in registry::get_all_window_ids() {
+        // SAFETY: the registry knows the window now.
+        let Some(window) = (unsafe { registry::get_window(id).map(|p| &*p) }) else {
+            continue;
+        };
+        windows.push(id);
+        live.push(match window {
             LinuxWindow::X11(x) => seq_of(x),
             #[cfg(target_os = "linux")]
             LinuxWindow::Wayland(wl) => seq_of(wl),
-        })
-        .collect();
+        });
+    }
+    // Asked before each use: the callback of a hotkey may close a window of the turn.
+    let still_there = |index: usize| {
+        let id = *windows.get(index)?;
+        // SAFETY: only looks the id up.
+        unsafe { registry::get_window(id) }
+    };
     let turn = app.begin_turn(&live);
     report_undeliverable(&turn);
     let mut results = vec![ProcessEventResult::DoNothing; windows.len()];
     for (index, delivery) in turn.deliveries {
-        let Some(&ptr) = windows.get(index) else {
+        let Some(ptr) = still_there(index) else {
             continue;
         };
         let result = match unsafe { &mut *ptr } {
@@ -360,7 +384,7 @@ pub(crate) fn pump_linux_windows() {
         results[index] = results[index].max(result);
     }
     for index in turn.relayout {
-        let Some(&ptr) = windows.get(index) else {
+        let Some(ptr) = still_there(index) else {
             continue;
         };
         match unsafe { &mut *ptr } {
@@ -379,7 +403,7 @@ pub(crate) fn pump_linux_windows() {
         if matches!(result, ProcessEventResult::DoNothing) {
             continue;
         }
-        let Some(&ptr) = windows.get(index) else {
+        let Some(ptr) = still_there(index) else {
             continue;
         };
         match unsafe { &mut *ptr } {

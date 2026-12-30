@@ -438,6 +438,29 @@ fn the_copying_starts_when_the_server_knows_the_drive_and_has_the_key() {
     assert_eq!(own(&bed, Order::SetDrive { drive: drive() }), stopped(No::NotStarted, Left::Changed));
 }
 
+/// Whoever set the drive may have left since. The list of what sends mail elsewhere names the storage, and the key that opens the copies.
+#[test]
+fn the_storage_and_the_key_of_the_copies_are_listed() {
+    let (bed, _server) = bed("drive-listed");
+    let place = bed.owned.bed.home.place();
+    let listed = |to: &[&str]| Ok(to.iter().map(|to| Sender { name: SPACE.into(), to: vec![(*to).into()] }).collect());
+    let key = format!("key {}", &Digest::of(b"QUJD").to_string()[..32]);
+    let (storage, key) = ("eu1 azlin://203.0.113.7:12611", key.as_str());
+    assert_eq!(copies(place), Ok(Vec::new()));
+    assert_eq!(own(&bed, Order::SetDrive { drive: drive() }), done(Done::DriveSet(Copying::WaitsForKey)));
+    assert_eq!(copies(place), listed(&[storage, key]));
+    // one without the other is listed too: an order that stopped between the two files left it
+    let seal_to = bed.owned.bed.text(SEAL_TO);
+    fs::remove_file(bed.owned.bed.at(SEAL_TO)).unwrap();
+    assert_eq!(copies(place), listed(&[storage]));
+    bed.owned.bed.put(SEAL_TO, &seal_to);
+    fs::remove_file(bed.owned.bed.at(DRIVE)).unwrap();
+    assert_eq!(copies(place), listed(&[key]));
+    // what cannot be read is not called empty
+    bed.owned.bed.put(DRIVE, "{");
+    assert_eq!(copies(place), Err(No::NotRead));
+}
+
 #[test]
 fn the_server_shows_the_key_with_which_it_signs() {
     let (bed, server) = bed("drive-sender");
@@ -629,6 +652,27 @@ fn mail_comes_back_while_the_copying_stands() {
     server.fails.borrow_mut().insert("systemctl stop azlin-deliver.service");
     assert_eq!(back(&bed, b"three messages"), no(No::StillRuns));
     assert_eq!(called(&server, "systemd-run"), runs);
+}
+
+/// When the new version is worse, the mailboxes are again as they were before the upgrade. The messages would be gone, and the app would have said that they
+/// are back.
+#[test]
+fn no_mail_comes_back_while_an_upgrade_works() {
+    const PLAN: &str = "/var/lib/azlin-root/mail/upgrade";
+    let (bed, server) = bed("drive-back-upgrade");
+    for folder in ["/var/lib/azlin-root", "/var/lib/azlin-root/mail"] {
+        bed.owned.bed.home.place().make_folder(Path::new(folder), 0o700).unwrap();
+    }
+    *server.says.borrow_mut() = Said::Code { code: 0, printed: "RESTORED=1\nPRESENT=0\nFAILED=0\n".to_string() };
+    let plan = json!({ "from": "1.3.0", "to": "1.4.0", "began": 1_790_000_000_u64, "was": { "ports": [25], "domains": [] }, "stage": "started", "trouble": [] });
+    bed.owned.bed.put(PLAN, &plan.to_string());
+    assert_eq!(back(&bed, b"one message"), no(No::Mailbox(MailboxSays::Upgrading)));
+    // a file that nobody can read is no yes
+    bed.owned.bed.put(PLAN, "{");
+    assert_eq!(back(&bed, b"one message"), no(No::NotRead));
+    assert_eq!((called(&server, "systemctl stop"), called(&server, "systemd-run")), (0, 0));
+    bed.owned.bed.home.place().remove(Path::new(PLAN)).unwrap();
+    assert!(matches!(back(&bed, b"one message"), Ended::Done(_)));
 }
 
 #[test]

@@ -113,14 +113,13 @@ pub(crate) fn take(world: &KeyWorld, host: &str, network: &str, take: &Take) -> 
             Some(at) => replace(world, host, network, key, at),
             None => world.site.deploy_key_stop(network, host, &key.id).map_err(off).map(|missed| (missed, None)),
         };
-        // What was done before a fault is noted: the step stays open, and the next try goes on from there.
+        // the other keys go all the same, and the next try finds that they are gone
         let (missed, now_at) = match done {
             Ok(done) => done,
             Err(fault) => {
                 taken.gone.pop();
-                taken.left.push(item.clone());
-                taken.open = Some(fault.why);
-                break;
+                taken.stuck_with([item.clone()], fault);
+                continue;
             }
         };
         taken.missed.extend(missed);

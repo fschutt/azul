@@ -85,3 +85,10 @@ fn print_unit_prints_the_unit_of_the_default_runner_or_of_an_instance_and_refuse
     let error = print_unit(&words("--instance Bad"), &mut Vec::new()).unwrap_err();
     assert!(error.contains("an instance name is from 1 to 24"), "{error}");
 }
+
+#[test]
+fn a_service_never_starts_an_app_without_its_sandbox() {
+    assert!(matches!(without_a_sandbox(crate::unit::Began::ByHand), Ok(Engine::Direct)));
+    let error = without_a_sandbox(crate::unit::Began::Service).err().unwrap();
+    assert!(error.contains("--no-sandbox-for-tests is for a test"), "{error}");
+}

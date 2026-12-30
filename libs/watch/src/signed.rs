@@ -69,6 +69,8 @@ pub enum Comes {
     As { digest: String },
     /// The file that the last signed change of this item replaced. The server kept it, and the owner's computer has no copy: the watch knows its digest.
     Before,
+    /// An account for a service, with this home and this shell. The server gives it a number, and any number but that of root is right.
+    Account { home: String, shell: String },
 }
 
 /// A change that the owner announces: what these items become until that time. It is valid for one server.

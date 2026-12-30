@@ -22,9 +22,9 @@ use crate::{
     ws_group_sheets::said_words,
     ws_groups_ui::{chip, gbutton},
     ws_half::HalfAct,
-    ws_look::{self, button, code, controls, dot, field, grey_dot, heading, idle_button, muted, plain, primary, secret_field},
+    ws_look::{self, button, choice, code, controls, dot, field, grey_dot, heading, idle_button, muted, plain, primary, secret_field},
     ws_newsite::{NewAct, NewField, NewSheet, NewUi, Ordered, Password, Pick},
-    ws_pages::page_name,
+    ws_pages::{page_name, PageSheet, PagesAct},
 };
 
 /// A button of the screen as an `Act`.
@@ -49,11 +49,24 @@ fn row(light: Dom, words: &str) -> Dom {
 /// The title (a key) and the content of a sheet.
 pub(crate) fn sheet(st: &NewUi, model: &Workspace, f: &Facts<'_>, app: &RefAny, sheet: &NewSheet) -> (&'static str, Dom) {
     let (title, rows) = match sheet {
+        NewSheet::From => ("azworkspace-newsite-new", from(f, app)),
         NewSheet::Form => ("azworkspace-newsite-title", form(st, model, f, app)),
         NewSheet::Made => ("azworkspace-newsite-made-title", made(st, f, app)),
         NewSheet::Password { page } => ("azworkspace-newsite-password-title", ask_password(st, model, f, app, page)),
     };
     (title, pieces::column("gap: 10px; padding: 4px 4px 12px 4px; min-width: 0px;", rows))
+}
+
+/// Where the new website comes from: each answer leads to the form that asks for the rest.
+fn from(f: &Facts<'_>, app: &RefAny) -> Vec<Dom> {
+    let mut rows: Vec<Dom> = said_words(f.notice).into_iter().collect();
+    rows.extend([
+        choice(app, "edit_note", &t("azworkspace-newsite-from-wordpress"), "workspace-newsite-open", act(NewAct::Open)),
+        choice(app, "upload_file", &t("azworkspace-newsite-from-file"), "workspace-page-open-file", Act::File(crate::ws_openfile::FileAct::Pick)),
+        choice(app, "folder_open", &t("azworkspace-newsite-from-folder"), "workspace-page-add", Act::Pages(PagesAct::Sheet(PageSheet::Add))),
+        controls(vec![button(app, "azworkspace-cancel", "workspace-sheet-cancel", act(NewAct::Close))]),
+    ]);
+    rows
 }
 
 fn form(st: &NewUi, model: &Workspace, f: &Facts<'_>, app: &RefAny) -> Vec<Dom> {
@@ -166,7 +179,7 @@ fn made(st: &NewUi, f: &Facts<'_>, app: &RefAny) -> Vec<Dom> {
     if let Some(page) = connect {
         let label = match st.password {
             Password::Asked => "azworkspace-newsite-connect-without",
-            Password::OnTheSheet | Password::Copied => "azworkspace-pageconnect-button",
+            Password::OnTheSheet | Password::Copying | Password::Copied => "azworkspace-pageconnect-button",
         };
         last.push(button(app, label, "workspace-newsite-connect", act(NewAct::Connect(page))));
     }
@@ -182,7 +195,7 @@ fn made(st: &NewUi, f: &Facts<'_>, app: &RefAny) -> Vec<Dom> {
     rows.push(fact("azworkspace-newsite-password", code(password.expose()).with_id("workspace-newsite-made-password")));
     rows.push(match st.password {
         Password::Asked => row(dot(Level::Warn), &t("azworkspace-newsite-password-not-copied")).with_id("workspace-newsite-not-copied"),
-        Password::OnTheSheet | Password::Copied => muted(&t("azworkspace-newsite-password-once")),
+        Password::OnTheSheet | Password::Copying | Password::Copied => muted(&t("azworkspace-newsite-password-once")),
     });
     if leads {
         last.push(button(app, "azworkspace-newsite-open-admin", "workspace-newsite-open-admin", open));

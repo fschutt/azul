@@ -760,7 +760,7 @@ impl<L: Link> Session<L> {
                     self.drop_peer(now, peer, Gone::Lost);
                 }
                 LinkEvent::Received { peer, bytes, .. } => self.on_received(now, peer, &bytes),
-                LinkEvent::Failed { text } => self.events.push(SessionEvent::Diagnostic(format!("the network said: {text}"))),
+                LinkEvent::Failed { text } | LinkEvent::DialFailed { text, .. } => self.events.push(SessionEvent::Diagnostic(format!("the network said: {text}"))),
             }
         }
         if self.over_at.is_none() {
