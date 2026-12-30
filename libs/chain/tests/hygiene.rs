@@ -208,6 +208,7 @@ fn every_source_file_is_declared_and_every_module_has_its_file() {
         "restore_epoch_tests",
         "signed",
         "signed_time",
+        "text",
     ]
     .iter()
     .map(|s| s.to_string())
@@ -486,6 +487,10 @@ const MUTANTS: &[(&str, &str)] = &[
     (
         "chain_pin_epoch_floor_off",
         "a_head_signed_before_the_restore_cannot_advance_the_pin",
+    ),
+    (
+        "chain_pin_place_floor_off",
+        "a_head_from_before_a_restore_is_refused_for_a_list_that_is_new_here_too",
     ),
     (
         "chain_peer_skips_signature_check",
