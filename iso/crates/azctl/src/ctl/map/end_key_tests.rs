@@ -1,0 +1,195 @@
+//! The operator ends a stolen key, and nobody else ends one or keeps it alive.
+
+use azlin_proto::placement::fixture;
+use azlin_proto::placement::map::{GroupKey, PaymentsKey};
+use azlin_proto::placement::sign::{MapKey, PublicKeys, PUBLIC_BYTES};
+
+use super::super as map;
+use super::super::super::map_tests::with_a_published_epoch;
+use super::*;
+
+const HOUR: i64 = 3_600;
+
+/// The public key that is made of `byte` alone.
+fn public(byte: u8) -> PublicKeys {
+    PublicKeys::from_bytes(&[byte; PUBLIC_BYTES]).expect("a key")
+}
+
+/// Its name, as the operator writes it.
+fn name(byte: u8) -> String {
+    public(byte).signer_id().to_string()
+}
+
+/// `first` with the payments keys 4 (replaced) and 5, and with key 6 of the metadata group.
+fn with_keys(first: &ClusterMap) -> ClusterMap {
+    let mut map = first.successor(now());
+    let from = map.created_at;
+    let payments = |byte, until| PaymentsKey {
+        key: public(byte),
+        from,
+        until,
+    };
+    map.payments = vec![payments(4, Some(from + 45 * 86_400)), payments(5, None)];
+    map.groups = vec![GroupKey {
+        group: 0,
+        key: public(6),
+        from,
+        until: None,
+    }];
+    map
+}
+
+async fn publish(ctl: &Ctl, map: &ClusterMap) {
+    let key = map::map_key("trial").expect("the map key");
+    let row = key.sign(map).expect("signed");
+    map::publish(ctl, &row).await.expect("published");
+}
+
+async fn revoke(ctl: &Ctl, role: Role, key: &str, from: i64) -> anyhow::Result<Action> {
+    let from = from.to_string();
+    let key = WhichKey {
+        role,
+        key,
+        from: &from,
+    };
+    revoke_key(ctl, "trial", "eu1", key, true, false).await
+}
+
+/// What a server reads and checks: the second since when the key `byte` has ended, or none when the table has no word that counts.
+async fn ended_since(ctl: &Ctl, byte: u8) -> Option<(Role, i64)> {
+    let trust = own_trust(ctl, "trial").await.expect("the map keys");
+    let key = id(&public(byte).signer_id());
+    match word_before(ctl, &trust, &key, now()).await.expect("a read") {
+        Before::Word(word) => Some((word.role, word.from.get())),
+        Before::NoRow | Before::DoesNotCount { .. } => None,
+    }
+}
+
+async fn put(ctl: &Ctl, byte: u8, text: &str) {
+    let sql = "insert or replace into key_ends (key, text, made_at) values (?, ?, 0)";
+    let row = args![name(byte), text];
+    ctl.client.execute(sql, row).await.expect("his row");
+}
+
+#[test]
+fn a_key_that_was_ended_signs_nothing_that_counts() {
+    let dir = tempfile::tempdir().expect("a folder");
+    with_a_published_epoch(dir.path(), |ctl, first| async move {
+        publish(&ctl, &with_keys(&first)).await;
+        let stolen = now() - 10 * HOUR;
+
+        let day = rfc3339(stolen);
+        let plan = WhichKey {
+            role: Role::Payments,
+            key: &name(5),
+            from: &day,
+        };
+        let plan = revoke_key(&ctl, "trial", "eu1", plan, true, true)
+            .await
+            .expect("a plan");
+        assert!(
+            plan.text().contains("no other payments key"),
+            "{}",
+            plan.text()
+        );
+        assert_eq!(ended_since(&ctl, 5).await, None, "a plan writes no row");
+
+        revoke(&ctl, Role::Payments, &name(5), stolen)
+            .await
+            .expect("ended");
+        let payments = |from| Some((Role::Payments, from));
+        assert_eq!(ended_since(&ctl, 5).await, payments(stolen));
+        // he looks again: it was stolen earlier than he thought. The other way round the thief's first papers would count again
+        revoke(&ctl, Role::Payments, &name(5), stolen - HOUR)
+            .await
+            .expect("earlier");
+        let later = revoke(&ctl, Role::Payments, &name(5), stolen)
+            .await
+            .expect("as before");
+        assert_eq!(later.result["new"], false);
+        assert_eq!(ended_since(&ctl, 5).await, payments(stolen - HOUR));
+
+        revoke(&ctl, Role::Group, &name(6), stolen)
+            .await
+            .expect("the key of the group");
+        // one that the identity key certified: no map names it
+        let done = revoke(&ctl, Role::Group, &name(7), stolen)
+            .await
+            .expect("a certified key");
+        assert!(done.text().contains("does not name this key"));
+        for byte in [6, 7] {
+            assert_eq!(ended_since(&ctl, byte).await, Some((Role::Group, stolen)));
+        }
+    });
+}
+
+/// The thief of a token of the control database writes into the table: a word under a map key of his own that ends the payments key, and
+/// then a text in the row of the key that he has, so that the operator's word finds the place taken.
+#[test]
+fn a_row_of_somebody_else_ends_no_key_and_keeps_none_alive() {
+    let dir = tempfile::tempdir().expect("a folder");
+    with_a_published_epoch(dir.path(), |ctl, first| async move {
+        publish(&ctl, &with_keys(&first)).await;
+        let his: MapKey = fixture::map_key_of(&fixture::root_of(9), 0, 9);
+        let key = id(&public(5).signer_id());
+        let word = SignerRevocation::issue(Role::Payments, key, UnixSecs::new(0), &his);
+        let word = word.expect("he signs").to_text();
+        for text in ["", "ended", &word] {
+            put(&ctl, 5, text).await;
+            assert_eq!(ended_since(&ctl, 5).await, None, "{text}");
+        }
+        let stolen = now() - HOUR;
+        revoke(&ctl, Role::Payments, &name(5), stolen)
+            .await
+            .expect("the operator's word takes the place");
+        assert_eq!(ended_since(&ctl, 5).await, Some((Role::Payments, stolen)));
+        // the good word for key 5 in the row of key 6
+        let sql = "insert or replace into key_ends (key, text, made_at) select ?, text, 0 from key_ends where key = ?";
+        let copied = ctl.client.execute(sql, args![name(6), name(5)]).await;
+        copied.expect("his copy");
+        assert_eq!(ended_since(&ctl, 6).await, None);
+    });
+}
+
+/// A slip ends another key than the stolen one, or none, and the operator believes that it is done.
+#[test]
+fn a_slip_is_refused_and_says_what_the_map_names() {
+    let first = fixture::first("eu1", azlin_proto::placement::map::Rule::ONE_SERVER, 0);
+    let map = with_keys(&first);
+    let why = |role, key: &str| which(&map, role, key).expect_err(key).to_string();
+    let unknown = why(Role::Payments, &name(7));
+    assert!(unknown.contains(&name(4)) && unknown.contains(&name(5)));
+    assert!(!unknown.contains(&name(6)), "{unknown}");
+    assert!(why(Role::Payments, &name(5)[..95]).contains(&name(5)));
+    assert!(why(Role::Payments, &name(5).to_uppercase()).contains(&name(5)));
+    assert!(why(Role::Payments, &name(6)).contains("azctl map group-key revoke"));
+    assert!(why(Role::Group, &name(5)).contains("azctl map payments-key revoke"));
+
+    let (_, ends) = which(&map, Role::Payments, &name(4)).expect("the replaced one");
+    let Ends::Named { last, .. } = ends else {
+        panic!("{ends:?}")
+    };
+    assert!(!last, "key 5 goes on");
+}
+
+/// RED when a day means its last second: the thief had the whole day.
+#[test]
+fn a_day_begins_with_its_first_second() {
+    let now = 1_798_600_000; // 2026-12-30T03:06:40Z
+    let from = |text: &str| from_when(text, now).map(|from| from.get());
+    let day = from("2026-12-29").expect("a day");
+    assert_eq!(rfc3339(day), "2026-12-29T00:00:00Z");
+    assert_eq!(from("1798500000").expect("seconds"), 1_798_500_000);
+    let time = from("2026-12-29T18:00:00Z").expect("a time");
+    assert_eq!(time - day, 18 * HOUR);
+    for text in [
+        "",
+        "yesterday",
+        "2026-02-31",
+        "-5",
+        "2026-12-31",
+        "1798600001",
+    ] {
+        assert!(from(text).is_err(), "{text}");
+    }
+}
