@@ -1,13 +1,18 @@
 //! Objects that are there: how they are read, deleted and listed.
 
+use azlin_creds::AppPerms;
 use azlin_proto::contract4::native::Status;
-use azlin_proto::raft::{QuotaCheck, RaftRequest, RaftResponse};
+use azlin_proto::raft::{ObjectMeta, QuotaCheck, RaftRequest, RaftResponse};
 use azlin_regbase::LeaderTime;
-use azlin_wire::refuse::{NotFound, Refusal};
-use azlin_wire::values::Count;
-use azlin_wire::verbs::ObjectClass;
+use azlin_registry::dispatch::sync::NoSync;
+use azlin_wire::ids::Again;
+use azlin_wire::refuse::{Forbidden, NotFound, Refusal, WhyForbidden, WhyWait};
+use azlin_wire::values::{Count, ObjectLength, Setting, WhyNotKnown};
+use azlin_wire::verbs::{
+    Deleted, Deletions, Held, Listed, Needed, ObjectClass, Rest, WhichObjects,
+};
 
-use super::super::names::Place;
+use super::super::names::{Place, Shelf};
 use super::super::session::Guest;
 use super::super::test_bed::*;
 use super::*;
@@ -15,14 +20,32 @@ use super::*;
 /// The length of a chunk of the store: a longer object lies in two.
 const CHUNK: u64 = 4 << 20;
 
-/// Asks for these names, and says what became of each.
-async fn delete(bed: &Bed, guest: &Guest, names: &[&ObjectName]) -> Vec<Deleted> {
-    let names = names.iter().map(|name| (*name).clone()).collect();
-    let names = List::new(names).unwrap();
-    let body = ObjectDeleteBody { names }.encode().unwrap();
-    let got = bed.ask(guest, ObjectDelete { space: HERS }, &body).await;
-    got.done::<ObjectDeleteAnswer>();
-    Deletions::decode(&got.body).unwrap().outcomes.into_vec()
+/// Sends a signed order to delete.
+async fn delete(bed: &Bed, guest: &Guest) -> Got {
+    let body = record().encode().unwrap();
+    bed.ask(guest, ObjectDelete { space: HERS }, &body).await
+}
+
+/// The registry did an order, and this became of each object.
+fn did(again: Again, outcomes: &[Deleted]) -> SyncReply {
+    let outcomes = List::new(outcomes.to_vec()).unwrap();
+    SyncReply::Ordered(OrderDone {
+        again,
+        says: OrderSays::Deleted(Deletions { outcomes }),
+    })
+}
+
+/// Deletes an object of Alice as the leader does it. Nobody looks at locks or at the head here.
+fn hide(bed: &Bed, name: &ObjectName) {
+    let place = Place::object(&ALICE, &HERS, name);
+    let delete = RaftRequest::Delete {
+        bucket: place.bucket().as_str().to_string(),
+        key: place.key().to_string(),
+        at: NOW as i64,
+        if_match: None,
+    };
+    let said = bed.desk.group.apply(&delete);
+    assert!(matches!(said, RaftResponse::Deleted { .. }), "{said:?}");
 }
 
 async fn list(
@@ -35,6 +58,7 @@ async fn list(
     let ask = ObjectList {
         space: HERS,
         class,
+        which: WhichObjects::There,
         after,
         most: Count::new(most).unwrap(),
     };
@@ -111,6 +135,7 @@ async fn what_cannot_be_read_is_not_missing() {
     let ask = ObjectList {
         space: HERS,
         class: ObjectClass::Pack,
+        which: WhichObjects::There,
         after: After::Start,
         most: Count::new(10).unwrap(),
     };
@@ -153,37 +178,73 @@ async fn there_is_no_record_of_a_restore() {
     assert_eq!(got.refused(), missing);
 }
 
-/// RED when the outcomes come in the order in which the deletes ended, or when one that was not there counts as
-/// deleted.
+/// What the registry gets is what somebody signed. RED when the node changes a byte of it, or takes another space or account
+/// than those of the right.
 #[tokio::test]
-async fn each_name_has_its_own_outcome() {
+async fn a_delete_is_a_signed_order_to_the_registry() {
     let bed = Bed::new();
     let alice = bed.alice().await;
-    let (one, _) = bed.store(&alice, HERS, &pack(1_000)).await;
-    let (two, _) = bed.store(&alice, HERS, &pack(1_000)).await;
-    let never = name_of(&pack(1_000));
-    let gone = delete(&bed, &alice, &[&one, &never, &two]).await;
-    assert_eq!(gone, [Deleted::Gone, Deleted::NotThere, Deleted::Gone]);
-    assert_eq!(bed.read(&alice, &one).await.status(), Status::NotFound);
-    assert_eq!(delete(&bed, &alice, &[&one]).await, [Deleted::NotThere]);
+    let until = LeaderTime::from_secs(NOW + HOUR);
+    let outcomes = [
+        Deleted::Gone,
+        Deleted::NotThere,
+        Deleted::Locked {
+            held: Held::LegalHold,
+        },
+        Deleted::TooFresh { until },
+        Deleted::NotKnown {
+            why: WhyNotKnown::Unreadable,
+        },
+    ];
+    for again in [Again::Now, Again::Already] {
+        bed.desk.will_say(did(again, &outcomes));
+        let got = delete(&bed, &alice).await;
+        assert_eq!(got.done::<ObjectDeleteAnswer>().again, again);
+        let told = Deletions::decode(&got.body).unwrap();
+        assert_eq!(told.outcomes.as_slice(), outcomes);
+    }
+    let order = SyncCmd::Order(GivenOrder {
+        account: ALICE,
+        space: HERS,
+        way: OrderWay::Delete,
+        record: record(),
+    });
+    assert_eq!(bed.desk.sync_orders(), [order.clone(), order]);
 }
 
-/// RED when an answer that got lost counts as "gone" or as "not there".
+/// RED when an answer that got lost counts as "nothing was done": somebody else may then have lost the file already, and
+/// this device still shows it.
 #[tokio::test]
 async fn a_delete_without_an_answer_is_not_known() {
     let bed = Bed::new();
     let alice = bed.alice().await;
-    let (one, _) = bed.store(&alice, HERS, &pack(1_000)).await;
-    let (two, _) = bed.store(&alice, HERS, &pack(1_000)).await;
-    bed.desk.around().fault = Some(Fault::LostBefore("Delete"));
-    let gone = delete(&bed, &alice, &[&one, &two]).await;
-    let why = WhyNotKnown::NoAnswer;
-    assert_eq!(gone, [Deleted::NotKnown { why }, Deleted::Gone]);
-    assert_eq!(bed.read(&alice, &one).await.status(), Status::Ok);
+    for lost in [Fault::LostBefore("Registry"), Fault::LostAfter("Registry")] {
+        bed.desk.around().fault = Some(lost);
+        bed.desk.will_say(did(Again::Now, &[Deleted::Gone]));
+        assert_eq!(
+            delete(&bed, &alice).await.waits(),
+            WhyWait::Node,
+            "{lost:?}"
+        );
+        bed.desk.around().replies.clear();
+    }
+    bed.desk.around().fault = Some(Fault::NoLeader);
+    assert_eq!(delete(&bed, &alice).await.waits(), WhyWait::TooFew);
 }
 
-/// Somebody used the recovery code of the account. For a while nobody deletes, because it may have been a thief.
-/// RED when a device that was signed in before still can.
+/// The registry says no, for example because the space has another key by now. RED when that sounds like "deleted".
+#[tokio::test]
+async fn an_order_that_the_registry_refuses_is_refused() {
+    let bed = Bed::new();
+    let alice = bed.alice().await;
+    bed.desk.will_say(SyncReply::No(NoSync::LogsFull));
+    let got = delete(&bed, &alice).await;
+    let (told, body) = NoSync::LogsFull.told();
+    assert_eq!((got.refused(), &got.body), (told, &body));
+}
+
+/// Somebody came back into the account with its recovery code. For a while nobody deletes, because it may have been a thief.
+/// RED when a device that was signed in before still can, or when the wait never ends.
 #[tokio::test]
 async fn nobody_deletes_while_the_account_waits() {
     let bed = Bed::new();
@@ -192,17 +253,35 @@ async fn nobody_deletes_while_the_account_waits() {
     let until = NOW as i64 + 60;
     bed.desk
         .change(&ALICE, |row| row.lockdown_until = Some(until));
-    let time = LeaderTime::from_secs(NOW + 60);
-    let held = Held::Until { time };
-    let never = name_of(&pack(1_000));
-    // whether it is there is no secret from the one who may read it, but nobody looked
-    let outcomes = delete(&bed, &alice, &[&name, &never]).await;
-    assert_eq!(outcomes, [Deleted::Locked { held }; 2]);
-    assert!(!bed.desk.entries().contains(&"Delete"));
+    let why = WhyForbidden::ReadOnly;
+    let got = delete(&bed, &alice).await;
+    assert_eq!(got.refused(), Forbidden { why }.into());
+    assert!(bed.desk.sync_orders().is_empty());
     assert_eq!(bed.read(&alice, &name).await.status(), Status::Ok);
 
     bed.desk.around().now = NOW + 60;
-    assert_eq!(delete(&bed, &alice, &[&name]).await, [Deleted::Gone]);
+    bed.desk.will_say(did(Again::Now, &[Deleted::Gone]));
+    assert_eq!(delete(&bed, &alice).await.status(), Status::Ok);
+}
+
+/// RED when somebody who may only read deletes, or when a body that is no record gets to the registry.
+#[tokio::test]
+async fn an_order_that_nobody_may_give_or_read_goes_nowhere() {
+    let bed = Bed::new();
+    let reader = bed.authority.app(ALICE, &[(HERS, AppPerms::READ)]);
+    let reader = bed.guest(&reader).await;
+    let why = WhyForbidden::Role;
+    let got = delete(&bed, &reader).await;
+    assert_eq!(got.refused(), Forbidden { why }.into());
+
+    let alice = bed.alice().await;
+    let good = record().encode().unwrap();
+    for wrong in [&good[..good.len() - 1], &[good.as_slice(), b"x"].concat()] {
+        let ask = ObjectDelete { space: HERS };
+        let got = bed.ask(&alice, ask, wrong).await;
+        assert_eq!(got.status(), Status::BadRequest);
+    }
+    assert!(bed.desk.sync_orders().is_empty());
 }
 
 /// RED when a list leaves something out where one part ends and the next one begins, or when it has something that
@@ -247,8 +326,11 @@ async fn a_list_in_parts_is_the_whole_list() {
     let line = Listed {
         name: config,
         length: ObjectLength::new(bytes.len() as u64).unwrap(),
-        version: told.version,
+        hash: PackName::of(&bytes),
         time: told.time,
+        hidden_until: Setting::Unset,
+        // no head has named it yet
+        needed: Needed::Unnamed { since: told.time },
     };
     assert_eq!(part, [line]);
     let (part, _) = list(&bed, &alice, ObjectClass::Drop, After::Start, 9).await;
@@ -273,4 +355,48 @@ async fn a_list_goes_on_behind_what_is_not_ours() {
     let (part, _) = list(&bed, &alice, ObjectClass::Pack, After::Start, 1).await;
     let part: Vec<ObjectName> = part.into_iter().map(|object| object.name).collect();
     assert_eq!(part, mine[..1]);
+}
+
+/// RED when a deleted file is still in the list of those that are there, and when nobody finds it among the deleted ones: it
+/// could come back, and nobody would know its name.
+#[tokio::test]
+async fn deleted_objects_have_a_list_of_their_own() {
+    let bed = Bed::new();
+    let alice = bed.alice().await;
+    let (stays, _) = bed.store(&alice, HERS, &pack(500)).await;
+    let (goes, _) = bed.store(&alice, HERS, &pack(500)).await;
+    hide(&bed, &goes);
+    for (which, wanted) in [(WhichObjects::There, stays), (WhichObjects::Hidden, goes)] {
+        let ask = ObjectList {
+            space: HERS,
+            class: ObjectClass::Pack,
+            which,
+            after: After::Start,
+            most: Count::new(10).unwrap(),
+        };
+        let got = bed.ask(&alice, ask, b"").await;
+        assert_eq!(got.done::<ObjectListAnswer>().rest, Rest::End);
+        let objects = Objects::decode(&got.body).unwrap().objects.into_vec();
+        let names: Vec<ObjectName> = objects.into_iter().map(|object| object.name).collect();
+        assert_eq!(names, [wanted], "{which:?}");
+    }
+}
+
+/// A program looks into the list what is left to clear away. RED when a server that may be behind gives one: an object that is
+/// missing there would stay for ever.
+#[tokio::test]
+async fn an_old_list_is_no_answer() {
+    let bed = Bed::new();
+    let alice = bed.alice().await;
+    bed.store(&alice, HERS, &pack(500)).await;
+    bed.desk.around().fault = Some(Fault::NoLeader);
+    let ask = ObjectList {
+        space: HERS,
+        class: ObjectClass::Pack,
+        which: WhichObjects::There,
+        after: After::Start,
+        most: Count::new(10).unwrap(),
+    };
+    let got = bed.ask(&alice, ask, b"").await;
+    assert_eq!(got.waits(), WhyWait::TooFew);
 }
