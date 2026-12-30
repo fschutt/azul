@@ -1,11 +1,15 @@
 //! The leader brings the signed map into the registry.
 
 use azlin_proto::placement::fixture::{map_key, map_key_of, root_of, vouched, vouched_by};
+use azlin_proto::placement::sign::Issuer;
 use azlin_regbase::AnchorsFrom;
+use azlin_registry::Change;
 
+use super::super::checks::Follows;
 use super::super::leader_tests::{Leader, SIGNED};
-use super::super::look::look;
+use super::super::look::{follows, look};
 use super::*;
+use crate::s3d::meta::db::MetaError;
 use crate::s3d::BuildKind;
 
 /// The number of the map in the registry.
@@ -107,4 +111,28 @@ async fn a_server_with_another_root_key_brings_no_map_into_the_group() {
     assert_eq!(brought, Brought::Refused(MapRefused::NotSigned));
     let after = look(&leader.sm, |view| view.anchors()).await.unwrap();
     assert_eq!(after, before);
+}
+
+/// The first leader belonged to a thief, and the group follows his root key. No other server can refuse that entry, because all of them have
+/// the same rows. But none that was set up with the operator's key answers a question from these rows, or gives out a credential.
+#[tokio::test]
+async fn a_server_believes_no_registry_that_follows_another_root_key() {
+    let leader = Leader::new().await;
+    look(&leader.sm, |_| Ok(())).await.unwrap();
+    assert_eq!(follows(&leader.sm).await.unwrap(), Follows::Ours);
+    let ours = look(&leader.sm, |view| view.issuer()).await;
+    let ours = ours.unwrap().unwrap();
+    let theirs = Issuer {
+        root: root_of(9).id(),
+        ..ours.clone()
+    };
+    leader.commit(&[Change::PutIssuer(theirs.clone())]);
+    let another = Follows::Another { theirs, ours };
+    assert_eq!(follows(&leader.sm).await.unwrap(), another);
+    let read = look(&leader.sm, |view| view.anchors()).await;
+    assert!(matches!(read, Err(MetaError::Unread(_))), "{read:?}");
+    let entries = leader.entries();
+    let brought = Bringer::default().look(&leader, &leader.maps).await;
+    assert!(brought.is_err(), "{brought:?}");
+    assert_eq!(leader.entries(), entries);
 }

@@ -23,8 +23,8 @@
 //!
 //! A row changes the account's own columns and then the account is SETTLED (`lifecycle::settle`): the
 //! state, the holds and the next step follow the facts. A row that would change nothing (a `Lock` on
-//! a locked account, an `Unban` with no ban) changes nothing: it stores no sequence number and writes
-//! no line (DRIFT X-DELTA-W1S9D-15).
+//! a locked account, an `Unban` with no ban) and one that is refused (an `ArchiveMark` on an account
+//! that is not locked) leave their sequence number and nothing else (DRIFT X-DELTA-W1S9D-15).
 //!
 //! The order of the checks: the signature (a row that does not verify says nothing about which
 //! accounts exist), the account, the sequence number, then the action's own rules.
@@ -35,9 +35,7 @@ use azlin_regbase::{AccountId, AnchorSet, DayStart, LeaderTime, SignedBytes};
 use super::ban;
 use super::held::noted;
 use super::lifecycle::{derive_state, log_line, plus, settle, step_lines, Detail};
-use super::refusal::{
-    refused, stale, unchanged, AccountOutcome, AccountRefusal, AccountReply, AccountWrite,
-};
+use super::refusal::{refused, stale, AccountOutcome, AccountRefusal, AccountReply, AccountWrite};
 use crate::apply::{Applied, ApplyCtx};
 use crate::error::ApplyError;
 use crate::rows::{AccountRow, AccountState, LogAction, LogActor};
@@ -277,12 +275,30 @@ fn edit_for(
     }
 }
 
+/// What a signed row leaves that changes nothing or is refused: its number.
+///
+/// *Example:* row 7 archives an account, and is refused because the account is not locked. A year later
+/// nobody pays for the account, and it is locked. Somebody sends row 7 again. If the account did not know
+/// the number, it would be archived then.
+fn only_heard(row: &AccountRow, seq: u64, reply: AccountOutcome) -> Applied<AccountOutcome> {
+    let heard = AccountRow {
+        operator_seq: seq,
+        ..row.clone()
+    };
+    Applied {
+        changes: vec![Change::PutAccount(heard)],
+        events: Vec::new(),
+        effects: Vec::new(),
+        reply,
+    }
+}
+
 /// Applies a signed operator row to the account's row (see the module documentation).
 ///
 /// A row that does not verify is `Forbidden(bad_operator_row)` and changes nothing; a row for an
 /// account that does not exist is `NotFound`; a row whose sequence number is not higher than the
 /// account's `operator_seq` is `Stale { current }` and changes nothing (a replay); a row whose action
-/// would change nothing is a repeat and changes nothing; otherwise the account's row is written with
+/// would change nothing or is refused leaves its number (`only_heard`); otherwise the account's row is written with
 /// the new sequence number, settled, together with the lines of the action and of the steps it
 /// caused. It emits no event and no effect.
 ///
@@ -311,8 +327,14 @@ where
     }
     let edit = match edit_for(&row, facts.action, ctx.now) {
         Ok(Some(edit)) => edit,
-        Ok(None) => return Ok(unchanged(&row)),
-        Err(refusal) => return Ok(refused(refusal)),
+        Ok(None) => {
+            let reply = AccountReply::of(&row, AccountWrite::Unchanged);
+            return Ok(only_heard(&row, facts.seq, AccountOutcome::Done(reply)));
+        }
+        Err(refusal) => {
+            let reply = AccountOutcome::Refused(refusal);
+            return Ok(only_heard(&row, facts.seq, reply));
+        }
     };
     let mut edited = edit.row;
     edited.operator_seq = facts.seq;

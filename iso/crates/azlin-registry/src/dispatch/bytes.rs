@@ -154,6 +154,7 @@ variants_in_bytes! { Command {
     13 => GroupKey(cmd),
     14 => Tick(cmd),
     15 => Map(cmd),
+    16 => Invitation(cmd),
 } }
 
 variants_in_bytes! { Answer {
@@ -172,6 +173,7 @@ variants_in_bytes! { Answer {
     13 => GroupKey(outcome),
     14 => Tick(done),
     15 => Map(reply),
+    16 => Invitation(outcome),
 } }
 
 fields_in_bytes! { Refresh { cmd, signs_with } }
@@ -217,7 +219,7 @@ impl Canon for TickCmd {
     }
 }
 
-fields_in_bytes! { Ticked { teams, holds, revocations, invitations, accounts, keys } }
+fields_in_bytes! { Ticked { teams, holds, revocations, invitations, accounts, keys, sync } }
 
 // ---- what several parts use ---------------------------------------------------------------------
 

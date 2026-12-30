@@ -405,6 +405,7 @@ version = "0.1.0"
 dependencies = [
  "azlin-contract",
  "azlin-crypto",
+ "azlin-seams",
  "base64 0.22.1",
  "serde",
  "serde_json",

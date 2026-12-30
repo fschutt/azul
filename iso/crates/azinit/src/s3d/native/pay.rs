@@ -141,7 +141,9 @@ fn taken(outcome: &AccountOutcome) -> Result<Taken, Refused> {
         | AccountRefusal::NoSuchKey
         | AccountRefusal::NotDeleting
         | AccountRefusal::NotLocked
-        | AccountRefusal::AccountBanned => {
+        | AccountRefusal::AccountBanned
+        | AccountRefusal::InvitationUsed
+        | AccountRefusal::InvitationOver => {
             log::error!(target: "azlin::pay", "the registry refused an entitlement with a word that is not for one: {why:?}");
             Refused::NotReadable
         }
@@ -226,6 +228,7 @@ fn why_not(why: azlin_creds::EntitlementError) -> EntitlementError {
         Why::Revoked => EntitlementError::KeyRevoked,
         Why::Malformed => EntitlementError::Malformed,
         Why::ForSomebodyElse => EntitlementError::ForSomebodyElse,
+        Why::Over => EntitlementError::Over,
         // the last two are said to whoever signs, never to whoever checks
         Why::BadSignature | Why::Sign(_) | Why::SignerFault => EntitlementError::BadSignature,
     }

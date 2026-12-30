@@ -1,6 +1,7 @@
 use std::path::Path;
 
 use azlin_proto::placement::fixture::{issuer, map_key, root, vouched};
+use azlin_proto::placement::map::{AccountKind, FreeAccount};
 use azlin_proto::placement::prices::SignedPrices;
 use azlin_proto::placement::sign::{key_trust, KeyRow, MapKey, Uses};
 use azlin_proto::prices::{seeds, sign_change, sign_ladder, Ladder, PriceChange, NOTICE_DAYS};
@@ -204,16 +205,17 @@ fn an_announced_change_brings_the_list_that_it_leads_to() {
 }
 
 #[test]
-fn the_setting_of_the_cluster_says_how_somebody_gets_an_account() {
-    for (setting, want) in [
-        (None, Known::Known(SignUp::Invited)),
-        (Some("invite"), Known::Known(SignUp::Invited)),
-        (Some("paid"), Known::Known(SignUp::Paid)),
-        (Some("free"), Known::Known(SignUp::Free)),
-        // a word of a later release is not "everybody" and not "nobody"
-        (Some("payd"), Known::NotKnown(Why::Unreadable)),
-        (Some(""), Known::NotKnown(Why::Unreadable)),
+fn the_signed_map_says_how_somebody_gets_an_account() {
+    let free = FreeAccount {
+        kind: AccountKind::Personal,
+        bytes: 5_000_000_000,
+        seats: 1,
+    };
+    for (signed, want) in [
+        (InTheMap::Paid, SignUp::Paid),
+        (InTheMap::Free(free), SignUp::Free),
+        (InTheMap::Invited, SignUp::Invited),
     ] {
-        assert_eq!(sign_up(setting), want, "{setting:?}");
+        assert_eq!(sign_up(&signed), want, "{signed:?}");
     }
 }

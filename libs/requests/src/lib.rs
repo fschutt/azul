@@ -11,6 +11,7 @@
 //! | the sender | cuts a file into pieces and seals each one to the key of the request | [`sealed`], [`pieces`] |
 //! | the servers | take a piece or refuse it, and count | [`receive`](mod@receive) |
 //! | a device of the space | checks all of it again, opens it and puts the file into a folder | [`adopt`](mod@adopt), [`sealed`], [`pieces`] |
+//! | whoever makes a request, and a device that opens it | the key of the request, out of the key of the space | [`key`] |
 //!
 //! The request itself is an order of the member list, signed by a manager ([`azlin_spaces::FileRequest`]).
 //! So nothing here makes one, and a server cannot make one or change its limits.
@@ -22,6 +23,7 @@
 
 pub mod adopt;
 pub mod count;
+pub mod key;
 pub mod pieces;
 pub mod receive;
 pub mod sealed;
@@ -29,6 +31,7 @@ pub mod signed;
 
 pub use adopt::{adopt, Adopted, Listed, Noted, WhyByHand};
 pub use count::{Counted, Counts, Full, Piece, LATER_LEAST};
+pub use key::{request_key, secret_for};
 pub use pieces::{DoesNotFit, FileState, Joining, Sending};
 pub use receive::{is_over, receive, Coming, DropRow, Known, Received, Refused};
 pub use sealed::{
