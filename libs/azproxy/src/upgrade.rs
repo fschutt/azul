@@ -478,8 +478,7 @@ main() {{
     if [ "$READY" = 1 ] && [ -n "$WANT_PHP" ]; then package "$STAGE/php" "$TOOLS" "$WANT_PHP" || READY=0; fi
     if [ "$READY" = 0 ]; then each clean; echo 'AZ-ERROR=disk'; return 49; fi
     if [ "$CROSSING" = 1 ]; then
-      if ! printf '%s\n' "$SERIAL" > "$STAGE/serial" || ! $SUDO install -m 0644 "$STAGE/serial" "$RBIN.crossing"; then settled; each clean; echo 'AZ-ERROR=disk'; return 49; fi
-      $SUDO sync -- "$RBIN.crossing" 2>/dev/null || true
+      if ! printf '%s\n' "$SERIAL" > "$STAGE/serial" || ! $SUDO install -m 0644 "$STAGE/serial" "$RBIN.crossing" || ! $SUDO sync -- "$RBIN.crossing"; then settled; each clean; echo 'AZ-ERROR=disk'; return 49; fi
       HALTED=$(date +%s)
       if ! halt; then resume; each clean; echo 'AZ-ERROR=runner-goes-on'; return 56; fi
     fi
@@ -612,9 +611,10 @@ fn outcome_of(output: &Output) -> Result<Outcome, Failure> {
             Some(SiteCheck { site: words.next()?.to_string(), before: words.next()?.parse().ok()?, after: words.next()?.parse().ok()? })
         })
         .collect();
-    let why = || match Why::read(&pick(output, "AZ-WHY").unwrap_or_default()) {
-        Why::Other(word) if word == "crossing" => Why::Other(small_site(output)),
-        why => why,
+    let why = || match pick(output, "AZ-WHY").map(|word| Why::read(&word)) {
+        Some(Why::Other(word)) if word == "crossing" => Why::Other(small_site(output)),
+        Some(why) => why,
+        None => Why::Other("the server did not say why".to_string()),
     };
     Ok(match pick(output, "AZ-RESULT").as_deref() {
         Some("done") => Outcome::Done(sites),
