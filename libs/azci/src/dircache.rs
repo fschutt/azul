@@ -468,7 +468,9 @@ impl DirCache {
                 }
                 // one file or one link: the lock would need the whole folder that it goes to
                 Ok(_) => copy_back(&from, work, &path, &mut room, &mut crate::file_worker::aloud).map_err(failed)?,
-                Err(_) => {}
+                // the job that saved the entry did not have this path
+                Err(why) if why.kind() == std::io::ErrorKind::NotFound => {}
+                Err(why) => return Err(failed(crate::fsio::io_error(&from, &why))),
             }
         }
         if !folders.is_empty() {

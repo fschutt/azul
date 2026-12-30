@@ -1442,7 +1442,7 @@ fn collect(worker: &Result<Worker, String>, into: &Path, work: &Path, name: &str
     }
     if let Some((link, links)) = &taken.outside {
         let more = if *links > 1 { format!(" and {} more", links - 1) } else { String::new() };
-        said.push_str(&format!("; the link {}{more} leads to a folder out of the job's folder: what a line takes there is missing"));
+        said.push_str(&format!("; the link {link}{more} leads to a folder out of the job's folder: what a line takes there is missing"));
         return (StepEnd::LeftOut(Cause::FilesNotHere), said);
     }
     (StepEnd::Collected, said)

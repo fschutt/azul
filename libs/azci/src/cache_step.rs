@@ -1780,6 +1780,7 @@ pub fn save(worker: &Result<Worker, String>, record: &Record, run: &StepRun, sto
     let archive = scratch.join(format!("save-{}-{}.azs", std::process::id(), short(&key)));
     let made = fs::File::create(&archive).map_err(|e| io_err(&archive, e)).and_then(|out| worker.clone()?.archive(&run.root, &spec.outputs, &files, out));
     if let Err(why) = made {
+        // drop: the reason of the archive says more than a second error, and its folder is scratch
         let _ = fs::remove_file(&archive);
         return Err(why);
     }
@@ -1810,6 +1811,7 @@ pub fn save(worker: &Result<Worker, String>, record: &Record, run: &StepRun, sto
     };
     entry.sig = signer.sign(&entry.signed_text())?;
     store.put(&entry, &archive)?;
+    // drop: the entry is kept, and this is only the copy it was made from
     let _ = fs::remove_file(&archive);
     Ok(SaveReport {
         saved: true,

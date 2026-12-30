@@ -2233,7 +2233,7 @@ fn a_file_that_changes_while_an_artifact_is_made_neither_holds_azci_nor_leads_it
     let (at, to) = (work.to_path_buf(), into.to_path_buf());
     while_it_changes(&work, &outside, move |turn| {
         // drop: a turn that meets the change is refused, and the next one is looked at
-        let _ = collect(&to, &at, "a", &["in".to_string()], Hidden::Taken, Seen::Here);
+        let _ = collect(&Ok(Worker::locked()), &to, &at, "a", &["in".to_string()], Hidden::Taken, Seen::Here);
         assert!(!has_the_key(&to), "turn {turn}");
     });
 }
