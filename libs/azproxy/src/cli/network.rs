@@ -329,7 +329,8 @@ impl Servers<'_> {
         let (members, ()) = home.change_network(network, |members| {
             match way {
                 Way::In => members.add(server).map(|_is_new| ()),
-                Way::Out => members.remove(server),
+                // One that is out of it here already may still be named by the list.
+                Way::Out => members.remove(server).map(|_was_in| ()),
             }
             .map_err(|error| proxy_failure(&error))
         })?;

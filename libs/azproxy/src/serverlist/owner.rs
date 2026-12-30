@@ -956,11 +956,16 @@ fn sign(home: &Home, network: &str, last: &Mine, keys: &azul_crypto::sig::Signin
             })
         }
     };
+    let not_signed = |why: &str| Failure::new(exit::FAILED, "list-signature", format!("the server list of {network} is not signed: {why}"));
     let changed = changed.map_err(|why| match why {
         NotChanged::Stopped(failure) => failure,
         NotChanged::Trouble(Trouble::Refused(refused)) => refusal(&refused),
         NotChanged::Trouble(trouble) => unread(&path, &trouble),
-        why @ (NotChanged::NotTheOwner | NotChanged::NoList | NotChanged::IsThere | NotChanged::NoRandomness | NotChanged::NumbersUsedUp) => Failure::new(exit::FAILED, "list-signature", why.to_string()),
+        NotChanged::NotTheOwner => not_signed("the control key of this computer is not the one of this network"),
+        NotChanged::NoList => not_signed("its last list was taken away meanwhile"),
+        NotChanged::IsThere => not_signed("another program has signed one meanwhile"),
+        NotChanged::NoRandomness => not_signed("the system gave no randomness"),
+        NotChanged::NumbersUsedUp => not_signed("there is no number after the one of the last list"),
     })?;
     match changed.stored {
         Stored::Safe | Stored::InPlaceOfDamaged(_) => Ok(Known::clone(&changed.known)),

@@ -21,7 +21,7 @@ struct Bench {
 fn bench() -> Bench {
     let dir = TempDir::new("azproxy-changes");
     let store = Store::new(dir.path().join("r"));
-    commands::keygen(store.root(), &mut Vec::new()).unwrap();
+    commands::keygen(store.root(), commands::Keys::Missing, &mut Vec::new()).unwrap();
     store.ensure_site(SITE).unwrap();
     Bench { dir, store }
 }

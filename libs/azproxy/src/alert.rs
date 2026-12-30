@@ -2,7 +2,9 @@
 //! of the proxy sees no other processes, and because it has to go on when the proxy is stopped. What the servers of a network tell each other goes
 //! over the links they have ([`crate::peers`]); the owner's computer asks over ssh and signs with the control key.
 
-use std::{io::Write, path::PathBuf, sync::Arc};
+#[cfg(target_os = "linux")]
+use std::path::PathBuf;
+use std::{io::Write, sync::Arc};
 
 use azdrive_cli::tools::exit::{self, Failure};
 use azlin_mesh::Id;
