@@ -20,8 +20,8 @@
 //! The servers have taken the entry, and every member checks it again with the team log. For what only they can know,
 //! the answers here are the ones that stop no list:
 //!
-//! - The rules of the company: whether it lets guests in, how many administrators an order needs, which kind of space
-//!   somebody makes.
+//! - The rules of the company: whether it lets guests in, how many administrators an order needs and how many there are,
+//!   which kind of space somebody makes.
 //! - A passkey that lies beside an order is one of the person's list. So an order counts at once when there is one, and
 //!   after its wait when there is none. A server cannot make an order of a stranger out of that: it still needs the
 //!   signature of a manager's device.
@@ -528,6 +528,12 @@ impl AccountView for Host<'_> {
 
     fn has_root_space(&self) -> bool {
         false
+    }
+
+    /// Proofs do not show how many owners and administrators there are. The servers of the company have counted, and
+    /// signed the head with this entry. With the lowest number a guest refuses no order that he cannot judge.
+    fn admins(&self) -> Read<usize> {
+        Read::Known(1)
     }
 
     /// Asked for those who signed along. One administrator is enough here, so nobody else is looked up.
