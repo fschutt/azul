@@ -528,7 +528,12 @@ pub(crate) fn due(ws: &Ws, now: u64) -> bool {
         return false;
     }
     // what is not on the disk comes first ([`save_due`])
-    if ws.access_ui.last_save != LastSave::Kept || ws.running > 0 || !ws.services.gate.is_open() {
+    if ws.access_ui.last_save != LastSave::Kept || !ws.services.gate.is_open() {
+        return false;
+    }
+    // an upgrade is only watched, for hours when there is much mail. Whoever has to go does not stay for it
+    let watched = usize::from(ws.upgrade.step == crate::ws_upgrade::Step::Running);
+    if ws.running > watched {
         return false;
     }
     let book = &ws.workspace.access;

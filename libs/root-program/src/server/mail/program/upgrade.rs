@@ -16,6 +16,9 @@
 //! the rule goes.
 //!
 //! The mail server does not start by itself with the machine while this works, because the rule does not outlast a new start and this service does.
+//!
+//! The same service copies the mail of a version that was taken away, before a newer one is set up on it ([`copy_before`]). An order must not do that
+//! itself: it would keep every other order away for hours, also the one that takes the key of a person out who has to go.
 
 use std::{
     collections::BTreeSet,
@@ -44,7 +47,7 @@ use super::{
 };
 use crate::{
     mail::{
-        program::{Data, Domain, No as ProgramNo, Program, Step, Trouble, Upgrade, Version, PORTS},
+        program::{Data, Domain, No as ProgramNo, OlderMail, Program, Step, Trouble, Upgrade, Version, PORTS},
         No,
     },
     server::{
@@ -63,6 +66,8 @@ const FOLDER: &str = "/var/lib/azlin-root/mail";
 const PLAN: &str = "/var/lib/azlin-root/mail/upgrade";
 /// What became of the last one.
 const ENDED: &str = "/var/lib/azlin-root/mail/upgrade-ended";
+/// Is there while the mail of a version that was taken away is copied, and after a copy that did not work.
+const BEFORE: &str = "/var/lib/azlin-root/mail/copy-before";
 /// The end of the name of data that a new version left when it went again.
 const WENT_BACK: &str = "-went-back";
 /// A copy that is not whole yet.
@@ -125,6 +130,25 @@ enum Changed {
     Maybe,
 }
 
+/// The copy of the mail of `of`, which was taken away, before `to` is set up on it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Before {
+    of: Version,
+    to: Version,
+    /// As in [`Plan`].
+    began: u64,
+    goes: Goes,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+enum Goes {
+    On,
+    /// It did not work. This stays to be shown until the next set-up.
+    Wrong,
+}
+
 /// How a run of the service ended.
 #[must_use]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -151,7 +175,8 @@ fn store(place: &Place, path: &str, what: &impl Serialize) -> Result<(), Trouble
     place.put(Path::new(path), &content(text, 0o600)).map_err(|_| Trouble::NotWritten)
 }
 
-/// Whether an upgrade works. When the new version is worse, everything that was made in the mail server meanwhile goes again with it.
+/// Whether an upgrade works. When the new version is worse, everything that was made in the mail server meanwhile goes again with it. A copy of older mail
+/// counts too: nothing may change that mail now.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Works {
     No,
@@ -160,10 +185,20 @@ pub enum Works {
 }
 
 pub fn works(place: &Place) -> Works {
-    match stored::<Plan>(place, PLAN) {
-        Read::NotThere => Works::No,
-        Read::Known(_) => Works::Yes,
-        Read::NotKnown(_) => Works::NotKnown,
+    match (stored::<Plan>(place, PLAN), older_mail(place)) {
+        (Read::NotKnown(_), _) | (_, OlderMail::NotKnown) => Works::NotKnown,
+        (Read::Known(_), _) | (_, OlderMail::Copies { .. }) => Works::Yes,
+        (Read::NotThere, OlderMail::None | OlderMail::NotCopied { .. }) => Works::No,
+    }
+}
+
+/// How the copy of older mail is.
+pub(super) fn older_mail(place: &Place) -> OlderMail {
+    match stored::<Before>(place, BEFORE) {
+        Read::Known(Before { of, to, goes: Goes::On, .. }) => OlderMail::Copies { of, to },
+        Read::Known(Before { of, goes: Goes::Wrong, .. }) => OlderMail::NotCopied { of },
+        Read::NotThere => OlderMail::None,
+        Read::NotKnown(_) => OlderMail::NotKnown,
     }
 }
 
@@ -320,46 +355,64 @@ fn now() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |since| since.as_secs())
 }
 
-/// Copies the mail of the version `of`, which was taken away, before a newer one is set up on it. The copy has the name that an upgrade gives, so it is
-/// shown as old data and [`delete_old_data`] deletes it.
+/// What has to be done about older mail before a mail server is set up on it.
+#[must_use]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum First {
+    /// The version never started, so there is no mail.
+    Nothing,
+    /// The service copies it from now on.
+    CopyBegun,
+}
+
+/// Has the mail of the version `of` copied, which was taken away, before `to` is set up on it. The copy has the name that an upgrade gives, so it is shown
+/// as old data and [`delete_old_data`] deletes it.
 ///
 /// There is no way back by itself as after [`begin`]: no mail server runs here that the new one could be compared with.
-pub(super) fn copy_before(here: Here<'_>, of: Version) -> Result<(), No> {
+pub(super) fn copy_before(here: Here<'_>, of: Version, to: Version) -> Result<First, No> {
     let Here { system, place, .. } = here;
     match is_there(place, &Path::new(files::DATA).join("data")) {
         Ok(true) => {}
-        // that version never started, so there is no mail
-        Ok(false) => return Ok(()),
+        Ok(false) => return Ok(First::Nothing),
         Err(_) => return Err(No::Program(ProgramNo::DataNotKnown)),
     }
     may_copy(system, place)?;
-    copy_to(system, place, &copy_of(of, now())).map_err(|_| No::NotWritten)
+    give(here, BEFORE, &Before { of, to, began: now(), goes: Goes::On })?;
+    Ok(First::CopyBegun)
+}
+
+/// A mail server is set up now, so what became of a copy before does not matter any more. While one is made, no order comes here.
+pub(super) fn forget_copy(place: &Place) -> Result<(), No> {
+    place.remove(Path::new(BEFORE)).map_err(|_| No::NotWritten)
 }
 
 /// Looks whether the upgrade can be done, and starts the service that does it.
 pub(super) fn begin(here: Here<'_>, to: Version) -> Result<(), No> {
-    let Here { system, place, .. } = here;
     let (from, was) = ready(here, to)?;
-    let began = now();
-    let plan = Plan { from, to, began, was, stage: Stage::Begun, trouble: BTreeSet::new() };
+    give(here, PLAN, &Plan { from, to, began: now(), was, stage: Stage::Begun, trouble: BTreeSet::new() })
+}
+
+/// Starts the service with this work, which it finds in the file `path`.
+fn give(here: Here<'_>, path: &str, work: &impl Serialize) -> Result<(), No> {
+    let Here { system, place, .. } = here;
     let started = || -> Result<(), ProgramNo> {
         place.put(Path::new(WORKER_UNIT), &content(worker(), 0o644)).map_err(|_| ProgramNo::NotWritten)?;
-        store(place, PLAN, &plan).map_err(|_| ProgramNo::NotWritten)?;
+        store(place, path, work).map_err(|_| ProgramNo::NotWritten)?;
         for words in [&["daemon-reload"][..], &["enable", "--quiet", WORKER]] {
             told(system, words)?;
         }
         match system.ask("systemctl", &["start", "--no-block", WORKER]) {
-            // Without an answer it may work already, so the plan has to stay: it keeps every other change away from the mail server. When it does not work
+            // Without an answer it may work already, so the file has to stay: it keeps every other change away from the mail server. When it does not work
             // yet, it begins with the next start of the machine, and the app shows that nothing is done so far.
             Answered::Well(_) | Answered::NoAnswer => Ok(()),
             Answered::Badly | Answered::NotThere => Err(ProgramNo::NotAtStart),
         }
     };
     started().map_err(|no| {
-        // Nothing has touched the mail server yet, and without the plan the service has nothing to do. When the plan stays, the app sees that it is there,
+        // Nothing has touched the mail server yet, and without the file the service has nothing to do. When the file stays, the app sees that it is there,
         // and the service takes it up when it starts.
         // drop: the first error counts
-        let _ = place.remove(Path::new(PLAN));
+        let _ = place.remove(Path::new(path));
         No::Program(no)
     })
 }
@@ -401,15 +454,39 @@ impl Plan {
     }
 }
 
-/// Does what is left of the upgrade.
+/// Does what is left of the copy or of the upgrade. There is never both: an order that begins one of them is refused while the other one works.
 pub(super) fn work(here: Here<'_>) -> Went {
     let place = here.place;
-    let mut plan = match stored::<Plan>(place, PLAN) {
-        Read::Known(plan) => plan,
-        Read::NotThere => return rest(here),
+    match (stored::<Before>(place, BEFORE), stored::<Plan>(place, PLAN)) {
         // systemd shows the service as failed, and the app shows that nobody knows
-        Read::NotKnown(_) => return Went::Again,
+        (Read::NotKnown(_), _) | (_, Read::NotKnown(_)) => Went::Again,
+        (Read::Known(before), _) if before.goes == Goes::On => copies(here, before),
+        (Read::Known(_) | Read::NotThere, Read::Known(plan)) => upgrades(here, plan),
+        (Read::Known(_) | Read::NotThere, Read::NotThere) => rest(here),
+    }
+}
+
+/// Makes the copy of older mail.
+fn copies(here: Here<'_>, before: Before) -> Went {
+    let Here { system, place, .. } = here;
+    let whole = copy_of(before.of, before.began);
+    let copied = match is_there(place, &whole) {
+        // the server went off right after it, and no mail server was set up since then
+        Ok(true) => Ok(()),
+        Ok(false) => copy_to(system, place, &whole),
+        Err(_) => Err(Trouble::NoCopy),
     };
+    let noted = match copied {
+        // From here on the new version may start on this mail, and the older one may not. `began` stands in the name of the copy, so when the server goes
+        // off between these two, both are done again.
+        Ok(()) => data::are_of(place, before.to).and_then(|()| place.remove(Path::new(BEFORE))).is_ok(),
+        Err(_) => store(place, BEFORE, &Before { goes: Goes::Wrong, ..before }).is_ok(),
+    };
+    if noted { rest(here) } else { Went::Again }
+}
+
+fn upgrades(here: Here<'_>, mut plan: Plan) -> Went {
+    let place = here.place;
     loop {
         let back = |trouble, data| Stage::GoesBack { why: BTreeSet::from([trouble]), data };
         let again = |mut plan: Plan, trouble| {

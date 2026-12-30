@@ -126,6 +126,35 @@ fn a_new_server_gets_its_mail_server_and_a_second_run_changes_nothing() {
     assert_eq!(changes(&server).len(), 2);
 }
 
+/// The copy takes hours with much mail. The set-up ends and says so, and a later one goes on.
+#[test]
+fn older_mail_is_copied_before_the_mail_server_is_set_up() {
+    let server = Server::new(SampleMail::with_older_mail(OLD));
+    server.mail.turns_out(Newer::Worse(BTreeSet::new()));
+    let run = |install: Install| {
+        let (result, events, install) = set_up(&server, &files(|_| Some(FILE)), install);
+        (result.map_err(|words| words.key), events, install)
+    };
+    let (result, events, install) = run(Install::default());
+    let copies = Words::new("azworkspace-mail-setup-copies");
+    assert_eq!((result, install.status(StepId::Service)), (Err(copies.key.clone()), &StepStatus::Failed(copies.clone())));
+    assert_eq!(events.last(), Some(&(StepId::Service, Event::Failed(copies.clone()))));
+    assert_eq!(changes(&server), ["mail-bring", "mail-set-up"]);
+
+    // it copies still: no order goes to the server
+    let (result, _, install) = run(install);
+    assert_eq!((result, changes(&server).len()), (Err(copies.key.clone()), 2));
+    // it did not work. That is said, and the server tries again
+    let (result, _, install) = run(install);
+    assert_eq!((result, changes(&server).len()), (Err("azworkspace-mail-setup-copies-again".to_string()), 3));
+    server.mail.turns_out(Newer::Good);
+    let (result, _, install) = run(install);
+    assert_eq!(result, Err(copies.key));
+    let (result, ..) = run(install);
+    assert_eq!(result.unwrap().installed.version.to_string(), "1.4.0");
+    assert_eq!(changes(&server), ["mail-bring", "mail-set-up", "mail-set-up", "mail-set-up"]);
+}
+
 #[test]
 fn a_file_with_another_hash_never_goes_to_the_server() {
     let cases: [(fn(&str) -> Option<&'static [u8]>, &str); 2] = [(|_| Some(b"another one"), "azworkspace-install-checksum"), (|_| None, "azworkspace-install-download")];
@@ -279,4 +308,7 @@ fn a_running_mail_server_says_what_is_wrong_with_it() {
         stand.upgrade = Upgrade::Works { from: OLD, to: OLD, step: crate::server_orders::program::Step::Copies, trouble: BTreeSet::from([Trouble::NoCopy]) };
     });
     assert_eq!(levels(&health()), [("upgrade", Level::Warn, "azworkspace-upgrade-card-running")]);
+    // and neither while older mail is copied before a set-up
+    server.mail.change(|stand| (stand.upgrade, stand.older_mail) = (Upgrade::None, OlderMail::Copies { of: OLD, to: OLD }));
+    assert_eq!(levels(&health()), [("older-mail", Level::Warn, "azworkspace-mail-setup-copies")]);
 }
