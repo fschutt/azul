@@ -34,9 +34,28 @@ fn request(body: &'static [u8]) -> Request<Full<Bytes>> {
         .unwrap()
 }
 
+/// More than any answer here has.
+const ENOUGH: ByteSize = ByteSize::kib(64);
+
 async fn ask(conns: &Conns, addr: &str) -> Result<(StatusCode, Bytes), ClusterError> {
     let by = Instant::now() + Duration::from_secs(10);
-    conns.ask(2, addr, request(b"hello"), by).await
+    conns.ask(2, addr, request(b"hello"), by, ENOUGH).await
+}
+
+/// Whoever asks says how long the answer may be. RED when a server that somebody took over can answer a small question
+/// with a hundred megabytes, and each server that asks it keeps them in its memory.
+#[tokio::test]
+async fn an_answer_that_is_longer_than_agreed_is_not_read() {
+    let addr = echo().await;
+    let conns = Conns::new(None);
+    let by = Instant::now() + Duration::from_secs(10);
+    let ask = |most| conns.ask(2, &addr, request(b"hello"), by, ByteSize::new(most));
+    assert_eq!(ask(5).await.unwrap().1, "hello");
+    let long = ask(4).await;
+    assert!(
+        matches!(long, Err(ClusterError::Unreachable(_))),
+        "{long:?}"
+    );
 }
 
 fn line(sender: Opening, opened: Instant) -> Line {
@@ -128,7 +147,7 @@ async fn a_request_out_of_time_does_not_end_the_connection_that_is_opening() {
     let conns = Conns::new(None);
     // The time ended a second ago. A timer rounds up to the next millisecond, so with `now` the connection and the request can still get through in time.
     let ended = Instant::now() - Duration::from_secs(1);
-    let late = conns.ask(2, &addr, request(b"hello"), ended).await;
+    let late = conns.ask(2, &addr, request(b"hello"), ended, ENOUGH).await;
     assert!(matches!(late, Err(ClusterError::Unsent(_))), "{late:?}");
     let opened = conns.lines().get(&2).unwrap().opened;
     assert_eq!(ask(&conns, &addr).await.unwrap().1, "hello");
