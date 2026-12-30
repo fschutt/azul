@@ -170,6 +170,9 @@ struct Trial<'a> {
     tx: Transaction<'a>,
     applied: LogIndex,
     leader: u64,
+    /// The checks of this server's copy, with the teams that it has in memory. A team that is read during a trial stays
+    /// there when the rows are taken back. It is found by the hash of its whole log, so it is used again only when the
+    /// same log is really written.
     checker: &'a Checker,
 }
 
