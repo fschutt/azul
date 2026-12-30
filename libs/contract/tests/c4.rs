@@ -1551,6 +1551,14 @@ const NOT_SIGNED: &[(&str, &str)] = &[
         "hash: over the keys of a new account that a device keeps",
     ),
     (
+        "azlin-new-person-kept-v1",
+        "hash: over the keys of an invited person that a device keeps",
+    ),
+    (
+        "azlin-answer-compared-v1",
+        "hash: the answer of an invited person whose six words were compared",
+    ),
+    (
         "azlin-device-note-v1",
         "hash: the sealed note for a new device",
     ),
