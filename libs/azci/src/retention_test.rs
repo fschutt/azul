@@ -177,6 +177,20 @@ fn the_sweep_of_a_start_runs_once_a_minute_and_says_what_it_did() {
 }
 
 #[test]
+fn a_low_disk_takes_the_git_packages_that_no_run_uses() {
+    let store = store("packages");
+    let place = store.root.join("git-packages/one-0123456789abcdef.git");
+    fs::create_dir_all(place.join("objects/pack")).expect("a repository");
+    fs::write(place.join("objects/pack/a.pack"), vec![7_u8; 1000]).expect("its pack");
+    fs::write(place.join("HEAD"), "ref: refs/heads/main\n").expect("its head");
+    assert_eq!(free_up(&store, MB), None, "it was used a moment ago");
+    let head = fs::OpenOptions::new().append(true).open(place.join("HEAD")).expect("the head");
+    head.set_modified(std::time::SystemTime::UNIX_EPOCH).expect("an old time");
+    assert!(free_up(&store, MB).is_some_and(|line| line.starts_with("removed git packages, ")));
+    assert!(!place.exists());
+}
+
+#[test]
 fn the_policy_reads_ci_toml_and_brings_values_into_range() {
     let store = store("policy");
     fs::create_dir_all(&store.root).expect("a folder");
