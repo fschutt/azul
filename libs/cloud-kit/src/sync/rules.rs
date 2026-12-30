@@ -61,6 +61,8 @@ pub enum IgnoreFile {
     /// The folder has one that cannot be read, and why: what it leaves out is not known, so a pass sends
     /// nothing that it did not send before.
     Unreadable(String),
+    /// The drive has another version that is not here yet. Only a pass that has read the drive can tell; the rules of a folder alone never say so.
+    ToCome,
 }
 
 /// The rules of every sync.
