@@ -138,6 +138,7 @@ impl Web {
             issued: p.issued,
             days: 400,
             rollout: p.rollout.clone(),
+            safe_from: BTreeMap::new(),
             notes: BTreeMap::from([(
                 "*".to_string(),
                 vec![("en".to_string(), format!("This is {}.", p.version))],

@@ -88,6 +88,7 @@ fn publish(web: &Path, root: &Pair, named: &Pair, key: &Pair, version: &str) {
         issued: now,
         days: 400,
         rollout: Rollout::Everyone,
+        safe_from: BTreeMap::new(),
         notes: BTreeMap::new(),
         folders: BTreeMap::from([("azwriter".to_string(), "docs".to_string())]),
     };

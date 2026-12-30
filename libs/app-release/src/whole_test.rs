@@ -94,6 +94,7 @@ fn publish(web: &Path, version: &str, issued: u64, key: &Keys) {
         issued,
         days: 400,
         rollout: Rollout::Everyone,
+        safe_from: [].into(),
         notes: [(
             "*".to_string(),
             vec![("en".to_string(), format!("This is {version}."))],

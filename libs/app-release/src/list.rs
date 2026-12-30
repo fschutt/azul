@@ -10,6 +10,7 @@
 //! folder docs
 //! tag 0.3.0
 //! rollout 10@1781320967 30@1781407367 50@1781493767 100@1781580167
+//! safe-from 0.2.4
 //! note en Tables keep their column widths.
 //! note de Tabellen behalten ihre Spaltenbreiten.
 //! file linux-x86_64 package AzWriter-linux.tar.gz 18900000 <SHA-384> AzWriter-linux
@@ -21,12 +22,17 @@
 //! One text for all apps: one signature, one request, and nobody can put the versions of two days together. An app may stand in it
 //! with several versions: while 0.3.1 is on its way to everyone, a computer that does not get it yet still gets 0.3.0.
 //!
+//! `safe-from 0.2.4`: every version of the app below 0.2.4 has a security hole that is known. `safe-from none`: none is known. The line is in every
+//! release, from the first list on. So an app that was away for some versions still knows that its update closes a hole: with 0.2.3 installed, 0.3.0 is
+//! urgent, although the hole was closed in 0.2.4 and 0.3.0 closes none itself.
+//!
 //! The last word of a `file` line is the program inside the package, and may hold spaces.
 
 use crate::{
     keys::check_issued,
     package::plain_path,
     refusal::{refuse, Refusal, Why},
+    safe_from::SafeFrom,
     text::{self, is_word, Lines},
     version,
 };
@@ -141,6 +147,15 @@ impl Rollout {
         }
         Some(Rollout::Steps(steps))
     }
+
+    /// Whether it ends before everyone has the release.
+    #[must_use]
+    pub fn is_halted(&self) -> bool {
+        match self {
+            Rollout::Everyone => false,
+            Rollout::Steps(steps) => steps.last().is_none_or(|(percent, _)| *percent < 100),
+        }
+    }
 }
 
 /// Which computers a check asks for.
@@ -175,6 +190,8 @@ pub struct AppRelease {
     /// The release of its files at the second source (`0.3.0`).
     pub tag: String,
     pub rollout: Rollout,
+    /// Never above the version of the release.
+    pub safe_from: SafeFrom,
     /// What is new: the language and one sentence, in the order they are shown.
     pub notes: Vec<(String, String)>,
     pub files: Vec<ReleaseFile>,
@@ -206,12 +223,13 @@ impl AppRelease {
 
     fn write(&self, out: &mut String) {
         out.push_str(&format!(
-            "app {} {}\nfolder {}\ntag {}\nrollout {}\n",
+            "app {} {}\nfolder {}\ntag {}\nrollout {}\nsafe-from {}\n",
             self.app,
             self.version,
             self.folder,
             self.tag,
-            self.rollout.text()
+            self.rollout.text(),
+            self.safe_from.text()
         ));
         for (language, note) in &self.notes {
             out.push_str(&format!("note {language} {note}\n"));
@@ -251,6 +269,8 @@ impl AppRelease {
         }
         let rollout =
             Rollout::parse(lines.take("rollout")?).ok_or_else(|| bad("a rollout that is none"))?;
+        let safe_from = SafeFrom::read(lines.take("safe-from")?, version)
+            .map_err(|refusal| bad(&refusal.detail))?;
         let mut notes = Vec::new();
         while let Some(note) = lines.take_if("note") {
             let (language, sentence) = note
@@ -286,6 +306,7 @@ impl AppRelease {
             folder: folder.to_string(),
             tag: tag.to_string(),
             rollout,
+            safe_from,
             notes,
             files,
         })
@@ -397,6 +418,20 @@ impl List {
             {
                 return refuse(Why::Unreadable, format!("the list has {head:?} twice"));
             }
+            // A newer version of an app does not forget a hole that an older one names.
+            let forgets = |r: &AppRelease| {
+                if version::newer(&r.version, &release.version) {
+                    r.safe_from.is_below(&release.safe_from)
+                } else {
+                    release.safe_from.is_below(&r.safe_from)
+                }
+            };
+            if list.of(&release.app).any(forgets) {
+                return refuse(
+                    Why::Unreadable,
+                    format!("the list has two versions of {}, and the newer one has the lower safe-from", release.app),
+                );
+            }
             list.releases.push(release);
         }
         lines.end()?;
@@ -447,6 +482,13 @@ impl List {
     pub fn newest(&self, app: &str) -> Option<&AppRelease> {
         self.of(app)
             .max_by(|a, b| version::compare(&a.version, &b.version))
+    }
+
+    /// Which versions of `app` have a known hole: what its newest version says, whoever may have that one.
+    #[must_use]
+    pub fn safe_from(&self, app: &str) -> &SafeFrom {
+        self.newest(app)
+            .map_or(&SafeFrom::NoHoleKnown, |release| &release.safe_from)
     }
 
     /// The newest version of `app` above `installed` that `audience` may have at `now` and that has a file for `platform`.

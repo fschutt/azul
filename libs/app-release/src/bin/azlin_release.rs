@@ -28,6 +28,7 @@ use azul_app_release::{
     marks::Marks,
     package,
     pins::{RootPin, Trust},
+    safe_from::SafeFrom,
     sign::{list_of, preview, Asset, Plan},
     text,
 };
@@ -173,6 +174,9 @@ struct PlanFile {
     days: u64,
     /// `everyone`, `four-days` (10, 30, 50, 100 percent) or `halted` (nobody who does not have it).
     rollout: String,
+    /// The app, or `*`, and the lowest version without a known hole, or `none`.
+    #[serde(default)]
+    safe_from: BTreeMap<String, String>,
     #[serde(default)]
     notes: BTreeMap<String, Vec<(String, String)>>,
     folders: BTreeMap<String, String>,
@@ -214,6 +218,16 @@ fn list_text(
             ))
         }
     };
+    let safe_from = file
+        .safe_from
+        .into_iter()
+        .map(|(app, value)| match SafeFrom::parse(&value) {
+            Some(safe) => Ok((app, safe)),
+            None => usage(format!(
+                "the safe version of {app} is a version or none, not {value:?}"
+            )),
+        })
+        .collect::<Result<BTreeMap<_, _>, _>>()?;
     let assets_path = Path::new(folder).join("release-assets.json");
     let assets: Vec<Asset> = serde_json::from_slice(&read(&assets_path.to_string_lossy())?)
         .map_err(|e| Failure::Usage(format!("{}: {e}", assets_path.display())))?;
@@ -227,6 +241,7 @@ fn list_text(
         issued,
         days: file.days,
         rollout,
+        safe_from,
         notes: file.notes,
         folders: file.folders,
     };

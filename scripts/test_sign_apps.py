@@ -86,6 +86,21 @@ class Parts(Folder):
             with self.assertRaises(sign_apps.Refused):
                 sign_apps.notes_of(path)
 
+    def test_the_closed_holes_are_named_for_each_app(self):
+        def safe(closes=None, safe_from=None, forgets=False):
+            args = argparse.Namespace(version="0.3.1", closes_hole=closes, safe_from=safe_from)
+            return sign_apps.safe_from_of(args, self.assets, forgets)
+        self.assertEqual(safe(), {})
+        self.assertEqual(safe("azwriter"), {"azwriter": "0.3.1"})
+        self.assertEqual(safe("all"), {"*": "0.3.1"})
+        self.assertEqual(safe("azwriter", "azworkspace=0.3.0"), {"azwriter": "0.3.1", "azworkspace": "0.3.0"})
+        self.assertEqual(safe(None, "all=none", forgets=True), {"*": "none"})
+        for wrong in (("azmial", None), (None, "azwriter"), (None, "azwriter="), ("azwriter", "azwriter=none")):
+            with self.assertRaises(sign_apps.Refused, msg=wrong):
+                safe(*wrong)
+        with self.assertRaisesRegex(sign_apps.Refused, "still missing: azworkspace$"):
+            safe("azwriter", forgets=True)
+
     def test_the_compiled_root_keys_are_read(self):
         path = self.root / "anchors.rs"
         path.write_text('pub const UPDATE_ROOT_KEYS: &[&str] = &[\n    "1:3:aa",\n    "2:3:bb",\n];\n')
@@ -163,6 +178,10 @@ class Signing(Folder):
         code, said = self.sign("0.2.0", "back.json")
         self.assertEqual((code, (self.root / "back.json").exists()), (1, False), said)
 
+    def safe(self, name):
+        text = json.loads((self.root / name).read_text())["list"]["text"]
+        return [line.removeprefix("safe-from ") for line in text.splitlines() if line.startswith("safe-from ")]
+
     def listed(self, name):
         text = json.loads((self.root / name).read_text())["list"]["text"]
         return [line.removeprefix("app ") for line in text.splitlines() if line.startswith("app ")]
@@ -207,9 +226,31 @@ class Signing(Folder):
             code, said = self.sign("0.4.0", "after.json", *before, secret=new[0])
             self.assertEqual((code, (self.root / "after.json").exists()), (1, False), said)
             self.assertIn("release key 1 was replaced", said)
+        # What the list of the old key said of holes is not lost in silence: every app is named.
         code, said = self.sign("0.4.0", "after.json", "--before", "none", secret=new[0])
+        self.assertEqual((code, (self.root / "after.json").exists()), (1, False), said)
+        self.assertIn("still missing: azworkspace, azwriter", said)
+        code, said = self.sign("0.4.0", "after.json", "--before", "none", "--safe-from", "azwriter=0.3.0,azworkspace=none", secret=new[0])
         self.assertEqual(code, 0, said)
         self.assertEqual(self.listed("after.json"), ["azworkspace 0.4.0", "azwriter 0.4.0"])
+        self.assertEqual(self.safe("after.json"), ["none", "0.3.0"])
+
+    def test_a_closed_hole_goes_to_everyone_at_once_and_is_not_forgotten(self):
+        self.assertEqual(self.sign("0.3.0", "first.json", "--rollout", "everyone")[0], 0)
+        time.sleep(1.1)
+        code, said = self.sign("0.3.1", "fix.json", "--closes-hole", "azwriter")
+        self.assertEqual(code, 0, said)
+        self.assertIn("closes a hole", said)
+        self.assertEqual(self.listed("fix.json"), ["azworkspace 0.3.1", "azworkspace 0.3.0", "azwriter 0.3.1"], "AzWriter is for everyone at once")
+        self.assertEqual(self.safe("fix.json"), ["none", "none", "0.3.1"])
+        time.sleep(1.1)
+        code, said = self.sign("0.3.2", "next.json", "--rollout", "everyone")
+        self.assertEqual(code, 0, said)
+        self.assertEqual(self.safe("next.json"), ["none", "0.3.1"])
+        time.sleep(1.1)
+        code, said = self.sign("0.3.3", "back.json", "--safe-from", "azwriter=none")
+        self.assertEqual((code, (self.root / "back.json").exists()), (1, False), said)
+        self.assertIn("a known hole is never forgotten", said)
 
     def test_an_app_without_the_root_key_is_not_signed(self):
         self.add("AzWriter", b"writer")
@@ -223,7 +264,7 @@ class Signing(Folder):
 
     def test_who_does_not_type_the_version_signs_nothing(self):
         args = argparse.Namespace(dir=str(self.release), version="0.3.0", signer=self.signer(self.key[0]), out=str(self.root / "o.json"), channel="stable", tag=None,
-                                  rollout="everyone", notes=None, before=None, statements=str(self.statements), pins=self.pins, tool=TOOL, yes=False)
+                                  rollout="everyone", closes_hole=None, safe_from=None, notes=None, before=None, statements=str(self.statements), pins=self.pins, tool=TOOL, yes=False)
         with self.assertRaisesRegex(sign_apps.Refused, "nothing was signed"):
             sign_apps.sign(args, say=lambda _: None, agree=lambda _: False)
         self.assertFalse((self.root / "calls").exists() or (self.root / "o.json").exists())

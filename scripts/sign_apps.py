@@ -3,7 +3,7 @@
 
     scripts/sign-release.sh apps --dir FOLDER --version 0.3.0 --signer COMMAND --out stable.json
         [--channel stable|beta] [--tag 0.3.0] [--rollout four-days|everyone|halted] [--notes notes.json] [--before FILE|none]
-        [--statements FOLDER] [--pins PINS] [--tool azlin-release] [--yes]
+        [--closes-hole all|APP,APP] [--safe-from APP=VERSION,APP=none] [--statements FOLDER] [--pins PINS] [--tool azlin-release] [--yes]
 
 FOLDER is what scripts/demo_publish.py assemble wrote: the files of the release page and release-assets.json. The result is one file for the
 channel: a list of every app with the SHA-384 of its files, signed once by the release key, and the statements that lead from the root key to that
@@ -19,6 +19,10 @@ key. The clients read it at https://azlin.io/dl/updates/<channel>.json (libs/app
 The list before is the one that was signed here last: a copy stays as signed-<channel>.json in the folder of the statements, which is in the repository.
 What is online is never read: what stays from the list before is signed again, so it has to be the owner's own. After the release key was replaced the
 old list does not count any more: --before none, with every app in the folder.
+
+--closes-hole azmail,azdrive: this release closes a security hole in these apps. Everyone gets them at once, whatever --rollout says (but halted), and
+the apps tell everybody with an older version. Every app has its own copy of the toolkit in it, so a hole there is one of `all`. The lists after this one
+remember it by themselves. After --before none they cannot: then --safe-from names for every app the lowest version without a known hole, or none.
 
 --statements is the folder with the public files of the ceremony (scripts/release_custody/ROOT_KEY.md): the statement about the release key with the
 highest number is taken, and every step from root to root. --notes is {"en": ["..."], "de": ["..."]}, or the same for single apps:
@@ -119,6 +123,29 @@ def notes_of(path):
     return out
 
 
+def safe_from_of(args, assets, forgets):
+    """{app or *: the lowest version without a known hole, or none}, from --closes-hole and --safe-from. `forgets`: there was a list, and this one does not
+    start from it, so every app needs its value here."""
+    apps = {a["app"].lower() for a in assets}
+    out = {}
+    for app in filter(None, (args.closes_hole or "").split(",")):
+        out["*" if app == "all" else app] = args.version
+    for entry in filter(None, (args.safe_from or "").split(",")):
+        app, _, value = entry.partition("=")
+        app = "*" if app == "all" else app
+        if not value or app in out:
+            raise Refused(f"--safe-from {entry}: it is APP=VERSION or APP=none, and each app is named once, here or in --closes-hole")
+        out[app] = value
+    unknown = sorted(set(out) - apps - {"*"})
+    if unknown:
+        raise Refused(f"{', '.join(unknown)}: no such app in this release")
+    missing = sorted(apps - set(out))
+    if forgets and missing and "*" not in out:
+        raise Refused("nothing is taken over from the list before, so its known holes would be forgotten. "
+                      f"Name them with --safe-from APP=VERSION or APP=none, still missing: {', '.join(missing)}")
+    return out
+
+
 def statements_of(folder):
     """The arguments for `bundle`: the newest statement about the release key, and the steps from root to root in their order."""
     folder = pathlib.Path(folder)
@@ -170,12 +197,13 @@ def sign(args, say=print, agree=ask):
     look_into(folder, desktop, pins)
     signed_before = pathlib.Path(args.statements) / f"signed-{args.channel}.json"
     before = args.before or (signed_before if signed_before.is_file() else "none")
+    safe_from = safe_from_of(args, desktop, forgets=str(before) == "none" and signed_before.is_file())
     tool = tool_command(args.tool)
     with tempfile.TemporaryDirectory(prefix="sign-apps-") as work:
         plan, text, signature, made = (pathlib.Path(work) / name for name in ("plan.json", "list.txt", "list.sig", "made.json"))
         plan.write_text(json.dumps({
             "channel": args.channel, "version": args.version, "tag": args.tag or args.version, "rollout": args.rollout,
-            "notes": notes_of(args.notes), "folders": folders_of(desktop),
+            "safe_from": safe_from, "notes": notes_of(args.notes), "folders": folders_of(desktop),
         }), encoding="utf-8")
         say(run(tool, "list-text", folder, plan, text, *([] if str(before) == "none" else [before, pins, key[0]])))
         if not args.yes and not agree(args.version):
@@ -200,6 +228,8 @@ def main(argv):
     ap.add_argument("--tag")
     ap.add_argument("--rollout", default="four-days", choices=("four-days", "everyone", "halted"),
                     help="halted: nobody else gets this version, whoever has it keeps it")
+    ap.add_argument("--closes-hole", help="the apps whose security hole this release closes, with commas, or all")
+    ap.add_argument("--safe-from", help="APP=VERSION: the lowest version without a known hole, or APP=none, with commas; all=... is for every app")
     ap.add_argument("--notes")
     ap.add_argument("--before", help="another list than the one that was signed here last, or none")
     ap.add_argument("--statements", default=str(STATEMENTS))

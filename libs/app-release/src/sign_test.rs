@@ -14,6 +14,7 @@ fn plan(version: &str) -> Plan {
         issued: NOW,
         days: 400,
         rollout: Rollout::Everyone,
+        safe_from: BTreeMap::new(),
         notes: BTreeMap::from([(
             "*".to_string(),
             vec![("en".to_string(), "Faster start.".to_string())],
@@ -263,6 +264,97 @@ fn the_list_before_goes_on_where_it_has_to() {
     )
     .unwrap();
     assert_eq!(versions(&again), ["azsheets 0.3.0", "azwriter 0.3.1"]);
+}
+
+/// Two apps in one release: the hole of one of them is closed at once, the other one goes out step by step.
+#[test]
+fn a_closed_hole_goes_to_everyone_at_once_and_stays_in_the_lists_after() {
+    let dir = TempDir::new("sign-hole");
+    let mut assets = writer(dir.path());
+    assets.push(asset(
+        dir.path(),
+        "AzSheets-linux.tar.gz",
+        "AzSheets",
+        "linux",
+        &[("AzSheets-linux", 0o755, b"elf")],
+    ));
+    let made = |version: &str,
+                day: u64,
+                rollout: Rollout,
+                safe: &[(&str, &str)],
+                before: Option<&List>| {
+        let named =
+            |(app, value): &(&str, &str)| (app.to_string(), SafeFrom::parse(value).unwrap());
+        let plan = Plan {
+            issued: NOW + day * DAY,
+            rollout,
+            safe_from: safe.iter().map(named).collect(),
+            ..plan(version)
+        };
+        list_of(dir.path(), &assets, &plan, before)
+    };
+    let slow = |day: u64| Rollout::four_days(NOW + day * DAY);
+    let first = made("0.3.0", 0, Rollout::Everyone, &[], None).unwrap();
+    assert_eq!(first.safe_from("azwriter"), &SafeFrom::NoHoleKnown);
+
+    let fix = made("0.3.1", 1, slow(1), &[("azwriter", "0.3.1")], Some(&first)).unwrap();
+    let safe = SafeFrom::Version("0.3.1".into());
+    assert_eq!(
+        (fix.safe_from("azwriter"), fix.safe_from("azsheets")),
+        (&safe, &SafeFrom::NoHoleKnown)
+    );
+    assert_eq!(fix.newest("azwriter").unwrap().rollout, Rollout::Everyone);
+    assert_eq!(fix.newest("azsheets").unwrap().rollout, slow(1));
+    assert!(preview(&fix, Some(&first)).contains("closes a hole"));
+
+    // The next release says nothing of it: the hole of 0.3.0 stays known, and 0.3.1 stays in the list for the ones who wait for 0.3.2.
+    let next = made("0.3.2", 2, slow(2), &[], Some(&fix)).unwrap();
+    assert_eq!(next.safe_from("azwriter"), &safe);
+    assert_eq!(next.newest("azwriter").unwrap().rollout, slow(2));
+    assert!(next.of("azwriter").any(|r| r.version == "0.3.1"));
+
+    // The fix is broken: it is halted, and the hole stays known.
+    let halted = Rollout::Steps(vec![(1, NOW + 9_999 * DAY)]);
+    let stopped = made("0.3.1", 2, halted.clone(), &[], Some(&fix)).unwrap();
+    assert_eq!(stopped.newest("azwriter").unwrap().rollout, halted);
+    assert_eq!(stopped.safe_from("azwriter"), &safe);
+
+    // One value for all apps of the release.
+    let all = made("0.3.3", 3, slow(3), &[("*", "0.3.3")], Some(&next)).unwrap();
+    assert!(
+        all.releases
+            .iter()
+            .all(|r| r.version == "0.3.3" && r.rollout == Rollout::Everyone),
+        "{all:?}"
+    );
+
+    let refused =
+        |safe: &[(&str, &str)]| made("0.3.2", 2, slow(2), safe, Some(&fix)).unwrap_err().why;
+    assert_eq!(
+        refused(&[("azwriter", "0.3.0")]),
+        Why::Older,
+        "it goes backwards"
+    );
+    assert_eq!(
+        refused(&[("azwriter", "none")]),
+        Why::Older,
+        "it is forgotten"
+    );
+    assert_eq!(
+        refused(&[("*", "none")]),
+        Why::Older,
+        "it is forgotten for all apps"
+    );
+    assert_eq!(
+        refused(&[("azwriter", "0.3.3")]),
+        Why::Unreadable,
+        "above the version offered"
+    );
+    assert_eq!(
+        refused(&[("azmail", "0.3.2")]),
+        Why::Unreadable,
+        "an app that is not in the release"
+    );
 }
 
 #[test]

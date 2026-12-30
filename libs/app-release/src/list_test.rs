@@ -90,6 +90,26 @@ fn every_line_has_to_be_in_form_whatever_app_it_is_about() {
             text.replacen("rollout everyone", "rollout 0@5", 1),
         ),
         (
+            "no line safe-from",
+            text.replacen("safe-from none\n", "", 1),
+        ),
+        (
+            "a safe-from without a version",
+            text.replacen("safe-from none", "safe-from yes", 1),
+        ),
+        (
+            "a safe-from above the version",
+            text.replacen("safe-from none", "safe-from 0.3.2", 1),
+        ),
+        (
+            "a newer version that forgets the hole of an older one",
+            text.replacen(
+                "tag 0.3.0\nrollout everyone\nsafe-from none",
+                "tag 0.3.0\nrollout everyone\nsafe-from 0.3.0",
+                1,
+            ),
+        ),
+        (
             "a note without a language",
             text.replacen("note en ", "note ", 1),
         ),
@@ -198,6 +218,8 @@ fn the_rollout_opens_step_by_step_and_a_halted_one_stays() {
         "a rollout that ends at 10 percent reaches nobody else"
     );
     assert_eq!(Rollout::Everyone.percent(0), 100);
+    assert!(halted.is_halted());
+    assert!(!steps.is_halted() && !Rollout::Everyone.is_halted());
 }
 
 #[test]
@@ -243,6 +265,40 @@ fn a_computer_gets_the_newest_version_it_may_have() {
         Ok(None),
         "an app that is not in the list"
     );
+}
+
+/// 0.3.1 closed a hole, 0.3.2 closes none. Who has 0.3.0 still has the hole, who has 0.3.1 has not.
+#[test]
+fn the_list_says_which_installed_versions_have_a_hole() {
+    let mut fix = release("azwriter", "0.3.1");
+    fix.safe_from = SafeFrom::Version("0.3.1".into());
+    let mut next = release("azwriter", "0.3.2");
+    next.safe_from = fix.safe_from.clone();
+    next.rollout = Rollout::four_days(NOW);
+    let made = list(vec![next, fix, release("azsheets", "0.3.0")]);
+    assert!(made
+        .text()
+        .contains("\nrollout everyone\nsafe-from 0.3.1\nnote "));
+    let read = List::parse(&made.text()).unwrap();
+    assert_eq!(read, made);
+
+    let holes = |app: &str, installed: &str| read.safe_from(app).has_hole(installed);
+    assert!(holes("azwriter", "0.3.0"));
+    assert!(
+        holes("azwriter", "0.3.1-beta.1"),
+        "a beta comes before its version"
+    );
+    assert!(!holes("azwriter", "0.3.1"));
+    assert!(!holes("azwriter", "0.3.2"));
+    assert!(!holes("azsheets", "0.1.0"), "no hole of AzSheets is known");
+    assert!(!holes("azpaint", "0.1.0"), "an app that is not in the list");
+    // Nobody waits for the fix, also where a package manager installs the app. 0.3.2 comes in its turn.
+    for who in [Audience::Cohort(99), Audience::Told] {
+        let offer = read
+            .offer("azwriter", "0.3.0", "linux-x86_64", who, NOW)
+            .unwrap();
+        assert_eq!(offer.map(|r| r.version.as_str()), Some("0.3.1"), "{who:?}");
+    }
 }
 
 #[test]

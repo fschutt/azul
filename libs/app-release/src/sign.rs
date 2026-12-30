@@ -10,6 +10,7 @@ use crate::{
     list::{is_app, AppRelease, Form, List, ReleaseFile, Rollout, FILE_MAX},
     package,
     refusal::{refuse, Refusal, Why},
+    safe_from::SafeFrom,
     version,
 };
 
@@ -33,7 +34,11 @@ pub struct Plan {
     pub issued: u64,
     /// The days until the list ends.
     pub days: u64,
+    /// For every app of the release but the ones whose hole it closes: those get it at once.
     pub rollout: Rollout,
+    /// The lowest version without a known hole, for each app by its key; the key `*` is for every app of the release. An app that is not named keeps the
+    /// value of the list before. The version of the release itself: this release closes a hole.
+    pub safe_from: BTreeMap<String, SafeFrom>,
     /// What is new, for each app by its key: the language and the sentence. The key `*` is for every app.
     pub notes: BTreeMap<String, Vec<(String, String)>>,
     /// The folder of an app's files at the first source, by its key (`azwriter` is `docs`).
@@ -148,6 +153,7 @@ pub fn list_of(
                     folder: place.clone(),
                     tag: plan.tag.clone(),
                     rollout: plan.rollout.clone(),
+                    safe_from: SafeFrom::NoHoleKnown,
                     notes,
                     files: Vec::new(),
                 },
@@ -172,6 +178,9 @@ pub fn list_of(
         if before.channel != plan.channel || before.issued >= plan.issued {
             return Err(bad(format!("the list before is of the channel {} and of {}: a new one has to be of the same channel and later", before.channel, before.issued)));
         }
+    }
+    name_holes(&mut releases, plan, before)?;
+    if let Some(before) = before {
         keep_from(before, plan, &mut releases)?;
     }
     releases.sort_by(|a, b| {
@@ -187,6 +196,71 @@ pub fn list_of(
     };
     // The reader of the clients decides whether this is a list.
     List::parse(&list.text())
+}
+
+/// Gives each release of the plan its `safe-from`: the one that the plan names, or the one of the list before. An app whose hole this release closes gets
+/// it for everyone at once, unless the release is halted.
+///
+/// # Errors
+///
+/// An app that is not in the release, a version above the release ([`Why::Unreadable`]), or a value below the one before ([`Why::Older`]).
+fn name_holes(
+    releases: &mut [AppRelease],
+    plan: &Plan,
+    before: Option<&List>,
+) -> Result<(), Refusal> {
+    let unknown = |app: &&String| *app != "*" && !releases.iter().any(|r| r.app == **app);
+    if let Some(app) = plan.safe_from.keys().find(unknown) {
+        return refuse(
+            Why::Unreadable,
+            format!("the plan names the safe version of {app}, which is not in this release"),
+        );
+    }
+    for release in releases {
+        let was = before.map_or(&SafeFrom::NoHoleKnown, |b| b.safe_from(&release.app));
+        let named = plan
+            .safe_from
+            .get(&release.app)
+            .or_else(|| plan.safe_from.get("*"));
+        let safe_from = named.unwrap_or(was).clone();
+        if safe_from.is_below(was) {
+            return refuse(
+                Why::Older,
+                format!(
+                    "{} is safe from {} on in the list before, this one says {}: a known hole is never forgotten",
+                    release.app,
+                    was.text(),
+                    safe_from.text()
+                ),
+            );
+        }
+        if safe_from.has_hole(&release.version) {
+            return refuse(
+                Why::Unreadable,
+                format!(
+                    "{} is safe from {} on, and this release is only {}",
+                    release.app,
+                    safe_from.text(),
+                    release.version
+                ),
+            );
+        }
+        release.safe_from = safe_from;
+        if closes_hole(release) && !release.rollout.is_halted() {
+            release.rollout = Rollout::Everyone;
+        }
+    }
+    Ok(())
+}
+
+/// Whether `release` is the first version of its app without the hole.
+fn closes_hole(release: &AppRelease) -> bool {
+    match &release.safe_from {
+        SafeFrom::NoHoleKnown => false,
+        SafeFrom::Version(safe) => {
+            version::compare(safe, &release.version) == std::cmp::Ordering::Equal
+        }
+    }
 }
 
 /// What stays of the list before: the newest version of an app that is not in this release, and for the others the newest one that everyone may
@@ -255,6 +329,14 @@ pub fn preview(list: &List, before: Option<&List>) -> String {
             r.version,
             files.join(", ")
         ));
+        if closes_hole(r) {
+            out.push_str(&format!(
+                "  {:<20} closes a hole: every version below {} is told that it has one\n",
+                "", r.version
+            ));
+        } else if let SafeFrom::Version(safe) = &r.safe_from {
+            out.push_str(&format!("  {:<20} safe from {safe} on\n", ""));
+        }
         if kept {
             let hashes: Vec<String> = r
                 .files
