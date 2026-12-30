@@ -56,6 +56,7 @@ use crate::secret::Secret;
 use crate::sign::{DeviceDirectory, SignKeypair, VerifyAt};
 use crate::space::{check_link_pair, dedup_is_consistent, SpaceKey, CHAIN_MAX};
 
+pub mod check;
 pub mod hierarchy;
 pub mod person;
 pub mod recovery;
@@ -97,6 +98,10 @@ pub enum StrongError {
     Malformed(&'static str),
     /// The envelope is for another context than the caller expects. Checked before anything else.
     CtxMismatch,
+    /// Another device signed the envelope than the one that signed the entry beside it.
+    OtherSigner,
+    /// The envelope is wrapped to another key than the one that the row names.
+    OtherRecipient,
     /// The device directory refused: an unknown signer, a key not active yet, a revoked key, a
     /// directory that cannot answer.
     Directory(DirectoryError),
@@ -136,6 +141,8 @@ impl fmt::Display for StrongError {
             StrongError::Entropy(e) => write!(f, "{e}"),
             StrongError::Malformed(field) => write!(f, "the strong envelope is malformed: {field}"),
             StrongError::CtxMismatch => f.write_str("the envelope is for another context"),
+            StrongError::OtherSigner => f.write_str("another device signed the envelope"),
+            StrongError::OtherRecipient => f.write_str("the envelope is wrapped to another key"),
             StrongError::Directory(e) => write!(f, "{e}"),
             StrongError::Unverified(reason) => write!(f, "the signature set did not verify: {reason:?}"),
             StrongError::Classic(e) => write!(f, "the old envelope did not open: {e}"),
@@ -682,8 +689,13 @@ fn verify_envelope(
     }
     let _header = envelope.header()?;
     let verify_keys = dir.verify_keys(&envelope.signer, at).map_err(StrongError::Directory)?;
+    verify_with(policy, envelope, &verify_keys)
+}
+
+/// Whether these keys signed the envelope as it is.
+fn verify_with(policy: &Policy, envelope: &StrongEnvelope, keys: &VerifyKeys) -> Result<(), StrongError> {
     let message = signed_message(&envelope.signer, &envelope.ctx, &envelope.sealed);
-    match sig::verify(policy, &verify_keys, STRONG_ENVELOPE_DOMAIN, &message, &envelope.sigs) {
+    match sig::verify(policy, keys, STRONG_ENVELOPE_DOMAIN, &message, &envelope.sigs) {
         Verdict::Verified(_) => Ok(()),
         Verdict::Unverified(failure) => Err(StrongError::Unverified(failure.reason)),
     }
@@ -867,6 +879,10 @@ mod guard_test;
 #[cfg(test)]
 #[path = "recovery_test.rs"]
 mod recovery_test;
+
+#[cfg(test)]
+#[path = "check_test.rs"]
+mod check_test;
 
 #[cfg(test)]
 #[path = "person_test.rs"]

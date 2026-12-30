@@ -5,9 +5,10 @@
 use azlin_contract::{DriveAccess, ReadOnlyWhy};
 use azlin_keys::Span;
 use azlin_regbase::{
-    AccountKind, ClientVersion, DayStart, FamilyId, Generation, LogIndex, PolicyEpoch, SmallText,
-    TokenHash, UsedHashes,
+    AccountKind, ClientVersion, DayStart, FamilyId, Generation, LogIndex, Place, PolicyEpoch,
+    SmallText, TokenHash, UsedHashes,
 };
+use azlin_seams::{ChainSeq, RestoreEpoch};
 
 use crate::apply::Refusal;
 use crate::columns::{ColumnKind, TimeKind, REGISTRY_COLUMNS};
@@ -24,7 +25,7 @@ use crate::session::{
     SsoFacts,
 };
 use crate::store::{Change, Overlay, RegistryRead, RegistryStore};
-use crate::testkit::{log_of, CountingRead, FaultyRead, Fixture, SeededRng, TestToken};
+use crate::testkit::{first_entry, log_of, CountingRead, FaultyRead, Fixture, SeededRng, TestToken};
 
 use super::support::{
     at, changes_nothing, commit, day, day_of, edit_account, edit_device, edit_family, edit_member,
@@ -54,7 +55,8 @@ fn s9b_01_refresh_with_the_current_token_rotates_and_grants() {
     let before = super::support::family_row(&fx, fx.family);
     let new = next_token(&mut fx);
     let now = at(3, 5 * 3_600);
-    let cmd = token_cmd(&fx, fx.family, fx.token.hash, &new);
+    let mut cmd = token_cmd(&fx, fx.family, fx.token.hash, &new);
+    cmd.restores = RestoreEpoch::new(4);
     let applied = run(&fx.reg, &fx, now, &cmd);
 
     let expected = FamilyRow {
@@ -86,6 +88,11 @@ fn s9b_01_refresh_with_the_current_token_rotates_and_grants() {
             sso: None,
             holder: row_of_device.keys.signer().unwrap().id(),
             hardware: None,
+            place: Place {
+                seq: ChainSeq::MIN,
+                hash: first_entry(fx.account).hash,
+                restores: RestoreEpoch::new(4),
+            },
         }
     );
     assert_eq!(grant.generation, Some(Generation::new(1)));

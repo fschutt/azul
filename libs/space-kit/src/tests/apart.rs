@@ -178,3 +178,107 @@ fn the_index_of_somebody_who_is_no_manager_any_more_gives_way() {
     }
     assert_eq!(files(&dora), files_of_both(false));
 }
+
+/// Whether the program of `service` has something to tell about changes that are gone.
+fn has_to_tell(service: &Service) -> bool {
+    service.unfinished().iter().any(|left| matches!(left.work, Work::TellLostChanges { .. }))
+}
+
+/// Anna and Ben, an editor, with the files of before in the space "team" of the account in `dir`.
+fn anna_and_ben(dir: &std::path::Path) -> (Computer, Computer) {
+    let (annas, bens) = (Computer::new(dir, "Anna"), Computer::new(dir, "Ben"));
+    let anna = annas.connect().unwrap();
+    let space = anna.space("team", true).unwrap();
+    bens.join(&anna.invite_member("Ben").unwrap()).unwrap();
+    space.grant("Ben", Role::Editor).unwrap();
+    put_files_of_before(&space);
+    (annas, bens)
+}
+
+/// Ben writes in his copy of the folder, and nothing of that ever comes into the folder of Anna: it is as if her computer had cleared it away, because no
+/// index named it. Ben hears that until he says that he knows it, also after his program was started again.
+#[test]
+fn changes_that_the_drive_has_no_more_are_named_until_the_person_knows_it() {
+    let (dir, copy) = (folder(), folder());
+    let (annas, bens) = anna_and_ben(dir.path());
+    copy_tree(dir.path(), copy.path());
+    let bens = bens.at_copy(copy.path());
+    work_alone(&bens.connect().unwrap(), "ben", "anna");
+    work_alone(&annas.connect().unwrap(), "anna", "ben");
+
+    let bens = bens.at_copy(dir.path());
+    for _ in 0..2 {
+        let ben = bens.connect().unwrap();
+        assert!(!files(&ben).contains_key("ben adds.txt"));
+        let lost = ben.space("team", false).unwrap().lost_changes();
+        assert_eq!(lost.iter().map(|lost| lost.why).collect::<Vec<_>>(), [WhyLost::ClearedAway]);
+        assert!(lost[0].at.is_some() && has_to_tell(&ben), "{:?}", ben.unfinished());
+    }
+    let ben = bens.connect().unwrap();
+    ben.space("team", false).unwrap().lost_changes_are_known().unwrap();
+    for ben in [ben, bens.connect().unwrap()] {
+        files(&ben);
+        assert!(ben.space("team", false).unwrap().lost_changes().is_empty() && !has_to_tell(&ben), "{:?}", ben.unfinished());
+    }
+}
+
+/// Ben wrote, and Anna's computer read it, sealed the index again under a new key, and took the old parts away. His computer finds none of the parts that its
+/// copy names, and nothing is lost.
+#[test]
+fn changes_that_another_computer_sealed_again_are_not_called_lost() {
+    let dir = folder();
+    let (annas, bens) = anna_and_ben(dir.path());
+    work_alone(&bens.connect().unwrap(), "ben", "anna");
+    let anna = annas.connect().unwrap();
+    let space = anna.space("team", false).unwrap();
+    // Somebody reads for a while and goes: the space gets a new key.
+    let new_key = |name: &'static str| {
+        Computer::new(dir.path(), name).join(&anna.invite_member(name).unwrap()).unwrap();
+        space.grant(name, Role::Viewer).unwrap();
+        space.revoke(name).unwrap();
+    };
+    // Ben's computer does not see the key between.
+    new_key("Cleo");
+    new_key("Dora");
+    files(&anna);
+    // Ben only reads now. The second time his computer starts, the newest index that it knows is not one that it wrote.
+    for name in ["Eva", "Finn"] {
+        let ben = bens.connect().unwrap();
+        assert!(files(&ben).contains_key("ben adds.txt"));
+        assert!(ben.space("team", false).unwrap().lost_changes().is_empty() && !has_to_tell(&ben), "{:?}", ben.unfinished());
+        space.drive().unwrap().put(&format!("before {name}.txt"), b"anna").unwrap();
+        new_key(name);
+    }
+}
+
+/// Ben writes on a train while Anna makes him a reader. What he wrote does not come in, and he hears why. When he may write again, it comes in.
+#[test]
+fn whoever_may_not_write_any_more_hears_that_his_changes_wait() {
+    let (dir, copy) = (folder(), folder());
+    let (annas, bens) = anna_and_ben(dir.path());
+    copy_tree(dir.path(), copy.path());
+    let bens = bens.at_copy(copy.path());
+    bens.connect().unwrap().space("team", false).unwrap().drive().unwrap().put("plan.txt", b"plan").unwrap();
+    let anna = annas.connect().unwrap();
+    let space = anna.space("team", false).unwrap();
+    space.grant("Ben", Role::Viewer).unwrap();
+    space.drive().unwrap().put("letter.txt", b"letter").unwrap();
+    come_together(copy.path(), dir.path(), false);
+
+    let bens = bens.at_copy(dir.path());
+    let ben = bens.connect().unwrap();
+    assert!(!files(&ben).contains_key("plan.txt"));
+    let team = ben.space("team", false).unwrap();
+    assert_eq!(team.lost_changes().iter().map(|lost| lost.why).collect::<Vec<_>>(), [WhyLost::MayNotWrite]);
+    team.lost_changes_are_known().unwrap();
+    // He knows it, and is not told again.
+    let ben = bens.connect().unwrap();
+    files(&ben);
+    assert!(ben.space("team", false).unwrap().lost_changes().is_empty() && !has_to_tell(&ben));
+
+    annas.at_copy(dir.path()).connect().unwrap().space("team", false).unwrap().grant("Ben", Role::Editor).unwrap();
+    let ben = bens.connect().unwrap();
+    let there = files(&ben);
+    assert!(there.contains_key("plan.txt") && there.contains_key("letter.txt"), "{there:?}: {:?}", ben.unfinished());
+    assert!(ben.space("team", false).unwrap().lost_changes().is_empty());
+}

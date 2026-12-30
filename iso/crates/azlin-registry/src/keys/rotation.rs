@@ -32,7 +32,7 @@ use super::custody::{
     WaitingIs,
 };
 use super::life::CREDENTIAL_TAIL;
-use super::pins::{EpochPin, KeyPins, PinFault, Pinned};
+use super::pins::{AnchorsFault, EpochPin, KeyPins, PinFault, Pinned};
 use crate::error::StoreError;
 use crate::rows::{KeyEpochRow, KeyKind, KeyState, VoterSet};
 use crate::store::RegistryRead;
@@ -226,16 +226,10 @@ pub enum PlanError {
     /// This voter does not know which keys were given out, so it makes none.
     #[error("{0}")]
     Pin(#[from] PinFault),
-    /// The registry's anchors are of an older map than the newest one this voter has: after a restore, or for
-    /// a moment after each new map. The leader writes the newest anchors first, then the voters; an older map
-    /// can name an identity key that was dropped because it was stolen.
-    #[error("the registry has the anchors of map {stored}, and this voter has seen map {seen}")]
-    AnchorsBehind {
-        /// The number of the map the registry's anchors are from.
-        stored: u64,
-        /// The number of the newest map this voter has.
-        seen: u64,
-    },
+    /// The registry's anchors are not of the newest map this voter has. Another map can name an identity key
+    /// that was dropped because it was stolen.
+    #[error("{0}")]
+    Anchors(#[from] AnchorsFault),
     /// The dates of the next certificate do not fit into a time.
     #[error("the next certificate would end after the last date there is")]
     Time,
@@ -260,12 +254,7 @@ pub fn plan_rotation(
 ) -> Result<RotationPlan, PlanError> {
     let pins = pins.of_group(group)?;
     let anchors = view.anchors()?;
-    if pins.anchors_behind(&anchors) {
-        return Err(PlanError::AnchorsBehind {
-            stored: anchors.map_epoch,
-            seen: pins.map_epoch(),
-        });
-    }
+    pins.check_anchors(&anchors)?;
     let rows = KeyRows::read(view, group)?;
     let voters = view.voters()?;
     let seen = pins.pin(KeyKind::Credential);
@@ -274,7 +263,7 @@ pub fn plan_rotation(
 
     let mut plan = RotationPlan {
         force: force_why(&rows, &voters, &broken, seen),
-        needs: operator_needs(&rows, &voters, &anchors, &pins, now),
+        needs: operator_needs(&rows, &voters, &anchors, pins.pin(KeyKind::Identity), now),
         reseal: missing_copies(&rows, &voters, &pins),
         retire: rows
             .previous(KeyKind::Credential)
@@ -399,12 +388,12 @@ pub(crate) fn broken_chains(
     Ok(broken)
 }
 
-/// What only the operator can do, as the registry and the pins say.
+/// What only the operator can do, as the registry and the numbers of the identity key say.
 pub(crate) fn operator_needs(
     rows: &KeyRows,
     voters: &VoterSet,
     anchors: &AnchorSet,
-    pins: &KeyPins,
+    identity: EpochPin,
     now: LeaderTime,
 ) -> Vec<OperatorNeed> {
     let kind = KeyKind::Identity;
@@ -422,7 +411,7 @@ pub(crate) fn operator_needs(
             });
         }
         Some(row) => {
-            if !pins.pin(kind).may_sign(row.epoch) {
+            if !identity.may_sign(row.epoch) {
                 needs.push(OperatorNeed::IdentityOlderThanSeen);
             }
             if !named_by_the_map(anchors, rows.group(), &row.public.id(), now) {

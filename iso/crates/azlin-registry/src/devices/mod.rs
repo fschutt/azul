@@ -41,13 +41,13 @@ mod lockdown;
 mod revoke;
 
 use azlin_regbase::{
-    AccountId, CredentialNonce, DeviceId, FamilyId, Generation, KeyProof, LeaderTime, MemberId,
-    SealedBlob, TokenHash,
+    AccountId, CredentialNonce, DeviceId, FamilyId, Generation, LeaderTime, MemberId, SealedBlob,
+    TokenHash,
 };
 
 use crate::apply::{Applied, ApplyCtx};
 use crate::error::ApplyError;
-use crate::rows::{DeviceEvidence, RevokeReason};
+use crate::rows::{DeviceEvidence, ProofOnConnection, RevokeReason};
 use crate::store::{Change, RegistryRead};
 
 pub use facts::{
@@ -100,8 +100,8 @@ pub enum DeviceCmd {
         account: AccountId,
         /// The device.
         device: DeviceId,
-        /// The proof of the device key over the node's challenge.
-        proof: KeyProof,
+        /// The proof of the device key, and the connection it is over.
+        proof: ProofOnConnection,
         /// The family id the proposer drew (ignored when the device holds a family already).
         family: FamilyId,
         /// The hash of the token the dispatcher drew.

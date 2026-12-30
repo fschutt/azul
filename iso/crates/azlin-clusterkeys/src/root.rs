@@ -1,46 +1,14 @@
-//! The founding of a cluster, and the replacement of its map key by the root key.
+//! The next map key of a cluster, out of the recovery kit.
 //!
 //! An example: the laptop with the map key is stolen. The operator types the kit into another one. The root key in it vouches for map
 //! key 1, and says that no key below 1 signs any more. Every server and every app takes the word of the root, whose name they know from
 //! the beginning. No connection text changes.
 
-use azlin_proto::placement::sign::{key_trust, Issuer, KeyRow, MapKey, MapTrust, RootKey, Uses};
+use azlin_proto::placement::sign::{key_trust, KeyRow, MapKey, MapTrust, Uses};
 use azlin_proto::units::UnixSecs;
 use azul_crypto::Rng;
 
-use crate::kit::{About, KitError, RecoveryKit};
-
-/// What the operator's computer keeps of a cluster that was just founded. The root key is not among it: its only place is the kit.
-#[derive(Debug)]
-pub struct Founded {
-    /// The name of the root key and of the cluster: what every connection text and every node.toml names.
-    pub issuer: Issuer,
-    /// Map key 0, for the keychain.
-    pub map_key: MapKey,
-    /// The word of the root for it, for the table `map_keys`.
-    pub row: KeyRow,
-}
-
-/// Makes the keys of a new cluster. The root key goes into the kit and nowhere else, so whoever drops the kit unsaved has no cluster.
-///
-/// # Errors
-/// As [`RecoveryKit::make`].
-pub fn found(about: About, rng: &mut dyn Rng) -> Result<(Founded, RecoveryKit), KitError> {
-    let begins = about.made.get();
-    let root = RootKey::from_seed(crate::kit::random_seed(rng)?.expose())?;
-    let issuer = Issuer {
-        root: root.id(),
-        cluster: about.cluster,
-    };
-    let map_key = MapKey::from_seed(0, issuer, crate::kit::random_seed(rng)?.expose())?;
-    let row = root.vouch(&map_key, Uses::ALL, 0, begins)?;
-    let founded = Founded {
-        issuer,
-        map_key,
-        row,
-    };
-    Ok((founded, RecoveryKit::make(about, root, rng)?))
-}
+use crate::kit::{KitError, RecoveryKit};
 
 /// What happened to the last map key.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

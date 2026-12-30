@@ -23,7 +23,7 @@ use crate::{
     ids::{HeadNumber, LogName, MapMark, NodeId, ObjectName, Place, RecordPlace},
     limits::{LOG_ENDS_MOST, PROOF_ENTRIES_MOST, RECEIPTS_MOST, SHARDS_MOST, TIME_PATH_MOST},
     shape::Kind,
-    values::{List, Setting, ShardPlace, Signatures, TreePlace, TreeRows},
+    values::{List, PublicKey, Setting, ShardPlace, Signatures, TreePlace, TreeRows},
     verbs::chain::{SpaceEntry, TeamEntry},
 };
 
@@ -251,6 +251,8 @@ header! {
     PackReceipt {
         1 must text: ReceiptText,
         2 must signatures: Signatures,
+        /// The key of the server, whose hash is `text.node`. The map and the text name only this hash. With another key the receipt counts for nothing.
+        3 must public: PublicKey,
     }
 }
 

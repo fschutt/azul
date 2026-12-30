@@ -54,7 +54,7 @@ pub use holder::{
     try_waiting_key, HolderError, KeyError, KeyHolder, LiveKey, SealLabel,
 };
 pub use life::{sweep_keys, KeySweep, CREDENTIAL_TAIL};
-pub use pins::{EpochPin, KeyPins, PinFault, Pinned};
+pub use pins::{AnchorsFault, EpochPin, KeyPins, PinFault, Pinned};
 pub use refusal::{KeyOutcome, KeyRefusal};
 pub use rotation::{
     plan_rotation, ForceWhy, OperatorNeed, PlanError, RotationPlan, RotationRules, RulesError,

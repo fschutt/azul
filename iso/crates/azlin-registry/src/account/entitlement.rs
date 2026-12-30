@@ -4,7 +4,7 @@
 //! section 5.11 "Entitlement v2", section 1.2 rule 7 "authority is a signature, never a row"; build
 //! unit S9, lane W1-S9d).
 //!
-//! The payments service signs an entitlement (`azlin-entitlement-v2`) and submits it to the account's
+//! The payments service signs an entitlement (`azlin-entitlement-v3`) and submits it to the account's
 //! metadata group with `entitlement_put`; [`apply_entitlement`] verifies it through the seam
 //! [`EntitlementVerifier`] and applies it:
 //!
@@ -47,6 +47,7 @@
 
 use core::cmp::Ordering;
 
+use azlin_creds::EntitlementFor;
 use azlin_keys::Span;
 use azlin_regbase::{
     AccountId, AccountKind, AnchorSet, DayStart, EntitlementState, Features, LeaderTime,
@@ -54,6 +55,7 @@ use azlin_regbase::{
 };
 use azlin_seams::ByteCount;
 
+use super::held::noted;
 use super::lifecycle::{settle, step_lines};
 use super::refusal::{
     refused, stale, unchanged, AccountOutcome, AccountRefusal, AccountReply, AccountWrite,
@@ -80,8 +82,8 @@ const ISSUE_AHEAD: Span = Span::days(1);
 /// read by `apply_entitlement`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct EntitlementFacts {
-    /// The account the entitlement is for.
-    pub account: AccountId,
+    /// Who may use the entitlement: an account, or the first one that shows a secret.
+    pub whom: EntitlementFor,
     /// The kind of account.
     pub kind: AccountKind,
     /// How many seats (members) the account has.
@@ -179,7 +181,7 @@ pub trait PolicyDefaults {
 pub struct EntitlementPut {
     /// The account the put is for.
     pub account: AccountId,
-    /// The signed entitlement (`azlin-entitlement-v2`), as the payments service signed it.
+    /// The signed entitlement (`azlin-entitlement-v3`), as the payments service signed it.
     pub signed: SignedBytes,
 }
 
@@ -272,20 +274,23 @@ where
         Err(EntitlementError::KeyRevoked) => return Ok(refused(AccountRefusal::KeyRevoked)),
         Err(_) => return Ok(refused(AccountRefusal::BadEntitlement)),
     };
-    if facts.account != cmd.account {
+    // One that is made out for the first who shows a secret comes in with the first entry of a team log, which
+    // brings the secret, and not in this way.
+    if facts.whom != EntitlementFor::Account(cmd.account) {
         return Ok(refused(AccountRefusal::WrongAccount));
     }
     if issued_too_late(facts.issued_at, ctx.now) {
         return Ok(refused(AccountRefusal::IssuedInTheFuture));
     }
     match view.account(&cmd.account)? {
-        None => create(defaults, ctx, cmd, &facts),
-        Some(row) => update(defaults, ctx, cmd, &facts, &row),
+        None => create(view, defaults, ctx, cmd, &facts),
+        Some(row) => update(view, defaults, ctx, cmd, &facts, &row),
     }
 }
 
 /// The first entitlement of an account: the account is made.
 fn create<D: PolicyDefaults + ?Sized>(
+    view: &impl RegistryRead,
     defaults: &D,
     ctx: &ApplyCtx,
     cmd: &EntitlementPut,
@@ -309,6 +314,7 @@ fn create<D: PolicyDefaults + ?Sized>(
         entitlement_version: 0,
         period_until: None,
         quota: ByteCount::ZERO,
+        held: None,
         seats: 0,
         retention: Span::ZERO,
         regions_allowed: RegionSet::empty(),
@@ -323,7 +329,7 @@ fn create<D: PolicyDefaults + ?Sized>(
         min_client: None,
     };
     write_plan(&mut row, facts, &cmd.signed);
-    let after = settle(&row, ctx.now);
+    let after = noted(view, settle(&row, ctx.now))?;
     // an account made already lapsed starts from a writable baseline, so its first lines say so
     let before = AccountRow {
         state: AccountState::Writable,
@@ -345,6 +351,7 @@ fn create<D: PolicyDefaults + ?Sized>(
 
 /// An entitlement for an account that exists: the versions decide.
 fn update<D: PolicyDefaults + ?Sized>(
+    view: &impl RegistryRead,
     defaults: &D,
     ctx: &ApplyCtx,
     cmd: &EntitlementPut,
@@ -377,7 +384,8 @@ fn update<D: PolicyDefaults + ?Sized>(
         KindMove::Same => {}
     }
     write_plan(&mut edited, facts, &cmd.signed);
-    let after = settle(&edited, ctx.now);
+    // a smaller plan stops the files here, in the step in which it begins to count
+    let after = noted(view, settle(&edited, ctx.now))?;
     let lines = step_lines(row, &after, ctx.now, LogActor::System)?;
     let reply = AccountReply::of(&after, AccountWrite::Updated);
     let mut changes = vec![Change::PutAccount(after)];

@@ -12,9 +12,9 @@
 //! A link that is not there is counted like any other one, and its password is always wrong
 //! ([`crate::Record::of_nobody`]). So nobody learns here which links there are.
 //!
-//! The table is in memory only, and it is bounded. When it is full, the entry with the fewest tries
-//! goes first, the older one of two. Somebody who fills it with links that he made up throws out his
-//! own entries that way, and not the one with the 199 tries.
+//! The table is in the memory of the leader only, and it is bounded. When it is full, the entry with the
+//! fewest tries goes first, the older one of two. Links that somebody made up have a table of their own,
+//! so nobody makes the server forget the 199 tries at a real one.
 //!
 //! No clock: each function takes the time, in seconds since 1970.
 
@@ -59,9 +59,17 @@ key! {
 }
 
 key! {
-    /// What he wants to open: a hash of the id or of the readable name in the address, whether there is
-    /// such a link or not.
-    Door
+    /// The address at which he stands: a hash of the id or of the readable name in it.
+    DoorKey
+}
+
+/// What he wants to open.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Door {
+    /// A link.
+    Link(DoorKey),
+    /// An address without a link. It is counted in the same way and answered in the same way.
+    Nowhere(DoorKey),
 }
 
 /// Who has used up the tries.
@@ -179,20 +187,51 @@ pub struct Try {
     all: u64,
 }
 
-/// The tries of the last hour.
+/// The tries at links, or the ones at addresses without a link.
 #[derive(Clone, Debug)]
-pub struct Guesses {
+struct Table {
     of_one: Hours<(Door, Visitor)>,
     of_all: Hours<Door>,
 }
 
+impl Table {
+    fn new(most: usize) -> Table {
+        Table {
+            of_one: Hours::new(most),
+            of_all: Hours::new(most),
+        }
+    }
+}
+
+/// The tries of the last hour.
+#[derive(Clone, Debug)]
+pub struct Guesses {
+    links: Table,
+    nowhere: Table,
+}
+
 impl Guesses {
-    /// A table without any, for at most `most` visitors and `most` links.
+    /// A table without any. It remembers `most` visitors and `most` links, and as many addresses without a
+    /// link.
     #[must_use]
     pub fn new(most: usize) -> Guesses {
         Guesses {
-            of_one: Hours::new(most),
-            of_all: Hours::new(most),
+            links: Table::new(most),
+            nowhere: Table::new(most),
+        }
+    }
+
+    fn table(&self, door: Door) -> &Table {
+        match door {
+            Door::Link(_) => &self.links,
+            Door::Nowhere(_) => &self.nowhere,
+        }
+    }
+
+    fn table_mut(&mut self, door: Door) -> &mut Table {
+        match door {
+            Door::Link(_) => &mut self.links,
+            Door::Nowhere(_) => &mut self.nowhere,
         }
     }
 
@@ -203,22 +242,23 @@ impl Guesses {
     /// None is left, for him or for everybody. Nothing is counted then: whoever asks again and again does
     /// not make the wait longer.
     pub fn take(&mut self, visitor: Visitor, door: Door, now: u64) -> Result<Try, TooMany> {
-        let his = self.of_one.get(&(door, visitor), now);
+        let table = self.table_mut(door);
+        let his = table.of_one.get(&(door, visitor), now);
         if let Some(hour) = his.filter(|hour| hour.tries >= GUESSES_OF_ONE) {
             return Err(TooMany {
                 whose: Whose::Yours,
                 until: hour.end(),
             });
         }
-        let all = self.of_all.get(&door, now);
+        let all = table.of_all.get(&door, now);
         if let Some(hour) = all.filter(|hour| hour.tries >= GUESSES_OF_ALL) {
             return Err(TooMany {
                 whose: Whose::Everybodys,
                 until: hour.end(),
             });
         }
-        self.of_one.add((door, visitor), now);
-        self.of_all.add(door, now);
+        table.of_one.add((door, visitor), now);
+        table.of_all.add(door, now);
         Ok(Try {
             visitor,
             door,
@@ -230,17 +270,20 @@ impl Guesses {
     /// The password was right: this try does not count. The wrong ones before it stay, so that a visitor
     /// who knows the password does not make tries free for somebody else.
     pub fn right(&mut self, taken: Try) {
-        self.of_one
+        let table = self.table_mut(taken.door);
+        table
+            .of_one
             .give_back((taken.door, taken.visitor), taken.his);
-        self.of_all.give_back(taken.door, taken.all);
+        table.of_all.give_back(taken.door, taken.all);
     }
 
     /// How many tries this visitor has left at this link. All visitors together may have fewer.
     #[must_use]
     pub fn left(&self, visitor: Visitor, door: Door, now: u64) -> u32 {
         let used = |hour: Option<Hour>| hour.map_or(0, |hour| hour.tries);
-        let his = GUESSES_OF_ONE.saturating_sub(used(self.of_one.get(&(door, visitor), now)));
-        his.min(GUESSES_OF_ALL.saturating_sub(used(self.of_all.get(&door, now))))
+        let table = self.table(door);
+        let his = GUESSES_OF_ONE.saturating_sub(used(table.of_one.get(&(door, visitor), now)));
+        his.min(GUESSES_OF_ALL.saturating_sub(used(table.of_all.get(&door, now))))
     }
 }
 
