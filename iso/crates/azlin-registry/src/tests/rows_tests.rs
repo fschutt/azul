@@ -4,8 +4,8 @@
 
 use azlin_keys::UnixTime;
 use azlin_regbase::{
-    DayStart, Features, LeaderTime, MemberId, RegionId, RegionSet, SealedBlob, SmallText,
-    TokenHash, UsedHashes,
+    CredentialNonce, DayStart, Features, LeaderTime, MemberId, RegionId, RegionSet, SealedBlob,
+    SmallText,
 };
 
 use crate::canon::{from_slice, to_vec, Reader, Writer};
@@ -13,8 +13,8 @@ use crate::columns::{ColumnKind, TimeKind, NODE_STATE_COLUMNS, REGISTRY_COLUMNS}
 use crate::digest::registry_digest;
 use crate::error::CanonError;
 use crate::rows::{
-    AccountRow, AppFacts, DeviceRow, FamilyRow, Holds, InvitationRow, KeyEpochRow, LogLine,
-    MemberRow, RevocationRow, VoterSet,
+    AccountRow, AppFacts, DeviceRow, Holds, InvitationRow, KeyEpochRow, LastGiven, LogLine,
+    LostCredential, MemberRow, RevocationRow, VoterSet,
 };
 use crate::store::{PageLimit, RegistryRead};
 use crate::testkit::{
@@ -63,7 +63,7 @@ fn s9a_02_times_are_day_starts_except_hold_until() {
             || n.ends_with("_after")
             || n.ends_with("_from")
             || n.ends_with("_due")
-            || n == "last_used"
+            || n.ends_with("_on")
             || n == "at"
             || n == "not_before"
             || n == "not_after";
@@ -124,17 +124,11 @@ fn s9a_02_the_fields_have_the_types_of_their_columns() {
         let _: Option<LeaderTime> = device.hold_until;
         let _: DayStart = device.last_seen;
         let _: Option<DayStart> = device.wipe_requested_at;
+        let _: Option<DayStart> = device.twice_on;
+        for lost in device.last_given.iter().flat_map(|last| &last.lost) {
+            let _: DayStart = lost.on;
+        }
     }
-    let family = registry
-        .families_page(&account.account, None, PageLimit::MAX)
-        .unwrap()
-        .remove(0);
-    let _: (DayStart, DayStart, DayStart, Option<DayStart>) = (
-        family.created_at,
-        family.rotated_at,
-        family.last_used,
-        family.revoked_at,
-    );
     let revocation = registry
         .revocations_page(None, PageLimit::ONE)
         .unwrap()
@@ -274,10 +268,6 @@ fn s9a_22_secrets_never_print() {
         .devices_page(&account.account, None, PageLimit::MAX)
         .unwrap();
     texts.extend(devices.iter().map(dbg));
-    let families = registry
-        .families_page(&account.account, None, PageLimit::MAX)
-        .unwrap();
-    texts.extend(families.iter().map(dbg));
     texts.extend(
         registry
             .revocations_page(None, PageLimit::MAX)
@@ -297,7 +287,8 @@ fn s9a_22_secrets_never_print() {
     ));
 
     // the planted patterns of golden_registry: blobs, signed bytes and the bundles of the public keys,
-    // and the token hashes. A bundle is public, but 2,624 bytes of one in a log line hide the rest
+    // and the numbers of the credentials. A bundle is public, but 2,624 bytes of one in a log line hide the
+    // rest
     let blob_bytes = [
         0xa1u8, 0xb3, 0xb4, 0xe1, 0xf2, 0xf3, 0xf4, 0x82, 0x83, 0x84, 0x85, 0xb1, 0xb2,
     ];
@@ -315,7 +306,7 @@ fn s9a_22_secrets_never_print() {
         }
         for byte in [0xc1u8, 0xc2, 0xc3] {
             let hex = format!("{byte:02x}");
-            // a hash prints at most four bytes: never five in a row
+            // a number prints at most four bytes: never five in a row
             assert!(
                 !text.contains(&hex.repeat(5)),
                 "{byte:#x} printed whole in {text}"
@@ -342,10 +333,9 @@ fn s9a_22_secrets_never_print() {
             }
         }
     }
-    // a family row holds hashes, never a token: its fields are TokenHash and UsedHashes
-    let family = &families[0];
-    let _: &TokenHash = &family.current;
-    let _: &UsedHashes = &family.used;
+    // a device row holds the numbers of its credentials, never a credential
+    let last = devices.iter().find_map(|row| row.last_given.as_ref());
+    let _: &CredentialNonce = &last.unwrap().gave;
 }
 
 /// S9A-25 `testkit_fixtures_are_consistent`: the fixtures satisfy `check_fixture_invariants` and the
@@ -356,15 +346,9 @@ fn s9a_25_testkit_fixtures_are_consistent() {
     let personal = Fixture::personal();
     check_fixture_invariants(&personal.reg).unwrap();
     assert_eq!(personal.reg.account_count(), 1);
-    let family = personal.reg.family(&personal.family).unwrap().unwrap();
-    assert_eq!(
-        family.current, personal.token.hash,
-        "the first token of the family"
-    );
-    assert_eq!(family.generation.get(), 0);
-    assert!(!family.current_used && family.used.is_empty() && family.revoked_at.is_none());
     let device = personal.reg.device(&personal.device).unwrap().unwrap();
     assert_eq!(device.state, crate::DeviceState::Active);
+    assert_eq!((device.last_given, device.twice_on), (None, None));
 
     let business = Fixture::business(2, 5);
     check_fixture_invariants(&business.reg).unwrap();
@@ -423,11 +407,9 @@ fn s9a_25_testkit_fixtures_are_consistent() {
     let faulty = FaultyRead::new(reg, 3);
     assert!(faulty.account(&personal.account).is_ok());
     assert!(faulty.device(&personal.device).is_ok());
-    assert_eq!(
-        faulty.family(&personal.family),
-        Err(StoreError::Unavailable)
-    );
-    assert!(faulty.family(&personal.family).is_ok());
+    let owner = |view: &FaultyRead<_>| view.member(&personal.account, &personal.owner);
+    assert_eq!(owner(&faulty), Err(StoreError::Unavailable));
+    assert!(owner(&faulty).is_ok());
     assert_eq!(faulty.calls(), 4);
     // CountingRead counts per method
     let counting = CountingRead::new(reg);
@@ -477,13 +459,6 @@ fn golden_rows() -> (Vec<Vec<u8>>, Vec<&'static str>) {
         rows.push(to_vec(&row));
         names.push("DeviceRow");
     }
-    for row in registry
-        .families_page(&account.account, None, PageLimit::MAX)
-        .unwrap()
-    {
-        rows.push(to_vec(&row));
-        names.push("FamilyRow");
-    }
     for row in registry.revocations_page(None, PageLimit::MAX).unwrap() {
         rows.push(to_vec(&row));
         names.push("RevocationRow");
@@ -515,7 +490,6 @@ fn decode(name: &str, bytes: &[u8]) -> Result<Vec<u8>, CanonError> {
         "AccountRow" => from_slice::<AccountRow>(bytes).map(|row| to_vec(&row)),
         "MemberRow" => from_slice::<MemberRow>(bytes).map(|row| to_vec(&row)),
         "DeviceRow" => from_slice::<DeviceRow>(bytes).map(|row| to_vec(&row)),
-        "FamilyRow" => from_slice::<FamilyRow>(bytes).map(|row| to_vec(&row)),
         "RevocationRow" => from_slice::<RevocationRow>(bytes).map(|row| to_vec(&row)),
         "KeyEpochRow" => from_slice::<KeyEpochRow>(bytes).map(|row| to_vec(&row)),
         "LogLine" => from_slice::<LogLine>(bytes).map(|row| to_vec(&row)),
@@ -638,12 +612,6 @@ fn s9a_the_decoder_refuses_what_is_not_canonical() {
         from_slice::<Vec<u8>>(&w.into_bytes()),
         Err(CanonError::Truncated)
     );
-    // too many used hashes
-    let twenty_one = to_vec(&vec![TokenHash::from_bytes([1; 32]); 21]);
-    assert_eq!(
-        from_slice::<UsedHashes>(&twenty_one),
-        Err(CanonError::BadValue("UsedHashes"))
-    );
     // text with a control byte
     let mut w = Writer::new();
     w.blob(b"a\x01b");
@@ -719,12 +687,34 @@ fn s9a_every_field_of_a_row_is_in_its_bytes() {
             assert_eq!(AppFacts::FIELDS.len(), 3);
         }
     }
+    let devices = registry
+        .devices_page(&account.account, None, PageLimit::MAX)
+        .unwrap();
+    for device in &devices {
+        let base = to_vec(device);
+        for (field, row) in device.field_mutations() {
+            assert_ne!(to_vec(&row), base, "DeviceRow.{field}");
+        }
+        let Some(last) = &device.last_given else {
+            continue;
+        };
+        let mutations = last.field_mutations();
+        assert_eq!(mutations.len(), LastGiven::FIELDS.len());
+        for (field, changed) in mutations {
+            assert_ne!(to_vec(&changed), to_vec(last), "LastGiven.{field}");
+        }
+        for lost in &last.lost {
+            for (field, changed) in lost.field_mutations() {
+                assert_ne!(to_vec(&changed), to_vec(lost), "LostCredential.{field}");
+            }
+            assert_eq!(LostCredential::FIELDS.len(), 2);
+        }
+    }
     // the columns and the fields line up: every column names a field of its row
     for (table, columns, fields) in [
         ("reg_account", AccountRow::COLUMN_FIELDS, AccountRow::FIELDS),
         ("reg_member", MemberRow::COLUMN_FIELDS, MemberRow::FIELDS),
         ("reg_device", DeviceRow::COLUMN_FIELDS, DeviceRow::FIELDS),
-        ("reg_family", FamilyRow::COLUMN_FIELDS, FamilyRow::FIELDS),
         (
             "reg_revocation",
             RevocationRow::COLUMN_FIELDS,

@@ -41,7 +41,7 @@ fields_in_bytes! { HeadBy { account, member, device } }
 
 fields_in_bytes! { LogAppend { account, ask, record, pack } }
 
-fields_in_bytes! { RestoreAsOf { account, ask, record, keys } }
+fields_in_bytes! { RestoreAsOf { account, ask, record } }
 
 variants_in_bytes! { OrderWay {
     1 => Delete,

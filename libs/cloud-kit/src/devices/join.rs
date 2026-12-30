@@ -119,6 +119,8 @@ impl Joining {
             Foreknown::Places(note) => take_over(&device, &note)?,
         };
         folder.is_in(*address, device.own(), spaces)?;
+        // drop: the note names the spaces that count, and the next look finds what is newer
+        drop(device.look_for_spaces());
         Ok(device)
     }
 }

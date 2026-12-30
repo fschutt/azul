@@ -619,7 +619,7 @@ pub async fn enter_again<E>(
 
 impl Entered {
     /// One line for the log and the events of this server.
-    fn tell(&self) {
+    pub(super) fn tell(&self) {
         match self {
             Entered::NoNewList => {}
             Entered::With { number } => {
@@ -711,7 +711,8 @@ async fn lost(node: &Node) {
     }
 }
 
-/// Asks others for papers for as long as the server runs, and the control database for the own list.
+/// Asks others for papers for as long as the server runs, and the control database for the own list. The list that this server used last is
+/// in use already: the start of the server calls [`enter_again`] before its first question to a database.
 pub async fn papers_loop(node: Arc<Node>) {
     let (Some(papers), Some(map)) = (&node.papers, node.control.map()) else {
         return;
@@ -720,9 +721,6 @@ pub async fn papers_loop(node: Arc<Node>) {
         let key = node.cfg.seed.box_key();
         key.open_strong(bound, envelope)
     };
-    if let Some(client) = node.control.client() {
-        enter_again(papers, map, unseal, client).await.tell();
-    }
     let (mut turn, mut round) = (0usize, 0u32);
     loop {
         tokio::select! {

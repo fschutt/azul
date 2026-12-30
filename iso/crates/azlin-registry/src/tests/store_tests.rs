@@ -1,23 +1,26 @@
 //! S9A-04 to S9A-07: the store seam. A failed read is an error; an overlay answers its own writes and
 //! leaves its base alone; a commit applies in order, all or none; pages are bounded and stable.
 
+use core::ops::Bound;
+
 use azlin_content::PackId;
 use azlin_keys::UnixTime;
 use azlin_regbase::{
-    AccountId, AccountRole, AnchorSet, DayStart, DeviceId, FamilyId, KeyEpoch, KeyWindow,
-    LeaderTime, MemberId, MetaGroupId, ObjectName, SpaceId, TokenHash, UserGroupId, VoterId,
+    AccountId, AccountRole, AnchorSet, DayStart, DeviceId, KeyEpoch, KeyWindow, LeaderTime,
+    MemberId, MetaGroupId, ObjectName, RequestId, SpaceId, UserGroupId, VoterId,
 };
 use azlin_seams::Hash48;
 
 use crate::digest::registry_digest;
 use crate::entries::{EntriesLimit, EntryKey, LogOf};
+use crate::erase_rows::EraseRowKey;
 use crate::error::ApplyError;
 use crate::events::{audience_devices, Audience};
-use crate::family::{classify, rotate};
 use crate::rows::{
-    DeviceState, FamilyRow, KeyEpochRow, KeyKind, KeyState, LogAction, LogLine, MemberState,
-    RevocationRow, RevocationSubject, RevokeReason, VoterSet,
+    DeviceState, KeyEpochRow, KeyKind, KeyState, LogAction, LogLine, MemberState, RevocationRow,
+    RevocationSubject, RevokeReason, VoterSet,
 };
+use crate::share_rows::{ShareRowKey, SharedId};
 use crate::space_rows::SpaceRowKey;
 use crate::store::{
     GroupMemberKey, KeyEpochKey, LogSeq, Overlay, RegistryStore, LOG_LINES_KEPT, PAGE_MAX,
@@ -40,7 +43,6 @@ struct Keys {
     account: AccountId,
     member: MemberId,
     device: DeviceId,
-    family: FamilyId,
     subject: RevocationSubject,
     object: ObjectAt,
 }
@@ -49,18 +51,17 @@ struct Keys {
 fn registry() -> (MemRegistry, Keys) {
     let mut fixture = Fixture::business(2, 4);
     let (account, owner, device) = (fixture.account, fixture.owner, fixture.device);
-    let (family, _) = fixture.add_family(device).unwrap();
     fixture.reg.seed(&[
         Change::PutRevocation(RevocationRow {
-            subject: RevocationSubject::Family(family),
+            subject: RevocationSubject::Device(device),
             at: day(1),
-            reason: RevokeReason::Reuse,
+            reason: RevokeReason::DeviceRemoved,
             prune_after: Some(day(2)),
         }),
         Change::AppendLog(LogLine {
             account,
             at: day(1),
-            action: LogAction::TokenReuse,
+            action: LogAction::Ban,
             by: None,
             detail: azlin_regbase::SmallText::empty(),
         }),
@@ -70,8 +71,7 @@ fn registry() -> (MemRegistry, Keys) {
         account,
         member: owner,
         device,
-        family,
-        subject: RevocationSubject::Family(family),
+        subject: RevocationSubject::Device(device),
         object: ObjectAt {
             account,
             space: SpaceId::from_bytes([1; 16]),
@@ -83,7 +83,10 @@ fn registry() -> (MemRegistry, Keys) {
     (fixture.reg, keys)
 }
 
-/// Every method of the trait once, in this order, as a unit result (47 methods: 23 before the user groups, 7 for them, 5 for the signed logs, 5 for spaces and teams, 4 for the files, 3 for the invitations).
+/// How many methods the trait has.
+const READS: usize = 50;
+
+/// Every method of the trait once, in this order, as a unit result.
 fn call_each(view: &impl RegistryRead, k: &Keys) -> Vec<(&'static str, Result<(), StoreError>)> {
     let limit = PageLimit::MAX;
     let group = UserGroupId::from_bytes([1; 16]);
@@ -91,15 +94,10 @@ fn call_each(view: &impl RegistryRead, k: &Keys) -> Vec<(&'static str, Result<()
         ("account", view.account(&k.account).map(drop)),
         ("member", view.member(&k.account, &k.member).map(drop)),
         ("device", view.device(&k.device).map(drop)),
-        ("family", view.family(&k.family).map(drop)),
         ("revocation", view.revocation(&k.subject).map(drop)),
         (
             "devices_of_member",
             view.devices_of_member(&k.account, &k.member).map(drop),
-        ),
-        (
-            "families_of_device",
-            view.families_of_device(&k.device).map(drop),
         ),
         (
             "members_page",
@@ -108,10 +106,6 @@ fn call_each(view: &impl RegistryRead, k: &Keys) -> Vec<(&'static str, Result<()
         (
             "devices_page",
             view.devices_page(&k.account, None, limit).map(drop),
-        ),
-        (
-            "families_page",
-            view.families_page(&k.account, None, limit).map(drop),
         ),
         ("accounts_page", view.accounts_page(None, limit).map(drop)),
         ("log_page", view.log_page(&k.account, None, limit).map(drop)),
@@ -122,6 +116,8 @@ fn call_each(view: &impl RegistryRead, k: &Keys) -> Vec<(&'static str, Result<()
         ("stored", view.stored(&k.account).map(drop)),
         ("anchors", view.anchors().map(drop)),
         ("voters", view.voters().map(drop)),
+        ("issuer", view.issuer().map(drop)),
+        ("taken_map", view.taken_map().map(drop)),
         ("key_epochs", view.key_epochs(MetaGroupId::FIRST).map(drop)),
         (
             "key_epochs_page",
@@ -134,10 +130,6 @@ fn call_each(view: &impl RegistryRead, k: &Keys) -> Vec<(&'static str, Result<()
         (
             "accounts_step_due",
             view.accounts_step_due(at(1_900_000_000), limit).map(drop),
-        ),
-        (
-            "families_idle_before",
-            view.families_idle_before(day(5), limit).map(drop),
         ),
         (
             "revocations_prunable",
@@ -206,6 +198,11 @@ fn call_each(view: &impl RegistryRead, k: &Keys) -> Vec<(&'static str, Result<()
             view.space_owner(&SpaceId::from_bytes([7; 16])).map(drop),
         ),
         (
+            "spaces_as_guest",
+            view.spaces_as_guest(&k.account, &k.member, None, PageLimit::ONE)
+                .map(drop),
+        ),
+        (
             "team_row",
             view.team_row(&k.account, &TeamRowKey::Note(k.device))
                 .map(drop),
@@ -229,6 +226,31 @@ fn call_each(view: &impl RegistryRead, k: &Keys) -> Vec<(&'static str, Result<()
             view.sync_due(at(1_900_000_000), limit).map(drop),
         ),
         ("object", view.object(&k.object).map(drop)),
+        (
+            "objects_page",
+            view.objects_page(&k.account, &k.object.space, None, limit)
+                .map(drop),
+        ),
+        (
+            "share_row",
+            view.share_row(&k.account, &ShareRowKey::FIRST_REQUEST)
+                .map(drop),
+        ),
+        (
+            "share_rows_page",
+            view.share_rows_page(&k.account, Bound::Unbounded, EntriesLimit::MAX)
+                .map(drop),
+        ),
+        (
+            "share_owner",
+            view.share_owner(&SharedId::Request(RequestId::from_bytes([1; 16])))
+                .map(drop),
+        ),
+        ("erase_row", view.erase_row(&EraseRowKey::FIRST).map(drop)),
+        (
+            "erase_rows_page",
+            view.erase_rows_page(Bound::Unbounded, limit).map(drop),
+        ),
         (
             "invitation",
             view.invitation(&Hash48::from_bytes([1; 48])).map(drop),
@@ -255,17 +277,17 @@ fn s9a_04_a_failed_read_is_an_error_not_absent() {
         .iter()
         .map(|(name, _)| *name)
         .collect();
-    assert_eq!(names.len(), 46);
+    assert_eq!(names.len(), READS);
     let counted = counting.counts();
     assert_eq!(
         counted.len(),
-        46,
+        READS,
         "every method of the trait is a distinct counted read"
     );
     for name in &names {
         assert_eq!(counted.get(*name), Some(&1), "{name}");
     }
-    for fail_at in 1..=46 {
+    for fail_at in 1..=READS {
         let faulty = FaultyRead::new(&reg, fail_at);
         for (index, (name, result)) in call_each(&faulty, &keys).into_iter().enumerate() {
             if index + 1 == fail_at {
@@ -278,49 +300,30 @@ fn s9a_04_a_failed_read_is_an_error_not_absent() {
                 assert_eq!(result, Ok(()), "{name} (read {fail_at})");
             }
         }
-        assert_eq!(faulty.calls(), 47);
+        assert_eq!(faulty.calls(), READS);
     }
 }
 
-/// A transition built on the family rules (a refresh): a failed read is an error and never the
-/// absence of the family.
-fn sample_refresh(
+/// The device with this id, as a transition reads it: absent only when the store says so.
+fn day_of_device(
     view: &impl RegistryRead,
-    family: &FamilyId,
-    presented: &TokenHash,
-    new: TokenHash,
-) -> Result<Option<FamilyRow>, ApplyError> {
-    let Some(row) = view.family(family)? else {
-        return Ok(None);
-    };
-    let m = classify(&row, presented);
-    match rotate(&row, m, new, day(3)) {
-        Ok(rotated) => Ok(Some(rotated)),
-        Err(_) => Ok(Some(row)),
-    }
+    device: &DeviceId,
+) -> Result<Option<DayStart>, ApplyError> {
+    Ok(view.device(device)?.map(|row| row.last_seen))
 }
 
 #[test]
 fn s9a_04_sample_transitions_return_the_error_of_a_failed_read() {
     let mut fixture = Fixture::personal();
-    let (family, token) = (fixture.family, fixture.token.hash);
-    // the transition works on a healthy view, and reports the family as absent only when it is
-    let healthy = sample_refresh(
-        &fixture.reg,
-        &family,
-        &token,
-        TokenHash::from_bytes([9; 32]),
-    );
-    assert_eq!(healthy.unwrap().unwrap().generation.get(), 1);
-    assert_eq!(
-        sample_refresh(&fixture.reg, &FamilyId::from_bytes([1; 16]), &token, token),
-        Ok(None)
-    );
+    let device = fixture.device;
+    assert!(day_of_device(&fixture.reg, &device).unwrap().is_some());
+    let absent = DeviceId::from_bytes([1; 16]);
+    assert_eq!(day_of_device(&fixture.reg, &absent), Ok(None));
     let faulty = FaultyRead::new(&fixture.reg, 1);
     assert_eq!(
-        sample_refresh(&faulty, &family, &token, token),
+        day_of_device(&faulty, &device),
         Err(ApplyError::Store(StoreError::Unavailable)),
-        "a failed read is not an absent family"
+        "a failed read is not an absent device"
     );
 
     // audience_devices: every one of its reads, in every audience, fails as an error
@@ -387,11 +390,6 @@ fn assert_same_views(label: &str, a: &impl RegistryRead, b: &impl RegistryRead) 
                 "{label}: devices"
             );
             assert_eq!(
-                a.families_page(&account, None, l),
-                b.families_page(&account, None, l),
-                "{label}: families"
-            );
-            assert_eq!(
                 a.log_page(&account, None, l),
                 b.log_page(&account, None, l),
                 "{label}: log"
@@ -419,19 +417,6 @@ fn assert_same_views(label: &str, a: &impl RegistryRead, b: &impl RegistryRead) 
                     "{label}: devices after"
                 );
                 assert_eq!(a.device(&device.device), b.device(&device.device));
-                assert_eq!(
-                    a.families_of_device(&device.device),
-                    b.families_of_device(&device.device),
-                    "{label}: families of device"
-                );
-            }
-            for family in b.families_page(&account, None, PageLimit::MAX).unwrap() {
-                assert_eq!(
-                    a.families_page(&account, Some(&family.family), l),
-                    b.families_page(&account, Some(&family.family), l),
-                    "{label}: families after"
-                );
-                assert_eq!(a.family(&family.family), b.family(&family.family));
             }
             for line in b.log_page(&account, None, PageLimit::MAX).unwrap() {
                 assert_eq!(
@@ -478,11 +463,6 @@ fn assert_same_views(label: &str, a: &impl RegistryRead, b: &impl RegistryRead) 
         }
         for d in [day(0), day(3), day(50)] {
             assert_eq!(
-                a.families_idle_before(d, l),
-                b.families_idle_before(d, l),
-                "{label}: idle"
-            );
-            assert_eq!(
                 a.revocations_prunable(d, l),
                 b.revocations_prunable(d, l),
                 "{label}: prunable"
@@ -505,18 +485,13 @@ fn assert_same_views(label: &str, a: &impl RegistryRead, b: &impl RegistryRead) 
     }
 }
 
-/// A registry with devices in holds, families of different days, revocations that can be pruned,
-/// log lines, an account with a step due, anchors, voters and key epochs.
+/// A registry with devices in holds, revocations that can be pruned, log lines, an account with a step due, anchors, voters and key epochs.
 fn busy_registry() -> (MemRegistry, Vec<AccountId>) {
     let mut fixture = Fixture::business(2, 4);
     let (account, owner) = (fixture.account, fixture.owner);
     let mut changes = Vec::new();
     for n in 0..6u64 {
         let device = fixture.pending_device(account, owner, at(1_800_000_000 + 1_000 * n));
-        let (family, _) = fixture.add_family(device).unwrap();
-        let mut row = fixture.reg.family(&family).unwrap().unwrap();
-        row.last_used = day(n);
-        changes.push(Change::PutFamily(row));
         changes.push(Change::PutRevocation(RevocationRow {
             subject: RevocationSubject::Device(device),
             at: day(n),
@@ -528,7 +503,7 @@ fn busy_registry() -> (MemRegistry, Vec<AccountId>) {
         changes.push(Change::AppendLog(LogLine {
             account,
             at: day(n),
-            action: LogAction::Lockdown,
+            action: LogAction::Ban,
             by: None,
             detail: azlin_regbase::SmallText::new("lockdown").unwrap(),
         }));
@@ -613,11 +588,9 @@ fn s9a_05_overlay_sees_its_writes_and_leaves_the_base_alone() {
         .find(|d| d.state == DeviceState::Pending)
         .unwrap()
         .clone();
-    let families = base.families_page(&account, None, PageLimit::MAX).unwrap();
-    let prunable = base
-        .revocations_page(None, PageLimit::MAX)
-        .unwrap()
-        .remove(0);
+    let mut revocations = base.revocations_page(None, PageLimit::MAX).unwrap();
+    let prunable = revocations.remove(0);
+    let mut rewritten = revocations.remove(0);
     let mut changes: Vec<Change> = Vec::new();
     // a pending device whose hold is over becomes active: it leaves the work list
     let mut activated = due.clone();
@@ -631,19 +604,20 @@ fn s9a_05_overlay_sees_its_writes_and_leaves_the_base_alone() {
     changes.push(Change::PutDevice(fresh_row.clone()));
     fresh_row.last_seen = day(9);
     changes.push(Change::PutDevice(fresh_row));
-    // a family deleted, one rewritten, one new, one written and deleted and written again
-    changes.push(Change::DeleteFamily(families[0].family));
-    let mut rewritten = families[1].clone();
-    rewritten.last_used = day(40);
-    changes.push(Change::PutFamily(rewritten));
-    let mut new_family = families[2].clone();
-    new_family.family = FamilyId::from_bytes([0x5a; 16]);
-    new_family.last_used = day(0);
-    changes.push(Change::PutFamily(new_family.clone()));
-    changes.push(Change::DeleteFamily(new_family.family));
-    changes.push(Change::PutFamily(new_family));
-    // revocations: one pruned away, one new and prunable
+    // revocations: one pruned away, one rewritten, one written and deleted and written again, one new and
+    // prunable
     changes.push(Change::DeleteRevocation(prunable.subject));
+    rewritten.prune_after = Some(day(40));
+    changes.push(Change::PutRevocation(rewritten));
+    let of_a_key = RevocationRow {
+        subject: RevocationSubject::KeyEpoch(MetaGroupId::FIRST, KeyEpoch::new(5)),
+        at: day(0),
+        reason: RevokeReason::Compromised,
+        prune_after: Some(day(0)),
+    };
+    changes.push(Change::PutRevocation(of_a_key.clone()));
+    changes.push(Change::DeleteRevocation(of_a_key.subject));
+    changes.push(Change::PutRevocation(of_a_key));
     changes.push(Change::PutRevocation(RevocationRow {
         subject: RevocationSubject::Member(account, some_member.member),
         at: day(3),
@@ -783,7 +757,7 @@ fn s9a_05_the_overlay_log_keeps_the_newest_lines_like_a_commit() {
             Change::AppendLog(LogLine {
                 account,
                 at: day(n as u64),
-                action: LogAction::TokenReuse,
+                action: LogAction::Ban,
                 by: None,
                 detail: azlin_regbase::SmallText::empty(),
             })
@@ -821,56 +795,52 @@ fn s9a_05_the_overlay_log_keeps_the_newest_lines_like_a_commit() {
 #[test]
 fn s9a_06_changes_commit_in_order() {
     let mut fixture = Fixture::personal();
-    let (account, device, family) = (fixture.account, fixture.device, fixture.family);
-    let row = fixture.reg.family(&family).unwrap().unwrap();
+    let (account, owner, device) = (fixture.account, fixture.owner, fixture.device);
+    let subject = RevocationSubject::Device(device);
+    let row = RevocationRow {
+        subject,
+        at: day(1),
+        reason: RevokeReason::DeviceRemoved,
+        prune_after: Some(day(2)),
+    };
     let mut changed = row.clone();
-    changed.last_used = day(7);
+    changed.prune_after = Some(day(7));
     // put, delete, put again: present with the last value
+    let changes = [
+        Change::PutRevocation(row.clone()),
+        Change::DeleteRevocation(subject),
+        Change::PutRevocation(row.clone()),
+        Change::PutRevocation(changed.clone()),
+    ];
+    fixture.reg.commit(&changes).unwrap();
+    assert_eq!(fixture.reg.revocation(&subject).unwrap(), Some(changed));
+    let prunable = |reg: &MemRegistry, on| reg.revocations_prunable(day(on), PageLimit::MAX);
+    assert_eq!(prunable(&fixture.reg, 6), Ok(Vec::new()));
+    assert_eq!(prunable(&fixture.reg, 7), Ok(vec![subject]));
+    // put, then delete: gone, and out of the work list
+    let changes = [
+        Change::PutRevocation(row),
+        Change::DeleteRevocation(subject),
+    ];
+    fixture.reg.commit(&changes).unwrap();
+    assert_eq!(fixture.reg.revocation(&subject).unwrap(), None);
+    assert_eq!(prunable(&fixture.reg, 7), Ok(Vec::new()));
+    // a device that moves to another person leaves the first one's list
+    let other = fixture.add_member(account, AccountRole::Member, MemberState::Active);
+    let mut moved = fixture.reg.device(&device).unwrap().unwrap();
+    moved.member = other;
     fixture
         .reg
-        .commit(&[
-            Change::DeleteFamily(family),
-            Change::PutFamily(row.clone()),
-            Change::PutFamily(changed.clone()),
-        ])
+        .commit(&[Change::PutDevice(moved.clone())])
         .unwrap();
-    assert_eq!(fixture.reg.family(&family).unwrap(), Some(changed.clone()));
-    // put, then delete: gone, and its place in every index
-    fixture
-        .reg
-        .commit(&[Change::PutFamily(row.clone()), Change::DeleteFamily(family)])
-        .unwrap();
-    assert_eq!(fixture.reg.family(&family).unwrap(), None);
-    assert!(fixture.reg.families_of_device(&device).unwrap().is_empty());
-    assert!(fixture
-        .reg
-        .families_page(&account, None, PageLimit::MAX)
-        .unwrap()
-        .is_empty());
-    // a family that moves to another device leaves the first device's list
-    let other_device = fixture.add_device(account, fixture.owner, DeviceState::Active);
-    fixture
-        .reg
-        .commit(&[Change::PutFamily(row.clone())])
-        .unwrap();
-    let mut moved = row.clone();
-    moved.device = other_device;
-    fixture
-        .reg
-        .commit(&[Change::PutFamily(moved.clone())])
-        .unwrap();
-    assert!(fixture.reg.families_of_device(&device).unwrap().is_empty());
-    assert_eq!(
-        fixture.reg.families_of_device(&other_device).unwrap(),
-        vec![moved]
-    );
+    let of = |reg: &MemRegistry, member| reg.devices_of_member(&account, member);
+    assert_eq!(of(&fixture.reg, &owner), Ok(Vec::new()));
+    assert_eq!(of(&fixture.reg, &other), Ok(vec![moved]));
     // deleting what is not there changes nothing
+    let absent = RevocationSubject::Device(DeviceId::from_bytes([9; 16]));
     fixture
         .reg
-        .commit(&[
-            Change::DeleteFamily(FamilyId::from_bytes([9; 16])),
-            Change::DeleteRevocation(RevocationSubject::Family(FamilyId::from_bytes([9; 16]))),
-        ])
+        .commit(&[Change::DeleteRevocation(absent)])
         .unwrap();
     fixture.reg.commit(&[]).unwrap();
 
@@ -1008,7 +978,7 @@ fn s9a_07_pages_are_bounded_and_stable() {
 
     let mut fixture = Fixture::business(1, 1);
     let account = fixture.account;
-    // 2,300 members, devices and families of one account and 1,100 accounts
+    // 2,300 members and devices of one account and 1,100 accounts
     let mut changes = Vec::new();
     let mut member_ids = vec![fixture.owner];
     for _ in 0..2_300 {
@@ -1025,17 +995,7 @@ fn s9a_07_pages_are_bounded_and_stable() {
         let id = DeviceId::from_bytes(fixture.rng.bytes::<16>());
         let member = member_ids[i % member_ids.len()];
         let row = fixture.device_row(account, member, id, DeviceState::Active);
-        let token = TokenHash::from_bytes(fixture.rng.bytes::<32>());
-        let family = crate::family::first(
-            account,
-            member,
-            id,
-            FamilyId::from_bytes(fixture.rng.bytes::<16>()),
-            token,
-            day(0),
-        );
         changes.push(Change::PutDevice(row));
-        changes.push(Change::PutFamily(family));
     }
     for _ in 0..1_100 {
         let id = AccountId::from_bytes(fixture.rng.bytes::<16>());
@@ -1045,10 +1005,10 @@ fn s9a_07_pages_are_bounded_and_stable() {
     }
     for n in 0..150u64 {
         changes.push(Change::PutRevocation(RevocationRow {
-            subject: RevocationSubject::Family(FamilyId::from_bytes(fixture.rng.bytes::<16>())),
+            subject: RevocationSubject::Device(DeviceId::from_bytes(fixture.rng.bytes::<16>())),
             at: day(n),
-            reason: RevokeReason::Idle,
-            prune_after: None,
+            reason: RevokeReason::DeviceRemoved,
+            prune_after: Some(day(n)),
         }));
     }
     for epoch in 1..=40 {
@@ -1108,13 +1068,6 @@ fn s9a_07_pages_are_bounded_and_stable() {
             5 + 2_300
         );
         walk!(
-            "families",
-            limit,
-            |a: Option<&FamilyId>, l| reg.families_page(&account, a, l),
-            |row: &FamilyRow| row.family,
-            2_300
-        );
-        walk!(
             "accounts",
             limit,
             |a: Option<&AccountId>, l| reg.accounts_page(a, l),
@@ -1149,5 +1102,5 @@ fn s9a_07_pages_are_bounded_and_stable() {
             .len()
             <= 2
     );
-    assert!(reg.families_idle_before(day(10_000), two).unwrap().len() <= 2);
+    assert_eq!(reg.revocations_prunable(day(10_000), two).unwrap().len(), 2);
 }

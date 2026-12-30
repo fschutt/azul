@@ -2,11 +2,17 @@
 //!
 //! Its row is `Pending`, and nobody hears of it: no event, no line in the log of the account. Somebody lets it in with an entry
 //! of the team log, which names the same keys ([`crate::dispatch::team_log`]). From then on it signs in like any other device.
+//!
+//! The usual way needs no such row: Anna's phone reads the code on the screen of her laptop and signs the entry. Only who has no
+//! device at hand asks here, and he is a stranger for the server. So he has to bring the word of somebody who knows him
+//! ([`Vouched`]) before he takes a place. Else somebody who knows Anna's number could fill the places for her devices every day.
 
 use azlin_regbase::{
     AccountId, DayStart, DeviceId, HardwareKey, LeaderTime, MemberId, MemberKind, SealedBlob,
     StrongColumns,
 };
+
+use azlin_policy::Policy;
 
 use super::limits::{devices_cap, MAX_PENDING_PER_MEMBER, PENDING_BEGIN_TTL};
 use super::refusal::DeviceRefusal;
@@ -25,6 +31,34 @@ pub struct DeviceKeys {
     pub bundles: StrongColumns,
     /// The key in its security chip, when it has one. From the first proof on it signs with this one too.
     pub hardware: Option<HardwareKey>,
+}
+
+/// The sign-in of the company has said who sits at this device. Whoever has one has checked the signature, the time and the group of
+/// that word.
+///
+/// **Nobody makes one today:** the word of the sign-in has no signed form yet, and until then the message for a new device is refused.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Vouched {
+    account: AccountId,
+    member: MemberId,
+    device: DeviceId,
+}
+
+impl Vouched {
+    /// The word for this person at this device.
+    #[cfg(any(test, feature = "testkit"))]
+    pub const fn for_tests(account: AccountId, member: MemberId, device: DeviceId) -> Vouched {
+        Vouched {
+            account,
+            member,
+            device,
+        }
+    }
+
+    /// Whether the word is about what is asked here. Mallory works in the company too, and his word is a good one, for him.
+    fn is_for(&self, cmd: &EnrollBegin) -> bool {
+        self.account == cmd.account && self.member == cmd.member && self.device == cmd.device
+    }
 }
 
 /// What a new device says about itself.
@@ -87,17 +121,24 @@ fn begun(row: &DeviceRow) -> Option<Begun> {
 /// `device_exists`.
 ///
 /// How many devices may wait is counted without those that nobody has let in for some days, so an old attempt takes nobody's
-/// place.
+/// place. How many a person may have at all say his rules, those of the account and of every group that he is in.
+///
+/// The word is asked before anything else, and also before the rows: a stranger does not hear whether there is such a person.
 ///
 /// # Errors
 /// The store did not answer.
 ///
-/// Caller: the order `device_enroll_begin`.
+/// Caller: the order `device_enroll_begin`, with the rules of [`crate::dispatch::team_log::member_policy`].
 pub fn begin(
     view: &impl RegistryRead,
     ctx: &ApplyCtx,
+    vouched: &Vouched,
+    rules: &Policy,
     cmd: &EnrollBegin,
 ) -> Result<Applied<DeviceOutcome<Begun>>, ApplyError> {
+    if !vouched.is_for(cmd) {
+        return Ok(refused(DeviceRefusal::NobodyVouches));
+    }
     let EnrollBegin {
         account,
         member,
@@ -106,9 +147,9 @@ pub fn begin(
         label_sealed,
         evidence,
     } = cmd;
-    let Some(account_row) = view.account(account)? else {
+    if view.account(account)?.is_none() {
         return Ok(refused(DeviceRefusal::NoSuchAccount));
-    };
+    }
     let Some(member_row) = view.member(account, member)? else {
         return Ok(refused(DeviceRefusal::NoSuchMember));
     };
@@ -147,7 +188,7 @@ pub fn begin(
             DeviceState::Revoked => {}
         }
     }
-    if live >= usize::from(devices_cap(&account_row.policy.core)) {
+    if live >= usize::from(devices_cap(rules)) {
         return Ok(refused(DeviceRefusal::DevicesFull));
     }
     if waiting >= usize::from(MAX_PENDING_PER_MEMBER) {

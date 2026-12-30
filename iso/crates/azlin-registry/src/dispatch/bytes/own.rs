@@ -65,6 +65,7 @@ variants_in_bytes! { AccountRefusal {
     15 => InvitationUsed,
     16 => InvitationOver,
     17 => Erased,
+    18 => NotErased,
 } }
 
 variants_in_bytes! { KeyRevocationOutcome {

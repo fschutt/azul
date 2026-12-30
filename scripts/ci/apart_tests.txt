@@ -8,6 +8,7 @@
 700 | - | iso | -p azlin-proto
 1400 | - | iso | -p azctl --features dev,native-test
 2500 | - | iso | --workspace --exclude azlin-proto --exclude azctl
+25 | - | iso/crates/azlin-pay-service |
 380 | libazul | apps/azctl |
 40 | - | libs/localai-candle |
 11 | - | libs/azci-tools/createrepo |

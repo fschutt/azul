@@ -1,43 +1,41 @@
-//! What the user gives for the steps that copy mail to the drive: where the drive's bucket is and
-//! the drive's public drop key. The drive's name and server are the answer to the storage
-//! question of the first setup ([`StorageAnswer`]); the program list is pinned in the app and read
-//! here ([`program_list`]).
+//! What the user gives for the steps that copy mail to the drive: the line of `azdrive cloud mail-server`. The app reads it, keeps the part of it that is no
+//! secret here ([`DriveSetup::copy`]), and sends the key in it to the server ([`crate::server_orders::drive`]). Only a note of which key that is stays
+//! here. The program list is pinned in the app and read here ([`program_list`]).
 //!
-//! Nothing in this module is a secret. The drop key is the public half. The key that lets the server upload
-//! goes straight to the server ([`crate::server_orders::drive`]); only a note of which one it is stays here.
+//! Nothing in this module is a secret.
+//!
+//! A team can still have a drive in a bucket from before. Its bucket is needed for two things that live there: the mail settings that AzMail finds, and the
+//! copies that were made before.
 
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    admin_model::StorageAnswer,
-    server_files::{DropKey, ServerBinary},
+    server_files::ServerBinary,
     server_key::KeyNote,
-    server_orders::drive::{drive, seal_to, Drive},
+    server_orders::drive::Drive,
     words::{Outcome, Words},
 };
-
-/// The most bytes of a pasted drop key: the public bundle of suite 5 is 1600 bytes, in base64 a
-/// little over 2100 characters.
-pub const MAX_DROP_TEXT_BYTES: usize = 16 * 1024;
 
 /// The most bytes of the program list that is read.
 pub const MAX_LIST_BYTES: usize = 64 * 1024;
 
-/// The inputs of the mail-to-drive steps that the drive's first-setup answer does not hold.
+/// The inputs of the mail-to-drive steps.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DriveSetup {
-    /// The bucket of the drive.
+    /// Where the copies go, and the public key that they are sealed to.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub copy: Option<Drive>,
+    /// The bucket of a drive from before. Empty: there is none.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub bucket: String,
-    /// The region of the bucket (`auto` where the storage has none).
+    /// The region of that bucket (`auto` where the storage has none).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub region: String,
-    /// The drive's public drop key.
-    #[serde(default)]
-    pub drop: Option<DropKey>,
     /// The folder of the drive on this computer: where the signed settings of the runners are
     /// written. Empty: none is chosen.
     #[serde(default)]
     pub folder: String,
-    /// The upload key the mail server has: what tells it from another one, never the key.
+    /// The key the mail server has: what tells it from another one, never the key.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub upload: Option<KeyNote>,
     /// The SHA-256 of the mail settings this workspace put into the drive last. Empty: none yet.
@@ -49,41 +47,33 @@ impl DriveSetup {
     /// Nothing is given yet.
     #[must_use]
     pub fn is_empty(&self) -> bool {
-        self.bucket.is_empty() && self.region.is_empty() && self.drop.is_none() && self.folder.is_empty() && self.upload.is_none()
+        self.copy.is_none() && self.bucket.is_empty() && self.folder.is_empty() && self.upload.is_none()
     }
 
-    /// The bucket, the region and the drop key are all given.
+    /// It is known where the copies go.
     #[must_use]
     pub fn is_complete(&self) -> bool {
-        !self.bucket.is_empty() && !self.region.is_empty() && self.drop.is_some()
+        self.copy.is_some()
     }
 
-    /// The first 8 digits of the key id: what the page shows to tell one key from another.
+    /// The first 8 digits of the file request: what the page shows to tell one from another.
     #[must_use]
-    pub fn key_short(&self) -> Option<String> {
-        self.drop.as_ref().map(|key| key.key_id.chars().take(8).collect())
+    pub fn request_short(&self) -> Option<String> {
+        self.copy.as_ref().map(|copy| copy.request.as_str().chars().take(8).collect())
     }
 
-    /// Where the drive is, for the order that tells the server.
+    /// Where the copies go, for the order that tells the server.
     ///
     /// # Errors
     ///
-    /// `azworkspace-drive-needs-storage` when the storage question has no drive or no server,
-    /// `azworkspace-drive-needs-key` when no drop key is given, and
-    /// `azworkspace-drive-link-bad` with the field that is not valid.
-    pub fn drive(&self, storage: &StorageAnswer) -> Outcome<Drive> {
-        let name = storage.drive.trim();
-        if storage.skipped || name.is_empty() {
-            return Err(Words::new("azworkspace-drive-needs-storage"));
-        }
-        let endpoint = endpoint_of(&storage.server)?;
-        let key = self.drop.as_ref().ok_or_else(|| Words::new("azworkspace-drive-needs-key"))?;
-        drive(name, &endpoint, self.region.trim(), self.bucket.trim(), key)
+    /// `azworkspace-drive-needs-line`: nobody has pasted the line yet.
+    pub fn drive(&self) -> Outcome<Drive> {
+        self.copy.clone().ok_or_else(|| Words::new("azworkspace-drive-needs-line"))
     }
 }
 
-/// The address the server reaches the storage at: `https://` and the name the first setup got. An
-/// address with another scheme is refused (the program talks to the storage over TLS only).
+/// The address of the storage of a drive in a bucket: `https://` and the name the first setup got. An
+/// address with another scheme is refused.
 ///
 /// # Errors
 ///
@@ -105,35 +95,6 @@ pub fn endpoint_of(server: &str) -> Outcome<String> {
         return Err(Words::new("azworkspace-drive-link-bad").arg("field", "endpoint"));
     }
     Ok(format!("https://{rest}"))
-}
-
-/// The drop key out of a pasted text: the record the drive shows (`{"suite":5,"key_id":"..",
-/// "public":".."}`), or the text of `drop.json` (the record is under `drop`).
-///
-/// # Errors
-///
-/// `azworkspace-drive-drop-bad` with the reason (`empty`, `too-big`, `not-json`, `no-key`, `other-drive` when the
-/// text names another drive than `drive`: nobody could open the copies, and the server would delete its own), and
-/// `azworkspace-drive-link-bad` with the field (`drop.key_id`, `drop.public`) when the record is
-/// not valid.
-pub fn parse_drop_key(text: &str, drive: &str) -> Outcome<DropKey> {
-    let bad = |why: &str| Words::new("azworkspace-drive-drop-bad").arg("why", why);
-    let text = text.trim();
-    if text.is_empty() {
-        return Err(bad("empty"));
-    }
-    if text.len() > MAX_DROP_TEXT_BYTES {
-        return Err(bad("too-big"));
-    }
-    let value: serde_json::Value = serde_json::from_str(text).map_err(|_| bad("not-json"))?;
-    let named = value.get("drive").and_then(serde_json::Value::as_str).unwrap_or_default().trim();
-    if !named.is_empty() && !drive.trim().is_empty() && named != drive.trim() {
-        return Err(bad("other-drive"));
-    }
-    let record = value.get("drop").unwrap_or(&value);
-    let key: DropKey = serde_json::from_value(record.clone()).map_err(|_| bad("no-key"))?;
-    seal_to(&key)?;
-    Ok(key)
 }
 
 /// The pinned list of the programs the server gets (`azdrive` for both CPUs), out of the text of

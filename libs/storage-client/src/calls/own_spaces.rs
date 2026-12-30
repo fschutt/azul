@@ -4,6 +4,7 @@ use azlin_seams::SpaceId;
 use azlin_wire::{
     body::Body,
     claimed::Claimed,
+    head::Header,
     values::Setting,
     verbs::{OwnSpace, OwnSpaces, SpaceList, SpaceListAnswer},
 };
@@ -84,6 +85,6 @@ fn part_of(
     answer: &Answer<SpaceListAnswer>,
 ) -> Option<(Vec<OwnSpace>, Option<SpaceId>)> {
     let body = OwnSpaces::read(&answer.body).ok()?;
-    let next = answer.said.to_check().next(asked, &body).ok()?;
+    let next = answer.said.clone().to_check().next(asked, &body).ok()?;
     Some((body.spaces.into_vec(), next))
 }
