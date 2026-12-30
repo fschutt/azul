@@ -176,7 +176,10 @@ pub use apply::{
     WaitEnd, WrapNeed,
 };
 pub use authority::{takes, Takes};
-pub use by_proofs::{settle_by_proofs, take_by_proofs, ByProofs, HeadsOf, NotTaken};
+pub use by_proofs::{
+    guest_let_in, settle_by_proofs, signed_by_a_guest, take_by_proofs, ByProofs, HeadsOf, LetIn,
+    NotTaken,
+};
 pub use charge::{charge, Charge, ChargeRefusal};
 pub use codec::{read_entry, write_entry, EntryFault, ENTRY_LIMITS};
 pub use epochs::{chain_visible_to, epoch_authorized, EpochChainView, EpochRecord, SpaceChains};
