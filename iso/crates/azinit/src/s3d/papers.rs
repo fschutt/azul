@@ -33,7 +33,9 @@ use std::time::Duration;
 use azlin_proto::args;
 use azlin_proto::hrana::Row;
 use azlin_proto::outcome::Read;
-use azlin_proto::placement::endpoints::{Beside, DatabaseList, NotTaken, SignedDatabases};
+use azlin_proto::placement::endpoints::{
+    Beside, Database, DatabaseList, NotTaken, OpenAddress, OpenPlace, SignedDatabases, Zeroizing,
+};
 use azlin_proto::placement::map::{ServerId, ServerState};
 use azlin_proto::placement::mark::MapMark;
 use azlin_proto::placement::sign::{KeyRow, MapRow, MapTrust};
@@ -501,6 +503,117 @@ impl Papers {
             }
         })
     }
+}
+
+// ---- into use -------------------------------------------------------------------------------------------------------------------
+
+/// What an address of a database said to this server and its token.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Knock {
+    LetIn,
+    /// It did not answer, or it did not let this server in: the reason, without the token.
+    Not(String),
+}
+
+/// Whoever reaches the databases for this server: the program that holds the tokens, and in tests a list of names.
+pub trait Doors {
+    /// Asks the database for one row, so that a token that has ended shows itself.
+    fn knock(&self, database: Database, at: &OpenAddress) -> impl Future<Output = Knock> + Send;
+
+    /// From now on the databases are asked here, and nowhere else.
+    fn use_from_now_on(
+        &self,
+        places: &BTreeMap<Database, OpenPlace>,
+    ) -> impl Future<Output = Result<(), String>> + Send;
+}
+
+/// How a server came to its databases.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Entered {
+    /// It works with this list from now on.
+    With { number: u64 },
+    /// There was no newer list than the one in use.
+    NoNewList,
+    /// Some addresses did not let it in, so it goes on as before. The reasons, by database.
+    Stayed(Vec<(Database, String)>),
+}
+
+/// Tries the newest list of this server and changes over when every address in it lets the server in, the older addresses too: a
+/// server that finds out later that the way back is shut finds out on the wrong day.
+///
+/// `unseal` opens what is sealed to the key of this server.
+pub async fn enter<E>(
+    papers: &Papers,
+    unseal: impl Fn(&[u8], &[u8]) -> Result<Zeroizing<Vec<u8>>, E>,
+    doors: &impl Doors,
+) -> Entered {
+    let Some(list) = papers.to_try() else {
+        return Entered::NoNewList;
+    };
+    let mut shut = Vec::new();
+    match list.open(papers.me, unseal) {
+        Ok(places) => {
+            for (database, place) in &places {
+                for why in knock_at(*database, place, doors).await {
+                    shut.push((*database, why));
+                }
+            }
+            if shut.is_empty() {
+                match doors.use_from_now_on(&places).await {
+                    Ok(()) => {
+                        papers.tried(&list, Tried::AllAnswer);
+                        return Entered::With {
+                            number: list.number(),
+                        };
+                    }
+                    Err(why) => shut.extend(places.keys().map(|db| (*db, why.clone()))),
+                }
+            }
+        }
+        // the list is of this server, so what remains is a token that does not open: the reason names the database
+        Err(why) => shut.extend(list.addresses().map(|(db, _)| (db, why.to_string()))),
+    }
+    let mut names: Vec<_> = shut.iter().map(|(db, _)| db.name().to_string()).collect();
+    names.dedup();
+    papers.tried(&list, Tried::Silent(names));
+    Entered::Stayed(shut)
+}
+
+/// Why addresses of one database did not let this server in; empty when all did.
+async fn knock_at(database: Database, place: &OpenPlace, doors: &impl Doors) -> Vec<String> {
+    let mut shut = Vec::new();
+    let (at, older) = match place {
+        // no address: it shows itself when it is used
+        OpenPlace::OnServer { file: _ } => return shut,
+        OpenPlace::Remote { kind: _, at, older } => (at, older),
+    };
+    for at in std::iter::once(at).chain(older) {
+        match doors.knock(database, at).await {
+            Knock::LetIn => {}
+            Knock::Not(why) => shut.push(format!("{}: {why}", at.url)),
+        }
+    }
+    shut
+}
+
+/// The list that this server used before it stopped, brought into use again. Without this its first question would go to the address
+/// of its node.toml, which may be over for a year.
+///
+/// # Errors
+/// Why it is not in use. The newest list is tried with the next round all the same.
+pub async fn enter_again<E>(
+    papers: &Papers,
+    unseal: impl Fn(&[u8], &[u8]) -> Result<Zeroizing<Vec<u8>>, E>,
+    doors: &impl Doors,
+) -> Result<Entered, String> {
+    let Some(list) = papers.used() else {
+        return Ok(Entered::NoNewList);
+    };
+    let places = list.open(papers.me, unseal).map_err(|e| e.to_string())?;
+    doors.use_from_now_on(&places).await?;
+    Ok(Entered::With {
+        number: list.number(),
+    })
 }
 
 // ---- from server to server ------------------------------------------------------------------------------------------------------

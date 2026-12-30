@@ -121,6 +121,16 @@ pub fn box_key(id: ServerId) -> (KemPublic, KemSecret) {
     kem_keygen_from_seed(SUITE_STRONG_1024, &seed).expect("suite 3 is built in")
 }
 
+/// Opens what is sealed to [`box_key`] of server `id`: it gets what the envelope is bound to, and then the envelope.
+pub fn unseal_of(
+    id: ServerId,
+) -> impl Fn(&[u8], &[u8]) -> Result<Zeroizing<Vec<u8>>, azul_crypto::CryptoError> {
+    let (_, secret) = box_key(id);
+    move |bound, envelope| {
+        azul_crypto::seal::open(&azul_crypto::Policy::strongest(), &secret, bound, envelope)
+    }
+}
+
 /// List `number` of server `id`: every database that a server opens, each at a provider named `host`, signed by `key`.
 #[must_use]
 pub fn databases(id: ServerId, number: u64, host: &str, key: &MapKey) -> SignedDatabases {

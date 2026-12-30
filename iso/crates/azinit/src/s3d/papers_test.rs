@@ -2,9 +2,10 @@
 
 use std::cell::RefCell;
 use std::path::Path;
+use std::sync::Mutex;
 
 use azlin_proto::placement::fixture::{
-    databases, first, map_key, map_key_of, root, root_of, server, vouched,
+    databases, first, map_key, map_key_of, root, root_of, server, unseal_of, vouched,
 };
 use azlin_proto::placement::map::{ClusterMap, Rule};
 use azlin_proto::placement::sign::MapKey;
@@ -93,6 +94,132 @@ fn three(key: &MapKey, dirs: &Path) -> Vec<Here> {
             here
         })
         .collect()
+}
+
+/// Databases that let everybody in, besides the ones whose address has `shut` in it.
+struct Names {
+    shut: Mutex<&'static str>,
+    knocked: Mutex<Vec<String>>,
+    used: Mutex<Vec<String>>,
+}
+
+impl Names {
+    fn shut(name: &'static str) -> Names {
+        Names {
+            shut: Mutex::new(name),
+            knocked: Mutex::default(),
+            used: Mutex::default(),
+        }
+    }
+}
+
+impl Doors for Names {
+    async fn knock(&self, _: Database, at: &OpenAddress) -> Knock {
+        self.knocked.lock().unwrap().push(at.url.clone());
+        let shut = *self.shut.lock().unwrap();
+        if !shut.is_empty() && at.url.contains(shut) {
+            Knock::Not("no answer".to_string())
+        } else {
+            Knock::LetIn
+        }
+    }
+
+    async fn use_from_now_on(&self, places: &BTreeMap<Database, OpenPlace>) -> Result<(), String> {
+        let urls = places.values().map(|place| match place {
+            OpenPlace::OnServer { file } => file.clone(),
+            OpenPlace::Remote { at, .. } => at.url.clone(),
+        });
+        *self.used.lock().unwrap() = urls.collect();
+        Ok(())
+    }
+}
+
+fn entered(here: &Here, doors: &Names) -> Entered {
+    let unseal = unseal_of(here.papers.me);
+    futures::executor::block_on(enter(&here.papers, unseal, doors))
+}
+
+/// One of the new databases does not let the server in. It goes on with the old ones, says which one it is, and changes over as soon
+/// as that one answers.
+#[test]
+fn a_server_changes_over_when_every_new_database_lets_it_in() {
+    let key = map_key(0);
+    let here = Here::new(1);
+    here.take(&from_azctl(
+        &key,
+        &founding(),
+        vec![databases(1, 1, "a.example.net", &key)],
+    ));
+    let doors = Names::shut("");
+    assert_eq!(entered(&here, &doors), Entered::With { number: 1 });
+    let before = doors.used.lock().unwrap().clone();
+    assert!(before.iter().all(|url| url.ends_with("a.example.net")));
+
+    here.take(&from_azctl(
+        &key,
+        &founding(),
+        vec![databases(1, 2, "b.example.net", &key)],
+    ));
+    *doors.shut.lock().unwrap() = "fleet.b.";
+    let Entered::Stayed(shut) = entered(&here, &doors) else {
+        panic!("it changed over to a database that does not let it in");
+    };
+    let names: Vec<_> = shut.iter().map(|(db, _)| db.name()).collect();
+    assert_eq!(names, ["fleet"]);
+    assert_eq!(*doors.used.lock().unwrap(), before);
+    assert_eq!(
+        here.papers.held(),
+        HeldList::Refused {
+            uses: 1,
+            offered: 2,
+            databases: vec!["fleet".to_string()]
+        }
+    );
+
+    *doors.shut.lock().unwrap() = "";
+    assert_eq!(entered(&here, &doors), Entered::With { number: 2 });
+    let now = doors.used.lock().unwrap().clone();
+    assert!(now.iter().all(|url| url.ends_with("b.example.net")));
+    assert_eq!(entered(&here, &doors), Entered::NoNewList);
+}
+
+/// A list that was sealed to another server's key opens for nobody here, so no address gets a token.
+#[test]
+fn a_list_that_this_server_cannot_open_sends_no_token_anywhere() {
+    let key = map_key(0);
+    let here = Here::new(1);
+    here.take(&from_azctl(
+        &key,
+        &founding(),
+        vec![databases(1, 1, "a.example.net", &key)],
+    ));
+    let doors = Names::shut("");
+    let told = futures::executor::block_on(enter(&here.papers, unseal_of(2), &doors));
+    assert!(matches!(told, Entered::Stayed(_)), "{told:?}");
+    assert!(doors.knocked.lock().unwrap().is_empty());
+    assert!(doors.used.lock().unwrap().is_empty());
+}
+
+/// After a restart the databases are asked at the addresses of the list, not at the one that node.toml had on the first day.
+#[test]
+fn after_a_restart_the_list_in_use_is_in_use_again() {
+    let dir = tempfile::tempdir().expect("a folder");
+    let key = map_key(0);
+    {
+        let here = Here::start(1, dir.path());
+        here.take(&from_azctl(
+            &key,
+            &founding(),
+            vec![databases(1, 1, "a.example.net", &key)],
+        ));
+        entered(&here, &Names::shut(""));
+    }
+    let here = Here::start(1, dir.path());
+    let doors = Names::shut("");
+    let told = futures::executor::block_on(enter_again(&here.papers, unseal_of(1), &doors));
+    assert_eq!(told, Ok(Entered::With { number: 1 }));
+    let used = doors.used.lock().unwrap().clone();
+    assert!(!used.is_empty() && used.iter().all(|url| url.ends_with("a.example.net")));
 }
 
 /// The operator moves the databases and ends the old ones. AzCtl reaches only server 1, and no control database answers any more.
