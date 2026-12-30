@@ -27,17 +27,21 @@
 //! | [`lists`] | the state of a member list, from its entries or from the memory of this server |
 //! | [`account`] | the team, as the rules ask about it |
 //! | [`keys`] | the keys that come with a change |
+//! | [`sealed`] | what a sealed key says on its outside, and who signed it |
+//! | `ends` | how far the logs of the space had come when a new key was made |
 //! | [`fetch`] | the keys that somebody gets when he asks |
 //! | [`heads`] | who moved the head of a space, and which key counts for the next move |
 //! | `bytes` | the orders and the answers in the log of the group |
 
 pub mod account;
 mod bytes;
+mod ends;
 pub mod fetch;
 pub mod heads;
 pub mod keys;
 pub mod lists;
 pub mod refused;
+pub mod sealed;
 pub mod sent;
 mod take;
 pub mod waits;
@@ -98,6 +102,21 @@ impl SpacesCmd {
             | SpacesCmd::RetentionSet(sent)
             | SpacesCmd::RequestCreate(sent)
             | SpacesCmd::RequestRevoke(sent) => sent,
+        }
+    }
+
+    /// What a new entry needs of the account. Whatever takes a right away works also when nobody has paid, and so does the new key that has to
+    /// follow it.
+    const fn needs_when_new(&self) -> AccountNeeds {
+        match self {
+            SpacesCmd::GrantRevoke(_) | SpacesCmd::KeyRotate(_) | SpacesCmd::RequestRevoke(_) => {
+                AccountNeeds::Open
+            }
+            SpacesCmd::Create(_)
+            | SpacesCmd::HistorySet(_)
+            | SpacesCmd::GrantSet(_)
+            | SpacesCmd::RetentionSet(_)
+            | SpacesCmd::RequestCreate(_) => AccountNeeds::Writes,
         }
     }
 }
@@ -162,18 +181,9 @@ impl Order for SpacesCmd {
         self.sent().account
     }
 
-    /// Whatever takes a right away works also when nobody has paid, and so does the new key that has to follow it.
+    /// An entry that stands there already needs nothing of the account, so the account is asked behind that question ([`SpacesCmd::needs_when_new`]).
     fn needs(&self) -> AccountNeeds {
-        match self {
-            SpacesCmd::GrantRevoke(_) | SpacesCmd::KeyRotate(_) | SpacesCmd::RequestRevoke(_) => {
-                AccountNeeds::Open
-            }
-            SpacesCmd::Create(_)
-            | SpacesCmd::HistorySet(_)
-            | SpacesCmd::GrantSet(_)
-            | SpacesCmd::RetentionSet(_)
-            | SpacesCmd::RequestCreate(_) => AccountNeeds::Writes,
-        }
+        AccountNeeds::LooksItself
     }
 
     fn apply(
@@ -181,7 +191,7 @@ impl Order for SpacesCmd {
         view: &impl RegistryRead,
         entry: &Entry<'_>,
     ) -> Result<Applied<SpacesReply>, ApplyError> {
-        match take(view, entry, self.sent(), self.kind()) {
+        match take(view, entry, self) {
             Ok(applied) => Ok(applied),
             Err(Stop::Refused(why)) => Ok(Applied::nothing(SpacesReply::Refused(why))),
             Err(Stop::Failed(why)) => Err(why),
@@ -200,7 +210,7 @@ impl Reply for SpacesReply {
 
 #[cfg(test)]
 #[path = "spaces/bed_test.rs"]
-mod bed;
+pub(in crate::dispatch) mod bed;
 #[cfg(test)]
 #[path = "spaces_test.rs"]
 mod tests;
