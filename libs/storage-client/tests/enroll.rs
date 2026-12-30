@@ -637,7 +637,6 @@ fn locking_everything_else_leaves_the_thief_with_a_dead_key() {
     let named = PersonKey {
         epoch: Epoch::FIRST,
         keys: strong(before.keys.as_ref().unwrap()),
-        since: ChainSeq::MIN,
     };
     let next = StrongKeys::from_bundle(&on_laptop).unwrap();
     let older = open_person_key(&policy(), &link, &member, &named, next.kem_secret());

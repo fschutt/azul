@@ -18,7 +18,7 @@ use bytes::Bytes;
 
 use super::allowed::{may, About, Allowed, Asked};
 use super::answer::Refused;
-use super::between::Body;
+use super::between::{Body, Out};
 use super::reply::{whole, Reply};
 use super::store::Store;
 use crate::s3d::meta::registry::issue::{AskedRefresh, Refreshed};
@@ -40,6 +40,7 @@ pub async fn session_refresh<S: Store>(
     allowed: Allowed<S, may::Anybody>,
     exporter: Exporter,
     body: &mut impl Body,
+    out: &mut impl Out,
 ) -> Result<Reply<S>, Refused> {
     let shown = whole(body, REFRESH_BODY_MOST).await?;
     // whoever sends something else hears it here, and the leader has no work with it
@@ -56,7 +57,7 @@ pub async fn session_refresh<S: Store>(
     // is looked at first, each time that the work goes on.
     let said = tokio::select! {
         biased;
-        () = body.left() => return Err(Refused::Left),
+        () = out.left() => return Err(Refused::Left),
         said = allowed.refresh(asked) => said?,
     };
     match said {
