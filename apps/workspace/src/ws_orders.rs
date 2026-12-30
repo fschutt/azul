@@ -37,7 +37,7 @@ use azworkspace_core::{
     server_files::{self, ServerBinary},
     server_orders::{
         accounts::Opens,
-        drive::{Back, Brought, Copies, Copying, Drive, GoOn, Key, Looked, Progress, Rules},
+        drive::{Back, Base64, Brought, Copies, Copying, Drive, GoOn, Key, Looked, Progress, Rules},
         mail::Got,
         program,
         ports::{firewall_name, note_open, rows, text, ticked, Row},
@@ -218,13 +218,16 @@ pub(crate) trait Door: Send + Sync {
     /// Puts the program of this entry on the server, which makes the copies. It is fetched with `http`.
     fn bring_drive(&self, at: &Place, binary: &ServerBinary, http: &dyn Transport) -> Came<Brought>;
 
+    /// The public key of the pair with which the server signs what it copies. The first time makes it.
+    fn show_sender(&self, at: &Place) -> Came<Base64>;
+
     /// Tells the server where the drive is.
     fn set_drive(&self, at: &Place, drive: &Drive) -> Came<Copying>;
 
     /// The mailboxes that are copied from now on.
     fn set_rules(&self, at: &Place, rules: &Rules) -> Came<()>;
 
-    /// Gives the server its key for the storage. It is kept only when it can do nothing but add copies of mail.
+    /// Gives the server its key for the storage. It is kept only when the storage lets the server in with it.
     fn give_key(&self, at: &Place, key: &Key) -> Came<()>;
 
     /// Takes that key off the server.
@@ -446,6 +449,10 @@ impl Door for RealDoor {
             server.bring_drive(known, binary.number()?, &program, &mut OsRng)
         };
         self.give(at, bring).flat()
+    }
+
+    fn show_sender(&self, at: &Place) -> Came<Base64> {
+        self.give(at, |server, known| server.show_sender(known, &mut OsRng)).flat()
     }
 
     fn set_drive(&self, at: &Place, drive: &Drive) -> Came<Copying> {

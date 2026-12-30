@@ -1,0 +1,15 @@
+# row: S1050
+# why: one clock counts the wait for a healthy server and the wait for the pieces
+# killers: azctl:ctl::release::patience::tests::a_late_heartbeat_after_a_long_repair_does_not_end_the_rollout
+# replay: iso/scripts/mutants.sh --patch iso/mutants/rollout-one-clock.patch   (apply: git apply from the repository root; undo: git apply -R)
+--- a/iso/crates/azctl/src/ctl/release/patience.rs
++++ b/iso/crates/azctl/src/ctl/release/patience.rs
+@@ -53,7 +53,7 @@
+         let waited = |since: Instant| now.saturating_duration_since(since);
+         let too_long_unhealthy = match shut {
+             Shut::NotHealthy => {
+-                let since = *self.unhealthy_since.get_or_insert(now);
++                let since = *self.unhealthy_since.get_or_insert(self.began);
+                 waited(since) >= self.healthy_in
+             }
+             Shut::PiecesAway => {

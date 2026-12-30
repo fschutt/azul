@@ -130,6 +130,9 @@ words! {
         4 TooFew,
         /// A server is away, and the others have no room for the parts that would keep new data safe without it.
         5 NoRoomWhileAway,
+        /// The servers cannot agree how late it is, so an order that waits cannot begin: its time would end too early or never. Example: a new device that
+        /// counts in 48 hours. Nothing was done, and another server says the same. What stops an order or locks something goes on.
+        6 Time,
     }
 }
 

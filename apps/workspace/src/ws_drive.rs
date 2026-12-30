@@ -1,17 +1,15 @@
-//! The copy of mail to the drive, set up from the app: what the user gives (the bucket, the region,
-//! the drive's public key, the folder of the drive on this computer), the four steps that write it
-//! on the server, and what the buttons do.
+//! The copy of mail to the drive, set up from the app: what the user gives (the line of [`crate::ws_mail_copy`] and the folder of the drive on this
+//! computer), the four steps that write it on the server, and what the buttons do.
 //!
-//! The first setup keeps the drive's name and server ([`azworkspace_core::admin_model::StorageAnswer`]).
-//! The rest is the form of this file ([`DriveSetup`], kept in the workspace). The program list is
+//! What was given is kept in the workspace ([`DriveSetup`]), without a secret. The program list is
 //! the one the repository pins (`azlin-deliver/server-binaries.json`), built into the app. The
 //! rules are the ones of the Sync tab.
 //!
 //! The four steps run in one job: the program, the lines of the domain (read back from the zone, not written), where the drive is, the rules. All but the
 //! second are orders to the server ([`crate::ws_orders`]). When the lines are not all in the zone yet, the job stops there and says so. The user adds them on the Names page and runs the steps again.
 //!
-//! The key of the form is the public half. The upload key has a sheet of its own and goes straight to the
-//! server ([`crate::ws_drive_key`]): this computer keeps only the last characters of its id.
+//! The key of the server comes in the same line. It waits in the memory until the four steps are done, goes to the server with an order of its own, and is
+//! wiped here then ([`DriveUi::held`]). This computer keeps the last digits of the number under which the team has the server.
 
 use std::path::Path;
 
@@ -23,8 +21,8 @@ use azworkspace_core::{
     limits::cap_text,
     mail_setup::triple_of,
     server_files::{chosen_binary, ServerBinary},
-    server_key,
-    server_orders::drive::{Brought, Drive, Rules},
+    server_key::KeyNote,
+    server_orders::drive::{Brought, Drive, Key, Rules},
     stalwart_flow::{run_storage, AppSteps, StorageRun},
     stalwart_plan::{StepId, StepState},
     stalwart_ssh::Event,
@@ -57,26 +55,21 @@ const FOLDER_MAX: usize = 1024;
 /// What a text field of the form is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum DriveField {
+    /// The line of `azdrive cloud mail-server`. It holds a key: in memory only, and it prints as `***`.
+    Line,
+    Folder,
+    /// The bucket of a drive from before.
     Bucket,
     Region,
-    /// The public key of the drive, pasted as the record or as the text of `drop.json`.
-    Key,
-    Folder,
-    /// The id of the upload key.
-    UploadId,
-    /// The upload key itself: in memory only, and it prints as `***`.
-    UploadSecret,
 }
 
 /// The texts typed in the form. Nothing of it is kept by typing.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct DriveDrafts {
+    pub(crate) line: crate::ws_move_dns::KeyDraft,
+    pub(crate) folder: String,
     pub(crate) bucket: String,
     pub(crate) region: String,
-    pub(crate) key: String,
-    pub(crate) folder: String,
-    pub(crate) upload_id: String,
-    pub(crate) upload_secret: crate::ws_move_dns::KeyDraft,
 }
 
 impl DriveDrafts {
@@ -84,33 +77,29 @@ impl DriveDrafts {
     #[cfg(test)]
     pub(crate) fn get(&self, field: DriveField) -> &str {
         match field {
+            DriveField::Line => &self.line.0,
+            DriveField::Folder => &self.folder,
             DriveField::Bucket => &self.bucket,
             DriveField::Region => &self.region,
-            DriveField::Key => &self.key,
-            DriveField::Folder => &self.folder,
-            DriveField::UploadId => &self.upload_id,
-            DriveField::UploadSecret => &self.upload_secret.0,
         }
     }
 
     /// Keeps `text` as the draft of `field`, cut to what the field may hold.
     pub(crate) fn set(&mut self, field: DriveField, text: &str) {
         let (slot, max) = match field {
-            DriveField::Bucket => (&mut self.bucket, BUCKET_MAX),
-            DriveField::Region => (&mut self.region, REGION_MAX),
-            DriveField::Key => (&mut self.key, drive_setup::MAX_DROP_TEXT_BYTES),
-            DriveField::Folder => (&mut self.folder, FOLDER_MAX),
-            DriveField::UploadId => (&mut self.upload_id, server_key::MAX_KEY_CHARS),
-            DriveField::UploadSecret => {
+            DriveField::Line => {
                 // the text before is wiped
-                self.upload_secret = crate::ws_move_dns::KeyDraft(cap_text(text, server_key::MAX_KEY_CHARS, "azworkspace-limit-name").0);
+                self.line = crate::ws_move_dns::KeyDraft(cap_text(text, crate::ws_mail_copy::LINE_MAX, "azworkspace-limit-name").0);
                 return;
             }
+            DriveField::Folder => (&mut self.folder, FOLDER_MAX),
+            DriveField::Bucket => (&mut self.bucket, BUCKET_MAX),
+            DriveField::Region => (&mut self.region, REGION_MAX),
         };
         *slot = cap_text(text, max, "azworkspace-limit-name").0;
     }
 
-    /// The form with what the workspace holds (the key is not shown again: an empty field keeps it).
+    /// The form with what the workspace holds (the line is not shown again: an empty field keeps what came out of it).
     pub(crate) fn of(setup: &DriveSetup) -> DriveDrafts {
         DriveDrafts { bucket: setup.bucket.clone(), region: setup.region.clone(), folder: setup.folder.clone(), ..DriveDrafts::default() }
     }
@@ -119,9 +108,7 @@ impl DriveDrafts {
 /// The button that Enter in `field` presses.
 pub(crate) fn enter(field: DriveField) -> Option<Act> {
     match field {
-        DriveField::Bucket | DriveField::Region | DriveField::Folder => Some(act(DriveAct::Save)),
-        DriveField::UploadId | DriveField::UploadSecret => Some(act(DriveAct::GiveKey)),
-        DriveField::Key => None,
+        DriveField::Line | DriveField::Folder | DriveField::Bucket | DriveField::Region => Some(act(DriveAct::Save)),
     }
 }
 
@@ -132,6 +119,10 @@ pub(crate) struct DriveUi {
     pub(crate) waiting: bool,
     /// The address of the mailbox the question is about.
     pub(crate) back: Option<String>,
+    /// The public key of the mail server, for the command on the other computer.
+    pub(crate) sender: Option<crate::ws_mail_copy::Sender>,
+    /// The key out of a pasted line, until the server has it. The lock of the window wipes it, and then the line has to be pasted again.
+    pub(crate) held: Option<Key>,
 }
 
 /// The sheets over the Sync tab.
@@ -141,9 +132,7 @@ pub(crate) enum DriveSheet {
     Form,
     /// The question before the inputs are forgotten.
     Remove,
-    /// The upload key for the server.
-    UploadKey,
-    /// The question before the upload key is taken off the server.
+    /// The question before the key is taken off the server.
     TakeKey,
     /// The question before a mailbox is brought back ([`DriveUi::back`] names it).
     BringBack,
@@ -154,7 +143,6 @@ pub(crate) fn name(sheet: DriveSheet) -> &'static str {
     match sheet {
         DriveSheet::Form => "drive-form",
         DriveSheet::Remove => "drive-remove",
-        DriveSheet::UploadKey => "drive-upload-key",
         DriveSheet::TakeKey => "drive-take-key",
         DriveSheet::BringBack => "drive-bring-back",
     }
@@ -175,12 +163,12 @@ pub(crate) enum DriveAct {
     Remove,
     /// Goes to the Names page of the mail domain.
     OpenNames,
-    /// Puts the typed upload key on the server.
-    GiveKey,
-    /// Takes the upload key off the server (after the question).
+    /// Asks the server for the public key with which it signs.
+    AskSender,
+    /// Copies the command for the other computer, with that key in it.
+    CopyCommand,
+    /// Takes the key off the server (after the question).
     TakeKey,
-    /// Copies the rights the key needs, as the storage reads them.
-    CopyRights,
     /// Asks before the copies of this mailbox are put back into it.
     AskBack(String),
     /// Puts them back (after the question).
@@ -228,15 +216,25 @@ fn checked_folder(ws: &Ws, typed: &str) -> Outcome<String> {
     Ok(folder.to_string())
 }
 
-/// What the form holds as the inputs: the key is read when one was pasted, else the saved one stays.
-fn setup_of(ws: &Ws) -> Outcome<DriveSetup> {
+/// What the form holds as the inputs, and the key of the server when a line was pasted. Without one the inputs of before stay.
+fn setup_of(ws: &Ws) -> Outcome<(DriveSetup, Option<Key>)> {
     let form = &ws.drafts.drive;
-    let drop = if form.key.trim().is_empty() { ws.workspace.drive.drop.clone() } else { Some(drive_setup::parse_drop_key(&form.key, &ws.workspace.onboarding.storage.drive)?) };
-    let region = if form.region.trim().is_empty() { "auto" } else { form.region.trim() };
+    let (copy, key) = if form.line.0.trim().is_empty() {
+        (ws.workspace.drive.copy.clone(), None)
+    } else {
+        let (copy, key) = crate::ws_mail_copy::read(&form.line.0)?;
+        (Some(copy), Some(key))
+    };
     let bucket = form.bucket.trim().to_string();
+    let region = match form.region.trim() {
+        _ if bucket.is_empty() => "",
+        "" => "auto",
+        region => region,
+    };
     // another bucket has not been told the mailboxes
     let mail_told = if bucket == ws.workspace.drive.bucket { ws.workspace.drive.mail_told.clone() } else { String::new() };
-    Ok(DriveSetup { bucket, region: region.to_string(), drop, folder: checked_folder(ws, &form.folder)?, upload: ws.workspace.drive.upload.clone(), mail_told })
+    let folder = checked_folder(ws, &form.folder)?;
+    Ok((DriveSetup { copy, region: region.to_string(), bucket, folder, upload: ws.workspace.drive.upload.clone(), mail_told }, key))
 }
 
 // ---- what a button does ----
@@ -268,21 +266,27 @@ fn save(ws: &mut Ws, out: &mut Vec<Effect>) {
     if refused(ws) {
         return;
     }
-    let setup = match setup_of(ws) {
-        Ok(setup) => setup,
+    let (setup, key) = match setup_of(ws) {
+        Ok(made) => made,
         Err(words) => {
             ws.notice = Some(words);
             return;
         }
     };
-    if let Err(words) = setup.drive(&ws.workspace.onboarding.storage) {
+    if let Err(words) = setup.drive() {
         ws.notice = Some(words);
         return;
     }
     ws.workspace.drive = setup;
     if let Some(entry) = mail_server_id(ws).and_then(|id| ws.workspace.server_mut(&id)) {
         entry.install.set_storage(true);
+        if key.is_some() {
+            // a new line can name another place, so the server is told again, also after a run that had told it
+            entry.install.set(StepId::Drive, StepStatus::Pending);
+        }
     }
+    // without a new line the key that waits goes on waiting
+    ws.drive_ui.held = key.or_else(|| ws.drive_ui.held.take());
     ws.drive_ui.waiting = false;
     close_sheet(ws);
     ws.notice = Some(Words::new("azworkspace-drive-saved"));
@@ -300,6 +304,7 @@ fn remove(ws: &mut Ws, out: &mut Vec<Effect>) {
         entry.install.set_storage(false);
     }
     ws.drive_ui.waiting = false;
+    ws.drive_ui.held = None;
     close_sheet(ws);
     ws.notice = Some(Words::new("azworkspace-drive-removed"));
     out.push(Effect::Save);
@@ -324,7 +329,7 @@ fn steps_job(ws: &mut Ws) -> Outcome<WsJob> {
     if !ws.workspace.server(&server).is_some_and(|s| s.install.finished()) {
         return Err(Words::new("azworkspace-drive-needs-mail"));
     }
-    let drive = ws.workspace.drive.drive(&ws.workspace.onboarding.storage)?;
+    let drive = ws.workspace.drive.drive()?;
     let binaries = pinned_list()?;
     let domain = ws_jobs::mail_domain_of(ws, &server).ok_or_else(|| Words::new("azworkspace-sync-needs-server"))?;
     let records = ws.workspace.domain(&domain).map(|d| d.records.clone()).unwrap_or_default();
@@ -335,7 +340,8 @@ fn steps_job(ws: &mut Ws) -> Outcome<WsJob> {
     entry.install.reset_unfinished();
     entry.install.storage_again();
     let install = entry.install.clone();
-    Ok(WsJob::Drive(Box::new(Job::Steps(Box::new(Steps { server, way, domain, install, drive, rules, binaries, records, services })))))
+    let key = ws.drive_ui.held.clone();
+    Ok(WsJob::Drive(Box::new(Job::Steps(Box::new(Steps { server, way, domain, install, drive, rules, key, binaries, records, services })))))
 }
 
 /// `act` on the state.
@@ -346,9 +352,9 @@ pub(crate) fn reduce(ws: &mut Ws, act: DriveAct, out: &mut Vec<Effect>) {
         DriveAct::Save => save(ws, out),
         DriveAct::Remove => remove(ws, out),
         DriveAct::OpenNames => open_names(ws),
-        DriveAct::GiveKey => crate::ws_drive_key::give(ws, out),
+        DriveAct::AskSender => crate::ws_mail_copy::ask(ws, out),
+        DriveAct::CopyCommand => crate::ws_mail_copy::copy(ws, out),
         DriveAct::TakeKey => crate::ws_drive_key::take(ws, out),
-        DriveAct::CopyRights => crate::ws_drive_key::copy_rights(ws, out),
         DriveAct::AskBack(address) => {
             open_sheet(ws, DriveSheet::BringBack);
             ws.drive_ui.back = Some(address);
@@ -383,6 +389,8 @@ pub(crate) struct Steps {
     pub(crate) install: Install,
     pub(crate) drive: Drive,
     pub(crate) rules: Rules,
+    /// The key of the server, when a line with one was pasted since it got its last.
+    pub(crate) key: Option<Key>,
     pub(crate) binaries: Vec<ServerBinary>,
     pub(crate) records: Vec<Expected>,
     pub(crate) services: Services,
@@ -391,9 +399,11 @@ pub(crate) struct Steps {
 /// A piece of work of the card.
 #[derive(Clone)]
 pub(crate) enum Job {
-    /// The four steps that are not done; all four when none is open.
+    /// The four steps that are not done; all four when none is open. Then the key of the server.
     Steps(Box<Steps>),
-    /// The upload key: put on the server, or taken off.
+    /// The server shows the key with which it signs.
+    Sender(Box<crate::ws_mail_copy::SenderJob>),
+    /// The key is taken off the server.
     Key(Box<crate::ws_drive_key::KeyJob>),
     /// The copies of a mailbox, back into it.
     Back(Box<crate::ws_mail_back::BackJob>),
@@ -407,7 +417,7 @@ impl Job {
         match self {
             // every look at the copy makes the settings for the team anew
             Job::Tell(_) => Kind::Looks,
-            Job::Steps(_) | Job::Key(_) | Job::Back(_) => Kind::Changes,
+            Job::Steps(_) | Job::Sender(_) | Job::Key(_) | Job::Back(_) => Kind::Changes,
         }
     }
 }
@@ -416,13 +426,26 @@ impl Job {
 #[derive(Clone, Debug)]
 pub(crate) enum Answer {
     /// The steps ended: where each stands now, and whether the run came to the end.
-    Stepped { server: String, install: Box<Install>, result: Result<StorageRun, Words> },
-    /// What came of the upload key.
-    Key(crate::ws_drive_key::KeyAnswer),
+    Stepped { server: String, install: Box<Install>, result: Result<StorageRun, Words>, key: KeyGiven },
+    /// The key with which the server signs.
+    Sender(Outcome<crate::ws_mail_copy::Sender>),
+    /// What came of taking the key off.
+    Key(Outcome<()>),
     /// How far a mailbox is, or what came of it.
     Back(crate::ws_mail_back::BackAnswer),
     /// What came of the settings for AzMail.
     Told(crate::ws_team_mail::Told),
+}
+
+/// What became of the key of the server at the end of a run. The key is not in it.
+#[derive(Clone, Debug)]
+pub(crate) enum KeyGiven {
+    /// The storage lets the server in with it.
+    Yes(KeyNote),
+    /// The server goes on with the one from before, if it had one.
+    No(Words),
+    /// None was pasted, or a step before it stopped the run.
+    NotSent,
 }
 
 /// Whether the lines of `domain` are all in the zone, read from the zone's own name servers. The
@@ -475,11 +498,12 @@ impl AppSteps for Own<'_> {
 pub(crate) fn run(job: Job, emit: &mut dyn FnMut(WsResult)) -> Answer {
     let job = match job {
         Job::Steps(job) => job,
+        Job::Sender(job) => return Answer::Sender(crate::ws_mail_copy::run(*job, emit)),
         Job::Key(job) => return Answer::Key(crate::ws_drive_key::run(*job, emit)),
         Job::Tell(job) => return Answer::Told(crate::ws_team_mail::run(*job)),
         Job::Back(job) => return Answer::Back(crate::ws_mail_back::run(*job, emit)),
     };
-    let Steps { server, way, domain, mut install, drive, rules, binaries, records, services } = *job;
+    let Steps { server, way, domain, mut install, drive, rules, key, binaries, records, services } = *job;
     let mut own = Own { way: &way, binaries: &binaries, domain: &domain, records: &records, drive: &drive, rules: &rules, services: &services };
     let result = run_storage(&mut install, &mut own, &mut |step, event| {
         let status = match event {
@@ -489,14 +513,22 @@ pub(crate) fn run(job: Job, emit: &mut dyn FnMut(WsResult)) -> Answer {
         };
         emit(WsResult::InstallStep { server: server.clone(), step, status });
     });
+    let key = match (&result, key) {
+        (Ok(StorageRun::Done), Some(key)) => match way.give(|door, at| door.give_key(at, &key)) {
+            Ok(()) => KeyGiven::Yes(KeyNote::of(&key, &server, azul_appkit::update::unix_now())),
+            Err(words) => KeyGiven::No(words),
+        },
+        (Ok(StorageRun::Done | StorageRun::WaitingForNames) | Err(_), _) => KeyGiven::NotSent,
+    };
     way.tell(emit);
-    Answer::Stepped { server, install: Box::new(install), result }
+    Answer::Stepped { server, install: Box::new(install), result, key }
 }
 
 /// Puts an answer into the state. A look at the copy follows a run that came to the end.
 pub(crate) fn apply(ws: &mut Ws, answer: Answer) -> Next {
-    let (server, install, result) = match answer {
-        Answer::Stepped { server, install, result } => (server, install, result),
+    let (server, install, result, key) = match answer {
+        Answer::Stepped { server, install, result, key } => (server, install, result, key),
+        Answer::Sender(answer) => return crate::ws_mail_copy::apply(ws, answer),
         Answer::Key(answer) => return crate::ws_drive_key::apply(ws, answer),
         Answer::Back(answer) => return crate::ws_mail_back::apply(ws, answer),
         Answer::Told(told) => return crate::ws_team_mail::apply(ws, told),
@@ -508,8 +540,19 @@ pub(crate) fn apply(ws: &mut Ws, answer: Answer) -> Next {
     ws.drive_ui.waiting = matches!(result, Ok(StorageRun::WaitingForNames));
     ws.notice = Some(match result {
         Ok(StorageRun::Done) => {
+            let words = match key {
+                KeyGiven::Yes(note) => {
+                    ws.workspace.drive.upload = Some(note);
+                    // the server has it, and this computer needs it no more
+                    ws.drive_ui.held = None;
+                    Words::new("azworkspace-drive-key-given")
+                }
+                KeyGiven::No(words) => words,
+                KeyGiven::NotSent if crate::ws_drive_key::note_of(ws).is_some() => Words::new("azworkspace-drive-done"),
+                KeyGiven::NotSent => Words::new("azworkspace-drive-done-no-key"),
+            };
             next.jobs.extend(crate::ws_sync::look_job(ws));
-            Words::new(if crate::ws_drive_key::note_of(ws).is_some() { "azworkspace-drive-done" } else { "azworkspace-drive-done-no-key" })
+            words
         }
         Ok(StorageRun::WaitingForNames) => Words::new("azworkspace-drive-wait-names"),
         Err(words) => words,
@@ -547,9 +590,11 @@ pub(crate) fn add_state(state: &mut serde_json::Value, ws: &Ws) {
         .collect();
     state["drive"] = serde_json::json!({
         "complete": ws.workspace.drive.is_complete(),
+        "request": ws.workspace.drive.request_short(),
         "bucket": ws.workspace.drive.bucket,
         "region": ws.workspace.drive.region,
-        "key": ws.workspace.drive.key_short(),
+        "sender_known": ws.drive_ui.sender.is_some(),
+        "key_waits": ws.drive_ui.held.is_some(),
         "folder": ws.workspace.drive.folder,
         "waiting": ws.drive_ui.waiting,
         "steps": steps,
