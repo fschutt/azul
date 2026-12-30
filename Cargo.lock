@@ -1848,10 +1848,12 @@ name = "azlin-escalate-e1"
 version = "0.1.0"
 dependencies = [
  "azlin-chain",
+ "azlin-crypto",
  "azlin-policy",
  "azlin-regbase",
  "azlin-seams",
  "azlin-teamlog",
+ "base64 0.22.1",
 ]
 
 [[package]]
