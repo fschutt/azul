@@ -15,7 +15,7 @@ use azlin_client::{
     first::{AzlinText, StorageAddress},
     new_keys::{
         names::{EntryNames, Name},
-        Files, JustRead, NextSpaceKey, NoNewKey, Outcome, Why,
+        Files, JustRead, NextSpaceKey, NoNewKey, Outcome, ReadSoFar, Why,
     },
     signed_in::{
         orders::NoOrder, BadList, MemberList, NewSpace, NoSpaceKey, OpensWith, RightChange,
@@ -80,7 +80,10 @@ const A_DAY: u64 = 24 * 60 * 60;
 
 /// The space has no file yet, and no log.
 const NO_FILES: Files<'static> = Files {
-    after: UpTo::Nothing,
+    read: ReadSoFar {
+        files: UpTo::Nothing,
+        logs: &[],
+    },
     ends: &SpaceEnds::NoLog,
 };
 

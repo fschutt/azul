@@ -21,7 +21,7 @@ use azlin_chain::Restores;
 use azlin_client::{
     enroll::{NewWays, Renewed},
     new_keys::{
-        keep_groups, keep_space, names::keep_names, JustRead, NoNewKey, NotKept, Round,
+        keep_groups, keep_space, names::keep_names, JustRead, NoNewKey, NotKept, ReadSoFar, Round,
         TeamJustRead,
     },
 };
@@ -119,12 +119,14 @@ impl ThisDevice {
             let lists = lists.map_err(Fault::NoNewKey)?;
             let is_due = !lists.space_key_due().map_err(Fault::NoNewKey)?.is_empty();
             // Only a new key names a place, so without one nobody looks at the head of the space for it.
-            let after = if is_due {
+            let files = if is_due {
                 drive.read_up_to().map_err(Fault::Drive)?
             } else {
                 UpTo::Nothing
             };
-            let round = keep_space(self.client(), &lists, &seen.keys, after, &mut ent);
+            // A drive reads no conversation. For those the entry names the end that the servers have.
+            let read = ReadSoFar { files, logs: &[] };
+            let round = keep_space(self.client(), &lists, &seen.keys, &read, &mut ent);
             match block_on(round)? {
                 Ok(Round::Done) if !is_due => return Ok(SpaceKeyNow::Good),
                 Ok(Round::Done) => {
