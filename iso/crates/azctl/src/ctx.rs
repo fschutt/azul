@@ -10,7 +10,8 @@
 //! - input: a line a command reads (a passphrase on stdin, `init`'s answers) comes from the run's
 //!   stdin, and a run without one reads an empty stream, as a closed stdin does;
 //! - variables: [`set_var`] changes the run's own copy, never the process's; [`var`] reads that
-//!   copy first; a child started through [`command`] gets it in its environment;
+//!   copy first; a child started through [`command`] gets it in its environment, unless it is a
+//!   secret or another variable that azctl alone reads;
 //! - the children that are azctl again (the dev stack's servers, the scheduled jobs, the CLI
 //!   suites) start through [`self_command`]: the CLI is its own executable, the GUI its own
 //!   executable with `--cli`;
@@ -542,7 +543,8 @@ pub fn var(name: impl AsRef<OsStr>) -> Result<String, std::env::VarError> {
     }
 }
 
-/// Sets `name` for this run and the children it starts through [`command`]; the process's
+/// Sets `name` for this run and the children it starts through [`command`] (not a secret, which
+/// stays in the run); the process's
 /// environment stays as it was (outside a run it is the process's, as before).
 pub fn set_var(name: impl AsRef<OsStr>, value: impl AsRef<OsStr>) {
     let run = current();
@@ -556,7 +558,7 @@ pub fn set_var(name: impl AsRef<OsStr>, value: impl AsRef<OsStr>) {
     };
 }
 
-/// The variables this run set or was handed (a child's environment on top of the process's).
+/// The variables this run set or was handed, its secrets too.
 pub fn vars() -> Vec<(OsString, OsString)> {
     current()
         .vars
@@ -567,13 +569,103 @@ pub fn vars() -> Vec<(OsString, OsString)> {
 
 // ---- children ----------------------------------------------------------------------------------
 
-/// A child process of this run: `program` with the run's variables in its environment.
+/// A child process of this run that is not azctl: `program` with the run's variables in its
+/// environment, without those azctl alone reads ([`Reader::AzctlAlone`]). A window hands a run a
+/// new server's IPMI password in `AZLIN_IPMI_PASSWORD`; the `ssh-keygen`, `git` or `cargo` the run
+/// starts must not find it in its environment, where every program of the same user can read it.
+/// The variables of the process are left out the same way. A child that needs one of them is
+/// handed it by name, with `.env(..)` at the call.
 pub fn command(program: impl AsRef<OsStr>) -> std::process::Command {
+    child(program, process_names(), Reader::is_any_program)
+}
+
+/// Who a variable is for, as far as the children of a run are concerned.
+#[cfg_attr(not(feature = "host"), allow(dead_code))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Reader {
+    /// Any program may see it (`PATH`, `AZLIN_TOKEN_URL`).
+    Anyone,
+    /// It points azctl itself elsewhere, and may carry an address with a password in it (the
+    /// webhook of an alert channel); no other program reads it.
+    AzctlAlone,
+    /// A secret handed to one run.
+    AzctlsSecret,
+    /// The passphrase of the file key store: azctl started again opens the same file with it.
+    AzctlsKeyStore,
+}
+
+impl Reader {
+    /// Whether a program that is not azctl gets it.
+    fn is_any_program(self) -> bool {
+        match self {
+            Reader::Anyone => true,
+            Reader::AzctlAlone | Reader::AzctlsSecret | Reader::AzctlsKeyStore => false,
+        }
+    }
+
+    /// Whether azctl started again gets it.
+    fn is_azctl_again(self) -> bool {
+        match self {
+            Reader::Anyone | Reader::AzctlAlone | Reader::AzctlsKeyStore => true,
+            Reader::AzctlsSecret => false,
+        }
+    }
+}
+
+/// The names of the variables a child would inherit from this process.
+fn process_names() -> impl Iterator<Item = OsString> {
+    std::env::vars_os().map(|(name, _)| name)
+}
+
+/// The variable whose value opens the file key store.
+const KEY_STORE_PASSPHRASE: &str = "AZLIN_KEYCHAIN_PASSPHRASE";
+
+/// Who reads the variable `name`, by azctl's list of its variables (`ctl::env::VARS`).
+#[cfg(feature = "host")]
+fn reader_of(name: &OsStr) -> Reader {
+    use crate::ctl::env::{describe, Class};
+    let name = name.to_string_lossy();
+    // Windows does not tell `azlin_x` from `AZLIN_X`
+    let name = if cfg!(windows) {
+        name.to_ascii_uppercase()
+    } else {
+        name.into_owned()
+    };
+    if name == KEY_STORE_PASSPHRASE {
+        return Reader::AzctlsKeyStore;
+    }
+    match describe(&name).map(|v| v.class) {
+        Some(Class::Secret) => Reader::AzctlsSecret,
+        Some(Class::Redirect) => Reader::AzctlAlone,
+        Some(Class::Config | Class::Location | Class::TestOnly) | None => Reader::Anyone,
+    }
+}
+
+/// A build without the commands knows none of their variables.
+#[cfg(not(feature = "host"))]
+fn reader_of(name: &OsStr) -> Reader {
+    if name == KEY_STORE_PASSPHRASE {
+        Reader::AzctlsKeyStore
+    } else {
+        Reader::Anyone
+    }
+}
+
+/// `program` with the variables of the process, whose names are `inherited`, and of the run, as
+/// far as `gets` says yes to them.
+fn child(
+    program: impl AsRef<OsStr>,
+    inherited: impl Iterator<Item = OsString>,
+    gets: fn(Reader) -> bool,
+) -> std::process::Command {
     let mut c = std::process::Command::new(program);
     for name in &current().hidden {
         c.env_remove(name);
     }
-    c.envs(vars());
+    for name in inherited.filter(|name| !gets(reader_of(name))) {
+        c.env_remove(name);
+    }
+    c.envs(vars().into_iter().filter(|(name, _)| gets(reader_of(name))));
     if let Some(path) = path_with_homebrew() {
         c.env("PATH", path);
     }
@@ -608,10 +700,11 @@ pub fn async_command(program: impl AsRef<OsStr>) -> tokio::process::Command {
 }
 
 /// azctl again, as a child of this run: the program and prefix of [`Io::self_command`], ready
-/// for azctl's own arguments.
+/// for azctl's own arguments. It sees the settings of the run and opens the same key store, but
+/// no secret handed to this run: a server of the local stack runs for hours and would keep it.
 pub fn self_command() -> std::process::Command {
     let sc = current().self_command.clone();
-    let mut c = command(&sc.program);
+    let mut c = child(&sc.program, process_names(), Reader::is_azctl_again);
     c.args(&sc.prefix);
     c
 }
