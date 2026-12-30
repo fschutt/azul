@@ -72,7 +72,7 @@ impl Service {
         panic!("no mail server in {}", self.dir.display())
     }
 
-    fn restart(&self) {
+    fn stop(&self) {
         let number = fs::read_to_string(self.dir.join("stalwart.pid")).unwrap();
         assert!(azul_testroom::signal(number.trim().parse().unwrap(), 15));
         let mut tries = 0;
@@ -83,6 +83,9 @@ impl Service {
         }
         // it closes its database a moment after its ports
         std::thread::sleep(Duration::from_secs(2));
+    }
+
+    fn start(&self) {
         let environment = fs::read_to_string(self.place.at(Path::new(ENVIRONMENT))).unwrap();
         let log = fs::OpenOptions::new().append(true).create(true).open(self.dir.join("stalwart.log")).unwrap();
         let child = Command::new(self.program())
@@ -96,6 +99,33 @@ impl Service {
             .spawn()
             .unwrap();
         fs::write(self.dir.join("stalwart.pid"), child.id().to_string()).unwrap();
+    }
+
+    fn restart(&self) {
+        self.stop();
+        self.start();
+    }
+
+    /// Puts a copy of all its data in the place of `to`, while it is stopped.
+    fn copy(from: &Path, to: &Path) {
+        if to.exists() {
+            fs::remove_dir_all(to).unwrap();
+        }
+        copy_folder(from, to);
+    }
+}
+
+fn copy_folder(from: &Path, to: &Path) {
+    fs::create_dir(to).unwrap();
+    fs::set_permissions(to, fs::metadata(from).unwrap().permissions()).unwrap();
+    for entry in fs::read_dir(from).unwrap().map(Result::unwrap) {
+        let (kind, to) = (entry.file_type().unwrap(), to.join(entry.file_name()));
+        if kind.is_dir() {
+            copy_folder(&entry.path(), &to);
+        } else {
+            assert!(kind.is_file(), "{} is no file", entry.path().display());
+            fs::copy(entry.path(), to).unwrap();
+        }
     }
 }
 
@@ -177,8 +207,13 @@ impl Live {
     fn first_administrator(&self) {
         self.bed.owned.bed.put(ENVIRONMENT, &format!("STALWART_RECOVERY_ADMIN=admin:{FIRST}\nSTALWART_PUBLIC_URL={URL}\n"));
         self.service().restart();
+        self.is_up();
+    }
+
+    /// Waits until the mail server is up and takes its first administrator.
+    fn is_up(&self) {
         for _ in 0..150 {
-            if Service::listens("127.0.0.1:8080") == Door::Open && self.basic("admin", FIRST) == Door::Open {
+            if [IMAP, "127.0.0.1:8080"].iter().all(|address| Service::listens(address) == Door::Open) && self.basic("admin", FIRST) == Door::Open {
                 return;
             }
             std::thread::sleep(Duration::from_millis(200));
@@ -452,6 +487,48 @@ fn a_locked_mailbox_opens_for_nothing_the_person_had() {
     assert_eq!((again.ways_in, again.sends), (Seen::Known(WaysIn { app_passwords: 0, api_keys: 0, passkeys: 0, kept: 0 }), Seen::Known(0)));
     let account = live.admin("x:Account/get", json!({ "ids": [own.id], "properties": ["description"] }));
     assert_eq!(account["list"][0]["description"], again.mark.as_str());
+}
+
+/// A person who was removed gets everything back when the mail server is put back from a copy of before. The lock is gone from the list then, so the app
+/// sees it at its next look, and the same order ends all of it once more.
+#[test]
+#[cfg_attr(not(feature = "real-stalwart-tests"), ignore = "needs a real mail server: AZ_ACCESS_STALWART")]
+fn a_removed_person_who_comes_back_with_an_old_copy_is_seen_and_goes_again() {
+    let live = Live::new("live-old-copy");
+    let own = live.mailbox("restored");
+    let (old, had) = (own.password.expose().to_string(), own.fill());
+    let (service, data, copy) = (live.service(), live.dir.join("data"), live.dir.join("data.before"));
+    service.stop();
+    Service::copy(&data, &copy);
+    service.start();
+    live.is_up();
+    let mut open = own.connect(&old);
+
+    let lock = || match live.done(Order::LockMailbox { address: own.address.clone() }) {
+        Done::Locked(locked) => locked.mark,
+        other => panic!("{other:?}"),
+    };
+    let key = format!("Bearer {}", had.key);
+    let is_out = |when: &str| {
+        assert_eq!([own.door(&old), own.door(&had.app), live.door(&key)], [Door::Shut; 3], "{when}");
+        live.is_out(&had.phone);
+    };
+    let mark = lock();
+    assert_eq!(open.ask("NOOP"), Door::Shut, "a connection that was open is closed");
+    is_out("after the lock");
+    assert_eq!(own.listed().lock, Lock::With(mark.clone()));
+
+    service.stop();
+    Service::copy(&copy, &data);
+    service.start();
+    live.is_up();
+    let mut open = own.connect(&old);
+    assert_eq!((own.door(&old), own.door(&had.app), own.listed().lock), (Door::Open, Door::Open, Lock::None));
+
+    assert_ne!(lock(), mark);
+    assert_eq!(open.ask("NOOP"), Door::Shut);
+    is_out("after the old copy");
+    fs::remove_dir_all(copy).unwrap();
 }
 
 #[test]
