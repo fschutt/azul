@@ -78,8 +78,9 @@ fn stays_out(account: &mut Account, people: &People, emil: &Someone) -> Result<(
         let draft = Draft::new(&people.anna.device, set.order).with(key);
         if let Ok(sent) = account.send("a set with a removed admin beside it", draft)? {
             account.waits_until(&sent, OpName::RecoverySet, order::DEVICE_ALONE)?;
-            let carl = &people.other(0)?.device;
-            account.takes("Carl says stop", Draft::new(carl, sent.stop()))?;
+            let (carl, dora) = (people.other(0)?, people.other(1)?);
+            let stop = Draft::new(&carl.device, sent.stop()).with(&dora.device);
+            account.takes("Carl and Dora say stop", stop)?;
         }
     }
     account.a_sleeper_reads_the_same()
