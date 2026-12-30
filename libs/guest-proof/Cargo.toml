@@ -13,7 +13,7 @@ publish = false
 
 [features]
 # Teams with real keys and real entries, for the tests of this crate and of the programs that use it.
-testkit = []
+testkit = ["dep:azlin-crypto", "dep:azlin-policy"]
 
 [dependencies]
 # The signed head of a team log, and what a device remembers of it.
@@ -29,6 +29,9 @@ azlin-teamlog = { path = "../teamlog" }
 # The question and the answer (`member_get`).
 azlin-wire = { path = "../wire" }
 thiserror = "2"
+# The keys and the rules of the companies in `testkit`.
+azlin-crypto = { path = "../crypto", default-features = false, optional = true }
+azlin-policy = { path = "../policy", optional = true }
 
 [dev-dependencies]
 azlin-guest-proof = { path = ".", features = ["testkit"] }
