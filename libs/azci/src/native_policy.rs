@@ -131,10 +131,10 @@ pub fn owners_of(root: &Path, login: &dyn Fn() -> Option<String>) -> Vec<String>
 
 /// The GitHub login of the user of this node, from `gh`.
 pub fn gh_login() -> Option<String> {
-    // not in the folder that azci was started in: gh asks git there, and that one obeys the settings of the repository
     let env = Env::WholeOfThePerson { because: "gh takes the login and the server from GH_TOKEN, GH_HOST and GH_CONFIG_DIR" };
+    // git: the folder is one without a repository
     let run = Run::new(Program::on_path("gh"), ["api", "user", "--jq", ".login"], env, Time::AtMost(Duration::from_secs(60)));
-    let ran = run.folder(std::env::temp_dir()).run().ok()?;
+    let ran = run.folder(crate::question::away_from_repositories()).run().ok()?;
     ran.went_well().then(|| ran.out.text().trim().to_string())
 }
 

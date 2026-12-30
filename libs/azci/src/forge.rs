@@ -381,8 +381,8 @@ const GH_WITHIN: Duration = Duration::from_secs(10 * 60);
 
 fn gh(args: &[String]) -> Result<Ran, String> {
     let env = Env::WholeOfThePerson { because: "gh takes the login and the server from GH_TOKEN, GH_HOST and GH_CONFIG_DIR" };
-    // not in the folder that azci was started in: gh asks git there, and that one obeys the settings of the repository
-    let run = Run::new(Program::on_path("gh"), args, env, Time::AtMost(GH_WITHIN)).folder(std::env::temp_dir());
+    // git: the folder is one without a repository
+    let run = Run::new(Program::on_path("gh"), args, env, Time::AtMost(GH_WITHIN)).folder(crate::question::away_from_repositories());
     let ran = run.out(Output::Kept(Cap::first(MOST_ANSWER))).run().map_err(|e| format!("{e}; {LOG_IN}"))?;
     match ran.end {
         End::Code(_) => Ok(ran),
@@ -451,7 +451,7 @@ impl Gh for RealGh {
         let args = vec!["run".to_string(), "download".to_string(), run.to_string(), "--repo".to_string(), repo.to_string(), "--dir".to_string(), dir.display().to_string()];
         // the artifacts go into a folder of the user: gh makes the files with the umask of the user
         let mut command = Command::new("gh");
-        command.args(args).current_dir(std::env::temp_dir()).stdin(Stdio::null());
+        command.args(args).current_dir(crate::question::away_from_repositories()).stdin(Stdio::null());
         crate::private::like_the_user(&mut command);
         let output = command.output().map_err(|e| format!("gh: {e}; {LOG_IN}"))?;
         if output.status.success() {
