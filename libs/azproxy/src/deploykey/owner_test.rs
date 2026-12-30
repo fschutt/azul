@@ -280,6 +280,44 @@ mod on_servers {
         assert_eq!(keys_on(&ssh, "c", net.now()), names(&["GitHub"]));
         changes(&["a", "c"], &add("Forgejo"), net.now() + 3);
         assert_eq!(keys_on(&ssh, "c", net.now()), names(&["Forgejo"]));
+        // The same with a key that was replaced: somebody may have the old one, and that is why it was.
+        let old = list::held(&site_on(&ssh, "c"), net.now()).unwrap().unwrap().keys[0].id;
+        *ssh.off.lock().unwrap() = names(&["c"]);
+        let id = Secret::generate(HOST, &mut OsRng).unwrap().id().unwrap();
+        changes(&["a", "c"], &Change::Rotate { word: "Forgejo".to_string(), id, by: String::new() }, net.now() + 4);
+        changes(&["b"], &add("Sourcehut"), net.now() + 5);
+        *ssh.off.lock().unwrap() = names(&["a"]);
+        changes(&["a", "c"], &add("Haus"), net.now() + 6);
+        let there = list::held(&site_on(&ssh, "c"), net.now()).unwrap().unwrap();
+        assert!(there.key(&old).is_none(), "{:?}", there.keys);
+    }
+
+    /// RED when a key that no server took in the place of the old one ends the old one here: the job that has it would be shut out by the next change.
+    #[test]
+    fn a_rotation_that_no_server_took_ends_nothing() {
+        let net = Net::new();
+        let (home, ssh) = network(&net, &["a"], &["a"]);
+        let change = |what: &Change, now: u64| owner::change(&ssh, &home, &names(&["a"]), HOST, what, now, &mut OsRng, &mut Vec::new());
+        change(&add("GitHub"), net.now()).unwrap();
+        ssh.off.lock().unwrap().push("a".to_string());
+        let id = Secret::generate(HOST, &mut OsRng).unwrap().id().unwrap();
+        change(&Change::Rotate { word: "GitHub".to_string(), id, by: String::new() }, net.now() + 1).unwrap_err();
+        assert_eq!(owner::ended(&home).unwrap(), []);
+        ssh.off.lock().unwrap().clear();
+        change(&Change::Rotate { word: "GitHub".to_string(), id, by: String::new() }, net.now() + 2).unwrap();
+        assert_eq!(owner::ended(&home).unwrap().iter().map(|one| (one.site.as_str(), one.name.as_str())).collect::<Vec<_>>(), [(HOST, "GitHub")]);
+    }
+
+    /// RED when the list of the ended keys is not looked at right before the signature: an ended key that stands under another site there would be signed again.
+    #[test]
+    fn a_key_that_was_ended_is_signed_for_no_site() {
+        let net = Net::new();
+        let (home, ssh) = network(&net, &["a"], &["a"]);
+        let change = |what: &Change, now: u64| owner::change(&ssh, &home, &names(&["a"]), HOST, what, now, &mut OsRng, &mut Vec::new()).unwrap();
+        let keys = change(&add("GitHub"), net.now()).keys;
+        owner::remember_ended(&home, &[owner::Ended { id: keys.keys[0].id, site: "other.example.org".to_string(), name: "GitHub".to_string() }]).unwrap();
+        change(&add("Forgejo"), net.now() + 1);
+        assert_eq!(keys_on(&ssh, "a", net.now()), names(&["Forgejo"]));
     }
 
     #[test]
@@ -378,7 +416,7 @@ mod on_servers {
         assert_eq!(gone("other.example.org").unwrap(), End::Done);
         // What is over is in a file: one that cannot be read is an error, and never "nothing is over".
         assert_eq!(gone(HOST).unwrap(), End::Done);
-        std::fs::write(home.dir().join("deploy-keys").join(format!("{HOST}.over")), "what?").unwrap();
+        std::fs::write(home.dir().join("deploy-keys-ended"), "what?").unwrap();
         assert_eq!(change(&add("Garten"), net.now() + 4).unwrap_err().code, "deploy-note");
     }
 

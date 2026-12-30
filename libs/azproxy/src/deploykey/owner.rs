@@ -1,7 +1,7 @@
 //! The owner's side of the deploy keys, for `azproxy deploy-key` and for AzWorkspace. The list of a site is on its servers. A change reads the
 //! newest one, makes the next, signs it with the control key and gives it to each of them; a server that misses it takes it from another one of
-//! the site. This computer remembers the last list that it signed, and every server the keys that it saw stopped: a change that finds only a
-//! server that is behind does not sign a stopped key again. The secret half of a new key is made here, handed to whoever asked once, and kept nowhere.
+//! the site. This computer remembers the last list that it signed and every key that it ended ([`Ended`]), and every server the keys that it saw stopped: a change
+//! that finds only a server that is behind does not sign a stopped key again. The secret half of a new key is made here, handed to whoever asked once, and kept nowhere.
 
 use azdrive_cli::tools::exit::{self, Failure};
 use azlin_sdt::text::hex;
@@ -284,7 +284,7 @@ pub fn new_key_for(site: &str, word: &str, by: &str, rng: &mut dyn Rng) -> Resul
 }
 
 #[cfg(feature = "install")]
-pub use remote::{change, give, gone, read, Given, Holding, Read, Report};
+pub use remote::{change, ended, give, gone, read, remember_ended, Ended, Given, Holding, Read, Report};
 
 #[cfg(feature = "install")]
 mod remote {
@@ -368,52 +368,79 @@ mod remote {
         home.dir().join("deploy-keys").join(format!("{site}.txt"))
     }
 
-    /// The keys of a site that was taken away: over, also when the site is made again.
-    fn over_file(home: &Home, site: &str) -> std::path::PathBuf {
-        home.dir().join("deploy-keys").join(format!("{site}.over"))
+    /// A key that this computer ended: it was stopped, another one took its place, or its site was taken away. Such a key is never signed again, for no site and in no
+    /// network. All of them stand in one file, a line `ID SITE NAME` for each, the oldest first. The name is for the owner, who says it again when a server missed the
+    /// stop; it is empty when nobody knows it any more.
+    #[derive(Clone, Debug, PartialEq, Eq)]
+    pub struct Ended {
+        pub id: [u8; 32],
+        pub site: String,
+        pub name: String,
     }
 
-    /// The keys that were stopped from this computer, a line `ID NAME` for each: the lists keep the ids alone, and the owner says the name again
-    /// when a server missed the stop.
-    fn stops_file(home: &Home, site: &str) -> std::path::PathBuf {
-        home.dir().join("deploy-keys").join(format!("{site}.stops"))
+    /// The most bytes of the file: some hundred thousand keys.
+    const ENDED_MAX: u64 = 32 * 1024 * 1024;
+
+    fn ended_file(home: &Home) -> std::path::PathBuf {
+        home.dir().join("deploy-keys-ended")
     }
 
-    /// The most stops that are remembered for a site, the newest.
-    const MOST_STOPS: usize = 256;
-
-    /// The stops that this computer remembers, the oldest first.
-    fn stops_before(home: &Home, site: &str) -> Result<Vec<(String, String)>, Failure> {
-        let path = stops_file(home, site);
+    /// The keys that this computer ended.
+    ///
+    /// # Errors
+    ///
+    /// (78, `deploy-note`) for a file that cannot be read: a key that is over would be signed again.
+    pub fn ended(home: &Home) -> Result<Vec<Ended>, Failure> {
+        let path = ended_file(home);
         if is_missing(&path) {
             return Ok(Vec::new());
         }
-        let odd = || Failure::config("deploy-note", format!("{} is not a list of stopped keys", path.display()));
-        let text = String::from_utf8(perm::read_capped(&path, 1024 * 1024)?).map_err(|_| odd())?;
-        let read = |line: &str| line.split_once(' ').filter(|(id, _)| unhex::<32>(id).is_some()).map(|(id, name)| (id.to_string(), name.to_string()));
+        let odd = || Failure::config("deploy-note", format!("{} is not the list of the ended deploy keys", path.display()));
+        let text = String::from_utf8(perm::read_capped(&path, ENDED_MAX)?).map_err(|_| odd())?;
+        let read = |line: &str| {
+            let mut words = line.splitn(3, ' ');
+            Some(Ended { id: unhex::<32>(words.next()?)?, site: words.next()?.to_string(), name: words.next()?.to_string() })
+        };
+        if !text.is_empty() && !text.ends_with('\n') {
+            return Err(odd());
+        }
         text.lines().map(|line| read(line).ok_or_else(odd)).collect()
     }
 
-    fn remember_stop(home: &Home, site: &str, key: &list::Key) -> Result<(), Failure> {
-        let mut stops = stops_before(home, site)?;
-        stops.push((hex(&key.id), key.name.clone()));
-        let text: String = stops.iter().skip(stops.len().saturating_sub(MOST_STOPS)).map(|(id, name)| format!("{id} {name}\n")).collect();
-        perm::write_file(&stops_file(home, site), text.as_bytes(), 0o600, true)
+    /// Adds `more` to the ended keys of this computer. One that is on the list already stays as it is there, unless its name was not known.
+    ///
+    /// # Errors
+    ///
+    /// As [`ended`]; an IO failure (74).
+    pub fn remember_ended(home: &Home, more: &[Ended]) -> Result<(), Failure> {
+        if more.is_empty() {
+            return Ok(());
+        }
+        perm::make_private_dir(home.dir())?;
+        let path = ended_file(home);
+        let _alone = azlin_sdt::filelock::hold(&azlin_sdt::filelock::beside(&path)).map_err(|error| Failure::new(exit::IO, "io", error.detail.clone()))?;
+        let before = ended(home)?;
+        let mut all = before.clone();
+        for one in more {
+            match all.iter_mut().find(|known| known.id == one.id) {
+                Some(known) if known.name.is_empty() => known.name.clone_from(&one.name),
+                Some(_) => {}
+                None => all.push(one.clone()),
+            }
+        }
+        if all == before {
+            return Ok(());
+        }
+        let text: String = all.iter().map(|one| format!("{} {} {}\n", hex(&one.id), one.site, one.name)).collect();
+        perm::write_file(&path, text.as_bytes(), 0o600, true)
+    }
+
+    fn end_of(site: &str, key: &list::Key) -> Ended {
+        Ended { id: key.id, site: site.to_string(), name: key.name.clone() }
     }
 
     fn is_missing(path: &std::path::Path) -> bool {
         std::fs::symlink_metadata(path).is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound)
-    }
-
-    /// A file that is there and cannot be read is an error, as with [`remembered`]: a key that is over would be signed again.
-    fn over_before(home: &Home, site: &str) -> Result<Vec<[u8; 32]>, Failure> {
-        let path = over_file(home, site);
-        if is_missing(&path) {
-            return Ok(Vec::new());
-        }
-        let odd = || Failure::config("deploy-note", format!("{} is not a list of keys", path.display()));
-        let text = String::from_utf8(perm::read_capped(&path, 1024 * 1024)?).map_err(|_| odd())?;
-        text.lines().map(|line| unhex::<32>(line).ok_or_else(odd)).collect()
     }
 
     /// The site was taken away from the servers with the fingerprints `from`. Is it nowhere else, this computer forgets the list and remembers
@@ -447,11 +474,8 @@ mod remote {
     fn forget(home: &Home, site: &str, now: u64) -> Result<(), Failure> {
         let _alone = alone(home, site)?;
         let Some(keys) = remembered(home, site, now)? else { return Ok(()) };
-        let mut over = over_before(home, site)?;
-        over.extend(keys.keys.iter().map(|key| key.id).chain(keys.stopped));
-        over.sort_unstable();
-        over.dedup();
-        perm::write_file(&over_file(home, site), over.iter().map(|id| format!("{}\n", hex(id))).collect::<String>().as_bytes(), 0o600, true)?;
+        let stopped = keys.stopped.iter().map(|id| Ended { id: *id, site: site.to_string(), name: String::new() });
+        remember_ended(home, &keys.keys.iter().map(|key| end_of(site, key)).chain(stopped).collect::<Vec<_>>())?;
         let path = note_file(home, site);
         std::fs::remove_file(&path).map_err(|error| Failure::io(&path.display().to_string(), &error))
     }
@@ -511,9 +535,7 @@ mod remote {
         let ids: Vec<String> = servers.iter().filter_map(|name| id_of(home, name).ok()).collect();
         let asked_in: Vec<Option<crate::serverlist::Origin>> = for_servers(home, &ids, &[])?.into_iter().map(|server| server.network).collect();
         let mut ours = remembered(home, site, now)?.filter(|keys| keys.servers.iter().any(|server| asked_in.contains(&server.network)));
-        let mut stopped = over_before(home, site)?;
-        // The note may be the one of another network by now, and then the stops of this one are not in it. An id never comes back, so each of them holds everywhere.
-        stopped.extend(stops_before(home, site)?.iter().filter_map(|(id, _)| unhex::<32>(id)));
+        let mut stopped: Vec<[u8; 32]> = ended(home)?.into_iter().filter(|one| one.site == site).map(|one| one.id).collect();
         let mut asked: Vec<(String, Result<Holding, Failure>)> = servers.iter().map(|name| (name.clone(), on_server(ssh, home, name, site, now))).collect();
         let lists = |asked: &[(String, Result<Holding, Failure>)], ours: &Option<Keys>| -> Vec<Keys> { asked.iter().filter_map(|(_, holding)| holding.as_ref().ok()?.keys.clone()).chain(ours.clone()).collect() };
         // Each answer may bring a newer list, and that one another server.
@@ -573,12 +595,12 @@ mod remote {
     }
 
     /// How the key `word` is stopped. The owner says it again when a server did not hear of it the first time: then the key is on no newest list any
-    /// more, and still opens that server. `stops` are the ones that this computer remembers.
+    /// more, and still opens that server. `before` are the keys that this computer ended.
     ///
     /// # Errors
     ///
     /// `deploy-unsure` (75) when nobody who answered has the key and a server is silent.
-    fn stop_of(read: &Read, word: &str, site: &str, stops: &[(String, String)]) -> Result<Signs, Failure> {
+    fn stop_of(read: &Read, word: &str, site: &str, before: &[Ended]) -> Result<Signs, Failure> {
         // A key that is over and still on a list is signed off by any change.
         if read.over.iter().any(|(name, _)| name == word) {
             return Ok(Signs::ListAgain);
@@ -592,7 +614,7 @@ mod remote {
             return Ok(Signs::ListAgain);
         }
         // Stopped before: every server gets the list again, and the rows say who has it.
-        if stops.iter().any(|(id, name)| name == word || (word.len() >= 8 && id.starts_with(word))) {
+        if before.iter().any(|one| one.site == site && (one.name == word || (word.len() >= 8 && hex(&one.id).starts_with(word)))) {
             return Ok(Signs::ListAgain);
         }
         let silent: Vec<&str> = split.others.iter().copied().chain(read.unknown.iter().map(|id| id.get(..12).unwrap_or(id))).collect();
@@ -632,7 +654,7 @@ mod remote {
             let _ = writeln!(err, "azproxy: the server {} was taken out of this computer and gets no list any more. If it still runs, the deploy keys of before work there: stop azproxy on it", id.get(..12).unwrap_or(id));
         }
         let signs = match change {
-            Change::Stop(word) => stop_of(&read, word, site, &stops_before(home, site)?)?,
+            Change::Stop(word) => stop_of(&read, word, site, &ended(home)?)?,
             Change::Add { .. } | Change::Rotate { .. } | Change::Yes(_) | Change::Servers => Signs::Asked,
         };
         let next_change = match signs {
@@ -640,14 +662,17 @@ mod remote {
             Signs::ListAgain => &Change::Servers,
         };
         let servers = for_servers(home, &ids, read.held.as_ref().map(|held| held.servers.as_slice()).unwrap_or_default())?;
-        let keys = next(site, &servers, read.held.as_ref(), next_change, now)?;
+        let mut keys = next(site, &servers, read.held.as_ref(), next_change, now)?;
+        // The last look before the signature: whatever the servers and the notes said, a key that was ended here is on no list any more.
+        let over = ended(home)?;
+        keys.keys.retain(|key| !over.iter().any(|one| one.id == key.id));
         let text = list::sign(&keys, &home.control_keys(false)?.keys, now, rng).map_err(refused)?;
         // Before it goes out: a stop that reaches no server is still what the next change starts from.
         let path = note_file(home, site);
         let before = std::fs::read(&path).ok();
         perm::write_file(&path, text.as_bytes(), 0o600, true)?;
         if let (Change::Stop(word), Signs::Asked, Some(held)) = (change, signs, &read.held) {
-            remember_stop(home, site, held.find(word).map_err(refused)?)?;
+            remember_ended(home, &[end_of(site, held.find(word).map_err(refused)?)])?;
         }
         let given = match outcome::somebody(Answers::ask(&names, |name| hand_one(ssh, home, name, &text, rng, err)), "deploy-not-given", "the deploy keys") {
             Ok(given) => given,
@@ -662,6 +687,10 @@ mod remote {
                 return Err(failure);
             }
         };
+        // Only now: when no server has the new key, the one that it was to replace goes on.
+        if let (Change::Rotate { word, .. }, Some(held)) = (change, &read.held) {
+            remember_ended(home, &[end_of(site, held.find(word).map_err(refused)?)])?;
+        }
         // The rows of the servers that were told, and after them one for each that this computer cannot tell.
         let mut told = given.rows().iter().map(|(_, answer)| answer.clone());
         let labels: Vec<&str> = names.iter().map(String::as_str).chain(read.unknown.iter().map(|id| id.get(..12).unwrap_or(id))).collect();

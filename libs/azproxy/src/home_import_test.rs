@@ -252,3 +252,19 @@ fn of_two_notes_about_a_site_the_later_one_counts() {
     assert_eq!([site("a.test"), site("b.test"), site("c.test"), site("d.test")], [word("gone", 9), word("here", 9), word("here", 7), "torn".to_string()]);
     assert_eq!([pause("a.test"), pause("b.test")], [word("paused", 9), word("runs", 9)]);
 }
+
+/// RED when a key that was ended on the other computer is signed again by this one.
+#[test]
+fn the_ended_deploy_keys_of_both_computers_are_joined() {
+    let dir = TempDir::new("azproxy-import-ended");
+    let old = old_home(&dir);
+    let key = |byte: u8, name: &str| Ended { id: [byte; 32], site: "a.test".to_string(), name: name.to_string() };
+    let new = Home::new(dir.path().join("new"));
+    remember_ended(&old, &[key(1, "GitHub"), key(2, "old job")]).unwrap();
+    remember_ended(&new, &[key(3, "Forgejo"), key(1, "")]).unwrap();
+    let keychain = Keychain::in_keyring(Arc::new(MemoryKeyring::default()));
+    import(old.dir(), &new, &keychain).unwrap();
+    assert_eq!(ended(&new).unwrap(), [key(3, "Forgejo"), key(1, "GitHub"), key(2, "old job")]);
+    fs::write(old.dir().join("deploy-keys-ended"), "torn").unwrap();
+    assert_eq!(import(old.dir(), &new, &keychain).unwrap_err().code, "deploy-note");
+}

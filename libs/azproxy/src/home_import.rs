@@ -25,6 +25,7 @@ use zeroize::Zeroizing;
 
 use crate::{
     control::Seen,
+    deploykey::owner::{ended, remember_ended, Ended},
     home::{valid_name, Home, NetworkNotes, ProxyRecord},
     keychain::Keychain,
     machines::networks_of,
@@ -99,6 +100,8 @@ struct Planned {
     /// Records of this home under another name that are a proxy of the folder: the server was found by itself before, and called as
     /// the server is. The name of the folder is the one that the networks use.
     renamed: Vec<String>,
+    /// The deploy keys that were ended there. Both lists are joined, so that neither computer signs one of them again.
+    ended: Vec<Ended>,
 }
 
 /// The host keys that `from` confirmed for the servers of `records` and `to` has none for: one line for each key, with the name of that
@@ -230,7 +233,9 @@ fn plan(folder: &Path, to: &Home, keychain: &Keychain) -> Result<Planned, Failur
         }
     }
     let hosts = host_keys(&from, to, &done.proxies)?;
-    Ok(Planned { done, owner, control, files: found, counters, hosts, renamed })
+    // Read here too, so that a damaged list of either computer refuses the import before anything is written.
+    let _mine = ended(to)?;
+    Ok(Planned { done, owner, control, files: found, counters, hosts, renamed, ended: ended(&from)? })
 }
 
 /// When a note about a site was signed, as it says itself.
@@ -275,6 +280,7 @@ pub fn import(folder: &Path, to: &Home, keychain: &Keychain) -> Result<Imported,
         keychain.import_control_key(text)?;
     }
     perm::make_private_dir(to.dir())?;
+    remember_ended(to, &plan.ended)?;
     for record in &plan.done.proxies {
         to.save_record(record)?;
     }
