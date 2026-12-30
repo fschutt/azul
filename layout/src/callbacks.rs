@@ -1547,10 +1547,11 @@ impl From<Callback> for CoreCallback {
 
 impl azul_core::host_invoker::HostCtxCarrier for CallbackInfo {
     fn install_host_ctx(&mut self, ctx: &OptionRefAny) {
-        // SAFETY: `ref_data` points at the dispatcher's per-callback
-        // stack record, alive for the whole invocation; the slot is a
-        // `RefCell`, so this is an ordinary interior-mutable write.
-        unsafe { *(*self.ref_data).ctx.borrow_mut() = ctx.clone() };
+        *self.live_data().ctx.borrow_mut() = ctx.clone();
+    }
+
+    fn set_call_number(&mut self, call: u64) {
+        self.call = call;
     }
 
     /// The window's language and localizer: what `translate` says its words with, for a callback
@@ -1688,6 +1689,8 @@ pub struct CallbackInfo {
     changes: *const Arc<Mutex<Vec<CallbackChange>>>,
     #[cfg(not(feature = "std"))]
     changes: *mut Vec<CallbackChange>,
+    /// The call this info was handed to (`HostCtxCarrier::set_call_number`), 0 before that.
+    call: u64,
 }
 
 impl CallbackInfo {
@@ -1715,6 +1718,7 @@ impl CallbackInfo {
 
             // Transaction container - store pointer to Arc<Mutex> for shared access
             changes: std::ptr::from_ref::<Arc<Mutex<Vec<CallbackChange>>>>(changes),
+            call: 0,
         }
     }
 
@@ -1734,7 +1738,23 @@ impl CallbackInfo {
             cursor_relative_to_item,
             cursor_in_viewport,
             changes: changes as *mut Vec<CallbackChange>,
+            call: 0,
         }
+    }
+
+    /// What the window knows, as long as the callback runs.
+    fn live_data(&self) -> &CallbackInfoRefData<'static> {
+        azul_core::host_invoker::ensure_call_runs(self.call, "CallbackInfo");
+        // SAFETY: the call runs, so the record on the stack of its caller is alive.
+        unsafe { &*self.ref_data }
+    }
+
+    /// The changes this callback queues, as long as it runs.
+    #[cfg(feature = "std")]
+    fn live_changes(&self) -> &Arc<Mutex<Vec<CallbackChange>>> {
+        azul_core::host_invoker::ensure_call_runs(self.call, "CallbackInfo");
+        // SAFETY: as in `live_data`.
+        unsafe { &*self.changes }
     }
 
     /// Returns the callable context `RefAny` for FFI bindings, or `None` for native Rust callbacks.
@@ -1744,7 +1764,7 @@ impl CallbackInfo {
     /// `OptionRefAny::Some(RefAny)` when available, or `OptionRefAny::None` if absent.
     #[must_use]
     pub fn get_ctx(&self) -> OptionRefAny {
-        unsafe { (*self.ref_data).ctx.borrow().clone() }
+        self.live_data().ctx.borrow().clone()
     }
 
     /// Returns the OpenGL context if available
@@ -1754,7 +1774,7 @@ impl CallbackInfo {
     /// `OptionGlContextPtr::Some(GlContextPtr)` when available, or `OptionGlContextPtr::None` if absent.
     #[must_use]
     pub fn get_gl_context(&self) -> OptionGlContextPtr {
-        unsafe { (*self.ref_data).gl_context.clone() }
+        self.live_data().gl_context.clone()
     }
 
     // Helper methods for transaction system
@@ -1763,11 +1783,8 @@ impl CallbackInfo {
     /// This is the primary method for modifying window state from callbacks
     #[cfg(feature = "std")]
     pub fn push_change(&mut self, change: CallbackChange) {
-        // SAFETY: The pointer is valid for the lifetime of the callback
-        unsafe {
-            if let Ok(mut changes) = (*self.changes).lock() {
-                changes.push(change);
-            }
+        if let Ok(mut changes) = self.live_changes().lock() {
+            changes.push(change);
         }
     }
 
@@ -1861,12 +1878,9 @@ impl CallbackInfo {
     #[cfg(feature = "std")]
     #[must_use]
     pub fn take_changes(&self) -> Vec<CallbackChange> {
-        // SAFETY: The pointer is valid for the lifetime of the callback
-        unsafe {
-            (*self.changes)
-                .lock()
-                .map_or_else(|_| Vec::new(), |mut changes| core::mem::take(&mut *changes))
-        }
+        self.live_changes()
+            .lock()
+            .map_or_else(|_| Vec::new(), |mut changes| core::mem::take(&mut *changes))
     }
 
     #[cfg(not(feature = "std"))]
@@ -1882,12 +1896,11 @@ impl CallbackInfo {
     #[cfg(feature = "std")]
     #[must_use]
     pub fn has_pending_relayout_change(&self) -> bool {
-        unsafe {
-            (*self.changes).lock().is_ok_and(|changes| {
-                changes.iter().any(|c| {
-                    matches!(
-                        c,
-                        CallbackChange::ModifyWindowState { .. } |
+        self.live_changes().lock().is_ok_and(|changes| {
+            changes.iter().any(|c| {
+                matches!(
+                    c,
+                    CallbackChange::ModifyWindowState { .. } |
                     CallbackChange::ScrollTo { .. } |
                     // Synthetic input (E2E `click` = move/down/up applied one
                     // state per frame): the runner MUST yield here, or every
@@ -1902,7 +1915,7 @@ impl CallbackInfo {
                     )
                 })
             })
-        }
+        })
     }
 
     /// Whether this callback has queued ANY change that nothing has applied yet.
@@ -1914,7 +1927,9 @@ impl CallbackInfo {
     #[cfg(all(feature = "std", feature = "e2e-server"))]
     #[must_use]
     pub(crate) fn has_pending_changes(&self) -> bool {
-        unsafe { (*self.changes).lock().is_ok_and(|changes| !changes.is_empty()) }
+        self.live_changes()
+            .lock()
+            .is_ok_and(|changes| !changes.is_empty())
     }
 
     // Modern Api (using CallbackChange transactions)
@@ -2298,7 +2313,7 @@ impl CallbackInfo {
     ///
     /// `OptionDarkLightMode::Some(DarkLightMode)` when available, or `OptionDarkLightMode::None` if absent.
     #[must_use]
-    pub const fn get_mode(&self) -> azul_core::window::OptionDarkLightMode {
+    pub fn get_mode(&self) -> azul_core::window::OptionDarkLightMode {
         self.get_layout_window().mode
     }
 
@@ -2579,8 +2594,7 @@ impl CallbackInfo {
     /// queued, if any.
     #[cfg(feature = "std")]
     fn last_queued_window_state(&self) -> Option<FullWindowState> {
-        // SAFETY: The pointer is valid for the lifetime of the callback
-        let changes = unsafe { (*self.changes).lock() }.ok()?;
+        let changes = self.live_changes().lock().ok()?;
         let state = changes.iter().rev().find_map(|c| match c {
             CallbackChange::ModifyWindowState { state } => Some(state.clone()),
             _ => None,
@@ -2844,7 +2858,7 @@ impl CallbackInfo {
     /// The light this window's materials are lit by (a `set_material_light`
     /// in the same callback is not visible here yet).
     #[must_use]
-    pub const fn get_material_light(&self) -> crate::texture::MaterialLight {
+    pub fn get_material_light(&self) -> crate::texture::MaterialLight {
         self.get_layout_window().material_light
     }
 
@@ -3753,7 +3767,7 @@ impl CallbackInfo {
     ///
     /// The requested document text revision as `u64` (for example `0` or `1`).
     #[must_use]
-    pub const fn get_document_text_revision(&self) -> u64 {
+    pub fn get_document_text_revision(&self) -> u64 {
         self.get_layout_window().document_text_revision()
     }
 
@@ -4004,14 +4018,11 @@ impl CallbackInfo {
     #[cfg(feature = "std")]
     #[must_use]
     pub fn is_default_prevented(&self) -> bool {
-        // SAFETY: the pointer is valid for the lifetime of the callback.
-        unsafe {
-            (*self.changes).lock().is_ok_and(|changes| {
-                changes
-                    .iter()
-                    .any(|c| matches!(c, CallbackChange::PreventDefault))
-            })
-        }
+        self.live_changes().lock().is_ok_and(|changes| {
+            changes
+                .iter()
+                .any(|c| matches!(c, CallbackChange::PreventDefault))
+        })
     }
 
     /// See the `std` variant.
@@ -4221,7 +4232,7 @@ impl CallbackInfo {
     ///
     /// `OptionColorU::Some(ColorU)` when available, or `OptionColorU::None` if absent.
     #[must_use]
-    pub const fn get_picked_screen_color(&self) -> azul_css::props::basic::color::OptionColorU {
+    pub fn get_picked_screen_color(&self) -> azul_css::props::basic::color::OptionColorU {
         match self.get_layout_window().eyedropper_manager.last_result() {
             Some(Some(c)) => azul_css::props::basic::color::OptionColorU::Some(c),
             _ => azul_css::props::basic::color::OptionColorU::None,
@@ -4535,8 +4546,8 @@ impl CallbackInfo {
     /// This provides read-only access to layout data, node hierarchies, managers, etc.
     /// All modifications should go through `CallbackChange` transactions via `push_change()`.
     #[must_use]
-    pub const fn get_layout_window(&self) -> &LayoutWindow {
-        unsafe { (*self.ref_data).layout_window }
+    pub fn get_layout_window(&self) -> &LayoutWindow {
+        self.live_data().layout_window
     }
 
     /// Speculatively computes pagination bounds and break positions for `styled_dom` at `page_size` using the window's live caches without committing layout changes.
@@ -5217,7 +5228,7 @@ impl CallbackInfo {
     ///
     /// Future: Add `NodeId` -> `CacheId` mapping to enable node-specific layout access
     #[must_use]
-    pub const fn get_text_cache(&self) -> &TextLayoutCache {
+    pub fn get_text_cache(&self) -> &TextLayoutCache {
         &self.get_layout_window().text_cache
     }
 
@@ -5229,9 +5240,9 @@ impl CallbackInfo {
     ///
     /// The requested current window state as `FullWindowState` (passed as `FullWindowState`).
     #[must_use]
-    pub const fn get_current_window_state(&self) -> &FullWindowState {
+    pub fn get_current_window_state(&self) -> &FullWindowState {
         // SAFETY: current_window_state is a valid pointer for the lifetime of CallbackInfo
-        unsafe { (*self.ref_data).current_window_state }
+        self.live_data().current_window_state
     }
 
     /// Returns the flags of the window as they are now, for example its frame state, visibility and focus.
@@ -5242,7 +5253,7 @@ impl CallbackInfo {
     ///
     /// The requested current window flags as `WindowFlags` (passed as `WindowFlags`).
     #[must_use]
-    pub const fn get_current_window_flags(&self) -> WindowFlags {
+    pub fn get_current_window_flags(&self) -> WindowFlags {
         self.get_current_window_state().flags
     }
 
@@ -5266,7 +5277,7 @@ impl CallbackInfo {
     ///
     /// The requested current mouse state as `MouseState` (passed as `MouseState`).
     #[must_use]
-    pub const fn get_current_mouse_state(&self) -> MouseState {
+    pub fn get_current_mouse_state(&self) -> MouseState {
         self.get_current_window_state().mouse_state
     }
 
@@ -5293,8 +5304,8 @@ impl CallbackInfo {
     ///
     /// `OptionFullWindowState::Some(FullWindowState)` when available, or `OptionFullWindowState::None` if absent.
     #[must_use]
-    pub const fn get_previous_window_state(&self) -> &Option<FullWindowState> {
-        unsafe { (*self.ref_data).previous_window_state }
+    pub fn get_previous_window_state(&self) -> &Option<FullWindowState> {
+        self.live_data().previous_window_state
     }
 
     /// Returns the flags the window had before the event that raised this callback, or `None` if the window has no earlier state yet.
@@ -5462,8 +5473,8 @@ impl CallbackInfo {
     ///
     /// The requested current window handle as `RawWindowHandle` (passed as `RawWindowHandle`).
     #[must_use]
-    pub const fn get_current_window_handle(&self) -> RawWindowHandle {
-        unsafe { *(*self.ref_data).current_window_handle }
+    pub fn get_current_window_handle(&self) -> RawWindowHandle {
+        *self.live_data().current_window_handle
     }
 
     /// Get the system style (for menu rendering, CSD, etc.)
@@ -5474,16 +5485,14 @@ impl CallbackInfo {
     /// The requested system style as `SystemStyle` (passed as `SystemStyle`).
     #[must_use]
     pub fn get_system_style(&self) -> Arc<SystemStyle> {
-        unsafe { (*self.ref_data).system_style.clone() }
+        self.live_data().system_style.clone()
     }
 
     /// The words this callback says: its window's language and Fluent localizer
     /// ([`LayoutWindow::callback_words`]), the system's language from the style the shell
     /// handed this callback.
     fn callback_words(&self) -> azul_core::host_invoker::CallbackWords {
-        // SAFETY: `ref_data` points at the dispatcher's per-callback stack record, alive
-        // for the whole invocation.
-        let style = unsafe { &(*self.ref_data).system_style };
+        let style = &self.live_data().system_style;
         self.get_layout_window().callback_words(Some(&**style))
     }
 
@@ -5496,7 +5505,7 @@ impl CallbackInfo {
     /// The requested monitors as `MonitorVec` (passed as `MonitorVec`).
     #[must_use]
     pub fn get_monitors(&self) -> MonitorVec {
-        let monitors_arc = unsafe { &(*self.ref_data).monitors };
+        let monitors_arc = &self.live_data().monitors;
         monitors_arc
             .lock()
             .map_or_else(|_| MonitorVec::from_const_slice(&[]), |g| g.clone())
@@ -5514,7 +5523,7 @@ impl CallbackInfo {
             azul_css::corety::OptionU32::Some(idx) => idx as usize,
             azul_css::corety::OptionU32::None => return OptionMonitor::None,
         };
-        let monitors_arc = unsafe { &(*self.ref_data).monitors };
+        let monitors_arc = &self.live_data().monitors;
         let Ok(guard) = monitors_arc.lock() else {
             return OptionMonitor::None;
         };
@@ -5543,8 +5552,8 @@ impl CallbackInfo {
     /// The requested icu localizer as `IcuLocalizerHandle` (passed as `IcuLocalizerHandle`).
     #[cfg(feature = "icu")]
     #[must_use]
-    pub const fn get_icu_localizer(&self) -> &IcuLocalizerHandle {
-        unsafe { &(*self.ref_data).icu_localizer }
+    pub fn get_icu_localizer(&self) -> &IcuLocalizerHandle {
+        &self.live_data().icu_localizer
     }
 
     /// Formats `value` as an integer with grouping separators for BCP 47 `locale`.
@@ -5863,8 +5872,8 @@ impl CallbackInfo {
     ///
     /// The requested system time fn as `GetSystemTimeCallback` (`GetSystemTimeCallback` callback wrapper).
     #[must_use]
-    pub const fn get_system_time_fn(&self) -> GetSystemTimeCallback {
-        unsafe { (*self.ref_data).system_callbacks.get_system_time_fn }
+    pub fn get_system_time_fn(&self) -> GetSystemTimeCallback {
+        self.live_data().system_callbacks.get_system_time_fn
     }
 
     /// Returns the current monotonic timestamp using the callback's configured system time function.
@@ -5883,8 +5892,8 @@ impl CallbackInfo {
     /// This provides access to fonts, images, and other rendering resources.
     /// Useful for custom rendering or screenshot functionality.
     #[must_use]
-    pub const fn get_renderer_resources(&self) -> &RendererResources {
-        unsafe { (*self.ref_data).renderer_resources }
+    pub fn get_renderer_resources(&self) -> &RendererResources {
+        self.live_data().renderer_resources
     }
 
     // Font Cache Introspection
@@ -6398,8 +6407,8 @@ impl CallbackInfo {
     /// Use this to query scroll state for nodes without modifying it.
     /// To request programmatic scrolling, use `nodes_scrolled_in_callback`.
     #[must_use]
-    pub const fn get_scroll_manager(&self) -> &ScrollManager {
-        unsafe { &(*self.ref_data).layout_window.scroll_manager }
+    pub fn get_scroll_manager(&self) -> &ScrollManager {
+        &self.live_data().layout_window.scroll_manager
     }
 
     /// Get immutable reference to the gesture and drag manager
@@ -6410,8 +6419,8 @@ impl CallbackInfo {
     /// The manager is updated by the event loop and provides read-only query access
     /// to callbacks for gesture-aware UI behavior.
     #[must_use]
-    pub const fn get_gesture_drag_manager(&self) -> &GestureAndDragManager {
-        unsafe { &(*self.ref_data).layout_window.gesture_drag_manager }
+    pub fn get_gesture_drag_manager(&self) -> &GestureAndDragManager {
+        &self.live_data().layout_window.gesture_drag_manager
     }
 
     /// Queues a `NativeGestureEvent` to be dispatched after this callback returns.
@@ -6448,7 +6457,7 @@ impl CallbackInfo {
     /// Use this to query which node currently has focus and whether focus
     /// is being moved to another node.
     #[must_use]
-    pub const fn get_focus_manager(&self) -> &FocusManager {
+    pub fn get_focus_manager(&self) -> &FocusManager {
         &self.get_layout_window().focus_manager
     }
 
@@ -6457,7 +6466,7 @@ impl CallbackInfo {
     /// This allows user callbacks to query the undo/redo state and intercept
     /// undo/redo operations via `preventDefault()`.
     #[must_use]
-    pub const fn get_undo_redo_manager(&self) -> &UndoRedoManager {
+    pub fn get_undo_redo_manager(&self) -> &UndoRedoManager {
         &self.get_layout_window().undo_redo_manager
     }
 
@@ -6466,7 +6475,7 @@ impl CallbackInfo {
     /// Use this to query which nodes are currently hovered at various input points
     /// (mouse, touch points, pen).
     #[must_use]
-    pub const fn get_hover_manager(&self) -> &HoverManager {
+    pub fn get_hover_manager(&self) -> &HoverManager {
         &self.get_layout_window().hover_manager
     }
 
@@ -6474,7 +6483,7 @@ impl CallbackInfo {
     ///
     /// Use this to query text selection state, cursor positions, and IME composition.
     #[must_use]
-    pub const fn get_text_input_manager(&self) -> &TextInputManager {
+    pub fn get_text_input_manager(&self) -> &TextInputManager {
         &self.get_layout_window().text_input_manager
     }
 
@@ -6526,7 +6535,7 @@ impl CallbackInfo {
     ///
     /// `OptionPenState::Some(PenState)` when available, or `OptionPenState::None` if absent.
     #[must_use]
-    pub const fn get_pen_state(&self) -> Option<&PenState> {
+    pub fn get_pen_state(&self) -> Option<&PenState> {
         self.get_gesture_drag_manager().get_pen_state()
     }
 
@@ -6536,7 +6545,7 @@ impl CallbackInfo {
     ///
     /// `OptionTabletPadState::Some(TabletPadState)` when available, or `OptionTabletPadState::None` if absent.
     #[must_use]
-    pub const fn get_tablet_pad(&self) -> Option<crate::managers::gesture::TabletPadState> {
+    pub fn get_tablet_pad(&self) -> Option<crate::managers::gesture::TabletPadState> {
         self.get_gesture_drag_manager().get_pad_state().copied()
     }
 
@@ -6559,7 +6568,7 @@ impl CallbackInfo {
     ///
     /// `OptionLocationFix::Some(LocationFix)` when available, or `OptionLocationFix::None` if absent.
     #[must_use]
-    pub const fn get_location_fix(&self) -> Option<azul_core::geolocation::LocationFix> {
+    pub fn get_location_fix(&self) -> Option<azul_core::geolocation::LocationFix> {
         self.get_layout_window().geolocation_manager.latest_fix()
     }
 
@@ -6588,7 +6597,7 @@ impl CallbackInfo {
     ///
     /// `true` if `get_natural_scroll` succeeded or matched, or `false` otherwise.
     #[must_use]
-    pub const fn get_natural_scroll(&self) -> bool {
+    pub fn get_natural_scroll(&self) -> bool {
         self.get_layout_window().scroll_manager.is_natural_scroll()
     }
 
@@ -6606,7 +6615,7 @@ impl CallbackInfo {
     /// What the dll can do about the machine's video drivers, if its shell handed this window
     /// the hooks (the graphics-check dialog asks).
     #[must_use]
-    pub const fn get_gpu_provision_hooks(&self) -> Option<crate::appenv::GpuProvisionHooks> {
+    pub fn get_gpu_provision_hooks(&self) -> Option<crate::appenv::GpuProvisionHooks> {
         self.get_layout_window().gpu_provision
     }
 
@@ -6629,7 +6638,7 @@ impl CallbackInfo {
     ///
     /// `true` if the condition holds, or `false` otherwise.
     #[must_use]
-    pub const fn has_system_natural_scroll(&self) -> bool {
+    pub fn has_system_natural_scroll(&self) -> bool {
         self.get_layout_window()
             .scroll_manager
             .system_natural_scroll()
@@ -6687,7 +6696,7 @@ impl CallbackInfo {
     ///
     /// The requested system gesture insets as `SystemGestureInsets` (passed as `SystemGestureInsets`).
     #[must_use]
-    pub const fn get_system_gesture_insets(&self) -> crate::managers::gesture::SystemGestureInsets {
+    pub fn get_system_gesture_insets(&self) -> crate::managers::gesture::SystemGestureInsets {
         self.get_layout_window().system_gesture_insets
     }
 
@@ -6724,7 +6733,7 @@ impl CallbackInfo {
     ///
     /// `OptionBiometricResult::Some(BiometricResult)` when available, or `OptionBiometricResult::None` if absent.
     #[must_use]
-    pub const fn get_biometric_result(&self) -> Option<azul_core::biometric::BiometricResult> {
+    pub fn get_biometric_result(&self) -> Option<azul_core::biometric::BiometricResult> {
         self.get_layout_window().biometric_manager.last_result()
     }
 
@@ -6734,7 +6743,7 @@ impl CallbackInfo {
     ///
     /// The requested biometric kind as `BiometricKind` (passed as `BiometricKind`).
     #[must_use]
-    pub const fn get_biometric_kind(&self) -> azul_core::biometric::BiometricKind {
+    pub fn get_biometric_kind(&self) -> azul_core::biometric::BiometricKind {
         self.get_layout_window().biometric_manager.availability()
     }
 
@@ -7227,7 +7236,7 @@ impl CallbackInfo {
     ///
     /// The requested pointer source as `PointerSource` (passed as `PointerSource`).
     #[must_use]
-    pub const fn get_pointer_source(&self) -> azul_core::events::PointerSource {
+    pub fn get_pointer_source(&self) -> azul_core::events::PointerSource {
         self.get_current_mouse_state().pointer_source
     }
 
@@ -7238,7 +7247,7 @@ impl CallbackInfo {
     ///
     /// The requested pointer device id as `u64` (for example `0` or `1`).
     #[must_use]
-    pub const fn get_pointer_device_id(&self) -> u64 {
+    pub fn get_pointer_device_id(&self) -> u64 {
         self.get_current_mouse_state().pointer_device_id
     }
 
@@ -7248,7 +7257,7 @@ impl CallbackInfo {
     ///
     /// `OptionDialState::Some(DialState)` when available, or `OptionDialState::None` if absent.
     #[must_use]
-    pub const fn get_dial_state(&self) -> Option<crate::managers::gesture::DialState> {
+    pub fn get_dial_state(&self) -> Option<crate::managers::gesture::DialState> {
         self.get_gesture_drag_manager().get_dial_state()
     }
 
@@ -7281,7 +7290,7 @@ impl CallbackInfo {
     ///
     /// `true` if the condition holds, or `false` otherwise.
     #[must_use]
-    pub const fn is_system_audio_active(&self) -> bool {
+    pub fn is_system_audio_active(&self) -> bool {
         self.get_layout_window()
             .media_session_manager
             .is_system_audio_active()
@@ -7666,7 +7675,7 @@ impl CallbackInfo {
     ///
     /// `true` during the key pass of a BACK, `false` for a keyboard's Escape and outside a key callback.
     #[must_use]
-    pub const fn is_system_back(&self) -> bool {
+    pub fn is_system_back(&self) -> bool {
         self.get_layout_window().is_back_key_pass()
     }
 
@@ -7945,7 +7954,7 @@ impl CallbackInfo {
     ///
     /// `true` if the condition holds, or `false` otherwise.
     #[must_use]
-    pub const fn is_dragging(&self) -> bool {
+    pub fn is_dragging(&self) -> bool {
         self.get_gesture_drag_manager().is_dragging()
     }
 
@@ -7957,7 +7966,7 @@ impl CallbackInfo {
     ///
     /// `OptionDomNodeId::Some(DomNodeId)` when available, or `OptionDomNodeId::None` if absent.
     #[must_use]
-    pub const fn get_focused_node(&self) -> Option<DomNodeId> {
+    pub fn get_focused_node(&self) -> Option<DomNodeId> {
         self.get_layout_window()
             .focus_manager
             .get_focused_node()
@@ -8087,7 +8096,7 @@ impl CallbackInfo {
     ///
     /// `true` if the condition holds, or `false` otherwise.
     #[must_use]
-    pub const fn is_drag_active(&self) -> bool {
+    pub fn is_drag_active(&self) -> bool {
         self.get_layout_window().gesture_drag_manager.is_dragging()
     }
 
@@ -8140,7 +8149,7 @@ impl CallbackInfo {
     /// Returns None if no drag is active, or Some with drag context.
     /// Prefer this over `get_drag_state` for new code.
     #[must_use]
-    pub const fn get_drag_context(&self) -> Option<&azul_core::drag::DragContext> {
+    pub fn get_drag_context(&self) -> Option<&azul_core::drag::DragContext> {
         // The gesture manager holds the LIVE context and is the ONLY source of
         // truth. (The `drag_drop_manager` mirror was a frozen clone taken at
         // drag start whose drop-target/position went stale for the whole drag;
@@ -8216,7 +8225,7 @@ impl CallbackInfo {
 
     /// Get immutable reference to the file drop manager
     #[must_use]
-    pub const fn get_file_drop_manager(&self) -> &FileDropManager {
+    pub fn get_file_drop_manager(&self) -> &FileDropManager {
         &self.get_layout_window().file_drop_manager
     }
 
@@ -8424,11 +8433,7 @@ impl CallbackInfo {
     ///
     /// `OptionLogicalPosition::Some(LogicalPosition)` when available, or `OptionLogicalPosition::None` if absent.
     #[must_use]
-    pub const fn get_scroll_delta(
-        &self,
-        _dom_id: DomId,
-        _node_id: NodeId,
-    ) -> Option<LogicalPosition> {
+    pub fn get_scroll_delta(&self, _dom_id: DomId, _node_id: NodeId) -> Option<LogicalPosition> {
         self.get_scroll_manager().pending_wheel_event
     }
 
@@ -8438,7 +8443,7 @@ impl CallbackInfo {
     ///
     /// The requested scroll phase as `ScrollPhase` (passed as `ScrollPhase`).
     #[must_use]
-    pub const fn get_scroll_phase(&self) -> azul_core::events::ScrollPhase {
+    pub fn get_scroll_phase(&self) -> azul_core::events::ScrollPhase {
         let manager = self.get_scroll_manager();
         if manager.pending_wheel_event.is_some() {
             manager.pending_wheel_phase
@@ -8453,7 +8458,7 @@ impl CallbackInfo {
     ///
     /// The requested scroll momentum phase as `ScrollPhase` (passed as `ScrollPhase`).
     #[must_use]
-    pub const fn get_scroll_momentum_phase(&self) -> azul_core::events::ScrollPhase {
+    pub fn get_scroll_momentum_phase(&self) -> azul_core::events::ScrollPhase {
         let manager = self.get_scroll_manager();
         if manager.pending_wheel_event.is_some() {
             manager.pending_wheel_momentum_phase
@@ -8543,7 +8548,7 @@ impl CallbackInfo {
 
     /// Get immutable reference to the GPU state manager
     #[must_use]
-    pub const fn get_gpu_state_manager(&self) -> &GpuStateManager {
+    pub fn get_gpu_state_manager(&self) -> &GpuStateManager {
         &self.get_layout_window().gpu_state_manager
     }
 
@@ -8551,7 +8556,7 @@ impl CallbackInfo {
 
     /// Get immutable reference to the `VirtualView` manager
     #[must_use]
-    pub const fn get_virtual_view_manager(&self) -> &VirtualViewManager {
+    pub fn get_virtual_view_manager(&self) -> &VirtualViewManager {
         &self.get_layout_window().virtual_view_manager
     }
 
@@ -8720,13 +8725,11 @@ impl CallbackInfo {
     ///
     /// `OptionClipboardContent::Some(ClipboardContent)` when available, or `OptionClipboardContent::None` if absent.
     #[must_use]
-    pub const fn get_clipboard_content(&self) -> Option<&ClipboardContent> {
-        unsafe {
-            (*self.ref_data)
-                .layout_window
-                .clipboard_manager
-                .get_paste_content()
-        }
+    pub fn get_clipboard_content(&self) -> Option<&ClipboardContent> {
+        self.live_data()
+            .layout_window
+            .clipboard_manager
+            .get_paste_content()
     }
 
     /// Reads current system clipboard content outside a paste event, or `None` if empty or unsupported (use `get_clipboard_content` inside `FocusEventFilter::Paste`).
@@ -9500,6 +9503,10 @@ impl azul_core::host_invoker::HostCtxCarrier for RenderImageCallbackInfo {
         // whole `RenderImageCallback::invoke` call that installs it.
         unsafe { self.set_callable_ptr(ctx) };
     }
+
+    fn set_call_number(&mut self, call: u64) {
+        self.call = call;
+    }
 }
 
 /// Allow `RenderImageCallback` to be passed to functions expecting `C:
@@ -9528,6 +9535,8 @@ pub struct RenderImageCallbackInfo {
     callable_ptr: *const OptionRefAny,
     /// Extension for future ABI stability (mutable data)
     _abi_mut: *mut core::ffi::c_void,
+    /// The call this info was handed to (`HostCtxCarrier::set_call_number`), 0 before that.
+    call: u64,
 }
 
 impl RenderImageCallbackInfo {
@@ -9567,6 +9576,7 @@ impl RenderImageCallbackInfo {
             system_fonts: std::ptr::from_ref::<FcFontCache>(system_fonts),
             callable_ptr: core::ptr::null(),
             _abi_mut: core::ptr::null_mut(),
+            call: 0,
         }
     }
 
@@ -9580,6 +9590,7 @@ impl RenderImageCallbackInfo {
         if self.callable_ptr.is_null() {
             OptionRefAny::None
         } else {
+            azul_core::host_invoker::ensure_call_runs(self.call, "RenderImageCallbackInfo");
             unsafe { (*self.callable_ptr).clone() }
         }
     }
@@ -9618,15 +9629,18 @@ impl RenderImageCallbackInfo {
         self.bounds
     }
 
-    const fn internal_get_gl_context(&self) -> &OptionGlContextPtr {
+    fn internal_get_gl_context(&self) -> &OptionGlContextPtr {
+        azul_core::host_invoker::ensure_call_runs(self.call, "RenderImageCallbackInfo");
         unsafe { &*self.gl_context }
     }
 
-    const fn internal_get_image_cache(&self) -> &ImageCache {
+    fn internal_get_image_cache(&self) -> &ImageCache {
+        azul_core::host_invoker::ensure_call_runs(self.call, "RenderImageCallbackInfo");
         unsafe { &*self.image_cache }
     }
 
-    const fn internal_get_system_fonts(&self) -> &FcFontCache {
+    fn internal_get_system_fonts(&self) -> &FcFontCache {
+        azul_core::host_invoker::ensure_call_runs(self.call, "RenderImageCallbackInfo");
         unsafe { &*self.system_fonts }
     }
 
@@ -9660,7 +9674,11 @@ impl RenderImageCallbackInfo {
     /// live window's frame preparation.
     #[must_use]
     #[allow(clippy::used_underscore_binding)] // the ABI's reserved slot, see `set_extras`
-    pub const fn get_extras(&self) -> Option<&RenderImageCallbackExtras> {
+    pub fn get_extras(&self) -> Option<&RenderImageCallbackExtras> {
+        if self._abi_mut.is_null() {
+            return None;
+        }
+        azul_core::host_invoker::ensure_call_runs(self.call, "RenderImageCallbackInfo");
         // SAFETY: only `set_extras` makes the pointer non-null, with a
         // pointer valid for the whole invocation (its contract).
         unsafe {
@@ -9999,6 +10017,43 @@ mod autotest_generated {
         );
 
         f(&mut info)
+    }
+
+    /// Keeps its info, as an app does that writes `self.info = info` in a click handler.
+    extern "C" fn keep_the_info(mut data: RefAny, info: CallbackInfo) -> Update {
+        let _ = info.get_current_window_state(); // drop: only that it answers in here
+        if let Some(mut kept) = data.downcast_mut::<Option<CallbackInfo>>() {
+            *kept = Some(info);
+        }
+        Update::DoNothing
+    }
+
+    #[test]
+    fn an_info_kept_after_its_callback_is_refused_before_it_reads_anything() {
+        let mut data = RefAny::new(None::<CallbackInfo>);
+        let lw = LayoutWindow::new(FcFontCache::default()).expect("LayoutWindow::new failed");
+        with_info_on(lw, node0(), |info| {
+            let callback = Callback {
+                cb: keep_the_info,
+                ctx: OptionRefAny::None,
+            };
+            assert_eq!(callback.invoke(data.clone(), *info), Update::DoNothing);
+            // the engine's own info was handed to nobody: it answers on
+            assert!(info.take_changes().is_empty());
+        });
+        let kept = *data
+            .downcast_ref::<Option<CallbackInfo>>()
+            .expect("the data of the callback");
+        let kept = kept.expect("the callback kept its info");
+        let read = std::panic::AssertUnwindSafe(|| {
+            let _ = kept.get_current_window_state(); // drop: it must not come this far
+        });
+        assert!(std::panic::catch_unwind(read).is_err());
+        let write = std::panic::AssertUnwindSafe(|| {
+            let mut kept = kept;
+            kept.prevent_default();
+        });
+        assert!(std::panic::catch_unwind(write).is_err());
     }
 
     #[test]

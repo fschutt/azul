@@ -10702,7 +10702,7 @@ fn eval_assert_scroll(
 /// OFF by default, on purpose: a missing reference must be RED, never a silent
 /// "record whatever azul does today and call it expected".
 #[cfg(feature = "std")]
-const fn e2e_record_mode(callback_info: &azul_layout::callbacks::CallbackInfo) -> bool {
+fn e2e_record_mode(callback_info: &azul_layout::callbacks::CallbackInfo) -> bool {
     callback_info
         .get_layout_window()
         .settings

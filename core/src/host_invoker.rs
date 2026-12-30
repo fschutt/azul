@@ -266,6 +266,12 @@ pub extern "C" fn AzRefAny_getHostHandle(refany: *const RefAny) -> u64 {
 pub trait HostCtxCarrier {
     fn install_host_ctx(&mut self, ctx: &crate::refany::OptionRefAny);
 
+    /// Writes down which call this info belongs to ([`Invocation::number`]). An info that points at
+    /// the engine's stack asks [`ensure_call_runs`] before each read through the pointer: the info is
+    /// `Copy`, so an app can keep one and ask it after the callback has returned. An info that points
+    /// at no stack needs no number and keeps this empty body.
+    fn set_call_number(&mut self, _call: u64) {}
+
     /// The words of the window this callback runs for ([`CallbackWords`]): the info
     /// of a callback that has a window says them, any other says none. `<Wrapper>::invoke`
     /// asks for them before it calls the callback, so [`running_words`] has them for the
@@ -453,6 +459,42 @@ std::thread_local! {
     /// function (`FluentLocalizerHandle::of_running_callback`), which has no argument to find its window by.
     static INVOCATION: core::cell::RefCell<Option<Running>> =
         const { core::cell::RefCell::new(None) };
+    /// The numbers of the calls that run on this thread, the innermost last ([`ensure_call_runs`]).
+    static RUNNING_CALLS: core::cell::RefCell<alloc::vec::Vec<u64>> =
+        const { core::cell::RefCell::new(alloc::vec::Vec::new()) };
+}
+
+/// The number of the next call. A number is never used twice, so an info kept from one call is not
+/// taken for the info of a later one. 0 is no call.
+#[cfg(feature = "std")]
+static NEXT_CALL: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(1);
+
+/// Panics when the callback that an info was handed to has already returned (or runs on another
+/// thread): what the info points at is gone, and a read would give foreign bytes.
+///
+/// `call` is the number the info got from [`HostCtxCarrier::set_call_number`]. 0 is an info that was
+/// not handed to a callback yet: the engine that made it still holds what it points at.
+///
+/// # Panics
+///
+/// When the call `call` does not run on this thread.
+#[inline]
+pub fn ensure_call_runs(call: u64, info_type: &str) {
+    #[cfg(feature = "std")]
+    if call != 0 {
+        let runs = RUNNING_CALLS
+            .try_with(|calls| calls.borrow().contains(&call))
+            .unwrap_or(false);
+        assert!(
+            runs,
+            "a {info_type} was used after its callback had returned, or on another thread. It is \
+             valid only inside the callback: read what you need there and keep that"
+        );
+    }
+    #[cfg(not(feature = "std"))]
+    {
+        let _ = (call, info_type);
+    }
 }
 
 /// Marks one callback invocation on this thread; dropping it restores the
@@ -462,6 +504,16 @@ std::thread_local! {
 pub struct Invocation {
     #[cfg(feature = "std")]
     prev: Option<Running>,
+    /// See [`Self::number`].
+    number: u64,
+}
+
+impl Invocation {
+    /// The number of this call, for [`HostCtxCarrier::set_call_number`]. 0 without `std`.
+    #[must_use]
+    pub const fn number(&self) -> u64 {
+        self.number
+    }
 }
 
 #[cfg(feature = "std")]
@@ -499,12 +551,15 @@ pub fn enter_invocation(
             })
             .ok()
             .flatten();
-        Invocation { prev }
+        let number = NEXT_CALL.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
+        // drop: no list while the thread ends, and then no callback runs
+        let _ = RUNNING_CALLS.try_with(|calls| calls.borrow_mut().push(number));
+        Invocation { prev, number }
     }
     #[cfg(not(feature = "std"))]
     {
         let _ = (callee, ctx, words);
-        Invocation {}
+        Invocation { number: 0 }
     }
 }
 
@@ -520,6 +575,11 @@ impl Drop for Invocation {
     fn drop(&mut self) {
         #[cfg(feature = "std")]
         {
+            let number = self.number;
+            // drop: no list while the thread ends, so nothing to take out
+            let _ = RUNNING_CALLS.try_with(|calls| {
+                calls.borrow_mut().retain(|call| *call != number);
+            });
             let prev = self.prev.take();
             // The replaced entry drops after the slot is released: dropping a
             // host handle calls the host's releaser, which may run a callback.
@@ -814,6 +874,14 @@ macro_rules! impl_managed_callback {
         <_ as $crate::host_invoker::HostCtxCarrier>::install_host_ctx(&mut $info, $ctx);
     };
     (@install [ invocation ] $ctx:expr) => {};
+    // The info says which call it belongs to, so it answers only while that call runs.
+    (@number [ info $info:ident ] $invocation:ident) => {
+        <_ as $crate::host_invoker::HostCtxCarrier>::set_call_number(
+            &mut $info,
+            $invocation.number(),
+        );
+    };
+    (@number [ invocation ] $invocation:ident) => {};
     // The words of the window the callback runs for: its info says them; a kind without an info
     // has none of its own and says the words of the callback it runs inside.
     (@words [ info $info:ident ]) => {
@@ -1002,6 +1070,7 @@ macro_rules! impl_managed_callback {
                     &self.$ctx_field,
                     $crate::impl_managed_callback!(@words [ $( $ctx_from )* ]),
                 );
+                $crate::impl_managed_callback!(@number [ $( $ctx_from )* ] _invocation);
                 // direct-cb-call: this is `invoke` itself.
                 (self.cb)($( $data, )? $( $arg ),* )
             }

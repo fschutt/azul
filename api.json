@@ -22526,6 +22526,12 @@
                                     "doc": [
                                         "Extension for future ABI stability (mutable data)"
                                     ]
+                                },
+                                "call": {
+                                    "type": "u64",
+                                    "doc": [
+                                        "The call this info was handed to, 0 before that. The info answers only while that call runs."
+                                    ]
                                 }
                             }
                         ],
@@ -22710,6 +22716,12 @@
                                     "doc": [
                                         "All changes made by the callback, applied atomically after callback returns",
                                         "Stored as raw pointer so `CallbackInfo` remains Copy"
+                                    ]
+                                },
+                                "call": {
+                                    "type": "u64",
+                                    "doc": [
+                                        "The call this info was handed to, 0 before that. The info answers only while that call runs."
                                     ]
                                 }
                             }
@@ -32775,6 +32787,12 @@
                                     "doc": [
                                         "Extension for future ABI stability (mutable data)"
                                     ]
+                                },
+                                "call": {
+                                    "type": "u64",
+                                    "doc": [
+                                        "The call this info was handed to, 0 before that. The info answers only while that call runs."
+                                    ]
                                 }
                             }
                         ],
@@ -34764,6 +34782,12 @@
                                     "ref_kind": "mutptr",
                                     "doc": [
                                         "Extension for future ABI stability (mutable data)"
+                                    ]
+                                },
+                                "call": {
+                                    "type": "u64",
+                                    "doc": [
+                                        "The call this info was handed to, 0 before that. The info answers only while that call runs."
                                     ]
                                 }
                             }
@@ -264767,6 +264791,12 @@
                                     "ref_kind": "mutptr",
                                     "doc": [
                                         "Extension for future ABI stability (mutable data)"
+                                    ]
+                                },
+                                "call": {
+                                    "type": "u64",
+                                    "doc": [
+                                        "The call this info was handed to, 0 before that. The info answers only while that call runs."
                                     ]
                                 }
                             }
