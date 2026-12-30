@@ -291,6 +291,38 @@ fn the_entry_counts_and_an_envelope_is_missing_so_none_is_deleted() {
 }
 
 #[test]
+fn the_cards_of_the_contacts_stay_good_through_a_new_paper() {
+    // Anna has a new paper, and the set with it waits. Then her laptop is stolen, and the phone makes key 2.
+    let (laptop, phone) = (device(1), device(2));
+    let (key_1, named_1) = person_key(1);
+    let (key_2, named_2) = person_key(2);
+    let (old, new) = (ways(1), ways(2));
+    let [_, contacts] = &old.keys;
+    let [new_paper, _] = &new.keys;
+    let public = [new_paper, contacts].map(|way| way.public().expect("public"));
+    let new_set = WaySet::new(SetNumber(2), public.to_vec()).expect("a set");
+    let waits = StandingWays::new(old.set.clone(), vec![new_set.clone()]).expect("sets");
+    let mut server = Server::default();
+    let before = person(&named_1, &[&laptop, &phone], waits.clone());
+    let made = make_missing(&policy(), &before, &key_1, Older::First, &server.names(), &phone.signer(), &mut ent(1)).expect("sealed");
+    assert_eq!(made.len(), 5, "two devices, the two papers, and the contacts once");
+    server.store(made);
+    let older = Older::Held { key: &key_1, named: &named_1 };
+    let after = person(&named_2, &[&phone], waits);
+    server.store(make_missing(&policy(), &after, &key_2, older, &server.names(), &phone.signer(), &mut ent(2)).expect("sealed"));
+
+    // The new set counts. What was for the old paper goes, and what is for the contacts stays.
+    let later = person(&named_2, &[&phone], StandingWays::new(new_set, vec![]).expect("sets"));
+    server.delete_what_may_go(&later);
+    let [old_paper, _] = &old.keys;
+    for number in [1, 2] {
+        assert!(server.for_way(epoch(number), old_paper).is_none());
+        assert!(server.for_way(epoch(number), contacts).is_some());
+    }
+    assert_eq!(all_keys(&server, &[&named_1, &named_2], contacts.seal_secret()).len(), 2);
+}
+
+#[test]
 fn after_a_new_code_the_old_one_opens_nothing() {
     // Anna lost the paper in the train and made a new one. This server is hacked and keeps every old envelope.
     let phone = device(2);

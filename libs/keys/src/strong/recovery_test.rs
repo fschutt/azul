@@ -263,7 +263,7 @@ fn a_set_has_one_or_two_ways_with_keys_of_their_own() {
 }
 
 #[test]
-fn the_sets_that_wait_have_higher_numbers_and_new_keys() {
+fn the_sets_that_wait_have_higher_numbers() {
     let set = |number: u32, seed: u64| WaySet::new(SetNumber(number), vec![way(&code_keys(seed))]).expect("a set");
     let standing = StandingWays::new(set(3, 5), vec![set(4, 6), set(5, 7)]).expect("sets");
     let numbers: Vec<u32> = standing.all().map(|(number, _)| number.0).collect();
@@ -273,10 +273,35 @@ fn the_sets_that_wait_have_higher_numbers_and_new_keys() {
         assert_eq!(refused, Err(StrongError::Ways(WaysError::Number(SetNumber(taken)))));
     }
     assert_eq!(StandingWays::new(set(3, 5), vec![set(4, 6), set(4, 7)]), Err(StrongError::Ways(WaysError::Number(SetNumber(4)))));
-    // "A new set" with the old code would leave the old paper alive.
-    assert_eq!(StandingWays::new(set(3, 5), vec![set(4, 5)]), Err(StrongError::Ways(WaysError::SameKey(Way::Code))));
     let many = (0..=MOST_WAITING_SETS as u32).map(|n| set(4 + n, 6 + u64::from(n))).collect();
     assert_eq!(StandingWays::new(set(3, 5), many), Err(StrongError::Ways(WaysError::TooManyWaiting(MOST_WAITING_SETS + 1))));
+}
+
+#[test]
+fn a_new_set_takes_a_way_over_as_it_was_and_shares_no_other_key() {
+    let (paper, friends) = (way(&code_keys(5)), way(&contact_keys(6)));
+    let set = |number: u32, ways: Vec<WayPublic>| WaySet::new(SetNumber(number), ways).expect("a set");
+    let counts = set(3, vec![paper.clone(), friends.clone()]);
+    // Anna has a new paper. The cards of her contacts stay good, and the key is sealed to them once.
+    let new_paper = way(&code_keys(7));
+    let waits = set(4, vec![new_paper.clone(), friends.clone()]);
+    let standing = StandingWays::new(counts.clone(), vec![waits.clone()]).expect("sets");
+    let all: Vec<(u32, &WayPublic)> = standing.all().map(|(number, way)| (number.0, way)).collect();
+    assert_eq!(all, vec![(3, &paper), (3, &friends), (4, &new_paper)]);
+    // A third set that takes the new paper over.
+    let standing = StandingWays::new(counts.clone(), vec![waits, set(5, vec![new_paper])]).expect("sets");
+    assert_eq!(standing.all().count(), 3);
+
+    // One half of the keys alone, or the keys of the other way.
+    let other = way(&contact_keys(8));
+    for wrong in [
+        WayPublic { seal: friends.seal.clone(), ..other.clone() },
+        WayPublic { sign: friends.sign.clone(), ..other },
+        WayPublic { way: Way::Contacts, ..paper },
+    ] {
+        let refused = StandingWays::new(counts.clone(), vec![set(4, vec![wrong])]);
+        assert_eq!(refused, Err(StrongError::Ways(WaysError::SameKey(Way::Contacts))));
+    }
 }
 
 // ---------------------------------------------------------------------------------------------

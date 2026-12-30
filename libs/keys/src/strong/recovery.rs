@@ -384,8 +384,8 @@ pub enum WaysError {
     NoWay,
     /// The same way twice in one set.
     Twice(Way),
-    /// Two ways of the sets have the same key for sealing or for signing. Each way has a secret of
-    /// its own, and a new set has new secrets.
+    /// Two ways have the same key for sealing or for signing. Each way has a secret of its own. Only a way
+    /// that a new set takes over as it was stands in two sets.
     SameKey(Way),
     /// A set that waits has a number that is not above the one that counts, or two that wait have the
     /// same one.
@@ -479,6 +479,9 @@ fn shares_a_key(one: &WayPublic, other: &WayPublic) -> bool {
 /// ten days ago with her phone alone, so it counts in 20 days. Today her laptop makes a new key. If it
 /// were sealed to the old set only, the new paper would open the account in 20 days and find an old key.
 ///
+/// A new set may take a way over as it was. *Example:* Anna has a new paper, and the cards of her two contacts
+/// stay good. Then the contacts stand in both sets with the same keys.
+///
 /// Caller: `person`, the glue between the team log and this crate.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct StandingWays {
@@ -504,7 +507,8 @@ impl StandingWays {
                 return Err(StrongError::Ways(WaysError::Number(set.number)));
             }
             for way in &set.ways {
-                if earlier.clone().chain([&counts]).flat_map(|other| &other.ways).any(|other| shares_a_key(other, way)) {
+                let mut others = earlier.clone().chain([&counts]).flat_map(|other| &other.ways);
+                if others.any(|other| other != way && shares_a_key(other, way)) {
                     return Err(StrongError::Ways(WaysError::SameKey(way.way)));
                 }
             }
@@ -519,11 +523,17 @@ impl StandingWays {
         &self.counts
     }
 
-    /// Every way of every set, with the number of its set: the one that counts first.
+    /// Every way of every set, the set that counts first. A way that stands in two sets comes once, with the
+    /// number of the first: the key of the person is sealed to it once, and a server refuses the same envelope twice.
     ///
     /// Caller: `person`.
     pub fn all(&self) -> impl Iterator<Item = (SetNumber, &WayPublic)> {
-        core::iter::once(&self.counts).chain(&self.waiting).flat_map(|set| set.ways.iter().map(move |way| (set.number, way)))
+        let sets = core::iter::once(&self.counts).chain(&self.waiting);
+        sets.clone().enumerate().flat_map(move |(index, set)| {
+            let before = sets.clone().take(index);
+            let new = move |way: &&WayPublic| !before.clone().any(|other| other.ways.contains(way));
+            set.ways.iter().filter(new).map(move |way| (set.number, way))
+        })
     }
 }
 
