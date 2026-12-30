@@ -33,10 +33,10 @@ active() { # service
 }
 
 echo "== install without --key, and the list"
-"$azproxy" install --ssh "$login" --name one --port "$port1" --bind 127.0.0.1 --host-key "$fingerprint" --binary "$server" > "$base/install1.log" 2>&1 || { cat "$base/install1.log"; exit 1; }
+"$azproxy" install --ssh "$login" --name one --network main --port "$port1" --bind 127.0.0.1 --host-key "$fingerprint" --binary "$server" > "$base/install1.log" 2>&1 || { cat "$base/install1.log"; exit 1; }
 cat "$base/install1.log"
 has 'is installed on' "$base/install1.log"
-"$azproxy" install --ssh "$login" --name two --instance two --port "$port2" --bind 127.0.0.1 --host-key "$fingerprint" --binary "$server" > "$base/install2.log" 2>&1 || { cat "$base/install2.log"; exit 1; }
+"$azproxy" install --ssh "$login" --name two --instance two --network main --port "$port2" --bind 127.0.0.1 --host-key "$fingerprint" --binary "$server" > "$base/install2.log" 2>&1 || { cat "$base/install2.log"; exit 1; }
 cat "$base/install2.log"
 "$azproxy" list | tee "$base/list.log"
 has 'one ' "$base/list.log"
@@ -81,14 +81,14 @@ cat "$base/status.log"
 has '2 servers, 0 sites' "$base/status.log"
 has 'no site yet' "$base/status.log"
 has 'All 2 servers are ok.' "$base/status.log"
-test "$(tail -n 1 "$base/status.log")" = "Next: azproxy deploy FOLDER --site HOST"
+test "$(tail -n 1 "$base/status.log")" = "Next: azproxy deploy FOLDER --site HOST --network main"
 "$azproxy" status --json > "$base/status.json" 2>/dev/null || { cat "$base/status.json"; exit 1; }
 python3 - "$base/status.json" <<'PY'
 import json, sys
 d = json.load(open(sys.argv[1]))
 assert [p["name"] for p in d["proxies"]] == ["one", "two"], d
 assert all(p["reachable"] and p["address"] == "127.0.0.1" for p in d["proxies"]), d
-assert d["sites"] == [] and d["network"] is None and d["next"].startswith("Next: "), d
+assert d["sites"] == [] and d["network"] == "main" and d["next"].startswith("Next: "), d
 PY
 "$azproxy" status --long one > "$base/status-long.log" 2>&1 || { cat "$base/status-long.log"; exit 1; }
 has 'listens on' "$base/status-long.log"
@@ -116,7 +116,6 @@ cat "$base/announce.log"
 has 'answered' "$base/announce.log"
 
 echo "== remove: refused while the proxy is in a network, then taken away with nothing left but what is kept"
-"$azproxy" network add main two > "$base/network.log" 2>&1
 if "$azproxy" remove one --yes > "$base/remove-refused.log" 2>&1; then echo "FAIL: a proxy of a network was removed"; exit 1; fi
 cat "$base/remove-refused.log"
 has 'azproxy network remove main one' "$base/remove-refused.log"

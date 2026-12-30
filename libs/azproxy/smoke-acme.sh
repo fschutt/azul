@@ -141,8 +141,8 @@ where_is() { # service, root: how the server stands as the kernel and its folder
   done
 }
 install_both() { # redirect port
-  "$azproxy" install --ssh "$login" --key "$base/key" --name one --port "$plain1" --bind 127.0.0.1 --https-bind 127.0.0.1 --https-port 443 --redirect-port "$1" --host-key "$fingerprint" --binary "$server" > "$base/install-one-$1.log" 2>&1 || { cat "$base/install-one-$1.log"; die "the first server was not installed"; }
-  "$azproxy" install --ssh "$login" --key "$base/key" --name two --instance two --port "$plain2" --bind 127.0.0.1 --https-bind 127.0.0.2 --https-port 443 --redirect-port "$1" --host-key "$fingerprint" --binary "$server" > "$base/install-two-$1.log" 2>&1 || { cat "$base/install-two-$1.log"; die "the second server was not installed"; }
+  "$azproxy" install --ssh "$login" --key "$base/key" --name one --network main --port "$plain1" --bind 127.0.0.1 --https-bind 127.0.0.1 --https-port 443 --redirect-port "$1" --host-key "$fingerprint" --binary "$server" > "$base/install-one-$1.log" 2>&1 || { cat "$base/install-one-$1.log"; die "the first server was not installed"; }
+  "$azproxy" install --ssh "$login" --key "$base/key" --name two --instance two --network main --port "$plain2" --bind 127.0.0.1 --https-bind 127.0.0.2 --https-port 443 --redirect-port "$1" --host-key "$fingerprint" --binary "$server" > "$base/install-two-$1.log" 2>&1 || { cat "$base/install-two-$1.log"; die "the second server was not installed"; }
   tail -n 3 "$base/install-one-$1.log" "$base/install-two-$1.log"
 }
 
@@ -213,8 +213,8 @@ install_both "$other_redirect"
 for unit in azproxy.service azproxy-two.service; do
   test "$(systemctl is-active "$unit")" = active || die "$unit is not active"
 done
-good "$base/network.log" "$azproxy" network add main two
-has 'network main: added two. 2 proxies now, epoch 0.' "$base/network.log"
+good "$base/network.log" "$azproxy" network show main
+has 'proxies 2 of at most 15' "$base/network.log"
 # the servers trust the root of the test authority for their authority
 for root in /var/lib/azproxy /var/lib/azproxy-two; do
   user="$(basename "$root")"

@@ -21,6 +21,9 @@ use crate::{
     outcome::{Answer, Answers},
 };
 
+/// The network of a server that was installed without `--network`, and of a site that nobody named another network for.
+pub const DEFAULT: &str = "default";
+
 fn say(out: &mut dyn Write, text: &str) -> Result<(), Failure> {
     out.write_all(text.as_bytes()).map_err(|error| Failure::io("the output", &error))
 }
@@ -40,6 +43,9 @@ pub fn run(parsed: &Parsed, home: &Home, out: &mut dyn Write) -> Result<i32, Fai
     let Some((verb, rest)) = words.split_first() else {
         return Err(Failure::usage("network: say what to do: create, add, remove, list or show. Try: azproxy help network"));
     };
+    if parsed.has("json") {
+        return Err(Failure::usage("network: --json goes with azproxy network alone, which shows every network with its servers"));
+    }
     match *verb {
         "create" => create(home, rest, out),
         "add" => add(home, rest, out),
@@ -208,7 +214,7 @@ fn show(home: &Home, rest: &[&str], out: &mut dyn Write) -> Result<i32, Failure>
 
 /// The servers that another computer of the owner put into `network` and that this one has no login for: they are in the signed list only.
 #[cfg(feature = "install")]
-fn without_login(home: &Home, network: &Network) -> Result<Vec<String>, Failure> {
+pub(crate) fn without_login(home: &Home, network: &Network) -> Result<Vec<String>, Failure> {
     let list = crate::proxylist::saved(home, &network.name)?.list();
     let names = list.into_iter().flat_map(|list| list.members).map(|member| member.name);
     Ok(names.filter(|name| !network.members.contains(name) && !crate::proxylist::is_leaving(home, &network.name, name)).collect())
@@ -233,7 +239,7 @@ pub fn cannot_be_asked(home: &Home) -> Result<Vec<String>, Failure> {
 
 /// A program without `install` signs no list.
 #[cfg(not(feature = "install"))]
-fn without_login(_home: &Home, _network: &Network) -> Result<Vec<String>, Failure> {
+pub(crate) fn without_login(_home: &Home, _network: &Network) -> Result<Vec<String>, Failure> {
     Ok(Vec::new())
 }
 

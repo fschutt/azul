@@ -5,8 +5,9 @@
 //! network is the mesh of `azci`: its members are the machines that run the company's builds. One azproxy runs on a
 //! server, however many networks the server is in; a server is put into a network only when the program is on it
 //! ([`crate::installs::ProgramRecord`]), and the network names the machine by the name the program goes by.
-//! While there is exactly one network of a kind it is called `main`, is made without being asked
-//! ([`Workspace::ensure_main_network`]) and is not shown ([`Workspace::networks_shown`]).
+//! The network that a server joins without anybody asking for one is made when it is missing ([`Workspace::ensure_first_network`]): `default` for
+//! Pages, as `azproxy install` has it, and `main` for the runners. While there is exactly one network of a kind it is not shown
+//! ([`Workspace::networks_shown`]).
 //!
 //! As with groups, a command checks who acts first (the role that manages servers, the existing check), then the
 //! shape, then the caps, changes nothing when it refuses, and raises `rev`. A refusal is [`Words`]. What the
@@ -34,7 +35,10 @@ use crate::{
 /// The longest name of a network, in bytes (the name `azproxy` takes).
 pub const NETWORK_NAME_MAX: usize = 32;
 
-/// The name of the network that is made when there is none.
+/// The Pages network of a server that nobody named a network for: the same name as in `azproxy install` and `azproxy deploy`.
+pub const DEFAULT_NETWORK: &str = "default";
+
+/// The name of the network of the runners that is made when there is none.
 pub const MAIN_NETWORK: &str = "main";
 
 /// Memory pool bounds matching `azproxy` (`memory-mb` and `surge-headroom-mb`).
@@ -427,16 +431,21 @@ impl Workspace {
         }
     }
 
-    /// The first network of a kind, made with the name `main` when there is none. The way a first server, or a first page, gets a
-    /// network without the person having asked for one.
+    /// The network that a server joins without the person having asked for one, made when it is missing. For Pages it is `default`, also when there are
+    /// others: a server never gets the sites of `shop` because `shop` is the only network. For the runners it is the first one, else `main`.
     ///
     /// # Errors
     ///
     /// As [`Workspace::add_network`] when it has to make one.
-    pub fn ensure_main_network(&mut self, c: &PagesCtx<'_>, kind: NetworkKind) -> Outcome<Id> {
-        match self.networks_of_kind(kind).first() {
-            Some(first) => Ok(first.id.clone()),
-            None => Ok(self.add_network(c, MAIN_NETWORK, kind)?.id),
+    pub fn ensure_first_network(&mut self, c: &PagesCtx<'_>, kind: NetworkKind) -> Outcome<Id> {
+        let networks = self.networks_of_kind(kind);
+        let (found, name) = match kind {
+            NetworkKind::Pages => (networks.iter().find(|network| network.name == DEFAULT_NETWORK), DEFAULT_NETWORK),
+            NetworkKind::Runners => (networks.first(), MAIN_NETWORK),
+        };
+        match found.map(|network| network.id.clone()) {
+            Some(id) => Ok(id),
+            None => Ok(self.add_network(c, name, kind)?.id),
         }
     }
 

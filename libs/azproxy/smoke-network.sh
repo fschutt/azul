@@ -83,12 +83,12 @@ pk_of() { # package log
 }
 
 echo "== two proxies on one server: the first has the old names, the second is an instance with names of its own"
-"$azproxy" install --ssh "$login" --key "$base/key" --name one --port "$port1" --bind 127.0.0.1 --host-key "$fingerprint" --binary "$server" 2>&1 | tee "$base/install1.log"
+"$azproxy" install --ssh "$login" --key "$base/key" --name one --network main --port "$port1" --bind 127.0.0.1 --host-key "$fingerprint" --binary "$server" 2>&1 | tee "$base/install1.log"
 has '(changed)' "$base/install1.log"
 hasnt 'instance' "$base/install1.log"
 first_pid="$(systemctl show -p MainPID --value azproxy.service)"
 test "$first_pid" -gt 0 || { echo "FAIL: azproxy.service has no main process"; exit 1; }
-"$azproxy" install --ssh "$login" --key "$base/key" --name two --instance two --port "$port2" --bind 127.0.0.1 --host-key "$fingerprint" --binary "$server" 2>&1 | tee "$base/install2.log"
+"$azproxy" install --ssh "$login" --key "$base/key" --name two --instance two --network main --port "$port2" --bind 127.0.0.1 --host-key "$fingerprint" --binary "$server" 2>&1 | tee "$base/install2.log"
 has ', instance two (changed)' "$base/install2.log"
 has '[4/4] checking that azproxy-two.service is active and answers' "$base/install2.log"
 test "$(systemctl show -p MainPID --value azproxy.service)" = "$first_pid" || { echo "FAIL: installing the instance restarted the first proxy"; exit 1; }
@@ -135,8 +135,10 @@ has 'the first proxy' "$base/taken.log"
 test "$(sed -n 's/^bridge-public //p' "$AZPROXY_HOME/proxies/one")" = "$one_key" || { echo "FAIL: the record of the first proxy changed"; exit 1; }
 
 echo "== a network of the two"
-"$azproxy" network add main two 2>&1 | tee "$base/network.log"
-has 'network main: added two. 2 proxies now, epoch 0.' "$base/network.log"
+has 'network main: two joined, the network has 2 servers' "$base/install2.log"
+"$azproxy" network 2>&1 | tee "$base/network.log"
+has 'main: 2 servers' "$base/network.log"
+has 'Next: azproxy deploy FOLDER --network main' "$base/network.log"
 "$azproxy" network list | tee "$base/network-list.log"
 has 'epoch 0  2 proxies: one, two' "$base/network-list.log"
 "$azproxy" network show main | tee "$base/network-show.log"

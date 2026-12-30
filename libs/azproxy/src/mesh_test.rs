@@ -92,7 +92,7 @@ fn after_the_install_the_server_joins_a_network_that_is_made_and_keeps_its_place
     let request = Request { network: Some("main".to_string()), place: Some(Position::parse("37.77,-122.42", Some("San Francisco")).unwrap()), ..Request::default() };
     let (result, out) = after(&home, &request, "us-east");
     result.unwrap();
-    assert_eq!(out, "place of us-east: San Francisco (37.77,-122.42)\nnetwork main: made now, us-east is its first server\nNext: azproxy deploy FOLDER --site HOST\n");
+    assert_eq!(out, "place of us-east: San Francisco (37.77,-122.42)\nnetwork main: made now, us-east is its first server\nNext: azproxy deploy FOLDER --site HOST --network main\n");
     assert_eq!(home.network("main").unwrap().members, ["us-east"]);
     assert_eq!(home.place("us-east").unwrap().unwrap().coordinates(), "37.77,-122.42");
     let second = Request { network: Some("main".to_string()), place: None, ..Request::default() };
@@ -375,13 +375,37 @@ fn the_last_line_of_an_install_is_left_out_only_when_it_is_the_next_command() {
 }
 
 #[test]
-fn the_first_server_makes_the_first_network_and_a_later_one_joins_only_what_is_named() {
-    let dir = TempDir::new("azproxy-mesh");
-    let empty = Home::new(dir.path().join("empty"));
-    let of = |home: &Home, words: &[&str]| Request::read(&parsed(words), home).unwrap().or_the_first_network(home).network;
-    assert_eq!(of(&empty, &["root@example.org"]), Some("main".to_string()));
-    assert_eq!(of(&empty, &["root@example.org", "--network", "shop"]), Some("shop".to_string()));
+fn a_server_joins_default_when_nobody_names_a_network_and_a_member_stays_where_it_is() {
+    let (_dir, home) = home_with(&["web", "shop1"]);
+    let of = |proxy: &str, words: &[&str]| Request::read(&parsed(words), &home).unwrap().or_default(&home, proxy).network;
+    assert_eq!(of("web", &["root@example.org"]).as_deref(), Some("default"));
+    assert_eq!(of("web", &["root@example.org", "--network", "shop"]).as_deref(), Some("shop"));
+    let mut shop = Network::new("shop").unwrap();
+    shop.add("shop1").unwrap();
+    home.save_network(&shop).unwrap();
+    assert_eq!(of("shop1", &["root@example.org"]), None, "a second install of a server changes no network");
+    assert_eq!(of("web", &["root@example.org"]).as_deref(), Some("default"), "the only network there is does not get a server that nobody put into it");
+}
+
+#[test]
+fn an_install_without_a_network_ends_in_default_and_the_next_command_needs_no_flag() {
     let (_dir, home) = home_with(&["web"]);
-    assert!(!home.names().is_empty());
-    assert_eq!(of(&home, &["root@example.org"]), None, "the sites and keys of a network go to no server that nobody put into it");
+    let request = Request::read(&parsed(&["root@example.org"]), &home).unwrap().or_default(&home, "web");
+    let (result, out) = after(&home, &request, "web");
+    result.unwrap();
+    assert_eq!(out, "network default: made now, web is its first server\nNext: azproxy deploy FOLDER --site HOST\n");
+    assert_eq!(home.network("default").unwrap().members, ["web"]);
+}
+
+#[test]
+fn a_default_that_is_full_is_said_before_the_server_is_touched() {
+    let names: Vec<String> = (0..MAX_MEMBERS).map(|number| format!("web{number:02}")).collect();
+    let (_dir, home) = home_with(&names.iter().map(String::as_str).collect::<Vec<_>>());
+    let mut full = Network::new("default").unwrap();
+    names.iter().for_each(|name| {
+        full.add(name).unwrap();
+    });
+    home.save_network(&full).unwrap();
+    assert_eq!(Request::read(&parsed(&["--name", "late"]), &home).unwrap_err().code, "sdt-network-full");
+    Request::read(&parsed(&["--name", "web03"]), &home).unwrap();
 }

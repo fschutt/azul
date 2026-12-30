@@ -18,6 +18,7 @@ use crate::{
     args::Parsed,
     folders,
     home::{proxy_failure, valid_name, Home},
+    networks::DEFAULT,
     orderer,
     position::Position,
     sitelist::{CertificateRound, Listing},
@@ -29,7 +30,7 @@ pub const NEAREST_MOST: usize = 3;
 /// What `install` was asked besides the install itself.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Request {
-    /// The network the server joins (made when there is none of that name).
+    /// The network the server joins (made when there is none of that name). `None`: nobody named one, see [`Request::or_default`].
     pub network: Option<String>,
     /// Where the server is declared to be.
     pub place: Option<Position>,
@@ -57,10 +58,12 @@ impl Request {
             (None, Some(_)) => return Err(Failure::usage("install: --label goes with --location LAT,LON, for example --location 37.77,-122.42 --label \"San Francisco\"")),
             (None, None) => None,
         };
-        if let Some(name) = &network {
+        let named = parsed.value("name");
+        // Without `--network` it is `default`, also here, before the server is touched.
+        let joins = network.clone().or_else(|| named.and_then(|proxy| joined_without_a_word(home, proxy)));
+        if let Some(name) = &joins {
             if home.network_names().iter().any(|known| known == name) {
                 let members = home.network(name)?;
-                let named = parsed.value("name");
                 if members.members.len() >= MAX_MEMBERS && named.is_some_and(|proxy| !members.members.iter().any(|member| member == proxy)) {
                     return Err(Failure::new(exit::REFUSED, "sdt-network-full", format!("the network {name} has {MAX_MEMBERS} servers, the most there can be. Take one out first (azproxy remove NAME), or start a second network: --network OTHER")));
                 }
@@ -95,20 +98,20 @@ pub fn km_text(km: u32) -> String {
 }
 
 impl Request {
-    /// The first server of this computer makes its first network, `main`, or fills the one that is left. A later one joins only the network that is named: the sites of a network go
-    /// to every server of it, with their certificates.
+    /// The request with the network that the installed server `proxy` joins: the one that was named, else `default`. It stays without one for a
+    /// server that is in a network and gets its program again: `azproxy install root@example.org` twice does not move it out of `shop`.
     #[must_use]
-    pub fn or_the_first_network(mut self, home: &Home) -> Request {
-        if self.network.is_none() && home.names().is_empty() {
-            self.network = match home.network_names().as_slice() {
-                [] => Some("main".to_string()),
-                // The last server of it was taken away, and its sites are remembered for it.
-                [one] => Some(one.clone()),
-                _ => None,
-            };
+    pub fn or_default(mut self, home: &Home, proxy: &str) -> Request {
+        if self.network.is_none() {
+            self.network = joined_without_a_word(home, proxy);
         }
         self
     }
+}
+
+/// The network that `proxy` joins when nobody named one: `default`, or none for a server that is in a network already.
+fn joined_without_a_word(home: &Home, proxy: &str) -> Option<String> {
+    crate::machines::networks_of(home, proxy).is_empty().then(|| DEFAULT.to_string())
 }
 
 /// The text of an install without its last line when that line is `Next: ...` (the text is returned as it is otherwise).
@@ -157,7 +160,7 @@ pub fn after_install(home: &Home, request: &Request, proxy: &str, deploy_words: 
     // The sites of the network come to the new server by themselves after this (`cli::bring_sites`, one line each); a network that has
     // none yet gets its first one by a deploy.
     if folders::of_network(home, name).unwrap_or_default().is_empty() {
-        let which = if home.network_names().len() == 1 { String::new() } else { format!(" --network {name}") };
+        let which = if name == DEFAULT { String::new() } else { format!(" --network {name}") };
         say(out, format!("Next: azproxy deploy FOLDER --site HOST{which}{deploy_words}\n"))?;
     }
     Ok(())
