@@ -43,6 +43,7 @@
 13 libs/azproxy/azproxy-on-host.sh | SH056
 1 libs/azproxy/compat/azl-compat.php | SH070: stays
 2 libs/azproxy/release-servers.sh | SH056
+1 libs/azproxy/smoke-network-three.py | SH057: stays, it does what sshd does with the command that azproxy sends
 6 libs/azproxy/src/acme_owner.rs | SH027
 3 libs/azproxy/src/alert.rs | SH028
 3 libs/azproxy/src/app_install.rs | SH024
