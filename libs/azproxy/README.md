@@ -722,6 +722,8 @@ of two proxies on one server (the first and an instance) with three sites agains
 `smoke-rollout.sh` runs a rollout over two proxies (staged mode, shares of 5 and 50 percent, a preview, counted versions,
 `deploy --percent` and `rollback` without numbers) and `smoke-verbs.sh` the verbs of the list (`discover`, `announce`, `remove`). Also runners
 only.
+`smoke-network-three.py PROGRAM OUT` runs a network of three servers as an ordinary user on one Linux computer: one is off for a while, is killed
+while it reads a file, is taken out, moves to a second network. With `--server` it does the same with servers of yours.
 
 To prove azproxy on a real server, x86-64 or ARM, `azproxy-on-host.sh USER@HOST [KEY-FILE]` installs it with the app runner,
 deploys a page and a PHP app, rolls a version out and back, starts the services again and takes everything off. It checks that
