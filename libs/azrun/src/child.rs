@@ -6,7 +6,7 @@ use std::{
     io::{self, BufRead, BufReader, Read, Write},
     os::unix::ffi::OsStrExt,
     path::Path,
-    process::{Child, ExitStatus, Stdio},
+    process::{Child, Command, ExitStatus, Stdio},
     sync::Arc,
     thread::JoinHandle,
     time::{Duration, Instant},
@@ -97,7 +97,9 @@ pub fn spawn_with(line: &Line, logs: &Arc<Logs>, secrets: &[String], line_bytes:
     let (program, args) = line.argv.split_first().ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "an empty command"))?;
     let heard: RefCell<Option<sys::Ear>> = RefCell::new(None);
     let start = |group: Option<&Group>| -> io::Result<Child> {
-        let mut command = crate::walls::command(program, args, line.walls.as_ref())?;
+        let (file, words) = crate::walls::line(program, args, line.walls.as_ref())?;
+        let mut command = Command::new(file);
+        command.args(words);
         let stdin = if talk.is_some() { Stdio::piped() } else { Stdio::null() };
         command.env_clear().envs(line.env.iter().map(|(name, value)| (name, value))).stdin(stdin).stdout(Stdio::piped()).stderr(Stdio::piped());
         let folder = line.cwd.as_ref().filter(|folder| folder.is_dir()).map(|folder| std::ffi::CString::new(folder.as_os_str().as_bytes())).transpose()?;

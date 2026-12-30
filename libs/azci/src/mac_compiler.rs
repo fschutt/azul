@@ -4,18 +4,19 @@
 //! An update of the developer tools can leave an old folder with a part of the C++ headers behind. The compiler looks there first and not in the SDK, so
 //! every C++ file ends with "'iostream' file not found". A job would say that only after minutes; the check says it at once, with the line that fixes it.
 
-use std::{fmt, fs, path::{Path, PathBuf}, process::{Command, Stdio}, time::Duration};
+use std::{ffi::OsString, fs, path::{Path, PathBuf}, time::Duration};
 
-use crate::{
-    mac_user::Tools,
-    system::{run_limited_how, Ended},
-};
+use azlin_run_program::{Cap, End, Env, Output, Program, Run, Time};
+
+use crate::{mac_user::Tools, private::NewFolder};
 
 /// For one compile. The first one after a start of the Mac reads the tools from the disk.
 static LIMIT: Duration = Duration::from_secs(30);
 static GRACE: Duration = Duration::from_secs(1);
 /// How much of what the compiler says is told.
 const LONGEST: usize = 200;
+/// How much of it is read.
+const MOST_SAID: usize = 256 << 10;
 
 /// The programs that are compiled.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -92,16 +93,6 @@ fn first_error(said: &str) -> String {
     line.rsplit_once("error:").map_or(line, |(_, why)| why).trim().chars().take(LONGEST).collect()
 }
 
-/// The folder of the two programs. It goes when they are made.
-struct Folder(PathBuf);
-
-impl Drop for Folder {
-    fn drop(&mut self) {
-        // drop: two small programs in the folder for temporary files, which macOS empties
-        let _ = fs::remove_dir_all(&self.0);
-    }
-}
-
 /// Compiles one of the programs in `folder`.
 fn make(tools: &Tools, folder: &Path, source: Source) -> Made {
     let (compiler, file, text) = match source {
@@ -109,43 +100,33 @@ fn make(tools: &Tools, folder: &Path, source: Source) -> Made {
         Source::Cxx | Source::CxxByHand => ("clang++", "one.cc", "#include <iostream>\nint main() { std::cout << 1; }\n"),
     };
     let Some(compiler) = tools.programs().into_iter().map(|programs| programs.join(compiler)).find(|path| path.is_file()) else { return Made::NoCompiler };
-    let (file, heard) = (folder.join(file), folder.join("said"));
-    let ready = fs::write(&file, text).and_then(|()| fs::File::create(&heard));
-    let said = match ready {
-        Ok(said) => said,
-        Err(e) => return Made::NoAnswer(format!("{}: {e}", folder.display())),
-    };
-    let mut command = Command::new(&compiler);
-    command.env_clear().env("PATH", "/usr/bin:/bin").env("TMPDIR", folder).envs(tools.variables()).current_dir(folder);
-    command.stdin(Stdio::null()).stdout(Stdio::null()).stderr(said);
-    match source {
-        Source::C | Source::Cxx => {}
-        Source::CxxByHand => {
-            command.args(["-nostdinc++", "-isystem"]).arg(tools.sdk().join("usr/include/c++/v1"));
-        }
+    let file = folder.join(file);
+    if let Err(e) = fs::write(&file, text) {
+        return Made::NoAnswer(format!("{}: {e}", file.display()));
     }
-    command.arg("-o").arg(folder.join("one")).arg(&file);
-    match run_limited_how(&mut command, LIMIT, GRACE) {
-        Ok(Ended::Code(0)) => Made::Yes,
-        Ok(Ended::Limit) => Made::NoAnswer(format!("{} took longer than {} seconds", compiler.display(), LIMIT.as_secs())),
-        Ok(Ended::Code(_) | Ended::Signal(_) | Ended::Unknown) => Made::No(match fs::read_to_string(&heard) {
-            Ok(said) => first_error(&said),
-            Err(e) => format!("what it said cannot be read: {e}"),
-        }),
-        Err(e) => Made::NoAnswer(format!("{}: {e}", compiler.display())),
+    let mut words: Vec<OsString> = match source {
+        Source::C | Source::Cxx => Vec::new(),
+        Source::CxxByHand => vec!["-nostdinc++".into(), "-isystem".into(), tools.sdk().join("usr/include/c++/v1").into()],
+    };
+    words.extend(["-o".into(), folder.join("one").into(), file.into()]);
+    let run = Run::new(Program::file(&compiler), words, Env::Empty, Time::AtMost(LIMIT)).grace(GRACE).folder(folder);
+    let run = run.variable("PATH", "/usr/bin:/bin").variable("TMPDIR", folder).out(Output::Dropped).err(Output::Kept(Cap::first(MOST_SAID)));
+    let run = tools.variables().into_iter().fold(run, |run, (name, value)| run.variable(name, value));
+    match run.run() {
+        Ok(ran) => match ran.end {
+            End::Code(0) => Made::Yes,
+            End::Code(_) | End::Signal(_) => Made::No(first_error(&ran.err.text())),
+            End::OverTime(_) | End::Quiet(_) | End::TooMuch | End::Stopped | End::NotKnown(_) => Made::NoAnswer(format!("{}: {}", compiler.display(), ran.end)),
+        },
+        Err(why) => Made::NoAnswer(why.to_string()),
     }
 }
 
 /// What is wrong with the compiler of this Mac, as a sentence with the command that fixes it.
 pub fn fault_here() -> Option<String> {
     let tools = Tools::here();
-    // a name with random numbers, and a name that is taken is refused: whoever made such a folder could have put links into it
-    let made = crate::door_secrets::word("azci-compiler-").and_then(|name| {
-        let path = std::env::temp_dir().join(name);
-        fs::create_dir(&path).map_err(|e| format!("{}: {e}", path.display())).map(|()| Folder(path))
-    });
-    let found = match made {
-        Ok(folder) => judge(&|source| make(&tools, &folder.0, source), &tools.first_headers()),
+    let found = match NewFolder::in_temp("azci-compiler-") {
+        Ok(folder) => judge(&|source| make(&tools, folder.path(), source), &tools.first_headers()),
         Err(why) => Some(Fault::NotTried(why)),
     };
     found.map(|fault| fault.told(&tools))

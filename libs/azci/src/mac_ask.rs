@@ -8,9 +8,10 @@
 
 use std::{
     io::Read,
-    process::{Child, Command, Stdio},
     time::{Duration, Instant},
 };
+
+use azlin_run_program::{Env, Input, Output, Program, Run, Running, Time};
 
 /// `azci __mac-ask wait TEXT`: waits until its input ends. `azci __mac-ask PID`: asks for the words of that process.
 pub const WORD: &str = "__mac-ask";
@@ -74,24 +75,25 @@ pub fn sees(_: u32, _: Where) -> Seen {
 }
 
 /// Whether the texts, each with a zero at its end, hold the planted one.
-#[cfg_attr(not(any(target_os = "macos", test)), allow(dead_code))]
+#[cfg(any(target_os = "macos", test))]
 fn found(answer: &[u8], place: Where) -> Seen {
     let planted = place.text();
     if answer.split(|byte| *byte == 0).any(|text| text == planted.as_bytes()) { Seen::Planted } else { Seen::Closed }
 }
 
-/// A program of azci, run as this user, with a known text among its words and in its environment.
-pub struct Planted(Child);
+/// A program of azci, run as this user, with a known text among its words and in its environment. It ends with this value.
+pub struct Planted(Running);
 
 impl Planted {
     /// It is there when this process, which has the same user, reads its words. This is the control of the try:
     /// if even this process could not read them, a refusal in the box could have a cause that is not the box.
     pub fn start() -> Result<Planted, String> {
         let program = std::env::current_exe().map_err(|e| format!("the program of azci is not known: {e}"))?;
-        let child = Command::new(program).args([WORD, WAIT, VALUE]).env_clear().env(NAME, VALUE).current_dir("/").stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::null()).spawn();
-        let planted = Planted(child.map_err(|e| format!("the program with the planted word does not start: {e}"))?);
+        let lives = Time::NoLimit { because: "it ends with the value that holds it, and when azci is gone, because its input ends then" };
+        let run = Run::new(Program::file(program), [WORD, WAIT, VALUE], Env::Empty, lives).variable(NAME, VALUE).folder("/").input(Input::Written).out(Output::Dropped).err(Output::Dropped);
+        let planted = Planted(run.start().map_err(|why| format!("the program with the planted word: {why}"))?);
         let until = Instant::now() + READY_WAIT;
-        while sees(planted.pid(), Where::Words) == Seen::Closed {
+        while planted.sees(Where::Words) == Seen::Closed {
             if Instant::now() > until {
                 return Err("it cannot be tried whether a job reads the environment of other programs: azci does not see the words of its own".to_string());
             }
@@ -100,22 +102,18 @@ impl Planted {
         Ok(planted)
     }
 
-    pub fn pid(&self) -> u32 {
-        self.0.id()
+    /// Its number, while it runs.
+    pub fn pid(&self) -> Option<u32> {
+        self.0.number()
+    }
+
+    fn sees(&self, place: Where) -> Seen {
+        self.pid().map_or(Seen::Closed, |pid| sees(pid, place))
     }
 
     /// Whether the environment of this azci can be read by other programs of its user. Asked of the planted one, which is the same file.
     pub fn environment(&self) -> Seen {
-        sees(self.pid(), Where::Environment)
-    }
-}
-
-impl Drop for Planted {
-    fn drop(&mut self) {
-        // the end of its input ends it
-        drop(self.0.stdin.take());
-        // drop: it is a child of this process, and it ends when its input is closed
-        let _ = self.0.wait();
+        self.sees(Where::Environment)
     }
 }
 

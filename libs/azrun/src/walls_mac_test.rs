@@ -38,11 +38,11 @@ fn a_link_in_the_place_of_a_folder_of_the_app_ends_the_start() {
     fs::create_dir(&other).unwrap();
     std::os::unix::fs::symlink(&other, &own).unwrap();
     let walls = Walls { run: vec!["/usr/bin/true".into()], write: vec![own.clone()], ..Walls::default() };
-    let why = command(Path::new("/usr/bin/true"), &[], &walls).unwrap_err().to_string();
+    let why = line(Path::new("/usr/bin/true"), &[], &walls).unwrap_err().to_string();
     assert!(why.contains("own: it is a link"), "{why}");
     fs::remove_file(&own).unwrap();
     fs::create_dir(&own).unwrap();
-    command(Path::new("/usr/bin/true"), &[], &walls).unwrap();
+    line(Path::new("/usr/bin/true"), &[], &walls).unwrap();
 }
 
 #[test]

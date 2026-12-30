@@ -74,6 +74,47 @@ pub fn make_folder(folder: &Path) -> io::Result<()> {
     }
 }
 
+/// A new folder in the folder for temporary files, for this user alone. It goes with this value.
+///
+/// On Linux all users of a computer share the folder above it. So its name has random letters, and a name that is taken is an error: whoever made a
+/// folder there first could have put links into it.
+pub struct NewFolder(PathBuf);
+
+impl NewFolder {
+    /// `azci-update-` gives `/tmp/azci-update-k3Vx...`.
+    pub fn in_temp(front: &str) -> Result<NewFolder, String> {
+        let path = std::env::temp_dir().join(crate::door_secrets::word(front)?);
+        make_new_folder(&path).map_err(|e| crate::fsio::io_error(&path, &e))?;
+        Ok(NewFolder(path))
+    }
+
+    pub fn path(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl Drop for NewFolder {
+    fn drop(&mut self) {
+        // drop: small files in the folder for temporary files, which the system empties
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+/// Makes one folder with mode 0700. A name that is taken is an error.
+fn make_new_folder(folder: &Path) -> io::Result<()> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        fs::DirBuilder::new().mode(0o700).create(folder)
+    }
+    #[cfg(not(unix))]
+    {
+        fs::create_dir(folder)?;
+        restrict_to_user(folder);
+        Ok(())
+    }
+}
+
 /// The folder at the top of the part of `folder` that is missing, `None` when `folder` is there.
 #[cfg(any(not(unix), test))]
 fn topmost_missing(folder: &Path) -> Option<PathBuf> {

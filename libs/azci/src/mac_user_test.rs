@@ -28,7 +28,8 @@ fn the_folder_of_the_jobs_is_as_it_was_made() {
 #[test]
 fn the_lines_open_one_account_for_one_user() {
     let lines = setup_lines("alice", 471);
-    assert!(lines.contains("echo 'alice ALL=(_azcijob) NOPASSWD: ALL'") && lines.contains("-o alice -g _azcijob -m 0710 /private/var/azci-job"));
+    assert!(lines.starts_with("OWNER=alice NUMBER=471\n"), "{lines}");
+    assert!(lines.contains("echo \"$OWNER ALL=(_azcijob) NOPASSWD: ALL\"") && lines.contains("-o \"$OWNER\" -g _azcijob -m 0710 /private/var/azci-job"), "{lines}");
     assert!(!lines.contains("ALL=(ALL)"));
     assert_eq!(free_number(&|number| number < 453), Some(453));
     assert_eq!(free_number(&|_| true), None);

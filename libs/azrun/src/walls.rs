@@ -18,9 +18,9 @@
 //! every program has to.
 
 use std::{
+    ffi::OsString,
     io,
     path::{Path, PathBuf},
-    process::Command,
 };
 
 use azlin_sdt::sitemeta_run::Program;
@@ -87,20 +87,19 @@ pub fn of(program: &Path, tools: &Path, plan: &Plan, mounts: &[MountPath], run_d
     Walls { run: vec![program.to_path_buf()], read, write, bind: port.into_iter().collect(), connect: ways::doors(plan) }
 }
 
-/// The command that starts `program`: on a Mac behind `walls`. On Linux the child puts them on itself, before its program begins ([`crate::sys::own_group`]).
+/// The file and the words that start `program`: on a Mac behind `walls`. On Linux the child puts them on itself, before its program begins
+/// ([`crate::sys::own_group`]).
 ///
 /// # Errors
 ///
 /// The error of the system for a path that is not there.
-pub fn command(program: &str, args: &[String], walls: Option<&Walls>) -> io::Result<Command> {
+pub fn line(program: &str, args: &[String], walls: Option<&Walls>) -> io::Result<(PathBuf, Vec<OsString>)> {
     #[cfg(target_os = "macos")]
     if let Some(walls) = walls {
-        return crate::walls_mac::command(Path::new(program), args, walls);
+        return crate::walls_mac::line(Path::new(program), args, walls);
     }
     let _ = walls;
-    let mut command = Command::new(program);
-    command.args(args);
-    Ok(command)
+    Ok((PathBuf::from(program), args.iter().map(OsString::from).collect()))
 }
 
 #[cfg(all(test, target_os = "linux"))]
