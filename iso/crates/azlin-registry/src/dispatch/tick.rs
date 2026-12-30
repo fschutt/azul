@@ -83,7 +83,7 @@ pub fn tick(
         effects: Vec::new(),
     };
     // First the logs: they say which new devices count now, and the holds after them see it.
-    let part = settle_due(&work.seen, ctx, entry.checks.teams, cmd.limit);
+    let part = settle_due(&work.seen, entry, cmd.limit);
     let teams = work.take(part)?;
     let part = sweep_holds(&work.seen, ctx, cmd.limit);
     let holds = work.take(part)?;
