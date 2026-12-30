@@ -11,8 +11,8 @@ use azlin_keys::strong::space::{NamedSpaceKey, WrapName};
 use azlin_keys::strong::{Ctx, StrongEnvelope};
 use azlin_policy::Policy;
 use azlin_regbase::{
-    bundle_lens, new_key_suite, AccountId, AccountKind, AccountRole, Again, CosignedBy, LogName,
-    MemberKind, Place, RequestId, SealPublic, SignerPublic, StrongColumns,
+    bundle_lens, document_verifier, new_key_suite, AccountId, AccountKind, AccountRole, Again,
+    CosignedBy, LogName, MemberKind, Place, RequestId, SealPublic, SignerPublic, StrongColumns,
 };
 use azlin_seams::{
     ChainSeq, DeviceId, Epoch, FakeScheme, GroupId, Hash48, KeyId, MemberId, RestoreEpoch, SigAlg,
@@ -163,7 +163,8 @@ fn signatures(n: u8, preimage: &[u8]) -> Signatures {
     Signatures::new(sign(n, preimage)).expect("a short signature")
 }
 
-/// A set of signatures is here the hash that [`FakeScheme`] makes with the first 32 bytes of the public key.
+/// The set of signatures of a device is here the hash that [`FakeScheme`] makes with the first 32 bytes of the public key. What the metadata group signs has
+/// real signatures.
 pub struct Sets;
 
 impl SignatureVerifier for Sets {
@@ -177,7 +178,8 @@ impl SignatureVerifier for Sets {
         match alg {
             SigAlg::Set(_) => {
                 let key = public_key.get(..KeyId::LEN).ok_or(VerifyError::BadKey)?;
-                FakeScheme.verify(SigAlg::Ed25519, key, preimage, sig)
+                let faked = FakeScheme.verify(SigAlg::Ed25519, key, preimage, sig);
+                faked.or_else(|_| document_verifier().verify(alg, public_key, preimage, sig))
             }
             // Nobody here has a key of the old kind alone.
             SigAlg::Ed25519 | SigAlg::MlDsa65 | SigAlg::EcdsaP256 => {

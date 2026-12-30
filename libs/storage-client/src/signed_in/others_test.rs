@@ -13,6 +13,8 @@ use azlin_spaces::{
 };
 use azlin_teamlog::{Role, TrustedKeys};
 use azlin_wire::{
+    claimed::Claimed,
+    refuse::{Missing, NotFound, ProofSent, Refusal, Revoked, WhatRevoked},
     values::{List as Row, SpaceEntryBytes},
     verbs::{SpaceEntry, SpaceRow, TeamRow},
 };
@@ -327,6 +329,53 @@ fn nobody_else_leaves_in_the_name_of_a_guest() {
     assert!(why.is_alarm(), "{why:?}");
     assert_eq!(anna.asked, [whose(&world.theirs, CAROL)]);
     assert_eq!(anna.role(&world, carol), Some(GrantRole::Editor));
+}
+
+/// Somebody who has the servers signs an order with a key of his own, under the number of Anna's second laptop. A guest could
+/// have a device with the same number, so her first laptop asks. The servers keep silent about that, and it is an alarm all the
+/// same. An order under a number that nobody has is none: a new device of the team can have it.
+#[test]
+fn silence_does_not_keep_an_alarm_back() {
+    let world = World::new();
+    let mut anna = Reader::anna(&world);
+    anna.reads(&world).expect("a right list");
+    let his = Company::new(3);
+    for (number, is_alarm) in [(SECOND_LAPTOP, true), (99, false)] {
+        let order = gives(GrantTo::Member(member(MALLORY)), GrantRole::Editor);
+        let (row, _) = world.row(&his, number, world.ours.place(), order);
+        let taken = anna.list.take(&[row], &anna.team, world.now());
+        let Err(BadList::AskFirst { otherwise, .. }) = taken else {
+            panic!("no question: {taken:?}");
+        };
+        let round = Round {
+            asked: Vec::new(),
+            silent: Some(NotDone::NoMapYet),
+        };
+        let why = round.stuck(List::Space(PLANS), *otherwise);
+        let shown = matches!(&why, NotRead::List { why, .. } if why.is_alarm());
+        assert_eq!(shown, is_alarm, "{number}: {why:?}");
+    }
+}
+
+/// Anna asks about Carol, and her own credential ran out in between. That is no answer about Carol: she has to come back with a
+/// new one. That the servers know nobody like Carol is one.
+#[test]
+fn a_refusal_of_the_one_who_asks_is_no_answer() {
+    let round = |refused: Refusal| Round {
+        asked: Vec::new(),
+        silent: Some(NotDone::Refused(Claimed::of(refused))),
+    };
+    let revoked = Revoked {
+        what: WhatRevoked::Device,
+        proof: ProofSent::NotHere,
+    };
+    let ended = round(revoked.into()).end();
+    assert!(matches!(ended, Err(NotRead::Asked(NotDone::Refused(_)))));
+    let nobody = NotFound {
+        what: Missing::Person,
+    };
+    assert_eq!(round(nobody.into()).end(), Ok(()));
+    assert_eq!(Round::default().end(), Ok(()));
 }
 
 /// Anna's second laptop was stolen, and she has taken it out. The thief signs an order with it and names a place of the log at

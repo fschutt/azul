@@ -217,7 +217,7 @@ fn a_good_older_key_goes_to_a_later_key_when_its_link_is_bad() {
     let key_1 = plans.newest.duplicate();
     plans.next(&[&bob.kem, &eve.kem], true);
     let other = SpaceKey::generate(&plans.list[0].space, Epoch::FIRST, DedupChoice::Fresh, None, &mut SeededEntropy::from_u64(5)).expect("a key");
-    let (link_key, _) = kem_of(&plans.newest.chain_secret()).expect("the key of the link");
+    let (link_key, _) = plans.newest.link_key().expect("the key of the link");
     let link = WrapName::Older { epoch: Epoch::FIRST, to: KeyId::of_kem(&link_key) };
     let signer = Signer { device: &eve.id, keys: &eve.keys };
     for bad in plans.stored.iter_mut().filter(|wrap| wrap.name == link) {

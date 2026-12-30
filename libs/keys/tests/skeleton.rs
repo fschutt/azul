@@ -1,11 +1,9 @@
-//! C9: the skeleton declares every later module. Every file under `src/` is declared by the
-//! module file above it (`lib.rs`, or the `mod.rs` of its folder), every `mod` line has its file,
-//! and every stub that W1-S15a pre-declared for a later lane exists: either as the one-line stub
-//! `//! owned by lane W1-S15<x>` or, once its lane has replaced it, as that lane's module. The
-//! fuzz project declares a target for every target file and no entry without one.
+//! C9: no file is left out of the build. Every file under `src/` is declared by the module file above it (`lib.rs`, or the
+//! `mod.rs` of its folder), and every `mod` line has its file. The fuzz project declares a target for every target file and
+//! no entry without one.
 //!
-//! This test keeps holding while the later lanes fill their stubs and add sibling files inside
-//! their own folders: it reads the `mod` lines of each `mod.rs` it meets.
+//! *Example.* Somebody writes `src/strong/quorum.rs` and forgets the line `mod quorum;`: no build reads the file, and no
+//! test in it runs. This test names it.
 
 use std::collections::BTreeSet;
 use std::fs;
@@ -101,68 +99,16 @@ fn check_folder(dir: &Path, module_file: &str) {
 }
 
 #[test]
-fn c9_skeleton_declares_every_later_module() {
+fn c9_every_source_file_is_part_of_the_library() {
     let src = crate_root().join("src");
     check_folder(&src, "lib.rs");
 
-    // The stubs of the later lanes: each exists; while it is still a stub it is the one line
-    // `//! owned by lane W1-S15<x>` of the lane the brief names.
-    let stubs: [(&str, &str); 9] = [
-        ("envelope/mod.rs", "W1-S15b"),
-        ("member.rs", "W1-S15c1"),
-        ("group.rs", "W1-S15c1"),
-        ("space.rs", "W1-S15c1"),
-        ("epoch.rs", "W1-S15c2"),
-        ("reg_wrap.rs", "W1-S15c2"),
-        ("rekey.rs", "W1-S15c2"),
-        ("recovery/mod.rs", "W1-S15d"),
-        ("binding/mod.rs", "W1-S15e"),
-    ];
     let lib = fs::read_to_string(src.join("lib.rs")).expect("src/lib.rs");
-    let declared = declared_modules(&lib);
-    for (path, lane) in stubs {
-        let file = src.join(path);
-        let text =
-            fs::read_to_string(&file).unwrap_or_else(|_| panic!("the stub {path} is missing"));
-        let first = text.lines().next().unwrap_or("");
-        let still_a_stub = first.starts_with("//! owned by lane W1-S15");
-        if still_a_stub {
-            assert_eq!(
-                text.trim_end(),
-                format!("//! owned by lane {lane}"),
-                "{path}: a stub is exactly one line naming its lane"
-            );
-        }
-        let module = path.split('/').next().unwrap_or("").trim_end_matches(".rs");
-        assert!(
-            declared.contains(module),
-            "lib.rs does not declare the module of {path}"
-        );
-        assert!(!text.trim().is_empty(), "{path} is empty");
-    }
-
-    // `binding` exists only under its feature.
-    let lines: Vec<&str> = lib.lines().collect();
-    let at = lines
-        .iter()
-        .position(|l| l.trim() == "pub mod binding;")
-        .expect("lib.rs declares `pub mod binding;`");
-    assert!(
-        at > 0 && lines[at - 1].trim() == "#[cfg(feature = \"binding\")]",
-        "binding is declared behind #[cfg(feature = \"binding\")]"
-    );
-
-    // The crate root keeps its attributes (later lanes never edit lib.rs).
     assert!(lib.contains("#![forbid(unsafe_code)]"));
-
-    // The vocabulary modules exist and are not stubs.
-    for name in ["ids", "secret", "seam", "derive", "sign", "error"] {
-        let text = fs::read_to_string(src.join(format!("{name}.rs"))).expect("a vocabulary module");
-        assert!(
-            !text.starts_with("//! owned by lane"),
-            "{name}.rs is a real module of W1-S15a"
-        );
-        assert!(declared.contains(name));
+    // The check above compares two lists. That neither of them is empty shows here.
+    let declared = declared_modules(&lib);
+    for name in ["derive", "error", "ids", "seam", "secret", "sign", "strong"] {
+        assert!(declared.contains(name), "lib.rs does not declare {name}");
     }
 }
 
@@ -190,35 +136,21 @@ fn c9_the_fuzz_project_declares_a_target_for_every_target_file() {
     if let Some(done) = current.take() {
         bins.push(done);
     }
-    // The five parsers of the crate, in the manifest's order. A later lane
-    // adds its `fuzz_targets/<name>.rs` and its `[[bin]]` together: cargo fuzz
-    // refuses the whole project when an entry names no file, and a file with
-    // no entry is a target CI never builds. W1-S15c2 and W1-S15e have not
-    // landed, so their files and entries are both absent.
-    let all = [
-        "envelope_decode",
-        "reg_wrap_row",
-        "contact_text",
-        "bound_secret",
-        "id_text",
-    ];
+    // The parsers of the crate, in the manifest's order. A target file and its `[[bin]]` come together: cargo fuzz
+    // refuses the whole project when an entry names no file, and a file with no entry is a target CI never builds.
+    let all = ["envelope_decode", "contact_text", "id_text"];
     let targets = crate_root().join("fuzz/fuzz_targets");
-    for name in all {
-        assert_eq!(
-            bins.iter().any(|(n, _)| n.as_str() == name),
-            targets.join(format!("{name}.rs")).exists(),
-            "fuzz_targets/{name}.rs and its [[bin]] entry must come together"
-        );
-    }
-    let declared: Vec<&str> = bins.iter().map(|(n, _)| n.as_str()).collect();
-    let expected: Vec<&str> = all
-        .into_iter()
-        .filter(|name| targets.join(format!("{name}.rs")).exists())
+    let mut files: Vec<String> = fs::read_dir(&targets)
+        .expect("fuzz/fuzz_targets")
+        .map(|entry| entry.expect("a file").file_name().into_string().expect("a name"))
+        .filter(|name| !name.starts_with('.'))
         .collect();
-    assert_eq!(
-        declared, expected,
-        "the declared targets keep the parser order"
-    );
+    files.sort();
+    let mut wanted: Vec<String> = all.iter().map(|name| format!("{name}.rs")).collect();
+    wanted.sort();
+    assert_eq!(files, wanted, "the target files");
+    let declared: Vec<&str> = bins.iter().map(|(n, _)| n.as_str()).collect();
+    assert_eq!(declared, all, "the declared targets keep the parser order");
     for (name, path) in &bins {
         assert_eq!(path, &format!("fuzz_targets/{name}.rs"), "{name}");
     }

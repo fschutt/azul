@@ -4,7 +4,7 @@
 # replay: iso/scripts/mutants.sh --patch iso/mutants/row-for-somebody-who-is-out.patch   (apply: git apply from the repository root; undo: git apply -R)
 --- a/iso/crates/azinit/src/s3d/meta/registry/row.rs
 +++ b/iso/crates/azinit/src/s3d/meta/registry/row.rs
-@@ -94,7 +94,10 @@
+@@ -100,7 +100,10 @@
      let yes = match in_one_state(db, |rows| may(rows, db.checker.teams(), whether, now))? {
          May::Yes(yes) => yes,
          May::Never | May::Smaller | May::Ended | May::Behind | May::Expired | May::Revoked(_) => {
@@ -15,4 +15,4 @@
 +            });
          }
      };
-     let owner = yes.owner.as_ref().map(Bucket::of);
+     let lies = where_lies(bucket, key)

@@ -21,8 +21,7 @@
 //!   entry of the team log names, [`StandingWays`] all sets that open something at this moment.
 //!
 //! What is sealed to a way when the key of the person or a set changes, how it is opened, and what may be
-//! deleted afterwards, is in [`person`](super::person). The text of a code has 52 Crockford symbols, in 13 groups of four. An
-//! old code of 128 bits is still read by `recovery::RecoveryCode`; it is never written again.
+//! deleted afterwards, is in [`person`](super::person). The text of a code has 52 Crockford symbols, in 13 groups of four.
 //!
 //! Caller: ENROLL-WIRE (the set-up, the recovery screen), KEYS-IN (AzDrive).
 
@@ -33,13 +32,12 @@ use azul_crypto::kem::{kem_keygen_from_seed, KemPublic, KemSecret};
 use azul_crypto::policy::Policy;
 use azul_crypto::pwhash::{check_cost, password_hash_in, KdfCost, KdfMemory, COST_PHONE};
 use azul_crypto::recovery_code::{code_from_text, code_to_text};
+use azul_crypto::shamir;
 use azul_crypto::sig::{SigningKeys, VerifyKeys};
 use zeroize::{Zeroize, Zeroizing};
 
-use super::{Reader, StrongError, STRONG_SUITE};
+use super::{EntropyRng, Reader, StrongError, STRONG_SUITE};
 use crate::ids::{AccountId, MemberId};
-use crate::recovery::shamir::{gf_inv, gf_mul};
-use crate::recovery::RecoveryError;
 use crate::seam::Entropy;
 use crate::secret::Secret;
 
@@ -541,6 +539,55 @@ impl StandingWays {
 // The shares
 // ---------------------------------------------------------------------------------------------
 
+/// Why a card is not read, or why shares were not made or do not give the secret. It says no byte of any share.
+///
+/// Caller: [`split`], [`combine`], [`ContactShare`]; the recovery screen, which has a sentence for each.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum RecoveryError {
+    /// A split that cannot be made: the threshold is below 2 or above the number of shares.
+    BadSplit,
+    /// Fewer shares than the threshold, or none.
+    NotEnough,
+    /// A share with the index 0. The value there would be the secret itself.
+    ShareIndex,
+    /// The same share twice.
+    DuplicateShare,
+    /// Shares of different splits.
+    MixedSplits,
+    /// A share that comes from no split: its threshold is below 2 or above the count, or its index is above the count.
+    BadShare,
+    /// The shares give another secret than the one that was split: a symbol on a card is wrong.
+    CheckMismatch,
+    /// The text does not begin like a card of this form.
+    TextPrefix,
+    /// A part of the text is missing.
+    TextLength,
+    /// A character that is not allowed there, or a number in another form than the one in which a card has it.
+    TextDigit,
+    /// The text is longer than any card.
+    TextTooLong,
+}
+
+impl fmt::Display for RecoveryError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            RecoveryError::BadSplit => "a split needs a threshold of at least 2 and at most the number of shares",
+            RecoveryError::NotEnough => "not enough shares",
+            RecoveryError::ShareIndex => "a share at index 0",
+            RecoveryError::DuplicateShare => "the same share twice",
+            RecoveryError::MixedSplits => "shares of different splits",
+            RecoveryError::BadShare => "not a share of any split",
+            RecoveryError::CheckMismatch => "the shares do not give back the secret that was split",
+            RecoveryError::TextPrefix => "the text does not begin like a card",
+            RecoveryError::TextLength => "a part of the card is missing",
+            RecoveryError::TextDigit => "the text has a character that is not allowed",
+            RecoveryError::TextTooLong => "the text is longer than a card",
+        })
+    }
+}
+
+impl std::error::Error for RecoveryError {}
+
 /// What the text of a card begins with: the word and the number of its form.
 const CARD_PREFIX: &str = "azlin-card:1:";
 
@@ -604,7 +651,7 @@ impl ContactShare {
         if self.x == 0 {
             return Err(StrongError::Code(RecoveryError::ShareIndex));
         }
-        if self.k < 2 || self.k > self.n {
+        if self.k < 2 || self.k > self.n || self.x > self.n {
             return Err(StrongError::Code(RecoveryError::BadShare));
         }
         Ok(())
@@ -693,8 +740,8 @@ impl fmt::Debug for ContactShare {
 }
 
 /// Splits the contacts' secret into `n` shares of which any `k` give it back. `2 <= k <= n <= 255`, else
-/// `BadSplit`. The coefficients are ONE draw of `32 (k - 1)` bytes from `ent`; on an entropy
-/// failure no share exists. Shares are at `x = 1, 2, ... n`.
+/// `BadSplit`. The arithmetic is [`azul_crypto::shamir`]: one draw of `32 (k - 1)` bytes from `ent`, and shares at
+/// `x = 1, 2, ... n`. When the source fails, there is no share.
 ///
 /// Caller: ENROLL-WIRE (account setup: `split(&secret, 2, 3, ent)`; a new split whenever the contacts
 /// change).
@@ -702,25 +749,20 @@ pub fn split(secret: &ContactsSecret, k: u8, n: u8, ent: &mut dyn Entropy) -> Re
     if k < 2 || k > n {
         return Err(StrongError::Code(RecoveryError::BadSplit));
     }
-    let degree = usize::from(k - 1);
-    let mut coefficients = Zeroizing::new(vec![0u8; CODE_BYTES * degree]);
-    ent.fill(coefficients.as_mut_slice()).map_err(StrongError::Entropy)?;
     let split_id = secret.check_value();
-    let mut shares = Vec::with_capacity(usize::from(n));
-    for x in 1..=n {
-        let mut y = Secret::<CODE_BYTES>::from_bytes([0u8; CODE_BYTES]);
-        for ((out, constant), own) in y.expose_mut().iter_mut().zip(secret.0.expose().iter()).zip(coefficients.chunks_exact(degree)) {
-            // Horner's rule from the highest power down to the first, then one more factor x.
-            let tail = own.iter().rev().fold(0u8, |acc, &c| gf_mul(acc, x) ^ c);
-            *out = gf_mul(tail, x) ^ *constant;
-        }
-        shares.push(ContactShare { x, k, n, y, split_id });
-    }
-    Ok(shares)
+    let mut rng = EntropyRng::new(ent);
+    let points = shamir::split(secret.0.expose(), k, n, &mut rng).map_err(|why| rng.explain(why))?;
+    points.iter().map(|point| Ok(ContactShare { x: point.x, k, n, y: value_of(&point.y)?, split_id })).collect()
 }
 
-/// The contacts' secret of `shares` (the shares of ONE split, at least its threshold of them): Lagrange's
-/// interpolation at 0, checked against the split id.
+/// The 32 bytes of a share, or of the secret that shares give.
+fn value_of(bytes: &[u8]) -> Result<Secret<CODE_BYTES>, StrongError> {
+    Secret::from_slice(bytes).ok_or(StrongError::Malformed("share-value"))
+}
+
+/// The contacts' secret of `shares` (the shares of ONE split, at least its threshold of them), checked against the
+/// split id. [`azul_crypto::shamir`] does not know the threshold and would give other bytes for too few shares, so
+/// everything is asked here first.
 ///
 /// The checks run in this order, each its own error: no share at all (`NotEnough`); a share that
 /// cannot come from a split (`ShareIndex`, `BadShare`); shares of different splits (`MixedSplits`);
@@ -750,19 +792,9 @@ pub fn combine(shares: &[ContactShare]) -> Result<ContactsSecret, StrongError> {
     if shares.len() < usize::from(first.k) {
         return Err(StrongError::Code(RecoveryError::NotEnough));
     }
-    let mut secret = Secret::<CODE_BYTES>::from_bytes([0u8; CODE_BYTES]);
-    for share in shares {
-        // The Lagrange basis polynomial of this share at 0: the product of x_j / (x_i + x_j).
-        let (numerator, denominator) = shares
-            .iter()
-            .filter(|other| other.x != share.x)
-            .fold((1u8, 1u8), |(n, d), other| (gf_mul(n, other.x), gf_mul(d, share.x ^ other.x)));
-        let weight = gf_mul(numerator, gf_inv(denominator));
-        for (out, y) in secret.expose_mut().iter_mut().zip(share.y.expose().iter()) {
-            *out ^= gf_mul(*y, weight);
-        }
-    }
-    let secret = ContactsSecret(secret);
+    let points: Vec<shamir::Share> =
+        shares.iter().map(|share| shamir::Share { x: share.x, y: Zeroizing::new(share.y.expose().to_vec()) }).collect();
+    let secret = ContactsSecret(value_of(&shamir::combine(&points)?)?);
     if secret.check_value() != first.split_id {
         return Err(StrongError::Code(RecoveryError::CheckMismatch));
     }

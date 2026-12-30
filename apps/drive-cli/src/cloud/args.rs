@@ -67,6 +67,7 @@ pub(super) static SWITCHES: &[&str] = &[
     "--closed",
     "--erase",
     "--end",
+    "--lock-others",
 ];
 
 /// The command line, parsed.

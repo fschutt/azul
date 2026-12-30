@@ -8,16 +8,12 @@ use std::{
     io::{BufRead, Read},
     path::Path,
     sync::{Arc, Mutex, PoisonError},
-    time::{Duration, Instant},
 };
 
-use azcloud_kit::{
-    devices::{AccountFolder, Fault, Shown},
-    StateDir,
-};
+use azcloud_kit::{devices::Shown, StateDir};
 use azmail_core::{
     mail_in::{Stay, Stays},
-    space_account::{self, Joined, Mailbox, NotIn, NotOpened, Program},
+    space_account::{self, Came, Mailbox, NotIn, NotOpened, Program},
 };
 use azul_storage::keyring::KeyringStore;
 
@@ -33,23 +29,17 @@ pub const PROGRAM: Program = Program {
 /// The longest line that is read. The one for a device has about 300 characters.
 const MOST_TEXT: u64 = 64 * 1024;
 
-/// A mail comes in pieces, one after the other. When some of them are still missing after this time, the bridge says it.
-const PIECES_COME_WITHIN: Duration = Duration::from_secs(60 * 60);
-
-fn folder_of(state_dir: &StateDir, secrets: &Arc<dyn KeyringStore>) -> AccountFolder {
-    AccountFolder::of(state_dir).with_keys(Arc::clone(secrets))
-}
-
 /// The mailbox of the account that the bridge is in. `None`: it is in none.
 ///
 /// # Errors
 ///
-/// The folder cannot be read, the servers do not take the bridge any more, or none of them answers.
+/// The folder cannot be read, the bridge still has to wait, the servers do not take it any more, or none of them answers.
 pub fn open(state_dir: &StateDir, secrets: &Arc<dyn KeyringStore>) -> Result<Option<Mailbox>, NotOpened> {
-    Mailbox::open(folder_of(state_dir, secrets), PROGRAM)
+    Mailbox::open(state_dir, secrets, PROGRAM)
 }
 
-/// Brings the bridge into an account. `let_in` shows the code and the words to the person and gives the line of her other computer.
+/// Brings the bridge into an account. `let_in` shows the code and the words to the person and gives the line of her other computer. A bridge that
+/// was let in and had to wait goes on without it.
 ///
 /// # Errors
 ///
@@ -58,13 +48,8 @@ pub fn join(
     state_dir: &StateDir,
     secrets: &Arc<dyn KeyringStore>,
     let_in: impl FnOnce(&Shown) -> Result<String, String>,
-) -> Result<Joined, NotIn> {
-    // Before the other computer lets the bridge in: a key that cannot be kept would leave a device in the account that nobody can use.
-    let protection = secrets.protection();
-    if !protection.keeps_key_material() {
-        return Err(Fault::PlainSecrets(protection.refusal()).into());
-    }
-    space_account::join(folder_of(state_dir, secrets), PROGRAM, let_in)
+) -> Result<Came, NotIn> {
+    space_account::join(state_dir, secrets, PROGRAM, let_in)
 }
 
 /// Shows the code on the command line, or puts it into the file `out`, and reads the line from `input`.
@@ -97,50 +82,42 @@ pub fn incoming(mailbox: Arc<Mailbox>) -> Incoming {
     Arc::new(move || {
         let taken = mailbox.receive().map_err(drive_error)?;
         let mut told = told.lock().unwrap_or_else(PoisonError::into_inner);
-        for line in told.news(&taken.stay, Instant::now()) {
+        for line in told.news(&taken.stay) {
             eprintln!("[azul-bridge] {line}");
         }
         Ok(taken.delivered)
     })
 }
 
-/// What stays in the requests, and whether it was said. A mail program lists its folders every few seconds, and each thing is said once while it
-/// lasts.
+/// The line that was said last about each mail that stays in the storage. A mail program lists its folders every few seconds, and each thing is
+/// said once while it lasts.
 #[derive(Debug, Default)]
-struct Told(BTreeMap<[u8; 16], Seen>);
-
-#[derive(Debug)]
-struct Seen {
-    since: Instant,
-    /// The line that was said last.
-    said: Option<String>,
-}
+struct Told(BTreeMap<[u8; 16], String>);
 
 impl Told {
     /// The lines that are new now.
-    fn news(&mut self, stay: &[Stay], now: Instant) -> Vec<String> {
-        let mut before = std::mem::take(&mut self.0);
+    fn news(&mut self, stay: &[Stay]) -> Vec<String> {
+        let before = std::mem::take(&mut self.0);
         let mut news = Vec::new();
         for one in stay {
             let mail = *one.first.as_bytes();
-            let mut seen = before.remove(&mail).unwrap_or(Seen { since: now, said: None });
-            let is_late = now.saturating_duration_since(seen.since) >= PIECES_COME_WITHIN;
-            if let Some(line) = line_of(one, is_late) {
-                if seen.said.as_ref() != Some(&line) {
-                    news.push(line.clone());
-                    seen.said = Some(line);
-                }
+            let Some(line) = line_of(one.why) else {
+                continue;
+            };
+            if before.get(&mail) != Some(&line) {
+                news.push(line.clone());
             }
-            self.0.insert(mail, seen);
+            self.0.insert(mail, line);
         }
         news
     }
 }
 
-/// `None`: a person does not have to hear of it, or not yet.
-fn line_of(stay: &Stay, is_late: bool) -> Option<String> {
-    let why = match stay.why {
-        Stays::NotComplete { .. } | Stays::NoFirst if !is_late => return None,
+/// `None`: a person does not have to hear of it.
+fn line_of(why: Stays) -> Option<String> {
+    let why = match why {
+        // The mail server is still sending it, or the mail is in its folder.
+        Stays::OnItsWay | Stays::Kept => return None,
         Stays::FalseKey => {
             return Some(String::from(
                 "ALARM: somebody gave the mail server a false key. A mail is sealed to a key that is not the one of this account, and somebody else \
@@ -159,8 +136,6 @@ fn line_of(stay: &Stay, is_late: bool) -> Option<String> {
         Stays::TooLong => String::from("it is longer than any mail of a mail server of Azlin"),
         Stays::Changed => String::from("the storage gives other bytes than the mail server signed"),
         Stays::NotGiven => String::from("the storage lists it and does not give it"),
-        // The mail is in its folder.
-        Stays::Kept => return None,
     };
     Some(format!("a mail waits in the storage: {why}"))
 }

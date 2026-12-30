@@ -14,15 +14,26 @@
 //! |---|---|
 //! | the program comes into the account | [`join`], or [`Coming`] in a window that shows the code and gets the line later |
 //! | the mailbox at each start | [`Mailbox::open`] |
+//! | the program was taken out, and its keys go | [`leave`] |
+//!
+//! When a colleague lets the program in, and not the person herself, it counts a day later, so that she can say no. It keeps its keys then, and
+//! goes on by itself at the next [`Mailbox::open`] ([`Came::Waits`]).
 
 use std::{fmt, path::PathBuf, sync::Arc};
 
-use azcloud_kit::devices::{connect, here, AccountAddress, AccountFolder, AzlinText, Fault, Here, Joining, Shown, ThisDevice, Way};
+use azcloud_kit::{
+    devices::{
+        connect, here, sign_out, AccountAddress, AccountFolder, AzlinText, Fault, Here, Joining, Shown, SignedOut, StillOnTheWay, ThisDevice, Way,
+    },
+    StateDir,
+};
 use azlin_client::{ClientSettings, Limits, Platform};
 use azlin_regbase::ClientVersion;
-use azul_storage::{encrypted::AutoEncrypted, runtime::block_on, DriveError};
+use azul_storage::{encrypted::AutoEncrypted, keyring::KeyringStore, runtime::block_on, DriveError};
 
 use crate::{mail_in::TakenIn, mail_in_space::SpaceMail};
+
+pub use azlin_regbase::LeaderTime;
 
 /// What a mail program says about itself.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -42,6 +53,11 @@ impl Program {
     #[must_use]
     pub fn version(self) -> ClientVersion {
         ClientVersion::parse(self.version).unwrap_or(ClientVersion::new(0, 0, 0))
+    }
+
+    /// Where the program keeps its account: in the folder `state`, and its keys in the keychain `keys`.
+    fn folder(self, state: &StateDir, keys: &Arc<dyn KeyringStore>) -> AccountFolder {
+        AccountFolder::of(state).with_keys(Arc::clone(keys)).of_program(self.keys)
     }
 
     fn starts(self, folder: PathBuf, way: Way) -> ClientSettings {
@@ -95,13 +111,15 @@ impl Mailbox {
     ///
     /// # Errors
     ///
-    /// The folder cannot be read, the servers do not take this program any more, or none of them answers.
-    pub fn open(folder: AccountFolder, program: Program) -> Result<Option<Mailbox>, NotOpened> {
-        let folder = folder.of_program(program.keys);
+    /// The folder cannot be read, the program still has to wait ([`Fault::Waits`]), the servers do not take it any more ([`Fault::SignedOut`]),
+    /// or none of them answers.
+    pub fn open(state: &StateDir, keys: &Arc<dyn KeyringStore>, program: Program) -> Result<Option<Mailbox>, NotOpened> {
+        let folder = program.folder(state, keys);
         match here(&folder)? {
             Here::Nobody => return Ok(None),
-            // A mail program begins no account. When one was begun here all the same, the device says so.
-            Here::Opening(_) | Here::Coming(_) | Here::Back(_) | Here::In(_) => {}
+            Here::LetIn(_) | Here::In(_) => {}
+            // A mail program begins no account. The keys that lie there can be the only ones of a person, so they stay.
+            Here::Opening(_) | Here::Coming(_) | Here::Back(_) => return Err(Fault::HasAccount.into()),
         }
         let device = Open(ThisDevice::open(&folder, &move |folder, way| program.starts(folder, way))?);
         let space = device.0.first_space()?;
@@ -212,17 +230,46 @@ pub struct Joined {
     pub device: String,
 }
 
+/// What came of the line of the other computer.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Came {
+    In(Joined),
+    /// The program was let in, and it counts from this time on, if nobody says no before. Its keys lie in its folder, and
+    /// [`Mailbox::open`] goes on by itself. `None`: the servers do not say until when.
+    Waits { until: Option<LeaderTime> },
+}
+
+/// A program that waits has done its part.
+fn has_come(came: Result<ThisDevice, Fault>) -> Result<Came, Fault> {
+    match came {
+        Ok(device) => {
+            let device = Open(device);
+            Ok(Came::In(Joined {
+                account: device.0.account().to_string(),
+                device: device.0.id().to_string(),
+            }))
+        }
+        Err(Fault::Waits { until }) => Ok(Came::Waits { until }),
+        Err(why) => Err(why),
+    }
+}
+
 /// A program on its way into an account: its code is on the screen, and the line of the other computer is not here yet.
 ///
 /// ```no_run
-/// # use azcloud_kit::devices::AccountFolder;
-/// # use azmail_core::space_account::{Coming, NotIn, Program};
+/// # use std::sync::Arc;
+/// # use azcloud_kit::StateDir;
+/// # use azmail_core::space_account::{Came, Coming, NotIn, Program};
+/// # use azul_storage::keyring::KeyringStore;
 /// # fn ask_person(_: &azcloud_kit::devices::Shown) -> String { String::new() }
-/// fn comes(folder: AccountFolder) -> Result<(), NotIn> {
+/// fn comes(state: &StateDir, keys: &Arc<dyn KeyringStore>) -> Result<(), NotIn> {
 ///     let program = Program { name: "AzMail", keys: "mail", version: "1.0.0" };
-///     let coming = Coming::begin(folder, program)?;
+///     let coming = Coming::begin(state, keys, program)?;
 ///     let line = ask_person(coming.shown());
-///     println!("in the account {}", coming.hears(&line)?.account);
+///     match coming.hears(&line)? {
+///         Came::In(joined) => println!("in the account {}", joined.account),
+///         Came::Waits { .. } => println!("let in, and it counts tomorrow"),
+///     }
 ///     Ok(())
 /// }
 /// ```
@@ -239,12 +286,18 @@ impl Coming {
     ///
     /// # Errors
     ///
-    /// [`Fault::HasAccount`]: the folder has an account already. Or the folder cannot be read.
-    pub fn begin(folder: AccountFolder, program: Program) -> Result<Coming, Fault> {
-        let folder = folder.of_program(program.keys);
+    /// [`Fault::HasAccount`]: the folder has an account already. [`Fault::PlainSecrets`]: this computer has no place for the keys. Or the
+    /// folder cannot be read.
+    pub fn begin(state: &StateDir, keys: &Arc<dyn KeyringStore>, program: Program) -> Result<Coming, Fault> {
+        let folder = program.folder(state, keys);
         match here(&folder)? {
             Here::Nobody => {}
-            Here::Opening(_) | Here::Coming(_) | Here::Back(_) | Here::In(_) => return Err(Fault::HasAccount),
+            Here::Opening(_) | Here::Coming(_) | Here::LetIn(_) | Here::Back(_) | Here::In(_) => return Err(Fault::HasAccount),
+        }
+        // Before the other computer lets the program in: with keys that cannot be kept, a device would be in the account that nobody can use.
+        let protection = keys.protection();
+        if !protection.keeps_key_material() {
+            return Err(Fault::PlainSecrets(protection.refusal()));
         }
         let joining = Joining::begin()?;
         let shown = joining.shown()?;
@@ -268,33 +321,80 @@ impl Coming {
     /// # Errors
     ///
     /// [`NotIn`]. The folder has no account then.
-    pub fn hears(&self, line: &str) -> Result<Joined, NotIn> {
+    pub fn hears(&self, line: &str) -> Result<Came, NotIn> {
         let address = account_in(line)?;
         let program = self.program;
         let client = connect(&self.folder, &address.storage, &move |folder, way| program.starts(folder, way))?;
-        let device = self.joining.hears(&self.folder, &address, Arc::clone(&client), program.version()).map_err(|why| {
+        let came = self.joining.hears(&self.folder, &address, Arc::clone(&client), program.version()).inspect_err(|_| {
             // drop: without a runtime there is no client that could be running
             drop(block_on(client.stop()));
-            why
-        })?;
-        let device = Open(device);
-        Ok(Joined {
-            account: device.0.account().to_string(),
-            device: device.0.id().to_string(),
-        })
+        });
+        Ok(has_come(came)?)
     }
 }
 
 /// Brings this program into an account. `let_in` shows the code and the six words, and gives the line of the other computer. It may wait for the
-/// person.
+/// person. A program that was let in and had to wait is not asked again: the same call goes on with it. One that was taken out of its account
+/// comes in anew.
 ///
 /// # Errors
 ///
 /// See [`Coming`].
-pub fn join(folder: AccountFolder, program: Program, let_in: impl FnOnce(&Shown) -> Result<String, String>) -> Result<Joined, NotIn> {
-    let coming = Coming::begin(folder, program)?;
+pub fn join(
+    state: &StateDir,
+    keys: &Arc<dyn KeyringStore>,
+    program: Program,
+    let_in: impl FnOnce(&Shown) -> Result<String, String>,
+) -> Result<Came, NotIn> {
+    let folder = program.folder(state, keys);
+    let opens = || ThisDevice::open(&folder, &move |folder, way| program.starts(folder, way));
+    match here(&folder)? {
+        Here::LetIn(_) => return Ok(has_come(opens())?),
+        Here::In(_) => match opens() {
+            Err(Fault::SignedOut(_)) => match leave(state, keys, program)? {
+                Left::Nothing => {}
+                Left::StillSends { .. } => return Err(Fault::HasAccount.into()),
+            },
+            Err(why) => return Err(why.into()),
+            Ok(device) => {
+                device.stop();
+                return Err(Fault::HasAccount.into());
+            }
+        },
+        // `Coming::begin` says what is wrong with the last three.
+        Here::Nobody | Here::Opening(_) | Here::Coming(_) | Here::Back(_) => {}
+    }
+    let coming = Coming::begin(state, keys, program)?;
     let line = let_in(coming.shown()).map_err(NotIn::NoLine)?;
     coming.hears(&line)
+}
+
+/// What is left on this computer of an account.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Left {
+    /// The program has no key of it any more, and its folder is free for the next account.
+    Nothing,
+    /// The servers still take the program, and so many of its files have not reached them. Everything is as before.
+    StillSends { uploads: usize },
+}
+
+/// Takes the program out of its account, and deletes its keys. For one that hears [`Fault::SignedOut`]: the keys go only when the signed log of the
+/// account shows that the program is out. The word of a server is not enough, for one that was broken into could say it about anybody.
+///
+/// The [`Mailbox`] of the program has to be dropped before.
+///
+/// # Errors
+///
+/// No server shows the signed entry, or none answers. Then the keys are still here, and the same can be done again.
+pub fn leave(state: &StateDir, keys: &Arc<dyn KeyringStore>, program: Program) -> Result<Left, Fault> {
+    let starts = move |folder: PathBuf, way: Way| program.starts(folder, way);
+    match sign_out(&program.folder(state, keys), &starts, StillOnTheWay::Wait) {
+        Ok(SignedOut::Done(_) | SignedOut::StillWaited) => Ok(Left::Nothing),
+        // Somebody said no while it waited. That was signed, and the folder is free since then.
+        Err(Fault::NoAccount) => Ok(Left::Nothing),
+        Ok(SignedOut::StillSends { uploads }) => Ok(Left::StillSends { uploads }),
+        Err(why) => Err(why),
+    }
 }
 
 fn account_in(line: &str) -> Result<AccountAddress, NotIn> {

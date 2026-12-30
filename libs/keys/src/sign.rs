@@ -89,11 +89,10 @@ impl Domain {
     }
 }
 
-/// The domain of an envelope's `sig` (planning/architecture.md section 5.5: `signer`, `sig`).
-/// Proposed by the units because section 2.5's list gives the envelope no domain (S5's
-/// `signed.rs` holds it as `Proposed`; DRIFT X-DELTA-W1S15A-2).
+/// The domain of the first envelopes. No program signs or reads one any more, and the text stays taken: an envelope of
+/// today has [`STRONG_ENVELOPE_DOMAIN`](crate::strong::STRONG_ENVELOPE_DOMAIN).
 ///
-/// Caller: S15b (`wrap_x25519`, `wrap_hybrid`, `verify_signature`).
+/// Caller: tests that need a domain which is not theirs.
 pub const ENVELOPE_V2: Domain = Domain::new("azlin-envelope-v2");
 
 /// The domain of a pointer's `sig` (planning/architecture.md section 5.7: `author_device`,
@@ -132,7 +131,7 @@ pub fn signing_input(domain: &Domain, msg: &[u8]) -> Vec<u8> {
 /// An Ed25519 signing key: the seed, held so that it is wiped on drop and never printed. No
 /// `Clone`: a second holder is made from the seed with [`SignKeypair::from_seed`].
 ///
-/// Caller: S15c1 (`KeyBundle::signer`), S15b (the wrapping device signs), S14d, S16, S17.
+/// Caller: `KeyBundle::signer`, `StrongKeys`, S14d, S16, S17.
 pub struct SignKeypair {
     key: Ed25519Pair,
 }
@@ -176,7 +175,7 @@ impl fmt::Debug for SignKeypair {
 /// hashed as bytes so it can be a map key. azlin-regbase names it `PublicKey32`. The bytes are
 /// not checked to be a curve point until they are used to verify: a bad key fails there.
 ///
-/// Caller: S15b (`signer` lookups), S9 (`reg_member`, `reg_device`), S16/S17, azlin-regbase
+/// Caller: S9 (`reg_member`, `reg_device`), S16/S17, azlin-regbase
 /// (`PublicKey32`).
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct VerifyKey([u8; 32]);
@@ -212,7 +211,7 @@ impl fmt::Debug for VerifyKey {
 /// An Ed25519 signature: 64 bytes of public data (`R || S`), compared, ordered and hashed as
 /// bytes. azlin-regbase names it `Signature64`.
 ///
-/// Caller: S15b (`sig` of an envelope), S14d (`sig` of a pointer), S16/S17, azlin-regbase
+/// Caller: S14d (`sig` of a pointer), S16/S17, azlin-regbase
 /// (`Signature64`).
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Signature([u8; 64]);
@@ -252,8 +251,7 @@ impl fmt::Debug for Signature {
 /// Signs `msg` under `domain`: Ed25519 over [`signing_input`]. Deterministic: the same key,
 /// domain and message always give the same signature.
 ///
-/// Caller: S15b (`wrap_x25519`, `wrap_hybrid`), S14d (pointer signing), S16 (log records, chain
-/// entries).
+/// Caller: S14d (pointer signing), S16 (log records, chain entries).
 pub fn sign(domain: &Domain, msg: &[u8], key: &SignKeypair) -> Signature {
     sign_preimage(&signing_input(domain, msg), key)
 }
@@ -261,7 +259,7 @@ pub fn sign(domain: &Domain, msg: &[u8], key: &SignKeypair) -> Signature {
 /// Verifies a signature made by [`sign`] under the same domain: `verify_strict` over
 /// [`signing_input`]. Every refusal is [`SignError::Bad`]; nothing here panics on any input.
 ///
-/// Caller: S15b (`verify_signature`), S14d (pointer validation), S16/S17 (entries).
+/// Caller: S14d (pointer validation), S16/S17 (entries).
 pub fn verify(
     domain: &Domain,
     msg: &[u8],
@@ -300,7 +298,7 @@ pub fn verify_preimage(preimage: &[u8], key: &VerifyKey, sig: &Signature) -> Res
 /// The point of time or of a chain at which a device's key is asked for: now, a point of time, or
 /// a position of the team log or a space chain ("valid at the log position of the write").
 ///
-/// Caller: every `DeviceDirectory` caller (S15b `open`, S15c2 `validate_row`, S17 the team log).
+/// Caller: every `DeviceDirectory` caller (S17 the team log).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum VerifyAt {
     /// At the directory's current state.
@@ -317,7 +315,7 @@ pub enum VerifyAt {
 /// different refusals, and none of them is ever turned into a default key.
 ///
 /// Seam: S9's registry (`RegistryDirectory` over `reg_device`) and S17's team log answer it;
-/// `verify_with`, S15b's `open` and S15c2's `validate_row` call it.
+/// `verify_with` calls it.
 pub trait DeviceDirectory {
     /// The signing key of `device` at `at`.
     fn verify_key(&self, device: &DeviceId, at: VerifyAt) -> Result<VerifyKey, DirectoryError>;
@@ -361,8 +359,7 @@ pub enum StrongKey {
 /// `Revoked`, `DirectoryUnavailable`) and the verification is not tried; a key that does not
 /// verify is [`SignError::Bad`]. There is no default key.
 ///
-/// Caller: S15b (`verify_signature`, `open`), S15c2 (`authorize_epoch`, `validate_row`), S14d
-/// (the author's signature of a pointer).
+/// Caller: S14d (the author's signature of a pointer).
 pub fn verify_with(
     dir: &dyn DeviceDirectory,
     device: &DeviceId,
@@ -439,7 +436,7 @@ impl DirectoryEntry {
 ///
 /// Under the feature `test-support`.
 ///
-/// Seam: tests of S15b, S15c2, S14d, S16 and S17.
+/// Seam: tests of S14d, S16 and S17.
 #[cfg(any(test, feature = "test-support"))]
 #[derive(Clone, Debug, Default)]
 pub struct MapDirectory {
