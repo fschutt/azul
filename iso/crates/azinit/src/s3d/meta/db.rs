@@ -3092,7 +3092,7 @@ fn load_version(
     }))
 }
 
-fn insert_chunks(tx: &Transaction<'_>, chunks: &[ChunkRef]) -> Result<Vec<[u8; 16]>> {
+fn insert_chunks(tx: &Connection, chunks: &[ChunkRef]) -> Result<Vec<[u8; 16]>> {
     let mut ids = Vec::with_capacity(chunks.len());
     for c in chunks {
         let n = tx.execute(
@@ -3176,8 +3176,8 @@ fn add_garbage(tx: &Transaction<'_>, slot: u32, l: &Locator) -> Result<()> {
     Ok(())
 }
 
-fn insert_object(
-    tx: &Transaction<'_>,
+pub(super) fn insert_object(
+    tx: &Connection,
     version: u64,
     bucket: &str,
     key: &str,
@@ -3207,7 +3207,7 @@ fn insert_object(
     Ok(())
 }
 
-fn tombstone(tx: &Transaction<'_>, bucket: &str, key: &str, version: u64, at: i64) -> Result<()> {
+fn tombstone(tx: &Connection, bucket: &str, key: &str, version: u64, at: i64) -> Result<()> {
     // a live version is retained from now on: its bytes join the bucket's counter (one that was
     // retained already is not counted twice)
     let live: Option<i64> = tx
@@ -3228,7 +3228,7 @@ fn tombstone(tx: &Transaction<'_>, bucket: &str, key: &str, version: u64, at: i6
 }
 
 /// The bucket's retained bytes change by `bytes` (the counter of [`MetaDb::retained`]).
-fn adjust_retained(tx: &Transaction<'_>, bucket: &str, bytes: i64) -> Result<()> {
+fn adjust_retained(tx: &Connection, bucket: &str, bytes: i64) -> Result<()> {
     tx.execute(
         "insert into bucket_retained(bucket, bytes) values(?1,?2) on conflict(bucket) do update set bytes = max(0, bytes + ?2)",
         params![bucket, bytes],
@@ -3236,7 +3236,7 @@ fn adjust_retained(tx: &Transaction<'_>, bucket: &str, bytes: i64) -> Result<()>
     Ok(())
 }
 
-fn adjust_usage(tx: &Transaction<'_>, bucket: &str, bytes: i64, objects: i64) -> Result<()> {
+fn adjust_usage(tx: &Connection, bucket: &str, bytes: i64, objects: i64) -> Result<()> {
     tx.execute(
         "insert into bucket_usage(bucket, bytes, objects) values(?1,?2,?3) on conflict(bucket) do update set bytes = max(0, bytes + ?2), objects = max(0, objects + ?3)",
         params![bucket, bytes, objects],
@@ -3303,7 +3303,7 @@ fn relocate(
 }
 
 fn delete_current(
-    tx: &Transaction<'_>,
+    tx: &Connection,
     bucket: &str,
     key: &str,
     cur: &ObjectMeta,
@@ -3317,7 +3317,7 @@ fn delete_current(
 }
 
 fn writer_of(
-    tx: &Transaction<'_>,
+    tx: &Connection,
     bucket: &str,
     key: &str,
     version: u64,
@@ -3334,7 +3334,7 @@ fn writer_of(
 
 /// Charges version `version` of `key` to `share` (none: the owner, as the column says already).
 fn set_writer(
-    tx: &Transaction<'_>,
+    tx: &Connection,
     bucket: &str,
     key: &str,
     version: u64,
@@ -3351,7 +3351,7 @@ fn set_writer(
 
 /// What `share` stores in `bucket` changes by `bytes` and `objects`; nothing for the owner.
 fn adjust_share(
-    tx: &Transaction<'_>,
+    tx: &Connection,
     bucket: &str,
     share: Option<&str>,
     bytes: i64,
@@ -3646,6 +3646,9 @@ fn purge_rows(
     }
     Ok((n, bytes))
 }
+
+#[path = "db_moves.rs"]
+pub mod moves;
 
 #[cfg(test)]
 #[path = "db_placed_tests.rs"]
