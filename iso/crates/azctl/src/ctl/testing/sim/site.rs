@@ -14,7 +14,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use azinit::s3d::control::Looked;
-use azinit::s3d::feed::rows::{Page, Round, Since, Wanted as Scope};
+use azinit::s3d::feed::rows::{Page, Round, Since, Wanted as NewsOf};
 use azinit::s3d::feed::source::{Coming, Source};
 use azinit::s3d::feed::{Feed, Room};
 use azinit::s3d::map::Signed;
@@ -150,7 +150,7 @@ impl Source for NoNews {
         no_news()
     }
 
-    fn pages(&self, _wanted: Vec<Scope>) -> Coming<Vec<Page>> {
+    fn pages(&self, _wanted: Vec<NewsOf>) -> Coming<Vec<Page>> {
         no_news()
     }
 
