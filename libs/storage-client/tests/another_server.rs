@@ -13,9 +13,7 @@ use azlin_wire::{
     body::Body,
     ids::{LogName, RecordNumber},
     values::{List, Rows},
-    verbs::{
-        LogGetAnswer, LogPage, Reading, Records, RecordsOf, Rest, TeamLogGetAnswer, TeamRow,
-    },
+    verbs::{LogGetAnswer, LogPage, Reading, Records, RecordsOf, Rest, TeamLogGetAnswer, TeamRow},
 };
 use azul_testroom::Room;
 use common::{
