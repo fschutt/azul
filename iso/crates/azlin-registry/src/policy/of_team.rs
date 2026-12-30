@@ -6,14 +6,15 @@
 //! | the rule | where it goes |
 //! |---|---|
 //! | the fields that the registry reads itself | [`PolicyCore`], field by field |
+//! | the oldest program that may work with the account | the column `min_client` of the account, see [`min_client`] |
 //! | links, file requests, updates, padding | [`PolicyRest`], in the bytes that `azlin_teamlog::policy_patch_bytes` has for them |
 //!
 //! Every field of [`Policy`] is taken out by name here. So a new rule does not compile until somebody has said where it goes.
 
 use azlin_policy::{
-    LinkPolicy, LinkPolicyPatch, Policy, PolicyPatch, RequestPolicy, RequestPolicyPatch,
+    LinkPolicy, LinkPolicyPatch, Policy, PolicyPatch, RequestPolicy, RequestPolicyPatch, ANY_CLIENT,
 };
-use azlin_regbase::AccountKind;
+use azlin_regbase::{AccountKind, ClientVersion};
 use azlin_teamlog::policy_patch_bytes;
 
 use super::{AccountPolicy, AuditLevel, DeviceApproval, ExternalSharing, PolicyCore, PolicyRest};
@@ -40,8 +41,6 @@ impl From<&Policy> for AccountPolicy {
             managed_default,
             sso_required,
             sso_max_age,
-            enroll_hold,
-            passkey_recovery,
             escrow_open_wait,
             audit_level,
             admin_quorum,
@@ -51,6 +50,8 @@ impl From<&Policy> for AccountPolicy {
             external_sharing,
             updates,
             padding,
+            // it has a column of its own in the row of the account, see `min_client`
+            min_client: _,
         } = policy;
         AccountPolicy {
             core: PolicyCore {
@@ -63,8 +64,6 @@ impl From<&Policy> for AccountPolicy {
                 managed_default: managed_default.is_managed(),
                 sso_required: *sso_required,
                 sso_max_age: *sso_max_age,
-                enroll_hold: *enroll_hold,
-                passkey_recovery: *passkey_recovery,
                 escrow_open_wait: *escrow_open_wait,
                 audit_level: match audit_level {
                     azlin_policy::AuditLevel::None => AuditLevel::None,
@@ -92,6 +91,16 @@ impl From<&Policy> for AccountPolicy {
     }
 }
 
+/// The oldest program that may work with the account, as its row has it. Nothing stands there when nobody has set one.
+///
+/// Example: an admin has set 2.1.0. A laptop with 2.0.4 gets no new credential any more, and says that it needs an update.
+///
+/// Caller: the order of the team log that changes the rules.
+#[must_use]
+pub fn min_client(policy: &Policy) -> Option<ClientVersion> {
+    Some(policy.min_client).filter(|version| *version > ANY_CLIENT)
+}
+
 impl From<&PolicyPatch> for PolicyRest {
     /// The rules that a patch sets. Example: the row of a group that forbids public links.
     fn from(patch: &PolicyPatch) -> PolicyRest {
@@ -102,6 +111,7 @@ impl From<&PolicyPatch> for PolicyRest {
 /// A patch that sets every rule for links.
 fn every_link_rule(rules: &LinkPolicy) -> LinkPolicyPatch {
     let LinkPolicy {
+        makers,
         audiences,
         max_expiry,
         password_for_anyone,
@@ -115,6 +125,7 @@ fn every_link_rule(rules: &LinkPolicy) -> LinkPolicyPatch {
         slugs,
     } = rules;
     LinkPolicyPatch {
+        makers: Some(*makers),
         audiences: Some(*audiences),
         max_expiry: Some(*max_expiry),
         password_for_anyone: Some(*password_for_anyone),

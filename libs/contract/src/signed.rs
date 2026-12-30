@@ -115,10 +115,6 @@ pub const SIGNED_DOMAINS: &[SignedDomain] = &[
         "a device shows its key to renew its credential (2.4)",
     ),
     proposed(
-        "azlin-enroll-finish-v2",
-        "a new device shows its keys to get its first credential (5.3)",
-    ),
-    proposed(
         "azlin-app-refresh-v2",
         "an app shows its key to renew its credential (5.3)",
     ),

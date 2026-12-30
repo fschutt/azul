@@ -9,7 +9,7 @@
 //! of S34b can carry it as a blob; a byte that was changed anywhere is refused (a malformed dump,
 //! or a digest that does not match).
 //!
-//! What a dump holds: the account row, its members, devices and families in key order, the
+//! What a dump holds: the account row, its members and devices in key order, the
 //! revocations tied to them (see `digest`), its log lines and, when it has any, its user groups with
 //! their memberships and policy patches. The account's OPAQUE setup moves with
 //! its row (planning/architecture.md section 5.3 `opaque_setup`: "it moves with the account"), byte
@@ -22,7 +22,7 @@ use crate::canon::{Canon, Reader, Writer};
 use crate::digest::{collect_account, digest_of_rows, AccountRows};
 use crate::error::{CanonError, DumpError};
 use crate::rows::{
-    AccountRow, DeviceRow, FamilyRow, GroupMemberRow, GroupPolicyRow, GroupRow, LogLine, MemberRow,
+    AccountRow, DeviceRow, GroupMemberRow, GroupPolicyRow, GroupRow, LogLine, MemberRow,
     RevocationRow, RevocationSubject,
 };
 use crate::store::{Change, RegistryRead, RegistryStore};
@@ -52,9 +52,7 @@ pub struct AccountDump {
     pub members: Vec<MemberRow>,
     /// Its devices, in device-id order.
     pub devices: Vec<DeviceRow>,
-    /// Its token families, in family-id order.
-    pub families: Vec<FamilyRow>,
-    /// The revocations tied to its families, devices and members, in subject order.
+    /// The revocations tied to its devices and members, in subject order.
     pub revocations: Vec<RevocationRow>,
     /// Its log lines, oldest first.
     pub log: Vec<LogLine>,
@@ -75,7 +73,6 @@ impl AccountDump {
             account: Some(self.account.clone()),
             members: self.members.clone(),
             devices: self.devices.clone(),
-            families: self.families.clone(),
             revocations: self.revocations.clone(),
             log: self.log.clone(),
             groups: self.groups.clone(),
@@ -94,7 +91,7 @@ impl AccountDump {
         digest_of_rows(&self.account.account, &self.rows())
     }
 
-    /// The canonical byte form: the magic, the account row, the five sections, the three sections of
+    /// The canonical byte form: the magic, the account row, the four sections, the three sections of
     /// the user groups when there is a row in one of them (and then the magic of the groups), and the
     /// digest.
     pub fn to_bytes(&self) -> Vec<u8> {
@@ -109,7 +106,6 @@ impl AccountDump {
         self.account.put(&mut w);
         self.members.put(&mut w);
         self.devices.put(&mut w);
-        self.families.put(&mut w);
         self.revocations.put(&mut w);
         self.log.put(&mut w);
         if with_groups {
@@ -136,7 +132,6 @@ impl AccountDump {
         let account = AccountRow::get(&mut r)?;
         let members = Vec::<MemberRow>::get(&mut r)?;
         let devices = Vec::<DeviceRow>::get(&mut r)?;
-        let families = Vec::<FamilyRow>::get(&mut r)?;
         let revocations = Vec::<RevocationRow>::get(&mut r)?;
         let log = Vec::<LogLine>::get(&mut r)?;
         let (groups, group_members, group_policies) = if with_groups {
@@ -152,7 +147,6 @@ impl AccountDump {
             account,
             members,
             devices,
-            families,
             revocations,
             log,
             groups,
@@ -183,7 +177,6 @@ pub fn dump_account(r: &impl RegistryRead, id: &AccountId) -> Result<AccountDump
         account,
         members,
         devices,
-        families,
         revocations,
         log,
         groups,
@@ -194,7 +187,6 @@ pub fn dump_account(r: &impl RegistryRead, id: &AccountId) -> Result<AccountDump
         account: account.ok_or(DumpError::NotFound)?,
         members,
         devices,
-        families,
         revocations,
         log,
         groups,
@@ -205,10 +197,9 @@ pub fn dump_account(r: &impl RegistryRead, id: &AccountId) -> Result<AccountDump
 }
 
 /// Whether a revocation row belongs to the dump's account: its subject is one of the dump's
-/// families or devices, or a member of the account.
+/// devices, or a member of the account.
 fn revocation_belongs(dump: &AccountDump, row: &RevocationRow) -> bool {
     match row.subject {
-        RevocationSubject::Family(id) => dump.families.iter().any(|f| f.family == id),
         RevocationSubject::Device(id) => dump.devices.iter().any(|d| d.device == id),
         RevocationSubject::Member(account, _) => account == dump.account.account,
         RevocationSubject::CredentialNonce(_) | RevocationSubject::KeyEpoch(..) => false,
@@ -217,7 +208,7 @@ fn revocation_belongs(dump: &AccountDump, row: &RevocationRow) -> bool {
 
 /// Writes a dump into a store, all rows in ONE commit. Refused: a dump whose digest is not the
 /// digest of its rows (`DigestMismatch`), a row that belongs to another account (`ForeignRow`), and
-/// an account, member, device or family that already exists in the store (`Exists`): nothing is
+/// an account, a member or a device that already exists in the store (`Exists`): nothing is
 /// overwritten and nothing is written.
 ///
 /// Implements planning/architecture.md section 2.4 (the receiving group recomputes the digest and
@@ -231,7 +222,6 @@ pub fn load_dump(w: &mut impl RegistryStore, dump: &AccountDump) -> Result<(), D
     let id = dump.account.account;
     let foreign = dump.members.iter().any(|row| row.account != id)
         || dump.devices.iter().any(|row| row.account != id)
-        || dump.families.iter().any(|row| row.account != id)
         || dump.log.iter().any(|row| row.account != id)
         || dump.groups.iter().any(|row| row.account != id)
         || dump.group_members.iter().any(|row| row.account != id)
@@ -256,11 +246,6 @@ pub fn load_dump(w: &mut impl RegistryStore, dump: &AccountDump) -> Result<(), D
             return Err(DumpError::Exists);
         }
     }
-    for row in &dump.families {
-        if w.family(&row.family)?.is_some() {
-            return Err(DumpError::Exists);
-        }
-    }
     for row in &dump.groups {
         if w.group(&id, &row.group)?.is_some() {
             return Err(DumpError::Exists);
@@ -280,7 +265,6 @@ pub fn load_dump(w: &mut impl RegistryStore, dump: &AccountDump) -> Result<(), D
     let mut changes = vec![Change::PutAccount(dump.account.clone())];
     changes.extend(dump.members.iter().cloned().map(Change::PutMember));
     changes.extend(dump.devices.iter().cloned().map(Change::PutDevice));
-    changes.extend(dump.families.iter().cloned().map(Change::PutFamily));
     changes.extend(dump.revocations.iter().cloned().map(Change::PutRevocation));
     changes.extend(dump.log.iter().cloned().map(Change::AppendLog));
     changes.extend(dump.groups.iter().cloned().map(Change::PutGroup));

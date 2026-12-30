@@ -16,16 +16,10 @@
 pub use azlin_keys::sign::{signing_input, Domain};
 
 /// The domain of a device's key proof for a refresh (planning/architecture.md section 2.4
-/// "refresh: device key or token"). Version 2 signs the connection and not a challenge.
+/// "refresh"), of a new device's first one too. Version 2 signs the connection and not a challenge.
 ///
 /// Caller: `ProofPurpose::Refresh`.
 pub const REFRESH_V2: Domain = Domain::new("azlin-refresh-v2");
-
-/// The domain of a NEW device's key proof when it asks for its first credential
-/// (`device_enroll_finish`). Version 2 signs the connection and not a challenge.
-///
-/// Caller: `ProofPurpose::EnrollFinish`.
-pub const ENROLL_FINISH_V2: Domain = Domain::new("azlin-enroll-finish-v2");
 
 /// The domain of an app principal's key proof for a refresh (app principals never rotate a token:
 /// planning/architecture.md section 5.3). Version 2 signs the connection and not a challenge.
@@ -67,7 +61,6 @@ pub const DROP_V1: Domain = Domain::new("azlin-drop-v1");
 /// Caller: the tests, INT-WIRE (the comparison with azlin-contract's `SIGNED_DOMAINS`).
 pub const PROOF_DOMAINS: &[Domain] = &[
     REFRESH_V2,
-    ENROLL_FINISH_V2,
     APP_REFRESH_V2,
     RECOVERY_V1,
     HELLO_V1,

@@ -7,8 +7,7 @@
 //! no randomness, no node-local configuration: everything arrives in the command, drawn by the
 //! proposer), and returns the changes, the events and the effects of its entry together with the
 //! reply. The caller commits the changes; an apply that refuses a request still returns `Ok`
-//! (a refusal with effects, like the revocation of a reused token's family, is an `Ok(Applied)`
-//! whose reply is the refusal); an `Err` is an infrastructure failure or a broken invariant.
+//! (the refusal is the reply); an `Err` is an infrastructure failure or a broken invariant.
 //!
 //! The status code of a refusal is azlin-contract's: [`Code`] is `azlin_contract::native::Status`
 //! and [`Class`] is `StatusClass` (COMMON-W1R R3e): the registry defines neither.

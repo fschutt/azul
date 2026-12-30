@@ -7,6 +7,7 @@
 use azlin_content::pack::NotSealed as WhyNot;
 use azlin_content::PackName;
 use azlin_known::Read;
+use azlin_proto::control::ReadOnlyWhy;
 use azlin_regbase::ClientVersion;
 use azlin_registry::check::AccountSays;
 use azlin_registry::dispatch::Stopped;

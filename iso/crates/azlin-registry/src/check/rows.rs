@@ -10,11 +10,11 @@
 //! | `Foreign` | the device exists, in another account | gives up, and cannot tell it from `Missing` |
 //! | `Unreadable` | the disk did not answer | asks again later |
 
-use azlin_regbase::{AccountId, DeviceId, FamilyId, MemberId, PolicyEpoch};
+use azlin_regbase::{AccountId, DeviceId, MemberId, PolicyEpoch};
 
 use crate::apply::{Code, Refusal};
 use crate::error::StoreError;
-use crate::rows::{AccountRow, DeviceRow, FamilyRow, MemberRow};
+use crate::rows::{AccountRow, DeviceRow, MemberRow};
 use crate::store::RegistryRead;
 
 /// Which row was asked for.
@@ -26,8 +26,6 @@ pub enum Which {
     Member,
     /// The device.
     Device,
-    /// The token family.
-    Family,
 }
 
 /// Why there is no row to go by. It is always a refusal.
@@ -59,7 +57,6 @@ impl Refusal for NoRow {
                 Which::Account => "no_such_account",
                 Which::Member => "no_such_member",
                 Which::Device => "no_such_device",
-                Which::Family => "no_such_family",
             },
             NoRow::Old(_) => "registry_behind",
             NoRow::Unreadable(..) => "registry_unreadable",
@@ -131,18 +128,5 @@ pub fn device(
     let row = there(Which::Device, view.device(id))?;
     ours(Which::Device, row, |row| {
         row.device == *id && row.account == *account && row.member == *member
-    })
-}
-
-/// The token family `id`, when it is one of `device` in `account`.
-pub fn family(
-    view: &impl RegistryRead,
-    account: &AccountId,
-    device: &DeviceId,
-    id: &FamilyId,
-) -> Result<FamilyRow, NoRow> {
-    let row = there(Which::Family, view.family(id))?;
-    ours(Which::Family, row, |row| {
-        row.family == *id && row.account == *account && row.device == *device
     })
 }
