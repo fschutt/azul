@@ -1453,7 +1453,7 @@ Get new credentials and the node list at once.
 azdrive cloud refresh
 ```
 
-Gets new credentials and the list of nodes from the token server at once, ahead of the next command that finds them due.
+Gets new credentials and the list of nodes from the token server at once, ahead of the next command that finds them due. On storage servers the answer also says when the paid time of the account ends; after a payment this command takes that line away.
 
 Examples:
 

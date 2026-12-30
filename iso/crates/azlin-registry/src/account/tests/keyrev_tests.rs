@@ -1,7 +1,7 @@
 //! S9D-23: the operator's key revocation row (coordinator, 2026-11-14, answer to X-DELTA-W1S9D-5): the
 //! stored anchors are the revocation record, and a signed row sets `revoked_from` in them.
 
-use azlin_regbase::{AnchorSet, KeyWindow, LeaderTime, SignerPublic};
+use azlin_regbase::{AnchorSet, KeyWindow, LeaderTime, MetaGroupId, SignerPublic};
 
 use super::support::{
     account_id, at, ctx_at, day, facts, signed, with_map_keys, FakeDefaults, FnVerifier, World,
@@ -15,7 +15,7 @@ use crate::digest::registry_digest;
 use crate::store::{Change, RegistryRead, RegistryStore};
 use crate::testkit::{filler_signer, from_map};
 
-/// The payments (or operator) key of this number.
+/// The payments (or identity) key of this number.
 fn key(n: u8) -> SignerPublic {
     filler_signer(n)
 }
@@ -30,13 +30,12 @@ fn window(public: &SignerPublic, revoked_from: Option<LeaderTime>) -> KeyWindow 
     }
 }
 
-/// Anchors with these payments windows, an operator window and a map epoch.
+/// Anchors with these payments windows, an identity window and a map epoch.
 fn anchors_of(payments: Vec<KeyWindow>) -> AnchorSet {
     AnchorSet {
         payments,
-        operator: vec![window(&key(0x01), None)],
+        identity: vec![(MetaGroupId::FIRST, window(&key(0x01), None))],
         from: from_map(5),
-        ..AnchorSet::default()
     }
 }
 
@@ -107,7 +106,7 @@ fn s9d_23_a_revocation_only_moves_earlier() {
     );
 }
 
-/// Every stored window of the named key is revoked, a window of another key and the operator's list are
+/// Every stored window of the named key is revoked, a window of another key and the identity list are
 /// not.
 #[test]
 fn s9d_23_every_window_of_the_key_and_no_other() {
@@ -128,7 +127,6 @@ fn s9d_23_every_window_of_the_key_and_no_other() {
         Some(at(10, 0)),
         "earlier than its own"
     );
-    assert_eq!(after.operator, stored.operator);
     assert_eq!(after.identity, stored.identity);
     assert_eq!(after.from, stored.from);
 }
@@ -164,7 +162,7 @@ fn s9d_23_a_row_that_does_not_verify_or_names_no_key_changes_nothing() {
         unknown_bytes.reply,
         KeyRevocationOutcome::Refused(AccountRefusal::BadOperatorRow)
     );
-    // a key that no payments window names (an operator key is no payments key)
+    // a key that no payments window names (an identity key is no payments key)
     let nobody = world.revoke_applied("nobody", row(&key(0x01), at(10, 0)), at(11, 0));
     assert_eq!(
         nobody.reply,
@@ -285,9 +283,8 @@ fn s9d_23_carry_revocations_keeps_what_a_new_map_forgets() {
             window(&c, Some(at(5, 0))),
             window(&key(0x64), None),
         ],
-        operator: vec![window(&key(0x09), None)],
+        identity: vec![(MetaGroupId::FIRST, window(&key(0x09), None))],
         from: from_map(6),
-        ..AnchorSet::default()
     };
     let carried = carry_revocations(&stored, incoming.clone());
     assert_eq!(
@@ -302,7 +299,7 @@ fn s9d_23_carry_revocations_keeps_what_a_new_map_forgets() {
         "the map's is earlier"
     );
     assert_eq!(carried.payments[3].revoked_from, None, "a new key");
-    assert_eq!(carried.operator, incoming.operator);
+    assert_eq!(carried.identity, incoming.identity);
     assert_eq!(carried.from, from_map(6));
     // a stored revocation is carried onto every incoming window of its key
     let two_windows = AnchorSet {

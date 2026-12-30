@@ -71,11 +71,11 @@ closed_enum! {
         Writable = 0 => "writable",
         /// Reads and deletes, no writes (see the holds).
         ReadOnly = 1 => "read_only",
-        /// Nothing is served: the account is locked.
+        /// Nothing is served: the days of a ban are over.
         Locked = 2 => "locked",
         /// In the cool-off before its deletion: reads only.
         Deleting = 3 => "deleting",
-        /// Locked and moved to offline storage.
+        /// The operator has marked it: nothing is served, and its files may lie in offline storage.
         Archived = 4 => "archived",
     }
 }
@@ -236,11 +236,9 @@ closed_enum! {
     ///
     /// Caller: `LogLine::action`; S9b, S9c, S9d, S9f.
     LogAction, "log action", {
-        /// The account went read-only.
+        /// Nobody has paid for the account, and it went read-only.
         ReadOnly = 0 => "read_only",
-        /// The account was locked.
-        Locked = 1 => "locked",
-        /// The account was unlocked.
+        /// Somebody has paid, and it is writable again.
         Unlocked = 2 => "unlocked",
         /// The operator banned the account.
         Ban = 3 => "ban",

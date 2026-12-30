@@ -177,7 +177,7 @@ async fn a_database_without_the_table_is_told() {
     assert_eq!(leader.entries(), before + 1);
 }
 
-/// Only a locked account can be archived. The operator hears that his order did nothing, and the next one about the account is carried out.
+/// An account that somebody pays for cannot be archived. The operator hears that his order did nothing, and the next one about the account is carried out.
 #[tokio::test]
 async fn an_order_that_a_rule_refuses_is_told_with_the_reason() {
     let (leader, database) = (leader().await, Database::new());
@@ -186,7 +186,7 @@ async fn an_order_that_a_rule_refuses_is_told_with_the_reason() {
     let mut operator = Operator::default();
     let told = operator.look(&leader, &database).await;
     assert_eq!(told.len(), 1, "{told:?}");
-    assert!(told[0].text().contains("order 1") && told[0].text().contains("not_locked"));
+    assert!(told[0].text().contains("order 1") && told[0].text().contains("still_paid"));
     assert!(is_locked(&leader, ANNA).await);
     assert_eq!(operator.look(&leader, &database).await, QUIET);
 }

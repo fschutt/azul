@@ -7,8 +7,8 @@ diff --git a/iso/crates/azlin-registry/src/account/lifecycle.rs b/iso/crates/azl
 --- a/iso/crates/azlin-registry/src/account/lifecycle.rs
 +++ b/iso/crates/azlin-registry/src/account/lifecycle.rs
 @@ -222,7 +222,7 @@
-         }
-     }
+         return Lapse::Current;
+     };
      if let Some(read_only_from) = period.plus_days(WRITABLE_GRACE) {
 -        if now > read_only_from.start() {
 +        if now >= read_only_from.start() {

@@ -73,7 +73,6 @@ impl Server {
         let identity = signing_key(1);
         let anchors = AnchorSet {
             payments: Vec::new(),
-            operator: Vec::new(),
             identity: vec![(
                 group,
                 KeyWindow {

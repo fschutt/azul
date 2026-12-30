@@ -60,9 +60,9 @@ pub enum AccountRefusal {
     NoSuchKey,
     /// A deletion is cancelled on an account that is not being deleted: `conflict`, `not_deleting`.
     NotDeleting,
-    /// An archive mark on an account that is not locked: `conflict`, `not_locked` (DRIFT
+    /// An archive mark on an account that somebody pays for, or that is being deleted: `conflict`, `still_paid` (DRIFT
     /// X-DELTA-W1S9D-9: the brief says `Conflict` and names no word).
-    NotLocked,
+    StillPaid,
     /// A deletion is requested on an account that carries a ban: `conflict`, `account_banned`
     /// (DRIFT X-DELTA-W1S9D-8: a ban holds the account, section 5.17 keeps what a legal obligation
     /// keeps).
@@ -100,7 +100,7 @@ impl AccountRefusal {
         AccountRefusal::NoSuchAccount,
         AccountRefusal::NoSuchKey,
         AccountRefusal::NotDeleting,
-        AccountRefusal::NotLocked,
+        AccountRefusal::StillPaid,
         AccountRefusal::AccountBanned,
         AccountRefusal::KindGoesDown,
         AccountRefusal::InvitationUsed,
@@ -123,7 +123,7 @@ impl Refusal for AccountRefusal {
             | AccountRefusal::BanInThePast => Code::BadRequest,
             AccountRefusal::EntitlementConflict
             | AccountRefusal::NotDeleting
-            | AccountRefusal::NotLocked
+            | AccountRefusal::StillPaid
             | AccountRefusal::AccountBanned
             | AccountRefusal::KindGoesDown
             | AccountRefusal::InvitationUsed
@@ -149,7 +149,7 @@ impl Refusal for AccountRefusal {
             AccountRefusal::NoSuchAccount => "no_such_account",
             AccountRefusal::NoSuchKey => "no_such_key",
             AccountRefusal::NotDeleting => "not_deleting",
-            AccountRefusal::NotLocked => "not_locked",
+            AccountRefusal::StillPaid => "still_paid",
             AccountRefusal::AccountBanned => "account_banned",
             AccountRefusal::KindGoesDown => "kind_goes_down",
             AccountRefusal::InvitationUsed => "invitation_used",

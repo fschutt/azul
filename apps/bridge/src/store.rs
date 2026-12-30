@@ -904,11 +904,7 @@ mod tests {
     fn an_encrypted_drives_drops_are_filed_before_a_folder_is_listed() {
         use azmail_core::mail_drive;
         use azul_storage::{
-            crypto::{
-                device,
-                drops::{self, DropFolder},
-                keys::RecoveryKdf,
-            },
+            crypto::{device, keys::RecoveryKdf},
             keyring::{KeyringStore, MemoryKeyring},
             meta::MemoryBucket,
         };
@@ -917,15 +913,8 @@ mod tests {
         let bucket = Arc::new(MemoryBucket::new());
         let cheap = RecoveryKdf::with_cost(64, 1, 1).unwrap();
         device::setup_new_drive(bucket.as_ref(), keyring.as_ref(), DRIVE, cheap).unwrap();
-        let drive_key = device::load_drive_key(keyring.as_ref(), DRIVE).unwrap().unwrap();
-        // What an app asks before it turns incoming mail on: the key permit's `DropKey`.
-        let permit =
-            device::drop_key_permit(bucket.as_ref(), keyring.as_ref(), DRIVE, &drive_key).unwrap();
-        let public = drops::enable_drop(&permit, bucket.as_ref(), &drive_key, DRIVE).unwrap();
         let raw = mail("Lunch on Thursday");
-        let key = drops::new_drop_key().unwrap();
-        let sealed = drops::seal_drop(&public, DRIVE, &key, OCT_1, DropFolder::Inbox, &raw).unwrap();
-        bucket.put(&key, &sealed).unwrap();
+        azmail_core::testutil::leave_a_mail(bucket.as_ref(), keyring.as_ref(), DRIVE, OCT_1, &[], &raw);
 
         let auto = mail_drive::wrap_auto(
             bucket.clone(),
@@ -965,10 +954,7 @@ mod tests {
         use azmail_core::mail_drive;
         use azul_storage::{
             crypto::{
-                device,
-                drops::{self, DropFolder, DROP_KEY_FILE},
-                keys::RecoveryKdf,
-                DriveKey,
+                device, hybrid_drop::HYBRID_DROP_KEY_FILE, keys::RecoveryKdf, DriveKey,
             },
             keyring::{KeyringStore, MemoryKeyring},
             meta::MemoryBucket,
@@ -978,20 +964,11 @@ mod tests {
         let bucket = Arc::new(MemoryBucket::new());
         let cheap = RecoveryKdf::with_cost(64, 1, 1).unwrap();
         device::setup_new_drive(bucket.as_ref(), keyring.as_ref(), DRIVE, cheap).unwrap();
-        let k1 = device::load_drive_key(keyring.as_ref(), DRIVE)
-            .unwrap()
-            .unwrap();
-        let permit =
-            device::drop_key_permit(bucket.as_ref(), keyring.as_ref(), DRIVE, &k1).unwrap();
-        let public = drops::enable_drop(&permit, bucket.as_ref(), &k1, DRIVE).unwrap();
-        let key = drops::new_drop_key().unwrap();
         let raw = mail("Lunch on Thursday");
-        let sealed =
-            drops::seal_drop(&public, DRIVE, &key, OCT_1, DropFolder::Inbox, &raw).unwrap();
-        bucket.put(&key, &sealed).unwrap();
+        azmail_core::testutil::leave_a_mail(bucket.as_ref(), keyring.as_ref(), DRIVE, OCT_1, &[], &raw);
         // The drive key is the new one; the drop key file is the one before's.
         device::store_drive_key(keyring.as_ref(), DRIVE, &DriveKey::generate().unwrap()).unwrap();
-        let drop_key_file = bucket.get(DROP_KEY_FILE).unwrap();
+        let drop_key_file = bucket.get(HYBRID_DROP_KEY_FILE).unwrap();
 
         let auto = mail_drive::wrap_auto(
             bucket.clone(),
@@ -1008,7 +985,7 @@ mod tests {
             "the listing goes on"
         );
         assert_eq!(
-            bucket.get(DROP_KEY_FILE).unwrap(),
+            bucket.get(HYBRID_DROP_KEY_FILE).unwrap(),
             drop_key_file,
             "the file is as it was"
         );

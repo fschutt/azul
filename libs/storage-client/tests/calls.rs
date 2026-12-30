@@ -783,8 +783,20 @@ async fn a_file_in_a_request_is_stored_only_with_receipts() {
     let pieces = Pieces::Home { may_lose };
     let receipts = List::new(Vec::new()).unwrap();
     let nobody = DropReceipts { receipts }.write().unwrap();
-    let cases: [(Dropped, &[u8], Handed); 4] = [
+    let cases: [(Dropped, &[u8], Handed); 6] = [
         (Dropped::Now { pieces }, &nobody[..], Handed::TooFew),
+        // In a storage with one server this is a file that lies there. The server names nobody, because the sender has only the address.
+        (
+            Dropped::Already {
+                pieces: Pieces::Home {
+                    may_lose: MayLose::NoServer,
+                },
+            },
+            &nobody[..],
+            Handed::TooFew,
+        ),
+        // A device has filed it, and no server has anything to sign for.
+        (Dropped::TakenOut, b"", Handed::TakenOut),
         (Dropped::Already { pieces }, b"receipts", Handed::TooFew),
         (Dropped::IdTaken, b"", Handed::IdTaken),
         (Dropped::OtherSender, b"", Handed::OtherSender),

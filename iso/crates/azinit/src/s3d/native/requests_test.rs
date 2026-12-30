@@ -277,7 +277,8 @@ fn heard(got: &Got) -> (Dropped, usize) {
         | Dropped::TooManyFiles
         | Dropped::TooManyBytes
         | Dropped::OtherSender
-        | Dropped::NoFirst => {
+        | Dropped::NoFirst
+        | Dropped::TakenOut => {
             assert!(got.body.is_empty());
             0
         }
@@ -408,6 +409,13 @@ async fn a_file_that_came_before_is_not_written_again() {
     let got = office.stranger_sends(1, &file).await;
     let pieces = NOTHING_TO_LOSE;
     assert_eq!(heard(&got), (Dropped::Already { pieces }, 0));
+
+    // A sender with a grant for this request hears what happened. Without that he would wait for receipts that never come.
+    let role = GrantRole::Uploader { request: METERS };
+    office.lets_in(PHOTOS, role);
+    let ask = meter(1, &file);
+    let got = office.bed.ask(&office.program, ask, &file).await;
+    assert_eq!(heard(&got), (Dropped::TakenOut, 0));
 
     // another picture under the same number is no second try
     let got = office.stranger_sends(1, &sealed(5_000)).await;
