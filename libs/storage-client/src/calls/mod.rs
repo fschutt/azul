@@ -32,7 +32,7 @@ mod members;
 mod spaces;
 mod team;
 
-pub use devices::{Assertion, Finish, Renewal};
+pub use devices::{Assertion, Renewal};
 pub use drops::Handed;
 pub use keys::LeftNote;
 pub use logs::{LogPart, SpaceEnds};
