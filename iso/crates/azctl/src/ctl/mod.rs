@@ -3939,6 +3939,12 @@ pub enum TestCmd {
         /// How often in each round a second server is killed before the pieces are at home.
         #[arg(long, default_value_t = 10, value_parser = clap::value_parser!(u32).range(1..))]
         second_kills: u32,
+        /// How often in each round a server or the program is killed in the middle of the sync of a folder.
+        #[arg(long, default_value_t = 12, value_parser = clap::value_parser!(u32).range(1..))]
+        sync_kills: u32,
+        /// The program azdrive, built with the feature `test-hooks`. The two tests of signed-in devices need it.
+        #[arg(long)]
+        azdrive: Option<std::path::PathBuf>,
         /// The number from which the plan of the kills is made. Each round takes the next one.
         #[arg(long, default_value_t = 1)]
         seed: u64,
@@ -6215,6 +6221,8 @@ async fn run(
                 rounds,
                 kills,
                 second_kills,
+                sync_kills,
+                azdrive,
                 seed,
                 folder,
             } => {
@@ -6223,6 +6231,8 @@ async fn run(
                     rounds,
                     kills,
                     second_kills,
+                    sync_kills,
+                    azdrive,
                     seed,
                     folder,
                 };

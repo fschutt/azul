@@ -7,12 +7,14 @@
 //! The registry's `reg_member` columns that the log does not write (`quota_cap`) are the registry's
 //! own.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
-use azlin_seams::{ChainSeq, GroupId, Hash32, MemberId, MemberKind, Stamp};
+use azlin_regbase::{PasskeyId, Way};
+use azlin_seams::{ChainSeq, Epoch, GroupId, Hash48, MemberId, MemberKind, Stamp};
 
 use crate::devices::PublicKeys;
-use crate::ops::AppName;
+use crate::ops::{AppName, WayKeys};
+use crate::passkeys::PasskeyKey;
 use crate::roles::Role;
 
 /// The state of a member (planning/architecture.md section 5.3 `reg_member.state`: "pending, invited,
@@ -71,7 +73,7 @@ impl MemberState {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Invite {
     /// The hash of the invite secret (`invite::invite_hash`).
-    pub hash: Hash32,
+    pub hash: Hash48,
     /// The member whose device confirms the join; `None` for an invitation made by a delegate key.
     pub inviter: Option<MemberId>,
 }
@@ -90,6 +92,37 @@ pub struct AppSpec {
     pub scopes: BTreeSet<AppName>,
     /// The leader's stamp from which the principal signs nothing; `None`: it does not expire.
     pub expires_at: Option<Stamp>,
+}
+
+/// Since when a member has the role that he has now. An owner and an admin count in the order of who
+/// may stop whom only after a while, so a role that a thief gave away today helps nobody today.
+///
+/// Implements planning/architecture.md section 7.5.
+///
+/// Caller: `Member::in_role`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum InRole {
+    /// Since the first entry of the log: the owner who opened the account.
+    FromTheStart,
+    /// Since the entry with this leader's time.
+    Since(Stamp),
+}
+
+/// The ways back in that a member has set up: the code on the paper, two contacts, or both.
+///
+/// Implements planning/architecture.md section 7.5.
+///
+/// Caller: `Member::recovery`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WaySet {
+    /// The number of the set. The next one has the next number, and only the newest set counts.
+    pub number: Epoch,
+    /// The public keys of each way.
+    pub ways: BTreeMap<Way, WayKeys>,
+    /// The leader's time from which this set counted.
+    pub since: Stamp,
+    /// The `recovery_set` entry it came with.
+    pub log_seq: ChainSeq,
 }
 
 /// One member of the account, as the team log defines it: the columns of `reg_member` that the log
@@ -118,6 +151,14 @@ pub struct Member {
     pub state: MemberState,
     /// The member's keys; `None` until the member joins.
     pub keys: Option<PublicKeys>,
+    /// The number of `keys`: 1 for the first ones, one more with each `member_rekey`.
+    pub key_epoch: Epoch,
+    /// Since when he has his role.
+    pub in_role: InRole,
+    /// His passkeys, by their ids. Only these count as him at the keyboard.
+    pub passkeys: BTreeMap<PasskeyId, PasskeyKey>,
+    /// His ways back in; `None` until the first `recovery_set`.
+    pub recovery: Option<WaySet>,
     /// The open invitation; `None` once the member joined (or for the first owner).
     pub invite: Option<Invite>,
     /// The app columns, for a member of kind `App`.

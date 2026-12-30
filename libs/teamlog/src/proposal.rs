@@ -16,12 +16,16 @@
 //! so an entry whose signatures were not checked, or whose typed fields are not the signed ones, cannot
 //! be admitted.
 
+use std::collections::BTreeSet;
+
+use azlin_regbase::{CosignedBy, PasskeyProof, SignerId, SignerPublic, Way};
 use azlin_seams::{
-    AccountId, ByteCount, ChainSeq, DeviceId, Domain, Hash48, KeyId, RestoreEpoch, Stamp,
+    AccountId, ByteCount, ChainSeq, DeviceId, Domain, Hash48, MemberId, RestoreEpoch, Stamp,
 };
 
 use crate::hash::entry_hash;
 use crate::ops::{Op, OpName};
+use crate::passkeys::PasskeyParty;
 
 /// The signature domain of a team-log entry (planning/architecture.md section 2.5: "azlin-team-log-v1").
 /// The preimage of every signature of an entry is `signing_input(TEAM_LOG_DOMAIN, canonical bytes)`.
@@ -40,7 +44,7 @@ pub const TEAM_LOG_DOMAIN: Domain = Domain::new("azlin-team-log-v1");
 /// Caller: `verify::verify_signatures`.
 pub const COSIGS_MAX: usize = 16;
 
-/// The most passkey assertions an entry may carry (est.): one for each signer of a quorum.
+/// The most answers of passkeys an entry may carry (est.): one for each signer of a quorum.
 ///
 /// Implements planning/architecture.md section 1.4 rule 4.
 ///
@@ -55,12 +59,8 @@ pub const ASSERTIONS_MAX: usize = 16;
 /// Caller: `verify::verify_signatures`.
 pub const PREIMAGE_MAX: ByteCount = ByteCount::kib(64);
 
-/// Who signed an entry (planning/architecture.md section 5.9 `signer`; drift row X-DELTA-W1S17C-3: the
-/// signer is a key, a device id is the key id of a device key): a device, a delegate key (the identity
-/// service, the key agent), or the payments service's key (an `entitlement`).
-///
-/// A delegate key is identified by the bytes of its Ed25519 public key, like the fake keys of
-/// `azlin_seams::FakeScheme`: `KeyId::as_bytes` of a delegate key IS the key that verifies it.
+/// Who signed an entry (planning/architecture.md section 5.9 `signer`). Every one of these keys is a key of
+/// suite 3: an entry with the classic signature alone is refused, whoever signs it.
 ///
 /// Implements planning/architecture.md section 5.9 (`signer`, `delegate`, `entitlement`).
 ///
@@ -69,56 +69,31 @@ pub const PREIMAGE_MAX: ByteCount = ByteCount::kib(64);
 pub enum Signer {
     /// A device of a member (or, for a `genesis` and a `member_join`, the new device itself).
     Device(DeviceId),
-    /// A delegate key named by a `delegate` entry.
-    DelegateKey(KeyId),
+    /// A key that a `delegate` entry named, for example the one of the identity service. The entry has
+    /// the whole key, and this is its name.
+    DelegateKey(SignerId),
     /// The payments service's key.
     PaymentsKey,
-}
-
-/// What `azlin-webauthn` (lane S17d) says about one passkey assertion over an entry's hash: whether the
-/// user was verified, whether the assertion's challenge is THIS entry's hash, whether the relying party
-/// is ours, and which device's key made it. Defined here as a plain struct until S17d lands (brief,
-/// section 8); the glue maps S17d's type to it.
-///
-/// Implements planning/architecture.md section 5.9 (`webauthn`: "a passkey assertion with user
-/// verification over the entry hash") and section 7.5 (`escrow_open`: "each with a passkey assertion
-/// with user verification").
-///
-/// Caller: `RawEntry::assertions`, `admit.rs` (`escrow_open`).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct AssertionVerdict {
-    /// The device whose key made the assertion.
-    pub key: DeviceId,
-    /// Whether the user was verified (a PIN, a biometric), not only present.
-    pub user_verified: bool,
-    /// Whether the assertion's challenge is the hash of this entry.
-    pub challenge_matches: bool,
-    /// Whether the assertion is for our relying party.
-    pub rp_ok: bool,
-}
-
-impl AssertionVerdict {
-    /// Whether the assertion counts: user verified, over this entry's hash, for our relying party.
-    ///
-    /// Implements planning/architecture.md section 7.5 (a passkey assertion with user verification).
-    ///
-    /// Caller: `admit.rs` (`escrow_open`).
-    pub const fn holds(&self) -> bool {
-        self.user_verified && self.challenge_matches && self.rp_ok
-    }
+    /// The key that comes out of a way back in, for somebody who has lost all devices. The log has the
+    /// public key of each way that a member has set up (`recovery_set`).
+    Recovery {
+        /// Whose way it is.
+        member: MemberId,
+        /// Which of his ways.
+        way: Way,
+    },
 }
 
 /// One entry of the team log as it arrives (planning/architecture.md section 5.9, the table of
 /// fields). Every field is plain data: nothing in it has been checked. The account, the position, `at`,
 /// the restore epoch, the signer and the op are SIGNED fields: `verify_signatures` checks each against
-/// the decode of `preimage`. `sig`, `cosigs` and `assertions` are not part of the signed bytes (they sign
+/// the decode of `preimage`. `sig`, `cosigs` and `passkeys` are not part of the signed bytes (they sign
 /// or vouch for them); `sealed` is bound to them by its authentication tag instead (its associated
 /// data is the entry hash), so it is outside the preimage.
 ///
 /// `at` decides nothing by itself: time is the leader's stamp (section 2.4), and `admit` refuses an entry
 /// whose `at` lies ahead of it ([`MAX_AHEAD`](crate::MAX_AHEAD)); `epoch` is
-/// the restore epoch the entry was written in (drift row X-DELTA-W1S17A-3); `pq_sig` is not carried:
-/// nothing verifies it yet (`Proposal::pq_ok` is `None`).
+/// the restore epoch the entry was written in (drift row X-DELTA-W1S17A-3).
 ///
 /// Implements planning/architecture.md section 5.9.
 ///
@@ -141,12 +116,14 @@ pub struct RawEntry {
     pub signer: Signer,
     /// The op and its arguments.
     pub op: Op,
-    /// The signer's signature over the preimage.
+    /// The signer's signature set over the preimage.
     pub sig: Vec<u8>,
-    /// Further signatures over the same preimage, by devices (a quorum, a confirmation).
-    pub cosigs: Vec<(DeviceId, Vec<u8>)>,
-    /// The passkey assertions, already checked by `azlin-webauthn`.
-    pub assertions: Vec<AssertionVerdict>,
+    /// Further signature sets over the same preimage, by devices (a quorum, a confirmation) and by the
+    /// ways back in of members.
+    pub cosigs: Vec<(CosignedBy, Vec<u8>)>,
+    /// What passkeys said to the hash of the entry. `verify_signatures` checks each one with the key
+    /// that the log has for it.
+    pub passkeys: Vec<PasskeyProof>,
     /// The bytes every signature covers.
     pub preimage: Vec<u8>,
     /// Display data (names, emails) encrypted under the account's seal key.
@@ -175,10 +152,11 @@ impl RawEntry {
     }
 }
 
-/// The keys the check trusts from outside the log: the payments service's public key or keys (an
-/// `entitlement` is signed by it, planning/architecture.md section 5.9). The first is the current key;
-/// the others are retired keys whose entitlements stay valid (section 2.4: "entitlements signed by the
-/// old key stay valid until they expire").
+/// What the check trusts from outside the log: the payments service's public key or keys (an
+/// `entitlement` is signed by it, planning/architecture.md section 5.9), and for whom the passkeys of our
+/// accounts are made. The first payments key is the current one; the others are retired keys whose
+/// entitlements stay valid (section 2.4: "entitlements signed by the old key stay valid until they
+/// expire").
 ///
 /// Implements planning/architecture.md section 5.9 (`entitlement`: "replayed from the payments
 /// service's submission") and X-D-11 (the key window).
@@ -186,25 +164,40 @@ impl RawEntry {
 /// Caller: `verify::verify_signatures`; the registry glue holds the keys of the map anchors.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TrustedKeys {
-    payments: Vec<[u8; 32]>,
+    payments: Vec<SignerPublic>,
+    party: Option<PasskeyParty>,
 }
 
 impl TrustedKeys {
-    /// Trusts these payments keys.
-    pub fn new(payments: Vec<[u8; 32]>) -> TrustedKeys {
-        TrustedKeys { payments }
-    }
-
-    /// Trusts no payments key: no entitlement is admitted.
-    pub fn none() -> TrustedKeys {
+    /// Trusts these payments keys, and no passkey.
+    pub fn new(payments: Vec<SignerPublic>) -> TrustedKeys {
         TrustedKeys {
-            payments: Vec::new(),
+            payments,
+            party: None,
         }
     }
 
+    /// The same keys, and the passkeys that were made for `party`.
+    pub fn with_passkeys_of(self, party: PasskeyParty) -> TrustedKeys {
+        TrustedKeys {
+            party: Some(party),
+            ..self
+        }
+    }
+
+    /// Trusts no payments key and no passkey: no entitlement is admitted, and no entry with a passkey.
+    pub fn none() -> TrustedKeys {
+        TrustedKeys::new(Vec::new())
+    }
+
     /// The payments keys, the current one first.
-    pub fn payments(&self) -> &[[u8; 32]] {
+    pub fn payments(&self) -> &[SignerPublic] {
         &self.payments
+    }
+
+    /// For whom the passkeys are made that count here.
+    pub fn party(&self) -> Option<&PasskeyParty> {
+        self.party.as_ref()
     }
 }
 
@@ -216,20 +209,28 @@ pub(crate) enum VerifiedSigner {
         /// The device.
         device: DeviceId,
         /// The key that verified.
-        key: [u8; 32],
+        key: SignerId,
     },
     /// A delegate key.
-    Delegate(KeyId),
+    Delegate(SignerId),
     /// The payments key.
     Payments,
+    /// A way back in.
+    Recovery {
+        /// Whose way it is.
+        member: MemberId,
+        /// Which of his ways.
+        way: Way,
+        /// The key that verified.
+        key: SignerId,
+    },
 }
 
 /// An entry whose signatures hold: the witness `admit` takes. Only `verify_signatures` makes one.
 ///
 /// It records which signature verified (the signer's, and the cosignatures that did: a cosignature
-/// that does not verify, or of an unknown device, is left out and counts for nothing) and keeps the
-/// entry. `pq_ok` is `None` while nothing can check an ML-DSA signature (drift row X-DELTA-W1S17A-7:
-/// a policy that demands one fails closed, but no policy does yet).
+/// that does not verify, or of an unknown device, is left out and counts for nothing), for which members a
+/// passkey of the signed list said yes, and it keeps the entry.
 ///
 /// Implements planning/architecture.md section 5.9 ("every entry is signed by a device whose role
 /// allows it") and the brief's `Proposal` witness.
@@ -240,8 +241,8 @@ pub(crate) enum VerifiedSigner {
 pub struct Proposal {
     entry: RawEntry,
     signer: VerifiedSigner,
-    cosigners: Vec<DeviceId>,
-    pq_ok: Option<bool>,
+    cosigners: Vec<CosignedBy>,
+    persons: BTreeSet<MemberId>,
 }
 
 impl Proposal {
@@ -249,13 +250,14 @@ impl Proposal {
     pub(crate) fn new(
         entry: RawEntry,
         signer: VerifiedSigner,
-        cosigners: Vec<DeviceId>,
+        cosigners: Vec<CosignedBy>,
+        persons: BTreeSet<MemberId>,
     ) -> Proposal {
         Proposal {
             entry,
             signer,
             cosigners,
-            pq_ok: None,
+            persons,
         }
     }
 
@@ -264,19 +266,28 @@ impl Proposal {
         &self.entry
     }
 
-    /// Whether the post-quantum signature verified: `None` while nothing can check it.
-    pub fn pq_ok(&self) -> Option<bool> {
-        self.pq_ok
-    }
-
     /// The signer as it was verified.
     pub(crate) fn signer(&self) -> &VerifiedSigner {
         &self.signer
     }
 
-    /// The devices whose cosignature verified over this entry's preimage, in the order of the entry,
-    /// each once.
-    pub(crate) fn cosigners(&self) -> &[DeviceId] {
+    /// Whose signatures beside the signer's verified over this entry's preimage, in the order of the
+    /// entry, each once.
+    pub(crate) fn cosigners(&self) -> &[CosignedBy] {
         &self.cosigners
+    }
+
+    /// The devices among the cosigners.
+    pub(crate) fn cosigning_devices(&self) -> impl Iterator<Item = &DeviceId> {
+        self.cosigners.iter().filter_map(|by| match by {
+            CosignedBy::Device { device } => Some(device),
+            CosignedBy::Recovery { .. } => None,
+        })
+    }
+
+    /// Whether this member said yes to the entry with a passkey of the signed list. The member signed the
+    /// entry too, as the signer or as a cosigner.
+    pub(crate) fn has_person(&self, member: &MemberId) -> bool {
+        self.persons.contains(member)
     }
 }

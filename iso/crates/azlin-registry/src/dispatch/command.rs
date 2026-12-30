@@ -1,0 +1,162 @@
+//! Every order that the registry takes, and every answer.
+
+use azlin_regbase::SignerId;
+
+use super::enroll::{EnrollCmd, EnrollReply};
+use super::guests::{GuestsCmd, GuestsReply};
+use super::kinds::Kind;
+use super::links::{LinksCmd, LinksReply};
+use super::pay::{PayCmd, PayReply};
+use super::requests::{RequestsCmd, RequestsReply};
+use super::spaces::{SpacesCmd, SpacesReply};
+use super::sync::{SyncCmd, SyncReply};
+use super::team_log::{TeamLogCmd, TeamLogReply};
+use super::tick::{TickCmd, Ticked};
+use super::watch::{WatchCmd, WatchReply};
+use super::{Order, Reply, Stopped};
+use crate::account::{
+    AccountOutcome, EntitlementPut, KeyRevocationCmd, KeyRevocationOutcome, OperatorRowCmd,
+};
+use crate::apply::Refusal;
+use crate::keys::{KeyCmd, KeyOutcome};
+use crate::session::{RefreshCmd, RefreshOutcome};
+
+/// A new credential, and the key that the leader is going to sign it with.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Refresh {
+    /// Who asks, and his proof.
+    pub cmd: RefreshCmd,
+    /// The id of the credential key that this leader has open. It is the id and not the number,
+    /// because two keys can have one number: a leader that still has the first one open would give
+    /// out credentials that every server refuses.
+    pub signs_with: SignerId,
+}
+
+/// One order.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Command {
+    /// A new credential.
+    Refresh(Refresh),
+    /// New devices, and the ways back into an account.
+    Enroll(EnrollCmd),
+    /// The team log: members, devices, groups, rules.
+    TeamLog(TeamLogCmd),
+    /// The member lists of the spaces, and their keys.
+    Spaces(SpacesCmd),
+    /// Files, logs, locks and holds.
+    Sync(SyncCmd),
+    /// People of other accounts.
+    Guests(GuestsCmd),
+    /// Links.
+    Links(LinksCmd),
+    /// File requests.
+    Requests(RequestsCmd),
+    /// Where a device is reached, and what it wants to hear.
+    Watch(WatchCmd),
+    /// What the payments service sells.
+    Pay(PayCmd),
+    /// What an account has paid for.
+    Entitlement(EntitlementPut),
+    /// An order of the operator about an account.
+    Operator(OperatorRowCmd),
+    /// A key of the payments service no longer counts.
+    KeyRevocation(KeyRevocationCmd),
+    /// A step in the life of a key of the metadata group.
+    GroupKey(KeyCmd),
+    /// The regular work.
+    Tick(TickCmd),
+}
+
+impl Command {
+    /// The row of the order in the table.
+    pub fn kind(&self) -> Kind {
+        match self {
+            Command::Refresh(_) => Kind::SessionRefresh,
+            Command::Enroll(cmd) => cmd.kind(),
+            Command::TeamLog(cmd) => cmd.kind(),
+            Command::Spaces(cmd) => cmd.kind(),
+            Command::Sync(cmd) => cmd.kind(),
+            Command::Guests(cmd) => cmd.kind(),
+            Command::Links(cmd) => cmd.kind(),
+            Command::Requests(cmd) => cmd.kind(),
+            Command::Watch(cmd) => cmd.kind(),
+            Command::Pay(cmd) => cmd.kind(),
+            Command::Entitlement(_) => Kind::EntitlementPut,
+            Command::Operator(_) => Kind::OperatorRow,
+            Command::KeyRevocation(_) => Kind::KeyRevocation,
+            Command::GroupKey(_) => Kind::GroupKey,
+            Command::Tick(_) => Kind::Tick,
+        }
+    }
+}
+
+/// The answer to one order.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Answer {
+    /// The order did not get as far as its own file. Nothing was written.
+    Stopped(Stopped),
+    /// See [`Command::Refresh`].
+    Refresh(RefreshOutcome),
+    /// See [`Command::Enroll`].
+    Enroll(EnrollReply),
+    /// See [`Command::TeamLog`].
+    TeamLog(TeamLogReply),
+    /// See [`Command::Spaces`].
+    Spaces(SpacesReply),
+    /// See [`Command::Sync`].
+    Sync(SyncReply),
+    /// See [`Command::Guests`].
+    Guests(GuestsReply),
+    /// See [`Command::Links`].
+    Links(LinksReply),
+    /// See [`Command::Requests`].
+    Requests(RequestsReply),
+    /// See [`Command::Watch`].
+    Watch(WatchReply),
+    /// See [`Command::Pay`].
+    Pay(PayReply),
+    /// See [`Command::Entitlement`] and [`Command::Operator`].
+    Account(AccountOutcome),
+    /// See [`Command::KeyRevocation`].
+    KeyRevocation(KeyRevocationOutcome),
+    /// See [`Command::GroupKey`].
+    GroupKey(KeyOutcome),
+    /// See [`Command::Tick`].
+    Tick(Ticked),
+}
+
+impl Answer {
+    /// The refusal in this answer, for its status code and its word. `None`: the order was carried
+    /// out, or was a repeat of one that was.
+    pub fn refusal(&self) -> Option<&dyn Refusal> {
+        match self {
+            Answer::Stopped(stopped) => Some(stopped),
+            Answer::Refresh(outcome) => match outcome {
+                RefreshOutcome::Granted(_) => None,
+                RefreshOutcome::Refused(refusal) => Some(refusal),
+            },
+            Answer::Enroll(reply) => reply.refusal(),
+            Answer::TeamLog(reply) => reply.refusal(),
+            Answer::Spaces(reply) => reply.refusal(),
+            Answer::Sync(reply) => reply.refusal(),
+            Answer::Guests(reply) => reply.refusal(),
+            Answer::Links(reply) => reply.refusal(),
+            Answer::Requests(reply) => reply.refusal(),
+            Answer::Watch(reply) => reply.refusal(),
+            Answer::Pay(reply) => reply.refusal(),
+            Answer::Account(outcome) => match outcome {
+                AccountOutcome::Done(_) | AccountOutcome::Stale { .. } => None,
+                AccountOutcome::Refused(refusal) => Some(refusal),
+            },
+            Answer::KeyRevocation(outcome) => match outcome {
+                KeyRevocationOutcome::Done(_) => None,
+                KeyRevocationOutcome::Refused(refusal) => Some(refusal),
+            },
+            Answer::GroupKey(outcome) => match outcome {
+                KeyOutcome::Done | KeyOutcome::Stale => None,
+                KeyOutcome::Refused(refusal) => Some(refusal),
+            },
+            Answer::Tick(_) => None,
+        }
+    }
+}

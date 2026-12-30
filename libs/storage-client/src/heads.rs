@@ -225,7 +225,7 @@ impl Client {
     pub async fn move_head<H: History>(
         &self,
         base: &Base,
-        new: &EntryRef,
+        new: &NewHead,
         restore: Option<&VerifiedRestore>,
         history: &H,
     ) -> Result<Moved, NotDone> {
@@ -507,29 +507,26 @@ impl Client {
                 };
                 Box::pin(self.has_landed(attempts, &now, beside, said, &value, mine)).await
             }
-            Err(Unanswered::Refused {
-                why:
-                    Refused::Conflict(Conflict {
-                        with: LostTo::Head { head },
-                    }),
-                body,
-                ..
-            }) => {
-                let shown = shown(head, body).map_err(NotDone::Unknown)?;
-                let looked = Box::pin(self.accept(beside, &now, &shown, Some(&mine.ours)));
-                let looked = looked.await.map_err(|why| after_lost(attempts, why))?;
-                Ok(Sent::Other(looked))
-            }
-            Err(Unanswered::Refused {
-                why:
-                    Refused::Conflict(Conflict {
-                        with: LostTo::KeyEpoch { epoch },
-                    }),
-                ..
-            }) => {
-                self.take_back(attempts, space, &before).await;
-                Ok(Sent::OldKey(epoch))
-            }
+            Err(Unanswered::Refused { why, body, .. }) => match *why.to_ask_next() {
+                Refused::Conflict(Conflict {
+                    with: LostTo::Head { head },
+                }) => {
+                    let shown = shown(head, body).map_err(NotDone::Unknown)?;
+                    let looked = Box::pin(self.accept(beside, &now, &shown, Some(&mine.ours)));
+                    let looked = looked.await.map_err(|why| after_lost(attempts, why))?;
+                    Ok(Sent::Other(looked))
+                }
+                Refused::Conflict(Conflict {
+                    with: LostTo::KeyEpoch { epoch },
+                }) => {
+                    self.take_back(attempts, space, &before).await;
+                    Ok(Sent::OldKey(epoch))
+                }
+                _ => {
+                    self.take_back(attempts, space, &before).await;
+                    Err(NotDone::Refused(why))
+                }
+            },
             Err(Unanswered::Look(lost)) => Ok(Sent::Lost(lost)),
             Err(why) => {
                 self.take_back(attempts, space, &before).await;
@@ -569,6 +566,7 @@ impl Client {
     /// written, a later look asks for an entry that is nowhere, and that does no harm.
     async fn take_back(&self, attempts: &Attempts, space: SpaceId, before: &Memory) {
         if attempts.lost().is_none() {
+            // drop: a note that stays costs one look more, see above
             let _ = self.remember(space, before).await;
         }
     }
@@ -617,8 +615,12 @@ impl Client {
         &self,
         beside: Beside<'_, H>,
         base: &Base,
-        new: &EntryRef,
+        new: &NewHead,
     ) -> Result<Box<Moved>, NotDone> {
+        if let Err(why) = new.check() {
+            return Ok(boxed(|| Moved::NotSent(why)));
+        }
+        let new = &new.entry;
         let Beside { space, history, .. } = beside;
         let mine = match Box::pin(prepared(beside, base, new)).await {
             Ok(mine) => mine,

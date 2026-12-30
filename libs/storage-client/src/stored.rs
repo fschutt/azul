@@ -4,7 +4,7 @@
 //! over. So each server that holds parts of a pack signs that it does, and [`Stored`] is made only when
 //! enough different servers have signed. Whatever gives up a copy on this device takes a [`Stored`].
 
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, fmt};
 
 use azlin_content::PackId;
 use azlin_seams::SpaceId;
@@ -41,6 +41,20 @@ impl Stored {
         self.pack
     }
 }
+
+/// Fewer servers have signed than the map asks for. The pack may be there all the same.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TooFewReceipts;
+
+impl fmt::Display for TooFewReceipts {
+    fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
+        out.write_str(
+            "too few storage servers have signed that they hold it, so the copy here stays",
+        )
+    }
+}
+
+impl std::error::Error for TooFewReceipts {}
 
 /// How many servers may be lost at this moment without losing the data, whichever they are.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]

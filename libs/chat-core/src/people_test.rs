@@ -44,7 +44,7 @@ fn member(id: &str, name: &str, active: bool, keys: bool) -> Member {
         kind: MemberKind::Person,
         managed: None,
         active,
-        devices: if keys { vec![DeviceKeys { id: format!("{id}-dev"), sign: [0; 32], dh: [0; 32] }] } else { Vec::new() },
+        devices: if keys { vec![DeviceKeys { id: format!("{id}-dev"), sign: vec![0; 32], seal: vec![0; 32] }] } else { Vec::new() },
     }
 }
 

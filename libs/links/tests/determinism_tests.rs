@@ -463,7 +463,7 @@ fn state_hash_covers_every_column() {
             row.options.audience = groups(&[1, 2, 3])
         }),
         m("the whole account", |row| {
-            row.options.audience = groups(&[])
+            row.options.audience = Audience::Members
         }),
     ];
     assert_every_mutation_changes_the_hash(&members, mutations);

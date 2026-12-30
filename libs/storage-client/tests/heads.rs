@@ -8,8 +8,8 @@ use std::{num::NonZeroU64, sync::Arc, time::Duration};
 
 use azlin_chain::{LogEnd, RestoreRefusal, VerifiedRestore};
 use azlin_client::{
-    BadHead, Base, Client, ClientSettings, Common, Found, HeadStep, Limits, Lost, Moved, NoNotice,
-    NotDone, NotReady, Ours, Refusal, Survivor, Unsure,
+    BadHead, Base, Client, ClientSettings, Common, Found, HeadStep, Limits, Lost, Moved, Named,
+    NewHead, NoNotice, NotDone, NotReady, Ours, Refusal, Survivor, Unsure,
 };
 use azlin_cluster_map::fixture::{map_key, map_key_of, root};
 use azlin_contract::native::{Status, Verb};
@@ -127,7 +127,7 @@ async fn work_that_was_made_and_not_sent_is_merged_after_a_restart() {
     // The entry from before the restart does not fit any more, and nothing takes its place.
     let moved = laptop
         .client
-        .move_head(theirs.base(), &entry, None, &laptop.log())
+        .move_head(theirs.base(), &laptop.head_of(&entry), None, &laptop.log())
         .await
         .unwrap();
     assert!(
@@ -188,7 +188,10 @@ async fn too_few_servers_is_said_as_such() {
     }
     let looked = anna.client.look(SPACE, None, &log).await;
     let looks = storage.state().count(Verb::HeadGet);
-    let moved = anna.client.move_head(&base, &entry, None, &log).await;
+    let moved = anna
+        .client
+        .move_head(&base, &anna.head_of(&entry), None, &log)
+        .await;
     for why in [looked.unwrap_err(), moved.unwrap_err()] {
         assert!(matches!(why, NotDone::Later { .. }), "{why:?}");
         assert_eq!(
@@ -200,7 +203,10 @@ async fn too_few_servers_is_said_as_such() {
     assert_eq!(looks_after, looks, "it has looked for what was not done");
     assert_eq!(storage.state().moves, 1);
 
-    let moved = anna.client.move_head(&base, &entry, None, &log).await;
+    let moved = anna
+        .client
+        .move_head(&base, &anna.head_of(&entry), None, &log)
+        .await;
     assert!(matches!(moved, Ok(Moved::Yes(_))), "{moved:?}");
     assert_eq!(storage.state().moves, 2);
 }
@@ -240,7 +246,10 @@ async fn sent_and_not_heard(storage: &Storage, device: &Device, fate: Fate) {
         }
     }
     let log = device.log();
-    let moved = device.client.move_head(&base, &entry, None, &log).await;
+    let moved = device
+        .client
+        .move_head(&base, &device.head_of(&entry), None, &log)
+        .await;
     assert!(matches!(moved, Err(NotDone::Unknown(_))), "{moved:?}");
 }
 
@@ -460,10 +469,16 @@ async fn an_entry_that_arrived_before_the_key_changed_is_there() {
             }
         }
         let log = anna.log();
-        let mut moved = anna.client.move_head(&base, &entry, None, &log).await;
+        let mut moved = anna
+            .client
+            .move_head(&base, &anna.head_of(&entry), None, &log)
+            .await;
         if looks_that_get_lost > 0 {
             assert!(matches!(moved, Err(NotDone::Unknown(_))), "{moved:?}");
-            moved = anna.client.move_head(&base, &entry, None, &log).await;
+            moved = anna
+                .client
+                .move_head(&base, &anna.head_of(&entry), None, &log)
+                .await;
         }
         assert!(matches!(moved, Ok(Moved::Yes(_))), "{moved:?}");
         assert_eq!(storage.state().moves, 2);
@@ -483,7 +498,10 @@ async fn after_a_lost_answer_nobody_says_that_nothing_was_done() {
     let log = anna.log();
     storage.state().fate(Verb::HeadSet, Fate::QuestionLost);
     storage.state().heads.insert(SPACE, heads[0].clone());
-    let moved = anna.client.move_head(&base, &entry, None, &log).await;
+    let moved = anna
+        .client
+        .move_head(&base, &anna.head_of(&entry), None, &log)
+        .await;
     assert_eq!(moved, Ok(Moved::NotKnown(refused(BadHead::Rollback))));
 
     let newer = MapEpoch::new(2).unwrap();
@@ -495,7 +513,10 @@ async fn after_a_lost_answer_nobody_says_that_nothing_was_done() {
         let stale = MapStale { epoch: newer };
         state.fate(Verb::HeadSet, Fate::Refused(stale.into()));
     }
-    let moved = anna.client.move_head(&base, &entry, None, &log).await;
+    let moved = anna
+        .client
+        .move_head(&base, &anna.head_of(&entry), None, &log)
+        .await;
     assert_eq!(moved, Err(NotDone::Unknown(Lost::Cut)));
 }
 
@@ -519,7 +540,10 @@ async fn an_answer_that_cannot_be_true_is_not_waited_out() {
     }
     let before = storage.state().count(Verb::HeadSet);
     let log = anna.log();
-    let moved = anna.client.move_head(&base, &entry, None, &log).await;
+    let moved = anna
+        .client
+        .move_head(&base, &anna.head_of(&entry), None, &log)
+        .await;
     assert_eq!(moved, Err(NotDone::Unknown(Lost::Odd)));
     let sent = storage.state().count(Verb::HeadSet) - before;
     assert_eq!(sent, LIMITS.attempts as usize);
@@ -539,7 +563,7 @@ async fn work_that_has_arrived_is_recognised_after_a_crash() {
     let entry = anna.make_entry(theirs.base()).await.unwrap();
     let moved = anna
         .client
-        .move_head(theirs.base(), &entry, None, &anna.log())
+        .move_head(theirs.base(), &anna.head_of(&entry), None, &anna.log())
         .await
         .unwrap();
     assert!(matches!(moved, Moved::Yes(_)), "{moved:?}");
@@ -576,8 +600,8 @@ async fn an_entry_that_does_not_fit_is_not_sent() {
     body.number = number(7);
     let gap = anna.store_entry(&body).await.unwrap();
     let send = |entry: EntryRef| {
-        let (client, log) = (&anna.client, anna.log());
-        async move { client.move_head(base, &entry, None, &log).await.unwrap() }
+        let (client, log, new) = (&anna.client, anna.log(), anna.head_of(&entry));
+        async move { client.move_head(base, &new, None, &log).await.unwrap() }
     };
     let moved = send(gap).await;
     let numbers = log::Refusal::Numbers {
@@ -596,6 +620,39 @@ async fn an_entry_that_does_not_fit_is_not_sent() {
         "only the first file"
     );
     anna.set_ours(ours);
+
+    // The storage cannot open the entry, so it goes by the names beside it.
+    let new = anna.head_of(&entry);
+    let another = |number: usize| Named {
+        name: ObjectName::Repository {
+            name: RepositoryName::parse(&format!("list/{number}")).unwrap(),
+        },
+        ..new.needs[0].clone()
+    };
+    let lists = [
+        (vec![], vec![], NotReady::EntryNotNamed),
+        (vec![another(1)], vec![], NotReady::EntryNotNamed),
+        (
+            new.needs.clone(),
+            new.needs.clone(),
+            NotReady::NeededAndFreed,
+        ),
+        (
+            new.needs.clone(),
+            (0..1026).map(another).collect(),
+            NotReady::TooManyNames { count: 1026 },
+        ),
+    ];
+    for (needs, freed, why) in lists {
+        let new = NewHead {
+            entry,
+            needs,
+            freed,
+        };
+        let moved = anna.client.move_head(base, &new, None, &anna.log()).await;
+        assert_eq!(moved, Ok(Moved::NotSent(why)));
+    }
+    assert_eq!(storage.state().count(Verb::HeadSet), 1);
     assert!(matches!(send(entry).await, Moved::Yes(_)));
 }
 
@@ -1197,10 +1254,10 @@ async fn a_restore_does_not_let_the_old_device_of_a_guest_back_in() {
         before: ChainSeq::new(12),
     };
     // Its own client does not send that. A hacked one does.
-    let log = old_laptop.log();
+    let (log, new) = (old_laptop.log(), old_laptop.head_of(&entry));
     let sent = old_laptop
         .client
-        .move_head(&base, &entry, Some(&notice), &log);
+        .move_head(&base, &new, Some(&notice), &log);
     let not_sent = Moved::NotSent(NotReady::Entry(fell));
     assert_eq!(sent.await, Ok(not_sent));
     storage.state().show(SPACE, 7, value(&entry), 1);
@@ -1334,7 +1391,12 @@ async fn an_entry_from_before_a_restore_is_made_again() {
     let sent = storage.state().count(Verb::HeadSet);
     let moved = anna
         .client
-        .move_head(theirs.base(), &old, Some(&notice), &anna.log())
+        .move_head(
+            theirs.base(),
+            &anna.head_of(&old),
+            Some(&notice),
+            &anna.log(),
+        )
         .await
         .unwrap();
     assert_eq!(moved, Moved::NotSent(NotReady::OtherBase));
@@ -1504,7 +1566,7 @@ async fn work_under_an_old_key_is_made_again_under_the_new_one() {
     shared.team.change(|people| people.new_key(change));
     let moved = anna
         .client
-        .move_head(theirs.base(), &old, None, &anna.log())
+        .move_head(theirs.base(), &anna.head_of(&old), None, &anna.log())
         .await
         .unwrap();
     assert_eq!(moved, Moved::OldKey { now: change.epoch });

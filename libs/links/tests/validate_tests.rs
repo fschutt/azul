@@ -270,8 +270,15 @@ fn members_name_at_most_the_limit_of_groups() {
         }],
         "one group too many",
     );
-    // No group at all is the whole account.
-    let all = opts(groups(&[]));
+    // The whole account is a case of its own. A choice without a group is refused: it could mean nobody, or everybody.
+    let none = opts(groups(&[]));
+    assert_errors(
+        &none,
+        &facts_for(&none),
+        &[OptionError::GroupsEmpty],
+        "a choice of groups without a group",
+    );
+    let all = opts(Audience::Members);
     assert_valid(&all, &facts_for(&all), "the whole account");
 }
 
@@ -662,8 +669,9 @@ fn validate_reports_every_broken_rule_at_once() {
 
 #[test]
 fn every_error_names_its_option() {
-    let cases: [(OptionError, OptionName); 24] = [
+    let cases: [(OptionError, OptionName); 25] = [
         (OptionError::PeopleEmpty, OptionName::Audience),
+        (OptionError::GroupsEmpty, OptionName::Audience),
         (
             OptionError::TooManyPeople { people: 1 },
             OptionName::Audience,
