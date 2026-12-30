@@ -10,7 +10,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
 use azlin_chain::{
-    Signed as SignedPaper, SignedEnds, SpaceHead, TeamHead, TimeAnswer, TimeQuestion,
+    Signed as SignedPaper, SignedEnds, SpaceHead, TeamHead, TimeAnswer, TimeQuestion, TimeQuestions,
 };
 use azlin_content::pack::{pack_id, pack_name, PackHeader};
 use azlin_content::units::PackLen;
@@ -27,7 +27,7 @@ use azlin_proto::control::{Bucket as Row, ControlSnapshot, ReadOnlyWhy};
 use azlin_proto::ingest::bucket_id;
 use azlin_proto::node_toml::{AnchorKey, AnchorsToml, IdentityAnchor};
 use azlin_proto::placement::sign::MapTrust;
-use azlin_proto::raft::{ObjectMeta, QuotaCheck, RaftRequest, RaftResponse};
+use azlin_proto::raft::{ObjectMeta, QuotaCheck, RaftRequest, RaftResponse, Sure};
 use azlin_proto::units::{ByteSize, UnixSecs};
 use azlin_regbase::{
     sign_hello_proof, AccountId, AnchorSet, ClientVersion, CredentialNonce, DeviceId, DocumentKey,
@@ -61,7 +61,9 @@ use tokio::sync::{mpsc, oneshot, Notify};
 use super::account::{Account, Around, Home, Move};
 use super::allowed::{About, Asker, By, May, Reach, Right, Said, Seen, Whether, Yes};
 use super::answer::Ended;
-use super::between::{After, Behind, Body, Broke, ExporterValue, Gone, Link, Out, Start};
+use super::between::{
+    After, Behind, Body, Broke, ComesFrom, ExporterValue, Gone, Link, Out, Start,
+};
 use super::credential::Judge;
 use super::limits::pace::Rates;
 use super::limits::{Fair, Sizes};
@@ -81,6 +83,7 @@ use crate::s3d::map::Signed;
 use crate::s3d::meta::registry::checks::Checker;
 use crate::s3d::meta::registry::issue::{AskedRefresh, Refreshed};
 use crate::s3d::meta::registry::member::{AskedPaper, Paper};
+use crate::s3d::meta::registry::visitors::{AskedVisit, Visited};
 use crate::s3d::meta::registry::SqlRegistry;
 use crate::s3d::placed::tests::MemMeta;
 use crate::s3d::placed::{write_session, BodyWritten};
@@ -91,6 +94,9 @@ use crate::s3d::{ingest, seal_entry, used_in, LeaderView, NodeError};
 /// The time at which every test begins.
 pub(crate) const NOW: u64 = 1_800_000_000;
 pub(crate) const HOUR: u64 = 3_600;
+
+/// Where every connection of the tests comes from.
+pub(crate) const HERE: ComesFrom = ComesFrom::from_bytes([9; 16]);
 
 pub(crate) const ALICE: AccountId = AccountId::from_bytes([0xa1; 16]);
 pub(crate) const BOB: AccountId = AccountId::from_bytes([0xb0; 16]);
@@ -193,6 +199,12 @@ pub(crate) struct World {
     /// What the leader says to a question for a paper, and how many of them reached him.
     pub(crate) paper: Paper,
     pub(crate) papers: usize,
+    /// What the leader says to the visitor of a link, and the questions that reached him.
+    pub(crate) visited: Visited,
+    pub(crate) visits: Vec<AskedVisit>,
+    /// Whether the off-site copy answers, and the accounts whose removed devices and people were written beside it.
+    pub(crate) copy_answers: bool,
+    pub(crate) told_who_is_out: Vec<AccountId>,
     /// The orders for the registry that reached the leader, and what he says to the next ones. The registry has its own
     /// tests; what the tests here look at is which order comes of a message, and which answer of what the registry says.
     pub(crate) orders: Vec<Command>,
@@ -274,6 +286,10 @@ impl Desk {
                 asked: Vec::new(),
                 paper: Paper::NotNow,
                 papers: 0,
+                visited: Visited::NotNow,
+                visits: Vec::new(),
+                copy_answers: true,
+                told_who_is_out: Vec::new(),
                 orders: Vec::new(),
                 replies: VecDeque::new(),
                 stand: None,
@@ -503,6 +519,7 @@ impl Desk {
                 snap: &rows,
                 frozen_bytes: &frozen_bytes,
                 now,
+                sure: Sure::Agreed,
                 me: 1,
                 group_speaks_6: false,
             };
@@ -683,6 +700,16 @@ impl Store for Arc<Desk> {
         Ok(())
     }
 
+    async fn tell_who_is_out(&self, account: &AccountId) -> Result<(), NodeError> {
+        let mut around = Desk::around(self);
+        if !around.copy_answers {
+            let why = "the off-site copy does not answer".to_string();
+            return Err(NodeError::MaybeApplied(why));
+        }
+        around.told_who_is_out.push(*account);
+        Ok(())
+    }
+
     async fn refresh(&self, asked: AskedRefresh) -> Result<Refreshed, NodeError> {
         self.silence(REFRESH).await;
         self.unread()?;
@@ -696,6 +723,13 @@ impl Store for Arc<Desk> {
         let mut around = Desk::around(self);
         around.papers += 1;
         Ok(around.paper.clone())
+    }
+
+    async fn visit(&self, asked: AskedVisit) -> Result<Visited, NodeError> {
+        self.unread()?;
+        let mut around = Desk::around(self);
+        around.visits.push(asked);
+        Ok(around.visited.clone())
     }
 
     async fn proof(&self, _whether: &Whether) -> Read<Ended> {
@@ -1231,7 +1265,13 @@ impl Bed {
     pub(crate) fn stranger(&self) -> (Guest, ExporterValue) {
         let mut exporter: ExporterValue = [0; 64];
         azlin_proto::random_bytes(&mut exporter);
-        (self.verbs.enter(Link { exporter }), exporter)
+        (
+            self.verbs.enter(Link {
+                exporter,
+                from: HERE,
+            }),
+            exporter,
+        )
     }
 
     /// A connection on which `person` has shown his credential.

@@ -21,11 +21,13 @@ use azlin_erasure::{
 };
 use azlin_keys::ChainSeq;
 use azlin_regbase::{AccountId, DayStart, DeviceId, LeaderTime, MemberId, SpaceId, UserGroupId};
+use azlin_seams::{Hash48, Hash48Writer};
 use azlin_teamlog::EntitlementVersion;
 
 use crate::canon::{Canon, Reader, Writer};
 use crate::columns::{Column, ColumnKind, TimeKind};
 use crate::error::{CanonError, StoreError};
+use crate::rows::AccountDoor;
 use crate::share_rows::ShareRowKey;
 use crate::space_rows::{Further, SpaceRowKey};
 use crate::store::{Change, PageLimit, RegistryRead, PAGE_MAX};
@@ -567,6 +569,9 @@ pub enum OpenTo {
     All,
     /// It is being erased, and some of its spaces have to stay. Whoever could read them before can read them still ([`kept`]). Nobody writes.
     KeptSpaces,
+    /// The operator has closed it ([`AccountDoor::Closed`]), because the wrong person may be in it. No device, no
+    /// app and no link reads or writes any of it. A paper or two contacts still bring their person back.
+    WaysBack,
     /// It is closed for everybody.
     Nobody,
 }
@@ -585,14 +590,25 @@ pub fn open_to(
     read: &(impl RegistryRead + ?Sized),
     account: AccountId,
 ) -> Result<OpenTo, StoreError> {
+    let door = match read.account(&account)? {
+        Some(row) => row.door,
+        None => AccountDoor::Open,
+    };
     match standing_of(read, account)? {
-        Standing::NotErased => Ok(OpenTo::All),
+        Standing::NotErased => Ok(match door {
+            AccountDoor::Open => OpenTo::All,
+            AccountDoor::Closed => OpenTo::WaysBack,
+        }),
         Standing::SetAside | Standing::Gone => Ok(OpenTo::Nobody),
         Standing::Erasing => {
             let from = EraseRowKey::first_kept(account);
             let page = read.erase_rows_page(Bound::Included(&from), PageLimit::ONE)?;
             Ok(match page.first() {
-                Some(EraseRow::Kept(of, _)) if *of == account => OpenTo::KeptSpaces,
+                Some(EraseRow::Kept(of, _)) if *of == account => match door {
+                    AccountDoor::Open => OpenTo::KeptSpaces,
+                    // There is no way back into an account that is being erased.
+                    AccountDoor::Closed => OpenTo::Nobody,
+                },
                 Some(EraseRow::Kept(..) | EraseRow::Line(_) | EraseRow::Under(_)) | None => {
                     OpenTo::Nobody
                 }
@@ -731,18 +747,17 @@ pub fn carry_lines(
 /// A failed read.
 pub fn erase_rows_digest(
     read: &(impl RegistryRead + ?Sized),
-) -> Result<Option<[u8; 32]>, StoreError> {
-    let mut hasher = blake3::Hasher::new();
-    hasher.update(ERASE_ROWS_DOMAIN.as_bytes());
+) -> Result<Option<Hash48>, StoreError> {
+    let mut hash = Hash48Writer::new(ERASE_ROWS_DOMAIN);
     let mut any = false;
     each_erase_row(read, EraseRowKey::FIRST, |row| {
         any = true;
         let mut w = Writer::new();
         row.put(&mut w);
-        hasher.update(w.as_bytes());
+        hash.part(w.as_bytes());
         Ok::<Further, StoreError>(Further::Yes)
     })?;
-    Ok(any.then(|| *hasher.finalize().as_bytes()))
+    Ok(any.then(|| hash.finish()))
 }
 
 #[cfg(test)]

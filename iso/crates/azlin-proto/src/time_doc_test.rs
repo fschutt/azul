@@ -23,6 +23,23 @@ fn a_clock_that_runs_ahead_reads_as_not_certain() {
                 clock_ahead_ms: 34_560_000_000,
             },
         }],
+        entries: EntryTimes::StandStill {
+            text: "the leader does not trust its clock".into(),
+        },
+        others: vec![
+            OtherClock {
+                server: 2,
+                said: ClockSaid::Fits {
+                    ahead_of_mine_ms: -34_560_000_000,
+                },
+                ago: Secs::new(1),
+            },
+            OtherClock {
+                server: 3,
+                said: ClockSaid::Wrong,
+                ago: Secs::new(1),
+            },
+        ],
     };
     let json = serde_json::json!({
         "clock": {
@@ -42,6 +59,18 @@ fn a_clock_that_runs_ahead_reads_as_not_certain() {
             "operator": "example",
             "said": { "answer": "time", "clock_ahead_ms": 34_560_000_000_i64 },
         }],
+        "entries": {
+            "state": "stand_still",
+            "text": "the leader does not trust its clock",
+        },
+        "others": [
+            {
+                "server": 2,
+                "said": { "clock": "fits", "ahead_of_mine_ms": -34_560_000_000_i64 },
+                "ago": 1,
+            },
+            { "server": 3, "said": { "clock": "wrong" }, "ago": 1 },
+        ],
     });
     assert_eq!(serde_json::to_value(&check).unwrap(), json);
     assert_eq!(serde_json::from_value::<TimeCheck>(json).unwrap(), check);
@@ -52,4 +81,5 @@ fn a_clock_that_runs_ahead_reads_as_not_certain() {
 fn a_server_that_says_nothing_about_its_clock_is_not_certain() {
     assert_eq!(TimeCheck::default().clock, ClockState::NotSaid);
     assert_eq!(TimeCheck::default().deletions, Deletions::NoneDue);
+    assert_eq!(TimeCheck::default().entries, EntryTimes::NotMade);
 }

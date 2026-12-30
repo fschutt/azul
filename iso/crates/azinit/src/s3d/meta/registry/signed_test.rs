@@ -4,6 +4,7 @@ use std::num::NonZeroU64;
 
 use azlin_creds::{sign_entitlement, EntitlementClaims, EntitlementFor, SeedSigner, Signer};
 use azlin_keys::{Entropy, EntropyError, Span};
+use azlin_links::PublicLinkId;
 use azlin_oprows::Said;
 use azlin_proto::placement::fixture::{issuer, map_key, map_key_of, root, root_of, vouched};
 use azlin_proto::placement::sign::{key_trust, KeyRow, MapKey, Use, Uses};
@@ -17,7 +18,9 @@ use azlin_registry::account::{
     EntitlementError, EntitlementVerifier, KeyRevocationCmd, KeyRevocationOutcome, OperatorRowCmd,
 };
 use azlin_registry::testkit::{from_map, Fixture};
-use azlin_registry::{registry_digest, ApplyCtx, Change, MemRegistry, RegistryRead, RegistryStore};
+use azlin_registry::{
+    registry_digest, ApplyCtx, Change, MemRegistry, RegistryRead, RegistryStore, Sure,
+};
 use azlin_seams::ByteCount;
 
 use super::super::super::db::MetaDb;
@@ -46,7 +49,12 @@ fn at(seconds: u64) -> LeaderTime {
 }
 
 fn ctx(index: u64) -> ApplyCtx {
-    ApplyCtx::new(MetaGroupId::FIRST, LogIndex::new(index), at(12 * HOUR))
+    ApplyCtx::new(
+        MetaGroupId::FIRST,
+        LogIndex::new(index),
+        at(12 * HOUR),
+        Sure::Agreed,
+    )
 }
 
 fn bytes(text: &str) -> SignedBytes {
@@ -93,13 +101,30 @@ const ANNA: AccountId = AccountId::from_bytes([1; 16]);
 #[test]
 fn each_order_of_the_operator_reaches_the_registry() {
     let day = DayStart::of(at(0));
+    let link = PublicLinkId::from_bytes([1; 8]).unwrap();
     let orders = [
         (Does::Lock, OperatorAction::Lock),
         (Does::Unlock, OperatorAction::Unlock),
         (Does::Ban { until: day }, OperatorAction::Ban { until: day }),
         (Does::Unban, OperatorAction::Unban),
+        (Does::Close, OperatorAction::Door(AccountDoor::Closed)),
+        (Does::Reopen, OperatorAction::Door(AccountDoor::Open)),
         (Does::LinksOff, OperatorAction::LinksDisabled(true)),
         (Does::LinksOn, OperatorAction::LinksDisabled(false)),
+        (
+            Does::BlockLink { link },
+            OperatorAction::Link {
+                link,
+                is: LinkBlock::Blocked,
+            },
+        ),
+        (
+            Does::UnblockLink { link },
+            OperatorAction::Link {
+                link,
+                is: LinkBlock::NotBlocked,
+            },
+        ),
         (Does::Archive, OperatorAction::ArchiveMark),
         (Does::Unarchive, OperatorAction::ArchiveRelease),
         (Does::EraseAgain { day }, OperatorAction::EraseAgain { day }),

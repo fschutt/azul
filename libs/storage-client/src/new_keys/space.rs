@@ -386,8 +386,10 @@ pub(crate) fn sealed(
 /// The envelopes in messages of at most 1,000.
 pub(super) fn in_parts(wraps: Vec<WrappedKey>) -> Result<Vec<NewWraps>, NoNewKey> {
     let parts = wraps.chunks(ENVELOPES_MOST as usize).map(|part| {
-        let keys = List::new(part.to_vec())?;
-        Some(NewWraps { keys })
+        Some(NewWraps {
+            keys: List::new(part.to_vec())?,
+            damaged: List::new(Vec::new())?,
+        })
     });
     parts.collect::<Option<_>>().ok_or(NoNewKey::TooLong)
 }

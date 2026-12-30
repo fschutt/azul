@@ -100,11 +100,11 @@ mod tests;
 
 pub use azlin_regbase as base;
 
-pub use apply::{refusal_defects, Applied, ApplyCtx, Class, Code, Refusal};
+pub use apply::{refusal_defects, Applied, ApplyCtx, Class, Code, Refusal, Sure, TimeNotAgreed};
 pub use cluster_rows::{RevokedKeys, TakenMap};
 pub use columns::{Column, ColumnKind, TimeKind, REGISTRY_COLUMNS};
 pub use digest::{account_digest, registry_digest};
-pub use dump::{dump_account, load_dump, AccountDump, DUMP_MAGIC_GROUPS};
+pub use dump::{dump_account, load_dump, AccountDump, DUMP_MAGIC};
 pub use entries::{
     each_entry, entries_digest, EntriesLimit, EntryKey, EntryRow, LogMark, LogOf,
     ENTRIES_PAGE_MOST, ENTRY_COLUMNS, ENTRY_LENGTH_MOST, MARK_COLUMNS,
@@ -120,7 +120,7 @@ pub use events::{
 pub use groups::{day_not_before, group_changes, GroupWrite};
 pub use policy::{AccountPolicy, PolicyCore, PolicyRest};
 pub use rows::{
-    AccountRow, AccountState, AppFacts, DeviceRow, DeviceState, EnrolledBy, GroupKind,
+    AccountDoor, AccountRow, AccountState, AppFacts, DeviceRow, DeviceState, EnrolledBy, GroupKind,
     GroupMemberRow, GroupPolicyRow, GroupRole, GroupRow, GroupState, Holds, InvitationRow,
     KeyEpochRow, LastGiven, LogLine, LostCredential, MemberRow, MemberState, RevocationRow,
     RevocationSubject, RevokeReason, VoterSet,

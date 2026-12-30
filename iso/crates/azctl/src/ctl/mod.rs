@@ -1986,14 +1986,18 @@ pub enum PaymentsCmd {
         #[arg(long, default_value = "90", value_parser = days_arg)]
         days: azlin_proto::units::Days,
     },
-    /// A customer wants money back: his drive, found by its account key, with the hours and bytes it stored, and the order,
-    /// its payments, what is known of who paid and what can go back. Without a key: the orders that were ended and whose
-    /// money is not back. Changes nothing.
+    /// A customer wants money back: the order, its payments, what is known of who paid and what can go back. For a drive of the old
+    /// servers also the hours and bytes it stored. Without a month and a key: the orders that were ended and whose money is not back.
+    /// Changes nothing.
+    #[command(group = clap::ArgGroup::new("where").args(["account", "months"]))]
     Case {
-        /// The account key he sent (AzDrive, "Copy account key").
+        /// The account key he sent, for a drive on the old servers (AzDrive, "Copy account key").
         account: Option<String>,
+        /// The number of a month that his app put on his account; once for each month.
+        #[arg(long = "month", requires = "order")]
+        months: Vec<azlin_token::ending_months::MonthNumber>,
         /// The number of the order, from the receipt.
-        #[arg(long, requires = "account")]
+        #[arg(long, requires = "where")]
         order: Option<String>,
     },
     /// One event, its checkout, the checkout's other events, its mandate's reversals.
@@ -2048,7 +2052,7 @@ pub enum PaymentsCmd {
     Unsettled,
     /// Refunds a payment (`paid` event) at its provider, once per payment; the provider's webhook then
     /// books the refund as a reversal. Without `--amount` the order ends: what was not used goes back, and
-    /// the months it gave end on the drive of `--account`. A part of it (`--amount`) leaves the order running.
+    /// the months it gave end where `--month` or `--account` says. A part of it (`--amount`) leaves the order running.
     Refund {
         /// The `paid` payment event (`payments list --all`).
         id: i64,
@@ -2058,8 +2062,11 @@ pub enum PaymentsCmd {
         /// The amount, in the checkout's currency (`12.50`); default what was not used (`payments case`).
         #[arg(long)]
         amount: Option<String>,
-        /// The customer's account key: the months of the order end on his drive; `none` when nobody can say
-        /// where they are: then they count as used.
+        /// The number of a month that the customer's app put on his account; once for each month. Its days go off that account.
+        #[arg(long = "month", conflicts_with = "account")]
+        months: Vec<azlin_token::ending_months::MonthNumber>,
+        /// The account key of a drive on the old servers: the months of the order end there; `none` when nobody can say where
+        /// they are: then they count as used.
         #[arg(long)]
         account: Option<String>,
         /// Ask again for a refund whose answer was lost (its request is on record): the provider
@@ -2253,8 +2260,11 @@ pub enum CashCmd {
         /// The cents that go back; default what was not used (`payments case`).
         #[arg(long)]
         amount: Option<i64>,
-        /// The customer's account key: the months of the order end on his drive; `none` when nobody can say
-        /// where they are: then they count as used.
+        /// The number of a month that the customer's app put on his account; once for each month. Its days go off that account.
+        #[arg(long = "month", conflicts_with = "account")]
+        months: Vec<azlin_token::ending_months::MonthNumber>,
+        /// The account key of a drive on the old servers: the months of the order end there; `none` when nobody can say where
+        /// they are: then they count as used.
         #[arg(long)]
         account: Option<String>,
         /// Show the plan; post nothing.
@@ -7908,6 +7918,12 @@ async fn run(
             }
         }
         Cmd::Kit {
+            cmd: kit::command::KitCmd::Make { args },
+        } => {
+            let e = env_of(&cfg, &env)?;
+            kit::command::make_sheet(&cfg, &e, args).await?;
+        }
+        Cmd::Kit {
             cmd: kit::command::KitCmd::Check,
         } => {
             let e = env_of(&cfg, &env)?;
@@ -9500,14 +9516,18 @@ async fn run(
                     let d = payments::list_doc(&ctl, all, kind.as_deref(), days).await?;
                     out::emit(&d, payments::list_text)?;
                 }
-                PaymentsCmd::Case { account, order } => match account {
-                    Some(key) => {
-                        let d = case::doc(&ctl, &key, order.as_deref()).await?;
-                        out::emit(&d, case::text)?;
-                    }
-                    None => {
+                PaymentsCmd::Case {
+                    account,
+                    months,
+                    order,
+                } => match case::Said::of(account.as_deref(), &months) {
+                    case::Said::Nothing => {
                         let d = case::open_doc(&ctl).await?;
                         out::emit(&d, case::open_text)?;
+                    }
+                    said @ (case::Said::Nobody | case::Said::Key(_) | case::Said::Months(_)) => {
+                        let d = case::doc(&ctl, said, order.as_deref()).await?;
+                        out::emit(&d, case::text)?;
                     }
                 },
                 PaymentsCmd::Show { id } => {
@@ -9562,6 +9582,7 @@ async fn run(
                     id,
                     payment,
                     amount,
+                    months,
                     account,
                     retry,
                     dry_run,
@@ -9574,7 +9595,7 @@ async fn run(
                         id,
                         payment.as_deref(),
                         amount.as_deref(),
-                        account.as_deref(),
+                        case::Said::of(account.as_deref(), &months),
                         retry,
                         yes,
                         dry_run,
@@ -9628,10 +9649,11 @@ async fn run(
                     CashCmd::Refund {
                         code,
                         amount,
+                        months,
                         account,
                         dry_run,
                     } => {
-                        let at = account.as_deref();
+                        let at = case::Said::of(account.as_deref(), &months);
                         let a =
                             cash::refund(&ctl, &cfg, &e, &code, amount, at, yes, dry_run).await?;
                         out::emit(&a, |a| action_text(a, out::done_line))?;

@@ -2,8 +2,8 @@
 //! the registry state", section 2.4 "an account moves to another group whole" and the leader's
 //! divergence check; build unit S9, lane W1-S9a).
 //!
-//! Two digests, both BLAKE3 over the canonical bytes of the rows ([`crate::canon`]) in a fixed
-//! order, so equal states give equal digests whatever order the rows were written in:
+//! Two digests, both SHA-384 ([`Hash48Writer`]) over the canonical bytes of the rows ([`crate::canon`]) in a
+//! fixed order, so equal states give equal digests whatever order the rows were written in:
 //!
 //! - [`account_digest`] (domain `azlin-account-state-v1`): ONE account: its row, its members
 //!   and devices in key order, the revocations tied to them, and its log lines in order
@@ -27,13 +27,14 @@
 //!   ([`crate::erase_rows::erase_rows_digest`]), and the signed log of each account that has a line and no row
 //!   any more, so two servers that kept different entries of it do not have the same digest.
 //!
-//! The hashed message starts with the domain (the bytes, no length) and a version byte, then the
-//! sections: each section is `0x01` and a row for every row, then `0x00`. The format is pinned by a
-//! golden digest: a change of any field's encoding fails it.
+//! What is hashed is the domain, and then one part after the other, each behind its length. A section is one part
+//! for each row, `0x01` and the row, and then the part `0x00`. The format is pinned by a golden digest: a change of
+//! any field's encoding fails it.
 
 use std::collections::BTreeSet;
 
 use azlin_regbase::AccountId;
+use azlin_seams::{Hash48, Hash48Writer};
 
 use crate::canon::{Canon, Writer};
 use crate::entries::entries_digest;
@@ -54,9 +55,6 @@ pub const REGISTRY_STATE_DOMAIN: &str = "azlin-registry-state-v1";
 
 /// The domain of the one-account digest.
 pub const ACCOUNT_STATE_DOMAIN: &str = "azlin-account-state-v1";
-
-/// The version byte after the domain: the format of the rows' bytes and of the sections.
-pub const DIGEST_VERSION: u8 = 1;
 
 /// The most rows of one table of one account a read collects: a larger account is `TooLarge`,
 /// never truncated (planning/architecture.md section 1.4 rule 4).
@@ -96,21 +94,21 @@ const ERASED_FOLLOW: u8 = 10;
 /// The map keys follow, behind the newest map (only when there is one).
 const MAP_KEYS_FOLLOW: u8 = 11;
 
-/// Where a digest's message goes: a hasher, or a buffer for a test that wants to read it.
+/// Where the parts of a digest go: into the hash, or into a list for a test that wants to read them.
 pub(crate) trait Sink {
-    /// Appends bytes to the message.
-    fn put(&mut self, bytes: &[u8]);
+    /// Takes the next part.
+    fn put(&mut self, part: &[u8]);
 }
 
-impl Sink for blake3::Hasher {
-    fn put(&mut self, bytes: &[u8]) {
-        self.update(bytes);
+impl Sink for Hash48Writer {
+    fn put(&mut self, part: &[u8]) {
+        self.part(part);
     }
 }
 
-impl Sink for Vec<u8> {
-    fn put(&mut self, bytes: &[u8]) {
-        self.extend_from_slice(bytes);
+impl Sink for Vec<Vec<u8>> {
+    fn put(&mut self, part: &[u8]) {
+        self.push(part.to_vec());
     }
 }
 
@@ -255,11 +253,9 @@ fn section<T: Canon>(sink: &mut impl Sink, rows: &[T]) {
     sink.put(&[END_OF_SECTION]);
 }
 
-/// The message of one account's digest.
+/// The parts of one account's digest.
 pub(crate) fn write_account(sink: &mut impl Sink, id: &AccountId, rows: &AccountRows) {
     let mut w = Writer::new();
-    w.raw(ACCOUNT_STATE_DOMAIN.as_bytes());
-    w.u8(DIGEST_VERSION);
     id.put(&mut w);
     match &rows.account {
         Some(account) => {
@@ -282,10 +278,10 @@ pub(crate) fn write_account(sink: &mut impl Sink, id: &AccountId, rows: &Account
 }
 
 /// The digest of an account's rows as collected.
-pub(crate) fn digest_of_rows(id: &AccountId, rows: &AccountRows) -> [u8; 32] {
-    let mut hasher = blake3::Hasher::new();
-    write_account(&mut hasher, id, rows);
-    *hasher.finalize().as_bytes()
+pub(crate) fn digest_of_rows(id: &AccountId, rows: &AccountRows) -> Hash48 {
+    let mut hash = Hash48Writer::new(ACCOUNT_STATE_DOMAIN);
+    write_account(&mut hash, id, rows);
+    hash.finish()
 }
 
 /// The digest of one account: its rows, the revocations tied to them and its log (see the module
@@ -296,7 +292,7 @@ pub(crate) fn digest_of_rows(id: &AccountId, rows: &AccountRows) -> [u8; 32] {
 /// compares the digest of what it imported).
 ///
 /// Caller: `dump_account`, `registry_digest`; S34b (`RegistryPart::digest`).
-pub fn account_digest(r: &impl RegistryRead, id: &AccountId) -> Result<[u8; 32], StoreError> {
+pub fn account_digest(r: &impl RegistryRead, id: &AccountId) -> Result<Hash48, StoreError> {
     let rows = collect_account(r, id)?;
     Ok(digest_of_rows(id, &rows))
 }
@@ -309,23 +305,23 @@ fn write_rows_beside(
 ) -> Result<(), StoreError> {
     if let Some(entries) = entries_digest(r, account)? {
         sink.put(&[ENTRIES_FOLLOW]);
-        sink.put(&entries);
+        sink.put(entries.as_bytes());
     }
     if let Some(rows) = space_rows_digest(r, account)? {
         sink.put(&[SPACE_ROWS_FOLLOW]);
-        sink.put(&rows);
+        sink.put(rows.as_bytes());
     }
     if let Some(rows) = team_rows_digest(r, account)? {
         sink.put(&[TEAM_ROWS_FOLLOW]);
-        sink.put(&rows);
+        sink.put(rows.as_bytes());
     }
     if let Some(rows) = share_rows_digest(r, account)? {
         sink.put(&[SHARE_ROWS_FOLLOW]);
-        sink.put(&rows);
+        sink.put(rows.as_bytes());
     }
     if let Some(rows) = sync_rows_digest(r, account)? {
         sink.put(&[SYNC_ROWS_FOLLOW]);
-        sink.put(&rows);
+        sink.put(rows.as_bytes());
     }
     Ok(())
 }
@@ -337,7 +333,7 @@ fn write_erased(r: &impl RegistryRead, sink: &mut impl Sink) -> Result<(), Store
         return Ok(());
     };
     sink.put(&[ERASED_FOLLOW]);
-    sink.put(&rows);
+    sink.put(rows.as_bytes());
     each_erase_row(r, EraseRowKey::FIRST, |row| {
         let EraseRow::Line(line) = row else {
             return Ok(Further::Enough);
@@ -353,13 +349,8 @@ fn write_erased(r: &impl RegistryRead, sink: &mut impl Sink) -> Result<(), Store
     Ok(())
 }
 
-/// The message of the whole registry's digest.
+/// The parts of the whole registry's digest.
 fn write_registry(r: &impl RegistryRead, sink: &mut impl Sink) -> Result<(), StoreError> {
-    let mut w = Writer::new();
-    w.raw(REGISTRY_STATE_DOMAIN.as_bytes());
-    w.u8(DIGEST_VERSION);
-    sink.put(w.as_bytes());
-
     // the accounts, one digest each, in id order
     let mut after: Option<AccountId> = None;
     loop {
@@ -375,7 +366,7 @@ fn write_registry(r: &impl RegistryRead, sink: &mut impl Sink) -> Result<(), Sto
             let digest = account_digest(r, &row.account)?;
             sink.put(&[ROW_FOLLOWS]);
             sink.put(row.account.as_bytes());
-            sink.put(&digest);
+            sink.put(digest.as_bytes());
             write_rows_beside(r, sink, &row.account)?;
         }
         if done {
@@ -432,19 +423,18 @@ fn write_registry(r: &impl RegistryRead, sink: &mut impl Sink) -> Result<(), Sto
 ///
 /// Caller: the checkpoint writer and the divergence check (S40a, S9i), `Fixture` and the tests of
 /// every registry lane (determinism of an apply).
-pub fn registry_digest(r: &impl RegistryRead) -> Result<[u8; 32], StoreError> {
-    let mut hasher = blake3::Hasher::new();
-    write_registry(r, &mut hasher)?;
-    Ok(*hasher.finalize().as_bytes())
+pub fn registry_digest(r: &impl RegistryRead) -> Result<Hash48, StoreError> {
+    let mut hash = Hash48Writer::new(REGISTRY_STATE_DOMAIN);
+    write_registry(r, &mut hash)?;
+    Ok(hash.finish())
 }
 
-/// The message [`registry_digest`] hashes, for a test that reads it (it starts with the domain and
-/// the version byte).
+/// The parts that [`registry_digest`] hashes, for a test that reads them.
 ///
 /// Seam: the test of the digest format (S9A-08) and `Fixture`.
 #[cfg(any(test, feature = "testkit"))]
-pub fn registry_message(r: &impl RegistryRead) -> Result<Vec<u8>, StoreError> {
-    let mut message: Vec<u8> = Vec::new();
-    write_registry(r, &mut message)?;
-    Ok(message)
+pub fn registry_parts(r: &impl RegistryRead) -> Result<Vec<Vec<u8>>, StoreError> {
+    let mut parts: Vec<Vec<u8>> = Vec::new();
+    write_registry(r, &mut parts)?;
+    Ok(parts)
 }

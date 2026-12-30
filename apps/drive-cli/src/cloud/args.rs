@@ -41,6 +41,8 @@ pub(super) static VALUE_FLAGS: &[&str] = &[
     "--storage",
     "--words",
     "--paper",
+    "--contacts",
+    "--cards-out",
 ];
 
 /// Flags without a value.
@@ -57,7 +59,6 @@ pub(super) static SWITCHES: &[&str] = &[
     "--keep",
     "--go-on",
     "--clean",
-    "--lockdown",
 ];
 
 /// The command line, parsed.

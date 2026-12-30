@@ -19,10 +19,10 @@ use crate::account::{
     apply_entitlement, AccountOutcome, AccountRefusal, AccountWrite, DeleteFacts, Detail,
     EntitlementError, EntitlementPut, OperatorAction,
 };
-use crate::apply::ApplyCtx;
+use crate::apply::{ApplyCtx, Sure};
 use crate::columns::REGISTRY_COLUMNS;
 use crate::digest::{account_digest, registry_digest};
-use crate::rows::{AccountRow, AccountState, Holds, LogAction, LogLine};
+use crate::rows::{AccountDoor, AccountRow, AccountState, Holds, LogAction, LogLine};
 use crate::store::{Change, RegistryRead, RegistryStore};
 use crate::testkit::{filler_seal_key, filler_signer, from_map, signing_key};
 
@@ -47,7 +47,12 @@ fn s9d_01_a_valid_entitlement_creates_and_updates_the_account() {
     first.period_until = Some(day(100));
 
     let signed_first = world.ver.teach("v1", first.clone());
-    let ctx = ApplyCtx::new(MetaGroupId::new(7), LogIndex::new(1), at(0, 0));
+    let ctx = ApplyCtx::new(
+        MetaGroupId::new(7),
+        LogIndex::new(1),
+        at(0, 0),
+        Sure::Agreed,
+    );
     let cmd = EntitlementPut {
         account,
         signed: signed_first.clone(),
@@ -72,6 +77,7 @@ fn s9d_01_a_valid_entitlement_creates_and_updates_the_account() {
         holds: Holds::empty(),
         ban_until: None,
         links_disabled: false,
+        door: AccountDoor::Open,
         opaque_setup: None,
         entitlement: Some(signed_first),
         entitlement_version: 1,
@@ -538,6 +544,7 @@ fn s9d_04_an_entitlement_owns_only_its_columns() {
     row.escrow_pub = Some(filler_seal_key(0x73));
     row.opaque_setup = Some(SealedBlob::from_slice(&[9; 40]).unwrap());
     row.links_disabled = true;
+    row.door = AccountDoor::Closed;
     row.ban_until = Some(day(500));
     row.min_client = Some(ClientVersion::new(1, 2, 3));
     row.operator_seq = 9;
@@ -577,6 +584,7 @@ fn s9d_04_an_entitlement_owns_only_its_columns() {
         ("escrow_pub", after.escrow_pub == row.escrow_pub),
         ("opaque_setup", after.opaque_setup == row.opaque_setup),
         ("links_disabled", after.links_disabled == row.links_disabled),
+        ("door", after.door == row.door),
         ("ban_until", after.ban_until == row.ban_until),
         ("min_client", after.min_client == row.min_client),
         ("operator_seq", after.operator_seq == row.operator_seq),

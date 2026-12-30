@@ -211,6 +211,9 @@ event_kinds! {
     Unseal = "unseal" => EventClass::Info, Origin::Node;
     Upgrade = "upgrade" => EventClass::Info, Origin::Node;
     Vswitch = "vswitch" => EventClass::Info, Origin::Node;
+    // the operator's signed orders about accounts and keys, read by the leader of the metadata group: a row that he did not sign, an order that
+    // was not carried out, or more than 20 in an hour that take something away
+    OperatorOrders = "operator_orders" => EventClass::Paged, Origin::Node;
     OperatorCredential = "operator_credential" => EventClass::OwnQuery, Origin::ControlPlane;
     LockdownPending = "lockdown_pending" => EventClass::Info, Origin::ControlPlane;
     Platform = "platform" => EventClass::Info, Origin::Node;

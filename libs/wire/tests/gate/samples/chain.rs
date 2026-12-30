@@ -275,6 +275,14 @@ fn keys(rows: &mut Rows) {
                 WrapKind::GroupKey,
                 KeyOf::Group { group: group() },
             )]),
+            damaged: list(vec![WrapAt {
+                of: KeyOf::Member { member: member() },
+                place: WrapPlace {
+                    epoch: Epoch::new(3).unwrap(),
+                    kind: WrapKind::MemberKey,
+                    recipient: key(),
+                },
+            }]),
         },
     );
     rows.answer::<KeysAdd>("", &KeysAddAnswer {});
@@ -292,6 +300,7 @@ fn keys(rows: &mut Rows) {
                     why: WhyUnsound::Context,
                 },
             ]),
+            damaged: list(CalledDamaged::ALL.to_vec()),
         },
     );
 }

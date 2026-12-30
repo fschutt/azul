@@ -4,7 +4,7 @@
 
 use super::*;
 use azlin_proto::control::{Bucket, ControlSnapshot, ShareGrant};
-use azlin_proto::raft::{ExemptReason, ObjectMeta, PartMeta, Proof, StoredBytes};
+use azlin_proto::raft::{ExemptReason, ObjectMeta, PartMeta, Proof, StoredBytes, Sure};
 
 use crate::s3d::meta::db::MetaDb;
 
@@ -72,6 +72,7 @@ fn seal(
         snap,
         frozen_bytes: &std::collections::HashMap::new(),
         now,
+        sure: Sure::Agreed,
         me: ME,
         group_speaks_6: true,
     };
@@ -216,32 +217,49 @@ fn k12_1_every_charged_write_kind_is_held_to_the_grant() {
     }
 }
 
-/// K8-8 (TESTREVIEW27, report 2, P3): the leader's own seal stamps no earlier than the group's
-/// leader time. A meta.db whose last entry carries 1000 and a leader clock at 900: the entry is
-/// stamped 1000; a clock at 1100 stamps 1100.
+/// The time of an entry is the one of the group, and never the one that a server proposed with it. The entry says as well whether the
+/// servers agree on that time: a wait ends only with an entry on whose time they do. That the time never goes back is a matter of
+/// `raft::clock::stamps`, which has its own tests.
 #[test]
-fn k8_8_the_leader_s_seal_stamps_no_earlier_than_the_group_s_time() {
-    let mut db = MetaDb::open_memory().unwrap();
-    let mut put = writes("owner", "k", "u").remove(0);
-    put.stamp(1000);
-    apply(&mut db, 1, &put);
-    assert_eq!(db.leader_time().unwrap(), 1000);
+fn the_leader_s_seal_writes_the_time_of_the_group_and_whether_it_is_agreed() {
+    let db = MetaDb::open_memory().unwrap();
     let snap = snap();
+    // a server of the group says that it is the year 2255
+    let of_a_server = 9_000_000_000;
     let delete = RaftRequest::Delete {
         bucket: "owner".into(),
         key: "k".into(),
-        at: 0,
+        at: of_a_server,
         if_match: None,
     };
-    let sealed = seal(&db, &snap, 900, delete.clone(), ME, Some([2; 16])).unwrap();
-    assert_eq!(
-        sealed.time(),
-        Some(1000),
-        "K8-8: stamped before the last entry"
-    );
-    assert_eq!(sealed.uncharged().time(), Some(1000));
-    let later = seal(&db, &snap, 1100, delete, ME, Some([3; 16])).unwrap();
-    assert_eq!(later.time(), Some(1100));
+    let sealed = seal(&db, &snap, 1100, delete, ME, Some([2; 16])).unwrap();
+    assert_eq!(sealed.time(), Some(1100));
+    assert_eq!(sealed.uncharged().time(), Some(1100));
+    for sure in [Sure::Agreed, Sure::NotAgreed] {
+        let v = LeaderView {
+            db: &db,
+            snap: &snap,
+            frozen_bytes: &std::collections::HashMap::new(),
+            now: 1100,
+            sure,
+            me: ME,
+            group_speaks_6: true,
+        };
+        let order = RaftRequest::Registry {
+            from: azlin_proto::raft::OrderFrom::Leader,
+            at: of_a_server,
+            // whoever proposes it does not say it either
+            sure: Sure::Agreed,
+            order: Vec::new(),
+            objects: None,
+        };
+        let sealed = seal_entry(&v, order, ME, Some([3; 16])).unwrap();
+        let agreed = match sure {
+            Sure::Agreed => Some(1100),
+            Sure::NotAgreed => None,
+        };
+        assert_eq!((sealed.time(), sealed.agreed_time()), (Some(1100), agreed));
+    }
 }
 
 /// K2-2 (TESTREVIEW27, report 2, P3): the leader's seal refuses a session under a nonce another
@@ -262,7 +280,7 @@ fn k2_2_the_leader_s_seal_refuses_a_session_under_a_nonce_in_use() {
         replaces: None,
     };
     let mut first = open(1, 7, 1);
-    first.stamp(10);
+    first.stamp(10, Sure::Agreed);
     assert_eq!(apply(&mut db, 1, &first), RaftResponse::Ok);
     let snap = snap();
     let r = seal(&db, &snap, 20, open(2, 7, 1), 2, None);
@@ -343,6 +361,7 @@ fn rf4_the_leader_s_seal_scopes_a_server_s_request_id() {
         snap: &snap,
         frozen_bytes: &std::collections::HashMap::new(),
         now: 10,
+        sure: Sure::Agreed,
         me: ME,
         group_speaks_6: false,
     };
@@ -409,6 +428,7 @@ fn k1_6_the_leader_holds_an_index_commit_to_the_drives_line() {
             snap,
             frozen_bytes: frozen,
             now: 100,
+            sure: Sure::Agreed,
             me: ME,
             group_speaks_6: false,
         };

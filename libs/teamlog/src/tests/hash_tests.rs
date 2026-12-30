@@ -11,12 +11,13 @@ use azlin_policy::{
 };
 use azlin_regbase::{ClientVersion, CosignedBy, Place, Way};
 use azlin_seams::{
-    AccountId, AccountKind, ByteCount, ChainSeq, Epoch, Hash48, PolicyEpoch, RestoreEpoch, Span,
+    AccountId, AccountKind, ByteCount, ChainSeq, Epoch, Hash48, KeyId, PolicyEpoch, RestoreEpoch,
+    Span,
 };
 
 use super::kit::{
     account, along, at, by, delegate_key, device, group, hash, key, keys, keys_of, member,
-    passkey_id, passkey_key, random, rich_business, seal_key, secret_hash, way_keys,
+    names_key, passkey_id, passkey_key, random, rich_business, seal_key, secret_hash, way_keys,
 };
 use crate::apply::{apply, Actor, Admitted, EntryMeta};
 use crate::codec::{entry_bytes, EntryCodec};
@@ -26,8 +27,8 @@ use crate::groups::Group;
 use crate::hash::{entry_hash, policy_patch_bytes, ENTRY_HASH_DOMAIN, STATE_HASH_DOMAIN};
 use crate::members::{AppSpec, InRole, Invite, KeyStands, Member, MemberState, WaySet};
 use crate::ops::{
-    EntitlementState, EntitlementVersion, EscrowReason, NextGroupKey, Op, OpName, PolicyScope,
-    WayKeys,
+    AppName, EntitlementState, EntitlementVersion, EscrowReason, Names, NextGroupKey, Op, OpName,
+    PolicyScope, WayKeys,
 };
 use crate::proposal::Signer;
 use crate::roles::Role;
@@ -54,7 +55,7 @@ fn state_hash_independent_of_insertion_order() {
         state.audit_pub = rich.audit_pub.clone();
         state.group_keys = rich.group_keys.clone();
         state.refused_keys = rich.refused_keys.clone();
-        state.seal_epoch = rich.seal_epoch;
+        state.names_key = rich.names_key;
         state.entitlement = rich.entitlement.clone();
         // The past is a history. It has one order, that of the entries.
         state.past = rich.past.clone();
@@ -165,11 +166,14 @@ fn genesis_state_pins_genesis_hash() {
         device(1),
         &keys(1),
         &keys(101),
+        names_key(),
         hash(7),
         at(500),
         RestoreEpoch::new(2),
     );
     assert_eq!(state.genesis_hash(), Some(hash(7)));
+    assert_eq!(state.names_key(), Some(names_key()));
+    assert_eq!(TeamState::empty(account()).names_key(), None);
     assert_eq!(
         state.head(),
         Some(Head {
@@ -218,6 +222,7 @@ fn genesis_state_pins_genesis_hash() {
                 device_keys: keys(101),
                 random: random(),
                 policy: Policy::defaults(AccountKind::Team),
+                names_key: names_key(),
             },
             None,
         ),
@@ -233,6 +238,7 @@ fn genesis_state_pins_genesis_hash() {
         device(1),
         &keys(1),
         &keys(101),
+        names_key(),
         hash(8),
         at(500),
         RestoreEpoch::new(2),
@@ -579,7 +585,7 @@ fn cases() -> Vec<Case> {
             assert!(s.groups.insert(Group {
                 id: group(50),
                 parent: None,
-                name_sealed: None,
+                name: None,
                 log_seq: ChainSeq::MIN,
             }));
         }),
@@ -612,9 +618,10 @@ fn cases() -> Vec<Case> {
         }),
         case("audit_pub", |s| s.audit_pub = Some(seal_key(2))),
         case("audit_pub none", |s| s.audit_pub = None),
-        case("seal_epoch", |s| {
-            s.seal_epoch = Epoch::new(2).expect("epoch 2")
+        case("names_key", |s| {
+            s.names_key = Some(KeyId::from_bytes([1; KeyId::LEN]))
         }),
+        case("names_key none", |s| s.names_key = None),
         case("entitlement none", |s| s.entitlement = None),
         case("pending_opens: one less", |s| s.pending_opens.clear()),
         case("pending_opens: one more", |s| {
@@ -706,7 +713,7 @@ fn cases() -> Vec<Case> {
         case("waiting.counts_from", |s| {
             later(&mut waiting_mut(s).counts_from)
         }),
-        case("waiting.sealed", |s| waiting_mut(s).sealed = Some(vec![1])),
+        case("waiting.names", |s| waiting_mut(s).names = named(&[1])),
         // ---- Member (m2: an admin; m4: invited; m9: an app) ------------------------------------
         case("member.kind", |s| {
             member_mut(s, 2).kind = azlin_seams::MemberKind::App
@@ -831,7 +838,7 @@ fn cases() -> Vec<Case> {
                 .as_mut()
                 .expect("an app")
                 .scopes
-                .insert(crate::ops::AppName::new("mail").expect("valid"));
+                .insert(AppName::new("mail").expect("valid"));
         }),
         case("member.app.expires_at", |s| {
             member_mut(s, 9).app.as_mut().expect("an app").expires_at = Some(at(1));
@@ -887,12 +894,8 @@ fn cases() -> Vec<Case> {
         case("device.enrolled_by contacts", |s| {
             device_mut(s, 8).enrolled_by = EnrolledBy::Recovery(Way::Contacts)
         }),
-        case("device.label_sealed", |s| {
-            device_mut(s, 8).label_sealed = Some(vec![9, 8])
-        }),
-        case("device.label_sealed set", |s| {
-            device_mut(s, 1).label_sealed = Some(vec![1])
-        }),
+        case("device.label", |s| device_mut(s, 8).label = named(&[9, 8])),
+        case("device.label set", |s| device_mut(s, 1).label = named(&[1])),
         case("device.added_at", |s| device_mut(s, 8).added_at = at(1)),
         case("device.revoked_at", |s| {
             device_mut(s, 3).revoked_at = Some(at(1))
@@ -908,15 +911,9 @@ fn cases() -> Vec<Case> {
         case("group.parent other", |s| {
             group_mut(s, 12).parent = Some(group(13))
         }),
-        case("group.name_sealed none", |s| {
-            group_mut(s, 12).name_sealed = None
-        }),
-        case("group.name_sealed", |s| {
-            group_mut(s, 12).name_sealed = Some(vec![9])
-        }),
-        case("group.name_sealed set", |s| {
-            group_mut(s, 11).name_sealed = Some(vec![9])
-        }),
+        case("group.name none", |s| group_mut(s, 12).name = None),
+        case("group.name", |s| group_mut(s, 12).name = named(&[9])),
+        case("group.name set", |s| group_mut(s, 11).name = named(&[9])),
         case("group.log_seq", |s| {
             group_mut(s, 12).log_seq = ChainSeq::new(900)
         }),
@@ -1047,7 +1044,7 @@ fn fields_of_team_state(state: &TeamState) {
         escrow_pub: _,
         escrow_holders: _,
         audit_pub: _,
-        seal_epoch: _,
+        names_key: _,
         entitlement: _,
         pending_opens: _,
         group_keys: _,
@@ -1120,7 +1117,7 @@ fn fields_of_waiting(value: &Waiting) {
         helpers: _,
         asked_at: _,
         counts_from: _,
-        sealed: _,
+        names: _,
     } = value;
 }
 
@@ -1131,7 +1128,7 @@ fn fields_of_device(value: &Device) {
         keys: _,
         state: _,
         enrolled_by: _,
-        label_sealed: _,
+        label: _,
         added_at: _,
         revoked_at: _,
         hold: _,
@@ -1144,7 +1141,7 @@ fn fields_of_group(value: &Group) {
     let Group {
         id: _,
         parent: _,
-        name_sealed: _,
+        name: _,
         log_seq: _,
     } = value;
 }
@@ -1236,16 +1233,39 @@ fn a_hash_of_a_state_with_one_member_moved_between_groups_differs() {
     assert_ne!(moved.state_hash(), state.state_hash());
 }
 
+/// The names that these sealed bytes are.
+fn named(sealed: &[u8]) -> Option<Names> {
+    Some(Names::of(sealed.to_vec()))
+}
+
+/// One server gives a device the log with all names, and another one holds a name back. Both devices have the same
+/// state, so both can compare it with the one that the group of servers signs.
+#[test]
+fn a_name_that_is_held_back_is_no_other_state() {
+    let whole = base();
+    let mut without = whole.clone();
+    let name = group_mut(&mut without, 12).name.as_mut();
+    let sealed = name.map(|name| name.sealed.take());
+    assert_eq!(sealed, Some(Some(vec![1, 2, 3])), "the name was there");
+    assert_ne!(without, whole);
+    assert_eq!(without.canonical_bytes(), whole.canonical_bytes());
+    assert_eq!(without.state_hash(), whole.state_hash());
+}
+
 #[test]
 fn the_canonical_bytes_do_not_confuse_a_split_byte_string() {
-    // Length-prefixed byte strings: the sealed name `[1, 2]` of one group and `[3]` of the next are not
-    // the sealed name `[1]` of the first and `[2, 3]` of the next.
-    let mut a = base();
-    group_mut(&mut a, 11).name_sealed = Some(vec![1, 2]);
-    group_mut(&mut a, 12).name_sealed = Some(vec![3]);
-    let mut b = base();
-    group_mut(&mut b, 11).name_sealed = Some(vec![1]);
-    group_mut(&mut b, 12).name_sealed = Some(vec![2, 3]);
+    // The length stands in front of each: an app that may use "ab" and "c" is not one that may use "a" and "bc".
+    let app_with = |names: [&str; 2]| {
+        let mut state = base();
+        let scopes = names.map(|name| AppName::new(name).expect("a name"));
+        member_mut(&mut state, 9).app = Some(AppSpec {
+            scopes: std::collections::BTreeSet::from(scopes),
+            expires_at: None,
+        });
+        state
+    };
+    let a = app_with(["ab", "c"]);
+    let b = app_with(["a", "bc"]);
     assert_ne!(a.canonical_bytes(), b.canonical_bytes());
     assert_ne!(a.state_hash(), b.state_hash());
 }
@@ -1285,6 +1305,7 @@ fn read_back(patch: PolicyPatch) -> Result<Op, NotAnEntry> {
             scope: PolicyScope::Account,
             patch,
         },
+        names: None,
     };
     let bytes = entry_bytes(&entry).expect("a short entry");
     let canonical = canonical_of(&bytes).expect("the bytes of an entry");

@@ -49,7 +49,7 @@ use super::sealed::Unsound;
 use super::sent::NotAnEntry;
 use super::waits::end_waits;
 use super::{Added, ListSays, Message, NewKeys, Refused, Sent, SpacesCmd, SpacesReply};
-use crate::apply::{Applied, ApplyCtx};
+use crate::apply::{Applied, ApplyCtx, Sure, TimeNotAgreed};
 use crate::check::{AccountSays, Places};
 use crate::dispatch::sync::refused::HeadIs;
 use crate::dispatch::team_log::{team_now, RecentTeams};
@@ -465,6 +465,7 @@ pub fn every_refusal() -> Vec<Refused> {
         Refused::Account(AccountSays::Closed),
         Refused::NamesOldFiles(no_head()),
         Refused::WriterNotKnown,
+        Refused::TimeNotAgreed(TimeNotAgreed),
     ];
     let own = own.into_iter();
     own.chain(keys.map(Refused::Key))
@@ -487,6 +488,8 @@ pub struct Bed {
     /// The lists that this server has in its memory.
     pub memory: RecentSpaces,
     pub now: u64,
+    /// Whether the servers agree on that time.
+    pub sure: Sure,
     /// The teams that this server has in its memory. One that comes back from a copy starts with an empty one.
     pub teams: &'static RecentTeams,
     index: u64,
@@ -499,6 +502,7 @@ impl Bed {
             reg: MemRegistry::new(),
             memory: RecentSpaces::new(10_000),
             now: TODAY,
+            sure: Sure::Agreed,
             teams: &TEAMS,
             index: 1,
         };
@@ -511,6 +515,7 @@ impl Bed {
             device_keys: keys(ALICE),
             random: RANDOM,
             policy: Policy::defaults(kind),
+            names_key: KeyId::from_bytes([0x4E; KeyId::LEN]),
         };
         bed.team_adds(ALICE, &[], genesis);
         bed.person_has_the_row(ALICE, MemberState::Active);
@@ -560,6 +565,7 @@ impl Bed {
             epoch: head.map_or(RestoreEpoch::ZERO, |head| head.restores),
             signer: Signer::Device(device(by)),
             op,
+            names: None,
         };
         let bytes = entry_bytes(&entry).expect("a short entry");
         let along = cosigners.iter().map(|n| Cosigner {
@@ -589,6 +595,11 @@ impl Bed {
     }
 
     pub fn joins(&mut self, n: u8) {
+        self.joins_by(ALICE, n);
+    }
+
+    /// `by` invites him.
+    pub fn joins_by(&mut self, by: u8, n: u8) {
         let secret = InviteSecret([n; 32]);
         let invite = Op::MemberInvite {
             member: member(n),
@@ -598,7 +609,7 @@ impl Bed {
             groups: std::collections::BTreeSet::new(),
             app: None,
         };
-        self.team_adds(ALICE, &[], invite);
+        self.team_adds(by, &[], invite);
         let join = Op::MemberJoin {
             member: member(n),
             device: device(n),
@@ -606,7 +617,7 @@ impl Bed {
             device_keys: keys(n),
             secret,
         };
-        self.team_adds(n, &[ALICE], join);
+        self.team_adds(n, &[by], join);
         self.person_has_the_row(n, MemberState::Active);
         self.has_the_row(n, n, DeviceState::Active);
     }
@@ -767,7 +778,10 @@ impl Bed {
     }
 
     fn ctx(&self) -> ApplyCtx {
-        Fixture::new().ctx(self.index, self.now)
+        ApplyCtx {
+            sure: self.sure,
+            ..Fixture::new().ctx(self.index, self.now)
+        }
     }
 
     /// The regular work comes to this list. Nothing is written yet.

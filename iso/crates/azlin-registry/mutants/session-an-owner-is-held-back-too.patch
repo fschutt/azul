@@ -1,7 +1,7 @@
 # row: session-an-owner-is-held-back-too
 # why: an owner cannot sign in when the sign-in of the company is down, so nobody can change the rule any more
 # killers: azlin-registry:an_owner_signs_in_when_the_sign_in_of_the_company_is_down,
-#   azlin-registry:an_owner_gets_in_with_an_old_program
+#   azlin-registry:an_owner_gets_in_with_an_old_program, azlin-registry:an_owner_with_an_old_program_takes_the_rule_back
 diff --git a/iso/crates/azlin-registry/src/session/rules.rs b/iso/crates/azlin-registry/src/session/rules.rs
 --- a/iso/crates/azlin-registry/src/session/rules.rs
 +++ b/iso/crates/azlin-registry/src/session/rules.rs

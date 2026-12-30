@@ -123,6 +123,8 @@ choice! {
         5 NotKnown { why: WhyNotKnown },
         /// The object with this name has another hash.
         6 Changed { hash: PackName },
+        /// The order was stopped, or whoever gave it could not give it any more when its time had come. Only the repeat of an order hears this.
+        7 WithoutEffect,
     }
 }
 

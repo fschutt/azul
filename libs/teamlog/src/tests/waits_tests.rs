@@ -1554,6 +1554,23 @@ fn the_entries_of_one_change_need_each_other() {
     );
 }
 
+/// The entry says which sealed name belongs to it, and the name has to come with it: the device that made it may never
+/// come back, and then nobody could say what the group is called.
+#[test]
+fn a_new_entry_brings_the_names_that_it_signs() {
+    let kit = team();
+    let sales = Op::GroupCreate {
+        group: group(9),
+        parent: None,
+    };
+    let signer = Signer::Device(device(PHONE));
+    let mut entry = kit.entry(signer, sales, &[], Some(vec![7; 60]));
+    let check = |entry: &RawEntry| check_change(&kit.state, &[entry.clone()], kit.stamp());
+    assert_eq!(check(&entry), Ok(()));
+    entry.sealed = None;
+    assert_eq!(check(&entry), Err(BadChange::WithoutItsNames));
+}
+
 #[test]
 fn whoever_comes_new_brings_his_ways_back_in() {
     let mut kit = team();

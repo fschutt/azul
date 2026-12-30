@@ -1,7 +1,6 @@
 //! What a server gives out again of what the metadata group signed, and how many questions one signature answers. The keys
 //! are the real ones of a server that has made its first credential key.
 
-use std::num::NonZeroU64;
 use std::sync::atomic::Ordering;
 
 use azlin_chain::{LogRecordEnd, SpaceLog};
@@ -51,7 +50,6 @@ fn space(entries: u64, seconds: u64) -> SpaceHead {
         space: SPACE,
         place: place(entries),
         log: SpaceLog::Never {
-            next: NonZeroU64::MIN,
             restores: RestoreEpoch::ZERO,
         },
         signed: at(seconds),

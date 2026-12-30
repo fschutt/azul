@@ -10,8 +10,9 @@ use azlin_wire::{
     refuse::Refusal,
     values::{SealedNote, Setting},
     verbs::{
-        KeyOf, KeysAdd, KeysOf, MissingWrap, MissingWraps, NewWraps, RightProof, SpaceKeyGet,
-        SpaceKeyGetAnswer, WrapAdded, WrapPlace, WrappedKey, WrappedKeys, WrapsAdded,
+        CalledDamaged, KeyOf, KeysAdd, KeysOf, MissingWrap, MissingWraps, NewWraps, RightProof,
+        SpaceKeyGet, SpaceKeyGetAnswer, WrapAdded, WrapAt, WrapPlace, WrappedKey, WrappedKeys,
+        WrapsAdded,
     },
 };
 use bytes::Bytes;
@@ -26,6 +27,15 @@ use crate::{
 /// How many parts of a list of keys are read. With as many a device would have a million keys, so a longer list is one that a server
 /// makes up.
 const PARTS_MOST: usize = 1_000;
+
+/// What became of the wraps that a device left for others, and of its word that some do not open.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WrapsLeft {
+    pub added: Vec<(WrappedKey, WrapAdded)>,
+    /// Example: what lies there for Anna as "the key of sales" opens nothing. After [`CalledDamaged::Noted`] another member of the group hears
+    /// that she misses the key ([`Client::missing_keys`]), and leaves her a new wrap.
+    pub damaged: Vec<(WrapAt, CalledDamaged)>,
+}
 
 /// The note for a new device.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -144,28 +154,29 @@ impl Client {
         .await
     }
 
-    /// Leaves wraps of keys that are there already, for people who have none yet. Says for each one what became of it.
+    /// Leaves wraps of keys that are there already, for people who have none yet, and says which of the own ones do not open. The answer has
+    /// what became of each.
     ///
     /// # Errors
     ///
     /// The storage could not be asked. After [`NotDone::Unknown`] some of them may be there, and the same call again is safe: a wrap that
     /// is there stays, and the answer says so.
-    pub async fn add_keys(
-        &self,
-        wraps: &NewWraps,
-    ) -> Result<Claimed<Vec<(WrappedKey, WrapAdded)>>, NotDone> {
+    pub async fn add_keys(&self, wraps: &NewWraps) -> Result<Claimed<WrapsLeft>, NotDone> {
         let body = checked(wraps)?;
         self.until_stopped(Box::pin(async {
             let make = |_| Ok(KeysAdd {});
             let answer = self.ask(make, body, WrapsAdded::MOST, Whom::Leader).await;
             let answer = answer.map_err(Unanswered::into_not_done)?;
             let added = WrapsAdded::decode(&answer.body).map_err(odd_after_a_write)?;
-            let pairs = added.pairs(wraps).map_err(odd_after_a_write)?.into_iter();
-            Ok(Claimed::of(
-                pairs
+            let pairs = added.pairs(wraps).map_err(odd_after_a_write)?;
+            let damaged = added.damaged_pairs(wraps).map_err(odd_after_a_write)?;
+            Ok(Claimed::of(WrapsLeft {
+                added: pairs
+                    .into_iter()
                     .map(|(wrap, became)| (wrap.clone(), *became))
                     .collect(),
-            ))
+                damaged: damaged.into_iter().map(|(at, said)| (*at, *said)).collect(),
+            }))
         }))
         .await
     }
