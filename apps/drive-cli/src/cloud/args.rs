@@ -43,6 +43,7 @@ pub(super) static VALUE_FLAGS: &[&str] = &[
     "--paper",
     "--contacts",
     "--cards-out",
+    "--new-device-name",
 ];
 
 /// Flags without a value.
@@ -59,6 +60,7 @@ pub(super) static SWITCHES: &[&str] = &[
     "--keep",
     "--go-on",
     "--clean",
+    "--leave-uploads",
 ];
 
 /// The command line, parsed.

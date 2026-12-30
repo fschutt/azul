@@ -28,7 +28,10 @@ use azlin_teamlog::{
 };
 use azlin_wire::ids::Voucher;
 use azlin_wire::values::{Envelope, List, Setting, Signatures, TeamEntryBytes};
-use azlin_wire::verbs::{KeyOf, TeamChange, TeamEntry, WrapAdded, WrapKind, WrappedKey};
+use azlin_wire::verbs::{
+    CalledDamaged, KeyOf, KeysOf, MissingWrap, SpaceKeyGet, TeamChange, TeamEntry, WrapAdded,
+    WrapKind, WrappedKey,
+};
 use azul_crypto::policy::Policy as SealingRules;
 
 use super::door::{look_at, Stays};
@@ -39,7 +42,9 @@ use super::state::{team_now, TeamStates};
 use super::{AddsAs, Append, NotAdded, RecentTeams, TeamLogCmd, TeamLogReply};
 use crate::account::{EntitlementError, EntitlementFacts, EntitlementVerifier};
 use crate::apply::{Applied, ApplyCtx, Sure};
+use crate::check::Who;
 use crate::cluster_rows::{RevokedKeys, TakenMap};
+use crate::dispatch::spaces::give::{given, Given, NotGiven};
 use crate::dispatch::tests::support::{CHECKS, TODAY};
 use crate::dispatch::tick::{tick, TickCmd, Ticked};
 use crate::dispatch::{apply, Answer, Checks, Command, Entry};
@@ -47,7 +52,7 @@ use crate::entries::LogMark;
 use crate::error::ApplyError;
 use crate::rows::InvitationRow;
 use crate::store::{Change, PageLimit, RegistryRead};
-use crate::team_rows::{TeamFact, TeamRowOf};
+use crate::team_rows::{TeamFact, TeamKeyOf, TeamRowKey, TeamRowOf};
 use crate::testkit::{Fixture, SeededEntropy};
 
 /// The owner. A key, a device and a person of the tests are named by a number: Alice has the numbers from 1 to 9.
@@ -71,6 +76,8 @@ pub const MALLORY: u8 = 21;
 pub const COMPANY: u8 = 31;
 /// The key of the group "sales".
 pub const SALES: u8 = 41;
+/// The key of the group "europe".
+pub const EUROPE: u8 = 42;
 
 const RANDOM: AccountRandom = AccountRandom::from_bytes([0x5a; AccountRandom::LEN]);
 
@@ -260,6 +267,7 @@ impl Bed {
             MALLORY,
             COMPANY,
             SALES,
+            EUROPE,
         ];
         let keys: BTreeMap<u8, Keys> = all.map(|number| (number, Keys::of(number))).into();
         let mut fx = Fixture::new();
@@ -786,6 +794,72 @@ impl Bed {
         });
         self.fx.reg.seed(row.as_slice());
         says
+    }
+
+    /// What becomes of the word of a device that the wrap at this place does not open. When it is to be noted, it is.
+    pub fn calls_damaged(&mut self, by: u8, wrap: &WrappedKey, now: u64) -> CalledDamaged {
+        let team = self.team(now);
+        let became = later::damaged(
+            &self.fx.reg,
+            &team,
+            &self.account,
+            &device(by),
+            &wrap.at(),
+            at(now),
+        );
+        let (says, row) = became.expect("the store answers");
+        let account = self.account;
+        let row = row.map(|key| {
+            Change::PutTeamRow(TeamRowOf {
+                account,
+                fact: TeamFact::Key(key),
+            })
+        });
+        self.fx.reg.seed(row.as_slice());
+        says
+    }
+
+    /// What lies at the place of this wrap.
+    pub fn envelope_at(&self, wrap: &WrappedKey) -> Option<Envelope> {
+        let key = TeamRowKey::Key {
+            of: TeamKeyOf::try_from(wrap.of).expect("a key of the team"),
+            place: wrap.place(),
+        };
+        let row = self.fx.reg.team_row(&self.account, &key);
+        match row.expect("the store answers").map(|row| row.fact) {
+            Some(TeamFact::Key(there)) => Some(there.envelope),
+            Some(other) => panic!("another row lies there: {other:?}"),
+            None => None,
+        }
+    }
+
+    /// Whom somebody hears of who asks from his device who has no wrap of the first key of this kind.
+    pub fn hears_who_misses(
+        &self,
+        by: u8,
+        from: u8,
+        of: KeyOf,
+        now: u64,
+    ) -> Result<Vec<MissingWrap>, NotGiven> {
+        let ask = SpaceKeyGet {
+            of: KeysOf::Missing { of },
+            from: Epoch::FIRST,
+            after: Setting::Unset,
+        };
+        let by = Who {
+            account: self.account,
+            member: member(by),
+            device: Some(device(from)),
+        };
+        let given = self.at(now, |entry| {
+            let (rows, now) = (&self.fx.reg, entry.ctx.now);
+            given(rows, entry.checks, &by, &self.account, &ask, now)
+        });
+        match given.expect("the store answers") {
+            Given::Missing { wraps, .. } => Ok(wraps),
+            Given::Not(why) => Err(why),
+            other => panic!("an answer to another question: {other:?}"),
+        }
     }
 
     fn sent(&self, by: AddsAs, change: TeamChange) -> Append {

@@ -1,0 +1,15 @@
+# row: time-of-the-group
+# why: the time of every entry ends waits, also one on which the servers do not agree
+# killers: azinit:s3d::meta::db::agreed_tests::an_entry_that_the_servers_do_not_agree_on_moves_no_wait
+# replay: iso/scripts/mutants.sh --patch iso/mutants/TIME-EVERY-ENTRY-AGREED.patch   (apply: git apply from the repository root; undo: git apply -R)
+--- a/iso/crates/azinit/src/s3d/meta/db.rs
++++ b/iso/crates/azinit/src/s3d/meta/db.rs
+@@ -644,7 +644,7 @@
+         checker: &Checker,
+     ) -> Result<RaftResponse> {
+         // The order itself asks for the time that the servers agree on, so that comes first.
+-        if let Some(t) = req.agreed_time() {
++        if let Some(t) = req.time() {
+             note_time(tx, AGREED_TIME, t)?;
+         }
+         let resp = match req {

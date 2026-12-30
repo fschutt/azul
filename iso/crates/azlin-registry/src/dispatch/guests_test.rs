@@ -21,7 +21,7 @@ use super::*;
 use crate::check::{may, About, Asker, Known, May, Reach, Whether, Who};
 use crate::dispatch::team_log::RecentTeams;
 use crate::entries::{EntryRow, LogMark};
-use crate::rows::{DeviceState, Holds, MemberState};
+use crate::rows::{AccountDoor, AccountRow, DeviceState, Holds, MemberState};
 use crate::store::Change;
 use crate::testkit::{FaultyRead, Fixture};
 
@@ -381,13 +381,23 @@ fn somebody_who_was_only_invited_is_not_let_in() {
 fn nobody_of_a_closed_account_is_let_in() {
     let (ours, theirs) = (alices(), doras());
     let mut bed = Bed::new(&[&ours, &theirs]);
-    let mut row = bed.fx.account_row(theirs.account(), AccountKind::Team);
-    row.holds = Holds::empty()
-        .with(ReadOnlyWhy::Archived)
-        .expect("a reason of a row");
-    bed.fx.reg.seed(&[Change::PutAccount(row)]);
-    let says = bed.guest(&ours, &theirs, DORA);
-    assert_eq!(standing(&says), Some(Standing::NotActive));
+    let open = bed.fx.account_row(theirs.account(), AccountKind::Team);
+    let archived = AccountRow {
+        holds: Holds::empty()
+            .with(ReadOnlyWhy::Archived)
+            .expect("a reason of a row"),
+        ..open.clone()
+    };
+    // Somebody has stolen the papers of the owner, and the operator has closed the door.
+    let shut = AccountRow {
+        door: AccountDoor::Closed,
+        ..open
+    };
+    for row in [archived, shut] {
+        bed.fx.reg.seed(&[Change::PutAccount(row)]);
+        let says = bed.guest(&ours, &theirs, DORA);
+        assert_eq!(standing(&says), Some(Standing::NotActive));
+    }
 }
 
 /// The other company is with another metadata group. That is no "no", and no yes either: the rules refuse a grant for somebody who is not known.

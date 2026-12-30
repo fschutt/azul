@@ -22,6 +22,7 @@ use azlin_wire::verbs::{KeyOf, WrapKind, WrapPlace, WrappedKey};
 
 use crate::canon::{Canon, Reader, Writer};
 use crate::columns::{Column, ColumnKind, TimeKind};
+use crate::damaged::Called;
 use crate::entries::EntriesLimit;
 use crate::error::{CanonError, StoreError};
 use crate::space_rows::Further;
@@ -102,6 +103,8 @@ pub struct TeamKey {
     pub of: TeamKeyOf,
     pub place: WrapPlace,
     pub envelope: Envelope,
+    /// What the one who should open it says about it.
+    pub called: Called,
 }
 
 impl TeamKey {
@@ -277,7 +280,10 @@ impl Canon for TeamFact {
     fn put(&self, w: &mut Writer) {
         self.key().put(w);
         match self {
-            TeamFact::Key(key) => w.blob(key.envelope.as_bytes()),
+            TeamFact::Key(key) => {
+                w.blob(key.envelope.as_bytes());
+                key.called.put(w);
+            }
             TeamFact::Note(_, note) => w.blob(note.as_bytes()),
             TeamFact::Way(row) => {
                 row.number.put(w);
@@ -296,6 +302,7 @@ impl Canon for TeamFact {
                     of,
                     place,
                     envelope: envelope.ok_or(CanonError::BadValue("Envelope"))?,
+                    called: Called::get(r)?,
                 }))
             }
             TeamRowKey::Note(device) => {

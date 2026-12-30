@@ -4,8 +4,9 @@
 //! back, with the hashes that stand for signatures in these tests.
 
 use azlin_contract::native::Right;
+use azlin_creds::{certify, SeedSigner};
 use azlin_guest_proof::testkit::Servers;
-use azlin_regbase::{CredentialNonce, PolicyEpoch};
+use azlin_regbase::{CredentialNonce, KeyEpoch, MetaGroupId, PolicyEpoch};
 use azlin_seams::Hash48;
 use azlin_spaces::{FileRequest, GrantRole, HistoryMode, SpaceOp};
 use azlin_teamlog::{Op, Role, Which, Wipe};
@@ -15,7 +16,7 @@ use super::super::spaces::bed::*;
 use super::super::spaces::NoMemory;
 use super::*;
 use crate::check::{About, Known, Reach};
-use crate::testkit::FaultyRead;
+use crate::testkit::{FaultyRead, SeededEntropy};
 
 fn who(n: u8) -> Who {
     Who {
@@ -54,6 +55,22 @@ fn proof(shown: Shown) -> Unsigned {
         Shown::Proof(proof) => *proof,
         Shown::NotHere(why) => panic!("no proof: {why}"),
     }
+}
+
+/// The certificate that the group gave to the key of these servers.
+fn certificate(servers: &Servers) -> Certificate {
+    let mut drawn = SeededEntropy::new(11);
+    let identity = SeedSigner::generate(&mut drawn).expect("a key");
+    let certificate = certify(
+        &identity,
+        MetaGroupId::FIRST,
+        KeyEpoch::new(5),
+        servers.key().clone(),
+        LeaderTime::from_secs(0),
+        LeaderTime::from_secs(86_400),
+        &mut drawn,
+    );
+    certificate.expect("a certificate for a day")
 }
 
 fn is_not_here(shown: &Shown) -> bool {
@@ -187,11 +204,14 @@ fn whoever_sends_files_gets_the_entry_with_the_key() {
     assert_eq!(space.place, list_place(&bed));
 
     let servers = Servers::default();
+    let of_servers = certificate(&servers);
     let team = servers.sign(proof.team);
     let signed = proof
         .clone()
-        .signed(team.clone(), Some(servers.sign(space)));
+        .signed(team.clone(), Some(servers.sign(space)), &of_servers);
     let signed = signed.expect("the right heads");
+    let sent = Certificate::decode(signed.certificate.as_bytes());
+    assert_eq!(sent.expect("a certificate"), of_servers);
     assert_eq!(signed.space.as_slice().len(), 3);
     assert_eq!(signed.team_head, team);
     assert_eq!(signed.space_head, Setting::Is(servers.sign(space)));
@@ -206,7 +226,17 @@ fn whoever_sends_files_gets_the_entry_with_the_key() {
         (team, Some(servers.sign(later))),
         (servers.sign(other), Some(servers.sign(space))),
     ] {
-        assert_eq!(proof.clone().signed(team, space), None);
+        assert_eq!(proof.clone().signed(team, space, &of_servers), None);
+    }
+    // The key changed between the two heads.
+    let next = Servers::new(1);
+    let old = (servers.sign(proof.team), Some(next.sign(space)));
+    for certificate in [&of_servers, &certificate(&next)] {
+        let proof = proof.clone();
+        assert_eq!(
+            proof.signed(old.0.clone(), old.1.clone(), certificate),
+            None
+        );
     }
 }
 

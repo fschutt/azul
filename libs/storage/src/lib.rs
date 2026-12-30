@@ -194,6 +194,9 @@ pub mod encrypted;
 pub use encrypted::{
     open_encrypted, AutoEncrypted, EncryptedDrive, IndexProvider, MemoryIndex, NameIndex,
 };
+/// The files of an encrypted drive cut into chunks, which lie in packs.
+#[cfg(feature = "encryption")]
+pub mod content;
 /// An encrypted file's upload that a cut resumes at its next part.
 #[cfg(feature = "encryption")]
 pub(crate) mod encrypted_upload;

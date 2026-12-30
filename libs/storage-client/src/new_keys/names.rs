@@ -288,6 +288,13 @@ pub struct Names {
 }
 
 impl Names {
+    /// The names in a log, with what the servers have sealed for this person (`wraps`). Without the key among them all names
+    /// are missing.
+    #[must_use]
+    pub fn read(log: &TeamLog, person: &OpensWith, wraps: &[WrappedKey], now: Stamp) -> Names {
+        Names::of(log, open_key(log, person, wraps, now))
+    }
+
     /// Reads the names in a log. A later entry counts before an earlier one: a group can get a new name. What does not
     /// open, or is no name, is left out.
     #[must_use]
@@ -385,7 +392,7 @@ pub async fn read_names(
     now: Stamp,
 ) -> Result<Names, NotRead> {
     let wraps = client.wrapped_keys(KeysOf::Owner, Epoch::FIRST).await?;
-    Ok(Names::of(log, open_key(log, person, &wraps, now)))
+    Ok(Names::read(log, person, &wraps, now))
 }
 
 /// The key of the names, and the envelopes for this person that did not give it.

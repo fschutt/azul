@@ -49,7 +49,7 @@
 //! Nobody removes the last manager. An app principal signs a rekey and its own leaving, nothing else. A
 //! suspended or removed member, and a device that is not active, sign nothing.
 
-use azlin_chain::{ChainRefusal, Placement};
+use azlin_chain::{ChainRefusal, Placement, StampedBeforeHead};
 use azlin_known::Read;
 use azlin_policy::{quorum_met, AuditLevel, ExternalSharing, Policy, QuorumClass, Signatory};
 use azlin_regbase::{Fits, LogName, PasskeyProof, Place, RecordPlace, RequestId};
@@ -420,7 +420,7 @@ pub enum SpaceRefusal {
     /// An external grantee names this very account (or one of its members).
     #[error("an external grantee must be a member of another account")]
     ExternalIsInternal,
-    /// The signer's policy does not allow external members.
+    /// The signer's policy does not allow external members, and so no secret either that anybody can pass on.
     #[error("the external_sharing policy forbids external members")]
     ExternalSharingForbidden,
     /// A capability (a bearer secret) cannot be a manager.
@@ -596,6 +596,11 @@ pub enum SpaceRefusal {
         /// The time of the head.
         head: Stamp,
     },
+    /// An entry says that it came before a signed head that this device has seen, and that head does not cover it. An
+    /// alarm. Example: Bob was taken out today, and the servers write "last month" beside it. Then all that he has
+    /// written since would count for nothing.
+    #[error(transparent)]
+    StampedBeforeHead(StampedBeforeHead),
 }
 
 impl From<ChainRefusal> for SpaceRefusal {
@@ -1052,6 +1057,12 @@ impl Ctx<'_> {
                 }
                 if payer != Payer::Owner && !mutant!("spaces_capability_paid_by_grantee") {
                     return Err(SpaceRefusal::CapabilityPaidByOwner);
+                }
+                // Whoever has the secret can be anybody. So a company that shares with nobody outside gives none.
+                if self.account.policy().external_sharing != ExternalSharing::Allowed
+                    && !mutant!("spaces_capability_policy_unchecked")
+                {
+                    return Err(SpaceRefusal::ExternalSharingForbidden);
                 }
             }
         }

@@ -32,6 +32,15 @@ impl ThisDevice {
         let opens = OpensWith::new(member, &person).map_err(NoKeys::from)?;
         self.asked(|| Ok(block_on(read_names(self.client(), &team, &opens, now))??))
     }
+
+    /// The same, and no names when they cannot be read now: most of what this computer does is good without them. Only a forged list stops it.
+    pub(super) fn names_if_known(&self) -> Result<Names, Fault> {
+        match self.names() {
+            Err(alarm) if alarm.is_alarm() => Err(alarm),
+            Err(_no_names_now) => Ok(Names::default()),
+            read => read,
+        }
+    }
 }
 
 /// Somebody or something in a list: the name, or the first digits of the number when there is none. A line that says nothing would look like a

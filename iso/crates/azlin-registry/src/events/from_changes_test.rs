@@ -86,7 +86,15 @@ fn key(to: KeyFor, number: u32) -> Change {
         of: KeyOf::Space { space: PHOTOS },
         envelope: Envelope::new(vec![0xe5; 200]).unwrap(),
     };
-    of_photos(SpaceFact::Key(PHOTOS, KeyRow { to, key }))
+    of_photos(SpaceFact::Key(
+        PHOTOS,
+        KeyRow {
+            to,
+            newest: key.epoch,
+            called: crate::damaged::Called::Never,
+            key,
+        },
+    ))
 }
 
 fn head(number: u64, holds: u32) -> Change {

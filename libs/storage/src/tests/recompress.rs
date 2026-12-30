@@ -134,7 +134,7 @@ fn a_jpeg_and_a_pdf_stored_as_they_were_are_replaced_by_their_transforms() {
         assert_eq!(header.version, 2, "{path}: a version 2 object");
         let entry = drive.entry(path).unwrap();
         assert_eq!(entry.size, plain.len() as u64, "{path}: the size stays the file's");
-        assert!(entry.object.unwrap().compressed, "{path}");
+        assert!(entry.object().cloned().unwrap().compressed, "{path}");
     }
 }
 

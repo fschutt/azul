@@ -103,6 +103,11 @@ impl<'a> TeamJustRead<'a> {
         })
     }
 
+    /// The team, with everything in it that counts by now.
+    pub(crate) const fn team(&self) -> &TeamState {
+        &self.team
+    }
+
     pub(super) fn keys(&self) -> Result<KeysNow<'_>, NoNewKey> {
         let keys = self.team.keys_now(self.known);
         keys.map_err(|_| NoNewKey::ListsShort)

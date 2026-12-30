@@ -74,12 +74,29 @@ fn an_invitation_opens_an_account_from_standard_input_and_never_from_an_argument
 #[test]
 fn a_signup_on_servers_refuses_the_flags_that_it_does_not_have() {
     let settings = with_state(Path::new("/nonexistent/azdrive-state"));
-    for more in ["--name Anna", "--tier 100", "--operator example"] {
+    for more in ["--name Anna --tier 100", "--name Anna --operator example"] {
         let refused = signup(&settings, &args(&format!("signup --storage {} --recovery-out ./paper.txt {more}", storage_line())));
         assert!(refused.unwrap_err().to_string().contains("Nothing was done"), "{more}");
     }
-    let without_paper = signup(&settings, &args(&format!("signup --storage {}", storage_line())));
+    let without_paper = signup(&settings, &args(&format!("signup --storage {} --name Anna", storage_line())));
     assert!(without_paper.unwrap_err().to_string().contains("--recovery-out"));
+}
+
+/// Everybody whom Anna lets in would read an empty line in his list, and it cannot be changed later. A name with hidden characters could look like that of
+/// somebody else.
+#[test]
+fn a_signup_needs_the_name_of_the_person_and_guesses_none() {
+    let settings = with_state(Path::new("/nonexistent/azdrive-state"));
+    let signs_up = |more: &[&str]| {
+        let line = storage_line();
+        let mut words = vec!["signup", "--storage", &line, "--recovery-out", "./paper.txt"];
+        words.extend_from_slice(more);
+        let words: Vec<String> = words.into_iter().map(String::from).collect();
+        signup(&settings, &Args::parse(&words).unwrap()).unwrap_err().to_string()
+    };
+    assert!(signs_up(&[]).contains("--name NAME is missing"));
+    assert!(signs_up(&["--name", "Anna\u{202e}"]).contains("--name"));
+    assert!(signs_up(&["--name", "Anna", "--device-name", " "]).contains("--device-name"));
 }
 
 #[test]

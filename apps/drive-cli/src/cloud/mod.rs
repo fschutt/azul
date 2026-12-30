@@ -106,7 +106,7 @@ fn refuse_dry_run_where_it_is_not_read(command: &str, args: &Args) -> Result<()>
 static WITH_AN_ACCOUNT: &[&str] = &[
     "signup", "invite", "join", "status", "devices", "encryption", "encrypt", "unlock", "recover", "way-back", "mail-server", "rotate", "reencrypt",
     "packs", "leaving", "git-remote", "info", "refresh", "transport", "up", "down", "ls", "rm", "sync", "share", "lockdown",
-    "lockdown-cancel", "restore", "restore-status", "gc",
+    "lockdown-cancel", "sign-out", "restore", "restore-status", "gc",
 ];
 
 fn run_verb(args: &Args, net: &Net) -> Result<Output> {
@@ -163,7 +163,7 @@ fn run_verb(args: &Args, net: &Net) -> Result<Output> {
         #[cfg(not(all(feature = "encryption", feature = "test-hooks")))]
         "sync" => account::cmd_not_through_the_encryption(command),
         "share" => account::cmd_not_through_the_encryption(command),
-        "devices" | "way-back" | "mail-server" => {
+        "devices" | "way-back" | "sign-out" | "mail-server" => {
             bail!("{command}: this state folder has no account on storage servers (azdrive cloud signup --storage)")
         }
         "lockdown" => account::cmd_lockdown(&settings, net, args),
