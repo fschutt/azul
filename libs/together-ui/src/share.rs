@@ -3,7 +3,8 @@
 
 use azul::{
     callbacks::{ButtonOnClickCallbackType, CallbackInfo, ModalOnCloseCallbackType, RefAny, TextInputOnTextInputCallbackType, Update},
-    dom::{Dom, EventFilter},
+    css::EventFilter,
+    dom::Dom,
     str::String as AzString,
     widgets::{Modal, ModalState, OnTextInputReturn, TextInput, TextInputState, TextInputValid},
     window::WindowEventFilter,

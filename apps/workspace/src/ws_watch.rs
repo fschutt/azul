@@ -109,7 +109,7 @@ pub(crate) fn reduce(ws: &mut Ws, wish: Wish, out: &mut Vec<Effect>) {
 
 pub(crate) fn apply(ws: &mut Ws, answer: Answer) -> Next {
     match (answer.said, answer.wish) {
-        (Ok(prompt), Wish::CopyPrompt { .. }) => return Next { copy: vec![prompt], ..Next::default() },
+        (Ok(prompt), Wish::CopyPrompt { .. }) => return Next { copy: vec![(prompt, crate::ws_copying::Copied::Quietly)], ..Next::default() },
         (Ok(_), Wish::Seen { alert }) => ws.monitor.boards.see(&alert),
         (Err(words), Wish::CopyPrompt { .. } | Wish::Seen { .. }) => crate::ws_monitor::failed(ws, words),
     }
