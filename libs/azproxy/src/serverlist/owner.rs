@@ -407,7 +407,8 @@ fn nobody_says(home: &Home, name: &str, mine: &Mine, servers: &[String]) -> Fail
 }
 
 /// The servers that could say who is in the network now, when none of them did. `named`: the servers that the command is about.
-fn who_was_silent(home: &Home, network: &Network, mine: &Mine, named: &[&str], skipped: Option<&str>, answered: &[String]) -> Option<Vec<String>> {
+/// `elsewhere`: the ones that are in another network. They have answered, and they cannot say who is in this one.
+fn who_was_silent(home: &Home, network: &Network, mine: &Mine, named: &[&str], skipped: Option<&str>, answered: &[String], elsewhere: &[String]) -> Option<Vec<String>> {
     let is_named = |server: &String| named.contains(&server.as_str());
     let mut all: Vec<String> = members(home, &network.name).into_iter().filter(|server| Some(server.as_str()) != skipped).collect();
     // Without a list here, the word of a server that joins now, or leaves, is none about the others.
@@ -416,6 +417,7 @@ fn who_was_silent(home: &Home, network: &Network, mine: &Mine, named: &[&str], s
     } else {
         all.retain(|server| !is_named(server));
     }
+    all.retain(|server| !elsewhere.contains(server));
     all.sort();
     all.dedup();
     (!all.is_empty() && !all.iter().any(|server| answered.contains(server))).then_some(all)
@@ -558,6 +560,7 @@ pub fn catch_up(ssh: &dyn SshTransport, home: &Home, name: &str, about: About<'_
     let mut newer = Newer::of(&mine);
     newer.seen.extend(own.clone());
     let is_put_in = |server: &str| matches!(about, About::Servers(names) if names.contains(&server));
+    let mut elsewhere: Vec<String> = Vec::new();
     let mut at = 0;
     while let Some(server) = servers.get(at).cloned() {
         at += 1;
@@ -577,7 +580,10 @@ pub fn catch_up(ssh: &dyn SshTransport, home: &Home, name: &str, about: About<'_
             Ok(Holding::Elsewhere(other)) if is_put_in(&server) => return Err(is_elsewhere(&server, name, &other)),
             // Without a list of this network here it is a server that this computer has a login for, and no more.
             Ok(Holding::Elsewhere(_)) if !network.members.contains(&server) => continue,
-            Ok(Holding::Elsewhere(other)) => format!("it is in the network {other}"),
+            Ok(Holding::Elsewhere(other)) => {
+                elsewhere.push(server.clone());
+                format!("it is in the network {other}")
+            }
             Err(failure) => failure.message,
         };
         let later = if network.members.contains(&server) || named.contains(&server.as_str()) { ", and it gets the new list from the others when it is back" } else { "" };
@@ -611,7 +617,7 @@ pub fn catch_up(ssh: &dyn SshTransport, home: &Home, name: &str, about: About<'_
     let named: &[&str] = if refused.is_some() { &[] } else { named };
     // A list that the owner signed counts, whoever holds it.
     if !newer.heard {
-        if let Some(silent) = who_was_silent(home, &before, &mine, named, skipped, &caught.bare) {
+        if let Some(silent) = who_was_silent(home, &before, &mine, named, skipped, &caught.bare, &elsewhere) {
             caught.found = Found::Nobody(silent);
         }
     }
@@ -1074,6 +1080,25 @@ fn tell(ssh: &dyn SshTransport, home: &Home, network: &str, left: &[&str], other
         }
     }
     Ok(())
+}
+
+/// Whether `server` goes by a list of `network` from before it was taken out: the list here says of the very key that the one on the server names that it is
+/// out for ever. A server that another computer has put in again since has a new key.
+///
+/// # Errors
+///
+/// A file here that cannot be read, a server that does not answer.
+pub fn is_behind(ssh: &dyn SshTransport, home: &Home, network: &str, server: &str) -> Result<bool, Failure> {
+    let known = match mine(home, network)? {
+        Mine::List(known) => known,
+        Mine::Nothing | Mine::Damaged(_) => return Ok(false),
+    };
+    let owner = home.control_keys(false)?.keys.verify_keys();
+    let theirs = match crate::fleet::read_list(ssh, home, server, network, &owner)? {
+        Holding::List(theirs) => ServerList::of(theirs.list()).map_err(|why| Failure::config("list-damaged", why))?,
+        Holding::NoList | Holding::Elsewhere(_) => return Ok(false),
+    };
+    Ok(theirs.members.iter().find(|member| member.name == server).is_some_and(|member| known.list().is_removed(&member.link)))
 }
 
 /// Whether something waits for a server of `network`: it is in the list, or not every server knows yet that it is out ([`will_leave`]).

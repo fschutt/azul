@@ -373,7 +373,7 @@ pub(crate) fn leave_when_out(store: &Store, network: &str) -> Result<Stays, Fail
 #[cfg(feature = "install")]
 pub mod owner;
 #[cfg(feature = "install")]
-pub use owner::{build, catch_up, is_leaving, is_settled, last_change, members, publish_change, tell_again, forget, who_waits, publish_now, publish_quietly, renew, saved, undelivered, will_leave, will_leave_no_more, About, CaughtUp, Change, Found, Hears, Leavers, Newest, Published, Renewed, Saved, TakenOver, Turn};
+pub use owner::{build, catch_up, is_behind, is_leaving, is_settled, last_change, members, publish_change, tell_again, forget, who_waits, publish_now, publish_quietly, renew, saved, undelivered, will_leave, will_leave_no_more, About, CaughtUp, Change, Found, Hears, Leavers, Newest, Published, Renewed, Saved, TakenOver, Turn};
 
 #[cfg(test)]
 #[path = "serverlist_test.rs"]

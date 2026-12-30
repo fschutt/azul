@@ -177,7 +177,8 @@ impl Servers<'_> {
     }
 
     /// The networks that `network remove` takes `server` out of. The person who types it means the one that this computer shows, never one that the server came
-    /// into since. Example: `fra1` is in `shop` here, and a second computer has moved it to `blog`. The first computer leaves it in `blog`.
+    /// into since. Example: `fra1` is in `shop` here, and a second computer has moved it to `blog`. The first computer leaves it in `blog`. A server that was off
+    /// while this computer took it out of `shop` still says `shop`: that is no move, and it is told.
     fn meant(&self, server: &str, place: &Place) -> Result<Meant, Failure> {
         let noted = noted_leaving(self.home, server);
         let mut sure = Vec::new();
@@ -189,7 +190,7 @@ impl Servers<'_> {
             }
         }
         match &place.says {
-            Says::In(now) if !place.here.contains(now) => return Ok(Meant::MovedTo(now.clone())),
+            Says::In(now) if !place.here.contains(now) && !serverlist::is_behind(self.ssh, self.home, now, server)? => return Ok(Meant::MovedTo(now.clone())),
             Says::In(now) if !sure.contains(now) => sure.push(now.clone()),
             Says::In(_) | Says::NoNetwork | Says::NotHeard => {}
         }
