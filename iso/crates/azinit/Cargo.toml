@@ -36,6 +36,10 @@ dev = ["local"]
 fuzzing = []
 
 [dependencies]
+# whether somebody of another account still belongs to his team
+azlin-guest-proof = { workspace = true }
+# the signed prices that a server shows (`price_list`)
+azlin-priceview = { workspace = true }
 azlin-mesh = { workspace = true, features = ["tokio"] }
 azlin-proto = { workspace = true, features = ["approvals"] }
 # The door for azlin/1: QUIC, the fields of the protocol, the credential that a client shows, and what is stored
@@ -119,6 +123,7 @@ time = { workspace = true }
 azlin-syscalls = { workspace = true }
 
 [dev-dependencies]
+azlin-guest-proof = { workspace = true, features = ["testkit"] }
 # the rows of a space in a test
 azlin-chain = { workspace = true }
 azlin-spaces = { workspace = true }

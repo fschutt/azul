@@ -63,7 +63,7 @@ pub const FIRST: i64 = 1;
 /// written by the test `rf12_pin_schema_hashes` under `UPDATE_PINS=1`, never by hand. It carries on the pin that was
 /// control.sql's alone up to version 4.
 #[cfg_attr(not(test), allow(dead_code))]
-pub const SCHEMA_SHA256: &str = "76fc02e66d79e4d744a7f1b15631cf50120d59c994f863a7021bd76f90f58a94";
+pub const SCHEMA_SHA256: &str = "51f652e9f0515df12e0564b6f5d5980a88948f5b09ef028dd780cc367f48ff24";
 
 /// The same for `rel`: `common.sql` and `rel.sql`.
 #[cfg_attr(not(test), allow(dead_code))]
@@ -78,7 +78,7 @@ pub const SCHEMA_SHA256_OPS: &str =
 /// The same for `accounts`: `common.sql` and `accounts.sql`.
 #[cfg_attr(not(test), allow(dead_code))]
 pub const SCHEMA_SHA256_ACCOUNTS: &str =
-    "db2662b0371e525244a4c8ce8bf9600461ec5ed4243d343c0b6a39847b849d9b";
+    "112fe191743e9594df5e4b45b9921a958f508a37d3374751f57a3ff371e986f2";
 
 /// The same for `biz`: `common.sql` and `biz.sql` (the five tables of the former tax.sql are in it).
 #[cfg_attr(not(test), allow(dead_code))]

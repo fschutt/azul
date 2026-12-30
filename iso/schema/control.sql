@@ -174,8 +174,15 @@ create table if not exists map_keys (   -- the operator's map keys: the cluster'
   vouched_by integer, vouch text,       -- always null; <the root key's open half>.<its signatures>: node.toml [map] root names that key
   activated_at integer not null, created_at integer not null,
   cluster text not null default '',     -- the one cluster that the key signs for
-  uses text not null default '',        -- what it may sign: map,seeds,prices,restores,skips or a part of it
+  uses text not null default '',        -- what it may sign: map,seeds,prices,restores,skips,endpoints or a part of it
   lowest integer not null default 0);   -- the lowest generation that still signs beside this one: a stolen key ends with the word for the next
+create table if not exists database_lists (  -- where a server finds the databases, and with which token (azlin_cluster_map::endpoints): `azctl db move` and `azctl db token rotate` write them, and the servers hand them on to each other
+  server integer not null,              -- nodes.id
+  number integer not null,              -- the highest of a server counts
+  key_gen integer not null, sig text not null,  -- the map key, and its signatures over body
+  body text not null,                   -- JSON; each token in it is sealed to this one server
+  made_at integer not null,
+  primary key (server, number));
 -- RCONTROL17 RC11: an index for every query that runs often (Turso bills the rows a query reads).
 -- `schema apply` creates them after the tables and their newer columns (hrana::apply_schema).
 create index if not exists buckets_block on buckets(block_id);                 -- every node's poll
