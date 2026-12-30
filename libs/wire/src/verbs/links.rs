@@ -278,7 +278,16 @@ choice! {
         ///
         /// The title and the message are sealed with the key of the link, so they come anew with it: what is `Unset` here is gone. With a second question
         /// for them the link would have texts that nobody can open, until that question arrives.
-        4 Rotate { to: PublicLinkId, kind: LinkKind, subfolders: Switch, audience: Audience, manifest: ObjectName, request: Setting<LinkRequest>, title: Setting<SealedTitle>, message: Setting<SealedMessage> },
+        4 Rotate {
+            to: PublicLinkId,
+            kind: LinkKind,
+            subfolders: Switch,
+            audience: Audience,
+            manifest: ObjectName,
+            request: Setting<LinkRequest>,
+            title: Setting<SealedTitle>,
+            message: Setting<SealedMessage>,
+        },
         5 Pause,
         6 Resume,
     }

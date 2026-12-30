@@ -4,6 +4,7 @@
 use super::door_test::{walk, with_door};
 use super::tests::{node, on};
 use super::*;
+use crate::init::supervisor::DOOR_UID;
 use azlin_proto::node_toml::{LogsToml, NATIVE_PORT};
 
 const PEER: [u8; 4] = [203, 0, 113, 11];
@@ -103,9 +104,16 @@ fn a_program_cannot_send_where_it_has_no_business() {
     // init: names, an address and the time
     assert_eq!(reached(&plan, ROOT, IPPROTO_TCP, PEER), [53]);
     assert_eq!(reached(&plan, ROOT, IPPROTO_UDP, STRANGER), [53, 67, 123]);
-    // a user nobody wrote a line for
-    for protocol in [IPPROTO_TCP, IPPROTO_UDP] {
-        assert!(reached(&plan, 1002, protocol, PEER).is_empty());
+    // the program that has the token of the control database: the database and names
+    for to in [STRANGER, PEER] {
+        assert_eq!(reached(&plan, ROWS_UID, IPPROTO_TCP, to), [53, 443, 853]);
+        assert_eq!(reached(&plan, ROWS_UID, IPPROTO_UDP, to), [53]);
+    }
+    // the door from a socket of its own, the keys, the disks, and a copy for which there is no target
+    for uid in [DOOR_UID, 1003, crate::init::disk_program::USER, COPY_UID] {
+        for protocol in [IPPROTO_TCP, IPPROTO_UDP] {
+            assert!(reached(&plan, uid, protocol, PEER).is_empty(), "{uid}");
+        }
     }
 }
 
@@ -174,6 +182,7 @@ fn answers_the_loopback_and_the_packets_of_the_kernel_go_out() {
 fn the_ports_of_the_services_come_from_node_toml() {
     let mut node = node(on());
     node.dns = vec!["10.0.0.1:5353".into(), "tls://10.0.0.1:8853".into()];
+    node.control_url = Some("libsql://c.example.net:8081".into());
     node.offsite.url = Some("https://dav.example.net:8444/x/".into());
     node.logs = logs_at("libsql://logs.example.net:8443");
     let plan = plan_for(&node, true);
@@ -182,7 +191,17 @@ fn the_ports_of_the_services_come_from_node_toml() {
     let store = tcp(S3D_UID);
     assert!(store.contains(&8444) && store.contains(&8853), "{store:?}");
     assert!(!store.contains(&8443), "{store:?}");
-    assert_eq!(reached(&plan, S3D_UID, IPPROTO_UDP, STRANGER), [53, 5353]);
+    // the password of the target is with one program, the token of the control database with another
+    assert_eq!(tcp(COPY_UID), [53, 443, 853, 5353, 8444, 8853]);
+    // a build for servers has the address of its database built in, and takes none from node.toml
+    let mut rows = vec![53, 443, 853, 5353, 8853];
+    if cfg!(feature = "dev") {
+        rows.insert(4, 8081);
+    }
+    assert_eq!(tcp(ROWS_UID), rows);
+    for uid in [S3D_UID, ROWS_UID, COPY_UID] {
+        assert_eq!(reached(&plan, uid, IPPROTO_UDP, STRANGER), [53, 5353]);
+    }
 }
 
 /// The log shipper reads the text of node.toml, the firewall the values: both have to find the same
@@ -212,12 +231,12 @@ fn an_address_that_does_not_read_shuts_the_program_in_and_is_named() {
     let mut node = node(on());
     node.offsite.url = Some("https://dav.example.net:port/".into());
     let plan = plan_for(&node, true);
-    assert!(reached(&plan, S3D_UID, IPPROTO_TCP, PEER).is_empty());
-    assert!(
-        plan.warnings.iter().any(|w| w.contains("[offsite] url")),
-        "{:?}",
-        plan.warnings
-    );
+    for uid in [S3D_UID, COPY_UID] {
+        assert!(reached(&plan, uid, IPPROTO_TCP, PEER).is_empty(), "{uid}");
+    }
+    assert!(!reached(&plan, ROWS_UID, IPPROTO_TCP, PEER).is_empty());
+    let said = plan.warnings.iter().filter(|w| w.contains("[offsite] url"));
+    assert_eq!(said.count(), 2, "{:?}", plan.warnings);
 }
 
 /// Sends one datagram from `from_port` (0: any) to `to_port` of a computer that is not there, and says whether the

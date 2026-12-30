@@ -21,6 +21,7 @@ use azlin_spaces::SpaceRow;
 use super::super::asked::{About, May, Part, Places, Yes};
 use super::{Caller, Look, Needs, No, With};
 use crate::dispatch::links::look::{maker, record_of, MakerIs};
+use crate::erase_rows::Owner;
 use crate::error::StoreError;
 use crate::share_rows::{
     forms, LinkNow, LinkPart, RequestNow, RequestPart, ShareFact, ShareRowKey, SharedId,
@@ -72,7 +73,7 @@ impl Look<'_> {
     /// more.
     fn link(&self, id: &PublicLinkId) -> Result<Owned, No> {
         let owner = self.view.share_owner(&SharedId::Link(*id))?;
-        let account = owner.ok_or(No::Is(May::Never))?;
+        let account = owner.and_then(Owner::account).ok_or(No::Is(May::Never))?;
         let key = ShareRowKey::Link(*id, LinkPart::Now);
         match self.view.share_row(&account, &key)?.map(|row| row.fact) {
             Some(ShareFact::Link(now)) if now.link() == *id => Ok(Owned { account, now }),
@@ -84,7 +85,7 @@ impl Look<'_> {
 
     fn request(&self, id: &RequestId) -> Result<(AccountId, RequestNow), No> {
         let owner = self.view.share_owner(&SharedId::Request(*id))?;
-        let account = owner.ok_or(No::Is(May::Never))?;
+        let account = owner.and_then(Owner::account).ok_or(No::Is(May::Never))?;
         let key = ShareRowKey::Request(*id, RequestPart::Now);
         match self.view.share_row(&account, &key)?.map(|row| row.fact) {
             Some(ShareFact::Request(now)) if now.request() == *id => Ok((account, now)),

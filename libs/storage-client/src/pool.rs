@@ -380,13 +380,18 @@ impl Pool {
         })
     }
 
-    /// Greets a node for a visit to a link. The account of this program is not named.
+    /// Greets a node for a visit to a link. The account of this program is named only for [`VisitsAs::Person`].
     pub(crate) async fn greet_on_a_visit(
         &self,
         node: Proven,
+        map: HasMap,
         visits_as: VisitsAs,
     ) -> Result<Link, NoLink> {
         let (caller, body) = match visits_as {
+            VisitsAs::Person => {
+                let account = self.speaker.now().ok_or(NoLink::NoCredential)?;
+                return self.greet(node, map, Some(account)).await;
+            }
             VisitsAs::Nobody => (Caller::Stranger, Vec::new()),
             VisitsAs::Link(credential) => {
                 let holder = Holder::Link;

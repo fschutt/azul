@@ -125,7 +125,7 @@ pub(super) async fn trust_from(ctl: &Ctl, issuer: &Issuer) -> anyhow::Result<Map
     Ok(trust)
 }
 
-async fn remember(ctl: &Ctl, rows: &[KeyRow]) -> anyhow::Result<()> {
+pub(super) async fn remember(ctl: &Ctl, rows: &[KeyRow]) -> anyhow::Result<()> {
     ctl.seen.change(|seen| seen.keep_map_keys(rows)).await
 }
 
@@ -180,12 +180,12 @@ pub fn own_card_checked(env: &str) -> anyhow::Result<Option<MapKeyCard>> {
     }
 }
 
-fn key_name(env: &str) -> String {
+pub(super) fn key_name(env: &str) -> String {
     secret_name(env, "map-key")
 }
 
 /// Where a rotation keeps the map key of generation `gen` beside the current one.
-fn kept_key_name(env: &str, gen: u32) -> String {
+pub(super) fn kept_key_name(env: &str, gen: u32) -> String {
     secret_name(env, &format!("map-key-g{gen}"))
 }
 
@@ -470,7 +470,7 @@ fn same_root(at_hand: &RootKey, wanted: RootId) -> anyhow::Result<()> {
     ))
 }
 
-async fn insert_key_row(ctl: &Ctl, r: &KeyRow) -> anyhow::Result<()> {
+pub(super) async fn insert_key_row(ctl: &Ctl, r: &KeyRow) -> anyhow::Result<()> {
     ctl.client
         .execute(
             "insert into map_keys (gen, cluster, uses, lowest, pubkey, vouch, activated_at, created_at) values (?, ?, ?, ?, ?, ?, ?, ?)",
