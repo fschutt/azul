@@ -1,12 +1,9 @@
 //! A person as the team log has her, in the form in which `azlin_keys` seals her key.
 
-use azlin_keys::{
-    member::KeyBundle,
-    strong::{
-        person::{make_missing, Older, Person, PersonKey, PersonWrap, WrapName},
-        recovery::WayPublic,
-        Signer, StrongPublic,
-    },
+use azlin_keys::strong::{
+    person::{make_missing, KeyWrap, Older, Person, PersonKey, WrapName},
+    recovery::WayPublic,
+    KeyBundle, Signer, StrongPublic,
 };
 use azlin_regbase::{SealPublic, SignerPublic, Way};
 use azlin_seams::{Entropy, Epoch, KeyId, MemberId, Stamp};
@@ -62,7 +59,7 @@ pub(super) fn person_in(log: &TeamState, member: &MemberId, now: Stamp) -> Resul
 /// none.
 pub(super) fn change_of(
     entries: Vec<TeamEntry>,
-    envelopes: Vec<PersonWrap>,
+    envelopes: Vec<KeyWrap>,
     person: &Person,
     note: Setting<SealedNote>,
 ) -> Result<TeamChange, NoEntry> {
@@ -75,7 +72,7 @@ pub(super) fn change_of(
 
 /// The envelopes as messages carry them.
 pub(super) fn all_wrapped(
-    envelopes: Vec<PersonWrap>,
+    envelopes: Vec<KeyWrap>,
     person: &Person,
 ) -> Result<Vec<WrappedKey>, TooLong> {
     envelopes
@@ -94,9 +91,9 @@ pub(super) fn only_entries(entries: Vec<TeamEntry>) -> Result<TeamChange, TooLon
 }
 
 /// One envelope as a message carries it.
-fn wrapped(wrap: PersonWrap, person: &Person) -> Option<WrappedKey> {
+fn wrapped(wrap: KeyWrap, person: &Person) -> Option<WrappedKey> {
     let (kind, epoch, recipient) = match wrap.name {
-        WrapName::Older { epoch } => (WrapKind::Older, epoch, KeyId::of_kem(&person.key.keys.kem)),
+        WrapName::Older { epoch, to } => (WrapKind::Older, epoch, to),
         WrapName::Key { epoch, to } => {
             let is_way = person
                 .ways
@@ -137,7 +134,7 @@ pub(super) fn seal(
     key: &KeyBundle,
     older: Older<'_>,
     ent: &mut dyn Entropy,
-) -> Result<Vec<PersonWrap>, NoEntry> {
+) -> Result<Vec<KeyWrap>, NoEntry> {
     let policy = Policy::strongest().at(inside.now.as_secs());
     let device = inside.me.id();
     let keys = inside.me.strong()?;
