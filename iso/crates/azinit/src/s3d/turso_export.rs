@@ -49,6 +49,7 @@ use azlin_proto::units::{ByteSize, Days};
 use bytes::Bytes;
 use ed25519_dalek::SigningKey;
 
+use super::map::MayDelete;
 use super::offsite::{self, DavClient};
 use super::Node;
 use crate::util::now;
@@ -89,6 +90,9 @@ pub struct Plan {
     pub keep: Days,
     /// Where the recipients came from.
     pub source: Source,
+    /// Whether older exports may go now ([`crate::s3d::map::MapState::may_delete`]). One of them can
+    /// be what shows which of two maps came first.
+    pub old: MayDelete,
 }
 
 /// Where an export's recipients came from.
@@ -175,6 +179,7 @@ pub fn plan_with(cfg: &OffsiteToml, keep: Days, row: Option<&str>) -> Result<Pla
         recipients,
         keep: keep.max(Days::new(1)),
         source,
+        old: MayDelete::Yes,
     })
 }
 
@@ -280,10 +285,11 @@ pub async fn export_to<H: HttpPost>(
         Ok(names) => {
             // and what an earlier day's export left unfinished (DURABLE27 round 2)
             let stale = backup::stale_parts(&plan.env, &names, now);
-            for n in backup::expired(&plan.env, &names, now, plan.keep)
-                .into_iter()
-                .chain(stale)
-            {
+            let expired = match &plan.old {
+                MayDelete::Yes => backup::expired(&plan.env, &names, now, plan.keep),
+                MayDelete::No(_) => Vec::new(),
+            };
+            for n in expired.into_iter().chain(stale) {
                 match dav.delete(&format!("{OFFSITE_DIR}{n}")).await {
                     Ok(()) => pruned.push(n),
                     Err(e) => {
@@ -385,7 +391,10 @@ async fn export_once(node: &Node, at: i64) -> Result<Done, String> {
     // the recipients come from the signed snapshot, as the days kept do (B4-8)
     let plan = {
         let state = node.control.get();
-        plan_with(&node.cfg.offsite, keep(node), state.config(RECIPIENTS_KEY))?
+        Plan {
+            old: node.maps.may_delete(),
+            ..plan_with(&node.cfg.offsite, keep(node), state.config(RECIPIENTS_KEY))?
+        }
     };
     if let Source::TomlRowUnusable(why) = &plan.source {
         crate::event!(

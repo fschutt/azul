@@ -1568,7 +1568,9 @@ async fn an_offsite_restore_puts_back_every_live_key_byte_for_byte_and_no_delete
         blake3,
         cut_at: None,
     };
-    upload_snapshot(&c, &verified, 7_000).await.unwrap();
+    upload_snapshot(&c, &verified, 7_000, &crate::s3d::map::MayDelete::Yes)
+        .await
+        .unwrap();
     let dst = Mem::new();
     let got = restore_into(&dst, &c, &dir.path().join("restore-1.db")).await;
     assert_eq!(
@@ -1603,6 +1605,39 @@ async fn an_offsite_restore_puts_back_every_live_key_byte_for_byte_and_no_delete
     for gone in ["d", "p", "x"] {
         assert_eq!(stored(&fresh, gone), None, "{gone}");
     }
+}
+
+/// RED when the older snapshots go while two maps are in dispute: the one that a restore would need may be among them.
+#[tokio::test]
+async fn old_snapshots_stay_during_a_dispute() {
+    use crate::s3d::map::MayDelete;
+    let (url, _dav) = dav_server().await;
+    let c = client(&url);
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("snap.db");
+    std::fs::write(&path, b"a snapshot").unwrap();
+    let blake3 = crate::s3d::meta::sm::file_blake3(&path).unwrap();
+    let snapshot = |index: u64| VerifiedSnapshot {
+        path: path.clone(),
+        index: Some(index),
+        blake3: blake3.clone(),
+        cut_at: None,
+    };
+    let there = || async {
+        let listed = c.list("meta/").await.unwrap();
+        listed.iter().filter(|n| n.ends_with(".db")).count()
+    };
+    let open = MayDelete::No(crate::s3d::store::shard::a_dispute());
+    for index in 1..=KEEP_SNAPSHOTS as u64 + 2 {
+        upload_snapshot(&c, &snapshot(index), 100, &open)
+            .await
+            .unwrap();
+    }
+    assert_eq!(there().await, KEEP_SNAPSHOTS + 2);
+    upload_snapshot(&c, &snapshot(100), 100, &MayDelete::Yes)
+        .await
+        .unwrap();
+    assert_eq!(there().await, KEEP_SNAPSHOTS);
 }
 
 // ---- REVIEW28 B4-2: a snapshot that could not be fetched is no snapshot passed over -----------------
@@ -1640,7 +1675,9 @@ async fn copy_with_two_snapshots(
     // the cursor of the copy was written by the round at 200, and a snapshot of the copy is never
     // taken after the round whose cursor describes it (a verdict reads one that is as having no age:
     // X-DELTA-NODE5-5), so both go up before it
-    upload_snapshot(&c, &first, 150).await.unwrap();
+    upload_snapshot(&c, &first, 150, &crate::s3d::map::MayDelete::Yes)
+        .await
+        .unwrap();
     src.apply(RaftRequest::Delete {
         bucket: "b".into(),
         key: "d".into(),
@@ -1649,7 +1686,9 @@ async fn copy_with_two_snapshots(
     });
     let (second, i2) = snapshot("snap-b.db");
     assert!(i2 > i1, "the delete is a later log entry");
-    upload_snapshot(&c, &second, 180).await.unwrap();
+    upload_snapshot(&c, &second, 180, &crate::s3d::map::MayDelete::Yes)
+        .await
+        .unwrap();
     (src, c, (i1, i2), a)
 }
 
@@ -5968,7 +6007,9 @@ async fn snapshot_of(src: &Mem, c: &DavClient, dir: &std::path::Path, name: &str
         blake3,
         cut_at: None,
     };
-    upload_snapshot(c, &verified, at).await.unwrap();
+    upload_snapshot(c, &verified, at, &crate::s3d::map::MayDelete::Yes)
+        .await
+        .unwrap();
     index
 }
 

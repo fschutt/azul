@@ -2108,5 +2108,8 @@ mod outcome_tests;
 mod short_test;
 
 #[cfg(test)]
+mod dispute_test;
+
+#[cfg(test)]
 #[path = "../review27/pg.rs"]
 mod review27;

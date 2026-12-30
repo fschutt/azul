@@ -747,7 +747,7 @@ impl Node {
             req = RaftRequest::PieceMissing { chunk_id, slot, k };
         }
         // a placed commit counts only with receipts that save every chunk under the newest map
-        placed::check_proof(self, &mut req)?;
+        placed::check_proof(&self.maps, &mut req)?;
         // another server's liveness report speaks only of its own disks
         if let RaftRequest::Liveness {
             reporter, entries, ..
@@ -3216,10 +3216,20 @@ pub(crate) async fn destroy_input<S: DestroyInput>(input: &S) -> Result<S::State
     Ok(input.state())
 }
 
+/// Whether the leader may change the voters. An error says why not.
+fn voters_may_change(
+    dispute: Option<&azlin_proto::placement::sign::Dispute>,
+) -> Result<(), String> {
+    match dispute {
+        None => Ok(()),
+        Some(dispute) => Err(dispute.to_string()),
+    }
+}
+
 /// The leader keeps the Raft membership equal to the block's `nodes` rows. `node replace` puts the
 /// new node into the slot; the nodes re-read `nodes` on their next poll and reconfigure. It changes
 /// the voters only on rows it read again just now ([`destroy_input`]): a stale leader would revert
-/// a replace.
+/// a replace. While two maps are in dispute the voters stay as they are: the maps name them too.
 async fn membership_loop(node: Arc<Node>) {
     let every = Duration::from_secs(node.intervals().membership);
     let mut waiting: Option<String> = None;
@@ -3229,7 +3239,8 @@ async fn membership_loop(node: Arc<Node>) {
             waiting = None;
             continue;
         }
-        if let Err(why) = destroy_input(&*node).await {
+        let input = destroy_input(&*node).await;
+        if let Err(why) = input.and_then(|_| voters_may_change(node.maps.dispute().as_ref())) {
             let why = format!("the Raft voters stay as they are: {why}");
             if waiting.as_deref() != Some(why.as_str()) {
                 status::status_event(azlin_proto::events::EventKind::Membership, why.clone());
@@ -4123,6 +4134,15 @@ mod seal_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// RED when the leader puts a server into the voters, or takes one out, by one of two maps that are in dispute.
+    #[test]
+    fn no_voter_changes_during_a_dispute() {
+        let dispute = store::shard::a_dispute();
+        let why = voters_may_change(Some(&dispute)).unwrap_err();
+        assert!(why.contains("the number 2"), "{why}");
+        assert_eq!(voters_may_change(None), Ok(()));
+    }
 
     /// ARCH27 RF7 (BuildKind): the node is a dev build exactly when it has the `dev` feature,
     /// whatever its control URL: an image built without one is no longer a dev build by default

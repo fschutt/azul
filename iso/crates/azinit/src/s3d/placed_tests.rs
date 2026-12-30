@@ -1722,3 +1722,40 @@ async fn x_delta_edge_7_an_unknown_length_needs_room_for_the_most_and_an_empty_b
     assert!(taken.is_ok(), "{taken:?}");
     assert_eq!(empty.meta.reserved(), 0);
 }
+
+/// The leader during a dispute: an upload is not confirmed, and a delete goes through. RED when the leader says "saved" for
+/// shards whose place nobody knows, and RED when it stops the changes that bring no shards.
+#[test]
+fn during_a_dispute_the_leader_confirms_no_shards_and_lets_a_delete_through() {
+    let (_d, cache) = loaded(&map(1));
+    let written = BodyWritten {
+        chunks: Vec::new(),
+        md5: "m".into(),
+        sha256: "s".into(),
+        size: azlin_proto::units::ByteSize::new(0),
+        session: Some([7; 16]),
+        receipts: Vec::new(),
+        quota: QuotaCheck::Enforce(azlin_proto::raft::StoredBytes(100)),
+    };
+    let meta = ObjectMeta::default();
+    let commit = written.put_request("b".into(), "k".into(), meta, None, false);
+    let delete = RaftRequest::Delete {
+        bucket: "b".into(),
+        key: "k".into(),
+        at: 1,
+        if_match: None,
+    };
+    cache
+        .state
+        .set_dispute(Some(crate::s3d::store::shard::a_dispute()));
+    match check_proof(&cache, &mut commit.clone()) {
+        Err(ProposeError::NotProposed(why)) => assert!(why.contains("try again later"), "{why}"),
+        other => panic!("{other:?}"),
+    }
+    let mut req = delete.clone();
+    check_proof(&cache, &mut req).unwrap();
+    assert_eq!(req, delete);
+    assert!(cache.view().is_some(), "reads go on by the map it has");
+    cache.state.set_dispute(None);
+    check_proof(&cache, &mut commit.clone()).unwrap();
+}
