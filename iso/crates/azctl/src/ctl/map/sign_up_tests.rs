@@ -13,11 +13,12 @@ struct Line {
     args: SignUpArgs,
 }
 
-/// What `azctl map sign-up` followed by `words` makes of a new cluster.
+/// What `azctl map sign-up` followed by `words` makes of a new cluster that has a site for paying.
 fn after(words: &str) -> Result<SignUp, String> {
     let line = std::iter::once("sign-up").chain(words.split_whitespace());
     let line = Line::try_parse_from(line).map_err(|e| e.to_string())?;
     let mut map = fixture::first("eu1", Rule::ONE_SERVER, 0);
+    map.pay_at = fixture::pay_at();
     let sign_up = line.args.read().map_err(|e| e.to_string())?;
     set_sign_up(&mut map, sign_up).map_err(|e| e.to_string())?;
     Ok(map.sign_up)

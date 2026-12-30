@@ -420,6 +420,7 @@ impl Bed {
             reach: Reach::AllOfThePerson,
             since: at(NOW - 100),
             until: at(NOW + 3_500),
+            signed_in: None,
         }
     }
 

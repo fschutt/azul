@@ -25,12 +25,13 @@ use azlin_regbase::{AccountId, LogIndex, MemberId, RecordPlace, SpaceId, UserGro
 use azlin_spaces::{Grant, Grantee, SpaceRow};
 
 use super::{Audience, DerivedEvent, EventKind, EventSubject};
+use crate::damaged::Called;
 use crate::entries::{EntryRow, LogOf};
 use crate::error::StoreError;
-use crate::space_rows::{KeyFor, KeyRow, SpaceFact, SpaceRowOf};
+use crate::space_rows::{KeyFor, SpaceFact, SpaceRowOf};
 use crate::store::{Change, RegistryRead};
 use crate::sync_rows::{HeadPlace, SyncFact, SyncRow};
-use crate::team_rows::{TeamFact, TeamKey, TeamKeyOf, TeamRowOf};
+use crate::team_rows::{TeamFact, TeamKey, TeamKeyOf};
 
 /// The events of `changes`, which are not in `view` yet: only then can both say what is new.
 ///
@@ -86,7 +87,7 @@ pub fn from_changes(
                 SpaceFact::Grant(space, grant) => found.right(view, row, *space, grant)?,
                 SpaceFact::Key(space, key) => {
                     let old = view.space_row(&row.account, &row.key())?;
-                    if is_a_new_key(old, key) {
+                    if is_a_new_key(old.and_then(called), key.called) {
                         let newest = keys.entry((row.account, *space, key.to));
                         let newest = newest.or_insert(key.key.epoch);
                         *newest = key.key.epoch.max(*newest);
@@ -98,9 +99,11 @@ pub fn from_changes(
                 | SpaceFact::Moved(_, _) => {}
             },
             Change::PutTeamRow(row) => {
-                if let Some((group, epoch)) = key_of_a_group(row) {
-                    if view.team_row(&row.account, &row.key())?.is_none() {
-                        of_groups.insert((row.account, group, epoch));
+                if let Some((group, key)) = key_of_a_group(&row.fact) {
+                    let old = view.team_row(&row.account, &row.key())?;
+                    let old = old.and_then(|old| key_of_a_group(&old.fact).map(|(_, old)| old.called));
+                    if is_a_new_key(old, key.called) {
+                        of_groups.insert((row.account, group, key.place.epoch));
                     }
                 }
             }
@@ -158,32 +161,28 @@ pub fn from_changes(
 /// Example: Mallory's laptop has sealed rubbish to Anna, and her phone calls it damaged. Then Bob's laptop leaves a good one in the same place. Were
 /// only the first row in a place told, Anna would hear of it only when she asks again. The word that a key is damaged gives nobody a key, so it is
 /// no news to her.
-fn is_a_new_key(old: Option<SpaceRowOf>, new: &KeyRow) -> bool {
-    let had_one = match old.map(|old| old.fact) {
-        Some(SpaceFact::Key(_, old)) => !old.called.is_missing(),
-        Some(
-            SpaceFact::Root(_)
-            | SpaceFact::Now(_)
-            | SpaceFact::Grant(_, _)
-            | SpaceFact::Took(_, _)
-            | SpaceFact::Moved(_, _),
-        )
-        | None => false,
-    };
-    !had_one && !new.called.is_missing()
+fn is_a_new_key(old: Option<Called>, new: Called) -> bool {
+    let had_one = old.is_some_and(|old| !old.is_missing());
+    !had_one && !new.is_missing()
 }
 
-/// The group and the number of its key, if this row is a key of a group that is sealed to somebody.
-fn key_of_a_group(row: &TeamRowOf) -> Option<(UserGroupId, Epoch)> {
-    match &row.fact {
-        // Every field has its name here. When a row says one day that its key is damaged, as `KeyRow` does, this no longer compiles, and the good
-        // key that comes for it is not forgotten
-        TeamFact::Key(TeamKey {
-            of,
-            place,
-            envelope: _,
-        }) => match of {
-            TeamKeyOf::Group(group) => Some((*group, place.epoch)),
+/// What stood beside the key of a space that lay in this place.
+fn called(old: SpaceRowOf) -> Option<Called> {
+    match old.fact {
+        SpaceFact::Key(_, old) => Some(old.called),
+        SpaceFact::Root(_)
+        | SpaceFact::Now(_)
+        | SpaceFact::Grant(_, _)
+        | SpaceFact::Took(_, _)
+        | SpaceFact::Moved(_, _) => None,
+    }
+}
+
+/// The group and its key, if this row is a key of a group that is sealed to somebody.
+fn key_of_a_group(fact: &TeamFact) -> Option<(UserGroupId, &TeamKey)> {
+    match fact {
+        TeamFact::Key(key) => match key.of {
+            TeamKeyOf::Group(group) => Some((group, key)),
             TeamKeyOf::Member(_) | TeamKeyOf::Names => None,
         },
         TeamFact::Note(_, _) | TeamFact::Way(_) => None,

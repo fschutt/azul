@@ -6,7 +6,7 @@ use base64::Engine as _;
 
 use super::*;
 use crate::fixture::{
-    even, grid, issuer, issuer_for, link, map_key, map_key_for, map_key_of, root, root_of,
+    even, grid, issuer, issuer_for, link, map_key, map_key_for, map_key_of, pay_at, root, root_of,
     time_servers, vouched, vouched_by, CLUSTER,
 };
 use crate::map::{
@@ -1109,11 +1109,17 @@ fn a_field_nobody_knows_is_refused() {
             r#""payments":[{"#,
             r#""payments":[{"note":"x","#,
         ),
+        ("the site", r#""site":{"#, r#""site":{"note":"x","#),
         ("a time server", r#""these":[{"#, r#""these":[{"note":"x","#),
     ];
     let less = [
         ("the seeds", r#","seeds":[1,2]"#, ""),
         ("the end of a key", r#","until":null"#, ""),
+        (
+            "where somebody pays",
+            r#""pay_at":{"site":{"host":"pay.azlin.example"}},"#,
+            "",
+        ),
         ("the eligible servers", r#""meta_eligible":[1,2],"#, ""),
         ("the state of a server", r#""state":"member","#, ""),
         ("one of the four numbers", r#","signs_from":4"#, ""),
@@ -1498,6 +1504,7 @@ fn golden() -> ClusterMap {
         bytes: 5_000_000_000,
         seats: 1,
     });
+    m.pay_at = pay_at();
     m.time_servers = TimeServers::These(time_servers());
     m.seeds = vec![1, 2];
     m
