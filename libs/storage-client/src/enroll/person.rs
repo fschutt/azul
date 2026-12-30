@@ -3,14 +3,18 @@
 use azlin_keys::{
     member::KeyBundle,
     strong::{
-        person::{make_missing, Older, Person, PersonDevice, PersonKey, PersonWrap},
+        person::{make_missing, Older, Person, PersonDevice, PersonKey, PersonWrap, WrapName},
         recovery::{SetNumber, StandingWays, Way, WayPublic, WaySet},
         Signer, StrongPublic,
     },
 };
 use azlin_regbase::{SealPublic, SignerPublic, Way as WayInLog};
 use azlin_seams::{Entropy, Epoch, MemberId, Stamp};
-use azlin_teamlog::{Op, PublicKeys, TeamState, WayKeys};
+use azlin_teamlog::{Op, PublicKeys, TeamState, TooLong, WayKeys};
+use azlin_wire::{
+    values::{Envelope, List, SealedNote, Setting},
+    verbs::{KeyOf, TeamChange, TeamEntry, WrapKind, WrappedKey},
+};
 use azul_crypto::policy::Policy;
 
 use super::{
@@ -113,6 +117,50 @@ pub(super) fn person_in(log: &TeamState, member: &MemberId, now: Stamp) -> Resul
         key: key_in(log, member)?,
         devices,
         ways: ways_in(log, member)?,
+    })
+}
+
+/// A change of the team log with the key of `person` in the envelopes that go with it. The servers take all of it or
+/// none.
+pub(super) fn change_of(
+    entries: Vec<TeamEntry>,
+    envelopes: Vec<PersonWrap>,
+    person: &Person,
+    note: Setting<SealedNote>,
+) -> Result<TeamChange, NoEntry> {
+    let keys = envelopes
+        .into_iter()
+        .map(|wrap| wrapped(wrap, person))
+        .collect::<Option<Vec<WrappedKey>>>();
+    Ok(TeamChange {
+        entries: List::new(entries).ok_or(TooLong)?,
+        keys: keys.and_then(List::new).ok_or(TooLong)?,
+        note,
+    })
+}
+
+/// One envelope as a message carries it.
+fn wrapped(wrap: PersonWrap, person: &Person) -> Option<WrappedKey> {
+    let (kind, epoch, recipient) = match wrap.name {
+        WrapName::Older { epoch } => (WrapKind::Older, epoch, person.key.keys.kem.key_id()),
+        WrapName::Key { epoch, to } => {
+            let is_way = person.ways.all().any(|(_, way)| way.seal.key_id() == to);
+            let kind = if is_way {
+                WrapKind::Recovery
+            } else {
+                WrapKind::MemberKey
+            };
+            (kind, epoch, to)
+        }
+    };
+    Some(WrappedKey {
+        kind,
+        epoch,
+        recipient,
+        of: KeyOf::Member {
+            member: person.member,
+        },
+        envelope: Envelope::new(wrap.envelope.to_bytes())?,
     })
 }
 

@@ -2,15 +2,16 @@
 
 use std::collections::BTreeSet;
 
-use azlin_keys::{
-    member::KeyBundle,
-    strong::person::{PersonWrap, WrapName},
-};
+use azlin_keys::{member::KeyBundle, strong::person::WrapName};
 use azlin_regbase::{Fits, Place, ReadList};
 use azlin_seams::{AccountId, ChainSeq, Entropy, Hash48, RestoreEpoch, Span, Stamp};
 use azlin_teamlog::{
-    canonical_of, entry_bytes, entry_hash, DecodedEntry, Device, Op, SentEntry, Signer, TeamState,
-    TooLong, TEAM_LOG_DOMAIN,
+    canonical_of, entry_bytes, entry_hash, DecodedEntry, Device, Op, Signer, TeamState, TooLong,
+    TEAM_LOG_DOMAIN,
+};
+use azlin_wire::{
+    values::{List, Setting, Signatures, TeamEntryBytes},
+    verbs::TeamEntry,
 };
 
 use super::own_keys::{NoKeys, OwnDevice};
@@ -34,15 +35,6 @@ pub enum NoEntry {
     TooLong(#[from] TooLong),
     #[error(transparent)]
     Keys(#[from] NoKeys),
-}
-
-/// What goes into one change of the team log. The servers take all of it or none.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Parts {
-    /// The signed entries, in their order.
-    pub entries: Vec<SentEntry>,
-    /// The key of the person, sealed to each of her devices and ways back that has no envelope yet.
-    pub envelopes: Vec<PersonWrap>,
 }
 
 /// A device of the account, with what it has read.
@@ -71,7 +63,7 @@ impl<'a> Inside<'a> {
         &self,
         orders: Vec<Op>,
         ent: &mut dyn Entropy,
-    ) -> Result<Vec<SentEntry>, NoEntry> {
+    ) -> Result<Vec<TeamEntry>, NoEntry> {
         sign_all(Spot::after(self.log)?, self.me, self.now, orders, ent)
     }
 }
@@ -112,7 +104,7 @@ pub(super) fn sign_all(
     at: Stamp,
     orders: Vec<Op>,
     ent: &mut dyn Entropy,
-) -> Result<Vec<SentEntry>, NoEntry> {
+) -> Result<Vec<TeamEntry>, NoEntry> {
     let key = me.signing_key()?;
     let mut signed = Vec::with_capacity(orders.len());
     for op in orders {
@@ -131,12 +123,12 @@ pub(super) fn sign_all(
             .map_err(NoKeys::from)?;
         spot.seq = spot.seq.next().ok_or(NoEntry::Full)?;
         spot.prev = entry_hash(&entry);
-        signed.push(SentEntry {
-            entry,
-            signatures: signatures.as_bytes().to_vec(),
-            cosigners: Vec::new(),
-            passkeys: Vec::new(),
-            names: None,
+        signed.push(TeamEntry {
+            entry: TeamEntryBytes::new(entry).ok_or(TooLong)?,
+            signatures: Signatures::new(signatures.as_bytes().to_vec()).ok_or(TooLong)?,
+            cosigners: List::new(Vec::new()).ok_or(TooLong)?,
+            passkeys: List::new(Vec::new()).ok_or(TooLong)?,
+            names: Setting::Unset,
         });
     }
     Ok(signed)

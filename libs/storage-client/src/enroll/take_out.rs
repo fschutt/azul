@@ -6,12 +6,16 @@ use azlin_keys::{
 };
 use azlin_regbase::{Place, ReadList};
 use azlin_seams::{DeviceId, Entropy, Hash48};
-use azlin_teamlog::{entry_hash, NextMemberKeys, Op, SentEntry, Which, Wipe};
+use azlin_teamlog::{entry_hash, NextMemberKeys, Op, TooLong, Which, Wipe};
+use azlin_wire::{
+    values::{List, Setting},
+    verbs::TeamChange,
+};
 
 use super::{
-    entry::{shown, Inside, NoEntry, Parts, Shown},
+    entry::{shown, Inside, NoEntry, Shown},
     own_keys::{public_of, NoKeys},
-    person::{person_in, seal, strong_of},
+    person::{change_of, person_in, seal, strong_of},
 };
 
 /// Which other devices of one's own go.
@@ -48,7 +52,7 @@ impl From<NoKeys> for NoLock {
 /// phone would be out of the list and could still open everything new, because it has the keys of the person.
 #[derive(Debug)]
 pub struct TakeOut {
-    parts: Parts,
+    change: TeamChange,
     person: KeyBundle,
 }
 
@@ -103,14 +107,14 @@ impl TakeOut {
         ];
         let entries = inside.sign(orders, ent)?;
         Ok(TakeOut {
-            parts: Parts { entries, envelopes },
+            change: change_of(entries, envelopes, &person, Setting::Unset)?,
             person: next,
         })
     }
 
     #[must_use]
-    pub const fn parts(&self) -> &Parts {
-        &self.parts
+    pub const fn change(&self) -> &TeamChange {
+        &self.change
     }
 
     /// The next keys of the person. This device keeps them, beside the ones before, until it has read its entries in
@@ -133,7 +137,8 @@ impl TakeOut {
 ///    copy of its disk can still use, and that nobody knows of.
 #[derive(Debug)]
 pub struct SignOut {
-    entry: SentEntry,
+    change: TeamChange,
+    hash: Hash48,
 }
 
 /// This device is out, and its keys may go.
@@ -155,22 +160,22 @@ impl SignOut {
         let which = Which::One {
             device: inside.me.id(),
         };
-        let mut entries = inside.sign(vec![Op::DeviceRemove { which, wipe }], ent)?;
-        let entry = entries.pop().ok_or(NoEntry::Full)?;
-        Ok(SignOut { entry })
+        let entries = inside.sign(vec![Op::DeviceRemove { which, wipe }], ent)?;
+        let hash = entries
+            .last()
+            .map(|entry| entry_hash(entry.entry.as_bytes()))
+            .ok_or(TooLong)?;
+        let change = TeamChange {
+            entries: List::new(entries).ok_or(TooLong)?,
+            keys: List::new(Vec::new()).ok_or(TooLong)?,
+            note: Setting::Unset,
+        };
+        Ok(SignOut { change, hash })
     }
 
     #[must_use]
-    pub fn parts(&self) -> Parts {
-        Parts {
-            entries: vec![self.entry.clone()],
-            envelopes: Vec::new(),
-        }
-    }
-
-    #[must_use]
-    pub fn hash(&self) -> Hash48 {
-        entry_hash(&self.entry.entry)
+    pub const fn change(&self) -> &TeamChange {
+        &self.change
     }
 
     /// Looks for the entry in what was read, at the place that the server named.
@@ -179,7 +184,7 @@ impl SignOut {
     ///
     /// It is not there, or not yet.
     pub fn done(&self, said: &Place, read: &impl ReadList) -> Result<MayForget, Shown> {
-        match shown(&self.hash(), said, read) {
+        match shown(&self.hash, said, read) {
             Shown::InTheLog => Ok(MayForget(())),
             other => Err(other),
         }

@@ -10,11 +10,15 @@ use azlin_keys::strong::person::{Older, PersonDevice};
 use azlin_regbase::HardwareKey;
 use azlin_seams::{AccountId, Entropy, Epoch, Hash48, MemberId, Stamp};
 use azlin_teamlog::{DeviceState, Op, PublicKeys, TeamState};
+use azlin_wire::{
+    values::{SealedNote, Setting},
+    verbs::TeamChange,
+};
 
 use super::{
-    entry::{Inside, NoEntry, Parts},
+    entry::{Inside, NoEntry},
     own_keys::{NoKeys, OwnDevice},
-    person::{person_in, seal, strong_of},
+    person::{change_of, person_in, seal, strong_of},
 };
 
 /// How long a new device shows its code. Then it makes new keys and a new code.
@@ -180,8 +184,8 @@ impl Vouched {
     }
 
     /// What lets the new device in, made by another device of the same person: the signed entry, and her key sealed to
-    /// the new device. `note` is the hash of the sealed note that goes with it: what the new device has to know to
-    /// notice when it is shown an older state.
+    /// the new device. `note` goes with it: what the new device has to know to notice when it is shown an older state,
+    /// sealed. The entry names its hash, so no server can put another one in its place.
     ///
     /// # Errors
     ///
@@ -189,9 +193,10 @@ impl Vouched {
     pub fn let_in(
         &self,
         inside: &Inside<'_>,
-        note: Hash48,
+        note: SealedNote,
+        note_hash: Hash48,
         ent: &mut dyn Entropy,
-    ) -> Result<Parts, NotLetIn> {
+    ) -> Result<TeamChange, NotLetIn> {
         let member = inside.own()?.member;
         let keys = PublicKeys::from_columns(self.0.keys.clone()).map_err(|_| NotLetIn::Keys)?;
         let kem = strong_of(&keys).map_err(|_| NotLetIn::Keys)?.kem;
@@ -212,10 +217,10 @@ impl Vouched {
                 member,
                 device: self.0.device,
                 keys,
-                note: Some(note),
+                note: Some(note_hash),
             }],
             ent,
         )?;
-        Ok(Parts { entries, envelopes })
+        Ok(change_of(entries, envelopes, &person, Setting::Is(note))?)
     }
 }

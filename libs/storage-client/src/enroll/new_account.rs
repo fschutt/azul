@@ -22,12 +22,17 @@ use azlin_keys::{
 };
 use azlin_seams::{hash48, AccountId, ChainSeq, Entropy, Epoch, MemberId, Secret, Stamp};
 use azlin_teamlog::{account_number, AccountRandom, Op, PublicKeys};
+use azlin_wire::{
+    ids::Voucher,
+    values::Setting,
+    verbs::{Adding, TeamChange, TeamLogAppend},
+};
 use azul_crypto::policy::Policy;
 
 use super::{
-    entry::{sign_all, NoEntry, Parts, Spot},
+    entry::{sign_all, NoEntry, Spot},
     own_keys::{public_of, read_seeds, take, Kept, NoKeys, OwnDevice, SEEDS},
-    person::{strong_of, way_for_log},
+    person::{change_of, strong_of, way_for_log},
 };
 
 /// The form of the bytes that are kept.
@@ -133,6 +138,18 @@ impl NewAccount {
         StrongCode::from_secret(self.paper.duplicate())
     }
 
+    /// The question that goes with [`NewAccount::first_change`]. `voucher` is the secret that came with the payment or the
+    /// invitation. A storage that is free asks for none.
+    #[must_use]
+    pub const fn ask(&self, voucher: Setting<Voucher>) -> TeamLogAppend {
+        TeamLogAppend {
+            adding: Adding::First {
+                account: self.account,
+                voucher,
+            },
+        }
+    }
+
     /// Everything that the first change of the log has: the first entry, the first set of ways back, and the key of the
     /// person, sealed to this device and to the paper. The account has a way back from its first moment.
     ///
@@ -143,7 +160,11 @@ impl NewAccount {
     /// # Errors
     ///
     /// No random numbers, or too little memory.
-    pub fn first_change(&self, form: WayForm, ent: &mut dyn Entropy) -> Result<Parts, NoEntry> {
+    pub fn first_change(
+        &self,
+        form: WayForm,
+        ent: &mut dyn Entropy,
+    ) -> Result<TeamChange, NoEntry> {
         let policy = Policy::strongest().at(self.at.as_secs());
         let owner = WayOwner {
             account: self.account,
@@ -180,7 +201,7 @@ impl NewAccount {
             ent,
         )
         .map_err(NoKeys::from)?;
-        Ok(Parts { entries, envelopes })
+        change_of(entries, envelopes, &person, Setting::Unset)
     }
 
     /// The person as the log has her after the first change.

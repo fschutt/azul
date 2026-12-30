@@ -19,7 +19,7 @@ mod own_keys;
 mod person;
 mod take_out;
 
-pub use entry::{arrived, shown, Arrived, Inside, NoEntry, Parts, Shown, IN_TIME};
+pub use entry::{arrived, shown, Arrived, Inside, NoEntry, Shown, IN_TIME};
 pub use join::{NewDevice, NotLetIn, OtherAccount, SeenCode, Standing, TooOld, Vouched, CODE_LIFE};
 pub use new_account::{NewAccount, KEPT_ACCOUNT};
 pub use own_keys::{NoKeys, OwnDevice};
