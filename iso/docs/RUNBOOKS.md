@@ -293,7 +293,8 @@ server's log lines:
 - `Fault:` is a crash of this server from before this start. It stays until the next start. `Warning:` is the newest
   warning of the log, with its age.
 - `Now: started from the ISO, ready to be set up`: go on in AzCtl. `Now: started from an ISO without settings`: this is
-  the released ISO and not the one that AzCtl makes for a server.
+  the released ISO and not the one that AzCtl makes for a server. `started from the ISO, and AzCtl cannot reach it` and
+  `started from the ISO, not from its disk`: the line `Reason:` says why.
 - The same log lines go to every serial port the server has (serial-over-LAN too). A port that nobody reads
   holds nothing up.
 - A dark screen is a fault of the image, not of the server: `python3 scripts/read_screen.py` starts an image in
