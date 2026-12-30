@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""store-publish-test.py <work folder>: tests of experiments/store-publish.sh without a network and without a store.
+"""store-publish-test.py <work folder>: tests of store-publish.sh without a network and without a store.
 
 What it proves:
   1. a run id is digits and nothing else: `../x`, `*`, an empty word, `123abc`, a list with one bad word, all fail with status 2
@@ -16,7 +16,7 @@ What it proves:
      has no environment and no secret; `write` has the environment, needs `ingest` and does not run for dry-run; the actions are pinned to a commit
   6. store-join.py: the artifact lists of two runs are one list; an entry with the same key as an earlier one is not listed twice; an entry that a rule of the
      exclusions file matches goes to excluded.json with the reason and is printed by `--show`; the exclusions file of the repository holds no rule now (the Arm LLVM artifacts are in the upload)
-Run: python3 -I libs/azci-tools/experiments/store-publish-test.py <work folder>
+Run: python3 -I libs/azci-tools/store/store-publish-test.py <work folder>
 """
 import json
 import os
@@ -118,7 +118,7 @@ def main():
 
     # 4. write: a copy of the script in a work tree, with a fake upload.py and a gh that must not be called
     tree = work / "tree"
-    exp = tree / "libs" / "azci-tools" / "experiments"
+    exp = tree / "libs" / "azci-tools" / "store"
     exp.mkdir(parents=True)
     shutil.copy(SCRIPT, exp / "store-publish.sh")
     record = work / "upload-args.txt"
@@ -166,7 +166,7 @@ def main():
 
     # 7. prepare, end to end with a fake gh (run view, run download), a fake sudo and a fake ingest.sh: the files of the runs land in azci-out
     ptree = work / "ptree"
-    pexp = ptree / "libs" / "azci-tools" / "experiments"
+    pexp = ptree / "libs" / "azci-tools" / "store"
     pexp.mkdir(parents=True)
     for name in ("store-publish.sh", "store-join.py"):
         shutil.copy(HERE / name, pexp / name)
@@ -204,9 +204,9 @@ def main():
     )
     (pbin / "gh").chmod(0o755)
     # the pinned engine of x86 comes from no run: the join stops and names the run (333) that built it
-    code, out = run(ptree / "libs" / "azci-tools" / "experiments" / "store-publish.sh", ["prepare"], env_extra={"ARTIFACT_RUN": "111", "INGEST_RUNS": "222"}, path_front=pbin, cwd=ptree)
+    code, out = run(ptree / "libs" / "azci-tools" / "store" / "store-publish.sh", ["prepare"], env_extra={"ARTIFACT_RUN": "111", "INGEST_RUNS": "222"}, path_front=pbin, cwd=ptree)
     check("prepare: a pinned engine that no run brings stops the job and names its run", code == 1 and "no patched Wasmer for x86_64-unknown-linux-gnu" in out and "pins the engine of run 333" in out, "%d %s" % (code, out))
-    code, out = run(ptree / "libs" / "azci-tools" / "experiments" / "store-publish.sh", ["prepare"], env_extra={"ARTIFACT_RUN": "111", "INGEST_RUNS": "222 333"}, path_front=pbin, cwd=ptree)
+    code, out = run(ptree / "libs" / "azci-tools" / "store" / "store-publish.sh", ["prepare"], env_extra={"ARTIFACT_RUN": "111", "INGEST_RUNS": "222 333"}, path_front=pbin, cwd=ptree)
     check("prepare: ingest.sh is asked for every tool but wasmer and the ones that are not got", (ptree / "ingest-args.txt").read_text().split() == ["own", "foo"], (ptree / "ingest-args.txt").read_text() if (ptree / "ingest-args.txt").exists() else out)
     check("prepare: both engines come from their runs", (ptree / "azci-out" / "files" / "wasmer-7.6.0-x86_64").exists() and "from another run: wasmer 7.6.0 x86_64-unknown-linux-gnu" in out and "no patched Wasmer" not in out, out)
     check("prepare: the artifact of the run 111 is copied (a glob is off in the script)", (ptree / "azci-out" / "artifacts" / "rustc.x86-64-v3.llvm.wasmu").read_text().strip() == "bytes-x86" if (ptree / "azci-out" / "artifacts" / "rustc.x86-64-v3.llvm.wasmu").exists() else False, out)
@@ -366,7 +366,7 @@ def main():
 
     # 4b. make-folder: needs azci-out, and writes nothing when it is not there
     tree2 = work / "tree2"
-    exp2 = tree2 / "libs" / "azci-tools" / "experiments"
+    exp2 = tree2 / "libs" / "azci-tools" / "store"
     exp2.mkdir(parents=True)
     for name in ("store-publish.sh", "store-folder.sh"):
         shutil.copy(HERE / name, exp2 / name)
@@ -380,9 +380,9 @@ def main():
     ident.write_text(json.dumps({"default": "identity", "kinds": {}}))
     dtree = work / "dtree"
     dlib = dtree / "libs" / "azci-tools"
-    (dlib / "experiments").mkdir(parents=True)
+    (dlib / "store").mkdir(parents=True)
     for name in ("store-publish.sh", "store-join.py", "store-status.py"):
-        shutil.copy(HERE / name, dlib / "experiments" / name)
+        shutil.copy(HERE / name, dlib / "store" / name)
     for name in ("upload.py", "tools.json", "store-encoding.json", "store-exclusions.json", "store-rekey.json"):
         shutil.copy(HERE.parent / name, dlib / name)
     (dtree / "scripts").mkdir()
@@ -403,7 +403,7 @@ def main():
         {"module": "sha384:" + "ab" * 48, "engine": "7.6.0", "patch_set": "sha384:" + "cd" * 48, "compiler": "llvm-23.1", "settings": "a=b",
          "target": "x86_64-unknown-linux-gnu", "cpu": "x86-64-v3", "file": "files/rustc.wasmu"}]}))
     dry_env = {"AZCI_POLICY": str(ident), "GITHUB_RUN_ID": "555", "GITHUB_REF_NAME": "master", "ARTIFACT_RUN": "111", "INGEST_RUNS": "222 333"}
-    code, out = run(dlib / "experiments" / "store-publish.sh", ["list"], env_extra=dry_env, cwd=dtree)
+    code, out = run(dlib / "store" / "store-publish.sh", ["list"], env_extra=dry_env, cwd=dtree)
     check("list: the dry run lists the objects, says that nothing is uploaded, and names its run id for the upload",
           code == 0 and "Nothing is uploaded before the owner's go" in out and "This dry run is run 555" in out and "input dry_run" in out and "7 days" in out, "%d %s" % (code, out))
     check("list: the log says for every row whether it is new, replaced or unchanged against the record of the store, before the line with the run id",
@@ -455,7 +455,7 @@ def main():
         if tree_edit:
             tree_edit(tree_n)
         env = dict(dry_env, GHDATA=str(data))
-        code, out = run(tree_n / "libs" / "azci-tools" / "experiments" / "store-publish.sh", ["fetch-dry-run", run_id], env_extra=env, path_front=ghdir, cwd=tree_n)
+        code, out = run(tree_n / "libs" / "azci-tools" / "store" / "store-publish.sh", ["fetch-dry-run", run_id], env_extra=env, path_front=ghdir, cwd=tree_n)
         calls = (data / "calls.txt").read_text() if (data / "calls.txt").exists() else ""
         return code, out, tree_n, calls
 
@@ -471,11 +471,11 @@ def main():
     (badtree / "data").mkdir(parents=True)
     shutil.copytree(dtree, badtree / "tree")
     for bad in ["../x", "*", "12 3", "5x5", "$(id)"]:
-        code, out = run(badtree / "tree" / "libs" / "azci-tools" / "experiments" / "store-publish.sh", ["fetch-dry-run", bad], env_extra={"GHDATA": str(badtree / "data")}, path_front=ghdir, cwd=badtree / "tree")
+        code, out = run(badtree / "tree" / "libs" / "azci-tools" / "store" / "store-publish.sh", ["fetch-dry-run", bad], env_extra={"GHDATA": str(badtree / "data")}, path_front=ghdir, cwd=badtree / "tree")
         check("fetch-dry-run: %r is not a run id (status 2), and gh is not called" % bad, code == 2 and "not a run id" in out and not (badtree / "data" / "calls.txt").exists(), "%d %s" % (code, out))
-    code, out = run(badtree / "tree" / "libs" / "azci-tools" / "experiments" / "store-publish.sh", ["fetch-dry-run"], env_extra={"GHDATA": str(badtree / "data")}, path_front=ghdir, cwd=badtree / "tree")
+    code, out = run(badtree / "tree" / "libs" / "azci-tools" / "store" / "store-publish.sh", ["fetch-dry-run"], env_extra={"GHDATA": str(badtree / "data")}, path_front=ghdir, cwd=badtree / "tree")
     check("fetch-dry-run: no id says what an upload needs, and gh is not called", code == 2 and "needs the run id of the dry run" in out and "Nothing was uploaded" in out and not (badtree / "data" / "calls.txt").exists(), "%d %s" % (code, out))
-    code, out = run(badtree / "tree" / "libs" / "azci-tools" / "experiments" / "store-publish.sh", ["fetch-dry-run", "555"], env_extra={"GHDATA": str(badtree / "data"), "AZCI_TURSO_TOKEN": "x"}, path_front=ghdir, cwd=badtree / "tree")
+    code, out = run(badtree / "tree" / "libs" / "azci-tools" / "store" / "store-publish.sh", ["fetch-dry-run", "555"], env_extra={"GHDATA": str(badtree / "data"), "AZCI_TURSO_TOKEN": "x"}, path_front=ghdir, cwd=badtree / "tree")
     check("fetch-dry-run: it runs without the secrets and refuses to start with one", code == 3 and "secrets" in out, "%d %s" % (code, out))
 
     # the run is not a dry run that can be used
@@ -549,15 +549,15 @@ def main():
     code, out, _, _ = scenario("other-bytes", edit=lambda d: (d / "files" / "grep.webc").write_bytes(contents["grep.webc"] + b"x"))
     check("fetch-dry-run: a tool file with other bytes than ingest.json says was tested is refused", code != 0 and "not the bytes that were tested" in out, "%d %s" % (code, out))
     (ok_tree / "azci-out").rename(ok_tree / "azci-out-again")
-    code, out = run(ok_tree / "libs" / "azci-tools" / "experiments" / "store-publish.sh", ["fetch-dry-run", "555"], env_extra=dict(dry_env, GHDATA=str(work / "fetch-ok" / "data")), path_front=ghdir, cwd=ok_tree)
+    code, out = run(ok_tree / "libs" / "azci-tools" / "store" / "store-publish.sh", ["fetch-dry-run", "555"], env_extra=dict(dry_env, GHDATA=str(work / "fetch-ok" / "data")), path_front=ghdir, cwd=ok_tree)
     check("fetch-dry-run: it is fine to fetch again once azci-out is out of the way", code == 0, "%d %s" % (code, out))
-    code, out = run(ok_tree / "libs" / "azci-tools" / "experiments" / "store-publish.sh", ["fetch-dry-run", "555"], env_extra=dict(dry_env, GHDATA=str(work / "fetch-ok" / "data")), path_front=ghdir, cwd=ok_tree)
+    code, out = run(ok_tree / "libs" / "azci-tools" / "store" / "store-publish.sh", ["fetch-dry-run", "555"], env_extra=dict(dry_env, GHDATA=str(work / "fetch-ok" / "data")), path_front=ghdir, cwd=ok_tree)
     check("fetch-dry-run: an azci-out that exists already stops it (an upload takes the files of the dry run and nothing else)", code == 1 and "azci-out exists already" in out, "%d %s" % (code, out))
 
     # the job write on the files that fetch-dry-run handed over: the real upload.py into a local store
     store = work / "write-store.sqlite"
     wenv = dict(secrets, GO=GO, AZCI_POLICY=str(ident), AZCI_SQLITE=str(store))
-    wscript = ok_tree / "libs" / "azci-tools" / "experiments" / "store-publish.sh"
+    wscript = ok_tree / "libs" / "azci-tools" / "store" / "store-publish.sh"
     spec = json.loads((ok_tree / "azci-out" / "dry-run-list.json").read_text())
     spec["objects"][0]["digest"] = "sha384:" + "00" * 48
     (ok_tree / "azci-out" / "dry-run-list.json").write_text(json.dumps(spec))

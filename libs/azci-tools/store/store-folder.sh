@@ -2,7 +2,7 @@
 # store-folder.sh: the tool store as a folder, written from azci-out and read back with azci. For a machine that has no connection to the store.
 #   store-publish.sh folder       prepare (ingest.sh, the files of the runs, the join), then this script
 #   store-publish.sh make-folder  this script, when azci-out is there
-#   scripts/remote.sh run <ref> ubuntu-24.04 'ARTIFACT_RUN="<x86 run> <Arm run>" INGEST_RUNS="<x86 engine run> <Arm engine run>" bash libs/azci-tools/experiments/store-publish.sh folder' --lineage azci --artifacts $'azci-store/index.json\nazci-store/blobs/*\nazci-bin/*'
+#   scripts/remote.sh run <ref> ubuntu-24.04 'ARTIFACT_RUN="<x86 run> <Arm run>" INGEST_RUNS="<x86 engine run> <Arm engine run>" bash libs/azci-tools/store/store-publish.sh folder' --lineage azci --artifacts $'azci-store/index.json\nazci-store/blobs/*\nazci-bin/*'
 # The steps:
 #   1. azci is built from this checkout (cargo build --release -p azlin-azci --no-default-features). It is the writer (azci tool pack, which upload.py asks for the
 #      packed objects) and the reader of the check below: one crate version, as in a store.
@@ -36,7 +36,7 @@ echo "upload.py exit $rc after $((SECONDS - T0)) s"
 [ "$rc" -eq 0 ] || { echo "RESULT | folder | FAILED | upload.py --folder"; exit 1; }
 echo "RESULT | folder | $(ls "$FOLDER/blobs" | wc -l) blobs, $(du -sb "$FOLDER" | cut -f1) bytes in $FOLDER"
 echo "=================== 3. the folder read back with azci"
-python3 -I libs/azci-tools/experiments/store-folder-check.py "$AZ" "$FOLDER"
+python3 -I libs/azci-tools/store/store-folder-check.py "$AZ" "$FOLDER"
 rc=$?
 echo "RESULT | folder | read back: exit $rc | the whole script $((SECONDS - START)) s"
 exit "$rc"

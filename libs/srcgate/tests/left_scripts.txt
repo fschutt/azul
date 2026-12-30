@@ -5,7 +5,6 @@
 1 libs/azci-tools/experiments/dry-run-summary.py
 1 libs/azci-tools/experiments/registry-survey.py
 1 libs/azci-tools/experiments/regress-compare.sh
-1 libs/azci-tools/experiments/store-proof.sh
 1 libs/azci-tools/experiments/webc-cache.py
 1 scripts/android/setup_sdk.sh | a person starts it once on a new build machine
 1 scripts/azbridge_e2e.py
