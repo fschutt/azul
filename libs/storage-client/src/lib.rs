@@ -155,5 +155,5 @@ pub use stored::{NotProved, Stored, TooFewReceipts, PAPER_MOST};
 pub use tls::NoTls;
 pub use unneeded::{DeleteOrder, Instead, OtherOrder, StillNeeded, Unneeded};
 pub use uploads::{Committed, Resumed, Step, Uploads};
-pub use visit::{AsksOnAVisit, VisitsAs, Visitor};
+pub use visit::{AsksOnAVisit, Visitor, VisitsAs};
 pub use watch::{Following, Heard, Out};

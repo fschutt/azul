@@ -172,11 +172,8 @@ pub(crate) struct LiveStorage {
 }
 
 impl LiveStorage {
-    pub(crate) async fn at(
-        address: &StorageAddress,
-        folder: PathBuf,
-    ) -> anyhow::Result<LiveStorage> {
-        let Way { anchors, nodes } = Way::by_text(address);
+    pub(crate) async fn by(way: Way, folder: PathBuf) -> anyhow::Result<LiveStorage> {
+        let Way { anchors, nodes } = way;
         let settings = ClientSettings {
             folder,
             anchors,
@@ -428,7 +425,7 @@ pub async fn deliver(between: &Between) -> anyhow::Result<Round> {
     let site = LiveSite::at(&between.site)?;
     let key = key_in(&between.key_file, For::Settle)?;
     let address = storage_of(&between.storage)?;
-    let storage = LiveStorage::at(&address, between.folder.clone()).await?;
+    let storage = LiveStorage::by(Way::by_text(&address), between.folder.clone()).await?;
     let desk = Desk {
         site: &site,
         key: &key,

@@ -61,11 +61,14 @@ use super::allowed::{About, Asker, By, May, Reach, Right, Said, Seen, Whether, Y
 use super::answer::Ended;
 use super::between::{After, Behind, Body, Broke, ExporterValue, Gone, Link, Out, Start};
 use super::credential::Judge;
+use super::limits::pace::Rates;
+use super::limits::{Fair, Sizes};
 use super::listed::{self, Row as ListedRow};
 use super::names::{where_lies, Bucket, Place, Shelf};
 use super::pay::Prices;
 use super::room::Used;
 use super::session::Guest;
+use super::settings;
 use super::store::{Moves, Standing, Store, TooFast, Way};
 use super::verbs::{Rules, Verbs};
 use crate::s3d::control::Looked;
@@ -75,6 +78,7 @@ use crate::s3d::ingest::tests::{stage0, Stage0};
 use crate::s3d::map::Signed;
 use crate::s3d::meta::registry::checks::Checker;
 use crate::s3d::meta::registry::issue::{AskedRefresh, Refreshed};
+use crate::s3d::meta::registry::member::{AskedPaper, Paper};
 use crate::s3d::meta::registry::SqlRegistry;
 use crate::s3d::placed::tests::MemMeta;
 use crate::s3d::placed::{write_session, BodyWritten};
@@ -182,6 +186,9 @@ pub(crate) struct World {
     /// What the leader says to a question for a new credential, and the questions that reached him.
     pub(crate) refreshed: Refreshed,
     pub(crate) asked: Vec<AskedRefresh>,
+    /// What the leader says to a question for a paper, and how many of them reached him.
+    pub(crate) paper: Paper,
+    pub(crate) papers: usize,
     /// The orders for the registry that reached the leader, and what he says to the next ones. The registry has its own
     /// tests; what the tests here look at is which order comes of a message, and which answer of what the registry says.
     pub(crate) orders: Vec<Command>,
@@ -200,6 +207,8 @@ pub(crate) struct Desk {
     pub(crate) group: Arc<MemMeta>,
     around: Mutex<World>,
     pub(crate) feed: Arc<Feed>,
+    /// The shares of a server with 8 GiB.
+    pub(crate) fair: Fair,
     /// The teams and the member lists that this node has in its memory, read from [`World::registry`].
     checker: Checker,
     /// What signs the heads and the time.
@@ -231,6 +240,11 @@ impl Desk {
         Desk {
             stage: stage0(),
             feed: Feed::new(Arc::new(Memory(Arc::clone(&group))), Room::STANDARD),
+            fair: {
+                let memory = ByteSize::gib(8);
+                let door = settings::Limits::for_memory(memory);
+                Fair::new(Sizes::of(memory, &door), Rates::STANDARD)
+            },
             checker: Checker::new(),
             signs: Servers::default(),
             group,
@@ -251,6 +265,8 @@ impl Desk {
                 rights_of_the_leader: HashMap::new(),
                 refreshed: Refreshed::NotNow,
                 asked: Vec::new(),
+                paper: Paper::NotNow,
+                papers: 0,
                 orders: Vec::new(),
                 replies: VecDeque::new(),
                 stand: None,
@@ -635,6 +651,13 @@ impl Store for Arc<Desk> {
         Ok(around.refreshed.clone())
     }
 
+    async fn assert_member(&self, _: AskedPaper) -> Result<Paper, NodeError> {
+        self.unread()?;
+        let mut around = Desk::around(self);
+        around.papers += 1;
+        Ok(around.paper.clone())
+    }
+
     async fn proof(&self, _whether: &Whether) -> Read<Ended> {
         let ended = Desk::around(self).ended.clone();
         ended.map_or(Read::NotKnown(Why::NoAnswer), Read::Known)
@@ -683,6 +706,10 @@ impl Store for Arc<Desk> {
         &self.feed
     }
 
+    fn fair(&self) -> &Fair {
+        &self.fair
+    }
+
     fn map(&self) -> Read<Arc<Signed>> {
         self.signed(b"the signed map")
     }
@@ -697,7 +724,7 @@ impl Store for Arc<Desk> {
 
     fn charge(&self, _bucket: &Bucket, _bytes: ByteSize) {}
 
-    async fn turn(&self, _bucket: &Bucket, _way: Way) -> Option<Turn> {
+    async fn turn(&self, _bucket: &Bucket, _way: Way, _size: ByteSize) -> Option<Turn> {
         let mut around = Desk::around(self);
         around.turns = around.turns.checked_sub(1)?;
         Some(Turn(Arc::clone(self)))

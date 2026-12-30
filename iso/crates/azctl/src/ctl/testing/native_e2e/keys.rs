@@ -1,241 +1,98 @@
-//! The keys and credentials of one run.
+//! What a stranger brings: a credential that another storage has signed.
 //!
-//! A credential of the test is a real one: an identity key certifies a credential key, and that key signs
-//! who may do what, with the functions that a storage of ours uses. The nodes get the public half of the
-//! identity key in their node.toml (`[native.anchors]`) and check everything against it. They have no switch
-//! that lets a test in.
-//!
-//! The secret halves are made at the start of a run and are gone at its end. The nodes never see them.
+//! Everybody can run a storage, and its key signs what its owner wants: also "this is a device of Anna's account,
+//! until eight o'clock". A credential is made here with the functions that every storage uses, for the right
+//! account, the right member and the right device, and the device holds the right key for it. Only the storage is
+//! another one. Its key stands in no map of the cluster under test, so no node may take its word.
 
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use azlin_creds::{
-    certify, AppPerms, AppScope, Certificate, CredentialIssuer, GrantClaims, Holder, Scope, Scopes,
-    SeedSigner, Signer,
-};
-use azlin_keys::{ChainSeq, Entropy, OsEntropy};
-use azlin_proto::node_toml::{AnchorKey, AnchorsToml, IdentityAnchor};
-use azlin_proto::units::{Secs, UnixSecs};
-use azlin_proto::Secret;
+use azlin_creds::{certify, CredentialIssuer, GrantClaims, Holder, SeedSigner, Signer};
+use azlin_keys::{ChainSeq, OsEntropy};
+use azlin_proto::units::Secs;
 use azlin_regbase::{
-    AccountId, AnchorSet, CredentialNonce, DeviceId, DocumentKey, KeyEpoch, KeyWindow, LeaderTime,
-    MemberId, MetaGroupId, Place, PolicyEpoch, SpaceId,
+    AccountId, AnchorSet, CredentialNonce, DocumentKey, KeyEpoch, KeyWindow, LeaderTime,
+    MetaGroupId, Place, PolicyEpoch,
 };
 use azlin_seams::{hash48, RestoreEpoch};
-use base64::engine::general_purpose::STANDARD as BASE64;
-use base64::Engine;
+use azlin_space_log::Author;
 
-use super::orders::{Device, KnownDevice, Signs};
-
-/// The metadata group that owns the account of the test: a cluster of one group has the group 0.
-const GROUP: MetaGroupId = MetaGroupId::new(0);
-
-/// Which part of a credential is right, and which one is not.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Flaw {
-    /// It is for this device and this space, and valid now.
-    None,
-    /// It ran out an hour ago.
-    RanOut,
-    /// The device holds another key than the one the credential was issued for.
-    OtherKey,
-    /// The device shows a proof that was made for another connection.
-    OtherConnection,
-}
-
-/// The keys of one run: an account, and who signs its credentials.
-pub struct Keys {
-    signer: SeedSigner,
-    certificate: Certificate,
-    anchors: AnchorSet,
-    account: AccountId,
-    /// When the run began: the time since 1970.
-    began: Secs,
-}
+/// The metadata group for which the key of the other storage signs. The one of the cluster under test has the same
+/// number, so it is not the number that keeps the credential out.
+const GROUP: MetaGroupId = MetaGroupId::FIRST;
+/// How long the credential is good. A node refuses one that is good for longer than its rules allow, and that would
+/// be another reason than the one that is tested.
+const GOOD_FOR: Secs = Secs::new(600);
 
 /// What went wrong while a key or a credential was made. It says nothing about the storage.
 fn fault(what: &'static str) -> impl Fn(&dyn std::fmt::Debug) -> String {
     move |why| format!("{what}: {why:?}")
 }
 
-/// How far the team log of the account had been read when a credential was given out. The account of the test has
-/// no team log, so this names the entry with which one would begin.
-fn first_place(account: &AccountId) -> Place {
-    Place {
-        seq: ChainSeq::MIN,
-        hash: hash48("azctl test native, a team log", &[account.as_bytes()]),
-        restores: RestoreEpoch::ZERO,
-    }
-}
-
 fn at(since_1970: Secs) -> LeaderTime {
     LeaderTime::from_secs(since_1970.get())
 }
 
-impl Keys {
-    /// Makes the keys of a run.
-    ///
-    /// # Errors
-    /// The system gives no random bytes, or its clock stands before 1970.
-    pub fn make() -> Result<Keys, String> {
-        let rng = &mut OsEntropy;
-        let began = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map_err(|e| format!("the clock of this computer: {e}"))?;
-        let began = Secs::from_duration(began);
-        let key = |e| fault("a key of the test")(&e);
-        let identity = SeedSigner::generate(rng).map_err(key)?;
-        let signer = SeedSigner::generate(rng).map_err(key)?;
-        // from yesterday on: a credential that ran out was issued under the same certificate
-        let from = at(began.saturating_sub(Secs::hours(24)));
-        let certificate = certify(
-            &identity,
-            GROUP,
-            KeyEpoch::new(1),
-            signer.public(),
-            from,
-            at(began.saturating_add(Secs::hours(48))),
-            rng,
-        )
-        .map_err(|e| fault("the certificate of the test")(&e))?;
-        let window = KeyWindow {
-            public: identity.public(),
-            not_before: from,
-            not_after: None,
-            revoked_from: None,
-        };
-        let anchors = AnchorSet {
-            identity: vec![(GROUP, window)],
-            ..AnchorSet::empty()
-        };
-        let account = AccountId::generate(rng).map_err(|e| fault("an id")(&e))?;
-        Ok(Keys {
-            signer,
-            certificate,
-            anchors,
-            account,
-            began,
-        })
-    }
-
-    /// What the nodes trust: the public half of the identity key.
-    ///
-    /// # Errors
-    /// The key has a length that node.toml does not take.
-    pub fn for_the_nodes(&self) -> Result<AnchorsToml, String> {
-        let identity = self.anchors.identity.iter().map(|(group, window)| {
-            Some(IdentityAnchor {
-                group: group.get(),
-                key: AnchorKey::new(window.public.to_bytes())?,
-                from: UnixSecs::new(i64::try_from(window.not_before.as_secs()).ok()?),
-                until: None,
-            })
-        });
-        Ok(AnchorsToml {
-            identity: identity
-                .collect::<Option<_>>()
-                .ok_or("node.toml does not take the identity key of the test")?,
-            ..AnchorsToml::default()
-        })
-    }
-
-    /// The id of the account, in hexadecimal digits.
-    pub fn account(&self) -> String {
-        self.account.to_string()
-    }
-
-    /// A new space of the account.
-    ///
-    /// # Errors
-    /// The system gives no random bytes.
-    pub fn space(&self) -> Result<SpaceId, String> {
-        SpaceId::generate(&mut OsEntropy).map_err(|e| fault("an id")(&e))
-    }
-
-    /// The id of a node that does not exist, in the form in which dev.json has the others.
-    ///
-    /// # Errors
-    /// The system gives no random bytes.
-    pub fn another_node() -> Result<String, String> {
-        let mut id = [0; 48];
-        let filled = OsEntropy.fill(&mut id);
-        filled.map_err(|e| fault("an id")(&e))?;
-        Ok(hex::encode(id))
-    }
-
-    /// A new device of the account with a credential that lets it read and write `space`, and nothing else.
-    ///
-    /// # Errors
-    /// The credential cannot be made.
-    pub fn device(&self, space: SpaceId, flaw: Flaw) -> Result<Device, String> {
-        let rng = &mut OsEntropy;
-        let key = DocumentKey::generate(rng).map_err(|e| fault("a key of the test")(&e))?;
-        let named = match flaw {
-            Flaw::None | Flaw::RanOut | Flaw::OtherConnection => key.public().id(),
-            Flaw::OtherKey => {
-                let other = DocumentKey::generate(rng);
-                let other = other.map_err(|e| fault("a key of the test")(&e))?;
-                other.public().id()
-            }
-        };
-        let (issued_at, expires_at) = match flaw {
-            Flaw::None | Flaw::OtherKey | Flaw::OtherConnection => {
-                (self.began, self.began.saturating_add(Secs::hours(6)))
-            }
-            Flaw::RanOut => (
-                self.began.saturating_sub(Secs::hours(2)),
-                self.began.saturating_sub(Secs::hours(1)),
-            ),
-        };
-        let id = |e| fault("an id")(&e);
-        let device = DeviceId::generate(rng).map_err(id)?;
-        let member = MemberId::generate(rng).map_err(id)?;
-        let write = AppPerms::READ.union(AppPerms::WRITE);
-        let scope = Scope::App(AppScope {
-            space,
-            perms: write,
-        });
-        let grant = GrantClaims {
-            account: self.account,
-            member,
-            device: Some(device),
-            holder: Holder::Key(named),
-            policy_epoch: PolicyEpoch::new(1),
-            scopes: Some(Scopes::new(vec![scope]).map_err(|e| fault("the scope")(&e))?),
-            issued_at: at(issued_at),
-            expires_at: at(expires_at),
-            nonce: CredentialNonce::generate(rng).map_err(id)?,
-            sso: None,
-            hardware: None,
-            place: first_place(&self.account),
-        };
-        let issuer = CredentialIssuer::new(
-            &self.signer,
-            self.certificate.clone(),
-            &self.anchors,
-            at(issued_at),
-            rng,
-        )
-        .map_err(|e| fault("the issuer of the test")(&e))?;
-        let credential = issuer
-            .issue(grant, rng)
-            .map_err(|e| fault("the credential")(&e))?;
-        let bytes = credential
-            .encode()
-            .map_err(|e| fault("the credential")(&e))?;
-        Ok(Device {
-            credential: Secret::new(BASE64.encode(bytes)),
-            account: self.account(),
-            who: KnownDevice {
-                member: member.to_string(),
-                device: device.to_string(),
-                public: BASE64.encode(key.public().to_bytes()),
-            },
-            seed: Secret::new(BASE64.encode(key.secret().as_slice())),
-            signs: match flaw {
-                Flaw::None | Flaw::RanOut | Flaw::OtherKey => Signs::ThisConnection,
-                Flaw::OtherConnection => Signs::AnotherConnection,
-            },
-        })
-    }
+/// A credential for the device of `author`, whose key is `key`, signed by a storage that nobody here knows.
+///
+/// # Errors
+/// The system gives no random bytes, or its clock stands before 1970.
+pub fn of_another_storage(
+    account: &AccountId,
+    author: &Author,
+    key: &DocumentKey,
+) -> Result<Vec<u8>, String> {
+    let rng = &mut OsEntropy;
+    let now = SystemTime::now().duration_since(UNIX_EPOCH);
+    let now = now.map_err(|e| format!("the clock of this computer: {e}"))?;
+    let now = Secs::from_duration(now);
+    let new_key = |e| fault("a key of the other storage")(&e);
+    let identity = SeedSigner::generate(rng).map_err(new_key)?;
+    let signer = SeedSigner::generate(rng).map_err(new_key)?;
+    let from = at(now.saturating_sub(Secs::hours(1)));
+    let certificate = certify(
+        &identity,
+        GROUP,
+        KeyEpoch::new(1),
+        signer.public(),
+        from,
+        at(now.saturating_add(Secs::hours(1))),
+        rng,
+    )
+    .map_err(|e| fault("the certificate of the other storage")(&e))?;
+    let window = KeyWindow {
+        public: identity.public(),
+        not_before: from,
+        not_after: None,
+        revoked_from: None,
+    };
+    // what the servers of the other storage trust
+    let anchors = AnchorSet {
+        identity: vec![(GROUP, window)],
+        ..AnchorSet::empty()
+    };
+    let grant = GrantClaims {
+        account: *account,
+        member: author.member,
+        device: Some(author.device),
+        holder: Holder::Key(key.public().id()),
+        policy_epoch: PolicyEpoch::new(1),
+        scopes: None,
+        issued_at: at(now),
+        expires_at: at(now.saturating_add(GOOD_FOR)),
+        nonce: CredentialNonce::generate(rng).map_err(|e| fault("a number")(&e))?,
+        sso: None,
+        hardware: None,
+        place: Place {
+            seq: ChainSeq::MIN,
+            hash: hash48("azctl test native, another team log", &[account.as_bytes()]),
+            restores: RestoreEpoch::ZERO,
+        },
+    };
+    let issuer = CredentialIssuer::new(&signer, certificate, &anchors, at(now), rng)
+        .map_err(|e| fault("the issuer of the other storage")(&e))?;
+    let credential = issuer
+        .issue(grant, rng)
+        .map_err(|e| fault("the credential")(&e))?;
+    credential.encode().map_err(|e| fault("the credential")(&e))
 }

@@ -16,24 +16,18 @@
 //! same entry again: a second signature would make another entry of the same work.
 
 use std::path::{Path, PathBuf};
-use std::str::FromStr;
 use std::sync::{Mutex, PoisonError};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use azlin_client::{Base, NotDone, Ours};
-use azlin_keys::{ChainSeq, Epoch, UnixTime};
+use azlin_keys::{Epoch, UnixTime};
 use azlin_known::{bytes_of, Read, Why};
-use azlin_regbase::{DeviceId, MemberId, SignerPublic, SpaceId};
+use azlin_regbase::SpaceId;
 use azlin_space_log::check::Next;
-use azlin_space_log::{
-    Author, Body, EntryRef, FilesRoot, Home, KeyChange, Kind, Members, Position, Remembered,
-    Versions, Writer,
-};
-use base64::engine::general_purpose::STANDARD as BASE64;
-use base64::Engine;
+use azlin_space_log::{Author, Body, EntryRef, FilesRoot, Kind, Position, Remembered, Versions};
 use serde::{Deserialize, Serialize};
 
-use super::orders::{Head, KnownDevice};
+use super::orders::Head;
 use crate::ctl::config::write_private;
 
 /// More than any entry of the test has, sealed: its two signatures are about 5 KB.
@@ -50,11 +44,17 @@ pub fn root_of(mark: u32) -> FilesRoot {
 }
 
 /// The entry that `author` makes for `mark`, before it is signed. `next` is what the client library says that
-/// it has to say about the ones before it.
+/// it has to say about the ones before it, and `position` how far the author has read the signed lists of the space.
 ///
 /// # Errors
 /// The clock of this computer stands before 1970.
-pub fn body(space: SpaceId, next: Next, mark: u32, author: Author) -> Result<Body, String> {
+pub fn body(
+    space: SpaceId,
+    next: Next,
+    mark: u32,
+    author: Author,
+    position: Position,
+) -> Result<Body, String> {
     let now = SystemTime::now().duration_since(UNIX_EPOCH);
     let now = now.map_err(|e| format!("the clock of this computer: {e}"))?;
     Ok(Body {
@@ -65,19 +65,13 @@ pub fn body(space: SpaceId, next: Next, mark: u32, author: Author) -> Result<Bod
         added: Vec::new(),
         replaced: Vec::new(),
         author,
-        position: START,
+        position,
         key_epoch: Epoch::FIRST,
         restore_epoch: next.restore_epoch,
         made_at: UnixTime::from_secs(now.as_secs()),
         kind: Kind::Change(Versions::None),
     })
 }
-
-/// Who may write in a space of the test does not change, so everybody has read the lists to their beginning.
-const START: Position = Position {
-    space_chain: ChainSeq::MIN,
-    team_log: ChainSeq::MIN,
-};
 
 /// An entry as text: the value of the head that names it, in hexadecimal digits.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -238,50 +232,6 @@ const NEWEST: &str = "newest.json";
 /// The first part of [`EntryRef::object`].
 const LOG: &str = "log";
 
-/// The devices whose entries count. In an app the signed lists of the space and of the team say who they are.
-pub struct Writers(Vec<(Author, SignerPublic)>);
-
-/// A device of the orders as the author of an entry, and its key.
-///
-/// # Errors
-/// An id or the key cannot be read.
-pub fn author_of(known: &KnownDevice) -> Result<(Author, SignerPublic), String> {
-    let key = BASE64.decode(&known.public);
-    let key = key.map_err(|e| format!("the public key of a device: {e}"))?;
-    let key = SignerPublic::from_bytes(&key);
-    let key = key.map_err(|e| format!("the public key of a device: {e:?}"))?;
-    let id = |e| format!("an id of the orders: {e}");
-    let author = Author {
-        home: Home::Here,
-        member: MemberId::from_str(&known.member).map_err(id)?,
-        device: DeviceId::from_str(&known.device).map_err(id)?,
-        signer: key.id(),
-    };
-    Ok((author, key))
-}
-
-impl Writers {
-    /// # Errors
-    /// As [`author_of`].
-    pub fn read(known: &[KnownDevice]) -> Result<Writers, String> {
-        let known = known.iter().map(author_of);
-        known.collect::<Result<_, _>>().map(Writers)
-    }
-}
-
-impl Members for Writers {
-    fn writer(&self, author: &Author, _at: &Position) -> Read<Writer> {
-        match self.0.iter().find(|(known, _)| known == author) {
-            Some((_, key)) => Read::Known(Writer::May(key.clone())),
-            None => Read::NotThere,
-        }
-    }
-
-    fn key_changes(&self) -> Read<&[KeyChange]> {
-        Read::Known(&[])
-    }
-}
-
 /// What the client library is told when the storage gave no entry.
 pub fn no_entry(why: &NotDone) -> Read<Vec<u8>> {
     match why {
@@ -291,6 +241,7 @@ pub fn no_entry(why: &NotDone) -> Read<Vec<u8>> {
         | NotDone::NoAnswer(_)
         | NotDone::Unknown(_)
         | NotDone::NoMapYet
+        | NotDone::NoWord(_)
         | NotDone::Map(_)
         | NotDone::Stopped
         | NotDone::Disk(_) => Read::NotKnown(Why::NoAnswer),
