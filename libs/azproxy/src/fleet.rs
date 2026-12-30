@@ -243,7 +243,7 @@ done
         service = instance.service(),
         // the app runner is a service of the system: a proxy that is a service of the user has none
         runner_line = match instance.mode() {
-            Mode::System => format!("{runner_as}if $SUDO test -f /etc/systemd/system/{service}; then az_program AZRUN {bin} {service}; if $SUDO test -e {bin}.crossing || $SUDO test -e {bin}.back; then echo AZRUN_UPDATE=stopped; fi; if $SUDO test -f {ENGINE_PATH}; then echo \"ENGINE_SHA=$(az_sha {ENGINE_PATH})\"; fi; $RAS ls -1 {home}/tools 2>/dev/null | grep -E '^[0-9a-f]{{64}}$' | head -n {MAX_TOOLS} | sed 's/^/TOOL=/'; fi\n", bin = azrun::unit::BINARY_PATH, runner_as = crate::upgrade::runner_as(&names.user()), service = names.service(), home = names.home()),
+            Mode::System => format!("{runner_as}if $SUDO test -f /etc/systemd/system/{service}; then az_program AZRUN {bin} {service}; if $SUDO test -e {bin}.crossing || $SUDO test -e {bin}.back; then echo RUNNER_UPDATE=stopped; fi; if $SUDO test -f {ENGINE_PATH}; then echo \"ENGINE_SHA=$(az_sha {ENGINE_PATH})\"; fi; $RAS ls -1 {home}/tools 2>/dev/null | grep -E '^[0-9a-f]{{64}}$' | head -n {MAX_TOOLS} | sed 's/^/TOOL=/'; fi\n", bin = azrun::unit::BINARY_PATH, runner_as = crate::upgrade::runner_as(&names.user()), service = names.service(), home = names.home()),
             Mode::User => String::new(),
         },
     ))
@@ -272,7 +272,7 @@ pub fn parse_look(output: &Output) -> Seen {
     let sites = values(&output.stdout, "SITE", 260).into_iter().filter(|site| crate::store::valid_site_name(site)).take(SITES_MOST).map(str::to_string).collect();
     let engine = pick(output, "ENGINE_SHA").map(|text| Running { sha256: digest(&text).unwrap_or_default(), active: true, ..Running::default() });
     let tools = values(&output.stdout, "TOOL", 80).into_iter().take(MAX_TOOLS).filter_map(digest).collect();
-    let update = if pick(output, "AZRUN_UPDATE").as_deref() == Some("stopped") { Update::StoppedOnTheWay } else { Update::Ended };
+    let update = if pick(output, "RUNNER_UPDATE").as_deref() == Some("stopped") { Update::StoppedOnTheWay } else { Update::Ended };
     Seen { triple, engine, tools, update, azproxy: running_in(output, "AZPROXY"), azrun: running_in(output, "AZRUN"), azci: running_in(output, "AZCI"), lists, sites, serial: pick(output, "SERIAL").filter(|text| text.len() <= 20).and_then(|text| text.parse().ok()) }
 }
 

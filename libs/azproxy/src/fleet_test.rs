@@ -67,7 +67,7 @@ fn an_update_that_was_stopped_on_the_way_makes_a_server_outdated() {
     let text = format!("ARCH=x86_64\nAZPROXY_SHA={sha}\nAZPROXY_VERSION=azproxy 0.3.0\n");
     let release = release(&sha);
     assert!(said(&text).update == Update::Ended && !said(&text).outdated(&release));
-    let stopped = said(&format!("{text}AZRUN_UPDATE=stopped\n"));
+    let stopped = said(&format!("{text}RUNNER_UPDATE=stopped\n"));
     assert!(stopped.update == Update::StoppedOnTheWay && stopped.outdated(&release));
     let script = look_script(&Instance::default()).unwrap();
     assert!(script.contains("azrun.crossing") && script.contains("azrun.back"), "{script}");

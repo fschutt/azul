@@ -855,7 +855,7 @@ fn an_update_that_was_stopped_on_the_way_goes_on() {
 fn the_client_ends_an_update_that_was_stopped_before_it_sends_a_file() {
     let ssh = Scripted::new(7);
     let world = World::new(&ssh);
-    let stopped = output(0, &format!("ARCH=x86_64\nAZPROXY_ACTIVE=active\nAZPROXY_SHA={}\nAZPROXY_VERSION=azproxy 0.3.0\nAZRUN_UPDATE=stopped\n", world.new), "");
+    let stopped = output(0, &format!("ARCH=x86_64\nAZPROXY_ACTIVE=active\nAZPROXY_SHA={}\nAZPROXY_VERSION=azproxy 0.3.0\nRUNNER_UPDATE=stopped\n", world.new), "");
     let crossed = output(0, "AZ-RESULT=crossed\nAZ-SITE=x 503 200\nAZ-SITE=y 503 503\n", "");
     let ssh = ssh.answering(vec![stopped, output(0, "", ""), crossed, output(0, "", ""), output(0, "", ""), look_of(&world.new), look_of(&world.new)]);
     let sites = vec![SiteCheck { site: "x".to_string(), before: 503, after: 200 }, SiteCheck { site: "y".to_string(), before: 503, after: 503 }];

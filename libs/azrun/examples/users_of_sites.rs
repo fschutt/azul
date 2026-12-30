@@ -98,6 +98,18 @@ mod linux {
         done
     }
 
+    /// Gives `path` and all below it to the user and the group of azrun, as `chown -R` does. A link gets the owner, and nobody goes through it.
+    fn given(path: &Path, numbers: range::Numbers) -> Result<(), String> {
+        let failed = |error: std::io::Error| format!("{}: {error}", path.display());
+        std::os::unix::fs::lchown(path, Some(numbers.user), Some(numbers.group)).map_err(failed)?;
+        if fs::symlink_metadata(path).map_err(failed)?.is_dir() {
+            for entry in fs::read_dir(path).map_err(failed)? {
+                given(&entry.map_err(failed)?.path(), numbers)?;
+            }
+        }
+        Ok(())
+    }
+
     fn play_beside(name: &str, home: &Path, program: &Path, numbers: range::Numbers, outside: u32) -> Result<(), String> {
         // The folders as a runner with one user for all sites leaves them, and in one of them a file of root, which no way of azrun changes.
         for site in ["one.example", "root.example", "names.example", "link.example", "half.example"] {
@@ -106,10 +118,7 @@ mod linux {
         }
         let names = home.join("mounts/names.example/data/deep/file");
         fs::hard_link(&names, home.join("mounts/one.example/second-name")).map_err(text)?;
-        let of_azrun = Command::new("chown").args(["-R", &format!("{}:{}", numbers.user, numbers.group)]).arg(home).status().map_err(text)?;
-        if !of_azrun.success() {
-            return Err("chown did not end well".to_string());
-        }
+        given(home, numbers)?;
         fs::write(home.join("mounts/root.example/data/deep/of-root"), "of root").map_err(text)?;
         let words = [range::WORD, name, "serve"].map(str::to_string);
         // While this program has one thread, as in the service.
