@@ -335,13 +335,13 @@ mod on_servers {
         let id = |at: usize| crate::control::proxy_fingerprint(&ssh.servers[at].1).unwrap();
         // `site remove --proxy a`: its folder is gone there.
         std::fs::remove_dir_all(site_on(&ssh, "a").root()).unwrap();
-        owner::gone(&ssh, &home, &[id(0)], HOST, net.now() + 1, &mut OsRng, &mut Vec::new()).unwrap();
+        assert_eq!(owner::gone(&ssh, &home, &[id(0)], HOST, net.now() + 1, &mut OsRng, &mut Vec::new()).unwrap(), End::Done);
         let held = list::held(&site_on(&ssh, "b"), net.now()).unwrap().unwrap();
         assert_eq!((held.keys.len(), held.servers.clone()), (1, vec![id(1)]), "a is off the list, and the key goes on");
         let read = owner::read(&ssh, &home, &names(&["b"]), HOST, net.now() + 2).unwrap();
         assert!(read.over.is_empty() && read.held.unwrap().keys.len() == 1);
         // The last one: now they are over.
-        owner::gone(&ssh, &home, &[id(1)], HOST, net.now() + 2, &mut OsRng, &mut Vec::new()).unwrap();
+        assert_eq!(owner::gone(&ssh, &home, &[id(1)], HOST, net.now() + 2, &mut OsRng, &mut Vec::new()).unwrap(), End::Done);
         let read = owner::read(&ssh, &home, &names(&["b"]), HOST, net.now() + 3).unwrap();
         assert_eq!((read.over.len(), read.held.unwrap().keys.len()), (1, 0));
     }

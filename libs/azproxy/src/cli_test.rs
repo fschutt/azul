@@ -1070,15 +1070,22 @@ mod cert_acme {
     fn the_command_for_a_certificate_names_the_staging_service_when_the_only_account_is_there() {
         let dir = TempDir::new("azproxy-cli");
         let home = crate::home::Home::new(dir.path().join("home"));
+        let owner = crate::records::generate_control_key(&mut OsRng).unwrap().1;
+        let list = crate::fixtures::no_servers("main");
+        crate::fixtures::keep_list(&home, &list, &owner);
         let command = || super::bring_words(&home, "main", "a.test").unwrap().join(" ");
         assert_eq!(command(), "a.test --acme --network main --accept-terms");
         let account = |directory: &str| {
-            let file = acme::account_file(&home, "main", directory).unwrap();
+            let file = acme::account_file(&home, &list.id(), directory).unwrap();
             std::fs::create_dir_all(file.parent().unwrap()).unwrap();
             std::fs::write(file, "").unwrap();
         };
         account(acme::LETS_ENCRYPT_STAGING);
         assert_eq!(command(), "a.test --acme --network main --accept-terms --staging");
+        // A network that was founded again has none of the accounts of the old one.
+        crate::fixtures::keep_list(&home, &crate::serverlist::ServerList { origin: [7; 16], ..list.clone() }, &owner);
+        assert_eq!(command(), "a.test --acme --network main --accept-terms");
+        crate::fixtures::keep_list(&home, &list, &owner);
         account(acme::LETS_ENCRYPT);
         assert_eq!(command(), "a.test --acme --network main --accept-terms");
     }

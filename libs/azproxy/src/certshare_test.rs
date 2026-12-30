@@ -42,7 +42,7 @@ fn member(name: &str) -> Member {
 }
 
 fn main_account() -> AccountName {
-    AccountName::of("main", crate::acme::LETS_ENCRYPT).unwrap()
+    AccountName::of(&crate::fixtures::no_servers("main").id(), crate::acme::LETS_ENCRYPT).unwrap()
 }
 
 /// Puts the site under an authority on `store`, as `azproxy cert HOST --acme` does; the thumbprint of its account.
@@ -126,7 +126,8 @@ fn what_does_not_go_together_is_refused_and_the_self_signed_one_is_never_handed_
 }
 
 /// The hostile act: a server of the network `main` asks for the certificate of a site that this server keeps with the account of another
-/// network. It gets the certificate, and not the key of that account, which is good for all websites of the other network.
+/// network. It gets the certificate, and not the key of that account, which is good for all websites of the other network. The other one may have the same name: it
+/// was deleted and founded again.
 #[test]
 fn the_account_of_another_network_is_never_handed_out() {
     let dir = TempDir::new("azproxy-certshare");
@@ -134,7 +135,8 @@ fn the_account_of_another_network_is_never_handed_out() {
     let (a, b) = (server(&dir, "a", &[HOST]), server(&dir, "b", &[HOST]));
     put(&a, HOST, &pki::make(&[HOST], pki::LONG, 1));
     on_authority(&a, &[]);
-    let other = AccountName::of("other", crate::acme::LETS_ENCRYPT).unwrap();
+    let before = ServerList { origin: [7; 16], ..crate::fixtures::no_servers("main") };
+    let other = AccountName::of(&before.id(), crate::acme::LETS_ENCRYPT).unwrap();
     acme_site::keep_account(&a, &other, "the key of the other network", "x").unwrap();
     acme_site::use_account(&a.site(HOST).unwrap(), &other).unwrap();
     look(&a, HOST);

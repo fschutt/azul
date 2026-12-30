@@ -147,6 +147,12 @@ impl ServerList {
         self.network == network && self.origin == *origin
     }
 
+    /// The id of the network as a word, for the name of a file or a folder that belongs to this network and to no other one of the same name.
+    #[must_use]
+    pub fn id(&self) -> String {
+        azlin_sdt::text::hex(&self.origin)
+    }
+
     /// The member whose key has the fingerprint `id`.
     #[must_use]
     pub fn member(&self, id: &str) -> Option<&Member> {

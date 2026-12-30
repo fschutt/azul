@@ -33,7 +33,26 @@ fn no_sleep(_: u64) {}
 /// The two steps before anything goes to a server, for servers that have nothing for the host.
 fn planned(home: &Home, scope: &str, ask: &Ask<'_>, connect: Connect<'_>, rng: &mut SeqRng, out: &mut dyn Write, err: &mut dyn Write) -> Result<Plan, Failure> {
     let agreed = agree(ask, connect, rng, &no_sleep, err)?;
-    prepare(home, scope, ask, &[], agreed, rng, out, err)
+    prepare(home, &acme::Holder::proxy(scope), ask, &[], agreed, rng, out, err)
+}
+
+/// Fails when a network that was founded again goes on with the account of the old one: the servers that were thrown out have its key, and could get certificates
+/// for the websites of the new one.
+#[test]
+fn a_network_that_was_founded_again_gets_an_account_of_its_own() {
+    let dir = TempDir::new("azproxy-acme-owner");
+    let home = Home::new(dir.path().join("home"));
+    let connect = connect_to(&authority());
+    let account = |origin: [u8; 16], seed: u8| {
+        let (mut rng, mut out) = (SeqRng::counting(seed, 4096), Vec::new());
+        let agreed = agree(&ask(), &connect, &mut rng, &no_sleep, &mut Vec::new()).unwrap();
+        let plan = prepare(&home, &acme::Holder::network("main", &origin), &ask(), &[], agreed, &mut rng, &mut out, &mut Vec::new()).unwrap();
+        assert!(String::from_utf8(out).unwrap().starts_with("account of main at "), "a person reads the name");
+        (plan.account, plan.thumbprint)
+    };
+    let (old, new) = (account([1; 16], 1), account([2; 16], 100));
+    assert!(old.0 != new.0 && old.1 != new.1, "{old:?} {new:?}");
+    assert_eq!(account([1; 16], 200), old, "the key is made once");
 }
 
 fn plan_of(dir: &TempDir, renew: bool) -> Plan {
@@ -321,13 +340,20 @@ mod ssh_flow {
             network.add(name).unwrap();
         }
         home.save_network(&network).unwrap();
+        let owner = crate::records::generate_control_key(&mut azul_crypto::rng::OsRng).unwrap().1;
+        crate::fixtures::keep_list(&home, &crate::fixtures::no_servers("main"), &owner);
         let ssh = Scripted::new(1).answering(answers);
         pin(&home.known_hosts(), &ssh.key).unwrap();
         (dir, home, ssh)
     }
 
+    /// The network `main` in the names of the files of its account.
+    fn main_id() -> String {
+        crate::fixtures::no_servers("main").id()
+    }
+
     fn thumbprint_of_account(home: &Home) -> String {
-        let (key, _) = acme::account_key(home, "main", DIRECTORY, &mut rng(), false).unwrap();
+        let (key, _) = acme::account_key(home, &main_id(), DIRECTORY, &mut rng(), false).unwrap();
         acme::thumbprint(&key)
     }
 
@@ -482,7 +508,7 @@ mod ssh_flow {
         assert!(scripts[2].contains("printf '%s\\n' 'web2' > \"$TMP/orderer\"") && scripts[2].contains("az_put 0600 \"$ROOT/sites/$SITE/acme-orderer\""), "the server that does not order is told which one does\n{}", scripts[2]);
         assert!(scripts[3].contains("az_rm \"$ROOT/sites/$SITE/acme-orderer\"") && !scripts[3].contains("$TMP/orderer"), "the server that orders gets no orderer line, and a file of an earlier arrangement is taken away\n{}", scripts[3]);
         assert!(scripts[7].contains("if [ 0 = 1 ]"), "the server that takes is not asked to order, whatever --renew said");
-        let key = acme::key_pem(&acme::read_key(&acme::account_file(&home, "main", DIRECTORY).unwrap(), "key").unwrap());
+        let key = acme::key_pem(&acme::read_key(&acme::account_file(&home, &main_id(), DIRECTORY).unwrap(), "key").unwrap());
         let tls_key = String::from_utf8(bundle).unwrap();
         for line in key.lines().chain(tls_key.lines()).filter(|line| !line.starts_with("-----") && !line.starts_with("MI") || line.len() > 40) {
             assert!(!out.contains(line) && !err.contains(line), "a key is shown");
@@ -650,7 +676,7 @@ mod ssh_flow {
         assert!(String::from_utf8(out).unwrap().ends_with("Next: azproxy status --proxy web1\n"));
         assert_eq!(after_the_look(&ssh).len(), 3);
         assert!(acme::account_file(&home, "web1", DIRECTORY).unwrap().is_file());
-        assert!(!acme::account_file(&home, "main", DIRECTORY).unwrap().exists(), "the account of the network was not made for one proxy");
+        assert!(!acme::account_file(&home, &main_id(), DIRECTORY).unwrap().exists(), "the account of the network was not made for one proxy");
     }
 
     #[test]
@@ -762,7 +788,7 @@ mod ssh_flow {
         let wait = |ask: &Ask<'_>, before: &[Before]| {
             let (_dir, home, _ssh) = setup(Vec::new());
             let agreed = Agreed { directory: DIRECTORY.to_string(), terms: None };
-            prepare(&home, "main", ask, before, agreed, &mut rng(), &mut Vec::new(), &mut Vec::new()).unwrap().wait_seconds
+            prepare(&home, &acme::Holder::proxy("main"), ask, before, agreed, &mut rng(), &mut Vec::new(), &mut Vec::new()).unwrap().wait_seconds
         };
         assert_eq!(wait(&ask(), &[]), 30, "over HTTP nothing is waited for");
         assert_eq!(wait(&ask(), &[kept(Some(300)), kept(Some(20)), kept(None)]), 330, "the longest of the servers");

@@ -8,7 +8,7 @@
 //! program and by no other. The command stops with one sentence for each server that cannot, with the command that fixes it.
 //!
 //! **What is sent.** The account key, over the standard input of `sh -s` (never an argument, never printed, never logged), into a
-//! folder of the server that only the service user can read: `<state>/acme/account-NETWORK-AUTHORITY.key`, mode 0600, owner the service user, folder 0700.
+//! folder of the server that only the service user can read: `<state>/acme/account-ID-AUTHORITY.key` (the id of the network), mode 0600, owner the service user, folder 0700.
 //! The thumbprint of that key (public text) beside it. The settings of the site (`sites/HOST/acme.txt`): the authority's directory, the
 //! contact address when the person typed one, the terms the person agreed to.
 //!
@@ -343,7 +343,7 @@ pub enum Scope<'a> {
 }
 
 impl Scope<'_> {
-    /// The name of the network or of the proxy: it names the account key.
+    /// The name of the network or of the proxy.
     #[must_use]
     pub fn name(&self) -> &str {
         match self {
@@ -524,29 +524,29 @@ pub fn agree(ask: &Ask<'_>, connect: Connect<'_>, rng: &mut dyn Rng, sleep: &dyn
     Ok(Agreed { directory, terms })
 }
 
-/// The settings and the account key for a request, before anything is put on a server: the account key of `scope` (a network or a proxy) is
+/// The settings and the account key for a request, before anything is put on a server: the account key of `holder` is
 /// made when there is none. `before` are the settings that the servers have for the host.
 ///
 /// # Errors
 ///
 /// A usage failure (64) for names that cannot be proven the way that was asked for; an IO failure (74).
 #[allow(clippy::too_many_arguments)]
-pub fn prepare(home: &Home, scope: &str, ask: &Ask<'_>, before: &[Before], agreed: Agreed, rng: &mut dyn Rng, out: &mut dyn Write, err: &mut dyn Write) -> Result<Plan, Failure> {
+pub fn prepare(home: &Home, holder: &acme::Holder, ask: &Ask<'_>, before: &[Before], agreed: Agreed, rng: &mut dyn Rng, out: &mut dyn Write, err: &mut dyn Write) -> Result<Plan, Failure> {
     let (way, names) = way_and_names(ask, before, err);
     acme::names_of(ask.host, &names)?;
     let settings = acme_site::Settings { directory: agreed.directory, contact: ask.email.map(str::to_string), terms: agreed.terms, way, names };
     settings.check_names()?;
     let directory = settings.directory.clone();
-    let (account, created) = acme::account_key(home, scope, &directory, rng, ask.new_account)?;
+    let (account, created) = acme::account_key(home, &holder.scope, &directory, rng, ask.new_account)?;
     if created {
-        let _ = writeln!(err, "a new account key for {} is in {} (mode 0600): it goes to every server of {scope}, and nowhere else", acme::host_name(&directory), acme::account_file(home, scope, &directory)?.display());
+        let _ = writeln!(err, "a new account key for {} is in {} (mode 0600): it goes to every server of {}, and nowhere else", acme::host_name(&directory), acme::account_file(home, &holder.scope, &directory)?.display(), holder.name);
     }
     // The server waits after it wrote the record, before the authority looks: that time comes on top. Without a word about it here it is the
     // longest that a server has.
     let kept = || before.iter().filter_map(|one| one.dns_wait).max().unwrap_or(acme::DNS_WAIT_DEFAULT).min(acme::DNS_WAIT_MAX);
     let dns_wait = if way == Way::Dns { ask.dns.as_ref().map_or_else(kept, |dns| dns.wait) } else { 0 };
-    let plan = Plan { dns: ask.dns.clone(), ..Plan::new(ask.host, scope, settings, &account, ask.renew, ask.wait_seconds + dns_wait)? };
-    let _ = writeln!(out, "account of {scope} at {}: key {}", acme::host_name(&plan.settings.directory), plan.thumbprint);
+    let plan = Plan { dns: ask.dns.clone(), ..Plan::new(ask.host, &holder.scope, settings, &account, ask.renew, ask.wait_seconds + dns_wait)? };
+    let _ = writeln!(out, "account of {} at {}: key {}", holder.name, acme::host_name(&plan.settings.directory), plan.thumbprint);
     Ok(plan)
 }
 
@@ -563,7 +563,7 @@ pub fn run_local(home: &Home, proxy: &Store, ask: &Ask<'_>, connect: Connect<'_>
     let (way, names) = way_and_names(ask, &before, &mut std::io::sink());
     acme_site::Settings { directory: String::new(), contact: None, terms: None, way, names }.check_names()?;
     let agreed = agree(ask, connect, rng, sleep, err)?;
-    let plan = prepare(home, "root", ask, &before, agreed, rng, out, err)?;
+    let plan = prepare(home, &acme::Holder::proxy("root"), ask, &before, agreed, rng, out, err)?;
     let host = ask.host;
     if install_local(proxy, &plan, ask.now)? {
         let _ = writeln!(out, "in place for {host}: the account key and the settings. The proxy asks {} for the certificate at its next pass (about {} seconds) and renews it by itself", acme::host_name(&plan.settings.directory), acme_serve::PASS_SECONDS);
@@ -869,6 +869,13 @@ echo 'AZ-STATE=changed'
         Ok((remote, instance))
     }
 
+    fn holder_of(home: &Home, scope: Scope<'_>) -> Result<acme::Holder, Failure> {
+        match scope {
+            Scope::Network(network) => crate::serverlist::origin_of(home, network).map(|origin| acme::Holder::network(network, &origin)),
+            Scope::Proxy(name) => Ok(acme::Holder::proxy(name)),
+        }
+    }
+
     fn servers_of(home: &Home, scope: Scope<'_>) -> Result<Vec<String>, Failure> {
         match scope {
             Scope::Network(network) => Ok(networks::members_of(home, network)?.members),
@@ -1017,6 +1024,8 @@ echo 'AZ-STATE=changed'
     #[allow(clippy::too_many_arguments)]
     pub fn run_remote(ssh: &dyn SshTransport, home: &Home, scope: Scope<'_>, ask: &Ask<'_>, connect: Connect<'_>, rng: &mut dyn Rng, sleep: &dyn Fn(u64), out: &mut dyn Write, err: &mut dyn Write) -> Result<i32, Failure> {
         let names = servers_of(home, scope)?;
+        // Before anybody is asked: without the list of the network nobody can say whose account it is.
+        let holder = holder_of(home, scope)?;
         let agreed = agree(ask, connect, rng, sleep, err)?;
         let count = names.len();
         let _ = writeln!(err, "reading what {count} server{} {} for {}", if count == 1 { "" } else { "s" }, if count == 1 { "has" } else { "have" }, ask.host);
@@ -1033,7 +1042,7 @@ echo 'AZ-STATE=changed'
         if let Some(failure) = unconfirmed(ask, &before, count, &scope.flag()) {
             return Err(failure);
         }
-        let plan = prepare(home, scope.name(), ask, &before, agreed, rng, out, err)?;
+        let plan = prepare(home, &holder, ask, &before, agreed, rng, out, err)?;
         let ordering: Option<String> = if count > 1 { orderer::orderer(&names, &plan.host).map(str::to_string) } else { None };
         let steps = if ordering.is_some() { 4 } else { 3 };
         let way = plan.settings.way;

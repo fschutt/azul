@@ -462,7 +462,7 @@ the authority fetches `http://HOST/.well-known/acme-challenge/TOKEN` on port 80,
 
 * **One account key for the network.** This computer makes one ES256 key for the network (or the one server) and the authority, a
   file of mode 0600 in `<home>/acme/`, and sends it over ssh on the standard input (never as an argument) to
-  the file of the same name (`account-NETWORK-AUTHORITY.key`) in `<state>/acme/` of every server, mode 0600 in a folder of mode 0700,
+  the file of the same name (`account-ID-AUTHORITY.key`, with the id of the network: one that is founded again under an old name gets an account of its own) in `<state>/acme/` of every server, mode 0600 in a folder of mode 0700,
   owned by the service user. `sites/HOST/acme-account` names the account of the website, and the
   server answers and orders for a website with that one only: a server that was moved may still have the account of its earlier network. It is never printed
   or logged; `status` shows its thumbprint only. The key of each certificate is another key, made on the server that asks, new for

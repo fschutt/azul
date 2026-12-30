@@ -111,7 +111,7 @@ pub fn export(proxy: &Store, host: &str, list: &ServerList, own: Option<&Member>
         let orderer = acme_site::orderer_of_site(&site).or_else(|| own.map(|member| member.name.clone()))?;
         // The account of this network and no other one: with the key of another one, its servers would get certificates for websites that are
         // not theirs.
-        let account = AccountName::of(&list.network, &settings.directory).ok().filter(|own| acme_site::account_of_site(&site).is_ok_and(|kept| kept == *own))?;
+        let account = AccountName::of(&list.id(), &settings.directory).ok().filter(|own| acme_site::account_of_site(&site).is_ok_and(|kept| kept == *own))?;
         Some(json!({"settings": settings.to_text(), "orderer": orderer, "account": text(&proxy.acme_account_file(&account))?.as_str(), "thumbprint": text(&proxy.acme_thumbprint_file(&account))?.as_str()}))
     });
     Some(Zeroizing::new(json!({"v": 1, "bundle": std::str::from_utf8(&bundle).ok()?, "acme": authority}).to_string().into_bytes()))
@@ -182,7 +182,7 @@ pub fn take(proxy: &Store, host: &str, list: &ServerList, bytes: &[u8], limits: 
         return Err(certs::on_acme(host));
     }
     // Only with the first certificate: a site that was taken off the authority does not come back to it by a server that did not hear of that.
-    let joined = if ours.is_none() && !site.acme_file().is_file() { join_authority(&site, &theirs, &list.network, &value["acme"], now)? } else { Joined::NothingToJoin };
+    let joined = if ours.is_none() && !site.acme_file().is_file() { join_authority(&site, &theirs, &list.id(), &value["acme"], now)? } else { Joined::NothingToJoin };
     let (chain, key) = certs::split_bundle(bundle, limits)?;
     perm::make_private_dir(&site.tls_dir())?;
     remove_if_there(&Origin::file(&site))?;
@@ -221,7 +221,7 @@ fn remove_if_there(path: &std::path::Path) -> Result<(), Failure> {
 ///
 /// The settings are written before the certificate, with a hold on the first order, so that a server that ends in between does not have one
 /// without the other for good: it has no certificate then, and asks again.
-fn join_authority(site: &Store, theirs: &Loaded, network: &str, acme: &Value, now: u64) -> Result<Joined, Failure> {
+fn join_authority(site: &Store, theirs: &Loaded, network_id: &str, acme: &Value, now: u64) -> Result<Joined, Failure> {
     let part = |name: &str| acme.get(name).and_then(Value::as_str);
     let (Some(settings), Some(orderer), Some(account), Some(thumbprint)) = (part("settings"), part("orderer"), part("account"), part("thumbprint")) else { return Ok(Joined::NothingToJoin) };
     let bad = |what: &str| Failure::new(exit::REFUSED, "certificate-share", format!("the settings of the authority that came with it are not right: {what}"));
@@ -235,7 +235,7 @@ fn join_authority(site: &Store, theirs: &Loaded, network: &str, acme: &Value, no
     }
     // One account for each network, under the name that this server gives it: the one that answered cannot put its key in the place of the one
     // of another network. With another one here the certificate serves, and is taken again when the others renew it.
-    let name = AccountName::of(network, &settings.directory)?;
+    let name = AccountName::of(network_id, &settings.directory)?;
     match Store::read_text(&site.acme_thumbprint_file(&name)) {
         Ok(have) if have.trim() != thumbprint.trim() => return Ok(Joined::OtherAccount),
         Ok(_) => {}

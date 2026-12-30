@@ -1,7 +1,7 @@
 //! What a server keeps for a certificate from an ACME authority, what it answers to the authority, and when it asks for a new
 //! certificate. The client of the protocol is in `acme.rs`; the loop that runs it is in `acme_serve.rs`.
 //!
-//! **The files.** `<state>/acme/account-NETWORK-AUTHORITY.key` (mode 0600, folder 0700): the account key of the network, the same on every
+//! **The files.** `<state>/acme/account-ID-AUTHORITY.key` (mode 0600, folder 0700): the account key of the network with this id, the same on every
 //! server, written by `azproxy cert HOST --acme` from the owner's computer; the same name with `.thumbprint`: its thumbprint, public text.
 //! `sites/HOST/acme-account`: the name of the account that the site is kept with.
 //! `sites/HOST/acme.txt`: the settings of the site (the authority's directory, the contact the person typed or `-`, the terms the person

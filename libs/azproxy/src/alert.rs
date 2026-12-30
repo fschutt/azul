@@ -17,7 +17,7 @@ use crate::{
     args::Parsed,
     cli::{say, Env},
     control,
-    serverlist,
+    serverlist::{self, ServerList},
     store::Store,
 };
 
@@ -46,20 +46,23 @@ fn words_of(parsed: &Parsed) -> Vec<String> {
     out
 }
 
-/// The desk of the server with this store, for `network`. A server in no network has a desk of its own, on which its own watch alone tells.
-pub(crate) fn desk_of(store: &Store, network: Option<&str>, own: &Id) -> Result<Desk, String> {
+/// The desk of the server with this store, for the network of this list. It goes by the id of the network: what the owner approved for a server in a network of the
+/// same name from before does not count here, and nobody here hears the alerts of that one. A server in no network has a desk of its own, on which its own watch
+/// alone tells.
+pub(crate) fn desk_of(store: &Store, network: Option<&ServerList>, own: &Id) -> Result<Desk, String> {
     let owner = control::read_trusted(store).map_err(|failure| failure.message)?.ok_or("this server has no owner yet: azproxy trust")?;
     let (root, own_id) = (store.root().to_path_buf(), own.to_string());
-    let name = network.map(str::to_string);
-    let members = move || match &name {
+    let id = network.map(ServerList::id);
+    let mine = network.map(|list| (list.network.clone(), list.origin));
+    let members = move || match &mine {
         None => Ok([(own_id.clone(), "this server".to_string())].into()),
-        Some(name) => {
-            let list = serverlist::held(&root, name).map_err(|failure| failure.message)?.ok_or_else(|| format!("this server has no list of {name}"))?;
+        Some((name, origin)) => {
+            let list = serverlist::held(&root, name).map_err(|failure| failure.message)?.filter(|list| list.is_of(name, origin)).ok_or_else(|| format!("this server is not in this network {name} any more"))?;
             Ok(list.members.into_iter().map(|member| (member.link.to_string(), member.name)).collect())
         }
     };
-    let folder = store.root().join("watch").join(network.unwrap_or("alone"));
-    Ok(Desk::new(&folder, network.unwrap_or(""), own, owner, Arc::new(members)))
+    let folder = store.root().join("watch").join(id.as_deref().unwrap_or("alone"));
+    Ok(Desk::new(&folder, id.as_deref().unwrap_or(""), own, owner, Arc::new(members)))
 }
 
 /// The server itself, for a command with `--root`.
@@ -101,11 +104,11 @@ pub fn run(parsed: &Parsed, env: &Env, out: &mut dyn Write) -> Result<i32, Failu
     }
     let _ = env;
     let store = Store::new(crate::relay::command::root_of(parsed, "alert")?);
-    let network = serverlist::mine(store.root())?.map(|list| list.network);
+    let network = serverlist::mine(store.root())?;
     let own = Id::of(&store.link_key()?.verify_keys());
-    let desk = desk_of(&store, network.as_deref(), &own).map_err(failed)?;
+    let desk = desk_of(&store, network.as_ref(), &own).map_err(failed)?;
     match parsed.positionals.first().map(String::as_str) {
-        Some(word) if word == SERVE => return serve(&store, network.as_deref(), desk).map(|()| exit::OK),
+        Some(word) if word == SERVE => return serve(&store, network.as_ref(), desk).map(|()| exit::OK),
         Some(word) if word == STOP => {
             azlin_watch::watch::goodbye(&desk).map_err(|error| Failure::io("the folder of the watch", &error))?;
             say(out, "{\"ok\":true}\n")?;
@@ -137,7 +140,7 @@ pub fn run(parsed: &Parsed, env: &Env, out: &mut dyn Write) -> Result<i32, Failu
 }
 
 #[cfg(not(all(feature = "server", target_os = "linux")))]
-fn serve(_: &Store, _: Option<&str>, _: Desk) -> Result<(), Failure> {
+fn serve(_: &Store, _: Option<&ServerList>, _: Desk) -> Result<(), Failure> {
     Err(failed("the watch runs on Linux servers only".to_string()))
 }
 
@@ -170,7 +173,7 @@ mod here {
         acme,
         acme_dns::{Config, Provider},
         server_program::{self, ServerSource},
-        serverlist::Joined,
+        serverlist::{Origin, ServerList},
         unit::{in_home, Instance},
     };
 
@@ -349,18 +352,15 @@ mod here {
 
     /// Ends the watch when the server gets into another network, or out of its own: the folder and the links of a watch are the ones of one network. systemd
     /// starts it again a second later, as after an update.
-    fn end_with_network(root: PathBuf, network: Option<String>) -> std::io::Result<()> {
+    fn end_with_network(root: PathBuf, network: Option<(String, Origin)>) -> std::io::Result<()> {
         let looks = move || {
             crate::fault::again("the look at the network of the watch", &|| false, &mut || loop {
                 thread::sleep(LOOK_NETWORK);
-                let now = match serverlist::joined(&root) {
-                    Ok(Joined::NoNetwork) => None,
-                    Ok(Joined::In(name)) => Some(name),
-                    // it says nothing about where the server is
-                    Err(_) => continue,
-                };
+                // One that cannot be read says nothing about where the server is.
+                let Ok(list) = serverlist::mine(&root) else { continue };
+                let now = list.map(|list| (list.network, list.origin));
                 if now != network {
-                    println!("this server is in {} now: the watch starts again", now.as_ref().map_or_else(|| "no network".to_string(), |name| format!("the network {name}")));
+                    println!("this server is in {} now: the watch starts again", now.as_ref().map_or_else(|| "no network".to_string(), |(name, _)| format!("the network {name}")));
                     std::process::exit(exit::OK);
                 }
             });
@@ -405,16 +405,16 @@ mod here {
     }
 
     /// The watch, until it is asked to end.
-    pub(super) fn serve(store: &Store, network: Option<&str>, desk: Desk) -> Result<(), Failure> {
+    pub(super) fn serve(store: &Store, network: Option<&ServerList>, desk: Desk) -> Result<(), Failure> {
         let own_error = |error: std::io::Error| failed(error.to_string());
         let program = std::env::current_exe().map_err(own_error)?;
         let runner = program.with_file_name("azrun");
         let account = crate::relay::command::own_user().ok_or_else(|| failed("/proc cannot be read".to_string()))?;
-        end_with_network(store.root().to_path_buf(), network.map(str::to_string)).map_err(own_error)?;
+        end_with_network(store.root().to_path_buf(), network.map(|list| (list.network.clone(), list.origin))).map_err(own_error)?;
         let line: Arc<dyn Line> = match network {
             None => Arc::new(Alone),
             Some(network) => {
-                let kept = Arc::new(serverlist::kept(store, network)?);
+                let kept = Arc::new(serverlist::kept(store, &network.network)?);
                 // It gives no files.
                 Arc::new(Links(Net::new(store.link_key()?, Arc::new(azlin_tls::strict_provider()), kept, Box::new(|_, _, _| May::Not)).map_err(|why| Failure::config("link-key", why.to_string()))?))
             }
@@ -442,7 +442,7 @@ mod here {
     }
 
     /// The first word and the body of the answer to another server of the network.
-    pub(crate) fn answer(store: &Store, network: &str, own: &Id, from: &Id, question: &str) -> (&'static str, Vec<u8>) {
+    pub(crate) fn answer(store: &Store, network: &ServerList, own: &Id, from: &Id, question: &str) -> (&'static str, Vec<u8>) {
         match super::desk_of(store, Some(network), own) {
             Ok(desk) => ("ok", desk.answer(from, question.as_bytes(), azlin_watch::now_ms())),
             Err(why) => ("no", json!({ "message": why }).to_string().into_bytes()),
@@ -694,8 +694,9 @@ mod from_afar {
         let all = network.map_or_else(|| Ok(names.clone()), |network| remote::names_of(home, &Servers::Network(network.to_string())))?;
         let members = all.iter().map(|name| Ok((home.record(name)?.link.to_string(), name.clone()))).collect::<Result<std::collections::BTreeMap<_, _>, Failure>>()?;
         let keys = Arc::new(home.control_keys(false)?.keys);
-        let folder = home.dir().join("watch").join(network.unwrap_or("alone"));
-        let desk = Desk::new(&folder, network.unwrap_or(""), &Id::of(&keys.verify_keys()), keys.verify_keys().clone(), Arc::new(move || Ok(members.clone())));
+        let id = network.map(|network| crate::serverlist::origin_of(home, network)).transpose()?.map(|origin| azlin_sdt::text::hex(&origin));
+        let folder = home.dir().join("watch").join(id.as_deref().unwrap_or("alone"));
+        let desk = Desk::new(&folder, id.as_deref().unwrap_or(""), &Id::of(&keys.verify_keys()), keys.verify_keys().clone(), Arc::new(move || Ok(members.clone())));
         Ok(Owner { desk, home, ssh, keys, names })
     }
 

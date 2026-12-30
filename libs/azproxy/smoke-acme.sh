@@ -271,7 +271,8 @@ has 'you agreed to the terms of service' "$base/cert1.log"
 has 'one: ' "$base/cert1.log"
 has 'two: ' "$base/cert1.log"
 grep -q '^Next: azproxy status --network main' <<< "$(tail -n 1 "$base/cert1.log")" || fail "the last line is not the next step: $(tail -n 1 "$base/cert1.log")"
-account="$(ls "$AZPROXY_HOME"/acme/account-main-*.key | head -n 1)"
+# The account of a network has the id of the network in its name.
+account="$(ls "$AZPROXY_HOME"/acme/account-*.key | head -n 1)"
 key_name="$(basename "$account")"
 for root in /var/lib/azproxy /var/lib/azproxy-two; do
   user="$(basename "$root")"

@@ -13,7 +13,7 @@
 //! algorithm that every authority takes, and nothing else of the page path depends on it. The key of the certificate is another key,
 //! also ES256 (a certificate for browsers is a classical one, whatever the proxy's own keys are). Both come from `azlin-crypto`
 //! (suite `compat-acme-es256`); this file names no primitive. The files that hold them have the mode 0600, are never printed and never
-//! logged. The owner's computer keeps one account key for each network and authority in `<home>/acme/`; every server of the network has
+//! logged. The owner's computer keeps one account key for each network (by its id) and authority in `<home>/acme/`; every server of the network has
 //! the same key in a file of the same name in `<state>/acme/` ([`AccountName`]), because the authority may ask any of them.
 //!
 //! **What it does not do.** No wildcard over `http-01` (no authority offers it), no revocation, no account change, no `tls-alpn-01`: the
@@ -1059,12 +1059,36 @@ pub fn acme_dir(home: &Home) -> PathBuf {
     home.dir().join("acme")
 }
 
-/// Whether `scope` can be part of the name of a file of the account key: the name of a network or a proxy.
+/// Whether `scope` can be part of the name of a file of the account key: the id of a network or the name of a proxy.
 fn scope_ok(scope: &str) -> bool {
     !scope.is_empty() && scope.len() <= 64 && scope.bytes().all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.'))
 }
 
-/// The name of an account at an authority, `account-SCOPE-AUTHORITY`: whom it is for (a network, or one proxy) and the authority. Its files
+/// Whom an account at an authority is for.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Holder {
+    /// The name of the network or of the proxy, for a person.
+    pub name: String,
+    /// The word for it in the names of the files ([`AccountName::of`]).
+    pub scope: String,
+}
+
+impl Holder {
+    /// One proxy, by its name.
+    #[must_use]
+    pub fn proxy(name: &str) -> Holder {
+        Holder { name: name.to_string(), scope: name.to_string() }
+    }
+
+    /// A network, by its id. A network that was founded again with the name of an old one gets an account of its own: the servers that were in the old one still
+    /// have the key of that account.
+    #[must_use]
+    pub fn network(name: &str, origin: &crate::serverlist::Origin) -> Holder {
+        Holder { name: name.to_string(), scope: azlin_sdt::text::hex(origin) }
+    }
+}
+
+/// The name of an account at an authority, `account-SCOPE-AUTHORITY`: whom it is for (the id of a network, or the name of one proxy) and the authority. Its files
 /// have this name on the owner's computer and on the servers, so a server that moves to another network keeps the accounts of the two apart: with one
 /// for both, a server of the one network gets certificates for the websites of the other.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1104,7 +1128,7 @@ impl AccountName {
     }
 }
 
-/// The file of the account key for a scope (the network, or the one proxy, that the certificate is for) and an authority:
+/// The file of the account key for a scope ([`Holder::scope`]) and an authority:
 /// `<home>/acme/account-SCOPE-AUTHORITY.key`.
 ///
 /// # Errors

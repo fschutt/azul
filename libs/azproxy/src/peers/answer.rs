@@ -199,7 +199,9 @@ fn answer(hub: &Arc<Hub>, joined: &Joined, asker: &mut Asker, question: &str, li
         }
         #[cfg(target_os = "linux")]
         ["alert"] => {
-            let (first, body) = crate::alert::answer(&crate::store::Store::new(hub.store_root()), asker.link.network(), joined.net.me().id(), asker.link.peer(), rest);
+            // Without a list nobody can say who is in the network.
+            let Some(list) = &hub.roster().list else { return asker.say("no", b"", "") };
+            let (first, body) = crate::alert::answer(&crate::store::Store::new(hub.store_root()), list, joined.net.me().id(), asker.link.peer(), rest);
             asker.say(first, &body, "")
         }
         ["pass", app] => pass(hub, asker, app, rest, limits),

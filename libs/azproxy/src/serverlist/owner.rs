@@ -319,7 +319,10 @@ pub struct CaughtUp {
 
 /// The turn of a program to change a network ([`Home::turn`]).
 #[derive(Clone, Debug, Default)]
-pub struct Turn(Option<std::sync::Arc<crate::lock::HomeLock>>);
+pub struct Turn {
+    /// Held and never read: the turn ends when the last copy goes.
+    _lock: Option<std::sync::Arc<crate::lock::HomeLock>>,
+}
 
 /// What was found is the same whoever holds the turn.
 impl PartialEq for Turn {
@@ -570,7 +573,7 @@ fn one_founding(own: Option<&ServerList>, held: Vec<(String, Box<Known>)>, netwo
 /// network (2, `name-taken`), or that is in another network (2, `other-network`): it was not put in. After `name-taken` this computer has the newest list, so that
 /// `network remove` can take the other machine out. A network that was founded again elsewhere (2, `list-founded-again`): nothing here is changed.
 pub fn catch_up(ssh: &dyn SshTransport, home: &Home, name: &str, about: About<'_>, out: &mut dyn Write, err: &mut dyn Write) -> Result<CaughtUp, Failure> {
-    let turn = Turn(Some(std::sync::Arc::new(home.turn(name)?)));
+    let turn = Turn { _lock: Some(std::sync::Arc::new(home.turn(name)?)) };
     let there = home.network_names().iter().any(|known| known == name);
     let mut network = if there { home.network(name)? } else { Network::new(name).map_err(|error| proxy_failure(&error))? };
     let (named, skipped): (&[&str], Option<&str>) = match about {

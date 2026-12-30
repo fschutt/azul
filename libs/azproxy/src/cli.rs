@@ -278,6 +278,17 @@ fn need_ssh() -> Result<(), Failure> {
     Err(no_ssh())
 }
 
+/// Whom the account of the network `network` at a certificate authority is for: the network with this id, and no other one of that name.
+#[cfg(feature = "install")]
+fn network_holder(home: &Home, network: &str) -> Result<acme::Holder, Failure> {
+    crate::serverlist::origin_of(home, network).map(|origin| acme::Holder::network(network, &origin))
+}
+
+#[cfg(not(feature = "install"))]
+fn network_holder(_home: &Home, _network: &str) -> Result<acme::Holder, Failure> {
+    Err(no_ssh())
+}
+
 /// The network that `command` is for, when neither `--network`, `--proxy` nor `--root` said it: the one that the site `host` was deployed to, else
 /// `default`. It never guesses: with the networks `apps` and `shop` and no `default` it names them and stops, also when there is only one.
 ///
@@ -1660,13 +1671,16 @@ fn cert_hook_command(parsed: &Parsed, env: &Env, host: &str, target: &CertTarget
         CertTarget::Network(name) => networks::members_of(&home, name).map(drop)?,
         CertTarget::Proxy(name) | CertTarget::Root(name) => home.record(name).map(drop)?,
     }
-    let (CertTarget::Root(scope) | CertTarget::Proxy(scope) | CertTarget::Network(scope)) = target;
+    let holder = match target {
+        CertTarget::Network(name) => network_holder(&home, name)?,
+        CertTarget::Proxy(name) | CertTarget::Root(name) => acme::Holder::proxy(name),
+    };
     let directory = acme_owner::directory_of(parsed.value("acme-directory"), parsed.has("staging"))?;
     if parsed.has("staging") {
         acme_owner::say_staging(err);
     }
     let settings = acme::Settings { directory, email: parsed.value("email").map(str::to_string), agree_terms: parsed.has("accept-terms"), dns_wait: wait_of(parsed, "dns-wait", acme::DNS_WAIT_DEFAULT, 0, acme::DNS_WAIT_MAX)? };
-    let request = acme::Request { host, names: &names, scope, settings, renew: parsed.has("renew"), new_account: parsed.has("new-account"), limits: &limits, now: env.now };
+    let request = acme::Request { host, names: &names, scope: &holder.scope, settings, renew: parsed.has("renew"), new_account: parsed.has("new-account"), limits: &limits, now: env.now };
     let transport = acme_connect(&home, env.now)(&request.settings.directory).map_err(|why| acme_owner::no_transport(&why))?;
     let sleep = |seconds: u64| std::thread::sleep(std::time::Duration::from_secs(seconds));
     let obtained = acme::obtain(&home, &request, &*transport, Some(&mut hook), &mut azul_crypto::rng::OsRng, &sleep, err)?;
@@ -2667,7 +2681,8 @@ fn bring_certificates(orders: &[(String, String)], new: &str, order: BringOrder<
 #[cfg(feature = "install")]
 fn bring_words(home: &Home, network: &str, host: &str) -> Result<Vec<String>, Failure> {
     let mut words = vec![host.to_string(), "--acme".to_string(), "--network".to_string(), network.to_string(), "--accept-terms".to_string()];
-    if !acme::account_file(home, network, acme::LETS_ENCRYPT)?.is_file() && acme::account_file(home, network, acme::LETS_ENCRYPT_STAGING)?.is_file() {
+    let id = network_holder(home, network)?.scope;
+    if !acme::account_file(home, &id, acme::LETS_ENCRYPT)?.is_file() && acme::account_file(home, &id, acme::LETS_ENCRYPT_STAGING)?.is_file() {
         words.push("--staging".to_string());
     }
     Ok(words)
@@ -2678,7 +2693,8 @@ fn bring_words(home: &Home, network: &str, host: &str) -> Result<Vec<String>, Fa
 #[cfg(feature = "install")]
 fn bring_certificate(home: &Home, env: &Env, network: &str, host: &str, from: &str, out: &mut dyn Write, err: &mut dyn Write) -> Result<String, Failure> {
     // The account of the network on this computer is the one whose terms were accepted when it was made.
-    if !acme::account_file(home, network, acme::LETS_ENCRYPT)?.is_file() && !acme::account_file(home, network, acme::LETS_ENCRYPT_STAGING)?.is_file() {
+    let id = network_holder(home, network)?.scope;
+    if !acme::account_file(home, &id, acme::LETS_ENCRYPT)?.is_file() && !acme::account_file(home, &id, acme::LETS_ENCRYPT_STAGING)?.is_file() {
         return Err(Failure::new(exit::FAILED, "acme", format!("the certificate of {from} comes from an authority account that is not on this computer: azproxy cert {host} --acme --network {network}")));
     }
     let words = bring_words(home, network, host)?;
