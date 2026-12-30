@@ -15,13 +15,16 @@
 //! lane S47a).
 
 use core::fmt;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use azlin_policy::{AdminQuorum, PolicyPatch};
-use azlin_seams::{ByteCount, DeviceId, GroupId, Hash32, KeyId, MemberId, MemberKind, Stamp};
+use azlin_regbase::{Place, SealPublic, SignerId, SignerPublic, Way};
+use azlin_seams::{ByteCount, DeviceId, Epoch, GroupId, Hash48, MemberId, MemberKind, Stamp};
 
+use crate::account::AccountRandom;
 use crate::devices::PublicKeys;
 use crate::members::AppSpec;
+use crate::passkeys::{PasskeyId, PasskeyKey};
 use crate::roles::Role;
 
 /// The longest `app:<name>` an app name may have, in bytes.
@@ -110,7 +113,7 @@ impl fmt::Display for AppName {
     }
 }
 
-/// The name of an op: the 19 fixed words of the table of planning/architecture.md section 5.9 and
+/// The name of an op: the fixed words of the table of planning/architecture.md section 5.9 and
 /// `app` for every `app:<name>/...` op. Ordered and hashable, so it can sit in the set of ops a
 /// delegation names.
 ///
@@ -168,6 +171,20 @@ pub enum OpName {
     /// `group_role`: the role of a member in a group and the day the membership ends. It sits next to
     /// `group_member`, which adds and removes with the plain role.
     GroupRole,
+    /// `device_refuse`: the keys of a device that nobody let in yet never come in.
+    DeviceRefuse,
+    /// `member_rekey`: the next keys of a person.
+    MemberRekey,
+    /// `group_rekey`: the next key of a group.
+    GroupRekey,
+    /// `passkeys_set`: the whole list of the passkeys of a person.
+    PasskeysSet,
+    /// `recovery_set`: the whole list of the ways back of a person.
+    RecoverySet,
+    /// `stop`: ends an order that waits.
+    Stop,
+    /// `account_delete`: the account goes, 14 days later.
+    AccountDelete,
 }
 
 impl OpName {
@@ -204,6 +221,26 @@ impl OpName {
         OpName::GroupRole,
     ];
 
+    /// The orders about devices, passkeys, ways back and keys, and the two that go with an order that
+    /// waits.
+    pub const LATER: [OpName; 7] = [
+        OpName::DeviceRefuse,
+        OpName::MemberRekey,
+        OpName::GroupRekey,
+        OpName::PasskeysSet,
+        OpName::RecoverySet,
+        OpName::Stop,
+        OpName::AccountDelete,
+    ];
+
+    /// Every op, each once.
+    pub fn every() -> impl Iterator<Item = OpName> {
+        OpName::ALL
+            .into_iter()
+            .chain(OpName::GROUPS_NEXT_TO_V0)
+            .chain(OpName::LATER)
+    }
+
     /// The word of the op on the wire (`app` for every app op).
     pub const fn as_str(self) -> &'static str {
         match self {
@@ -231,11 +268,17 @@ impl OpName {
             OpName::GroupRename => "group_rename",
             OpName::GroupState => "group_state",
             OpName::GroupRole => "group_role",
+            OpName::DeviceRefuse => "device_refuse",
+            OpName::MemberRekey => "member_rekey",
+            OpName::GroupRekey => "group_rekey",
+            OpName::PasskeysSet => "passkeys_set",
+            OpName::RecoverySet => "recovery_set",
+            OpName::Stop => "stop",
+            OpName::AccountDelete => "account_delete",
         }
     }
 
-    /// The op of a wire word: one of the 19 fixed words of the table v0 or the 4 words of the group ops
-    /// that sit next to it, exactly, or `app:<name>/<anything>` with a
+    /// The op of a wire word: one of the fixed words, exactly, or `app:<name>/<anything>` with a
     /// valid app name (which is `OpName::App`). Any other text is `UnknownOp`: there is no default op.
     ///
     /// Implements planning/architecture.md section 5.9 ("unknown wire op -> `Refusal::UnknownOp`").
@@ -253,10 +296,7 @@ impl OpName {
                 Err(_) => Err(UnknownOp),
             };
         }
-        OpName::ALL
-            .iter()
-            .chain(OpName::GROUPS_NEXT_TO_V0.iter())
-            .copied()
+        OpName::every()
             .find(|op| *op != OpName::App && op.as_str() == text)
             .ok_or(UnknownOp)
     }
@@ -459,6 +499,102 @@ impl fmt::Debug for InviteSecret {
     }
 }
 
+/// Which devices a `device_remove` takes out.
+///
+/// Implements planning/architecture.md section 7.5 (a stolen phone).
+///
+/// Caller: `Op::DeviceRemove`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Which {
+    /// This one.
+    One {
+        /// The device.
+        device: DeviceId,
+    },
+    /// Every device of the person but this one. Example: Anna's phone is stolen, and she presses "lock
+    /// everything else" on her laptop. A phone that a thief lets in a second before is taken out with it.
+    AllBut {
+        /// The person.
+        member: MemberId,
+        /// The device that stays.
+        device: DeviceId,
+    },
+    /// Every device of the person. Example: Anna types the code from her paper into a borrowed computer.
+    All {
+        /// The person.
+        member: MemberId,
+    },
+}
+
+/// What a device that is taken out does with the files that lie on it.
+///
+/// Implements planning/architecture.md section 7.5.
+///
+/// Caller: `Op::DeviceRemove`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Wipe {
+    /// They stay.
+    Keep,
+    /// It deletes them. The device does so only when it reads this in the signed entry.
+    Erase,
+}
+
+/// The next keys of a person, and their number.
+///
+/// Implements planning/architecture.md section 5.6 (key rotation).
+///
+/// Caller: `Op::MemberRekey`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NextMemberKeys {
+    /// One more than the number of the keys before. The keys of `genesis` and of `member_join` are the first.
+    pub epoch: Epoch,
+    /// The keys.
+    pub keys: PublicKeys,
+}
+
+/// The next key of a group, and its number.
+///
+/// Implements planning/architecture.md section 5.6 (key rotation).
+///
+/// Caller: `Op::GroupRekey`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NextGroupKey {
+    /// One more than the number of the key before; the first key of a group has the first number.
+    pub epoch: Epoch,
+    /// The key that others seal to.
+    pub public: SealPublic,
+}
+
+/// The two public keys of one way back.
+///
+/// Example: from the code on Anna's paper come a key that signs and a key that opens. The log holds the public
+/// halves, so every device can check an entry that the paper signed.
+///
+/// Implements planning/architecture.md section 5.5 and section 7.5 (recovery).
+///
+/// Caller: `Op::RecoverySet`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WayKeys {
+    /// Checks what the way signs.
+    pub sign: SignerPublic,
+    /// What the keys of the person are sealed to.
+    pub seal: SealPublic,
+}
+
+/// The most passkeys of one person.
+///
+/// Implements planning/architecture.md section 1.4 rule 4 (everything has a limit, stated up front).
+///
+/// Caller: `codec.rs` (a longer list is unreadable), `admit.rs`.
+pub const MOST_PASSKEYS: usize = 16;
+
+/// The most ways back of one person: the paper and the contacts.
+///
+/// Implements planning/architecture.md section 1.4 rule 4.
+///
+/// Caller: `codec.rs`, `admit.rs`.
+pub const MOST_WAYS: usize = 2;
+
 /// One op of the team log with its arguments (planning/architecture.md section 5.9, the table of
 /// ops). Which signer may make which op, and under what conditions, is `authority.rs` and
 /// `admit.rs`; what an op does to the state is `apply.rs`.
@@ -480,6 +616,9 @@ pub enum Op {
         member_keys: PublicKeys,
         /// The first owner device's keys: the entry is signed with its `sign` key.
         device_keys: PublicKeys,
+        /// 16 random bytes. The number of the account is the hash over them and over the key of the device
+        /// ([`crate::account::account_number`]), so nobody else can send the first entry of this account.
+        random: AccountRandom,
     },
     /// `device_add`: a new device for `member`. The member's own device approves at once; admins
     /// approve by quorum and the device starts in its hold.
@@ -490,11 +629,16 @@ pub enum Op {
         device: DeviceId,
         /// The new device's keys.
         keys: PublicKeys,
+        /// The hash of the note that travels beside the entry: what the new device has to know to notice an
+        /// older state of the storage.
+        note: Option<Hash48>,
     },
-    /// `device_remove`: revokes a device.
+    /// `device_remove`: takes out one or several devices of one person. It counts at once.
     DeviceRemove {
-        /// The device to revoke.
-        device: DeviceId,
+        /// Which.
+        which: Which,
+        /// Whether they delete their files.
+        wipe: Wipe,
     },
     /// `member_invite`: makes an Invited member with a role of member or guest.
     MemberInvite {
@@ -505,7 +649,7 @@ pub enum Op {
         /// The role: member or guest.
         role: Role,
         /// The hash of the invite secret (`invite::invite_hash`).
-        invite_hash: Hash32,
+        invite_hash: Hash48,
         /// The groups the member starts in.
         groups: BTreeSet<GroupId>,
         /// The app columns: `Some` exactly for a member of kind `App`.
@@ -584,14 +728,14 @@ pub enum Op {
     /// `escrow_set`: the escrow public key and the set of holders.
     EscrowSet {
         /// The team's escrow public key.
-        escrow_pub: [u8; 32],
+        escrow_pub: SealPublic,
         /// The members who hold shares of the escrow key.
         holders: BTreeSet<MemberId>,
     },
     /// `audit_key_set`: the team's audit public key.
     AuditKeySet {
         /// The audit public key.
-        audit_pub: [u8; 32],
+        audit_pub: SealPublic,
     },
     /// `admin_quorum_set`: the number of different people the guarded changes need.
     AdminQuorumSet {
@@ -608,8 +752,8 @@ pub enum Op {
     /// `delegate`: names a key and the exact ops it may sign; an empty set revokes the key's
     /// delegation.
     Delegate {
-        /// The delegate key (the bytes of its Ed25519 public key).
-        key: KeyId,
+        /// The delegate key.
+        key: SignerPublic,
         /// The ops the key may sign.
         ops: BTreeSet<OpName>,
         /// The leader's stamp from which the delegation is over; `None`: it does not expire.
@@ -671,6 +815,51 @@ pub enum Op {
         /// The end of the membership.
         ends: Option<Stamp>,
     },
+    /// `device_refuse`: a device asked to be let in, and somebody says no. The same keys cannot be let in later
+    /// by somebody who did not see the notice, unless he stands higher than the one who said no.
+    DeviceRefuse {
+        /// The id that the device gave itself.
+        device: DeviceId,
+        /// The key that it showed.
+        key: SignerId,
+    },
+    /// `member_rekey`: the next keys of a person. Only a device of that person makes them.
+    MemberRekey {
+        /// The person.
+        member: MemberId,
+        /// The keys.
+        keys: NextMemberKeys,
+    },
+    /// `group_rekey`: the next key of a group.
+    GroupRekey {
+        /// The group.
+        group: GroupId,
+        /// The key.
+        keys: NextGroupKey,
+    },
+    /// `passkeys_set`: all passkeys of a person. A passkey that does not stand here is not the person's word.
+    PasskeysSet {
+        /// The person.
+        member: MemberId,
+        /// The list, at most [`MOST_PASSKEYS`].
+        passkeys: BTreeMap<PasskeyId, PasskeyKey>,
+    },
+    /// `recovery_set`: all ways back of a person. It takes the place of the set before as a whole.
+    RecoverySet {
+        /// The person.
+        member: MemberId,
+        /// One more than the number of the set before; the first set has the first number.
+        number: Epoch,
+        /// One or two ways.
+        ways: BTreeMap<Way, WayKeys>,
+    },
+    /// `stop`: ends an entry that waits, before it counts.
+    Stop {
+        /// The place of that entry.
+        entry: Place,
+    },
+    /// `account_delete`: everything of the account is erased 14 days later, unless somebody stops it.
+    AccountDelete,
 }
 
 impl Op {
@@ -705,6 +894,13 @@ impl Op {
             Op::GroupRename { .. } => OpName::GroupRename,
             Op::GroupState { .. } => OpName::GroupState,
             Op::GroupRole { .. } => OpName::GroupRole,
+            Op::DeviceRefuse { .. } => OpName::DeviceRefuse,
+            Op::MemberRekey { .. } => OpName::MemberRekey,
+            Op::GroupRekey { .. } => OpName::GroupRekey,
+            Op::PasskeysSet { .. } => OpName::PasskeysSet,
+            Op::RecoverySet { .. } => OpName::RecoverySet,
+            Op::Stop { .. } => OpName::Stop,
+            Op::AccountDelete => OpName::AccountDelete,
         }
     }
 }
