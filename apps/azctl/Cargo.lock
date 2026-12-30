@@ -607,6 +607,7 @@ dependencies = [
  "aws-lc-rs",
  "azlin-content",
  "azlin-creds",
+ "azlin-guest-proof",
  "azlin-keys",
  "azlin-known",
  "azlin-linkpass",
@@ -927,6 +928,20 @@ dependencies = [
  "azlin-run-program",
  "rustix",
  "unicode-normalization",
+]
+
+[[package]]
+name = "azlin-guest-proof"
+version = "0.1.0"
+dependencies = [
+ "azlin-chain",
+ "azlin-known",
+ "azlin-regbase",
+ "azlin-seams",
+ "azlin-spaces",
+ "azlin-teamlog",
+ "azlin-wire",
+ "thiserror 2.0.21",
 ]
 
 [[package]]
