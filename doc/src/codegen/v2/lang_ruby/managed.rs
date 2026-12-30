@@ -611,6 +611,45 @@ fn scalar_reader(type_name: &str) -> Option<&'static str> {
     }
 }
 
+/// Writes what the user's callable answered (`ret`) into `out_ptr`, when it is the type the engine
+/// waits for. `out_ptr` has room for that type and no more: an answer of another type (a
+/// `VirtualViewReturn` where a `Dom` belongs) would write past its end. Such an answer raises, and
+/// the `rescue` around it reports it; `nil` writes nothing. Both leave the kind's own fallback.
+fn emit_answer(
+    builder: &mut CodeBuilder,
+    cb: &CallbackTypedefDef,
+    ir: &CodegenIR,
+    config: &CodegenConfig,
+) {
+    let answer = cb.return_type.as_deref().unwrap_or_default();
+    if ir.find_enum(answer).is_some_and(|e| !e.is_union) {
+        builder.line("if ret.is_a?(Integer)");
+        builder.indent();
+        builder.line("out_ptr.write_int32(ret)");
+    } else {
+        let native = format!("Native::{}", config.apply_prefix(answer));
+        builder.line("# The struct itself, or the wrapper object around it: libazul owns its");
+        builder.line("# memory from here on, so the wrapper is marked as moved out.");
+        builder.line("_wrapped = ret.respond_to?(:ptr) && ret.ptr.respond_to?(:to_ptr)");
+        builder.line("_raw = _wrapped ? ret.ptr : ret");
+        builder.line(&format!("if _raw.is_a?({native})"));
+        builder.indent();
+        builder.line(&format!(
+            "out_ptr.write_bytes(_raw.to_ptr.read_bytes({native}.size))"
+        ));
+        builder.line("Azul._consume(ret) if _wrapped");
+    }
+    builder.dedent();
+    builder.line("elsif !ret.nil?");
+    builder.indent();
+    builder.line(&format!(
+        "raise TypeError, \"{} must return {answer}, not #{{ret.class}}\"",
+        wrapper_name(cb)
+    ));
+    builder.dedent();
+    builder.line("end");
+}
+
 fn emit_invoker_registration(
     builder: &mut CodeBuilder,
     cb: &CallbackTypedefDef,
@@ -688,28 +727,7 @@ fn emit_invoker_registration(
     }
     if cb_has_return {
         builder.line("ret = fn.call(*unwrapped_args)");
-        builder.line("# Numeric returns (Update enum) → write32. Wrapper class");
-        builder.line("# instances (e.g. `Dom` from a layout cb) → unwrap to the");
-        builder.line("# underlying FFI::Struct, memcopy through out_ptr, then");
-        builder.line("# mark the wrapper consumed (libazul now owns its memory).");
-        builder.line("# Raw FFI::Struct returns → memcopy directly.");
-        builder.line("if ret.is_a?(Integer)");
-        builder.indent();
-        builder.line("out_ptr.write_int32(ret)");
-        builder.dedent();
-        builder.line("elsif ret.respond_to?(:ptr) && ret.ptr.respond_to?(:to_ptr)");
-        builder.indent();
-        builder.line("_raw = ret.ptr");
-        builder.line("size = _raw.class.respond_to?(:size) ? _raw.class.size : _raw.size");
-        builder.line("out_ptr.write_bytes(_raw.to_ptr.read_bytes(size))");
-        builder.line("Azul._consume(ret)");
-        builder.dedent();
-        builder.line("elsif ret.respond_to?(:to_ptr)");
-        builder.indent();
-        builder.line("size = ret.class.respond_to?(:size) ? ret.class.size : ret.size");
-        builder.line("out_ptr.write_bytes(ret.to_ptr.read_bytes(size))");
-        builder.dedent();
-        builder.line("end");
+        emit_answer(builder, cb, ir, config);
     } else {
         builder.line("fn.call(*unwrapped_args)");
     }

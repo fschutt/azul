@@ -11,6 +11,8 @@
 //!
 //! What a macOS that is newer than these lines needs more is refused, so a program then does not start. That is meant: the try before each job says so.
 
+use std::path::{Component, Path, PathBuf};
+
 /// The common beginning. The last rule that fits counts, so what a profile adds goes after it.
 pub static START: &str = r#"(version 3)
 (deny default)
@@ -113,6 +115,32 @@ pub static SOCKETS: &str = r#"(allow socket-option-get socket-option-set
   (socket-option-name SO_BROADCAST SO_DEBUG SO_ERROR SO_KEEPALIVE SO_LINGER SO_NOSIGPIPE SO_NREAD SO_RCVBUF SO_RCVTIMEO SO_REUSEADDR SO_REUSEPORT
     SO_SNDBUF SO_SNDTIMEO SO_TYPE))
 "#;
+
+/// The names under which a program can ask for a place, beside the real one.
+///
+/// macOS looks at a path twice: first at the text as the program wrote it, before it follows a link (`file-test-existence`), and then at the file where it
+/// really lies. So a rule that knows the real name only refuses a program that writes the other one. Example: `/etc` is a link to `/private/etc`, and with
+/// a rule for `/private/etc/hosts` alone `open("/etc/hosts")` ended with "Operation not permitted" (macOS 15.5, 30 December 2026).
+///
+/// `written` is the path as the program gets it, `real` the same one with all links followed. For `/tmp/job` and `/private/tmp/job` the answer is `/tmp/job`.
+/// It is the same answer for `/private/tmp/job` twice, because the system itself tells programs such places by their short names, for example
+/// `/var/folders/zz/x/T` as the folder for temporary files. A path with `..` in it is left out: which place that is depends on the links before it.
+#[must_use]
+pub fn other_names(written: &Path, real: &Path) -> Vec<PathBuf> {
+    let below = real.strip_prefix("/private").ok().filter(|below| ["etc", "tmp", "var"].iter().any(|link| below.starts_with(link)));
+    let short = below.map(|below| Path::new("/").join(below));
+    let is_one = |name: &PathBuf| name.is_absolute() && name != real && !name.components().any(|part| part == Component::ParentDir);
+    let mut names: Vec<PathBuf> = Some(written.to_path_buf()).into_iter().chain(short).filter(is_one).collect();
+    names.dedup();
+    names
+}
+
+/// The rule for one of [`other_names`], which `param` stands for: a program may ask for it, and the links in it are followed. No file really lies under such
+/// a name, so what the program gets there is decided by the rule for the real one.
+#[must_use]
+pub fn rule_of_another_name(param: &str) -> String {
+    format!("(allow file-read-metadata file-test-existence (subpath (param \"{param}\")) (path-ancestors (param \"{param}\")))\n")
+}
 
 /// The rules of a profile that open something as a whole, without a path, a name or a number. For the tests of each profile: what stands in this list is
 /// decided by a person, one by one. Example: `(allow process-fork)` is in it, and `(allow file-read* (literal "/"))` is not.

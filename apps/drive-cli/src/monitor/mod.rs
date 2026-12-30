@@ -20,9 +20,8 @@
 //! 64 usage.
 
 use std::{
-    io::Write,
     path::{Path, PathBuf},
-    process::{Command as Process, Stdio},
+    time::Duration,
 };
 
 use azlin_metrics::{
@@ -31,6 +30,7 @@ use azlin_metrics::{
     journal::{read_file, Journal},
     Limits, Refusal, Retention,
 };
+use azlin_run_program::{self as run, Cap, End, Env, Input, Program, Run, Time, Zeroizing, SYSTEM};
 
 use crate::time::{Clock, SystemClock};
 
@@ -45,6 +45,8 @@ pub static SPOOL_DIR: &str = "/var/lib/azlin/spool";
 pub static FILE_NAME: &str = "metrics.azm";
 /// The most bytes of what the script prints that are read.
 pub const SCRIPT_OUTPUT_MAX: usize = 1024 * 1024;
+/// How long one look may take. The timer starts one every minute, and a `df` on a network drive that is gone never ends.
+const LOOK_WITHIN: Duration = Duration::from_secs(50);
 /// The most `--unit` names (the names go into a script).
 pub const UNITS_MAX: usize = 16;
 /// A look older than this is "the timer is not alive" (seconds).
@@ -66,20 +68,18 @@ pub struct ShellRunner;
 
 impl Runner for ShellRunner {
     fn run(&self, script: &str) -> Result<String, String> {
-        let mut child = Process::new("/bin/sh")
-            .arg("-s")
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .spawn()
-            .map_err(|e| format!("spawn-{}", e.kind()))?;
-        if let Some(mut stdin) = child.stdin.take() {
-            stdin.write_all(script.as_bytes()).map_err(|e| format!("write-{}", e.kind()))?;
+        let ran = Run::new(Program::file("/bin/sh"), ["-s"], Env::ours(&[SYSTEM]), Time::AtMost(LOOK_WITHIN))
+            .input(Input::Bytes(Zeroizing::new(script.as_bytes().to_vec())))
+            .out(run::Output::Kept(Cap::first(SCRIPT_OUTPUT_MAX)))
+            .err(run::Output::Dropped)
+            .run()
+            .map_err(|e| format!("spawn-{}", std::io::Error::from(e).kind()))?;
+        match ran.end {
+            // each part of the script says for itself what it could not read
+            End::Code(_) => Ok(ran.out.text().into_owned()),
+            End::OverTime(_) => Err("time-over".to_string()),
+            End::Signal(_) | End::Quiet(_) | End::TooMuch | End::Stopped | End::NotKnown(_) => Err("ended".to_string()),
         }
-        let output = child.wait_with_output().map_err(|e| format!("wait-{}", e.kind()))?;
-        let mut text = String::from_utf8_lossy(&output.stdout).to_string();
-        text.truncate(text.floor_char_boundary(SCRIPT_OUTPUT_MAX));
-        Ok(text)
     }
 }
 

@@ -286,6 +286,8 @@ pub(crate) struct LateBind {
     tries: u32,
     /// When (`wall_ms`) the next of them is due.
     retry_at: Option<u64>,
+    /// The relay that was chosen during a call: the endpoint is bound for it once the call is over ([`rebind_endpoint`]).
+    relay_after_call: Option<Relay>,
 }
 
 /// Whether the engine's `reason` for not binding says that the platform is not ready yet ("the Android context is not ready").
@@ -327,6 +329,28 @@ pub(crate) fn endpoint_in_use(s: &MeetState) -> bool {
         || !s.chat_pending.is_empty()
         || s.direct.in_call
         || s.direct.outgoing.is_some()
+}
+
+/// Whether somebody is called, calls or is in a call on the endpoint. A connection that carries a room's chat ends with less harm: it is
+/// made again ([`chat_link::on_new_endpoint`]).
+fn in_or_before_a_call(s: &MeetState) -> bool {
+    !s.remotes.is_empty() || !s.pending.is_empty() || s.direct.in_call || s.direct.outgoing.is_some() || s.direct.incoming.is_some()
+}
+
+/// `endpoint` is the one of this side from now on. The connections of the one before are over, and it numbers its own from the start
+/// again: what is kept by the number of a connection is forgotten here.
+fn use_endpoint(s: &mut MeetState, endpoint: IrohEndpoint, lan: bool) {
+    let node_id = endpoint.endpoint_id().as_str().to_string();
+    s.me = routes::peer_key(&node_id);
+    s.endpoint = Some(endpoint);
+    s.late_bind.bound(lan);
+    s.direct.knocks.clear();
+    if let Some(room) = s.room.as_mut() {
+        room.node_id = node_id;
+        // The new endpoint's ticket arrives with its `Ready` event.
+        room.ticket.clear();
+    }
+    chat_link::on_new_endpoint(s);
 }
 
 /// Binds the iroh endpoint when something needs it and it is not bound: a meeting entered, a room's view opened, a direct call opened
@@ -376,34 +400,40 @@ pub(crate) fn ensure_endpoint(s: &mut MeetState, lan: bool) -> bool {
         if through_relays_only(s) { ", relay only" } else { "" },
         if looks { ", local network" } else { "" }
     );
-    s.me = routes::peer_key(&node_id);
-    s.endpoint = Some(endpoint);
-    s.late_bind.bound(looks);
+    use_endpoint(s, endpoint, looks);
     s.link_status = String::from("not in a meeting");
-    if let Some(room) = s.room.as_mut() {
-        room.node_id = node_id;
-        // The new endpoint's ticket arrives with its `Ready` event.
-        room.ticket.clear();
-    }
     true
 }
 
-/// A bind that failed because the platform was not ready is tried again when its time comes (the room tick).
+/// The room tick: a bind that failed because the platform was not ready is tried again when its time comes, and the endpoint is bound for
+/// the relay that was chosen during a call once that is over.
 pub(crate) fn retry_bind(s: &mut MeetState) {
     if s.late_bind.due(wall_ms()) {
         ensure_endpoint(s, false);
     }
+    if in_or_before_a_call(s) {
+        return;
+    }
+    if let Some(relay) = s.late_bind.relay_after_call.take() {
+        rebind_endpoint(s, relay);
+    }
 }
 
-/// Binds the iroh endpoint anew for `relay` unless it uses that one already. Only outside a
-/// meeting (the start screen, the settings opened from it), so no peer is connected. While no
+/// Binds the iroh endpoint anew for `relay` unless it uses that one already. That ends its connections and gives this side another id. A
+/// room's view can be open (the settings are opened from it): its chat connects again. While somebody is called or calls, the endpoint
+/// stays, and this waits until the call is over ([`retry_bind`]). While no
 /// endpoint is bound (nothing has needed one yet: [`ensure_endpoint`]) the choice is only kept:
 /// the bind that comes uses it, and changing a setting binds nothing.
 pub(crate) fn rebind_endpoint(s: &mut MeetState, relay: Relay) {
     let Some(room) = s.room.as_ref() else {
         return;
     };
+    s.late_bind.relay_after_call = None;
     if relay == room.relay {
+        return;
+    }
+    if s.endpoint.is_some() && in_or_before_a_call(s) {
+        s.late_bind.relay_after_call = Some(relay);
         return;
     }
     if s.endpoint.is_none() {
@@ -436,13 +466,9 @@ pub(crate) fn rebind_endpoint(s: &mut MeetState, relay: Relay) {
         short_id(&node_id),
         room.worker
     );
-    s.me = routes::peer_key(&node_id);
-    s.endpoint = Some(endpoint);
-    s.late_bind.bound(lan_for(&relay, s.late_bind.wanted));
+    let looks = lan_for(&relay, s.late_bind.wanted);
+    use_endpoint(s, endpoint, looks);
     if let Some(room) = s.room.as_mut() {
-        room.node_id = node_id;
-        // The new endpoint's ticket arrives with its `Ready` event.
-        room.ticket.clear();
         room.relay = relay;
     }
 }

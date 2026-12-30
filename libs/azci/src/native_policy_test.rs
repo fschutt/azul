@@ -91,7 +91,7 @@ fn the_repository_of_a_job_is_the_one_its_checkout_names_and_a_file_of_the_node_
     let root = crate::scratch::Scratch::new(std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target").join(format!("azci-native-repo-{}", std::process::id())));
     let work = root.join("checkout");
     std::fs::create_dir_all(&work).unwrap();
-    let git = |args: &[&str]| assert!(Command::new("git").arg("-C").arg(&work).args(args).status().unwrap().success());
+    let git = |args: &[&str]| assert!(std::process::Command::new("git").arg("-C").arg(&work).args(args).status().unwrap().success());
     git(&["init", "-q"]);
     assert_eq!(repo_of_remote(&work), None);
     git(&["remote", "add", "origin", "https://github.com/octocat/hello.git"]);

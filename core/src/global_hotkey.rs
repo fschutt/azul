@@ -578,6 +578,8 @@ pub struct GlobalHotkeysCallbackInfo {
     callable_ptr: *const OptionRefAny,
     /// Extension for future ABI stability (mutable data)
     _abi_mut: *mut core::ffi::c_void,
+    /// The call this info was handed to (`HostCtxCarrier::set_call_number`), 0 before that.
+    call: u64,
 }
 
 impl fmt::Debug for GlobalHotkeysCallbackInfo {
@@ -596,6 +598,7 @@ impl GlobalHotkeysCallbackInfo {
             ref_data: core::ptr::from_ref::<GlobalHotkeyInfoVec>(snapshot),
             callable_ptr: core::ptr::null(),
             _abi_mut: core::ptr::null_mut(),
+            call: 0,
         }
     }
 
@@ -615,6 +618,7 @@ impl GlobalHotkeysCallbackInfo {
             OptionRefAny::None
         } else {
             // SAFETY: set by `invoke` for the duration of the call.
+            crate::host_invoker::ensure_call_runs(self.call, "GlobalHotkeysCallbackInfo");
             unsafe { (*self.callable_ptr).clone() }
         }
     }
@@ -677,6 +681,7 @@ impl GlobalHotkeysCallbackInfo {
         if self.ref_data.is_null() {
             return GlobalHotkeyStatus::NotRegistered;
         }
+        crate::host_invoker::ensure_call_runs(self.call, "GlobalHotkeysCallbackInfo");
         // SAFETY: `ref_data` points at the engine's snapshot for this call.
         let snapshot = unsafe { &*self.ref_data };
         status_in(snapshot.as_ref(), &hotkey)
@@ -693,6 +698,7 @@ impl GlobalHotkeysCallbackInfo {
         if self.ref_data.is_null() {
             return GlobalHotkeyInfoVec::from_const_slice(&[]);
         }
+        crate::host_invoker::ensure_call_runs(self.call, "GlobalHotkeysCallbackInfo");
         // SAFETY: as above.
         unsafe { (*self.ref_data).clone() }
     }
@@ -703,6 +709,10 @@ impl crate::host_invoker::HostCtxCarrier for GlobalHotkeysCallbackInfo {
         // Points at the wrapper's own `ctx`, which `invoke` borrows for the
         // whole call.
         self.set_callable_ptr(ctx);
+    }
+
+    fn set_call_number(&mut self, call: u64) {
+        self.call = call;
     }
 }
 

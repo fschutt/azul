@@ -1,6 +1,14 @@
 //! AzCI runs shell commands as CI jobs inside Wasmer (WASIX). A system program runs natively only when the person at the node put it on that node's own list, or approved the native line of the repository of its job, or in the built-in kvm self-test with its fixed argv.
 //! Without arguments it opens a window; with arguments it is a command line.
 
+/// What azci says on its error output, in every file of it: as plain text, like [`say`]. The name of a branch, a job or a file is in many of these
+/// lines, and a stranger can have written it.
+macro_rules! eprintln {
+    ($($what:tt)*) => {
+        ::std::eprintln!("{}", $crate::terminal::plain(&::std::format!($($what)*)))
+    };
+}
+
 #[cfg(feature = "gui")]
 mod gui;
 // The keychain tests (window build) are the only users of this dev-dependency. The test build without the window names it here.
@@ -214,6 +222,9 @@ mod ssh_kex;
 pub mod environment;
 mod args;
 mod fsio;
+pub mod file_worker;
+mod artifact_files;
+mod known_files;
 mod textfmt;
 #[cfg(test)]
 mod scratch;
@@ -244,6 +255,7 @@ mod processor;
 mod profile;
 pub mod program_source;
 mod python_reads;
+mod question;
 mod ready;
 mod regress;
 mod remote;
@@ -290,6 +302,7 @@ mod standing;
 pub mod stats;
 pub mod stats_cmd;
 mod step_class;
+mod step_look;
 mod step_adapter;
 mod step_place;
 mod step_names;
@@ -300,6 +313,7 @@ mod tag_wait;
 mod tool_use;
 mod tool_version;
 mod trace_cmd;
+mod tree_stream;
 mod tools;
 mod tools_list;
 pub mod update;
@@ -307,6 +321,8 @@ pub mod update;
 mod update_host;
 pub mod update_record;
 mod upload_paths;
+/// The settings of this machine that take a lock or a check away.
+mod weaker;
 mod workaround;
 mod workaround_cmd;
 mod workflow;
@@ -556,7 +572,8 @@ pub fn command(args: &[String]) -> Result<u8, String> {
                 }
                 tool_use::judge_handed(&store, &spec.tools)?;
             }
-            let job = runner::start_from(&store, &spec, &secrets, rights::Origin::Ssh, runner::unpack_stdin)?;
+            let worker = file_worker::Worker::of(&store)?;
+            let job = runner::start_from(&store, &spec, &secrets, rights::Origin::Ssh, |work| runner::unpack_stdin(worker, work))?;
             say(&job.code.to_string());
         }
         "status" if rest.is_empty() => list(&store, &agent::caller(), None),
@@ -609,7 +626,7 @@ pub fn command(args: &[String]) -> Result<u8, String> {
         }
         "__outputs" => {
             let back = profile::Back::parse(rest.get(1).map_or("", String::as_str));
-            runner::pack_outputs(&job_named(&store, rest)?, &back)?;
+            runner::pack_outputs(file_worker::Worker::of(&store)?, &job_named(&store, rest)?, &back)?;
         }
         // what a lost node is asked about the step it had
         "__state" => say(job_named(&store, rest)?.state().status.name()),
@@ -927,7 +944,7 @@ fn run(store: &Store, args: &[String], goes: Option<remote::Goes>, given: &secre
     }
     // a job on another machine is the runner of that name; its secrets travel sealed to a key made for this one job
     let secrets = secrets_of(&run.wanted, &run.spec.command, node)?;
-    let copy = |work: &Path| runner::copy_checkout(&checkout, work);
+    let copy = |work: &Path| runner::copy_checkout(file_worker::Worker::of(store)?, &checkout, work);
     let job = match goes {
         None if run.native => {
             let job = runner::prepare(store, &run.spec, rights::Asked::By(rights::Origin::Here), |_| Ok(()))?;
@@ -993,7 +1010,7 @@ fn run(store: &Store, args: &[String], goes: Option<remote::Goes>, given: &secre
 /// `run --attach`: the log of the job as it grows, then the exit code of the job.
 fn attach(job: &Job) -> Result<u8, String> {
     let options = logs::Options { follow: true, tail: None, since_ms: None, timestamps: false };
-    logs::show(job, &options, &mut io::stdout().lock()).map_err(|e| format!("logs: {e}"))?;
+    logs::show(job, &options, &mut terminal::log_out()).map_err(|e| format!("logs: {e}"))?;
     Ok(exit_code(&job.state()))
 }
 
@@ -1189,7 +1206,7 @@ fn on_node(store: &Store, node: &node::Node, args: &[String], given: &secrets::G
             let secrets = secrets_of(&run.wanted, &run.spec.command, Some(&node.name))?;
             update::refresh(store, node);
             tool_use::give(node, store, &run.spec.tools)?;
-            let code = node::run(node, &run.spec, &secrets).map_err(|why| update::after_failure(store, &node.name, why))?;
+            let code = node::run(node, &run.spec, &secrets, file_worker::Worker::of(store)?).map_err(|why| update::after_failure(store, &node.name, why))?;
             say(&code);
         }
         Some("get") => say(&node::get(node, &args[1..])?.display().to_string()),
@@ -1394,7 +1411,7 @@ fn split_over_nodes(store: &Store, names: &[String], args: &[String], given: &se
     let checkout = runner::checkout_root()?;
     github::add(&mut like.variables, &checkout);
     like.tools = tool_use::fetch_for_job(store, &tool_names, &mut wanted)?;
-    let files = runner::checkout_files(&checkout)?;
+    let known = known_files::Known::of(&checkout)?;
     let repo = native_policy::repo_of_remote(&checkout);
     // what the steps write comes into the work folder of one job here
     let place = if names.is_empty() {
@@ -1406,7 +1423,7 @@ fn split_over_nodes(store: &Store, names: &[String], args: &[String], given: &se
         command: format!("split over {place}"),
         ..Spec::default()
     };
-    let result = runner::prepare(store, &record, rights::Asked::Judged, |work| runner::copy_checkout(&checkout, work))?;
+    let result = runner::prepare(store, &record, rights::Asked::Judged, |work| runner::copy_checkout(file_worker::Worker::of(store)?, &checkout, work))?;
     let results = result.work();
     if names.is_empty() {
         runner::announced(store)?;
@@ -1454,7 +1471,7 @@ fn split_over_nodes(store: &Store, names: &[String], args: &[String], given: &se
             like: &like,
             secrets,
             checkout: &checkout,
-            files: &files,
+            known: &known,
             results: &results,
             before: OnceLock::new(),
             has: std::sync::Mutex::new(Vec::new()),
@@ -1530,7 +1547,12 @@ fn split_over_nodes(store: &Store, names: &[String], args: &[String], given: &se
                 millis: 0,
                 ending: why,
             });
-            let _ = write!(io::stdout(), "{}", fs::read_to_string(&log).unwrap_or_default());
+            match fs::read(&log) {
+                // drop: whoever read the output is gone, and the steps go on
+                Ok(text) => drop(terminal::log_out().write_all(&text)),
+                Err(why) if why.kind() == io::ErrorKind::NotFound => {}
+                Err(why) => say(&crate::fsio::io_error(&log, &why)),
+            }
             say(&format!("native: {}: {}", outcome.ending, short(step)));
             outcomes.push(outcome);
         }
@@ -1574,7 +1596,7 @@ impl split::Jobs for Detached<'_> {
         // the splitter starts the steps in the order of the file, one call for each
         self.started += 1;
         let code = runner::start_in(self.store, &spec, &self.secrets, rights::Origin::Here, Some(&self.checkout), |work| {
-            runner::copy_checkout(&self.checkout, work)
+            runner::copy_checkout(file_worker::Worker::of(self.store)?, &self.checkout, work)
         })
         .map(|job| job.code)?;
         if let Some(recorder) = self.recorder {

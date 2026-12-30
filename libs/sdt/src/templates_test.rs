@@ -199,3 +199,12 @@ fn a_host_that_is_given_stands_in_the_place_of_the_example() {
     assert!(text(FILE).contains("\"hosts\": [\"shop.firma.de\"]") && !text(FILE).contains("example.org"));
     assert!(text("setup.json").contains("admin@shop.firma.de"));
 }
+
+/// `shell.PHP` and a folder with an `index.php` in it are programs for the PHP server as `shell.php` is. Tried with PHP 8.6: 403 for all four addresses.
+#[test]
+fn the_router_of_the_template_runs_no_program_from_the_uploads_in_any_case_and_in_no_folder() {
+    let router = find("wordpress").unwrap().files.iter().find(|file| file.path == "app/azrun-router.php").unwrap().text;
+    let asked = router.find("if ($private && preg_match('#\\.php$#i', $file) === 1)").expect("the uploads are asked in any case");
+    let folder = router.find("$file = realpath($file . $index);").expect("a folder is the index file in it");
+    assert!(folder < asked);
+}

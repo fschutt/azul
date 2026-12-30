@@ -156,6 +156,28 @@ fn a_discovery_that_could_not_ask_keeps_the_domain_on_the_checklist_with_the_rea
     assert!(!view.connect_offered());
 }
 
+/// IONOS is chosen on page 4, its name servers are none that the app knows, and its page has a name of its own.
+#[test]
+fn the_company_that_the_user_chose_keeps_its_field_for_the_key_when_its_page_has_another_name() {
+    let services = Services::sample();
+    let mut found = discovered(CASE_NO_TEMPLATE, services.clone()).domain_view_of(CASE_NO_TEMPLATE).and_then(|view| view.discovery.clone()).expect("what was found");
+    found.name_servers = vec!["ns1.somewhere.example".to_string()];
+    found.endpoint = Some("api.somewhere.example".to_string());
+    let settings = found.settings.as_mut().expect("the settings of the page");
+    (settings.provider_name, settings.provider_display_name) = ("IONOS".to_string(), None);
+    settings.url_sync_ux = Some("https://page.somewhere.example/connect".to_string());
+    let mut ws = window_with(CASE_NO_TEMPLATE, services);
+    let look = |ws: &mut Ws| apply(ws, WsResult::Discovered { domain: CASE_NO_TEMPLATE.to_string(), result: Ok(found.clone()), can_sign: true });
+    let name_of = |ws: &Ws| ws.workspace.domain(CASE_NO_TEMPLATE).and_then(|domain| domain.provider.clone());
+    look(&mut ws);
+    assert_eq!(name_of(&ws).as_deref(), Some("IONOS (page.somewhere.example)"), "nobody chose: the page says who it is");
+    ws.workspace.domain_mut(CASE_NO_TEMPLATE).expect("the domain").provider = Some("IONOS".to_string());
+    let before = crate::ws_cloudflare::company_of(&ws, CASE_NO_TEMPLATE);
+    assert!(before.is_some(), "IONOS takes a key");
+    look(&mut ws);
+    assert_eq!((name_of(&ws).as_deref(), crate::ws_cloudflare::company_of(&ws, CASE_NO_TEMPLATE)), (Some("IONOS"), before));
+}
+
 // ---- the link, the look, the first setup ----
 
 #[test]

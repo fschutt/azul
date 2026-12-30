@@ -90,6 +90,10 @@
   (literal "/private/etc/hosts") (literal "/private/etc/shells") (literal "/private/etc/bashrc") (literal "/private/etc/profile")
   (literal "/private/etc/zshenv") (literal "/private/etc/zprofile") (literal "/private/etc/zshrc") (literal "/private/etc/paths") (subpath "/private/etc/paths.d")
   (literal "/private/var/db/xcode_select_link") (literal "/dev/fd"))
+; the same files by the names that programs write. /etc and /var are links, and macOS asks for the path as it was written before it follows one
+(allow file-test-existence
+  (subpath "/etc/ssl") (subpath "/var/select") (literal "/etc/hosts") (literal "/etc/shells") (literal "/etc/bashrc") (literal "/etc/profile")
+  (literal "/etc/zshenv") (literal "/etc/zprofile") (literal "/etc/zshrc") (literal "/etc/paths") (subpath "/etc/paths.d") (literal "/var/db/xcode_select_link"))
 ; that the folders above these are there. What else lies in them is not told
 (allow file-read-metadata file-test-existence
   (path-ancestors (param "JOB")) (path-ancestors (param "TOOLS")) (path-ancestors "/Library/Developer/CommandLineTools")

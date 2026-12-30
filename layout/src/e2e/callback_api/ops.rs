@@ -2076,6 +2076,12 @@ pub enum CallbackApiOp {
     ///
     /// JSON: `{"op": "get_system_clipboard"}`
     GetSystemClipboard,
+    /// What became of the last copy this window's callbacks asked for (`set_clipboard_content`, `set_copy_content`, `set_cut_content`), or `None` while the system has not answered it.
+    ///
+    /// Read it in a `WindowEventFilter::CopyAnswered` callback, and say "Copied" there and not where the copy was asked for: it can be refused. A copy made in a popup is answered in the window the popup belongs to. Emptying the clipboard is not a copy and gets no answer.
+    ///
+    /// JSON: `{"op": "get_copy_answer"}`
+    GetCopyAnswer,
     /// Sets custom clipboard content written when `FocusEventFilter::Copy` or `FocusEventFilter::Cut` completes.
     ///
     /// JSON: `{"op": "set_clipboard_content", "content": "<plain text>" or {plain_text, html?, link?, files?}}`
@@ -2682,6 +2688,7 @@ impl CallbackApiOp {
             Self::GetRedoText { .. } => "get_redo_text",
             Self::GetClipboardContent => "get_clipboard_content",
             Self::GetSystemClipboard => "get_system_clipboard",
+            Self::GetCopyAnswer => "get_copy_answer",
             Self::SetClipboardContent { .. } => "set_clipboard_content",
             Self::SetCopyContent { .. } => "set_copy_content",
             Self::SetCutContent { .. } => "set_cut_content",
@@ -4593,6 +4600,10 @@ pub(crate) fn dispatch(
             let out = info.get_system_clipboard();
             Ok(match out.into_option() { Some(v) => (&Out(&v)).api_json(), None => serde_json::Value::Null })
         }
+        CallbackApiOp::GetCopyAnswer => {
+            let out = info.get_copy_answer();
+            Ok(match &out { Some(v) => (&Out(v)).api_json(), None => serde_json::Value::Null })
+        }
         CallbackApiOp::SetClipboardContent { content: f_content } => {
             let a0 = arg(f_content, "content", &ArgCtx { info: &*info, dom, op: name })?;
             info.set_clipboard_content(a0);
@@ -5304,6 +5315,7 @@ pub const OP_NAMES: &[&str] = &[
     "get_redo_text",
     "get_clipboard_content",
     "get_system_clipboard",
+    "get_copy_answer",
     "set_clipboard_content",
     "set_copy_content",
     "set_cut_content",

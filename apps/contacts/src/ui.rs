@@ -262,6 +262,8 @@ pub struct ContactsApp {
     /// The sidebar's two sections: the address books, the groups.
     pub nav_open: [bool; 2],
     pub notice: String,
+    /// What is said about the last copy when the clipboard has answered it.
+    pub(crate) copying: azul_appkit::copying::Copying<String>,
     /// The writes that wait for the drive, and the batch on its way.
     pub(crate) queue: WriteQueue,
     pub(crate) flight: Vec<Write>,
@@ -467,6 +469,7 @@ impl ContactsApp {
             reading: Reading::Card,
             nav_open: [true, true],
             notice: String::new(),
+            copying: azul_appkit::copying::Copying::default(),
             queue: WriteQueue::new(),
             flight: Vec::new(),
             folder: SharedFolder::new(TAG_BOOK, &folder_root, store::APP_FOLDER, BOOK_RULES),
@@ -1519,7 +1522,17 @@ extern "C" fn layout(mut data: RefAny, info: LayoutCallbackInfo) -> Dom {
         .with_callback(EventFilter::Window(WindowEventFilter::VirtualKeyDown), app.clone(), on_key)
         .with_callback(EventFilter::Window(WindowEventFilter::CloseRequested), app.clone(), on_close_requested)
         .with_callback(EventFilter::Window(WindowEventFilter::WindowFocusReceived), app.clone(), on_window_focus)
+        .with_callback(EventFilter::Window(WindowEventFilter::CopyAnswered), app.clone(), on_copy_answer)
         .with_callback(EventFilter::Window(WindowEventFilter::DroppedFile), app, on_dropped_file)
+}
+
+/// The clipboard has answered the last copy: the status line says that it is copied, or why it is not.
+extern "C" fn on_copy_answer(mut data: RefAny, mut info: CallbackInfo) -> Update {
+    with_app(&mut data, &mut info, |s, info, _| {
+        if let Some(words) = s.copying.words(info) {
+            s.notice = words;
+        }
+    })
 }
 
 /// The body of the window: a column as tall as the window (`height: 100%` of the viewport - a flex

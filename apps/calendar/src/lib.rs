@@ -348,6 +348,8 @@ pub(crate) struct CalState {
     /// The dialog that asks before AzMeet goes to a server the person never used.
     pub(crate) join_asked: Option<join_server::Asked>,
     pub(crate) notice: azul_appkit::l10n::Text,
+    /// The copy that the clipboard has not answered yet.
+    pub(crate) copying: azul_appkit::copying::Copying<Copied>,
     /// The state of the search and command bar (row 3 of the Home tab).
     pub(crate) bar: azul_appkit::command_bar::BarState,
     /// Commands the bar ran, waiting for the timer that runs them (`commands.rs`).
@@ -850,6 +852,11 @@ extern "C" fn layout(mut data: RefAny, info: LayoutCallbackInfo) -> Dom {
             EventFilter::Window(WindowEventFilter::WindowFocusReceived),
             app.clone(),
             on_window_focus,
+        )
+        .with_callback(
+            EventFilter::Window(WindowEventFilter::CopyAnswered),
+            app.clone(),
+            on_copy_answer,
         )
         .with_callback(
             EventFilter::Window(WindowEventFilter::CloseRequested),
@@ -1544,6 +1551,42 @@ pub(crate) fn copy_text(info: &mut CallbackInfo, text: &str) {
     });
 }
 
+/// What was copied last, for what is said when the clipboard has answered.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum Copied {
+    /// The link of a meeting, from the menu of its event.
+    Link,
+    /// The link, because AzMeet could not be started: the words that say both.
+    Instead(azul_appkit::l10n::Text),
+}
+
+/// AzMeet could not be started (`why`) and `link` is being copied. The notice says the first and shows the link; that the link is
+/// copied is said when the clipboard has taken it.
+fn copied_instead(s: &mut CalState, why: &str, link: &str) {
+    let args = [("why", azul_appkit::l10n::Arg::from(why)), ("link", azul_appkit::l10n::Arg::from(link))];
+    s.notice = l10n::say("azcalendar-azmeet-not-started-link", &args);
+    s.copying.asked(Copied::Instead(l10n::say("azcalendar-azmeet-not-started", &args)));
+}
+
+/// The clipboard has answered the last copy.
+extern "C" fn on_copy_answer(mut data: RefAny, mut info: CallbackInfo) -> Update {
+    let Some(mut guard) = data.downcast_mut::<CalState>() else {
+        return Update::DoNothing;
+    };
+    let s = &mut *guard;
+    let Some(heard) = s.copying.heard(&mut info) else {
+        return Update::DoNothing;
+    };
+    match (heard.kept, azul_appkit::copying::trouble(heard.answer)) {
+        (Copied::Link, None) => s.notice = azul_appkit::l10n::Text::key("azcalendar-link-copied"),
+        (Copied::Link, Some(key)) => s.notice = azul_appkit::l10n::Text::key(key),
+        (Copied::Instead(says), None) => s.notice = says,
+        // The notice has the link and does not say that it was copied.
+        (Copied::Instead(_), Some(_)) => return Update::DoNothing,
+    }
+    Update::RefreshDom
+}
+
 /// Starts AzMeet on the event `id`'s meeting (its link is copied where AzMeet cannot be started).
 pub(crate) fn join_meeting(app: &mut RefAny, info: &mut CallbackInfo, id: &str) -> Update {
     let Some(mut guard) = app.downcast_mut::<CalState>() else {
@@ -1571,14 +1614,8 @@ pub(crate) fn join_meeting(app: &mut RefAny, info: &mut CallbackInfo, id: &str) 
             );
         } else {
             copy_text(info, &meet.link);
-            eprintln!("[azcalendar] no app opened {}; link copied", said::link(&meet.link));
-            s.notice = l10n::say(
-                "azcalendar-azmeet-not-started",
-                &[
-                    ("why", azul_appkit::l10n::Arg::from(azul_appkit::l10n::t("azcalendar-azmeet-no-handler"))),
-                    ("link", azul_appkit::l10n::Arg::from(&meet.link)),
-                ],
-            );
+            eprintln!("[azcalendar] no app opened {}; its link is copied instead", said::link(&meet.link));
+            copied_instead(s, &azul_appkit::l10n::t("azcalendar-azmeet-no-handler"), &meet.link);
         }
         return Update::RefreshDom;
     }
@@ -1619,14 +1656,8 @@ pub(crate) fn join_meeting(app: &mut RefAny, info: &mut CallbackInfo, id: &str) 
         }
         Err(e) => {
             copy_text(info, &meet.link);
-            eprintln!("[azcalendar] AzMeet not started ({e}); link copied");
-            s.notice = l10n::say(
-                "azcalendar-azmeet-not-started",
-                &[
-                    ("why", azul_appkit::l10n::Arg::from(e.to_string())),
-                    ("link", azul_appkit::l10n::Arg::from(&meet.link)),
-                ],
-            );
+            eprintln!("[azcalendar] AzMeet not started ({e}); the link is copied instead");
+            copied_instead(s, &e.to_string(), &meet.link);
         }
     }
     Update::RefreshDom
@@ -1870,6 +1901,7 @@ pub fn start() {
         backstage,
         join_asked: None,
         notice: azul_appkit::l10n::Text::default(),
+        copying: azul_appkit::copying::Copying::default(),
         bar: azul_appkit::command_bar::BarState::default(),
         queued_commands: Vec::new(),
         search_hits: Vec::new(),

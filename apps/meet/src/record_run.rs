@@ -16,11 +16,9 @@ use super::*;
 use crate::{
     call_ui::About,
     record::{decode, encode, Answer, Own, Stays, Word},
-    record_tape::{add_note, finish, write, End, Tape},
+    record_tape::{add_note, finish, sound_ms, write, End, Tape},
 };
 
-/// The folder of the direct calls: no room has this name (a room's begins with a letter or a digit).
-const DIRECT: &str = "_direct-calls";
 /// How long a recording is silent from its beginning before the window says so, ms.
 const SILENT_FOR_MS: u64 = 5_000;
 /// How long a question stands before a yes counts, ms: a click that was meant for the one before it says nothing about this one.
@@ -166,7 +164,7 @@ impl Shelf {
     /// The recordings of the direct calls.
     #[must_use]
     pub(crate) fn of_direct_calls(&self) -> Vec<Kept> {
-        self.of(DIRECT)
+        self.of(store::DIRECT_CALLS_ROOM)
     }
 }
 
@@ -247,7 +245,7 @@ fn end_if_cut(sound: &Path, now: SystemTime) -> std::io::Result<()> {
 
 /// Reads the recordings when another room's page, or the page of the direct calls, was opened. True when the window changes.
 pub(crate) fn look(s: &mut MeetState) -> bool {
-    let shown = if ui_screen(s) == ui::UiScreen::Direct { Some(String::from(DIRECT)) } else { s.open_room.clone() };
+    let shown = data_tree::shown_folder(s);
     if s.shelf.room == shown {
         return false;
     }
@@ -451,9 +449,7 @@ fn start(s: &mut MeetState) -> Result<(), Text> {
     if s.writing.is_some() {
         return Err(Text::key("azmeet-record-finishing"));
     }
-    let direct = s.room.as_ref().is_some_and(|room| room.direct);
-    let room = if direct { String::from(DIRECT) } else { data_tree::meeting_name(s) };
-    let Some(dir) = folder(&room) else {
+    let Some(dir) = folder(&data_tree::call_folder(s)) else {
         return Err(Text::key("azmeet-record-no-files"));
     };
     let failed = |e: std::io::Error| Text::from(Phrase::new("azmeet-record-failed").arg("why", e.to_string()));
@@ -496,6 +492,27 @@ fn start(s: &mut MeetState) -> Result<(), Text> {
     say_to_all(s, word);
     eprintln!("[azmeet] {}: records this call", s.name);
     Ok(())
+}
+
+/// The sound of a recording that ended by itself is `length` ms long: nobody is in it after that. What still waited for the writer then was
+/// counted already, up to 5 s.
+fn cut_at(writing: &Writing, length: u64) {
+    let mut beside = lock(&writing.about);
+    let Ok(mut about) = serde_json::from_str::<serde_json::Value>(&beside) else {
+        // (there is none yet: the recording ended before its first second)
+        return;
+    };
+    for voice in about["voices"].as_array_mut().into_iter().flatten() {
+        let Some(spans) = voice.get_mut("in").and_then(serde_json::Value::as_array_mut) else { continue };
+        spans.retain(|span| span[0].as_u64().is_some_and(|from| from < length));
+        for end in spans.iter_mut().filter_map(|span| span.get_mut(1)) {
+            if end.as_u64().is_none_or(|to| to > length) {
+                *end = length.into();
+            }
+        }
+    }
+    *lock(&writing.note) = note(&about);
+    *beside = as_text(&about);
 }
 
 /// Puts the text beside the sound when it is another than what is `there`: whole or not at all.
@@ -691,6 +708,10 @@ pub(crate) fn pump(s: &mut MeetState) -> bool {
     if runs || end != End::Stopped {
         // it ended by itself: who was in it until then is put beside it from here
         if let Some(writing) = s.writing.as_ref() {
+            match sound_ms(&writing.file) {
+                Ok(length) => cut_at(writing, length),
+                Err(e) => eprintln!("[azmeet] {}: {}: how long is it: {e}", s.name, writing.file.display()),
+            }
             if let Err(e) = write_beside(&writing.file, &writing.about, &mut String::new()) {
                 eprintln!("[azmeet] {}: {}: {e}", s.name, writing.file.display());
             }

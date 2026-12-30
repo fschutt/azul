@@ -136,12 +136,9 @@ fn restrict_to_user(folder: &Path) {
         Ok(domain) if !domain.is_empty() => format!("{domain}\\{name}"),
         _ => name,
     };
-    let _ = std::process::Command::new("icacls")
-        .args(icacls_arguments(folder, &user))
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .status();
+    let words = icacls_arguments(folder, &user);
+    // drop: the folder then keeps the access of the one that it lies in, which is that of the user
+    let _ = crate::question::answer(azlin_run_program::Program::of_the_system("icacls"), &words.iter().map(String::as_str).collect::<Vec<_>>());
 }
 
 /// The variable that keeps the umask of the user for the programs that azci starts for the user.

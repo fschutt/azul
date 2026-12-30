@@ -737,14 +737,18 @@ fn cleared(job: &Path, user: &User) -> Result<(), String> {
     }
     // A program that has left the sight of azci can go on running and change the names in the folder. As the job user it reaches no more with that than
     // before. For a job that ran as the person the two programs below have the rights of the person, so they get a sandbox of their own.
-    let before = match user {
-        User::Separate(_) => user.words(),
-        User::Person { .. } => mac_profile::cleaning(&real_place(job)?),
+    // They get the real path: macOS compares the rule with the path as it is written, before it follows a link in it.
+    let (before, place) = match user {
+        User::Separate(_) => (user.words(), job.to_path_buf()),
+        User::Person { .. } => {
+            let place = real_place(job)?;
+            (mac_profile::cleaning(&place), place)
+        }
     };
     // files that nobody may remove: a job can set that on its own files
     let open = |program: &str, words: &[&str]| -> Result<(), String> {
         let mut words: Vec<OsString> = before.iter().cloned().chain([program.into()]).chain(words.iter().map(Into::into)).collect();
-        words.push(job.into());
+        words.push(place.as_path().into());
         // not all of them belong to this user, so it reports an error also when all went well: what stays is found below
         quiet(&words).map(drop)
     };

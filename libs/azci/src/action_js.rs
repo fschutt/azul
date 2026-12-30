@@ -19,6 +19,7 @@ use serde_json::json;
 use crate::{
     action_fetch::Kept,
     action_files as files, ci_secrets, guest_ca,
+    file_worker::Worker,
     job::Spec,
     end::StepEnd,
     job_run::{reason_of_failure, Exec, Place, StepReport},
@@ -79,7 +80,7 @@ pub struct Grant {
 }
 
 /// Puts the files of a kept action into the folder of the job. A step before cannot have changed them: they come from the store each time.
-pub fn unpack(work: &Path, home: &Home, number: usize) -> Result<String, String> {
+pub fn unpack(worker: &Result<Worker, String>, work: &Path, home: &Home, number: usize) -> Result<String, String> {
     files::folder_is_ours(work)?;
     match home {
         Home::Local(path) => Ok(path.clone()),
@@ -90,7 +91,7 @@ pub fn unpack(work: &Path, home: &Home, number: usize) -> Result<String, String>
             }
             crate::step_read::remove_below(work, &relative)?;
             step_place::make_below(work, &relative, Whose::Azci)?;
-            kept.unpack(&work.join(&relative))?;
+            kept.unpack(worker.clone()?, &work.join(&relative))?;
             Ok(relative)
         }
     }
@@ -133,7 +134,7 @@ pub fn run(exec: &mut dyn Exec, call: &Call, number: usize, report: &mut StepRep
     if exec.place() == Place::Native {
         return refused(report, format!("{}: an action is foreign code and runs in a guest only, not on this machine itself", call.title));
     }
-    let written = make_folders(&work).and_then(|()| unpack(&work, &call.home, number)).and_then(|folder| {
+    let written = make_folders(&work).and_then(|()| unpack(&exec.worker(), &work, &call.home, number)).and_then(|folder| {
         let main = if folder.is_empty() || matches!(call.home, Home::Local(_)) { call.main.clone() } else { format!("{folder}/{}", call.main) };
         if !work.join(&main).is_file() {
             return Err(format!("{}: its program {} is not there", call.title, call.main));

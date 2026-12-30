@@ -158,7 +158,7 @@ fn the_card_asks_for_the_key_after_the_steps_and_names_it_then() {
 fn the_rights_are_copied_for_the_bucket_of_the_form() {
     let (mut ws, _ssh) = window(true);
     let effects = ws_actions::reduce(&mut ws, act(DriveAct::CopyRights));
-    assert!(matches!(&effects[..], [Effect::Copy(text)] if text.contains("arn:aws:s3:::mail-drops/.azlin/drop/*")), "{effects:?}");
+    assert!(matches!(&effects[..], [Effect::CopySays(text, _)] if text.contains("arn:aws:s3:::mail-drops/.azlin/drop/*")), "{effects:?}");
 }
 
 /// The act is one of the window's.

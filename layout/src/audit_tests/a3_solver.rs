@@ -2075,3 +2075,26 @@ fn the_patch_counters_count_the_passes_of_their_own_window_only() {
         "the window beside it counted nothing"
     );
 }
+
+/// S0680: a margin beyond 3,276.7 px moves its box by all of it. The layout tree holds margins
+/// as tenths of a pixel in an `i16`, and `margin-top: -9999px`, which pages write to take a box
+/// off the screen, moved a box of 5000 px only so far that its foot stayed in the window.
+#[test]
+fn a_margin_of_ten_thousand_pixels_takes_a_tall_box_off_the_screen() {
+    // 0 body, 1 the box taken up, 2 its parent's second child, taken to the left.
+    let mut lw = window();
+    lay_out(
+        &mut lw,
+        Dom::create_body()
+            .with_css("margin: 0px; padding-top: 1px;")
+            .with_child(Dom::create_div().with_css("height: 5000px; margin-top: -9999px;"))
+            .with_child(Dom::create_div().with_css("height: 10px; margin-left: -9999px;")),
+    );
+    let above = position_of(&lw, 1).y;
+    assert!(
+        (above + 9998.0).abs() < 0.5,
+        "margin-top: -9999px under 1 px of padding: {above}"
+    );
+    let left = position_of(&lw, 2).x;
+    assert!((left + 9999.0).abs() < 0.5, "margin-left: -9999px: {left}");
+}

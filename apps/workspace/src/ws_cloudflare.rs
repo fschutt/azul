@@ -290,6 +290,11 @@ pub(crate) fn token(ws: &Ws, domain: &str) -> Result<(Company, KeyFrom), Words> 
     Ok((company, KeyFrom::Typed(Secret::new(text))))
 }
 
+/// The company of this name, when the app knows it.
+pub(crate) fn known(name: &str) -> Option<&'static Preset> {
+    presets::PRESETS.iter().find(|p| p.name == name)
+}
+
 /// The company that keeps the names of this domain, when the app can write its lines: the name
 /// servers the discovery read say so, else the company saved with the domain.
 pub(crate) fn native_preset(ws: &Ws, view: &DomainView) -> Option<&'static Preset> {
@@ -301,7 +306,7 @@ pub(crate) fn native_preset(ws: &Ws, view: &DomainView) -> Option<&'static Prese
         .workspace
         .domain(&view.name)
         .and_then(|d| d.provider.as_deref())
-        .and_then(|name| presets::PRESETS.iter().find(|p| p.name == name));
+        .and_then(known);
     by_servers.or(by_record).filter(|p| p.api == Api::Native || ProviderId::from_slug(p.id).is_some())
 }
 

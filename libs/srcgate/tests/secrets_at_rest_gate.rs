@@ -167,7 +167,6 @@ const ALLOWED: &[Allow] = &[
     Allow::rule("libs/workspace-core/src/ssh_keys.rs", WRITTEN, "generate_and_store: for the tests of a real server; the app calls generate_in_store, which writes no file"),
     Allow::rule("libs/workspace-core/src/ssh_agent.rs", WRITTEN, "PrivateAgent::start: writes the public line; the key goes to ssh-add on its standard input"),
     Allow::rule("apps/mail/src/bin/azmail_send.rs", WRITTEN, "`--dkim-generate FILE` of the test tool azmail-send: the person names the file"),
-    Allow::rule("apps/drive-cli/src/tools/keys.rs", WRITTEN, "`azdrive keygen` makes a key file for a backup: it is what the person carries to the computer that restores"),
     // ---- files that name a key file ----
     Allow::rule("libs/azci/src/mesh/net/util.rs", NAMES, "node.key and owner.key: a reference to the keyring, or the key where custody.rs keeps it in a file; `azci status` says which"),
     Allow::rule("libs/azci/src/mesh/net/custody.rs", NAMES, "node.key: asks whether it is a reference"),
@@ -188,8 +187,6 @@ const ALLOWED: &[Allow] = &[
     Allow::rule("libs/azproxy/src/package/mod.rs", NAMES, "sqlkeys/HOST.key, the key of the handles of a site's SQL statements on the computer that packages: still in the clear, for lane R (go-live SECRETS.md)"),
     Allow::rule("libs/azproxy/src/package/htaccess.rs", NAMES, "a word the packager looks for in a site"),
     Allow::rule("libs/keyfind/src/lib.rs", NAMES, "names of files that a search for lost keys reads"),
-    Allow::rule("libs/azproxy/src/relay/command.rs", NAMES, "bridge.key: asks whether this computer is a server"),
-    Allow::rule("libs/azproxy/src/relay/remote.rs", NAMES, "bridge.key: asks whether this computer is a server"),
     Allow::rule("libs/storage/src/crypto/keys.rs", NAMES, "`.azlin/keys/` in the drive: the drive key sealed to the recovery code and the members"),
     Allow::rule("libs/storage/src/rotation.rs", NAMES, "`.azlin/keys/` in the drive: keys sealed to the members"),
     Allow::rule("libs/storage/src/crypto/device.rs", NAMES, "`.azlin/keys/` in the drive: keys sealed to the members and the recovery code"),

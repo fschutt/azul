@@ -7,7 +7,7 @@ use crate::{
     verbs::{
         retention::{
             is_ours, list_backups, object_key, parse_name, parse_record, plan_prune, prune, record_key,
-            Candidate, Decision, KeepPolicy, Own, PruneReport, Whose, MAGIC,
+            record_key_of, summary, Candidate, Check, Decision, KeepPolicy, Own, PruneReport, Whose, MAGIC,
         },
         Control, OpsErrorKind,
     },
@@ -27,6 +27,7 @@ fn cand(set: &str, created: u64) -> Candidate {
         arrived: Some(created),
         size: 0,
         whole: true,
+        check: Check::Answered,
     }
 }
 
@@ -246,6 +247,9 @@ fn a_record_says_which_server_made_a_backup() {
     let backup = "backups/www/20261209T030000Z.dir.azb".to_string();
     assert_eq!(parse_record(folder), Some((backup, ONE.to_string())));
     assert_eq!(parse_name(&record), None, "a record is no backup");
+    let unchecked = record_key_of(&key, ONE, Check::NoAnswer).unwrap();
+    assert_eq!(unchecked, "backups/shop/20261209T030000Z.pgdump.00000000000000a1.unchecked.by");
+    assert_eq!(parse_record(&unchecked), Some((key.clone(), ONE.to_string())));
     for bad in ["A1", "00000000000000A1", "00000000000000a1/x", ""] {
         assert_eq!(record_key(&key, bad), None, "{bad}");
     }
@@ -255,6 +259,7 @@ fn a_record_says_which_server_made_a_backup() {
         "backups/shop/20261209T030000Z.pgdump.a1.by",
         "20261209T030000Z.pgdump.00000000000000a1.by",
         "backups/shop/20261209T030000Z.pgdump.00000000000000a1.x.y.by",
+        "backups/shop/20261209T030000Z.pgdump.00000000000000a1.x.by",
     ] {
         assert_eq!(parse_record(other), None, "{other}");
     }
@@ -425,4 +430,58 @@ fn a_run_never_removes_what_it_has_just_stored() {
     let done = prune(&drive, set, &policy, Whose::Run { own: &own, kind: "sql" }, false, &Control::none()).unwrap();
     assert_eq!((done.kept.len(), done.pruned.len()), (2, 0));
     assert!(drive.head(&earlier).is_ok() && drive.head(&later).is_ok());
+}
+
+/// A damaged letter in a schema looks like the words of a newer SQLite, so the check of each copy had no
+/// answer: the copies of the damaged database pushed out the last good backup.
+#[test]
+fn the_last_backup_whose_check_had_an_answer_is_never_removed() {
+    let set = "backups/app";
+    let policy = KeepPolicy { last: 1, ..KeepPolicy::default() };
+    let own = Own {
+        mark: ONE.to_string(),
+        made: None,
+        new: None,
+    };
+    // How many of the five days had an answer, and which days stay.
+    for (answered, stay) in [(5, vec![5]), (2, vec![2, 5]), (0, vec![5])] {
+        let root = TempDir::new("retention-unchecked");
+        let drive = LocalDrive::new(root.path().to_path_buf());
+        for day in 1..=5 {
+            let key = put_backup(&drive, set, at(2026, 12, day, 3));
+            let check = if day <= answered { Check::Answered } else { Check::NoAnswer };
+            drive.put(&record_key_of(&key, ONE, check).unwrap(), b"{}").unwrap();
+        }
+        prune(&drive, set, &policy, Whose::Run { own: &own, kind: "sql" }, false, &Control::none()).unwrap();
+        let mut left: Vec<u64> = list_backups(&drive, set).unwrap().iter().map(|item| item.created).collect();
+        left.sort_unstable();
+        let wanted: Vec<u64> = stay.iter().map(|day| at(2026, 12, *day, 3)).collect();
+        assert_eq!(left, wanted, "{answered} days with an answer");
+        let objects = crate::ops::list_all(&drive, &format!("{set}/")).unwrap().len();
+        assert_eq!(objects, 2 * stay.len(), "{answered} days with an answer: a record goes with its backup");
+    }
+}
+
+/// Somebody who may only add objects could call a good backup unchecked, and the rules removed it.
+#[test]
+fn a_backup_with_two_records_that_differ_in_the_check_is_left_alone() {
+    let root = TempDir::new("retention-two-checks");
+    let drive = LocalDrive::new(root.path().to_path_buf());
+    let set = "backups/app";
+    let (good, new) = (put_backup(&drive, set, at(2026, 12, 1, 3)), put_backup(&drive, set, at(2026, 12, 2, 3)));
+    drive.put(&record_key(&good, ONE).unwrap(), b"{}").unwrap();
+    assert!(!summary(&drive, set).unwrap().only_grows);
+    for key in [&good, &new] {
+        drive.put(&record_key_of(key, ONE, Check::NoAnswer).unwrap(), b"{}").unwrap();
+    }
+    let own = Own {
+        mark: ONE.to_string(),
+        made: None,
+        new: None,
+    };
+    let policy = KeepPolicy { last: 1, ..KeepPolicy::default() };
+    let done = prune(&drive, set, &policy, Whose::Run { own: &own, kind: "sql" }, false, &Control::none()).unwrap();
+    assert_eq!((done.pruned.len(), done.left_alone), (0, vec![good.clone()]));
+    assert!(drive.head(&good).is_ok() && drive.head(&new).is_ok());
+    assert!(summary(&drive, set).unwrap().only_grows);
 }

@@ -3,7 +3,7 @@
 //! seeds only: they count up from a fixed byte and are used nowhere else.
 
 use super::*;
-use crate::crypto::{open_key, seal_key, seal_key_v2, verify, Identity, RoomKey};
+use crate::crypto::{open_key, seal_key, seal_key_v2, verify, Announcement, Identity, RoomKey, SignedRequest};
 use azul_crypto::compat::ed25519_verify_strict;
 
 const ROOM: &str = "a2h859hyqkfaa11nhzxfh3gd7f";
@@ -157,19 +157,22 @@ fn the_bare_signature_alone_is_never_taken_from_a_member_with_keys_of_suite_3() 
     assert!(!crate::crypto::verify_member(a.device(), a.sig_pk(), bare, &t));
     // A member of version 1 has no keys of suite 3: its bare signature is read as before.
     let old = Identity::from_seed(seed(0));
-    let v1 = crate::crypto::peer_input(ROOM, "node", "ticket");
+    let v1 = crate::crypto::proof_input(ROOM, "device", "dh");
     assert!(crate::crypto::verify_member(old.device(), "", &old.sign(&v1), &v1));
 }
 
 #[test]
 fn a_device_of_version_2_signs_the_bare_part_exactly_as_one_of_version_1_does() {
     let (new, old) = (ada(), Identity::from_seed(seed(0)));
-    let t = "azmeet/v1/request\nGET\n/rooms/x\n1\n00";
+    let t = "azmeet/v2/request\nmeet.test\nGET\n/rooms/x\n1\n00";
     assert_eq!(new.sign(t), old.sign(t), "the service checks requests the same way");
-    assert_eq!(new.request_headers("GET", "/rooms/x", 1, b""), old.request_headers("GET", "/rooms/x", 1, b""));
+    let get = SignedRequest { server: "https://meet.test", method: "GET", path: "/rooms/x", ts: 1, body: b"" };
+    assert_eq!(new.request_headers(&get), old.request_headers(&get));
     assert_eq!(new.sign_text(t).split('.').next(), Some(old.sign(t).as_str()));
     assert_eq!(old.sign_text(t), old.sign(t), "a device of version 1 signs bare");
-    assert_eq!(new.sign_peer(ROOM, "n", "t").split('.').next().map(str::len), Some(128));
+    let peer = Announcement { server: "https://meet.test", room: ROOM, node_id: "n", ticket: "t" };
+    assert_eq!(new.sign_peer(peer).split('.').next(), Some(old.sign_peer(peer).as_str()));
+    assert_eq!(old.sign_peer(peer).len(), 128);
 }
 
 #[test]
@@ -225,7 +228,8 @@ fn the_texts_of_version_2_carry_their_label_and_both_key_bundles() {
         message_input("r", "m", "k", "Ym9keQ=="),
         "azmeet/v2/msg\nr\nm\nk\nd943bbfe609968a98980bec7c8172bddff70be2a19d185dad68636a1d1421856"
     );
-    assert_eq!(peer_input("r", "n", "t"), "azmeet/v2/peer\nr\nn\nt");
+    let peer = Announcement { server: "https://Meet.Example:443/x", room: "r", node_id: "n", ticket: "t" };
+    assert_eq!(peer.text(), "azmeet/v3/peer\nmeet.example\nr\nn\nt", "the service by its host, as it calls itself");
     assert_eq!(seal_context("r", "k", 3, "s", "d"), "azmeet/v2/seal\nr\nk\n3\ns\nd");
 }
 

@@ -875,6 +875,8 @@ pub fn parse_xml_string(xml: &str) -> Result<Vec<XmlNodeChild>, XmlError> {
 pub fn parse_xml(s: &str) -> Result<Xml, XmlError> {
     Ok(Xml {
         root: parse_xml_string(s)?.into(),
+        // The strict parser reads a document whole or not at all.
+        extent: DocumentExtent::Whole,
     })
 }
 
@@ -2316,7 +2318,10 @@ mod autotest_generated {
             vec![XmlNodeChild::Element(XmlNode::create("div"))],
             vec![XmlNodeChild::Element(XmlNode::create("svg"))],
         ] {
-            let dom = dom_from_parsed_xml(Xml { root: root.into() });
+            let dom = dom_from_parsed_xml(Xml {
+                root: root.into(),
+                extent: DocumentExtent::Whole,
+            });
             assert!(
                 matches!(dom.root.get_node_type(), NodeType::Html),
                 "a real document is rooted at <html>, got {:?} - a <body> root here would mean \
@@ -2330,6 +2335,7 @@ mod autotest_generated {
         // reporting it is more useful than guessing.
         let broken = dom_from_parsed_xml(Xml {
             root: vec![XmlNodeChild::Element(XmlNode::create("html"))].into(),
+            extent: DocumentExtent::Whole,
         });
         assert!(matches!(broken.root.get_node_type(), NodeType::Body));
         assert_eq!(broken.children.as_ref().len(), 1, "one label child");
@@ -2342,6 +2348,7 @@ mod autotest_generated {
         let html = XmlNode::create("html").with_children(vec![XmlNodeChild::Element(body)]);
         let dom = dom_from_parsed_xml(Xml {
             root: vec![XmlNodeChild::Element(html)].into(),
+            extent: DocumentExtent::Whole,
         });
 
         assert!(matches!(dom.root.get_node_type(), NodeType::Html));
@@ -2372,6 +2379,7 @@ mod autotest_generated {
 
                 let dom = dom_from_parsed_xml(Xml {
                     root: vec![XmlNodeChild::Element(html)].into(),
+                    extent: DocumentExtent::Whole,
                 });
                 assert!(matches!(dom.root.get_node_type(), NodeType::Html));
             })

@@ -77,16 +77,11 @@ impl TelegramConfig {
         fs::create_dir_all(dir).map_err(|e| format!("mkdir {}: {}", dir.display(), e))?;
         let toml_str =
             toml::to_string_pretty(self).map_err(|e| format!("toml serialize: {}", e))?;
-        fs::write(&path, toml_str).map_err(|e| format!("write {}: {}", path.display(), e))?;
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            let mut perms = fs::metadata(&path)
-                .map_err(|e| format!("metadata: {}", e))?
-                .permissions();
-            perms.set_mode(0o600);
-            fs::set_permissions(&path, perms).map_err(|e| format!("chmod 600: {}", e))?;
-        }
+        // the file is made for this account alone, before the token of the bot is in it
+        let failed = |e: std::io::Error| format!("write {}: {}", path.display(), e);
+        let mut file = tempfile::NamedTempFile::new_in(dir).map_err(failed)?;
+        file.write_all(toml_str.as_bytes()).map_err(failed)?;
+        file.persist(&path).map_err(|e| failed(e.error))?;
         Ok(path)
     }
 }

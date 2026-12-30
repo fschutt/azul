@@ -1,9 +1,12 @@
 //! Checks the server itself: its kernel version, pending updates, a due restart, unneeded kernel modules (for example `sctp`)
 //! and hardening settings. It reads as an ordinary account and changes the server in no way. A value that cannot be read is reported as unknown.
 
-use std::{fs, path::Path};
+use std::{fs, path::Path, time::Duration};
 
+use azlin_run_program::{Env, Program, Run, Time, SYSTEM};
 use serde::{Deserialize, Serialize};
+
+use crate::{files, proc::Proc};
 
 /// What is looked at.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -18,6 +21,12 @@ pub enum Topic {
     Module(String),
     /// A setting of the kernel.
     Setting(String),
+    /// Whether this account sees the processes of the others.
+    Processes,
+    /// Whether this account sees the open ports.
+    Ports,
+    /// A file or folder of the watch that this account cannot reach.
+    Closed(String),
     #[serde(other)]
     NotKnown,
 }
@@ -39,6 +48,15 @@ pub struct Finding {
 }
 
 impl Finding {
+    /// Whether the watch misses something because of it.
+    #[must_use]
+    pub fn is_blind(&self) -> bool {
+        match self.topic {
+            Topic::Processes | Topic::Ports | Topic::Closed(_) => self.stands != Stands::Good,
+            Topic::Kernel | Topic::UpdatesWait | Topic::RestartDue | Topic::Module(_) | Topic::Setting(_) | Topic::NotKnown => false,
+        }
+    }
+
     /// One line for a person.
     #[must_use]
     pub fn line(&self) -> String {
@@ -59,6 +77,9 @@ impl Finding {
             Topic::RestartDue => "restart".to_string(),
             Topic::Module(name) => format!("kernel module {name}"),
             Topic::Setting(name) => format!("kernel setting {name}"),
+            Topic::Processes => "processes of other accounts".to_string(),
+            Topic::Ports => "open ports".to_string(),
+            Topic::Closed(path) => path.clone(),
             Topic::NotKnown => "not known to this version".to_string(),
         };
         match &self.stands {
@@ -110,28 +131,54 @@ pub enum Updates {
 impl Updates {
     /// Asks apt in simulation mode (`-s`) and counts the answers. The result is as old as the last `apt-get update`.
     pub fn here() -> Updates {
-        let asked = std::process::Command::new("apt-get").args(["-s", "-q", "upgrade"]).env("LC_ALL", "C").stdin(std::process::Stdio::null()).output();
-        match asked {
-            Ok(out) if out.status.success() => Updates::Waiting(String::from_utf8_lossy(&out.stdout).lines().filter(|line| line.starts_with("Inst ")).map(|_| 1_u64).sum()),
+        // it waits for the lock of another apt, for example that of the update at night
+        let limit = Time::AtMost(Duration::from_secs(120));
+        match Run::new(Program::file("/usr/bin/apt-get"), ["-s", "-q", "upgrade"], Env::ours(&[SYSTEM]), limit).plain_words().run() {
+            Ok(ran) if ran.went_well() => Updates::Waiting(ran.out.text().lines().filter(|line| line.starts_with("Inst ")).map(|_| 1_u64).sum()),
             Ok(_) | Err(_) => Updates::NotSaid,
         }
     }
 }
 
-/// What the watch tells by itself: a kernel with known holes, and a restart without which a fix does not count.
+/// What the watch tells by itself: a kernel with known holes, a restart without which a fix does not count, and what this account does not see.
 #[must_use]
 pub fn weak(root: &Path, proc: &Path) -> Vec<Finding> {
     let found = [Finding { topic: Topic::Kernel, stands: kernel(root, proc) }, Finding { topic: Topic::RestartDue, stands: restart(root, proc) }];
-    found.into_iter().filter(|finding| matches!(finding.stands, Stands::Bad { .. })).collect()
+    found.into_iter().filter(|finding| matches!(finding.stands, Stands::Bad { .. })).chain(seen(proc).into_iter().filter(Finding::is_blind)).collect()
 }
 
 /// Looks at the server whose files are below `root` and whose kernel speaks below `proc`.
 #[must_use]
 pub fn check(root: &Path, proc: &Path, updates: Updates) -> Vec<Finding> {
     let mut out = vec![Finding { topic: Topic::Kernel, stands: kernel(root, proc) }, Finding { topic: Topic::UpdatesWait, stands: waiting(updates) }, Finding { topic: Topic::RestartDue, stands: restart(root, proc) }];
+    out.extend(seen(proc));
+    out.extend(closed(root));
     out.extend(modules(root, proc));
     out.extend(SETTINGS.iter().map(|(name, least)| Finding { topic: Topic::Setting(name.replace('/', ".")), stands: setting(proc, name, *least) }));
     out
+}
+
+/// Whether the kernel shows this account what the watch asks for. Mounted with `hidepid=2`, `/proc` has only the processes of the account that reads it; with
+/// `hidepid=1` it has the numbers of the others, and their names cannot be read. Process 1 is always there and belongs to root, so it is the one to ask for.
+/// A service with `ProcSubset=pid` has no `/proc/net`, and so no ports.
+fn seen(proc: &Path) -> [Finding; 2] {
+    let of = |topic, stands: &dyn Fn() -> Stands| Finding { topic, stands: fs::read_dir(proc).map_or_else(|error| not_known(format!("{}: {error}", proc.display())), |_| stands()) };
+    let processes = || match Proc(proc.to_path_buf()).process(1) {
+        Some(_) => Stands::Good,
+        None => Stands::Bad { is: "hidden, so the programs that they start are not told".to_string(), wanted: "/proc without hidepid, or this account in the group that its gid= names".to_string() },
+    };
+    let ports = || match fs::File::open(proc.join("net/tcp")) {
+        Ok(_) => Stands::Good,
+        Err(error) => Stands::Bad { is: format!("hidden, so a new one is not told ({error})"), wanted: "/proc/net".to_string() },
+    };
+    [of(Topic::Processes, &processes), of(Topic::Ports, &ports)]
+}
+
+/// The places of the watch that are in a folder which this account may not enter, for example the keys of root. Nobody is told when such a file changes.
+fn closed(root: &Path) -> impl Iterator<Item = Finding> {
+    let is_closed = |path: &Path| fs::metadata(path).is_err_and(|error| error.kind() == std::io::ErrorKind::PermissionDenied);
+    let places = files::places(root, None, &[], &[]).into_iter().map(|place| place.path).filter(move |path| is_closed(path));
+    places.map(|path| Finding { topic: Topic::Closed(path.display().to_string()), stands: not_known("closed to this account, so a change is not told") })
 }
 
 fn not_known(why: impl Into<String>) -> Stands {

@@ -194,6 +194,17 @@ fn a_matrix_with_too_many_cells_is_cut_with_a_diagnostic() {
     assert!(workflow.diagnostics.iter().any(|d| d.contains("big") && d.contains("400")));
 }
 
+/// Each of 256 cells would get a copy of the text.
+#[test]
+fn a_matrix_whose_cells_take_too_much_memory_is_not_made() {
+    let numbers = (0..MOST_CELLS).map(|n| n.to_string()).collect::<Vec<_>>().join(", ");
+    let text = |note: usize| format!("jobs:\n  t:\n    runs-on: x\n    strategy:\n      matrix:\n        n: [{numbers}]\n        include:\n          - note: {}\n    steps: []\n", "x".repeat(note));
+    assert_eq!(read_text(&text(10)).jobs.len(), MOST_CELLS);
+    let workflow = read_text(&text(1 << 20));
+    assert_eq!(ids(&workflow), ["t"]);
+    assert!(workflow.diagnostics.iter().any(|d| d.contains("the matrix is too large: 256 cells")), "{:?}", workflow.diagnostics);
+}
+
 #[test]
 fn an_include_that_adds_cells_beyond_the_limit_is_cut() {
     let mut text = String::from("jobs:\n  t:\n    runs-on: x\n    strategy:\n      matrix:\n        include:\n");
@@ -437,6 +448,11 @@ fn a_link_that_leads_out_of_the_checkout_is_no_workflow_and_no_action_of_it() {
     symlink("../../ci/real.yml", folder.join("in.yml")).unwrap();
 
     assert_eq!(find(&root), [folder.join("in.yml")]);
+    // the folder can be the link itself: the workflows of another checkout of this person are none of this one
+    let other = place.join("other");
+    fs::create_dir_all(&other).unwrap();
+    symlink(root.join(".github"), other.join(".github")).unwrap();
+    assert!(find(&other).is_empty(), "{:?}", find(&other));
     let out = folder.join("out.yml");
     let why = read_file(&out, &options_near(&out)).unwrap_err();
     assert!(why.contains("out.yml") && why.contains("leads out") && !why.contains("the-secret"), "{why}");
@@ -444,6 +460,40 @@ fn a_link_that_leads_out_of_the_checkout_is_no_workflow_and_no_action_of_it() {
     let inside = folder.join("in.yml");
     let workflow = read_file(&inside, &options_near(&inside)).unwrap();
     assert_eq!(workflow.action("./.github/actions/a").unwrap().kind, ActionKind::Missing);
+}
+
+/// `uses: ./shared/deploy.yml`, and `shared` is a link to a folder beside the checkout: the text there is neither run nor told.
+#[cfg(unix)]
+#[test]
+fn a_called_workflow_behind_a_folder_that_leads_out_is_not_read() {
+    use std::os::unix::fs::symlink;
+    let place = Scratch::new(Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("../../target/azci-called-links-{}", std::process::id())));
+    let (root, folder) = (place.join("checkout"), place.join("checkout/.github/workflows"));
+    for made in [&folder, &root.join("ci"), &place.join("private")] {
+        fs::create_dir_all(made).unwrap();
+    }
+    let called = "on: workflow_call\njobs:\n  inner:\n    runs-on: x\n    steps:\n      - run: the-secret-word\n";
+    fs::write(place.join("private/deploy.yml"), called).unwrap();
+    fs::write(place.join("private/broken.yml"), "the-secret-word: [\n").unwrap();
+    fs::write(root.join("ci/deploy.yml"), called).unwrap();
+    symlink(place.join("private"), root.join("out")).unwrap();
+    symlink("ci", root.join("in")).unwrap();
+    let read_with = |uses: &str| {
+        let file = folder.join("ci.yml");
+        fs::write(&file, format!("on: push\njobs:\n  a:\n    uses: ./{uses}\n")).unwrap();
+        read_file(&file, &options_near(&file)).unwrap()
+    };
+    for uses in ["out/deploy.yml", "out/broken.yml"] {
+        let workflow = read_with(uses);
+        assert!(workflow.diagnostics.iter().any(|line| line.contains(uses) && line.contains("leads out")), "{:?}", workflow.diagnostics);
+        assert!(!format!("{workflow:?}").contains("the-secret-word"), "{workflow:?}");
+    }
+    // a folder link that stays in the checkout is followed
+    let workflow = read_with("in/deploy.yml");
+    assert!(format!("{workflow:?}").contains("the-secret-word"), "{:?}", workflow.diagnostics);
+    // and a file that is not there is told as that
+    let workflow = read_with("in/none.yml");
+    assert!(workflow.diagnostics.iter().any(|line| line.contains("in/none.yml") && !line.contains("leads out")), "{:?}", workflow.diagnostics);
 }
 
 #[test]
@@ -955,6 +1005,18 @@ fn a_job_waits_for_the_jobs_of_a_called_workflow_that_run() {
     assert_eq!(of("last").condition, Tri::False);
 }
 
+/// What waits for its jobs does not start as if they had passed.
+#[test]
+fn a_called_workflow_without_a_job_is_one_that_cannot_be_read() {
+    let main = "on: push\njobs:\n  call:\n    uses: ./.github/workflows/empty.yml\n  after:\n    needs: call\n    runs-on: ubuntu-24.04\n    steps:\n      - run: x\n";
+    let root = written("no-job", &[(".github/workflows/main.yml", main), (".github/workflows/empty.yml", "on: workflow_call\njobs: {}\n")]);
+    let options = Options { root: Some(root.to_path_buf()), ..Options::default() };
+    let mut workflow = read_file(&root.join(".github/workflows/main.yml"), &options).unwrap();
+    workflow.include_called(&options);
+    assert!(workflow.diagnostics.iter().any(|said| said.contains("one job or more")), "{:?}", workflow.diagnostics);
+    assert_eq!(ids(&workflow), ["call", "after"]);
+}
+
 #[test]
 fn the_files_of_another_forge_are_read_when_github_has_none() {
     let file = |name: &str| format!("on: push\njobs:\n  {name}:\n    runs-on: ubuntu-24.04\n    steps:\n      - uses: ./{name}/action\n");
@@ -1039,6 +1101,19 @@ fn what_a_caller_hands_to_every_called_job_is_counted() {
     for refused in [given(200, "short"), given(1, &"${{ matrix.long }}".repeat(20))] {
         assert_eq!(refused.jobs.len(), 1, "the caller stays one job");
         assert!(refused.diagnostics.iter().any(|line| line.contains("too large")), "{:?}", refused.diagnostics);
+    }
+}
+
+/// The key is a word of the command `azci job FILE KEY`: `--native` would be a flag there.
+#[test]
+fn a_key_that_is_none_on_github_makes_no_job() {
+    let read_key = |key: &str| read(&format!("on: push\njobs:\n  {key}:\n    runs-on: x\n    steps: []\n"), "t.yml", &Options::default());
+    for key in ["build", "_a", "build-2_b"] {
+        assert_eq!(read_key(key).unwrap().jobs[0].id, key);
+    }
+    for key in ["--native", "-v", "\"a b\"", "\"a / b\"", "\"a\\nb\"", "\"\"", "a.b", "1a", "7", "true", "\u{fc}ber"] {
+        let why = read_key(key).map(|_| ()).unwrap_err();
+        assert!(why.contains("in its key"), "{key}: {why}");
     }
 }
 

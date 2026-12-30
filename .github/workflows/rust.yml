@@ -1483,6 +1483,14 @@ jobs:
           cargo test -p azlin-azproxy --no-default-features --features server --no-fail-fast 2>&1 | tee azlin-azproxy-server-tests.txt
           ./scripts/zero_test_guard.sh --strict azlin-azproxy-server-tests.txt
 
+      # The real program with a real folder: `azproxy preview` starts, a file changes, the page gets the new version. No root and no
+      # network, one free port of 127.0.0.1. It is built again, because the tests above end with the program of the server.
+      - name: Run azproxy preview (the real program)
+        run: |
+          set -euo pipefail
+          cargo build -p azlin-azproxy --bin azproxy
+          timeout 600 python3 libs/azproxy/smoke-preview.py target/debug/azproxy
+
       # AzCI as a node runs it: the command line only, without azul (`--no-default-features`), with the database of
       # a run's measurements (`metrics-db`), the network of its machines (`mesh`) and the test hooks (the keyring in a file). The e2e-dll profile is the
       # one the proofs of the tool ran in.

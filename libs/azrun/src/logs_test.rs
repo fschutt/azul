@@ -12,10 +12,35 @@ fn a_time_is_written_as_a_utc_date() {
 }
 
 #[test]
-fn a_secret_is_replaced_and_a_short_word_is_left_alone() {
+fn a_secret_is_replaced_and_a_short_one_only_where_it_stands_alone() {
     let secrets = vec!["s3cr3t-value".to_string(), "ab".to_string()];
     assert_eq!(redact("key=s3cr3t-value and ab", &secrets), "key=*** and ab");
     assert_eq!(redact("no secret here", &secrets), "no secret here");
+    let pin = ["4711".to_string()];
+    assert_eq!(redact("pin=4711, again \"4711\" at 1647112 for x4711", &pin), "pin=***, again \"***\" at 1647112 for x4711");
+    assert_eq!(redact("4711 4711", &pin), "*** ***");
+}
+
+/// The secrets of an app come in the order of their names: the user first, then the address with the user and the password in it.
+#[test]
+fn a_secret_that_is_a_part_of_another_one_leaves_nothing_of_it_in_the_line() {
+    let (user, address) = ("app".to_string(), "mysql://app:long-password@db/app".to_string());
+    for secrets in [[user.clone(), address.clone()], [address.clone(), user.clone()]] {
+        assert_eq!(redact("cannot open mysql://app:long-password@db/app as app", &secrets), "cannot open *** as ***", "{secrets:?}");
+    }
+    // Two that share their middle, and two with the same beginning.
+    let across = ["abcdefgh".to_string(), "efghijkl".to_string()];
+    assert_eq!(redact("x abcdefghijkl y", &across), "x *** y");
+    let longer = ["password".to_string(), "password-2026".to_string()];
+    assert_eq!(redact("password-2026 password", &longer), "*** ***");
+}
+
+#[test]
+fn an_app_cannot_change_the_terminal_of_who_reads_its_log() {
+    let logs = Logs::open(None, &Limits::default());
+    logs.line("app", "\u{1b}[2J\u{1b}]0;root\u{7}ok\tyes \u{202e}gnp.exe\rover it");
+    let line = logs.tail(1).pop().unwrap();
+    assert!(line.ends_with("app \\u{1b}[2J\\u{1b}]0;root\\u{7}ok\tyes \\u{202e}gnp.exe\\u{d}over it"), "{line}");
 }
 
 #[test]

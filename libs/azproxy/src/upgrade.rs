@@ -180,6 +180,7 @@ fn script(task: Task, stage: &str, sent: &[Sent], serial: u128, only: &[String],
         r#"{privilege}STAGE={stage}
 BIN={binary}
 UNIT={unit}
+WUNIT={watch_unit}
 SERVICE={service}
 CONF={config}
 ROOT={root}
@@ -225,7 +226,7 @@ swap() {{
 forget() {{ $SUDO rm -f -- "$1.prev"; }}
 clean() {{ $SUDO rm -f -- "$1.new" "$1.keep" "$1.other"; }}
 each() {{
-  for K in "$BIN" "$UNIT" "$RBIN" "$RUNIT" "$ENGINE"; do
+  for K in "$BIN" "$UNIT" "$WUNIT" "$RBIN" "$RUNIT" "$ENGINE"; do
     [ -n "$K" ] || continue
     "$1" "$K" || return 1
   done
@@ -383,6 +384,8 @@ main() {{
       if ! $SUDO "$STAGE/azproxy" print-unit --root "$ROOT"{instance_flag} > "$STAGE/unit" 2>/dev/null || ! [ -s "$STAGE/unit" ]; then echo 'AZ-ERROR=unit'; return 44; fi
       prepare "$BIN" "$STAGE/azproxy" 0755 || READY=0
       if $SUDO test -f "$UNIT"; then prepare "$UNIT" "$STAGE/unit" 0644 || READY=0; fi
+      # the watch, where it is on. A release that prints no unit for it leaves the one that is there
+      if $SUDO test -f "$WUNIT" && $SUDO "$STAGE/azproxy" alert {alert_unit} --root "$ROOT" > "$STAGE/wunit" 2>/dev/null && [ -s "$STAGE/wunit" ]; then prepare "$WUNIT" "$STAGE/wunit" 0644 || READY=0; fi
     fi
     if [ -n "$WANT_RUNNER" ]; then
       if ! $SUDO "$STAGE/azrun" print-unit{instance_flag} --engine {ENGINE_PATH} > "$STAGE/runit" 2>/dev/null || ! [ -s "$STAGE/runit" ]; then each clean; echo 'AZ-ERROR=unit'; return 44; fi
@@ -428,7 +431,7 @@ SAID=$(main 2>/dev/null < /dev/null) || RC=$?
 printf '%s\n' "$SAID"
 printf '%s\n' "$SAID" | sed -n 's/^AZ-ERROR=/AZ-ERROR=/p' >&2
 # and it stays in the folder until it was read
-rm -rf -- "$STAGE/azproxy" "$STAGE/azrun" "$STAGE/wasmer" "$STAGE/php" "$STAGE/old" "$STAGE/before" "$STAGE/before.tls" "$STAGE/round" "$STAGE/round.tls" "$STAGE/after" "$STAGE/unit" "$STAGE/runit" "$STAGE/serial"
+rm -rf -- "$STAGE/azproxy" "$STAGE/azrun" "$STAGE/wasmer" "$STAGE/php" "$STAGE/old" "$STAGE/before" "$STAGE/before.tls" "$STAGE/round" "$STAGE/round.tls" "$STAGE/after" "$STAGE/unit" "$STAGE/wunit" "$STAGE/runit" "$STAGE/serial"
 if printf '%s\nAZ-EXIT=%s\n' "$SAID" "$RC" > "$STAGE/answer"; then mv -f -- "$STAGE/answer" "$STAGE/ended"; fi
 exit $RC
 "#,
@@ -436,6 +439,8 @@ exit $RC
         stage = sh_quote(stage),
         binary = instance.binary(),
         unit = instance.unit_path(),
+        watch_unit = instance.watch_unit_path(),
+        alert_unit = crate::alert::UNIT,
         service = instance.service(),
         config = instance.config_path(),
         root = instance.root_word(),

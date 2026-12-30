@@ -32,7 +32,7 @@ impl Drop for Home {
 fn no_file_and_no_section_are_the_public_roots() {
     let home = Home::new("none");
     assert_eq!(home.trust(), Ok(TrustPems::default()));
-    for text in ["", "  \n", "{}", "\u{feff}{\"currentTheme\": \"flora\"}"] {
+    for text in ["{}", "\u{feff}{\"currentTheme\": \"flora\"}"] {
         home.write(CONFIG_FILE, text);
         assert_eq!(home.trust(), Ok(TrustPems::default()), "{text:?}");
     }
@@ -66,6 +66,9 @@ fn a_blocked_authority_is_read_from_beside_the_file_and_from_the_home_folder() {
 fn a_file_that_cannot_be_understood_trusts_nothing() {
     let home = Home::new("broken");
     for text in [
+        // An editor that is just saving: the list was in the file a moment ago.
+        "",
+        "  \n",
         "{\"trust\": {\"distrusted_roots\": [\"bad.pem\"],}}",
         "[]",
         "{\"trust\": []}",

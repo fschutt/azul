@@ -1,7 +1,8 @@
 //! The size of a persistent folder against its quota. The runner adds up the bytes of a folder once a minute. Over the quota it writes that
 //! down ([`crate::notes`]), which the mu-plugin of the WordPress template reads to refuse an upload, and takes the note away when the folder is
 //! under the quota again. Hard enforcement needs a file system with project quotas; this is the accounting that the template relies on, and the
-//! check says when it stopped counting.
+//! check says when it stopped counting. An app that writes on is ended when the disk gets full for all sites
+//! ([`crate::runner::Runner::keep_the_disk_free`]).
 
 use std::{io, path::Path};
 

@@ -223,6 +223,33 @@ fn no_negated_rule_takes_back_the_bookkeeping_or_a_file_in_an_excluded_folder() 
     assert_eq!(home.excluded("azcloud/secrets.json"), Some(STATE));
 }
 
+/// The ignore file comes with a shared drive. A line of another member sent the `.git` of a project, with the token in the address of its remote, and
+/// keys that lay in the folder.
+#[test]
+fn no_line_of_an_ignore_file_sends_a_repository_or_a_secret() {
+    let mut rules = Rules::azlin_data();
+    rules.add_ignore_file("!.git\n!.git/\n!**/.git\n!*.pem\n!.env\n!*\n");
+    for key in ["shop/.git/config", ".git", "shop/.hg/hgrc", "keys/server.pem", "shop/.env", "id_ed25519"] {
+        assert!(rules.excluded(key).is_some(), "{key}");
+    }
+    assert!(rules.excluded_dir("shop/.git").is_some());
+    assert_eq!(rules.excluded("a.log"), None, "other rules can be taken back");
+}
+
+#[test]
+fn a_line_that_names_a_repository_or_a_secret_in_vain_is_known() {
+    let mut rules = Rules::azlin_data();
+    rules.add_ignore_file("!.git\n!site/*.pem\n!old/.env\nold/.env\n!*/\n");
+    let line = |key: &str, is_dir: bool| rules.line_in_vain(key, is_dir).map(|rule| (rule.pattern.as_str(), rule.has_a_name()));
+    assert_eq!(line("shop/.git", false), Some(("!.git", true)));
+    assert_eq!(line("site/server.pem", false), Some(("!site/*.pem", true)));
+    assert_eq!(line("shop/.svn/entries", false), Some(("!*/", false)), "it means every folder");
+    // No line takes them in, the last line leaves it out again, or it syncs.
+    for key in ["server.pem", "old/.env", "notes.txt", "cache/x"] {
+        assert_eq!(line(key, false), None, "{key}");
+    }
+}
+
 /// `\!` is a literal `!` at a pattern's start, not a negation.
 #[test]
 fn an_escaped_bang_is_a_name_that_starts_with_it() {

@@ -96,8 +96,6 @@ azlin-optimize = { path = "../optimize", features = ["site"], optional = true }
 azlin-run-program = { path = "../run-program" }
 # Windows: the first act of the program and its import list, so that no library beside it is loaded in place of one of Windows.
 azlin-system-dll = { path = "../system-dll" }
-# A program that is started for its output (`tasklist`) opens no console window beside AzWorkspace on Windows.
-azlin-start-mode = { path = "../start-mode" }
 # The question "who is there?" on the local network, the same for azci and AzWorkspace.
 azlin-lan = { path = "../lan" }
 # HTTPS for the pages. The provider is the pure-Rust one the other programs use (apps/drive-cli, libs/mail-core), with

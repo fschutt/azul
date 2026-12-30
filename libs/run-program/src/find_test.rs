@@ -53,3 +53,32 @@ fn apples_placeholder_is_no_git() {
     // `true` is a program of its own there
     assert_eq!(among("true", &["/usr/bin".into()], &|| false), Ok("/usr/bin/true".into()));
 }
+
+/// git started the helper of a new version, and the helper started the `azdrive` of an old one that `PATH` named first.
+#[test]
+fn the_program_beside_our_own_wins_over_the_one_on_path() {
+    let (helper, drive) = (format!("helper{ENDING}"), format!("drive{ENDING}"));
+    let both = folder("both", &[&helper, &drive]);
+    assert_eq!(installed_with(&both.join(&helper), "drive"), Program::File(both.join(&drive)));
+    let alone = folder("alone", &[&helper]);
+    assert_eq!(installed_with(&alone.join(&helper), "drive"), Program::on_path("drive"));
+    #[cfg(unix)]
+    {
+        let link = alone.join("link");
+        std::os::unix::fs::symlink(both.join(&helper), &link).unwrap();
+        let there = fs::canonicalize(both.join(&drive)).unwrap();
+        assert_eq!(installed_with(&link, "drive"), Program::File(there), "a link leads to the folder with both");
+    }
+}
+
+/// Every Unix has `/bin/sh`. A file `sh` in a folder of `PATH` is not taken for it.
+#[cfg(unix)]
+#[test]
+fn a_program_of_the_system_is_not_looked_for_on_path() {
+    let own = folder("own", &["sh", "sudo-of-somebody"]);
+    let path = Some(own.as_os_str());
+    assert_eq!(find_in("sh", path, Places::Path), Ok(own.join("sh")));
+    let found = find_in("sh", path, Places::OfTheSystem).unwrap();
+    assert!(found == Path::new("/usr/bin/sh") || found == Path::new("/bin/sh"), "{found:?}");
+    assert_eq!(find_in("sudo-of-somebody", path, Places::OfTheSystem), Err(NotFound::Nowhere));
+}

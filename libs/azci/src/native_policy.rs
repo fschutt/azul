@@ -3,7 +3,9 @@
 //! the AzCI folder of the node; a node without that list takes the GitHub login of its user. Every other repository runs in the
 //! WASM lane, or in a lane whose box holds what `lock_cases.rs` lists.
 
-use std::{fs, path::Path, process::Command};
+use std::{fs, path::Path, time::Duration};
+
+use azlin_run_program::{Env, Program, Run, Time};
 
 use crate::{
     landlock::JobOwner,
@@ -129,9 +131,11 @@ pub fn owners_of(root: &Path, login: &dyn Fn() -> Option<String>) -> Vec<String>
 
 /// The GitHub login of the user of this node, from `gh`.
 pub fn gh_login() -> Option<String> {
-    // not in the folder that azci was started in: gh asks git there, and that one obeys the settings of the repository
-    let out = Command::new("gh").args(["api", "user", "--jq", ".login"]).current_dir(std::env::temp_dir()).output().ok()?;
-    out.status.success().then(|| String::from_utf8_lossy(&out.stdout).trim().to_string())
+    let env = Env::WholeOfThePerson { because: "gh takes the login and the server from GH_TOKEN, GH_HOST and GH_CONFIG_DIR" };
+    // git: the folder is one without a repository
+    let run = Run::new(Program::on_path("gh"), ["api", "user", "--jq", ".login"], env, Time::AtMost(Duration::from_secs(60)));
+    let ran = run.folder(crate::question::away_from_repositories()).run().ok()?;
+    ran.went_well().then(|| ran.out.text().trim().to_string())
 }
 
 /// The file of a job folder that holds its repository. Only code of this node writes it, from the checkout the node started the

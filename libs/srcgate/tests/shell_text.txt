@@ -40,9 +40,10 @@
 1 libs/azci/src/tag_wait.rs | SH075
 3 libs/azci/src/update.rs | SH034, SH063
 1 libs/azci/src/verdict.rs | SH075
-14 libs/azproxy/azproxy-on-host.sh | SH056
+13 libs/azproxy/azproxy-on-host.sh | SH056
 1 libs/azproxy/compat/azl-compat.php | SH070: stays
 2 libs/azproxy/release-servers.sh | SH056
+1 libs/azproxy/smoke-network-three.py | SH057: stays, it does what sshd does with the command that azproxy sends
 6 libs/azproxy/src/acme_owner.rs | SH027
 3 libs/azproxy/src/alert.rs | SH028
 3 libs/azproxy/src/app_install.rs | SH024
@@ -50,7 +51,7 @@
 1 libs/azproxy/src/cli.rs | SH031
 4 libs/azproxy/src/connect.rs | SH026
 4 libs/azproxy/src/farewell.rs | SH029
-5 libs/azproxy/src/fleet.rs | SH030
+4 libs/azproxy/src/fleet.rs | SH030
 11 libs/azproxy/src/install.rs | SH022
 2 libs/azproxy/src/issue.rs | SH026
 18 libs/azproxy/src/package/cleanup.rs | SH050
@@ -61,7 +62,7 @@
 4 libs/azproxy/src/relay/remote.rs | SH031
 4 libs/azproxy/src/remote.rs | SH032
 1 libs/azproxy/src/sitelist.rs | SH030
-4 libs/azproxy/src/takeaway/save.rs | SH075
+3 libs/azproxy/src/takeaway/save.rs | SH075
 2 libs/azproxy/src/unit.rs | SH064
 9 libs/azproxy/src/upgrade.rs | SH023
 1 libs/azproxy/src/visitor/owner.rs | SH031

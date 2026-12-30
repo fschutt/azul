@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""Writes a wasm module of many plain functions: its validation takes a measurable time, and the
-Singlepass compiler is quick on it. features-big.py <functions> <additions per function> <out.wasm>
+"""Writes a wasm module of many plain functions: its validation takes a measurable time.
+features-big.py <functions> <additions per function> <out.wasm>
 The exported function `go` calls the last one and returns 42."""
 import sys
 

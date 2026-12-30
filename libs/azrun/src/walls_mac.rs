@@ -29,7 +29,7 @@ use std::{
 
 #[cfg(target_os = "macos")]
 use azlin_run_program::{Env, Output, Program, Ran, Run, Time};
-use azlin_syscalls::profile_mac::{ENGINE, SOCKETS, START};
+use azlin_syscalls::profile_mac::{ENGINE, SOCKETS, START, other_names, rule_of_another_name};
 
 use crate::walls::Walls;
 
@@ -45,8 +45,9 @@ fn named_before_the_folders(walls: &Walls) -> usize {
     walls.run.len() + walls.read.len()
 }
 
-/// The text of the profile, and the paths that its parameters stand for.
-fn profile(walls: &Walls) -> (String, Vec<(String, PathBuf)>) {
+/// The text of the profile, and the paths that its parameters stand for. `others` are the names of the same places that go through a link: the engine gets
+/// the paths as the runner wrote them.
+fn profile(walls: &Walls, others: &[PathBuf]) -> (String, Vec<(String, PathBuf)>) {
     let mut text = format!("{START}{ENGINE}{FOR_THE_TRY}");
     if !(walls.bind.is_empty() && walls.connect.is_empty()) {
         text.push_str(SOCKETS);
@@ -70,6 +71,11 @@ fn profile(walls: &Walls) -> (String, Vec<(String, PathBuf)>) {
     // the runner opens it again at the next start.
     for number in first..first + walls.write.len() {
         text.push_str(&format!("(deny file-write-unlink (literal (param \"P{number}\")))\n"));
+    }
+    for other in others {
+        let name = format!("P{}", named.len());
+        text.push_str(&rule_of_another_name(&name));
+        named.push((name, other.clone()));
     }
     for port in &walls.bind {
         text.push_str(&format!("(allow network-bind network-inbound (local tcp \"localhost:{port}\"))\n"));
@@ -97,10 +103,20 @@ fn real(walls: &Walls) -> io::Result<Walls> {
     Ok(Walls { run: all(&walls.run)?, read: all(&walls.read)?, write, bind: walls.bind.clone(), connect: walls.connect.clone() })
 }
 
+/// The names of the folders and files of `written` beside those in `real`, which are the same ones with all links followed.
+#[cfg(any(test, target_os = "macos"))]
+fn others(written: &Walls, real: &Walls) -> Vec<PathBuf> {
+    let both = [(&written.run, &real.run), (&written.read, &real.read), (&written.write, &real.write)];
+    let mut names: Vec<PathBuf> = both.into_iter().flat_map(|(written, real)| written.iter().zip(real)).flat_map(|(written, real)| other_names(written, real)).collect();
+    names.dedup();
+    names
+}
+
 /// The words after `sandbox-exec` that start `program` with `args` behind the walls.
 #[cfg(target_os = "macos")]
 fn words(program: &Path, args: &[String], walls: &Walls) -> io::Result<Vec<OsString>> {
-    let (text, named) = profile(&real(walls)?);
+    let real = real(walls)?;
+    let (text, named) = profile(&real, &others(walls, &real));
     let mut words = Vec::new();
     for (name, path) in &named {
         let mut word = OsString::from(format!("{name}="));

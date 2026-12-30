@@ -19,9 +19,9 @@ fn the_start_finds_the_list_of_boards_and_the_one_board_file_when_they_are_there
     std::fs::write(dir.join("index.json"), b"{\"a\":1}").unwrap();
     std::fs::write(dir.join("legacy.zip"), b"zip").unwrap();
     let found = look(&dir.join("index.json"), &dir.join("legacy.zip"));
-    assert_eq!(found, Started { index: Some(b"{\"a\":1}".to_vec()), legacy_file: true });
+    assert_eq!(found, Started { index: Index::Bytes(b"{\"a\":1}".to_vec()), legacy_file: true });
     let none = look(&dir.join("nothing.json"), &dir.join("nothing.zip"));
-    assert_eq!(none, Started { index: None, legacy_file: false });
+    assert_eq!(none, Started { index: Index::Missing, legacy_file: false });
     // a folder where a file is expected is no file
     std::fs::create_dir_all(dir.join("folder.zip")).unwrap();
     assert!(!look(&dir.join("index.json"), &dir.join("folder.zip")).legacy_file);
@@ -33,7 +33,7 @@ fn a_list_of_boards_longer_than_any_list_is_read_as_far_as_it_is_seen_to_be_too_
     let long = vec![b'x'; usize::try_from(MAX_INDEX_BYTES).unwrap() + 4_000];
     std::fs::write(dir.join("index.json"), &long).unwrap();
     let found = look(&dir.join("index.json"), &dir.join("none.zip"));
-    let bytes = found.index.expect("it was read");
+    let Index::Bytes(bytes) = found.index else { panic!("it was not read") };
     assert_eq!(bytes.len() as u64, MAX_INDEX_BYTES + 1, "the first bytes and one more: enough to tell, not the whole file");
 }
 
@@ -46,6 +46,19 @@ fn a_board_file_that_is_not_there_is_none_and_one_that_is_no_board_comes_back_wi
     let junk = read_board(&dir.join("junk.zip"), &LIMITS);
     assert_eq!(junk.raw.as_deref(), Some(&b"this is not an archive"[..]), "kept, so that a copy of it can be put aside");
     assert!(matches!(junk.result, Some(Err(StoreError::NotABoard(_)))), "{:?}", junk.result.map(|r| r.map(|_| ())));
+}
+
+/// A file that is there and that the disk does not give is not "no file": the start would write an empty list and an empty board over it. (A
+/// folder stands for it here, which no system reads as a file.)
+#[test]
+fn a_file_that_is_there_and_cannot_be_read_is_not_a_missing_one() {
+    let dir = scratch("held");
+    let held = dir.join("held");
+    std::fs::create_dir_all(&held).unwrap();
+    assert!(matches!(look(&held, &dir.join("none.zip")).index, Index::NotRead(_)));
+    let board = read_board(&held, &LIMITS);
+    assert!(board.raw.is_none());
+    assert!(matches!(board.result, Some(Err(StoreError::NotRead(_)))));
 }
 
 fn effect(name: &str, bytes: &[u8]) -> Effect {

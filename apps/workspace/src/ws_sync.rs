@@ -545,8 +545,7 @@ pub(crate) fn reduce(ws: &mut Ws, act: SyncAct, out: &mut Vec<Effect>) {
             if text.is_empty() {
                 ws.notice = Some(Words::new("azworkspace-sync-log-empty"));
             } else {
-                out.push(Effect::Copy(text));
-                ws.notice = Some(Words::new("azworkspace-sync-exported"));
+                out.push(Effect::CopySays(text, Words::new("azworkspace-sync-exported")));
             }
         }
         SyncAct::AddStorage => ws.open_view(Section::Settings, crate::ws_nav::View::Storage),

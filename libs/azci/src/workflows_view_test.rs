@@ -200,6 +200,30 @@ fn pages_that_the_run_brings_online_itself_are_not_left_out() {
     assert_eq!(place(true), Place::Here);
 }
 
+/// The run leaves out the step whose `if:` asks for a variable of the server; what it asks of an earlier step the run knows by then.
+#[test]
+fn a_step_that_waits_for_a_variable_of_the_server_is_named_as_left_out() {
+    let step = |name: &str, condition: &str| format!("      - name: {name}\n        if: {condition}\n        run: sort {name}\n");
+    let text = format!("on: push\njobs:\n  a:\n    runs-on: ubuntu-latest\n    steps:\n{}{}{}", step("never", "vars.REGION == 'eu'"), step("later", "steps.one.outputs.x == '1'"), step("now", "always()"));
+    let workflow = crate::workflow::read(&text, "ci.yml", &crate::workflow::Options::default()).expect("a workflow");
+    assert_eq!(here(&workflow, &workflow.jobs[0], &Listing::none()), Place::Part(vec!["never".to_string()]));
+}
+
+/// A run takes it from the store that the approved azci.json names, so the job is no job that cannot run.
+#[test]
+fn a_secret_that_azci_json_takes_from_a_store_is_there_for_the_job() {
+    let text = "on: push\njobs:\n  a:\n    runs-on: ubuntu-latest\n    env:\n      TOKEN: ${{ secrets.SHOP_TOKEN }}\n    steps:\n      - run: sort orders.txt\n";
+    let workflow = crate::workflow::read(text, "ci.yml", &crate::workflow::Options::default()).expect("a workflow");
+    let tools = Catalogue::from_manifest(crate::runtime::MANIFEST, "tools.json").expect("the list in this program");
+    let place = |secrets: &[&str]| {
+        let given = Given { reach: Reach::none(), secrets: secrets.iter().map(ToString::to_string).collect() };
+        let Jobs::Placed(places) = places_of(&workflow, None, &tools, given, &Nobody) else { panic!("the jobs are judged") };
+        places["a"].clone()
+    };
+    assert!(matches!(place(&[]), Place::Nowhere(Why::Needs(Cause::Secret(name))) if name == "SHOP_TOKEN"));
+    assert!(matches!(place(&["SHOP_TOKEN"]), Place::Here | Place::NoEngine));
+}
+
 #[test]
 fn the_switch_for_the_results_is_there_for_a_repository_on_a_known_server_only() {
     let root = repository("results", &[]);

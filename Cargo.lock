@@ -1118,7 +1118,6 @@ dependencies = [
  "azlin-run-program",
  "azlin-sdt",
  "azlin-service-parent",
- "azlin-start-mode",
  "azlin-storage",
  "azlin-storage-azul",
  "azlin-system-dll",
@@ -1188,7 +1187,7 @@ dependencies = [
  "azlin-contacts-core",
  "azlin-mail-core",
  "azlin-pim",
- "azlin-start-mode",
+ "azlin-run-program",
  "azlin-storage",
  "azlin-storage-azul",
  "azlin-tls",
@@ -1199,13 +1198,11 @@ dependencies = [
  "chrono",
  "dirs 6.0.0",
  "getrandom 0.2.17",
- "libc",
  "md-5 0.11.0",
  "roxmltree 0.21.2",
  "serde",
  "serde_json",
  "ureq",
- "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -1643,7 +1640,9 @@ dependencies = [
  "azlin-crypto",
  "azlin-deliver",
  "azlin-drop",
+ "azlin-foreign-folder",
  "azlin-metrics",
+ "azlin-run-program",
  "azlin-storage",
  "azlin-testroom",
  "azlin-tls",
@@ -2087,6 +2086,7 @@ dependencies = [
  "azlin-pim",
  "azlin-readcode",
  "azlin-room-core",
+ "azlin-run-program",
  "azlin-storage",
  "azul-dll",
  "chrono",
@@ -2191,6 +2191,7 @@ dependencies = [
 name = "azlin-office-core"
 version = "0.1.0"
 dependencies = [
+ "azlin-contain",
  "calamine",
  "md-5 0.10.6",
  "office-crypto",
@@ -2566,6 +2567,7 @@ dependencies = [
 name = "azlin-search-index"
 version = "0.1.0"
 dependencies = [
+ "azlin-contain",
  "azlin-search",
  "mail-parser",
  "tantivy",
@@ -2592,6 +2594,7 @@ version = "0.1.0"
 dependencies = [
  "azlin-app-identity",
  "azlin-fonts-calmet",
+ "azlin-run-program",
  "azul-dll",
  "ctor",
 ]
@@ -2634,6 +2637,7 @@ version = "0.1.0"
 dependencies = [
  "azlin-app-identity",
  "azlin-appkit",
+ "azlin-contain",
  "azlin-office-core",
  "azlin-storage",
  "azul-dll",
@@ -2958,6 +2962,7 @@ version = "0.1.0"
 dependencies = [
  "azlin-crypto",
  "azlin-mesh",
+ "azlin-run-program",
  "rustix 1.1.6",
  "serde",
  "serde_json",
@@ -3004,9 +3009,11 @@ dependencies = [
  "azlin-cloud-kit",
  "azlin-crypto",
  "azlin-deliver",
+ "azlin-foreign-folder",
  "azlin-mail-core",
  "azlin-mesh-requests",
  "azlin-page-approval",
+ "azlin-run-program",
  "azlin-sdt",
  "azlin-space-kit",
  "azlin-start-mode",
@@ -3192,6 +3199,7 @@ dependencies = [
  "n0-future",
  "ndk 0.9.0",
  "ndk-sys 0.6.0+11769913",
+ "netdev",
  "objc",
  "objc-foundation",
  "objc2 0.6.5",
@@ -6032,33 +6040,6 @@ name = "dyn-clone"
 version = "1.0.20"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d0881ea181b1df73ff77ffaaf9c7544ecc11e82fba9b5f27b262a3c73a332555"
-
-[[package]]
-name = "dynasm"
-version = "5.1.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "fd358e74d2f8d71a11b7a2c51c67ad5df3de06003b0596875e47bc09126c894e"
-dependencies = [
- "bitflags 2.13.2",
- "byteorder",
- "lazy_static",
- "proc-macro-error3",
- "proc-macro2",
- "quote",
- "syn 2.0.119",
-]
-
-[[package]]
-name = "dynasmrt"
-version = "5.1.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "6efe03f6bd356ae85eeea7ee14c2bf54e664a949d089d238364b5a99afbc4116"
-dependencies = [
- "byteorder",
- "dynasm",
- "fnv",
- "memmap2 0.9.12",
-]
 
 [[package]]
 name = "eax"
@@ -13942,16 +13923,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "proc-macro-error-attr3"
-version = "3.1.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "9e564d14133360e1ae169ffde5da25881b5fa47261665b8e5713c212c27799da"
-dependencies = [
- "proc-macro2",
- "quote",
-]
-
-[[package]]
 name = "proc-macro-error2"
 version = "2.0.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -13961,18 +13932,6 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 2.0.119",
-]
-
-[[package]]
-name = "proc-macro-error3"
-version = "3.1.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "8f0d4471b3436c22106b21913b1dda531558918ae9b7ec55d58aa84b43552233"
-dependencies = [
- "proc-macro-error-attr3",
- "proc-macro2",
- "quote",
- "syn 3.0.10",
 ]
 
 [[package]]
@@ -19045,7 +19004,6 @@ dependencies = [
  "wasm-bindgen",
  "wasmer-compiler",
  "wasmer-compiler-cranelift",
- "wasmer-compiler-singlepass",
  "wasmer-derive",
  "wasmer-types",
  "wasmer-vm",
@@ -19168,7 +19126,6 @@ dependencies = [
  "wasmer-c-api-imports",
  "wasmer-compiler",
  "wasmer-compiler-cranelift",
- "wasmer-compiler-singlepass",
  "wasmer-config",
  "wasmer-package",
  "wasmer-package-sdk",
@@ -19238,27 +19195,6 @@ dependencies = [
  "smallvec",
  "target-lexicon",
  "tracing",
- "wasmer-compiler",
- "wasmer-types",
-]
-
-[[package]]
-name = "wasmer-compiler-singlepass"
-version = "7.6.0"
-source = "git+https://github.com/fschutt/wasmer?rev=09723a514ca0a1908283d5c160e6d0596942d8c2#09723a514ca0a1908283d5c160e6d0596942d8c2"
-dependencies = [
- "byteorder",
- "dynasm",
- "dynasmrt",
- "enumset",
- "fixedbitset",
- "gimli 0.34.0",
- "itertools 0.15.0",
- "more-asserts",
- "object 0.41.1",
- "rayon",
- "smallvec",
- "target-lexicon",
  "wasmer-compiler",
  "wasmer-types",
 ]

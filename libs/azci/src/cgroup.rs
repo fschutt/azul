@@ -166,6 +166,9 @@ pub struct Group {
     memory_mb: Option<u64>,
     /// The folder of all steps with their `memory.max` in MiB, and how often that was reached before this step began.
     together: Option<(PathBuf, u64, u64)>,
+    /// How often the kernel ended a process of this folder, and how often its memory was used up, before this step began: an azci that was ended by force
+    /// leaves the folder of its step, and a step with the same name gets it.
+    before: (u64, u64),
     /// The limits that are set, as `memory.max 6144 MiB`.
     pub set: Vec<String>,
     /// The limits that are not set, each with the reason: `cpu: ...`.
@@ -280,6 +283,7 @@ pub fn make_with(source: &Source, code: &str, memory: Memory) -> Result<Group, S
     let Home { base, enabled, refused } = home;
     let dir = base.join(format!("azci-step-{}", clean(code)));
     folder(&dir)?;
+    let before = (events(&dir, "oom_kill").unwrap_or(0), events(&dir, "oom").unwrap_or(0));
     let limits = Limits::of_node(source.cores);
     let asked = match memory {
         Memory::Megabytes(mb) => Some(mb),
@@ -323,7 +327,7 @@ pub fn make_with(source: &Source, code: &str, memory: Memory) -> Result<Group, S
         return Err(lost.join("; "));
     }
     match fs::File::create(dir.join("cgroup.procs")) {
-        Ok(procs) => Ok(Group { dir, procs, memory_mb, together, set, lost }),
+        Ok(procs) => Ok(Group { dir, procs, memory_mb, together, before, set, lost }),
         Err(e) => {
             let _ = fs::remove_dir(&dir);
             Err(format!("{}: {e}", dir.join("cgroup.procs").display()))
@@ -364,11 +368,11 @@ impl Group {
 
     /// Whose memory was used up when the kernel ended a process of the step. `None`: it ended none.
     fn full(&self) -> Option<Full> {
-        let kills = events(&self.dir, "oom_kill").unwrap_or(0);
-        if kills == 0 {
+        let (kills_before, own_before) = self.before;
+        if events(&self.dir, "oom_kill").unwrap_or(0) <= kills_before {
             return None;
         }
-        let own = events(&self.dir, "oom").unwrap_or(0);
+        let own = events(&self.dir, "oom").unwrap_or(0).saturating_sub(own_before);
         let more = |(dir, _, before): &&(PathBuf, u64, u64)| events(dir, "oom").unwrap_or(0) > *before;
         Some(match (self.memory_mb.filter(|_| own > 0), self.together.as_ref().filter(more)) {
             (Some(mb), _) => Full::Memory(mb),

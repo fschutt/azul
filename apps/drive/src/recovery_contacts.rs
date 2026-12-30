@@ -51,6 +51,7 @@ use azul_storage::{keyring::Asking, crypto::{
     }, time::now_unix};
 
 use crate::{
+    copying::Copied,
     drive_commands::{card_bar, Act},
     encryption::{Dialog, EncryptionJob},
     ids,
@@ -564,25 +565,29 @@ extern "C" fn on_copy(mut data: RefAny, mut info: CallbackInfo) -> Update {
     };
     with_state(&mut app, &mut info, |info, _app, s| {
         crate::ui_bridge::clipboard(info, &text);
-        // A sealed share copied counts as sent.
-        if let Some(Popup::Encryption(Dialog::Contacts(Page::Made {
-            drive_id, shares, ..
-        }))) = s.popup.as_mut()
+        s.copying.asked(Copied::ForContact(text));
+    })
+}
+
+/// `text` is on the clipboard, for the person it is for.
+pub(crate) fn handed_on(s: &mut DriveState, text: &str) {
+    // A sealed share copied counts as sent.
+    if let Some(Popup::Encryption(Dialog::Contacts(Page::Made {
+        drive_id, shares, ..
+    }))) = s.popup.as_mut()
+    {
+        if let Some(made) = shares
+            .iter_mut()
+            .find(|m| m.sealed.as_deref() == Some(text))
         {
-            if let Some(made) = shares
-                .iter_mut()
-                .find(|m| m.sealed.as_deref() == Some(text.as_str()))
-            {
-                made.handed = true;
-                let (drive_id, index) = (drive_id.clone(), made.index);
-                let state = state_mut(&mut s.settings.recovery.drives, &drive_id);
-                if let Some(contact) = state.contacts.iter_mut().find(|c| c.index == index) {
-                    contact.handed = Some(now_unix());
-                }
+            made.handed = true;
+            let (drive_id, index) = (drive_id.clone(), made.index);
+            let state = state_mut(&mut s.settings.recovery.drives, &drive_id);
+            if let Some(contact) = state.contacts.iter_mut().find(|c| c.index == index) {
+                contact.handed = Some(now_unix());
             }
         }
-        s.success(Text::key("azdrive-contacts-copied"));
-    })
+    }
 }
 
 /// "Choose...": the system's dialog picks the contact's key file and fills the person's field.

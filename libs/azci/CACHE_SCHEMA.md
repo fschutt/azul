@@ -124,7 +124,7 @@ quorum 1
 signer <32 hex digits of the key id> 3 <5,248 hex digits of the public keys> host <name>
 ```
 
-`lane required` (only entries of the lanes `wasm` and `pin`), `quorum N` and `host <name>` may be missing. A signer without a host counts as
+`lane required`: readers take only entries of the lanes `wasm` and `pin`. `azci cache pool-list text` writes the line always. `quorum N` and `host <name>` may be missing. A signer without a host counts as
 one more host when a reader decides how many have to agree, and never as one more when it counts who does. `quorum 1` is the only way in which
 one of several signers is enough; an azci before 0.2.1 refuses a list with a quorum line.
 

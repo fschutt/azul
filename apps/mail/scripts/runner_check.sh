@@ -16,6 +16,6 @@ code=$?
 # the generated code's own warnings come first; what is wrong with AzMail follows
 awk '/^error/ {p=1} p' "$link/check.txt" | head -700
 echo "=== warnings that point into AzMail"
-grep -B2 -A8 -E '^\s+--> examples/azul-(mail|appkit)/' "$link/check.txt" | head -300
+grep -B2 -A8 -E '^\s+--> (apps/mail|libs/appkit)/' "$link/check.txt" | head -300
 echo "=== check exit $code"
 exit "$code"
