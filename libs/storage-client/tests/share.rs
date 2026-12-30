@@ -13,7 +13,10 @@ use azlin_client::{
         NotWithdrawn, OtherAnswer, OwnDevice, PersonStands, SeenAnswer, Welcome,
     },
     first::{AzlinText, StorageAddress},
-    new_keys::{Files, JustRead, NextSpaceKey, NoNewKey, Outcome, Why},
+    new_keys::{
+        names::{EntryNames, Name},
+        Files, JustRead, NextSpaceKey, NoNewKey, Outcome, Why,
+    },
     signed_in::{
         orders::NoOrder, BadList, MemberList, NewSpace, NoSpaceKey, OpensWith, RightChange,
         RightStands, SharedAs, SharedWith, SpaceKeys, TeamLog, Who,
@@ -60,6 +63,15 @@ fn drawn(seed: u64) -> Drawn {
     Drawn(Rng::new(seed))
 }
 
+/// The names with which somebody opens an account. Her device has none here.
+fn called(person: &str) -> EntryNames {
+    EntryNames::Person {
+        name: Name::new(person).unwrap(),
+        mail: None,
+        device: None,
+    }
+}
+
 fn at(seconds: u64) -> Stamp {
     Stamp::from_secs(1_800_000_000 + seconds)
 }
@@ -82,7 +94,7 @@ struct Account {
 
 impl Account {
     fn new(kind: AccountKind) -> Account {
-        let anna = NewAccount::draw(kind, at(0), &mut drawn(1)).unwrap();
+        let anna = NewAccount::draw(kind, &called("Anna"), at(0), &mut drawn(1)).unwrap();
         let first = anna.first_change(WayForm::ForTests, &mut drawn(2)).unwrap();
         let mut account = Account {
             anna,
