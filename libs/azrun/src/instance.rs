@@ -708,7 +708,7 @@ impl Instance {
         engine::may_start(engine::kept(&self.ctx.engine))?;
         self.linked.call_once(|| {
             if let Some((line, store)) = engine::compile_line(&self.ctx.engine, &self.plan) {
-                self.ctx.compiled.give(&self.ctx, &line, &store, &self.run_dir, &self.site.logs);
+                self.ctx.compiled.give(&self.ctx, &line, &store, &self.run_dir, &self.site.logs, &self.allowance, &|| self.is_stopping());
             }
         });
         engine::line(&self.ctx.engine, &self.plan, &self.mounts, &self.secrets_dir, &self.run_dir, listens, command)
