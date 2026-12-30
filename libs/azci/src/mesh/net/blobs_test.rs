@@ -234,3 +234,38 @@ fn a_link_that_points_out_of_the_tree_is_refused_and_a_link_inside_is_kept() {
         assert_eq!(manifest.entries[0].link.as_deref(), Some(target));
     }
 }
+
+/// A program of a job goes on after its end, and puts a link to a key of the person in the place of an output that is on the list already.
+#[cfg(unix)]
+#[test]
+fn a_file_that_a_job_exchanged_after_the_list_was_made_does_not_leave_the_machine() {
+    let bed = scratch("blobs-exchanged");
+    let store = BlobStore::open(bed.join("store")).unwrap();
+    let giving = Giving::new("net", &store);
+    let large = vec![b'x'; usize::try_from(OWN_CARRIER_BYTES).unwrap() + 1];
+    for (name, bytes) in [("small", b"made".as_slice()), ("large", large.as_slice())] {
+        let (made, key) = (bed.join(name), bed.join(format!("key-{name}")));
+        fs::write(&made, bytes).unwrap();
+        let mut other = bytes.to_vec();
+        other[0] = b'K';
+        fs::write(&key, &other).unwrap();
+        let id = id_of_bytes(bytes).unwrap();
+        giving.allow_of_job(id.clone(), made.clone());
+        let loaded = giving.load(vec![id.clone()]).unwrap();
+        assert_eq!(loaded.load.carriers.iter().map(|carrier| carrier.holds.len()).sum::<usize>(), 1, "{name}: the control");
+        drop(loaded);
+
+        fs::remove_file(&made).unwrap();
+        std::os::unix::fs::symlink(&key, &made).unwrap();
+        let of_the_person = |loaded: &Loaded| loaded.made.iter().any(|path| fs::read(path).unwrap().starts_with(b"K"));
+        let loaded = giving.load(vec![id.clone()]).unwrap();
+        assert!(loaded.load.missing == [id.clone()] && !of_the_person(&loaded), "{name}: a link");
+        drop(loaded);
+        // another file of the same length, with no link
+        fs::remove_file(&made).unwrap();
+        fs::copy(&key, &made).unwrap();
+        let loaded = giving.load(vec![id.clone()]).unwrap();
+        assert_eq!(loaded.load.missing, [id]);
+        assert!(loaded.load.carriers.iter().all(|carrier| carrier.holds.is_empty()), "{name}: another file");
+    }
+}

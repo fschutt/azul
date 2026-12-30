@@ -272,7 +272,7 @@ fn no_link_brings_a_file_of_the_machine_back_as_an_output() {
     symlink(&node, work.join("above")).unwrap();
     symlink(&node, base.join("moved")).unwrap();
     let listed = |work: &std::path::Path, name: &str| {
-        list_outputs(&Finished { status: JobStatus::Passed, exit: Some(0), outputs: vec![name.to_string()], work: work.to_path_buf(), seconds: 0 }).map(|listed| listed.paths.len())
+        list_outputs(Worker::locked(), &Finished { status: JobStatus::Passed, exit: Some(0), outputs: vec![name.to_string()], work: work.to_path_buf(), seconds: 0 }).map(|listed| listed.paths.len())
     };
     assert_eq!(listed(&work, "real/out"), Ok(1));
     for (work, name) in [(&work, "file"), (&work, "above/node.key"), (&base.join("moved"), "node.key")] {

@@ -17,6 +17,7 @@
 //! request into `requests/<name>.json` and looks every 400 ms for `requests/<name>.accept` (or `.refuse`, `.ask`) that a
 //! command or the console wrote, so nothing listens on a local port for them.
 
+use crate::file_worker::Worker;
 use crate::fsio::write_private;
 use std::{
     collections::HashSet,
@@ -47,6 +48,7 @@ use crate::mesh::listener::LetsIn;
 use crate::native_sent;
 use crate::refusal::{Fault, Refusal};
 use crate::rights::{kinds_of, Applied, Kinds, Origin, Size};
+use crate::step_look::{Digest, What};
 use crate::textfmt::id12;
 
 use super::{
@@ -1628,13 +1630,14 @@ impl Server {
             }
         };
         let (status, exit, seconds, count) = (finished.status, finished.exit.map(i64::from), finished.seconds, finished.outputs.len());
-        let listed = tokio::task::spawn_blocking(move || list_outputs(&finished)).await.map_err(s)?;
+        let worker = self.exec.worker();
+        let listed = tokio::task::spawn_blocking(move || list_outputs(worker?, &finished)).await.map_err(s)?;
         let (outputs, list, paths) = match listed {
             Ok(Listed { list, paths }) => (Outputs::Listed { count }, list, paths),
             Err(why) => (Outputs::Withheld { count, why }, Vec::new(), Vec::new()),
         };
         let given: Vec<String> = paths.iter().map(|(id, _)| id.clone()).collect();
-        paths.into_iter().for_each(|(id, path)| session.giving.allow(id, path));
+        paths.into_iter().for_each(|(id, path)| session.giving.allow_of_job(id, path));
         talk.reply(&Said::Done { status, exit, seconds, outputs }, &list).await.map_err(s)?;
         // the submitter fetches the files on other streams of this link, then says so on this one. One that says nothing may ask for them again.
         if matches!(talk.question(0, FETCH_TIME).await, Ok(Question::Ask(Ask::Fetched, _))) {
@@ -1811,21 +1814,24 @@ struct Listed {
     paths: Vec<(String, std::path::PathBuf)>,
 }
 
-/// An error says why none of the files come back.
-fn list_outputs(finished: &Finished) -> Result<Listed, String> {
+/// An error says why none of the files come back. The process of `worker` opens them, locked to the folder of the job.
+fn list_outputs(worker: Worker, finished: &Finished) -> Result<Listed, String> {
     if finished.outputs.len() > MAX_OUTPUT_FILES {
         return Err(format!("at most {MAX_OUTPUT_FILES} come back"));
     }
     let (mut manifest, mut paths, mut total) = (Manifest::default(), Vec::new(), 0u64);
-    for name in &finished.outputs {
-        // a job can leave a link to a file of this machine in the place of its file, of a folder above it and of its whole folder
-        let open = crate::step_read::file(&finished.work, name)?;
-        let (size, exec) = (open.size, open.mode & 0o111 != 0);
+    // a job can leave a link to a file of this machine in the place of its file, of a folder above it and of its whole folder
+    for (name, what) in finished.outputs.iter().zip(worker.look(&finished.work, &finished.outputs, Digest::Sha384)?) {
+        let (size, exec, id) = match what {
+            What::File { bytes, mode, digest } => (bytes, mode & 0o111 != 0, digest),
+            What::Link { .. } => return Err(format!("{name} is a link")),
+            What::Folder | What::Other => return Err(format!("{name}: not a regular file")),
+            What::Nothing => return Err(format!("{name} is not there")),
+        };
         total = total.saturating_add(size);
         if total > MAX_OUTPUT_BYTES {
             return Err(format!("they are over {} GiB", MAX_OUTPUT_BYTES >> 30));
         }
-        let id = crate::replicate::sha384_of_reader(open.bytes()).map_err(|e| format!("{name}: {e}"))?;
         manifest.entries.push(Entry { path: name.clone(), id: id.clone(), size, exec, link: None });
         paths.push((id, finished.work.join(name)));
     }

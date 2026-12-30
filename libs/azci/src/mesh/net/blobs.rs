@@ -33,7 +33,7 @@ use super::{
 };
 use crate::{
     file_worker::Worker,
-    step_look::{Digest, What as Found},
+    step_look::{Digest as Hashed, What as Found},
     step_read::{self, Stands},
     tree_stream::{Row, What},
 };
@@ -362,7 +362,7 @@ pub fn build_manifest(worker: Worker, top: &Path, names: &[String]) -> Result<(M
     let mut manifest = Manifest::default();
     let mut paths = HashMap::new();
     let mut total = 0u64;
-    for (name, found) in names.iter().zip(worker.look(top, names, Digest::Sha384)?) {
+    for (name, found) in names.iter().zip(worker.look(top, names, Hashed::Sha384)?) {
         let entry = match found {
             Found::File { bytes, mode, digest } => {
                 total = total.saturating_add(bytes);
@@ -436,9 +436,45 @@ pub struct Giving {
     /// Where the carriers are made.
     store: BlobStore,
     shelf: Shelf,
-    files: Mutex<HashMap<String, PathBuf>>,
+    files: Mutex<HashMap<String, Given>>,
     /// One question for files at a time: what it made is taken away when its asker is done.
     turn: tokio::sync::Mutex<()>,
+}
+
+/// A file that is given.
+#[derive(Clone, Debug)]
+enum Given {
+    /// In a folder that only azci writes.
+    Kept(PathBuf),
+    /// In the folder of a job.
+    OfJob(PathBuf),
+}
+
+impl Given {
+    /// `None` when no file is there.
+    fn size(&self) -> Option<u64> {
+        match self {
+            Given::Kept(path) => fs::metadata(path).ok().filter(fs::Metadata::is_file).map(|meta| meta.len()),
+            Given::OfJob(path) => fs::symlink_metadata(path).ok().filter(fs::Metadata::is_file).map(|meta| meta.len()),
+        }
+    }
+
+    /// The bytes of a small file. One that is larger now is not read to its end.
+    fn read(&self) -> Result<Vec<u8>, String> {
+        match self {
+            Given::Kept(path) => crate::fsio::read_capped(path, usize::try_from(OWN_CARRIER_BYTES).unwrap_or(usize::MAX)),
+            Given::OfJob(path) => {
+                // it opens no link in the place of the file, and waits for no pipe
+                let Stands::File(open) = step_read::at(path)? else { return Err(step_read::no_file(path)) };
+                if open.size > OWN_CARRIER_BYTES {
+                    return Err(format!("{} got larger", path.display()));
+                }
+                let mut bytes = Vec::new();
+                open.bytes().read_to_end(&mut bytes).map_err(|e| e.to_string())?;
+                Ok(bytes)
+            }
+        }
+    }
 }
 
 /// What was made for one question. The carriers go with it.
@@ -467,21 +503,42 @@ impl Loaded {
         Ok(())
     }
 
+    /// Gives a copy that only azci can write, when it is the file `id`. The others get a file piece by piece and by its path, so a program of the job could put a
+    /// link to a file of the person in its place meanwhile.
+    fn shelve_copy(&mut self, from: &Path, id: String) -> Result<(), String> {
+        let path = self.giving.store.carrier_path();
+        let failed = |e: std::io::Error| format!("{}: {e}", path.display());
+        let Ok(Stands::File(open)) = step_read::at(from) else {
+            self.load.missing.push(id);
+            return Ok(());
+        };
+        let mut copy = fs::File::create(&path).map_err(failed)?;
+        self.made.push(path.clone());
+        let size = std::io::copy(&mut open.bytes(), &mut copy).map_err(failed)?;
+        drop(copy);
+        if crate::replicate::sha384_of(&path)? == id {
+            self.shelve(&path, vec![(id, size)])
+        } else {
+            self.load.missing.push(id);
+            Ok(())
+        }
+    }
+
     /// Puts small files behind each other in one.
-    fn carry(&mut self, small: Vec<(String, PathBuf)>) -> Result<(), String> {
+    fn carry(&mut self, small: Vec<(String, Given)>) -> Result<(), String> {
         let path = self.giving.store.carrier_path();
         let failed = |e: std::io::Error| format!("{}: {e}", path.display());
         let mut carrier = fs::File::create(&path).map_err(failed)?;
         self.made.push(path.clone());
         let mut holds = Vec::with_capacity(small.len());
         for (id, from) in small {
-            // a file that grew since it was looked at does not have its hash any more, and is not read to its end
-            match crate::fsio::read_capped(&from, usize::try_from(OWN_CARRIER_BYTES).unwrap_or(usize::MAX)) {
-                Ok(bytes) => {
+            // a file that changed since it was looked at does not have its hash any more. Its bytes stay here: they can be those of another file of this machine
+            match from.read().and_then(|bytes| Ok((id_of_bytes(&bytes)?, bytes))) {
+                Ok((now, bytes)) if now == id => {
                     carrier.write_all(&bytes).map_err(failed)?;
                     holds.push((id, bytes.len() as u64));
                 }
-                Err(_) => self.load.missing.push(id),
+                Ok(_) | Err(_) => self.load.missing.push(id),
             }
         }
         drop(carrier);
@@ -508,13 +565,18 @@ impl Giving {
         Arc::new(Giving { network: network.to_string(), store: store.clone(), shelf: Shelf::default(), files: Mutex::new(HashMap::new()), turn: tokio::sync::Mutex::new(()) })
     }
 
-    fn files(&self) -> std::sync::MutexGuard<'_, HashMap<String, PathBuf>> {
+    fn files(&self) -> std::sync::MutexGuard<'_, HashMap<String, Given>> {
         self.files.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
     /// Gives the file `path` under its hash `id` from now on.
     pub fn allow(&self, id: String, path: PathBuf) {
-        self.files().insert(id, path);
+        self.files().insert(id, Given::Kept(path));
+    }
+
+    /// The same for a file in the folder of a job, where a program of the job may still run.
+    pub fn allow_of_job(&self, id: String, path: PathBuf) {
+        self.files().insert(id, Given::OfJob(path));
     }
 
     /// Gives these files no more.
@@ -528,8 +590,8 @@ impl Giving {
         let (mut sizes, mut missing) = (Vec::new(), Vec::new());
         for id in ids {
             let path = self.files().get(&id).cloned();
-            match path.and_then(|path| fs::metadata(path).ok()).filter(fs::Metadata::is_file) {
-                Some(meta) => sizes.push((id, meta.len())),
+            match path.and_then(|given| given.size()) {
+                Some(size) => sizes.push((id, size)),
                 None => missing.push(id),
             }
         }
@@ -542,12 +604,15 @@ impl Giving {
         let mut loaded = Loaded { giving: Arc::clone(self), load: Load { carriers: Vec::new(), missing }, shelved: Vec::new(), made: Vec::new() };
         let (mut small, mut bytes) = (Vec::new(), 0);
         for (id, size) in sizes {
-            let Some(path) = self.files().get(&id).cloned() else {
+            let Some(given) = self.files().get(&id).cloned() else {
                 loaded.load.missing.push(id);
                 continue;
             };
             if size >= OWN_CARRIER_BYTES {
-                loaded.shelve(&path, vec![(id, size)])?;
+                match given {
+                    Given::Kept(path) => loaded.shelve(&path, vec![(id, size)])?,
+                    Given::OfJob(path) => loaded.shelve_copy(&path, id)?,
+                }
                 continue;
             }
             if bytes + size > MAX_CARRIER_BYTES {
@@ -555,7 +620,7 @@ impl Giving {
                 bytes = 0;
             }
             bytes += size;
-            small.push((id, path));
+            small.push((id, given));
         }
         if !small.is_empty() {
             loaded.carry(small)?;
