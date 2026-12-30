@@ -4,6 +4,9 @@
 //!
 //! An address, a cookie or a query never reaches a log: the request line has the method, the path without its query, the status,
 //! the milliseconds, the bytes and the version.
+//!
+//! A person reads the log in a terminal, and an app writes what it likes. So a control character, and a mark that turns or hides text, stands there as
+//! a word: `\u{1b}[2J` for the four bytes that empty a terminal.
 
 use std::{
     collections::VecDeque,
@@ -16,18 +19,34 @@ use std::{
 
 use crate::{limits::Limits, refusals::Refusals};
 
-/// The secrets shorter than this are not looked for in a line (a short word would cut up every line).
+/// The secrets shorter than this are looked for as a whole word only: a short one is part of many other words.
 pub(crate) const MIN_SECRET_BYTES: usize = 6;
+/// The ones shorter than this are not looked for: `1` stands in every line.
+const MIN_WORD_BYTES: usize = 3;
 
-/// The text of a line with every secret value replaced by `***`.
+/// The text of a line with every secret value replaced by `***`. A secret of three to five bytes is replaced where it stands alone: the PIN `4711`
+/// in `pin=4711`, and not in the time `1647112`.
 #[must_use]
 pub fn redact(text: &str, secrets: &[String]) -> String {
     let mut out = text.to_string();
-    for secret in secrets.iter().filter(|secret| secret.len() >= MIN_SECRET_BYTES) {
-        if out.contains(secret.as_str()) {
-            out = out.replace(secret.as_str(), "***");
+    for secret in secrets.iter().filter(|secret| secret.len() >= MIN_WORD_BYTES && text.contains(secret.as_str())) {
+        out = if secret.len() >= MIN_SECRET_BYTES { out.replace(secret.as_str(), "***") } else { without_word(&out, secret) };
+    }
+    out
+}
+
+fn without_word(text: &str, word: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut done = 0;
+    for (at, _) in text.match_indices(word) {
+        let end = at + word.len();
+        if !text[..at].ends_with(char::is_alphanumeric) && !text[end..].starts_with(char::is_alphanumeric) {
+            out.push_str(&text[done..at]);
+            out.push_str("***");
+            done = end;
         }
     }
+    out.push_str(&text[done..]);
     out
 }
 
@@ -98,8 +117,7 @@ impl Logs {
 
     /// Writes one line: `TIME KIND TEXT`. A line over the cap is cut and says so; a newline in the text ends it.
     pub fn line(&self, kind: &str, text: &str) {
-        let text = text.lines().next().unwrap_or("");
-        let mut text = text.to_string();
+        let mut text = azlin_sdt::text::visible_lines(text.lines().next().unwrap_or(""));
         if text.len() > self.line_bytes {
             let mut end = self.line_bytes;
             while !text.is_char_boundary(end) {

@@ -552,7 +552,8 @@ impl Instance {
             }
             State::Unset => Err(Refusal { status: 503, retry_after: Some(30), text: "this site is not set up yet".to_string(), app: Stands::Unset }),
             State::Draining | State::Stopped => Err(Refusal { status: 503, retry_after: Some(5), text: "this version of the app is not serving".to_string(), app: Stands::Stopped }),
-            State::Failed(why) => Err(Refusal { status: 503, retry_after: Some(30), text: format!("the app failed to start: {why}"), app: Stands::Failed }),
+            // Why is for the owner and not for a visitor: it can name a folder of the server.
+            State::Failed(_) => Err(Refusal { status: 503, retry_after: Some(30), text: "the app failed to start: the log of the site says why".to_string(), app: Stands::Failed }),
         }
     }
 

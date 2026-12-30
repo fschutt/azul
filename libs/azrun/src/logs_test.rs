@@ -12,10 +12,21 @@ fn a_time_is_written_as_a_utc_date() {
 }
 
 #[test]
-fn a_secret_is_replaced_and_a_short_word_is_left_alone() {
+fn a_secret_is_replaced_and_a_short_one_only_where_it_stands_alone() {
     let secrets = vec!["s3cr3t-value".to_string(), "ab".to_string()];
     assert_eq!(redact("key=s3cr3t-value and ab", &secrets), "key=*** and ab");
     assert_eq!(redact("no secret here", &secrets), "no secret here");
+    let pin = ["4711".to_string()];
+    assert_eq!(redact("pin=4711, again \"4711\" at 1647112 for x4711", &pin), "pin=***, again \"***\" at 1647112 for x4711");
+    assert_eq!(redact("4711 4711", &pin), "*** ***");
+}
+
+#[test]
+fn an_app_cannot_change_the_terminal_of_who_reads_its_log() {
+    let logs = Logs::open(None, &Limits::default());
+    logs.line("app", "\u{1b}[2J\u{1b}]0;root\u{7}ok\tyes \u{202e}gnp.exe\rover it");
+    let line = logs.tail(1).pop().unwrap();
+    assert!(line.ends_with("app \\u{1b}[2J\\u{1b}]0;root\\u{7}ok\tyes \\u{202e}gnp.exe\\u{d}over it"), "{line}");
 }
 
 #[test]
