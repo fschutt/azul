@@ -2464,10 +2464,6 @@ version = "0.18.6"
 criteria = "safe-to-deploy"
 notes = "embedded engine, 2026-12-16, owner go"
 
-[[exemptions.indoc]]
-version = "2.0.8"
-criteria = "safe-to-deploy"
-
 [[exemptions.inotify]]
 version = "0.11.5"
 criteria = "safe-to-deploy"
@@ -3973,28 +3969,33 @@ version = "0.1.30"
 criteria = "safe-to-deploy"
 
 [[exemptions.pyo3]]
-version = "0.27.2"
+version = "0.29.3"
 criteria = "safe-to-deploy"
+notes = "The Python package only (feature python-extension). Ends RUSTSEC-2026-0176 and -0177. Build script read: starts the Python interpreter and rustc to learn their versions, no network. Most of the change of the library is unread. Approved by the owner on 2026-12-29."
 
 [[exemptions.pyo3-build-config]]
-version = "0.27.2"
+version = "0.29.3"
 criteria = "safe-to-deploy"
+notes = "Called by the build scripts of pyo3 and pyo3-ffi: asks the Python interpreter for its version and settings. Read in part. Approved by the owner on 2026-12-29."
 
 [[exemptions.pyo3-ffi]]
-version = "0.27.2"
+version = "0.29.3"
 criteria = "safe-to-deploy"
+notes = "Python's C interface for pyo3. Build script read: as pyo3. The change of the library is unread. Approved by the owner on 2026-12-29."
 
 [[exemptions.pyo3-log]]
 version = "0.13.5"
 criteria = "safe-to-deploy"
 
 [[exemptions.pyo3-macros]]
-version = "0.27.2"
+version = "0.29.3"
 criteria = "safe-to-deploy"
+notes = "Hands the macros of pyo3 to pyo3-macros-backend. Whole change read; no files, no network, no program. Approved by the owner on 2026-12-29."
 
 [[exemptions.pyo3-macros-backend]]
-version = "0.27.2"
+version = "0.29.3"
 criteria = "safe-to-deploy"
+notes = "Writes the code of pyo3's macros while we compile. Read in part; no files, no network, no program. Its own build script is gone. Approved by the owner on 2026-12-29."
 
 [[exemptions.qoi]]
 version = "0.4.1"
@@ -5362,10 +5363,6 @@ criteria = "safe-to-deploy"
 
 [[exemptions.unicode_categories]]
 version = "0.1.1"
-criteria = "safe-to-deploy"
-
-[[exemptions.unindent]]
-version = "0.2.4"
 criteria = "safe-to-deploy"
 
 [[exemptions.unit-prefix]]
