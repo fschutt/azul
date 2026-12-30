@@ -50,7 +50,7 @@ pub enum Reach {
 pub struct Known {
     /// Who it is.
     pub who: Who,
-    /// The number of this one credential. Somebody can take back a single one.
+    /// The number of this one credential. The row of the device keeps the numbers of those that never reached it, and those do not count.
     pub nonce: CredentialNonce,
     /// The number of the rules of the account when the credential was given out.
     pub rules: PolicyEpoch,
@@ -231,7 +231,7 @@ pub enum May {
     /// His credential counts no more, and his device gets a new one by itself: its time is over, or
     /// the rules of the account have changed since.
     Expired,
-    /// He, his device or this one credential was taken out. No new credential helps the device.
+    /// He, his device or the whole account was taken out. No new credential helps the device.
     Revoked(WhatRevoked),
 }
 
@@ -246,7 +246,6 @@ impl fmt::Display for May {
             May::Behind => "this server is behind",
             May::Expired => "needs a new credential",
             May::Revoked(what) => match what {
-                WhatRevoked::Credential => "the credential was taken back",
                 WhatRevoked::Device => "the device was taken out",
                 WhatRevoked::Member => "the member was taken out",
                 WhatRevoked::Account => "the account is gone",
