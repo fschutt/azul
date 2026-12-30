@@ -142,7 +142,59 @@ fn sockets(many: usize) -> Handed {
     let one = || UdpSocket::bind("127.0.0.1:0").unwrap();
     Handed {
         native: std::iter::repeat_with(one).take(many).collect(),
+        ..Handed::default()
     }
+}
+
+/// The ends come under the names they were sent with: the store must not take the line of the proofs for that of the questions.
+#[test]
+fn each_line_arrives_under_its_name() {
+    let (init, program) = UnixStream::pair().unwrap();
+    let mut sent = sockets(SOCKETS_MAX);
+    let mut others = Vec::new();
+    for name in [
+        LineName::Proofs,
+        LineName::Copies,
+        LineName::Connections,
+        LineName::Rows,
+    ] {
+        let (ours, theirs) = UnixStream::pair().unwrap();
+        (&ours).write_all(name.word().as_bytes()).unwrap();
+        others.push(ours);
+        sent.lines.put(name, theirs.into());
+    }
+    send(&init, &sent).unwrap();
+    let mut came = receive(&program).unwrap();
+    assert_eq!(came.native.len(), SOCKETS_MAX);
+    for name in LineName::ALL {
+        let end = UnixStream::from(came.lines.take(name).unwrap());
+        let mut word = [0u8; 32];
+        let long = std::io::Read::read(&mut &end, &mut word).unwrap();
+        assert_eq!(&word[..long], name.word().as_bytes());
+    }
+}
+
+#[test]
+fn the_words_of_init_fit_and_are_read_back() {
+    assert!(go(SOCKETS_MAX, &LineName::ALL).len() < GO_MAX);
+    assert_eq!(go(4, &[LineName::Rows]), "go 4 rows\n");
+    assert_eq!(
+        names_in(b"go 4 rows proofs\n"),
+        [LineName::Rows, LineName::Proofs]
+    );
+}
+
+/// The door has no file and no port of its own, whatever its settings say.
+#[test]
+fn the_door_reaches_no_file_and_connects_to_nobody() {
+    let door = DoorSettings {
+        node_id: 7,
+        memory: 64 << 20,
+    };
+    let reach = door.reach().unwrap();
+    assert!(reach.places.is_empty(), "{:?}", reach.places);
+    assert!(reach.tcp.listens.is_empty() && reach.udp.listens.is_empty());
+    assert!(matches!(reach.tcp.connects, Connects::To(ports) if ports.is_empty()));
 }
 
 #[test]
@@ -174,4 +226,10 @@ fn a_line_that_ends_or_says_something_else_is_an_error() {
     (&init).write_all(b"go 2\n").unwrap();
     let why = receive(&program).unwrap_err().to_string();
     assert!(why.contains("0 came"), "{why}");
+    for said in ["go 0 rows\n", "go 0 nobody\n", "go 0", "go 00\n", "go 0 \n"] {
+        let (init, program) = UnixStream::pair().unwrap();
+        (&init).write_all(said.as_bytes()).unwrap();
+        let why = receive(&program).unwrap_err().to_string();
+        assert!(why.contains("came"), "{said}: {why}");
+    }
 }

@@ -10,7 +10,8 @@
 //! 2. It closes its locks (`init::locks`) while it has one thread and has read nothing from outside,
 //!    and says [`LOCKED`] on handle 3.
 //! 3. init looks at the program from outside, and sends the sockets it opened ([`Handed`]) over handle
-//!    3. So no program needs a right to open a port that belongs to the system.
+//!    3. So no program needs a right to open a port that belongs to the system. With them come the ends
+//!    of its lines to other programs ([`LineName`]).
 //!
 //! The local test cluster has no init. There the program reads `--node-toml PATH`, opens its sockets
 //! itself, and closes the same locks.
@@ -38,16 +39,128 @@ pub const LOCKED: &str = "locked\n";
 /// The most sockets init hands to a program: one per processor, and at most this many.
 pub const SOCKETS_MAX: usize = 64;
 
+/// A line between two programs of the node (`util::line`). init makes it and gives each of the two an end: no program can look for
+/// another one, and none gets a line that it did not ask for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum LineName {
+    /// The door asks, the store answers: the connections of clients, and each question on them.
+    Connections,
+    /// The door asks for the proof that a connection ends on this server. Who has the keys of the server signs it.
+    Proofs,
+    /// The store asks, and the program that has the token of the control database answers.
+    Rows,
+    /// The store asks, and the program that has the password of the other provider copies.
+    Copies,
+}
+
+impl LineName {
+    pub const ALL: [LineName; 4] = [
+        LineName::Connections,
+        LineName::Proofs,
+        LineName::Rows,
+        LineName::Copies,
+    ];
+
+    /// Its word in what init says with the ends.
+    #[must_use]
+    pub fn word(self) -> &'static str {
+        match self {
+            LineName::Connections => "connections",
+            LineName::Proofs => "proofs",
+            LineName::Rows => "rows",
+            LineName::Copies => "copies",
+        }
+    }
+}
+
+/// Which of its two ends a program has.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Side {
+    /// Opens a wire for each question.
+    Asks,
+    /// Takes the wires and answers.
+    Answers,
+}
+
+/// The end of a line.
+#[cfg(unix)]
+pub type LineEnd = std::os::fd::OwnedFd;
+/// The end of a line. A system without init has none.
+#[cfg(not(unix))]
+#[derive(Debug)]
+pub enum LineEnd {}
+
+/// The ends of lines that a program was given, each once.
+#[derive(Debug, Default)]
+pub struct Lines(Vec<(LineName, LineEnd)>);
+
+impl Lines {
+    /// Adds the end of `name`.
+    pub fn put(&mut self, name: LineName, end: LineEnd) {
+        self.0.push((name, end));
+    }
+
+    /// Takes the end of `name` out. None: init did not give one.
+    pub fn take(&mut self, name: LineName) -> Option<LineEnd> {
+        let at = self.0.iter().position(|(has, _)| *has == name)?;
+        Some(self.0.swap_remove(at).1)
+    }
+
+    /// Each with its end, in the order they were added.
+    pub fn iter(&self) -> impl Iterator<Item = (LineName, &LineEnd)> {
+        self.0.iter().map(|(name, end)| (*name, end))
+    }
+
+    /// The names in the order of [`LineName`]. A name that is there twice is twice in it.
+    #[must_use]
+    pub fn names(&self) -> Vec<LineName> {
+        let mut names: Vec<LineName> = self.0.iter().map(|(name, _)| *name).collect();
+        names.sort_unstable();
+        names
+    }
+}
+
+/// Whether a program takes the sockets of the door for `azlin/1`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TakesSockets {
+    AtLeastOne,
+    None,
+}
+
 /// The settings of one program of the node.
 pub trait Settings: Serialize + DeserializeOwned {
     /// The word the program is started with.
     const ROLE: &'static str;
 
-    /// Whether init handed over what these settings ask for.
+    /// Whether the program has the door for `azlin/1` with these settings.
+    fn sockets(&self) -> TakesSockets;
+
+    /// The lines it works with, and which end of each it has.
+    fn lines(&self) -> Vec<(LineName, Side)>;
+
+    /// Whether init handed over what these settings ask for, and this alone.
     ///
     /// # Errors
     /// What is missing, or what came although nobody asked for it.
-    fn check(&self, handed: &Handed) -> Result<(), String>;
+    fn check(&self, handed: &Handed) -> Result<(), String> {
+        match (self.sockets(), handed.native.len()) {
+            (TakesSockets::AtLeastOne, 0) => {
+                return Err("no socket for the door of `[native]`".to_string())
+            }
+            (TakesSockets::None, 1..) => {
+                return Err(format!("a socket, and `{}` opens no door", Self::ROLE))
+            }
+            (TakesSockets::AtLeastOne, 1..) | (TakesSockets::None, 0) => {}
+        }
+        let mut wanted: Vec<LineName> = self.lines().into_iter().map(|(name, _)| name).collect();
+        wanted.sort_unstable();
+        let came = handed.lines.names();
+        if came != wanted {
+            return Err(format!("the lines {came:?}, and it works with {wanted:?}"));
+        }
+        Ok(())
+    }
 }
 
 /// What the store (`azinit s3d`) is started with.
@@ -59,11 +172,14 @@ pub struct StoreSettings {
     /// The data disks that were mounted when init started the program. Those that come later it finds
     /// itself.
     pub data_dirs: Vec<PathBuf>,
+    /// The other programs that work for this store, each by the name of its line. What has no line here the store does itself. Example: a
+    /// server of the local test cluster has none, and its store opens the door too.
+    pub beside: Vec<LineName>,
 }
 
 impl StoreSettings {
-    /// The store's part of `node`, with the data disks `data_dirs`. The token of the log shipper is
-    /// taken out.
+    /// The store's part of `node`, with the data disks `data_dirs`, for a store that does all its work itself. The token of the log shipper
+    /// is taken out.
     #[must_use]
     pub fn of(node: &NodeToml, data_dirs: &[String]) -> StoreSettings {
         let mut node = node.clone();
@@ -71,19 +187,69 @@ impl StoreSettings {
         StoreSettings {
             node,
             data_dirs: data_dirs.iter().map(PathBuf::from).collect(),
+            beside: vec![],
         }
+    }
+
+    /// These settings for a store beside the programs at the other ends of `lines`. When others ask the control database and copy to the
+    /// other provider, the store gets neither the token nor the password: a store that is taken over cannot give them away. The key that
+    /// seals the copies stays, because the store seals them.
+    #[must_use]
+    pub fn with(mut self, lines: &[LineName]) -> StoreSettings {
+        let has = |name| lines.contains(&name);
+        let others_copy = has(LineName::Copies) || self.node.offsite.url.is_none();
+        if has(LineName::Rows) && others_copy {
+            self.node.control_token = Secret::new(String::new());
+            self.node.offsite.user = None;
+            self.node.offsite.password = None;
+        }
+        self.beside = lines.to_vec();
+        self
     }
 }
 
 impl Settings for StoreSettings {
     const ROLE: &'static str = roles::S3D;
 
-    fn check(&self, handed: &Handed) -> Result<(), String> {
-        match (&self.node.native, handed.native.len()) {
-            (Some(_), 0) => Err("no socket for the door of `[native]`".to_string()),
-            (None, 1..) => Err("a socket, and node.toml has no `[native]`".to_string()),
-            (Some(_), 1..) | (None, 0) => Ok(()),
+    fn sockets(&self) -> TakesSockets {
+        let has_a_door_beside = self.beside.contains(&LineName::Connections);
+        match (&self.node.native, has_a_door_beside) {
+            (Some(_), false) => TakesSockets::AtLeastOne,
+            (Some(_), true) | (None, _) => TakesSockets::None,
         }
+    }
+
+    fn lines(&self) -> Vec<(LineName, Side)> {
+        let side = |name: &LineName| match name {
+            LineName::Connections | LineName::Proofs => (*name, Side::Answers),
+            LineName::Rows | LineName::Copies => (*name, Side::Asks),
+        };
+        self.beside.iter().map(side).collect()
+    }
+}
+
+/// What the door (`azinit door`) is started with. There is no key in it, no token, and no path.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DoorSettings {
+    /// The number of the node, for the lines of its log.
+    pub node_id: u64,
+    /// The most memory the door takes for what is on the way, in bytes.
+    pub memory: u64,
+}
+
+impl Settings for DoorSettings {
+    const ROLE: &'static str = roles::DOOR;
+
+    fn sockets(&self) -> TakesSockets {
+        TakesSockets::AtLeastOne
+    }
+
+    fn lines(&self) -> Vec<(LineName, Side)> {
+        vec![
+            (LineName::Connections, Side::Asks),
+            (LineName::Proofs, Side::Asks),
+        ]
     }
 }
 
@@ -122,11 +288,12 @@ pub enum LogDatabase {
 impl Settings for LogSettings {
     const ROLE: &'static str = roles::LOGSHIP;
 
-    fn check(&self, handed: &Handed) -> Result<(), String> {
-        match handed.native.len() {
-            0 => Ok(()),
-            _ => Err("a socket, and the log shipper opens no door".to_string()),
-        }
+    fn sockets(&self) -> TakesSockets {
+        TakesSockets::None
+    }
+
+    fn lines(&self) -> Vec<(LineName, Side)> {
+        vec![]
     }
 }
 
@@ -191,8 +358,10 @@ impl std::fmt::Display for Locks {
 #[derive(Debug, Default)]
 pub struct Handed {
     /// The sockets of the door for `azlin/1`, all on the same address and port (`SO_REUSEPORT`): one
-    /// per processor, so that each has a queue of its own. Empty when node.toml has no `[native]`.
+    /// per processor, so that each has a queue of its own. Empty when node.toml has no `[native]`, and for a program that is not the door.
     pub native: Vec<UdpSocket>,
+    /// Its ends of the lines to other programs of the node.
+    pub lines: Lines,
 }
 
 /// The line to init: handle 3. init holds the other end.
@@ -232,7 +401,12 @@ pub fn fits(node: &NodeToml) -> Result<(), String> {
         .filter_map(DataLabel::data)
         .map(|label| format!("/data/{label}"))
         .collect();
-    settings_text(&StoreSettings::of(node, &disks)).map(|_| ())
+    let settings = StoreSettings {
+        beside: LineName::ALL.to_vec(),
+        // with the tokens: a server may do all its work itself
+        ..StoreSettings::of(node, &disks)
+    };
+    settings_text(&settings).map(|_| ())
 }
 
 /// Reads the settings of a program from `from` (its standard input) to the end.
