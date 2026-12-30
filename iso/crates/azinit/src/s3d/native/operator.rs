@@ -1,1 +1,176 @@
-//! What the operator of the servers asks for. (being written)
+//! What the operator of the servers orders: `node_order`.
+//!
+//! ```text
+//!  AzCtl ── "who are you" ──► the salt of the desk
+//!  AzCtl ── the order, then its file ──► is it signed by a map key? ──► the desk ──► the answer, also "no" and why
+//!                                              │ no
+//!                                              └──► refused, and the file was never read
+//! ```
+//!
+//! Anybody can bring an order, because it proves itself. So this server reads the order first, at most 64 KiB, and looks at the signature before
+//! anything else happens. *Example:* a stranger says that 3 MiB follow behind an order that he made up. He hears "no" after some KiB, and the rest was
+//! not read.
+//!
+//! An order comes through in every state of the server: while it drains, and while it has not heard from the control database for a day. Those are the
+//! moments in which the operator needs it.
+//!
+//! What the storage is told is carried out here ([`store_desk`]). What the machine is told goes on to init as it came ([`machine_desk`]).
+
+mod machine_desk;
+mod pieces;
+mod store_desk;
+
+use std::path::Path;
+use std::sync::Arc;
+
+use azlin_known::Read;
+use azlin_orders::server::Moment;
+use azlin_orders::Sealed;
+use azlin_proto::placement::sign::MapTrust;
+use azlin_wire::bad::Bad;
+use azlin_wire::ids::DeskSalt;
+use azlin_wire::limits::NODE_ANSWER_MOST;
+use azlin_wire::verbs::{DeskSays, NodeOrder, NodeOrderAnswer, OrderAsk, OrderDesk};
+use bytes::Bytes;
+
+use self::machine_desk::MachineDesk;
+use self::store_desk::StoreDesk;
+use super::answer::Refused;
+use super::between::Body;
+use super::reply::{Reply, PIECE};
+use super::store::Store;
+use crate::contract::orders::desk::NoDesk;
+use crate::contract::orders::{signers, NoSigners};
+use crate::s3d::Node;
+
+/// The folder of the desk of the storage, in the state home of the server. It has numbers that go up and a salt. A server whose state moved to another
+/// disk draws a new salt there, and the orders from before mean nothing to it.
+const FOLDER: &str = "operator-orders";
+
+/// The two desks of this server.
+pub struct Desks {
+    store: StoreDesk,
+    machine: MachineDesk,
+}
+
+impl Desks {
+    /// The desks of `node`. That of the machine is there when init has made its folder.
+    #[must_use]
+    pub fn of(node: &Arc<Node>) -> Desks {
+        Desks {
+            store: StoreDesk::new(
+                node.home.dir().join(FOLDER),
+                *node.net.me().id(),
+                Arc::new(store_desk::OfNode(Arc::clone(node))),
+            ),
+            machine: MachineDesk::in_folder(Path::new(crate::contract::files::ORDERS_DIR)),
+        }
+    }
+
+    async fn salt(&self, desk: OrderDesk) -> Result<DeskSalt, Refused> {
+        match desk {
+            OrderDesk::Store => self.store.salt().await,
+            OrderDesk::Machine => self.machine.salt(),
+        }
+    }
+}
+
+impl From<NoDesk> for Refused {
+    fn from(why: NoDesk) -> Refused {
+        log::error!(target: "azlin::operator", "this server takes no orders of the operator: {why}");
+        Refused::NotReadable
+    }
+}
+
+/// What an order needs to know about the moment in which it comes.
+pub(super) struct Asks {
+    /// The map keys that this server believes.
+    pub trust: MapTrust,
+    /// Unix seconds.
+    pub now: i64,
+    /// When the connection began over which the order comes. A yes to a new firewall counts only over one that began after the change.
+    pub began: Read<Moment>,
+}
+
+/// An order that a map key of this cluster has signed. Whether it is for this server and new, its desk finds out.
+struct Signed(Vec<u8>);
+
+fn no_order() -> Refused {
+    let field = "order";
+    Refused::Bad(Bad::NotAllowed { field })
+}
+
+impl Signed {
+    /// Reads `length` bytes and looks whose they are.
+    ///
+    /// # Errors
+    /// They are no order, or no key signed them that counts now.
+    async fn read(
+        body: &mut impl Body,
+        length: usize,
+        asks: &Asks,
+    ) -> Result<Signed, Refused> {
+        let mut bytes = Vec::with_capacity(length);
+        while bytes.len() < length {
+            let left = length.saturating_sub(bytes.len()).min(PIECE);
+            let piece = body.next(left).await?.ok_or_else(no_order)?;
+            bytes.extend_from_slice(&piece);
+        }
+        let mut rest = bytes.as_slice();
+        let sealed = Sealed::read(&mut rest).map_err(|_| no_order())?;
+        if !rest.is_empty() {
+            // nobody signed what stands behind the signature
+            return Err(no_order());
+        }
+        let keys = signers(&asks.trust, asks.now).map_err(|why| match why {
+            NoSigners::NoMap => Refused::NoMap,
+            NoSigners::List(_) => {
+                log::error!(target: "azlin::operator", "no order can be taken: {why}");
+                Refused::NotReadable
+            }
+        })?;
+        sealed.check_with(&keys).map_err(|_| Refused::NotProven)?;
+        Ok(Signed(bytes))
+    }
+}
+
+/// The answer of a desk, when it fits.
+fn fitting(line: String, too_long: impl FnOnce() -> Option<String>) -> Result<Bytes, Refused> {
+    let most = usize::try_from(NODE_ANSWER_MOST).unwrap_or(usize::MAX);
+    let line = if line.len() <= most {
+        Some(line)
+    } else {
+        too_long()
+    };
+    line.map(Bytes::from).ok_or(Refused::NotReadable)
+}
+
+/// Brings an order to its desk.
+pub(super) async fn node_order<S: Store>(
+    desks: &Desks,
+    asks: Asks,
+    ask: NodeOrder,
+    body: &mut impl Body,
+) -> Result<Reply<S>, Refused> {
+    let salt = desks.salt(ask.desk).await?;
+    let (order, file) = match ask.what {
+        OrderAsk::WhoAreYou => {
+            let says = DeskSays::Salt;
+            return Reply::header(NodeOrderAnswer { salt, says });
+        }
+        OrderAsk::CarryOut { order, file } => (order.get(), file.get()),
+    };
+    let order = Signed::read(body, usize::try_from(order).unwrap_or(0), &asks).await?;
+    let line = match ask.desk {
+        OrderDesk::Store => desks.store.order(order, asks, body, file).await?,
+        // no order to the machine has a file
+        OrderDesk::Machine if file > 0 => return Err(no_order()),
+        OrderDesk::Machine => desks.machine.order(order, asks).await?,
+    };
+    let says = DeskSays::Answer;
+    Reply::bytes(NodeOrderAnswer { salt, says }, line)
+}
+
+#[cfg(test)]
+#[path = "operator_test.rs"]
+mod tests;
