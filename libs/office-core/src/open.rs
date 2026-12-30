@@ -425,7 +425,7 @@ fn convert_old(bytes: &[u8], format: office_oxide::DocumentFormat, limits: &Limi
         DocumentFormat::Xls => (DocumentFormat::Xlsx, Family::Excel),
         _ => (DocumentFormat::Pptx, Family::PowerPoint),
     };
-    let made = crate::oxide::read(bytes, format, None, move |opened| {
+    let made = crate::oxide::read(bytes, format, move |opened| {
         let mut out = std::io::Cursor::new(Vec::new());
         create_from_ir_to_writer(&opened.to_ir(), target, &mut out).map_err(|e| e.to_string())?;
         Ok::<Vec<u8>, String>(out.into_inner())

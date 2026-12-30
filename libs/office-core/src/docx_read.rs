@@ -43,7 +43,7 @@ const MONOSPACE: [&str; 12] = [
 pub fn read(bytes: &[u8], limits: &Limits) -> Result<Read, Refusal> {
     let package = package::open(bytes, limits)?.expect(PackageKind::Docx)?;
     let report = report::docx(bytes, &package, &[]);
-    let ir = crate::oxide::read(bytes, DocumentFormat::Docx, Some(&package), |opened| opened.to_ir())?.map_err(Refusal::Unreadable)?;
+    let ir = crate::oxide::read(bytes, DocumentFormat::Docx, |opened| opened.to_ir())?.map_err(Refusal::Unreadable)?;
     let (document, blocks_cut) = convert(&ir);
     Ok(Read { document, report, blocks_cut })
 }

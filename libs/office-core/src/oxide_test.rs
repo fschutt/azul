@@ -4,16 +4,19 @@ use std::{
 };
 
 use super::*;
-use crate::docx::{write, Block, Document as Written};
+use crate::{
+    docx::{write, Block, Document as Written},
+    package::{self, Limits},
+};
 
 fn word_file(text: &str) -> Vec<u8> {
     write(&Written { blocks: vec![Block::paragraph(text)], ..Written::default() }).expect("a Word file")
 }
 
-/// The Word file at `bytes` with the office file `part` as a piece of its text (`w:altChunk`).
+/// The Word file at `bytes` with the Word file `part` inside, as Word writes an object that was put in (`o:OLEObject`).
 fn with_a_file_inside(bytes: &[u8], part: &[u8]) -> Vec<u8> {
-    let chunk = r#"<w:altChunk xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" r:id="rIdChunk"/>"#;
-    let names = r#"<Relationship Id="rIdChunk" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/aFChunk" Target="chunk.docx"/>"#;
+    let object = r#"<w:p><w:r><w:object><o:OLEObject xmlns:o="urn:schemas-microsoft-com:office:office" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" Type="Embed" ProgID="Word.Document.12" r:id="rIdInside"/></w:object></w:r></w:p>"#;
+    let names = r#"<Relationship Id="rIdInside" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/package" Target="embeddings/inside.docx"/>"#;
     let kind = r#"<Default Extension="docx" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document"/>"#;
     let mut zip = zip::ZipWriter::new(Cursor::new(Vec::new()));
     let mut add = |name: &str, bytes: &[u8]| {
@@ -21,34 +24,22 @@ fn with_a_file_inside(bytes: &[u8], part: &[u8]) -> Vec<u8> {
         zip.write_all(bytes).expect("its bytes");
     };
     for entry in package::open(bytes, &Limits::default()).expect("a package").entries {
-        let xml = package::read_part(bytes, &entry.name, u64::MAX).expect("a part");
-        let (before, more) = match entry.name.as_str() {
-            "word/document.xml" => ("<w:p", chunk),
-            "word/_rels/document.xml.rels" => ("</Relationships>", names),
-            "[Content_Types].xml" => ("</Types>", kind),
-            _ => ("", ""),
+        let mut part = package::read_part(bytes, &entry.name, u64::MAX).expect("a part");
+        let change = match entry.name.as_str() {
+            "word/document.xml" => Some(("<w:p>", object)),
+            "word/_rels/document.xml.rels" => Some(("</Relationships>", names)),
+            "[Content_Types].xml" => Some(("</Types>", kind)),
+            _ => None,
         };
-        let xml = match String::from_utf8(xml) {
-            Ok(text) if !more.is_empty() => {
-                assert!(text.contains(before), "{}: {text}", entry.name);
-                text.replacen(before, &format!("{more}{before}"), 1).into_bytes()
-            }
-            Ok(text) => text.into_bytes(),
-            Err(other) => other.into_bytes(),
-        };
-        add(&entry.name, &xml);
+        if let Some((before, more)) = change {
+            let xml = String::from_utf8(part).expect("text");
+            assert!(xml.contains(before), "{}: {xml}", entry.name);
+            part = xml.replacen(before, &format!("{more}{before}"), 1).into_bytes();
+        }
+        add(&entry.name, &part);
     }
-    add("word/chunk.docx", part);
+    add("word/embeddings/inside.docx", part);
     zip.finish().expect("a zip").into_inner()
-}
-
-fn text_of(bytes: &[u8]) -> String {
-    let package = package::open(bytes, &Limits::default()).expect("a package");
-    read(bytes, DocumentFormat::Docx, Some(&package), |document| document.plain_text()).expect("no panic").expect("a document")
-}
-
-fn inside(bytes: &[u8], levels: usize, mut left: usize) -> Inside {
-    try_inside(bytes, &package::open(bytes, &Limits::default()).expect("a package"), levels, &mut left)
 }
 
 /// A file that writes down on which thread it was read.
@@ -84,28 +75,16 @@ fn a_file_is_read_behind_the_wall_before_the_parser_takes_it_to_a_thread_of_its_
     assert!(parser > 0, "the parser was the first to read it");
 }
 
+/// The parser opened it on one more thread, where nobody had read it before: what is wrong in it ended the program. The person is told that
+/// the document has something inside that is not shown.
 #[test]
-fn an_office_file_inside_a_word_file_is_still_part_of_its_text() {
+fn a_file_inside_a_word_file_stays_closed_and_is_counted() {
     let file = with_a_file_inside(&word_file("the letter"), &word_file("the clause"));
-    assert_eq!(inside(&file, 3, 256), Inside::Read);
-    let text = text_of(&file);
-    assert!(text.contains("the letter") && text.contains("the clause"), "{text}");
-}
-
-#[test]
-fn a_word_file_opens_without_an_office_file_inside_that_cannot_be_tried() {
-    let file = with_a_file_inside(&word_file("the letter"), b"no package");
-    assert_eq!(inside(&file, 3, 256), Inside::LeftOut);
-    assert!(text_of(&file).contains("the letter"));
-}
-
-#[test]
-fn files_inside_files_are_tried_as_deep_and_as_many_as_the_parser_opens() {
-    let bad = with_a_file_inside(&word_file("second"), b"no package");
-    let file = with_a_file_inside(&word_file("first"), &bad);
-    assert_eq!(inside(&file, 2, 256), Inside::LeftOut);
-    assert_eq!(inside(&file, 1, 256), Inside::Read, "the parser does not go there");
-    let fine = with_a_file_inside(&word_file("first"), &word_file("second"));
-    assert_eq!(inside(&fine, 3, 1), Inside::Read);
-    assert_eq!(inside(&fine, 3, 0), Inside::LeftOut);
+    // twice: the first file of the program and all others are read the same way
+    for _ in 0..2 {
+        let text = read(&file, DocumentFormat::Docx, |document| document.plain_text()).expect("no panic").expect("a document");
+        assert!(text.contains("the letter") && !text.contains("the clause"), "{text}");
+    }
+    let report = crate::docx_read::read(&file, &Limits::default()).expect("a document").report;
+    assert!(report.count(crate::report::Feature::EmbeddedObjects) > 0, "{report:?}");
 }
