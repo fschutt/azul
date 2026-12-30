@@ -78,7 +78,7 @@ impl Way for Wire {
                 Program::There | Program::Mute => b"there\n".to_vec(),
                 Program::Missing => b"missing\n".to_vec(),
             },
-            Door::LetKeyIn(_) | Door::TakeKeyOut => panic!("this app changes no SSH keys"),
+            Door::LetKeyIn(_) | Door::TakeKeyOut | Door::Fixed(_) => panic!("this app sends orders only"),
             Door::Order if self.program.get() != Program::There => return Reached::Ran { code: 1, printed: Vec::new() },
             Door::Order => {
                 let answer = server::order(&mut ToyWork::default(), home, machine, &mut &input[..]).line().unwrap();

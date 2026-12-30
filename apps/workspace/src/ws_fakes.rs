@@ -532,7 +532,7 @@ impl SshTransport for SampleSsh {
             SshDoor::LetKeyIn(_) => "added\n",
             SshDoor::TakeKeyOut => "removed\n",
             // the orders of a sample run go through `SampleDoor`
-            SshDoor::Machine | SshDoor::Place | SshDoor::Claim | SshDoor::Order | SshDoor::IsThere => {
+            SshDoor::Machine | SshDoor::Place | SshDoor::Claim | SshDoor::Order | SshDoor::IsThere | SshDoor::Fixed(_) => {
                 return Reached::NotStarted(Words::new("azworkspace-ssh-unreachable").arg("host", &target.host));
             }
         };

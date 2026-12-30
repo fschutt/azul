@@ -116,7 +116,7 @@ impl KeyChange {
         let is_made = match self.command.door() {
             Door::LetKeyIn(_) => matches!(last, Some("added" | "there")),
             Door::TakeKeyOut => last == Some("removed"),
-            Door::Machine | Door::Place | Door::Claim | Door::Order | Door::IsThere => false,
+            Door::Machine | Door::Place | Door::Claim | Door::Order | Door::IsThere | Door::Fixed(_) => false,
         };
         if code == 0 && is_made {
             Came::Made

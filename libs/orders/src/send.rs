@@ -58,6 +58,8 @@ pub enum Door {
     LetKeyIn(Account),
     /// Take a public key out of that file, for the account that signs in.
     TakeKeyOut,
+    /// Run this text of the app in `sh`, for a machine or an account that has no program for orders. The text is a constant.
+    Fixed(&'static str),
 }
 
 /// Whose file of SSH keys it is.
@@ -80,6 +82,21 @@ static LET_KEY_IN: &str = r#"set -eu; umask 077; IFS= read -r line; IFS= read -r
 /// It prints `removed`. It changes nothing and ends with 3 when the key that stays is not there, with 4 when one line has both keys, and with 5 when the
 /// new file could not be written whole.
 static TAKE_KEY_OUT: &str = r#"set -eu; umask 077; IFS= read -r old; IFS= read -r keep; test -n "$old"; test -n "$keep"; file="$HOME/.ssh/authorized_keys"; kept=no; while IFS= read -r one || test -n "$one"; do case "$one" in *"$old"*"$keep"* | *"$keep"*"$old"*) exit 4;; *"$keep"*) kept=yes;; esac; done < "$file"; test "$kept" = yes || exit 3; new="$file.azlin-$$"; trap "rm -f \"\$new\"" 0; while IFS= read -r one || test -n "$one"; do case "$one" in *"$old"*) ;; *) printf "%s\n" "$one" || exit 5;; esac; done < "$file" > "$new" || exit 5; if test -L "$file"; then cat "$new" > "$file"; else mv -f "$new" "$file"; fi; echo removed"#;
+
+/// Whether `text` can stand between two `'` for a shell that can be any. `'` ends the words, `!` is a command of its own for some shells, and some take
+/// no line break there.
+const fn is_one_word(text: &str) -> bool {
+    let (letters, mut at) = (text.as_bytes(), 0);
+    while at < letters.len() {
+        if matches!(letters[at], b'\'' | b'!' | b'\n' | 0) {
+            return false;
+        }
+        at += 1;
+    }
+    at > 0
+}
+
+const _: () = assert!(is_one_word(LET_KEY_IN) && is_one_word(TAKE_KEY_OUT));
 
 /// Whether `name` has letters, digits and `-` only, and at least one of them: `azlin-root` has, `a b` and `a;b` have not.
 const fn is_plain_name(name: &str) -> bool {
@@ -151,6 +168,25 @@ impl Command {
         Command { name: "", login: Login::Root, door: Door::TakeKeyOut }
     }
 
+    /// Runs `text` in `sh` in the account that signs in. What it works on comes on its standard input, for example one value in each line that
+    /// `IFS= read -r name` takes, and never stands in the text:
+    ///
+    /// ```
+    /// use azlin_orders::Command;
+    /// static FREE: Command = Command::fixed("IFS= read -r folder; df -Pk -- \"$folder\"");
+    /// ```
+    ///
+    /// Give it to a `static`: a text that has a `'`, a `!` or a line break then does not compile. `concat!` makes one line of many.
+    ///
+    /// # Panics
+    ///
+    /// The text has one of these and is no constant.
+    #[must_use]
+    pub const fn fixed(text: &'static str) -> Command {
+        assert!(is_one_word(text), "the text stands between two quotes: it has no single quote, no exclamation mark and no line break");
+        Command { name: "", login: Login::Root, door: Door::Fixed(text) }
+    }
+
     /// What it is for.
     #[must_use]
     pub fn door(&self) -> Door {
@@ -177,6 +213,7 @@ impl Command {
             Door::LetKeyIn(Account::Own) => format!("sh -c '{LET_KEY_IN}'"),
             Door::LetKeyIn(Account::Other(name)) => format!("runuser -u {name} -- env HOME=\"$(getent passwd {name} | cut -d: -f6)\" sh -c '{LET_KEY_IN}'"),
             Door::TakeKeyOut => format!("sh -c '{TAKE_KEY_OUT}'"),
+            Door::Fixed(text) => format!("sh -c '{text}'"),
         }
     }
 }

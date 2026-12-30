@@ -100,6 +100,15 @@ fn a_shell_says_whether_the_program_is_there() {
 }
 
 #[test]
+fn a_text_of_the_app_stands_between_two_quotes_and_nothing_in_it_ends_them() {
+    static ECHO: Command = Command::fixed("IFS= read -r one; printf %s \"$one\"");
+    assert_eq!((ECHO.door(), ECHO.text().as_str()), (Door::Fixed("IFS= read -r one; printf %s \"$one\""), "sh -c 'IFS= read -r one; printf %s \"$one\"'"));
+    for text in ["", "a'b", "a\nb", "!!", "a\0b"] {
+        assert!(std::panic::catch_unwind(|| Command::fixed(text)).is_err(), "{text:?}");
+    }
+}
+
+#[test]
 fn a_machine_says_what_it_is() {
     struct Says(&'static str, i32);
     impl Way for Says {

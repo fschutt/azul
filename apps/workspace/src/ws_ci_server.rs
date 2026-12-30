@@ -31,7 +31,7 @@ pub(crate) enum CiServerAct {
     Runs,
 }
 
-/// A repository by its name, `github.com/owner/name`. The name is made of plain letters: it goes into scripts and into the name of a folder.
+/// A repository by its name, `github.com/owner/name`. The name is made of plain letters: it goes into addresses and into the name of a folder.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Repository {
     name: String,
