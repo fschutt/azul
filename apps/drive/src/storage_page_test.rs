@@ -26,14 +26,14 @@ fn press(page: &mut StoragePage, event: StorageEvent) -> Option<StorageWork> {
 }
 
 /// A page on which the storage of `text` is connected. This computer knew the storage before, so nobody was asked who runs it.
-fn connected(text: &str, begun: bool) -> StoragePage {
+fn connected(text: &str, found: Found) -> StoragePage {
     let mut page = StoragePage::default();
     assert!(press(&mut page, StorageEvent::Pick(Event::Typed(text.to_string()))).is_none());
     let Some(StorageWork::Pick(Work::Meet(question), _, _)) = press(&mut page, StorageEvent::Pick(Event::Connect)) else {
         panic!("Connect asks who runs the storage");
     };
     let done = Done::Connected(question);
-    assert!(page.done(StorageDone::Picked { done, begun }).is_none());
+    assert!(page.done(StorageDone::Picked { done, found }).is_none());
     assert!(matches!(page.then, Then::Ask));
     page
 }
@@ -48,7 +48,7 @@ fn shown() -> Shown {
 /// Without the paper nobody brings the account back. So it is in the hands of the person before the servers hear of the account.
 #[test]
 fn an_account_is_opened_only_after_the_paper_was_kept() {
-    let mut page = connected(&storage('5'), false);
+    let mut page = connected(&storage('5'), Found::Nothing);
     assert!(matches!(press(&mut page, StorageEvent::NewAccount), Some(StorageWork::SignUp)));
     assert!(page.busy);
     page.done(StorageDone::Paper(Zeroizing::new(String::from("azlin-paper:1"))));
@@ -60,7 +60,7 @@ fn an_account_is_opened_only_after_the_paper_was_kept() {
 
 #[test]
 fn a_failed_opening_can_be_tried_again_with_the_same_paper() {
-    let mut page = connected(&storage('5'), false);
+    let mut page = connected(&storage('5'), Found::Nothing);
     page.then = Then::Paper {
         text: Zeroizing::new(String::from("azlin-paper:1")),
         kept: true,
@@ -75,7 +75,7 @@ fn a_failed_opening_can_be_tried_again_with_the_same_paper() {
 /// The other computer shows a line with the account. One for another storage is refused here, before anybody is asked.
 #[test]
 fn the_line_of_the_other_computer_is_for_this_storage() {
-    let mut page = connected(&storage('5'), false);
+    let mut page = connected(&storage('5'), Found::Nothing);
     assert!(matches!(press(&mut page, StorageEvent::Join), Some(StorageWork::Join)));
     page.done(StorageDone::Shown(shown()));
 
@@ -98,7 +98,7 @@ fn the_line_of_the_other_computer_is_for_this_storage() {
 /// The text that somebody sent named the account already, so there is no second line to copy.
 #[test]
 fn a_text_with_an_account_needs_no_line() {
-    let mut page = connected(&account('5'), false);
+    let mut page = connected(&account('5'), Found::Nothing);
     page.done(StorageDone::Shown(shown()));
     let Some(StorageWork::Hear(address)) = press(&mut page, StorageEvent::Continue) else {
         panic!("the account is known");
@@ -137,8 +137,23 @@ fn without_a_folder_the_page_is_back_at_its_field() {
 
 #[test]
 fn an_account_that_was_begun_here_goes_on() {
-    let page = connected(&storage('5'), true);
+    let page = connected(&storage('5'), Found::Begun);
     assert_eq!(page.note, Text::key("azdrive-storage-begun"));
+}
+
+/// Example: Anna removed the drive from the list on her only computer. The page finds the account, and one press brings the drive back.
+#[test]
+fn the_drives_of_an_account_that_is_here_can_be_shown_again() {
+    let mut page = connected(&storage('5'), Found::Account(String::from("6f0c")));
+    assert_eq!(page.note, Text::key("azdrive-storage-in-already"));
+    let Some(StorageWork::Again(account)) = press(&mut page, StorageEvent::Again) else {
+        panic!("the account of this computer is opened");
+    };
+    assert_eq!(account, "6f0c");
+
+    let mut page = connected(&storage('5'), Found::Nothing);
+    assert!(press(&mut page, StorageEvent::Again).is_none());
+    assert!(!page.busy);
 }
 
 /// The drives file names the account and the space, and each drive has a name of its own.

@@ -85,7 +85,8 @@ pub(super) fn set<V: RegistryRead>(
         entry: entry.point,
         author,
     };
-    let changes = moves::moved(step.account.account, step.space.space, moved);
+    let (account, space) = (step.account.account, step.space.space);
+    let changes = moves::moved(&step.rows, account, space, moved)?;
     step.change(&changes);
     Ok(HeadDone {
         again: Again::Now,

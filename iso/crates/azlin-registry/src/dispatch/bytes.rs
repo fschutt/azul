@@ -217,7 +217,7 @@ impl Canon for TickCmd {
     }
 }
 
-fields_in_bytes! { Ticked { teams, holds, revocations, accounts, keys } }
+fields_in_bytes! { Ticked { teams, holds, revocations, invitations, accounts, keys } }
 
 // ---- what several parts use ---------------------------------------------------------------------
 

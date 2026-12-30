@@ -426,6 +426,7 @@ fn contradictions_of(ticked: &Ticked) -> Vec<String> {
         teams,
         holds,
         revocations,
+        invitations,
         accounts,
         keys,
     } = ticked;
@@ -433,6 +434,7 @@ fn contradictions_of(ticked: &Ticked) -> Vec<String> {
         ("the team logs", teams.as_ref().err()),
         ("the new devices", holds.as_ref().err()),
         ("the revocations", revocations.as_ref().err()),
+        ("the invitations", invitations.as_ref().err()),
         ("the accounts", accounts.as_ref().err()),
         ("the keys of the group", keys.as_ref().err()),
     ];

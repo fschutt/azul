@@ -13,7 +13,7 @@ use std::fmt::{Debug, Display};
 use std::str::FromStr;
 
 use azlin_keys::{
-    AccountId, ChainSeq, DeviceId, Epoch, GroupId, IdError, KeyId, MemberId, SpaceId,
+    AccountId, ChainSeq, DeviceId, Epoch, GroupId, IdError, KeyId, MemberId, RequestId, SpaceId,
 };
 #[cfg(feature = "test-support")]
 use azlin_keys::{EntropyError, FailingEntropy, SeededEntropy};
@@ -61,7 +61,10 @@ where
         let back: T = text.parse().expect("the text form parses");
         assert!(back == id, "round trip of {text}");
         assert_eq!(bytes_of(&back), *bytes);
-        assert!(format!("{id:?}").contains(&text), "Debug names the value");
+        assert!(
+            format!("{id:?}").contains(&text[..8]),
+            "Debug names the value"
+        );
     }
 
     // Everything that is not exactly 32 lowercase hex digits is refused, with the right word.
@@ -123,6 +126,14 @@ fn c1_ids_roundtrip_and_reject() {
     id16_behaviour(DeviceId::from_bytes, |id| *id.as_bytes());
     id16_behaviour(SpaceId::from_bytes, |id| *id.as_bytes());
     id16_behaviour(GroupId::from_bytes, |id| *id.as_bytes());
+    id16_behaviour(RequestId::from_bytes, |id| *id.as_bytes());
+}
+
+#[test]
+fn a_log_line_has_only_the_first_bytes_of_the_id_of_a_file_request() {
+    // Whoever has the whole id can send files to the request.
+    let id = RequestId::from_bytes([0xab; 16]);
+    assert_eq!(format!("{id:?}"), "RequestId(abababab..)");
 }
 
 #[test]
@@ -133,6 +144,7 @@ fn c1_ids_are_not_defaultable_and_have_a_fixed_length() {
     <DeviceId as AmbiguousIfDefault<_>>::check();
     <SpaceId as AmbiguousIfDefault<_>>::check();
     <GroupId as AmbiguousIfDefault<_>>::check();
+    <RequestId as AmbiguousIfDefault<_>>::check();
     <KeyId as AmbiguousIfDefault<_>>::check();
     <Epoch as AmbiguousIfDefault<_>>::check();
     <ChainSeq as AmbiguousIfDefault<_>>::check();
@@ -141,6 +153,7 @@ fn c1_ids_are_not_defaultable_and_have_a_fixed_length() {
     assert_eq!(DeviceId::LEN, 16);
     assert_eq!(SpaceId::LEN, 16);
     assert_eq!(GroupId::LEN, 16);
+    assert_eq!(RequestId::LEN, 16);
     assert_eq!(KeyId::LEN, 32);
 }
 
@@ -155,6 +168,7 @@ fn c1_ids_of_one_value_differ_by_type_only_in_the_type() {
         DeviceId::from_bytes(bytes).to_string(),
         SpaceId::from_bytes(bytes).to_string(),
         GroupId::from_bytes(bytes).to_string(),
+        RequestId::from_bytes(bytes).to_string(),
     ];
     assert!(texts.iter().all(|t| *t == texts[0]));
     assert_eq!(

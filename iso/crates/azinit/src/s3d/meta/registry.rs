@@ -34,11 +34,11 @@ use azlin_registry::sync_rows::{ObjectAt, ObjectFact, SyncRow, SyncRowKey};
 use azlin_registry::team_rows::{TeamRowKey, TeamRowOf};
 use azlin_registry::{
     anchors_fit, AccountRow, Change, DeviceRow, DeviceState, GroupMemberKey, GroupMemberRow,
-    GroupPolicyRow, GroupRow, KeyEpochRow, LogLine, LogSeq, MemberRow, PageLimit, RegistryRead,
-    RegistryStore, RevocationRow, RevocationSubject, StoreError, TakenMap, VoterSet,
+    GroupPolicyRow, GroupRow, InvitationRow, KeyEpochRow, LogLine, LogSeq, MemberRow, PageLimit,
+    RegistryRead, RegistryStore, RevocationRow, RevocationSubject, StoreError, TakenMap, VoterSet,
     GROUPS_OF_MEMBER_MAX,
 };
-use azlin_seams::ByteCount;
+use azlin_seams::{ByteCount, Hash48};
 use rusqlite::{params, Connection, OptionalExtension, ToSql};
 
 use super::db::MetaError;
@@ -85,6 +85,8 @@ create index if not exists reg_device_hold on reg_device(hold_due, id) where hol
 create index if not exists reg_device_unapproved on reg_device(unapproved, id) where unapproved is not null;
 create table if not exists reg_revocation(id blob primary key, prune_after blob, row blob not null);
 create index if not exists reg_revocation_prune on reg_revocation(prune_after, id) where prune_after is not null;
+create table if not exists reg_invitation(id blob primary key, over_from blob not null, row blob not null);
+create index if not exists reg_invitation_over on reg_invitation(over_from, id);
 create table if not exists reg_account_log(account blob not null, seq integer not null, row blob not null,
   primary key(account, seq));
 create table if not exists reg_key_epoch(id blob primary key, row blob not null);
@@ -155,6 +157,9 @@ stored!(MemberRow, "reg_member", |row| to_vec(&(
 )));
 stored!(DeviceRow, "reg_device", |row| to_vec(&row.device));
 stored!(RevocationRow, "reg_revocation", |row| to_vec(&row.subject));
+stored!(InvitationRow, "reg_invitation", |row| to_vec(
+    &row.secret_hash
+));
 stored!(KeyEpochRow, "reg_key_epoch", |row| key_epoch_id(
     &KeyEpochKey::of(row)
 ));
@@ -467,6 +472,14 @@ impl<'a> SqlRegistry<'a> {
                 "delete from reg_revocation where id = ?1",
                 params![to_vec(subject)],
             ),
+            Change::PutInvitation(row) => self.run(
+                "insert or replace into reg_invitation(id, over_from, row) values(?1, ?2, ?3)",
+                params![row.id(), to_vec(&row.over_from), to_vec(row)],
+            ),
+            Change::DeleteInvitation(secret_hash) => self.run(
+                "delete from reg_invitation where id = ?1",
+                params![to_vec(secret_hash)],
+            ),
             Change::AppendLog(line) => self.append_log(line),
             Change::PutAnchors(anchors) => self.put_state(ANCHORS, anchors),
             Change::PutVoters(voters) => self.put_state(VOTERS, voters),
@@ -590,6 +603,10 @@ impl RegistryRead for SqlRegistry<'_> {
         self.one(&to_vec(subject))
     }
 
+    fn invitation(&self, secret_hash: &Hash48) -> Result<Option<InvitationRow>, StoreError> {
+        self.one(&to_vec(secret_hash))
+    }
+
     fn devices_of_member(
         &self,
         account: &AccountId,
@@ -679,6 +696,14 @@ impl RegistryRead for SqlRegistry<'_> {
         after: Option<&RevocationSubject>,
         limit: PageLimit,
     ) -> Result<Vec<RevocationRow>, StoreError> {
+        self.range(&[], after.map(to_vec), rows_of(limit))
+    }
+
+    fn invitations_page(
+        &self,
+        after: Option<&Hash48>,
+        limit: PageLimit,
+    ) -> Result<Vec<InvitationRow>, StoreError> {
         self.range(&[], after.map(to_vec), rows_of(limit))
     }
 
@@ -967,6 +992,15 @@ impl RegistryRead for SqlRegistry<'_> {
             to_vec(&day),
             limit,
             RevocationRow::TABLE,
+        )
+    }
+
+    fn invitations_over(&self, day: DayStart, limit: PageLimit) -> Result<Vec<Hash48>, StoreError> {
+        self.due(
+            "select id from reg_invitation where over_from <= ?1 order by over_from, id limit ?2",
+            to_vec(&day),
+            limit,
+            InvitationRow::TABLE,
         )
     }
 }

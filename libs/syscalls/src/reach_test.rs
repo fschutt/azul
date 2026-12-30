@@ -36,6 +36,30 @@ fn a_place_gets_what_is_named_and_never_the_right_to_start_a_program() {
     }
 }
 
+/// A program that makes a file system gets one disk and one program, and with neither of them the right to change what is in a folder.
+#[test]
+fn a_program_and_a_device_are_opened_one_by_one() {
+    let mut reach = reach();
+    reach.places = vec![runs("/sbin/mkfs.xfs"), uses("/dev/sdb")];
+    let rights = |version| -> Vec<u64> {
+        plan(&reach, version)
+            .rules
+            .iter()
+            .filter_map(|rule| match rule {
+                Rule::Below { rights, missing, .. } => {
+                    assert_eq!(*missing, Missing::IsAFault);
+                    assert_eq!(of_a_file(*rights), *rights, "a file and a device take all of it");
+                    Some(*rights)
+                }
+                Rule::Port { .. } => None,
+            })
+            .collect()
+    };
+    assert_eq!(rights(WITH_UDP), [0b101, 1 << 15 | 0b110]);
+    // before version 5 the kernel does not look at the calls of a device
+    assert_eq!(rights(4), [0b101, 0b110]);
+}
+
 #[test]
 fn every_right_that_a_version_knows_is_closed_and_none_that_it_does_not() {
     for (version, files, ports, outside) in [

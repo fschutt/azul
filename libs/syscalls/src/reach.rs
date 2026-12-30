@@ -29,6 +29,10 @@ pub enum Files {
     Read,
     /// It makes, changes, moves and removes files, folders and links. It makes no devices and no sockets.
     Write,
+    /// It reads this file and starts it as a program. For a file and not for a folder: what lies beside it, or comes there later, would start too.
+    Run,
+    /// It reads and writes this device, and makes the calls of the device, for example to ask for its size. For the device itself and not for `/dev`.
+    Device,
 }
 
 /// What it means when a place is not there.
@@ -162,6 +166,8 @@ pub fn plan(reach: &Reach, version: u32) -> Plan {
         let rights = match may {
             Files::Read => READ,
             Files::Write => WRITE,
+            Files::Run => READ_FILE | EXECUTE,
+            Files::Device => READ_FILE | WRITE_FILE | DEVICE,
         };
         rules.push(Rule::Below { path: path.clone(), rights: rights & files, missing: *missing });
     }
@@ -212,6 +218,18 @@ pub fn reads_if_there(path: impl AsRef<Path>) -> Place {
 #[must_use]
 pub fn writes(path: impl AsRef<Path>) -> Place {
     Place { path: path.as_ref().to_path_buf(), may: Files::Write, missing: Missing::IsAFault }
+}
+
+/// Starts this program, and it has to be there.
+#[must_use]
+pub fn runs(path: impl AsRef<Path>) -> Place {
+    Place { path: path.as_ref().to_path_buf(), may: Files::Run, missing: Missing::IsAFault }
+}
+
+/// Reads and writes this device, and it has to be there.
+#[must_use]
+pub fn uses(path: impl AsRef<Path>) -> Place {
+    Place { path: path.as_ref().to_path_buf(), may: Files::Device, missing: Missing::IsAFault }
 }
 
 #[cfg(target_os = "linux")]
