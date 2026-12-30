@@ -14,6 +14,7 @@
     )
 )]
 
+pub mod group;
 pub mod network;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -25,9 +26,11 @@ use azlin_proto::raft::{RaftRequest, RaftResponse};
 use futures::future::BoxFuture;
 use openraft::error::{CheckIsLeaderError, ClientWriteError, RaftError};
 use openraft::metrics::WaitError;
+use openraft::raft::{AppendEntriesRequest, AppendEntriesResponse};
 use openraft::{BasicNode, ChangeMembers, Config, Raft, RaftMetrics};
 use serde::{Deserialize, Serialize};
 
+pub use self::group::{Group, OwnCopy};
 use super::meta::{LogStore, StateMachine};
 
 openraft::declare_raft_types!(
@@ -107,9 +110,12 @@ pub enum VotersStay {
     NoCore,
     #[error("this node does not lead the group any more")]
     NotLeader,
-    /// These servers are to vote and gave no answer. Nothing was changed.
-    #[error("no answer from server(s) {0:?}, which are to vote")]
+    /// These servers are to be in the group and gave no answer. They stay outside.
+    #[error("no answer from server(s) {0:?}, which the map names")]
     NoAnswer(Vec<u64>),
+    /// These servers are to be in the group, and their release cannot read what its log may hold. They stay outside.
+    #[error("server(s) {0:?} run a release that cannot read the group's log: install the current one there")]
+    TooOld(Vec<u64>),
     /// These servers are to vote and do not hold the log yet. They are sent it, without a vote.
     #[error("server(s) {0:?}, which are to vote, do not hold the log yet")]
     Behind(Vec<u64>),
@@ -179,6 +185,8 @@ pub struct RaftNode {
     /// fails, so the node does not tell its group it speaks a protocol that release cannot read
     /// ([`RaftNode::protocol`], X-DELTA-NODE2-4).
     upgrade_pending: AtomicBool,
+    /// What a leader last said to this server ([`RaftNode::append`]).
+    heard: std::sync::Mutex<Option<group::Heard>>,
 }
 
 /// How long a proposal waits for its entry to commit and apply: a leader cut off from its
@@ -830,6 +838,7 @@ impl RaftNode {
             stopping: AtomicBool::new(false),
             full_told: AtomicBool::new(false),
             upgrade_pending: AtomicBool::new(false),
+            heard: std::sync::Mutex::new(None),
             words,
             asker,
             no_votes_until,
@@ -1286,33 +1295,124 @@ impl RaftNode {
         }
     }
 
-    /// Makes `members` the voters of the group, and its only members. A server that does not vote yet gets its vote only when it is
-    /// there: it answers, and it holds the log up to an entry that is written now. Until then the voters stay as they are.
+    /// Makes the group what the map says: every server of it is a member, and the ones it names vote. A server that is to
+    /// come in has to be there: it answers, and its release reads the log. One that is to vote also holds the log up to an
+    /// entry that is written now. Whoever is missing holds up nobody else, and the group stays as it is for that one.
     ///
     /// One server leads alone and the map names two more that are still being installed. Were they made voters at once, every write
     /// would wait for one of them, for as long as the installation takes.
     ///
     /// # Errors
-    /// The voters stay as they are, and why. The caller asks again later: a server that holds a part of the log goes on from there.
-    pub async fn change_membership(
-        &self,
-        members: BTreeMap<u64, BasicNode>,
-    ) -> Result<(), VotersStay> {
-        self.change_voters(members, NEW_VOTER_WAIT).await
+    /// What is not done yet, and why. The caller asks again later: a server that holds a part of the log goes on from there.
+    pub async fn change_membership(&self, group: &Group) -> Result<(), VotersStay> {
+        self.change_group(group, NEW_VOTER_WAIT).await
     }
 
-    /// [`Self::change_membership`], waiting `wait` for the new servers.
+    /// [`Self::change_membership`], waiting `wait` for the new voters.
+    async fn change_group(&self, group: &Group, wait: Duration) -> Result<(), VotersStay> {
+        // first the ones without a vote: they do not wait until a server that is to vote is installed
+        let settled = self.settle_members(group).await;
+        if self.votes_as(group) {
+            return settled;
+        }
+        let (_, members) = self.config_now()?;
+        let voters = group.voters().iter().copied();
+        let outside: Vec<u64> = voters.filter(|id| !members.contains_key(id)).collect();
+        if !outside.is_empty() {
+            // `settled` says why they did not come in: they are silent or too old
+            return settled.and(Err(VotersStay::Behind(outside)));
+        }
+        self.change_voters(group.voting(), wait).await?;
+        // a voter that the map does not list any more is a member until here
+        self.settle_members(group).await
+    }
+
+    /// Who votes now (while the voters are being changed: the old and the new ones), and every member.
+    fn config_now(&self) -> Result<(BTreeSet<u64>, BTreeMap<u64, BasicNode>), VotersStay> {
+        let raft = self.handle().ok_or(VotersStay::NoCore)?;
+        // the watch's guard is let go at the end of the statement
+        let config = raft.metrics().borrow().membership_config.clone();
+        let nodes = config.nodes().map(|(id, node)| (*id, node.clone()));
+        Ok((config.voter_ids().collect(), nodes.collect()))
+    }
+
+    /// Makes the members what `group` says, without a change to who votes. A server that votes now stays a member until its
+    /// vote is taken from it.
+    async fn settle_members(&self, group: &Group) -> Result<(), VotersStay> {
+        let raft = self.handle().ok_or(VotersStay::NoCore)?;
+        let (vote_now, nodes_now) = self.config_now()?;
+        let word = |id: &u64, node: &BasicNode| self.words.word(*id, &node.addr);
+        let mut followers: BTreeMap<u64, group::Follower> = BTreeMap::new();
+        let mut ask: BTreeMap<u64, BasicNode> = BTreeMap::new();
+        for (id, node) in group.servers() {
+            if vote_now.contains(id) {
+                continue;
+            }
+            // at another address it may be another machine, which took the place
+            let word = word(id, node).filter(|_| nodes_now.get(id) == Some(node));
+            match group::Follower::stays(word) {
+                group::Follower::In => {
+                    followers.insert(*id, group::Follower::In);
+                }
+                group::Follower::Silent | group::Follower::TooOld => {
+                    ask.insert(*id, node.clone());
+                }
+            }
+        }
+        let said = self.ask(&ask).await;
+        let voters = nodes_now.iter().filter(|(id, _)| vote_now.contains(id));
+        let others = voters.filter(|(id, _)| **id != self.id);
+        let needed = group::needed(
+            azlin_proto::raft::PROTOCOL,
+            others.map(|(id, node)| word(id, node)),
+        );
+        for (id, node) in &ask {
+            let said = said.get(id).copied();
+            followers.insert(
+                *id,
+                if nodes_now.get(id) == Some(node) {
+                    group::Follower::stays(said)
+                } else {
+                    group::Follower::new(said, needed)
+                },
+            );
+        }
+        let which = |what: group::Follower| -> Vec<u64> {
+            let these = followers.iter().filter(|(_, is)| **is == what);
+            these.map(|(id, _)| *id).collect()
+        };
+        let voters = nodes_now.iter().filter(|(id, _)| vote_now.contains(id));
+        let voters = voters.map(|(id, now)| (*id, group.servers().get(id).unwrap_or(now).clone()));
+        let coming = which(group::Follower::In);
+        let coming = coming
+            .iter()
+            .filter_map(|id| Some((*id, group.servers().get(id)?.clone())));
+        let wanted: BTreeMap<u64, BasicNode> = voters.chain(coming).collect();
+        if wanted != nodes_now {
+            raft.change_membership(ChangeMembers::ReplaceAllNodes(wanted), false)
+                .await?;
+            // again: a round of questions in between drops the word of a server that is not a member yet
+            self.keep_words(&ask, &said).await;
+        }
+        let old = which(group::Follower::TooOld);
+        if !old.is_empty() {
+            return Err(VotersStay::TooOld(old));
+        }
+        let silent = which(group::Follower::Silent);
+        if !silent.is_empty() {
+            return Err(VotersStay::NoAnswer(silent));
+        }
+        Ok(())
+    }
+
+    /// Makes `members` the voters. The ones that voted until now stay members.
     async fn change_voters(
         &self,
         members: BTreeMap<u64, BasicNode>,
         wait: Duration,
     ) -> Result<(), VotersStay> {
-        let Some(raft) = self.handle() else {
-            return Err(VotersStay::NoCore);
-        };
-        // the watch's guard is let go at the end of the statement
-        let config = raft.metrics().borrow().membership_config.clone();
-        let vote_now: BTreeSet<u64> = config.voter_ids().collect();
+        let raft = self.handle().ok_or(VotersStay::NoCore)?;
+        let (vote_now, _) = self.config_now()?;
         let ids: BTreeSet<u64> = members.keys().copied().collect();
         let new: Vec<u64> = ids.difference(&vote_now).copied().collect();
         if !new.is_empty() {
@@ -1320,7 +1420,7 @@ impl RaftNode {
             // An entry each time, also when they are members already: a server that held the whole log and is gone since does not get
             // this one.
             let added = raft
-                .change_membership(ChangeMembers::AddNodes(members.clone()), false)
+                .change_membership(ChangeMembers::AddNodes(members), false)
                 .await?;
             let index = added.log_id.index;
             // openraft's own wait (`add_learner`, blocking) is content with a server that is `replication_lag_threshold` entries
@@ -1338,58 +1438,115 @@ impl RaftNode {
                 Err(WaitError::ShuttingDown) => return Err(VotersStay::NoCore),
             }
         }
-        raft.change_membership(ChangeMembers::ReplaceAllVoters(ids), false)
-            .await?;
-        raft.change_membership(ChangeMembers::ReplaceAllNodes(members), false)
+        raft.change_membership(ChangeMembers::ReplaceAllVoters(ids), true)
             .await?;
         Ok(())
     }
 
-    /// Asks the servers that are to vote whether they are there. One that is not does not even become a member without a vote: the
-    /// leader logs an entry of a newer protocol only when every member has said that it reads it ([`Self::gate`]), so a member that
-    /// is not there would hold up writes.
-    async fn ask_new(
-        &self,
-        new: &[u64],
-        members: &BTreeMap<u64, BasicNode>,
-    ) -> Result<(), VotersStay> {
+    /// Asks each of `servers` which protocol it speaks, all at once, and keeps what they say. One that gives no answer is
+    /// not in the result.
+    async fn ask(&self, servers: &BTreeMap<u64, BasicNode>) -> BTreeMap<u64, u32> {
         // the questions are made under the lock and asked after it is let go
         let questions: Vec<BoxFuture<'static, Option<u32>>> = {
             let ask = self.asker.read().unwrap_or_else(|p| p.into_inner());
-            new.iter().map(|id| (*ask)(*id)).collect()
+            servers.keys().map(|id| (*ask)(*id)).collect()
         };
         let answers = futures::future::join_all(questions).await;
-        let silent: Vec<u64> = new
-            .iter()
-            .zip(&answers)
-            .filter(|(_, said)| said.is_none())
-            .map(|(id, _)| *id)
-            .collect();
-        if !silent.is_empty() {
-            return Err(VotersStay::NoAnswer(silent));
-        }
+        let said = servers.keys().zip(answers);
+        let said = said.filter_map(|(id, said)| Some((*id, said?))).collect();
+        self.keep_words(servers, &said).await;
+        said
+    }
+
+    async fn keep_words(&self, servers: &BTreeMap<u64, BasicNode>, said: &BTreeMap<u64, u32>) {
         let mut changed = false;
-        for (id, said) in new.iter().zip(answers) {
-            if let Some(node) = members.get(id) {
-                changed |= self.words.learn(*id, &node.addr, said);
+        for (id, protocol) in said {
+            if let Some(node) = servers.get(id) {
+                changed |= self.words.learn(*id, &node.addr, Some(*protocol));
             }
         }
         if changed {
             self.words.persist().await;
         }
-        Ok(())
     }
 
-    /// Whether the group is exactly `members`, each of them votes, and no change of the voters is half done. The list of members alone
-    /// does not say it: a server that is still being sent the log is in it.
-    pub fn is_made_of(&self, members: &BTreeMap<u64, BasicNode>) -> bool {
-        let Some(raft) = self.handle() else {
+    /// Asks the servers that are to vote whether they are there now. They are members already, and one of them may have gone away
+    /// since: then nobody waits a minute for it to hold the log.
+    async fn ask_new(
+        &self,
+        new: &[u64],
+        members: &BTreeMap<u64, BasicNode>,
+    ) -> Result<(), VotersStay> {
+        let asked = members.iter().filter(|(id, _)| new.contains(id));
+        let asked = asked.map(|(id, node)| (*id, node.clone())).collect();
+        let said = self.ask(&asked).await;
+        let silent: Vec<u64> = new
+            .iter()
+            .copied()
+            .filter(|id| !said.contains_key(id))
+            .collect();
+        if silent.is_empty() {
+            Ok(())
+        } else {
+            Err(VotersStay::NoAnswer(silent))
+        }
+    }
+
+    /// Whether the voters are those of `group`, and no change of them is half done.
+    fn votes_as(&self, group: &Group) -> bool {
+        match self.voters(&Earlier::Never) {
+            Voters::Are(sets) => sets == [group.voters().clone()],
+            Voters::Newcomer | Voters::NotSaid | Voters::NoCore => false,
+        }
+    }
+
+    /// Whether nothing is left to do for `group`: every server of it is a member, and nobody else; the voters are the ones it
+    /// names, and no change of them is half done; and this server knows what each member without a vote reads. A new
+    /// leader may not have heard one of those yet.
+    pub fn is_made_of(&self, group: &Group) -> bool {
+        let Ok((_, nodes)) = self.config_now() else {
             return false;
         };
-        // the watch's guard is let go at the end of the statement
-        let config = raft.metrics().borrow().membership_config.clone();
-        let ids: BTreeSet<u64> = members.keys().copied().collect();
-        *config.membership().get_joint_config() == [ids] && config.nodes().eq(members.iter())
+        let mut followers = nodes.iter().filter(|(id, _)| !group.voters().contains(id));
+        self.votes_as(group)
+            && nodes == *group.servers()
+            && followers.all(|(id, node)| self.words.word(*id, &node.addr).is_some())
+    }
+
+    /// What a leader sends (`/raft/append`): new entries, or only that it is there. Either way it says up to which entry
+    /// everything counts, and this server keeps that ([`Self::own_copy`]).
+    pub async fn append(
+        &self,
+        req: AppendEntriesRequest<TypeConfig>,
+    ) -> Result<AppendEntriesResponse<u64>, Box<RaftError<u64>>> {
+        let Some(raft) = self.handle() else {
+            return Err(Box::new(RaftError::Fatal(openraft::error::Fatal::Stopped)));
+        };
+        let committed = req.leader_commit.map_or(0, |at| at.index);
+        let answer = raft.append_entries(req).await.map_err(Box::new)?;
+        match answer {
+            AppendEntriesResponse::Success
+            | AppendEntriesResponse::PartialSuccess(_)
+            | AppendEntriesResponse::Conflict => {
+                *self.heard.lock().unwrap_or_else(|p| p.into_inner()) = Some(group::Heard {
+                    committed,
+                    at: tokio::time::Instant::now(),
+                });
+            }
+            // a leader of an earlier term: what it says does not count any more
+            AppendEntriesResponse::HigherVote(_) => {}
+        }
+        Ok(answer)
+    }
+
+    /// How far this server's copy of the metadata is.
+    pub fn own_copy(&self) -> OwnCopy {
+        let heard = *self.heard.lock().unwrap_or_else(|p| p.into_inner());
+        // longer than a server that votes waits before it stands for election, so a change of the leader alone does not
+        // make a copy unknown
+        let for_long = Duration::from_millis(self.config.election_timeout_max.saturating_mul(4));
+        let now = tokio::time::Instant::now();
+        group::own_copy(&self.metrics(), heard, now, for_long)
     }
 
     /// A candidate's vote request (`/raft/vote`). A node that started without a vote in its log
@@ -2923,6 +3080,9 @@ fn x_offsite2_5_the_snapshot_cadence_is_a_knob_and_its_default_is_todays_constan
     assert_eq!(snapshot_cadence(Some("1000")).0, 1_000);
     assert_eq!(snapshot_cadence(Some("1000000")).0, 1_000_000);
 }
+
+#[cfg(test)]
+mod members_test;
 
 #[cfg(test)]
 mod voters_tests;

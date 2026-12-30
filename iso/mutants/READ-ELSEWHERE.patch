@@ -1,6 +1,6 @@
 # row: S1134
 # why: a read that finds fewer than four shards at their first servers gives up without asking the others
-# killers: azinit:s3d::ingest::elsewhere::a_read_finds_the_shards_that_were_written_around_a_dark_datacenter, azinit:s3d::ingest::elsewhere::a_server_that_hangs_does_not_hold_up_the_ones_that_have_the_shards, azinit:s3d::ingest::elsewhere::homes_that_hang_do_not_hold_up_the_shards_that_lie_elsewhere, azinit:s3d::ingest::elsewhere::a_wrong_shard_at_home_is_read_around_with_the_ones_that_lie_elsewhere, azinit:s3d::ingest::plan::tests::whatever_the_servers_do_a_read_finds_what_can_be_found
+# killers: azinit:s3d::ingest::elsewhere::a_read_finds_the_shards_that_were_written_around_a_dark_datacenter, azinit:s3d::ingest::elsewhere::a_server_that_hangs_does_not_hold_up_the_ones_that_have_the_shards, azinit:s3d::ingest::elsewhere::homes_that_hang_do_not_hold_up_the_shards_that_lie_elsewhere, azinit:s3d::ingest::elsewhere::a_wrong_shard_at_home_is_read_around_with_the_ones_that_lie_elsewhere, azinit:s3d::ingest::plan::tests::whatever_the_servers_do_a_read_finds_what_can_be_found, azctl+dev:ctl::testing::sim_store::tests::every_server_finds_pieces_that_lie_on_other_servers_than_the_map_says
 # replay: iso/scripts/mutants.sh --patch iso/mutants/READ-ELSEWHERE.patch   (apply: git apply from the repository root; undo: git apply -R)
 --- a/iso/crates/azinit/src/s3d/read_plan.rs
 +++ b/iso/crates/azinit/src/s3d/read_plan.rs

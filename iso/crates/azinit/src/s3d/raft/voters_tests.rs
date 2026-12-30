@@ -9,7 +9,7 @@ use azlin_proto::raft::RaftResponse;
 use openraft::{BasicNode, CommittedLeaderId, LogId};
 
 use super::tests::{put, test_net};
-use super::{all_hold, Earlier, Membership, Metrics, RaftNode, Voters, VotersStay};
+use super::{all_hold, Earlier, Group, Membership, Metrics, RaftNode, Voters, VotersStay};
 use crate::s3d::meta::{LogStore, StateMachine};
 
 /// The servers `ids` as members of a group.
@@ -17,6 +17,10 @@ fn servers(ids: &[u64]) -> BTreeMap<u64, BasicNode> {
     ids.iter()
         .map(|id| (*id, BasicNode::new(format!("127.0.0.1:{id}"))))
         .collect()
+}
+
+fn all_vote(ids: &[u64]) -> Group {
+    Group::all_vote(servers(ids)).unwrap()
 }
 
 /// Server 1, which leads a group of its own.
@@ -38,7 +42,8 @@ async fn alone(dir: &Path) -> Arc<RaftNode> {
 /// A change to servers 1, 2 and 3 that waits half a second for the new ones. It ends by itself in any case: a change that waits for the
 /// answer of a server that is not there fails here instead of hanging.
 async fn to_three(node: &RaftNode) -> Result<(), VotersStay> {
-    let change = node.change_voters(servers(&[1, 2, 3]), Duration::from_millis(500));
+    let three = all_vote(&[1, 2, 3]);
+    let change = node.change_group(&three, Duration::from_millis(500));
     tokio::time::timeout(Duration::from_secs(20), change)
         .await
         .expect("the change of the voters ends")
@@ -69,11 +74,8 @@ async fn a_server_that_is_not_there_takes_no_vote() {
     node.set_asker(|id| (id == 2).then_some(azlin_proto::raft::PROTOCOL));
     assert_eq!(to_three(&node).await, Err(VotersStay::NoAnswer(vec![3])));
     assert_eq!(votes(&node), only(1));
-    // nor is one of them a member without a vote
-    let Membership::Read(members) = node.membership() else {
-        panic!("the leader knows its group");
-    };
-    assert_eq!(members.into_keys().collect::<Vec<_>>(), [1]);
+    // server 2 is sent the log already; of server 3 nobody knows what it reads
+    assert_eq!(members(&node).into_keys().collect::<Vec<_>>(), [1, 2]);
     writes(&node, "meanwhile").await;
     node.shutdown().await;
 }
@@ -89,12 +91,59 @@ async fn a_server_that_answers_and_holds_no_log_takes_no_vote() {
         assert_eq!(votes(&node), only(1), "{round}");
         writes(&node, round).await;
         // they are members now, so the list of members does not say that the change is done
-        assert!(!node.is_made_of(&servers(&[1, 2, 3])), "{round}");
+        assert!(!node.is_made_of(&all_vote(&[1, 2, 3])), "{round}");
     }
     // the map names server 1 alone again: the other two go, without being asked
     node.set_asker(|_| None);
-    assert_eq!(node.change_membership(servers(&[1])).await, Ok(()));
-    assert!(node.is_made_of(&servers(&[1])));
+    assert_eq!(node.change_membership(&all_vote(&[1])).await, Ok(()));
+    assert!(node.is_made_of(&all_vote(&[1])));
+    writes(&node, "after").await;
+    node.shutdown().await;
+}
+
+fn members(node: &RaftNode) -> BTreeMap<u64, String> {
+    match node.membership() {
+        Membership::Read(members) => members,
+        Membership::Unread(why) => panic!("the leader knows its group: {why:?}"),
+    }
+}
+
+/// Server 2 has no vote. RED when it comes in with a release that cannot read the log, when it is asked at an address that
+/// the map does not give it any more, or when the machine that took its place counts by what the old one said.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_server_without_a_vote_comes_in_at_its_address_when_it_reads_the_log() {
+    let dir = tempfile::tempdir().unwrap();
+    let node = alone(dir.path()).await;
+    let at = |addr: &str| {
+        let mut both = servers(&[1]);
+        both.insert(2, BasicNode::new(addr));
+        Group::new([1].into(), both).unwrap()
+    };
+    let change = |want: Group| {
+        let node = node.clone();
+        async move {
+            let change = node.change_membership(&want);
+            let done = tokio::time::timeout(Duration::from_secs(20), change).await;
+            (done.expect("it ends"), members(&node).get(&2).cloned())
+        }
+    };
+    node.set_asker(|_| Some(azlin_proto::raft::PROTOCOL - 1));
+    let old = (Err(VotersStay::TooOld(vec![2])), None);
+    assert_eq!(change(at("10.0.0.2:1")).await, old);
+
+    node.set_asker(|_| Some(azlin_proto::raft::PROTOCOL));
+    let there = (Ok(()), Some("10.0.0.2:1".to_string()));
+    assert_eq!(change(at("10.0.0.2:1")).await, there);
+    assert!(node.is_made_of(&at("10.0.0.2:1")));
+    assert_eq!(votes(&node), only(1));
+
+    // another machine takes the place and is not up yet, and then it is
+    node.set_asker(|_| None);
+    let silent = (Err(VotersStay::NoAnswer(vec![2])), None);
+    assert_eq!(change(at("10.0.0.9:1")).await, silent);
+    node.set_asker(|_| Some(azlin_proto::raft::PROTOCOL));
+    let moved = (Ok(()), Some("10.0.0.9:1".to_string()));
+    assert_eq!(change(at("10.0.0.9:1")).await, moved);
     writes(&node, "after").await;
     node.shutdown().await;
 }

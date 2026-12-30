@@ -189,8 +189,9 @@ fn the_raft_voters_are_the_servers_that_may_vote_at_their_cluster_addresses() {
     let mut m = map(3);
     m.meta_eligible = vec![1, 3];
     m.voters = VoterCount::Three;
-    let v = map_voters(&m).expect("voters");
-    let got: Vec<(u64, String)> = v.iter().map(|(id, n)| (*id, n.addr.clone())).collect();
+    let v = map_group(&m).expect("voters");
+    let voting = v.voting();
+    let got: Vec<(u64, String)> = voting.iter().map(|(id, n)| (*id, n.addr.clone())).collect();
     assert_eq!(
         got,
         vec![
@@ -198,6 +199,8 @@ fn the_raft_voters_are_the_servers_that_may_vote_at_their_cluster_addresses() {
             (3, "10.0.0.3:9001".to_string())
         ]
     );
+    let all: Vec<u64> = v.servers().keys().copied().collect();
+    assert_eq!(all, [1, 2, 3], "server 2 has no vote and is in the group");
 }
 
 /// The voters of a map that names nobody: as many of its servers as it says. A server registered after
@@ -210,7 +213,7 @@ fn a_map_that_names_no_voters_takes_as_many_servers_as_it_says() {
         let mut m = map(servers);
         m.meta_eligible.clear();
         m.voters = count;
-        map_voters(&m).map(|v| v.keys().copied().collect::<Vec<_>>())
+        map_group(&m).map(|v| v.voters().iter().copied().collect::<Vec<_>>())
     };
     assert_eq!(voters(4, VoterCount::Three), Some(vec![1, 2, 3]));
     assert_eq!(voters(3, VoterCount::One), Some(vec![1]));
@@ -451,8 +454,10 @@ fn a_removed_map_server_is_not_trusted_any_more() {
     );
     m.meta_eligible.clear();
     m.voters = VoterCount::Three;
-    let voters: Vec<u64> = map_voters(&m).unwrap().keys().copied().collect();
-    assert_eq!(voters, vec![1, 3], "nobody waits for its vote");
+    let group = map_group(&m).unwrap();
+    assert_eq!(*group.voters(), [1, 3].into(), "nobody waits for its vote");
+    let all: Vec<u64> = group.servers().keys().copied().collect();
+    assert_eq!(all, [1, 3], "and it is in the group no more");
     let judged = judge_servers(&m, 1, &[(3, true)], &BTreeMap::new(), &BTreeMap::new(), T0);
     assert!(
         judged.iter().all(|(who, _)| *who != Subject::Server(2)),

@@ -1142,6 +1142,7 @@ impl Node {
     fn readiness(&self) -> Readiness {
         readiness_of(
             &self.raft.metrics(),
+            self.raft.own_copy(),
             ControlState {
                 removed: self.control.removed(),
                 loaded: self.control.is_loaded(),
@@ -1167,6 +1168,7 @@ pub struct ControlState {
 /// drive with a start at each stage).
 pub fn readiness_of(
     m: &raft::Metrics,
+    copy: raft::OwnCopy,
     control: ControlState,
     draining: bool,
     audit: &repair::AuditState,
@@ -1179,11 +1181,7 @@ pub fn readiness_of(
         // a core a storage failure stopped keeps its last leader in the metrics: not ready
         // until it runs again (R04)
         leader: raft_leader_ok(m),
-        caught_up: match (m.last_log_index, m.last_applied.as_ref()) {
-            (Some(l), Some(a)) => a.index + 64 >= l,
-            (None, _) => true,
-            _ => false,
-        },
+        copy,
         fresh: control.fresh,
         auditing: audit.gating(),
         starting: startup.not_serving(),
@@ -1206,8 +1204,8 @@ pub struct Readiness {
     pub draining: bool,
     /// Raft has a leader.
     pub leader: bool,
-    /// The Raft log is applied to within 64 entries of its end.
-    pub caught_up: bool,
+    /// How far this server's copy of the metadata is.
+    pub copy: raft::OwnCopy,
     /// The control cache is fresh enough for writes ([`control::Control::is_fresh`]).
     pub fresh: bool,
     /// The first slot audit of a newcomer runs.
@@ -1236,10 +1234,15 @@ impl Readiness {
         if !self.leader {
             return (false, "no raft leader".into());
         }
-        if !self.caught_up {
-            return (false, "raft log not caught up".into());
+        match self.copy {
+            raft::OwnCopy::UpToDate => (true, "ok".into()),
+            raft::OwnCopy::Behind => (false, "raft log not caught up".into()),
+            raft::OwnCopy::NotKnown => (
+                false,
+                "no word from the raft leader: how far this server's metadata is, is not known"
+                    .into(),
+            ),
         }
-        (true, "ok".into())
     }
 
     /// Whether the node takes requests (`/health`, which the load balancer follows). A stale
@@ -1438,13 +1441,13 @@ impl Node {
                 let req: openraft::raft::AppendEntriesRequest<raft::TypeConfig> =
                     rpc::decode(&body).map_err(bad)?;
                 self.speaks_for_itself(peer, "raft append", req.vote.leader_id.voted_for())?;
-                let Some(raft) = self.raft.handle() else {
+                if !self.raft.has_core() {
                     return Err((
                         StatusCode::SERVICE_UNAVAILABLE,
                         "raft core not running".into(),
                     ));
-                };
-                let r = raft.append_entries(req).await.map_err(internal)?;
+                }
+                let r = self.raft.append(req).await.map_err(internal)?;
                 Ok(Bytes::from(rpc::encode(&r)))
             }
             ("POST", "/raft/vote") => {
@@ -2592,9 +2595,8 @@ pub async fn start(cfg: NodeToml, a: Args) -> anyhow::Result<Arc<Node>> {
 
     // read before the bootstrap marks the disks
     let earlier = raft::earlier_group(&dirs, node.node_id);
-    // membership: every node of the block is a voter; a node with an empty log forms a new
-    // block only when every member answers without a log, else the running block's leader adds
-    // it
+    // membership: every server of the map is in the group, and the map says who votes; a voter with an empty log forms a
+    // new group only when every other voter answers without a log, else the running group's leader adds it
     tokio::spawn(bootstrap_loop(node.clone(), dirs.clone()));
 
     // background work
@@ -2969,20 +2971,19 @@ fn voters_of(nodes: &[azlin_proto::control::Node], n: u32) -> Option<BTreeMap<u6
     (n > 0 && slots.len() == n as usize && voters.len() == n as usize).then_some(voters)
 }
 
-/// The metadata group's voters: the cluster map's ([`placed::map_voters`]: its `meta_voters`, or
-/// every server it lists) once there is one, else the block's node rows (empty while the layout is
-/// not full).
-fn members_of(control: &Control) -> BTreeMap<u64, BasicNode> {
+/// The metadata group: the cluster map's ([`placed::map_group`]: every server it lists, and which of them vote) once there is
+/// one, else the block's node rows, which all vote (none while the layout is not full).
+fn members_of(control: &Control) -> Option<raft::Group> {
     if let Some(v) = control
         .map()
         .and_then(|m| m.current())
-        .and_then(|c| placed::map_voters(&c.map))
+        .and_then(|c| placed::map_group(&c.map))
     {
-        return v;
+        return Some(v);
     }
     let st = control.get();
     let (k, m) = st.layout();
-    voters_of(&st.snap.nodes, k.saturating_add(m)).unwrap_or_default()
+    voters_of(&st.snap.nodes, k.saturating_add(m)).and_then(raft::Group::all_vote)
 }
 
 /// A node whose Raft log is empty (a new block, a replacement, a wiped meta disk) asks its peers
@@ -3022,7 +3023,9 @@ async fn bootstrap_loop(node: Arc<Node>, data_dirs: Vec<PathBuf>) {
             tokio::time::sleep(Duration::from_secs(2)).await;
             continue;
         }
-        let members = members_of(&node.control);
+        // Only the ones that vote form a new group, and only they are asked: with two servers the first one alone, whether
+        // the second is there or not. That one waits for the leader, like any other without a vote.
+        let members = members_of(&node.control).map_or_else(BTreeMap::new, |group| group.voting());
         let me_in = members.contains_key(&node.node_id);
         let peers: Vec<u64> = members
             .keys()
@@ -3225,13 +3228,13 @@ pub(crate) trait VoterHost: DestroyInput + Send + Sync + 'static {
     async fn is_leader(&self) -> bool;
     /// Two maps with one number that this server has seen, while the root key has not said which one counts.
     fn dispute(&self) -> Option<azlin_proto::placement::sign::Dispute>;
-    /// The voters as the map or the node rows have them; empty while a slot has no node.
-    fn wanted(&self) -> BTreeMap<u64, BasicNode>;
-    /// Why `wanted` is empty.
+    /// The group as the map or the node rows have it; none while a slot has no node.
+    fn wanted(&self) -> Option<raft::Group>;
+    /// Why there is none `wanted`.
     fn not_full(&self) -> String;
-    fn is_made_of(&self, want: &BTreeMap<u64, BasicNode>) -> bool;
-    /// Makes `want` the voters. An error says why they stay as they are.
-    async fn change(&self, want: BTreeMap<u64, BasicNode>) -> Result<(), String>;
+    fn is_made_of(&self, want: &raft::Group) -> bool;
+    /// Makes `want` the group. An error says what is not done yet.
+    async fn change(&self, want: &raft::Group) -> Result<(), String>;
 }
 
 impl VoterHost for Node {
@@ -3247,7 +3250,7 @@ impl VoterHost for Node {
         self.maps.dispute()
     }
 
-    fn wanted(&self) -> BTreeMap<u64, BasicNode> {
+    fn wanted(&self) -> Option<raft::Group> {
         members_of(&self.control)
     }
 
@@ -3268,11 +3271,11 @@ impl VoterHost for Node {
         )
     }
 
-    fn is_made_of(&self, want: &BTreeMap<u64, BasicNode>) -> bool {
+    fn is_made_of(&self, want: &raft::Group) -> bool {
         self.raft.is_made_of(want)
     }
 
-    async fn change(&self, want: BTreeMap<u64, BasicNode>) -> Result<(), String> {
+    async fn change(&self, want: &raft::Group) -> Result<(), String> {
         self.raft
             .change_membership(want)
             .await
@@ -3290,7 +3293,7 @@ fn voters_may_change(
     }
 }
 
-/// The leader keeps the Raft membership equal to the block's `nodes` rows. `node replace` puts the
+/// The leader keeps the Raft membership equal to the map, or to the block's `nodes` rows without one. `node replace` puts the
 /// new node into the slot; the nodes re-read `nodes` on their next poll and reconfigure. It changes
 /// the voters only on rows it read again just now ([`destroy_input`]): a stale leader would revert
 /// a replace. While two maps are in dispute the voters stay as they are: the maps name them too.
@@ -3311,8 +3314,7 @@ async fn membership_loop<H: VoterHost>(node: Arc<H>) {
             }
             continue;
         }
-        let want = node.wanted();
-        if want.is_empty() {
+        let Some(want) = node.wanted() else {
             // A slot without a node: the voters stay as they are until the layout is full.
             let why = node.not_full();
             if waiting.as_deref() != Some(why.as_str()) {
@@ -3320,24 +3322,23 @@ async fn membership_loop<H: VoterHost>(node: Arc<H>) {
                 waiting = Some(why);
             }
             continue;
-        }
+        };
         // a new server is a member before it votes, so the members alone do not say that it is done
         if node.is_made_of(&want) {
             waiting = None;
             continue;
         }
-        let to: Vec<u64> = want.keys().copied().collect();
-        match node.change(want).await {
+        match node.change(&want).await {
             Ok(()) => {
                 waiting = None;
                 status::status_event(
                     azlin_proto::events::EventKind::Membership,
-                    format!("the Raft voters are {to:?}"),
+                    format!("the metadata group is {want}"),
                 );
             }
             Err(e) => {
                 // Said once for each reason and not in every round: a server that is being installed can take an hour.
-                let why = format!("the Raft voters do not become {to:?} yet: {e}");
+                let why = format!("the metadata group does not become {want} yet: {e}");
                 if waiting.as_deref() != Some(why.as_str()) {
                     status::status_event(azlin_proto::events::EventKind::Membership, why.clone());
                     waiting = Some(why);
@@ -4227,21 +4228,21 @@ mod tests {
             self.dispute.lock().unwrap().clone()
         }
 
-        fn wanted(&self) -> BTreeMap<u64, BasicNode> {
-            (1..=3).map(|id| (id, BasicNode::default())).collect()
+        fn wanted(&self) -> Option<raft::Group> {
+            raft::Group::all_vote((1..=3).map(|id| (id, BasicNode::default())).collect())
         }
 
         fn not_full(&self) -> String {
             unreachable!("the rows are full")
         }
 
-        fn is_made_of(&self, want: &BTreeMap<u64, BasicNode>) -> bool {
-            let ids: Vec<u64> = want.keys().copied().collect();
+        fn is_made_of(&self, want: &raft::Group) -> bool {
+            let ids: Vec<u64> = want.voters().iter().copied().collect();
             self.changes.lock().unwrap().last() == Some(&ids)
         }
 
-        async fn change(&self, want: BTreeMap<u64, BasicNode>) -> Result<(), String> {
-            let ids = want.into_keys().collect();
+        async fn change(&self, want: &raft::Group) -> Result<(), String> {
+            let ids = want.voters().iter().copied().collect();
             self.changes.lock().unwrap().push(ids);
             Ok(())
         }
@@ -4858,7 +4859,7 @@ mod tests {
         };
         let audit = repair::AuditState::default();
         let start = startup::Startup::default();
-        let at_loaded = readiness_of(&m, control, false, &audit, &start);
+        let at_loaded = readiness_of(&m, raft::OwnCopy::UpToDate, control, false, &audit, &start);
         assert_eq!(
             at_loaded.serves(),
             (
@@ -4871,7 +4872,7 @@ mod tests {
             "the background work waits for nothing of the start"
         );
         start.placed_decided();
-        let placed = readiness_of(&m, control, false, &audit, &start);
+        let placed = readiness_of(&m, raft::OwnCopy::UpToDate, control, false, &audit, &start);
         assert_eq!(
             placed.serves(),
             (
@@ -4880,7 +4881,11 @@ mod tests {
             )
         );
         start.overlay_seen();
-        assert!(readiness_of(&m, control, false, &audit, &start).serves().0);
+        assert!(
+            readiness_of(&m, raft::OwnCopy::UpToDate, control, false, &audit, &start)
+                .serves()
+                .0
+        );
     }
 
     /// R04: a core a storage failure stopped keeps its last leader in the metrics; `/health`
@@ -4895,7 +4900,7 @@ mod tests {
         let stopped = Readiness {
             loaded: true,
             leader: raft_leader_ok(&m),
-            caught_up: true,
+            copy: raft::OwnCopy::UpToDate,
             fresh: true,
             ..Default::default()
         };
@@ -4915,7 +4920,7 @@ mod tests {
         let up = Readiness {
             loaded: true,
             leader: true,
-            caught_up: true,
+            copy: raft::OwnCopy::UpToDate,
             fresh: true,
             ..Default::default()
         };
@@ -4952,7 +4957,11 @@ mod tests {
                 ..up
             },
             Readiness {
-                caught_up: false,
+                copy: raft::OwnCopy::Behind,
+                ..up
+            },
+            Readiness {
+                copy: raft::OwnCopy::NotKnown,
                 ..up
             },
             Readiness {
