@@ -148,7 +148,7 @@ use here::serve;
 mod here {
     use std::{
         collections::BTreeMap,
-        path::Path,
+        path::{Path, PathBuf},
         sync::{Mutex, PoisonError},
         thread,
         time::Duration,
