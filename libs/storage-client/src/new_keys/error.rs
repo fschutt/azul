@@ -3,7 +3,6 @@
 use azlin_groupkeys::TreeError;
 use azlin_keys::strong::StrongError;
 use azlin_seams::GroupId;
-use azlin_spaces::Grantee;
 
 use crate::{
     enroll::{NoEntry, NoKeys},
@@ -53,10 +52,6 @@ pub enum NoNewKey {
     /// key named that end, the messages behind it would count for nobody. Another server can give the right table.
     #[error("the table with the ends of the logs is not what this device has read")]
     EndsDiffer,
-    /// Somebody of another account is in the space, and the log of his account was not read. Without it nobody can say
-    /// which key is his.
-    #[error("the account of a guest was not read: {guest:?}")]
-    GuestNotRead { guest: Grantee },
     /// Every number is used.
     #[error("the list of this space is full")]
     Full,

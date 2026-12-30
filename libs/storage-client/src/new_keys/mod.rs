@@ -10,6 +10,11 @@
 //! name the group as one that misses key 8, and the next device of the space that is awake seals it
 //! ([`JustRead::space_keys_for_others`]).
 //!
+//! Carol of another company is in "Plans" as a guest. Her key stands in the log of her company, which Anna may not read, so the
+//! servers show the entry with which Carol's own device has signed it
+//! ([`read_guest_keys`](crate::signed_in::read_guest_keys)). When no server shows it, key 8 is made without her, and she gets it
+//! later like "Sales".
+//!
 //! A group has a key as well, and the key of a space that is shared with "Sales" is sealed to the key of "Sales".
 //! [`read_groups`] opens the keys of a person's groups, and [`NextGroupKeys`] makes the next ones.
 //!
@@ -38,7 +43,7 @@
 //! *Example.* Bob came in a minute ago and sees numbers in place of names. Anna's phone gives him the key, a server says
 //! `KeyArrived`, and his laptop asks for the names again and shows them.
 //!
-//! //! The keys of a person are made in [`enroll`](crate::enroll): there it is the device of the person herself that makes
+//! The keys of a person are made in [`enroll`](crate::enroll): there it is the device of the person herself that makes
 //! them.
 
 mod damaged;
