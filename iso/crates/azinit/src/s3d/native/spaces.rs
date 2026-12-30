@@ -488,5 +488,8 @@ impl Order<may::Own> for NewKeys {
 }
 
 #[cfg(test)]
+#[path = "spaces_request_test.rs"]
+mod request_tests;
+#[cfg(test)]
 #[path = "spaces_test.rs"]
 mod tests;
