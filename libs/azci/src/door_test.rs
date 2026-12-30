@@ -663,3 +663,34 @@ fn the_addresses_of_a_host_are_tried_in_turns_and_the_one_that_answered_first() 
     assert_eq!(in_turns(vec![a], Some(b)), [a]);
     assert!(in_turns(Vec::new(), Some(a)).is_empty());
 }
+
+/// A job opens more connections than the door takes. Before, the one too many was closed without a word, and its program said "the connection was reset".
+#[test]
+fn a_guest_that_is_turned_away_is_told_so_and_the_report_says_it() {
+    let bed = bed(r#"{"version": 1}"#, &[]);
+    let pass = bed.step();
+    bed.door.shared.open.fetch_add(MOST_CONNECTIONS, Ordering::AcqRel);
+    assert_eq!(bed.greet(&pass.word, "example.com:443").1, 503);
+    bed.door.shared.open.fetch_sub(MOST_CONNECTIONS, Ordering::AcqRel);
+    assert_eq!(bed.greet(&pass.word, "example.com:443").1, 200, "the next one is taken");
+    let said = bed.door.end(&pass);
+    assert!(said.notes.iter().any(|line| line.starts_with("1 connections were not taken")), "{said:?}");
+    let next = bed.step();
+    assert!(bed.door.end(&next).notes.is_empty(), "it is said once");
+}
+
+/// The computer has no thread for a moment, or for longer.
+#[test]
+fn a_connection_waits_for_a_thread_and_comes_back_when_none_starts() {
+    let tries = AtomicUsize::new(0);
+    let (say, heard) = std::sync::mpsc::channel();
+    let third = |work: Work| match tries.fetch_add(1, Ordering::AcqRel) {
+        0 | 1 => Err(io::Error::from(io::ErrorKind::WouldBlock)),
+        _ => guest_thread(work),
+    };
+    assert_eq!(on_its_own("a stream", move |stream| say.send(stream).unwrap(), Duration::from_secs(60), third), Ok(()));
+    assert_eq!(heard.recv_timeout(Duration::from_secs(20)), Ok("a stream"));
+    assert_eq!(tries.load(Ordering::Acquire), 3);
+    let never = |_: Work| Err(io::Error::from(io::ErrorKind::WouldBlock));
+    assert_eq!(on_its_own("a stream", |_| panic!("nobody serves it"), Duration::from_millis(120), never), Err("a stream"));
+}
