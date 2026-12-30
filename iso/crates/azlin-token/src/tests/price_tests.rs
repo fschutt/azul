@@ -5,8 +5,11 @@
 
 use azlin_proto::placement::fixture;
 use azlin_proto::placement::map::{ClusterMap, Dc, Rule, Server};
+use azlin_proto::placement::prices::{PriceAnchor, SignedPrices, Signers};
 use azlin_proto::placement::sign::MapKey;
 use azlin_proto::prices::{self, Ladder, TierPrice};
+use base64::engine::general_purpose::STANDARD;
+use base64::Engine as _;
 use serde_json::{json, Value};
 
 use crate::drives::pending_tests::body_of;
@@ -433,6 +436,21 @@ fn the_signed_ladder_is_what_the_tiers_and_a_checkout_show() {
     );
     assert_eq!(body["tiers"][3]["price_cents_month"], 599, "{body}");
     assert_eq!(body["ladder"]["version"], 1, "{body}");
+    // an app that knows the root key alone checks the prices with what came along
+    let signed = STANDARD
+        .decode(body["signed"].as_str().expect("signed prices"))
+        .expect("base64");
+    let signed = SignedPrices::from_bytes(&signed).expect("signed prices");
+    let anchor = PriceAnchor {
+        issuer: fixture::issuer(),
+        lowest: 0,
+    };
+    let mut signers = Signers::new(&anchor, None, &signed.keys);
+    let list = signed.lists.first().expect("the list on sale");
+    let read: azlin_contract::PriceLadder = serde_json::from_str(&list.body).expect("a ladder");
+    assert_eq!(read.version, 1);
+    let checked = signers.check(list.key_gen, &read.canonical(), &list.sig, T0);
+    assert_eq!(checked, Ok(()));
     let r = ready(svc.handle(checkout("1TB", 12, None), T0));
     let body = body_of(&r);
     assert_eq!(r.status, 201, "{body}");

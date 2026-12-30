@@ -51,6 +51,9 @@ fn changed(answer: &RaftResponse) -> bool {
         | RaftResponse::Error(_) => false,
         // some of its changes may be written and others not, so it is no "yes" for all of them
         RaftResponse::Batch(_) => false,
+        // the answer to another order, which never stands beside one
+        RaftResponse::Registry { .. } => false,
+        RaftResponse::RightGone => false,
     }
 }
 

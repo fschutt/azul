@@ -142,8 +142,8 @@ fn rules() -> Vec<Rule> {
             OPERATOR,
             operator_trusts,
             &[
-                "let hosts = OperatorTrust::new(id, name, url, &[], false, Vec::new());",
-                "let hosts = azul_storage::operator::OperatorTrust::new(id, name, url, &[], true, Vec::new());",
+                "let hosts = OperatorTrust::new(id, name, url, &[], false, None);",
+                "let hosts = azul_storage::operator::OperatorTrust::new(id, name, url, &[], true, None);",
                 "let make = OperatorTrust::new;",
             ],
             &[

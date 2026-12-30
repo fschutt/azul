@@ -40,10 +40,14 @@ use azlin_links::{
     Wrap,
 };
 use azlin_linkkit::{open_key, LinkUrl};
-use azlin_linkpass::{answer, register, Challenge, GuessLedger, PassError, Record, COST_PHONE};
+use azlin_linkpass::{
+    answer,
+    guesses::{GUESSES_OF_ALL, GUESSES_OF_ONE},
+    register, Challenge, PassError, Record, COST_PHONE,
+};
 use azlin_policy::LinkPolicy;
 use azlin_seams::{hash48, ByteCount, DeviceId, Domain, KeyId, MemberId, OsEntropy, SpaceId, Span, UnixTime};
-use azul_crypto::{hash::blake3_256, kdf::blake3_derive_key, rng::OsRng};
+use azul_crypto::{kdf::blake3_derive_key, rng::OsRng};
 use azul_storage::{
     crypto::{
         share::{manifest_key, ShareEntry, ShareManifest},
@@ -93,6 +97,11 @@ const CALLER_SECS: u64 = 5 * 60;
 pub const TITLE_MAX: usize = 400;
 /// See [`TITLE_MAX`].
 pub const MESSAGE_MAX: usize = 4_000;
+/// How many bytes visitors may add with one link when its maker says no other number.
+pub const LINK_UPLOAD_BYTES: u64 = 10 << 30;
+/// How many files visitors may add with one link.
+pub const LINK_UPLOADS: u64 = 10_000;
+const HOUR: u64 = 3_600;
 
 /// Who may open a link.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -147,6 +156,8 @@ pub struct LinkSettings {
     pub max_bytes: Option<u64>,
     /// On how many devices it opens.
     pub max_devices: Option<u16>,
+    /// How many bytes visitors may add with it, all files together. [`LINK_UPLOAD_BYTES`] when it is not set.
+    pub max_upload_bytes: Option<u64>,
     /// Shown in the app, not saved.
     pub preview_only: bool,
     /// Whether the app offers to pass it on.
@@ -247,6 +258,7 @@ struct Made {
     max_downloads: Option<u32>,
     max_bytes: Option<u64>,
     max_devices: Option<u16>,
+    max_upload_bytes: u64,
     preview_only: bool,
     allow_reshare: bool,
     watermark: bool,
@@ -265,15 +277,50 @@ struct Made {
     chain: u64,
 }
 
+/// The wrong passwords of one hour.
+#[derive(Clone, Copy, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Guesses {
+    /// When the hour began, in seconds since 1970.
+    from: u64,
+    wrong: u32,
+}
+
+impl Guesses {
+    /// The guesses of the hour that `now` is in. One that begins later than now is of a clock that was set back, and counts for nothing.
+    fn at(self, now: u64) -> Guesses {
+        if now >= self.from && now < self.from.saturating_add(HOUR) {
+            self
+        } else {
+            Guesses { from: now, wrong: 0 }
+        }
+    }
+
+    fn one_more(self) -> Guesses {
+        Guesses { wrong: self.wrong.saturating_add(1), ..self }
+    }
+
+    /// How many seconds a visitor waits before the next try, when `most` wrong ones were made.
+    fn wait(self, most: u32, now: u64) -> Option<u64> {
+        (self.wrong >= most).then(|| self.from.saturating_add(HOUR).saturating_sub(now).max(1))
+    }
+}
+
 /// What the desk and the sharers write on a link: counters, requests, the end.
 #[derive(Clone, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Marks {
-    guesses: (u64, u32),
+    /// The wrong passwords of all visitors.
+    guesses: Guesses,
+    /// Those of each visitor, by the hash of the number that its device keeps.
+    guesses_of: BTreeMap<String, Guesses>,
     wraps: BTreeMap<String, PersonWrap>,
     waiting: Vec<String>,
     downloads: u64,
     bytes: u64,
+    /// The files that visitors sent, and their bytes.
+    uploads: u64,
+    upload_bytes: u64,
     devices: Vec<String>,
     first_open: Option<u64>,
     last_open: Option<u64>,
@@ -425,7 +472,7 @@ impl Doc {
         let audience = match self.made.audience.as_str() {
             "anyone" => Who::Anyone,
             "signed_in" => Who::SignedIn,
-            "members" => Who::Members { groups: Default::default() },
+            "members" => Who::Members,
             "people" => Who::People {
                 people: self.made.people.iter().map(|p| id16(what, p).map(MemberId::from_bytes)).collect::<Result<_>>()?,
             },
@@ -460,8 +507,8 @@ impl Doc {
             .made
             .objects
             .iter()
-            .map(|o| ObjectId::from_hex(o).ok_or_else(|| corrupt("a link", "an object id")).map(|id| object_ref(&id)))
-            .map(|object| object.map(|object| Grant { object, range: None }))
+            .map(|o| ObjectId::from_hex(o).ok_or_else(|| corrupt("a link", "an object id")).map(|id| name_in_link("azlin-space-kit shared object v1", &id.0)))
+            .map(|object| object.and_then(|object| Ok(Grant { object: object?, range: None })))
             .collect::<Result<Vec<_>>>()?;
         Grants::new(grants).map_err(|e| invalid(e.to_string()))
     }
@@ -472,7 +519,7 @@ impl Doc {
         for (member, wrap) in &self.marks.wraps {
             let member = MemberId::from_bytes(id16(what, member)?);
             let sealed = Sealed::new(unb64(what, &wrap.sealed)?).map_err(|e| corrupt(what, e.to_string()))?;
-            let key = KeyId::from_bytes(blake3_256(member.as_bytes()));
+            let key = person_key_id(&member);
             wraps.insert(member, Wrap::new(member, key, sealed).map_err(|e| corrupt(what, e.to_string()))?);
         }
         let password = self
@@ -487,7 +534,7 @@ impl Doc {
             space: SpaceId::from_bytes(id16(what, &self.made.space)?),
             created_by: MemberId::from_bytes(id16(what, &self.made.by)?),
             options: self.options()?,
-            manifest_object: ObjectRef::from_hash(hash48("azlin-space-kit share v1", &[self.made.share.as_bytes()])),
+            manifest_object: name_in_link("azlin-space-kit share v1", self.made.share.as_bytes())?,
             grants: self.grants()?,
             opaque_record: password,
             wraps,
@@ -526,8 +573,16 @@ impl Doc {
     }
 }
 
-fn object_ref(id: &ObjectId) -> ObjectRef {
-    ObjectRef::from_hash(hash48("azlin-space-kit shared object v1", &[&id.0]))
+/// The number of the key that a wrap for `member` is sealed to: the front of a SHA-384.
+fn person_key_id(member: &MemberId) -> KeyId {
+    let mut id = [0; KeyId::LEN];
+    id.copy_from_slice(hash48("azlin-space-kit person of a link v1", &[member.as_bytes()]).as_bytes().get(..KeyId::LEN).unwrap_or(&[0; KeyId::LEN]));
+    KeyId::from_bytes(id)
+}
+
+/// What azlin-links calls an object of a link: it only compares the names.
+fn name_in_link(domain: &'static str, object: &[u8]) -> Result<ObjectRef> {
+    ObjectRef::new(hash48(domain, &[object]).as_bytes().to_vec()).map_err(|e| corrupt("a link", e.to_string()))
 }
 
 /// A refusal in the words a visitor reads.
@@ -678,14 +733,20 @@ impl LinkDesk {
             let mut password_verified = false;
             if let (Some(record), Some(proof)) = (&doc.made.password, &visit.proof) {
                 let record = Record::from_bytes(&unb64("a link", record)?).map_err(|e| corrupt(&at, e.to_string()))?;
-                let mut ledger = GuessLedger { from: doc.marks.guesses.0, wrong: doc.marks.guesses.1 };
-                if let Err(wait) = ledger.admit(now) {
+                // Each visitor has a few tries, and all of them together have many: five wrong passwords of a stranger do not shut out the one who knows it,
+                // and somebody who comes with a new number each time does not guess for ever.
+                let visitor = hex(DeviceToken::from_bytes(visit.device).seen_by(id).as_bytes());
+                let of_all = doc.marks.guesses.at(now);
+                let of_one = doc.marks.guesses_of.get(&visitor).copied().unwrap_or_default().at(now);
+                if let Some(wait) = of_one.wait(GUESSES_OF_ONE, now).max(of_all.wait(GUESSES_OF_ALL, now)) {
                     return Err(denied(format!("too many wrong passwords: try again in {} minutes", wait.div_ceil(60))));
                 }
                 password_verified = record.verify(proof);
-                ledger.count(password_verified);
-                doc.marks.guesses = (ledger.from, ledger.wrong);
                 if !password_verified {
+                    doc.marks.guesses = of_all.one_more();
+                    // (No more than `GUESSES_OF_ALL` visitors can have a wrong one in this hour.)
+                    doc.marks.guesses_of.retain(|_, guesses| guesses.at(now).wrong > 0);
+                    doc.marks.guesses_of.insert(visitor, of_one.one_more());
                     return Ok((to_bytes(&doc)?, Err(denied("the password is wrong"))));
                 }
             }
@@ -748,15 +809,22 @@ impl LinkDesk {
         Ok(LinkAnswer { terms: doc.terms, sealed: doc.sealed, wrap })
     }
 
-    /// Whether the link takes files from this visit now. Counts nothing. Refused where nobody would take
+    /// Whether the link takes a file of `size` bytes from this visit now. The file counts from here on, also when its way ends before it is there: somebody
+    /// who breaks off a thousand times has sent a thousand files. Refused where nobody would take
     /// the file in: the device that made the link is gone, or the space waits for a new key.
-    fn check_upload(&self, id: &PublicLinkId, visit: &Visit) -> Result<()> {
+    fn check_upload(&self, id: &PublicLinkId, visit: &Visit, size: u64) -> Result<()> {
         let doc = self.step(id, visit, |doc, record, ctx, _| {
-            resolve(record, ctx).map_err(|why| refusal(&why)).map(|_| doc.clone())
+            resolve(record, ctx).map_err(|why| refusal(&why))?;
+            if !doc.made.write {
+                return Err(denied("this link takes no files"));
+            }
+            let bytes = doc.marks.upload_bytes.saturating_add(size);
+            if doc.marks.uploads >= LINK_UPLOADS || bytes > doc.made.max_upload_bytes {
+                return Err(denied("this link takes no more files: ask whoever made it for a new one"));
+            }
+            (doc.marks.uploads, doc.marks.upload_bytes) = (doc.marks.uploads + 1, bytes);
+            Ok(doc.clone())
         })?;
-        if !doc.made.write {
-            return Err(denied("this link takes no files"));
-        }
         self.with_space(&doc.made.space, |people, chain| {
             if !people.is_active(&doc.vouched(people, chain)?, people.next) {
                 return Err(denied("this link takes no files any more: the device that made it is gone"));
@@ -798,7 +866,7 @@ impl LinkDesk {
         let used_up = self.step(id, visit, |doc, record, ctx, _| {
             let now = ctx.now.as_secs();
             doc.marks.visits.retain(|_, from| now.saturating_sub(*from) < VISIT_SECS);
-            let this = hex(&blake3_256(&visit.visit));
+            let this = hex(hash48("azlin-space-kit visit of a link v1", &[&visit.visit]).as_bytes());
             let goes_on = doc.marks.visits.contains_key(&this);
             match resolve(record, ctx) {
                 Ok(_) => {}
@@ -1010,6 +1078,7 @@ impl Space {
             max_downloads: settings.max_downloads,
             max_bytes: settings.max_bytes,
             max_devices: settings.max_devices,
+            max_upload_bytes: settings.max_upload_bytes.unwrap_or(LINK_UPLOAD_BYTES),
             preview_only: settings.preview_only,
             allow_reshare: settings.allow_reshare,
             watermark: settings.watermark,
@@ -1631,9 +1700,14 @@ impl SharedLink {
     ///
     /// # Errors
     ///
-    /// `Denied` for a link that takes no files or has ended.
+    /// `Denied` for a link that takes no files, has ended, or got as many as it takes ([`LinkSettings::max_upload_bytes`], [`LINK_UPLOADS`]).
     pub fn upload(&self, name: &str, data: &[u8]) -> Result<()> {
-        self.desk.check_upload(&self.id, &self.visit_now()?)?;
+        // The device that takes the file in knows where the link is in the space; the visitor does not.
+        let name = if self.made.folder { name } else { "file" };
+        if name.is_empty() || name.split('/').any(|part| matches!(part, "" | "." | "..")) {
+            return Err(invalid("a file needs a name"));
+        }
+        self.desk.check_upload(&self.id, &self.visit_now()?, data.len() as u64)?;
         // Whose key a file is sealed to is not the word of the desk: it is in the signed chain of the space,
         // in the account the terms name, whose id is the hash of its first entry.
         let (epoch, to) = self.desk.with_space(&self.made.space, |people, chain| {
@@ -1642,11 +1716,6 @@ impl SharedLink {
             }
             chain.uploads_key().ok_or_else(|| missing("the space of the link"))
         })?;
-        // The device that takes the file in knows where the link is in the space; the visitor does not.
-        let name = if self.made.folder { name } else { "file" };
-        if name.is_empty() || name.split('/').any(|part| matches!(part, "" | "." | "..")) {
-            return Err(invalid("a file needs a name"));
-        }
         let space = SpaceId::from_bytes(id16("a link", &self.made.space)?);
         let key = blake3_derive_key(UPLOAD_KEY, self.key.as_bytes());
         let bucket = self.desk.bucket(&self.made.space)?;

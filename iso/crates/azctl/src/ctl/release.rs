@@ -9,6 +9,7 @@ use std::path::Path;
 use std::time::Duration;
 
 use azlin_proto::control::{Block, Node, NodeStatus};
+use azlin_proto::pghealth::{PgHealth, SETTLED_FRESH};
 use azlin_proto::release;
 use serde::Serialize;
 use serde_json::{json, Value};
@@ -998,6 +999,78 @@ async fn wait_for_node(
     }
 }
 
+/// What a node says about its pieces in its last heartbeat.
+#[derive(Debug, Clone, PartialEq)]
+enum HomeReport {
+    /// It has no placed storage, so nothing of it lies elsewhere.
+    NoPlacedStorage,
+    /// Nothing that says something about now.
+    TooOldOrDamaged,
+    Fresh(Box<PgHealth>),
+}
+
+/// The report of each of `nodes`, with its name.
+async fn home_reports(ctl: &Ctl, nodes: &[&Node]) -> anyhow::Result<Vec<(String, HomeReport)>> {
+    let sql = format!(
+        "select node_id, pg_health, received_at, reported_at, {} as db_now from node_status",
+        azlin_proto::control::DB_NOW_SQL
+    );
+    let rows = ctl.rows(&sql, vec![]).await?;
+    let report = |node: &Node| {
+        let id = node.id.to_string();
+        let row = rows.iter().find(|r| r.get("node_id") == Some(&id));
+        let Some(row) = row else {
+            return HomeReport::TooOldOrDamaged;
+        };
+        let Some(text) = row.get("pg_health").filter(|text| !text.is_empty()) else {
+            return HomeReport::NoPlacedStorage;
+        };
+        match serde_json::from_str::<PgHealth>(text) {
+            Ok(h) if super::map::heard_recently(row, SETTLED_FRESH) => {
+                HomeReport::Fresh(Box::new(h))
+            }
+            Ok(_) | Err(_) => HomeReport::TooOldOrDamaged,
+        }
+    };
+    Ok(nodes
+        .iter()
+        .map(|node| (node.name.clone(), report(node)))
+        .collect())
+}
+
+/// The servers for whose pieces the next update has to wait, and why. A server's last look counts only if it knew the
+/// newest change of who is away: one from before that knows nothing of what was written around the server that was away.
+/// A server that is alone goes down whole, so nothing is waited for.
+fn pieces_away(reports: &[(String, HomeReport)]) -> Vec<String> {
+    let placed = reports
+        .iter()
+        .filter(|(_, r)| *r != HomeReport::NoPlacedStorage)
+        .count();
+    if placed < 2 {
+        return Vec::new();
+    }
+    let newest = reports
+        .iter()
+        .filter_map(|(_, r)| match r {
+            HomeReport::Fresh(h) => h.away,
+            HomeReport::NoPlacedStorage | HomeReport::TooOldOrDamaged => None,
+        })
+        .max();
+    let why = |r: &HomeReport| match r {
+        HomeReport::NoPlacedStorage => None,
+        HomeReport::TooOldOrDamaged => Some("no new word about its pieces"),
+        HomeReport::Fresh(h) if !h.settled => Some("pieces on their way home"),
+        HomeReport::Fresh(h) if h.away.is_none() || h.away != newest => {
+            Some("has not looked at its pieces since somebody was away")
+        }
+        HomeReport::Fresh(_) => None,
+    };
+    reports
+        .iter()
+        .filter_map(|(name, r)| why(r).map(|why| format!("{name}: {why}")))
+        .collect()
+}
+
 /// `rollout start <version>`: the plan (`dry_run`: the order, the gate as it stands), or the rollout
 /// node by node behind the health gate; with `wait` (wait, soak seconds) each node must come back on
 /// the version and stay healthy before the next one.
@@ -1129,10 +1202,16 @@ pub async fn rollout_held(
             // the gate (§7.6): every node of the block ready and nothing repair can still rebuild,
             // by the rule the node's own gate uses (ARCH27 K1-5: a lost chunk held it for good);
             // heartbeats arrive every 30 s (10 s in dev), so the gate is polled for up to two minutes
-            let mut unhealthy: Vec<String> = Vec::new();
-            for attempt in 0..24 {
+            // The pieces of all servers must be at home too, which takes as long as the repair does, so for them the
+            // rollout waits as long as for a node. The node asks the other servers itself before it goes down.
+            let started = std::time::Instant::now();
+            let healthy_in = Duration::from_secs(120);
+            let home_in = Duration::from_secs(wait.map_or(0, |(secs, _)| secs)).max(healthy_in);
+            let mut said = false;
+            let unhealthy = loop {
+                op.checkpoint()?;
                 let statuses = ctl.statuses().await?;
-                unhealthy = nodes
+                let mut unhealthy: Vec<String> = nodes
                     .iter()
                     .filter(|x| x.block_id == b.id)
                     .filter_map(|x| {
@@ -1146,10 +1225,22 @@ pub async fn rollout_held(
                             .then(|| format!("{}: {}", x.name, blockers.join(", ")))
                     })
                     .collect();
-                if unhealthy.is_empty() {
-                    break;
+                let at_most = if unhealthy.is_empty() {
+                    home_in
+                } else {
+                    healthy_in
+                };
+                let of_block: Vec<&Node> = nodes
+                    .iter()
+                    .filter(|x| x.block_id == b.id)
+                    .map(|x| &**x)
+                    .collect();
+                unhealthy.extend(pieces_away(&home_reports(ctl, &of_block).await?));
+                if unhealthy.is_empty() || started.elapsed() >= at_most {
+                    break unhealthy;
                 }
-                if attempt == 0 {
+                if !said {
+                    said = true;
                     say!(
                         "{}: gate closed ({}); waiting",
                         b.name,
@@ -1157,7 +1248,7 @@ pub async fn rollout_held(
                     );
                 }
                 tokio::time::sleep(Duration::from_secs(5)).await;
-            }
+            };
             if !unhealthy.is_empty() {
                 say!(
                     "{}: gate still closed ({}); stopping here",
@@ -1317,6 +1408,39 @@ async fn clear_release(ctl: &Ctl, node_id: i64, version: &str) -> Cleared {
 #[cfg(test)]
 mod tests {
     use super::trusted_keys_from;
+
+    /// Server c was away and is back, and both others took pieces for it. RED when the rollout goes on after "settled"
+    /// from a look that was before the return.
+    #[test]
+    fn the_rollout_waits_for_the_pieces_of_every_server() {
+        use super::{pieces_away, HomeReport};
+        use azlin_proto::pghealth::{AwayMark, PgHealth};
+        let report = |settled: bool, knew: Option<u64>| {
+            HomeReport::Fresh(Box::new(PgHealth {
+                settled,
+                away: knew.map(AwayMark::at),
+                ..PgHealth::default()
+            }))
+        };
+        let waits_for = |b: HomeReport| {
+            let named = |name: &str, r: HomeReport| (name.to_string(), r);
+            let a = report(true, Some(200));
+            let c = report(true, Some(200));
+            pieces_away(&[named("a", a), named("b", b), named("c", c)]).len()
+        };
+        assert_eq!(waits_for(report(true, Some(200))), 0);
+        assert_eq!(waits_for(report(false, Some(200))), 1);
+        assert_eq!(waits_for(report(true, Some(190))), 1);
+        assert_eq!(waits_for(report(true, None)), 1);
+        assert_eq!(waits_for(HomeReport::TooOldOrDamaged), 1);
+        // b is the first that heard of the newest change
+        assert_eq!(waits_for(report(true, Some(210))), 2);
+        // one server alone goes down whole
+        let alone = [("a".to_string(), report(false, None))];
+        assert!(pieces_away(&alone).is_empty());
+        let block = ("b".to_string(), HomeReport::NoPlacedStorage);
+        assert!(pieces_away(&[block.clone(), block]).is_empty());
+    }
 
     /// K5-2: the rollout gate takes only a reported 0 as "nothing missing". A node whose meta.db
     /// did not read reports -1 (unknown); before the fix it reported 0 and the gate opened, and a

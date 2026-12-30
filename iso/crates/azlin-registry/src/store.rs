@@ -30,10 +30,12 @@ use std::ops::Bound;
 
 use azlin_regbase::{
     AccountId, AnchorSet, DayStart, DeviceId, FamilyId, KeyEpoch, LeaderTime, MemberId,
-    MetaGroupId, UserGroupId,
+    MetaGroupId, SpaceId, UserGroupId,
 };
+use azlin_seams::ByteCount;
 
 use crate::entries::{EntriesLimit, EntryKey, EntryRow, LogMark, LogOf, ENTRY_LENGTH_MOST};
+use crate::space_rows::{Droppable, SpacePart, SpaceRowKey, SpaceRowOf};
 use crate::error::StoreError;
 use crate::rows::{
     AccountRow, DeviceRow, DeviceState, FamilyRow, GroupMemberRow, GroupPolicyRow, GroupRow,
@@ -192,6 +194,9 @@ macro_rules! registry_read_methods {
         $callback! {
             /// One account, or `None` when there is none.
             fn account(&self, id: &AccountId) -> Option<AccountRow>;
+            /// The bytes that count against the plan of an account: what its objects have at this step. They stand in
+            /// the tables of the objects and not in a row here; none for an account without objects.
+            fn stored(&self, account: &AccountId) -> ByteCount;
             /// One member of an account.
             fn member(&self, account: &AccountId, member: &MemberId) -> Option<MemberRow>;
             /// One device.
@@ -255,6 +260,12 @@ macro_rules! registry_read_methods {
             /// The signed logs in which something begins to count at `now` or before (`due <= now`),
             /// oldest first, ties by account and log.
             fn logs_due(&self, now: LeaderTime, limit: PageLimit) -> Vec<(AccountId, LogOf)>;
+            /// One row about a space of an account.
+            fn space_row(&self, account: &AccountId, key: &SpaceRowKey) -> Option<SpaceRowOf>;
+            /// The rows about the spaces of an account from the key `from` on, that one included.
+            fn space_rows_page(&self, account: &AccountId, from: &SpaceRowKey, limit: EntriesLimit) -> Vec<SpaceRowOf>;
+            /// The account that has the space with this number, or `None` when there is no such space.
+            fn space_owner(&self, space: &SpaceId) -> Option<AccountId>;
             /// The devices whose enrollment hold is over at `now` (`Pending`, `hold_until <= now`),
             /// oldest hold first, ties by id.
             fn devices_hold_due(&self, now: LeaderTime, limit: PageLimit) -> Vec<DeviceId>;
@@ -376,6 +387,18 @@ pub enum Change {
     AddEntry(EntryRow),
     /// Writes how far the rows follow a signed log (replacing the mark of the same log).
     PutLogMark(LogMark),
+    /// Writes a row about a space (replacing the row with the same key). The first row of a space is the one that says what it is; a commit
+    /// refuses every other row before it, and any row of a space that another account has ([`StoreError::NotItsSpace`]).
+    PutSpaceRow(SpaceRowOf),
+    /// Takes a wrapped key or an old move of the head away. The other rows of a space have no such change.
+    DropSpaceRow {
+        /// The account.
+        account: AccountId,
+        /// The space.
+        space: SpaceId,
+        /// Which row.
+        which: Droppable,
+    },
 }
 
 /// A readable store that commits changes.
@@ -466,6 +489,32 @@ fn entries_from<'a>(
         .map(|(_, row)| row)
 }
 
+/// The rows about the spaces of an account from `from` on, that one included. The rows of an overlay can be `None`: taken away.
+fn space_rows_from<'a, V>(
+    rows: &'a BTreeMap<(AccountId, SpaceRowKey), V>,
+    account: &'a AccountId,
+    from: &SpaceRowKey,
+) -> impl Iterator<Item = (&'a SpaceRowKey, &'a V)> {
+    rows.range((Bound::Included((*account, *from)), Bound::Unbounded))
+        .take_while(move |((a, _), _)| a == account)
+        .map(|((_, key), row)| (key, row))
+}
+
+/// The space that begins with this row, and its account.
+fn begins_space(row: &SpaceRowOf) -> Option<(SpaceId, AccountId)> {
+    match row.key() {
+        SpaceRowKey::Of(space, SpacePart::Now) => Some((space, row.account)),
+        SpaceRowKey::Of(
+            _,
+            SpacePart::Grant(_)
+            | SpacePart::Key { .. }
+            | SpacePart::Took(_)
+            | SpacePart::Moved(_),
+        )
+        | SpaceRowKey::Root => None,
+    }
+}
+
 // ---- MemRegistry -----------------------------------------------------------------------------------
 
 /// The lines of one account's log.
@@ -488,6 +537,8 @@ struct LogBook {
 #[derive(Clone, Debug, Default)]
 pub struct MemRegistry {
     accounts: BTreeMap<AccountId, AccountRow>,
+    /// What the objects of each account have. In a node their own tables say it.
+    stored: BTreeMap<AccountId, ByteCount>,
     members: BTreeMap<(AccountId, MemberId), MemberRow>,
     devices: BTreeMap<DeviceId, DeviceRow>,
     devices_by_account: BTreeSet<(AccountId, DeviceId)>,
@@ -506,6 +557,8 @@ pub struct MemRegistry {
     group_policies: BTreeMap<(AccountId, UserGroupId), GroupPolicyRow>,
     entries: BTreeMap<(AccountId, EntryKey), EntryRow>,
     log_marks: BTreeMap<(AccountId, LogOf), LogMark>,
+    space_rows: BTreeMap<(AccountId, SpaceRowKey), SpaceRowOf>,
+    space_owners: BTreeMap<SpaceId, AccountId>,
 }
 
 /// The smallest member id: the start of an account's members in key order.
@@ -532,6 +585,11 @@ impl MemRegistry {
     /// An empty registry.
     pub fn new() -> MemRegistry {
         MemRegistry::default()
+    }
+
+    /// Says what the objects of `account` have from now on.
+    pub fn store_bytes(&mut self, account: AccountId, stored: ByteCount) {
+        self.stored.insert(account, stored);
     }
 
     /// How many accounts there are.
@@ -579,6 +637,29 @@ impl MemRegistry {
                 return Err(StoreError::NotNext);
             }
             newest.insert(log, row.key);
+        }
+        Ok(())
+    }
+
+    /// Checks that each row of a space in `changes` belongs to the account that has the space. A space that begins with one of these changes
+    /// counts for the rows behind it.
+    fn validate_spaces(&self, changes: &[Change]) -> Result<(), StoreError> {
+        let mut begun: BTreeMap<SpaceId, AccountId> = BTreeMap::new();
+        for change in changes {
+            let Change::PutSpaceRow(row) = change else {
+                continue;
+            };
+            let Some(space) = row.key().space() else {
+                continue;
+            };
+            let owner = begun.get(&space).or_else(|| self.space_owners.get(&space));
+            match (owner, begins_space(row)) {
+                (Some(owner), _) if *owner == row.account => {}
+                (None, Some((space, account))) => {
+                    begun.insert(space, account);
+                }
+                (Some(_), _) | (None, None) => return Err(StoreError::NotItsSpace),
+            }
         }
         Ok(())
     }
@@ -689,6 +770,18 @@ impl MemRegistry {
                 self.log_marks
                     .insert((mark.account, mark.log), mark.clone());
             }
+            Change::PutSpaceRow(row) => {
+                self.space_owners.extend(begins_space(row));
+                self.space_rows
+                    .insert((row.account, row.key()), row.clone());
+            }
+            Change::DropSpaceRow {
+                account,
+                space,
+                which,
+            } => {
+                self.space_rows.remove(&(*account, which.of(*space)));
+            }
         }
     }
 
@@ -716,6 +809,11 @@ impl MemRegistry {
 impl RegistryRead for MemRegistry {
     fn account(&self, id: &AccountId) -> Result<Option<AccountRow>, StoreError> {
         Ok(self.accounts.get(id).cloned())
+    }
+
+    fn stored(&self, account: &AccountId) -> Result<ByteCount, StoreError> {
+        // no objects is a number that is known, and it is none
+        Ok(self.stored.get(account).copied().unwrap_or(ByteCount::ZERO))
     }
 
     fn member(
@@ -1080,6 +1178,30 @@ impl RegistryRead for MemRegistry {
             .collect())
     }
 
+    fn space_row(
+        &self,
+        account: &AccountId,
+        key: &SpaceRowKey,
+    ) -> Result<Option<SpaceRowOf>, StoreError> {
+        Ok(self.space_rows.get(&(*account, *key)).cloned())
+    }
+
+    fn space_rows_page(
+        &self,
+        account: &AccountId,
+        from: &SpaceRowKey,
+        limit: EntriesLimit,
+    ) -> Result<Vec<SpaceRowOf>, StoreError> {
+        Ok(space_rows_from(&self.space_rows, account, from)
+            .take(limit.get())
+            .map(|(_, row)| row.clone())
+            .collect())
+    }
+
+    fn space_owner(&self, space: &SpaceId) -> Result<Option<AccountId>, StoreError> {
+        Ok(self.space_owners.get(space).copied())
+    }
+
     fn devices_hold_due(
         &self,
         now: LeaderTime,
@@ -1153,6 +1275,7 @@ impl RegistryStore for MemRegistry {
             MemRegistry::validate(change)?;
         }
         self.validate_entries(changes)?;
+        self.validate_spaces(changes)?;
         self.seed(changes);
         Ok(())
     }
@@ -1252,6 +1375,8 @@ pub struct Overlay<'a, R: RegistryRead> {
     group_policies: BTreeMap<(AccountId, UserGroupId), Option<GroupPolicyRow>>,
     entries: BTreeMap<(AccountId, EntryKey), EntryRow>,
     log_marks: BTreeMap<(AccountId, LogOf), LogMark>,
+    space_rows: BTreeMap<(AccountId, SpaceRowKey), Option<SpaceRowOf>>,
+    space_owners: BTreeMap<SpaceId, AccountId>,
 }
 
 impl<'a, R: RegistryRead> Overlay<'a, R> {
@@ -1274,6 +1399,8 @@ impl<'a, R: RegistryRead> Overlay<'a, R> {
             group_policies: BTreeMap::new(),
             entries: BTreeMap::new(),
             log_marks: BTreeMap::new(),
+            space_rows: BTreeMap::new(),
+            space_owners: BTreeMap::new(),
         }
     }
 
@@ -1345,6 +1472,18 @@ impl<'a, R: RegistryRead> Overlay<'a, R> {
                     self.log_marks
                         .insert((mark.account, mark.log), mark.clone());
                 }
+                Change::PutSpaceRow(row) => {
+                    self.space_owners.extend(begins_space(row));
+                    self.space_rows
+                        .insert((row.account, row.key()), Some(row.clone()));
+                }
+                Change::DropSpaceRow {
+                    account,
+                    space,
+                    which,
+                } => {
+                    self.space_rows.insert((*account, which.of(*space)), None);
+                }
             }
             self.changes.push(change.clone());
         }
@@ -1373,6 +1512,11 @@ impl<R: RegistryRead> RegistryRead for Overlay<'_, R> {
             Some(row) => Ok(Some(row.clone())),
             None => self.base.account(id),
         }
+    }
+
+    fn stored(&self, account: &AccountId) -> Result<ByteCount, StoreError> {
+        // the orders of the registry write no objects
+        self.base.stored(account)
     }
 
     fn member(
@@ -1842,6 +1986,70 @@ impl<R: RegistryRead> RegistryRead for Overlay<'_, R> {
             .take(limit.get())
             .map(|(_, account, log)| (account, log))
             .collect())
+    }
+
+    fn space_row(
+        &self,
+        account: &AccountId,
+        key: &SpaceRowKey,
+    ) -> Result<Option<SpaceRowOf>, StoreError> {
+        match self.space_rows.get(&(*account, *key)) {
+            Some(row) => Ok(row.clone()),
+            None => self.base.space_row(account, key),
+        }
+    }
+
+    fn space_rows_page(
+        &self,
+        account: &AccountId,
+        from: &SpaceRowKey,
+        limit: EntriesLimit,
+    ) -> Result<Vec<SpaceRowOf>, StoreError> {
+        let mut out: Vec<SpaceRowOf> = Vec::new();
+        let mut pending = space_rows_from(&self.space_rows, account, from).peekable();
+        let mut start = *from;
+        let mut last: Option<SpaceRowKey> = None;
+        while out.len() < limit.get() {
+            // always the largest page: it holds more than one row, so the page behind it brings a new one
+            let page = self
+                .base
+                .space_rows_page(account, &start, EntriesLimit::MAX)?;
+            let full = page.len() == EntriesLimit::MAX.get();
+            for row in page {
+                let key = row.key();
+                // this page begins with the last row of the page before
+                if last == Some(key) {
+                    continue;
+                }
+                while let Some((_, ours)) = pending.next_if(|(ours, _)| **ours < key) {
+                    out.extend(ours.clone());
+                }
+                match pending.next_if(|(ours, _)| **ours == key) {
+                    Some((_, ours)) => out.extend(ours.clone()),
+                    None => out.push(row),
+                }
+                last = Some(key);
+            }
+            match last {
+                Some(last) if full && last > start => start = last,
+                Some(_) if full => {
+                    return Err(StoreError::Corrupt("a page of space rows did not advance"))
+                }
+                Some(_) | None => {
+                    out.extend(pending.filter_map(|(_, ours)| ours.clone()));
+                    break;
+                }
+            }
+        }
+        out.truncate(limit.get());
+        Ok(out)
+    }
+
+    fn space_owner(&self, space: &SpaceId) -> Result<Option<AccountId>, StoreError> {
+        match self.space_owners.get(space) {
+            Some(account) => Ok(Some(*account)),
+            None => self.base.space_owner(space),
+        }
     }
 
     fn devices_hold_due(

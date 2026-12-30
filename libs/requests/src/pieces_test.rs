@@ -1,7 +1,11 @@
 use super::*;
-use crate::{sealed::SentName, testkit::drop_id};
+use crate::{
+    sealed::SentName,
+    testkit::{drop_id, Counting},
+};
 
-type Pieces<'a, const N: usize> = [(&'a Head, &'a [u8]); N];
+const FULL: &[u8] = &[7; PIECE_MOST];
+const MIB: u64 = 1024 * 1024;
 
 fn film() -> What {
     What::File {
@@ -9,19 +13,19 @@ fn film() -> What {
     }
 }
 
-/// The heads of a file that is sent in these pieces, first piece under the id `first`.
-fn cut(first: u8, pieces: &[&[u8]]) -> Vec<Head> {
-    let mut sending = Some(Sending::new(drop_id(first), film()));
-    let mut heads = Vec::new();
-    for (at, contents) in pieces.iter().enumerate() {
-        let rest = if at + 1 == pieces.len() {
+/// The heads of a film with this many pieces, its first one in the drop `first`.
+fn cut(first: u8, pieces: u32) -> Vec<Head> {
+    let (head, sending) = Sending::begin(drop_id(first), film(), &mut Counting(first)).unwrap();
+    let (mut heads, mut sending) = (vec![head], Some(sending));
+    for number in 2..=pieces {
+        let rest = if number == pieces {
             Rest::Last
         } else {
             Rest::More
         };
-        let (head, next) = sending.take().unwrap().piece(contents, rest);
+        let (head, after) = sending.take().unwrap().piece(rest).unwrap();
         heads.push(head);
-        sending = next;
+        sending = after;
     }
     assert!(
         sending.is_none(),
@@ -30,55 +34,117 @@ fn cut(first: u8, pieces: &[&[u8]]) -> Vec<Head> {
     heads
 }
 
-/// Joins the pieces as a device does: `Ok(true)` when the file is whole.
-fn join(first: u8, pieces: &[(&Head, &[u8])]) -> Result<bool, Broken> {
-    let (head, contents) = pieces[0];
-    let (what, mut joined) = Joining::first(drop_id(first), head.clone(), contents)?;
-    assert_eq!(what, film());
-    for (head, contents) in &pieces[1..] {
-        joined = match joined {
-            Joined::More(joining) => joining.piece(head, contents)?,
-            Joined::Whole => panic!("a piece after the last one"),
+#[test]
+fn a_film_comes_together_in_any_order() {
+    let heads = cut(1, 4);
+    let mut film = Joining::begin(drop_id(1), &heads[0], FULL).unwrap();
+    assert_eq!(film.piece(&heads[2], FULL), Ok(8 * MIB));
+    assert_eq!(film.state(), FileState::NotComplete { there: 2, of: None });
+    assert_eq!(film.piece(&heads[3], b"the end"), Ok(12 * MIB));
+    assert_eq!(
+        film.state(),
+        FileState::NotComplete {
+            there: 3,
+            of: Some(4)
+        }
+    );
+    assert_eq!(film.piece(&heads[1], FULL), Ok(4 * MIB));
+    assert_eq!(film.state(), FileState::Whole);
+
+    let picture = Head::First {
+        what: self::film(),
+        more: None,
+    };
+    let one = Joining::begin(drop_id(1), &picture, b"small").unwrap();
+    assert_eq!(one.state(), FileState::Whole);
+}
+
+/// Somebody has seen the id of the first piece of a film and puts pieces of his own beside it.
+#[test]
+fn a_stranger_breaks_no_file_by_naming_it() {
+    let heads = cut(1, 3);
+    let mut film = Joining::begin(drop_id(1), &heads[0], FULL).unwrap();
+    let his = FileSecret::draw(&mut Counting(99)).unwrap();
+    for (number, rest) in [(2, Rest::Last), (2, Rest::More), (3, Rest::Last)] {
+        let forged = Head::Next {
+            first: drop_id(1),
+            secret: his.clone(),
+            number,
+            rest,
         };
+        assert_eq!(film.piece(&forged, FULL), Err(DoesNotFit::OfAnotherFile));
     }
-    Ok(matches!(joined, Joined::Whole))
+    // a piece of a film of his own, and its beginning
+    let other = cut(9, 3);
+    assert_eq!(film.piece(&other[1], FULL), Err(DoesNotFit::OfAnotherFile));
+    assert_eq!(film.piece(&other[0], FULL), Err(DoesNotFit::OfAnotherFile));
+    film.piece(&heads[1], FULL).unwrap();
+    film.piece(&heads[2], b"the end").unwrap();
+    assert_eq!(film.state(), FileState::Whole);
+
+    // a picture is whole with its one piece, and nobody makes it longer
+    let picture = Head::First {
+        what: self::film(),
+        more: None,
+    };
+    let mut picture = Joining::begin(drop_id(1), &picture, b"small").unwrap();
+    assert_eq!(
+        picture.piece(&heads[1], FULL),
+        Err(DoesNotFit::OfAnotherFile)
+    );
 }
 
 #[test]
-fn a_film_in_three_pieces_is_whole_again() {
-    let parts: [&[u8]; 3] = [b"one", b"two", b"three"];
-    let heads = cut(1, &parts);
-    let all: Vec<_> = heads.iter().zip(parts).collect();
-    assert_eq!(join(1, &all[..1]), Ok(false));
-    assert_eq!(join(1, &all[..2]), Ok(false));
-    assert_eq!(join(1, &all), Ok(true));
-    let small = cut(1, &[b"all of it"]);
-    assert_eq!(join(1, &[(&small[0], b"all of it")]), Ok(true));
+fn a_piece_that_does_not_fit_changes_nothing() {
+    let heads = cut(1, 3);
+    assert_eq!(
+        Joining::begin(drop_id(2), &heads[1], FULL).err(),
+        Some(DoesNotFit::NotTheFirst)
+    );
+    let short = Joining::begin(drop_id(1), &heads[0], b"short");
+    assert_eq!(short.err(), Some(DoesNotFit::Length));
+
+    let mut film = Joining::begin(drop_id(1), &heads[0], FULL).unwrap();
+    assert_eq!(film.piece(&heads[1], b"short"), Err(DoesNotFit::Length));
+    film.piece(&heads[1], FULL).unwrap();
+    assert_eq!(film.piece(&heads[1], FULL), Err(DoesNotFit::Twice));
+    let secret = match &heads[0] {
+        Head::First {
+            more: Some(secret), ..
+        } => secret.clone(),
+        other => panic!("a film of three pieces begins with its secret, not {other:?}"),
+    };
+    let piece = |number, rest| Head::Next {
+        first: drop_id(1),
+        secret: secret.clone(),
+        number,
+        rest,
+    };
+    film.piece(&heads[2], b"the end").unwrap();
+    assert_eq!(
+        film.piece(&piece(4, Rest::More), FULL),
+        Err(DoesNotFit::AfterTheLast)
+    );
+    assert_eq!(film.state(), FileState::Whole);
+
+    let mut film = Joining::begin(drop_id(1), &heads[0], FULL).unwrap();
+    film.piece(&piece(3, Rest::More), FULL).unwrap();
+    assert_eq!(
+        film.piece(&piece(2, Rest::Last), FULL),
+        Err(DoesNotFit::AfterTheLast)
+    );
 }
 
 #[test]
-fn a_piece_that_is_missing_or_comes_twice_is_noticed() {
-    let heads = cut(1, &[b"one", b"two", b"three"]);
-    let (one, two, three) = (&heads[0], &heads[1], &heads[2]);
-    let missing: Pieces<2> = [(one, b"one"), (three, b"three")];
-    assert_eq!(join(1, &missing), Err(Broken::NotTheNext { expected: 2 }));
-    let twice: Pieces<3> = [(one, b"one"), (two, b"two"), (two, b"two")];
-    assert_eq!(join(1, &twice), Err(Broken::NotTheNext { expected: 3 }));
-    assert_eq!(join(2, &[(two, b"two")]), Err(Broken::NotTheFirst));
-}
-
-/// A server puts a piece of another film into this one, or changes what a piece holds.
-#[test]
-fn a_piece_of_another_film_is_noticed() {
-    let film = cut(1, &[b"one", b"two"]);
-    let other = cut(9, &[b"one", b"six"]);
-    let of_another: Pieces<2> = [(&film[0], b"one"), (&other[1], b"six")];
-    assert_eq!(join(1, &of_another), Err(Broken::OfAnotherFile));
-    let two_first: Pieces<2> = [(&film[0], b"one"), (&other[0], b"one")];
-    assert_eq!(join(1, &two_first), Err(Broken::OfAnotherFile));
-    let changed: Pieces<2> = [(&film[0], b"one"), (&film[1], b"tvo")];
-    assert_eq!(join(1, &changed), Err(Broken::OtherContents));
-    // the same bytes, cut in another place
-    let moved: Pieces<2> = [(&film[0], b"onet"), (&film[1], b"wo")];
-    assert_eq!(join(1, &moved), Err(Broken::OtherContents));
+fn a_file_has_no_more_pieces_than_one_order_can_delete() {
+    let heads = cut(1, PIECES_MOST);
+    assert_eq!(heads.len(), 1_000);
+    let (_, mut sending) = Sending::begin(drop_id(1), film(), &mut Counting(1)).unwrap();
+    for _ in 2..=PIECES_MOST {
+        sending = sending.piece(Rest::More).unwrap().1.unwrap();
+    }
+    assert_eq!(
+        sending.piece(Rest::Last).map(|_| ()),
+        Err(SealError::TooLong)
+    );
 }

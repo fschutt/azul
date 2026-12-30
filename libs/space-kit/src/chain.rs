@@ -1207,7 +1207,7 @@ impl Chain {
 
     /// Whether an entry may name these boxes: each has the name of an upload and a hash, and they are not too many.
     fn may_note(&self, key: &str, boxes: &BTreeMap<String, String>) -> bool {
-        boxes.iter().all(|(at, hash)| name_of(BOXES, at).is_some() && unhex::<32>(key, hash).is_ok())
+        boxes.iter().all(|(at, hash)| name_of(BOXES, at).is_some() && unhex::<48>(key, hash).is_ok())
             && boxes.len() <= NOTED_MAX
             && self.notes + boxes.len() <= NOTES_MAX
     }

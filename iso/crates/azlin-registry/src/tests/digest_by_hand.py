@@ -96,7 +96,7 @@ def registry(suite3):
               + u8(0) + u8(2) + u8(1) + u8(0) + blob(b"\xf0\x0d"))
     account = (acct + word("business") + u16(0) + some(u16(2)) + u8(1) + u8(UNPAID) + some(DAY(40)) + u8(1)
                + some(blob(rep(0xA1, 40))) + some(blob(rep(0xE1, 90))) + u64(3) + some(DAY(30)) + u64(100 << 30)
-               + u32(25) + u64(90 * 86400) + many([u16(1), u16(2)])
+               + (some(u64(120 << 30)) if suite3 else b"") + u32(25) + u64(90 * 86400) + many([u16(1), u16(2)])
                + many([word("audit"), word("future_thing"), word("team")]) + u64(9) + some(DAY(12)) + policy + u32(5)
                + some(rep(0x71, 32)) + some(seal(0x72)) + some(seal(0x73)) + some(u16(0) + u16(3) + u16(1)))
     k1 = pair(0x82, 0x83) if suite3 else rep(0x81, 32) + rep(0x82, 32) + some(blob(rep(0x83, 24)))

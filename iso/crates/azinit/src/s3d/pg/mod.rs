@@ -62,6 +62,7 @@ use futures::future::MaybeDone;
 use futures::StreamExt;
 use serde::{Deserialize, Serialize};
 use tokio::sync::Notify;
+use tokio::time::Instant;
 
 use self::budget::{Budgets, LINK_BYTES_PER_SEC};
 use self::heal::{heal_pg, Ctx, Healed};
@@ -354,6 +355,14 @@ struct Counted {
     lost_chunks: Vec<(u32, [u8; 16])>,
 }
 
+/// What the last pass found, and when it began ([`PgEngine::last_look`]).
+#[derive(Debug, Clone)]
+pub struct LastLook {
+    pub health: PgHealth,
+    /// None before the first pass since the start.
+    pub began: Option<Instant>,
+}
+
 pub struct PgEngine {
     /// This server's view of its own disks' liveness and its own maintenance flag; the
     /// compaction and the upgrade gate set maintenance here. Read through [`PgEngine::own_liveness`].
@@ -388,8 +397,9 @@ pub struct PgEngine {
     rate: Volatile<Mutex<(i64, u64, u64)>>,
     /// The disks that came back, and what the passes do about it.
     returns: Volatile<Returns>,
-    /// What was seen before the last pass took its view.
-    looked: Volatile<Mutex<Seen>>,
+    /// What was seen before the last pass took its view, and when it began. Written and read while `health` is held, so
+    /// both are always of the same pass.
+    looked: Volatile<Mutex<(Seen, Option<Instant>)>>,
     /// The groups with a short chunk about which a disk did not answer, and in how many passes in a row.
     unanswered: Volatile<Mutex<BTreeMap<u32, u32>>>,
     /// Set while a pass runs when the view changed under it; the pass stops early.
@@ -469,7 +479,7 @@ impl PgEngine {
             repairing: AtomicBool::new(false),
             rate: Volatile(Mutex::new((0, 0, 0))),
             returns: Volatile(Returns::default()),
-            looked: Volatile(Mutex::new(Seen::default())),
+            looked: Volatile(Mutex::new((Seen::default(), None))),
             unanswered: Volatile(Mutex::new(BTreeMap::new())),
             stop: Volatile(AtomicBool::new(false)),
             maps_file,
@@ -547,6 +557,14 @@ impl PgEngine {
     /// flag, and the upgrade gate proposes one at once.
     pub fn set_server_maintenance(&self, until: i64) {
         self.overlay.set_server_maintenance(until);
+    }
+
+    /// The group's table as last handed in.
+    fn cluster_view(&self) -> ClusterView {
+        self.cluster
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone()
     }
 
     /// The liveness a view is built from: [`ClusterView::with_own`] of the committed table and
@@ -727,18 +745,23 @@ impl PgEngine {
     /// What the last pass found; the settled epoch as kept, also before the first pass after a
     /// restart (K4-4).
     pub fn health(&self) -> PgHealth {
-        let mut h = self
-            .health
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .clone();
-        h.settled_epoch = self.kept.with(|k| k.settled_epoch);
+        self.last_look().health
+    }
+
+    /// [`PgEngine::health`], and when that pass began.
+    pub fn last_look(&self) -> LastLook {
+        let (mut health, (seen, began)) = {
+            let health = self.health.lock().unwrap_or_else(|p| p.into_inner());
+            let looked = self.looked.lock().unwrap_or_else(|p| p.into_inner());
+            (health.clone(), *looked)
+        };
+        health.settled_epoch = self.kept.with(|k| k.settled_epoch);
         // a pass from before the last change of who is away says nothing about now: the chunks written meanwhile may
         // lie on two servers only
-        if *self.looked.lock().unwrap_or_else(|p| p.into_inner()) != self.seen() {
-            h.settled = false;
+        if seen != self.seen() {
+            health.settled = false;
         }
-        h
+        LastLook { health, began }
     }
 
     /// Whether the short chunks of group `pg` still wait for an answer that a disk owes.
@@ -1032,6 +1055,7 @@ impl PgEngine {
         now: i64,
         seen: Seen,
     ) -> PassReport {
+        let began = Instant::now();
         self.returns.begins(seen);
         let stopped = self.stop.swap(false, Ordering::Relaxed);
         if stopped && self.returns.seen() != seen {
@@ -1045,7 +1069,8 @@ impl PgEngine {
             &members.store,
             azlin_proto::units::UnixSecs::new(now),
         );
-        let overlay = self.liveness_with(&entries);
+        let table = self.cluster_view();
+        let overlay = table.with_own(&entries);
         let earlier = self.maps_for(map.clone());
         let view = view_of(map, me, overlay, now, earlier, self.drain_advised()).await;
         // before anything is looked up, so that "no file has it" means every commit from before this pass
@@ -1384,7 +1409,7 @@ impl PgEngine {
         let disks = self.disk_lines(members, &view, &entries, &groups);
         let bytes_left = missing_shards.saturating_mul(SHARD_BYTES);
         let rate = self.rate();
-        *self.health.lock().unwrap_or_else(|p| p.into_inner()) = PgHealth {
+        let found = PgHealth {
             at: now,
             epoch: Some(view.epoch()),
             acting_pgs: u32::try_from(acting.len()).unwrap_or(u32::MAX),
@@ -1405,8 +1430,13 @@ impl PgEngine {
             unsaved: counted.unsaved.max(unsaved_chunks),
             settled_epoch: self.kept.with(|k| k.settled_epoch),
             repair_order,
+            away: table.mark(),
         };
-        *self.looked.lock().unwrap_or_else(|p| p.into_inner()) = seen;
+        {
+            let mut health = self.health.lock().unwrap_or_else(|p| p.into_inner());
+            *health = found;
+            *self.looked.lock().unwrap_or_else(|p| p.into_inner()) = (seen, Some(began));
+        }
         if !self.stop.load(Ordering::Relaxed) {
             self.returns.pass_ended();
         }

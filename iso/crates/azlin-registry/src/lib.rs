@@ -24,6 +24,7 @@
 //! | [`digest`] | `registry_digest` and `account_digest`: the checkpoint's "hash of the registry state" |
 //! | [`dump`] | `dump_account` and `load_dump`: an account moves between groups whole |
 //! | [`entries`] | `EntryRow`: the entries of the team log and of the member lists, as they were signed |
+//! | [`space_rows`] | `SpaceRowOf`: what a space is now, who may do what in it, and its wrapped keys |
 //! | [`groups`] | `GroupWrite` and `group_changes`: the registry's side of the team log's group entries |
 //! | [`error`] | the typed errors |
 //! | `testkit` | the fixtures and wrappers every lane's tests use (feature `testkit`, and `cfg(test)`) |
@@ -65,6 +66,7 @@ pub mod entries;
 pub mod events;
 pub mod family;
 pub mod groups;
+pub mod space_rows;
 
 pub mod account;
 pub mod check;
@@ -99,6 +101,10 @@ pub use rows::{
     AccountRow, AccountState, AppFacts, DeviceRow, DeviceState, EnrolledBy, FamilyRow, GroupKind,
     GroupMemberRow, GroupPolicyRow, GroupRole, GroupRow, GroupState, Holds, KeyEpochRow, LogLine,
     MemberRow, MemberState, RevocationRow, RevocationSubject, RevokeReason, VoterSet,
+};
+pub use space_rows::{
+    each_space_row, space_rows_digest, Droppable, Further, KeyFor, KeyRow, Moved, SpaceFact,
+    SpacePart, SpaceRowKey, SpaceRowOf, Took, SPACE_ROW_COLUMNS,
 };
 pub use store::{
     Change, GroupMemberKey, LogSeq, MemRegistry, Overlay, PageLimit, RegistryRead, RegistryStore,
