@@ -50,6 +50,7 @@ use azlin_regbase::{
     HardwareKey, LeaderTime, MemberId, MemberKind, Place, PolicyEpoch, ProofPurpose, SignerId,
     StrongColumns, TokenHash,
 };
+use azlin_seams::RestoreEpoch;
 
 use crate::apply::{Applied, ApplyCtx};
 use crate::entries::team_place;
