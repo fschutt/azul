@@ -114,10 +114,10 @@ fn a_text_changes_nothing_of_a_site_that_is_here() {
     assert_eq!((load_publisher(&site).unwrap(), Plan::load(&site).unwrap().mode), (Some(keys.owner.publisher()), Mode::Auto));
 }
 
-/// The owner moved the server from one network to another one, and its site was in both. Only the network that it is in can take the site away, and the word of the
-/// one before it still holds.
+/// The owner moved the server from the network `main` to the network `other`, and the site was in both. When `other` takes it away it goes, though the word of `main`
+/// lies here still.
 #[test]
-fn a_site_goes_when_no_network_that_the_server_was_in_has_it_any_more() {
+fn a_site_goes_when_the_network_that_the_server_is_in_takes_it_away() {
     let dir = TempDir::new("azproxy-netsite");
     let (_, owner) = generate_control_key(&mut OsRng).unwrap();
     let store = bench(&owner, &dir);
@@ -125,13 +125,27 @@ fn a_site_goes_when_no_network_that_the_server_was_in_has_it_any_more() {
     let give = |network: &str, issued: u64, gone: bool| apply(&store, &sign(&NetworkSite { network: network.to_string(), gone, ..text(&keys, issued) }, &owner, NOW, &mut OsRng).unwrap(), NOW).unwrap();
     give("main", NOW, false);
     moves_to(&store, "other", 1, &owner);
+    assert!(settle_all(&store, &Limits::default(), NOW).is_empty() && store.site_names() == [HOST], "a move alone takes no site away");
     give("other", NOW + 1, false);
     assert_eq!((list_text(&store, "main"), list_text(&store, "other")), (format!("{HOST} {NOW}\n"), format!("{HOST} {}\n", NOW + 1)));
-    give("other", NOW + 2, true);
-    assert_eq!(store.site_names(), [HOST], "main has it still");
-    moves_to(&store, "main", 3, &owner);
-    let lines = give("main", NOW + 3, true);
+    let lines = give("other", NOW + 2, true);
     assert!(lines.iter().any(|line| line.contains("took it away")) && store.site_names().is_empty(), "{lines:?}");
+    assert!(settle_all(&store, &Limits::default(), NOW).is_empty() && store.site_names().is_empty(), "the word of main does not bring it back");
+}
+
+/// The network `other` had a site of this name long ago, and the owner took it away there. Then he put it on `main`, and now a server of `main` moves to `other`: its new
+/// neighbours tell it the old word, and the site with its files stays, for what he said last is that it is here.
+#[test]
+fn a_word_from_before_takes_no_site_away_that_the_owner_put_here_later() {
+    let dir = TempDir::new("azproxy-netsite");
+    let (_, owner) = generate_control_key(&mut OsRng).unwrap();
+    let store = bench(&owner, &dir);
+    let keys = keyset();
+    let signed = |network: &str, issued: u64, gone: bool| sign(&NetworkSite { network: network.to_string(), gone, ..text(&keys, issued) }, &owner, NOW, &mut OsRng).unwrap();
+    apply(&store, &signed("main", NOW, false), NOW).unwrap();
+    moves_to(&store, "other", 1, &owner);
+    apply(&store, &signed("other", NOW - 500, true), NOW).unwrap();
+    assert_eq!((settle_all(&store, &Limits::default(), NOW), store.site_names()), (Vec::new(), vec![HOST.to_string()]));
 }
 
 /// A server that was moved to another network, which took the site away. The text of the other cannot be read, or its marks cannot: nobody knows then that
