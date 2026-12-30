@@ -209,6 +209,11 @@ pub enum SpaceOp {
         request: RequestId,
     },
     /// Names the end of a log for a key, when the table of that key did not have it.
+    ///
+    /// **The table counts always.** Example: the table of key 7 ends the log of Anna's laptop with record 40, and
+    /// a manager names record 60 later. Record 40 stays the end. The node has the table and refuses such an
+    /// entry. The list knows only the hash of the table, so whoever reads a log looks into the table first, and
+    /// here only when the table does not have the log.
     LogEndAdd {
         /// The key that ended the log.
         epoch: Epoch,
