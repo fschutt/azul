@@ -44,13 +44,13 @@ use azul::{
     str::String as AzString,
     widgets::{ButtonType, OnTextInputReturn, TextInputState, TextInputValid},
 };
-use azul_appkit::l10n::{self, t, t_args, t_text, Arg, Phrase, Text};
+use azul_appkit::l10n::{self, t, t_args, Arg, Phrase, Text};
 use azul_storage::{
     durable::{self, Mode},
     keyring::KeyringStore,
     runtime::block_on,
     scratch::Scratch,
-    Drive, DriveDelegate,
+    Drive,
 };
 use zeroize::Zeroizing;
 
@@ -424,7 +424,7 @@ struct Through {
     _way: Arc<Way>,
 }
 
-impl DriveDelegate for Through {
+impl azul_storage::DriveDelegate for Through {
     fn below(&self) -> &dyn Drive {
         &self.files
     }
