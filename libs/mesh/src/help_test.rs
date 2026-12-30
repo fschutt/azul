@@ -15,11 +15,13 @@ use crate::{
     door::{Begun, Caller, Door, Place},
     kept::Kept,
     list::{List, Server, Signed},
-    Id, Me, Member, Members, SUITE,
+    Id, Me, Member, Members, NetworkKind, SUITE,
 };
 
 /// The time of the tests, in seconds since 1970.
 pub const NOW: u64 = 1_800_000_000;
+/// The kind of the networks of the tests that are about something else.
+pub const KIND: NetworkKind = NetworkKind::Proxy;
 
 pub fn keys() -> (VerifyKeys, SigningKeys) {
     sig_keygen(SUITE, &mut OsRng).unwrap()
@@ -27,11 +29,16 @@ pub fn keys() -> (VerifyKeys, SigningKeys) {
 
 /// A server that knows everybody as a member, or whom `members` names.
 pub fn me() -> Arc<Me> {
-    me_with(Arc::new(|_, _| Member::Yes))
+    me_with(|_, _| Member::Yes)
 }
 
-pub fn me_with(members: Members) -> Arc<Me> {
-    Arc::new(Me::new(keys().1, Arc::new(azlin_tls::strict_provider()), members).unwrap())
+pub fn me_with(members: impl Fn(&str, &Id) -> Member + Send + Sync + 'static) -> Arc<Me> {
+    me_of(KIND, keys().1, members)
+}
+
+/// The server with these keys in networks of this kind.
+pub fn me_of(kind: NetworkKind, keys: SigningKeys, members: impl Fn(&str, &Id) -> Member + Send + Sync + 'static) -> Arc<Me> {
+    Arc::new(Me::new(keys, Arc::new(azlin_tls::strict_provider()), Members::new(kind, members)).unwrap())
 }
 
 pub const fn member_if(is_in: bool) -> Member {
@@ -49,7 +56,7 @@ pub fn server(name: &str, id: Id) -> Server {
 
 /// The list of the network "main" with these servers.
 pub fn list(serial: u64, servers: &[Server]) -> List {
-    let mut list = List { serial, issued: NOW, origin: [7; 16], ..List::new("main") };
+    let mut list = List { serial, issued: NOW, origin: [7; 16], ..List::new(KIND, "main") };
     for server in servers {
         list.put(server.clone());
     }

@@ -8,7 +8,7 @@ use std::{
 use super::*;
 use crate::{
     files::{ask_sheet, sheet_in, Finished, Shelf, MOST_SHEET, PIECE as FILE_PIECE},
-    help::{id, keys, me, me_with, member_if, place, server, Folder, NOW},
+    help::{id, keys, me, me_with, member_if, place, server, Folder, KIND, NOW},
     me::Member,
     proof::NoProof,
 };
@@ -104,7 +104,7 @@ fn a_proof_on_a_stream_holds_for_the_connection_below_it() {
 fn a_stranger_and_one_that_was_taken_out_get_nothing() {
     static IN: AtomicBool = AtomicBool::new(false);
     run(async {
-        let (a, b) = (me(), me_with(Arc::new(|_, _| member_if(IN.load(Ordering::SeqCst)))));
+        let (a, b) = (me(), me_with(|_, _| member_if(IN.load(Ordering::SeqCst))));
         for is_in in [false, true] {
             IN.store(is_in, Ordering::SeqCst);
             let (one, two) = tokio::io::duplex(4096);
@@ -129,7 +129,7 @@ fn a_stranger_and_one_that_was_taken_out_get_nothing() {
 fn a_stream_of_a_server_that_was_taken_out_ends_by_itself() {
     static IN: AtomicBool = AtomicBool::new(true);
     run(async {
-        let (a, b) = (me(), me_with(Arc::new(|_, _| member_if(IN.load(Ordering::SeqCst)))));
+        let (a, b) = (me(), me_with(|_, _| member_if(IN.load(Ordering::SeqCst))));
         let link = async || {
             IN.store(true, Ordering::SeqCst);
             let (one, two) = tokio::io::duplex(4096);
@@ -168,7 +168,7 @@ fn a_stream_of_a_server_that_was_taken_out_ends_by_itself() {
 fn a_program_that_starts_asks_all_others_and_waits_for_none_without_end() {
     let folder = Folder::new("begin");
     let (public, secret) = keys();
-    let [old, new] = ["old", "new"].map(|name| Arc::new(Kept::new(&folder.path().join(name), "main", public.clone())));
+    let [old, new] = ["old", "new"].map(|name| Arc::new(Kept::new(&folder.path().join(name), KIND, "main", public.clone())));
     drop(new.found(&secret, NOW, &mut azul_crypto::rng::OsRng, |_| Ok::<(), std::convert::Infallible>(())).unwrap());
     let change = |change: &dyn Fn(&mut crate::list::List)| {
         let changed = new.change(&secret, NOW, &mut azul_crypto::rng::OsRng, |list| {

@@ -24,7 +24,7 @@ impl There {
     fn new() -> There {
         let member = Arc::new(AtomicBool::new(true));
         let is_in = Arc::clone(&member);
-        let (listener, me) = (TcpListener::bind("127.0.0.1:0").unwrap(), me_with(Arc::new(move |_, _| member_if(is_in.load(Ordering::SeqCst)))));
+        let (listener, me) = (TcpListener::bind("127.0.0.1:0").unwrap(), me_with(move |_, _| member_if(is_in.load(Ordering::SeqCst))));
         let server = Server { name: "there".to_string(), id: *me.id(), addresses: vec![listener.local_addr().unwrap()], note: String::new() };
         let there = There { server, asked: Arc::default(), mood: Arc::default(), member };
         let (asked, mood, member) = (Arc::clone(&there.asked), Arc::clone(&there.mood), Arc::clone(&there.member));

@@ -218,7 +218,7 @@ impl Door {
         };
         let proved = lock(&self.0.proved).get(&address).filter(|(_, _, since)| since.elapsed() < REMEMBERED).cloned();
         let source = match proved {
-            Some((of, id, _)) if networks.iter().any(|network| network.network == of && (network.members)(&of, &id) == Member::Yes) => Source::Server(id),
+            Some((of, id, _)) if networks.iter().any(|network| network.network == of && network.members.member(&of, &id) == Member::Yes) => Source::Server(id),
             Some(_) | None => Source::Stranger(address),
         };
         (source, Some(address))

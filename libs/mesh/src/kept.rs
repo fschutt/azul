@@ -29,7 +29,7 @@ use crate::{
     me::{Member, Members},
     peer::{lock, Failed},
     record::{Reply, MOST_RECORD},
-    Id,
+    Id, NetworkKind,
 };
 
 /// The first word of the question which list another server holds.
@@ -432,6 +432,7 @@ fn text_of(bytes: &[u8]) -> Result<&str, Refused> {
 #[derive(Debug)]
 pub struct Kept {
     path: PathBuf,
+    kind: NetworkKind,
     network: String,
     owner: VerifyKeys,
     last: Mutex<Last>,
@@ -439,11 +440,11 @@ pub struct Kept {
 }
 
 impl Kept {
-    /// The list of `network` in the file `path`, in a folder that is there and that only the user of the service can write to and others cannot open (0700 or 0750).
+    /// The list of `network`, which is of this kind, in the file `path`, in a folder that is there and that only the user of the service can write to and others cannot open (0700 or 0750).
     /// `owner` is whom this machine trusts. Whoever takes the file away takes this server out of the network, also while a program runs.
     #[must_use]
-    pub fn new(path: &Path, network: &str, owner: VerifyKeys) -> Kept {
-        Kept { path: path.to_path_buf(), network: network.to_string(), owner, last: Mutex::default(), others: Mutex::default() }
+    pub fn new(path: &Path, kind: NetworkKind, network: &str, owner: VerifyKeys) -> Kept {
+        Kept { path: path.to_path_buf(), kind, network: network.to_string(), owner, last: Mutex::default(), others: Mutex::default() }
     }
 
     #[must_use]
@@ -456,10 +457,11 @@ impl Kept {
         if network == self.network { self.held().member(id) } else { Member::No }
     }
 
-    /// Whom this server lets in, for [`crate::Me::new`]: the members of the network of this list. [`members`] is for several networks.
+    /// Whom this server lets in, for [`crate::Me::new`]: the members of the network of this list.
     #[must_use]
     pub fn members(self: &Arc<Kept>) -> Members {
-        members(vec![Arc::clone(self)])
+        let kept = Arc::clone(self);
+        Members::new(self.kind, move |network, id| kept.member(network, id))
     }
 
     fn io(&self, error: io::Error) -> Trouble {
@@ -494,7 +496,7 @@ impl Kept {
             return Err(Trouble::Refused(Wrong::TooLong.into()));
         }
         let text = text_of(&bytes).map_err(Trouble::Refused)?;
-        Ok(Some((judge(newest, text, &self.network, &self.owner)?, stamp)))
+        Ok(Some((judge(newest, text, self.kind, &self.network, &self.owner)?, stamp)))
     }
 
     /// The file beside the list that says when a program of this machine left the network. It is written anew each time, and what it holds says nothing.
@@ -748,7 +750,7 @@ impl Kept {
                 return Ok(held.clone());
             }
         };
-        let both = match judge(Some(&file), &held.text(), &self.network, &self.owner) {
+        let both = match judge(Some(&file), &held.text(), self.kind, &self.network, &self.owner) {
             Ok(taken) => taken.held,
             // The file has all of it, and a newer list.
             Err(Refused::Older { .. }) => file.clone(),
@@ -802,7 +804,7 @@ impl Kept {
                 lock(&self.last).left = left;
             }
         }
-        let mut taken = judge(held.as_known(), text, &self.network, &self.owner)?;
+        let mut taken = judge(held.as_known(), text, self.kind, &self.network, &self.owner)?;
         if matches!(taken.news, News::Same | News::Conflict { .. }) && matches!(held, Held::List(_)) {
             return Ok(Offered { taken, stored: Stored::Safe });
         }
@@ -820,7 +822,7 @@ impl Kept {
             Held::NoFile | Held::List(_) | Held::NotStored(..) | Held::Before(..) | Held::NotRead(_) => {}
         }
         // Another thread may have got a newer one meanwhile.
-        let (known, news) = match judge(last.newest.as_deref(), &known.text(), &self.network, &self.owner) {
+        let (known, news) = match judge(last.newest.as_deref(), &known.text(), self.kind, &self.network, &self.owner) {
             Ok(now) => (Arc::new(now.held), now.news),
             // There was no list here any more, and this is one of the network that was founded again.
             Err(Refused::OtherOrigin) if matches!(held, Held::NoFile) => (Arc::new(known), News::Newer),
@@ -1029,11 +1031,11 @@ impl Kept {
             None if !is_first => return Err(NotChanged::NoList),
             None => {
                 rng.fill(&mut origin).map_err(|_| NotChanged::NoRandomness)?;
-                List::new(&self.network)
+                List::new(self.kind, &self.network)
             }
         };
         change(&mut list).map_err(NotChanged::Stopped)?;
-        (list.network, list.origin) = (self.network.clone(), origin);
+        (list.kind, list.network, list.origin) = (self.kind, self.network.clone(), origin);
         let next = List::follow(held.as_ref(), list, now).ok_or(NotChanged::NumbersUsedUp)?;
         let known = Known::alone(Signed::sign(next, keys, rng).map_err(Trouble::Refused)?);
         let stored = match self.write(&known) {
@@ -1052,12 +1054,6 @@ impl Kept {
         }
         Ok(Changed { known, stored })
     }
-}
-
-/// Whom this server lets in, for [`crate::Me::new`], when it is in several networks: the members of each list.
-#[must_use]
-pub fn members(lists: Vec<Arc<Kept>>) -> Members {
-    Arc::new(move |network, id| lists.iter().find(|kept| kept.network == network).map_or(Member::No, |kept| kept.member(network, id)))
 }
 
 #[cfg(test)]

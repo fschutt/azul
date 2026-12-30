@@ -2,7 +2,8 @@
 //! it on among themselves.
 //!
 //! ```text
-//! azlin-servers 1
+//! azlin-servers 2
+//! kind proxy
 //! network main
 //! serial 4
 //! issued 1800000000
@@ -16,6 +17,9 @@
 //!
 //! The signature covers every byte before the line `sig`, and it is checked before anything of the body is believed. There is one way to write
 //! the part that is signed: a text that says the same in another way is refused. What stands after ` | ` belongs to the program.
+//!
+//! **A list is of one kind** ([`NetworkKind`]): a program takes the lists of its own kind only. The owner of a CI network and of a proxy network may be one person
+//! with one key, and still no list of the one says who is in the other.
 //!
 //! **Which list holds** is decided by the serial alone: a server takes a higher one and never goes back. The time in `issued` is for people to read. No clock
 //! decides anything here: a server whose clock is wrong would refuse the list that takes a thief out, or its own.
@@ -44,9 +48,9 @@ use azul_crypto::{
     CryptoError, Rng,
 };
 
-use crate::{digest, hex, unhex, valid_name, Digest, Id, SUITE};
+use crate::{digest, hex, unhex, valid_name, Digest, Id, NetworkKind, SUITE};
 
-static HEADER: &str = "azlin-servers 1";
+static HEADER: &str = "azlin-servers 2";
 /// The domain of the signature: a signature for something else never verifies here.
 pub const DOMAIN: &str = "azlin-servers-1";
 /// The most servers of a list, addresses of a server, bytes of a note, and bytes of a list with its signature.
@@ -82,6 +86,8 @@ pub enum Wrong {
     NoDigest,
     /// A line after the head that is not one of a server.
     NoServerLine,
+    /// The kind of the network is none that this version knows.
+    Kind(String),
     NetworkName(String),
     ServerName(String),
     /// The id of this server is not written as one.
@@ -124,6 +130,7 @@ impl fmt::Display for Wrong {
             Wrong::NoNumber(word) => write!(out, "the {word} is no number"),
             Wrong::NoDigest => out.write_str("a list before it is named by 96 hexadecimal digits"),
             Wrong::NoServerLine => out.write_str("a line after the head starts with \"server\""),
+            Wrong::Kind(word) => write!(out, "{word:?} is no kind of a network"),
             Wrong::NetworkName(name) => write!(out, "{name:?} cannot name a network"),
             Wrong::ServerName(name) => write!(out, "{name:?} cannot name a server"),
             Wrong::ServerId(name) => write!(out, "the id of {name:?} is 96 hexadecimal digits"),
@@ -152,6 +159,8 @@ pub enum Refused {
     NotSigned,
     /// It has the name of this network and is one from before, or one that was founded twice.
     OtherOrigin,
+    /// It is the list of a network of another kind, for example the one of the CI for a proxy.
+    OtherKind(NetworkKind),
     /// It is the list of another network.
     OtherNetwork(String),
     /// The file of the list was taken away here, so this server has left the network. Only the owner brings it back ([`crate::kept::Kept::offer`]).
@@ -170,6 +179,7 @@ impl fmt::Display for Refused {
             Refused::Malformed(why) => write!(out, "the list of servers cannot be read: {why}"),
             Refused::NotSigned => out.write_str("the list of servers is not signed by the owner"),
             Refused::OtherOrigin => out.write_str("this is the list of another network with the same name: one from before, or it was founded twice"),
+            Refused::OtherKind(kind) => write!(out, "this is the list of a network of the kind {kind}"),
             Refused::OtherNetwork(name) => write!(out, "this is the list of the network {name}"),
             Refused::NoNetwork => out.write_str("this server has left the network"),
             Refused::Older { serial, held } => write!(out, "the list of servers has the number {serial}, and number {held} is here already"),
@@ -251,6 +261,7 @@ pub enum TakenOut {
 /// The servers of a network.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct List {
+    pub kind: NetworkKind,
     pub network: String,
     /// Rises with every list that the owner signs.
     pub serial: u64,
@@ -267,10 +278,10 @@ pub struct List {
 }
 
 impl List {
-    /// The list of a network without servers, before the first one is signed.
+    /// The list of a network of this kind without servers, before the first one is signed.
     #[must_use]
-    pub fn new(network: &str) -> List {
-        List { network: network.to_string(), serial: 0, issued: 0, origin: [0; 16], before: Vec::new(), servers: Vec::new(), removed: Vec::new() }
+    pub fn new(kind: NetworkKind, network: &str) -> List {
+        List { kind, network: network.to_string(), serial: 0, issued: 0, origin: [0; 16], before: Vec::new(), servers: Vec::new(), removed: Vec::new() }
     }
 
     #[must_use]
@@ -310,7 +321,7 @@ impl List {
     }
 
     fn body(&self) -> String {
-        let mut text = format!("{HEADER}\nnetwork {}\nserial {}\nissued {}\norigin {}\nbefore", self.network, self.serial, self.issued, hex(&self.origin));
+        let mut text = format!("{HEADER}\nkind {}\nnetwork {}\nserial {}\nissued {}\norigin {}\nbefore", self.kind, self.network, self.serial, self.issued, hex(&self.origin));
         for digest in &self.before {
             text.push(' ');
             text.push_str(&hex(digest));
@@ -342,7 +353,7 @@ impl List {
         let gone = held.list.servers.iter().filter(|server| wanted.server(&server.id).is_none()).map(|server| Removed { id: server.id, serial });
         let mut removed: Vec<Removed> = held.list.removed.iter().copied().chain(gone).collect();
         removed.sort_by_key(|removed| removed.id);
-        Some(List { network: newest.network.clone(), serial, issued: now, origin: newest.origin, before, servers: wanted.servers, removed })
+        Some(List { kind: newest.kind, network: newest.network.clone(), serial, issued: now, origin: newest.origin, before, servers: wanted.servers, removed })
     }
 
     /// Which list this is, by all that it says.
@@ -404,6 +415,8 @@ impl List {
             return Err(Wrong::Header);
         }
         let mut field = |name: &'static str| lines.next().and_then(|line| line.strip_prefix(name)?.strip_prefix(' ')).ok_or(Wrong::NoLine(name));
+        let kind = field("kind")?;
+        let kind = NetworkKind::parse(kind).ok_or_else(|| Wrong::Kind(kind.to_string()))?;
         let network = field("network")?.to_string();
         let mut number = |name: &'static str| field(name)?.parse::<u64>().map_err(|_| Wrong::NoNumber(name));
         let (serial, issued) = (number("serial")?, number("issued")?);
@@ -418,7 +431,7 @@ impl List {
                 servers.push(Server::parse(line)?);
             }
         }
-        let list = List { network, serial, issued, origin, before, servers, removed };
+        let list = List { kind, network, serial, issued, origin, before, servers, removed };
         list.check()?;
         if list.body() != body {
             return Err(Wrong::OtherWriting);
@@ -491,7 +504,7 @@ impl Signed {
 /// The serial that a text says, unchecked: enough to see that it is not worth a check of its signature.
 #[must_use]
 pub fn said_serial(text: &str) -> Option<u64> {
-    text.lines().nth(2)?.strip_prefix("serial ")?.parse().ok()
+    text.lines().nth(3)?.strip_prefix("serial ")?.parse().ok()
 }
 
 /// What a server knows: the newest list, and the older ones that take out a server which the newest does not name as removed.
@@ -696,7 +709,7 @@ fn says_more(text: &str, list: &List) -> bool {
 /// Whether a text says, unchecked, that it is a list of the network with this origin. One of another network is never an older one, whatever its number is: a
 /// network that was founded again begins with number 1.
 fn says_origin(text: &str, origin: &[u8; 16]) -> bool {
-    text.lines().nth(4).and_then(|line| line.strip_prefix("origin ")) == Some(hex(origin).as_str())
+    text.lines().nth(5).and_then(|line| line.strip_prefix("origin ")) == Some(hex(origin).as_str())
 }
 
 /// What `newer` changes for somebody who holds `held`. Of a list that is further back than the ones it names, nobody can say whether it was made from it.
@@ -718,7 +731,7 @@ fn news_of(held: &List, newer: &List) -> News {
 /// # Errors
 ///
 /// Why nothing of it is taken; what is held stays then.
-pub fn judge(held: Option<&Known>, offered: &str, network: &str, owner: &VerifyKeys) -> Result<Taken, Refused> {
+pub fn judge(held: Option<&Known>, offered: &str, kind: NetworkKind, network: &str, owner: &VerifyKeys) -> Result<Taken, Refused> {
     let (mut known, mut news, mut theirs) = (held.cloned(), News::Same, Vec::new());
     let texts = split(offered)?;
     let highest = texts.iter().filter_map(|text| said_serial(text)).max().unwrap_or(0);
@@ -735,6 +748,9 @@ pub fn judge(held: Option<&Known>, offered: &str, network: &str, owner: &VerifyK
             }
         }
         let signed = Signed::open(text, owner)?;
+        if signed.list.kind != kind {
+            return Err(Refused::OtherKind(signed.list.kind));
+        }
         if signed.list.network != network {
             return Err(Refused::OtherNetwork(signed.list.network));
         }

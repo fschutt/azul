@@ -19,7 +19,7 @@ use azlin_mesh::{
     fault::{Fault, Odd},
     peer::Failed,
     standing::{Change, Standing},
-    Me, Members,
+    Me, Members, NetworkKind,
 };
 use azlin_sdt::sitemeta_run::{MountSource, PreviewMode};
 use azrun::{bridge::Link, stands::Stands};
@@ -294,7 +294,7 @@ impl Hub {
         let own = crate::control::proxy_fingerprint(&store)?;
         let roster = Arc::new(RwLock::new(Arc::new(Roster::read(&store, &own, &Roster::default()).0)));
         let looks = Arc::clone(&roster);
-        let members: Members = Arc::new(move |network, link| looks.read().unwrap_or_else(PoisonError::into_inner).member(network, link));
+        let members = Members::new(NetworkKind::Proxy, move |network, link| looks.read().unwrap_or_else(PoisonError::into_inner).member(network, link));
         let me = super::me_of(&store, members)?;
         let mut boot = [0u8; 8];
         if OsRng.fill(&mut boot).is_err() {
@@ -379,7 +379,7 @@ impl Hub {
             let (looks, network) = (Arc::clone(&self.roster), list.network.clone());
             let server_at = move |address: IpAddr| looks.read().unwrap_or_else(PoisonError::into_inner).lists.iter().filter(|list| list.network == network).flat_map(|list| &list.members).find(|member| member.addresses.iter().any(|have| have.to_canonical() == address)).map(|member| member.link);
             let looks = Arc::clone(&self.roster);
-            let members: Members = Arc::new(move |network, link| looks.read().unwrap_or_else(PoisonError::into_inner).member(network, link));
+            let members = Members::new(NetworkKind::Proxy, move |network, link| looks.read().unwrap_or_else(PoisonError::into_inner).member(network, link));
             door.add(Begun::by_itself(&list.network, members, Arc::new(server_at), asked, answered));
         }
     }

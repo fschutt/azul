@@ -162,7 +162,7 @@ mod here {
         time::Duration,
     };
 
-    use azlin_mesh::{Me, Member as Membership, Members};
+    use azlin_mesh::{Me, Member as Membership, Members, NetworkKind};
     use azlin_run_program::{Env, Program, Run, Time, SYSTEM};
     use azlin_watch::{
         alert::Wall,
@@ -417,7 +417,7 @@ mod here {
             None => Arc::new(Alone),
             Some(network) => {
                 let (root, name) = (store.root().to_path_buf(), network.to_string());
-                let members: Members = Arc::new(move |asked, link| match proxylist::held(&root, &name) {
+                let members = Members::new(NetworkKind::Proxy, move |asked, link| match proxylist::held(&root, &name) {
                     Ok(Some(list)) if asked == name && list.members.iter().any(|member| member.link == *link) => Membership::Yes,
                     Ok(_) => Membership::No,
                     Err(_) => Membership::NotKnown,

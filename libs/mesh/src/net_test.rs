@@ -8,7 +8,7 @@ use azul_crypto::{rng::OsRng, sig::SigningKeys};
 
 use super::*;
 use crate::{
-    help::{keys, Folder, NOW},
+    help::{keys, Folder, KIND, NOW},
     door::Door,
     kept::{Agreement, Held, Made, Stored},
     link::answer,
@@ -28,7 +28,7 @@ struct Machine {
 
 impl Machine {
     fn new(folder: &Folder, name: &str, owner: &azul_crypto::sig::VerifyKeys) -> Machine {
-        let kept = Arc::new(Kept::new(&folder.path().join(name), "main", owner.clone()));
+        let kept = Arc::new(Kept::new(&folder.path().join(name), KIND, "main", owner.clone()));
         Machine::start(keys().1.to_bytes().to_vec(), kept)
     }
 
@@ -161,7 +161,7 @@ fn a_server_that_starts_asks_the_others_before_it_answers() {
     a.change(&secret, &|list| assert!(matches!(list.take_out("c"), TakenOut::Server(_))));
     assert_eq!(b.compare(&a).unwrap(), News::Newer);
     // The machine b comes back with a backup of its disk.
-    let kept = Arc::new(Kept::new(&folder.path().join("back"), "main", secret.verify_keys()));
+    let kept = Arc::new(Kept::new(&folder.path().join("back"), KIND, "main", secret.verify_keys()));
     assert_eq!(kept.offer(&old).unwrap().taken.news, News::Newer);
     assert_eq!(kept.held().member(c.net.me().id()), Member::Yes);
     let back = Machine::start(b.keys.clone(), kept);

@@ -25,7 +25,7 @@ use std::{collections::BTreeMap, fmt, sync::Arc};
 use azlin_mesh::{
     kept::{Held, Kept, Left, NotChanged, Offered, Stored, Trouble},
     list::{judge, Known, List, News, Refused, Server, TakenOut, MOST_BYTES},
-    Id, Member as Membership,
+    Id, Member as Membership, NetworkKind,
 };
 use azlin_mesh_requests::MACHINE_NAME_MAX;
 use azul_crypto::{
@@ -339,7 +339,7 @@ impl Network {
     }
 
     fn at(home: &Home, name: &str, owner: VerifyKeys) -> Network {
-        Network { name: name.to_string(), kept: Arc::new(Kept::new(&home.members_file(), name, owner.clone())), home: home.clone(), owner }
+        Network { name: name.to_string(), kept: Arc::new(Kept::new(&home.members_file(), NetworkKind::Ci, name, owner.clone())), home: home.clone(), owner }
     }
 
     /// Writes down whose signature counts from now on.
@@ -547,7 +547,7 @@ pub fn found(home: &Home, owner: &Owner, founder: &Identity, machine: &str, netw
 /// A list that a machine got when it joined, read against the owner that it came with. Nothing is kept: the caller compares the network with the one
 /// that the person confirmed first.
 pub fn read_first(network: &str, owner: &VerifyKeys, text: &str) -> Result<View, String> {
-    let known = match judge(None, text, network, owner) {
+    let known = match judge(None, text, NetworkKind::Ci, network, owner) {
         Ok(taken) => taken.held,
         Err(Refused::OtherNetwork(other)) => return Err(format!("the list that came back is of {other}, not of {network}")),
         Err(refused) => return Err(refused.to_string()),

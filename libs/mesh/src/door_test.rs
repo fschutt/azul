@@ -3,13 +3,13 @@ use std::{fs, net::Ipv6Addr};
 use azul_crypto::rng::OsRng;
 
 use super::*;
-use crate::help::{door, door as help_door, id, keys, server, Folder, NOW};
+use crate::help::{door, door as help_door, id, keys, server, Folder, KIND, NOW};
 
 #[test]
 fn strangers_find_a_limit_for_each_address_and_in_all_and_servers_still_get_in() {
     let folder = Folder::new("door");
     let (public, secret) = keys();
-    let kept = Arc::new(Kept::new(&folder.path().join("servers"), "main", public));
+    let kept = Arc::new(Kept::new(&folder.path().join("servers"), KIND, "main", public));
     let change = kept.found(&secret, NOW, &mut OsRng, |list| {
         for (name, number, last) in [("a", 1, [10, 11]), ("b", 2, [12, 12]), ("c", 3, [13, 13]), ("d", 4, [14, 14])] {
             let addresses = last.map(|last| SocketAddr::from(([203, 0, 113, last], 443))).to_vec();
@@ -57,7 +57,7 @@ fn strangers_find_a_limit_for_each_address_and_in_all_and_servers_still_get_in()
 fn a_server_that_proved_itself_once_is_no_stranger_there() {
     let folder = Folder::new("proved");
     let (public, secret) = keys();
-    let kept = Arc::new(Kept::new(&folder.path().join("servers"), "main", public));
+    let kept = Arc::new(Kept::new(&folder.path().join("servers"), KIND, "main", public));
     let put = kept.found(&secret, NOW, &mut OsRng, |list| {
         list.put(server("a", id(1)));
         Ok::<(), std::convert::Infallible>(())
