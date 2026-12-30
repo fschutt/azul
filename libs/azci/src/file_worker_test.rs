@@ -211,7 +211,7 @@ fn a_hundred_notes_are_told_and_the_others_counted() {
     for number in 0..MOST_NOTES + 7 {
         teller.hear(Tell::Note(format!("note {number}")));
     }
-    teller.end(Ok(Unpacked::default())).unwrap();
+    teller.end(Ok(Made::Files(Unpacked::default()))).unwrap();
     let lines: Vec<&str> = std::str::from_utf8(&said).unwrap().lines().collect();
     assert_eq!(lines.len(), MOST_NOTES + 2);
     assert!(lines[MOST_NOTES].contains("and 7 more lines"), "{}", lines[MOST_NOTES]);

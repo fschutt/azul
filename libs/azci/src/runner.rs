@@ -21,7 +21,7 @@ use crate::{
     cgroup, compiled,
     disk_names::Fill,
     end::Full,
-    file_worker::{self, Tell, Worker},
+    file_worker::{self, AtFault, Lay, Tell, Worker},
     known_files::Known,
     engine::Runtime,
     engine_cache::{self, Prepared},
@@ -557,16 +557,20 @@ pub fn copy_outputs(worker: Worker, job: &Job, to: &Path, back: &Back) -> Result
     worker.copy_back(&work, to, &names)
 }
 
-/// Copies what a job made at `names` below its folder `work` into the folder `to` of the person. [`Worker::copy_back`] runs this in a process of its own.
-pub(crate) fn copy_made(work: &Path, to: &Path, names: &[String], tell: &mut dyn FnMut(Tell)) -> Result<(), String> {
+/// Copies what a job made at `names` below its folder `work` into the folder `to`. [`Worker::copy_results`] runs this in a process of its own.
+pub(crate) fn copy_made(work: &Path, to: &Path, names: &[String], lay: Lay, tell: &mut dyn FnMut(Tell)) -> Result<(), String> {
     for name in names {
         tell(Tell::Entry);
-        let failed = |why: String| format!("copying {name}: {why}");
         // a program of the job can still run: what is looked at here is held open, and that is what is copied
-        match step_read::below(work, name).map_err(failed)? {
-            Stands::Link(_) | Stands::Other(_) => {}
-            Stands::Nothing => return Err(failed("it is not there".to_string())),
-            made @ (Stands::Folder(_) | Stands::File(_)) => crate::step_place::put_open(to, name, made, Whose::Person, Time::Now).map_err(failed)?,
+        let one = step_read::below(work, name).and_then(|made| match made {
+            Stands::Link(_) | Stands::Other(_) => Ok(()),
+            Stands::Nothing => Err("it is not there".to_string()),
+            made @ (Stands::Folder(_) | Stands::File(_)) => crate::step_place::put_held(to, name, made, lay.whose, lay.other, Time::Now),
+        });
+        match (one, lay.at_fault) {
+            (Ok(()), _) => {}
+            (Err(why), AtFault::Ends) => return Err(format!("copying {name}: {why}")),
+            (Err(why), AtFault::GoesOn) => tell(Tell::Missing(format!("{name}: {why}"))),
         }
     }
     Ok(())

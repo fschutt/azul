@@ -198,6 +198,7 @@ pub mod environment;
 mod args;
 mod fsio;
 pub mod file_worker;
+mod artifact_files;
 mod known_files;
 mod textfmt;
 #[cfg(test)]

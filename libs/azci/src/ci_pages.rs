@@ -26,6 +26,7 @@ use crate::{
     ci_run::{art_of, Done, Entry, Final},
     end::{Cause, Left},
     expr::Tri,
+    file_worker::Worker,
     workflow::{Job, What, Workflow},
 };
 
@@ -213,7 +214,7 @@ pub fn azproxy(arguments: &[String]) -> Result<String, String> {
 
 /// Deploys the pages of every job of the run whose deploy step was left out for it, and judges the job again without that step. `files`: the
 /// `azproxy.json` of the pages; `put` brings a folder to the servers.
-pub fn publish(dir: &Path, entries: &[Entry], files: &Files, done: &mut [Done], put: &dyn Fn(&Path) -> Result<String, String>) {
+pub fn publish(worker: &Result<Worker, String>, dir: &Path, entries: &[Entry], files: &Files, done: &mut [Done], put: &dyn Fn(&Path) -> Result<String, String>) {
     let deploys = |left: &Left| left.cause == Cause::DeploysPages;
     for at in 0..entries.len() {
         let Some(deploy) = &entries[at].pages else { continue };
@@ -234,7 +235,7 @@ pub fn publish(dir: &Path, entries: &[Entry], files: &Files, done: &mut [Done], 
             match folders.as_slice() {
                 [folder] => {
                     let went = match files.get(&entries[at].id) {
-                        Some(Ok(file)) => ci_handover::lay(dir, &entries[at].id, folder, file).and_then(|laid| put(laid.folder())).map(|said| match file.note() {
+                        Some(Ok(file)) => worker.clone().and_then(|worker| ci_handover::lay(worker, dir, &entries[at].id, folder, file)).and_then(|laid| put(laid.folder())).map(|said| match file.note() {
                             Some(note) => format!("{said}; {note}"),
                             None => said,
                         }),

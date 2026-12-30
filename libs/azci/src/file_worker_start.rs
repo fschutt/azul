@@ -38,7 +38,8 @@ pub(super) enum Said {
     /// So many entries were begun.
     Entries(u64),
     Note(String),
-    Done(Unpacked),
+    Missing(String),
+    Done(Made),
     /// One of the files cannot go along.
     File(String),
     /// Nobody takes the stream any more.
@@ -56,7 +57,8 @@ struct Begin {
 }
 
 /// Starts the process, gives it the names or the stream, and waits for its end.
-pub fn run(lock: Lock, order: Order, places: &[Place<'_>], names: &[String], stream: Option<File>, out: Option<File>, patience: Patience) -> Result<Unpacked, NotPacked> {
+#[allow(clippy::too_many_arguments, reason = "the two streams, the folders and the names are what a task is made of")]
+pub fn run(lock: Lock, order: Order, places: &[Place<'_>], names: &[String], stream: Option<File>, out: Option<File>, patience: Patience, tell: &mut dyn FnMut(Tell)) -> Result<Made, NotPacked> {
     let wrong = |why: String| NotPacked::File(why);
     let (ours, theirs) = UnixStream::pair().map_err(|e| wrong(format!("the process for the files: {e}")))?;
     let ready = system::ready(lock, places).map_err(wrong)?;
@@ -86,9 +88,9 @@ pub fn run(lock: Lock, order: Order, places: &[Place<'_>], names: &[String], str
     let mut child = command.spawn().map_err(|e| wrong(format!("the process for the files does not start: {e}")))?;
     drop((theirs, out, ready, command));
     let done = thread::scope(|scope| {
-        let (tell, heard) = channel();
-        scope.spawn(move || hear(ours, &tell));
-        let mut talk = || -> Result<Unpacked, NotPacked> {
+        let (said, heard) = channel();
+        scope.spawn(move || hear(ours, &said));
+        let mut talk = || -> Result<Made, NotPacked> {
             match heard.recv_timeout(LOCKED_WITHIN) {
                 Ok(Said::Locked) => {}
                 Ok(Said::NoLock(why)) => return Err(wrong(format!("the process for the files has no lock, so no file was copied: {why}"))),
@@ -110,9 +112,10 @@ pub fn run(lock: Lock, order: Order, places: &[Place<'_>], names: &[String], str
                         notes += 1;
                         // one more than the process itself allows: the line with the number of the others
                         if notes <= MOST_NOTES + 1 {
-                            crate::say(&line);
+                            tell(Tell::Note(line));
                         }
                     }
+                    Ok(Said::Missing(line)) => tell(Tell::Missing(line)),
                     Ok(Said::Done(done)) => return Ok(done),
                     Ok(Said::File(why)) => return Err(NotPacked::File(why)),
                     Ok(Said::Stream(why)) => return Err(NotPacked::Stream(why)),
@@ -191,10 +194,11 @@ pub fn inside(words: &[OsString]) -> ExitCode {
     crate::private::close_umask();
     let folders: Vec<PathBuf> = folders.iter().map(PathBuf::from).collect();
     let input = io::stdin();
-    let done = match begin.order {
-        Order::Unpack { .. } => handle(&input).map_err(NotPacked::File).and_then(|stream| act(begin.order, &folders, &[], Some(stream), None, &mut |tell| teller.hear(tell))),
-        Order::CopyIn | Order::CopyBack | Order::Pack { .. } => {
-            read_names(input.lock()).map_err(NotPacked::File).and_then(|names| act(begin.order, &folders, &names, None, out, &mut |tell| teller.hear(tell)))
+    let order = begin.order;
+    let done = match order {
+        Order::Unpack { .. } => handle(&input).map_err(NotPacked::File).and_then(|stream| act(order, &folders, &[], Some(stream), None, &mut |tell| teller.hear(tell))),
+        Order::CopyIn | Order::CopyBack(_) | Order::Pack { .. } | Order::Take { .. } | Order::MoveInto { .. } | Order::Give => {
+            read_names(input.lock()).map_err(NotPacked::File).and_then(|names| act(order, &folders, &names, None, out, &mut |tell| teller.hear(tell)))
         }
     };
     if teller.end(done).is_ok() { ExitCode::SUCCESS } else { ExitCode::FAILURE }
@@ -272,12 +276,14 @@ impl<W: Write> Teller<W> {
                 }
                 Said::Note(line)
             }
+            // each one counts: azci keeps the list
+            Tell::Missing(line) => Said::Missing(line),
         };
         // drop: azci has ended, and the end of this process follows
         let _ = self.say(&said);
     }
 
-    pub(super) fn end(&mut self, done: Result<Unpacked, NotPacked>) -> io::Result<()> {
+    pub(super) fn end(&mut self, done: Result<Made, NotPacked>) -> io::Result<()> {
         if self.notes > MOST_NOTES {
             self.say(&Said::Note(format!("and {} more lines like these", self.notes - MOST_NOTES)))?;
         }
@@ -301,6 +307,6 @@ pub(super) mod tests {
         system::shut(begin.rules).unwrap();
         teller.say(&Said::Locked).unwrap();
         act();
-        teller.end(Ok(Unpacked::default())).unwrap();
+        teller.end(Ok(Made::Files(Unpacked::default()))).unwrap();
     }
 }

@@ -18,8 +18,11 @@
 //! |---|---|---|
 //! | [`Worker::copy_in`] | the entries of the checkout that git knows, never `.git` | the folder of the job |
 //! | [`Worker::unpack`] | the archive, which azci opens | one folder |
-//! | [`Worker::copy_back`] | the folder of the job | the folders of the person that the results name |
+//! | [`Worker::copy_back`], [`Worker::copy_results`] | the folder of the job | the folders of the person that the results name |
 //! | [`Worker::pack`], [`Worker::pack_known`] | the folder of the job, or the checkout as above | the stream, which azci opens |
+//! | [`Worker::take`] | the folder of the job | the folder of one artifact |
+//! | [`Worker::move_into`] | the folder of one artifact | its folder among the artifacts that are kept |
+//! | [`Worker::give`] | the folder of one artifact | the folder of the job |
 //!
 //! In that process there is no network, no key, no other program and no signal to another process. What it says is read as the word of a stranger: each line
 //! and all lines together have a limit, and the texts are cleaned when they are printed.
@@ -44,12 +47,15 @@ use std::{
 use serde::{Deserialize, Serialize};
 
 use crate::{
+    artifact_files::{self, Taken},
     engine_lock::{Lock, Setting},
     job::Store,
     known_files::{Known, Opens},
     mesh::settings,
     safe_tar::{self, Limits, NotPacked, Odd, Rule, Unpacked},
+    step_place::{self, Other, Whose},
     step_read::{self, Stands},
+    upload_paths::{Hidden, Seen},
 };
 
 #[cfg(target_os = "linux")]
@@ -71,13 +77,15 @@ pub(crate) enum Tell {
     Entry,
     /// A line for the person, for example that a link was left out.
     Note(String),
+    /// A file that could not be copied, and why ([`AtFault::GoesOn`]).
+    Missing(String),
 }
 
 /// Prints the notes, for code that runs in azci itself.
 pub(crate) fn aloud(tell: Tell) {
     match tell {
         Tell::Entry => {}
-        Tell::Note(line) => crate::say(&line),
+        Tell::Note(line) | Tell::Missing(line) => crate::say(&line),
     }
 }
 
@@ -92,27 +100,73 @@ pub(crate) fn handle(of: &impl std::os::windows::io::AsHandle) -> Result<File, S
     of.as_handle().try_clone_to_owned().map(File::from).map_err(|e| format!("the stream of the files: {e}"))
 }
 
+/// How the files of a job are laid into a folder that was there before.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct Lay {
+    pub whose: Whose,
+    /// What becomes of a link where the job made a folder, for example.
+    pub other: Other,
+    pub at_fault: AtFault,
+}
+
+/// What a file does that cannot be copied.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) enum AtFault {
+    /// The copy ends with the reason.
+    Ends,
+    /// The others are copied, and [`Tell::Missing`] names this one.
+    GoesOn,
+}
+
 /// What is to be done. The folders stand beside it, because a path can be no text.
-#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 enum Order {
     CopyIn,
     Unpack { mask: u32, limits: Limits, rule: Rule },
-    CopyBack,
+    CopyBack(Lay),
     Pack { odd: Odd },
+    Take { hidden: Hidden, seen: Seen },
+    MoveInto { whose: Whose },
+    Give,
 }
 
-/// Does the order. `names` are the ones to copy or to pack, `stream` is the archive, `out` takes the archive that is made.
-fn act(order: Order, folders: &[PathBuf], names: &[String], stream: Option<File>, out: Option<File>, tell: &mut dyn FnMut(Tell)) -> Result<Unpacked, NotPacked> {
-    let nothing = Unpacked::default();
-    let missing = || NotPacked::File("the order for the files is not whole".to_string());
-    match (order, folders, stream, out) {
-        (Order::CopyIn, [from, to], _, _) => crate::runner::copy_files(from, to, names, tell).map(|()| nothing).map_err(NotPacked::File),
-        (Order::CopyBack, [from, to], _, _) => crate::runner::copy_made(from, to, names, tell).map(|()| nothing).map_err(NotPacked::File),
-        (Order::Unpack { mask, limits, rule }, [to], Some(stream), _) => {
-            safe_tar::unpack_told(BufReader::with_capacity(1 << 16, stream), to, mask, limits, rule, tell).map_err(NotPacked::File)
+/// What came of an order.
+#[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
+enum Made {
+    Files(Unpacked),
+    Artifact(Taken),
+}
+
+impl Made {
+    fn files(self) -> Result<Unpacked, NotPacked> {
+        match self {
+            Made::Files(files) => Ok(files),
+            Made::Artifact(_) => Err(not_whole()),
         }
-        (Order::Pack { odd }, [from], _, Some(out)) => safe_tar::pack_told(from, names, odd, out, tell).map(|()| nothing),
-        (Order::CopyIn | Order::CopyBack | Order::Unpack { .. } | Order::Pack { .. }, _, _, _) => Err(missing()),
+    }
+}
+
+fn not_whole() -> NotPacked {
+    NotPacked::File("the order for the files, or the answer to it, is not whole".to_string())
+}
+
+/// Does the order. `names` are the ones to copy or to pack, and for an artifact its lines or its place; `stream` is the archive, `out` takes the archive
+/// that is made.
+fn act(order: Order, folders: &[PathBuf], names: &[String], stream: Option<File>, out: Option<File>, tell: &mut dyn FnMut(Tell)) -> Result<Made, NotPacked> {
+    let copied = |done: Result<(), String>| done.map(|()| Made::Files(Unpacked::default())).map_err(NotPacked::File);
+    match (order, folders, names, stream, out) {
+        (Order::CopyIn, [from, to], _, _, _) => copied(crate::runner::copy_files(from, to, names, tell)),
+        (Order::CopyBack(lay), [from, to], _, _, _) => copied(crate::runner::copy_made(from, to, names, lay, tell)),
+        (Order::Unpack { mask, limits, rule }, [to], _, Some(stream), _) => {
+            safe_tar::unpack_told(BufReader::with_capacity(1 << 16, stream), to, mask, limits, rule, tell).map(Made::Files).map_err(NotPacked::File)
+        }
+        (Order::Pack { odd }, [from], _, _, Some(out)) => safe_tar::pack_told(from, names, odd, out, tell).map(|()| Made::Files(Unpacked::default())),
+        (Order::Take { hidden, seen }, [work, into], _, _, _) => artifact_files::take(work, into, names, hidden, seen, tell).map(Made::Artifact).map_err(NotPacked::File),
+        (Order::MoveInto { whose }, [from, into], [name], _, _) => {
+            artifact_files::move_into(from, into, name, whose, tell).map(|of_git| Made::Files(Unpacked { of_git, ..Unpacked::default() })).map_err(NotPacked::File)
+        }
+        (Order::Give, [from, work], [to], _, _) => copied(artifact_files::give(from, work, to, tell)),
+        (Order::CopyIn | Order::CopyBack(_) | Order::Unpack { .. } | Order::Pack { .. } | Order::Take { .. } | Order::MoveInto { .. } | Order::Give, _, _, _, _) => Err(not_whole()),
     }
 }
 
@@ -137,6 +191,11 @@ struct Place<'a> {
 impl<'a> Place<'a> {
     fn whole(folder: &'a Path, may: May) -> Place<'a> {
         Place { folder, may, only: None }
+    }
+
+    /// These entries of it, and the names in it.
+    fn entries(folder: &'a Path, may: May, open: Vec<String>) -> Place<'a> {
+        Place { folder, may, only: Some(Opens { open, listed: vec![String::new()], too_many: Vec::new() }) }
     }
 }
 
@@ -180,21 +239,30 @@ impl Worker {
         let only = known.opens();
         told_open(known.top(), &only);
         let places = [Place { folder: known.top(), may: May::Read, only: Some(only) }, Place::whole(to, May::Write)];
-        self.run(Order::CopyIn, &places, known.files(), None, None, ON_A_DISK).map(drop).map_err(file)
+        self.run(Order::CopyIn, &places, known.files(), None, None, ON_A_DISK, &mut aloud).map(drop).map_err(file)
     }
 
     /// Unpacks the tar stream `stream` into the folder `to`.
     pub(crate) fn unpack(self, stream: File, to: &Path, mask: u32, limits: Limits, rule: Rule) -> Result<Unpacked, String> {
-        self.run(Order::Unpack { mask, limits, rule }, &[Place::whole(to, May::Write)], &[], Some(stream), None, Patience::AsLongAsTheStream).map_err(file)
+        let order = Order::Unpack { mask, limits, rule };
+        self.run(order, &[Place::whole(to, May::Write)], &[], Some(stream), None, Patience::AsLongAsTheStream, &mut aloud).and_then(Made::files).map_err(file)
     }
 
-    /// Copies what a job made at `names` below `work` into the folder `to` of the person.
-    ///
-    /// The lock opens folders, so a file at the top of `to` would need all of it, `.git` too. azci copies such a file itself: its name has one part, and
-    /// what is read is the open file.
+    /// Copies what a job made at `names` below `work` into the folder `to` of the person. A folder of the job takes the place of a link.
     pub fn copy_back(self, work: &Path, to: &Path, names: &[String]) -> Result<(), String> {
+        self.copy_results(work, to, names, Lay { whose: Whose::Person, other: Other::Goes, at_fault: AtFault::Ends }, &mut aloud)
+    }
+
+    /// The same with the rules of `lay`.
+    ///
+    /// The lock opens folders, so a file at the top of a folder of the person would need all of it, `.git` too. azci copies such a file itself: its name has
+    /// one part, and what is read is the open file.
+    pub(crate) fn copy_results(self, work: &Path, to: &Path, names: &[String], lay: Lay, tell: &mut dyn FnMut(Tell)) -> Result<(), String> {
+        if lay.whose == Whose::Azci {
+            return self.run(Order::CopyBack(lay), &[Place::whole(work, May::Read), Place::whole(to, May::Write)], names, None, None, ON_A_DISK, tell).map(drop).map_err(file);
+        }
         let (deep, at_the_top): (Vec<String>, Vec<String>) = names.iter().cloned().partition(|name| name.contains('/'));
-        crate::runner::copy_made(work, to, &at_the_top, &mut aloud)?;
+        crate::runner::copy_made(work, to, &at_the_top, lay, tell)?;
         if deep.is_empty() {
             return Ok(());
         }
@@ -204,12 +272,41 @@ impl Worker {
         for folder in &open {
             // where the job has no folder of that name, the copy ends with the reason
             if matches!(step_read::below(work, folder)?, Stands::Folder(_)) && std::fs::symlink_metadata(to.join(folder)).is_err() {
-                crate::step_place::make_below(to, folder, crate::step_place::Whose::Person)?;
+                step_place::make_below(to, folder, Whose::Person)?;
             }
         }
-        let only = Opens { open, listed: vec![String::new()], too_many: Vec::new() };
-        let places = [Place::whole(work, May::Read), Place { folder: to, may: May::Write, only: Some(only) }];
-        self.run(Order::CopyBack, &places, &deep, None, None, ON_A_DISK).map(drop).map_err(file)
+        let places = [Place::whole(work, May::Read), Place::entries(to, May::Write, open)];
+        self.run(Order::CopyBack(lay), &places, &deep, None, None, ON_A_DISK, tell).map(drop).map_err(file)
+    }
+
+    /// Copies the files that the lines of an `upload-artifact` take into the new folder `into`.
+    pub(crate) fn take(self, work: &Path, into: &Path, lines: &[String], hidden: Hidden, seen: Seen) -> Result<Taken, String> {
+        let places = [Place::whole(work, May::Read), Place::whole(into, May::Write)];
+        match self.run(Order::Take { hidden, seen }, &places, lines, None, None, ON_A_DISK, &mut aloud).map_err(file)? {
+            Made::Artifact(taken) => Ok(taken),
+            Made::Files(_) => Err(file(not_whole())),
+        }
+    }
+
+    /// Moves the files of the artifact `from` to `name` in the folder `into`. The answer is how many files of a `.git` stayed out of a folder of the person.
+    pub(crate) fn move_into(self, from: &Path, into: &Path, name: &str, whose: Whose) -> Result<usize, String> {
+        std::fs::create_dir_all(into).map_err(|e| crate::fsio::io_error(into, &e))?;
+        // refuses a link of that name
+        step_place::make_below(into, name, whose)?;
+        let to = match whose {
+            Whose::Azci => Place::whole(into, May::Write),
+            Whose::Person => Place::entries(into, May::Write, vec![name.to_string()]),
+        };
+        let done = self.run(Order::MoveInto { whose }, &[Place::whole(from, May::Write), to], &[name.to_string()], None, None, ON_A_DISK, &mut aloud);
+        done.and_then(Made::files).map(|files| files.of_git).map_err(file)
+    }
+
+    /// Copies the files of an artifact into the folder `to` below the folder `work` of a job. An empty `to` is that folder itself.
+    pub(crate) fn give(self, from: &Path, work: &Path, to: &str) -> Result<(), String> {
+        // `--assume` can name a link to the folder
+        let from = from.canonicalize().map_err(|e| crate::fsio::io_error(from, &e))?;
+        let places = [Place::whole(&from, May::Read), Place::whole(work, May::Write)];
+        self.run(Order::Give, &places, &[to.to_string()], None, None, ON_A_DISK, &mut aloud).map(drop).map_err(file)
     }
 
     /// Packs `names` of the folder `from` as a tar stream into `out`.
@@ -226,21 +323,22 @@ impl Worker {
 
     fn pack_in(self, from: Place<'_>, names: &[String], odd: Odd, out: &File) -> Result<(), NotPacked> {
         let out = out.try_clone().map_err(|e| NotPacked::Stream(e.to_string()))?;
-        self.run(Order::Pack { odd }, &[from], names, None, Some(out), Patience::AsLongAsTheStream).map(drop)
+        self.run(Order::Pack { odd }, &[from], names, None, Some(out), Patience::AsLongAsTheStream, &mut aloud).map(drop)
     }
 
     /// The folders of `places` are those of the order, in its sequence.
-    fn run(self, order: Order, places: &[Place<'_>], names: &[String], stream: Option<File>, out: Option<File>, patience: Patience) -> Result<Unpacked, NotPacked> {
+    #[allow(clippy::too_many_arguments, reason = "the two streams, the folders and the names are what a task is made of")]
+    fn run(self, order: Order, places: &[Place<'_>], names: &[String], stream: Option<File>, out: Option<File>, patience: Patience, tell: &mut dyn FnMut(Tell)) -> Result<Made, NotPacked> {
         match self.lock {
             #[cfg(any(target_os = "linux", target_os = "macos"))]
-            Lock::Linux { .. } | Lock::Mac => start::run(self.lock, order, places, names, stream, out, patience),
+            Lock::Linux { .. } | Lock::Mac => start::run(self.lock, order, places, names, stream, out, patience, tell),
             // no such lock is made there
             #[cfg(not(any(target_os = "linux", target_os = "macos")))]
             Lock::Linux { .. } | Lock::Mac => Err(NotPacked::File("this system has no lock for the files".to_string())),
             Lock::Off | Lock::NotBuilt => {
                 let _ = patience;
                 let folders: Vec<PathBuf> = places.iter().map(|place| place.folder.to_path_buf()).collect();
-                act(order, &folders, names, stream, out, &mut aloud)
+                act(order, &folders, names, stream, out, tell)
             }
         }
     }

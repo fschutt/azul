@@ -19,10 +19,11 @@ use crate::{
     ci_run::Fault,
     clock::{now_ms, now_s},
     end::{self, Agreed, Cause, HadBegun, Left, Silent},
+    file_worker::{AtFault, Lay, Tell, Worker},
     job::{Job, Printed, State, Status, Store},
     refusal::{self, Refusal},
     remote::{self, Late, Record},
-    step_place::{self, Whose},
+    step_place::{self, Other, Whose},
 };
 
 use azlin_mesh::Member as Membership;
@@ -233,7 +234,7 @@ async fn run_on(setup: &Setup, store: &Store, job: &Job, record: &mut Record) ->
     let sent = if record.job.is_none() { send(setup, store, job, record, &caller, &target, &blob_store).await } else { Start::Runs };
     let mut turned_away = None;
     match sent {
-        Start::Runs => attach_until_ended(setup, job, record, &caller, &target, &blob_store).await,
+        Start::Runs => attach_until_ended(setup, &Worker::of(store), job, record, &caller, &target, &blob_store).await,
         Start::Ended => {}
         Start::TurnedAway(why) => turned_away = Some(why),
     }
@@ -379,7 +380,7 @@ async fn may_have(setup: &Setup, caller: &Caller, link: &Link, target: &Target) 
 
 /// Asks the box for the log of the job, and for its end, until it has them, or until the box has not answered for
 /// `give_up` (then the follower ends with no answer).
-async fn attach_until_ended(setup: &Setup, job: &Job, record: &mut Record, caller: &Caller, target: &Target, blob_store: &BlobStore) {
+async fn attach_until_ended(setup: &Setup, worker: &Result<Worker, String>, job: &Job, record: &mut Record, caller: &Caller, target: &Target, blob_store: &BlobStore) {
     let Some(code) = record.job.clone() else { return };
     let (mut wait, mut last_answer) = (FOLLOW_RETRY[0], Instant::now());
     loop {
@@ -391,7 +392,7 @@ async fn attach_until_ended(setup: &Setup, job: &Job, record: &mut Record, calle
                 match caller.member(target) {
                     Membership::Yes => {
                         note(job, record, &keeper.note(&target.name));
-                        finish(job, record, &outcome);
+                        finish(worker, job, record, &outcome);
                     }
                     Membership::No => end_fault(job, &Fault::Lost(format!("{} was taken out of the network while it ran the job, so its result does not count", target.name)), Status::Lost, None),
                     Membership::NotKnown => end_fault(job, &Fault::Lost(format!("this machine cannot say whether {} is still in the network, so its result does not count", target.name)), Status::Lost, None),
@@ -545,11 +546,11 @@ fn end_of(status: JobStatus, exit: Option<i32>, missing: &[String]) -> (Status, 
 }
 
 /// The job has ended on the box: the state says how, after the files it wrote are here.
-fn finish(job: &Job, record: &Record, outcome: &Outcome) {
+fn finish(worker: &Result<Worker, String>, job: &Job, record: &Record, outcome: &Outcome) {
     let mut missing = outcome.missing.clone();
     let mut left = Vec::new();
     if let Some(dir) = &record.out {
-        missing.extend(copy_out(job, Path::new(dir), &outcome.written));
+        missing.extend(copy_out(worker, job, Path::new(dir), &outcome.written));
     }
     for line in &missing {
         end_note(job, line);
@@ -603,33 +604,37 @@ fn files_left(what: String) -> Left {
 /// The files the job wrote, copied to the folder `--out` named; a line for each file that could not be, for example because a link stands on its way in that
 /// folder. A link of the job is left in the work folder and named in the log: the file it points at is a file of this machine, and the copy would carry its
 /// bytes into the folder. The `.git` of the job is left there as well, with one line for all of its files.
-fn copy_out(job: &Job, dir: &Path, written: &[String]) -> Vec<String> {
+fn copy_out(worker: &Result<Worker, String>, job: &Job, dir: &Path, written: &[String]) -> Vec<String> {
     let work = job.work();
     let mut missing = Vec::new();
-    if let Err(why) = step_place::results_folder(dir, Whose::Person) {
-        return vec![why];
-    }
+    let worker = match step_place::results_folder(dir, Whose::Person).and_then(|()| worker.clone()) {
+        Ok(worker) => worker,
+        Err(why) => return vec![why],
+    };
     let (of_git, written): (Vec<&String>, Vec<&String>) = written.iter().partition(|name| step_place::names_git(name));
     if !of_git.is_empty() {
         end_note(job, &step_place::git_left_out(of_git.len()));
     }
+    let mut names = Vec::new();
     for name in written {
-        let from = work.join(name);
         if step_place::link_on_the_way(&work, name).is_some() {
             end_note(job, &format!("{name}: a link stays in the work folder, its target is a file of this machine"));
             continue;
         }
-        match fs::symlink_metadata(&from) {
-            Ok(found) if !found.is_file() => continue,
-            Err(e) => {
-                missing.push(format!("{name}: {e}"));
-                continue;
-            }
+        match fs::symlink_metadata(work.join(name)) {
+            Ok(found) if found.is_file() => names.push(name.clone()),
             Ok(_) => {}
+            Err(e) => missing.push(format!("{name}: {e}")),
         }
-        if let Err(why) = step_place::copy_below(dir, name, &from, Whose::Person) {
-            missing.push(format!("{name}: {why}"));
-        }
+    }
+    let lay = Lay { whose: Whose::Person, other: Other::Stays, at_fault: AtFault::GoesOn };
+    let mut told = |tell: Tell| match tell {
+        Tell::Entry => {}
+        Tell::Note(line) => end_note(job, &line),
+        Tell::Missing(line) => missing.push(line),
+    };
+    if let Err(why) = worker.copy_results(&work, dir, &names, lay, &mut told) {
+        missing.push(why);
     }
     missing
 }

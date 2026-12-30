@@ -2397,7 +2397,7 @@ fn run_in(store: &Store, options: &Arguments, word: Option<&str>, root: &Path, a
     }
     if not_cancelled(dir).is_ok() {
         if let Some(target) = pages {
-            ci_pages::publish(dir, &entries, &site_files, &mut done, &|folder| ci_pages::azproxy(&target.arguments(folder)));
+            ci_pages::publish(&crate::file_worker::Worker::of(store), dir, &entries, &site_files, &mut done, &|folder| ci_pages::azproxy(&target.arguments(folder)));
         }
         if let Some(site) = site {
             let to = ci_pages::Site { host: site.site.clone(), how: site.how, commit: started_at };
@@ -2415,7 +2415,7 @@ fn run_in(store: &Store, options: &Arguments, word: Option<&str>, root: &Path, a
                     Err(why) => Some(format!("{} is for a commit, and azci cannot say whether the files are those of one: {why}", site.how.word())),
                 }
             };
-            ci_pages::publish(dir, &entries, &site_files, &mut done, &|folder| match (&shut, &key) {
+            ci_pages::publish(&crate::file_worker::Worker::of(store), dir, &entries, &site_files, &mut done, &|folder| match (&shut, &key) {
                 (Some(why), _) => Err(why.clone()),
                 (None, Some(Ok(key))) => to.deploy(folder, key, &dir.join("azproxy")),
                 (None, Some(Err(why))) => Err(why.clone()),

@@ -25,9 +25,8 @@ use serde_json::{json, Value};
 
 use crate::{
     action_context::Places,
-    disk_names::{self, DiskNames},
     docker_run,
-    action_fetch, action_js, action_live, check, dircache,
+    action_fetch, action_js, action_live, artifact_files::MOST_BYTES, check, dircache,
     end::{self, Agreed, Basis, Cause, Full, Left, StepEnd, Verdict},
     export::{self, Unknown},
     metrics_cmd, metrics_flow,
@@ -56,15 +55,13 @@ use crate::{
     swallow,
     system::{signal_text, Ended, LIMIT_EXIT},
     tool_use,
-    upload_paths::{self, Hidden, Seen},
+    upload_paths::{Hidden, Seen},
     workaround,
     workflow::{self, Arch, Job, Step, What, Workflow},
 };
 
 /// The folder of the files this command writes in the folder the steps run in.
 const WORK: &str = ".azci-job";
-/// An artifact larger than this is not copied.
-const MOST_ARTIFACT_BYTES: u64 = 4 << 30;
 /// A longer list of the programs that a step did not find is not read.
 const MOST_MISSING_BYTES: u64 = 1 << 20;
 /// The limit of a step when the job names none: what GitHub gives a job.
@@ -653,10 +650,8 @@ impl Ran {
 /// Where the steps run.
 pub trait Exec {
     fn place(&self) -> Place;
-    /// Who unpacks the files of an action for the steps. A native job gets none.
-    fn worker(&self) -> Result<Worker, String> {
-        Err("this place gets no files of an action".to_string())
-    }
+    /// Who copies the files of an action and of an artifact for the steps, or why nobody does here.
+    fn worker(&self) -> Result<Worker, String>;
     /// Whether the steps had what the line in azci.json asks for.
     fn size(&self) -> Size {
         Size::AsAsked
@@ -949,6 +944,8 @@ impl GuestExec<'_> {
 /// On this machine, in the folder it is in. Only for a CI runner.
 pub struct NativeExec {
     pub work: PathBuf,
+    /// Who copies the files of an artifact.
+    worker: Result<Worker, String>,
     count: usize,
     /// The first step has said which variables were left out.
     told: bool,
@@ -973,13 +970,13 @@ pub struct NativeExec {
 }
 
 impl NativeExec {
-    pub fn new(work: PathBuf) -> NativeExec {
-        NativeExec { work, count: 0, told: false, jobserver: None, owner: crate::landlock::JobOwner::Own, logs: None, own: None, last_exit: None, keeper: None, step: None, said: crate::door::Said::default(), emulation: Emulation::default(), machine: Machine::here() }
+    pub fn new(work: PathBuf, worker: Result<Worker, String>) -> NativeExec {
+        NativeExec { work, worker, count: 0, told: false, jobserver: None, owner: crate::landlock::JobOwner::Own, logs: None, own: None, last_exit: None, keeper: None, step: None, said: crate::door::Said::default(), emulation: Emulation::default(), machine: Machine::here() }
     }
 
     /// In the place of the own lane, with a job of the store that shows the log while the steps run.
-    pub fn in_own_place(own: own_lane::Own) -> NativeExec {
-        NativeExec { own: Some(own), ..NativeExec::new(PathBuf::new()) }.at_its_place()
+    pub fn in_own_place(own: own_lane::Own, worker: Result<Worker, String>) -> NativeExec {
+        NativeExec { own: Some(own), ..NativeExec::new(PathBuf::new(), worker) }.at_its_place()
     }
 
     fn at_its_place(mut self) -> NativeExec {
@@ -1113,6 +1110,10 @@ pub(crate) fn left_out_text(left: &[String]) -> String {
 impl Exec for NativeExec {
     fn place(&self) -> Place {
         Place::Native
+    }
+
+    fn worker(&self) -> Result<Worker, String> {
+        self.worker.clone()
     }
 
     fn size(&self) -> Size {
@@ -1360,7 +1361,7 @@ fn bytes_of(path: &Path) -> u64 {
 }
 
 /// What `download-artifact` does: the folders of the artifacts that match, from the folders given with `--assume`.
-fn download(options: &Options, uploads: &[(String, String)], work: &Path, name: &Option<String>, pattern: &Option<String>, path: &str, merge: bool) -> (StepEnd, String) {
+fn download(worker: &Result<Worker, String>, options: &Options, uploads: &[(String, String)], work: &Path, name: &Option<String>, pattern: &Option<String>, path: &str, merge: bool) -> (StepEnd, String) {
     let want = name.as_deref().or(pattern.as_deref()).unwrap_or("*");
     let mut found: Vec<(String, PathBuf, String)> = Vec::new();
     for (job, root) in &options.assume {
@@ -1385,8 +1386,8 @@ fn download(options: &Options, uploads: &[(String, String)], work: &Path, name: 
         return (StepEnd::CouldNotRun, why);
     }
     let total: u64 = found.iter().map(|(_, p, _)| bytes_of(p)).sum();
-    if total > MOST_ARTIFACT_BYTES {
-        return (StepEnd::CouldNotRun, format!("artifact {want} is {total} bytes, more than {MOST_ARTIFACT_BYTES}"));
+    if total > MOST_BYTES {
+        return (StepEnd::CouldNotRun, format!("artifact {want} is {total} bytes, more than {MOST_BYTES}"));
     }
     for (artifact, from, _) in &found {
         let below = if name.is_some() || merge { path.to_string() } else { format!("{path}/{artifact}") };
@@ -1396,7 +1397,7 @@ fn download(options: &Options, uploads: &[(String, String)], work: &Path, name: 
             return (StepEnd::CouldNotRun, format!("artifact {artifact} cannot be put there: {} is a link", link.display()));
         }
         let to = if name.is_some() || merge { step_place::joined("", path) } else { step_place::joined(path, artifact) };
-        if let Err(why) = give_artifact(from, work, &to) {
+        if let Err(why) = worker.clone().and_then(|worker| worker.give(from, work, &to)) {
             return (StepEnd::CouldNotRun, format!("copying artifact {artifact}: {why}"));
         }
     }
@@ -1409,60 +1410,14 @@ fn download(options: &Options, uploads: &[(String, String)], work: &Path, name: 
 
 pub(crate) use step_place::link_on_the_way;
 
-/// Copies the files of an artifact to the folder `to` of the work folder. A step before this one can have left a link in the work folder that
-/// names any place of this machine, so every file goes through open folders; an artifact holds no link.
-fn give_artifact(from: &Path, work: &Path, to: &str) -> Result<(), String> {
-    if !to.is_empty() {
-        // an artifact without a file still makes its folder
-        step_place::copy_below(work, to, from, Whose::Azci)?;
-    }
-    for path in crate::speculate::scan(from).keys() {
-        let source = from.join(path);
-        if fs::symlink_metadata(&source).map_err(|e| crate::fsio::io_error(&source, &e))?.file_type().is_symlink() {
-            return Err(format!("{path} is a link: an artifact holds files and folders only"));
-        }
-        step_place::copy_below(work, &step_place::joined(to, &path.replace('\\', "/")), &source, Whose::Azci)?;
-    }
-    Ok(())
-}
-
-/// Copies a file of the work folder into an artifact. `from` is its real place ([`upload_paths::Chosen`]), so a link on the way there is one that
-/// came since, and it is refused.
-fn take_artifact(work: &Path, from: &Path, to: &Path, room: &mut u64) -> Result<(), String> {
-    let out = || format!("{} leads out of the job's folder", from.display());
-    let place = from.strip_prefix(work).map_err(|_| out())?.to_str().ok_or_else(out)?;
-    crate::step_read::file(work, &place.replace('\\', "/"))?.copy_to(to, room)
-}
-
-/// Moves the files of an artifact to `name` in the folder of `--collect`, into the one that is there when a step before made an artifact of this name. The
-/// folder can lie in the checkout, and a link there is refused: `site` can lead to a folder of the person. The answer is how many files of a `.git` stayed
-/// out of a checkout.
-fn move_into(from: &Path, into: &Path, name: &str) -> Result<usize, String> {
-    let whose = whose(into);
-    let mut of_git = 0;
-    fs::create_dir_all(into).map_err(|e| crate::fsio::io_error(into, &e))?;
-    step_place::copy_below(into, name, from, whose)?;
-    for path in crate::speculate::scan(from).keys() {
-        let (source, place) = (from.join(path), step_place::joined(name, &path.replace('\\', "/")));
-        if whose == Whose::Person && step_place::names_git(path) {
-            of_git += usize::from(!source.is_dir());
-        } else if source.is_dir() {
-            step_place::copy_below(into, &place, &source, whose)?;
-        } else {
-            step_place::place_below(into, &place, &source, whose)?;
-        }
-    }
-    Ok(of_git)
-}
-
 /// Whose folder `--collect` names. The option takes a folder below the current one, or one of the job store by its absolute path: there `azci run` keeps the
 /// artifacts for the next job, which gets them as they are.
 pub(crate) fn whose(collect: &Path) -> Whose {
     if collect.is_absolute() { Whose::Azci } else { Whose::Person }
 }
 
-/// What `upload-artifact` does with `--collect`: the files that the lines of `path` take ([`upload_paths`]) go into a folder of the artifact's name.
-fn collect(into: &Path, work: &Path, name: &str, paths: &[String], hidden: Hidden, seen: Seen) -> (StepEnd, String) {
+/// What `upload-artifact` does with `--collect`: the files that the lines of `path` take ([`crate::upload_paths`]) go into a folder of the artifact's name.
+fn collect(worker: &Result<Worker, String>, into: &Path, work: &Path, name: &str, paths: &[String], hidden: Hidden, seen: Seen) -> (StepEnd, String) {
     if !plain_relative(name) || name.contains('/') {
         return (StepEnd::CouldNotRun, format!("the artifact name {name:?} is not a folder name"));
     }
@@ -1470,44 +1425,24 @@ fn collect(into: &Path, work: &Path, name: &str, paths: &[String], hidden: Hidde
     if let Err(why) = fs::create_dir_all(&target) {
         return (StepEnd::CouldNotRun, format!("{}: {why}", target.display()));
     }
-    let chosen = match upload_paths::choose(work, paths, hidden, seen) {
-        Ok(chosen) => chosen,
-        Err(why) => return (StepEnd::CouldNotRun, why.text()),
+    let taken = match worker.clone().and_then(|worker| worker.take(work, &target, paths, hidden, seen)) {
+        Ok(taken) => taken,
+        Err(why) => return (StepEnd::CouldNotRun, why),
     };
-    if chosen.files.iter().map(|(file, _)| fs::metadata(file).map_or(0, |meta| meta.len())).sum::<u64>() > MOST_ARTIFACT_BYTES {
-        return (StepEnd::CouldNotRun, format!("artifact {name} is larger than {MOST_ARTIFACT_BYTES} bytes"));
-    }
-    let mut room = MOST_ARTIFACT_BYTES;
-    // only files come here, so there is no link to write through
-    let mut names = DiskNames::of(&target);
-    let mut take = |file: &Path, place: &str| -> Result<(), String> {
-        names.check(place, disk_names::Kind::Single)?;
-        let to = target.join(place);
-        if let Some(folder) = to.parent() {
-            fs::create_dir_all(folder).map_err(|e| crate::fsio::io_error(folder, &e))?;
-        }
-        take_artifact(work, file, &to, &mut room)?;
-        names.placed(place)
-    };
-    for (file, place) in &chosen.files {
-        if let Err(why) = take(file, place) {
-            return (StepEnd::CouldNotRun, format!("copying {}: {why}", file.display()));
-        }
-    }
     let count = |number: usize, one: &str, many: &str| if number == 1 { format!("1 {one}") } else { format!("{number} {many}") };
-    let mut said = format!("{} copied to {}", count(chosen.files.len(), "file", "files"), target.display());
-    if chosen.hidden > 0 {
-        said.push_str(&format!("; {} stayed out, as on GitHub without include-hidden-files", count(chosen.hidden, "hidden name", "hidden names")));
+    let mut said = format!("{} copied to {}", count(taken.files, "file", "files"), target.display());
+    if taken.hidden > 0 {
+        said.push_str(&format!("; {} stayed out, as on GitHub without include-hidden-files", count(taken.hidden, "hidden name", "hidden names")));
     }
-    if chosen.broken > 0 {
-        said.push_str(&format!("; {} stayed out, as on GitHub", count(chosen.broken, "link to nothing", "links to nothing")));
+    if taken.broken > 0 {
+        said.push_str(&format!("; {} stayed out, as on GitHub", count(taken.broken, "link to nothing", "links to nothing")));
     }
-    if chosen.system > 0 {
-        said.push_str(&format!("; nobody looked behind {} into the system", count(chosen.system, "link", "links")));
+    if taken.system > 0 {
+        said.push_str(&format!("; nobody looked behind {} into the system", count(taken.system, "link", "links")));
     }
-    if let Some(link) = chosen.outside.first() {
-        let more = if chosen.outside.len() > 1 { format!(" and {} more", chosen.outside.len() - 1) } else { String::new() };
-        said.push_str(&format!("; the link {}{more} leads to a folder out of the job's folder: what a line takes there is missing", link.display()));
+    if let Some((link, links)) = &taken.outside {
+        let more = if *links > 1 { format!(" and {} more", links - 1) } else { String::new() };
+        said.push_str(&format!("; the link {}{more} leads to a folder out of the job's folder: what a line takes there is missing"));
         return (StepEnd::LeftOut(Cause::FilesNotHere), said);
     }
     (StepEnd::Collected, said)
@@ -1998,7 +1933,7 @@ pub fn run_with(plan: &Plan, job: &Job, uploads: &[(String, String)], exec: &mut
                 report.outputs = Some(outputs);
             }
             (Act::Download { name, pattern, path, merge }, _) => {
-                let (end, reason) = download(options, uploads, &work, name, pattern, path, *merge);
+                let (end, reason) = download(&exec.worker(), options, uploads, &work, name, pattern, path, *merge);
                 report.set(end, reason);
             }
             (Act::Upload { name, paths, must, hidden }, _) => match &options.collect {
@@ -2006,7 +1941,7 @@ pub fn run_with(plan: &Plan, job: &Job, uploads: &[(String, String)], exec: &mut
                     // beside the artifacts of the job until it is whole and was searched: nobody finds it there
                     let part = into.parent().unwrap_or(Path::new("")).join(format!(".part-{}-{}-{}", into.file_name().unwrap_or_default().to_string_lossy(), std::process::id(), planned.number));
                     let _ = fs::remove_dir_all(&part);
-                    let (mut end, mut reason) = collect(&part, &work, name, paths, *hidden, exec.seen());
+                    let (mut end, mut reason) = collect(&exec.worker(), &part, &work, name, paths, *hidden, exec.seen());
                     // with a link that nobody followed the files that were found are kept all the same
                     let looked = matches!(end, StepEnd::Collected | StepEnd::LeftOut(Cause::FilesNotHere));
                     let empty = looked && fs::read_dir(part.join(name)).map_or(true, |mut files| files.next().is_none());
@@ -2035,7 +1970,7 @@ pub fn run_with(plan: &Plan, job: &Job, uploads: &[(String, String)], exec: &mut
                         notes.push(format!("{} of it has a stand-in where GitHub has the value of the secret {secret}", place(&file)));
                     }
                     if found.is_none() && looked && !empty {
-                        match move_into(&part.join(name), into, name) {
+                        match exec.worker().and_then(|worker| worker.move_into(&part.join(name), into, name, whose(into))) {
                             Ok(of_git) => {
                                 if of_git > 0 {
                                     notes.push(step_place::git_left_out(of_git));
@@ -2984,9 +2919,10 @@ pub fn command(store: &Store, args: &[String]) -> Result<u8, String> {
         let checkout = std::env::current_dir().map_err(|e| e.to_string())?;
         // the command line of the user of this node started it here, in a git folder or not: the job is the owner's
         let owner = crate::landlock::owner_of_job(crate::landlock::Arrival::Local, None, &[]);
+        let worker = Worker::of(store);
         let exec = match &own_at {
-            Some(sha) => NativeExec::in_own_place(own_lane::Own::enter(store, &root, sha, options.facts.field("ref").and_then(|full| full.strip_prefix("refs/heads/")), job, &plan, keeper.as_ref().and_then(crate::door_guest::Keeper::address).as_deref(), &loaded.rules, &kept_for)?),
-            None => NativeExec::new(checkout).with_emulation(own_lane::emulation_of(&plan, &root)?),
+            Some(sha) => NativeExec::in_own_place(own_lane::Own::enter(store, &root, sha, options.facts.field("ref").and_then(|full| full.strip_prefix("refs/heads/")), job, &plan, keeper.as_ref().and_then(crate::door_guest::Keeper::address).as_deref(), &loaded.rules, &kept_for)?, worker),
+            None => NativeExec::new(checkout, worker).with_emulation(own_lane::emulation_of(&plan, &root)?),
         };
         let mut exec = exec.with_owner(owner).with_jobserver(jobserver).with_logs(store.clone());
         // the door is the only way out of the box
