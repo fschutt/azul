@@ -1514,12 +1514,12 @@ fn member_suspend(c: &Ctx<'_>, member: &MemberId) -> Result<Vec<MemberId>, Refus
     if !reach_member(c, &g, member) {
         return Err(c.out_of_scope());
     }
-    not_too_new(c, subject)?;
     let own_owner = subject.role == Role::Owner
         && c.signer_member().map(|signer| signer.id) == Some(subject.id);
     if !may_touch(c, subject.role) || own_owner {
         return Err(c.no_role());
     }
+    not_too_new(c, subject)?;
     if is_last_owner(c, subject) {
         return Err(Refusal::LastOwner);
     }

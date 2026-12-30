@@ -58,7 +58,9 @@
 use std::marker::PhantomData;
 use std::sync::Arc;
 
-use azlin_chain::{Signed as SignedPaper, SpaceHead, TeamHead, TimeAnswer, TimeQuestion};
+use azlin_chain::{
+    Signed as SignedPaper, SignedEnds, SpaceHead, TeamHead, TimeAnswer, TimeQuestion,
+};
 use azlin_known::{Read, Why};
 use azlin_proto::contract4::native::Verb;
 use azlin_proto::raft::{RaftRequest, RaftResponse};
@@ -339,6 +341,11 @@ impl<S: Store> Free<S> {
     /// The same for the team log of an account.
     pub async fn team_head(&self, head: TeamHead) -> Read<SignedPaper<TeamHead>> {
         self.store.team_head(head).await
+    }
+
+    /// The same for the ends of the logs of a space.
+    pub async fn sign_ends(&self, table: SignedEnds) -> Read<SignedPaper<SignedEnds>> {
+        self.store.sign_ends(table).await
     }
 
     /// What an account costs here.
