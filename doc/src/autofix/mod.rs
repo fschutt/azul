@@ -29,43 +29,6 @@ pub mod output;
 pub mod patches;
 pub mod types;
 
-/// Check if a type should be ignored in "Could not find type" warnings
-pub fn should_suppress_type_not_found(type_name: &str) -> bool {
-    const PRIMITIVES: &[&str] = &[
-        "i8", "i16", "i32", "i64", "i128", "isize", "u8", "u16", "u32", "u64", "u128", "usize",
-        "f32", "f64", "bool", "char",
-    ];
-    const STD_TYPES: &[&str] = &[
-        "String", "str", "Vec", "Option", "Result", "Box", "Rc", "Arc", "RefCell", "Cell",
-    ];
-    const INTERNAL_ALIASES: &[&str] = &[
-        "BoxCssPropertyCache",
-        "Widows",
-        "Orphans",
-        "OptionStyledDom",
-        "OptionCoreMenuCallback",
-        "OptionLinuxDecorationsState",
-        "OptionComputedScrollbarStyle",
-        "OptionPixelValue",
-        "SystemClipboard",
-        "AzDuration",
-    ];
-
-    let trimmed = type_name.trim();
-    PRIMITIVES.contains(&trimmed)
-        || STD_TYPES.contains(&trimmed)
-        || INTERNAL_ALIASES.contains(&trimmed)
-        || (trimmed.starts_with('[') && trimmed.ends_with(']'))
-        || (trimmed.contains("extern") && trimmed.contains("fn"))
-        || (trimmed.contains("fn") && (trimmed.contains("->") || trimmed.contains("c_void")))
-        || (trimmed.contains(' ') && (trimmed.contains('.') || trimmed.len() > 50))
-        || trimmed.contains("::")
-        || trimmed.contains(',')
-        || trimmed.contains('<')
-        || trimmed.contains('>')
-        || (trimmed.len() < 10 && trimmed.chars().all(|c| c.is_lowercase() || c == '_'))
-}
-
 /// Preflight check: verify all workspace .rs files can be tokenized by syn.
 /// Catches syntax errors (e.g., stray braces) that would cause silent parse
 /// failures in the type index, leading to missing types.

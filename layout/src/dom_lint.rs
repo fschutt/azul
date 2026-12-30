@@ -40,8 +40,7 @@ use azul_css::props::{layout::LayoutDisplay, style::StyleWhiteSpace};
 use crate::solver3::getters::{get_display_property, get_white_space_property, MultiValue};
 
 /// The suppression tag for this lint, honored from the `AZ_SUPPRESS`
-/// environment variable (comma-separated list; the common misspelling
-/// `AZ_SUPRESS` is accepted too). Every emitted warning names it.
+/// environment variable (comma-separated list). Every emitted warning names it.
 pub const SUPPRESS_TAG: &str = "bare_text";
 
 /// `AZ_SUPPRESS=bare_text` (as the app's environment asked at its start): the developer has read
@@ -967,7 +966,7 @@ mod autotest_generated {
 
 /// Is `tag` suppressed via `AZ_SUPPRESS`?
 ///
-/// Comma-separated; the common misspelling `AZ_SUPRESS` is accepted too.
+/// Comma-separated.
 /// `AZ_SUPPRESS=all` turns every engine lint off in one move — a shipped app
 /// that has read its warnings and does not want them in a customer's console
 /// should not have to enumerate them, and a new lint must not suddenly start

@@ -46,3 +46,52 @@ fn a_domain_is_removed_only_after_a_question() {
         }
     }
 }
+
+#[test]
+fn a_domain_with_mail_and_websites_says_what_each_record_is_for() {
+    let _words = crate::l10n::in_english();
+    let m = manager_in("names-websites");
+    let ws = &m.ws.workspace;
+    let page = page(&m, &RefAny::new(0u8), &[]);
+    assert!(has_id(&page, "workspace-names-mail") && !has_id(&page, "workspace-names-use-for-mail"));
+    for index in 0..ws.websites_at("example.org").len() {
+        assert!(has_id(&page, &format!("workspace-names-website-{index}")), "website {index} has its way");
+    }
+    let lines = shown(&m.ws, "example.org");
+    let mail = ws.lines_to_have("example.org").len();
+    assert!(mail > 0 && lines.len() > mail, "{mail} of {}", lines.len());
+    assert!(lines[..mail].iter().all(|line| line.used_for == "Mail"));
+    assert_eq!((lines[mail].used_for.as_str(), lines[mail].record.fqdn.as_str()), ("www.example.org", "www.example.org"));
+    assert!(lines.iter().enumerate().all(|(at, line)| line.index == at), "a line is copied by its number");
+}
+
+/// A shop needs a website and no mail: its domain is complete without a mail server.
+#[test]
+fn a_domain_that_is_only_for_a_website_lacks_nothing() {
+    let _words = crate::l10n::in_english();
+    let m = manager_in("names-website-only");
+    assert_eq!(m.ws.workspace.stand(&Thing::Domain("shop.example".to_string())), Some(Stand::Ready));
+    let page = page(&m, &RefAny::new(0u8), &[]);
+    assert!(has_id(&page, "workspace-names-website-0") && has_id(&page, "workspace-names-table"));
+    assert!(has_id(&page, "workspace-names-use-for-mail"), "mail is offered");
+    assert!(!has_id(&page, "workspace-names-empty") && !has_id(&page, "workspace-names-mail"));
+    assert_eq!(uses(&m.ws, "shop.example").map(|words| words.replace(['\u{2068}', '\u{2069}'], "")), Some("Used for: www.shop.example".to_string()));
+}
+
+#[test]
+fn a_domain_that_nothing_uses_offers_the_mail_once() {
+    let mut m = manager_in("names-website-only");
+    m.ws.workspace.pages.list.clear();
+    let page = page(&m, &RefAny::new(0u8), &[]);
+    assert!(has_id(&page, "workspace-names-empty") && has_id(&page, "workspace-names-use-for-mail"));
+    assert!(!has_id(&page, "workspace-names-used-for"));
+    assert_eq!(uses(&m.ws, "shop.example"), None);
+}
+
+#[test]
+fn back_on_a_phone_leads_from_a_domain_to_the_list() {
+    let mut m = manager_in("names-website-only");
+    assert!(m.ws.step_back());
+    assert_eq!((m.ws.section, m.ws.view()), (Section::Domains, View::Domains));
+    assert_eq!(m.ws.domain_open, None);
+}

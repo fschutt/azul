@@ -326,7 +326,7 @@ impl World {
             return Err(Words::new("azworkspace-requests-err-off"));
         }
         if !Path::new(&ledger.folder).is_dir() {
-            return Err(Words::new("azworkspace-requests-err-folder").arg("folder", &ledger.folder));
+            return Err(Words::new("azworkspace-folder-missing").arg("folder", &ledger.folder));
         }
         Ok(LocalDrive::without_manifest(&ledger.folder).contained())
     }
@@ -730,7 +730,7 @@ impl World {
     fn take(&self, folder: &str, name: &str) -> Result<Seen, Words> {
         let folder = folder.trim();
         if !Path::new(folder).is_absolute() || !Path::new(folder).is_dir() {
-            return Err(Words::new("azworkspace-requests-err-folder").arg("folder", folder));
+            return Err(Words::new("azworkspace-folder-missing").arg("folder", folder));
         }
         if azlin_page_approval::plain(name, azlin_page_approval::request::MAX_NAME).is_empty() {
             return Err(Words::new("azworkspace-requests-err-name"));

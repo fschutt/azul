@@ -93,6 +93,8 @@ mod host_sim_test;
 mod loopback_tests;
 #[cfg(all(test, unix))]
 mod mail_files_tests;
+#[cfg(all(test, unix))]
+mod removed_person_test;
 #[cfg(test)]
 mod reputation_tests;
 #[cfg(test)]

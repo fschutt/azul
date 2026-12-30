@@ -59,7 +59,7 @@
 
 use azul::{
     dom::{XmlNode, XmlNodeChild},
-    xml::{ExternalResourceKind, Xml},
+    xml::{DocumentExtent, ExternalResourceKind, Xml},
 };
 
 use azul_appkit::css::{self as sheet, CssItem};
@@ -92,6 +92,9 @@ pub struct Sanitized {
     pub inline_images: Vec<String>,
     /// The web fonts its sheet declares (`@font-face`), fetched with the pictures.
     pub web_fonts: Vec<WebFont>,
+    /// Whether the mail was too long for the engine and ends early here: the reader is told
+    /// (`ui_main::document`).
+    pub rest_left_out: bool,
 }
 
 /// A web font a mail's sheet declares (`@font-face`): fetched with its pictures ("download
@@ -236,6 +239,7 @@ pub fn sanitize_mail(html: &str, options: &PictureOptions) -> Sanitized {
     s.children(&document.root);
     Sanitized {
         remote,
+        rest_left_out: document.extent == DocumentExtent::RestLeftOut,
         ..s.finish()
     }
 }
@@ -694,6 +698,7 @@ impl Sanitizer {
             remote: RemoteContent::default(),
             inline_images: self.inline_images,
             web_fonts: self.web_fonts,
+            rest_left_out: false,
         }
     }
 }
@@ -1978,5 +1983,20 @@ mod tests {
         assert!(!s.xhtml.contains("position: fixed") && !s.xhtml.contains("n.css"), "{}", s.xhtml);
         assert_eq!(s.web_fonts.iter().map(|f| f.url.as_str()).collect::<Vec<_>>(), vec!["https://cdn.example/s.woff"]);
         assert!(s.xhtml.contains(&format!("font-family: {}Sheet", s.class_prefix)), "{}", s.xhtml);
+    }
+
+    /// A mail of more elements than the engine reads ends early, and the reader has to know: the
+    /// line under the mail (`ui_main::document`) stands there for this. An attribute too many
+    /// takes no text away.
+    #[test]
+    fn a_mail_that_ends_early_says_that_its_rest_is_missing() {
+        let long = format!("<p>first</p>{}<p>last</p>", "<br>".repeat(200_000));
+        let s = sanitize(&long);
+        assert!(s.xhtml.contains(">first<") && !s.xhtml.contains(">last<"));
+        assert!(s.rest_left_out);
+
+        let attributes: String = (0..300).map(|n| format!(" a{n}=1")).collect();
+        let s = sanitize(&format!("<p{attributes}>first</p><p>last</p>"));
+        assert!(s.xhtml.contains(">last<") && !s.rest_left_out);
     }
 }

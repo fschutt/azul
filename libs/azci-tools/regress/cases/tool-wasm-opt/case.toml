@@ -10,7 +10,7 @@ tools = ["wasm-opt"]
 network = true
 
 [run]
-command = "\"{wasmer}\" run \"$AZCI_TOOL_WASM_OPT\" --entrypoint wasm-opt -- --version"
+command = "\"$AZCI_WASMER\" run \"$AZCI_TOOL_WASM_OPT\" --entrypoint wasm-opt -- --version"
 timeout = 180
 
 [pass]

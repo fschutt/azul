@@ -883,7 +883,7 @@ fn a_series_since_the_year_2_in_a_zone_of_many_rules() {
     let series = |n: usize| format!("BEGIN:VEVENT\r\nUID:e{n}\r\nDTSTART;TZID=Our office:00020101T233000\r\nRRULE:FREQ=DAILY\r\nSUMMARY:X\r\nEND:VEVENT\r\n");
     for rules in [9, 5_000] {
         let raw = format!("BEGIN:VCALENDAR\r\nVERSION:2.0\r\n{}{}END:VCALENDAR\r\n", zone(rules), (0..3_000).map(series).collect::<String>());
-        let begin = std::time::Instant::now();
+        let begin = azul_storage::testing::Worked::new();
         let shown = view(&raw, BERLIN, d(12, 31)).unwrap().len();
         assert!(shown > 0 && shown <= 60_000, "{shown}");
         assert!(begin.elapsed().as_secs() < 60, "{rules} rules: {:?}", begin.elapsed());

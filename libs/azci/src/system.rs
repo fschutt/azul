@@ -288,8 +288,7 @@ pub fn kill_own_group(pid: u32) -> bool {
 /// Ends the process tree of `pid` with the `taskkill` that Windows brings. Whether it did.
 #[cfg(windows)]
 pub fn kill_group(pid: u32) -> bool {
-    use std::process::{Command, Stdio};
-    pid > 4 && Command::new("taskkill").args(["/T", "/F", "/PID", &pid.to_string()]).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).status().is_ok_and(|status| status.success())
+    pid > 4 && crate::question::answer(azlin_run_program::Program::of_the_system("taskkill"), &["/T", "/F", "/PID", &pid.to_string()]).is_some()
 }
 
 #[cfg(not(any(unix, windows)))]

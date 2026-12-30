@@ -10,10 +10,11 @@
 
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
+use azul_layout::managers::clipboard::CopyReceipt;
 use rich_clipboard::{ClipboardItem, ClipboardPayload, Flavor, Platform};
 
 use super::super::super::common::{
-    clipboard::{bytes_offered_as, ClipboardCopy, Published, Secrecy},
+    clipboard::{bytes_offered_as, offered_names, ClipboardCopy, Published, Secrecy},
     debug_server::LogCategory,
 };
 use crate::{
@@ -39,6 +40,11 @@ impl SourceId {
     pub(super) fn of<T>(source: *mut T) -> Self {
         Self(source as usize)
     }
+
+    /// The receipt of the copy that this object offers ([`Published::NotYet`]).
+    const fn receipt(self) -> CopyReceipt {
+        CopyReceipt(self.0 as u64)
+    }
 }
 
 /// What became of the attempt to take a selection.
@@ -51,9 +57,20 @@ pub(super) enum Claim {
     NotTaken,
 }
 
+/// Who offers a copy.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Offerer {
+    Source(SourceId),
+    /// The source went with its window, and no other window could take the copy over. A paste in this process still gets it: a
+    /// text that was cut is nowhere else. No message about it can come any more, so [`Parked::selection_is`] ends it.
+    Nobody,
+    /// The same, and since then the compositor has said that the selection is empty.
+    NobodyAndEmpty,
+}
+
 /// What one source offers.
 struct Offered<T> {
-    by: SourceId,
+    by: Offerer,
     what: T,
 }
 
@@ -63,21 +80,66 @@ struct Offered<T> {
 /// A copy is kept only together with the source that offers it, and a message about a source reaches only the copy of that
 /// source. Example: a person copies in window A and then cuts in window B. Now the compositor tells A that its source is
 /// `cancelled`. That is about the text of A, and the text of B, which is nowhere else any more, stays.
-struct Parked<T>(Mutex<Option<Offered<T>>>);
+struct Parked<T> {
+    offered: Mutex<Option<Offered<T>>>,
+    /// What the compositor has said about the last copy. It outlives the copy: a copy that was refused is gone.
+    said: Mutex<Option<Said>>,
+}
+
+/// What the compositor has said about the copy of `source`. `set_selection` has no answer of its own, but the window with the
+/// keyboard is told every new selection, also our own.
+#[derive(Debug, Clone, Copy)]
+struct Said {
+    source: SourceId,
+    outcome: Published,
+}
 
 impl<T> Parked<T> {
     const fn empty() -> Self {
-        Self(Mutex::new(None))
+        Self {
+            offered: Mutex::new(None),
+            said: Mutex::new(None),
+        }
     }
 
     /// The lock also after a panic elsewhere: the value is replaced as a whole and is never half written.
     fn lock(&self) -> MutexGuard<'_, Option<Offered<T>>> {
-        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+        self.offered.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     /// `what` is offered by `by` from now on. The copy from before is gone, and with it what its source could still say.
     fn put(&self, by: SourceId, what: T) {
-        *self.lock() = Some(Offered { by, what });
+        *self.lock() = Some(Offered {
+            by: Offerer::Source(by),
+            what,
+        });
+        *self.said() = Some(Said {
+            source: by,
+            outcome: Published::NotYet(by.receipt()),
+        });
+    }
+
+    fn said(&self) -> MutexGuard<'_, Option<Said>> {
+        self.said.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// The compositor has said `outcome` about the copy of `source`. Its first word counts: a copy that was taken and is
+    /// replaced by another program later was still taken.
+    fn note(&self, source: SourceId, outcome: Published) {
+        if let Some(said) = self.said().as_mut() {
+            if said.source == source && said.outcome == Published::NotYet(source.receipt()) {
+                said.outcome = outcome;
+            }
+        }
+    }
+
+    /// What the compositor has said about the copy with this receipt.
+    fn outcome(&self, receipt: CopyReceipt) -> Published {
+        match self.said().as_ref() {
+            Some(said) if said.source.receipt() == receipt => said.outcome,
+            // Another copy took its place before the compositor said anything about it.
+            Some(_) | None => Published::NotKnown,
+        }
     }
 
     /// Nobody offers a copy any more.
@@ -86,10 +148,48 @@ impl<T> Parked<T> {
     }
 
     /// The compositor cancelled `source`. A copy of another source stays.
+    ///
+    /// When it had not said yet that it took the copy, it never did.
     fn cancelled(&self, source: SourceId) {
+        self.note(source, Published::Refused);
         let mut held = self.lock();
-        if held.as_ref().is_some_and(|offered| offered.by == source) {
+        if held
+            .as_ref()
+            .is_some_and(|offered| offered.by == Offerer::Source(source))
+        {
             *held = None;
+        }
+    }
+
+    /// The window of `source` closes, and its copy is offered by nobody from here on.
+    fn left_by(&self, source: SourceId) {
+        if let Some(offered) = self
+            .lock()
+            .as_mut()
+            .filter(|offered| offered.by == Offerer::Source(source))
+        {
+            offered.by = Offerer::Nobody;
+        }
+    }
+
+    /// The compositor names the selection of now. A copy that nobody offers any more ends when it is the one of another program.
+    /// The news about our own can still be on the way to another window, so `is_ours` compares.
+    fn selection_is(&self, now: Selection<'_>, is_ours: impl Fn(&T, &[String]) -> bool) {
+        let mut held = self.lock();
+        let Some(offered) = held.as_mut() else {
+            return;
+        };
+        match (offered.by, now) {
+            (Offerer::Source(source), Selection::Offers(names)) if is_ours(&offered.what, names) => {
+                self.note(source, Published::Done);
+            }
+            // Its `cancelled` comes.
+            (Offerer::Source(_), _) => {}
+            (Offerer::Nobody | Offerer::NobodyAndEmpty, Selection::Empty) => {
+                offered.by = Offerer::NobodyAndEmpty;
+            }
+            (Offerer::Nobody, Selection::Offers(names)) if is_ours(&offered.what, names) => {}
+            (Offerer::Nobody | Offerer::NobodyAndEmpty, Selection::Offers(_)) => *held = None,
         }
     }
 
@@ -103,14 +203,36 @@ impl<T> Parked<T> {
     fn read_from<R>(&self, source: SourceId, look: impl FnOnce(&T) -> Option<R>) -> Option<R> {
         self.lock()
             .as_ref()
-            .filter(|offered| offered.by == source)
+            .filter(|offered| offered.by == Offerer::Source(source))
             .and_then(|offered| look(&offered.what))
     }
 
     /// The source that offers the copy.
     fn source(&self) -> Option<SourceId> {
-        self.lock().as_ref().map(|offered| offered.by)
+        match self.lock().as_ref()?.by {
+            Offerer::Source(source) => Some(source),
+            Offerer::Nobody | Offerer::NobodyAndEmpty => None,
+        }
     }
+}
+
+/// What the compositor says about the selection.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Selection<'a> {
+    /// There is none.
+    Empty,
+    /// One that is offered under these names.
+    Offers(&'a [String]),
+}
+
+/// The compositor told a window what the selection is now.
+pub(super) fn selection_is(now: Selection<'_>) {
+    NATIVE_COPY.selection_is(now, |payload, names| offered_names(payload) == names);
+}
+
+/// What became of the copy with this receipt, as far as the compositor has said it by now.
+pub(crate) fn copy_outcome(receipt: CopyReceipt) -> Published {
+    NATIVE_COPY.outcome(receipt)
 }
 
 /// The copy on the native Wayland selection, `Some` while we own it.
@@ -258,14 +380,17 @@ fn publish(
                 "[Wayland Clipboard] native wl_data_source selection taken: {:?}",
                 copy
             );
-            // `set_selection` has no answer. A compositor that refuses it cancels the source later.
-            Published::NotKnown
+            // `set_selection` has no answer. A compositor that takes it tells the window with the keyboard the new selection,
+            // and one that refuses it cancels the source ([`copy_outcome`]).
+            Published::NotYet(source.receipt())
         }
         Claim::NotTaken => {
             let published = other_way(copy);
             match published {
                 // The new copy is elsewhere. A paste must not be answered with the one from before.
-                Published::Done | Published::Unmarked | Published::NotKnown => parked.forget(),
+                Published::Done | Published::Unmarked | Published::NotKnown | Published::NotYet(_) => {
+                    parked.forget();
+                }
                 // Nothing took its place. The one from before may be a text that was cut and is nowhere else.
                 Published::Refused => {}
             }
@@ -468,8 +593,8 @@ pub(super) fn hand_off_selection(closing: LinuxWindowId) {
         .unwrap_or(Claim::NotTaken);
     match claim {
         Claim::Taken(source) => NATIVE_COPY.put(source, payload),
-        // Other programs cannot have it any more. A paste inside this process still can.
-        Claim::NotTaken => {}
+        // Other programs cannot have it any more. A paste inside this process still can, until one of them copies something.
+        Claim::NotTaken => NATIVE_COPY.left_by(source),
     }
     plog_info!(
         "[wl-clipboard] selection handed from closing window {} to window {}: {:?}",
@@ -580,10 +705,10 @@ mod tests {
         let (a, b) = (SourceId(0xa0), SourceId(0xb0));
         let parked = Parked::empty();
 
-        assert_eq!(publish_from(&parked, "copied in A", a), Published::NotKnown);
+        assert_eq!(publish_from(&parked, "copied in A", a), Published::NotYet(a.receipt()));
         assert_eq!(plain_from(&parked, a).as_deref(), Some(&b"copied in A"[..]));
 
-        assert_eq!(publish_from(&parked, "cut in B", b), Published::NotKnown);
+        assert_eq!(publish_from(&parked, "cut in B", b), Published::NotYet(b.receipt()));
         parked.cancelled(a);
         assert_eq!(plain_from(&parked, b).as_deref(), Some(&b"cut in B"[..]));
         // Who still asks the source of A does not get what was copied after it, which may be a password.
@@ -594,13 +719,43 @@ mod tests {
         assert_eq!(plain_from(&parked, b), None);
     }
 
+    /// What an app hears of its copy: the compositor told the window with the keyboard our own selection, or it cancelled the
+    /// source before that.
+    ///
+    /// Mutation: no `note` in `selection_is`: "taken" is red; none in `cancelled`: "refused" is red.
+    #[test]
+    fn a_copy_is_answered_by_the_next_word_of_the_compositor() {
+        let names = |text: &str| offered_names(copy_of(text).payload());
+        let is_ours =
+            |payload: &ClipboardPayload, offered: &[String]| offered_names(payload) == offered;
+        let other = ["image/png".to_owned()];
+        let (first, second) = (SourceId(0xa4), SourceId(0xa5));
+
+        let parked = Parked::empty();
+        let waits = publish_from(&parked, "copied", first);
+        assert_eq!(parked.outcome(first.receipt()), waits, "not a word yet");
+        // The news about the copy of another program was still on the way.
+        parked.selection_is(Selection::Offers(&other), is_ours);
+        assert_eq!(parked.outcome(first.receipt()), waits);
+        parked.selection_is(Selection::Offers(&names("copied")), is_ours);
+        assert_eq!(parked.outcome(first.receipt()), Published::Done, "taken");
+        // Another program copies a second later: ours was taken all the same.
+        parked.cancelled(first);
+        assert_eq!(parked.outcome(first.receipt()), Published::Done);
+
+        let _ = publish_from(&parked, "copied again", second);
+        assert_eq!(parked.outcome(first.receipt()), Published::NotKnown, "the older copy is over");
+        parked.cancelled(second);
+        assert_eq!(parked.outcome(second.receipt()), Published::Refused, "refused");
+    }
+
     /// The compositor gives no selection for a second copy. When the X11 clipboard does not take it either, the text that was
     /// cut before stays; when it does, a paste must not give the older text.
     #[test]
     fn a_refused_copy_leaves_the_text_that_was_cut_before() {
         let source = SourceId(0xa3);
         let parked = Parked::empty();
-        assert_eq!(publish_from(&parked, "cut", source), Published::NotKnown);
+        assert_eq!(publish_from(&parked, "cut", source), Published::NotYet(source.receipt()));
 
         let second =
             |x11: Published| publish(&parked, &copy_of("second"), |_| Claim::NotTaken, |_| x11);
@@ -609,6 +764,44 @@ mod tests {
 
         assert_eq!(second(Published::Done), Published::Done);
         assert_eq!(plain_from(&parked, source), None);
+    }
+
+    /// A window with a copy closes, and no other window can take the copy over. A paste in the app gives it, until another program
+    /// copies something. The app kept its old text for ever.
+    ///
+    /// Mutation: no `left_by`: the last assertion is red.
+    #[test]
+    fn a_copy_that_nobody_offers_ends_with_the_next_one() {
+        let (closed, names) = (SourceId(0xa2), |text: &str| {
+            offered_names(copy_of(text).payload())
+        });
+        let is_ours =
+            |payload: &ClipboardPayload, offered: &[String]| offered_names(payload) == offered;
+        let pasted = |parked: &Parked<ClipboardPayload>| parked.read(|_| Some(())).is_some();
+        let other = ["image/png".to_owned()];
+
+        for empty_in_between in [false, true] {
+            let parked = Parked::empty();
+            assert_eq!(publish_from(&parked, "cut", closed), Published::NotYet(closed.receipt()));
+            // Another program copies while the window is open: `cancelled` says so, and only that.
+            parked.selection_is(Selection::Offers(&other), is_ours);
+            assert!(pasted(&parked));
+
+            parked.left_by(closed);
+            assert_eq!(parked.source(), None);
+            // The news about our own copy was still on the way to another window.
+            parked.selection_is(Selection::Offers(&names("cut")), is_ours);
+            assert!(pasted(&parked), "a text that was cut is nowhere else");
+            if empty_in_between {
+                parked.selection_is(Selection::Empty, is_ours);
+                assert!(pasted(&parked));
+                // Our source is gone for certain now, so the same names are those of another azul app.
+                parked.selection_is(Selection::Offers(&names("cut")), is_ours);
+            } else {
+                parked.selection_is(Selection::Offers(&other), is_ours);
+            }
+            assert!(!pasted(&parked), "empty in between: {empty_in_between}");
+        }
     }
 
     /// The same for selected text and the middle click.

@@ -12,6 +12,7 @@ use crate::{
     screen::{Cmd, Seat},
     ws::{Field, Sheet, Ws},
     ws_actions::Effect,
+    ws_copying::Copied,
     ws_jobs::Next,
 };
 
@@ -74,6 +75,7 @@ pub(crate) fn carry<S, X>(
             Cmd::Notice(words) => ws.notice = words,
             Cmd::Save => out.push(Effect::Save),
             Cmd::Copy(text) => out.push(Effect::Copy(text)),
+            Cmd::CopySays(text, words) => out.push(Effect::CopySays(text, words)),
             Cmd::CopySecret(text) => out.push(Effect::CopySecret(text)),
             Cmd::Log(at, words) => ws.log(at, words),
             Cmd::Notify(notice) if crate::ws_notify::is_wanted(&ws.workspace, notice.about) => ws.outbox.push(notice),
@@ -92,7 +94,8 @@ pub(crate) fn next_of(out: Vec<Effect>) -> Next {
             Effect::Save => next.save = true,
             Effect::Job(job) => next.jobs.push(*job),
             Effect::OpenUrl(url) => next.open_urls.push(url),
-            Effect::Copy(text) => next.copy.push(text),
+            Effect::Copy(text) => next.copy.push((text, Copied::Quietly)),
+            Effect::CopySays(text, words) => next.copy.push((text, Copied::Says(words))),
             Effect::Say(line) => println!("{line}"),
             // only a button opens a dialog, or the system's sheet to hand something on, or copies a secret
             Effect::PickFolder

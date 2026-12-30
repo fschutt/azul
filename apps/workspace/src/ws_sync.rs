@@ -188,10 +188,9 @@ fn keep_settings(path: &Path, settings: &[Setting]) {
     }
 }
 
-/// A storage is linked: it is known where the copies of the mails go, or the first setup got an answer to the storage question.
+/// A storage is linked: it is known where the copies of the mails go, or Settings, Storage location names a team drive.
 pub(crate) fn linked(ws: &Ws) -> bool {
-    let storage = &ws.workspace.onboarding.storage;
-    ws.workspace.drive.is_complete() || (!storage.skipped && !storage.drive.trim().is_empty())
+    ws.workspace.drive.is_complete() || !ws.workspace.onboarding.storage.drive.trim().is_empty()
 }
 
 /// The addresses of the people whose mailbox is made. A mailbox whose last change failed (a new password that was not
@@ -516,8 +515,7 @@ pub(crate) fn reduce(ws: &mut Ws, act: SyncAct, out: &mut Vec<Effect>) {
             if text.is_empty() {
                 ws.notice = Some(Words::new("azworkspace-sync-log-empty"));
             } else {
-                out.push(Effect::Copy(text));
-                ws.notice = Some(Words::new("azworkspace-sync-exported"));
+                out.push(Effect::CopySays(text, Words::new("azworkspace-sync-exported")));
             }
         }
         SyncAct::AddStorage => ws.open_view(Section::Settings, crate::ws_nav::View::Storage),

@@ -93,7 +93,7 @@ fn after_lock(sheet: &Sheet) -> AfterLock {
         },
         Sheet::NewSite(sheet) => match sheet {
             NewSheet::Made | NewSheet::Password { .. } => Closes,
-            NewSheet::Form => Stays,
+            NewSheet::From | NewSheet::Form => Stays,
         },
         Sheet::Vm(sheet) => match sheet {
             VmSheet::End { .. } => Closes,

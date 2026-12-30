@@ -71,6 +71,23 @@ fn a_list_that_is_too_long_is_not_kept_and_the_table_follows() {
     assert_eq!(read(&mut reader, "be"), pairs(&[("a", "b")]));
 }
 
+/// Two bytes stand for a new entry with the long name of an old one: 8,000 of them are no 24 MB that are copied.
+#[test]
+fn entries_with_the_name_of_an_old_one_share_its_bytes() {
+    let mut reader = Reader::default();
+    // A name of 3,000 bytes and no value.
+    let mut block = bytes("40 7f b9 16");
+    block.extend(std::iter::repeat_n(b'n', 3_000));
+    block.push(0);
+    assert_eq!(reader.read(&block, 1_000), Ok(None));
+    let first = Arc::clone(&reader.table[0].0);
+    assert_eq!(first.len(), 3_000);
+    // The next one has the name of the newest entry (62) and no value.
+    let many: Vec<u8> = std::iter::repeat_n([0x7e, 0x00], 8_000).flatten().collect();
+    assert_eq!(reader.read(&many, 1_000), Ok(None));
+    assert!(Arc::ptr_eq(&first, &reader.table[0].0) && reader.table.len() == 1, "{}", reader.table.len());
+}
+
 #[test]
 fn a_broken_block_ends_the_connection() {
     for block in [

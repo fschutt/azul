@@ -14,60 +14,6 @@ pub fn snake_case_to_lower_camel(snake_str: &str) -> String {
     format!("{}{}", first, rest)
 }
 
-/// Strip function argument types for mem_transmute
-///
-/// Transforms "mut dom: AzDom, event: AzEventFilter" to "transmute(dom), transmute(event)"
-pub fn strip_fn_arg_types_mem_transmute(arg_list: &str) -> String {
-    if arg_list.is_empty() {
-        return String::new();
-    }
-
-    let mut result = String::new();
-
-    for item in arg_list.split(',') {
-        let parts: Vec<&str> = item.split(':').collect();
-        if !parts.is_empty() {
-            let part_a = parts[0].trim();
-            // If the part starts with mut, strip it
-            let part_a = part_a.strip_prefix("mut ").unwrap_or(part_a);
-            result.push_str(&format!("transmute({}), ", part_a));
-        }
-    }
-
-    // Remove trailing ", " if it exists
-    if !result.is_empty() {
-        result.truncate(result.len() - 2);
-    }
-
-    result
-}
-
-/// Strip function argument types
-///
-/// Transforms "mut dom: AzDom, event: AzEventFilter" to "_: AzDom, _: AzEventFilter"
-pub fn strip_fn_arg_types(arg_list: &str) -> String {
-    if arg_list.is_empty() {
-        return String::new();
-    }
-
-    let mut result = String::new();
-
-    for item in arg_list.split(',') {
-        let parts: Vec<&str> = item.split(':').collect();
-        if parts.len() > 1 {
-            let part_b = parts[1].trim();
-            result.push_str(&format!("_: {}, ", part_b));
-        }
-    }
-
-    // Remove trailing ", " if it exists
-    if !result.is_empty() {
-        result.truncate(result.len() - 2);
-    }
-
-    result
-}
-
 /// Format a docstring for HTML
 pub fn format_doc(docstring: &str) -> String {
     let mut newdoc = docstring.replace('<', "&lt;").replace('>', "&gt;");
@@ -107,11 +53,6 @@ pub fn format_doc(docstring: &str) -> String {
     }
 
     final_doc.replace("\r\n", "<br/>")
-}
-
-/// Join documentation lines into a single string for display
-pub fn join_doc_lines(doc_lines: &[String]) -> String {
-    doc_lines.join(" ")
 }
 
 /// Split doc lines into paragraphs on blank lines, dropping ``` fences and

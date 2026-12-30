@@ -17,7 +17,7 @@
 #   demo      scripts/demo_apps.py check + scripts/test_demo_apps.py (the manifest's phone entries)
 #   lib       the real libazul with the debug server, the E2E scripting and the test hooks (`build-dll,test-hooks`), kept in docapps-link/
 #   tests     the apps' unit tests and azul-appkit's (with its `azul` feature) over that libazul
-#   pictures  the AFTER: the apps built over that libazul, every scenario file of examples/azul-{writer,sheets,show}/e2e run through the engine's
+#   pictures  the AFTER: the apps built over that libazul, every scenario file of apps/{writer,sheets,show}/e2e run through the engine's
 #             own executor (AZ_E2E=<file>: the app runs the file and exits), each take_screenshot a PNG in docapps-out/after-<variant>/<file>/;
 #             the variants are `sample` (--sample: a data folder with the sample data) and `empty` (a first start with no data)
 #   before    the BEFORE: the example folders of DOCAPPS_BEFORE (a full SHA of master) put back, the apps built again, the first-look files only
@@ -77,7 +77,7 @@ check() {
   # the generated code's own warnings come first; what is wrong with the apps follows
   awk '/^error/ {p=1} p' check.txt | head -400
   echo "=== warnings that point into the apps or the kit"
-  grep -B2 -A8 -E '^\s+--> examples/azul-(writer|sheets|show|appkit)/' check.txt | head -200
+  grep -B2 -A8 -E '^\s+--> (apps/(writer|sheets|show)|libs/appkit)/' check.txt | head -200
   AZ_LINK_PATH="$(stub_link)" cargo check -p azlin-appkit --features azul --lib --tests > check-appkit.txt 2>&1 || code=1
   awk '/^error/ {p=1} p' check-appkit.txt | head -200
   return "$code"

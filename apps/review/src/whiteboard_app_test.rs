@@ -542,6 +542,35 @@ fn a_list_that_is_damaged_is_kept_aside_and_a_new_one_started_and_one_of_a_newer
     assert!(newer.save_job(2_000).is_none(), "a file of a newer version is not replaced");
 }
 
+/// Another program holds the list when AzReview starts. The boards it names are not forgotten: no list and no board is written in this session.
+#[test]
+fn a_list_that_could_not_be_read_is_never_written_over() {
+    let mut wb = Whiteboard::new(WS);
+    let start = wb.index_not_read("the file is in use".to_string(), false, "Board 1", 1_000);
+    assert_eq!(start.told, Some(boards::BoardsError::NotRead("the file is in use".to_string())));
+    assert!(start.effects.is_empty() && start.kept_as.is_none());
+    wb.loaded_none();
+    change(&mut wb);
+    assert!(wb.save_job(2_000).is_none());
+    assert!(wb.take_index_effect().is_none());
+    // a second board would be written to the file of the second board that the list names
+    assert_eq!(wb.new_board("Another", 3_000).err(), Some(Notice::BoardListLocked));
+    assert_eq!(wb.duplicate_board("Copy", 3_000).err(), Some(Notice::BoardListLocked));
+    assert_eq!(wb.rename_board("b1", "Mine", 3_000).err(), Some(Notice::BoardListLocked));
+    assert!(wb.bring_in("Old", "Board 2", 1, 1).is_none());
+}
+
+/// The same for the board: what is drawn on the empty one that stands in for it does not take its place.
+#[test]
+fn a_board_that_could_not_be_read_is_never_written_over() {
+    let mut wb = Whiteboard::new(WS);
+    let effects = wb.loaded(Err(StoreError::NotRead("the file is in use".to_string())), None, 5);
+    assert!(effects.is_empty());
+    assert!(matches!(&wb.status, Status::Unreadable { why, kept_as: None } if why == "the file is in use"));
+    change(&mut wb);
+    assert!(wb.save_job(1).is_none());
+}
+
 #[test]
 fn a_list_with_entries_that_cannot_be_used_is_repaired_with_a_copy_of_what_it_was() {
     let own = store::board_name(WS);

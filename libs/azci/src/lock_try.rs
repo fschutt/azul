@@ -12,6 +12,7 @@ use crate::{
     fsio,
     lock_cases::{Act, Held, Lane, Machine, Tried, Wall, CASES},
     lock_tries::{self, Key, Trial},
+    own_end::NoBox,
     own_limits::Limits,
 };
 
@@ -20,11 +21,23 @@ const LIMITS: Limits = Limits { cpus: 1, memory: 512, disk: 1024, files: 50_000,
 
 /// The tests that a machine runs by itself for a lane: those of all cases that the lane says it holds, except the ones that use up the machine.
 pub fn wanted(lane: Lane) -> Vec<Act> {
-    let held = |case| match (Lane::held(lane, case), lane.machine()) {
+    held(lane).filter(|act| act.cost() == Cost::Nothing).collect()
+}
+
+/// The acts of all cases that the lane says it holds.
+fn held(lane: Lane) -> impl Iterator<Item = Act> {
+    let held = move |case| match (Lane::held(lane, case), lane.machine()) {
         (Held::ByBox { .. }, Machine::Shared | Machine::OwnForEachJob) | (Held::ByMachine { .. }, Machine::OwnForEachJob) => true,
         (Held::ByMachine { .. }, Machine::Shared) | (Held::NotHeld { .. }, Machine::Shared | Machine::OwnForEachJob) => false,
     };
-    CASES.into_iter().filter(|case| held(*case)).flat_map(|case| case.acts(lane.system())).copied().filter(|act| act.cost() == Cost::Nothing).collect()
+    CASES.into_iter().filter(move |case| held(*case)).flat_map(move |case| case.acts(lane.system())).copied()
+}
+
+/// What of a test counts for the lane. What the lane does not claim to hold is no fault of it. Example: a job on a Mac sees the names of the other
+/// programs, which azci says of that lane; without this line each Mac would find that act open and start no job.
+pub fn counted(lane: Lane, acts: BTreeMap<Act, Tried>) -> BTreeMap<Act, Tried> {
+    let held: Vec<Act> = held(lane).collect();
+    acts.into_iter().filter(|(act, _)| held.contains(act)).collect()
 }
 
 /// The program, the start of the machine, the system and the settings, for which a result counts. Example: after an update of azci the key is
@@ -45,9 +58,24 @@ pub fn key() -> Result<Key, String> {
     })
 }
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(target_os = "macos")]
+pub fn key() -> Result<Key, String> {
+    crate::mac_try::key()
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
 pub fn key() -> Result<Key, String> {
     Err("this machine cannot make the box of a native job".to_string())
+}
+
+/// The lane of the native jobs on this system.
+pub fn lane_here() -> Lane {
+    if cfg!(target_os = "macos") { Lane::MacStep } else { Lane::LinuxBox }
+}
+
+/// The acts that the box of this machine has to refuse.
+pub fn wanted_here() -> Vec<Act> {
+    wanted(lane_here())
 }
 
 /// Tests the box with the Ubuntu image for `label`. `Err`: the box could not be made, so its locks stay untested.
@@ -56,7 +84,12 @@ fn native_box(root: &Path, label: &str, stop: &dyn Fn() -> bool, say: &mut dyn F
     linux::native_box(root, label, stop, say)
 }
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(target_os = "macos")]
+fn native_box(root: &Path, _label: &str, _stop: &dyn Fn() -> bool, _say: &mut dyn FnMut(&str)) -> Result<BTreeMap<Act, Tried>, String> {
+    crate::mac_try::tries(root, crate::mac_try::Eats::No)
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
 fn native_box(_root: &Path, _label: &str, _stop: &dyn Fn() -> bool, _say: &mut dyn FnMut(&str)) -> Result<BTreeMap<Act, Tried>, String> {
     Err("this machine cannot make the box of a native job".to_string())
 }
@@ -70,14 +103,21 @@ fn due(root: &Path, now: &Key) -> bool {
     !matches!(lock_tries::read(root, Wall::Box), Ok(Some(trial)) if trial.key == *now)
 }
 
-/// Tests the box when that is due: before the first job after a set-up, an update of azci, a restart or a change of the limits. Two jobs that
-/// start together share one test: the second waits for it.
+/// What each job asks before it gets a box: whether the box was tested here, and whether it held. When the test is due it runs now: before the first job
+/// after a set-up, an update of azci, a restart or a change of the limits. Two jobs that start together share one test: the second waits for it.
 ///
-/// If the test cannot run, the job's log says why, and the last result stays as it is.
-pub fn when_due(root: &Path, label: &str, stop: &dyn Fn() -> bool, say: &mut dyn FnMut(&str)) {
-    if let Err(why) = try_if(root, label, When::Due, stop, say) {
-        say(&format!("the box was not tried: {why}"));
+/// # Errors
+///
+/// The test did not get to its end, for example because the disk is full: then the job does not start, and the last result stays as it is. Or it found a
+/// way out of the box, or the job was cancelled meanwhile.
+pub fn before_a_job(root: &Path, label: &str, stop: &dyn Fn() -> bool, say: &mut dyn FnMut(&str)) -> Result<(), NoBox> {
+    match try_if(root, label, When::Due, stop, say) {
+        Ok(Done::Now(_) | Done::Before) => {}
+        Ok(Done::Stopped) => return Err(NoBox::Cancelled),
+        Err(why) => return Err(NoBox::NotTried(why)),
     }
+    let faults = crate::lock_told::faults(root);
+    if faults.is_empty() { Ok(()) } else { Err(NoBox::LetThrough(faults)) }
 }
 
 /// When the box is tested.
@@ -89,39 +129,48 @@ enum When {
     Asked,
 }
 
-/// Tests the box and keeps the result. `None`: there is a result already, or the job was cancelled.
-fn try_if(root: &Path, label: &str, when: When, stop: &dyn Fn() -> bool, say: &mut dyn FnMut(&str)) -> Result<Option<Trial>, String> {
+/// How a test ended that did not fail.
+enum Done {
+    Now(Trial),
+    /// There is a result for this azci and this start of the machine.
+    Before,
+    /// The job that wanted it was cancelled.
+    Stopped,
+}
+
+/// Tests the box and keeps the result.
+fn try_if(root: &Path, label: &str, when: When, stop: &dyn Fn() -> bool, say: &mut dyn FnMut(&str)) -> Result<Done, String> {
     let now = key()?;
     let wanted = || match when {
         When::Asked => true,
         When::Due => due(root, &now),
     };
     if !wanted() {
-        return Ok(None);
+        return Ok(Done::Before);
     }
     let file = root.join(LOCK);
     file.parent().map_or(Ok(()), crate::private::make_folder).map_err(|e| fsio::io_error(&file, &e))?;
     let _held = loop {
         match fsio::lock_file(&file)? {
             Some(held) => break held,
-            None if stop() => return Ok(None),
+            None if stop() => return Ok(Done::Stopped),
             None => std::thread::sleep(LOOK),
         }
     };
     // another job may have done the test while this one waited
     if !wanted() {
-        return Ok(None);
+        return Ok(Done::Before);
     }
     let began = std::time::Instant::now();
     say("this machine tries the locks of its box first");
     let acts = native_box(root, label, stop, say)?;
     if stop() {
-        return Ok(None);
+        return Ok(Done::Stopped);
     }
-    let trial = Trial::new(now, crate::clock::now_ms(), acts);
+    let trial = Trial::new(now, crate::clock::now_ms(), counted(lane_here(), acts));
     lock_tries::write(root, Wall::Box, &trial)?;
     say(&format!("the locks of the box were tried in {} s", began.elapsed().as_secs()));
-    Ok(Some(trial))
+    Ok(Done::Now(trial))
 }
 
 pub const WORD: &str = "__try-locks";
@@ -130,7 +179,10 @@ const LABEL: &str = "ubuntu-24.04";
 
 /// `azci __try-locks`: tests the box, keeps the result and prints one line for each test. The exit code is 1 when one of them got out of the box.
 pub fn command(root: &Path) -> Result<u8, String> {
-    let trial = try_if(root, LABEL, When::Asked, &|| false, &mut |text| eprintln!("AzCI: {text}"))?.ok_or("the box was not tried")?;
+    let trial = match try_if(root, LABEL, When::Asked, &|| false, &mut |text| eprintln!("AzCI: {text}"))? {
+        Done::Now(trial) => trial,
+        Done::Before | Done::Stopped => return Err("the box was not tried".to_string()),
+    };
     for (act, tried) in &trial.acts {
         println!("{act:?} {tried:?}");
     }

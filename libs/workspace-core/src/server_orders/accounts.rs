@@ -8,8 +8,8 @@
 //! no shell:    KeyOpens, then the yes over a new connection
 //! ```
 //!
-//! An account ends before its keys go, because a program of it can write a key back. When it cannot be ended the keys go all the same, and the step stays
-//! open.
+//! An account ends before its keys go, because a program of it can write a key back. When it cannot be ended the other accounts and the keys go all the
+//! same, and the step stays open.
 //!
 //! The key that this computer signs in with is never taken away: without it the server would be out of reach.
 
@@ -179,6 +179,8 @@ struct EndedAll {
     remains: Vec<String>,
     /// The accounts of which nobody can say it.
     not_seen: Vec<String>,
+    /// The server did not end these.
+    not_ended: Vec<(Login, Off)>,
     asides: Vec<Aside>,
 }
 
@@ -235,9 +237,9 @@ impl OwnedServer<'_> {
         Ok(seen_of(&self.all_accounts(known, rng)?, &keep))
     }
 
-    fn end_accounts(&self, known: &mut Known, logins: Vec<Login>, rng: &mut dyn Rng) -> Result<EndedAll, Off> {
+    fn end_accounts(&self, known: &mut Known, logins: &[Login], rng: &mut dyn Rng) -> EndedAll {
         let mut all = EndedAll::default();
-        for login in logins {
+        for login in logins.iter().cloned() {
             let name = login.as_str().to_string();
             let sent = self.accounts(known, Order::End { account: login.clone() }, rng);
             if let Sent::Ended(Ended::No(azlin_root::No::Accounts(no))) = sent {
@@ -259,15 +261,20 @@ impl OwnedServer<'_> {
                     | No::NothingStopped
                     | No::NotAsRoot
                     | No::OtherOptions
-                    | No::Undo(_) => {
-                        return Err(self.of_accounts_no(no));
-                    }
+                    | No::Undo(_) => all.not_ended.push((login, self.of_accounts_no(no))),
                 }
                 continue;
             }
-            let (stays, stopped) = match self.accounts_done(sent)? {
-                Done::Ended { stays, stopped } => (stays, stopped),
-                Done::Accounts(_) | Done::OwnConnection(_) | Done::LetIn { .. } | Done::KeyOpens(_) | Done::TookKeys(_) | Done::Back { .. } => return Err(Off::unreachable(self.no_answer())),
+            let answer = self.accounts_done(sent).and_then(|done| match done {
+                Done::Ended { stays, stopped } => Ok((stays, stopped)),
+                Done::Accounts(_) | Done::OwnConnection(_) | Done::LetIn { .. } | Done::KeyOpens(_) | Done::TookKeys(_) | Done::Back { .. } => Err(Off::unreachable(self.no_answer())),
+            });
+            let (stays, stopped) = match answer {
+                Ok(answer) => answer,
+                Err(off) => {
+                    all.not_ended.push((login, off));
+                    continue;
+                }
             };
             match stopped {
                 Read::Known(stopped) if stopped.is_empty() => {}
@@ -280,7 +287,7 @@ impl OwnedServer<'_> {
                 Read::NotKnown => all.not_seen.push(name),
             }
         }
-        Ok(all)
+        all
     }
 
     fn take_keys(&self, known: &mut Known, keys: BTreeSet<KeyPrint>, keep: KeyPrint, rng: &mut dyn Rng) -> Result<TookKeys, Off> {
@@ -296,76 +303,104 @@ impl OwnedServer<'_> {
 
     /// Ends the accounts among `items`, takes the keys among them out of all key files, ends the sessions of these keys, and looks again.
     ///
+    /// Each is taken away by itself. An account that the server does not end, for example, is in [`Taken::stuck`] with the reason, and the other accounts
+    /// and the keys go all the same.
+    ///
     /// # Errors
     ///
-    /// The server cannot be reached or refused, one of the keys is the one of this computer, or a key file cannot be read. A part of it may have happened,
-    /// and it can be done again.
+    /// The public key of this computer cannot be read, so nobody could say which key has to stay. Nothing happened then.
     pub fn take_from_accounts(&self, known: &mut Known, keep: &str, items: &[Ref], rng: &mut dyn Rng) -> Result<Taken, Off> {
         let keep = own_key(keep)?;
-        if items.iter().any(|item| item.id == keep.as_str()) {
-            return Err(self.of_accounts_no(No::WouldTakeOwn));
-        }
-        let (mut logins, mut keys) = (Vec::new(), BTreeSet::new());
+        let mut taken = Taken::default();
+        // the accounts by the names in the items, and the keys
+        let (mut accounts, mut keys, mut key_items): (Vec<(Login, Ref)>, BTreeSet<KeyPrint>, Vec<Ref>) = (Vec::new(), BTreeSet::new(), Vec::new());
         for item in items {
             match Ends::of(item) {
-                Some(Ends::EverythingOf(name)) => {
-                    logins.push(Login::try_from(name).map_err(|_| Off::refused(Words::new("azworkspace-model-unknown").arg("what", outside_name(&item.id))))?);
+                _ if item.id == keep.as_str() => taken.stuck_with([item.clone()], self.of_accounts_no(No::WouldTakeOwn)),
+                Some(Ends::EverythingOf(name)) => match Login::try_from(name) {
+                    Ok(login) => accounts.push((login, item.clone())),
+                    Err(_) => taken.stuck_with([item.clone()], Off::refused(Words::new("azworkspace-model-unknown").arg("what", outside_name(&item.id)))),
+                },
+                Some(Ends::SessionsOfKey) => {
+                    // a line that is no key for the server has another name. It stays in the file, so the look at the end finds it
+                    keys.extend(KeyPrint::try_from(item.id.clone()));
+                    key_items.push(item.clone());
                 }
-                // a line that is no key for the server has another name. It stays in the file, so the look at the end finds it
-                Some(Ends::SessionsOfKey) => keys.extend(KeyPrint::try_from(item.id.clone())),
-                None => {}
+                // a server has no such thing
+                None => taken.left.push(item.clone()),
             }
         }
-        // also with nothing to take: that nothing is there is only true of a server that answered
-        let before = self.all_accounts(known, rng)?;
-        if items.is_empty() {
-            return Ok(Taken::default());
+        let before = self.all_accounts(known, rng);
+        if accounts.is_empty() && key_items.is_empty() {
+            // that nothing is there is only true of a server that answered
+            if let Err(off) = before {
+                taken.stuck_with([], off);
+            }
+            return Ok(taken);
         }
-        if before.accounts.iter().any(|account| account.whose == Whose::Ours && logins.contains(&account.login)) {
-            return Err(self.of_accounts_no(No::Ours));
+        // A server that does not list its accounts now can take a key out all the same, and by itself it ends no account of its own. The look at the end
+        // says what is left.
+        let before = before.map_or_else(|_| Vec::new(), |found| found.accounts);
+        let (ours, accounts): (Vec<_>, Vec<_>) = accounts.into_iter().partition(|(login, _)| before.iter().any(|account| account.whose == Whose::Ours && account.login == *login));
+        if !ours.is_empty() {
+            taken.stuck_with(ours.into_iter().map(|(_, item)| item), self.of_accounts_no(No::Ours));
         }
+        let logins: Vec<Login> = accounts.iter().map(|(login, _)| login.clone()).collect();
 
         // The programs go first, so that nothing of the account writes its key back. Until the key is gone it still opens the server, and a program that
         // starts then would go on. So the accounts are ended once more, and this answer says what is left.
-        let mut ended = self.end_accounts(known, logins.clone(), rng)?;
-        let took = self.take_keys(known, keys.clone(), keep, rng)?;
-        if !keys.is_empty() {
-            let first = std::mem::replace(&mut ended, self.end_accounts(known, logins, rng)?);
-            // the second answer names also what the first order stopped, except where the server could not look a second time
-            let missing: Vec<Aside> = first.asides.into_iter().filter(|aside| ended.asides.iter().all(|later| later.account != aside.account)).collect();
-            ended.asides.extend(missing);
-        }
-        let after = self.all_accounts(known, rng)?;
-        let unread = unread(&after);
-        if !unread.is_empty() {
-            return Err(Off::unreachable(Words::new("azworkspace-access-shell-unread").arg("names", outside_name(&unread.join(", ")))));
-        }
-
-        let mut taken = Taken { open: still_open(&ended, &took, &keys, &after), kept: ended.asides, ..Taken::default() };
-        let came_back: BTreeSet<&Login> = took.still.iter().filter(|still| still.why == StillWhy::CameBack).map(|still| &still.login).collect();
-        taken.back = came_back
-            .into_iter()
-            .map(|login| match before.accounts.iter().find(|account| account.login == *login) {
-                Some(account) => account_of(account),
-                // it appeared after the first look. It is named, without the offer to end its programs
-                None => Account { name: login.as_str().to_string(), usage: AccountUse::Ours, keys: Vec::new(), stops: Stops::default() },
-            })
-            .collect();
-        for item in items {
-            let is_gone = match Ends::of(item) {
-                Some(Ends::EverythingOf(name)) => {
-                    if !ended.whole.iter().any(|login| login.as_str() == name) {
-                        // it is not in `left` either: `open` says why
-                        continue;
-                    }
-                    true
+        let mut ended = self.end_accounts(known, &logins, rng);
+        let took = match self.take_keys(known, keys.clone(), keep, rng) {
+            Ok(took) => {
+                if !keys.is_empty() {
+                    let first = std::mem::replace(&mut ended, self.end_accounts(known, &logins, rng));
+                    // the second answer names also what the first order stopped, except where the server could not look a second time
+                    let missing: Vec<Aside> = first.asides.into_iter().filter(|aside| ended.asides.iter().all(|later| later.account != aside.account)).collect();
+                    ended.asides.extend(missing);
                 }
-                Some(Ends::SessionsOfKey) => is_key_gone(item, &took, &after),
-                // a server has no such thing
-                None => false,
-            };
-            (if is_gone { &mut taken.gone } else { &mut taken.left }).push(item.clone());
+                Some(took)
+            }
+            Err(off) => {
+                taken.stuck_with(key_items.clone(), off);
+                None
+            }
+        };
+        let after = self.all_accounts(known, rng).and_then(|after| match unread(&after) {
+            unread if unread.is_empty() => Ok(after),
+            unread => Err(Off::unreachable(Words::new("azworkspace-access-shell-unread").arg("names", outside_name(&unread.join(", "))))),
+        });
+        for (login, item) in accounts {
+            // one that is in neither of the two: `open` says why
+            if ended.whole.contains(&login) {
+                taken.gone.push(item);
+            } else if let Some((_, off)) = ended.not_ended.iter().find(|(not, _)| *not == login) {
+                taken.stuck_with([item], off.clone());
+            }
         }
+        match (took, after) {
+            (Some(took), Ok(after)) => {
+                taken.open = still_open(&ended, &took, &keys, &after);
+                let came_back: BTreeSet<&Login> = took.still.iter().filter(|still| still.why == StillWhy::CameBack).map(|still| &still.login).collect();
+                taken.back = came_back
+                    .into_iter()
+                    .map(|login| match before.iter().find(|account| account.login == *login) {
+                        Some(account) => account_of(account),
+                        // it appeared after the first look. It is named, without the offer to end its programs
+                        None => Account { name: login.as_str().to_string(), usage: AccountUse::Ours, keys: Vec::new(), stops: Stops::default() },
+                    })
+                    .collect();
+                let (gone, left): (Vec<Ref>, Vec<Ref>) = key_items.into_iter().partition(|item| is_key_gone(item, &took, &after));
+                taken.gone.extend(gone);
+                taken.left.extend(left);
+            }
+            // the keys are in `stuck` already
+            (None, _) => taken.open = what_runs(&ended),
+            (Some(_), Err(off)) => {
+                taken.open = what_runs(&ended);
+                taken.stuck_with(key_items, off);
+            }
+        }
+        taken.kept = ended.asides;
         Ok(taken)
     }
 
@@ -480,21 +515,29 @@ fn is_key_gone(item: &Ref, took: &TookKeys, after: &Accounts) -> bool {
     !is_there && !is_open && !is_cut(after)
 }
 
+fn open_words(key: &str, names: &[String]) -> Words {
+    Words::new(key).arg("names", outside_name(&names.join(", ")))
+}
+
+/// What of the ended accounts still runs or can start.
+fn what_runs(ended: &EndedAll) -> Option<Words> {
+    if !ended.remains.is_empty() {
+        return Some(open_words("azworkspace-access-open-remains", &ended.remains));
+    }
+    (!ended.not_seen.is_empty()).then(|| open_words("azworkspace-access-open-remains-unread", &ended.not_seen))
+}
+
 /// Why somebody can still have access although the keys are gone. The page shows one reason at a time.
 fn still_open(ended: &EndedAll, took: &TookKeys, keys: &BTreeSet<KeyPrint>, after: &Accounts) -> Option<Words> {
-    let names = |key: &str, names: &[String]| Some(Words::new(key).arg("names", outside_name(&names.join(", "))));
-    if !ended.remains.is_empty() {
-        return names("azworkspace-access-open-remains", &ended.remains);
-    }
-    if !ended.not_seen.is_empty() {
-        return names("azworkspace-access-open-remains-unread", &ended.not_seen);
+    if let Some(runs) = what_runs(ended) {
+        return Some(runs);
     }
     let Read::Known(open) = &took.open else { return Some(Words::new("azworkspace-access-open-sessions-unread")) };
     // the sessions of these keys are in `left`
     let is_of_these = |connection: &&Connection| matches!(&connection.by, By::Key(print) if keys.contains(print));
     let unknown: Vec<String> = open.iter().filter(|connection| !is_of_these(connection)).map(|one| format!("{} ({})", one.login.as_str(), one.process)).collect();
     if !unknown.is_empty() {
-        return names("azworkspace-access-open-sessions", &unknown).map(|words| words.arg("count", unknown.len()));
+        return Some(open_words("azworkspace-access-open-sessions", &unknown).arg("count", unknown.len()));
     }
     match passwords(after) {
         Passwords::NotKnown => Some(Words::new("azworkspace-access-shell-settings")),

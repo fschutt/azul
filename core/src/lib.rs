@@ -324,6 +324,8 @@ pub mod audio;
 pub mod biometric;
 /// Camera-capture POD types (`CaptureStreamId`, `CameraConfig`, `CameraFacing`, `StreamState`).
 pub mod camera;
+/// The answer to a copy that an app asked for (`CopyAnswer`, `CopyRefusal`).
+pub mod clipboard;
 /// Converts `CssPropertyCache` into compact three-tier numeric cache.
 pub mod compact;
 /// Linear-time DOM diffing for incremental updates.
@@ -481,6 +483,8 @@ pub mod ua_css;
 pub mod ui_solver;
 /// Hands a link or a file to the browser, the mail program, the phone or the program of the file.
 pub mod opener;
+/// Whether a request to a port of this computer calls it by a name of this computer.
+pub mod local_host;
 /// URL POD type (`Url`/`UrlParseError`); parsing gated behind the `url` feature.
 pub mod url;
 /// Video-playback POD types (`VideoConfig`) for hardware-decoded shared textures.

@@ -42,6 +42,8 @@ azlin-mail-core = { path = "../mail-core", optional = true }
 [features]
 # The program that runs the copy of the mail on a computer of its own, from the upload key to a mailbox that is brought back.
 mailcopy = ["dep:azlin-deliver", "dep:azlin-drive-cli", "dep:azlin-mail-core"]
+# The test that removes a person from a real server (`src/removed_person_test.rs`). A person names the server. Off, it is ignored.
+real-sshd-tests = []
 
 [dev-dependencies]
 # The one temporary folder for tests (azul_storage::testing::TempDir).

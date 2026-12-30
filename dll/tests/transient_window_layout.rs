@@ -2769,7 +2769,7 @@ fn escape_in_the_parent_closes_the_picker_and_shift_tab_moves_back_from_the_swat
 }
 
 /// Verifies focus restoration on the macOS/Win32 key-window path where parent `WindowFocusIn`
-/// arrives before reading the popup dismissal (`AZ_FOCUS_TRACE=1` traces focus decisions).
+/// arrives before reading the popup dismissal (`AZ_DEV=focus-trace` traces focus decisions).
 #[test]
 fn escape_in_the_key_window_picker_returns_focus_through_the_activation_round_trip() {
     let (mut parent, mut popup, swatch) = open_picker_between_stops_from_the_keyboard();

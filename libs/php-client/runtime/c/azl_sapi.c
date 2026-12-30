@@ -300,31 +300,47 @@ __attribute__((export_name("azl_run"))) int azl_run(const char *vars, size_t var
 	return status;
 }
 
-// Compiles files (one path in each line) without running them, so that the copy of the memory holds them ready: the number compiled.
-__attribute__((export_name("azl_compile"))) int azl_compile(const char *paths, size_t n) {
+// Compiles one file as include does, and runs nothing of it: 1 when it is in the cache of compiled files. opcache_compile_file() is not the way: it
+// writes into the cache that no class is there before its line has run. Then a file that begins with `require 'child.php'` and declares the class
+// Parent below it ends with "Class not found", as a run without that cache does not.
+static int compile_one(const char *path, size_t n) {
 	static const char vars[] = "REQUEST_METHOD\0GET";
 	int done = 0;
-	if (begin(vars, sizeof vars, "", 0)) return -1;
+	// The classes of a file are in the tables of its request, and the next file may declare the same names: so each one has a request.
+	zend_first_try {
+		if (begin(vars, sizeof vars, "", 0)) return 0;
+	} zend_catch {
+		return 0;
+	} zend_end_try();
+	zend_string *name = zend_string_init(path, n, 0);
+	zend_file_handle file;
+	zend_stream_init_filename_ex(&file, name);
+	zend_try {
+		zend_op_array *code = zend_compile_file(&file, ZEND_INCLUDE);
+		if (code) {
+			destroy_op_array(code);
+			efree(code);
+			done = 1;
+		}
+	} zend_end_try();
+	zend_destroy_file_handle(&file);
+	zend_string_release(name);
+	if (EG(exception)) zend_clear_exception();
+	SG(headers_sent) = 1;
+	SG(request_info).no_headers = 1;
+	php_request_shutdown(NULL);
+	return done;
+}
+
+// Compiles files (one path in each line) without running them, so that the copy of the memory holds them ready: the number compiled.
+__attribute__((export_name("azl_compile"))) int azl_compile(const char *paths, size_t n) {
+	int done = 0;
 	const char *end = paths + n;
 	while (paths < end) {
 		const char *line = memchr(paths, '\n', end - paths);
 		size_t len = (line ? line : end) - paths;
-		if (len) {
-			zval function, path, result;
-			ZVAL_STRING(&function, "opcache_compile_file");
-			ZVAL_STRINGL(&path, paths, len);
-			ZVAL_FALSE(&result);
-			zend_try {
-				if (call_user_function(NULL, NULL, &function, &result, 1, &path) == SUCCESS && Z_TYPE(result) == IS_TRUE) done++;
-			} zend_end_try();
-			zval_ptr_dtor(&function);
-			zval_ptr_dtor(&path);
-			if (EG(exception)) zend_clear_exception();
-		}
+		if (len) done += compile_one(paths, len);
 		paths += len + 1;
 	}
-	SG(headers_sent) = 1;
-	SG(request_info).no_headers = 1;
-	php_request_shutdown(NULL);
 	return done;
 }

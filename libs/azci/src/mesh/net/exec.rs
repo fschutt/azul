@@ -15,6 +15,7 @@ use std::{
 
 use crate::{
     ci_ask, ci_box,
+    file_worker::Worker,
     job::{Code, Job, Printed, Spec, Status, Store},
     native_sent, own_lane,
     refusal::{Fault, Refusal},
@@ -60,6 +61,8 @@ pub trait Executor: Send + Sync {
         let _ = spec;
         Ok(())
     }
+    /// Who writes the files of the sender into the folder of a job.
+    fn worker(&self) -> Result<Worker, String>;
     /// Makes the job's folder, lets `fill` put the files in it and starts the command. Blocks while it does.
     fn start(&self, spec: &Spec, fill: &mut dyn FnMut(&Path) -> Result<(), String>) -> Result<Box<dyn Running>, String>;
     /// [`start`](Executor::start) with the packed secrets of the job and the id of the machine that sent it. A runner that cannot keep them out of its files refuses.
@@ -77,6 +80,10 @@ pub struct RunnerExecutor {
 }
 
 impl Executor for RunnerExecutor {
+    fn worker(&self) -> Result<Worker, String> {
+        Worker::of(&self.store)
+    }
+
     fn room(&self, spec: &Spec) -> Result<(), Refusal> {
         // the other kinds of jobs make room when they start (`disk_guard.rs`)
         if native_sent::is_ask(&spec.command) { own_lane::room_for_a_member(&self.store.root) } else { Ok(()) }

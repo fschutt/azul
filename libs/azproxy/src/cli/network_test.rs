@@ -1069,6 +1069,52 @@ fn what_nobody_could_say_is_open_until_the_owner_says_that_it_is_done() {
     assert_eq!(account::open_lines(&second), Vec::<String>::new());
 }
 
+/// The first computer changed the account while `two` was off, so `two` alone has the old key. Then the second computer takes `three` out and hears nobody but
+/// `two`. RED when the note goes as soon as `one` and `two` show the key that `three` knows.
+#[test]
+fn a_leaving_is_not_over_when_the_servers_that_were_silent_show_the_key_that_went_with_it() {
+    let all = ["one", "three", "two"];
+    let (servers, first, account, second) = two_computers(&all, &all);
+    let old = account.here().unwrap();
+    let (key, _) = crate::acme::account_key(&first, &account.scope, "https://127.0.0.1:1/dir", &mut OsRng, true).unwrap();
+    let new = crate::acme::thumbprint(&key);
+    let give = |server: &str| crate::acme_site::keep_account(&servers.store(server), &account.name, &crate::acme::key_pem(&key), &new).unwrap();
+    give("one");
+    give("three");
+    servers.silence("one", true);
+    servers.silence("three", true);
+    let _late = typed(&servers, &second, "remove three");
+    servers.silence("one", false);
+    servers.silence("three", false);
+    give("two");
+    assert!(old != new && account.on(&servers, "one") == account.on(&servers, "two"));
+    let _late = typed(&servers, &second, "move one main");
+    let _late = typed(&servers, &second, "move one main");
+    let lines = account::open_lines(&second);
+    assert!(lines.iter().any(|line| line.contains("three may still know its key: not every server answered") && line.ends_with("azproxy acme done --network main")), "{lines:?}");
+
+    // The first computer hears that three is out and changes the account again.
+    let _open = typed(&servers, &first, "move one main");
+    assert!(account.here().is_some_and(|key| key != new && key != old));
+    let _late = typed(&servers, &second, "move one main");
+    assert_eq!(account::open_lines(&second), Vec::<String>::new());
+}
+
+/// The list of the second computer is damaged and nobody answers when it takes `three` out. RED when no note is left, so that nobody ever says that `three` may
+/// know a key.
+#[test]
+fn a_leaving_without_a_list_and_without_answers_is_noted_when_a_list_comes() {
+    let all = ["one", "three", "two"];
+    let (servers, _first, _account, second) = two_computers(&all, &all);
+    std::fs::write(second.dir().join("lists/main.txt"), "torn").unwrap();
+    all.iter().for_each(|server| servers.silence(server, true));
+    let _late = typed(&servers, &second, "remove three");
+    all.iter().for_each(|server| servers.silence(server, false));
+    let _late = typed(&servers, &second, "move one main");
+    let lines = account::open_lines(&second);
+    assert!(lines.iter().any(|line| line.contains("three") && line.contains("azproxy acme new-account --network main")), "{lines:?}");
+}
+
 /// The first computer let go of `main` and has the key still. Then the second one took `three` out. RED when the first one takes the network back and gives the old key
 /// to everybody again.
 #[test]

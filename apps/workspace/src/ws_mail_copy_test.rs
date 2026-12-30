@@ -65,7 +65,8 @@ fn the_command_has_the_key_of_the_server_that_was_asked() {
     assert!(matches!(&door.drive_orders()[..], [Order::Bring { .. }, Order::ShowSender]), "the program that makes the key goes first: {:?}", door.drive_orders());
     assert!(has(&ws, "workspace-drive-command") && !has(&ws, "workspace-drive-sender-ask"));
     let effects = ws_actions::reduce(&mut ws, act(DriveAct::CopyCommand));
-    assert_eq!(effects, [Effect::Copy("echo SENDER=AzlinSampleServerKey | azdrive cloud mail-server - --out mail-copy.txt".to_string())]);
+    let command = "echo SENDER=AzlinSampleServerKey | azdrive cloud mail-server - --out mail-copy.txt".to_string();
+    assert_eq!(effects, [Effect::CopySays(command, Words::new("azworkspace-drive-command-copied"))]);
     // the key is of one server: with another mail server the command would let in the wrong one
     if let Some(sender) = &mut ws.drive_ui.sender {
         sender.server = "another".to_string();

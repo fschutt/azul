@@ -90,7 +90,7 @@ impl RequestDrafts {
 
     pub(crate) fn set(&mut self, field: RequestField, text: &str) {
         let (slot, max) = match field {
-            RequestField::Folder => (&mut self.folder, 1024),
+            RequestField::Folder => (&mut self.folder, crate::ws_folder::FOLDER_MAX),
             RequestField::Name => (&mut self.name, MAX_NAME),
             RequestField::Reason => (&mut self.reason, MAX_REASON),
         };

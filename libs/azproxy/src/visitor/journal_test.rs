@@ -187,3 +187,20 @@ fn an_invitation_that_was_used_on_two_servers_leaves_one_passkey_and_the_same_on
     b.merge(&a, NOW);
     assert_eq!(a, b);
 }
+
+/// The phone of a person is lost: the owner of the site takes every passkey of that person away, the last one too, and no server that was off brings one back.
+#[test]
+fn the_owner_removes_a_person_and_no_other_server_brings_them_back() {
+    let mut here = Journal::default();
+    here.add_passkey(b"phone", key("anna", 1, NOW - 9), NOW).unwrap();
+    here.add_passkey(b"laptop", key("anna", 2, NOW - 8), NOW).unwrap();
+    here.add_passkey(b"other", key("bob", 3, NOW - 7), NOW).unwrap();
+    let was_off = here.clone();
+    assert_eq!(here.remove_passkey(b"other", "bob", NOW), Err("passkey-last"), "a visitor keeps the last one");
+    assert_eq!(here.remove_person("anna", NOW), Ok(2));
+    assert_eq!(here.remove_person("anna", NOW), Ok(0));
+    here.merge(&was_off, NOW);
+    assert_eq!(here.passkeys().map(|(_, key)| key.subject.as_str()).collect::<Vec<_>>(), ["bob"]);
+    assert!(here.is_out("x", "anna", NOW) && !here.is_out("x", "bob", NOW));
+    assert_eq!(Journal::parse(&here.to_text()).unwrap(), here);
+}

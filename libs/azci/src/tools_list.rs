@@ -324,12 +324,7 @@ pub fn parse(bytes: &[u8], least_serial: u64) -> Result<List, String> {
 /// Checks the list against the release key and then reads it: the label first, then the signature, then the lines. Fields are read
 /// from a verified text only.
 pub fn verify(text: &[u8], signature: &[u8], release: &VerifyKeys, least_serial: u64) -> Result<List, String> {
-    let first = text.split(|b| *b == b'\n').next().unwrap_or(&[]);
-    if first != FIRST_LINE.as_bytes() {
-        let shown: String = String::from_utf8_lossy(first).chars().filter(|c| c.is_ascii_graphic() || *c == ' ').take(60).collect();
-        return Err(format!("the first line of the tools list is `{shown}`, and `{FIRST_LINE}` belongs there"));
-    }
-    cache_trust::verify_release_text("tools list", text, signature, release, MOST_LIST_BYTES)?;
+    cache_trust::verify_release_text(cache_trust::SignedText::ToolsList, text, signature, release, MOST_LIST_BYTES)?;
     parse(text, least_serial)
 }
 

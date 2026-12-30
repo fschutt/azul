@@ -110,7 +110,7 @@ fn a_quote_that_ends_a_text_opens_none() {
 /// Each of these would grow with the square of the file, or run off its end.
 #[test]
 fn a_script_that_is_cut_or_mixed_is_read_to_its_end() {
-    let started = std::time::Instant::now();
+    let started = azul_storage::testing::Worked::new();
     for piece in ["=/[", "`${", "'", "/*", "`", "${`", "\\", "/", "'\n", "{}`${'a'}`\n", "<script>'"] {
         let text = piece.repeat(200_000 / piece.len());
         for lang in [Lang::Script, Lang::Style, Lang::Page, Lang::Php] {

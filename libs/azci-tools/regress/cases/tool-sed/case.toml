@@ -10,7 +10,7 @@ tools = ["sed"]
 network = false
 
 [run]
-command = "\"{wasmer}\" run \"$AZCI_TOOL_SED\" --entrypoint sed -- --version"
+command = "\"$AZCI_WASMER\" run \"$AZCI_TOOL_SED\" --entrypoint sed -- --version"
 timeout = 180
 
 [pass]

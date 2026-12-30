@@ -24,9 +24,10 @@ host)
   bin="$here/ssh_phone_proof/target/release/ssh_phone_proof"
   ls -l "$bin" | awk '{print "SIZE_BYTES=" $5}'
   ssh-keygen -q -t ed25519 -N '' -f "$work/key"
+  debian=debian:trixie-20261123@sha256:3cda3ca472ce45507a5109c6a3907093e24d9ae67d55954c9a07a45665dafba2
   # OpenSSH 10 (Debian 13): the first server offers what it offers, the second only the classical exchange
-  docker run -d --name proof-pq -p 2201:22 debian:trixie sleep infinity >/dev/null
-  docker run -d --name proof-classic -p 2202:22 debian:trixie sleep infinity >/dev/null
+  docker run -d --name proof-pq -p 127.0.0.1:2201:22 "$debian" sleep infinity >/dev/null
+  docker run -d --name proof-classic -p 127.0.0.1:2202:22 "$debian" sleep infinity >/dev/null
   for name in proof-pq proof-classic; do
     docker exec "$name" sh -c 'apt-get update -qq >/dev/null && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq openssh-server >/dev/null && mkdir -p /run/sshd /root/.ssh && ssh-keygen -A >/dev/null'
     docker cp "$work/key.pub" "$name:/root/.ssh/authorized_keys"

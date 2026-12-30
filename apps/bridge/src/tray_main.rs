@@ -23,6 +23,7 @@ use std::{
 };
 
 use azcloud_kit::bridge::BridgeSettings;
+use azlin_run_program::{Env, Program, Run, Time};
 use azul::{
     menu::{Menu, MenuItem, MenuItemState, StringMenuItem},
     prelude::*,
@@ -90,12 +91,10 @@ fn password_of(options: &cli::Options) -> Result<Option<String>, String> {
 /// "Start serving": this program again, with the same command line and `serve` running.
 fn start_serving() -> Result<(), String> {
     let binary = std::env::current_exe().map_err(|e| e.to_string())?;
-    std::process::Command::new(binary)
-        .args(std::env::args_os().skip(1))
-        .env(SERVE_NOW, "1")
-        .spawn()
-        .map(|_| ())
-        .map_err(|e| format!("the bridge could not be started: {e}"))
+    let env = Env::WholeOfThePerson { because: "it is this program again, and it reads the same variables" };
+    let run = Run::new(Program::file(binary), std::env::args_os().skip(1), env, Time::NoLimit { because: "it serves until the person ends it" });
+    // it has a tray of its own that says how it goes
+    run.variable(SERVE_NOW, "1").leave(|_| ()).map(drop).map_err(|e| format!("the bridge could not be started: {e}"))
 }
 
 /// The language of the system as far as the environment says (`AZ_SYSTEM_LANGUAGE`, `LC_ALL`,
@@ -110,8 +109,9 @@ fn system_language() -> Option<String> {
 /// The first of the languages macOS lists (`defaults read -g AppleLanguages`: `("de-DE", "en-DE")`).
 #[cfg(target_os = "macos")]
 fn os_language() -> Option<String> {
-    let out = std::process::Command::new("defaults").args(["read", "-g", "AppleLanguages"]).output().ok()?;
-    String::from_utf8_lossy(&out.stdout).split('"').nth(1).map(str::to_string)
+    let limit = Time::AtMost(std::time::Duration::from_secs(2));
+    let ran = Run::new(Program::file("/usr/bin/defaults"), ["read", "-g", "AppleLanguages"], Env::ours(&[azlin_run_program::SYSTEM]), limit).run().ok()?;
+    ran.out.text().split('"').nth(1).map(str::to_string)
 }
 
 #[cfg(not(target_os = "macos"))]

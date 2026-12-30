@@ -10,7 +10,7 @@ tools = ["rsync"]
 network = false
 
 [run]
-command = "\"{wasmer}\" run \"$AZCI_TOOL_RSYNC\" --entrypoint rsync -- --version"
+command = "\"$AZCI_WASMER\" run \"$AZCI_TOOL_RSYNC\" --entrypoint rsync -- --version"
 timeout = 180
 
 [pass]

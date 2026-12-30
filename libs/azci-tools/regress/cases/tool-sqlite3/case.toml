@@ -10,7 +10,7 @@ tools = ["sqlite3"]
 network = false
 
 [run]
-command = "\"{wasmer}\" run \"$AZCI_TOOL_SQLITE3\" --entrypoint sqlite3 -- -version"
+command = "\"$AZCI_WASMER\" run \"$AZCI_TOOL_SQLITE3\" --entrypoint sqlite3 -- -version"
 timeout = 180
 
 [pass]

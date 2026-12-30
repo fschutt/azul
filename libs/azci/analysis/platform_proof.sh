@@ -12,7 +12,7 @@
 # with its version, size and sha384 printed; both are built with the feature mesh, so a Mac that runs one is a member of the mesh.
 # The output of each step is in azci-out/platform. The proof goes on after a step that failed, and ends with 1 then.
 set -u
-test -n "${CI:-}" || { echo "for CI runners only: it lets a key of its own in by ssh"; exit 1; }
+test -n "${CI:-}" || { echo "for CI runners only: it installs azci and its settings in the home of the user"; exit 1; }
 PHASE=${1:-headless}
 HERE="$PWD"
 OUT="$HERE/azci-out/platform"
@@ -117,18 +117,10 @@ else
     AZCIK="$W/azci-key"
     cp "$HERE/target/$PROFILE/$EXE" "$AZCIK"
     bash libs/azci/release-record.sh sign --key "$W/release-key" "$AZCIK" > "$OUT/mac-release-record.txt" 2>&1 || { note "record of the node program failed"; cat "$OUT/mac-release-record.txt"; exit 1; }
-    mkdir -p ~/.ssh
-    ssh-keygen -q -t ed25519 -N '' -f "$W/key"
-    ssh-keygen -q -t ed25519 -N '' -f "$W/hostkey"
-    cat "$W/key.pub" >> ~/.ssh/authorized_keys
-    chmod go-w ~
-    chmod 700 ~/.ssh
-    chmod 600 ~/.ssh/authorized_keys
-    printf '%s\n' "Port 2412" "ListenAddress 127.0.0.1" "HostKey $W/hostkey" "PidFile $W/sshd.pid" \
-      "PasswordAuthentication no" "UsePAM no" "StrictModes no" > "$W/sshd_config"
-    sudo -n /usr/sbin/sshd -f "$W/sshd_config" > "$OUT/mac-sshd.txt" 2>&1
+    . "$HERE/libs/azci/analysis/own_sshd.sh"
+    own_sshd "$W/ssh" 2412 > "$OUT/mac-sshd.txt" 2>&1
     ended "sshd of the loopback" $?
-    cap 900 "$AZCIK" node add "$(id -un)@127.0.0.1:2412" --key "$W/key" --name mac --binary "$AZCIK" > "$OUT/mac-node-add.txt" 2>&1
+    cap 900 "$AZCIK" node add "$(id -un)@127.0.0.1:2412" --key "$W/ssh/key" --name mac --binary "$AZCIK" > "$OUT/mac-node-add.txt" 2>&1
     ended "node add of a Mac" $? ": $(tail -n 3 "$OUT/mac-node-add.txt" | tr '\n' ' ' | cut -c1-400)"
     cap 300 "$AZCIK" run --node mac -- 'echo hello from a Mac node' > "$OUT/mac-run.txt" 2>&1
     ended "run --node mac" $? ": $(tail -n 3 "$OUT/mac-run.txt" | tr '\n' ' ' | cut -c1-300)"

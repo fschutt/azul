@@ -7,11 +7,19 @@ use agg_rust::{
     trans_affine::TransAffine,
 };
 use azul_core::resources::ImageRef;
-use azul_css::props::{basic::color::ColorU, style::effects::StyleMixBlendMode};
+use azul_css::{
+    limits::ContentLimits,
+    props::{basic::color::ColorU, style::effects::StyleMixBlendMode},
+};
 
 #[allow(clippy::wildcard_imports)]
 // widget/render module pulls in the css property/value types it builds with
 use super::*;
+#[cfg(all(feature = "std", feature = "xml"))]
+use super::{
+    pixmap::{agg_fill_path_counted, polygon_length, MAX_STROKE_WIDTH_PX},
+    svg_budget::{element_weight, Dashes, GroupSurface, Room, SvgBudget},
+};
 
 /// Render raw SVG bytes to a PNG image ON AN OPAQUE WHITE BACKGROUND.
 ///
@@ -255,6 +263,7 @@ fn rasterize_svg_with(
             .ok_or_else(|| "Failed to create pixmap".to_string())?;
         let (r, g, b, a) = background;
         pixmap.fill(r, g, b, a);
+        let budget = SvgBudget::new(ContentLimits::standard(), pixel_count(&pixmap));
         render_svg_group_inner(
             svg_node,
             &mut pixmap,
@@ -263,7 +272,7 @@ fn rasterize_svg_with(
             None,
             paint,
             &mut text(svg_node),
-            &SvgDoc::of(svg_node),
+            &SvgDoc::of(svg_node, budget),
         );
         Ok(pixmap)
     })?
@@ -506,9 +515,12 @@ impl SvgStrokeStyle {
                 .as_deref(),
         );
         Self {
+            // As wide as the strokes of `svg_stroke_outline` at most: a round cap is stepped the
+            // finer the wider it is, two thousand million points at a width of 1e15.
             width: number("stroke-width")
                 .or(style.stroke_width)
-                .unwrap_or(1.0),
+                .unwrap_or(1.0)
+                .clamp(-MAX_STROKE_WIDTH_PX, MAX_STROKE_WIDTH_PX),
             cap,
             join,
             miter_limit,
@@ -533,11 +545,15 @@ impl SvgStrokeStyle {
         &self,
         dasher: &mut agg_rust::conv_dash::ConvDash<VS>,
     ) {
-        let period: f64 = self.dashes.iter().map(|(d, g)| d + g).sum();
         for &(dash, gap) in &self.dashes {
             dasher.add_dash(dash, gap);
         }
-        dasher.dash_start(self.dash_offset.rem_euclid(period));
+        dasher.dash_start(self.dash_offset.rem_euclid(self.dash_period()));
+    }
+
+    /// How long the pattern is before it begins again.
+    fn dash_period(&self) -> f64 {
+        self.dashes.iter().map(|(d, g)| d + g).sum()
     }
 }
 
@@ -593,6 +609,7 @@ fn render_svg_group_painted(
     parent_transform: &TransAffine,
     paint: &SvgPaintContext,
 ) {
+    let budget = SvgBudget::new(ContentLimits::standard(), pixel_count(pixmap));
     render_svg_group_inner(
         node,
         pixmap,
@@ -601,7 +618,7 @@ fn render_svg_group_painted(
         None,
         paint,
         &mut SvgText::for_document(node),
-        &SvgDoc::of(node),
+        &SvgDoc::of(node, budget),
     );
 }
 
@@ -651,6 +668,7 @@ fn render_svg_group_with_style(
     parent_transform: &TransAffine,
     parent_style: &SvgInheritedStyle,
 ) {
+    let budget = SvgBudget::new(ContentLimits::standard(), pixel_count(pixmap));
     render_svg_group_inner(
         node,
         pixmap,
@@ -659,7 +677,7 @@ fn render_svg_group_with_style(
         None,
         &SvgPaintContext::default(),
         &mut SvgText::for_document(node),
-        &SvgDoc::of(node),
+        &SvgDoc::of(node, budget),
     );
 }
 
@@ -720,6 +738,9 @@ fn render_svg_group_inner(
         let XmlNodeChild::Element(child_node) = child else {
             continue;
         };
+        if doc.budget.room() == Room::Spent {
+            return;
+        }
 
         let tag = child_node.node_type.as_str().to_lowercase();
 
@@ -738,27 +759,34 @@ fn render_svg_group_inner(
             if group_opacity <= 0.0 {
                 continue;
             }
-            let Some(mut layer) = AzulPixmap::new_transparent(pixmap.width, pixmap.height) else {
-                continue;
-            };
-            render_svg_child(
-                child_node,
-                &tag,
-                &mut layer,
-                &group_transform,
-                &group_style,
-                group_color.as_deref(),
-                paint,
-                text,
-                doc,
-            );
-            blend_premultiplied(
-                pixmap.data_mut(),
-                layer.data(),
-                group_opacity as f32,
-                blend,
-            );
-            continue;
+            match doc.budget.open_layer(pixel_count(pixmap)) {
+                GroupSurface::OwnLayer => {
+                    if let Some(mut layer) =
+                        AzulPixmap::new_transparent(pixmap.width, pixmap.height)
+                    {
+                        render_svg_child(
+                            child_node,
+                            &tag,
+                            &mut layer,
+                            &group_transform,
+                            &group_style,
+                            group_color.as_deref(),
+                            paint,
+                            text,
+                            doc,
+                        );
+                        blend_premultiplied(
+                            pixmap.data_mut(),
+                            layer.data(),
+                            group_opacity as f32,
+                            blend,
+                        );
+                    }
+                    doc.budget.close_layer();
+                    continue;
+                }
+                GroupSurface::Below => {}
+            }
         }
         render_svg_child(
             child_node,
@@ -807,6 +835,9 @@ fn render_svg_child(
     text: &mut SvgText,
     doc: &SvgDoc<'_>,
 ) {
+    if doc.budget.enter() == Room::Spent {
+        return;
+    }
     match tag {
         "g" | "svg" | "a" | "switch" => {
             render_svg_group_inner(
@@ -829,6 +860,7 @@ fn render_svg_child(
                 group_color,
                 paint,
                 text,
+                doc,
             );
         }
         "path" | "circle" | "rect" | "ellipse" | "line" | "polygon" | "polyline" => {
@@ -853,7 +885,7 @@ fn render_svg_child(
             text,
             doc,
         ),
-        "image" => draw_svg_image(child_node, pixmap, group_transform),
+        "image" => draw_svg_image(child_node, pixmap, group_transform, doc),
         // Never drawn where they stand (SVG 2 s5.6 ff.): definitions, drawn
         // only where a `<use>` (or a paint) references them, and what is
         // not a picture at all - a stylesheet (its `@font-face`s were read
@@ -876,12 +908,30 @@ fn render_svg_child(
             );
         }
     }
+    doc.budget.leave();
+}
+
+/// An element that others can name, and what drawing it costs: the [`element_weight`]s of it
+/// and of all elements inside it.
+#[cfg(all(feature = "std", feature = "xml"))]
+#[derive(Clone, Copy)]
+struct SvgPart<'a> {
+    node: &'a azul_core::xml::XmlNode,
+    weight: usize,
+}
+
+/// The pixels of a picture.
+#[cfg(all(feature = "std", feature = "xml"))]
+fn pixel_count(pixmap: &AzulPixmap) -> u64 {
+    u64::from(pixmap.width) * u64::from(pixmap.height)
 }
 
 /// What a document's elements can reference: its elements by `id`.
 #[cfg(all(feature = "std", feature = "xml"))]
 struct SvgDoc<'a> {
-    ids: alloc::collections::BTreeMap<&'a str, &'a azul_core::xml::XmlNode>,
+    ids: alloc::collections::BTreeMap<&'a str, SvgPart<'a>>,
+    /// What is still painted of this document.
+    budget: SvgBudget,
     /// `<use>`s being drawn inside each other: a reference cycle (an element
     /// using itself or its ancestor) stops at [`SvgDoc::MAX_USE_DEPTH`].
     use_depth: core::cell::Cell<u32>,
@@ -893,31 +943,46 @@ impl<'a> SvgDoc<'a> {
 
     /// The elements under `root` (itself included) by their `id`; the first
     /// one wins where two share an id.
-    fn of(root: &'a azul_core::xml::XmlNode) -> Self {
+    fn of(root: &'a azul_core::xml::XmlNode, budget: SvgBudget) -> Self {
+        /// Returns the weight of `node` with everything inside it.
         fn walk<'a>(
             node: &'a azul_core::xml::XmlNode,
-            ids: &mut alloc::collections::BTreeMap<&'a str, &'a azul_core::xml::XmlNode>,
-        ) {
-            if let Some(id) = node.attributes.get_key("id") {
-                ids.entry(id.as_str()).or_insert(node);
-            }
+            ids: &mut alloc::collections::BTreeMap<&'a str, SvgPart<'a>>,
+        ) -> usize {
+            use alloc::collections::btree_map::Entry;
+
+            let id = node.attributes.get_key("id").map(|id| id.as_str());
+            // Its place is taken before the children are walked: the outer one is the first.
+            let own = id.and_then(|id| match ids.entry(id) {
+                Entry::Vacant(place) => {
+                    place.insert(SvgPart { node, weight: 0 });
+                    Some(id)
+                }
+                Entry::Occupied(_) => None,
+            });
+            let mut weight = element_weight(node);
             for child in node.children.as_ref() {
                 if let azul_core::xml::XmlNodeChild::Element(e) = child {
-                    walk(e, ids);
+                    weight = weight.saturating_add(walk(e, ids));
                 }
             }
+            if let Some(part) = own.and_then(|id| ids.get_mut(id)) {
+                part.weight = weight;
+            }
+            weight
         }
         let mut ids = alloc::collections::BTreeMap::new();
         walk(root, &mut ids);
         Self {
             ids,
+            budget,
             use_depth: core::cell::Cell::new(0),
         }
     }
 
     /// The paint server a `fill` / `stroke` value names: `url(#id)`, with or
     /// without quotes and a fallback after it.
-    fn paint_server(&self, value: &str) -> Option<&'a azul_core::xml::XmlNode> {
+    fn paint_server(&self, value: &str) -> Option<SvgPart<'a>> {
         let inner = value.trim().strip_prefix("url(")?;
         let id = inner[..inner.find(')')?]
             .trim()
@@ -926,7 +991,7 @@ impl<'a> SvgDoc<'a> {
     }
 
     /// The element an `href` / `xlink:href` of `node` names (`#id`).
-    fn referenced(&self, node: &azul_core::xml::XmlNode) -> Option<&'a azul_core::xml::XmlNode> {
+    fn referenced(&self, node: &azul_core::xml::XmlNode) -> Option<SvgPart<'a>> {
         let href = node
             .attributes
             .get_key("href")
@@ -958,10 +1023,14 @@ fn draw_svg_use(
         window::AzStringPair,
         xml::{XmlAttributeMap, XmlNode, XmlNodeChild},
     };
-    let Some(target) = doc.referenced(node) else {
+    let Some(SvgPart {
+        node: target,
+        weight,
+    }) = doc.referenced(node)
+    else {
         return;
     };
-    if doc.use_depth.get() >= SvgDoc::MAX_USE_DEPTH {
+    if doc.use_depth.get() >= SvgDoc::MAX_USE_DEPTH || doc.budget.repeat(weight) == Room::Spent {
         return;
     }
     let (x, y) = (attr_f64(node, "x"), attr_f64(node, "y"));
@@ -1081,6 +1150,7 @@ fn draw_svg_image(
     node: &azul_core::xml::XmlNode,
     pixmap: &mut AzulPixmap,
     group_transform: &TransAffine,
+    doc: &SvgDoc<'_>,
 ) {
     let Some(href) = node
         .attributes
@@ -1092,6 +1162,9 @@ fn draw_svg_image(
     let Some(image) = decode_data_uri_image(href.as_str()) else {
         return;
     };
+    // Unpacked, and at most the whole picture below painted with it.
+    doc.budget.painted(pixel_count(&image));
+    doc.budget.painted(pixel_count(pixmap));
     let (iw, ih) = (f64::from(image.width), f64::from(image.height));
     if iw <= 0.0 || ih <= 0.0 {
         return;
@@ -1188,6 +1261,8 @@ fn draw_svg_shape(
         return;
     };
     let bbox = path_bounds(&path_storage);
+    let length = polygon_length(&path_storage);
+    let points = path_storage.total_vertices() as u64;
 
     // Flatten bezier curves into line segments for the rasterizer
     let mut curved = agg_rust::conv_curve::ConvCurve::new(path_storage);
@@ -1227,11 +1302,16 @@ fn draw_svg_shape(
     if let Some(mut color) = fill_color {
         color.a = (f64::from(color.a) * fill_opacity * opacity).min(255.0) as u8;
         let mut transformed = ConvTransform::new(&mut curved, elem_transform);
-        agg_fill_path(pixmap, &mut transformed, &color, rule);
+        doc.budget.painted(agg_fill_path_counted(
+            pixmap,
+            &mut transformed,
+            &color,
+            rule,
+        ));
     } else if let Some(pattern) = fill_attr
         .as_deref()
         .and_then(|f| doc.paint_server(f))
-        .filter(|n| n.node_type.as_str().eq_ignore_ascii_case("pattern"))
+        .filter(|part| part.node.node_type.as_str().eq_ignore_ascii_case("pattern"))
     {
         let mut transformed = ConvTransform::new(&mut curved, elem_transform);
         fill_svg_pattern(
@@ -1265,19 +1345,38 @@ fn draw_svg_shape(
         // The stroke in user space (dashed, then outlined),
         // then the element's transform.
         let stroke = SvgStrokeStyle::of(child_node, group_style);
-        if stroke.dashes.is_empty() {
-            let mut conv_stroke = ConvStroke::new(&mut curved);
-            stroke.configure(&mut conv_stroke);
-            let mut transformed = ConvTransform::new(&mut conv_stroke, elem_transform);
-            agg_fill_path(pixmap, &mut transformed, &color, FillingRule::NonZero);
+        let dashes = if stroke.dashes.is_empty() {
+            Dashes::DrawnSolid
         } else {
-            let mut dashed = agg_rust::conv_dash::ConvDash::new(&mut curved);
-            stroke.dash(&mut dashed);
-            let mut conv_stroke = ConvStroke::new(&mut dashed);
-            stroke.configure(&mut conv_stroke);
-            let mut transformed = ConvTransform::new(&mut conv_stroke, elem_transform);
-            agg_fill_path(pixmap, &mut transformed, &color, FillingRule::NonZero);
+            doc.budget
+                .dashes(length, stroke.dash_period(), stroke.dashes.len())
+        };
+        // Every point of the path is a corner, every dash has two ends.
+        let corners = match dashes {
+            Dashes::DrawnSolid => points,
+            Dashes::Walked(count) => points.saturating_add(count.saturating_mul(2)),
+        };
+        if doc.budget.outline(corners, stroke.width) == Room::Spent {
+            return;
         }
+        let nonzero = FillingRule::NonZero;
+        let painted = match dashes {
+            Dashes::DrawnSolid => {
+                let mut conv_stroke = ConvStroke::new(&mut curved);
+                stroke.configure(&mut conv_stroke);
+                let mut transformed = ConvTransform::new(&mut conv_stroke, elem_transform);
+                agg_fill_path_counted(pixmap, &mut transformed, &color, nonzero)
+            }
+            Dashes::Walked(_) => {
+                let mut dashed = agg_rust::conv_dash::ConvDash::new(&mut curved);
+                stroke.dash(&mut dashed);
+                let mut conv_stroke = ConvStroke::new(&mut dashed);
+                stroke.configure(&mut conv_stroke);
+                let mut transformed = ConvTransform::new(&mut conv_stroke, elem_transform);
+                agg_fill_path_counted(pixmap, &mut transformed, &color, nonzero)
+            }
+        };
+        doc.budget.painted(painted);
     }
 }
 
@@ -1320,7 +1419,7 @@ fn path_bounds(path: &PathStorage) -> (f64, f64, f64, f64) {
     clippy::too_many_lines
 )] // device pixel indices and a tile size clamped to 1..=2048; x, y, w, h as SVG names them
 fn fill_svg_pattern(
-    pattern: &azul_core::xml::XmlNode,
+    part: SvgPart<'_>,
     bbox: (f64, f64, f64, f64),
     shape: &mut dyn agg_rust::basics::VertexSource,
     transform: &TransAffine,
@@ -1334,6 +1433,7 @@ fn fill_svg_pattern(
     if doc.use_depth.get() >= SvgDoc::MAX_USE_DEPTH || opacity.is_nan() || opacity <= 0.0 {
         return;
     }
+    let pattern = part.node;
     let attr = |key: &str| {
         pattern
             .attributes
@@ -1373,6 +1473,12 @@ fn fill_svg_pattern(
     let scale = tile_to_device.get_scale().max(1e-6);
     let tw = ((w * scale).ceil() as u32).clamp(1, 2048);
     let th = ((h * scale).ceil() as u32).clamp(1, 2048);
+    // The tile, and the shape's mask that is painted and then gone over once.
+    doc.budget.painted(u64::from(tw) * u64::from(th));
+    doc.budget.painted(pixel_count(pixmap).saturating_mul(2));
+    if doc.budget.repeat(part.weight) == Room::Spent {
+        return;
+    }
     let Some(mut tile) = AzulPixmap::new(tw, th) else {
         return;
     };
@@ -1606,7 +1712,11 @@ fn first_coordinate(node: &azul_core::xml::XmlNode, key: &str) -> f64 {
 /// element's transform places and scales the run; a rotated or skewed run is
 /// drawn upright at its scale.
 #[cfg(all(feature = "std", feature = "xml"))]
-#[allow(clippy::cast_possible_truncation)] // device px and colour channels
+#[allow(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    clippy::too_many_arguments
+)] // device px and colour channels
 fn draw_text_element(
     node: &azul_core::xml::XmlNode,
     pixmap: &mut AzulPixmap,
@@ -1615,6 +1725,7 @@ fn draw_text_element(
     group_color: Option<&str>,
     paint: &SvgPaintContext,
     text: &mut SvgText,
+    doc: &SvgDoc<'_>,
 ) {
     let content = element_text(node)
         .split_whitespace()
@@ -1667,6 +1778,10 @@ fn draw_text_element(
     if !size_px.is_finite() || size_px < 0.5 {
         return;
     }
+    // A letter covers its em at most, and no more than the picture.
+    let letter = ((size_px * size_px) as u64).min(pixel_count(pixmap));
+    let letters = content.chars().count() as u64;
+    doc.budget.painted(letters.saturating_mul(letter.max(1)));
     text.draw(
         pixmap,
         &content,
@@ -1885,6 +2000,10 @@ fn parse_svg_color(s: &str) -> Option<Rgba8> {
         a: c.a,
     })
 }
+
+#[cfg(all(test, feature = "std", feature = "xml"))]
+#[path = "svg_budget_test.rs"]
+mod budget_tests;
 
 #[cfg(all(test, feature = "std", feature = "xml"))]
 #[allow(clippy::float_cmp)] // exact f64 compares are the point here: they assert parse fidelity, not arithmetic
@@ -3840,9 +3959,9 @@ mod autotest_generated {
 
     #[test]
     fn render_svg_group_deep_nesting_does_not_stack_overflow() {
-        // render_svg_group_with_style recurses once per nesting level. Run on a
-        // 128 MiB stack so that a genuinely linear-depth recursion is proven
-        // safe instead of coin-flipping on the 2 MiB default test stack.
+        // render_svg_group_with_style recurses once per nesting level, down to
+        // `ContentLimits::svg_depth`: what lies deeper is left out. The tree itself is
+        // made and dropped level by level, so this runs on a 128 MiB stack.
         let child = std::thread::Builder::new()
             .stack_size(128 * 1024 * 1024)
             .spawn(|| {
@@ -3862,7 +3981,7 @@ mod autotest_generated {
             child
                 .join()
                 .expect("4000-deep <g> nesting must not overflow"),
-            [255, 0, 0, 255]
+            [255, 255, 255, 255]
         );
     }
 

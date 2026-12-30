@@ -109,6 +109,10 @@ impl azul_core::host_invoker::HostCtxCarrier for TimerCallbackInfo {
         self.callback_info.install_host_ctx(ctx);
     }
 
+    fn set_call_number(&mut self, call: u64) {
+        self.callback_info.set_call_number(call);
+    }
+
     fn words(&self) -> Option<azul_core::host_invoker::CallbackWords> {
         azul_core::host_invoker::HostCtxCarrier::words(&self.callback_info)
     }
@@ -666,7 +670,7 @@ impl TimerCallbackInfo {
 
     /// Get current window flags
     #[must_use]
-    pub const fn get_current_window_flags(&self) -> WindowFlags {
+    pub fn get_current_window_flags(&self) -> WindowFlags {
         self.callback_info.get_current_window_flags()
     }
 
@@ -678,7 +682,7 @@ impl TimerCallbackInfo {
 
     /// Get current mouse state
     #[must_use]
-    pub const fn get_current_mouse_state(&self) -> MouseState {
+    pub fn get_current_mouse_state(&self) -> MouseState {
         self.callback_info.get_current_mouse_state()
     }
 
@@ -732,19 +736,19 @@ impl TimerCallbackInfo {
 
     /// Check if dragging is active
     #[must_use]
-    pub const fn is_dragging(&self) -> bool {
+    pub fn is_dragging(&self) -> bool {
         self.callback_info.get_current_mouse_state().left_down
     }
 
     /// Check if drag is active
     #[must_use]
-    pub const fn is_drag_active(&self) -> bool {
+    pub fn is_drag_active(&self) -> bool {
         self.callback_info.get_current_mouse_state().left_down
     }
 
     /// Check if node drag is active
     #[must_use]
-    pub const fn is_node_drag_active(&self) -> bool {
+    pub fn is_node_drag_active(&self) -> bool {
         self.callback_info.get_current_mouse_state().left_down
     }
 

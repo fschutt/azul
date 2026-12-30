@@ -192,15 +192,7 @@ pub fn open(bytes: &[u8], limits: &Limits, password: Option<&str>) -> Result<Ope
             #[cfg(feature = "calamine")]
             {
                 if package.has("xl/workbook.bin") || is_ods(bytes) {
-                    // the reader of OpenDocument spreadsheets waits for the end tag of a table and never stops at the end of the text
-                    if is_ods(bytes) {
-                        check_ods(bytes, limits)?;
-                    }
-                    return from_calamine(bytes, limits).map_err(|r| match r {
-                        // calamine's own words ("Cannot detect file format") say nothing to a person
-                        Refusal::Unreadable(_) if is_ods(bytes) => Refusal::Unreadable("this OpenDocument spreadsheet could not be read: it may be protected with a password or damaged".to_string()),
-                        other => other,
-                    });
+                    return from_calamine(bytes, limits);
                 }
             }
             Err(other_zip(&package, bytes))
@@ -214,32 +206,10 @@ fn is_ods(bytes: &[u8]) -> bool {
     package::read_part(bytes, "mimetype", 1 << 10).is_some_and(|m| String::from_utf8_lossy(&m).contains("opendocument.spreadsheet"))
 }
 
-/// The XML parts of an OpenDocument spreadsheet, checked for their shape before calamine reads them: its reader loops without end on a
-/// table that is never closed, so a file whose elements do not close is refused here, with the part and the element, and is never given
-/// to it.
-#[cfg(feature = "calamine")]
-fn check_ods(bytes: &[u8], limits: &Limits) -> Result<(), Refusal> {
-    for part in ["content.xml", "styles.xml", "meta.xml"] {
-        let Some(raw) = package::read_part(bytes, part, limits.max_xml_bytes) else {
-            continue;
-        };
-        crate::xml_lite::balance(&String::from_utf8_lossy(&raw)).map_err(|why| Refusal::Unreadable(format!("the OpenDocument spreadsheet is damaged: {part}: {why}")))?;
-    }
-    Ok(())
-}
-
 /// A spreadsheet that calamine reads (`.xls`, `.xlsb`, `.ods`), as the package the engine reads.
 #[cfg(feature = "calamine")]
 fn from_calamine(bytes: &[u8], limits: &Limits) -> Result<Opened, Refusal> {
-    // the reader keeps every cell in memory: a big old workbook is refused before it is read
-    if !is_ods(bytes) && bytes.len() as u64 > limits.max_legacy_sheet_bytes {
-        return Err(Refusal::FileTooLarge { bytes: bytes.len() as u64, max: limits.max_legacy_sheet_bytes });
-    }
-    // the reader reserves memory for the sheet size the file claims: a claim no sheet has is refused before it is believed
-    if bytes.starts_with(&OLE_MAGIC) {
-        crate::biff_dims::check_xls(bytes, limits)?;
-    }
-    let made = crate::sheets_import::to_xlsx_within(bytes, limits.max_xml_bytes)?;
+    let made = crate::sheets_import::to_xlsx_within(bytes, limits)?;
     let info = package::open(&made, limits)?;
     Ok(Opened { family: Family::Excel, package: made, info, origin: Origin::Legacy })
 }
@@ -257,8 +227,7 @@ enum Ole {
 #[cfg(feature = "docx")]
 fn sniff_ole(bytes: &[u8]) -> Result<Ole, Refusal> {
     use office_oxide::{cfb::CfbReader, DocumentFormat};
-    // a panic is a refusal where the build unwinds; a shipped build aborts, so the reader is only as safe as `open_test` makes it
-    std::panic::catch_unwind(|| -> Result<Ole, Refusal> {
+    crate::foreign::read(bytes.to_vec(), bytes.len() as u64, |bytes| -> Result<Ole, Refusal> {
         let reader = CfbReader::new(std::io::Cursor::new(bytes)).map_err(|e| Refusal::Unreadable(e.to_string()))?;
         Ok(if reader.has_stream("EncryptionInfo") && reader.has_stream("EncryptedPackage") {
             Ole::Encrypted
@@ -273,8 +242,7 @@ fn sniff_ole(bytes: &[u8]) -> Result<Ole, Refusal> {
         } else {
             Ole::Unknown
         })
-    })
-    .map_err(|_| Refusal::Unreadable("the reader stopped on this file".to_string()))?
+    })?
 }
 
 #[cfg(not(feature = "docx"))]
@@ -313,7 +281,7 @@ fn open_ole(bytes: &[u8], limits: &Limits, password: Option<&str>) -> Result<Ope
 const DEFAULT_PASSWORDS: [&str; 2] = ["", "VelvetSweatshop"];
 
 /// Whether every entry of the file's directory that the decryption reaches has a name. The decryption reads the length of a name and takes
-/// two away from it: a name of no length makes it index outside its buffer, and a shipped app aborts on that. The walk is the one the
+/// two away from it: a name of no length makes it index outside its buffer. The walk is the one the
 /// decryption makes: from the root through the children, and from each entry through its two siblings.
 #[cfg(feature = "crypto")]
 fn directory_is_named(bytes: &[u8]) -> bool {
@@ -365,6 +333,16 @@ fn open_protected_workbook(bytes: &[u8], limits: &Limits, password: Option<&str>
 #[cfg(feature = "crypto")]
 const MAX_ENCRYPTION_INFO_BYTES: usize = 32 * 1024;
 
+/// What came of one password.
+#[cfg(feature = "crypto")]
+enum Tried {
+    Opened(Vec<u8>),
+    /// The password does not open the file.
+    Closed,
+    /// The reader does not know this encryption.
+    Unknown,
+}
+
 #[cfg(feature = "crypto")]
 fn decrypt(bytes: &[u8], limits: &Limits, password: Option<&str>) -> Result<Opened, Refusal> {
     if !directory_is_named(bytes) {
@@ -380,8 +358,16 @@ fn decrypt(bytes: &[u8], limits: &Limits, password: Option<&str>) -> Result<Open
     };
     let mut unsupported = false;
     for pass in tries {
-        match office_crypto::decrypt_from_bytes(bytes.to_vec(), pass) {
-            Ok(plain) => {
+        let pass = pass.to_string();
+        // the reader takes the length of a key from the file: a wrong one makes it panic
+        let tried = crate::foreign::read(bytes.to_vec(), bytes.len() as u64 * 2, move |bytes| match office_crypto::decrypt_from_bytes(bytes, &pass) {
+            Ok(plain) => Tried::Opened(plain),
+            // its own words are for programmers
+            Err(office_crypto::DecryptError::Unimplemented(_)) => Tried::Unknown,
+            Err(_) => Tried::Closed,
+        })?;
+        match tried {
+            Tried::Opened(plain) => {
                 if plain.starts_with(&OLE_MAGIC) {
                     // an old binary file inside the protection: its decrypted compound file is read as one, and never decrypted again
                     return match sniff_ole(&plain)? {
@@ -401,9 +387,8 @@ fn decrypt(bytes: &[u8], limits: &Limits, password: Option<&str>) -> Result<Open
                     Err(other) => return Err(other),
                 }
             }
-            // an encryption the reader does not implement (its own words are for programmers)
-            Err(office_crypto::DecryptError::Unimplemented(_)) => unsupported = true,
-            Err(_) => {}
+            Tried::Unknown => unsupported = true,
+            Tried::Closed => {}
         }
     }
     match (unsupported, password) {
@@ -422,7 +407,7 @@ fn decrypt(_bytes: &[u8], _limits: &Limits, password: Option<&str>) -> Result<Op
 /// package. The result passes the same checks as any package.
 #[cfg(feature = "docx")]
 fn convert_old(bytes: &[u8], format: office_oxide::DocumentFormat, limits: &Limits) -> Result<Opened, Refusal> {
-    use office_oxide::{create::create_from_ir_to_writer, DocumentFormat, Document as OfficeDocument};
+    use office_oxide::{create::create_from_ir_to_writer, DocumentFormat};
     // a spreadsheet is read by calamine when the feature is on; office_oxide is the second try
     #[cfg(feature = "calamine")]
     {
@@ -430,7 +415,7 @@ fn convert_old(bytes: &[u8], format: office_oxide::DocumentFormat, limits: &Limi
             match from_calamine(bytes, limits) {
                 Ok(opened) => return Ok(opened),
                 // too big for this reader is too big for the second one as well
-                Err(big @ (Refusal::FileTooLarge { .. } | Refusal::SheetTooBig { .. })) => return Err(big),
+                Err(big @ (Refusal::FileTooLarge { .. } | Refusal::SheetTooBig { .. } | Refusal::TotalTooLarge { .. } | Refusal::TooManyCells { .. })) => return Err(big),
                 Err(_) => {}
             }
         }
@@ -440,14 +425,12 @@ fn convert_old(bytes: &[u8], format: office_oxide::DocumentFormat, limits: &Limi
         DocumentFormat::Xls => (DocumentFormat::Xlsx, Family::Excel),
         _ => (DocumentFormat::Pptx, Family::PowerPoint),
     };
-    let options = crate::docx_read::parse_options();
-    let made = std::panic::catch_unwind(|| {
-        let opened = OfficeDocument::from_reader_with(std::io::Cursor::new(bytes.to_vec()), format, &options).map_err(|e| e.to_string())?;
+    let made = crate::oxide::read(bytes, format, move |opened| {
         let mut out = std::io::Cursor::new(Vec::new());
         create_from_ir_to_writer(&opened.to_ir(), target, &mut out).map_err(|e| e.to_string())?;
         Ok::<Vec<u8>, String>(out.into_inner())
-    })
-    .map_err(|_| Refusal::Unreadable("the reader stopped on this file".to_string()))?
+    })?
+    .and_then(|made| made)
     .map_err(Refusal::Unreadable)?;
     let package = package::open(&made, limits)?;
     if package.kind() != family.kind() {

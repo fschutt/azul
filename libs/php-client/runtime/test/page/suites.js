@@ -69,6 +69,23 @@ export const suites = {
     return { waiting: php.waiting };
   },
 
+  /** Files that were compiled at the start run as they do without it: a class is there before its line, and two files may declare one name. */
+  async ahead({ waiting }) {
+    const pak = writePak({
+      "plugin.php": "<?php require __DIR__ . '/child.php'; class Base { const NAME = 'base'; } echo Child::NAME;",
+      "child.php": "<?php class Child extends Base {}",
+      "other.php": "<?php class Base { const NAME = 'other'; } echo Base::NAME;",
+      "broken.php": "<?php class {",
+    }, 1700000000);
+    const start = (compile) => Php.start({ module: fetch("/php.wasm"), waiting, mounts: [{ at: "/app", pak }], compile });
+    const [php, plain] = [await start(["/app/plugin.php", "/app/child.php", "/app/other.php", "/app/broken.php"]), await start([])];
+    check("compiled", php.compiled, 3);
+    for (const [name, wanted] of [["plugin", "base"], ["other", "other"]]) {
+      for (const [how, one] of [["ahead", php], ["not ahead", plain]]) check(`${name}, ${how}`, text((await one.run({ script: `/app/${name}.php` })).body), wanted);
+    }
+    return { waiting: php.waiting };
+  },
+
   /** 300 requests: the memory stays where the largest one left it, and nothing is found of the one before. */
   async many({ waiting }) {
     const php = await Php.start({ module: fetch("/php.wasm"), waiting, mounts: [{ at: "/app", pak: none }] });

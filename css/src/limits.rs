@@ -36,6 +36,20 @@ pub struct ContentLimits {
     pub calc_depth: usize,
     /// The numbers, operators and brackets of one `calc()`. A value over it is invalid.
     pub calc_parts: usize,
+    /// What the rules of one stylesheet that lie inside each other may multiply to: the parts of
+    /// their selectors, and the declarations and conditions that each selector gets a copy of.
+    /// A rule for which there is no room is left out, and so are those inside it.
+    pub css_parts: usize,
+    /// For a short stylesheet less than [`Self::css_parts`]: this many for each byte of it, ...
+    pub css_parts_per_byte: usize,
+    /// ... and this many besides.
+    pub css_parts_at_least: usize,
+    /// The bytes of all custom properties (`--name`) one element defines, each `var()` in them
+    /// replaced. One that no longer fits is invalid, as one is that names itself.
+    pub css_variable_bytes: usize,
+    /// The rows or columns one `grid-template` lists, each `repeat()` written out. A longer list is
+    /// invalid.
+    pub grid_tracks: usize,
     /// The columns of one table. Cells to the right of it are not drawn; a cell that spans more
     /// (`colspan=1000`, which pages write for "all of them") ends there.
     /// Our widest table has 17, a 58th of it.
@@ -47,6 +61,27 @@ pub struct ContentLimits {
     /// The dashes or dots of one line. A line with more is drawn solid.
     /// (A dotted line of one pixel around a page of 100,000 pixels has 100,000.)
     pub border_dashes: usize,
+    /// The bytes of one picture once it is unpacked, four for each pixel. A PNG of a hundred
+    /// bytes can say that it is a million pixels wide and high; it is not shown.
+    /// (A photo of 100 megapixels has 400 MB.)
+    pub picture_bytes: usize,
+    /// The elements of one drawing that are drawn once more because a `<use>` or a pattern names
+    /// them; one with long attributes counts as several. Further ones are left out.
+    pub svg_repeated: usize,
+    /// The pixels painted for one drawing, those painted over each other all counted: a thousand
+    /// times a screen of 3840 x 2160. After that nothing more of it is painted.
+    pub svg_pixels: u64,
+    /// For a drawing so large that [`Self::svg_pixels`] would be used up early: how often each of
+    /// its pixels may be painted at least.
+    pub svg_overpaint: u64,
+    /// The groups with an opacity or a blend mode that lie inside each other in one drawing. Each
+    /// one needs a picture as large as the drawing while it is painted. One deeper inside is
+    /// painted without its opacity.
+    pub svg_layers: usize,
+    /// How deep the elements of one drawing lie inside each other while it is painted, those that
+    /// a `<use>` or a pattern puts there included: sixteen parts that name each other, each one
+    /// [`Self::depth`] deep, are 8,192 levels. What lies deeper is left out.
+    pub svg_depth: usize,
 }
 
 impl ContentLimits {
@@ -60,9 +95,20 @@ impl ContentLimits {
             depth: 512,
             calc_depth: 32,
             calc_parts: 1_000,
+            css_parts: 4_000_000,
+            css_parts_per_byte: 16,
+            css_parts_at_least: 20_000,
+            css_variable_bytes: 4 * 1024 * 1024,
+            grid_tracks: 100_000,
             table_columns: 1_000,
             table_slots: 1_000_000,
             border_dashes: 1_048_576,
+            picture_bytes: 512 * 1024 * 1024,
+            svg_repeated: 1_000_000,
+            svg_pixels: 8_000_000_000,
+            svg_overpaint: 64,
+            svg_layers: 16,
+            svg_depth: 128,
         }
     }
 

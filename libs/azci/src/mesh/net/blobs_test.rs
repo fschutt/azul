@@ -54,7 +54,7 @@ fn tree(name: &str) -> (crate::scratch::Scratch, Vec<String>) {
 #[test]
 fn a_tree_becomes_a_manifest_and_comes_out_the_same() {
     let (top, names) = tree("blobs-tree");
-    let (manifest, paths) = build_manifest(&top, &names).unwrap();
+    let (manifest, paths) = build_manifest(Worker::locked(), &top, &names).unwrap();
     assert_eq!(Manifest::parse(&manifest.to_bytes()).unwrap(), manifest);
     assert_eq!(manifest.wants().len(), 2, "two files with the same bytes are one want (and the script is the other)");
     assert_eq!(paths.len(), 2);
@@ -64,7 +64,7 @@ fn a_tree_becomes_a_manifest_and_comes_out_the_same() {
         assert_eq!(&store.put(&fs::read(path).unwrap()).unwrap(), id);
     }
     let out = scratch("blobs-tree-out");
-    materialize(&manifest, &store, &out).unwrap();
+    materialize(Worker::locked(), &manifest, &store, &out).unwrap();
     assert_eq!(fs::read(out.join("copy.txt")).unwrap(), b"same");
     assert_eq!(fs::read_to_string(out.join("sub/run.sh")).unwrap(), "#!/bin/sh\necho hi\n");
     #[cfg(unix)]
@@ -100,7 +100,7 @@ fn nothing_is_written_through_a_link() {
     let store = BlobStore::open(keep3.to_path_buf()).unwrap();
     let id = store.put(b"x").unwrap();
     let manifest = Manifest { entries: vec![Entry { path: "door/file".to_string(), id, size: 1, exec: false, link: None }] };
-    let error = materialize(&manifest, &store, &out).unwrap_err();
+    let error = materialize(Worker::locked(), &manifest, &store, &out).unwrap_err();
     assert!(error.contains("a symbolic link or a file is where a folder belongs"), "{error}");
     assert!(!elsewhere.join("file").exists());
 }
@@ -111,7 +111,7 @@ fn two_names_of_a_list_that_are_one_on_this_disk_are_refused_with_both_names() {
     let store = BlobStore::open(keep.to_path_buf()).unwrap();
     let entry = |path: &str, text: &str| Entry { path: path.to_string(), id: store.put(text.as_bytes()).unwrap(), size: text.len() as u64, exec: false, link: None };
     let manifest = Manifest { entries: vec![entry("a/Read.me", "first"), entry("a/read.me", "second")] };
-    match materialize(&manifest, &store, &out) {
+    match materialize(Worker::locked(), &manifest, &store, &out) {
         Ok(()) => assert_eq!(fs::read_to_string(out.join("a/read.me")).unwrap(), "second"),
         Err(why) => assert!(why.contains("\"a/Read.me\" and \"a/read.me\""), "{why}"),
     }
@@ -131,7 +131,7 @@ fn a_link_of_a_list_is_not_the_way_of_a_file_below_its_other_name() {
     let id = store.put(b"of a stranger").unwrap();
     let link = Entry { path: "AB".to_string(), id: String::new(), size: 0, exec: false, link: Some("../home".to_string()) };
     let file = Entry { path: "Ab/key".to_string(), id, size: 13, exec: false, link: None };
-    if let Err(why) = materialize(&Manifest { entries: vec![link, file] }, &store, &out) {
+    if let Err(why) = materialize(Worker::locked(), &Manifest { entries: vec![link, file] }, &store, &out) {
         assert!(why.contains("\"AB\" and \"Ab/key\""), "{why}");
     }
     assert_eq!(fs::read_to_string(bed.join("home/key")).unwrap(), "of the person");
@@ -146,7 +146,7 @@ fn a_file_behind_a_link_does_not_come_on_the_list() {
     }
     fs::write(bed.join("home/key"), "of the person").unwrap();
     std::os::unix::fs::symlink("../home", bed.join("top/keys")).unwrap();
-    let why = build_manifest(&bed.join("top"), &["keys/key".to_string()]).unwrap_err();
+    let why = build_manifest(Worker::locked(), &bed.join("top"), &["keys/key".to_string()]).unwrap_err();
     assert!(why.contains("is a link"), "{why}");
 }
 
@@ -233,4 +233,72 @@ fn a_link_that_points_out_of_the_tree_is_refused_and_a_link_inside_is_kept() {
         let manifest = Manifest::parse(&link(path, target)).unwrap_or_else(|e| panic!("{path} -> {target}: {e}"));
         assert_eq!(manifest.entries[0].link.as_deref(), Some(target));
     }
+}
+
+/// A program of a job goes on after its end, and puts a link to a key of the person in the place of an output that is on the list already.
+#[cfg(unix)]
+#[test]
+fn a_file_that_a_job_exchanged_after_the_list_was_made_does_not_leave_the_machine() {
+    let bed = scratch("blobs-exchanged");
+    let store = BlobStore::open(bed.join("store")).unwrap();
+    let giving = Giving::new("net", Id::parse(&"07".repeat(48)).unwrap(), &store);
+    let large = vec![b'x'; usize::try_from(OWN_CARRIER_BYTES).unwrap() + 1];
+    for (name, bytes) in [("small", b"made".as_slice()), ("large", large.as_slice())] {
+        let (made, key) = (bed.join(name), bed.join(format!("key-{name}")));
+        fs::write(&made, bytes).unwrap();
+        let mut other = bytes.to_vec();
+        other[0] = b'K';
+        fs::write(&key, &other).unwrap();
+        let id = id_of_bytes(bytes).unwrap();
+        giving.allow_of_job(id.clone(), OfJob { work: bed.to_path_buf(), name: name.to_string(), bytes: bytes.len() as u64 });
+        let loaded = giving.load(vec![id.clone()]).unwrap();
+        assert_eq!(loaded.load.carriers.iter().map(|carrier| carrier.holds.len()).sum::<usize>(), 1, "{name}: the control");
+        drop(loaded);
+
+        fs::remove_file(&made).unwrap();
+        std::os::unix::fs::symlink(&key, &made).unwrap();
+        let of_the_person = |loaded: &Loaded| loaded.made.iter().any(|path| fs::read(path).unwrap().starts_with(b"K"));
+        let loaded = giving.load(vec![id.clone()]).unwrap();
+        assert!(loaded.load.missing == [id.clone()] && !of_the_person(&loaded), "{name}: a link");
+        drop(loaded);
+        // another file of the same length, with no link
+        fs::remove_file(&made).unwrap();
+        fs::copy(&key, &made).unwrap();
+        let loaded = giving.load(vec![id.clone()]).unwrap();
+        assert_eq!(loaded.load.missing, [id.clone()]);
+        assert!(loaded.load.carriers.iter().all(|carrier| carrier.holds.is_empty()), "{name}: another file");
+        drop(loaded);
+        // one of 1 TB that takes no room on this disk, until somebody copies it
+        fs::File::create(&made).unwrap().set_len(1 << 40).unwrap();
+        let loaded = giving.load(vec![id.clone()]).unwrap();
+        assert!(loaded.load.missing == [id.clone()] && loaded.made.iter().all(|path| fs::metadata(path).unwrap().len() == 0), "{name}: a huge file");
+        assert_eq!(giving.sizes(vec![id.clone()]).0, [(id, bytes.len() as u64)], "{name}: the size of the list, and not of what stands there");
+    }
+}
+
+/// The folder above an output is a link to the home of the person now. Its files stay there, and so does what they are.
+#[cfg(unix)]
+#[test]
+fn a_folder_that_a_job_exchanged_gives_no_file_of_the_person() {
+    let bed = scratch("blobs-folder");
+    let (work, home) = (bed.join("work"), bed.join("home"));
+    fs::create_dir_all(work.join("out")).unwrap();
+    fs::create_dir_all(&home).unwrap();
+    let giving = Giving::new("net", Id::parse(&"07".repeat(48)).unwrap(), &BlobStore::open(bed.join("store")).unwrap());
+    let large = vec![b'x'; usize::try_from(OWN_CARRIER_BYTES).unwrap() + 1];
+    for (name, bytes) in [("small", b"made".as_slice()), ("large", large.as_slice())] {
+        // the same bytes, so that only the way to the file is wrong
+        fs::write(work.join("out").join(name), bytes).unwrap();
+        fs::write(home.join(name), bytes).unwrap();
+        giving.allow_of_job(id_of_bytes(bytes).unwrap(), OfJob { work: work.clone(), name: format!("out/{name}"), bytes: bytes.len() as u64 });
+    }
+    let ids = vec![id_of_bytes(b"made").unwrap(), id_of_bytes(&large).unwrap()];
+    assert!(giving.load(ids.clone()).unwrap().load.missing.is_empty(), "the control");
+    fs::rename(work.join("out"), work.join("old")).unwrap();
+    std::os::unix::fs::symlink(&home, work.join("out")).unwrap();
+    let mut missing = giving.load(ids.clone()).unwrap().load.missing.clone();
+    missing.sort_unstable();
+    let mut all = ids;
+    all.sort_unstable();
+    assert_eq!(missing, all);
 }

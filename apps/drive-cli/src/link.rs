@@ -6,6 +6,7 @@ use std::{fs, io::Read, path::Path};
 
 use azul_storage::{trust::host_of_url, Credentials};
 use serde::Deserialize;
+use zeroize::Zeroizing;
 
 /// The version of the link this build reads.
 pub const LINK_VERSION: u32 = 1;
@@ -155,8 +156,19 @@ impl DriveLink {
     /// `credentials-missing` (the file is not there or not readable), `link-bad:credentials` (it
     /// does not parse), `credentials-expired` (their time has come).
     pub fn credentials(&self, now: u64) -> Result<(Credentials, Option<u64>), String> {
-        let creds = match &self.credentials_file {
-            Some(path) => read_creds(Path::new(path))?,
+        let file = self.credentials_file.as_ref().map(|path| read_creds(Path::new(path))).transpose()?;
+        self.credentials_from(file.as_deref().map(Vec::as_slice), now)
+    }
+
+    /// As [`DriveLink::credentials`], with the bytes of the file that `credentials_file` names: a caller that asks who else can read or change this
+    /// file has opened it already.
+    ///
+    /// # Errors
+    ///
+    /// `link-bad:credentials` and `credentials-expired`, as there.
+    pub fn credentials_from(&self, file: Option<&[u8]>, now: u64) -> Result<(Credentials, Option<u64>), String> {
+        let creds = match file {
+            Some(bytes) => serde_json::from_slice::<Creds>(bytes).map_err(|_| "link-bad:credentials".to_string())?,
             None => self
                 .credentials
                 .clone()
@@ -177,14 +189,14 @@ impl DriveLink {
     }
 }
 
-fn read_creds(path: &Path) -> Result<Creds, String> {
+fn read_creds(path: &Path) -> Result<Zeroizing<Vec<u8>>, String> {
     let file = fs::File::open(path).map_err(|_| "credentials-missing".to_string())?;
-    let mut bytes = Vec::new();
+    let mut bytes = Zeroizing::new(Vec::new());
     file.take(MAX_CREDENTIALS_BYTES as u64 + 1)
         .read_to_end(&mut bytes)
         .map_err(|_| "credentials-missing".to_string())?;
     if bytes.len() > MAX_CREDENTIALS_BYTES {
         return Err("link-bad:credentials".to_string());
     }
-    serde_json::from_slice(&bytes).map_err(|_| "link-bad:credentials".to_string())
+    Ok(bytes)
 }

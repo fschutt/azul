@@ -212,6 +212,8 @@ pub fn list_of(
         channel: plan.channel.clone(),
         issued: plan.issued,
         until: plan.issued.saturating_add(plan.days.saturating_mul(86_400)),
+        // It never goes down: there are documents of that level.
+        document_level: before.map_or(1, |before| before.document_level),
         releases,
     };
     // The reader of the clients decides whether this is a list.
@@ -443,6 +445,43 @@ fn keep_from(before: &List, plan: &Plan, releases: &mut Vec<AppRelease>) -> Resu
     Ok(())
 }
 
+/// The first version of the apps that reads a list with the line `document-level`. (No release with a signed list was out before it.)
+pub const READS_DOCUMENT_LEVEL: &str = "0.3.0";
+
+/// `list` names `level` as the highest level of a shared document, and `before` is the list that is online now. A level that is not above the one in the
+/// list changes nothing.
+///
+/// **The rule for the first list with the line.** An app from before [`READS_DOCUMENT_LEVEL`] refuses the whole list, and with it every update after that. So
+/// a release that reads the line has to be out before a list has it: each version in the list that is online, and each one in the new list, is that new.
+/// Somebody who skipped that release installs once more by hand.
+///
+/// # Errors
+///
+/// [`Why::Older`]: there is no list before, or one of the two lists offers a version that cannot read the line.
+pub fn name_level(list: &mut List, before: Option<&List>, level: u16) -> Result<(), Refusal> {
+    if level <= list.document_level {
+        return Ok(());
+    }
+    let Some(before) = before else {
+        return refuse(
+            Why::Older,
+            format!("the level {level} of documents cannot be in the first list: a release that reads the line has to be out before (--before names its list)"),
+        );
+    };
+    let too_old = |r: &&AppRelease| version::newer(READS_DOCUMENT_LEVEL, &r.version);
+    if let Some(old) = before.releases.iter().chain(&list.releases).find(too_old) {
+        return refuse(
+            Why::Older,
+            format!(
+                "{} {} is offered and cannot read a list with the level {level} of documents, {READS_DOCUMENT_LEVEL} is the first that can: it would get no update any more",
+                old.app, old.version
+            ),
+        );
+    }
+    list.document_level = level;
+    Ok(())
+}
+
 /// The preview: one line for each app and version with its systems and sizes, and what changes against the list before. `others` as in [`list_of`].
 #[must_use]
 pub fn preview(list: &List, before: Option<&List>, others: &[List]) -> String {
@@ -452,6 +491,12 @@ pub fn preview(list: &List, before: Option<&List>, others: &[List]) -> String {
         date(list.issued),
         date(list.until)
     );
+    if list.document_level > 1 {
+        out.push_str(&format!(
+            "shared documents up to the level {}: apps that do not know it ask for an update\n",
+            list.document_level
+        ));
+    }
     for r in &list.releases {
         // A release that is taken over as it was: whoever signs sees that it is an old one, and which files it has.
         // (What it says of holes may be new all the same.)

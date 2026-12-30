@@ -20,15 +20,14 @@ computer you care about: they install packages, start services and write to `/et
 
 | Stand-in | Source |
 | --- | --- |
-| S3 server | versitygw v1.12.0, a Go binary that serves a folder as S3. `github.com/versity/versitygw/releases`. MinIO is not used: it no longer publishes binaries or images (the download answers 410). |
-| S3 client for the bucket | The AWS CLI of the runner image (installed with pip when it is missing). |
+| S3 server | versitygw v1.12.0, a Go binary that serves a folder as S3. `github.com/versity/versitygw/releases`, compared with the SHA-256 in `s3.sh`. A folder of its data is a bucket. MinIO is not used: it no longer publishes binaries or images (the download answers 410). |
 | SQLite, PostgreSQL 14, MySQL 8.0, Redis 6.0 | The packages of Ubuntu 22.04, `apt-get install`. |
-| MariaDB 11 | The official image `mariadb:11`. The test mounts the azdrive program into the container and runs it there. |
-| MongoDB 7 | The official image `mongo:7` for the server. The MongoDB Database Tools 100.9.4 from `fastdl.mongodb.org` for `mongodump` and `mongorestore`. |
+| MariaDB 11 | The official image `mariadb:11.8.9`, by its SHA-256. The test mounts the azdrive program into the container and runs it there. |
+| MongoDB 7 | The official image `mongo:7.0.48` for the server, by its SHA-256. The MongoDB Database Tools 100.9.4 from `fastdl.mongodb.org` for `mongodump` and `mongorestore`. |
 | For `restore.sh`: PostgreSQL 16.6, Redis 7.2.6, SQLite 3.47.2 | The source archives of postgresql.org, redis.io and sqlite.org, compiled. |
 | For `restore.sh`: MariaDB 11.4.4, MongoDB 7.0.15 with tools 100.10.0 and mongosh 2.3.4 | The binary archives of archive.mariadb.org and mongodb.com. |
 | systemd and cron | The ones of the runner. |
-| Container without systemd | The image `debian:12-slim`. |
+| Container without systemd | The image `debian:bookworm-20261123-slim`, by its SHA-256. |
 | launchd | The one of the macOS 15 runner. |
 
 ## Known deviations from a real deployment

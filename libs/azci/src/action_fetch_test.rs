@@ -61,7 +61,7 @@ fn an_action_is_fetched_at_its_commit_and_kept() {
     assert_eq!(shelf.fetch(&named("acme/tool/sub", "v1")).unwrap().meta_text().unwrap(), "name: sub\n");
     let into = root.join("into");
     fs::create_dir_all(&into).unwrap();
-    kept.unpack(&into).unwrap();
+    kept.unpack(Worker::locked(), &into).unwrap();
     assert_eq!(fs::read_to_string(into.join("dist/index.js")).unwrap(), "1");
     assert!(!into.join(".git").exists());
     // a commit that is kept needs no server
@@ -96,7 +96,7 @@ fn a_kept_file_that_was_changed_is_fetched_again_and_never_unpacked() {
     fs::write(&kept.file, &bytes).unwrap();
     let into = root.join("into");
     fs::create_dir_all(&into).unwrap();
-    assert!(kept.unpack(&into).unwrap_err().contains("changed since"));
+    assert!(kept.unpack(Worker::locked(), &into).unwrap_err().contains("changed since"));
     assert_eq!(fs::read_dir(&into).unwrap().count(), 0);
     let again = shelf.fetch(&named("acme/tool", &first)).unwrap();
     assert_eq!(again.meta_text().unwrap(), "name: first\n");
@@ -155,7 +155,7 @@ fn a_link_that_leads_out_of_the_action_refuses_it() {
     let kept = shelf.fetch(&named("acme/tool", &commit)).unwrap();
     let into = root.join("into");
     fs::create_dir_all(&into).unwrap();
-    assert!(kept.unpack(&into).unwrap_err().contains("out of the folder"));
+    assert!(kept.unpack(Worker::locked(), &into).unwrap_err().contains("out of the folder"));
 }
 
 #[test]

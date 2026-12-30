@@ -83,10 +83,6 @@ pub(crate) fn reduce(ws: &mut Ws, act: RequestsAct, out: &mut Vec<Effect>) {
         ws.close_sheet();
         return;
     }
-    // a folder that the workspace knows already is offered
-    if ws.requests_ui.drafts.folder.is_empty() {
-        ws.requests_ui.drafts.folder.clone_from(&ws.workspace.drive.folder);
-    }
     let pre = Pre::of(ws);
     let shown = ws.view() == View::Requests;
     let cmds = {
@@ -123,7 +119,7 @@ pub(crate) fn due(ws: &Ws, now: u64) -> Option<RequestsAct> {
 pub(crate) fn page(ws: &Ws, app: &RefAny) -> Dom {
     let pre = Pre::of(ws);
     let f = facts!(ws, pre, true);
-    ws_requests_ui::page(&ws.requests_ui, &ws.workspace, &f, app)
+    ws_requests_ui::page(&ws.requests_ui, &ws.workspace, &crate::ws_folder::known(ws), &f, app)
 }
 
 /// The title (a key) and the content of the sheet.

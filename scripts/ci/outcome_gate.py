@@ -312,9 +312,14 @@ def commit_since(path):
 
 
 def base_since(path, head):
-    """The base for --since: that commit, or where the history of HEAD left it. The first time: the commit before HEAD."""
+    """The base for --since: that commit, or where the history of HEAD left it. The first time: where HEAD left origin/master, and on master itself the commit before HEAD."""
     known = commit_since(path)
-    if known is None: print(f"outcome_gate: {path} is not there yet: only the last commit is judged")
+    if known is None:
+        r = subprocess.run(["git", "merge-base", "origin/master", head], capture_output=True, text=True)      # fails in a checkout that knows no origin/master
+        left = r.stdout.strip()
+        if r.returncode == 0 and left != head:
+            print(f"outcome_gate: {path} is not there yet: everything since {left[:10]} of origin/master is judged"); return left
+        print(f"outcome_gate: {path} is not there yet: only the last commit is judged")
     wanted, depth = (known, 1) if known else (head, 2)
     there = subprocess.run(["git", "rev-parse", "-q", "--verify", (known or f"{head}~1") + "^{commit}"], capture_output=True).returncode == 0
     if not there: git("fetch", "-q", "--no-tags", f"--depth={depth}", "origin", wanted)

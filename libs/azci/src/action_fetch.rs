@@ -19,7 +19,7 @@ use std::{
 use azul_crypto::hash::{HashAlg, Hasher};
 
 use crate::{
-    action_tags, fsio, git,
+    action_tags, file_worker::Worker, fsio, git,
     safe_tar,
     system::{self, Ended},
 };
@@ -422,13 +422,13 @@ impl Kept {
     }
 
     /// Unpacks the whole repository of the action into the empty folder `to`, after the digest was checked again.
-    pub fn unpack(&self, to: &Path) -> Result<(), String> {
+    pub fn unpack(&self, worker: Worker, to: &Path) -> Result<(), String> {
         let wrong = |why: String| format!("{}: {why}", self.named.text());
         if digest_of(&self.file)? != self.digest {
             return Err(wrong("the kept files changed since they were fetched".to_string()));
         }
         let file = fs::File::open(&self.file).map_err(|e| wrong(e.to_string()))?;
-        safe_tar::unpack(std::io::BufReader::new(file), to, 0o077, safe_tar::Limits { entries: MOST_ENTRIES, bytes: MOST_BYTES }).map(|_| ()).map_err(wrong)
+        worker.unpack(file, to, 0o077, safe_tar::Limits { entries: MOST_ENTRIES, bytes: MOST_BYTES }, safe_tar::Rule::Files).map(|_| ()).map_err(wrong)
     }
 }
 

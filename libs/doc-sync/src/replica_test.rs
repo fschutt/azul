@@ -5,10 +5,11 @@ use std::sync::Arc;
 use crate::{
     merge3,
     op::{Kind, Owner, Place, Value},
+    outside::Nobody,
     session::Pace,
-    sim::{body, tick, Rng, World},
-    state::Role,
-    Attrs, Node, Refused, Unsent,
+    sim::{body, person, slides, tick, Rng, World},
+    state::{Role, ITEMS_ALL, LIVE},
+    Attrs, Node, Refused, Replica, Unsent,
 };
 
 /// One world: `steps` random things happen to `people`, then everything calms down and is compared.
@@ -275,4 +276,63 @@ fn a_cell_two_people_write_keeps_both_values_until_somebody_decides() {
     assert!(w.replica(2).conflicts().is_empty());
     assert_eq!(w.replica(2).read().lists["slides"][0].node, Node::default().with("t", Value::text("b")));
     w.check();
+}
+
+/// A word is typed, gets a link and a note by formats, and more is typed behind it. Typed text takes no two so long attributes, so doing the word again
+/// was refused, and all that stood behind it was gone.
+#[test]
+fn a_step_that_is_refused_when_it_is_done_again_takes_none_behind_it_along() {
+    let mut r = Replica::new(person(0), 1);
+    let typed = r.edit(1, false, |e| {
+        e.text(&body(), 0, "hello", &Attrs::default())?;
+        for key in ["link", "note"] {
+            e.format(&body(), 0, 5, key, Value::text(&"x".repeat(1_500)))?;
+        }
+        e.text(&body(), 5, " and later", &Attrs::default())
+    });
+    typed.expect("types");
+    let (base, before) = (r.settled.clone(), r.read());
+    r.carry_over(&base);
+    assert!(before.all_text().contains("hello and later"));
+    assert_eq!(r.read().without_ids(), before.without_ids());
+}
+
+/// Others have filled the document meanwhile: it takes no paragraph and no slide any more. The words are at the end of its text.
+#[test]
+fn the_words_of_a_step_that_a_full_document_refuses_are_in_its_text() {
+    let mut r = Replica::new(person(0), 1);
+    r.edit(1, false, |e| e.text(&body(), 0, "first", &Attrs::default())).expect("types");
+    let start = r.settle_alone().expect("settles");
+    let write = |r: &mut Replica, with_text: bool| {
+        let done = r.edit(2, false, |e| {
+            if with_text {
+                e.items(&body(), 5, 1)?;
+                e.text(&body(), 6, " second", &Attrs::default())?;
+            }
+            let slide = e.items(&slides(), 0, 1)?;
+            e.set(Owner::Item(slide), "title", Value::text("a slide"))?;
+            e.text(&Place::new(Owner::Item(slide), Kind::Text, "body"), 0, "with words", &Attrs::default())?;
+            e.set(Owner::Root, "author", Value::text("Anna"))
+        });
+        done.expect("writes");
+        r.settled.items = ITEMS_ALL;
+        let base = r.settled.clone();
+        r.carry_over(&base);
+        // The others take these steps.
+        let mut log = base;
+        for change in &r.pending.changes {
+            assert_eq!(log.check(change, person(0), Role::Edit), Ok(()));
+            log.apply(change, LIVE);
+        }
+        r.read()
+    };
+    let words = |node: &Node, name: &str| node.texts[name].iter().map(|b| b.text()).collect::<String>();
+    let mut r = Replica::open(person(0), 2, Some(&start), None, &Nobody).expect("opens");
+    let node = write(&mut r, true);
+    assert_eq!(words(&node, "body"), "first second a slide with words");
+    assert_eq!(node.fields["author"], Value::text("Anna"));
+    // A document that has no text yet gets one.
+    let node = write(&mut Replica::new(person(0), 3), false);
+    assert_eq!(words(&node, "title"), "a slide with words");
+    assert_eq!(node.fields["author"], Value::text("Anna"));
 }

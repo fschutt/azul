@@ -59,7 +59,9 @@ publish_crates_io() {
 mirror_push() { # $1 local bare repo, $2 github repo (owner/name), $3 label
   local src="$1" repo="$2" label="$3"
   [ -d "$src" ] || { echo "  [$label] $src not built - nothing to push"; return; }
-  git -C "$src" push --mirror --quiet "https://x-access-token:${AZUL_TAP_PUSH_TOKEN}@github.com/$repo.git" \
+  # Only git asks for the token, and it reads it from the environment: every program on the machine can read an address in the arguments.
+  git -C "$src" -c credential.helper= -c credential.helper='!f() { echo username=x-access-token; echo "password=$AZUL_TAP_PUSH_TOKEN"; }; f' \
+    push --mirror --quiet "https://github.com/$repo.git" \
     || { echo "::error::[$label] mirror push to github.com/$repo failed"; return 1; }
   echo "  [$label] mirrored $src -> github.com/$repo"
 }

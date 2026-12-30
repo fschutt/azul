@@ -139,7 +139,7 @@ pub(crate) fn runner_arch(job: &Job) -> Arch {
 
 /// What every script of a job starts with: the files `GITHUB_ENV` and `GITHUB_PATH` name, the variables of a runner, and the
 /// function that carries what a step wrote there on to the next one.
-pub(crate) fn prelude(arch: Arch) -> String {
+pub(crate) fn prelude(system: Os, arch: Arch) -> String {
     let mut text = String::new();
     text.push_str("set -u\n");
     text.push_str(
@@ -147,7 +147,8 @@ pub(crate) fn prelude(arch: Arch) -> String {
     );
     // the architecture the steps run on: none is written for one that is not x64 or arm64, so a script that asks for it fails
     let runner_arch = arch.runner_name().map(|name| format!(" RUNNER_ARCH={name}")).unwrap_or_default();
-    text.push_str(&format!("export CI=true GITHUB_ACTIONS=true RUNNER_OS=Linux{runner_arch} RUNNER_TEMP=\"${{RUNNER_TEMP:-${{TMPDIR:-/tmp}}}}\"\n"));
+    let runner_os = system.runner_name().unwrap_or("Linux");
+    text.push_str(&format!("export CI=true GITHUB_ACTIONS=true RUNNER_OS={runner_os}{runner_arch} RUNNER_TEMP=\"${{RUNNER_TEMP:-${{TMPDIR:-/tmp}}}}\"\n"));
     text.push_str(
         "azci_carry() { local l; if [ -s \"$GITHUB_ENV\" ]; then while IFS= read -r l; do case \"$l\" in *=*) export \"${l%%=*}=${l#*=}\" ;; esac; done < \"$GITHUB_ENV\"; fi; if [ -n \"${GITHUB_PATH:-}\" ] && [ -s \"$GITHUB_PATH\" ]; then while IFS= read -r l; do [ -n \"$l\" ] && PATH=\"$l:$PATH\"; done < \"$GITHUB_PATH\"; export PATH; fi; }\n",
     );
@@ -174,7 +175,7 @@ pub fn job_files_with(workflow: &Workflow, job: &Job, folder: &str, unknown: Unk
     let mut main = String::new();
     main.push_str("#!/usr/bin/env bash\n");
     main.push_str(&format!("# job {}: {}\n", job.id, job.name.replace('\n', " ")));
-    main.push_str(&prelude(runner_arch(job)));
+    main.push_str(&prelude(Os::Linux, runner_arch(job)));
     for (key, value) in &job.env {
         main.push_str(&format!("export {}={}\n", env_name(key)?, quote(value)));
     }

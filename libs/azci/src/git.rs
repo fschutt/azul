@@ -64,6 +64,8 @@ pub enum Trouble {
     OfAnother { at: PathBuf, owner: Account },
     /// The system does not say whom it belongs to, so it is taken for one of somebody else.
     OwnerNotRead { at: PathBuf, why: String },
+    /// The `.git` of the folder `made` leads to a repository that does not know this folder: whoever sent the folder can have written that.
+    LeadsAway { made: PathBuf, to: PathBuf },
     /// The settings say that it is kept in a way that this file does not know.
     Newer { at: PathBuf, what: String },
     /// There is no git on this machine.
@@ -77,6 +79,18 @@ pub enum Trouble {
     EndedInPartialClone { word: String, said: String },
     /// Another program holds the lock of what has to be written.
     Busy(PathBuf),
+    /// The files of this commit would fill the disk. A small commit can name one large file many times.
+    NoRoom { id: String, bytes: u64, free: u64 },
+}
+
+/// A file of a commit.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct InCommit {
+    pub path: String,
+    /// The object with its bytes.
+    pub id: String,
+    /// `None`: git has the name and not the file.
+    pub bytes: Option<u64>,
 }
 
 /// What is not done in a repository that keeps its refs in a table.
@@ -102,6 +116,15 @@ impl fmt::Display for Trouble {
             Trouble::OwnerNotRead { at, why } => {
                 write!(to, "whom {} belongs to cannot be read ({why}). If you trust it: git config --global --add safe.directory '{}'", at.display(), at.display())
             }
+            Trouble::LeadsAway { made, to: other } => {
+                write!(
+                    to,
+                    "the .git of {} leads to {}, which does not name this folder. For a worktree that was moved: git worktree repair. If you trust it: git config --global --add safe.directory '{}'",
+                    made.display(),
+                    other.display(),
+                    made.display()
+                )
+            }
             Trouble::Newer { at, what } => write!(to, "{}: azci does not know this kind of repository ({what})", at.display()),
             Trouble::NoGit => write!(to, "this machine has no git"),
             Trouble::OldGit(version) => write!(to, "git {version} reads the settings of the person where it must not: git 2.32 or newer is needed"),
@@ -112,6 +135,9 @@ impl fmt::Display for Trouble {
                 write!(to, "git {word}: {said} (this clone was made without all of its files, and azci fetches none on the way: `git fetch --refetch --no-filter` gets them)")
             }
             Trouble::Busy(at) => write!(to, "{} is there: another program writes this just now", at.display()),
+            Trouble::NoRoom { id, bytes, free } => {
+                write!(to, "the files of the commit {} are {}, and the disk has {} free: azci uses at most half of that", crate::textfmt::id8(id), crate::textfmt::size(*bytes), crate::textfmt::size(*free))
+            }
         }
     }
 }
@@ -240,16 +266,13 @@ pub fn held(command: Command, most: u64) -> Command {
     held
 }
 
-/// Runs a git of this file: what it printed.
+/// Runs a git of this file: what it printed. It ends after [`LONGEST`] and at [`MOST_PRINTED`]: a file of a repository can be a pipe that nobody writes
+/// to, and 144 KB of folders in folders can name a million files.
 pub fn out(command: &mut Command) -> Result<Vec<u8>, Trouble> {
-    let done = command.output().map_err(|e| not_started(&e))?;
-    if done.status.success() {
-        return Ok(done.stdout);
-    }
-    Err(Trouble::Ended { word: word_of(command), code: done.status.code(), said: String::from_utf8_lossy(&done.stderr).trim().to_string() })
+    read_within(command, Input::Closed, LONGEST)
 }
 
-/// How long a git may work on a list or a text that it is given. It is there for one that would never end: in this time git reads and packs some 100 GB.
+/// How long a git may work. It is there for one that would never end: in this time git reads and packs some 100 GB.
 const LONGEST: Duration = Duration::from_secs(30 * 60);
 /// The most that such a git prints: a list with a line for each file of a very large checkout is a tenth of it.
 const MOST_PRINTED: usize = 256 << 20;
@@ -259,10 +282,10 @@ const MOST_PRINTED: usize = 256 << 20;
 /// git answers while it still reads. Whoever writes all of the input first and reads after that waits without end once both pipes are full, for example
 /// at `check-attr` with some thousand names of files. Here both go on at the same time.
 pub fn fed(command: &Command, input: &[u8]) -> Result<Vec<u8>, Trouble> {
-    fed_within(command, input, LONGEST)
+    read_within(command, Input::Bytes(Zeroizing::new(input.to_vec())), LONGEST)
 }
 
-fn fed_within(command: &Command, input: &[u8], longest: Duration) -> Result<Vec<u8>, Trouble> {
+fn read_within(command: &Command, input: Input, longest: Duration) -> Result<Vec<u8>, Trouble> {
     let env = Env::WholeOfThePerson { because: "`started` has taken out what git must not get, and that is taken out below" };
     let mut run = Run::new(Program::named(&command.get_program().to_string_lossy()), command.get_args(), env, Time::AtMost(longest));
     for (name, value) in command.get_envs() {
@@ -276,7 +299,7 @@ fn fed_within(command: &Command, input: &[u8], longest: Duration) -> Result<Vec<
     }
     // half a list would be taken for all of it
     let whole = Output::Kept(Cap::first(MOST_PRINTED).ends_over());
-    let ran = run.input(Input::Bytes(Zeroizing::new(input.to_vec()))).out(whole).run().map_err(|why| not_started(&why.into()))?;
+    let ran = run.input(input).out(whole).run().map_err(|why| not_started(&why.into()))?;
     let ended = |code, said| Trouble::Ended { word: word_of(command), code, said };
     match ran.end {
         End::Code(0) => match ran.out.whole() {
@@ -571,19 +594,17 @@ fn lent(from: &Path, to: &Path) -> Result<(), Trouble> {
         return Ok(());
     }
     let from = real(from)?;
-    let meta = fs::metadata(&from).map_err(broken(&from))?;
-    if !meta.is_file() {
-        return Err(Trouble::Broken { at: from, why: "not a file".to_string() });
-    }
     if fs::hard_link(&from, to).is_ok() {
-        return Ok(());
+        // looked at under the new name, which is the one that git reads
+        let is_file = fs::symlink_metadata(to).map_err(broken(to))?.is_file();
+        return if is_file { Ok(()) } else { Err(Trouble::Broken { at: from, why: "not a file".to_string() }) };
     }
     copy_index(&from, to)
 }
 
 /// Copies an index with its time.
 pub fn copy_index(from: &Path, to: &Path) -> Result<(), Trouble> {
-    let mut old = fs::File::open(from).map_err(broken(from))?;
+    let mut old = opened(from)?.ok_or_else(|| Trouble::Broken { at: from.to_path_buf(), why: "it is gone".to_string() })?;
     let meta = old.metadata().map_err(broken(from))?;
     if meta.len() > LARGEST_INDEX {
         return Err(Trouble::Broken { at: from.to_path_buf(), why: format!("larger than {LARGEST_INDEX} bytes") });
@@ -624,26 +645,31 @@ fn copied(from: &Path, to: &Path) -> Result<(), Trouble> {
 
 /// The text of a small file; `None`: there is none.
 fn small(file: &Path, most: u64) -> Result<Option<String>, Trouble> {
-    match fs::metadata(file) {
-        Err(e) if matches!(e.kind(), io::ErrorKind::NotFound | io::ErrorKind::NotADirectory) => Ok(None),
-        Err(e) => Err(broken(file)(e)),
-        // a pipe would keep the reader waiting
-        Ok(meta) if !meta.is_file() => Err(Trouble::Broken { at: file.to_path_buf(), why: "not a file".to_string() }),
-        Ok(meta) if meta.len() > most => Err(Trouble::Broken { at: file.to_path_buf(), why: format!("larger than {most} bytes") }),
-        Ok(_) => fs::read(file).map(|bytes| Some(String::from_utf8_lossy(&bytes).into_owned())).map_err(broken(file)),
+    let Some(open) = opened(file)? else { return Ok(None) };
+    let mut bytes = Vec::new();
+    open.take(most.saturating_add(1)).read_to_end(&mut bytes).map_err(broken(file))?;
+    if bytes.len() as u64 > most {
+        return Err(Trouble::Broken { at: file.to_path_buf(), why: format!("larger than {most} bytes") });
     }
+    Ok(Some(String::from_utf8_lossy(&bytes).into_owned()))
+}
+
+/// A file of a repository, open; `None`: there is none. What is looked at is the open file: another program can change what stands at the name.
+fn opened(file: &Path) -> Result<Option<fs::File>, Trouble> {
+    let open = match crate::fsio::open_to_read(file) {
+        Ok(open) => open,
+        Err(e) if matches!(e.kind(), io::ErrorKind::NotFound | io::ErrorKind::NotADirectory) => return Ok(None),
+        Err(e) => return Err(broken(file)(e)),
+    };
+    // a pipe would keep the reader waiting
+    if open.metadata().map_err(broken(file))?.is_file() { Ok(Some(open)) } else { Err(Trouble::Broken { at: file.to_path_buf(), why: "not a file".to_string() }) }
 }
 
 /// The first line of a file that can be long; `None`: there is none.
 fn first_line(file: &Path) -> Result<Option<String>, Trouble> {
-    match fs::metadata(file) {
-        Err(e) if matches!(e.kind(), io::ErrorKind::NotFound | io::ErrorKind::NotADirectory) => return Ok(None),
-        Err(e) => return Err(broken(file)(e)),
-        Ok(meta) if !meta.is_file() => return Err(Trouble::Broken { at: file.to_path_buf(), why: "not a file".to_string() }),
-        Ok(_) => {}
-    }
+    let Some(open) = opened(file)? else { return Ok(None) };
     let mut start = Vec::new();
-    fs::File::open(file).and_then(|open| open.take(LARGEST_NAME).read_to_end(&mut start)).map_err(broken(file))?;
+    open.take(LARGEST_NAME).read_to_end(&mut start).map_err(broken(file))?;
     Ok(String::from_utf8_lossy(&start).lines().next().map(|line| format!("{line}\n")))
 }
 
@@ -766,6 +792,67 @@ fn owned_by(found: &Found, ours: &[Account], owner: &dyn Fn(&Path) -> io::Result
     Ok(())
 }
 
+/// Refuses a checkout whose `.git` leads to a repository that does not know it. An unpacked archive can hold such a `.git`, a link in it or a `commondir`:
+/// a run there would read the private repository of the person that lies beside it.
+fn stays(found: &Found, settings: &Settings, is_named_safe: &dyn Fn(&Path) -> Result<bool, Trouble>) -> Result<(), Trouble> {
+    let made = found.top.as_ref().unwrap_or(&found.folder);
+    let to = if is_known(found, settings)? { way_out(found)? } else { Some(if found.folder.starts_with(made) { found.common.clone() } else { found.folder.clone() }) };
+    match to {
+        Some(to) if !is_named_safe(made)? => Err(Trouble::LeadsAway { made: made.clone(), to }),
+        Some(_) | None => Ok(()),
+    }
+}
+
+/// Whether the repository belongs to the folder: it lies in it, or it names it. git writes the way back for a worktree (`gitdir`) and for a submodule
+/// (`core.worktree`).
+fn is_known(found: &Found, settings: &Settings) -> Result<bool, Trouble> {
+    let Some(top) = &found.top else { return Ok(found.folder.starts_with(&found.common)) };
+    if found.folder.starts_with(top) && found.common.starts_with(top) {
+        return Ok(true);
+    }
+    let is_top = |at: &Path| fs::canonicalize(at).is_ok_and(|at| plain(at) == *top);
+    if found.folder == found.common {
+        return Ok(settings.last("core", None, "worktree").is_some_and(|to| is_top(&found.folder.join(to))));
+    }
+    if found.folder.parent() != Some(found.common.join("worktrees").as_path()) {
+        return Ok(false);
+    }
+    let named = small(&found.folder.join("gitdir"), LARGEST_NAME)?.map(|text| found.folder.join(text.trim_end_matches(['\n', '\r'])));
+    Ok(named.is_some_and(|own| own.file_name() == Some(".git".as_ref()) && own.parent().is_some_and(is_top)))
+}
+
+/// Where a link in the repository leads out of it. The links are looked for where git reads its objects, its refs and its settings.
+fn way_out(found: &Found) -> Result<Option<PathBuf>, Trouble> {
+    // how many folders are looked through: a ref is a file in folders in folders, and an object lies in a folder of `objects`
+    const ALL: usize = usize::MAX;
+    let parts = [("config", 0), ("packed-refs", 0), ("shallow", 0), ("reftable", 0), ("objects", 1), ("refs", ALL)];
+    let mut todo: Vec<(PathBuf, usize)> = parts.iter().map(|(name, deep)| (found.common.join(name), *deep)).collect();
+    todo.extend(["config.worktree", "index"].map(|name| (found.folder.join(name), 0)));
+    let mut seen = BTreeSet::new();
+    while let Some((at, deep)) = todo.pop() {
+        let to = match fs::canonicalize(&at) {
+            Ok(to) => plain(to),
+            Err(e) if matches!(e.kind(), io::ErrorKind::NotFound | io::ErrorKind::NotADirectory) => continue,
+            Err(e) => return Err(broken(&at)(e)),
+        };
+        if !to.starts_with(&found.common) && !to.starts_with(&found.folder) {
+            return Ok(Some(to));
+        }
+        // a link can lead back to a folder above it
+        if deep == 0 || !to.is_dir() || !seen.insert((to.clone(), deep > 1)) {
+            continue;
+        }
+        for entry in fs::read_dir(&to).map_err(broken(&to))? {
+            let entry = entry.map_err(broken(&to))?;
+            let kind = entry.file_type().map_err(broken(&to))?;
+            if kind.is_symlink() || (deep > 1 && kind.is_dir()) {
+                todo.push((entry.path(), deep - 1));
+            }
+        }
+    }
+    Ok(None)
+}
+
 /// Whether the settings of the person say that a repository is safe: by its folder, by one above it (`/srv/*`) or all of them (`*`). An empty one takes
 /// back what stands before it.
 fn is_safe(person: &Settings, at: &Path) -> bool {
@@ -833,8 +920,9 @@ impl Repository {
     fn opened(from: &Path, whose: Whose) -> Result<Repository, Trouble> {
         let place = found(from)?;
         owned(&place)?;
+        let settings = settings_in(&place.common, &place.folder)?;
+        stays(&place, &settings, &|named| Ok(is_safe(&of_the_person(&place.folder, &Settings::default())?, named)))?;
         let Found { top, folder, common } = place;
-        let settings = settings_in(&common, &folder)?;
         if let Some(what) = unknown_format(&settings) {
             return Err(Trouble::Newer { at: common, what });
         }
@@ -892,6 +980,23 @@ impl Repository {
     /// [`Repository::out`] as text without the blanks around it.
     pub fn line(&self, words: &[&str]) -> Result<String, Trouble> {
         line(self.command().args(words)).map_err(|trouble| self.told(trouble))
+    }
+
+    /// The files of a commit below these folders, or all of them when `within` names none, with their sizes. No file is read for it. A submodule is none.
+    pub fn files_of(&self, commit: &str, within: &[&str]) -> Result<Vec<InCommit>, Trouble> {
+        let said = self.out(&[&["ls-tree", "-r", "-l", "-z", "--full-tree", commit, "--"][..], within].concat())?;
+        let odd = |line: &[u8]| Trouble::Broken { at: self.folder.clone(), why: format!("git names a file of {commit} in a form that azci does not know: \"{}\"", line.escape_ascii()) };
+        let mut files = Vec::new();
+        for line in said.split(|byte| *byte == 0).filter(|line| !line.is_empty()) {
+            let tab = line.iter().position(|byte| *byte == b'\t').ok_or_else(|| odd(line))?;
+            let head = std::str::from_utf8(&line[..tab]).map_err(|_| odd(line))?;
+            match head.split_ascii_whitespace().collect::<Vec<_>>()[..] {
+                [_, "blob", id, bytes] => files.push(InCommit { path: String::from_utf8_lossy(&line[tab + 1..]).into_owned(), id: id.to_string(), bytes: bytes.parse().ok() }),
+                [_, "commit", _, _] => {}
+                _ => return Err(odd(line)),
+            }
+        }
+        Ok(files)
     }
 
     /// Whether it was cloned without all of its files.
@@ -1495,8 +1600,19 @@ impl Repository {
 
     /// Makes `tree` a worktree of this repository, with the files of the commit `id`. No hook starts and no filter: the files are as the commit has them.
     pub fn add_worktree(&self, tree: &Path, id: &str) -> Result<(), Trouble> {
+        // a system that does not say what is free writes as far as it goes
+        let free = tree.parent().and_then(crate::system::disk_kb).map_or(u64::MAX, |(_, free)| free.saturating_mul(1024));
+        self.add_worktree_on(tree, id, free)
+    }
+
+    /// [`Repository::add_worktree`] on a disk with this many free bytes.
+    fn add_worktree_on(&self, tree: &Path, id: &str, free: u64) -> Result<(), Trouble> {
         if !is_id(id) {
             return Err(Trouble::Broken { at: tree.to_path_buf(), why: format!("{id:?} is no commit") });
+        }
+        let bytes = self.files_of(id, &[])?.iter().filter_map(|file| file.bytes).fold(0, u64::saturating_add);
+        if bytes > free / 2 {
+            return Err(Trouble::NoRoom { id: id.to_string(), bytes, free });
         }
         let list = self.common.join("worktrees");
         fs::create_dir_all(&list).map_err(broken(&list))?;

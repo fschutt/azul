@@ -248,6 +248,86 @@ pub(crate) fn find(bytes: &[u8], name: &str) -> Result<Option<Pieces>, &'static 
     Ok(Some(Pieces { list, len: size }))
 }
 
+/// A compound file that holds the one stream `data` under the name `name`, for a reader that opens nothing else. Zeros fill the stream up
+/// to 4096 bytes: a shorter one would need a mini stream. `None` when `data` is larger than the one table of sectors in the header can
+/// name (456 MiB).
+#[cfg(feature = "calamine")]
+pub(crate) fn holding(name: &str, mut data: Vec<u8>) -> Option<Vec<u8>> {
+    const SECTOR: usize = 4096;
+    const PER_SECTOR: usize = SECTOR / 4;
+    const TABLE: u32 = 0xFFFF_FFFD;
+    if data.len() < SECTOR {
+        data.resize(SECTOR, 0);
+    }
+    let data_sectors = data.len().div_ceil(SECTOR);
+    // the sectors: the table, the directory (one), the stream
+    let mut tables = 1;
+    while (tables + 1 + data_sectors).div_ceil(PER_SECTOR) > tables {
+        tables += 1;
+    }
+    if tables > 109 {
+        return None;
+    }
+    let (directory, first) = (u32::try_from(tables).ok()?, u32::try_from(tables + 1).ok()?);
+    let end = first.checked_add(u32::try_from(data_sectors).ok()?)?;
+
+    let mut file = Vec::with_capacity((2 + tables + data_sectors) * SECTOR);
+    file.extend_from_slice(&SIGNATURE);
+    file.resize(0x18, 0);
+    // version 4 (sectors of 4096 bytes) and the mark of the byte order; sectors and small sectors as powers of two
+    for word in [0x3E, 4, 0xFFFE, 12, 6u16] {
+        file.extend_from_slice(&word.to_le_bytes());
+    }
+    file.resize(0x28, 0);
+    // sectors of the directory, of the table, the first of the directory, no transactions, the smallest stream with sectors of its own, no
+    // small sectors and no further table
+    for long in [1, directory, directory, 0, 4096, END_OF_CHAIN, 0, END_OF_CHAIN, 0] {
+        file.extend_from_slice(&long.to_le_bytes());
+    }
+    for i in 0..109 {
+        file.extend_from_slice(&if i < directory { i } else { FREE }.to_le_bytes());
+    }
+    file.resize(SECTOR, 0);
+
+    for _ in 0..directory {
+        file.extend_from_slice(&TABLE.to_le_bytes());
+    }
+    file.extend_from_slice(&END_OF_CHAIN.to_le_bytes());
+    for sector in first..end {
+        file.extend_from_slice(&if sector + 1 == end { END_OF_CHAIN } else { sector + 1 }.to_le_bytes());
+    }
+    while file.len() < (1 + tables) * SECTOR {
+        file.extend_from_slice(&FREE.to_le_bytes());
+    }
+
+    let mut entry = |name: &str, kind: u8, child: u32, start: u32, size: u64| {
+        let mut raw = [0u8; DIRECTORY_ENTRY];
+        // a name has at most 31 letters and a zero behind them
+        let units = name.encode_utf16().take(31);
+        let mut length = 2u16;
+        for (at, unit) in raw.chunks_exact_mut(2).zip(units) {
+            at.copy_from_slice(&unit.to_le_bytes());
+            length += 2;
+        }
+        raw[0x40..0x42].copy_from_slice(&length.to_le_bytes());
+        raw[0x42] = kind;
+        raw[0x43] = 1;
+        raw[0x44..0x48].copy_from_slice(&FREE.to_le_bytes());
+        raw[0x48..0x4C].copy_from_slice(&FREE.to_le_bytes());
+        raw[0x4C..0x50].copy_from_slice(&child.to_le_bytes());
+        raw[0x74..0x78].copy_from_slice(&start.to_le_bytes());
+        raw[0x78..0x80].copy_from_slice(&size.to_le_bytes());
+        file.extend_from_slice(&raw);
+    };
+    // the reader takes a root whose chain has ended for a file without a directory: it is given the first sector, and no size
+    entry("Root Entry", 5, 1, 0, 0);
+    entry(name, 2, FREE, first, data.len() as u64);
+    file.resize((2 + tables) * SECTOR, 0);
+    file.extend_from_slice(&data);
+    file.resize((2 + tables + data_sectors) * SECTOR, 0);
+    Some(file)
+}
+
 #[cfg(test)]
 #[path = "cfb_map_test.rs"]
 pub(crate) mod cfb_map_test;

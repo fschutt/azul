@@ -46,6 +46,8 @@ pub enum Refused {
     Missing,
     /// The name is there and is something else than what was asked for: a link, a named pipe, a file where a folder was asked for.
     Another,
+    /// It is a file or a folder as asked, and not the one that was there before: the program put another one in its place, or wrote to it.
+    Changed,
     /// The name is taken, and the step replaces nothing.
     Taken,
     /// It is no name of one entry: empty, `.`, `..`, or with a `/` in it.
@@ -65,6 +67,7 @@ impl fmt::Display for Refused {
         match self {
             Refused::Missing => f.write_str("there is no such file or folder"),
             Refused::Another => f.write_str("it is a link, or no plain file or folder"),
+            Refused::Changed => f.write_str("it is not the one that was there before"),
             Refused::Taken => f.write_str("the name is taken"),
             Refused::NoName => f.write_str("it is no name of a file"),
             Refused::Git => f.write_str("it is the .git of a repository, whose settings can name programs"),
@@ -101,6 +104,9 @@ impl From<io::Error> for Refused {
             // What the system answers for a link that is not followed (ELOOP; ENOTDIR where a folder is asked for), for a folder that is
             // taken for a file, and for a socket that is opened.
             Some(libc::ELOOP | libc::ENOTDIR | libc::EISDIR | libc::ENXIO) => Refused::Another,
+            // the same for a socket on a Mac, where the number for "cannot do it" is another one (ENOTSUP)
+            #[cfg(target_vendor = "apple")]
+            Some(libc::EOPNOTSUPP) => Refused::Another,
             _ => Refused::Io(error),
         }
     }
@@ -112,7 +118,7 @@ impl From<Refused> for io::Error {
             Refused::Io(error) => return error,
             Refused::Missing => io::ErrorKind::NotFound,
             Refused::Taken => io::ErrorKind::AlreadyExists,
-            Refused::Another | Refused::NoName | Refused::Git => io::ErrorKind::InvalidInput,
+            Refused::Another | Refused::Changed | Refused::NoName | Refused::Git => io::ErrorKind::InvalidInput,
             Refused::HeldOpen => io::ErrorKind::ResourceBusy,
             Refused::NotPossible => io::ErrorKind::Unsupported,
         };
@@ -175,6 +181,17 @@ pub struct Folder {
 mod clear;
 pub(crate) use clear::take_away;
 pub use clear::Cleared;
+
+/// What stands at a name ([`Folder::stands`]). A file and a folder are open, so they are what is read next, whatever gets the name meanwhile.
+#[derive(Debug)]
+pub enum Stands {
+    File(File, Stat),
+    Folder(Folder),
+    /// A link, with what it names. It was not followed.
+    Link(PathBuf),
+    /// A named pipe, a socket, a device, or a file that Windows keeps in another way.
+    Other,
+}
 
 /// The names in a folder.
 #[derive(Debug, PartialEq, Eq)]
@@ -259,6 +276,11 @@ impl Folder {
         std::os::fd::AsFd::as_fd(&self.fd)
     }
 
+    #[cfg(unix)]
+    pub(crate) fn set_rights(&self, mode: u32) -> Result<(), Refused> {
+        Ok(sys::chmod(&self.fd, mode)?)
+    }
+
     /// What this open folder is.
     pub(crate) fn itself(&self) -> Result<Stat, Refused> {
         Ok(sys::fstat(&self.fd)?)
@@ -293,6 +315,42 @@ impl Folder {
         Ok((File::from(fd), stat))
     }
 
+    /// Opens what stands at `name`, for a caller who does not know what it is. One step opens it, and what was opened says what it is: there is no
+    /// look at the name first.
+    ///
+    /// # Errors
+    ///
+    /// [`Refused::Missing`], or the error of the system.
+    pub fn stands(&self, name: impl AsRef<OsStr>) -> Result<Stands, Refused> {
+        let name = name.as_ref();
+        let fd = match sys::open_read(&self.fd, &one(name)?).map_err(Refused::from) {
+            Ok(fd) => fd,
+            // Unix opens neither a link nor a socket
+            Err(Refused::Another) => return self.link_or_other(name),
+            Err(refused) => return Err(refused),
+        };
+        let stat = sys::fstat(&fd)?;
+        match stat.kind {
+            Kind::File => {
+                sys::clear_nonblock(&fd)?;
+                Ok(Stands::File(File::from(fd), stat))
+            }
+            Kind::Dir => Ok(Stands::Folder(Folder { fd })),
+            // Windows opens the link itself
+            Kind::Link => self.link_or_other(name),
+            Kind::Fifo | Kind::Socket | Kind::Device | Kind::Other => Ok(Stands::Other),
+        }
+    }
+
+    fn link_or_other(&self, name: &OsStr) -> Result<Stands, Refused> {
+        match self.link_text(name) {
+            Ok(target) => Ok(Stands::Link(target.into())),
+            Err(Refused::Missing) => Err(Refused::Missing),
+            // a socket, or what the program has put there since
+            Err(_) => Ok(Stands::Other),
+        }
+    }
+
     /// Makes the file `name`, which is not there yet, for writing.
     ///
     /// # Errors
@@ -300,6 +358,23 @@ impl Folder {
     /// [`Refused::Taken`] for a name that is there, whatever it is.
     pub fn new_file(&self, name: impl AsRef<OsStr>, mode: u32) -> Result<File, Refused> {
         Ok(File::from(sys::create_new(&self.fd, &new(&name)?, mode)?))
+    }
+
+    /// Makes the file `name`, which is not there yet, with what the open file `from` holds. Both share their bytes on the disk until one of the two
+    /// changes, so a folder of 10 GB is copied in seconds. Only the disk of a Mac (APFS) does this here.
+    ///
+    /// # Errors
+    ///
+    /// The error of the system where it cannot be done, for example for a file on another disk. The caller then copies the bytes.
+    pub(crate) fn cloned(&self, from: &File, name: impl AsRef<OsStr>) -> Result<(File, Stat), Refused> {
+        let name = name.as_ref();
+        sys::clone_file(from, &self.fd, &new(name)?)?;
+        let made = self.read(name);
+        if made.is_err() {
+            // drop: the error of the first step is the one that the caller gets
+            let _ = self.remove_file(name);
+        }
+        made
     }
 
     /// Makes the link `name`, which is not there yet, to `target`.

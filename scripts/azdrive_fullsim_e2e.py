@@ -59,7 +59,6 @@ import hashlib
 import json
 import os
 import re
-import shutil
 import subprocess
 import sys
 import tempfile
@@ -70,6 +69,7 @@ import urllib.request
 import azlin_claim
 import azlin_client
 import azlin_e2e as e2e
+import own_folder
 from azlin_e2e import Failure
 from azdrive_e2e import Drive, I, focus_search_box, open_item, select_item
 from azdrive_add_e2e import (add_id, drive_menu, hand_back, keyring_entries, navigate,
@@ -792,9 +792,7 @@ def main():
     if args.pay != "card" and (args.window or args.decline_first):
         parser.error("--window and --decline-first pay by card")
     if args.logs:
-        if os.path.exists(args.logs):
-            shutil.rmtree(args.logs)
-        os.makedirs(args.logs)
+        own_folder.make_new(args.logs)
         logs = args.logs
     else:
         logs = tempfile.mkdtemp(prefix="azdrive-fullsim-")

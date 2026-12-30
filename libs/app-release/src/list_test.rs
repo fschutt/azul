@@ -40,6 +40,24 @@ fn a_list_is_read_back_from_its_text() {
 }
 
 #[test]
+fn a_list_may_name_the_level_of_the_documents() {
+    let mut made = two_versions();
+    assert!(
+        !made.text().contains("document-level"),
+        "a list without one has the bytes of before"
+    );
+    made.document_level = 2;
+    let text = made.text();
+    assert!(text.contains("\ndocument-level 2\napp "), "{text}");
+    assert_eq!(List::parse(&text), Ok(made));
+    for wrong in ["0", "1", "02", "65536", "two", ""] {
+        let text = text.replacen("document-level 2", &format!("document-level {wrong}"), 1);
+        let refusal = List::parse(&text).unwrap_err();
+        assert_eq!(refusal.why, Why::Unreadable, "{wrong:?}");
+    }
+}
+
+#[test]
 fn every_line_has_to_be_in_form_whatever_app_it_is_about() {
     let text = two_versions().text();
     let digits = text::hex(&two_versions().releases[0].files[1].sha384);

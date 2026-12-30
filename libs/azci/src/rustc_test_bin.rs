@@ -70,11 +70,8 @@ pub(super) fn make_executable(path: &Path) -> io::Result<()> {
 
 /// The first line of `<linker> --version`, or `unknown`.
 fn linker_line(linker: &str) -> String {
-    let out = Command::new(linker).arg("--version").stdin(Stdio::null()).stderr(Stdio::null()).output();
-    match out {
-        Ok(out) if out.status.success() => String::from_utf8_lossy(&out.stdout).lines().next().unwrap_or("").trim().to_string(),
-        _ => "unknown".to_string(),
-    }
+    let said = crate::question::answer(azlin_run_program::Program::named(linker), &["--version"]);
+    said.map_or_else(|| "unknown".to_string(), |said| said.lines().next().unwrap_or("").trim().to_string())
 }
 
 /// The folders `-L` names for native libraries: `native=`, `all=` or a bare path.

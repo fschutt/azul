@@ -116,17 +116,31 @@ pub mod decode {
     #[must_use]
     pub fn data_uri_image(uri: &str) -> Option<azul_core::resources::ImageRef> {
         static MEMO: crate::data_uri::UriMemo<azul_core::resources::ImageRef> =
-            crate::data_uri::UriMemo::new(DATA_URI_MEMO);
+            crate::data_uri::UriMemo::new(DATA_URI_MEMO, DATA_URI_MEMO_BYTES);
         MEMO.get_or_make(uri, |bytes| match decode_raw_image_from_any_bytes(&bytes) {
             ResultRawImageDecodeImageError::Ok(raw) => {
-                azul_core::resources::ImageRef::new_rawimage(raw)
+                let bytes = bytes_of(&raw.pixels);
+                azul_core::resources::ImageRef::new_rawimage(raw).map(|image| (image, bytes))
             }
             ResultRawImageDecodeImageError::Err(_) => None,
         })
     }
 
+    /// How many bytes `pixels` has in memory.
+    fn bytes_of(pixels: &azul_core::resources::RawImageData) -> usize {
+        use azul_core::resources::RawImageData;
+        match pixels {
+            RawImageData::U8(v) => v.len(),
+            RawImageData::U16(v) => v.len().saturating_mul(2),
+            RawImageData::F32(v) => v.len().saturating_mul(4),
+        }
+    }
+
     /// How many decoded `data:` URI pictures [`data_uri_image`] remembers.
     pub const DATA_URI_MEMO: usize = 64;
+
+    /// How many bytes those pictures have at most: 256 MiB, about eight photos of a phone.
+    pub const DATA_URI_MEMO_BYTES: usize = 256 * 1024 * 1024;
 
     /// Decodes a file of `format` and turns the picture upright: a phone writes its photos the way
     /// the sensor lies and says in the file (the EXIF orientation) how to turn them.

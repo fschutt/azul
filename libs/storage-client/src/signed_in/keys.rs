@@ -324,8 +324,8 @@ pub(crate) struct PersonKeys {
     pub(super) damaged: Vec<Damaged>,
 }
 
-/// Every key of a person that `mine` opens, the newest first. `mine` is the secret of a device of hers or of a way back. The newest one opens the one before it, and so
-/// on. One that did not come, or that is not the one of the log, is left out. What is sealed to it stays closed until
+/// Every key of a person that `mine` opens, the newest first. `mine` is the secret of a device of hers or of a way back. Each key
+/// opens the one before it, so whoever opens the newest has all of them. One that did not come, or that is not the one of the log, is left out. What is sealed to it stays closed until
 /// somebody of the space seals it to the newest.
 ///
 /// Example: Anna's phone was stolen, and she has new keys since. The key of the space "Plans" is still sealed to her

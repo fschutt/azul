@@ -11,7 +11,7 @@ tools = ["rustc", "cargo"]
 network = false
 
 [run]
-command = 'python3 -I "{case}/run.py"'
+command = 'python3 -I "$AZCI_CASE/run.py"'
 timeout = 600
 
 [pass]

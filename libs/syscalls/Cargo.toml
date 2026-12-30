@@ -6,7 +6,8 @@ authors = ["Felix Schuett <felix.schuett@maps4print.com>"]
 license = "MIT"
 description = """
     The filter of system calls (seccomp) that azci puts around a native job and azrun around the engine of an app: a list of what is
-    open, compiled to the small language that the kernel runs, and on Linux a watch that counts what was refused.
+    open, compiled to the small language that the kernel runs, and on Linux a watch that counts what was refused. For a Mac the beginning
+    that the sandbox profiles of the two share.
 """
 publish = false
 

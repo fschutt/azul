@@ -276,25 +276,16 @@ pub fn apply(source: &Source, here: &Here) -> Result<Applied, Trouble> {
 /// store it would leave files that the person cannot write again.
 struct Fetched {
     folder: PathBuf,
-    goes: bool,
+    _goes: Option<crate::private::NewFolder>,
 }
 
 impl Fetched {
     fn into(store: &Store) -> Result<Fetched, String> {
         if !crate::private::is_by_sudo() {
-            return Ok(Fetched { folder: store.root.clone(), goes: false });
+            return Ok(Fetched { folder: store.root.clone(), _goes: None });
         }
-        let folder = std::env::temp_dir().join(crate::door_secrets::word("azci-update-")?);
-        crate::private::make_folder(&folder).map_err(|e| fsio::io_error(&folder, &e))?;
-        Ok(Fetched { folder, goes: true })
-    }
-}
-
-impl Drop for Fetched {
-    fn drop(&mut self) {
-        if self.goes {
-            let _ = std::fs::remove_dir_all(&self.folder); // drop: a manifest and a program in the folder for temporary files
-        }
+        let folder = crate::private::NewFolder::in_temp("azci-update-")?;
+        Ok(Fetched { folder: folder.path().to_path_buf(), _goes: Some(folder) })
     }
 }
 

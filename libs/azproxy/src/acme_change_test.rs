@@ -292,7 +292,7 @@ fn a_leaving_from_the_account_of_another_computer_keeps_the_keys_of_its_moment()
     went_out_elsewhere(&bed.home, SCOPE, "main", &[out("web4", 4)], &keys(&[&first, &second])).unwrap();
     went_out_elsewhere(&bed.home, SCOPE, "main", &[out("web5", 5)], &Shown::NotKnown).unwrap();
     let noted = || leaving_of(&bed.home, SCOPE).unwrap().map(|leaving| (leaving.servers.len(), leaving.elsewhere));
-    let all = vec![(out("web3", 3), keys(&[&first])), (out("web4", 4), keys(&[&first, &second])), (out("web5", 5), Shown::NotKnown)];
+    let all = vec![(out("web3", 3), Shown::Partly(vec![first.clone()])), (out("web4", 4), keys(&[&first, &second])), (out("web5", 5), Shown::NotKnown)];
     assert_eq!(noted(), Some((1, all.clone())));
     let _changed = begin(&bed.home, SCOPE, &[out("web2", 2)], &["web1".to_string()], &mut *bed.rng.borrow_mut()).unwrap();
     assert_eq!(noted(), Some((0, all.clone())));
@@ -300,6 +300,28 @@ fn a_leaving_from_the_account_of_another_computer_keeps_the_keys_of_its_moment()
     assert_eq!(noted(), Some((0, vec![all[0].clone(), all[2].clone()])));
     settled_elsewhere(&bed.home, SCOPE, &[out("web3", 3), out("web5", 5)]).unwrap();
     assert_eq!(noted(), None);
+}
+
+/// RED when answers that were not whole count as whole: the account was changed to `new` before the server went, and only a server with the key of before answered.
+/// Then the first look at which all show a key settles nothing, and the next change does.
+#[test]
+fn a_leaving_with_silent_servers_is_compared_with_the_first_whole_look_too() {
+    let bed = bed();
+    let [old, new, next] = ["k", "m", "p"].map(|letter| letter.repeat(43));
+    let (server, partly) = (out("web3", 3), Shown::Partly(vec![old.clone()]));
+    went_out_elsewhere(&bed.home, SCOPE, "main", &[server.clone()], &partly).unwrap();
+    let noted = || leaving_of(&bed.home, SCOPE).unwrap().unwrap().elsewhere;
+    assert_eq!(noted(), [(server.clone(), partly.clone())]);
+    let since = partly.compared(&[new.clone()]).expect("nobody knows whether web3 has it");
+    assert_eq!(since, Shown::Since(vec![old.clone(), new.clone()]));
+    known_since(&bed.home, SCOPE, &[(server.clone(), since.clone())]).unwrap();
+    assert_eq!(noted(), [(server, since.clone())]);
+    assert_eq!(since.compared(&[new.clone()]), Some(since.clone()));
+    assert_eq!(since.compared(&[new.clone(), next.clone()]), Some(since.clone()), "one server still has a key that web3 may know");
+    assert_eq!(since.compared(&[next.clone()]), None);
+    // With whole answers the first other key is enough, and without any the owner has to say it.
+    assert_eq!(Shown::Keys(vec![old]).compared(&[new]), None);
+    assert_eq!(Shown::NotKnown.compared(&[next]), Some(Shown::NotKnown));
 }
 
 /// RED when a note that was cut off is read as one without servers, stops the change of another network, or is in the way of the command that writes it anew.

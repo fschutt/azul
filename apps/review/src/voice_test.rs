@@ -153,7 +153,7 @@ fn answer(status: HeardStatus, recognizer: SpeechRecognizer, text: &str, words: 
         text: text.to_string().into(),
         message: "".to_string().into(),
         language: "en-US".to_string().into(),
-        words: if items.is_empty() { SpeechWordVec::create() } else { SpeechWordVec::copy_from_ptr(&items[0], items.len()) },
+        words: SpeechWordVec::copy_from_ptr(&items),
         started_unix_ms: 1_764_000_000_000,
         confidence: 0.9,
         status,
@@ -543,7 +543,7 @@ fn a_word_the_recogniser_was_told_to_favour_is_biased_in_what_the_dictation_sees
         SpeechWord { text: "compute_stale_flag".to_string().into(), start_ms: 0, end_ms: 300, probability: 0.3, biased: true },
         SpeechWord { text: "now".to_string().into(), start_ms: 320, end_ms: 500, probability: 0.9, biased: false },
     ];
-    heard.words = SpeechWordVec::copy_from_ptr(&items[0], items.len());
+    heard.words = SpeechWordVec::copy_from_ptr(&items);
     let seen = heard_of(&heard);
     assert!(seen.words[0].biased, "a low probability on a favoured word is no doubt, and the dictation knows which it is");
     assert!(!seen.words[1].biased);

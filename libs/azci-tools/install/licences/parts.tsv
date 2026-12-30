@@ -1,5 +1,5 @@
 # program	name	version	licence	source	texts (files of texts/)
-engine	Wasmer	7.6.0 with the patches of ../../wasmer-bugs	MIT	https://github.com/fschutt/wasmer	wasmer
+engine	Wasmer, without its compilers that have a licence of their own (named with the crates)	7.6.0 with the patches of ../../wasmer-bugs	MIT	https://github.com/fschutt/wasmer	wasmer
 engine	V8	11.9.169.7	BSD-3-Clause	https://github.com/v8/v8	v8 v8-fdlibm v8-strongtalk
 engine	ICU, in V8	74	Unicode-3.0 and others	https://github.com/unicode-org/icu	icu
 engine	Abseil, in V8	as bundled	Apache-2.0	https://github.com/abseil/abseil-cpp	abseil

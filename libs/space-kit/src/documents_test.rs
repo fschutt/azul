@@ -335,6 +335,25 @@ fn a_guest_opens_reads_and_writes_through_the_desk_and_gets_nothing_else() {
     assert_eq!(after, Answer::Refused);
 }
 
+/// Somebody has a link and makes a new device key for each question, so no device ever asks too much. All of them together do.
+#[test]
+fn new_device_keys_give_a_guest_no_more_than_the_link_has() {
+    let w = world(Role::Editor);
+    let mut anna = w.doc(&w.anna);
+    let links = [anna.make_link(Right::Edit, 0).unwrap(), anna.make_link(Right::Edit, 0).unwrap()];
+    let mut desk = Desk::new(w.doc(&w.anna));
+    let at = now() * 1000;
+    let mut say = |link: &DocumentLink, device: u8| {
+        let by = Writer::Link { link: id16("", &link.id).unwrap(), guest: [device; 16] };
+        desk.answer(&by, &[device; 32], &Question::SayHere(b"here".to_vec()), 0, at)
+    };
+    // One device may say it five times at once, and one link as often as sixteen devices.
+    let answers: Vec<Answer> = (0..90).map(|device| say(&links[0], device)).collect();
+    assert_eq!(answers.iter().filter(|a| **a == Answer::Done).count(), 80);
+    assert_eq!(answers.last(), Some(&Answer::Later));
+    assert_eq!(say(&links[1], 200), Answer::Done, "another link has its own");
+}
+
 /// The space "team" gets a new key: a code for a second device of Anna ends unused.
 fn new_space_key(w: &World) {
     w.anna.invite_device().unwrap();

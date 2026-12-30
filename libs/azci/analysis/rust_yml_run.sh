@@ -75,22 +75,19 @@ for job in $JOBS; do
 done
 
 if [ "$PY" = py ]; then
-  test -n "${CI:-}" || { echo "for CI runners only: it lets a key of its own in by ssh"; exit 1; }
+  test -n "${CI:-}" || { echo "for CI runners only: it installs azci and its settings in the home of the user"; exit 1; }
   echo "E6 py: the python steps of two jobs, WASM, two ssh nodes of this runner"
   base="$W/py"
-  mkdir -p "$base/nomaster" ~/.ssh
+  mkdir -p "$base/nomaster"
   echo '{"format":1,"tools":[],"tables":{}}' > "$base/nomaster/index.json"
   export AZCI_HOME="$base/home" AZLIN_CI_RUNS="$base/runs" AZCI_MASTER_URL="$base/nomaster"
-  ssh-keygen -q -t ed25519 -N '' -f "$base/key"
-  cat "$base/key.pub" >> ~/.ssh/authorized_keys
-  chmod go-w ~; chmod 700 ~/.ssh; chmod 600 ~/.ssh/authorized_keys
-  sudo systemctl start ssh
-  sudo /usr/sbin/sshd -p 2222
+  . "$PWD/libs/azci/analysis/own_sshd.sh"
+  own_sshd "$base/ssh" 2221 && own_sshd "$base/ssh" 2222 || { echo "E6 refuses: no ssh server for the nodes"; exit 1; }
   # a copy of the program gets the record of the test key; the nodes take the copy
   cp "$AZCI" "$base/azci-node"
   bash libs/azci/release-record.sh sign --key "$AZCI_TEST_RELEASE_KEY" "$base/azci-node" > "$base/release-record.txt" 2>&1 || { echo "E6 refuses: the record of the node program failed"; cat "$base/release-record.txt"; exit 1; }
-  "$AZCI" node add "$(id -un)@127.0.0.1" --key "$base/key" --name one --binary "$base/azci-node" > "$base/node-one.log" 2>&1
-  "$AZCI" node add "$(id -un)@127.0.0.1:2222" --key "$base/key" --name two --binary "$base/azci-node" > "$base/node-two.log" 2>&1
+  "$AZCI" node add "$(id -un)@127.0.0.1:2221" --key "$base/ssh/key" --name one --binary "$base/azci-node" > "$base/node-one.log" 2>&1
+  "$AZCI" node add "$(id -un)@127.0.0.1:2222" --key "$base/ssh/key" --name two --binary "$base/azci-node" > "$base/node-two.log" 2>&1
   tail -n 2 "$base/node-one.log" "$base/node-two.log" | sed 's/^/E6 py node: /'
   # steps of the jobs given as the fourth word of PYJOBS: one line for each python step script
   : > "$base/steps.txt"

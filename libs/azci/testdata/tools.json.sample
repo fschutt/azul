@@ -57,7 +57,7 @@
         }
       ],
       "wasixcc": true,
-      "build": ["cargo build --release --manifest-path lib/cli/Cargo.toml --features cranelift,singlepass$([ \"$(uname -sm)\" = \"Linux aarch64\" ] || echo ,napi-v8) --bin wasmer --locked"],
+      "build": ["cargo build --release --manifest-path lib/cli/Cargo.toml --features cranelift$([ \"$(uname -sm)\" = \"Linux aarch64\" ] || echo ,napi-v8) --bin wasmer --locked"],
       "binary": "release/wasmer",
       "smoke": { "script": "wasmer-bugs/smoke.sh", "expect": "wasmer smoke: ok" }
     },

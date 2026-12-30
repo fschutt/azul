@@ -107,6 +107,7 @@ fn only_jobs_that_passed_make_a_success() {
         (bent(&|run| run["state"] = json!("failed")), "cannot be read"),
         (bent(&|run| run["missing"] = Value::Null), "cannot be read"),
         // the jobs passed and the run did not
+        (bent(&|run| run["state"] = json!("cancelled")), "the run was cancelled"),
         (bent(&|run| (run["missing"], run["state"]) = (json!(["the logs did not arrive"]), json!("failed"))), "the logs did not arrive"),
         (json!({"exit": 0}), "cannot be read"),
         (Value::Null, "cannot be read"),
