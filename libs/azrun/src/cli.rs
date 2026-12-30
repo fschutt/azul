@@ -324,6 +324,16 @@ fn serve(args: &[String], out: &mut dyn Write) -> Result<(), String> {
             })
             .map_err(|error| format!("azrun serve: the thread for the watchdog of systemd: {error}"))?;
     }
+    let others = Arc::clone(&networks);
+    crate::fault::begun("azrun", "the old folders of networks that this server left", thread::Builder::new().name("azrun-others".to_string()).spawn(move || {
+        crate::fault::again("azrun", "the old folders of networks that this server left", &|| false, &mut || {
+            loop {
+                // The proxy has named every network that it still has sites of long before that.
+                thread::sleep(std::time::Duration::from_secs(60));
+                others.empty_the_others();
+            }
+        });
+    }));
     // drop: a runner whose log is closed still runs its apps, and `azrun state` says the walls too
     let _ = writeln!(out, "azrun: walls of the apps: {}", walls.sentence());
     let _ = writeln!(out, "azrun {VERSION} listens on {} with the home {}", socket.display(), home.display());
