@@ -1871,6 +1871,10 @@ impl LivenessSide for Node {
 
     fn set_overlay(&self, view: ClusterView, own: &[(Subject, Liveness)]) {
         self.maps.set_overlay(view, own);
+        if let Some(cur) = self.control.map().and_then(|m| m.current()) {
+            let away = super::pg::plan::away_disks(&cur.map, &self.maps.overlay(), now());
+            self.pg.saw_away(away, &cur.map);
+        }
     }
 
     fn overlay_seen(&self) {

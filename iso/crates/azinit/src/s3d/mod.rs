@@ -28,6 +28,7 @@ pub mod owner;
 pub mod pg;
 pub mod placed;
 pub mod platform;
+mod propose;
 pub mod raft;
 pub mod release_floor;
 pub mod remote;
@@ -909,7 +910,6 @@ impl Node {
     /// [`Node::propose`] under request id `id`: the same entry proposed again under the same id
     /// (after an answer that never came, or by a new leader for the same operator's order) gets
     /// the first answer, and nothing applies twice (RF4).
-    #[allow(clippy::match_single_binding)] // the answer named once, where its arms read it
     pub async fn propose_with_id(
         &self,
         req: RaftRequest,
@@ -919,51 +919,7 @@ impl Node {
         if !raft::entry_fits(&req) {
             return Err(NodeError::TooLarge);
         }
-        let mut last = String::new();
-        let mut wait = LEADER_WAIT;
-        for attempt in 0..PROPOSE_ATTEMPTS {
-            if attempt > 0 {
-                tokio::time::sleep(Duration::from_millis(200 * u64::from(attempt))).await;
-            }
-            let Some(leader) = self.leader_or_wait(&mut wait).await else {
-                last = "no leader".into();
-                continue;
-            };
-            if leader == self.node_id {
-                match self
-                    .propose_local(req.clone(), self.node_id, Some(id))
-                    .await
-                {
-                    Ok(r) => return Ok(r),
-                    Err(ProposeError::NotLeader(_)) => continue,
-                    Err(ProposeError::NotProposed(e)) => return Err(NodeError::Unavailable(e)),
-                    Err(ProposeError::MaybeApplied(e)) => return Err(NodeError::MaybeApplied(e)),
-                    Err(ProposeError::Fatal(e)) => return Err(NodeError::Internal(e)),
-                }
-            }
-            match self
-                .cluster
-                // the request, then its id (rpc::Propose::encode_with_id): a leader of the
-                // release before reads the request alone
-                .post::<_, ProposeReply>(
-                    leader,
-                    "/rpc/propose",
-                    &(&req, id),
-                    Duration::from_secs(30),
-                )
-                .await
-            {
-                answer => match forwarded(answer) {
-                    Forwarded::Done(r) => return r,
-                    Forwarded::Again(why) => {
-                        if let Some(why) = why {
-                            last = why;
-                        }
-                    }
-                },
-            }
-        }
-        Err(NodeError::Unavailable(format!("no majority: {last}")))
+        propose::propose(self, &req, id).await
     }
 
     async fn at_leader<T, F, Fut>(
@@ -4102,6 +4058,36 @@ const PROPOSE_ATTEMPTS: u32 = 4;
 /// node that found no leader in that time has no majority to elect one, and answers 503 then
 /// instead of waiting again on every retry.
 const LEADER_WAIT: Duration = Duration::from_secs(3);
+
+impl propose::Group for Node {
+    fn me(&self) -> u64 {
+        self.node_id
+    }
+
+    async fn leader(&self, wait: &mut Duration) -> Option<u64> {
+        self.leader_or_wait(wait).await
+    }
+
+    async fn here(&self, entry: &RaftRequest, id: [u8; 16]) -> Result<RaftResponse, ProposeError> {
+        self.propose_local(entry.clone(), self.node_id, Some(id))
+            .await
+    }
+
+    async fn there(
+        &self,
+        leader: u64,
+        entry: &RaftRequest,
+        id: [u8; 16],
+    ) -> Result<ProposeReply, cluster::ClusterError> {
+        // the request, then its id (rpc::Propose::encode_with_id): a leader of the release before reads the
+        // request alone
+        let body = (entry, id);
+        let limit = Duration::from_secs(30);
+        self.cluster
+            .post::<_, ProposeReply>(leader, "/rpc/propose", &body, limit)
+            .await
+    }
+}
 
 /// `leader()` once one is known, waiting for it out of `budget` and taking the time waited off it.
 async fn wait_for_leader<F, Fut>(mut leader: F, budget: &mut Duration) -> Option<u64>
