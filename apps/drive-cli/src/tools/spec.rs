@@ -350,8 +350,8 @@ command goes on. Names that start with .azlin/ are refused.",
         usage: "backup db <engine> [<database>] [flags] [-- <flags of the dump tool>]",
         details: "Dumps a database with the tool of its engine and uploads the dump, sealed to the \
 public key. The tools are started as separate programs: pg_dump, mysqldump or mariadb-dump, \
-sqlite3, mongodump and redis-cli. The dump streams straight into the upload, compressed and sealed \
-on this computer. Only the tools of sqlite and redis write a file first, and that file is a plain \
+mongodump and redis-cli. azdrive reads a sqlite file itself. The dump streams straight into the upload, compressed and sealed \
+on this computer. The copy of a sqlite file and the dump of redis are written to disk first, and that file is a plain \
 dump on disk.\n\n\
 The object is named <folder>/<set>/<UTC time>.<kind>.azb. A tool that exits with an error ends the \
 command with code 10, and the upload is dropped.\n\n\
@@ -368,9 +368,9 @@ give it a --set of its own.\n\n\
 The --keep rules count and remove the backups that this server made, also in a set that several \
 servers share. Every other backup stays. A container that loses its state folder after each run lacks \
 the means to tell its own backups: it goes on in the older set, keeps every backup, and says in each run \
-what to add. azdrive backup status shows such a set. When sqlite3 finds damage in \
+what to add. azdrive backup status shows such a set. When azdrive finds damage in \
 a sqlite file, the \
-copy is stored, every older backup is kept, and the command ends with code 1.",
+copy is stored, every older backup is kept, and the command ends with code 1. When the check of the copy leaves it open whether the database is whole, for example because the program of the database has a newer SQLite, the backup counts like any other, with a warning, and the newest backup that azdrive could check stays as well.",
         flags: backup_flags![
             FlagSpec {
                 long: "host",
@@ -515,7 +515,7 @@ of backups are shown. The names of the sets: azdrive backup status.",
         summary: "remove old backups of a set by the keep rules",
         usage: "backup prune <set> [--keep-daily N ...] [--all-servers] [--dry-run] [--folder DIR]",
         details: "Keeps the newest backups by the rules and removes the rest. At least one --keep \
-rule is needed. The newest backup always stays. Only objects that are named like a backup and start \
+rule is needed. The newest backup always stays, and so does the newest one that azdrive could check. Only objects that are named like a backup and start \
 with the backup magic are removed. A file that somebody else put in the folder stays.\n\n\
 The rules hold for the backups that this server made. With --all-servers they hold for every backup of \
 the set, for those of each server and of each kind by itself: use it on the owner's computer, for \
@@ -588,7 +588,7 @@ With --restore-test the backup really goes back, into a scratch copy that is cou
 postgres, mysql, mariadb and mongodb into a new database azdrive_test_<time> on the server of --host \
 and --user, for sqlite into a file, for redis into a server of its own on a socket, for a folder into \
 a folder. The files and the redis server are in the state folder of this computer. Every table is read \
-to its end. A backup that goes back empty is a failure too (code 65).\n\n\
+to its end. A backup that goes back empty is a failure too (code 65). When the check of a restored sqlite file leaves it open whether the file is whole, for example because its program brings a collation of its own, the test says so. It ends with code 0 when the rows can be counted, and the file can be damaged all the same.\n\n\
 The SQL of a backup runs with the rights of the database user, so the test wants a user that reaches scratch databases only, and refuses \
 one that reaches more: for postgres CREATE ROLE tester LOGIN CREATEDB, for mysql and mariadb GRANT ALL ON `azdrive\\_test\\_%`.* TO tester. \
 --trust-backup lifts this. Events, views, foreign keys into other databases and statements for the whole server (its replication, \
@@ -632,6 +632,18 @@ Opening needs the secret key, so run it on the computer that holds it.",
                 help: "restore test: a file (mode 0600) with the password of the user",
             },
             FlagSpec {
+                long: "max-size",
+                short: None,
+                value: Some("GIB"),
+                help: "restore test, a dump of sqlite: how large the restored database may become, in GiB; default 20 times the dump, at least 1",
+            },
+            FlagSpec {
+                long: "max-minutes",
+                short: None,
+                value: Some("NUMBER"),
+                help: "restore test of sqlite: how long SQLite may work on the dump and on the check of the new file; default 60 minutes and a second for each MiB",
+            },
+            FlagSpec {
                 long: "secret-file",
                 short: None,
                 value: Some("FILE"),
@@ -654,8 +666,8 @@ Opening needs the secret key, so run it on the computer that holds it.",
         summary: "put a database backup into a new database or file",
         usage: "restore db <engine> <backup> --to <name|path> [--secret-file FILE] [--overwrite-confirm NAME] [--with-access-to-other-databases]",
         details: "Opens the backup with the owner's secret key and gives it to the restore tool of the \
-engine: pg_restore for postgres, mysql for mysql and mariadb, mongorestore for mongodb, sqlite3 for an SQL dump of sqlite. A \
-sqlite file and a redis dump.rdb are written as files. <backup> is an object name ending in .azb, or \
+engine: pg_restore for postgres, mysql for mysql and mariadb, mongorestore for mongodb. azdrive runs an SQL dump of sqlite itself, statement by statement, in the new file alone. A dump of sqlite has a limit on the size of the database and on the time (--max-size, --max-minutes), and a tenth of the free disk stays free: past that the restore stops with exit 10 and the half file is removed. A \
+sqlite file and a redis dump.rdb are written as files. A sqlite file is checked before it gets its name: a damaged one is left as NAME.TIME.damaged, a file that was there stays, and the command stops with exit 65. When the check leaves it open whether the file is whole, the file takes the name if that is free. If a file is there, the restored one is left as NAME.TIME.unchecked, with exit 65 as well. When such a name is taken, the file gets a number behind it. <backup> is an object name ending in .azb, or \
 a set name for its newest backup. When the newest one is a copy of a damaged database, or was made with its --pre and --post left out, the command stops \
 with exit 65 and names it and the last good one: give the name of the one to take.\n\n\
 The backup is read and checked first (every chunk opened, the SHA-256 compared). Only a backup that \
@@ -694,6 +706,18 @@ of several databases the one with that name is taken.",
                 short: None,
                 value: None,
                 help: "postgres, mysql, mariadb: restore as a user that reaches other databases too; the SQL in the backup can then change them",
+            },
+            FlagSpec {
+                long: "max-size",
+                short: None,
+                value: Some("GIB"),
+                help: "sqlite, a dump of SQL: how large the restored database may become, in GiB; default 20 times the dump, at least 1",
+            },
+            FlagSpec {
+                long: "max-minutes",
+                short: None,
+                value: Some("NUMBER"),
+                help: "sqlite: how long SQLite may work on the dump and on the check of the new file; default 60 minutes and a second for each MiB",
             },
             FlagSpec {
                 long: "secret-file",
@@ -747,7 +771,7 @@ of several databases the one with that name is taken.",
     CommandSpec {
         name: "restore dir",
         summary: "make a folder again from a folder backup",
-        usage: "restore dir <set|object> --to PATH [--at TIME] [--force] [--setuid] [--secret-file FILE]",
+        usage: "restore dir <set|object> --to PATH [--at TIME] [--force] [--setuid] [--with-hooks] [--secret-file FILE]",
         details: "Makes the folder of a backup of azdrive backup dir. With the name of a set it takes the \
 newest backup, and with --at the newest one made at or before that time. --to says where the folder goes. When it is missing, the command \
 says where the folder was and stops: everyone who holds the public key can make a backup, so that path is yours to confirm.\n\n\
@@ -758,8 +782,12 @@ A target that is there is refused with exit 73. With --force the old folder is r
 <name>.before-<time> and stays beside the new one until you remove it.\n\n\
 Links, modes and times come back. A link that leads out of the folder comes back as well, and the command names it: \
 what is behind it lies outside of the backup. The owners and groups come back by their names when root restores; for every other user the \
-files belong to that user, and the command says how many. A program loses its set-user-id and set-group-id bits, and keeps them with --setuid. Restoring needs the secret key, which \
-belongs on the owner's computer.",
+files belong to that user, and the command says how many. A program loses its set-user-id and set-group-id bits, and keeps them with --setuid.\n\n\
+The hooks and settings of a git repository can start programs, and so can a rebase or a cherry-pick that is under way. They come back beside the \
+repository, as hooks.restored, config.restored, rebase-merge.restored and sequencer.restored, and the command names them. The repository works with a config \
+that says only how its data is kept. Look at them (the commands of a rebase are in its git-rebase-todo) and give them their old names, or put them in place \
+right away with --with-hooks.\n\n\
+Restoring needs the secret key, which belongs on the owner's computer.",
         flags: &[
             FlagSpec {
                 long: "at",
@@ -784,6 +812,12 @@ belongs on the owner's computer.",
                 short: None,
                 value: None,
                 help: "keep the set-user-id and set-group-id bits of programs, for a backup you trust",
+            },
+            FlagSpec {
+                long: "with-hooks",
+                short: None,
+                value: None,
+                help: "put the hooks, the settings and the rebases under way of git repositories in place, for a backup you trust",
             },
             FlagSpec {
                 long: "secret-file",
@@ -814,7 +848,7 @@ belongs on the owner's computer.",
         summary: "show the databases of this computer and the lines that back them up",
         usage: "backup detect [--scan DIR]",
         details: "Looks at what this computer has and leaves it as it is: the dump tools on the search \
-path (pg_dump, mysqldump, mariadb-dump, sqlite3, mongodump, redis-cli), the running services of \
+path (pg_dump, mysqldump, mariadb-dump, mongodump, redis-cli), the running services of \
 systemd, the containers of docker and podman that run a database image, and whether the default \
 port of each engine answers on 127.0.0.1 (a connect only). For each engine it prints the \
 azdrive backup db line and the azdrive hook install line that would back it up. A word in capitals \

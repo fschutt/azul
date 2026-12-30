@@ -4,7 +4,10 @@
 //! copy, it never touches it. Then what the worker reports back.
 
 use azul::{dom::ClipboardContent, option::OptionString, prelude::*, str::String as AzString, vec::StyledTextRunVec};
-use azul_appkit::l10n::{t, t_args, Arg};
+use azul_appkit::{
+    l10n::{t, t_args, Arg},
+    update::seen::Hole,
+};
 
 use crate::{
     jobs::{self, Job},
@@ -99,6 +102,11 @@ pub(crate) extern "C" fn on_update_all(mut data: RefAny, mut info: CallbackInfo)
     Update::RefreshDom
 }
 
+/// Whether AzWorkspace looks for new versions by itself: for every app that is still updated, whoever installed it.
+pub(crate) fn has_one_to_check(m: &Manager) -> bool {
+    m.apps.iter().any(|a| !a.entry.is_retired())
+}
+
 /// Updates `apps` on the worker, or at once for the invented apps of a scene.
 fn start_update(m: &mut Manager, info: &mut CallbackInfo, app: &RefAny, apps: Vec<(Installed, Option<azul_appkit::update::Release>)>) {
     m.notice.clear();
@@ -155,7 +163,16 @@ pub(crate) extern "C" fn on_update(mut data: RefAny, mut info: CallbackInfo) -> 
     Update::RefreshDom
 }
 
-pub(crate) extern "C" fn on_revert(mut data: RefAny, mut info: CallbackInfo) -> Update {
+pub(crate) extern "C" fn on_revert(data: RefAny, info: CallbackInfo) -> Update {
+    to_the_version_before(data, info, |entry| Job::Revert { entry })
+}
+
+/// Goes back from a version that did not open.
+pub(crate) extern "C" fn on_go_back(data: RefAny, info: CallbackInfo) -> Update {
+    to_the_version_before(data, info, |entry| Job::GoBack { entry })
+}
+
+fn to_the_version_before(mut data: RefAny, mut info: CallbackInfo, job: fn(&'static AppEntry) -> Job) -> Update {
     let Some((mut app, entry)) = row_target(&mut data) else {
         return Update::DoNothing;
     };
@@ -171,7 +188,7 @@ pub(crate) extern "C" fn on_revert(mut data: RefAny, mut info: CallbackInfo) -> 
     m.apps_failed = false;
     m.notice.clear();
     let fetching = m.fetching();
-    jobs::spawn(&mut info, &app_ref, Job::Revert { entry }, fetching);
+    jobs::spawn(&mut info, &app_ref, job(entry), fetching);
     Update::RefreshDom
 }
 
@@ -216,7 +233,7 @@ pub(crate) extern "C" fn on_copy_update_command(mut data: RefAny, mut info: Call
     let Some(a) = m.apps.iter().find(|a| a.entry.key == entry.key) else {
         return Update::DoNothing;
     };
-    let command = a.owner.update_command(entry);
+    let command = a.owner.update_command(&entry.packages());
     info.set_clipboard_content(ClipboardContent {
         plain_text: s(&command),
         styled_runs: StyledTextRunVec::create(),
@@ -226,7 +243,8 @@ pub(crate) extern "C" fn on_copy_update_command(mut data: RefAny, mut info: Call
         link: azul::option::OptionString::None,
         concealed: false,
     });
-    m.notice = t_args("azworkspace-copied-command", &[("command", Arg::from(command.as_str()))]);
+    let says = t_args("azworkspace-copied-command", &[("command", Arg::from(command.as_str()))]);
+    m.copies(crate::ws_copying::Copied::UpdateCommand(says));
     println!("AZWORKSPACE_COPIED {command}");
     Update::RefreshDom
 }
@@ -286,18 +304,24 @@ pub(crate) fn updated(m: &mut Manager, key: &str, result: Result<azul_appkit::up
     }
 }
 
-/// An app was rolled back.
+/// An app was rolled back. The version that was left is skipped from now on. That does not hold for one that closes a hole, so with a known hole the
+/// notice says that instead, and the row waits for the next check.
 pub(crate) fn reverted(
     m: &mut Manager,
     key: &str,
     result: Result<(String, azul_appkit::update::Registration), String>,
+    hole: Hole,
 ) {
     let name = model::entry(key).map_or(key, |e| e.name);
     match result {
         Ok((from, registration)) => {
             println!("AZWORKSPACE_REVERTED {key} {}", registration.version);
+            let sentence = match hole {
+                Hole::Known => "azworkspace-reverted-has-hole",
+                Hole::NoneKnown | Hole::NotKnown => "azworkspace-reverted",
+            };
             m.notice = t_args(
-                "azworkspace-reverted",
+                sentence,
                 &[
                     ("app", Arg::from(name)),
                     ("version", Arg::from(registration.version.as_str())),
@@ -309,7 +333,7 @@ pub(crate) fn reverted(
             if let Some(a) = find(m, key) {
                 a.previous = None;
                 a.registration = registration;
-                a.status = if from.is_empty() {
+                a.status = if from.is_empty() || hole == Hole::Known {
                     Status::Unchecked
                 } else {
                     Status::Skipped(from)
@@ -318,6 +342,36 @@ pub(crate) fn reverted(
         }
         Err(why) => {
             println!("AZWORKSPACE_REVERT_FAILED {key} {why}");
+            m.notice = why.clone();
+            if let Some(a) = find(m, key) {
+                a.status = Status::Failed(why);
+            }
+        }
+    }
+}
+
+/// An app went back from a version that did not open. That one stays on offer.
+pub(crate) fn went_back(m: &mut Manager, key: &str, result: Result<(String, azul_appkit::update::Registration), String>) {
+    let name = model::entry(key).map_or(key, |e| e.name);
+    match result {
+        Ok((left, registration)) => {
+            println!("AZWORKSPACE_WENT_BACK {key} {left} {}", registration.version);
+            m.notice = t_args(
+                "azworkspace-went-back",
+                &[
+                    ("app", Arg::from(name)),
+                    ("version", Arg::from(registration.version.as_str())),
+                ],
+            );
+            m.did_not_open.retain(|(other, _)| other != key);
+            if let Some(a) = find(m, key) {
+                a.previous = None;
+                a.registration = registration;
+                a.status = Status::Unchecked;
+            }
+        }
+        Err(why) => {
+            println!("AZWORKSPACE_GO_BACK_FAILED {key} {why}");
             m.notice = why.clone();
             if let Some(a) = find(m, key) {
                 a.status = Status::Failed(why);

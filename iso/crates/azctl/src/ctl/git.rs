@@ -15,6 +15,7 @@
 //! git program, when it pulls or pushes, finds a clean work tree.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
@@ -203,25 +204,24 @@ fn snapshot(
             if !(tracked.contains(&path) || keep(&path)) {
                 continue;
             }
-            let full = root.join(&rel_path);
             if ty.is_symlink() {
-                let target = std::fs::read_link(&full)?;
+                let target = std::fs::read_link(root.join(&rel_path))?;
                 out.push(Snapshot {
                     path,
                     kind: EntryKind::Link,
-                    data: to_slashes(&target).into_bytes(),
+                    data: link_text(&target).into_bytes(),
                 });
             } else if ty.is_file() {
-                let kind = if executable(&entry.metadata()?) {
+                // opened without following a link: the file is the one that was looked at, or none
+                let mut file = azinit::util::safe_fs::open_beneath(root, &rel_path)?;
+                let kind = if executable(&file.metadata()?) {
                     EntryKind::BlobExecutable
                 } else {
                     EntryKind::Blob
                 };
-                out.push(Snapshot {
-                    path,
-                    kind,
-                    data: std::fs::read(&full)?,
-                });
+                let mut data = Vec::new();
+                file.read_to_end(&mut data)?;
+                out.push(Snapshot { path, kind, data });
             }
         }
     }
@@ -235,6 +235,17 @@ pub fn to_slashes(rel: &Path) -> String {
         .map(|c| c.as_os_str().to_string_lossy())
         .collect::<Vec<_>>()
         .join("/")
+}
+
+/// The target of a link as git keeps it: the text of the link, with `/` between its parts on
+/// Windows too. (`to_slashes` makes `//tmp/a` of `/tmp/a`, another target than git's own commit has.)
+fn link_text(target: &Path) -> String {
+    let text = target.to_string_lossy();
+    if cfg!(windows) {
+        text.replace('\\', "/")
+    } else {
+        text.into_owned()
+    }
 }
 
 /// Commits the work tree of the repository at `dir` as it is now (see the module's text), with

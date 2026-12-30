@@ -116,3 +116,66 @@ fn a_retired_app_says_that_it_is_no_longer_updated_and_offers_only_uninstall() {
     m.apps = sample_installed(1_800_000_000);
     assert!(crate::any_app(&m));
 }
+
+#[test]
+fn an_app_that_did_not_open_after_its_update_says_so_and_offers_the_version_before() {
+    use azul_appkit::update::{opened::DidNotOpen, seen::Hole};
+    let _words = crate::l10n::in_english();
+    let mut m = manager();
+    m.apps = sample_installed(1_800_000_000);
+    m.sample_apps = true;
+    m.apps[0].previous = Some("0.0.1".into());
+    let one = m.apps[0].clone();
+    let key = one.entry.key;
+    let line = DidNotOpen { version: one.registration.version.clone(), back: "0.0.1".into(), hole: Hole::Known };
+    m.did_not_open = vec![(key.to_string(), line.clone())];
+    let dom = apps_page(&m, &RefAny::new(0u8));
+    assert!(has_id(&dom, &format!("workspace-go-back-{key}")));
+    assert!(!has_id(&dom, &format!("workspace-revert-{key}")), "one button for one thing");
+    let shown = format!("{dom:?}");
+    assert!(shown.contains("did not open") && shown.contains("has a known security hole"), "it is said before the click");
+    // the version that is there now is another one
+    m.did_not_open = vec![(key.to_string(), DidNotOpen { version: "9.9.9".into(), ..line })];
+    assert!(!has_id(&apps_page(&m, &RefAny::new(0u8)), &format!("workspace-go-back-{key}")));
+}
+
+#[test]
+fn automatic_updates_that_are_off_are_said_and_the_apps_are_checked_all_the_same() {
+    let _words = crate::l10n::in_english();
+    let mut m = manager();
+    assert!(!apps::has_one_to_check(&m), "no app is there");
+    m.apps = sample_installed(1_800_000_000);
+    m.sample_apps = true;
+    let says = |m: &Manager| format!("{:?}", apps_page(m, &RefAny::new(0u8))).contains("Automatic updates are off");
+    for a in &mut m.apps {
+        a.autoupdate = true;
+    }
+    assert!(!says(&m));
+    for a in &mut m.apps {
+        a.autoupdate = false;
+    }
+    assert!(says(&m) && apps::has_one_to_check(&m));
+    for a in &mut m.apps {
+        a.entry = model::entry("azpasswordmanager").expect("still known");
+    }
+    assert!(!says(&m) && !apps::has_one_to_check(&m), "nobody updates these any more");
+}
+
+#[test]
+fn a_revert_to_a_version_with_a_hole_says_so_and_does_not_promise_a_skip() {
+    use azul_appkit::update::seen::Hole;
+    let _words = crate::l10n::in_english();
+    for (hole, says, is_skipped) in [
+        (Hole::Known, "has a known security hole", false),
+        (Hole::NoneKnown, "is skipped from now on", true),
+        (Hole::NotKnown, "is skipped from now on", true),
+    ] {
+        let mut m = manager();
+        m.apps = sample_installed(1_800_000_000);
+        let key = m.apps[0].entry.key;
+        let registration = m.apps[0].registration.clone();
+        apps::reverted(&mut m, key, Ok(("9.9.9".into(), registration)), hole);
+        assert!(m.notice.contains(says), "{hole:?}: {}", m.notice);
+        assert_eq!(matches!(m.apps[0].status, Status::Skipped(_)), is_skipped, "{hole:?}");
+    }
+}

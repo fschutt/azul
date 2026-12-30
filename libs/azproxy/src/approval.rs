@@ -52,7 +52,7 @@ pub struct Approval {
 }
 
 fn dir(proxy: &Store) -> PathBuf {
-    crate::control::dir(proxy).join("approvals")
+    proxy.room_root().join("approvals")
 }
 
 fn file(proxy: &Store, host: &str) -> PathBuf {
@@ -70,7 +70,7 @@ fn asks_file(proxy: &Store, host: &str) -> PathBuf {
 /// A config failure (78) for a file that is damaged, an IO failure (74).
 pub fn load(proxy: &Store, host: &str) -> Result<Option<Approval>, Failure> {
     let path = file(proxy, host);
-    if !path.exists() {
+    if !Store::is_there(&path)? {
         return Ok(None);
     }
     let damaged = || Failure::config("approval-file", format!("{} is damaged: the site takes no new version until the approval is sent again", path.display()));
@@ -156,7 +156,7 @@ pub fn set(proxy: &Store, host: &str, build: Option<&ApprovedBuild>, limits: &Sd
     drop(held);
     // a follower that refused the file before asks for it again
     let _ = fs::remove_file(site.seen_file());
-    let kept = site.version_dir(&build.root).map(|dir| dir.join(crate::catchup::SIGNED_FILE)).filter(|path| path.is_file());
+    let kept = site.version_dir(&build.root).map(|dir| dir.join(crate::store::SIGNED_FILE)).filter(|path| path.is_file());
     if let Some(path) = kept {
         // A copy that cannot be read costs only the comparison: later builds then ask again.
         if let Ok(source) = FileSource::open(&path) {
@@ -248,7 +248,7 @@ impl Approval {
     /// What the approved build asks for; `None` before the proxy took it.
     fn approved_asks(&self, proxy: &Store, host: &str) -> Result<Option<Asks>, Failure> {
         let path = asks_file(proxy, host);
-        if !path.exists() {
+        if !Store::is_there(&path)? {
             return Ok(None);
         }
         let damaged = || Failure::config("approval-file", format!("{} is damaged: send the approval again", path.display()));

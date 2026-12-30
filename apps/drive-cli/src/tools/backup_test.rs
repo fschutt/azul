@@ -1,27 +1,30 @@
-use std::{fs, sync::Arc};
+use std::{fs, path::PathBuf};
 
 use azlin_drop::Seeded;
 use azul_storage::verbs::retention::{object_key, record_key};
 use serde_json::Value;
 
-use crate::{
-    tools::proc::ProcSpec,
-    tools_harness::{Effect, LocalOpener, Out, Program, World, NOW},
-};
+use crate::tools_harness::{damaged_sqlite_file, in_sqlite_file, sqlite_file, LocalOpener, Out, Program, World, NOW};
 
-fn sqlite3(stdout: &[u8], copy: Option<&'static [u8]>) -> Program {
-    let effect: Effect = Arc::new(move |spec: &ProcSpec| {
-        let wanted = spec.args.iter().find_map(|a| a.strip_prefix(".backup '"));
-        if let (Some(path), Some(bytes)) = (wanted, copy) {
-            fs::write(path.trim_end_matches('\''), bytes).unwrap();
-        }
-    });
-    Program {
-        stdout: stdout.to_vec(),
-        version: String::from("3.45.1"),
-        effect: Some(effect),
-        ..Program::default()
-    }
+/// `/srv/app.db` in the folder of the test.
+fn on_the_server(w: &World, db: &str) -> PathBuf {
+    w.path(db.trim_start_matches('/'))
+}
+
+/// A database that is well.
+fn healthy(w: &World, db: &str) {
+    let file = on_the_server(w, db);
+    // drop: the first time there is no file to take away
+    let _ = fs::remove_file(&file);
+    sqlite_file(&file, "CREATE TABLE t(a); INSERT INTO t VALUES(1);");
+}
+
+/// The same database with a bad page.
+fn damaged(w: &World, db: &str) {
+    let file = on_the_server(w, db);
+    // drop: the first time there is no file to take away
+    let _ = fs::remove_file(&file);
+    damaged_sqlite_file(&file);
 }
 
 fn world(name: &str) -> World {
@@ -31,7 +34,8 @@ fn world(name: &str) -> World {
 }
 
 fn backup(w: &mut World, db: &str, more: &[&str]) -> Out {
-    let mut args = vec!["backup", "db", "sqlite", db];
+    let db = on_the_server(w, db).display().to_string();
+    let mut args = vec!["backup", "db", "sqlite", &db];
     args.extend_from_slice(more);
     w.run(&args, b"")
 }
@@ -64,113 +68,70 @@ fn status(w: &World, set: &str) -> Value {
     serde_json::from_str(&text).unwrap()
 }
 
-/// sqlite3 ends with 0 after a dump it broke off (a locked database, a damaged page): its text ends
-/// with ROLLBACK. It was stored as a good backup, and the keep rules removed a good one for it.
+/// A dump that stops at a damaged page or at a lock is not whole. sqlite3 ended it with ROLLBACK and with 0:
+/// it was stored as a good backup, and the keep rules removed a good one for it.
 #[test]
 fn a_dump_that_was_broken_off_is_no_backup_and_removes_none() {
     let mut w = world("backup-cut-dump");
-    let whole = b"BEGIN TRANSACTION;\nCREATE TABLE t(a);\nINSERT INTO t VALUES(1);\nCOMMIT;\n";
-    w.program("sqlite3", sqlite3(whole, None));
+    healthy(&w, "/srv/app.db");
     let how = ["--method", "dump", "--keep-last", "1", "--set", "sqlite-app"];
     let good = backup(&mut w, "/srv/app.db", &how);
     assert_eq!(good.code, 0, "{}", good.stderr);
     assert_eq!(stored(&w, "sqlite-app"), 1);
 
-    w.program(
-        "sqlite3",
-        sqlite3(b"BEGIN TRANSACTION;\nROLLBACK; -- due to errors\n", None),
-    );
+    damaged(&w, "/srv/app.db");
     w.clock.set(NOW + 86_400);
     let cut = backup(&mut w, "/srv/app.db", &how);
     assert_eq!(cut.code, 10, "{}", cut.stderr);
-    assert!(
-        cut.stderr.contains("does not end with COMMIT;"),
-        "{}",
-        cut.stderr
-    );
-    assert_eq!(
-        stored(&w, "sqlite-app"),
-        1,
-        "the good one is still there, alone"
-    );
+    assert!(cut.stderr.contains("the database is damaged"), "{}", cut.stderr);
+    assert_eq!(stored(&w, "sqlite-app"), 1, "the good one is still there, alone");
     assert_eq!(status(&w, "sqlite-app")["ok"], false);
     assert_eq!(status(&w, "sqlite-app")["last_success"], NOW);
 }
 
-/// `.backup` copies damaged pages as they are and ends with 0. The copy may be all there is, so it is
-/// stored; it takes no older backup's place, and the run ends with an error.
+/// A copy takes damaged pages as they are. It may be all there is, so it is stored; it takes no older
+/// backup's place, and the run ends with an error.
 #[test]
 fn a_copy_of_a_damaged_database_is_stored_and_removes_no_older_one() {
     let mut w = world("backup-damaged-copy");
-    let pages: Option<&'static [u8]> = Some(b"SQLite format 3\0 pages");
-    w.program("sqlite3", sqlite3(b"ok\n", pages));
+    healthy(&w, "/srv/app.db");
     let keep = ["--keep-last", "1", "--set", "sqlite-app"];
     assert_eq!(backup(&mut w, "/srv/app.db", &keep).code, 0);
 
-    let said = b"*** in database main ***\nPage 2: btreeInitPage() returns error code 11\n";
-    let malformed = Program {
-        code_when: Some(Arc::new(|spec| {
-            i32::from(spec.args.iter().any(|a| a.contains("quick_check")))
-        })),
-        stderr: String::from("Error: stepping, database disk image is malformed (11)"),
-        ..sqlite3(b"", pages)
-    };
-    for (at, program) in [(1, sqlite3(said, pages)), (2, malformed)] {
-        w.program("sqlite3", program);
-        w.clock.set(NOW + at * 60);
-        let out = backup(&mut w, "/srv/app.db", &keep);
-        assert_eq!(out.code, 1, "{}", out.stderr);
-        assert!(
-            out.stderr.contains("the database is damaged"),
-            "{}",
-            out.stderr
-        );
-        assert_eq!(
-            stored(&w, "sqlite-app"),
-            1 + at as usize,
-            "stored beside the good one"
-        );
-        assert_eq!(status(&w, "sqlite-app")["code"], "database-damaged");
-        assert_eq!(status(&w, "sqlite-app")["last_success"], NOW);
-    }
+    damaged(&w, "/srv/app.db");
+    w.clock.set(NOW + 60);
+    let out = backup(&mut w, "/srv/app.db", &keep);
+    assert_eq!(out.code, 1, "{}", out.stderr);
+    assert!(out.stderr.contains("the database is damaged"), "{}", out.stderr);
+    assert_eq!(stored(&w, "sqlite-app"), 2, "stored beside the good one");
+    assert_eq!(status(&w, "sqlite-app")["code"], "database-damaged");
+    assert_eq!(status(&w, "sqlite-app")["last_success"], NOW);
 }
 
-/// A database whose program brings a collation of its own is whole: sqlite3 only cannot say so.
+/// Changes the schema of a database by hand, as a program with a newer SQLite or functions of its own would
+/// have written it.
+fn rewrite_schema(w: &World, db: &str, from: &str, to: &str) {
+    let change = format!("PRAGMA writable_schema=ON; UPDATE sqlite_schema SET sql = replace(sql, '{from}', '{to}');");
+    sqlite_file(&on_the_server(w, db), &change);
+}
+
+/// A database whose program brings a collation of its own is whole: SQLite alone only cannot say so.
 #[test]
 fn a_copy_that_cannot_be_checked_is_a_backup_with_a_warning() {
     let mut w = world("backup-unchecked-copy");
-    let own_collation = Program {
-        code_when: Some(Arc::new(|spec| {
-            i32::from(spec.args.iter().any(|a| a.contains("quick_check")))
-        })),
-        stderr: String::from("Error: in prepare, no such collation sequence: icu_root"),
-        ..sqlite3(b"", Some(b"SQLite format 3\0 pages"))
-    };
-    w.program("sqlite3", own_collation);
+    let file = on_the_server(&w, "/srv/app.db");
+    sqlite_file(&file, "CREATE TABLE t(a TEXT COLLATE nocase); INSERT INTO t VALUES('x'); CREATE INDEX i ON t(a);");
+    rewrite_schema(&w, "/srv/app.db", "COLLATE nocase", "COLLATE icu_root");
     let out = backup(&mut w, "/srv/app.db", &["--keep-last", "1", "--set", "sqlite-app"]);
     assert_eq!(out.code, 0, "{}", out.stderr);
     assert!(out.stderr.contains("no such collation"), "{}", out.stderr);
     assert_eq!(stored(&w, "sqlite-app"), 1);
-    // A settings file of the user's must not dress the answer up.
-    let asked = w
-        .starts()
-        .into_iter()
-        .find(|s| s.args.iter().any(|a| a.contains("quick_check")))
-        .unwrap();
-    assert!(
-        asked.args.contains(&"-noheader".to_string()) && asked.args.contains(&"-list".to_string())
-    );
-    let read_only = asked.args.contains(&"-readonly".to_string());
-    assert!(
-        !read_only,
-        "the sqlite3 of a Mac opens no WAL copy read-only"
-    );
 
-    // A NULL where the table says NOT NULL by now: the file is whole.
-    w.program(
-        "sqlite3",
-        sqlite3(b"NULL value in t.a\n", Some(b"SQLite format 3\0 pages")),
-    );
+    // A NULL where the table says NOT NULL by now: the file is whole. Many of them are, too.
+    fs::remove_file(&file).unwrap();
+    let nulls = "INSERT INTO t VALUES(NULL);".repeat(30);
+    sqlite_file(&file, &format!("CREATE TABLE t(a INT); {nulls}"));
+    rewrite_schema(&w, "/srv/app.db", "a INT", "a INT NOT NULL");
     w.clock.set(NOW + 60);
     let out = backup(&mut w, "/srv/app.db", &["--keep-last", "1", "--set", "sqlite-app"]);
     assert_eq!(out.code, 0, "{}", out.stderr);
@@ -178,37 +139,73 @@ fn a_copy_that_cannot_be_checked_is_a_backup_with_a_warning() {
     assert_eq!(stored(&w, "sqlite-app"), 1, "the keep rules went on");
 }
 
-/// A server's sqlite3 is often older than the SQLite inside a program. It calls a schema with newer words
-/// malformed, and the healthy database was damaged every night: a restore passed its backups over.
+/// The SQLite of azdrive can be older than the one of the program of a database. It calls a schema with
+/// newer words malformed, and the healthy database was damaged every night: a restore passed its backups over.
 #[test]
-fn a_schema_this_sqlite3_does_not_know_is_no_damage() {
-    let answers = |stderr: &str| Program {
-        code_when: Some(Arc::new(|spec| {
-            i32::from(spec.args.iter().any(|a| a.contains("quick_check"))) * 11
-        })),
-        stderr: stderr.to_string(),
-        ..sqlite3(b"", Some(b"SQLite format 3\0 pages"))
-    };
-    let newer = [
-        "Error: in prepare, malformed database schema (newer) - near \"STRICT\": syntax error (11)",
-        "Error: in prepare, malformed database schema (t) - unknown table option: STRICT (11)",
-    ];
-    let damaged = [
-        "Error: in prepare, malformed database schema (t) - invalid rootpage (11)",
-        "Error: in prepare, malformed database schema (i) - orphan index (11)",
-        "Error: in prepare, file is not a database (26)",
-    ];
-    let said = newer.iter().map(|text| (text, 0)).chain(damaged.iter().map(|text| (text, 1)));
-    for (n, (text, code)) in said.enumerate() {
-        let mut w = world("backup-newer-schema");
-        w.program("sqlite3", answers(text));
-        w.clock.set(NOW + n as u64);
+fn a_schema_with_words_of_a_newer_sqlite_is_no_damage() {
+    for (n, (table, code)) in [("CREATE TABLE t(a INT) LATERWORD", 0), ("CREATE TABLE other(a INT)", 1)].into_iter().enumerate() {
+        let mut w = world(&format!("backup-newer-schema-{n}"));
+        healthy(&w, "/srv/app.db");
+        if code == 0 {
+            rewrite_schema(&w, "/srv/app.db", "CREATE TABLE t(a)", table);
+        } else {
+            // A root page that the file does not have: that is damage.
+            let file = on_the_server(&w, "/srv/app.db");
+            sqlite_file(&file, "PRAGMA writable_schema=ON; UPDATE sqlite_schema SET rootpage = 9999;");
+        }
         let out = backup(&mut w, "/srv/app.db", &["--set", "app"]);
-        assert_eq!(out.code, code, "{text}: {}", out.stderr);
-        assert_eq!(out.stderr.contains("could not check the copy"), code == 0, "{text}: {}", out.stderr);
+        assert_eq!(out.code, code, "{table}: {}", out.stderr);
+        assert_eq!(out.stderr.contains("could not check the copy"), code == 0, "{table}: {}", out.stderr);
         let list = w.run(&["backup", "list", "app"], b"").out();
-        assert_eq!(list.contains("copy of a damaged database"), code == 1, "{text}: {list}");
+        assert_eq!(list.contains("copy of a damaged database"), code == 1, "{table}: {list}");
     }
+}
+
+/// One damaged letter in the schema gives the words of a newer SQLite. The check had no answer, and the keep
+/// rules removed the good backups for the copies of the damaged database, one each night.
+#[test]
+fn copies_that_nobody_could_check_never_push_out_the_last_good_backup() {
+    let mut w = world("backup-unchecked-keep");
+    healthy(&w, "/srv/app.db");
+    let keep = ["--keep-last", "1", "--set", "app"];
+    let backup_of = |w: &World, night: u64| w.bucket.join(object_key("backups/app", NOW + night * 86_400, "sqlite"));
+    assert_eq!(backup(&mut w, "/srv/app.db", &keep).code, 0);
+
+    rewrite_schema(&w, "/srv/app.db", "CREATE TABLE", "CREATE TABLD");
+    for night in 1..=3 {
+        w.clock.set(NOW + night * 86_400);
+        let out = backup(&mut w, "/srv/app.db", &keep);
+        assert_eq!(out.code, 0, "{}", out.stderr);
+        assert!(out.stderr.contains("could not check the copy"), "{}", out.stderr);
+        assert!(backup_of(&w, 0).is_file(), "night {night}: the last good backup is there");
+        assert!(backup_of(&w, night).is_file(), "night {night}: and the new one");
+        assert_eq!(stored(&w, "app"), 2, "night {night}: the rules went on");
+    }
+    let said = status(&w, "app");
+    assert!(said["warning"].as_str().is_some_and(|text| text.contains("could not check") && !text.contains("TABLD")), "{said}");
+    let list = w.run(&["backup", "list", "app"], b"").out();
+    assert_eq!(list.matches("azdrive could not check it").count(), 1, "{list}");
+
+    healthy(&w, "/srv/app.db");
+    w.clock.set(NOW + 4 * 86_400);
+    assert_eq!(backup(&mut w, "/srv/app.db", &keep).code, 0);
+    assert!(backup_of(&w, 4).is_file());
+    assert_eq!((stored(&w, "app"), names(&w, "backups/app", ".by").len()), (1, 1), "a checked one takes the place of both");
+}
+
+/// The database of a program with a collation of its own never has an answer. Its old backups go all the same.
+#[test]
+fn a_database_that_can_never_be_checked_still_loses_its_old_backups() {
+    let mut w = world("backup-never-checked");
+    let file = on_the_server(&w, "/srv/app.db");
+    sqlite_file(&file, "CREATE TABLE t(a TEXT COLLATE nocase); INSERT INTO t VALUES('x'); CREATE INDEX i ON t(a);");
+    rewrite_schema(&w, "/srv/app.db", "COLLATE nocase", "COLLATE icu_root");
+    for night in 0..3 {
+        w.clock.set(NOW + night * 86_400);
+        let out = backup(&mut w, "/srv/app.db", &["--keep-last", "1", "--set", "app"]);
+        assert_eq!(out.code, 0, "{}", out.stderr);
+    }
+    assert_eq!((stored(&w, "app"), names(&w, "backups/app", ".by").len()), (1, 1));
 }
 
 /// Two databases with one file name had one set: the keep rules of the one removed the backups of
@@ -216,10 +213,8 @@ fn a_schema_this_sqlite3_does_not_know_is_no_damage() {
 #[test]
 fn a_second_database_of_the_same_name_needs_a_set_of_its_own() {
     let mut w = world("backup-same-name");
-    w.program(
-        "sqlite3",
-        sqlite3(b"ok\n", Some(b"SQLite format 3\0 pages")),
-    );
+    healthy(&w, "/srv/blog/db.sqlite3");
+    healthy(&w, "/srv/shop/db.sqlite3");
     let keep = ["--keep-last", "1"];
     assert_eq!(backup(&mut w, "/srv/blog/db.sqlite3", &keep).code, 0);
     w.clock.set(NOW + 60);
@@ -275,10 +270,8 @@ fn a_second_database_of_the_same_name_needs_a_set_of_its_own() {
 #[test]
 fn two_databases_of_one_name_in_two_folders_are_both_backed_up() {
     let mut w = world("backup-two-folders");
-    w.program(
-        "sqlite3",
-        sqlite3(b"ok\n", Some(b"SQLite format 3\0 pages")),
-    );
+    healthy(&w, "/srv/blog/db.sqlite3");
+    healthy(&w, "/srv/shop/db.sqlite3");
     for (night, (db, folder)) in [
         ("/srv/blog/db.sqlite3", "backups/blog"),
         ("/srv/shop/db.sqlite3", "backups/shop"),
@@ -604,7 +597,8 @@ fn a_prune_job_knows_the_backups_of_the_other_jobs() {
 fn two_jobs_of_one_computer_never_remove_each_others_backups() {
     for named in [&[][..], &["--set", "shared"]] {
         let mut w = world("backup-two-jobs");
-        w.program("sqlite3", sqlite3(b"ok\n", Some(b"SQLite format 3\0 pages")));
+        healthy(&w, "/srv/blog/db.sqlite3");
+        healthy(&w, "/srv/shop/db.sqlite3");
         for night in 0..3 {
             for (n, job) in ["blog", "shop"].into_iter().enumerate() {
                 system_job(&mut w, job);
@@ -667,10 +661,8 @@ fn a_server_that_sees_another_one_draws_its_second() {
 #[test]
 fn damaged_copies_never_count_for_the_keep_rules() {
     let mut w = world("backup-damaged-then-well");
-    let pages: Option<&'static [u8]> = Some(b"SQLite format 3\0 pages");
-    let bad = b"*** in database main ***\nPage 2: btreeInitPage() returns error code 11\n";
-    for (n, said) in [&b"ok\n"[..], bad, bad, b"ok\n"].into_iter().enumerate() {
-        w.program("sqlite3", sqlite3(said, pages));
+    for (n, state) in [healthy, damaged, damaged, healthy].into_iter().enumerate() {
+        state(&w, "/srv/app.db");
         w.clock.set(NOW + n as u64 * DAY);
         let _ = backup(&mut w, "/srv/app.db", &["--keep-last", "2", "--set", "sqlite-app"]);
     }
@@ -688,41 +680,50 @@ fn damaged_copies_never_count_for_the_keep_rules() {
 #[test]
 fn the_last_good_backup_is_taken_and_not_the_damaged_copy() {
     let mut w = world("backup-newest-damaged");
-    let pages: Option<&'static [u8]> = Some(b"SQLite format 3\0 pages");
-    let bad = b"*** in database main ***\nPage 2: btreeInitPage() returns error code 11\n";
-    for (n, said) in [&b"ok\n"[..], bad].into_iter().enumerate() {
-        w.program("sqlite3", sqlite3(said, pages));
+    for (n, state) in [healthy, damaged].into_iter().enumerate() {
+        state(&w, "/srv/app.db");
         w.clock.set(NOW + n as u64 * DAY);
         let _ = backup(&mut w, "/srv/app.db", &["--set", "app"]);
     }
-    let (good, damaged) = (object_key("backups/app", NOW, "sqlite"), object_key("backups/app", NOW + DAY, "sqlite"));
+    let (good, bad) = (object_key("backups/app", NOW, "sqlite"), object_key("backups/app", NOW + DAY, "sqlite"));
     let out = w.run(&["backup", "verify", "app"], b"");
     assert_eq!(out.code, 0, "{}", out.stderr);
-    assert!(out.stderr.contains(&format!("backup verify {good}")) && out.stderr.contains(&damaged), "{}", out.stderr);
+    assert!(out.stderr.contains(&format!("backup verify {good}")) && out.stderr.contains(&bad), "{}", out.stderr);
     let list = w.run(&["backup", "list", "app"], b"").out();
-    assert!(list.contains(&format!("{damaged}  copy of a damaged database, or made without --pre and --post\n")), "{list}");
+    assert!(list.contains(&format!("{bad}  copy of a damaged database, or made without --pre and --post\n")), "{list}");
     // An older one lacks what came after it: a restore asks which one to take.
     let to = w.path("back.db").display().to_string();
     let restored = w.run(&["restore", "db", "sqlite", "app", "--to", &to], b"");
     assert_eq!(restored.code, 65, "{}", restored.stderr);
-    assert!(restored.stderr.contains(&good) && restored.stderr.contains(&damaged), "{}", restored.stderr);
+    assert!(restored.stderr.contains(&good) && restored.stderr.contains(&bad), "{}", restored.stderr);
     assert!(!w.path("back.db").exists());
-    w.program("sqlite3", sqlite3(b"ok\n", pages));
     let named = w.run(&["restore", "db", "sqlite", &good, "--to", &to], b"");
     assert_eq!(named.code, 0, "{}", named.stderr);
-    let by_name = w.run(&["backup", "verify", &damaged], b"");
-    assert!(by_name.stderr.contains(&format!("backup verify {damaged}")), "{}", by_name.stderr);
+    assert_eq!(in_sqlite_file(&w.path("back.db"), "SELECT a FROM t"), ["1"]);
+    let by_name = w.run(&["backup", "verify", &bad], b"");
+    assert!(by_name.stderr.contains(&format!("backup verify {bad}")), "{}", by_name.stderr);
 }
 
-/// The answer of sqlite3 was cut to what is shown before it was read: the half line at its end was no
-/// rule that a row breaks, so a healthy database was damaged every night.
+/// The message about a damaged copy called the backup before it the last good one, also when nobody could check it.
 #[test]
-fn many_rows_that_break_a_rule_are_no_damage() {
-    let mut w = world("backup-many-nulls");
-    let said = "NULL value in t.a\n".repeat(30);
-    w.program("sqlite3", sqlite3(said.as_bytes(), Some(b"SQLite format 3\0 pages")));
-    let out = backup(&mut w, "/srv/app.db", &["--keep-last", "1", "--set", "sqlite-app"]);
-    assert_eq!(out.code, 0, "{}", out.stderr);
+fn a_copy_that_nobody_could_check_is_not_called_the_last_good_one() {
+    let mut w = world("backup-newest-unchecked");
+    let key = |day: u64| object_key("backups/app", NOW + day * DAY, "sqlite");
+    for day in 0..3 {
+        match day {
+            0 => healthy(&w, "/srv/app.db"),
+            1 => rewrite_schema(&w, "/srv/app.db", "CREATE TABLE", "CREATE TABLD"),
+            _ => damaged(&w, "/srv/app.db"),
+        }
+        w.clock.set(NOW + day * DAY);
+        assert_eq!(backup(&mut w, "/srv/app.db", &["--set", "app"]).code, i32::from(day == 2));
+    }
+    let to = w.path("back.db").display().to_string();
+    let out = w.run(&["restore", "db", "sqlite", "app", "--to", &to], b"");
+    assert_eq!(out.code, 65, "{}", out.stderr);
+    let (first, second) = (format!("could not check the one before it, {}", key(1)), format!("that it could check is {}", key(0)));
+    assert!(out.stderr.contains(&first) && out.stderr.contains(&second), "{}", out.stderr);
+    assert!(!out.stderr.contains("last good one"), "{}", out.stderr);
 }
 
 /// Two servers in one set: the newest backup may be the other one's, and a restore of it replaces a

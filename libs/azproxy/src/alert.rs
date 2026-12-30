@@ -2,7 +2,11 @@
 //! of the proxy sees no other processes, and because it has to go on when the proxy is stopped. What the servers of a network tell each other goes
 //! over the links they have ([`crate::peers`]); the owner's computer asks over ssh and signs with the control key.
 
-use std::{io::Write, path::PathBuf, sync::Arc};
+use std::{
+    io::Write,
+    path::{Path, PathBuf},
+    sync::Arc,
+};
 
 use azdrive_cli::tools::exit::{self, Failure};
 use azlin_mesh::Id;
@@ -17,14 +21,17 @@ use crate::{
     args::Parsed,
     cli::{say, Env},
     control,
-    proxylist::{self, ProxyList},
-    store::Store,
+    serverlist::{self, ServerList},
+    store::{rooms, Store},
+    unit::Instance,
 };
 
 /// The word of the watch itself, of a question from the owner's computer, and of an orderly end.
 static SERVE: &str = "serve";
 static ASK: &str = "ask";
 pub(crate) static STOP: &str = "stop";
+/// The word that prints the unit of the watch. An update asks the new program for it, as it asks for the unit of the proxy.
+pub(crate) static UNIT: &str = "unit";
 /// The flags of `azlin_watch::command` that have a value.
 static VALUES: [&str; 4] = ["state", "program", "file", "minutes"];
 
@@ -46,28 +53,28 @@ fn words_of(parsed: &Parsed) -> Vec<String> {
     out
 }
 
-/// The desk of the server with this store, for `network`. A server in no network has a desk of its own, on which its own watch alone tells.
-pub(crate) fn desk_of(store: &Store, network: Option<&str>, own: &Id) -> Result<Desk, String> {
+/// The desk of the server with this store, for the network of this list. It goes by the id of the network: what the owner approved for a server in a network of the
+/// same name from before does not count here, and nobody here hears the alerts of that one. A server in no network has a desk of its own, on which its own watch
+/// alone tells.
+pub(crate) fn desk_of(store: &Store, network: Option<&ServerList>, own: &Id) -> Result<Desk, String> {
     let owner = control::read_trusted(store).map_err(|failure| failure.message)?.ok_or("this server has no owner yet: azproxy trust")?;
-    let (root, own_id) = (store.root().to_path_buf(), own.to_string());
-    let name = network.map(str::to_string);
-    let members = move || match &name {
+    let (of_list, own_id) = (store.clone(), own.to_string());
+    let id = network.map(ServerList::id);
+    let mine = network.map(|list| (list.network.clone(), list.origin));
+    let members = move || match &mine {
         None => Ok([(own_id.clone(), "this server".to_string())].into()),
-        Some(name) => {
-            let list = proxylist::held(&root, name).map_err(|failure| failure.message)?.ok_or_else(|| format!("this server has no list of {name}"))?;
+        Some((name, origin)) => {
+            let gone = || format!("this server is not in this network {name} any more");
+            // The folder of a network that the server left still has its last list.
+            if !rooms::counts(&of_list).map_err(|failure| failure.message)? {
+                return Err(gone());
+            }
+            let list = serverlist::held(&of_list, name).map_err(|failure| failure.message)?.filter(|list| list.is_of(name, origin)).ok_or_else(gone)?;
             Ok(list.members.into_iter().map(|member| (member.link.to_string(), member.name)).collect())
         }
     };
-    let folder = store.root().join("watch").join(network.unwrap_or("alone"));
-    Ok(Desk::new(&folder, network.unwrap_or(""), own, owner, Arc::new(members)))
-}
-
-/// The network that the watch of this server tells: a server in several tells the first one.
-fn network_of(store: &Store) -> Result<Option<ProxyList>, Failure> {
-    match proxylist::read_networks(store.root())?.first() {
-        Some(name) => proxylist::held(store.root(), name),
-        None => Ok(None),
-    }
+    let folder = store.room_root().join("watch");
+    Ok(Desk::new(&folder, id.as_deref().unwrap_or(""), own, owner, Arc::new(members)))
 }
 
 /// The server itself, for a command with `--root`.
@@ -108,12 +115,16 @@ pub fn run(parsed: &Parsed, env: &Env, out: &mut dyn Write) -> Result<i32, Failu
         return from_afar::run(parsed, env, &servers, out);
     }
     let _ = env;
-    let store = Store::new(crate::relay::command::root_of(parsed, "alert")?);
-    let network = network_of(&store)?.map(|list| list.network);
+    if parsed.positionals.first().is_some_and(|word| word == UNIT) {
+        return print_unit(parsed, std::env::var_os("HOME").map(PathBuf::from).as_deref(), out).map(|()| exit::OK);
+    }
+    // The watch runs for months, so it does not keep the owner from moving the server.
+    let store = rooms::open(&crate::relay::command::root_of(parsed, "alert")?)?;
+    let network = serverlist::mine(&store)?;
     let own = Id::of(&store.link_key()?.verify_keys());
-    let desk = desk_of(&store, network.as_deref(), &own).map_err(failed)?;
+    let desk = desk_of(&store, network.as_ref(), &own).map_err(failed)?;
     match parsed.positionals.first().map(String::as_str) {
-        Some(word) if word == SERVE => return serve(&store, network.as_deref(), desk).map(|()| exit::OK),
+        Some(word) if word == SERVE => return serve(&store, network.as_ref(), desk).map(|()| exit::OK),
         Some(word) if word == STOP => {
             azlin_watch::watch::goodbye(&desk).map_err(|error| Failure::io("the folder of the watch", &error))?;
             say(out, "{\"ok\":true}\n")?;
@@ -144,8 +155,15 @@ pub fn run(parsed: &Parsed, env: &Env, out: &mut dyn Write) -> Result<i32, Failu
     Ok(exit::OK)
 }
 
+/// Prints the unit of the watch of the proxy with the state folder `--root`. It reads no file of the proxy, so an update may ask as root.
+fn print_unit(parsed: &Parsed, home: Option<&Path>, out: &mut dyn Write) -> Result<(), Failure> {
+    let root = parsed.value("root").ok_or_else(|| Failure::usage("alert unit: say which proxy: --root DIR".to_string()))?;
+    let instance = Instance::of_root(Path::new(root), home).ok_or_else(|| Failure::usage(format!("{root:?} is not the state folder of an installed proxy")))?;
+    say(out, &unit_of(&instance))
+}
+
 #[cfg(not(all(feature = "server", target_os = "linux")))]
-fn serve(_: &Store, _: Option<&str>, _: Desk) -> Result<(), Failure> {
+fn serve(_: &Store, _: Option<&ServerList>, _: Desk) -> Result<(), Failure> {
     Err(failed("the watch runs on Linux servers only".to_string()))
 }
 
@@ -156,13 +174,13 @@ use here::serve;
 mod here {
     use std::{
         collections::BTreeMap,
-        path::Path,
+        path::{Path, PathBuf},
         sync::{Mutex, PoisonError},
         thread,
         time::Duration,
     };
 
-    use azlin_mesh::{Me, Member as Membership, Members};
+    use azlin_mesh::{files::May, net::Net, peer::Question, Id};
     use azlin_run_program::{Env, Program, Run, Time, SYSTEM};
     use azlin_watch::{
         alert::Wall,
@@ -170,31 +188,32 @@ mod here {
         lookout::{Fetch, Own, Page},
         packages,
         tell::Line,
-        watch::{self, Connects, Depth, Host, Runs, Service, Setup},
+        watch::{self, Depth, Host, Runs, Service, Setup},
     };
 
-    use super::{failed, json, proxylist, Arc, Desk, Failure, PathBuf, Store};
+    use super::{exit, failed, json, serverlist, Arc, Desk, Failure, Store, UNIT};
     use crate::{
         acme,
         acme_dns::{Config, Provider},
-        peers::peer::Peer,
         server_program::{self, ServerSource},
+        serverlist::ServerList,
         unit::{in_home, Instance},
     };
 
     /// How long a program may take to print its unit.
     const PRINT: Duration = Duration::from_secs(10);
+    /// How often the watch looks in which network the server is.
+    const LOOK_NETWORK: Duration = Duration::from_secs(5);
     /// How often the runner of the apps is asked what its walls refused.
     const ASK_RUNNER: Duration = Duration::from_secs(5);
 
     /// The services of a server with azproxy, and the programs that they start. The watch comes first, because its words hold the one of the proxy too.
     pub(super) static SERVICES: [Service; 3] = [
         // it asks the package manager about a file and about updates, and azrun for its unit
-        Service { program: "azproxy", word: "alert serve", starts: &["dpkg", "dpkg-query", "apt-get", "azrun"], depth: Depth::Children, connects: Connects::NotLimited },
-        Service { program: "azproxy", word: "serve", starts: &["ps"], depth: Depth::All, connects: Connects::NotLimited },
-        // azrun starts one `wasmer` process for each app. Where it connects to is not looked at: it has an account of its own, and the kernel shows
-        // the sockets of a process only to its own account.
-        Service { program: "azrun", word: "serve", starts: &["wasmer"], depth: Depth::All, connects: Connects::NotLimited },
+        Service { program: "azproxy", word: "alert serve", starts: &["dpkg", "dpkg-query", "apt-get", "azrun"], depth: Depth::Children },
+        Service { program: "azproxy", word: "serve", starts: &["ps"], depth: Depth::All },
+        // azrun starts one `wasmer` process for each app
+        Service { program: "azrun", word: "serve", starts: &["wasmer"], depth: Depth::All },
     ];
 
     /// What azproxy knows of its own programs.
@@ -256,13 +275,13 @@ mod here {
     }
 
     /// Asks the runner of the apps again and again, beside the looks of the watch: a runner that is held up does not hold up the watch.
-    fn ask_runner(root: PathBuf) -> std::io::Result<Arc<Mutex<Refused>>> {
+    fn ask_runner(store: Store) -> std::io::Result<Arc<Mutex<Refused>>> {
         let refused = Arc::new(Mutex::new(Refused::since(azlin_watch::now_ms())));
         let kept = Arc::clone(&refused);
         // the thread ends with the program
         thread::Builder::new().name("azproxy-refusals".to_string()).spawn(move || {
             crate::fault::again("the count of what the apps were refused", &|| false, &mut || loop {
-                let state = crate::runner_says::state_of_runner(&root);
+                let state = crate::runner_says::state_of_runner(&store);
                 kept.lock().unwrap_or_else(PoisonError::into_inner).hear(state.as_ref());
                 thread::sleep(ASK_RUNNER);
             });
@@ -278,17 +297,18 @@ mod here {
     }
 
     /// The units that an update puts in place (upgrade.rs, which starts the programs with the same words): the one of the proxy with the state folder
-    /// `root`, and the one of the runner of its apps, when there is one. A service of the user has no runner.
+    /// `root`, the one of this watch, and the one of the runner of its apps, when there is one. A service of the user has no runner.
     pub(super) fn units_of(root: &Path, home: Option<&Path>, program: &Path, runner: Option<&Path>) -> Vec<Unit> {
         let Some(instance) = Instance::of_root(root, home) else { return Vec::new() };
         let flags = instance.instance_flag();
         let words = |words: &[&str]| words.iter().copied().chain(flags.split_whitespace()).map(str::to_string).collect::<Vec<_>>();
         let of_proxy = in_home(&instance.unit_path(), home).map(|file| Unit { file, program: program.to_path_buf(), words: words(&["print-unit", "--root", &root.display().to_string()]) });
+        let of_watch = in_home(&instance.watch_unit_path(), home).map(|file| Unit { file, program: program.to_path_buf(), words: ["alert", UNIT, "--root", &root.display().to_string()].map(str::to_string).to_vec() });
         let of_runner = runner.zip(crate::runner_says::names_of(root)).map(|(runner, names)| {
             let engine = ["--engine", azrun::unit::ENGINE_PATH].map(str::to_string);
             Unit { file: Path::new("/etc/systemd/system").join(names.service()), program: runner.to_path_buf(), words: words(&["print-unit"]).into_iter().chain(engine).collect() }
         });
-        of_proxy.into_iter().chain(of_runner).collect()
+        of_proxy.into_iter().chain(of_watch).chain(of_runner).collect()
     }
 
     impl Azproxy {
@@ -321,9 +341,7 @@ mod here {
             if service.program != "azproxy" {
                 return false;
             }
-            // without a hook there is no shell that ends one
-            let hooks = self.hooks();
-            hooks.iter().any(|program| acme::runs_hook(words, program)) || !hooks.is_empty() && acme::ends_hook(words)
+            self.hooks().iter().any(|program| acme::runs_hook(words, program))
         }
 
         fn printer(&self, unit: &Path) -> Option<PathBuf> {
@@ -337,39 +355,40 @@ mod here {
         }
     }
 
-    /// The links to the other servers of the network.
-    struct Links {
-        root: PathBuf,
-        network: String,
-        me: Me,
-        peers: Mutex<BTreeMap<String, Arc<Peer>>>,
-    }
-
-    impl Links {
-        fn peer(&self, server: &str) -> Result<Arc<Peer>, String> {
-            let list = proxylist::held(&self.root, &self.network).map_err(|failure| failure.message)?.ok_or("this server has no list of its network")?;
-            let member = list.members.iter().find(|member| member.link.to_string() == server).ok_or("the server is not in the list of the network")?;
-            let new = Peer::new(&self.network, member);
-            let mut peers = crate::peers::peer::lock(&self.peers);
-            if let Some(held) = peers.get(server).filter(|held| held.is_as(&new)) {
-                return Ok(Arc::clone(held));
-            }
-            let new = Arc::new(new);
-            peers.insert(server.to_string(), Arc::clone(&new));
-            Ok(new)
-        }
-    }
+    /// The links to the other servers of the network. The watch is a program of its own, so it has links of its own. It answers nobody: that does the proxy.
+    struct Links(Net);
 
     impl Line for Links {
         fn ask(&self, server: &str, question: &[u8], wait: Duration) -> Result<Vec<u8>, String> {
-            let words = format!("alert\n{}", String::from_utf8_lossy(question));
-            let (first, body) = self.peer(server)?.ask(&self.me, &words, MOST_WORDS, wait).map_err(|why| why.to_string())?;
-            match first.as_str() {
-                "ok" => Ok(body),
+            let words = [b"alert\n".as_slice(), question].concat();
+            let peer = Id::parse(server).and_then(|id| self.0.peer(&id)).ok_or("the server is not in the list of the network")?;
+            let reply = peer.ask(self.0.me(), &Question { words: &words, most: MOST_WORDS, wait, may_repeat: true }).map_err(|why| why.to_string())?;
+            match reply.first.as_slice() {
+                b"ok" => Ok(reply.body),
                 // an older azproxy refuses the question
-                other => Err(format!("its azproxy does not know the watch: {}", azlin_watch::prompt::plain(other, 80))),
+                other => Err(format!("its azproxy does not know the watch: {}", azlin_watch::prompt::plain(&String::from_utf8_lossy(other), 80))),
             }
         }
+    }
+
+    /// Ends the watch when the server gets into another network, or out of its own: the folder and the links of a watch are the ones of one network. systemd
+    /// starts it again a second later, as after an update.
+    fn end_with_network(store: Store) -> std::io::Result<()> {
+        let looks = move || {
+            crate::fault::again("the look at the network of the watch", &|| false, &mut || loop {
+                thread::sleep(LOOK_NETWORK);
+                // One that cannot be read says nothing about where the server is.
+                match crate::store::rooms::counts(&store) {
+                    Ok(false) => {
+                        println!("this server was moved into another network or out of its own, so the watch ends, and what started it starts it again. If nothing does: azproxy alert serve --root {}", store.base_root().display());
+                        std::process::exit(exit::OK);
+                    }
+                    Ok(true) | Err(_) => {}
+                }
+            });
+        };
+        // drop: it ends with the program
+        thread::Builder::new().name("azproxy-watch-net".to_string()).spawn(looks).map(drop)
     }
 
     /// For a proxy without a network: there are no other servers to tell.
@@ -408,26 +427,22 @@ mod here {
     }
 
     /// The watch, until it is asked to end.
-    pub(super) fn serve(store: &Store, network: Option<&str>, desk: Desk) -> Result<(), Failure> {
+    pub(super) fn serve(store: &Store, network: Option<&ServerList>, desk: Desk) -> Result<(), Failure> {
         let own_error = |error: std::io::Error| failed(error.to_string());
         let program = std::env::current_exe().map_err(own_error)?;
         let runner = program.with_file_name("azrun");
         let account = crate::relay::command::own_user().ok_or_else(|| failed("/proc cannot be read".to_string()))?;
+        end_with_network(store.clone()).map_err(own_error)?;
         let line: Arc<dyn Line> = match network {
             None => Arc::new(Alone),
             Some(network) => {
-                let (root, name) = (store.root().to_path_buf(), network.to_string());
-                let members: Members = Arc::new(move |asked, link| match proxylist::held(&root, &name) {
-                    Ok(Some(list)) if asked == name && list.members.iter().any(|member| member.link == *link) => Membership::Yes,
-                    Ok(_) => Membership::No,
-                    Err(_) => Membership::NotKnown,
-                });
-                let me = crate::peers::me_of(store, members)?;
-                Arc::new(Links { root: store.root().to_path_buf(), network: network.to_string(), me, peers: Mutex::default() })
+                let kept = Arc::new(serverlist::kept(store, &network.network)?);
+                // It gives no files.
+                Arc::new(Links(crate::peers::net_of(store, kept, Box::new(|_, _, _| May::Not))?))
             }
         };
         let home = std::env::var_os("HOME").map(PathBuf::from).filter(|home| home.is_absolute());
-        let units = units_of(store.root(), home.as_deref(), &program, runner.is_file().then_some(runner.as_path()));
+        let units = units_of(store.base_root(), home.as_deref(), &program, runner.is_file().then_some(runner.as_path()));
         let setup = Setup {
             left: azlin_watch::left::places(home.as_deref(), account),
             root: PathBuf::from("/"),
@@ -441,15 +456,15 @@ mod here {
             account,
             desk,
             keys: Arc::new(store.link_key()?),
-            host: Box::new(Azproxy { store: store.clone(), units, refused: ask_runner(store.proxy_root().to_path_buf()).map_err(own_error)? }),
+            host: Box::new(Azproxy { store: store.clone(), units, refused: ask_runner(store.clone()).map_err(own_error)? }),
             packages: packages::here(),
-            fetch: Some(Box::new(Releases { cache: store.root().join("programs") })),
+            fetch: Some(Box::new(Releases { cache: store.base_root().join("programs") })),
         };
         watch::run(setup, line, Arc::new(|text: &str| println!("{text}"))).map_err(failed)
     }
 
     /// The first word and the body of the answer to another server of the network.
-    pub(crate) fn answer(store: &Store, network: &str, own: &azlin_mesh::Id, from: &azlin_mesh::Id, question: &str) -> (&'static str, Vec<u8>) {
+    pub(crate) fn answer(store: &Store, network: &ServerList, own: &Id, from: &Id, question: &str) -> (&'static str, Vec<u8>) {
         match super::desk_of(store, Some(network), own) {
             Ok(desk) => ("ok", desk.answer(from, question.as_bytes(), azlin_watch::now_ms())),
             Err(why) => ("no", json!({ "message": why }).to_string().into_bytes()),
@@ -459,6 +474,12 @@ mod here {
 
 #[cfg(all(feature = "server", target_os = "linux"))]
 pub(crate) use here::answer;
+
+/// The unit of the watch of this proxy, as `alert on` writes it and as an update puts it in place.
+fn unit_of(instance: &Instance) -> String {
+    // a unit of the user names the home itself
+    unit_text(&instance.root().replace("$HOME", "%h"), instance)
+}
 
 /// The unit of the watch. It sees what an ordinary user sees, writes its own folder only, and gets no new privileges.
 #[must_use]
@@ -503,7 +524,7 @@ mod from_afar {
     use azlin_watch::board::{Board, Life};
     use azworkspace_core::ssh::{HostKey, SshTransport, Target};
 
-    use super::{failed, json, say, unit_text, Arc, Desk, Env, Failure, Id, Parsed, Program, SigningKeys, Switch, Write, ASK, STOP};
+    use super::{failed, json, say, unit_of, Arc, Desk, Env, Failure, Id, Parsed, Program, SigningKeys, Switch, Write, ASK, STOP};
     use crate::{
         cli::{home_of, CliSsh},
         home::{split_login, Home},
@@ -539,13 +560,11 @@ mod from_afar {
     /// files in the folders of keys, and a watch that began again would put them back.
     pub(super) fn script_of(instance: &crate::unit::Instance, to: Switch) -> String {
         let service = instance.watch_service();
-        let (folder, systemctl) = (instance.unit_path().rsplit_once('/').map_or_else(String::new, |(folder, _)| folder.to_string()), instance.systemctl());
-        // a unit of the user names the home itself
-        let root = instance.root().replace("$HOME", "%h");
+        let (unit, systemctl) = (instance.watch_unit_path(), instance.systemctl());
         let begin = format!("set -eu\n{}", instance.privilege());
         match to {
-            Switch::On => format!("{begin}$SUDO mkdir -p \"{folder}\"\n$SUDO tee \"{folder}/{service}\" >/dev/null <<'AZ_UNIT'\n{}AZ_UNIT\n{systemctl} daemon-reload\n{systemctl} enable {service}\n{systemctl} restart {service}\n", unit_text(&root, instance)),
-            Switch::Off => format!("{begin}if [ -f \"{folder}/{service}\" ]; then\n{systemctl} disable {service}\n$AS \"{}\" alert {STOP} --root {} || true # drop: a watch that does not run says no goodbye\n{systemctl} stop {service}\n$SUDO rm -f -- \"{folder}/{service}\"\n{systemctl} daemon-reload\nfi\n", instance.binary(), instance.root_word()),
+            Switch::On => format!("{begin}$SUDO mkdir -p \"$(dirname \"{unit}\")\"\n$SUDO tee \"{unit}\" >/dev/null <<'AZ_UNIT'\n{}AZ_UNIT\n{systemctl} daemon-reload\n{systemctl} enable {service}\n{systemctl} restart {service}\n", unit_of(instance)),
+            Switch::Off => format!("{begin}if [ -f \"{unit}\" ]; then\n{systemctl} disable {service}\n$AS \"{}\" alert {STOP} --root {} || true # drop: a watch that does not run says no goodbye\n{systemctl} stop {service}\n$SUDO rm -f -- \"{unit}\"\n{systemctl} daemon-reload\nfi\n", instance.binary(), instance.root_word()),
         }
     }
 
@@ -701,8 +720,10 @@ mod from_afar {
         let all = network.map_or_else(|| Ok(names.clone()), |network| remote::names_of(home, &Servers::Network(network.to_string())))?;
         let members = all.iter().map(|name| Ok((home.record(name)?.link.to_string(), name.clone()))).collect::<Result<std::collections::BTreeMap<_, _>, Failure>>()?;
         let keys = Arc::new(home.control_keys(false)?.keys);
-        let folder = home.dir().join("watch").join(network.unwrap_or("alone"));
-        let desk = Desk::new(&folder, network.unwrap_or(""), &Id::of(&keys.verify_keys()), keys.verify_keys().clone(), Arc::new(move || Ok(members.clone())));
+        let origin = network.map(|network| crate::serverlist::origin_of(home, network)).transpose()?;
+        let id = origin.map(|origin| azlin_sdt::text::hex(&origin));
+        let folder = origin.map_or_else(|| home.dir().join("watch-alone"), |origin| home.notes_of(&origin).watch_dir());
+        let desk = Desk::new(&folder, id.as_deref().unwrap_or(""), &Id::of(&keys.verify_keys()), keys.verify_keys().clone(), Arc::new(move || Ok(members.clone())));
         Ok(Owner { desk, home, ssh, keys, names })
     }
 

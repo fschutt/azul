@@ -502,8 +502,11 @@ impl Session {
         // (Not the end of the log first when it is to be read again: a log that comes in pieces is asked for one place at a time.)
         let mut read = if self.start_over { Ok(()) } else { self.read_log(links, &mut changed) };
         if self.start_over && read.is_ok() {
+            let stop = self.anew_stop;
             read = self.read_again(links);
-            changed = true;
+            // Until all lines are read again the document stays as it is. Example: a line needs a newer program. The reading waits before it until the person
+            // updates, perhaps for days, and a window that compared the whole document at each tick would be busy all that time.
+            changed |= !self.start_over || self.anew_stop != stop;
         }
         if read.is_ok() && links.log.added() == Added::SaysNothing && self.tried.is_some() && self.tried == self.replica.first_waiting() {
             self.said_nothing = self.said_nothing.once_more();

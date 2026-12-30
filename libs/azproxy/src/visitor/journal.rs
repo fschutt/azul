@@ -170,6 +170,11 @@ impl Journal {
         self.keys.iter().filter(move |(_, key)| key.subject == subject).map(|(id, key)| (id.as_slice(), key))
     }
 
+    /// Every passkey of the site.
+    pub fn passkeys(&self) -> impl Iterator<Item = (&[u8], &Passkey)> {
+        self.keys.iter().map(|(id, key)| (id.as_slice(), key))
+    }
+
     /// Whether an invitation has been used.
     #[must_use]
     pub fn invite_used(&self, invite: &str) -> bool {
@@ -225,6 +230,25 @@ impl Journal {
         }
         self.keys.remove(credential);
         Ok(())
+    }
+
+    /// Removes every passkey of a person and ends each of their sessions: for the owner of the site, when a device is lost or somebody has left. Returns how
+    /// many passkeys went. None is no refusal: another server of the site may have told this one a moment ago.
+    ///
+    /// # Errors
+    ///
+    /// `passkey-limit` when no more can be remembered.
+    pub fn remove_person(&mut self, subject: &str, now: u64) -> Result<usize, &'static str> {
+        let theirs: Vec<Vec<u8>> = self.passkeys_of(subject).map(|(id, _)| id.to_vec()).collect();
+        self.prune(now);
+        if self.gone.len() + theirs.len() > MOST_GONE || !self.end_person(subject, now, now) {
+            return Err("passkey-limit");
+        }
+        for id in &theirs {
+            self.keys.remove(id);
+            self.gone.insert(id.clone(), (subject.to_string(), now));
+        }
+        Ok(theirs.len())
     }
 
     /// Takes every fact of `other`. Returns whether anything was new. A credential that both know keeps the key that was made first (and,

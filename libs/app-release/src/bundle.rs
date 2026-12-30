@@ -260,6 +260,9 @@ impl Bundle {
     /// The release `version` of `app` for a file that is about to be installed. The chain is checked again and nothing older than what
     /// this computer has had comes back.
     ///
+    /// One case is no way back in time: the version that this computer has had was taken back, and the list says so itself. Then an older version of the
+    /// same list may be installed, as long as no newer list was seen here. The mark stays at the version that was taken back.
+    ///
     /// # Errors
     ///
     /// As [`Bundle::open`], and [`Why::Older`]; [`Why::Unreadable`] when the list does not have the version.
@@ -282,7 +285,10 @@ impl Bundle {
                 format!("the list has no {} {}", ask.app, ask.version),
             )
         })?;
-        if version::newer(&marks.version, &release.version) {
+        let taken_back = opened.list.issued >= marks.issued
+            && opened.list.is_halted(ask.app, &marks.version)
+            && !release.rollout.is_halted();
+        if version::newer(&marks.version, &release.version) && !taken_back {
             return refuse(
                 Why::Older,
                 format!(

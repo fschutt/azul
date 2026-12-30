@@ -89,7 +89,7 @@ fn without_a_choice_the_default_runs_a_named_one_wins_and_a_wrong_choice_is_an_e
 
 #[test]
 fn the_binary_choice_gives_the_wasmer_of_the_store_for_every_backend() {
-    for backend in [Backend::Cranelift, Backend::Singlepass, Backend::Llvm, Backend::V8] {
+    for backend in [Backend::Cranelift, Backend::V8] {
         let engine = select(Choice::Binary, backend, PathBuf::from("/opt/wasmer/bin/wasmer")).unwrap();
         assert_eq!(engine.program(), Path::new("/opt/wasmer/bin/wasmer"));
         assert!(!engine.keeps_stored());
@@ -103,7 +103,7 @@ fn the_default_choice_works_in_every_build_and_the_binary_one_is_always_there() 
     let engine = select(DEFAULT, Backend::Cranelift, wasmer.clone()).unwrap();
     assert_eq!(engine.program() == wasmer, !BUILT_IN);
     // a job on a compiler that Wasmer inside has not is run by the binary of the store, with no refusal, in every build
-    assert_eq!(select(DEFAULT, Backend::Llvm, wasmer.clone()).unwrap().program(), wasmer);
+    assert_eq!(select(DEFAULT, Backend::V8, wasmer.clone()).unwrap().program(), wasmer);
     assert_eq!(select(Choice::Binary, Backend::Cranelift, wasmer.clone()).unwrap().program(), wasmer);
 }
 
@@ -118,24 +118,19 @@ fn a_build_without_wasmer_inside_refuses_the_embedded_choice_and_does_not_fall_b
 
 #[cfg(all(feature = "embedded", panic = "unwind", unix))]
 #[test]
-fn the_embedded_engine_runs_cranelift_and_singlepass_and_leaves_llvm_and_v8_to_the_binary() {
+fn the_embedded_engine_runs_cranelift_and_leaves_v8_to_the_binary() {
     let store = store("embedded");
     let wasmer = PathBuf::from("/opt/wasmer/bin/wasmer");
-    for backend in [Backend::Cranelift, Backend::Singlepass] {
-        let engine = select(Choice::Embedded, backend, wasmer.clone()).unwrap();
-        assert_ne!(engine.program(), wasmer);
-        assert_eq!(engine.patch_set(&store).as_deref(), Some(ENGINE_PATCH_SET));
-        let cache = crate::engine_cache::shared(&store, &*engine).unwrap();
-        assert!(cache.starts_with(store.root.join("engine")), "{}", cache.display());
-        let name = cache.file_name().unwrap().to_string_lossy().into_owned();
-        assert!(name.starts_with(&format!("wasmer-7.6.0-{}-", &ENGINE_PATCH_SET["sha384:".len()..][..12])) && name.ends_with("-inside"), "{name}");
-        assert_eq!(engine.has("napi"), Ok(false));
-        assert!(engine.has("quantum").is_err());
-    }
-    for backend in [Backend::Llvm, Backend::V8] {
-        let engine = select(Choice::Embedded, backend, wasmer.clone()).unwrap();
-        assert_eq!(engine.program(), wasmer);
-    }
+    let engine = select(Choice::Embedded, Backend::Cranelift, wasmer.clone()).unwrap();
+    assert_ne!(engine.program(), wasmer);
+    assert_eq!(engine.patch_set(&store).as_deref(), Some(ENGINE_PATCH_SET));
+    let cache = crate::engine_cache::shared(&store, &*engine).unwrap();
+    assert!(cache.starts_with(store.root.join("engine")), "{}", cache.display());
+    let name = cache.file_name().unwrap().to_string_lossy().into_owned();
+    assert!(name.starts_with(&format!("wasmer-7.6.0-{}-", &ENGINE_PATCH_SET["sha384:".len()..][..12])) && name.ends_with("-inside"), "{name}");
+    assert_eq!(engine.has("napi"), Ok(false));
+    assert!(engine.has("quantum").is_err());
+    assert_eq!(select(Choice::Embedded, Backend::V8, wasmer.clone()).unwrap().program(), wasmer);
 }
 
 #[cfg(all(feature = "embedded", panic = "unwind", unix))]

@@ -82,6 +82,8 @@ azlin-bridge = { path = "../bridge", features = ["os-keyring"] }
 ctor = "1.0"
 
 [dev-dependencies]
+# Child processes, named pipes and signals for the tests, so that they need no program of the computer that runs them.
+azlin-testroom = { path = "../../libs/testroom" }
 # The one temporary folder for tests (azul_storage::testing::TempDir), and the keyring a test reaches
 # (`azlin_keyring()`, which `run` and `wrap` build): a map of the process, never the owner's system
 # keychain (the libazul the tests link ignores AZ_KEYRING=memory; X-TESTFIX-AZUL2-4). Dev only:
@@ -104,8 +106,8 @@ azlin-foreign-folder = { path = "../../libs/foreign-folder", features = ["change
 default = ["opendal", "sql", "encryption", "share"]
 opendal = ["azlin-storage/opendal"]
 sql = ["azlin-storage/sql"]
-# The test switches of the keyring (AZ_KEYRING_FILE, ...): read by a build with this feature only,
-# together with a libazul built with `--features build-dll,test-hooks`. The E2E builds and the
+# The test switches of the keyring (AZ_KEYRING_FILE, ...) and the commands of the scenarios (src/e2e):
+# in a build with this feature only, together with a libazul built with `--features build-dll,test-hooks`. The E2E builds and the
 # scripts that drive them turn both on; a release or distribution build has neither.
 test-hooks = ["azlin-cloud-kit/test-hooks"]
 # The fake payment providers of the local stacks (scripts/azlin_mock_stack.py): only for test

@@ -33,7 +33,7 @@ The sub-page Runs lists the runs `azci` started from this computer, here or on a
 
 ## Reference
 Sub-pages: the list of the runners, CI jobs, Runs, Secrets, Agents, Stores, Durations.
-Terminal lines shown in the app: `azci install --ssh USER@HOST --key KEYFILE --name NAME --host-key SHA256:...`, `azci requests`, `azci accept NAME`, `azci refuse NAME`, `azci node ask NAME`, `azci list`. An agent in a terminal: `azci network role MACHINE agent`.
+Terminal lines shown in the app: `azci install --ssh USER@HOST --key KEYFILE --name NAME --host-key SHA256:...`, `azci node requests`, `azci node accept NAME CODE`, `azci node refuse NAME`, `azci node ask NAME CODE`, `azci list`. An agent in a terminal: `azci network role MACHINE agent`.
 
 ## Limits
 Every machine of the network sees the names of the repositories you approved, and the names of their secrets.

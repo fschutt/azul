@@ -6,8 +6,9 @@
 //! * The runtime, one library: `libazul_localai_candle.so` (Linux, Android), `libazul_localai_candle.dylib` (macOS, iOS) or
 //!   `azul_localai_candle.dll` (Windows). It is built from `libs/localai-candle` (`scripts/ci/localai_runtime.sh`) and ships
 //!   with the app: in the archive of a desktop app in `runtime/` next to the program, in a macOS `.app` next to the program, in `lib/<abi>/` of
-//!   an Android app, in `Frameworks/` of an iOS app. It is looked for in the variable [`RUNTIME_VAR`], in those places, in `runtime/` of the
-//!   models folder and, on Android, in the library folder of the app (the loader finds it by its name).
+//!   an Android app, in `Frameworks/` of an iOS app. It is looked for in those places and nowhere else: what lies beside the program came
+//!   with it, and whoever can write there can replace the program too. The folder of the models and a variable of the environment are no
+//!   such places. Only a build with the feature `bench-inputs` reads the variable [`RUNTIME_VAR`] (`bench/run.sh`).
 //! * The writers (Qwen3 0.6B, 1.7B, 4B): the Download button of the On-device AI page. The files are pinned in the catalog.
 //! * The Kev classifier: [`KEV_0_6B_GGUF`]. It has a Download button once `catalog::KEV_GGUF_URL` names where it is. It is made from the
 //!   public adapter and the public base model by `scripts/publish_model.sh`; a file that was made or fetched by hand is installed with
@@ -34,9 +35,9 @@ use crate::{
     store::{ModelStore, Status},
 };
 
-/// The variable that names the runtime library (a path to the file), before any other place.
+/// The variable that names the runtime library (a path to the file), before any other place. Read with the feature `bench-inputs` only.
 pub const RUNTIME_VAR: &str = "AZLIN_LOCALAI_RUNTIME";
-/// The folder where the runtime is: next to the program of a Windows or Linux app, and in the models folder.
+/// The folder where the runtime is, next to the program of a Windows or Linux app.
 pub const RUNTIME_DIR: &str = "runtime";
 /// The folder next to the executable where an iOS app keeps the libraries it ships (the system only loads code from there).
 pub const FRAMEWORKS_DIR: &str = "Frameworks";
@@ -59,13 +60,12 @@ pub const fn runtime_file_name() -> &'static str {
 }
 
 /// The places the runtime is looked for, in order: the variable, the folder of the executable inside a macOS `.app`, else `runtime/` next to the
-/// executable, `Frameworks/` next to the executable, `runtime/` of the models folder. (An Android app has one more place that is no file path:
-/// [`ANDROID_LIBRARY_FOLDER`].)
+/// executable, `Frameworks/` next to the executable. (An Android app has one more place that is no file path: [`ANDROID_LIBRARY_FOLDER`].)
 ///
 /// A library that lies loose beside the program is not taken: a program that was started from the Downloads folder would run one that a web page
 /// saved there. A web page cannot save into a folder of its own choice.
 #[must_use]
-pub fn runtime_candidates(var: Option<&str>, exe_dir: Option<&Path>, models_root: &Path) -> Vec<PathBuf> {
+pub fn runtime_candidates(var: Option<&str>, exe_dir: Option<&Path>) -> Vec<PathBuf> {
     let mut places = Vec::new();
     if let Some(path) = var.map(str::trim).filter(|v| !v.is_empty()) {
         places.push(PathBuf::from(path));
@@ -75,22 +75,13 @@ pub fn runtime_candidates(var: Option<&str>, exe_dir: Option<&Path>, models_root
         places.push(if is_in_app { dir.to_path_buf() } else { dir.join(RUNTIME_DIR) }.join(runtime_file_name()));
         places.push(dir.join(FRAMEWORKS_DIR).join(runtime_file_name()));
     }
-    places.push(models_root.join(RUNTIME_DIR).join(runtime_file_name()));
     places
 }
 
-/// The runtime library of this device: the first place of [`runtime_candidates`] that holds a file.
+/// The runtime library of an app: the first place of [`runtime_candidates`] that holds a file.
 #[must_use]
-pub fn find_runtime(models_root: &Path) -> Option<PathBuf> {
-    let var = std::env::var(RUNTIME_VAR).ok();
-    let exe_dir = std::env::current_exe().ok().and_then(|exe| exe.parent().map(Path::to_path_buf));
-    find_runtime_in(var.as_deref(), exe_dir.as_deref(), models_root)
-}
-
-/// [`find_runtime`] with the variable and the folder of the executable given.
-#[must_use]
-pub fn find_runtime_in(var: Option<&str>, exe_dir: Option<&Path>, models_root: &Path) -> Option<PathBuf> {
-    runtime_candidates(var, exe_dir, models_root).into_iter().find(|p| p.is_file())
+pub fn find_runtime_in(var: Option<&str>, exe_dir: Option<&Path>) -> Option<PathBuf> {
+    runtime_candidates(var, exe_dir).into_iter().find(|p| p.is_file())
 }
 
 /// Opens the runtime of this device.
@@ -99,10 +90,10 @@ pub fn find_runtime_in(var: Option<&str>, exe_dir: Option<&Path>, models_root: &
 ///
 /// [`AiError::RuntimeMissing`] with the places that were looked at when there is no runtime; [`AiError::Backend`] with why a file
 /// was refused; [`AiError::NoModel`] on a processor that cannot run it.
-pub fn open_runtime(models_root: &Path) -> Result<Runtime, AiError> {
-    let var = std::env::var(RUNTIME_VAR).ok();
+pub fn open_runtime() -> Result<Runtime, AiError> {
+    let var = if cfg!(feature = "bench-inputs") { std::env::var(RUNTIME_VAR).ok() } else { None };
     let exe_dir = std::env::current_exe().ok().and_then(|exe| exe.parent().map(Path::to_path_buf));
-    open_runtime_in(var.as_deref(), exe_dir.as_deref(), models_root)
+    open_runtime_in(var.as_deref(), exe_dir.as_deref())
 }
 
 /// [`open_runtime`] with the variable and the folder of the executable given.
@@ -110,8 +101,8 @@ pub fn open_runtime(models_root: &Path) -> Result<Runtime, AiError> {
 /// # Errors
 ///
 /// As [`open_runtime`].
-pub fn open_runtime_in(var: Option<&str>, exe_dir: Option<&Path>, models_root: &Path) -> Result<Runtime, AiError> {
-    if let Some(path) = find_runtime_in(var, exe_dir, models_root) {
+pub fn open_runtime_in(var: Option<&str>, exe_dir: Option<&Path>) -> Result<Runtime, AiError> {
+    if let Some(path) = find_runtime_in(var, exe_dir) {
         return Ok(Runtime::open(&path)?);
     }
     // An Android app is no executable of its own: the library lies in the library folder of the app, where the loader finds a file by its name.
@@ -126,7 +117,7 @@ pub fn open_runtime_in(var: Option<&str>, exe_dir: Option<&Path>, models_root: &
     if cfg!(target_os = "android") {
         places.push(ANDROID_LIBRARY_FOLDER.to_string());
     }
-    places.extend(runtime_candidates(var, exe_dir, models_root).iter().map(|p| p.display().to_string()));
+    places.extend(runtime_candidates(var, exe_dir).iter().map(|p| p.display().to_string()));
     Err(AiError::RuntimeMissing { file: runtime_file_name().to_string(), places })
 }
 
@@ -209,7 +200,7 @@ impl LocalKev {
         if self.loaded.is_none() {
             let loaded: Result<LoadedKev, AiError> = (|| {
                 let files = self.store.files(&KEV_0_6B_GGUF).map_err(|e| AiError::Backend(format!("the Kev files are not usable: {e}")))?;
-                let runtime = open_runtime(self.store.root())?;
+                let runtime = open_runtime()?;
                 runtime.kev(&files.path(KEV_0_6B_GGUF.files[0].name), &files.path(KEV_0_6B_GGUF.files[1].name), KEV_0_6B_GGUF.version)
             })();
             match loaded {
@@ -298,7 +289,7 @@ impl LocalWriter {
             let spec = self.spec;
             let loaded: Result<LoadedGenerator, AiError> = (|| {
                 let files = self.store.files(spec).map_err(|e| AiError::Backend(format!("the files of {} are not usable: {e}", spec.id)))?;
-                let runtime = open_runtime(self.store.root())?;
+                let runtime = open_runtime()?;
                 runtime.generator(&files.path(spec.files[0].name), &files.path(spec.files[1].name), spec.version)
             })();
             match loaded {

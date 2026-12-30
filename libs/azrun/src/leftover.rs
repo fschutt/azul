@@ -14,14 +14,10 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use azul_storage::beneath::theirs;
-
-use crate::sys;
+use crate::{network::FOLDER, sys};
 
 /// The folder of the notes, in the folder of a version, where no app writes ([`crate::mounts::run_dir`]).
 static NOTES: &str = "processes";
-/// The notes that releases up to 0.3.2 wrote into the folders of the sites. This runner has its own elsewhere ([`crate::notes`]).
-static OLD_NOTES: [&str; 2] = [".azrun-folder", ".azrun-full"];
 
 /// The moment a process started, in ticks since the machine did; `None` when it is gone, or on a system without `/proc`.
 #[must_use]
@@ -74,11 +70,19 @@ pub fn claim(home: &Path) -> Result<File, String> {
     Ok(file)
 }
 
-/// Ends every process that an earlier runner of `home` wrote down and that is still there, with all it started. Returns how many.
-/// The caller holds the home ([`claim`]).
+fn dirs(path: &Path) -> Vec<PathBuf> {
+    fs::read_dir(path).into_iter().flatten().flatten().map(|entry| entry.path()).collect()
+}
+
+/// Ends every process that an earlier runner of `home` wrote down and that is still there, with all it started: in every network of it, also in
+/// one that nobody will name any more. Returns how many. The caller holds the home ([`claim`]).
 #[must_use]
 pub fn sweep(home: &Path) -> usize {
-    let dirs = |path: &Path| fs::read_dir(path).into_iter().flatten().flatten().map(|entry| entry.path()).collect::<Vec<PathBuf>>();
+    dirs(&home.join(FOLDER)).iter().map(|network| sweep_one(network)).sum()
+}
+
+/// The same for the folder of one network.
+fn sweep_one(home: &Path) -> usize {
     let mut ended = 0;
     for version in dirs(&home.join("apps")).iter().flat_map(|site| dirs(site)) {
         for note in dirs(&version.join(NOTES)) {
@@ -99,17 +103,9 @@ pub fn sweep(home: &Path) -> usize {
             let _ = fs::remove_file(&note);
         }
     }
-    // A site that was full before the update would read `.azrun-full` in its folder and refuse every upload from then on, also with room again.
-    for folder in dirs(&home.join("mounts")).iter().flat_map(|site| dirs(site)) {
-        let Ok(folder) = theirs::Folder::open(&folder) else { continue };
-        for name in OLD_NOTES {
-            // drop: in most folders there is none; what cannot be taken away is an ordinary file of the site from now on
-            let _ = folder.remove_file(name);
-        }
-    }
-    // Earlier releases had the folders of the versions here, with their secrets, and an app could write all of its own.
+    // No preview runs now, and what one worked on is thrown away when it ends.
     // drop: on most servers there is none, and one that stays is read by nobody
-    let _ = fs::remove_dir_all(home.join("run"));
+    let _ = crate::gone::away(home, &home.join("previews"));
     ended
 }
 

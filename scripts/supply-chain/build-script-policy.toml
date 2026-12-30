@@ -875,13 +875,6 @@ review = "audited"
 reason = "function-like proc-macro that rewrites the statements of an alloc block into token trees; no syn, no file, process or environment access"
 reviewed = ["0.1.3:3e516c152b152de02593002060c86f52b222857e9f25039b37c06fd42f725c81"]
 
-[crate."dynasm"]  # proc-macro
-allow = true
-risk = "low"
-review = "audited"
-reason = "assembler macros that turn assembly statements into code that emits bytes, with syn and quote; its opcode tables are plain Rust files of the crate; entry points and directives were read, the rest of its 26,000 lines searched for file, network, process and environment use: none; not read in full"
-reviewed = ["5.1.0:d71648f4cb23856d8ec1112c8242fb9954c3b026d3bc2ae1bbcd6d2b7e5fc8c7"]
-
 [crate."educe"]  # proc-macro
 allow = true
 risk = "low"
@@ -1755,7 +1748,7 @@ allow = true
 risk = "low"
 review = "audited"
 reason = "links a system sqlite3 (pkg-config, vcpkg or SQLITE3_LIB_DIR) or, under bundled, compiles the shipped sqlite3.c with cc; copies prebuilt bindgen bindings to OUT_DIR (bindgen runs only under buildtime_bindgen); reads build-config env (SQLITE_MAX_*, LIBSQLITE3_FLAGS, OPENSSL_DIR); no net"
-reviewed = ["0.30.1:7c473d1d3decb3c9c65ec1962f6b6cf7bf6dd64a0019b955a97f0878c20f4e2c"]
+reviewed = ["0.39.1:b2a1af723685d347314b0cb588378d4bec62d1728704ff4d8f47834dc1fa66cf"]
 
 [crate."linkme"]  # build-script
 allow = true
@@ -2296,13 +2289,6 @@ review = "audited"
 reason = "attribute macro that wraps a proc-macro entry point for proc-macro-error2; read in full: token rewriting only, no file, process, network or environment access"
 reviewed = ["2.0.0:f2ef21eaec51cbb84a980520d8cc4743ceb51be540cfe6114f070cb1444d75ae"]
 
-[crate."proc-macro-error-attr3"]  # proc-macro
-allow = true
-risk = "low"
-review = "audited"
-reason = "attribute macro that wraps a proc-macro entry point for proc-macro-error3; read in full: token rewriting only, no file, process, network or environment access"
-reviewed = ["3.1.1:467b1891ff1ae384a0eec8672889368a3168cb31218f5e05b7bf12a9705556ff"]
-
 [crate."proc-macro2"]  # build-script
 allow = true
 risk = "low"
@@ -2357,35 +2343,28 @@ allow = true
 risk = "low"
 review = "audited"
 reason = "runs a Python interpreter (PYO3_PYTHON/VIRTUAL_ENV/CONDA_PREFIX/PATH) to probe ABI and emit link cfgs"
-reviewed = ["0.27.2:dee465b672f4ddf2f75eb55d9310db46ffe4ee6b7a7a14422ab54bb8526b6f1f"]
+reviewed = ["0.29.3:6bf2eff0c5e679812801049305267b039b8cda37fdebc484110a0622155bb342"]
 
 [crate."pyo3-build-config"]  # build-script
 allow = true
 risk = "low"
 review = "audited"
 reason = "spawns the host Python interpreter to introspect ABI/lib config, writes it to OUT_DIR"
-reviewed = ["0.27.2:390bfd339609406f489cc045aaf1d346aa11e1b638f9928d77e8c9e7e45c4ecc"]
+reviewed = ["0.29.3:cd1f49f53cd37b77a0410406b80fb04275354ff6510e17c11bb20a174cf38328"]
 
 [crate."pyo3-ffi"]  # build-script
 allow = true
 risk = "low"
 review = "audited"
 reason = "runs the target Python interpreter to read its sysconfig, then emits libpython link + version cfgs"
-reviewed = ["0.27.2:1d3000cc8a6a4cfff56ac046977c00fa5948b624450f4fb7581e0fdec79861bb"]
+reviewed = ["0.29.3:fa647c8259b6d16b5e8682c384603ad88192c7489db5fe12c91ab356beec47b1"]
 
 [crate."pyo3-macros"]  # proc-macro
 allow = true
 risk = "low"
 review = "audited"
 reason = "proc macro expanding #[pyclass]/#[pymethods]; backend reads the PyO3 config inside rustc"
-reviewed = ["0.27.2:c3544bbb636ce3444ebab862fcb76349111cb97c546b244c21addb11abb451ea"]
-
-[crate."pyo3-macros-backend"]  # build-script
-allow = true
-risk = "low"
-review = "audited"
-reason = "build.rs prints check-cfg + rustc-version feature cfgs; src expands #[pyclass]/#[pymethods]"
-reviewed = ["0.27.2:d37d275e8d0e49f0c1dc5810a116decf1b613a1199f6a304b9d2ee379af5c424"]
+reviewed = ["0.29.3:e6996c3551e7450be8cd38e22e1def6d9dd486a941255f5a8370cb5423543da7"]
 
 [crate."quinn"]  # build-script
 allow = true
@@ -2798,7 +2777,7 @@ allow = true
 risk = "medium"
 review = "audited"
 reason = "proc-macro: with this tree's features (mysql, postgres, sqlite; no macros, derive or migrate) it exports no macro and runs nothing. Under sqlx's macros feature query!() reads DATABASE_URL (env or .env) and CONNECTS to that database at compile time unless SQLX_OFFLINE: keep macros off, or build with SQLX_OFFLINE=true"
-reviewed = ["0.8.6:fb162de19adfe6ae3abeb8491975275daf0c45c64323b8adcd8953139fbac610"]
+reviewed = ["0.9.1:f4f95408e10b347677683c7ed5e0f3332eb55fb0115001b62ebc9bbb5f85b0e8"]
 
 [crate."ssimulacra2"]  # build-script
 allow = true

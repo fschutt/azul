@@ -24,6 +24,8 @@ azul = { path = "../../dll", package = "azul-dll", default-features = false, fea
 azlin-fonts-calmet = { path = "../../libs/fonts-calmet", features = ["azul"] }
 
 [target.'cfg(target_os = "android")'.dependencies]
+# `getprop` and `logcat`.
+azlin-run-program = { path = "../../libs/run-program" }
 ctor = "1.0"
 
 [lib]

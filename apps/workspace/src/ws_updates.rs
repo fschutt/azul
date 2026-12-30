@@ -15,6 +15,7 @@ use azul_appkit::{
     l10n::{date_text, t, t_args, Arg, DateStyle},
     look::{row, section},
     pieces,
+    update::seen::{Hole, Weight},
 };
 
 use crate::{
@@ -130,6 +131,15 @@ fn facts(a: &Installed) -> String {
     parts.join(" · ")
 }
 
+/// Who brings an app its new version, or takes it away: the sentence `word` with the name of a package manager, or where the copy lies.
+fn through(owner: Owner, word: &str) -> String {
+    match owner.name() {
+        Some(manager) => t_args(word, &[("manager", Arg::from(manager))]),
+        None if owner == Owner::Elsewhere => t("azworkspace-owner-elsewhere"),
+        None => t("azworkspace-owner-readonly"),
+    }
+}
+
 /// One installed app: its icon and name, its versions and facts, and its buttons.
 fn app_card(m: &Manager, a: &Installed, app: &RefAny) -> Dom {
     let key = a.entry.key;
@@ -138,12 +148,33 @@ fn app_card(m: &Manager, a: &Installed, app: &RefAny) -> Dom {
     let held = if busy { t("azworkspace-busy") } else { String::new() };
     let mut buttons = Vec::new();
     let mut lines = vec![plain(&versions(a)), muted(&facts(a))];
+    if let Status::Available(release) | Status::Staged(release) = &a.status {
+        match release.weight(key, &a.registration.version) {
+            Weight::Security => lines.push(plain(&t_args("azworkspace-closes-hole", &[("version", Arg::from(release.version.as_str()))]))),
+            Weight::Ordinary => {}
+        }
+    }
     match &a.owner {
         Owner::Manager => {
+            if !a.autoupdate && !a.entry.is_retired() {
+                lines.push(muted(&t("azworkspace-autoupdate-off")));
+            }
             if matches!(a.status, Status::Available(_) | Status::Staged(_) | Status::Skipped(_)) {
                 buttons.push(button(&t("azworkspace-update"), &format!("workspace-update-{key}"), apps::row_ref(app, key), apps::on_update, ButtonType::Primary, &held));
             }
-            if let Some(previous) = a.previous.as_ref().filter(|_| !a.entry.is_retired()) {
+            let previous = a.previous.as_ref().filter(|_| !a.entry.is_retired());
+            let unopened = m.did_not_open.iter().find(|(other, line)| other == key && line.version == a.registration.version);
+            if let Some((_, line)) = unopened.filter(|_| previous.is_some()) {
+                let of = |word: &str, version: &str| t_args(word, &[("version", Arg::from(version))]);
+                lines.push(plain(&of("azworkspace-did-not-open", &line.version)));
+                match line.hole {
+                    Hole::Known => lines.push(plain(&of("azworkspace-back-has-hole", &line.back))),
+                    Hole::NotKnown => lines.push(plain(&of("azworkspace-back-hole-not-known", &line.back))),
+                    Hole::NoneKnown => {}
+                }
+                let label = of("azworkspace-go-back-to", &line.back);
+                buttons.push(button(&label, &format!("workspace-go-back-{key}"), apps::row_ref(app, key), apps::on_go_back, ButtonType::Default, &held));
+            } else if let Some(previous) = previous {
                 let label = t_args("azworkspace-revert-to", &[("version", Arg::from(previous.as_str()))]);
                 buttons.push(button(&label, &format!("workspace-revert-{key}"), apps::row_ref(app, key), apps::on_revert, ButtonType::Default, &held));
             }
@@ -152,18 +183,10 @@ fn app_card(m: &Manager, a: &Installed, app: &RefAny) -> Dom {
             }
         }
         // nobody updates it any more, so there is no command to copy: it is removed where it came from
-        owner if a.entry.is_retired() => lines.push(muted(&match owner {
-            Owner::Elsewhere => t("azworkspace-owner-elsewhere"),
-            Owner::ReadOnly => t("azworkspace-owner-readonly"),
-            other => t_args("azworkspace-uninstall-through", &[("manager", Arg::from(other.name()))]),
-        })),
+        owner if a.entry.is_retired() => lines.push(muted(&through(*owner, "azworkspace-uninstall-through"))),
         owner => {
-            lines.push(muted(&match owner {
-                Owner::Elsewhere => t("azworkspace-owner-elsewhere"),
-                Owner::ReadOnly => t("azworkspace-owner-readonly"),
-                other => t_args("azworkspace-update-through", &[("manager", Arg::from(other.name()))]),
-            }));
-            if !owner.update_command(a.entry).is_empty() {
+            lines.push(muted(&through(*owner, "azworkspace-update-through")));
+            if !owner.update_command(&a.entry.packages()).is_empty() {
                 buttons.push(button(&t("azworkspace-copy"), &format!("workspace-copy-{key}"), apps::row_ref(app, key), apps::on_copy_update_command, ButtonType::Default, ""));
             }
         }

@@ -112,7 +112,6 @@ fn containers_get_the_published_port_or_a_sidecar() {
 #[test]
 fn scan_finds_sqlite_files_by_their_first_bytes_and_nothing_else() {
     let mut w = World::bare("detect-scan");
-    w.program("sqlite3", tool(""));
     let mut sqlite = b"SQLite format 3\0".to_vec();
     sqlite.resize(1024, 0);
     for (name, bytes) in [

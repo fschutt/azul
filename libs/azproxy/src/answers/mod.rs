@@ -301,6 +301,9 @@ struct Inner {
     listens: Listens,
     /// When an answer was compared last because of [`OwnersWord::OnlyOurs`].
     proved: Option<Instant>,
+    /// Something was written since [`Answers::wait`] ended the last time. Who asks the answers again is at work most of the time in which an app writes,
+    /// and would not hear of it.
+    has_news: bool,
 }
 
 impl Inner {
@@ -806,7 +809,7 @@ impl Answers {
                 match self.rows_written(sql, &tables) {
                     Some((table, rows)) if !self.is_down() => {
                         self.written.write_rows(&table, &rows, self.ms());
-                        self.turned.notify_all();
+                        self.wakes();
                         self.note_untold(Some(&[table]));
                     }
                     _ => self.counts_as_written(&tables),
@@ -825,7 +828,7 @@ impl Answers {
                     self.note_write();
                 }
                 self.note_untold(names.map(|names| names.iter().map(|name| name.to_string()).collect::<Vec<_>>()).as_deref());
-                self.turned.notify_all();
+                self.wakes();
             }
             _ => {}
         }
@@ -872,8 +875,14 @@ impl Answers {
             Some(names) => self.written.write(names.iter().map(String::as_str), now_ms),
             None => self.written.all_changed(now_ms),
         };
-        self.turned.notify_all();
+        self.wakes();
         known
+    }
+
+    /// Something was written: [`Answers::wait`] ends, or the next one returns at once.
+    fn wakes(&self) {
+        self.lock().has_news = true;
+        self.turned.notify_all();
     }
 
     fn note_untold(&self, tables: Option<&[String]>) {
@@ -922,10 +931,13 @@ impl Answers {
         changed
     }
 
-    /// Waits until something may have to be asked again, at most `time`.
+    /// Waits until something may have to be asked again, at most `time`; not at all when something was written since the last time.
     pub fn wait(&self, time: Duration) {
-        let inner = self.lock();
-        drop(self.turned.wait_timeout(inner, time).unwrap_or_else(PoisonError::into_inner));
+        let mut inner = self.lock();
+        if !inner.has_news {
+            inner = self.turned.wait_timeout(inner, time).unwrap_or_else(PoisonError::into_inner).0;
+        }
+        inner.has_news = false;
     }
 
     /// The questions that have to be asked again now, the ones that save the most first, at most `most`. [`Answers::begins`] takes one of them, when there

@@ -14,11 +14,11 @@ ignore = [
     # It is the pure-Rust crypto provider that lets libazul (via azul-layout)
     # cross-compile to the exotic targets (riscv64/s390x/ppc64/…) where ring /
     # aws-lc-rs need platform asm. rsa 0.9 comes in through example apps and
-    # their crates (micromail's DKIM, azlin-workspace-signer, sqlx, reqsign). The signing
+    # their crates (micromail's DKIM, azlin-workspace-signer, reqsign). The signing
     # service of Azlin Workspace does make RSA signatures (Domain Connect links): it blinds
     # each one with a fresh random value and limits how often one client may sign; it is
     # not part of libazul. rsa 0.10.0 has the fix: move the 0.9 users to it. ──
-    { id = "RUSTSEC-2023-0071", reason = "rsa Marvin timing attack recovers a TLS *server's* RSA private key via decryption/signing timing. azul is a TLS client doing certificate signature *verification* (public-key) only and never performs RSA private-key ops, so the vulnerable path is unreachable. Fixed in rsa 0.10.0, which our own fork uses; rsa 0.9.10 stays through sqlx-mysql, reqsign, micromail and the mail crates, and in gpg-sign through sequoia-openpgp." },
+    { id = "RUSTSEC-2023-0071", reason = "rsa Marvin timing attack recovers a TLS *server's* RSA private key via decryption/signing timing. azul is a TLS client doing certificate signature *verification* (public-key) only and never performs RSA private-key ops, so the vulnerable path is unreachable. Fixed in rsa 0.10.0, which our own fork uses; rsa 0.9.10 stays through reqsign, micromail and the mail crates, and in gpg-sign through sequoia-openpgp." },
     # ── zip extraction to the filesystem. Every zip reader of our own code reads
     # entries into memory by index or name (azul-layout's zip.rs, AzMaps' KMZ
     # import, ironcalc's xlsx import in AzSheets, azul-doc's bundler); nothing
@@ -63,10 +63,6 @@ ignore = [
     { id = "RUSTSEC-2024-0449", reason = "unsafe-libyaml 0.2.11 unmaintained. Pulled only by serde_yaml 0.9 in azul-doc, the build and docs tool that is never shipped; it parses the repo's own front matter and FUNDING.yml, no untrusted YAML. Fix path: move azul-doc to a maintained YAML reader." },
     { id = "RUSTSEC-2026-0543", reason = "chrono 0.4 unmaintained (no vulnerability; the advisory names no safe upgrade and suggests jiff or time). azul-layout takes it as an optional dependency (std, clock) for date and time formatting; azul-doc and the example apps use it directly. Fix path: move those callers to jiff or time, a design decision not taken yet." },
     { id = "RUSTSEC-2026-0555", reason = "chrono-tz unmaintained, the same family as RUSTSEC-2026-0543 (no vulnerability, no safe upgrade). Reached only through AzClock and ironcalc_base; azul-dll and azul-layout do not reach it." },
-    # ── Bundled SQLite of AzStorage's optional `sql` feature (an example crate; azul-dll and azul-layout
-    # do not reach it). sqlx-sqlite 0.8.6 pins libsqlite3-sys ^0.30.1, so the fix (>= 0.39.0) needs
-    # sqlx 0.9, a major-version move of the OpenDAL SQL services that feature is built on. ──
-    { id = "RUSTSEC-2026-0459", reason = "libsqlite3-sys 0.30.1 bundles SQLite before 3.54.0, which can return uninitialised page-cache memory for a database file whose -wal file has another page size. Only a process that opens such a pair written by a less trusted party is exposed: here that is the example apps' DatabaseDrive (libs/storage, feature `sql`) on files the user points it at. Fix: libsqlite3-sys >= 0.39.0, i.e. sqlx 0.9." },
     # ── Old spreadsheets. calamine 0.38.0 is the reader of .xls, .xlsb and .ods for AzSheets (azlin-office-core, feature
     # `calamine`; azul-dll and azul-layout do not reach it). Its advisory (2026-12-09) has a fixed release, 0.39.0, but the
     # supply-chain policy lets a new version in only after 14 days (supply-chain/config.toml), so the bump waits until 2026-12-13
@@ -124,11 +120,21 @@ deny = [
     # published preflate-rs depends on cabac, and every cabac release is LGPL-3.0-or-later.
     { crate = "cabac", reason = "LGPL-3.0-or-later; azlin-compress uses the vendored azlin-preflate, which does not need it" },
     { crate = "preflate-rs", reason = "every published version depends on cabac (LGPL-3.0-or-later); azlin-compress uses the vendored azlin-preflate instead" },
+    # The Singlepass and LLVM compilers of Wasmer. The rest of Wasmer is MIT; these two are BUSL-1.1, and their grant allows production use only to
+    # sponsors of Wasmer. We use Cranelift. lockfile_guard.py refuses every name of this list in a Cargo.lock (its tests look at the locks of iso/
+    # and apps/azctl too), and libs/azci-tools/engine/build.sh refuses these two in the engine of the tools store, which is
+    # built from Wasmer's own lock.
+    { crate = "wasmer-compiler-singlepass", reason = "BUSL-1.1: production use only for sponsors of Wasmer; we use Cranelift" },
+    { crate = "wasmer-compiler-llvm", reason = "BUSL-1.1: production use only for sponsors of Wasmer; we use Cranelift" },
 ]
 
 [sources]
 unknown-registry = "deny"
-# azul pulls several git deps (turso fork, remill, allsorts-azul, rust-fontconfig,
-# webrender). Git sources are allowed; crates.io is the only allowed registry.
-unknown-git = "allow"
+# crates.io is the only registry. A crate from git comes from one of these repositories, always at a commit; another one needs a line here.
+unknown-git = "deny"
+required-git-spec = "rev"
+allow-git = [
+    "https://github.com/fschutt/wasmer", # our fork of Wasmer: the engine inside azci and azrun
+    "https://github.com/yukiyokotani/office-open-xml-viewer", # reads Office files in the previews
+]
 allow-registry = ["https://github.com/rust-lang/crates.io-index"]

@@ -1,6 +1,6 @@
 //! The compile cache: reading a rustc command line, the placeholders, the dep-info file, secrets, the
 //! event log, and the whole path (miss, hit, source changed, compared again, a result that differs,
-//! a compile that fails, a secret in the messages) with a rustc that is a shell script.
+//! a compile that fails, a secret in the messages) with a program that stands for rustc.
 
 use super::*;
 use crate::scratch::Scratch;
@@ -209,54 +209,7 @@ fn the_event_log_is_summed_up() {
     assert_eq!(t.skip_reasons.get("crate type bin"), Some(&2));
 }
 
-// ---- the whole path, with a rustc that is a shell script ----
-
-const FAKE_RUSTC: &str = r#"#!/bin/sh
-COUNT='@COUNT@'
-if [ "$1" = "-vV" ]; then
-  printf 'rustc 1.80.0 (fake 2024-01-01)\nbinary: rustc\nrelease: 1.80.0\nhost: x86_64-fake-linux\n'
-  exit 0
-fi
-if [ "$1" = "--print" ]; then
-  echo '@SYSROOT@'
-  exit 0
-fi
-name=''; out=''; extra=''; emit=''; depfile=''; src=''; prev=''; ctype=''
-for a in "$@"; do
-  case "$prev" in
-    --crate-name) name="$a";;
-    --crate-type) ctype="$a";;
-    --out-dir) out="$a";;
-    -C) case "$a" in extra-filename=*) extra="${a#extra-filename=}";; esac;;
-  esac
-  case "$a" in
-    --emit=dep-info=*) depfile="${a#--emit=dep-info=}";;
-    --emit=*) emit="${a#--emit=}";;
-    *.rs) src="$a";;
-  esac
-  prev="$a"
-done
-if [ -n "$depfile" ]; then
-  printf 'x.d: %s %s\n# env-dep:FAKE_VAR=hello\n' "$src" "$(cat "$(dirname "$COUNT")/extra-inputs" 2>/dev/null)" > "$depfile"
-  if [ -f "$(dirname "$COUNT")/envdep" ]; then printf '# env-dep:OUT_DIR=%s\n' "$(cat "$(dirname "$COUNT")/envdep")" >> "$depfile"; fi
-  exit 0
-fi
-if [ -z "$emit" ]; then exit 0; fi
-if grep -q FAIL "$src"; then echo 'error: it fails' >&2; exit 1; fi
-echo x >> "$COUNT"
-printf '%s\n' "$*" >> "$(dirname "$COUNT")/calls"
-extraword=''
-if [ -f "$(dirname "$COUNT")/nondeterministic" ]; then extraword="$(wc -l < "$COUNT")"; fi
-body="$name $(cat "$src") $extraword"
-if [ -f "$(dirname "$COUNT")/leak" ]; then body="$body $(cat "$(dirname "$COUNT")/leak")"; fi
-printf 'rlib %s\n' "$body" > "$out/lib$name$extra.rlib"
-printf 'rmeta %s\n' "$body" > "$out/lib$name$extra.rmeta"
-if [ "$ctype" = proc-macro ]; then printf 'dylib %s %s\n' "$body" "$out" > "$out/lib$name$extra.dylib"; fi
-printf '%s/lib%s%s.rlib: %s\n' "$out" "$name" "$extra" "$src" > "$out/$name$extra.d"
-echo "warning: fake compile of $name in $out" >&2
-cat "$src" >&2
-exit 0
-"#;
+// ---- the whole path, with a program that stands for rustc (libs/testroom/programs/compiler.rs) ----
 
 struct Bench {
     folder: PathBuf,
@@ -277,7 +230,6 @@ impl Bench {
         fs::create_dir_all(&out_dir).unwrap();
         let count = folder.join("count");
         fs::write(&count, "").unwrap();
-        let script_path = folder.join("fake-rustc.sh");
         // a toolchain of files: the digest of it is part of every key
         let sysroot = folder.join("sysroot");
         fs::create_dir_all(sysroot.join("bin")).unwrap();
@@ -285,20 +237,7 @@ impl Bench {
         fs::write(sysroot.join("bin/rustc"), "the compiler").unwrap();
         fs::write(sysroot.join("lib/librustc_driver-fake.so"), "the compiler as a library").unwrap();
         fs::write(sysroot.join("lib/rustlib/x86_64-fake-linux/lib/libstd-fake.rlib"), "the standard library").unwrap();
-        let fake = FAKE_RUSTC.replace("@COUNT@", &count.display().to_string()).replace("@SYSROOT@", &sysroot.display().to_string());
-        fs::write(&script_path, fake).unwrap();
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            fs::set_permissions(&script_path, fs::Permissions::from_mode(0o755)).unwrap();
-        }
-        // a program that was just written can be busy for a moment when another test forks
-        for _ in 0..100 {
-            if Command::new(&script_path).arg("--print").arg("x").output().is_ok() {
-                break;
-            }
-            std::thread::sleep(std::time::Duration::from_millis(20));
-        }
+        let script_path = azul_testroom::stand_in_for_rustc(&folder);
         let source = folder.join("src/lib.rs");
         fs::write(&source, "pub fn a() {}\n").unwrap();
         let dir = folder.join("cache");
@@ -1233,12 +1172,13 @@ fn an_entry_left_out_for_being_slower_to_fetch_than_to_compile_is_logged_counted
 fn a_call_with_an_argument_outside_utf8_runs_the_compiler_with_the_argument_as_it_came() {
     use std::os::unix::ffi::OsStringExt;
     let odd = std::ffi::OsString::from_vec(vec![0x66, 0xFF]);
-    // `sh -c 'test "$1" = "$2"' name A B` ends with 0 when both words are the same bytes
-    let same = [std::ffi::OsString::from("sh"), "-c".into(), "test \"$1\" = \"$2\"".into(), "name".into(), odd.clone(), odd.clone()];
+    // it ends with 0 when both words are the same bytes, else with 1
+    let child = azul_testroom::child().into_os_string();
+    let same = [child.clone(), "same".into(), odd.clone(), odd.clone()];
     assert_eq!(uncached(&same), 0);
-    let other = [std::ffi::OsString::from("sh"), "-c".into(), "test \"$1\" = \"$2\"".into(), "name".into(), odd, "f".into()];
+    let other = [child.clone(), "same".into(), odd, "f".into()];
     assert_eq!(uncached(&other), 1);
-    let exit_seven = [std::ffi::OsString::from("sh"), "-c".into(), "exit 7".into()];
+    let exit_seven = [child, "code".into(), "7".into()];
     assert_eq!(uncached(&exit_seven), 7, "the exit code of the compiler is the answer");
     assert_eq!(uncached(&[]), 1);
     assert_eq!(uncached(&[std::ffi::OsString::from("/nonexistent-folder/rustc")]), 1);

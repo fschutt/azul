@@ -504,7 +504,6 @@ impl VisitorTransaction {
 /// What [`Relay::resolve`] made of a request: the approved statement and the values it runs with.
 struct Resolved {
     id: String,
-    handle: String,
     sql: String,
     args: Vec<BindValue>,
     kind: Kind,
@@ -1048,7 +1047,6 @@ impl Relay {
         }
         Ok(Resolved {
             id: approved.entry.id.clone(),
-            handle: approved.entry.handle.clone(),
             sql: approved.entry.template.clone(),
             args,
             kind: approved.entry.kind,

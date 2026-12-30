@@ -34,7 +34,7 @@ azul-layout = { path = "../layout", version = "0.0.24", default-features = false
 # The Sync SDK (api.json's `storage`). Its types are in every build with azul-core, so the C API is the same everywhere;
 # without the feature `storage` each method answers `Unsupported`.
 azlin-storage-sdk = { path = "../libs/storage-sdk", default-features = false, features = ["std"], optional = true }
-# Runs other programs (`gsettings`, `apt-get`): a time limit, caps, and the end of what they started.
+# Runs other programs (`gsettings`, `apt-get`): a time limit, caps, and the end of what they started. Says whose program a connection is.
 azlin-run-program = { path = "../libs/run-program", optional = true }
 # A panic of its decoders is an error of that file and not the end of the program: `App::run` says when the panic hooks are set.
 azlin-contain = { path = "../libs/contain", optional = true }
@@ -50,8 +50,8 @@ backtrace = { version = "0.3.66", optional = true }
 
 # `extension-module`: a Python extension must not link libpython. No `auto-initialize`: it wants a shared libpython, which the
 # manylinux images lack. No `multiple-pymethods`: each class has one block, and the feature costs 10 % of the build.
-pyo3 = { version = "0.27.1", default-features = false, features = ["abi3-py310", "extension-module", "macros"], optional = true }
-pyo3-log = { version = "0.13.2", default-features = false, optional = true }
+pyo3 = { version = "0.29.3", default-features = false, features = ["abi3-py310", "extension-module", "macros"], optional = true }
+pyo3-log = { version = "0.13.5", default-features = false, optional = true }
 
 # tfd (native dialogs) stands below, per target: it does not build for Android, and iOS has no such dialogs.
 rust-fontconfig = { version = "5.4", default-features = false, features = ["std", "parsing", "async-registry", "cache"], optional = true }
@@ -305,6 +305,8 @@ libloading = "0.8"
 android_logger = { version = "0.14", optional = true }
 # The keyboard bridge talks to Java's `NativeInputConnection`.
 jni = { version = "0.21", optional = true }
+# iroh asks it for the networks of the phone. It is asked once by ourselves at the start (extra/iroh/mod.rs, `ask_for_the_networks_once`).
+netdev = { version = "0.47", optional = true }
 
 [target.'cfg(target_os = "windows")'.dependencies]
 # Opens vulkan-1.dll at run time, to ask whether it decodes H.264 (video_codec/provision.rs).
@@ -509,6 +511,7 @@ objc2-core-video = { version = "0.3.0", default-features = false, optional = tru
 azul-layout = { path = "../layout", version = "0.0.24", default-features = false, features = ["tls-testing"] }
 # The throwaway certificates and the TLS client of the test of the web server (`tests/web_server.rs`).
 azlin-tls-server = { path = "../libs/tls-server", features = ["testing"] }
+azlin-testroom = { path = "../libs/testroom" }
 rustls = { version = "0.23", default-features = false, features = ["std", "tls12"] }
 rustls-rustcrypto = { package = "rustls-rustcrypto-azul", version = "0.1.5" }
 
@@ -611,7 +614,7 @@ db-sqlite = ["dep:turso", "dep:aegis"]
 # PDF export. The API is always there; without the feature it is a stub.
 pdf = ["dep:printpdf", "serde_json"]
 # iroh with local discovery. The handle is always there; without the feature `bind` reports an error.
-iroh = ["dep:iroh", "dep:iroh-tickets", "dep:iroh-mdns-address-lookup", "dep:n0-future", "dep:tokio", "azul-core/tls-roots"]
+iroh = ["dep:iroh", "dep:iroh-tickets", "dep:iroh-mdns-address-lookup", "dep:n0-future", "dep:netdev", "dep:tokio", "azul-core/tls-roots"]
 # The storage engine. The classes are always there; without the feature they answer `Unsupported`. Not in `link-static`: the engine
 # is not built for phones yet.
 storage = ["dep:azlin-storage-sdk", "azlin-storage-sdk/engine", "dep:azlin-contain"]
@@ -763,9 +766,9 @@ crash-mail = ["telemetry", "azul-layout?/crash-mail"]
 
 # The debug server, the inspector and the scenario runner: a port and a few MB. In `build-dll` only, never in `dist`. The code is
 # azul-layout's (`e2e-server-http`); here is the socket. `json` is needed for the operations on the app's state.
-debug-server = ["json", "azul-layout/e2e-server-http", "azul-layout/codegen", "spmc", "azul-css?/codegen"]
+debug-server = ["json", "dep:azlin-run-program", "azul-layout/e2e-server-http", "azul-layout/codegen", "spmc", "azul-css?/codegen"]
 # Runs scenarios (`AZ_E2E=script.json`) without the debug server's port and debugger.
-e2e-scripting = ["json", "azul-layout/e2e-server", "azul-layout/codegen", "azul-css?/codegen"]
+e2e-scripting = ["json", "dep:azlin-run-program", "azul-layout/e2e-server", "azul-layout/codegen", "azul-css?/codegen"]
 
 # The library's allocator. The program keeps its own. Both together do not compile.
 allocator_mimalloc = ["dep:mimalloc"]
@@ -775,6 +778,7 @@ alloc-stats = []
 
 # Serves the app over HTTP (`AZ_BACKEND=web://ip:port`), with azproxy's TLS server for HTTPS.
 web = [
+    "logging",
     "azul-core",
     "azul-css",
     "azul-layout",

@@ -40,7 +40,7 @@ fn argv(plan: &Plan, dir: &Path, command: &[String]) -> (String, String) {
     let tools = dir.join("tools");
     fs::create_dir_all(&tools).unwrap();
     fs::write(tools.join("ab".repeat(32)), "webc").unwrap();
-    let engine = Engine::Wasmer { program: PathBuf::from("/opt/wasmer"), tools, compiler: "cranelift".to_string(), cache: dir.join("cache"), landlock: crate::engine::Landlock::Needed };
+    let engine = Engine::Wasmer { program: PathBuf::from("/opt/wasmer"), tools, cache: dir.join("cache"), landlock: crate::engine::Landlock::Needed };
     let line = line(&engine, plan, &[], &secrets, &dir.join("run"), Some(&at(20_001)), command).unwrap();
     let file = line.argv.iter().position(|word| word == "--env-file").and_then(|at| line.argv.get(at + 1));
     (line.argv.join(" "), file.map(|file| fs::read_to_string(file).unwrap()).unwrap_or_default())
@@ -114,6 +114,7 @@ fn the_settings_of_php_are_read_as_php_reads_them() {
     for (value, read) in [("/app;b", text("/app;b")), (" /app", text(" /app")), ("/app$", text("/app$")), ("/${A}", filled("/${A}")), ("none", Value::Empty), ("'/app'", text("/app")), ("exec;x", text("exec")), ("", Value::Empty)] {
         assert_eq!(Value::in_a_command(value), read, "{value}");
     }
+    let read_settings = |text: &str| Settings { known: Vec::new(), ..super::read_settings(text) };
     assert_eq!(read_settings("auto_prepend_file = '/a.php'\nopen_basedir=/app\nopen_basedir = /data\n; disable_functions = exec\n"), Settings { prepend: text("/a.php"), basedir: text("/data"), ..Settings::default() });
     // A part for a web server never ends, and one without a path or a name is a section like any other.
     for part in ["PATH=/app/old", "Host = old.test", "pathological", "\"PATH=/app/old\""] {
@@ -242,7 +243,7 @@ fn every_php_app_sends_its_mail_through_the_door() {
     let plan = with_mail(scratch.path(), "");
     let (words, env) = argv(&plan, scratch.path(), &plan.run.command.clone());
     assert!(words.contains("--env SMTP_HOST=127.0.0.1") && words.contains("--env SMTP_PORT=20010") && words.contains("--env SMTP_USER=v1"), "{words}");
-    assert!(words.contains("-c /app/azrun.ini -S 127.0.0.1:20001 -d display_errors=0 -d display_startup_errors=0 -d log_errors=1 -d auto_prepend_file=/run/secrets/azl-prepend.php -d disable_functions=\"mail\" -d azl.mail=1 /run/secrets/azl-router.php"), "{words}");
+    assert!(words.contains("-c /app/azrun.ini -S 127.0.0.1:20001 -d display_errors=0 -d display_startup_errors=0 -d log_errors=1 -d auto_prepend_file=/run/secrets/azl-prepend.php -d disable_functions=\"mail,mb_send_mail\" -d azl.mail=1 -d azl.mb_send_mail=1 /run/secrets/azl-router.php"), "{words}");
     assert_eq!(left_out(&plan), Vec::<String>::new());
     assert!(!words.contains("password-of-the-door") && env.contains("SMTP_PASSWORD=\"password-of-the-door\""), "{words}");
     assert_eq!(fs::read_to_string(scratch.path().join("run/given/secrets/SMTP_PASSWORD")).unwrap(), "password-of-the-door");
@@ -252,7 +253,7 @@ fn every_php_app_sends_its_mail_through_the_door() {
     assert!(!may_have_workers(&plan), "whatever it says of itself, its database is a file");
     // A job sends mail too.
     let (job, _) = argv(&plan, scratch.path(), &["php".to_string(), "/app/job.php".to_string()]);
-    assert!(job.contains("-d disable_functions=\"mail\" -d azl.mail=1 /app/job.php"), "{job}");
+    assert!(job.contains("-d disable_functions=\"mail,mb_send_mail\" -d azl.mail=1 -d azl.mb_send_mail=1 /app/job.php"), "{job}");
 }
 
 /// Nothing that a version takes out of PHP comes back, and one that takes `mail` out has none.
@@ -265,14 +266,16 @@ fn the_functions_that_a_version_takes_out_stay_out() {
     };
     let run = ["php", "-c", "/app/azrun.ini", "x.php"];
     let list = words("disable_functions = exec,system\n", &run);
-    assert!(list.contains("-d disable_functions=\"exec,system,mail\" -d azl.mail=1 x.php"), "{list}");
+    assert!(list.contains("-d disable_functions=\"exec,system,mail,mb_send_mail\" -d azl.mail=1 -d azl.mb_send_mail=1 x.php"), "{list}");
     for own in ["disable_functions = exec, mail\n", "disable_functions = Mail\n", "disable_functions = \"exec ${MORE}\"\n"] {
         let kept = words(own, &run);
         assert!(!kept.contains("disable_functions") && !kept.contains("azl.mail"), "{own}: {kept}");
     }
     // PHP takes the last word for a setting, so the list is the one of the command.
     let own = words("disable_functions = exec\n", &["php", "-c", "/app/azrun.ini", "-d", "disable_functions=system", "x.php"]);
-    assert!(own.contains("-d disable_functions=system -d display_errors=0 -d display_startup_errors=0 -d log_errors=1 -d auto_prepend_file=/run/secrets/azl-prepend.php -d disable_functions=\"system,mail\" -d azl.mail=1 x.php"), "{own}");
+    assert!(own.contains("-d disable_functions=system -d display_errors=0 -d display_startup_errors=0 -d log_errors=1 -d auto_prepend_file=/run/secrets/azl-prepend.php -d disable_functions=\"system,mail,mb_send_mail\" -d azl.mail=1 -d azl.mb_send_mail=1 x.php"), "{own}");
+    let without = words("disable_functions = mb_send_mail\n", &run);
+    assert!(without.contains("-d disable_functions=\"mb_send_mail,mail\" -d azl.mail=1 x.php"), "a version without the one has the other: {without}");
     let own = words("", &["php", "-ddisable_functions=mail", "x.php"]);
     let said = |ini: &str| left_out(&with_mail(scratch.path(), ini)).join("; ");
     assert!(said("disable_functions = mail\n").contains("has mail") && said("disable_functions = \"${MORE}\"\n").contains("disable_functions is not one plain text"), "the log says why there is no mail()");
@@ -290,7 +293,7 @@ fn a_command_keeps_its_own_folders_and_its_own_first_file() {
         let command: Vec<&str> = ["php"].iter().chain(own).chain(&["-S", "127.0.0.1:1", "x.php"]).copied().collect();
         plan.run.command = owned(&command);
         let words = words(&plan, &command);
-        assert!(words.contains(" -S 127.0.0.1:1 -d display_errors=0 -d display_startup_errors=0 -d log_errors=1 -d auto_prepend_file=/run/secrets/azl-prepend.php -d disable_functions=\"mail\" -d azl.mail=1 -d open_basedir=\"/app:/data:/run/secrets/azl-prepend.php:/run/secrets/azl-router.php:/run/full\" /run/secrets/azl-router.php"), "{own:?}: {words}");
+        assert!(words.contains(" -S 127.0.0.1:1 -d display_errors=0 -d display_startup_errors=0 -d log_errors=1 -d auto_prepend_file=/run/secrets/azl-prepend.php -d disable_functions=\"mail,mb_send_mail\" -d azl.mail=1 -d azl.mb_send_mail=1 -d open_basedir=\"/app:/data:/run/secrets/azl-prepend.php:/run/secrets/azl-router.php:/run/full\" /run/secrets/azl-router.php"), "{own:?}: {words}");
     }
     // The pages that also run in the browser have such a word from the packager, beside the settings file of the version.
     let both = words(&plan, &["php", "-d", "auto_prepend_file=/app/_azl/prepend.php", "-c", "/app/azrun.ini", "x.php"]);
@@ -310,6 +313,20 @@ fn a_command_keeps_its_own_folders_and_its_own_first_file() {
         assert!(!words(&plan, &["php", "-c", "/app/azrun.ini", "x.php"]).contains("azl-prepend.php"), "{alone}");
         assert_eq!(left_out(&plan), ["open_basedir is not one plain text: it runs without mail()"], "{alone}");
     }
+    // What the version says of the variable is known, so the list is read as PHP reads it.
+    for (base, list) in [("", None), ("/app", Some("open_basedir=\"/app:/run/secrets/azl-prepend.php:/run/full\""))] {
+        let mut plan = with_mail(&scratch.path().join("known"), "open_basedir = ${BASE}\ndisable_functions = exec,${MORE}\nauto_prepend_file = /app/a.php\n");
+        plan.run.env.extend([("BASE".to_string(), base.to_string()), ("MORE".to_string(), "passthru".to_string())]);
+        let words = words(&plan, &["php", "-c", "/app/azrun.ini", "x.php"]);
+        assert!(words.contains("-d disable_functions=\"exec,passthru,mail,mb_send_mail\"") && words.contains("open_basedir=\"") == list.is_some() && list.is_none_or(|list| words.contains(list)), "{base}: {words}");
+    }
+    // A variable that the file sets itself is not the one of the environment, and one that it sets again below has two values.
+    let mut twice = with_mail(&scratch.path().join("twice"), "base = /app\nopen_basedir = ${base}:/tmp\nbase = /data\n");
+    twice.run.command = owned(&["php", "-c", "/app/azrun.ini", "x.php"]);
+    assert_eq!(left_out(&twice), ["open_basedir is not one plain text: it runs without mail()"]);
+    fs::write(twice.tree.join("azrun.ini"), "base = /app\nopen_basedir = ${base}:/tmp\n").unwrap();
+    twice.run.env.push(("base".to_string(), "/other".to_string()));
+    assert!(words(&twice, &["php", "-c", "/app/azrun.ini", "x.php"]).contains("open_basedir=\"${base}:/tmp:/run/secrets/azl-prepend.php"));
     // Nobody knows what PHP reads here: the pages are there, and nothing is laid over what the version says.
     for (unknown, why) in [
         (&["php", "-c", "/etc/php.ini", "x.php"][..], "the settings file \"/etc/php.ini\""),

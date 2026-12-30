@@ -4,12 +4,14 @@
 //! the reader forever, `/dev/zero`, or huge.
 //!
 //! So every read here opens without following a symlink and without blocking, takes only a regular
-//! file, and reads at most `cap` bytes. Every write creates a new file after unlinking whatever was
+//! file, and reads at most `cap` bytes. Where the folders on the way are not to be trusted either, as
+//! in a git repository that others push to, [`open_beneath`] follows no link in any of them. Every write creates a new file after unlinking whatever was
 //! there, so nothing planted is written through (a whole replace goes through
 //! [`super::durable::DurableFile`], which builds on [`create_new_file_mode`]).
 
+use std::ffi::OsStr;
 use std::io::{self, Read, Write};
-use std::path::Path;
+use std::path::{Component, Path};
 
 use azlin_proto::units::ByteSize;
 
@@ -48,7 +50,12 @@ pub fn open_regular(path: &Path) -> io::Result<std::fs::File> {
 
 /// The bytes of the regular file at `path`, at most `cap` of them (a longer file is an error).
 pub fn read_regular(path: &Path, cap: u64) -> io::Result<Vec<u8>> {
-    let f = open_regular(path)?;
+    all_of(open_regular(path)?, path, ByteSize::new(cap))
+}
+
+/// All bytes of the open file `f`, at most `cap`; `path` names it in the error.
+fn all_of(f: std::fs::File, path: &Path, cap: ByteSize) -> io::Result<Vec<u8>> {
+    let cap = cap.get();
     let len = f.metadata()?.len();
     if len > cap {
         return Err(refused(path, &format!("{len} bytes, more than {cap}")));
@@ -60,6 +67,91 @@ pub fn read_regular(path: &Path, cap: u64) -> io::Result<Vec<u8>> {
         return Err(refused(path, &format!("more than {cap} bytes")));
     }
     Ok(out)
+}
+
+/// The folders and the file name of `rel`, a path that goes only down: `trial/a.age` is `trial` and
+/// `a.age`. `../a.age`, `/etc/passwd` and an empty path are refused.
+pub fn names_beneath(rel: &Path) -> io::Result<Vec<&OsStr>> {
+    let mut names = Vec::new();
+    for part in rel.components() {
+        match part {
+            Component::Normal(name) => names.push(name),
+            Component::Prefix(_)
+            | Component::RootDir
+            | Component::CurDir
+            | Component::ParentDir => return Err(refused(rel, "leaves its folder")),
+        }
+    }
+    if names.is_empty() {
+        return Err(refused(rel, "names no file"));
+    }
+    Ok(names)
+}
+
+/// Opens the regular file `rel` below the folder `root` for reading and follows no link on the way
+/// down. Example: in a repository that others push to, `live` can be a link to the folder
+/// `/home/op/old`, or `live/a.age` one to the file `/home/op/key`. Both are refused;
+/// [`open_regular`] refuses the second alone. `root` itself may be a link: the caller chose it.
+///
+/// Each folder is opened from the one above it, so a folder that is replaced by a link in between
+/// changes nothing. A name that is not there keeps the kind `NotFound`.
+#[cfg(unix)]
+pub fn open_beneath(root: &Path, rel: &Path) -> io::Result<std::fs::File> {
+    use rustix::fs::{Mode, OFlags};
+    use rustix::io::Errno;
+    let named = |e: Errno| match e {
+        Errno::LOOP | Errno::NOTDIR => refused(rel, "a link or no folder on the way to the file"),
+        e => e.into(),
+    };
+    let folder = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC;
+    let mut names = names_beneath(rel)?;
+    let file = names.pop().ok_or_else(|| refused(rel, "names no file"))?;
+    let mut at = rustix::fs::open(root, folder, Mode::empty())?;
+    for name in names {
+        at = rustix::fs::openat(&at, name, folder | OFlags::NOFOLLOW, Mode::empty())
+            .map_err(named)?;
+    }
+    // NONBLOCK: a FIFO opens at once, and is refused below
+    let flags = OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC;
+    let f =
+        std::fs::File::from(rustix::fs::openat(&at, file, flags, Mode::empty()).map_err(named)?);
+    if !f.metadata()?.file_type().is_file() {
+        return Err(refused(rel, "not a regular file"));
+    }
+    Ok(f)
+}
+
+/// Opens the regular file `rel` below the folder `root` for reading and follows no link on the way
+/// down. Without a call that opens from an open folder, each folder is looked at before the file
+/// is opened: this holds against links that are there, as a `git pull` leaves them, not against a
+/// program that puts one there in between.
+#[cfg(not(unix))]
+pub fn open_beneath(root: &Path, rel: &Path) -> io::Result<std::fs::File> {
+    let mut at = root.to_path_buf();
+    for name in names_beneath(rel)? {
+        at.push(name);
+        if std::fs::symlink_metadata(&at)?.file_type().is_symlink() {
+            return Err(refused(rel, "a link or no folder on the way to the file"));
+        }
+    }
+    let mut o = std::fs::OpenOptions::new();
+    o.read(true);
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        // FILE_FLAG_OPEN_REPARSE_POINT: a link is opened itself, and is then no regular file
+        o.custom_flags(0x0020_0000);
+    }
+    let f = o.open(&at)?;
+    if !f.metadata()?.file_type().is_file() {
+        return Err(refused(rel, "not a regular file"));
+    }
+    Ok(f)
+}
+
+/// The bytes of the regular file `rel` below `root` ([`open_beneath`]), at most `cap` of them.
+pub fn read_beneath(root: &Path, rel: &Path, cap: ByteSize) -> io::Result<Vec<u8>> {
+    all_of(open_beneath(root, rel)?, rel, cap)
 }
 
 /// [`read_regular`] as UTF-8.
@@ -175,6 +267,62 @@ mod tests {
         let dir = d.path().join("dir");
         std::fs::create_dir(&dir).unwrap();
         assert!(read_regular(&dir, 1024).is_err(), "a directory");
+    }
+
+    /// A link anywhere below the root is refused, also one whose target lies in the root; the root
+    /// itself may be one. What is not there stays `NotFound`, so a caller can tell the two apart.
+    #[test]
+    fn a_read_beneath_a_folder_follows_no_link_on_the_way_and_never_leaves_it() {
+        use std::os::unix::fs::symlink;
+        let d = tempfile::tempdir().unwrap();
+        let outside = d.path().join("outside");
+        std::fs::create_dir(&outside).unwrap();
+        std::fs::write(outside.join("a.age"), "somebody's").unwrap();
+        let root = d.path().join("repo");
+        std::fs::create_dir_all(root.join("trial/deep")).unwrap();
+        std::fs::write(root.join("trial/a.age"), "ours").unwrap();
+        std::fs::write(root.join("trial/deep/b.age"), "deep").unwrap();
+        symlink(outside.join("a.age"), root.join("trial/link.age")).unwrap();
+        symlink("a.age", root.join("trial/inside.age")).unwrap();
+        symlink(&outside, root.join("live")).unwrap();
+        symlink("gone", root.join("trial/dangling.age")).unwrap();
+        let cap = ByteSize::new(16);
+        let read = |rel: &str| read_beneath(&root, Path::new(rel), cap);
+
+        assert_eq!(read("trial/a.age").unwrap(), b"ours");
+        assert_eq!(read("trial/deep/b.age").unwrap(), b"deep");
+        let linked_root = d.path().join("linked");
+        symlink(&root, &linked_root).unwrap();
+        assert_eq!(
+            read_beneath(&linked_root, Path::new("trial/a.age"), cap).unwrap(),
+            b"ours"
+        );
+
+        let absolute = outside.join("a.age");
+        for bad in [
+            "trial/link.age",
+            "trial/inside.age",
+            "trial/dangling.age",
+            "live/a.age",
+            "live/none.age",
+            "trial/a.age/x",
+            "trial/deep",
+            "../outside/a.age",
+            "trial/../../outside/a.age",
+            "",
+            absolute.to_str().unwrap(),
+        ] {
+            let e = read(bad).expect_err(bad);
+            assert_eq!(e.kind(), io::ErrorKind::InvalidInput, "{bad}: {e}");
+        }
+        for missing in ["trial/none.age", "none/a.age"] {
+            let e = read(missing).expect_err(missing);
+            assert_eq!(e.kind(), io::ErrorKind::NotFound, "{missing}: {e}");
+        }
+        assert!(
+            read_beneath(&root, Path::new("trial/a.age"), ByteSize::new(3)).is_err(),
+            "read past the cap"
+        );
     }
 
     #[test]

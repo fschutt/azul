@@ -16,6 +16,7 @@ use azul::{
     widgets::{RichTextDoc, RichTextEditorState},
 };
 use azul_appkit::{
+    copying::Copying,
     l10n::{t, t_args, Arg},
     update::app::released_document_level,
 };
@@ -412,6 +413,7 @@ pub fn toggle_sheet<P: Program>(app: &mut P) -> Update {
     let share = &mut app.with_others_mut().share;
     share.open = !share.open;
     share.said = None;
+    share.copying = Copying::default();
     if share.name.is_empty() {
         share.name = login_name().unwrap_or_default();
     }
@@ -550,7 +552,7 @@ extern "C" fn tick<P: Program>(mut data: RefAny, mut info: TimerCallbackInfo) ->
         }
         if let Some(link) = link {
             info.callback_info.set_clipboard_content(azul_appkit::secret_clipboard::content_of(&link, false));
-            app.share().said = Some("azshare-copied");
+            app.share().copying.asked(());
             refresh = true;
             if script {
                 println!("AZSHARE_LINK {link}");

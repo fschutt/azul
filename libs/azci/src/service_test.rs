@@ -95,13 +95,19 @@ fn a_scheduled_task_has_no_shell_and_its_values_stay_as_they_are() {
     let file = install(Manager::Schtasks, &home, &u, &mut run).unwrap().unwrap();
     assert_eq!(seen[0].last(), Some(&format!("\"/home/me/.local/bin/azci\" __task \"{}\"", file.display())), "the line of the task holds two paths and our own word");
 
-    let command = of_the_task(&u.program, &[file.display().to_string()]).unwrap();
-    assert_eq!(command.get_program(), u.program.as_os_str());
-    assert_eq!(command.get_args().map(|word| word.to_string_lossy().into_owned()).collect::<Vec<_>>(), u.args);
-    assert_eq!(command.get_current_dir(), Some(u.folder.as_path()));
-    let env: Vec<(String, String)> = command.get_envs().map(|(k, v)| (k.to_string_lossy().into_owned(), v.unwrap_or_default().to_string_lossy().into_owned())).collect();
-    assert_eq!(env, [u.env[1].clone(), u.env[0].clone()], "in the order of the names");
-    assert!(of_the_task(&u.program, &[]).is_err());
+    let task = of_the_task(&[file.display().to_string()]).unwrap();
+    assert_eq!(task, Task { folder: u.folder.display().to_string(), env: u.env.clone(), args: u.args.clone() });
+    assert!(of_the_task(&[]).is_err());
+}
+
+/// An azci that was moved away since: the task says which file is missing, and does not end without a word.
+#[test]
+fn a_scheduled_task_whose_program_is_gone_says_so() {
+    let home = home("gone");
+    let task = Task { folder: home.display().to_string(), env: vec![("A".to_string(), "1".to_string())], args: vec!["__serve".to_string()] };
+    let program = std::path::absolute(home.join("azci-that-is-gone")).unwrap();
+    let why = start_of(program, task).run().unwrap_err().to_string();
+    assert!(why.contains("azci-that-is-gone"), "{why}");
 }
 
 #[test]

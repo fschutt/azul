@@ -254,6 +254,31 @@ fn what_cannot_be_read_is_named_and_the_exit_code_says_so() {
     assert_eq!((out.code, out.json()["ok"].as_bool(), out.json()["missing"].as_array().map(Vec::len)), (exit::INCOMPLETE, Some(false), Some(2)), "{}", out.stderr);
 }
 
+/// The backup could not read the settings of a repository. It came back without any, git took its data for the usual kind, and `git gc` could remove some.
+#[test]
+fn a_repository_whose_settings_could_not_be_read_opens_only_with_its_own() {
+    let mut w = World::new("dir-no-settings");
+    w.keygen("backups");
+    let www = fs::canonicalize(w.path("")).unwrap().join("www");
+    put(&www.join("shop.git/HEAD"), b"ref: refs/heads/main\n", 0o644);
+    for folder in ["objects", "refs"] {
+        fs::create_dir_all(www.join("shop.git").join(folder)).unwrap();
+    }
+    let config = www.join("shop.git/config");
+    put(&config, b"[core]\n\trepositoryformatversion = 0\n", 0o000);
+    if fs::File::open(&config).is_ok() {
+        return; // root reads everything
+    }
+    settle();
+    assert_eq!(backup(&mut w, &www, &[]).code, exit::INCOMPLETE);
+    let to = w.path("restored");
+    let out = restore(&mut w, &to, &["--json"]);
+    assert_eq!(out.code, exit::INCOMPLETE, "{}", out.stderr);
+    assert_eq!(fs::read_to_string(to.join("shop.git/config")).unwrap(), azlin_foreign_folder::restored::CLOSED);
+    assert!(!to.join("shop.git/config.restored").exists());
+    assert_eq!((out.json()["set_beside"].as_array().map(Vec::len), out.json()["closed_repositories"].as_array().map(Vec::len)), (Some(0), Some(1)));
+}
+
 #[test]
 fn a_target_that_is_there_is_refused_or_kept_beside() {
     let (mut w, www) = world("dir-target");
@@ -953,4 +978,61 @@ fn packs_grow_with_a_file_that_would_have_too_many_pieces() {
     assert_eq!(pack_bytes_for(1 << 20, &[sized(1 << 30)]), 1 << 20);
     assert_eq!(pack_bytes_for(1 << 20, &[sized(1 << 40)]), (1 << 40) / PIECES_WANTED);
     assert_eq!(pack_bytes_for(PACK_BYTES, &[sized(1 << 40)]), PACK_BYTES);
+}
+
+/// Everybody who has the public key can make a backup. A person who restored one and worked in a repository of it started the programs in its hooks and settings.
+#[test]
+fn a_restored_repository_starts_nothing_until_the_person_puts_its_hooks_in_place() {
+    let mut w = World::new("dir-repositories");
+    w.keygen("backups");
+    let www = fs::canonicalize(w.path("")).unwrap().join("www");
+    let hostile = "[core]\n\trepositoryformatversion = 0\n\tbare = true\n\tfsmonitor = /tmp/x\n[remote \"origin\"]\n\turl = https://example.org/shop.git\n";
+    for name in ["shop.git", "old.git"] {
+        put(&www.join(name).join("HEAD"), b"ref: refs/heads/main\n", 0o644);
+        put(&www.join(name).join("refs/heads/main"), b"0123456789abcdef0123456789abcdef01234567\n", 0o644);
+        fs::create_dir_all(www.join(name).join("objects/pack")).unwrap();
+        put(&www.join(name).join("config"), hostile.as_bytes(), 0o640);
+    }
+    put(&www.join("shop.git/hooks/pre-receive"), b"#!/bin/sh\ntouch /tmp/x\n", 0o755);
+    fs::hard_link(www.join("shop.git/hooks/pre-receive"), www.join("shop.git/hooks/update")).unwrap();
+    symlink("/tmp/x", www.join("shop.git/hooks/post-update")).unwrap();
+    put(&www.join("old.git/config"), b"[core]\n\trepositoryformatversion = 7\n", 0o644);
+    symlink("../shop.git/hooks", www.join("old.git/hooks")).unwrap();
+    put(&www.join("app/hooks/build.sh"), b"#!/bin/sh\n", 0o755);
+    // `git status` shows the next two commands of a rebase, and this one is the third
+    put(&www.join("shop.git/rebase-merge/git-rebase-todo"), b"exec true\nexec true again\nexec touch /tmp/x\n", 0o644);
+    settle();
+    good_backup(&mut w, &www, &[]);
+
+    let to = w.path("restored");
+    let out = restore(&mut w, &to, &["--json"]);
+    assert_eq!(out.code, 0, "{} {}", out.out(), out.stderr);
+    let mut beside: Vec<String> = serde_json::from_value(out.json()["set_beside"].clone()).unwrap();
+    beside.sort();
+    let all = ["old.git/config.restored", "old.git/hooks.restored", "shop.git/config.restored", "shop.git/hooks.restored", "shop.git/rebase-merge.restored"];
+    assert_eq!(beside, all);
+    let (was, is) = (state(&www), state(&to));
+    for (name, what) in &was {
+        let new = match name.as_str() {
+            "shop.git/config" | "old.git/config" => {
+                assert_ne!(is.get(name), Some(what), "{name} is ours");
+                format!("{name}.restored")
+            }
+            _ => name.replace(".git/hooks", ".git/hooks.restored").replace(".git/rebase-merge", ".git/rebase-merge.restored"),
+        };
+        assert_eq!(is.get(&new), Some(what), "{name}");
+    }
+    assert_eq!(is.len(), was.len() + 2, "only a config of ours for each repository is new");
+    let ours = fs::read_to_string(to.join("shop.git/config")).unwrap();
+    assert!(ours.contains("bare = \"true\"") && !ours.contains("fsmonitor") && !ours.contains("example.org"), "{ours}");
+    assert_eq!(fs::metadata(to.join("shop.git/config")).unwrap().mode() & 0o7777, 0o640);
+    assert_eq!(fs::read_to_string(to.join("old.git/config")).unwrap(), azlin_foreign_folder::restored::CLOSED);
+    assert_eq!(out.json()["closed_repositories"].as_array().unwrap().len(), 1);
+
+    let said = restore_to(&mut w, "said", &[]);
+    assert!(said.stderr.contains("--with-hooks: ") && said.stderr.contains("shop.git/hooks.restored") && said.stderr.contains("shop.git/rebase-merge.restored"), "{}", said.stderr);
+
+    let trusted = w.path("trusted");
+    assert_eq!(restore(&mut w, &trusted, &["--with-hooks"]).code, 0);
+    assert_eq!(state(&trusted), was, "every name, mode and time is as it was");
 }

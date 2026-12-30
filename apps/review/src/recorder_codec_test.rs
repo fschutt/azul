@@ -131,15 +131,16 @@ fn the_factory_opens_stand_ins_and_can_be_told_to_fail_in_words() {
 /// Mutation: work done on the caller's thread; a thread without the name; work that is never done.
 #[test]
 fn background_work_is_not_waited_for_and_runs_on_a_thread_of_its_own() {
-    let (done, finished) = std::sync::mpsc::channel();
-    let began = std::time::Instant::now();
+    let ((done, finished), (back, is_back)) = (std::sync::mpsc::channel(), std::sync::mpsc::channel());
     in_background("recorder-test-background", move || {
-        std::thread::sleep(std::time::Duration::from_millis(400));
+        // the work comes to its end only after the caller is back
+        let waited = is_back.recv_timeout(std::time::Duration::from_secs(10));
         let me = std::thread::current();
-        let _ = done.send((me.name().map(str::to_string), me.id()));
+        let _ = done.send((waited, me.name().map(str::to_string), me.id()));
     });
-    assert!(began.elapsed() < std::time::Duration::from_millis(200), "the caller waited {:?} for work of 400 ms", began.elapsed());
-    let (name, thread) = finished.recv_timeout(std::time::Duration::from_secs(10)).expect("the work was done");
+    back.send(()).expect("the work waits for this word");
+    let (waited, name, thread) = finished.recv_timeout(std::time::Duration::from_secs(60)).expect("the work was done");
+    assert_eq!(waited, Ok(()), "the caller was back before the work was done");
     assert_eq!(name.as_deref(), Some("recorder-test-background"));
     assert_ne!(thread, std::thread::current().id(), "on a thread of its own");
 }

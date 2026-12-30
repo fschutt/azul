@@ -16,14 +16,15 @@
 use std::{
     collections::BTreeMap,
     net::IpAddr,
-    path::{Path, PathBuf},
     sync::{
         atomic::{AtomicU64, Ordering},
-        Arc, OnceLock, RwLock, RwLockReadGuard,
+        Arc, OnceLock, RwLock, RwLockReadGuard, Weak,
     },
 };
 
-use crate::{http::HostSaid, kept::{ask::Ports, fixed::Pins}, memory::MemoryPool, peers::hub::Hub, server::Shared};
+use azrun::{bridge::Link, network::Network};
+
+use crate::{address::is_near_name, http::HostSaid, kept::{ask::Ports, fixed::Pins}, memory::MemoryPool, peers::hub::Hub, runner_says, server::Shared, store::served::OldApp};
 
 /// The sites by host.
 pub(crate) type Table = RwLock<BTreeMap<String, Arc<Shared>>>;
@@ -33,7 +34,7 @@ pub(crate) type Table = RwLock<BTreeMap<String, Arc<Shared>>>;
 pub struct Sites {
     map: Arc<Table>,
     /// The socket of the app runner of this proxy: the same for all of its sites.
-    runner: Option<PathBuf>,
+    runner: Option<Link>,
     /// Proxy-wide memory accounting and LRU eviction pool.
     memory: Arc<MemoryPool>,
     /// The bodies of files that several sites share.
@@ -54,6 +55,65 @@ pub struct Sites {
     uploads: Arc<crate::deploykey::door::Uploads>,
     /// How many request bodies each address is sending now, counted over all listeners.
     bodies: Arc<crate::server::AddressCounts>,
+    /// Set while this process is `azproxy preview` and no server.
+    preview: OnceLock<Arc<crate::preview::Preview>>,
+}
+
+/// The table as the other servers of the network see it: without the copies of before ([`crate::store::served`]), which are no sites of this network.
+#[derive(Clone, Debug)]
+pub struct NetworkSites(Weak<Sites>);
+
+impl NetworkSites {
+    #[must_use]
+    pub fn new(sites: &Arc<Sites>) -> NetworkSites {
+        NetworkSites(Arc::downgrade(sites))
+    }
+
+    /// The table, as long as the server runs.
+    #[must_use]
+    pub fn upgrade(&self) -> Option<SitesOfNetwork> {
+        self.0.upgrade().map(SitesOfNetwork)
+    }
+}
+
+/// See [`NetworkSites`].
+#[derive(Clone, Debug)]
+pub struct SitesOfNetwork(Arc<Sites>);
+
+impl SitesOfNetwork {
+    #[must_use]
+    pub fn get(&self, host: &str) -> Option<Arc<Shared>> {
+        self.0.get(host).filter(|shared| shared.of_before().is_none())
+    }
+
+    #[must_use]
+    pub fn hosts(&self) -> Vec<String> {
+        self.0.read().iter().filter(|(_, shared)| shared.of_before().is_none()).map(|(host, _)| host.clone()).collect()
+    }
+
+    /// The whole table, for the numbers of the visitors: they ask [`crate::peers::hub::Hub::site_for_others`] about each site.
+    pub(crate) fn table(&self) -> &Sites {
+        &self.0
+    }
+
+    #[must_use]
+    pub fn count_keys(&self) -> Option<&Arc<crate::numbers::key::Keys>> {
+        self.0.count_keys()
+    }
+
+    /// The apps whose jobs on a clock wait: the ones of the sites that are paused, and the ones of copies of before that another server may run. For the app of a
+    /// copy of before its network stands beside the name.
+    #[must_use]
+    pub fn apps_without_jobs(&self) -> Vec<(String, Option<Network>)> {
+        let waits = |shared: &Arc<Shared>, name: &str| shared.is_paused() || shared.of_before().is_some_and(|old| old.app(name) != OldApp::Runs { jobs: true });
+        self.0.read().values().filter_map(|shared| shared.app_name().filter(|name| waits(shared, name)).map(|name| (name, shared.of_before().map(|old| runner_says::network_of(old.site()))))).collect()
+    }
+
+    /// Whether the app `name` is the one of a copy of before.
+    #[must_use]
+    pub fn is_of_before(&self, name: &str) -> bool {
+        self.0.get(name).is_some_and(|shared| shared.of_before().is_some())
+    }
 }
 
 /// Where a link leads that an app builds from the `Host` header of a request ([`Sites::leads`]).
@@ -104,16 +164,16 @@ impl Sites {
         Sites::default()
     }
 
-    /// The sites of a proxy whose app runner listens on `socket`.
+    /// The sites of a proxy whose app runner is reached by `runner`.
     #[must_use]
-    pub fn with_runner(socket: PathBuf) -> Sites {
-        Sites { runner: Some(socket), ..Sites::default() }
+    pub fn with_runner(runner: Link) -> Sites {
+        Sites { runner: Some(runner), ..Sites::default() }
     }
 
-    /// The sites of a proxy with an explicit runner socket and shared memory pool.
+    /// The sites of a proxy with its app runner and a shared memory pool.
     #[must_use]
-    pub fn with_memory(socket: PathBuf, memory: Arc<MemoryPool>) -> Sites {
-        Sites { runner: Some(socket), memory, ..Sites::default() }
+    pub fn with_memory(runner: Link, memory: Arc<MemoryPool>) -> Sites {
+        Sites { runner: Some(runner), memory, ..Sites::default() }
     }
 
     /// Whether any site is paused.
@@ -171,10 +231,10 @@ impl Sites {
         self.turn.load(Ordering::Acquire)
     }
 
-    /// The socket of the app runner of this proxy, when it was told ([`Sites::with_runner`]).
+    /// The app runner of this proxy for the network that the server is in, when it was told ([`Sites::with_runner`]).
     #[must_use]
-    pub fn runner(&self) -> Option<&Path> {
-        self.runner.as_deref()
+    pub fn runner(&self) -> Option<&Link> {
+        self.runner.as_ref()
     }
 
     /// Which sites are offered with HTTP/2.
@@ -187,6 +247,17 @@ impl Sites {
     #[must_use]
     pub fn uploads(&self) -> &Arc<crate::deploykey::door::Uploads> {
         &self.uploads
+    }
+
+    /// Says that these sites are a preview on the own computer ([`crate::preview`]); the first call counts.
+    pub fn set_preview(&self, preview: Arc<crate::preview::Preview>) {
+        // drop: a process has one preview, and the first one that is set stays
+        let _ = self.preview.set(preview);
+    }
+
+    #[must_use]
+    pub fn preview(&self) -> Option<&Arc<crate::preview::Preview>> {
+        self.preview.get()
     }
 
     /// The bodies of requests that are on their way, for each address.
@@ -274,13 +345,12 @@ impl Sites {
     /// the mail for a new password. If somebody asks for that mail with `Host: evil.example`, the person who clicks sends the secret of the link there.
     #[must_use]
     pub fn leads(&self, host: &HostSaid, local: Option<IpAddr>) -> Leads {
-        static NEAR: [&str; 5] = [".local", ".localhost", ".lan", ".internal", ".home.arpa"];
         match host {
             HostSaid::Name(name) => {
                 let listed = |shared: &Arc<Shared>| shared.get().and_then(|site| site.meta.as_ref().map(|meta| meta.site.hosts.contains(name))) == Some(true);
                 if self.get(name).is_some() || self.read().values().any(listed) {
                     Leads::KnownName
-                } else if !name.contains('.') || NEAR.iter().any(|end| name.ends_with(end)) {
+                } else if is_near_name(name) {
                     Leads::NearHere
                 } else {
                     Leads::Stranger

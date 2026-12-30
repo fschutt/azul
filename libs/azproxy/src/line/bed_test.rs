@@ -17,10 +17,11 @@ use serde_json::{json, Value};
 
 use super::{
     plan::{Mail, MailTo, Plan, Target, Who},
-    reach::{is_public, Reach},
+    reach::Reach,
     Functions, Line, Mailer, Most, Outside,
 };
 use crate::{
+    address::is_public,
     clock::Clock,
     edge::Rate,
     limits::Limits,

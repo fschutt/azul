@@ -13,7 +13,7 @@
 //! algorithm that every authority takes, and nothing else of the page path depends on it. The key of the certificate is another key,
 //! also ES256 (a certificate for browsers is a classical one, whatever the proxy's own keys are). Both come from `azlin-crypto`
 //! (suite `compat-acme-es256`); this file names no primitive. The files that hold them have the mode 0600, are never printed and never
-//! logged. The owner's computer keeps one account key for each network and authority in `<home>/acme/`; every server of the network has
+//! logged. The owner's computer keeps one account key for each network (by its id) and authority in `<home>/acme/`; every server of the network has
 //! the same key in a file of the same name in `<state>/acme/` ([`AccountName`]), because the authority may ask any of them.
 //!
 //! **What it does not do.** No wildcard over `http-01` (no authority offers it), no revocation, no account change, no `tls-alpn-01`: the
@@ -29,14 +29,14 @@
 use std::{
     io::Write,
     path::{Path, PathBuf},
-    process::{Command, Stdio},
-    time::{Duration, Instant},
+    time::Duration,
 };
 
 use azdrive_cli::tools::{
     exit::{self, Failure},
     perm,
 };
+use azlin_run_program::{Cap, End, Env, Output, Program, Run, Time};
 use azlin_sdt::text::base64url;
 use azul_crypto::{
     compat::{es256_signature_to_der, sha256, Es256Key, ES256_PUBLIC_LEN, ES256_SECRET_LEN},
@@ -416,8 +416,9 @@ pub trait DnsHook {
 /// The command the person gave with `--dns-hook`: `COMMAND present HOST VALUE` and `COMMAND cleanup HOST VALUE`. The command is a path
 /// (a name without a slash is never looked up in `PATH`), started as it is, without a shell; HOST and VALUE are two words of its
 /// argument list (HOST was checked to be a host name, VALUE is base64url text that this program made). It gets the variables that
-/// `--dns-hook-env` names and a short `PATH`, and no other variable of the environment of this program. It runs in a group of its own
-/// and has `timeout` to end; when it does not, the whole group is stopped, so that a program that the script started goes with it.
+/// `--dns-hook-env` names and a short `PATH`, and no other variable of the environment of this program. On Windows it gets our `PATH` and the
+/// folders of the system too ([`azlin_run_program::SYSTEM`]): most programs do not start there without them. It has `timeout` to end; when it
+/// does not, it is stopped with every program that it started.
 #[derive(Debug, Clone)]
 pub struct CommandHook {
     pub program: PathBuf,
@@ -428,9 +429,6 @@ pub struct CommandHook {
 
 /// The `PATH` of a command that `--dns-hook-env PATH` does not give another.
 pub static HOOK_PATH: &str = "/usr/local/bin:/usr/bin:/bin";
-/// What ends the group of a command: the shell that every system has, and its words. The number of the group is the word after them.
-static SHELL: &str = "/bin/sh";
-static END_GROUP: &str = "kill -9 -$0";
 /// The most variables `--dns-hook-env` names, and the longest name.
 pub const HOOK_VARS_MAX: usize = 32;
 pub const HOOK_VAR_NAME_MAX: usize = 64;
@@ -478,34 +476,31 @@ impl CommandHook {
         if !has_folder(&self.program) {
             return Err(fail(exit::FAILED, "dns-hook-start", format!("the command {shown} is a bare name and is not looked up in PATH: give the path of the program with --dns-hook")));
         }
-        let mut command = Command::new(&self.program);
-        command.arg(action).arg(host).arg(value).env_clear().env("PATH", HOOK_PATH).stdin(Stdio::null()).stdout(Stdio::from(std::io::stderr())).stderr(Stdio::inherit());
-        for (name, text) in &self.vars {
-            command.env(name, text);
+        let words = [action, host, value];
+        // What it prints is for the person, and our own output can be an answer that a program reads.
+        let to_the_person = |_, piece: &[u8]| {
+            // drop: nobody reads our messages
+            let _ = std::io::stderr().write_all(piece);
+        };
+        let around = if cfg!(windows) { Env::ours(&[azlin_run_program::SYSTEM]) } else { Env::Empty };
+        let mut run = Run::new(Program::file(&self.program), words, around, Time::AtMost(self.timeout)).out(Output::Kept(Cap::first(0))).err(Output::Kept(Cap::first(0))).heard(to_the_person);
+        if cfg!(unix) {
+            run = run.variable("PATH", HOOK_PATH);
         }
-        #[cfg(unix)]
-        std::os::unix::process::CommandExt::process_group(&mut command, 0);
-        let mut child = command
-            .spawn()
-            .map_err(|error| fail(exit::FAILED, "dns-hook-start", format!("the command {shown} did not start: {error}. It is the one given with --dns-hook; it is run as: {shown} {action} {host} VALUE")))?;
-        let start = Instant::now();
-        loop {
-            match child.try_wait() {
-                Ok(Some(status)) if status.success() => return Ok(()),
-                Ok(Some(status)) => {
-                    let how = status.code().map_or_else(|| "was ended by a signal".to_string(), |code| format!("ended with status {code}"));
-                    return Err(fail(exit::FAILED, "dns-hook-failed", format!("the command {shown} {action} {host} VALUE {how}: the record {} was not {}", record_name(host), if action == "present" { "put in the zone" } else { "taken away" })));
-                }
-                Ok(None) if start.elapsed() >= self.timeout => {
-                    stop_group(&mut child);
-                    return Err(fail(
-                        exit::TRY_LATER,
-                        "dns-hook-timeout",
-                        format!("the command {shown} {action} {host} VALUE did not end in {} seconds and was stopped with the programs it started. It must return when the record is in the zone", self.timeout.as_secs()),
-                    ));
-                }
-                Ok(None) => std::thread::sleep(Duration::from_millis(50)),
-                Err(error) => return Err(fail(exit::FAILED, "dns-hook-failed", format!("the command {shown} could not be waited for: {error}"))),
+        for (name, text) in &self.vars {
+            run = run.variable(name, text);
+        }
+        // A program that the command leaves behind on purpose goes on.
+        let ran = run.what_it_leaves_may_stay().run().map_err(|why| fail(exit::FAILED, "dns-hook-start", format!("the command of --dns-hook did not start: {why}. It is run as: {shown} {action} {host} VALUE")))?;
+        match ran.end {
+            End::Code(0) => Ok(()),
+            End::OverTime(_) => Err(fail(
+                exit::TRY_LATER,
+                "dns-hook-timeout",
+                format!("the command {shown} {action} {host} VALUE did not end in {} seconds and was stopped with the programs it started. It must return when the record is in the zone", self.timeout.as_secs()),
+            )),
+            how @ (End::Code(_) | End::Signal(_) | End::Quiet(_) | End::TooMuch | End::Stopped | End::NotKnown(_)) => {
+                Err(fail(exit::FAILED, "dns-hook-failed", format!("the command {shown} {action} {host} VALUE {how}: the record {} was not {}", record_name(host), if action == "present" { "put in the zone" } else { "taken away" })))
             }
         }
     }
@@ -519,31 +514,9 @@ pub fn runs_hook(words: &str, program: &Path) -> bool {
     ["present", "cleanup"].iter().any(|action| words.split_once(&format!("{} {action} ", program.display())).is_some_and(|(before, _)| is_start(before)))
 }
 
-/// Whether these are the words of the shell that ends a command which took too long ([`stop_group`]).
-#[must_use]
-pub fn ends_hook(words: &str) -> bool {
-    let mut rest = Some(words);
-    for word in [SHELL, "-c", END_GROUP] {
-        rest = rest.and_then(|rest| rest.strip_prefix(word)?.strip_prefix(' '));
-    }
-    rest.is_some_and(|id| !id.is_empty() && id.bytes().all(|byte| byte.is_ascii_digit()))
-}
-
 /// Whether a path has a folder part: `./hook`, `bin/hook` and `/opt/hook` do, `hook` does not.
 fn has_folder(path: &Path) -> bool {
     path.parent().is_some_and(|parent| !parent.as_os_str().is_empty())
-}
-
-/// Ends the child and the group of programs that it started (it was made the leader of a group): `kill -9 -PGID` of the shell that
-/// every system has, and the child itself when that did not work.
-fn stop_group(child: &mut std::process::Child) {
-    #[cfg(unix)]
-    {
-        // drop: the command itself is ended below; without a shell only the programs that it started may stay
-        let _ = Command::new(SHELL).arg("-c").arg(END_GROUP).arg(child.id().to_string()).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).status();
-    }
-    let _ = child.kill();
-    let _ = child.wait();
 }
 
 impl DnsHook for CommandHook {
@@ -616,6 +589,17 @@ struct Pending {
     authorization: String,
     /// The text of the record for `dns-01`.
     record: String,
+}
+
+/// How an account came to its end.
+#[must_use]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Ended {
+    Now,
+    /// It was ended before.
+    Before,
+    /// The authority has no account with this key. It never had one, or somebody gave the account another key (RFC 8555, section 7.3.5).
+    NeverThere,
 }
 
 /// One session with an authority: its directory, the nonce it gave last, the account.
@@ -829,6 +813,32 @@ impl<'a> Client<'a> {
         let kid = reply.header("location").map(str::trim).filter(|url| url_ok(url)).ok_or_else(|| fail(exit::FAILED, "acme-answer", "the account has no Location that is an https address"))?;
         self.kid = Some(kid.to_string());
         Ok(kid.to_string())
+    }
+
+    /// Ends the account of this key at the authority for good (RFC 8555, section 7.3.6). Its key signs nothing more, and what it has proven is forgotten.
+    ///
+    /// # Errors
+    ///
+    /// The failures of a request; (1, `acme-answer`) for an answer that does not say that the account is ended.
+    pub fn deactivate(&mut self) -> Result<Ended, Failure> {
+        let url = self.directory()?.new_account;
+        let reply = self.post(&url, Some("{\"onlyReturnExisting\":true}"), self.json_limits(), "application/json", "the account")?;
+        // Let's Encrypt answers `unauthorized` for a key whose account is ended.
+        match Self::problem_name(&reply).rsplit(':').next() {
+            Some("accountDoesNotExist") => return Ok(Ended::NeverThere),
+            Some("unauthorized") => return Ok(Ended::Before),
+            Some(_) | None => {}
+        }
+        if !matches!(reply.status, 200 | 201) {
+            return Err(self.problem(&reply, "the question for the account"));
+        }
+        let kid = reply.header("location").map(str::trim).filter(|url| url_ok(url)).ok_or_else(|| fail(exit::FAILED, "acme-answer", "the account has no Location that is an https address"))?.to_string();
+        self.kid = Some(kid.clone());
+        let (value, _) = self.post_json(&kid, Some("{\"status\":\"deactivated\"}"), &[200], "the end of the account")?;
+        match value.get("status").and_then(Value::as_str) {
+            Some("deactivated") => Ok(Ended::Now),
+            other => Err(fail(exit::FAILED, "acme-answer", format!("the authority was asked to end the account and says that it is {:?}", words(other.unwrap_or(""))))),
+        }
     }
 
     /// Reads `url` (POST-as-GET) until its status is one of `done` (the document is returned). `wait` statuses are read again after a
@@ -1059,14 +1069,38 @@ pub fn acme_dir(home: &Home) -> PathBuf {
     home.dir().join("acme")
 }
 
-/// Whether `scope` can be part of the name of a file of the account key: the name of a network or a proxy.
+/// Whether `scope` can be part of the name of a file of the account key: the id of a network or the name of a proxy.
 fn scope_ok(scope: &str) -> bool {
     !scope.is_empty() && scope.len() <= 64 && scope.bytes().all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.'))
 }
 
-/// The name of an account at an authority, `account-SCOPE-AUTHORITY`: whom it is for (a network, or one proxy) and the authority. Its files
-/// have this name on the owner's computer and on the servers, so a server that is in two networks keeps their accounts apart: with one for
-/// both, a server of the one network gets certificates for the websites of the other.
+/// Whom an account at an authority is for.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Holder {
+    /// The name of the network or of the proxy, for a person.
+    pub name: String,
+    /// The word for it in the names of the files ([`AccountName::of`]).
+    pub scope: String,
+}
+
+impl Holder {
+    /// One proxy, by its name.
+    #[must_use]
+    pub fn proxy(name: &str) -> Holder {
+        Holder { name: name.to_string(), scope: name.to_string() }
+    }
+
+    /// A network, by its id. A network that was founded again with the name of an old one gets an account of its own: the servers that were in the old one still
+    /// have the key of that account.
+    #[must_use]
+    pub fn network(name: &str, origin: &crate::serverlist::Origin) -> Holder {
+        Holder { name: name.to_string(), scope: azlin_sdt::text::hex(origin) }
+    }
+}
+
+/// The name of an account at an authority, `account-SCOPE-AUTHORITY`: whom it is for (the id of a network, or the name of one proxy) and the authority. Its files
+/// have this name on the owner's computer and on the servers, so a server that moves to another network keeps the accounts of the two apart: with one
+/// for both, a server of the one network gets certificates for the websites of the other.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AccountName(String);
 
@@ -1102,16 +1136,32 @@ impl AccountName {
     pub fn as_str(&self) -> &str {
         &self.0
     }
+
+    /// The id of the network that the account is of; `None` for the account of one proxy.
+    #[must_use]
+    pub fn network(&self) -> Option<&str> {
+        let (id, rest) = self.0.strip_prefix(AccountName::PREFIX)?.split_at_checked(32)?;
+        (rest.starts_with('-') && id.bytes().all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))).then_some(id)
+    }
 }
 
-/// The file of the account key for a scope (the network, or the one proxy, that the certificate is for) and an authority:
+/// How the name of a file with the key of an account ends, on this computer and on a server.
+pub(crate) static KEY_ENDING: &str = ".key";
+
+/// The file with the key `stem` in `folder`: `stem` is the name of an account ([`AccountName`]), or that name with the thumbprint of an earlier key behind it.
+#[must_use]
+pub(crate) fn key_in(folder: &Path, stem: &str) -> PathBuf {
+    folder.join(format!("{stem}{KEY_ENDING}"))
+}
+
+/// The file of the account key for a scope ([`Holder::scope`]) and an authority:
 /// `<home>/acme/account-SCOPE-AUTHORITY.key`.
 ///
 /// # Errors
 ///
 /// A usage failure (64) for a scope that is no name, or a directory URL whose host is not a name.
 pub fn account_file(home: &Home, scope: &str, directory: &str) -> Result<PathBuf, Failure> {
-    Ok(acme_dir(home).join(format!("{}.key", AccountName::of(scope, directory)?.as_str())))
+    Ok(key_in(&acme_dir(home), AccountName::of(scope, directory)?.as_str()))
 }
 
 /// The file that keeps the last certificate and its key for a host (the chain, then the key, mode 0600): what is put on the servers, and
@@ -1135,6 +1185,27 @@ pub fn read_key(path: &Path, what: &str) -> Result<Es256Key, Failure> {
     key_from_pem(text, &path.display().to_string())
 }
 
+/// A new account key.
+///
+/// # Errors
+///
+/// (1, `entropy`) when the random source does not answer.
+pub(crate) fn new_key(rng: &mut dyn Rng) -> Result<Es256Key, Failure> {
+    Es256Key::generate(rng).map_err(|_| fail(exit::FAILED, "entropy", "the random source of this computer did not answer"))
+}
+
+/// The file with the address of the authority of an account. The name of the account has the host of the authority alone.
+pub(crate) fn directory_file(home: &Home, account: &AccountName) -> PathBuf {
+    acme_dir(home).join(format!("{}.directory", account.as_str()))
+}
+
+/// The address of the authority of an account; `None` when nobody noted it and it is not one of Let's Encrypt.
+pub(crate) fn directory_of_account(home: &Home, account: &AccountName) -> Option<String> {
+    let noted = perm::read_capped(&directory_file(home, account), URL_MAX as u64 + 1).ok().and_then(|bytes| String::from_utf8(bytes).ok()).map(|text| text.trim().to_string());
+    let is_of_it = |directory: &str| url_ok(directory) && directory_stem(directory).is_ok_and(|stem| account.as_str().ends_with(&format!("-{stem}")));
+    noted.into_iter().chain([LETS_ENCRYPT.to_string(), LETS_ENCRYPT_STAGING.to_string()]).find(|directory| is_of_it(directory))
+}
+
 /// The account key of a scope for an authority: the one in the file, or a new one that is written (once, under the lock of the folder)
 /// when there is none, or when `replace` is set (`--new-account`). The second value is true for a new key.
 ///
@@ -1143,16 +1214,25 @@ pub fn read_key(path: &Path, what: &str) -> Result<Es256Key, Failure> {
 /// A failure for a file that is not a key of this program, one that other users can read (the mode is the check), or the disk.
 pub fn account_key(home: &Home, scope: &str, directory: &str, rng: &mut dyn Rng, replace: bool) -> Result<(Es256Key, bool), Failure> {
     let path = account_file(home, scope, directory)?;
+    let account = AccountName::of(scope, directory)?;
     let what = format!("the account key for {}", host_of(directory));
     if path.exists() && !replace {
         return Ok((read_key(&path, &what)?, false));
     }
     let _lock = home.lock()?;
-    if path.exists() && !replace {
-        return Ok((read_key(&path, &what)?, false));
+    if path.exists() {
+        if !replace {
+            return Ok((read_key(&path, &what)?, false));
+        }
+        // A file that is damaged holds no key that could be ended.
+        if let Ok(old) = read_key(&path, &what) {
+            crate::acme_change::keep_old(home, &account, &old)?;
+        }
     }
-    let key = Es256Key::generate(rng).map_err(|_| fail(exit::FAILED, "entropy", "the random source of this computer did not answer"))?;
+    let key = new_key(rng)?;
     perm::make_private_dir(&acme_dir(home))?;
+    // First the address: the old account of a key is ended there.
+    perm::write_file(&directory_file(home, &account), format!("{directory}\n").as_bytes(), 0o600, true)?;
     perm::write_file(&path, key_pem(&key).as_bytes(), 0o600, replace)?;
     Ok((key, true))
 }

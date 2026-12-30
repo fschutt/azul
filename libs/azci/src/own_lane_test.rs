@@ -1,8 +1,6 @@
 //! The own lane: who may use it, the place of a job from one commit to the next, a command and what ends it.
 #![cfg(unix)]
 
-use std::process::Stdio;
-
 use super::*;
 use crate::scratch::{Held as HeldJob, Scratch};
 
@@ -253,23 +251,64 @@ fn a_command_begins_in_the_folder_of_the_caller() {
     assert_eq!(checkout_with(&repo).unwrap().1, PathBuf::new());
 }
 
+/// Tells the test program that it is the program that waits.
+#[cfg(unix)]
+static WAITS: &str = "AZCI_TEST_WAITS";
+
+/// Another program of the person: it waits until its input ends.
+#[cfg(unix)]
+#[test]
+fn the_program_that_waits() {
+    if std::env::var_os(WAITS).is_some() {
+        std::io::stdin().read_line(&mut String::new()).unwrap();
+    }
+}
+
+/// The file of a job names a process that ended long ago, and its number belongs to another program now.
+#[cfg(unix)]
+#[test]
+fn a_cancel_leaves_a_program_alone_that_only_has_the_number() {
+    use std::{os::unix::process::CommandExt, process::Stdio};
+    let base = folder("number");
+    let job = HeldJob::new(Store { root: base.to_path_buf() }.create(&Spec::default()).unwrap(), Scratch::new(base.join("none")));
+    let mut other = Command::new(std::env::current_exe().unwrap())
+        .args(["own_lane::tests::the_program_that_waits", "--exact", "--test-threads", "1"])
+        .env(WAITS, "x")
+        .process_group(0)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .spawn()
+        .unwrap();
+    let file = job.dir.join(GROUP_FILE);
+    // the number alone, as azci wrote it before, and the number with another start
+    for note in [other.id().to_string(), format!("{} 1-another-boot", other.id())] {
+        fs::write(&file, note).unwrap();
+        assert!(!stop(&job) && !file.exists());
+        assert!(other.try_wait().unwrap().is_none(), "it still runs");
+    }
+    // the control: the note of this very process ends it
+    fs::write(&file, process_id::line_of(other.id())).unwrap();
+    assert!(stop(&job));
+    assert!(!other.wait().unwrap().success());
+}
+
 #[test]
 fn what_a_command_leaves_running_ends_with_it() {
     let base = folder("left");
     let job = HeldJob::new(Store { root: base.to_path_buf() }.create(&Spec::default()).unwrap(), Scratch::new(base.join("none")));
-    let mut bash = Command::new("bash");
-    bash.args(["-c", "sleep 300 > /dev/null 2>&1 & echo $! > pid"]).current_dir(&*base);
+    let mut leaves = Command::new(azul_testroom::child());
+    leaves.args(["leave", "300000", "write", "pid", "{child}"]).current_dir(&*base);
     let ended = noted(&job, |started| {
-        system::run_watched(&mut bash, Duration::from_secs(30), GRACE, &mut |group| {
+        system::run_watched(&mut leaves, Duration::from_secs(30), GRACE, &mut |group| {
             started(group);
-            assert_eq!(fs::read_to_string(job.dir.join(GROUP_FILE)).unwrap(), group.to_string());
+            assert!(matches!(process_id::note_in(&job.dir.join(GROUP_FILE)), Note::Named(process) if process.number() == group));
         }, &|| false)
     });
     assert_eq!(ended.unwrap(), system::Ended::Code(0));
     assert!(!job.dir.join(GROUP_FILE).exists());
-    let pid = fs::read_to_string(base.join("pid")).unwrap();
+    let pid = fs::read_to_string(base.join("pid")).unwrap().trim().parse().unwrap();
     let until = Instant::now() + Duration::from_secs(10);
-    while Command::new("kill").args(["-0", pid.trim()]).stderr(Stdio::null()).status().unwrap().success() {
+    while azul_testroom::runs(pid) {
         assert!(Instant::now() < until, "it still runs");
         std::thread::sleep(Duration::from_millis(50));
     }
@@ -731,15 +770,15 @@ fn a_repository_that_a_job_can_have_made_runs_nothing() {
     assert_eq!(worktrees(&repo.join(".git"), &repo), [PathBuf::from("tree")]);
     fs::write(repo.join(".git/worktrees/tree/gitdir"), format!("{}\n", tree.join(".git").display())).unwrap();
     // its .git is a file that a job may write: one that names another repository, or a folder that only says that it belongs to this one, is no worktree
-    let refused = Refused::OfAJob { made: tree.clone(), inside: repo.clone() };
     fs::write(tree.join(".git"), format!("gitdir: {}\n", planted.join(".git").display())).unwrap();
-    assert_eq!(admitted(&base, &tree).unwrap_err(), refused);
+    let away = |to: PathBuf| Refused::PointsAway { made: tree.clone(), to };
+    assert_eq!(admitted(&base, &tree).unwrap_err(), away(planted.join(".git")));
     fs::create_dir_all(repo.join("made")).unwrap();
     fs::write(repo.join("made/HEAD"), head_of(&repo).unwrap()).unwrap();
     fs::write(repo.join("made/commondir"), repo.join(".git").display().to_string()).unwrap();
     fs::write(tree.join(".git"), format!("gitdir: {}\n", repo.join("made").display())).unwrap();
-    assert_eq!(common_folder(&tree).map(|path| fs::canonicalize(path).unwrap()), Some(repo.join(".git")), "git takes it for one, or this shows nothing");
-    assert_eq!(admitted(&base, &tree).unwrap_err(), refused);
+    assert_eq!(in_git(&tree, &["rev-parse", "--git-common-dir"]), repo.join(".git").display().to_string(), "git takes it for one, or this shows nothing");
+    assert_eq!(admitted(&base, &tree).unwrap_err(), away(repo.join("made")));
     // a repository of another name around it, such as the one of a home folder, says nothing about it
     in_git(&planted, &["remote", "set-url", "origin", "https://github.com/alice/other"]);
     assert_eq!(admitted_with(&base, &planted, "origin", &of(&["alice/other"])).unwrap().repo, "alice/other");

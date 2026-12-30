@@ -273,29 +273,21 @@ fn the_heartbeat_keeps_a_job_alive_while_the_supervisor_is_busy_and_ends_with_it
     assert_eq!(last_beat(&job), last, "the thread has ended");
 }
 
-/// The state letters of the process `pid` as `ps` prints them; empty when the process is gone.
-#[cfg(unix)]
-fn process_state(pid: u32) -> String {
-    let out = Command::new("ps").args(["-o", "stat=", "-p", &pid.to_string()]).output().unwrap();
-    String::from_utf8_lossy(&out.stdout).trim().to_string()
-}
-
 #[cfg(unix)]
 #[test]
 fn a_process_that_ended_is_waited_for_by_the_process_that_started_it() {
     let store = store("reap");
     let job = store.create(&Spec { command: "true".to_string(), ..Spec::default() }).unwrap();
-    let pid = spawn_program(Path::new("true"), &store, &job, "__supervise", &[], &job.dir.join("reap.err")).unwrap();
+    let ends = azul_testroom::stand_in(&store.root, "ends", &[]);
+    let pid = spawn_program(&ends, &store, &job, "__supervise", &[], &job.dir.join("reap.err")).unwrap();
     // this test process stays alive: an ended child stays a defunct entry until its parent waits for it
-    let mut last = String::new();
     for _ in 0..200 {
-        last = process_state(pid);
-        if last.is_empty() {
+        if !azul_testroom::signal(pid, 0) {
             return;
         }
         thread::sleep(Duration::from_millis(25));
     }
-    panic!("the process {pid} ended and still shows {last:?} in the table of processes: its parent has to wait for it");
+    panic!("the process {pid} ended and is still in the list of the system: its parent has to wait for it");
 }
 
 #[test]
@@ -325,13 +317,12 @@ fn the_steps_of_a_job_share_tmp_and_their_home() {
     assert!(home(&wasmer_args(None, &Spec::default(), None)).is_empty());
 }
 
-/// A program that stands for the engine: a shell script in a scratch folder.
+/// A program that stands for the engine and does what `words` say, in a scratch folder.
 #[cfg(unix)]
-fn fake_engine(name: &str, script: &str) -> Held<PathBuf> {
+fn fake_engine(name: &str, words: &[&str]) -> Held<PathBuf> {
     let folder = Scratch::new(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target").join(format!("azci-runner-engine-{name}-{}", std::process::id())));
     fs::create_dir_all(&*folder).unwrap();
-    let file = folder.join("wasmer");
-    crate::scratch::write_exe(&file, &format!("#!/bin/sh\n{script}\n")).unwrap();
+    let file = azul_testroom::stand_in(&folder, "wasmer", words);
     Held::new(file, folder)
 }
 
@@ -340,8 +331,12 @@ fn fake_engine(name: &str, script: &str) -> Held<PathBuf> {
 fn an_engine_run_that_prints_the_host_panic_of_its_tag_fails_even_with_exit_0() {
     let engine = fake_engine(
         "panics",
-        "echo \"thread 'tokio-runtime-worker' panicked at lib/wasix/src/a.rs:1:2:\" >&2\n\
-         echo \"wasmer host panic [$WASMER_HOST_PANIC_TAG]: panicked at lib/wasix/src/a.rs:1:2: boom\" >&2\nexit 0",
+        &[
+            "err",
+            "thread 'tokio-runtime-worker' panicked at lib/wasix/src/a.rs:1:2:",
+            "err",
+            "wasmer host panic [{env:WASMER_HOST_PANIC_TAG}]: panicked at lib/wasix/src/a.rs:1:2: boom",
+        ],
     );
     let why = String::from(started(&engine, None).unwrap_err());
     assert!(why.ends_with("the engine panicked (host): panicked at lib/wasix/src/a.rs:1:2: boom"), "{why}");
@@ -352,11 +347,17 @@ fn an_engine_run_that_prints_the_host_panic_of_its_tag_fails_even_with_exit_0() 
 fn an_engine_run_with_the_panic_message_of_the_guest_or_another_tag_passes() {
     let engine = fake_engine(
         "guest",
-        "echo out\necho \"thread 'main' panicked at src/lib.rs:3:5:\" >&2\n\
-         echo 'wasmer host panic [0123456789abcdef0123456789abcdef]: panicked at x:1:1: y' >&2\nexit 0",
+        &[
+            "out",
+            "out",
+            "err",
+            "thread 'main' panicked at src/lib.rs:3:5:",
+            "err",
+            "wasmer host panic [0123456789abcdef0123456789abcdef]: panicked at x:1:1: y",
+        ],
     );
     assert_eq!(started(&engine, None).unwrap(), b"out\n");
-    let failing = fake_engine("exit3", "exit 3");
+    let failing = fake_engine("exit3", &["code", "3"]);
     assert!(String::from(started(&failing, None).unwrap_err()).contains("failed"));
 }
 
@@ -369,14 +370,14 @@ fn started(engine: &Path, limit_mb: Option<u64>) -> Result<Vec<u8>, Unready> {
 #[cfg(unix)]
 #[test]
 fn a_compiler_that_takes_more_memory_than_the_job_may_have_is_ended_and_the_reason_names_what_it_compiled() {
-    // awk holds 400 MB and counts for a while: the limit is 64
-    let eats = fake_engine("eats", "exec awk 'BEGIN { x = \"x\"; while (length(x) < 1000000) x = x x; for (i = 0; i < 400; i++) a[i] = x i; for (i = 0; i < 1000000000; i++) n += i; print n }'");
+    // it holds 400 MB for a while: the limit is 64
+    let eats = fake_engine("eats", &["hold", "400", "wait", "60000"]);
     let began = Instant::now();
     let why = started(&eats, Some(64)).unwrap_err();
     assert!(matches!(&why, Unready::Full(Full::Memory(64), _)), "{why:?}");
     assert_eq!(String::from(why), "it used more than 64 MB of memory and was ended, while preparing bash, coreutils, python/python");
     assert!(began.elapsed() < Duration::from_secs(20), "it went on for {:?}", began.elapsed());
-    let calm = fake_engine("calm", "echo fits");
+    let calm = fake_engine("calm", &["out", "fits"]);
     assert_eq!(started(&calm, Some(64)).unwrap(), b"fits\n");
 }
 
@@ -386,7 +387,7 @@ fn what_azci_says_of_the_limits_is_said_before_the_engine_starts() {
     let order = std::cell::RefCell::new(Vec::new());
     let start = |group: Option<&cgroup::Group>| {
         order.borrow_mut().push(format!("start, in a group: {}", group.is_some()));
-        Command::new("true").spawn()
+        Command::new(azul_testroom::child()).spawn()
     };
     let mut say = |line: &str| order.borrow_mut().push(line.to_string());
     let mut started = in_the_group(Some(Err("Permission denied (os error 13)".to_string())), &mut say, &start).unwrap();
@@ -418,7 +419,7 @@ fn the_files_of_a_job_go_into_the_results_and_never_through_a_link_that_is_there
     fs::create_dir_all(job.work().join(".git")).unwrap();
     fs::write(job.work().join(".git/config"), "of the job").unwrap();
     fs::write(job.dir.join("outputs"), ".git\0.git/config\0agents\0agents/new.plist\0one.txt\0").unwrap();
-    let copied = copy_outputs(&job, &results, &Back::All);
+    let copied = copy_outputs(Worker::locked(), &job, &results, &Back::All);
     assert!(!outside.join("new.plist").exists(), "the file went through the link");
     assert_eq!(fs::read_to_string(outside.join("theirs.txt")).unwrap(), "theirs");
     copied.unwrap();
@@ -434,7 +435,7 @@ fn the_files_of_a_job_go_into_the_results_and_never_through_a_link_that_is_there
     fs::write(results.join("src/notes.txt"), "theirs").unwrap();
     fs::write(job.work().join("src"), "of the job").unwrap();
     fs::write(job.dir.join("outputs"), "src\0").unwrap();
-    let why = copy_outputs(&job, &results, &Back::All).unwrap_err();
+    let why = copy_outputs(Worker::locked(), &job, &results, &Back::All).unwrap_err();
     assert!(why.starts_with("copying src: "), "{why}");
     assert_eq!(fs::read_to_string(results.join("src/notes.txt")).unwrap(), "theirs");
 }
@@ -496,7 +497,7 @@ fn a_branch_with_two_names_for_one_place_neither_reads_nor_writes_outside_of_the
         }
         fs::write(home.join("key"), "of the person").unwrap();
         laid_out(&top, tree);
-        let copied = copy_checkout(&top, &work);
+        let copied = copy_checkout(Worker::locked(), &top, &work);
         assert_eq!(fs::read_to_string(home.join("key")).unwrap(), "of the person", "tree {number}");
         assert_eq!(fs::read_dir(&home).unwrap().count(), 1, "tree {number}: a file came into the home");
         let mut files = tree.iter().filter_map(|(name, entry)| match entry {
@@ -535,7 +536,7 @@ fn a_file_behind_a_link_of_the_checkout_does_not_go_to_a_job() {
     }
     fs::write(bed.join("home/key"), "of the person").unwrap();
     std::os::unix::fs::symlink("../home", bed.join("checkout/keys")).unwrap();
-    let why = copy_files(&bed.join("checkout"), &bed.join("work"), &["keys/key".to_string()]).unwrap_err();
+    let why = copy_files(&bed.join("checkout"), &bed.join("work"), &["keys/key".to_string()], &mut file_worker::aloud).unwrap_err();
     assert!(why.contains("is a link"), "{why}");
     assert_eq!(fs::read_dir(bed.join("work")).unwrap().count(), 0);
 }
@@ -554,7 +555,7 @@ fn a_checkout_comes_to_a_job_as_it_is() {
     fs::remove_file(top.join("a/up")).unwrap();
     // the person may have a link to the checkout itself
     std::os::unix::fs::symlink("checkout", bed.join("link")).unwrap();
-    copy_checkout(&bed.join("link"), &work).unwrap();
+    copy_checkout(Worker::locked(), &bed.join("link"), &work).unwrap();
     assert_eq!(fs::read(work.join("a/b/c.txt")).unwrap(), b"one\r\ntwo\0");
     assert_eq!(fs::read(work.join("a/empty")).unwrap(), b"changed");
     assert_eq!(fs::metadata(work.join("a/run.sh")).unwrap().permissions().mode() & 0o777, 0o755);

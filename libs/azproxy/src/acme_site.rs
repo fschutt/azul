@@ -1,7 +1,7 @@
 //! What a server keeps for a certificate from an ACME authority, what it answers to the authority, and when it asks for a new
 //! certificate. The client of the protocol is in `acme.rs`; the loop that runs it is in `acme_serve.rs`.
 //!
-//! **The files.** `<state>/acme/account-NETWORK-AUTHORITY.key` (mode 0600, folder 0700): the account key of the network, the same on every
+//! **The files.** `<state>/acme/account-ID-AUTHORITY.key` (mode 0600, folder 0700): the account key of the network with this id, the same on every
 //! server, written by `azproxy cert HOST --acme` from the owner's computer; the same name with `.thumbprint`: its thumbprint, public text.
 //! `sites/HOST/acme-account`: the name of the account that the site is kept with.
 //! `sites/HOST/acme.txt`: the settings of the site (the authority's directory, the contact the person typed or `-`, the terms the person
@@ -36,7 +36,12 @@
 //! [`RETRY_DAYS`] days before its end. The server that orders renews at its place in the window as before, and the command puts the new
 //! certificate on the others.
 
-use std::path::PathBuf;
+use std::{
+    collections::BTreeMap,
+    path::PathBuf,
+    sync::{Mutex, PoisonError},
+    time::{Duration, Instant},
+};
 
 use azdrive_cli::tools::{exit::{self, Failure}, perm};
 use azlin_sdt::text::{hex, unhex};
@@ -44,6 +49,7 @@ use azul_crypto::compat::sha256;
 
 use crate::{
     acme::{self, AccountName},
+    acme_change::Had,
     certs, der,
     limits::Limits,
     store::Store,
@@ -515,7 +521,7 @@ impl Origin {
 pub fn provider_of(site: &Store, limits: &Limits) -> Option<(String, Store)> {
     let own = site.site_name()?;
     let origin = Origin::of(site, limits)?;
-    let provider = Store::new(site.proxy_root()).site(&origin.host).ok()?;
+    let provider = site.proxy().site(&origin.host).ok()?;
     let settings = Settings::load(&provider).ok()?;
     tls::names_host(&settings.names, &own).then_some((origin.host, provider))
 }
@@ -649,7 +655,7 @@ impl Wanted {
     }
 }
 
-/// The account that a site is kept with. A server that is in two networks answers and orders for the websites of each with its own account.
+/// The account that a site is kept with. A server that keeps websites of the network it was in before answers and orders for those with the account of that network.
 ///
 /// # Errors
 ///
@@ -679,7 +685,68 @@ pub fn account_key_of_site(site: &Store) -> Result<azul_crypto::compat::Es256Key
 pub fn keep_account(proxy: &Store, account: &AccountName, key_pem: &str, thumbprint: &str) -> Result<(), Failure> {
     perm::make_private_dir(&proxy.acme_dir())?;
     perm::write_file(&proxy.acme_account_file(account), key_pem.as_bytes(), 0o600, true)?;
+    keep_thumbprint(proxy, account, thumbprint)
+}
+
+/// Keeps the thumbprint alone: with it this server answers the authority for the others, and without the key it orders nothing.
+///
+/// # Errors
+///
+/// An IO failure (74).
+pub fn keep_thumbprint(proxy: &Store, account: &AccountName, thumbprint: &str) -> Result<(), Failure> {
+    perm::make_private_dir(&proxy.acme_dir())?;
     perm::write_file(&proxy.acme_thumbprint_file(account), format!("{thumbprint}\n").as_bytes(), 0o600, true)
+}
+
+/// Puts the key of `account` on this server, for every site that is kept with it, and says which one was there. The folders of the networks that it was in before
+/// keep the old one: it is good for nothing, and their copies order no certificate.
+///
+/// # Errors
+///
+/// A failure (65) for text that is no key, (2, `acme-network`) for the account of a network that this server is not in, (78) for a server list that cannot be read,
+/// an IO failure (74).
+pub fn change_account(proxy: &Store, account: &AccountName, key_pem: &str) -> Result<Had, Failure> {
+    let thumbprint = acme::thumbprint(&acme::key_from_pem(key_pem, "the new key")?);
+    if let Some(network) = account.network() {
+        if crate::serverlist::mine(proxy)?.is_none_or(|list| list.id() != network) {
+            return Err(Failure::new(exit::REFUSED, "acme-network", "this server is not in the network of this account"));
+        }
+    }
+    let file = proxy.acme_account_file(account);
+    let had = if file.exists() { acme::read_key(&file, "the account key").map_or(Had::Unread, |old| Had::Key(acme::thumbprint(&old))) } else { Had::None };
+    keep_account(proxy, account, key_pem, &thumbprint)?;
+    Ok(had)
+}
+
+/// The thumbprint of `account` on this server. One that got the settings from another server has it without the key. `None` for files that cannot be read.
+#[must_use]
+pub fn thumbprint_of(proxy: &Store, account: &AccountName) -> Option<String> {
+    let of_key = acme::read_key(&proxy.acme_account_file(account), "the account key").ok().map(|key| acme::thumbprint(&key));
+    of_key.or_else(|| Store::read_text(&proxy.acme_thumbprint_file(account)).ok().map(|text| text.trim().to_string()))
+}
+
+/// The accounts that this server has a key of, or the thumbprint alone, in the network that it is in now.
+///
+/// # Errors
+///
+/// An IO failure (74) for a folder that cannot be read.
+pub fn accounts(proxy: &Store) -> Result<Vec<AccountName>, Failure> {
+    let folder = proxy.acme_dir();
+    let read = match std::fs::read_dir(&folder) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        read => read.and_then(Iterator::collect::<std::io::Result<Vec<_>>>).map_err(|error| Failure::io(&folder.display().to_string(), &error))?,
+    };
+    let mut found: Vec<AccountName> = read
+        .iter()
+        .filter_map(|entry| {
+            let name = entry.file_name();
+            let name = name.to_str()?;
+            AccountName::parse(name.strip_suffix(crate::acme::KEY_ENDING).or_else(|| name.strip_suffix(".thumbprint"))?).ok()
+        })
+        .collect();
+    found.sort_by(|one, other| one.as_str().cmp(other.as_str()));
+    found.dedup();
+    Ok(found)
 }
 
 /// Says with which account a site is kept from now on.
@@ -884,10 +951,22 @@ pub fn challenge(path: &str) -> Challenge<'_> {
 }
 
 /// What a server answers to an authority.
-#[derive(Clone, Debug)]
+#[derive(Debug)]
 pub struct Responder {
     proxy: Store,
+    named: Mutex<Named>,
 }
+
+/// The further names in the settings of all sites, with the site of each.
+#[derive(Debug, Default)]
+struct Named {
+    read: Option<Instant>,
+    sites: BTreeMap<String, String>,
+}
+
+/// The settings of all sites are read for a further name once in this time. The path of a challenge is public, so anybody can ask for such a name a
+/// thousand times a second. The authority itself asks seconds after the settings were written.
+const NAMED_EVERY: Duration = Duration::from_secs(1);
 
 /// The longest thumbprint file that is read, and the length of a thumbprint (SHA-256 in base64url).
 const THUMBPRINT_FILE_MAX: u64 = 128;
@@ -898,20 +977,35 @@ const NAMED_SITES_MAX: usize = 512;
 impl Responder {
     #[must_use]
     pub fn new(proxy: &Store) -> Responder {
-        Responder { proxy: proxy.clone() }
+        Responder { proxy: proxy.clone(), named: Mutex::default() }
     }
 
     /// The site whose settings stand for `host`: the one of that name, or another one that has it as a further name of its certificate (the
-    /// caller asks for hosts that are sites only, so a stranger cannot make a server read these files with names that he makes up).
+    /// caller asks for hosts that are sites only, so a stranger cannot make a server read these files with names that he makes up). A copy from a
+    /// network before orders no certificate ([`crate::store::served`]), so nobody asks for it.
     fn kept_by(&self, host: &str) -> Option<Store> {
-        let own = self.proxy.site(host).ok()?;
+        let proxy = &self.proxy;
+        let own = proxy.site(host).ok()?;
         if own.acme_file().is_file() {
             return Some(own);
         }
-        let entries = std::fs::read_dir(self.proxy.sites_dir()).into_iter().flatten().flatten().take(NAMED_SITES_MAX);
-        entries
-            .filter_map(|entry| self.proxy.site(entry.file_name().to_str()?).ok())
-            .find(|site| Settings::load(site).is_ok_and(|settings| settings.way == Way::Http && settings.names.iter().any(|name| name == host)))
+        let mut named = self.named.lock().unwrap_or_else(PoisonError::into_inner);
+        if named.read.is_none_or(|read| read.elapsed() >= NAMED_EVERY) {
+            *named = Named { read: Some(Instant::now()), sites: self.further_names() };
+        }
+        proxy.site(named.sites.get(host)?).ok()
+    }
+
+    fn further_names(&self) -> BTreeMap<String, String> {
+        let mut sites = BTreeMap::new();
+        for entry in std::fs::read_dir(self.proxy.sites_dir()).into_iter().flatten().flatten().take(NAMED_SITES_MAX) {
+            let Some(name) = entry.file_name().to_str().map(str::to_string) else { continue };
+            let Some(settings) = self.proxy.site(&name).ok().and_then(|site| Settings::load(&site).ok()).filter(|settings| settings.way == Way::Http) else { continue };
+            for further in settings.names {
+                sites.entry(further).or_insert_with(|| name.clone());
+            }
+        }
+        sites
     }
 
     /// `TOKEN.THUMBPRINT` for a host that is a site of this proxy with an `acme.txt`, or a name in the one of another site; `None` for any

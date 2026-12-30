@@ -22,7 +22,7 @@ use std::path::PathBuf;
 use azdrive_cli::tools::exit::Failure;
 
 use crate::{
-    home::{split_login, valid_name, NAME_MAX},
+    home::{split_login, valid_name, NAME_RULE},
     sshkey,
     strict::Lines,
 };
@@ -127,7 +127,7 @@ impl ServerEntry {
     /// A usage failure (64) that names what is wrong.
     pub fn check(&self) -> Result<(), Failure> {
         if !valid_name(&self.name) {
-            return Err(Failure::usage(format!("{:?} cannot name a server: use letters, digits, . _ - (at most {NAME_MAX})", self.name)));
+            return Err(Failure::usage(format!("{:?} cannot name a server: {NAME_RULE}", self.name)));
         }
         let parsed = ServerEntry::parse(&self.name, &self.to_text()).map_err(|failure| Failure::usage(failure.message))?;
         if parsed != *self {

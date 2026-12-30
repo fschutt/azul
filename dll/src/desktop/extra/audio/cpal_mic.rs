@@ -53,6 +53,9 @@ fn open_device(device: &cpal::Device, rate: u32, channels: u16) -> Result<u64, D
     let config = device.default_input_config().map_err(|e| refused(e.to_string()))?;
     let fmt = config.sample_format();
     let cfg: cpal::StreamConfig = config.into();
+    if channels == 0 || cfg.channels == 0 {
+        return Err(refused(String::from("it has no channel")));
+    }
     let feed = Feed {
         shape: AsAsked::new(cfg.sample_rate.0, usize::from(cfg.channels), rate, usize::from(channels)),
         most: rate as usize * usize::from(channels) * MOST_SECONDS,

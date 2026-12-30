@@ -199,6 +199,10 @@ fn only_a_step_that_sends_something_out_can_be_agreed_and_all_of_them_have_to_be
     let mut other = left_at(5, "Upload", Cause::Publishes, Agreed::No);
     other.agree(&named);
     assert_eq!(other.agreed, Agreed::No, "azci.json does not name it");
+    for mut told in [left_at(5, "Upload", Cause::Publishes, Agreed::InAzciJson), left_at(4, "Publish", Cause::IfUnknown, Agreed::InAzciJson)] {
+        told.agree(&named);
+        assert_eq!(told.agreed, Agreed::No, "the machine that ran the job says so, and azci.json does not: {told:?}");
+    }
     let agreed = left_at(4, "Publish", Cause::Publishes, Agreed::InAzciJson);
     assert_eq!(judge([Part::LeftOut(agreed.clone()), Part::LeftOut(other)]).word(), "partly", "one that is not named is enough");
     // the job of a run is judged again when azci.json is read: only a job that ran can change

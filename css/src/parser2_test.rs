@@ -298,3 +298,83 @@ fn another_property_with_a_long_value_earns_no_features_warning() {
     let (_css, warnings) = new_from_str(&source);
     assert!(font_features_counts(&warnings).is_empty(), "{warnings:?}");
 }
+
+/// The messages that say that a rule was left out because the rules multiply.
+fn left_out(warnings: &[CssParseWarnMsg<'_>]) -> usize {
+    structure_messages(warnings)
+        .iter()
+        .filter(|message| **message == TOO_MANY_RULES)
+        .count()
+}
+
+/// 30 rules inside each other with two selectors each are 2^30 selectors, out of 150 letters.
+///
+/// Mutation: no room asked for in the pairs of a nested rule (gigabytes).
+#[test]
+fn rules_inside_each_other_do_not_multiply_without_end() {
+    let hostile = format!(
+        "{}{} a {{ width: 1px; }}",
+        "p,p{".repeat(30),
+        "}".repeat(30)
+    );
+    let (css, warnings) = new_from_str(&hostile);
+    assert_eq!(
+        left_out(&warnings),
+        1,
+        "one word for all of them: {warnings:?}"
+    );
+    assert_eq!(css.rules.len(), 1, "the rule behind them stands");
+    // Three levels with ten selectors each, as somebody may write them.
+    let ten = |name: &str| vec![name; 10].join(",");
+    let honest = format!(
+        "{}{{{}{{{}{{width:1px}}}}}}",
+        ten(".a"),
+        ten(".b"),
+        ten(".c")
+    );
+    let (css, warnings) = new_from_str(&honest);
+    assert_eq!((css.rules.len(), left_out(&warnings)), (1000, 0));
+}
+
+/// The copies that a selector list gets: of the declarations, of the conditions around the rule,
+/// and of the selectors of the rule around an `@media`.
+///
+/// Mutation: any of the three taken without asking for room.
+#[test]
+fn the_copies_for_each_selector_are_counted() {
+    let selectors = vec![".a"; 5_000].join(",");
+    let variables: String = (0..5_000).map(|i| format!("--v{i}:1;")).collect();
+    let declarations = format!("{selectors}{{{variables}}}");
+    let conditions = format!(
+        "{}{selectors}{{width:1px}}{}",
+        "@media (min-width: 1px) {".repeat(1_000),
+        "}".repeat(1_000)
+    );
+    let copied_lists = format!("{selectors}{{{}}}", "@media x{}".repeat(5_000));
+    for (what, sheet) in [
+        ("declarations", declarations),
+        ("conditions", conditions),
+        ("lists", copied_lists),
+    ] {
+        let (css, warnings) = new_from_str(&sheet);
+        assert!(left_out(&warnings) > 0, "{what}: {} rules", css.rules.len());
+    }
+}
+
+/// `--><!--` parts a sheet into pieces. They share one room.
+///
+/// Mutation: a new room for each piece.
+#[test]
+fn the_pieces_of_a_sheet_share_one_room() {
+    // Each piece alone fits into the room that a short sheet has at least.
+    let piece = format!(
+        "{}{{{}{{width:1px}}}}<!--",
+        vec!["p"; 20].join(","),
+        vec!["a"; 20].join(",")
+    );
+    let (one, none) = new_from_str(&piece);
+    assert_eq!((one.rules.len(), left_out(&none)), (400, 0));
+    let sheet = piece.repeat(100);
+    let (css, warnings) = new_from_str(&sheet);
+    assert!(left_out(&warnings) > 0, "{} rules", css.rules.len());
+}

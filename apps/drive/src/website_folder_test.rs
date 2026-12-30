@@ -142,7 +142,7 @@ fn the_open_folder_and_the_selected_one_are_told_apart() {
     assert_eq!((of(&s), offer(&s)), (Known::NotLooked, Offer::Package));
     see(&mut s, Which::Open);
     assert_eq!(of(&s), site);
-    assert!(offer(&s).actions().contains(&Action::DeployToAzPages));
+    assert_ne!(offer(&s), Offer::Package);
     // a folder in it is selected: the entries are about that one
     let row = |name: &str| crate::browse::Entry { key: format!("site/{name}/"), name: name.to_string(), is_folder: true, size: None, modified: None, etag: None, known: true };
     s.entries = vec![row("letters"), row("news")];
@@ -165,24 +165,46 @@ fn the_open_folder_and_the_selected_one_are_told_apart() {
     assert_eq!((of(&s), offer(&s)), (Known::NotLooked, Offer::Package));
 }
 
+/// Another device renamed the folder while its menu was open. The open folder was deployed in its place.
+#[test]
+fn a_menu_keeps_to_the_folder_that_it_was_opened_for() {
+    let tmp = TempDir::new("azdrive-site-menu");
+    let sandbox = Some(tmp.0.join("sandbox").to_string_lossy().into_owned());
+    let mut s = crate::scene::DriveScene { sandbox, ..Default::default() }.into_state().unwrap_or_else(|why| panic!("no state: {why}"));
+    let home = s.local_root(s.slot_index(HOME_ID).unwrap()).unwrap();
+    put(&home, &[("site/index.html", "<h1>Hello</h1>"), ("site/news/index.html", "<h1>News</h1>")]);
+    s.place = Place::folder(HOME_ID, "site/");
+    s.entries = vec![crate::browse::Entry { key: "site/news/".to_string(), name: "news".to_string(), is_folder: true, size: None, modified: None, etag: None, known: true }];
+    s.selection.set(vec!["site/news/".to_string()]);
+    let news = page_folder(&s, &PageOf::Shown).unwrap();
+    let menu = crate::actions::page_of_selection(&s);
+
+    s.entries.clear();
+    s.selection = crate::model::Selection::default();
+    assert_ne!(page_folder(&s, &PageOf::Shown).unwrap(), news, "the open folder");
+    assert_eq!(page_folder(&s, &menu).unwrap(), news, "it can also be unselected and still be there");
+    std::fs::rename(home.join("site/news"), home.join("site/letters")).unwrap();
+    assert_eq!(page_folder(&s, &menu), Err("azdrive-why-page-gone"));
+}
+
 #[cfg(unix)]
 #[test]
 fn an_azworkspace_that_ends_at_once_without_the_folder_is_said() {
     let dir = TempDir::new("azdrive-site-asked");
-    let ends = |line: &str, folder: &Path| {
-        let child = Command::new("/bin/sh").arg("-c").arg(line).spawn().unwrap();
-        Started { child, folder: folder.to_path_buf(), since: Instant::now() }.wait()
+    let started = |words: &[&str], folder: &Path| {
+        let words: Vec<&OsStr> = words.iter().map(OsStr::new).collect();
+        Started::of(Program::file(azul_testroom::child()), &words, folder.to_path_buf()).unwrap()
     };
+    let ends = |words: &[&str], folder: &Path| started(words, folder).wait();
     let gone = dir.path().join("gone");
-    assert_eq!(ends("exit 0", dir.path()), End::Took);
-    assert_eq!(ends("exit 1", dir.path()), End::NoAnswer);
-    assert_eq!(ends("exit 2", &gone), End::FolderGone);
-    assert_eq!(ends("exit 2", dir.path()), End::Failed(Some(2)));
-    assert_eq!(ends("kill -9 $$", dir.path()), End::Failed(None));
+    assert_eq!(ends(&["code", "0"], dir.path()), End::Took);
+    assert_eq!(ends(&["code", "1"], dir.path()), End::NoAnswer);
+    assert_eq!(ends(&["code", "2"], &gone), End::FolderGone);
+    assert_eq!(ends(&["code", "2"], dir.path()), End::Failed(Some(2)));
+    assert_eq!(ends(&["signal", "9"], dir.path()), End::Failed(None));
     // its window was open for a while: how that one ends is no matter of the folder
-    let child = Command::new("/bin/sh").arg("-c").arg("exit 3").spawn().unwrap();
     let since = Instant::now().checked_sub(AT_ONCE + Duration::from_secs(1)).unwrap();
-    assert_eq!(Started { child, folder: gone, since }.wait(), End::Closed);
+    assert_eq!(Started { since, ..started(&["code", "3"], &gone) }.wait(), End::Closed);
     for end in [End::NoAnswer, End::FolderGone, End::Failed(Some(2)), End::Failed(None)] {
         assert!(trouble(end).is_some(), "{end:?}");
     }

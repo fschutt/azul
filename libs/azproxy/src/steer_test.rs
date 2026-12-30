@@ -1,16 +1,14 @@
-use azul_storage::testing::TempDir;
-
 use super::*;
-use crate::{args, help, proxylist::Member};
+use crate::{args, help, serverlist::Member};
 
 fn parsed(words: &[&str]) -> Parsed {
     let words: Vec<String> = words.iter().map(|word| (*word).to_string()).collect();
     args::parse(help::find("install").unwrap(), &words).unwrap()
 }
 
-fn two() -> ProxyList {
+fn two() -> ServerList {
     let member = |name: &str, byte: u8, addresses: &[&str]| Member { name: name.to_string(), id: azlin_sdt::text::hex(&[byte; 16]), link: crate::fixtures::link(byte), addresses: addresses.iter().map(|address| address.parse().unwrap()).collect(), place: None, port: None };
-    ProxyList { network: "main".to_string(), serial: 2, issued: 1_800_000_000, members: vec![member("fra1", 1, &["203.0.113.10", "2001:db8::10"]), member("sfo1", 2, &["198.51.100.7"])] }
+    ServerList { network: "main".to_string(), origin: crate::fixtures::ORIGIN, serial: 2, issued: 1_800_000_000, members: vec![member("fra1", 1, &["203.0.113.10", "2001:db8::10"]), member("sfo1", 2, &["198.51.100.7"])] }
 }
 
 #[test]
@@ -26,24 +24,6 @@ fn the_dns_name_is_a_host_name_with_a_dot() {
 fn the_records_line_names_each_address_with_its_server_and_says_it_wrote_nothing() {
     assert_eq!(records_line("main.pages.example.org", &wanted(&two())), "DNS: main.pages.example.org wants A 203.0.113.10 (fra1), AAAA 2001:db8::10 (fra1), A 198.51.100.7 (sfo1); not proxied, TTL 300; not written (no --token)\n");
     assert_eq!(records_line("x.example.org", &[]), "DNS: x.example.org wants no address record (the network has no server with an address); not written (no --token)\n");
-}
-
-#[test]
-fn the_name_is_kept_for_the_network_and_printed_after_each_change() {
-    let dir = TempDir::new("azproxy-steer");
-    let home = Home::new(dir.path().join("home"));
-    let mut out = Vec::new();
-    after_change(&home, "main", Some(&two()), &DnsAsk::default(), None, &mut out).unwrap();
-    assert!(out.is_empty(), "no name, no line");
-    after_change(&home, "main", Some(&two()), &DnsAsk { name: Some("main.pages.example.org".to_string()) }, None, &mut out).unwrap();
-    assert!(String::from_utf8(out.clone()).unwrap().starts_with("DNS: main.pages.example.org wants A 203.0.113.10"));
-    assert_eq!(name_of(&home, "main").unwrap().as_deref(), Some("main.pages.example.org"));
-    assert_eq!(name_of(&home, "other").unwrap(), None);
-    out.clear();
-    after_change(&home, "main", None, &DnsAsk::default(), None, &mut out).unwrap();
-    assert!(String::from_utf8(out).unwrap().contains("wants no address record"));
-    std::fs::write(home.dir().join("dns").join("main"), "azproxy-dns 1\nname a b\n").unwrap();
-    assert_eq!(name_of(&home, "main").unwrap_err().exit, 78);
 }
 
 fn seen(name: &str, address: &str, answered: bool) -> Seen {
@@ -74,19 +54,58 @@ fn a_dead_address_of_a_server_that_did_not_answer_names_the_remove() {
     assert_eq!(line, "DNS: main.example.org has 198.51.100.7 of sfo1, which did not answer. Fix: azproxy remove sfo1 --forget --yes --token - < TOKEN-FILE\n");
 }
 
-#[test]
-fn a_writer_replaces_the_printed_line() {
-    let dir = TempDir::new("azproxy-steer");
-    let home = Home::new(dir.path().join("home"));
-    let mut seen: Vec<(String, usize)> = Vec::new();
-    let mut write = |name: &str, wanted: &[(IpAddr, String)]| -> Result<String, Failure> {
-        seen.push((name.to_string(), wanted.len()));
-        Ok("DNS: written\n".to_string())
-    };
-    let mut out = Vec::new();
-    after_change(&home, "main", Some(&two()), &DnsAsk { name: Some("main.example.org".to_string()) }, Some(&mut write), &mut out).unwrap();
-    assert_eq!(String::from_utf8(out).unwrap(), "DNS: written\n");
-    assert_eq!(seen, vec![("main.example.org".to_string(), 3)]);
+/// The name that the computer of the owner keeps for a network.
+#[cfg(feature = "install")]
+mod name_of_a_network {
+    use azul_storage::testing::TempDir;
+
+    use super::*;
+    use crate::{fixtures::keep_list, home::Home};
+
+    /// The computer of the owner, who signed the list [`two`].
+    fn home_with_a_list(dir: &TempDir) -> Home {
+        let home = Home::new(dir.path().join("home"));
+        keep_list(&home, &two(), &home.control_keys(true).unwrap().keys);
+        home
+    }
+
+    #[test]
+    fn the_name_is_kept_for_the_network_and_printed_after_each_change() {
+        let dir = TempDir::new("azproxy-steer");
+        let home = home_with_a_list(&dir);
+        let mut out = Vec::new();
+        after_change(&home, "main", Some(&two()), &DnsAsk::default(), None, &mut out).unwrap();
+        assert!(out.is_empty(), "no name, no line");
+        after_change(&home, "main", Some(&two()), &DnsAsk { name: Some("main.pages.example.org".to_string()) }, None, &mut out).unwrap();
+        assert!(String::from_utf8(out.clone()).unwrap().starts_with("DNS: main.pages.example.org wants A 203.0.113.10"));
+        assert_eq!(name_of(&home, "main").unwrap().as_deref(), Some("main.pages.example.org"));
+        assert_eq!(name_of(&home, "other").unwrap(), None);
+        out.clear();
+        after_change(&home, "main", None, &DnsAsk::default(), None, &mut out).unwrap();
+        assert!(String::from_utf8(out).unwrap().contains("wants no address record"));
+        std::fs::write(home.notes_of(&two().origin).dns_file(), "azproxy-dns 1\nname a b\n").unwrap();
+        assert_eq!(name_of(&home, "main").unwrap_err().exit, 78);
+        // The network was deleted and founded again: its name in DNS is given anew.
+        keep_list(&home, &ServerList { origin: [9; 16], ..two() }, &home.control_keys(false).unwrap().keys);
+        assert_eq!(name_of(&home, "main").unwrap(), None);
+        let ask = DnsAsk { name: Some("other.example.org".to_string()) };
+        assert_eq!(after_change(&home, "other", Some(&two()), &ask, None, &mut Vec::new()).unwrap_err().code, "no-list");
+    }
+
+    #[test]
+    fn a_writer_replaces_the_printed_line() {
+        let dir = TempDir::new("azproxy-steer");
+        let home = home_with_a_list(&dir);
+        let mut seen: Vec<(String, usize)> = Vec::new();
+        let mut write = |name: &str, wanted: &[(IpAddr, String)]| -> Result<String, Failure> {
+            seen.push((name.to_string(), wanted.len()));
+            Ok("DNS: written\n".to_string())
+        };
+        let mut out = Vec::new();
+        after_change(&home, "main", Some(&two()), &DnsAsk { name: Some("main.example.org".to_string()) }, Some(&mut write), &mut out).unwrap();
+        assert_eq!(String::from_utf8(out).unwrap(), "DNS: written\n");
+        assert_eq!(seen, vec![("main.example.org".to_string(), 3)]);
+    }
 }
 
 /// A Cloudflare in memory: one zone, its records, the batch call. It answers only the token `tok-123`.

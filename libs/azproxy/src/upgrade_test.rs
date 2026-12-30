@@ -165,7 +165,7 @@ fn write(path: &Path, text: &str) {
 /// `NOUNIT` prints no unit, `MUTE` cannot ask.
 fn fake(dir: &Path, name: &str, version: &str) -> String {
     format!(
-        "#!/bin/sh\ncase \"$1\" in\n  version | --version) echo '{name} {version}' ;;\n  print-unit) case '{version}' in *NOUNIT*) exit 1 ;; esac; echo 'unit of {version}' ;;\n  probe) case '{version}' in *MUTE*) exit 75 ;; esac; V=$(\"{bin}\" version); D=$(cat \"{dir}/deaf/$V\" 2>/dev/null || echo 0); if [ \"$D\" -gt 0 ]; then echo $((D - 1)) > \"{dir}/deaf/$V\"; exit 1; fi; case \" $* \" in *' --tls '*) cat \"{dir}/tls/$V\" 2>/dev/null ;; *) N=$(cat \"{dir}/starts/$V\" 2>/dev/null || echo 0); if [ \"$N\" -gt 0 ]; then case \" $* \" in *' --site '*) echo $((N - 1)) > \"{dir}/starts/$V\" ;; esac; echo AZ-HTTP=503; else cat \"{dir}/codes/$V\" 2>/dev/null; fi ;; esac ;;\nesac\n",
+        "#!/bin/sh\ncase \"$1\" in\n  version | --version) echo '{name} {version}' ;;\n  print-unit) case '{version}' in *NOUNIT*) exit 1 ;; esac; echo 'unit of {version}' ;;\n  alert) [ \"$2 $3\" = 'unit --root' ] || exit 64; case '{version}' in *NOWATCH*) exit 64 ;; esac; echo 'watch of {version}' ;;\n  probe) case '{version}' in *MUTE*) exit 75 ;; esac; V=$(\"{bin}\" version); D=$(cat \"{dir}/deaf/$V\" 2>/dev/null || echo 0); if [ \"$D\" -gt 0 ]; then echo $((D - 1)) > \"{dir}/deaf/$V\"; exit 1; fi; case \" $* \" in *' --tls '*) cat \"{dir}/tls/$V\" 2>/dev/null ;; *) N=$(cat \"{dir}/starts/$V\" 2>/dev/null || echo 0); if [ \"$N\" -gt 0 ]; then case \" $* \" in *' --site '*) echo $((N - 1)) > \"{dir}/starts/$V\" ;; esac; echo AZ-HTTP=503; else cat \"{dir}/codes/$V\" 2>/dev/null; fi ;; esac ;;\nesac\n",
         bin = dir.join("bin/azproxy").display(),
         dir = dir.display()
     )
@@ -182,7 +182,7 @@ impl Server {
         fs::write(at.join("unit"), "unit of 0.2.0\n").unwrap();
         fs::write(at.join("runit"), "unit of 0.1.0\n").unwrap();
         fs::write(at.join("conf"), "azproxy-config 1\nbind 127.0.0.1\nport 8080\n").unwrap();
-        fs::create_dir_all(at.join("root/sites/pages.test")).unwrap();
+        fs::create_dir_all(at.join(format!("root/networks/{}.1/sites/pages.test", "5a".repeat(16)))).unwrap();
         fs::create_dir_all(at.join("codes")).unwrap();
         fs::create_dir_all(at.join("tls")).unwrap();
         fs::create_dir_all(at.join("starts")).unwrap();
@@ -281,7 +281,7 @@ impl Server {
         let of_the_runner = runner_as("azrun");
         assert!(text.contains(&of_the_runner));
         let mut text = text.replacen(&line, &format!("SUDO=''\nAS=''\nPATH={}:$PATH\n", self.at("path").display()), 1).replacen(&of_the_runner, "RAS=''\n", 1);
-        for (name, file) in [("BIN", "bin/azproxy"), ("RBIN", "bin/azrun"), ("UNIT", "unit"), ("RUNIT", "runit"), ("CONF", "conf"), ("ROOT", "root"), ("SOCKET", "azrun.sock"), ("ENGINE", "bin/wasmer"), ("TOOLS", "tools")] {
+        for (name, file) in [("BIN", "bin/azproxy"), ("RBIN", "bin/azrun"), ("UNIT", "unit"), ("WUNIT", "wunit"), ("RUNIT", "runit"), ("CONF", "conf"), ("ROOT", "root"), ("SOCKET", "azrun.sock"), ("ENGINE", "bin/wasmer"), ("TOOLS", "tools")] {
             let lines: Vec<String> = text.lines().map(|line| if line.starts_with(&format!("{name}=")) { format!("{name}={}", self.at(file).display()) } else { line.to_string() }).collect();
             text = lines.join("\n") + "\n";
         }
@@ -458,6 +458,24 @@ fn a_server_with_the_watch_on_is_updated_and_goes_back() {
     }
     assert_eq!(server.run(Task::Upgrade, &[server.send(Part::Proxy, "0.3.0")]).unwrap(), Outcome::Done(site(200, 200)));
     assert_eq!(server.run(Task::Back, &[]).unwrap(), Outcome::Done(site(200, 200)));
+}
+
+#[test]
+fn the_unit_of_the_watch_comes_with_the_program_and_goes_back_with_it() {
+    let server = Server::new();
+    server.answers("azproxy 0.3.0", "200");
+    server.answers("azproxy 0.4.0-NOWATCH", "200");
+    server.run(Task::Upgrade, &[server.send(Part::Proxy, "0.3.0")]).unwrap();
+    assert!(!server.at("wunit").exists(), "the watch is off");
+    server.run(Task::Back, &[]).unwrap();
+    fs::write(server.at("wunit"), "watch of 0.2.0\n").unwrap();
+    server.run(Task::Upgrade, &[server.send(Part::Proxy, "0.3.0")]).unwrap();
+    assert_eq!(server.unit("wunit"), "watch of 0.3.0");
+    server.run(Task::Back, &[]).unwrap();
+    assert_eq!(server.unit("wunit"), "watch of 0.2.0");
+    // a release whose program does not print it
+    server.run(Task::Upgrade, &[server.send(Part::Proxy, "0.4.0-NOWATCH")]).unwrap();
+    assert_eq!((server.version("bin/azproxy").as_str(), server.unit("wunit").as_str()), ("azproxy 0.4.0-NOWATCH", "watch of 0.2.0"));
 }
 
 /// Finding 7: the server knows the serial it was updated to, whatever computer offers the older one.

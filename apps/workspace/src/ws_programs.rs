@@ -5,8 +5,8 @@
 //! seam `InstallBackend` walks the four counted steps, and the model notes what was installed.
 //! This file decides who acts, asks its host to start the install on a worker (a call may wait for a server) and
 //! puts its answers into the screen: each step as it begins, the end with its words. It reaches nothing but what
-//! [`Facts`] and the model give it (`screen`). A program that was put on a server joins the first network of its
-//! kind at once, when there is none or only one: the person never has to know the word "network" for the first server.
+//! [`Facts`] and the model give it (`screen`). A server that got azproxy joins the network `default` at once, and one that got
+//! azci the network of the runners, when there is none or only one: the person never has to know the word "network" for the first server.
 //!
 //! Several programs are as many installs one after the other: the next starts when the one before ended
 //! well. An install that stopped says where, and what stays done is left as it is: the same
@@ -277,13 +277,17 @@ fn ended(st: &mut ProgramsUi, model: &mut Workspace, f: &Facts<'_>, plan: &Insta
     cmds
 }
 
-/// The server that got its program joins the network of its kind when that is the way things are done: there is none (the
-/// network `main` is made) or one. With more the person says which, and the sheet has the button that goes there. Without a person
+/// The server that got its program joins a network when it is in none of the kind. One with azproxy joins `default`, as `azproxy install` does it.
+/// One with azci joins the only network of the runners, or `main` when there is none; with more the person says which, and the sheet has the button that goes there. Without a person
 /// it joins none: azproxy would never hear of it, and nothing could be published there. Returns the name of the network it joined.
 fn join_first_network(model: &mut Workspace, f: &Facts<'_>, plan: &InstallPlan, cmds: &mut Vec<Cmd>) -> Option<String> {
     let kind = plan.program.network_kind();
     let in_one = model.networks_of_server(&plan.server).iter().any(|n| n.kind == kind);
-    if in_one || model.networks_of_kind(kind).len() > 1 {
+    let is_for_the_person = match kind {
+        NetworkKind::Pages => false,
+        NetworkKind::Runners => model.networks_of_kind(kind).len() > 1,
+    };
+    if in_one || is_for_the_person {
         return None;
     }
     match f.seat {
@@ -294,7 +298,7 @@ fn join_first_network(model: &mut Workspace, f: &Facts<'_>, plan: &InstallPlan, 
         }
     }
     let c = PagesCtx { actor: f.actor, today: f.today, limits: f.limits };
-    let id = model.ensure_main_network(&c, kind).ok()?;
+    let id = model.ensure_first_network(&c, kind).ok()?;
     let joined = model.set_network_member(&c, &id, &plan.server, true).ok()??;
     cmds.push(Cmd::Out(Out::Sync(id.clone(), MemberChange::Joined(joined))));
     model.network(&id).map(|n| n.name.clone())

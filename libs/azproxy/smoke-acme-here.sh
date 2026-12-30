@@ -25,14 +25,18 @@ shop=shop.smoke.test
 port="${SMOKE_PORT:-26500}"
 plain=$port https=$((port + 1)) redirect=$((port + 2)) ca=$((port + 3)) ca_admin=$((port + 4)) dns=$((port + 5)) dns_admin=$((port + 6)) tls_unused=$((port + 7)) long_ca=$((port + 8)) long_admin=$((port + 9))
 directory="https://localhost:$ca/dir"
-mkdir -p "$base/pebble" "$base/challtestsrv" "$AZPROXY_HOME/acme" "$root/acme" "$keep"
-chmod 700 "$root" "$root/acme"
+mkdir -p "$base/pebble" "$base/challtestsrv" "$AZPROXY_HOME/acme" "$keep"
 pids=()
 bad=0
 steps=0
 
 step() { steps=$((steps + 1)); echo "== step $steps: $*"; }
 fail() { echo "FAIL: $*"; bad=$((bad + 1)); }
+trusts_the_test() { # the folder of a server: the root of the test authority goes into the folder of the network that the server is in
+  mkdir -p "$1/now/acme"
+  chmod 700 "$1/now/acme"
+  install -m 0600 "$base/root.pem" "$1/now/acme/test-roots.pem"
+}
 die() { fail "$*"; exit 1; }
 finish() {
   local rc=$? pid
@@ -98,7 +102,6 @@ cat > "$base/pebble.json" << EOF
   "profiles": { "default": { "description": "two minutes", "validityPeriod": 120 } } } }
 EOF
 cp "$base/root.pem" "$AZPROXY_HOME/acme/test-roots.pem"
-install -m 0600 "$base/root.pem" "$root/acme/test-roots.pem"
 "$challtestsrv" -http01 "" -https01 "" -tlsalpn01 "" -doh "" -dnsserver "127.0.0.1:$dns" -management "127.0.0.1:$dns_admin" -defaultIPv4 127.0.0.1 -defaultIPv6 "" > "$base/challtestsrv.log" 2>&1 &
 pids+=($!)
 PEBBLE_VA_NOSLEEP=1 PEBBLE_WFE_NONCEREJECT=0 PEBBLE_AUTHZREUSE=0 "$pebble" -config "$base/pebble.json" -dnsserver "127.0.0.1:$dns" > "$base/pebble.log" 2>&1 &
@@ -108,6 +111,7 @@ curl -fsS --cacert "$base/root.pem" "https://localhost:$ca_admin/roots/0" > "$ba
 
 step "a proxy of this user with two sites, and no certificate: HTTPS answers with a self-signed pair for each name"
 "$azproxy" keygen --root "$root" > /dev/null
+trusts_the_test "$root"
 "$azproxy" control-key > "$base/control.pub"
 "$azproxy" trust "$base/control.pub" --root "$root" > /dev/null
 for name in "$host" "$shop"; do
@@ -174,7 +178,7 @@ has "DNS:*.$apex" "$base/names.txt"
 has "DNS:$apex" "$base/names.txt"
 got="$(curl -s -o /dev/null -w '%{http_code}' --cacert "$base/issuer.pem" --resolve "$shop:$https:127.0.0.1" "https://$shop:$https/")"
 [ "$got" = 200 ] || fail "$shop answered $got under the wildcard"
-[ "$(stat -c %a "$root/sites/$host/acme-dns.txt")" = 600 ] || fail "what writes the DNS record can be read by others"
+[ "$(stat -c %a "$root/now/sites/$host/acme-dns.txt")" = 600 ] || fail "what writes the DNS record can be read by others"
 count="$(grep -c '^present ' "$base/hook.log")"
 [ "$count" -ge 2 ] || fail "the hook was called $count times for two names"
 grep -q "^present $apex hook-secret-1\$" "$base/hook.log" || { fail "the hook did not get its words and its variable"; cat "$base/hook.log"; }
@@ -192,7 +196,7 @@ run "$base/off.log" "$azproxy" acme off "$host" --root "$root"
 has "$host is off ACME; certificate serving until" "$base/off.log"
 sleep 12 # a pass that was on its way may still put its certificate in place
 last="$(served "$host")"
-[ ! -e "$root/sites/$host/acme.txt" ] && [ ! -e "$root/sites/$host/acme-dns.txt" ] || fail "acme off left what renews the certificate"
+[ ! -e "$root/now/sites/$host/acme.txt" ] && [ ! -e "$root/now/sites/$host/acme-dns.txt" ] || fail "acme off left what renews the certificate"
 sleep 95 # longer than the time after which the certificate would have been renewed
 [ -n "$last" ] && [ "$(served "$host")" = "$last" ] || fail "the certificate changed after acme off"
 kill -0 "$proxy" || die "the proxy ended"
@@ -240,10 +244,8 @@ declare -A https_of
 for node in one two; do
   home="$base/$node"
   state="$home/.local/share/azproxy"
-  mkdir -p "$home/.local/bin" "$home/.config/azproxy" "$state/acme"
-  chmod 700 "$state" "$state/acme"
+  mkdir -p "$home/.local/bin" "$home/.config/azproxy"
   cp "$azproxy" "$home/.local/bin/azproxy"
-  install -m 0600 "$base/root.pem" "$state/acme/test-roots.pem"
   ssh_port=$((port + number)) plain_port=$((port + number + 1)) https_of[$node]=$((port + number + 2)) redirect_port=$((port + number + 3))
   number=$((number + 4))
   "$azproxy" keygen --root "$state" > "$base/keygen-$node.txt"
@@ -255,13 +257,19 @@ for node in one two; do
   pids+=($!)
   wait_for 20 sh -c 'ssh-keyscan -t ed25519 -p "$1" 127.0.0.1 2> /dev/null | grep -q ed25519' sh "$ssh_port" || { cat "$base/sshd-$node.log"; die "the sshd of $node does not answer"; }
   ssh-keyscan -t ed25519 -p "$ssh_port" 127.0.0.1 2> /dev/null >> "$AZPROXY_HOME/known_hosts"
-  mkdir -p "$state/sites/$host"
-  chmod 700 "$state/sites" "$state/sites/$host"
   HOME="$home" "$azproxy" serve --config "$home/.config/azproxy/azproxy.conf" > "$base/serve-$node.log" 2>&1 &
   pids+=($!)
   wait_for 30 curl -s -o /dev/null "http://127.0.0.1:$plain_port/" || die "the proxy of $node does not answer"
 done
-run "$base/network.log" "$azproxy" network create main one two
+run "$base/network.log" "$azproxy" network create main
+for node in one two; do
+  run "$base/network-$node.log" "$azproxy" network move "$node" main
+  # The network has a folder of its own on the server, with the authorities that are trusted there.
+  state="$base/$node/.local/share/azproxy"
+  trusts_the_test "$state"
+  mkdir -p "$state/now/sites/$host"
+  chmod 700 "$state/now/sites" "$state/now/sites/$host"
+done
 at() { https="${https_of[$1]}"; } # the functions above look at the proxy of this server from now on
 issuer() { leaf "$host" | openssl x509 -noout -issuer; }
 orders() { grep -c 'POST /order-plz' "$base/pebble-long.log" || true; }
@@ -291,7 +299,7 @@ grep -q Pebble <<< "$(issuer)" || fail "the certificate is not from Pebble"
 [ "$(orders)" = 1 ] || fail "$(orders) orders for one certificate"
 
 step "a computer that never saw the host: a name of one server is taken when it is typed, the proof is kept, and the server without a token is named"
-cp "$two/sites/$host/acme.txt" "$base/acme-before.txt"
+cp "$two/now/sites/$host/acme.txt" "$base/acme-before.txt"
 if "$azproxy" cert "$host" --acme --network main --accept-terms --acme-directory "$long" --wait 60 > "$base/net0.log" 2>&1; then fail "a name that one server says was taken over"; fi
 cat "$base/net0.log"
 has "*.$apex is in its certificate only on two" "$base/net0.log"
@@ -301,9 +309,9 @@ cat "$base/net1.log"
 has "as before, the proof over DNS with the token that the servers have (says two)" "$base/net1.log"
 has 'one: certificate authority: the server has no token' "$base/net1.log"
 has 'nothing was changed on any of them' "$base/net1.log"
-cmp "$two/sites/$host/acme.txt" "$base/acme-before.txt" || fail "the settings of the second server were changed"
-[ ! -e "$base/one/.local/share/azproxy/sites/$host/acme.txt" ] || fail "the first server got settings"
-install -m 0600 "$two/sites/$host/acme-dns.txt" "$base/one/.local/share/azproxy/sites/$host/acme-dns.txt"
+cmp "$two/now/sites/$host/acme.txt" "$base/acme-before.txt" || fail "the settings of the second server were changed"
+[ ! -e "$base/one/.local/share/azproxy/now/sites/$host/acme.txt" ] || fail "the first server got settings"
+install -m 0600 "$two/now/sites/$host/acme-dns.txt" "$base/one/.local/share/azproxy/now/sites/$host/acme-dns.txt"
 run "$base/net2.log" "$azproxy" cert "$host" --acme --network main --accept-terms --acme-directory "$long" --wait 60 --name "*.$apex"
 has 'main: 2 of 2 servers have their certificate' "$base/net2.log"
 has "the names of the certificate: *.$apex" "$base/net2.log"
@@ -343,7 +351,7 @@ run "$base/net-off.log" "$azproxy" acme off "$host" --network main
 has "one: $host is off ACME; certificate serving" "$base/net-off.log"
 has "two: $host is off ACME; certificate serving" "$base/net-off.log"
 for node in one two; do
-  for file in acme.txt acme-dns.txt acme-orderer; do [ ! -e "$base/$node/.local/share/azproxy/sites/$host/$file" ] || fail "$node: acme off left $file"; done
+  for file in acme.txt acme-dns.txt acme-orderer; do [ ! -e "$base/$node/.local/share/azproxy/now/sites/$host/$file" ] || fail "$node: acme off left $file"; done
 done
 both_serve "$host" c.other.test
 [ "$bad" = 0 ]

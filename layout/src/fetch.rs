@@ -13,12 +13,17 @@
 //! |---|---|
 //! | `file:///a/b.png` | percent-DECODED, then read from disk |
 //! | `/a/b.png`, `b.png` | read from disk as written |
+//! | `file://server/a.png`, `\\server\a.png` | refused: a file on another computer |
 //! | `http://…`, `https://…` | `HttpRequestConfig::http_get` |
 //! | anything else | rejected by name, not silently treated as a path |
 //!
 //! A bare path is deliberately accepted: an app that stored a filename rather
 //! than a URI is the common case, and `Url::parse` rejects it precisely because
 //! it is not a URL.
+//!
+//! A file on another computer is refused because Windows signs in there by itself: whoever
+//! writes `\\server\cover.png` into an album would get the name and the password hash of the
+//! person who plays it.
 //!
 //! # This does NOT decide WHERE to call it from
 //!
@@ -35,6 +40,8 @@ use alloc::{string::String, vec::Vec};
 pub enum FetchError {
     /// The URI names a scheme this cannot resolve (`data:`, `ftp:`, …).
     UnsupportedScheme(String),
+    /// The URI names a file on another computer (`file://server/a.png`).
+    OtherComputer(String),
     /// A local read failed - missing file, no permission.
     Io(String),
     /// The HTTP request failed, or answered with a non-2xx status.
@@ -47,6 +54,7 @@ impl core::fmt::Display for FetchError {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         match self {
             Self::UnsupportedScheme(s) => write!(f, "unsupported URI scheme: {s}"),
+            Self::OtherComputer(uri) => write!(f, "{uri} is a file on another computer"),
             Self::Io(e) => write!(f, "read failed: {e}"),
             Self::Http(e) => write!(f, "http failed: {e}"),
             Self::HttpUnavailable => {
@@ -70,7 +78,9 @@ pub enum UriRoute {
     LocalPath(String),
     /// GET this URL.
     Remote(String),
-    /// Neither, and naming it is better than guessing.
+    /// A file on another computer, as it was named. Not read.
+    OtherComputer(String),
+    /// None of these, and naming it is better than guessing.
     Unsupported(String),
 }
 
@@ -107,26 +117,55 @@ pub fn route_of(uri: &str) -> UriRoute {
         }
     }
 
-    match parse_scheme_and_path(trimmed) {
+    // `\\server\x` and `//server/x` are no URLs, but Windows finds the server in them.
+    if names_another_computer(trimmed) {
+        return UriRoute::OtherComputer(String::from(trimmed));
+    }
+
+    match parse_scheme_host_path(trimmed) {
         // A `file:` URL's path is PERCENT-ENCODED: a space is `%20`, and
         // handing that to the filesystem asks for a file nobody has.
-        Some((scheme, path)) if scheme == "file" => UriRoute::LocalPath(percent_decode(&path)),
-        Some((scheme, _)) if scheme == "http" || scheme == "https" => {
+        Some((scheme, host, path)) if scheme == "file" => {
+            let path = percent_decode(&path);
+            let here = host.is_empty() || host.eq_ignore_ascii_case("localhost");
+            if here && !names_another_computer(&path) {
+                UriRoute::LocalPath(path)
+            } else {
+                UriRoute::OtherComputer(String::from(trimmed))
+            }
+        }
+        Some((scheme, _, _)) if scheme == "http" || scheme == "https" => {
             UriRoute::Remote(String::from(trimmed))
         }
-        Some((scheme, _)) => UriRoute::Unsupported(scheme),
+        Some((scheme, _, _)) => UriRoute::Unsupported(scheme),
         // Not a URL at all - a bare path, which is what an app that stored a
         // filename has.
         None => UriRoute::LocalPath(String::from(trimmed)),
     }
 }
 
-/// `(scheme, path)` when this parses as an absolute URL.
+/// Whether Windows takes `path` for a file on another computer: it begins with two separators,
+/// `\` or `/` in any mix. `\\?\C:\a.png` is the long form of a path of this computer. The answer is the
+/// same on every system, so that an app finds out before it reaches Windows.
+fn names_another_computer(path: &str) -> bool {
+    let is_separator = |b: Option<&u8>| matches!(b, Some(b'/' | b'\\'));
+    let bytes = path.as_bytes();
+    if !is_separator(bytes.first()) || !is_separator(bytes.get(1)) {
+        return false;
+    }
+    let long_form_of_a_drive = path.starts_with(r"\\?\")
+        && bytes.get(4).is_some_and(u8::is_ascii_alphabetic)
+        && bytes.get(5) == Some(&b':');
+    !long_form_of_a_drive
+}
+
+/// `(scheme, host, path)` when this parses as an absolute URL.
 #[cfg(feature = "http")]
-fn parse_scheme_and_path(uri: &str) -> Option<(String, String)> {
+fn parse_scheme_host_path(uri: &str) -> Option<(String, String, String)> {
     let parsed = azul_core::url::Url::parse(uri).ok()?;
     Some((
         parsed.scheme.as_str().to_ascii_lowercase(),
+        String::from(parsed.host.as_str()),
         String::from(parsed.path.as_str()),
     ))
 }
@@ -138,7 +177,7 @@ fn parse_scheme_and_path(uri: &str) -> Option<(String, String)> {
 /// through to "a path", which is the safe answer - a wrong path fails loudly
 /// when the file is missing, where a wrong scheme fails silently.
 #[cfg(not(feature = "http"))]
-fn parse_scheme_and_path(uri: &str) -> Option<(String, String)> {
+fn parse_scheme_host_path(uri: &str) -> Option<(String, String, String)> {
     let colon = uri.find(':')?;
     let scheme = &uri[..colon];
     if scheme.len() < 2
@@ -150,11 +189,15 @@ fn parse_scheme_and_path(uri: &str) -> Option<(String, String)> {
         return None;
     }
     let rest = &uri[colon + 1..];
-    let path = rest.strip_prefix("//").map_or(rest, |after| {
-        // Skip the authority: `//host/path` -> `/path`.
-        after.find('/').map_or("", |slash| &after[slash..])
+    // `//host/path` -> `host` and `/path`.
+    let (host, path) = rest.strip_prefix("//").map_or(("", rest), |after| {
+        after.split_at(after.find('/').unwrap_or(after.len()))
     });
-    Some((scheme.to_ascii_lowercase(), String::from(path)))
+    Some((
+        scheme.to_ascii_lowercase(),
+        String::from(host),
+        String::from(path),
+    ))
 }
 
 /// Decode `%XX` escapes. Invalid escapes are left as written rather than
@@ -193,6 +236,7 @@ pub fn fetch_uri(uri: &str) -> Result<Vec<u8>, FetchError> {
             std::fs::read(&path).map_err(|e| FetchError::Io(alloc::format!("{path}: {e}")))
         }
         UriRoute::Remote(url) => fetch_remote(&url),
+        UriRoute::OtherComputer(uri) => Err(FetchError::OtherComputer(uri)),
         UriRoute::Unsupported(scheme) => Err(FetchError::UnsupportedScheme(scheme)),
     }
 }
@@ -256,6 +300,38 @@ mod tests {
         }
     }
 
+    #[test]
+    fn a_file_on_another_computer_is_refused() {
+        for uri in [
+            "file://server/share/cover.png",
+            "file://192.0.2.1/cover.png",
+            "file:////server/share/cover.png",
+            "file:///%5Cserver/share/cover.png",
+            "FILE://server/cover.png",
+            r"\\server\share\cover.png",
+            "//server/share/cover.png",
+            r"/\server\share\cover.png",
+            r"\\?\UNC\server\share\cover.png",
+            r"\\.\pipe\cover",
+        ] {
+            assert_eq!(
+                route_of(uri),
+                UriRoute::OtherComputer(String::from(uri)),
+                "{uri}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_file_of_this_computer_is_read() {
+        assert_eq!(
+            route_of("file://localhost/a.png"),
+            UriRoute::LocalPath(String::from("/a.png"))
+        );
+        let long = r"\\?\C:\Music\cover.png";
+        assert_eq!(route_of(long), UriRoute::LocalPath(String::from(long)));
+    }
+
     /// The URL spec says `C:` is a scheme. The filesystem says it is a drive.
     #[test]
     fn a_windows_drive_letter_is_a_path_not_a_scheme() {
@@ -312,8 +388,7 @@ mod tests {
     #[cfg(feature = "std")]
     #[test]
     fn a_local_file_round_trips() {
-        let dir = std::env::temp_dir().join("azul_fetch_test");
-        let _ = std::fs::create_dir_all(&dir);
+        let dir = azul_testroom::Room::new("fetch");
         let path = dir.join("cover bytes.bin");
         std::fs::write(&path, b"hello").expect("write");
 
@@ -322,7 +397,5 @@ mod tests {
         // of the decode step.
         let url = alloc::format!("file://{}", path.display().to_string().replace(' ', "%20"));
         assert_eq!(fetch_uri(&url).unwrap(), b"hello");
-
-        let _ = std::fs::remove_file(&path);
     }
 }

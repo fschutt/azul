@@ -407,7 +407,7 @@ mod stand_in {
 for a in "$@"; do case "$a" in file:*) serial="${a#file:}";; esac; done
 dir="${serial%/*}"
 echo $$ > "$dir/pid"
-ps -o pgid= -p $$ > "$dir/pgid"
+"@CHILD@" write "$dir/pgid" '{group}'
 for a in "$@"; do case "$a" in *kvm-test*) ;; *) echo "$a" >> "${dir%/*}/words.txt";; esac; done
 "##;
 
@@ -416,15 +416,13 @@ for a in "$@"; do case "$a" in *kvm-test*) ;; *) echo "$a" >> "${dir%/*}/words.t
         let bin = dir.join("bin");
         fs::create_dir_all(&bin).unwrap();
         let file = bin.join(QEMU);
-        crate::scratch::write_exe(&file, &format!("#!/bin/sh\n{START}{body}\n")).unwrap();
+        crate::scratch::write_exe(&file, &format!("#!/bin/sh\n{}{body}\n", START.replace("@CHILD@", &azul_testroom::child().display().to_string()))).unwrap();
         OsString::from(format!("{}:/usr/bin:/bin", bin.display()))
     }
 
     /// Whether a process runs (a zombie does not).
     pub fn alive(pid: &str) -> bool {
-        let out = std::process::Command::new("ps").args(["-o", "stat=", "-p", pid]).stdin(Stdio::null()).stderr(Stdio::null()).output().unwrap();
-        let state = String::from_utf8_lossy(&out.stdout).trim().to_string();
-        !state.is_empty() && !state.starts_with('Z')
+        azul_testroom::runs(pid.parse().unwrap())
     }
 
     pub fn gone(pid: &str) -> bool {
@@ -526,7 +524,7 @@ fn the_guest_runs_in_a_group_of_its_own_and_the_group_is_ended_with_it() {
     assert_eq!(pids.len(), 2, "the guest and what it started: {pids:?}");
     let group = fs::read_to_string(kept.join("pgid")).unwrap().trim().to_string();
     assert_eq!(group, pids[0], "the guest leads a group of its own");
-    let mine = std::process::Command::new("ps").args(["-o", "pgid=", "-p", &std::process::id().to_string()]).output().unwrap();
+    let mine = std::process::Command::new(azul_testroom::child()).args(["out", "{group}"]).output().unwrap();
     assert_ne!(String::from_utf8_lossy(&mine.stdout).trim(), group, "it is not the group of azci");
     assert!(stand_in::gone(&pids[0]) && stand_in::gone(&pids[1]), "both processes are ended: {pids:?}");
 }
@@ -677,7 +675,7 @@ fn a_guest_left_by_a_killed_azci_is_ended_only_when_its_command_line_is_the_one_
     let boot = folder.join("boot.img");
     fs::write(&boot, BOOT_SECTOR).unwrap();
     // a guest whose command line has the file of the test in it
-    let mut guest = std::process::Command::new("sh").arg("-c").arg("sleep 30 & wait").arg(&boot).process_group(0).spawn().unwrap();
+    let mut guest = std::process::Command::new(azul_testroom::child()).args(["leave", "30000", "reap", "--"]).arg(&boot).process_group(0).spawn().unwrap();
     shows_in_command_line(guest.id(), &boot.to_string_lossy());
     fs::write(folder.join("owner"), format!("azci 99999998\nqemu {}\n", guest.id())).unwrap();
     let lines = sweep(&root);
@@ -690,8 +688,8 @@ fn a_guest_left_by_a_killed_azci_is_ended_only_when_its_command_line_is_the_one_
     // a process of another command line that has the number: left alone
     let other = root.join("kvm-test/99999997-0");
     fs::create_dir_all(&other).unwrap();
-    let mut bystander = std::process::Command::new("sleep").arg("30").process_group(0).spawn().unwrap();
-    shows_in_command_line(bystander.id(), "sleep");
+    let mut bystander = std::process::Command::new(azul_testroom::child()).args(["wait", "30001"]).process_group(0).spawn().unwrap();
+    shows_in_command_line(bystander.id(), "30001");
     fs::write(other.join("owner"), format!("azci 99999997\nqemu {}\n", bystander.id())).unwrap();
     let lines = sweep(&root);
     assert_eq!(lines, ["removed the leftovers 99999997-0 of a test whose azci is gone"]);

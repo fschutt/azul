@@ -18,13 +18,20 @@ publish = false
 [dependencies]
 azlin-deliver = { path = "../../libs/deliver" }
 azlin-drop = { path = "../../libs/drop" }
+# Which files of a restored folder git would obey (`restore dir`).
+azlin-foreign-folder = { path = "../../libs/foreign-folder" }
 # sealed-stream: the sealed streams of `azdrive put` and `azdrive backup` (src/tools).
 azlin-metrics = { path = "../../libs/metrics" }
+# The dump tools and the hooks: a time limit, caps, and the end of what they started.
+azlin-run-program = { path = "../../libs/run-program" }
 azlin-storage = { path = "../../libs/storage", features = ["sealed-stream"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 # The password of a database is held in memory that is wiped when it is dropped.
 zeroize = { version = "1.8", features = ["alloc"] }
+# The database engine itself, compiled from its C source by `cc`: `backup db sqlite` and `restore db sqlite` start no `sqlite3`.
+# The same libsqlite3-sys as sqlx has in azlin-storage: one program can link SQLite once. `hooks` is the list of what a dump may do.
+rusqlite = { version = "=0.41.1", default-features = false, features = ["bundled", "backup", "hooks", "limits"] }
 # The HTTP client under the drive without libazul: exactly the features azul-bridge builds it with
 # (rustls, the pure-Rust RustCrypto provider, the Mozilla roots), so no crate enters Cargo.lock.
 ureq = { version = "3.3", default-features = false, features = ["rustls-no-provider", "rustls-webpki-roots"] }

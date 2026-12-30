@@ -1,5 +1,5 @@
 //! The builds of a site that this computer made: one line for each file that `azproxy package` or AzDrive's "Package as page" wrote
-//! for a host, so that the next package of the host has a higher number and `azproxy deploy --percent` and `azproxy preview` can name a
+//! for a host, so that the next package of the host has a higher number and `azproxy deploy --percent` and `azproxy site preview` can name a
 //! version by its number and say its root, the hash that names the file, in the record.
 //!
 //! ```text
@@ -24,6 +24,7 @@ use crate::{
     error::{Result, SdtError},
     filelock,
     pack::Ledger,
+    partfile::PartFile,
     proxy,
     sitemeta::SiteMeta,
     text::{hex, unhex},
@@ -142,27 +143,10 @@ fn make_private_folder(path: &Path) -> Result<()> {
 /// Writes `bytes` to `path` so that a reader sees the old file or the new one: the bytes go to a file next to it (mode 0600 where the
 /// system has modes), which is renamed over `path`.
 fn replace_private(path: &Path, bytes: &[u8]) -> Result<()> {
-    let io = |path: &Path, error: &std::io::Error| SdtError::io(format!("{}: {error}", path.display()));
     make_private_folder(path)?;
-    let name = path.file_name().map_or_else(|| "list".to_string(), |name| name.to_string_lossy().to_string());
-    let temp = path.with_file_name(format!(".{name}.part-{}", std::process::id()));
-    let mut options = fs::OpenOptions::new();
-    options.write(true).create(true).truncate(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.mode(0o600);
-    }
-    let result = (|| {
-        let mut file = options.open(&temp).map_err(|error| io(&temp, &error))?;
-        file.write_all(bytes).and_then(|()| file.sync_all()).map_err(|error| io(&temp, &error))?;
-        drop(file);
-        fs::rename(&temp, path).map_err(|error| io(path, &error))
-    })();
-    if result.is_err() {
-        let _ = fs::remove_file(&temp);
-    }
-    result
+    let mut part = PartFile::create_private(path, &mut OsRng)?;
+    part.write_all(bytes).map_err(|error| SdtError::io(format!("{}: {error}", part.part_path().display())))?;
+    part.commit()
 }
 
 /// The ledger of this computer: the id of a host is kept in the folder of azproxy, the builds are the list of the host.

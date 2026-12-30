@@ -11,6 +11,8 @@
 //!                         through this library; the `/deploy` of AzDrive does not read it, it puts a page on one proxy)
 //! <home>/network-sites/<name>@<host>
 //!                         the id of the site of that host in that network
+//! <home>/rooms/<id>/       what this computer said last to one network, by the id of the network ([`NetworkNotes`]): the texts about its sites, the pauses,
+//!                         the name in DNS, the alerts, and which servers came into it with files
 //! <home>/places/<name>  where a proxy is declared to be: latitude, longitude and a label (`position`; `install --location`)
 //! <home>/builds/<host>.txt, <host>.sdt
 //!                         the builds of a site that this computer made (`builds`), and the newest file of `deploy`
@@ -51,7 +53,15 @@ use crate::{
 };
 
 // The names and the folder of the records are the ones AzDrive reads too (`azlin_sdt::proxy`).
-pub use azlin_sdt::proxy::{home_dir, valid_name, NAME_MAX, RECORD_HEADER, SITE_HEADER};
+pub use azlin_sdt::proxy::{home_dir, RECORD_HEADER, SITE_HEADER};
+
+// The one rule for the name of a network and of a server: the signed list of a network holds these names, and refuses any other.
+pub use azlin_mesh::valid_name;
+
+/// The most characters that [`valid_name`] takes.
+pub const NAME_MAX: usize = 64;
+/// The rule of [`valid_name`] for a sentence: `"_x" cannot name a network: use ...`.
+pub const NAME_RULE: &str = "use 1 to 64 letters, digits, . _ - and begin with a letter or a digit";
 
 /// The failure for an error of the shared reader of these files: a name that is none is a usage failure, a file that is
 /// damaged a config failure, the disk 74.
@@ -207,6 +217,68 @@ impl ProxyRecord {
     }
 }
 
+/// What this computer keeps about one network: `rooms/ID/`. The folder has the id of the network and not its name. Example: the owner deletes `main` and founds a
+/// new `main`. A pause or a removal that he said for the first one says nothing about the second.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NetworkNotes {
+    home: PathBuf,
+    dir: PathBuf,
+}
+
+impl NetworkNotes {
+    /// The folders that hold a file for each host.
+    pub(crate) const OF_HOSTS: [&'static str; 2] = ["network-sites", "pauses"];
+    /// The files of the network as a whole.
+    pub(crate) const OF_NETWORK: [&'static str; 2] = ["dns", "came"];
+
+    #[must_use]
+    pub(crate) fn dir(&self) -> &Path {
+        &self.dir
+    }
+
+    /// The text about the site `host` that was signed last ([`crate::netsite`]).
+    #[must_use]
+    pub fn site_file(&self, host: &str) -> PathBuf {
+        self.dir.join("network-sites").join(format!("{host}.txt"))
+    }
+
+    /// The word about the site `host` that was signed last: it is paused, or goes on ([`crate::pause`]).
+    #[must_use]
+    pub fn pause_file(&self, host: &str) -> PathBuf {
+        self.dir.join("pauses").join(format!("{host}.txt"))
+    }
+
+    /// The name of the network in DNS ([`crate::steer`]).
+    #[must_use]
+    pub fn dns_file(&self) -> PathBuf {
+        self.dir.join("dns")
+    }
+
+    /// The servers that came into the network with files of a site ([`crate::serverlist::note_came`]).
+    #[must_use]
+    pub fn came_file(&self) -> PathBuf {
+        self.dir.join("came")
+    }
+
+    /// The alerts of the network ([`crate::alert`]).
+    #[must_use]
+    pub fn watch_dir(&self) -> PathBuf {
+        self.dir.join("watch")
+    }
+
+    /// Writes a file of these notes, and makes its folders.
+    ///
+    /// # Errors
+    ///
+    /// An IO failure (74).
+    pub fn write(&self, file: &Path, bytes: &[u8]) -> Result<(), Failure> {
+        for folder in [self.home.join("rooms"), self.dir.clone()].iter().map(PathBuf::as_path).chain(file.parent()) {
+            perm::make_private_dir(folder)?;
+        }
+        perm::write_file(file, bytes, 0o600, true)
+    }
+}
+
 /// The owner's folder.
 #[derive(Clone, Debug)]
 pub struct Home {
@@ -321,6 +393,12 @@ impl Home {
         self.dir.join("sites")
     }
 
+    /// What this computer keeps about the network with the id `id`. [`crate::serverlist::notes`] goes by the name of a network.
+    #[must_use]
+    pub fn notes_of(&self, id: &crate::serverlist::Origin) -> NetworkNotes {
+        NetworkNotes { home: self.dir.clone(), dir: self.dir.join("rooms").join(hex(id)) }
+    }
+
     #[must_use]
     pub fn networks_dir(&self) -> PathBuf {
         self.dir.join("networks")
@@ -371,15 +449,30 @@ impl Home {
         self.write_network(&lock, network).map(|()| true)
     }
 
+    /// Takes away the network `name`, which has no member.
+    ///
+    /// # Errors
+    ///
+    /// (2, `network-not-empty`) when it has one by now, as [`Home::network`], and (74) for the disk.
+    pub fn delete_network(&self, name: &str) -> Result<(), Failure> {
+        let _lock = self.lock()?;
+        let network = self.network(name)?;
+        if !network.members.is_empty() {
+            return Err(Failure::new(exit::REFUSED, "network-not-empty", format!("the network {name} has servers: {}", network.members.join(", "))));
+        }
+        let file = self.networks_dir().join(name);
+        fs::remove_file(&file).map_err(|error| Failure::io(&file.display().to_string(), &error))
+    }
+
     /// Whose turn it is to change the network `name` and its signed list. Whoever changes one asks its servers first, which takes a while; another program that
-    /// did the same meanwhile would sign a list from what was there before, and take back what the first one did. Held by [`crate::proxylist::CaughtUp`].
+    /// did the same meanwhile would sign a list from what was there before, and take back what the first one did. Held by [`crate::serverlist::CaughtUp`].
     ///
     /// # Errors
     ///
     /// (75) when another program still has it after some minutes, with its name.
     pub fn turn(&self, name: &str) -> Result<HomeLock, Failure> {
         if !valid_name(name) {
-            return Err(Failure::usage(format!("{name:?} cannot name a network: use letters, digits, . _ - (at most {NAME_MAX})")));
+            return Err(Failure::usage(format!("{name:?} cannot name a network: {NAME_RULE}")));
         }
         lock::turn(&self.dir, lock::Thing::Network(name), &self.program, self.lock_wait * TURN_WAITS)
     }
@@ -397,7 +490,7 @@ impl Home {
     /// `_lock` is the proof that no other program writes now.
     fn write_network(&self, _lock: &HomeLock, network: &Network) -> Result<(), Failure> {
         if !valid_name(&network.name) {
-            return Err(Failure::usage(format!("{:?} cannot name a network: use letters, digits, . _ - (at most {NAME_MAX})", network.name)));
+            return Err(Failure::usage(format!("{:?} cannot name a network: {NAME_RULE}", network.name)));
         }
         // what cannot be read back would take the network away from every command
         azlin_sdt::network::read_network(&network.name, &network.to_text()).map_err(|error| proxy_failure(&error))?;
@@ -434,7 +527,7 @@ impl Home {
     /// A usage failure (64) for a name that cannot be one, an IO failure (74).
     pub fn save_record(&self, record: &ProxyRecord) -> Result<(), Failure> {
         if !valid_name(&record.name) {
-            return Err(Failure::usage(format!("{:?} cannot name a proxy: use letters, digits, . _ - (at most {NAME_MAX})", record.name)));
+            return Err(Failure::usage(format!("{:?} cannot name a proxy: {NAME_RULE}", record.name)));
         }
         let _lock = self.lock()?;
         perm::make_private_dir(&self.proxies_dir())?;
@@ -515,7 +608,7 @@ impl Home {
     /// A usage failure (64) for a name that cannot be a proxy, an IO failure (74).
     pub fn save_place(&self, name: &str, place: &Position) -> Result<(), Failure> {
         if !valid_name(name) {
-            return Err(Failure::usage(format!("{name:?} cannot name a proxy: use letters, digits, . _ - (at most {NAME_MAX})")));
+            return Err(Failure::usage(format!("{name:?} cannot name a proxy: {NAME_RULE}")));
         }
         let _lock = self.lock()?;
         perm::make_private_dir(&self.places_dir())?;

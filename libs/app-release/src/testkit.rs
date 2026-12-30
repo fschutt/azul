@@ -19,6 +19,7 @@ use crate::{
     keys::{KeyStatement, RootStatement, DOMAIN},
     list::{AppRelease, Form, List, ReleaseFile, Rollout},
     pins::{RootPin, Trust},
+    safe_from::SafeFrom,
     text::hex,
 };
 
@@ -144,6 +145,7 @@ pub(crate) fn release(app: &str, version: &str) -> AppRelease {
         folder: "docs".to_string(),
         tag: version.to_string(),
         rollout: Rollout::Everyone,
+        safe_from: SafeFrom::NoHoleKnown,
         notes: vec![
             (
                 "en".to_string(),

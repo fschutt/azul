@@ -46,7 +46,7 @@
   const IN_CLASS = /(^|[^a-z])(delete|trash|remove)([^a-z]|$)/i;
   // What a page shows while the text is on its way.
   const PLACEHOLDER = /^((is )?loading|please wait|one moment|lädt|laden|wird geladen|bitte warten|einen moment)( (the |your |die |der |den )?(note|text|content|message|page|notiz|nachricht|seite|inhalt)s?)?(,? (please|bitte))?[\s.…]*$/i;
-  const FILE_LINK = /\.(pdf|docx?|xlsx?|pptx?|od[tsp]|pages|numbers|key|zip|rtf|txt|csv|epub|jpe?g|png|gif|heic|webp|mp[34]|m4[av]|mov|wav|aac|ogg|opus|vcf|ics)$/i;
+  const FILE_LINK = /\.(pdf|docx?|xlsx?|pptx?|od[tsp]|pages|numbers|key|zip|rtf|txt|csv|epub|jpe?g|png|gif|heic|webp|avif|bmp|tiff?|mp[34]|m4[av]|mov|webm|wav|flac|aac|ogg|opus|vcf|ics)$/i;
   // Two letters or digits, or one of a script whose letters are words.
   const isName = (n) => { const l = n.match(/[\p{L}\p{N}]/gu) || []; return l.length > 1 || (l.length === 1 && l[0] > "\u024f"); };
 
@@ -539,7 +539,9 @@
           const blob = await this.download(url);
           if (!blob.size) throw new Error(this.say("empty"));
           const own = /\.([A-Za-z0-9]{1,8})$/.exec(w.name) || /\.([A-Za-z0-9]{1,8})$/.exec(/^https?:/.test(url) ? new URL(url).pathname : "");
-          const ext = (own && own[1].toLowerCase()) || EXT[blob.type.split(";")[0]] || "bin";
+          // The ending comes from the note, and a stranger can have shared that one: "setup.exe" becomes "….exe.bin", which no double click starts.
+          const said = own ? own[1].toLowerCase() : "", isDocument = FILE_LINK.test("." + said);
+          const ext = isDocument ? said : EXT[blob.type.split(";")[0]] || (said ? said + ".bin" : "bin");
           const file = await this.put(blob, `files/${safeId}-${files.length + 1}.${ext}`);
           files.push({ src: w.src, file: "files/" + file, name: w.name, size: blob.size });
         } catch (e) {

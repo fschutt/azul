@@ -1,8 +1,17 @@
 use std::{
     io::{BufReader, Read, Write},
-    net::{SocketAddr, TcpStream},
-    os::unix::{fs::PermissionsExt, net::UnixListener},
-    sync::{Arc, Mutex},
+    net::{Shutdown, SocketAddr, TcpStream},
+    os::{
+        fd::OwnedFd,
+        unix::{
+            fs::PermissionsExt,
+            net::{UnixListener, UnixStream},
+        },
+    },
+    sync::{
+        atomic::{AtomicBool, Ordering::SeqCst},
+        Arc, Mutex,
+    },
     thread,
     time::Duration,
 };
@@ -63,6 +72,22 @@ struct Fake {
     state: Arc<Mutex<(u16, String)>>,
     /// The version that the answers come from; 0: they do not say.
     from: Arc<std::sync::atomic::AtomicU64>,
+    /// Set when it ends.
+    is_over: Arc<AtomicBool>,
+    /// Its listener, under the type that can be shut down, and the file of the socket.
+    listens: UnixStream,
+    socket: PathBuf,
+}
+
+/// Its thread waits for the next call for ever, and holds the socket open. Linux ends that wait when the listener is shut down, a Mac only with a call.
+impl Drop for Fake {
+    fn drop(&mut self) {
+        self.is_over.store(true, SeqCst);
+        // drop: a Mac refuses this for a listener
+        drop(self.listens.shutdown(Shutdown::Both));
+        // drop: Linux refuses this after the line above, and a test may have taken the file away
+        drop(UnixStream::connect(&self.socket));
+    }
 }
 
 impl Fake {
@@ -76,11 +101,16 @@ impl Fake {
 }
 
 fn fake_runner(socket: &Path) -> Fake {
-    let fake = Fake { seen: Arc::new(Mutex::new(Vec::new())), state: Arc::new(Mutex::new((404, r#"{"error":"none is announced"}"#.to_string()))), from: Arc::default() };
     let listener = UnixListener::bind(socket).unwrap();
+    let listens = UnixStream::from(OwnedFd::from(listener.try_clone().unwrap()));
+    let fake = Fake { seen: Arc::new(Mutex::new(Vec::new())), state: Arc::new(Mutex::new((404, r#"{"error":"none is announced"}"#.to_string()))), from: Arc::default(), is_over: Arc::default(), listens, socket: socket.to_path_buf() };
     let (seen, state, from) = (Arc::clone(&fake.seen), Arc::clone(&fake.state), Arc::clone(&fake.from));
+    let is_over = Arc::clone(&fake.is_over);
     thread::spawn(move || {
         for stream in listener.incoming() {
+            if is_over.load(SeqCst) {
+                return;
+            }
             let Ok(mut stream) = stream else { continue };
             let (seen, state, from) = (Arc::clone(&seen), Arc::clone(&state), Arc::clone(&from));
             // One that waits for a body holds up no other.
@@ -152,6 +182,21 @@ fn fake_runner(socket: &Path) -> Fake {
     fake
 }
 
+#[test]
+fn a_fake_runner_ends_with_its_test() {
+    let dir = TempDir::new("app-fake");
+    let socket = dir.path().join("s");
+    let fake = fake_runner(&socket);
+    let is_over = Arc::downgrade(&fake.is_over);
+    assert!(UnixStream::connect(&socket).is_ok());
+    drop(fake);
+    let ends = (0..1_000).any(|_| {
+        thread::sleep(Duration::from_millis(10));
+        is_over.strong_count() == 0
+    });
+    assert!(ends, "its thread still waits for a call");
+}
+
 fn talk(addr: SocketAddr, raw_request: impl AsRef<[u8]>) -> String {
     let mut stream = TcpStream::connect(addr).unwrap();
     stream.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
@@ -166,22 +211,22 @@ fn a_secret_is_made_once_under_the_folder_of_the_proxy_and_kept_for_the_owner_al
     let dir = TempDir::new("app");
     let store = store_of(&dir);
     let names = vec!["WP_SECRET".to_string(), "OTHER".to_string()];
-    let first = secrets_of(store.proxy_root(), "blog.example.org", &names, None, None).unwrap();
+    let first = secrets_of(&store, "blog.example.org", &names, None, Lacking::Make).unwrap();
     assert_eq!(first.len(), 2);
     assert!(first.iter().all(|(_, value)| value.len() == 32 && value.bytes().all(|byte| byte.is_ascii_alphanumeric())), "a key of 32 bytes as it is: {first:?}");
     assert_ne!(first[0].1, first[1].1);
-    assert_eq!(secrets_of(store.proxy_root(), "blog.example.org", &names, None, None).unwrap(), first, "the next look reads the same values");
+    assert_eq!(secrets_of(&store, "blog.example.org", &names, None, Lacking::Make).unwrap(), first, "the next look reads the same values");
     let folder = proxy_of(&dir).root().join("secrets").join("blog.example.org");
     assert!(!store.root().join("secrets").exists(), "the secrets are in the folder of the proxy and not in the folder of the site");
     assert_eq!(fs::metadata(&folder).unwrap().permissions().mode() & 0o777, 0o700);
     assert_eq!(fs::metadata(folder.parent().unwrap()).unwrap().permissions().mode() & 0o777, 0o700);
     assert_eq!(fs::metadata(folder.join("WP_SECRET")).unwrap().permissions().mode() & 0o777, 0o600);
     fs::write(folder.join("OTHER"), "set-by-the-owner\n").unwrap();
-    assert_eq!(secrets_of(store.proxy_root(), "blog.example.org", &names, None, None).unwrap()[1].1, "set-by-the-owner");
+    assert_eq!(secrets_of(&store, "blog.example.org", &names, None, Lacking::Make).unwrap()[1].1, "set-by-the-owner");
     let mut left: Vec<String> = fs::read_dir(&folder).unwrap().map(|entry| entry.unwrap().file_name().to_string_lossy().to_string()).collect();
     left.sort();
     assert_eq!(left, vec!["OTHER".to_string(), "WP_SECRET".to_string()], "no temporary file is left");
-    assert!(secrets_of(store.proxy_root(), "blog.example.org", &["../x".to_string()], None, None).unwrap_err().words("").contains("no name of a file"));
+    assert!(secrets_of(&store, "blog.example.org", &["../x".to_string()], None, Lacking::Make).unwrap_err().words("").contains("no name of a file"));
 }
 
 #[test]
@@ -194,13 +239,13 @@ fn an_empty_secret_file_counts_as_missing_and_is_replaced_whole_with_mode_0600()
     fs::set_permissions(folder.join("WP_SECRET"), fs::Permissions::from_mode(0o644)).unwrap();
     fs::write(folder.join("BLANK"), "  \n").unwrap();
     let names = vec!["WP_SECRET".to_string(), "BLANK".to_string()];
-    let made = secrets_of(&root, "blog.example.org", &names, None, None).unwrap();
+    let made = secrets_of(&Store::new(&root), "blog.example.org", &names, None, Lacking::Make).unwrap();
     assert!(made.iter().all(|(_, value)| value.len() == 32), "{made:?}");
     for name in &names {
         assert_eq!(fs::metadata(folder.join(name)).unwrap().permissions().mode() & 0o777, 0o600, "{name}");
         assert_eq!(fs::read_to_string(folder.join(name)).unwrap().len(), 32, "{name}");
     }
-    assert_eq!(secrets_of(&root, "blog.example.org", &names, None, None).unwrap(), made);
+    assert_eq!(secrets_of(&Store::new(&root), "blog.example.org", &names, None, Lacking::Make).unwrap(), made);
 }
 
 #[test]
@@ -256,7 +301,7 @@ fn a_request_for_the_app_goes_to_the_runner_and_a_file_of_the_tree_is_answered_b
     let fake = fake_runner(&socket);
     let shared = Arc::new(Shared::new(Some(site)));
     // The versions are in `r/sites/HOST/versions`; the socket is the one of the proxy (`r/azrun.sock`), as the table of the sites has it.
-    let sites = Arc::new(Sites::with_runner(socket));
+    let sites = Arc::new(Sites::with_runner(crate::fixtures::runner_link(socket)));
     sites.add(HOST, shared);
     // With a second site a host that names none is no site (the proxy gives a lone site to any host).
     sites.add("static.example.org", Arc::new(Shared::new(None)));
@@ -512,7 +557,7 @@ fn an_app_without_its_secrets_says_which_ones_and_starts_when_they_are_there() {
     let dir = TempDir::new("app");
     let shared = Shared::new(Some(with_database(&dir, 1)));
     let store = store_of(&dir);
-    let fake = fake_runner(&socket_for(store.proxy_root()));
+    let fake = fake_runner(&socket_for(store.base_root()));
     fake.says(200, r#"{"sites":{}}"#);
     let (mut last, mut said) = (String::new(), Vec::new());
     let mut look = |now: u64| {
@@ -523,7 +568,7 @@ fn an_app_without_its_secrets_says_which_ones_and_starts_when_they_are_there() {
     assert_eq!((again, state.word, state.version, started, lines), (true, Word::NoSecret, 1, 0, 1));
     assert_eq!((state.unset_secrets(), state.said()), (vec!["DB_PASSWORD".to_string(), "DB_URL".to_string()], "DB_PASSWORD, DB_URL are not set".to_string()));
     assert_eq!(look(101).3, 1, "it is said once");
-    let set = |name: &str| relay_store::secret_write(&store.proxy_root().join("secrets"), HOST, name, b"x").unwrap();
+    let set = |name: &str| relay_store::secret_write(&store.base_root().join("secrets"), HOST, name, b"x").unwrap();
     set("DB_PASSWORD");
     assert_eq!(look(102).1.said(), "DB_URL is not set");
     set("DB_URL");
@@ -538,7 +583,7 @@ fn a_preview_without_its_secrets_leaves_the_live_version_alone() {
     let dir = TempDir::new("app");
     let shared = Shared::new(Some(version(&dir, 1)));
     let store = store_of(&dir);
-    let fake = fake_runner(&socket_for(store.proxy_root()));
+    let fake = fake_runner(&socket_for(store.base_root()));
     let preview = crate::rollout::Preview { token: crate::plan::token_hash(HOST, "tok1"), until: 1_000, site: Arc::new(with_database(&dir, 2)), of_key: false };
     shared.set_picture(crate::rollout::Picture { host: HOST.to_string(), previews: vec![preview], ..crate::rollout::Picture::default() });
     fake.says(200, &format!(r#"{{"sites":{{"{HOST}":{{"live":1,"versions":[{{"version":1,"state":"ready"}}]}}}}}}"#));
@@ -800,7 +845,7 @@ fn a_site_whose_live_version_has_no_app_stops_the_versions_that_the_runner_still
 fn a_site_that_is_still_loading_leaves_the_versions_of_the_runner_alone() {
     let dir = TempDir::new("app");
     let store = store_of(&dir);
-    let fake = fake_runner(&socket_for(store.proxy_root()));
+    let fake = fake_runner(&socket_for(store.base_root()));
     fake.says(200, &format!(r#"{{"sites":{{"{HOST}":{{"live":1,"versions":[{{"version":1,"state":"ready"}}]}}}}}}"#));
     let mut last = String::new();
     sync(&store, &Shared::new(None), 784_111_777, &mut last, &mut |line| panic!("said {line}"));
@@ -834,7 +879,7 @@ fn without_its_database_a_site_shows_its_kept_pages_and_refuses_the_rest() {
     let site = version_of(&dir, 1, &text);
     let fake = fake_runner(&dir.path().join("r/azrun.sock"));
     let shared = Arc::new(Shared::new(Some(site)));
-    let sites = Arc::new(Sites::with_runner(dir.path().join("r/azrun.sock")));
+    let sites = Arc::new(Sites::with_runner(crate::fixtures::runner_link(dir.path().join("r/azrun.sock"))));
     sites.add(HOST, Arc::clone(&shared));
     let clock: Clock = Arc::new(|| 1_000);
     let server = Server::bind("127.0.0.1", 0, sites, Limits::default(), clock).unwrap();
@@ -873,7 +918,7 @@ fn a_page_that_ran_over_its_time_is_not_asked_for_again() {
     let site = version_of(&dir, 1, &format!("{}\n[app_cache]\nttl = \"60s\"\n", wasix_text()));
     let socket = socket_for(proxy_of(&dir).root());
     let fake = fake_runner(&socket);
-    let sites = Arc::new(Sites::with_runner(socket));
+    let sites = Arc::new(Sites::with_runner(crate::fixtures::runner_link(socket)));
     sites.add(HOST, Arc::new(Shared::new(Some(site))));
     let server = Server::bind("127.0.0.1", 0, sites, Limits::default(), Arc::new(|| 1_000)).unwrap();
     let (addr, stop) = (server.addr(), server.stop_handle());
@@ -921,7 +966,7 @@ fn a_page_of_the_app_is_kept_and_made_again_when_its_time_is_up() {
     let fake = fake_runner(&socket);
     let root = site.root;
     let shared = Arc::new(Shared::new(Some(site)));
-    let sites = Arc::new(Sites::with_runner(socket));
+    let sites = Arc::new(Sites::with_runner(crate::fixtures::runner_link(socket)));
     sites.add(HOST, Arc::clone(&shared));
     let time = Arc::new(std::sync::atomic::AtomicU64::new(1_800_000_000));
     let clock_time = Arc::clone(&time);
@@ -1018,7 +1063,7 @@ fn a_warm_path_is_kept_before_the_first_visitor_asks_for_it() {
     let now = 1_800_000_000;
     let mut last = String::new();
     let mut said: Vec<String> = Vec::new();
-    let sites = Arc::new(Sites::with_runner(socket));
+    let sites = Arc::new(Sites::with_runner(crate::fixtures::runner_link(socket)));
     sites.add(HOST, Arc::clone(&shared));
     let clock: Clock = Arc::new(move || now + 5);
     let mut renderer = renderer(&dir, &sites, &clock);
@@ -1065,7 +1110,7 @@ fn a_new_version_goes_live_with_its_pages() {
     let states = |live: u64, second: &str| format!(r#"{{"sites":{{"{HOST}":{{"live":{live},"versions":[{{"version":1,"state":"ready"}},{{"version":2,"state":"{second}"}}]}}}}}}"#);
     let shared = Arc::new(Shared::new(None));
     shared.set_arc(Arc::clone(&one));
-    let sites = Arc::new(Sites::with_runner(socket));
+    let sites = Arc::new(Sites::with_runner(crate::fixtures::runner_link(socket)));
     sites.add(HOST, Arc::clone(&shared));
     let store = store_of(&dir);
     let clock: Clock = Arc::new(|| 1_800_000_000);
@@ -1111,7 +1156,7 @@ fn a_preview_only_path_reaches_the_app_with_an_active_preview_link_only() {
     shared.set_arc(Arc::clone(&site));
     let until = 1_800_000_100;
     shared.set_picture(crate::rollout::Picture { host: HOST.to_string(), previews: vec![crate::rollout::Preview { token: crate::plan::token_hash(HOST, "tok1"), until, site: Arc::clone(&site), of_key: false }], ..crate::rollout::Picture::default() });
-    let sites = Arc::new(Sites::with_runner(socket));
+    let sites = Arc::new(Sites::with_runner(crate::fixtures::runner_link(socket)));
     sites.add(HOST, Arc::clone(&shared));
     let time = Arc::new(std::sync::atomic::AtomicU64::new(1_800_000_000));
     let clock_time = Arc::clone(&time);
@@ -1228,7 +1273,7 @@ fn a_visitor_of_a_second_host_gets_into_no_preview_of_the_first() {
         Arc::new(Site::load(&folder).unwrap())
     };
     let (seven, eight, other) = (taken("a", 0), taken("a", 1), taken("a", 2));
-    let sites = Sites::with_runner(socket_for(dir.path()));
+    let sites = Sites::with_runner(crate::fixtures::runner_link(socket_for(dir.path())));
     let [first, second] = ["a.example", "www.a.example"].map(|host| {
         let shared = Arc::new(Shared::new(None));
         sites.add(host, Arc::clone(&shared));
@@ -1261,7 +1306,7 @@ fn a_visitor_of_a_second_host_gets_into_no_preview_of_the_first() {
 fn with_server(dir: &TempDir, shared: Shared, ask: impl FnOnce(&dyn Fn(&str) -> String, &Fake)) {
     let socket = socket_for(proxy_of(dir).root());
     let fake = fake_runner(&socket);
-    let sites = Arc::new(Sites::with_runner(socket));
+    let sites = Arc::new(Sites::with_runner(crate::fixtures::runner_link(socket)));
     sites.add(HOST, Arc::new(shared));
     let clock: Clock = Arc::new(|| 1_800_000_000);
     let server = Server::bind("127.0.0.1", 0, sites, Limits::default(), clock).unwrap();
@@ -1280,7 +1325,7 @@ fn a_visitor_whose_address_nobody_named_is_not_shown_to_the_app_as_this_computer
     let site = version(&dir, 1);
     let socket = socket_for(proxy_of(&dir).root());
     let fake = fake_runner(&socket);
-    let sites = Arc::new(Sites::with_runner(socket));
+    let sites = Arc::new(Sites::with_runner(crate::fixtures::runner_link(socket)));
     sites.add(HOST, Arc::new(Shared::new(Some(site))));
     let clock: Clock = Arc::new(|| 1_800_000_000);
     // `behind`: whether `proxy-from` names the server in front.
@@ -1360,7 +1405,7 @@ fn an_app_hears_a_name_near_here_only_from_a_visitor_who_is_near() {
     let site = version(&dir, 1);
     let socket = socket_for(proxy_of(&dir).root());
     let fake = fake_runner(&socket);
-    let sites = Arc::new(Sites::with_runner(socket));
+    let sites = Arc::new(Sites::with_runner(crate::fixtures::runner_link(socket)));
     sites.add(HOST, Arc::new(Shared::new(Some(site))));
     let clock: Clock = Arc::new(|| 1_800_000_000);
     let server = Server::bind("127.0.0.1", 0, sites, Limits::default(), clock).unwrap().with_trusted(crate::proxy_protocol::Trusted::parse("127.0.0.1").unwrap());
@@ -1430,7 +1475,7 @@ fn no_other_part_of_a_request_names_a_foreign_host_to_the_app_over_http_and_over
     let site = version(&dir, 1);
     let socket = socket_for(proxy_of(&dir).root());
     let fake = fake_runner(&socket);
-    let sites = Arc::new(Sites::with_runner(socket));
+    let sites = Arc::new(Sites::with_runner(crate::fixtures::runner_link(socket)));
     sites.add(HOST, Arc::new(Shared::new(Some(site))));
     let made = pki::make(&[HOST], pki::LONG, 1);
     let certificates = Arc::new(Certificates::new());
@@ -1464,7 +1509,7 @@ fn slow_uploads_of_one_address_end_and_leave_the_app_to_everybody_else() {
     let site = version(&dir, 1);
     let socket = socket_for(proxy_of(&dir).root());
     let fake = fake_runner(&socket);
-    let sites = Arc::new(Sites::with_runner(socket));
+    let sites = Arc::new(Sites::with_runner(crate::fixtures::runner_link(socket)));
     sites.add(HOST, Arc::new(Shared::new(Some(site))));
     let clock: Clock = Arc::new(|| 1_800_000_000);
     let limits = Limits { requests: 24, read_seconds: 1, ..Limits::default() };
@@ -1694,7 +1739,7 @@ fn the_answers_of_an_app_have_hsts_only_with_a_certificate_that_somebody_vouches
 
     let socket = socket_for(proxy_of(&dir).root());
     let _fake = fake_runner(&socket);
-    let sites = Arc::new(Sites::with_runner(socket));
+    let sites = Arc::new(Sites::with_runner(crate::fixtures::runner_link(socket)));
     let shared = Shared::new(None);
     shared.set_arc(Arc::clone(&old));
     shared.set_picture(crate::rollout::Picture { host: HOST.to_string(), split: Some(crate::rollout::Split { new, old, percent: 100 }), ..crate::rollout::Picture::default() });
@@ -1764,26 +1809,26 @@ fn an_app_never_gets_the_password_of_the_database() {
     }
     let link = RelayLink { socket: PathBuf::from("/x"), user: "azl".into(), password: "for the relay".into(), database: "wp".into(), port: None, client: None };
     let names = ["SHOP_DB".to_string(), "DB_PASSWORD".to_string()];
-    let given = secrets_of(proxy.root(), HOST, &names, Some(&link), None).unwrap();
+    let given = secrets_of(&proxy, HOST, &names, Some(&link), Lacking::Make).unwrap();
     assert!(given.iter().all(|(_, value)| value == "for the relay"), "{given:?}");
     // The file of a person: whatever `load_config` takes for the name is the name.
     let path = site.relay_dir().join("config.toml");
     let text = fs::read_to_string(&path).unwrap();
     for line in ["secret_name = \"SHOP_DB\" # the password of the shop", "secret_name = 'SHOP_DB'", "secret_name='SHOP_DB'#x", "secret_name = \"SHOP_DB\"\nengine = \"what\"", "secret_name = \"SHOP_DB\" # a\n[broken", "secret_name = SHOP_DB"] {
         fs::write(&path, text.replace("secret_name = \"SHOP_DB\"", line)).unwrap();
-        assert_eq!(secrets_of(proxy.root(), HOST, &names[..1], Some(&link), None).unwrap()[0].1, "for the relay", "{line}");
-        assert!(secrets_of(proxy.root(), HOST, &names[..1], None, None).is_err(), "{line}");
+        assert_eq!(secrets_of(&proxy, HOST, &names[..1], Some(&link), Lacking::Make).unwrap()[0].1, "for the relay", "{line}");
+        assert!(secrets_of(&proxy, HOST, &names[..1], None, Lacking::Make).is_err(), "{line}");
     }
     // A name that cannot be read: nothing that may be it is handed out, and what the proxy made itself is.
     fs::write(&path, text.replace("secret_name = \"SHOP_DB\"", "secret_name = \"SHOP DB\"")).unwrap();
-    let error = secrets_of(proxy.root(), HOST, &names[..1], Some(&link), None).unwrap_err().words(HOST);
+    let error = secrets_of(&proxy, HOST, &names[..1], Some(&link), Lacking::Make).unwrap_err().words(HOST);
     assert!(error.contains("damaged") && !error.contains("the real one"), "{error}");
-    assert_eq!(secrets_of(proxy.root(), HOST, &["WP_SECRET".to_string()], Some(&link), None).unwrap()[0].1.len(), 32);
-    assert_eq!(secrets_of(proxy.root(), HOST, &["WP_SECRET".to_string()], Some(&link), None).unwrap()[0].1.len(), 32, "and a second time");
+    assert_eq!(secrets_of(&proxy, HOST, &["WP_SECRET".to_string()], Some(&link), Lacking::Make).unwrap()[0].1.len(), 32);
+    assert_eq!(secrets_of(&proxy, HOST, &["WP_SECRET".to_string()], Some(&link), Lacking::Make).unwrap()[0].1.len(), 32, "and a second time");
     fs::write(&path, &text).unwrap();
-    let error = secrets_of(proxy.root(), HOST, &names[..1], None, None).unwrap_err().words(HOST);
+    let error = secrets_of(&proxy, HOST, &names[..1], None, Lacking::Make).unwrap_err().words(HOST);
     assert!(error.contains("SHOP_DB") && !error.contains("the real one"), "{error}");
-    assert_eq!(secrets_of(proxy.root(), HOST, &names[1..], None, None).unwrap()[0].1, "the real one", "a name that no relay reads is the app's own");
+    assert_eq!(secrets_of(&proxy, HOST, &names[1..], None, Lacking::Make).unwrap()[0].1, "the real one", "a name that no relay reads is the app's own");
 }
 
 /// Started before its database can be used, WordPress would run on a new and empty file of SQLite.
@@ -1794,7 +1839,7 @@ fn an_app_waits_while_its_database_cannot_be_used() {
     let site = version(&dir, 1);
     let store = store_of(&dir);
     relay_store::save_config(&store.relay_dir(), &relay_store::RelayConfig::default()).unwrap();
-    let fake = fake_runner(&socket_for(store.proxy_root()));
+    let fake = fake_runner(&socket_for(store.base_root()));
     let shared = Shared::new(Some(site));
     let mut last = String::new();
     let mut look = |shared: &Shared| {
@@ -1821,7 +1866,7 @@ fn a_version_that_failed_starts_at_once_with_another_database() {
     let dir = TempDir::new("app");
     let site = version(&dir, 1);
     let store = store_of(&dir);
-    let fake = fake_runner(&socket_for(store.proxy_root()));
+    let fake = fake_runner(&socket_for(store.base_root()));
     let shared = Shared::new(Some(site));
     let link = RelayLink { socket: PathBuf::from("/x"), user: "azl".into(), password: "p".into(), database: "wp".into(), port: None, client: None };
     let failed = |relay: &str| format!(r#"{{"sites":{{"{HOST}":{{"live":0,"versions":[{{"version":1,"state":"failed","seconds":5,"reason":"ended 5 times","relay":"{relay}"}}]}}}},"relay_links":true}}"#);

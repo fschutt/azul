@@ -18,8 +18,8 @@ use std::{
 };
 
 use azlin_mesh::{
-    files::{self, Finished, Getting, Shelf},
-    open, Digest,
+    files::{self, Finished, Getting, May, Shelf},
+    open, Digest, Id,
 };
 use azul_crypto::hash::{HashAlg, HashRole};
 use serde::{Deserialize, Serialize};
@@ -32,9 +32,10 @@ use super::{
     util::{hex, plain_relative, s, unhex},
 };
 use crate::{
-    disk_names::Fill,
-    step_place::{Time, Whose},
+    file_worker::Worker,
+    step_look::{Digest as Hashed, What as Found},
     step_read::{self, Stands},
+    tree_stream::{Row, What},
 };
 
 /// Whether `id` is `sha384:` and 96 hex digits.
@@ -351,7 +352,9 @@ impl Manifest {
 }
 
 /// The manifest of the files `names` below `top` and where each hash is on this disk. Links are kept as links, and a file behind one is refused.
-pub fn build_manifest(top: &Path, names: &[String]) -> Result<(Manifest, HashMap<String, PathBuf>), String> {
+///
+/// A process that the system locks to `top` opens the files and makes the digests ([`Worker::look`]).
+pub fn build_manifest(worker: Worker, top: &Path, names: &[String]) -> Result<(Manifest, HashMap<String, PathBuf>), String> {
     check_role()?;
     if names.len() > MAX_TREE_FILES {
         return Err(format!("the checkout has {} files; the mesh takes at most {MAX_TREE_FILES}", names.len()));
@@ -359,59 +362,50 @@ pub fn build_manifest(top: &Path, names: &[String]) -> Result<(Manifest, HashMap
     let mut manifest = Manifest::default();
     let mut paths = HashMap::new();
     let mut total = 0u64;
-    for name in names {
-        let wrong = |why: String| format!("{name}: {why}");
-        let open = match step_read::below(top, name).map_err(wrong)? {
-            Stands::File(open) => open,
-            Stands::Link(target) => {
-                manifest.entries.push(Entry { path: name.clone(), id: String::new(), size: 0, exec: false, link: Some(target.to_string_lossy().to_string()) });
-                continue;
+    for (name, found) in names.iter().zip(worker.look(top, names, Hashed::Sha384, MAX_TREE_BYTES)?) {
+        let entry = match found {
+            Found::File { bytes, mode, digest } => {
+                total = total.saturating_add(bytes);
+                if total > MAX_TREE_BYTES {
+                    return Err(format!("the checkout is over {} GiB; the mesh takes at most that much", MAX_TREE_BYTES >> 30));
+                }
+                paths.entry(digest.clone()).or_insert_with(|| top.join(name));
+                Entry { path: name.clone(), id: digest, size: bytes, exec: mode & 0o111 != 0, link: None }
             }
-            Stands::Folder(_) => return Err(wrong("a folder is where a file belongs".to_string())),
-            Stands::Other(shown) => return Err(step_read::no_file(&shown)),
-            Stands::Nothing => return Err(wrong("it is not there".to_string())),
+            Found::Link { target, .. } => Entry { path: name.clone(), id: String::new(), size: 0, exec: false, link: Some(target) },
+            Found::Folder => return Err(format!("{name}: a folder is where a file belongs")),
+            Found::Other => return Err(step_read::no_file(Path::new(name))),
+            Found::Nothing => return Err(format!("{name}: it is not there")),
         };
-        let size = open.size;
-        total = total.saturating_add(size);
-        if total > MAX_TREE_BYTES {
-            return Err(format!("the checkout is over {} GiB; the mesh takes at most that much", MAX_TREE_BYTES >> 30));
-        }
-        let exec = open.mode & 0o111 != 0;
-        let id = crate::replicate::sha384_of_reader(open.bytes()).map_err(wrong)?;
-        paths.entry(id.clone()).or_insert_with(|| top.join(name));
-        manifest.entries.push(Entry { path: name.clone(), id, size, exec, link: None });
+        manifest.entries.push(entry);
     }
     Ok((manifest, paths))
 }
 
 /// Writes the files of `manifest` into the folder `to`, from the store. A file is a copy, not a link into the store: a
-/// job that changes a file must not change the file that other jobs are made from. The names are those of another machine: each file goes into its place
-/// through open folders, and two names that are one on this disk are refused.
-pub fn materialize(manifest: &Manifest, store: &BlobStore, to: &Path) -> Result<(), String> {
-    let mut fill = Fill::new(to, Whose::Azci);
+/// job that changes a file must not change the file that other jobs are made from.
+///
+/// The names are those of another machine, so a process that the system locks to `to` writes them ([`Worker::tree`]). It goes through open folders, refuses
+/// two names that are one on this disk, and cannot read the store: azci sends it the bytes.
+pub fn materialize(worker: Worker, manifest: &Manifest, store: &BlobStore, to: &Path) -> Result<(), String> {
+    let mut rows = Vec::with_capacity(manifest.entries.len());
     for entry in &manifest.entries {
         if !plain_relative(&entry.path) {
             return Err(format!("the path {:?} of the tree is not a plain relative path", entry.path));
         }
-        let failed = |why: String| format!("{}: {why}", entry.path);
-        if let Some(link) = &entry.link {
-            if cfg!(unix) {
-                fill.put(&entry.path, Stands::Link(PathBuf::from(link)), Time::Now).map_err(failed)?;
-            } else {
-                crate::say(&format!("{} is a link and was left out: on this system the files of a job have no links", entry.path));
-            }
-            continue;
-        }
-        let what = match step_read::at(&store.path(&entry.id)).map_err(failed)? {
-            Stands::File(mut open) => {
-                open.mode = if entry.exec { 0o755 } else { 0o644 };
-                Stands::File(open)
-            }
-            Stands::Folder(_) | Stands::Link(_) | Stands::Other(_) | Stands::Nothing => return Err(failed("its bytes are not in the store of this machine".to_string())),
+        let what = match &entry.link {
+            Some(target) => What::Link { target: target.clone() },
+            None if entry.exec => What::Program { bytes: entry.size },
+            None => What::File { bytes: entry.size },
         };
-        fill.put(&entry.path, what, Time::Now).map_err(failed)?;
-        store.touch(&entry.id);
+        rows.push(Row { path: entry.path.clone(), what });
     }
+    let mut open = |at: usize| match step_read::at(&store.path(&manifest.entries[at].id))? {
+        Stands::File(open) => Ok(open),
+        Stands::Folder(_) | Stands::Link(_) | Stands::Other(_) | Stands::Nothing => Err("its bytes are not in the store of this machine".to_string()),
+    };
+    worker.tree(&rows, &mut open, to)?;
+    manifest.entries.iter().filter(|entry| entry.link.is_none()).for_each(|entry| store.touch(&entry.id));
     Ok(())
 }
 
@@ -442,9 +436,58 @@ pub struct Giving {
     /// Where the carriers are made.
     store: BlobStore,
     shelf: Shelf,
-    files: Mutex<HashMap<String, PathBuf>>,
+    files: Mutex<HashMap<String, Given>>,
     /// One question for files at a time: what it made is taken away when its asker is done.
     turn: tokio::sync::Mutex<()>,
+}
+
+/// A file that is given.
+#[derive(Clone, Debug)]
+enum Given {
+    /// In a folder that only azci writes.
+    Kept(PathBuf),
+    OfJob(OfJob),
+}
+
+/// A file in the folder of a job, as it was when the list for the other machine was made. A program of the job can still run, and put another file or a link
+/// in its place, or in the place of a folder above it.
+#[derive(Clone, Debug)]
+pub struct OfJob {
+    pub work: PathBuf,
+    /// The path below `work`.
+    pub name: String,
+    pub bytes: u64,
+}
+
+impl OfJob {
+    /// Opens it through no link, and only when it has the size of the list: a copy of it takes no more room than the list said.
+    fn open(&self) -> Result<step_read::Open, String> {
+        let open = step_read::file(&self.work, &self.name)?;
+        if open.size == self.bytes { Ok(open) } else { Err(format!("{} has another size now", self.name)) }
+    }
+}
+
+impl Given {
+    /// `None` when no file is there.
+    fn size(&self) -> Option<u64> {
+        match self {
+            Given::Kept(path) => fs::metadata(path).ok().filter(fs::Metadata::is_file).map(|meta| meta.len()),
+            // what the list says: a look at the disk could tell the size of another file
+            Given::OfJob(file) => Some(file.bytes),
+        }
+    }
+
+    /// The bytes of a small file. One that is larger now is not read to its end.
+    fn read(&self) -> Result<Vec<u8>, String> {
+        match self {
+            Given::Kept(path) => crate::fsio::read_capped(path, usize::try_from(OWN_CARRIER_BYTES).unwrap_or(usize::MAX)),
+            Given::OfJob(file) => {
+                let mut bytes = Vec::new();
+                file.open()?.bytes().read_to_end(&mut bytes).map_err(|e| e.to_string())?;
+                Ok(bytes)
+            }
+        }
+    }
 }
 
 /// What was made for one question. The carriers go with it.
@@ -473,21 +516,46 @@ impl Loaded {
         Ok(())
     }
 
-    /// Puts small files behind each other in one.
-    fn carry(&mut self, small: Vec<(String, PathBuf)>) -> Result<(), String> {
+    /// A new file in the store of azci that goes away with this one.
+    fn carrier(&mut self) -> Result<(PathBuf, fs::File), String> {
         let path = self.giving.store.carrier_path();
-        let failed = |e: std::io::Error| format!("{}: {e}", path.display());
-        let mut carrier = fs::File::create(&path).map_err(failed)?;
+        let file = fs::File::create(&path).map_err(|e| format!("{}: {e}", path.display()))?;
         self.made.push(path.clone());
+        Ok((path, file))
+    }
+
+    /// Gives a copy that only azci can write, when it is the file `id`. The others get a file piece by piece and by its path, so a program of the job could put a
+    /// link to a file of the person in its place meanwhile.
+    fn shelve_copy(&mut self, from: &OfJob, id: String) -> Result<(), String> {
+        let Ok(open) = from.open() else {
+            self.load.missing.push(id);
+            return Ok(());
+        };
+        let (path, mut copy) = self.carrier()?;
+        let failed = |e: std::io::Error| format!("{}: {e}", path.display());
+        let size = std::io::copy(&mut open.bytes(), &mut copy).map_err(failed)?;
+        drop(copy);
+        if crate::replicate::sha384_of(&path)? == id {
+            self.shelve(&path, vec![(id, size)])
+        } else {
+            self.load.missing.push(id);
+            Ok(())
+        }
+    }
+
+    /// Puts small files behind each other in one.
+    fn carry(&mut self, small: Vec<(String, Given)>) -> Result<(), String> {
+        let (path, mut carrier) = self.carrier()?;
+        let failed = |e: std::io::Error| format!("{}: {e}", path.display());
         let mut holds = Vec::with_capacity(small.len());
         for (id, from) in small {
-            // a file that grew since it was looked at does not have its hash any more, and is not read to its end
-            match crate::fsio::read_capped(&from, usize::try_from(OWN_CARRIER_BYTES).unwrap_or(usize::MAX)) {
-                Ok(bytes) => {
+            // a file that changed since it was looked at does not have its hash any more. Its bytes stay here: they can be those of another file of this machine
+            match from.read().and_then(|bytes| Ok((id_of_bytes(&bytes)?, bytes))) {
+                Ok((now, bytes)) if now == id => {
                     carrier.write_all(&bytes).map_err(failed)?;
                     holds.push((id, bytes.len() as u64));
                 }
-                Err(_) => self.load.missing.push(id),
+                Ok(_) | Err(_) => self.load.missing.push(id),
             }
         }
         drop(carrier);
@@ -510,17 +578,23 @@ fn asked(body: &[u8]) -> Result<Vec<String>, String> {
 
 impl Giving {
     /// Nothing is given yet.
-    pub fn new(network: &str, store: &BlobStore) -> Arc<Giving> {
-        Arc::new(Giving { network: network.to_string(), store: store.clone(), shelf: Shelf::default(), files: Mutex::new(HashMap::new()), turn: tokio::sync::Mutex::new(()) })
+    pub fn new(network: &str, to: Id, store: &BlobStore) -> Arc<Giving> {
+        let shelf = Shelf::new(Box::new(move |_, from, _| if *from == to { May::Have } else { May::Not }));
+        Arc::new(Giving { network: network.to_string(), store: store.clone(), shelf, files: Mutex::new(HashMap::new()), turn: tokio::sync::Mutex::new(()) })
     }
 
-    fn files(&self) -> std::sync::MutexGuard<'_, HashMap<String, PathBuf>> {
+    fn files(&self) -> std::sync::MutexGuard<'_, HashMap<String, Given>> {
         self.files.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
     /// Gives the file `path` under its hash `id` from now on.
     pub fn allow(&self, id: String, path: PathBuf) {
-        self.files().insert(id, path);
+        self.files().insert(id, Given::Kept(path));
+    }
+
+    /// The same for a file in the folder of a job, where a program of the job may still run.
+    pub fn allow_of_job(&self, id: String, file: OfJob) {
+        self.files().insert(id, Given::OfJob(file));
     }
 
     /// Gives these files no more.
@@ -534,8 +608,8 @@ impl Giving {
         let (mut sizes, mut missing) = (Vec::new(), Vec::new());
         for id in ids {
             let path = self.files().get(&id).cloned();
-            match path.and_then(|path| fs::metadata(path).ok()).filter(fs::Metadata::is_file) {
-                Some(meta) => sizes.push((id, meta.len())),
+            match path.and_then(|given| given.size()) {
+                Some(size) => sizes.push((id, size)),
                 None => missing.push(id),
             }
         }
@@ -548,12 +622,15 @@ impl Giving {
         let mut loaded = Loaded { giving: Arc::clone(self), load: Load { carriers: Vec::new(), missing }, shelved: Vec::new(), made: Vec::new() };
         let (mut small, mut bytes) = (Vec::new(), 0);
         for (id, size) in sizes {
-            let Some(path) = self.files().get(&id).cloned() else {
+            let Some(given) = self.files().get(&id).cloned() else {
                 loaded.load.missing.push(id);
                 continue;
             };
             if size >= OWN_CARRIER_BYTES {
-                loaded.shelve(&path, vec![(id, size)])?;
+                match given {
+                    Given::Kept(path) => loaded.shelve(&path, vec![(id, size)])?,
+                    Given::OfJob(file) => loaded.shelve_copy(&file, id)?,
+                }
                 continue;
             }
             if bytes + size > MAX_CARRIER_BYTES {
@@ -561,7 +638,7 @@ impl Giving {
                 bytes = 0;
             }
             bytes += size;
-            small.push((id, path));
+            small.push((id, given));
         }
         if !small.is_empty() {
             loaded.carry(small)?;
@@ -571,10 +648,10 @@ impl Giving {
 
     /// Answers the question `first` about a file and the ones that follow it: [`open::fetch`] puts all its questions on one stream, and closes it when it has
     /// what it wants.
-    pub async fn pieces(self: &Arc<Self>, talk: &mut Talk, first: Vec<u8>) -> Result<(), String> {
+    pub async fn pieces(self: &Arc<Self>, from: Id, talk: &mut Talk, first: Vec<u8>) -> Result<(), String> {
         let mut words = first;
         loop {
-            self.piece(talk, words).await?;
+            self.piece(from, talk, words).await?;
             words = match talk.question(MAX_CONTROL, Duration::from_secs(FRAME_WAIT_S)).await {
                 Ok(Question::Mesh(words)) => words,
                 Ok(Question::Ask(..)) => return Err("a question about something else on a stream for a file".to_string()),
@@ -584,11 +661,11 @@ impl Giving {
         }
     }
 
-    /// Answers one question about a file.
-    async fn piece(self: &Arc<Self>, talk: &mut Talk, question: Vec<u8>) -> Result<(), String> {
+    /// Answers one question about a file. `from` is the machine that proved itself on the link.
+    async fn piece(self: &Arc<Self>, from: Id, talk: &mut Talk, question: Vec<u8>) -> Result<(), String> {
         let giving = Arc::clone(self);
         // it reads the disk
-        let (first, body) = tokio::task::spawn_blocking(move || giving.shelf.answer(&giving.network, &question)).await.map_err(s)?.ok_or("a question that is not about a file")?;
+        let (first, body) = tokio::task::spawn_blocking(move || giving.shelf.answer(&giving.network, &from, &question)).await.map_err(s)?.ok_or("a question that is not about a file")?;
         talk.reply_mesh(first, &body).await.map_err(s)
     }
 
@@ -615,13 +692,14 @@ impl Giving {
 
 /// Answers the questions of the machine at the other end for the files of `giving` and for nothing else, until the task is dropped or the link ends.
 pub async fn give_on(link: Link, giving: Arc<Giving>) {
+    let from = *link.peer();
     while let Ok(mut talk) = link.next().await {
         let giving = Arc::clone(&giving);
         tokio::spawn(async move {
             // a question that breaks off has nobody who waits for the answer
             let Ok(question) = talk.question(MAX_CONTROL, Duration::from_secs(60)).await else { return };
             let answered = match question {
-                Question::Mesh(words) => giving.pieces(&mut talk, words).await,
+                Question::Mesh(words) => giving.pieces(from, &mut talk, words).await,
                 Question::Ask(Ask::Files, body) => giving.give(&mut talk, &body).await,
                 Question::Ask(Ask::Sizes, body) => giving.say_sizes(&mut talk, &body).await,
                 Question::Ask(..) => Err("this machine answers questions about the files of its job here, and no others".to_string()),

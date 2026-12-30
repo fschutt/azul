@@ -72,7 +72,7 @@ fn the_level_of_documents_only_goes_up_and_is_no_field_before_there_is_one() {
     );
     seen(2, 500, "0.3.0").raise(&writer).unwrap();
     let file = std::fs::read_to_string(writer.list_file()).unwrap();
-    assert!(!file.contains("document_level"), "an older app refuses a field that it does not know: {file}");
+    assert!(!file.contains("document_level"), "there is no level yet: {file}");
 
     let named = |level: u16| Marks {
         document_level: level,
@@ -117,15 +117,27 @@ fn marks_that_cannot_be_read_are_no_fresh_start_and_are_not_written_over() {
                 r#"{"version": 3}"#,
                 r#"{"version": "../x"}"#,
                 r#"{"highest_seen": "9"}"#,
+                "{}",
             ],
         ),
         (
             state.list_file(),
-            vec!["", "[]", r#"{"issued": "500"}"#, r#"{"issued": -1}"#],
+            vec![
+                "",
+                "[]",
+                r#"{"issued": "500"}"#,
+                r#"{"issued": -1}"#,
+                r#"{"document_height": 2}"#,
+            ],
         ),
         (
             state.keys_file(),
-            vec!["", r#"{"key": -1}"#, r#"{"root": "junk"}"#],
+            vec![
+                "",
+                r#"{"key": -1}"#,
+                r#"{"key": 2, "root": "junk"}"#,
+                r#"{"root": null}"#,
+            ],
         ),
     ] {
         let good = std::fs::read(&file).unwrap();
@@ -156,6 +168,31 @@ fn marks_that_cannot_be_read_are_no_fresh_start_and_are_not_written_over() {
         std::fs::write(&file, good).unwrap();
     }
     assert_eq!(Marks::read(&state), Ok(seen(2, 500, "0.3.0")));
+}
+
+/// A newer version kept more in each of the three files, and the person went back to this one. It goes on with its updates, and the newer one finds
+/// its fields again.
+#[test]
+fn what_a_newer_version_keeps_in_the_files_stops_nothing_and_stays() {
+    let dir = TempDir::new("marks-newer");
+    let state = place(dir.path(), "azwriter", "stable");
+    seen(2, 500, "0.3.0").raise(&state).unwrap();
+    let files = [state.keys_file(), state.list_file(), state.version_file()];
+    let read = |path: &PathBuf| -> serde_json::Value {
+        serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap()
+    };
+    let newer = serde_json::json!({"level": 3, "of": ["a", "b"]});
+    for path in &files {
+        let mut value = read(path);
+        value["from_a_newer_version"] = newer.clone();
+        std::fs::write(path, value.to_string()).unwrap();
+    }
+    assert_eq!(Marks::read(&state), Ok(seen(2, 500, "0.3.0")));
+    seen(3, 600, "0.3.1").raise(&state).unwrap();
+    assert_eq!(Marks::read(&state), Ok(seen(3, 600, "0.3.1")));
+    for path in &files {
+        assert_eq!(read(path)["from_a_newer_version"], newer, "{path:?}");
+    }
 }
 
 /// The app and AzWorkspace write at once: no mark is lost.

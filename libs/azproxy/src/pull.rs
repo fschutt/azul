@@ -50,7 +50,7 @@ use crate::{
     limits::Limits,
     link::{self, PublicLink},
     records::MAX_BUNDLE_BYTES,
-    store::Store,
+    store::{rooms, Store},
     strict::Lines,
 };
 
@@ -318,6 +318,11 @@ impl Puller<'_> {
 
     /// Applies the bundle that was downloaded.
     fn take(&self, now: u64, part: &std::path::Path, etag: String, size: u64, known: Option<String>) -> Looked {
+        // The orders are for the network of now. In a folder that the server went out of they would be lost, and their numbers would be used up.
+        let _stays = match rooms::stays_in(self.store) {
+            Ok(stays) => stays,
+            Err(failure) => return self.down(now, failure.message, known),
+        };
         match control::read_bundle(part).and_then(|text| control::apply_with(self.store, &text, now, self.limits.record_days)) {
             Ok(report) => {
                 let refused = report.refused - report.replayed;

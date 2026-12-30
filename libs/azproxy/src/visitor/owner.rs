@@ -16,7 +16,7 @@ use super::{
     people::{self, People},
     token::Ring,
 };
-use crate::{control, limits::Limits, records::Refusal, store::Store};
+use crate::{limits::Limits, records::{ForServer, Refusal}, store::Store};
 
 /// The days an invitation is good for when none are named, and the most.
 pub const INVITE_DAYS: u64 = 7;
@@ -37,12 +37,12 @@ fn refused(refusal: Refusal) -> Failure {
     Failure::new(exit::REFUSED, refusal.code, refusal.text)
 }
 
-/// The file that follows `held` (or the first one of `site`) with `change`, for the servers with the fingerprints `servers`.
+/// The file that follows `held` (or the first one of `site`) with `change`, for `servers`.
 ///
 /// # Errors
 ///
 /// The refusal of the settings or of the rotation; `access-none` for a rotation of a site without settings.
-pub fn next(site: &str, servers: &[String], held: Option<&Access>, change: &Change, now: u64, rng: &mut dyn Rng) -> Result<Access, Failure> {
+pub fn next(site: &str, servers: &[ForServer], held: Option<&Access>, change: &Change, now: u64, rng: &mut dyn Rng) -> Result<Access, Failure> {
     let made = match (change, held) {
         (Change::Settings(value), Some(held)) => Settings::from_json(value, Some(&held.settings)).map(|settings| held.with_settings(settings, now)),
         (Change::Settings(value), None) => Settings::from_json(value, None).and_then(|settings| Access::first(site, servers.to_vec(), settings, now, rng)),
@@ -178,10 +178,9 @@ pub fn change_here(proxy: &Store, site: &str, change: &Change, keys: &SigningKey
     let held = access::held(&proxy.site(site)?, now)?;
     // The proxy on this computer, and the other servers that the file was for.
     let mut servers = held.as_ref().map(|held| held.servers.clone()).unwrap_or_default();
-    let own = control::proxy_fingerprint(proxy)?;
-    if !servers.contains(&own) {
-        servers.push(own);
-    }
+    let own = crate::serverlist::here(proxy)?;
+    servers.retain(|server| server.id != own.id);
+    servers.push(own);
     let text = access::sign(&next(site, &servers, held.as_ref(), change, now, rng)?, keys, now, rng).map_err(refused)?;
     access::accept(proxy, &text, access::From::Owner(&Limits::default()), now)
 }
@@ -213,9 +212,10 @@ mod remote {
     use super::{next, read_check_line, refused, Change, Found, Part};
     use crate::{
         home::{split_login, Home},
-        machines::networks_of,
+        machines::{networks_of, networks_shown},
         outcome::{self, Answer, Answers, Cause, End, Reason},
         records::fingerprint,
+        serverlist::for_servers,
         remote::{script_failure, trust_host, Remote, SCRIPT_SECONDS},
         visitor::{
             access::{self, Access, Mode},
@@ -374,7 +374,7 @@ mod remote {
     fn others(home: &Home, held: Option<&Access>, asked: &[String]) -> Vec<String> {
         let Some(held) = held else { return Vec::new() };
         // `names` is sorted.
-        home.names().into_iter().filter(|name| !asked.contains(name)).filter(|name| id_of(home, name).is_ok_and(|id| held.servers.contains(&id))).collect()
+        home.names().into_iter().filter(|name| !asked.contains(name)).filter(|name| id_of(home, name).is_ok_and(|id| held.names(&id))).collect()
     }
 
     /// Reads the settings of `site` on each of `servers`, and on the servers that the file of one of them names besides.
@@ -425,7 +425,7 @@ mod remote {
         let answers = Answers::ask(&names, |_| rows.next().unwrap_or_else(|| Answer::NotAsked(Reason::new(Cause::NotForIt, "it was not asked"))));
         let asked = names.iter().map(|name| id_of(home, name)).collect::<Result<Vec<_>, _>>()?;
         let removed = known::removed(home)?;
-        let unknown: Vec<String> = newest.iter().flat_map(|held| &held.servers).filter(|id| !asked.contains(id) && !removed.contains(id)).cloned().collect();
+        let unknown: Vec<String> = newest.iter().flat_map(|held| &held.servers).map(|server| &server.id).filter(|id| !asked.contains(id) && !removed.contains(id)).cloned().collect();
         // That a site is closed is known from one server; that it is open, only when no other can say something newer.
         if newest.as_ref().is_some_and(|held| held.settings.mode != Mode::Anonymous) || (answers.all_done().is_some() && unknown.is_empty()) {
             note(home, site, newest.as_ref())?;
@@ -445,8 +445,8 @@ mod remote {
     /// The words of a command line that name where `servers` are.
     fn place_of(home: &Home, servers: &[String]) -> String {
         match servers {
-            [one] if networks_of(home, one).is_empty() => format!("--proxy {one}"),
-            _ => servers.first().and_then(|name| networks_of(home, name).into_iter().next()).map_or_else(|| "--network NAME".to_string(), |network| format!("--network {network}")),
+            [one] if networks_shown(home, one).is_empty() => format!("--proxy {one}"),
+            _ => servers.first().and_then(|name| networks_shown(home, name).into_iter().next()).map_or_else(|| "--network NAME".to_string(), |network| format!("--network {network}")),
         }
     }
 
@@ -533,7 +533,7 @@ mod remote {
                 Answer::NotAsked(reason) => Answer::NotAsked(reason.clone()),
             };
             // One that does not answer stays in the file when it was in it, so that it can take the new one from a peer.
-            if read.held.as_ref().is_some_and(|held| held.servers.contains(&id)) {
+            if read.held.as_ref().is_some_and(|held| held.names(&id)) {
                 names.push(name.clone());
                 ids.push(id);
             } else if trust != Trust::Nothing {
@@ -547,8 +547,9 @@ mod remote {
             let label = id.get(..12).unwrap_or(id).to_string();
             (label, Answer::NotKnown(Reason::new(Cause::Stranger, "the settings name this server and this computer does not know it: it takes the new ones from the others")))
         }));
-        let access = next(site, &ids, read.held.as_ref(), change, now, rng)?;
-        let left = read.held.as_ref().map(|held| held.servers.iter().filter(|id| !ids.contains(id)).cloned().collect()).unwrap_or_default();
+        let before = read.held.as_ref().map(|held| held.servers.as_slice()).unwrap_or_default();
+        let access = next(site, &for_servers(home, &ids, before)?, read.held.as_ref(), change, now, rng)?;
+        let left = before.iter().map(|server| &server.id).filter(|id| !ids.contains(id)).cloned().collect();
         let text = access::sign(&access, &home.control_keys(false)?.keys, now, rng).map_err(refused)?;
         // Noted before the first server is told: a command that is cut off may have changed one.
         let family = access.family();
@@ -617,11 +618,11 @@ mod remote {
         is_newest(home, site, &read, from)?;
         let before: Vec<String> = read.servers.rows().iter().map(|(name, _)| name).filter(|name| *name != new).cloned().collect();
         let id = id_of(home, new)?;
-        let mut servers = held.servers.clone();
-        if !servers.contains(&id) {
-            servers.push(id);
+        let mut ids: Vec<String> = held.servers.iter().map(|server| server.id.clone()).collect();
+        if !ids.contains(&id) {
+            ids.push(id);
         }
-        let access = held.for_servers(servers, now);
+        let access = held.for_servers(for_servers(home, &ids, &held.servers)?, now);
         let text = access::sign(&access, &home.control_keys(false)?.keys, now, rng).map_err(refused)?;
         outcome::one(hand_one(ssh, home, new, &text, rng, err))
             .map_err(|failure| Failure::new(exit::REFUSED, "access-not-given", format!("{site} asks its visitors to sign in, and {new} did not say that it took the settings, so the site does not go there: {}", failure.message)))?;
@@ -642,7 +643,7 @@ mod remote {
     pub fn before_push(ssh: &dyn SshTransport, home: &Home, name: &str, site: &str, now: u64, rng: &mut dyn Rng, err: &mut dyn Write) -> Result<(), Failure> {
         let known = known::of(home, site)?;
         let mut members: Vec<String> = Vec::new();
-        for network in networks_of(home, name) {
+        for network in networks_of(home, name)? {
             for member in home.network(&network)?.members {
                 if member != name && !members.contains(&member) {
                     members.push(member);
@@ -670,7 +671,7 @@ mod remote {
             Err(failure) => return Err(failure),
         }
         // A server of a network is not changed alone.
-        let place = networks_of(home, name).into_iter().next().filter(|_| !members.is_empty()).map_or_else(|| format!("--proxy {name}"), |network| format!("--network {network}"));
+        let place = networks_of(home, name)?.into_iter().next().filter(|_| !members.is_empty()).map_or_else(|| format!("--proxy {name}"), |network| format!("--network {network}"));
         let missing = |mode: Mode| {
             Failure::new(
                 exit::REFUSED,
@@ -784,7 +785,7 @@ mod remote {
     /// failures of [`read`] and [`change`].
     #[allow(clippy::too_many_arguments)]
     pub fn sign_in_first(ssh: &dyn SshTransport, home: &Home, name: &str, site: &str, hosts: &[String], rule: &Rule, now: u64, rng: &mut dyn Rng, err: &mut dyn Write) -> Result<(), Failure> {
-        let network = networks_of(home, name).into_iter().next();
+        let network = networks_of(home, name)?.into_iter().next();
         let (servers, place) = match &network {
             Some(network) => (home.network(network)?.members, format!("--network {network}")),
             None => (vec![name.to_string()], format!("--proxy {name}")),

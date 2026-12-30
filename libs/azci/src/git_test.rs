@@ -639,6 +639,94 @@ fn a_repository_of_another_user_is_safe_when_the_settings_of_the_person_name_it(
     assert!(owned(&found(&at).unwrap()).is_ok());
 }
 
+/// An archive that a person unpacks beside a private repository can hold a `.git` that names it. A worktree and a submodule are named back.
+#[test]
+fn a_folder_that_names_a_repository_which_does_not_know_it_is_refused() {
+    let bench = Bench::new("away-from-here");
+    let (private, sent) = (bench.0.join("private"), bench.0.join("sent"));
+    repository(&private);
+    let away = |to: PathBuf| Trouble::LeadsAway { made: sent.clone(), to };
+    let own = private.join(".git");
+    // the file in the place of .git
+    fs::create_dir_all(sent.join("sub")).unwrap();
+    fs::write(sent.join(".git"), "gitdir: ../private/.git\n").unwrap();
+    assert_eq!(plain_git(&sent, &["log", "-1", "--format=%s"]), "first", "git goes there, or this shows nothing");
+    let trouble = Repository::at(&sent.join("sub")).unwrap_err();
+    assert_eq!(trouble, away(own.clone()));
+    assert!(trouble.to_string().contains("safe.directory"));
+    // a worktree of the person, named by a folder that is not this worktree
+    let tree = bench.0.join("tree");
+    plain_git(&private, &["worktree", "add", "-q", "--detach", tree.to_str().unwrap()]);
+    assert_eq!(Repository::at(&tree).unwrap().common, own);
+    fs::write(sent.join(".git"), "gitdir: ../private/.git/worktrees/tree\n").unwrap();
+    assert_eq!(Repository::at(&sent).unwrap_err(), away(own.join("worktrees/tree")));
+    // a folder .git with the objects of another one
+    fs::remove_file(sent.join(".git")).unwrap();
+    plain_git(&sent, &["init", "-q"]);
+    Repository::at(&sent).unwrap();
+    fs::write(sent.join(".git/commondir"), "../../private/.git\n").unwrap();
+    assert_eq!(Repository::at(&sent).unwrap_err(), away(own.clone()));
+    fs::remove_file(sent.join(".git/commondir")).unwrap();
+    // the person said that it is safe: `stays` asks for nothing else
+    let place = Found { top: Some(sent.clone()), folder: own.clone(), common: own.clone() };
+    assert_eq!(stays(&place, &Settings::default(), &|named| Ok(named == sent)), Ok(()));
+    assert_eq!(stays(&place, &Settings::default(), &|_| Ok(false)), Err(away(own)));
+    // a submodule lies in the repository around it, which names its folder
+    let other = bench.0.join("other");
+    repository(&other);
+    plain_git(&private, &["submodule", "--quiet", "add", &other.display().to_string(), "part"]);
+    let part = Repository::at(&private.join("part")).unwrap();
+    assert_eq!((part.top, part.common), (Some(private.join("part")), private.join(".git/modules/part")));
+    // and `--separate-git-dir` into the checkout itself
+    let apart = bench.0.join("apart");
+    plain_git(&bench.0, &["init", "-q", &format!("--separate-git-dir={}", apart.join("own").display()), apart.to_str().unwrap()]);
+    assert_eq!(Repository::at(&apart).unwrap().folder, apart.join("own"));
+}
+
+/// A pipe where git has a file: nobody writes into it, and azci does not wait for that.
+#[cfg(unix)]
+#[test]
+fn a_pipe_in_a_repository_keeps_nobody_waiting() {
+    let bench = Bench::new("pipe");
+    let (pipe, copy) = (bench.0.join("pipe"), bench.0.join("copy"));
+    crate::step_read::tests::pipe(&pipe);
+    let not_a_file = || Trouble::Broken { at: pipe.clone(), why: "not a file".to_string() };
+    assert_eq!(small(&pipe, LARGEST_NAME), Err(not_a_file()));
+    assert_eq!(first_line(&pipe), Err(not_a_file()));
+    assert_eq!(copy_index(&pipe, &copy), Err(not_a_file()));
+    assert_eq!(lent(&pipe, &copy), Err(not_a_file()));
+    // a file of the largest size is read, and one byte more is too much
+    fs::write(bench.0.join("text"), "four").unwrap();
+    assert_eq!(small(&bench.0.join("text"), 4), Ok(Some("four".to_string())));
+    assert!(matches!(small(&bench.0.join("text"), 3), Err(Trouble::Broken { why, .. }) if why == "larger than 3 bytes"));
+}
+
+/// The links that an archive can hold: `.git` itself, and any folder in it that git reads objects and refs from.
+#[cfg(unix)]
+#[test]
+fn a_link_in_a_repository_leads_nowhere_else() {
+    let bench = Bench::new("links");
+    let (private, sent) = (bench.0.join("private"), bench.0.join("sent"));
+    repository(&private);
+    repository(&sent);
+    let (theirs, own) = (private.join(".git"), sent.join(".git"));
+    for part in ["objects", "objects/pack", "refs", "refs/heads", "refs/heads/main", "config"] {
+        let (at, kept) = (own.join(part), bench.0.join("kept"));
+        fs::rename(&at, &kept).unwrap();
+        std::os::unix::fs::symlink(theirs.join(part), &at).unwrap();
+        assert_eq!(Repository::at(&sent).unwrap_err(), Trouble::LeadsAway { made: sent.clone(), to: theirs.join(part) }, "{part}");
+        fs::remove_file(&at).unwrap();
+        fs::rename(&kept, &at).unwrap();
+    }
+    // one that stays in the repository is followed, and one that leads to a folder above itself ends
+    std::os::unix::fs::symlink("..", own.join("refs/around")).unwrap();
+    std::os::unix::fs::symlink("heads/main", own.join("refs/same")).unwrap();
+    Repository::at(&sent).unwrap();
+    fs::rename(&own, bench.0.join("kept")).unwrap();
+    std::os::unix::fs::symlink(&theirs, &own).unwrap();
+    assert_eq!(Repository::at(&sent).unwrap_err(), Trouble::LeadsAway { made: sent, to: theirs });
+}
+
 /// The same on every system: another user made the repository, or a part of it, or the system does not say who did.
 #[test]
 fn a_repository_whose_owner_is_another_one_or_cannot_be_read_is_refused() {
@@ -684,6 +772,41 @@ fn a_folder_that_an_azci_left_goes_after_a_while() {
         sweep(&bench.0);
         assert!(!old.exists() && new.exists() && other.exists());
     }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_git_that_hangs_is_ended() {
+    let bench = Bench::new("hangs");
+    let repo = bench.0.join("repo");
+    repository(&repo);
+    let open = Repository::at(&repo).unwrap();
+    let mut asks = open.command();
+    asks.args(["-c", "alias.wait=!sleep 600", "wait"]);
+    let why = read_within(&asks, Input::Closed, Duration::from_millis(200)).unwrap_err();
+    assert!(matches!(&why, Trouble::Ended { code: None, said, .. } if said.starts_with("it did not end within")), "{why:?}");
+}
+
+#[test]
+fn a_commit_that_would_fill_the_disk_is_not_written() {
+    let bench = Bench::new("fills");
+    let repo = bench.0.join("repo");
+    repository(&repo);
+    fs::write(repo.join("large"), vec![0u8; 100_000]).unwrap();
+    // one file, kept once, under forty names
+    let id = plain_git(&repo, &["hash-object", "-w", "large"]);
+    for number in 0..40 {
+        plain_git(&repo, &["update-index", "--add", "--cacheinfo", &format!("100644,{id},many/{number}")]);
+    }
+    let commit = plain_git(&repo, &["commit-tree", &plain_git(&repo, &["write-tree"]), "-m", "many"]);
+    let (open, tree) = (Repository::at(&repo).unwrap(), bench.0.join("tree"));
+    let files = open.files_of(&commit, &["many/"]).unwrap();
+    assert!(files.len() == 40 && files.iter().all(|file| file.bytes == Some(100_000) && file.id == id && file.path.starts_with("many/")), "{files:?}");
+    let why = open.add_worktree_on(&tree, &commit, 8_000_000).unwrap_err();
+    assert!(matches!(&why, Trouble::NoRoom { bytes: 4_000_008, .. }), "{why:?}");
+    assert!(!tree.exists() && !repo.join(".git/worktrees").exists());
+    open.add_worktree_on(&tree, &commit, 8_000_016).unwrap();
+    assert_eq!(fs::read_dir(tree.join("many")).unwrap().count(), 40);
 }
 
 #[test]
@@ -750,16 +873,16 @@ fn a_held_git_keeps_its_words_and_its_variables() {
 #[cfg(unix)]
 #[test]
 fn a_program_that_is_fed_is_read_at_the_same_time_and_is_ended_when_it_never_ends() {
-    let shell = |text: &str| {
-        let mut command = Command::new("sh");
-        command.args(["-c", text]);
+    let child = |words: &[&str]| {
+        let mut command = Command::new(azul_testroom::child());
+        command.args(words);
         command
     };
     let much = vec![b'x'; 4 << 20];
-    assert!(fed(&shell("cat"), &much).unwrap() == much);
-    let hangs = fed_within(&shell("cat; exec sleep 600"), &much, Duration::from_millis(200)).unwrap_err();
+    assert!(fed(&child(&["copy"]), &much).unwrap() == much);
+    let hangs = read_within(&child(&["copy", "wait", "600000"]), Input::Bytes(Zeroizing::new(much.clone())), Duration::from_millis(200)).unwrap_err();
     assert!(matches!(&hangs, Trouble::Ended { code: None, said, .. } if said.starts_with("it did not end within")), "{hangs:?}");
-    let failed = fed(&shell("cat >/dev/null; echo why >&2; exit 3"), b"x").unwrap_err();
+    let failed = fed(&child(&["swallow", "err", "why", "code", "3"]), b"x").unwrap_err();
     assert!(matches!(&failed, Trouble::Ended { code: Some(3), said, .. } if said == "why"), "{failed:?}");
 }
 

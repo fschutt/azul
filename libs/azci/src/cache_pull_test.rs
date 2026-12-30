@@ -653,15 +653,15 @@ fn the_entry_requests_of_a_pull_carry_pull_1_and_the_list_is_asked_in_pages() {
     let pulling_folder = folder("pulling");
     let pulling = store(&pulling_folder).for_pull();
     assert!(pulling.entries(&key).unwrap().is_empty());
-    assert!(pulling.index_text(None, 500).unwrap().is_some());
-    assert!(pulling.index_text(Some("k:s"), 2).unwrap().is_some());
+    assert!(pulling.index_text(None).unwrap().is_some());
+    assert!(pulling.index_text(Some("k:s:0a")).unwrap().is_some());
     assert_eq!(
         *urls.lock().unwrap(),
         [
             format!("https://cache.test/v2/entries/pool/{key}"),
             format!("https://cache.test/v2/entries/pool/{key}?pull=1"),
-            "https://cache.test/v2/index?limit=500".to_string(),
-            "https://cache.test/v2/index?limit=2&after=k:s".to_string(),
+            "https://cache.test/v2/index".to_string(),
+            "https://cache.test/v2/index?after=k:s:0a".to_string(),
         ]
     );
 }

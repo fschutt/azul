@@ -6,7 +6,8 @@ use std::sync::Arc;
 use azworkspace_core::{
     admin_model::{Role, ServerRole},
     installs_fake::FakeInstall,
-    networks_sample::sample_world,
+    limits::Limits,
+    networks_sample::{sample_world, SAMPLE_SECONDS},
     pages_sample::sample_with_pages,
 };
 
@@ -42,7 +43,7 @@ fn shape(cmds: &[Cmd]) -> Vec<&'static str> {
             Cmd::Notice(None) => "quiet",
             Cmd::Notice(Some(_)) => "notice",
             Cmd::Save => "save",
-            Cmd::Copy(_) | Cmd::CopySecret(_) => "copy",
+            Cmd::Copy(_) | Cmd::CopySays(..) | Cmd::CopySecret(_) => "copy",
             Cmd::Log(..) => "log",
             Cmd::Notify(_) => "notify",
             Cmd::Unfocus => "unfocus",
@@ -112,21 +113,35 @@ fn a_program_is_put_on_a_server_and_the_server_joins_the_first_network_of_its_ki
     assert!(model.has_program(&server, Program::Azproxy));
     let run = st.run.as_ref().expect("the run");
     assert!(matches!(run.ended, Some(Ok(_))));
-    assert_eq!(run.joined.as_deref(), Some("main"));
+    assert_eq!(run.joined.as_deref(), Some("default"));
     assert_eq!(run.stage, 4, "every step was told");
     let nets = model.networks_of_server(&server);
     assert_eq!(nets.len(), 1);
-    assert_eq!(nets[0].name, "main");
+    assert_eq!(nets[0].name, "default");
     assert!(!model.networks_shown(NetworkKind::Pages), "one network is not shown");
     assert!(!st.install_running());
 }
 
 #[test]
-fn with_two_networks_the_server_is_left_for_the_person_to_place() {
+fn beside_other_networks_a_pages_server_joins_default() {
     let (mut model, stage) = world_on(sample_world().0);
     let server = mail_server(&mut model);
     let mut st = ProgramsUi::default();
     let cmds = press_and_run(&mut st, &mut model, &stage, install(&server, Program::Azproxy));
+    assert_eq!(shape(&cmds), ["save", "sync"]);
+    assert_eq!(st.run.as_ref().and_then(|run| run.joined.as_deref()), Some("default"));
+    assert_eq!(model.networks_of_server(&server).iter().map(|net| net.name.as_str()).collect::<Vec<_>>(), ["default"]);
+}
+
+#[test]
+fn with_two_networks_of_runners_the_server_is_left_for_the_person_to_place() {
+    let (mut model, stage) = world_on(sample_world().0);
+    let server = mail_server(&mut model);
+    let owner = model.people.iter().find(|p| p.role == Role::Owner).map(|p| p.id.clone()).expect("an owner");
+    let limits = Limits::default();
+    let _second = model.add_network(&PagesCtx { actor: &owner, today: azworkspace_core::groups::day_of(SAMPLE_SECONDS), limits: &limits }, "second", NetworkKind::Runners).expect("a second network");
+    let mut st = ProgramsUi::default();
+    let cmds = press_and_run(&mut st, &mut model, &stage, install(&server, Program::Azci));
     assert_eq!(shape(&cmds), ["save"]);
     let run = st.run.as_ref().expect("the run");
     assert!(matches!(run.ended, Some(Ok(_))));

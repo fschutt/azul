@@ -986,8 +986,7 @@ pub(crate) fn reduce(ws: &mut Ws, act: MonitorAct, out: &mut Vec<Effect>) {
         }
         MonitorAct::ExportCopy => {
             if let Some(shown) = &ws.monitor.export {
-                out.push(Effect::Copy(shown.text.clone()));
-                say(ws, "azworkspace-graphs-copied");
+                out.push(Effect::CopySays(shown.text.clone(), Words::new("azworkspace-graphs-copied")));
             }
         }
         MonitorAct::ExportSave => {

@@ -39,6 +39,7 @@ pub mod autoreview;
 pub mod comment_context;
 pub mod style_guard;
 pub mod debug;
+mod own_builds;
 pub mod pipeline;
 pub mod regression;
 pub mod rewrite_source;
@@ -893,6 +894,16 @@ pub fn generate_chrome_screenshot_with_debug(
     Ok(layout_json)
 }
 
+/// A page for Chrome in the folder for temporary files, which is removed when the value is dropped.
+///
+/// The folder can be that of all accounts of the computer (`/tmp`). So the name is a random one that was not there before: with a known
+/// name another account could put its own page there, or a link to a file of ours that is then overwritten.
+pub(crate) fn scratch_page(folder: &Path, html: &str) -> std::io::Result<tempfile::NamedTempFile> {
+    let page = tempfile::Builder::new().prefix("azul-doc-").suffix(".html").tempfile_in(folder)?;
+    fs::write(page.path(), html)?;
+    Ok(page)
+}
+
 /// Layout extraction using Chrome's dump-dom with inline script
 fn generate_simple_layout_info(
     chrome_path: &str,
@@ -934,7 +945,6 @@ fn generate_simple_layout_info(
 })()"#;
 
     // Create temp HTML with the script embedded
-    let temp_html = temp_dir.join("chrome_simple_layout.html");
     let original_content = fs::read_to_string(test_file)?;
 
     // Inject script that writes to a pre element SYNCHRONOUSLY
@@ -959,7 +969,8 @@ fn generate_simple_layout_info(
         )
     };
 
-    fs::write(&temp_html, &extraction_html)?;
+    // removed at the end of this function
+    let temp_html = scratch_page(temp_dir, &extraction_html)?;
 
     // Use dump-dom - the script runs synchronously during parsing
     let output = Command::new(chrome_path)
@@ -972,10 +983,8 @@ fn generate_simple_layout_info(
         .arg("--disable-gpu")
         .arg("--dump-dom")
         .arg(format!("--window-size={},{}", width, height))
-        .arg(format!("file://{}", temp_html.display()))
+        .arg(format!("file://{}", temp_html.path().display()))
         .output()?;
-
-    let _ = fs::remove_file(&temp_html);
 
     if !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr);
@@ -2021,3 +2030,7 @@ fn extract_css_from_xml(xml_content: &str) -> anyhow::Result<String> {
 
     Ok(css)
 }
+
+#[cfg(test)]
+#[path = "scratch_page_test.rs"]
+mod scratch_page_test;

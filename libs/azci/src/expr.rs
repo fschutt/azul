@@ -13,8 +13,10 @@
 
 use std::{
     collections::BTreeMap,
-    path::{Path, PathBuf},
+    path::Path,
 };
+
+use crate::{dircache::Digests, file_worker::Worker};
 
 /// Longer expressions are not read.
 const LONGEST: usize = 8192;
@@ -240,8 +242,8 @@ pub struct Context {
     unknown_under: Vec<String>,
     /// Known while the job runs: `success()` and its like.
     status: Option<RunStatus>,
-    /// The folder whose files `hashFiles` reads, while the job runs.
-    folder: Option<PathBuf>,
+    /// What `hashFiles` says of the folder of the job while it runs.
+    digests: Option<Digests>,
 }
 
 impl Context {
@@ -273,9 +275,14 @@ impl Context {
         self.status = Some(status);
     }
 
-    /// The folder whose files `hashFiles` reads.
-    pub fn set_folder(&mut self, folder: &Path) {
-        self.folder = Some(folder.to_path_buf());
+    /// The folder whose files `hashFiles` reads, and who opens them. The files are as they are now: the next step sets it again.
+    pub fn set_folder(&mut self, folder: &Path, worker: &Result<Worker, String>) {
+        self.digests = Some(Digests::of(folder, worker));
+    }
+
+    /// What `hashFiles` was asked for so far.
+    pub fn digests(&self) -> Option<&Digests> {
+        self.digests.as_ref()
     }
 
     /// The cell of a matrix: `os` and its value, `family.key` and its value.
@@ -964,8 +971,9 @@ fn call(name: &str, args: &[Ast], context: &Context) -> Value {
                 _ => Value::unknown(),
             }
         }
-        ("hashfiles", patterns) if !patterns.is_empty() => match (&context.folder, patterns.iter().map(Value::text).collect::<Option<Vec<String>>>()) {
-            (Some(folder), Some(patterns)) => Value::Text(crate::dircache::Listing::new(folder).hash_files(&patterns)),
+        ("hashfiles", patterns) if !patterns.is_empty() => match (&context.digests, patterns.iter().map(Value::text).collect::<Option<Vec<String>>>()) {
+            // `no_digest_in` says why there is none
+            (Some(digests), Some(patterns)) => digests.hash(&patterns).map_or_else(|_| Value::unknown(), Value::Text),
             _ => Value::unknown(),
         },
         // any other function is not one of GitHub's
@@ -1191,6 +1199,28 @@ fn unknown_names(part: &str, context: &Context, out: &mut Vec<String>) {
         if !out.contains(&shown) {
             out.push(shown);
         }
+    }
+}
+
+/// Why a `hashFiles` in a text that is not known has no answer, for example the folder that it could not read. The text is an `if:` where it has no `${{ }}`.
+/// No file is read for this: only what was asked for before counts, and `false && hashFiles('x')` asks for nothing.
+pub fn no_digest_in(text: &str, context: &Context) -> Option<String> {
+    let digests = context.digests.as_ref()?;
+    let sources = if text.contains("${{") { parts(text) } else { vec![text.to_string()] };
+    sources.iter().filter_map(|source| parse(source)).find_map(|ast| no_digest(&ast, context, digests))
+}
+
+fn no_digest(ast: &Ast, context: &Context, digests: &Digests) -> Option<String> {
+    let inner = |ast: &Ast| no_digest(ast, context, digests);
+    match ast {
+        Ast::Literal(_) | Ast::Path(_) => None,
+        Ast::Star(one) | Ast::Each(one, _) | Ast::Not(one) => inner(one),
+        Ast::Member(one, other) | Ast::Binary(_, one, other) => inner(one).or_else(|| inner(other)),
+        Ast::Call(name, args) if name == "hashfiles" => {
+            let patterns = args.iter().map(|arg| eval(arg, context).text()).collect::<Option<Vec<String>>>()?;
+            digests.known(&patterns)?.err()
+        }
+        Ast::Call(_, args) => args.iter().find_map(inner),
     }
 }
 

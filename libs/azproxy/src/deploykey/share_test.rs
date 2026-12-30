@@ -1,11 +1,7 @@
-use std::{net::IpAddr, sync::Mutex};
-
 use azul_crypto::rng::OsRng;
-use azul_storage::{HttpCall, HttpReply, Transport};
 
 use super::*;
 use crate::{
-    catchup::{self, CatchUp},
     deploykey::{
         bed::{live_on, proxy_of, roomy, Bed, CLOSED, NOW, WIDER},
         list::{sign as sign_list, May},
@@ -13,45 +9,19 @@ use crate::{
         take::{grants, Done},
         Secret,
     },
-    fixtures::HOST,
-    proxylist::{self, Member, ProxyList},
-    records::fingerprint,
+    fixtures::{in_network, HOST},
+    netsite,
+    peers::takes::{
+        tests::{live_text, look_with, on_network, words_of, Log, Other},
+        Partner,
+    },
 };
 
-const A: &str = "203.0.113.1";
-const B: &str = "203.0.113.2";
-const C: &str = "203.0.113.3";
-
-/// Two servers of one network with the site; `asked` are the questions that one asks the other.
+/// Two servers of one network with the site; `log` are the questions that one asks the other.
 struct Two {
     bed: Bed,
     b: Store,
-    asked: Mutex<Vec<String>>,
-    off: Mutex<bool>,
-}
-
-/// The way from the server at `from` to the one that `to` is.
-struct Way<'a> {
-    two: &'a Two,
-    from: &'static str,
-    to: &'a Store,
-}
-
-impl Transport for Way<'_> {
-    fn send(&self, call: &HttpCall) -> Result<HttpReply, String> {
-        if *self.two.off.lock().unwrap() {
-            return Err("no route".to_string());
-        }
-        let path = format!("/{}", call.url.strip_prefix("http://").ok_or("not http")?.split_once('/').ok_or("no path")?.1);
-        self.two.asked.lock().unwrap().push(path.rsplit('/').take(3).collect::<Vec<_>>().join(" "));
-        let from: IpAddr = self.from.parse().unwrap();
-        let answer = catchup::answer(self.to, &path, Some(from), &mut OsRng, NOW).ok_or("no answer")?;
-        let body = match answer.body {
-            crate::http::Body::Bytes(bytes) => bytes,
-            _ => Vec::new(),
-        };
-        Ok(HttpReply { status: answer.status, headers: Vec::new(), body })
-    }
+    log: Log,
 }
 
 impl Two {
@@ -59,13 +29,11 @@ impl Two {
         let bed = Bed::new();
         let b = proxy_of(&bed.dir, "b", &bed.owner);
         bed.owner_puts_on(&b.ensure_site(HOST).unwrap(), 1, CLOSED);
-        let member = |name: &str, store: &Store, address: &str| Member { name: name.to_string(), id: fingerprint(&store.bridge_public().unwrap()), link: crate::fixtures::link_of(store), addresses: vec![address.parse().unwrap()], place: None, port: None };
-        let list = ProxyList { network: "main".to_string(), serial: 1, issued: NOW, members: vec![member("a", &bed.proxy, A), member("b", &b, B)] };
-        let signed = proxylist::sign(&list, &bed.owner, NOW, &mut OsRng).unwrap();
+        in_network("main", 1, &bed.owner, &[("a", &bed.proxy), ("b", &b)]);
         for store in [&bed.proxy, &b] {
-            proxylist::accept(store, &signed, NOW).unwrap();
+            netsite::accept(store, &on_network(&bed.publisher, &bed.owner, |_| ()), NOW).unwrap();
         }
-        Two { bed, b, asked: Mutex::default(), off: Mutex::default() }
+        Two { bed, b, log: Log::default() }
     }
 
     fn site_b(&self) -> Store {
@@ -75,7 +43,7 @@ impl Two {
     /// The next list, given to `to`, for the servers `servers`.
     fn give(&self, change: &Change, servers: &[&Store], to: &[&Store], now: u64) {
         let held = [&self.bed.proxy, &self.b].iter().filter_map(|store| list::held(&store.site(HOST).unwrap(), NOW).unwrap()).max_by_key(|keys| keys.serial);
-        let ids: Vec<String> = servers.iter().map(|store| crate::control::proxy_fingerprint(store).unwrap()).collect();
+        let ids: Vec<crate::records::ForServer> = servers.iter().map(|store| crate::serverlist::here(store).unwrap()).collect();
         let keys = next(HOST, &ids, held.as_ref(), change, now).unwrap();
         let text = sign_list(&keys, &self.bed.owner, NOW, &mut OsRng).unwrap();
         for store in to {
@@ -90,17 +58,26 @@ impl Two {
         secret
     }
 
+    /// The server `to`, as `asker` reaches it.
+    fn way(&self, asker: &Store, to: &Store) -> Other {
+        Other::of(to, asker).with(&self.log)
+    }
+
     /// B looks at A, once.
     fn b_looks(&self) -> Vec<String> {
-        CatchUp { store: &self.b, limits: &roomy(), transport: &Way { two: self, from: B, to: &self.bed.proxy } }.look(NOW)
+        self.b_looks_with(&roomy(), NOW)
+    }
+
+    fn b_looks_with(&self, limits: &Limits, now: u64) -> Vec<String> {
+        look_with(&self.b, limits, &[&self.way(&self.b, &self.bed.proxy)], now)
     }
 
     fn a_looks(&self) -> Vec<String> {
-        CatchUp { store: &self.bed.proxy, limits: &roomy(), transport: &Way { two: self, from: A, to: &self.b } }.look(NOW)
+        look_with(&self.bed.proxy, &roomy(), &[&self.way(&self.bed.proxy, &self.b)], NOW)
     }
 
     fn asked(&self) -> Vec<String> {
-        std::mem::take(&mut self.asked.lock().unwrap())
+        words_of(&self.log)
     }
 }
 
@@ -182,7 +159,7 @@ fn a_server_with_a_full_disk_fetches_no_version_of_a_key_and_asks_again_later() 
     let two = Two::new();
     let secret = two.key("GitHub", May::Live, &[&two.bed.proxy]);
     assert_eq!(two.bed.upload(&secret, Do::Live, 2, CLOSED), Ok(Done::Live));
-    let look = |limits: &Limits, now: u64| CatchUp { store: &two.b, limits, transport: &Way { two: &two, from: B, to: &two.bed.proxy } }.look(now);
+    let look = |limits: &Limits, now: u64| two.b_looks_with(limits, now);
     let full = crate::deploykey::room::tests::full();
     let lines = look(&full, NOW);
     assert!(lines.iter().any(|line| line.contains("version 2 of a, uploaded with a deploy key, is not fetched") && line.contains("too full")), "{lines:?}");
@@ -194,38 +171,22 @@ fn a_server_with_a_full_disk_fetches_no_version_of_a_key_and_asks_again_later() 
     assert_eq!(live_on(&two.site_b()), 2, "{lines:?}");
 }
 
-/// The way from b to a, and to a third server.
-struct Ways<'a> {
-    two: &'a Two,
-    c: &'a Store,
-}
-
-impl Transport for Ways<'_> {
-    fn send(&self, call: &HttpCall) -> Result<HttpReply, String> {
-        let to = if call.url.contains(C) { self.c } else { &self.two.bed.proxy };
-        Way { two: self.two, from: B, to }.send(call)
-    }
-}
-
 #[test]
 fn a_stop_that_the_second_server_knows_counts_before_the_version_of_the_first() {
     let two = Two::new();
     let c = proxy_of(&two.bed.dir, "c", &two.bed.owner);
     two.bed.owner_puts_on(&c.ensure_site(HOST).unwrap(), 1, CLOSED);
     let all = [&two.bed.proxy, &two.b, &c];
-    let mut list = proxylist::held(two.b.root(), "main").unwrap().unwrap();
-    list.members.push(Member { name: "c".to_string(), id: fingerprint(&c.bridge_public().unwrap()), link: crate::fixtures::link_of(&c), addresses: vec![C.parse().unwrap()], ..list.members[0].clone() });
-    list.serial += 1;
-    let signed = proxylist::sign(&list, &two.bed.owner, NOW, &mut OsRng).unwrap();
-    for store in all {
-        proxylist::accept(store, &signed, NOW).unwrap();
-    }
+    in_network("main", 2, &two.bed.owner, &[("a", &two.bed.proxy), ("b", &two.b), ("c", &c)]);
+    netsite::accept(&c, &on_network(&two.bed.publisher, &two.bed.owner, |_| ()), NOW).unwrap();
     let (secret, add) = new_key(HOST, Wish::new("GitHub", May::Live), &mut OsRng).unwrap();
     two.give(&add, &all, &all, NOW);
     // The key was taken from its owner and stopped. a, which b asks first, did not hear of it and has a version of the thief.
     assert_eq!(two.bed.upload(&secret, Do::Live, 2, CLOSED), Ok(Done::Live));
     two.give(&Change::Stop("GitHub".to_string()), &all, &[&c], NOW + 1);
-    let lines = CatchUp { store: &two.b, limits: &roomy(), transport: &Ways { two: &two, c: &c } }.look(NOW);
+    let ways = [&two.bed.proxy, &c].map(|other| two.way(&two.b, other));
+    let partners = [&ways[0] as &dyn Partner, &ways[1]];
+    let lines = look_with(&two.b, &roomy(), &partners, NOW);
     assert_eq!(live_on(&two.site_b()), 1, "{lines:?}");
     assert!(list::held(&two.site_b(), NOW).unwrap().unwrap().keys.is_empty(), "{lines:?}");
     let asked = two.asked();
@@ -293,7 +254,7 @@ fn a_version_that_the_owner_took_back_does_not_reach_a_server_that_was_off() {
     })
     .unwrap();
     let (path, _) = two.bed.package(&secret, Do::Ask, 9, WIDER);
-    let bytes = std::fs::read(two.bed.site.version_dir(&waits.ticket.build).unwrap().join(catchup::SIGNED_FILE)).unwrap();
+    let bytes = std::fs::read(two.bed.site.version_dir(&waits.ticket.build).unwrap().join(crate::store::SIGNED_FILE)).unwrap();
     std::fs::write(&path, bytes).unwrap();
     let why = take::take_in(&two.site_b(), &roomy(), NOW, &path, &waits).unwrap_err().message;
     assert!(why.contains("deploy-behind"), "{why}");
@@ -312,7 +273,7 @@ fn a_version_that_waited_on_a_server_that_was_off_and_was_taken_back_meanwhile_d
     assert_eq!(take::tickets(&two.site_b()).len(), 1, "it waits on both");
     // b is off. The owner lets it live, and goes back from it on the whole network.
     two.give(&two.bed.yes(&waits), &[&two.bed.proxy, &two.b], &[&two.bed.proxy], NOW + 1);
-    let release = Release { network: "main".to_string(), host: HOST.to_string(), new: waits.ticket.build, old: Some(old), percent: 0, database: crate::released::Database::NotOnAFile, issued: NOW + 5 };
+    let release = Release { network: "main".to_string(), origin: crate::fixtures::ORIGIN, host: HOST.to_string(), new: waits.ticket.build, old: Some(old), percent: 0, database: crate::released::Database::NotOnAFile, issued: NOW + 5 };
     released::accept(&two.bed.proxy, &released::sign(&release, &two.bed.owner, NOW, &mut OsRng).unwrap(), NOW, 30).unwrap();
     two.bed.site.set_current(&first).unwrap();
     take::settle(&two.bed.site, &roomy(), NOW);
@@ -367,7 +328,7 @@ fn only_the_servers_of_the_list_get_anything() {
     let own = crate::control::proxy_fingerprint(&two.b).unwrap();
     let build = take::tickets(&two.bed.site)[0].ticket.build;
     assert!(export(&two.bed.site, &own, NOW).is_none() && package(&two.bed.site, &own, &build, NOW).is_none());
-    assert_eq!(catchup::tests::live_text(&two.bed.proxy, "main", &two.b.bridge_public().unwrap(), B), "", "the owner did not put the site on the network either");
+    assert_eq!(live_text(&two.bed.proxy, &two.b), format!("{HOST} 1\n"), "b hears of the version of the owner and of no other one");
     let _ = two.b_looks();
     assert_eq!(live_on(&two.site_b()), 1);
     // A build without a ticket is no build of a key: the version of the owner has its own way.
@@ -391,7 +352,7 @@ fn what_another_server_makes_up_is_refused_and_not_fetched_again_and_again() {
     assert_eq!(wanted.iter().map(|signed| signed.ticket.version).collect::<Vec<_>>(), [6]);
     // The package that comes for it is another one: refused, and not asked for again in the next minutes.
     let (other, _) = two.bed.package(&secret, Do::Preview, 8, CLOSED);
-    assert!(take_package(&two.site_b(), &std::fs::read(other).unwrap(), &wanted[0], &roomy(), NOW).is_err());
+    assert!(take_package(&two.site_b(), &other, &wanted[0], &roomy(), NOW).is_err());
     assert!(wanted_at(&[&good.text], NOW + 60).is_empty());
     assert!(wanted_at(&[&good.text], NOW + 3_700).is_empty(), "its link is over by then");
     let (stranger, _) = crate::records::generate_control_key(&mut OsRng).map(|(_, secret)| (secret, ())).unwrap();

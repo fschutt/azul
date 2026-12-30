@@ -25,7 +25,7 @@ struct Bench {
 fn bench() -> Bench {
     let dir = TempDir::new("azproxy-app-database");
     let proxy = Store::new(dir.path().join("root"));
-    crate::commands::keygen(proxy.root(), &mut Vec::new()).unwrap();
+    crate::commands::make_keys(&proxy, crate::commands::Keys::Missing, &mut Vec::new()).unwrap();
     std::fs::write(proxy.root().join("azrun.sock"), b"").unwrap();
     let site = proxy.ensure_site(HOST).unwrap();
     Bench { dir, proxy, site, keys: keyset() }
@@ -220,10 +220,10 @@ fn what_the_owner_released_goes_live_when_the_network_keeps_it_in_a_file() {
     for database in [Database::OnAFile, Database::NotOnAFile] {
         let bench = bench();
         bench.put(1, ON_A_FILE, Put::AsSet);
-        let release = released::Release { network: "main".to_string(), host: HOST.to_string(), new: bench.root_of(1), old: None, percent: 100, database, issued: NOW };
-        std::fs::create_dir_all(released::dir(bench.proxy.root())).unwrap();
-        std::fs::write(released::dir(bench.proxy.root()).join(format!("{HOST}.txt")), format!("{}sig 00\n", release.body())).unwrap();
-        assert!(released::held(bench.proxy.root(), HOST).is_some());
+        let release = released::Release { network: "main".to_string(), origin: crate::fixtures::ORIGIN, host: HOST.to_string(), new: bench.root_of(1), old: None, percent: 100, database, issued: NOW };
+        std::fs::create_dir_all(released::dir(&bench.proxy)).unwrap();
+        std::fs::write(released::dir(&bench.proxy).join(format!("{HOST}.txt")), format!("{}sig 00\n", release.body())).unwrap();
+        assert!(released::held(&bench.proxy, HOST).is_some());
         bench.plan(1);
         let note = crate::rollout::take(&bench.site, &Limits::default(), &Shared::new(None));
         match database {

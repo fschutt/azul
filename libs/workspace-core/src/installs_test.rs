@@ -62,7 +62,7 @@ fn the_name_of_a_program_comes_from_the_name_of_the_server() {
         }
         assert!(valid_name(&got), "{got}");
     }
-    let long = add(&mut ws, &"x".repeat(40), "198.51.100.200", vec![ServerRole::Pages]);
+    let long = add(&mut ws, &"x".repeat(NETWORK_NAME_MAX + 8), "198.51.100.200", vec![ServerRole::Pages]);
     assert_eq!(ws.program_name(&long, Program::Azproxy).len(), NETWORK_NAME_MAX);
 }
 
@@ -75,8 +75,8 @@ fn a_program_name_that_another_server_has_gets_the_id_of_the_server() {
     install(&mut ws, &a, Program::Azproxy);
     assert_eq!(ws.program_name(&a, Program::Azproxy), "web");
     assert_eq!(ws.program_name(&b, Program::Azproxy), format!("web-{b}"));
-    let long = add(&mut ws, &"y".repeat(40), "198.51.100.103", vec![ServerRole::Pages]);
-    let twin = add(&mut ws, &"y".repeat(40), "198.51.100.104", vec![ServerRole::Pages]);
+    let long = add(&mut ws, &"y".repeat(NETWORK_NAME_MAX + 8), "198.51.100.103", vec![ServerRole::Pages]);
+    let twin = add(&mut ws, &"y".repeat(NETWORK_NAME_MAX + 8), "198.51.100.104", vec![ServerRole::Pages]);
     install(&mut ws, &long, Program::Azproxy);
     let name = ws.program_name(&twin, Program::Azproxy);
     assert!(name.len() <= NETWORK_NAME_MAX && name.ends_with(&twin) && valid_name(&name), "{name}");

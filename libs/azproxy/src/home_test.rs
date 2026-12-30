@@ -8,10 +8,10 @@ fn record() -> ProxyRecord {
 
 #[test]
 fn a_name_is_plain_and_short() {
-    for good in ["web", "my-site.1", "a_b", "A"] {
+    for good in ["web", "my-site.1", "a_b", "A", "1a", &"x".repeat(NAME_MAX)] {
         assert!(valid_name(good), "{good}");
     }
-    for bad in ["", ".hidden", "-x", "a b", "a/b", "ü", &"x".repeat(NAME_MAX + 1)] {
+    for bad in ["", ".hidden", "-x", "_x", "a b", "a/b", "ü", &"x".repeat(NAME_MAX + 1)] {
         assert!(!valid_name(bad), "{bad:?}");
     }
 }

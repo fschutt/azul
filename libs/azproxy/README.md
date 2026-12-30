@@ -241,17 +241,18 @@ A network is a name for proxies that get the same pages. It is a file on the own
 folder of azproxy. AzWorkspace reads and writes the same file through the library of this program. The `/deploy` of AzDrive
 puts a page on one proxy, the one of its record in `proxies/NAME`, and does not read the networks:
 
-The first server that is installed makes the network `main`; a later one joins when it is told to (`install --network main`,
-or `network add`):
+A server that is installed without `--network` joins the network `default`, which is made when there is none. `install --network shop`
+puts it into `shop` instead. A server that is in a network stays in it when it is installed again. `azproxy network` shows all of them:
 
 ```text
-azproxy network add main two
+azproxy install root@203.0.113.7
 azproxy deploy ./site --site pages.example.org
-azproxy status --network main
+azproxy network
 ```
 
-* `deploy` needs the folder (or a `.sdt` file) and, the first time, the site. With one network the network is not said, and
-  the folder is remembered for the site (`folders/HOST.txt` in the folder of azproxy), so the next time `azproxy deploy ./site`
+* `deploy` needs the folder (or a `.sdt` file) and, the first time, the site. Without `--network` a new site goes to `default`; when there
+  are other networks and no `default`, `deploy` names them and stops. The network and
+  the folder are remembered for the site (`folders/HOST.txt` in the folder of azproxy), so the next time `azproxy deploy ./site`
   is all. The first version goes live at once; after it the site is in the mode `staged`, so a new version is kept on every
   server until `azproxy deploy --percent N` names who sees it, and the version that is live keeps answering. With
   `"first": "staged"` under `deploy` in `azproxy.json` the first version is kept on the servers too, and so is each next one until a version has
@@ -262,20 +263,20 @@ azproxy status --network main
   browser. The file is not part of the page. `package` and `deploy` check it against the files of the folder and say what
   does not fit (`libs/sdt/CUT.md`, "Apps").
 * A site counts its versions: 1, 2, 3 (a deploy takes one more than the highest that this computer built or that a server
-  holds). `azproxy deploy --percent 5`, `azproxy preview` and `azproxy rollback` need no numbers when they are run in the
+  holds). `azproxy deploy --percent 5`, `azproxy site preview` and `azproxy rollback` need no numbers when they are run in the
   folder that was deployed: the servers say which version is staged and which is live, so a version that CI or another computer
   built can be rolled out too. `rollback` puts everybody back on the version before; the new one stays on the servers.
 * One file for every proxy. The owner key signs the file; each proxy checks the signature against the publisher it has pinned.
   No key of a proxy is in the file, so a proxy that is added later takes the same file as it is.
-* A network has at most 15 proxies: each takes one of the 16 key slots of the sealed file, and one slot is the owner's. A sentence says so when the limit is passed, and a proxy beyond it goes into a second network (a proxy may be in two).
+* A network has at most 15 proxies: each takes one of the 16 key slots of the sealed file, and one slot is the owner's. A sentence says so when the limit is passed, and a proxy beyond it goes into a second network. A server is in one network at most.
 * Each proxy follows the same public link on its own, or gets the same file from a deploy. A new file reaches them within
   `poll-seconds` of each other, not at one moment. Each proxy switches at once and whole, so a visitor sees one version at a
   time from one proxy. Two proxies may show two versions for up to that long.
 * **The servers of a network share the work of the apps.** An app that keeps no files on the server runs on all of them, and each request
   goes to the one that has room. An app that keeps files (uploads, plugins, a database in a file) runs on one server, and the others pass its
   requests there; while that server is down the app answers 503. The servers choose it themselves: the one that has the files, or any one
-  for a new app. `azproxy set --site HOST --runs-on SERVER --network NAME` moves it; the files have to be brought there first. A server that is alone now, or in more than
-  one network, does not start an app whose files are on another server either: `--runs-on here --proxy NAME` says that they are there. A folder
+  for a new app. `azproxy set --site HOST --runs-on SERVER --network NAME` moves it; the files have to be brought there first. A server that is alone now
+  does not start an app whose files are on another server either: `--runs-on here --proxy NAME` says that they are there. A folder
   with `preview = "empty"` (a cache, backups) does not count, and neither does the folder of the database file when the site has its database
   on another machine (`azproxy relay bind`). `azproxy status --network NAME` says where each app runs and what a person has to decide.
 * **The servers of a network trust each other with the visitors and the secrets of all apps.** They run the app requests of each other and
@@ -283,16 +284,16 @@ azproxy status --network main
   with their keys, which each of these servers shows to visitors. Whoever takes over one server of the network can use that on every other
   one. Not among it: the files an app keeps on another server, secrets that a person set, passwords of databases,
   and new versions, which only the publisher can sign. A server that has to be kept apart goes into another
-  network, or none. A server that is in two networks runs its apps by itself: it does not know which network a site belongs to.
+  network, or none.
 * `network remove` and `remove` sign a new list, and the others refuse the server that is out from the moment they have it. It still
   knows the secrets that the apps had; the command names them and how to set new ones.
-* The proxies of a network have one text of the owner in common: the signed proxy list (`proxylist.rs`). It names each server with the id of its
-  key, its addresses and its place, has a serial, and is signed with the owner's control key (suite 3). `install --network`,
-  `network create`, `network add`, `network remove` and `remove` sign a new one, keep it on this computer (`lists/NETWORK.txt`) and give it to every server over ssh. Each
-  server keeps the list with the highest serial (`<state>/proxylist/NETWORK.txt`), answers it on port 80 at
-  `/.well-known/azproxy-list/NETWORK`, and asks the other servers of the list for theirs every `poll-seconds`, so a server that
-  was off when the list changed takes the new one from a peer. A list with the same serial and other bytes, or one that the
-  control key did not sign, is refused.
+* The proxies of a network have one text of the owner in common: the signed server list (`serverlist.rs`; its format is the one of the crate
+  `libs/mesh`, which azci uses too). It names each server with the id of its key, its addresses and its place, has a serial, and is signed with the
+  owner's control key (suite 3). `install`, `network move`, `network remove` and `remove` sign a new one, keep it on this computer
+  (`lists/NETWORK.txt`) and give it to every server over ssh. Each server keeps it in `<state>/network/NETWORK.txt`, the one file that says in which
+  network the server is, and the servers hand it on among themselves: one that was off when the list changed takes the new one from another server.
+  A list that the control key did not sign is refused. A server that was taken out stays out, whatever an older list says, until the owner puts it in
+  again.
 * The id of a site is made once for the host (`sites/@HOST` in the folder of azproxy), so every proxy takes the file as the
   same site.
 * `follow`, `deploy` and `status` with `--network NAME` do it for each proxy, one after the other. A proxy that fails is a
@@ -305,12 +306,16 @@ azproxy status --network main
   A release is followed once and never after a later order of the owner, whatever the clocks said (`releases/marks/HOST.txt`). One for everybody names
   the version that goes, so that `deploy --percent 100 --version OLD` also reaches a server that was off.
   `deploy --proxy NAME` makes none: a version that is tried on one server stays there, and the others fetch it and show nothing of it.
-* `network remove NAME PROXY` takes a proxy out and raises the epoch of the network. A proxy that is out gets no further
-  file from a deploy. It keeps the files it has and still answers with them. Take the site off it with
-  `azproxy site remove HOST --proxy PROXY`.
-  A list that no server took ends the command with a status that is not 0, and the last line says what to type: until a server has the
-  list, the proxy that was taken out keeps its access.
-* `network add NAME PROXY` puts a proxy in. The next deploy to the network puts the file on that proxy too.
+* `network move SERVER NAME` puts a server into a network, out of the one where it was, and brings the sites of the new network to it. For example,
+  `azproxy network move fra1 shop` takes `fra1` out of `default`. `network create NAME` makes the network first; `default` is made when it is missing.
+* `network remove SERVER` takes a server out of its network. A server that is out gets no further file from a deploy. It keeps the files it has
+  and still answers with them, and the command names these sites. Take a site off it with `azproxy site remove HOST --proxy SERVER`.
+  A server that was moved to another network keeps its sites from before in the same way, and gives nothing of them to the servers of the new network:
+  each site carries the id of the network that it was put on, and the id is made anew when a network is founded.
+  A server that did not take the new list ends either command with a status that is not 0, and the last line says what to type: until the servers have
+  the list, the one that was taken out keeps its access.
+* `network delete NAME` deletes a network that has no server. With `--forget` only this computer forgets it, also one with servers, and no server is
+  asked. The command says first what goes on without it, and which servers did not hear of a removal, and asks. It is for a network that was deleted and founded again on another computer.
 * A file is made in one suite (suite 3, P-384 and ML-KEM-1024 together, for the signature that names the publisher, is the
   default), and the pinned publisher of a proxy is the hash of the public keys of that suite. A mix is refused with a sentence
   that says what to do (see `libs/sdt/CUT.md`).
@@ -337,12 +342,12 @@ so and the same command finishes it.
   The `deploy` line is printed only for a network with no site.
 * A server that was off during a deploy, or joins later, takes the sites of its network from the others (`netsite.rs`). `deploy --network`
   signs a short text for each site: its host, the key that signs its versions, its mode, whether only some visitors see it, and the build
-  that was approved. A server keeps the texts (`<state>/network-sites/NETWORK/HOST.txt`), makes each site it does not have and takes the highest
+  that was approved. A server keeps the texts (`network-sites/HOST.txt` in the folder of the network, `store/rooms.rs`), makes each site it does not have and takes the highest
   version the others show. `site remove --network` signs that the site is gone, and a server that was off removes it then. A site given to
   one server with `--proxy` stays there. The certificate comes from the others too (`certshare.rs`),
-  sealed to the key of the server that asks: for a server that has none, or whose own ends within 30 days. So a renewal on one server
+  sealed to the key of the server that asks, and without the key of the ACME account, which comes from your computer alone: for a server that has none, or whose own ends within 30 days. So a renewal on one server
   is one on all, and one that was exchanged early stays exchanged.
-* `--dns NAME` gives the network a name in DNS (`dns/NETWORK`, kept once): an address record for each address of each server,
+* `--dns NAME` gives the network a name in DNS (kept once on your computer, in the notes about this network: `rooms/ID/dns`): an address record for each address of each server,
   so a browser that finds one address dead tries the next. After every `install --network` and `remove` a line names the
   records the name has to have (not proxied, TTL 300). With `--token - < FILE` the records are written at Cloudflare (the token
   needs Zone DNS Edit): the missing ones are made, the ones of a server that left are deleted, and a record of the name that
@@ -457,9 +462,9 @@ the authority fetches `http://HOST/.well-known/acme-challenge/TOKEN` on port 80,
 
 * **One account key for the network.** This computer makes one ES256 key for the network (or the one server) and the authority, a
   file of mode 0600 in `<home>/acme/`, and sends it over ssh on the standard input (never as an argument) to
-  the file of the same name (`account-NETWORK-AUTHORITY.key`) in `<state>/acme/` of every server, mode 0600 in a folder of mode 0700,
-  owned by the service user. A server that is in two networks has the account of each, `sites/HOST/acme-account` names the one of the
-  website, and it answers and orders for a website with that one only. It is never printed
+  the file of the same name (`account-ID-AUTHORITY.key`, with the id of the network: one that is founded again under an old name gets an account of its own) in `<state>/acme/` of every server, mode 0600 in a folder of mode 0700,
+  owned by the service user. `sites/HOST/acme-account` names the account of the website, and the
+  server answers and orders for a website with that one only: a server that was moved may still have the account of its earlier network. It is never printed
   or logged; `status` shows its thumbprint only. The key of each certificate is another key, made on the server that asks, new for
   every order, and it never leaves that server.
 * **Any server can answer.** The authority may ask any server of the network, not the one that ordered. So every server answers
@@ -501,9 +506,10 @@ the authority fetches `http://HOST/.well-known/acme-challenge/TOKEN` on port 80,
 * **Status.** `azproxy status` shows the days left, the next try and the words of the authority on the line `cert note`, and
   `status --network NAME` and `site list` have a few words in each row: `renews by itself`, `WARNING: renewal failed 2 times`, `URGENT: ...` (a sixth of
   the lifetime or less is left, or there is no certificate).
-* **A server that leaves.** A server that is taken out of a network, or taken out of the list with `remove --forget`, still holds the account key;
-  `azproxy remove` and `azproxy network remove` print the line that makes a new account (`azproxy cert HOST --acme --network NAME
-  --new-account`), and the servers that stay get the new key. `remove` deletes the key on the server. A token of a zone (`acme-dns.txt`) is on that server too:
+* **A server that leaves.** A server that is taken out of a network still knows the account key. So the network gets a new account at that moment: the servers that
+  stay get the new key, and the old account ends at the authority (`acme_change.rs`). The key goes from this computer to each server, never from one server to
+  another, and only to a server that holds the newest server list. It does not matter which of your computers took the server out: the one that has the key
+  compares the lists. `remove` deletes the key on the server. A token of a zone (`acme-dns.txt`) is on that server too:
   run `azproxy acme off HOST --proxy NAME` before it leaves, or make a new token at the DNS host and delete the old one.
 * **When it orders.** When there is no certificate, with `--renew`, and when the one in place is not what is asked for: another name, proof,
   authority or token than before, a file that no authority gave (one made by hand that is its own issuer), or a last try that failed. New
@@ -670,7 +676,7 @@ The owner makes the records on the computer that installed the proxy.
 * A record is valid for the setting `record-days` of the proxy (from 1 to 366, default 30) after it was issued. An older
   record is refused as `record-expired`; the line names the record (`page:HOST seq N`), its age and the setting, and the
   owner signs it again. A record that was applied already stays `record-replayed`, whatever its age, so a bundle that is
-  made again with the records of before is no error. `--valid-days N` (on `deploy`, `site`, `rollback`, `preview` and `set`)
+  made again with the records of before is no error. `--valid-days N` (on `deploy`, `site`, `rollback` and `set`)
   gives the signed records an end of their own, from 1 to 366 days from now, in the member `until` right after `issued`.
   The end is signed with the record. A proxy of an older version refuses such a record as `record-malformed`, so a record
   with an end is applied by a proxy that reads the end; the command says so when it signs one.
@@ -721,7 +727,10 @@ of two proxies on one server (the first and an instance) with three sites agains
 `smoke-rollout.sh` runs a rollout over two proxies (staged mode, shares of 5 and 50 percent, a preview, counted versions,
 `deploy --percent` and `rollback` without numbers) and `smoke-verbs.sh` the verbs of the list (`discover`, `announce`, `remove`). Also runners
 only.
+`smoke-network-three.py PROGRAM OUT` runs a network of three servers as an ordinary user on one Linux computer: one is off for a while, is killed
+while it reads a file, is taken out, moves to a second network. With `--server` it does the same with servers of yours.
 
 To prove azproxy on a real server, x86-64 or ARM, `azproxy-on-host.sh USER@HOST [KEY-FILE]` installs it with the app runner,
 deploys a page and a PHP app, rolls a version out and back, starts the services again and takes everything off. It checks that
-every program there is one for the processor. The server is changed for real, so use a new one.
+every program there is one for the processor, and that the kernel refused no call of the apps. With `MEMORY_WASM` it also runs
+`memory_app.c`, an app that shares memory with its child processes. The server is changed for real, so use a new one.

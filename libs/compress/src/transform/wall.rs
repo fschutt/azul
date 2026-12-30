@@ -211,7 +211,7 @@ pub(crate) fn hold(bytes: u64) -> Result<(), Error> {
 pub(crate) fn error_of(fault: Fault) -> Error {
     match fault {
         Fault::Panicked(_) => Error::Damaged(fault.to_string()),
-        Fault::Full | Fault::Declined => Error::Io(fault.to_string()),
+        Fault::Full | Fault::Declined | Fault::NoThread => Error::Io(fault.to_string()),
     }
 }
 

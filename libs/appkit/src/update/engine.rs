@@ -22,7 +22,7 @@ use azul_app_release::{
 };
 use azul_storage::Transport;
 
-use super::{Audience, Check, CheckRequest, Release, Verified};
+use super::{seen, Audience, Check, CheckRequest, Release, Verified};
 use crate::anchors::{RootKeys, UPDATE_SOURCES};
 
 /// How long a list that was fetched is used again, in seconds. AzWorkspace asks for every app in one
@@ -196,6 +196,7 @@ impl<'a> ListEngine<'a> {
         let (bundle, opened) = self.open(q, &sources, &trust, &marks, now)?;
         // From now on an older list or key is refused, also when nothing is installed.
         opened.marks().raise(q.marks)?;
+        seen::keep(&bundle, q.marks);
         let who = match q.audience {
             Audience::Gated => Who::Cohort(q.cohort),
             Audience::NotifyOnly => Who::Told,

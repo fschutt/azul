@@ -1110,23 +1110,10 @@ fn scratch(name: &str) -> Scratch {
     Scratch::new(Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("../../target/azci-watch-{name}-{}", std::process::id())))
 }
 
-/// A program that lives for three seconds and then ends with a failure and leaves its summary missing, as a run does that dies on the way. It is
-/// started once when it is made: a file that was written a moment ago may be busy for a spawn that happens at the same time.
+/// A program that lives for three seconds and then ends with a failure and leaves its summary missing, as a run does that dies on the way.
 #[cfg(unix)]
 fn dying_program(folder: &Path) -> PathBuf {
-    let program = folder.join("dies.sh");
-    crate::scratch::write_exe(&program, "#!/bin/sh\nsleep 3\nexit 1\n").unwrap();
-    for _ in 0..50 {
-        match Command::new(&program).arg("check").spawn() {
-            Ok(mut child) => {
-                let _ = child.kill();
-                let _ = child.wait();
-                return program;
-            }
-            Err(_) => std::thread::sleep(Duration::from_millis(40)),
-        }
-    }
-    program
+    azul_testroom::stand_in(folder, "dies", &["wait", "3000", "code", "1"])
 }
 
 #[cfg(unix)]
@@ -1364,7 +1351,7 @@ fn a_fetch_that_names_another_commit_than_the_listed_one_is_taken_at_the_next_lo
 fn a_call_that_takes_longer_than_its_limit_is_ended_and_named() {
     let folder = scratch("calls");
     let began = std::time::Instant::now();
-    let why = limited_text(Command::new("sh").args(["-c", "sleep 30"]), &folder, 1, Duration::from_millis(300), Duration::from_millis(200), "gh").unwrap_err();
+    let why = limited_text(Command::new(azul_testroom::child()).args(["wait", "30000"]), &folder, 1, Duration::from_millis(300), Duration::from_millis(200), "gh").unwrap_err();
     assert_eq!(why, "gh took longer than 300ms and was ended");
     assert!(began.elapsed() < Duration::from_secs(10));
 }
@@ -1373,9 +1360,9 @@ fn a_call_that_takes_longer_than_its_limit_is_ended_and_named() {
 #[test]
 fn a_call_gives_its_whole_answer_and_the_last_line_of_a_failure_and_clears_its_files() {
     let folder = scratch("answers");
-    let long = limited_text(Command::new("sh").args(["-c", "head -c 300000 /dev/zero | tr '\\0' x"]), &folder, 1, Duration::from_secs(20), Duration::from_secs(1), "git").unwrap();
+    let long = limited_text(Command::new(azul_testroom::child()).args(["fill", "300000"]), &folder, 1, Duration::from_secs(20), Duration::from_secs(1), "git").unwrap();
     assert_eq!(long.len(), 300_000, "an answer longer than a pipe holds is read in full");
-    let why = limited_text(Command::new("sh").args(["-c", "echo first >&2; echo boom here >&2; exit 3"]), &folder, 2, Duration::from_secs(20), Duration::from_secs(1), "git").unwrap_err();
+    let why = limited_text(Command::new(azul_testroom::child()).args(["err", "first", "err", "boom here", "code", "3"]), &folder, 2, Duration::from_secs(20), Duration::from_secs(1), "git").unwrap_err();
     assert_eq!(why, "git: boom here");
     let left = fs::read_dir(&folder).unwrap().flatten().filter(|e| e.file_name().to_string_lossy().starts_with("call-")).count();
     assert_eq!(left, 0);
@@ -1385,8 +1372,11 @@ fn a_call_gives_its_whole_answer_and_the_last_line_of_a_failure_and_clears_its_f
 #[test]
 fn a_ref_name_in_latin_1_is_skipped_and_the_other_refs_of_the_list_stay() {
     let folder = scratch("latin1");
-    let script = format!("printf '{}\\trefs/heads/main\\n{}\\trefs/heads/caf\\351\\n{}\\trefs/heads/last\\n'", sha(1), sha(2), sha(3));
-    let answer = limited_text(Command::new("sh").args(["-c", &script]), &folder, 1, Duration::from_secs(20), Duration::from_secs(1), "git").unwrap();
+    let says = folder.join("says");
+    let text = [format!("{}\trefs/heads/main\n{}\trefs/heads/caf", sha(1), sha(2)).as_bytes(), b"\xe9", format!("\n{}\trefs/heads/last\n", sha(3)).as_bytes()].concat();
+    fs::create_dir_all(&folder).unwrap();
+    fs::write(&says, text).unwrap();
+    let answer = limited_text(Command::new(azul_testroom::child()).arg("cat").arg(&says), &folder, 1, Duration::from_secs(20), Duration::from_secs(1), "git").unwrap();
     assert_eq!(answer.lines().count(), 3, "{answer:?}");
     assert!(answer.contains('\u{fffd}'), "{answer:?}");
     assert!(!ref_name_is_fine("refs/heads/caf\u{fffd}"));
@@ -1549,6 +1539,34 @@ fn two_workflows_that_are_one_on_this_disk_are_told_and_neither_is_left_out_with
         assert!(why.contains("\"Release.yml\" and \"release.yml\" cannot both be here"), "{why}");
     } else {
         assert_eq!(found.unwrap().unwrap().started.len(), 1);
+    }
+}
+
+/// git keeps one file once, also under five hundred names: written out it can be 50 GB.
+#[test]
+fn a_commit_with_too_much_text_for_its_workflows_is_refused_by_name_before_a_file_is_written() {
+    let (root, work) = remote_with_workflows("large-workflows");
+    let at = RunRef::parse("refs/heads/master").unwrap();
+    let real = RealGit::new(work.clone(), root.join("scratch"));
+    let commit = |names: usize, bytes: usize| {
+        let start = "on: push\njobs: {}\n";
+        fs::write(root.join("text"), format!("{start}{}", "#".repeat(bytes - start.len()))).unwrap();
+        let id = git(&work, &["hash-object", "-w", &root.join("text").display().to_string()]);
+        git(&work, &["read-tree", "HEAD"]);
+        for number in 0..names {
+            git(&work, &["update-index", "--add", "--cacheinfo", &format!("100644,{id},.github/workflows/z{number:02}.yml")]);
+        }
+        git(&work, &["commit-tree", &git(&work, &["write-tree"]), "-m", "large"])
+    };
+    assert_eq!(real.workflows(&commit(1, 1000), "push", &at).unwrap().unwrap().started.len(), 2);
+    for (names, bytes, said) in [(1, (4 << 20) + 1, "z00.yml: it is 4.0 MiB"), (5, 4 << 20, "z03.yml: the workflow files up to this one")] {
+        let id = commit(names, bytes);
+        let why = real.workflows(&id, "push", &at).unwrap_err();
+        assert!(why.contains(said), "{why}");
+        let folder = root.join("run");
+        fs::create_dir_all(&folder).unwrap();
+        assert_eq!(ci_run::checkout_of(&work, &id, &folder).unwrap_err(), why);
+        assert!(!folder.join("tree").exists());
     }
 }
 

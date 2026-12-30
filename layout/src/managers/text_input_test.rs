@@ -36,15 +36,28 @@ fn every_letter_waits_in_its_order_with_who_typed_it() {
 }
 
 #[test]
-fn each_is_told_as_an_input_of_its_own() {
-    let events = typed().get_pending_events(Instant::Tick(SystemTick { tick_counter: 0 }));
-    let told: Vec<_> = events.iter().map(|event| (event.event_type, event.target, event.source)).collect();
-    let input = |target| (EventType::Input, target, CoreEventSource::User);
-    assert_eq!(told, [input(node(0, 1)), input(node(0, 2)), input(node(0, 1))]);
-    let EventData::TextInput(data) = &events[2].data else {
-        panic!("an input carries its text");
-    };
-    assert_eq!((data.inserted_text.as_str(), data.old_text.as_str()), ("\u{e9}", "a"));
+fn the_oldest_is_told_as_an_input_with_its_keyboard() {
+    let mut m = typed();
+    for (field, text, seat) in [
+        (node(0, 1), "a", PRIMARY_POINTER_SEAT),
+        (node(0, 2), "b", 5),
+    ] {
+        let events = m.get_pending_events(Instant::Tick(SystemTick { tick_counter: 0 }));
+        let told: Vec<_> = events
+            .iter()
+            .map(|event| (event.event_type, event.target, event.source))
+            .collect();
+        assert_eq!(
+            told,
+            [(EventType::Input, field, CoreEventSource::User)],
+            "one, for the callbacks read one"
+        );
+        let EventData::TextInput(data) = &events[0].data else {
+            panic!("an input carries its text");
+        };
+        assert_eq!((data.inserted_text.as_str(), data.seat_id), (text, seat));
+        m.pending_changesets.pop_front();
+    }
 }
 
 /// A callback that changes "the text that is about to go in" means the next letter, not the ones behind it.

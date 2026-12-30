@@ -5,7 +5,7 @@ use azul_storage::testing::TempDir;
 use serde_json::json;
 
 use super::*;
-use crate::{cli::Vars, keychain::Keychain, store::Store};
+use crate::{cli::Vars, keychain::Keychain};
 
 const NOW: u64 = 1_800_000_000;
 
@@ -223,7 +223,7 @@ fn the_tools_deploy_roll_out_and_roll_back_on_a_proxy_of_this_computer_and_print
     std::fs::write(site.join("second.html"), "<h1>second</h1>").unwrap();
     let staged = go("azproxy_deploy", deploy);
     assert!(staged.contains("nobody sees it yet"), "{staged}");
-    let store = Store::new(&root).site("pages.test").unwrap();
+    let store = crate::fixtures::server_at(&root).site("pages.test").unwrap();
     // The signed record is in the plan of the site, which the proxy follows when it serves.
     let share = || crate::plan::Plan::load(&store).unwrap().rollout.map(|rollout| rollout.percent);
     assert_eq!(share(), Some(0));

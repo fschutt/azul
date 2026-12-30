@@ -12,6 +12,9 @@
 //! the uninstall of an app takes nothing of it along. Each channel has a date and a version of its own, because a computer that leaves the
 //! beta has not seen anything of the stable channel. The marks are no anchor: whoever can write the files can hold updates back, but not
 //! name a key that the build does not lead to.
+//!
+//! A newer version may keep more in these files. When the person goes back to this one, it reads what it knows and leaves the rest in place:
+//! refusing the file would end the updates of this computer, and with them the way forward. The field that a file is for has to be there.
 
 use std::path::{Path, PathBuf};
 
@@ -101,25 +104,28 @@ pub struct Marks {
     pub version: String,
 }
 
+/// The fields of a file that this version does not know. They are written back as they were.
+type Rest = serde_json::Map<String, serde_json::Value>;
+
 /// `all/update-state.json`.
 #[derive(Default, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
 struct KeysFile {
     #[serde(default)]
     root: Option<String>,
-    #[serde(default)]
     key: u64,
+    #[serde(flatten)]
+    rest: Rest,
 }
 
 /// `<channel>/update-state.json` of all apps.
 #[derive(Default, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
 struct ListFile {
-    #[serde(default)]
     issued: u64,
-    /// Not in the file while there is none to name: an app from before there were levels refuses a field that it does not know.
+    /// Not in the file while there is none to name.
     #[serde(default, skip_serializing_if = "is_no_level")]
     document_level: u16,
+    #[serde(flatten)]
+    rest: Rest,
 }
 
 /// Whether there is no level to write down. (serde hands out a reference.)
@@ -130,10 +136,10 @@ const fn is_no_level(level: &u16) -> bool {
 
 /// `<channel>/update-state.json` of one app.
 #[derive(Default, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
 struct VersionFile {
-    #[serde(default)]
     version: String,
+    #[serde(flatten)]
+    rest: Rest,
 }
 
 fn damaged(path: &Path, why: impl std::fmt::Display) -> Refusal {
@@ -234,27 +240,24 @@ impl Marks {
         let before = Marks::read(place)?;
         let after = before.clone().raised(self);
         if (&after.root, after.key) != (&before.root, before.key) {
-            let root = after.root.as_ref().map(ToString::to_string);
-            write(
-                &place.keys_file(),
-                &KeysFile {
-                    root,
-                    key: after.key,
-                },
-            )?;
+            let path = place.keys_file();
+            let mut file: KeysFile = read_file(&path)?;
+            file.root = after.root.as_ref().map(ToString::to_string);
+            file.key = after.key;
+            write(&path, &file)?;
         }
         if (after.issued, after.document_level) != (before.issued, before.document_level) {
-            write(
-                &place.list_file(),
-                &ListFile {
-                    issued: after.issued,
-                    document_level: after.document_level,
-                },
-            )?;
+            let path = place.list_file();
+            let mut file: ListFile = read_file(&path)?;
+            file.issued = after.issued;
+            file.document_level = after.document_level;
+            write(&path, &file)?;
         }
         if after.version != before.version {
-            let version = after.version.clone();
-            write(&place.version_file(), &VersionFile { version })?;
+            let path = place.version_file();
+            let mut file: VersionFile = read_file(&path)?;
+            file.version.clone_from(&after.version);
+            write(&path, &file)?;
         }
         Ok(after)
     }

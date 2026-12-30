@@ -1,12 +1,14 @@
 use std::{path::PathBuf, sync::Arc};
 
 use azworkspace_core::{
-    admin_model::ServerRole,
+    admin_model::{Role, ServerRole},
     groups::day_of,
     installs::{InstallError, Program},
     installs_fake::FakeInstall,
     limits::Limits,
+    networks::NetworkKind,
     networks_sample::{sample_world, SAMPLE_SECONDS},
+    pages::PagesCtx,
     pages_sample::sample_with_pages,
 };
 
@@ -165,7 +167,7 @@ fn a_run_that_stopped_says_where_and_offers_to_run_it_again() {
 }
 
 #[test]
-fn with_one_network_the_first_server_joins_it_without_a_question_and_with_two_the_person_chooses() {
+fn a_web_server_joins_default_without_a_question_and_with_two_networks_of_runners_the_person_chooses() {
     let _words = crate::l10n::in_english();
     let mut one = window_on(sample_with_pages());
     let id = mail_server(&mut one);
@@ -174,10 +176,19 @@ fn with_one_network_the_first_server_joins_it_without_a_question_and_with_two_th
     assert!(!has_id(&dom, "workspace-program-networks"), "one network is no choice");
     assert!(said_on(&dom).contains("ready to serve websites"));
 
-    let mut two = window_on(sample_world().0);
-    let id = mail_server(&mut two);
-    press(&mut two, act(ProgramsAct::Install { server: id, program: Program::Azproxy }));
-    let (_, dom) = sheet(&two, &app());
+    let mut more = window_on(sample_world().0);
+    let id = mail_server(&mut more);
+    press(&mut more, act(ProgramsAct::Install { server: id, program: Program::Azproxy }));
+    let (_, dom) = sheet(&more, &app());
+    let said = said_on(&dom);
+    assert!(!has_id(&dom, "workspace-program-networks") && said.contains("It joined the network") && said.contains("default"), "beside other networks it is said where it is: {said}");
+
+    let mut runners = window_on(sample_world().0);
+    let id = mail_server(&mut runners);
+    let owner = runners.workspace.people.iter().find(|person| person.role == Role::Owner).map(|person| person.id.clone()).expect("an owner");
+    let _second = runners.workspace.add_network(&PagesCtx { actor: &owner, today: day_of(SAMPLE_SECONDS), limits: &Limits::default() }, "second", NetworkKind::Runners).expect("a second network");
+    press(&mut runners, act(ProgramsAct::Install { server: id, program: Program::Azci }));
+    let (_, dom) = sheet(&runners, &app());
     assert!(has_id(&dom, "workspace-program-networks"));
     assert!(said_on(&dom).contains("Choose network"));
 }

@@ -62,6 +62,7 @@ impl Bed {
             program: "AzWriter",
             channel: Channel::Stable,
             now_unix,
+            is_running: |_| false,
         }
     }
 
@@ -271,4 +272,37 @@ fn one_install_of_an_app_at_a_time() {
     settle(&bed.paths);
     drop(held);
     place(&bed.installing(1), &verified, &release).unwrap();
+}
+
+#[test]
+fn a_version_that_did_not_open_does_not_take_the_place_of_the_one_before() {
+    use opened::{drawn, file, started};
+    let bed = Bed::new("install-did-not-open");
+    let paths = &bed.paths;
+    let back = || previous_release(paths).unwrap().version;
+    bed.install("1.0.0", "0", 10);
+    bed.install("1.1.0", "1.0.0", 20);
+    let _due = started(paths, "1.1.0", 25);
+    bed.install("1.2.0", "1.1.0", 30);
+    assert_eq!(back(), "1.0.0", "1.1.0 never opened");
+    assert!(
+        !file(paths).exists(),
+        "the next version starts with a clean page"
+    );
+
+    // 1.2.0 opens, and nobody knows it of 1.3.0.
+    let _due = started(paths, "1.2.0", 35);
+    drawn(paths, "1.2.0");
+    bed.install("1.3.0", "1.2.0", 40);
+    assert_eq!(back(), "1.2.0");
+    bed.install("1.4.0", "1.3.0", 50);
+    assert_eq!(back(), "1.3.0");
+
+    let _due = started(paths, "1.4.0", 55);
+    let (left, now) = revert(paths, "AzWriter", 60).unwrap();
+    assert_eq!(
+        (left.as_str(), says(&now).as_str()),
+        ("1.4.0", "AzWriter 1.3.0")
+    );
+    assert!(!file(paths).exists());
 }

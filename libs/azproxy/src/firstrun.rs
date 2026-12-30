@@ -11,13 +11,16 @@ use azdrive_cli::tools::{
     exit::{self, Failure},
     perm,
 };
-use azlin_sdt::text::{hex, unhex, unhex_vec};
+use azlin_sdt::{
+    text::{hex, unhex, unhex_vec},
+    Suite,
+};
 pub use azrun::words::{Do, For, Silence, Stage, Why};
 use azul_crypto::Rng;
 use serde_json::{json, Map, Value};
 use zeroize::Zeroizing;
 
-use crate::{catchup, control, store::Store, strict::Lines};
+use crate::{control, store::Store, strict::Lines};
 
 #[cfg(feature = "server")]
 mod carry;
@@ -76,6 +79,39 @@ pub struct Sealed {
     pub bytes: Vec<u8>,
 }
 
+/// The bytes of the nonce of the seal.
+const NONCE: usize = azlin_sdt::suite::NONCE_BYTES;
+
+/// Seals `plain` to the public key `key`, bound to the words `bound`: the wrapped key, the nonce, the sealed bytes.
+fn seal_bound(key: &[u8], bound: &[u8], plain: &[u8], rng: &mut dyn Rng) -> Result<Vec<u8>, String> {
+    let suite = Suite::DEFAULT;
+    let mut file_key = zeroize::Zeroizing::new([0u8; azlin_sdt::suite::KEY_BYTES]);
+    suite.random(rng, &mut *file_key).map_err(|error| error.detail)?;
+    let mut nonce = [0u8; NONCE];
+    suite.random(rng, &mut nonce).map_err(|error| error.detail)?;
+    let wrap = suite.wrap_key(key, bound, &file_key, rng).map_err(|error| error.detail)?;
+    let sealed = suite.seal(&file_key, &nonce, bound, plain).map_err(|error| error.detail)?;
+    let mut out = Vec::with_capacity(wrap.len() + NONCE + sealed.len());
+    out.extend_from_slice(&wrap);
+    out.extend_from_slice(&nonce);
+    out.extend_from_slice(&sealed);
+    Ok(out)
+}
+
+/// Opens what [`seal_bound`] made.
+fn open_bound(secret: &[u8; azlin_sdt::suite::KEY_BYTES], bound: &[u8], bytes: &[u8]) -> Result<zeroize::Zeroizing<Vec<u8>>, String> {
+    let suite = Suite::DEFAULT;
+    let wrap_len = suite.wrap_bytes();
+    if bytes.len() < wrap_len + NONCE {
+        return Err("the answer is too short".to_string());
+    }
+    let (wrap, rest) = bytes.split_at(wrap_len);
+    let (nonce, sealed) = rest.split_at(NONCE);
+    let nonce: [u8; NONCE] = nonce.try_into().map_err(|_| "the nonce".to_string())?;
+    let file_key = suite.unwrap_key(secret, bound, wrap).map_err(|_| "the answer was not sealed to this server".to_string())?;
+    suite.open(&file_key, &nonce, bound, sealed).map_err(|_| "the answer does not open".to_string())
+}
+
 /// The words that bind a seal to its server, its site and its order.
 fn bound(fingerprint: &str, host: &str, what: Do, id: &Id) -> Vec<u8> {
     format!("azproxy-setup-1|{fingerprint}|{host}|{}|{}", what.word(), hex(id)).into_bytes()
@@ -91,14 +127,14 @@ pub fn seal(public: &[u8], host: &str, what: Do, id: Id, wish: &Wish, rng: &mut 
     if plain.len() > MOST_PLAIN {
         return Err(Failure::usage(format!("the values of the setup are {} bytes, and at most {MOST_PLAIN} fit", plain.len())));
     }
-    let bytes = catchup::seal_bound(public, &bound(&crate::records::fingerprint(public), host, what, &id), plain.as_bytes(), rng).map_err(|why| Failure::new(exit::FAILED, "setup-seal", why))?;
+    let bytes = seal_bound(public, &bound(&crate::records::fingerprint(public), host, what, &id), plain.as_bytes(), rng).map_err(|why| Failure::new(exit::FAILED, "setup-seal", why))?;
     Ok(Sealed { what, id, bytes })
 }
 
 fn unseal(site: &Store, host: &str, sealed: &Sealed) -> Result<Wish, String> {
     let key = site.bridge_key().map_err(|failure| failure.message)?;
     let fingerprint = control::proxy_fingerprint(site).map_err(|failure| failure.message)?;
-    let plain = catchup::open_bound(&key.slot_secret, &bound(&fingerprint, host, sealed.what, &sealed.id), &sealed.bytes).map_err(|_| "the order was not sealed to this server".to_string())?;
+    let plain = open_bound(&key.slot_secret, &bound(&fingerprint, host, sealed.what, &sealed.id), &sealed.bytes).map_err(|_| "the order was not sealed to this server".to_string())?;
     Wish::from_json(&plain).ok_or_else(|| "the order cannot be read".to_string())
 }
 

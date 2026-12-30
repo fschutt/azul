@@ -82,7 +82,7 @@ fn a_step_gets_a_folder_with_its_three_limits_and_enters_it_before_its_program_r
     assert_eq!(group.lines(), [format!("azci: cgroup limits of the step: memory.max 12288 MiB, pids.max 4096, cpu.max 700 percent, memory.max 13926 MiB for all steps together ({})", group.dir.display())]);
     assert_eq!(read(&all_of(&source), "memory.max"), (13926u64 << 20).to_string());
     // the program of the command writes its own number into the file of the folder before it starts
-    let mut command = Command::new("true");
+    let mut command = Command::new(azul_testroom::child());
     group.enter(&mut command).unwrap();
     assert!(command.status().unwrap().success());
     assert_eq!(read(&group.dir, "cgroup.procs"), "0");
@@ -198,6 +198,23 @@ fn the_memory_of_the_step_of_all_steps_and_of_the_machine_are_three_reasons() {
     assert_eq!(ended("full-machine", own, "oom 0\noom_kill 1\n", "oom 2\n", "oom 2\n"), Some(Full::MemoryOfMachine));
     // a step without a limit of its own cannot have reached it
     assert_eq!(ended("full-free", Memory::NoLimit, "oom 0\noom_kill 1\n", "oom 0\n", "oom 1\n"), Some(Full::MemoryTogether(13926)));
+}
+
+/// An azci that was ended by force leaves the folder of its step with what the kernel counted there.
+#[test]
+fn what_an_earlier_step_of_the_same_name_used_up_is_not_told_of_this_one() {
+    let source = node("earlier", "cpu memory pids\n");
+    let left = all_of(&source).join("azci-step-again");
+    fs::create_dir_all(&left).unwrap();
+    let again = |now: &str| {
+        fs::write(left.join("memory.events.local"), "oom 2\noom_kill 2\n").unwrap();
+        let group = make_with(&source, "again", Memory::Megabytes(4096)).unwrap();
+        fs::write(left.join("memory.events.local"), now).unwrap();
+        group.end().full
+    };
+    assert_eq!(again("oom 2\noom_kill 2\n"), None);
+    assert_eq!(again("oom 3\noom_kill 3\n"), Some(Full::Memory(4096)));
+    assert_eq!(again("oom 2\noom_kill 3\n"), Some(Full::MemoryOfMachine));
 }
 
 #[test]

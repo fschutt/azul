@@ -49,7 +49,7 @@ fn a_folder_is_packaged_and_sent_and_the_answer_comes_back() {
     let (card, text) = Card::sign("Ada Admin", &admin, NOW, &mut OsRng).unwrap();
     place::put_admin(world.shared.drive.as_ref(), &card, &text).unwrap();
     let Done::Admins { admins, .. } = world.step(Work::Admins { drives: vec![world.shared.clone()], file: world.list(), now: NOW }) else { panic!() };
-    assert_eq!(admins, [AdminAt { drive: "team".to_string(), drive_name: "Team".to_string(), card: card.clone() }]);
+    assert_eq!(admins, [AdminAt { drive: "team".to_string(), drive_name: "Team".to_string(), card: card.clone(), met: Met::Never }]);
     let Done::Sent(result) = world.step(Work::Send { letter: Box::new(world.letter(&card)), file: world.list(), now: NOW }) else { panic!() };
     let (sent, list) = result.unwrap();
     assert_eq!((sent.host.as_str(), sent.version, list.name.as_str(), list.code.len()), ("shop.example.org", 1, "Sam Sender", 23));
@@ -63,6 +63,32 @@ fn a_folder_is_packaged_and_sent_and_the_answer_comes_back() {
     place::put_text(world.shared.drive.as_ref(), &id, Part::Decision, &decision.sign(&admin, &mut OsRng).unwrap()).unwrap();
     let Done::Looked(result) = world.step(Work::Look { drives: vec![world.shared.clone()], file: world.list(), now: NOW + 10 }) else { panic!() };
     assert_eq!(result.unwrap().list[0].state, State::Refused { by: "Ada Admin".to_string(), at: NOW + 5, reason: "Old logo".to_string() });
+}
+
+/// A member put a card "Ada Admin" of a key of their own beside the real one, and the form took the first of the two.
+#[test]
+fn a_page_goes_to_a_new_key_only_when_its_code_was_compared() {
+    let world = world();
+    let (card, text) = Card::sign("Ada Admin", &control_keys(), NOW, &mut OsRng).unwrap();
+    place::put_admin(world.shared.drive.as_ref(), &card, &text).unwrap();
+    let admins = || {
+        let Done::Admins { admins, .. } = world.step(Work::Admins { drives: vec![world.shared.clone()], file: world.list(), now: NOW }) else { panic!() };
+        admins
+    };
+    let mut form = Form { name: "Sam Sender".to_string(), ..Form::default() };
+    assert_eq!(form.lacks(&admins()[0]), Some("azdrive-send-err-code"));
+    form.compared = true;
+    assert_eq!(form.lacks(&admins()[0]), None);
+
+    let Done::Sent(result) = world.step(Work::Send { letter: Box::new(world.letter(&card)), file: world.list(), now: NOW }) else { panic!() };
+    result.unwrap();
+    let member = control_keys();
+    let (other, text) = Card::sign("Ada Admin", &member, NOW, &mut OsRng).unwrap();
+    place::put_admin(world.shared.drive.as_ref(), &other, &text).unwrap();
+    let there = admins();
+    assert_eq!(there.iter().map(|at| (at.card.id.as_str(), at.met)).collect::<Vec<_>>(), [(card.id.as_str(), Met::Before), (other.id.as_str(), Met::Never)]);
+    form.compared = false;
+    assert_eq!((form.lacks(&there[0]), form.lacks(&there[1])), (None, Some("azdrive-send-err-code")));
 }
 
 #[test]

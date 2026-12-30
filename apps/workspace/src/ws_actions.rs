@@ -310,6 +310,8 @@ pub(crate) enum Effect {
     /// Write the workspace.
     Save,
     Copy(String),
+    /// A text on the clipboard, and what the window says when it is there ([`crate::ws_copying`]).
+    CopySays(String, Words),
     /// A secret on the clipboard: its history does not keep it, and it goes from there after a minute, with "Sign out" and with the window.
     CopySecret(azworkspace_core::secret_stores::Zeroizing<String>),
     /// The secrets that were copied go from the clipboard now.
@@ -340,7 +342,7 @@ impl Effect {
     const fn is_system_dialog(&self) -> bool {
         match self {
             Effect::PickFolder | Effect::PickSdt | Effect::PickRepository | Effect::PickWorkflow | Effect::Browse(_) | Effect::SaveAs { .. } | Effect::HandOn(_) => true,
-            Effect::Job(_) | Effect::Save | Effect::Copy(_) | Effect::CopySecret(_) | Effect::ForgetCopied | Effect::OpenUrl(_) | Effect::AskPerson(_) | Effect::Say(_) => false,
+            Effect::Job(_) | Effect::Save | Effect::Copy(_) | Effect::CopySays(..) | Effect::CopySecret(_) | Effect::ForgetCopied | Effect::OpenUrl(_) | Effect::AskPerson(_) | Effect::Say(_) => false,
         }
     }
 }
@@ -1702,6 +1704,9 @@ fn carry_out(app: &mut RefAny, info: &mut CallbackInfo, act: Act, by_timer: bool
     let changes = effects.contains(&Effect::Save);
     guard.ws.team.changed |= changes;
     let save = if changes { guard.ws.take_save() } else { None };
+    if let Some(copied) = effects.iter().rev().find_map(crate::ws_copying::copy_of) {
+        guard.copies(copied);
+    }
     drop(guard);
     let opens_dialog = effects.iter().any(Effect::is_system_dialog);
     let opened = std::time::SystemTime::now();
@@ -1709,7 +1714,7 @@ fn carry_out(app: &mut RefAny, info: &mut CallbackInfo, act: Act, by_timer: bool
         match effect {
             Effect::Job(job) => ws_jobs::spawn(info, &handle, *job, limits.clone()),
             Effect::Save => {}
-            Effect::Copy(text) => ws_look::copy_text(info, &text),
+            Effect::Copy(text) | Effect::CopySays(text, _) => ws_look::copy_text(info, &text),
             Effect::CopySecret(text) => ws_look::copy_secret(info, &text),
             Effect::ForgetCopied => azul_appkit::secret_clipboard::forget_copied(info),
             Effect::HandOn(text) => match info.share(azul::dialog::ShareRequest::text(text.as_str())) {

@@ -357,9 +357,11 @@ fn a_host_that_is_down_costs_one_bounded_wait_and_then_the_helper_answers_at_onc
     assert!(began.elapsed() < Duration::from_secs(7), "{:?}", began.elapsed());
     assert_eq!(via.back_off_s(), Some(60), "{first}");
     let again = Instant::now();
-    let second = via.send(&get(&remote.url, "/v2/x", 2)).unwrap_err();
-    assert!(again.elapsed() < Duration::from_millis(500), "the helper answers at once: {:?}", again.elapsed());
-    assert!(second.contains("leaves it alone"), "{second}");
+    for _ in 0..60 {
+        let second = via.send(&get(&remote.url, "/v2/x", 2)).unwrap_err();
+        assert!(second.contains("leaves it alone"), "{second}");
+    }
+    assert!(again.elapsed() < Duration::from_secs(60), "the helper answers at once, and does not wait two seconds each time: {:?}", again.elapsed());
     assert!(via.back_off_s().is_some_and(|s| (1..=60).contains(&s)));
     let (stream, _) = connect(&paths, kind).unwrap();
     ask_to_end(stream);
@@ -481,6 +483,13 @@ fn a_loopback_connection_without_the_token_of_the_helper_is_refused() {
     let (head, _) = read_frame(&mut stranger).unwrap();
     assert!(head["error"].as_str().is_some_and(|e| e.contains("token")), "{head}");
     assert!(head.get("hello").is_none());
+    // a greeting that says that 64 MB follow: the helper takes no memory for it and hangs up
+    let mut large = Stream::Tcp(TcpStream::connect(("127.0.0.1", port)).unwrap());
+    let greeting = serde_json::to_vec(&json!({"hello": {"protocol": PROTOCOL, "token": "not-the-token"}})).unwrap();
+    let length = u32::try_from(greeting.len()).unwrap().to_be_bytes();
+    large.write_all(&[&length[..], &greeting, &(MOST_BODY_BYTES as u64).to_be_bytes()].concat()).unwrap();
+    large.set_read_timeout(Some(Duration::from_secs(4))).unwrap();
+    assert_eq!(read_frame(&mut large).unwrap_err().kind(), io::ErrorKind::UnexpectedEof);
     let (stream, _) = connect(&paths, Kind::Loopback).unwrap();
     ask_to_end(stream);
     helper.join().unwrap();

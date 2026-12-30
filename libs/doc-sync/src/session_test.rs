@@ -359,6 +359,9 @@ fn a_raise_that_a_newer_list_names_asks_for_an_update() {
         let edit = w.sites[site].session.replica.edit(now, false, |e| e.text(&body(), 0, "x", &Attrs::default()));
         assert_eq!(edit, Err(crate::Refused::Stopped));
         assert_eq!(text(w.replica(site)), all, "what was written meanwhile stays on the screen");
+        // (The first of these two hears what the others have sent.)
+        tick(&mut w.sites[site]);
+        assert!(!tick(&mut w.sites[site]).changed, "it waits before that line, and there is nothing to draw");
     }
     w.crash(2);
     assert_eq!((tick(&mut w.sites[2]).standing, text(w.replica(2))), (Standing::NeedsNewerApp(2), all), "after a start, too");
