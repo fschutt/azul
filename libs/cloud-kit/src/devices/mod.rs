@@ -25,6 +25,8 @@
 //! | `people.rs` | inviting another person, and sharing a space with her |
 //! | `coming.rs` | somebody comes in who was invited |
 //! | `keep.rs` | new keys after somebody has gone, and the keys for whoever has come |
+//! | `paying.rs` | paying for a new account, for the next months and for more storage |
+//! | `months.rs` | where the orders and the months of an account are kept |
 //! | `sign_out.rs` | this computer goes, and deletes its keys |
 //! | `reads.rs` | the signed lists and the keys of a space, for its drive |
 //! | `requests.rs` | what came into the file requests of a space |
@@ -56,10 +58,12 @@ mod links;
 #[cfg(any(test, feature = "testing"))]
 pub mod links_memory;
 mod mail_server;
+mod months;
 mod names;
 mod new_ways;
 mod notice;
 mod own_spaces;
+mod paying;
 mod people;
 mod reads;
 mod requests;
@@ -97,6 +101,10 @@ pub use links::{LinkFault, MadeLink, MyLinks, Renewed, Share, SpaceLinks};
 pub use mail_server::{MailServer, RequestIs};
 pub use names::Called;
 pub use new_ways::{Counts, MadeWays, NewWay, OthersThatWait, WayTexts};
+pub use paying::{
+    kind_of, GivenUp, MonthsFor, NeverCounts, NotPaid, OnSale, OrderIs, OrderStands, PaidUntil,
+    Paying, PayingParts, SoldBy, Stand, StorageHas, TakesPaper, ToPay, With,
+};
 pub use people::{AnswerSeen, Colleague, ColleagueStands, Decided, Invited, Invitee, NameIs};
 pub use requests::{Came, SpaceRequests};
 pub use send_back::NotSent;

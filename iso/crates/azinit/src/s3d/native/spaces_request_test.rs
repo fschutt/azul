@@ -19,7 +19,7 @@ use azlin_spaces::{Actor, Authority, FileRequest, GrantRole, GrantTo, Judged, Pa
 use azlin_teamlog::Role;
 use azlin_wire::body::Body as _;
 use azlin_wire::head::Header as _;
-use azlin_wire::refuse::{NotFound, Refusal};
+use azlin_wire::refuse::{NotFound, Refusal, WhyWait};
 use azlin_wire::values::Setting;
 use azlin_wire::verbs::RightProof;
 
@@ -28,7 +28,7 @@ use super::super::between::After;
 use super::super::guests::tests::log_of;
 use super::super::proofs::tests::key_row;
 use super::super::session::Guest;
-use super::super::test_bed::{row, Bed, Got, Person, NOW};
+use super::super::test_bed::{row, Bed, Fault, Got, Person, NOW};
 use super::*;
 
 const ALICE: u8 = 1;
@@ -239,4 +239,15 @@ async fn whoever_sends_files_gets_the_key_with_the_entry_of_a_manager() {
     let what = Missing::Request;
     let nothing: Refusal = NotFound { what }.into();
     assert_eq!(office.asks(NOBODYS).await.refused(), nothing);
+}
+
+/// This server is cut off, and at 12:04 the others take the entry that ends the request. With a signed "the list ends here, as of 12:05" from this server the
+/// scan station would call that entry an alarm later. So the station hears that it should ask again.
+#[tokio::test]
+async fn a_server_that_is_behind_signs_no_end_of_a_list_for_a_file_request() {
+    let office = Office::new().await;
+    office.bed.desk.around().fault = Some(Fault::NoLeader);
+    assert_eq!(office.asks(INVOICES).await.waits(), WhyWait::TooFew);
+    office.bed.desk.around().fault = None;
+    office.asks(INVOICES).await.done::<SpaceKeyGetAnswer>();
 }

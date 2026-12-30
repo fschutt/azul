@@ -501,6 +501,9 @@ pub fn space_head_of(
 /// the order, and her entry says 11:59:59 as well. A head of three o'clock would make her entry look like one that a server has put back: each device
 /// refuses a new entry that is older than a head without it.
 ///
+/// Such a head is good for ten minutes at most. No server signs a time that is further from its clock, and no device takes an older head. So from ten
+/// past twelve on this list has no head, and the devices hear "ask again" until the servers agree on the time.
+///
 /// Caller: [`space_head_of`].
 fn right_until(
     rows: &(impl RegistryRead + ?Sized),
