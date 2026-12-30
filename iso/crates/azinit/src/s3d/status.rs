@@ -1550,6 +1550,7 @@ async fn dispatch(
                 "application/json",
             )
         }
+        Some(Route::OffsiteBegin) => disk_answer(super::restore::order(&node, &body).await),
         Some(Route::Snapshot) => match node.raft.trigger_snapshot().await {
             Ok(()) => reply(StatusCode::OK, "ok\n".into(), "text/plain"),
             Err(e) => reply(
