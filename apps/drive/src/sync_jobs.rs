@@ -132,6 +132,8 @@ pub(crate) struct SyncWork {
     /// The drive's newest restore announcement (an Azlin drive's token server tells it): a
     /// pass that meets an older index takes it as that restore, not as a rollback to refuse.
     pub restore: Option<azcloud_kit::sync::RestoreNotice>,
+    /// The drive of a space hears of a restore when it looks at its storage, also in the middle of a pass. So the pass asks.
+    pub restores: Option<azcloud_kit::sync::session::RestoresOf>,
 }
 
 impl SyncWork {
@@ -152,6 +154,7 @@ impl SyncWork {
             fault_points: false,
             clock: 0.0,
             restore: None,
+            restores: None,
         }
     }
 
@@ -175,6 +178,10 @@ impl SyncWork {
             .with_file_settle(self.settle.unwrap_or_else(settle))
             .with_clock(self.clock)
             .with_restore(self.restore.clone());
+        let session = match &self.restores {
+            Some(restores) => session.with_restores(Arc::clone(restores)),
+            None => session,
+        };
         if !self.fault_points {
             return session;
         }
@@ -1091,6 +1098,10 @@ fn work_of(info: &mut CallbackInfo, app: &RefAny, s: &mut DriveState, drive_id: 
         .azlin
         .as_ref()
         .and_then(|azlin| azlin.restore_notice());
+    #[cfg(feature = "encryption")]
+    if let Some(space) = s.slots[index].space.clone() {
+        work.restores = Some(Arc::new(move || space.restore_notice()));
+    }
     if let Some(devices) = s.devices.get(drive_id) {
         work.own_devices.clone_from(&devices.members);
     }

@@ -13,6 +13,7 @@ use azworkspace_core::{
     admin_model::{Action, Person, Role},
     group_policy::{Approval, Audit, Policy, PolicyField, PolicyPatch, Sharing},
     groups::{day_of, Group, GroupAction, GroupCtx, GroupKind, GroupRole, GroupState},
+    leaving::Leaving,
     words::{Outcome, Words},
 };
 
@@ -52,6 +53,8 @@ pub(crate) enum GroupSheet {
     Lost { person: String, device: String },
     /// Which places are for this group only.
     Places { group: String },
+    /// The workspace was shared under the wrong name: to whom it belongs.
+    HandOver,
     /// Who took what away from whom, and when.
     Log,
 }
@@ -81,6 +84,12 @@ pub(crate) enum PeopleAct {
     IsMe(String),
     /// The entry that has the account of the one who sits here is somebody else's.
     NotMe,
+    /// The person picked in the sheet is the right owner of the shared workspace, and the one who sits here goes after the wait.
+    HandOver,
+    /// Another owner shall go: it can be done after the wait (`azworkspace_core::leaving`).
+    AskToLeave(String),
+    /// An owner who was asked to go stays: the person here says no, or takes it back.
+    LetStay(String),
     OpenGroup(String),
     /// Folds or opens a group of the tree.
     Fold(String),
@@ -479,7 +488,24 @@ pub(crate) fn role_refused(ws: &Ws, person: &Person, to: Role) -> Option<Words> 
     if !may_name(ws, person.role, to) {
         return not_allowed();
     }
-    ws.workspace.check_role(&person.id, to).err()
+    let waits = || if person.role == Role::Owner { owner_waits(ws, &person.id) } else { None };
+    ws.workspace.check_role(&person.id, to).err().or_else(waits)
+}
+
+/// Why another owner of the shared workspace cannot be taken out now, or get a lower role: somebody asks first, and it takes two days. `None`: nothing
+/// has to be waited for.
+pub(crate) fn owner_waits(ws: &Ws, person: &str) -> Option<Words> {
+    let now = ws.clock();
+    match ws.workspace.leaving(person, &ws.actor(), now) {
+        Leaving::AtOnce => None,
+        Leaving::NotAsked => Some(Words::new("azworkspace-owner-waits")),
+        Leaving::From(at) => Some(Words::new("azworkspace-owner-goes-in").arg("name", person_name(ws, person)).arg("hours", hours_until(at, now))),
+    }
+}
+
+/// The hours from `now` to `at`, an hour that has begun as a whole one.
+pub(crate) fn hours_until(at: u64, now: u64) -> u64 {
+    at.saturating_sub(now).div_ceil(3600)
 }
 
 /// Why the actor may not remove the person: the button is off and says it.
@@ -489,7 +515,41 @@ pub(crate) fn removal_refused(ws: &Ws, person: &str) -> Option<Words> {
     }
     let actor = ws.actor();
     let c = GroupCtx { actor: &actor, today: ws.today(), limits: &ws.limits };
-    ws.workspace.check_removal(&c, person).err()
+    ws.workspace.check_removal(&c, person).err().or_else(|| owner_waits(ws, person))
+}
+
+/// Whether the person here is an owner: who asks another one to go, and who says that one stays.
+fn is_owner(ws: &Ws) -> bool {
+    ws.actor_role().is_some_and(|role| role.allows(Action::ManageOwners))
+}
+
+/// The workspace was shared under the wrong name, and the person who was picked is the right owner. They get their invitation next, when they are not in.
+fn hand_over(ws: &mut Ws, actor: &str, out: &mut Vec<Effect>) {
+    use azworkspace_core::access::audit::Act as LogAct;
+    let Some(right) = ws.groups_ui.pick.clone() else {
+        ws.notice = Some(Words::new("azworkspace-groups-pick-person"));
+        return;
+    };
+    let now = ws.clock();
+    let result = if is_owner(ws) && ws.team.file.is_some() { ws.workspace.hand_over(actor, &right, now) } else { Err(Words::new("azworkspace-groups-not-allowed")) };
+    if !worked(ws, result.map(|()| Vec::new()), out) {
+        return;
+    }
+    for (person, act) in [(right.as_str(), LogAct::MadeOwner), (actor, LogAct::AskedToGo)] {
+        ws.workspace.access.note(now, actor, person, act, None, Vec::new(), None);
+    }
+    ws.sheet = Sheet::None;
+    if ws.workspace.person(&right).is_some_and(|person| person.member.is_none()) {
+        crate::ws_invite::open(ws, Some(right), out);
+    }
+}
+
+/// An owner shall go, or stays after all.
+fn change_leaving(ws: &mut Ws, actor: &str, person: &str, act: azworkspace_core::access::audit::Act, result: Outcome<()>, out: &mut Vec<Effect>) {
+    let now = ws.clock();
+    if worked(ws, result.map(|()| Vec::new()), out) {
+        ws.workspace.access.note(now, actor, person, act, None, Vec::new(), None);
+    }
 }
 
 /// What the buttons of the people sections do. A change that takes access away is asked about first.
@@ -526,6 +586,10 @@ fn change(ws: &mut Ws, act: PeopleAct, out: &mut Vec<Effect>) {
         PeopleAct::CancelRole => ws.groups_ui.role_ask = None,
         PeopleAct::ConfirmRole => {
             if let Some((person, role)) = ws.groups_ui.role_ask.take() {
+                if let Some(why) = ws.workspace.person(&person).filter(|p| p.role == Role::Owner && role != Role::Owner).and_then(|p| owner_waits(ws, &p.id)) {
+                    ws.notice = Some(why);
+                    return;
+                }
                 match ws.workspace.person(&person).map(|p| may_name(ws, p.role, role)) {
                     Some(true) => {
                         let result = ws.workspace.set_role(&person, role).map(|()| Vec::new());
@@ -560,6 +624,16 @@ fn change(ws: &mut Ws, act: PeopleAct, out: &mut Vec<Effect>) {
                 // the page shows the entry: its role, its groups and what it still holds
                 ws.groups_ui.person = entry;
             }
+        }
+        PeopleAct::HandOver => hand_over(ws, &actor, out),
+        PeopleAct::AskToLeave(person) => {
+            let now = ws.clock();
+            let result = if is_owner(ws) { ws.workspace.ask_to_leave(&person, now) } else { Err(Words::new("azworkspace-groups-not-allowed")) };
+            change_leaving(ws, &actor, &person, azworkspace_core::access::audit::Act::AskedToGo, result, out);
+        }
+        PeopleAct::LetStay(person) => {
+            let result = if is_owner(ws) { ws.workspace.let_stay(&person) } else { Err(Words::new("azworkspace-groups-not-allowed")) };
+            change_leaving(ws, &actor, &person, azworkspace_core::access::audit::Act::Stays, result, out);
         }
         PeopleAct::OpenGroup(id) => {
             ws.groups_ui.group = Some(id.clone());

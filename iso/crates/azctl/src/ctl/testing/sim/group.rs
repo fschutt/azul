@@ -159,7 +159,9 @@ impl Server {
             let index = self.answers.len() as u64 + 1;
             let entry = &self.log[self.answers.len()];
             let tx = self.db.conn.transaction().expect("a transaction");
-            let said = MetaDb::apply_logged(&tx, index, Some(entry.leader), &entry.request);
+            let checker = &self.db.checker;
+            let said =
+                MetaDb::apply_logged(&tx, index, Some(entry.leader), &entry.request, checker);
             let said = said.unwrap_or_else(|why| RaftResponse::Error(why.to_string()));
             tx.commit().expect("a commit");
             if let RaftResponse::Error(why) = &said {

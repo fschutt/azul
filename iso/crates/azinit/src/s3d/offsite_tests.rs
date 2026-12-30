@@ -5595,7 +5595,7 @@ fn an_offsite_restore_of_an_empty_object_writes_it() {
             .unwrap_or_else(|e| panic!("the leader refused it: {e:?}"));
         index += 1;
         let tx = db.conn.transaction().unwrap();
-        let r = MetaDb::apply_logged(&tx, index, Some(1), &sealed).unwrap();
+        let r = MetaDb::apply_logged(&tx, index, Some(1), &sealed, &db.checker).unwrap();
         tx.commit().unwrap();
         r
     };

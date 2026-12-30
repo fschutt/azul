@@ -791,6 +791,10 @@ fn take_out(job: &Job, service: &Service, file: &TeamFile) -> TakenOut {
     let mut taken = TakenOut::Nobody;
     for change in job.send.iter().filter(goes) {
         let Some((person, _, member)) = people.iter().find(|(person, role, member)| *person == change.id && *role <= mine && *member != file.member) else { continue };
+        // An owner stays until the wait is over, whatever the workspace of this computer says.
+        if file.state.has_to_wait(person, &file.member, job.now) {
+            continue;
+        }
         // Whoever is not in the account any more was taken out by somebody else.
         match service.closed_without_member(member) {
             Ok(closed) if !closed.is_empty() => return TakenOut::OnlyKeyOf(person.clone()),
