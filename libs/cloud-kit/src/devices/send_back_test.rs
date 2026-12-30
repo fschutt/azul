@@ -158,10 +158,11 @@ fn a_piece_whose_id_is_taken_gets_another_one() {
 #[test]
 fn whoever_has_to_ask_first_can_send_something() {
     let (mut visit, inbox, _) = opened(|storage| {
+        // Once when he looks at the link, and once when he presses the button.
         let request = storage.open.request.clone();
-        storage.says.extend([LinkOpened::AskFirst { request }]);
+        let ask_first = LinkOpened::AskFirst { request };
+        storage.says.extend([ask_first.clone(), ask_first]);
     });
-    // The first question takes that answer, and pressing the button does not change it.
     assert!(visit.files().is_none());
     visit
         .send("who I am.txt", &mut b"Ben Mueller".as_slice())
