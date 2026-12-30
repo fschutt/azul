@@ -79,6 +79,8 @@ pub(crate) enum Name {
     Members(SpaceId),
     /// The newest head that this device has seen in a space.
     Seen(SpaceId),
+    /// How far a program has taken what changes in the spaces of an account.
+    Told(AccountId),
     /// The upload of one pack into a space.
     Upload(SpaceId, PackId),
 }
@@ -91,6 +93,7 @@ impl Name {
             Name::Team(account) => format!("team-{account}"),
             Name::Members(space) => format!("members-{space}"),
             Name::Seen(space) => format!("seen-{space}"),
+            Name::Told(account) => format!("told-{account}"),
             Name::Upload(space, pack) => format!("upload-{space}-{pack}"),
         }
     }

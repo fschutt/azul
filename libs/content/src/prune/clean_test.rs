@@ -11,12 +11,15 @@ use crate::{
     dedup::{Checked, Have, OnTop, ReadPack, Trusted, Work},
     ids::{ChunkId, PackId, PackName, PackSummary, SealedChunk},
     index::{
-        samples_test::{seal_key, space, Proof, Sealer, SMALL},
+        samples_test::{seal_key, space, Proof, Sealer, Stored, SMALL},
         ChunkIndex, ChunkLoc, EntryAt, FalsePlace, NotRead, PackIs, PackState,
     },
     pack::{pack_id, Padding, SealedPack},
-    units::Percent,
+    units::{PackLen, Percent},
 };
+
+/// What the storage takes beyond the plan for entries and for the objects of the index.
+const BEYOND: u64 = 256 * 1024;
 
 /// What stands in one entry.
 #[derive(Clone)]
@@ -40,8 +43,12 @@ struct World {
     now: UnixTime,
     log: Vec<State>,
     packs: BTreeMap<PackId, (PackName, Vec<u8>, UnixTime)>,
+    /// The objects of the newest index.
+    objects: Stored,
     /// How many bytes of packs the account may have.
     room: usize,
+    /// How many of them another device has written.
+    of_others: usize,
     sealer: Sealer,
     /// What the devices of the space know that save and clean up. Whoever stands for a stranger has his own.
     trusted: Trusted,
@@ -85,7 +92,9 @@ impl World {
                 files: BTreeMap::new(),
             }],
             packs: BTreeMap::new(),
+            objects: Stored::default(),
             room: usize::MAX,
+            of_others: 0,
             sealer: Sealer::new(space(7)),
             trusted: Trusted::new(space(7)),
             right: BTreeMap::new(),
@@ -101,10 +110,20 @@ impl World {
     }
 
     fn used(&self) -> usize {
-        self.packs.values().map(|(_, bytes, _)| bytes.len()).sum()
+        let packs = self.packs.values().map(|(_, bytes, _)| bytes.len());
+        packs.sum::<usize>() + self.of_others
     }
 
-    /// An entry on top of `before`, if that is the newest one still.
+    fn takes(&self) -> Takes {
+        Takes::Plan {
+            used: self.used() as u64,
+            most: self.room as u64,
+            beyond: BEYOND,
+        }
+    }
+
+    /// An entry on top of `before`, if that is the newest one still. It writes only the objects of the index that have
+    /// changed, and with them the storage has all of it.
     fn put_on_top(
         &mut self,
         before: EntryAt,
@@ -120,6 +139,11 @@ impl World {
                 assert!(self.packs.contains_key(&info.id()));
             }
         }
+        let entry = index.for_entry().unwrap();
+        self.objects.take(entry.objects());
+        let index = entry.is_head();
+        let read = ChunkIndex::open(space(7), &self.objects);
+        assert_eq!(read.as_ref(), Ok(&index));
         self.log.push(State {
             at: before.next().unwrap(),
             stored: self.now,
@@ -295,9 +319,10 @@ impl World {
             Kind::Azlin => Judge::Storage,
             Kind::Bucket => Judge::Nobody(self),
         };
-        let listed = self.packs.values().map(|(name, _, since)| Listed {
+        let listed = self.packs.values().map(|(name, bytes, since)| Listed {
             name: *name,
             since: *since,
+            len: PackLen::from_len(bytes.len()).unwrap(),
         });
         let place = Place {
             judge,
@@ -305,6 +330,7 @@ impl World {
             held: BTreeSet::new(),
             trusted,
             listed: listed.collect(),
+            takes: self.takes(),
         };
         let rules = Rules {
             geometry: SMALL,
@@ -319,7 +345,13 @@ impl World {
     fn does(&mut self, cleaning: &mut Cleaning) -> bool {
         let proof;
         let answer = match cleaning.step() {
-            Step::Publish { at, index, change } => {
+            Step::Publish {
+                at,
+                index,
+                objects,
+                change,
+            } => {
+                assert_eq!(index.objects().as_ref(), Ok(objects));
                 let State {
                     at: newest,
                     index: before,
@@ -329,7 +361,9 @@ impl World {
                 if newest.next() == Some(at) {
                     assert_eq!(index.change_from(&before).as_ref(), Ok(change));
                 }
+                let takes = self.takes().room(Write::CleaningEntry, objects.room());
                 match EntryAt::new(at.get() - 1) {
+                    Some(_) if takes == Room::Full => Answer::Publish(Published::NoRoom),
                     Some(before) => Answer::Publish(self.put_on_top(before, index.clone(), files)),
                     None => panic!("a cleaning wrote the first entry"),
                 }
@@ -629,10 +663,83 @@ fn a_full_account_without_an_empty_pack_stays_as_it_is() {
     assert_eq!(world.newest().at, at);
 
     // The account gets a little more room.
-    world.room += 8 * 1024;
+    world.room += 64 * 1024;
     assert_eq!(world.cleans().ended, Ended::Clean);
     world.cleans_for_months();
     assert_eq!(world.newest().index.packs().count(), 1);
+}
+
+/// Two devices want the last room at the same moment, and the storage takes what the other one sends. The cleaning
+/// hears that there is none and leaves everything as it was. Later there is room again.
+#[test]
+fn whoever_comes_second_to_the_last_room_leaves_everything_as_it_was() {
+    let mut entries = 0;
+    let mut packs = 0;
+    for until in 0..steps(|| World::with_something_to_clean(Kind::Azlin)) {
+        let mut world = World::with_something_to_clean(Kind::Azlin);
+        world.room = world.used() + 64 * 1024;
+        let mut cleaning = world.cleaning().unwrap();
+        for _ in 0..until {
+            world.does(&mut cleaning);
+        }
+        match cleaning.step() {
+            Step::Publish { .. } => entries += 1,
+            Step::Store(_) => packs += 1,
+            Step::Read(_) | Step::Delete(_) | Step::Done(_) => continue,
+        }
+        world.of_others = world.room + BEYOND as usize;
+        let (stored, at) = (world.packs.clone(), world.newest().at);
+        let report = world.does_all(&mut cleaning);
+        assert_eq!(report.ended, Ended::NoRoom);
+        assert!(world.packs == stored, "step {until}");
+        assert_eq!(world.newest().at, at);
+        world.every_file_is_readable();
+
+        world.of_others = 0;
+        world.room = usize::MAX;
+        world.cleans_for_months();
+        assert_eq!(world.newest().index.packs().count(), 2);
+    }
+    assert!(entries >= 2 && packs == 1, "{entries} and {packs}");
+}
+
+/// Four half-empty packs could go into one new pack, and there is room only for a smaller one. So the emptiest is copied
+/// alone, and what its old pack leaves is room for the others.
+#[test]
+fn a_job_without_room_is_done_in_parts() {
+    let mut world = World::new(Kind::Azlin);
+    let mut kept = Vec::new();
+    for file in 0..4u32 {
+        let pieces: Vec<u32> = (0..4).map(|piece| file * 10 + piece).collect();
+        world.save(&format!("file {file}"), &pieces);
+        kept.push(file * 10);
+    }
+    world.save("notes", &kept);
+    for file in 0..4 {
+        world.remove(&format!("file {file}"));
+    }
+    world.room = world.used() + 4 * 1024;
+    let mut cleaning = world.cleaning().unwrap();
+    let mut entries = 0;
+    let mut last = world.used();
+    loop {
+        match cleaning.step() {
+            Step::Publish { change, .. } if !change.freed.is_empty() => entries += 1,
+            Step::Delete(_) => {
+                world.does(&mut cleaning);
+                assert!(world.used() < last, "each entry gives more than it takes");
+                last = world.used();
+                continue;
+            }
+            Step::Store(pack) => assert!(world.used() + pack.bytes().len() <= world.room),
+            Step::Publish { .. } | Step::Read(_) => {}
+            Step::Done(_) => break,
+        }
+        world.does(&mut cleaning);
+    }
+    assert!(entries >= 2, "{entries}");
+    world.room = usize::MAX;
+    world.cleans_for_months();
 }
 
 /// A cleaning after a cleaning finds no work, and writes no entry.
@@ -751,6 +858,7 @@ fn a_pack_that_a_link_needs_is_not_deleted() {
                 held: BTreeSet::from([film]),
                 trusted: &Trusted::new(space(7)),
                 listed: Vec::new(),
+                takes: Takes::Everything,
             };
             let rules = Rules {
                 geometry: SMALL,
@@ -857,6 +965,7 @@ fn without_a_time_a_bucket_keeps_the_pack() {
         held: BTreeSet::new(),
         trusted: &Trusted::new(space(7)),
         listed: Vec::new(),
+        takes: Takes::Everything,
     };
     let keys = SealKeys::new(seal_key(2), []);
     let index = world.newest().index.clone();

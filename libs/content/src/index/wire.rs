@@ -5,7 +5,8 @@
 //!
 //! ```text
 //! head      { 1: 1, 2: space, 3: entry, 4: packs, 5: gone, 6: places of chunks, 7: forgotten up to,
-//!             8: SHA-384 over all other objects }
+//!             8: SHA-384 over the hashes of all other objects,
+//!             9: number of objects with packs, 10: number of objects with chunks }
 //! packs-*   { 1: 1, 2: [[hash, length, class, chunks, taken out by (0: in use)], ...],
 //!             3: [[id, taken out by], ...] }
 //! chunks-*  { 1: 1, 2: [id of a pack, ...], 3: [[chunk, which of these packs, offset, length], ...] }
@@ -18,8 +19,8 @@
 //!
 //! # What is compared
 //!
-//! The head says how many lines there are, and has a hash over all other objects. So one that is missing, or
-//! that belongs to the index of last week, is noticed. Then there is no index at all ([`NotOpened`]). Half
+//! The head says how many lines there are, and has a hash over the SHA-384 of each other object. So one that is
+//! missing, or that belongs to the index of last week, is noticed. Then there is no index at all ([`NotOpened`]). Half
 //! an index would be worse than none: a device would take the files whose chunks are missing in it for
 //! damaged, or their packs for garbage.
 
@@ -32,9 +33,11 @@ use azul_crypto::hash::{HashRole, Hasher};
 
 use super::{
     model::{
-        ChunkIndex, EntryAt, Lies, Named, PackInfo, PackIs, PackState, Row, MOST_CHUNKS, MOST_GONE,
+        ChunkIndex, EntryAt, Lies, Named, PackInfo, PackIs, PackState, Row, MOST_CHUNKS,
+        MOST_GONE_STORED,
     },
-    shard::ShardName,
+    shard::{Cut, ShardName},
+    stored::{Kept, Objects, Stored},
 };
 use crate::{
     ids::{ChunkId, PackClass, PackEntry, PackId, PackName},
@@ -177,24 +180,41 @@ impl fmt::Display for NotSaved {
 impl std::error::Error for NotSaved {}
 
 impl ChunkIndex {
-    /// The objects of this index: their names and their bytes. The repository stores those that are not
-    /// the same as before.
+    /// All objects of this index: their names and their bytes, the head first. An entry writes only those that
+    /// changed ([`ChunkIndex::for_entry`]); this is for an index that was made again from the packs, and for a copy.
     ///
     /// # Errors
     ///
     /// [`NotSaved`].
     pub fn save(&self) -> Result<Vec<(ShardName, Vec<u8>)>, NotSaved> {
-        let mut shards = Vec::new();
+        Ok(self.objects_beside(&Stored::none())?.write)
+    }
+
+    /// The objects that the storage does not have as they are now, and the head.
+    pub(crate) fn objects(&self) -> Result<Objects, NotSaved> {
+        self.objects_beside(&self.stored)
+    }
+
+    fn objects_beside(&self, stored: &Stored) -> Result<Objects, NotSaved> {
+        let mut write = Vec::new();
+        let mut kept = BTreeMap::new();
         let mut sum = Sum::new();
-        for name in ShardName::of_packs(self.packs.len().saturating_add(self.gone.len())) {
-            let bytes = self.write_packs(&name)?;
-            sum.add(&name, &bytes);
-            shards.push((name, bytes));
-        }
-        for name in ShardName::of_chunks(self.chunks.len()) {
-            let bytes = self.write_chunks(&name)?;
-            sum.add(&name, &bytes);
-            shards.push((name, bytes));
+        for name in self.cut_packs.packs().chain(self.cut_chunks.chunks()) {
+            let object = match stored.unchanged(&name) {
+                Some(object) => object.clone(),
+                None => {
+                    let bytes = match name {
+                        ShardName::Packs { .. } => self.write_packs(&name)?,
+                        ShardName::Chunks { .. } => self.write_chunks(&name)?,
+                        ShardName::Head => return Err(NotSaved),
+                    };
+                    let object = Kept::of(&bytes);
+                    write.push((name, bytes));
+                    object
+                }
+            };
+            sum.add(&name, &object);
+            kept.insert(name, object);
         }
         let head = IntMapBuilder::new()
             .put(1, Value::Uint(FORM))
@@ -205,11 +225,22 @@ impl ChunkIndex {
             .put(6, Value::Uint(self.chunks.len() as u64))
             .put(7, Value::Uint(number_of(self.forgotten)))
             .put(8, Value::Bytes(sum.finish()))
+            .put(9, Value::Uint(u64::from(self.cut_packs.get())))
+            .put(10, Value::Uint(u64::from(self.cut_chunks.get())))
             .build()
             .map_err(|_| NotSaved)?;
         let head = encode(&head, &Limits::HEADER).map_err(|_| NotSaved)?;
-        shards.insert(0, (ShardName::Head, head));
-        Ok(shards)
+        let gone = stored.others_than(&kept);
+        let replaced = write.iter().map(|(name, _)| name).chain(&gone);
+        let before = replaced.map(|name| stored.len_of(name)).sum();
+        write.insert(0, (ShardName::Head, head));
+        Ok(Objects {
+            cut: (self.cut_packs, self.cut_chunks),
+            gone,
+            write,
+            kept,
+            before,
+        })
     }
 
     /// Reads a stored index.
@@ -230,22 +261,30 @@ impl ChunkIndex {
         let mut index = ChunkIndex {
             at: head.at,
             forgotten: head.forgotten,
+            cut_packs: head.cut_packs,
+            cut_chunks: head.cut_chunks,
             ..ChunkIndex::of_a_new_space(space)
         };
         let mut sum = Sum::new();
-        for shard in ShardName::of_packs(head.packs.saturating_add(head.gone)) {
+        let mut kept = BTreeMap::new();
+        for shard in head.cut_packs.packs() {
             let bytes = read(shard)?;
-            sum.add(&shard, &bytes);
+            let object = Kept::of(&bytes);
+            sum.add(&shard, &object);
+            kept.insert(shard, object);
             index.read_packs(&shard, &bytes, &head)?;
         }
-        for shard in ShardName::of_chunks(head.chunks) {
+        for shard in head.cut_chunks.chunks() {
             let bytes = read(shard)?;
-            sum.add(&shard, &bytes);
+            let object = Kept::of(&bytes);
+            sum.add(&shard, &object);
+            kept.insert(shard, object);
             index.read_chunks(&shard, &bytes, &head)?;
         }
         if sum.finish() != head.sum {
             return Err(NotOpened::Mixed);
         }
+        index.stored = Stored::all(kept);
         if index.is_whole(&head) {
             Ok(index)
         } else {
@@ -403,6 +442,8 @@ struct Head {
     chunks: usize,
     forgotten: Option<EntryAt>,
     sum: Vec<u8>,
+    cut_packs: Cut,
+    cut_chunks: Cut,
 }
 
 impl Head {
@@ -423,10 +464,15 @@ impl Head {
         };
         // A pack has at least one chunk, so there are never more packs than places.
         let packs = count(4, MOST_CHUNKS)?;
-        let gone = count(5, MOST_GONE)?;
+        let gone = count(5, MOST_GONE_STORED)?;
         let chunks = count(6, MOST_CHUNKS)?;
         let forgotten = EntryAt::new(map.req_u64(7).map_err(form)?);
         let sum = map.req_bytes_n::<SUM>(8).map_err(form)?.to_vec();
+        let mut cut = |key: u64| {
+            let objects = map.req_u64(key).map_err(form)?;
+            Cut::new(objects).ok_or(damaged(&name, Fault::Form))
+        };
+        let (cut_packs, cut_chunks) = (cut(9)?, cut(10)?);
         no_other_field(&name, map)?;
         Ok(Head {
             space,
@@ -436,6 +482,8 @@ impl Head {
             chunks,
             forgotten,
             sum,
+            cut_packs,
+            cut_chunks,
         })
     }
 }
@@ -475,7 +523,7 @@ impl Parts {
     }
 }
 
-/// The hash over the objects.
+/// The hash over the hashes of the objects.
 struct Sum(Hasher);
 
 impl Sum {
@@ -483,11 +531,10 @@ impl Sum {
         Sum(Hasher::for_role(HashRole::Id))
     }
 
-    fn add(&mut self, name: &ShardName, bytes: &[u8]) {
-        // With the length in front, no two lists of objects give the same text.
-        self.0
-            .update(format!("{name} {}\n", bytes.len()).as_bytes());
-        self.0.update(bytes);
+    fn add(&mut self, name: &ShardName, object: &Kept) {
+        // A name has no line break in it, and a hash has always the same length.
+        self.0.update(format!("{name}\n").as_bytes());
+        self.0.update(&object.sum);
     }
 
     fn finish(self) -> Vec<u8> {
