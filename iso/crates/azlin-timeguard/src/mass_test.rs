@@ -72,6 +72,7 @@ fn when_everything_fits_it_goes_on() {
         MassKind::Purge,
         MassKind::LiveSetSweep,
         MassKind::LongDeleteQueue,
+        MassKind::AccountErase,
     ] {
         let case = Case::good();
         let answer = case.ask(kind);

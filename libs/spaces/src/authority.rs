@@ -1,0 +1,157 @@
+//! Which orders of a member list ask for a person, and when an order counts (planning/architecture.md section
+//! 7.5 "Notice and hold").
+//!
+//! A program that runs on Anna's computer while she makes coffee can sign with the key of the computer. It
+//! cannot give a finger, a face or a PIN. So a person is a passkey of her signed list, over the hash of this
+//! one entry.
+//!
+//! | order | asks for |
+//! |---|---|
+//! | `space_grant` as manager, to somebody of another account, or to an app that deletes without a limit | [`Person::PersonOrDay`], when it gives something that the grantee did not have |
+//! | `keep_set` with a shorter history, a lock that gets weaker, and every compliance lock | [`Person::PersonAndWait`], 48 hours |
+//! | everything else: each order that takes something away, a normal grant, a new key, a file request, `stop` | [`Person::Never`] |
+//!
+//! **Who may stop an order that waits.** Every manager, each device of whoever signed it, and the owners and
+//! administrators of the account.
+//!
+//! **A list without a server of ours** ([`StampsBy::Signer`]) knows no true time, because the device that
+//! signs an entry writes the time into it. There nobody waits, and nobody has to have managed for seven days.
+
+use azlin_known::Read;
+use azlin_seams::{mutant, Span, Stamp, UnixTime};
+
+use crate::admit::{AccountView, PersonSays, SpaceRefusal, StampsBy};
+use crate::keep::{Keep, LockRule};
+use crate::ops::{GrantTo, SpaceOp, SpaceOpName};
+use crate::places::gives_more;
+use crate::proposal::SpaceEntry;
+use crate::role::SpaceRole;
+use crate::state::{Actor, SpaceState};
+
+/// How long an order waits that gives a lot, when no passkey signed it.
+const WITHOUT_A_PERSON: Span = Span::hours(24);
+
+/// How long an order waits that cannot be taken back.
+const BEFORE_SOMETHING_FINAL: Span = Span::hours(48);
+
+/// For so long a new manager takes the role from nobody who had it before him.
+pub(crate) const NEW_MANAGER: Span = Span::days(7);
+
+/// Whether an order asks for a person. The log of a team has more cases (`azlin-teamlog`); a member list needs
+/// these three.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Person {
+    /// Nobody is asked, and the order counts at once.
+    Never,
+    /// At once with a passkey. Without one after 24 hours, and until then it can be stopped.
+    PersonOrDay,
+    /// A passkey, and then this wait. Without a passkey the order is refused.
+    PersonAndWait(Span),
+}
+
+/// What this order asks for in this state.
+pub(crate) fn person_for(
+    state: &SpaceState,
+    account: &dyn AccountView,
+    op: &SpaceOp,
+) -> Result<Person, SpaceRefusal> {
+    if mutant!("spaces_person_never_asked") {
+        return Ok(Person::Never);
+    }
+    match op {
+        SpaceOp::Grant {
+            to,
+            role,
+            cap_bytes,
+            payer: _,
+        } => {
+            let is_far_reaching = match to {
+                GrantTo::Guest { .. } | GrantTo::ClearingApp(_) => true,
+                GrantTo::Member(_) | GrantTo::Group(_) | GrantTo::Capability(_) => {
+                    role.word() == SpaceRole::Manager
+                }
+            };
+            let before = state.grant(&to.grantee());
+            if is_far_reaching && gives_more(before, to, *role, *cap_bytes) {
+                Ok(Person::PersonOrDay)
+            } else {
+                Ok(Person::Never)
+            }
+        }
+        SpaceOp::Keep(keep) => {
+            if loses_something(state, account, *keep)? {
+                Ok(Person::PersonAndWait(BEFORE_SOMETHING_FINAL))
+            } else {
+                Ok(Person::Never)
+            }
+        }
+        SpaceOp::Create { .. }
+        | SpaceOp::Revoke { .. }
+        | SpaceOp::Rekey { .. }
+        | SpaceOp::History { .. }
+        | SpaceOp::RequestSet(_)
+        | SpaceOp::RequestEnd { .. }
+        | SpaceOp::LogEndAdd { .. }
+        | SpaceOp::Stop { .. } => Ok(Person::Never),
+    }
+}
+
+/// Whether something goes for good by this order: old versions that would still be there, a lock that protects
+/// what is there, or the freedom to delete under a compliance lock.
+fn loses_something(
+    state: &SpaceState,
+    account: &dyn AccountView,
+    keep: Keep,
+) -> Result<bool, SpaceRefusal> {
+    let Some(core) = state.core.as_ref() else {
+        return Ok(true);
+    };
+    match keep {
+        Keep::History { days } => {
+            let now = match core.history_days {
+                Some(days) => days,
+                None => match account.history_days() {
+                    Read::Known(days) => days,
+                    // Without a rule nobody can say that the new number is longer.
+                    Read::NotThere => return Ok(true),
+                    Read::NotKnown(_) => return Err(SpaceRefusal::TeamLogUnreadable),
+                },
+            };
+            Ok(days < now)
+        }
+        Keep::NewObjects { rule } => Ok(match rule {
+            LockRule::Compliance { .. } => true,
+            LockRule::None | LockRule::Governance { .. } => rule < core.new_objects,
+        }),
+    }
+}
+
+/// From which time on an entry counts that the leader stamps with `now`: this time, or a later one when it
+/// has to wait.
+pub(crate) fn counts_from(
+    person: Person,
+    account: &dyn AccountView,
+    (who, entry): (&Actor, &SpaceEntry),
+    now: Stamp,
+) -> Result<Stamp, SpaceRefusal> {
+    let after = |wait: Span| match account.stamps_by() {
+        StampsBy::Leader => UnixTime::from_secs(now.as_secs().saturating_add(wait.as_secs())),
+        StampsBy::Signer => now,
+    };
+    let op: SpaceOpName = entry.text.op.name();
+    match person {
+        Person::Never => Ok(now),
+        Person::PersonOrDay => match account.person_says(who, &entry.hash, &entry.passkeys) {
+            PersonSays::Yes => Ok(now),
+            PersonSays::No | PersonSays::HasNone => Ok(after(WITHOUT_A_PERSON)),
+            PersonSays::NotKnown => Err(SpaceRefusal::PasskeysNotKnown),
+        },
+        Person::PersonAndWait(wait) => {
+            match account.person_says(who, &entry.hash, &entry.passkeys) {
+                PersonSays::Yes => Ok(after(wait)),
+                PersonSays::No | PersonSays::HasNone => Err(SpaceRefusal::NeedsAPasskey { op }),
+                PersonSays::NotKnown => Err(SpaceRefusal::PasskeysNotKnown),
+            }
+        }
+    }
+}

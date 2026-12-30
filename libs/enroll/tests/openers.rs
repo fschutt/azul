@@ -210,7 +210,6 @@ fn the_quorum_counts_distinct_people_never_devices() {
     // A team asks one (the signer alone), also an escrow opening: the second person is the holder.
     let mut scene = Scene::full();
     scene.policy = Policy::defaults(AccountKind::Team);
-    scene.policy.passkey_recovery = true;
     let opened = open(
         &scene.facts,
         &scene.policy,

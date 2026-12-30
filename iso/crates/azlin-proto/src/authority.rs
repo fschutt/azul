@@ -111,6 +111,7 @@ pub const HOMES: &[(&str, Home)] = &[
     ("payer_answers", Home::One(Db::Biz)),
     ("credit_spends", Home::One(Db::Biz)),
     ("issued_months", Home::One(Db::Accounts)),
+    ("paid_accounts", Home::One(Db::Accounts)),
     ("drive_closings", Home::One(Db::Accounts)),
     ("spent_tokens", Home::One(Db::Biz)),
     ("credit_accounts", Home::One(Db::Accounts)),
@@ -1197,6 +1198,14 @@ pub const TABLES: &[Table] = &[
         &[],
         &[Use::Authorize],
     ),
+    // a map key signs each, like the map
+    row(
+        "database_lists",
+        GRANTS_READ_NONE,
+        Auth::MasterSigned,
+        &[],
+        &[Use::Route],
+    ),
     row(
         "node_inventory",
         GRANTS_ALL_NONE,
@@ -1315,6 +1324,14 @@ pub const TABLES: &[Table] = &[
         "issued_months",
         GRANTS_NONE_NONE,
         Auth::RoleOnly,
+        &[],
+        &[Use::Money],
+    ),
+    // what an account of a storage has paid for: every column is under the MAC
+    row(
+        "paid_accounts",
+        GRANTS_NONE_NONE,
+        Auth::MasterMac,
         &[],
         &[Use::Money],
     ),

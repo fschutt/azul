@@ -695,6 +695,9 @@ fn properties_dialog(s: &DriveState, app: &RefAny, props: &PropertiesState) -> (
                     ));
                 }
             }
+            DriveLocation::Space { account, .. } => {
+                details.push((String::from("azdrive-props-account"), account.clone()));
+            }
         }
         details.push((String::from("azdrive-props-drive-id"), slot.entry.id.clone()));
     } else {
@@ -1342,6 +1345,12 @@ fn options_of(s: &DriveState, app: &RefAny, category: usize) -> Vec<(String, Dom
                                 .next()
                                 .map_or_else(String::new, |(_, value)| value)
                         }
+                        DriveLocation::Space { .. } => String::new(),
+                    };
+                    let what = if location.is_empty() {
+                        slot.kind()
+                    } else {
+                        format!("{} - {location}", slot.kind())
                     };
                     let mut row = Dom::create_div()
                         .with_css(
@@ -1359,11 +1368,7 @@ fn options_of(s: &DriveState, app: &RefAny, category: usize) -> Vec<(String, Dom
                                     slot.name(),
                                 )))
                                 .with_child(
-                                    Dom::create_span_with_text(AzString::from(format!(
-                                        "{} - {location}",
-                                        slot.kind()
-                                    )))
-                                    .with_css("font-size: 12px; opacity: 0.75;"),
+                                    Dom::create_span_with_text(AzString::from(what)).with_css("font-size: 12px; opacity: 0.75;"),
                                 ),
                         );
                     if slot.entry.azlin().is_some() {
