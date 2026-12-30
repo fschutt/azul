@@ -26,28 +26,33 @@ const MIN_WORD_BYTES: usize = 3;
 
 /// The text of a line with every secret value replaced by `***`. A secret of three to five bytes is replaced where it stands alone: the PIN `4711`
 /// in `pin=4711`, and not in the time `1647112`.
+///
+/// All of them are looked for in the line as it came. One secret can be a part of another: with the user `app` gone from `mysql://app:PASSWORD@db`, the
+/// address as a whole would not be found any more, and the password would stay.
 #[must_use]
 pub fn redact(text: &str, secrets: &[String]) -> String {
-    let mut out = text.to_string();
-    for secret in secrets.iter().filter(|secret| secret.len() >= MIN_WORD_BYTES && text.contains(secret.as_str())) {
-        out = if secret.len() >= MIN_SECRET_BYTES { out.replace(secret.as_str(), "***") } else { without_word(&out, secret) };
+    let mut places: Vec<(usize, usize)> = Vec::new();
+    for secret in secrets.iter().filter(|secret| secret.len() >= MIN_WORD_BYTES) {
+        let found = text.match_indices(secret.as_str()).map(|(at, _)| (at, at + secret.len()));
+        places.extend(found.filter(|(at, end)| secret.len() >= MIN_SECRET_BYTES || stands_alone(text, *at, *end)));
     }
-    out
-}
-
-fn without_word(text: &str, word: &str) -> String {
+    places.sort_unstable();
     let mut out = String::with_capacity(text.len());
     let mut done = 0;
-    for (at, _) in text.match_indices(word) {
-        let end = at + word.len();
-        if !text[..at].ends_with(char::is_alphanumeric) && !text[end..].starts_with(char::is_alphanumeric) {
+    for (at, end) in places {
+        // One that begins inside another is covered by its `***`, and what it has beyond that one goes too.
+        if at >= done {
             out.push_str(&text[done..at]);
             out.push_str("***");
-            done = end;
         }
+        done = done.max(end);
     }
     out.push_str(&text[done..]);
     out
+}
+
+fn stands_alone(text: &str, at: usize, end: usize) -> bool {
+    !text[..at].ends_with(char::is_alphanumeric) && !text[end..].starts_with(char::is_alphanumeric)
 }
 
 /// A time as `2026-12-17T11:14:49Z`, from seconds since 1970.
