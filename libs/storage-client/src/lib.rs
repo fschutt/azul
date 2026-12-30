@@ -35,6 +35,9 @@
 //! - **Only sealed things go out.** [`Client::store`] takes a sealed pack, and no call takes bytes.
 //! - **A lost answer is not a second commit.** After a fault the client first finds out what the
 //!   storage has.
+//! - **What one server says is no proof.** It comes as [`Claimed`], which can be shown and which can
+//!   decide what is asked next. What deletes something takes a type that was checked: [`Stored`] and
+//!   [`Unneeded`].
 //! - **A head is a hint where to look, never a fact.** The entry behind it is signed, and it is
 //!   checked here with [`azlin_space_log`]. A head without the work of this device in its history is merged and never taken.
 //! - **What this device has accepted, it does not forget.** An older state is refused, also after a
@@ -51,7 +54,8 @@
 //! | `nodes`, `chart` | which servers there are, from the signed map |
 //! | `repeat` | what is asked again, where and when |
 //! | `uploads`, `journal` | a pack on its way, and the note that survives a crash |
-//! | `objects` | reading, listing, deleting |
+//! | `objects`, `unneeded` | reading, listing, deleting, and what may be deleted |
+//! | `claimed`, `stored` | what a server has told, and when a pack is safe |
 //! | `heads`, `head`, `memory` | the newest state of a space, and what this device knows of it |
 //! | `restored` | the signed notice that the storage was set back to a copy |
 //! | `disk`, `tasks`, `turns` | small files, the tasks of this client, one after the other |
@@ -60,6 +64,7 @@
 
 mod account;
 mod chart;
+mod claimed;
 mod client;
 mod disk;
 mod fault;
@@ -75,13 +80,16 @@ mod pool;
 mod repeat;
 mod restored;
 mod settings;
+mod stored;
 mod tasks;
 mod tls;
 mod turns;
+mod unneeded;
 mod uploads;
 
 pub use account::{Account, Holder, Introduction, NoCredential};
 pub use azlin_cluster_map::open::{Anchors, Refused as NoMap};
+pub use claimed::Claimed;
 pub use client::{Client, NoStart};
 pub use disk::Trouble;
 pub use fault::{Lost, NoLink, NotDone};
@@ -93,5 +101,7 @@ pub use node::{NodeAt, NodeId};
 pub use objects::{Found, Page, Part};
 pub use restored::NoNotice;
 pub use settings::{BadLimit, ClientSettings, Limits};
+pub use stored::{MayLose, Pieces, Stored};
 pub use tls::NoTls;
-pub use uploads::{Resumed, Step, Stored, Uploads};
+pub use unneeded::{Instead, Named, StillNeeded, Unneeded};
+pub use uploads::{Committed, Resumed, Step, Uploads};

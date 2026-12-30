@@ -10,6 +10,8 @@ mod look;
 mod settings;
 pub mod system;
 mod table;
+#[cfg(any(test, feature = "testing"))]
+pub mod testing;
 #[cfg(any(test, feature = "trial"))]
 pub mod trial;
 mod write;
@@ -548,8 +550,14 @@ impl Setup {
             })
     }
 
-    fn settings(&self, place: &Place, image: Digest, node: &NodeJson) -> Result<Done, Ends> {
-        let mut note = Note::of(place, image)?;
+    fn settings(
+        &self,
+        place: &Place,
+        image: Digest,
+        disk: &Identity,
+        node: &NodeJson,
+    ) -> Result<Done, Ends> {
+        let mut note = Note::of(place, image, disk)?;
         let found = self.find(&note.disk)?;
         if found.disk.id.bytes != note.bytes {
             return Err(No::Changed { now: found.disk.id }.into());
@@ -567,8 +575,8 @@ impl Setup {
         Ok(Done::Settings)
     }
 
-    fn restart(&self, place: &Place, image: Digest) -> Result<Done, Ends> {
-        match Note::of(place, image)?.settings {
+    fn restart(&self, place: &Place, image: Digest, disk: &Identity) -> Result<Done, Ends> {
+        match Note::of(place, image, disk)?.settings {
             Given::NotYet => Err(No::Restart(RestartNo::NoSettings).into()),
             Given::Here => self
                 .system
@@ -580,10 +588,10 @@ impl Setup {
 }
 
 impl Note {
-    /// The note about this image.
-    fn of(place: &Place, image: Digest) -> Result<Note, No> {
+    /// The note about this image on this disk.
+    fn of(place: &Place, image: Digest, disk: &Identity) -> Result<Note, No> {
         let note = read_note(place).ok_or(No::NothingWritten)?;
-        if note.image == image {
+        if note.image == image && note.disk == *disk {
             Ok(note)
         } else {
             Err(No::OtherImage)
@@ -678,8 +686,8 @@ impl Work for Setup {
                 FileOf::Here(file) => self.write(place, &disk, file, &image, sha384, &rest),
                 FileOf::Nothing => Err(No::Image(crate::ImageNo::OtherFile).into()),
             },
-            Order::FirstSettings { image, node } => self.settings(place, image, &node),
-            Order::Restart { image } => self.restart(place, image),
+            Order::FirstSettings { image, disk, node } => self.settings(place, image, &disk, &node),
+            Order::Restart { image, disk } => self.restart(place, image, &disk),
         })
     }
 }

@@ -16,6 +16,7 @@ use super::super::between::After as Then;
 use super::super::test_bed::*;
 use super::super::verbs::Rules;
 use super::*;
+use crate::s3d::control::Looked;
 
 fn forbidden(why: WhyForbidden) -> Refusal {
     Forbidden { why }.into()
@@ -345,6 +346,53 @@ async fn an_account_that_was_made_a_moment_ago_is_known() {
 
     bed.desk.around().late.push(row);
     bed.guest(&alice).await;
+}
+
+/// An account was made a moment ago, and the control database does not answer. RED when that is "you are nobody": the
+/// device then throws a good credential away, although the next node may know the account.
+#[tokio::test]
+async fn a_node_that_cannot_look_says_try_again_and_never_not_proven() {
+    let bed = Bed::new();
+    let hers = ALICE.to_string();
+    let row = bed.desk.around().accounts.remove(&hers).unwrap();
+    let alice = bed.authority.app(ALICE, &[(HERS, ALL)]);
+    bed.desk.around().late.push(row);
+    bed.desk.around().looks = Looked::NoAnswer;
+    let (guest, exporter) = bed.stranger();
+    let (got, _) = bed.hello(&guest, &alice.shows(exporter)).await;
+    assert_eq!(got.status(), Status::Overloaded);
+
+    bed.desk.around().looks = Looked::Answered;
+    bed.guest(&alice).await;
+}
+
+/// The row of an account is gone from this node while a device is connected: it moved to another cluster, for example.
+/// RED when the device hears that its account was closed, because it then signs its owner out.
+#[tokio::test]
+async fn an_account_that_this_node_does_not_know_is_not_closed() {
+    let bed = Bed::new();
+    let alice = bed.alice().await;
+    bed.desk.around().accounts.remove(&ALICE.to_string());
+    for (question, body) in questions(&bed, HERS) {
+        let got = bed.ask(&alice, question.clone(), &body).await;
+        assert_eq!(got.status(), Status::Overloaded, "{question:?}");
+    }
+    assert!(bed.desk.entries().is_empty());
+}
+
+/// A deleted account has its row for a while. RED when its devices do not hear that it is closed, or when anything is
+/// still given out.
+#[tokio::test]
+async fn a_deleted_account_says_that_it_is_closed() {
+    let bed = Bed::new();
+    let what = WhatRevoked::Account;
+    bed.desk.change(&ALICE, |row| row.deleted_at = Some(1));
+    let alice = bed.alice().await;
+    for (question, body) in questions(&bed, HERS) {
+        let got = bed.ask(&alice, question.clone(), &body).await;
+        assert_eq!(got.refused(), Revoked { what }.into(), "{question:?}");
+    }
+    assert!(bed.desk.entries().is_empty());
 }
 
 /// "I cannot look" is not "you may not": a device that hears the second one throws its credential away. RED when a

@@ -496,7 +496,7 @@ fn sign_row(
     now: i64,
 ) -> Result<SignedRow, PriceError> {
     let sig = key
-        .sign_document(bytes)
+        .sign_prices(bytes)
         .map_err(|e| PriceError::Invalid(format!("it cannot be signed: {e}")))?;
     Ok(SignedRow {
         version,
@@ -548,7 +548,7 @@ fn verify_signed<T>(
     if !crate::ct_eq(hash.as_bytes(), row.hash.trim().as_bytes()) {
         return Err(Refusal::HashMismatch);
     }
-    check_signature(trust, Purpose::Document, gen, &bytes, sig, now)?;
+    check_signature(trust, Purpose::Prices, gen, &bytes, sig, now)?;
     Ok(doc)
 }
 

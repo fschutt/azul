@@ -59,6 +59,7 @@ pub type Connect<'a> = &'a (dyn Fn(&str, u64) -> Result<Box<dyn Transport>, Stri
 #[cfg(feature = "acme-test-roots")]
 #[must_use]
 pub fn test_roots_file(dir: &Path) -> Option<PathBuf> {
+    azlin_build_marker::weakened!("acme-test-roots", "it-trusts-the-roots-of-a-test-bed");
     Some(dir.join("test-roots.pem"))
 }
 

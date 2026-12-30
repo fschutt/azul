@@ -1,5 +1,5 @@
 use crate::{
-    dump::{dump, ingest},
+    dump::{dump, ingest, page},
     model::{Key, Kind, Refusal, AHEAD_MAX},
     query::{run, Query, Range},
     Limits, Retention, Store,
@@ -132,6 +132,51 @@ fn the_dump_is_capped_and_says_so() {
     assert!(got.truncated);
     let next = dump(&store, got.newest, NOW);
     assert_eq!(next.lines, 50);
+}
+
+/// Every minute has the numbers of twenty disks. A page that ended within a minute would lose the rest of them: the next one starts after it.
+#[test]
+fn the_pages_together_hold_every_line_of_the_dump() {
+    let mut store = Store::new(Limits { dump_lines: 47, ..Limits::default() }, Retention::default());
+    for minute in 0..30u64 {
+        for disk in 0..20u64 {
+            let mount = format!("/m{disk}");
+            store.push(&key("server.disk.used.pct", &[("mount", &mount)]), Kind::Gauge, NOW - (30 - minute) * 60, disk as f64).unwrap();
+        }
+    }
+    let mut whole = store.clone();
+    whole.limits = Limits::default();
+    let whole = dump(&whole, 0, NOW).text;
+    // the cap of the lines, the cap of the bytes, and one that is smaller than a single minute
+    for bytes in [usize::MAX, 3_000, 10] {
+        let mut copy = Store::standard();
+        let (mut since, mut pages, mut lines) = (0, 0, 0);
+        loop {
+            let part = page(&store, since, NOW, bytes);
+            let got = ingest(&mut copy, &part.text, &[], NOW);
+            assert_eq!(got.skipped, 0);
+            pages += 1;
+            lines += part.lines;
+            assert_eq!(part.lines % 20, 0, "a page ends between two minutes");
+            if !got.truncated {
+                break;
+            }
+            assert!(got.newest > since, "each page comes further");
+            since = got.newest;
+        }
+        assert_eq!(lines, 600, "{bytes}");
+        assert!(pages >= 15, "{pages}");
+        assert_eq!(dump(&copy, 0, NOW).text, whole);
+    }
+}
+
+#[test]
+fn a_page_is_not_longer_than_its_cap() {
+    let store = filled();
+    let part = page(&store, 0, NOW, 2_000);
+    assert!(part.truncated && part.lines > 0);
+    let lines: usize = part.text.lines().filter(|line| line.starts_with('{')).map(|line| line.len() + 1).sum();
+    assert!(lines <= 2_000, "{lines}");
 }
 
 #[test]

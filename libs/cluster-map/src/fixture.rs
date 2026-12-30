@@ -6,11 +6,14 @@ use std::net::{Ipv4Addr, SocketAddr};
 use base64::engine::general_purpose::STANDARD;
 use base64::Engine;
 
-use crate::keys::{KeyRow, MapKey, RootKey};
+use crate::keys::{Issuer, KeyRow, MapKey, RootKey, Uses};
 use crate::map::{
     ClusterMap, Dc, DcId, Disk, DiskId, DiskState, Founding, Rule, Server, ServerId, ServerState,
 };
-use crate::names::{digest, LinkId};
+use crate::names::{digest, ClusterName, LinkId};
+
+/// The cluster that the keys here sign for ([`issuer_for`] is one of another cluster).
+pub const CLUSTER: &str = "eu1";
 
 /// The UDP port of the servers here, the one a server has.
 pub const PORT: u16 = 12_611;
@@ -27,7 +30,21 @@ pub fn root_of(n: u8) -> RootKey {
     RootKey::from_seed(&[n; 32]).expect("a root key")
 }
 
-/// The map key of generation `gen` of [`root`].
+/// [`root`] and [`CLUSTER`].
+#[must_use]
+pub fn issuer() -> Issuer {
+    issuer_for(&root(), CLUSTER)
+}
+
+#[must_use]
+pub fn issuer_for(root: &RootKey, cluster: &str) -> Issuer {
+    Issuer {
+        root: root.id(),
+        cluster: ClusterName::parse(cluster).expect("the name of a cluster"),
+    }
+}
+
+/// The map key of generation `gen` of [`issuer`].
 #[must_use]
 pub fn map_key(gen: u32) -> MapKey {
     map_key_of(&root(), gen, 1)
@@ -36,12 +53,18 @@ pub fn map_key(gen: u32) -> MapKey {
 /// A map key of generation `gen` that says it is of `root`; another one for each `n`. The root vouches for it only with [`vouched_by`].
 #[must_use]
 pub fn map_key_of(root: &RootKey, gen: u32, n: u8) -> MapKey {
-    let mut seed = [n; 32];
-    seed[..4].copy_from_slice(&gen.to_be_bytes());
-    MapKey::from_seed(gen, root.id(), &seed).expect("a map key")
+    map_key_for(issuer_for(root, CLUSTER), gen, n)
 }
 
-/// The row of `key` with the word of [`root`] for it.
+/// The same for another cluster.
+#[must_use]
+pub fn map_key_for(issuer: Issuer, gen: u32, n: u8) -> MapKey {
+    let mut seed = [n; 32];
+    seed[..4].copy_from_slice(&gen.to_be_bytes());
+    MapKey::from_seed(gen, issuer, &seed).expect("a map key")
+}
+
+/// The row of `key` with the word of [`root`] for it: it may sign everything that a map key signs, and it ends no generation at once.
 #[must_use]
 pub fn vouched(key: &MapKey, activated_at: i64) -> KeyRow {
     vouched_by(&root(), key, activated_at)
@@ -49,7 +72,8 @@ pub fn vouched(key: &MapKey, activated_at: i64) -> KeyRow {
 
 #[must_use]
 pub fn vouched_by(root: &RootKey, key: &MapKey, activated_at: i64) -> KeyRow {
-    root.vouch(key, activated_at).expect("a vouch")
+    root.vouch(key, Uses::ALL, 0, activated_at)
+        .expect("a vouch")
 }
 
 /// The first map of `cluster`, without a server.
@@ -109,7 +133,7 @@ pub fn disk(id: DiskId, server: ServerId) -> Disk {
     }
 }
 
-/// `n_dc` datacenters of `n_srv` servers of `n_disk` disks, ids counting from 1 in that order. `disk(k)` gives disk k's capacity,
+/// A map of [`CLUSTER`]: `n_dc` datacenters of `n_srv` servers of `n_disk` disks, ids counting from 1 in that order. `disk(k)` gives disk k's capacity,
 /// state and weight_milli.
 #[must_use]
 pub fn grid(
@@ -119,7 +143,7 @@ pub fn grid(
     rule: Rule,
     of_disk: impl Fn(DiskId) -> (u32, DiskState, u32),
 ) -> ClusterMap {
-    let mut m = first("test", rule, 0);
+    let mut m = first(CLUSTER, rule, 0);
     let (mut sid, mut kid) = (0u32, 0u32);
     for d in 1..=n_dc {
         m.dcs.push(dc(d));

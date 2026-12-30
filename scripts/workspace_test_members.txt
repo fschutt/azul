@@ -133,6 +133,7 @@ tested: azlin-run-program     # app_tests (a program that is started: time limit
 tested: azlin-service-parent  # app_tests (a service that really crashes: signals, a panic, a killed process, the end of its parent)
 tested: azlin-start-mode      # app_tests (window, help or command line)
 tested: azlin-syscalls        # app_tests (which calls to the kernel an engine may make; the parts that need Linux run there)
+tested: azlin-build-marker    # apart_tests.txt (its own test program holds the marks)
 tested: azlin-testroom        # app_tests (a folder, a closed port and a free port for one test alone)
 tested: azlin-tls             # app_tests (the TLS policy)
 tested: azlin-trust           # app_tests, the libraries of the programs (the trust section of the shared config: read, broken, misspelt)

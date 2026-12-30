@@ -1,0 +1,3 @@
+# The releases of the programs that a server replaces by their version: NAME VERSION PLATFORM SHA-384, one line for each file.
+# release-servers.sh prints the lines of a release and stops when the version did not rise with the bytes (release_rows.py risen).
+# They are committed with the release; `release.sh fetched` is red without them.

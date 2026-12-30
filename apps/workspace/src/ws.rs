@@ -102,6 +102,10 @@ pub(crate) struct Services {
     pub(crate) proven: crate::ws_recovery::Proven,
     /// The home of azproxy, which notes the keys of the servers and websites that this computer has. None in a sample run.
     pub(crate) proxy_home: Option<PathBuf>,
+    /// The store of azci, with the machines that this computer reaches. None in a sample run.
+    pub(crate) azci_store: Option<PathBuf>,
+    /// The way of the signed orders to the servers.
+    pub(crate) door: Arc<dyn crate::ws_orders::Door>,
 }
 
 /// The client of the signing service of the Domain Connect links, at its own address. The private key is
@@ -179,10 +183,13 @@ impl Services {
         };
         let (keyring, owner_keyring) = (with_copy(keyring, crate::ws_recovery::SHARED), with_copy(owner_keyring, azproxy::keychain::OWNER_SERVICE));
         let copies = Arc::new(crate::ws_mail_back::DriveCopies { keyring: keyring.clone(), quiet: timer_keyring.clone() });
+        let proxy_home = crate::ws_connect_real::AzproxyConnect::of_this_computer().home().map(|home| home.dir().to_path_buf());
+        let door = Arc::new(crate::ws_orders::RealDoor { keyring: keyring.clone(), home: proxy_home.clone() });
         Services {
             ci_keyring: None,
             proven,
-            proxy_home: crate::ws_connect_real::AzproxyConnect::of_this_computer().home().map(|home| home.dir().to_path_buf()),
+            proxy_home,
+            azci_store: crate::ws_mesh_real::store_root(),
             ssh,
             copies,
             reach: Arc::new(TcpReach::default()),
@@ -207,6 +214,7 @@ impl Services {
             connect_dns: Arc::new(MicroDns::default()),
             azlin: Some(Arc::new(azul_storage_azul::azul_transport::AzulTransport::azlin("AzWorkspace"))),
             approved: Arc::new(Approved::default()),
+            door,
         }
     }
 
@@ -295,6 +303,8 @@ impl Services {
             ci_keyring: None,
             proven: crate::ws_recovery::Proven::default(),
             proxy_home: None,
+            azci_store: None,
+            door: Arc::new(ws_fakes::SampleDoor::default()),
         }
     }
 
@@ -698,7 +708,7 @@ pub(crate) enum Sheet {
     /// The shared workspace: where it is, the code to join, a code that was made.
     Team(crate::ws_team::TeamSheet),
     /// A mailbox password shown once, with what ended when it replaced another one.
-    Password { address: String, password: String, ended: Option<Box<azworkspace_core::access::mail::Ended>> },
+    Password { address: String, password: String, ended: Option<Box<azworkspace_core::server_orders::mail::EndedSignIns>> },
     /// A person or a group, or a form about one (the people sections).
     Groups(crate::ws_groups::GroupSheet),
     /// A runner, a secret name or an agent, or a question about one (the Runners section).
@@ -1057,7 +1067,8 @@ impl Ws {
             Sheet::Rule => self.monitor.alerts.editor = None,
             // a private key, or its password, does not wait behind a closed sheet
             Sheet::Key | Sheet::Ssh(_) => {
-                self.drafts.key_text.clear();
+                secrets_flow::wipe(&mut self.drafts.key_text);
+                secrets_flow::wipe(&mut self.ssh_ui.drafts.password);
                 self.ssh_ui.drafts = crate::ws_key_work::SshDrafts::default();
             }
             // the form of a new server does not start with what was typed for another one
@@ -1513,6 +1524,7 @@ impl Ws {
         lines.extend(crate::ws_access::lines(self));
         lines.extend(crate::ws_recovery::lines(self));
         lines.extend(crate::ws_old_keys::lines(self));
+        lines.extend(crate::ws_new_key::lines(self));
         lines
     }
 

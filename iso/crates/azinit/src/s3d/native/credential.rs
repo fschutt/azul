@@ -21,6 +21,7 @@ use super::answer::Refused;
 use super::between::Link;
 use super::names::Bucket;
 use super::store::Store;
+use crate::s3d::control::Looked;
 
 /// How many credentials are checked at the same time. One takes a processor a few milliseconds, and a
 /// stranger can ask for it with bytes that he made up.
@@ -90,11 +91,13 @@ impl Judge {
             Verdict::Refused(why) => Err(why),
             // an account that was made a moment ago is not in the copy of this node yet
             Verdict::NobodyKnowsIt => {
-                store.look_again().await;
-                match self.once(store, link, &shown).await? {
-                    Verdict::Holds(credential) => Ok(credential),
-                    Verdict::Refused(why) => Err(why),
-                    Verdict::NobodyKnowsIt => Err(Refused::NotProven),
+                let looked = store.look_again().await;
+                match (self.once(store, link, &shown).await?, looked) {
+                    (Verdict::Holds(credential), _) => Ok(credential),
+                    (Verdict::Refused(why), _) => Err(why),
+                    (Verdict::NobodyKnowsIt, Looked::Answered) => Err(Refused::NotProven),
+                    // another node may know it, and the control database may answer again in a moment
+                    (Verdict::NobodyKnowsIt, Looked::NoAnswer) => Err(Refused::Busy),
                 }
             }
         }

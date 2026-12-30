@@ -12,20 +12,13 @@
 //! - [`RelayEntry`] and [`RelaySettings`]: the choice per domain, with the caps of every field. The
 //!   settings hold no secret.
 //! - [`RelaySecret`]: the secret of one relay, in the key store as a versioned record.
-//! - [`relay_plan`]: the plan for Stalwart. One `MtaRoute` of type `Relay` per domain, the `route`
-//!   expression of the outbound strategy by `sender_domain`, and a TLS strategy that requires
-//!   STARTTLS for the relay. The DKIM signing is not touched: the mail is signed by the server's
-//!   own key before it goes to the relay.
 //! - [`relay_checks`] and [`with_relay_spf`]: the SPF include of the relay as a row of the check
 //!   list with a value to copy, and the reverse-name check marked "not needed" on this path.
 //!
 //! The words never say that nothing leaves the server on this path: the relay sees every outgoing
 //! message in transit ([`PLAIN_TRUTH`]).
 //!
-//! Where the plan may differ from the real server: the fields of `MtaRoute` and `MtaTlsStrategy`
-//! come from the reference pages of Stalwart (read 2026-12-09, in the brief, section 10.2). The JSON
-//! of an upsert of a route and whether the `mx` variable holds the relay host are not on those
-//! pages. The local-VM test applies this plan to a real Stalwart (ledger row WS-29d).
+//! The server gets the relays with [`crate::server_orders::relays`]. Its own key signs each mail before the mail goes to a relay.
 
 use std::net::IpAddr;
 
@@ -410,12 +403,6 @@ impl RelayEntry {
         Ok(RelayEntry { domain, preset: preset_id.map(str::to_string), host, port, security: security_of(port), username })
     }
 
-    /// The name of the route in Stalwart: `relay-` and the domain with its dots made hyphens.
-    #[must_use]
-    pub fn route_name(&self) -> String {
-        format!("relay-{}", self.domain.replace(['.', '_'], "-"))
-    }
-
     /// The service this entry uses, if it is one of the eight.
     #[must_use]
     pub fn preset(&self) -> Option<&'static RelayPreset> {
@@ -561,105 +548,6 @@ impl RelaySecret {
     pub fn forget(keyring: &dyn KeyringStore, domain: &str) -> Outcome<()> {
         keyring.delete(&secret_entry(domain)).map_err(|_| Words::new("azworkspace-relay-keyring"))
     }
-}
-
-/// One relay and its secret, for the plan.
-pub struct RelayPair<'a> {
-    pub entry: &'a RelayEntry,
-    pub secret: &'a Secret,
-}
-
-/// The plan for Stalwart: the real text, and the same text with `***` where a secret is, for the
-/// screen and for the log.
-#[derive(Clone, PartialEq, Eq)]
-pub struct RelayPlan {
-    /// One JSON object per line: what `cli apply` takes. Holds the secrets.
-    pub text: String,
-    /// The same plan with the secrets hidden.
-    pub shown: String,
-}
-
-impl std::fmt::Debug for RelayPlan {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("RelayPlan").field("lines", &self.shown.lines().count()).finish()
-    }
-}
-
-/// The names of the two TLS strategies of a relay.
-pub const TLS_STARTTLS: &str = "relay-tls";
-pub const TLS_IMPLICIT: &str = "relay-implicit";
-
-fn push(text: &mut String, value: &serde_json::Value) {
-    text.push_str(&value.to_string());
-    text.push('\n');
-}
-
-/// The plan that sends the mail of each domain in `pairs` through its relay, and everything else
-/// directly. With no pair it puts the default route back: every domain sends directly again (the
-/// routes stay in the server, unused).
-#[must_use]
-pub fn relay_plan(pairs: &[RelayPair<'_>]) -> RelayPlan {
-    let build = |hide: bool| {
-        let mut text = String::new();
-        if !pairs.is_empty() {
-            for (name, start_tls) in [(TLS_STARTTLS, "require"), (TLS_IMPLICIT, "optional")] {
-                push(
-                    &mut text,
-                    &serde_json::json!({
-                        "@type": "upsert", "object": "MtaTlsStrategy", "matchOn": ["name"],
-                        "value": { name: { "name": name, "startTls": start_tls, "allowInvalidCerts": false } },
-                    }),
-                );
-            }
-        }
-        for pair in pairs {
-            let route = pair.entry.route_name();
-            let secret = if hide { "***" } else { pair.secret.expose() };
-            push(
-                &mut text,
-                &serde_json::json!({
-                    "@type": "upsert", "object": "MtaRoute", "matchOn": ["name"],
-                    "value": { route.clone(): {
-                        "@type": "Relay", "name": route,
-                        "description": format!("Azlin Workspace: the mail of {} through {}", pair.entry.domain, pair.entry.host),
-                        "host": pair.entry.host, "port": pair.entry.port, "protocol": "smtp",
-                        "implicitTls": pair.entry.security == Security::Tls,
-                        "allowInvalidCerts": false,
-                        "auth": { "@type": "Basic", "username": pair.entry.username, "secret": { "@type": "Value", "secret": secret } },
-                    } },
-                }),
-            );
-        }
-        push(&mut text, &serde_json::json!({ "@type": "update", "object": "MtaOutboundStrategy", "value": strategy(pairs) }));
-        text
-    };
-    RelayPlan { text: build(false), shown: build(true) }
-}
-
-/// The `route` and `tls` expressions of the outbound strategy. A domain is a name of letters,
-/// digits, hyphens and underscores, so it cannot close the quote it sits in. The rules exclude one
-/// another, so the order of the keys of the object does not matter.
-fn strategy(pairs: &[RelayPair<'_>]) -> serde_json::Value {
-    let mut route = serde_json::Map::new();
-    route.insert("0".to_string(), serde_json::json!({ "if": "is_local_domain(rcpt_domain)", "then": "'local'" }));
-    let mut tls = serde_json::Map::new();
-    let mut not_relayed = String::from("retry_num > 0 && last_error == 'tls'");
-    for (n, pair) in pairs.iter().enumerate() {
-        let domain = &pair.entry.domain;
-        route.insert(
-            (n + 1).to_string(),
-            serde_json::json!({ "if": format!("!is_local_domain(rcpt_domain) && sender_domain == '{domain}'"), "then": format!("'{}'", pair.entry.route_name()) }),
-        );
-        let strategy = if pair.entry.security == Security::Tls { TLS_IMPLICIT } else { TLS_STARTTLS };
-        tls.insert(n.to_string(), serde_json::json!({ "if": format!("sender_domain == '{domain}'"), "then": format!("'{strategy}'") }));
-        not_relayed.push_str(&format!(" && sender_domain != '{domain}'"));
-    }
-    // a failed TLS handshake is tried again without checking the certificate, except for a relay
-    tls.insert(pairs.len().to_string(), serde_json::json!({ "if": not_relayed, "then": "'invalid-tls'" }));
-    serde_json::json!({
-        "route": { "match": route, "else": "'mx'" },
-        "tls": { "match": tls, "else": "'default'" },
-    })
 }
 
 /// The SPF value with the includes of the relays in it: `v=spf1 mx include:a include:b ~all`.

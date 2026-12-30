@@ -3,12 +3,16 @@
 mod accounts;
 #[cfg(test)]
 pub(crate) mod bed;
+pub mod drive;
 mod firewall;
 pub mod mail;
+pub mod outside;
 mod packages;
+mod programs;
 mod sshd;
 pub mod system;
 mod updates;
+mod watch;
 
 use std::{
     collections::BTreeSet,
@@ -81,14 +85,18 @@ impl From<UpdatesNo> for No {
     }
 }
 
+fn undo_no(no: NoUndo) -> UndoNo {
+    match no {
+        NoUndo::File(_) => UndoNo::OldSettings,
+        NoUndo::NotRecorded => UndoNo::NotRecorded,
+        NoUndo::Timer(_) => UndoNo::NoTimer,
+        NoUndo::NoClock => UndoNo::NoClock,
+    }
+}
+
 impl From<NoUndo> for No {
     fn from(no: NoUndo) -> No {
-        No::Undo(match no {
-            NoUndo::File(_) => UndoNo::OldSettings,
-            NoUndo::NotRecorded => UndoNo::NotRecorded,
-            NoUndo::Timer(_) => UndoNo::NoTimer,
-            NoUndo::NoClock => UndoNo::NoClock,
-        })
+        No::Undo(undo_no(no))
     }
 }
 
@@ -209,11 +217,9 @@ impl Root {
         }
         let mut new = old.rules.clone();
         new.open.insert(port);
-        match (self.change_rules(place, &old, &new), firewall::others(&*self.system, place)) {
-            (Err(carried), _) => carried,
-            (Ok(()), Some(others)) => Carried::Done(Done::PortOpen { others }),
-            // it is open here, and whether another firewall keeps it out is not known
-            (Ok(()), None) => Carried::NotSeen,
+        match self.change_rules(place, &old, &new) {
+            Err(carried) => carried,
+            Ok(()) => Carried::Done(Done::PortOpen { others: seen(firewall::others(&*self.system, place)) }),
         }
     }
 
@@ -236,8 +242,8 @@ impl Root {
 
 impl Work for Root {
     type Orders = Order;
-    /// No order brings a file yet.
-    const FILE_MOST: u64 = 0;
+    /// The largest one of all orders here. Nothing else of a file is looked at before its digest fits the signed order.
+    const FILE_MOST: u64 = crate::mail::program::FILE_MOST;
 
     fn rights(order: &Order) -> &'static [Right] {
         match order {
@@ -246,7 +252,9 @@ impl Work for Root {
             Order::ClosePort { .. } => &[Right::Network],
             Order::SecurityUpdates => &[],
             Order::Mail(order) => mail::rights(order),
+            Order::Drive(order) => drive::rights(order),
             Order::Accounts(order) => accounts::rights(order),
+            Order::Watch(order) => watch::rights(order),
         }
     }
 
@@ -262,16 +270,28 @@ impl Work for Root {
                 Err(NotOn { why, left: Left::AsBefore }) => Carried::No(why.into()),
                 Err(NotOn { why, left }) => Carried::Stopped { why: why.into(), left },
             },
-            Order::Mail(order) => match mail::carry_out(order, &*self.mail, &*self.system, desk.place(), &mut OsRng) {
+            Order::Mail(order) => match mail::carry_out(order, mail::Here { server: &*self.mail, system: &*self.system, place: desk.place(), proc: &self.proc }, desk.file(), &mut OsRng) {
                 Carried::Done(done) => Carried::Done(Done::Mail(done)),
                 Carried::No(no) => Carried::No(No::Mail(no)),
                 Carried::Stopped { why, left } => Carried::Stopped { why: No::Mail(why), left },
+                Carried::NotSeen => Carried::NotSeen,
+            },
+            Order::Drive(order) => match drive::carry_out(order, &*self.system, desk.place(), desk.file()) {
+                Carried::Done(done) => Carried::Done(Done::Drive(done)),
+                Carried::No(no) => Carried::No(No::Drive(no)),
+                Carried::Stopped { why, left } => Carried::Stopped { why: No::Drive(why), left },
                 Carried::NotSeen => Carried::NotSeen,
             },
             Order::Accounts(order) => match accounts::carry_out(order, self, desk) {
                 Carried::Done(done) => Carried::Done(Done::Accounts(done)),
                 Carried::No(no) => Carried::No(No::Accounts(no)),
                 Carried::Stopped { why, left } => Carried::Stopped { why: No::Accounts(why), left },
+                Carried::NotSeen => Carried::NotSeen,
+            },
+            Order::Watch(order) => match watch::carry_out(&order, &*self.mail, &*self.system, desk.place()) {
+                Carried::Done(done) => Carried::Done(Done::Watch(done)),
+                Carried::No(no) => Carried::No(No::Watch(no)),
+                Carried::Stopped { why, left } => Carried::Stopped { why: No::Watch(why), left },
                 Carried::NotSeen => Carried::NotSeen,
             },
         }

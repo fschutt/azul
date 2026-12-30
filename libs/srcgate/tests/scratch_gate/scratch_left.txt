@@ -8,7 +8,6 @@ freed-port 1 libs/azrun/src/callers_test.rs
 freed-port 1 libs/azrun/src/phprouter_test.rs
 freed-port 1 libs/azrun/src/walls_test.rs
 freed-port 1 libs/syscalls/src/linux_test.rs
-freed-port 1 libs/workspace-core/src/access/live_test.rs
 temp-dir 4 apps/azctl/src/tests/runner_tests.rs
 temp-dir 1 apps/azctl/src/tests/setup_tests.rs
 temp-dir 1 apps/azctl/src/tests/stackcard_tests.rs
@@ -296,10 +295,7 @@ temp-dir 1 libs/trust/src/lib_test.rs
 temp-dir 1 libs/trust/src/testing.rs
 temp-dir 1 libs/watch/src/help_test.rs
 temp-dir 2 libs/workspace-core/src/groups_settings_test.rs
-temp-dir 2 libs/workspace-core/src/mail_back_test.rs
 temp-dir 1 libs/workspace-core/src/metrics/own_rules_test.rs
-temp-dir 1 libs/workspace-core/src/server_key_test.rs
 temp-dir 1 libs/workspace-core/src/ssh_agent.rs
 temp-dir 2 libs/workspace-core/src/ssh_keys_memory_tests.rs
 temp-dir 1 libs/workspace-testbeds/src/agent_ssh_tests.rs
-temp-dir 1 libs/workspace-testbeds/src/mail_files_tests.rs

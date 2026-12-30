@@ -9,13 +9,14 @@
 mod common;
 
 use std::{
+    collections::BTreeSet,
     future::Future,
     sync::{Arc, Mutex},
     thread::{self, Builder},
 };
 
 use azlin_chain::LogEnd;
-use azlin_client::{Client, Found, HeadStep, History, Moved, Ours};
+use azlin_client::{Client, Found, HeadStep, History, Instead, Moved, Named, Ours, Unneeded};
 use azlin_cluster_map::fixture::map_key;
 use azlin_known::Read;
 use azlin_seams::RestoreEpoch;
@@ -138,7 +139,7 @@ async fn the_work_on_a_head_fits_on_a_small_stack() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_start_and_an_upload_fit_on_a_small_stack() {
+async fn a_start_an_upload_and_a_deletion_fit_on_a_small_stack() {
     let storage = Storage::start(1);
     let folder = Room::new("client");
     // The second one begins with the map that the first one has kept.
@@ -150,7 +151,21 @@ async fn a_start_and_an_upload_fit_on_a_small_stack() {
         on_a_small_stack(client.store(SPACE, pack)).unwrap();
         let read = on_a_small_stack(client.pack(SPACE, id)).unwrap();
         assert_eq!(read, Found::Here(bytes));
-        on_a_small_stack(client.delete(SPACE, vec![ObjectName::Pack { id }])).unwrap();
         on_a_small_stack(client.stop());
     }
+
+    let anna = Device::new(&storage, &Shared::default(), ANNA).await;
+    anna.add("1.txt");
+    anna.sync(None).await.unwrap();
+    let (pack, base) = (sealed(SPACE, b"a file"), anna.stands().await);
+    let id = pack.id();
+    let object = Named {
+        name: ObjectName::Pack { id },
+        hash: pack.name(),
+    };
+    on_a_small_stack(anna.client.store(SPACE, pack)).unwrap();
+    let named = BTreeSet::from([id]);
+    on_a_small_stack(anna.client.not_listed(SPACE, &named)).unwrap();
+    let gone = Unneeded::after(&base, vec![object], Instead::NothingWasNeeded).unwrap();
+    on_a_small_stack(anna.client.delete(&gone)).unwrap();
 }

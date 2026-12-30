@@ -46,9 +46,10 @@ fn what_a_sign_out_ends_is_in_the_activity_and_told_with_the_next_sign_in() {
     // the move of a server to its new key was written down before it began: it may be asked for again
     ws.ssh_ui.upgrading.push(server.clone());
     let services = ws.services.clone();
-    let target = azworkspace_core::ssh::Target { host: "203.0.113.10".to_string(), port: 22, user: "root".to_string(), key_path: std::path::PathBuf::from("k"), known_hosts: std::path::PathBuf::from("h") };
     let key = crate::ws_e2e::made_key();
-    let mut next = Next { jobs: vec![WsJob::Ssh(Box::new(SshJob::Upgrade { server, target, current: key, stays: Vec::new(), services, keyring: None }))], ..Next::nothing() };
+    ws.workspace.servers[0].key = Some(key.clone());
+    let way = crate::ws_key_way::ToServer::to(&ws, &server).expect("a way");
+    let mut next = Next { jobs: vec![WsJob::Ssh(Box::new(SshJob::Upgrade { server, way, current: key, stays: Vec::new(), services, keyring: None }))], ..Next::nothing() };
     hold_back(&mut ws, &mut next);
     assert!(next.jobs.is_empty() && ws.ssh_ui.upgrading.is_empty());
 }
@@ -73,8 +74,9 @@ fn what_a_screen_waited_for_is_let_go() {
     let mut ws = window();
     ws.requests_ui.busy = true;
     ws.mail_test = Some(crate::ws::MailTest { address: "ada@example.org".to_string(), check: None });
-    let target = azworkspace_core::ssh::Target { host: "203.0.113.10".to_string(), port: 22, user: "root".to_string(), key_path: std::path::PathBuf::from("k"), known_hosts: std::path::PathBuf::from("h") };
-    let mail = WsJob::TestMail { target, address: "ada@example.org".to_string(), password: azworkspace_core::stalwart_plan::Secret::from_string("x".to_string()), services: ws.services.clone() };
+    ws.workspace.servers[0].key = Some(crate::ws_e2e::made_key());
+    let way = crate::ws_orders::Way::to(&ws, &ws.workspace.servers[0].id).expect("a way");
+    let mail = WsJob::TestMail { way, address: "ada@example.org".to_string(), password: azworkspace_core::stalwart_plan::Secret::from_string("x".to_string()) };
     let look = crate::ws_actions::reduce(&mut ws, crate::ws_actions::Act::Requests(crate::ws_requests::RequestsAct::Look)).into_iter().find_map(|effect| match effect {
         crate::ws_actions::Effect::Job(job) => Some(*job),
         _ => None,

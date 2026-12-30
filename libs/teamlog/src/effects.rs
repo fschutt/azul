@@ -10,15 +10,17 @@
 //! glue needs no knowledge of the state it came from.
 
 use azlin_policy::{Policy, PolicyPatch};
-use azlin_seams::{
-    AccountKind, ChainSeq, DeviceId, GroupId, Hash48, KeyId, MemberId, PolicyEpoch, Stamp,
-};
+use azlin_regbase::{Place, SealPublic, SignerId};
+use azlin_seams::{AccountKind, ChainSeq, DeviceId, GroupId, Hash48, MemberId, PolicyEpoch, Stamp};
 
 use crate::devices::Device;
 use crate::groups::Group;
 use crate::members::Member;
-use crate::ops::{AppName, GroupKind, GroupRole, GroupState, Op, OpName, PolicyScope};
-use crate::state::{Delegation, EntitlementFacts, PendingOpen};
+use crate::ops::{
+    AppName, GroupKind, GroupRole, GroupState, NextGroupKey, Op, OpName, PolicyScope, Which, Wipe,
+};
+use crate::state::{Delegation, EntitlementFacts, PendingOpen, RefusedKey};
+use crate::waiting::{WaitEnd, Waiting};
 
 /// Whom a notice goes to: "every admin and the subject's devices" (planning/architecture.md section
 /// 5.9; section 7.5: "every enrollment emits `log_appended` ... to every admin and to the person's
@@ -54,9 +56,11 @@ pub enum Subject {
     /// A group.
     Group(GroupId),
     /// A delegate key.
-    Key(KeyId),
+    Key(SignerId),
     /// An app.
     App(AppName),
+    /// An order that waits, by the place of its entry.
+    Entry(Place),
 }
 
 /// The `log_appended` notice of an entry: its op, its subject, and whom it goes to.
@@ -85,7 +89,19 @@ pub struct Notice {
 pub fn subject_of(op: &Op) -> (Subject, Audience) {
     let subject = match op {
         Op::Genesis { owner, .. } => Subject::Member(*owner),
-        Op::DeviceAdd { device, .. } | Op::DeviceRemove { device } => Subject::Device(*device),
+        Op::DeviceAdd { device, .. }
+        | Op::DeviceRefuse { device, .. }
+        | Op::DeviceRemove {
+            which: Which::One { device },
+            ..
+        } => Subject::Device(*device),
+        Op::DeviceRemove {
+            which: Which::AllBut { member, .. } | Which::All { member },
+            ..
+        }
+        | Op::MemberRekey { member, .. }
+        | Op::PasskeysSet { member, .. }
+        | Op::RecoverySet { member, .. } => Subject::Member(*member),
         Op::MemberInvite { member, .. }
         | Op::MemberJoin { member, .. }
         | Op::MemberRole { member, .. }
@@ -96,6 +112,7 @@ pub fn subject_of(op: &Op) -> (Subject, Audience) {
         Op::GroupCreate { group, .. }
         | Op::GroupMember { group, .. }
         | Op::GroupMove { group, .. }
+        | Op::GroupRekey { group, .. }
         | Op::GroupKind { group, .. }
         | Op::GroupRename { group }
         | Op::GroupState { group, .. }
@@ -107,12 +124,14 @@ pub fn subject_of(op: &Op) -> (Subject, Audience) {
         Op::EscrowSet { .. }
         | Op::AuditKeySet { .. }
         | Op::AdminQuorumSet { .. }
-        | Op::Entitlement { .. } => Subject::None,
-        Op::Delegate { key, .. } => Subject::Key(*key),
+        | Op::Entitlement { .. }
+        | Op::AccountDelete => Subject::None,
+        Op::Stop { entry } => Subject::Entry(*entry),
+        Op::Delegate { key, .. } => Subject::Key(key.id()),
         Op::App { name, .. } => Subject::App(name.clone()),
     };
     let audience = match subject {
-        Subject::Member(_) | Subject::Device(_) => Audience::Both,
+        Subject::Member(_) | Subject::Device(_) | Subject::Entry(_) => Audience::Both,
         Subject::None | Subject::Group(_) | Subject::Key(_) | Subject::App(_) => {
             Audience::AllAdmins
         }
@@ -183,14 +202,14 @@ pub enum RegistryDelta {
     /// `reg_account.escrow_pub` and the escrow holders.
     AccountEscrow {
         /// The escrow public key.
-        escrow_pub: [u8; 32],
+        escrow_pub: SealPublic,
         /// The holders, in order.
         holders: Vec<MemberId>,
     },
     /// `reg_account.audit_pub`.
     AccountAudit {
         /// The audit public key.
-        audit_pub: [u8; 32],
+        audit_pub: SealPublic,
     },
     /// `reg_account.entitlement`, `quota_bytes` and `seats`.
     AccountEntitlement(EntitlementFacts),
@@ -243,16 +262,41 @@ pub enum RegistryDelta {
         at: Stamp,
         /// Why.
         reason: RevocationReason,
+        /// Whether the devices also erase what they have of the account.
+        wipe: Wipe,
     },
     /// A delegation after the change; `None` when the key's delegation is gone.
     Delegation {
         /// The delegate key.
-        key: KeyId,
+        key: SignerId,
         /// The delegation now.
         delegation: Option<Delegation>,
     },
     /// An escrow opening that now waits.
     EscrowOpen(PendingOpen),
+    /// A `stop` entry ended an escrow opening that waited: the row is gone.
+    EscrowOpenStopped(ChainSeq),
+    /// The key of a group, after a `group_rekey`.
+    GroupKey {
+        /// The group.
+        group: GroupId,
+        /// Its key and the number of the key.
+        key: NextGroupKey,
+        /// The position of the entry.
+        log_seq: ChainSeq,
+    },
+    /// A key that is refused for a new device.
+    DeviceRefused(RefusedKey),
+    /// An order that waits: a new row.
+    Waiting(Waiting),
+    /// The wait of the order at this position is over: the row is gone. When the order counts now, its
+    /// own rows follow.
+    WaitingOver {
+        /// The position of the entry with the order.
+        seq: ChainSeq,
+        /// How it ended.
+        how: WaitEnd,
+    },
 }
 
 /// What happened to a person in a group: the notice that goes to the devices of that person, so that a

@@ -91,6 +91,7 @@ pub mod history;
 pub mod log;
 pub mod lost_reply;
 pub mod quota;
+pub mod record;
 pub mod restore;
 pub mod version;
 pub mod watch;
@@ -111,6 +112,10 @@ pub use log::{
 };
 pub use lost_reply::{resolve_lost_cas, LostCas};
 pub use quota::{AccountLogQuota, CompactNotice, LOG_CAP};
+pub use record::{
+    BeforeRecord, DeviceAuthor, HoldOn, LockKind, Order, RecordAuthor, RecordText, SignedRecord,
+    TidyUp, What, WhichLog, LOG_RECORD_V2, ORDER_NAMES_MOST,
+};
 pub use restore::{
     Requester, RestoreAsOfRefusal, RestoreAuth, RestoreRequest, RestoreRequestVerifier,
     RestoredHead,

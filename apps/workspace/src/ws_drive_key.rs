@@ -1,7 +1,7 @@
 //! The upload key of the mail server: the row of the card, the sheet where it is typed, the question before it
 //! is taken away, and the work.
 //!
-//! The key is typed once and goes to the server over SSH, where it is sealed ([`server_key`]). This computer
+//! The key is typed once and goes to the server with an order ([`crate::ws_orders`]), where it is sealed. This computer
 //! keeps the last four characters of its id, so that a person can tell which key at the storage is meant. The
 //! server tries the key before it is kept: a key that the storage refuses, or that may do more than add mail
 //! copies, is taken off again and the one before goes on.
@@ -15,21 +15,21 @@ use azul_appkit::{
 use azworkspace_core::{
     checks::Level,
     drive_setup::endpoint_of,
-    limits::Limits,
-    server_key::{self, KeyNote, UploadKey},
-    ssh::Target,
-    stalwart_plan::Secret,
+    secret_stores::Zeroizing,
+    server_key::{self, KeyNote},
+    server_orders::drive::{key, Key},
     words::Words,
 };
 
 use crate::{
-    ws::{Field, Services, Ws},
+    ws::{Field, Ws},
     ws_actions::{work, Effect},
     ws_commands::{card_bar, BUSY},
     ws_drive::{act, all_done, close_sheet, mail_server_id, refused, DriveAct, DriveField, DriveSheet, Job},
     ws_group_sheets::said,
-    ws_jobs::{Next, WsJob},
+    ws_jobs::{Next, WsJob, WsResult},
     ws_look::{self, button, controls, danger, dot, field, heading, muted, plain, primary, secret_field},
+    ws_orders::Way,
 };
 
 /// The key the mail server has, when it has one.
@@ -43,7 +43,7 @@ pub(crate) fn note_of(ws: &Ws) -> Option<&KeyNote> {
 /// What is done with the key.
 #[derive(Clone)]
 pub(crate) enum KeyWork {
-    Give(UploadKey),
+    Give(Key),
     Take,
 }
 
@@ -51,9 +51,8 @@ pub(crate) enum KeyWork {
 #[derive(Clone)]
 pub(crate) struct KeyJob {
     pub(crate) server: String,
-    pub(crate) target: Target,
+    pub(crate) way: Way,
     pub(crate) what: KeyWork,
-    pub(crate) services: Services,
 }
 
 /// What came of it. The key is not in it.
@@ -64,12 +63,14 @@ pub(crate) enum KeyAnswer {
 }
 
 /// Runs `job`. Blocking.
-pub(crate) fn run(job: KeyJob, limits: &Limits) -> KeyAnswer {
-    let ssh = job.services.ssh.as_ref();
-    match job.what {
-        KeyWork::Give(key) => KeyAnswer::Given(server_key::give_key(ssh, &job.target, &key, limits).map(|()| KeyNote::of(&key, &job.server, azul_appkit::update::unix_now()))),
-        KeyWork::Take => KeyAnswer::Taken(server_key::forget_key(ssh, &job.target, limits)),
-    }
+pub(crate) fn run(job: KeyJob, emit: &mut dyn FnMut(WsResult)) -> KeyAnswer {
+    let KeyJob { server, way, what } = job;
+    let answer = match what {
+        KeyWork::Give(key) => KeyAnswer::Given(way.give(|door, at| door.give_key(at, &key)).map(|()| KeyNote::of(&key, &server, azul_appkit::update::unix_now()))),
+        KeyWork::Take => KeyAnswer::Taken(way.give(|door, at| door.take_key(at))),
+    };
+    way.tell(emit);
+    answer
 }
 
 /// Puts the answer into the state. A look at the copy follows a change.
@@ -98,24 +99,18 @@ pub(crate) fn apply(ws: &mut Ws, answer: KeyAnswer) -> Next {
 }
 
 fn job(ws: &Ws, what: KeyWork) -> Result<WsJob, Words> {
-    let (server, target) = crate::ws_sync::server_target(ws).ok_or_else(|| Words::new("azworkspace-sync-needs-server"))?;
-    let services = ws.services_for(&server);
-    Ok(WsJob::Drive(Box::new(Job::Key(Box::new(KeyJob { server, target, what, services })))))
+    let (server, way) = crate::ws_sync::server_way(ws).ok_or_else(|| Words::new("azworkspace-sync-needs-server"))?;
+    Ok(WsJob::Drive(Box::new(Job::Key(Box::new(KeyJob { server, way, what })))))
 }
 
 // ---- what a button does ----
 
 /// The key as typed. The texts leave the form with it.
-fn typed(ws: &mut Ws) -> Result<UploadKey, Words> {
+fn typed(ws: &mut Ws) -> Result<Key, Words> {
     let form = &mut ws.drafts.drive;
-    let key = UploadKey {
-        access_key_id: Secret::new(form.upload_id.trim()),
-        secret_access_key: Secret::new(form.upload_secret.0.trim()),
-        session_token: None,
-        expires: None,
-    };
-    key.check()?;
-    drop(Secret::from_string(std::mem::take(&mut form.upload_secret.0)));
+    let key = key(form.upload_id.trim(), form.upload_secret.0.trim())?;
+    // drop: the text of the form is wiped
+    drop(Zeroizing::new(std::mem::take(&mut form.upload_secret.0)));
     Ok(key)
 }
 
@@ -185,11 +180,10 @@ pub(crate) fn rows(ws: &Ws, app: &RefAny) -> Vec<Dom> {
     };
     let now = azul_appkit::update::unix_now();
     let ago = ws_look::ago_seconds(now.saturating_sub(note.since));
-    let ended = note.expires.is_some_and(|at| at <= now);
     vec![
         pieces::flex_row(
             "gap: 8px; align-items: center;",
-            vec![dot(if ended { Level::Fail } else { Level::Ok }), plain(&t_args("azworkspace-drive-key-there", &[("key", Arg::from(note.tail.as_str())), ("ago", Arg::from(ago.as_str()))]))],
+            vec![dot(Level::Ok), plain(&t_args("azworkspace-drive-key-there", &[("key", Arg::from(note.tail.as_str())), ("ago", Arg::from(ago.as_str()))]))],
         )
         .with_id("workspace-drive-key-there"),
         // the sheet asks before the key is taken away

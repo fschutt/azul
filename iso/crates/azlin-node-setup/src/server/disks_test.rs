@@ -222,6 +222,26 @@ fn a_disk_that_somebody_has_and_nobody_names_is_not_free() {
     assert_eq!(bed.used("S3"), known(&[array]));
 }
 
+/// The volume can be ended by an order, and the pool on it cannot.
+#[test]
+fn what_has_a_volume_and_is_not_named_is_said_too() {
+    let bed = Bed::new("disks-not-named-above");
+    bed.disk("sda", 8, "S1", 100 * MIB);
+    bed.partition("sda", 1, 2048, 2048, "");
+    bed.volume("dm-0", "safe", &["sda1"]);
+    let volume = Use::Volume(Volume {
+        name: "safe".into(),
+        id: "LVM-safe".into(),
+        disks: vec![Identity::Serial("S1".into())],
+    });
+    assert_eq!(bed.used("S1"), known(&[volume.clone()]));
+    bed.kernel.busy.borrow_mut().insert("dm-0".into());
+    assert_eq!(bed.used("S1"), known(&[volume.clone(), Use::NotNamed]));
+    // what is mounted has the volume, and that is no second use
+    bed.mounts(&["253:0 / /mnt/old rw - ext4 /dev/dm-0 rw"]);
+    assert_eq!(bed.used("S1"), known(&[mounted("/mnt/old"), volume]));
+}
+
 /// An NVMe disk that can have two ways to it is there once more for each way.
 #[test]
 fn an_entry_that_the_kernel_hides_is_no_second_disk() {

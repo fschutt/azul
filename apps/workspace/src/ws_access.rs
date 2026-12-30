@@ -22,6 +22,7 @@ use azworkspace_core::{
     checks::Level,
     groups::GroupCtx,
     networks::NetworkKind,
+    server_orders::mail::Others,
     words::Words,
 };
 
@@ -33,6 +34,8 @@ use crate::{
     ws_groups::{person_name, GroupSheet},
     ws_jobs::{self, Next, WsJob},
     ws_lines::{self, Line},
+    ws_orders::{keep_all, Heard, RealDoor, Served, Told},
+    ws_password::Asked,
 };
 
 /// How many places are looked at at the same time.
@@ -86,6 +89,8 @@ pub(crate) enum AccessAct {
     AskRelease(Option<String>),
     /// Lets a kept mailbox go.
     Release(String),
+    /// Starts the programs again that a server stopped when it ended the account.
+    StartAgain { server: String, account: String },
     /// Reads the log and shows it.
     ShowLog,
     /// "The date is right": the memberships that ended by it end.
@@ -180,12 +185,30 @@ impl std::fmt::Debug for AccessUi {
 
 // ---- the workers ----
 
+/// Where the work asks, and what the servers said of themselves while it ran.
+#[derive(Clone)]
+pub(crate) struct Systems {
+    ask: Arc<dyn AccessSystems>,
+    heard: Arc<Heard>,
+}
+
+impl Systems {
+    /// Hands on what was heard since the last call.
+    fn tell(&self, emit: &mut dyn FnMut(Answer)) {
+        let heard = self.heard.take();
+        if !heard.is_empty() {
+            emit(Answer::Heard(heard));
+        }
+    }
+}
+
 /// Work of a worker.
 #[derive(Clone)]
 pub(crate) enum Job {
     /// Looks at the places, each answer as it comes.
-    Look { systems: Arc<dyn AccessSystems>, places: Vec<Place> },
-    Step { systems: Arc<dyn AccessSystems>, start: Box<Start> },
+    Look { systems: Systems, places: Vec<Place> },
+    Step { systems: Systems, start: Box<Start> },
+    StartAgain { systems: Systems, server: String, account: String },
     Log { dir: PathBuf, events: Vec<Event> },
     ReadLog { dir: PathBuf },
 }
@@ -202,7 +225,11 @@ impl Job {
 pub(crate) enum Answer {
     Looked { place: Place, seen: Result<Seen, Off> },
     LooksDone,
+    /// The number of the last order of a server, and whether it is locked down.
+    Heard(Vec<Told>),
     Stepped { job: String, step: u32, came: Came },
+    /// The names of what did not start.
+    StartedAgain { server: String, account: String, came: Result<Vec<String>, Off> },
     Logged(Result<u64, Words>),
     LogRead(Result<LogPage, Words>),
 }
@@ -214,7 +241,7 @@ pub(crate) fn run(job: Job, emit: &mut dyn FnMut(Answer)) -> Answer {
             std::thread::scope(|scope| {
                 let (tell, hear) = mpsc::channel();
                 for _ in 0..LOOKERS {
-                    let (tell, queue, systems) = (tell.clone(), &queue, &systems);
+                    let (tell, queue, systems) = (tell.clone(), &queue, &systems.ask);
                     scope.spawn(move || loop {
                         let next = queue.lock().unwrap_or_else(PoisonError::into_inner).pop();
                         let Some(place) = next else { break };
@@ -226,6 +253,7 @@ pub(crate) fn run(job: Job, emit: &mut dyn FnMut(Answer)) -> Answer {
                 }
                 drop(tell);
                 for (place, seen) in hear {
+                    systems.tell(emit);
                     emit(Answer::Looked { place, seen });
                 }
             });
@@ -233,11 +261,17 @@ pub(crate) fn run(job: Job, emit: &mut dyn FnMut(Answer)) -> Answer {
         }
         Job::Step { systems, start } => {
             let came = match &start.what {
-                StartWhat::Take(take) => Came::Take(systems.take(take)),
-                StartWhat::Look { place } => Came::Look(systems.look(place)),
-                StartWhat::Hours { place, hours } => Came::Hours(systems.limit_hours(place, *hours)),
+                StartWhat::Take(take) => Came::Take(systems.ask.take(take)),
+                StartWhat::Look { place } => Came::Look(systems.ask.look(place)),
+                StartWhat::Hours { place, hours } => Came::Hours(systems.ask.limit_hours(place, *hours)),
             };
+            systems.tell(emit);
             Answer::Stepped { job: start.job, step: start.step, came }
+        }
+        Job::StartAgain { systems, server, account } => {
+            let came = systems.ask.start_again(&server, &account);
+            systems.tell(emit);
+            Answer::StartedAgain { server, account, came }
         }
         Job::Log { dir, events } => Answer::Logged(audit::append(&dir, &events)),
         Job::ReadLog { dir } => Answer::LogRead(audit::check(&dir).map(|log| {
@@ -252,12 +286,13 @@ fn job(job: Job) -> WsJob {
 }
 
 /// The systems of the open workspace. A sample run has its stand-in and reaches nothing.
-fn systems(ws: &Ws) -> Arc<dyn AccessSystems> {
+fn systems(ws: &Ws) -> Systems {
+    let heard = Arc::new(Heard::default());
     if let Some(fake) = &ws.access_ui.stand_in {
-        return fake.clone();
+        return Systems { ask: fake.clone(), heard };
     }
     if ws.services.sample_dns.is_some() {
-        return Arc::new(crate::ws_e2e_groups::sample_systems(ws));
+        return Systems { ask: Arc::new(crate::ws_e2e_groups::sample_systems(ws)), heard };
     }
     let servers = ws
         .workspace
@@ -266,11 +301,12 @@ fn systems(ws: &Ws) -> Arc<dyn AccessSystems> {
         .filter(|s| s.host_key.is_some())
         .filter_map(|s| {
             let keep = s.key.as_ref()?.public_line.clone()?;
-            Some((s.id.clone(), Reach { ssh: ws.services_for(&s.id).ssh, target: ws_jobs::target_of(ws, &s.id)?, keep }))
+            Some((s.id.clone(), Reach { server: Served::new(ws, &s.id, &heard)?, keep }))
         })
         .collect();
-    Arc::new(RealSystems {
+    let ask = Arc::new(RealSystems {
         servers,
+        door: RealDoor { keyring: ws.services.keyring.clone(), home: ws.services.proxy_home.clone() },
         mesh: ws.services.backends.mesh.clone(),
         pages: ws.services.backends.pages.clone(),
         azproxy: Arc::new(AzproxyConnect::of_this_computer().with_keyring(Some(ws.services.owner_keyring.clone()))),
@@ -278,7 +314,6 @@ fn systems(ws: &Ws) -> Arc<dyn AccessSystems> {
         drives: Drives { keyring: ws.services.keyring.clone(), http: Arc::new(azul_storage_azul::azul_transport::AzulTransport::azlin("AzWorkspace")), list: ws.access_ui.drives.clone().unwrap_or_default() },
         page_networks: ws.workspace.networks_of_kind(NetworkKind::Pages).into_iter().filter(|network| !network.members.is_empty()).map(|network| network.name.clone()).collect(),
         dir: ws.dir.clone(),
-        limits: ws.limits.clone(),
         keys: crate::ws_access_keys::KeyWorld {
             site: ws.services.backends.site.clone(),
             stores: ws.services.secrets.stores.clone(),
@@ -287,7 +322,8 @@ fn systems(ws: &Ws) -> Arc<dyn AccessSystems> {
             needed: ws.workspace.access.needed_keys.clone(),
             by: ws.workspace.person(&ws.actor()).map_or_else(|| ws.workspace.maker.clone(), |person| person.account.clone()).unwrap_or_default(),
         },
-    })
+    });
+    Systems { ask, heard }
 }
 
 /// The ids of the people by the ids of their accounts, of those who left too: a place that answers later still says what is theirs.
@@ -441,6 +477,22 @@ pub(crate) fn apply(ws: &mut Ws, answer: Answer) -> Next {
             }
             ws.workspace.finish_access(&job, step, came, now);
             write(ws, &mut out);
+        }
+        Answer::StartedAgain { server, account, came } => {
+            match &came {
+                Ok(left) if left.is_empty() => {}
+                Ok(left) => ws.notice = Some(Words::new("azworkspace-access-start-left").arg("names", left.join(", "))),
+                Err(off) => ws.notice = Some(off.why.clone()),
+            }
+            let actor = ws.actor();
+            ws.workspace.access.started_again(&server, &account, came, &actor, now);
+            // one of the programs can write a key back that was taken away: the next tick looks at the servers, whenever the last look was
+            ws.access_ui.looked_at = 0;
+            write(ws, &mut out);
+        }
+        Answer::Heard(heard) => {
+            keep_all(ws, heard);
+            return next_of(out, true);
         }
         Answer::LogRead(page) => ws.access_ui.log = Some(page),
         Answer::Logged(result) => {
@@ -671,7 +723,7 @@ pub(crate) fn reduce(ws: &mut Ws, act: AccessAct, out: &mut Vec<Effect>) {
                 return;
             }
             // the job reads the server of the mailbox, not the person: the person is gone
-            match ws_jobs::mailbox_job(ws, &kept.server, domain, local, Some(true)) {
+            match ws_jobs::mailbox_job(ws, &kept.server, domain, local, Asked::NewPassword(Others::End)) {
                 Some(_) if ws.password_runs => ws.notice = Some(Words::new("azworkspace-password-wait")),
                 Some(job) => {
                     ws.password_runs = true;
@@ -685,6 +737,13 @@ pub(crate) fn reduce(ws: &mut Ws, act: AccessAct, out: &mut Vec<Effect>) {
             ws.workspace.access.release(&address, &actor, now);
             out.push(Effect::Save);
         }
+        AccessAct::StartAgain { server, account } => match ws.workspace.access.start_again(&server, &account) {
+            Ok(()) => {
+                let job = job(Job::StartAgain { systems: systems(ws), server, account });
+                work(ws, "azworkspace-busy-access-start", job, out);
+            }
+            Err(words) => ws.notice = Some(words),
+        },
         AccessAct::ShowLog => {
             ws.access_ui.log = None;
             ws.notice = None;

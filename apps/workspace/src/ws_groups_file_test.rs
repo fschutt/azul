@@ -101,6 +101,30 @@ fn the_write_signs_the_groups_into_the_folder_and_the_private_key_stays_in_the_k
     assert_eq!(ws.workspace.groups, sample_with_groups().groups, "a write changes no group");
 }
 
+#[test]
+fn a_new_signing_key_signs_the_file_again() {
+    let mut ws = window("again");
+    press(&mut ws, act(FileAct::Write));
+    let keys = KeyringKeys::new(ws.services.keyring.clone());
+    azworkspace_core::signing_change::change(&keys, &mut azul_crypto::rng::OsRng).unwrap();
+    let own = |ws: &Ws| read_groups_file_now(&ws.publish_folder().unwrap(), &KeyringKeys::new(ws.services.keyring.clone())).unwrap().own_key;
+    assert!(!own(&ws));
+    ws.notice = None;
+    let next = crate::ws_new_key::apply(&mut ws, crate::ws_new_key::NewKeyAnswer::Made(Ok(())));
+    let of_the_file = next.jobs.into_iter().filter_map(|job| if let WsJob::GroupsFile(job) = job { Some(*job) } else { None });
+    for job in of_the_file.collect::<Vec<_>>() {
+        let _next = apply(&mut ws, run(job));
+    }
+    assert!(own(&ws) && ws.notice.is_none(), "{:?}", ws.notice);
+
+    // a member does not publish the groups, and without a folder nobody does
+    ben(&mut ws);
+    assert!(again(&ws).is_none());
+    let mut ws = window("again-no-folder");
+    ws.workspace.drive.folder.clear();
+    assert!(again(&ws).is_none());
+}
+
 // ---- the read and the import ----
 
 #[test]
