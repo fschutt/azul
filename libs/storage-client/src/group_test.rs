@@ -1,3 +1,5 @@
+use std::sync::Arc;
+
 use azlin_chain::{
     AskedTime, Document, DocumentRefusal, GroupTime, LastEntry, NotByTheGroup, Running, Signed,
     SignedEnds, SpaceHead, SpaceLog, TeamHead, TimeQuestion, TimeQuestions,
@@ -14,9 +16,10 @@ use azlin_seams::{
     hash48, ChainSeq, Entropy, EntropyError, Hash48, RestoreEpoch, SpaceId, Span, Stamp,
     VerifyError,
 };
+use azlin_wire::values::CertificateBytes;
 use azul_crypto::{rng::OsRng, Rng};
 
-use super::{GroupKey, GroupKeys, NoGroupKey};
+use super::{GroupKey, GroupKeys, Home, NoGroupKey};
 
 pub(crate) const NOW: Stamp = Stamp::from_secs(1_830_000_000);
 pub(crate) const GROUP: MetaGroupId = MetaGroupId::new(0);
@@ -33,7 +36,7 @@ impl Entropy for Random {
 
 /// The identity key of the group and the key that signs, with the certificate of the first for the second.
 pub(crate) struct Group {
-    identity: SeedSigner,
+    identity: Arc<SeedSigner>,
     signs: DocumentKey,
     certificate: Certificate,
 }
@@ -41,9 +44,19 @@ pub(crate) struct Group {
 impl Group {
     pub(crate) fn new(group: MetaGroupId, number: u32) -> Group {
         let identity = SeedSigner::generate(&mut Random).unwrap();
+        Group::with(Arc::new(identity), group, number)
+    }
+
+    /// The same group after a change of the key that signs.
+    fn new_key(before: &Group, number: u32) -> Group {
+        let identity = Arc::clone(&before.identity);
+        Group::with(identity, before.certificate.group, number)
+    }
+
+    fn with(identity: Arc<SeedSigner>, group: MetaGroupId, number: u32) -> Group {
         let signs = DocumentKey::generate(&mut Random).unwrap();
         let certificate = certify(
-            &identity,
+            &*identity,
             group,
             KeyEpoch::new(number),
             signs.public().clone(),
@@ -79,6 +92,11 @@ impl Group {
             },
         }];
         map
+    }
+
+    /// The certificate as it stands in a proof.
+    pub(crate) fn certificate(&self) -> CertificateBytes {
+        CertificateBytes::new(self.certificate.encode().unwrap()).unwrap()
     }
 
     /// The key of this group, as a device with the right map knows it.
@@ -237,6 +255,38 @@ fn only_a_key_for_which_the_map_vouches_is_one() {
     map.key_numbers.clear();
     let none = GroupKeys::of(&map).certified(&group.certificate, ACCOUNT);
     assert_eq!(none.map(|_| ()), Err(NoGroupKey::Ended));
+}
+
+/// Anna's laptop was off while the key of her group changed, and Carl has taken it out. The proof brings the certificate of the new key. A key for which
+/// nobody vouches counts no more than before, and in a storage with two groups neither does the one of the other group.
+#[test]
+fn a_proof_brings_the_certificate_of_the_next_key() {
+    let (group, other) = (Group::new(GROUP, 3), Group::new(MetaGroupId::new(1), 3));
+    let next = Group::new_key(&group, 4);
+    let home = Home {
+        account: ACCOUNT,
+        group: GROUP,
+    };
+    let bob = AccountId::from_bytes([9; 16]);
+    let mut map = group.map(3);
+    let one = GroupKeys::of(&map);
+    let key = one.of_a_proof(&next.certificate, home, ACCOUNT).unwrap();
+    assert_eq!(checks_team(&key, &next.sign(team_head(NOW))), Ok(()));
+    assert!(one.of_a_proof(&next.certificate, home, bob).is_ok());
+    let of = |keys: &GroupKeys, group: &Group, account| {
+        let key = keys.of_a_proof(&group.certificate, home, account);
+        key.map(|_| ()).unwrap_err()
+    };
+    let unknown = NoGroupKey::NotCertified(CertError::UnknownIdentity);
+    assert_eq!(of(&one, &Group::new(GROUP, 4), ACCOUNT), unknown);
+
+    let theirs = other.map(3);
+    map.groups.extend(theirs.groups);
+    map.key_numbers.extend(theirs.key_numbers);
+    let two = GroupKeys::of(&map);
+    assert!(two.of_a_proof(&next.certificate, home, ACCOUNT).is_ok());
+    assert_eq!(of(&two, &other, ACCOUNT), NoGroupKey::GroupNotKnown);
+    assert_eq!(of(&two, &next, bob), NoGroupKey::GroupNotKnown);
 }
 
 /// A storage has two metadata groups, and somebody has broken into the one of Anna's account. It signs a head for the account of Bob,
