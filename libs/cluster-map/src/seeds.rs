@@ -1,16 +1,20 @@
 //! The list of the seeds: what a server gives somebody who shows no credential. He needs to know whom he can ask, and the map would
 //! tell him more, such as the addresses between the servers and every disk.
 //!
-//! The list is made from the map and says nothing of its own: the name of the cluster, who runs it, and the key and the addresses of
-//! each seed. The map key signs it together with the map ([`crate::sign::MapKey::sign`]), so a server cannot put an address of its own
-//! into it, and a server that takes a map has checked the list as well.
+//! The list is made from the map and says nothing of its own: the name of the cluster, who runs it, how somebody gets an account and
+//! where he pays, and the key and the addresses of each seed. Whoever opens an account has none yet and never gets the map, so he reads
+//! here, under the signature of the operator, whether he has to pay and which site takes his money.
+//!
+//! The map key signs the list together with the map ([`crate::sign::MapKey::sign`]), so a server cannot put an address of its own into
+//! it, and a server that takes a map has checked the list as well.
 
 use std::net::SocketAddr;
 
 use serde::{Deserialize, Serialize};
 
-use crate::map::{ClusterMap, MapError, FORM};
+use crate::map::{account_ways_ok, ClusterMap, MapError, SignUp, FORM};
 use crate::names::{LinkId, MapHash, RootId};
+use crate::pay_at::PayAt;
 
 /// The seeds of a cluster as its map names them.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -20,6 +24,10 @@ pub struct SeedList {
     /// Who runs the cluster, as an app shows it before somebody signs up.
     pub operator: String,
     pub root: RootId,
+    /// How somebody gets an account.
+    pub sign_up: SignUp,
+    /// Where somebody pays.
+    pub pay_at: PayAt,
     /// The map that the list was made from: its number and its hash.
     pub epoch: u64,
     pub map: MapHash,
@@ -58,6 +66,8 @@ impl SeedList {
             cluster: map.cluster.clone(),
             operator: map.operator.clone(),
             root: map.root,
+            sign_up: map.sign_up,
+            pay_at: map.pay_at.clone(),
             epoch: map.epoch,
             map: hash,
             seeds: map
@@ -92,6 +102,7 @@ pub(crate) fn read(body: &str) -> Result<SeedList, MapError> {
     crate::sign::form_of(body)?;
     let Read { form: _, seeds } = serde_json::from_str(body)
         .map_err(|e| MapError::Invalid(format!("it is no list of seeds: {e}")))?;
+    account_ways_ok(seeds.sign_up, &seeds.pay_at)?;
     if seeds.text() != body {
         return Err(MapError::Invalid(
             "it is not written the way a list of seeds is written".to_string(),
@@ -99,3 +110,7 @@ pub(crate) fn read(body: &str) -> Result<SeedList, MapError> {
     }
     Ok(seeds)
 }
+
+#[cfg(test)]
+#[path = "seeds_test.rs"]
+mod tests;

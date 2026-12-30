@@ -61,6 +61,8 @@ pub(super) static SWITCHES: &[&str] = &[
     "--go-on",
     "--clean",
     "--leave-uploads",
+    "--closed",
+    "--erase",
 ];
 
 /// The command line, parsed.

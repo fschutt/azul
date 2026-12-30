@@ -304,7 +304,7 @@ fn the_limits_have_distinct_names_and_the_defaults_the_plan_lists() {
     );
     assert_eq!(
         LimitId::UncompactedLogBytesPerAccount.default_value(),
-        LimitValue::Bytes(1 << 30)
+        LimitValue::Bytes(2 << 30)
     );
     assert_eq!(
         LimitId::BytesInFlightPerConnection.default_value(),

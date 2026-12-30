@@ -60,6 +60,7 @@ use crate::entries::{EntryKey, LogOf};
 use crate::erase_rows::{kept, open_to, OpenTo, Owner};
 use crate::error::StoreError;
 use crate::rows::{DeviceState, MemberState, RevocationSubject};
+use crate::session::rules::{Given, GoesOn, Rules};
 use crate::space_rows::{SpaceFact, SpacePart, SpaceRowKey};
 use crate::store::RegistryRead;
 
@@ -434,6 +435,7 @@ impl Look<'_> {
         if row.policy_epoch != known.rules || shut {
             return Err(No::Is(May::Expired));
         }
+        let of_account = Rules::from(&row);
 
         let revoked = |what| Err(No::Is(May::Revoked(what)));
         if let With::Link(_) = with {
@@ -478,6 +480,20 @@ impl Look<'_> {
             // whoever has it took it from somewhere else.
             if row.is_lost(&known.nonce) {
                 return Err(No::Is(May::Expired));
+            }
+        }
+        if let With::Device = with {
+            // The rules are the same, and others hold for him: he was put into a group since, or is no
+            // owner any more. Asked with the role in his row, as the refresh does it. So a credential
+            // that he gets now is not refused at once.
+            let rules = of_account.with_team(&team, &who.member, self.now);
+            let given = Given {
+                since: known.since,
+                signed_in: known.signed_in,
+            };
+            match rules.go_on(row.role, given, self.now) {
+                GoesOn::Yes => {}
+                GoesOn::No => return Err(No::Is(May::Expired)),
             }
         }
         match (row.kind, &with, &row.app) {
