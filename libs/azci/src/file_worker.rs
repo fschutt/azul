@@ -23,6 +23,7 @@
 //! | [`Worker::take`] | the folder of the job | the folder of one artifact |
 //! | [`Worker::move_into`] | the folder of one artifact | its folder among the artifacts that are kept |
 //! | [`Worker::give`] | the folder of one artifact | the folder of the job |
+//! | [`Worker::hand_over`] | the files of a run | the folders of its jobs in the folder that the person named |
 //! | [`Worker::keep`], [`Worker::bring`] | the paths of the job that the cache keeps | the entry of the cache, and the other way |
 //! | [`Worker::archive`] | the outputs of a step | the stream, which azci opens |
 //! | [`Worker::unarchive`] | that archive | one new folder |
@@ -53,7 +54,7 @@ use std::{
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    artifact_files::{self, Taken},
+    artifact_files::{self, Handed, Taken},
     cache_step::{self, FileInfo, StepEntry},
     dircache,
     engine_lock::{Lock, Setting},
@@ -142,6 +143,7 @@ enum Order {
     Take { hidden: Hidden, seen: Seen },
     MoveInto { whose: Whose },
     Give,
+    HandOver,
     /// At most so many bytes.
     Keep { most: u64 },
     Bring { most: u64 },
@@ -201,6 +203,7 @@ fn act(order: Order, folders: &[PathBuf], names: &[String], stream: Option<File>
             artifact_files::move_into(from, into, name, whose, tell).map(|of_git| Made::Files(Unpacked { of_git, ..Unpacked::default() })).map_err(NotPacked::File)
         }
         (Order::Give, [from, work], [to], _, _) => copied(artifact_files::give(from, work, to, tell)),
+        (Order::HandOver, [from, to], _, _, _) => copied(artifact_files::hand_over(from, to, names, tell)),
         (Order::Keep { most }, [work, data], _, _, _) => dircache::keep(work, data, names, most, tell).map(of_bytes).map_err(NotPacked::File),
         (Order::Bring { most }, [data, work], _, _, _) => dircache::bring(data, work, names, most, tell).map(of_bytes).map_err(NotPacked::File),
         (Order::Archive, [root], [files], _, Some(out)) => copied(serde_json::from_str::<Vec<FileInfo>>(files).map_err(|e| e.to_string()).and_then(|files| cache_step::write_archive(root, &files, &out, tell))),
@@ -217,7 +220,7 @@ fn act(order: Order, folders: &[PathBuf], names: &[String], stream: Option<File>
         (Order::Texts { most }, [root], _, _, Some(out)) => copied(tree_stream::send_texts(root, names, most, out)),
         (
             Order::CopyIn | Order::CopyBack(_) | Order::Unpack { .. } | Order::Pack { .. } | Order::Take { .. } | Order::MoveInto { .. } | Order::Give | Order::Keep { .. } | Order::Bring { .. } | Order::Archive | Order::Unarchive | Order::Tree
-            | Order::Look { .. } | Order::Walk { .. } | Order::Holds { .. } | Order::Names | Order::HashFiles | Order::Texts { .. },
+            | Order::HandOver | Order::Look { .. } | Order::Walk { .. } | Order::Holds { .. } | Order::Names | Order::HashFiles | Order::Texts { .. },
             _, _, _, _,
         ) => Err(not_whole()),
     }
@@ -385,6 +388,28 @@ impl Worker {
         let from = from.canonicalize().map_err(|e| crate::fsio::io_error(from, &e))?;
         let places = [Place::whole(&from, May::Read), Place::whole(work, May::Write)];
         self.run(Order::Give, &places, &[to.to_string()], None, None, ON_A_DISK, &mut aloud).map(drop).map_err(file)
+    }
+
+    /// Copies `files` of the folder `from` below the folder `to` that the person named, each into a folder there. The answer is with the names of the ones that
+    /// are in their place, also when one of the others failed.
+    pub(crate) fn hand_over(self, from: &Path, to: &Path, files: &[Handed]) -> (Vec<String>, Result<(), String>) {
+        let mut placed = Vec::new();
+        let done = (|| {
+            let folders: std::collections::BTreeSet<&str> = files.iter().filter_map(|file| file.to.split_once('/')).map(|(folder, _)| folder).collect();
+            std::fs::create_dir_all(to).map_err(|e| crate::fsio::io_error(to, &e))?;
+            for folder in &folders {
+                // refuses a link of that name
+                step_place::make_below(to, folder, Whose::Person)?;
+            }
+            let lines = files.iter().map(serde_json::to_string).collect::<Result<Vec<_>, _>>().map_err(|e| e.to_string())?;
+            let places = [Place::whole(from, May::Read), Place::entries(to, May::Write, folders.into_iter().map(str::to_string).collect())];
+            let done = self.run(Order::HandOver, &places, &lines, None, None, ON_A_DISK, &mut |tell| match tell {
+                Tell::Name(name) => placed.push(name),
+                Tell::Entry | Tell::Note(_) | Tell::Missing(_) | Tell::Found(_) => aloud(tell),
+            });
+            done.map(drop).map_err(file)
+        })();
+        (placed, done)
     }
 
     /// Copies `paths` of the folder of a job into the folder `data` of an entry of the cache, each below its number. The answer is how many bytes it were.

@@ -91,6 +91,40 @@ pub(crate) fn move_into(from: &Path, into: &Path, name: &str, whose: Whose, tell
     Ok(of_git)
 }
 
+/// A file that goes out of a folder of a run to a place that the person named.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct Handed {
+    /// The path in the folder it comes from.
+    pub from: String,
+    /// The path in the other one, for example `build/app/index.html`.
+    pub to: String,
+    /// What the list of the run says of its bytes, `sha384:<hex>`.
+    pub digest: String,
+}
+
+/// Copies each of `files` when it is the file that the job made, and reads the copy again: what a full or a broken disk kept is not taken for the file. Each
+/// one that is in its place is told by its name. The names are those of a job, and `to` can be a checkout with links in it.
+pub(crate) fn hand_over(from: &Path, to: &Path, files: &[String], tell: &mut dyn FnMut(Tell)) -> Result<(), String> {
+    let digest_of = |root: &Path, path: &str| crate::replicate::sha384_of_reader(crate::step_read::file(root, path)?.bytes());
+    let mut names = DiskNames::of(to);
+    for file in files {
+        tell(Tell::Entry);
+        let file: Handed = serde_json::from_str(file).map_err(|e| e.to_string())?;
+        let failed = |why: String| format!("{}: {why}", file.to);
+        names.check(&file.to, disk_names::Kind::Single)?;
+        if digest_of(from, &file.from).map_err(failed)? != file.digest {
+            return Err(failed("the file is not the one the job made (its digest differs)".to_string()));
+        }
+        step_place::copy_below(to, &file.to, &from.join(&file.from), Whose::Person).map_err(failed)?;
+        if digest_of(to, &file.to).map_err(failed)? != file.digest {
+            return Err(failed("the copy differs from the file".to_string()));
+        }
+        names.placed(&file.to)?;
+        tell(Tell::Name(file.to));
+    }
+    Ok(())
+}
+
 /// What an artifact holds.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Kind {

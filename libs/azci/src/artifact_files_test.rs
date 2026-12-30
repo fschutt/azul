@@ -68,3 +68,30 @@ fn a_folder_comes_before_what_is_in_it() {
     let expected = [("out", Kind::Folder), ("out/.hidden", Kind::File), ("out/a.txt", Kind::File), ("out/deep", Kind::Folder), ("out/deep/b.txt", Kind::File)];
     assert_eq!(names, expected.map(|(name, kind)| (name.to_string(), kind)));
 }
+
+/// `azci artifacts RUN --to out` for a run whose list names `app/index.html`.
+#[test]
+fn a_file_is_handed_over_only_as_the_list_of_the_run_knows_it() {
+    let bed = bed("handed");
+    let digest = |file: &str| crate::replicate::sha384_of(&bed.join(file)).unwrap();
+    let row = |from: &str, to: &str, digest: String| Handed { from: from.to_string(), to: to.to_string(), digest };
+    let (from, to) = (bed.join("work/out"), bed.join("project"));
+    let good = row("deep/b.txt", "build/app/b.txt", digest("work/out/deep/b.txt"));
+    let changed = row("a.txt", "build/app/a.txt", digest("work/out/deep/b.txt"));
+    let (placed, done) = Worker::locked().hand_over(&from, &to, &[good.clone(), changed]);
+    assert_eq!(placed, ["build/app/b.txt"]);
+    assert_eq!(done.unwrap_err(), "build/app/a.txt: the file is not the one the job made (its digest differs)");
+    assert_eq!(fs::read_to_string(to.join("build/app/b.txt")).unwrap(), "b");
+    assert!(!to.join("build/app/a.txt").exists());
+    // a name that leads out of its folder, into a part of the project that is not open
+    let (placed, done) = Worker::locked().hand_over(&from, &to, &[row("a.txt", "build/../.git/config", digest("work/out/a.txt"))]);
+    assert!(placed.is_empty() && done.is_err(), "{done:?}");
+    assert_eq!(fs::read_to_string(to.join(".git/config")).unwrap(), "of the person");
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink("../../../home", to.join("build/app/home")).unwrap();
+        let (placed, done) = Worker::locked().hand_over(&from, &to, &[row("a.txt", "build/app/home/key", digest("work/out/a.txt"))]);
+        assert!(placed.is_empty() && done.is_err(), "{done:?}");
+        assert_eq!(fs::read_to_string(bed.join("home/key")).unwrap(), "of the person");
+    }
+}
