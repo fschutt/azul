@@ -31,7 +31,7 @@ use azlin_client::{
 use azlin_keys::strong::recovery::WayPublic;
 use azlin_regbase::Place;
 use azlin_seams::{DeviceId, Epoch, MemberId, OsEntropy, SpaceId, Stamp};
-use azlin_teamlog::{TeamState, Wipe};
+use azlin_teamlog::{Actor, DeviceState, EnrolledBy, TeamState, Which, Wipe};
 use azlin_wire::verbs::{KeyOf, KeysOf, TeamChange, WrappedKey};
 use azul_storage::runtime::block_on;
 
@@ -53,19 +53,33 @@ pub enum HerPaper {
 }
 
 /// What came of [`ThisDevice::makes_her_key`].
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum MadeKey {
-    /// She has a new key, and this computer has it. `paper`: from when on the new paper counts, or `None` when she keeps the one that she has. `files`:
-    /// what the devices that went do with the files that lie on them.
+    /// She has a new key, and this computer has it.
     Made {
+        /// From when on the new paper counts, or `None` when she keeps the one that she has.
         paper: Option<Counts>,
+        /// What the devices that went do with the files that lie on them.
         files: FilesThere,
+        /// The devices that still wait, also with [`OldDevices::Out`]. See [`StillComes`].
+        still_come: Vec<StillComes>,
     },
     /// The other devices are out, and no key was made: the servers do not know the time now, and without it nobody can say who may get one. The same
     /// call makes it later, with [`OldDevices::Stay`].
     OnlyLocked,
     /// Nothing was changed. A new key would close files that she can still open. A paper that was printed a moment ago is worth nothing.
     NotMade(WhoHasHerKey),
+}
+
+/// A device that waits, and that this computer cannot take out: her paper or somebody above her has brought it in, and both stand above a device of hers.
+/// The program shows it with its time. When she does not know it, somebody above her stops it until then.
+///
+/// Example: a stranger has found her paper and comes in with it on Friday. The new paper counts only in a month, so it does not end what the old one has
+/// begun. Bob, the second owner, can.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct StillComes {
+    pub device: DeviceId,
+    pub until: Stamp,
 }
 
 /// Where the key of a person is.
@@ -76,7 +90,9 @@ pub enum WhoHasHerKey {
     /// Another device of hers is in the account, and gives it to this one as soon as she opens it once. When she does not have that one any more, the
     /// program asks again with [`OldDevices::Out`].
     AnotherOfHers,
-    /// Her paper or the people whom she trusts bring another computer in. It has her key from this time on.
+    /// Her paper or the people whom she trusts bring another computer in. It has her key from this time on. When that is not hers, somebody else has her
+    /// paper. Then the program asks again with [`OldDevices::Out`] and [`HerPaper::New`]. With [`HerPaper::Stays`] this answer comes again, because a key
+    /// that is sealed to the old paper too would be his.
     OneThatComes { until: Stamp },
 }
 
@@ -128,7 +144,8 @@ impl ThisDevice {
     /// Makes a new key for the person, without the one before. The files that only she could open stay closed until somebody finds an old paper of hers.
     /// So a program comes here only after [`ThisDevice::finds_her_key`], and after she has said yes to that.
     ///
-    /// Nothing is made while a device is there that can have her key. With [`OldDevices::Out`] all others go, also one that her paper brings in just now.
+    /// Nothing is made while a device is there that can have her key. With [`OldDevices::Out`] all others go that count. One that waits can stay
+    /// ([`StillComes`]).
     ///
     /// `print` gets the text of the new paper before anything is sent, and it has written it down when it returns. When the paper counts says the
     /// answer: at once if somebody above her has let this computer in after all others were out, and otherwise after a wait.
@@ -143,13 +160,23 @@ impl ThisDevice {
         print: impl FnOnce(&str) -> Result<(), Fault>,
     ) -> Result<MadeKey, Fault> {
         let somebody_has_it = Cell::new(None);
+        // Whoever comes in with the old paper would open a key that is sealed to it.
+        let old_paper_opens = match (paper, others) {
+            (HerPaper::Stays, OldDevices::Out { .. }) => true,
+            (HerPaper::Stays | HerPaper::New, OldDevices::Stay)
+            | (HerPaper::New, OldDevices::Out { .. }) => false,
+        };
         let change =
-            |team: &TeamLog, paper: Option<&WayPublic>| -> Result<Option<TeamChange>, Fault> {
+            |team: &TeamLog, printed: Option<&WayPublic>| -> Result<Option<TeamChange>, Fault> {
                 let now = self.now()?;
+                let log = team.at(now);
+                let comes = comes_with_the_paper(&log, &self.member(&log)?, now);
                 let next = if self.has_her_key(team, now)? {
                     Err(WhoHasHerKey::ThisComputer)
+                } else if let Some(until) = comes.filter(|_| old_paper_opens) {
+                    Err(WhoHasHerKey::OneThatComes { until })
                 } else {
-                    next_key(team, self.own(), others, paper, now)?
+                    next_key(team, self.own(), others, printed, now)?
                 };
                 match next {
                     Ok(change) => Ok(Some(change)),
@@ -179,7 +206,7 @@ impl ThisDevice {
         };
         let public = way.as_ref().map(WayBack::public).transpose()?;
         let waited: Vec<Place> = erases_of(&log, self.id()).map(|(place, _)| place).collect();
-        let goes_with = sends(paper, others, has_others(&log, &member, self.id()));
+        let goes_with = sends(paper, others, takes_one_out(&log, member, self.id(), now));
         self.changes_by(goes_with, |team| change(team, public.as_ref()))?;
         if let Some(who) = somebody_has_it.get() {
             return Ok(MadeKey::NotMade(who));
@@ -189,10 +216,16 @@ impl ThisDevice {
             OldDevices::Stay => Wipe::Keep,
             OldDevices::Out { wipe } => wipe,
         };
-        let log = self.team_as_read().at(self.now()?);
+        let now = self.now()?;
+        let log = self.team_as_read().at(now);
+        let still_come = still_come(&log, &member, self.id(), now);
         let files = files_there(wipe, NewKey::Made, &waited, &log, self.id());
         self.keeps_keys_if_it_can();
-        Ok(MadeKey::Made { paper, files })
+        Ok(MadeKey::Made {
+            paper,
+            files,
+            still_come,
+        })
     }
 
     /// The servers know no time, for example because they reach no time server. Nobody makes a key then, and a stolen phone goes out all the same.
@@ -315,17 +348,43 @@ fn next_key(
     }
 }
 
-/// Whether the person has a device beside this one that is not out.
-fn has_others(log: &TeamState, member: &MemberId, me: DeviceId) -> bool {
-    let mut hers = log.devices_of(member);
-    hers.any(|other| other.id != me && other.revoked_at.is_none())
+/// Her paper brings a device in that is not hers. Until when it waits, or `None` when there is none.
+fn comes_with_the_paper(log: &TeamState, member: &MemberId, now: Stamp) -> Option<Stamp> {
+    log.devices_of(member).find_map(|other| {
+        let (DeviceState::Pending { hold_until }, EnrolledBy::Recovery(_)) =
+            (other.state, other.enrolled_by)
+        else {
+            return None;
+        };
+        (hold_until > now).then_some(hold_until)
+    })
+}
+
+/// The other devices of the person that wait at `now`.
+fn still_come(log: &TeamState, member: &MemberId, me: DeviceId, now: Stamp) -> Vec<StillComes> {
+    let others = log.devices_of(member).filter(|other| other.id != me);
+    let waiting = others.filter_map(|other| match other.state {
+        DeviceState::Pending { hold_until } if hold_until > now => Some(StillComes {
+            device: other.id,
+            until: hold_until,
+        }),
+        DeviceState::Pending { .. } | DeviceState::Active | DeviceState::Revoked => None,
+    });
+    waiting.collect()
+}
+
+/// Whether "all others go", ordered by this device, takes at least one out.
+fn takes_one_out(log: &TeamState, member: MemberId, device: DeviceId, now: Stamp) -> bool {
+    let all = Which::AllBut { member, device };
+    let by = Actor::Device { device, member };
+    !log.devices_hit_by(&all, &by, now).is_empty()
 }
 
 /// The message with which devices go takes the lock and the next key, and nothing beside them. The servers do that one at once, also when they are busy.
-/// A new paper has to go through the message for the whole log.
-const fn sends(paper: HerPaper, others: OldDevices, has_others: bool) -> Sends {
+/// They refuse it with a key alone, and a new paper has to go through the message for the whole log.
+const fn sends(paper: HerPaper, others: OldDevices, takes_one_out: bool) -> Sends {
     match (paper, others) {
-        (HerPaper::Stays, OldDevices::Out { .. }) if has_others => Sends::Away,
+        (HerPaper::Stays, OldDevices::Out { .. }) if takes_one_out => Sends::Away,
         (HerPaper::Stays | HerPaper::New, OldDevices::Out { .. } | OldDevices::Stay) => Sends::New,
     }
 }
