@@ -8,6 +8,7 @@ use azlin_wire::values::SealedNote;
 use super::super::bed::*;
 use super::super::lists::NoMemory;
 use super::*;
+use crate::damaged::Called;
 use crate::store::Change;
 use crate::team_rows::TeamRowOf;
 use crate::testkit::FaultyRead;
@@ -65,6 +66,7 @@ fn lies_there(bed: &mut Bed, of: TeamKeyOf, kind: WrapKind, number: u32, recipie
             recipient,
         },
         envelope: wrapped(WrapKind::SpaceKey, recipient, number).envelope,
+        called: Called::Never,
     };
     let row = TeamRowOf {
         account: account(),
