@@ -21,8 +21,8 @@ use azlin_wire::verbs::{CalledDamaged, WrapAdded, WrapAt, WrapKind, WrapPlace, W
 
 use super::keys::{id_of, id_of_group_key};
 use super::outside::context;
-use crate::damaged::{Brings, Called, Room, Whose, Word};
-use crate::dispatch::spaces::sealed::outside;
+use crate::damaged::{Brings, Called, Next, Room, Whose, Word};
+use crate::dispatch::spaces::sealed::{before, outside, Opens};
 use crate::error::StoreError;
 use crate::store::RegistryRead;
 use crate::team_rows::{TeamFact, TeamKey, TeamKeyOf, TeamRowKey};
@@ -62,7 +62,7 @@ pub(crate) fn one(
     }
     let called = match lies_there(rows, account, of, place)? {
         None => Called::Never,
-        Some(there) => match there.called.room_for(*by, whose(team, to, &brings.member)) {
+        Some(there) => match room_beside(team, to, &there, brings, now) {
             Room::Open(called) => called,
             Room::Taken => return Ok((WrapAdded::AlreadyThere, None)),
         },
@@ -74,6 +74,34 @@ pub(crate) fn one(
         called,
     };
     Ok((WrapAdded::Stored, Some(row)))
+}
+
+/// Whether a new wrap from this device would take the place of the one that lies there. The step that takes one asks the same ([`one`]), so nobody
+/// hears of a place for which they would bring a wrap in vain.
+///
+/// # Errors
+///
+/// This state of the team began without its past.
+///
+/// Caller: `space_key_get`, when a device asks who misses a key.
+pub(crate) fn may_replace(
+    team: &TeamState,
+    by: &DeviceId,
+    there: &TeamKey,
+    now: LeaderTime,
+) -> Result<Room, StoreError> {
+    // Nobody called it damaged. That is the case for nearly every wrap of a list, so nothing is decoded for it.
+    if !there.called.is_missing() {
+        return Ok(Room::Taken);
+    }
+    let Some(brings) = on_now(team, by, now) else {
+        return Ok(Room::Taken);
+    };
+    let to = belongs_there(team, there.of, &brings.member, &there.place, now)?;
+    Ok(match to {
+        Ok(to) => room_beside(team, to, there, brings, now),
+        Err(_) => Room::Taken,
+    })
 }
 
 /// What becomes of the word that the wrap at this place does not open, and its row when that is written down. `by` is the device that says it.
@@ -135,6 +163,32 @@ enum For {
     Company,
 }
 
+/// Whether a wrap that this device brings can take the place of the one that lies there for `to`.
+fn room_beside(
+    team: &TeamState,
+    to: For,
+    there: &TeamKey,
+    brings: &Device,
+    now: LeaderTime,
+) -> Room {
+    let next = Next {
+        by: brings.id,
+        whose: whose(team, to, &brings.member),
+        before: before(team, &there.envelope, &brings.id, opens(there.of, to)),
+    };
+    there.called.takes(&next, now)
+}
+
+/// Whether one person alone opens this wrap.
+const fn opens(of: TeamKeyOf, to: For) -> Opens {
+    match (to, of) {
+        (For::Whom(SealsTo::Member(member)), _)
+        | (For::Device(_) | For::WayBack, TeamKeyOf::Member(member)) => Opens::ThisPerson(member),
+        (For::Device(_) | For::WayBack, TeamKeyOf::Group(_) | TeamKeyOf::Names)
+        | (For::Whom(SealsTo::Group(_)) | For::Company, _) => Opens::Others,
+    }
+}
+
 /// Who may put another wrap into the place of one that was called damaged.
 fn whose(team: &TeamState, to: For, brings: &MemberId) -> Whose {
     match to {
@@ -169,9 +223,11 @@ fn lies_there(
     match row.map(|row| row.fact) {
         None => Ok(None),
         Some(TeamFact::Key(key)) => Ok(Some(key)),
-        Some(TeamFact::Note(..) | TeamFact::Way(_)) => Err(StoreError::Corrupt(
-            "a row of the team under the key of another one",
-        )),
+        Some(TeamFact::Note(..) | TeamFact::Way(_) | TeamFact::Newest(_) | TeamFact::Gone(_)) => {
+            Err(StoreError::Corrupt(
+                "a row of the team under the key of another one",
+            ))
+        }
     }
 }
 

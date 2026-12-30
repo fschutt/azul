@@ -10,10 +10,13 @@ use std::{
     sync::{Arc, Mutex, PoisonError},
 };
 
-use azcloud_kit::{devices::Shown, StateDir};
+use azcloud_kit::{
+    devices::{Fault, IfClosed, Shown},
+    StateDir,
+};
 use azmail_core::{
     mail_in::{Stay, Stays},
-    space_account::{self, Came, Mailbox, NotIn, NotOpened, Program},
+    space_account::{self, Came, Left, Mailbox, NotIn, NotOpened, Program},
 };
 use azul_storage::keyring::KeyringStore;
 
@@ -50,6 +53,15 @@ pub fn join(
     let_in: impl FnOnce(&Shown) -> Result<String, String>,
 ) -> Result<Came, NotIn> {
     space_account::join(state_dir, secrets, PROGRAM, let_in)
+}
+
+/// Takes the bridge out of its account, and deletes its keys on this computer. No bridge may run on the folder.
+///
+/// # Errors
+///
+/// See [`space_account::leave`].
+pub fn leave(state_dir: &StateDir, secrets: &Arc<dyn KeyringStore>, if_closed: IfClosed) -> Result<Left, Fault> {
+    space_account::leave(state_dir, secrets, PROGRAM, if_closed)
 }
 
 /// Shows the code on the command line, or puts it into the file `out`, and reads the line from `input`.

@@ -17,7 +17,8 @@
 //!   a guest counts for no group above (`Groups::guest_membership_goes_up`).
 //! - Rights go down. An admin or owner of a group acts on that group and all below it. A member of
 //!   a subgroup gets no right in a group above. Owners and admins of the workspace act everywhere.
-//! - A membership may end on a day. From that day it counts as gone.
+//! - A membership may end on a day. From that day it counts as gone. So may a project: from its day on only its owners are in it
+//!   ([`crate::groups_end`]).
 //! - Every list has a cap. A cap is a refusal with words, never a crash. Loading keeps what fits
 //!   and says what it dropped.
 //!
@@ -146,7 +147,7 @@ pub struct Group {
     pub kind: GroupKind,
     /// Whether it takes members.
     pub state: GroupState,
-    /// A project ends on this day. `None`: no end.
+    /// A project ends on this day ([`crate::groups_end`]). `None`: no end.
     #[serde(default)]
     pub ends_on: Option<u32>,
     /// The rules this group makes stricter.
@@ -173,9 +174,9 @@ pub struct Membership {
 }
 
 impl Membership {
-    /// Whether it still counts on `today`.
+    /// Whether it has not ended itself by `today`. Whether it counts says [`Groups::counts`]: a project can end too.
     #[must_use]
-    pub fn counts_on(&self, today: u32) -> bool {
+    pub(crate) fn counts_on(&self, today: u32) -> bool {
         self.expires_on.is_none_or(|end| end > today)
     }
 }
@@ -359,19 +360,19 @@ impl Groups {
     /// The direct memberships of a group that count on `today`.
     #[must_use]
     pub fn direct_members(&self, group: &str, today: u32) -> Vec<&Membership> {
-        self.memberships.iter().filter(|m| m.group == group && m.counts_on(today)).collect()
+        self.memberships.iter().filter(|m| m.group == group && self.counts(m, today)).collect()
     }
 
     /// The direct memberships of a person that count on `today`.
     #[must_use]
     pub fn direct_groups(&self, person: &str, today: u32) -> Vec<&Membership> {
-        self.memberships.iter().filter(|m| m.person == person && m.counts_on(today)).collect()
+        self.memberships.iter().filter(|m| m.person == person && self.counts(m, today)).collect()
     }
 
     /// The role `person` has in `group` or in a group above it: the highest. `None`: no role there.
     #[must_use]
     pub fn role_over(&self, group: &str, person: &str, today: u32) -> Option<GroupRole> {
-        self.path_from_top(group).iter().filter_map(|g| self.membership(&g.id, person).filter(|m| m.counts_on(today)).map(|m| m.role)).max()
+        self.path_from_top(group).iter().filter_map(|g| self.membership(&g.id, person).filter(|m| self.counts(m, today)).map(|m| m.role)).max()
     }
 
     /// The rules that hold for a group. `None` for an unknown group.
@@ -428,12 +429,14 @@ pub enum GroupAction {
     SetMemberRole,
     /// Make the rules of a group stricter.
     SetPolicy,
+    /// Set the day on which a project ends, move it or take it away.
+    EndProject,
 }
 
 /// Who may do each action: the least role in the group (or in a group above it) and the least
 /// role in the workspace. A workspace admin or owner acts on every group. This is the permission
 /// table of the group screen, read only in this version.
-pub static GROUP_PERMISSIONS: [(GroupAction, GroupRole, Role); 9] = [
+pub static GROUP_PERMISSIONS: [(GroupAction, GroupRole, Role); 10] = [
     (GroupAction::CreateGroup, GroupRole::Admin, Role::Admin),
     (GroupAction::RenameGroup, GroupRole::Admin, Role::Admin),
     (GroupAction::MoveGroup, GroupRole::Admin, Role::Admin),
@@ -443,6 +446,8 @@ pub static GROUP_PERMISSIONS: [(GroupAction, GroupRole, Role); 9] = [
     (GroupAction::RemoveMember, GroupRole::Admin, Role::Admin),
     (GroupAction::SetMemberRole, GroupRole::Owner, Role::Admin),
     (GroupAction::SetPolicy, GroupRole::Admin, Role::Admin),
+    // The day takes the access of the admins too, so none of them may move it.
+    (GroupAction::EndProject, GroupRole::Owner, Role::Admin),
 ];
 
 impl GroupAction {
@@ -459,6 +464,7 @@ impl GroupAction {
             GroupAction::RemoveMember => "azworkspace-groups-act-remove",
             GroupAction::SetMemberRole => "azworkspace-groups-act-role",
             GroupAction::SetPolicy => "azworkspace-groups-act-policy",
+            GroupAction::EndProject => "azworkspace-groups-act-end",
         })
     }
 

@@ -18,10 +18,11 @@ use std::{
 
 use azlin_chain::{DocumentVerifier, GroupTime, HeadPin, Restores, Running, Signed, TeamHead};
 use azlin_contract::native::Status;
-use azlin_guest_proof::{Account, Head, Keys, NoProof, WhoIsWrong};
+use azlin_guest_proof::{Account, Head, KeyNow, Keys, NoProof, WhoIsWrong};
+use azlin_known::{Read, Why};
 use azlin_regbase::document_verifier;
-use azlin_seams::{AccountId, Hash48, SpaceId, Stamp};
-use azlin_spaces::{Grantee, LetIn, OtherTeam, SpaceState, ToAsk};
+use azlin_seams::{AccountId, Hash48, MemberId, SpaceId, Stamp};
+use azlin_spaces::{GrantRole, Grantee, LetIn, OtherTeam, SpaceState, ToAsk};
 use azlin_wire::{
     values::Setting,
     verbs::{MemberProof, WhoIs},
@@ -40,7 +41,7 @@ const SERVERS: usize = 3;
 
 /// How many people are asked about in one go. Example: a server makes up ten thousand files, each from another device that
 /// nobody has seen. Those are not looked up one after the other while a person waits for his folder.
-const QUESTIONS: usize = 256;
+pub(super) const QUESTIONS: usize = 256;
 
 /// One other account.
 #[derive(Clone, Debug)]
@@ -56,8 +57,8 @@ pub(super) struct Others {
     accounts: BTreeMap<AccountId, Known>,
     /// The newest heads that were shown. One such memory follows one metadata group, and a device knows the key of one.
     pin: HeadPin,
-    /// The announced restores that this device has read. None are read yet, so after a restore the proofs of an account are
-    /// refused, and its people are not known.
+    /// The announced restores that this device has read. They do not say how much is left of the team log of another account,
+    /// so after a restore the proofs of such an account are refused, and its people are not known.
     restores: Arc<Restores>,
 }
 
@@ -101,10 +102,49 @@ impl Others {
         &self.restores
     }
 
+    /// The signed records of restores that this device has read now.
+    pub(super) fn go_by(&mut self, restores: Arc<Restores>) {
+        self.restores = restores;
+    }
+
     /// When the servers signed the newest head of this account that came with a proof. `None`: none came.
     pub(super) fn signed(&self, account: AccountId) -> Option<Stamp> {
         let head = self.accounts.get(&account)?.team.head()?;
         Some(head.told().signed)
+    }
+
+    /// To which key something may be sealed for somebody of another account ([`Account::key_now`]).
+    pub(super) fn key_now(
+        &self,
+        account: &AccountId,
+        member: &MemberId,
+        now: Stamp,
+    ) -> Read<KeyNow<'_>> {
+        match self.accounts.get(account) {
+            Some(known) => known.team.key_now(member, now),
+            None => Read::NotKnown(Why::NoAnswer),
+        }
+    }
+
+    /// The guests who may read in this space and whose keys nobody has shown just now.
+    pub(super) fn keys_to_ask(&self, list: &SpaceState, now: Stamp) -> Vec<ToAsk> {
+        let grants = list.active_grants().filter(|grant| match grant.role {
+            GrantRole::Manager | GrantRole::Editor | GrantRole::Viewer => true,
+            // He sends files to a request and reads none.
+            GrantRole::Uploader { request: _ } => false,
+        });
+        let guests = grants.filter_map(|grant| match grant.grantee {
+            Grantee::External { account, member } => Some((account, member)),
+            Grantee::Member(_) | Grantee::Group(_) | Grantee::Capability(_) => None,
+        });
+        let unknown = guests.filter(
+            |(account, member)| match self.key_now(account, member, now) {
+                Read::NotKnown(_) => true,
+                Read::Known(_) | Read::NotThere => false,
+            },
+        );
+        let ask = unknown.map(|(account, member)| ToAsk::Member { account, member });
+        ask.collect()
     }
 
     /// What to ask the servers for a question of the rules. `None`: nobody of that account has been in this space yet, so

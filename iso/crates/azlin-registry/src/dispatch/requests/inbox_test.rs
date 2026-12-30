@@ -1,7 +1,8 @@
 //! Two requests: one into the photos, which Carl only reads, and one into the diary, which he manages.
 
-use azlin_regbase::{DropId, RequestId, SpaceId};
+use azlin_regbase::{DropId, ObjectName, RequestId, SpaceId};
 use azlin_requests::{Counted, Counts, DropRow};
+use azlin_seams::ByteCount;
 use azlin_spaces::{GrantRole, GrantState};
 use azlin_wire::values::InboxCount;
 use azlin_wire::verbs::{AfterDrop, InboxList, InboxOf, Rest};
@@ -12,6 +13,7 @@ use crate::check::tests::bed::{
 };
 use crate::share_rows::example::{coming, request_row};
 use crate::share_rows::{Gone, Here, RequestNow, ShareFact};
+use crate::sync_rows::{ObjectAt, ObjectFact, ObjectSeen};
 
 const INTO_PHOTOS: RequestId = RequestId::from_bytes([0x11; 16]);
 const INTO_DIARY: RequestId = RequestId::from_bytes([0x22; 16]);
@@ -110,6 +112,46 @@ fn a_list_goes_on_behind_what_was_taken_out() {
     assert_eq!(second.rest, Rest::End);
     // the place of the part before stands in a request of a space that somebody is not in
     assert!(asks(&bed, BOB, InboxOf::Everything, after).files.is_empty());
+}
+
+/// Bob has given the order to erase two scans, and for two days Anna can stop it. RED when the list shows files that nobody can open, or when one of them
+/// takes the place of a file that somebody can.
+#[test]
+fn a_file_that_is_being_erased_is_not_in_the_list() {
+    let mut bed = bed();
+    let is = |bed: &mut Bed, n: u8, seen| {
+        let name = ObjectAt {
+            account: account(),
+            space: PHOTOS,
+            name: ObjectName::Drop {
+                request: INTO_PHOTOS,
+                drop: DropId::from_bytes([n; 16]),
+            },
+        };
+        let fact = ObjectFact {
+            hash: azlin_content::PackName::from_bytes([n; 32]),
+            length: ByteCount::new(10),
+            created: at(NOW),
+            seen,
+        };
+        bed.fx.reg.put_object(name, fact);
+    };
+    for n in 1..=4 {
+        lies_there(&mut bed, INTO_PHOTOS, n);
+    }
+    let hidden = ObjectSeen::Hidden { since: at(NOW) };
+    is(&mut bed, 1, hidden);
+    is(&mut bed, 2, ObjectSeen::There);
+    is(&mut bed, 3, hidden);
+    // the fourth one still comes out of a copy, and nothing is known of its object
+    let found = asks(&bed, BOB, InboxOf::Everything, AfterDrop::Start);
+    assert_eq!(names(&found), [(INTO_PHOTOS, 2), (INTO_PHOTOS, 4)]);
+    assert_eq!(found.rest, Rest::End);
+    // Anna has stopped it
+    is(&mut bed, 1, ObjectSeen::There);
+    let found = asks(&bed, BOB, InboxOf::Everything, AfterDrop::Start);
+    assert_eq!(names(&found), [(INTO_PHOTOS, 1), (INTO_PHOTOS, 2)]);
+    assert_eq!(found.rest, Rest::More);
 }
 
 /// The receipts for a file name the servers that have it.

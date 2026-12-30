@@ -117,6 +117,17 @@ fn only_a_database_that_is_read_alone_can_move() {
     assert_eq!(can, [Db::Rel]);
 }
 
+/// RED when the operator is told to save an answer that has no lists in it: the servers stay without the control database.
+#[test]
+fn the_lists_for_the_servers_are_in_the_file_that_is_named() {
+    let (saved, made) = (lists_by_hand(true), lists_by_hand(false));
+    assert!(saved.contains("Save this answer"), "{saved}");
+    assert!(made.contains("rotate --json --yes > new.json"), "{made}");
+    for said in [saved, made] {
+        assert!(said.contains("azctl server papers NAME --file new.json"));
+    }
+}
+
 /// Whoever ended the tokens has to give new ones to everybody who has one, first to azctl, which gives the others theirs.
 #[test]
 fn after_a_theft_azctl_gets_the_first_new_token() {

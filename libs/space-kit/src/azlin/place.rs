@@ -17,7 +17,7 @@ use azlin_known::{Read, Why};
 use azlin_regbase::{DocumentKey, EndOfList, FirstHad, Fits, LogName, Place, RecordPlace};
 use azlin_seams::{Epoch, SpaceId, Stamp};
 use azlin_space_log::{Author, Members, Position as At};
-use azlin_spaces::{SpaceRole, TableName};
+use azlin_spaces::SpaceRole;
 use azlin_sync_node::DeviceAuthor;
 use azlin_wire::body::Body;
 use azul_crypto::kdf::{blake3_derive_key, blake3_keyed};
@@ -73,7 +73,7 @@ impl AzlinSpace {
     pub fn new(device: ThisDevice, space: SpaceId, device_name: &str) -> AzlinSpace {
         let way = OverClient::new(Arc::clone(device.client()), device.account());
         AzlinSpace {
-            home: Arc::new(OnThisDevice { device, space, way, tables: Mutex::new(Tables::new()) }),
+            home: Arc::new(OnThisDevice { device, space, way, tables: Mutex::new(Tables::new()), restored: Mutex::default() }),
             device_name: device_name.to_string(),
             drive: Mutex::new(None),
             logs: Mutex::new(BTreeMap::new()),
@@ -186,6 +186,8 @@ struct OnThisDevice {
     space: SpaceId,
     way: OverClient,
     tables: Mutex<Tables>,
+    /// The restores of the storage by which the lists were read last.
+    restored: Mutex<Arc<Restores>>,
 }
 
 impl OnThisDevice {
@@ -196,6 +198,7 @@ impl OnThisDevice {
             HowNew::Now => Newer::Now,
         };
         let seen = self.device.space(self.space, how)?;
+        *held(&self.restored) = Arc::clone(seen.list.restores());
         let now = self.device.now()?;
         Ok(Now {
             who: seen.who(now)?,
@@ -225,24 +228,20 @@ impl Home for OnThisDevice {
         if held(&self.tables).contains_key(&which) {
             return Ok(());
         }
-        let named = list.epochs().find(|(number, _)| *number == which).and_then(|(_, key)| key.ends);
-        let came = self.way.ends(self.space, which)?;
-        let name = match &came {
-            Some(table) => Some(TableName::of(&table.write().map_err(|why| corrupt("the ends of the logs", why.to_string()))?)),
-            None => None,
+        let Some(named) = list.epochs().find(|(number, _)| *number == which).and_then(|(_, key)| key.ends) else {
+            return Ok(());
         };
-        match came {
-            Some(table) if name == named => {
-                held(&self.tables).insert(which, Arc::new(table.told().clone()));
-                Ok(())
-            }
-            Some(_) | None => Err(corrupt("the ends of the logs", format!("the storage shows another table for key {which} than the one that a manager has signed"))),
-        }
+        let Some(table) = self.way.ends(self.space, which, &named)? else {
+            return Err(corrupt("the ends of the logs", format!("no server shows the table for key {which} that a manager has signed")));
+        };
+        held(&self.tables).insert(which, Arc::new(table));
+        Ok(())
     }
 
-    /// No device reads the signed records of the restores yet. Until then a log that was set back says so ([`super::Trouble::RestoreNotRead`]), and keeps its lines.
+    /// Whoever reads the lists of the space reads the signed record of each restore that they name. Before that there is none here, so a log whose lines are
+    /// from after a restore is read from the storage once more.
     fn restores(&self) -> Arc<Restores> {
-        Arc::new(Restores::new())
+        Arc::clone(&held(&self.restored))
     }
 
     fn time(&self) -> FirstHad {

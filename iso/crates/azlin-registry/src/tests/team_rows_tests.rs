@@ -1,7 +1,8 @@
 //! The rows about a team in the store: their bytes, the order of their keys, the leader's dry run, the digest, and a disk that fails.
 
+use azlin_erasure::{KeyHalf, SetOfWays};
 use azlin_keys::{ChainSeq, Epoch, KeyId, UnixTime};
-use azlin_regbase::{AccountId, DeviceId, MemberId, UserGroupId, Way};
+use azlin_regbase::{AccountId, DayStart, DeviceId, MemberId, UserGroupId, Way};
 use azlin_teamlog::WayKeys;
 use azlin_wire::values::{Envelope, SealedNote};
 use azlin_wire::verbs::{WrapKind, WrapPlace};
@@ -13,7 +14,8 @@ use crate::entries::EntriesLimit;
 use crate::space_rows::Further;
 use crate::store::{Overlay, RegistryStore};
 use crate::team_rows::{
-    each_team_row, team_rows_digest, TeamFact, TeamKey, TeamKeyOf, TeamRowKey, TeamRowOf, WayRow,
+    each_team_row, team_rows_digest, GoneBy, GoneKey, NewestWays, TeamFact, TeamKey, TeamKeyOf,
+    TeamRowKey, TeamRowOf, WayRow, WaysStand,
 };
 use crate::testkit::{filler_seal_key, filler_signer, FaultyRead, Fixture};
 use crate::{Change, MemRegistry, RegistryRead, StoreError};
@@ -67,6 +69,24 @@ fn way_row(of: u8, way: Way) -> TeamRowOf {
     }))
 }
 
+fn newest_row(of: u8, stand: WaysStand) -> TeamRowOf {
+    row(TeamFact::Newest(NewestWays {
+        member: MemberId::from_bytes([of; 16]),
+        set: SetOfWays::from_number(3).unwrap(),
+        day: DayStart::of(UnixTime::from_secs(86_400)),
+        stand,
+    }))
+}
+
+fn gone_row(key: u8, entry: Option<u64>, by: GoneBy) -> TeamRowOf {
+    row(TeamFact::Gone(GoneKey {
+        key: KeyHalf::from_bytes([key; 16]),
+        entry,
+        day: DayStart::of(UnixTime::from_secs(86_400)),
+        by,
+    }))
+}
+
 /// Rows of each kind, and numbers on both sides of 256: written with the smallest byte first, they would sort in another order.
 fn rows() -> Vec<TeamRowOf> {
     let group = TeamKeyOf::Group(UserGroupId::from_bytes([1; 16]));
@@ -86,6 +106,10 @@ fn rows() -> Vec<TeamRowOf> {
         way_row(1, Way::Code),
         way_row(1, Way::Contacts),
         way_row(2, Way::Code),
+        newest_row(1, WaysStand::Open),
+        newest_row(2, WaysStand::Closed),
+        gone_row(1, Some(7), GoneBy::TheLog),
+        gone_row(2, None, GoneBy::TheList),
     ]
 }
 

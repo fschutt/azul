@@ -333,7 +333,7 @@ pub(crate) fn date_year_words(day: u32) -> String {
     format!("{} {}", date_words(day), civil(day).0)
 }
 
-/// The rules of a group (all eight at the values of a new workspace) with one field at `value`.
+/// The rules of a group (all at the values of a new workspace) with one field at `value`.
 fn policy_with(field: PolicyField, value: RuleValue) -> Policy {
     let mut policy = Policy::default();
     match (field, value) {
@@ -341,7 +341,6 @@ fn policy_with(field: PolicyField, value: RuleValue) -> Policy {
         (PolicyField::CredentialHours, RuleValue::Hours(h)) => policy.credential_hours = h,
         (PolicyField::DeviceApproval, RuleValue::Approval(a)) => policy.device_approval = a,
         (PolicyField::SsoRequired, RuleValue::Flag(on)) => policy.sso_required = on,
-        (PolicyField::PasskeyRecovery, RuleValue::Flag(on)) => policy.passkey_recovery = on,
         (PolicyField::Audit, RuleValue::Audit(a)) => policy.audit = a,
         (PolicyField::BrowserDevices, RuleValue::Flag(on)) => policy.browser_devices = on,
         (PolicyField::ExternalSharing, RuleValue::Sharing(s)) => policy.external_sharing = s,
@@ -358,10 +357,10 @@ pub(crate) fn value_words(field: PolicyField, value: RuleValue) -> String {
 /// The values a rule offers in the sheet.
 pub(crate) fn options(field: PolicyField) -> Vec<RuleValue> {
     match field {
-        PolicyField::MaxDevices => [1, 3, 5, 8, 10].into_iter().map(RuleValue::Devices).collect(),
-        PolicyField::CredentialHours => [1, 4, 12, 24, 72].into_iter().map(RuleValue::Hours).collect(),
+        PolicyField::MaxDevices => [2, 3, 5, 8, 10].into_iter().map(RuleValue::Devices).collect(),
+        PolicyField::CredentialHours => [1, 2, 4, 8, 12].into_iter().map(RuleValue::Hours).collect(),
         PolicyField::DeviceApproval => vec![RuleValue::Approval(Approval::SelfOrQuorum), RuleValue::Approval(Approval::SelfOnly)],
-        PolicyField::SsoRequired | PolicyField::PasskeyRecovery | PolicyField::BrowserDevices => vec![RuleValue::Flag(true), RuleValue::Flag(false)],
+        PolicyField::SsoRequired | PolicyField::BrowserDevices => vec![RuleValue::Flag(true), RuleValue::Flag(false)],
         PolicyField::Audit => vec![RuleValue::Audit(Audit::None), RuleValue::Audit(Audit::Admin), RuleValue::Audit(Audit::AccessSummary), RuleValue::Audit(Audit::AccessFull)],
         PolicyField::ExternalSharing => vec![RuleValue::Sharing(Sharing::Allowed), RuleValue::Sharing(Sharing::SameWorkspaceOnly)],
     }
@@ -374,7 +373,6 @@ pub(crate) fn set_value(patch: &PolicyPatch, field: PolicyField) -> Option<RuleV
         PolicyField::CredentialHours => patch.credential_hours.map(RuleValue::Hours),
         PolicyField::DeviceApproval => patch.device_approval.map(RuleValue::Approval),
         PolicyField::SsoRequired => patch.sso_required.map(RuleValue::Flag),
-        PolicyField::PasskeyRecovery => patch.passkey_recovery.map(RuleValue::Flag),
         PolicyField::Audit => patch.audit.map(RuleValue::Audit),
         PolicyField::BrowserDevices => patch.browser_devices.map(RuleValue::Flag),
         PolicyField::ExternalSharing => patch.external_sharing.map(RuleValue::Sharing),
@@ -392,8 +390,6 @@ fn put_value(patch: &mut PolicyPatch, field: PolicyField, value: Option<RuleValu
         (PolicyField::DeviceApproval, _) => patch.device_approval = None,
         (PolicyField::SsoRequired, Some(RuleValue::Flag(on))) => patch.sso_required = Some(on),
         (PolicyField::SsoRequired, _) => patch.sso_required = None,
-        (PolicyField::PasskeyRecovery, Some(RuleValue::Flag(on))) => patch.passkey_recovery = Some(on),
-        (PolicyField::PasskeyRecovery, _) => patch.passkey_recovery = None,
         (PolicyField::Audit, Some(RuleValue::Audit(a))) => patch.audit = Some(a),
         (PolicyField::Audit, _) => patch.audit = None,
         (PolicyField::BrowserDevices, Some(RuleValue::Flag(on))) => patch.browser_devices = Some(on),
@@ -442,6 +438,19 @@ fn back_to(ws: &mut Ws, group: Option<&str>) {
         (true, Some(group)) => Sheet::Groups(GroupSheet::Detail { group: group.to_string() }),
         _ => Sheet::None,
     };
+}
+
+fn open_group(ws: &mut Ws, id: &str) {
+    ws.groups_ui.group = Some(id.to_string());
+    if ws.phone {
+        ws.sheet = Sheet::Groups(GroupSheet::Detail { group: id.to_string() });
+    }
+}
+
+/// Goes to the page of the groups, with this one open.
+pub(crate) fn show(ws: &mut Ws, id: &str) {
+    ws.open_view(crate::ws_nav::Section::People, crate::ws_nav::View::Groups);
+    open_group(ws, id);
 }
 
 /// Opens a sheet with its form empty (or with what the sheet is about).
@@ -637,12 +646,7 @@ fn change(ws: &mut Ws, act: PeopleAct, out: &mut Vec<Effect>) {
             let result = if is_owner(ws) { ws.workspace.let_stay(&person) } else { Err(Words::new("azworkspace-groups-not-allowed")) };
             change_leaving(ws, &actor, &person, azworkspace_core::access::audit::Act::Stays, result, out);
         }
-        PeopleAct::OpenGroup(id) => {
-            ws.groups_ui.group = Some(id.clone());
-            if ws.phone {
-                ws.sheet = Sheet::Groups(GroupSheet::Detail { group: id });
-            }
-        }
+        PeopleAct::OpenGroup(id) => open_group(ws, &id),
         PeopleAct::Fold(id) => {
             if let Some(at) = ws.groups_ui.folded.iter().position(|f| *f == id) {
                 ws.groups_ui.folded.remove(at);

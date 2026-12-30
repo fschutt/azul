@@ -883,6 +883,29 @@ fn s9d_14_archive_marks() {
         (AccountState::ReadOnly, holds_of(&[ReadOnlyWhy::Operator]))
     );
 
+    // the period is over and the two weeks after it are not: whoever pays three days late finds his files where they were
+    let mut world = world_with(account);
+    for (number, now) in [(1, at(103, 0)), (2, at(114, 0))] {
+        let early = op_facts(account, OperatorAction::ArchiveMark, number);
+        let refused = world.op_applied("mark in the two weeks", early, now);
+        assert_eq!(refused.reply, refusal(AccountRefusal::StillPaid));
+    }
+    // one second after the two weeks
+    let applied = world.op_applied(
+        "mark after the two weeks",
+        op_facts(account, OperatorAction::ArchiveMark, 3),
+        at(114, 1),
+    );
+    assert_eq!(
+        applied.reply,
+        done(
+            account,
+            AccountWrite::Updated,
+            AccountState::Archived,
+            holds_of(&[ReadOnlyWhy::Archived])
+        )
+    );
+
     // nobody has paid (the tick has not written it yet: the state it derives counts)
     let mut world = world_with(account);
     let applied = world.op_applied(

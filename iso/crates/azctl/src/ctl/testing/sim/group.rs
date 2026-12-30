@@ -22,7 +22,7 @@ use azinit::s3d::propose::{self, propose};
 use azinit::s3d::raft::ProposeError;
 use azinit::s3d::{seal_entry, LeaderView, NodeError, SealRefusal};
 use azlin_proto::control::{Bucket as Row, ControlSnapshot};
-use azlin_proto::raft::{RaftRequest, RaftResponse};
+use azlin_proto::raft::{RaftRequest, RaftResponse, Sure};
 use azlin_proto::rpc::ProposeReply;
 use tokio::time::Instant;
 
@@ -557,19 +557,18 @@ impl Group {
         let end = Instant::now() + Duration::from_secs(1);
         loop {
             let follow = self.spread(me, term).await;
-            let world = self.world();
-            let server = &world.servers[at(me)];
-            if server.role != Role::Leads || server.term != term {
-                return Err(NotRead::NotLeader);
+            {
+                let world = self.world();
+                let server = &world.servers[at(me)];
+                if server.role != Role::Leads || server.term != term {
+                    return Err(NotRead::NotLeader);
+                }
+                let last = server.counted.checked_sub(1);
+                let own = last.map(|last| server.log[last].term);
+                if self.enough(follow, world.servers.len()) && own == Some(term) {
+                    return Ok(read(&server.db));
+                }
             }
-            let own = server
-                .counted
-                .checked_sub(1)
-                .map(|last| server.log[last].term);
-            if self.enough(follow, world.servers.len()) && own == Some(term) {
-                return Ok(read(&server.db));
-            }
-            drop(world);
             if Instant::now() >= end {
                 return Err(NotRead::Alone);
             }
@@ -642,6 +641,8 @@ impl Seat {
             snap: &self.group.rows,
             frozen_bytes: &HashMap::new(),
             now: i64::try_from(self.group.now()).unwrap_or(i64::MAX),
+            // all servers here read one clock
+            sure: Sure::Agreed,
             me: self.me,
             group_speaks_6: true,
         };

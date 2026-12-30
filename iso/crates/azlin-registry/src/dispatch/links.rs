@@ -12,6 +12,7 @@
 //! | [`list`] | the rows of `link_list` |
 //! | [`files`] | how many links open each file |
 //! | [`shown`] | what a visitor gets |
+//! | [`sent`] | what goes out over a link, and when somebody has had all of it |
 //!
 //! # Every message can come twice
 //!
@@ -24,6 +25,7 @@
 
 pub mod list;
 pub mod look;
+pub mod sent;
 pub mod shown;
 
 mod change;
@@ -145,8 +147,8 @@ pub enum LinksCmd {
     End(End),
     /// The opening of a link in `link_resolve`.
     Open(Open),
-    /// What a server sent over the links of an account. A server gives this order at once before it sends the last piece of a download that a
-    /// link has only a number of, and for all others from time to time.
+    /// What the servers sent over the links of an account. The leader hears of it from them and gives this order: at once before the last piece
+    /// of a download goes out that a link has only a number of, and for all others from time to time.
     Count {
         /// Whose links they are.
         account: AccountId,

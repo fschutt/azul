@@ -5,7 +5,9 @@ use std::sync::Mutex;
 use azlin_creds::Signer;
 use azlin_keycert::Role;
 use azlin_keys::Secret;
+use azlin_orders::HexBytes;
 use azlin_proto::placement::fixture;
+use azlin_proto::placement::map::FreeAccount;
 use azlin_proto::placement::sign::PublicKeys;
 use azlin_proto::units::UnixSecs;
 
@@ -86,6 +88,8 @@ struct Servers {
     anchors: AnchorSet,
     now: i64,
     has: Mutex<Option<Vec<u8>>>,
+    /// What the servers say about the account when `has` is empty.
+    without_a_paper: ItsPaper,
     /// Papers that somebody else brings while the operator thinks, one before each `put`.
     others: Mutex<Vec<Vec<u8>>>,
 }
@@ -96,6 +100,7 @@ impl Servers {
             anchors: payments_key::anchors_of(map, &[]),
             now,
             has: Mutex::new(has),
+            without_a_paper: ItsPaper::NoAccount,
             others: Mutex::default(),
         }
     }
@@ -137,8 +142,13 @@ impl Storage for Servers {
 }
 
 impl Accounts for Servers {
-    async fn paper_of(&self, _: &AccountId) -> anyhow::Result<Option<Vec<u8>>> {
-        Ok(self.has.lock().unwrap().clone())
+    async fn paper_of(&self, _: &AccountId) -> anyhow::Result<ItsPaper> {
+        Ok(match self.has.lock().unwrap().clone() {
+            Some(paper) => ItsPaper::Signed {
+                entitlement: HexBytes(paper),
+            },
+            None => self.without_a_paper.clone(),
+        })
     }
 }
 
@@ -392,6 +402,31 @@ async fn an_account_that_nobody_knows_needs_a_whole_plan_and_a_yes() {
     let done = set(&map, &whole, &key, &servers, &operator).await;
     assert!(matches!(done, Ok(Done::Changed { before: None, .. })));
     assert_eq!(servers.claims().version, 1);
+    let asked = operator.asked.lock().unwrap();
+    assert!(asked[0].contains("knows no account"), "{asked:?}");
+
+    // the account is there and never had a plan: the question must not say that nobody knows it
+    let servers = Servers {
+        without_a_paper: ItsPaper::None,
+        ..Servers::with(&map, T0, None)
+    };
+    let free = ClusterMap {
+        sign_up: SignUp::Free(FreeAccount {
+            kind: AccountKind::Personal,
+            bytes: 5_000_000_000,
+            seats: 1,
+        }),
+        ..map.clone()
+    };
+    for (map, says) in [(&map, None), (&free, Some("5.0 GB and 1 seat"))] {
+        let operator = Operator::who_says(false);
+        let done = set(map, &whole, &key, &servers, &operator).await;
+        assert_eq!(done.expect("a no is no error"), Done::Left);
+        let asked = operator.asked.lock().unwrap();
+        assert!(asked[0].contains("never had a plan"), "{asked:?}");
+        assert_eq!(asked[0].contains("a free account has"), says.is_some());
+        assert!(says.is_none_or(|says| asked[0].contains(says)), "{asked:?}");
+    }
 }
 
 /// RED when a server can put a plan into the hands of the operator that nobody has signed, or one of somebody else.

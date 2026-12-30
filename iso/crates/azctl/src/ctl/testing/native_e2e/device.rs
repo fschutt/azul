@@ -17,8 +17,8 @@ use azlin_client::{
     Base, Client, Found, HeadStep, History, Limits, Moved, NewHead, NoLink, NodeAt, NodeId,
     NotDone, Ours, Survivor, Unsure, Uploads,
 };
-use azlin_cloud_kit::devices::Fault;
-use azlin_cloud_kit::space::ListsNow;
+use azcloud_kit::devices::Fault;
+use azcloud_kit::space::ListsNow;
 use azlin_content::PackId;
 use azlin_keys::OsEntropy;
 use azlin_known::{Read, Why};
