@@ -2153,6 +2153,7 @@ pub(crate) fn item_location(s: &DriveState, drive_id: &str, item_key: &str) -> S
         DriveLocation::S3 { bucket, .. } => format!("s3://{bucket}/{item_key}"),
         DriveLocation::Opendal { scheme, .. } => format!("{scheme}://{item_key}"),
         DriveLocation::Database { engine, .. } => format!("{}://{item_key}", engine.key()),
+        DriveLocation::Space { .. } => format!("{}/{item_key}", s.slots[index].name()),
     }
 }
 
@@ -3680,7 +3681,7 @@ fn package_as_page(info: &mut CallbackInfo, app: &RefAny, s: &mut DriveState, of
         .iter()
         .enumerate()
         .take(page_deploy::DRIVES_MAX)
-        .map(|(index, slot)| page_deploy::fact(index, &slot.entry.name, &slot.entry.location, slot.entry.azlin().is_some()))
+        .map(|(index, slot)| page_deploy::fact(index, &slot.entry.name, &slot.entry.location, slot.is_encrypted_by_us()))
         .collect();
     let name = folder.file_name().map_or_else(String::new, |name| name.to_string_lossy().to_string());
     let ask = page_deploy::Ask { home, folder, drive_root, drives, deploy, proxy };

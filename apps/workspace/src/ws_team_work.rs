@@ -15,6 +15,10 @@ use azul_storage::{
 };
 use azul_storage_azul::azul_transport::AzulTransport;
 use azworkspace_core::{
+    access::{
+        audit,
+        shared::{self, Entry},
+    },
     admin_model::{Id, Role},
     secret_stores::Zeroizing,
     team::{self, Change, Key, Said, Team},
@@ -28,6 +32,8 @@ use crate::ws_sign_out::Kind;
 const FOLDER: &str = "AzWorkspace";
 /// The most lines that are read at once.
 const PAGE: usize = 500;
+/// The most entries of the log of rights that one look brings into the space, and how many of its last lines are read for the page.
+const ENTRIES: usize = 200;
 /// How often what the person here changed is put on top of what somebody else was first with, in one look.
 const TRIES: usize = 8;
 /// How long what the drive said of the members is good, for one that is behind a network.
@@ -113,6 +119,8 @@ pub(crate) struct Job {
     /// AzDrive's list of drives.
     pub(crate) drives: Option<PathBuf>,
     pub(crate) now: u64,
+    /// The page of the log of rights is open: what the other computers wrote there is read, too.
+    pub(crate) shows_log: bool,
 }
 
 impl Job {
@@ -365,6 +373,8 @@ pub(crate) struct Found {
     pub(crate) door: Door,
     /// The code that was asked for.
     pub(crate) code: Option<Made>,
+    /// What the shared log of rights says and the file of this computer does not. `None`: it was not read.
+    pub(crate) log: Option<Vec<Entry>>,
     /// Something did not work after the list was read.
     pub(crate) problem: Option<Stop>,
 }
@@ -390,6 +400,7 @@ impl Found {
             history: History::GoesOn,
             door: Door::Open,
             code: None,
+            log: None,
             problem: None,
         }
     }
@@ -546,7 +557,10 @@ fn work(job: &Job) -> Result<Found, Stop> {
                 Call::Share { account, .. } | Call::Join { account, .. } => account.as_str(),
                 _ => "",
             };
-            TeamFile::new(job.place.clone(), &me.id, account)
+            let mut file = TeamFile::new(job.place.clone(), &me.id, account);
+            // what was done before the workspace was shared stays on this computer
+            file.access_shared = audit::check(&job.dir)?.events.last().map_or(0, |last| last.seq);
+            file
         }
     };
     file.standing = Standing::In;
@@ -694,6 +708,8 @@ fn tend(job: &Job, service: &Service, space: &Space, found: &mut Found, trouble:
         found.tried = trouble.of(tried(service, &members)).unwrap_or_default();
         found.ran_out = trouble.of(service.ran_out()).unwrap_or_default();
         found.ran_out.retain(|person| found.file.state.expects(person));
+        let said = share_log(job, service, space, found);
+        trouble.of(said);
     }
     let removed = match &job.call {
         Call::Invite { person } => {
@@ -737,6 +753,32 @@ fn tend(job: &Job, service: &Service, space: &Space, found: &mut Found, trouble:
         found.codes = trouble.of(open_codes(service)).unwrap_or_default();
     }
     found.computers = trouble.of(computers(service, &found.file.state)).unwrap_or_default();
+    Ok(())
+}
+
+/// Brings the new entries of this computer's log of rights into the space, where the member signs them, and reads what the others wrote there when the page
+/// is open. What is not in the space yet comes with the next look.
+fn share_log(job: &Job, service: &Service, space: &Space, found: &mut Found) -> Result<(), Stop> {
+    let own = audit::check(&job.dir)?.events;
+    let open = shared::still_to_say(&own, found.file.access_shared);
+    if open.is_empty() && !job.shows_log {
+        return Ok(());
+    }
+    let log = space.log(shared::LOG)?;
+    for event in open.iter().take(ENTRIES) {
+        match log.add(&shared::line_of(event)?, None) {
+            Written::Done(_) | Written::Unnoted { .. } => found.file.access_shared = event.seq,
+            // Somebody else writes at this moment. An entry that is said twice is shown once.
+            Written::Theirs => return Ok(()),
+            Written::Unsure { why, .. } | Written::NotReached(why) | Written::Refused(why) => return Err(Stop::Drive(why)),
+        }
+    }
+    if job.shows_log {
+        let last = log.end()?;
+        let lines = log.read(last.saturating_sub(ENTRIES as u64) + 1, ENTRIES)?;
+        let said: Vec<shared::Said> = lines.iter().filter_map(|line| shared::Said::read(&line.member, &line.device, &line.text)).collect();
+        found.log = Some(shared::beside(&own, &said, &service.info()?.device));
+    }
     Ok(())
 }
 
@@ -791,6 +833,10 @@ fn take_out(job: &Job, service: &Service, file: &TeamFile) -> TakenOut {
     let mut taken = TakenOut::Nobody;
     for change in job.send.iter().filter(goes) {
         let Some((person, _, member)) = people.iter().find(|(person, role, member)| *person == change.id && *role <= mine && *member != file.member) else { continue };
+        // An owner stays until the wait is over, whatever the workspace of this computer says.
+        if file.state.has_to_wait(person, &file.member, job.now) {
+            continue;
+        }
         // Whoever is not in the account any more was taken out by somebody else.
         match service.closed_without_member(member) {
             Ok(closed) if !closed.is_empty() => return TakenOut::OnlyKeyOf(person.clone()),

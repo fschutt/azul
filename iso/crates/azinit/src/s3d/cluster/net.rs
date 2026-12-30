@@ -10,14 +10,21 @@ use azlin_mesh::door::{Begun, Door};
 use azlin_mesh::me::{Members, NoMe};
 use azlin_mesh::{Id, Me, Member, NetworkKind};
 use azlin_proto::keys::Seed;
+use azlin_regbase::KeyFault;
+
+use crate::s3d::stored::ReceiptKey;
 
 /// The name of the network in the proofs. The kind, [`NetworkKind::Storage`], keeps a proof for another program of the same owner from counting here.
 pub const NETWORK: &str = "azlin-storage";
 
 /// Why this server can make no links at all.
 #[derive(Debug, thiserror::Error)]
-#[error("the links to the other servers: {0}")]
-pub struct NoLinks(NoMe);
+pub enum NoLinks {
+    #[error("the links to the other servers: {0}")]
+    Me(#[from] NoMe),
+    #[error("the keys that sign the receipts: {0}")]
+    Receipts(#[from] KeyFault),
+}
 
 /// The servers of the cluster now, by node.
 #[derive(Debug, Default)]
@@ -128,6 +135,7 @@ pub struct Net {
     me: Arc<Me>,
     nodes: Arc<Nodes>,
     members: Members,
+    receipts: Arc<ReceiptKey>,
     /// Where somebody stands who has not proved yet which server it is. There is none before [`Net::begin`].
     door: Arc<OnceLock<Door>>,
 }
@@ -151,8 +159,9 @@ impl Net {
             })
         };
         let provider = Arc::new(super::tls::hybrid_provider());
-        let me = Me::new(seed.mesh_keys(), provider, members.clone()).map_err(NoLinks)?;
+        let me = Me::new(seed.mesh_keys(), provider, members.clone())?;
         Ok(Net {
+            receipts: Arc::new(ReceiptKey::of(seed)?),
             me: Arc::new(me),
             nodes,
             members,
@@ -182,6 +191,12 @@ impl Net {
     #[must_use]
     pub fn me(&self) -> &Arc<Me> {
         &self.me
+    }
+
+    /// What signs that this server has pieces of an object.
+    #[must_use]
+    pub fn receipts(&self) -> &Arc<ReceiptKey> {
+        &self.receipts
     }
 
     /// None before [`Net::begin`]: then nobody is answered.

@@ -1486,6 +1486,27 @@ const NOT_SIGNED: &[(&str, &str)] = &[
         "file: a part of a key that several people hold",
     ),
     ("azlin-turso-export-v2", "file: a copy of a database"),
+    (
+        "azlin-teamlog-row-name-v1",
+        "hash: the name by which a row of the tree over a team is sorted",
+    ),
+    ("azlin-teamlog-row-v1", "hash: what a row of the tree over a team says"),
+    ("azlin-erased-v1", "file: the journal of the accounts that are erased"),
+    ("azlin-erased-journal-v1", "hash: over that journal"),
+    ("azlin-link-message-v1", "hash: the mark by which a message to a link is known again"),
+    ("azlin-registry-log-mark-v1", "hash: the running hash over the entries of an account"),
+    ("azlin-account-share-rows-v1", "hash: over the rows of links and file requests of an account"),
+    ("azlin-account-sync-rows-v1", "hash: over the rows of the spaces of an account"),
+    ("azlin-account-team-rows-v1", "hash: over the rows of the team of an account"),
+    ("azlin-endpoints-token-v1", "seal: the token of a database in the signed list of addresses"),
+    ("azlin-squares-v1", "hash: the squares that two devices compare"),
+    ("azlin-escalate-entry-v1", "hash: an entry in a test of the rights"),
+    ("azlin-guest-proof-testkit-v1", "hash: the numbers of a test"),
+    ("azlin-guest-proof-testkit-draw-v1", "hash: the keys of a test"),
+    ("azlin-space-table-v1", "hash: a table beside an entry of a member list"),
+    ("azlin-new-account-kept-v1", "hash: over the keys of a new account that a device keeps"),
+    ("azlin-device-note-v1", "hash: the sealed note for a new device"),
+    ("azlin-own-device-kept-v1", "hash: over the keys that a device keeps of itself"),
 ];
 
 /// `text` without its test modules. A module ends with the first brace at the start of a line.

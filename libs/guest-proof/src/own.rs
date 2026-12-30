@@ -46,7 +46,7 @@ pub fn compare(team: &TeamState, head: &Signed<TeamHead>) -> Result<OwnRoot, NoR
         place,
         state,
         signed,
-    } = head.says;
+    } = *head.told();
     let Some(newest) = team.head() else {
         return Ok(OwnRoot::NotThere);
     };

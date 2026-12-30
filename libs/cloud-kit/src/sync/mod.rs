@@ -646,6 +646,9 @@ pub struct RunHooks<'a> {
     /// A backup pairing: one way, from the folder to the drive ([`oneway`]). Nothing on the
     /// drive changes the folder, and nothing deleted here is deleted there.
     pub backup: bool,
+    /// Asks for the newest restore announcement, for a drive that hears of a restore only when it looks at its
+    /// storage. `None`: [`SyncOptions::restore`] is the newest one.
+    pub restores: Option<&'a (dyn Fn() -> Option<RestoreNotice> + Sync)>,
 }
 
 impl RunHooks<'_> {
@@ -662,6 +665,37 @@ impl RunHooks<'_> {
     fn holds(&self, key: &str) -> bool {
         self.hold_conflicts && !self.keep_both.is_some_and(|keys| keys.contains(key))
     }
+}
+
+/// How often a list is read again because a restore was heard of meanwhile.
+const READS_AROUND_A_RESTORE: usize = 3;
+
+/// Reads the drive's list together with the restore announcement that belongs to it.
+///
+/// Example: the storage was set back last night, and the drive hears of it while it answers this read. The list lacks
+/// the files of yesterday. With the announcement of before the read they would count as deleted elsewhere, and they
+/// would go to the trash here. So the announcement is asked for before and after the read, and when it changed the
+/// list is read again.
+fn read_with_notice<T>(
+    known: Option<&RestoreNotice>,
+    ask: Option<&(dyn Fn() -> Option<RestoreNotice> + Sync)>,
+    read: impl Fn() -> CloudResult<T>,
+) -> CloudResult<(T, Option<RestoreNotice>)> {
+    let Some(ask) = ask else {
+        return Ok((read()?, known.cloned()));
+    };
+    let mut before = ask();
+    for _ in 0..READS_AROUND_A_RESTORE {
+        let list = read()?;
+        let after = ask();
+        if after == before {
+            return Ok((list, after));
+        }
+        before = after;
+    }
+    Err(CloudError::failed(
+        "the drive is being set back to a backup just now: nothing was changed, and the next pass tries again",
+    ))
 }
 
 /// Where a folder syncs to.
@@ -5003,7 +5037,8 @@ fn run_pass<R: SyncRemote + ?Sized>(
         attempt += 1;
         report.problems.truncate(told);
         report.told.clone_from(&told_counts);
-        let (remote, etag) = remote_side.read(cached.as_ref())?;
+        let ((remote, etag), notice) =
+            read_with_notice(opts.restore.as_ref(), hooks.restores, || remote_side.read(cached.as_ref()))?;
         // D43: an index this version does not read whole is left as it is (read-only here).
         let newer = remote.unknown_features();
         if !newer.is_empty() {
@@ -5112,7 +5147,7 @@ fn run_pass<R: SyncRemote + ?Sized>(
             &seen,
             remote.generation,
             clock,
-            opts.restore.as_ref(),
+            notice.as_ref(),
             &opts.prefix,
         );
         let base: &BTreeMap<String, BaseEntry> = match standing {
