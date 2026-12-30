@@ -36,13 +36,17 @@ pub(crate) fn make_kit() -> RefAny {
         let scratch = Scratch::new("meet").keep(&std::process::id().to_string());
         kit_args.data_dir = Some(scratch.unwrap_or_else(|_| refused_dir()));
     }
-    kit::create_kit(
+    let kit_ref = kit::create_kit(
         args::SPEC,
         ABOUT,
         &keys::SHORTCUTS,
         &ui::APP_CATEGORIES,
         kit_args,
-    )
+    );
+    for (what, license) in azlin_lookalike::CREDITS {
+        kit::add_data_credit(&kit_ref, what, license);
+    }
+    kit_ref
 }
 
 /// What the kit's settings remember (`store::Prefs`).

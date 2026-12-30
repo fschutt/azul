@@ -152,6 +152,7 @@ kit-about-data-folder = Datenordner
 kit-about-built-with = Erstellt mit
 kit-about-icons = Symbole
 kit-about-fonts = Schriften
+kit-about-data = Daten
 kit-about-look = Aussehen geändert von
 
 ## Tastenkombinationen: die eigenen des Kits und die Namen der Tasten

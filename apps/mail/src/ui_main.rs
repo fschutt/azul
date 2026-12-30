@@ -83,6 +83,7 @@ pub(crate) fn credits() -> Vec<(&'static str, &'static str)> {
         ("micromail", "MIT"),
         ("rustls", "MIT / Apache-2.0 / ISC"),
     ]);
+    credits.extend(azlin_lookalike::CREDITS);
     credits
 }
 
