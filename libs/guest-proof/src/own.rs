@@ -73,7 +73,8 @@ pub fn compare(team: &TeamState, head: &Signed<TeamHead>) -> Result<OwnRoot, NoR
             return Ok(OwnRoot::NotThere)
         }
     }
-    if let Err(other) = SeenHead::from(says).check_times(team.tip()) {
+    let times = team.tip().times();
+    if let Err(other) = SeenHead::from(says).check_times(place.seq, &place.hash, times) {
         return Ok(OwnRoot::OtherTimes(other));
     }
     let mut then = team.clone();

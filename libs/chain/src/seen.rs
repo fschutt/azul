@@ -20,7 +20,6 @@ use azlin_regbase::{Beside, NotRead, Place, Written};
 use azlin_seams::{mutant, ChainSeq, Hash48, RestoreEpoch, Span, Stamp};
 
 use crate::heads::{SpaceHead, TeamHead};
-use crate::link::Tip;
 use crate::text;
 
 /// How far the stamp of an entry may lie before a head that does not cover it. When the metadata group gets another
@@ -120,28 +119,33 @@ impl SeenHead {
         }
     }
 
-    /// Whether the entries of a list have the times that this head names. `read` is the list as it was read so far. Ask it
-    /// after each entry for a head from before, and at the end for the head that came with the list. It is a question only
-    /// at the newest entry of the head: before and behind it the answer is yes.
+    /// Whether the entries of a list have the times that this head names. `seq` and `entry` are an entry of the list and its
+    /// hash, and `times` is the value of [`list_times`](crate::list_times) up to it ([`crate::Tip::times`]). It is a
+    /// question only for the newest entry of the head: for every other one the answer is yes. So a reader asks at the
+    /// place of the head, or after each entry.
     ///
-    /// Two heads, because each of them stops somebody else. Example: one server gives a true entry another time. The head
-    /// that came with the list says so, also to a telephone that is new here. If somebody holds the keys of the whole
-    /// group, that head fits the false time, and the one that this device has seen last night does not.
+    /// Ask it for two heads, because each of them stops somebody else. Example: one server gives a true entry another time.
+    /// The head that came with the list says so, also to a telephone that is new here. If somebody holds the keys of the
+    /// whole group, that head fits the false time, and the one that this device has seen last night does not.
     ///
     /// After a restore the list can end before the entry that this head names. Then the head from before says nothing any
     /// more, and the next one that is read takes its place.
     ///
     /// # Errors
     ///
-    /// [`OtherTimes`], also when the times of the list are not known, because it was not read from its first entry.
-    pub fn check_times(&self, read: &Tip) -> Result<(), OtherTimes> {
-        let is_here = read
-            .head()
-            .is_some_and(|head| head.seq == self.place.seq && head.hash == self.place.hash);
-        let Some(times) = self.times.filter(|_| is_here) else {
+    /// [`OtherTimes`], also for `None`: nobody read the list from its first entry, so nobody can say that the times are
+    /// right.
+    pub fn check_times(
+        &self,
+        seq: ChainSeq,
+        entry: &Hash48,
+        times: Option<Hash48>,
+    ) -> Result<(), OtherTimes> {
+        let is_here = seq == self.place.seq && *entry == self.place.hash;
+        let Some(signed) = self.times.filter(|_| is_here) else {
             return Ok(());
         };
-        if read.times() == Some(times) || mutant!("chain_seen_other_times_accepted") {
+        if times == Some(signed) || mutant!("chain_seen_other_times_accepted") {
             Ok(())
         } else {
             Err(OtherTimes {

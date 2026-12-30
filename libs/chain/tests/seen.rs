@@ -199,9 +199,15 @@ fn signed(tip: &Tip) -> SeenHead {
     }
 }
 
-/// After every entry the head is asked, as a reader does it.
+/// Asks the head at the newest entry of a list.
+fn asks(head: &SeenHead, read: &Tip) -> Result<(), OtherTimes> {
+    let newest = read.head().expect("an entry");
+    head.check_times(newest.seq, &newest.hash, read.times())
+}
+
+/// The head is asked after every entry.
 fn first_refused(head: &SeenHead, entries: &[Given]) -> Option<OtherTimes> {
-    (1..=entries.len()).find_map(|end| head.check_times(&read(&entries[..end])).err())
+    (1..=entries.len()).find_map(|end| asks(head, &read(&entries[..end])).err())
 }
 
 /// The laptop was taken out a month after it came in. One server says that it was a second after, so that nothing which
@@ -268,7 +274,7 @@ fn a_place_without_times_refuses_nothing() {
         times: None,
         ..signed(&honest)
     };
-    assert_eq!(told.check_times(&honest), Ok(()));
+    assert_eq!(asks(&told, &honest), Ok(()));
 }
 
 /// Whoever takes up a list at a head without the times does not know them at the next entry either.
@@ -284,7 +290,7 @@ fn a_list_without_its_beginning_has_no_times() {
     };
     let without = goes_on(Tip::resume(head, last_at, epoch(0)));
     assert_eq!(without.times(), None);
-    assert!(signed(&whole).check_times(&without).is_err());
+    assert!(asks(&signed(&whole), &without).is_err());
     let times = start.times().expect("read from the first entry");
     let with = goes_on(Tip::resume(head, last_at, epoch(0)).with_times(times));
     assert_eq!(with, whole);
