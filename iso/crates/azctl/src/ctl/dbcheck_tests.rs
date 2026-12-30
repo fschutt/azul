@@ -215,3 +215,37 @@ fn arch31_4p_the_descriptors_name_ctl_and_the_databases_that_have_a_provider() {
         "a descriptor prints no token: {shown}"
     );
 }
+
+/// `rel` has an address of its own: azctl's connection asks there for the images, and the check tries its token too. One without a token
+/// stops the command: the old place still has the rows of last year.
+#[test]
+fn a_moved_database_is_asked_at_its_own_address() {
+    let mut cfg = CtlConfig::default();
+    let e = cfg.envs.entry("trial".to_string()).or_default();
+    e.turso_url = Some("libsql://ctl.test".to_string());
+    let rel = ProviderConfig {
+        kind: "turso-database".to_string(),
+        fields: BTreeMap::from([
+            ("database".to_string(), "rel".to_string()),
+            ("url".to_string(), "libsql://rel.test".to_string()),
+        ]),
+    };
+    e.providers.insert("db-rel".to_string(), rel);
+    let e = moved(&cfg, "trial").expect_err("no token is stored");
+    assert!(e.to_string().contains("no token"), "{e:#}");
+
+    let ds = descriptors(&cfg, "trial").expect("descriptors");
+    let listed: Vec<(Db, bool)> = ds.iter().map(|d| (d.db, d.described)).collect();
+    let own = |db| (db, true);
+    let at_ctl = |db| (db, false);
+    assert_eq!(
+        listed,
+        [
+            own(Db::Ctl),
+            own(Db::Rel),
+            at_ctl(Db::Ops),
+            at_ctl(Db::Accounts),
+            at_ctl(Db::Biz)
+        ]
+    );
+}
