@@ -29,9 +29,10 @@ use crate::events::{Audience, DerivedEvent, Effect, EventKind, EventSubject, Log
 use crate::groups::{day_not_before, group_changes, GroupWrite};
 use crate::policy::of_team::min_client;
 use crate::policy::{AccountPolicy, PolicyRest};
+use crate::restore::out::{out_since_then, removed, stays_out};
 use crate::rows::{
     AccountRow, AppFacts, AppScopes, DeviceRow, DeviceState, EnrolledBy, GroupKind, GroupRole,
-    GroupState, LogAction, LogActor, MemberRow, MemberState, RevokeReason,
+    GroupState, LogAction, LogActor, MemberRow, MemberState, RevocationSubject, RevokeReason,
 };
 use crate::store::{Change, Overlay, RegistryRead};
 use crate::team_rows::{TeamFact, TeamKey, TeamRowKey, TeamRowOf, WayRow};
@@ -231,7 +232,7 @@ impl<'a, V: RegistryRead> Rows<'a, V> {
                 account,
                 group: group.id,
                 parent: group.parent,
-                name_sealed: sealed(group.name_sealed.as_deref())?,
+                name_sealed: sealed(group.name.as_ref())?,
                 log_seq: group.log_seq.get(),
             }),
             RegistryDelta::GroupFacts {
@@ -377,6 +378,11 @@ impl<'a, V: RegistryRead> Rows<'a, V> {
                 None => None,
             },
         };
+        let subject = RevocationSubject::Member(self.account, member.id);
+        let row = match stays_out(&self.seen, &subject)? {
+            Some(day) => removed(row, day),
+            None => row,
+        };
         self.put(Change::PutMember(row));
         Ok(())
     }
@@ -415,18 +421,28 @@ impl<'a, V: RegistryRead> Rows<'a, V> {
     ) -> Result<(), NotTaken> {
         self.people.insert(device.member);
         let held = self.seen.device(&device.id)?;
+        let was_out = self.was_out(device)?;
         if let Some(held) = &held {
             let the_same = held.account == self.account
                 && held.member == device.member
                 && held.keys == *device.keys.columns();
             let goes_out = device.state == log::DeviceState::Revoked;
-            if !the_same || (held.state == DeviceState::Revoked && !goes_out) {
+            let comes_back = held.state == DeviceState::Revoked && !goes_out && was_out.is_none();
+            if !the_same || comes_back {
                 return Err(NotTaken::Device(device.id));
             }
         }
+        let taken_out_by = held.as_ref().and_then(|held| held.removed_seq);
         let row = self.device_row(device, held)?;
         if device.state == log::DeviceState::Revoked {
             return self.revoke(device, &row, state, done);
+        }
+        if let Some(day) = was_out {
+            // The entry counts in the log, and the next one of its people takes the device out there too. Nobody is told that a device came.
+            let mut changes = Vec::new();
+            out_since_then(&row, day, taken_out_by, &mut changes);
+            self.seen.push(&changes);
+            return Ok(());
         }
         let line = log_change(
             self.account,
@@ -438,6 +454,16 @@ impl<'a, V: RegistryRead> Rows<'a, V> {
         self.put(Change::PutDevice(row));
         self.put(line);
         Ok(())
+    }
+
+    /// Since when this device is out by the list beside the copies: it was thrown out itself, or its person was.
+    fn was_out(&self, device: &log::Device) -> Result<Option<DayStart>, StoreError> {
+        let itself = stays_out(&self.seen, &RevocationSubject::Device(device.id))?;
+        let person = RevocationSubject::Member(self.account, device.member);
+        Ok(match itself {
+            Some(day) => Some(day),
+            None => stays_out(&self.seen, &person)?,
+        })
     }
 
     fn device_row(
@@ -454,7 +480,7 @@ impl<'a, V: RegistryRead> Rows<'a, V> {
                 None => (DeviceState::Pending, None),
             },
         };
-        let label_sealed = sealed(device.label_sealed.as_deref())?;
+        let label_sealed = sealed(device.label.as_ref())?;
         let enrolled_by = match device.enrolled_by {
             log::EnrolledBy::Genesis => EnrolledBy::Genesis,
             log::EnrolledBy::Invite => EnrolledBy::Invite,
@@ -869,8 +895,8 @@ fn what_the_rows_show(order: &Op) -> Shows {
 }
 
 /// A sealed name as a column has it. An entry with an empty one has no name.
-fn sealed(bytes: Option<&[u8]>) -> Result<Option<SealedBlob>, ApplyError> {
-    match bytes {
+fn sealed(names: Option<&log::Names>) -> Result<Option<SealedBlob>, ApplyError> {
+    match names.and_then(log::Names::sealed) {
         None | Some([]) => Ok(None),
         Some(bytes) => match SealedBlob::from_slice(bytes) {
             Ok(blob) => Ok(Some(blob)),

@@ -12,6 +12,7 @@
 use azlin_regbase::{BoundError, SignerId, SignerPublic, StrongColumns, Way};
 use azlin_seams::{ChainSeq, DeviceId, MemberId, Stamp};
 
+use crate::ops::Names;
 use crate::order::Standing;
 
 /// The public keys of a member or a device: the bundle that things are sealed to and the bundle that
@@ -188,9 +189,8 @@ pub struct Device {
     pub state: DeviceState,
     /// How the device was enrolled.
     pub enrolled_by: EnrolledBy,
-    /// The device's name, sealed to the member (`label_sealed`): the `sealed` field of the entry that
-    /// added the device.
-    pub label_sealed: Option<Vec<u8>>,
+    /// The name of the device: the names of the entry that added it.
+    pub label: Option<Names>,
     /// The leader's stamp of the entry that added the device.
     pub added_at: Stamp,
     /// The leader's stamp of the entry that revoked the device.

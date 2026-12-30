@@ -16,7 +16,7 @@ pub fn not_done(key: &str, why: NotDone) -> DriveError {
     match why {
         NotDone::Refused(refusal) | NotDone::NoNode(NoLink::Refused(refusal)) => refused(key, &refusal),
         NotDone::NoNode(NoLink::TurnedAway(status)) => by_status(key, status),
-        NotDone::Later { why, .. } => DriveError::Transport(why.status().name().to_string()),
+        NotDone::Later { why, .. } => DriveError::Transport(why.to_ask_next().status().name().to_string()),
         NotDone::NoRightAnyMore => DriveError::Denied {
             message: NotDone::NoRightAnyMore.to_string(),
         },
@@ -43,7 +43,7 @@ pub fn not_done(key: &str, why: NotDone) -> DriveError {
 }
 
 fn refused(key: &str, why: &Claimed<Refusal>) -> DriveError {
-    by_status(key, why.status())
+    by_status(key, why.to_ask_next().status())
 }
 
 fn by_status(key: &str, status: Status) -> DriveError {

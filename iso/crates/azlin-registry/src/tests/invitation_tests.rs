@@ -4,7 +4,7 @@ use azlin_regbase::{AccountId, DayStart, LogIndex, MetaGroupId, SignedBytes};
 use azlin_seams::Hash48;
 
 use crate::account::{sweep_invitations, InvitationSweep};
-use crate::apply::ApplyCtx;
+use crate::apply::{ApplyCtx, Sure};
 use crate::digest::registry_digest;
 use crate::rows::InvitationRow;
 use crate::store::{Overlay, PageLimit, RegistryRead, RegistryStore};
@@ -37,7 +37,12 @@ fn registry(rows: &[InvitationRow]) -> MemRegistry {
 }
 
 fn sweep(registry: &mut MemRegistry, today: DayStart, most: usize) -> InvitationSweep {
-    let ctx = ApplyCtx::new(MetaGroupId::FIRST, LogIndex::new(1), today.start());
+    let ctx = ApplyCtx::new(
+        MetaGroupId::FIRST,
+        LogIndex::new(1),
+        today.start(),
+        Sure::Agreed,
+    );
     let swept = sweep_invitations(registry, &ctx, PageLimit::new(most).unwrap()).unwrap();
     registry.commit(&swept.changes).unwrap();
     swept.reply

@@ -1678,6 +1678,7 @@ async fn beside<H: Future, T>(
 ) -> T {
     let mut work = std::pin::pin!(work);
     std::future::poll_fn(|cx| {
+        // drop: whether `home` is over is asked by the caller, who holds it and takes its result
         let _ = home.as_mut().poll(cx);
         work.as_mut().poll(cx)
     })

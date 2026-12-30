@@ -17,6 +17,10 @@
 //! the team, the answer shows the two rows between which he would stand. Those two travel closed, as two
 //! hashes each, so whoever asks for a stranger does not learn the numbers of two other members.
 //!
+//! A row names some entries by their number without a hash: the one since when somebody has his role, for example.
+//! That is enough here. The head that has the root also has the hash of the newest entry, so it belongs to one
+//! log, and in one log a number is one entry.
+//!
 //! ## What a way to the root says
 //!
 //! The number of rows is not signed. It gives the sides of the way, left or right at each step, and some
@@ -31,7 +35,7 @@ use azlin_merkle::{
     TreeError, TreeSize,
 };
 use azlin_regbase::written::{case, case_of, fields, group, parts};
-use azlin_regbase::{NotRead, SignerId};
+use azlin_regbase::{NotRead, OwnNumber, SignerId};
 use azlin_seams::{hash48, ChainSeq, DeviceId, GroupId, Hash48, MemberId, MemberKind, Stamp};
 
 use crate::codec::Part;
@@ -250,10 +254,10 @@ impl Row {
                     id.put(),
                     kind.put(),
                     role.put(),
-                    role_from.put(),
+                    OwnNumber(*role_from).put(),
                     state.put(),
                     ends.put(),
-                    out_from.put(),
+                    out_from.map(OwnNumber).put(),
                     out_at.put(),
                 ]);
                 case(2, [row])
@@ -275,7 +279,7 @@ impl Row {
                     state.put(),
                     hold.put(),
                     taken_out.put(),
-                    out_from.put(),
+                    out_from.map(OwnNumber).put(),
                 ]);
                 case(3, [row])
             }
@@ -292,7 +296,7 @@ impl Row {
                     parent.put(),
                     kind.put(),
                     ends.put(),
-                    changed.put(),
+                    OwnNumber(*changed).put(),
                 ]);
                 case(4, [row])
             }
@@ -406,6 +410,11 @@ fn read_row(bytes: &[u8]) -> Result<Travels, NoRow> {
     }
 }
 
+fn number(value: &Value) -> Result<Option<ChainSeq>, NotRead> {
+    let number: Option<OwnNumber> = Part::take(value)?;
+    Ok(number.map(|OwnNumber(seq)| seq))
+}
+
 fn take(value: &Value) -> Result<Travels, NotRead> {
     let (which, rest) = case_of(value)?;
     let row = match which {
@@ -420,10 +429,10 @@ fn take(value: &Value) -> Result<Travels, NotRead> {
                 id: Part::take(id)?,
                 kind: Part::take(kind)?,
                 role: Part::take(role)?,
-                role_from: Part::take(role_from)?,
+                role_from: OwnNumber::take(role_from)?.0,
                 state: Part::take(state)?,
                 ends: Part::take(ends)?,
-                out_from: Part::take(out_from)?,
+                out_from: number(out_from)?,
                 out_at: Part::take(out_at)?,
             })
         }
@@ -437,7 +446,7 @@ fn take(value: &Value) -> Result<Travels, NotRead> {
                 state: Part::take(state)?,
                 hold: Part::take(hold)?,
                 taken_out: Part::take(taken_out)?,
-                out_from: Part::take(out_from)?,
+                out_from: number(out_from)?,
             })
         }
         4 => {
@@ -448,7 +457,7 @@ fn take(value: &Value) -> Result<Travels, NotRead> {
                 parent: Part::take(parent)?,
                 kind: Part::take(kind)?,
                 ends: Part::take(ends)?,
-                changed: Part::take(changed)?,
+                changed: OwnNumber::take(changed)?.0,
             })
         }
         5 => {

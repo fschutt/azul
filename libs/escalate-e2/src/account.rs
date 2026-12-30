@@ -6,9 +6,10 @@
 //!
 //! Time passes only with [`Account::passes`]. What waits and is due counts from then on, without a new entry.
 
+use azlin_keys::strong::names::NamesKey;
 use azlin_policy::Policy as Rules;
 use azlin_regbase::{CosignedBy, Place};
-use azlin_seams::{AccountId, DeviceId, Epoch, Hash48, MemberId, SetVerifier, Span, Stamp};
+use azlin_seams::{AccountId, DeviceId, Epoch, Hash48, MemberId, Secret, SetVerifier, Span, Stamp};
 use azlin_teamlog::{
     account_number, admit, apply, apply_stored, entry_bytes, entry_hash, replay, settle,
     verify_signatures, AccountRandom, AppName, Audience, DecodedEntry, DeviceState, Effects,
@@ -125,6 +126,8 @@ impl Account {
         let device = Device::draw(owner, &mut dice)?;
         let random = AccountRandom::draw(dice.entropy()).map_err(Fault::at("drawing a number"))?;
         let number = account_number(device.keys.public.signer(), &random);
+        let names_key = Secret::generate(dice.entropy()).map_err(Fault::at("drawing a key"))?;
+        let names_key = NamesKey::of(&number, names_key).id();
         let mut account = Account {
             state: TeamState::empty(number),
             reader: TeamState::empty(number),
@@ -140,6 +143,7 @@ impl Account {
             device_keys: device.keys.public.clone(),
             random,
             policy,
+            names_key,
         };
         account.takes("the first entry", Draft::new(&device, first))?;
         Ok((account, device))
@@ -206,6 +210,7 @@ impl Account {
             epoch: tip.epoch(),
             signer: draft.signer,
             op: draft.order.clone(),
+            names: None,
         };
         self.sign_as(&entry, draft)
     }
@@ -237,6 +242,7 @@ impl Account {
             cosigs,
             passkeys,
             preimage,
+            names: entry.names,
             sealed: None,
         })
     }

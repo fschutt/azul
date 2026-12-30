@@ -78,7 +78,7 @@ pub const SCHEMA_SHA256_OPS: &str =
 /// The same for `accounts`: `common.sql` and `accounts.sql`.
 #[cfg_attr(not(test), allow(dead_code))]
 pub const SCHEMA_SHA256_ACCOUNTS: &str =
-    "112fe191743e9594df5e4b45b9921a958f508a37d3374751f57a3ff371e986f2";
+    "88317ad133f11661154318c3f7dac85ab20c22a30de1d71a04a19d852a2e4c57";
 
 /// The same for `biz`: `common.sql` and `biz.sql` (the five tables of the former tax.sql are in it).
 #[cfg_attr(not(test), allow(dead_code))]

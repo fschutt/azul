@@ -1178,22 +1178,29 @@ azdrive cloud unlock
 
 ### `azdrive cloud recover`
 
-Get the drive key with the recovery code.
+Get the drive key with the recovery code, or come back with the paper.
 
 ```text
-azdrive cloud recover --code-file FILE | -
+azdrive cloud recover --code-file FILE | - | --paper FILE [--lockdown --yes] [--recovery-out FILE]
 ```
 
 This device gets the key of the drive with the recovery code. The code is read from a file, or from standard input with a dash; a code on the command line is refused.
 
+In an account on storage servers the paper brings you back when every computer of yours is lost. The first run lets this computer in. It then waits for two days, so that you hear of it when somebody else has found your paper. Run the same command again after that time. With --lockdown every other device of yours is out from the first run on: use it when one was stolen. There is a new key after the wait then, and a new paper with it, for which --recovery-out names the file.
+
 Flags:
 
 - `--code-file FILE`: the file with the recovery code
+- `--paper FILE`: the file with the text of the paper; - reads standard input
+- `--lockdown`: take every other device of yours out at once
+- `--yes`: do that
+- `--recovery-out FILE`: write the new paper into this file
 
 Examples:
 
 ```bash
 azdrive cloud recover --code-file ./recovery.txt
+azdrive cloud recover --paper ./paper.txt
 ```
 
 ### `azdrive cloud rotate`

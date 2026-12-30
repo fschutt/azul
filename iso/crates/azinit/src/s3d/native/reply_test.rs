@@ -1,5 +1,7 @@
 //! How an answer goes to the client, and how it stops.
 
+use std::sync::Arc;
+
 use azlin_wire::values::Told as Known;
 use azlin_wire::verbs::{NodeSays, PingAnswer};
 

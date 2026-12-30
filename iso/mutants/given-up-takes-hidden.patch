@@ -1,0 +1,15 @@
+# row: C1
+# why: the daily tick takes a file that can still be brought back
+# killers: azinit:s3d::native::given_up::tests::only_what_was_given_up_leaves_the_bucket_of_an_account
+# replay: iso/scripts/mutants.sh --patch iso/mutants/given-up-takes-hidden.patch   (apply: git apply from the repository root; undo: git apply -R)
+--- a/iso/crates/azinit/src/s3d/native/given_up.rs
++++ b/iso/crates/azinit/src/s3d/native/given_up.rs
+@@ -13,7 +13,7 @@
+ use crate::s3d::meta::db::{MetaDb, MetaError};
+ 
+ /// What was deleted before this second goes: only the rows with a 0.
+-pub const BEFORE: i64 = 1;
++pub const BEFORE: i64 = 10;
+ 
+ /// So many rows are looked at in one tick. The next one goes on, because these are gone then.
+ const LOOKED_AT: i64 = 100_000;

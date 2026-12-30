@@ -109,6 +109,12 @@ struct Entry<'a> {
     words: Vec<&'a str>,
 }
 
+/// Whether `word` is the first word of a kit, of this version or another one.
+fn is_a_head(word: &str) -> bool {
+    word.get(..ANY_HEAD.len())
+        .is_some_and(|begin| begin.eq_ignore_ascii_case(ANY_HEAD))
+}
+
 /// The entries of `text`: a word such as `root:` begins one, and what follows belongs to it.
 fn entries(text: &str) -> Result<Vec<Entry<'_>>, KitError> {
     if text.len() > TEXT_MAX {
@@ -117,10 +123,7 @@ fn entries(text: &str) -> Result<Vec<Entry<'_>>, KitError> {
     let mut words = text.split_whitespace();
     let head = words.next().unwrap_or_default();
     if !head.eq_ignore_ascii_case(HEAD) {
-        let older_or_newer = head
-            .get(..ANY_HEAD.len())
-            .is_some_and(|begin| begin.eq_ignore_ascii_case(ANY_HEAD));
-        return Err(if older_or_newer {
+        return Err(if is_a_head(head) {
             KitError::OtherVersion
         } else {
             KitError::NotAKit
@@ -174,6 +177,39 @@ pub(crate) fn read(text: &str) -> Result<Lines, KitError> {
     } else {
         Err(KitError::NotWhole)
     }
+}
+
+/// What one line of the sheet is, when somebody types it in by itself.
+pub(crate) enum Line {
+    /// The first one, or an empty one: it says no part.
+    Head,
+    Of(Part),
+    /// The last one, with the digits over all the others.
+    All,
+}
+
+/// Reads one line and holds it against its own digits. A value stands in one line here, however long it is.
+///
+/// # Errors
+/// It begins with none of the words of the sheet, or has a typing error. No error repeats what was typed.
+pub(crate) fn line(text: &str) -> Result<Line, KitError> {
+    let mut words = text.split_whitespace();
+    let Some(first) = words.next() else {
+        return Ok(Line::Head);
+    };
+    if first.eq_ignore_ascii_case(HEAD) {
+        return Ok(Line::Head);
+    }
+    if is_a_head(first) {
+        return Err(KitError::OtherVersion);
+    }
+    let name = first.strip_suffix(':').ok_or(KitError::UnknownLine)?;
+    if name.eq_ignore_ascii_case("all") {
+        return Ok(Line::All);
+    }
+    let part = Part::named(name).ok_or(KitError::UnknownLine)?;
+    value_of(part, &words.collect::<Vec<_>>())?;
+    Ok(Line::Of(part))
 }
 
 fn value_of(part: Part, words: &[&str]) -> Result<Zeroizing<String>, KitError> {

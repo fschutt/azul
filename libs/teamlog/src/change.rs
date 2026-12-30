@@ -42,6 +42,9 @@ pub enum BadChange {
     /// be out in name only.
     #[error("a device that signs itself out makes no new key")]
     NewKeyFromTheOneWhoGoes,
+    /// An entry signs the hash of names, and the sealed names are not beside it. Nobody could bring them later.
+    #[error("the names that the entry signs are missing")]
+    WithoutItsNames,
 }
 
 /// Whether the entries of one change belong together. `state` is the state before the change, settled to `now`.
@@ -59,6 +62,9 @@ pub fn check_change(state: &TeamState, entries: &[RawEntry], now: Stamp) -> Resu
         return Err(BadChange::TooMany);
     }
     for (index, entry) in entries.iter().enumerate() {
+        if entry.names.is_some() && entry.sealed.is_none() {
+            return Err(BadChange::WithoutItsNames);
+        }
         match &entry.op {
             Op::Genesis { owner, .. } => needs_ways(entries, owner)?,
             Op::MemberJoin { member, .. } => {

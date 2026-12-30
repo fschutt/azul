@@ -23,7 +23,7 @@ use azlin_registry::testkit::{
     connection, devices_out, first_entry, key_proof, keys_with, member_out, signing_key, Fixture,
 };
 use azlin_registry::{
-    AccountState, Change, DeviceRow, DeviceState, MemberRow, MemberState, RegistryStore,
+    AccountState, Change, DeviceRow, DeviceState, MemberRow, MemberState, RegistryStore, Sure,
 };
 use azlin_seams::Hash48;
 use rusqlite::{params, Connection};
@@ -128,7 +128,12 @@ fn done<R>(
 ) {
     let db = leader.sm.lock();
     let mut rows = SqlRegistry::new(&db.conn);
-    let ctx = ApplyCtx::new(MetaGroupId::FIRST, LogIndex::new(1_000), leader.now());
+    let ctx = ApplyCtx::new(
+        MetaGroupId::FIRST,
+        LogIndex::new(1_000),
+        leader.now(),
+        Sure::Agreed,
+    );
     let applied = work(&rows, &ctx).unwrap();
     assert!(
         !applied.changes.is_empty(),

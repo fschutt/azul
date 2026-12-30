@@ -1,5 +1,5 @@
 use super::*;
-use crate::fixture::{even, grid};
+use crate::fixture::{even, first, grid, payments_key, CLUSTER};
 
 #[test]
 fn broken_maps_are_refused() {
@@ -302,4 +302,24 @@ fn a_free_account_has_room_and_a_kind() {
     assert_eq!(read(written), Some(SignUp::Free(free)));
     assert_eq!(read(&written.replace("personal", "Personal")), None);
     assert_eq!(read(&written.replace("personal", "company")), None);
+}
+
+/// The registry takes a map only when somebody says what an account may use and somebody keeps the accounts. Every server takes such a map
+/// for its files all the same, so nobody would notice before the first person wants an account.
+#[test]
+fn a_map_without_a_payments_key_or_a_voter_is_not_for_the_registry() {
+    let mut map = grid(1, 1, 1, Rule::ONE_SERVER, even);
+    map.payments.clear();
+    assert_eq!(map.validate(), Ok(()));
+    assert_eq!(
+        map.fits_the_registry(),
+        Err(NotForTheRegistry::NoPaymentsKey)
+    );
+    map.payments = vec![payments_key(0)];
+    assert_eq!(map.fits_the_registry(), Ok(()));
+
+    let mut empty = first(CLUSTER, Rule::ONE_SERVER, 0);
+    empty.payments = vec![payments_key(0)];
+    assert_eq!(empty.validate(), Ok(()));
+    assert_eq!(empty.fits_the_registry(), Err(NotForTheRegistry::NoVoters));
 }

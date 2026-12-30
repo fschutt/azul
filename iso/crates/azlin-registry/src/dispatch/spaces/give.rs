@@ -6,7 +6,7 @@
 //! | his own keys | his key for the device that asks and for his ways back, his older keys, and the key of the names in the team log |
 //! | the keys of a group | those that are sealed to him, or to a group below it in which he is |
 //! | the note | what the device that let this one in has left for it |
-//! | who has no wrap | everybody who should have the newest key and cannot open it yet, when he has that key himself |
+//! | who has no wrap | everybody who should have the newest key and cannot open it yet, when he has that key himself. An admin hears of each person whether the company can open his files |
 //! | the key of a file request | the word that he may see who made it: he sends files to it, or reads in the space |
 //!
 //! No sealed key says more to somebody else than that it is there, so what is held back is held back for another reason: a company has 10,000
@@ -18,7 +18,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use azlin_regbase::{AccountId, DeviceId, LeaderTime, RequestId, SpaceId, UserGroupId};
 use azlin_seams::{ChainSeq, Epoch, KeyId, MemberId};
-use azlin_teamlog::{Claim, KeysNow, NewestKey, TeamState};
+use azlin_teamlog::{Claim, Device, KeysNow, NewestKey, Role, TeamState};
 use azlin_wire::refuse::Missing;
 use azlin_wire::values::{SealedNote, Setting};
 use azlin_wire::verbs::{
@@ -33,6 +33,7 @@ use crate::dispatch::team_log::{team_now, NoTeam};
 use crate::dispatch::Checks;
 use crate::entries::EntriesLimit;
 use crate::error::StoreError;
+use crate::rows::{DeviceState, MemberState};
 use crate::space_rows::Further;
 use crate::store::RegistryRead;
 use crate::team_rows::{each_team_row, TeamFact, TeamKey, TeamKeyOf, TeamRowKey};
@@ -106,6 +107,9 @@ pub fn given(
         team: &team,
         now,
     };
+    if !asked.is_in_by_his_row()? {
+        return Ok(Given::Not(NotGiven::NoRight));
+    }
     let given = match ask.of {
         KeysOf::Space { space } => asked.keys_of_the_space(&space, from),
         KeysOf::Owner => asked.own_keys(from),
@@ -166,6 +170,41 @@ impl<R: RegistryRead + ?Sized> Asked<'_, R> {
         }
     }
 
+    /// Whether the row of somebody of this account says that he is in it. The log is asked for each kind of key.
+    ///
+    /// Example: Bob was taken out on Friday, and on Saturday an older copy came back. The log in it still has Bob, and only his row says that he
+    /// is out. The key of "Sales" is sealed to his own key, and his laptop still has that one.
+    fn is_in_by_his_row(&self) -> Result<bool, StoreError> {
+        if self.by.account != self.account {
+            // His row lies with his own account. Here the member list of the space says what he may do.
+            return Ok(true);
+        }
+        let row = self.rows.member(&self.account, &self.by.member)?;
+        Ok(row.is_some_and(|row| match row.state {
+            MemberState::Active => true,
+            MemberState::Pending
+            | MemberState::Invited
+            | MemberState::Suspended
+            | MemberState::Removed => false,
+        }))
+    }
+
+    /// Whether a device counts: the log and its row both say so. The row changes with the order that ends the wait, on every server at the same
+    /// place of the orders.
+    ///
+    /// Example: Anna's paper was stolen, and the thief's laptop waits for 48 hours. One server has a clock that runs two days ahead. By the log
+    /// alone the laptop would count there at once, and the thief would get the keys that her paper opens.
+    fn counts(&self, device: &Device) -> Result<bool, StoreError> {
+        if !device.state.is_active_at(self.now) {
+            return Ok(false);
+        }
+        let row = self.rows.device(&device.id)?;
+        Ok(row.is_some_and(|row| match row.state {
+            DeviceState::Active => true,
+            DeviceState::Pending | DeviceState::Revoked => false,
+        }))
+    }
+
     // ---- a space ----
 
     fn keys_of_the_space(&self, space: &SpaceId, from: Begin) -> Result<Given, No> {
@@ -208,10 +247,10 @@ impl<R: RegistryRead + ?Sized> Asked<'_, R> {
     /// back with the printed code has no wrap of its own yet, and opens the one for the code.
     fn own_keys(&self, from: Begin) -> Result<Given, No> {
         let me = self.own_member()?;
-        let device = self.by.device.and_then(|id| self.team.device(&id));
-        // A device that waits gets no key before its time.
-        let device = device.filter(|device| device.state.is_active_at(self.now));
-        let device = device.map(|device| id_of(&device.keys));
+        let device = match self.by.device.and_then(|id| self.team.device(&id)) {
+            Some(device) if self.counts(device)? => Some(id_of(&device.keys)),
+            Some(_) | None => None,
+        };
         let is_for_me = |place: &WrapPlace| match place.kind {
             WrapKind::MemberKey => device == Some(place.recipient),
             WrapKind::Recovery => device.is_some(),
@@ -405,34 +444,48 @@ impl<R: RegistryRead + ?Sized> Asked<'_, R> {
     }
 
     /// Those to whom the newest key of a person has to be sealed: his devices, his ways back, and his company when it opens his files.
+    ///
+    /// An admin hears about the company alone. Example: it has a new recovery key since Monday, and Bob's app has not sealed his key to it yet.
+    /// On the day on which he leaves it would be too late to notice.
     fn should_have_the_key_of(
         &self,
         member: &MemberId,
         asked: Epoch,
     ) -> Result<BTreeSet<MissingWrap>, No> {
-        if self.own_member()? != *member {
-            return Err(NotGiven::NoRight.into());
+        let me = self.own_member()?;
+        if me != *member {
+            match self.team.member(&me).map(|asks| asks.role) {
+                Some(Role::Owner | Role::Admin) => {}
+                Some(Role::Member | Role::Guest) | None => return Err(NotGiven::NoRight.into()),
+            }
         }
         let row = self.team.member(member).ok_or(NotGiven::NoRight)?;
         is_newest(asked, row.keys.as_ref().map(|_| row.key_epoch))?;
-        let devices = self.team.devices_of(member);
-        let devices = devices.filter(|device| device.state.is_active_at(self.now));
-        let devices = devices.map(|device| MissingWrap {
-            kind: WrapKind::MemberKey,
-            recipient: id_of(&device.keys),
+        let company = self.team.escrow_pub().filter(|_| row.managed);
+        let company = company.map(|key| MissingWrap {
+            kind: WrapKind::Escrow,
+            recipient: KeyId::of_sealing(key.suite(), key.keys()),
         });
+        if me != *member {
+            return Ok(company.into_iter().collect());
+        }
+        let mut should = BTreeSet::new();
+        for device in self.team.devices_of(member) {
+            if self.counts(device)? {
+                should.insert(MissingWrap {
+                    kind: WrapKind::MemberKey,
+                    recipient: id_of(&device.keys),
+                });
+            }
+        }
         let sets = self.team.ways_of(member);
         let ways = sets.iter().flat_map(|set| set.ways.values());
         let ways = ways.map(|way| MissingWrap {
             kind: WrapKind::Recovery,
             recipient: KeyId::of_sealing(way.seal.suite(), way.seal.keys()),
         });
-        let company = self.team.escrow_pub().filter(|_| row.managed);
-        let company = company.map(|key| MissingWrap {
-            kind: WrapKind::Escrow,
-            recipient: KeyId::of_sealing(key.suite(), key.keys()),
-        });
-        Ok(devices.chain(ways).chain(company).collect())
+        should.extend(ways.chain(company));
+        Ok(should)
     }
 
     fn should_have_the_key_of_the_group(

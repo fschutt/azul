@@ -126,7 +126,7 @@ async fn while_the_voters_change_both_sets_have_to_agree() {
     assert_eq!(purge(&time, &clock, &both).await, one_of_three);
     time.heard(2, shows(&clock));
     assert_eq!(purge(&time, &clock, &both).await, one_of_three);
-    time.heard(4, ClockWord::NotTrusted);
+    time.heard(4, ClockWord::Wrong);
     assert_eq!(purge(&time, &clock, &both).await, one_of_three);
     time.heard(5, shows(&clock));
     assert_eq!(purge(&time, &clock, &both).await, Ok(()));
@@ -174,9 +174,9 @@ async fn without_an_answer_the_last_time_is_good_for_a_day() {
     world.pass(2 * HOUR);
     assert_eq!(
         time.now(),
-        TimeSays::NotCertain(Doubt::Clock(UntrustedWhy::CheckIsOld))
+        TimeSays::NotCertain(Doubt::NotCompared(UntrustedWhy::CheckIsOld))
     );
-    assert_eq!(time.word(), ClockWord::NotTrusted);
+    assert!(matches!(time.word(), ClockWord::NotCompared(_)));
 }
 
 /// Nobody has written a list of time servers into the settings. RED when that reads as "all is well", or when the status does not say what
@@ -298,7 +298,7 @@ async fn a_developers_cluster_finds_out_a_clock_that_was_moved() {
         fn moment(&self) -> Moment {
             let now = ServerClocks.moment();
             Moment {
-                wall: super::WallTime::from_millis(super::machine_millis())
+                wall: super::WallTime::from_millis(super::program_millis())
                     .later(Millis::new(3_600_000)),
                 steady: now.steady,
             }

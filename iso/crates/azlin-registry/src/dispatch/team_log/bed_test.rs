@@ -5,6 +5,8 @@ use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
+use azlin_cluster_map::fixture::{even, grid, map_key};
+use azlin_cluster_map::map::{Rule, SignUp};
 use azlin_keys::strong::hierarchy::group_ctx;
 use azlin_keys::strong::person::{PersonKey, WrapName};
 use azlin_keys::strong::{sign_of, Ctx, KeyBundle, StrongKeys, Target, STRONG_SUITE};
@@ -36,6 +38,7 @@ use super::state::{team_now, TeamStates};
 use super::{AddsAs, Append, NotAdded, RecentTeams, TeamLogCmd, TeamLogReply};
 use crate::account::{EntitlementError, EntitlementFacts, EntitlementVerifier};
 use crate::apply::Applied;
+use crate::cluster_rows::{RevokedKeys, TakenMap};
 use crate::dispatch::tests::support::{CHECKS, TODAY};
 use crate::dispatch::tick::{tick, TickCmd, Ticked};
 use crate::dispatch::{apply, Answer, Checks, Command, Entry};
@@ -323,6 +326,15 @@ impl Bed {
         row
     }
 
+    /// The newest map says this about new accounts, with the signature of the operator.
+    pub fn map_says(&mut self, sign_up: SignUp) {
+        let mut map = grid(1, 1, 1, Rule::ONE_SERVER, even);
+        map.sign_up = sign_up;
+        let row = map_key(1).sign(&map).expect("a signature");
+        let taken = TakenMap::of(&row, &map, RevokedKeys::default());
+        self.fx.reg.seed(&[Change::PutTakenMap(taken)]);
+    }
+
     // ---- what somebody sends ----
 
     /// Whoever opens the account, which is paid for already.
@@ -349,6 +361,7 @@ impl Bed {
             device_keys: self.public(first),
             random: RANDOM,
             policy: Policy::defaults(AccountKind::Team),
+            names_key: KeyId::from_bytes([0x4E; KeyId::LEN]),
         }
     }
 
@@ -655,6 +668,7 @@ impl Bed {
             epoch: self.restores,
             signer: signer(says.by),
             op: says.op.clone(),
+            names: None,
         });
         let bytes = bytes.expect("a short entry");
         let text = canonical_of(&bytes).expect("the name of the format is in front");

@@ -703,12 +703,32 @@ impl<S: Store, R: Kind> Allowed<S, R> {
     }
 }
 
+impl<S: Store, R: Kind> Allowed<S, R> {
+    /// Who asks, with the credential that he showed. For a check in the registry that has to ask about many spaces at once.
+    #[must_use]
+    pub const fn asker(&self) -> &Asker {
+        &self.whether.asker
+    }
+}
+
 impl<S: Store, R: Kind<Held = OfPeople>> Allowed<S, R> {
     /// The account that the question is about, as the registry names it. `None`: it is about none, for example "what time is
     /// it".
     #[must_use]
     pub const fn owner(&self) -> Option<AccountId> {
         self.held.owner
+    }
+
+    /// Writes beside the off-site copies who is out of this account. Whoever takes somebody out hears "he is out" after it and not before: from
+    /// then on a restore keeps him out too.
+    ///
+    /// # Errors
+    /// The copy cannot be written now. The entry counts all the same, and the device asks once more.
+    pub async fn tell_who_is_out(&self) -> Result<(), Refused> {
+        let account = self.owner().ok_or(Refused::NotReadable)?;
+        let told = self.inner.free.store.tell_who_is_out(&account).await;
+        // the entry stands in the log, so "nothing was done" would be wrong
+        told.map_err(|why| Refused::by_store(&why, "writing who is out").after_a_step())
     }
 }
 

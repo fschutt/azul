@@ -35,6 +35,7 @@ native-test = ["dep:azlin-cloud-kit", "dep:azul-storage"]
 eric = ["host"]
 
 [dependencies]
+thiserror = { workspace = true }
 # the first device of an account, as an app makes it (`azctl test native`)
 azlin-cloud-kit = { workspace = true, features = ["space"], optional = true }
 azul-storage = { workspace = true, optional = true }

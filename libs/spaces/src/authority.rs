@@ -43,10 +43,71 @@ pub(crate) const NEW_MANAGER: Span = Span::days(7);
 pub(crate) enum Person {
     /// Nobody is asked, and the order counts at once.
     Never,
-    /// At once with a passkey. Without one after 24 hours, and until then it can be stopped.
+    /// At once with a passkey. Without one after 24 hours, and until then it can be stopped. With one that is not
+    /// hers, or that signed another entry, the order is refused.
     PersonOrDay,
     /// A passkey, and then this wait. Without a passkey the order is refused.
     PersonAndWait(Span),
+}
+
+/// What an order needs, and from when it counts then.
+///
+/// Implements planning/architecture.md section 7.5 ("Notice and hold").
+///
+/// Caller: `takes`; the screens of the apps that give an order.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Takes {
+    /// It counts at once.
+    AtOnce,
+    /// With a passkey of whoever signs it counts at once. Without one it waits until this time, and until then it
+    /// can be stopped.
+    PasskeyOrWait {
+        /// The end of the wait.
+        until: Stamp,
+    },
+    /// Without a passkey the servers refuse it. With one it waits until this time.
+    PasskeyAndWait {
+        /// The end of the wait.
+        until: Stamp,
+    },
+}
+
+/// What an order needs that the servers take at `now`. A program asks this before anybody signs, and shows it.
+///
+/// Example: Anna wants to keep old versions for 30 days and no longer for a year. Before she touches the key her
+/// screen says: "This needs your passkey, and it counts from Thursday, 14:00."
+///
+/// Whether whoever signs may give the order at all says [`crate::admit`].
+///
+/// # Errors
+///
+/// [`SpaceRefusal::TeamLogUnreadable`]: how long the account keeps old versions is not known.
+///
+/// Implements planning/architecture.md section 7.5 ("Notice and hold").
+///
+/// Caller: the client, for every order of a member list.
+pub fn takes(
+    state: &SpaceState,
+    account: &dyn AccountView,
+    op: &SpaceOp,
+    now: Stamp,
+) -> Result<Takes, SpaceRefusal> {
+    let until = |wait: Span| end_of(wait, account, now);
+    Ok(match person_for(state, account, op)? {
+        Person::Never => Takes::AtOnce,
+        Person::PersonOrDay => Takes::PasskeyOrWait {
+            until: until(WITHOUT_A_PERSON),
+        },
+        Person::PersonAndWait(wait) => Takes::PasskeyAndWait { until: until(wait) },
+    })
+}
+
+/// When a wait is over that begins at `now`.
+fn end_of(wait: Span, account: &dyn AccountView, now: Stamp) -> Stamp {
+    match account.stamps_by() {
+        StampsBy::Leader => UnixTime::from_secs(now.as_secs().saturating_add(wait.as_secs())),
+        StampsBy::Signer => now,
+    }
 }
 
 /// What this order asks for in this state.
@@ -134,15 +195,20 @@ pub(crate) fn counts_from(
     (who, entry): (&Actor, &SpaceEntry),
     now: Stamp,
 ) -> Result<Stamp, SpaceRefusal> {
-    let after = |wait: Span| match account.stamps_by() {
-        StampsBy::Leader => UnixTime::from_secs(now.as_secs().saturating_add(wait.as_secs())),
-        StampsBy::Signer => now,
-    };
+    let after = |wait: Span| end_of(wait, account, now);
     let op: SpaceOpName = entry.text.op.name();
     match person {
         Person::Never => Ok(now),
         Person::PersonOrDay => match account.person_says(who, &entry.hash, &entry.passkeys) {
             PersonSays::Yes => Ok(now),
+            // A guest may not see the list of her passkeys. He sees that one lies beside the entry, and for him that
+            // is a yes. So no entry with a wrong one comes into the list: he would count it at once, and everybody
+            // else a day later or never.
+            PersonSays::No | PersonSays::HasNone
+                if !entry.passkeys.is_empty() && !mutant!("spaces_wrong_passkey_waits") =>
+            {
+                Err(SpaceRefusal::NeedsAPasskey { op })
+            }
             PersonSays::No | PersonSays::HasNone => Ok(after(WITHOUT_A_PERSON)),
             PersonSays::NotKnown => Err(SpaceRefusal::PasskeysNotKnown),
         },

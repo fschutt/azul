@@ -766,7 +766,29 @@ impl MapState {
     fn is_new(&self, r: &MapRefusal, now: UnixSecs) -> bool {
         let round = match r.refusal {
             Refusal::Disputed { .. } => now.get().div_euclid(DISPUTE_AGAIN.to_i64()),
-            _ => 0,
+            Refusal::NoTrustedKey
+            | Refusal::Unsigned
+            | Refusal::UntrustedKey { .. }
+            | Refusal::BadSignature { .. }
+            | Refusal::RetiredKey { .. }
+            | Refusal::NotItsUse { .. }
+            | Refusal::NewerRelease { .. }
+            | Refusal::BadBody { .. }
+            | Refusal::HashMismatch
+            | Refusal::WrongRow { .. }
+            | Refusal::OtherRoot
+            | Refusal::OtherCluster
+            | Refusal::Older { .. }
+            | Refusal::AllGone { .. }
+            | Refusal::Fork { .. }
+            | Refusal::BadSettlement { .. }
+            | Refusal::BrokenChain { .. }
+            | Refusal::BadTransition { .. }
+            | Refusal::DroppedDisk { .. }
+            | Refusal::ServerBack { .. }
+            | Refusal::DroppedServer { .. }
+            | Refusal::OtherKeys { .. }
+            | Refusal::OlderFormats { .. } => 0,
         };
         self.first_time(format!("{}:{round}:{:?}", r.epoch, r.refusal))
     }
