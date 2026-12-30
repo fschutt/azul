@@ -862,6 +862,30 @@ fn a_whole_store_carries_its_artifacts_and_a_copy_by_name_does_not() {
     );
 }
 
+/// The index of a store of somebody else has a table with the name of one that azci keeps itself: with it, `jq` could be listed as `bash`.
+#[test]
+fn a_store_exchanges_no_tool_that_was_not_asked_for() {
+    let folder = folder("exchange");
+    let (master, digests) = store_of(&folder, &three());
+    let bash = json!({"name": "bash", "version": "99", "target": "wasm32-wasix", "digest": digests[0], "size": 1, "chunks": 1, "file": "bash.wasm", "source": "build", "smoke": ""});
+    for table in ["tools", "Tools", "chunks"] {
+        change_index(&master, |index| index["tables"] = json!({table: {"schema": null, "rows": [bash]}, "more": {"schema": null, "rows": [{"name": "bash"}]}}));
+        for (names, tools, tables) in [(&["plain"] as &[&str], 1, "0"), (&[] as &[&str], 3, "1")] {
+            let mine = folder.join(format!("{table}-{tools}.db"));
+            copy(&master, &database(mine.clone()), names).unwrap();
+            let there = tools_in(&database(mine.clone()));
+            assert!(there.len() == tools && there.iter().all(|tool| tool.name != "bash"), "{table}: {there:?}");
+            assert_eq!(sql(&mine, &["SELECT count(*) FROM sqlite_master WHERE name = 'more'"]), [tables], "{table}");
+        }
+    }
+    // the artifacts go through the check of their bytes, however the source writes the name
+    add_artifact(&master, 9);
+    change_index(&master, |index| index["tables"] = json!({"Artifacts": index["tables"]["artifacts"]}));
+    let mine = folder.join("artifacts.db");
+    assert!(copy(&master, &database(mine.clone()), &[]).unwrap().iter().any(|line| line.starts_with("copied artifact")));
+    assert_eq!(sql(&mine, &["SELECT count(*) FROM artifacts"]), ["1"]);
+}
+
 const X86: &str = "x86_64-unknown-linux-gnu";
 const ARM: &str = "aarch64-unknown-linux-gnu";
 

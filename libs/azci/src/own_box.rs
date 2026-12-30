@@ -829,7 +829,7 @@ fn away(own: &Path) {
 fn sweep(folder: &Path) {
     for entry in fs::read_dir(folder.join("run")).into_iter().flatten().flatten().filter(|entry| entry.path().is_dir()) {
         let lock = entry.path().with_extension("lock");
-        if fsio::lock_file(&lock).is_ok_and(|held| held.is_some()) {
+        if let Ok(Some(_held)) = fsio::lock_file(&lock) {
             // a job can hold its first process, and then the box outlives an azci that was killed
             if gone(&entry.file_name().to_string_lossy()) == Left::Nothing {
                 if let (Some(store), Some(code)) = (folder.parent(), entry.file_name().to_str().and_then(|name| name.strip_prefix("azci-"))) {
@@ -842,16 +842,22 @@ fn sweep(folder: &Path) {
     // a layer that no job took for some days, while no box stands that could lie on it
     let stands = fs::read_dir(folder.join("run")).into_iter().flatten().flatten().any(|entry| entry.path().is_dir());
     for used in fs::read_dir(folder.join(LAYERS)).into_iter().flatten().flatten().map(|entry| entry.path()).filter(|path| !stands && path.extension().is_some_and(|end| end == "used")) {
-        let old = fs::metadata(&used).and_then(|meta| meta.modified()).ok().and_then(|time| time.elapsed().ok()).is_some_and(|age| age.as_secs() > LAYER_S);
-        let free = old && fsio::lock_file(&used.with_extension("lock")).is_ok_and(|held| held.is_some());
-        if free {
-            drop_layer(&used.with_extension(""));
-        }
+        drop_free_layer(&used.with_extension(""), Duration::from_secs(LAYER_S), drop_layer);
     }
     let most = folder.parent().map_or(u64::MAX, |store| crate::own_lane::Room::here(store).layers);
     for layer in over_share(package_layers(folder), most).iter().filter(|_| !stands) {
-        if fsio::lock_file(&layer.with_extension("lock")).is_ok_and(|held| held.is_some()) {
-            drop_layer(layer);
+        drop_free_layer(layer, IMAGE_WAIT, drop_layer);
+    }
+}
+
+/// Gives a layer to `drop_it` that no job holds and none took for `free` long: one that took it a moment ago has no box yet. The lock is held until that
+/// is done: a job that wants the layer waits, and makes it anew.
+fn drop_free_layer(layer: &Path, free: Duration, drop_it: impl FnOnce(&Path)) {
+    if let Ok(Some(_held)) = fsio::lock_file(&layer.with_extension("lock")) {
+        // looked at under the lock: a job writes this file when it takes the layer
+        let taken = fs::metadata(layer.with_extension("used")).and_then(|meta| meta.modified()).unwrap_or(std::time::SystemTime::UNIX_EPOCH);
+        if taken.elapsed().is_ok_and(|age| age > free) {
+            drop_it(layer);
         }
     }
 }
