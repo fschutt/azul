@@ -197,7 +197,7 @@ pub enum KeyError {
 /// The credential key of the group, opened: its number, its certificate and what signs with it.
 ///
 /// It is good until the NEXT entry of this module and no longer. Whoever holds one drops it with every such
-/// entry (and with an installed snapshot) and opens again: a `Revoke`, a new key that ended this one after a
+/// entry (and with an installed snapshot) and opens again: the operator's word that a key is over, a new key that ended this one after a
 /// restore, or an `Activate`. A key that stayed in memory would go on signing credentials that every node
 /// refuses.
 ///

@@ -10,22 +10,20 @@
 //! The registry decides about everything ([`azlin_registry::dispatch::sync`]). This server does what the group cannot: it reads the pack.
 
 use azlin_chain::{LogRecordEnd, SignedEnds};
-use azlin_contract::BucketOp;
 use azlin_known::Read;
-use azlin_proto::contract4::native::Verb;
-use azlin_proto::raft::{RaftRequest, RaftResponse};
-use azlin_registry::check::{rows, takes, NoRow};
+use azlin_proto::control::BucketOp;
+use azlin_registry::check::takes;
 use azlin_registry::dispatch::sync::read::{self, LogRead};
 use azlin_registry::dispatch::sync::refused::BadRecord;
 use azlin_registry::dispatch::sync::{
     Appended, LogAppend as Append, NoSync, PackRead, SyncCmd, SyncReply,
 };
-use azlin_registry::dispatch::{Answer, Command};
-use azlin_registry::{RegistryRead, StoreError};
+use azlin_registry::sync_rows::pack_object;
+use azlin_registry::{RegistryRead as _, StoreError};
 use azlin_sync_node::{SignedRecord, TidyUp, What, WhichLog, RECORD_PACK_MAX};
 use azlin_wire::bad::Bad;
 use azlin_wire::head::Header;
-use azlin_wire::ids::{LogName, ObjectName};
+use azlin_wire::ids::LogName;
 use azlin_wire::limits::LOG_APPEND_MOST;
 use azlin_wire::verbs::{
     LogAppend, LogAppendAnswer, LogGet, LogGetAnswer, LogPage, LogWanted, Record, RecordsOf,
@@ -33,13 +31,12 @@ use azlin_wire::verbs::{
 use bytes::Bytes;
 
 use super::allowed::objects::Reads;
-use super::allowed::orders::Order;
-use super::allowed::{may, About, Allowed, Asked, Kind, OfSpace};
+use super::allowed::orders::other_reply;
+use super::allowed::{may, About, Allowed, Asked};
 use super::answer::Refused;
 use super::between::Body;
 use super::reply::{self, Reply};
 use super::store::{Store, Way};
-use crate::s3d::meta::registry::order;
 
 impl Asked for LogAppend {
     fn about(&self) -> About {
@@ -65,79 +62,13 @@ impl Asked for LogGet {
     }
 }
 
-// ---- what the group says ----
-
-/// The answer of the group to an order about files and logs.
-///
-/// # Errors
-/// It refused, or it said something that belongs to another order.
-pub(super) fn said(said: RaftResponse) -> Result<SyncReply, Refused> {
-    match order::answer(said)? {
-        Answer::Sync(SyncReply::No(why)) => Err(told(&why)),
-        Answer::Sync(reply) => Ok(reply),
-        other => Err(order::another(&other)),
-    }
-}
-
-/// A refusal of the registry, with the body that belongs to it.
-pub(super) fn told(why: &NoSync) -> Refused {
-    let (refusal, body) = why.told();
-    Refused::ByTheRegistry(refusal, Bytes::from(body))
-}
-
-/// The answer is one to another order about files and logs.
-pub(super) fn another(reply: SyncReply) -> Refused {
-    order::another(&Answer::Sync(reply))
-}
-
 // ---- log_append ----
 
-/// A record on its way to the group.
-struct Sent(Append);
-
-impl Sent {
-    fn done(answer: RaftResponse) -> Result<Appended, Refused> {
-        match said(answer)? {
-            SyncReply::Appended(appended) => Ok(appended),
-            other @ (SyncReply::Head(_)
-            | SyncReply::Ordered(_)
-            | SyncReply::Restored(_)
-            | SyncReply::No(_)) => Err(another(other)),
-        }
-    }
-}
-
-impl Order<may::Append> for Sent {
-    type Done = Appended;
-
-    const DOING: &'static str = "adding a record to a log";
-
-    fn request(self) -> Result<RaftRequest, Refused> {
-        let cmd = SyncCmd::LogAppend(self.0);
-        Ok(order::request(&Command::Sync(cmd)))
-    }
-
-    fn done(said: RaftResponse) -> Result<Appended, Refused> {
-        Sent::done(said)
-    }
-}
-
-impl Order<may::Change> for Sent {
-    type Done = Appended;
-
-    const DOING: &'static str = "putting the records of a log into a pack";
-
-    fn request(self) -> Result<RaftRequest, Refused> {
-        <Sent as Order<may::Append>>::request(self)
-    }
-
-    fn done(said: RaftResponse) -> Result<Appended, Refused> {
-        Sent::done(said)
-    }
-}
-
-fn appended<S: Store>(done: Appended) -> Result<Reply<S>, Refused> {
-    let Appended { again, place, time } = done;
+fn appended<S: Store>(reply: SyncReply) -> Result<Reply<S>, Refused> {
+    let Appended { again, place, time } = match reply {
+        SyncReply::Appended(appended) => appended,
+        other => return Err(other_reply(&other)),
+    };
     Reply::header(LogAppendAnswer {
         number: place.number,
         time,
@@ -153,7 +84,7 @@ pub(super) async fn message<S: Store>(
     body: &mut impl Body,
 ) -> Result<Reply<S>, Refused> {
     let record: Record = reply::read(body, LOG_APPEND_MOST).await?;
-    let sent = Sent(Append {
+    let sent = SyncCmd::LogAppend(Append {
         account: allowed.account(),
         ask,
         record,
@@ -171,7 +102,7 @@ pub(super) async fn tidy_up<S: Store>(
     let record: Record = reply::read(body, LOG_APPEND_MOST).await?;
     let tidy = tidy_of(&record)?;
     let pack = opened(&allowed, ask.log, &tidy).await?;
-    let sent = Sent(Append {
+    let sent = SyncCmd::LogAppend(Append {
         account: allowed.account(),
         ask,
         record,
@@ -186,11 +117,11 @@ fn tidy_of(record: &Record) -> Result<TidyUp, Refused> {
         record.signatures.as_bytes().to_vec(),
         record.passkeys.as_slice().to_vec(),
     );
-    let read = read.map_err(|_| told(&NoSync::Record(BadRecord::Text)))?;
+    let read = read.map_err(|_| Refused::from(NoSync::Record(BadRecord::Text)))?;
     match read.text().what {
         What::TidyUp(tidy) => Ok(tidy),
         What::Message { .. } | What::Order(_) => {
-            Err(told(&NoSync::Record(BadRecord::OtherMessage)))
+            Err(NoSync::Record(BadRecord::OtherMessage).into())
         }
     }
 }
@@ -202,8 +133,8 @@ async fn opened<S: Store>(
     log: LogName,
     tidy: &TidyUp,
 ) -> Result<PackRead, Refused> {
-    let not_the_records = || told(&NoSync::Record(BadRecord::Pack));
-    let name = ObjectName::Pack { id: tidy.pack };
+    let not_the_records = || Refused::from(NoSync::Record(BadRecord::Pack));
+    let name = pack_object(&tidy.pack);
     let found = allowed
         .row(&name, "looking for a pack with records")
         .await?;
@@ -287,7 +218,7 @@ pub(super) async fn orders<S: Store>(
 }
 
 /// Some records of one log. The rows and the right to see them come out of one state, so somebody who was taken out a second ago gets none.
-async fn records<S: Store, R: Reads + Kind<Held = OfSpace>>(
+async fn records<S: Store, R: Reads>(
     allowed: Allowed<S, R>,
     ask: &LogGet,
 ) -> Result<Reply<S>, Refused> {
@@ -302,19 +233,14 @@ async fn records<S: Store, R: Reads + Kind<Held = OfSpace>>(
     let now = allowed.free().now();
     let read = allowed.look(move |rows| {
         // The right to write or to manage says nothing about an account that is closed. Then nobody reads in it.
-        let row = match rows::account(rows, &account) {
-            Ok(row) => row,
-            Err(NoRow::Unreadable(_, why)) => return Err(why),
-            Err(NoRow::Missing(_) | NoRow::Old(_) | NoRow::Foreign(_)) => {
-                return Err(StoreError::Corrupt("a space without its account"))
-            }
-        };
+        let row = rows.account(&account)?;
+        let row = row.ok_or(StoreError::Corrupt("a space without its account"))?;
         match takes(&row, now, BucketOp::Read) {
             Ok(()) => read::log_page(rows, &account, &space, log, from, most.get()).map(Ok),
             Err(says) => Ok(Err(NoSync::Account(says))),
         }
     });
-    match read.await?.map_err(|why| told(&why))? {
+    match read.await?.map_err(Refused::from)? {
         LogRead::Records { records, rest } => {
             let page = LogPage::Records { rest };
             Reply::checked(LogGetAnswer { page }, "the records of a log", &records)
@@ -337,17 +263,17 @@ async fn now<S: Store>(
         at: allowed.free().now(),
         ends,
     };
-    let signed = match allowed.free().sign_ends(table).await {
+    let signed = match allowed.free().log_ends(table).await {
         Read::Known(signed) => signed,
         // this server has no key of the group, or had to sign too much for this account
         Read::NotThere | Read::NotKnown(_) => return Err(Refused::NotReadable),
     };
-    let bytes = signed.to_bytes().map_err(|why| {
-        log::error!(target: "azlin::native", "azlin/1: the ends of the logs of a space cannot be written: {why}");
-        Refused::NotReadable
-    })?;
     let page = LogPage::Ends;
-    Reply::bytes(LogGetAnswer { page }, Bytes::from(bytes))
+    Reply::checked(
+        LogGetAnswer { page },
+        "where the logs of a space end",
+        &signed,
+    )
 }
 
 const _: () = assert!(

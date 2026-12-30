@@ -222,7 +222,8 @@ fn deleting_the_seal_key_leaves_the_chain_verifying_and_the_fields_unreadable() 
     assert_eq!(verified.state_hash(), live_hash);
     // The fields are unreadable: a new key, a guessed key, all-zero keys, open nothing.
     for (index, (n, _)) in names.iter().enumerate() {
-        let (entry, _) = &kit.log[index + 1];
+        // The genesis and the first list of passkeys come before.
+        let (entry, _) = &kit.log[index + 2];
         let sealed = verified
             .groups()
             .get(&super::kit::group(*n))

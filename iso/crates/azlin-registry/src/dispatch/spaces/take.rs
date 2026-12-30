@@ -132,9 +132,14 @@ pub(super) fn take(
         space: list.chain_head().map(|head| Place {
             seq: head.seq,
             hash: head.hash,
-            restores: list.chain().epoch(),
+            restores: team.tip().epoch(),
         }),
     };
+    // An entry says after which restore of the storage it was written, and the list goes on from there. Whoever could name one that never was
+    // would lift the list above every honest entry, and nobody could take him out of the space any more.
+    if signed.text.epoch != team.tip().epoch() {
+        return Err(Refused::ReadOn(places).into());
+    }
     // A rule that hears "not known" refuses. When the store was the reason, it is no refusal: another server may have read the row.
     let refused = |why: SpaceRefusal| match people.failure() {
         Some(why) => failed(why),

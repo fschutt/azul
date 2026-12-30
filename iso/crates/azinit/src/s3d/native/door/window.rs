@@ -42,7 +42,8 @@ impl Budget {
     }
 
     /// What a transfer over a way of `round_trip` gets on top of the small window: as much as fits on the
-    /// way at full speed, or what is left.
+    /// way at full speed, and at most half of what is left. So nobody takes all of it, however many connections
+    /// he opens: the next one always gets something.
     fn take(&self, round_trip: Duration) -> ByteSize {
         let micros = u64::try_from(round_trip.as_micros()).unwrap_or(u64::MAX);
         let fits = self.window.speed.get().saturating_mul(micros) / 1_000_000;
@@ -50,7 +51,7 @@ impl Budget {
             .max(self.window.large_from)
             .min(self.window.large_to);
         let mut free = held(&self.free);
-        let gets = wanted.min(*free);
+        let gets = wanted.min(ByteSize::new(free.get() / 2));
         *free = free.saturating_sub(gets);
         gets
     }
@@ -114,12 +115,6 @@ impl Windows {
                 .set_receive_window(VarInt::from_u64(bytes).unwrap_or(VarInt::from_u32(u32::MAX))),
             Way::ToTheClient => self.connection.set_send_window(bytes),
         }
-    }
-
-    /// Comes back when the connection has ended.
-    pub(super) async fn ended(&self) {
-        // whoever ended it, and why, makes no difference to a question that nobody waits for
-        let _ = self.connection.closed().await;
     }
 
     /// How many bytes one transfer moves before it counts as a large one.

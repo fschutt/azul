@@ -12,6 +12,7 @@ use azlin_keys::strong::recovery::{SetNumber, StandingWays, WayPublic, WaySet};
 use azlin_keys::strong::{StrongError, StrongPublic};
 use azlin_regbase::Way;
 use azlin_seams::{Epoch, MemberId, Stamp};
+use azul_crypto::kem::KemPublic;
 
 use crate::devices::PublicKeys;
 use crate::member_keys::WaysStand;
@@ -69,7 +70,8 @@ fn set<'a>(
 }
 
 impl TeamState {
-    /// The person with everything that a new key of hers is sealed to at `now`. A device that still waits is not among her devices.
+    /// The person with everything that a new key of hers is sealed to at `now`. A device that still waits is not among her devices. The
+    /// recovery key of the company is there for a managed person only.
     ///
     /// # Errors
     ///
@@ -105,10 +107,16 @@ impl TeamState {
             key: PersonKey {
                 epoch: found.key_epoch,
                 keys: strong(keys)?,
-                since: found.key_seq,
             },
             devices,
             ways: StandingWays::new(set(counts.number, &counts.ways)?, waiting)?,
+            company: self
+                .escrow_pub()
+                .filter(|_| found.managed)
+                .map(|company| KemPublic {
+                    suite: company.suite(),
+                    bytes: company.keys().to_vec(),
+                }),
         })
     }
 }

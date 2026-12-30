@@ -26,7 +26,7 @@ use azlin_creds::{
 use azlin_keys::OsEntropy;
 use azlin_regbase::{Exporter, LeaderTime, LogIndex, MetaGroupId, SignerId, SmallText};
 use azlin_registry::account::notices;
-use azlin_registry::dispatch::{Answer, Command, Refresh, Stopped};
+use azlin_registry::dispatch::{Answer, Checks, Command, Refresh, Stopped};
 use azlin_registry::error::{ApplyError, Invariant};
 use azlin_registry::session::{
     apply_refresh, prepare_refresh, Grant, GrantFacts, Reaches, RefreshCmd, RefreshOutcome,
@@ -37,7 +37,7 @@ use azlin_seams::RestoreEpoch;
 use futures::future::BoxFuture;
 use serde::{Deserialize, Serialize};
 
-use super::look::look;
+use super::look::look_with;
 use super::order;
 use crate::s3d::{Node, NodeError};
 
@@ -160,6 +160,14 @@ pub trait Leads: Sync {
     fn look<T: Send + 'static>(
         &self,
         rows: impl FnOnce(&dyn RegistryRead) -> Result<T, StoreError> + Send + 'static,
+    ) -> impl Future<Output = Result<T, NodeError>> + Send {
+        self.look_with(move |view, _| rows(view))
+    }
+
+    /// The same, with the teams that the leader has in its memory.
+    fn look_with<T: Send + 'static>(
+        &self,
+        rows: impl FnOnce(&dyn RegistryRead, &Checks<'_>) -> Result<T, StoreError> + Send + 'static,
     ) -> impl Future<Output = Result<T, NodeError>> + Send;
 
     /// Writes an order into the log and waits until it is applied.
@@ -180,11 +188,11 @@ impl Leads for Node {
         RestoreEpoch::ZERO
     }
 
-    async fn look<T: Send + 'static>(
+    async fn look_with<T: Send + 'static>(
         &self,
-        rows: impl FnOnce(&dyn RegistryRead) -> Result<T, StoreError> + Send + 'static,
+        rows: impl FnOnce(&dyn RegistryRead, &Checks<'_>) -> Result<T, StoreError> + Send + 'static,
     ) -> Result<T, NodeError> {
-        let read = look(&self.sm, rows).await;
+        let read = look_with(&self.sm, rows).await;
         read.map_err(|why| NodeError::Internal(why.to_string()))
     }
 

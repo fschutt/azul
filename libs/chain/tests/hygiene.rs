@@ -591,6 +591,30 @@ const MUTANTS: &[(&str, &str)] = &[
         "chain_peer_files_fork_is_quiet",
         "two_devices_see_that_the_files_have_two_histories",
     ),
+    (
+        "chain_document_outside_of_its_time",
+        "a_key_signs_only_in_its_time",
+    ),
+    (
+        "chain_time_lasts_for_good",
+        "one_answer_lasts_for_twelve_hours",
+    ),
+    (
+        "chain_time_stands_still",
+        "an_answer_that_was_held_up_makes_no_old_head_new",
+    ),
+    (
+        "chain_restore_of_a_space_has_other_rows",
+        "a_restore_of_one_space_has_one_row",
+    ),
+    (
+        "chain_restore_of_another_space_counts",
+        "a_head_with_the_restore_of_another_space_is_an_alarm_and_no_question",
+    ),
+    (
+        "chain_restore_of_another_space_is_asked_for",
+        "a_head_with_the_restore_of_another_space_is_an_alarm_and_no_question",
+    ),
 ];
 
 /// The text of every test source of the crate: `tests/*.rs` and `tests/common/mod.rs`.
