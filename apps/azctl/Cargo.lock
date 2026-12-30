@@ -605,6 +605,7 @@ dependencies = [
  "anyhow",
  "async-trait",
  "aws-lc-rs",
+ "azlin-chain",
  "azlin-content",
  "azlin-creds",
  "azlin-guest-proof",
