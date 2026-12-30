@@ -241,7 +241,7 @@ fn a_link_that_points_out_of_the_tree_is_refused_and_a_link_inside_is_kept() {
 fn a_file_that_a_job_exchanged_after_the_list_was_made_does_not_leave_the_machine() {
     let bed = scratch("blobs-exchanged");
     let store = BlobStore::open(bed.join("store")).unwrap();
-    let giving = Giving::new("net", &store);
+    let giving = Giving::new("net", Id::parse(&"07".repeat(48)).unwrap(), &store);
     let large = vec![b'x'; usize::try_from(OWN_CARRIER_BYTES).unwrap() + 1];
     for (name, bytes) in [("small", b"made".as_slice()), ("large", large.as_slice())] {
         let (made, key) = (bed.join(name), bed.join(format!("key-{name}")));
@@ -284,7 +284,7 @@ fn a_folder_that_a_job_exchanged_gives_no_file_of_the_person() {
     let (work, home) = (bed.join("work"), bed.join("home"));
     fs::create_dir_all(work.join("out")).unwrap();
     fs::create_dir_all(&home).unwrap();
-    let giving = Giving::new("net", &BlobStore::open(bed.join("store")).unwrap());
+    let giving = Giving::new("net", Id::parse(&"07".repeat(48)).unwrap(), &BlobStore::open(bed.join("store")).unwrap());
     let large = vec![b'x'; usize::try_from(OWN_CARRIER_BYTES).unwrap() + 1];
     for (name, bytes) in [("small", b"made".as_slice()), ("large", large.as_slice())] {
         // the same bytes, so that only the way to the file is wrong

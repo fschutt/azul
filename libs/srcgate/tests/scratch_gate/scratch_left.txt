@@ -187,7 +187,6 @@ temp-dir 1 libs/azci/src/cargo_git_test.rs
 temp-dir 1 libs/azci/src/ci_ref_test.rs
 temp-dir 2 libs/azci/src/door_test.rs
 temp-dir 1 libs/azci/src/engine_lock_test.rs
-temp-dir 1 libs/azci/src/forge.rs
 temp-dir 1 libs/azci/src/git.rs
 temp-dir 1 libs/azci/src/git_test.rs
 temp-dir 1 libs/azci/src/git_wire_test.rs
@@ -197,12 +196,12 @@ temp-dir 1 libs/azci/src/lock_told_test.rs
 temp-dir 1 libs/azci/src/lock_try_linux_test.rs
 temp-dir 1 libs/azci/src/lock_try_test.rs
 temp-dir 1 libs/azci/src/mesh/net.rs
-temp-dir 1 libs/azci/src/native_policy.rs
 temp-dir 2 libs/azci/src/native_sent_test.rs
 temp-dir 1 libs/azci/src/own_jail_linux_test.rs
 temp-dir 1 libs/azci/src/own_sources_test.rs
 temp-dir 1 libs/azci/src/private.rs
 temp-dir 1 libs/azci/src/processor_test.rs
+temp-dir 1 libs/azci/src/question.rs
 temp-dir 1 libs/azci/src/repo_steps.rs
 temp-dir 1 libs/azci/src/services.rs
 temp-dir 1 libs/azci/src/services_test.rs
