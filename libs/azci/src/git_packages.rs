@@ -289,6 +289,15 @@ fn is_going(at: &Path) -> bool {
     at.extension().is_some_and(|ending| ending == GOING)
 }
 
+/// Whether an interrupted clean-up left something at this name.
+fn is_going_there(going: &Path) -> Result<bool, String> {
+    match fs::symlink_metadata(going) {
+        Ok(_) => Ok(true),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(e) => Err(crate::fsio::io_error(going, &e)),
+    }
+}
+
 /// Removes a repository of the shelf, if nobody uses it.
 fn take_away(at: &Path, now: SystemTime) -> Result<Taken, String> {
     // held to the end: whoever wants to fetch into this repository waits until it is gone
@@ -302,9 +311,8 @@ fn take_away(at: &Path, now: SystemTime) -> Result<Taken, String> {
         return Ok(Taken::InUse);
     }
     let going = at.with_extension(GOING);
-    match fs::remove_dir_all(&going) {
-        Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(failed(&going, e)),
-        Ok(()) | Err(_) => {}
+    if is_going_there(&going)? {
+        fs::remove_dir_all(&going).map_err(|e| failed(&going, e))?;
     }
     fs::rename(at, &going).map_err(|e| failed(at, e))?;
     fs::remove_dir_all(&going).map(|()| Taken::Gone).map_err(|e| failed(&going, e))
