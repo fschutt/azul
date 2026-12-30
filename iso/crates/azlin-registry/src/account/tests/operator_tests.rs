@@ -14,6 +14,7 @@ use crate::account::{
 use crate::digest::registry_digest;
 use crate::rows::{AccountState, Holds, LogAction, LogActor};
 use crate::store::{Change, Overlay};
+use crate::testkit::from_map;
 
 /// A world with one account paid until day 100 (writable).
 fn world_with(account: AccountId) -> World {
@@ -384,7 +385,7 @@ fn s9d_12_the_verifier_gets_the_anchors_and_the_stamp() {
     let account = account_id(1);
     let mut world = world_with(account);
     let anchors = AnchorSet {
-        map_epoch: 7,
+        from: from_map(7),
         ..AnchorSet::default()
     };
     world.reg.seed(&[Change::PutAnchors(anchors.clone())]);

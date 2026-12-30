@@ -10,9 +10,9 @@ use azlin_regbase::{
 use crate::devices::{apply_device, Canceller, DeviceCmd, DeviceRefusal, DeviceReply};
 use crate::error::ApplyError;
 use crate::family;
-use crate::rows::{DeviceState, FamilyRow};
+use crate::rows::{DeviceState, FamilyRow, ProofOnConnection};
 use crate::store::Change;
-use crate::testkit::{key_proof, public_point, TestToken};
+use crate::testkit::{connection, key_proof, public_point, TestToken};
 
 use super::support::*;
 
@@ -178,14 +178,17 @@ fn s9c_09_a_wrong_or_foreign_proof_creates_nothing() {
     // the set has the classical signature first and the post-quantum one last: one changed bit in either
     // of the two is enough, whatever the other says
     let changed = |byte: usize| {
-        let mut bytes = good.signature.as_bytes().to_vec();
+        let mut bytes = good.proof.signature.as_bytes().to_vec();
         bytes[byte] ^= 1;
-        KeyProof {
-            signature: SignatureSet::from_bytes(&bytes).unwrap(),
+        ProofOnConnection {
+            proof: KeyProof {
+                signature: SignatureSet::from_bytes(&bytes).unwrap(),
+                ..good.proof.clone()
+            },
             ..good.clone()
         }
     };
-    let last = good.signature.as_bytes().len() - 1;
+    let last = good.proof.signature.as_bytes().len() - 1;
     let proofs = [
         ("another key", other.proof(&account, 1)),
         (
@@ -197,6 +200,13 @@ fn s9c_09_a_wrong_or_foreign_proof_creates_nothing() {
                 1,
                 &n.pair,
             ),
+        ),
+        (
+            "another connection",
+            ProofOnConnection {
+                exporter: connection(2),
+                ..good.clone()
+            },
         ),
         (
             "another purpose",

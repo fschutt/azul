@@ -14,8 +14,8 @@
 //! | [`EntryRow`] | `reg_log_entry` | account, log, number |
 
 use azlin_keys::ChainSeq;
-use azlin_regbase::{AccountId, LeaderTime, SpaceId};
-use azlin_seams::Hash48;
+use azlin_regbase::{AccountId, LeaderTime, Place, SpaceId};
+use azlin_seams::{Hash48, RestoreEpoch};
 
 use crate::canon::{Canon, Reader, Writer};
 use crate::columns::{Column, ColumnKind, TimeKind};
@@ -178,6 +178,25 @@ impl EntriesLimit {
     pub const fn get(self) -> usize {
         self.0
     }
+}
+
+/// The place of the newest entry of an account's team log, as signed things name it, or nothing when the account has no entry yet.
+/// `restores` is the number of the newest restore, which the caller knows from the operator's signed records.
+///
+/// # Errors
+///
+/// A failed read.
+pub fn team_place<R: RegistryRead + ?Sized>(
+    r: &R,
+    account: &AccountId,
+    restores: RestoreEpoch,
+) -> Result<Option<Place>, StoreError> {
+    let end = r.log_end(account, &LogOf::Team)?;
+    Ok(end.map(|entry| Place {
+        seq: entry.key.seq,
+        hash: entry.hash,
+        restores,
+    }))
 }
 
 /// Gives each entry of a log from `from` on to `each`, oldest first, and never holds more than one page of them. It ends at the end of the

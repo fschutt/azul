@@ -8,13 +8,13 @@
 //!
 //! So each server keeps a [`KeyPins`] in a place of its own: for each kind of key the highest number that was
 //! ever given out and the lowest number that may still sign; the lowest credential key whose credentials still
-//! count; and the number of the newest cluster map it has checked. They only grow. With them
+//! count; and the newest cluster map it has checked, its number and its hash. The numbers only grow. With them
 //!
 //! - a voter opens no key below the second number, and a leader gives a new key a number above the first one;
 //! - every node refuses what such a key signed, although its row says that it is active
 //!   ([`super::credential_key_standing`]);
-//! - no key is opened or made by the anchors of a map that is older than the newest one
-//!   ([`KeyPins::anchors_behind`]): they can name an identity key that was dropped since.
+//! - no key is opened or made by the anchors of a map that is older than the newest one, or of another map
+//!   with the same number ([`KeyPins::check_anchors`]): they can name an identity key that was dropped since.
 //!
 //! A server that has no pins ([`Pinned::Missing`]) opens nothing and lets nobody in: a missing pin is a
 //! refusal, never "everything is new".
@@ -36,7 +36,7 @@
 //! older map has named already, and whose file is gone, must NOT take the map's numbers as if it were new:
 //! its pins are missing, and the operator is told.
 
-use azlin_regbase::{AnchorSet, KeyEpoch, MetaGroupId};
+use azlin_regbase::{AnchorSet, AnchorsFrom, KeyEpoch, MapBeside, MapMark, MetaGroupId};
 
 use super::custody::KeyRows;
 use crate::canon::{Canon, Reader, Writer};
@@ -102,8 +102,8 @@ impl EpochPin {
 pub struct KeyPins {
     /// The metadata group.
     group: MetaGroupId,
-    /// The number of the newest cluster map this server has checked.
-    map_epoch: u64,
+    /// The newest cluster map this server has checked.
+    map: MapMark,
     /// The identity key's numbers.
     identity: EpochPin,
     /// The credential key's numbers.
@@ -114,20 +114,20 @@ pub struct KeyPins {
 }
 
 impl KeyPins {
-    /// The pins with these numbers. They are the ones that the signed cluster map number `map_epoch` names
-    /// for the group: a server takes them once, when a map first names it. The map is checked before. It does
+    /// The pins with these numbers. They are the ones that the signed cluster map `map` names for the
+    /// group: a server takes them once, when a map first names it. The map is checked before. It does
     /// not say whose credentials still count; the first look at the rows does ([`KeyPins::raised_by`]).
     ///
     /// Seam: NODEKEYS (the numbers of the map), the tests.
     pub const fn of(
         group: MetaGroupId,
-        map_epoch: u64,
+        map: MapMark,
         identity: EpochPin,
         credential: EpochPin,
     ) -> KeyPins {
         KeyPins {
             group,
-            map_epoch,
+            map,
             identity,
             credential,
             counts_from: KeyEpoch::ZERO,
@@ -139,22 +139,39 @@ impl KeyPins {
         self.group
     }
 
-    /// The number of the newest cluster map this server has checked.
-    pub const fn map_epoch(&self) -> u64 {
-        self.map_epoch
+    /// The newest cluster map this server has checked.
+    pub const fn map(&self) -> MapMark {
+        self.map
     }
 
-    /// Whether these anchors were taken from an older map than the newest one this server has. They are of
-    /// yesterday then: the registry was set back, or the newest map is not written into it yet. An identity
-    /// key they name can be one that was dropped because it was stolen.
+    /// Whether these anchors were taken from the newest map this server has, or from a newer one.
+    ///
+    /// Anchors of an older map are of yesterday: the registry was set back, or the newest map is not written
+    /// into it yet. An identity key they name can be one that was dropped because it was stolen. And two maps
+    /// can have the same number: two operators signed at the same time, or one of the map keys is in other
+    /// hands. Then neither of them counts more than the other, and a number alone would not show it.
+    ///
+    /// # Errors
+    ///
+    /// [`AnchorsFault`] for anchors of an older map, of no map, and of another map with this number.
     ///
     /// This is for whoever opens, makes or seals a key: he can wait for the leader. The check of a connection does
     /// not ask it, or a new map would lock everybody out until the leader has written the new anchors. It takes
     /// the newer anchors of the two, those of the node's own newest map or those of the registry.
     ///
     /// Caller: `plan_rotation`, `open_live`, `open_identity`, `try_waiting_key`, `reseal_command`, `key_status`.
-    pub const fn anchors_behind(&self, anchors: &AnchorSet) -> bool {
-        anchors.map_epoch < self.map_epoch
+    pub fn check_anchors(&self, anchors: &AnchorSet) -> Result<(), AnchorsFault> {
+        match anchors.from.beside(&self.map) {
+            MapBeside::Same | MapBeside::Newer => Ok(()),
+            MapBeside::Older => Err(AnchorsFault::Behind {
+                stored: anchors.from,
+                seen: self.map,
+            }),
+            MapBeside::AnotherWithThisNumber => Err(AnchorsFault::OfAnotherMap {
+                stored: anchors.from,
+                seen: self.map,
+            }),
+        }
     }
 
     /// The numbers of one kind of key.
@@ -191,16 +208,23 @@ impl KeyPins {
 
     /// These pins after a look at a newer map, which names `named` for the group. An example: after the loss
     /// of most servers the owner signs a map with numbers above everything that was ever given out, and a
-    /// server that is left must not give out a lower one. Numbers of another group change nothing.
+    /// server that is left must not give out a lower one. Numbers of another group change nothing, and neither
+    /// do those of another map with the number of the one this server has: only the root key says which one of
+    /// the two counts.
     ///
     /// Seam: NODEKEYS, for each checked map that is newer than the last one.
     pub fn raised_to(&self, named: &KeyPins) -> KeyPins {
         if named.group != self.group {
             return *self;
         }
+        let map = match named.map.beside(&self.map) {
+            MapBeside::Newer => named.map,
+            MapBeside::Same | MapBeside::Older => self.map,
+            MapBeside::AnotherWithThisNumber => return *self,
+        };
         KeyPins {
             group: self.group,
-            map_epoch: self.map_epoch.max(named.map_epoch),
+            map,
             identity: self.identity.raised(named.identity),
             credential: self.credential.raised(named.credential),
             counts_from: self.counts_from.max(named.counts_from),
@@ -222,11 +246,11 @@ impl Canon for EpochPin {
     }
 }
 
-/// Group, map, identity, credential, the lowest key that counts: 30 bytes.
+/// Group, map (number and hash), identity, credential, the lowest key that counts: 78 bytes.
 impl Canon for KeyPins {
     fn put(&self, w: &mut Writer) {
         self.group.put(w);
-        w.u64(self.map_epoch);
+        self.map.put(w);
         self.identity.put(w);
         self.credential.put(w);
         self.counts_from.put(w);
@@ -235,12 +259,38 @@ impl Canon for KeyPins {
     fn get(r: &mut Reader<'_>) -> Result<KeyPins, CanonError> {
         Ok(KeyPins {
             group: <MetaGroupId as Canon>::get(r)?,
-            map_epoch: r.u64()?,
+            map: <MapMark as Canon>::get(r)?,
             identity: EpochPin::get(r)?,
             credential: EpochPin::get(r)?,
             counts_from: <KeyEpoch as Canon>::get(r)?,
         })
     }
+}
+
+/// Why the anchors of the registry are not used.
+///
+/// Caller: `KeyError`, `PlanError`, `key_status`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum AnchorsFault {
+    /// They are of an older map than the newest one this server has checked: after a restore, or for a moment
+    /// after each new map. The leader writes the newest ones first, then the voters, then it goes on with the
+    /// keys.
+    #[error("the registry has the anchors of {stored}, and this server has seen map {seen}")]
+    Behind {
+        /// The map the registry's anchors are from.
+        stored: AnchorsFrom,
+        /// The newest map this server has.
+        seen: MapMark,
+    },
+    /// They are of a map with the number of the one this server has, and it is another one. Waiting does not
+    /// help: the operator has to sign with the root key which one of the two counts.
+    #[error("the registry has the anchors of {stored}, and this server knows another one: {seen}")]
+    OfAnotherMap {
+        /// The map the registry's anchors are from.
+        stored: AnchorsFrom,
+        /// The map this server has.
+        seen: MapMark,
+    },
 }
 
 /// Whether this server has pins at all.
