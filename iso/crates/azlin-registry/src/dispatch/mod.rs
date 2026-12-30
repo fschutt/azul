@@ -60,6 +60,7 @@ pub use by::By;
 pub use command::{Answer, Command, Refresh};
 pub use kinds::{Kind, Sender, Touches};
 
+use self::origin::Job;
 use self::spaces::SpaceStates;
 use self::team_log::TeamStates;
 
@@ -67,7 +68,7 @@ use crate::account::{
     apply_entitlement, apply_invitation, apply_key_revocation, apply_operator, EntitlementVerifier,
     KeyRevocationVerifier, OperatorVerifier, PolicyDefaults,
 };
-use crate::apply::{Applied, ApplyCtx, Code, Refusal};
+use crate::apply::{Applied, ApplyCtx, Code, Refusal, Sure, TimeNotAgreed};
 use crate::check::{rows, takes, AccountSays, NoRow, Which};
 use crate::erase;
 use crate::erase_rows::standing_of;
@@ -179,6 +180,9 @@ pub enum Stopped {
     AnotherKeyIsActive,
     /// The order would make the registry contradict itself.
     Contradiction(Broken),
+    /// It is the regular work, which ends what waited and deletes what is over, and the servers do not agree on the time now. The next
+    /// run tries again.
+    TimeNotAgreed,
 }
 
 /// The name of the rule of the registry that an order would have broken. It is for the log of the
@@ -219,6 +223,7 @@ impl Refusal for Stopped {
             Stopped::Account(why) => why.code(),
             Stopped::AnotherKeyIsActive => Code::NotReady,
             Stopped::Contradiction(_) => Code::BadRequest,
+            Stopped::TimeNotAgreed => TimeNotAgreed.code(),
         }
     }
 
@@ -228,6 +233,7 @@ impl Refusal for Stopped {
             Stopped::Account(why) => why.reason(),
             Stopped::AnotherKeyIsActive => "another_key_is_active",
             Stopped::Contradiction(_) => "contradiction",
+            Stopped::TimeNotAgreed => TimeNotAgreed.reason(),
         }
     }
 
@@ -312,6 +318,16 @@ fn still_takes(view: &impl RegistryRead, command: &Command) -> Result<bool, Stor
     })
 }
 
+/// Whether an order is the regular work: it ends what waited, and deletes what is over.
+fn goes_by_time(kind: Kind) -> bool {
+    match kind.sender() {
+        Sender::Cluster(Job::Tick) => true,
+        Sender::Cluster(Job::Keys | Job::LinkCounts | Job::Map)
+        | Sender::People(..)
+        | Sender::Service(_) => false,
+    }
+}
+
 /// Applies one order, whoever sent it: its changes, its events and its answer. Nobody outside of this
 /// crate calls it, because who sent an order has to be asked first: [`apply_batch`] does.
 ///
@@ -323,6 +339,9 @@ pub(crate) fn apply(
     command: &Command,
 ) -> Result<Applied<Answer>, ApplyError> {
     let ctx = &entry.ctx;
+    if goes_by_time(command.kind()) && ctx.sure == Sure::NotAgreed {
+        return Ok(Applied::nothing(Answer::Stopped(Stopped::TimeNotAgreed)));
+    }
     if !still_takes(view, command)? {
         let stopped = Answer::Stopped(Stopped::NoSuchAccount);
         return Ok(Applied::nothing(stopped));
@@ -333,7 +352,7 @@ pub(crate) fn apply(
                 let stopped = Answer::Stopped(Stopped::AnotherKeyIsActive);
                 return Ok(Applied::nothing(stopped));
             }
-            Ok(apply_refresh(view, ctx, cmd)?.map(Answer::Refresh))
+            Ok(apply_refresh(view, entry.checks.teams, ctx, cmd)?.map(Answer::Refresh))
         }
         Command::Enroll(cmd) => order(view, entry, cmd, Answer::Enroll),
         Command::TeamLog(cmd) => order(view, entry, cmd, Answer::TeamLog),

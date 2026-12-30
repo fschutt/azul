@@ -6,7 +6,7 @@ use azlin_proto::contract4::native::Status;
 use azlin_regbase::{AccountKind, DayStart, EntitlementState, Features, KeyWindow, RegionSet};
 use azlin_registry::account::{files, AccountReply, Files};
 use azlin_registry::testkit::{from_map, Fixture};
-use azlin_registry::{AccountPolicy, AccountRow, Change, MemRegistry, RegistryStore};
+use azlin_registry::{AccountPolicy, AccountRow, Change, MemRegistry, RegistryStore, Sure};
 use azlin_seams::ByteCount;
 use azlin_wire::refuse::{Forbidden, WhyForbidden};
 
@@ -135,7 +135,12 @@ impl Group {
     /// The group applies the order of a server.
     fn apply(&mut self, brought: Brought) -> Result<Taken, Refused> {
         self.entries += 1;
-        let ctx = ApplyCtx::new(MetaGroupId::FIRST, LogIndex::new(self.entries), TODAY);
+        let ctx = ApplyCtx::new(
+            MetaGroupId::FIRST,
+            LogIndex::new(self.entries),
+            TODAY,
+            Sure::Agreed,
+        );
         let Brought { whom, signed, .. } = brought;
         let (changes, reply) = match whom {
             EntitlementFor::Account(account) => {

@@ -10,21 +10,26 @@
 
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
+use std::num::NonZeroU64;
 use std::rc::Rc;
 
 use azlin_chain::{
     AskedTime, CredentialKey, Document, DocumentVerifier, GroupTime, GroupsOfMap, Running, Signed,
-    TeamHead, TimeQuestion, TimeQuestions,
+    SpaceHead, SpaceLog, TeamHead, TimeQuestion, TimeQuestions,
 };
 use azlin_merkle::LeafIndex;
 use azlin_policy::Policy;
 use azlin_regbase::{
-    document_verifier, CosignedBy, DocumentKey, MetaGroupId, Place, SignatureSet, SignerPublic,
-    StrongColumns,
+    document_verifier, CosignedBy, DocumentKey, EntryRead, Kept, MetaGroupId, Place, ReadList,
+    SealPublic, SignatureSet, SignerPublic, StrongColumns,
 };
 use azlin_seams::{
-    hash48, AccountId, AccountKind, ChainSeq, DeviceId, Entropy, EntropyError, GroupId, Hash48,
-    MemberId, MemberKind, RestoreEpoch, SetVerifier, Span, Stamp,
+    hash48, AccountId, AccountKind, ChainSeq, DeviceId, Domain, Entropy, EntropyError, GroupId,
+    Hash48, KeyId, MemberId, MemberKind, RestoreEpoch, SetVerifier, SpaceId, Span, Stamp,
+};
+use azlin_spaces::{
+    apply_stored, write_entry, Actor, Authority, EntryText, HistoryMode, Judged, SpaceKind,
+    SpaceOp, SpaceState, SPACE_CHAIN_DOMAIN,
 };
 use azlin_teamlog::rows::{Row, RowId, RowWay, Shown, TeamRows};
 use azlin_teamlog::{
@@ -33,9 +38,12 @@ use azlin_teamlog::{
     Which, Wipe, TEAM_LOG_DOMAIN,
 };
 use azlin_wire::values::{
-    List, SealedNames, Setting, Signatures, TeamEntryBytes, TeamStateRow, TreePlace, TreeRows,
+    List, SealedNames, Setting, Signatures, SpaceEntryBytes, TeamEntryBytes, TeamStateRow,
+    TreePlace, TreeRows,
 };
-use azlin_wire::verbs::{Cosigner, MemberProof, Neighbours, ProvenRow, TeamEntry, WhoIs};
+use azlin_wire::verbs::{
+    Cosigner, MemberProof, Neighbours, ProvenRow, SpaceEntry, TeamEntry, WhoIs,
+};
 use azul_crypto::kem::kem_keygen_from_seed;
 use azul_crypto::registry::SUITE_STRONG_1024;
 
@@ -197,6 +205,7 @@ impl Company {
             device_keys: company.keys_of(&device(1)),
             random,
             policy: Policy::defaults(AccountKind::Team),
+            names_key: KeyId::from_bytes([0x4E; KeyId::LEN]),
         };
         company.adds(1, &[], genesis);
         company
@@ -279,6 +288,7 @@ impl Company {
             epoch: self.state.tip().epoch(),
             signer: Signer::Device(device(by)),
             op,
+            names: None,
         };
         let along: Vec<DeviceId> = along.iter().map(|n| device(*n)).collect();
         self.takes(self.signed(&entry, &device(by), &along));
@@ -306,6 +316,28 @@ impl Company {
             names: Setting::Is(SealedNames::new(b"sealed names".to_vec()).expect("short")),
             entry: TeamEntryBytes::new(bytes.clone()).expect("a short entry"),
         }
+    }
+
+    /// The signature of a device under any text. Example: under an entry of a member list.
+    pub fn signs(&self, device: &DeviceId, domain: &Domain, text: &[u8]) -> Signatures {
+        let mut drawn = Drawn::new(&[device.as_bytes(), text]);
+        let set = self.key(device).sign(domain, text, &mut drawn);
+        let set = set.expect("a signature").as_bytes().to_vec();
+        Signatures::new(set).expect("a set")
+    }
+
+    /// What a device has that has read the log up to now, and that reads nothing more.
+    pub fn read_so_far(&self) -> ReadSoFar<TeamState> {
+        ReadSoFar {
+            state: self.settled(),
+            hashes: self.log.iter().map(|(_, entry)| entry.hash).collect(),
+        }
+    }
+
+    /// The entry at a place, as the storage reads it.
+    pub fn entry_at(&self, place: ChainSeq) -> Result<TeamEntry, NoSuchEntry> {
+        let found = self.log.get(place.get() as usize);
+        found.map(|(sent, _)| sent.clone()).ok_or(NoSuchEntry)
     }
 
     /// Checks an entry as a member does, and applies it.
@@ -449,6 +481,160 @@ impl Company {
         };
         show(&team, &rows, who, self.now, &mut entry)
     }
+}
+
+/// A list as a device has read it, and the hashes of its entries.
+#[derive(Clone, Debug)]
+pub struct ReadSoFar<T> {
+    /// The list after the last entry that was read.
+    pub state: T,
+    hashes: Vec<Hash48>,
+}
+
+impl<T> ReadList for ReadSoFar<T> {
+    fn restores(&self) -> RestoreEpoch {
+        RestoreEpoch::new(0)
+    }
+
+    fn entry(&self, seq: ChainSeq) -> EntryRead {
+        match self.hashes.get(seq.get() as usize) {
+            Some(hash) => EntryRead::Hash(*hash),
+            None => EntryRead::NotReadYet,
+        }
+    }
+
+    fn kept_since(&self, _: RestoreEpoch) -> Kept {
+        Kept::NotKnown
+    }
+}
+
+/// A space of a company with its member list, and the real signatures of the devices under it.
+///
+/// Whether somebody may give an order is not checked here, because that is the question of `azlin_spaces`: the test says by
+/// which rule it was let in.
+#[derive(Clone, Debug)]
+pub struct Space {
+    read: ReadSoFar<SpaceState>,
+    log: Vec<SpaceEntry>,
+}
+
+impl Space {
+    /// Member `by` makes the space number `n` with his first device, and manages it.
+    pub fn new(company: &Company, by: u8, n: u8) -> Space {
+        let mut space = Space {
+            read: ReadSoFar {
+                state: SpaceState::new(SpaceId::from_bytes([n; 16]), company.account()),
+                hashes: Vec::new(),
+            },
+            log: Vec::new(),
+        };
+        let create = SpaceOp::Create {
+            kind: SpaceKind::Shared,
+            history: HistoryMode::Full,
+            first_manager: member(by),
+            key_id: KeyId::from_bytes([n; 32]),
+        };
+        space.adds(company, by, Authority::Creator, create);
+        space
+    }
+
+    /// The number of the space.
+    pub fn id(&self) -> SpaceId {
+        self.read.state.id()
+    }
+
+    /// The state after the newest entry.
+    pub fn state(&self) -> &SpaceState {
+        &self.read.state
+    }
+
+    /// What a device has that has read the list up to now, and that reads nothing more.
+    pub fn read_so_far(&self) -> ReadSoFar<SpaceState> {
+        self.read.clone()
+    }
+
+    /// The entry at a place, as the storage reads it.
+    pub fn entry_at(&self, place: ChainSeq) -> Result<SpaceEntry, NoSuchEntry> {
+        let found = self.log.get(place.get() as usize);
+        found.cloned().ok_or(NoSuchEntry)
+    }
+
+    /// An order that would come next, signed by the first device of member `by`. It is not in the list.
+    pub fn next(&self, company: &Company, by: u8, op: SpaceOp) -> SpaceEntry {
+        self.signed(company, by, op).1
+    }
+
+    fn signed(
+        &self,
+        company: &Company,
+        by: u8,
+        op: SpaceOp,
+    ) -> (azlin_spaces::SpaceEntry, SpaceEntry) {
+        let text = EntryText {
+            space: self.id(),
+            seq: ChainSeq::new(self.log.len() as u64),
+            prev: self.read.hashes.last().copied().unwrap_or(Hash48::ZERO),
+            epoch: RestoreEpoch::new(0),
+            signer: device(by),
+            team: company.place(),
+            op,
+        };
+        let written = write_entry(&text).expect("a short entry");
+        let signatures = company.signs(&device(by), &SPACE_CHAIN_DOMAIN, &written);
+        let bytes = text.preimage().expect("a short entry");
+        let sent = SpaceEntry {
+            entry: SpaceEntryBytes::new(bytes).expect("a short entry"),
+            signatures: signatures.clone(),
+            cosigners: List::new(Vec::new()).expect("none"),
+            passkeys: List::new(Vec::new()).expect("none"),
+        };
+        let set = signatures.as_bytes().to_vec();
+        let entry = text.signed(set, Vec::new(), Vec::new());
+        (entry.expect("a short entry"), sent)
+    }
+
+    /// The next entry, signed by the first device of member `by`, whom this rule allows it.
+    pub fn adds(&mut self, company: &Company, by: u8, authority: Authority, op: SpaceOp) {
+        let (entry, sent) = self.signed(company, by, op);
+        let judged = Judged {
+            by: Actor {
+                account: company.account(),
+                member: member(by),
+            },
+            authority,
+            counts_from: company.now(),
+            wait: None,
+        };
+        let state = &mut self.read.state;
+        apply_stored(state, &entry, &judged, company.now()).expect("the test has checked it");
+        self.read.hashes.push(entry.hash);
+        self.log.push(sent);
+    }
+
+    /// The head that honest servers sign now.
+    pub fn head(&self, company: &Company, servers: &Servers) -> Signed<SpaceHead> {
+        let newest = self.state().chain_head().expect("a first entry");
+        servers.sign(SpaceHead {
+            account: company.account(),
+            space: self.id(),
+            place: Place {
+                seq: newest.seq,
+                hash: newest.hash,
+                restores: RestoreEpoch::new(0),
+            },
+            log: SpaceLog::Never {
+                next: NonZeroU64::MIN,
+                restores: RestoreEpoch::new(0),
+            },
+            signed: company.now(),
+        })
+    }
+}
+
+/// A key to which somebody seals files, the one with the number `n`.
+pub fn seal_key(n: u8) -> SealPublic {
+    let (public, _) = kem_keygen_from_seed(SUITE_STRONG_1024, &[n; 32]).expect("a key");
+    SealPublic::new(public.suite, public.bytes).expect("the length of the suite")
 }
 
 /// The log of the test has no entry at that place.

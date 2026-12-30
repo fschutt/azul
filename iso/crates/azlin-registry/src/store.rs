@@ -32,6 +32,7 @@ use azlin_regbase::{
 };
 use azlin_seams::{ByteCount, ChainSeq, Hash48};
 
+use crate::as_guest::{self, ChangedGuests, Guests};
 use crate::cluster_rows::{adds_map_key, TakenMap};
 use crate::entries::{EntriesLimit, EntryKey, EntryRow, LogMark, LogOf, ENTRY_LENGTH_MOST};
 use crate::erase_rows::{
@@ -236,6 +237,9 @@ macro_rules! registry_read_methods {
             /// Every map key that the group knows, each with the word of the root key, in the order of their numbers. The ones that
             /// were replaced are among them: their successors end them, and `azlin_cluster_map::keys::key_trust` reads all of them.
             fn map_keys(&self) -> Vec<azlin_cluster_map::keys::KeyRow>;
+            /// The latest time on which the servers agreed ([`Sure::Agreed`](crate::apply::Sure)): the time of the newest entry that says
+            /// so. Waits end by this one, and never by the clock of one server: see [`settles_to`](crate::apply::settles_to).
+            fn agreed_time(&self) -> LeaderTime;
             /// The key epoch rows of one metadata group in key order; at most
             /// [`KEY_EPOCHS_PER_GROUP_MAX`].
             fn key_epochs(&self, group: MetaGroupId) -> Vec<KeyEpochRow>;
@@ -275,6 +279,8 @@ macro_rules! registry_read_methods {
             fn space_rows_page(&self, account: &AccountId, from: &$crate::space_rows::SpaceRowKey, limit: EntriesLimit) -> Vec<$crate::space_rows::SpaceRowOf>;
             /// Who has the space with this number, or `None` when nobody ever made one.
             fn space_owner(&self, space: &$crate::base::SpaceId) -> Option<$crate::erase_rows::Owner>;
+            /// The spaces of other accounts that somebody was let into and where his grant has not ended, in the order of their numbers, behind `after`.
+            fn spaces_as_guest(&self, account: &AccountId, member: &MemberId, after: Option<&$crate::base::SpaceId>, limit: PageLimit) -> Vec<$crate::base::SpaceId>;
             /// One row beside the team log of an account: a wrapped key, a note, a way back.
             fn team_row(&self, account: &AccountId, key: &$crate::team_rows::TeamRowKey) -> Option<$crate::team_rows::TeamRowOf>;
             /// The rows beside the team log of an account from the key `from` on, that one included.
@@ -675,6 +681,9 @@ pub fn anchors_fit(anchors: &AnchorSet) -> Result<(), StoreError> {
     })
 }
 
+/// After every other time.
+const ALWAYS: LeaderTime = LeaderTime::from_secs(u64::MAX);
+
 /// The in-memory registry: the implementation every test and the simulation uses, with the same
 /// answers a SQL store gives (bounded pages in key order, work lists oldest first).
 ///
@@ -685,6 +694,8 @@ pub fn anchors_fit(anchors: &AnchorSet) -> Result<(), StoreError> {
 /// state).
 #[derive(Clone, Debug, Default)]
 pub struct MemRegistry {
+    /// See [`MemRegistry::agree_until`]. In a node it is written with each entry whose time is agreed.
+    agreed_time: Option<LeaderTime>,
     accounts: BTreeMap<AccountId, AccountRow>,
     /// What the objects of each account have. In a node their own tables say it.
     stored: BTreeMap<AccountId, ByteCount>,
@@ -710,6 +721,7 @@ pub struct MemRegistry {
     space_rows: BTreeMap<(AccountId, SpaceRowKey), SpaceRowOf>,
     share_rows: BTreeMap<AccountId, BTreeMap<ShareRowKey, ShareRowOf>>,
     space_owners: BTreeMap<SpaceId, Owner>,
+    guests: Guests,
     share_owners: BTreeMap<SharedId, Owner>,
     team_rows: BTreeMap<(AccountId, TeamRowKey), TeamRowOf>,
     sync: SyncTable,
@@ -745,6 +757,11 @@ impl MemRegistry {
     /// Puts an object there, as `pack_commit` does in a node.
     pub fn put_object(&mut self, at: ObjectAt, fact: ObjectFact) {
         self.sync.put_object(at, fact);
+    }
+
+    /// Says up to which time the servers agree from now on. Before the first call they agree on every time.
+    pub fn agree_until(&mut self, time: LeaderTime) {
+        self.agreed_time = Some(time);
     }
 
     /// How many accounts there are.
@@ -923,6 +940,7 @@ impl MemRegistry {
             Taken::SpaceRow(key) => {
                 self.space_rows.remove(&(account, *key));
                 self.space_owners.extend(ends_space(key));
+                self.guests.put(as_guest::taken(key));
             }
             Taken::ShareRow(key) => {
                 if let Some(rows) = self.share_rows.get_mut(&account) {
@@ -998,6 +1016,7 @@ impl MemRegistry {
             }
             Change::PutSpaceRow(row) => {
                 self.space_owners.extend(begins_space(row));
+                self.guests.put(as_guest::said_by(row));
                 self.space_rows
                     .insert((row.account, row.key()), row.clone());
             }
@@ -1240,6 +1259,10 @@ impl RegistryRead for MemRegistry {
         Ok(self.map_keys.values().cloned().collect())
     }
 
+    fn agreed_time(&self) -> Result<LeaderTime, StoreError> {
+        Ok(self.agreed_time.unwrap_or(ALWAYS))
+    }
+
     fn key_epochs(&self, group: MetaGroupId) -> Result<Vec<KeyEpochRow>, StoreError> {
         let rows: Vec<KeyEpochRow> = self
             .key_epochs
@@ -1445,6 +1468,16 @@ impl RegistryRead for MemRegistry {
 
     fn space_owner(&self, space: &SpaceId) -> Result<Option<Owner>, StoreError> {
         Ok(self.space_owners.get(space).copied())
+    }
+
+    fn spaces_as_guest(
+        &self,
+        account: &AccountId,
+        member: &MemberId,
+        after: Option<&SpaceId>,
+        limit: PageLimit,
+    ) -> Result<Vec<SpaceId>, StoreError> {
+        Ok(self.guests.page((account, member), after, limit))
     }
 
     fn team_row(
@@ -1728,6 +1761,7 @@ pub struct Overlay<'a, R: RegistryRead> {
     space_rows: BTreeMap<(AccountId, SpaceRowKey), Option<SpaceRowOf>>,
     share_rows: BTreeMap<AccountId, BTreeMap<ShareRowKey, Option<ShareRowOf>>>,
     space_owners: BTreeMap<SpaceId, Owner>,
+    guests: ChangedGuests,
     share_owners: BTreeMap<SharedId, Owner>,
     team_rows: BTreeMap<(AccountId, TeamRowKey), Option<TeamRowOf>>,
     sync: SyncOver,
@@ -1761,6 +1795,7 @@ impl<'a, R: RegistryRead> Overlay<'a, R> {
             log_marks: BTreeMap::new(),
             space_rows: BTreeMap::new(),
             space_owners: BTreeMap::new(),
+            guests: ChangedGuests::default(),
             share_rows: BTreeMap::new(),
             share_owners: BTreeMap::new(),
             team_rows: BTreeMap::new(),
@@ -1792,6 +1827,7 @@ impl<'a, R: RegistryRead> Overlay<'a, R> {
             Taken::SpaceRow(key) => {
                 self.space_rows.insert((account, *key), None);
                 self.space_owners.extend(ends_space(key));
+                self.guests.put(as_guest::taken(key));
             }
             Taken::ShareRow(key) => {
                 self.share_rows
@@ -1900,6 +1936,7 @@ impl<'a, R: RegistryRead> Overlay<'a, R> {
                 }
                 Change::PutSpaceRow(row) => {
                     self.space_owners.extend(begins_space(row));
+                    self.guests.put(as_guest::said_by(row));
                     self.space_rows
                         .insert((row.account, row.key()), Some(row.clone()));
                 }
@@ -2199,6 +2236,10 @@ impl<R: RegistryRead> RegistryRead for Overlay<'_, R> {
         // one that stands is never replaced
         rows.extend(self.base.map_keys()?.into_iter().map(|row| (row.gen, row)));
         Ok(rows.into_values().collect())
+    }
+
+    fn agreed_time(&self) -> Result<LeaderTime, StoreError> {
+        self.base.agreed_time()
     }
 
     fn key_epochs(&self, group: MetaGroupId) -> Result<Vec<KeyEpochRow>, StoreError> {
@@ -2519,6 +2560,19 @@ impl<R: RegistryRead> RegistryRead for Overlay<'_, R> {
             Some(account) => Ok(Some(*account)),
             None => self.base.space_owner(space),
         }
+    }
+
+    fn spaces_as_guest(
+        &self,
+        account: &AccountId,
+        member: &MemberId,
+        after: Option<&SpaceId>,
+        limit: PageLimit,
+    ) -> Result<Vec<SpaceId>, StoreError> {
+        self.guests.page((account, member), after, limit, |from| {
+            self.base
+                .spaces_as_guest(account, member, from, PageLimit::MAX)
+        })
     }
 
     fn team_row(

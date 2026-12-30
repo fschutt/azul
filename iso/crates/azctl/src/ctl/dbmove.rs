@@ -34,12 +34,14 @@ use serde_json::json;
 
 use azinit::s3d::papers::Bundle;
 use azinit::util::http::control_client;
+use azinit::util::now;
 
 use super::config::{confirm, secret_name, CtlConfig};
 use super::control::Ctl;
 use super::dbcheck;
 use super::dbsetup::{self, database_name, provider_name, TOKEN_DAYS};
 use super::keychain;
+use super::map::end_key::sign_ends_again;
 use super::map::{own_trust, published, signing_key, DEFAULT_CLUSTER};
 use super::out::{self, Action};
 use super::providers::configured;
@@ -447,7 +449,8 @@ async fn renew_everybody<W: Wire>(
     Ok(left)
 }
 
-/// Signs the lists of all servers again with `key`, when it takes the place of the map key before (`azctl map key rotate` calls it).
+/// Signs the lists of all servers and the words about ended keys again with `key`, when it takes the place of the map key before
+/// (`azctl map key rotate` calls it).
 ///
 /// # Errors
 /// The database does not answer, or the cluster of `key` has no map.
@@ -457,7 +460,11 @@ pub async fn sign_lists_again(ctl: &Ctl, key: &MapKey) -> anyhow::Result<SignedA
     // a removed server keeps the list that it has, and nobody makes it good for longer
     let servers: Vec<ServerId> = cluster.map.members().map(|s| s.id).collect();
     let ours = lists::addresses_of(ctl);
-    lists::sign_lists_again(ctl, &cluster.trust, key, &ours, &servers).await
+    let mut again = lists::sign_lists_again(ctl, &cluster.trust, key, &ours, &servers).await?;
+    let ends = sign_ends_again(ctl, &cluster.trust, key).await?;
+    again.ends = ends.signed;
+    again.left.extend(ends.left);
+    Ok(again)
 }
 
 // ---- azctl db move ----------------------------------------------------------------------------------------------------------------
@@ -499,6 +506,9 @@ pub struct EverybodyMoved(());
 
 /// How far the move of `db` is. `lists`: the newest list of each server that the operator signed. `says`: which list each server uses, or
 /// why its word does not count.
+///
+/// A server that knows a list with a higher number than the newest one here gets a new list. Somebody has deleted its row, and nobody can
+/// say to which address that list leads.
 #[must_use]
 pub fn stage(
     db: Db,
@@ -514,8 +524,11 @@ pub fn stage(
         .iter()
         .copied()
         .filter(|server| {
-            let list = lists.get(server);
-            !list.is_some_and(|list| lists::leads_to(list, addresses))
+            let knows = says.get(server).and_then(|says| says.as_ref().ok());
+            let knows = knows.map_or(0, lists::number_in);
+            !lists
+                .get(server)
+                .is_some_and(|list| lists::leads_to(list, addresses) && knows <= list.number())
         })
         .collect();
     if !missing.is_empty() {
@@ -543,7 +556,8 @@ pub fn stage(
 /// The stage of the move of `db` in `cluster`.
 async fn stage_of(ctl: &Ctl, cluster: &Cluster, db: Db) -> anyhow::Result<Stage> {
     let servers: Vec<ServerId> = cluster.map.members().map(|s| s.id).collect();
-    let there = lists::newest(ctl, &cluster.trust, &servers).await?;
+    let trust = &cluster.trust;
+    let there = lists::newest(ctl, trust, &servers, |gen| trust.accepts(gen, now())).await?;
     let words = lists::words(ctl).await?.into_iter();
     let says = words
         .map(|(server, said)| (server, lists::says(said.word)))

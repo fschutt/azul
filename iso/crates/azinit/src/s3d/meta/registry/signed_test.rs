@@ -17,7 +17,9 @@ use azlin_registry::account::{
     EntitlementError, EntitlementVerifier, KeyRevocationCmd, KeyRevocationOutcome, OperatorRowCmd,
 };
 use azlin_registry::testkit::{from_map, Fixture};
-use azlin_registry::{registry_digest, ApplyCtx, Change, MemRegistry, RegistryRead, RegistryStore};
+use azlin_registry::{
+    registry_digest, ApplyCtx, Change, MemRegistry, RegistryRead, RegistryStore, Sure,
+};
 use azlin_seams::ByteCount;
 
 use super::super::super::db::MetaDb;
@@ -46,7 +48,12 @@ fn at(seconds: u64) -> LeaderTime {
 }
 
 fn ctx(index: u64) -> ApplyCtx {
-    ApplyCtx::new(MetaGroupId::FIRST, LogIndex::new(index), at(12 * HOUR))
+    ApplyCtx::new(
+        MetaGroupId::FIRST,
+        LogIndex::new(index),
+        at(12 * HOUR),
+        Sure::Agreed,
+    )
 }
 
 fn bytes(text: &str) -> SignedBytes {

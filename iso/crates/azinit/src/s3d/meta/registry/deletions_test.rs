@@ -7,11 +7,13 @@ use std::time::Duration;
 use azlin_erasure::{Erased, Erasing, OncePart, Stage};
 use azlin_proto::units::Millis;
 use azlin_regbase::{AccountKind, AccountRole, DayStart, MemberId};
+use azlin_registry::dispatch::Checks;
 use azlin_registry::erase_rows::EraseRow;
 use azlin_registry::rows::{AccountState, MemberState};
 use azlin_registry::testkit::Fixture;
-use azlin_registry::Change;
+use azlin_registry::{Change, RegistryRead, StoreError};
 
+use super::super::issue::Signs;
 use super::super::leader_tests::{Leader, DAY, T0};
 use super::super::look::look;
 use super::*;
@@ -197,4 +199,84 @@ async fn without_the_order_in_the_team_log_no_account_goes() {
     assert!(told[0].contains(&format!("{ANNA:?}")), "{told:?}");
     assert_eq!((leader.entries(), clocks.asked()), (before, 0));
     assert!(there(&leader).await.0);
+}
+
+/// A leader who gets this answer to each step for Anna's account.
+struct NotForAnna<'a> {
+    leader: &'a Leader,
+    why: NodeError,
+    asked: AtomicUsize,
+}
+
+impl Leads for NotForAnna<'_> {
+    fn signs(&self) -> &dyn Signs {
+        self.leader.signs()
+    }
+
+    fn now(&self) -> LeaderTime {
+        self.leader.now()
+    }
+
+    async fn look_with<T: Send + 'static>(
+        &self,
+        rows: impl FnOnce(&dyn RegistryRead, &Checks<'_>) -> Result<T, StoreError> + Send + 'static,
+    ) -> Result<T, NodeError> {
+        self.leader.look_with(rows).await
+    }
+
+    async fn log(&self, order: &Command) -> Result<Answer, NodeError> {
+        if order.account() != Some(ANNA) {
+            return self.leader.log(order).await;
+        }
+        self.asked.fetch_add(1, Ordering::SeqCst);
+        Err(match &self.why {
+            NodeError::Unavailable(why) => NodeError::Unavailable(why.clone()),
+            other => NodeError::Internal(other.to_string()),
+        })
+    }
+}
+
+/// A row of Anna's account is damaged, so the leader's trial refuses each step for it. RED when Bob's account waits for hers, and when
+/// nobody hears of it.
+#[tokio::test]
+async fn a_step_that_the_group_refuses_holds_up_only_its_account() {
+    let leader = Leader::new().await;
+    for one in [ANNA, BOB] {
+        leader.commit(&account(one, 3));
+        leader.commit(&begun(one));
+    }
+    let clocks = OurClocks::right().await;
+    let refused = NotForAnna {
+        leader: &leader,
+        why: NodeError::Internal("the metadata cannot take this request".into()),
+        asked: AtomicUsize::new(0),
+    };
+    let told = go_on(&refused, &clocks).await;
+    assert_eq!(told.len(), 1, "{told:?}");
+    assert!(told[0].contains(&format!("{ANNA:?}")), "{told:?}");
+    assert_eq!(there(&leader).await, (true, false));
+    assert_eq!(refused.asked.load(Ordering::SeqCst), 1, "once in a look");
+}
+
+/// Most servers of the group are away. Every further step would wait for them again, and it is no fault of an account.
+#[tokio::test]
+async fn without_a_majority_the_look_ends_at_the_first_step() {
+    let leader = Leader::new().await;
+    for one in [ANNA, BOB] {
+        leader.commit(&account(one, 3));
+        leader.commit(&begun(one));
+    }
+    let clocks = OurClocks::right().await;
+    let before = leader.entries();
+    let away = NotForAnna {
+        leader: &leader,
+        why: NodeError::Unavailable("no majority".into()),
+        asked: AtomicUsize::new(0),
+    };
+    assert_eq!(go_on(&away, &clocks).await, QUIET);
+    assert_eq!(away.asked.load(Ordering::SeqCst), 1);
+    assert_eq!(
+        (there(&leader).await, leader.entries()),
+        ((true, true), before)
+    );
 }

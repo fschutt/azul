@@ -271,6 +271,7 @@ fn answers() -> Vec<Answer> {
         Stopped::Account(AccountSays::Closed),
         Stopped::AnotherKeyIsActive,
         Stopped::Contradiction(broken.clone()),
+        Stopped::TimeNotAgreed,
     ];
     let accounts = [
         AccountOutcome::Done(AccountReply {

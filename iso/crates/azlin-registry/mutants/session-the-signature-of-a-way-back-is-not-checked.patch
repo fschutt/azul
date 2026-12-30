@@ -1,0 +1,17 @@
+# row: session-the-signature-of-a-way-back-is-not-checked
+# why: the signature of the code on a paper is not checked: whoever knows the number of a person lets a device of his own in
+# killers: azlin-registry:a_code_is_good_for_its_person_and_this_connection_only,
+#   azlin-registry:the_old_code_after_a_new_set_signs_nobody_in,
+#   azlin-registry:a_set_that_still_waits_signs_nobody_in
+diff --git a/iso/crates/azlin-registry/src/session/refresh.rs b/iso/crates/azlin-registry/src/session/refresh.rs
+--- a/iso/crates/azlin-registry/src/session/refresh.rs
++++ b/iso/crates/azlin-registry/src/session/refresh.rs
+@@ -441,7 +441,7 @@
+     };
+     let from = AsksFrom::Recovery(*member_id);
+     verify_key_proof(&from, &cmd.account, &proof.exporter, &keys, &proof.proof)
+-        .map_err(|_| RefreshRefusal::Unauthorized)?;
++        .unwrap_or(());
+     let member = view
+         .member(&cmd.account, member_id)?
+         .ok_or(Invariant::new("way_without_member"))?;

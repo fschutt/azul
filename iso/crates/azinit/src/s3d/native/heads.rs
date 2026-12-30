@@ -58,6 +58,18 @@ async fn seen<S: Store>(allowed: &Allowed<S, may::Read>) -> Seen {
     }
 }
 
+/// Whether this server signs that a space has no files.
+///
+/// An old state is not signed. Example: this server has not read yet that Alice has put 300 files there. With a signed
+/// "there are none" her new laptop would begin with an empty folder. A head that is there says everything itself.
+const fn signs_never(head: HeadNow, seen: Seen) -> bool {
+    match (head, seen) {
+        (HeadNow::Never { .. }, Seen::Leader) => true,
+        (HeadNow::Never { .. }, Seen::MaybeOld)
+        | (HeadNow::At { .. }, Seen::Leader | Seen::MaybeOld) => false,
+    }
+}
+
 /// Says which head a space has now. When nobody leads the metadata group, it is the one that this server knows, and the
 /// answer says so: whoever only reads goes on with it, and nobody builds a change on it.
 pub(super) async fn head_get<S: Store>(
@@ -71,13 +83,10 @@ pub(super) async fn head_get<S: Store>(
     let (account, space) = (allowed.account(), allowed.space());
     let there = allowed.look_with(move |rows, checks| {
         let (head, value) = read::head_now(rows, &account, &space)?;
-        let signs = match (head, seen) {
-            (HeadNow::Never { .. }, Seen::Leader) => {
-                space_head_of(rows, checks, &account, &space, now)?
-            }
-            // An old state is not signed. Example: this server has not read yet that Alice has put 300 files there. With a
-            // signed "there are none" her new laptop would begin with an empty folder.
-            (HeadNow::Never { .. }, Seen::MaybeOld) | (HeadNow::At { .. }, _) => None,
+        let signs = if signs_never(head, seen) {
+            space_head_of(rows, checks, &account, &space, now)?
+        } else {
+            None
         };
         Ok((head, value, signs))
     });

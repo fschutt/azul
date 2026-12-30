@@ -1,0 +1,14 @@
+# row: W1S9I-c-a-dispute-is-forgotten
+# why: two maps have one number, and the next map is taken as if there were one
+# killers: azlin-registry:an_older_map_and_a_second_one_with_this_number_are_refused
+diff --git a/iso/crates/azlin-registry/src/dispatch/map.rs b/iso/crates/azlin-registry/src/dispatch/map.rs
+--- a/iso/crates/azlin-registry/src/dispatch/map.rs
++++ b/iso/crates/azlin-registry/src/dispatch/map.rs
+@@ -321,7 +321,6 @@
+     if let Some(mut taken) = before {
+         if taken.memory.dispute != seen.dispute {
+             taken.memory.dispute = seen.dispute;
+-            applied.changes.push(Change::PutTakenMap(taken));
+         }
+     }
+     applied

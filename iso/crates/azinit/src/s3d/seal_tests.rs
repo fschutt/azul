@@ -4,7 +4,7 @@
 
 use super::*;
 use azlin_proto::control::{Bucket, ControlSnapshot, ShareGrant};
-use azlin_proto::raft::{ExemptReason, ObjectMeta, PartMeta, Proof, StoredBytes};
+use azlin_proto::raft::{ExemptReason, ObjectMeta, PartMeta, Proof, StoredBytes, Sure};
 
 use crate::s3d::meta::db::MetaDb;
 
@@ -223,7 +223,7 @@ fn k12_1_every_charged_write_kind_is_held_to_the_grant() {
 fn k8_8_the_leader_s_seal_stamps_no_earlier_than_the_group_s_time() {
     let mut db = MetaDb::open_memory().unwrap();
     let mut put = writes("owner", "k", "u").remove(0);
-    put.stamp(1000);
+    put.stamp(1000, Sure::Agreed);
     apply(&mut db, 1, &put);
     assert_eq!(db.leader_time().unwrap(), 1000);
     let snap = snap();
@@ -262,7 +262,7 @@ fn k2_2_the_leader_s_seal_refuses_a_session_under_a_nonce_in_use() {
         replaces: None,
     };
     let mut first = open(1, 7, 1);
-    first.stamp(10);
+    first.stamp(10, Sure::Agreed);
     assert_eq!(apply(&mut db, 1, &first), RaftResponse::Ok);
     let snap = snap();
     let r = seal(&db, &snap, 20, open(2, 7, 1), 2, None);

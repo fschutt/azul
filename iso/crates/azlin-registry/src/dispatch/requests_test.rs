@@ -3,12 +3,15 @@
 use azlin_regbase::{sign_sender, AccountId, DocumentKey, DropId, SpaceId};
 use azlin_requests::Coming;
 use azlin_seams::ByteCount;
-use azlin_spaces::RequestRow;
+use azlin_spaces::{Actor, RequestRow};
 use azlin_wire::verbs::{Audience, LinkKind};
 
-use super::{here, taken_out, written, NotTaken, NumberTaken, RequestsCmd, RequestsReply, Upload};
+use super::{
+    here, take, taken_out, written, NotTaken, NumberTaken, RequestsCmd, RequestsReply, Upload,
+};
 use crate::apply::{refusal_defects, Applied};
 use crate::canon::{from_slice, to_vec};
+use crate::check::tests::bed::{self, Bed, ANNA, NOW, PHOTOS};
 use crate::dispatch::links::look::request;
 use crate::dispatch::tests::support::{entry, TODAY};
 use crate::dispatch::Order;
@@ -301,4 +304,40 @@ fn an_order_is_the_same_after_the_log_and_each_refusal_has_its_word() {
     for why in NotTaken::VARIANTS {
         assert_eq!(refusal_defects(why), Vec::<&str>::new(), "{why:?}");
     }
+}
+
+/// A thief has Anna's phone and makes a request with it. She locks everything but her laptop, and looks at the requests of the space: she sets
+/// the one that she wants to keep once more.
+#[test]
+fn a_request_from_before_the_lock_takes_no_files_until_it_is_set_again() {
+    let mut team = Bed::new();
+    team.gets_a_phone(ANNA, ANNA);
+    let set = |team: &mut Bed, secs| {
+        let row = RequestRow {
+            by: Actor {
+                account: bed::account(),
+                member: bed::member(ANNA),
+            },
+            set_at: bed::at(secs),
+            ..request_row(bed::at(NOW + HOUR).as_secs())
+        };
+        let change = written(&team.fx.reg, bed::account(), PHOTOS, row);
+        team.fx.reg.seed(&[change.unwrap().unwrap()]);
+    };
+    let upload = Upload {
+        account: bed::account(),
+        coming: coming(1, 500, None),
+        sender: None,
+    };
+    let why = |team: &Bed, secs| {
+        let taken = take(&team.fx.reg, team.teams(), &upload, bed::at(secs));
+        taken.unwrap().err()
+    };
+
+    set(&mut team, NOW);
+    assert_eq!(why(&team, NOW), None);
+    team.locks_the_others(ANNA, NOW);
+    assert_eq!(why(&team, NOW), Some(NotTaken::Over));
+    set(&mut team, NOW + 1);
+    assert_eq!(why(&team, NOW + 1), None);
 }

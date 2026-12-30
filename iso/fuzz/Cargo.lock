@@ -323,6 +323,7 @@ dependencies = [
  "azlin-creds",
  "azlin-erasure",
  "azlin-guest-proof",
+ "azlin-keycert",
  "azlin-keys",
  "azlin-known",
  "azlin-linkpass",
@@ -331,6 +332,7 @@ dependencies = [
  "azlin-metabatch",
  "azlin-metasafety",
  "azlin-node-setup",
+ "azlin-oprows",
  "azlin-orders",
  "azlin-priceview",
  "azlin-proto",
@@ -572,11 +574,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "azlin-keycert"
+version = "0.1.0"
+dependencies = [
+ "azlin-proto",
+ "azlin-regbase",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "azlin-keys"
 version = "0.1.0"
 dependencies = [
  "azlin-cbor",
  "azlin-crypto",
+ "getrandom 0.2.17",
  "subtle",
  "zeroize",
 ]
@@ -658,6 +670,15 @@ dependencies = [
  "serde",
  "serde_json",
  "zstd",
+]
+
+[[package]]
+name = "azlin-oprows"
+version = "0.1.0"
+dependencies = [
+ "azlin-proto",
+ "azlin-regbase",
+ "thiserror 2.0.21",
 ]
 
 [[package]]

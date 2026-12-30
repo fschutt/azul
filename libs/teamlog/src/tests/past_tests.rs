@@ -7,10 +7,10 @@ use std::collections::BTreeSet;
 
 use azlin_policy::Policy;
 use azlin_seams::sim::Rng;
-use azlin_seams::{AccountKind, ChainSeq, MemberKind, RestoreEpoch, Stamp};
+use azlin_seams::{AccountKind, ChainSeq, MemberKind, RestoreEpoch, Span, Stamp};
 
 use super::kit::{
-    account, at, device, device_remove_op, group, hash, keys, member, secret_hash, Kit,
+    account, at, device, device_remove_op, group, hash, keys, member, names_key, secret_hash, Kit,
 };
 use crate::devices::DeviceState;
 use crate::members::{AppSpec, MemberState};
@@ -487,6 +487,64 @@ fn the_place_for_a_time_is_the_last_one_before_it() {
     );
 }
 
+/// The rule of a company asks for two admins. Whoever reads an order of last month counts the admins of last month:
+/// nobody who was only invited, suspended or out, and no app.
+#[test]
+fn the_admins_are_counted_as_they_were_then() {
+    let mut kit = Kit::new(AccountKind::Business);
+    let mut expected = vec![(newest(&kit.state), 1)];
+    let mut then_there_are = |kit: &Kit, admins: usize| {
+        expected.push((newest(&kit.state), admins));
+    };
+    assert!(kit.invite(2, Role::Admin, &[]).applied);
+    then_there_are(&kit, 1);
+    assert!(kit.join(2).applied);
+    then_there_are(&kit, 2);
+    kit.enrol(3, Role::Member, &[]);
+    then_there_are(&kit, 2);
+    let robot = Op::MemberInvite {
+        member: member(4),
+        kind: MemberKind::App,
+        role: Role::Admin,
+        invite_hash: secret_hash(4),
+        groups: BTreeSet::new(),
+        app: Some(AppSpec {
+            scopes: BTreeSet::new(),
+            expires_at: None,
+        }),
+    };
+    assert!(kit.step(1, 1, robot).applied);
+    assert!(kit.join(4).applied);
+    then_there_are(&kit, 2);
+    let role = |n: u8, role: Role| Op::MemberRole {
+        member: member(n),
+        role,
+        admin_scope: None,
+    };
+    assert!(kit.step(1, 1, role(3, Role::Owner)).applied);
+    then_there_are(&kit, 3);
+    assert!(
+        kit.step(1, 1, Op::MemberSuspend { member: member(2) })
+            .applied
+    );
+    then_there_are(&kit, 2);
+    // Member 3 stops being an owner in 500 seconds, if nobody calls it off.
+    let asked = kit.next_stamp();
+    let wait = Span::secs(500);
+    assert!(
+        kit.step_later(1, 1, role(3, Role::Member), wait).applied,
+        "it waits"
+    );
+    then_there_are(&kit, 2);
+    for (place, admins) in &expected {
+        let then = kit.state.at_place(*place).expect("it is read");
+        assert_eq!(then.admins(then.stamp()), *admins, "at place {place:?}");
+    }
+    let last = kit.state.at_place(newest(&kit.state)).expect("it is read");
+    assert_eq!(last.admins(at(asked.as_secs() + 499)), 2);
+    assert_eq!(last.admins(at(asked.as_secs() + 500)), 1);
+}
+
 /// An app that was let in until a certain time can do nothing from then on, and no entry says so.
 #[test]
 fn an_app_stops_at_its_end_without_an_entry() {
@@ -520,6 +578,7 @@ fn a_state_that_begins_with_the_genesis_has_its_first_place() {
         device(1),
         &keys(101),
         &keys(1),
+        names_key(),
         hash(9),
         at(1_010),
         RestoreEpoch::ZERO,

@@ -1,9 +1,9 @@
 //! A row that is missing, old, foreign or unreadable is a refusal, each with its own word.
 
-use azlin_regbase::{AccountId, AccountRole, DeviceId, FamilyId, MemberId, PolicyEpoch};
+use azlin_regbase::{AccountId, AccountRole, DeviceId, MemberId, PolicyEpoch};
 
 use crate::apply::{refusal_defects, Code, Refusal};
-use crate::check::rows::{account, account_as_new_as, device, family, member};
+use crate::check::rows::{account, account_as_new_as, device, member};
 use crate::check::{NoRow, Which};
 use crate::error::StoreError;
 use crate::rows::{DeviceState, MemberState};
@@ -31,10 +31,6 @@ fn a_missing_row_is_never_yes() {
         device(reg, &f.account, &f.owner, &DeviceId::from_bytes(NOBODY)),
         Err(NoRow::Missing(Which::Device))
     );
-    assert_eq!(
-        family(reg, &f.account, &f.device, &FamilyId::from_bytes(NOBODY)),
-        Err(NoRow::Missing(Which::Family))
-    );
     // and what is there is found, so the lines above refuse because of the row
     assert_eq!(
         account(reg, &f.account).map(|row| row.account),
@@ -48,10 +44,6 @@ fn a_missing_row_is_never_yes() {
         device(reg, &f.account, &f.owner, &f.device).map(|row| row.device),
         Ok(f.device)
     );
-    assert_eq!(
-        family(reg, &f.account, &f.device, &f.family).map(|row| row.family),
-        Ok(f.family)
-    );
 }
 
 #[test]
@@ -60,17 +52,12 @@ fn the_row_of_somebody_else_is_no_row() {
     let theirs = AccountId::from_bytes([0x77; 16]);
     let stranger = f.add_member(theirs, AccountRole::Owner, MemberState::Active);
     let phone = f.add_device(theirs, stranger, DeviceState::Active);
-    let (token, _) = f.add_family(phone).expect("the device is there");
     let foreign = Err(NoRow::Foreign(Which::Device));
 
     // a device of another account, and one of another person of the same account
     assert_eq!(device(&f.reg, &f.account, &f.owner, &phone), foreign);
     let colleague = f.add_member(f.account, AccountRole::Member, MemberState::Active);
     assert_eq!(device(&f.reg, &f.account, &colleague, &f.device), foreign);
-    assert_eq!(
-        family(&f.reg, &f.account, &f.device, &token),
-        Err(NoRow::Foreign(Which::Family))
-    );
 }
 
 #[test]
@@ -99,21 +86,11 @@ fn a_store_that_does_not_answer_is_no_missing_row() {
         device(&FaultyRead::new(&f.reg, 1), &f.account, &f.owner, &f.device),
         Err(failed(Which::Device))
     );
-    assert_eq!(
-        family(
-            &FaultyRead::new(&f.reg, 1),
-            &f.account,
-            &f.device,
-            &f.family
-        ),
-        Err(failed(Which::Family))
-    );
 }
 
 #[test]
 fn the_four_refusals_have_a_code_and_a_word() {
-    let which = [Which::Account, Which::Member, Which::Device, Which::Family];
-    for which in which {
+    for which in [Which::Account, Which::Member, Which::Device] {
         let missing = NoRow::Missing(which);
         let old = NoRow::Old(which);
         let foreign = NoRow::Foreign(which);

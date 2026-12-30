@@ -27,7 +27,7 @@ use base64::Engine;
 use futures::future::BoxFuture;
 use serde::Deserialize;
 
-use super::{machine_millis, Asked, Clocks, NoServers, Reply, Round, Rounds};
+use super::{program_millis, Asked, Clocks, NoServers, Reply, Round, Rounds};
 use crate::s3d::BuildKind;
 
 /// The name of the setting.
@@ -224,15 +224,15 @@ fn key(text: &str) -> Result<ServerKey, String> {
 }
 
 /// The clock of the machine in place of the time servers, for a cluster of a developer on one machine that often has no way to the
-/// internet. A server whose clock a test has moved is found out by it, because the machine's own clock was not moved. A release build
-/// never uses it.
+/// internet. When a test moves the clock of this program ([`TimeKeeper::moved_by_a_test`](super::TimeKeeper::moved_by_a_test)), this one
+/// moves along: so much time has passed. A release build never uses it.
 #[derive(Clone, Copy, Debug)]
 pub struct OwnMachine;
 
 impl Rounds for OwnMachine {
     fn round<'a>(&'a self, clocks: &'a dyn Clocks) -> BoxFuture<'a, Round> {
         let read_at = clocks.moment().steady;
-        let time = WallTime::from_millis(machine_millis());
+        let time = WallTime::from_millis(program_millis());
         let numbers = 0..u16::try_from(MIN_OPERATORS).unwrap_or(u16::MAX);
         let answers = numbers.clone().map(|number| SourceReading {
             source: SourceId::new(number),

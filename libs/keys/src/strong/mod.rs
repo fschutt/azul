@@ -25,7 +25,7 @@
 //! Sizes with a 32-byte plaintext: the sealed body has 1,765 bytes, the signature set 4,765 bytes, the whole
 //! envelope about 6,700 bytes.
 //!
-//! Caller: [`person`], [`space`], [`hierarchy`], and through them everybody who makes or opens a wrapped key.
+//! Caller: [`person`], [`space`], [`hierarchy`], [`names`], and through them everybody who makes or opens a wrapped key.
 
 use core::fmt;
 
@@ -57,6 +57,7 @@ pub use crate::member::{KeyBundle, KeyError};
 pub mod check;
 mod ctx;
 pub mod hierarchy;
+pub mod names;
 pub mod person;
 pub mod recovery;
 pub mod request;
@@ -139,6 +140,52 @@ impl fmt::Display for StrongError {
 }
 
 impl std::error::Error for StrongError {}
+
+/// Where the fault lies when an envelope did not open.
+///
+/// Caller: [`StrongError::fault`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Fault {
+    /// The envelope holds no key, or another one than it names. It opens for nobody.
+    Envelope,
+    /// This program does not know the suite, or the computer gave no random numbers. The envelope can be good: a newer
+    /// program has sealed it.
+    Elsewhere,
+}
+
+impl StrongError {
+    /// Whether the envelope is to blame. Its receiver then says so to the servers, and somebody seals the key to him again.
+    /// An envelope in a form that this program does not know is not to blame: the servers know the newest forms, and they
+    /// take no other ([`StrongEnvelope::check`]).
+    ///
+    /// Caller: a device that has opened an envelope that is sealed to one of its keys.
+    pub fn fault(&self) -> Fault {
+        match self {
+            StrongError::Crypto(CryptoError::Malformed("envelope-fmt-ver" | "envelope-flags")) => Fault::Elsewhere,
+            StrongError::Crypto(CryptoError::AuthFailed | CryptoError::Malformed(_) | CryptoError::WrongKey)
+            | StrongError::Malformed(_)
+            | StrongError::CtxMismatch
+            | StrongError::Key(_) => Fault::Envelope,
+            StrongError::Crypto(
+                CryptoError::UnknownSuite(_)
+                | CryptoError::UnknownAlg(_)
+                | CryptoError::Unsupported { .. }
+                | CryptoError::Refused(_)
+                | CryptoError::TooLarge { .. }
+                | CryptoError::BadKey(_)
+                | CryptoError::Rng
+                | CryptoError::CostOutOfRange { .. },
+            )
+            | StrongError::Entropy(_)
+            | StrongError::BadReceiver { .. }
+            | StrongError::OtherSigner
+            | StrongError::OtherRecipient
+            | StrongError::Unverified(_)
+            | StrongError::Code(_)
+            | StrongError::Ways(_) => Fault::Elsewhere,
+        }
+    }
+}
 
 impl From<CryptoError> for StrongError {
     fn from(error: CryptoError) -> StrongError {
@@ -610,3 +657,7 @@ mod ctx_test;
 #[cfg(test)]
 #[path = "request_test.rs"]
 mod request_test;
+
+#[cfg(test)]
+#[path = "names_test.rs"]
+mod names_test;

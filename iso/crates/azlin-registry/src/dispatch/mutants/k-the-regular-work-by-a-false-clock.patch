@@ -1,0 +1,16 @@
+# row: W1S9I-k-the-regular-work-by-a-false-clock
+# why: what is over by the clock of the leader is over, although the servers do not agree on the time
+# killers: azlin-registry:the_regular_work_waits_until_the_servers_agree_on_the_time
+diff --git a/iso/crates/azlin-registry/src/dispatch/mod.rs b/iso/crates/azlin-registry/src/dispatch/mod.rs
+--- a/iso/crates/azlin-registry/src/dispatch/mod.rs
++++ b/iso/crates/azlin-registry/src/dispatch/mod.rs
+@@ -339,9 +339,6 @@
+     command: &Command,
+ ) -> Result<Applied<Answer>, ApplyError> {
+     let ctx = &entry.ctx;
+-    if goes_by_time(command.kind()) && ctx.sure == Sure::NotAgreed {
+-        return Ok(Applied::nothing(Answer::Stopped(Stopped::TimeNotAgreed)));
+-    }
+     if !still_takes(view, command)? {
+         let stopped = Answer::Stopped(Stopped::NoSuchAccount);
+         return Ok(Applied::nothing(stopped));

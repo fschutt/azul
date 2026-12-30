@@ -13,9 +13,10 @@ use crate::endpoints::{
     access, Database, Draft, OpenAddress, OpenAuth, OpenPlace, Principal, RemoteKind, Roots,
     ServerSeal, SignedDatabases, TokenScope,
 };
-use crate::keys::{Issuer, KeyRow, MapKey, RootKey, Uses};
+use crate::keys::{Issuer, KeyRow, MapKey, PublicKeys, RootKey, Uses, PUBLIC_BYTES};
 use crate::map::{
-    ClusterMap, Dc, DcId, Disk, DiskId, DiskState, Founding, Rule, Server, ServerId, ServerState,
+    ClusterMap, Dc, DcId, Disk, DiskId, DiskState, Founding, PaymentsKey, Rule, Server, ServerId,
+    ServerState,
 };
 use crate::names::{digest, BoxId, ClusterName, LinkId};
 
@@ -81,6 +82,24 @@ pub fn vouched(key: &MapKey, activated_at: i64) -> KeyRow {
 pub fn vouched_by(root: &RootKey, key: &MapKey, activated_at: i64) -> KeyRow {
     root.vouch(key, Uses::ALL, 0, activated_at)
         .expect("a vouch")
+}
+
+/// The row of `key` with the word of [`root`] that it may sign `uses`, whatever stands there: also what only a later release knows.
+#[must_use]
+pub fn vouched_for(key: &MapKey, uses: &str, activated_at: i64) -> KeyRow {
+    root()
+        .vouch_in_words(key, uses.to_string(), 0, activated_at)
+        .expect("a vouch")
+}
+
+/// A payments key that counts from `from` on. Nobody has its secret half.
+#[must_use]
+pub fn payments_key(from: i64) -> PaymentsKey {
+    PaymentsKey {
+        key: PublicKeys::from_bytes(&[0x70; PUBLIC_BYTES]).expect("a public key"),
+        from,
+        until: None,
+    }
 }
 
 /// The first map of `cluster`, without a server.

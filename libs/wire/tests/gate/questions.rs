@@ -150,7 +150,9 @@ fn too_few_servers_is_another_answer_than_a_write_that_may_have_happened() {
     assert_eq!(read(3), Ok(WhyWait::Node));
     assert_eq!(read(4), Ok(WhyWait::TooFew));
     assert_eq!(read(5), Ok(WhyWait::NoRoomWhileAway));
-    assert!(matches!(read(6), Err(Bad::UnknownWord { .. })));
+    assert_eq!(read(6), Ok(WhyWait::Time));
+    assert_eq!(read(7), Ok(WhyWait::SetBack));
+    assert!(matches!(read(8), Err(Bad::UnknownWord { .. })));
 }
 
 #[test]

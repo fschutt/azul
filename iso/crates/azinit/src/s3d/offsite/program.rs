@@ -250,6 +250,11 @@ impl Program {
                     File {
                         kind: Kind::Cursor,
                         state: State::Whole,
+                    }
+                    // and without a line of the list a stolen device comes back with the next restore
+                    | File {
+                        kind: Kind::Journal,
+                        state: State::Whole,
                     } => return Err(no_name(&path)),
                     File {
                         kind: Kind::Object | Kind::Sidecar | Kind::Snapshot | Kind::SnapshotInfo,
@@ -275,10 +280,14 @@ impl Program {
         let over = match kind {
             // the copier writes it anew in every round
             Kind::Cursor => Over::Replace,
-            Kind::Object | Kind::Sidecar | Kind::Snapshot | Kind::SnapshotInfo => Over::Keep,
+            Kind::Object | Kind::Sidecar | Kind::Snapshot | Kind::SnapshotInfo | Kind::Journal => {
+                Over::Keep
+            }
         };
         match dav.rename(&part, path, over).await? {
             Moved::Done => Ok(()),
+            // its name comes out of its bytes, so these lines are there already
+            Moved::NameTaken if kind == Kind::Journal => dav.delete(&part).await,
             Moved::NameTaken => {
                 self.may_leave()?;
                 dav.rename(&part, path, Over::Replace).await.map(|_| ())
@@ -299,7 +308,9 @@ impl Program {
         let sealed = match kind {
             // the bytes of a version are what the server holds, and nobody but its owner reads them
             Kind::Object => false,
-            Kind::Sidecar | Kind::Snapshot | Kind::SnapshotInfo | Kind::Cursor => self.sealed,
+            Kind::Sidecar | Kind::Snapshot | Kind::SnapshotInfo | Kind::Cursor | Kind::Journal => {
+                self.sealed
+            }
         };
         let mut ended = false;
         if sealed {

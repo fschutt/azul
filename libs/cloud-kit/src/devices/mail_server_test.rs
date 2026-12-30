@@ -3,7 +3,7 @@
 use std::collections::BTreeSet;
 
 use azlin_client::{
-    enroll::{Inside, NewAccount, OwnDevice},
+    enroll::{NewAccount, OwnDevice, WithKey},
     signed_in::{MemberList, NewSpace, TeamLog},
 };
 use azlin_keys::strong::recovery::WayForm;
@@ -78,9 +78,9 @@ impl Anna {
     }
 
     /// A change of the team, signed by the laptop.
-    fn team_changes(&mut self, make: impl Fn(&Inside<'_>) -> TeamChange) {
+    fn team_changes(&mut self, make: impl Fn(&WithKey<'_>) -> TeamChange) {
         let (me, person, stored) = (self.new.first_device(), self.new.person(), BTreeSet::new());
-        let change = make(&Inside::of(&self.team, me, person, &stored, self.now).unwrap());
+        let change = make(&WithKey::of(&self.team, me, person, &stored, self.now).unwrap());
         team_takes(&mut self.team, &change, self.now);
     }
 

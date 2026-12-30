@@ -1,4 +1,7 @@
-use azlin_cluster_map::names::{LinkId, RootId};
+use azlin_cluster_map::{
+    address::InvitedAddress,
+    names::{LinkId, RootId},
+};
 
 use super::*;
 
@@ -25,6 +28,30 @@ fn a_text_that_was_clicked_on_connects_nobody() {
     assert_eq!(page.step(), &Step::Choose);
     assert_eq!(page.on(Event::Connect), Some(Work::Meet(question(1, 1))));
     assert!(page.waits());
+}
+
+/// Whoever has the secret of an invitation takes the account that is meant for somebody else, so no log may have it.
+#[test]
+fn an_invitation_does_not_get_into_a_log() {
+    let secret = InvitationSecret::from_bytes([0xe7; 32]);
+    let storage = address(1);
+    let text = InvitedAddress { storage, secret }.to_string();
+    let digits = "e7".repeat(4);
+    assert!(text.contains(&digits), "{text}");
+    let mut page = Picker::new();
+    let _ = page.on(Event::Opened(text.clone()));
+    assert_eq!(page.typed(), text);
+    let before = format!("{page:?}");
+    let _ = page.on(Event::Connect);
+    let said = [
+        before,
+        format!("{page:?}"),
+        format!("{:?}", Event::Typed(text.clone())),
+        format!("{:?}", Event::Opened(text)),
+    ];
+    for said in said {
+        assert!(!said.contains(&digits), "{said}");
+    }
 }
 
 /// While one storage is being asked, a second click in a mail does not put another one in its place.

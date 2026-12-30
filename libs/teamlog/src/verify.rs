@@ -30,7 +30,7 @@ use azlin_seams::{max_sig_len, mutant, ByteCount, DeviceId, MemberId, SigAlg, Si
 use crate::admit::{Invalid, Refusal};
 use crate::decode::{canonical_of, EntryDecoder};
 use crate::hash::entry_hash;
-use crate::ops::{Op, SEALED_MAX};
+use crate::ops::{names_hash, Op, SEALED_MAX};
 use crate::passkeys::PasskeyRefusal;
 use crate::proposal::{
     Proposal, RawEntry, Signer, TrustedKeys, VerifiedSigner, ASSERTIONS_MAX, COSIGS_MAX,
@@ -70,7 +70,8 @@ fn check_shape(e: &RawEntry) -> Result<(), Refusal> {
 
 /// The typed fields of the entry are the fields of the bytes its signatures cover: the preimage must begin
 /// with the team-log signature domain, the decoder must decode what follows it, and every field that
-/// `admit` reads (the account, the position, the claimed time, the restore epoch, the signer, the op) must
+/// `admit` reads (the account, the position, the claimed time, the restore epoch, the signer, the op, the hash
+/// of the names) must
 /// equal what the bytes say. An entry that fails any of it is not what was signed: `BadSignature`, the
 /// class of a copy whose signatures do not hold for it (fetch it again from another voter).
 ///
@@ -89,11 +90,23 @@ fn bind(e: &RawEntry, decoder: &dyn EntryDecoder) -> Result<(), Refusal> {
         && signed.at == e.at
         && signed.epoch == e.epoch
         && signed.signer == e.signer
-        && signed.op == e.op;
-    if bound {
+        && signed.op == e.op
+        && signed.names == e.names;
+    if bound && has_its_names(e) {
         Ok(())
     } else {
         Err(Refusal::BadSignature)
+    }
+}
+
+/// Whether the sealed names beside the entry are the ones that it signs. Names that are missing are the fault of
+/// whoever gave the entry and not of its author: the entry counts, and the reader asks somebody else for them. A
+/// server that takes a new entry refuses it without them ([`crate::check_change`]), or they would be lost.
+fn has_its_names(e: &RawEntry) -> bool {
+    match (&e.names, &e.sealed) {
+        (_, None) => true,
+        (Some(signed), Some(sealed)) => names_hash(sealed) == *signed,
+        (None, Some(_)) => false,
     }
 }
 

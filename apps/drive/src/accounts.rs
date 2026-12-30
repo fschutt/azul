@@ -96,7 +96,7 @@ impl From<Fault> for NotOpen {
             Fault::SignedOut(_) => NotOpen::Stays(Text::key("azdrive-account-signed-out")),
             Fault::NoAccount | Fault::HalfOpened => NotOpen::Stays(Text::key("azdrive-account-gone")),
             // Each of them is over by itself: another program changes the account at this moment, or a list came in the middle of a change.
-            Fault::Busy | Fault::TooManyTries | Fault::BadList { .. } | Fault::NoPersonKey(_) => {
+            Fault::Busy | Fault::TooManyTries | Fault::NoSpaceKnown | Fault::BadList { .. } | Fault::NoPersonKey(_) => {
                 NotOpen::Later(because("azdrive-account-later", &why.to_string()))
             }
             Fault::HasAccount
@@ -106,6 +106,8 @@ impl From<Fault> for NotOpen {
             | Fault::NotLetIn(_)
             | Fault::NotTakenOut(_)
             | Fault::NoSpace(_)
+            | Fault::Paper(_)
+            | Fault::NoNewKey(_)
             | Fault::NoKeys(_)
             | Fault::CodeTooOld
             | Fault::OtherAccount
@@ -373,7 +375,7 @@ impl Accounts {
         let folders = self.folders().ok()?;
         folders.iter().find_map(|(_, state)| match here(&AccountFolder::of(state).with_keys(Arc::clone(keys))) {
             Ok(Here::In(found)) if found.address.storage.root() == storage.root() => Some(found.address.account.to_string()),
-            Ok(Here::In(_) | Here::Opening(_) | Here::Nobody) | Err(_) => None,
+            Ok(Here::In(_) | Here::Opening(_) | Here::Coming(_) | Here::Back(_) | Here::Nobody) | Err(_) => None,
         })
     }
 

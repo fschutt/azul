@@ -36,7 +36,7 @@ use crate::effects::{
 };
 use crate::groups::{Group, GroupFacts, MemberFacts};
 use crate::members::{InRole, Invite, KeyStands, Member, MemberState, WaySet};
-use crate::ops::{Op, PolicyScope, Which, Wipe};
+use crate::ops::{Names, Op, PolicyScope, Which, Wipe};
 use crate::order::A_DAY;
 use crate::passkeys::PasskeyKey;
 use crate::past::Reach;
@@ -171,7 +171,7 @@ pub struct Admitted {
     actor: Actor,
     cosigners: Vec<MemberId>,
     op: Op,
-    sealed: Option<Vec<u8>>,
+    names: Option<Names>,
     /// Everybody whose signature beside the signer's counted.
     helpers: Vec<CosignedBy>,
     seen: Seen,
@@ -195,7 +195,7 @@ impl Admitted {
         actor: Actor,
         cosigners: Vec<MemberId>,
         op: Op,
-        sealed: Option<Vec<u8>>,
+        names: Option<Names>,
     ) -> Admitted {
         Admitted {
             meta,
@@ -203,7 +203,7 @@ impl Admitted {
             actor,
             cosigners,
             op,
-            sealed,
+            names,
             helpers: Vec::new(),
             seen: Seen::ByNobody,
             when: When::AtOnce,
@@ -235,9 +235,9 @@ impl Admitted {
             at: waiting.asked_at,
         };
         let order = waiting.order.clone();
-        let sealed = waiting.sealed.clone();
+        let names = waiting.names.clone();
         let stamp = waiting.counts_from;
-        Admitted::new(meta, stamp, waiting.by, cosigners, order, sealed)
+        Admitted::new(meta, stamp, waiting.by, cosigners, order, names)
     }
 
     fn place(&self) -> Place {
@@ -443,7 +443,7 @@ fn begin_to_wait(state: &mut TeamState, a: &Admitted, from: Stamp, mark: Mark) -
         helpers: a.helpers.clone(),
         asked_at: a.stamp,
         counts_from: from,
-        sealed: a.sealed.clone(),
+        names: a.names.clone(),
     };
     state.past.note_waiting(&waiting);
     state.waiting.insert(mark.seq, waiting.clone());
@@ -656,6 +656,7 @@ pub(crate) fn apply_op(state: &mut TeamState, a: &Admitted, mark: Mark) -> Optio
             device_keys,
             random: _,
             policy,
+            names_key,
         } => {
             // planning/architecture.md section 5.9: `genesis`, the first owner device; seq 0, prev
             // zero, account empty (`apply` checked it); pins `genesis_hash`.
@@ -665,6 +666,7 @@ pub(crate) fn apply_op(state: &mut TeamState, a: &Admitted, mark: Mark) -> Optio
                 *device,
                 member_keys,
                 device_keys,
+                *names_key,
                 a.meta.hash,
                 stamp,
             );
@@ -699,7 +701,7 @@ pub(crate) fn apply_op(state: &mut TeamState, a: &Admitted, mark: Mark) -> Optio
                 Actor::Delegate(_) | Actor::Payments => return None,
             };
             let mut registry = Vec::new();
-            let mut label_sealed = a.sealed.clone();
+            let mut label = a.names.clone();
             if let Some(there) = state.devices.get(device) {
                 // Somebody who stands higher says yes to a device that waits: it waits less or not at all.
                 let waits_with_these_keys = there.member == *member
@@ -709,7 +711,7 @@ pub(crate) fn apply_op(state: &mut TeamState, a: &Admitted, mark: Mark) -> Optio
                 if !waits_with_these_keys {
                     return None;
                 }
-                label_sealed = label_sealed.or_else(|| there.label_sealed.clone());
+                label = label.or_else(|| there.label.clone());
                 let older = waits(
                     state,
                     |waiting| matches!(&waiting.order, Op::DeviceAdd { device: id, .. } if id == device),
@@ -728,7 +730,7 @@ pub(crate) fn apply_op(state: &mut TeamState, a: &Admitted, mark: Mark) -> Optio
                 keys: keys.clone(),
                 state: device_state,
                 enrolled_by,
-                label_sealed,
+                label,
                 added_at: stamp,
                 revoked_at: None,
                 hold,
@@ -830,7 +832,7 @@ pub(crate) fn apply_op(state: &mut TeamState, a: &Admitted, mark: Mark) -> Optio
                 keys: device_keys.clone(),
                 state: DeviceState::Active,
                 enrolled_by: EnrolledBy::Invite,
-                label_sealed: a.sealed.clone(),
+                label: a.names.clone(),
                 added_at: stamp,
                 revoked_at: None,
                 hold: None,
@@ -894,7 +896,7 @@ pub(crate) fn apply_op(state: &mut TeamState, a: &Admitted, mark: Mark) -> Optio
             Out::rows(vec![RegistryDelta::Member(found.clone())])
         }
         Op::GroupCreate { group, parent } => {
-            // `group_create`: the name is the entry's `sealed` field.
+            // `group_create`: the entry signs the hash of the name.
             if state.groups.contains(group) {
                 return None;
             }
@@ -906,7 +908,7 @@ pub(crate) fn apply_op(state: &mut TeamState, a: &Admitted, mark: Mark) -> Optio
             let row = Group {
                 id: *group,
                 parent: *parent,
-                name_sealed: a.sealed.clone(),
+                name: a.names.clone(),
                 log_seq: seq,
             };
             state.groups.insert(row.clone());
@@ -968,8 +970,8 @@ pub(crate) fn apply_op(state: &mut TeamState, a: &Admitted, mark: Mark) -> Optio
             group_facts_out(state, group, facts, seq)
         }
         Op::GroupRename { group } => {
-            // `group_rename`: the new name is the entry's `sealed` field.
-            if !state.groups.set_name(group, a.sealed.clone(), seq) {
+            // `group_rename`: the entry signs the hash of the new name.
+            if !state.groups.set_name(group, a.names.clone(), seq) {
                 return None;
             }
             let row = state.groups.get(group)?.clone();
@@ -1052,12 +1054,14 @@ pub(crate) fn apply_op(state: &mut TeamState, a: &Admitted, mark: Mark) -> Optio
         }
         Op::EscrowOpen { member, reason } => {
             // `escrow_open`: records when the wait ends (the wait itself is lane S17f's): the policy's
-            // `escrow_open_wait` for a member who is still a member, none for one already removed.
+            // `escrow_open_wait` for a member who is still a member, none for one already removed. A group of
+            // his can ask for a longer one.
             let found = state.members.get(member)?;
             let ready_at = match found.state {
                 MemberState::Removed => None,
                 MemberState::Active | MemberState::Suspended => {
-                    Some(stamp.checked_add(state.policy.escrow_open_wait)?)
+                    let wait = state.policy_for(member, stamp).escrow_open_wait;
+                    Some(stamp.checked_add(wait)?)
                 }
                 MemberState::Invited | MemberState::Pending => return None,
             };

@@ -58,6 +58,7 @@ use crate::apply::{Applied, Refusal};
 use crate::canon::{Canon, Reader, Writer};
 use crate::entries::{EntryKey, EntryRow, LogMark, LogOf, ENTRY_LENGTH_MOST};
 use crate::error::{ApplyError, CanonError, StoreError};
+use crate::restore::out::needs_somebody_out;
 use crate::store::{Overlay, RegistryRead};
 
 use keys::NotKept;
@@ -206,6 +207,53 @@ impl TeamLogCmd {
     pub fn says_what_it_is(&self) -> Result<(), NotAdded> {
         says_what_it_is(self, &read(self.change())?)
     }
+
+    /// Whether somebody can be out after this. Then the server writes his line beside the off-site copies before it answers, so he stays out
+    /// when the storage comes back from one ([`crate::restore::out`]).
+    ///
+    /// Caller: the server that somebody sends the message to.
+    #[must_use]
+    pub fn takes_somebody_out(&self) -> bool {
+        read(self.change()).is_ok_and(|sent| sent.iter().any(|one| takes_out(&one.raw.op)))
+    }
+}
+
+const fn takes_out(op: &Op) -> bool {
+    match op {
+        Op::DeviceRemove { .. }
+        | Op::DeviceRefuse { .. }
+        | Op::MemberRemove { .. }
+        // it can stop a new device that waits
+        | Op::Stop { .. } => true,
+        // The files of an erased account go two weeks later, and its line is written then.
+        Op::AccountDelete
+        | Op::Genesis { .. }
+        | Op::DeviceAdd { .. }
+        | Op::MemberInvite { .. }
+        | Op::MemberJoin { .. }
+        | Op::MemberRole { .. }
+        | Op::MemberSuspend { .. }
+        | Op::MemberManaged { .. }
+        | Op::GroupCreate { .. }
+        | Op::GroupMember { .. }
+        | Op::GroupMove { .. }
+        | Op::PolicySet { .. }
+        | Op::EscrowSet { .. }
+        | Op::AuditKeySet { .. }
+        | Op::AdminQuorumSet { .. }
+        | Op::EscrowOpen { .. }
+        | Op::Delegate { .. }
+        | Op::Entitlement { .. }
+        | Op::App { .. }
+        | Op::GroupKind { .. }
+        | Op::GroupRename { .. }
+        | Op::GroupState { .. }
+        | Op::GroupRole { .. }
+        | Op::MemberRekey { .. }
+        | Op::GroupRekey { .. }
+        | Op::PasskeysSet { .. }
+        | Op::RecoverySet { .. } => false,
+    }
 }
 
 impl Reply for TeamLogReply {
@@ -295,9 +343,9 @@ impl From<Halt> for Stop {
         match why {
             Halt::Stopped(Stopped::Account(says)) => Stop::Refused(NotAdded::Account(says)),
             Halt::Stopped(Stopped::NoSuchAccount) => Stop::Refused(NotAdded::NoAccount),
-            Halt::Stopped(Stopped::AnotherKeyIsActive | Stopped::Contradiction(_)) => {
-                Stop::Failed(broken("account_stopped_for_another_reason"))
-            }
+            Halt::Stopped(
+                Stopped::AnotherKeyIsActive | Stopped::Contradiction(_) | Stopped::TimeNotAgreed,
+            ) => Stop::Failed(broken("account_stopped_for_another_reason")),
             Halt::Failed(why) => Stop::Failed(why.into()),
         }
     }
@@ -499,7 +547,7 @@ fn trusted_keys(view: &impl RegistryRead, entry: &Entry<'_>) -> Result<TrustedKe
     Ok(TrustedKeys::new(payments).with_passkeys_of(entry.checks.passkeys.clone()))
 }
 
-/// Makes the row of a new account first when an invitation says so, and then takes the change. Both count or neither.
+/// Makes the row of a new account first when an invitation or the signed map says so, and then takes the change. Both count or neither.
 fn open_and_append(
     view: &impl RegistryRead,
     entry: &Entry<'_>,
@@ -548,6 +596,9 @@ fn append(
     due::catch_up(&mut rows, &mut state, now).map_err(due::of_the_tables)?;
 
     let raw: Vec<RawEntry> = sent.iter().map(|one| one.raw.clone()).collect();
+    if needs_somebody_out(rows.seen(), &account, &raw)? {
+        return Err(NotAdded::Rules(RuleSays::SignerRevoked).into());
+    }
     check_change(&state, &raw, now).map_err(NotAdded::from)?;
     let trusted = trusted_keys(view, entry)?;
     let mut last = None;
