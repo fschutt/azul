@@ -10,6 +10,9 @@
 //! |---|---|---|
 //! | [`FamilyId`] | a token family (`reg_family.family_id`) | 16 bytes |
 //! | [`CredentialNonce`] | the nonce of one credential (`reg_revocation` subject) | 16 bytes |
+//! | [`RequestId`], [`DropId`] | a file request, and one file in it | 16 bytes |
+//! | [`LogName`] | a log inside a space | 16 bytes |
+//! | [`RecordNumber`] | the place of a record in its log, from 1 | `u64` |
 //! | [`TokenHash`] | BLAKE3 of a token secret under `azlin-token-hash-v1`: not a secret, never the token | 32 bytes |
 //! | [`VoterId`] | the Raft node id of a voter | `u64` |
 //! | [`MetaGroupId`] | which METADATA group (group 0 is the first); not a user group | `u16` |
@@ -41,6 +44,7 @@
 
 use core::fmt;
 use core::hash::{Hash, Hasher};
+use core::num::NonZeroU64;
 use core::str::FromStr;
 
 use azlin_keys::{Entropy, EntropyError, Secret};
@@ -226,6 +230,84 @@ byte_id! {
     /// Caller: S9b (the refresh command), S9c (`RevokeCredential`), S9g (a revoked nonce refuses a
     /// credential).
     CredentialNonce, 16
+}
+
+byte_id! {
+    /// A file request: a place in a space where somebody can put files without reading any. The device
+    /// that makes it draws the id.
+    ///
+    /// Caller: [`crate::object::ObjectName`], azlin-wire.
+    RequestId, 16
+}
+
+byte_id! {
+    /// One file that was put into a file request. The one who sends it draws the id.
+    ///
+    /// Caller: [`crate::object::ObjectName`], azlin-wire.
+    DropId, 16
+}
+
+byte_id! {
+    /// The name of a log inside a space, such as the log of one conversation. It is random and says
+    /// nothing about it.
+    ///
+    /// Caller: azlin-chain (the ends of the logs at a new key), azlin-sync-node, azlin-wire.
+    LogName, 16
+}
+
+/// The place of a record in its log. The first one is 1. "Nothing yet" is a case of an enum and never
+/// the number 0.
+///
+/// Caller: [`crate::place::RecordPlace`], azlin-chain, azlin-sync-node, azlin-wire.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct RecordNumber(NonZeroU64);
+
+impl RecordNumber {
+    /// The first record.
+    pub const FIRST: RecordNumber = RecordNumber(NonZeroU64::MIN);
+
+    /// The record with this number; `None` for 0.
+    #[must_use]
+    pub const fn new(number: u64) -> Option<RecordNumber> {
+        match NonZeroU64::new(number) {
+            Some(number) => Some(RecordNumber(number)),
+            None => None,
+        }
+    }
+
+    /// The record with this number.
+    #[must_use]
+    pub const fn of(number: NonZeroU64) -> RecordNumber {
+        RecordNumber(number)
+    }
+
+    /// The number.
+    #[must_use]
+    pub const fn get(self) -> u64 {
+        self.0.get()
+    }
+
+    /// The number, as the type that knows no 0.
+    #[must_use]
+    pub const fn non_zero(self) -> NonZeroU64 {
+        self.0
+    }
+
+    /// The record after this one. After the last number there is none: a counter does not begin again.
+    #[must_use]
+    pub const fn next(self) -> Option<RecordNumber> {
+        match self.0.checked_add(1) {
+            Some(number) => Some(RecordNumber(number)),
+            None => None,
+        }
+    }
+}
+
+/// Decimal.
+impl fmt::Display for RecordNumber {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        fmt::Display::fmt(&self.0, f)
+    }
 }
 
 counter! {

@@ -551,6 +551,9 @@ fn s9a_21_the_manifest_lists_the_final_dependencies_and_no_forbidden_crate() {
     let manifest = fs::read_to_string(root().join("Cargo.toml")).expect("Cargo.toml");
     let dependencies = section_keys(&manifest, "[dependencies]");
     let expected: BTreeSet<String> = [
+        "azlin-cbor",
+        "azlin-cluster-map",
+        "azlin-content",
         "azlin-keys",
         "azlin-seams",
         "azlin-crypto",
