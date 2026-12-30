@@ -109,6 +109,14 @@ fn another_secret_at_the_same_name_leaves_nothing_of_the_one_before() {
 }
 
 #[test]
+fn two_versions_of_the_same_moment_do_not_clear_each_other() {
+    let kept = Kept::new();
+    keeps(&kept, &secret(6000), PLAIN, None, 1);
+    keeps(&kept, &secret(9000), PLAIN, None, 1);
+    assert_eq!(read(&kept, TARGET).expect("read"), Some((secret(9000), PLAIN)));
+}
+
+#[test]
 fn a_change_that_breaks_off_leaves_the_secret_before() {
     for room in 0..4 {
         let kept = Kept::new();
