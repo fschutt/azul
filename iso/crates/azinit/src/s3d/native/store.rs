@@ -19,6 +19,7 @@ use tokio::sync::mpsc;
 use super::account::{Account, Around, Home, Move};
 use super::names::{Bucket, Place, Shelf};
 use super::room::Used;
+use crate::s3d::control::Looked;
 use crate::s3d::map::Signed;
 use crate::s3d::memory::cache::Reader;
 use crate::s3d::placed::{self, BodyWritten};
@@ -76,11 +77,14 @@ pub trait Store: Send + Sync + 'static {
     /// One body that moves. Its place is free again when this is dropped.
     type Turn: Send + Sync + 'static;
 
-    /// The account that has this bucket. `NotThere`: the control database has none, or it was deleted.
+    /// The account that has this bucket. One that was deleted is there, and closed ([`Account::of`]). `NotThere`: this
+    /// node has no row for it. It can be an account of another cluster, or one that was made a second ago, so that says
+    /// nothing against whoever asks.
     fn account(&self, bucket: &Bucket) -> Read<Account>;
 
-    /// Asks the control database once more, for example for an account that was made a second ago.
-    fn look_again(&self) -> impl Future<Output = ()> + Send;
+    /// Asks the control database once more, for example for an account that was made a second ago. The answer says
+    /// whether it could be asked.
+    fn look_again(&self) -> impl Future<Output = Looked> + Send;
 
     fn standing(&self) -> Standing;
 
@@ -186,7 +190,7 @@ impl Store for NodeStore {
             return Read::NotKnown(Why::NoAnswer);
         }
         let name = bucket.as_str();
-        match state.bucket(name).filter(|row| row.deleted_at.is_none()) {
+        match state.bucket(name) {
             None => Read::NotThere,
             Some(row) => {
                 let around = Around {
@@ -207,8 +211,8 @@ impl Store for NodeStore {
         }
     }
 
-    async fn look_again(&self) {
-        self.node.control.refresh_now().await;
+    async fn look_again(&self) -> Looked {
+        self.node.control.refresh_now().await
     }
 
     fn standing(&self) -> Standing {

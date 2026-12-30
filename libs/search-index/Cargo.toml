@@ -19,6 +19,8 @@ publish = false
 [dependencies]
 # The walk: the same filters (hidden files, .gitignore, excludes) as the search box's.
 azlin-search = { path = "../search" }
+# The readers of documents run behind its wall: a file that one of them stumbles over does not end the program.
+azlin-contain = { path = "../contain" }
 # The index. NEW in the tree (with the dependencies the lock does not have yet: the tantivy-*
 # crates, bon / bon-macros 3.10.1, typetag, darling 0.24, ...; each older than the gates' 14
 # days, their build scripts reviewed with the lock's update). No default features: "mmap"

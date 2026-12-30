@@ -1,8 +1,10 @@
 use std::cell::RefCell;
 
 use azlin_known::Read;
+use azlin_run_program::Input;
 
 use super::*;
+use crate::server::system::{text_of, Said};
 
 /// A Debian whose package manager ends each step as the test says.
 struct Debian {
@@ -10,12 +12,8 @@ struct Debian {
     there: RefCell<Stands>,
 }
 
-impl System for Debian {
-    fn path(&self, _program: &str) -> Read<std::path::PathBuf> {
-        Read::NotThere
-    }
-
-    fn run(&self, program: &str, words: &[&str], _input: &str, _time: Duration) -> Answered {
+impl Debian {
+    fn answer(&self, program: &str, words: &[&str], _input: &str) -> Answered {
         if program == "dpkg-query" {
             return match *self.there.borrow() {
                 Stands::Installed => Answered::Well("installed".to_string()),
@@ -31,6 +29,16 @@ impl System for Debian {
             *self.there.borrow_mut() = Stands::Installed;
         }
         answer
+    }
+}
+
+impl System for Debian {
+    fn path(&self, _program: &str) -> Read<std::path::PathBuf> {
+        Read::NotThere
+    }
+
+    fn said(&self, program: &str, words: &[&str], input: Input, _time: Duration) -> Said {
+        self.answer(program, words, text_of(&input)).into()
     }
 }
 

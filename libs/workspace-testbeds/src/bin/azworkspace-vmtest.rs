@@ -1,315 +1,92 @@
-//! `azworkspace-vmtest`: the install of Azlin Workspace against a real computer you own, run twice.
+//! `azworkspace-vmtest`: the set-up of a server by Azlin Workspace on a real computer you own, done twice.
 //!
-//! ```text
-//! azworkspace-vmtest USER@HOST [--port 22] [--work DIR] [--key FILE] [--domain example.test]
-//!                              [--mailbox test] [--accept-host-key] [--skip-deliver]
-//! ```
+//! It signs in with the app's own SSH code, locks the server down, sets the mail server up, makes a mailbox, sends one mail to it, and reads what the
+//! server has: the hashes of every file under `/etc/stalwart` and `/etc/azlin` and of the service files, and the number of messages in the mailbox. Then
+//! it sets everything up a second time from a model that knows nothing. The second run must say `Unchanged` for every step, and what the server has must
+//! be the same. Any difference is printed and the program ends with code 1.
 //!
-//! It signs in with the app's own SSH code, runs the install (download, service, configure,
-//! firewall, verify), makes a mailbox, sends one mail to it, and reads the state of the server:
-//! the hashes of every file under `/etc/stalwart` and `/etc/azlin`, of the unit files, and the
-//! number of messages in the mailbox. Then it runs the whole install a second time from a model
-//! that knows nothing and reads the state again. The second run must say `unchanged` for every
-//! step that changes the server, and the two states must be equal. Any difference is printed and
-//! the program ends with code 1.
+//! Then it puts the program of the mail drive, `azdrive`, on the server: from its published address, again after somebody took it away, from a file on
+//! this computer, with a file that is not the one of its entry, and with a version that the program itself does not confirm. `--skip-deliver` leaves this
+//! part out, for a computer without a way to the addresses of the list.
 //!
-//! Then it installs the program of the mail drive (the `Deliver` step: the one file `azdrive`, the
-//! users `azlin-deliver` and `azlin-sync`, the folders and the two units) four ways: from the
-//! published address, again after the program was taken away, from a file on this machine (the
-//! local path mode: copied with scp to a stage folder that must be gone afterwards), and with a
-//! file that is not the one of its entry (refused before anything is sent). The server needs to
-//! reach the addresses of the list; `--skip-deliver` leaves this part out.
+//! In between it asks the server for what a stranger must not get: to send mail on to somebody else, at the ports 25, 465 and 587, and the pages of the
+//! administration at 80 and 443, also with the password of a mailbox and of the administrator.
 //!
-//! The computer is changed for real: Stalwart is installed on it. Use a computer that is meant for
-//! it (a new virtual machine, a container with systemd, a CI runner). The domain is a made-up one
-//! by default; no DNS is needed for this test.
+//! The computer is changed for real: its firewall closes, nobody signs in with a password any more, and the mail server runs on it. Use a computer that is
+//! meant for it (a new virtual machine, a container with systemd, a CI runner). Everything for the server comes from here, so the server itself needs no
+//! way to the internet. The one mail goes from this computer to port 25 of the server.
 
-use std::{
-    ffi::OsStr,
-    fs,
-    path::{Path, PathBuf},
-    process::ExitCode,
-    time::Duration,
-};
+use std::{collections::BTreeMap, fs, path::Path, process::ExitCode, time::Duration};
 
-use azlin_run_program::{Env, Program, Time, NETWORK, SYSTEM};
+use azlin_orders::OsRng;
+use azul_storage::transport::Transport;
 use azworkspace_core::{
-    admin_model::Install,
     checks::Level,
     dns::Kind,
     dns_records::{mail_records, DkimKey, DmarcPolicy, MailSpec, Role},
-    limits::Limits,
-    server_files::{chosen_binaries, ServerBinary, BIN_DIR, DELIVER_UNIT, DELIVER_USER, PROGRAMS, SHARED_GROUP, SYNC_UNIT, SYNC_USER},
-    ssh::{check_host_key, pin, HostTrust, OpenSsh, SshTransport, Target},
-    ssh_agent::AgentSsh,
-    ssh_russh::RusshSsh,
-    ssh_keys::generate_and_store,
-    stalwart_plan::{triple_for, CheckState, Release, Secret, Spec, StepId, StepState, CLI_FUNCTION},
-    stalwart_ssh::{apply_deliver, check_deliver, check_host, create_mailbox, health, install, Event, TcpReach},
+    mail_setup::{triple_of, MailServer},
+    policy::is_strong,
+    server_files::{chosen_binary, program, ServerBinary},
+    server_orders::{drive::Brought, program::Version},
+    ssh::Command,
+    stalwart_plan::{StepId, StepState},
+    stalwart_ssh::TcpReach,
+    test_mail::Tried,
+    timing::{Pace as _, SystemPace},
 };
+use azworkspace_testbeds::{
+    curl::{self, Curl},
+    hand_in::{hand_in, Handed},
+    trial::{finish, Flag, Login, Place, Steps, Trial, Verdict, Way, OWN_ADDRESS},
+};
+use serde_json::{json, Value};
 
-const HELP: &str = "usage:
-  azworkspace-vmtest USER@HOST [--port 22] [--work DIR] [--key FILE] [--domain example.test]
-                               [--mailbox test] [--accept-host-key] [--skip-deliver]
-                               [--key-in-memory] [--russh] [--sign-in-only]";
+const HELP: &str = "usage: azworkspace-vmtest USER@HOST [--skip-deliver] [--key-in-memory] [--russh] [--sign-in-only]";
 
-struct Options {
-    user: String,
-    host: String,
-    port: u16,
-    work: PathBuf,
-    key: Option<PathBuf>,
-    domain: String,
-    mailbox: String,
-    accept_host_key: bool,
-    skip_deliver: bool,
-    /// Read the key file into memory and sign in through a private `ssh-agent` (no key file is
-    /// given to `ssh`): the way the app connects with a key it keeps in the key store.
-    key_in_memory: bool,
-    /// Use the pure-Rust SSH client of the phones (the key is in memory as well): the check that it
-    /// reaches a real OpenSSH server, with the post-quantum key exchange the policy asks for.
-    russh: bool,
-    /// Sign in, copy a file, and stop: the check that the way of signing in works on this computer.
-    sign_in_only: bool,
-}
+/// The files that the set-up makes, with their hashes.
+static FILES: Command = Command::fixed(
+    r#"SUDO=; [ "$(id -u)" -eq 0 ] || SUDO="sudo -n"; for d in /etc/stalwart /etc/azlin; do if $SUDO test -d $d; then $SUDO find $d -type f -exec sha256sum {} + || exit 1; fi; done; for u in /etc/systemd/system/stalwart*.service /etc/systemd/system/azlin*.service; do if [ -f $u ]; then sha256sum $u || exit 1; fi; done"#,
+);
+static TAKE_AWAY: Command = Command::fixed(r#"SUDO=; [ "$(id -u)" -eq 0 ] || SUDO="sudo -n"; $SUDO rm -f /usr/local/bin/azdrive"#);
+/// What is there of `azdrive`, a line for each thing.
+static LOOK: Command = Command::fixed(
+    r#"SUDO=; [ "$(id -u)" -eq 0 ] || SUDO="sudo -n"; if [ -f /usr/local/bin/azdrive ]; then echo "program $(sha256sum /usr/local/bin/azdrive | cut -d " " -f 1)"; fi; for u in azlin-deliver azlin-sync; do if [ -f /etc/systemd/system/$u.service ]; then echo "service $u"; fi; echo "member $u $(id -nG $u)"; done; for d in /etc/azlin /var/lib/azlin /etc/azlin/mailboxes /var/lib/azlin/state /var/lib/azlin/spool /var/lib/azlin/sync; do if $SUDO test -d $d; then echo "folder $($SUDO stat -c "%n %a %U:%G" $d)"; fi; done"#,
+);
+static LISTENS: Command = Command::fixed("ss -H -l -t -n");
+static VERIFY: Command = Command::fixed("systemd-analyze verify /etc/systemd/system/azlin-deliver.service /etc/systemd/system/azlin-sync.service 2>&1");
 
-fn parse(args: &[String]) -> Result<Options, String> {
-    let mut iter = args.iter();
-    let target = iter.next().ok_or_else(|| HELP.to_string())?;
-    let (user, host) = target.split_once('@').filter(|(u, h)| !u.is_empty() && !h.is_empty()).ok_or_else(|| format!("{target:?} is not USER@HOST\n{HELP}"))?;
-    let mut options = Options {
-        user: user.to_string(),
-        host: host.to_string(),
-        port: 22,
-        work: PathBuf::from("azworkspace-vmtest-work"),
-        key: None,
-        domain: "example.test".to_string(),
-        mailbox: "test".to_string(),
-        accept_host_key: false,
-        skip_deliver: false,
-        key_in_memory: false,
-        russh: false,
-        sign_in_only: false,
-    };
-    while let Some(flag) = iter.next() {
-        let mut value = |name: &str| iter.next().cloned().ok_or_else(|| format!("{name} needs a value"));
-        match flag.as_str() {
-            "--port" => options.port = value("--port")?.parse().map_err(|_| "--port needs a number".to_string())?,
-            "--work" => options.work = PathBuf::from(value("--work")?),
-            "--key" => options.key = Some(PathBuf::from(value("--key")?)),
-            "--domain" => options.domain = value("--domain")?,
-            "--mailbox" => options.mailbox = value("--mailbox")?,
-            "--accept-host-key" => options.accept_host_key = true,
-            "--skip-deliver" => options.skip_deliver = true,
-            "--key-in-memory" => options.key_in_memory = true,
-            "--russh" => options.russh = true,
-            "--sign-in-only" => options.sign_in_only = true,
-            other => return Err(format!("unknown option {other}\n{HELP}")),
-        }
-    }
-    Ok(options)
-}
+/// The folders of the contract with their mode and their owner (section 1).
+static FOLDERS: [&str; 6] = [
+    "folder /etc/azlin 755 root:root",
+    "folder /var/lib/azlin 755 root:root",
+    "folder /etc/azlin/mailboxes 711 root:root",
+    "folder /var/lib/azlin/state 700 azlin-deliver:azlin-deliver",
+    "folder /var/lib/azlin/spool 2770 azlin-deliver:azlin",
+    "folder /var/lib/azlin/sync 700 azlin-sync:azlin-sync",
+];
 
-/// A password of 32 hexadecimal digits from the system's random numbers.
-fn random_password() -> Result<String, String> {
-    use std::io::Read;
-    let mut bytes = [0u8; 16];
-    fs::File::open("/dev/urandom").and_then(|mut f| f.read_exact(&mut bytes)).map_err(|e| format!("no random numbers: {e}"))?;
-    Ok(bytes.iter().map(|b| format!("{b:02x}")).collect())
-}
-
-/// What a script printed between two marker lines.
-fn between<'a>(text: &'a str, begin: &str, end: &str) -> &'a str {
-    let after = text.split_once(begin).map_or("", |(_, rest)| rest);
-    after.split_once(end).map_or(after, |(inside, _)| inside).trim()
-}
-
-fn state_script(address: &str, password: &str) -> String {
-    format!(
-        r#"SUDO=""; [ "$(id -u)" -ne 0 ] && SUDO="sudo -n"
-echo "HASH-BEGIN"
-for d in /etc/stalwart /etc/azlin; do
-  if $SUDO test -d "$d"; then $SUDO find "$d" -type f | sort | while read -r f; do $SUDO sha256sum "$f"; done; fi
-done
-for u in /etc/systemd/system/stalwart*.service /etc/systemd/system/azlin*.service; do [ -f "$u" ] && sha256sum "$u"; done
-echo "HASH-END"
-USERPASS='{address}:{password}'
-SESSION=$(curl -s -u "$USERPASS" http://127.0.0.1:8080/jmap/session)
-ACCOUNT=$(printf '%s' "$SESSION" | grep -o '"urn:ietf:params:jmap:mail":"[^"]*"' | head -1 | sed 's/.*:"\([^"]*\)"$/\1/')
-COUNT=$(curl -s -u "$USERPASS" -H 'Content-Type: application/json' -d '{{"using":["urn:ietf:params:jmap:core","urn:ietf:params:jmap:mail"],"methodCalls":[["Email/query",{{"accountId":"'"$ACCOUNT"'","calculateTotal":true}},"c"]]}}' http://127.0.0.1:8080/jmap/ | grep -o '"total":[0-9]*' | head -1 | cut -d: -f2)
-echo "MAIL-COUNT=${{COUNT:-unknown}}"
-"#
-    )
-}
-
-fn send_script(address: &str, domain: &str) -> String {
-    format!(
-        r#"printf 'From: probe@example.net\r\nTo: {address}\r\nSubject: azworkspace vmtest\r\n\r\nthe one mail of the test\r\n' > /tmp/azworkspace-vmtest.eml
-curl -s --url smtp://127.0.0.1:25 --mail-from probe@example.net --mail-rcpt '{address}' -T /tmp/azworkspace-vmtest.eml && echo "SENT={domain}"
-rm -f /tmp/azworkspace-vmtest.eml
-"#
-    )
-}
-
-struct Run {
-    /// `(step, state)` of every step that was run.
-    steps: Vec<(StepId, StepState)>,
-    /// The CPU of the server, as the host check read it.
-    arch: String,
-    /// The id of the domain on the server and the keys it signs with.
-    domain_id: String,
-    keys: Vec<DkimKey>,
-}
-
-fn pass(ssh: &dyn SshTransport, target: &Target, spec: &Spec, limits: &Limits, label: &str) -> Result<Run, String> {
-    println!("--- {label}");
-    let host = check_host(ssh, target, limits).map_err(|w| format!("host check: {w}"))?;
-    for check in &host.checks {
-        println!("check {} {:?}", check.id, check.level);
-    }
-    let mut model = Install::default();
-    let mut steps = Vec::new();
-    let mut on_event = |step: StepId, event: &Event| match event {
-        Event::Started => println!("step {} ...", step.name()),
-        Event::Done(state) => {
-            println!("step {} {state:?}", step.name());
-            steps.push((step, *state));
-        }
-        Event::Failed(words) => println!("step {} FAILED {words}", step.name()),
-    };
-    let installed = install(ssh, target, spec, &host, &mut model, limits, &mut on_event).map_err(|w| format!("install: {w}"))?;
-    println!("version {}, domain id {}, {} DKIM keys", installed.version, installed.domain_id, installed.keys.len());
-    Ok(Run { steps, arch: host.report.arch.clone(), domain_id: installed.domain_id.clone(), keys: installed.keys.clone() })
-}
-
-/// The list the programs publish, as it is checked in. The vmtest is built from it, so the test
-/// installs the programs the app would install.
+/// The list that belongs to the programs, as it is checked in: the trial installs what the app would install.
 const PUBLISHED_LIST: &str = include_str!("../../../deliver/server-binaries.json");
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Drive {
+    Tried,
+    LeftOut,
+}
+
+/// How much of the trial is done.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Part {
+    All(Drive),
+    SignIn,
+}
+
 fn published_list() -> Result<Vec<ServerBinary>, String> {
-    let file: serde_json::Value = serde_json::from_str(PUBLISHED_LIST).map_err(|e| format!("the list of server programs: {e}"))?;
+    let file: Value = serde_json::from_str(PUBLISHED_LIST).map_err(|error| format!("the list of server programs: {error}"))?;
     if file["published"] != true {
         return Err("the list of server programs says it is not published, its addresses are empty (run again with --skip-deliver)".to_string());
     }
-    serde_json::from_value(file["binaries"].clone()).map_err(|e| format!("the list of server programs: {e}"))
-}
-
-/// What is on the server of the program: the file, the units, the users, the folders and the stage
-/// folders in `/tmp`.
-struct ServerPrograms {
-    /// `(name, sha256)` of every program that is installed.
-    installed: Vec<(String, String)>,
-    /// The names of the units that are there.
-    units: Vec<String>,
-    /// The users that are there and members of the shared group.
-    members: Vec<String>,
-    /// `<path> <mode> <owner>:<group>` of the folders of the contract that are there.
-    folders: Vec<String>,
-    /// `/tmp/azlin-stage.*` folders.
-    stages: Vec<String>,
-}
-
-/// The folders of the contract with their mode and owner (section 1).
-fn expected_folders() -> Vec<String> {
-    vec![
-        "/etc/azlin 755 root:root".to_string(),
-        "/var/lib/azlin 755 root:root".to_string(),
-        "/etc/azlin/mailboxes 711 root:root".to_string(),
-        format!("/var/lib/azlin/state 700 {DELIVER_USER}:{DELIVER_USER}"),
-        format!("/var/lib/azlin/spool 2770 {DELIVER_USER}:{SHARED_GROUP}"),
-        format!("/var/lib/azlin/sync 700 {SYNC_USER}:{SYNC_USER}"),
-    ]
-}
-
-fn look_at_programs(ssh: &dyn SshTransport, target: &Target) -> Result<ServerPrograms, String> {
-    let script = format!(
-        r#"SUDO=""; [ "$(id -u)" -ne 0 ] && SUDO="sudo -n"
-for p in {names}; do
-  if $SUDO test -f "{BIN_DIR}/$p"; then echo "PROGRAM=$p $($SUDO sha256sum "{BIN_DIR}/$p" | awk '{{ print $1 }}')"; fi
-done
-for u in {units}; do
-  if test -f "/etc/systemd/system/$u.service"; then echo "UNIT=$u"; fi
-done
-for u in {users}; do
-  if id -nG "$u" 2>/dev/null | tr ' ' '\n' | grep -qx {group}; then echo "MEMBER=$u"; fi
-done
-for d in {folders}; do
-  if $SUDO test -d "$d"; then echo "FOLDER=$d $($SUDO stat -c '%a %U:%G' "$d")"; fi
-done
-for d in /tmp/azlin-stage.*; do if [ -e "$d" ]; then echo "STAGE=$d"; fi; done
-true
-"#,
-        names = PROGRAMS.join(" "),
-        units = [DELIVER_UNIT, SYNC_UNIT].join(" "),
-        users = [DELIVER_USER, SYNC_USER].join(" "),
-        group = SHARED_GROUP,
-        folders = expected_folders().iter().filter_map(|f| f.split(' ').next()).collect::<Vec<_>>().join(" "),
-    );
-    let output = ssh.run(target, &script, Duration::from_secs(60)).map_err(|w| format!("look at the programs: {w}"))?;
-    let mut found = ServerPrograms { installed: Vec::new(), units: Vec::new(), members: Vec::new(), folders: Vec::new(), stages: Vec::new() };
-    for line in output.stdout.lines() {
-        if let Some(rest) = line.strip_prefix("PROGRAM=") {
-            if let Some((name, hash)) = rest.split_once(' ') {
-                found.installed.push((name.to_string(), hash.trim().to_string()));
-            }
-        } else if let Some(unit) = line.strip_prefix("UNIT=") {
-            found.units.push(unit.trim().to_string());
-        } else if let Some(user) = line.strip_prefix("MEMBER=") {
-            found.members.push(user.trim().to_string());
-        } else if let Some(folder) = line.strip_prefix("FOLDER=") {
-            found.folders.push(folder.trim().to_string());
-        } else if let Some(stage) = line.strip_prefix("STAGE=") {
-            found.stages.push(stage.trim().to_string());
-        }
-    }
-    Ok(found)
-}
-
-fn remove_programs(ssh: &dyn SshTransport, target: &Target) -> Result<(), String> {
-    let files: Vec<String> = PROGRAMS.iter().map(|p| format!("{BIN_DIR}/{p}")).collect();
-    let script = format!("SUDO=\"\"; [ \"$(id -u)\" -ne 0 ] && SUDO=\"sudo -n\"\n$SUDO rm -f {}\n", files.join(" "));
-    let output = ssh.run(target, &script, Duration::from_secs(60)).map_err(|w| format!("take the programs away: {w}"))?;
-    if output.code == 0 {
-        Ok(())
-    } else {
-        Err(format!("the programs could not be taken away: {}", output.stderr.trim()))
-    }
-}
-
-/// Downloads the programs of one CPU into `dir` on this machine and returns the list that names
-/// them by file: no address, a `local_path`. The same list is written next to the files, the way a
-/// person would write it by hand, and read back.
-fn download_local(list: &[ServerBinary], triple: &str, dir: &Path) -> Result<Vec<ServerBinary>, String> {
-    fs::create_dir_all(dir).map_err(|e| format!("cannot make {}: {e}", dir.display()))?;
-    let mut local = Vec::new();
-    for binary in chosen_binaries(list, triple).map_err(|w| format!("deliver: {w}"))? {
-        let path = dir.join(&binary.name);
-        let words = ["-fsSL", "--retry", "3", "--max-time", "900", "-o"].map(OsStr::new).into_iter().chain([path.as_os_str(), OsStr::new(&binary.url)]);
-        // four tries of 15 minutes
-        let limit = Time::AtMost(Duration::from_secs(4 * 900 + 60));
-        let ran = azlin_run_program::Run::new(Program::on_path("curl"), words, Env::ours(&[SYSTEM, NETWORK]), limit).run().map_err(|e| e.to_string())?;
-        if !ran.went_well() {
-            return Err(format!("the download of {}: curl {}: {}", binary.url, ran.end, ran.err.text().trim()));
-        }
-        local.push(ServerBinary { url: String::new(), local_path: Some(binary.name.clone()), ..binary.clone() });
-    }
-    let text = serde_json::to_string_pretty(&serde_json::json!({ "version": 1, "binaries": local })).map_err(|e| e.to_string())?;
-    let file = dir.join("server-binaries-local.json");
-    fs::write(&file, &text).map_err(|e| format!("cannot write {}: {e}", file.display()))?;
-    let read: serde_json::Value = serde_json::from_str(&fs::read_to_string(&file).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
-    serde_json::from_value(read["binaries"].clone()).map_err(|e| format!("the list of local files: {e}"))
-}
-
-/// The verdict of a part of the test: every line is printed, one failure fails the part.
-struct Verdict {
-    ok: bool,
-}
-
-impl Verdict {
-    fn say(&mut self, good: bool, text: impl AsRef<str>) {
-        println!("{} {}", if good { "PASS" } else { "FAIL" }, text.as_ref());
-        self.ok &= good;
-    }
+    serde_json::from_value(file["binaries"].clone()).map_err(|error| format!("the list of server programs: {error}"))
 }
 
 /// One record of a zone file: the whole name, the type and the value (a TXT value is the quoted
@@ -370,28 +147,21 @@ fn kind_name(kind: Kind) -> &'static str {
     }
 }
 
-/// The records Stalwart says the domain needs (its own text, `dnsZoneFile`) against the records
-/// the app lists. The mail exchanger and the DKIM keys must agree. A difference in any other
-/// record is printed as a note: it is what the test teaches about the real server.
-fn zone_comparison(ssh: &dyn SshTransport, target: &Target, options: &Options, run: &Run) -> Result<bool, String> {
+/// The records Stalwart says the domain needs (its own text, `dnsZoneFile`) against the records the app lists. The mail exchanger and the DKIM keys must
+/// agree. A difference in any other record is printed as a note: it is what the trial teaches about the real server.
+fn zone_comparison(trial: &Trial, admin: &Login, place: &Place, keys: &[DkimKey], v: &mut Verdict) -> Result<(), String> {
     println!("--- the records of the server's own list (dnsZoneFile) against the list of the app");
-    if run.domain_id.is_empty() || !run.domain_id.bytes().all(|b| b.is_ascii_alphanumeric()) {
-        return Err(format!("the domain id {:?} is not usable", run.domain_id));
-    }
-    let script = format!("SUDO=\"\"; [ \"$(id -u)\" -ne 0 ] && SUDO=\"sudo -n\"\n{CLI_FUNCTION}cli get Domain '{}' --fields dnsZoneFile --json\n", run.domain_id);
-    let output = ssh.run(target, &script, Duration::from_secs(120)).map_err(|w| format!("zone: {w}"))?;
-    let mut v = Verdict { ok: true };
-    let json = output.stdout.find('{').and_then(|a| output.stdout.rfind('}').map(|b| &output.stdout[a..=b]));
-    let text = json.and_then(|j| serde_json::from_str::<serde_json::Value>(j).ok()).and_then(|j| j["dnsZoneFile"].as_str().map(str::to_string));
-    let Some(zone) = text else {
-        v.say(false, format!("the server gave no dnsZoneFile (exit {}): {} {}", output.code, output.stdout.trim(), output.stderr.trim()));
-        return Ok(v.ok);
+    let domain = place.domain.to_ascii_lowercase();
+    let found = trial.call(admin, "x:Domain/get", json!({ "ids": null, "properties": ["name", "dnsZoneFile"] }))?;
+    let own = found["list"].as_array().and_then(|all| all.iter().find(|one| one["name"] == domain.as_str()));
+    let Some(zone) = own.and_then(|own| own["dnsZoneFile"].as_str()) else {
+        v.say(false, format!("the server gave no dnsZoneFile: {found}"));
+        return Ok(());
     };
     println!("the zone file of the server:\n{zone}");
-    let domain = options.domain.to_ascii_lowercase();
-    let theirs = zone_records(&zone, &domain);
+    let theirs = zone_records(zone, &domain);
     v.say(!theirs.is_empty(), format!("the zone file holds {} records", theirs.len()));
-    let spec = MailSpec { domain: domain.clone(), server_ip: options.host.parse::<std::net::IpAddr>().ok().map(|ip| ip.to_string()), dkim: run.keys.clone(), dmarc: DmarcPolicy::None };
+    let spec = MailSpec { domain: domain.clone(), server_ip: place.host.parse::<std::net::IpAddr>().ok().map(|ip| ip.to_string()), dkim: keys.to_vec(), dmarc: DmarcPolicy::None };
     let ours = mail_records(&spec);
     let squash = |text: &str| text.split_whitespace().collect::<Vec<_>>().join(" ").to_ascii_lowercase();
     for row in &ours {
@@ -418,268 +188,239 @@ fn zone_comparison(ssh: &dyn SshTransport, target: &Target, options: &Options, r
     let mx_ok = theirs.iter().any(|(name, t, value)| *name == domain && t == "MX" && value.trim_end_matches('.').ends_with(&format!("mail.{domain}")));
     v.say(mx_ok, format!("the server lists the mail exchanger mail.{domain}"));
     let squashed: String = zone.chars().filter(|c| !c.is_whitespace() && *c != '"').collect();
-    for key in &run.keys {
-        v.say(squashed.contains(&key.public_key), format!("the key {} the app reads from the server is in the server's own list", key.selector));
+    for key in keys {
+        v.say(squashed.contains(&key.public_key), format!("the key {} that the app reads from the server is in the server's own list", key.selector));
     }
-    Ok(v.ok)
+    Ok(())
 }
 
-/// The `Deliver` step on a real server: from the addresses, taken away and installed again, from
-/// files on this machine, with a file that differs, and with both an address and a file.
-fn deliver(ssh: &dyn SshTransport, target: &Target, limits: &Limits, work: &Path, arch: &str) -> Result<bool, String> {
-    let triple = triple_for(arch).map_err(|w| format!("deliver: {w}"))?;
+/// Gives the program of `binary` to the server, as the app does.
+fn bring(trial: &Trial, binary: &ServerBinary, folder: &Path) -> Result<Brought, String> {
+    let bytes = program(binary, folder, &Curl).map_err(|words| words.to_string())?;
+    bring_as(trial, binary.number().map_err(|words| words.to_string())?, &bytes)
+}
+
+fn bring_as(trial: &Trial, version: Version, bytes: &[u8]) -> Result<Brought, String> {
+    trial.order(|server, known| server.bring_drive(known, version, bytes, &mut OsRng)).map_err(|words| words.to_string())
+}
+
+/// `azdrive` on a real server: from its address, taken away and brought again, from a file on this computer, and what is refused.
+fn drive(trial: &Trial, work: &Path, v: &mut Verdict) -> Result<(), String> {
     let list = published_list()?;
-    let wanted: Vec<(String, String)> = chosen_binaries(&list, triple).map_err(|w| format!("deliver: {w}"))?.iter().map(|b| (b.name.clone(), b.sha256.to_ascii_lowercase())).collect();
-    let programs_ok = |found: &ServerPrograms| wanted.iter().all(|w| found.installed.contains(w)) && [DELIVER_UNIT, SYNC_UNIT].iter().all(|u| found.units.iter().any(|f| f == u));
-    let layout_ok = |found: &ServerPrograms| [DELIVER_USER, SYNC_USER].iter().all(|u| found.members.iter().any(|m| m == u)) && expected_folders().iter().all(|f| found.folders.contains(f));
-    let mut v = Verdict { ok: true };
+    let triple = triple_of(trial).map_err(|words| format!("the processor: {words}"))?;
+    let binary = chosen_binary(&list, triple).map_err(|words| words.to_string())?;
+    let wanted = format!("program {}", binary.sha256.to_ascii_lowercase());
+    let look = || trial.text(LOOK, &[]).map(|text| text.lines().map(str::to_string).collect::<Vec<String>>());
+    let has = |found: &[String], line: &str| found.iter().any(|one| one == line);
 
-    println!("--- the programs of the mail drive, from the addresses of the list ({triple})");
-    remove_programs(ssh, target)?;
-    let look = check_deliver(ssh, target, &list, triple, limits).map_err(|w| format!("deliver, look: {w}"))?;
-    v.say(look.state == Some(CheckState::Needed), format!("before the install the look says {:?}", look.state));
-    let done = apply_deliver(ssh, target, &list, triple, work, limits).map_err(|w| format!("deliver from the addresses: {w}"))?;
-    v.say(done == StepState::Changed, format!("the install from the addresses: {done:?}"));
-    let found = look_at_programs(ssh, target)?;
-    v.say(programs_ok(&found), "the program is on the server with the pinned hash and both units are there");
-    v.say(layout_ok(&found), format!("the users {DELIVER_USER} and {SYNC_USER} are in the group {SHARED_GROUP} and the folders have the modes and owners of the contract ({:?}, members {:?})", found.folders, found.members));
-    v.say(found.stages.is_empty(), format!("no stage folder is made when there is no local file ({:?})", found.stages));
-    let look = check_deliver(ssh, target, &list, triple, limits).map_err(|w| format!("deliver, look: {w}"))?;
-    v.say(look.is_unchanged(), format!("after the install the look says {:?}", look.state));
-    let again = apply_deliver(ssh, target, &list, triple, work, limits).map_err(|w| format!("deliver, second install: {w}"))?;
-    v.say(again == StepState::Unchanged, format!("a second install from the addresses: {again:?}"));
+    println!("--- azdrive from the address of the list ({triple})");
+    trial.text(TAKE_AWAY, &[])?;
+    let came = bring(trial, binary, work);
+    v.say(came == Ok(Brought::New), format!("the server takes it: {came:?}"));
+    let found = look()?;
+    let services = ["azlin-deliver", "azlin-sync"];
+    v.say(has(&found, &wanted) && services.iter().all(|service| has(&found, &format!("service {service}"))), "the program has the hash of the list, and both services are there");
+    let is_member = |service: &&str| found.iter().any(|line| line.strip_prefix(&format!("member {service} ")).is_some_and(|groups| groups.split(' ').any(|group| group == "azlin")));
+    v.say(services.iter().all(is_member) && FOLDERS.iter().all(|folder| has(&found, folder)), format!("the accounts, the group and the folders are as in the contract ({found:?})"));
+    let verified = trial.run(VERIFY, &[])?;
+    v.say(verified.code == 0, format!("systemd takes both service files: {}", String::from_utf8_lossy(&verified.printed).trim()));
+    let again = bring(trial, binary, work);
+    v.say(again == Ok(Brought::AsItWas) && look()? == found, format!("the same order again changes nothing: {again:?}"));
 
-    println!("--- the programs are taken away and installed again from the addresses");
-    remove_programs(ssh, target)?;
-    let look = check_deliver(ssh, target, &list, triple, limits).map_err(|w| format!("deliver, look: {w}"))?;
-    v.say(!look.is_unchanged(), format!("with the programs gone the look says {:?} {:?}", look.state, look.missing));
-    let done = apply_deliver(ssh, target, &list, triple, work, limits).map_err(|w| format!("deliver, reinstall: {w}"))?;
-    v.say(done == StepState::Changed, format!("the reinstall: {done:?}"));
-    v.say(programs_ok(&look_at_programs(ssh, target)?), "the program and both units are back with the pinned hash");
+    println!("--- somebody took it away");
+    trial.text(TAKE_AWAY, &[])?;
+    let came = bring(trial, binary, work);
+    v.say(came == Ok(Brought::New) && look()? == found, format!("it is back: {came:?}"));
 
-    println!("--- the programs from files on this machine (local path mode)");
-    let local_dir = work.join("programs");
-    let local = download_local(&list, triple, &local_dir)?;
-    remove_programs(ssh, target)?;
-    let first = apply_deliver(ssh, target, &local, triple, &local_dir, limits).map_err(|w| format!("deliver from local files: {w}"))?;
-    v.say(first == StepState::Changed, format!("the install from local files: {first:?}"));
-    let found = look_at_programs(ssh, target)?;
-    v.say(programs_ok(&found), "the program is on the server with the pinned hash");
-    v.say(found.stages.is_empty(), format!("the stage folder is gone ({:?})", found.stages));
-    let look = check_deliver(ssh, target, &local, triple, limits).map_err(|w| format!("deliver, look at local files: {w}"))?;
-    v.say(look.is_unchanged(), format!("a look at a list of local files needs no file and says {:?}", look.state));
-    let again = apply_deliver(ssh, target, &local, triple, &local_dir, limits).map_err(|w| format!("deliver, second install from local files: {w}"))?;
-    v.say(again == StepState::Unchanged, format!("a second install from local files: {again:?}"));
-    v.say(look_at_programs(ssh, target)?.stages.is_empty(), "the stage folder is gone after the second install too");
+    println!("--- azdrive from a file on this computer");
+    let bytes = program(binary, work, &Curl).map_err(|words| words.to_string())?;
+    let file = "azdrive-of-the-trial";
+    fs::write(work.join(file), &bytes).map_err(|error| format!("{file}: {error}"))?;
+    // an address that nobody answers at: the file wins
+    let local = ServerBinary { url: "https://127.0.0.1:9/never-fetched".to_string(), local_path: Some(file.to_string()), ..binary.clone() };
+    trial.text(TAKE_AWAY, &[])?;
+    let came = bring(trial, &local, work);
+    v.say(came == Ok(Brought::New) && look()? == found, format!("the server takes it: {came:?}"));
 
     println!("--- a file that is not the one of its entry");
-    let mut tampered = local.clone();
-    let victim = tampered.iter_mut().find(|b| b.name == PROGRAMS[0]).ok_or_else(|| format!("no entry for {}", PROGRAMS[0]))?;
-    let mut bytes = fs::read(local_dir.join(&victim.name)).map_err(|e| e.to_string())?;
-    bytes[0] ^= 0xff;
-    fs::write(local_dir.join("changed-program"), bytes).map_err(|e| e.to_string())?;
-    victim.local_path = Some("changed-program".to_string());
-    remove_programs(ssh, target)?;
-    let refused = apply_deliver(ssh, target, &tampered, triple, &local_dir, limits);
-    v.say(
-        refused.as_ref().err().is_some_and(|w| w.key == "azworkspace-deliver-binary-bad" && w.get("field") == Some("local_path")),
-        format!("the changed file is refused by field: {}", refused.map_or_else(|w| w.to_string(), |s| format!("accepted ({s:?})"))),
-    );
-    let found = look_at_programs(ssh, target)?;
-    v.say(found.installed.is_empty() && found.stages.is_empty(), format!("nothing was sent: {} programs and {} stage folders on the server", found.installed.len(), found.stages.len()));
+    let mut changed = bytes.clone();
+    changed[0] ^= 0xff;
+    fs::write(work.join(file), &changed).map_err(|error| format!("{file}: {error}"))?;
+    let refused = program(&local, work, &Curl).err();
+    v.say(refused.as_ref().is_some_and(|words| words.key == "azworkspace-deliver-binary-bad" && words.get("field") == Some("local_path")), format!("the app does not send it: {refused:?}"));
 
-    println!("--- a file and an address that cannot be reached: the file wins");
-    let mut both = local.clone();
-    for binary in &mut both {
-        binary.url = "https://127.0.0.1:9/never-fetched".to_string();
+    println!("--- what the server refuses by itself");
+    let next = Version { major: 99, ..binary.number().map_err(|words| words.to_string())? };
+    for (what, version, file) in [("a program that is another version than the order says", next, &bytes), ("a file that does not start", next, &changed)] {
+        let refused = bring_as(trial, next, file);
+        v.say(refused.is_err() && look()? == found, format!("{what} ({version}): {refused:?}, and the one from before is still there"));
     }
-    let done = apply_deliver(ssh, target, &both, triple, &local_dir, limits).map_err(|w| format!("deliver with both: {w}"))?;
-    v.say(done == StepState::Changed, format!("the install with both set: {done:?}"));
-    let found = look_at_programs(ssh, target)?;
-    v.say(programs_ok(&found) && found.stages.is_empty(), "the program is on the server and the stage folder is gone");
-    println!("--- the two units");
-    let verify = ssh
-        .run(target, &format!("SUDO=\"\"; [ \"$(id -u)\" -ne 0 ] && SUDO=\"sudo -n\"\n$SUDO systemd-analyze verify /etc/systemd/system/{DELIVER_UNIT}.service /etc/systemd/system/{SYNC_UNIT}.service 2>&1\necho EXIT=$?\n"), Duration::from_secs(60))
-        .map_err(|w| format!("systemd-analyze verify: {w}"))?;
-    let exit = verify.stdout.lines().rev().find_map(|l| l.strip_prefix("EXIT=")).unwrap_or("?").trim().to_string();
-    v.say(exit == "0", format!("both unit files pass systemd-analyze verify (exit {exit}): {}", verify.stdout.lines().filter(|l| !l.starts_with("EXIT=")).collect::<Vec<_>>().join(" | ")));
-    Ok(v.ok)
+    Ok(())
 }
 
-fn snapshot(ssh: &dyn SshTransport, target: &Target, address: &str, password: &str) -> Result<(String, String), String> {
-    let output = ssh.run(target, &state_script(address, password), Duration::from_secs(120)).map_err(|w| format!("state: {w}"))?;
-    let hashes = between(&output.stdout, "HASH-BEGIN", "HASH-END").to_string();
-    let count = output.stdout.lines().find_map(|l| l.strip_prefix("MAIL-COUNT=")).unwrap_or("unknown").trim().to_string();
-    Ok((hashes, count))
+/// What the server has: its files with their hashes, and how many messages the mailbox holds.
+type State = (BTreeMap<String, String>, u64);
+
+fn state(trial: &Trial, login: &Login, mails: u64) -> Result<State, String> {
+    let files = trial.text(FILES, &[])?.lines().filter_map(|line| line.split_once("  ")).map(|(hash, path)| (path.to_string(), hash.to_string())).collect();
+    Ok((files, trial.count_up_to(login, mails)?))
 }
 
-fn run(options: &Options) -> Result<bool, String> {
-    let limits = Limits::default();
-    fs::create_dir_all(&options.work).map_err(|e| format!("cannot make {}: {e}", options.work.display()))?;
-    let known_hosts = options.work.join("known_hosts");
-    // the key
-    let key_path: PathBuf = match &options.key {
-        Some(path) => path.clone(),
-        None => {
-            let existing = options.work.join("vmtest.key");
-            if existing.exists() {
-                existing
-            } else {
-                let key = generate_and_store(&options.work, "vmtest").map_err(|w| format!("key: {w}"))?;
-                println!("made a key: {}", key.path);
-                PathBuf::from(key.path)
-            }
+fn changed(steps: &Steps, state: StepState) -> usize {
+    // the last step only looks
+    steps.iter().filter(|(step, did)| *step != StepId::Verify && *did == state).count()
+}
+
+/// The pages of the administration, of the sign-in for programs, and of the interface that both use.
+static CLOSED: [&str; 6] = ["/admin", "/login", "/api/", "/jmap", "/auth/device", "/metrics"];
+
+/// The address at which this program is a stranger. On the server itself it is none at the loopback: the mail server lets that one in.
+fn address_for_strangers<'a>(trial: &Trial, place: &'a Place, v: &mut Verdict) -> Result<&'a str, String> {
+    match place.host.as_str() {
+        "localhost" | "127.0.0.1" | "::1" => {
+            v.say(trial.text(OWN_ADDRESS, &[])?.contains("10.99.0.1"), "the server has an address that is not the loopback");
+            Ok("10.99.0.1")
         }
-    };
-    let target = Target { host: options.host.clone(), port: options.port, user: options.user.clone(), key_path: key_path.clone(), known_hosts: known_hosts.clone() };
-    let ssh: Box<dyn SshTransport> = if options.russh {
-        let text = fs::read_to_string(&key_path).map_err(|e| format!("cannot read the key {}: {e}", key_path.display()))?;
-        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
-        let client = RusshSsh::new(&Secret::from_string(text), None, now).map_err(|w| format!("russh: {w}"))?;
-        println!("the pure-Rust client of the phones signs in; it offers {:?}", client.kex.names);
-        Box::new(client)
-    } else if options.key_in_memory {
-        let text = fs::read_to_string(&key_path).map_err(|e| format!("cannot read the key {}: {e}", key_path.display()))?;
-        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
-        let agent = AgentSsh::new(OpenSsh::default(), None, now, &Secret::from_string(text)).map_err(|w| format!("key in memory: {w}"))?;
-        println!("the key is held by a private ssh-agent; ssh gets no key file");
-        Box::new(agent)
+        host => Ok(host),
+    }
+}
+
+/// The address as it stands in a link.
+fn in_link(address: &str) -> String {
+    if address.contains(':') {
+        format!("[{address}]")
     } else {
-        Box::new(OpenSsh::default())
-    };
+        address.to_string()
+    }
+}
 
-    // the host key: shown, and pinned only when you said that you compared it
-    match check_host_key(&ssh, &known_hosts, &options.host, options.port).map_err(|w| format!("host key: {w}"))? {
-        HostTrust::Pinned { fingerprint } => println!("host key {fingerprint} is the pinned one"),
-        HostTrust::New(key) => {
-            println!("the host shows the key {} ({})", key.fingerprint, key.algorithm);
-            if !options.accept_host_key {
-                return Err("compare this fingerprint with the one the host shows (ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub), then run again with --accept-host-key".to_string());
+/// A server that sends the mail of strangers on is on every list of senders of spam within hours.
+fn nothing_is_sent_on(place: &Place, address: &str, login: &Login, v: &mut Verdict) -> Result<(), String> {
+    println!("--- mail of a stranger");
+    let host = in_link(address);
+    let elsewhere = "somebody@example.com";
+    for from in ["stranger@example.net", &login.user] {
+        let letter = format!("From: {from}\nTo: {elsewhere}\nSubject: azworkspace vmtest\n\nnobody may send this on\n");
+        let handed = hand_in(address, from, elsewhere, &letter)?;
+        v.say(matches!(&handed, Handed::Refused(why) if why.starts_with('5')), format!("port 25 sends no mail of {from} on: {handed:?}"));
+
+        let file = place.work.join("stranger.eml");
+        fs::write(&file, letter).map_err(|error| format!("{}: {error}", file.display()))?;
+        for door in ["smtp://HOST:587", "smtps://HOST:465"] {
+            let said = curl::send_on(&door.replace("HOST", &host), from, elsewhere, file.to_str().ok_or("a folder that is no text")?)?;
+            v.say((500..600).contains(&said), format!("{door} sends no mail of {from} on without a sign-in: {said}"));
+        }
+    }
+    Ok(())
+}
+
+/// The pages of the administration answer nobody from outside, also not somebody who knows a password.
+fn administration_is_closed(trial: &Trial, address: &str, login: &Login, v: &mut Verdict) -> Result<(), String> {
+    println!("--- the administration from outside");
+    let host = in_link(address);
+    let administrator = trial.administrator()?;
+    let user = |login: &Login| curl::kept(format!("{}:{}", login.user, login.password.expose()).as_bytes());
+    let (mailbox, administrator) = (user(login), user(&administrator));
+    for (who, signed) in [("nobody", None), ("the mailbox", Some(&mailbox)), ("the administrator", Some(&administrator))] {
+        let signed = signed.map(|user| std::str::from_utf8(user)).transpose().map_err(|_| "a password that is no text")?.map(|user| ("user", user));
+        let mut open = Vec::new();
+        for path in CLOSED {
+            for scheme in ["https", "http"] {
+                match curl::page(&format!("{scheme}://{host}{path}"), signed.as_slice())? {
+                    404 => {}
+                    said => open.push(format!("{scheme} {path}: {said}")),
+                }
             }
-            pin(&known_hosts, &key).map_err(|w| format!("pin: {w}"))?;
         }
-        HostTrust::Changed { pinned, seen } => return Err(format!("the host key changed: pinned {pinned:?}, now {}", seen.fingerprint)),
+        v.say(open.is_empty(), format!("the administration is closed at the public ports for {who}: {open:?}"));
     }
+    let listens = trial.text(LISTENS, &[])?;
+    let admin: Vec<&str> = listens.lines().filter_map(|line| line.split_whitespace().nth(3)).filter(|address| address.ends_with(":8080")).collect();
+    v.say(admin == ["127.0.0.1:8080"], format!("the administration listens on the server alone: {admin:?}"));
+    Ok(())
+}
 
-    // the sign-in
-    let probe = ssh.run(&target, "echo ok", Duration::from_secs(30));
-    if probe.as_ref().map_or(true, |o| o.code != 0 || !o.stdout.contains("ok")) {
-        let public = fs::read_to_string(format!("{}.pub", key_path.display())).unwrap_or_default();
-        return Err(format!(
-            "cannot sign in as {}@{}: {}\nput this line into ~/.ssh/authorized_keys of that user on the host, then run again:\n{}",
-            options.user,
-            options.host,
-            probe.map_or_else(|w| w.to_string(), |o| o.stderr.trim().to_string()),
-            public.trim()
-        ));
-    }
-
-    if options.sign_in_only {
-        // a file goes over scp with the same key, and is checked and taken away on the server
-        let local = options.work.join("agent-copy.txt");
-        fs::write(&local, "azworkspace-vmtest\n").map_err(|e| format!("cannot write {}: {e}", local.display()))?;
-        let remote = "/tmp/azlin-vmtest-agent-copy";
-        ssh.copy_file(&target, &local, remote, Duration::from_secs(60)).map_err(|w| format!("copy: {w}"))?;
-        let looked = ssh.run(&target, &format!("test -s {remote} && rm -f {remote} && echo copied"), Duration::from_secs(30)).map_err(|w| format!("check the copy: {w}"))?;
-        let mut ok = looked.stdout.contains("copied");
-        let kex = probe.as_ref().ok().and_then(|o| o.kex.clone());
-        if options.russh {
-            // the exchange the connection used must be one of the strong ones of the policy
-            let strong = kex.as_deref().is_some_and(azworkspace_core::policy::is_strong);
-            println!("key exchange used: {}", kex.as_deref().unwrap_or("not known"));
-            println!("{} the key exchange is post-quantum", if strong { "PASS" } else { "FAIL" });
-            ok &= strong;
+/// The way in alone: a command runs, and with the client of the phones the key exchange is one of the strong ones.
+fn sign_in(trial: &Trial, way: Way, v: &mut Verdict) -> Result<(), String> {
+    v.say(true, "the computer lets the key in and runs a command");
+    match way {
+        Way::Phone => {
+            let ran = trial.ssh.run(&trial.target, "true", Duration::from_secs(30)).map_err(|words| words.to_string())?;
+            println!("key exchange used: {}", ran.kex.as_deref().unwrap_or("not known"));
+            v.say(ran.kex.as_deref().is_some_and(is_strong), "the key exchange is post-quantum");
         }
-        let how = if options.russh { " with the pure-Rust client" } else if options.key_in_memory { " with the key in memory" } else { "" };
-        println!("signed in{how} and copied a file: {ok}");
-        return Ok(ok);
+        Way::KeyFile | Way::KeyInMemory => {}
     }
+    Ok(())
+}
 
-    let spec = Spec::new(&options.domain, Release::default(), &limits).map_err(|w| format!("spec: {w}"))?;
-    let address = format!("{}@{}", options.mailbox, options.domain);
-    let password = random_password()?;
-
-    let first = pass(&ssh, &target, &spec, &limits, "first run")?;
-    create_mailbox(&ssh, &target, &options.domain, &options.mailbox, Some(&Secret::new(&password)), &limits).map_err(|w| format!("mailbox: {w}"))?;
-    let sent = ssh.run(&target, &send_script(&address, &options.domain), Duration::from_secs(60)).map_err(|w| format!("send: {w}"))?;
-    println!("mail sent: {}", sent.stdout.contains("SENT="));
-    // the mail is stored a moment after the server accepted it
-    let mut before = snapshot(&ssh, &target, &address, &password)?;
-    for _ in 0..10 {
-        if before.1 != "0" && before.1 != "unknown" {
-            break;
+fn run(args: &[String]) -> Result<Verdict, String> {
+    let (mut way, mut part) = (Way::KeyFile, Part::All(Drive::Tried));
+    let place = Place::read(args, "vmtest", &mut |_, flag, _| {
+        match flag {
+            "--skip-deliver" => part = Part::All(Drive::LeftOut),
+            "--sign-in-only" => part = Part::SignIn,
+            "--key-in-memory" => way = Way::KeyInMemory,
+            "--russh" => way = Way::Phone,
+            _ => return Ok(Flag::Other),
         }
-        std::thread::sleep(Duration::from_secs(2));
-        before = snapshot(&ssh, &target, &address, &password)?;
-    }
+        Ok(Flag::Known)
+    })?;
+    let mut v = Verdict::default();
+    let trial = place.sign_in(way)?;
+    let with_drive = match part {
+        Part::All(drive) => drive,
+        Part::SignIn => {
+            sign_in(&trial, way, &mut v)?;
+            return Ok(v);
+        }
+    };
+    let (http, spec): (&dyn Transport, _) = (&Curl, place.spec(None)?);
 
-    let second = pass(&ssh, &target, &spec, &limits, "second run")?;
-    create_mailbox(&ssh, &target, &options.domain, &options.mailbox, Some(&Secret::new(&password)), &limits).map_err(|w| format!("mailbox (second run): {w}"))?;
-    let after = snapshot(&ssh, &target, &address, &password)?;
-    // the health of the running server, as the Health page reads it
-    let looked = health(&ssh, &target, &spec, &TcpReach::default(), &limits).map_err(|w| format!("health: {w}"))?;
-    for check in &looked.checks {
+    let locked = trial.lock_down()?;
+    v.say(true, format!("the server is locked down, and this trial still gets in. Open: {:?}", locked.open));
+    let (first, _) = trial.set_up(http, &spec, "first run")?;
+    v.say(changed(&first, StepState::Changed) > 0, "the first run changed the server");
+    let login = trial.mailbox(&place.address())?;
+    let handed = hand_in(&place.host, "probe@example.net", &login.user, &format!("From: probe@example.net\nTo: {}\nSubject: azworkspace vmtest\n\nthe one mail of the trial\n", login.user))?;
+    v.say(handed == Handed::Taken, format!("the mail server takes a mail from outside: {handed:?}"));
+    let before = state(&trial, &login, 1)?;
+    v.say(before.1 >= 1, format!("the mail is in the mailbox ({} there)", before.1));
+
+    let relocked = trial.lock_down()?;
+    let (second, set_up) = trial.set_up(http, &spec, "second run")?;
+    let after = state(&trial, &login, before.1)?;
+    for (step, state) in second.iter().filter(|(step, _)| *step != StepId::Verify) {
+        v.say(*state == StepState::Unchanged, format!("second run, step {}: {state:?}", step.name()));
+    }
+    v.say(set_up.drift.is_empty(), format!("nothing on the server differs from what the app makes: {:?}", set_up.drift));
+    v.say(relocked.shut_out.is_empty(), format!("a second lock down shuts no program out: {:?}", relocked.shut_out));
+    v.say(!before.0.is_empty() && before.0 == after.0, format!("the hashes of the {} files are the same", before.0.len()));
+    for (what, one, other) in [("before", &before.0, &after.0), ("after", &after.0, &before.0)] {
+        for (path, hash) in one.iter().filter(|(path, hash)| other.get(*path) != Some(*hash)) {
+            println!("  only {what}: {hash} {path}");
+        }
+    }
+    v.say(before.1 == after.1, format!("the mailbox has {} messages before and {} after", before.1, after.1));
+
+    let health = MailServer { orders: &trial, http, spec: &spec }.health(&place.host, &TcpReach::default(), SystemPace.now()).map_err(|words| format!("health: {words}"))?;
+    for check in &health {
         println!("health {} {:?}", check.id, check.level);
     }
-
-    // the verdict
-    let mut ok = true;
-    let mut say = |good: bool, text: String| {
-        println!("{} {text}", if good { "PASS" } else { "FAIL" });
-        ok &= good;
-    };
-    say(first.steps.iter().any(|(_, s)| *s == StepState::Changed), "the first run changed the server".to_string());
-    for (step, state) in &second.steps {
-        // the verify step only reads and always says changed
-        if *step == StepId::Verify {
-            continue;
-        }
-        say(*state == StepState::Unchanged, format!("second run, step {}: {state:?}", step.name()));
+    v.say(health.iter().all(|check| check.level != Level::Fail), "no check of the health is a failure");
+    let tried = trial.order(|server, known| server.try_mailbox(known, &login.user, &login.password, &mut OsRng)).map_err(|words| format!("test mail: {words}"))?;
+    v.say(matches!(tried.tried, Tried::Arrived { .. }), format!("the test mail of the app arrives: {:?}", tried.tried));
+    let address = address_for_strangers(&trial, &place, &mut v)?;
+    nothing_is_sent_on(&place, address, &login, &mut v)?;
+    administration_is_closed(&trial, address, &login, &mut v)?;
+    zone_comparison(&trial, &trial.administrator()?, &place, &set_up.installed.keys, &mut v)?;
+    match with_drive {
+        Drive::Tried => drive(&trial, &place.work, &mut v)?,
+        Drive::LeftOut => println!("the program of the mail drive was left out (--skip-deliver)"),
     }
-    say(before.0 == after.0, format!("the hashes of /etc/stalwart, /etc/azlin and the units are equal ({} files)", before.0.lines().count()));
-    if before.0 != after.0 {
-        let a: Vec<&str> = before.0.lines().collect();
-        let b: Vec<&str> = after.0.lines().collect();
-        for line in a.iter().filter(|l| !b.contains(l)) {
-            println!("  only before: {line}");
-        }
-        for line in b.iter().filter(|l| !a.contains(l)) {
-            println!("  only after:  {line}");
-        }
-    }
-    say(looked.report.service == "active", format!("the health reads the service as {:?}", looked.report.service));
-    say(looked.checks.iter().all(|c| c.level != Level::Fail), "no check of the health is a failure".to_string());
-    say(before.1 == after.1 && before.1 != "unknown", format!("the mail count is {} before and {} after", before.1, after.1));
-    ok &= zone_comparison(&ssh, &target, options, &second)?;
-    if options.skip_deliver {
-        println!("the programs of the mail drive were left out (--skip-deliver)");
-    } else {
-        ok &= deliver(&ssh, &target, &limits, &options.work, &second.arch)?;
-    }
-    Ok(ok)
+    Ok(v)
 }
 
 fn main() -> ExitCode {
-    let args: Vec<String> = std::env::args().skip(1).collect();
-    if args.first().is_some_and(|a| matches!(a.as_str(), "--help" | "-h" | "help")) {
-        println!("{HELP}");
-        return ExitCode::SUCCESS;
-    }
-    let result = parse(&args).and_then(|options| run(&options));
-    // the last line of every run: a CI step that reads the log needs to find it, and its absence is a failure
-    match result {
-        Ok(true) => {
-            println!("VMTEST-RESULT PASS");
-            ExitCode::SUCCESS
-        }
-        Ok(false) => {
-            println!("VMTEST-RESULT FAIL");
-            ExitCode::from(1)
-        }
-        Err(message) => {
-            eprintln!("azworkspace-vmtest: {message}");
-            println!("VMTEST-RESULT ERROR");
-            ExitCode::from(2)
-        }
-    }
+    finish("vmtest", HELP, run)
 }

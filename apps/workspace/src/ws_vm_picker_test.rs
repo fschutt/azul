@@ -409,6 +409,8 @@ fn the_programs_of_the_ticked_tasks_are_put_on_the_server_on_the_page() {
     go(&mut ws, VmAct::Task(ServerRole::Runner));
     go(&mut ws, VmAct::Task(ServerRole::Mail));
     go(&mut ws, VmAct::Install);
+    assert!(!ws.workspace.has_program(&id, Program::Azproxy) && crate::ws_sheet::is_open(&ws), "the new server is locked down first");
+    crate::ws_orders::ws_orders_test::locked(&mut ws, &id);
     assert!(ws.workspace.has_program(&id, Program::Azproxy) && ws.workspace.has_program(&id, Program::Azci));
     assert_eq!((&ws.sheet, missing(&ws)), (&Sheet::None, vec![]), "the steps stand on the page");
     go(&mut ws, VmAct::Task(ServerRole::Mail));

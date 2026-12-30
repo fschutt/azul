@@ -687,6 +687,96 @@ fn the_saved_file_stays_below_its_limit_whatever_is_open() {
     assert!(book.jobs.len() <= MAX_FINISHED + 1);
 }
 
+/// Clara's own account ended on two servers when she left.
+fn clara_left() -> World {
+    let mut world = World::new();
+    for n in [1, 2] {
+        world.systems.program(&shell(n), "clara", "site.service");
+    }
+    let everything = Ref::new(RefKind::ServerAccount, "clara", "");
+    let who = world.who("clara");
+    let works = [1, 2].map(|n| Work::Take { place: shell(n), items: vec![everything.clone()], whole: false });
+    world.ws.access.add_job(Cause::Removed, &Who { id: who, address: None }, "Clara", false, None, "anna", works.into(), NOW).unwrap();
+    world
+}
+
+#[test]
+fn what_stopped_with_an_account_starts_again_when_somebody_says_so() {
+    let mut world = clara_left();
+    world.settle();
+    assert_eq!(world.systems.programs(&shell(1), "clara"), [""; 0]);
+    let offered: Vec<(&str, &str)> = world.ws.access.may_start().iter().map(|one| (one.server.as_str(), one.account.as_str())).collect();
+    assert_eq!(offered, [("srv-1", "clara"), ("srv-2", "clara")]);
+    let said = world.ws.access.log.iter().find(|e| e.act == Act::TakenAway).unwrap();
+    assert_eq!(said.why, Some(Words::new("azworkspace-access-stopped").arg("names", "site.service")));
+
+    world.ws.access.start_again("srv-1", "clara").unwrap();
+    assert!(world.ws.access.start_again("srv-1", "clara").is_err(), "once is enough");
+    let came = world.systems.start_again("srv-1", "clara");
+    world.ws.access.started_again("srv-1", "clara", came, "anna", NOW);
+    assert_eq!(world.systems.programs(&shell(1), "clara"), ["site.service"]);
+    assert_eq!(world.ws.access.stopped.iter().map(|one| one.server.as_str()).collect::<Vec<_>>(), ["srv-2"]);
+    let last = world.ws.access.log.last().unwrap();
+    assert_eq!((last.act, last.by.as_str(), &last.place, &last.why), (Act::StartedAgain, "anna", &Some(shell(1)), &None));
+    assert_eq!(last.person, world.who("clara"));
+}
+
+#[test]
+fn what_did_not_start_can_be_started_again() {
+    let mut world = clara_left();
+    world.settle();
+    let book = &mut world.ws.access;
+    book.start_again("srv-1", "clara").unwrap();
+    let logged = book.log.len();
+    book.started_again("srv-1", "clara", Err(Off::unreachable(Words::new("azworkspace-ssh-unreachable"))), "anna", NOW);
+    assert_eq!((book.log.len(), book.stopped.len()), (logged, 2), "the server did nothing");
+    book.start_again("srv-1", "clara").unwrap();
+    book.started_again("srv-1", "clara", Ok(vec!["site.timer".to_string()]), "anna", NOW);
+    assert_eq!(book.log.last().unwrap().why, Some(Words::new("azworkspace-access-start-left").arg("names", "site.timer")));
+    assert_eq!((&book.stopped[0].programs, book.stopped[0].state), (&Names::Of(vec!["site.timer".to_string()]), StoppedState::Rests));
+    book.start_again("srv-1", "clara").unwrap();
+}
+
+/// The step would stop at once what was started.
+#[test]
+fn nothing_starts_where_access_is_still_open() {
+    let mut world = clara_left();
+    world.settle();
+    let ben = Who { id: world.who("ben"), address: None };
+    let work = Work::Take { place: shell(1), items: vec![Ref::new(RefKind::SshKey, "SHA256:ben", "")], whole: false };
+    world.ws.access.add_job(Cause::Removed, &ben, "Ben", false, None, "anna", vec![work], NOW).unwrap();
+    let offered: Vec<&str> = world.ws.access.may_start().iter().map(|one| one.server.as_str()).collect();
+    assert_eq!(offered, ["srv-2"]);
+    assert_eq!(world.ws.access.start_again("srv-1", "clara").unwrap_err().key, "azworkspace-access-start-not-now");
+    world.settle();
+    assert_eq!(world.ws.access.may_start().len(), 2);
+}
+
+/// Two orders at one server at the same time: the answers may come in another order than the server did the work.
+#[test]
+fn a_step_waits_while_something_starts_at_its_server() {
+    let mut world = clara_left();
+    world.settle();
+    world.ws.access.start_again("srv-1", "clara").unwrap();
+    let ben = Who { id: world.who("ben"), address: None };
+    let works = [1, 2].map(|n| Work::Take { place: shell(n), items: vec![Ref::new(RefKind::SshKey, "SHA256:ben", "")], whole: false });
+    world.ws.access.add_job(Cause::Removed, &ben, "Ben", false, None, "anna", works.into(), NOW).unwrap();
+    let place_of = |start: &Start| if let StartWhat::Take(take) = &start.what { take.place.clone() } else { panic!("a look: {start:?}") };
+    let started = world.ws.access.next(NOW);
+    assert_eq!(started.iter().map(place_of).collect::<Vec<_>>(), [shell(2)]);
+    world.ws.access.started_again("srv-1", "clara", Ok(Vec::new()), "anna", NOW);
+    let started = world.ws.access.next(NOW);
+    assert_eq!(started.iter().map(place_of).collect::<Vec<_>>(), [shell(1)]);
+}
+
+#[test]
+fn a_server_that_leaves_the_workspace_takes_its_stopped_programs_along() {
+    let mut world = clara_left();
+    world.settle();
+    assert!(world.ws.remove_server("srv-1"));
+    assert_eq!(world.ws.access.stopped.iter().map(|one| one.server.as_str()).collect::<Vec<_>>(), ["srv-2"]);
+}
+
 #[test]
 fn a_refused_step_may_be_closed_by_a_person_and_the_log_keeps_the_reason() {
     let mut world = World::new();

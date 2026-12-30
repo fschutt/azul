@@ -20,10 +20,8 @@ apps/drive-cli/src/tools/proof.rs | name-in-temp | join(base) | base ends with a
 dll/src/web/lift_settings.rs | asks-for-temp | temp_dir: | the transpiler makes a new folder with a random name in it
 dll/src/web/lift_settings.rs | tmp-path | from("/tmp") | the transpiler makes a new folder with a random name in it
 libs/azci/src/node.rs | tmp-path | mktemp | mktemp makes a folder with a random name for this user only
-libs/workspace-core/src/upgrade_run.rs | tmp-path | mktemp | mktemp makes a folder with a random name for this user only
 libs/azci/src/install.rs | tmp-path | azlin-stage. | a random word on the server, made with the mode 0700; the second place removes what this user left
 libs/azproxy/src/*.rs | tmp-path | azlin-stage. | a random word on the server, made with the mode 0700; one place removes what this user left
-libs/workspace-core/src/server_files.rs | tmp-path | azlin-stage. | the front part of these names; the random word follows
 
 # macOS, iOS, Android and Windows give each user or each app a folder of its own
 dll/src/desktop/extra/file_picker/ios.rs | asks-for-temp | azul-export- | iOS gives each app a folder of its own

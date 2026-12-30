@@ -38,7 +38,7 @@ use azlin_node_setup::{
 };
 use azlin_orders::{
     send::{bring, Brought, Command, Input, Known, Login, Reached, Sender, Way},
-    Digest, Ended, Number, OsRng, OwnerKey, Zeroizing,
+    Digest, Ended, Number, OsRng, PublicKey, Zeroizing,
 };
 use azlin_proto::{
     image::{sign_image, Artifact, Channel, ImageManifest, FORMAT},
@@ -224,8 +224,8 @@ impl Trial {
 
     fn take(&self) -> Text<()> {
         let program = fs::read(&self.program).map_err(named(&self.program))?;
-        let owner = OwnerKey::of(&self.owner()?.verify_keys());
-        let brought = bring::<Order, _>(&self.ssh, Login::Root, &program, owner);
+        let key = PublicKey::of(&self.owner()?.verify_keys());
+        let brought = bring::<Order, _>(&self.ssh, Login::Root, &program, "trial".into(), key);
         println!("{brought:?}");
         let Brought::Claim(Ended::Done(claimed)) = brought else {
             return Err("it did not take this owner".into());
@@ -244,6 +244,7 @@ impl Trial {
             way: &self.ssh,
             login: Login::Root,
             keys: &keys,
+            name: "trial",
         };
         let sent = sender.own(&mut known, order, file, &mut OsRng);
         self.keep("known.json", &known)?;
@@ -330,7 +331,7 @@ impl Trial {
         let sha384 = Digest::of(&packed);
         let disk = self.disk(disk)?.id;
         println!("{} of {whole} bytes follow the order", packed.len());
-        self.keep("image.json", &sha384)?;
+        self.keep("image.json", &(sha384, disk.identity.clone()))?;
         self.give(
             Order::WriteImage {
                 disk,
@@ -369,12 +370,10 @@ impl Trial {
             ["clear", disk, "may-go"] => self.clear(disk, OldNode::MayGo),
             ["settings"] => self.settings(CARD),
             ["settings", card] => self.settings(card),
-            ["restart"] => self.give(
-                Order::Restart {
-                    image: self.read("image.json")?,
-                },
-                &[],
-            ),
+            ["restart"] => {
+                let (image, disk) = self.read("image.json")?;
+                self.give(Order::Restart { image, disk }, &[])
+            }
             _ => Err(HELP.into()),
         }
     }
@@ -382,13 +381,8 @@ impl Trial {
     fn settings(&self, card: &str) -> Text<()> {
         let node: NodeJson = serde_json::from_str(&SETTINGS.replace("CARD", card))
             .map_err(|error| error.to_string())?;
-        self.give(
-            Order::FirstSettings {
-                image: self.read("image.json")?,
-                node,
-            },
-            &[],
-        )
+        let (image, disk) = self.read("image.json")?;
+        self.give(Order::FirstSettings { image, disk, node }, &[])
     }
 
     fn look(&self, drivers: &[&str]) -> Text<()> {

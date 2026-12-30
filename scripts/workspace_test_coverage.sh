@@ -55,7 +55,7 @@ for app in sorted(pathlib.Path("apps").glob("*/app.toml")):
 PY
 )"
 
-named="$(PYTHONPATH=scripts/ci python3 -c 'import own_ci; print(*sorted({name for unit in own_ci.units() for name in unit.packages}), sep="\n")')"
+named="$(PYTHONPATH=scripts/ci python3 -c 'import own_ci; print(*sorted(own_ci.named_here()), sep="\n")')"
 [ "$(wc -l <<< "$named")" -ge 100 ] || { echo "workspace-test-coverage: own_ci.py names fewer than 100 packages: this script cannot judge" >&2; exit 1; }
 
 fail=0
@@ -82,7 +82,7 @@ while read -r name manifest; do
 
   if [ "$in_tested" -eq 1 ] && ! grep -qx -- "$name" <<< "$named"; then
     echo "workspace-test-coverage: '$name' is listed 'tested:' and no command names it" >&2
-    echo "  Give it one in .github/workflows/rust.yml or scripts/ci/counted_tests.txt (scripts/ci/own_ci.py list)." >&2
+    echo "  Give it one in .github/workflows/rust.yml, scripts/ci/counted_tests.txt or scripts/ci/apart_tests.txt (scripts/ci/own_ci.py list)." >&2
     fail=1
   fi
 

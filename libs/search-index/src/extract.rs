@@ -9,6 +9,8 @@ use std::{
     sync::Arc,
 };
 
+use azlin_contain::{Fault, Parts};
+
 /// The text of a file kind the crate cannot read itself: a PDF, whose reader the app links
 /// (azul's). `None`: no text.
 pub type ExtractFn = Arc<dyn Fn(&[u8]) -> Option<String> + Send + Sync>;
@@ -78,6 +80,32 @@ pub fn extract(name: &str, bytes: &[u8], extractors: &Extractors) -> Option<Stri
     }?;
     let text = cut(text);
     (!text.trim().is_empty()).then_some(text)
+}
+
+/// [`extract`] for a file that anybody may have put into a shared folder. The readers of office documents, mails and PDFs run behind the wall of
+/// `azlin-contain`: AzDrive is built so that a panic ends it, and the update of the index would meet the same file at each start.
+///
+/// `Ok(None)`: the file holds no text, or its reader stopped at it. It is not to be read again.
+///
+/// # Errors
+///
+/// `Fault::Full`: files before this one stopped so many readers that the memory for one more is not there. It says nothing about this file.
+pub(crate) fn text_of(name: &str, bytes: Vec<u8>, extractors: &Extractors) -> Result<Option<String>, Fault> {
+    match kind_of(name) {
+        None => return Ok(None),
+        Some(Kind::Text) => return Ok(extract(name, &bytes, extractors)),
+        Some(Kind::Office | Kind::Mail | Kind::Pdf) => {}
+    }
+    let (name, extractors) = (name.to_string(), extractors.clone());
+    let read = move |_: &Parts<'_, ()>| {
+        let most = bytes.len() as u64 + MAX_UNPACKED_BYTES + MAX_TEXT_BYTES as u64;
+        azlin_contain::will_hold(most).then(|| extract(&name, &bytes, &extractors)).ok_or(Fault::Full)
+    };
+    match azlin_contain::run(read, |()| true) {
+        Ok(text) => text,
+        Err(Fault::Panicked(_) | Fault::Declined) => Ok(None),
+        Err(Fault::Full) => Err(Fault::Full),
+    }
 }
 
 /// `text` cut to [`MAX_TEXT_BYTES`] at a character's boundary.

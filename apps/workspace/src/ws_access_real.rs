@@ -10,6 +10,7 @@ use std::{
     sync::Arc,
 };
 
+use azul_crypto::rng::OsRng;
 use azcloud_kit::{SharedKeyring, TokenServer};
 use azul_storage::{
     keyring::{KeyringNamespace, KeyringStore},
@@ -17,17 +18,14 @@ use azul_storage::{
 };
 use azworkspace_core::{
     access::{
-        mail::{rotate_admin, MailAccess},
         model::{Entry, Place, Ref, RefKind, Seen},
         seam::{AccessSystems, Off, Take, Taken},
-        shell::ShellAccess,
     },
     admin_model::Id,
-    limits::Limits,
     mesh::{Machine, MachineKind, MachineState, MeshBackend, MeshError},
     pages_backend::{PagesBackend, PagesError},
     pages_net::SitePlan,
-    ssh::{SshTransport, Target},
+    server_orders::{Known, OwnedServer},
     stalwart_plan::Secret,
     words::Words,
 };
@@ -36,13 +34,12 @@ use serde_json::Value;
 use crate::{
     ws_access_pages,
     ws_connect_real::{AzproxyConnect, Ran},
+    ws_orders::{RealDoor, Served},
 };
 
 /// How a server is reached.
-#[derive(Clone)]
 pub(crate) struct Reach {
-    pub(crate) ssh: Arc<dyn SshTransport>,
-    pub(crate) target: Target,
+    pub(crate) server: Served,
     /// The public line of the key this computer signs in with.
     pub(crate) keep: String,
 }
@@ -70,6 +67,7 @@ pub(crate) struct Drives {
 /// The systems of one workspace.
 pub(crate) struct RealSystems {
     pub(crate) servers: BTreeMap<Id, Reach>,
+    pub(crate) door: RealDoor,
     pub(crate) mesh: Arc<dyn MeshBackend>,
     pub(crate) pages: Arc<dyn PagesBackend>,
     pub(crate) azproxy: Arc<dyn Azproxy>,
@@ -77,7 +75,6 @@ pub(crate) struct RealSystems {
     /// The networks that serve pages, and the folder with the list of the senders.
     pub(crate) page_networks: Vec<String>,
     pub(crate) dir: PathBuf,
-    pub(crate) limits: Limits,
     /// What the deploy keys of the sites need.
     pub(crate) keys: crate::ws_access_keys::KeyWorld,
 }
@@ -108,18 +105,11 @@ struct Site {
 }
 
 impl RealSystems {
-    fn reach(&self, server: &str) -> Result<&Reach, Off> {
-        self.servers.get(server).ok_or_else(|| Off::refused(Words::new("azworkspace-access-server-unknown")))
-    }
-
-    fn shell(&self, server: &str) -> Result<ShellAccess<'_>, Off> {
-        let reach = self.reach(server)?;
-        Ok(ShellAccess { ssh: reach.ssh.as_ref(), target: &reach.target, keep: &reach.keep, limits: &self.limits })
-    }
-
-    fn mail(&self, server: &str) -> Result<MailAccess<'_>, Off> {
-        let reach = self.reach(server)?;
-        Ok(MailAccess { ssh: reach.ssh.as_ref(), target: &reach.target, limits: &self.limits })
+    /// Gives orders to a server. They get the public line of the key that this computer signs in with.
+    fn give<T>(&self, server: &str, orders: impl FnOnce(&OwnedServer<'_>, &mut Known, &str) -> Result<T, Off>) -> Result<T, Off> {
+        let reach = self.servers.get(server).ok_or_else(|| Off::refused(Words::new("azworkspace-access-server-unknown")))?;
+        // a server without the program can have it at the next try
+        reach.server.give(&self.door, |server, known| orders(server, known, &reach.keep)).map_err(Off::unreachable)?
     }
 
     // ---- the sites ----
@@ -330,8 +320,8 @@ fn drive_off(detail: &str) -> Off {
 impl AccessSystems for RealSystems {
     fn look(&self, place: &Place) -> Result<Seen, Off> {
         match place {
-            Place::Mail { server } => self.mail(server)?.look(),
-            Place::Shell { server } => self.shell(server)?.look(),
+            Place::Mail { server } => self.give(server, |server, known, _| server.look_at_mail(known, &mut OsRng)),
+            Place::Shell { server } => self.give(server, |server, known, keep| server.look_at_accounts(known, keep, &mut OsRng)),
             Place::Site { host, network } => self.look_site(host, network),
             Place::Mesh => self.look_mesh(),
             Place::Pages => ws_access_pages::look(&self.dir, &self.page_networks, self.pages.as_ref()),
@@ -344,12 +334,14 @@ impl AccessSystems for RealSystems {
 
     fn take(&self, take: &Take) -> Result<Taken, Off> {
         match &take.place {
-            Place::Mail { server } => self.mail(server)?.take(take.person.address.as_deref(), &take.items, take.whole),
-            Place::MailAdmin { server } => {
-                let reach = self.reach(server)?;
-                rotate_admin(reach.ssh.as_ref(), &reach.target, &self.limits)
+            Place::Mail { server } => {
+                self.give(server, |server, known, _| server.take_from_mail(known, take.person.address.as_deref(), &take.items, take.whole, &mut OsRng))
             }
-            Place::Shell { server } => self.shell(server)?.take(&take.items),
+            Place::MailAdmin { server } => {
+                self.give(server, |server, known, _| server.new_administrator(known, &mut OsRng).map_err(Off::unreachable))?;
+                Ok(Taken { gone: vec![Ref::new(RefKind::AdminPassword, "", "")], ..Taken::default() })
+            }
+            Place::Shell { server } => self.give(server, |server, known, keep| server.take_from_accounts(known, keep, &take.items, &mut OsRng)),
             Place::Site { host, network } => self.take_site(host, network, take),
             Place::Previews { host, network } => self.take_previews(host, network),
             Place::Mesh => self.take_mesh(take),
@@ -375,6 +367,10 @@ impl AccessSystems for RealSystems {
             Some(n) if n <= hours => Ok(after.behind),
             _ => Err(Off::refused(failed("session_hours"))),
         }
+    }
+
+    fn start_again(&self, server: &str, account: &str) -> Result<Vec<String>, Off> {
+        self.give(server, |server, known, _| server.bring_back(known, account, &mut OsRng))
     }
 }
 

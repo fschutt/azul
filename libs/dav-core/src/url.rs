@@ -65,7 +65,9 @@ fn is_this_computer(host: &str) -> bool {
 }
 
 /// Whether `http://` is taken for this computer: in a build of tests only.
-const fn plain_loopback() -> bool {
+fn plain_loopback() -> bool {
+    #[cfg(feature = "testing")]
+    azlin_build_marker::weakened!("testing", "it-takes-plain-http-from-this-computer");
     cfg!(any(test, feature = "testing"))
 }
 

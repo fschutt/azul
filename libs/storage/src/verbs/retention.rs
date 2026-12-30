@@ -126,13 +126,35 @@ pub fn is_mark(text: &str) -> bool {
     text.len() == MARK_CHARS && text.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
 
+/// Whether the program that made a backup could check what is in it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Check {
+    /// The check had an answer, or a backup of this kind has none: a dump that fails is not stored.
+    Answered,
+    /// There was no answer, so what is in the backup may be damaged. Example: SQLite calls the schema of a
+    /// newer SQLite malformed, and one damaged letter in a schema gives the same words.
+    NoAnswer,
+}
+
+/// The word in the name of the record of a backup whose check had no answer.
+static UNCHECKED: &str = "unchecked";
+
 /// The key of the record beside the backup at `key`: `<set>/<stamp>.<kind>.<mark>.by`. `None` when
 /// `key` is not named like a backup or `mark` is not one.
 #[must_use]
 pub fn record_key(key: &str, mark: &str) -> Option<String> {
+    record_key_of(key, mark, Check::Answered)
+}
+
+/// As [`record_key`]. A backup whose check had no answer has the record `<set>/<stamp>.<kind>.<mark>.unchecked.by`.
+#[must_use]
+pub fn record_key_of(key: &str, mark: &str, check: Check) -> Option<String> {
     parse_name(key)?;
     let stem = key.strip_suffix(&format!(".{EXTENSION}"))?;
-    is_mark(mark).then(|| format!("{stem}.{mark}.{RECORD_EXTENSION}"))
+    is_mark(mark).then(|| match check {
+        Check::Answered => format!("{stem}.{mark}.{RECORD_EXTENSION}"),
+        Check::NoAnswer => format!("{stem}.{mark}.{UNCHECKED}.{RECORD_EXTENSION}"),
+    })
 }
 
 /// The backup a record is of and the mark in it. The list of the packs of a folder backup
@@ -143,6 +165,7 @@ pub fn parse_record(key: &str) -> Option<(String, String)> {
     let parts: Vec<&str> = file.split('.').collect();
     let (stamp, kind, mark) = match parts.as_slice() {
         [stamp, kind, mark, end] if *end == RECORD_EXTENSION => (stamp, kind, mark),
+        [stamp, kind, mark, word, end] if *word == UNCHECKED && *end == RECORD_EXTENSION => (stamp, kind, mark),
         [stamp, kind, mark, _, "refs"] => (stamp, kind, mark),
         _ => return None,
     };
@@ -156,6 +179,15 @@ fn lacks_something(key: &str) -> Option<String> {
     match file.split('.').collect::<Vec<&str>>().as_slice() {
         [stamp, kind, _, "part", "refs"] => Some(format!("{set}/{stamp}.{kind}.{EXTENSION}")),
         _ => None,
+    }
+}
+
+/// What the name of a record ([`parse_record`]) says about the check of its backup.
+fn check_in(record: &str) -> Check {
+    if record.ends_with(&format!(".{UNCHECKED}.{RECORD_EXTENSION}")) {
+        Check::NoAnswer
+    } else {
+        Check::Answered
     }
 }
 
@@ -186,7 +218,8 @@ pub struct Candidate {
     pub by: Option<String>,
     /// Several servers left a record of it. It is one of theirs and nobody can say whose, so no rule
     /// counts it or removes it: among the backups without a server it would push out, or be pushed out by,
-    /// those of all the others.
+    /// those of all the others. The same holds for a backup with two records of one server that differ in
+    /// the check: a run leaves one, so somebody else wrote the other.
     pub disputed: bool,
     /// When the drive took it, if the drive says so.
     pub arrived: Option<u64>,
@@ -195,6 +228,8 @@ pub struct Candidate {
     /// `false` for a folder backup that lacks something that could not be read: a list of its packs
     /// says `part`.
     pub whole: bool,
+    /// Whether the check of the backup had an answer, as its record says.
+    pub check: Check,
 }
 
 impl Candidate {
@@ -213,7 +248,8 @@ pub struct Decision {
     pub key: String,
     pub created: u64,
     pub keep: bool,
-    /// Which rules keep it: `newest`, `last`, `daily`, `weekly`, `monthly`, `yearly`.
+    /// Which rules keep it: `newest`, `last`, `daily`, `weekly`, `monthly`, `yearly`, and `checked` for the
+    /// last one whose check had an answer, when a newer one had none.
     pub reasons: Vec<String>,
 }
 
@@ -239,6 +275,10 @@ fn bucket(kind: &str, created: u64) -> i64 {
 
 /// Which of `items` to keep. Pure: it reads no drive and no clock. The answer is newest first.
 ///
+/// The last backup whose check had an answer always stays. The newer ones may all be copies of a damaged
+/// database, and nobody could say so. One is enough: the check of a healthy database can be without an
+/// answer for ever, and its old backups have to go.
+///
 /// # Errors
 ///
 /// `Usage` for a policy with no rule.
@@ -253,6 +293,10 @@ pub fn plan_prune(items: &[Candidate], policy: &KeepPolicy) -> Result<Vec<Decisi
     let mut reasons: Vec<Vec<String>> = vec![Vec::new(); sorted.len()];
     if let Some(first) = reasons.first_mut() {
         first.push("newest".to_string());
+    }
+    let last_checked = sorted.iter().position(|item| item.check == Check::Answered);
+    if let Some(row) = last_checked.filter(|index| *index > 0).and_then(|index| reasons.get_mut(index)) {
+        row.push("checked".to_string());
     }
     for (index, row) in reasons.iter_mut().enumerate() {
         if (index as u64) < u64::from(policy.last) {
@@ -306,18 +350,23 @@ pub fn list_backups(drive: &dyn Drive, set: &str) -> Result<Vec<Candidate>, OpsE
     let folder = format!("{}/", set.trim_end_matches('/'));
     check_key(&folder)?;
     let mut found = Vec::new();
-    // `None`: records with several marks.
-    let mut marks: HashMap<String, Option<String>> = HashMap::new();
+    // `None`: records that say different things.
+    let mut marks: HashMap<String, Option<(String, Check)>> = HashMap::new();
     let mut incomplete: HashSet<String> = HashSet::new();
+    let mut unchecked: HashSet<String> = HashSet::new();
     for info in ops::list_all(drive, &folder)? {
         if let Some(backup) = lacks_something(&info.key) {
             incomplete.insert(backup);
         }
         if let Some((backup, mark)) = parse_record(&info.key) {
+            let said = (mark, check_in(&info.key));
+            if said.1 == Check::NoAnswer {
+                unchecked.insert(backup.clone());
+            }
             marks
                 .entry(backup)
-                .and_modify(|one| *one = one.take().filter(|m| *m == mark))
-                .or_insert(Some(mark));
+                .and_modify(|one| *one = one.take().filter(|other| *other == said))
+                .or_insert(Some(said));
             continue;
         }
         let Some(name) = parse_name(&info.key) else {
@@ -332,15 +381,19 @@ pub fn list_backups(drive: &dyn Drive, set: &str) -> Result<Vec<Candidate>, OpsE
                 arrived: info.modified,
                 size: info.size,
                 whole: true,
+                check: Check::Answered,
             });
         }
     }
     for item in &mut found {
         if let Some(mark) = marks.remove(&item.key) {
             item.disputed = mark.is_none();
-            item.by = mark;
+            item.by = mark.map(|(mark, _)| mark);
         }
         item.whole = !incomplete.contains(&item.key);
+        if unchecked.contains(&item.key) {
+            item.check = Check::NoAnswer;
+        }
     }
     Ok(found)
 }
@@ -354,7 +407,7 @@ pub struct SetSummary {
     /// When the newest backup was made; 0 in an empty set.
     pub newest: u64,
     /// The set has backups that no run removes: something writes to it that cannot tell its own
-    /// ([`NOBODY`]), or several servers claim one.
+    /// ([`NOBODY`]), or the records of one say different things.
     pub only_grows: bool,
 }
 
@@ -367,12 +420,13 @@ pub fn summary(drive: &dyn Drive, set: &str) -> Result<SetSummary, OpsError> {
     let folder = format!("{}/", set.trim_end_matches('/'));
     check_key(&folder)?;
     let mut sum = SetSummary::default();
-    let mut marks: HashMap<String, String> = HashMap::new();
+    let mut marks: HashMap<String, (String, Check)> = HashMap::new();
     for info in ops::list_all(drive, &folder)? {
         sum.bytes = sum.bytes.saturating_add(info.size);
         if let Some((backup, mark)) = parse_record(&info.key) {
-            sum.only_grows |= mark == NOBODY || marks.get(&backup).is_some_and(|other| *other != mark);
-            marks.insert(backup, mark);
+            let said = (mark, check_in(&info.key));
+            sum.only_grows |= said.0 == NOBODY || marks.get(&backup).is_some_and(|other| *other != said);
+            marks.insert(backup, said);
         }
         if let Some(name) = parse_name(&info.key).filter(|name| name.set == folder.trim_end_matches('/')) {
             sum.backups += 1;
@@ -495,9 +549,13 @@ pub fn prune(
     let mut groups = Groups::new();
     let (mut left_alone, mut left_bytes, mut without_server) = (Vec::new(), 0u64, 0u64);
     let mut misdated = Vec::new();
+    let mut unchecked: HashSet<String> = HashSet::new();
     for item in list_backups(drive, set)? {
         let kind = parse_name(&item.key).map(|n| n.kind).unwrap_or_default();
         if whose.holds(&item, &kind) {
+            if item.check == Check::NoAnswer {
+                unchecked.insert(item.key.clone());
+            }
             without_server += u64::from(item.by.as_deref().is_none_or(|by| by == NOBODY));
             groups.entry((item.by.clone(), kind, item.whole)).or_default().push(item);
         } else {
@@ -550,7 +608,8 @@ pub fn prune(
         match drive.delete(&decision.key) {
             Ok(()) => {
                 // A record that stays says something about a backup that is gone: that harms nothing.
-                if let Some(record) = by.and_then(|mark| record_key(&decision.key, mark)) {
+                let check = if unchecked.contains(&decision.key) { Check::NoAnswer } else { Check::Answered };
+                if let Some(record) = by.and_then(|mark| record_key_of(&decision.key, mark, check)) {
                     let _ = drive.delete(&record);
                 }
                 report.pruned.push(decision);

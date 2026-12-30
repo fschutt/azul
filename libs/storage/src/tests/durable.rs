@@ -3,13 +3,14 @@
 //! file, a stop between chunks, the old file kept in a slot, a name taken in one step.
 
 #[cfg(unix)]
-use std::time::{Duration, SystemTime};
+use std::time::SystemTime;
 use std::{
     cell::RefCell,
     fs,
     io::{self, Read},
     path::{Path, PathBuf},
     sync::atomic::{AtomicU64, Ordering},
+    time::{Duration, UNIX_EPOCH},
 };
 
 use super::TempDir;
@@ -19,10 +20,11 @@ use crate::{
     beneath::{Dir, Fingerprint, Root},
     ctl::{Ctl, Quiet},
     durable::{
-        publish, publish_probed, publish_staged, replace, replace_cache, replace_keeping,
-        replace_probed, stage, Blob, Durability, Expect, Mode, Probe, Publish, PublishError, Step,
+        publish, publish_probed, publish_staged, publish_staged_probed, replace, replace_cache, replace_keeping,
+        replace_probed, stage, Blob, ComesFrom, Durability, Expect, Mode, Probe, Publish, PublishError, Step,
         TrashSlot,
     },
+    quarantine,
 };
 
 /// Records every step and cuts one by failing it; can make a file at the name just before the
@@ -135,6 +137,42 @@ fn the_steps_of_a_publish_come_in_the_order_stage_write_sync_check_rename_syncdi
         probe.seen(),
         vec![Step::Stage, Step::Write, Step::Check, Step::Rename]
     );
+}
+
+/// A program of a shared drive got its name first and its mark "downloaded" after it. A crash between the two left it without the mark, and the
+/// system ran it without a question.
+#[test]
+fn a_file_from_a_drive_has_its_mark_before_it_has_its_name() {
+    struct Look<'a>(&'a Path);
+    impl Probe for Look<'_> {
+        fn before(&self, step: Step) -> io::Result<()> {
+            if step == Step::Check {
+                let files = names(self.0);
+                assert_eq!(files.len(), 1, "{files:?}");
+                assert_ne!(files[0], "setup.exe");
+                assert_eq!(quarantine::is_marked(&self.0.join(&files[0])), quarantine::supported(), "{files:?}");
+            }
+            Ok(())
+        }
+    }
+    let tmp = TempDir::new("durable-marked");
+    let from_a_drive = || shared().that_comes_from(ComesFrom::Elsewhere).with_mtime(UNIX_EPOCH + Duration::from_secs(1_600_000_000));
+    let small = tmp.path().join("small");
+    fs::create_dir(&small).unwrap();
+    let dir = Dir::open_following(&small).unwrap();
+    publish_probed(&dir, "setup.exe", &mut &b"MZ"[..], from_a_drive(), &Look(&small)).unwrap();
+    assert_eq!(fs::metadata(small.join("setup.exe")).unwrap().modified().unwrap(), UNIX_EPOCH + Duration::from_secs(1_600_000_000));
+
+    // a big one was written beside its place already
+    let big = tmp.path().join("big");
+    fs::create_dir(&big).unwrap();
+    fs::write(big.join("spooled"), b"MZ").unwrap();
+    let dir = Dir::open_following(&big).unwrap();
+    publish_staged_probed(&dir, "setup.exe", Blob { dir: &dir, name: "spooled" }, from_a_drive(), &Look(&big)).unwrap();
+
+    let own = tmp.path().join("own.txt");
+    publish(&Dir::open_following(tmp.path()).unwrap(), "own.txt", &mut &b"mine"[..], shared()).unwrap();
+    assert!(!quarantine::is_marked(&own), "what is made here has none");
 }
 
 #[test]

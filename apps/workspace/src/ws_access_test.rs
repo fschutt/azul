@@ -3,10 +3,11 @@
 use azul_storage::testing::TempDir;
 use azworkspace_core::{
     access::{Cause, RefKind, Work},
-    admin_model::{self, Mailbox, Role},
+    admin_model::{self, Lock, Mailbox, Role, TakesOrders},
     groups::day_of,
     groups_ops::sample_with_groups,
     limits::Limits,
+    server_orders::{Known, Number, ServerId},
 };
 
 use super::*;
@@ -14,6 +15,7 @@ use crate::{
     ws::Services,
     ws_actions,
     ws_groups::PeopleAct,
+    ws_orders::{Met, Whose},
 };
 
 const NOW: u64 = 1_800_000_000;
@@ -79,6 +81,7 @@ impl Window {
                 WsJob::Access(job) => self.ran.push(match **job {
                     Job::Look { .. } => "look",
                     Job::Step { .. } => "step",
+                    Job::StartAgain { .. } => "start",
                     Job::Log { .. } => "log",
                     Job::ReadLog { .. } => "read",
                 }),
@@ -96,6 +99,23 @@ impl Window {
         }
         self.ws.running = 0;
     }
+}
+
+/// Without it the next order would be one that the server has seen already.
+#[test]
+fn the_number_that_a_server_counts_from_is_kept_and_written() {
+    let mut w = Window::new("access-number");
+    let server = &w.ws.workspace.servers[0];
+    let of = Whose { server: server.id.clone(), host: server.host.clone(), port: server.port, was: server.orders };
+    let orders = |last| TakesOrders::Yes { known: Known { server: ServerId([5; 32]), last: Number::new(last), changed: Number::NONE }, lock: Lock::Open, opens: azworkspace_core::server_orders::accounts::Opens::Shell };
+    let told = |last| Told { of: of.clone(), orders: orders(last), met: Met::Not };
+    let next = apply(&mut w.ws, Answer::Heard(vec![told(8), told(7)]));
+    assert!(next.save);
+    assert_eq!(w.ws.workspace.servers[0].orders, orders(8));
+    // the address is another one now, so it is another machine
+    w.ws.workspace.servers[0].host = "203.0.113.99".to_string();
+    let _next = apply(&mut w.ws, Answer::Heard(vec![told(9)]));
+    assert_eq!(w.ws.workspace.servers[0].orders, orders(8));
 }
 
 #[test]
@@ -238,6 +258,38 @@ fn a_mailbox_that_is_still_open_is_not_handed_over() {
     reduce(&mut w.ws, AccessAct::NewPassword(mailbox), &mut out);
     assert_eq!(w.ws.notice.as_ref().map(|n| n.key.as_str()), Some("azworkspace-access-mailbox-open"));
     assert!(out.is_empty() && !w.ws.password_runs, "no new password is made: with one, Anna would read the mailbox");
+}
+
+/// Ben leaves, and with him everything ends that runs on the server for the account he signed in as.
+#[test]
+fn programs_that_stopped_with_an_account_start_again_with_a_button() {
+    let mut w = Window::new("access-start-again");
+    let (ben, anna) = (w.who("ben"), w.who("anna"));
+    w.world.program(&shell(), "deploy", "site.service");
+    w.press(Act::Access(AccessAct::Look));
+    w.press(Act::Access(AccessAct::Successor(anna.clone())));
+    let account = Ref::new(RefKind::ServerAccount, "deploy", "");
+    w.press(Act::Access(AccessAct::EndsAt { place: shell(), account, ends: Ends::EverythingOf("deploy".to_string()) }));
+    w.press(Act::Access(AccessAct::Remove(ben)));
+    assert_eq!((w.world.programs(&shell(), "deploy"), w.world.opens(&shell(), "ben key")), (Vec::new(), false), "{:?}", w.ws.notice);
+    let start = || Act::Access(AccessAct::StartAgain { server: "srv-x".to_string(), account: "deploy".to_string() });
+
+    // the server is off: they can be started later
+    w.world.switch(&shell(), false);
+    w.press(start());
+    assert_eq!(w.ws.notice.take().map(|n| n.key), Some("azworkspace-ssh-unreachable".to_string()));
+    assert_eq!(w.ws.workspace.access.may_start().len(), 1);
+
+    w.world.switch(&shell(), true);
+    w.ran.clear();
+    w.press(start());
+    assert_eq!(w.world.programs(&shell(), "deploy"), ["site.service"]);
+    assert_eq!((w.ran.as_slice(), w.ws.workspace.access.stopped.len()), (&["start", "write"][..], 0));
+    // one of them can write the key back: the next tick looks at the server, also a moment after the last look
+    assert_eq!(w.ws.access_ui.looked_at, 0);
+    let answer = Answer::StartedAgain { server: "srv-x".to_string(), account: "deploy".to_string(), came: Ok(vec!["site.service".to_string()]) };
+    let _next = apply(&mut w.ws, answer);
+    assert_eq!(w.ws.notice.as_ref().map(|n| n.key.as_str()), Some("azworkspace-access-start-left"));
 }
 
 #[test]

@@ -683,13 +683,29 @@ echo "REDIRECT=$(sed -n 's/^redirect-port //p' {config} | head -n 1)"
 if $SUDO find {root}/networks -maxdepth 5 -name bundle.pem -path '*/sites/*/tls/*' 2>/dev/null | grep -q .; then echo 'CERTIFICATE=present'; else echo 'CERTIFICATE=none'; fi
 FIREWALL=none
 CLOSED=''
-if command -v ufw > /dev/null 2>&1 && $SUDO ufw status 2>/dev/null | grep -q '^Status: active'; then
-  FIREWALL=ufw
+SAID=''
+if command -v ufw > /dev/null 2>&1; then
+  # in English, whatever the language of the server is
+  if SAID=$($SUDO env LC_ALL=C ufw status 2>/dev/null); then
+    case "$SAID" in "Status: active"*) FIREWALL=ufw ;; esac
+  else
+    FIREWALL=not-known
+  fi
+fi
+if [ "$FIREWALL" != ufw ] && command -v firewall-cmd > /dev/null 2>&1; then
+  if STATE=$($SUDO env LC_ALL=C firewall-cmd --state 2>&1); then
+    if [ "$STATE" = running ]; then FIREWALL=firewalld; else FIREWALL=not-known; fi
+  elif [ "$STATE" != 'not running' ]; then
+    FIREWALL=not-known
+  fi
+fi
+if [ "$FIREWALL" = not-known ]; then
+  CLOSED=' 443 80'
+elif [ "$FIREWALL" = ufw ]; then
   for P in 443 80; do
-    $SUDO ufw status 2>/dev/null | grep -Eq "^$P(/tcp)?[[:space:]]+ALLOW" || CLOSED="$CLOSED $P"
+    printf '%s\n' "$SAID" | grep -Eq "^$P(/tcp)?[[:space:]]+ALLOW" || CLOSED="$CLOSED $P"
   done
-elif command -v firewall-cmd > /dev/null 2>&1 && [ "$($SUDO firewall-cmd --state 2>/dev/null || true)" = running ]; then
-  FIREWALL=firewalld
+elif [ "$FIREWALL" = firewalld ]; then
   PORTS=$($SUDO firewall-cmd --list-ports 2>/dev/null || true)
   SERVICES=$($SUDO firewall-cmd --list-services 2>/dev/null || true)
   for P in 443 80; do
@@ -709,7 +725,7 @@ fi
 }
 
 /// The sentence about the firewall of the server: `ufw` or `firewalld` is on and does not list the port of HTTPS (443) or of the
-/// redirect (80). `None` when there is no such firewall or both ports are listed. The ports may be open by a rule that is
+/// redirect (80), or the server did not say it. `None` when there is no such firewall or both ports are listed. The ports may be open by a rule that is
 /// not named for them (an application profile), so the sentence says what to do if visitors cannot connect.
 fn firewall_sentence(which: Option<&str>, closed: Option<&str>) -> Option<String> {
     let ports: Vec<&str> = closed?.split_whitespace().filter(|port| matches!(*port, "443" | "80")).collect();
@@ -718,6 +734,7 @@ fn firewall_sentence(which: Option<&str>, closed: Option<&str>) -> Option<String
     }
     let list = ports.join(" and ");
     let allow = match which? {
+        "not-known" => return Some(format!("the server did not say whether its firewall lets port {list} in: if visitors cannot connect, look at the firewall")),
         "ufw" => ports.iter().map(|port| format!("sudo ufw allow {port}/tcp")).collect::<Vec<_>>().join(" && "),
         "firewalld" => format!("{} && sudo firewall-cmd --reload", ports.iter().map(|port| format!("sudo firewall-cmd --permanent --add-port={port}/tcp")).collect::<Vec<_>>().join(" && ")),
         _ => return None,
