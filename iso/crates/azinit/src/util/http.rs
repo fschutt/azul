@@ -219,10 +219,14 @@ impl HttpPost for Reqwest {
         body: Vec<u8>,
     ) -> Pin<Box<dyn Future<Output = Result<(u16, Vec<u8>), String>> + Send + 'a>> {
         Box::pin(async move {
-            let client = match &self.through {
-                Through::Straight(client) => client,
-                Through::Rows(_) => return Err("the store asks the control database by the names of its statements only".to_string()),
-            };
+            let client =
+                match &self.through {
+                    Through::Straight(client) => client,
+                    Through::Rows(_) => return Err(
+                        "the store asks the control database by the names of its statements only"
+                            .to_string(),
+                    ),
+                };
             let mut req = client
                 .post(url)
                 .header("content-type", "application/json")
@@ -246,9 +250,7 @@ impl HttpPost for Reqwest {
     ) -> Pin<Box<dyn Future<Output = Result<(u16, Vec<u8>), String>> + Send + 'a>> {
         Box::pin(async move {
             match &self.through {
-                Through::Straight(_) => {
-                    self.post_json(url, bearer, body_of(call, stmts)?).await
-                }
+                Through::Straight(_) => self.post_json(url, bearer, body_of(call, stmts)?).await,
                 Through::Rows(way) => {
                     let said = way.statements(call, stmts).await;
                     // the program that saw the certificate has nobody it could tell: the store reports it
@@ -358,7 +360,17 @@ pub fn control_client_trusting(
     control_roots: &[String],
 ) -> ControlClient {
     let policy = super::trust::control_plane_or_none(control_roots);
-    let transport = Reqwest::trusting(Duration::from_secs(20), dns, &policy)
+    control_client_under(url, token, dns, &policy)
+}
+
+/// The client of a database whose certificate `policy` judges: a signed list of databases names the roots of each address.
+pub fn control_client_under(
+    url: &str,
+    token: Option<String>,
+    dns: Option<&NodeResolver>,
+    policy: &super::trust::TrustPolicy,
+) -> ControlClient {
+    let transport = Reqwest::trusting(Duration::from_secs(20), dns, policy)
         .pinned_as(super::trust::Pinned::ControlPlane);
     Client::new(transport, url, token)
 }

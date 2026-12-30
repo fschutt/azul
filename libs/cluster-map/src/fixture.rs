@@ -134,6 +134,19 @@ pub fn unseal_of(
 /// List `number` of server `id`: every database that a server opens, each at a provider named `host`, signed by `key`.
 #[must_use]
 pub fn databases(id: ServerId, number: u64, host: &str, key: &MapKey) -> SignedDatabases {
+    databases_at(id, number, key, |db| {
+        format!("libsql://{}.{host}", db.name())
+    })
+}
+
+/// The same with the address that `url` names for each database, for example one address for all.
+#[must_use]
+pub fn databases_at(
+    id: ServerId,
+    number: u64,
+    key: &MapKey,
+    url: impl Fn(Database) -> String,
+) -> SignedDatabases {
     let mut map = first(CLUSTER, Rule::ONE_SERVER, 1);
     map.servers.push(Server {
         seal: BoxId::of(&box_key(id).0),
@@ -151,7 +164,7 @@ pub fn databases(id: ServerId, number: u64, host: &str, key: &MapKey) -> SignedD
     let place = |db: Database| OpenPlace::Remote {
         kind: RemoteKind::Libsql,
         at: OpenAddress {
-            url: format!("libsql://{}.{host}", db.name()),
+            url: url(db),
             roots: Roots::Turso,
             auth: OpenAuth::Bearer(Zeroizing::new(format!("token {number} of {}", db.name()))),
         },
