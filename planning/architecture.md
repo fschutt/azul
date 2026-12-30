@@ -4314,6 +4314,10 @@ of band (through another channel; exists: `azlin-contact:`).
   stranger does not learn the numbers of two other people.
   - A row names the place of the team log from which somebody has his role, and the place from which he is out. So what
     Bob wrote until he left still counts on a phone that Carol buys a year later.
+  - It also names the time from which he is out, and every time in which he was suspended, each with its two places and
+    its two times. What his devices signed in such a time counts for nobody, also after he has come back.
+  - It names the entry that brought his newest key, the id of that key, and whether the key is still good or a new one
+    is due.
   - That somebody belongs to his account now is known only under the newest signed head that the device has seen. Under
     an older head a row only proves that he was out.
   - The rows of the people who let him in come along, so an administrator who has left brings nobody in with his old
@@ -4322,6 +4326,20 @@ of band (through another channel; exists: `azlin-contact:`).
     answer stays "not known", and the entry waits. Example: Anna writes in her own name, and the group "leads" manages
     the conversation. What she writes counts at once. When she makes somebody an administrator of the conversation, a
     guest's device first asks whether she was in "leads".
+- **To which key a guest gets something sealed.** Example: Bob is taken out of "Plans", and Anna's laptop makes the next
+  key. Carol of another company is in there as well. The answer about Carol brings the entry that named her newest key
+  (`genesis`, `member_join` or `member_rekey`), signed by a device of her own, with the entries that let this device in.
+  The public key is taken only from that entry, and its id has to be the one in the row. The metadata group signs the
+  row, so with the id alone whoever has the servers could name a key of his own.
+  - While her key is due she gets no key of a space. She gets it when a device of hers has made the next one.
+  - A row that names an older key than the one that the device knows, or that calls a key good again that was due, is
+    refused.
+  - It is an answer of now: the head of her row is at most 10 minutes old, and nothing signed has named a later place.
+  - A device that knows itself that one of her devices was taken out after that key seals nothing to it, whatever the
+    row says.
+- **Who takes care of a space.** A guest can manage a space, and he is never counted as the one who takes care of it:
+  his own company can let him go at any time. When nobody of the own account manages a space, an administrator may name
+  a manager, and the list of the spaces without a manager (`space_list`) shows it.
 - **About whom one may ask.** A member may ask about everybody in his own account. Over a space one may ask about the
   people whose signature can stand in it: who has a right there or had one, himself or through a group, and those who
   are or were owner or administrator of the space's account. About a group one may ask only when it has or had a right
@@ -4341,6 +4359,13 @@ of band (through another channel; exists: `azlin-contact:`).
     a little behind.
   - A head signed by a key that the device does not know is no lie. It asks for the newest signed map first (2.11),
     and takes nothing until the key stands there.
+  - So a hacked group can hold back the newest removal, or the newest key, from the other side until something signed
+    names a later place. The next key of the space does that for each account of a guest. It can never add somebody.
+  - How a guest reads the member list: each entry is checked with proofs about whoever signed it, at the place that the
+    entry names. That a guest was let in with the right to do so is checked the same way. Whether an order had enough
+    signatures, and whether a passkey said yes, he takes from the group.
+  - The other way round a member's device sees that a guest signed with a device of his account and that he is still
+    there. How his company let that device in, by which policy and after which wait, it takes from the group.
 - **Limits of `member_get`.** An answer holds the way back over about nine administrators who let in one another in a
   row. A longer one gets no answer and is never shortened. The two accounts have to be kept by the same metadata
   group; a grant for an account of another group is refused as "not known".
