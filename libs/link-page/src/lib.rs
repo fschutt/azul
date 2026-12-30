@@ -1,19 +1,19 @@
 //! What the page behind a link does in the browser.
 //!
-//! The link has the address of a sealed list and a key ([`azlin_linkkit::page`]). [`Opened::new`] opens the list
-//! with that key, and [`Reading`] opens one file of it, piece by piece: it says which bytes of the sealed object it
-//! needs, the page fetches them, and it answers the plain ones. So a file of any size goes through a small memory,
-//! and every piece is checked before the page sees it: a changed byte, a missing end or another file is an error.
+//! There are two kinds of links. `https://open.azlin.io/l/<id>#<key>` belongs to a storage: [`visitor`] says what the
+//! page asks and what it shows. `https://open.azlin.io/#m=<address>&k=<key>` belongs to a bucket of one's own, and has the
+//! address of a sealed list in it ([`azlin_linkkit::page`]): [`files::List`] opens the list.
+//!
+//! [`files::File`] opens one file of either, piece by piece: it says which sealed bytes it needs, the page fetches them, and
+//! it answers the plain ones. So a file of any size goes through a small memory, and every piece is checked before the page
+//! sees it: a changed byte, a missing end or another file is an error.
 //!
 //! The page (`page/`) calls it through the C functions of [`abi`]. Nothing here goes to a network, and nothing here
 //! says why a list does not open: the wrong key, a wrong password and a damaged list look the same.
 
 use std::cell::{Cell, RefCell};
 
-use azlin_linkkit::{
-    names,
-    page::{PageLink, PassError},
-};
+use azlin_linkkit::names;
 use azul_crypto::hash::Blake3Hasher;
 use azul_storage::crypto::{
     azl1::{ObjectSource, OpenObject},
@@ -21,8 +21,11 @@ use azul_storage::crypto::{
     CryptoError, FileKey, ShareKey,
 };
 use serde_json::json;
+use zeroize::Zeroizing;
 
 pub mod abi;
+pub mod files;
+pub mod visitor;
 
 // The module imports nothing, so it has no random source either. A crate below it asks for one when it makes a new key for
 // a map, which no page does. It would get an error, and no bytes that only look random.
@@ -50,9 +53,11 @@ pub enum Why {
     Changed,
     /// The browser gives no memory for the password.
     Memory,
+    /// A newer program made the list.
+    Newer,
 }
 
-/// The opened list of a link.
+/// The opened list of a link to a bucket with an object for each file (AZS1).
 pub struct Opened {
     key: ShareKey,
     manifest: ShareManifest,
@@ -61,17 +66,13 @@ pub struct Opened {
 }
 
 impl Opened {
-    /// Opens the sealed list `list` with the link, and with the password when it has one.
+    /// Opens the sealed list `list` with its key.
     ///
     /// # Errors
     ///
-    /// [`Why::Closed`], and [`Why::Memory`] for a password.
-    pub fn new(link: &PageLink, password: Option<&str>, list: &[u8]) -> Result<Opened, Why> {
-        let key = link.list_key(password).map_err(|e| match e {
-            PassError::Crypto(_) => Why::Memory,
-            _ => Why::Closed,
-        })?;
-        let key = ShareKey::from_bytes(*key);
+    /// [`Why::Closed`].
+    pub fn new(key: &Zeroizing<[u8; 32]>, list: &[u8]) -> Result<Opened, Why> {
+        let key = ShareKey::from_bytes(**key);
         let manifest = ShareManifest::open(list, &key).map_err(|_| Why::Closed)?;
         if manifest.entries.len() > FILES_MAX {
             return Err(Why::Closed);
@@ -80,7 +81,7 @@ impl Opened {
         Ok(Opened { key, manifest, names })
     }
 
-    /// The list for the page: `{"ends": <secs> | null, "files": [{"name", "size", "url"}]}`.
+    /// The list for the page, see [`files::List::to_json`].
     #[must_use]
     pub fn to_json(&self) -> String {
         let files: Vec<_> = self
@@ -88,7 +89,7 @@ impl Opened {
             .entries
             .iter()
             .zip(&self.names)
-            .map(|(entry, name)| json!({ "name": name, "size": entry.size, "url": entry.url }))
+            .map(|(entry, name)| json!({ "name": name, "size": entry.size }))
             .collect();
         json!({ "ends": self.manifest.expires, "files": files }).to_string()
     }
@@ -176,6 +177,12 @@ pub struct Reading {
 }
 
 impl Reading {
+    /// Where the sealed object downloads. `None` in a list that a bucket's owner made without addresses.
+    #[must_use]
+    pub fn address(&self) -> Option<&str> {
+        self.entry.url.as_deref()
+    }
+
     /// Hands over bytes of the sealed object, from the byte `from` on. More than was asked for is no harm.
     pub fn feed(&mut self, from: u64, bytes: Vec<u8>) {
         self.fetched = self.fed.missing.take();

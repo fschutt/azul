@@ -123,7 +123,9 @@ pub enum KeyStands {
     InUse,
     /// No: somebody who should not have it may have it.
     Due {
-        /// The entry that took a device out, or that gave the member new ways back in.
+        /// The first place of the log at which it is due: the entry that took a device out or gave the member new
+        /// ways back in. For ways that waited it is the place after the newest entry of that moment. Example: a set
+        /// that was asked for at 10 counts 30 days later, when the log has 39 entries. The key is due since 40.
         since: ChainSeq,
     },
 }

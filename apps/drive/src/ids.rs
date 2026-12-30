@@ -354,6 +354,11 @@ pub const ARCHIVE_PAY: AzString = AzString::from_const_str("__azdrive_archive_pa
 pub const ARCHIVE_CODE: AzString = AzString::from_const_str("__azdrive_archive_code");
 pub const ARCHIVE_CODE_CONFIRM: AzString = AzString::from_const_str("__azdrive_archive_code_confirm");
 
+/// Why the drive of a space in view did not open, and "Try again" (`unlock.rs`).
+pub const CLOSED_VIEW: AzString = AzString::from_const_str("__azdrive_closed_view");
+/// What a person has to hear about the space in view, and what she can do (`space_state.rs`).
+pub const SPACE_BAR: AzString = AzString::from_const_str("__azdrive_space_bar");
+pub const SPACE_BAR_BUTTON: AzString = AzString::from_const_str("__azdrive_space_bar_button");
 /// The bar over the content while drives wait for the user's Unlock, its button, and the
 /// content of a locked drive's folder (`unlock.rs`).
 pub const UNLOCK_BAR: AzString = AzString::from_const_str("__azdrive_unlock_bar");

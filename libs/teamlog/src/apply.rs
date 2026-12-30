@@ -619,7 +619,7 @@ fn key_is_due(
     if found.keys.is_none() || found.key_stands != KeyStands::InUse {
         return;
     }
-    found.key_stands = KeyStands::Due { since: mark.seq };
+    found.key_stands = KeyStands::Due { since: mark.place };
     found.log_seq = mark.seq;
     registry.push(RegistryDelta::Member(found.clone()));
 }

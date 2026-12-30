@@ -81,6 +81,8 @@ impl SignUp {
     /// The number of the account is made of the key of this computer. So when the answer to the first entry gets lost, a sign-in finds out
     /// whether the servers have the account: nobody else can have opened it.
     ///
+    /// `voucher` is the secret that came with a payment or an invitation. A storage that is free asks for none.
+    ///
     /// # Errors
     ///
     /// The storage takes no new account, or it does not answer. The same can be tried again.
@@ -90,6 +92,7 @@ impl SignUp {
         version: ClientVersion,
         voucher: Setting<Voucher>,
     ) -> Result<ThisDevice, Fault> {
+        let voucher = voucher.map_or(Setting::Unset, Setting::Is);
         let change = self.new.first_change(WayForm::One, &mut OsEntropy)?;
         let sent = block_on(client.add_to_team(self.new.ask(voucher), &change))?;
         let own = OwnDevice::from_secret_bytes(&self.new.first_device().to_secret_bytes())?;

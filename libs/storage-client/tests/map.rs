@@ -16,7 +16,7 @@ use common::{
     bytes_of_folder,
     device::settings,
     seal::sealed,
-    storage::{Fate, Proving, Storage},
+    storage::{some_map, Fate, Proving, Storage},
     LIMITS, SPACE,
 };
 
@@ -113,7 +113,7 @@ async fn a_server_that_has_moved_is_found_in_the_map() {
 async fn a_node_that_sends_no_map_is_not_the_last_one_asked() {
     let storage = Storage::start(2);
     let nothing_new = MapGetAnswer {
-        epoch: MapEpoch::FIRST,
+        map: some_map(1),
         body: MapBody::Same,
     };
     storage.state().fate(Verb::MapGet, Fate::says(nothing_new));
@@ -152,8 +152,8 @@ async fn an_older_map_is_refused_also_after_a_restart() {
     client.ping().await.unwrap();
     client.stop().await;
 
-    let old = storage.signed_map(&fixture::map_key(0), MapEpoch::new(1).unwrap());
-    storage.state().map = Some((MapEpoch::new(3).unwrap(), old));
+    let (_, old) = storage.signed_map(&fixture::map_key(0), MapEpoch::FIRST);
+    storage.state().map = Some((some_map(3), old));
     let client = start(&storage, settings(&storage, &folder)).await;
     let before = bytes_of_folder(folder.path());
     let why = client

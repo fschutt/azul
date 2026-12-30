@@ -7,11 +7,12 @@ use azlin_keys::{Span, UnixTime};
 
 use super::*;
 use crate::{
-    dedup::{Have, OnTop, Work},
+    codec::StoredOnly,
+    dedup::{Checked, Have, OnTop, ReadPack, Trusted, Work},
     ids::{ChunkId, PackId, PackName, PackSummary, SealedChunk},
     index::{
         samples_test::{seal_key, space, Proof, Sealer, SMALL},
-        ChunkIndex, EntryAt, NotRead, PackIs, PackState,
+        ChunkIndex, ChunkLoc, EntryAt, FalsePlace, NotRead, PackIs, PackState,
     },
     pack::{pack_id, Padding, SealedPack},
     units::Percent,
@@ -42,6 +43,8 @@ struct World {
     /// How many bytes of packs the account may have.
     room: usize,
     sealer: Sealer,
+    /// What the devices of the space know that save and clean up. Whoever stands for a stranger has his own.
+    trusted: Trusted,
     /// The sealed bytes of every chunk that was ever stored.
     right: BTreeMap<ChunkId, SealedChunk>,
 }
@@ -84,6 +87,7 @@ impl World {
             packs: BTreeMap::new(),
             room: usize::MAX,
             sealer: Sealer::new(space(7)),
+            trusted: Trusted::new(space(7)),
             right: BTreeMap::new(),
         }
     }
@@ -164,14 +168,33 @@ impl World {
     /// Stores what the space does not have yet, by the index that the device knows.
     fn stores(&mut self, saves: &mut Saves, known: &ChunkIndex) {
         let mut new = Vec::new();
-        for content in &saves.content {
+        for content in &saves.content.clone() {
             let id = self.sealer.id(content);
-            match saves.work.look_up(known, &id).unwrap() {
-                Have::Yes(_) => {}
-                Have::No => new.push(content.clone()),
+            match saves.work.look_up(known, &self.trusted, &id).unwrap() {
+                Have::MineStored(_) | Have::OpenedOnce(_) => {}
+                Have::OnlyNamedByOthers(place) => match self.checks(saves, known, content, place) {
+                    Checked::Right => {}
+                    Checked::False | Checked::CannotTell(_) => new.push(content.clone()),
+                },
+                Have::New => new.push(content.clone()),
             }
         }
         self.stores_these(saves, &new);
+    }
+
+    /// Reads a pack that others have stored, and looks what is there.
+    fn checks(
+        &mut self,
+        saves: &mut Saves,
+        known: &ChunkIndex,
+        content: &[u8],
+        place: ChunkLoc,
+    ) -> Checked {
+        let bytes = &self.packs[&place.pack].1;
+        let (key, read) = (&self.sealer.key, ReadPack { place, bytes });
+        let work = &mut saves.work;
+        work.check(known, &mut self.trusted, key, content, read, &StoredOnly)
+            .unwrap()
     }
 
     fn stores_these(&mut self, saves: &mut Saves, contents: &[Vec<u8>]) {
@@ -182,42 +205,41 @@ impl World {
             }
             let pack = self.sealer.pack(2, some);
             let proof = self.store(&pack).expect("room for the pack");
-            saves.work.stored(pack.summary(), &proof).unwrap();
+            let work = &mut saves.work;
+            work.stored(&mut self.trusted, pack.summary(), &proof)
+                .unwrap();
         }
     }
 
-    /// Puts the file into an entry, and stores again what went away meanwhile.
-    fn publishes(&mut self, mut saves: Saves) {
+    /// Puts the file into an entry, and stores again what went away meanwhile. Returns the places that were false.
+    fn publishes(&mut self, mut saves: Saves) -> Vec<FalsePlace> {
         loop {
             let State {
                 at, index, files, ..
             } = self.newest().clone();
-            match saves.work.on_top_of(&index, at.next().unwrap()).unwrap() {
-                OnTop::Ready { index, .. } => {
+            let on_top = saves
+                .work
+                .on_top_of(&index, &self.trusted, at.next().unwrap());
+            match on_top.unwrap() {
+                OnTop::Ready { index, falsely, .. } => {
                     let mut files = files;
                     let chunks = saves.content.iter().map(|content| self.sealer.id(content));
                     files.insert(saves.name.clone(), chunks.collect());
                     assert_eq!(self.put_on_top(at, *index, files), Published::Yes);
-                    return self.every_file_is_readable();
+                    self.every_file_is_readable();
+                    return falsely;
                 }
-                OnTop::StoreAgain(chunks) => {
-                    let again: Vec<Vec<u8>> = saves
-                        .content
-                        .iter()
-                        .filter(|content| chunks.contains(&self.sealer.id(content)))
-                        .cloned()
-                        .collect();
-                    self.stores_these(&mut saves, &again);
-                }
+                // Looks each chunk up once more, reads what others have named, and stores what is gone.
+                OnTop::NotYet { .. } => self.stores(&mut saves, &index),
             }
         }
     }
 
-    fn save(&mut self, name: &str, numbers: &[u32]) {
+    fn save(&mut self, name: &str, numbers: &[u32]) -> Vec<FalsePlace> {
         let mut saves = self.begins_to_save(name, numbers);
         let known = self.newest().index.clone();
         self.stores(&mut saves, &known);
-        self.publishes(saves);
+        self.publishes(saves)
     }
 
     fn remove(&mut self, name: &str) {
@@ -235,18 +257,22 @@ impl World {
         let State { index, files, .. } = self.newest();
         for (name, chunks) in files {
             for id in chunks {
-                let place = index.place(id).or_else(|| {
+                let mut places: Vec<ChunkLoc> = index.places(id).collect();
+                if places.is_empty() {
                     // Only after a merge.
-                    index.copies(id).map(|(place, _)| place).next()
-                });
-                let place = place.unwrap_or_else(|| panic!("{name}: {id} has no place"));
-                let (_, bytes, _) = self
-                    .packs
-                    .get(&place.pack)
-                    .unwrap_or_else(|| panic!("{name}: {} is gone", place.pack));
-                let from = place.offset.as_usize();
-                let sealed = &bytes[from..from + place.stored_len.as_usize()];
-                assert!(sealed == self.right[id].as_bytes(), "{name}: other bytes");
+                    places.extend(index.copies(id).map(|(place, _)| place));
+                }
+                assert!(!places.is_empty(), "{name}: {id} has no place");
+                let is_right = |place: &ChunkLoc| {
+                    let (_, bytes, _) = self
+                        .packs
+                        .get(&place.pack)
+                        .unwrap_or_else(|| panic!("{name}: {} is gone", place.pack));
+                    let from = place.offset.as_usize();
+                    let sealed = &bytes[from..from + place.stored_len.as_usize()];
+                    sealed == self.right[id].as_bytes()
+                };
+                assert!(places.iter().any(is_right), "{name}: other bytes");
             }
         }
     }
@@ -261,6 +287,10 @@ impl World {
     }
 
     fn cleaning(&self) -> Result<Cleaning, NoCleaning> {
+        self.cleaning_by(&self.trusted)
+    }
+
+    fn cleaning_by(&self, trusted: &Trusted) -> Result<Cleaning, NoCleaning> {
         let judge = match self.kind {
             Kind::Azlin => Judge::Storage,
             Kind::Bucket => Judge::Nobody(self),
@@ -273,6 +303,7 @@ impl World {
             judge,
             now: self.now,
             held: BTreeSet::new(),
+            trusted,
             listed: listed.collect(),
         };
         let rules = Rules {
@@ -480,9 +511,12 @@ fn an_entry_that_was_ready_for_weeks_is_refused_after_a_cleaning() {
         } = world.newest().clone();
         let mut bob = world.begins_to_save("bob", &[5, 90]);
         world.stores(&mut bob, &known);
-        let ready = match bob.work.on_top_of(&known, at.next().unwrap()).unwrap() {
+        let on_top = bob
+            .work
+            .on_top_of(&known, &world.trusted, at.next().unwrap());
+        let ready = match on_top.unwrap() {
             OnTop::Ready { index, .. } => *index,
-            OnTop::StoreAgain(chunks) => panic!("{chunks:?}"),
+            other @ OnTop::NotYet { .. } => panic!("{other:?}"),
         };
         world.days_pass(21);
         world.cleans();
@@ -715,6 +749,7 @@ fn a_pack_that_a_link_needs_is_not_deleted() {
                 },
                 now: world.now,
                 held: BTreeSet::from([film]),
+                trusted: &Trusted::new(space(7)),
                 listed: Vec::new(),
             };
             let rules = Rules {
@@ -820,6 +855,7 @@ fn without_a_time_a_bucket_keeps_the_pack() {
         judge: Judge::Nobody(&NoTimes),
         now: world.now,
         held: BTreeSet::new(),
+        trusted: &Trusted::new(space(7)),
         listed: Vec::new(),
     };
     let keys = SealKeys::new(seal_key(2), []);
@@ -832,4 +868,90 @@ fn without_a_time_a_bucket_keeps_the_pack() {
     };
     let cleaning = Cleaning::start(index, world.live(), rules, keys, place).unwrap();
     assert!(matches!(cleaning.step(), Step::Done(_)));
+}
+
+/// Mallory's list says that his pack has a piece of the contract. There are other bytes. Anna's laptop does not take
+/// his word for it. It finds out, stores its own copy, and after that the person deletes the contract from the disk
+/// of the laptop. A device that knows of none of this cleans up for months.
+#[test]
+fn a_chunk_that_a_member_named_falsely_does_not_cost_the_good_copy() {
+    for kind in KINDS {
+        let mut world = World::new(kind);
+        let contract = world.sealer.id(&piece(1));
+        let mallorys = mallory_names(&mut world, contract);
+        let falsely = FalsePlace {
+            chunk: contract,
+            pack: mallorys,
+        };
+        let named = world.save("contract", &[1, 2]);
+        assert_eq!(named, [falsely], "{kind:?}: the entry names the place");
+
+        // The good copy is the only place now, and it stays. Mallory's own file stays too, in whatever pack.
+        let stranger = Trusted::new(space(7));
+        for _ in 0..4 {
+            world.days_pass(15);
+            let mut cleaning = world.cleaning_by(&stranger).unwrap();
+            world.does_all(&mut cleaning);
+            let places: Vec<ChunkLoc> = world.newest().index.places(&contract).collect();
+            assert_eq!(places.len(), 1);
+            assert_ne!(places[0].pack, mallorys);
+        }
+        // Bob's laptop finds the good one.
+        assert!(world.save("copy of the contract", &[1, 2]).is_empty());
+    }
+}
+
+/// Mallory stores a pack with his own file, and says that a piece of somebody else is in it too.
+fn mallory_names(world: &mut World, chunk: ChunkId) -> PackId {
+    let (_, other_bytes) = world.sealer.seal(&piece(666));
+    let (own, sealed) = world.sealer.seal(&piece(50));
+    world.right.insert(own, sealed.clone());
+    let chunks = vec![(chunk, other_bytes), (own, sealed)];
+    let pack = world.sealer.pack_that_says(2, chunks);
+    let proof = world.store(&pack).unwrap();
+    let mut his = Trusted::new(space(7));
+    let State {
+        at,
+        index,
+        mut files,
+        ..
+    } = world.newest().clone();
+    let mut work = Work::new(&index);
+    work.stored(&mut his, pack.summary(), &proof).unwrap();
+    match work.on_top_of(&index, &his, at.next().unwrap()).unwrap() {
+        OnTop::Ready { index, .. } => {
+            files.insert("mallory".to_owned(), vec![own]);
+            assert_eq!(world.put_on_top(at, *index, files), Published::Yes);
+        }
+        other @ OnTop::NotYet { .. } => panic!("{other:?}"),
+    }
+    pack.id()
+}
+
+/// This time Anna was first, and Mallory names the piece later. Nobody drops Anna's pack for the sake of his. Only
+/// Anna's laptop, which knows its own copy, drops the other place.
+#[test]
+fn a_good_copy_is_not_dropped_for_a_later_one_that_nobody_has_opened() {
+    for kind in KINDS {
+        let mut world = World::new(kind);
+        assert!(world.save("contract", &[1, 2]).is_empty());
+        let contract = world.sealer.id(&piece(1));
+        let annas = world.newest().index.place(&contract).unwrap().pack;
+        let mallorys = mallory_names(&mut world, contract);
+        let stranger = Trusted::new(space(7));
+        for _ in 0..4 {
+            world.days_pass(15);
+            let mut cleaning = world.cleaning_by(&stranger).unwrap();
+            world.does_all(&mut cleaning);
+            world.every_file_is_readable();
+            let index = &world.newest().index;
+            let packs: BTreeSet<PackId> = index.places(&contract).map(|place| place.pack).collect();
+            assert!(packs.contains(&annas), "{kind:?}");
+        }
+        // Mallory removes his file. Now his pack is only there for the piece that it does not have.
+        world.remove("mallory");
+        world.cleans_for_months();
+        assert!(world.packs.contains_key(&annas));
+        assert!(!world.packs.contains_key(&mallorys));
+    }
 }

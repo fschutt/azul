@@ -38,11 +38,13 @@ mod voice;
 mod words;
 
 pub use azlin_client::enroll::{SeenCode, Vouched, Whom};
-pub use azlin_client::first::{AccountAddress, AzlinText, StorageAddress};
+pub use azlin_client::first::{AccountAddress, AzlinText, StorageAddress, Way};
+pub use azlin_seams::AccountKind;
+pub use azlin_wire::ids::Voucher;
 pub use change::Listed;
 pub use fault::Fault;
 pub use folder::{client_folder, connect, here, Account, AccountFolder, Here, Starts};
 pub use join::{Joining, Shown};
 pub use sign_up::SignUp;
-pub use this_device::ThisDevice;
+pub use this_device::{HowNew, SpaceSeen, ThisDevice};
 pub use words::words;

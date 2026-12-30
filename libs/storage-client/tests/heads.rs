@@ -23,16 +23,19 @@ use azlin_space_log::{
 use azlin_sync_node::HeadValue;
 use azlin_wire::{
     head::Header,
-    ids::{HeadNumber, MapEpoch, ObjectName, RepositoryName},
-    refuse::{Conflict, Forbidden, Lost as LostTo, MapStale, RetryAfter, WhyForbidden, WhyWait},
+    ids::{Again, HeadNumber, ObjectName, RepositoryName},
+    refuse::{
+        Conflict, Forbidden, HowEnded, Lost as LostTo, MapStale, RetryAfter, WhyForbidden, WhyWait,
+    },
     values::Wait,
-    verbs::{HeadSetAnswer, SignedRestore},
+    verbs::{HeadSetAnswer, MayLose, Pieces, SignedRestore},
 };
 use azul_testroom::Room;
 use common::{
     bytes_of_folder, damage,
     device::{settings, Device, Shared},
-    storage::{Fate, Head, Storage},
+    group::first_entry,
+    storage::{some_map, Fate, Head, Storage},
     LIMITS, OTHER_SPACE, SPACE,
 };
 
@@ -504,14 +507,13 @@ async fn after_a_lost_answer_nobody_says_that_nothing_was_done() {
         .await;
     assert_eq!(moved, Ok(Moved::NotKnown(refused(BadHead::Rollback))));
 
-    let newer = MapEpoch::new(2).unwrap();
+    let map = some_map(2);
     {
         let mut state = storage.state();
         state.heads.insert(SPACE, heads[1].clone());
-        state.map = Some((newer, b"no map".to_vec()));
+        state.map = Some((map, b"no map".to_vec()));
         state.fate(Verb::HeadSet, Fate::QuestionLost);
-        let stale = MapStale { epoch: newer };
-        state.fate(Verb::HeadSet, Fate::Refused(stale.into()));
+        state.fate(Verb::HeadSet, Fate::Refused(MapStale { map }.into()));
     }
     let moved = anna
         .client
@@ -531,10 +533,13 @@ async fn an_answer_that_cannot_be_true_is_not_waited_out() {
     let entry = anna.make_entry(&base).await.unwrap();
     for _ in 0..4 * LIMITS.attempts {
         let answer = HeadSetAnswer {
+            again: Again::Now,
             number: HeadNumber::new(9).unwrap(),
             hash: value(&entry).hash(),
-            restores: RestoreEpoch::new(0),
             time: LeaderTime::from_secs(1_800_000_000),
+            pieces: Pieces::Home {
+                may_lose: MayLose::NoServer,
+            },
         };
         storage.state().fate(Verb::HeadSet, Fate::says(answer));
     }
@@ -940,7 +945,7 @@ async fn a_full_account_takes_no_file_and_still_deletes() {
     storage.state().full = true;
     let pack = shared.seals.seal(SPACE, b"a film");
     match anna.client.store(SPACE, pack).await.unwrap_err() {
-        NotDone::Refused(why) => assert_eq!(why.status(), Status::QuotaExceeded),
+        NotDone::Refused(why) => assert_eq!(why.to_show().status(), Status::QuotaExceeded),
         other => panic!("{other:?}"),
     }
     anna.remove("1.txt");
@@ -1843,7 +1848,11 @@ async fn unsent_work_of_a_removed_person_stays_on_the_device() {
     bob.sync(None).await.unwrap();
     bob.add("bob.txt");
     let ended = Forbidden {
-        why: WhyForbidden::Ended,
+        why: WhyForbidden::Ended {
+            how: HowEnded::ByEntry {
+                place: first_entry(),
+            },
+        },
     };
     storage
         .state()

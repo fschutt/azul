@@ -72,42 +72,72 @@ settings of this computer and leaves the servers and the folders as they are.",
     CommandSpec {
         name: "cloud signup",
         summary: "make a new encrypted drive at the token server",
-        usage: "cloud signup [--tier SIZE] [--name NAME] [--recovery-out FILE] [--operator NAME]",
+        usage: "cloud signup [--storage LINE] [--tier SIZE] [--name NAME] [--recovery-out FILE] [--operator NAME]",
         details: "Makes a new drive at the token server and encrypts it as it is made. The recovery \
 code is shown once: on the screen, or in the file --recovery-out names, which only you can read. \
 Keep it: the code alone recovers the drive. The path is tested first, and a path that fails the \
-test stops the command before any drive is made.",
+test stops the command before any drive is made. With --storage the account is opened on the storage \
+servers of that azlin:// line, and --recovery-out is needed: the paper in that file brings the account \
+back when every computer of it is lost.",
         flags: &[
+            valued("storage", "LINE", "open the account on these storage servers: the azlin:// line of the storage"),
             valued("tier", "SIZE", "the size of the drive; default 100GB"),
             valued("name", "NAME", "the name of the drive; default Azlin Storage"),
             valued("recovery-out", "FILE", "write the recovery code into this file"),
             valued("operator", "NAME", "the storage operator to sign up at, by its name or fingerprint; default: Azlin"),
         ],
-        examples: &["azdrive cloud signup --recovery-out ./recovery.txt"],
+        examples: &[
+            "azdrive cloud signup --recovery-out ./recovery.txt",
+            "azdrive cloud signup --storage 'azlin://203.0.113.7:12611/KEY?map=ROOT' --recovery-out ./paper.txt",
+        ],
     },
     CommandSpec {
         name: "cloud invite",
         summary: "make a join code for another device",
-        usage: "cloud invite [--member NAME] [--out FILE]",
+        usage: "cloud invite [--member NAME] [--code-file FILE --words WORDS] [--out FILE]",
         details: "Makes a join code for another device. The code is a secret: whoever has it joins \
 the drive once. It carries the key of an encrypted drive, sealed for the device that joins, so that \
 device reads the files too. The code is printed, or with --out it goes into a file that only you \
-can read.",
+can read. In an account on storage servers it goes the other way round: the new computer shows a code \
+and six words (azdrive cloud join). The code comes in with --code-file, and the words that the new \
+computer shows with --words. When they are the words of the code, the computer is let in, and the \
+answer is a line that it needs. That line is no secret.",
         flags: &[
+            valued("code-file", "FILE", "the file with the code that the new computer shows; - reads standard input"),
+            valued("words", "WORDS", "the six words on the screen of the new computer"),
             valued("member", "NAME", "the member the code is for: a family of tokens of its own"),
-            valued("out", "FILE", "write the code into this file instead of printing it"),
+            valued("out", "FILE", "write the code, or the line, into this file instead of printing it"),
         ],
-        examples: &["azdrive cloud invite --out ./join.txt"],
+        examples: &[
+            "azdrive cloud invite --out ./join.txt",
+            "azdrive cloud invite --code-file ./code.txt --words 'tamo rida pelo nuka sibo vera'",
+        ],
     },
     CommandSpec {
         name: "cloud join",
-        summary: "join the drive of a join code",
-        usage: "cloud join --code-file FILE | -",
+        summary: "join the drive of a join code, or show a code to be let in",
+        usage: "cloud join [--code-file FILE | -] [--out FILE]",
         details: "This device joins the drive of a join code. The code is read from a file, or from \
 standard input with a dash. A code on the command line would show in ps and in the history of the \
-shell, so it is refused there.",
-        flags: &[valued("code-file", "FILE", "the file with the join code")],
-        examples: &["azdrive cloud join --code-file ./join.txt"],
+shell, so it is refused there. Without --code-file this computer comes into an account on storage \
+servers: it makes its keys, shows a code and six words, and waits for the line that `azdrive cloud \
+invite` gives on a computer of that account. The line comes on standard input. After a quarter of an \
+hour the code is too old.",
+        flags: &[
+            valued("code-file", "FILE", "the file with the join code"),
+            valued("out", "FILE", "write the code and the words of this computer into this file (JSON) instead of showing them"),
+        ],
+        examples: &["azdrive cloud join --code-file ./join.txt", "azdrive cloud join"],
+    },
+    CommandSpec {
+        name: "cloud devices",
+        summary: "list the devices of your account on storage servers",
+        usage: "cloud devices",
+        details: "Lists your devices as the signed list of the account has them: since when each one is \
+in, and whether it still has to wait. This computer reads and checks the list itself. It is for an \
+account on storage servers.",
+        flags: &[],
+        examples: &["azdrive cloud devices --json"],
     },
     CommandSpec {
         name: "cloud status",

@@ -142,20 +142,31 @@ impl Bed {
         applied.reply
     }
 
-    /// The leader does what the plan says until it says no more.
-    pub async fn lead(&mut self, now: LeaderTime) {
-        for _ in 0..4 {
+    /// The leader does what the plan says until no step goes on. Gives the reasons of the steps that did not go in the last round.
+    pub async fn lead(&mut self, now: LeaderTime) -> Vec<String> {
+        for _ in 0..8 {
             let plan = self.keys.plan(now, RotationRules::DEFAULT).await.unwrap();
-            let cmd = if let Some(next) = plan.stage {
-                self.keys.step(Step::NextKey(next), now).await.unwrap()
-            } else if plan.probe.is_some() {
-                self.keys.step(Step::Try, now).await.unwrap()
-            } else if let Some(epoch) = plan.activate {
-                KeyCmd::Activate { epoch }
-            } else {
-                return;
-            };
-            self.apply(&cmd, now);
+            let copies = plan.reseal.iter();
+            let copies = copies.map(|(kind, epoch, to)| Step::CopyFor(*kind, *epoch, *to));
+            let mut steps: Vec<Step> = copies.collect();
+            steps.extend((!plan.needs.is_empty()).then_some(Step::Identity));
+            steps.extend(plan.stage.map(Step::NextKey));
+            steps.extend(plan.probe.map(|_| Step::Try));
+            let (mut went_on, mut failed) = (false, Vec::new());
+            for step in steps {
+                match self.keys.step(step, now).await {
+                    Ok(cmd) => went_on |= self.log(&cmd, now) == KeyOutcome::Done,
+                    Err(NoStep::NotNamed) => {}
+                    Err(why) => failed.push(why.to_string()),
+                }
+            }
+            if let Some(epoch) = plan.activate {
+                self.apply(&KeyCmd::Activate { epoch }, now);
+                went_on = true;
+            }
+            if !went_on {
+                return failed;
+            }
         }
         panic!("the plan has no end");
     }
@@ -190,9 +201,7 @@ impl Bed {
             "a key that the map does not name comes in on nobody's word"
         );
         bed.name_the_identity().await;
-        let cmd = bed.keys.step(Step::Identity, at(0)).await.unwrap();
-        bed.apply(&cmd, at(0));
-        bed.lead(at(0)).await;
+        assert_eq!(bed.lead(at(0)).await, Vec::<String>::new());
         bed
     }
 

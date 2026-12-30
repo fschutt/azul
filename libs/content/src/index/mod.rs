@@ -57,8 +57,8 @@ mod wire_test;
 
 pub use merge::{MergeReport, NotMerged};
 pub use model::{
-    Added, ChunkIndex, ChunkLoc, EntryAt, NotAdded, OtherSpace, PackChange, PackInfo, PackIs,
-    PackState, Safe, MOST_CHUNKS,
+    Added, ChunkIndex, ChunkLoc, EntryAt, FalsePlace, NotAdded, OtherSpace, PackChange, PackInfo,
+    PackIs, PackState, Safe, MOST_CHUNKS,
 };
 pub use rebuild::{rebuild, summary_of, Rebuilt, WhyLeftOut};
 pub use shard::ShardName;

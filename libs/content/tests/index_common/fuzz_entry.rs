@@ -11,7 +11,7 @@
 use std::sync::OnceLock;
 
 use azlin_content::{
-    dedup::{OnTop, Work},
+    dedup::{OnTop, Trusted, Work},
     index::{ChunkIndex, EntryAt, NotRead, Safe, ShardName, Shards},
     pack::pack_id,
     ChunkId, ChunkLen, PackClass, PackEntry, PackId, PackLen, PackName, PackOffset, PackSummary,
@@ -57,6 +57,7 @@ fn good() -> &'static [(ShardName, Vec<u8>)] {
     static GOOD: OnceLock<Vec<(ShardName, Vec<u8>)>> = OnceLock::new();
     GOOD.get_or_init(|| {
         let empty = ChunkIndex::of_a_new_space(SPACE);
+        let mut trusted = Trusted::new(SPACE);
         let mut work = Work::new(&empty);
         for number in [1u8, 90, 200] {
             let name = PackName::from_bytes([number; 32]);
@@ -73,10 +74,11 @@ fn good() -> &'static [(ShardName, Vec<u8>)] {
                 entries: vec![line(0, 24), line(1, 524)],
             };
             let proof = Proof(pack.id);
-            work.stored(pack, &proof).expect("a pack of this space");
+            work.stored(&mut trusted, pack, &proof)
+                .expect("a pack of this space");
         }
         let at = EntryAt::new(5).expect("a number");
-        match work.on_top_of(&empty, at) {
+        match work.on_top_of(&empty, &trusted, at) {
             Ok(OnTop::Ready { index, .. }) => index.save().expect("a small index"),
             other => panic!("the sample is wrong: {other:?}"),
         }
