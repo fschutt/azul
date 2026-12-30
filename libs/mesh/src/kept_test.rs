@@ -607,7 +607,8 @@ fn an_older_list_of_the_owner_takes_nothing_from_a_file_that_is_damaged_in_one_p
         fs::write(&path, bytes).unwrap();
         assert!(matches!(of().held(), Held::NotRead(_)));
     };
-    for at in [newest.text().len() + 40, whole.len() - 40] {
+    // In the head of the last list, in its signature, and the line break between the two lists.
+    for at in [newest.text().len() + 40, whole.len() - 40, newest.text().len() - 1] {
         spoil(at);
         let offered = of().offer(old.text()).unwrap();
         assert!(matches!(offered.stored, Stored::InPlaceOfDamaged(_)));

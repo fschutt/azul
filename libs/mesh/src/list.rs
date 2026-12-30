@@ -50,6 +50,8 @@ use azul_crypto::{
 
 use crate::{digest, hex, unhex, valid_name, Digest, Id, NetworkKind, SUITE};
 
+/// A new version of the format changes the number here, and neither the word nor [`DOMAIN`]. By these two an older program knows that the owner signed a file which it
+/// cannot read, and leaves it as it is ([`salvage`]).
 static HEADER: &str = "azlin-servers 2";
 /// The domain of the signature: a signature for something else never verifies here.
 pub const DOMAIN: &str = "azlin-servers-1";
@@ -815,20 +817,20 @@ pub fn judge(held: Option<&Known>, offered: &str, kind: NetworkKind, network: &s
 /// The file is not ours to replace: it says that it is of another kind of network, or the owner signed a list in it that belongs to another network or that
 /// this version cannot read (a newer version of this program wrote it).
 pub(crate) fn salvage(damaged: &str, kind: NetworkKind, network: &str, owner: &VerifyKeys) -> Result<Option<Known>, Refused> {
-    let starts = damaged.match_indices("azlin-servers ").map(|(at, _)| at).filter(|at| *at == 0 || damaged[..*at].ends_with('\n'));
+    // Every signature is as long as the others. So its end is known also when the byte that is damaged is the line break behind it.
+    let length = "sig ".len() + 2 * sigset_len(SUITE).unwrap_or(0);
     let mut known: Option<Known> = None;
-    for start in starts.take(MOST_FORKS + 1) {
+    for (start, _) in damaged.match_indices("azlin-servers ").take(MOST_FORKS + 1) {
         let rest = &damaged[start..];
         if let Some(other) = rest.lines().nth(1).and_then(|line| NetworkKind::parse(line.strip_prefix("kind ")?)).filter(|said| *said != kind) {
             return Err(Refused::OtherKind(other));
         }
         let Some(signature) = rest.find("\nsig ").map(|at| at + 1) else { break };
-        let end = rest[signature..].find('\n').map_or(rest.len(), |at| signature + at + 1);
-        let one = &rest[..end];
-        if signed_body(one, owner).is_err() {
+        let Some(one) = rest.get(..signature + length).map(|text| format!("{text}\n")) else { continue };
+        if signed_body(&one, owner).is_err() {
             continue;
         }
-        match judge(known.as_ref(), one, kind, network, owner) {
+        match judge(known.as_ref(), &one, kind, network, owner) {
             Ok(taken) => known = Some(taken.held),
             Err(Refused::Older { .. }) => {}
             Err(refused) => return Err(refused),

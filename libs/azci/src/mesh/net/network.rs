@@ -474,6 +474,15 @@ impl Handed {
         }
     }
 
+    /// What the owner has to hear about the file of the list, when there is something.
+    fn about_file(&self) -> Option<String> {
+        match &self.in_file {
+            InFile::Yes | InFile::NotKept => None,
+            InFile::No(why) => Some(format!("the new list is not safe on the disk: {why}")),
+            InFile::InPlaceOfDamaged(why) => Some(why.clone()),
+        }
+    }
+
     /// What is not done, for the `error` of a command in JSON.
     fn error(&self) -> Option<String> {
         let others = self.not_yet_at();
@@ -535,13 +544,13 @@ impl ListChange {
 
     /// What is not done, for the `error` of a command in JSON.
     pub fn error(&self) -> Option<String> {
-        let parts: Vec<String> = self.in_file.trouble().map(|why| format!("the new list is not safe on the disk: {why}")).into_iter().chain(self.handed_to.error()).collect();
+        let parts: Vec<String> = self.about_file().into_iter().chain(self.handed_to.error()).collect();
         (!parts.is_empty()).then(|| parts.join("; "))
     }
 
     fn say(&self) {
-        if let Some(why) = self.in_file.trouble() {
-            eprintln!("AzCI: the new list is not safe on the disk: {why}");
+        if let Some(why) = self.about_file() {
+            eprintln!("AzCI: {why}");
         }
         self.handed_to.say();
         if let Some(line) = few_removals(self.removals_left) {
