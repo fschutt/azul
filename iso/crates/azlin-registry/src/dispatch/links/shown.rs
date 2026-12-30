@@ -96,13 +96,13 @@ pub fn shown(known: &Known) -> Option<CredentialClaims> {
         Scope::RequestUpload { request } => Some(LinkScope::RequestUpload(RequestId::from_bytes(
             *request.as_bytes(),
         ))),
-        Scope::LogAppend { log } => {
-            Some(LinkScope::LogAppend(LogId::from_bytes(*log.as_bytes())))
-        }
+        Scope::LogAppend { log } => Some(LinkScope::LogAppend(LogId::from_bytes(*log.as_bytes()))),
         Scope::App(_) | Scope::Recovering | Scope::AppItself => None,
     };
     let scopes: Option<Vec<LinkScope>> = scopes.as_slice().iter().map(of_a_link).collect();
     let scopes = scopes?;
-    let reads = scopes.iter().any(|scope| matches!(scope, LinkScope::Read(_)));
+    let reads = scopes
+        .iter()
+        .any(|scope| matches!(scope, LinkScope::Read(_)));
     reads.then(|| CredentialClaims::new(known.since, known.until, scopes))
 }

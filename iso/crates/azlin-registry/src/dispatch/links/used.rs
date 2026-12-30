@@ -14,6 +14,7 @@ use azlin_wire::values::Setting;
 use azlin_wire::verbs::{LinkOpened, LinkResolveAnswer, LinkStep};
 
 use super::change::ended;
+use super::files::Files;
 use super::look::{self, Closed, Door, Opens, Today, UnderId, Visit};
 use super::make::put;
 use super::{
@@ -201,6 +202,7 @@ pub(super) fn count(
         return Err(NoLink::BadForm.into());
     }
     let mut changes = Vec::new();
+    let mut files = Files::default();
     let mut said = Vec::with_capacity(went.len());
     for went in went {
         let Some(UnderId::Link(row)) = look::under_id(view, account, &went.link)? else {
@@ -216,9 +218,11 @@ pub(super) fn count(
             changes.push(put(*account, ShareFact::Used(went.link, after.clone())));
         }
         if let Some(over) = used_up(&row, &record, entry) {
+            files.lets_go(&row);
             changes.push(put(*account, ShareFact::Link(over)));
         }
     }
+    changes.extend(files.changes(view, *account)?);
     Ok(Applied {
         changes,
         ..Applied::nothing(LinksReply::Counted(said))

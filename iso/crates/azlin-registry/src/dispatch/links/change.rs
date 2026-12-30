@@ -1,5 +1,7 @@
 //! `link_update` and `link_revoke`.
 
+use std::collections::BTreeSet;
+
 use azlin_contract::native::Right;
 use azlin_links::{
     pause, repoint, revoke, rotate_to, unpause, update_all, Actor, Changed, Counters, KeyBound,
@@ -14,6 +16,7 @@ use azlin_wire::verbs::{
     LinkUpdated, LinkUpdating,
 };
 
+use super::files::Files;
 use super::look::{self, UnderId};
 use super::make::{bounds, is_free, pair, policy, put, stays_inside};
 use super::{
@@ -125,12 +128,18 @@ pub(super) fn update(view: &impl RegistryRead, entry: &Entry<'_>, cmd: &Update) 
     } else {
         LinkUpdated::Rotated { again, changed }
     };
+    let mut files = Files::default();
+    files.lets_go(&row);
+    files.opens(
+        next.space(),
+        &next.what.header().manifest,
+        next.parts.header().grants.as_slice(),
+    );
+    let mut changes = files.changes(view, cmd.account)?;
     facts.push(ShareFact::Link(next));
+    changes.extend(facts.into_iter().map(|fact| put(cmd.account, fact)));
     Ok(Applied {
-        changes: facts
-            .into_iter()
-            .map(|fact| put(cmd.account, fact))
-            .collect(),
+        changes,
         ..Applied::nothing(updated(outcome)?)
     })
 }
@@ -426,12 +435,23 @@ fn names(
 
 pub(super) fn end(view: &impl RegistryRead, entry: &Entry<'_>, cmd: &End) -> Done {
     let mut changes = Vec::new();
+    let mut files = Files::default();
     let mut outcomes = Vec::with_capacity(cmd.links.len());
+    // a link that stands there twice ends once
+    let mut seen = BTreeSet::new();
     for link in &cmd.links {
         let (outcome, row) = end_one(view, entry, cmd, link)?;
+        let outcome = match (outcome, seen.insert(*link)) {
+            (LinkEnded::Now, false) => LinkEnded::Already,
+            (outcome, _) => outcome,
+        };
         outcomes.push(outcome);
-        changes.extend(row.map(|row| put(cmd.account, ShareFact::Link(row))));
+        if let (LinkEnded::Now, Some(row)) = (outcome, row) {
+            files.lets_go(&row);
+            changes.push(put(cmd.account, ShareFact::Link(row)));
+        }
     }
+    changes.extend(files.changes(view, cmd.account)?);
     let outcomes = List::new(outcomes).ok_or(NoLink::BadForm)?;
     let answer = Said::new(LinkRevokeAnswer { outcomes }).map_err(unwritten)?;
     Ok(Applied {
