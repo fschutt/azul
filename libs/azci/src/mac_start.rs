@@ -5,7 +5,7 @@
 
 use std::process::Command;
 
-use azlin_run_program::Variables;
+use azlin_run_program::variables::Variables;
 
 pub const WORD: &str = "__mac-start";
 /// More than the system takes as the environment of a program.

@@ -949,7 +949,7 @@ fn a_program_of_another_processor_is_refused_although_the_node_would_emulate_it(
     fs::write(handlers.join("qemu"), format!("enabled\ninterpreter /bin/true\nflags: F\noffset 0\nmagic 7f454c460201010000000000000000000300{magic}\n")).unwrap();
     let place = Place { root: sub(&base, "store"), folders: vec![bin], me: current_uid(), cgroup: None, machine: Machine { system: Os::Linux, arch: this_arch(), handlers } };
     let found = resolve("other", &place.folders, place.me).unwrap();
-    write(&place.root, &List { macos: None, linux: vec![found.clone()] }).unwrap();
+    write(&place.root, &List { macos: None, linux: vec![found.clone()], ..List::default() }).unwrap();
     let step = Step::parse("@linux other").unwrap();
     // before the job is made, and again when it starts
     let why = place.admit(&step).unwrap_err();

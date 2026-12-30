@@ -30,9 +30,9 @@ use std::{
 };
 
 use azlin_run_program::{
-    process::{Ended, What},
-    variables::NotSet,
-    Env, Output, Program, Run, Runs, Time as Within, Variables,
+    process::{Ended, Runs, What},
+    variables::{NotSet, Variables},
+    Env, Output, Program, Run, Time as Within,
 };
 
 use crate::{
@@ -307,7 +307,7 @@ pub struct Stand {
     /// What its files took on the disk when it began, and the most since, in MB.
     begun: u64,
     most: Cell<u64>,
-    lock: fs::File,
+    lock: fsio::Lock,
     down: Down,
 }
 
@@ -614,7 +614,7 @@ pub fn run(wanted: &Wanted, say: &mut dyn FnMut(&str)) -> Ran {
 }
 
 /// One job at a time: "all programs of the user" are those of one job.
-fn alone(lock: &Path, stop: &dyn Fn() -> bool) -> Result<fs::File, NoBox> {
+fn alone(lock: &Path, stop: &dyn Fn() -> bool) -> Result<fsio::Lock, NoBox> {
     let until = Instant::now() + LOCK_WAIT;
     loop {
         if let Some(held) = fsio::lock_file_for(lock, Duration::from_secs(1))? {
@@ -756,8 +756,8 @@ const PERSON: &str = "person";
 
 impl Guard {
     /// `lock` is the one of the jobs: the guard holds it too, so that no other job starts while it still ends this one.
-    fn start(user: &User, job: &Path, lock: &fs::File) -> Result<Guard, String> {
-        let lock = lock.try_clone().map_err(|e| format!("the lock of the jobs: {e}"))?;
+    fn start(user: &User, job: &Path, lock: &fsio::Lock) -> Result<Guard, String> {
+        let lock = lock.handle().map_err(|e| format!("the lock of the jobs: {e}"))?;
         let program = std::env::current_exe().map_err(|e| format!("the program of azci is not known: {e}"))?;
         let mut command = Command::new(program);
         let kind = match user {
@@ -1131,7 +1131,7 @@ fn is_of_job(sandboxed: May, inside: May, beside: May) -> bool {
 /// signal. Example: program 812 of the job ends, and the editor of the person starts and gets the number 812. It started later, so it gets no signal.
 fn signal_ours(there: &[Process], marks: &Marks, signal: Signal) {
     for one in there {
-        let Ok(process) = azlin_run_program::Process::of(one.pid) else { continue };
+        let Ok(process) = azlin_run_program::process::Process::of(one.pid) else { continue };
         if one.pid == std::process::id() || !in_box(one.pid, marks) {
             continue;
         }
