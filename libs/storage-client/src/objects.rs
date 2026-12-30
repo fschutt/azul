@@ -27,6 +27,7 @@ use crate::{
     client::{unwritable, Client, Unanswered},
     fault::{Lost, NoLink, NotDone},
     link::{Broke, Sending},
+    node::NodeAt,
     nodes::Whom,
 };
 
@@ -282,8 +283,19 @@ impl Client {
                 .tour(Whom::Leader, &mut OsRng)
                 .map_err(NotDone::NoNode)?;
             let mut last = NotDone::NoNode(NoLink::NoneKnown);
-            for node in tour.once(&self.limits) {
-                let link = match Box::pin(self.pool.dial(&node, self.chart.has(), None)).await {
+            let mut left: Vec<NodeAt> = tour.once(&self.limits).collect();
+            while !left.is_empty() {
+                let reached = Box::pin(self.pool.stranger(left.clone(), &self.nodes)).await;
+                let (at, node) = match reached {
+                    Ok(reached) => reached,
+                    // None of them answers.
+                    Err((_, why)) => {
+                        last = NotDone::NoNode(why);
+                        break;
+                    }
+                };
+                left.retain(|other| *other != at);
+                let link = match Box::pin(self.pool.greet(node, self.chart.has(), None)).await {
                     Ok(link) => link,
                     Err(why) => {
                         last = NotDone::NoNode(why);

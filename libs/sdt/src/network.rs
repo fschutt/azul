@@ -33,14 +33,14 @@ use crate::{
     error::{Result, SdtError},
     package::MAX_FILE_PROXIES,
     prelude::MAX_SLOTS,
-    proxy::{self, read_capped, valid_host, valid_name, Lines, NAME_MAX},
+    proxy::{self, plain_part, read_capped, valid_host, Lines},
 };
 
 /// The first line of a network file.
 pub const NETWORK_HEADER: &str = "azproxy-network 1";
 /// The most proxies in one network. A file of a site is sealed for the proxies of its network, one key slot each, and a file has
-/// [`MAX_SLOTS`] slots of which one is the owner's: a fleet of more proxies than this is more than one network (a proxy may be in
-/// two), or its proxies follow a public link of the page.
+/// [`MAX_SLOTS`] slots of which one is the owner's: a fleet of more proxies than this is more than one network, or
+/// its proxies follow a public link of the page.
 pub const MAX_MEMBERS: usize = MAX_FILE_PROXIES;
 /// The most networks this module lists.
 pub const MAX_NETWORKS: usize = 256;
@@ -62,8 +62,8 @@ impl Network {
     ///
     /// `sdt-name` for a name that cannot be one.
     pub fn new(name: &str) -> Result<Network> {
-        if !valid_name(name) {
-            return Err(SdtError::input("sdt-name", format!("{name:?} cannot name a network: use letters, digits, . _ - (at most {NAME_MAX}), not first a dot or a dash")));
+        if !plain_part(name) {
+            return Err(SdtError::input("sdt-name", format!("{name:?} cannot name a network: use letters, digits, . _ - and not first a dot or a dash")));
         }
         Ok(Network { name: name.to_string(), epoch: 0, members: Vec::new() })
     }
@@ -84,8 +84,8 @@ impl Network {
     ///
     /// `sdt-name` for a name that cannot be a proxy, `sdt-network-full` for a network that has [`MAX_MEMBERS`] proxies.
     pub fn add(&mut self, proxy: &str) -> Result<bool> {
-        if !valid_name(proxy) {
-            return Err(SdtError::input("sdt-name", format!("{proxy:?} cannot name a proxy: use letters, digits, . _ - (at most {NAME_MAX}), not first a dot or a dash")));
+        if !plain_part(proxy) {
+            return Err(SdtError::input("sdt-name", format!("{proxy:?} cannot name a proxy: use letters, digits, . _ - and not first a dot or a dash")));
         }
         match self.members.binary_search_by(|member| member.as_str().cmp(proxy)) {
             Ok(_) => Ok(false),
@@ -129,7 +129,7 @@ pub fn read_network(name: &str, text: &str) -> Result<Network> {
     let epoch: u32 = lines.line("epoch")?.parse().map_err(|_| bad("epoch"))?;
     let mut members: Vec<String> = Vec::new();
     while let Some(member) = lines.optional("member")? {
-        if !valid_name(member) {
+        if !plain_part(member) {
             return Err(bad("member name"));
         }
         if members.last().is_some_and(|last| last.as_str() >= member) {
@@ -151,8 +151,8 @@ pub fn read_network(name: &str, text: &str) -> Result<Network> {
 /// `sdt-no-network` for a name that is none or a network that was not made on this computer (the sentence says what to run),
 /// `sdt-record` for a file that is damaged, `sdt-io` for the disk.
 pub fn load_network(home: &Path, name: &str) -> Result<Network> {
-    let unknown = || SdtError::input("sdt-no-network", format!("there is no network {name:?} on this computer. Make one: azproxy network create {name} PROXY..."));
-    if !valid_name(name) {
+    let unknown = || SdtError::input("sdt-no-network", format!("there is no network {name:?} on this computer. Make one: azproxy network create {name}"));
+    if !plain_part(name) {
         return Err(unknown());
     }
     let path = home.join("networks").join(name);
@@ -165,7 +165,7 @@ pub fn load_network(home: &Path, name: &str) -> Result<Network> {
 /// The names of the networks made on this computer, sorted (at most [`MAX_NETWORKS`]).
 #[must_use]
 pub fn networks(home: &Path) -> Vec<String> {
-    let mut names: Vec<String> = fs::read_dir(home.join("networks")).into_iter().flatten().flatten().filter_map(|entry| entry.file_name().into_string().ok()).filter(|name| valid_name(name)).collect();
+    let mut names: Vec<String> = fs::read_dir(home.join("networks")).into_iter().flatten().flatten().filter_map(|entry| entry.file_name().into_string().ok()).filter(|name| plain_part(name)).collect();
     names.sort();
     names.truncate(MAX_NETWORKS);
     names
@@ -179,7 +179,7 @@ pub fn networks(home: &Path) -> Vec<String> {
 /// `sdt-name` for a network name that cannot be one, `sdt-site-name` for a site that is no host name or would not fit as a
 /// file name, `sdt-site-file` for an id file that is damaged, `sdt-rng` when the random source fails, `sdt-io` for the disk.
 pub fn network_site_id(home: &Path, network: &str, site: &str, rng: &mut dyn Rng) -> Result<[u8; 16]> {
-    if !valid_name(network) {
+    if !plain_part(network) {
         return Err(SdtError::input("sdt-name", format!("{network:?} cannot name a network")));
     }
     if !(valid_host(site) && site.len() + network.len() < 250) {

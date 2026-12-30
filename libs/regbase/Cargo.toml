@@ -11,6 +11,12 @@ description = "Azlin registry vocabulary: ids, time, bytes, enums, anchors, sign
 publish = false
 
 [dependencies]
+# The one codec of the signed formats.
+azlin-cbor = { path = "../cbor" }
+# The id of a pack, part of the name of an object.
+azlin-content = { path = "../content" }
+# Which map the anchors name: its number and its hash.
+azlin-cluster-map = { path = "../cluster-map" }
 azlin-keys = { path = "../keys", default-features = false }
 azlin-seams = { path = "../seams" }
 azlin-crypto = { path = "../crypto", default-features = false }

@@ -4,6 +4,8 @@
 //! and it counts only when that one is still there. So when two devices change the same space at the same time, one
 //! of them hears `conflict` and builds its change once more on the head of the other.
 
+use std::sync::Arc;
+
 use azlin_proto::raft::ObjectMeta;
 use azlin_proto::units::ByteSize;
 use azlin_seams::RestoreEpoch;
@@ -20,10 +22,12 @@ use super::account::Writes;
 use super::answer::Refused;
 use super::between::Body;
 use super::commit::{Fate, Verdict, Version};
+use super::limit::{answer_of, BehindTheLine, Crossing, Line};
 use super::mark::Mark;
 use super::names::Place;
 use super::reply::{whole, Reply};
-use super::session::{Guest, Need};
+use super::room::Room;
+use super::session::{Entered, Guest, Need};
 use super::store::{Moves, Store, Way};
 use super::uploads::OnlyIf;
 use super::verbs::Inner;
@@ -108,7 +112,7 @@ impl<S: Store> Inner<S> {
     }
 
     pub(super) async fn head_set(
-        &self,
+        self: &Arc<Self>,
         guest: &Guest,
         ask: HeadSet,
         body: &mut impl Body,
@@ -120,6 +124,22 @@ impl<S: Store> Inner<S> {
             // whoever read it could not tell it from a space without a head
             return Err(Refused::Bad(Bad::Body));
         }
+        let line = Line::default();
+        let work =
+            Arc::clone(self).new_head(entered, room, ask, HeadValue::new(bytes), line.clone());
+        let limit = self.rules.answer;
+        answer_of(tokio::spawn(work), &line, limit, BehindTheLine::MayBeDone).await
+    }
+
+    /// Writes a head and asks for its commit. The line is the commit: before it nothing was done.
+    async fn new_head(
+        self: Arc<Self>,
+        entered: Entered<S>,
+        room: Room,
+        ask: HeadSet,
+        value: HeadValue,
+        line: Line,
+    ) -> Result<Reply<S>, Refused> {
         let place = Place::head(&entered.who.account, &ask.space);
         let there = self.head(&place).await?;
         let (number, only_if) = match (ask.expected, &there) {
@@ -132,35 +152,48 @@ impl<S: Store> Inner<S> {
             }
             (Expected::Never | Expected::Head { .. }, _) => return Err(other_head(&there)),
         };
-        let length = bytes.len() as u64;
+        let length = value.as_bytes().len() as u64;
         let size = ByteSize::new(length);
         self.fits(&entered.bucket, room, size).await?;
         let turn = self.store.turn(&entered.bucket, Way::In).await;
         let _turn = turn.ok_or(Refused::Busy)?;
-        let value = HeadValue::new(bytes);
         let mark = Mark::Head {
             number,
             hash: value.hash(),
         };
         let bytes: Result<Bytes, NodeError> = Ok(Bytes::copy_from_slice(value.as_bytes()));
         let body = futures::stream::iter([bytes]);
-        let line = room.proposed();
-        let written = self.store.write(&entered.bucket, line, length, body).await;
+        let quota = room.proposed();
+        let written = self.store.write(&entered.bucket, quota, length, body).await;
         let written = match written {
             Ok(written) => written,
             Err(NodeError::QuotaExceeded) => return Err(self.full(&entered.bucket, room).await),
             Err(why) => return Err(Refused::by_store(&why, "writing a head")),
         };
         self.store.charge(&entered.bucket, size);
+        match line.cross() {
+            Crossing::Goes => {}
+            Crossing::Closed => {
+                self.store.forget(&written).await;
+                return Err(Refused::TooFew);
+            }
+        }
         let version = match self.commit(&written, &place, &mark, &only_if).await {
             Ok(Verdict::Counts(version)) => version,
             // another device was faster
             Ok(Verdict::NotMet) => return Err(other_head(&self.head(&place).await?)),
             Ok(Verdict::Full) => return Err(self.full(&entered.bucket, room).await),
             Ok(Verdict::NoUpload) => return Err(Refused::NotNow),
+            Err(Refused::TooFew) => {
+                // the commit was never logged; the bytes give their room back
+                self.store.forget(&written).await;
+                return Err(Refused::TooFew);
+            }
             // Nobody knows whether it counted. The client could find out, and this node can do it sooner.
             Err(_) => match self.settle(&written, &place, &mark).await? {
                 Fate::Counted(version) => version,
+                // the head there is not this one. It may have counted for a moment, and another device was faster
+                // with the next one than this node with its look
                 Fate::Never => return Err(Refused::NotNow),
             },
         };

@@ -1,0 +1,15 @@
+# row: S1138
+# why: a server whose copy of the metadata may be behind says that no file has a chunk, and the update goes on
+# killers: azinit:s3d::pg::settled_test::a_server_that_may_be_behind_does_not_say_that_no_file_has_a_chunk
+# replay: iso/scripts/mutants.sh --patch iso/mutants/UNSAVED-BEHIND.patch   (apply: git apply from the repository root; undo: git apply -R)
+--- a/iso/crates/azinit/src/s3d/pg/unsaved.rs
++++ b/iso/crates/azinit/src/s3d/pg/unsaved.rs
+@@ -52,7 +52,7 @@
+ 
+     /// Whether `chunk`, which is not whole at home, counts against its group.
+     pub(super) async fn counts(&self, catalog: Option<&dyn Catalog>, chunk: &[u8; 16]) -> Counts {
+-        let (Some(catalog), Freshness::UpToDate) = (catalog, self.freshness) else {
++        let (Some(catalog), _) = (catalog, self.freshness) else {
+             return Counts::Yes;
+         };
+         if self.asked.fetch_add(1, Ordering::Relaxed) >= MOST_ASKED {

@@ -423,6 +423,8 @@ struct Mem {
     /// What [`Source::purge_policy`] answers: how long a purge stays in the copy, and a hold.
     /// None leave the copy at once, the rule of every test that is not about the grace.
     purge_policy: Mutex<(Secs, bool)>,
+    /// What [`Source::trash`] answers.
+    trash: Mutex<Trash>,
     /// Where [`Source::snapshot_now`] cuts snapshots to (a directory that lives as long as the test
     /// does); none: this source cannot, as a `Source` that does not say.
     cut_dir: Mutex<Option<tempfile::TempDir>>,
@@ -454,6 +456,7 @@ impl Mem {
             aborts: Mutex::new(0),
             in_parts: Mutex::new(Vec::new()),
             purge_policy: Mutex::new((Secs::ZERO, false)),
+            trash: Mutex::new(Trash::always()),
             cut_dir: Mutex::new(None),
             cuts: Mutex::new(0),
             mono: Mutex::new(None),
@@ -557,6 +560,10 @@ impl Source for Mem {
 
     async fn purge_policy(&self) -> (Secs, bool) {
         *self.purge_policy.lock().unwrap()
+    }
+
+    fn trash(&self) -> Trash {
+        self.trash.lock().unwrap().clone()
     }
 
     async fn purges_waiting(&self, seq: i64) -> Result<u64, String> {
@@ -1568,7 +1575,9 @@ async fn an_offsite_restore_puts_back_every_live_key_byte_for_byte_and_no_delete
         blake3,
         cut_at: None,
     };
-    upload_snapshot(&c, &verified, 7_000).await.unwrap();
+    upload_snapshot(&c, &verified, 7_000, || MayDelete::Yes)
+        .await
+        .unwrap();
     let dst = Mem::new();
     let got = restore_into(&dst, &c, &dir.path().join("restore-1.db")).await;
     assert_eq!(
@@ -1603,6 +1612,135 @@ async fn an_offsite_restore_puts_back_every_live_key_byte_for_byte_and_no_delete
     for gone in ["d", "p", "x"] {
         assert_eq!(stored(&fresh, gone), None, "{gone}");
     }
+}
+
+/// Rounds of the copier during a dispute and after it. The copy has more snapshots than it keeps, and a purged version
+/// whose grace is over. RED when the round does not ask: the oldest snapshots or the purged version go, and a restore may need
+/// them. iso/mutants/S1112-snapshots.patch and S1112-copy-purges.patch take the two questions out.
+#[tokio::test]
+async fn snapshots_and_purged_versions_stay_in_the_copy_during_a_dispute() {
+    let (url, _dav) = dav_server().await;
+    let c = client(&url);
+    let dir = tempfile::tempdir().unwrap();
+    let src = Mem::new();
+    let v = src.put("a", &payload("a", 3_000), 100);
+    let path = dir.path().join("snap.db");
+    src.db.lock().unwrap().vacuum_into(&path).unwrap();
+    let blake3 = crate::s3d::meta::sm::file_blake3(&path).unwrap();
+    let cut = |index: u64| {
+        *src.snapshot.lock().unwrap() = Some(VerifiedSnapshot {
+            path: path.clone(),
+            index: Some(index),
+            blake3: blake3.clone(),
+            cut_at: None,
+        });
+    };
+    let snapshots = || async {
+        let listed = c.list("meta/").await.unwrap();
+        listed.iter().filter(|n| n.ends_with(".db")).count()
+    };
+    let object = object_path("b", "a", v);
+    let copied = || async {
+        let most = ByteSize::mib(1);
+        c.get(&object, None, most).await.unwrap().is_some()
+    };
+    let mut st = CopyState::default();
+    round(&src, &c, &mut st, 200).await.unwrap();
+    assert!(copied().await);
+    src.apply(RaftRequest::Delete {
+        bucket: "b".into(),
+        key: "a".into(),
+        at: 300,
+        if_match: None,
+    });
+    src.apply(RaftRequest::Retention {
+        at: 400,
+        uploads_before: 0,
+        cold_before: 0,
+        purge: vec![("b".into(), 350)],
+    });
+    src.trash.lock().unwrap().may_delete = MayDelete::No(crate::s3d::store::shard::a_dispute());
+    let most = u64::try_from(KEEP_SNAPSHOTS).unwrap();
+    for index in 101..=102 + most {
+        cut(index);
+        round(&src, &c, &mut st, 1_000).await.unwrap();
+    }
+    assert!(snapshots().await >= KEEP_SNAPSHOTS + 2);
+    assert!(copied().await);
+
+    // settled at 1000: the grace of 100 seconds counts from there, although the purge was at 400
+    *src.trash.lock().unwrap() = Trash {
+        may_delete: MayDelete::Yes,
+        anew_from: Some(1_000),
+    };
+    *src.purge_policy.lock().unwrap() = (Secs::new(100), false);
+    cut(103 + most);
+    round(&src, &c, &mut st, 1_099).await.unwrap();
+    assert_eq!(snapshots().await, KEEP_SNAPSHOTS);
+    assert!(copied().await, "a second is left");
+    round(&src, &c, &mut st, 1_100).await.unwrap();
+    assert!(!copied().await);
+}
+
+/// The daily export has older ones beside it that are past their days. RED when they go during a dispute, or right after it: the
+/// question comes before each one, also when the dispute begins or ends in between. iso/mutants/S1112-exports.patch takes it out.
+#[tokio::test]
+async fn old_exports_stay_in_the_copy_during_a_dispute() {
+    use crate::s3d::store::shard::a_dispute;
+    use crate::s3d::turso_export::{plan_of, prune_old};
+    let (url, _dav) = dav_server().await;
+    let c = client(&url);
+    let cfg = azlin_proto::node_toml::OffsiteToml {
+        url: Some(url),
+        env: Some("trial".into()),
+        recipients: vec!["age1ql3z7hjy54pw3hyww5ayyfg7zqgvc7w3j2elw8zmrj2kg5sfn9aqmcac8p".into()],
+        ..Default::default()
+    };
+    let plan = plan_of(&cfg, azlin_proto::units::Days::new(1)).unwrap();
+    let now = 1_791_590_400;
+    let name = |ago: i64| azlin_proto::backup::file_name("trial", now - ago * 86_400);
+    for ago in [0, 10, 11, 12] {
+        let at = format!("{}{}", azlin_proto::backup::OFFSITE_DIR, name(ago));
+        c.put_bytes(&at, Bytes::from_static(b"an export"))
+            .await
+            .unwrap();
+    }
+    let there = || async {
+        let listed = c.list(azlin_proto::backup::OFFSITE_DIR).await.unwrap();
+        listed.iter().filter(|n| n.ends_with(".azlb")).count()
+    };
+    let open = || Trash {
+        may_delete: MayDelete::No(a_dispute()),
+        anew_from: None,
+    };
+    let settled = |at: i64| Trash {
+        may_delete: MayDelete::Yes,
+        anew_from: Some(at),
+    };
+    assert_eq!(
+        prune_old(&c, &plan, UnixSecs::new(now), open).await,
+        [""; 0]
+    );
+    assert_eq!(there().await, 4);
+    // the dispute comes up after the first one is gone
+    let asked = std::sync::atomic::AtomicU32::new(0);
+    let once = || match asked.fetch_add(1, std::sync::atomic::Ordering::Relaxed) {
+        0 => Trash::always(),
+        _ => open(),
+    };
+    assert_eq!(
+        prune_old(&c, &plan, UnixSecs::new(now), once).await.len(),
+        1
+    );
+    assert_eq!(there().await, 3);
+    // settled today: the older ones get their days again
+    assert_eq!(
+        prune_old(&c, &plan, UnixSecs::new(now), || settled(now)).await,
+        [""; 0]
+    );
+    let gone = prune_old(&c, &plan, UnixSecs::new(now), || settled(now - 86_400)).await;
+    assert_eq!(gone.len(), 2);
+    assert_eq!(there().await, 1);
 }
 
 // ---- REVIEW28 B4-2: a snapshot that could not be fetched is no snapshot passed over -----------------
@@ -1640,7 +1778,9 @@ async fn copy_with_two_snapshots(
     // the cursor of the copy was written by the round at 200, and a snapshot of the copy is never
     // taken after the round whose cursor describes it (a verdict reads one that is as having no age:
     // X-DELTA-NODE5-5), so both go up before it
-    upload_snapshot(&c, &first, 150).await.unwrap();
+    upload_snapshot(&c, &first, 150, || MayDelete::Yes)
+        .await
+        .unwrap();
     src.apply(RaftRequest::Delete {
         bucket: "b".into(),
         key: "d".into(),
@@ -1649,7 +1789,9 @@ async fn copy_with_two_snapshots(
     });
     let (second, i2) = snapshot("snap-b.db");
     assert!(i2 > i1, "the delete is a later log entry");
-    upload_snapshot(&c, &second, 180).await.unwrap();
+    upload_snapshot(&c, &second, 180, || MayDelete::Yes)
+        .await
+        .unwrap();
     (src, c, (i1, i2), a)
 }
 
@@ -2937,6 +3079,10 @@ async fn x_delta_node_data_4_a_round_takes_the_copys_snapshot_and_refreshes_it_d
 async fn x_delta_node_data_4_a_snapshot_the_node_cannot_cut_does_not_stop_the_round() {
     struct Refusing(Mem);
     impl Source for Refusing {
+        fn trash(&self) -> Trash {
+            self.0.trash()
+        }
+
         async fn versions_after(
             &self,
             after: &VersionCursor,
@@ -5902,6 +6048,10 @@ fn x_delta_node_data_1_a_set_aside_version_and_a_purge_burst_page_through_the_wa
 async fn b4_5_a_purge_count_that_does_not_read_is_no_zero() {
     struct NoCount(Mem);
     impl Source for NoCount {
+        fn trash(&self) -> Trash {
+            self.0.trash()
+        }
+
         async fn versions_after(
             &self,
             after: &VersionCursor,
@@ -5968,7 +6118,9 @@ async fn snapshot_of(src: &Mem, c: &DavClient, dir: &std::path::Path, name: &str
         blake3,
         cut_at: None,
     };
-    upload_snapshot(c, &verified, at).await.unwrap();
+    upload_snapshot(c, &verified, at, || MayDelete::Yes)
+        .await
+        .unwrap();
     index
 }
 

@@ -23,7 +23,10 @@ use azlin_cluster_map::{
 };
 use azlin_content::{PackId, PackName};
 use azlin_contract::native::{RequestPrefix, Verb, REQUEST_PREFIX_BYTES};
-use azlin_mesh::{proof, SUITE};
+use azlin_mesh::{
+    proof::{self, Part},
+    NetworkKind, SUITE,
+};
 use azlin_regbase::{Challenge, ClientVersion, Exporter, Features, LeaderTime};
 use azlin_seams::{Epoch, Hash48, RestoreEpoch, SpaceId};
 use azlin_sync_node::HeadValue;
@@ -33,9 +36,9 @@ use azlin_wire::{
     question::{Answer, Answered, Question},
     refuse::{
         self, Conflict, Forbidden, Lagging, Leader, MapStale, Missing, NotFound, QuotaExceeded,
-        QuotaLine, Refusal, WhyForbidden,
+        QuotaLine, Refusal, RetryAfter, WhyForbidden, WhyWait,
     },
-    values::{Amount, List, NodeTime, ObjectLength, ReadBytes, ReadLength},
+    values::{Amount, List, NodeTime, ObjectLength, ReadBytes, ReadLength, Wait},
     verbs::*,
 };
 use azul_crypto::{
@@ -124,6 +127,10 @@ pub struct State {
     pub heard: usize,
     /// What a client did before a [`Proving::Late`] node had proved itself.
     pub early: Vec<&'static str>,
+    /// How many connections were made, and to which node.
+    pub made: Vec<usize>,
+    /// The connections that are open now, by the node.
+    pub open: Vec<usize>,
     fates: Vec<(Verb, Fate)>,
     /// What is stuck on the way ([`Fate::Late`]).
     stuck: Vec<(HeadSet, Vec<u8>)>,
@@ -131,6 +138,8 @@ pub struct State {
     pub late: BTreeSet<usize>,
     /// These nodes lie: they show this head, and say that they lead.
     pub lies: BTreeMap<usize, Head>,
+    /// These nodes have lost the others of their group, and say so to every `hello`.
+    pub cut_off: BTreeSet<usize>,
     /// These nodes are in no map that is made from now on.
     pub taken_out: BTreeSet<usize>,
     /// The node that leads.
@@ -194,8 +203,12 @@ pub enum Proving {
     Honestly,
     /// With bytes that somebody recorded on another connection.
     With(Vec<u8>),
+    /// With its own keys, for this connection, as a server of a network of this kind.
+    As(NetworkKind),
     /// Honestly, after so long. Until then it listens and notes in [`State::early`] what comes.
     Late(Duration),
+    /// Not at all: it takes the connection and says nothing on it.
+    Never,
 }
 
 pub struct Storage {
@@ -248,10 +261,13 @@ impl Storage {
                 asked: Vec::new(),
                 heard: 0,
                 early: Vec::new(),
+                made: Vec::new(),
+                open: Vec::new(),
                 fates: Vec::new(),
                 stuck: Vec::new(),
                 late: BTreeSet::new(),
                 lies: BTreeMap::new(),
+                cut_off: BTreeSet::new(),
                 taken_out: BTreeSet::new(),
                 leader: 0,
             })),
@@ -399,6 +415,7 @@ fn server_config() -> noq::ServerConfig {
 /// A connection, from the proof of the node to its end.
 async fn serve(node: Arc<Node>, incoming: Incoming) -> Option<()> {
     let connection = incoming.await.ok()?;
+    tokio::spawn(watch(Arc::clone(&node), connection.clone()));
     let mut exporter = [0; proof::EXPORTER_BYTES];
     connection
         .export_keying_material(&mut exporter, proof::CLIENT_EXPORTER, &[])
@@ -406,6 +423,12 @@ async fn serve(node: Arc<Node>, incoming: Incoming) -> Option<()> {
     let own = match &node.proving {
         Proving::Honestly => proof::make_for_client(&node.keys, &exporter, &mut OsRng).ok()?,
         Proving::With(bytes) => bytes.clone(),
+        Proving::As(kind) => {
+            let (keys, name) = (&node.keys, proof::CLIENT_NETWORK);
+            let own = NodeId::of(&keys.verify_keys());
+            let part = Part::ForClient;
+            proof::make(keys, part, *kind, name, &own, &exporter, &mut OsRng).ok()?
+        }
         Proving::Late(wait) => {
             let came = tokio::time::timeout(*wait, first_sign_of(&connection)).await;
             let was_asked = node.person.was_asked() > 0;
@@ -413,6 +436,10 @@ async fn serve(node: Arc<Node>, incoming: Incoming) -> Option<()> {
             state.early.extend(came.ok().flatten());
             state.early.extend(was_asked.then_some("a signature"));
             proof::make_for_client(&node.keys, &exporter, &mut OsRng).ok()?
+        }
+        Proving::Never => {
+            connection.closed().await;
+            return None;
         }
     };
     let mut stream = connection.open_uni().await.ok()?;
@@ -423,6 +450,21 @@ async fn serve(node: Arc<Node>, incoming: Incoming) -> Option<()> {
         let node = Arc::clone(&node);
         tokio::spawn(answer(node, connection.clone(), exporter, send, receive));
     }
+}
+
+/// Counts a connection as long as it is open.
+async fn watch(node: Arc<Node>, connection: Connection) {
+    let index = node.index;
+    let state = || node.state.lock().unwrap_or_else(PoisonError::into_inner);
+    {
+        let mut state = state();
+        state.made.push(index);
+        state.open.push(index);
+    }
+    connection.closed().await;
+    let mut state = state();
+    let place = state.open.iter().position(|open| *open == index);
+    state.open.remove(place.expect("it was counted"));
 }
 
 /// Waits for whatever a client can send on a connection. None when the connection ends.
@@ -465,7 +507,14 @@ async fn answer(
                 head_set(&mut state, &set, &body);
             }
         }
-        match state.next_fate(prefix.verb) {
+        let fate = if prefix.verb == Verb::Hello && state.cut_off.contains(&node.index) {
+            let wait = Wait::new(5).unwrap();
+            let why = WhyWait::TooFew;
+            Some(Fate::Refused(RetryAfter { wait, why }.into()))
+        } else {
+            state.next_fate(prefix.verb)
+        };
+        match fate {
             Some(Fate::QuestionLost) => Said::Cut,
             Some(Fate::Silence) => Said::Nothing,
             Some(Fate::Late) => {

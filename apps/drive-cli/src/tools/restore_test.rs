@@ -1,9 +1,6 @@
-use std::{fs, sync::Arc};
+use std::fs;
 
-use crate::{
-    tools::proc::ProcSpec,
-    tools_harness::{Effect, Program, World},
-};
+use crate::tools_harness::{in_sqlite_file, sqlite_file, World};
 
 /// sqlite plays a log that lies beside a file into it: the restored database was the old one again,
 /// and `PRAGMA integrity_check` said it was whole.
@@ -11,24 +8,10 @@ use crate::{
 fn nothing_is_restored_beside_the_log_of_the_database_that_was_there() {
     let mut w = World::new("restore-wal");
     w.keygen("backups");
-    let effect: Effect = Arc::new(|spec: &ProcSpec| {
-        if let Some(path) = spec.args.iter().find_map(|a| a.strip_prefix(".backup '")) {
-            fs::write(path.trim_end_matches('\''), b"SQLite format 3\0 good pages").unwrap();
-        }
-    });
-    w.program(
-        "sqlite3",
-        Program {
-            stdout: b"ok\n".to_vec(),
-            version: String::from("3.45.1"),
-            effect: Some(effect),
-            ..Program::default()
-        },
-    );
-    assert_eq!(
-        w.run(&["backup", "db", "sqlite", "/srv/app.db", "--set", "sqlite-app"], b"").code,
-        0
-    );
+    let live = w.path("live.db");
+    sqlite_file(&live, "CREATE TABLE t(a); INSERT INTO t VALUES('a good row');");
+    let live = live.display().to_string();
+    assert_eq!(w.run(&["backup", "db", "sqlite", &live, "--set", "sqlite-app"], b"").code, 0);
 
     let to = w.path("app.db").display().to_string();
     fs::write(&to, b"the damaged database").unwrap();
@@ -61,9 +44,9 @@ fn nothing_is_restored_beside_the_log_of_the_database_that_was_there() {
     fs::write(beside("-wal"), b"").unwrap();
     let done = w.run(&args, b"");
     assert_eq!(done.code, 0, "{}", done.stderr);
-    assert_eq!(fs::read(&to).unwrap(), b"SQLite format 3\0 good pages");
     assert!(
         !beside("-wal").exists() && !beside("-shm").exists(),
         "they went with the old one"
     );
+    assert_eq!(in_sqlite_file(std::path::Path::new(&to), "SELECT a FROM t"), ["a good row"]);
 }

@@ -12,17 +12,21 @@ use std::{
     cmp::Reverse,
     collections::BTreeMap,
     fs, io,
-    path::{Path, PathBuf},
+    path::PathBuf,
 };
 
 use azdrive_cli::tools::{
     exit::{self, Failure},
     perm,
 };
-use azlin_sdt::filelock;
+use azlin_sdt::{
+    filelock,
+    sitemeta::SiteMeta,
+    sitemeta_run::{MountSource, PreviewMode},
+};
 
 use crate::{
-    orderer, proxylist,
+    orderer, serverlist,
     records::FINGERPRINT_DIGITS,
     store::{valid_site_name, Store},
     strict::Lines,
@@ -53,7 +57,7 @@ pub enum Said {
 }
 
 impl Said {
-    const fn word(self) -> &'static str {
+    pub(crate) const fn word(self) -> &'static str {
         match self {
             Said::Network => "network",
             Said::Alone => "alone",
@@ -74,14 +78,28 @@ pub struct Seat {
     pub said: Said,
 }
 
-fn dir(root: &Path) -> PathBuf {
-    root.join("seats")
+fn dir(store: &Store) -> PathBuf {
+    store.room_root().join("seats")
 }
 
 /// The file with the seat of `app`.
 #[must_use]
-pub fn file(root: &Path, app: &str) -> PathBuf {
-    dir(root).join(app)
+pub fn file(store: &Store, app: &str) -> PathBuf {
+    dir(store).join(app)
+}
+
+/// The persistent folders of a version whose files belong to the app for good and tie it to one server: none that a preview starts without
+/// (a cache, backups), none that belongs to one version, none that every server has, and no folder for a database file when the app has its
+/// database on another machine.
+#[must_use]
+pub fn tied_folders(store: &Store, app: &str, meta: &SiteMeta) -> Vec<String> {
+    let mounts = meta.run.as_ref().map(|run| &run.mounts[..]).unwrap_or_default();
+    let database_elsewhere = crate::app_database::has_database_elsewhere(store, app);
+    let kept = mounts.iter().filter_map(|mount| match &mount.source {
+        MountSource::Persist { name, exclusive, preview, version_scope: false, everywhere: false, .. } if *preview != PreviewMode::Empty && !(*exclusive && database_elsewhere) => Some(name.clone()),
+        _ => None,
+    });
+    kept.collect()
 }
 
 impl Seat {
@@ -123,8 +141,8 @@ impl Seat {
     /// # Errors
     ///
     /// A sentence for a file that cannot be read: nobody may take it for no seat.
-    pub fn read(root: &Path, app: &str) -> Result<Option<Seat>, String> {
-        let path = file(root, app);
+    pub fn read(store: &Store, app: &str) -> Result<Option<Seat>, String> {
+        let path = file(store, app);
         match fs::symlink_metadata(&path) {
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
             Err(error) => return Err(format!("{}: {error}", path.display())),
@@ -142,16 +160,16 @@ impl Seat {
         Seat::parse(&word).map(Some).ok_or_else(|| format!("{} holds no seat of an app", path.display()))
     }
 
-    fn write(&self, root: &Path, app: &str) -> Result<(), String> {
+    fn write(&self, store: &Store, app: &str) -> Result<(), String> {
         let text = format!("{HEADER}\nnumber {}\nserver {}\nsaid {}\n", self.number, self.server, self.said.word());
-        perm::write_file(&file(root, app), text.as_bytes(), 0o600, true).map_err(|failure| failure.message)
+        perm::write_file(&file(store, app), text.as_bytes(), 0o600, true).map_err(|failure| failure.message)
     }
 }
 
 /// Holds the seats of `root` for one change: `azproxy set` and the running proxy both write them.
-fn hold(root: &Path) -> Result<fs::File, String> {
-    perm::make_private_dir(&dir(root)).map_err(|failure| failure.message)?;
-    filelock::hold(&filelock::beside(&dir(root))).map_err(|error| error.detail)
+fn hold(store: &Store) -> Result<fs::File, String> {
+    perm::make_private_dir(&dir(store)).map_err(|failure| failure.message)?;
+    filelock::hold(&filelock::beside(&dir(store))).map_err(|error| error.detail)
 }
 
 /// Every seat that is written down here. One that cannot be read is there with its reason.
@@ -159,9 +177,9 @@ fn hold(root: &Path) -> Result<fs::File, String> {
 /// # Errors
 ///
 /// A sentence when the folder cannot be read.
-pub fn all(root: &Path) -> Result<BTreeMap<String, Result<Seat, String>>, String> {
-    let wrong = |error: io::Error| format!("{}: {error}", dir(root).display());
-    let entries = match fs::read_dir(dir(root)) {
+pub fn all(store: &Store) -> Result<BTreeMap<String, Result<Seat, String>>, String> {
+    let wrong = |error: io::Error| format!("{}: {error}", dir(store).display());
+    let entries = match fs::read_dir(dir(store)) {
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(BTreeMap::new()),
         entries => entries.map_err(wrong)?,
     };
@@ -172,7 +190,7 @@ pub fn all(root: &Path) -> Result<BTreeMap<String, Result<Seat, String>>, String
         if !valid_site_name(&name) || found.len() >= MOST {
             continue;
         }
-        match Seat::read(root, &name) {
+        match Seat::read(store, &name) {
             Ok(Some(seat)) => drop(found.insert(name, Ok(seat))),
             Ok(None) => {}
             Err(why) => drop(found.insert(name, Err(why))),
@@ -186,15 +204,15 @@ pub fn all(root: &Path) -> Result<BTreeMap<String, Result<Seat, String>>, String
 /// # Errors
 ///
 /// A sentence for a disk that does not take it.
-pub fn take(root: &Path, app: &str, theirs: &Seat) -> Result<Seat, String> {
-    let _held = hold(root)?;
+pub fn take(store: &Store, app: &str, theirs: &Seat) -> Result<Seat, String> {
+    let _held = hold(store)?;
     // One that cannot be read gives way: the other servers have the same one.
-    if let Ok(Some(own)) = Seat::read(root, app) {
+    if let Ok(Some(own)) = Seat::read(store, app) {
         if !theirs.beats(&own) {
             return Ok(own);
         }
     }
-    theirs.write(root, app).map(|()| theirs.clone())
+    theirs.write(store, app).map(|()| theirs.clone())
 }
 
 /// Moves the seat of `app` to `server`: the number goes up by one.
@@ -202,11 +220,11 @@ pub fn take(root: &Path, app: &str, theirs: &Seat) -> Result<Seat, String> {
 /// # Errors
 ///
 /// A sentence for a disk that does not take it.
-pub fn set(root: &Path, app: &str, server: &str, said: Said) -> Result<Seat, String> {
-    let _held = hold(root)?;
-    let before = Seat::read(root, app).ok().flatten().map_or(0, |seat| seat.number);
+pub fn set(store: &Store, app: &str, server: &str, said: Said) -> Result<Seat, String> {
+    let _held = hold(store)?;
+    let before = Seat::read(store, app).ok().flatten().map_or(0, |seat| seat.number);
     let seat = Seat { number: before.saturating_add(1), server: server.to_string(), said };
-    seat.write(root, app).map(|()| seat)
+    seat.write(store, app).map(|()| seat)
 }
 
 /// The code of the refusal of a server that does not hold the site.
@@ -220,41 +238,36 @@ pub static HERE: &str = "here";
 ///
 /// # Errors
 ///
-/// A refusal for a server that is in no network or in more than one, a name that is not in its list, or a server without a runner that is to
+/// A refusal for a server that is in no network, a name that is not in its list, or a server without a runner that is to
 /// run the app itself; an IO failure.
-pub fn move_to(root: &Path, app: &str, server: &str) -> Result<Seat, Failure> {
+pub fn move_to(store: &Store, app: &str, server: &str) -> Result<Seat, Failure> {
     let refused = |why: String| Failure::new(exit::REFUSED, "seat", why);
     let io = |why: String| Failure::new(exit::IO, "io", why);
     // a mistyped name would leave a seat for a site that nobody has
-    if !Store::new(root).site(app).is_ok_and(|site| site.root().is_dir()) {
+    if !store.site(app).is_ok_and(|site| site.root().is_dir()) {
         return Err(Failure::new(exit::REFUSED, NO_SITE, format!("this server has no site {app}")));
     }
-    let own = crate::control::proxy_fingerprint(&Store::new(root))?;
-    // A server that left a network holds its last list still, which names it no more: that is no network of it.
-    let names_it = |list: &proxylist::ProxyList| list.member(&own).is_some();
+    let own = crate::control::proxy_fingerprint(store)?;
     if server == HERE {
         // With a damaged list it is alone too.
-        let lists: Vec<_> = proxylist::networks(root).iter().map(|network| proxylist::held(root, network).ok().flatten()).filter(|list| list.as_ref().is_none_or(names_it)).collect();
-        let said = if matches!(lists.as_slice(), [Some(list)] if list.members.len() > 1) { Said::Network } else { Said::Alone };
-        return set(root, app, &own, said).map_err(io);
+        let said = match serverlist::mine(store) {
+            Ok(Some(list)) if list.member(&own).is_some() && list.members.len() > 1 => Said::Network,
+            Ok(_) | Err(_) => Said::Alone,
+        };
+        return set(store, app, &own, said).map_err(io);
     }
-    let networks = proxylist::networks(root);
-    let mut lists = Vec::new();
-    for network in &networks {
-        lists.extend(proxylist::held(root, network)?.filter(names_it));
-    }
-    let [list] = lists.as_slice() else {
-        return Err(refused(format!("this server is in {} networks, so it runs its apps by itself: --runs-on here", lists.len())));
+    let Some(list) = serverlist::mine(store)?.filter(|list| list.member(&own).is_some()) else {
+        return Err(refused("this server is in no network, so it runs its apps by itself: --runs-on here".to_string()));
     };
     let Some(member) = list.members.iter().find(|member| member.name == server || member.id == server) else {
         let names: Vec<&str> = list.members.iter().map(|member| member.name.as_str()).collect();
         return Err(refused(format!("{server} is no server of the network {}: it has {}", list.network, names.join(", "))));
     };
     // Else the app is off everywhere until somebody moves it back.
-    if member.id == own && !crate::runner_says::can_run_apps(root) {
+    if member.id == own && !crate::runner_says::can_run_apps(store.base_root()) {
         return Err(refused(format!("{} has no app runner, so it cannot run the app: azproxy install --runner puts one there", member.name)));
     }
-    set(root, app, &member.id, Said::Network).map_err(io)
+    set(store, app, &member.id, Said::Network).map_err(io)
 }
 
 /// Where an app runs, as one server sees it.

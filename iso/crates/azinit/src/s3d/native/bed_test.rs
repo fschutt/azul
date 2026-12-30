@@ -7,6 +7,7 @@
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::Duration;
 
 use azlin_content::pack::{pack_id, pack_name, PackHeader};
 use azlin_content::units::PackLen;
@@ -32,7 +33,7 @@ use azlin_seams::Epoch;
 use azlin_wire::head::Header;
 use azlin_wire::ids::{MapEpoch, ObjectName, RepositoryName, UploadId};
 use azlin_wire::question::{Answer, Answered, Question};
-use azlin_wire::refuse::Refusal;
+use azlin_wire::refuse::{Refusal, WhyWait};
 use azlin_wire::values::{CredentialBytes, ObjectLength, PublicKey, ReadBytes, Signatures};
 use azlin_wire::verbs::{
     Caller, Condition, Covers, HasMap, Hello, HelloBody, HowMuch, Load, ObjectClass, ObjectGet,
@@ -40,7 +41,7 @@ use azlin_wire::verbs::{
 };
 use bytes::Bytes;
 use futures::Stream;
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, Notify};
 
 use super::account::{Account, Around, Home, Move};
 use super::between::{After, Behind, Body, Broke, ExporterValue, Gone, Link, Out, Start};
@@ -77,6 +78,25 @@ pub(crate) enum Fault {
     LostBefore(&'static str),
     /// The next entry of this kind counts, and its answer gets lost.
     LostAfter(&'static str),
+    /// The group has no leader for every entry of this kind: nothing is logged. It stays so until the test ends it.
+    NoLeaderFor(&'static str),
+    /// The next entry of this kind counts, its answer gets lost, and from then on the group has no leader.
+    LostAfterThenNoLeader(&'static str),
+    /// The group has no leader until the test ends it: no entry is logged and no row is read.
+    NoLeader,
+    /// The group takes entries of this kind and says nothing, until the test ends it. Then it does what they ask.
+    /// [`ROW`] is a question for a row, [`CONTROL`] one for the control database.
+    Silent(&'static str),
+}
+
+/// The name for [`Fault::Silent`] of a question for a row.
+pub(crate) const ROW: &str = "row";
+/// The name for [`Fault::Silent`] of a look into the control database.
+pub(crate) const CONTROL: &str = "control";
+
+/// What the node says while nobody leads the group: nothing was logged.
+fn no_leader() -> NodeError {
+    NodeError::Unavailable("no majority: no leader (test)".to_string())
 }
 
 /// What the tests change while the node runs.
@@ -101,6 +121,9 @@ pub(crate) struct Desk {
     stage: Stage0,
     pub(crate) group: Arc<MemMeta>,
     around: Mutex<World>,
+    /// Something has met [`Fault::Silent`].
+    silent: Notify,
+    speaks: Notify,
 }
 
 pub(crate) fn row(account: &AccountId) -> Row {
@@ -136,7 +159,34 @@ impl Desk {
                 fault: None,
                 turns: 8,
             }),
+            silent: Notify::new(),
+            speaks: Notify::new(),
         }
+    }
+
+    /// Waits as long as the group stays silent about `kind`.
+    async fn silence(&self, kind: &'static str) {
+        while self.around().fault == Some(Fault::Silent(kind)) {
+            self.silent.notify_one();
+            self.speaks.notified().await;
+        }
+    }
+
+    /// The group speaks again.
+    pub(crate) fn speak(&self) {
+        self.around().fault = None;
+        self.speaks.notify_one();
+    }
+
+    /// Waits until the last entry of the group is of this kind.
+    pub(crate) async fn last_entry(&self, kind: &'static str) {
+        let come = async {
+            while self.entries().last() != Some(&kind) {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        };
+        let come = tokio::time::timeout(Duration::from_secs(60), come).await;
+        come.unwrap_or_else(|_| panic!("no {kind}: {:?}", self.entries()));
     }
 
     pub(crate) fn around(&self) -> MutexGuard<'_, World> {
@@ -183,6 +233,17 @@ impl Desk {
         }
     }
 
+    /// From now on so many disks of the node take no new bytes.
+    pub(crate) fn fill_disks(&self, count: u32) {
+        for disk in 1..=count {
+            let fault = DiskFault {
+                fail_writes: true,
+                ..DiskFault::default()
+            };
+            self.stage.faults.set(&format!("azlin-data{disk}"), fault);
+        }
+    }
+
     /// The entries that the metadata group got, by their kinds.
     pub(crate) fn entries(&self) -> Vec<&'static str> {
         self.group.kinds()
@@ -201,7 +262,15 @@ impl Desk {
     fn unread(&self) -> Result<(), NodeError> {
         match self.around().fault {
             Some(Fault::NoRows) => Err(NodeError::Internal("the disk (test)".to_string())),
-            Some(Fault::LostBefore(_) | Fault::LostAfter(_)) | None => Ok(()),
+            Some(Fault::NoLeader) => Err(no_leader()),
+            Some(
+                Fault::LostBefore(_)
+                | Fault::LostAfter(_)
+                | Fault::NoLeaderFor(_)
+                | Fault::LostAfterThenNoLeader(_)
+                | Fault::Silent(_),
+            )
+            | None => Ok(()),
         }
     }
 
@@ -209,6 +278,10 @@ impl Desk {
     fn propose_now(&self, mut request: RaftRequest) -> Result<RaftResponse, NodeError> {
         let kind = request.kind();
         let lost = || Err(NodeError::MaybeApplied("no answer (test)".to_string()));
+        let fault = self.around().fault;
+        if fault == Some(Fault::NoLeader) || fault == Some(Fault::NoLeaderFor(kind)) {
+            return Err(no_leader());
+        }
         if self.fails(Fault::LostBefore(kind)) {
             return lost();
         }
@@ -224,6 +297,10 @@ impl Desk {
         }
         let said = self.group.propose(self.sealed(request)?);
         if self.fails(Fault::LostAfter(kind)) {
+            return lost();
+        }
+        if fault == Some(Fault::LostAfterThenNoLeader(kind)) {
+            self.around().fault = Some(Fault::NoLeader);
             return lost();
         }
         said
@@ -291,6 +368,7 @@ impl Store for Arc<Desk> {
     }
 
     async fn look_again(&self) {
+        self.silence(CONTROL).await;
         let mut around = Desk::around(self);
         for row in std::mem::take(&mut around.late) {
             around.accounts.insert(row.name.clone(), row);
@@ -335,6 +413,7 @@ impl Store for Arc<Desk> {
     }
 
     async fn row(&self, place: &Place) -> Result<Option<ObjectMeta>, NodeError> {
+        self.silence(ROW).await;
         self.unread()?;
         let (bucket, key) = (place.bucket().as_str(), place.key());
         Ok(self
@@ -367,7 +446,7 @@ impl Store for Arc<Desk> {
         write_session(
             Arc::clone(&self.stage.shards),
             Arc::clone(&self.stage.view),
-            |request| async move { self.propose_now(request) },
+            |request| self.propose(request),
             |_| {},
             bucket.as_str(),
             None,
@@ -381,12 +460,15 @@ impl Store for Arc<Desk> {
     }
 
     async fn propose(&self, request: RaftRequest) -> Result<RaftResponse, NodeError> {
+        self.silence(request.kind()).await;
         self.propose_now(request)
     }
 
     async fn forget(&self, written: &BodyWritten) {
         let session = written.session.unwrap();
-        let _ = self.propose_now(RaftRequest::SessionAbort { session, at: 0 });
+        let _ = self
+            .propose(RaftRequest::SessionAbort { session, at: 0 })
+            .await;
     }
 
     fn bytes(
@@ -660,6 +742,15 @@ impl Got {
         }
     }
 
+    /// Why the client has to ask again.
+    #[track_caller]
+    pub(crate) fn waits(&self) -> WhyWait {
+        match self.refused() {
+            Refusal::RetryAfter(told) => told.why,
+            other => panic!("{other:?}"),
+        }
+    }
+
     #[track_caller]
     pub(crate) fn refused(&self) -> Refusal {
         match self.read::<azlin_wire::verbs::PingAnswer>() {
@@ -726,6 +817,25 @@ impl Bed {
         body: &[u8],
     ) -> Got {
         self.ask_after(guest, question, body, None).await.0
+    }
+
+    /// Asks while the group is silent about something ([`Fault::Silent`]). As soon as the question has met that, the
+    /// clock runs ahead to the next moment for which somebody waits: the end of the time that a client has.
+    pub(crate) async fn ask_late(
+        &self,
+        guest: &Guest,
+        question: impl Into<Question>,
+        body: &[u8],
+    ) -> Got {
+        let ahead = async {
+            self.desk.silent.notified().await;
+            tokio::time::pause();
+        };
+        let start = tokio::time::Instant::now();
+        let (got, ()) = tokio::join!(self.ask(guest, question, body), ahead);
+        assert!(start.elapsed() >= Rules::STANDARD.answer, "it did not wait");
+        tokio::time::resume();
+        got
     }
 
     /// Asks, with a body that may break off, and says what the door is to do with the connection.

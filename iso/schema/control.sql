@@ -405,7 +405,7 @@ create table if not exists cluster_maps (
   body text not null,                   -- the map as JSON with the number of its form (libs/cluster-map), the text that is signed
   hash text not null,                   -- hex SHA-384 of that text; the next epoch's prev
   key_gen integer not null,             -- the map-key generation that signed it
-  sig text not null,                    -- <for the map>.<for the list of seeds made from it>, each Ed25519 and ML-DSA-87
+  sig text not null,                    -- <for the map>.<for the list of seeds made from it>, each Ed25519 and ML-DSA-87; a map that settles which of two maps with one number counts has a third part: .<the root key's word about that>
   created_at integer not null,
   primary key (cluster, epoch));
 create table if not exists map_keys (   -- the operator's map keys: the cluster's root key vouches for each

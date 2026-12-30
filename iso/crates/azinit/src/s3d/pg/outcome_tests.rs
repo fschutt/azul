@@ -8,8 +8,9 @@ use azlin_proto::hwcheck::Level;
 use azlin_proto::outcome::Read;
 use azlin_proto::receipt::Receipt;
 
-use super::check::{Catalog, CheckRequest};
+use super::check::{Catalog, CheckRequest, Known};
 use super::tests::{chunk, read, write, Stage0};
+use super::{Ring, UNANSWERED_PASSES};
 
 /// Later than any shard the tests write, so none counts as young.
 const NOW: i64 = 4_000_000_000;
@@ -52,6 +53,65 @@ impl Catalog for Unreadable {
         })();
         Box::pin(std::future::ready(r))
     }
+}
+
+/// Metadata that says the same of every chunk.
+struct Says(Known);
+
+impl Catalog for Says {
+    fn chunk(&self, _chunk: &[u8; 16]) -> futures::future::BoxFuture<'_, Read<(u32, [u8; 32])>> {
+        Box::pin(std::future::ready(match &self.0 {
+            Known::Is(read) => read.clone(),
+            Known::NotYet => Read::Failed("the copy is behind".into()),
+        }))
+    }
+
+    fn known<'a>(&'a self, _chunk: &'a [u8; 16]) -> futures::future::BoxFuture<'a, Known> {
+        Box::pin(std::future::ready(self.0.clone()))
+    }
+
+    fn receipts(&self, _chunk: &[u8; 16]) -> futures::future::BoxFuture<'_, Read<Vec<Receipt>>> {
+        Box::pin(std::future::ready(Read::Absent))
+    }
+}
+
+/// A server is killed in the middle of a write, which leaves three shards, and starts again. As long as its copy of the
+/// metadata is behind, nobody can tell them from a saved file that lost three. RED when that rings as a loss, is asked of
+/// the off-site copy, or lets an update go on; iso/mutants/BEHIND-IS-LOST.patch makes it ring. When the copy is there it
+/// is one or the other.
+#[tokio::test]
+async fn what_a_killed_write_left_is_no_loss_while_the_metadata_is_behind() {
+    let s = Stage0::new();
+    let c = chunk(3);
+    write(&s, &c, &[0, 1, 2]).await;
+    let may_go_down = || {
+        let health = s.engine.health();
+        let now = azlin_proto::units::UnixSecs::new(NOW);
+        crate::s3d::upgrade::placed_gate(&health, s.map.epoch, false, now)
+    };
+    // longer than a disk may go without an answer
+    s.engine.set_catalog(Arc::new(Says(Known::NotYet)));
+    for pass in 0..=UNANSWERED_PASSES {
+        let report = s.pass(NOW).await;
+        assert_eq!((report.short.all, report.short.behind), (1, 1), "{pass}");
+        assert_eq!(report.short.ring(), Ring::Warning, "{pass}");
+        assert!(report.lost.is_empty(), "{pass}: {:?}", report.lost);
+        assert_eq!(s.engine.health().lost_chunks, 1, "{pass}");
+        assert!(may_go_down().is_err(), "{pass}");
+    }
+
+    s.engine
+        .set_catalog(Arc::new(Says(Known::Is(Read::Absent))));
+    let report = s.pass(NOW).await;
+    let orphans: u64 = report.healed.iter().map(|(_, h)| h.orphans).sum();
+    assert_eq!((report.short.all, orphans), (0, 1));
+    assert_eq!(s.engine.health().lost_chunks, 0);
+
+    let found = Known::Is(Read::Found((0, [0; 32])));
+    s.engine.set_catalog(Arc::new(Says(found)));
+    let report = s.pass(NOW).await;
+    assert_eq!(report.short.ring(), Ring::Alarm);
+    assert_eq!(report.lost, [(c.pg, c.id)]);
 }
 
 /// K5-3: a chunk below 4 of 6 whose chunk row does not read is lost, named for the off-site

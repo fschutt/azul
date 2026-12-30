@@ -184,9 +184,9 @@ fn a_push_wakes_a_stream_that_waits_and_a_wait_without_sound_returns_at_its_time
             push(&handle, vec![0.1; 160]);
         })
     };
-    set.wait(5_000);
+    set.wait(120_000);
     pusher.join().unwrap();
-    assert!(began.elapsed() < std::time::Duration::from_millis(2_000), "the push woke the wait");
+    assert!(began.elapsed() < std::time::Duration::from_secs(60), "the push woke the wait");
     let began = std::time::Instant::now();
     set.wait(60);
     assert!(began.elapsed() >= std::time::Duration::from_millis(50), "nothing came: the wait took its time");

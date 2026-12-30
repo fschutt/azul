@@ -18,6 +18,7 @@ use crate::{
     store::{Conditional, RemoteObject, RemoteStore},
     sync::{
         evict_file,
+        local::hash_bytes,
         remote::{index_key, RemoteIndex},
         session::{AutoDownload, SyncSession, SyncStates, INDEX_FILE},
         standing::{Behind, Why},
@@ -268,6 +269,34 @@ fn a_computer_that_is_added_sends_nothing_that_the_drives_ignore_file_leaves_out
             assert!(!there().contains_key("old.txt"), "{name}: deleted on the drive before");
         }
         assert!(there().contains_key(&new), "{name}: it waited for one pass");
+    }
+}
+
+/// Two people change the ignore file at the same time, and the question which one counts waits. The first pass forgot that a file had been left
+/// out, and the second one sent the private edit of it to the shared drive.
+#[test]
+fn what_was_left_out_stays_here_while_two_versions_of_the_ignore_file_wait_for_an_answer() {
+    let store = Arc::new(S3Bucket::new());
+    let (a, b) = (paired("standing-theirs", &store, |_| {}), paired("standing-mine", &store, |_| {}));
+    a.write("private/shared.txt", b"once shared");
+    a.pass();
+    b.pass();
+    a.write(".azcloudignore", b"private/\n");
+    a.pass();
+    // The first pass brings the ignore file, and the second one leaves out what it names.
+    b.pass();
+    b.pass();
+    b.write("private/shared.txt", b"private by now");
+    b.pass();
+
+    a.write(".azcloudignore", b"/private/\n");
+    a.pass();
+    b.write(".azcloudignore", b"notes/\n");
+    let there = || RemoteIndex::parse(&store.read(&index_key("Documents/")).expect("an index")).unwrap().files;
+    for pass in 1..=3 {
+        b.pass();
+        assert_eq!(fs::read(b.folder.path().join(".azcloudignore")).unwrap(), b"notes/\n", "pass {pass}: the question waits");
+        assert_eq!(there()["private/shared.txt"].hash, hash_bytes(b"once shared"), "pass {pass}: the edit stays here");
     }
 }
 

@@ -1,27 +1,37 @@
 //! Two or three proxies in one process, each with a fake runner, on ports of the loopback address.
 
 use std::{
+    convert::Infallible,
     io::{BufReader, Read, Write},
-    net::{SocketAddr, TcpStream},
-    os::unix::net::UnixListener,
+    net::{Shutdown, SocketAddr, TcpStream},
+    os::{
+        fd::OwnedFd,
+        unix::net::{UnixListener, UnixStream},
+    },
     path::Path,
     sync::{
-        atomic::{AtomicUsize, Ordering},
-        Arc, Mutex,
+        atomic::{AtomicBool, AtomicUsize, Ordering},
+        Arc, LazyLock, Mutex,
     },
     thread,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
+use azdrive_cli::tools::perm;
 use azlin_mesh::{
+    kept::{Held, Kept},
+    list::{List, Server as Listed},
     peer::{Failed, MOST_OPENING},
     record::Kind,
     standing::DOWN_AFTER,
-    Member,
+    Member as InList, NetworkKind,
 };
 use azlin_sdt::BridgeKey;
 use azrun::http as raw;
-use azul_crypto::rng::OsRng;
+use azul_crypto::{
+    rng::OsRng,
+    sig::{SigningKeys, VerifyKeys},
+};
 use azul_storage::testing::TempDir;
 
 use super::{
@@ -37,9 +47,11 @@ use crate::{
     config::NetworkPages,
     fixtures::{container_with, keyset, open, HOST, PROGRAM, SITE},
     limits::Limits,
-    proxylist::{dir, ProxyList},
+    netsite::{self, NetworkSite},
+    plan::Mode as Shows,
     rollout::{Picture, Preview},
     server::{Mode, Server, Shared, Stop},
+    serverlist::{self, dir, Member, Origin, Taken},
     site::Site,
     sites::Sites,
     store::Store,
@@ -47,11 +59,32 @@ use crate::{
 };
 
 static FILE_NUMBERS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+pub(super) const NOW: u64 = 1_800_000_000;
 const CACHE: &str = "\n[app_cache]\nttl = \"60s\"\n";
 
-/// The runner of a node: what it says of its state, what it does with a visitor, and what it was asked.
-struct FakeRunner {
-    seen: Arc<Mutex<Vec<String>>>,
+/// The owner of all networks of these tests: his keys.
+static OWNER: LazyLock<(VerifyKeys, SigningKeys)> = LazyLock::new(|| crate::records::generate_control_key(&mut OsRng).unwrap());
+
+pub(super) fn owner() -> &'static SigningKeys {
+    &OWNER.1
+}
+
+pub(super) fn clock() -> Clock {
+    Arc::new(|| NOW)
+}
+
+/// Waits until `is_so`, and fails when it is not so after `most`.
+pub(super) fn soon(most: Duration, what: &str, mut is_so: impl FnMut() -> bool) {
+    let end = Instant::now() + most;
+    while !is_so() {
+        assert!(Instant::now() < end, "not after {} seconds: {what}", most.as_secs());
+        thread::sleep(Duration::from_millis(10));
+    }
+}
+
+/// The runner of a node: what it says of its state, what it does with a visitor, and what it was asked. It listens until it is dropped.
+pub(super) struct FakeRunner {
+    pub(super) seen: Arc<Mutex<Vec<String>>>,
     /// `ready`, `starting` or `failed`: the state of version 1.
     word: Arc<Mutex<String>>,
     /// The version that is live, 0 for none; version 1 stays as `word` says beside another one.
@@ -60,18 +93,35 @@ struct FakeRunner {
     refuses: Arc<Mutex<bool>>,
     /// The folders of the live version, as the state names them.
     folders: Arc<Mutex<String>>,
+    /// Set when it ends, and its listener, which waits for the next call until it is shut down.
+    is_over: Arc<AtomicBool>,
+    listens: UnixStream,
+}
+
+impl Drop for FakeRunner {
+    fn drop(&mut self) {
+        self.is_over.store(true, Ordering::SeqCst);
+        // drop: a listener that has ended needs no end
+        drop(self.listens.shutdown(Shutdown::Both));
+    }
 }
 
 fn fake_runner(name: &str, socket: &Path) -> FakeRunner {
     let files = socket.with_file_name("files");
     std::fs::create_dir_all(&files).unwrap();
-    let fake = FakeRunner { seen: Arc::default(), word: Arc::new(Mutex::new("ready".to_string())), live: Arc::new(Mutex::new(1)), refuses: Arc::default(), folders: Arc::default() };
     let listener = UnixListener::bind(socket).unwrap();
+    // The same socket under another type, which can be shut down: that ends the wait in `accept` also when a test has taken the file of the socket away.
+    let listens = UnixStream::from(OwnedFd::from(listener.try_clone().unwrap()));
+    let fake = FakeRunner { seen: Arc::default(), word: Arc::new(Mutex::new("ready".to_string())), live: Arc::new(Mutex::new(1)), refuses: Arc::default(), folders: Arc::default(), is_over: Arc::default(), listens };
+    let is_over = Arc::clone(&fake.is_over);
     let (live, folders) = (Arc::clone(&fake.live), Arc::clone(&fake.folders));
     let (seen, word, refuses, name) = (Arc::clone(&fake.seen), Arc::clone(&fake.word), Arc::clone(&fake.refuses), name.to_string());
     let count = Arc::new(AtomicUsize::new(0));
     thread::spawn(move || {
         for stream in listener.incoming() {
+            if is_over.load(Ordering::SeqCst) {
+                return;
+            }
             let Ok(mut stream) = stream else { continue };
             let (seen, word, refuses, name, count, files) = (Arc::clone(&seen), Arc::clone(&word), Arc::clone(&refuses), name.clone(), Arc::clone(&count), files.clone());
             let (live, folders) = (Arc::clone(&live), Arc::clone(&folders));
@@ -160,20 +210,20 @@ fn fake_runner(name: &str, socket: &Path) -> FakeRunner {
     fake
 }
 
-struct Node {
-    store: Store,
+pub(super) struct Node {
+    pub(super) store: Store,
     key: BridgeKey,
-    sites: Arc<Sites>,
-    hub: Option<Arc<Hub>>,
+    pub(super) sites: Arc<Sites>,
+    pub(super) hub: Option<Arc<Hub>>,
     /// Where visitors ask, and where the other servers do.
-    addr: SocketAddr,
-    peer_addr: SocketAddr,
+    pub(super) addr: SocketAddr,
+    pub(super) peer_addr: SocketAddr,
     stops: Vec<Stop>,
-    runner: Option<FakeRunner>,
+    pub(super) runner: Option<FakeRunner>,
 }
 
 impl Node {
-    fn hub(&self) -> &Arc<Hub> {
+    pub(super) fn hub(&self) -> &Arc<Hub> {
         self.hub.as_ref().unwrap()
     }
 
@@ -181,10 +231,22 @@ impl Node {
         self.runner.as_ref().unwrap().seen.lock().unwrap().clone()
     }
 
-    /// Looks at the lists, the runner and the others, as the threads of the hub do.
-    fn look(&self) {
+    /// azproxy starts on this server: it has read its list, and has asked nobody and lets nobody in yet.
+    pub(super) fn wakes(&mut self, pages: NetworkPages) {
+        let hub = Arc::new(Hub::new(&crate::store::rooms::NetworkRoom::of_test(&self.store), &self.sites, &clock(), pages).unwrap());
+        // Its sites and listeners keep the first hub that they are given.
+        self.sites.set_hub(Arc::clone(&hub));
+        if let Some(before) = self.hub.replace(hub) {
+            before.end();
+        }
+    }
+
+    /// Looks at the lists, the runner and the others, as the threads of the server do.
+    pub(super) fn look(&self) {
         let hub = self.hub();
-        hub.look_at_lists();
+        drop(hub.look_at_lists());
+        // Only a server that got into a network since the last look has something to begin.
+        hub.begin();
         for peer in hub.peers() {
             hub.look_at(&peer);
         }
@@ -197,7 +259,7 @@ impl Node {
         let shared = self.sites.get(HOST).unwrap();
         shared.set_hub(Arc::clone(self.hub()));
         let before = self.seen().len();
-        crate::app::sync(&self.store.site(HOST).unwrap(), &shared, 1_800_000_000, &mut String::new(), &mut |_| {});
+        crate::app::sync(&self.store.site(HOST).unwrap(), &shared, NOW, &mut String::new(), &mut |_| {});
         self.seen().split_off(before)
     }
 
@@ -205,21 +267,23 @@ impl Node {
         self.hub().own().to_string()
     }
 
-    /// Nobody answers here any more.
-    fn goes_down(&self) {
+    /// The server stops: nobody answers here any more, and its links end in both directions.
+    pub(super) fn goes_down(&self) {
         self.stops.iter().for_each(Stop::stop);
+        // The threads that answer the others hold the sites, and with them the hub: it would live on for as long as another server keeps a link.
+        self.hub.iter().chain(self.sites.hub()).for_each(|hub| hub.end());
     }
 }
 
 impl Drop for Node {
     fn drop(&mut self) {
-        self.stops.iter().for_each(Stop::stop);
+        self.goes_down();
     }
 }
 
 /// The mounts of an app that keeps files, and of one that has a database in a file only.
-const UPLOADS: &str = "\n[[run.mount]]\nguest = \"/data/uploads\"\npersist = \"uploads\"\nquota_mb = 10\n\n[[run.mount]]\nguest = \"/data/cache\"\npersist = \"cache\"\nquota_mb = 10\npreview = \"empty\"\n";
-const EVERYWHERE: &str = "\n[[run.mount]]\nguest = \"/data/uploads\"\npersist = \"uploads\"\nquota_mb = 10\non_every_server = true\n\n[[run.mount]]\nguest = \"/data/cache\"\npersist = \"cache\"\nquota_mb = 10\npreview = \"empty\"\n";
+pub(super) const UPLOADS: &str = "\n[[run.mount]]\nguest = \"/data/uploads\"\npersist = \"uploads\"\nquota_mb = 10\n\n[[run.mount]]\nguest = \"/data/cache\"\npersist = \"cache\"\nquota_mb = 10\npreview = \"empty\"\n";
+pub(super) const EVERYWHERE: &str = "\n[[run.mount]]\nguest = \"/data/uploads\"\npersist = \"uploads\"\nquota_mb = 10\non_every_server = true\n\n[[run.mount]]\nguest = \"/data/cache\"\npersist = \"cache\"\nquota_mb = 10\npreview = \"empty\"\n";
 const DATABASE: &str = "\n[[run.mount]]\nguest = \"/data/db\"\npersist = \"db\"\nquota_mb = 10\nexclusive = true\n";
 
 fn site_text(mounts: &str) -> String {
@@ -229,11 +293,13 @@ fn site_text(mounts: &str) -> String {
     )
 }
 
-fn node(dir: &TempDir, name: &str, runner: bool, mounts: &str) -> Node {
+/// A server that trusts the owner and is in no network, with one site. azproxy has not started on it.
+pub(super) fn node(dir: &TempDir, name: &str, runner: bool, mounts: &str) -> Node {
     let store = Store::new(dir.path().join(name));
     store.ensure().unwrap();
     let key = BridgeKey::generate(azlin_sdt::Suite::DEFAULT, &mut OsRng).unwrap();
-    azdrive_cli::tools::perm::write_file(&store.bridge_key_file(), key.to_text().as_bytes(), 0o600, true).unwrap();
+    perm::write_file(&store.bridge_key_file(), key.to_text().as_bytes(), 0o600, true).unwrap();
+    let _trusted = crate::control::trust(&store, &crate::records::public_text(&OWNER.0), false).unwrap();
     let text = site_text(mounts);
     let keys = keyset();
     // The same bytes on every node: the version is the same one.
@@ -248,12 +314,12 @@ fn node(dir: &TempDir, name: &str, runner: bool, mounts: &str) -> Node {
     crate::fixtures::decode(&open(bytes, &keys), &folder).unwrap();
     let socket = store.root().join("azrun.sock");
     let fake = runner.then(|| fake_runner(name, &socket));
-    let sites = Arc::new(Sites::with_runner(socket));
+    let sites = Arc::new(Sites::with_runner(crate::fixtures::runner_link(socket)));
     sites.add(HOST, Arc::new(Shared::new(Some(Site::load(&folder).unwrap()))));
-    let clock: Clock = Arc::new(|| 1_800_000_000);
+    let clock = clock();
     let certificates = Arc::new(Certificates::new());
     let plain = Server::bind("127.0.0.1", 0, Arc::clone(&sites), Limits::default(), Arc::clone(&clock)).unwrap();
-    let redirect = Server::bind_mode("127.0.0.1", 0, Mode::Redirect { https_port: 443, certificates, acme: None, lists: None }, Arc::clone(&sites), Limits::default(), Arc::clone(&clock)).unwrap();
+    let redirect = Server::bind_mode("127.0.0.1", 0, Mode::Redirect { https_port: 443, certificates, acme: None }, Arc::clone(&sites), Limits::default(), Arc::clone(&clock)).unwrap();
     let (addr, peer_addr, stops) = (plain.addr(), redirect.addr(), vec![plain.stop_handle(), redirect.stop_handle()]);
     thread::spawn(move || plain.run());
     thread::spawn(move || redirect.run());
@@ -276,52 +342,105 @@ fn runs_two(node: &Node) {
     node.hub().look_at_runner();
 }
 
-/// Gives every node the list of `members`, as a list that was taken lies in its folder.
-fn list(nodes: &[&Node], members: &[&Node], serial: u64) {
-    let mut members: Vec<crate::proxylist::Member> = members
-        .iter()
-        .map(|node| crate::proxylist::Member { name: node.store.root().file_name().unwrap().to_string_lossy().to_string(), id: crate::records::fingerprint(&node.key.announced_public().unwrap()), link: crate::fixtures::link_of(&node.store), addresses: vec![node.peer_addr.ip()], place: None, port: Some(node.peer_addr.port()) })
-        .collect();
-    members.sort_by(|a, b| a.name.cmp(&b.name));
-    let text = format!("{}sig 00\n", ProxyList { network: "main".to_string(), serial, issued: 1, members }.body());
+/// The entry of `node` in a list, with the key for its links that it has now.
+fn entry_of(node: &Node) -> Listed {
+    let name = node.store.root().file_name().unwrap().to_string_lossy().to_string();
+    let id = crate::records::fingerprint(&node.key.announced_public().unwrap());
+    Member { name, id, link: crate::fixtures::link_of(&node.store), addresses: vec![node.peer_addr.ip()], place: None, port: Some(node.peer_addr.port()) }.server()
+}
+
+/// The owner makes `members` the servers of the network `main`, and gives the new list to `nodes`; whoever is not among them holds the one before.
+pub(super) fn list(nodes: &[&Node], members: &[&Node]) {
+    list_of("main", nodes, members);
+}
+
+/// [`list`] for another network. The site [`HOST`] is one of it: the owner says so to each server that is in it.
+pub(super) fn list_of(network: &str, nodes: &[&Node], members: &[&Node]) {
+    let origin = servers_of("owner", network, nodes, members);
+    nodes.iter().filter(|node| members.iter().any(|member| std::ptr::eq(*member, **node))).for_each(|node| on_network(node, network, origin));
+}
+
+/// The owner puts the site [`HOST`] on the network `network`, and tells it to `node`.
+pub(super) fn on_network(node: &Node, network: &str, origin: Origin) {
+    // A store of these tests is one folder for all of its networks: a text for the next one has to be a later one.
+    let before = std::fs::read_to_string(netsite::dir(&node.store).join(format!("{HOST}.txt"))).ok();
+    let issued = before.and_then(|text| text.lines().find_map(|line| line.strip_prefix("issued ")?.parse::<u64>().ok())).map_or(NOW, |issued| issued + 1);
+    let site = NetworkSite { network: network.to_string(), origin, list: 1, host: HOST.to_string(), publisher: [3; 32], mode: Shows::Auto, closed: false, approval: None, start: None, gone: false, issued };
+    let _taken = netsite::accept(&node.store, &netsite::sign(&site, owner(), NOW, &mut OsRng).unwrap(), NOW).unwrap();
+}
+
+/// The owner makes `members` the servers of `network`, says nothing about a site, and gives the id of the network. His computer is the folder `computer` beside the ones of the
+/// servers: each list there is made from the one before it, so it names for ever who was taken out. With another computer it is another network of the same name.
+pub(super) fn servers_of(computer: &str, network: &str, nodes: &[&Node], members: &[&Node]) -> Origin {
+    let folder = nodes[0].store.root().parent().unwrap().join(computer);
+    perm::make_private_dir(&folder).unwrap();
+    let kept = Kept::new(&folder.join(format!("{network}.txt")), NetworkKind::Proxy, network, OWNER.0.clone());
+    let mut servers: Vec<Listed> = members.iter().map(|node| entry_of(node)).collect();
+    servers.sort_by(|a, b| a.name.cmp(&b.name));
+    let change = |list: &mut List| {
+        list.servers.clone_from(&servers);
+        Ok::<(), Infallible>(())
+    };
+    let changed = match kept.held() {
+        Held::NoFile => kept.found(owner(), NOW, &mut OsRng, change),
+        Held::List(_) | Held::NotStored(..) | Held::Before(..) | Held::NotRead(_) | Held::FoundedAgain => kept.change(owner(), NOW, &mut OsRng, change),
+    };
+    let known = changed.unwrap().known;
+    let text = known.text();
     for node in nodes {
-        std::fs::create_dir_all(dir(node.store.root())).unwrap();
-        std::fs::write(dir(node.store.root()).join("main.txt"), &text).unwrap();
+        let taken = serverlist::accept(&node.store, &text).unwrap();
+        let is_member = members.iter().any(|member| std::ptr::eq(*member, *node));
+        assert_eq!(matches!(taken, Taken::Out { .. }), !is_member, "{taken:?}");
     }
+    known.list().origin
+}
+
+/// The owner takes `node` out of the network, in which `others` stay. Only `node` hears of it now: the others hold the list of before.
+pub(super) fn goes_out(node: &Node, others: &[&Node]) {
+    list(&[node], others);
+    assert_eq!(node.hub().look_at_lists(), None);
+    assert!(node.hub().joined().is_none() && node.hub().peers().is_empty());
+}
+
+/// The owner puts `node`, which was out, into the network again: `all` are its servers then, and all hear of it. The list names the old key of its links as removed
+/// for ever, so it comes with a new one, as with `azproxy network add`.
+pub(super) fn comes_back(node: &Node, all: &[&Node]) {
+    node.store.new_link_key().unwrap();
+    list(all, all);
+    all.iter().for_each(|node| assert_eq!(node.hub().look_at_lists(), None));
+    all.iter().for_each(|node| node.hub().begin());
+    assert_eq!(node.hub().peers().len(), all.len() - 1);
 }
 
 /// The nodes in one network, each with its hub, after the first looks. Each makes its pages itself.
-fn start(nodes: &mut [&mut Node]) {
+pub(super) fn start(nodes: &mut [&mut Node]) {
     start_as(nodes, &[NetworkPages::Own; 4]);
 }
 
 /// [`start`] with the setting of each node.
 fn start_as(nodes: &mut [&mut Node], pages: &[NetworkPages]) {
-    let all: Vec<&Node> = nodes.iter().map(|node| &**node).collect();
-    list(&all, &all, 1);
-    let clock: Clock = Arc::new(|| 1_800_000_000);
-    for (node, pages) in nodes.iter_mut().zip(pages) {
-        let hub = opened(Hub::new(&node.store, &node.sites, &clock, *pages).unwrap());
-        node.sites.set_hub(Arc::clone(&hub));
-        node.hub = Some(hub);
+    {
+        let all: Vec<&Node> = nodes.iter().map(|node| &**node).collect();
+        list(&all, &all);
     }
+    nodes.iter_mut().zip(pages).for_each(|(node, pages)| node.wakes(*pages));
+    nodes.iter().for_each(|node| node.hub().begin());
     look_around(&nodes.iter().map(|node| &**node).collect::<Vec<_>>());
 }
 
 /// As many looks as it takes until every server knows what the others know.
-fn look_around(nodes: &[&Node]) {
+pub(super) fn look_around(nodes: &[&Node]) {
     for _ in 0..4 {
         nodes.iter().for_each(|node| node.look());
     }
 }
 
-/// Its server has asked the others for a newer list.
-fn opened(hub: Hub) -> Arc<Hub> {
-    hub.open_door(0, 0);
-    Arc::new(hub)
+/// azproxy starts a second time on the server of `node`, beside the one whose hub the listeners have: it knows nothing but what is written down there.
+fn again(node: &Node) -> Arc<Hub> {
+    Arc::new(Hub::new(&crate::store::rooms::NetworkRoom::of_test(&node.store), &node.sites, &clock(), NetworkPages::Own).unwrap())
 }
 
-fn talk(addr: SocketAddr, request: &[u8]) -> String {
+pub(super) fn talk(addr: SocketAddr, request: &[u8]) -> String {
     let mut stream = TcpStream::connect(addr).unwrap();
     stream.set_read_timeout(Some(Duration::from_secs(20))).unwrap();
     stream.write_all(request).unwrap();
@@ -330,7 +449,7 @@ fn talk(addr: SocketAddr, request: &[u8]) -> String {
     String::from_utf8_lossy(&out).to_string()
 }
 
-fn get(node: &Node, path: &str) -> String {
+pub(super) fn get(node: &Node, path: &str) -> String {
     talk(node.addr, format!("GET {path} HTTP/1.1\r\nHost: {HOST}\r\nCookie: login=me\r\nX-Azproxy-Trust: yes\r\nX-Forwarded-For: 6.6.6.6\r\nConnection: close\r\n\r\n").as_bytes())
 }
 
@@ -394,7 +513,8 @@ fn many_requests_use_few_links() {
     }
     let status = a.hub().status();
     assert_eq!(status["peers"][0]["passed"], 60, "{status}");
-    assert!(status["peers"][0]["links_opened"].as_u64().unwrap() <= 2, "{status}");
+    // A visitor has his answer a moment before its link waits for the next question, so the next one may open another. One link for each request would be 60.
+    assert!(status["peers"][0]["links_opened"].as_u64().unwrap() <= 6, "{status}");
     assert_eq!((status["peers"][0]["azrun"].as_str(), status["azrun"].as_str()), (Some("0.1.0"), None));
     assert_eq!(b.hub().status()["taken"], 60);
 }
@@ -464,7 +584,7 @@ fn a_write_on_one_server_marks_the_kept_pages_of_all_before_the_visitor_has_the_
     let page = |node: &Node| talk(node.addr, format!("GET /page HTTP/1.1\r\nHost: {HOST}\r\nConnection: close\r\n\r\n").as_bytes());
     let kept = |node: &Node| node.sites.get(HOST).unwrap().kept.size().0;
     // The pages that are to be made again.
-    let old = |node: &Node| node.sites.get(HOST).unwrap().kept.due(1_800_000_000, u64::MAX / 4, 9).len();
+    let old = |node: &Node| node.sites.get(HOST).unwrap().kept.due(NOW, u64::MAX / 4, 9).len();
     for node in [&a, &b] {
         assert!(page(node).starts_with("HTTP/1.1 200") && page(node).starts_with("HTTP/1.1 200"));
     }
@@ -486,7 +606,7 @@ fn what_an_app_writes_while_it_answers_nobody_makes_the_pages_old_on_every_serve
     let dir = TempDir::new("peers");
     let (mut a, mut b) = (node(&dir, "a", true, ""), node(&dir, "b", true, ""));
     start(&mut [&mut a, &mut b]);
-    let old = |node: &Node| node.sites.get(HOST).unwrap().kept.due(1_800_000_000, u64::MAX / 4, 9).len();
+    let old = |node: &Node| node.sites.get(HOST).unwrap().kept.due(NOW, u64::MAX / 4, 9).len();
     for node in [&a, &b] {
         talk(node.addr, format!("GET /page HTTP/1.1\r\nHost: {HOST}\r\nConnection: close\r\n\r\n").as_bytes());
     }
@@ -498,7 +618,7 @@ fn what_an_app_writes_while_it_answers_nobody_makes_the_pages_old_on_every_serve
     };
     assert_eq!(ran("SELECT * FROM wp_posts"), (0, 0));
     assert_eq!(ran("UPDATE wp_options SET option_value = '1' WHERE option_name = '_transient_doing_cron'"), (0, 0), "no page shows that");
-    let request = a.hub().begin(HOST);
+    let request = a.hub().running(HOST);
     assert_eq!(ran("UPDATE wp_postmeta SET meta_value = meta_value + 1 WHERE meta_key = 'views'"), (0, 0), "a plugin that counts views would make every page old for ever");
     drop(request);
     assert_eq!(ran("UPDATE wp_posts SET post_status = 'publish' WHERE ID = 7"), (1, 1), "a post whose time has come");
@@ -510,7 +630,7 @@ fn a_word_about_a_write_that_did_not_arrive_is_made_up_for_by_the_next_look() {
     let (mut a, mut b) = (node(&dir, "a", true, ""), node(&dir, "b", true, ""));
     start(&mut [&mut a, &mut b]);
     talk(b.addr, format!("GET /page HTTP/1.1\r\nHost: {HOST}\r\nConnection: close\r\n\r\n").as_bytes());
-    let old = || b.sites.get(HOST).unwrap().kept.due(1_800_000_000, u64::MAX / 4, 9).len();
+    let old = || b.sites.get(HOST).unwrap().kept.due(NOW, u64::MAX / 4, 9).len();
     // a cannot reach b with its word: the links are cut and the address says nothing for it.
     let other = Arc::clone(&a.hub().peers()[0]);
     for _ in 0..DOWN_AFTER {
@@ -567,7 +687,7 @@ fn what_a_server_missed_is_asked_for_and_touches_only_the_site_that_it_is_about(
     let dir = TempDir::new("peers");
     let (mut a, mut b) = (node(&dir, "a", true, ""), node(&dir, "b", true, ""));
     start_as(&mut [&mut a, &mut b], &[NetworkPages::Shared; 2]);
-    let old = |node: &Node| node.sites.get(HOST).unwrap().kept.due(1_800_000_000, u64::MAX / 4, 9).len();
+    let old = |node: &Node| node.sites.get(HOST).unwrap().kept.due(NOW, u64::MAX / 4, 9).len();
     page_of(&b, "");
     // Another site is written to while b cannot be told: the page of this one stays.
     let to_b = Arc::clone(&a.hub().peers()[0]);
@@ -582,7 +702,7 @@ fn what_a_server_missed_is_asked_for_and_touches_only_the_site_that_it_is_about(
 }
 
 fn old_pages(node: &Node) -> usize {
-    node.sites.get(HOST).unwrap().kept.due(1_800_000_000, u64::MAX / 4, 9).len()
+    node.sites.get(HOST).unwrap().kept.due(NOW, u64::MAX / 4, 9).len()
 }
 
 #[test]
@@ -662,12 +782,12 @@ fn a_server_that_was_taken_off_the_list_gives_no_page_and_gets_none() {
     page_of(&b, "");
     // a has the new list, b does not know of it yet.
     let to_a = Arc::clone(&b.hub().peers()[0]);
-    list(&[&a], &[&a], 2);
-    a.hub().look_at_lists();
+    list(&[&a], &[&a]);
+    drop(a.hub().look_at_lists());
     let site = a.sites.get(HOST).unwrap().get().unwrap();
     let question = format!("page {HOST} {} has plain 0 computer \n/page", azlin_sdt::text::hex(&site.root));
-    assert!(to_a.ask(b.hub().me(), &question, 1 << 20, Duration::from_secs(5)).is_err());
-    assert!(a.hub().partners().is_empty());
+    assert!(to_a.ask(&question, 1 << 20, Duration::from_secs(5)).is_err());
+    assert!(a.hub().peers().is_empty());
     assert_eq!(old_pages(&a), 1, "a page may be one that came from the server that left");
 }
 
@@ -681,7 +801,7 @@ fn a_server_that_makes_its_pages_itself_says_nothing_of_numbers_and_gives_no_pag
     let site = a.sites.get(HOST).unwrap().get().unwrap();
     let question = format!("page {HOST} {} has plain 0 computer \n/page", azlin_sdt::text::hex(&site.root));
     let to_a = Arc::clone(&b.hub().peers()[0]);
-    let (said, body) = to_a.ask(b.hub().me(), &question, 1 << 20, Duration::from_secs(5)).unwrap();
+    let (said, body) = to_a.ask(&question, 1 << 20, Duration::from_secs(5)).unwrap();
     assert_eq!((said.as_str(), body.len()), ("not-allowed", 0));
     assert_eq!(a.hub().status()["network_pages"], "own");
 }
@@ -693,8 +813,8 @@ fn a_server_that_is_taken_off_the_list_is_cut_off() {
     start(&mut [&mut a, &mut b]);
     assert!(get(&a, "/x").starts_with("HTTP/1.1 200"));
     // Only b has the new list: the link that is open is good for nothing more, and a new one is refused.
-    list(&[&b], &[&b], 2);
-    b.hub().look_at_lists();
+    list(&[&b], &[&b]);
+    drop(b.hub().look_at_lists());
     assert!(b.hub().peers().is_empty());
     assert!(get(&a, "/x").starts_with("HTTP/1.1 50"));
     let seen = b.seen().len();
@@ -708,13 +828,13 @@ fn a_server_that_is_taken_off_the_list_is_cut_off() {
 }
 
 /// Puts a file of the app on `node`.
-fn has_a_file(node: &Node) {
+pub(super) fn has_a_file(node: &Node) {
     std::fs::write(node.store.root().join("files/a.png"), "x").unwrap();
 }
 
 /// The seat that `node` has written down.
 fn seat_of(node: &Node) -> Option<Seat> {
-    Seat::read(node.store.root(), HOST).unwrap()
+    Seat::read(&node.store, HOST).unwrap()
 }
 
 #[test]
@@ -749,7 +869,7 @@ fn an_app_that_keeps_files_runs_on_the_server_that_has_them_whatever_happens_the
     assert_eq!(b.hub().status()["sites"][0]["runs_on"], "this server");
     // a has the secret that b made, for the day on which a person has the app run on a.
     let made = Secret { name: "APP_SECRET".to_string(), value: "of-b".to_string(), made: 1_700_000_000 };
-    made.keep(b.store.root(), HOST).unwrap();
+    made.keep(&b.store, HOST).unwrap();
     a.look();
     a.hub().settle_secrets();
     assert_eq!(a.hub().held_secrets(HOST), [made]);
@@ -772,8 +892,7 @@ fn an_app_that_keeps_files_runs_on_the_server_that_has_them_whatever_happens_the
     assert!(get(&a, "/x").ends_with("b 3"), "a has not heard yet that it is ready again");
     // b goes down, and a starts again meanwhile: it has only its file to know from.
     b.goes_down();
-    let clock: Clock = Arc::new(|| 1_800_000_000);
-    let again = Hub::new(&a.store, &a.sites, &clock, NetworkPages::Own).unwrap();
+    let again = again(&a);
     again.look_at_runner();
     again.settle_seats();
     assert_eq!(again.place(HOST), Place::There(b.id()));
@@ -794,13 +913,9 @@ fn a_new_app_that_keeps_files_starts_on_one_server_and_only_when_all_have_answer
         *node.runner.as_ref().unwrap().word.lock().unwrap() = "none".to_string();
     }
     let all = [&a, &b];
-    list(&all, &all, 1);
-    let clock: Clock = Arc::new(|| 1_800_000_000);
-    for node in [&mut a, &mut b] {
-        let hub = opened(Hub::new(&node.store, &node.sites, &clock, NetworkPages::Own).unwrap());
-        node.sites.set_hub(Arc::clone(&hub));
-        node.hub = Some(hub);
-    }
+    list(&all, &all);
+    [&mut a, &mut b].into_iter().for_each(|node| node.wakes(NetworkPages::Own));
+    [&a, &b].iter().for_each(|node| node.hub().begin());
     // Nobody has heard of anybody: nothing starts.
     a.hub().look_at_runner();
     a.hub().settle_seats();
@@ -848,24 +963,22 @@ fn while_a_server_is_silent_an_app_starts_only_where_its_files_are() {
     b.goes_down();
     *a.runner.as_ref().unwrap().word.lock().unwrap() = "none".to_string();
     let all = [&a, &b];
-    list(&all, &all, 1);
-    let clock: Clock = Arc::new(|| 1_800_000_000);
-    a.hub = Some(opened(Hub::new(&a.store, &a.sites, &clock, NetworkPages::Own).unwrap()));
-    a.sites.set_hub(Arc::clone(a.hub()));
+    list(&all, &all);
+    a.wakes(NetworkPages::Own);
     look_around(&[&a]);
     assert!(matches!(a.hub().place(HOST), Place::Stuck(why) if why.contains("--runs-on") && why.contains(" b ")), "{:?}", a.hub().place(HOST));
     assert!(a.hub().status()["problems"].to_string().contains("--runs-on SERVER --network main"));
     assert_eq!(a.sync(), [""; 0]);
     assert!(get(&a, "/x").starts_with("HTTP/1.1 503"));
     // A person says so, on the server that is left.
-    seat::move_to(a.store.root(), HOST, "a").unwrap();
+    seat::move_to(&a.store, HOST, "a").unwrap();
     a.look();
     assert_eq!(a.hub().place(HOST), Place::Here);
     assert!(a.sync().iter().any(|line| line.starts_with("/v1/version")));
     // With files of its own it runs without a word from anybody, and gives itself no seat.
-    std::fs::remove_file(seat::file(a.store.root(), HOST)).unwrap();
+    std::fs::remove_file(seat::file(&a.store, HOST)).unwrap();
     has_a_file(&a);
-    let again = Hub::new(&a.store, &a.sites, &clock, NetworkPages::Own).unwrap();
+    let again = again(&a);
     again.look_at_runner();
     again.settle_seats();
     assert_eq!(again.place(HOST), Place::Open, "it may hear in a second that it runs elsewhere");
@@ -889,24 +1002,24 @@ fn two_servers_with_files_of_their_own_go_on_until_a_person_says_which_count() {
     assert!((0..5).all(|_| get(&c, "/x").split("\r\n\r\n").nth(1).unwrap()[..1] == first.split("\r\n\r\n").nth(1).unwrap()[..1]), "always the same one");
     let problems = a.hub().status()["problems"].to_string();
     assert!(problems.contains("this server and b each have files of the app") && problems.contains("--runs-on SERVER --network main"), "{problems}");
-    assert!(seat::move_to(a.store.root(), HOST, "nobody").unwrap_err().message.contains("it has a, b, c"));
-    seat::move_to(a.store.root(), HOST, "b").unwrap();
+    assert!(seat::move_to(&a.store, HOST, "nobody").unwrap_err().message.contains("it has a, b, c"));
+    seat::move_to(&a.store, HOST, "b").unwrap();
     look_around(&[&a, &b, &c]);
     assert!([&a, &b, &c].iter().all(|node| get(node, "/x").contains("\r\n\r\nb ")));
     assert_eq!(a.hub().status()["problems"], serde_json::json!([]));
     // And back, said on another server: the higher number holds everywhere.
-    seat::move_to(c.store.root(), HOST, "a").unwrap();
+    seat::move_to(&c.store, HOST, "a").unwrap();
     look_around(&[&a, &b, &c]);
     assert!([&a, &b, &c].iter().all(|node| get(node, "/x").contains("\r\n\r\na ")));
     assert_eq!(seat_of(&b), Some(Seat { number: 2, server: a.id(), said: Said::Network }));
     // The one with the seat leaves the network: nobody starts the app without its files.
-    list(&[&b, &c], &[&b, &c], 2);
+    list(&[&b, &c], &[&b, &c]);
     look_around(&[&b, &c]);
     assert!(matches!(b.hub().place(HOST), Place::Stuck(why) if why.contains("not in the network any more")));
     assert!(get(&c, "/x").starts_with("HTTP/1.1 503"));
 }
 
-/// Nobody has decided between two servers that both have files. One of them is told to go on by itself while it is in two networks. When it comes
+/// Nobody has decided between two servers that both have files. One of them is told to go on by itself while it is out of the network. When it comes
 /// back, the other one, which runs the site and has no seat, must not stop its app and send its visitors to those files.
 #[test]
 fn what_was_said_to_a_server_alone_takes_no_app_from_one_that_has_files_and_no_seat() {
@@ -916,15 +1029,14 @@ fn what_was_said_to_a_server_alone_takes_no_app_from_one_that_has_files_and_no_s
     has_a_file(&q);
     start(&mut [&mut x, &mut q, &mut c]);
     assert_eq!([seat_of(&x), seat_of(&q)], [None, None]);
-    into_a_second_network(&x);
-    seat::move_to(x.store.root(), HOST, seat::HERE).unwrap();
-    std::fs::remove_file(dir_of(&x).join("test.txt")).unwrap();
+    goes_out(&x, &[&q, &c]);
+    seat::move_to(&x.store, HOST, seat::HERE).unwrap();
+    comes_back(&x, &[&x, &q, &c]);
     look_around(&[&x, &q, &c]);
     assert!(get(&x, "/x").contains("\r\n\r\nx ") && get(&q, "/x").contains("\r\n\r\nq "), "each goes on with its own files");
     assert_eq!(seat_of(&q), None);
     // Also when q starts again: before its first look it does not know whether it has files.
-    let clock: Clock = Arc::new(|| 1_800_000_000);
-    let again = Hub::new(&q.store, &q.sites, &clock, NetworkPages::Own).unwrap();
+    let again = again(&q);
     again.peers().iter().for_each(|peer| again.look_at(peer));
     assert!(again.peers().iter().any(|peer| peer.report().is_some_and(|report| report.seats.contains_key(HOST))));
     again.settle_seats();
@@ -934,7 +1046,7 @@ fn what_was_said_to_a_server_alone_takes_no_app_from_one_that_has_files_and_no_s
         assert!(problems.contains(words) && problems.contains("--runs-on SERVER --network main"), "{problems}");
     }
     for node in [&x, &q, &c] {
-        seat::move_to(node.store.root(), HOST, "q").unwrap();
+        seat::move_to(&node.store, HOST, "q").unwrap();
     }
     look_around(&[&x, &q, &c]);
     assert!([&x, &q, &c].iter().all(|node| get(node, "/x").contains("\r\n\r\nq ")));
@@ -946,11 +1058,11 @@ fn a_list_that_cannot_be_read_for_a_moment_takes_no_server_out_of_the_network() 
     let dir = TempDir::new("peers");
     let (mut a, mut b) = (node(&dir, "a", false, ""), node(&dir, "b", true, ""));
     start(&mut [&mut a, &mut b]);
-    let (folder, before) = (crate::proxylist::dir(a.store.root()), a.hub().partners());
+    let (folder, before) = (dir_of(&a), a.hub().peers());
     let (file, aside) = (folder.join("main.txt"), a.store.root().join("aside"));
     let holds = |why: &str| {
         assert!(a.hub().look_at_lists().is_some(), "{why}: said");
-        let now = a.hub().partners();
+        let now = a.hub().peers();
         assert!(now.len() == 1 && std::sync::Arc::ptr_eq(&now[0], &before[0]) && now[0].is_up(), "{why}: the same link to the same server");
         assert!(!a.hub().may_start_alone(HOST) && get(&a, "/x").starts_with("HTTP/1.1 200"), "{why}: its app is still the one of the network");
     };
@@ -967,9 +1079,9 @@ fn a_list_that_cannot_be_read_for_a_moment_takes_no_server_out_of_the_network() 
     std::fs::remove_file(&folder).unwrap();
     std::fs::rename(&aside, &folder).unwrap();
     // One that is not there is no list, and one that is read again is taken.
-    assert!(a.hub().look_at_lists().is_none() && a.hub().partners().is_empty());
+    assert!(a.hub().look_at_lists().is_none() && a.hub().peers().is_empty());
     std::fs::write(&file, text).unwrap();
-    assert!(a.hub().look_at_lists().is_none() && a.hub().partners().len() == 1);
+    assert!(a.hub().look_at_lists().is_none() && a.hub().peers().len() == 1);
 }
 
 #[test]
@@ -980,38 +1092,38 @@ fn a_seat_on_another_server_holds_when_nobody_else_is_in_the_network_any_more() 
     has_a_file(&b);
     start(&mut [&mut a, &mut b]);
     assert!(get(&a, "/x").ends_with("b 0"));
-    list(&[&a], &[&a], 2);
-    a.hub().look_at_lists();
-    assert!(a.hub().partners().is_empty());
+    list(&[&a], &[&a]);
+    drop(a.hub().look_at_lists());
+    assert!(a.hub().peers().is_empty());
     for _ in 0..3 {
         assert!(get(&a, "/x").starts_with("HTTP/1.1 503"));
         assert_eq!(a.sync(), [""; 0], "the app is not started with an empty folder");
         a.look();
     }
     // Also after a restart, and it says so though it has nobody to speak of.
-    let clock: Clock = Arc::new(|| 1_800_000_000);
-    let again = Hub::new(&a.store, &a.sites, &clock, NetworkPages::Own).unwrap();
-    again.settle_seats();
-    assert!(again.decides(HOST) && again.status()["problems"].to_string().contains("--runs-on here --proxy"));
-    std::fs::write(a.store.root().join(super::STATUS_FILE), again.status().to_string()).unwrap();
-    assert!(super::status(&a.store, 1_800_000_000).is_some());
+    let second = again(&a);
+    second.settle_seats();
+    assert!(second.decides(HOST) && second.status()["problems"].to_string().contains("--runs-on here --proxy"));
+    std::fs::write(a.store.root().join(super::STATUS_FILE), second.status().to_string()).unwrap();
+    assert!(super::status(&a.store, NOW).is_some());
     // azproxy starts again: the seats are read before the site is loaded, and the loop of the site is the first to ask.
     let (loaded, late) = (a.sites.get(HOST).unwrap(), Arc::new(Shared::new(None)));
     a.sites.add(HOST, Arc::clone(&late));
-    let first = opened(Hub::new(&a.store, &a.sites, &clock, NetworkPages::Own).unwrap());
+    let first = again(&a);
+    first.begin();
     first.look_at_runner();
     first.settle_seats();
     late.set_hub(Arc::clone(&first));
     late.set(Site::load(&a.store.site(HOST).unwrap().versions_dir().join("1-test")).unwrap());
     let seen = a.seen().len();
     for _ in 0..2 {
-        assert!(crate::app::sync(&a.store.site(HOST).unwrap(), &late, 1_800_000_000, &mut String::new(), &mut |_| {}));
+        assert!(crate::app::sync(&a.store.site(HOST).unwrap(), &late, NOW, &mut String::new(), &mut |_| {}));
         assert_eq!(a.seen().len(), seen, "{:?}", a.seen());
         first.settle_seats();
     }
     a.sites.add(HOST, loaded);
     // A person brought the files.
-    seat::move_to(a.store.root(), HOST, seat::HERE).unwrap();
+    seat::move_to(&a.store, HOST, seat::HERE).unwrap();
     a.look();
     assert!(a.sync().iter().any(|line| line.starts_with("/v1/version")));
     *a.runner.as_ref().unwrap().word.lock().unwrap() = "ready".to_string();
@@ -1051,8 +1163,7 @@ fn while_nobody_has_decided_a_runner_that_is_away_sends_no_visitor_to_other_file
         std::fs::write(&socket, "").unwrap();
     }
     // azproxy starts again meanwhile, and remembers nothing.
-    let clock: Clock = Arc::new(|| 1_800_000_000);
-    let again = Hub::new(&a.store, &a.sites, &clock, NetworkPages::Own).unwrap();
+    let again = again(&a);
     for _ in 0..2 {
         again.look_at(&again.peers()[0]);
         again.settle_seats();
@@ -1064,17 +1175,15 @@ fn while_nobody_has_decided_a_runner_that_is_away_sends_no_visitor_to_other_file
 fn a_server_that_ran_alone_brings_its_files_with_it() {
     let dir = TempDir::new("peers");
     let (mut a, mut b) = (node(&dir, "a", true, UPLOADS), node(&dir, "b", true, UPLOADS));
-    let clock: Clock = Arc::new(|| 1_800_000_000);
     has_a_file(&b);
     for node in [&mut a, &mut b] {
-        let hub = opened(Hub::new(&node.store, &node.sites, &clock, NetworkPages::Own).unwrap());
-        node.sites.set_hub(Arc::clone(&hub));
-        node.hub = Some(hub);
+        node.wakes(NetworkPages::Own);
         node.look();
     }
     assert!(get(&a, "/x").ends_with("a 0") && get(&b, "/x").ends_with("b 0"), "each by itself");
-    list(&[&a, &b], &[&a, &b], 1);
-    b.hub().look_at_lists();
+    list(&[&a, &b], &[&a, &b]);
+    [&a, &b].iter().for_each(|node| drop(node.hub().look_at_lists()));
+    b.hub().begin();
     a.look();
     assert_eq!(seat_of(&a), None, "b has the list and has not looked at its files since");
     assert!(get(&b, "/x").ends_with("b 1"), "it goes on without a pause");
@@ -1163,7 +1272,7 @@ fn two_seats_of_the_rule_put_no_files_out_of_sight_and_a_person_decides() {
     let own = |node: &Node| Seat { number: 1, server: fingerprint_of(node), said: Said::Given };
     for node in [&x, &q] {
         has_a_file(node);
-        seat::take(node.store.root(), HOST, &own(node)).unwrap();
+        seat::take(&node.store, HOST, &own(node)).unwrap();
     }
     start(&mut [&mut x, &mut q]);
     for (node, page) in [(&x, "x "), (&q, "q ")] {
@@ -1173,11 +1282,11 @@ fn two_seats_of_the_rule_put_no_files_out_of_sight_and_a_person_decides() {
         assert!(problems.contains("--runs-on SERVER --network main"), "{problems}");
     }
     // the file with the seat of q is damaged: the seat of x takes nothing from it
-    std::fs::write(seat::file(q.store.root(), HOST), "nonsense").unwrap();
+    std::fs::write(seat::file(&q.store, HOST), "nonsense").unwrap();
     look_around(&[&x, &q]);
-    assert!(Seat::read(q.store.root(), HOST).is_err() && get(&q, "/x").contains("\r\n\r\nq "));
+    assert!(Seat::read(&q.store, HOST).is_err() && get(&q, "/x").contains("\r\n\r\nq "));
     for node in [&x, &q] {
-        seat::move_to(node.store.root(), HOST, "q").unwrap();
+        seat::move_to(&node.store, HOST, "q").unwrap();
     }
     look_around(&[&x, &q]);
     assert!(get(&x, "/x").contains("\r\n\r\nq ") && get(&q, "/x").contains("\r\n\r\nq "));
@@ -1189,7 +1298,7 @@ fn two_seats_of_the_rule_without_files_become_one() {
     let dir = TempDir::new("peers");
     let (mut x, mut q) = (node(&dir, "x", true, UPLOADS), node(&dir, "q", true, UPLOADS));
     for node in [&x, &q] {
-        seat::take(node.store.root(), HOST, &Seat { number: 1, server: fingerprint_of(node), said: Said::Given }).unwrap();
+        seat::take(&node.store, HOST, &Seat { number: 1, server: fingerprint_of(node), said: Said::Given }).unwrap();
     }
     start(&mut [&mut x, &mut q]);
     let lower = x.id().min(q.id());
@@ -1204,17 +1313,17 @@ fn a_damaged_seat_gives_no_way_to_what_was_said_to_a_server_alone() {
     start(&mut [&mut x, &mut q]);
     let seat = Some(Seat { number: 1, server: q.id(), said: Said::Given });
     assert_eq!([seat_of(&x), seat_of(&q)], [seat.clone(), seat]);
-    into_a_second_network(&x);
-    seat::move_to(x.store.root(), HOST, seat::HERE).unwrap();
-    std::fs::remove_file(dir_of(&x).join("test.txt")).unwrap();
+    goes_out(&x, &[&q]);
+    seat::move_to(&x.store, HOST, seat::HERE).unwrap();
+    comes_back(&x, &[&x, &q]);
     look_around(&[&x, &q]);
-    std::fs::write(seat::file(q.store.root(), HOST), "nonsense").unwrap();
+    std::fs::write(seat::file(&q.store, HOST), "nonsense").unwrap();
     look_around(&[&x, &q]);
-    assert!(Seat::read(q.store.root(), HOST).is_err(), "it is left for a person");
+    assert!(Seat::read(&q.store, HOST).is_err(), "it is left for a person");
     assert!(get(&q, "/x").contains("\r\n\r\nq "), "the app of q goes on with its files");
     assert_ne!(q.hub().status()["problems"], serde_json::json!([]));
     for node in [&x, &q] {
-        seat::move_to(node.store.root(), HOST, "q").unwrap();
+        seat::move_to(&node.store, HOST, "q").unwrap();
     }
     look_around(&[&x, &q]);
     assert!(get(&x, "/x").contains("\r\n\r\nq ") && get(&q, "/x").contains("\r\n\r\nq "));
@@ -1229,10 +1338,10 @@ fn an_app_with_its_database_on_another_machine_runs_on_every_server() {
     let config = crate::relay::store::RelayConfig { site: HOST.to_string(), engine: crate::relay::backend::BackendKind::MySql, mode: crate::relay::store::RelayMode::Text, ..Default::default() };
     for node in [&a, &b] {
         // One for the visitors alone: the app keeps its file.
-        crate::relay::store::save_config(&crate::relay::store::relay_dir_for(node.store.root(), HOST), &crate::relay::store::RelayConfig { mode: crate::relay::store::RelayMode::Handles, ..config.clone() }).unwrap();
+        crate::relay::store::save_config(&crate::relay::store::relay_dir_for(&node.store, HOST), &crate::relay::store::RelayConfig { mode: crate::relay::store::RelayMode::Handles, ..config.clone() }).unwrap();
         node.look();
         assert_ne!(node.hub().place(HOST), Place::Any);
-        crate::relay::store::save_config(&crate::relay::store::relay_dir_for(node.store.root(), HOST), &config).unwrap();
+        crate::relay::store::save_config(&crate::relay::store::relay_dir_for(&node.store, HOST), &config).unwrap();
         node.look();
         assert_eq!(node.hub().place(HOST), Place::Any);
     }
@@ -1253,21 +1362,21 @@ fn the_status_of_a_server_names_the_others_and_ends_when_the_proxy_does() {
     let dir = TempDir::new("peers");
     let (mut a, mut b) = (node(&dir, "a", false, ""), node(&dir, "b", true, ""));
     start(&mut [&mut a, &mut b]);
-    let now = 1_800_000_000;
+    let now = NOW;
     assert!(super::status(&a.store, now).is_none(), "nothing was written yet");
     std::fs::write(a.store.root().join(super::STATUS_FILE), a.hub().status().to_string()).unwrap();
     let listing = crate::sitelist::list_root(&a.store, now, None).unwrap().to_json();
     let mesh = &listing["proxies"][0]["mesh"];
-    assert_eq!((mesh["azproxy"].as_str(), mesh["lists"]["main"].as_u64()), (Some(PROGRAM), Some(1)), "{mesh}");
+    assert_eq!((mesh["azproxy"].as_str(), mesh["list"]["network"].as_str(), mesh["list"]["serial"].as_u64()), (Some(PROGRAM), Some("main"), Some(1)), "{mesh}");
     assert_eq!((mesh["peers"][0]["name"].as_str(), mesh["peers"][0]["state"].as_str(), mesh["peers"][0]["azproxy"].as_str()), (Some("b"), Some("up"), Some(PROGRAM)));
-    let (_, _, read, _) = crate::sitelist::read_server_json_whole(&listing.to_string()).unwrap();
+    let read = crate::sitelist::read_server_json_whole(&listing.to_string()).unwrap().peers;
     let lines = super::lines("a", &read.unwrap());
     assert!(lines.contains("a: azproxy") && lines.contains("azrun -") && lines.contains("b up"), "{lines}");
     assert!(super::status(&a.store, now + 60).is_none(), "a proxy that stopped has no state");
 }
 
 /// A secret of the app that a person set on `node`.
-fn set_by_a_person(node: &Node, name: &str, value: &str) {
+pub(super) fn set_by_a_person(node: &Node, name: &str, value: &str) {
     let folder = node.store.root().join("secrets").join(HOST);
     std::fs::create_dir_all(&folder).unwrap();
     std::fs::write(folder.join(name), value).unwrap();
@@ -1278,14 +1387,14 @@ fn each_secret_goes_its_own_way_and_one_that_a_person_set_goes_nowhere() {
     let dir = TempDir::new("peers");
     let (mut a, mut b) = (node(&dir, "a", true, ""), node(&dir, "b", true, ""));
     let made = Secret { name: "APP_SECRET".to_string(), value: "of-b".to_string(), made: 1_700_000_000 };
-    made.keep(b.store.root(), HOST).unwrap();
+    made.keep(&b.store, HOST).unwrap();
     set_by_a_person(&b, "MAIL_PASSWORD", "hunter2");
     start(&mut [&mut a, &mut b]);
     // Of one app: the one that azproxy made comes, the other one is asked of the owner.
     assert_eq!(a.hub().missing_secret(HOST, "APP_SECRET"), Missing::Fetched);
     assert_eq!(a.hub().held_secrets(HOST), [made]);
     assert_eq!(a.hub().missing_secret(HOST, "MAIL_PASSWORD"), Missing::Set("b".to_string()));
-    let (word, body) = a.hub().peers()[0].ask(a.hub().me(), &format!("secret {HOST} MAIL_PASSWORD"), 4096, Duration::from_secs(10)).unwrap();
+    let (word, body) = a.hub().peers()[0].ask(&format!("secret {HOST} MAIL_PASSWORD"), 4096, Duration::from_secs(10)).unwrap();
     assert_eq!((word.as_str(), body.len()), ("none", 0));
     let status = a.hub().status();
     assert_eq!(status["peers"][0]["sites"][0]["secrets"], serde_json::json!({ "APP_SECRET": "same", "MAIL_PASSWORD": "missing here" }));
@@ -1305,7 +1414,7 @@ fn a_question_for_a_later_form_of_the_report_is_answered_with_form_1() {
     let dir = TempDir::new("peers");
     let (mut a, mut b) = (node(&dir, "a", false, ""), node(&dir, "b", true, ""));
     start(&mut [&mut a, &mut b]);
-    let ask = |question: &str| a.hub().peers()[0].ask(a.hub().me(), question, 128 * 1024, Duration::from_secs(10)).unwrap();
+    let ask = |question: &str| a.hub().peers()[0].ask(question, 128 * 1024, Duration::from_secs(10)).unwrap();
     for question in ["health", "health 1", "health 2", "health 3 zstd brief"] {
         let (word, body) = ask(question);
         assert_eq!((word.as_str(), String::from_utf8_lossy(&body).lines().next()), ("ok", Some("azproxy-health 1")), "{question}");
@@ -1319,14 +1428,14 @@ fn a_secret_of_which_nobody_knows_what_is_said_is_neither_made_nor_taken_away() 
     let dir = TempDir::new("peers");
     let (mut a, mut b) = (node(&dir, "a", true, ""), node(&dir, "b", true, ""));
     let made = Secret { name: "APP_SECRET".to_string(), value: "of-a".to_string(), made: 1_700_000_000 };
-    made.keep(a.store.root(), HOST).unwrap();
+    made.keep(&a.store, HOST).unwrap();
     start(&mut [&mut a, &mut b]);
     let later = format!("azproxy-health 1\nversion 0.9.0\nrunner 0.9.0\nboot 7\ncores 8\nrunning 0\nsite {HOST} 1 0000000000000000 ready 4 0 - 0 APP_SECRET:sealed:9,MAIL_PASSWORD:sealed:9\n");
     a.hub().peers()[0].take(super::health::Report::parse(&later).unwrap());
     a.hub().settle_secrets();
     assert_eq!(a.hub().held_secrets(HOST), [made]);
     assert_eq!(a.hub().missing_secret(HOST, "MAIL_PASSWORD"), Missing::Wait);
-    assert!(super::secrets::elsewhere(a.store.root(), HOST, "MAIL_PASSWORD").is_none(), "nobody said that a person set it");
+    assert!(super::secrets::elsewhere(&a.store, HOST, "MAIL_PASSWORD").unwrap().is_none(), "nobody said that a person set it");
 }
 
 #[test]
@@ -1336,20 +1445,20 @@ fn a_secret_that_a_person_set_is_made_up_nowhere_also_while_its_server_is_away()
     set_by_a_person(&b, "MAIL_PASSWORD", "hunter2");
     start(&mut [&mut a, &mut b]);
     a.hub().settle_secrets();
-    b.stops.iter().for_each(Stop::stop);
+    b.goes_down();
     // a starts again and has never heard of b since.
-    let clock: Clock = Arc::new(|| 1_800_000_000);
-    let again = opened(Hub::new(&a.store, &a.sites, &clock, NetworkPages::Own).unwrap());
+    let again = again(&a);
+    again.begin();
     assert!(again.peers()[0].report().is_none());
     assert!(matches!(again.missing_secret(HOST, "MAIL_PASSWORD"), Missing::Set(_)));
     // One that this server made before a person set it on the other one goes.
     let own = Secret { name: "APP_SECRET".to_string(), value: "made here".to_string(), made: 1_700_000_000 };
-    own.keep(a.store.root(), HOST).unwrap();
+    own.keep(&a.store, HOST).unwrap();
     set_by_a_person(&b, "APP_SECRET", "set there");
     let mut c = node(&dir, "c", true, "");
     set_by_a_person(&c, "APP_SECRET", "set there");
     start(&mut [&mut a, &mut c]);
-    let hub = opened(Hub::new(&a.store, &a.sites, &clock, NetworkPages::Own).unwrap());
+    let hub = Arc::new(Hub::new(&crate::store::rooms::NetworkRoom::of_test(&a.store), &a.sites, &clock(), NetworkPages::Own).unwrap());
     hub.look_at(&hub.peers()[0]);
     hub.settle_secrets();
     assert!(hub.held_secrets(HOST).is_empty());
@@ -1404,10 +1513,10 @@ fn connections_that_say_nothing_keep_no_server_out() {
     assert!(get(&a, "/x").starts_with("HTTP/1.1 200"), "a needs a new link, and gets one");
     drop(silent);
     // Nobody but this server is on the list of b now.
-    list(&[&b], &[&b], 2);
-    b.hub().look_at_lists();
+    list(&[&b], &[&b]);
+    drop(b.hub().look_at_lists());
     a.hub().peers()[0].cut();
-    assert!(matches!(a.hub().peers()[0].ask(a.hub().me(), "health", 1 << 20, Duration::from_secs(5)), Err(Failed::NoLink(_))));
+    assert!(matches!(a.hub().peers()[0].ask("health", 1 << 20, Duration::from_secs(5)), Err(Failed::NoLink(_))));
     assert!(talk(b.peer_addr, b"GET /health HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n").starts_with("HTTP/1.1 "), "the port speaks HTTP to everybody else");
 }
 
@@ -1440,12 +1549,12 @@ fn a_request_that_runs_on_a_server_that_leaves_ends_and_is_not_sent_there_again(
         thread::sleep(Duration::from_millis(20));
     }
     let gone = Arc::clone(&a.hub().peers()[0]);
-    list(&[&a], &[&a], 2);
-    a.hub().look_at_lists();
+    list(&[&a], &[&a]);
+    drop(a.hub().look_at_lists());
     let answer = running.join().unwrap();
     assert!(answer.starts_with("HTTP/1.1 50"), "{answer}");
     assert_eq!(b.seen().len(), 1);
-    assert!(matches!(gone.lease(a.hub().me(), true), Err(Failed::Removed)));
+    assert!(matches!(gone.lease(true), Err(Failed::Removed)));
 }
 
 #[test]
@@ -1458,7 +1567,7 @@ fn a_request_without_a_body_runs_only_when_the_one_who_asked_knows_that_it_may()
     let text = super::pass::question(HOST, super::pass::Which::OnSite(1), &request, false, &visit, true);
     let peer = Arc::clone(&a.hub().peers()[0]);
     // The `go` arrives and the asker is cut off before it could say another word: it will ask elsewhere.
-    let mut lease = peer.lease(a.hub().me(), true).unwrap();
+    let mut lease = peer.lease(true).unwrap();
     let link = lease.link().unwrap();
     let until = std::time::Instant::now() + Duration::from_secs(10);
     link.send(Kind::Ask, text.as_bytes(), until).unwrap();
@@ -1471,31 +1580,25 @@ fn a_request_without_a_body_runs_only_when_the_one_who_asked_knows_that_it_may()
     assert_eq!(b.seen().len(), 1);
 }
 
+/// The server b was off while the owner took a out of the network. a does not know so either, and asks b as soon as b is there again.
 #[test]
-fn a_server_that_has_not_asked_for_a_newer_list_lets_nobody_in() {
+fn a_server_that_was_off_hears_who_was_taken_out_before_it_lets_anybody_in() {
     let dir = TempDir::new("peers");
-    let (mut a, mut b) = (node(&dir, "a", false, ""), node(&dir, "b", true, ""));
-    list(&[&a, &b], &[&a, &b], 1);
-    // The sites of a server keep the first hub they are given, so the one of b is the one that has asked nobody yet.
-    let clock: Clock = Arc::new(|| 1_800_000_000);
-    for (node, is_open) in [(&mut a, true), (&mut b, false)] {
-        let hub = Hub::new(&node.store, &node.sites, &clock, NetworkPages::Own).unwrap();
-        let hub = if is_open { opened(hub) } else { Arc::new(hub) };
-        node.sites.set_hub(Arc::clone(&hub));
-        node.hub = Some(hub);
-        node.hub().look_at_lists();
-    }
-    let hub = b.hub();
-    let to_b = Arc::clone(&a.hub().peers()[0]);
-    let ask = || to_b.ask(a.hub().me(), "health", 1 << 20, Duration::from_secs(10));
-    assert!(matches!(ask(), Err(Failed::NoLink(_))));
-    // It was off while a was taken out, and hears so with its first look: a stays outside.
-    list(&[&b], &[&b], 2);
-    hub.open_door(1, 1);
-    assert!(matches!(ask(), Err(Failed::NoLink(_))));
-    list(&[&b], &[&a, &b], 3);
-    hub.look_at_lists();
-    assert_eq!(ask().unwrap().0, "ok");
+    let (mut a, mut b, mut c) = (node(&dir, "a", false, ""), node(&dir, "b", true, ""), node(&dir, "c", false, ""));
+    let all = [&a, &b, &c];
+    list(&all, &all);
+    list(&[&c], &[&b, &c]);
+    [&mut a, &mut b, &mut c].into_iter().for_each(|node| node.wakes(NetworkPages::Own));
+    let peer = |of: &Node, wanted: &Node| of.hub().peers().into_iter().find(|peer| peer.id == wanted.id()).unwrap();
+    let (a_to_b, c_to_b) = (peer(&a, &b), peer(&c, &b));
+    let ask = |peer: &super::peer::Peer| peer.ask("health", 1 << 20, Duration::from_secs(10));
+    assert!(matches!(ask(&a_to_b), Err(Failed::NoLink(_))) && matches!(ask(&c_to_b), Err(Failed::NoLink(_))), "b has asked nobody yet");
+    assert!(b.hub().joined().unwrap().door().is_none());
+    c.hub().begin();
+    b.hub().begin();
+    assert_eq!(b.hub().roster().list.as_ref().map(|list| (list.serial, list.members.len())), Some((2, 2)), "c had the newer list");
+    assert!(matches!(ask(&a_to_b), Err(Failed::NoLink(_))), "a stays outside");
+    assert_eq!(ask(&c_to_b).unwrap().0, "ok");
 }
 
 #[test]
@@ -1504,121 +1607,130 @@ fn a_list_that_nobody_can_read_lets_nobody_in_and_the_one_before_it_stays() {
     let (mut a, mut b) = (node(&dir, "a", false, ""), node(&dir, "b", true, ""));
     start(&mut [&mut a, &mut b]);
     let of_a = crate::fixtures::link_of(&a.store);
-    assert!(b.hub().roster().member("main", &of_a) == Member::Yes && b.hub().roster().member("other", &of_a) == Member::No);
+    let knows = |hub: &Hub| hub.joined().unwrap().net.kept().held().member(&of_a);
+    assert_eq!(knows(b.hub()), InList::Yes);
     std::fs::write(dir_of(&b).join("main.txt"), "torn").unwrap();
-    b.hub().look_at_lists();
-    assert_eq!(b.hub().roster().member("main", &of_a), Member::Yes);
-    let clock: Clock = Arc::new(|| 1_800_000_000);
-    let again = Hub::new(&b.store, &b.sites, &clock, NetworkPages::Own).unwrap();
-    assert_eq!(again.roster().member("main", &of_a), Member::NotKnown);
+    assert!(b.hub().look_at_lists().is_some());
+    assert_eq!((knows(b.hub()), b.hub().roster().server(&of_a)), (InList::Yes, Some(a.id())));
+    let again = again(&b);
+    assert_eq!((knows(&again), again.roster().server(&of_a)), (InList::NotKnown, None));
 }
 
-/// Two servers whose list cannot be read since they started. Each has a runner.
+/// Two servers whose list cannot be read since they started. Each has a runner with the app from before the start. RED when they start an app or run its jobs: neither
+/// knows of the other one, which does the same with the same database.
 #[test]
-fn servers_with_a_damaged_list_serve_by_themselves_and_talk_when_the_next_one_is_there() {
+fn servers_with_a_damaged_list_show_what_runs_start_nothing_and_talk_when_the_next_one_is_there() {
     let dir = TempDir::new("peers");
     let (mut a, mut b) = (node(&dir, "a", true, ""), node(&dir, "b", true, ""));
-    let clock: Clock = Arc::new(|| 1_800_000_000);
-    for node in [&mut a, &mut b] {
-        std::fs::create_dir_all(dir_of(node)).unwrap();
+    let tears = |node: &Node| {
+        perm::make_private_dir(&dir_of(node)).unwrap();
         std::fs::write(dir_of(node).join("main.txt"), "torn").unwrap();
-        let hub = opened(Hub::new(&node.store, &node.sites, &clock, NetworkPages::Own).unwrap());
-        node.sites.set_hub(Arc::clone(&hub));
-        node.hub = Some(hub);
+    };
+    for node in [&mut a, &mut b] {
+        tears(node);
+        node.wakes(NetworkPages::Own);
     }
     look_around(&[&a, &b]);
     for (node, name, other) in [(&a, "a", &b), (&b, "b", &a)] {
         assert!(node.hub().look_at_lists().is_some());
-        assert!(node.hub().partners().is_empty() && node.hub().roster().lists.is_empty() && node.hub().may_start_alone(HOST));
-        assert_eq!(node.hub().roster().member("main", &crate::fixtures::link_of(&other.store)), Member::NotKnown);
+        assert!(node.hub().peers().is_empty() && node.hub().roster().list.is_none());
+        assert!(!node.hub().may_start_alone(HOST) && !node.hub().runs_jobs(HOST) && node.hub().starts_nothing().is_some());
+        assert_eq!(node.hub().joined().unwrap().net.kept().held().member(&crate::fixtures::link_of(&other.store)), InList::NotKnown);
         assert!(get(node, "/hello").ends_with(&format!("{name} 0")), "its own app answers");
         assert!(get(node, "/static/a.css").contains("body{}"));
         let status = node.hub().status();
-        assert!(status["problems"].as_array().unwrap().iter().any(|line| line.as_str().unwrap().contains("the servers of main (proxylist/main.txt) cannot be read")), "{status}");
+        assert!(status["problems"].as_array().unwrap().iter().any(|line| line.as_str().unwrap().contains("nobody knows who is in the network")), "{status}");
     }
-    list(&[&a, &b], &[&a, &b], 1);
+    list(&[&a, &b], &[&a, &b]);
     look_around(&[&a, &b]);
     for node in [&a, &b] {
-        assert!(node.hub().partners().len() == 1 && node.hub().partners()[0].is_up());
+        assert_eq!(node.hub().starts_nothing(), None);
+        assert!(node.hub().peers().len() == 1 && node.hub().peers()[0].is_up());
         assert!(get(node, "/hello").starts_with("HTTP/1.1 200"));
-        assert!(node.hub().roster().unread.is_empty());
+        assert_eq!(node.hub().roster().trouble, None);
     }
     // It is damaged while the server runs: the one from before holds, and the status says it until the next one is there.
-    let said = |node: &Node| node.hub().status()["problems"].to_string().contains("the servers of main (proxylist/main.txt) can no longer be read");
+    let said = |node: &Node| node.hub().status()["problems"].to_string().contains("holds, and its file cannot be read now");
     assert!(!said(&a));
-    std::fs::write(dir_of(&a).join("main.txt"), "torn").unwrap();
+    tears(&a);
     assert!(a.hub().look_at_lists().is_some());
-    assert!(said(&a) && a.hub().partners().len() == 1 && a.hub().partners()[0].is_up(), "{}", a.hub().status());
-    list(&[&a, &b], &[&a, &b], 2);
+    assert!(said(&a) && a.hub().peers().len() == 1 && a.hub().peers()[0].is_up(), "{}", a.hub().status());
+    list(&[&a, &b], &[&a, &b]);
     assert!(a.hub().look_at_lists().is_none() && !said(&a));
 }
 
-/// The list of a second network cannot be read: which of the two an app belongs to, nobody knows.
+/// Somebody has copied a list of another network into the folder of a server: which of the two counts, nobody knows.
 #[test]
-fn a_server_whose_second_list_says_nothing_gives_nothing_of_its_apps() {
-    let dir = TempDir::new("peers");
-    let (mut a, mut b) = (node(&dir, "a", true, ""), node(&dir, "b", true, ""));
-    start(&mut [&mut a, &mut b]);
-    assert!(b.hub().shares_apps() && b.hub().partners().len() == 1);
-    std::fs::write(dir_of(&b).join("test.txt"), "torn").unwrap();
-    b.hub().look_at_lists();
-    assert!(!b.hub().shares_apps() && b.hub().partners().is_empty());
-    assert!(b.hub().status()["problems"].to_string().contains("this server is in 2 networks"), "{}", b.hub().status());
-    assert!(get(&b, "/hello").ends_with("b 0"), "it runs its app itself");
-}
-
-/// Puts `node` into a second network with the same servers.
-fn into_a_second_network(node: &Node) {
-    let second = std::fs::read_to_string(dir_of(node).join("main.txt")).unwrap().replace("network main", "network test");
-    std::fs::write(dir_of(node).join("test.txt"), second).unwrap();
-    node.hub().look_at_lists();
-}
-
-#[test]
-fn a_server_in_two_networks_gives_nothing_of_its_apps() {
+fn a_second_list_in_the_folder_changes_no_network_that_runs_and_lets_nobody_in_after_a_start() {
     let dir = TempDir::new("peers");
     let (mut a, mut b) = (node(&dir, "a", false, ""), node(&dir, "b", true, ""));
     start(&mut [&mut a, &mut b]);
+    let (link, second) = (Arc::clone(&b.hub().peers()[0]), dir_of(&b).join("test.txt"));
+    std::fs::copy(dir_of(&b).join("main.txt"), &second).unwrap();
+    assert!(b.hub().look_at_lists().is_some_and(|why| why.contains("main, test")));
+    assert!(Arc::ptr_eq(&link, &b.hub().peers()[0]) && get(&a, "/x").starts_with("HTTP/1.1 200"));
+    assert!(b.hub().status()["problems"].to_string().contains("a server is in one network"), "{}", b.hub().status());
+    let again = again(&b);
+    assert!(again.joined().is_none() && again.peers().is_empty() && again.roster().trouble.is_some());
+    std::fs::remove_file(second).unwrap();
+    assert!(b.hub().look_at_lists().is_none() && again.look_at_lists().is_none());
+    assert_eq!(again.peers().len(), 1);
+}
+
+/// b leaves a for another network, in which c is. a was off meanwhile: it holds the list that names b, and links that were open.
+#[test]
+fn a_server_that_moves_to_another_network_gives_nothing_to_the_one_before() {
+    let dir = TempDir::new("peers");
+    let (mut a, mut b, mut c) = (node(&dir, "a", false, ""), node(&dir, "b", true, ""), node(&dir, "c", false, ""));
+    start(&mut [&mut a, &mut b]);
     assert!(get(&a, "/x").starts_with("HTTP/1.1 200"));
-    into_a_second_network(&b);
-    assert!(get(&a, "/x").starts_with("HTTP/1.1 503"), "b refuses, whatever a knew of it");
-    a.look();
-    assert!(get(&a, "/x").starts_with("HTTP/1.1 503"));
-    assert!(b.hub().status()["problems"].to_string().contains("2 networks"));
-    let (word, _) = a.hub().peers()[0].ask(a.hub().me(), &format!("secret {HOST} APP_SECRET"), 4096, Duration::from_secs(10)).unwrap();
-    assert_eq!(word, "none");
+    let (before, to_b) = (b.hub().joined().unwrap(), Arc::clone(&a.hub().peers()[0]));
+    assert!(before.coming() > 0, "a has links to b");
+    list(&[&b], &[&a]);
+    list_of("other", &[&b, &c], &[&b, &c]);
+    c.wakes(NetworkPages::Own);
+    look_around(&[&b, &c]);
+    assert!(before.door().is_none());
+    soon(Duration::from_secs(20), "the links of the network before are closed", || before.coming() == 0);
+    let status = b.hub().status();
+    assert_eq!((status["list"]["network"].as_str(), status["peers"][0]["name"].as_str(), status["peers"][0]["state"].as_str()), (Some("other"), Some("c"), Some("up")), "{status}");
+    assert!(get(&c, "/x").contains("\r\n\r\nb "), "b runs the app for c now");
+    let seen = b.seen().len();
+    assert!(get(&a, "/x").starts_with("HTTP/1.1 50"));
+    for question in ["health".to_string(), format!("secret {HOST} APP_SECRET"), "give live".to_string()] {
+        assert!(matches!(to_b.ask(&question, 4096, Duration::from_secs(10)), Err(Failed::NoLink(_))), "{question}");
+    }
+    assert_eq!(b.seen().len(), seen);
 }
 
 #[test]
-fn a_server_in_two_networks_takes_nothing_for_its_apps() {
+fn a_server_that_was_taken_out_takes_nothing_for_its_apps_from_the_others() {
     let dir = TempDir::new("peers");
     let (mut x, mut q) = (node(&dir, "x", true, UPLOADS), node(&dir, "q", true, UPLOADS));
     has_a_file(&q);
-    set_by_a_person(&q, "APP_SECRET", "of the test network");
+    set_by_a_person(&q, "APP_SECRET", "of the network");
     start(&mut [&mut x, &mut q]);
     assert!(get(&x, "/x").ends_with("q 0"));
     *x.runner.as_ref().unwrap().word.lock().unwrap() = "none".to_string();
-    into_a_second_network(&x);
+    goes_out(&x, &[&q]);
     x.look();
-    assert!(get(&x, "/x").starts_with("HTTP/1.1 503"), "the files are on q, whatever x takes part in");
+    assert!(get(&x, "/x").starts_with("HTTP/1.1 503"), "the files are on q, whatever network x is in");
     assert_eq!(x.sync(), [""; 0]);
-    seat::move_to(x.store.root(), HOST, seat::HERE).unwrap();
-    look_around(&[&q, &x]);
+    seat::move_to(&x.store, HOST, seat::HERE).unwrap();
+    [&q, &x].iter().for_each(|node| node.look());
     assert_eq!(seat_of(&q), Some(Seat { number: 1, server: q.id(), said: Said::Given }), "what x does by itself moves nothing on q");
     *x.runner.as_ref().unwrap().word.lock().unwrap() = "ready".to_string();
     x.look();
     assert!(get(&x, "/x").ends_with("x 0"), "it runs its app by itself");
     // A seat that q gives now is none for x.
-    seat::move_to(q.store.root(), HOST, "q").unwrap();
-    q.look();
-    look_around(&[&x]);
+    seat::move_to(&q.store, HOST, "q").unwrap();
+    [&q, &x].iter().for_each(|node| node.look());
     assert!(x.hub().runs_jobs(HOST) && !x.hub().waits_for_seat(HOST));
     assert_eq!(seat_of(&x), Some(Seat { number: 2, server: x.id(), said: Said::Alone }), "what q says is nothing to it");
-    assert!(seat::move_to(x.store.root(), HOST, "x").unwrap_err().message.contains("in 2 networks"));
+    assert!(seat::move_to(&x.store, HOST, "x").unwrap_err().message.contains("in no network"));
     assert_eq!(x.hub().missing_secret(HOST, "APP_SECRET"), Missing::Make);
-    assert!(x.hub().partners().is_empty() && x.hub().peers().len() == 1);
-    // x leaves the second network. Both have run the app meanwhile, so neither takes it from the other, and both say so.
-    std::fs::remove_file(dir_of(&x).join("test.txt")).unwrap();
+    // x comes back. Both have run the app meanwhile, so neither takes it from the other, and both say so.
+    comes_back(&x, &[&x, &q]);
     look_around(&[&x, &q]);
     assert!(get(&x, "/x").contains("\r\n\r\nx ") && get(&q, "/x").contains("\r\n\r\nq "));
     for node in [&x, &q] {
@@ -1627,7 +1739,7 @@ fn a_server_in_two_networks_takes_nothing_for_its_apps() {
     }
     // The command for the network says it to each of them.
     for node in [&x, &q] {
-        seat::move_to(node.store.root(), HOST, "q").unwrap();
+        seat::move_to(&node.store, HOST, "q").unwrap();
     }
     look_around(&[&x, &q]);
     assert!(get(&x, "/x").contains("\r\n\r\nq "));
@@ -1640,21 +1752,20 @@ fn a_server_that_left_a_network_moves_its_app_by_name_and_one_without_a_runner_t
     let dir = TempDir::new("peers");
     let (mut x, mut q, mut r) = (node(&dir, "x", true, UPLOADS), node(&dir, "q", true, UPLOADS), node(&dir, "r", false, UPLOADS));
     has_a_file(&x);
+    list_of("test", &[&x], &[&x]);
+    list_of("test", &[&x], &[]);
     start(&mut [&mut x, &mut q, &mut r]);
-    // What `azproxy network remove` leaves there: the last list of that network, which names this server no more.
-    let left = ProxyList { network: "test".to_string(), serial: 2, issued: 1, members: Vec::new() };
-    std::fs::write(dir_of(&x).join("test.txt"), format!("{}sig 00\n", left.body())).unwrap();
-    assert_eq!(seat::move_to(x.store.root(), HOST, "q").unwrap().server, q.id());
-    assert_eq!(seat::move_to(x.store.root(), HOST, seat::HERE).unwrap().said, Said::Network, "it is in one network, not alone");
-    let before = Seat::read(r.store.root(), HOST);
-    let refused = seat::move_to(r.store.root(), HOST, "r").unwrap_err();
+    assert_eq!(seat::move_to(&x.store, HOST, "q").unwrap().server, q.id());
+    assert_eq!(seat::move_to(&x.store, HOST, seat::HERE).unwrap().said, Said::Network, "it is in one network, not alone");
+    let before = Seat::read(&r.store, HOST);
+    let refused = seat::move_to(&r.store, HOST, "r").unwrap_err();
     assert!(refused.message.starts_with("r has no app runner"), "{}", refused.message);
-    assert_eq!(Seat::read(r.store.root(), HOST), before, "nothing is written down");
-    assert_eq!(seat::move_to(r.store.root(), HOST, "x").unwrap().server, x.id(), "it says so for another one");
+    assert_eq!(Seat::read(&r.store, HOST), before, "nothing is written down");
+    assert_eq!(seat::move_to(&r.store, HOST, "x").unwrap().server, x.id(), "it says so for another one");
 }
 
-fn dir_of(node: &Node) -> std::path::PathBuf {
-    dir(node.store.root())
+pub(super) fn dir_of(node: &Node) -> std::path::PathBuf {
+    dir(&node.store)
 }
 
 #[test]
@@ -1664,6 +1775,28 @@ fn a_secret_is_made_by_one_server_while_the_other_waits() {
     start(&mut [&mut a, &mut b]);
     let said = [a.hub().missing_secret(HOST, "APP_SECRET"), b.hub().missing_secret(HOST, "APP_SECRET")];
     assert!(said == [Missing::Make, Missing::Wait] || said == [Missing::Wait, Missing::Make], "{said:?}");
+}
+
+/// b has the files and the secrets of the app from the network where it was before, and the owner said that the site takes them over.
+#[test]
+fn only_the_server_that_takes_the_files_over_makes_a_secret() {
+    let dir = TempDir::new("peers");
+    let (mut a, mut b) = (node(&dir, "a", true, ""), node(&dir, "b", true, ""));
+    start(&mut [&mut a, &mut b]);
+    let says = |start: netsite::Start, issued: u64| {
+        for node in [&a, &b] {
+            let site = NetworkSite { network: "main".to_string(), origin: node.hub().roster().list.as_ref().unwrap().origin, list: 1, host: HOST.to_string(), publisher: [3; 32], mode: Shows::Auto, closed: false, approval: None, start: Some(start.clone()), gone: false, issued };
+            let _taken = netsite::accept(&node.store, &netsite::sign(&site, owner(), NOW, &mut OsRng).unwrap(), NOW).unwrap();
+        }
+    };
+    for (number, server, other) in [(1, &a, &b), (2, &b, &a)] {
+        says(netsite::Start::FromBefore(server.id()), NOW + number);
+        assert_eq!(other.hub().missing_secret(HOST, &format!("KEY_{number}")), Missing::Wait);
+    }
+    // A server that is not in the network any more makes none.
+    says(netsite::Start::FromBefore("0".repeat(32)), NOW + 3);
+    let said = [&a, &b].map(|node| node.hub().missing_secret(HOST, "KEY_3"));
+    assert!(said.contains(&Missing::Make), "{said:?}");
 }
 
 #[test]
@@ -1733,16 +1866,14 @@ fn a_server_that_comes_back_with_files_keeps_its_app_until_a_person_says_whose_c
     has_a_file(&x);
     has_a_file(&q);
     start(&mut [&mut x, &mut q, &mut c]);
-    list(&[&q, &c], &[&q, &c], 2);
-    list(&[&x], &[&x], 2);
+    list(&[&x, &q, &c], &[&q, &c]);
     [&x, &q, &c].iter().for_each(|node| drop(node.hub().look_at_lists()));
     look_around(&[&q, &c]);
     look_around(&[&q, &c]);
     assert_eq!(seat_of(&q), Some(Seat { number: 1, server: q.id(), said: Said::Given }));
     assert_eq!(seat_of(&c), seat_of(&q), "a server without files takes it");
     assert!(get(&x, "/x").contains("\r\n\r\nx "), "it runs the site by itself");
-    list(&[&x, &q, &c], &[&x, &q, &c], 3);
-    [&x, &q, &c].iter().for_each(|node| drop(node.hub().look_at_lists()));
+    comes_back(&x, &[&x, &q, &c]);
     for _ in 0..3 {
         look_around(&[&x, &q, &c]);
     }
@@ -1753,7 +1884,7 @@ fn a_server_that_comes_back_with_files_keeps_its_app_until_a_person_says_whose_c
         assert!(problems.contains("--runs-on SERVER --network main"), "{problems}");
     }
     for node in [&x, &q, &c] {
-        seat::move_to(node.store.root(), HOST, "x").unwrap();
+        seat::move_to(&node.store, HOST, "x").unwrap();
     }
     look_around(&[&x, &q, &c]);
     assert!([&x, &q, &c].iter().all(|node| get(node, "/x").contains("\r\n\r\nx ")));
@@ -1889,9 +2020,9 @@ fn a_new_server_runs_the_app_when_it_has_the_files_and_one_that_is_alone_does_no
     let (mut c, d) = (node(&dir, "c", true, EVERYWHERE), node(&dir, "d", true, EVERYWHERE));
     *c.runner.as_ref().unwrap().word.lock().unwrap() = "just started".to_string();
     start(&mut [&mut c]);
-    list(&[&c], &[&c, &d], 2);
-    d.stops.iter().for_each(Stop::stop);
-    c.hub().look_at_lists();
+    list(&[&c], &[&c, &d]);
+    d.goes_down();
+    drop(c.hub().look_at_lists());
     let other = Arc::clone(&c.hub().peers()[0]);
     assert_eq!({ c.look(); c.hub().place(HOST) }, Place::Open, "nobody knows yet whether it is there");
     for _ in 0..DOWN_AFTER {

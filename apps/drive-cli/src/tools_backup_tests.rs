@@ -12,7 +12,7 @@ use serde_json::Value;
 
 use crate::{
     tools::proc::ProcSpec,
-    tools_harness::{mode_of, Effect, Program, World, NOW},
+    tools_harness::{in_sqlite_file, mode_of, sqlite_file, Effect, Program, World, NOW},
 };
 
 const DAY: u64 = 86_400;
@@ -323,52 +323,42 @@ fn a_dump_of_nothing_is_not_kept() {
     assert_eq!(status_of(&w, "postgres-shop")["code"], "empty-dump");
 }
 
-fn sqlite_tool(w: &World, content: &'static [u8]) {
-    let effect: Effect = Arc::new(move |spec| {
-        // The second start asks whether the copy is whole.
-        if let Some(command) = spec.args.iter().find(|a| a.starts_with(".backup '")) {
-            let path = command.trim_start_matches(".backup '").trim_end_matches('\'');
-            fs::write(path, content).unwrap();
-        }
-    });
-    w.program(
-        "sqlite3",
-        Program {
-            effect: Some(effect),
-            ..tool(b"ok\n", "3.45.1 2024-01-30")
-        },
-    );
+/// A database with one row.
+fn sqlite_db(w: &World) -> PathBuf {
+    let db = w.path("app.db");
+    sqlite_file(&db, "CREATE TABLE t(a); INSERT INTO t VALUES('it''s a row');");
+    db
 }
 
 #[test]
-fn sqlite_is_a_copy_of_the_file_the_tool_wrote() {
+fn sqlite_is_a_copy_of_the_file_and_no_program_starts() {
     let mut w = world("backup-sqlite");
-    sqlite_tool(&w, b"SQLite format 3\0 pretend pages pretend pages pretend pages");
-    let db = w.write("app.db", b"the live file");
+    let db = sqlite_db(&w);
+    let before = fs::read(&db).unwrap();
     let out = w.run(&["backup", "db", "sqlite", &text_of(&db), "--set", "app"], b"");
     assert_eq!(out.code, 0, "{}", out.stderr);
     let key = object("app", NOW, "sqlite");
     assert_eq!(files_under(&w.bucket), std::slice::from_ref(&key));
-    let back = w.run(&["get", &key, "-"], b"");
-    assert_eq!(back.stdout, b"SQLite format 3\0 pretend pages pretend pages pretend pages");
-    assert_eq!(work_dirs_left(&w), 0, "the copy the tool wrote is removed");
-    assert_eq!(fs::read(&db).unwrap(), b"the live file", "the live database is only read");
-    let args = &w.starts()[0].args;
-    assert_eq!(&args[..3], ["-readonly", "-bail", &text_of(&db)]);
-    assert_eq!(status_of(&w, "app")["tool"], "3.45.1 2024-01-30");
+    let got = w.run(&["get", &key, "-"], b"");
+    let back = w.write("back.db", &got.stdout);
+    assert_eq!(in_sqlite_file(&back, "SELECT a FROM t"), ["it's a row"]);
+    assert_eq!(work_dirs_left(&w), 0, "the copy on the disk is removed");
+    assert_eq!(fs::read(&db).unwrap(), before, "the live database is only read");
+    assert!(w.starts().is_empty(), "{:?}", w.starts());
+    assert!(status_of(&w, "app")["tool"].as_str().unwrap().starts_with("SQLite 3."));
 }
 
 #[test]
-fn sqlite_as_sql_text_streams_from_the_tool() {
+fn sqlite_as_sql_text_streams_into_the_upload() {
     let mut w = world("backup-sqlite-dump");
-    w.program("sqlite3", tool(b"BEGIN TRANSACTION;\nCREATE TABLE t(a);\nCOMMIT;\n", "3.45.1"));
-    let db = w.write("app.db", b"x");
+    let db = sqlite_db(&w);
     let out = w.run(&["backup", "db", "sqlite", &text_of(&db), "--method", "dump", "--set", "sqlite-app"], b"");
     assert_eq!(out.code, 0, "{}", out.stderr);
     let key = object("sqlite-app", NOW, "sql");
     assert_eq!(files_under(&w.bucket), std::slice::from_ref(&key));
-    assert_eq!(w.run(&["get", &key, "-"], b"").stdout, b"BEGIN TRANSACTION;\nCREATE TABLE t(a);\nCOMMIT;\n");
-    assert_eq!(w.starts()[0].args.last().unwrap(), ".dump");
+    let text = "PRAGMA foreign_keys=OFF;\nBEGIN TRANSACTION;\nCREATE TABLE t(a);\nINSERT INTO \"t\" VALUES('it''s a row');\nCOMMIT;\n";
+    assert_eq!(w.run(&["get", &key, "-"], b"").out(), text);
+    assert!(w.starts().is_empty(), "{:?}", w.starts());
 
     let bad = w.run(&["backup", "db", "sqlite", &text_of(&db), "--method", "copy"], b"");
     assert_eq!(bad.code, 64, "{}", bad.stderr);
@@ -992,7 +982,6 @@ fn a_job_that_others_can_change_is_refused() {
 fn the_folder_of_a_crashed_run_is_removed_by_the_next_one() {
     use std::{os::unix::fs::PermissionsExt, time::{Duration, UNIX_EPOCH}};
     let mut w = world("backup-sweep");
-    sqlite_tool(&w, b"SQLite format 3\0 pages pages pages pages");
     let tmp = w.path("state/tmp");
     let stale = tmp.join("run-1-0");
     let fresh = tmp.join("run-2-0");
@@ -1002,7 +991,7 @@ fn the_folder_of_a_crashed_run_is_removed_by_the_next_one() {
         fs::set_permissions(dir, fs::Permissions::from_mode(0o700)).unwrap();
         fs::File::open(dir).unwrap().set_modified(UNIX_EPOCH + Duration::from_secs(NOW - age)).unwrap();
     }
-    let db = w.write("app.db", b"x");
+    let db = sqlite_db(&w);
     let out = w.run(&["backup", "db", "sqlite", &text_of(&db)], b"");
     assert_eq!(out.code, 0, "{}", out.stderr);
     assert!(!stale.exists(), "a folder older than a day is a crash, it is removed");

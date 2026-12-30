@@ -242,10 +242,11 @@ fn an_identifier_the_recogniser_wrote_is_split_into_its_words() {
 fn readings_are_bounded_whatever_the_window_and_an_empty_window_has_none() {
     assert!(readings(&[], &known).is_empty());
     let long = spoken(&"see ess ess a eye you are tee ".repeat(8));
-    let started = std::time::Instant::now();
+    let before = azul_testroom::thread_time();
     let r = readings(&long, &known);
+    let took = azul_testroom::thread_time() - before;
     assert!(r.len() <= MAX_READINGS);
-    assert!(started.elapsed() < std::time::Duration::from_secs(2));
+    assert!(took < std::time::Duration::from_secs(2), "{took:?}");
     let hostile = spoken(&"one two three four five six seven eight nine ten ".repeat(10));
     assert!(readings(&hostile, &known).len() <= MAX_READINGS);
 }

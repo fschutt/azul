@@ -49,6 +49,8 @@ pub enum Purpose {
     Document,
     /// The record of a restore: the storage was set back to a copy, and this says how far everything in it goes.
     Restore,
+    /// The root's word about two maps with one number ([`crate::dispute`]).
+    Settle,
 }
 
 impl Purpose {
@@ -59,6 +61,7 @@ impl Purpose {
             Purpose::Vouch => "azlin-root-vouch-v1",
             Purpose::Document => "azlin-operator-document-v1",
             Purpose::Restore => "azlin-restore-record-v1",
+            Purpose::Settle => "azlin-map-settle-v1",
         }
     }
 }
@@ -244,7 +247,8 @@ impl SecretKeys {
 const ROOT_CONTEXT: &str = "azlin cluster root key 1";
 const MAP_CONTEXT: &str = "azlin cluster map key 1";
 
-/// The key that a cluster begins with. It vouches for the map keys and is needed for nothing else.
+/// The key that a cluster begins with. It vouches for the map keys, says which one of two maps with one number counts, and is needed for
+/// nothing else.
 #[derive(Clone)]
 pub struct RootKey(SecretKeys);
 
@@ -301,7 +305,18 @@ impl RootKey {
     }
 }
 
-/// What the root signs: three lines, none of which can hold a line break.
+impl RootKey {
+    pub(crate) const fn public(&self) -> &PublicKeys {
+        &self.0.public
+    }
+
+    /// The signature of a word that [`RootKey::settle`] writes.
+    pub(crate) fn sign_settlement(&self, word: &str) -> Result<String, CryptoError> {
+        self.0.sign(Purpose::Settle, word.as_bytes())
+    }
+}
+
+/// What the root signs for a map key: three lines, none of which can hold a line break.
 fn vouch_message(gen: u32, pubkey: &str, activated_at: i64) -> String {
     format!("{gen}\n{activated_at}\n{pubkey}")
 }

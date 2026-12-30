@@ -12,17 +12,17 @@ use azlin_wire::{
     body::BodyLength,
     head::{Header, Worth},
     ids::{DropId, NoName, ObjectName, ObjectVersion, RepositoryName, RequestId},
-    limits::{OBJECT_MOST, RESTORE_MOST},
+    limits::{OBJECT_MOST, RESTORE_MOST, TIME_MOST},
     open::End,
     question::{room, Answered, Question},
     refuse::{Refusal, WhyBad},
-    values::{Count, List, ReadBytes, ReadLength, Told},
+    values::{Count, List, ReadBytes, ReadLength, Rows, Told},
     verbs::*,
 };
 
 use crate::{
     memory::taken_by,
-    samples::{pack, questions, refusals, repository, space},
+    samples::{chain::part, pack, questions, refusals, repository, space},
 };
 
 /// What a node does with a stream.
@@ -167,6 +167,67 @@ fn a_pack_has_the_id_that_belongs_to_its_hash() {
         Question::decode(Verb::PackPut, &put.encode().unwrap()),
         Err(wrong),
         "a node does not take it"
+    );
+}
+
+/// `pack_commit` refuses the name of a drop. A pack of this class would be sent and written, and nobody could ever give it a name.
+#[test]
+fn a_pack_has_a_class_that_it_can_be_committed_under() {
+    let Question::PackPut(mut put) = sample(Verb::PackPut) else {
+        panic!("another question")
+    };
+    for class in [ObjectClass::Pack, ObjectClass::Repository] {
+        put.class = class;
+        assert!(Question::from(put.clone()).start().is_ok(), "{class:?}");
+    }
+    put.class = ObjectClass::Drop;
+    let wrong = Bad::NotAllowed { field: "class" };
+    assert_eq!(
+        Question::from(put.clone()).start(),
+        Err(NotWritten::Bad(wrong)),
+        "a client does not send it"
+    );
+    assert_eq!(
+        Question::decode(Verb::PackPut, &put.encode().unwrap()),
+        Err(wrong),
+        "a node does not take it"
+    );
+}
+
+/// The next question names the last row of an answer. After an answer without a row that says "more", a client would ask the same question for ever.
+#[test]
+fn an_answer_that_goes_on_has_a_row() {
+    let answers = |rows: u64, rest: Rest| {
+        let rows = Rows::new(rows).unwrap();
+        let links = LinkListAnswer { rows, rest };
+        let entries = EntriesAnswer {
+            rows,
+            rest,
+            ..part()
+        };
+        [
+            Answered::<LinkListAnswer>::decode(Status::Ok, &links.encode().unwrap()).map(|_| ()),
+            Answered::<EntriesAnswer>::decode(Status::Ok, &entries.encode().unwrap()).map(|_| ()),
+        ]
+    };
+    assert_eq!(answers(0, Rest::End), [Ok(()), Ok(())]);
+    assert_eq!(answers(1, Rest::More), [Ok(()), Ok(())]);
+    let wrong: Result<(), Bad> = Err(Bad::NotAllowed { field: "rest" });
+    assert_eq!(answers(0, Rest::More), [wrong, wrong]);
+}
+
+/// The type of a time comes out of another crate and does not know the limit of the field. A node whose clock is wrong learns it by itself, and not
+/// from each client that refuses its answer.
+#[test]
+fn a_time_after_the_year_9999_is_not_written() {
+    let answer = |seconds| PackCommitAnswer {
+        version: ObjectVersion::FIRST,
+        time: azlin_regbase::LeaderTime::from_secs(seconds),
+    };
+    assert!(answer(TIME_MOST).encode().is_ok());
+    assert_eq!(
+        answer(TIME_MOST + 1).encode(),
+        Err(NotWritten::Bad(Bad::OverLimit { field: "time" }))
     );
 }
 

@@ -112,7 +112,7 @@ fn the_first_map_of_the_cluster_lists_every_server_with_its_disks_and_one_piece_
     let root = fixture::root().id();
     let m = first_map_of(
         "eu1",
-        DEV_DC,
+        &[DEV_DC],
         root,
         shape.rule(),
         1_700_000_000,
@@ -141,12 +141,35 @@ fn the_first_map_of_the_cluster_lists_every_server_with_its_disks_and_one_piece_
         .all(|s| m.dc(s.dc).is_some_and(|d| d.name == DEV_DC)));
     let one = vec![(server(1, 0), (0..12).map(|i| format!("t{i}")).collect())];
     let rule = Rule::ONE_SERVER;
-    let s0 = first_map_of("eu1", DEV_DC, root, rule, 1_700_000_000, 64, one).unwrap();
+    let s0 = first_map_of("eu1", &[DEV_DC], root, rule, 1_700_000_000, 64, one).unwrap();
     assert_eq!(
         (s0.servers.len(), s0.disks.len(), s0.rule(), s0.voters),
         (1, 12, rule, VoterCount::One),
         "stage 0"
     );
+}
+
+/// The two shapes in which `azctl test native` kills servers differ only here: with one datacenter for each
+/// server no other server may take over the pieces of a missing one at once.
+#[test]
+fn three_names_put_each_of_three_servers_into_a_datacenter_of_its_own() {
+    let servers: Vec<(Server, Vec<String>)> = (1..=3)
+        .map(|id| {
+            (
+                server(id, 0),
+                (0..3).map(|i| format!("t{id}-{i}")).collect(),
+            )
+        })
+        .collect();
+    let root = fixture::root().id();
+    let rule = Rule::THREE_DCS_ONE_SERVER;
+    let names = ["dev1", "dev2", "dev3"];
+    let m = first_map_of("eu1", &names, root, rule, 1_700_000_000, 64, servers).unwrap();
+    m.validate().expect("a map nodes take");
+    let of = |s: &Server| m.dc(s.dc).map(|d| d.name.clone()).unwrap_or_default();
+    assert_eq!(m.servers.iter().map(of).collect::<Vec<_>>(), names);
+    assert_eq!(m.rule(), rule);
+    assert!(first_map_of("eu1", &[], root, rule, 1_700_000_000, 64, vec![]).is_err());
 }
 
 #[test]

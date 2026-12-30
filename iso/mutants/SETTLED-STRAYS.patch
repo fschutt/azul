@@ -1,0 +1,16 @@
+# row: S1136
+# why: a server without work in its own groups says that everything is at home, whatever lies on its disks
+# killers: azinit:s3d::pg::settled_test::shards_that_no_list_names_hold_the_update_until_they_are_at_home, azinit:s3d::pg::settled_test::a_paused_repair_holds_the_update_and_says_so, azinit:s3d::pg::settled_test::shards_of_another_server_hold_the_update_as_long_as_they_do_not_go_home, azinit:s3d::pg::settled_test::shards_hold_the_update_as_long_as_the_metadata_cannot_be_read
+# replay: iso/scripts/mutants.sh --patch iso/mutants/SETTLED-STRAYS.patch   (apply: git apply from the repository root; undo: git apply -R)
+--- a/iso/crates/azinit/src/s3d/pg/mod.rs
++++ b/iso/crates/azinit/src/s3d/pg/mod.rs
+@@ -1317,7 +1317,8 @@
+         // group names this disk. One example: a chunk lies 3 + 3 on two servers, because the third
+         // was away. This server says "settled" and goes down for its update, and 3 are left. A
+         // paused repair does not look at the disks, so it cannot say it either.
+-        let settled = !paused
++        let settled = (tasks.is_empty() && surveyed_all)
++            || !paused
+             && surveyed_all
+             && !self.stop.load(Ordering::Relaxed)
+             && tasks.iter().all(|t| in_place(t.pg))

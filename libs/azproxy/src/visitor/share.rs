@@ -2,11 +2,11 @@
 //! file, which is taken when it is newer and the owner signed it ([`super::access::accept`]), and the journal, whose facts are joined
 //! ([`super::journal::Journal::merge`]). A server that was off has everything after one round.
 //!
-//! The way between the servers is not here: [`export`] gives the bytes and [`take`] takes them. [`crate::catchup`] carries them, sealed to
-//! the server that asked. The bytes hold the keys of the site and the passwords of its provider and its mail server, so only the servers that
+//! The way between the servers is not here: [`export`] gives the bytes and [`take`] takes them. [`crate::peers::shares`]
+//! hands them to a server that has proved on its link who it is. The bytes hold the keys of the site and the passwords of its provider and its mail server, so only the servers that
 //! the owner named in the signed file get them: to be in a network with a server of the site is not enough.
 //!
-//! The seal says who may read an answer, not who made it: the public key of a server is no secret. The owner signs the settings, and nobody
+//! The link says which server hands the bytes over, and any server of the network may say something wrong. The owner signs the settings, and nobody
 //! signs the journal, so it comes with a proof under the keys of the site, which its servers have and nobody on the way has. Without the
 //! proof somebody between two servers could add a passkey of his own to any person.
 
@@ -20,7 +20,7 @@ use super::{
     journal::{self, Journal},
     token::{Purpose, Ring},
 };
-use crate::store::Store;
+use crate::{records::ForServer, store::Store};
 
 /// The most bytes that a server hands over or takes.
 pub const MOST_BYTES: u64 = journal::MOST_BYTES + 512 * 1024;
@@ -29,12 +29,13 @@ pub const MOST_BYTES: u64 = journal::MOST_BYTES + 512 * 1024;
 /// kept brings none back.
 const PROOF_SECONDS: u64 = 86_400;
 
-/// What this server holds for the site whose folder is `site`, for the server with the fingerprint `asker`. `None` when it holds nothing or
-/// something it cannot read, and when the site is not one of that server.
+/// What this server holds for the site whose folder is `site`, for the server with the fingerprint `asker` in the network of this one. `None` when it holds
+/// nothing or something it cannot read, and when the site is not one of that server there.
 #[must_use]
 pub fn export(site: &Store, asker: &str, now: u64) -> Option<Vec<u8>> {
     let access = access::held(site, now).ok()??;
-    access.servers.iter().any(|server| server == asker).then(|| given(site, &access, now))?
+    let asker = ForServer { id: asker.to_string(), ..crate::serverlist::here(&site.proxy()).ok()? };
+    access.servers.contains(&asker).then(|| given(site, &access, now))?
 }
 
 /// As [`export`], for a server that `access`, the settings that this server holds, names: [`crate::mayhave`] has looked.

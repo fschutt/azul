@@ -20,10 +20,10 @@ fn a_process_that_is_not_there_gives_nothing() {
 
 #[test]
 fn the_children_and_the_grandchildren_of_a_process_are_found() {
-    let mut child = Command::new("/bin/sh").args(["-c", "sleep 20 & wait"]).spawn().unwrap();
+    let mut child = Command::new(azul_testroom::child()).args(["leave", "20000", "reap"]).spawn().unwrap();
     let me = std::process::id();
     let mut found = Vec::new();
-    // the shell needs a moment to start the sleep
+    // the child needs a moment to start its own
     for _ in 0..100 {
         found = tree(me);
         if found.len() >= 3 {
@@ -33,7 +33,7 @@ fn the_children_and_the_grandchildren_of_a_process_are_found() {
     }
     assert_eq!(found[0], me);
     assert!(found.contains(&child.id()), "{found:?}");
-    assert!(found.len() >= 3, "the shell and its sleep are in the tree: {found:?}");
+    assert!(found.len() >= 3, "the child and its own child are in the tree: {found:?}");
     assert!(children(me).contains(&child.id()));
     let _ = child.kill();
     let _ = child.wait();

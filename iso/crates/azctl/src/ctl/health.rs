@@ -367,6 +367,13 @@ pub fn repair_status_text(d: &RepairStatusDoc) -> String {
             "cluster {}: every placement group is whole and in place\n",
             d.cluster
         )
+    } else if d.backlog.is_empty() && d.bytes_left == 0 {
+        // a node has just started, did not answer, or has not looked since a server went or came back
+        format!(
+            "cluster {}: not known yet whether there is something to copy or rebuild; ask again in a minute and \
+             stop no server until then\n",
+            d.cluster
+        )
     } else {
         format!(
             "cluster {}: {} to copy or rebuild at {}/s, done in {}\n",
@@ -390,6 +397,12 @@ pub fn repair_status_text(d: &RepairStatusDoc) -> String {
     for n in &d.nodes {
         if let Some(e) = &n.error {
             t.push_str(&format!("  {}: no answer ({e})\n", n.name));
+        }
+        if let Some(unsaved) = n.health.as_ref().map(|h| h.unsaved).filter(|n| *n > 0) {
+            t.push_str(&format!(
+                "  {}: {unsaved} chunks of uploads that were not finished are left out; they hold no update\n",
+                n.name
+            ));
         }
     }
     t

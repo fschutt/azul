@@ -11,5 +11,7 @@ description = "Azlin policy: the account policy table, inheritance, tightening a
 publish = false
 
 [dependencies]
+# The version of the client that a rule can ask for.
+azlin-regbase = { path = "../regbase" }
 azlin-seams = { path = "../seams" }
 thiserror = "2"

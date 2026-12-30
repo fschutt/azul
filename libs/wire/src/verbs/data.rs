@@ -19,7 +19,7 @@ use crate::{
     },
     question::{Answer, Ask},
     values::{
-        Count, List, ObjectLength, ReadBytes, ReadLength, Signatures, TreePlace, TreeRows,
+        Count, List, ObjectLength, ReadBytes, ReadLength, Rows, Signatures, TreePlace, TreeRows,
         WhyNotKnown,
     },
 };
@@ -69,10 +69,13 @@ impl Ask for PackPut {
     }
 
     fn check(&self) -> Result<(), Bad> {
-        if pack_id(&self.hash) == self.pack {
-            Ok(())
-        } else {
-            Err(Bad::NotAllowed { field: "pack" })
+        if pack_id(&self.hash) != self.pack {
+            return Err(Bad::NotAllowed { field: "pack" });
+        }
+        match self.class {
+            ObjectClass::Pack | ObjectClass::Repository => Ok(()),
+            // `pack_commit` refuses the name of a drop, so the whole body would be sent and written for nothing.
+            ObjectClass::Drop => Err(Bad::NotAllowed { field: "class" }),
         }
     }
 }
@@ -486,8 +489,20 @@ words! {
     /// Whether a list goes on.
     Rest {
         1 End,
-        /// The next question names the last object of this answer.
+        /// The next question names the last row of this answer, so this answer has at least one.
         2 More,
+    }
+}
+
+impl Rest {
+    /// # Errors
+    ///
+    /// More is to come, and there is no row that the next question could name. A client would ask the same question for ever.
+    pub(crate) fn check(self, rows: Rows) -> Result<(), Bad> {
+        match self {
+            Rest::More if rows.get() == 0 => Err(Bad::NotAllowed { field: "rest" }),
+            Rest::More | Rest::End => Ok(()),
+        }
     }
 }
 
