@@ -364,7 +364,7 @@ fn a_shutdown_ends_every_process() {
 #[test]
 fn many_calls_make_more_sandboxes_stand_by_and_quiet_makes_them_fewer() {
     let set = Arc::new(guest::set("shop.test", 1, std::path::Path::new("/nowhere")));
-    let mut entry = Entry { set, program: Program::Ready, id: String::new(), logs: Logs::open(None, &Limits::default()), ready: VecDeque::new(), starting: Vec::new(), wanted: 0, recent: VecDeque::new(), last_call: None, trouble: None, start_ms: 400, counts: Counts::default() };
+    let mut entry = Entry { start_ms: 400, ..Entry::new(set, String::new(), Logs::open(None, &Limits::default())) };
     let now = Instant::now();
     assert_eq!(entry.ahead(now, 3), 1);
     // Three calls a second, and a start takes 0.4 seconds.
@@ -530,24 +530,54 @@ fn calls_that_wait_for_a_program_take_no_place_from_the_version_that_is_ready() 
     });
 }
 
-/// Starts sandboxes for which the processors have worked as long as the test says.
-struct Computes {
+/// Starts sandboxes of which the test says how long the processors worked for them, and how many end when they are ready.
+struct Made {
     direct: Direct,
-    spent: Arc<Mutex<Duration>>,
+    spent: Mutex<Spent>,
+    ends: Mutex<(usize, Ended)>,
+    starts: AtomicUsize,
 }
 
-struct Computing {
+struct MadeCell {
     cell: Box<dyn Cell>,
-    spent: Arc<Mutex<Duration>>,
+    made: Arc<Made>,
+    ended: Option<Ended>,
 }
 
-impl Start for Computes {
-    fn start(&self, set: &Arc<FunctionSet>, logs: &Arc<Logs>) -> Result<Box<dyn Cell>, NoStart> {
-        Ok(Box::new(Computing { cell: self.direct.start(set, logs)?, spent: Arc::clone(&self.spent) }))
+impl Made {
+    fn new(spent: Spent) -> Arc<Made> {
+        Arc::new(Made { direct: Direct::new(), spent: Mutex::new(spent), ends: Mutex::new((0, Ended::ByItself(String::new()))), starts: AtomicUsize::new(0) })
+    }
+
+    /// The next `count` sandboxes end this way.
+    fn end(&self, count: usize, how: fn(String) -> Ended) {
+        *self.ends.lock().unwrap() = (count, how("exit code 0".to_string()));
+    }
+
+    fn starts(&self) -> usize {
+        self.starts.load(Ordering::SeqCst)
+    }
+
+    /// A runner with one site, whose version is not announced yet.
+    fn rig(self: &Arc<Made>) -> Rig {
+        Rig { pools: Pools::start(patient(), Arc::new(Starter(Arc::clone(self)))), logs: Logs::open(None, &Limits::default()), dir: Scratch::new("pool") }
     }
 }
 
-impl Cell for Computing {
+struct Starter(Arc<Made>);
+
+impl Start for Starter {
+    fn start(&self, set: &Arc<FunctionSet>, logs: &Arc<Logs>) -> Result<Box<dyn Cell>, NoStart> {
+        let cell = self.0.direct.start(set, logs)?;
+        self.0.starts.fetch_add(1, Ordering::SeqCst);
+        let mut ends = self.0.ends.lock().unwrap();
+        let ended = (ends.0 > 0).then(|| ends.1.clone());
+        ends.0 = ends.0.saturating_sub(1);
+        Ok(Box::new(MadeCell { cell, made: Arc::clone(&self.0), ended }))
+    }
+}
+
+impl Cell for MadeCell {
     fn stream(&self) -> &UnixStream {
         self.cell.stream()
     }
@@ -556,8 +586,8 @@ impl Cell for Computing {
         self.cell.grant(function)
     }
 
-    fn ended(&mut self) -> Option<String> {
-        self.cell.ended()
+    fn ended(&mut self) -> Option<Ended> {
+        self.ended.clone().or_else(|| self.cell.ended())
     }
 
     fn kill(&mut self) {
@@ -568,8 +598,8 @@ impl Cell for Computing {
         self.cell.grown_kib()
     }
 
-    fn spent(&self) -> Option<Duration> {
-        Some(*self.spent.lock().unwrap())
+    fn spent(&self) -> Spent {
+        *self.made.spent.lock().unwrap()
     }
 
     fn name(&self) -> String {
@@ -577,30 +607,154 @@ impl Cell for Computing {
     }
 }
 
+impl Rig {
+    fn ready(&self) -> u64 {
+        self.pools.view(Some("shop.test"))["sites"]["shop.test"]["versions"][0]["ready"].as_u64().unwrap()
+    }
+
+    fn until(&self, what: &str, is_so: impl Fn() -> bool) {
+        let until = Instant::now() + Duration::from_secs(60);
+        while !is_so() {
+            assert!(Instant::now() < until, "{what}: {} {}", self.pools.view(None), self.log());
+            thread::sleep(Duration::from_millis(10));
+        }
+    }
+}
+
+/// Longer than the keeper sleeps, twice: what it would do it has done.
+const KEEPER: Duration = Duration::from_millis(1200);
+
 /// A program could use the sandbox that waits for a call to compute for itself, on every server and all day.
 #[test]
 fn a_sandbox_that_computes_while_nobody_calls_it_is_ended_and_no_other_one_stands_by() {
-    // The start of a program takes time too, and that is not counted.
-    let spent = Arc::new(Mutex::new(Duration::from_secs(40)));
-    let starter = Computes { direct: Direct::new(), spent: Arc::clone(&spent) };
-    let rig = Rig { pools: Pools::start(patient(), Arc::new(starter)), logs: Logs::open(None, &Limits::default()), dir: Scratch::new("pool") };
+    // The start of a program takes time too. It counts for all sandboxes together, and not for this one.
+    let start = Duration::from_secs(4);
+    let made = Made::new(Spent::Known(start));
+    let rig = made.rig();
     rig.announce(set("shop.test", 1, rig.dir.path()));
     rig.until_ready("shop.test", 1, 1);
-    let ready = || rig.pools.view(Some("shop.test"))["sites"]["shop.test"]["versions"][0]["ready"].as_u64().unwrap();
-    *spent.lock().unwrap() += STANDS_BY_MAY;
-    thread::sleep(Duration::from_millis(1200));
-    assert!(ready() == 1 && !rig.log().contains("while nobody called it"), "{}", rig.log());
-    *spent.lock().unwrap() += Duration::from_millis(10);
-    let until = Instant::now() + Duration::from_secs(60);
-    while ready() > 0 {
-        assert!(Instant::now() < until, "{}", rig.log());
-        thread::sleep(Duration::from_millis(10));
-    }
+    *made.spent.lock().unwrap() = Spent::Known(start + STANDS_BY_MAY);
+    thread::sleep(KEEPER);
+    assert!(rig.ready() == 1 && !rig.log().contains("while nobody called it"), "{}", rig.log());
+    *made.spent.lock().unwrap() = Spent::Known(start + STANDS_BY_MAY + Duration::from_millis(10));
+    rig.until("it is ended", || rig.ready() == 0);
     assert!(rig.log().contains("computed for 1010 ms while nobody called it"), "{}", rig.log());
     // The site goes on: a call has a sandbox started for it, and none stands by after that.
     assert!(rig.call_of("shop.test", 1, &json!({ "do": "echo" }), Duration::from_secs(60)).unwrap().cold);
-    thread::sleep(Duration::from_millis(1200));
-    assert_eq!(ready(), 0, "{}", rig.log());
+    thread::sleep(KEEPER);
+    assert_eq!((rig.ready(), made.starts()), (0, 2), "{}", rig.log());
+}
+
+/// A program computes before it says that it is ready, which no limit for the time after that sees.
+#[test]
+fn a_program_that_computes_before_it_is_ready_has_no_second_sandbox_that_nobody_called() {
+    let made = Made::new(Spent::Known(UNASKED_MAY + Duration::from_secs(1)));
+    let rig = made.rig();
+    rig.announce(set("shop.test", 1, rig.dir.path()));
+    rig.until("the log names the time", || rig.log().contains("the processors worked 31000 ms for sandboxes that nobody called"));
+    // The one that is there may answer a call. After it none is started.
+    assert!(rig.call(&json!({ "do": "echo" })).is_ok());
+    thread::sleep(KEEPER);
+    assert_eq!((rig.ready(), made.starts()), (0, 1), "{}", rig.log());
+}
+
+/// A program says that it is ready and ends. The next one would do the same, all day and without one call.
+#[test]
+fn sandboxes_that_end_by_themselves_before_a_call_are_not_replaced_for_ever() {
+    let made = Made::new(Spent::Known(Duration::ZERO));
+    made.end(usize::MAX, Ended::ByItself);
+    let rig = made.rig();
+    rig.announce(set("shop.test", 1, rig.dir.path()));
+    rig.until("the log says it", || rig.log().contains("3 sandboxes in a row ended by themselves before a call came: none stands by"));
+    thread::sleep(KEEPER);
+    assert_eq!(made.starts(), 3, "{}", rig.log());
+    // One start for a call, and not one after the other for as long as it waits.
+    assert!(matches!(rig.call(&json!({ "do": "echo" })), Err(Failure::Failed(why)) if why.contains("4 sandboxes in a row")), "{}", rig.log());
+    assert_eq!(made.starts(), 4, "{}", rig.log());
+}
+
+/// The engine that serves all sites with PHP may end because of one of them. The others keep the sandboxes that stand by.
+#[test]
+fn sandboxes_that_end_because_of_others_are_replaced() {
+    let made = Made::new(Spent::Known(Duration::ZERO));
+    made.end(8, Ended::ByOthers);
+    let rig = made.rig();
+    rig.announce(set("shop.test", 1, rig.dir.path()));
+    rig.until_ready("shop.test", 1, 1);
+    rig.until("eight have ended", || made.starts() == 9);
+    thread::sleep(KEEPER);
+    assert!(rig.ready() == 1 && !rig.log().contains("none stands by"), "{}", rig.log());
+}
+
+#[test]
+fn an_answered_call_begins_the_count_of_the_ends_anew() {
+    let made = Made::new(Spent::Known(Duration::ZERO));
+    made.end(2, Ended::ByItself);
+    let rig = made.rig();
+    rig.announce(set("shop.test", 1, rig.dir.path()));
+    // Two end, the third one stands by and gets the call; the fourth one stands by.
+    rig.until("the third one stands by", || made.starts() == 3 && rig.ready() == 1);
+    assert!(rig.call(&json!({ "do": "echo" })).is_ok());
+    rig.until("the fourth one stands by", || made.starts() == 4 && rig.ready() == 1);
+    made.end(2, Ended::ByItself);
+    assert!(rig.call(&json!({ "do": "echo" })).is_ok());
+    rig.until("the seventh one stands by", || made.starts() == 7 && rig.ready() == 1);
+    thread::sleep(KEEPER);
+    assert!(rig.ready() == 1 && !rig.log().contains("none stands by"), "{}", rig.log());
+}
+
+/// "Not known" is not "nothing": a sandbox of which nobody can say what it does does not stand by.
+#[test]
+fn a_sandbox_that_cannot_be_measured_does_not_stand_by() {
+    for spent in [Spent::NotKnown, Spent::Gone] {
+        let made = Made::new(spent);
+        let rig = made.rig();
+        rig.announce(set("shop.test", 1, rig.dir.path()));
+        rig.until("the log says it", || rig.log().contains("cannot measure what a sandbox computes"));
+        thread::sleep(KEEPER);
+        assert_eq!((rig.ready(), made.starts()), (0, 1), "{spent:?} {}", rig.log());
+        assert!(rig.call(&json!({ "do": "echo" })).is_ok(), "{spent:?}");
+    }
+}
+
+#[test]
+fn after_an_hour_sandboxes_may_stand_by_again() {
+    let mut entry = Entry::new(Arc::new(guest::set("shop.test", 1, std::path::Path::new("/nowhere"))), String::new(), Logs::open(None, &Limits::default()));
+    let now = Instant::now();
+    entry.went_unasked(1, UNASKED_MAY + Duration::from_secs(1), None);
+    entry.judge(1, now);
+    assert_eq!(entry.ahead(now, 3), 0);
+    entry.judge(1, now + UNASKED_FOR - Duration::from_secs(1));
+    assert_eq!(entry.ahead(now, 3), 0);
+    entry.judge(1, now + UNASKED_FOR);
+    assert_eq!((entry.ahead(now, 3), entry.unasked.worked), (1, Duration::ZERO));
+}
+
+/// Has a host that never starts, although the compiler said that all is well.
+struct NoHost {
+    compiled: AtomicUsize,
+    starts: AtomicUsize,
+}
+
+impl Start for NoHost {
+    fn start(&self, _: &Arc<FunctionSet>, _: &Arc<Logs>) -> Result<Box<dyn Cell>, NoStart> {
+        self.starts.fetch_add(1, Ordering::SeqCst);
+        Err(NoStart::NotMade("the compiled program is damaged".to_string()))
+    }
+
+    fn make_ready(&self, _: &Arc<FunctionSet>) -> Result<(), NoStart> {
+        self.compiled.fetch_add(1, Ordering::SeqCst);
+        Ok(())
+    }
+}
+
+#[test]
+fn a_program_that_the_host_cannot_load_is_compiled_again_after_the_pauses_of_a_compiler() {
+    let starter = Arc::new(NoHost { compiled: AtomicUsize::new(0), starts: AtomicUsize::new(0) });
+    let rig = Rig { pools: Pools::start(patient(), Arc::clone(&starter) as Arc<dyn Start>), logs: Logs::open(None, &Limits::default()), dir: Scratch::new("pool") };
+    rig.announce(set_of(Of::TheSite, "shop.test", 1, rig.dir.path()));
+    rig.until("the second pause is longer", || rig.log().contains("the next try is in 4 seconds"));
+    assert_eq!((starter.compiled.load(Ordering::SeqCst), starter.starts.load(Ordering::SeqCst)), (2, 2), "{}", rig.log());
 }
 
 #[test]

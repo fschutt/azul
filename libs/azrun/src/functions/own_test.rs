@@ -124,12 +124,31 @@ fn a_late_start_does_not_bring_the_old_program_back() {
 #[test]
 fn a_compiler_is_over_its_time_by_the_work_of_the_processors_and_not_by_the_clock() {
     let limits = ProgramLimits::default();
-    let used = |processors: u64, clock: u64| Used { processors: Some(Duration::from_secs(processors)), clock: Duration::from_secs(clock), memory_kib: Some(1000) }.over(&limits);
+    let used = |processors: u64, clock: u64| Used { processors: Spent::Known(Duration::from_secs(processors)), clock: Duration::from_secs(clock), memory: Memory::Kib(1000) }.over(&limits);
     assert_eq!([used(5, 590), used(60, 60), used(61, 61), used(5, 601)], [None, None, Some(Came::TooLong), Some(Came::NoTurn)]);
-    // Where the system does not say it, only the clock is left.
-    let not_known = |clock: u64| Used { processors: None, clock: Duration::from_secs(clock), memory_kib: None }.over(&limits);
-    assert_eq!([not_known(600), not_known(601)], [None, Some(Came::NoTurn)]);
-    assert_eq!(Used { processors: None, clock: Duration::ZERO, memory_kib: Some((768 << 10) + 1) }.over(&limits), Some(Came::TooMuch));
+}
+
+#[test]
+fn what_cannot_be_measured_of_a_compiler_is_no_leave_to_take_it() {
+    let limits = ProgramLimits::default();
+    let used = |processors: Spent, clock: u64, memory: Memory| Used { processors, clock: Duration::from_secs(clock), memory }.over(&limits);
+    // The time of the processors: the clock counts for it.
+    for processors in [Spent::NotKnown, Spent::Gone] {
+        assert_eq!([used(processors, 60, Memory::Kib(1000)), used(processors, 61, Memory::Kib(1000))], [None, Some(Came::TooLong)], "{processors:?}");
+    }
+    // The memory: a process that ends has none for a moment. After that nobody would keep the limit, but where the system does it itself.
+    let known = Spent::Known(Duration::from_secs(1));
+    let memory = [Memory::Kib(768 << 10), Memory::Kib((768 << 10) + 1), Memory::NotKnownFor(LAST_STEP), Memory::NotKnownFor(LAST_STEP * 2), Memory::Capped];
+    assert_eq!(memory.map(|memory| used(known, 30, memory)), [None, Some(Came::TooMuch), None, Some(Came::NotMeasured), None]);
+}
+
+/// The compiler has a line and pauses of its own. A sandbox that starts takes one of the places of all sites, and does not wait there for a compiler.
+#[test]
+fn a_start_compiles_nothing() {
+    let dir = Scratch::new("own");
+    let sandboxes = sandboxes(&dir, Caps::default());
+    let Err(why) = own(&sandboxes, &version(&dir, "a.test", 1)).host(&sandboxes) else { panic!("it has a host") };
+    assert!(matches!(&why, NoStart::NotMade(why) if why.contains("server/own.wasm")), "{why:?}");
 }
 
 #[test]
@@ -137,7 +156,7 @@ fn a_program_that_is_too_large_is_not_even_read() {
     let dir = Scratch::new("own");
     let set = version(&dir, "a.test", 1);
     let sandboxes = sandboxes(&dir, Caps::default()).with_limits(ProgramLimits { file_bytes: 10, ..ProgramLimits::default() });
-    let Err(why) = own(&sandboxes, &set).host(&sandboxes) else { panic!("it has a host") };
+    let Err(why) = own(&sandboxes, &set).make_ready(&sandboxes) else { panic!("it was compiled") };
     assert!(matches!(&why, NoStart::OverLimit(why) if why.contains("server/own.wasm") && why.contains("may have 10")), "{why:?}");
 }
 
@@ -162,6 +181,7 @@ fn the_end_of_a_compiler_says_which_limit_it_met_or_what_is_wrong_with_the_progr
     failed(None, ended(101 << 8));
     failed(None, Came::Ended(End::NotKnown));
     failed(None, Came::NoTurn);
+    failed(None, Came::NotMeasured);
     failed(Some(Word::Failed("the disk is full".to_string())), ended(0));
     failed(None, ended(9));
     failed(None, Came::Ended(End::ServerMemory));

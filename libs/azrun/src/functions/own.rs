@@ -33,8 +33,15 @@ use serde_json::{json, Value};
 use super::{
     host::{locked, Host, Launch, Sandboxes},
     pool::NoStart,
+    turns::Waited,
 };
-use crate::{cap::End, child, room, sys, walls::Walls};
+use crate::{
+    cap::End,
+    child,
+    room::{self, Spent},
+    sys,
+    walls::Walls,
+};
 
 /// How often a compiler is looked at while it works.
 const LOOK_EVERY: Duration = Duration::from_millis(20);
@@ -53,7 +60,7 @@ pub struct ProgramLimits {
     /// The most bytes of the file.
     pub file_bytes: u64,
     /// The time that the processors may work for its compiler. It counts nothing while others have the processors: a program is not over this limit because the
-    /// server is busy.
+    /// server is busy. Where the system does not say this time, the one of the clock counts for it.
     pub compile_time: Duration,
     /// How long its compiler may take by the clock. Over it the server was too busy, and the next try is soon.
     pub compile_wait: Duration,
@@ -108,24 +115,42 @@ enum Came {
     TooMuch,
     /// It was ended here, because it got too little of the processors for too long.
     NoTurn,
+    /// It was ended here, because nobody could say how much memory it has, and it has no cap of the system.
+    NotMeasured,
     /// It was ended here, because the version ended.
     Unneeded,
 }
 
-/// What a compiler has taken until now. `None` where the system does not say it.
+/// What a compiler has taken until now.
 #[derive(Clone, Copy, Debug)]
 struct Used {
-    processors: Option<Duration>,
+    processors: Spent,
     clock: Duration,
-    memory_kib: Option<u64>,
+    memory: Memory,
+}
+
+#[derive(Clone, Copy, Debug)]
+enum Memory {
+    Kib(u64),
+    /// The system does not say it, and it keeps the limit itself.
+    Capped,
+    /// The system has not said it for so long, and nobody else keeps the limit. A process that ends has no memory for a moment before it is gone.
+    NotKnownFor(Duration),
 }
 
 impl Used {
     /// The limit that it went over. The system keeps the one for the memory too, where the caps are in force: this one is for the others.
     fn over(&self, limits: &ProgramLimits) -> Option<Came> {
-        if self.memory_kib.is_some_and(|kib| kib > limits.compile_bytes >> 10) {
-            Some(Came::TooMuch)
-        } else if self.processors.is_some_and(|time| time > limits.compile_time) {
+        match self.memory {
+            Memory::Kib(kib) if kib > limits.compile_bytes >> 10 => return Some(Came::TooMuch),
+            Memory::NotKnownFor(time) if time > LAST_STEP => return Some(Came::NotMeasured),
+            Memory::Kib(_) | Memory::Capped | Memory::NotKnownFor(_) => {}
+        }
+        let worked = match self.processors {
+            Spent::Known(time) => time,
+            Spent::Gone | Spent::NotKnown => self.clock,
+        };
+        if worked > limits.compile_time {
             Some(Came::TooLong)
         } else {
             (self.clock > limits.compile_wait).then_some(Came::NoTurn)
@@ -139,6 +164,7 @@ fn verdict(called: &str, limits: &ProgramLimits, word: Option<Word>, came: Came)
     match (came, word) {
         (Came::TooLong, _) => Err(NoStart::OverLimit(format!("compiling {called} took longer than the {} seconds of a processor that a program of a site may take", limits.compile_time.as_secs()))),
         (Came::NoTurn, _) => Err(NoStart::Failed(format!("{called} was not compiled in {} seconds: the server had too little time for it", limits.compile_wait.as_secs()))),
+        (Came::NotMeasured, _) => Err(NoStart::Failed(format!("{called} was not compiled: the server cannot measure the memory of its compiler"))),
         (Came::TooMuch, _) => Err(memory()),
         (Came::Unneeded, _) => Err(over()),
         (Came::Ended(_), Some(Word::Compiled)) => Ok(()),
@@ -221,11 +247,11 @@ impl Own {
         })
     }
 
-    /// The host of this program, which is compiled and started when it is not there.
+    /// The host of this program, which is started when it is not there.
     ///
     /// # Errors
     ///
-    /// [`NoStart`], with the name that the site has for the program, or with the limit that it went over.
+    /// [`NoStart::NotMade`] when the program has to be compiled first ([`Own::make_ready`]), and [`NoStart::Failed`] when the host cannot be started.
     pub(super) fn host(&self, with: &Sandboxes) -> Result<Arc<Host>, NoStart> {
         let made = self.host_at(&mut locked(&self.stand), with);
         // Whoever ended the version while this worked did not wait for it.
@@ -242,7 +268,7 @@ impl Own {
     ///
     /// # Errors
     ///
-    /// As [`Own::host`].
+    /// [`NoStart`], with the name that the site has for the program, or with the limit that it went over.
     pub(super) fn make_ready(&self, with: &Sandboxes) -> Result<(), NoStart> {
         let made = self.compiled(&mut locked(&self.stand), with);
         if self.over.load(Ordering::SeqCst) { Err(over()) } else { made }
@@ -264,7 +290,9 @@ impl Own {
             Stand::Runs(host) if !host.gone() => return Ok(Arc::clone(host)),
             // What it had compiled is still there.
             Stand::Runs(_) => *stand = Stand::Compiled,
-            Stand::NotCompiled | Stand::Compiled => self.compiled(stand, with)?,
+            Stand::Compiled => {}
+            // Not here: a compiler has pauses and a line of its own, and whoever starts a sandbox holds one of the places of all sites.
+            Stand::NotCompiled => return Err(NoStart::NotMade(format!("{} is not compiled", self.called))),
         }
         let launch = self.to_serve(with);
         let place = with.caps.functions_of_one_site(with.caps.one_site_mib(), &|refused| launch.say(refused));
@@ -273,7 +301,7 @@ impl Own {
             host.end();
             // The compiled program may be damaged: the compiler looks at it again.
             *stand = Stand::NotCompiled;
-            return Err(NoStart::Failed(why));
+            return Err(NoStart::NotMade(why));
         }
         *stand = Stand::Runs(Arc::clone(&host));
         Ok(host)
@@ -329,7 +357,10 @@ impl Own {
         if file.len() > limits.file_bytes {
             return Err(NoStart::OverLimit(format!("{} has {} bytes, and a program of a site may have {}", self.called, file.len(), limits.file_bytes)));
         }
-        let _turn = with.turns.wait(&self.site);
+        let _turn = match with.turns.wait(&self.site, &self.over) {
+            Waited::Turn(turn) => turn,
+            Waited::Over => return Err(over()),
+        };
         if self.over.load(Ordering::SeqCst) {
             return Err(over());
         }
@@ -341,21 +372,26 @@ impl Own {
             launch.say(&format!("it does not stand behind the others: {error}"));
         }
         drop(begun.child.stdin.take());
-        let Some(output) = begun.child.stdout.take() else { return Err("the compiler has no output".to_string().into()) };
-        let (word, stopped) = self.watch(begun.child.id(), &words_of(output)?, limits);
-        let status = match stopped {
-            Some(_) => {
-                sys::signal_group(begun.child.id(), true);
-                begun.child.wait().ok()
+        let words = match begun.child.stdout.take().ok_or_else(|| "the compiler has no output".to_string()).and_then(words_of) {
+            Ok(words) => words,
+            Err(why) => {
+                // drop: it was ended here
+                let _ = end(&mut begun.child);
+                return Err(why.into());
             }
+        };
+        let (word, stopped) = self.watch(begun.child.id(), begun.place.cap_mib().is_some(), &words, limits);
+        let status = match stopped {
+            Some(_) => end(&mut begun.child),
             None => by_itself(&mut begun.child),
         };
         verdict(&self.called, limits, word, stopped.unwrap_or_else(|| Came::Ended(begun.place.how(status))))
     }
 
-    /// Waits for the last word of a compiler, or for the first limit that it goes over.
-    fn watch(&self, pid: u32, words: &Receiver<Word>, limits: &ProgramLimits) -> (Option<Word>, Option<Came>) {
+    /// Waits for the last word of a compiler, or for the first limit that it goes over. `capped`: the system keeps the limit for its memory.
+    fn watch(&self, pid: u32, capped: bool, words: &Receiver<Word>, limits: &ProgramLimits) -> (Option<Word>, Option<Came>) {
         let began = Instant::now();
+        let mut measured = began;
         let mut last = None;
         loop {
             match words.recv_timeout(LOOK_EVERY) {
@@ -366,7 +402,15 @@ impl Own {
             let stopped = if self.over.load(Ordering::SeqCst) {
                 Some(Came::Unneeded)
             } else {
-                Used { processors: room::spent(pid), clock: began.elapsed(), memory_kib: child::rss_kib(pid) }.over(limits)
+                let memory = match child::rss_kib(pid) {
+                    Some(kib) => {
+                        measured = Instant::now();
+                        Memory::Kib(kib)
+                    }
+                    None if capped => Memory::Capped,
+                    None => Memory::NotKnownFor(measured.elapsed()),
+                };
+                Used { processors: room::spent(pid), clock: began.elapsed(), memory }.over(limits)
             };
             if stopped.is_some() {
                 return (last, stopped);
@@ -391,6 +435,12 @@ fn words_of(output: ChildStdout) -> Result<Receiver<Word>, String> {
     Ok(told)
 }
 
+/// Ends a process with all that it started.
+fn end(child: &mut Child) -> Option<ExitStatus> {
+    sys::signal_group(child.id(), true);
+    child.wait().ok()
+}
+
 /// Waits for the end of a process whose output has ended. One that stays is ended.
 fn by_itself(child: &mut Child) -> Option<ExitStatus> {
     let until = Instant::now() + LAST_STEP;
@@ -401,8 +451,7 @@ fn by_itself(child: &mut Child) -> Option<ExitStatus> {
             Err(_) => break,
         }
     }
-    sys::signal_group(child.id(), true);
-    child.wait().ok()
+    end(child)
 }
 
 #[cfg(test)]

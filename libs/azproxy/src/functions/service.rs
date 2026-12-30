@@ -251,6 +251,9 @@ impl Service {
     /// Lays out the files of a version and announces it, when that is still to do.
     fn tell_version(&mut self, to: &To<'_>, site: &Arc<Site>, is_live: bool) -> Result<(), String> {
         let root = to.store.proxy_root();
+        // Before the files: a version that waits for a secret would have them laid out again at every look.
+        let secrets = site.meta.as_deref().map_or_else(|| Ok(Vec::new()), |meta| secrets_for(to.store, to.shared, to.host, meta, to.relay)).map_err(|why| why.words(to.host))?;
+        let set = set_of(site, to.host, is_live, secrets, to.relay.cloned(), self.door.as_ref().map(Door::socket))?;
         // Once for each version: this looks at every file of it.
         if !self.told.contains_key(&site.version) || self.laid.get(&site.version) != Some(&site.root) {
             if let Some(group) = to.group {
@@ -259,8 +262,6 @@ impl Service {
             bridge::materialize_tree(site.dir(), env!("CARGO_PKG_VERSION"), to.group).map_err(|note| format!("the files of version {} cannot be laid out: {note}", site.version))?;
             self.laid.insert(site.version, site.root);
         }
-        let secrets = site.meta.as_deref().map_or_else(|| Ok(Vec::new()), |meta| secrets_for(to.store, to.shared, to.host, meta, to.relay)).map_err(|why| why.words(to.host))?;
-        let set = set_of(site, to.host, is_live, secrets, to.relay.cloned(), self.door.as_ref().map(Door::socket))?;
         let told = (set.id(), is_live);
         if self.told.get(&site.version) != Some(&told) {
             to.link.announce_functions(&set).map_err(|note| format!("app runner: {note}"))?;
@@ -295,14 +296,14 @@ impl Service {
         // A preview that made room for a version of the owner has no files any more.
         self.shown.retain(|shown| Some(shown.site.root) == live || shown.site.dir().is_dir());
         // Why a version has no functions, each in a sentence: it waits for a secret, its files cannot be laid out, or the runner does not take it. The others go on.
-        let (mut live_waits, mut beside) = (None, String::new());
+        let (mut live_waits, mut beside) = (None, Vec::new());
         let to = To { store, shared, host, relay: relay.as_ref(), group, link: &link };
         for site in self.shown.iter().map(|shown| Arc::clone(&shown.site)).collect::<Vec<_>>() {
             let is_live = Some(site.root) == live;
             match self.tell_version(&to, &site, is_live) {
                 Ok(()) => {}
                 Err(why) if is_live => live_waits = Some(why),
-                Err(why) => beside = format!("version {} waits: {why}", site.version),
+                Err(why) => beside.push(format!("version {} waits: {why}", site.version)),
             }
         }
         for version in known.iter().filter_map(|one| one["version"].as_u64()).filter(|version| !self.shown.iter().any(|shown| shown.site.version == *version)) {
@@ -313,6 +314,7 @@ impl Service {
         if let Some(why) = live_waits {
             return Err(why);
         }
+        let beside = beside.join("; ");
         let state = link.state(None).map_err(|note| format!("app runner: {note}"))?;
         let number = self.shown.iter().find(|shown| Some(shown.site.root) == live).map(|shown| shown.site.version);
         let Some(number) = number else { return Ok(Told { ready: true, beside }) };

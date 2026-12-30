@@ -206,11 +206,28 @@ pub(crate) fn parent(pid: u32) -> Option<u32> {
 /// How the system writes the time of a process: in hundredths of a second, on x86-64 and on ARM64 (`USER_HZ`).
 const TICKS_IN_A_SECOND: u64 = 100;
 
+/// What the system says of the time that the processors worked for a process.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Spent {
+    Known(Duration),
+    /// There is no such process any more. A system without `/proc` answers the same.
+    Gone,
+    /// The process may be there, and the system does not say it. Whoever has a limit for the time takes this for over the limit.
+    NotKnown,
+}
+
+/// `ESRCH`.
+const NO_SUCH_PROCESS: i32 = 3;
+
 /// The time that the processors worked for the process `pid` with all its threads. Unlike the clock it stands still while others have the processors.
-/// `None` for one that has ended, and on a system that does not say it.
 #[must_use]
-pub fn spent(pid: u32) -> Option<Duration> {
-    spent_in(&text_of(format!("/proc/{pid}/stat")).ok()?)
+pub fn spent(pid: u32) -> Spent {
+    match text_of(format!("/proc/{pid}/stat")) {
+        Ok(text) => spent_in(&text).map_or(Spent::NotKnown, Spent::Known),
+        // The second one comes when the process ends between the opening of the file and the reading.
+        Err(error) if error.kind() == io::ErrorKind::NotFound || error.raw_os_error() == Some(NO_SUCH_PROCESS) => Spent::Gone,
+        Err(_) => Spent::NotKnown,
+    }
 }
 
 /// The fields 14 and 15 of `/proc/PID/stat`: the time in the program, and the time in the system for it.

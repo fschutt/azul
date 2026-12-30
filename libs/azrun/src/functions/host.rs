@@ -51,16 +51,17 @@ use super::{
     doors::Open,
     own::{self, Folder, Own, ProgramLimits},
     php_words,
-    pool::{Cell, Later, NoStart, Start},
+    pool::{Cell, Ended, Later, NoStart, Start},
     set::{Function, FunctionSet, Runtime},
     turns::Turns,
 };
 use crate::{
-    cap::{Caps, Group, Place},
+    cap::{Caps, End, Group, Place},
     engine::{self, Landlock},
     logs::{redact, Logs},
     refusals::{Heard, Refusals},
-    room, sys,
+    room::{self, Spent},
+    sys,
     walls::Walls,
 };
 
@@ -93,7 +94,7 @@ pub(super) fn locked<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 #[derive(Default)]
 struct Process {
     pid: Option<u32>,
-    ended: Option<String>,
+    ended: Option<Ended>,
 }
 
 type Processes = Mutex<HashMap<String, Arc<Mutex<Process>>>>;
@@ -266,7 +267,8 @@ impl Host {
             if value.get("ready").is_some() {
                 self.set(Ok(()));
             } else if let Some(process) = process("started") {
-                let pid = value.get("pid").and_then(Value::as_u64).and_then(|pid| u32::try_from(pid).ok());
+                // A host that somebody broke into could name any process, and that one would be measured in the place of the sandbox.
+                let pid = value.get("pid").and_then(Value::as_u64).and_then(|pid| u32::try_from(pid).ok()).filter(|pid| room::parent(*pid) == Some(self.pid));
                 locked(&process).pid = pid;
                 // When the memory of the machine ends, the kernel takes this process, and not the runner or an app of a site.
                 if let Some(Err(error)) = pid.map(|pid| room::child_ends_first(pid, self.pid, room::Mark::OneOfSeveral)).filter(|_| cfg!(target_os = "linux")) {
@@ -277,7 +279,12 @@ impl Host {
                 // The system ends with signal 9. Each of its ends is taken off the count, also when nobody waits for that sandbox any more.
                 let for_memory = (value.get("signal").and_then(Value::as_i64) == Some(9)).then(|| self.place.one_ended_for_memory()).flatten();
                 if let Some(process) = process("ended") {
-                    locked(&process).ended = Some(for_memory.map_or_else(|| value.get("how").and_then(Value::as_str).unwrap_or("it ended").to_string(), |how| how.to_string()));
+                    locked(&process).ended = Some(match for_memory {
+                        None => Ended::ByItself(value.get("how").and_then(Value::as_str).unwrap_or("it ended").to_string()),
+                        // The cap that the program of this site has for itself.
+                        Some(how @ End::OwnCap { .. }) => Ended::ByItself(how.to_string()),
+                        Some(how @ (End::AppCap { .. } | End::FunctionsCap { .. } | End::AllAppsCap { .. } | End::ServerMemory | End::CauseNotRead(_) | End::Status(_) | End::NotKnown)) => Ended::ByOthers(how.to_string()),
+                    });
                 }
             }
         }
@@ -544,7 +551,7 @@ pub(super) fn start_host(launch: Launch, place: Place, caps: Arc<Caps>, refusals
             let how = host.place.how(child.wait().ok());
             host.set(Err(format!("the engine of the sandboxes ended ({how})")));
             for process in locked(&host.processes).values() {
-                locked(process).ended.get_or_insert_with(|| "its engine ended".to_string());
+                locked(process).ended.get_or_insert_with(|| Ended::ByOthers("its engine ended".to_string()));
             }
             drop(folder);
         })
@@ -599,7 +606,7 @@ fn collect(arrivals: &Receiver<(u8, UnixStream)>, process: &Mutex<Process>) -> R
     // Its number is needed too: by it the runner knows how much memory it has.
     while found.iter().any(Option::is_none) || locked(process).pid.is_none() {
         if let Some(how) = &locked(process).ended {
-            return Err(format!("the sandbox ended before it began: {how}"));
+            return Err(format!("the sandbox ended before it began: {}", how.how()));
         }
         if Instant::now() >= until {
             return Err("the sandbox did not begin in time".to_string());
@@ -751,7 +758,7 @@ impl Cell for Sandbox {
         if &answer == b"ok\n" { Ok(()) } else { Err("the sandbox refused its limits".to_string()) }
     }
 
-    fn ended(&mut self) -> Option<String> {
+    fn ended(&mut self) -> Option<Ended> {
         locked(&self.owned.process).ended.clone()
     }
 
@@ -763,8 +770,8 @@ impl Cell for Sandbox {
         self.owned.anonymous_kib().map(|now| now.saturating_sub(self.settled_kib))
     }
 
-    fn spent(&self) -> Option<Duration> {
-        locked(&self.owned.process).pid.and_then(room::spent)
+    fn spent(&self) -> Spent {
+        locked(&self.owned.process).pid.map_or(Spent::NotKnown, room::spent)
     }
 
     fn settled(&mut self) {

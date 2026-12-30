@@ -6,6 +6,16 @@ use std::{
 
 use super::*;
 
+static GOES_ON: AtomicBool = AtomicBool::new(false);
+
+/// The turn of a version that does not end.
+fn turn_of<'a>(turns: &'a Turns, site: &str) -> Turn<'a> {
+    match turns.wait(site, &GOES_ON) {
+        Waited::Turn(turn) => turn,
+        Waited::Over => panic!("{site} is not over"),
+    }
+}
+
 /// Waits until `count` threads stand in the line.
 fn until_waiting(turns: &Turns, count: usize) {
     let until = Instant::now() + Duration::from_secs(20);
@@ -18,7 +28,7 @@ fn until_waiting(turns: &Turns, count: usize) {
 #[test]
 fn a_site_with_many_programs_makes_another_wait_for_one_of_them() {
     let turns = Arc::new(Turns::new(1));
-    let first = turns.wait("many.test");
+    let first = turn_of(&turns, "many.test");
     let (tell, told) = channel();
     let mut threads = Vec::new();
     // Seven more versions of the first site, then one of another.
@@ -27,7 +37,7 @@ fn a_site_with_many_programs_makes_another_wait_for_one_of_them() {
         threads.push(thread::spawn({
             let turns = Arc::clone(&turns);
             move || {
-                let turn = turns.wait(site);
+                let turn = turn_of(&turns, site);
                 tell.send(at).unwrap();
                 drop(turn);
             }
@@ -46,20 +56,38 @@ fn a_site_with_many_programs_makes_another_wait_for_one_of_them() {
 #[test]
 fn one_site_never_has_two_turns_and_the_others_go_past_it() {
     let turns = Arc::new(Turns::new(2));
-    let first = turns.wait("many.test");
+    let first = turn_of(&turns, "many.test");
     let (tell, told) = channel();
     let again = {
         let (turns, tell) = (Arc::clone(&turns), tell.clone());
         thread::spawn(move || {
-            let _turn = turns.wait("many.test");
+            let _turn = turn_of(&turns, "many.test");
             tell.send("many.test").unwrap();
         })
     };
     until_waiting(&turns, 1);
     // The second place is free, and the one that waits for it has a turn already.
-    drop(turns.wait("one.test"));
+    drop(turn_of(&turns, "one.test"));
     assert!(told.try_recv().is_err(), "one site has two turns");
     drop(first);
     again.join().unwrap();
     assert_eq!(told.recv().unwrap(), "many.test");
+}
+
+/// The version before it is compiled for ten minutes. Who ended this one meanwhile does not wait for that.
+#[test]
+fn a_version_that_ended_leaves_the_line() {
+    let turns = Arc::new(Turns::new(1));
+    let first = turn_of(&turns, "many.test");
+    let over = Arc::new(AtomicBool::new(false));
+    let waits = {
+        let (turns, over) = (Arc::clone(&turns), Arc::clone(&over));
+        thread::spawn(move || matches!(turns.wait("one.test", &over), Waited::Over))
+    };
+    until_waiting(&turns, 1);
+    over.store(true, Ordering::SeqCst);
+    assert!(waits.join().unwrap(), "it has a turn");
+    assert_eq!(turns.waiting(), 0);
+    drop(first);
+    assert!(turns.lock().last.is_empty());
 }

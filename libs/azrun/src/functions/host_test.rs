@@ -114,6 +114,22 @@ fn a_host_has_so_many_connections_that_say_nothing_and_another_process_has_none(
     drop(of_a_host([Some(5000), Some(100)]));
 }
 
+/// A host that somebody broke into names a process of another site, or the runner. That one would be measured in the place of its sandbox.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_host_cannot_name_a_process_that_is_not_its_own() {
+    let host = Host { pid: std::process::id(), ..Arc::into_inner(host_of_nobody()).unwrap() };
+    let mut child = Command::new(std::env::current_exe().unwrap()).args(["--list"]).stdin(Stdio::null()).stdout(Stdio::null()).spawn().unwrap();
+    for id in ["own", "runner"] {
+        locked(&host.processes).insert(id.to_string(), Arc::default());
+    }
+    // Its parent is this process until somebody waits for it, also when it has ended already.
+    host.listen(io::Cursor::new(format!("{{\"started\":\"own\",\"pid\":{}}}\n{{\"started\":\"runner\",\"pid\":{}}}\n", child.id(), std::process::id())));
+    let pid_of = |id: &str| locked(&locked(&host.processes)[id]).pid;
+    assert_eq!((pid_of("own"), pid_of("runner")), (Some(child.id()), None));
+    child.wait().unwrap();
+}
+
 #[test]
 fn programs_are_compiled_one_after_the_other_unless_the_server_is_large() {
     let limits = ProgramLimits::default();
@@ -755,6 +771,23 @@ fn engine_a_broken_module_is_an_error_with_its_name() {
         // The usual next try is after a second.
         thread::sleep(Duration::from_millis(1500));
         assert_eq!(rig.told("start_failed"), 1, "{why}: {}", rig.log());
+    }
+}
+
+/// The limit for a sandbox that stands by is one second of the processors in an hour. This is what an honest one takes.
+#[test]
+#[cfg_attr(not(feature = "real-engine-tests"), ignore = "needs the engine")]
+fn engine_a_sandbox_that_stands_by_takes_next_to_none_of_the_processors() {
+    for of in BOTH {
+        let rig = Rig::started(of, PoolLimits { ahead: 1, ..limits() }, |_, _| {});
+        // What the start leaves to do is over.
+        thread::sleep(Duration::from_secs(2));
+        let before = rig.told("unasked_ms");
+        thread::sleep(Duration::from_secs(120));
+        let took = rig.told("unasked_ms") - before;
+        println!("{of:?}: {before} ms until it stood by, then {took} ms in two minutes");
+        // 33 ms in two minutes would be a second in an hour. The system counts in steps of 10 ms.
+        assert!(took <= 10 && rig.told("ready") == 1, "{took} ms, {}", rig.log());
     }
 }
 

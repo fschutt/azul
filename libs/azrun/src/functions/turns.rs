@@ -6,8 +6,15 @@
 
 use std::{
     collections::{BTreeMap, VecDeque},
-    sync::{Condvar, Mutex, MutexGuard, PoisonError},
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Condvar, Mutex, MutexGuard, PoisonError,
+    },
+    time::Duration,
 };
+
+/// How often whoever stands in the line looks whether its version is over.
+const LOOK_EVERY: Duration = Duration::from_millis(250);
 
 #[derive(Debug, Default)]
 struct State {
@@ -44,6 +51,16 @@ impl State {
         if let Some(at) = self.running.iter().position(|have| have == site) {
             self.running.swap_remove(at);
         }
+        self.forgets();
+    }
+
+    /// The one with this number waits no more.
+    fn leaves(&mut self, own: u64) {
+        self.waiting.retain(|(number, _)| *number != own);
+        self.forgets();
+    }
+
+    fn forgets(&mut self) {
         if self.running.is_empty() && self.waiting.is_empty() {
             self.last.clear();
         }
@@ -66,6 +83,15 @@ pub struct Turn<'a> {
     site: String,
 }
 
+/// How the wait for a turn ended.
+#[derive(Debug)]
+#[must_use]
+pub enum Waited<'a> {
+    Turn(Turn<'a>),
+    /// The version ended meanwhile.
+    Over,
+}
+
 impl Turns {
     /// `most` programs are compiled at the same moment.
     #[must_use]
@@ -77,21 +103,27 @@ impl Turns {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Waits for a turn of `site`.
-    pub fn wait(&self, site: &str) -> Turn<'_> {
+    /// Waits for a turn of `site`, and leaves the line when `over` is set: a turn may last for minutes.
+    pub fn wait(&self, site: &str, over: &AtomicBool) -> Waited<'_> {
         let mut state = self.lock();
         let own = state.next;
         state.next += 1;
         state.waiting.push_back((own, site.to_string()));
         loop {
+            if over.load(Ordering::SeqCst) {
+                state.leaves(own);
+                drop(state);
+                self.changed.notify_all();
+                return Waited::Over;
+            }
             if let Some(at) = state.next_turn(self.most).filter(|at| state.waiting[*at].0 == own) {
                 state.begins(at);
                 drop(state);
                 // Another turn may be free: whoever is the next one looks again.
                 self.changed.notify_all();
-                return Turn { turns: self, site: site.to_string() };
+                return Waited::Turn(Turn { turns: self, site: site.to_string() });
             }
-            state = self.changed.wait(state).unwrap_or_else(PoisonError::into_inner);
+            state = self.changed.wait_timeout(state, LOOK_EVERY).unwrap_or_else(PoisonError::into_inner).0;
         }
     }
 
