@@ -20,26 +20,26 @@
 //! 2. **The old wrap goes last.** This module never deletes, and no function gives a list to delete
 //!    before the new wraps are stored: [`may_go`] looks at what is stored and at what the log says now. It can
 //!    be asked again after every power cut and gives the same answer.
-//! 3. **Another key than the one in the log is refused**, whoever hands it out: [`open_with_way`],
-//!    [`open_on_device`] and [`open_older`] compare what they opened with the key that the entry names.
-//!
-//! [`open_with_way`]: super::recovery::open_with_way
+//! 3. **Another key than the one in the log is refused**, whoever hands it out: [`open_person_key`] and
+//!    [`open_person_keys`] compare what they opened with the key that the entry names.
 //!
 //! Caller: ENROLL-WIRE (the first device, a new device, the ways back), KEYS-IN (AzDrive, when a key is
 //! due), TEAMLOG-APPLY ([`check_nobody_left_out`], [`may_go`]).
 
 use std::collections::BTreeSet;
 
-use azul_crypto::kem::KemPublic;
+use azul_crypto::kem::{KemPublic, KemSecret};
 use azul_crypto::policy::Policy;
 
-use super::recovery::{named_key, seal_to_way, SetNumber, StandingWays, Way, WaysError};
-use super::{open, open_with, wrap, Signer, StrongDirectory, StrongEnvelope, StrongError, StrongKeys, StrongPublic, Target};
-use crate::envelope::Ctx;
+pub use super::ctx::{KeyWrap, WrapName};
+pub use super::ring::{Opened, WrapFailed};
+
+use super::recovery::{SetNumber, StandingWays, Way, WaysError};
+use super::ring::{open_all, Named};
+use super::{unseal, wrap, Ctx, Holds, Signer, StrongEnvelope, StrongError, StrongKeys, StrongPublic, Target};
 use crate::ids::{ChainSeq, DeviceId, Epoch, KeyId, MemberId};
 use crate::member::{KeyBundle, KeyError};
 use crate::seam::Entropy;
-use crate::sign::VerifyAt;
 
 /// A key of a person as the team log names it.
 ///
@@ -50,8 +50,22 @@ pub struct PersonKey {
     pub epoch: Epoch,
     /// The public halves.
     pub keys: StrongPublic,
-    /// The place of the entry that names it. The devices that signed its envelopes are looked up there.
+    /// The place of the entry that names it.
     pub since: ChainSeq,
+}
+
+impl PersonKey {
+    /// What an envelope with this key of `member` says about itself. A server compares it
+    /// ([`StrongEnvelope::check`]), and so does whoever opens it.
+    ///
+    /// Caller: this module, TEAMLOG-APPLY.
+    pub fn ctx(&self, member: &MemberId, name: &WrapName) -> Ctx {
+        let of = match name {
+            WrapName::Key { .. } => Holds::Person(*member),
+            WrapName::Older { .. } => Holds::OlderPerson(*member),
+        };
+        Ctx { of, epoch: self.epoch, key: KeyId::of_kem(&self.keys.kem) }
+    }
 }
 
 /// A device that counts, and the key that things are sealed to for it.
@@ -80,45 +94,6 @@ pub struct Person {
     pub devices: Vec<PersonDevice>,
     /// The ways back: the set that counts and those that wait.
     pub ways: StandingWays,
-}
-
-/// The name of a stored envelope that has a key of the person inside.
-///
-/// Caller: the store of the envelopes (TEAMLOG-APPLY), this module.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub enum WrapName {
-    /// The key with this number, sealed to a device or to a way back.
-    Key {
-        /// The number of the key inside.
-        epoch: Epoch,
-        /// The id of the public key that it is sealed to: `recipient` in azlin/1.
-        to: KeyId,
-    },
-    /// The link: the key with this number, sealed to the key after it.
-    Older {
-        /// The number of the key inside.
-        epoch: Epoch,
-    },
-}
-
-impl WrapName {
-    /// The number of the key inside.
-    pub fn epoch(&self) -> Epoch {
-        match self {
-            WrapName::Key { epoch, .. } | WrapName::Older { epoch } => *epoch,
-        }
-    }
-}
-
-/// An envelope with its name.
-///
-/// Caller: what [`make_missing`] gives, for `TeamChange.keys`.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct PersonWrap {
-    /// Its name.
-    pub name: WrapName,
-    /// The envelope.
-    pub envelope: StrongEnvelope,
 }
 
 /// The key before the newest one, for whoever makes the envelopes.
@@ -207,7 +182,8 @@ pub fn check_nobody_left_out(person: &Person, stored: &BTreeSet<WrapName>) -> Re
 /// # Errors
 ///
 /// `Key(BundleMismatch)`: `key` or the older key is not the one that the log names.
-/// `Key(NotNextEpoch)`: the older key is not the one before the newest, or it is the same key again.
+/// `Key(NotNextEpoch)`: the older key is not from before the newest, or it is the same key again.
+/// `BadReceiver`: the key of a device or of a way is no key, and the error has its id.
 /// `Ways(LeftOut)` cannot happen here and is checked all the same.
 ///
 /// Caller: ENROLL-WIRE, KEYS-IN.
@@ -219,7 +195,7 @@ pub fn make_missing(
     stored: &BTreeSet<WrapName>,
     signer: &Signer<'_>,
     ent: &mut dyn Entropy,
-) -> Result<Vec<PersonWrap>, StrongError> {
+) -> Result<Vec<KeyWrap>, StrongError> {
     let public = StrongKeys::from_bundle(key)?.public()?;
     if public != person.key.keys {
         return Err(StrongError::Key(KeyError::BundleMismatch));
@@ -227,32 +203,27 @@ pub fn make_missing(
     let epoch = person.key.epoch;
     let mut made = Vec::new();
     let mut have = stored.clone();
-    for device in &person.devices {
-        let name = WrapName::Key { epoch, to: KeyId::of_kem(&device.kem) };
+    let plaintext = key.to_plaintext();
+    for (_, to) in receivers(person) {
+        let name = WrapName::Key { epoch, to: KeyId::of_kem(to) };
         if have.insert(name) {
-            let ctx = Ctx::member_key(&person.member);
-            let envelope = wrap(policy, &Target { to: &device.kem, ctx: &ctx }, key.to_plaintext().expose(), signer, ent)?;
-            made.push(PersonWrap { name, envelope });
-        }
-    }
-    for (_, way) in person.ways.all() {
-        let name = WrapName::Key { epoch, to: KeyId::of_kem(&way.seal) };
-        if have.insert(name) {
-            let envelope = seal_to_way(policy, key, &person.member, way, signer, ent)?;
-            made.push(PersonWrap { name, envelope });
+            let ctx = person.key.ctx(&person.member, &name);
+            let envelope = wrap(policy, &Target { to, ctx: &ctx }, plaintext.expose(), signer, ent)?;
+            made.push(KeyWrap { name, envelope });
         }
     }
     match (older, epoch.prev()) {
         (Older::First, None) | (Older::NotHeld, Some(_)) => {}
-        (Older::Held { key: older, named }, Some(before)) if named.epoch == before && named.keys != public => {
+        (Older::Held { key: older, named }, Some(_)) if named.epoch < epoch && named.keys != public => {
             if StrongKeys::from_bundle(older)?.public()? != named.keys {
                 return Err(StrongError::Key(KeyError::BundleMismatch));
             }
-            let name = WrapName::Older { epoch: before };
+            let name = WrapName::Older { epoch: named.epoch, to: KeyId::of_kem(&public.kem) };
             if have.insert(name) {
-                let ctx = Ctx::older_person(&person.member, before);
-                let envelope = wrap(policy, &Target { to: &public.kem, ctx: &ctx }, older.to_plaintext().expose(), signer, ent)?;
-                made.push(PersonWrap { name, envelope });
+                let ctx = named.ctx(&person.member, &name);
+                let target = Target { to: &public.kem, ctx: &ctx };
+                let envelope = wrap(policy, &target, older.to_plaintext().expose(), signer, ent)?;
+                made.push(KeyWrap { name, envelope });
             }
         }
         (Older::First | Older::Held { .. }, Some(_)) | (Older::NotHeld | Older::Held { .. }, None) => {
@@ -269,18 +240,16 @@ pub fn make_missing(
 /// Which stored envelopes may be deleted, now that the entry counts and its envelopes are stored.
 /// `person` is the person as the log has her at this moment, never as she will be.
 ///
-/// Until everybody has the newest key, the answer is [`MayGo::NotYet`]. Then these go:
-///
-/// * the newest key for a device that was taken out, or for a way of a set that was replaced;
-/// * an older key for a device, if the links from it to the newest key are all there;
-/// * any key for a way of a set that was replaced, under the same condition.
+/// Until everybody has the newest key, the answer is [`MayGo::NotYet`]. Then these go: the envelopes for a
+/// device that was taken out and for a way of a set that was replaced, with the newest key, and with every
+/// older one that the links reach from the newest.
 ///
 /// These stay:
 ///
 /// * the links;
-/// * an older key for a way that still stands. *Reason:* a thief with Anna's phone can bring a new key
-///   and seal rubbish to her paper. With the envelope from before, the paper still opens everything that
-///   Anna had until then;
+/// * an older key for a device or a way that still stands. *Reason:* a thief with Anna's phone can bring a new
+///   key, seal rubbish to her paper and make a link that opens nothing. With the envelopes from before, the
+///   paper and the laptop still open everything that Anna had until then;
 /// * a key with a higher number than the log has. Its entry may be on its way.
 ///
 /// Caller: TEAMLOG-APPLY (after the entry was written), and again at any later time.
@@ -289,66 +258,86 @@ pub fn may_go(person: &Person, stored: &BTreeSet<WrapName>) -> MayGo {
         return MayGo::NotYet(who);
     }
     let newest = person.key.epoch;
-    let devices: BTreeSet<KeyId> = person.devices.iter().map(|device| KeyId::of_kem(&device.kem)).collect();
-    let ways: BTreeSet<KeyId> = person.ways.all().map(|(_, way)| KeyId::of_kem(&way.seal)).collect();
+    let stand: BTreeSet<KeyId> = receivers(person).map(|(_, to)| KeyId::of_kem(to)).collect();
+    let linked: BTreeSet<Epoch> = stored
+        .iter()
+        .filter_map(|name| match name {
+            WrapName::Older { epoch, .. } => Some(*epoch),
+            WrapName::Key { .. } => None,
+        })
+        .collect();
     // The oldest key that the newest one opens through the links.
     let mut reached = newest;
-    while let Some(before) = reached.prev() {
-        if !stored.contains(&WrapName::Older { epoch: before }) {
-            break;
-        }
+    while let Some(before) = reached.prev().filter(|before| linked.contains(before)) {
         reached = before;
     }
     let goes = |name: &WrapName| match name {
         WrapName::Older { .. } => false,
-        WrapName::Key { epoch, to } => {
-            let still_wanted = ways.contains(to) || (*epoch == newest && devices.contains(to));
-            *epoch <= newest && *epoch >= reached && !still_wanted
-        }
+        WrapName::Key { epoch, to } => (reached..=newest).contains(epoch) && !stand.contains(to),
     };
     MayGo::These(stored.iter().copied().filter(goes).collect())
 }
 
-/// Opens the newest key of the person on one of her devices.
-///
-/// # Errors
-///
-/// As [`open`](super::open), and `Key(BundleMismatch)` for another key than the one in the log.
-///
-/// Caller: ENROLL-WIRE (a new device), KEYS-IN (after a `member_rekey` of another device).
-pub fn open_on_device(
-    policy: &Policy,
-    envelope: &StrongEnvelope,
-    device: &StrongKeys,
-    member: &MemberId,
-    named: &PersonKey,
-    dir: &dyn StrongDirectory,
-    at: VerifyAt,
-) -> Result<KeyBundle, StrongError> {
-    let plaintext = open(policy, envelope, device, &Ctx::member_key(member), dir, at)?;
-    named_key(&plaintext, &named.keys)
+/// A key of a person, and whose it is.
+struct OfPerson<'a> {
+    member: &'a MemberId,
+    named: &'a PersonKey,
 }
 
-/// Opens a link: the key before `newer`. `named` is what the log says about that key, `at` the place of
-/// the entry that brought `newer`.
+impl Named for OfPerson<'_> {
+    type Key = KeyBundle;
+
+    fn epoch(&self) -> Epoch {
+        self.named.epoch
+    }
+
+    fn open(&self, policy: &Policy, wrap: &KeyWrap, me: &KemSecret) -> Result<KeyBundle, StrongError> {
+        let plaintext = unseal(policy, &wrap.envelope, &self.named.ctx(self.member, &wrap.name), me)?;
+        let bundle = KeyBundle::from_plaintext(&plaintext).map_err(StrongError::Key)?;
+        if StrongKeys::from_bundle(&bundle)?.public()? == self.named.keys {
+            Ok(bundle)
+        } else {
+            Err(StrongError::Key(KeyError::BundleMismatch))
+        }
+    }
+
+    fn opens_links(key: &KeyBundle) -> Result<KemSecret, StrongError> {
+        Ok(StrongKeys::from_bundle(key)?.kem)
+    }
+}
+
+/// Opens one key of the person with the secret `me`: that of a device, of a way back
+/// ([`WayKeys::seal_secret`](super::recovery::WayKeys::seal_secret)), or of a later key.
+///
+/// The signature is not asked. The log names the right key, so it is right whoever has sealed it: the laptop
+/// that has burned since, or a phone that came long after the key was made.
 ///
 /// # Errors
 ///
-/// As [`open_on_device`].
+/// `CtxMismatch`: it says that it holds another key. `Crypto`: `me` does not open it, or a byte was changed.
+/// `Key(BundleMismatch)`: another key is inside than the one in the log. The envelope says which device sealed it.
 ///
-/// Caller: ENROLL-WIRE and KEYS-IN: whoever has the newest key walks down, one link after the other, to
-/// the key that something old is sealed to.
-pub fn open_older(
+/// Caller: ENROLL-WIRE (a new device, the ways back), KEYS-IN (after a `member_rekey` of another device).
+pub fn open_person_key(policy: &Policy, wrap: &KeyWrap, member: &MemberId, named: &PersonKey, me: &KemSecret) -> Result<KeyBundle, StrongError> {
+    OfPerson { member, named }.open(policy, wrap, me)
+}
+
+/// Opens every key of the person that the secrets in `mine` reach: the newest one, and through the links the
+/// older ones, to which something old may still be sealed. `named` is what the log says about each key.
+///
+/// # Errors
+///
+/// `Crypto`: one of `mine` is no key. An envelope that does not open is no error: it stands in
+/// [`Opened::failed`].
+///
+/// Caller: whoever is signed in.
+pub fn open_person_keys(
     policy: &Policy,
-    link: &StrongEnvelope,
-    newer: &KeyBundle,
     member: &MemberId,
-    named: &PersonKey,
-    dir: &dyn StrongDirectory,
-    at: VerifyAt,
-) -> Result<KeyBundle, StrongError> {
-    let newer = StrongKeys::from_bundle(newer)?;
-    let ctx = Ctx::older_person(member, named.epoch);
-    let plaintext = open_with(policy, link, newer.kem_secret(), &ctx, dir, at)?;
-    named_key(&plaintext, &named.keys)
+    named: &[PersonKey],
+    stored: &[KeyWrap],
+    mine: &[&KemSecret],
+) -> Result<Opened<KeyBundle>, StrongError> {
+    let named: Vec<OfPerson<'_>> = named.iter().map(|named| OfPerson { member, named }).collect();
+    open_all(policy, &named, stored, mine)
 }
