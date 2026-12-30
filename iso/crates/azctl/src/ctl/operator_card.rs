@@ -1,7 +1,7 @@
 //! `azctl operator-card`: the card a customer adds this storage service with, in AzDrive, azdrive and the Sync SDK.
 //!
 //! Azlin's own service is built into the apps. Every other operator gives its customers a signed card: its name, the
-//! address of its token server, the hosts of its storage and the key its prices are signed with. The apps know the
+//! address of its token server, the hosts of its storage and who signs its prices. The apps know the
 //! operator by the hash of the card's public key, so whoever answers at the address later cannot be anyone else, and a
 //! move to another address takes a new card signed with the same key. The reader is azul's
 //! `libs/appkit-config/src/operators.rs`; it says what each field may hold. This module writes that format and nothing
@@ -14,6 +14,7 @@
 
 use anyhow::{anyhow, bail};
 use azlin_proto::args;
+use azlin_proto::placement::prices::PriceAnchor;
 use azlin_token::tiers::{MAX_OPERATOR_CARD, OPERATOR_CARD_KEY};
 use azul_crypto::registry::SUITE_STRONG_1024;
 use azul_crypto::rng::{OsRng, Rng};
@@ -33,10 +34,6 @@ use super::{keychain, map, out};
 /// The domain of a card's signature, and the words the id is hashed with (the reader's constants).
 const CARD_DOMAIN: &str = "azlin-operator-card-v1";
 const ID_WORDS: &[u8] = b"azlin-operator-id-v1";
-
-/// The most price keys that a reader takes on one card. azctl names one: the map key that has signed the price lists. One is 3,500
-/// characters long.
-const MAX_PRICE_KEYS: usize = 3;
 
 /// What the operator says of itself.
 #[derive(Debug, Clone, Default)]
@@ -122,7 +119,7 @@ fn is_this_computer(url: &str) -> bool {
     matches!(host, "127.0.0.1" | "[::1]" | "localhost")
 }
 
-/// The card of `words`, number `serial`, naming the price keys `prices`, signed with `keys`.
+/// The card of `words`, number `serial`, signed with `keys`. `prices` says who signs what the operator sells.
 ///
 /// # Errors
 ///
@@ -132,7 +129,7 @@ pub fn card(
     keys: &SigningKeys,
     words: &Words,
     serial: i64,
-    prices: &[(u32, String)],
+    prices: &PriceAnchor,
     rng: &mut dyn Rng,
 ) -> anyhow::Result<CardDoc> {
     let name = words.name.trim();
@@ -149,10 +146,10 @@ pub fn card(
             "the token server is reached over https:// (--token-server https://token.example.com)"
         );
     }
-    if words.hosts.len() > 16 || prices.len() > MAX_PRICE_KEYS {
-        bail!("a card names at most 16 hosts and {MAX_PRICE_KEYS} price keys");
+    if words.hosts.len() > 16 {
+        bail!("a card names at most 16 hosts");
     }
-    let mut body = json!({ "name": name, "token_server": server, "serial": serial });
+    let mut body = json!({ "name": name, "token_server": server, "serial": serial, "prices": prices.to_string() });
     if !words.contact.trim().is_empty() {
         body["contact"] = json!(words.contact.trim());
     }
@@ -161,13 +158,6 @@ pub fn card(
     } else {
         body["hosts"] = json!(words.hosts);
     }
-    body["price_keys"] = prices
-        .iter()
-        .map(|(generation, key)| {
-            json!({ "generation": generation, "suite": SUITE_STRONG_1024.0, "key": key })
-        })
-        .collect::<Vec<Value>>()
-        .into();
     let bytes = serde_json::to_vec(&body)?;
     let set = sig::sign(&Policy::strongest(), keys, CARD_DOMAIN, &bytes, rng)
         .map_err(|e| anyhow!("the card could not be signed: {e}"))?;
@@ -252,7 +242,7 @@ pub async fn stored(ctl: &Ctl, env: &str) -> anyhow::Result<Option<CardDoc>> {
 }
 
 /// The body of the card `text`, when `keys` signed it. The database is no authority on what this operator said: whoever
-/// writes there could name a price key of his own.
+/// writes there could name a root key of his own.
 fn own_body(keys: &SigningKeys, text: &str) -> Option<Value> {
     let card: Value = serde_json::from_str(text).ok()?;
     let field = |name: &str| STANDARD.decode(card[name].as_str()?).ok();
@@ -289,13 +279,14 @@ pub async fn published_name(ctl: &Ctl, env: &str) -> anyhow::Result<Option<Strin
 
 /// `operator-card publish`: a new card with the words given, stored for the token server.
 ///
-/// It names this keychain's map key as the only one for prices. A rotation of that key signs every price list again, so no list needs
-/// an older key; and when the older one was stolen, an app that has the new card takes no price from the thief.
+/// It names the root key and the cluster, and the newest map key as the lowest one that counts ([`map::price_anchor`]). So a customer
+/// who adds the card today takes no price by an earlier key, and one who added it a year ago needs no new card: the prices bring the
+/// root key's word for the map key that signed them. The map key itself is not needed here.
 pub async fn publish(ctl: &Ctl, env: &str, words: &Words) -> anyhow::Result<(CardDoc, bool)> {
-    let own = map::map_key(env).ok_or_else(|| {
+    let prices = map::price_anchor(&map::own_trust(ctl, env).await?).ok_or_else(|| {
         out::err(
             out::NOT_CONFIGURED,
-            "no map key in this keychain, and the card names the key the prices are signed with: `azctl map key init`",
+            "the root key vouches for no map key in the control database, and the card says who signs the prices: `azctl map key init`",
         )
     })?;
     let (keys, made) = key_of(env)?;
@@ -308,13 +299,7 @@ pub async fn publish(ctl: &Ctl, env: &str, words: &Words) -> anyhow::Result<(Car
         .and_then(|body| body["serial"].as_i64())
         .unwrap_or(0);
     let serial = now().max(last.saturating_add(1));
-    let doc = card(
-        &keys,
-        words,
-        serial,
-        &[(own.gen, own.public().to_string())],
-        &mut OsRng,
-    )?;
+    let doc = card(&keys, words, serial, &prices, &mut OsRng)?;
     ctl.client
         .execute(
             "insert into tax_settings(key, value, day) values(?, ?, ?) on conflict(key) do update set value = excluded.value, day = excluded.day",
@@ -329,7 +314,7 @@ pub async fn publish(ctl: &Ctl, env: &str, words: &Words) -> anyhow::Result<(Car
 pub enum Renewed {
     /// The operator has published none.
     NoCard,
-    /// It names the new key.
+    /// It names the newest map key as the lowest one that counts.
     Card { serial: i64 },
     /// The key that signs the card is on another computer.
     OtherComputer,
@@ -337,7 +322,8 @@ pub enum Renewed {
     NotOwn,
 }
 
-/// Publishes the card once more with the words that it has, so that it names the map key of now.
+/// Publishes the card once more with the words that it has, after the map key was replaced: whoever adds it from now on takes no price
+/// by the old key.
 ///
 /// # Errors
 /// The database or the keychain does not answer, or as [`publish`].

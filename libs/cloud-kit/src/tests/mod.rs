@@ -48,6 +48,7 @@ mod paid;
 mod pending;
 mod plan_action;
 mod period;
+mod prices;
 /// The orders this client sends and the answers it reads, as the contract's fixture has them: the token
 /// server is tested against the same one.
 mod purchase;

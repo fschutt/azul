@@ -91,6 +91,10 @@ azlin-space-log = { path = "../libs/space-log" }
 # The servers check with them what a device has signed.
 azlin-teamlog = { path = "../libs/teamlog" }
 azlin-spaces = { path = "../libs/spaces" }
+# The rules of the links and of the file requests, for the servers.
+azlin-links = { path = "../libs/links" }
+azlin-linkpass = { path = "../libs/linkpass" }
+azlin-requests = { path = "../libs/requests" }
 azlin-chain = { path = "../libs/chain" }
 azlin-policy = { path = "../libs/policy" }
 # A program that is started, the filter of system calls.

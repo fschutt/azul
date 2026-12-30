@@ -531,6 +531,18 @@ impl Client {
         rpc::Ping::decode(&body).map_err(ClusterError::Decode)
     }
 
+    /// `/rpc/at-home`: whether all pieces are at home, as the peer sees it for its groups and its disks.
+    pub async fn at_home(
+        &self,
+        node: u64,
+    ) -> Result<crate::s3d::upgrade::at_home::AtHome, ClusterError> {
+        let wait = Duration::from_secs(3);
+        let body = self
+            .send(node, Method::GET, "/rpc/at-home", &[], Bytes::new(), wait)
+            .await?;
+        rpc::decode(&body).map_err(ClusterError::Decode)
+    }
+
     /// `/rpc/gc`: the leader time before which the peer's last clean sweep of the delete queues
     /// had seen every row (none: no clean sweep yet). An old release answers 404.
     pub async fn gc_swept(&self, node: u64) -> Result<Option<i64>, ClusterError> {

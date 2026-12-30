@@ -19,7 +19,8 @@
 //!   every account in id order, every revocation, the anchors, the voters and the key epochs. The
 //!   checkpoint's state hash and the divergence check of S40. Behind the digest of an account stands
 //!   the one of its signed log entries ([`crate::entries::entries_digest`]) with a marker of its own,
-//!   and only when it has any.
+//!   and only when it has any. The rows about its spaces follow in the same way
+//!   ([`crate::space_rows::space_rows_digest`]).
 //!
 //! The hashed message starts with the domain (the bytes, no length) and a version byte, then the
 //! sections: each section is `0x01` and a row for every row, then `0x00`. The format is pinned by a
@@ -36,6 +37,7 @@ use crate::rows::{
     AccountRow, DeviceRow, FamilyRow, GroupMemberRow, GroupPolicyRow, GroupRow, LogLine, MemberRow,
     RevocationRow, RevocationSubject,
 };
+use crate::space_rows::space_rows_digest;
 use crate::store::{GroupMemberKey, KeyEpochKey, LogSeq, PageLimit, RegistryRead, PAGE_MAX};
 
 /// The domain of the whole-registry digest.
@@ -62,6 +64,9 @@ const GROUPS_FOLLOW: u8 = 2;
 
 /// The digest of the signed log entries of the account before it follows (only when it has one).
 const ENTRIES_FOLLOW: u8 = 3;
+
+/// The digest of the rows about the spaces of the account before it follows (only when it has one).
+const SPACE_ROWS_FOLLOW: u8 = 4;
 
 /// Where a digest's message goes: a hasher, or a buffer for a test that wants to read it.
 pub(crate) trait Sink {
@@ -304,6 +309,10 @@ fn write_registry(r: &impl RegistryRead, sink: &mut impl Sink) -> Result<(), Sto
             if let Some(entries) = entries_digest(r, &row.account)? {
                 sink.put(&[ENTRIES_FOLLOW]);
                 sink.put(&entries);
+            }
+            if let Some(rows) = space_rows_digest(r, &row.account)? {
+                sink.put(&[SPACE_ROWS_FOLLOW]);
+                sink.put(&rows);
             }
         }
         if done {

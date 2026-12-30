@@ -14,6 +14,7 @@ use std::collections::HashMap;
 use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::Mutex;
 
+use azlin_proto::pghealth::AwayMark;
 use azlin_proto::placement::liveness::{Liveness, Subject};
 use azlin_proto::placement::{ClusterMap, DiskId, DiskState, ServerId};
 
@@ -29,12 +30,22 @@ pub const MAINTENANCE_SECS: azlin_proto::units::Secs = azlin_proto::units::Secs:
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ClusterView {
     committed: Vec<(Subject, Liveness)>,
+    /// The last change of who is away that the table has. None before the table was read.
+    mark: Option<AwayMark>,
 }
 
 impl ClusterView {
-    /// The group's committed table as read.
-    pub fn committed(table: Vec<(Subject, Liveness)>) -> ClusterView {
-        ClusterView { committed: table }
+    /// The group's committed table as read, with every change of who is away up to `mark`.
+    pub fn committed(table: Vec<(Subject, Liveness)>, mark: AwayMark) -> ClusterView {
+        ClusterView {
+            committed: table,
+            mark: Some(mark),
+        }
+    }
+
+    /// The last change of who is away that this view knows; none before the table was read.
+    pub fn mark(&self) -> Option<AwayMark> {
+        self.mark
     }
 
     /// The group's committed table alone: what it says about the other servers' subjects (a

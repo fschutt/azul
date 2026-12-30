@@ -27,6 +27,7 @@ use azlin_proto::hrana::{HranaError, HttpPost, Rows, Stmt};
 use azlin_proto::ladder::{self, GB};
 use azlin_proto::placement::map::ClusterMap;
 use azlin_proto::placement::names::{ClusterName, RootId};
+use azlin_proto::placement::prices::SignedList;
 use azlin_proto::placement::rows;
 use azlin_proto::placement::sign::{
     self as mapsign, Issuer, KeyRow, MapMemory, MapRefusal, MapRow, MapTrust, Refusal,
@@ -36,10 +37,12 @@ use azlin_proto::prices::{
     SignedRow, Sold, SoldTier, TierState,
 };
 use azlin_proto::units::{UnixSecs, WorkerClock};
+use base64::engine::general_purpose::STANDARD;
+use base64::Engine as _;
 use serde::Serialize;
 use serde_json::{json, Value};
 
-use azlin_contract::{Legal, RetentionAddon, SignedLadderWire, TiersAnswer};
+use azlin_contract::{Legal, RetentionAddon, TiersAnswer};
 
 use crate::tax_settings::{self, Reading};
 use crate::{log_err, Config, Problem, Response, Service};
@@ -142,7 +145,9 @@ pub struct PriceView {
     /// settlement (`s3_permission:` settings); the others of that kind are not sold.
     pub s3_permitted: BTreeSet<String>,
     /// The signed rows of the versions in `book`: what an app checks the prices with.
-    pub signed: BTreeMap<u64, SignedLadderWire>,
+    pub signed: BTreeMap<u64, SignedList>,
+    /// The rows of the map keys that count here: with them an app sees that the root key vouches for the one that signed.
+    pub keys: Vec<KeyRow>,
     /// The rows that `book` was read from. When rows are deleted, these are read once more, by the keys that count by then.
     pub rows: PriceRows,
     /// The operator's card (`azctl operator-card`), as it was stored; none: this server has no
@@ -575,6 +580,7 @@ async fn load<H: HttpPost>(svc: &Service<H>, now: i64) -> Result<PriceView, Hran
         problems,
         s3_permitted,
         signed,
+        keys: trust.rows().to_vec(),
         rows: read,
         operator_card,
     })
@@ -755,7 +761,7 @@ pub async fn answer<H: HttpPost>(
     let view = view(svc, now).await;
     let wanted = wanted.filter(|c| view.sells_in(c));
     let mut problems = Vec::new();
-    let (scheduled_changes, signed_changes) =
+    let (scheduled_changes, coming) =
         azlin_priceview::scheduled_changes(&view.book, &view.signed, now, &mut problems);
     let mut out = TiersAnswer {
         tiers: Vec::new(),
@@ -780,7 +786,7 @@ pub async fn answer<H: HttpPost>(
         legal: legal_wire(),
         scheduled_changes,
         ladder: None,
-        signed_changes,
+        signed: None,
     };
     let Some(ladder) = view.active(now) else {
         out.unavailable_reason = Some(String::from("no_price_ladder"));
@@ -789,7 +795,14 @@ pub async fn answer<H: HttpPost>(
     let gate = sellable(svc, &view, &ladder, &view.sold, now);
     (out.tiers, out.unavailable) =
         azlin_priceview::offers(&ladder, &gate, wanted.as_deref(), cash, &mut problems);
-    out.ladder = azlin_priceview::ladder_ref(&ladder, &view.signed);
+    out.ladder = azlin_priceview::ladder_ref(&ladder);
+    match azlin_priceview::signed_prices(&ladder, coming, &view.signed, &view.keys)
+        .map(|prices| prices.to_bytes())
+    {
+        Some(Ok(bytes)) => out.signed = Some(STANDARD.encode(bytes)),
+        Some(Err(why)) => problems.push(format!("no app can check the prices: {why}")),
+        None => {}
+    }
     for problem in problems {
         log_err(&format!("prices: {problem}"));
     }
