@@ -20,7 +20,6 @@ use azlin_wire::verbs::{
 use super::keys::seals_to;
 use super::lists::list_now;
 use super::sealed::Inside;
-use crate::damaged::Called;
 use crate::dispatch::sync::read::head_now;
 use crate::dispatch::team_log::{team_now, NoTeam};
 use crate::dispatch::Checks;
@@ -47,7 +46,7 @@ pub struct Reader {
 pub struct NoRight;
 
 /// Which keys of a space somebody gets: those that are wrapped to him or to a group in which he is now, and the older ones that his rights
-/// reach back to. Whoever only sends files gets the address of his file request and no key.
+/// reach back to. Whoever only sends files gets no key: the key of his file request stands in the entry that made it.
 #[derive(Clone, Debug)]
 pub struct MayFetch {
     manages: BTreeSet<Grantee>,
@@ -103,14 +102,14 @@ pub fn may_fetch(
 }
 
 impl MayFetch {
-    /// Whether he may have the key of the space himself, and not only the address of a file request.
+    /// Whether they may have the key of the space, and do not only send files.
     pub(super) fn has_the_key(&self) -> bool {
         !self.reads.is_empty()
     }
 
-    /// What they are in the list: they themselves and their groups. A wrap for one of these is a wrap for them.
-    pub(super) fn names(&self) -> impl Iterator<Item = &Grantee> {
-        self.reads.iter().chain(&self.sends)
+    /// The names under which they read in the space: their own and those of their groups. A wrap for one of these is a wrap for them.
+    pub(super) const fn names(&self) -> &BTreeSet<Grantee> {
+        &self.reads
     }
 
     /// Whether they may give the space a new key at any time.
@@ -132,16 +131,7 @@ impl MayFetch {
     /// Whoever may read key 6 and not key 5 gets key 6 itself, and not key 5 wrapped to it.
     fn reaches(&self, to: KeyFor, place: &WrapPlace) -> bool {
         match to {
-            KeyFor::Somebody(to) => match place.kind {
-                WrapKind::RequestAddress => self.reads.contains(&to) || self.sends.contains(&to),
-                WrapKind::MemberKey
-                | WrapKind::GroupKey
-                | WrapKind::SpaceKey
-                | WrapKind::Escrow
-                | WrapKind::Older
-                | WrapKind::Names
-                | WrapKind::Recovery => self.reads.contains(&to),
-            },
+            KeyFor::Somebody(to) => self.reads.contains(&to),
             KeyFor::LaterKey => self.older.iter().any(|view| view.contains(place.epoch)),
         }
     }
@@ -200,8 +190,7 @@ pub fn part(
 ) -> Result<Part, StoreError> {
     let most = most.max(1);
     let (account, space) = (list.account(), list.id());
-    let whose = may.reads.iter().chain(&may.sends).copied();
-    let whose = whose.map(KeyFor::Somebody);
+    let whose = may.reads.iter().copied().map(KeyFor::Somebody);
     let mut first: BTreeMap<WrapPlace, WrappedKey> = BTreeMap::new();
     for to in whose.chain([KeyFor::LaterKey]) {
         let mut found = 0usize;
@@ -284,9 +273,8 @@ pub(super) fn each_key_from(
     each_key(rows, account, space, to, begin.place(), each)
 }
 
-/// Everybody who should have the newest key of a space and has no wrap of it, or one that does not open, and everybody who sends to a file request
-/// and does not have its address. They come in the order of [`MissingWrap`], from the one behind `after` on. Whoever has no good public key at the moment is not among
-/// them: nobody could seal to him.
+/// Everybody who should have the newest key of a space and has no wrap of it, or one that does not open. They come in the order of [`MissingWrap`],
+/// from the one behind `after` on. Whoever has no good public key at the moment is not among them: nobody could seal to them.
 ///
 /// # Errors
 ///
@@ -301,25 +289,25 @@ pub fn missing(
     let Some(newest) = list.key_epoch() else {
         return Ok((Vec::new(), Rest::End));
     };
-    let mut should: BTreeMap<MissingWrap, (Grantee, Inside)> = BTreeMap::new();
-    for grant in list.active_grants() {
-        let inside = should_have(grant, newest);
+    let mut should: BTreeMap<MissingWrap, (Grantee, WrapPlace)> = BTreeMap::new();
+    for grant in list.active_grants().filter(|grant| grant.reads()) {
         if let Some(NewestKey::Good { id }) = seals_to(&grant.grantee).map(|to| now.of(to)) {
-            let WrapPlace {
-                kind, recipient, ..
-            } = inside.place(id);
-            should.insert(MissingWrap { kind, recipient }, (grant.grantee, inside));
+            let place = Inside::Key(newest).place(id);
+            let wrap = MissingWrap {
+                kind: place.kind,
+                recipient: place.recipient,
+            };
+            should.insert(wrap, (grant.grantee, place));
         }
     }
     let mut wraps = Vec::new();
-    for (wrap, (to, inside)) in should {
+    for (wrap, (to, place)) in should {
         if after.is_some_and(|after| wrap <= *after) {
             continue;
         }
-        match lies_there(rows, list, to, inside, wrap.recipient)? {
-            Lies::Here(called) if !called.is_missing() => continue,
-            // It is given out, and somebody says that it does not open.
-            Lies::Here(_) | Lies::Nowhere => {}
+        // One that somebody calls damaged is given out, and counts as missing.
+        if wrap_at(rows, list, to, place)?.is_some_and(|row| !row.called.is_missing()) {
+            continue;
         }
         if wraps.len() >= most.max(1) {
             return Ok((wraps, Rest::More));
@@ -327,45 +315,6 @@ pub fn missing(
         wraps.push(wrap);
     }
     Ok((wraps, Rest::End))
-}
-
-/// What somebody with this right should have: the newest key of the space, or the address of his file request.
-pub(super) const fn should_have(grant: &Grant, newest: Epoch) -> Inside {
-    match grant.role {
-        GrantRole::Manager | GrantRole::Editor | GrantRole::Viewer => Inside::Key(newest),
-        GrantRole::Uploader { request } => Inside::Address(request),
-    }
-}
-
-/// Whether a wrap lies at the place where somebody looks for it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum Lies {
-    Nowhere,
-    /// One is there, and this stands beside it.
-    Here(Called),
-}
-
-/// Whether this key lies there for somebody, sealed to this public key of his.
-pub(super) fn lies_there(
-    rows: &(impl RegistryRead + ?Sized),
-    list: &SpaceState,
-    to: Grantee,
-    inside: Inside,
-    recipient: KeyId,
-) -> Result<Lies, StoreError> {
-    let Some(row) = wrap_at(rows, list, to, inside.place(recipient))? else {
-        return Ok(Lies::Nowhere);
-    };
-    let is_this_one = match inside {
-        // The number of a key stands in its place. The address of every file request has the same place.
-        Inside::Key(_) | Inside::Older(_) => true,
-        Inside::Address(_) => inside.is_in(&row.key, list),
-    };
-    Ok(if is_this_one {
-        Lies::Here(row.called)
-    } else {
-        Lies::Nowhere
-    })
 }
 
 /// What lies at this place for somebody.

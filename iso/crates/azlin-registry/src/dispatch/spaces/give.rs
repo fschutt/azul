@@ -215,6 +215,10 @@ impl<R: RegistryRead + ?Sized> Asked<'_, R> {
             member: self.by.member,
         };
         let may = may_fetch(&by, &list, self.team, self.now).map_err(|_| NotGiven::NoRight)?;
+        // Whoever only sends files hears that no key is for them. An empty list would say that one is still to come.
+        if !may.has_the_key() {
+            return Err(NotGiven::NoRight.into());
+        }
         let part = fetch::part(self.rows, &list, &may, from, KEYS_PART)?;
         Ok(Given::Keys(part))
     }
@@ -257,10 +261,7 @@ impl<R: RegistryRead + ?Sized> Asked<'_, R> {
             WrapKind::Older => true,
             // The company opens this one.
             WrapKind::Escrow => false,
-            WrapKind::GroupKey
-            | WrapKind::SpaceKey
-            | WrapKind::Names
-            | WrapKind::RequestAddress => false,
+            WrapKind::GroupKey | WrapKind::SpaceKey | WrapKind::Names => false,
         };
         let mut first = First::new(from);
         let of = TeamKeyOf::Member(me);
