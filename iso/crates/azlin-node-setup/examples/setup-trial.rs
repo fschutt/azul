@@ -331,7 +331,7 @@ impl Trial {
         let sha384 = Digest::of(&packed);
         let disk = self.disk(disk)?.id;
         println!("{} of {whole} bytes follow the order", packed.len());
-        self.keep("image.json", &sha384)?;
+        self.keep("image.json", &(sha384, disk.identity.clone()))?;
         self.give(
             Order::WriteImage {
                 disk,
@@ -370,12 +370,10 @@ impl Trial {
             ["clear", disk, "may-go"] => self.clear(disk, OldNode::MayGo),
             ["settings"] => self.settings(CARD),
             ["settings", card] => self.settings(card),
-            ["restart"] => self.give(
-                Order::Restart {
-                    image: self.read("image.json")?,
-                },
-                &[],
-            ),
+            ["restart"] => {
+                let (image, disk) = self.read("image.json")?;
+                self.give(Order::Restart { image, disk }, &[])
+            }
             _ => Err(HELP.into()),
         }
     }
@@ -383,13 +381,8 @@ impl Trial {
     fn settings(&self, card: &str) -> Text<()> {
         let node: NodeJson = serde_json::from_str(&SETTINGS.replace("CARD", card))
             .map_err(|error| error.to_string())?;
-        self.give(
-            Order::FirstSettings {
-                image: self.read("image.json")?,
-                node,
-            },
-            &[],
-        )
+        let (image, disk) = self.read("image.json")?;
+        self.give(Order::FirstSettings { image, disk, node }, &[])
     }
 
     fn look(&self, drivers: &[&str]) -> Text<()> {

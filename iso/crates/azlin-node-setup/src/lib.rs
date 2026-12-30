@@ -9,8 +9,8 @@
 //! ClearDisk { disk, .. }           only when an old disk is to be used again
 //! (the person picks a disk)
 //! WriteImage { disk, image, .. }   checks everything, writes the signed image, reads it back, makes the partition table
-//! FirstSettings { image, node }    gives the server its settings
-//! Restart { image }                only after the image was found on the disk as it should be, with its settings
+//! FirstSettings { image, disk, .. } gives the server its settings
+//! Restart { image, disk }          only after the image was found on the disk as it should be, with its settings
 //! ```
 //!
 //! Names, labels and numbers that the server read somewhere are [`Shown`]. An earlier tenant can have written them, so the app shows them behind the size
@@ -73,11 +73,15 @@ pub enum Order {
         bytes: u64,
         rest: Rest,
     },
-    /// Writes the settings of this server into the image on the disk. `image` is the `sha384` of the order that wrote it. The settings hold a secret, so
-    /// no answer repeats them.
-    FirstSettings { image: Digest, node: NodeJson },
-    /// Starts the server again, and with it the image. `image` is the `sha384` of the order that wrote it.
-    Restart { image: Digest },
+    /// Writes the settings of this server into the image on the disk. `image` and `disk` are those of the order that wrote it. When another computer of the
+    /// owner wrote the same image to a second disk after that, the settings would go there otherwise. They hold a secret, so no answer repeats them.
+    FirstSettings {
+        image: Digest,
+        disk: Identity,
+        node: NodeJson,
+    },
+    /// Starts the server again, and with it the image. `image` and `disk` are those of the order that wrote it.
+    Restart { image: Digest, disk: Identity },
 }
 
 /// The list of files of a release (`manifest.json`) and its signature (`manifest.sig`), byte for byte as the release has them.
@@ -625,7 +629,7 @@ pub enum No {
     Unusable(Unusable),
     /// No image was written since this rescue system started, or the last try did not end well.
     NothingWritten,
-    /// Another image is on the disk.
+    /// The last order that wrote an image was about another image or another disk.
     OtherImage,
     Settings(SettingsNo),
     Restart(RestartNo),
