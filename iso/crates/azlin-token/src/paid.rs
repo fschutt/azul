@@ -36,7 +36,10 @@ use serde_json::Value;
 
 use crate::blind::{redeem_refused, scaled, worths, ShownToken};
 use crate::money_seal::{self, Spend};
-use crate::{db_err, error_code, log_err, payments, tiers, tx_err, ApiResult, Response, Service};
+use crate::{
+    db_err, error_code, log_err, payments, tiers, tx_err, ApiResult, Problem, Response, Service,
+    EVENT_TICK,
+};
 
 /// The days of one month that is paid for.
 const MONTH: u32 = 30;
@@ -816,13 +819,72 @@ pub enum Delivered {
         /// The version that the storage has.
         newest: u64,
     },
+    /// The account never gets this one. It is not brought again, and the operator is told once, because somebody pays for
+    /// nothing.
+    ///
+    /// This is the word of one server, and it is not signed. If it was false, [`again`] makes a newer version, which is brought
+    /// like any other.
+    Never {
+        /// The version that was brought.
+        version: u64,
+        why: WhyNever,
+    },
+}
+
+/// Why an account never gets what was paid for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WhyNever {
+    /// The account was deleted.
+    Erased,
+    /// The account is of a larger kind than the one that was paid for.
+    SmallerKind,
+}
+
+/// The highest number of versions that a database can have lost when it came back from a backup. A server that somebody took over
+/// could else name the highest number there is, and no version would ever come after it.
+const LOST_MOST: u64 = 1_000_000;
+
+/// Tells the operator about an entitlement that an account never gets. Once for each: when the version is noted as brought, it is
+/// not new any more.
+async fn tell_never<H: HttpPost>(
+    svc: &Service<H>,
+    account: &AccountId,
+    version: u64,
+    why: WhyNever,
+    now: UnixSecs<WorkerClock>,
+) -> Result<(), Response> {
+    let state = read(svc, account, now).await?;
+    if !state.is_some_and(|state| state.handed_over < version && version <= state.version) {
+        return Ok(());
+    }
+    let why = match why {
+        WhyNever::Erased => "the account was deleted, and somebody still pays for it",
+        WhyNever::SmallerKind => "the account is of a larger kind than what was paid for",
+    };
+    // The first eight characters are enough to find it, and the message is a line of the log too.
+    let account = account.to_string();
+    let account = account.get(..8).unwrap_or(&account);
+    let what = format!(
+        "a server of the storage says that account {account}.. never gets entitlement {version}: {why}. The money may have to go back. If the server is wrong, `azctl pay sign-again` brings it once more"
+    );
+    if svc
+        .record_noted(&[Problem::new(EVENT_TICK, what)], &[], now)
+        .await
+    {
+        Ok(())
+    } else {
+        // It comes again with the next run, and so does the entitlement.
+        Err(try_again())
+    }
 }
 
 /// Notes what the storage said to the entitlement of `account`.
 ///
 /// # Errors
 ///
-/// 404 for an account that has no row, 409 for a version that was never made, 503 `try_again` when the row keeps changing.
+/// 404 for an account that has no row, 409 for a version that nobody can have made, 503 `try_again` when the row keeps changing or
+/// the operator could not be told.
 pub async fn delivered<H: HttpPost>(
     svc: &Service<H>,
     plans: &Plans,
@@ -831,6 +893,10 @@ pub async fn delivered<H: HttpPost>(
     now: UnixSecs<WorkerClock>,
 ) -> Result<(), Response> {
     let today = today(now)?;
+    match what {
+        Delivered::Never { version, why } => tell_never(svc, account, version, why, now).await?,
+        Delivered::Has { .. } | Delivered::HasAnother { .. } => {}
+    }
     for _ in 0..CAS_TRIES {
         let one = OneAccount {
             account: *account,
@@ -839,7 +905,7 @@ pub async fn delivered<H: HttpPost>(
         let read_at = one.rev();
         let mut ledger = Ledger::new(one, plans);
         match what {
-            Delivered::Has { version } => {
+            Delivered::Has { version } | Delivered::Never { version, .. } => {
                 ledger
                     .handed_over(account, version)
                     .map_err(|why| match why {
@@ -852,6 +918,18 @@ pub async fn delivered<H: HttpPost>(
                     })?;
             }
             Delivered::HasAnother { newest } => {
+                let version = ledger
+                    .store()
+                    .state
+                    .as_ref()
+                    .map_or(0, |state| state.version);
+                if newest > version.saturating_add(LOST_MOST) {
+                    return Err(Response::error(
+                        409,
+                        "no_such_version",
+                        "no backup is so old that the storage could have this version",
+                    ));
+                }
                 ledger
                     .fast_forward(account, newest, today)
                     .map_err(not_applied)?;
