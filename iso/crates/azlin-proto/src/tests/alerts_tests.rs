@@ -247,6 +247,7 @@ fn class_all_is_exhaustive() {
         OffsiteSnapshotStale,
         RestoreAltered,
         RestoreUnreported,
+        MemoryUnread,
     ];
     assert_eq!(
         every.len(),
@@ -336,6 +337,7 @@ fn everything_wrong() -> Facts {
         control_at: Some(NOW - 2 * HOUR),
         dc_away_since: None,
         dc_down_ago: None,
+        memory_unread_since: Some(NOW - HOUR),
     };
     n3.failed_disks = 1;
     n3.missing_pieces = Count::Known(5);
@@ -410,6 +412,7 @@ fn every_rule_fires_on_its_fixture_and_covered_alerts_stay_quiet() {
             "dns-stale:n3",
             "firewall:n3",
             "logs-dropped:n3",
+            "memory-unread:n3",
             "node-token-ending:n3",
             "repair-stuck:n3",
             "time-sync:n3",
@@ -984,6 +987,22 @@ fn the_firewall_and_dns_conditions_count_from_their_thresholds() {
     assert_eq!(
         Alert::of_node(Class::DnsFallback, 2, 1).severity(),
         Severity::Notice
+    );
+}
+
+/// One look that failed is a slip. From the second minute on the operator hears it.
+#[test]
+fn a_node_that_cannot_read_its_memory_for_two_minutes_is_an_alert() {
+    let mut f = healthy(2, 1);
+    f.nodes[1].conditions.memory_unread_since = Some(NOW - MIN);
+    assert!(keys(&f).is_empty());
+    f.nodes[1].conditions.memory_unread_since = Some(NOW - 3 * MIN);
+    assert_eq!(keys(&f), strings(&["memory-unread:n2"]));
+    let sent = NodeConditions::parse(&f.nodes[1].conditions.to_json());
+    assert_eq!(
+        sent,
+        crate::outcome::Read::Found(f.nodes[1].conditions),
+        "the watcher reads it as the node wrote it"
     );
 }
 
@@ -2845,6 +2864,10 @@ fn fixtures_of_the_quiet_classes() -> Vec<(Class, Facts)> {
         (
             Class::RestoreUnreported,
             wrong(|f| f.service.restore_unreported_at = Some(UnixSecs::new(NOW - HOUR))),
+        ),
+        (
+            Class::MemoryUnread,
+            wrong(|f| f.nodes[0].conditions.memory_unread_since = Some(NOW - HOUR)),
         ),
         (Class::CapacityGrowth, capacity(true, false, 0)),
         (Class::TierFill, capacity(false, true, 0)),

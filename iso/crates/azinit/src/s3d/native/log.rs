@@ -12,6 +12,7 @@
 use azlin_chain::{LogRecordEnd, SignedEnds};
 use azlin_known::Read;
 use azlin_proto::control::BucketOp;
+use azlin_proto::units::ByteSize;
 use azlin_registry::check::takes;
 use azlin_registry::dispatch::sync::read::{self, LogRead};
 use azlin_registry::dispatch::sync::refused::BadRecord;
@@ -147,7 +148,7 @@ async fn opened<S: Store>(
     let older = allowed
         .look(move |rows| read::packed_through(rows, &account, &space, log))
         .await?;
-    let _turn = allowed.turn(Way::Out).await?;
+    let _turn = allowed.turn(Way::Out, ByteSize::new(length)).await?;
     let mut pieces = allowed.bytes(&found, 0, length)?;
     let mut pack = Vec::new();
     while let Some(piece) = pieces.recv().await {

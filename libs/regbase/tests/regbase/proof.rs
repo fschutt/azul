@@ -9,9 +9,9 @@ use azlin_regbase::sign::{
 };
 use azlin_regbase::{
     hello_message, proof_message, sign_hello_proof, sign_key_proof, signing_input,
-    verify_hello_proof, verify_key_proof, AccountId, Challenge, DeviceId, DocumentKey, Domain,
-    Exporter, HelloFrom, HelloProof, KeyFault, KeyProof, MemberId, ProofError, ProofKeys,
-    ProofPurpose, SignatureSet, SignerPublic,
+    verify_hello_proof, verify_key_proof, AccountId, AsksFrom, Challenge, CredentialNonce,
+    DeviceId, DocumentKey, Domain, Exporter, HelloFrom, HelloProof, KeyFault, KeyProof, MemberId,
+    ProofError, ProofKeys, SignatureSet, SignerPublic,
 };
 
 use crate::common::{filler_signer, hex, records, signing_key, Counting, Failing};
@@ -20,32 +20,34 @@ fn account(n: u8) -> AccountId {
     AccountId::from_bytes([n; 16])
 }
 
-fn subject(n: u8) -> [u8; 16] {
-    *DeviceId::from_bytes([n; 16]).as_bytes()
+/// The question of the device with this id: the second one since it got the credential 6.
+fn device(n: u8) -> AsksFrom {
+    AsksFrom::Device {
+        device: DeviceId::from_bytes([n; 16]),
+        last: Some(CredentialNonce::from_bytes([6; 16])),
+        attempt: 2,
+    }
+}
+
+/// Everybody who can ask, all with the id of this byte.
+fn everybody(n: u8) -> [AsksFrom; 3] {
+    let member = MemberId::from_bytes([n; 16]);
+    [device(n), AsksFrom::App(member), AsksFrom::Recovery(member)]
 }
 
 fn exporter(n: u8) -> Exporter {
     Exporter::from_bytes([n; Exporter::LEN])
 }
 
-/// The proof the tests start from: purpose, account 1, subject 2, connection 3.
-fn proof_for(purpose: ProofPurpose, key: &DocumentKey) -> KeyProof {
-    sign_key_proof(
-        purpose,
-        &account(1),
-        &subject(2),
-        &exporter(3),
-        key,
-        &mut Counting(70),
-    )
-    .unwrap()
+/// The proof of `from` for account 1 on connection 3.
+fn proof_for(from: &AsksFrom, key: &DocumentKey) -> KeyProof {
+    sign_key_proof(from, &account(1), &exporter(3), key, &mut Counting(70)).unwrap()
 }
 
 fn verify_on(
     connection: u8,
-    purpose: ProofPurpose,
+    from: &AsksFrom,
     account: &AccountId,
-    subject: &[u8; 16],
     public: &SignerPublic,
     proof: &KeyProof,
 ) -> Result<(), ProofError> {
@@ -53,82 +55,80 @@ fn verify_on(
         public,
         hardware: None,
     };
-    verify_key_proof(
-        purpose,
-        account,
-        subject,
-        &exporter(connection),
-        &keys,
-        proof,
-    )
+    verify_key_proof(from, account, &exporter(connection), &keys, proof)
 }
 
-fn verify_as(
-    purpose: ProofPurpose,
-    account: &AccountId,
-    subject: &[u8; 16],
-    public: &SignerPublic,
-    proof: &KeyProof,
-) -> Result<(), ProofError> {
-    verify_on(3, purpose, account, subject, public, proof)
-}
-
-fn verify(
-    purpose: ProofPurpose,
-    public: &SignerPublic,
-    proof: &KeyProof,
-) -> Result<(), ProofError> {
-    verify_as(purpose, &account(1), &subject(2), public, proof)
+fn verify(from: &AsksFrom, public: &SignerPublic, proof: &KeyProof) -> Result<(), ProofError> {
+    verify_on(3, from, &account(1), public, proof)
 }
 
 #[test]
 fn s9a_27_a_proof_holds_for_exactly_its_purpose_account_subject_and_connection() {
     let key = signing_key(7);
     let public = key.public();
-    for purpose in ProofPurpose::ALL {
-        let proof = proof_for(purpose, &key);
-        for other in ProofPurpose::ALL {
-            let want = if other == purpose {
+    for (at, from) in everybody(2).iter().enumerate() {
+        let proof = proof_for(from, &key);
+        for other in &everybody(2) {
+            let want = if other == from {
                 Ok(())
             } else {
                 Err(ProofError::Bad)
             };
-            assert_eq!(
-                verify(other, public, &proof),
-                want,
-                "{purpose:?} as {other:?}"
-            );
+            assert_eq!(verify(other, public, &proof), want, "{from:?} as {other:?}");
         }
         assert_eq!(
-            verify_as(purpose, &account(9), &subject(2), public, &proof),
+            verify_on(3, from, &account(9), public, &proof),
             Err(ProofError::Bad),
             "account"
         );
         assert_eq!(
-            verify_as(purpose, &account(1), &subject(9), public, &proof),
+            verify(&everybody(9)[at], public, &proof),
             Err(ProofError::Bad),
             "subject"
         );
         assert_eq!(
-            verify_on(9, purpose, &account(1), &subject(2), public, &proof),
+            verify_on(9, from, &account(1), public, &proof),
             Err(ProofError::Bad),
             "the proof of one connection on another"
         );
         // the account and the subject are not interchangeable (same 16 bytes, other slot)
         assert_eq!(
-            verify_as(
-                purpose,
-                &AccountId::from_bytes(subject(2)),
-                account(1).as_bytes(),
-                public,
-                &proof
-            ),
+            verify_on(3, &everybody(1)[at], &account(2), public, &proof),
             Err(ProofError::Bad),
             "swapped"
         );
         // another key, and bytes that are no key
         for foreign in [signing_key(8).public(), &filler_signer(0)] {
-            assert_eq!(verify(purpose, foreign, &proof), Err(ProofError::Bad));
+            assert_eq!(verify(from, foreign, &proof), Err(ProofError::Bad));
+        }
+    }
+}
+
+/// A server has got one question of Anna's laptop. It cannot send it again as a later one, or as one after
+/// another credential.
+#[test]
+fn a_question_cannot_be_sent_again_with_other_numbers() {
+    let key = signing_key(7);
+    let id = DeviceId::from_bytes([2; 16]);
+    let asks = |last: Option<u8>, attempt| AsksFrom::Device {
+        device: id,
+        last: last.map(|byte| CredentialNonce::from_bytes([byte; 16])),
+        attempt,
+    };
+    let all = [
+        asks(None, 1),
+        asks(None, 2),
+        asks(Some(0), 1),
+        asks(Some(6), 1),
+        asks(Some(6), 2),
+        asks(Some(6), 512),
+        asks(Some(7), 1),
+    ];
+    for from in &all {
+        let proof = proof_for(from, &key);
+        for other in &all {
+            let good = verify(other, key.public(), &proof).is_ok();
+            assert_eq!(good, other == from, "{from:?} as {other:?}");
         }
     }
 }
@@ -138,7 +138,7 @@ fn s9a_27_a_proof_holds_for_exactly_its_purpose_account_subject_and_connection()
 #[test]
 fn s9a_27_a_changed_signature_is_refused() {
     let key = signing_key(7);
-    let proof = proof_for(ProofPurpose::Refresh, &key);
+    let proof = proof_for(&device(2), &key);
     let places =
         (0..64)
             .step_by(8)
@@ -152,19 +152,18 @@ fn s9a_27_a_changed_signature_is_refused() {
             ..proof.clone()
         };
         assert_eq!(
-            verify(ProofPurpose::Refresh, key.public(), &changed),
+            verify(&device(2), key.public(), &changed),
             Err(ProofError::Bad),
             "signature {signature} byte {byte}"
         );
     }
-    assert_eq!(verify(ProofPurpose::Refresh, key.public(), &proof), Ok(()));
+    assert_eq!(verify(&device(2), key.public(), &proof), Ok(()));
 }
 
 #[test]
 fn s9a_27_the_domains_are_distinct_and_listed_literally() {
-    assert_eq!(ProofPurpose::Refresh.domain(), REFRESH_V2);
-    assert_eq!(ProofPurpose::AppRefresh.domain(), APP_REFRESH_V2);
-    assert_eq!(ProofPurpose::Recovery.domain(), RECOVERY_V1);
+    let domains = everybody(2).map(|from| from.domain());
+    assert_eq!(domains, [REFRESH_V2, APP_REFRESH_V2, RECOVERY_V1]);
     let listed: Vec<&str> = PROOF_DOMAINS.iter().map(Domain::as_str).collect();
     assert_eq!(
         listed,
@@ -189,33 +188,36 @@ fn s9a_27_the_domains_are_distinct_and_listed_literally() {
     }
 }
 
-/// The message is `signing_input(domain, account || subject || exporter)`, byte for byte.
+/// The message, byte for byte: `domain || 0x00 || account || device || has one || last || attempt || exporter`
+/// for a device, and `domain || 0x00 || account || member || exporter` for an app.
 #[test]
-fn s9a_27_the_message_is_the_domain_framed_account_subject_exporter() {
-    let message = proof_message(
-        ProofPurpose::Refresh,
-        &account(1),
-        &subject(2),
-        &exporter(3),
-    );
+fn s9a_27_the_message_is_the_domain_and_then_each_part() {
+    let name = "617a6c696e2d726566726573682d763200";
+    let (account_and_device, connection) = ("01".repeat(16) + &"02".repeat(16), "03".repeat(64));
+    let message = proof_message(&device(2), &account(1), &exporter(3));
+    let last = "06".repeat(16);
     assert_eq!(
         hex(&message),
-        format!(
-            "617a6c696e2d726566726573682d7632{}{}{}{}",
-            "00",
-            "01".repeat(16),
-            "02".repeat(16),
-            "03".repeat(64)
-        )
+        format!("{name}{account_and_device}01{last}00000002{connection}")
     );
-    let message = proof_message(
-        ProofPurpose::AppRefresh,
-        &account(1),
-        &subject(2),
-        &exporter(3),
+    let first = AsksFrom::Device {
+        device: DeviceId::from_bytes([2; 16]),
+        last: None,
+        attempt: 0x0102_0304,
+    };
+    let message = proof_message(&first, &account(1), &exporter(3));
+    let last = "00".repeat(16);
+    assert_eq!(
+        hex(&message),
+        format!("{name}{account_and_device}00{last}01020304{connection}")
     );
-    assert!(message.starts_with(b"azlin-app-refresh-v2\0"));
-    assert_eq!(message.len(), "azlin-app-refresh-v2".len() + 1 + 96);
+    let app = AsksFrom::App(MemberId::from_bytes([2; 16]));
+    let message = proof_message(&app, &account(1), &exporter(3));
+    let name = hex(b"azlin-app-refresh-v2\0");
+    assert_eq!(
+        hex(&message),
+        format!("{name}{account_and_device}{connection}")
+    );
 }
 
 /// Somebody with his recovery code signs in and then says `hello`, on one connection. Both messages have the
@@ -223,12 +225,7 @@ fn s9a_27_the_message_is_the_domain_framed_account_subject_exporter() {
 #[test]
 fn a_recovery_way_has_a_name_of_its_own() {
     let member = MemberId::from_bytes([2; 16]);
-    let message = proof_message(
-        ProofPurpose::Recovery,
-        &account(1),
-        member.as_bytes(),
-        &exporter(3),
-    );
+    let message = proof_message(&AsksFrom::Recovery(member), &account(1), &exporter(3));
     let mut expected = b"azlin-recovery-v1\0".to_vec();
     expected.extend([1u8; 16]);
     expected.extend([2u8; 16]);
@@ -250,9 +247,8 @@ fn s9a_27_a_challenge_comes_from_the_entropy_seam_and_fails_with_it() {
     assert!(Challenge::generate(&mut Failing).is_err());
     // no random bytes, no proof
     let proof = sign_key_proof(
-        ProofPurpose::Refresh,
+        &device(2),
         &account(1),
-        &subject(2),
         &exporter(3),
         &signing_key(7),
         &mut Failing,
@@ -336,7 +332,7 @@ fn a_hello_with_another_key_than_the_named_one_is_refused() {
 #[test]
 fn a_refresh_proof_is_no_hello() {
     let key = signing_key(7);
-    let refresh = proof_for(ProofPurpose::Refresh, &key);
+    let refresh = proof_for(&device(2), &key);
     let as_hello = HelloProof {
         public: key.public().clone(),
         signature: refresh.signature,

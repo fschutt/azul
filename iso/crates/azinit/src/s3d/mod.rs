@@ -459,7 +459,8 @@ pub struct Node {
     /// Object bytes as GETs read them (`memory::cache`): every chunk a GET streams goes through
     /// it. The state machine holds the same cache to give an overwritten name's blocks back.
     pub cache: Arc<memory::cache::ObjectCache>,
-    /// Shrinks the object cache when the machine runs short of memory (`memory::pressure::run`).
+    /// Shrinks the object cache when the machine runs short of memory, and lets no large transfer begin while nobody can
+    /// say how short it is (`memory::pressure::start`).
     pub pressure: memory::pressure::Guard,
     /// The ids of the overrides of production this node runs with ([`node_shape`]), for
     /// `/admin/status` `shape`.
@@ -2163,7 +2164,10 @@ fn native_door(
     let copy = feed::source::NodeSource::new(node.sm.clone(), Arc::clone(&node.raft));
     let feed = feed::Feed::new(Arc::new(copy), feed::Room::STANDARD);
     tokio::spawn(Arc::clone(&feed).run());
-    let store = native::store::NodeStore::new(Arc::clone(node), shares, Arc::clone(&feed));
+    // the streams of news, of which one customer gets a fifth at most
+    let sizes = native::limits::Sizes::of(memory, &settings.limits);
+    let fair = native::limits::Fair::new(sizes, native::limits::pace::Rates::STANDARD);
+    let store = native::store::NodeStore::new(Arc::clone(node), shares, fair, Arc::clone(&feed));
     let verbs = native::verbs::Verbs::new(store, judge, native::verbs::Rules::STANDARD);
     let door = native::door::open(settings, tls, prover, verbs.clone())
         .map_err(|e| anyhow::anyhow!("the door for azlin/1: {e}"))?;
@@ -2705,6 +2709,10 @@ async fn start_beside(
         .newcomer
         .store(newcomer, Ordering::Relaxed);
 
+    // the object cache gives memory back before the machine runs short. The first look comes before the doors: until
+    // then the node sends large transfers away
+    memory::pressure::start(&node);
+
     // serve
     let handler: Arc<dyn RpcHandler> = node.clone();
     tokio::spawn(cluster::serve(
@@ -2773,8 +2781,6 @@ async fn start_beside(
         log::info!(target: "azlin::heartbeat", "{carried} event(s) the previous run did not send are queued again");
     }
     tokio::spawn(status::heartbeat_loop(node.clone()));
-    // the object cache gives memory back before the machine runs short
-    tokio::spawn(memory::pressure::run(node.clone()));
     tokio::spawn(inventory::report_loop(node.clone()));
     // the data disks' life: cut-off burn-ins resume, every disk is watched, records reach Turso
     tokio::spawn(disklife::run(node.clone()));
