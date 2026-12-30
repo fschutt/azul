@@ -7,12 +7,14 @@
 //! space/<space>/<n>/<id>          key n of a space
 //! older-space/<space>/<n>/<id>    the same key, sealed to a later key of the space
 //! request/<request>/1/<id>        the public key of a file request, for somebody who may only send files
+//! names/<account>/1/<id>          the key of the names in the team log
 //! ```
 //!
 //! The first id has 32 lowercase hex digits, the number none in front that is zero. The last id is the one of the
 //! key inside, 64 digits: for a space the id that its list names, for a person and a group the
 //! [`KeyId::of_kem`] of the public half that the team log names, for a file request that of the key in the
-//! list of its space. A file request keeps its key for life, so there the number is always 1.
+//! list of its space, and for the names the one that [`NamesKey::id`](super::names::NamesKey::id) makes. A file request
+//! and the names keep their key for life, so there the number is always 1.
 //!
 //! **Why the number.** Anna's laptop makes key 2 and seals it to her phone and to the paper. A server on the way
 //! puts the envelopes of key 1 in their place: the same laptop has signed them, and they are for the same phone
@@ -24,7 +26,7 @@
 
 use core::fmt;
 
-use crate::ids::{parse_hex, Epoch, GroupId, KeyId, MemberId, RequestId, SpaceId};
+use crate::ids::{parse_hex, AccountId, Epoch, GroupId, KeyId, MemberId, RequestId, SpaceId};
 
 use super::StrongEnvelope;
 
@@ -50,13 +52,16 @@ pub enum Holds {
     OlderSpace(SpaceId),
     /// The key of a file request: the public half, to which files are sealed.
     Request(RequestId),
+    /// The key with which the names in the team log of this account are sealed.
+    Names(AccountId),
 }
 
 /// Which key an envelope holds.
 ///
 /// Caller: [`wrap`](super::wrap), [`StrongEnvelope::check`]. The names of persons, groups and spaces make it:
 /// [`PersonKey::ctx`](super::person::PersonKey::ctx), [`NamedSpaceKey::ctx`](super::space::NamedSpaceKey::ctx),
-/// [`group_ctx`](super::hierarchy::group_ctx), [`request_ctx`](super::request::request_ctx).
+/// [`group_ctx`](super::hierarchy::group_ctx), [`request_ctx`](super::request::request_ctx),
+/// [`names_ctx`](super::names::names_ctx).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct Ctx {
     /// Whose key it is.
@@ -78,6 +83,7 @@ impl fmt::Display for Ctx {
             Holds::Space(space) => write!(f, "space/{space}")?,
             Holds::OlderSpace(space) => write!(f, "older-space/{space}")?,
             Holds::Request(request) => write!(f, "request/{request}")?,
+            Holds::Names(account) => write!(f, "names/{account}")?,
         }
         write!(f, "/{}/{}", self.epoch, self.key)
     }
@@ -95,13 +101,14 @@ impl Ctx {
             "space" => Holds::Space(SpaceId::from_bytes(id)),
             "older-space" => Holds::OlderSpace(SpaceId::from_bytes(id)),
             "request" => Holds::Request(RequestId::from_bytes(id)),
+            "names" => Holds::Names(AccountId::from_bytes(id)),
             _ => return None,
         };
         let epoch = Epoch::new(parts.next()?.parse().ok()?)?;
         let key = KeyId::from_bytes(parse_hex::<32>(parts.next()?).ok()?);
         let ctx = Ctx { of, epoch, key };
         let counts = match ctx.of {
-            Holds::Request(_) => ctx.epoch == Epoch::FIRST,
+            Holds::Request(_) | Holds::Names(_) => ctx.epoch == Epoch::FIRST,
             Holds::Person(_) | Holds::OlderPerson(_) | Holds::Group(_) | Holds::Space(_) | Holds::OlderSpace(_) => true,
         };
         // The number could still have a plus or zeroes in front.
