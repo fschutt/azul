@@ -356,7 +356,10 @@ impl System for Rc<World> {
             }
             (["sync", ..], _) => well(),
             (["nft", "-f", "-"], _) if text_of(&input).contains("azlin_mail_test") => {
-                self.alone.set(text_of(&input).contains("meta skuid 998 drop"));
+                // nobody comes in at its ports, and it calls nobody. With one of the two rules alone a letter still arrives or leaves
+                let rules = text_of(&input);
+                let keeps_out = rules.contains("iif != \"lo\" tcp dport { 25, 587, 465, 993, 80, 443 } drop");
+                self.alone.set(keeps_out && rules.contains("oif != \"lo\" meta skuid 998 drop"));
                 self.letter();
                 well()
             }
