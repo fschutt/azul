@@ -222,6 +222,11 @@ impl Company {
         self.log.iter().map(|(sent, _)| sent)
     }
 
+    /// The entries as they were read, the first one first. Each has the time at which the leader took it, and its hash.
+    pub fn log(&self) -> impl Iterator<Item = (&TeamEntry, &RawEntry)> {
+        self.log.iter().map(|(sent, entry)| (sent, entry))
+    }
+
     /// The place of the newest entry.
     pub fn place(&self) -> Place {
         let newest = &self.log.last().expect("a first entry").1;
@@ -303,6 +308,7 @@ impl Company {
             &TrustedKeys::none(),
             &EntryCodec,
             &[self.now],
+            self.now,
         )
         .expect("the entry is right");
         self.log.push((sent, entry));

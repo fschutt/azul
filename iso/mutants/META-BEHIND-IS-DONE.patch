@@ -1,0 +1,14 @@
+# row: azctl-meta
+# why: a server that applied the entry in the meantime counts as one that passed it over
+# killers: azctl:ctl::meta::tests::a_server_that_moved_on_in_between_is_looked_at_again
+# replay: iso/scripts/mutants.sh --patch iso/mutants/META-BEHIND-IS-DONE.patch   (apply: git apply from the repository root; undo: git apply -R)
+--- a/iso/crates/azctl/src/ctl/meta.rs
++++ b/iso/crates/azctl/src/ctl/meta.rs
+@@ -497,6 +497,7 @@
+                 match now.map(|said| said.report) {
+                     // the word came there before, and the first answer to it was lost
+                     Ok(ServerReport::PassedOver(at)) if at.entry == record.entry => {}
++                    Ok(ServerReport::Running { .. }) => {}
+                     Ok(
+                         ServerReport::PassedOver(_)
+                         | ServerReport::Stuck(_)

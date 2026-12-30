@@ -292,7 +292,7 @@ fn whoever_gets_his_keys_later_is_told_of_the_newest() {
         key(bobs, 3),
         key(bobs, 1),
         key(bobs, 2),
-        key(KeyFor::NextKey, 1),
+        key(KeyFor::LaterKey, 1),
     ];
     assert_eq!(
         next(&mut rows, &order),

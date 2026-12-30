@@ -6,8 +6,8 @@
 //! ```
 //!
 //! Three servers, and the disk of each does twenty pieces of work in a second. The ninety connections want far more than that.
-//! The laptop writes a new head each second. It has to be done within a second, although the servers are full, and it may never
-//! be refused.
+//! The laptop sends a small pack each second and gives it its name. Both have to be done within a second, although the servers are
+//! full, and it may never be refused.
 //!
 //! What is real: the handlers of the node ([`azinit::s3d::native::verbs::Verbs`]), the places that customers share ([`Fair`]) and
 //! the line in front of the disk ([`Drr`]). The disk is a time that passes. Every number comes from the seed and the clock of the
@@ -27,16 +27,18 @@ use azinit::s3d::native::limits::{Fair, Seat, Share, Sizes, Turn};
 use azinit::s3d::native::names::Bucket;
 use azinit::s3d::native::store::{Moves, TooFast, Way};
 use azinit::s3d::NodeError;
+use azlin_content::pack::{pack_id, pack_name};
 use azlin_drr::{Config, Drr, Weight};
 use azlin_proto::units::ByteSize;
 use azlin_regbase::{AccountId, MemberId, SpaceId};
+use azlin_wire::ids::{ObjectClass, ObjectName};
 use azlin_wire::refuse::{Refusal, RetryAfter, WhyWait};
-use azlin_wire::verbs::{HeadSetAnswer, Load};
+use azlin_wire::verbs::Load;
 use tokio::sync::{oneshot, Notify};
 use tokio::time::Instant;
 
 use super::group::Counts;
-use super::heads::{new_head, runs, value, Heard, Known, Person, Report, Site, Wrote};
+use super::site::{pack, runs, Heard, Person, Report, Site};
 
 /// The laptop is the first device of the site, and the computers of the other customer come after it.
 const LAPTOP: usize = 0;
@@ -45,7 +47,7 @@ const CONNECTIONS: u8 = 3;
 const SERVERS: u64 = 3;
 /// How long both customers write at the same time.
 const TOGETHER: Duration = Duration::from_secs(20);
-/// A head of the laptop is done after this at the latest. Alone it needs about a quarter of it.
+/// A pack of the laptop has its name after this at the latest. Alone it needs about a third of it.
 const SOON: Duration = Duration::from_secs(1);
 
 /// By whom a server shares out what it has.
@@ -205,10 +207,10 @@ impl Disk {
 /// What the two customers got.
 #[derive(Debug, Clone, Copy, Default)]
 struct Seen {
-    /// The longest time for a head of the laptop when nobody else was there, and beside the other customer.
+    /// The longest time for a pack of the laptop when nobody else was there, and beside the other customer.
     alone: Duration,
     beside: Duration,
-    /// How many heads the other customer wrote, and how often he was refused.
+    /// How many packs the other customer wrote, and how often he was told to wait.
     many: u64,
     told: u64,
 }
@@ -217,7 +219,7 @@ impl fmt::Display for Seen {
     fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(
             out,
-            "the laptop waited {} ms at most alone and {} ms beside a customer who wrote {} heads and was refused {} times",
+            "the laptop waited {} ms at most alone and {} ms beside a customer who wrote {} packs and was told {} times to wait",
             self.alone.as_millis(),
             self.beside.as_millis(),
             self.many,
@@ -250,33 +252,72 @@ fn people() -> Vec<Person> {
     people
 }
 
-/// The laptop writes a new head each second, on any server, and says how long the slowest one took.
-async fn laptop(
-    site: &Site,
-    known: &mut Option<Known>,
-    first: u64,
-    turns: u64,
-) -> Result<Duration, String> {
+/// What a server says to a question.
+enum Said<A> {
+    Done(A),
+    /// Later: the account asks for more than its share, or the server is full.
+    Wait(Duration),
+}
+
+fn said<A>(heard: Heard<A>) -> Result<Said<A>, String> {
+    match heard {
+        Heard::Done(answer, _) => Ok(Said::Done(answer)),
+        Heard::Refused(
+            Refusal::RetryAfter(RetryAfter {
+                wait,
+                why: WhyWait::Questions,
+            }),
+            _,
+        ) => Ok(Said::Wait(Duration::from_millis(wait.get()))),
+        Heard::Refused(Refusal::Overloaded(_), _) => Ok(Said::Wait(Duration::from_secs(1))),
+        Heard::Refused(other, _) => Err(format!("a pack was refused: {other:?}")),
+        Heard::Lost => Err("an answer got lost on a line without faults".to_string()),
+    }
+}
+
+/// Sends a pack and gives it its name. When the server says "later", the device waits as long as it is told and asks the same once
+/// more. The answer: how often that was.
+async fn write(site: &Site, device: usize, server: u64, number: u64) -> Result<u64, String> {
+    let bytes = pack(&format!("pack {number} of device {device}"));
+    let id = pack_id(&pack_name(&bytes));
+    let name = ObjectName::Pack { id };
+    let mut told = 0;
+    let upload = loop {
+        let put = site.put(device, server, ObjectClass::Pack, &bytes);
+        match said(put.await?)? {
+            Said::Done(answer) => break answer.upload,
+            Said::Wait(long) => {
+                told += 1;
+                tokio::time::sleep(long).await;
+            }
+        }
+    };
+    loop {
+        let commit = site.commit(device, server, upload, &name);
+        match said(commit.await?)? {
+            Said::Done(_) => return Ok(told),
+            Said::Wait(long) => {
+                told += 1;
+                tokio::time::sleep(long).await;
+            }
+        }
+    }
+}
+
+/// The laptop sends a pack each second, to any server, and says how long the slowest one took.
+async fn laptop(site: &Site, first: u64, turns: u64) -> Result<Duration, String> {
     let mut longest = Duration::ZERO;
     for turn in first..first + turns {
         tokio::time::sleep(Duration::from_secs(1)).await;
         let start = Instant::now();
-        let server = site.any_server();
-        let wrote = site
-            .write(LAPTOP, server, known.as_ref(), &value(LAPTOP, turn))
-            .await?;
-        match wrote {
-            Wrote::Counts(head) => *known = Some(head),
-            Wrote::Other(_) => return Err("another head is in the space of the laptop".into()),
-            Wrote::NotDone => return Err(format!("server {server} did not do it")),
-            Wrote::Unsure => {
-                return Err(format!("server {server} does not know what became of it"))
-            }
-        }
+        let told = write(site, LAPTOP, site.any_server(), turn).await?;
         let took = start.elapsed();
+        if told > 0 {
+            return Err(format!("the laptop was told {told} times to wait"));
+        }
         if took > SOON {
             return Err(format!(
-                "the laptop waited {} ms for its head",
+                "the laptop waited {} ms for its pack",
                 took.as_millis()
             ));
         }
@@ -285,51 +326,26 @@ async fn laptop(
     Ok(longest)
 }
 
-/// One of the many connections: it writes one head after the other until `end`, and when it is refused it waits as long as it is
-/// told.
+/// One of the many connections: it sends one pack after the other until `end`. The answer: how many, and how often it was told to
+/// wait.
 async fn busy(site: &Site, device: usize, end: Instant) -> Result<(u64, u64), String> {
     let server = 1 + device as u64 % SERVERS;
     let (mut done, mut told) = (0, 0);
-    let mut known: Option<Known> = None;
     while Instant::now() < end {
-        let text = value(device, done + 1);
-        let (ask, body) = new_head(&site.people[device], known.as_ref(), &text)?;
-        match site.ask::<HeadSetAnswer>(device, server, ask, body).await? {
-            Heard::Done(answer, _) => {
-                known = Some(Known::of(&answer, text));
-                done += 1;
-            }
-            Heard::Refused(
-                Refusal::RetryAfter(RetryAfter {
-                    wait,
-                    why: WhyWait::Questions,
-                }),
-                _,
-            ) => {
-                told += 1;
-                tokio::time::sleep(Duration::from_millis(wait.get())).await;
-            }
-            Heard::Refused(Refusal::Overloaded(_), _) => {
-                told += 1;
-                tokio::time::sleep(Duration::from_secs(1)).await;
-            }
-            Heard::Refused(other, _) => {
-                return Err(format!("connection {device} was refused: {other:?}"));
-            }
-            Heard::Lost => return Err("an answer got lost on a line without faults".to_string()),
-        }
+        told += write(site, device, server, done + 1).await?;
+        done += 1;
     }
     Ok((done, told))
 }
 
 async fn writes(site: &Site, setup: Setup) -> Result<Seen, String> {
-    let (alone_turns, mut known) = (8, None);
-    let alone = laptop(site, &mut known, 1, alone_turns).await?;
+    let alone_turns = 8;
+    let alone = laptop(site, 1, alone_turns).await?;
     let end = Instant::now() + TOGETHER;
     let crowd = (LAPTOP + 1..site.people.len()).map(|device| busy(site, device, end));
     let (crowd, beside) = tokio::join!(
         futures::future::join_all(crowd),
-        laptop(site, &mut known, alone_turns + 1, TOGETHER.as_secs() - 2)
+        laptop(site, alone_turns + 1, TOGETHER.as_secs() - 2)
     );
     let beside = beside?;
     let (mut many, mut told) = (0, 0);

@@ -29,7 +29,7 @@ use base64::Engine;
 use serde::{Deserialize, Serialize};
 use zeroize::Zeroizing;
 
-use crate::names::{digest, ClusterName, MapKeyId, RootId, SignerId};
+use crate::names::{digest, ClusterName, LinkId, MapKeyId, RootId, SignerId};
 
 /// The bytes of a public key pair of suite 3: 32 of Ed25519 and 2,592 of ML-DSA-87.
 pub const PUBLIC_BYTES: usize = 2_624;
@@ -61,26 +61,35 @@ pub enum Purpose {
     Skip,
     /// Where a server finds the operator's databases, and with which token it opens each.
     Endpoints,
+    /// The operator's word that a key below the map keys has ended: a payments key, or the identity key of a metadata group.
+    KeyRevoke,
+    /// The operator's word about an account: it is locked, its links are off, or its files are archived.
+    AccountOrder,
     /// The root's word about two maps with one number ([`crate::dispute`]).
     Settle,
+    /// The public half of the identity key that a server has made for a metadata group ([`crate::group_key`]).
+    GroupIdentity,
 }
 
 impl Purpose {
-    const fn domain(self) -> &'static str {
+    pub(crate) const fn domain(self) -> &'static str {
         match self {
             Purpose::Map => "azlin-map-v1",
             Purpose::Seeds => "azlin-seeds-v1",
             Purpose::Vouch => "azlin-root-vouch-v2",
             Purpose::Prices => "azlin-operator-document-v1",
-            Purpose::Restore => "azlin-restore-record-v1",
+            Purpose::Restore => "azlin-restore-record-v2",
             Purpose::Skip => "azlin-meta-skip-v1",
             Purpose::Endpoints => "azlin-endpoints-v1",
+            Purpose::KeyRevoke => "azlin-key-revoke-v1",
+            Purpose::AccountOrder => "azlin-account-order-v1",
             Purpose::Settle => "azlin-map-settle-v1",
+            Purpose::GroupIdentity => "azlin-group-identity-v1",
         }
     }
 
-    /// What the root has to allow for it. A map key never vouches for another key and never settles which of two maps counts, so there
-    /// is no such use.
+    /// What the root has to allow for it. A map key never vouches for another key, never settles which of two maps counts and never
+    /// speaks for a server, so there is no such use.
     const fn allowed_by(self) -> Option<Use> {
         match self {
             Purpose::Map => Some(Use::Map),
@@ -89,7 +98,8 @@ impl Purpose {
             Purpose::Restore => Some(Use::Restores),
             Purpose::Skip => Some(Use::Skips),
             Purpose::Endpoints => Some(Use::Endpoints),
-            Purpose::Vouch | Purpose::Settle => None,
+            Purpose::KeyRevoke | Purpose::AccountOrder => Some(Use::Orders),
+            Purpose::Vouch | Purpose::Settle | Purpose::GroupIdentity => None,
         }
     }
 }
@@ -103,17 +113,20 @@ pub enum Use {
     Restores,
     Skips,
     Endpoints,
+    /// What the operator orders about accounts and about the keys below the map keys.
+    Orders,
 }
 
 impl Use {
     /// In the order in which they are written.
-    const ALL: [Use; 6] = [
+    const ALL: [Use; 7] = [
         Use::Map,
         Use::Seeds,
         Use::Prices,
         Use::Restores,
         Use::Skips,
         Use::Endpoints,
+        Use::Orders,
     ];
 
     const fn word(self) -> &'static str {
@@ -124,6 +137,7 @@ impl Use {
             Use::Restores => "restores",
             Use::Skips => "skips",
             Use::Endpoints => "endpoints",
+            Use::Orders => "orders",
         }
     }
 
@@ -135,21 +149,41 @@ impl Use {
             Use::Restores => 8,
             Use::Skips => 16,
             Use::Endpoints => 32,
+            Use::Orders => 64,
         }
     }
 }
 
-/// What a map key may sign. Written `map,seeds,prices,restores,skips,endpoints`: at least one of the six, in this order, each once.
+/// What the operator orders with a map key that may sign `orders`. There is no other key for it: one way of trust, from the root key over
+/// the map keys, is enough for all that the operator says.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Order {
+    /// A key below the map keys has ended: a payments key, or the identity key of a metadata group.
+    KeyRevoke,
+    /// An account is locked, its links are off, or its files are archived.
+    Account,
+}
+
+impl Order {
+    const fn purpose(self) -> Purpose {
+        match self {
+            Order::KeyRevoke => Purpose::KeyRevoke,
+            Order::Account => Purpose::AccountOrder,
+        }
+    }
+}
+
+/// What a map key may sign. Written `map,seeds,prices,restores,skips,endpoints,orders`: at least one of the seven, in this order, each once.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub struct Uses(u8);
 
 /// A text that does not say what a map key may sign.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
-#[error("what a map key may sign is written as map,seeds,prices,restores,skips,endpoints or a part of it")]
+#[error("what a map key may sign is written as map,seeds,prices,restores,skips,endpoints,orders or a part of it")]
 pub struct NotUses;
 
 impl Uses {
-    /// All six: what the key of a cluster gets that has one key for everything.
+    /// All seven: what the key of a cluster gets that has one key for everything.
     pub const ALL: Uses = Uses::of(&Use::ALL);
 
     /// A key with none of them signs nothing that counts.
@@ -266,6 +300,13 @@ impl PublicKeys {
     #[must_use]
     pub fn map_key_id(&self) -> MapKeyId {
         MapKeyId::from_bytes(digest("azlin-map-key-id-1", &self.to_bytes()))
+    }
+
+    /// The name of this key when it is the key of a server for its links ([`crate::map::Server::link`]). It is the same name as
+    /// `azlin_mesh::Id::of`.
+    #[must_use]
+    pub fn link_id(&self) -> LinkId {
+        LinkId::from_bytes(digest("azlin-mesh-id-1", &self.to_bytes()))
     }
 
     /// The name of this key when it signs documents, as an identity key or a payments key does. It is the name that the registry has
@@ -609,6 +650,14 @@ impl MapKey {
         self.secret.sign(Purpose::Endpoints, text.as_bytes())
     }
 
+    /// The signature of an order, for [`MapTrust::check_order`].
+    ///
+    /// # Errors
+    /// The random source fails.
+    pub fn sign_order(&self, order: Order, bytes: &[u8]) -> Result<Vec<u8>, CryptoError> {
+        self.secret.sign_bytes(order.purpose(), bytes)
+    }
+
     pub(crate) fn sign_map(&self, body: &str) -> Result<String, CryptoError> {
         self.secret.sign(Purpose::Map, body.as_bytes())
     }
@@ -844,7 +893,7 @@ pub struct KeyRefusal {
     pub why: KeyFault,
 }
 
-/// Why a signature under the record of a restore, or under the word that an entry is passed over, does not count.
+/// Why a signature under the record of a restore, under the word that an entry is passed over, or under an order does not count.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub enum RestoreSigRefusal {
     /// The root vouched for no such key, or this reader has not got its row yet.
@@ -1000,6 +1049,22 @@ impl MapTrust {
         now: i64,
     ) -> Result<(), RestoreSigRefusal> {
         self.check_by_name(Purpose::Skip, key, bytes, signature, now)
+    }
+
+    /// Whether `signature` is that of the map key `key` under `bytes`, an order of the operator of this kind, and this key still signs at
+    /// `now`. The same rules as for a restore ([`MapTrust::check_restore`]). The signature of one kind of order never counts for the other.
+    ///
+    /// # Errors
+    /// Why it does not count.
+    pub fn check_order(
+        &self,
+        order: Order,
+        key: &MapKeyId,
+        bytes: &[u8],
+        signature: &[u8],
+        now: i64,
+    ) -> Result<(), RestoreSigRefusal> {
+        self.check_by_name(order.purpose(), key, bytes, signature, now)
     }
 
     fn check_by_name(
