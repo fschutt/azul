@@ -26,11 +26,30 @@ fn a_file_that_others_can_read_is_refused() {
 /// "I could not look" is not "nobody else can read it".
 #[test]
 fn a_list_that_cannot_be_read_is_no_yes() {
-    let of = |kind: std::io::ErrorKind| judged_file(Path::new("key"), Right::ReadOrChange, Err(kind.into()), "x");
+    let of = |kind: std::io::ErrorKind| judged_file(Path::new("no-such-key"), Right::ReadOrChange, Err(kind.into()), "x");
     assert_eq!(of(std::io::ErrorKind::PermissionDenied).unwrap_err().exit, 74);
     assert!(of(std::io::ErrorKind::NotFound).is_ok(), "who reads it next says that it is not there");
     let folder = judged_folder(Path::new("keys"), 0o600, Err(std::io::ErrorKind::PermissionDenied.into()));
     assert_eq!(folder.unwrap_err().exit, 74);
+}
+
+/// Example: a relative name in a folder so deep that both together are longer than Windows takes without help. The question for the access list
+/// finds nothing then, and the reading right after it finds the file.
+#[test]
+fn a_file_that_only_the_question_for_its_list_does_not_find_is_no_yes() {
+    let room = azul_storage::testing::TempDir::new("perm-there");
+    let key = room.path().join("key");
+    fs::write(&key, b"secret").unwrap();
+    let judged = judged_file(&key, Right::ReadOrChange, Err(std::io::ErrorKind::NotFound.into()), "it holds the secret key");
+    assert_eq!(judged.unwrap_err().exit, 74);
+}
+
+/// On a USB stick there is no list to set, and the message must not send a person to a command that cannot work.
+#[test]
+fn the_message_names_a_way_that_works() {
+    let said = |others| judged_file(Path::new("key"), Right::ReadOrChange, Ok(others), "x").unwrap_err().message;
+    assert!(said(these(USERS)).contains("icacls") && said(these(USERS)).contains("*S-1-5-18:F"), "a job of the system still reads it");
+    assert!(!said(Others::Everybody).contains("icacls") && said(Others::Everybody).contains("Copy it"));
 }
 
 /// Example: the folder of the numbers for a monitoring program may be open to the user of that program, whom a person has named.

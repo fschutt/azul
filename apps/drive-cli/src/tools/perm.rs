@@ -101,10 +101,12 @@ pub(crate) fn check_file(path: &Path, me: u32, others: Others, refused: impl Fn(
 /// computer, because Windows hands that right on from `C:\`.
 #[cfg(any(windows, test))]
 fn judged_file(path: &Path, right: Right, others: std::io::Result<win::Others>, what: &str) -> Result<(), Failure> {
-    let who = match others {
+    let (who, others_are_all) = match others {
         Ok(win::Others::Nobody) => return Ok(()),
-        Ok(others) => named(&others),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Ok(others) => (named(&others), others == win::Others::Everybody),
+        // The question for the list and the reading of the file do not take a long relative path in the same way: "not found" from the first
+        // counts only when the second says so too.
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound && is_missing(path) => return Ok(()),
         Err(e) => return Err(Failure::io(&path.display().to_string(), &e)),
     };
     let path = path.display();
@@ -112,10 +114,24 @@ fn judged_file(path: &Path, right: Right, others: std::io::Result<win::Others>, 
         Right::ReadOrChange => "readable by others",
         Right::Change | Right::TakeAway => "open to changes by others",
     };
-    Err(Failure::config(
-        "file-too-open",
-        format!("{path} is {can} ({who}): {what}. Leave it to yourself with icacls \"{path}\" /inheritance:r /grant:r <your user name>:F"),
-    ))
+    Err(Failure::config("file-too-open", format!("{path} is {can} ({who}): {what}. {}", way_out(others_are_all, &path.to_string(), ""))))
+}
+
+/// Whether the file system says that nothing is at `path`.
+#[cfg(any(windows, test))]
+fn is_missing(path: &Path) -> bool {
+    fs::metadata(path).is_err_and(|why| why.kind() == std::io::ErrorKind::NotFound)
+}
+
+/// What a person can do about it. `inside` is what `icacls` needs for a folder, so that the files in it get the same list. The system keeps its
+/// right: a job of the Task Scheduler may run as the system and has to read the file. A stick or a card (FAT, exFAT) keeps no access lists, so
+/// nothing can be set there.
+#[cfg(any(windows, test))]
+fn way_out(everybody: bool, path: &str, inside: &str) -> String {
+    if everybody {
+        return String::from("Its disk may keep no access lists, as a USB stick does. Copy it to a folder of your own on this computer");
+    }
+    format!("Leave it to yourself with icacls \"{path}\" /inheritance:r /grant:r <your user name>:{inside}F *S-1-5-18:{inside}F. When it belongs to somebody else, take it over first with icacls \"{path}\" /setowner <your user name>")
 }
 
 /// As [`judged_file`], for a folder and the right to take away what is in it. A folder for a public file may be open to somebody whom a person has
@@ -134,7 +150,10 @@ fn judged_folder(dir: &Path, for_mode: u32, others: std::io::Result<win::Others>
     let (dir, who) = (dir.display(), named(&others));
     Err(Failure::config(
         "dir-too-open",
-        format!("{dir} can be changed by others ({who}): a file in it could be taken away and put back. Leave it to yourself with icacls \"{dir}\" /inheritance:r /grant:r <your user name>:(OI)(CI)F"),
+        format!(
+            "{dir} can be changed by others ({who}): a file in it could be taken away and put back. {}",
+            way_out(others == win::Others::Everybody, &dir.to_string(), "(OI)(CI)"),
+        ),
     ))
 }
 
