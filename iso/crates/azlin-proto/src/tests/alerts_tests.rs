@@ -248,6 +248,7 @@ fn class_all_is_exhaustive() {
         RestoreAltered,
         RestoreUnreported,
         MemoryUnread,
+        OperatorOrders,
     ];
     assert_eq!(
         every.len(),
@@ -2016,6 +2017,16 @@ fn an_off_site_snapshot_too_old_for_a_restore_pages_the_operator() {
     assert!(keys(&f).is_empty(), "an event: it closes after its window");
 }
 
+/// Somebody writes an order into the control database that the operator did not sign, or has his key for a night.
+#[test]
+fn something_wrong_with_the_operators_orders_pages_him() {
+    let mut f = healthy(2, 1);
+    f.nodes[1].operator_orders_at = Some(NOW - HOUR);
+    assert_eq!(keys(&f), strings(&["operator-orders:n2"]));
+    f.nodes[1].operator_orders_at = Some(NOW - 25 * HOUR);
+    assert!(keys(&f).is_empty(), "an event: it closes after its window");
+}
+
 /// X-DELTA-OFFSITE4-7: a node token that edits customers' restore requests left an Info event no rule
 /// read; the first sign of a compromised node token was a customer's complaint. The leader's telling of a
 /// row that does not verify is a paged kind of its own now, and pages like its siblings: critical (a
@@ -2868,6 +2879,10 @@ fn fixtures_of_the_quiet_classes() -> Vec<(Class, Facts)> {
         (
             Class::MemoryUnread,
             wrong(|f| f.nodes[0].conditions.memory_unread_since = Some(NOW - HOUR)),
+        ),
+        (
+            Class::OperatorOrders,
+            wrong(|f| f.nodes[0].operator_orders_at = ago),
         ),
         (Class::CapacityGrowth, capacity(true, false, 0)),
         (Class::TierFill, capacity(false, true, 0)),
