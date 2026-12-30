@@ -1108,6 +1108,91 @@ pub struct StaleName {
     pub error: String,
 }
 
+/// How the node stands to the log of its metadata group.
+///
+/// An entry that stops a node three times is left alone, and no later one is applied. The operator then has it passed over
+/// (`azctl meta skip`) or tried again (`azctl meta retry`). AzCtl reads this document of every node first: an entry that one node has
+/// applied is not passed over by the others.
+///
+/// Example: entry 50 stopped node 2, and the operator signed that it is passed over. Until node 2 comes to it, `skips` names entry 50.
+/// Afterwards `passed_over` names it, `stuck` is empty and `applied` goes on.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "strict-docs"), serde(deny_unknown_fields))]
+pub struct MetaLog {
+    /// The last entry that is in its meta.db.
+    pub applied: u64,
+    /// The entry that it leaves alone.
+    pub stuck: Option<LogEntryName>,
+    /// The entries that it passes over when it comes to them: the operator's signed word is on its disk.
+    pub skips: Vec<LogEntryName>,
+    /// The entries that it has passed over, the newest first. None: they could not be read. AzCtl takes that as "no answer", because an
+    /// entry that was passed over would else look like an applied one.
+    pub passed_over: Option<Vec<LogEntryName>>,
+    /// The writes that this node put into the log while it led the group.
+    pub writes: LogWrites,
+}
+
+/// One entry of the log of a metadata group. After a restore another entry can stand at the same number, so the hash belongs to its name.
+/// It is also the body of `POST /admin/meta/retry`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "strict-docs"), serde(deny_unknown_fields))]
+pub struct LogEntryName {
+    pub index: u64,
+    /// `azlin_metasafety::EntryHash`: 96 hexadecimal digits.
+    pub entry: String,
+}
+
+/// How a node puts writes together into entries of the log, since it started.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "strict-docs"), serde(deny_unknown_fields))]
+pub struct LogWrites {
+    /// The entries that it wrote.
+    pub batches: u64,
+    /// The requests in them.
+    pub requests: u64,
+    /// The most requests that waited at one moment.
+    pub max_queued: u32,
+    /// The most requests that went out within one second.
+    pub peak_per_second: u32,
+    /// How many requests waited how long. The first number counts those that did not wait, the second those that waited 1 ms, the third
+    /// 2 to 3 ms, the fourth 4 to 7 ms, and so on.
+    pub waits: Vec<u64>,
+}
+
+/// `POST /admin/meta/skip`: the operator's signed word that one entry is passed over (`azctl meta skip`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "strict-docs"), serde(deny_unknown_fields))]
+pub struct MetaSkipRequest {
+    /// The text of `azlin_metasafety::SignedSkip::to_bytes`.
+    pub signed: String,
+}
+
+/// What a node did with the word of [`MetaSkipRequest`]. `state` names the variant on the wire.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "state", rename_all = "snake_case")]
+#[cfg_attr(any(test, feature = "strict-docs"), serde(deny_unknown_fields))]
+pub enum MetaSkipAnswer {
+    /// It is on the disk, and the node passes the entry over when it comes to it.
+    Waits,
+    /// The same word was there already.
+    WaitedAlready,
+    /// The node is past this entry. Whether it applied it or passed it over stands in its [`MetaLog`].
+    BehindUs { applied: u64 },
+}
+
+/// What a node did with the order to try an entry again. `state` names the variant on the wire.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "state", rename_all = "snake_case")]
+#[cfg_attr(any(test, feature = "strict-docs"), serde(deny_unknown_fields))]
+pub enum MetaRetryAnswer {
+    /// It tries the entry when its Raft core starts the next time, within half a minute.
+    TriesAgain,
+    /// The operator's word that the entry is passed over is there: the node does not try it.
+    SkipWaits,
+    /// It does not leave this entry alone.
+    NotStuck { applied: u64 },
+}
+
 /// `/admin/status` `store_v1`: placed storage.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(any(test, feature = "strict-docs"), serde(deny_unknown_fields))]
