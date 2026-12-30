@@ -104,18 +104,36 @@ impl std::error::Error for NoCredential {}
 
 /// The account of a client. Empty: the client is a stranger, and a node answers him with the state
 /// of its health and the list of the seeds only.
-pub(crate) struct Speaker(Mutex<Option<Arc<dyn Account>>>);
+pub(crate) struct Speaker {
+    account: Mutex<Option<Arc<dyn Account>>>,
+    /// The credential of the last `hello`. It holds the certificate of the key with which the metadata
+    /// group signs.
+    credential: Mutex<Option<CredentialBytes>>,
+}
 
 impl Speaker {
     pub(crate) const fn nobody() -> Speaker {
-        Speaker(Mutex::new(None))
+        Speaker {
+            account: Mutex::new(None),
+            credential: Mutex::new(None),
+        }
     }
 
     pub(crate) fn set(&self, account: Option<Arc<dyn Account>>) {
-        *held(&self.0) = account;
+        *held(&self.account) = account;
+        // Another person may live in another group.
+        *held(&self.credential) = None;
     }
 
     pub(crate) fn now(&self) -> Option<Arc<dyn Account>> {
-        held(&self.0).clone()
+        held(&self.account).clone()
+    }
+
+    pub(crate) fn has_shown(&self, credential: &CredentialBytes) {
+        *held(&self.credential) = Some(credential.clone());
+    }
+
+    pub(crate) fn credential(&self) -> Option<CredentialBytes> {
+        held(&self.credential).clone()
     }
 }

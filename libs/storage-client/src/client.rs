@@ -10,6 +10,7 @@ use std::{
 
 use azlin_cluster_map::open::Refused as NoMap;
 use azlin_content::PackId;
+use azlin_known::{Read, Why};
 use azlin_seams::SpaceId;
 use azlin_wire::{
     ids::MapEpoch,
@@ -28,6 +29,7 @@ use crate::{
     account::Account,
     chart::{nodes_of, Chart, NotKept},
     claimed::Claimed,
+    clock::{self, Clock},
     disk::{Folder, Name, Trouble},
     fault::{Lost, NoLink, NotDone},
     link::{Broke, Sending},
@@ -55,6 +57,7 @@ pub struct Client {
     pub(crate) pool: Pool,
     pub(crate) nodes: Nodes,
     pub(crate) chart: Chart,
+    pub(crate) clock: Clock,
     /// None after the stop, so that another client can open the folder.
     folder: Mutex<Option<Arc<Folder>>>,
     pub(crate) watcher: Option<Arc<dyn Uploads>>,
@@ -169,11 +172,20 @@ impl Client {
             .blocking(move || {
                 let folder = Folder::open(&path)?;
                 let map = folder.read(Name::Map);
-                Ok::<_, Trouble>((folder, map))
+                let time = match folder.read(Name::Time) {
+                    Read::Known(bytes) => match clock::from_kept(&bytes) {
+                        Some(time) => Some(time),
+                        None => return Err(Trouble::NotReadable(Why::Unreadable)),
+                    },
+                    Read::NotThere => None,
+                    // Without it this device would believe an earlier time.
+                    Read::NotKnown(why) => return Err(Trouble::NotReadable(why)),
+                };
+                Ok::<_, Trouble>((folder, map, time))
             })
             .await;
         // The set of tasks is new, so nobody has stopped it.
-        let (folder, map) = opened
+        let (folder, map, time) = opened
             .map_err(|_| NoStart::NoRuntime)?
             .map_err(NoStart::Folder)?;
         let pool = Pool::new(&settings, Arc::clone(&tasks)).map_err(NoStart::Tls)?;
@@ -195,6 +207,7 @@ impl Client {
             pool,
             nodes,
             chart,
+            clock: Clock::new(time),
             folder: Mutex::new(Some(Arc::new(folder))),
             watcher: settings.uploads,
             slots: Semaphore::new(settings.limits.uploads as usize),

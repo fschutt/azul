@@ -57,6 +57,7 @@
 //! | `uploads`, `journal` | a pack on its way, and the note that survives a crash |
 //! | `objects`, `unneeded` | reading, listing, deleting, and what may be deleted |
 //! | `claimed`, `stored` | what a server has told, and when a pack is safe |
+//! | `clock`, `group`, `never` | the time and other words that the metadata group has signed, and whether a space is really empty |
 //! | `question`, `rows` | when a person is asked before files go, and what a changed file does on this disk |
 //! | `heads`, `head`, `memory` | the newest state of a space, and what this device knows of it |
 //! | `restored` | the signed notice that the storage was set back to a copy |
@@ -69,15 +70,18 @@ mod account;
 mod chart;
 mod claimed;
 mod client;
+mod clock;
 mod disk;
 pub mod enroll;
 mod fault;
 pub mod first;
+mod group;
 mod head;
 mod heads;
 mod journal;
 mod link;
 mod memory;
+mod never;
 mod node;
 mod nodes;
 mod objects;
@@ -98,13 +102,16 @@ pub use account::{Account, Holder, Introduction, NoCredential};
 pub use azlin_cluster_map::open::{Anchors, Refused as NoMap};
 pub use claimed::Claimed;
 pub use client::{Client, NoStart};
+pub use clock::{ComputerClock, NoTime};
 pub use disk::Trouble;
 pub use fault::{Lost, NoLink, NotDone};
+pub use group::NoGroupKey;
 pub use head::{
     Base, Common, HeadStep, History, Moved, NewHead, NotReady, Ours, Refusal, Survivor, Theirs,
     Unsure,
 };
 pub use memory::BadHead;
+pub use never::NoWord;
 pub use node::{NodeAt, NodeId};
 pub use objects::{Found, Page, Part};
 pub use question::{

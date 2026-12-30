@@ -29,7 +29,7 @@
 use std::{collections::BTreeSet, fmt, future::Future};
 
 use azlin_known::{Read, Why};
-use azlin_seams::{Epoch, Hash48, RestoreEpoch, SpaceId};
+use azlin_seams::{AccountId, Epoch, Hash48, RestoreEpoch, SpaceId};
 use azlin_space_log::{
     self as log, check::Next, Before, Checked, Deletions, EntryNumber, EntryRef, FilesRoot,
     LogPoint, Members, Remembered, Unknown,
@@ -37,13 +37,17 @@ use azlin_space_log::{
 use azlin_sync_node::Version;
 use azlin_wire::ids::ObjectName;
 
-use crate::{memory::BadHead, unneeded::Named};
+use crate::{memory::BadHead, never::NoWord, unneeded::Named};
 
 /// What the caller knows of one space.
 ///
 /// Its functions are called while the client works on the head of this space, so they may read
 /// packs through the same client, and they may not look at the head of the same space.
 pub trait History: Sync {
+    /// The account that the space belongs to. For a guest it is not his own. A head that the metadata group
+    /// has signed names it, so that nobody can show the head of another space.
+    fn account(&self) -> AccountId;
+
     /// What this device has. [`Read::NotThere`]: nothing yet, it is new in this space.
     ///
     /// The files have to be those of this entry. When a program was stopped while it took over an entry,
@@ -421,6 +425,9 @@ pub enum Unsure {
     /// There is no such note. Either [`Client::join`](crate::Client::join) was never called for
     /// this space, or the folder of the client was lost.
     NeverJoined,
+    /// The storage says that the space never had a head, and that does not count yet. No empty folder is
+    /// begun.
+    NothingYet(NoWord),
 }
 
 impl fmt::Display for Unsure {
@@ -435,6 +442,9 @@ impl fmt::Display for Unsure {
             Unsure::Memory(why) => write!(out, "the note of what this device has seen: {why}"),
             Unsure::NeverJoined => {
                 out.write_str("this device has no note of what it has seen in this space")
+            }
+            Unsure::NothingYet(why) => {
+                write!(out, "whether the space has anything in it yet: {why}")
             }
         }
     }

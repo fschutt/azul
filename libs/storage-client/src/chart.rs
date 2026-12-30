@@ -18,6 +18,7 @@ use azlin_wire::{ids::MapEpoch, verbs::HasMap};
 
 use crate::{
     disk::Trouble,
+    group::GroupKeys,
     node::{id_of, NodeAt},
     restored::ByMapKey,
     turns::held,
@@ -31,6 +32,8 @@ struct Known {
     met: Seen,
     /// The key that signed the newest map, with the word of the root for it.
     key: Option<KeyRow>,
+    /// What the newest map says about the keys of the metadata groups.
+    groups: Option<GroupKeys>,
     /// The newest number that a node has named. Nobody has proved it: it is a reason to ask.
     named: Option<MapEpoch>,
 }
@@ -72,6 +75,7 @@ impl Chart {
                 seen: Seen::Never,
                 met: Seen::Never,
                 key: None,
+                groups: None,
                 named: None,
             }),
             fetching: tokio::sync::Mutex::new(()),
@@ -127,6 +131,7 @@ impl Chart {
         let mut known = held(&self.known);
         known.seen = opened.seen();
         known.key = Some(opened.key.clone());
+        known.groups = Some(GroupKeys::of(&opened.map));
         // An `azlin://` text does not name the storage. The first map does, and an operator can have
         // several storages under one key.
         known.anchors.cluster = Some(opened.map.cluster.clone());
@@ -147,6 +152,11 @@ impl Chart {
             }
         };
         move |notice| verify_record(notice, &StrictTrust::new(&ByMapKey(trust)))
+    }
+
+    /// By what a signature of a metadata group is believed. None: there is no map yet.
+    pub(crate) fn groups(&self) -> Option<GroupKeys> {
+        held(&self.known).groups.clone()
     }
 
     pub(crate) fn epoch(&self) -> Option<MapEpoch> {
