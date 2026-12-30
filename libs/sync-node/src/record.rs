@@ -61,6 +61,13 @@ pub const RECORD_MAX: ByteCount = ByteCount::kib(64);
 /// Caller: the reader of a record; `RECORD_TEXT_MOST` of libs/wire.
 pub const RECORD_TEXT_MAX: ByteCount = ByteCount::kib(68);
 
+/// The most bytes of the signatures of a record. One set of the strongest suite has 4,765 bytes.
+///
+/// Implements planning/architecture.md section 1.4 rule 4 (everything has a limit, stated up front).
+///
+/// Caller: `SignedRecord::new`; `SIGNATURES_MOST` of libs/wire.
+pub const RECORD_SIGNATURES_MAX: ByteCount = ByteCount::kib(7);
+
 /// The most bytes of the sealed reason of a hold.
 ///
 /// Implements planning/architecture.md section 1.4 rule 4 (everything has a limit, stated up front).
@@ -131,7 +138,7 @@ impl SignedRecord {
     ///
     /// # Errors
     ///
-    /// [`RecordText::to_bytes`], and [`NoRecord::Passkeys`].
+    /// [`RecordText::to_bytes`], [`NoRecord::Passkeys`], and [`NoRecord::TooLong`] for the signatures.
     pub fn new(
         text: RecordText,
         signatures: Vec<u8>,
@@ -145,7 +152,7 @@ impl SignedRecord {
     ///
     /// # Errors
     ///
-    /// [`RecordText::read`], and [`NoRecord::Passkeys`].
+    /// [`RecordText::read`], [`NoRecord::Passkeys`], and [`NoRecord::TooLong`] for the signatures.
     pub fn read(
         text: &[u8],
         signatures: Vec<u8>,
@@ -166,6 +173,11 @@ impl SignedRecord {
         };
         if passkeys.len() > most {
             return Err(NoRecord::Passkeys);
+        }
+        if ByteCount::of_len(signatures.len()) > RECORD_SIGNATURES_MAX
+            && !mutant!("sync_record_signatures_unbounded")
+        {
+            return Err(NoRecord::TooLong);
         }
         Ok(SignedRecord {
             text,
@@ -259,7 +271,7 @@ pub enum NoRecord {
     /// The bytes are not the one form of any value.
     #[error("it is not written in the one form that a record has")]
     Unreadable,
-    /// The text or a part of it is longer than it may be.
+    /// The text, a part of it, or the signatures are longer than they may be.
     #[error("it is too long")]
     TooLong,
     /// A field is missing, or its value is not allowed.

@@ -65,6 +65,14 @@
     "status": 503
   },
   {
+    "error": "price_changed",
+    "now": {
+      "amount": 599,
+      "currency": "EUR"
+    },
+    "status": 409
+  },
+  {
     "error": "cash_unavailable",
     "status": 400
   },

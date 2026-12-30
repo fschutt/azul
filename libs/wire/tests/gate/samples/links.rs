@@ -2,7 +2,7 @@
 
 use azlin_links::{PublicLinkId, Slug};
 use azlin_wire::{
-    ids::{DeviceToken, LoginId, ObjectName},
+    ids::{DeviceToken, LinkRevision, LoginId, ObjectName},
     values::*,
     verbs::*,
 };
@@ -12,6 +12,15 @@ use super::{envelope, group, key, list, log, member, pack, request, space, time,
 /// The link `aaaaaaaaaaia`.
 fn link() -> PublicLinkId {
     PublicLinkId::from_bytes([0, 0, 0, 0, 0, 0, 1, 0]).unwrap()
+}
+
+/// The link `aaaaaaaaaaib`, with a new key.
+fn next_link() -> PublicLinkId {
+    PublicLinkId::from_bytes([0, 0, 0, 0, 0, 0, 1, 1]).unwrap()
+}
+
+fn revision(number: u64) -> LinkRevision {
+    LinkRevision::new(number).unwrap()
 }
 
 fn manifest() -> ObjectName {
@@ -83,6 +92,7 @@ pub(super) fn rows(rows: &mut Rows) {
 
 fn making(rows: &mut Rows) {
     rows.ask(LinkCreate {
+        link: link(),
         space: space(),
         kind: LinkKind::FolderLive,
         manifest: manifest(),
@@ -105,9 +115,10 @@ fn making(rows: &mut Rows) {
         "",
         &LinkCreateAnswer {
             outcome: LinkMade::Now {
-                link: link(),
+                again: Again::Now,
                 time: time(NOW),
                 forced: list(vec![LinkOption::Expires, LinkOption::Slug]),
+                changed: revision(1),
             },
         },
     );
@@ -116,7 +127,9 @@ fn making(rows: &mut Rows) {
 fn changing(rows: &mut Rows) {
     rows.ask(LinkUpdate {
         link: link(),
+        seen: revision(3),
         change: LinkUpdating::Rotate {
+            to: next_link(),
             kind: LinkKind::FolderSnapshot,
             subfolders: Switch::On,
             audience: Audience::Groups {
@@ -149,6 +162,16 @@ fn changing(rows: &mut Rows) {
         &LinkUpdateAnswer {
             outcome: LinkUpdated::NeedsNewKey {
                 options: list(vec![LinkOption::Audience]),
+            },
+        },
+    );
+    rows.answer::<LinkUpdate>(
+        " when it is done",
+        &LinkUpdateAnswer {
+            outcome: LinkUpdated::Now {
+                again: Again::Already,
+                forced: list(vec![]),
+                changed: revision(4),
             },
         },
     );
@@ -201,6 +224,7 @@ fn listing(rows: &mut Rows) {
             },
             request: Setting::Unset,
             comments: Setting::Is(log()),
+            changed: revision(4),
         },
     );
 }
@@ -270,6 +294,15 @@ fn opening(rows: &mut Rows) {
         &LinkLoginAnswer {
             outcome: LoginOutcome::Wrong {
                 left: GuessesLeft::new(3).unwrap(),
+            },
+        },
+    );
+    rows.answer::<LinkLogin>(
+        " after too many guesses",
+        &LinkLoginAnswer {
+            outcome: LoginOutcome::TooMany {
+                whose: Guesses::Everybodys,
+                until: time(NOW),
             },
         },
     );

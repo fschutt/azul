@@ -3367,7 +3367,7 @@ pub async fn heartbeat_loop(node: Arc<Node>) {
             // two stamps are a round trip apart
             let received = [received_stmt(node.node_id as i64, now())];
             send_signal(client, SIGNAL_RECEIVED_AT, &received, &mut sent).await;
-            if let Some(until) = token_until(client.token().as_deref()) {
+            if let Some(until) = super::node_token::ends(client).await {
                 let set = Stmt::new(
                     "update node_status set token_until = ?1 where node_id = ?2",
                     args![until, node.node_id as i64],

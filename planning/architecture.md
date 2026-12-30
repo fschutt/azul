@@ -879,7 +879,7 @@ transaction[^database-transaction] covers each applied batch. The work is split 
 
 **Verbs** (the only verb table; numbers per range). There are eight ranges:
 - **0x00 session**: `hello`, `ping`, `map_get`, `price_list`, `session_refresh`, `watch`, `device_enroll_begin`,
-  `device_enroll_finish`, `device_remove`, `member_assert`, `push_register`. "Lock everything but this device" is a
+  `device_remove`, `member_assert`, `push_register`. "Lock everything but this device" is a
   `device_remove` whose signed entry says `AllBut` (5.9).
 - **0x01 data**: `pack_put` (mode b), `shard_put` (modes a and c), `shard_forward` (mode c), `pack_commit`, `object_get`
   (ranged), `object_locate` (direct shard reads), `object_delete`, `pack_cancel`, `object_list`,
@@ -3414,9 +3414,16 @@ where a column says otherwise; the R3 schema gate checks it.
 - `wipe_requested_at`: when the signed entry that erases the device came in (5.9).
 - `last_seen`: a day start.
 
-**How a device signs in.** It signs the connection with its own key and gets a short-lived credential. Nothing else is
-kept for it, on the device or on the server, so a lost answer costs nothing: it asks again. A browser has a key of its own
-too (6.11). A device stays in until it is taken out, by its row or by a revocation. **App principals[^principal]** sign
+**How a device signs in.** It signs the connection with its own key and gets a short-lived credential. A lost answer
+costs nothing: it asks again. A browser has a key of its own too (6.11). A device stays in until it is taken out, by its
+row or by a revocation. The leader answers from the rows as they are now, so a device that was taken out gets nothing,
+also on a connection that was open before.
+- **Whoever copies the key file of a computer is that computer until it is taken out.** Only a key in a security chip
+  prevents that. A copy is noticed, though: a device names the credential that it got last, and the row keeps the newest
+  one and the one before it. When a device names one that is older, or one whose answer had been held for lost, two
+  computers have its key. That is a line for the person and no lock.
+- With each new credential a device hears about the person's other devices: the day on which each signed in last, and
+  the day of such a line. **App principals[^principal]** sign
 with a scoped key pair that ends on a day. Many instances of an app, such as Worker isolates[^worker-isolate], can use it
 at the same time.
 
@@ -5600,21 +5607,30 @@ the same code as the desktop and phone apps and decrypts in the browser. It is b
   compares the fingerprint phrase. The browser is then enrolled as a device of its own, with its own device key,
   approved by the scanning device. The paper code also works (7.5), with its wait.
 - **New users can start in the browser.** With no app and no account, the page creates a new identity:
-  - The device key and member key are generated with WebCrypto[^webcrypto] (Ed25519 and X25519[^ed25519][^x25519]; check
-    support per browser). They are stored non-extractable[^non-extractable-key] in IndexedDB where the browser allows
-    it, and are protected by a passkey where PRF (pseudo-random function)[^webauthn-prf] exists.
+  - The device key and member key are made in the browser, and the page cannot read out the half that WebCrypto makes
+    (below).
   - The user buys storage in the same page, through the payment provider's checkout.
   - Saving the recovery key is required at signup (the paper key PDF, 7.4), because clearing the browser's site data
     deletes its keys. The page then suggests the app or a second device.
 - **Keys: a passkey replaces the keychain.** A web page cannot read the system keychain, but a passkey gives it what it
   needs:
   - The browser is a device like any other, with a device key of its own.
-  - The device key is stored only wrapped[^key-wrap], in IndexedDB. It is unwrapped with the **PRF output of a
+  - Each of our keys has two halves (5.5), and the two lie differently:
+    - The **Ed25519 and X25519 halves**[^ed25519][^x25519] are made by WebCrypto[^webcrypto] as non-extractable
+      keys[^non-extractable-key]: the page can use them and never see them.
+    - The **ML-DSA and ML-KEM halves** exist in no WebCrypto that we can count on yet. They lie in IndexedDB, sealed
+      under an AES key of WebCrypto that is non-extractable too, and under the secret of the passkey where the browser
+      gives one (next point).
+    - A signature needs both halves. So a script that copies everything the page can read signs nothing on another
+      computer. While the page is open it can still let the browser sign.
+    - A browser whose WebCrypto has no Ed25519 or X25519 keeps those halves sealed like the others, and the page says
+      that it protects less.
+  - The sealed halves are unwrapped[^key-wrap] with the PRF (pseudo-random function)[^webauthn-prf] **output of a
     passkey**: WebAuthn's[^webauthn] PRF extension gives the page a stable 32-byte secret each time the user verifies
     (Face ID, Touch ID, Windows Hello, a security key). The passkey's private key never leaves the authenticator, and
     the secret lives only in memory while the tab is open.
-  - Where a browser lacks PRF, a non-extractable WebCrypto key in IndexedDB wraps the device key instead. That key is
-    bound to that browser profile, without a biometric.
+  - Where a browser lacks PRF, only the non-extractable AES key protects the sealed halves. It is bound to that browser
+    profile, without a biometric.
   - On later visits the passkey only unlocks the key this browser already holds. It never enrolls a browser, so a
     passkey that syncs (iCloud Keychain, Google Password Manager) gives whoever controls that account no new device. A
     business policy may forbid browser devices altogether (`browser_devices`, 5.10).

@@ -121,7 +121,7 @@ pub use read_log::{BeforeFits, NotInThisLog, ReadLog, ReadRecord};
 pub use record::{
     running, BeforeRecord, DeviceAuthor, HoldOn, LockKind, NoRecord, NotTheRecords, Order,
     RecordAuthor, RecordText, SignedRecord, TidyUp, What, WhichLog, HOLD_WHY_MOST, LOG_RECORD_V2,
-    ORDER_NAMES_MOST, RECORD_MAX, RECORD_PASSKEYS_MOST, RECORD_TEXT_MAX,
+    ORDER_NAMES_MOST, RECORD_MAX, RECORD_PASSKEYS_MOST, RECORD_SIGNATURES_MAX, RECORD_TEXT_MAX,
 };
 pub use restore::{
     Requester, RestoreAsOfRefusal, RestoreAuth, RestoreRequest, RestoreRequestVerifier,

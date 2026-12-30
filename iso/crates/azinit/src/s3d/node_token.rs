@@ -2,11 +2,12 @@
 //! `azctl node token renew`) mints the next one and delivers it sealed through Turso itself, and
 //! the old token keeps working until then.
 //!
-//! Every [`LOOK_EVERY_SECS`] the node reads its newest `node_tokens` row, unseals it with its box
-//! key, and takes the token when it lasts longer than the one in use and answers a query. It then
-//! carries it on every control request (no restart needed) and stores it in node.toml the same way
-//! the admin token is stored, so a reboot starts with it. A token that ends within
-//! [`WARN_BEFORE_SECS`] is an `azlin::control_token` event once a day.
+//! Every [`LOOK_EVERY_SECS`] the node reads its newest `node_tokens` row and unseals it with its box
+//! key. The program that asks the control database ([`super::node_rows`]) takes the token when it
+//! lasts longer than the one in use and answers a query, and sends every later request with it (no
+//! restart needed). The node stores it in node.toml the same way the admin token is stored, so a
+//! reboot starts with it. A token that ends within [`WARN_BEFORE_SECS`] is an
+//! `azlin::control_token` event once a day.
 #![cfg_attr(
     not(test),
     deny(
@@ -22,12 +23,14 @@
 
 use std::sync::Arc;
 
-use azlin_proto::hrana::{Client, HranaError, HttpPost};
+use azlin_proto::hrana::HranaError;
 use azlin_proto::keys::BoxKey;
 use azlin_proto::units::UnixSecs;
 
 use super::admin::ConfigRequest;
+use super::node_rows::{Taken, Then, TokenFrom, Way};
 use super::Node;
+use crate::util::http::ControlClient;
 
 /// How often the node looks for a renewed token.
 pub const LOOK_EVERY_SECS: azlin_proto::units::Secs = azlin_proto::units::Secs::new(600);
@@ -64,6 +67,25 @@ pub fn unseal(sealed: &str, box_secret: &BoxKey) -> Result<String, String> {
         .unseal_b64(sealed)
         .map_err(|e| format!("the row does not open with this node's key: {e}"))?;
     String::from_utf8(bytes).map_err(|e| format!("not a token: {e}"))
+}
+
+/// The way to the program that has the token of `client`.
+fn way_of(client: &ControlClient) -> Result<&Way, String> {
+    client.http().way().ok_or_else(|| {
+        "this client has a token of its own, and no program that takes another one".to_string()
+    })
+}
+
+/// When the token of `client` ends, in seconds since 1970. None: it has no end, or nobody could say it
+/// just now.
+pub async fn ends(client: &ControlClient) -> Option<i64> {
+    match client.http().way() {
+        Some(way) => way.token_ends().await.unwrap_or_else(|why| {
+            log::debug!(target: "azlin::control_token", "{why}");
+            None
+        }),
+        None => super::status::token_until(client.token().as_deref()),
+    }
 }
 
 /// The node.toml change that keeps `token` across a reboot.
@@ -129,13 +151,12 @@ type Switched = (Option<i64>, Option<String>);
 /// when the node switched; `pending` is the token when node.toml did not take it; `Ok(None)` when
 /// the table holds nothing newer for this node. A table or a column the database lacks is
 /// [`Unread::Behind`], never `Ok(None)`.
-async fn look<H: HttpPost + Clone>(
-    client: &Client<H>,
+async fn look(
+    client: &ControlClient,
     node_id: i64,
     box_secret: &BoxKey,
     persist: &super::admin::Persist,
 ) -> Result<Option<Switched>, Unread> {
-    let current = client.token().unwrap_or_default();
     let rows = client
         .query(
             "select sealed, not_after from node_tokens where node_id = ? order by not_after desc limit 1",
@@ -147,23 +168,23 @@ async fn look<H: HttpPost + Clone>(
         return Ok(None);
     };
     let candidate = unseal(&row.str("sealed"), box_secret).map_err(Unread::Failed)?;
-    let exp = azlin_proto::hrana::jwt_exp(&candidate);
-    if candidate == current || !takes(&current, exp) {
-        return Ok(None);
-    }
-    // it must answer before the node relies on it
-    let probe = Client::new(
-        client.http().clone(),
-        client.base_url(),
-        Some(candidate.clone()),
-    );
-    probe
-        .query("select 1", vec![])
+    // it is tried before anything relies on it
+    let taken = way_of(client)
+        .map_err(Unread::Failed)?
+        .offer(&candidate, TokenFrom::Renewed, Then::Use)
         .await
-        .map_err(|e| Unread::Failed(format!("the renewed token does not answer: {e}")))?;
-    client.set_token(Some(candidate.clone()));
-    let pending = persist_pending(persist, Some(candidate)).await;
-    Ok(Some((exp, pending)))
+        .map_err(Unread::Failed)?;
+    match taken {
+        Taken::Right { ends } => {
+            let pending = persist_pending(persist, Some(candidate)).await;
+            Ok(Some((ends, pending)))
+        }
+        // the row is the token in use, or an older one
+        Taken::Kept(_) => Ok(None),
+        Taken::NoAnswer(why) => Err(Unread::Failed(format!(
+            "the renewed token does not answer: {why}"
+        ))),
+    }
 }
 
 /// What the loop remembers between two looks.
@@ -184,8 +205,8 @@ pub struct Memory {
 /// did not take, look, and say what the look says - a renewal, a failure (once), or a schema that is
 /// behind (an event that pages, at most once an hour). [`token_loop`] calls this and nothing else
 /// about a look.
-pub(crate) async fn one_look<H: HttpPost + Clone>(
-    client: Option<&Client<H>>,
+pub(crate) async fn one_look(
+    client: Option<&ControlClient>,
     node_id: i64,
     box_secret: &BoxKey,
     persist: &super::admin::Persist,
@@ -308,27 +329,29 @@ pub async fn give(node: &Node, body: &[u8]) -> Result<Option<i64>, super::admin:
         u.overlap,
     )
     .map_err(AdminError::BadRequest)?;
-    let probe = |t: &str| {
-        azlin_proto::hrana::Client::new(
-            client.http().clone(),
-            client.base_url(),
-            Some(t.to_string()),
-        )
+    let way = way_of(client).map_err(AdminError::BadRequest)?;
+    let judged = |taken: Taken| match taken {
+        Taken::Right { ends } => Ok(ends),
+        Taken::Kept(why) => Err(why),
+        Taken::NoAnswer(why) => Err(format!("the given token does not answer: {why}")),
     };
-    probe(&token)
-        .query("select 1", vec![])
+    way.offer(&token, TokenFrom::Given, Then::Say)
         .await
-        .map_err(|e| AdminError::BadRequest(format!("the given token does not answer: {e}")))?;
-    let exp = azlin_proto::hrana::jwt_exp(&token);
-    let current = client.token().unwrap_or_default();
-    let current_answers = || async { probe(&current).query("select 1", vec![]).await.is_ok() };
-    if let Some(why) = keeps_current(&current, &token, exp, current_answers).await {
-        return Err(AdminError::BadRequest(why));
-    }
+        .and_then(judged)
+        .map_err(AdminError::BadRequest)?;
     super::admin::persist(&node.admin.persist, &persist_request(&token)).await?;
-    client.set_token(Some(token));
+    // node.toml has it now: whatever happens here, the next start uses it
+    let ends = way
+        .offer(&token, TokenFrom::Given, Then::Use)
+        .await
+        .and_then(judged)
+        .map_err(|why| {
+            AdminError::BadRequest(format!(
+                "the token is in node.toml and counts from the next start of this server on, but not yet: {why}"
+            ))
+        })?;
     log::warn!(target: "azlin::control_token", "a Turso token given by the operator is in use");
-    Ok(exp)
+    Ok(ends)
 }
 
 /// Why a given token does not replace `current` (none: it does): an older token, replayed, does
@@ -368,11 +391,10 @@ pub async fn token_loop(node: Arc<Node>) {
             UnixSecs::new(now),
         )
         .await;
-        let ends = node
-            .control
-            .client()
-            .and_then(|c| c.token())
-            .and_then(|t| azlin_proto::hrana::jwt_exp(&t));
+        let ends = match node.control.client() {
+            Some(client) => ends(client).await,
+            None => None,
+        };
         if let Some(ends) = ends {
             let day = now.div_euclid(86_400);
             if let Some(level) = expiry_level(ends, now) {
@@ -564,7 +586,7 @@ mod tests {
                 .collect()
         };
         let db = Control::new(Mode::LacksTable("node_tokens"));
-        let client = db.client(Some(jwt(Some(2_000_000_000))));
+        let client = db.store_client(7, Some(jwt(Some(2_000_000_000))));
         let persist = crate::s3d::admin::Persist::Nowhere("a test".into());
         let secret = BoxKey::generate();
         let mut memory = Memory::default();

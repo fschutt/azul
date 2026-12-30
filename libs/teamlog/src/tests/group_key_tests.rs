@@ -11,11 +11,12 @@ use azlin_seams::{AccountKind, ChainSeq, Epoch, GroupId, Stamp};
 use azul_crypto::kem::kem_public_len;
 use azul_crypto::registry::SUITE_STRONG_1024;
 
-use super::kit::{at, device, group, member, Kit};
+use super::kit::{at, by, device, group, keys, member, Kit};
 use super::signed::SignedKit;
 use crate::admit::{Invalid, Refusal};
+use crate::apply::{apply, Admitted};
 use crate::effects::RegistryDelta;
-use crate::group_keys::{GroupKeyNow, GroupKeyReason};
+use crate::group_keys::{GroupKeyNow, GroupKeyReason, GroupKeys};
 use crate::ops::{GroupKind, GroupRole, GroupState, NextGroupKey, Op, Which, Wipe};
 use crate::receivers::{Claim, NewestKey, SealsTo};
 use crate::roles::Role;
@@ -260,6 +261,51 @@ fn the_end_day_of_a_project_makes_its_group_key_due() {
 }
 
 #[test]
+fn a_key_made_before_the_end_day_and_sent_after_it_does_not_count_as_new() {
+    let mut kit = with_keys();
+    let last_day = now(&kit).as_secs() + 1_000;
+    let short = Op::GroupRole {
+        group: group(4),
+        member: member(7),
+        role: GroupRole::Member,
+        ends: Some(at(last_day)),
+    };
+    assert!(kit.step(1, 1, short).applied);
+    // The phone makes the key ten minutes before the end, for member 7 too, and has network ten minutes
+    // after it.
+    let mut meta = kit.next_meta();
+    meta.at = at(last_day - 600);
+    let sent = at(last_day + 600);
+    let entry = Admitted::new(meta, sent, by(1, 1), Vec::new(), rekey(4, 2), None);
+    assert!(apply(&mut kit.state, entry).applied);
+    assert_eq!(due_at(&kit, sent), groups([4]));
+}
+
+#[test]
+fn a_state_without_the_past_says_so_and_takes_the_same_entries() {
+    // One reader has read the whole log, the other one began at a checkpoint.
+    let mut whole = with_keys();
+    assert!(whole.step(1, 1, rekey(4, 2)).applied);
+    let mut begun = whole.state.clone();
+    begun.past.group_keys = GroupKeys::default();
+    let time = now(&whole);
+    assert!(
+        begun.group_keys_now(time).is_err(),
+        "that is no \"none yet\""
+    );
+    assert!(begun.group_keys_due(time).is_err());
+    let place = whole.state.head().expect("a head").seq;
+    assert!(begun.group_key_at(&group(4), place).is_err());
+    // The number, the same key, a key of long ago: both say the same to each.
+    let first_again = key(3, 4_001);
+    for next in [key(3, 7), key(2, 7), key(4, 7), key(3, 4_002), first_again] {
+        let answers =
+            [&whole.state, &begun].map(|state| state.check_next_group_key(&group(4), &next));
+        assert_eq!(answers[0], answers[1], "{:?}", next.epoch);
+    }
+}
+
+#[test]
 fn a_slow_clock_does_not_hide_an_end_day() {
     let mut kit = with_keys();
     let last_day = at(now(&kit).as_secs() + 100);
@@ -377,7 +423,7 @@ fn whoever_administers_neither_the_group_nor_one_above_it_gives_it_no_key() {
 }
 
 #[test]
-fn a_new_key_has_the_next_number_and_was_never_the_groups_key() {
+fn a_new_key_has_the_next_number_and_is_another_one() {
     let mut kit = company();
     let refused = |kit: &mut SignedKit, op: Op| {
         let why = refusal(kit, 3, op);
@@ -387,13 +433,13 @@ fn a_new_key_has_the_next_number_and_was_never_the_groups_key() {
     kit.must(3, rekey(1, 1));
     refused(&mut kit, rekey(1, 1));
     refused(&mut kit, rekey(1, 3));
-    kit.must(3, rekey(1, 2));
-    // The very first key once more, with the next number: whoever was taken out since then has it.
+    // The same key once more, with the next number.
     let again = Op::GroupRekey {
         group: group(1),
-        keys: key(3, 1_001),
+        keys: key(2, 1_001),
     };
     refused(&mut kit, again);
+    kit.must(3, rekey(1, 2));
 }
 
 // ---- many random logs ------------------------------------------------------------------------------------
@@ -593,6 +639,33 @@ fn nobody_seals_to_a_key_that_somebody_outside_has() {
     assert!(kit.make_group(9, None).applied);
     assert_eq!(of(&kit, SealsTo::Group(group(9))), NewestKey::Nobody);
     assert_eq!(of(&kit, SealsTo::Member(member(77))), NewestKey::Nobody);
+}
+
+#[test]
+fn nobody_seals_to_somebody_whose_laptop_was_stolen() {
+    // Member 7 has a laptop and a phone. The laptop is stolen in the morning and taken out.
+    let mut kit = with_keys();
+    let phone = Op::DeviceAdd {
+        member: member(7),
+        device: device(70),
+        keys: keys(70),
+        note: None,
+    };
+    assert!(kit.step(7, 7, phone).applied);
+    let whom = SealsTo::Member(member(7));
+    let of = |kit: &Kit| kit.state.keys_now(now(kit)).expect("read").of(whom);
+    assert!(matches!(of(&kit), NewestKey::Good { .. }));
+    assert!(kit.step(7, 70, lose_device(7)).applied);
+    assert_eq!(
+        of(&kit),
+        NewestKey::Due,
+        "the thief has the key of member 7"
+    );
+    // He gets the key of his group as soon as he has a new one, and the others are as before.
+    let keys = kit.state.keys_now(now(&kit)).expect("read");
+    assert!(keys.receivers_of_group(&group(4)).contains(&whom));
+    let other = SealsTo::Member(member(6));
+    assert!(matches!(keys.of(other), NewestKey::Good { .. }));
 }
 
 #[test]

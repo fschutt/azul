@@ -10,10 +10,10 @@
 
 use std::fmt;
 
-use azlin_contract::{Cents, Currency};
+use azlin_contract::{Cents, Currency, ShownPrice};
 use serde_json::Value;
 
-use super::{check_id, Checkout, TokenError};
+use super::{check_id, Checkout, CheckoutFor, TokenError};
 
 /// What the token server charges for a checkout: the amount in the smallest unit of its
 /// currency, read from the checkout's answer.
@@ -51,9 +51,12 @@ impl Charge {
     }
 }
 
-/// What the buyer was shown for an order: the price, and for which tier and how many months.
+/// What the buyer was shown for an order: the price, by which list, and for which tier and how many months. An order is made from
+/// it and from nothing else, so there is none without a price that was shown.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Quote {
+    /// The number of the signed price list on the screen ([`super::Tiers::list`]).
+    pub list: u64,
     pub price: Cents,
     pub tier: String,
     pub months: u32,
@@ -108,6 +111,20 @@ impl fmt::Display for PriceChanged {
 impl std::error::Error for PriceChanged {}
 
 impl Quote {
+    /// This price as an order for `what` names it. The token server makes no order when it is not the price now.
+    #[must_use]
+    pub fn shown(&self, what: CheckoutFor<'_>) -> ShownPrice {
+        match what {
+            CheckoutFor::Renewal(_) => ShownPrice::AtMost {
+                price: self.price.clone(),
+            },
+            CheckoutFor::NewDrive | CheckoutFor::PeriodTokens { .. } => ShownPrice::List {
+                list: self.list,
+                price: self.price.clone(),
+            },
+        }
+    }
+
     /// Whether `charged` is what the buyer was shown: the same currency and the same amount (at
     /// most the amount for a [`Quote::at_most`]). Called BEFORE anything of the checkout is
     /// shown or opened.
