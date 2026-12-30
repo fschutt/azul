@@ -353,6 +353,39 @@ async fn an_upload_becomes_what_it_was_sent_as() {
     }
 }
 
+/// A file that a stranger sends into a request has its name from the request, which counts it and shows it in the list. RED when a member can bring one
+/// as a pack: it stands in no list, and the stranger who has the same name for his file later hears for ever that he has to wait.
+#[tokio::test]
+async fn a_file_of_a_request_comes_only_through_the_request() {
+    let bed = Bed::new();
+    let alice = bed.alice().await;
+    let refused: Refusal = BadRequest {
+        why: WhyBad::NotAllowed,
+    }
+    .into();
+    let bytes = pack(1_000);
+    let entries = bed.desk.entries();
+    let ask = PackPut {
+        class: ObjectClass::Drop,
+        ..bed.put(HERS, &bytes)
+    };
+    let got = bed.ask(&alice, ask, &bytes).await;
+    assert_eq!(got.refused(), refused);
+    assert_eq!(bed.desk.entries(), entries);
+
+    let name = ObjectName::Drop {
+        request: RequestId::from_bytes([1; 16]),
+        drop: DropId::from_bytes([2; 16]),
+    };
+    for sent_as in [bed.put(HERS, &bytes), bed.put_part(HERS, &bytes)] {
+        let sent = bed.ask(&alice, sent_as, &bytes).await;
+        let upload = sent.done::<PackPutAnswer>().upload;
+        let ask = commit(HERS, upload, name.clone());
+        let got = bed.ask(&alice, ask, b"").await;
+        assert_eq!(got.refused(), refused);
+    }
+}
+
 /// RED when the uploads of a device are not counted, or when an ended one still counts.
 #[tokio::test]
 async fn a_device_has_so_many_uploads_open() {
