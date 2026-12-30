@@ -41,13 +41,13 @@ pub enum SharedWith {
 }
 
 impl SharedWith {
-    /// `None`: somebody of another account.
+    /// `None`: somebody of another account, or whoever holds a link.
     #[must_use]
     pub const fn of(grantee: Grantee) -> Option<SharedWith> {
         match grantee {
             Grantee::Member(member) => Some(SharedWith::Member(member)),
             Grantee::Group(group) => Some(SharedWith::Group(group)),
-            Grantee::External { .. } => None,
+            Grantee::External { .. } | Grantee::Capability(_) => None,
         }
     }
 
