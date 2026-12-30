@@ -1378,7 +1378,7 @@ original layout). The bullet versions are in architecture.md.
 | Service | `worker` | `native` | Run by |
 |---|---|---|---|
 | meet service | yes (D1) | yes | Azlin (public, `meet.azlin.io`); customer (org mode) |
-| mail ingress | yes (Email Routing) | `azlin-deliver` next to Stalwart | customer |
+| mail ingress | no | `azlin-deliver` next to Stalwart | customer |
 | mail sending relay | yes (Cloudflare Email Service, the default) | Stalwart submission, or a typed SMTP relay provider | customer |
 | short-link service (8.7) | yes | yes | customer |
 | identity service | yes | yes | customer |
@@ -1388,12 +1388,11 @@ original layout). The bullet versions are in architecture.md.
 | payments | no (native only, storage layer) | yes | Azlin |
 | `drive.azlin.io`: page and bridge (6.11) | no (the bridge needs UDP) | yes (Fly.io) | Azlin |
 
-### 6.3 table: the two inbound ingress types the customer owns, and none (also in bullets in architecture.md)
+### 6.3 table: the inbound ingress type the customer owns, and none (also in bullets in architecture.md)
 
 | Type | What the customer has | What runs |
 |---|---|---|
-| `cloudflare_email_worker` (**preferred**, owner) | a Cloudflare account with the domain's DNS: no server to buy | Email Routing receives SMTP; the mail Worker (Rust, `#[event(email)]`) seals each message to the mailbox's request key (AZD2) |
-| `stalwart` (an option at launch, owner) | one or two servers, e.g. Fly.io machines or VMs (public IPv4, port 25 open), SSH or API access | upstream Stalwart Community (AGPL-3.0, unmodified) as MX, plus `azlin-deliver` |
+| `stalwart` | one or two servers, e.g. Fly.io machines or VMs (public IPv4, port 25 open), SSH or API access | upstream Stalwart Community (AGPL-3.0, unmodified) as MX, plus `azlin-deliver` |
 | none | | AzMail only: no mail on this domain; AzMail can still use existing IMAP accounts |
 
 ### 6.3 table: what OpenPGP adds on top of the sealing, with and without it (also in bullets in architecture.md)
@@ -1861,8 +1860,8 @@ original layout). The bullet versions are in architecture.md.
 | escrow key shares | admins' devices and the key agent's HSM/KMS | a ceremony when a holder leaves |
 | OIDC client credentials, SCIM token hashes | the identity service | key rollover; schedule; when an admin leaves |
 | LDAP and Google credentials | the company's sync agent | the company's schedule |
-| ingress requests | the mail Worker or `azlin-deliver` | expiry; mailbox owner's offboarding |
-| Cloudflare API token | account-owned (8.3), scoped (DNS, Email Routing, Workers), kept in each admin device's keychain, long-lived and revocable | when an admin leaves |
+| ingress requests | `azlin-deliver` | expiry; mailbox owner's offboarding |
+| Cloudflare API token | account-owned (8.3), scoped (DNS, Workers), kept in each admin device's keychain, long-lived and revocable | when an admin leaves |
 | map, release, payments keys | operator Keychain; the payments service, with 2-of-3 shares (2.4) | ceremonies (D34, D40) |
 | a cluster's root key | its recovery kit only, offline (2.19) | never; it vouches for each new map key |
 | a metadata group's identity and credential keys | the voters, sealed through the Raft log (2.4) | the credential key every 30 days, certified by the identity key |
