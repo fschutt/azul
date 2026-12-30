@@ -63,8 +63,6 @@ pub struct Call {
     pub env: Vec<(String, String)>,
     /// What a reader of the report has to know: an input that is empty here.
     pub notes: Vec<String>,
-    /// The hosts it may reach, `api.github.com:443`.
-    pub hosts: Vec<String>,
 }
 
 /// What a guest gets besides the folder of the job and the secrets that the step names, for one step.
@@ -74,7 +72,6 @@ pub struct Grant {
     pub values: Vec<(String, Zeroizing<String>)>,
     /// The other ones: they are blanked in the log of this step, and its guest does not get them.
     pub blank: Vec<Zeroizing<String>>,
-    pub hosts: Vec<String>,
     /// The number and the name of the step, and whether it is an action: the door of the job knows it by them.
     pub step: Option<(usize, String, bool)>,
 }
@@ -242,11 +239,6 @@ pub fn engine_args(work: Option<&Path>, spec: &Spec, base: Option<&Base>, variab
             if node_package(node) == Some(true) {
                 args.push("--experimental-napi".to_string());
             }
-            let hosts = work.map(hosts_of).unwrap_or_default();
-            if !hosts.is_empty() {
-                // what is not named stays closed
-                args.push(format!("--net={}", hosts.iter().map(|host| format!("dns:allow={host}")).collect::<Vec<_>>().join(",")));
-            }
             args.push(node.to_string());
         }
         // the engine says that there is no such package, and the step fails
@@ -277,54 +269,6 @@ pub fn engine_args(work: Option<&Path>, spec: &Spec, base: Option<&Base>, variab
     }
     args.extend(["--".to_string(), format!("{GUEST_ROOT}/{STARTER_FILE}"), format!("{GUEST_ROOT}/{file}")]);
     Some(Ok(args))
-}
-
-/// The file that names the hosts a guest may reach. It is beside the folder of the job, not in it: the guest does not see it, and a job that comes
-/// from another machine has none, whatever its command says.
-static HOSTS_FILE: &str = "hosts";
-const MOST_HOSTS: usize = 16;
-
-/// Notes the hosts for the job whose folder is `work`, before it starts: one in each line, so a text that is more than a name and a port is an error.
-pub fn note_hosts(work: &Path, hosts: &[String]) -> Result<(), String> {
-    if let Some(odd) = hosts.iter().find(|host| !host_fits(host)) {
-        return Err(format!("{odd:?} is not a host with a port, such as api.github.com:443"));
-    }
-    let Some(folder) = work.parent().filter(|_| !hosts.is_empty()) else { return Ok(()) };
-    let file = folder.join(HOSTS_FILE);
-    crate::private::write(&file, hosts.join("\n")).map_err(|e| crate::fsio::io_error(&file, &e))
-}
-
-pub fn hosts_of(work: &Path) -> Vec<String> {
-    let Some(folder) = work.parent() else { return Vec::new() };
-    let text = crate::fsio::read_text_capped(&folder.join(HOSTS_FILE), 4096).unwrap_or_default();
-    text.lines().filter(|host| host_fits(host)).take(MOST_HOSTS).map(str::to_string).collect()
-}
-
-/// `api.github.com:443`: a name and a port, and nothing that means more to the engine.
-fn host_fits(host: &str) -> bool {
-    let Some((name, port)) = host.split_once(':') else { return false };
-    let label = |part: &str| !part.is_empty() && !part.starts_with('-') && part.chars().all(|c| c.is_ascii_alphanumeric() || c == '-');
-    name.contains('.') && name.split('.').all(label) && port.parse::<u16>().is_ok_and(|port| port > 0)
-}
-
-/// Whether a command starts a JavaScript action.
-pub fn is_call(command: &str) -> bool {
-    command.strip_prefix(secrets::READ_FROM_STDIN).map_or(command, str::trim_start).starts_with(WORD)
-}
-
-
-/// The host that serves the API of a repository, with its port, and the one that takes files.
-pub fn api_hosts(api_url: Option<&str>) -> Vec<String> {
-    let Some(host) = api_url.and_then(|url| url.strip_prefix("https://")).map(|rest| rest.split('/').next().unwrap_or(rest)) else { return Vec::new() };
-    let with_port = if host.contains(':') { host.to_string() } else { format!("{host}:443") };
-    if !host_fits(&with_port) {
-        return Vec::new();
-    }
-    let mut out = vec![with_port];
-    if host == "api.github.com" {
-        out.push("uploads.github.com:443".to_string());
-    }
-    out
 }
 
 /// A folder of the store that holds the actions of this machine.

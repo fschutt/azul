@@ -216,11 +216,9 @@ pub fn ready(command: &mut Command, program: &Path, first_word: Option<&'static 
     // own that does not know this call.
     close_the_rest(u32::MAX).map_err(|e| format!("the lock of the engine: the open files of azci cannot be closed for it (close_range: {e})"))?;
     let rules = rules_of(program, version, reach)?;
-    // the engine asks the DNS by itself only where no door does it
     let (sockets, internet) = match &reach.net {
         Net::Closed => (azlin_syscalls::Internet::Closed, Internet::Closed),
         Net::Door(door) => (azlin_syscalls::Internet::Tcp, Internet::Only(vec![*door])),
-        Net::Ports(ports) => (azlin_syscalls::Internet::TcpAndUdp, Internet::Ports(ports.iter().copied().chain([53]).collect())),
     };
     let local = if reach.loopback.is_some() { Local::Open } else { Local::Closed };
     let (calls, ear) = ready_once(Who::CiEngine(Sockets { local, internet: sockets }), Signals::of_landlock(version)).map_err(|e| format!("the lock of the engine: {e}"))?;

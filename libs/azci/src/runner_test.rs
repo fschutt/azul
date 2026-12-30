@@ -125,6 +125,30 @@ fn without_base(args: &[String], count: usize) -> Vec<String> {
     rest
 }
 
+/// The engine asks no DNS and sends no datagram: what it fetches comes through a door of azci that knows two hosts.
+#[test]
+fn the_engine_fetches_a_package_of_the_registry_through_a_door_to_the_registry() {
+    use std::io::{Read, Write};
+    let named = Spec { packages: vec![Package::Registry("python/python".to_string())], ..Spec::default() };
+    assert!(Registry::of(&Spec::default(), Some(&base()), None).unwrap().is_none());
+    for (spec, base) in [(&named, Some(base())), (&Spec::default(), None)] {
+        let registry = Registry::of(spec, base.as_ref(), None).unwrap().unwrap();
+        let address = registry.door.address();
+        assert!(address.ip().is_loopback());
+        let (_, proxy) = registry.variables.iter().find(|(name, _)| name == "HTTPS_PROXY").unwrap();
+        assert!(proxy.ends_with(&format!("@{address}")), "{proxy}");
+        let word = proxy.strip_prefix("http://").unwrap().split_once('@').unwrap().0;
+        let mut stream = std::net::TcpStream::connect(address).unwrap();
+        let login = crate::cache_goprog::base64_encode(word.as_bytes());
+        stream.write_all(format!("CONNECT example.com:443 HTTP/1.1\r\nHost: example.com:443\r\nProxy-Authorization: Basic {login}\r\n\r\n").as_bytes()).unwrap();
+        let mut answer = [0; 12];
+        stream.read_exact(&mut answer).unwrap();
+        assert_eq!(&answer, b"HTTP/1.1 403", "another host is not open");
+    }
+    let via = crate::door_guest::Via { address: "127.0.0.1:9".to_string(), word: String::new(), loopback: None, services: Vec::new(), authority: String::new() };
+    assert!(Registry::of(&named, Some(&base()), Some(&via)).is_err_and(|why| why.contains("the registry of Wasmer")));
+}
+
 #[test]
 fn the_base_is_given_to_wasmer_as_a_folder_and_the_job_runs_offline() {
     let spec = Spec {

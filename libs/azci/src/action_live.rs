@@ -838,8 +838,7 @@ impl<'a> Live<'a> {
             Runs::Script(script) => {
                 let mut env = self.action_env(&prepared, frame, &own, &inputs);
                 env.extend(self.states.get(&self.now.key).into_iter().flatten().map(|(name, value)| (format!("STATE_{name}"), value.clone())));
-                let hosts = self.hosts_for(&env);
-                let call = Call { title: prepared.title.clone(), home: prepared.home.clone(), main: script.main.clone(), env, notes, hosts };
+                let call = Call { title: prepared.title.clone(), home: prepared.home.clone(), main: script.main.clone(), env, notes };
                 if let Some(program) = &script.post {
                     let call = Call { main: program.clone(), notes: Vec::new(), ..call.clone() };
                     let label = if step.name.is_empty() { action.clone() } else { step.name.clone() };
@@ -969,16 +968,6 @@ impl<'a> Live<'a> {
         all.into_iter().collect()
     }
 
-    /// The hosts an action may reach: the API of the server, when the step hands it the token of the job.
-    fn hosts_for(&self, env: &[(String, String)]) -> Vec<String> {
-        let token = expr::secret_mark(ctx::TOKEN);
-        if env.iter().any(|(_, value)| value.contains(&token)) {
-            action_js::api_hosts(self.facts.field("api_url"))
-        } else {
-            Vec::new()
-        }
-    }
-
     fn pre(&mut self, prepared: &Rc<Prepared>, step: &Rc<Step>, key: String, work: &Path) -> Planned {
         let number = self.number();
         let mut context = self.context(0);
@@ -1001,8 +990,7 @@ impl<'a> Live<'a> {
                 match with.and_then(|with| self.inputs_of(prepared, &with, &context, &mut notes)) {
                     Ok(inputs) => {
                         let env = self.action_env(prepared, 0, &[], &inputs);
-                        let hosts = self.hosts_for(&env);
-                                        Act::Action(Box::new(Call { title: prepared.title.clone(), home: prepared.home.clone(), main: program.clone(), env, notes, hosts }))
+                        Act::Action(Box::new(Call { title: prepared.title.clone(), home: prepared.home.clone(), main: program.clone(), env, notes }))
                     }
                     Err(NotReady::Fails(why) | NotReady::FailsAhead(why)) => Act::Fails(why),
                     Err(NotReady::Other(why)) => Act::NoRun(why),
@@ -1136,11 +1124,7 @@ impl<'a> Live<'a> {
                 blank.push(value.clone());
             }
         }
-        let hosts = match &planned.act {
-            Act::Action(call) => call.hosts.clone(),
-            _ => Vec::new(),
-        };
-        Grant { values, blank, hosts, step: Some((planned.number, planned.label.clone(), matches!(planned.act, Act::Action(_)))) }
+        Grant { values, blank, step: Some((planned.number, planned.label.clone(), matches!(planned.act, Act::Action(_)))) }
     }
 
     /// Puts the secrets of the job and the values that were asked to be blank out of a text, each by its name: from then on they are carried

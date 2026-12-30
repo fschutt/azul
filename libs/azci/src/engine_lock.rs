@@ -48,9 +48,10 @@
 //! - It can read the files below `/usr/lib` and the machine-wide files of `/proc`, such as `/proc/meminfo`.
 //! - Without cgroups azci adds up the memory of a job from its processes and the files in memory that they have open ([`crate::job_memory`]). An engine that
 //!   was broken out of can hide such a file: it sends the file into a socket and closes it.
-//! - A step that has hosts and no door (a JavaScript action without one, a package from the registry of Wasmer) may send UDP to any address, because it
-//!   asks the DNS itself: a seccomp filter sees no addresses, and Landlock has no UDP rules. A step with a door has TCP only, and one without a network
-//!   has no internet sockets.
+//!
+//! No engine has UDP: a seccomp filter sees no addresses, and Landlock has no rules for it, so a datagram could go anywhere. A step with a door has TCP to
+//! that door, which asks the DNS. The engine itself fetches a package of the registry of Wasmer through a door as well, one that leads to the registry
+//! only. Everything else has no internet sockets.
 //!
 //! # macOS
 //!
@@ -188,10 +189,8 @@ pub fn state(lock: Result<Lock, String>) -> String {
 pub enum Net {
     #[default]
     Closed,
-    /// The door of the job.
+    /// The door of the job, or the one to the registry of Wasmer.
     Door(std::net::SocketAddr),
-    /// These ports of any address, and the DNS.
-    Ports(Vec<u16>),
 }
 
 /// What one process of the engine needs of this machine.

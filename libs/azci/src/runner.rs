@@ -354,8 +354,14 @@ pub fn warm_up(store: &Store, engine: &dyn Runtime, like: &Spec) -> Result<(), U
         engine_cache::open(&own.folder, &shared).map_err(Unready::Failed)?;
         let variables = own.folder.join(VARIABLES);
         let args = wasmer_line(None, spec, base.as_ref(), &variables).map_err(Unready::Failed)?;
-        let reach = reach_of(store, &Asks { lock, spec, base: base.as_ref(), work: None, via: None, own: &own.folder, shared: &shared, variables: &variables }).map_err(Unready::Failed)?;
-        run_engine(&|| engine.command(&args, &reach), &format!("prepare-{}", std::process::id()), limit_mb, &preparing).map(|_| own)
+        let registry = Registry::of(spec, base.as_ref(), None).map_err(Unready::Failed)?;
+        let reach = reach_of(store, &Asks { lock, spec, base: base.as_ref(), work: None, via: None, registry: registry.as_ref(), own: &own.folder, shared: &shared, variables: &variables }).map_err(Unready::Failed)?;
+        let start = || {
+            let mut start = engine.command(&args, &reach)?;
+            start.command().envs(registry.iter().flat_map(|registry| registry.variables.clone()));
+            Ok(start)
+        };
+        run_engine(&start, &format!("prepare-{}", std::process::id()), limit_mb, &preparing).map(|_| own)
     };
     // the base is signed: what the engine makes of it is for all jobs
     let made = run(&Spec { packages: Vec::new(), ..spec.clone() })?;
@@ -379,6 +385,32 @@ impl Drop for Variables {
     }
 }
 
+/// Where the engine asks for a package of the registry of Wasmer, and where the package lies.
+static REGISTRY: [&str; 2] = ["registry.wasmer.io", "cdn.wasmer.io"];
+/// How long the packages of one job may take.
+const REGISTRY_SECONDS: u64 = 3600;
+
+/// The door for the packages that the engine itself fetches from the registry of Wasmer. It is open as long as this value lives.
+struct Registry {
+    door: crate::door::Door,
+    /// The engine finds the door by them. The guest does not see them.
+    variables: Vec<(String, String)>,
+}
+
+impl Registry {
+    /// `None` when nothing of the job comes from the registry.
+    fn of(spec: &Spec, base: Option<&Base>, via: Option<&crate::door_guest::Via>) -> Result<Option<Registry>, String> {
+        if base.is_some() && !spec.packages.iter().any(|package| package.is_of_the_registry()) {
+            return Ok(None);
+        }
+        if via.is_some() {
+            return Err("a job with a door takes no package of the registry of Wasmer: the engine would have to go past the door".to_string());
+        }
+        let (door, variables) = crate::door_guest::for_packages("the registry of Wasmer", &REGISTRY, REGISTRY_SECONDS)?;
+        Ok(Some(Registry { door, variables }))
+    }
+}
+
 /// What the engine is started for.
 struct Asks<'a> {
     lock: Lock,
@@ -386,6 +418,7 @@ struct Asks<'a> {
     base: Option<&'a Base>,
     work: Option<&'a Path>,
     via: Option<&'a crate::door_guest::Via>,
+    registry: Option<&'a Registry>,
     /// The folder of the engine for this job, and the one with the modules that all jobs share.
     own: &'a Path,
     shared: &'a Path,
@@ -395,14 +428,13 @@ struct Asks<'a> {
 
 /// What of this machine the engine needs for a run: the folders that [`wasmer_line`] mounts, the files that it names, and where the job may connect to.
 fn reach_of(store: &Store, asks: &Asks) -> Result<Reach, String> {
-    let Asks { lock, spec, base, work, via, own, shared, variables } = *asks;
+    let Asks { lock, spec, base, work, via, registry, own, shared, variables } = *asks;
     let mut reach = Reach { cache: Some(own.to_path_buf()), kept: Kept::here(store)?, ..Reach::nothing(lock) };
     reach.read.extend([shared, variables].into_iter().filter(|path| path.exists()).map(Path::to_path_buf));
     reach.read.extend(base.map(|base| base.folder.clone()));
-    let mut from_registry = base.is_none();
     for package in &spec.packages {
         match package {
-            Package::Registry(_) => from_registry = true,
+            Package::Registry(_) => {}
             // the engine says that there is no such package
             Package::File(path) => reach.named.extend(Path::new(path).canonicalize()),
         }
@@ -413,22 +445,15 @@ fn reach_of(store: &Store, asks: &Asks) -> Result<Reach, String> {
     reach.read.extend(spec.seed.clone());
     reach.write.extend(work.map(Path::to_path_buf));
     reach.write.extend(spec.shared.iter().flat_map(|shared| [shared.join("tmp"), shared.join("home")]));
-    reach.net = match via {
-        Some(via) => {
+    reach.net = match (via, registry) {
+        (Some(via), _) => {
             reach.loopback.clone_from(&via.loopback);
             reach.services.clone_from(&via.services);
             Net::Door(via.address.parse().map_err(|_| "the address of the door is none".to_string())?)
         }
-        None => {
-            let hosts = work.filter(|_| crate::action_js::is_call(&spec.command)).map(crate::action_js::hosts_of).unwrap_or_default();
-            let named = hosts.iter().filter_map(|host| host.rsplit_once(':')?.1.parse().ok());
-            let ports: Vec<u16> = named.chain(from_registry.then_some(443)).collect();
-            if ports.is_empty() { Net::Closed } else { Net::Ports(ports) }
-        }
+        (None, Some(registry)) => Net::Door(registry.door.address()),
+        (None, None) => Net::Closed,
     };
-    if from_registry && via.is_some() {
-        return Err("a job with a door takes no package of the registry of Wasmer: the engine would have to go past the door".to_string());
-    }
     reach.check()?;
     Ok(reach)
 }
@@ -870,6 +895,8 @@ pub fn supervise(store: &Store, job: &Job) -> Result<(), String> {
     let variables = Variables(job.dir.join(VARIABLES));
     // the engine writes into the log from here on; what azci says of the step goes before it, or after its last byte
     let begins = std::cell::Cell::new(0);
+    // the door for the packages that the engine fetches: open until the job has ended
+    let mut registry = None;
     let child = engine.and_then(|engine| {
         memory?;
         let mut spec = read?;
@@ -943,7 +970,8 @@ pub fn supervise(store: &Store, job: &Job) -> Result<(), String> {
         let errors = errors.map_err(|e| e.to_string())?;
         let failed = |e: std::io::Error| format!("starting Wasmer: {e}");
         let work = job.work();
-        let reach = reach_of(store, &Asks { lock, spec: &spec, base: base.as_ref(), work: Some(&work), via: via.as_ref(), own: &own, shared: &shared, variables: &variables.0 })?;
+        let registry = &*registry.insert(Registry::of(&spec, base.as_ref(), via.as_ref())?);
+        let reach = reach_of(store, &Asks { lock, spec: &spec, base: base.as_ref(), work: Some(&work), via: via.as_ref(), registry: registry.as_ref(), own: &own, shared: &shared, variables: &variables.0 })?;
         // the tag of this run, in the environment of the engine only: the variables of the guest stand on the line and in the file
         let tagged = host_panic::Watch::new()?;
         watch = Some(tagged.clone());
@@ -957,6 +985,7 @@ pub fn supervise(store: &Store, job: &Job) -> Result<(), String> {
                 let (name, word) = crate::door_guest::word(via);
                 command.env(name, word);
             }
+            command.envs(registry.iter().flat_map(|registry| registry.variables.clone()));
             if spec.trace {
                 command.env("RUST_LOG", crate::speculate::TRACE_FILTER).env("NO_COLOR", "1");
             }

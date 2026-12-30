@@ -606,7 +606,7 @@ fn scripted(folder: &Path, key: &str, below: &[PathBuf], script: &'static str, p
             own_programs(&own.join("programs"), None).map_err(|why| why.to_string())?;
             let seen = own.join("seen");
             private::make_folder(&seen).map_err(|e| fsio::io_error(&seen, &e))?;
-            let (door, variables) = crate::door_guest::for_packages(&ARCHIVES, IMAGE_SECONDS)?;
+            let (door, variables) = crate::door_guest::for_packages("the image of the boxes", &ARCHIVES, IMAGE_SECONDS)?;
             let own = canonical(&own)?;
             let mounts = vec![Mount::own(&own, "seen", SEEN, How::Write).map_err(|why| why.to_string())?];
             let mut raised = Raised::up(&name, &own, below.to_vec(), mounts, IMAGE_LIMITS, own_jail::Handlers::Empty, Some((&seen, &door.address().to_string()))).map_err(|why| why.to_string())?;

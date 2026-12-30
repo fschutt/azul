@@ -849,9 +849,6 @@ impl Exec for GuestExec<'_> {
             }
         }
         self.workspace.secrets = azlin_secrets::Zeroizing::new(secrets::pack(&values));
-        // the older way to GitHub is for an engine without a door, and for no step that has no network at all
-        let closed = self.keeper.as_ref().is_some_and(|keeper| keeper.has_a_door() || keeper.vault.is_sealed(&self.named));
-        self.workspace.hosts = if closed { Vec::new() } else { grant.hosts };
         let run = self.workspace.run_step_limited(self.store, command, &self.like, limit_s);
         if let Some(keeper) = &self.keeper {
             // the pass goes here, and with it the port of the door on the loopback

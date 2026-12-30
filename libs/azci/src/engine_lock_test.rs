@@ -567,7 +567,7 @@ mod inside {
     fn a_job_without_a_network_has_no_socket_for_the_internet() {
         let lock = Lock::with(Setting::On).expect("this kernel has Landlock");
         let door = Net::Door("127.0.0.1:9".parse().unwrap());
-        for (net, wanted) in [(Net::Closed, vec![]), (door, vec!["tcp", "tcp6"]), (Net::Ports(vec![443]), vec!["tcp", "tcp6", "udp", "udp6"])] {
+        for (net, wanted) in [(Net::Closed, vec![]), (door, vec!["tcp", "tcp6"])] {
             let reach = Reach { net: net.clone(), ..Reach::nothing(lock) };
             let args = ["engine_lock::tests::inside::the_sockets_inside", "--exact", "--nocapture", "--test-threads", "1"].map(str::to_string);
             let mut start = Start::new(&std::env::current_exe().unwrap(), &args, None, &reach).unwrap();

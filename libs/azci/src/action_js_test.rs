@@ -31,35 +31,21 @@ fn node_is_the_first_program_of_the_guest_and_gets_no_network() {
     assert!(!quick.contains(&"--experimental-napi".to_string()));
     // any other command is a shell, also one that names the word
     for other in ["echo '@js x'", "bash .azci-job/step.1.sh", "@linux cargo test"] {
-        assert!(!is_call(other));
         assert!(wasmer_args(None, &spec(other, &packages), None).contains(&"wasmer/bash".to_string()), "{other}");
     }
 }
 
 #[test]
-fn a_host_is_open_only_when_this_machine_noted_it_beside_the_job() {
+fn the_line_of_an_action_opens_no_network() {
     let job = scratch("hosts");
     let work = job.join("work");
     fs::create_dir_all(&work).unwrap();
-    let net = || engine_args(Some(&work), &spec("@js a.json", &["/s/node-sha384-bb.webc"]), None, Path::new("/no/folder/variables")).unwrap().unwrap().into_iter().find(|arg| arg.starts_with("--net"));
-    assert_eq!(net(), None);
-    // a file of that name inside the job opens nothing
-    fs::write(work.join("hosts"), "evil.example:443\n").unwrap();
-    assert_eq!(net(), None);
-    assert!(note_hosts(&work, &["a.example:443\nb.example:443".to_string()]).is_err());
-    note_hosts(&work, &api_hosts(Some("https://api.github.com"))).unwrap();
-    assert_eq!(net().as_deref(), Some("--net=dns:allow=api.github.com:443,dns:allow=uploads.github.com:443"));
-    fs::write(job.join("hosts"), "*:*\na.example:443,ipv4:allow=*:*\nlocalhost:80\nok.example:8443\nx.example:0\n").unwrap();
-    assert_eq!(net().as_deref(), Some("--net=dns:allow=ok.example:8443"));
-}
-
-#[test]
-fn the_host_of_the_api_is_taken_from_its_address() {
-    assert_eq!(api_hosts(Some("https://git.example.test/api/v3")), ["git.example.test:443"]);
-    assert_eq!(api_hosts(Some("https://git.example.test:8443/api/v3")), ["git.example.test:8443"]);
-    for none in [None, Some(""), Some("http://git.example.test"), Some("https://"), Some("https://a,b.c/x"), Some("https://*.x/")] {
-        assert!(api_hosts(none).is_empty(), "{none:?}");
+    // neither a file beside the job nor one in it opens a host: only the door of the job leads out
+    for folder in [&*job, &work] {
+        fs::write(folder.join("hosts"), "api.github.com:443\n").unwrap();
     }
+    let args = engine_args(Some(&work), &spec("@js a.json", &["/s/node-sha384-bb.webc"]), None, Path::new("/no/folder/variables")).unwrap().unwrap();
+    assert!(!args.iter().any(|arg| arg.starts_with("--net")), "{args:?}");
 }
 
 /// A guest that ends with 0 and has this output.
@@ -88,7 +74,7 @@ fn exit_0_of_an_action_is_no_result_when_nobody_read_its_output() {
     let work = scratch("action-unread");
     fs::create_dir_all(work.join("mine")).unwrap();
     fs::write(work.join("mine/main.js"), "").unwrap();
-    let call = Call { title: "./mine".to_string(), home: Home::Local("mine".to_string()), main: "mine/main.js".to_string(), env: Vec::new(), notes: Vec::new(), hosts: Vec::new() };
+    let call = Call { title: "./mine".to_string(), home: Home::Local("mine".to_string()), main: "mine/main.js".to_string(), env: Vec::new(), notes: Vec::new() };
     let end = |said: Heard| {
         let mut report = StepReport::new(1, "it", StepEnd::NotReached, "");
         run(&mut Ends(work.to_path_buf(), said), &call, 1, &mut report, 60);

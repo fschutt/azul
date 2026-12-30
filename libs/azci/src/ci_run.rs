@@ -1956,7 +1956,7 @@ fn no_door_line(has: &Has) -> Option<String> {
     match has {
         Has::Here => None,
         Has::WithTheRun => Some("the engine is not on this machine yet: a run fetches it".to_string()),
-        Has::No => Some("the engine of this machine gives a job in WASM no network, and an action the API of GitHub at most: the rule that opens the hosts of azci.json or of the workflows is not in force there yet".to_string()),
+        Has::No => Some("the engine of this machine gives a job in WASM no network, also not the API of GitHub: the rule that opens the hosts of azci.json or of the workflows is not in force there yet".to_string()),
         Has::NotKnown(why) => Some(format!("whether a job in WASM has a network is not known, so it gets none: {why}")),
     }
 }
