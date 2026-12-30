@@ -14,6 +14,7 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     fs,
     path::Path,
+    rc::Rc,
 };
 
 use serde_json::{json, Value};
@@ -60,6 +61,9 @@ const LONGEST_NOTE: usize = 2_000;
 const MOST_KEPT: usize = 256 << 20;
 /// The most calls of scripts that one job of a check follows, all matrix cells of the job together; the calls after that stay unread.
 const MOST_SCRIPT_CALLS: usize = 10_000;
+/// So many commands are walked in a whole check. A script is walked again for each step and each cell that starts it, and a script of 20,000 lines that
+/// 2,000 steps start would be walked for hours. The jobs of this repository have about 100,000.
+const MOST_WALKED: usize = 1_000_000;
 /// For a program that is started by its path, the commands before it are looked through for the one that made it: so many bytes of them for all
 /// programs of all jobs. The scripts of a job can hold [`MOST_FINDINGS`] such lines together, and each would look at all of them before it.
 const MOST_LOOKED_THROUGH: u64 = 2 << 30;
@@ -69,6 +73,9 @@ const MANY_CALLS: usize = 10;
 const MOST_DIAGNOSTICS: usize = 1_000;
 /// The most local composite actions that one job of a check opens, all matrix cells of the job together; the openings after that stay unread.
 const MOST_ACTION_WALKS: usize = 2_000;
+
+/// The line of a report whose check reached a limit.
+const CUT: &str = "the file is too large for a check: something was not looked at, and azci run refuses it";
 
 /// Keeps `text` once among the lines of a report: as many lines as the cap holds, then one line that says the rest are left out.
 fn keep_line(lines: &mut Vec<String>, text: String) {
@@ -280,6 +287,8 @@ pub fn program_check(catalogue: &Catalogue, program: &str) -> (Verdict, String) 
         actions: None,
         findings: Vec::new(),
         diagnostics: Vec::new(),
+        is_cut: false,
+        commands_walked: 0,
         scripts: BTreeMap::new(),
         walked: BTreeMap::new(),
         script_calls: BTreeMap::new(),
@@ -515,10 +524,14 @@ struct Checker<'a> {
     actions: Option<&'a dyn Actions>,
     findings: Vec<Finding>,
     diagnostics: Vec<String>,
+    /// Something was left out because a limit of the whole check was reached.
+    is_cut: bool,
+    /// Against [`MOST_WALKED`].
+    commands_walked: usize,
     /// The files of the checkout that the commands start; `None` when the checkout is not known.
     files: Option<Scripts>,
     /// Scripts read once: their commands, or `None` when there is no such file.
-    scripts: BTreeMap<String, Option<Vec<Command>>>,
+    scripts: BTreeMap<String, Option<Rc<[Command]>>>,
     /// The scripts that a step has walked, by job, matrix cell, step and path: the smallest depth they were walked at, and how many
     /// times the step called them. A call of a script that was walked is counted, and the script is walked once.
     walked: BTreeMap<(String, String, Option<usize>, String), (usize, usize)>,
@@ -631,7 +644,7 @@ fn last_before(commands: &[Evidence], look: &Cell<u64>, is: &dyn Fn(&str, Option
 }
 
 /// What every job is, from the evidence of its commands: the highest class of its steps.
-fn classify_jobs(workflow: &Workflow, evidence: &[Evidence], is_full: bool, verdicts: &BTreeMap<String, Verdict>) -> Vec<JobClass> {
+fn classify_jobs(workflow: &Workflow, evidence: &[Evidence], is_cut: bool, verdicts: &BTreeMap<String, Verdict>) -> Vec<JobClass> {
     let mut out = Vec::new();
     for job in workflow.defined().into_iter().filter(|job| job.condition != Tri::False) {
         let mine: Vec<&Evidence> = evidence.iter().filter(|e| e.job == job.key).collect();
@@ -700,9 +713,9 @@ fn classify_jobs(workflow: &Workflow, evidence: &[Evidence], is_full: bool, verd
             Os::Windows => "windows",
             Os::Unknown => "unknown",
         };
-        // a list that is full left something out, and nobody knows what
+        // nobody knows what a check that was cut left out
         let mut found: BTreeSet<Option<Class>> = mine.iter().map(|e| e.counted).collect();
-        if is_full {
+        if is_cut {
             found.insert(None);
         }
         out.push(JobClass {
@@ -737,13 +750,25 @@ impl Checker<'_> {
         if self.kept <= MOST_KEPT {
             self.kept += 64 + site.job.len() + site.cell.len() + site.via.as_ref().map_or(0, String::len) + bytes;
         }
-        self.kept <= MOST_KEPT
+        !self.is_full()
+    }
+
+    /// Whether the texts that are kept take all of the room.
+    fn is_full(&mut self) -> bool {
+        self.is_cut |= self.kept > MOST_KEPT;
+        self.kept > MOST_KEPT
+    }
+
+    /// Whether a list with `length` entries takes no more. Whoever reads the report knows then that something is missing in it.
+    fn is_at(&mut self, length: usize, most: usize) -> bool {
+        self.is_cut |= length >= most;
+        length >= most
     }
 
     /// [`Checker::add`] for a finding that may be a program of a `@linux` step.
     fn add_linux(&mut self, site: &Site, kind: Need, what: &str, verdict: Verdict, note: String, linux: Option<String>) {
         let (short, line) = (crate::textfmt::cut(what, LONGEST_WHAT), crate::textfmt::cut(&note, LONGEST_NOTE));
-        if self.findings.len() >= MOST_FINDINGS || !self.keeps(site, short.len() + line.len()) {
+        if self.is_at(self.findings.len(), MOST_FINDINGS) || !self.keeps(site, short.len() + line.len()) {
             return;
         }
         self.findings.push(Finding {
@@ -931,18 +956,18 @@ impl Checker<'_> {
     }
 
     /// The file of a script of the checkout, read once.
-    fn script_commands(&mut self, path: &str) -> Option<Vec<Command>> {
+    fn script_commands(&mut self, path: &str) -> Option<Rc<[Command]>> {
         let path = path.trim_start_matches("./").to_string();
         if let Some(known) = self.scripts.get(&path) {
             return known.clone();
         }
         let commands = self.read_script(&path);
-        self.kept += commands.iter().flatten().map(size_of_command).sum::<usize>();
+        self.kept += commands.iter().flat_map(|commands| commands.iter()).map(size_of_command).sum::<usize>();
         self.scripts.insert(path, commands.clone());
         commands
     }
 
-    fn read_script(&self, path: &str) -> Option<Vec<Command>> {
+    fn read_script(&self, path: &str) -> Option<Rc<[Command]>> {
         let text = self.files.as_ref()?.text(path)?;
         let first = text.lines().next().unwrap_or("");
         let shell = if first.starts_with("#!") && first.contains("python") {
@@ -950,7 +975,7 @@ impl Checker<'_> {
         } else {
             Shell::Bash
         };
-        Some(shell::commands(&text, shell))
+        Some(shell::commands(&text, shell).into())
     }
 
     /// Keeps a line for the report once.
@@ -981,6 +1006,7 @@ impl Checker<'_> {
             }
             if self.scripts_cut.insert((site.job.clone(), site.cell.clone(), site.step)) {
                 self.add(site, Need::Script, path, Verdict::Unsure, format!("the job calls scripts more than {MOST_SCRIPT_CALLS} times, and this call was not read"));
+                self.note_class(site, path.to_string(), Judgement::unknown("the job calls more scripts than are read"));
             }
             return;
         }
@@ -1024,6 +1050,7 @@ impl Checker<'_> {
                 }
                 if depth >= DEEPEST_SCRIPT {
                     self.tell(format!("{path}: scripts call scripts deeper than {DEEPEST_SCRIPT}"));
+                    self.note_class(site, path.to_string(), Judgement::unknown("scripts that start scripts are not read as deep as this one stands"));
                     return;
                 }
                 seen.push(path.to_string());
@@ -1039,7 +1066,7 @@ impl Checker<'_> {
                 }
                 let own = text.as_deref().map(step_class::functions_of).unwrap_or_default();
                 let saved = std::mem::replace(&mut self.functions, own);
-                for command in &commands {
+                for command in commands.iter() {
                     self.command(&inner, command, depth + 1, seen);
                 }
                 self.functions = saved;
@@ -1054,13 +1081,8 @@ impl Checker<'_> {
         self.note_counted(site, text, judgement, counted);
     }
 
-    /// Whether the evidence takes no more: something of it can be missing then.
-    fn is_full(&self) -> bool {
-        self.evidence.len() >= MOST_FINDINGS || self.kept > MOST_KEPT
-    }
-
     fn note_counted(&mut self, site: &Site, text: String, judgement: Judgement, counted: Option<Class>) {
-        if self.is_full() || !self.keeps(site, text.len()) {
+        if self.is_at(self.evidence.len(), MOST_FINDINGS) || !self.keeps(site, text.len()) {
             return;
         }
         self.evidence.push(Evidence {
@@ -1101,10 +1123,11 @@ impl Checker<'_> {
     fn push_demand(&mut self, demand: Demand) {
         // the door of a job gives it a token for GitHub
         let given = demand.kind == Ask::Secret && demand.what == crate::action_context::TOKEN && self.reach.has_a_door();
-        if !given && self.demands.len() < ready::MOST_DEMANDS && self.kept <= MOST_KEPT {
-            self.kept += demand.job.len() + demand.what.len();
-            self.demands.push(demand);
+        if given || self.is_full() || self.is_at(self.demands.len(), ready::MOST_DEMANDS) {
+            return;
         }
+        self.kept += demand.job.len() + demand.what.len();
+        self.demands.push(demand);
     }
 
     /// What the `${{ }}` of a text ask of the run.
@@ -1130,11 +1153,12 @@ impl Checker<'_> {
     }
 
     fn command(&mut self, site: &Site, command: &Command, depth: usize, seen: &mut Vec<String>) {
-        if self.kept > MOST_KEPT {
+        if self.is_full() || self.is_at(self.commands_walked, MOST_WALKED) {
             return;
         }
+        self.commands_walked += 1;
         self.classify(site, command);
-        if command.kind == Kind::Program && self.commands.len() < MOST_FINDINGS && self.keeps(site, size_of_command(command)) {
+        if command.kind == Kind::Program && !self.is_at(self.commands.len(), MOST_FINDINGS) && self.keeps(site, size_of_command(command)) {
             self.commands.push(Ran { job: site.job.clone(), step: site.step, via: site.via.clone(), command: command.clone() });
         }
         if let Some(what) = ready::network_of(command).filter(|_| !self.reach.serves(&site.job, command)) {
@@ -1147,13 +1171,7 @@ impl Checker<'_> {
             self.program(site, "xargs");
         }
         match command.kind {
-            Kind::Dynamic => self.add(
-                site,
-                Need::Program,
-                &command.program,
-                Verdict::Unsure,
-                "the program is made up when the script runs".to_string(),
-            ),
+            Kind::Dynamic => self.add(site, Need::Program, &command.program, Verdict::Unsure, command.unknown().unwrap_or_default().to_string()),
             Kind::Builtin => {
                 // `source x.sh` and `. x.sh` read another script
                 if let Script::File(file) = command.script() {
@@ -1261,6 +1279,9 @@ impl Checker<'_> {
             if !self.python_walked.insert((site.cell.clone(), site.step, file.clone())) {
                 continue;
             }
+            if !self.keeps(site, file.len()) {
+                return;
+            }
             let programs = match self.python.programs(files, &file) {
                 Programs::Known(programs) => programs,
                 Programs::TooMany => {
@@ -1285,7 +1306,7 @@ impl Checker<'_> {
         self.apt_commands += 1;
         let recommends = !apt::no_recommends(&command.args);
         for word in known.into_iter().map(|p| (p, false)).chain(dynamic.into_iter().map(|p| (p, true))) {
-            if self.packages.len() >= MOST_FINDINGS || !self.keeps(site, word.0.len()) {
+            if self.is_at(self.packages.len(), MOST_FINDINGS) || !self.keeps(site, word.0.len()) {
                 break;
             }
             self.packages.push(PackageUse {
@@ -1611,6 +1632,8 @@ fn check_all(workflow: &Workflow, catalogue: &Catalogue, root: Option<&Path>, ac
         actions,
         findings: Vec::new(),
         diagnostics: capped(&workflow.diagnostics),
+        is_cut: false,
+        commands_walked: 0,
         scripts: BTreeMap::new(),
         walked: BTreeMap::new(),
         script_calls: BTreeMap::new(),
@@ -1675,11 +1698,12 @@ fn check_all(workflow: &Workflow, catalogue: &Catalogue, root: Option<&Path>, ac
         let worst = jobs.entry(finding.job.clone()).or_insert(Verdict::Ok);
         *worst = (*worst).max(finding.verdict);
     }
-    let is_cut = checker.is_full() || checker.findings.len() >= MOST_FINDINGS;
+    let is_cut = checker.is_cut;
     if is_cut {
-        checker.tell("the file is too large for a check: something was not looked at".to_string());
+        // before all other notes, of which some can be left out
+        checker.diagnostics.insert(0, CUT.to_string());
     }
-    let classes = classify_jobs(workflow, &checker.evidence, checker.is_full(), &jobs);
+    let classes = classify_jobs(workflow, &checker.evidence, is_cut, &jobs);
     let steps_wasm = steps_wasm(workflow, &checker.findings);
     Report {
         file: workflow.file.clone(),
@@ -1713,9 +1737,9 @@ fn size_of_command(command: &Command) -> usize {
 }
 
 impl Report {
-    /// 0: it can run. 3: a job cannot run anywhere.
+    /// 0: it can run. 3: a job cannot run anywhere, or the file is too large for a check, and then `azci run` starts none of it.
     pub fn exit_code(&self) -> u8 {
-        if self.jobs.values().any(|v| *v == Verdict::Missing) {
+        if self.is_cut || self.jobs.values().any(|v| *v == Verdict::Missing) {
             3
         } else {
             0
