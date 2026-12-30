@@ -263,7 +263,7 @@ azproxy network
   browser. The file is not part of the page. `package` and `deploy` check it against the files of the folder and say what
   does not fit (`libs/sdt/CUT.md`, "Apps").
 * A site counts its versions: 1, 2, 3 (a deploy takes one more than the highest that this computer built or that a server
-  holds). `azproxy deploy --percent 5`, `azproxy preview` and `azproxy rollback` need no numbers when they are run in the
+  holds). `azproxy deploy --percent 5`, `azproxy site preview` and `azproxy rollback` need no numbers when they are run in the
   folder that was deployed: the servers say which version is staged and which is live, so a version that CI or another computer
   built can be rolled out too. `rollback` puts everybody back on the version before; the new one stays on the servers.
 * One file for every proxy. The owner key signs the file; each proxy checks the signature against the publisher it has pinned.
@@ -671,7 +671,7 @@ The owner makes the records on the computer that installed the proxy.
 * A record is valid for the setting `record-days` of the proxy (from 1 to 366, default 30) after it was issued. An older
   record is refused as `record-expired`; the line names the record (`page:HOST seq N`), its age and the setting, and the
   owner signs it again. A record that was applied already stays `record-replayed`, whatever its age, so a bundle that is
-  made again with the records of before is no error. `--valid-days N` (on `deploy`, `site`, `rollback`, `preview` and `set`)
+  made again with the records of before is no error. `--valid-days N` (on `deploy`, `site`, `rollback` and `set`)
   gives the signed records an end of their own, from 1 to 366 days from now, in the member `until` right after `issued`.
   The end is signed with the record. A proxy of an older version refuses such a record as `record-malformed`, so a record
   with an end is applied by a proxy that reads the end; the command says so when it signs one.

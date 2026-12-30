@@ -1346,6 +1346,8 @@ impl Lane {
             Some(response) => Err(HeadError::Early(response)),
             None => read_head(&mut wire, limits, &mut rest, wait),
         };
+        // On the own computer of the author a preview answers for itself first ([`crate::preview`]).
+        let head = head.and_then(|head| sites.preview().and_then(|preview| preview.first(&head, sites, now)).map_or(Ok(head), |answer| Err(HeadError::Early(answer))));
         // Whoever has a preview link that is not open gets a page that says so, and nothing of the live site.
         let head = head.and_then(|head| rollout::turned_away(&head, mode, sites, server_name.as_deref(), now).map_or(Ok(head), |answer| Err(HeadError::Early(answer))));
         // A paused site shows nobody anything but its short page, whatever is asked for.
@@ -1366,8 +1368,8 @@ impl Lane {
                 return None;
             }
         }
-        // What is in memory answers first; everything else goes the long way.
-        if let (Ok(head), false) = (&head, matches!(mode, Mode::Redirect { .. })) {
+        // What is in memory answers first; everything else goes the long way. The pages of a preview get their script on that way.
+        if let (Ok(head), false) = (&head, matches!(mode, Mode::Redirect { .. }) || sites.preview().is_some()) {
             let (mut seat, mut memory) = (crate::kept::serve::Seat::default(), Vec::new());
             let asked = Instant::now();
             if let Some(given) = seat.give(sites, head, address, server_name.as_deref(), mode.is_tls(), crate::certs::vouched_over(mode, server_name.as_deref()), now, served + 1 < MOST_REQUESTS_PER_CONNECTION, &mut memory) {
@@ -1463,7 +1465,10 @@ impl Lane {
                     match mode {
                         Mode::Redirect { https_port, certificates, acme, lists } => (redirect(sites, certificates, *https_port, acme.as_deref(), lists.as_deref().map(PathBuf::as_path), &request, &nobody, now), None),
                         Mode::Tls { .. } => tls_site(sites, server_name.as_deref(), &request, &visit, &nobody, now),
-                        Mode::Plain => plain_site(sites, &request, &visit, &nobody, now),
+                        Mode::Plain => match sites.preview() {
+                            None => plain_site(sites, &request, &visit, &nobody, now),
+                            Some(preview) => preview.dressed(&request, now, |request| plain_site(sites, request, &visit, &nobody, now)),
+                        },
                     }
                 }
                 Err(refusal) => (http::refuse(&refusal, now), None),
@@ -1521,7 +1526,7 @@ impl Server {
         Server::bind_exposed(bind, port, mode, crate::config::Exposure::ThisComputer, sites, limits, clock)
     }
 
-    /// [`Server::bind_mode`] with the exposure the plain listener may have (`azproxy serve --file --lan`): a listener that is
+    /// [`Server::bind_mode`] with the exposure the plain listener may have (`azproxy preview --lan`): a listener that is
     /// TLS or a redirect is checked as before.
     ///
     /// # Errors
@@ -1634,9 +1639,9 @@ impl Server {
             #[cfg(target_os = "linux")]
             two: std::sync::OnceLock::new(),
         });
-        // The listener that only redirects has nothing in memory.
+        // The listener that only redirects has nothing in memory, and a preview answers nothing from it.
         #[cfg(target_os = "linux")]
-        if !matches!(self.mode, Mode::Redirect { .. }) {
+        if !matches!(self.mode, Mode::Redirect { .. }) && self.sites.preview().is_none() {
             if let Some(hot) = crate::hot::Hot::start(&lane) {
                 let _ = lane.hot.set(hot);
                 if let Mode::Tls { config, .. } = &self.mode {

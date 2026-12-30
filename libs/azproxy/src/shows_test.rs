@@ -338,7 +338,7 @@ mod commands {
     #[test]
     fn a_preview_link_that_one_server_still_opens_is_not_called_taken_back() {
         let site = || row(Some(live(4)), 5, &[4]);
-        let revoke = "preview --revoke --site a.test --network main";
+        let revoke = "site preview a.test --revoke --network main";
         let (status, text, _) = go(revoke, vec![("a", Mood::Takes, site()), ("b", Mood::Takes, site())]);
         assert!(status == 0 && text.contains("every preview link of a.test is taken back"), "{text}");
         let (status, text, heard) = go(revoke, vec![("a", Mood::Takes, site()), ("b", Mood::Off, site())]);

@@ -161,7 +161,7 @@ echo "== site a.test: one public link, both proxies follow it"
 printf '<h1>a one</h1>' > "$base/a/index.html"
 printf 'docs a' > "$base/a/docs/index.html"
 "$azproxy" package "$base/a" "$base/linka/a.sdt" --version 1 2>&1 | tee "$base/package-a1.log"
-has "Next: azproxy deploy $base/linka/a.sdt" "$base/package-a1.log"
+has "Next: azproxy preview $base/linka/a.sdt" "$base/package-a1.log"
 pk_a="$(pk_of "$base/package-a1.log")"
 "$link_sim" --file "$base/linka/a.sdt" --id abcdefghijkl --port "$link_a" > "$base/link-a.log" 2>&1 &
 sim_a=$!

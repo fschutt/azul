@@ -7,7 +7,7 @@
 //! the first version of azproxy.
 //!
 //! Only the commands that need the owner's keys reach for them (`NEEDS_OWNER_KEYS`: `package`, `deploy`, `connect` and the
-//! others that sign, and `serve --file`). The program makes its keyring at start. The gate is open for those commands, because a command the person
+//! others that sign). The program makes its keyring at start. The gate is open for those commands, because a command the person
 //! typed is one explicit action, and closed for every other one. Nothing is asked of the system until a command
 //! needs the keys. The build for a server has no keyring at all.
 //!
@@ -53,20 +53,15 @@ use crate::home::Home;
 pub use azlin_sdt::custody::{OWNER_ITEM, OWNER_SERVICE};
 
 /// The commands that reach for the owner's keys: the key that signs pages (`package`, `deploy`, `connect`) and the
-/// control key that signs records (`control-key`, `site`, `set`, `deploy`, `preview`, `rollback`) and the deploy keys of a site (`deploy-key`), and `install`, which hands the
-/// public half of the control key to the proxy; `network` and `remove` sign the list of the servers when its members change. `serve` is no command of this list: it reaches for the key only with `--file`
-/// (a folder is packaged for a look), see [`needs_owner_key`].
-pub static NEEDS_OWNER_KEYS: [&str; 12] = ["package", "deploy", "connect", "install", "control-key", "site", "set", "preview", "rollback", "network", "remove", "deploy-key"];
+/// control key that signs records (`control-key`, `site`, `set`, `deploy`, `rollback`) and the deploy keys of a site (`deploy-key`), and `install`, which hands the
+/// public half of the control key to the proxy; `network` and `remove` sign the list of the servers when its members change. `site preview` signs too; `preview` packs a folder with a key that
+/// it makes and forgets, and is no command of this list.
+pub static NEEDS_OWNER_KEYS: [&str; 11] = ["package", "deploy", "connect", "install", "control-key", "site", "set", "rollback", "network", "remove", "deploy-key"];
 
-/// Whether the command that `arguments` name reaches for the owner's keys: a command of [`NEEDS_OWNER_KEYS`], and `serve` when
-/// it is given `--file`. A `serve` that runs a server asks the system for no key.
+/// Whether the command that `arguments` name reaches for the owner's keys: a command of [`NEEDS_OWNER_KEYS`].
 #[must_use]
 pub fn needs_owner_key(arguments: &[String]) -> bool {
-    match arguments.first().map(String::as_str) {
-        Some("serve") => arguments.iter().skip(1).any(|word| word == "--file" || word.starts_with("--file=")),
-        Some(command) => NEEDS_OWNER_KEYS.contains(&command),
-        None => false,
-    }
+    arguments.first().is_some_and(|command| NEEDS_OWNER_KEYS.contains(&command.as_str()))
 }
 
 /// The item of the control key in the keyring, beside the owner key.

@@ -54,6 +54,8 @@ pub struct Sites {
     uploads: Arc<crate::deploykey::door::Uploads>,
     /// How many request bodies each address is sending now, counted over all listeners.
     bodies: Arc<crate::server::AddressCounts>,
+    /// Set while this process is `azproxy preview` and no server.
+    preview: OnceLock<Arc<crate::preview::Preview>>,
 }
 
 /// Where a link leads that an app builds from the `Host` header of a request ([`Sites::leads`]).
@@ -187,6 +189,16 @@ impl Sites {
     #[must_use]
     pub fn uploads(&self) -> &Arc<crate::deploykey::door::Uploads> {
         &self.uploads
+    }
+
+    /// Says that these sites are a preview on the own computer ([`crate::preview`]); the first call counts.
+    pub fn set_preview(&self, preview: Arc<crate::preview::Preview>) {
+        let _ = self.preview.set(preview);
+    }
+
+    #[must_use]
+    pub fn preview(&self) -> Option<&Arc<crate::preview::Preview>> {
+        self.preview.get()
     }
 
     /// The bodies of requests that are on their way, for each address.

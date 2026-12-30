@@ -9,7 +9,7 @@ fn the_defaults_round_trip() {
 
 #[test]
 fn a_changed_config_round_trips() {
-    let config = Config { root: PathBuf::from("/srv/proxy"), bind: "::1".to_string(), port: 9000, poll_seconds: 600, proxy_from: Trusted::default(), https: None, exposure: Exposure::ThisComputer, network_pages: NetworkPages::Shared, runtime: None };
+    let config = Config { root: PathBuf::from("/srv/proxy"), bind: "::1".to_string(), port: 9000, poll_seconds: 600, proxy_from: Trusted::default(), https: None, network_pages: NetworkPages::Shared, runtime: None };
     assert_eq!(Config::parse(&config.to_text()).unwrap(), config);
 }
 
@@ -101,4 +101,12 @@ fn a_bad_https_line_is_refused() {
     assert!(Config::parse(&only_port).is_err(), "https-port without https-bind");
     let only_redirect = format!("{}redirect-port 80\n", Config::default().to_text());
     assert!(Config::parse(&only_redirect).is_err(), "redirect-port without https-bind");
+}
+
+#[test]
+fn a_plain_listener_takes_only_the_addresses_of_its_exposure() {
+    assert!(check_exposed_bind("127.0.0.1", Exposure::ThisComputer).is_ok());
+    assert_eq!(check_exposed_bind("192.168.1.20", Exposure::ThisComputer).unwrap_err().code, "plain-http-public");
+    assert!(check_exposed_bind("192.168.1.20", Exposure::LocalNetwork).is_ok() && check_exposed_bind("::1", Exposure::LocalNetwork).is_ok());
+    assert_eq!(check_exposed_bind("203.0.113.5", Exposure::LocalNetwork).unwrap_err().code, "plain-http-public");
 }

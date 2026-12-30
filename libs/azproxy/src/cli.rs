@@ -951,7 +951,7 @@ fn deploy_site(job: &Job<'_>, target: &Target, out: &mut dyn Write, err: &mut dy
                     match sitelist::ROLLOUT_STEPS.iter().copied().find(|step| *step > share) {
                         Some(step) if share > 0 => next_line(out, &format!("azproxy deploy --percent {step} --site {host}{scope}   (to undo: azproxy rollback --site {host}{scope})"))?,
                         None if share == 100 => next_line(out, &format!("azproxy site list{scope}"))?,
-                        _ => next_line(out, &format!("azproxy preview --site {host}{scope}   (to look at it before anybody else does)"))?,
+                        _ => next_line(out, &format!("azproxy site preview {host}{scope}   (to look at it before anybody else does)"))?,
                     }
                 }
                 (None, None) => {
@@ -3346,18 +3346,24 @@ fn site_command(parsed: &Parsed, env: &Env, ask: &mut dyn FnMut(&str) -> bool, o
     // What is about one site goes to the servers that it was deployed to; a list is of all servers.
     let told;
     let parsed = match parsed.positionals.as_slice() {
-        [word, host, ..] if !matches!(word.as_str(), "list" | "show" | "pinned") && valid_site_name(host) => {
+        [word, host, ..] if !matches!(word.as_str(), "list" | "show" | "pinned" | "preview") && valid_site_name(host) => {
             told = placed(&format!("site {word}"), parsed, &home_of(env)?, Some(host))?;
             &told
         }
         _ => parsed,
     };
     let words: Vec<&str> = parsed.positionals.iter().map(String::as_str).collect();
+    if let (Some(flag), false) = (["version", "minutes", "revoke"].iter().find(|flag| parsed.has(flag)), words.first() == Some(&"preview")) {
+        return Err(Failure::usage(format!("site: --{flag} goes with site preview. Try: azproxy help site")));
+    }
     match words.as_slice() {
         ["list"] => site_list(parsed, env, None, out),
         ["show", host] => site_list(parsed, env, Some(*host), out),
         ["list", ..] => Err(Failure::usage("site list: it takes no host; to see one site: azproxy site show HOST")),
         ["show", ..] => Err(Failure::usage("site show: say the host of one site: azproxy site show HOST. Try: azproxy help site")),
+        ["preview"] => site_preview(parsed, env, out, err),
+        ["preview", host] => site_preview(&parsed.with("site", host), env, out, err),
+        ["preview", ..] => Err(Failure::usage("site preview: say one site: azproxy site preview HOST. Try: azproxy help site")),
         ["remove", rest @ ..] => site_remove(parsed, env, rest, ask, out, err),
         ["mode", rest @ ..] => site_mode(parsed, env, rest, out, err),
         ["pin", rest @ ..] => site_pin(parsed, env, rest, out, err),
@@ -3369,8 +3375,8 @@ fn site_command(parsed: &Parsed, env: &Env, ask: &mut dyn FnMut(&str) -> bool, o
         ["password", rest @ ..] => site_order(parsed, env, rest, azrun::words::Do::Password, out, err),
         ["pinned"] => site_pinned(parsed, env, out),
         ["pinned", ..] => Err(Failure::usage("site pinned: it takes no extra word: azproxy site pinned. Try: azproxy help site")),
-        [other, ..] => Err(Failure::usage(format!("site: {other:?} is not something it does: list, show, remove, mode, pause, go-on, approve, setup, password, pin, pinned or client. Try: azproxy help site"))),
-        [] => Err(Failure::usage("site: say what to do: site list, site show HOST, site remove HOST, site mode HOST staged, site pause HOST, site go-on HOST, site approve HOST FILE.sdt, site setup HOST setup.json, site password HOST ADMIN, site pin HOST on|off, site pinned, or site client HOST on|reload|off. Try: azproxy help site")),
+        [other, ..] => Err(Failure::usage(format!("site: {other:?} is not something it does: list, show, preview, remove, mode, pause, go-on, approve, setup, password, pin, pinned or client. Try: azproxy help site"))),
+        [] => Err(Failure::usage("site: say what to do: site list, site show HOST, site preview HOST, site remove HOST, site mode HOST staged, site pause HOST, site go-on HOST, site approve HOST FILE.sdt, site setup HOST setup.json, site password HOST ADMIN, site pin HOST on|off, site pinned, or site client HOST on|reload|off. Try: azproxy help site")),
     }
 }
 
@@ -3864,14 +3870,14 @@ fn previews_loaded(env: &Env, home: &Home, answers: Answers<()>, host: &str, ver
     }
 }
 
-fn preview_command(parsed: &Parsed, env: &Env, out: &mut dyn Write, err: &mut dyn Write) -> Result<i32, Failure> {
+fn site_preview(parsed: &Parsed, env: &Env, out: &mut dyn Write, err: &mut dyn Write) -> Result<i32, Failure> {
     let home = home_of(env)?;
     let told = parsed;
-    let parsed = &pointed("preview", told, &home)?;
+    let parsed = &pointed("site preview", told, &home)?;
     let mut servers = Servers::new(parsed, env);
     let host = match parsed.value("site") {
-        Some(host) => host_of_site("preview", host)?.to_string(),
-        None => servers.only_site("preview")?,
+        Some(host) => host_of_site("site preview", host)?.to_string(),
+        None => servers.only_site("site preview")?,
     };
     let host = host.as_str();
     let versions = parsed.values("version");
@@ -3880,16 +3886,16 @@ fn preview_command(parsed: &Parsed, env: &Env, out: &mut dyn Write, err: &mut dy
     let mut minutes = 0u64;
     if parsed.has("revoke") {
         if !versions.is_empty() || parsed.has("minutes") {
-            return Err(Failure::usage("preview: --revoke takes no --version and no --minutes"));
+            return Err(Failure::usage("site preview: --revoke takes no --version and no --minutes"));
         }
     } else {
         if versions.len() > MAX_GRANTS {
-            return Err(Failure::usage(format!("preview: a site has at most {MAX_GRANTS} grants")));
+            return Err(Failure::usage(format!("site preview: a site has at most {MAX_GRANTS} grants")));
         }
         let least = MIN_GRANT_SECONDS / 60;
         let most = MAX_GRANT_SECONDS / 60;
         minutes = match parsed.value("minutes") {
-            Some(text) => text.parse::<u64>().ok().filter(|minutes| (least..=most).contains(minutes)).ok_or_else(|| Failure::usage(format!("preview: --minutes is a whole number from {least} (one minute) to {most} (7 days)")))?,
+            Some(text) => text.parse::<u64>().ok().filter(|minutes| (least..=most).contains(minutes)).ok_or_else(|| Failure::usage(format!("site preview: --minutes is a whole number from {least} (one minute) to {most} (7 days)")))?,
             None => 60,
         };
         let until = env.now + minutes * 60;
@@ -3897,11 +3903,11 @@ fn preview_command(parsed: &Parsed, env: &Env, out: &mut dyn Write, err: &mut dy
         // the newest staged one.
         let mut named: Vec<(u64, [u8; 32])> = Vec::new();
         if versions.is_empty() {
-            let one = servers.held("preview", host)?.default_new().map_err(|why| Failure::new(exit::REFUSED, "nothing-to-preview", format!("preview: {why}")))?;
-            named.push((one.version, root_of_ref("preview", &one)?));
+            let one = servers.held("site preview", host)?.default_new().map_err(|why| Failure::new(exit::REFUSED, "nothing-to-preview", format!("site preview: {why}")))?;
+            named.push((one.version, root_of_ref("site preview", &one)?));
         }
         for text in versions {
-            let number = build_number("preview", "version", text)?;
+            let number = build_number("site preview", "version", text)?;
             named.push((number, servers.root_of(&home, host, number)?));
         }
         for (number, root) in named {
@@ -3910,7 +3916,7 @@ fn preview_command(parsed: &Parsed, env: &Env, out: &mut dyn Write, err: &mut dy
             links.push((number, format!("https://{host}/?azp-preview={token}")));
         }
     }
-    let aims = aims_of("preview", parsed, &home)?;
+    let aims = aims_of("site preview", parsed, &home)?;
     let answers = send_records_each(parsed, env, &aims, &home, &[Body::Preview { host: host.to_string(), grants }], false, out, err)?;
     let seen = if links.is_empty() {
         match (answers.all_done(), parsed.has("out")) {
@@ -3918,7 +3924,7 @@ fn preview_command(parsed: &Parsed, env: &Env, out: &mut dyn Write, err: &mut dy
             (Some(_proof), true) => {}
             (None, _) => {
                 say(out, &shows::words_of(host, &answers))?;
-                say(out, &format!("{host}: a preview link that was given out still opens on the servers that did not take it back, until its time is over. Run it again: azproxy preview --revoke --site {host}{}\n", scope_words(parsed)))?;
+                say(out, &format!("{host}: a preview link that was given out still opens on the servers that did not take it back, until its time is over. Run it again: azproxy site preview {host} --revoke{}\n", scope_words(parsed)))?;
             }
         }
         answers
@@ -3930,7 +3936,7 @@ fn preview_command(parsed: &Parsed, env: &Env, out: &mut dyn Write, err: &mut dy
         let loads = |answer: &Answer<()>| matches!(answer, Answer::Partly { left, .. } if left.iter().any(|part| part.reason().why == Cause::Preparing));
         let late: Vec<&str> = seen.rows().iter().filter(|(_, answer)| loads(answer)).map(|(server, _)| server.as_str()).collect();
         if !late.is_empty() {
-            return Err(Failure::new(exit::TRY_LATER, "preview-not-loaded", format!("preview: {} did not load the version for the link in {} seconds, so the link is not given out: azproxy status{}, then make it again", late.join(", "), PREVIEW_LOADS.as_secs(), scope_words(parsed))));
+            return Err(Failure::new(exit::TRY_LATER, "preview-not-loaded", format!("site preview: {} did not load the version for the link in {} seconds, so the link is not given out: azproxy status{}, then make it again", late.join(", "), PREVIEW_LOADS.as_secs(), scope_words(parsed))));
         }
         if seen.all_done().is_none() {
             say(out, &shows::words_of(host, &seen))?;
@@ -4449,7 +4455,8 @@ fn dispatch(args: &[String], env: &Env, out: &mut dyn Write, err: &mut dyn Write
         "control-key" => control_key_command(env, out, err),
         "control-link" => control_link_command(&parsed, env, out, err),
         "site" => site_command(&parsed, env, &mut ask_on_terminal, out, err),
-        "preview" => preview_command(&parsed, env, out, err),
+        #[cfg(feature = "server")]
+        "preview" => crate::preview::command::preview(&parsed, out),
         "rollback" => rollback_command(&parsed, env, out, err),
         "set" => set_command(&parsed, env, out, err),
         "relay" => relay_command(&parsed, env, out, err),
@@ -4478,11 +4485,11 @@ fn dispatch(args: &[String], env: &Env, out: &mut dyn Write, err: &mut dyn Write
         "cert-check" => cert_check_command(&parsed, env, out),
         "acme-check" => acme_check_command(&parsed, out),
         #[cfg(feature = "server")]
-        "serve" => crate::serve_command::serve(&parsed, env, out, err),
+        "serve" => crate::serve_command::serve(&parsed, env, err),
         #[cfg(feature = "server")]
         "sync" => crate::serve_command::sync(&parsed, env, out, err),
         #[cfg(not(feature = "server"))]
-        "serve" | "sync" => Err(Without::Server.into()),
+        "preview" | "serve" | "sync" => Err(Without::Server.into()),
         "status" => status_command(&parsed, env, out, err),
         "check" => check_command(&parsed, env, out),
         "network" => network_command(&parsed, env, out, err),

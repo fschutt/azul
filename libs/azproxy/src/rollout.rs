@@ -266,7 +266,7 @@ pub fn choose(shared: &Shared, request: &http::Request, visit: &Visit<'_>, now: 
     Chosen::Serve { site: live, cookies: Vec::new(), between: !active.is_empty(), unreleased }
 }
 
-/// Writes down which preview links work from now on: `azproxy preview` gives a link out when every server says so. Without the file it says that
+/// Writes down which preview links work from now on: `azproxy site preview` gives a link out when every server says so. Without the file it says that
 /// the server has not loaded it.
 fn note_loaded(store: &Store, open: &[[u8; HASH_BYTES]]) {
     let text: String = open.iter().map(|token| format!("{}\n", hex(token))).collect();

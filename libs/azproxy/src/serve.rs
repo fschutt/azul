@@ -38,7 +38,7 @@ use crate::{
     acme_site::Responder,
     certs::Keeper,
     clock::Clock,
-    config::{Config, Exposure},
+    config::Config,
     limits::Limits,
     line::{self, Line},
     memory::{pinned_modified, MemoryPool, PinnedList},
@@ -412,13 +412,9 @@ fn open_ports(ready: Ready, store: &Store, config: &Config, limits: &Limits, clo
         log("no site yet: run azproxy follow LINK --site HOST");
     }
     let mut servers = Vec::new();
-    let plain = Server::bind_exposed(&config.bind, config.port, Mode::Plain, config.exposure, Arc::clone(&fleet.sites), limits.clone(), Arc::clone(clock))?.with_trusted(config.proxy_from.clone());
+    let plain = Server::bind(&config.bind, config.port, Arc::clone(&fleet.sites), limits.clone(), Arc::clone(clock))?.with_trusted(config.proxy_from.clone());
     let addr = plain.addr();
-    log(&match config.exposure {
-        Exposure::ThisComputer => format!("listening on http://{addr}/ (this computer only)"),
-        Exposure::LocalNetwork => format!("listening on http://{addr}/ (the local network: plain HTTP, for debugging)"),
-        Exposure::Public => format!("listening on http://{addr}/ (a PUBLIC address: plain HTTP, for debugging)"),
-    });
+    log(&format!("listening on http://{addr}/ (this computer only)"));
     servers.push(plain);
     if !config.proxy_from.is_empty() {
         log(&format!("connections from {} start with a PROXY protocol v2 header, and the address in it is the visitor's (proxy-from)", config.proxy_from.to_text()));
