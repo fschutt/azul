@@ -2042,6 +2042,7 @@ fn note_leaving(home: &Home, name: &str, networks: &[String]) -> Result<(), Fail
 
 /// The line for a server that left a network, or was taken out of the list with `--forget`, while the owner's computer has an ACME account: the
 /// account key is still on that server, and the token of a zone when one was given; new ones make them good for nothing.
+#[cfg(feature = "install")]
 pub(crate) fn acme_key_left(name: &str, command: &str) -> String {
     format!("Next: {command}   (the account key of the certificate authority is still on {name}; a new account makes it good for nothing, and the servers that stay get the new key. The token of a zone that was given with --dns-01 is still there too: delete it at the DNS host and give a new one)\n")
 }

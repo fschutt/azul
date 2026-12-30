@@ -583,7 +583,7 @@ fn clean_incoming(site: &Store) {
     for entry in fs::read_dir(site.incoming_dir()).into_iter().flatten().flatten() {
         let name = entry.file_name().to_string_lossy().to_string();
         let old = entry.metadata().and_then(|meta| meta.modified()).ok().and_then(|time| time.elapsed().ok()).is_some_and(|age| age.as_secs() >= DAY);
-        if old && (name.starts_with("upload-") || name.starts_with(crate::peers::takes::SHARED)) {
+        if old && (name.starts_with("upload-") || name.starts_with(crate::store::SHARED)) {
             let _ = fs::remove_file(entry.path());
         }
     }

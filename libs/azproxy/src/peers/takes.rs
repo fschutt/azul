@@ -27,7 +27,7 @@ use crate::{
     deploykey::ticket::Signed,
     limits::Limits,
     netsite, released,
-    store::{keeps, live_of, valid_site_name, Store},
+    store::{keeps, live_of, valid_site_name, Store, SHARED},
 };
 
 /// The most bytes of the list of what is live on another server.
@@ -43,8 +43,6 @@ pub(super) const LOOK_TIME: Duration = Duration::from_secs(60);
 /// A version that was refused is asked for again after this many seconds: what stood against it (no app runner, no room, no approval) may be
 /// gone then, and a large file is not sent every minute until that.
 const REFUSED_SECONDS: u64 = 6 * 3600;
-/// How the name of a file begins that comes from another server, in the folder of its site for files that come in.
-pub(crate) const SHARED: &str = "shared-";
 /// The most lines of a server that are read for certificates.
 const MOST_SITES_TOLD: usize = 4 * netsite::MOST;
 

@@ -5,7 +5,9 @@
 //! `list` reads the records in `<home>/proxies/`. `look` says what a server has and `remove` takes azproxy away from it ([`crate::farewell`]). A
 //! proxy that is in a network with others is not removed: it is taken out of the network first, so that the next deploy to the network does not go to it.
 
-use azdrive_cli::tools::exit::{self, Failure};
+#[cfg(feature = "install")]
+use azdrive_cli::tools::exit;
+use azdrive_cli::tools::exit::Failure;
 
 use crate::home::{Home, ProxyRecord};
 

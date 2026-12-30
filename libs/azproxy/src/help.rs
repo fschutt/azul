@@ -418,8 +418,6 @@ static DEPLOY_KEY_FLAGS: [Flag; 13] = [
     JSON_FLAG,
 ];
 
-static ROOT_ONLY: [Flag; 1] = [ROOT_FLAG];
-
 static PRINT_UNIT_FLAGS: [Flag; 3] = [ROOT_FLAG, Flag { name: "instance", value: Some("NAME"), help: INSTANCE_HELP }, Flag { name: "mode", value: Some("system|user"), help: MODE_HELP }];
 
 /// What `--mode` means, for `install` and `print-unit`.

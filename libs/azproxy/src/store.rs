@@ -47,6 +47,8 @@ pub const FLOOR_HEADER: &str = "azproxy-floor 1";
 pub const CONNECTIONS_FILE: &str = "connections.txt";
 /// The name of the file of the live memory status in the folder of the proxy ([`Store::memory_file`]).
 pub const MEMORY_FILE: &str = "memory.txt";
+/// How the name of a file begins that comes from another server, in the folder of its site for files that come in ([`Store::incoming_dir`]).
+pub(crate) const SHARED: &str = "shared-";
 /// The largest text file of the store that is read (the keys are capped by their own constant).
 pub const MAX_TEXT_BYTES: u64 = 64 * 1024;
 
