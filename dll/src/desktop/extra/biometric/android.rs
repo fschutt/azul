@@ -13,17 +13,16 @@ use azul_core::biometric::{BiometricKind, BiometricPrompt, BiometricResult};
 use azul_layout::managers::shared_queue::SharedQueue;
 
 #[cfg(target_os = "android")]
-use crate::desktop::extra::live_request::LiveRequest;
+use crate::desktop::extra::open_requests::OpenRequests;
 
-// One request is in flight at a time. A nonzero handle lets a late result
-// from a superseded request be dropped instead of applied (the user could
-// dismiss + re-tap unlock before the first prompt's callback fires).
+// The helper answers each request once, with the handle it got. A person who dismisses the prompt and taps "Unlock" again
+// has two requests open for a moment, and the app hears of both: cancelled, then the answer to the second.
 #[cfg(target_os = "android")]
-static LIVE: LiveRequest<BiometricResult> = LiveRequest::new();
+static OPEN: OpenRequests<BiometricResult> = OpenRequests::new();
 
 #[cfg(target_os = "android")]
 pub fn request(prompt: &BiometricPrompt, results: &SharedQueue<BiometricResult>) {
-    let handle = LIVE.start(results);
+    let handle = OPEN.start(results);
     let ok = attach(|env, activity| {
         use jni::objects::JValue;
         let class = crate::desktop::extra::find_app_class(
@@ -50,7 +49,7 @@ pub fn request(prompt: &BiometricPrompt, results: &SharedQueue<BiometricResult>)
     });
     if ok.is_none() {
         // No JNI / Java helper -- resolve the round-trip rather than hang.
-        let _ = LIVE.answer(handle, BiometricResult::Error);
+        let _ = OPEN.answer(handle, BiometricResult::Error);
     }
 }
 
@@ -136,7 +135,7 @@ fn attach<R>(f: impl FnOnce(&mut jni::JNIEnv, jni::objects::JObject) -> Option<R
 // JNI inbound: Java -> Rust
 
 /// Receives results from `AzulBiometric`'s `AuthenticationCallback` and queues them for layout.
-/// Drops stale deliveries whose `handle` no longer matches the active request.
+/// Drops a second result for the same `handle`.
 #[cfg(target_os = "android")]
 #[no_mangle]
 pub unsafe extern "system" fn Java_com_azul_biometric_AzulBiometric_nativeOnBiometricResult(
@@ -145,7 +144,7 @@ pub unsafe extern "system" fn Java_com_azul_biometric_AzulBiometric_nativeOnBiom
     handle: jni::sys::jlong,
     result_code: jni::sys::jint,
 ) {
-    let _ = LIVE.answer(handle as u64, map_result(result_code));
+    let _ = OPEN.answer(handle as u64, map_result(result_code));
 }
 
 #[cfg(test)]

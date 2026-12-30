@@ -21,12 +21,12 @@ use azul_layout::managers::shared_queue::SharedQueue;
 #[cfg(target_os = "android")]
 use super::Interaction;
 #[cfg(target_os = "android")]
-use crate::desktop::extra::live_request::LiveRequest;
+use crate::desktop::extra::open_requests::OpenRequests;
 
-// One op in flight at a time; a nonzero handle drops a late result from a superseded op (the user could re-tap before
-// the first prompt resolves).
+// The helper answers each op once, with the handle it got. While the sheet of an unlock is on
+// the screen the app can store another value, so two ops can be open.
 #[cfg(target_os = "android")]
-static LIVE: LiveRequest<KeyringResult> = LiveRequest::new();
+static OPEN: OpenRequests<KeyringResult> = OpenRequests::new();
 
 /// The result a code of the Java helper stands for.
 #[must_use]
@@ -90,7 +90,7 @@ pub(super) const fn level_of(protection: KeyringProtection) -> i32 {
 
 #[cfg(target_os = "android")]
 pub fn request(req: &KeyringRequest, results: &SharedQueue<KeyringResult>) {
-    let handle = LIVE.start(results);
+    let handle = OPEN.start(results);
     let ok = attach(|env, activity| {
         use jni::objects::JValue;
         let class = crate::desktop::extra::find_app_class(env, &activity, "com/azul/keyring/AzulKeyring")?;
@@ -165,7 +165,7 @@ pub fn request(req: &KeyringRequest, results: &SharedQueue<KeyringResult>) {
     if ok.is_none() {
         // No Java helper, no activity: answer rather than hang.
         crate::plog_warn!("[keyring] android: no answer from the helper; the request is answered Unavailable");
-        let _ = LIVE.answer(handle, KeyringResult::Unavailable);
+        let _ = OPEN.answer(handle, KeyringResult::Unavailable);
     }
 }
 
@@ -312,7 +312,7 @@ fn call_helper<'local>(
 
 // JNI inbound: Java -> Rust
 
-/// Receives a result from `AzulKeyring` (codes: see the module doc). Drops results whose `handle` doesn't match the live op.
+/// Receives a result from `AzulKeyring` (codes: see the module doc). Drops a second result for the same `handle`.
 #[cfg(target_os = "android")]
 #[no_mangle]
 pub unsafe extern "system" fn Java_com_azul_keyring_AzulKeyring_nativeOnKeyringResult(
@@ -331,10 +331,10 @@ pub unsafe extern "system" fn Java_com_azul_keyring_AzulKeyring_nativeOnKeyringR
     } else {
         None
     };
-    if LIVE.answer(handle as u64, result_of(code, secret)) {
+    if OPEN.answer(handle as u64, result_of(code, secret)) {
         crate::plog_info!("[keyring] android: the helper answered with code {code}");
     } else {
-        crate::plog_warn!("[keyring] android: an answer (code {code}) of a request that is not the live one is dropped");
+        crate::plog_warn!("[keyring] android: an answer (code {code}) of a request that has its answer already is dropped");
     }
 }
 
