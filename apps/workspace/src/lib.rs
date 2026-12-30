@@ -785,7 +785,7 @@ pub(crate) extern "C" fn on_progress(
         Progress::WentBack { key, result } => {
             m.apps_failed |= result.is_err();
             apps::went_back(m, &key, result);
-            m.ws.updates_ready = apps::updatable_count(m);
+            m.ws.updates_ready = apps::updates_ready(m);
         }
         Progress::Uninstalled { key, result } => {
             m.apps_failed |= result.is_err();
