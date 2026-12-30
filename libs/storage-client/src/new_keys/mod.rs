@@ -31,6 +31,8 @@ mod round;
 mod space;
 
 #[cfg(test)]
+mod groups_test;
+#[cfg(test)]
 mod space_test;
 
 pub use error::NoNewKey;

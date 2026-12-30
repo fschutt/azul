@@ -148,6 +148,7 @@ impl Look<'_> {
             Scope::RequestUpload { .. }
             | Scope::LogAppend { .. }
             | Scope::App(_)
+            | Scope::AppItself
             | Scope::Recovering => None,
         });
         let link = self.link(&named.ok_or(No::Is(May::Never))?)?;

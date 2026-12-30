@@ -16,6 +16,7 @@ use azlin_client::{
         WayStanding, Whom, CODE_LIFE, IN_TIME,
     },
     first::{AccountAddress, AzlinText},
+    signed_in::TeamLog,
 };
 use azlin_keys::{
     strong::{
@@ -41,7 +42,7 @@ use azlin_teamlog::{
 };
 use azlin_wire::{
     values::{List, SealedNote, Setting, Signatures, TeamEntryBytes},
-    verbs::{KeyOf, MissingWrap, TeamChange, TeamEntry, WrapKind, WrappedKey},
+    verbs::{KeyOf, MissingWrap, TeamChange, TeamEntry, TeamRow, WrapKind, WrappedKey},
 };
 use azul_crypto::policy::Policy;
 
@@ -67,9 +68,14 @@ fn policy() -> Policy {
     Policy::strongest().at(at(0).as_secs())
 }
 
+/// A device that does not know what the server has. It makes every envelope again.
+const NOTHING: &BTreeSet<WrapName> = &BTreeSet::new();
+
 /// The storage of one account: the log, the wrapped keys, and the note of the newest device.
 struct Server {
     log: TeamState,
+    /// The same log, as a device has read it that asks each time when something new is in it.
+    read: TeamLog,
     keys: Vec<WrappedKey>,
     /// The hash of the note, as the newest `device_add` names it.
     named: Option<Hash48>,
@@ -80,6 +86,7 @@ impl Server {
     fn empty(account: AccountId) -> Server {
         Server {
             log: TeamState::empty(account),
+            read: TeamLog::new(account, TrustedKeys::none()),
             keys: Vec::new(),
             named: None,
             note: None,
@@ -90,6 +97,7 @@ impl Server {
     fn take(&mut self, change: &TeamChange, now: Stamp) -> Result<(), Refusal> {
         let mut log = self.log.clone();
         let mut named = self.named;
+        let mut rows = Vec::new();
         for entry in change.entries.as_slice() {
             let along = entry.cosigners.as_slice().iter();
             let raw = read_entry(SentEntry {
@@ -110,7 +118,13 @@ impl Server {
                 verify_signatures(&log, &raw, &document_verifier(), &trusted, &EntryCodec)?;
             let admitted = admit(&log, &proposal, now)?;
             assert!(apply(&mut log, admitted).applied);
+            rows.push(TeamRow {
+                seq: raw.seq,
+                time: now,
+                entry: entry.clone(),
+            });
         }
+        self.read.take(&rows, now).unwrap();
         self.log = log;
         self.named = named;
         for key in change.keys.as_slice() {
@@ -174,16 +188,11 @@ impl Server {
         }
     }
 
-    fn inside<'a>(&'a self, me: &'a OwnDevice, person: &'a KeyBundle, now: Stamp) -> Inside<'a> {
-        // It does not know what the server has, so it makes every envelope again.
-        const NOTHING: &BTreeSet<azlin_keys::strong::person::WrapName> = &BTreeSet::new();
-        Inside {
-            log: &self.log,
-            me,
-            person,
-            stored: NOTHING,
-            now,
-        }
+    /// What a device does with the log that it has read at this moment.
+    fn inside<'a>(&self, me: &'a OwnDevice, person: &'a KeyBundle, now: Stamp) -> Inside<'a> {
+        let mut read = self.read.clone();
+        read.take(&[], now).unwrap();
+        Inside::of(&read, me, person, NOTHING, now).unwrap()
     }
 
     fn key_of(&self, me: &OwnDevice, now: Stamp) -> Result<KeyBundle, NoPersonKey> {
@@ -603,6 +612,63 @@ fn a_device_that_waits_gets_no_key_whatever_a_server_asks_for() {
     // She did not stop it, so it is a device of hers like the others.
     server.waits_until(at(60 + TWO_DAYS));
     assert_eq!(made(&server, at(60 + TWO_DAYS)), Some(1));
+}
+
+/// Anna stops the tablet on her laptop, a minute before its two days are over. Her phone has read the log a minute before
+/// that, and by its clock the tablet is in.
+#[test]
+fn a_phone_that_has_not_read_the_stop_gives_the_tablet_no_key() {
+    const TWO_DAYS: u64 = 2 * 86_400;
+    let (anna, mut server) = anna();
+    let laptop = laptop(Instant::now());
+    let_in(&mut server, &anna, &laptop, at(30));
+    let way = way_of(owner_of(&anna), anna.paper());
+    let tablet = NewDevice::draw(None, Instant::now(), &mut drawn(3)).unwrap();
+    let ent = &mut drawn(20);
+    let change = way.bring_in(&server.log, tablet.own(), OldDevices::Stay, at(60), ent);
+    server.take(&change.unwrap(), at(60)).unwrap();
+    let missing = MissingWrap {
+        kind: WrapKind::MemberKey,
+        recipient: KeyId::of_kem(&strong(tablet.own().public()).kem),
+    };
+    let (phone, over) = (anna.first_device(), 60 + TWO_DAYS);
+    let mut read = server.read.clone();
+    read.take(&[], at(over - 120)).unwrap();
+
+    let whom = Whom::One(tablet.own().id());
+    let on_laptop = server.inside(laptop.own(), anna.person(), at(over - 60));
+    let stop = TakeOut::make(&on_laptop, whom, Wipe::Keep, &mut drawn(21)).unwrap();
+    server.take(stop.change(), at(over - 60)).unwrap();
+
+    // What the phone has read is five minutes old, and that is good for a key. But it counts as of the time when it was
+    // read, and then the tablet still had to wait.
+    let inside = |now| Inside::of(&read, phone, anna.person(), NOTHING, now);
+    let now = inside(at(over + 180)).unwrap();
+    let wraps = missing_wraps(&now, &[missing], &mut drawn(9));
+    assert_eq!(wraps.unwrap(), None);
+    // Ten minutes are the most.
+    assert!(inside(at(over + 480)).is_ok());
+    assert_eq!(inside(at(over + 481)).err(), Some(NoEntry::LogOld));
+}
+
+/// A phone that was away for an hour does nothing by the log from before. Somebody may be out since, or somebody new in.
+#[test]
+fn a_device_signs_nothing_behind_a_log_that_it_did_not_read_just_now() {
+    let (new, server) = anna();
+    let phone = new.first_device();
+    let inside = |read: &TeamLog, now| Inside::of(read, phone, new.person(), NOTHING, now).err();
+    assert_eq!(inside(&server.read, at(600)), None);
+    assert_eq!(inside(&server.read, at(3600)), Some(NoEntry::LogOld));
+    let nothing_read = TeamLog::new(new.account(), TrustedKeys::none());
+    assert_eq!(inside(&nothing_read, at(0)), Some(NoEntry::LogOld));
+
+    // The entry has the time of this moment and not the one of the log. By that the laptop sees later whether a server
+    // kept a removal back.
+    let mut read = server.read.clone();
+    read.take(&[], at(100)).unwrap();
+    let now = Inside::of(&read, phone, new.person(), NOTHING, at(400)).unwrap();
+    let renewed = Renewed::make(&now, NewWays::AsBefore, &mut drawn(41)).unwrap();
+    assert_eq!(first_entry(renewed.change()).at, at(400));
 }
 
 #[test]

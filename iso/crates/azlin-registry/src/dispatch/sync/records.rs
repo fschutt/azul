@@ -16,10 +16,10 @@
 
 use azlin_content::PackName;
 use azlin_regbase::{AccountId, Again, Named, RecordNumber, RecordPlace, SpaceId};
-use azlin_seams::{ByteCount, Hash48};
+use azlin_seams::{ByteCount, Hash48, RestoreEpoch};
 use azlin_sync_node::{
-    number_after, BeforeRecord, DeviceAuthor, RecordAuthor, SignedRecord, TidyUp, What, WhichLog,
-    LOG_CAP,
+    number_after, BeforeRecord, DeviceAuthor, LogId, RecordAuthor, SignedRecord, TidyUp, What,
+    WhichLog, LOG_CAP,
 };
 use azlin_wire::head::Header;
 use azlin_wire::limits::LOG_ENDS_MOST;
@@ -34,6 +34,7 @@ use super::refused::{BadRecord, NoSync, NotHis};
 use super::step::{Step, Stop, OTHER_ROW};
 use super::{Appended, LogAppend};
 use crate::error::{ApplyError, Invariant, StoreError};
+use crate::restore::newest_of_storage;
 use crate::store::{Change, PageLimit, RegistryRead};
 use crate::sync_rows::{
     pack_object, AccountLogs, LogEndRow, PackedEnd, PackedRow, PackedRows, RecordRow, SameHash,
@@ -51,12 +52,18 @@ pub struct PackRead {
 }
 
 impl PackRead {
-    /// Sums up what is in a pack. `older` is the last record of the pack that this one takes the place of.
+    /// Sums up what is in a pack. `log` is the log in which the word about it stands, and `older` the last record of the pack that this one takes
+    /// the place of.
     ///
     /// `None`: the pack does not have the records that `tidy` says, so the registry does not have to be asked.
     #[must_use]
-    pub fn of(tidy: &TidyUp, pack: &[u8], older: Option<RecordNumber>) -> Option<PackRead> {
-        let records = tidy.open(pack).ok()?;
+    pub fn of(
+        tidy: &TidyUp,
+        log: LogId,
+        pack: &[u8],
+        older: Option<RecordNumber>,
+    ) -> Option<PackRead> {
+        let records = tidy.open(log, pack).ok()?;
         let mut sum = Sum::START;
         let mut of_the_older = Sum::START;
         for logged in &records {
@@ -232,7 +239,7 @@ pub(super) fn next<V: RegistryRead>(
     Ok(Next {
         log,
         place: RecordPlace {
-            number: number_behind(end.as_ref(), step.sync()?.copies)?,
+            number: number_behind(end.as_ref(), newest_of_storage(&step.rows)?)?,
             running: record.running(&running),
         },
         text: SameHash::of(record.text_bytes()),
@@ -240,15 +247,18 @@ pub(super) fn next<V: RegistryRead>(
     })
 }
 
-/// The number of the next record: one more than the last one. The first one after a restore of the whole storage goes far above it.
+/// The number of the next record: the newest restore of the whole storage, and then the next place in the log. The restore counts also for a space
+/// that is younger than it, so every device finds the signed record that it needs for the step to the next one.
 ///
 /// Example: the copy is of Thursday and ends with message 100. On Friday morning ten more were written and lost, and some devices have read them.
-/// The first message after the restore has the number 4,294,967,396, so nobody takes it for the lost message 101.
-fn number_behind(end: Option<&LogEndRow>, copies: u32) -> Result<RecordNumber, ApplyError> {
+/// The first message after the restore has the place 101 too, and the number of the restore before it. So nobody takes it for the lost one.
+fn number_behind(
+    end: Option<&LogEndRow>,
+    restore: RestoreEpoch,
+) -> Result<RecordNumber, ApplyError> {
     const NONE_LEFT: Invariant = Invariant::new("a_log_has_no_number_left");
-    let seen = end.map_or(0, |end| end.copies);
     let last = end.map(|end| end.end.number);
-    number_after(last, copies.saturating_sub(seen)).ok_or_else(|| NONE_LEFT.into())
+    number_after(last, restore).ok_or_else(|| NONE_LEFT.into())
 }
 
 /// Whether the log has this place, and whether the author can have written behind it.
@@ -346,7 +356,6 @@ pub(super) fn write<V: RegistryRead>(
             log,
             end: place,
             time: step.now,
-            copies: step.sync()?.copies,
             packed: end.and_then(|end| end.packed),
             gone: end.and_then(|end| end.gone),
         },
@@ -396,18 +405,15 @@ fn tidy_up<V: RegistryRead>(
     };
     // The new pack begins behind the newest one, or it takes its place and has its records too.
     let begins = match (&older, tidy.instead_of) {
-        (None, None) => (tidy.from == BeforeRecord::First).then_some(Summed::NOTHING),
+        (None, None) => (tidy.from == BeforeRecord::First).then_some(Sum::START),
         (Some(older), None) => {
             let place = older.through;
-            (tidy.from == BeforeRecord::At { place }).then_some(Summed::NOTHING)
+            (tidy.from == BeforeRecord::At { place }).then_some(Sum::START)
         }
         (Some(older), Some(pack)) => {
             let goes_on =
                 pack == older.pack && tidy.from == older.from && read.of_the_older == older.sum;
-            goes_on.then_some(Summed {
-                sum: older.sum,
-                count: older.count,
-            })
+            goes_on.then_some(older.sum)
         }
         (None, Some(_)) => None,
     };
@@ -423,7 +429,7 @@ fn tidy_up<V: RegistryRead>(
     };
     let summed = sum_of(step, log, first, tidy.through, begins)?;
     let ours = summed.ok_or(BAD)?;
-    if ours.sum != read.sum || ours.count != tidy.count || read.hash != tidy.pack {
+    if ours != read.sum || read.hash != tidy.pack {
         return Err(BAD.into());
     }
 
@@ -453,8 +459,7 @@ fn tidy_up<V: RegistryRead>(
             from: tidy.from,
             through: tidy.through,
             pack: read.hash,
-            count: ours.count,
-            sum: ours.sum,
+            sum: ours,
             rows: PackedRows::Until(step.comes_back_until()),
         },
     ));
@@ -469,20 +474,6 @@ fn tidy_up<V: RegistryRead>(
         },
     ));
     Ok(())
-}
-
-/// Records that were summed up.
-#[derive(Clone, Copy, Debug)]
-struct Summed {
-    sum: Sum,
-    count: u64,
-}
-
-impl Summed {
-    const NOTHING: Summed = Summed {
-        sum: Sum::START,
-        count: 0,
-    };
 }
 
 fn packed_row<V: RegistryRead>(
@@ -505,9 +496,9 @@ fn sum_of<V: RegistryRead>(
     log: WhichLog,
     first: RecordNumber,
     through: RecordPlace,
-    before: Summed,
-) -> Result<Option<Summed>, StoreError> {
-    let Summed { mut sum, mut count } = before;
+    before: Sum,
+) -> Result<Option<Sum>, StoreError> {
+    let mut sum = before;
     let mut from = first;
     let (account, space) = (step.account.account, step.space.space);
     loop {
@@ -517,9 +508,8 @@ fn sum_of<V: RegistryRead>(
         };
         for row in rows {
             sum = sum.and(row.place.number, row.time, &row.record);
-            count = count.saturating_add(1);
             if row.place.number >= through.number {
-                return Ok((row.place == through).then_some(Summed { sum, count }));
+                return Ok((row.place == through).then_some(sum));
             }
         }
         match last.next() {

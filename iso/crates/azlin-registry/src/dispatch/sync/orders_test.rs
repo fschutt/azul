@@ -1,9 +1,11 @@
 //! Locks, erasing and holds, and the 48 hours in which somebody can stop an order.
 
 use azlin_contract::ReadOnlyWhy;
-use azlin_regbase::{LeaderTime, Named, RecordPlace};
+use azlin_erasure::{Erased, Erasing, Kept, Stage};
+use azlin_regbase::{DayStart, LeaderTime, Named, RecordPlace};
 use azlin_seams::Span;
 use azlin_sync_node::{BeforeRecord, HoldOn, LockKind, Order, WhichLog};
+use azlin_teamlog::EntitlementVersion;
 use azlin_wire::values::Setting;
 use azlin_wire::verbs as wire;
 use azlin_wire::verbs::{Deleted, Held, HeldThing, LockNow, Ordered, Returned};
@@ -14,7 +16,9 @@ use super::refused::{BadRecord, NoSync, NotHis};
 use super::step::after;
 use super::OrderWay;
 use crate::check::AccountSays;
+use crate::erase_rows::EraseRow;
 use crate::rows::{AccountRow, Holds};
+use crate::store::Change;
 use Who::{Anna, Bob, Carol, Erik, Robot};
 use With::{Device, Finger};
 
@@ -457,6 +461,42 @@ fn the_end_of_a_hold_can_be_stopped() {
     let until = bed.in_48_hours();
     let later = bed.ends_hold(Erik, Finger, hold);
     assert_eq!(later, Ok(vec![Ordered::Waits { until }]));
+}
+
+/// Anna wants to be forgotten. The space with the lawsuit stays, and its hold can still end. A new one would keep her files for ever.
+#[test]
+fn an_account_that_is_being_erased_ends_its_holds_and_takes_no_new_one() {
+    let (mut bed, letter) = with_a_letter();
+    bed.holds(Erik, HoldOn::Space).expect("an admin may");
+    let hold = bed.newest_order();
+    let (account, space) = (bed.account.account, bed.space.space);
+    let line = Erased {
+        account,
+        paper: EntitlementVersion(3),
+        day: DayStart::of(bed.now),
+    };
+    let erasing = Erasing {
+        account,
+        stage: Stage::NextSpace { after: None },
+    };
+    let kept = Kept::by_hold(space, bed.now);
+    bed.commits(&[
+        Change::PutEraseRow(EraseRow::Line(line)),
+        Change::PutEraseRow(EraseRow::Under(erasing)),
+        Change::PutEraseRow(EraseRow::Kept(account, kept)),
+    ]);
+
+    let closing = NoSync::Account(AccountSays::ReadOnly(ReadOnlyWhy::Closing));
+    let names = vec![letter.clone()];
+    for on in [HoldOn::Space, HoldOn::Objects { names }] {
+        assert_eq!(bed.holds(Erik, on), Err(closing.clone()));
+    }
+    let until = bed.in_48_hours();
+    let ends = bed.ends_hold(Erik, Finger, hold);
+    assert_eq!(ends, Ok(vec![Ordered::Waits { until }]));
+    bed.later(HOURS_48);
+    bed.works();
+    assert_eq!(bed.locked(&HeldThing::Space).hold, Setting::Unset);
 }
 
 /// Two lawsuits about one letter. The end of the first one does not let it go.
