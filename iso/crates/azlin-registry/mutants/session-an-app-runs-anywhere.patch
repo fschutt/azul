@@ -1,0 +1,15 @@
+# row: session-an-app-runs-anywhere
+# why: an app gets a credential on any machine, although its row says that the machine has to prove what it is
+# killers: azlin-registry:s9b_15_who_may_refresh_as_an_app
+diff --git a/iso/crates/azlin-registry/src/session/refresh.rs b/iso/crates/azlin-registry/src/session/refresh.rs
+--- a/iso/crates/azlin-registry/src/session/refresh.rs
++++ b/iso/crates/azlin-registry/src/session/refresh.rs
+@@ -379,7 +379,7 @@
+     if let Some(policy) = &app.attestation_policy {
+         match &cmd.attestation {
+             Some(facts) if facts.policy == *policy => {}
+-            _ => return Err(RefreshRefusal::Unauthorized.into()),
++            _ => {}
+         }
+     }
+     let keys = member.keys.as_ref().ok_or(RefreshRefusal::Unauthorized)?;

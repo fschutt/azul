@@ -49,13 +49,13 @@ use azlin_regbase::{
 use azlin_seams::RestoreEpoch;
 
 use crate::apply::{Applied, ApplyCtx};
+use crate::check::access;
 use crate::dispatch::team_log::TeamStates;
 use crate::entries::team_place;
 use crate::erase_rows::{open_to, OpenTo};
 use crate::error::{ApplyError, Invariant, StoreError};
 use crate::rows::{
-    AccountRow, AccountState, AppScopes, DeviceRow, DeviceState, Holds, MemberRow, MemberState,
-    ProofOnConnection,
+    AccountRow, AppScopes, DeviceRow, DeviceState, MemberRow, MemberState, ProofOnConnection,
 };
 use crate::store::{Change, RegistryRead};
 use crate::team_rows::{TeamFact, TeamRowKey};
@@ -542,73 +542,24 @@ fn account_terms(
         }
         other => other,
     };
-    let locked = matches!(account.state, AccountState::Locked | AccountState::Archived)
-        || account.holds.contains(ReadOnlyWhy::Archived);
-    if locked {
-        return Err(RefreshRefusal::AccountLocked.into());
-    }
+    let access = match (access(account, ctx.now), left) {
+        (DriveAccess::Closed, _) => return Err(RefreshRefusal::AccountLocked.into()),
+        (DriveAccess::Writable, Left::KeptSpaces) => DriveAccess::ReadOnly(ReadOnlyWhy::Closing),
+        (access, Left::All | Left::KeptSpaces) => access,
+    };
     rules.takes(cmd.client, role)?;
     let mut expires_at = ctx
         .now
         .checked_add(rules.lives())
         .ok_or(Invariant::new("credential_expiry_overflows"))?;
-    let access = match grace {
-        Some(until) => {
-            let cap = ctx
-                .now
-                .checked_add(BANNED_CREDENTIAL_TTL)
-                .ok_or(Invariant::new("credential_expiry_overflows"))?;
-            expires_at = expires_at.min(cap).min(until.start());
-            DriveAccess::Banned
-        }
-        None => match (account_access(account), left) {
-            (DriveAccess::Writable, Left::KeptSpaces) => {
-                DriveAccess::ReadOnly(ReadOnlyWhy::Closing)
-            }
-            (access, Left::All | Left::KeptSpaces) => access,
-        },
-    };
-    Ok(Terms { access, expires_at })
-}
-
-/// The holds that decide the label of a read-only credential, the strictest first: a pending
-/// lockdown and a closing take no change, a move takes no index commit, the operator's hold and an unpaid
-/// account take no write.
-const HOLD_PRECEDENCE: [ReadOnlyWhy; 5] = [
-    ReadOnlyWhy::LockdownPending,
-    ReadOnlyWhy::Closing,
-    ReadOnlyWhy::Moving,
-    ReadOnlyWhy::Operator,
-    ReadOnlyWhy::Unpaid,
-];
-
-/// The strictest hold of a set, if any.
-fn strictest_hold(holds: Holds) -> Option<ReadOnlyWhy> {
-    HOLD_PRECEDENCE
-        .iter()
-        .copied()
-        .find(|why| holds.contains(*why))
-}
-
-/// What the account's stored state lets a credential do: writable, or read-only for the strictest
-/// hold; a deleting account (the 14-day cool-off) reads but cannot write; a read-only account with
-/// no hold on record is read-only "for now" (`Unknown`: reads, no change), never a payment.
-///
-/// DUPLICATE of check::account_access: remove at S9i (S9g's one derivation, which also reads the
-/// ban); DRIFT X-DELTA-W1S9B-13.
-fn account_access(account: &AccountRow) -> DriveAccess {
-    let hold = strictest_hold(account.holds);
-    match account.state {
-        AccountState::Writable => match hold {
-            None => DriveAccess::Writable,
-            Some(why) => DriveAccess::ReadOnly(why),
-        },
-        AccountState::ReadOnly | AccountState::Deleting => {
-            DriveAccess::ReadOnly(hold.unwrap_or(ReadOnlyWhy::Unknown))
-        }
-        // a locked or archived account is refused before this is asked
-        AccountState::Locked | AccountState::Archived => DriveAccess::Closed,
+    if let Some(until) = grace {
+        let cap = ctx
+            .now
+            .checked_add(BANNED_CREDENTIAL_TTL)
+            .ok_or(Invariant::new("credential_expiry_overflows"))?;
+        expires_at = expires_at.min(cap).min(until.start());
     }
+    Ok(Terms { access, expires_at })
 }
 
 // ---- the grant -----------------------------------------------------------------------------------
