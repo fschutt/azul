@@ -3,12 +3,12 @@
 
 use std::collections::BTreeMap;
 
-use azlin_chain::{HeadPin, Restores, Signed, TeamHead};
+use azlin_chain::{HeadPin, Restores, Running, Signed, TeamHead};
 use azlin_guest_proof::testkit::{device, member, Company, Servers};
 use azlin_guest_proof::{Account, Head, Keys, NoProof};
 use azlin_known::Read;
 use azlin_regbase::document_verifier;
-use azlin_seams::{ChainSeq, Hash48, KeyId, RestoreEpoch, SpaceId, Stamp};
+use azlin_seams::{ChainSeq, Hash48, KeyId, RestoreEpoch, SpaceId, Span, Stamp};
 use azlin_space_log::{Author, Home, Members, Position, Writer};
 use azlin_spaces::{
     apply_stored, Actor, Authority, Due, EntryText, GrantRole, GrantTo, GuestsNow, HistoryMode,
@@ -60,13 +60,14 @@ impl<'a> Phone<'a> {
     ) -> Result<(), NoProof> {
         let signatures = document_verifier();
         let keys = Keys {
-            documents: self.servers,
+            documents: self.servers.documents(),
             signatures: &signatures,
         };
         let how = Head::New {
             pin: &mut self.pin,
             known: &self.restores,
             now: self.servers.time(now),
+            running: Running::since_the_start(Span::ZERO),
         };
         self.knows.take(who, head, proof, how, &keys)
     }

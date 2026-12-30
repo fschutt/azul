@@ -24,8 +24,9 @@ pub enum Instead<'a> {
 /// Objects that nobody needs any more, as a device has worked it out. [`Client::delete`] takes nothing
 /// else, together with the signed order for just these ([`Unneeded::ordered`]).
 ///
-/// It is made from the head that this device has accepted, and never from a list of the storage. A list
-/// can lack a pack, and then the device would take the files in it for gone:
+/// It is made from the head that this device has accepted, or from the files that it has taken out of a file
+/// request, and never from a list of the storage. A list can lack a pack, and then the device would take the
+/// files in it for gone:
 ///
 /// ```compile_fail,E0308
 /// use azlin_client::{Claimed, Client, Page};
@@ -54,13 +55,46 @@ impl Unneeded {
     /// device that knows no state of a space cannot know what is not needed there.
     pub fn after(
         base: &Base,
-        mut objects: Vec<Named>,
+        objects: Vec<Named>,
         instead: Instead<'_>,
     ) -> Result<Unneeded, StillNeeded> {
-        let space = base.space();
         if base.entry().is_none() {
             return Err(StillNeeded::NoHead);
         }
+        Unneeded::of(base.space(), objects, instead)
+    }
+
+    /// Files that came in through a file request and lie there. They need no head: such a file is in no state of the space. `instead` are the
+    /// packs into which this device has taken their content, or [`Instead::NothingWasNeeded`] when a person throws them away.
+    ///
+    /// Example: a mail lies in the request of a mailbox. The device writes it into the mailbox, waits until that pack is [`Stored`], and
+    /// only then has the file of the request deleted.
+    ///
+    /// # Errors
+    ///
+    /// Nothing is deleted then: as for [`Unneeded::after`], or one of the objects is no file of a request.
+    pub fn taken_in(
+        space: SpaceId,
+        objects: Vec<Named>,
+        instead: Instead<'_>,
+    ) -> Result<Unneeded, StillNeeded> {
+        let is_other = |object: &&Named| match object.name {
+            ObjectName::Drop { .. } => false,
+            ObjectName::Pack { .. } | ObjectName::Repository { .. } => true,
+        };
+        if let Some(object) = objects.iter().find(is_other) {
+            return Err(StillNeeded::NoFileOfARequest {
+                name: object.name.clone(),
+            });
+        }
+        Unneeded::of(space, objects, instead)
+    }
+
+    fn of(
+        space: SpaceId,
+        mut objects: Vec<Named>,
+        instead: Instead<'_>,
+    ) -> Result<Unneeded, StillNeeded> {
         // In the order of a signed order: by their names, each one once.
         objects.sort();
         objects.dedup();
@@ -187,6 +221,8 @@ pub enum StillNeeded {
     NotInThisSpace,
     /// A pack that the content was written into would be deleted with the old ones.
     TheNewOne,
+    /// Only a file of a request goes without a head.
+    NoFileOfARequest { name: ObjectName },
 }
 
 impl fmt::Display for StillNeeded {
@@ -207,6 +243,9 @@ impl fmt::Display for StillNeeded {
             }
             StillNeeded::TheNewOne => {
                 out.write_str("a pack that is needed now would be deleted with the old ones")
+            }
+            StillNeeded::NoFileOfARequest { name } => {
+                write!(out, "{name:?} is no file of a request")
             }
         }
     }

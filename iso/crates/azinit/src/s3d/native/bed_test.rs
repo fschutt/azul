@@ -50,7 +50,7 @@ use azlin_wire::verbs::{
 };
 use bytes::Bytes;
 use futures::Stream;
-use tokio::sync::{mpsc, Notify};
+use tokio::sync::{mpsc, oneshot, Notify};
 
 use super::account::{Account, Around, Home, Move};
 use super::allowed::{About, Asker, By, May, Reach, Right, Said, Seen, Whether, Yes};
@@ -111,6 +111,8 @@ pub(crate) enum Fault {
 pub(crate) const ROW: &str = "row";
 /// The name for [`Fault::Silent`] of a look into the control database.
 pub(crate) const CONTROL: &str = "control";
+/// The name for [`Fault::Silent`] of a question for a new credential, before the leader has it.
+pub(crate) const REFRESH: &str = "refresh";
 
 /// The kind of the entry that makes an object. It goes around a commit and counts only while the name is free, so its own
 /// kind says less than that of what it goes around.
@@ -254,6 +256,11 @@ impl Desk {
             self.silent.notify_one();
             self.speaks.notified().await;
         }
+    }
+
+    /// Waits until something has met [`Fault::Silent`].
+    pub(crate) async fn met_silence(&self) {
+        self.silent.notified().await;
     }
 
     /// The group speaks again.
@@ -610,6 +617,7 @@ impl Store for Arc<Desk> {
     }
 
     async fn refresh(&self, asked: AskedRefresh) -> Result<Refreshed, NodeError> {
+        self.silence(REFRESH).await;
         self.unread()?;
         let mut around = Desk::around(self);
         around.asked.push(asked);
@@ -973,6 +981,8 @@ pub(crate) struct Given {
     rest: Bytes,
     /// How it ends when it does not end in the ordinary way.
     breaks: Option<Broke>,
+    /// Says when the client is gone. Without one he stays.
+    leaves: Option<oneshot::Receiver<()>>,
 }
 
 impl Given {
@@ -980,7 +990,18 @@ impl Given {
         Given {
             rest: Bytes::copy_from_slice(bytes),
             breaks,
+            leaves: None,
         }
+    }
+
+    /// The whole body of a client who is gone as soon as the other end is told so.
+    pub(crate) fn of_one_who_leaves(bytes: &[u8]) -> (Given, oneshot::Sender<()>) {
+        let (gone, leaves) = oneshot::channel();
+        let given = Given {
+            leaves: Some(leaves),
+            ..Given::of(bytes, None)
+        };
+        (given, gone)
     }
 }
 
@@ -991,6 +1012,13 @@ impl Body for Given {
         }
         let piece = self.rest.split_to(most.min(self.rest.len()));
         Ok(Some(piece))
+    }
+
+    async fn left(&mut self) {
+        match &mut self.leaves {
+            Some(leaves) => leaves.await.expect("the test says when he is gone"),
+            None => std::future::pending().await,
+        }
     }
 }
 
@@ -1151,7 +1179,7 @@ impl Bed {
         body: &[u8],
     ) -> Got {
         let ahead = async {
-            self.desk.silent.notified().await;
+            self.desk.met_silence().await;
             tokio::time::pause();
         };
         let start = tokio::time::Instant::now();

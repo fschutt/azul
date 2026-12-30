@@ -13,8 +13,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 
 use azlin_chain::{
-    Document, DocumentVerifier, GroupTime, Signed, SignedEnds, SignedTime, SpaceHead, TeamHead,
-    TimeQuestion, TimeQuestions,
+    AskedTime, CredentialKey, Document, DocumentVerifier, GroupTime, GroupsOfMap, Running, Signed,
+    TeamHead, TimeQuestion, TimeQuestions,
 };
 use azlin_merkle::LeafIndex;
 use azlin_policy::Policy;
@@ -24,7 +24,7 @@ use azlin_regbase::{
 };
 use azlin_seams::{
     hash48, AccountId, AccountKind, ChainSeq, DeviceId, Entropy, EntropyError, GroupId, Hash48,
-    MemberId, MemberKind, RestoreEpoch, Stamp, VerifyError,
+    MemberId, MemberKind, RestoreEpoch, SetVerifier, Span, Stamp,
 };
 use azlin_teamlog::rows::{Row, RowId, RowWay, Shown, TeamRows};
 use azlin_teamlog::{
@@ -87,10 +87,12 @@ impl Entropy for Drawn {
     }
 }
 
-/// The metadata group: it signs the heads.
+/// The metadata group: it signs the heads. Its map names one group with one key, and that group keeps every account.
 #[derive(Debug)]
 pub struct Servers {
     key: DocumentKey,
+    credential: CredentialKey,
+    algorithms: SetVerifier,
 }
 
 impl Default for Servers {
@@ -100,11 +102,19 @@ impl Default for Servers {
 }
 
 impl Servers {
-    /// The group number `n`, with a key of its own.
+    /// The group with the key number `n`.
     pub fn new(n: u8) -> Servers {
         let key = DocumentKey::generate(&mut Drawn::new(&[b"servers", &[n]]));
+        let key = key.expect("a key");
+        let credential = CredentialKey {
+            public: key.public().clone(),
+            from: Stamp::from_secs(0),
+            until: Stamp::from_secs(u64::MAX),
+        };
         Servers {
-            key: key.expect("a key"),
+            key,
+            credential,
+            algorithms: document_verifier(),
         }
     }
 
@@ -117,41 +127,41 @@ impl Servers {
         Signed::new(says, self.key.public().id(), set).expect("a short document")
     }
 
-    /// The time that the group signs, as a device has it that has just asked.
+    /// The time that the group signs, as a device has it that has just asked. Its computer was started at that moment.
     pub fn time(&self, now: Stamp) -> GroupTime {
         let question = TimeQuestion::from_bytes([7; TimeQuestion::LEN]);
-        let asked = TimeQuestions::new([&question]).expect("one question");
+        let questions = TimeQuestions::new([&question]).expect("one question");
         let group = MetaGroupId::FIRST;
-        let signed = self.sign(asked.time(group, now));
-        let answer = asked.answer(LeafIndex(0), &signed).expect("the first one");
+        let signed = self.sign(questions.time(group, now));
+        let answer = questions
+            .answer(LeafIndex(0), &signed)
+            .expect("the first one");
+        let asked = AskedTime::new(question, Running::since_the_start(Span::ZERO));
         answer
-            .check(&question, group, None, self)
+            .check(&asked, group, None, self.documents())
             .expect("a right answer")
     }
 
-    fn check<T: Document>(&self, document: &Signed<T>) -> Result<(), VerifyError> {
-        let set = SignatureSet::from_bytes(document.signatures());
-        let set = set.map_err(|_| VerifyError::Malformed)?;
-        let key = self.key.public();
-        key.check(&document_verifier(), &document.signed_bytes(), &set)
+    /// What a device with the map of these servers checks their documents with.
+    pub fn documents(&self) -> DocumentVerifier<'_> {
+        DocumentVerifier {
+            groups: self,
+            signatures: &self.algorithms,
+        }
     }
 }
 
-impl DocumentVerifier for Servers {
-    fn verify_team_head(&self, head: &Signed<TeamHead>) -> Result<(), VerifyError> {
-        self.check(head)
+impl GroupsOfMap for Servers {
+    fn group_of(&self, _: &AccountId) -> Option<MetaGroupId> {
+        Some(MetaGroupId::FIRST)
     }
 
-    fn verify_space_head(&self, head: &Signed<SpaceHead>) -> Result<(), VerifyError> {
-        self.check(head)
-    }
-
-    fn verify_time(&self, time: &Signed<SignedTime>) -> Result<(), VerifyError> {
-        self.check(time)
-    }
-
-    fn verify_ends(&self, ends: &Signed<SignedEnds>) -> Result<(), VerifyError> {
-        self.check(ends)
+    fn keys_of(&self, group: MetaGroupId) -> &[CredentialKey] {
+        if group == MetaGroupId::FIRST {
+            std::slice::from_ref(&self.credential)
+        } else {
+            &[]
+        }
     }
 }
 

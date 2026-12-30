@@ -116,6 +116,12 @@ impl Windows {
         }
     }
 
+    /// Comes back when the connection has ended.
+    pub(super) async fn ended(&self) {
+        // whoever ended it, and why, makes no difference to a question that nobody waits for
+        let _ = self.connection.closed().await;
+    }
+
     /// How many bytes one transfer moves before it counts as a large one.
     pub(super) fn large(&self) -> ByteSize {
         self.budget.window.small

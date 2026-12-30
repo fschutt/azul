@@ -148,6 +148,13 @@ impl Caps {
         self.can_read() && self.can_write()
     }
 
+    /// The strongest role whose capabilities are all held; `None` for somebody who holds those of no role.
+    /// Example: Bob is a viewer, and his group is an uploader. The answer is "viewer".
+    pub fn role(self) -> Option<SpaceRole> {
+        let mut from_the_strongest = SpaceRole::ALL.iter().copied();
+        from_the_strongest.find(|role| self.contains(role_caps(*role)))
+    }
+
     /// Whether no capability is held.
     pub const fn is_empty(self) -> bool {
         self.0 == 0

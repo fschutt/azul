@@ -32,7 +32,7 @@ use crate::{
     clock::Clock,
     disk::{Folder, Name, Trouble},
     fault::{Lost, NoLink, NotDone},
-    link::{Broke, Reply, Sending},
+    link::{Broke, Link, Reply, Sending},
     node::{id_of, NodeAt, NodeId},
     nodes::{Nodes, Tour, Whom},
     pool::Pool,
@@ -447,7 +447,13 @@ impl Client {
         tour: &mut Tour,
         time: Duration,
     ) -> Result<Reply<Q::Answer>, NotAsked> {
-        let to = tour.from_here(&self.limits).map_err(NotAsked::NoLink)?;
+        let link = Box::pin(self.linked(tour)).await;
+        Ok(link.map_err(NotAsked::NoLink)?.ask(sending, time).await?)
+    }
+
+    /// A connection to the next node of the tour, or to one that stands in for it, on which it knows who we are.
+    pub(crate) async fn linked(&self, tour: &mut Tour) -> Result<Arc<Link>, NoLink> {
+        let to = tour.from_here(&self.limits)?;
         let (wait, map) = (tour.wait(&self.limits), self.chart.has());
         let linked = Box::pin(self.pool.link(to, wait, &self.nodes, map)).await;
         let link = match linked {
@@ -463,11 +469,11 @@ impl Client {
                     (Some(node), _) => tour.is_at(&node),
                     (None, _) => {}
                 }
-                return Err(NotAsked::NoLink(why));
+                return Err(why);
             }
         };
         self.chart.hear_of(link.node().to_ask_next().map);
-        Ok(link.ask(sending, time).await?)
+        Ok(link)
     }
 
     async fn once_as_stranger<Q: Ask + 'static>(
@@ -501,7 +507,7 @@ impl Client {
     }
 
     /// Takes over what a refusal says about the storage.
-    fn learn(&self, why: &Refusal) {
+    pub(crate) fn learn(&self, why: &Refusal) {
         match why {
             Refusal::MapStale(why) => self.chart.hear_of(why.map),
             Refusal::Lagging(why) => self.nodes.leads(match why.leader {
@@ -527,7 +533,7 @@ impl Client {
 
     /// Fetches the map when there is none yet, or when a node has named a newer one. While there is
     /// one, a failure is no reason to ask nothing: a node that needs the newer one says so.
-    async fn bring_map(&self) -> Result<(), NotDone> {
+    pub(crate) async fn bring_map(&self) -> Result<(), NotDone> {
         // A stranger gets no map. He goes by the nodes of the settings.
         if self.pool.is_stranger() || !self.chart.wants_one() {
             return Ok(());

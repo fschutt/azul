@@ -82,9 +82,9 @@ impl SpaceMail {
                 requests: &self.requests,
                 request,
             };
-            let keys = self.requests.secrets(&row)?;
+            let key = self.requests.secret(&row)?;
             let pass = passes.entry(request).or_default();
-            let taken = pass.pass(&inbox, &row, &keys, self.drive.files().as_ref())?;
+            let taken = pass.pass(&inbox, &row, key.as_ref(), self.drive.files().as_ref())?;
             all.delivered += taken.delivered;
             all.stay.extend(taken.stay);
         }
