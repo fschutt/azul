@@ -1,6 +1,6 @@
 //! What a server says to the order to begin with a copy, before anything is prepared.
 
-use azlin_erasure::{Out, Who};
+use azlin_erasure::{Journal, Out, Who};
 use azlin_regbase::{AccountId, DayStart, DeviceId};
 
 use super::*;
@@ -44,8 +44,9 @@ fn only_an_empty_server_begins_with_a_copy() {
     assert_eq!(has_of_its_own(&db).unwrap(), Some("files"));
     one("insert into reg_account(id, row) values (x'01', x'00')");
     assert_eq!(has_of_its_own(&db).unwrap(), Some("accounts"));
-    let why = Refused::NotEmpty("files");
-    assert_eq!(why.code(), 409);
+    for why in [Refused::NotEmpty("files"), Refused::WrittenSince("files")] {
+        assert_eq!(why.code(), 409);
+    }
 }
 
 /// RED when a second order goes over a database that waits for the next start.
@@ -87,7 +88,7 @@ async fn the_server_begins_with_what_the_operator_has_read() {
     assert_eq!(why.code(), 503, "{why}");
 
     has_list(&in_group, &all, list::SNAPSHOT).await;
-    assert_eq!(fetch(&root, &asked, &to).await.unwrap(), all);
+    assert_eq!(fetch(&root, &asked, &to).await.unwrap().lines, all);
     assert_eq!(
         std::fs::read(&to).unwrap(),
         std::fs::read(&file).unwrap(),
@@ -105,7 +106,7 @@ async fn the_server_begins_with_what_the_operator_has_read() {
     let why = fetch(&root, &asked, &to).await.unwrap_err();
     assert_eq!(why.code(), 400, "{why}");
     asked.journal = name_of(&all);
-    assert_eq!(fetch(&root, &asked, &to).await.unwrap(), all);
+    assert_eq!(fetch(&root, &asked, &to).await.unwrap().lines, all);
 
     let another = RestoreBeginRequest {
         group: "groups/000009-ffff/".into(),
