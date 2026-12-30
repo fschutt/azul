@@ -14,8 +14,8 @@
 //!
 //! Only after that a credential is signed, from the facts that the applied entry gave, never from what the question said.
 //!
-//! When the answer gets lost, the device asks once more and gets another credential. So a question may be sent twice, by
-//! the device or by the server in between.
+//! When the answer gets lost, the device asks once more with the next number and gets another credential. The question
+//! before it, which may still be on its way, then changes nothing any more (`azlin_registry::session::last`).
 
 use std::future::Future;
 
@@ -28,6 +28,7 @@ use azlin_regbase::{Exporter, LeaderTime, LogIndex, MetaGroupId, SignerId, Small
 use azlin_registry::account::notices;
 use azlin_registry::dispatch::{Answer, Checks, Command, Refresh, Stopped};
 use azlin_registry::error::{ApplyError, Invariant};
+use azlin_registry::restore::newest_of_storage;
 use azlin_registry::session::{
     apply_refresh, prepare_refresh, Grant, GrantFacts, Reaches, RefreshCmd, RefreshOutcome,
     RefreshRefusal, RefreshRequest,
@@ -131,6 +132,9 @@ pub enum Refreshed {
     Granted(Vec<u8>),
     /// The same form, and its `reason` says why there is no credential.
     Refused(Vec<u8>),
+    /// The same form, and it says which number the newest question of this device had. A question that was on its way for
+    /// long hears this when the device has asked another server since, and it changed nothing.
+    NotTheNewest(Vec<u8>),
     /// Nothing was given out now. Asking again soon helps.
     NotNow,
 }
@@ -141,6 +145,7 @@ impl std::fmt::Debug for Refreshed {
         f.write_str(match self {
             Refreshed::Granted(_) => "Granted(..)",
             Refreshed::Refused(_) => "Refused(..)",
+            Refreshed::NotTheNewest(_) => "NotTheNewest(..)",
             Refreshed::NotNow => "NotNow",
         })
     }
@@ -151,10 +156,6 @@ pub trait Leads: Sync {
     fn signs(&self) -> &dyn Signs;
 
     fn now(&self) -> LeaderTime;
-
-    /// The number of the newest restore of the cluster, from the operator's signed records. A registry that was set back
-    /// to last week does not know that it was.
-    fn restores(&self) -> RestoreEpoch;
 
     /// Reads rows from one state of the leader's copy.
     fn look<T: Send + 'static>(
@@ -183,11 +184,6 @@ impl Leads for Node {
         LeaderTime::from_secs(u64::try_from(crate::util::now()).unwrap_or(0))
     }
 
-    fn restores(&self) -> RestoreEpoch {
-        // no restore writes a record of itself yet
-        RestoreEpoch::ZERO
-    }
-
     async fn look_with<T: Send + 'static>(
         &self,
         rows: impl FnOnce(&dyn RegistryRead, &Checks<'_>) -> Result<T, StoreError> + Send + 'static,
@@ -207,6 +203,10 @@ enum Before {
     /// Nothing speaks against it. The words are for the person: his paid time ends soon.
     Yes(Vec<SmallText>),
     Refused(RefreshRefusal),
+    /// The device has asked once more since.
+    NotTheNewest {
+        attempt: u32,
+    },
     /// Two rows contradict each other.
     Contradiction(Invariant),
     /// He may, and there is no credential for him.
@@ -228,6 +228,9 @@ fn before(
     };
     match &applied.reply {
         RefreshOutcome::Refused(why) => return Ok(Before::Refused(why.clone())),
+        RefreshOutcome::NotTheNewest { attempt } => {
+            return Ok(Before::NotTheNewest { attempt: *attempt })
+        }
         RefreshOutcome::Granted(grant) => {
             if let Err(why) = claims_of(&grant.facts) {
                 return Ok(Before::NoPaper(why));
@@ -254,7 +257,9 @@ pub async fn refresh(leader: &impl Leads, asked: &AskedRefresh) -> Result<Refres
             Ok(key) => key,
             Err(why) => return Ok(not_now("no credential key", &why)),
         };
-        let cmd = prepare(asked, leader.restores())?;
+        // The credential names the place of the newest entry of the team log, and the newest restore belongs to it.
+        let restores = leader.look(|rows| newest_of_storage(rows)).await?;
+        let cmd = prepare(asked, restores)?;
         let (now, question) = (leader.now(), cmd.clone());
         let words = match leader
             .look(move |rows| before(rows, now, &question))
@@ -262,6 +267,7 @@ pub async fn refresh(leader: &impl Leads, asked: &AskedRefresh) -> Result<Refres
         {
             Before::Yes(words) => words,
             Before::Refused(why) => return refused(&why),
+            Before::NotTheNewest { attempt } => return not_the_newest(attempt),
             Before::Contradiction(why) => return Ok(not_now("the rows contradict", &why)),
             Before::NoPaper(why) => return Ok(not_now("it cannot be written", &why)),
         };
@@ -274,6 +280,9 @@ pub async fn refresh(leader: &impl Leads, asked: &AskedRefresh) -> Result<Refres
                 return granted(leader.signs(), key, grant, words).await;
             }
             Answer::Refresh(RefreshOutcome::Refused(why)) => return refused(&why),
+            Answer::Refresh(RefreshOutcome::NotTheNewest { attempt }) => {
+                return not_the_newest(attempt)
+            }
             Answer::Stopped(Stopped::AnotherKeyIsActive) => {}
             other => return Ok(not_now("the entry was not carried out", &other)),
         }
@@ -338,6 +347,12 @@ fn refused(why: &RefreshRefusal) -> Result<Refreshed, NodeError> {
     };
     let answer = RefreshAnswerWire::refused(why.word(), hold_until, min_client);
     Ok(Refreshed::Refused(written(&answer)?))
+}
+
+/// `attempt` is the number of the question that was answered last.
+fn not_the_newest(attempt: u32) -> Result<Refreshed, NodeError> {
+    let answer = RefreshAnswerWire::NotTheNewest { attempt };
+    Ok(Refreshed::NotTheNewest(written(&answer)?))
 }
 
 fn written(answer: &RefreshAnswerWire) -> Result<Vec<u8>, NodeError> {

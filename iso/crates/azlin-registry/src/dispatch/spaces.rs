@@ -29,7 +29,8 @@
 //! | [`keys`] | the keys that come with a change |
 //! | [`sealed`] | what a sealed key says on its outside, and who signed it |
 //! | `ends` | how far the logs of the space had come when a new key was made |
-//! | [`fetch`] | the keys that somebody gets when he asks |
+//! | [`fetch`] | the keys and the entries of a space that somebody gets when he asks, and the head that the group signs |
+//! | [`give`] | every kind of sealed key that somebody can ask for |
 //! | [`heads`] | who moved the head of a space, and which key counts for the next move |
 //! | `bytes` | the orders and the answers in the log of the group |
 
@@ -37,6 +38,7 @@ pub mod account;
 mod bytes;
 mod ends;
 pub mod fetch;
+pub mod give;
 pub mod heads;
 pub mod keys;
 pub mod lists;
@@ -49,7 +51,7 @@ mod writes;
 
 use azlin_regbase::{AccountId, Again, LeaderTime, SpaceId};
 use azlin_seams::{ChainSeq, Hash48};
-use azlin_spaces::SpaceOpName;
+use azlin_spaces::{SpaceEntry, SpaceOpName};
 use azlin_wire::verbs::{SpaceChange, SpaceEntry as SentEntry};
 
 pub use lists::{list_now, NoMemory, RecentSpaces, SpaceStates};
@@ -92,7 +94,19 @@ pub enum SpacesCmd {
 }
 
 impl SpacesCmd {
-    const fn sent(&self) -> &Sent {
+    /// The entry in the message, when it is about the space in the header and of the kind that the name of the message says.
+    ///
+    /// The server that somebody sends it to asks this before it looks at a signature, and the step that takes the change asks it once more.
+    ///
+    /// # Errors
+    ///
+    /// The bytes are no entry, or the message and the entry say different things.
+    pub fn entry(&self) -> Result<SpaceEntry, Refused> {
+        take::read(self)
+    }
+
+    #[must_use]
+    pub const fn sent(&self) -> &Sent {
         match self {
             SpacesCmd::Create(sent)
             | SpacesCmd::KeyRotate(sent)

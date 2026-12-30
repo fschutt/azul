@@ -1,0 +1,16 @@
+# row: W1S9D-z9-an-invitation-for-an-erased-account
+# why: the secret of an invitation makes the account again whose rows were erased
+# killers: azlin-registry:an_invitation_brings_no_erased_account_back
+diff --git a/iso/crates/azlin-registry/src/account/entitlement.rs b/iso/crates/azlin-registry/src/account/entitlement.rs
+--- a/iso/crates/azlin-registry/src/account/entitlement.rs
++++ b/iso/crates/azlin-registry/src/account/entitlement.rs
+@@ -360,9 +360,6 @@
+     V: EntitlementVerifier + ?Sized,
+     D: PolicyDefaults + ?Sized,
+ {
+-    if is_erased(view, account)? {
+-        return Ok(refused(AccountRefusal::Erased));
+-    }
+     // The row goes away on this day with the next regular work, which may come some minutes later.
+     if row.over_from <= DayStart::of(ctx.now) {
+         return Ok(refused(AccountRefusal::InvitationOver));

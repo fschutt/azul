@@ -32,6 +32,8 @@ pub(crate) enum Whom {
     Only(NodeId),
     /// Any but these, and the leading one first.
     Others(Vec<NodeId>),
+    /// Anybody, and these after all others that answer.
+    LastThese(Vec<NodeId>),
 }
 
 #[derive(Default)]
@@ -144,7 +146,7 @@ impl Nodes {
         match &whom {
             Whom::Only(id) => order.retain(|node| node.id == *id),
             Whom::Others(ids) => order.retain(|node| !ids.contains(&node.id)),
-            Whom::Anybody | Whom::Leader => {}
+            Whom::Anybody | Whom::Leader | Whom::LastThese(_) => {}
         }
         // Everybody begins somewhere else, so that a storage whose first node is slow is not slow
         // for all.
@@ -160,8 +162,12 @@ impl Nodes {
         order.rotate_left(turn.unwrap_or(0));
         let good = known.good.map(|node| node.id);
         let first = match whom {
-            Whom::Leader | Whom::Others(_) => known.leader.or(good),
+            Whom::Leader | Whom::Others(_) | Whom::LastThese(_) => known.leader.or(good),
             Whom::Anybody | Whom::Only(_) => good,
+        };
+        let is_last = |node: &NodeAt| match &whom {
+            Whom::LastThese(ids) => ids.contains(&node.id),
+            Whom::Anybody | Whom::Leader | Whom::Only(_) | Whom::Others(_) => false,
         };
         // `false` sorts before `true`, and the others keep their order. Of two addresses of a node the
         // one that has answered comes first. Where nobody answered lately comes last, also when it is
@@ -169,6 +175,7 @@ impl Nodes {
         order.sort_by_key(|node| {
             (
                 known.is_away(node),
+                is_last(node),
                 Some(node.id) != first,
                 Some(*node) != known.good,
             )
