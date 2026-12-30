@@ -140,6 +140,7 @@ pub(super) fn make(view: &impl RegistryRead, entry: &Entry<'_>, cmd: &Make) -> D
         made: now,
         keyed: now,
         pauses: Pauses::NONE,
+        settled: now,
         ended: None,
         changed: Changed::first(),
         asked,

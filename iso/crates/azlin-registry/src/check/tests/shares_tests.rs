@@ -102,6 +102,7 @@ fn link(by: MemberId) -> LinkNow {
         made: at(0),
         keyed: at(0),
         pauses: Pauses::NONE,
+        settled: at(0),
         ended: None,
         changed: Changed::first(),
         asked: ChangeMark::from_bytes([1; 32]),

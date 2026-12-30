@@ -20,6 +20,7 @@ use azlin_requests::{receive, Coming, Counted, DropRow, Full, Known, Received, R
 use azlin_spaces::RequestRow;
 
 use super::links::look::{record_of, request, under_id, UnderId};
+use super::team_log::TeamStates;
 use super::{AccountNeeds, Entry, Kind, Order, Reply};
 use crate::apply::{Applied, Code, Refusal};
 use crate::error::{ApplyError, StoreError};
@@ -137,7 +138,7 @@ impl Order for RequestsCmd {
         entry: &Entry<'_>,
     ) -> Result<Applied<RequestsReply>, ApplyError> {
         let RequestsCmd::Upload(upload) = self;
-        let taken = match take(view, upload, entry.ctx.now)? {
+        let taken = match take(view, entry.checks.teams, upload, entry.ctx.now)? {
             Ok(taken) => taken,
             Err(why) => return Ok(Applied::nothing(RequestsReply::Refused(why))),
         };
@@ -184,6 +185,7 @@ pub struct Taken {
 /// The store did not answer, or a row is damaged.
 pub fn take<R: RegistryRead + ?Sized>(
     view: &R,
+    teams: &dyn TeamStates,
     upload: &Upload,
     now: LeaderTime,
 ) -> Result<Result<Taken, NotTaken>, StoreError> {
@@ -214,7 +216,7 @@ pub fn take<R: RegistryRead + ?Sized>(
         Received::Refused(why) => return Ok(Err(why.into())),
     };
     if let Some(link) = &row.link {
-        if link_is_over(view, account, link, now)? {
+        if link_is_over(view, teams, account, link, now)? {
             return Ok(Err(NotTaken::Over));
         }
     }
@@ -230,13 +232,14 @@ pub fn take<R: RegistryRead + ?Sized>(
 /// Whether the link of a request is over. Its visitors know the address of the request, and it ends with the link.
 fn link_is_over<R: RegistryRead + ?Sized>(
     view: &R,
+    teams: &dyn TeamStates,
     account: &AccountId,
     link: &PublicLinkId,
     now: LeaderTime,
 ) -> Result<bool, StoreError> {
     match under_id(view, account, link)? {
         Some(UnderId::Link(row)) => {
-            let record = record_of(view, account, &row)?;
+            let record = record_of(view, teams, account, &row, now)?;
             Ok(over(&record, now).is_some())
         }
         // the link got a new key, and a new request with it

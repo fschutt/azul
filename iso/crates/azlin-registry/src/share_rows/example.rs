@@ -181,6 +181,7 @@ pub fn link(options: LinkOptions, kind: LinkKind, parts: LinkParts) -> LinkNow {
         made: at(1),
         keyed: at(2),
         pauses: Pauses::NONE,
+        settled: at(2),
         ended: Some(at(3)),
         changed: Changed::first(),
         asked: ChangeMark::from_bytes([1; 32]),

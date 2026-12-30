@@ -87,7 +87,8 @@ pub(super) fn update(view: &impl RegistryRead, entry: &Entry<'_>, cmd: &Update) 
         }
         Turn::Behind { changed } => return Err(NoLink::ChangedSince { changed }.into()),
     }
-    let mut record = look::record_of(view, &cmd.account, &row)?;
+    let now = entry.ctx.now;
+    let mut record = look::record_of(view, entry.checks.teams, &cmd.account, &row, now)?;
     let new = change(view, entry, cmd, &row, &mut record, &actor)?;
 
     let mut changed = row.changed.clone();
@@ -97,7 +98,9 @@ pub(super) fn update(view: &impl RegistryRead, entry: &Entry<'_>, cmd: &Update) 
         what: Said::new(forms::what_of(record.row(), new.names)?).map_err(|_| NoLink::BadForm)?,
         parts: Said::new(new.parts).map_err(|_| NoLink::BadForm)?,
         keyed: record.keyed_at(),
+        // with this the row says itself whether the link waits, also when it did so because of a lock
         pauses: record.pauses(),
+        settled: now,
         changed,
         ..row.clone()
     };
@@ -186,18 +189,9 @@ fn actor(
     by: &Known,
     row: &LinkNow,
 ) -> Result<Actor, Stop> {
-    let has = |right| {
-        look::has(
-            view,
-            entry.checks.teams,
-            by,
-            right,
-            row.space(),
-            entry.ctx.now,
-        )
-    };
-    let (reads, write) = (has(Right::Read)?, has(Right::Change)?);
     let (teams, now) = (entry.checks.teams, entry.ctx.now);
+    let has = |right| look::has(view, teams, by, right, row.space(), now);
+    let (reads, write) = (has(Right::Read)?, has(Right::Change)?);
     let manage = look::may_change(view, teams, by, &row.link(), now)?;
     if !(reads || write || manage) {
         return Err(NoLink::NoSuchLink.into());
