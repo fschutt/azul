@@ -230,6 +230,14 @@ pub(crate) fn stays_out(act: &Act, listing: &Listing) -> bool {
     }
 }
 
+/// Takes the secrets that a run hands to its jobs out of the report of a check: where every job that asks for one reads it in a way that works here.
+pub fn without_what_is_given(workflow: &Workflow, report: &mut check::Report, is_given: &dyn Fn(&str) -> bool) {
+    report.demands.retain(|asked| {
+        let jobs = || workflow.jobs.iter().filter(|job| job.key == asked.job);
+        asked.kind != crate::ready::Ask::Secret || !is_given(&asked.what) || !jobs().all(|job| ci_secrets::read_by(job).contains(&asked.what))
+    });
+}
+
 /// Takes what the steps that send something out ask for out of the report of a check: they do not run here, and the other steps of their job do.
 /// The findings of a step stay when one cell of the matrix runs it.
 pub fn without_what_stays_out(workflow: &Workflow, report: &mut check::Report, listing: &Listing) {
@@ -2092,10 +2100,7 @@ fn run_in(store: &Store, options: &Arguments, word: Option<&str>, root: &Path, a
             return Err(format!("{}: too large for a check, and a job of it that cannot run here would start", of_file(file)));
         }
         // a secret that is handed over is no reason to leave the job to GitHub, where the job reads it in a way that works here
-        report.demands.retain(|d| {
-            let given = d.kind == crate::ready::Ask::Secret && !opened.rules.keys.contains(&d.what) && ((own_door && d.what == crate::action_context::TOKEN) || given.contains(&d.what));
-            !(given && workflow.jobs.iter().filter(|j| j.key == d.job).all(|j| ci_secrets::read_by(j).contains(&d.what)))
-        });
+        without_what_is_given(&workflow, &mut report, &|name| !opened.rules.keys.contains(name) && ((own_door && name == crate::action_context::TOKEN) || given.contains(name)));
         without_what_stays_out(&workflow, &mut report, &listing);
         let verdicts = verdict::judge(&workflow, &report, &table, &catalogue, None);
         uploads = uploads.or_else(|| workflow.jobs.iter().any(ci_pages::uploads).then(|| of_file(file)));
