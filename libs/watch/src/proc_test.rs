@@ -142,6 +142,7 @@ fn root_signs_in_where_systemd_starts_one_ssh_service_for_each_connection() {
     for unit in ["system-sshd.slice/sshd@2-3450203-1000.service", "system-ssh.slice/ssh@7-10.0.0.1:22-203.0.113.5:50122.service", "sshd-vsock@1.service"] {
         folder.write("proc/9/cgroup", format!("0::/system.slice/{unit}\n"));
         assert_eq!((door(0, 1, asks), door(0, 1, "sshd: root [priv]"), door(0, 1, is_in)), (Door::NotYet, Door::NotYet, root(Origin::NotKnown)), "{unit}");
+        assert_eq!(door(0, 1, "sshd: root"), root(Origin::NotKnown), "ssh -N on a server where ssh opens no session");
         assert_eq!((door(1_000, 1, is_in), door(0, 7, is_in)), (Door::Other, Door::Other), "another account, and another parent");
     }
     // `passwd`, started by somebody who chose these words: a process of root, and no sign-in
@@ -158,10 +159,42 @@ fn root_signs_in_where_systemd_starts_one_ssh_service_for_each_connection() {
 
     // behind the sign-in it is in the session of root, a moment before systemd has written down who opened it
     folder.write("proc/9/cgroup", "0::/user.slice/user-0.slice/session-c12.scope\n");
-    assert_eq!((door(0, 1, "sshd: root [priv]"), door(0, 1, "sshd: root"), door(0, 1, is_in)), (Door::NotYet, Door::NotYet, root(Origin::NotKnown)));
+    assert_eq!((door(0, 1, "sshd: root [priv]"), door(0, 1, "sshd: root"), door(0, 1, is_in)), (Door::NotYet, Door::NotYet, Door::NotYet));
     folder.write("run/systemd/sessions/c12", "UID=0\nUSER=root\nREMOTE_HOST=203.0.113.5\nLEADER=9\n");
     let elsewhere = Origin::Address { address: "203.0.113.5".to_string() };
     assert_eq!((door(0, 1, "sshd: root [priv]"), door(0, 1, "sshd: root"), door(0, 1, is_in)), (Door::NotYet, root(elsewhere.clone()), root(elsewhere)));
+    // root is in through another process, and started `su postgres`. Whoever has that account starts `passwd` with these words and ends the one between
+    folder.write("run/systemd/sessions/c12", "UID=0\nUSER=root\nREMOTE_HOST=203.0.113.5\nLEADER=7\n");
+    assert_eq!((door(0, 1, asks), door(0, 1, "sshd: root"), door(0, 1, is_in)), (Door::Other, Door::Other, Door::Other));
+}
+
+#[test]
+fn what_a_sign_in_of_root_starts_is_no_second_sign_in() {
+    let folder = Folder::new();
+    let process = |id, parent, name: &str, words: &str| Process { id, parent, account: 0, name: name.into(), words: words.into() };
+    let door = |process: &Process, parent: &Process| Proc(folder.0.join("proc")).door(&folder.0, process, Some(parent));
+    let root = Door::In { user: "root".to_string(), from: Origin::NotKnown };
+    let listener = process(8, 1, "sshd", "sshd: /usr/sbin/sshd -D [listener] 0 of 10-100 startups");
+    // OpenSSH up to 9.7: one process, and below it the one that becomes the shell. It has the words of the one above it until it runs its own program
+    for words in ["sshd: root@pts/0", "sshd: root"] {
+        let first = process(9, 8, "sshd", words);
+        assert_eq!((door(&first, &listener), door(&process(10, 9, "sshd", words), &first)), (root.clone(), Door::NotYet), "{words}");
+        assert_eq!(door(&process(10, 9, "bash", "-bash"), &first), Door::Other);
+    }
+    // since 9.8 two of them
+    let opens = process(9, 8, "sshd-session", "sshd-session: root [priv]");
+    let second = process(10, 9, "sshd-session", "sshd-session: root@pts/0");
+    assert_eq!((door(&opens, &listener), door(&second, &opens), door(&process(11, 10, "sshd-session", "sshd-session: root@pts/0"), &second)), (Door::NotYet, root, Door::NotYet));
+}
+
+#[test]
+fn a_service_that_waits_for_connections_is_no_sign_in_whatever_its_settings_say() {
+    let folder = Folder::new();
+    let process = |id, parent, words: &str| Process { id, parent, account: 0, name: "sshd".into(), words: words.into() };
+    let words = "sshd: /usr/sbin/sshd -D -o AllowUsers=felix@203.0.113.5 [listener] 0 of 10-100 startups";
+    let listener = process(8, 1, words);
+    // for a moment, the process of a new connection has the words of the service. Then it becomes the sign-in, so it is asked again
+    assert_eq!(Proc(folder.0.join("proc")).door(&folder.0, &process(9, 8, words), Some(&listener)), Door::NotYet);
 }
 
 #[test]
@@ -201,7 +234,7 @@ fn a_connection_without_a_terminal_is_a_sign_in_and_one_that_only_asks_is_none()
     assert_eq!((door(990, "sshd: felix [net]"), door(1_000, "sshd-session: felix [priv]")), (Door::NotYet, Door::NotYet));
 
     // root is in, also without a terminal. Up to OpenSSH 9.7 the first process says so itself
-    assert_eq!(door(0, "sshd: root"), Door::NotYet);
+    assert_eq!(door(0, "sshd: root"), is_in("root", &Origin::NotKnown), "a server without systemd, or an ssh that opens no session");
     folder.write("proc/9/cgroup", "0::/user.slice/user-0.slice/session-c12.scope\n");
     folder.write("run/systemd/sessions/c12", "UID=0\nUSER=root\nREMOTE_HOST=203.0.113.5\nLEADER=9\n");
     assert_eq!((door(0, "sshd: root [priv]"), door(0, "sshd: root"), door(0, "sshd: root@pts/0")), (Door::NotYet, is_in("root", &elsewhere), is_in("root", &elsewhere)));
