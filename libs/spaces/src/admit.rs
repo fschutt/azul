@@ -37,20 +37,23 @@
 //! suspended or removed member, and a device that is not active, sign nothing.
 
 use azlin_chain::{ChainRefusal, Placement};
+use azlin_known::Read;
 use azlin_policy::{quorum_met, AuditLevel, ExternalSharing, Policy, QuorumClass, Signatory};
+use azlin_regbase::{Fits, PasskeyProof, Place};
 use azlin_seams::{
     mutant, AccountId, AccountKind, AccountRole, ByteCount, ChainSeq, DeviceId, Epoch, GroupId,
-    KeyId, MemberId, MemberKind, Stamp,
+    Hash48, KeyId, MemberId, MemberKind, Stamp,
 };
 use azlin_space_log::UpTo;
 use azlin_teamlog::{Loss, LostBy};
 
 use crate::apply::Admitted;
 use crate::grant::{Grant, Grantee, Payer};
+use crate::keep::HistoryDays;
 use crate::kind::SpaceKind;
-use crate::ops::{SpaceOp, SpaceOpName};
+use crate::ops::{GrantTo, SpaceOp, SpaceOpName};
 use crate::proposal::{SpaceEntry, SpaceProposal};
-use crate::role::{role_caps, union, Caps, SpaceRole};
+use crate::role::{role_caps, union, Caps, GrantRole, SpaceRole};
 use crate::state::{Actor, Authority, EntryRecord, SpaceState, MAX_CAPABILITIES, MAX_GRANTS};
 
 /// What is known about the device that signed an entry, built by the glue from the team log of the
@@ -117,6 +120,50 @@ impl From<&Loss> for TakenOut {
     }
 }
 
+/// What the log of another account says about a member of it.
+///
+/// Implements planning/architecture.md section 5.12 (external members).
+///
+/// Caller: `AccountView::guest`, `admit` (a grant to a guest).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct GuestSays {
+    /// The hash of the first entry of that log.
+    pub first_entry: Hash48,
+    /// Whether he belongs to that account now.
+    pub standing: Standing,
+}
+
+/// Whether a member may act for his account.
+///
+/// Implements planning/architecture.md section 5.9.
+///
+/// Caller: `GuestSays`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Standing {
+    /// He has joined, and is neither suspended nor removed.
+    Active,
+    /// He is invited, suspended or removed.
+    NotActive,
+}
+
+/// Whether the person behind an entry said yes to it with a passkey. A program on her computer can sign an
+/// entry with the key of the device. It cannot give a finger, a face or a PIN.
+///
+/// Implements planning/architecture.md section 7.5.
+///
+/// Caller: `AccountView::person_says`, `admit`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PersonSays {
+    /// A passkey of her signed list has signed the hash of the entry, and a person was there.
+    Yes,
+    /// She has passkeys, and none of them signed this entry.
+    No,
+    /// Her signed list has no passkey.
+    HasNone,
+    /// Her signed list could not be read. This is no verdict.
+    NotKnown,
+}
+
 /// The account, as the space chain needs to see it: its policy, its members and groups, and who may
 /// create what. Built by the glue from the team log (S17c's `TeamState`) FOR THE ACCOUNT OF THE SPACE and
 /// for the signer: `policy()` is the signer's effective policy (`azlin_policy::effective`: a group may
@@ -167,12 +214,35 @@ pub trait AccountView {
     /// for a device the team log does not know.
     fn signer_facts(&self, device: DeviceId) -> Option<SignerFacts>;
 
-    /// The place of the newest entry of the team log that this view has read.
-    fn team_log(&self) -> ChainSeq;
+    /// How a place in the log of a team fits what this view has read of that log. `of` is the account of the
+    /// space or that of a guest.
+    ///
+    /// The log of another account that is not at hand is [`Fits::NotReadYet`].
+    fn fits(&self, of: AccountId, place: &Place) -> Fits;
 
-    /// Everybody who was taken out after this place of the team log: `azlin_teamlog::Then::taken_out_after`
-    /// knows them.
-    fn taken_out_after(&self, place: ChainSeq) -> Vec<TakenOut>;
+    /// Everybody who was taken out after this place of the log of a team: `azlin_teamlog::Then::taken_out_after`
+    /// knows them. It is asked only for a place that fits.
+    fn taken_out_after(&self, of: AccountId, place: ChainSeq) -> Read<Vec<TakenOut>>;
+
+    /// Whether the member is a person or an app. [`Read::NotThere`]: this account has no such member.
+    fn member_kind(&self, member: MemberId) -> Read<MemberKind>;
+
+    /// Since when the member is in this group, or in one below it, without a break.
+    ///
+    /// Example: Eve comes into the group of the managers today. She takes out nobody who managed the space
+    /// before her until she has been in it for seven days. [`Read::NotThere`]: he is not in the group.
+    fn in_group_since(&self, member: MemberId, group: GroupId) -> Read<Stamp>;
+
+    /// For how long a space of this account keeps what was replaced or deleted when its own list says
+    /// nothing about it.
+    fn history_days(&self) -> Read<HistoryDays>;
+
+    /// What the log of another account says about one of its members. [`Read::NotThere`]: that log has no such
+    /// member. [`Read::NotKnown`]: the log is not at hand.
+    fn guest(&self, account: AccountId, member: MemberId) -> Read<GuestSays>;
+
+    /// Whether the person `who` said yes to the entry with the hash `entry` with one of these passkeys.
+    fn person_says(&self, who: &Actor, entry: &Hash48, passkeys: &[PasskeyProof]) -> PersonSays;
 }
 
 /// Why an entry is refused (planning/architecture.md section 5.9: the group "rejects an entry with a
@@ -316,24 +386,113 @@ pub enum SpaceRefusal {
         /// What the key before it names.
         last: UpTo,
     },
-    /// The new key names a place in the log of the team that this view has not come to. For a device
-    /// this is no verdict: it reads on and checks again. A node has the whole log, so there it is one.
-    #[error("the new key names place {named} of the team log, and only {read} is read here")]
+    /// The entry names a place in the log of a team that this view has not come to. For a device this is no
+    /// verdict: it reads on and checks again. A node has the whole log of the space's account, so there it is
+    /// one.
+    #[error("the entry names place {} of the team log, which was not read here", .named.seq)]
     TeamLogNotRead {
-        /// The place that the new key names.
-        named: ChainSeq,
-        /// The place up to which this view has read.
-        read: ChainSeq,
+        /// The place that the entry names.
+        named: Place,
     },
-    /// Somebody who could get at the space was taken out of the team after the place that the new key
-    /// names. With this key what he writes would go on counting. The author reads the log of the team
-    /// again and makes the key anew.
-    #[error("the new key names place {named} of the team log, and somebody with a right in this space was taken out at place {taken_out}")]
+    /// The entry names another entry of the team log than the one that lies at that place. Its author
+    /// invented the place, or read a false log.
+    #[error("the entry names another entry {} of the team log than the one that is there", .named.seq)]
+    AnotherTeamLog {
+        /// The place that the entry names.
+        named: Place,
+    },
+    /// The entry gives a right, and a restore took away the entry of the team log that it names. The author
+    /// reads the log again and signs anew.
+    #[error("the entry names place {} of the team log, which was lost with a restore", .named.seq)]
+    TeamLogLost {
+        /// The place that the entry names.
+        named: Place,
+    },
+    /// The log of a team cannot be read now (a store failure): try again, this is no verdict.
+    #[error("the log of the team cannot be read now")]
+    TeamLogUnreadable,
+    /// Somebody who would get a right by this entry, or who could get at the space, was taken out of the
+    /// team after the place that the entry names. The author reads the log of the team again and signs
+    /// anew.
+    #[error("the entry names place {} of the team log, and somebody whom it gives a right was taken out at place {taken_out}", .named.seq)]
     TakenOutAfterThePlace {
-        /// The place that the new key names.
-        named: ChainSeq,
+        /// The place that the entry names.
+        named: Place,
         /// The place of the newest such removal.
         taken_out: ChainSeq,
+    },
+    /// The log of the guest's account is not at hand, so nobody can say whether he still belongs to it. This
+    /// is no verdict.
+    #[error("the log of the guest's account {account} is not at hand")]
+    GuestLogNotRead {
+        /// The guest's account.
+        account: AccountId,
+    },
+    /// The first entry of the log of the guest's account is another one than the grant says. Two accounts
+    /// have the same id, or somebody shows a false one.
+    #[error("the account of the guest is another one than the grant names")]
+    GuestOfAnotherAccount,
+    /// The guest does not belong to his account, or not any more.
+    #[error("the guest is no active member of his account")]
+    GuestNotAMember,
+    /// Only an app gets the right to delete without the limits for people.
+    #[error("only an app may delete without a limit")]
+    ClearingNeedsAnApp,
+    /// What the order takes away cannot be given back, so a person has to say yes with a passkey, and she has
+    /// none.
+    #[error("{op} needs a passkey: set one up first")]
+    NeedsAPasskey {
+        /// The op.
+        op: SpaceOpName,
+    },
+    /// The person's list of passkeys cannot be read now: try again, this is no verdict.
+    #[error("the list of passkeys of the signer cannot be read now")]
+    PasskeysNotKnown,
+    /// Somebody who has managed the space for less than seven days takes out nobody who managed it before
+    /// him.
+    #[error(
+        "the signer manages the space since less than seven days, and the other one did before"
+    )]
+    ManagesTooShortly,
+    /// The policy of the account does not allow this file request.
+    #[error("the policy of the account does not allow this file request")]
+    RequestOverThePolicy,
+    /// The space has no such file request that is open.
+    #[error("the space has no such open file request")]
+    NoSuchRequest,
+    /// The id belongs to a file request that has ended. A new request gets a new id.
+    #[error("a file request with this id has ended")]
+    RequestHasEnded,
+    /// The space holds as many file requests as it may.
+    #[error("the space holds the most file requests it may")]
+    TooManyRequests,
+    /// The entry names a key that the space never had, or the newest one, which has no end yet.
+    #[error("key {epoch} of the space has not ended")]
+    KeyHasNotEnded {
+        /// The key that the entry names.
+        epoch: Epoch,
+    },
+    /// The log has another end for this key already.
+    #[error("the log has another end for this key already")]
+    AnotherEnd,
+    /// The space holds as many ends of logs as it may.
+    #[error("the space holds the most ends of logs it may")]
+    TooManyEnds,
+    /// The table that came with a new key is not the one that the entry names, or there is one too many or
+    /// one too few.
+    #[error("the table is not the one that the entry names")]
+    AnotherTable,
+    /// The entry to stop is not in the list, or it does not wait any more.
+    #[error("the entry to stop does not wait")]
+    DoesNotWait,
+    /// Only a manager and the devices of the one who signed the waiting entry stop it.
+    #[error("the signer may not stop this entry")]
+    MayNotStop,
+    /// This version of the list does not take this order yet.
+    #[error("{op} is not taken yet")]
+    NotYet {
+        /// The op.
+        op: SpaceOpName,
     },
 }
 
@@ -386,7 +545,7 @@ fn check_signer(
     e: &SpaceEntry,
     account: &dyn AccountView,
 ) -> Result<(), SpaceRefusal> {
-    if who.device != e.signer && !mutant!("spaces_facts_device_unchecked") {
+    if who.device != e.text.signer && !mutant!("spaces_facts_device_unchecked") {
         return Err(SpaceRefusal::FactsOfAnotherDevice);
     }
     if !who.device_active && !mutant!("spaces_device_active_unchecked") {
@@ -408,7 +567,7 @@ fn check_signer(
 fn add_caps(state: &SpaceState, grantee: &Grantee, caps: &mut Caps) {
     if let Some(grant) = state.grants.get(grantee) {
         if grant.is_active() || mutant!("spaces_standing_uses_revoked") {
-            *caps = union(*caps, role_caps(grant.role));
+            *caps = union(*caps, role_caps(grant.role.word()));
         }
     }
 }
@@ -495,7 +654,7 @@ impl Ctx<'_> {
         self.state.grants.iter().any(|(grantee, grant)| {
             grantee != except
                 && grant.is_active()
-                && grant.role == SpaceRole::Manager
+                && grant.role.word() == SpaceRole::Manager
                 && self.viable(grantee)
         })
     }
@@ -504,7 +663,7 @@ impl Ctx<'_> {
     /// manager, with the admin quorum.
     fn orphaned(&self) -> bool {
         !self.state.grants.iter().any(|(grantee, grant)| {
-            grant.is_active() && grant.role == SpaceRole::Manager && self.viable(grantee)
+            grant.is_active() && grant.role.word() == SpaceRole::Manager && self.viable(grantee)
         })
     }
 
@@ -530,7 +689,12 @@ impl Ctx<'_> {
             SpaceOpName::Create
             | SpaceOpName::Grant
             | SpaceOpName::Revoke
-            | SpaceOpName::History => Err(SpaceRefusal::AppMayOnlyRekey { op }),
+            | SpaceOpName::History
+            | SpaceOpName::Keep
+            | SpaceOpName::RequestSet
+            | SpaceOpName::RequestEnd
+            | SpaceOpName::LogEndAdd
+            | SpaceOpName::Stop => Err(SpaceRefusal::AppMayOnlyRekey { op }),
         }
     }
 
@@ -641,8 +805,8 @@ impl Ctx<'_> {
     fn grant(
         &self,
         p: &SpaceProposal,
-        grantee: Grantee,
-        role: SpaceRole,
+        to: &GrantTo,
+        role: GrantRole,
         cap_bytes: Option<ByteCount>,
         payer: Payer,
     ) -> Result<Decision, SpaceRefusal> {
@@ -650,14 +814,14 @@ impl Ctx<'_> {
         let (authority, cosigners) =
             if self.caps.can_manage() || mutant!("spaces_grant_needs_no_manage") {
                 (Authority::Manager, Vec::new())
-            } else if self.may_override(role) {
+            } else if self.may_override(role.word()) {
                 (Authority::AdminOverride, self.admin_quorum(p)?)
             } else {
                 return Err(SpaceRefusal::NotAManager {
                     op: SpaceOpName::Grant,
                 });
             };
-        self.check_grant(&grantee, role, cap_bytes, payer)?;
+        self.check_grant(to, role.word(), cap_bytes, payer)?;
         Ok((authority, cosigners))
     }
 
@@ -674,18 +838,33 @@ impl Ctx<'_> {
     /// The arguments of a grant: the grantee, the cap, the payer, the limits and the last manager.
     fn check_grant(
         &self,
-        grantee: &Grantee,
+        to: &GrantTo,
         role: SpaceRole,
         cap_bytes: Option<ByteCount>,
         payer: Payer,
     ) -> Result<(), SpaceRefusal> {
-        match grantee {
-            Grantee::Member(member) => {
+        let grantee = &to.grantee();
+        match to {
+            GrantTo::Member(member) | GrantTo::ClearingApp(member) => {
                 if !self.account.is_member(*member) && !mutant!("spaces_grantee_member_unchecked") {
                     return Err(SpaceRefusal::GranteeNotAMember);
                 }
+                if matches!(to, GrantTo::ClearingApp(_)) {
+                    match self.account.member_kind(*member) {
+                        Read::Known(MemberKind::App) => {}
+                        Read::Known(MemberKind::Person) | Read::NotThere => {
+                            return Err(SpaceRefusal::ClearingNeedsAnApp);
+                        }
+                        Read::NotKnown(_why) => return Err(SpaceRefusal::TeamLogUnreadable),
+                    }
+                }
             }
-            Grantee::External { account, member } => {
+            GrantTo::Guest {
+                account,
+                member,
+                first_entry,
+                log: _,
+            } => {
                 if (self.account.same_account(*account) || self.account.is_member(*member))
                     && !mutant!("spaces_external_internal_unchecked")
                 {
@@ -696,13 +875,26 @@ impl Ctx<'_> {
                 {
                     return Err(SpaceRefusal::ExternalSharingForbidden);
                 }
+                match self.account.guest(*account, *member) {
+                    Read::Known(guest) if guest.first_entry != *first_entry => {
+                        return Err(SpaceRefusal::GuestOfAnotherAccount);
+                    }
+                    Read::Known(guest) => match guest.standing {
+                        Standing::Active => {}
+                        Standing::NotActive => return Err(SpaceRefusal::GuestNotAMember),
+                    },
+                    Read::NotThere => return Err(SpaceRefusal::GuestNotAMember),
+                    Read::NotKnown(_why) => {
+                        return Err(SpaceRefusal::GuestLogNotRead { account: *account });
+                    }
+                }
             }
-            Grantee::Group(group) => {
+            GrantTo::Group(group) => {
                 if !self.account.has_group(*group) && !mutant!("spaces_group_unchecked") {
                     return Err(SpaceRefusal::GranteeGroupUnknown);
                 }
             }
-            Grantee::Capability(_) => {
+            GrantTo::Capability(_) => {
                 if role == SpaceRole::Manager && !mutant!("spaces_capability_manager_allowed") {
                     return Err(SpaceRefusal::CapabilityCannotManage);
                 }
@@ -740,7 +932,7 @@ impl Ctx<'_> {
         // revoke does.
         if let Some(held) = existing {
             if held.is_active()
-                && held.role == SpaceRole::Manager
+                && held.role.word() == SpaceRole::Manager
                 && role != SpaceRole::Manager
                 && self.viable(grantee)
                 && !self.other_viable_manager(grantee)
@@ -775,7 +967,7 @@ impl Ctx<'_> {
         else {
             return Err(SpaceRefusal::NoSuchGrant);
         };
-        if target.role == SpaceRole::Manager
+        if target.role.word() == SpaceRole::Manager
             && self.viable(&grantee)
             && !self.other_viable_manager(&grantee)
             && !mutant!("spaces_last_manager_check_off")
@@ -792,7 +984,7 @@ impl Ctx<'_> {
         epoch: Epoch,
         key_id: KeyId,
         after: UpTo,
-        team_log: ChainSeq,
+        team: &Place,
     ) -> Result<Decision, SpaceRefusal> {
         self.app_gate(SpaceOpName::Rekey, false)?;
         let admin_override = mutant!("spaces_rekey_admin_override") && self.is_admin();
@@ -822,13 +1014,13 @@ impl Ctx<'_> {
         {
             return Err(SpaceRefusal::KeyIdReused);
         }
-        self.key_places(after, team_log)?;
+        self.key_places(after, team)?;
         Ok((Authority::Manager, Vec::new()))
     }
 
     /// The two places that a new key names: how far its author had read the log of the space, and how far
     /// the log of the team. Whether the entry is in the log is asked by the node, which has the log.
-    fn key_places(&self, after: UpTo, team_log: ChainSeq) -> Result<(), SpaceRefusal> {
+    fn key_places(&self, after: UpTo, team: &Place) -> Result<(), SpaceRefusal> {
         if let Some(last) = self.state.key_changes.last() {
             if !goes_on(&last.after, &after) && !mutant!("spaces_rekey_entry_goes_back") {
                 return Err(SpaceRefusal::EntryBeforeTheLastKey {
@@ -837,26 +1029,24 @@ impl Ctx<'_> {
                 });
             }
         }
-        let read = self.account.team_log();
-        if team_log > read && !mutant!("spaces_rekey_team_log_ahead") {
-            return Err(SpaceRefusal::TeamLogNotRead {
-                named: team_log,
-                read,
-            });
+        let here = self.state.account;
+        let named = *team;
+        match self.account.fits(here, team) {
+            Fits::Same => {}
+            Fits::NotReadYet if mutant!("spaces_rekey_team_log_ahead") => {}
+            Fits::NotReadYet => return Err(SpaceRefusal::TeamLogNotRead { named }),
+            Fits::OtherHash => return Err(SpaceRefusal::AnotherTeamLog { named }),
+            Fits::LostWithRestore => return Err(SpaceRefusal::TeamLogLost { named }),
+            Fits::NotKnown => return Err(SpaceRefusal::TeamLogUnreadable),
         }
-        let newest = self
-            .account
-            .taken_out_after(team_log)
-            .into_iter()
-            .filter(|out| self.had_a_right(out))
-            .map(|out| out.at)
-            .max();
-        match newest {
+        let out = match self.account.taken_out_after(here, team.seq) {
+            Read::Known(out) => out,
+            Read::NotThere | Read::NotKnown(_) => return Err(SpaceRefusal::TeamLogUnreadable),
+        };
+        let had_a_right = out.into_iter().filter(|out| self.had_a_right(out));
+        match had_a_right.map(|out| out.at).max() {
             Some(taken_out) if !mutant!("spaces_rekey_removal_unread") => {
-                Err(SpaceRefusal::TakenOutAfterThePlace {
-                    named: team_log,
-                    taken_out,
-                })
+                Err(SpaceRefusal::TakenOutAfterThePlace { named, taken_out })
             }
             Some(_) | None => Ok(()),
         }
@@ -913,18 +1103,19 @@ pub fn admit(
         return Err(SpaceRefusal::Archived);
     }
     let mut record = EntryRecord {
-        space: e.space,
-        seq: e.seq,
-        prev: e.prev,
+        space: e.text.space,
+        seq: e.text.seq,
+        prev: e.text.prev,
         hash: e.hash,
         at: now,
-        epoch: e.epoch,
-        signer: e.signer,
+        epoch: e.text.epoch,
+        signer: e.text.signer,
+        team: e.text.team,
         actor: Actor {
             account: who.account,
             member: who.member,
         },
-        op: e.op.clone(),
+        op: e.text.op.clone(),
         authority: Authority::Manager,
     };
     check_chain(state, &record)?;
@@ -937,27 +1128,37 @@ pub fn admit(
         internal,
         caps: standing(state, who, account, internal),
     };
-    let (authority, cosigners) = match &e.op {
+    let (authority, cosigners) = match &e.text.op {
         SpaceOp::Create {
             kind,
             first_manager,
             ..
         } => ctx.create(*kind, *first_manager)?,
         SpaceOp::Grant {
-            grantee,
+            to,
             role,
             cap_bytes,
             payer,
-        } => ctx.grant(p, *grantee, *role, *cap_bytes, *payer)?,
+        } => ctx.grant(p, to, *role, *cap_bytes, *payer)?,
         SpaceOp::Revoke { grantee } => ctx.revoke(*grantee)?,
         SpaceOp::Rekey {
             epoch,
             key_id,
             after,
-            team_log,
             reason: _,
-        } => ctx.rekey(*epoch, *key_id, *after, *team_log)?,
+            ends: _,
+            guests: _,
+        } => ctx.rekey(*epoch, *key_id, *after, &e.text.team)?,
         SpaceOp::History { .. } => ctx.history()?,
+        SpaceOp::Keep(_)
+        | SpaceOp::RequestSet(_)
+        | SpaceOp::RequestEnd { .. }
+        | SpaceOp::LogEndAdd { .. }
+        | SpaceOp::Stop { .. } => {
+            let op = e.text.op.name();
+            ctx.app_gate(op, false)?;
+            return Err(SpaceRefusal::NotYet { op });
+        }
     };
     record.authority = authority;
     Ok(Admitted::new(record, cosigners))

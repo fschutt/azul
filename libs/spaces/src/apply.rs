@@ -31,6 +31,7 @@
 
 use azlin_chain::Admitted as ChainAdmitted;
 use azlin_keys::CommitKind;
+use azlin_regbase::Place;
 use azlin_seams::{
     mutant, AccountId, ByteCount, ChainSeq, Epoch, Hash48, KeyId, MemberId, SpaceId, Stamp,
 };
@@ -38,12 +39,16 @@ use azlin_space_log::{KeyChange, Position, UpTo};
 
 use crate::admit::{admit, AccountView, SignerFacts, SpaceRefusal};
 use crate::epochs::EpochRecord;
-use crate::grant::{Grant, GrantState, Grantee, Payer, Source};
+use crate::grant::{Deletes, Grant, GrantState, Grantee, Payer, Source};
+use crate::keep::LockRule;
 use crate::kind::{HistoryMode, SpaceKind};
-use crate::ops::{RekeyReason, SpaceOp, SpaceOpName};
+use crate::ops::{RekeyReason, SpaceOp, SpaceOpName, TableName};
 use crate::proposal::SpaceProposal;
-use crate::role::{role_caps, SpaceRole};
-use crate::state::{Authority, Core, EntryRecord, Raised, SpaceRow, SpaceState, Window};
+use crate::request::RequestRow;
+use crate::role::{role_caps, GrantRole, SpaceRole};
+use crate::state::{
+    Authority, Core, EntryRecord, LogEndRow, Raised, SpaceRow, SpaceState, Waiting, Window,
+};
 
 /// An entry the permission check admitted: the witness `apply` takes. Only `admit` makes one (the
 /// constructor is crate-private; there is no `Clone`, `Default` or `From`).
@@ -120,6 +125,34 @@ pub enum SpaceDelta {
     Space(SpaceRow),
     /// A `reg_grant` row, whole.
     Grant(Grant),
+    /// A file request, whole: it was made, changed or ended.
+    Request(RequestRow),
+    /// The end of a log that the table of a new key did not have.
+    LogEnd(LogEndRow),
+    /// An entry that does not count yet.
+    Waits(Waiting),
+    /// An entry waits no more.
+    WaitIsOver {
+        /// The place of that entry.
+        entry: Place,
+        /// What became of it.
+        how: WaitEnd,
+    },
+}
+
+/// What became of an entry that waited.
+///
+/// Implements planning/architecture.md section 7.5.
+///
+/// Caller: `SpaceDelta::WaitIsOver`; the notices to the devices of its signer and to the admins.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum WaitEnd {
+    /// Its time has come, and it counts.
+    Counts,
+    /// Somebody stopped it.
+    Stopped,
+    /// A later entry about the same thing counts already.
+    Overtaken,
 }
 
 /// A wrap that must exist: the recipient (a member, an external member, a group or a capability: the
@@ -278,9 +311,10 @@ enum Plan {
     },
     Grant {
         grantee: Grantee,
-        role: SpaceRole,
+        role: GrantRole,
         cap_bytes: Option<ByteCount>,
         payer: Payer,
+        deletes: Deletes,
         before: Option<Grant>,
         mode: HistoryMode,
         current: Epoch,
@@ -296,7 +330,8 @@ enum Plan {
         key_id: KeyId,
         mode: HistoryMode,
         after: UpTo,
-        team_log: ChainSeq,
+        ends: Option<TableName>,
+        guests: Option<TableName>,
     },
     History {
         mode: HistoryMode,
@@ -328,18 +363,20 @@ fn plan(state: &SpaceState, op: &SpaceOp) -> Option<Plan> {
             })
         }
         SpaceOp::Grant {
-            grantee,
+            to,
             role,
             cap_bytes,
             payer,
         } => {
             let core = state.core.as_ref()?;
+            let grantee = to.grantee();
             Some(Plan::Grant {
-                grantee: *grantee,
+                grantee,
                 role: *role,
                 cap_bytes: *cap_bytes,
                 payer: *payer,
-                before: state.grants.get(grantee).cloned(),
+                deletes: to.deletes(),
+                before: state.grants.get(&grantee).cloned(),
                 mode: core.history,
                 current: core.key_epoch,
             })
@@ -361,8 +398,9 @@ fn plan(state: &SpaceState, op: &SpaceOp) -> Option<Plan> {
             epoch,
             key_id,
             after,
-            team_log,
             reason: _,
+            ends,
+            guests,
         } => {
             let core = state.core.as_ref()?;
             let next = core.key_epoch.next()?;
@@ -375,22 +413,29 @@ fn plan(state: &SpaceState, op: &SpaceOp) -> Option<Plan> {
                 key_id: *key_id,
                 mode: core.history,
                 after: *after,
-                team_log: *team_log,
+                ends: *ends,
+                guests: *guests,
             })
         }
         SpaceOp::History { mode } => {
             state.core.as_ref()?;
             Some(Plan::History { mode: *mode })
         }
+        // `admit` refuses these as `NotYet`.
+        SpaceOp::Keep(_)
+        | SpaceOp::RequestSet(_)
+        | SpaceOp::RequestEnd { .. }
+        | SpaceOp::LogEndAdd { .. }
+        | SpaceOp::Stop { .. } => None,
     }
 }
 
 /// The grant row an op makes.
 fn new_grant(
     grantee: Grantee,
-    role: SpaceRole,
+    role: GrantRole,
     cap_bytes: Option<ByteCount>,
-    payer: Payer,
+    (payer, deletes): (Payer, Deletes),
     seq: ChainSeq,
     now: Stamp,
 ) -> Grant {
@@ -399,6 +444,7 @@ fn new_grant(
         role,
         cap_bytes,
         payer,
+        deletes,
         source: Source::Chain(seq),
         state: GrantState::Active,
         added_at: now,
@@ -470,6 +516,7 @@ pub fn apply(state: &mut SpaceState, a: Admitted) -> SpaceEffects {
     let now = record.at;
     let signer = record.signer;
     let actor = record.actor;
+    let team: Place = record.team;
     let op_name = record.op.name();
     // The chain moves with the entry, or the entry is not applied: nothing below can fail.
     match state.chain.admit(record) {
@@ -496,6 +543,8 @@ pub fn apply(state: &mut SpaceState, a: Admitted) -> SpaceEffects {
                 key_epoch: epoch,
                 created_by: actor.member,
                 created_at: now,
+                history_days: None,
+                new_objects: LockRule::None,
             });
             state.history_switches.push((seq, history));
             state.epochs.insert(
@@ -506,10 +555,19 @@ pub fn apply(state: &mut SpaceState, a: Admitted) -> SpaceEffects {
                     kind: CommitKind::Create,
                     signer,
                     chained: false,
+                    ends: None,
+                    guests: None,
                 },
             );
             let grantee = Grantee::Member(first_manager);
-            let grant = new_grant(grantee, SpaceRole::Manager, None, Payer::Owner, seq, now);
+            let grant = new_grant(
+                grantee,
+                GrantRole::Manager,
+                None,
+                (Payer::Owner, Deletes::WithinTheLimits),
+                seq,
+                now,
+            );
             state.grants.insert(grantee, grant.clone());
             open_window(state, &grantee, after);
             out.rows.push(SpaceDelta::Grant(grant));
@@ -524,6 +582,7 @@ pub fn apply(state: &mut SpaceState, a: Admitted) -> SpaceEffects {
             role,
             cap_bytes,
             payer,
+            deletes,
             before,
             mode,
             current,
@@ -537,13 +596,13 @@ pub fn apply(state: &mut SpaceState, a: Admitted) -> SpaceEffects {
             let old_reads = was_active.as_ref().is_some_and(Grant::reads);
             let old_manager = was_active
                 .as_ref()
-                .is_some_and(|grant| grant.role == SpaceRole::Manager);
-            let new_reads = role_caps(role).can_read();
+                .is_some_and(|grant| grant.role.word() == SpaceRole::Manager);
+            let new_reads = role_caps(role.word()).can_read();
             let old_writes = was_active
                 .as_ref()
                 .is_some_and(|grant| grant.caps().can_make_entries());
-            let new_writes = role_caps(role).can_make_entries();
-            let mut grant = new_grant(grantee, role, cap_bytes, payer, seq, now);
+            let new_writes = role_caps(role.word()).can_make_entries();
+            let mut grant = new_grant(grantee, role, cap_bytes, (payer, deletes), seq, now);
             // An update that keeps the grantee's read access keeps where the access began; gaining read
             // access is a new beginning (the position `chain_visible_to` is asked about).
             if let Some(held) = &was_active {
@@ -554,7 +613,7 @@ pub fn apply(state: &mut SpaceState, a: Admitted) -> SpaceEffects {
             }
             state.grants.insert(grantee, grant.clone());
             if is_direct(&grantee) {
-                let now_manager = role == SpaceRole::Manager;
+                let now_manager = role.word() == SpaceRole::Manager;
                 if !old_manager && now_manager {
                     open_window(state, &grantee, after);
                 } else if old_manager && !now_manager {
@@ -605,7 +664,7 @@ pub fn apply(state: &mut SpaceState, a: Admitted) -> SpaceEffects {
             revoked.state = GrantState::Revoked;
             revoked.removed_at = Some(now);
             state.grants.insert(grantee, revoked.clone());
-            if is_direct(&grantee) && revoked.role == SpaceRole::Manager {
+            if is_direct(&grantee) && revoked.role.word() == SpaceRole::Manager {
                 close_window(state, &grantee, after);
             }
             let reads = revoked.reads();
@@ -633,13 +692,14 @@ pub fn apply(state: &mut SpaceState, a: Admitted) -> SpaceEffects {
             key_id,
             mode,
             after: named,
-            team_log,
+            ends,
+            guests,
         } => {
             state.key_changes.push(KeyChange {
                 epoch: next,
                 at: Position {
                     space_chain: seq,
-                    team_log,
+                    team_log: team.seq,
                 },
                 after: named,
             });
@@ -652,6 +712,8 @@ pub fn apply(state: &mut SpaceState, a: Admitted) -> SpaceEffects {
                     kind: CommitKind::Rekey,
                     signer,
                     chained,
+                    ends,
+                    guests,
                 },
             );
             if let Some(core) = state.core.as_mut() {
@@ -759,7 +821,7 @@ pub fn replay(
 ) -> Result<SpaceState, ReplayRefusal> {
     let mut state = SpaceState::new(space, account);
     for step in steps {
-        let at = step.proposal.entry().seq;
+        let at = step.proposal.entry().text.seq;
         let admitted = admit(&state, &step.proposal, &step.who, view, step.now)
             .map_err(|why| ReplayRefusal::Refused { at, why })?;
         let effects = apply(&mut state, admitted);

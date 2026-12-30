@@ -44,7 +44,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use azlin_known::{Read, Why};
-use azlin_regbase::SignerPublic;
+use azlin_regbase::{Place, SignerPublic};
 use azlin_seams::{AccountId, ChainSeq, DeviceId, MemberId, UnixTime};
 use azlin_space_log::{Author, Home, KeyChange, MayWrite, Members, Position, WithTheKey, Writer};
 use azlin_teamlog::{Counts, DeviceState, LostBy, NotReadSoFar, PublicKeys, TeamState, Then};
@@ -83,9 +83,15 @@ impl<'a> Writers<'a> {
                 SpaceOp::Create { first_manager, .. } => {
                     (Grantee::Member(*first_manager), Some(SpaceRole::Manager))
                 }
-                SpaceOp::Grant { grantee, role, .. } => (*grantee, Some(*role)),
+                SpaceOp::Grant { to, role, .. } => (to.grantee(), Some(role.word())),
                 SpaceOp::Revoke { grantee } => (*grantee, None),
-                SpaceOp::Rekey { .. } | SpaceOp::History { .. } => continue,
+                SpaceOp::Rekey { .. }
+                | SpaceOp::History { .. }
+                | SpaceOp::Keep(_)
+                | SpaceOp::RequestSet(_)
+                | SpaceOp::RequestEnd { .. }
+                | SpaceOp::LogEndAdd { .. }
+                | SpaceOp::Stop { .. } => continue,
             };
             roles.entry(grantee).or_default().push((record.seq, role));
         }
@@ -226,8 +232,8 @@ impl<'a> Writers<'a> {
         Read::Known(MayWrite::NoMore { since })
     }
 
-    /// Whether an entry of this author counts with a new key that does not name it. `team_log` is the place of
-    /// the team log that the key names.
+    /// Whether an entry of this author counts with a new key that does not name it. `team` is the place of the
+    /// team log that the key names.
     ///
     /// The devices look the author up at that place, and at the stamp that the entry of the key gets. So the
     /// `now` of these lists has to be that stamp, and the node asks this in the same step in which it takes
@@ -241,7 +247,7 @@ impl<'a> Writers<'a> {
     /// Implements planning/architecture.md section 5.6 ("What a new key says").
     ///
     /// Caller: the node, for `azlin_space_log::HeadMove` (SPACES-APPLY).
-    pub fn with_a_new_key(&self, author: &Author, team_log: ChainSeq) -> Read<WithTheKey> {
+    pub fn with_a_new_key(&self, author: &Author, team: &Place) -> Read<WithTheKey> {
         let now = self.still(author);
         now.and_then(|now| match (now, author.home) {
             (MayWrite::NoMore { .. }, _) => Read::Known(WithTheKey::Falls),
@@ -251,7 +257,7 @@ impl<'a> Writers<'a> {
                 let account = self.space.account;
                 let newest = self.space.chain.entries().last();
                 let place = newest.map_or(ChainSeq::MIN, |entry| entry.seq);
-                self.team_at(account, team_log).map(|(_, then)| {
+                self.team_at(account, team.seq).map(|(_, then)| {
                     let caps = self.caps((account, &author.member), &then, place, self.now);
                     let device = then.device(&author.device);
                     let is_there = device.is_some_and(|it| it.state != DeviceState::Revoked);
@@ -331,10 +337,16 @@ impl<'a> Writers<'a> {
         let entries = self.space.chain.entries().iter();
         for entry in entries.filter(|entry| entry.seq > key.seq) {
             let grantee = match &entry.op {
-                SpaceOp::Grant { grantee, .. } | SpaceOp::Revoke { grantee } => *grantee,
-                SpaceOp::Create { .. } | SpaceOp::Rekey { .. } | SpaceOp::History { .. } => {
-                    continue
-                }
+                SpaceOp::Grant { to, .. } => to.grantee(),
+                SpaceOp::Revoke { grantee } => *grantee,
+                SpaceOp::Create { .. }
+                | SpaceOp::Rekey { .. }
+                | SpaceOp::History { .. }
+                | SpaceOp::Keep(_)
+                | SpaceOp::RequestSet(_)
+                | SpaceOp::RequestEnd { .. }
+                | SpaceOp::LogEndAdd { .. }
+                | SpaceOp::Stop { .. } => continue,
             };
             let Some(earlier) = place_before(entry.seq) else {
                 continue;

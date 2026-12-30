@@ -17,6 +17,7 @@ use std::collections::BTreeMap;
 
 use azlin_chain::{Chain, ChainEntry, ChainId, Head};
 use azlin_keys::CommitKind;
+use azlin_regbase::{LogName, Place, RecordPlace, RequestId};
 use azlin_seams::{
     AccountId, ByteCount, ChainSeq, DeviceId, Epoch, Hash48, Hash48Writer, MemberId, RestoreEpoch,
     SpaceId, Stamp,
@@ -25,8 +26,11 @@ use azlin_space_log::{KeyChange, UpTo};
 
 use crate::epochs::EpochRecord;
 use crate::grant::{Grant, Grantee, Source};
+use crate::keep::{HistoryDays, LockRule};
 use crate::kind::{HistoryMode, SpaceKind};
-use crate::ops::{RekeyReason, SpaceOp};
+use crate::ops::{RekeyReason, SpaceOp, TableName};
+use crate::request::RequestRow;
+use crate::role::GrantRole;
 
 /// The most entries a space chain holds (est.): the chain is "short" (section 5.9), a company-wide
 /// channel with daily churn writes a few thousand a year. The next entry after it is refused (`Chain`
@@ -62,7 +66,7 @@ pub const MAX_CAPABILITIES: usize = 1_000;
 /// node holds) and section 2.5 (a domain string per structure).
 ///
 /// Caller: `SpaceState::state_hash`.
-pub const STATE_HASH_DOMAIN: &str = "azlin-spaces-state-v1";
+pub const STATE_HASH_DOMAIN: &str = "azlin-spaces-state-v2";
 
 /// The account and the member behind a signing device, as the facts of the signature said them.
 ///
@@ -149,6 +153,7 @@ pub struct EntryRecord {
     pub(crate) epoch: RestoreEpoch,
     pub(crate) signer: DeviceId,
     pub(crate) actor: Actor,
+    pub(crate) team: Place,
     pub(crate) op: SpaceOp,
     pub(crate) authority: Authority,
 }
@@ -172,6 +177,11 @@ impl EntryRecord {
     /// The account and member behind the signing device.
     pub fn actor(&self) -> Actor {
         self.actor
+    }
+
+    /// How far its author had read the log of the team.
+    pub fn team(&self) -> Place {
+        self.team
     }
 
     /// The op of the entry.
@@ -226,6 +236,9 @@ pub(crate) struct Core {
     pub(crate) key_epoch: Epoch,
     pub(crate) created_by: MemberId,
     pub(crate) created_at: Stamp,
+    /// `None`: as long as the account says.
+    pub(crate) history_days: Option<HistoryDays>,
+    pub(crate) new_objects: LockRule,
 }
 
 /// The positions at which a member held the manage capability through a DIRECT grant: from `from`
@@ -262,6 +275,45 @@ pub struct SpaceRow {
     pub created_by: MemberId,
     /// When the space was archived, if it was.
     pub archived_at: Option<Stamp>,
+    /// How long the space keeps what was replaced or deleted; `None`: as long as the account says.
+    pub history_days: Option<HistoryDays>,
+    /// The lock of every new object.
+    pub new_objects: LockRule,
+}
+
+/// The end of a log inside the space for one key: the last record that counts by the right that its author
+/// had when the key ended.
+///
+/// Implements planning/architecture.md section 5.13 (the logs of a space).
+///
+/// Caller: `SpaceDelta::LogEnd`, `SpaceState::log_ends`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct LogEndRow {
+    /// The key that ended the log.
+    pub epoch: Epoch,
+    /// The log.
+    pub log: LogName,
+    /// Its last record that counts.
+    pub end: RecordPlace,
+}
+
+/// An entry that was taken and does not count yet: it gives a lot or cannot be taken back, and no passkey
+/// signed it. Until its time has come a manager can stop it.
+///
+/// Example: a program on Anna's computer makes Mallory a manager. Anna and all admins read about it at once,
+/// and one of them stops the entry within the next 24 hours.
+///
+/// Implements planning/architecture.md section 7.5.
+///
+/// Caller: `SpaceState::waiting`, `SpaceDelta::Waits`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct Waiting {
+    /// The entry of this list.
+    pub entry: Place,
+    /// Who signed it.
+    pub by: Actor,
+    /// The leader's time from which on it counts.
+    pub until: Stamp,
 }
 
 /// An entry of the member list that makes a new key due.
@@ -297,6 +349,12 @@ pub struct SpaceState {
     pub(crate) archived: Option<Stamp>,
     pub(crate) windows: BTreeMap<Grantee, Vec<Window>>,
     pub(crate) signers: BTreeMap<DeviceId, Actor>,
+    /// Every file request, ended ones included.
+    pub(crate) requests: BTreeMap<RequestId, RequestRow>,
+    /// The ends of logs that an entry of this list names. Those in the table of a key are not here.
+    pub(crate) log_ends: BTreeMap<(Epoch, LogName), RecordPlace>,
+    /// The entries that do not count yet, by their number.
+    pub(crate) waiting: BTreeMap<ChainSeq, Waiting>,
 }
 
 impl SpaceState {
@@ -315,6 +373,9 @@ impl SpaceState {
             archived: None,
             windows: BTreeMap::new(),
             signers: BTreeMap::new(),
+            requests: BTreeMap::new(),
+            log_ends: BTreeMap::new(),
+            waiting: BTreeMap::new(),
         }
     }
 
@@ -375,6 +436,28 @@ impl SpaceState {
         self.grants.values().filter(|grant| grant.is_active())
     }
 
+    /// A file request, open or ended.
+    pub fn request(&self, request: &RequestId) -> Option<&RequestRow> {
+        self.requests.get(request)
+    }
+
+    /// Every file request, in the order of their ids: ended ones included.
+    pub fn requests(&self) -> impl Iterator<Item = &RequestRow> + '_ {
+        self.requests.values()
+    }
+
+    /// The ends of logs that entries of this list name, in the order of the keys. They come on top of the
+    /// tables of the keys (`EpochRecord::ends`).
+    pub fn log_ends(&self) -> impl Iterator<Item = LogEndRow> + '_ {
+        let rows = self.log_ends.iter();
+        rows.map(|(&(epoch, log), &end)| LogEndRow { epoch, log, end })
+    }
+
+    /// The entries that do not count yet, the oldest first.
+    pub fn waiting(&self) -> impl Iterator<Item = &Waiting> + '_ {
+        self.waiting.values()
+    }
+
     /// The membership chain: every admitted entry, from the `space_create`.
     pub fn chain(&self) -> &Chain<EntryRecord> {
         &self.chain
@@ -424,6 +507,8 @@ impl SpaceState {
             chain_head,
             created_by: core.created_by,
             archived_at: self.archived,
+            history_days: core.history_days,
+            new_objects: core.new_objects,
         })
     }
 
@@ -447,6 +532,14 @@ impl SpaceState {
                 d.n32(core.key_epoch.get());
                 d.bytes(core.created_by.as_bytes());
                 d.stamp(core.created_at);
+                match core.history_days {
+                    None => d.byte(0),
+                    Some(days) => {
+                        d.byte(1);
+                        d.n64(u64::from(days.get()));
+                    }
+                }
+                d.lock(core.new_objects);
             }
         }
         d.count(self.history_switches.len());
@@ -465,6 +558,8 @@ impl SpaceState {
             });
             d.bytes(record.signer.as_bytes());
             d.byte(u8::from(record.chained));
+            d.table(record.ends);
+            d.table(record.guests);
         }
         d.count(self.key_changes.len());
         for change in &self.key_changes {
@@ -483,9 +578,10 @@ impl SpaceState {
         d.count(self.grants.len());
         for (grantee, grant) in &self.grants {
             d.grantee(grantee);
-            d.word(grant.role.as_str());
+            d.role(&grant.role);
             d.opt_bytes_count(grant.cap_bytes);
             d.word(grant.payer.as_str());
+            d.word(grant.deletes.as_str());
             match grant.source {
                 Source::Chain(seq) => {
                     d.byte(0);
@@ -521,6 +617,24 @@ impl SpaceState {
             d.bytes(actor.account.as_bytes());
             d.bytes(actor.member.as_bytes());
         }
+        d.count(self.requests.len());
+        for row in self.requests.values() {
+            d.request(row);
+        }
+        d.count(self.log_ends.len());
+        for row in self.log_ends() {
+            d.n32(row.epoch.get());
+            d.bytes(row.log.as_bytes());
+            d.n64(row.end.number.get());
+            d.bytes(row.end.running.as_bytes());
+        }
+        d.count(self.waiting.len());
+        for waiting in self.waiting.values() {
+            d.place(&waiting.entry);
+            d.bytes(waiting.by.account.as_bytes());
+            d.bytes(waiting.by.member.as_bytes());
+            d.stamp(waiting.until);
+        }
         match self.rekey_due() {
             Some(reason) => {
                 d.byte(1);
@@ -548,6 +662,7 @@ impl SpaceState {
             d.bytes(entry.signer.as_bytes());
             d.bytes(entry.actor.account.as_bytes());
             d.bytes(entry.actor.member.as_bytes());
+            d.place(&entry.team);
             d.byte(entry.authority.tag());
         }
         d.finish()
@@ -609,6 +724,63 @@ impl StateWriter {
                 self.n64(size.get());
             }
             None => self.byte(0),
+        }
+    }
+
+    fn lock(&mut self, rule: LockRule) {
+        match rule {
+            LockRule::None => self.byte(0),
+            LockRule::Governance { days } => {
+                self.byte(1);
+                self.n64(u64::from(days.get()));
+            }
+            LockRule::Compliance { days } => {
+                self.byte(2);
+                self.n64(u64::from(days.get()));
+            }
+        }
+    }
+
+    fn table(&mut self, table: Option<TableName>) {
+        match table {
+            None => self.byte(0),
+            Some(table) => {
+                self.byte(1);
+                self.bytes(table.hash.as_bytes());
+                self.n64(table.length.get());
+            }
+        }
+    }
+
+    fn request(&mut self, row: &RequestRow) {
+        let request = &row.request;
+        self.bytes(request.request.as_bytes());
+        self.bytes(&request.key.to_bytes());
+        match &request.writer {
+            None => self.byte(0),
+            Some(writer) => {
+                self.byte(1);
+                self.bytes(&writer.to_bytes());
+            }
+        }
+        self.opt_stamp(request.expires);
+        self.n32(request.most_files.get());
+        self.n64(request.most_bytes.get());
+        self.stamp(row.made_at);
+        self.opt_stamp(row.ended_at);
+    }
+
+    fn place(&mut self, place: &Place) {
+        self.n64(place.seq.get());
+        self.bytes(place.hash.as_bytes());
+        self.n64(place.restores.get());
+    }
+
+    fn role(&mut self, role: &GrantRole) {
+        self.word(role.word().as_str());
+        match role {
+            GrantRole::Uploader { request } => self.bytes(request.as_bytes()),
+            GrantRole::Manager | GrantRole::Editor | GrantRole::Viewer => {}
         }
     }
 
