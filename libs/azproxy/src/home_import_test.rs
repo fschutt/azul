@@ -162,6 +162,29 @@ fn a_key_file_is_a_file_of_its_own_that_nobody_else_reads() {
     assert!(old.owner_key_file().is_file());
 }
 
+/// The signed lists come over with the public key that they are read with. RED when the list comes without the key: it counts as damaged then, and nobody knows
+/// who is in the network. RED too when the list of another owner takes the place of what is here.
+#[test]
+fn the_list_of_a_network_comes_over_with_the_key_of_its_owner_and_never_beside_another_one() {
+    let dir = TempDir::new("azproxy-import");
+    let old = old_home(&dir);
+    let member = |name: &str, byte: u8| crate::serverlist::Member { name: name.to_string(), id: azlin_sdt::text::hex(&[byte; 16]), link: crate::fixtures::link(byte), addresses: vec!["203.0.113.7".parse().unwrap()], place: None, port: None };
+    let list = crate::serverlist::ServerList { network: "mesh".to_string(), serial: 3, issued: 1_800_000_000, members: vec![member("vps1", 4), member("vps2", 5)] };
+    crate::fixtures::keep_list(&old, &list, &old.control_keys(false).unwrap().keys);
+    let keychain = Keychain::in_keyring(Arc::new(MemoryKeyring::default()));
+    let new = Home::new(dir.path().join("new"));
+    import(old.dir(), &new, &keychain).unwrap();
+    assert_eq!(saved(&new, "mesh").unwrap(), Saved::List(list));
+
+    // This computer reads its lists with the key of another owner.
+    let mine = Home::new(dir.path().join("mine"));
+    let stranger = Home::new(dir.path().join("stranger")).control_keys(true).unwrap().keys;
+    let blog = crate::serverlist::ServerList { network: "blog".to_string(), serial: 1, issued: 1_800_000_000, members: vec![member("far", 6)] };
+    crate::fixtures::keep_list(&mine, &blog, &stranger);
+    import(old.dir(), &mine, &Keychain::in_keyring(Arc::new(MemoryKeyring::default()))).unwrap();
+    assert_eq!((saved(&mine, "mesh").unwrap(), saved(&mine, "blog").unwrap()), (Saved::Nothing, Saved::List(blog)));
+}
+
 /// Finding 1 of the second review: the servers were added first and found by themselves, so each had a name of its own; the folder came
 /// second, and its networks know the proxies by other names.
 #[test]
