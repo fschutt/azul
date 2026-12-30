@@ -417,8 +417,10 @@ fn listen(listener: &TcpListener, shared: &Arc<Shared>) {
         };
         let away = |mut stream: TcpStream| {
             // a guest that says nothing holds up the others that wait for the door only for this moment
-            let _ = (stream.set_read_timeout(Some(HOLDS_UP)), stream.set_write_timeout(Some(HOLDS_UP)));
-            shared.turn_away(&mut stream);
+            // without the limit it gets no answer: the connection is closed
+            if stream.set_read_timeout(Some(HOLDS_UP)).and(stream.set_write_timeout(Some(HOLDS_UP))).is_ok() {
+                shared.turn_away(&mut stream);
+            }
         };
         if shared.is_full() {
             away(stream);
@@ -450,8 +452,9 @@ fn listen_on_loopback(listener: &std::os::unix::net::UnixListener, shared: &Arc<
             continue;
         };
         let away = |mut stream: UnixStream| {
-            let _ = (stream.set_read_timeout(Some(HOLDS_UP)), stream.set_write_timeout(Some(HOLDS_UP)));
-            shared.turn_away(&mut stream);
+            if stream.set_read_timeout(Some(HOLDS_UP)).and(stream.set_write_timeout(Some(HOLDS_UP))).is_ok() {
+                shared.turn_away(&mut stream);
+            }
         };
         if shared.is_full() {
             away(stream);

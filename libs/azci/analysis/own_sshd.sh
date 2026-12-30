@@ -33,6 +33,7 @@ own_sshd() { # own_sshd FOLDER PORT [NAME=VALUE]...
 
 own_sshd_stop() {
   local pid
+  # drop: a server that has ended by itself is not there to be stopped
   for pid in $OWN_SSHD_PIDS; do kill "$pid" 2> /dev/null || true; done
   OWN_SSHD_PIDS=""
 }
