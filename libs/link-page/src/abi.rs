@@ -14,7 +14,7 @@
 //!
 //! | function | answers | in the block |
 //! |---|---|---|
-//! | [`az_visit`] | 0; [`NO_LINK`], [`NO_KEY`], [`BAD_LINK`], [`OTHER_STORAGE`] | the visitor |
+//! | [`az_visit`] | 0; [`NO_LINK`], [`NO_KEY`], [`BAD_LINK`] | the visitor |
 //! | [`az_next`] | [`ASK`], [`WORK`], [`DEVICE`], [`SHOW`] | the question with its length, and the number of its connection; or the JSON with its length |
 //! | [`az_hello`] | 0; [`OVER`] | the first bytes of a connection, with their length |
 //! | [`az_welcome`] | 1, or 0 when the storage refused the connection | |
@@ -56,8 +56,6 @@ pub const CHANGED: i32 = -6;
 pub const BAD_CALL: i32 = -7;
 /// A newer program made the list, or the file.
 pub const NEWER: i32 = -8;
-/// The link names a storage that the host of this page does not know. The apps can go there.
-pub const OTHER_STORAGE: i32 = -9;
 /// This connection is over.
 pub const OVER: i32 = -10;
 
@@ -326,9 +324,6 @@ pub unsafe extern "C" fn az_visit(text: *const u8, len: usize, out: *mut Out) ->
         Ok(link) => link,
         Err(why) => return no_link(why),
     };
-    if link.storage().is_some() {
-        return OTHER_STORAGE;
-    }
     let guest = Box::new(Guest { visitor: Visitor::new(link), last: Zeroizing::default() });
     // SAFETY: the caller's contract.
     unsafe { put(out, [place(Box::into_raw(guest)), 0, 0, 0, 0, 0]) };
