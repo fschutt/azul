@@ -18,6 +18,8 @@
 //! | `change.rs` | another computer comes in, or goes |
 //! | `reads.rs` | the signed lists and the keys of a space, for its drive |
 //! | `requests.rs` | what came into the file requests of a space |
+//! | `links.rs` | the links of a space, for whoever makes them |
+//! | `link_visit.rs` | opening a link that somebody has sent |
 //! | `space_change.rs` | another entry in the list of a space |
 //! | `mail_server.rs` | a mail server that stores a copy of each mail |
 //! | `words.rs` | the six words that both screens show |
@@ -34,6 +36,8 @@ mod change;
 mod fault;
 mod folder;
 mod join;
+mod link_visit;
+mod links;
 mod mail_server;
 mod reads;
 mod requests;
@@ -51,6 +55,8 @@ pub use change::Listed;
 pub use fault::Fault;
 pub use folder::{client_folder, connect, here, Account, AccountFolder, Here, Starts};
 pub use join::{Joining, Shown};
+pub use link_visit::{Does, LinkVisit, NoFile};
+pub use links::{LinkFault, MadeLink, MyLinks, Share, SpaceLinks};
 pub use mail_server::{MailServer, RequestIs};
 pub use requests::{Came, SpaceRequests};
 pub use sign_up::SignUp;

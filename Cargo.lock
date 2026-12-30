@@ -1336,6 +1336,7 @@ dependencies = [
  "azlin-creds",
  "azlin-crypto",
  "azlin-enroll",
+ "azlin-groupkeys",
  "azlin-keys",
  "azlin-known",
  "azlin-merkle",

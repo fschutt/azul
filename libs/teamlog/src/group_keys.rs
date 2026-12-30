@@ -334,6 +334,19 @@ impl TeamState {
         }
     }
 
+    /// Every key of a group that this state has read, the oldest first. A device opens a wrap only when it holds
+    /// one of these.
+    ///
+    /// A state that began at a checkpoint does not have the oldest ones. What was sealed with such a key stays
+    /// closed on that device.
+    ///
+    /// Implements planning/architecture.md section 5.6.
+    ///
+    /// Caller: the device that opens the keys of its groups (KEYS-IN).
+    pub fn group_keys_of(&self, group: &GroupId) -> &[NamedGroupKey] {
+        self.past.group_keys.of(group)
+    }
+
     /// The newest key of a group with its place; `None` when there is none yet.
     fn newest_named(&self, group: &GroupId) -> Result<Option<&NamedGroupKey>, NotReadSoFar> {
         let last = self.past.group_keys.of(group).last();

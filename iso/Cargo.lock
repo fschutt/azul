@@ -600,6 +600,7 @@ dependencies = [
  "azlin-creds",
  "azlin-crypto",
  "azlin-enroll",
+ "azlin-groupkeys",
  "azlin-keys",
  "azlin-known",
  "azlin-mesh",
@@ -817,6 +818,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "azlin-groupkeys"
+version = "0.1.0"
+dependencies = [
+ "azlin-crypto",
+ "azlin-keys",
+]
+
+[[package]]
 name = "azlin-guest-proof"
 version = "0.1.0"
 dependencies = [
@@ -946,9 +955,8 @@ dependencies = [
 name = "azlin-oprows"
 version = "0.1.0"
 dependencies = [
- "azlin-keycert",
- "azlin-keys",
  "azlin-proto",
+ "azlin-regbase",
  "thiserror 2.0.21",
 ]
 

@@ -676,6 +676,30 @@ async fn an_older_head_is_refused_after_a_restart() {
     assert!(matches!(anna.look(None).await, HeadStep::Same(_)));
 }
 
+/// Bob's phone tells his new laptop that the space is at head 3. A server that hides the last work shows head 2. The laptop has never seen a
+/// head, and it knows better.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_new_device_refuses_a_head_older_than_the_one_it_was_told_of() {
+    let (storage, shared) = (Storage::start(1), Shared::default());
+    let (anna, heads) = anna_with(&storage, &shared, 3).await;
+    let newest = anna.client.newest_seen(SPACE).await.unwrap();
+    let bob = Device::new(&storage, &shared, BOB).await;
+    let bob = bob.restarted_without_folder(&storage).await;
+    let newest = newest.expect("Anna has seen a head");
+    bob.client.join_noted(SPACE, None, newest).await.unwrap();
+    assert_eq!(bob.client.newest_seen(SPACE).await.unwrap(), Some(newest));
+
+    storage.state().heads.insert(SPACE, heads[1].clone());
+    hears(&bob, None, refused(BadHead::Rollback)).await;
+    // Other files under the number that he was told of, and no head at all.
+    storage.state().show(SPACE, 3, heads[1].value.clone(), 0);
+    hears(&bob, None, refused(BadHead::TwoHeads)).await;
+    storage.state().heads.clear();
+    hears(&bob, None, refused(BadHead::Vanished)).await;
+    storage.state().heads.insert(SPACE, heads[2].clone());
+    assert!(matches!(bob.look(None).await, HeadStep::Forward { .. }));
+}
+
 /// The device has work that was not sent. An old head looks like something that it could go on
 /// from, and it would throw away what the others did since.
 #[tokio::test(flavor = "multi_thread")]
