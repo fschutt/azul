@@ -4,7 +4,7 @@
 //!
 //! *Example.* Anna deletes her account. The order is signed on her laptop, and it takes a passkey. The part that signed it gives a [`PasskeyQuestion`]:
 //! the hash of the order, and the ids of the passkeys that she has. The window hands both to the system, and the system shows its own dialog.
-//! Anna puts a finger on the sensor, and the window gives back an [`PasskeyAnswer`]. Or she closes the dialog, or the computer has no sensor at all. Then it
+//! Anna puts a finger on the sensor, and the window gives back a [`PasskeyAnswer`]. Or she closes the dialog, or the computer has no sensor at all. Then it
 //! gives back the reason, a [`NotConfirmed`].
 
 /// Whether the person says yes to one order.

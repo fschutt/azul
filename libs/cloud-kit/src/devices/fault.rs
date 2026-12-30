@@ -5,8 +5,8 @@ use std::fmt;
 use azlin_chain::RestoreRefusal;
 use azlin_client::{
     enroll::{
-        BadNote, InvitationStands, NoAnswer, NoEntry, NoInvitation, NoKeys, NoLock, NoPersonKey,
-        NotComing, NotLetIn, NotWelcome, NotWithdrawn, PersonStands,
+        BadNote, InvitationStands, NoAnswer, NoEntry, NoInvitation, NoKeys, NoLock, NoPasskey,
+        NoPersonKey, NotComing, NotLetIn, NotWelcome, NotWithdrawn, PersonStands,
     },
     new_keys::{NoNewKey, NotKept},
     signed_in::{BadList, List, NoSpace, NotRead},
@@ -61,6 +61,8 @@ pub enum Fault {
     },
     /// The storage says that it was set back to a copy, and the operator has not signed that.
     NoRestore(RestoreRefusal),
+    /// The list of the passkeys of this person stays as it is.
+    Passkey(NoPasskey),
     /// The new computer was not let in.
     NotLetIn(NotLetIn),
     /// The computers were not taken out.
@@ -249,6 +251,7 @@ impl Fault {
             | Fault::NoPersonKey(_)
             | Fault::NotOpened(_)
             | Fault::OtherKind { .. }
+            | Fault::Passkey(_)
             | Fault::NotLetIn(_)
             | Fault::NotTakenOut(_)
             | Fault::NoSpace(_)
@@ -314,6 +317,7 @@ impl fmt::Display for Fault {
                 f,
                 "the storage says that it was set back to an older copy, and its operator has not signed that: {why}"
             ),
+            Fault::Passkey(why) => why.fmt(f),
             Fault::NotLetIn(why) => why.fmt(f),
             Fault::NotTakenOut(why) => why.fmt(f),
             Fault::NoSpace(why) => why.fmt(f),
@@ -410,6 +414,18 @@ impl From<NoEntry> for Fault {
     }
 }
 
+impl From<NoPasskey> for Fault {
+    fn from(why: NoPasskey) -> Fault {
+        match why {
+            NoPasskey::Entry(why) => why.into(),
+            why @ (NoPasskey::TooMany
+            | NoPasskey::AnotherWaits { .. }
+            | NoPasskey::NoChange
+            | NoPasskey::Unusable(_)) => Fault::Passkey(why),
+        }
+    }
+}
+
 impl From<BadNote> for Fault {
     fn from(why: BadNote) -> Fault {
         Fault::BadNote(why)
@@ -491,6 +507,7 @@ impl From<Fault> for DriveError {
             | Fault::NotOpened(_)
             | Fault::OtherKind { .. }
             | Fault::NoRestore(_)
+            | Fault::Passkey(_)
             | Fault::NotLetIn(_)
             | Fault::NotTakenOut(_)
             | Fault::NoSpace(_)

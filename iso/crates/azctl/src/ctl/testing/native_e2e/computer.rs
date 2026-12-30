@@ -317,6 +317,7 @@ pub fn may_go_better(why: &Fault) -> bool {
         | Fault::NotOpened(_)
         | Fault::OtherKind { .. }
         | Fault::NoRestore(_)
+        | Fault::Passkey(_)
         | Fault::NotLetIn(_)
         | Fault::NotTakenOut(_)
         | Fault::NoSpace(_)

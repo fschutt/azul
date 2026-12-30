@@ -185,7 +185,7 @@ fn said_of(member: MemberId, name: &str, done: &str, decided: Decided) -> Result
     }
 }
 
-fn missing(needs: Needs) -> String {
+pub(super) fn missing(needs: Needs) -> String {
     match needs {
         Needs::People { have, need } => format!("{have} of {need} people have signed this, and azdrive cannot ask the others for it: use AzDrive"),
         Needs::Passkeys => String::from("this takes a passkey, and azdrive cannot ask for one: use AzDrive"),
