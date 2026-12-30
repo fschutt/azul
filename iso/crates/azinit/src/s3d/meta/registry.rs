@@ -55,7 +55,7 @@ pub mod upkeep;
 
 #[cfg(test)]
 #[path = "registry_bed_test.rs"]
-mod bed_tests;
+pub(crate) mod bed_tests;
 #[cfg(test)]
 #[path = "registry_entries_test.rs"]
 mod entries_tests;
