@@ -469,7 +469,7 @@ mod ssh_flow {
         for step in [Step::Check, Step::Arm] {
             // It says that it took the list, and holds the old one all the same.
             ssh.answers.lock().unwrap().push(output(0, "AZ-RC=0\nAZ-LINE=taken\nAZ-STATE=changed\n", ""));
-            assert_eq!(run_on(&ssh, &home, "web1", &plan, step, &mut rng(), &mut Vec::new()).unwrap_err().code, "list-not-there");
+            assert_eq!(run_on(&ssh, &home, "web1", &plan, step, &mut rng(), &mut Vec::new()).err().unwrap().code, "list-not-there");
         }
         let scripts = ssh.scripts();
         assert!(scripts.len() == 2 && scripts.iter().all(|script| script.contains(crate::serverlist::LIST_START) && !script.contains("PRIVATE KEY")), "{scripts:?}");

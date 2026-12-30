@@ -257,7 +257,7 @@ mod on_servers {
     }
 
     /// Puts servers of `ssh` into networks with these names and ids, on the servers and on the computer of the owner.
-    fn in_networks(home: &Home, ssh: &Ssh<'_>, networks: &[(&str, [u8; 16], &[&str])]) {
+    fn in_networks(home: &crate::home::Home, ssh: &Ssh<'_>, networks: &[(&str, [u8; 16], &[&str])]) {
         let owner = home.control_keys(false).unwrap().keys;
         for (name, id, servers) in networks {
             home.save_network(&azlin_sdt::network::Network { name: name.to_string(), epoch: 0, members: names(servers) }).unwrap();
