@@ -74,7 +74,7 @@
 1 iso/crates/azctl/src/ctl/env.rs
 2 iso/crates/azctl/src/ctl/offsite.rs
 2 iso/crates/azctl/src/ctl/providers.rs
-2 iso/crates/azctl/src/ctx.rs
+3 iso/crates/azctl/src/ctx.rs
 2 iso/crates/azinit/src/s3d/mod.rs
 1 iso/crates/azinit/src/s3d/store/mod.rs
 1 iso/crates/azinit/src/util/logging.rs
@@ -118,7 +118,7 @@
 3 libs/azci/src/github.rs
 1 libs/azci/src/install.rs
 1 libs/azci/src/job.rs
-10 libs/azci/src/job_run.rs
+11 libs/azci/src/job_run.rs
 3 libs/azci/src/jobhook.rs
 1 libs/azci/src/kvm.rs
 1 libs/azci/src/lan.rs
