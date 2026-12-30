@@ -1,0 +1,141 @@
+//! What the team log does while the servers cannot agree how late it is. Example: they come up after a power cut, and somebody has cut them off
+//! from every time server. No wait begins then and none ends, and whatever takes a right away goes on.
+
+use azlin_regbase::{LeaderTime, Place};
+use azlin_teamlog::{Op, TeamState};
+
+use super::bed::*;
+use super::state::{team_as_it_stands, team_at};
+use super::{AddsAs, NotAdded};
+use crate::digest::registry_digest;
+use crate::entries::{LogMark, LogOf};
+use crate::store::RegistryRead;
+
+const AN_HOUR: u64 = 3_600;
+
+fn mark(bed: &Bed) -> LogMark {
+    let mark = bed.fx.reg.log_mark(&bed.account, &LogOf::Team);
+    mark.expect("the store answers")
+        .expect("a log with an entry")
+}
+
+/// The time that the newest entry has in the log.
+fn newest(bed: &Bed) -> LeaderTime {
+    let row = bed.fx.reg.log_end(&bed.account, &LogOf::Team);
+    let row = row.expect("the store answers");
+    row.expect("a log with an entry").time
+}
+
+/// The state that somebody signs, and the time up to which it is right.
+fn stands(bed: &Bed, now: u64) -> (bool, LeaderTime) {
+    let stands = team_as_it_stands(&bed.fx.reg, &Forgets, &bed.account, at(now));
+    let (team, right_until) = stands.expect("a team with an entry");
+    (phone_is_in(&team, right_until), right_until)
+}
+
+fn phone_is_in(team: &TeamState, now: LeaderTime) -> bool {
+    team.device_is_active_at(&device(ALICES_PHONE), now)
+}
+
+/// The place of the newest entry, as a stop names it.
+fn place(bed: &Bed) -> Place {
+    let (seq, hash) = bed.end.expect("a log with an entry");
+    Place { seq, hash }
+}
+
+/// Alice makes Bob an admin without a passkey, so it would wait for a day. The time in the log stands still, and it can jump by a day when the
+/// servers know it again. So the wait does not begin. A new group waits for nothing, and it is there at once.
+#[test]
+fn no_wait_begins_while_the_time_stands_still() {
+    let mut bed = Bed::with_bob();
+    bed.loses_the_time(20);
+    let before = registry_digest(&bed.fx.reg).expect("the store answers");
+    let admin = bed.change(vec![says(ALICES_LAPTOP, bob_is_admin())], Vec::new(), 30);
+    let refused = bed.refused(AddsAs::Member, admin.clone(), 30);
+    assert_eq!(refused, NotAdded::TimeNotAgreed);
+    let after = registry_digest(&bed.fx.reg).expect("the store answers");
+    assert_eq!(before, after);
+
+    // Together with an order that waits, one that counts at once does not go in either.
+    let both = vec![
+        says(ALICES_LAPTOP, new_group(1)),
+        says(ALICES_LAPTOP, bob_is_admin()),
+    ];
+    let both = bed.change(both, Vec::new(), 30);
+    let refused = bed.refused(AddsAs::Member, both, 30);
+    assert_eq!(refused, NotAdded::TimeNotAgreed);
+    let after = registry_digest(&bed.fx.reg).expect("the store answers");
+    assert_eq!(before, after);
+
+    let group = bed.change(vec![says(ALICES_LAPTOP, new_group(1))], Vec::new(), 30);
+    bed.must(AddsAs::Member, group, 30);
+    assert_eq!(newest(&bed), at(30));
+
+    bed.knows_the_time();
+    let admin = bed.change(vec![says(ALICES_LAPTOP, bob_is_admin())], Vec::new(), 40);
+    bed.must(AddsAs::Member, admin, 40);
+    assert_eq!(mark(&bed).due, Some(at(40 + A_DAY)));
+}
+
+/// A thief has found Alice's paper and brings his phone in with it. It counts after two days. One hour before that the servers lose the time,
+/// and three hours after it Alice stops the phone. For the servers and for each device that reads the log later, the stop came in time.
+#[test]
+fn a_stop_without_agreed_time_still_stops() {
+    let mut bed = Bed::open();
+    let phone = bed.phone_comes_with_the_paper(20);
+    bed.must(AddsAs::Recovering, phone, 20);
+    let (thief, end) = (place(&bed), 20 + 2 * A_DAY);
+    assert_eq!(mark(&bed).due, Some(at(end)));
+
+    bed.loses_the_time(end - AN_HOUR);
+    let now = end + 3 * AN_HOUR;
+    let stop = says(ALICES_LAPTOP, Op::Stop { entry: thief });
+    let stop = bed.change(vec![stop], Vec::new(), now);
+    bed.must(AddsAs::Member, stop, now);
+    assert_eq!(newest(&bed), at(end - 1));
+    assert_eq!(mark(&bed).due, None);
+
+    // The time is known again, and it is far behind the end of the wait. A server that starts anew reads the log from its first entry.
+    bed.knows_the_time();
+    let later = now + A_DAY;
+    let read_anew = team_at(&bed.fx.reg, &Forgets, &mark(&bed)).expect("a log that can be read");
+    for team in [&*bed.team(later), &*read_anew] {
+        assert_eq!(team.waiting().count(), 0);
+        assert!(!phone_is_in(team, at(later)));
+    }
+}
+
+/// Nobody stops the phone, and somebody asks for the team three hours after the end of its wait. While the time is lost the phone is not in, for
+/// whoever asks with his own clock too. What is signed then says the last second before the end, so a device that lets the orders count up to
+/// that time comes to the same state. When the servers know the time again, the phone is in.
+#[test]
+fn a_wait_does_not_end_while_the_time_stands_still() {
+    let mut bed = Bed::open();
+    let phone = bed.phone_comes_with_the_paper(20);
+    bed.must(AddsAs::Recovering, phone, 20);
+    let end = 20 + 2 * A_DAY;
+    let now = end + 3 * AN_HOUR;
+    bed.loses_the_time(end - AN_HOUR);
+    assert!(!phone_is_in(&bed.team(now), at(now)));
+    assert_eq!(stands(&bed, now), (false, at(end - 1)));
+    // Before the end of the wait it is no question what counts.
+    let before = end - AN_HOUR / 2;
+    assert_eq!(stands(&bed, before), (false, at(before)));
+
+    bed.knows_the_time();
+    assert!(phone_is_in(&bed.team(now), at(now)));
+    assert_eq!(stands(&bed, now), (true, at(now)));
+}
+
+/// Alice's laptop takes her phone out in the same hour. That needs no time that everybody agrees on.
+#[test]
+fn a_device_goes_out_while_the_time_stands_still() {
+    let mut bed = Bed::open();
+    let phone = bed.phone_comes(20);
+    bed.must(AddsAs::Member, phone, 20);
+    assert!(phone_is_in(&bed.team(30), at(30)));
+    bed.loses_the_time(30);
+    let goes = bed.phone_goes(40);
+    bed.must(AddsAs::Member, goes, 40);
+    assert!(!phone_is_in(&bed.team(41), at(41)));
+}

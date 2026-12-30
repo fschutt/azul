@@ -669,3 +669,6 @@ pub(crate) mod bed;
 #[cfg(test)]
 #[path = "team_log/tests.rs"]
 mod tests;
+#[cfg(test)]
+#[path = "team_log/time_test.rs"]
+mod time_tests;

@@ -38,7 +38,7 @@ use super::new_account::lies_under;
 use super::state::{team_now, TeamStates};
 use super::{AddsAs, Append, NotAdded, RecentTeams, TeamLogCmd, TeamLogReply};
 use crate::account::{EntitlementError, EntitlementFacts, EntitlementVerifier};
-use crate::apply::Applied;
+use crate::apply::{Applied, ApplyCtx, Sure};
 use crate::cluster_rows::{RevokedKeys, TakenMap};
 use crate::dispatch::tests::support::{CHECKS, TODAY};
 use crate::dispatch::tick::{tick, TickCmd, Ticked};
@@ -231,6 +231,8 @@ pub struct Bed {
     pub end: End,
     /// The newest restore of the storage that the devices know, and that their entries name.
     pub restores: RestoreEpoch,
+    /// Whether the servers agree how late it is.
+    sure: Sure,
     teams: Box<dyn TeamStates>,
     keys: BTreeMap<u8, Keys>,
     signatures: SetVerifier,
@@ -270,6 +272,7 @@ impl Bed {
             account,
             end: None,
             restores: RestoreEpoch::ZERO,
+            sure: Sure::Agreed,
             teams,
             keys,
             signatures: document_verifier(),
@@ -334,6 +337,18 @@ impl Bed {
         let row = map_key(1).sign(&map).expect("a signature");
         let taken = TakenMap::of(&row, &map, RevokedKeys::default());
         self.fx.reg.seed(&[Change::PutTakenMap(taken)]);
+    }
+
+    /// From now on the servers cannot agree how late it is. The last time on which they agreed is this one.
+    pub fn loses_the_time(&mut self, last: u64) {
+        self.sure = Sure::NotAgreed;
+        self.fx.reg.agree_until(at(last));
+    }
+
+    /// They agree on every time again.
+    pub fn knows_the_time(&mut self) {
+        self.sure = Sure::Agreed;
+        self.fx.reg.agree_until(at(1_000 * A_DAY));
     }
 
     // ---- what somebody sends ----
@@ -813,7 +828,10 @@ impl Bed {
             ..CHECKS
         };
         does(&Entry {
-            ctx: self.fx.ctx(1, TODAY + now),
+            ctx: ApplyCtx {
+                sure: self.sure,
+                ..self.fx.ctx(1, TODAY + now)
+            },
             checks: &checks,
         })
     }
