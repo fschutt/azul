@@ -25,7 +25,9 @@ use crate::decode::{canonical_of, DecodedEntry, EntryDecoder, NotAnEntry};
 use crate::devices::{Device, DeviceState, EnrolledBy};
 use crate::groups::Group;
 use crate::hash::{entry_hash, policy_patch_bytes, ENTRY_HASH_DOMAIN, STATE_HASH_DOMAIN};
-use crate::members::{AppSpec, InRole, Invite, KeyStands, Member, MemberState, WaySet};
+use crate::members::{
+    AppSpec, Away, InRole, Invite, KeyStands, LogMoment, Member, MemberState, WaySet,
+};
 use crate::ops::{
     AppName, EntitlementState, EntitlementVersion, EscrowReason, Names, NextGroupKey, Op, OpName,
     PolicyScope, WayKeys,
@@ -491,6 +493,18 @@ fn ways_mut(state: &mut TeamState) -> &mut WaySet {
     member_mut(state, 2).recovery.as_mut().expect("a paper")
 }
 
+/// A time in which somebody was suspended: place and time of its beginning, and of its end.
+fn away(from: (u64, u64), to: (u64, u64)) -> Away {
+    let moment = |(place, time): (u64, u64)| LogMoment {
+        place: ChainSeq::new(place),
+        at: at(time),
+    };
+    Away {
+        from: moment(from),
+        to: moment(to),
+    }
+}
+
 fn refused_mut(state: &mut TeamState) -> &mut RefusedKey {
     state.refused_keys.values_mut().next().expect("a refusal")
 }
@@ -788,6 +802,24 @@ fn cases() -> Vec<Case> {
             member_mut(s, 2).out_from = Some(ChainSeq::new(900))
         }),
         case("member.out_at", |s| member_mut(s, 2).out_at = Some(at(1))),
+        case("member.away", |s| {
+            member_mut(s, 2).away = vec![away((1, 1), (2, 2))]
+        }),
+        case("member.away twice", |s| {
+            member_mut(s, 2).away = vec![away((1, 1), (2, 2)), away((1, 1), (2, 2))]
+        }),
+        case("member.away from place", |s| {
+            member_mut(s, 2).away = vec![away((3, 1), (2, 2))]
+        }),
+        case("member.away from time", |s| {
+            member_mut(s, 2).away = vec![away((1, 3), (2, 2))]
+        }),
+        case("member.away to place", |s| {
+            member_mut(s, 2).away = vec![away((1, 1), (3, 2))]
+        }),
+        case("member.away to time", |s| {
+            member_mut(s, 2).away = vec![away((1, 1), (2, 3))]
+        }),
         case("member.locked_at", |s| {
             member_mut(s, 2).locked_at = Some(at(1))
         }),
@@ -813,6 +845,15 @@ fn cases() -> Vec<Case> {
         }),
         case("ways.since", |s| later(&mut ways_mut(s).since)),
         case("ways.log_seq", |s| ways_mut(s).log_seq = ChainSeq::new(900)),
+        case("ways.barred", |s| {
+            ways_mut(s).barred.insert(Way::Code, at(1));
+        }),
+        case("ways.barred: the other way", |s| {
+            ways_mut(s).barred.insert(Way::Contacts, at(1));
+        }),
+        case("ways.barred: another end", |s| {
+            ways_mut(s).barred.insert(Way::Code, at(2));
+        }),
         case("member.invite", |s| {
             member_mut(s, 2).invite = Some(Invite {
                 hash: secret_hash(1),
@@ -1022,7 +1063,7 @@ fn state_hash_changes_with_every_registry_field() {
 /// The number of fields of the structures the hash covers: `TeamState`, `Member`, `Device`, `Group`, `Delegation`,
 /// `EntitlementFacts`, `PendingOpen`, `Invite`, `AppSpec`, `WaySet`, `WayKeys`, `RefusedKey` and `Waiting`. The
 /// policy's 30 leaves have their own test.
-const FIELD_COUNT: usize = 20 + 24 + 11 + 4 + 6 + 5 + 6 + 2 + 2 + 4 + 2 + 5 + 6;
+const FIELD_COUNT: usize = 20 + 25 + 11 + 4 + 6 + 5 + 6 + 2 + 2 + 5 + 2 + 5 + 6;
 
 // The functions below name EVERY field of one structure the hash covers, with no `..`: a field that is
 // added to a structure makes its function stop compiling, so it cannot be added without the author
@@ -1082,6 +1123,7 @@ fn fields_of_member(value: &Member) {
         removed_at: _,
         out_from: _,
         out_at: _,
+        away: _,
         locked_at: _,
         log_seq: _,
     } = value;
@@ -1093,6 +1135,7 @@ fn fields_of_ways(value: &WaySet) {
         ways,
         since: _,
         log_seq: _,
+        barred: _,
     } = value;
     for WayKeys { sign: _, seal: _ } in ways.values() {}
 }

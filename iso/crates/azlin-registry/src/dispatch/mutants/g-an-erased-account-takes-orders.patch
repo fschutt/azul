@@ -5,7 +5,7 @@ diff --git a/iso/crates/azlin-registry/src/dispatch/mod.rs b/iso/crates/azlin-re
 --- a/iso/crates/azlin-registry/src/dispatch/mod.rs
 +++ b/iso/crates/azlin-registry/src/dispatch/mod.rs
 @@ -314,7 +314,7 @@
-         Standing::Erasing => command.kind() == Kind::HoldSet,
+         Standing::Erasing => matches!(command.kind(), Kind::HoldSet | Kind::FilesBack),
          // The registry was restored from a backup that is older than the deletion. The account is closed until
          // the operator has said it again, and that order names no account here.
 -        Standing::SetAside | Standing::Gone => false,

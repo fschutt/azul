@@ -35,8 +35,8 @@ pub use key::{request_key, secret_for};
 pub use pieces::{DoesNotFit, FileState, Joining, Sending};
 pub use receive::{is_over, receive, Coming, DropRow, Known, Received, Refused};
 pub use sealed::{
-    open, seal, FileSecret, Folder, Head, Mail, Opened, Rest, SealError, SentName, What,
-    PIECES_MOST, PIECE_MOST,
+    check_beginning, open, seal, FileSecret, Folder, Head, Mail, Opened, Rest, SealError, SentName,
+    What, PIECES_MOST, PIECE_MOST,
 };
 pub use signed::Signed;
 

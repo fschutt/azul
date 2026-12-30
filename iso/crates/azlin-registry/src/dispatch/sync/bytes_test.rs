@@ -88,7 +88,8 @@ fn every_refusal() -> Vec<NoSync> {
         | NoSync::NoSuchHead
         | NoSync::NoSuchRestore
         | NoSync::OtherRestore { .. }
-        | NoSync::BadRestore => (),
+        | NoSync::BadRestore
+        | NoSync::OnTheWay => (),
     };
     let head = |at, value: &[u8]| {
         NoSync::OtherHead(HeadIs {
@@ -143,6 +144,7 @@ fn every_refusal() -> Vec<NoSync> {
             newest: RestoreEpoch::new(6),
         },
         NoSync::BadRestore,
+        NoSync::OnTheWay,
     ];
     let not_his = [
         NotHis::Stranger,

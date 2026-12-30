@@ -7,16 +7,16 @@
 //! | whoever names a file request that exists | sends a file to it |
 //! | whoever holds the credential of a link | reads what its grants name, and comments where that is on |
 //!
-//! The credential of a link counts for a quarter of an hour. A pause, a last day and the loss of the
-//! person who made the link are asked here again at each request, so they count at once. How often a
-//! link was opened is counted where it opens.
+//! The credential of a link counts for a quarter of an hour. A pause, a last day, a limit of bytes and
+//! the loss of the person who made the link are asked here again at each request, so they count at
+//! once.
 //!
 //! Whoever sends a file to a request that has ended hears it from the handler with a word of its own.
 
 use azlin_creds::{LinkRef, LogRef, Scope, ScopedOp};
 use azlin_links::credential::{may_read, CredentialClaims, LinkScope};
 use azlin_links::resolve::over;
-use azlin_links::{ByteRange, LinkEnded, LinkRecord, LogId, PublicLinkId};
+use azlin_links::{ByteRange, LinkRecord, LogId, PublicLinkId};
 use azlin_regbase::{AccountId, LogName, ObjectName, RequestId, SpaceId};
 use azlin_spaces::SpaceRow;
 
@@ -191,12 +191,17 @@ impl Look<'_> {
         if !self.grants_name(caller, &link, &record, object, part) {
             return Err(No::Is(May::Smaller));
         }
-        // A link for one download is over when somebody has used it, and he still reads the rest of
-        // what he has opened. A last day ends it for him too.
-        if over(&record, self.now) == Some(LinkEnded::Expired) {
-            return Err(No::Is(May::Ended));
-        }
         self.goes_on(&link, &record)?;
+        // A link can show ten thousand files, so its limit is asked for each of them. Its maker can
+        // raise it.
+        let served = record.counters().bytes_served;
+        if record
+            .options()
+            .bytes_cap
+            .is_some_and(|most| served >= most)
+        {
+            return Err(No::Is(May::Smaller));
+        }
         Ok(caller.about(&self.its_space(&link)?))
     }
 
@@ -205,6 +210,9 @@ impl Look<'_> {
     /// Example: Bob has sent a link to a customer. At noon Anna takes Bob out of the account, or Bob
     /// pauses the link. The customer has opened it at five to twelve, and reads no further.
     fn goes_on(&self, link: &Owned, record: &LinkRecord) -> Result<(), No> {
+        if over(record, self.now).is_some() {
+            return Err(No::Is(May::Ended));
+        }
         // his links wait with somebody who is suspended, and go with somebody who is out
         match maker(self.view, &link.account, &link.now.by)? {
             MakerIs::There => {}
@@ -264,9 +272,6 @@ impl Look<'_> {
             && record.comment_log() == Some(&LogId::from_bytes(*log.as_bytes()));
         if !(on && writes_into(caller, log)) {
             return Err(No::Is(May::Smaller));
-        }
-        if over(&record, self.now).is_some() {
-            return Err(No::Is(May::Ended));
         }
         self.goes_on(&link, &record)?;
         let space = self.its_space(&link)?;
