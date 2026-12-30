@@ -30,7 +30,7 @@
 //!
 //! | op | who |
 //! |---|---|
-//! | `space_create` | the creation rules: an owner for `root` (only while the account has none), an admin for `system_audit` (only when `audit_level` is not `none`), a family member for its own `private_member` space, an admin or (where the account's policy lets members) a member for every other kind; never an app, a guest or an external member |
+//! | `space_create` | the creation rules: an owner for `root` (only while the account has none), an admin for `system_audit` (only when `audit_level` is not `none`), a member for its own `private_member` space (that the account is a family says the node), an admin or (where the account's policy lets members) a member for every other kind; never an app, a guest or an external member |
 //! | `space_grant` | a manager (directly, through a group, or as an external manager); an account owner or admin who is not a manager only to add a MANAGER to an ORPHANED space, with the admin quorum |
 //! | `space_revoke` | a manager; the grantee itself (leaving); an account owner or admin |
 //! | `space_rekey` | a manager (an app principal included: the key agent, section 7.6); nobody else, an admin included |
@@ -44,8 +44,8 @@ use azlin_known::Read;
 use azlin_policy::{quorum_met, AuditLevel, ExternalSharing, Policy, QuorumClass, Signatory};
 use azlin_regbase::{Fits, PasskeyProof, Place};
 use azlin_seams::{
-    mutant, AccountId, AccountKind, AccountRole, ByteCount, ChainSeq, DeviceId, Epoch, GroupId,
-    Hash48, KeyId, MemberId, MemberKind, Stamp,
+    mutant, AccountId, AccountRole, ByteCount, ChainSeq, DeviceId, Epoch, GroupId, Hash48, KeyId,
+    MemberId, MemberKind, Stamp,
 };
 use azlin_space_log::UpTo;
 use azlin_teamlog::{Loss, LostBy};
@@ -201,7 +201,7 @@ pub enum StampsBy {
 ///
 /// Implements planning/architecture.md section 5.9 ("The account log's policy bounds what chains may
 /// do"), section 5.10 (`external_sharing`), section 7.2 and section 6.5 (members create conversations by
-/// policy). `kind`, `has_group`, `has_root_space` and `signer_facts` are additions to the brief's trait
+/// policy). `has_group`, `has_root_space` and `signer_facts` are additions to the brief's trait
 /// (drift row X-DELTA-W1S16B-4).
 ///
 /// AS OF WHEN: a node answers with what it knows now. A device that reads an old chain answers for each
@@ -216,9 +216,6 @@ pub enum StampsBy {
 pub trait AccountView {
     /// The account's policy as it applies to the signer.
     fn policy(&self) -> &Policy;
-
-    /// The kind of the account (`private_member` spaces exist only in a family account).
-    fn kind(&self) -> AccountKind;
 
     /// Whether members (who are not admins) may create a space of this kind: the account's policy says
     /// (drift row X-DELTA-W1S16B-5: the plan has no policy field for conversation spaces yet).
@@ -351,9 +348,6 @@ pub enum SpaceRefusal {
     /// The account already has its root space.
     #[error("the account already has its root space")]
     RootExists,
-    /// A private member space exists only in a family account.
-    #[error("a private member space exists only in a family account")]
-    PrivateSpaceNeedsFamily,
     /// The account's `audit_level` is `none`: there is no audit space to create.
     #[error("the account's audit_level is none: there is no audit space")]
     AuditLevelNone,
@@ -815,12 +809,9 @@ impl Ctx<'_> {
                 }
             }
             SpaceKind::PrivateMember => {
-                if self.account.kind() != AccountKind::Family
-                    && !mutant!("spaces_private_any_account")
-                {
-                    return Err(SpaceRefusal::PrivateSpaceNeedsFamily);
-                }
-                // A private space is its member's own.
+                // A private space is its member's own. That it exists only in the account of a family is not
+                // checked here: no signed entry says which kind an account is, so nobody who reads this list
+                // later could check it. The node asks its row of the account when the entry comes in.
                 if first_manager != self.who.member {
                     return Err(not_allowed);
                 }

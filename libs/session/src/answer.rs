@@ -57,7 +57,8 @@ pub enum Refused {
 /// Why a person has to sign in again.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Ended {
-    /// The server does not know the key or the token.
+    /// The server does not know the key or the token. A device with a key hears this too when somebody has
+    /// taken it out, so do not tell the person that it never belonged to the account.
     NotKnown,
     /// Somebody has taken this device or this member out.
     TakenOut,

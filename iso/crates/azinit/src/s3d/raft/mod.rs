@@ -502,12 +502,38 @@ pub fn entry_chunks(req: &RaftRequest) -> usize {
         RaftRequest::Charged { inner, .. }
         | RaftRequest::PutIfMoved { inner }
         | RaftRequest::PutIfAbsent { inner }
+        | RaftRequest::Asked { inner, .. }
         | RaftRequest::Proposed { inner, .. } => entry_chunks(inner),
+        RaftRequest::Registry { objects, .. } => match objects {
+            Some(objects) => entry_chunks(objects),
+            None => 0,
+        },
         RaftRequest::Batch { requests } => requests
             .iter()
             .map(entry_chunks)
             .fold(0, usize::saturating_add),
-        _ => 0,
+        // no arm for "everything else": a new request that carries chunks has to be counted here
+        RaftRequest::Delete { .. }
+        | RaftRequest::DeleteMoved { .. }
+        | RaftRequest::MultipartCreate { .. }
+        | RaftRequest::MultipartComplete { .. }
+        | RaftRequest::MultipartAbort { .. }
+        | RaftRequest::BucketPurge { .. }
+        | RaftRequest::PurgeBucketPage { .. }
+        | RaftRequest::Restore { .. }
+        | RaftRequest::RestorePage { .. }
+        | RaftRequest::Retention { .. }
+        | RaftRequest::RetentionPage { .. }
+        | RaftRequest::SessionOpen { .. }
+        | RaftRequest::SessionAbort { .. }
+        | RaftRequest::PieceRelocated { .. }
+        | RaftRequest::PieceMissing { .. }
+        | RaftRequest::ColdMoved { .. }
+        | RaftRequest::Liveness { .. }
+        | RaftRequest::DrainAdvice { .. }
+        | RaftRequest::GcDone { .. }
+        | RaftRequest::FoundGroup { .. }
+        | RaftRequest::Noop => 0,
     }
 }
 
