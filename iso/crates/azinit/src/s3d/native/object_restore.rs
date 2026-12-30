@@ -149,3 +149,7 @@ async fn health<S: Store>(allowed: &Allowed<S, may::Read>, name: &ObjectName) ->
         }
     }
 }
+
+#[cfg(test)]
+#[path = "object_restore_test.rs"]
+mod tests;

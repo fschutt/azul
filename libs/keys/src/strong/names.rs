@@ -7,16 +7,15 @@
 //! An account keeps this key for life. Who leaves has read the names up to that day, and afterwards no server gives
 //! him an entry. When the account is erased, the key goes, and no name can be read any more.
 //!
-//! No signed entry names the key. So [`open_names_key`] asks the signature of the envelope, as the one for a file
-//! request does and those for persons, groups and spaces do not: a server could draw a key of its own, seal other names
-//! with it, and give both to Bob. Then Bob would share a folder with somebody whom he takes for Anna.
+//! The first entry of the log names the id of the key, and the device that opens the account has signed it. So nobody has
+//! to ask who sealed an envelope: a server can draw a key of its own and seal it to Bob, and his device sees that it is
+//! another one. If it took that key, Bob would seal names with it that the server reads.
 
 use azul_crypto::kem::{KemPublic, KemSecret};
 use azul_crypto::policy::Policy;
 use zeroize::Zeroizing;
 
-use super::check::{Expected, SealedBy};
-use super::{unseal, wrap, Ctx, Holds, Signer, StrongEnvelope, StrongError, Target};
+use super::{unseal, wrap, Ctx, Holds, KeyError, Signer, StrongEnvelope, StrongError, Target};
 use crate::derive::{derive_public, NAMES_KEY_ID};
 use crate::error::EntropyError;
 use crate::ids::{AccountId, Epoch, KeyId};
@@ -44,6 +43,13 @@ impl NamesKey {
         Ok(NamesKey { account: *account, secret: Secret::generate(ent)? })
     }
 
+    /// The key that was kept. An account is opened in several steps, and the power can go off between two of them.
+    ///
+    /// Caller: the device that opens the account.
+    pub fn of(account: &AccountId, secret: Secret<32>) -> NamesKey {
+        NamesKey { account: *account, secret }
+    }
+
     /// The account whose names it opens.
     pub fn account(&self) -> &AccountId {
         &self.account
@@ -56,8 +62,8 @@ impl NamesKey {
         &self.secret
     }
 
-    /// The id: a hash over the number of the account, the number 1 and the key, made like the one of a space key. Nobody
-    /// finds the key with it.
+    /// The id that the first entry of the log names: a hash over the number of the account, the number 1 and the key, made
+    /// like the one of a space key. Nobody finds the key with it.
     pub fn id(&self) -> KeyId {
         let mut material = Zeroizing::new(Vec::with_capacity(AccountId::LEN + 4 + 32));
         material.extend_from_slice(self.account.as_bytes());
@@ -75,8 +81,7 @@ impl NamesKey {
 /// What an envelope with the key of the names of `account` says about itself. An account has one such key for life, so
 /// the number is always 1.
 ///
-/// Caller: this module; a server, for [`StrongEnvelope::check`]. The server does not know which id is the right one. It
-/// takes the one in the envelope, and only looks whether everything else fits.
+/// Caller: this module; a server, for [`StrongEnvelope::check`]. `key` is the id in the first entry of the log.
 pub fn names_ctx(account: &AccountId, key: &KeyId) -> Ctx {
     Ctx { of: Holds::Names(*account), epoch: Epoch::FIRST, key: *key }
 }
@@ -99,34 +104,27 @@ pub fn wrap_names_key(
     wrap(policy, &Target { to, ctx: &key.ctx() }, key.secret.expose(), signer, ent)
 }
 
-/// Opens the key of the names of `account`. `by` is the device that the envelope names, with its keys from the team log.
+/// Opens the key of the names of `account`. `named` is its id, from the first entry of the log.
 ///
 /// # Errors
 ///
-/// `CtxMismatch`: it is another key, or the key inside is not the one that the envelope names. `OtherSigner`, `Unverified`:
-/// this device has not signed it. `OtherRecipient`: it is sealed to somebody else. `Malformed`, `Crypto`: there is no key
-/// in it, or it does not open.
+/// `CtxMismatch`: the envelope says that it holds another key. `Key(BundleMismatch)`: it says the right one and has
+/// another inside. `Malformed`, `Crypto`: there is no key in it, or it does not open with `me`.
 ///
 /// Caller: every device of a person in the account.
 pub fn open_names_key(
     policy: &Policy,
     envelope: &StrongEnvelope,
     account: &AccountId,
-    by: &SealedBy<'_>,
+    named: &KeyId,
     me: &KemSecret,
 ) -> Result<NamesKey, StrongError> {
-    let ctx = envelope.ctx;
-    if ctx != names_ctx(account, &ctx.key) {
-        return Err(StrongError::CtxMismatch);
-    }
-    let to = KeyId::of_kem(&me.public()?);
-    envelope.check(policy, &Expected { ctx: &ctx, to: &to, signer: by.device, keys: by.keys })?;
-    let inside = unseal(policy, envelope, &ctx, me)?;
+    let inside = unseal(policy, envelope, &names_ctx(account, named), me)?;
     let secret = Secret::from_slice(&inside).ok_or(StrongError::Malformed("names-key"))?;
     let key = NamesKey { account: *account, secret };
-    if key.id() == ctx.key {
+    if key.id() == *named {
         Ok(key)
     } else {
-        Err(StrongError::CtxMismatch)
+        Err(StrongError::Key(KeyError::BundleMismatch))
     }
 }

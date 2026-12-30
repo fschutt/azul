@@ -86,19 +86,32 @@ pub struct FoundKey {
 }
 
 /// Why a server gives no key.
-#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum NoGroupKey {
-    #[error(transparent)]
     NoWord(NoWord),
-    #[error("its last report is older than {} minutes", FRESH.get() / 60)]
     Quiet,
-    #[error("its release does not say which key it made")]
     DidNotSay,
-    #[error("it has made none")]
     NotMade,
-    #[error("what it names is no key")]
     NotAKey,
 }
+
+impl fmt::Display for NoGroupKey {
+    fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            NoGroupKey::NoWord(why) => why.fmt(out),
+            NoGroupKey::Quiet => write!(
+                out,
+                "its last report is older than {} minutes",
+                FRESH.get() / 60
+            ),
+            NoGroupKey::DidNotSay => out.write_str("its release does not say which key it made"),
+            NoGroupKey::NotMade => out.write_str("it has made none"),
+            NoGroupKey::NotAKey => out.write_str("what it names is no key"),
+        }
+    }
+}
+
+impl std::error::Error for NoGroupKey {}
 
 /// Whether a key came into the draft.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
