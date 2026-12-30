@@ -41,6 +41,12 @@ impl<'a> OpenFile<'a> {
         }
     }
 
+    /// The name that it was opened by, for a message.
+    #[must_use]
+    pub fn path(&self) -> &'a Path {
+        self.path
+    }
+
     /// Its bytes, at most `max` of them. They are read once.
     ///
     /// # Errors

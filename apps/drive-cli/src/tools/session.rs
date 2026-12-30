@@ -95,9 +95,18 @@ pub fn find_link(settings: &Settings) -> Result<PathBuf, Failure> {
 ///
 /// A failure for a file that is missing or too open (2, 78), or one that is not a link (78), and the ones of [`config::open_file`].
 pub fn read_link(settings: &Settings, path: &Path) -> Result<DriveLink, Failure> {
-    let file = config::open_file(&settings.vars, path)?;
+    read_open_link(&config::open_file(&settings.vars, path)?)
+}
+
+/// [`read_link`] for a file that is open: its size, its mode, its content. Where it lies is a question for who opened it. A server that keeps its link in a
+/// folder of its own (`azproxy`) begins here.
+///
+/// # Errors
+///
+/// A failure (78) for a file that is too open or is not a link, (2) for one that is too big.
+pub fn read_open_link(file: &OpenFile<'_>) -> Result<DriveLink, Failure> {
     let bytes = file.read(MAX_FILE_BYTES as u64)?;
-    let link = DriveLink::parse(&bytes).map_err(|code| link_failure(&code, path))?;
+    let link = DriveLink::parse(&bytes).map_err(|code| link_failure(&code, file.path()))?;
     if link.credentials.is_some() {
         file.check_private("it holds the credentials")?;
     } else {
