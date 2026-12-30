@@ -30,6 +30,7 @@
 //! | [`said`] | `Said`: a question of azlin/1 with its bytes, for a row and for an order |
 //! | [`cluster_rows`] | the root key whose maps the group takes, and `TakenMap`, the newest of them |
 //! | [`sync_rows`] | `SyncRow`: the heads and logs of a space, what needs an object, what was deleted, locks and holds |
+//! | [`restore`] | the whole storage comes back from a copy: the table that the operator signs, and the rows after it |
 //! | [`groups`] | `GroupWrite` and `group_changes`: the registry's side of the team log's group entries |
 //! | [`error`] | the typed errors |
 //! | `testkit` | the fixtures and wrappers every lane's tests use (feature `testkit`, and `cfg(test)`) |
@@ -83,6 +84,7 @@ pub mod check;
 pub mod devices;
 pub mod dispatch;
 pub mod keys;
+pub mod restore;
 pub mod session;
 
 #[cfg(any(test, feature = "testkit"))]

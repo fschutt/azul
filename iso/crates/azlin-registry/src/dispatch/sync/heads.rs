@@ -93,7 +93,7 @@ pub(super) fn set<V: RegistryRead>(
     })
 }
 
-pub(super) fn hash_of(value: &[u8]) -> HeadHash {
+pub(crate) fn hash_of(value: &[u8]) -> HeadHash {
     HeadValue::new(value.to_vec()).hash()
 }
 
@@ -273,13 +273,13 @@ pub(super) fn put_head<V: RegistryRead>(
 }
 
 /// Until when an old head stays: as long as the space keeps its history, and never shorter than its lock.
-pub(super) fn stays_until(row: &HeadRow, since: LeaderTime, history: Span) -> LeaderTime {
+pub(crate) fn stays_until(row: &HeadRow, since: LeaderTime, history: Span) -> LeaderTime {
     let kept = after(since, history);
     row.locked.map_or(kept, |lock| lock.until.max(kept))
 }
 
 /// The lock that the rule of the space gives to what is new.
-pub(super) fn locked_by_the_rule(rule: LockRule, now: LeaderTime) -> Option<Lock> {
+pub(crate) fn locked_by_the_rule(rule: LockRule, now: LeaderTime) -> Option<Lock> {
     let (kind, days) = match rule {
         LockRule::None => return None,
         LockRule::Governance { days } => (LockKind::Governance, days),

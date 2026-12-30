@@ -197,7 +197,7 @@ impl Reply for SpacesReply {
 
 #[cfg(test)]
 #[path = "spaces/bed_test.rs"]
-mod bed;
+pub(crate) mod bed;
 #[cfg(test)]
 #[path = "spaces_test.rs"]
 mod tests;

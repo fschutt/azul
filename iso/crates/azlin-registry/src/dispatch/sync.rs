@@ -30,14 +30,14 @@
 mod author;
 mod bytes;
 pub mod due;
-mod heads;
+pub(crate) mod heads;
 pub mod objects;
 mod orders;
 pub mod read;
 pub mod records;
 pub mod refused;
 pub mod restore;
-mod step;
+pub(crate) mod step;
 
 #[cfg(test)]
 #[path = "sync/bed_test.rs"]
