@@ -775,6 +775,7 @@ impl Drop for Guard {
         use std::io::Write;
         // drop: a guard that does not hear it ends a job that has ended
         let _ = self.0.stdin.take().map(|mut to| to.write_all(&[DONE]));
+        // drop: it is waited for so that no ended process stays in the list, and how it ended changes nothing here
         let _ = self.0.wait();
     }
 }

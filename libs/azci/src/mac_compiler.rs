@@ -97,6 +97,7 @@ struct Folder(PathBuf);
 
 impl Drop for Folder {
     fn drop(&mut self) {
+        // drop: two small programs in the folder for temporary files, which macOS empties
         let _ = fs::remove_dir_all(&self.0);
     }
 }
@@ -127,7 +128,10 @@ fn make(tools: &Tools, folder: &Path, source: Source) -> Made {
     match run_limited_how(&mut command, LIMIT, GRACE) {
         Ok(Ended::Code(0)) => Made::Yes,
         Ok(Ended::Limit) => Made::NoAnswer(format!("{} took longer than {} seconds", compiler.display(), LIMIT.as_secs())),
-        Ok(Ended::Code(_) | Ended::Signal(_) | Ended::Unknown) => Made::No(first_error(&fs::read_to_string(&heard).unwrap_or_default())),
+        Ok(Ended::Code(_) | Ended::Signal(_) | Ended::Unknown) => Made::No(match fs::read_to_string(&heard) {
+            Ok(said) => first_error(&said),
+            Err(e) => format!("what it said cannot be read: {e}"),
+        }),
         Err(e) => Made::NoAnswer(format!("{}: {e}", compiler.display())),
     }
 }
@@ -135,14 +139,14 @@ fn make(tools: &Tools, folder: &Path, source: Source) -> Made {
 /// What is wrong with the compiler of this Mac, as a sentence with the command that fixes it.
 pub fn fault_here() -> Option<String> {
     let tools = Tools::here();
-    let path = std::env::temp_dir().join(format!("azci-compiler-{}", std::process::id()));
-    // a folder that is there already was made by somebody else, who could have put links into it
-    let found = match fs::create_dir(&path) {
-        Ok(()) => {
-            let folder = Folder(path);
-            judge(&|source| make(&tools, &folder.0, source), &tools.first_headers())
-        }
-        Err(e) => Some(Fault::NotTried(format!("{}: {e}", path.display()))),
+    // a name with random numbers, and a name that is taken is refused: whoever made such a folder could have put links into it
+    let made = crate::door_secrets::word("azci-compiler-").and_then(|name| {
+        let path = std::env::temp_dir().join(name);
+        fs::create_dir(&path).map_err(|e| format!("{}: {e}", path.display())).map(|()| Folder(path))
+    });
+    let found = match made {
+        Ok(folder) => judge(&|source| make(&tools, &folder.0, source), &tools.first_headers()),
+        Err(why) => Some(Fault::NotTried(why)),
     };
     found.map(|fault| fault.told(&tools))
 }
