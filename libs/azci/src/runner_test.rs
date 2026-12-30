@@ -31,6 +31,26 @@ fn every_job_exports_a_search_path_without_the_current_folder() {
     assert_eq!(flag_values(&wasmer_args(None, &named, None), "--env"), ["PATH=/work/bin:/usr/bin"]);
 }
 
+/// `azci run --var FOO=` and `--var "FOO=a "`: the engine takes such a value only from a file.
+#[test]
+fn a_variable_that_the_line_does_not_carry_is_in_a_file_until_the_engine_has_ended() {
+    let bed = Scratch::for_test("odd-variables");
+    let file = bed.join(VARIABLES);
+    let with = |of: &[(&str, &str)]| Spec { variables: of.iter().map(|(name, value)| ((*name).to_string(), (*value).to_string())).collect(), ..Spec::default() };
+    let args = wasmer_line(None, &with(&[("EMPTY", ""), ("BLANK", "a "), ("PLAIN", "1"), ("LINES", "a\nb")]), None, &file).unwrap();
+    assert_eq!(variables_of(&args), ["PLAIN=1", "LINES=a\nb"]);
+    assert_eq!(flag_values(&args, "--env-file"), [file.display().to_string()]);
+    assert!(args.iter().position(|arg| arg == "--env-file") < args.iter().position(|arg| arg == "--"), "{args:?}");
+    assert_eq!(fs::read_to_string(&file).unwrap(), "EMPTY=\"\"\nBLANK=\"a \"\n");
+    drop(Variables(file.clone()));
+    assert!(!file.exists());
+    // the default of a tool goes behind the value of the job, and behind an empty one there is no blank
+    let node = Spec { tools: vec![tool("node")], trust: Some(guest_ca::Trust { folder: "/s/ca/1".into(), read_only: true, door: false }), ..with(&[("NODE_OPTIONS", "")]) };
+    assert!(variables_of(&wasmer_args(None, &node, None)).contains(&"NODE_OPTIONS=--require /etc/ssl/azci/node.js".to_string()));
+    let why = wasmer_line(None, &with(&[("MY-NAME", "")]), None, &file).unwrap_err();
+    assert!(why.contains("\"MY-NAME\""), "{why}");
+}
+
 #[test]
 fn cargo_and_rustc_run_with_a_home_a_big_stack_and_the_places_of_the_programs() {
     let wanted: [(Vec<&str>, Vec<&str>); 3] = [
@@ -417,4 +437,161 @@ fn the_files_of_a_job_go_into_the_results_and_never_through_a_link_that_is_there
     let why = copy_outputs(&job, &results, &Back::All).unwrap_err();
     assert!(why.starts_with("copying src: "), "{why}");
     assert_eq!(fs::read_to_string(results.join("src/notes.txt")).unwrap(), "theirs");
+}
+
+/// What a commit has at a name.
+#[cfg(unix)]
+#[derive(Clone, Copy)]
+enum Entry {
+    File(&'static str),
+    Link(&'static str),
+}
+
+/// A checkout that git itself laid out from a commit with these entries. A disk that takes two of the names for one keeps what came last.
+#[cfg(unix)]
+fn laid_out(top: &Path, entries: &[(&str, Entry)]) {
+    use crate::git_wire::tests::{git, word};
+    fs::create_dir(top).unwrap();
+    git(top, &["init", "-q"], b"");
+    fs::write(top.join("README"), "one\n").unwrap();
+    git(top, &["add", "README"], b"");
+    git(top, &["commit", "-q", "-m", "first"], b"");
+    let mut index = String::new();
+    for (name, entry) in entries {
+        let (mode, text) = match entry {
+            Entry::File(text) => ("100644", text),
+            Entry::Link(target) => ("120000", target),
+        };
+        let id = String::from_utf8(git(top, &["hash-object", "-w", "--stdin"], text.as_bytes())).unwrap();
+        index += &format!("{mode} {}\t{name}\n", id.trim());
+    }
+    git(top, &["read-tree", "--empty"], b"");
+    git(top, &["update-index", "--index-info"], index.as_bytes());
+    let commit = word(top, &["commit-tree", &word(top, &["write-tree"]), "-p", "HEAD", "-m", "theirs"]);
+    git(top, &["branch", "theirs", &commit], b"");
+    git(top, &["reset", "-q", "--hard"], b"");
+    git(top, &["checkout", "-q", "theirs"], b"");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_branch_with_two_names_for_one_place_neither_reads_nor_writes_outside_of_the_checkout() {
+    const HOME: Entry = Entry::Link("../home");
+    const FILE: Entry = Entry::File("of a stranger");
+    let trees: [&[(&str, Entry)]; 6] = [
+        &[("AB", HOME), ("Ab/key", FILE), ("Ab/new", FILE), ("ab", HOME)],
+        &[("AA/key", FILE), ("AA/new", FILE), ("aa", HOME)],
+        &[("AB", HOME), ("Ab/key", FILE), ("Ab/deep/new", FILE)],
+        // the long s, and the sign for both letters
+        &[("\u{17f}t/key", FILE), ("\u{17f}t/new", FILE), ("\u{fb06}", HOME)],
+        // one letter and its accent, as one sign and as two
+        &[("E\u{301}/key", FILE), ("E\u{301}/new", FILE), ("\u{e9}", HOME)],
+        &[("e\u{301}", HOME), ("\u{e9}/key", FILE), ("\u{e9}/new", FILE)],
+    ];
+    for (number, tree) in trees.into_iter().enumerate() {
+        let bed = Scratch::for_test(&format!("two-names-{number}"));
+        let (home, top, work) = (bed.join("home"), bed.join("checkout"), bed.join("work"));
+        for folder in [&home, &work] {
+            fs::create_dir(folder).unwrap();
+        }
+        fs::write(home.join("key"), "of the person").unwrap();
+        laid_out(&top, tree);
+        let copied = copy_checkout(&top, &work);
+        assert_eq!(fs::read_to_string(home.join("key")).unwrap(), "of the person", "tree {number}");
+        assert_eq!(fs::read_dir(&home).unwrap().count(), 1, "tree {number}: a file came into the home");
+        let mut files = tree.iter().filter_map(|(name, entry)| match entry {
+            Entry::File(text) => Some((*name, *text)),
+            Entry::Link(_) => None,
+        });
+        // git left the link where the commit also has a folder
+        let is_behind = files.clone().any(|(name, _)| crate::step_place::link_on_the_way(&top, name).is_some());
+        match (copied, is_behind) {
+            (Err(why), true) => {
+                assert!(why.contains("is a link here") && why.contains("\nNext: "), "{why}");
+                assert!(files.all(|(name, _)| !matches!(step_read::below(&work, name), Ok(Stands::File(_)))), "tree {number}: a file of the person came to the job");
+            }
+            // git left the folder, and the link of the commit has no place on this disk
+            (Err(why), false) => {
+                let link = tree.iter().any(|(name, entry)| matches!(entry, Entry::Link(_)) && why.contains(&format!("{name:?}")));
+                assert!(link && why.contains("cannot both be here") && why.contains("\nNext: "), "tree {number}: {why}");
+                assert!(files.all(|(name, text)| step_read::file(&work, name).map_or(true, |open| open.text(100).as_deref() == Ok(text))), "tree {number}: another file came to the job");
+            }
+            (Ok(_), false) => {
+                for (name, text) in files {
+                    assert_eq!(step_read::file(&work, name).unwrap().text(100).unwrap(), text, "tree {number}: {name}");
+                }
+            }
+            (Ok(_), true) => panic!("tree {number}: a file behind a link was copied"),
+        }
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_file_behind_a_link_of_the_checkout_does_not_go_to_a_job() {
+    let bed = Scratch::for_test("behind-a-link");
+    for folder in ["home", "checkout", "work"] {
+        fs::create_dir(bed.join(folder)).unwrap();
+    }
+    fs::write(bed.join("home/key"), "of the person").unwrap();
+    std::os::unix::fs::symlink("../home", bed.join("checkout/keys")).unwrap();
+    let why = copy_files(&bed.join("checkout"), &bed.join("work"), &["keys/key".to_string()]).unwrap_err();
+    assert!(why.contains("is a link"), "{why}");
+    assert_eq!(fs::read_dir(bed.join("work")).unwrap().count(), 0);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_checkout_comes_to_a_job_as_it_is() {
+    use std::os::unix::fs::PermissionsExt;
+    let bed = Scratch::for_test("as-it-is");
+    let (top, work) = (bed.join("checkout"), bed.join("work"));
+    fs::create_dir(&work).unwrap();
+    laid_out(&top, &[("a/b/c.txt", Entry::File("one\r\ntwo\0")), ("a/empty", Entry::File("")), ("a/run.sh", Entry::File("#!/bin/sh\n")), ("a/up", Entry::Link("../gone")), ("b", Entry::Link("a/b"))]);
+    fs::set_permissions(top.join("a/run.sh"), fs::Permissions::from_mode(0o755)).unwrap();
+    // changed and not committed, and deleted and not committed
+    fs::write(top.join("a/empty"), "changed").unwrap();
+    fs::remove_file(top.join("a/up")).unwrap();
+    // the person may have a link to the checkout itself
+    std::os::unix::fs::symlink("checkout", bed.join("link")).unwrap();
+    copy_checkout(&bed.join("link"), &work).unwrap();
+    assert_eq!(fs::read(work.join("a/b/c.txt")).unwrap(), b"one\r\ntwo\0");
+    assert_eq!(fs::read(work.join("a/empty")).unwrap(), b"changed");
+    assert_eq!(fs::metadata(work.join("a/run.sh")).unwrap().permissions().mode() & 0o777, 0o755);
+    assert_eq!(fs::read_link(work.join("b")).unwrap(), Path::new("a/b"));
+    assert!(fs::symlink_metadata(work.join("a/up")).is_err());
+}
+
+#[test]
+fn a_file_with_conflicts_is_one_file_of_the_checkout() {
+    use crate::git_wire::tests::git;
+    let bed = Scratch::for_test("conflicts");
+    git(&bed, &["init", "-q"], b"");
+    fs::write(bed.join("a.txt"), "both sides").unwrap();
+    let id = String::from_utf8(git(&bed, &["hash-object", "-w", "--stdin"], b"one side")).unwrap();
+    let index: String = (1..=3).map(|side| format!("100644 {} {side}\ta.txt\n", id.trim())).collect();
+    git(&bed, &["update-index", "--index-info"], index.as_bytes());
+    assert_eq!(checkout_files(&bed).unwrap(), ["a.txt"]);
+}
+
+/// Git writes one of two names that the disk takes for one, here the folder `Ab`. The link `AB` of the commit is then a folder on the disk, as a submodule is.
+#[test]
+fn a_link_whose_place_a_folder_of_other_letters_has_is_told_and_a_submodule_is_none() {
+    use crate::git_wire::tests::git;
+    let bed = Scratch::for_test("folder-for-link");
+    git(&bed, &["init", "-q"], b"");
+    fs::create_dir_all(bed.join("Ab")).unwrap();
+    fs::create_dir_all(bed.join("sub")).unwrap();
+    fs::write(bed.join("Ab/x"), "x").unwrap();
+    let id = String::from_utf8(git(&bed, &["hash-object", "-w", "--stdin"], b"x")).unwrap();
+    let id = id.trim();
+    let entries = |link: &str| format!("{link}100644 {id} 0\tAb/x\n160000 {} 0\tsub\n", "1".repeat(id.len()));
+    git(&bed, &["update-index", "--index-info"], entries("").as_bytes());
+    assert_eq!(checkout_files(&bed).unwrap(), ["Ab/x"], "the submodule is no file of the checkout");
+    git(&bed, &["update-index", "--index-info"], entries(&format!("120000 {id} 0\tAB\n")).as_bytes());
+    let one_name = bed.join("AB").exists();
+    match checkout_files(&bed) {
+        Ok(files) => assert!(!one_name && files == ["Ab/x"], "the link was left out without a word: {files:?}"),
+        Err(why) => assert!(one_name && why.contains("\"Ab\"") && why.contains("\"AB\""), "{why}"),
+    }
 }

@@ -2,23 +2,29 @@
 
 mod common;
 
-use std::{sync::Arc, time::Duration};
+use std::{
+    net::{Ipv4Addr, UdpSocket},
+    sync::Arc,
+    time::{Duration, Instant},
+};
 
 use azlin_client::{
-    Client, ClientSettings, Limits, NoLink, NoStart, NodeAt, NodeId, NotDone, Trouble,
+    Client, ClientSettings, Found, Limits, NoLink, NoStart, NodeAt, NodeId, NotDone, Trouble,
 };
 use azlin_contract::native::Verb;
 use azlin_mesh::{
     proof::{self, NoProof},
     SUITE,
 };
+use azlin_wire::refuse::{Refusal, Revoked, WhatRevoked};
 use azul_crypto::{rng::OsRng, sig::sig_keygen};
 use azul_testroom::Room;
 use common::{
     device::settings,
     person::NEW_CREDENTIAL,
+    seal::sealed,
     storage::{Fate, Proving, Storage},
-    LIMITS,
+    LIMITS, SPACE,
 };
 use tokio::runtime::{Builder, Handle, Runtime};
 
@@ -275,4 +281,278 @@ async fn a_lost_refresh_is_not_repeated() {
     assert!(matches!(why, NotDone::Unknown(_)), "{why:?}");
     assert_eq!(storage.state().count(Verb::SessionRefresh), 1);
     client.stop().await;
+}
+
+/// A client with the limits of an app.
+async fn as_in_an_app(storage: &Storage, folder: &Room, nodes: Vec<NodeAt>) -> Client {
+    let settings = ClientSettings {
+        nodes,
+        limits: Limits::STANDARD,
+        ..settings(storage, folder)
+    };
+    let client = Client::start(settings).await.unwrap();
+    client.sign_in(Arc::new(storage.person().clone()));
+    client
+}
+
+/// Waits until so many connections are open at the servers.
+async fn until_open(storage: &Storage, wanted: &[usize]) {
+    let as_wanted = async {
+        while storage.state().open != wanted {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    };
+    let ended = tokio::time::timeout(Duration::from_secs(5), as_wanted).await;
+    let open = storage.state().open.clone();
+    assert!(ended.is_ok(), "open: {open:?}, wanted: {wanted:?}");
+}
+
+/// What reached a server before its proof. Not the note about a signature: the person signs for the
+/// server that has won, and a slower one may see that before it sees the end of its connection.
+fn too_early(storage: &Storage) -> Vec<&'static str> {
+    let mut early = storage.state().early.clone();
+    early.retain(|what| *what != "a signature");
+    early
+}
+
+/// One of two servers is off, or it takes the connection and never says a word. The other one needs a
+/// second for its proof. Whoever opens an app then gets its answer soon, and does not wait out the 10 s
+/// that a server may take. The same for a new credential. The connection to the silent one is closed
+/// when the other has won, while the client still runs.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_silent_server_holds_nobody_up() {
+    for takes_connections in [false, true] {
+        let mut storage = Storage::without_map();
+        let there = storage.add_node(Proving::Late(Duration::from_secs(1)));
+        let mut silent = storage.add_node(Proving::Never);
+        // Packets arrive here, and nobody reads them.
+        let off = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        if !takes_connections {
+            silent.address = off.local_addr().unwrap();
+            // Its true address is in no map, so the client knows only this one.
+            storage.state().taken_out.insert(1);
+        }
+        storage.publish_map(1);
+        // Which one a client tries first is chance. That it is never the silent one: once in 64.
+        for round in 0..6 {
+            let folder = Room::new("client");
+            let client = as_in_an_app(&storage, &folder, vec![there, silent]).await;
+            let begin = Instant::now();
+            // After a refresh its connection is closed as well.
+            let open: &[usize] = if round % 2 == 0 {
+                client.ping().await.unwrap();
+                &[0]
+            } else {
+                client.refresh().await.unwrap();
+                &[]
+            };
+            let took = begin.elapsed();
+            assert!(
+                took < Duration::from_secs(5),
+                "{takes_connections}: {took:?}"
+            );
+            until_open(&storage, open).await;
+            client.stop().await;
+            until_open(&storage, &[]).await;
+        }
+        let silent_one_was_tried = storage.state().made.contains(&1);
+        assert_eq!(silent_one_was_tried, takes_connections);
+    }
+}
+
+/// One server answers at once and cannot prove that it is the one of the map. The right one takes longer.
+/// The fast one does not win, it does not end the wait for the other, and it hears nothing.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_fast_server_without_a_proof_does_not_win() {
+    let mut storage = Storage::without_map();
+    let right = storage.add_node(Proving::Late(Duration::from_millis(700)));
+    let wrong = storage.add_node(Proving::With(vec![proof::FORM, 1, 2, 3]));
+    storage.publish_map(1);
+    for _ in 0..4 {
+        let folder = Room::new("client");
+        let client = as_in_an_app(&storage, &folder, vec![wrong, right]).await;
+        client.ping().await.unwrap();
+        client.stop().await;
+    }
+    assert!(too_early(&storage).is_empty(), "{:?}", too_early(&storage));
+    let asked = storage.state().asked.clone();
+    assert!(asked.iter().all(|(node, _)| *node == 0), "{asked:?}");
+}
+
+/// Both servers are slow, so the client has connections to both. Only one of them hears who is there, and
+/// each question goes out once, also those that write.
+#[tokio::test(flavor = "multi_thread")]
+async fn two_connections_are_not_two_questions() {
+    let mut storage = Storage::without_map();
+    for _ in 0..2 {
+        storage.add_node(Proving::Late(Duration::from_millis(1500)));
+    }
+    storage.publish_map(1);
+    let folder = Room::new("client");
+    let client = as_in_an_app(&storage, &folder, storage.nodes()).await;
+    client.store(SPACE, sealed(SPACE, b"a file")).await.unwrap();
+    let won = {
+        let state = storage.state();
+        let mut made = state.made.clone();
+        made.sort_unstable();
+        assert_eq!(made, [0, 1], "both were tried");
+        for verb in [Verb::Hello, Verb::MapGet, Verb::PackPut, Verb::PackCommit] {
+            assert_eq!(state.count(verb), 1, "{verb:?}");
+        }
+        assert_eq!(state.commits.len(), 1);
+        state.asked[0].0
+    };
+    assert!(too_early(&storage).is_empty(), "{:?}", too_early(&storage));
+    assert_eq!(storage.person().was_asked(), 1, "signatures of the person");
+    until_open(&storage, &[won]).await;
+    client.stop().await;
+}
+
+/// All servers answer. The client stays with one of them and makes one connection.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_healthy_storage_gets_one_connection_of_a_client() {
+    let storage = Storage::start(3);
+    let folder = Room::new("client");
+    let client = Client::start(settings(&storage, &folder)).await.unwrap();
+    client.sign_in(Arc::new(storage.person().clone()));
+    for plain in [b"one", b"two"] {
+        client.ping().await.unwrap();
+        client.store(SPACE, sealed(SPACE, plain)).await.unwrap();
+    }
+    assert_eq!(storage.state().made.len(), 1);
+    client.stop().await;
+}
+
+/// A server has an old address, where nobody is any more, and a new one. With one server alone there is
+/// no other to go to, and still nobody waits for the old address.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_dead_address_of_a_server_does_not_hide_its_other_one() {
+    let storage = Storage::start(1);
+    let there = storage.nodes()[0];
+    let off = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    let old = NodeAt {
+        address: off.local_addr().unwrap(),
+        ..there
+    };
+    let folder = Room::new("client");
+    let client = as_in_an_app(&storage, &folder, vec![old, there]).await;
+    let begin = Instant::now();
+    client.ping().await.unwrap();
+    let took = begin.elapsed();
+    assert!(took < Duration::from_secs(5), "{took:?}");
+    client.stop().await;
+}
+
+/// Three questions at the same time, on a new connection. All of them begin with the same server, and
+/// there are two others. Says how each one ended.
+async fn three_questions(storage: &Storage, person_needs: u64) -> Vec<Result<(), NotDone>> {
+    let folder = Room::new("client");
+    let client = Client::start(settings(storage, &folder)).await.unwrap();
+    let client = Arc::new(client);
+    client.sign_in(Arc::new(storage.person().clone()));
+    let ping = || {
+        let client = Arc::clone(&client);
+        tokio::spawn(async move { client.ping().await.map(|_| ()) })
+    };
+    ping().await.unwrap().unwrap();
+    client.network_changed();
+    storage.person().takes_time(person_needs);
+    let mut ends = Vec::new();
+    for question in [ping(), ping(), ping()] {
+        ends.push(question.await.unwrap());
+    }
+    client.stop().await;
+    ends
+}
+
+/// The person has to open the keychain, and that takes longer than a client waits for a server. The
+/// questions wait for it. None of them goes to another server, where the person would be asked again.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_person_who_takes_time_is_asked_once() {
+    let storage = Storage::start(3);
+    let ends = three_questions(&storage, 5000).await;
+    assert_eq!(ends, [Ok(()), Ok(()), Ok(())]);
+    // Once for the first question of all, and once for these three.
+    assert_eq!(storage.person().was_asked(), 2);
+}
+
+/// The person does not open the keychain. That is the end of all three questions, and nobody asks again
+/// at the next server.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_person_who_says_no_is_asked_once() {
+    let storage = Storage::start(3);
+    let person = storage.person().clone();
+    let refuses = tokio::spawn(async move {
+        while person.was_asked() < 2 {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        // While the keychain waits for the person.
+        person.refuses();
+    });
+    let ends = three_questions(&storage, 1000).await;
+    refuses.await.unwrap();
+    let no = Err(NotDone::NoNode(NoLink::NoCredential));
+    assert_eq!(ends, [no.clone(), no.clone(), no]);
+    assert_eq!(storage.person().was_asked(), 2);
+}
+
+/// The device was taken out of the account. The server that says so is believed by all three questions.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_device_that_was_taken_out_says_hello_once() {
+    let storage = Storage::start(3);
+    let what = WhatRevoked::Device;
+    let revoked = Refusal::from(Revoked { what });
+    {
+        let mut state = storage.state();
+        state.fate(Verb::Hello, Fate::AsAlways);
+        state.fate(Verb::Hello, Fate::Refused(revoked.clone()));
+    }
+    let ends = three_questions(&storage, 1000).await;
+    let no = Err(NotDone::NoNode(NoLink::Refused(revoked)));
+    assert_eq!(ends, [no.clone(), no.clone(), no]);
+    assert_eq!(storage.state().count(Verb::Hello), 2);
+}
+
+/// Five servers are near, and the one that leads is far away. Each of the five would win against it, name
+/// the leader again, and use up one attempt.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_leader_that_is_far_away_is_reached() {
+    let mut storage = Storage::without_map();
+    storage.add_node(Proving::Late(Duration::from_secs(1)));
+    for near in 1..6 {
+        storage.add_node(Proving::Honestly);
+        storage.state().late.insert(near);
+    }
+    storage.publish_map(1);
+    let folder = Room::new("client");
+    let client = as_in_an_app(&storage, &folder, storage.nodes()).await;
+    let unknown = sealed(SPACE, b"a file").id();
+    assert_eq!(client.pack(SPACE, unknown).await.unwrap(), Found::NotThere);
+    assert_eq!(storage.state().asked.last().unwrap().0, 0);
+    client.stop().await;
+}
+
+/// Both servers are slow, and the one that loses the race leads. The write goes to it right afterwards:
+/// that it was slower a moment ago does not count against it.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_server_that_was_slower_can_lead() {
+    // Which one wins is chance, so each of them leads three times.
+    for leader in [0, 1, 0, 1, 0, 1] {
+        let mut storage = Storage::without_map();
+        for _ in 0..2 {
+            storage.add_node(Proving::Late(Duration::from_millis(700)));
+        }
+        storage.publish_map(1);
+        {
+            let mut state = storage.state();
+            state.leader = leader;
+            state.late.insert(1 - leader);
+        }
+        let folder = Room::new("client");
+        let client = as_in_an_app(&storage, &folder, storage.nodes()).await;
+        let unknown = sealed(SPACE, b"a file").id();
+        assert_eq!(client.pack(SPACE, unknown).await.unwrap(), Found::NotThere);
+        assert_eq!(storage.state().asked.last().unwrap().0, leader);
+        client.stop().await;
+    }
 }

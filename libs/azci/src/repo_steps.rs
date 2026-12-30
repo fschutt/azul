@@ -16,6 +16,7 @@ use std::{
 use crate::{
     git::{self, Repository, Source},
     job_run,
+    step_place::{self, Whose},
     system::{self, Ended},
 };
 
@@ -206,15 +207,15 @@ fn made(root: &Path, work: &Path, whole: bool) -> Result<(), String> {
             run(at(work).args(["config", &format!("branch.{branch}.merge"), &format!("refs/heads/{branch}")]))?;
         }
     }
-    let info = work.join(".git/info");
-    std::fs::create_dir_all(&info).and_then(|()| std::fs::write(info.join("exclude"), OWN_FILES)).map_err(|e| format!("{}: {e}", info.display()))?;
+    step_place::stream_below(work, ".git/info/exclude", &mut OWN_FILES.as_bytes(), 0o644)?;
     // the index has the files of the commit; a change of the checkout that is not committed shows as one
     run(at(work).args(["reset", "-q", "--mixed", &commit]))?;
     // a submodule that is not fetched is an empty folder on GitHub; without the folder git says that it was deleted
     for line in run(at(work).args(["ls-files", "-s"]))?.lines().filter(|line| line.starts_with("160000 ")) {
         let Some((_, path)) = line.split_once('\t') else { continue };
         if job_run::plain_relative(path) && job_run::link_on_the_way(work, path).is_none() {
-            let _ = std::fs::create_dir_all(work.join(path));
+            // drop: git then says that the submodule was deleted, and that is all
+            let _ = step_place::make_below(work, path, Whose::Azci);
         }
     }
     Ok(())
@@ -227,7 +228,11 @@ pub fn fetch(other: &Other, work: &Path) -> Result<String, String> {
         return Err(named(format!("{} is a link", link.display())));
     }
     let folder = work.join(&other.path);
-    std::fs::create_dir_all(&folder).map_err(|e| named(e.to_string()))?;
+    let below = step_place::joined("", &other.path);
+    // the top of the job's folder is there
+    if !below.is_empty() {
+        step_place::make_below(work, &below, Whose::Azci).map_err(named)?;
+    }
     let files = || {
         let from = match &other.local {
             Some(root) => Source::here(root)?,

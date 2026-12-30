@@ -63,9 +63,11 @@ use futures::{Stream, StreamExt};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
+use super::map::MayDelete;
 use super::meta::db::{ChunkUse, PurgeRow, VersionCursor, VersionRow};
 use super::meta::sm::VerifiedSnapshot;
 use super::placed::BodyWritten;
+use super::placed::Trash;
 use super::{Node, NodeError};
 use crate::util::durable::Volatile;
 use crate::util::now;
@@ -1660,6 +1662,9 @@ pub trait Source: Send + Sync {
     fn purge_policy(&self) -> impl std::future::Future<Output = (Secs, bool)> + Send {
         async { (PURGE_GRACE, false) }
     }
+    /// Whether something may leave the copy now, and from when a purge's grace counts
+    /// ([`super::placed::MapCache::trash`]). Every source says it: one that forgot would delete during a dispute.
+    fn trash(&self) -> Trash;
     /// How many purges follow `seq` in the log: the versions that wait to leave the copy. An error
     /// when the log cannot be read: "nothing waits" is not what a failed read says (K5).
     fn purges_waiting(
@@ -1760,6 +1765,10 @@ impl Source for Node {
         let held = st.config(PURGE_HOLD_KEY).is_some_and(|v| v == "true")
             || Source::clock_untrusted(self).await;
         (grace, held)
+    }
+
+    fn trash(&self) -> Trash {
+        self.maps.trash()
     }
 
     async fn clock_untrusted(&self) -> bool {
@@ -2053,10 +2062,17 @@ pub async fn round_within<S: Source + ?Sized>(
     };
     // a purge leaves the copy once its grace has passed, never before (REVIEW28 B4-5): the rows
     // are in the order of the log, so the first one not due yet ends this round's purges, and a
-    // hold ends them all
+    // hold ends them all. A dispute between two maps is a hold too, asked again before each purge, and
+    // after it the grace starts anew
     let (grace, hold) = src.purge_policy().await;
-    let due = now.saturating_sub(grace.to_i64());
+    let trash = src.trash();
+    let hold = hold || matches!(trash.may_delete, MayDelete::No(_));
+    let due = trash.over_before(now, grace);
     for p in purges.into_iter().take_while(|p| !hold && p.at <= due) {
+        match src.trash().may_delete {
+            MayDelete::Yes => {}
+            MayDelete::No(_) => break,
+        }
         let path = object_path(&p.bucket, &p.key, p.version);
         dav.delete(&path).await.map_err(dav_err)?;
         dav.delete(&sidecar_path(&path)).await.map_err(dav_err)?;
@@ -2122,7 +2138,7 @@ pub async fn round_within<S: Source + ?Sized>(
             // days ago (a new leader, a copier that was away), and stamped with the round it counted as
             // fresh for 48 hours (X-DELTA-OFFSITE4-3)
             let at = snapshot_time(&s, UnixSecs::new(now));
-            upload_snapshot(dav, &s, now).await?;
+            upload_snapshot(dav, &s, now, || src.trash().may_delete).await?;
             st.snapshot_index = s.index;
             st.snapshot_at = Some(at);
             st.snapshot_ask_failing = None;
@@ -2346,8 +2362,14 @@ pub fn snapshot_status(
     )
 }
 
-/// Uploads a verified snapshot with its hash and keeps the newest [`KEEP_SNAPSHOTS`].
-async fn upload_snapshot(dav: &DavClient, s: &VerifiedSnapshot, now: i64) -> Result<(), String> {
+/// Uploads a verified snapshot with its hash and keeps the newest [`KEEP_SNAPSHOTS`]; all of them
+/// stay while `may` says that nothing is deleted. It is asked before each one goes, for the upload before can take minutes.
+async fn upload_snapshot(
+    dav: &DavClient,
+    s: &VerifiedSnapshot,
+    now: i64,
+    may: impl Fn() -> MayDelete + Send + Sync,
+) -> Result<(), String> {
     let Some(index) = s.index else {
         return Ok(());
     };
@@ -2416,6 +2438,10 @@ async fn upload_snapshot(dav: &DavClient, s: &VerifiedSnapshot, now: i64) -> Res
     snaps.sort();
     let drop = snaps.len().saturating_sub(KEEP_SNAPSHOTS);
     for old in snaps.into_iter().take(drop) {
+        match may() {
+            MayDelete::Yes => {}
+            MayDelete::No(_) => break,
+        }
         let p = format!("meta/{old}");
         dav.delete(&p).await.map_err(dav_err)?;
         dav.delete(&sidecar_path(&p)).await.map_err(dav_err)?;
@@ -3175,7 +3201,10 @@ pub async fn status(node: &Node) -> OffsiteStatus {
         // a count that does not read is "cannot say" (None), never 0
         Some(c) => (
             waiting_purges(node, c.purge_seq).await,
-            Some(Source::purge_policy(node).await.1),
+            Some(
+                Source::purge_policy(node).await.1
+                    || matches!(node.maps.may_delete(), MayDelete::No(_)),
+            ),
         ),
         None => (None, None),
     };

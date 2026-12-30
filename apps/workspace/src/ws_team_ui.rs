@@ -17,8 +17,9 @@ use crate::{
     ws_actions::{Act, PathKind},
     ws_groups::person_name,
     ws_groups_ui::chip,
-    ws_look::{button, card, controls, dot, heading, idle_button, muted, path_field, plain, primary, say},
-    ws_team::{TeamAct, TeamSheet},
+    ws_look::{button, card, controls, danger, dot, heading, idle_button, muted, path_field, plain, primary, say},
+    ws_team::{TeamAct, TeamSheet, Whose},
+    ws_team_work::Leaves,
 };
 
 fn act(act: TeamAct) -> Act {
@@ -253,7 +254,7 @@ pub(crate) fn of_person(ws: &Ws, app: &RefAny, person: &Person) -> Vec<Dom> {
         let mut row = vec![pieces::block("flex-grow: 1; font-size: 13px;", pieces::text(label)), muted(&crate::ws_domains::ago(computer.joined))];
         // the only one stays: nobody could come back as this person
         if may && own.len() > 1 {
-            row.push(press(ws, app, "azworkspace-team-remove-computer", &format!("workspace-computer-remove-{at}"), TeamAct::RemoveComputer(computer.id.clone())));
+            row.push(press(ws, app, "azworkspace-team-remove-computer", &format!("workspace-computer-remove-{at}"), TeamAct::AskRemoveComputer(computer.id.clone())));
         }
         rows.push(pieces::flex_row("gap: 8px; align-items: center;", row));
     }
@@ -298,6 +299,41 @@ pub(crate) fn place(ws: &Ws, app: &RefAny) -> Vec<Dom> {
     rows
 }
 
+/// Before a computer goes out: which links end with it, and the buttons. Only the person of the computer can keep them, on another one.
+fn leaving(ws: &Ws, app: &RefAny) -> Vec<Dom> {
+    let Some((computer, whose)) = ws.team.leaving.as_deref().and_then(|device| crate::ws_team::whose(ws, device)) else {
+        // somebody else took it out meanwhile
+        return vec![plain(&t("azworkspace-team-leaving-gone")).with_id("workspace-team-leaving-gone")];
+    };
+    let name = person_name(ws, &computer.person);
+    let since = crate::ws_groups::date_words(azworkspace_core::groups::day_of(computer.joined));
+    let which = t_args("azworkspace-team-leaving", &[("id", Arg::from(short_id(&computer.id))), ("name", Arg::from(name.clone())), ("since", Arg::from(since))]);
+    let remove = |label: &str, id: &str, leaves: Leaves| {
+        let what = act(TeamAct::RemoveComputer { device: computer.id.clone(), leaves });
+        if ws.team.busy {
+            return idle_button(app, label, id, what, "azworkspace-busy-team");
+        }
+        match leaves {
+            Leaves::Replaced => primary(app, label, id, what),
+            Leaves::Lost => danger(app, label, id, what),
+        }
+    };
+    let ends = || remove("azworkspace-team-leaving-end", "workspace-team-leaving-end", Leaves::Lost);
+    let part = |words: String, id: &'static str, button: Dom| pieces::column("gap: 6px; min-width: 0px;", vec![plain(&words), controls(vec![button])]).with_id(id);
+    let mut rows = vec![muted(&which).with_id("workspace-team-leaving")];
+    match whose {
+        Whose::OwnOther => {
+            let keeps = remove("azworkspace-team-leaving-keep", "workspace-team-leaving-keep", Leaves::Replaced);
+            rows.push(part(t("azworkspace-team-leaving-replaced"), "workspace-team-leaving-replaced", keeps));
+            rows.push(part(t("azworkspace-team-leaving-lost"), "workspace-team-leaving-lost", ends()));
+        }
+        Whose::This => rows.push(part(t("azworkspace-team-leaving-this"), "workspace-team-leaving-this", ends())),
+        Whose::SomebodyElses => rows.push(part(t_args("azworkspace-team-leaving-others", &[("name", Arg::from(name))]), "workspace-team-leaving-others", ends())),
+    }
+    rows.push(muted(&t("azworkspace-team-leaving-views")).with_id("workspace-team-leaving-views"));
+    rows
+}
+
 /// The title (a key) and the content of a sheet.
 pub(crate) fn sheet(ws: &Ws, app: &RefAny, sheet: TeamSheet) -> (&'static str, Dom) {
     let mut rows = Vec::new();
@@ -320,6 +356,10 @@ pub(crate) fn sheet(ws: &Ws, app: &RefAny, sheet: TeamSheet) -> (&'static str, D
                 rows.extend(crate::ws_invite::code_rows(ws, app, made));
             }
             "azworkspace-team-code"
+        }
+        TeamSheet::Computer => {
+            rows.extend(leaving(ws, app));
+            "azworkspace-team-leaving-title"
         }
     };
     (title, pieces::column("gap: 12px;", rows))

@@ -1,0 +1,14 @@
+# row: S1139
+# why: what a killed write left counts as a lost file and rings, because the copy of the metadata has not caught up yet
+# killers: azinit:s3d::pg::outcome_tests::what_a_killed_write_left_is_no_loss_while_the_metadata_is_behind
+# replay: iso/scripts/mutants.sh --patch iso/mutants/BEHIND-IS-LOST.patch   (apply: git apply from the repository root; undo: git apply -R)
+--- a/iso/crates/azinit/src/s3d/pg/heal.rs
++++ b/iso/crates/azinit/src/s3d/pg/heal.rs
+@@ -540,7 +540,6 @@
+                 Known::NotYet => {
+                     out.count_worst(Counts::Yes, n.have);
+                     out.lost = out.lost.saturating_add(1);
+-                    out.behind = out.behind.saturating_add(1);
+                     continue;
+                 }
+                 Known::Is(outcome::Read::Found(_)) => {}

@@ -493,6 +493,7 @@ fn a_secrets_status_from_before_generations_still_reads() {
 
 #[test]
 fn payment_events_name_a_checkout_never_a_drive() {
+    let _words = crate::l10n::in_english();
     let Body::Payments(p) = doc(fixture!("payments-list.json")).body else {
         panic!("not a payments document")
     };

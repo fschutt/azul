@@ -287,7 +287,7 @@ fn a_command_whose_host_is_not_said_is_not_told_that_there_is_no_network() {
         let verdicts = judge(&workflow, &report, &apt::Table::builtin(), &sample(), None);
         verdicts.jobs[0].blockers.iter().map(|one| one.why.clone()).collect::<Vec<_>>().join("; ")
     };
-    let with = why(crate::door_reach::Reach::new(crate::azci_json::Rules::default()));
+    let with = why(crate::door_reach::Reach::new(crate::azci_json::Rules::default(), "t.yml".to_string()));
     assert!(with.contains("is not known before it runs") && !with.contains("no network"), "{with}");
     let without = why(crate::door_reach::Reach::none());
     assert!(without.contains("the engine of this machine gives a job no network"), "{without}");

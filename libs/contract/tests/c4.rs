@@ -203,6 +203,48 @@ fn the_verbs_are_numbered_by_range_and_position_and_found_by_both_number_and_nam
     assert!(Verb::PackPut.repeats_without_reading() && !Verb::LogAppend.repeats_without_reading());
 }
 
+/// A write that stood here would be reported as "nothing happened" when its answer gets lost. So whoever adds a verb to these says it twice.
+#[test]
+fn the_verbs_that_only_read_are_these() {
+    let reads: Vec<Verb> = Verb::ALL
+        .iter()
+        .copied()
+        .filter(|verb| verb.only_reads())
+        .collect();
+    let names: Vec<&str> = reads.iter().map(|verb| verb.name()).collect();
+    assert_eq!(
+        names,
+        [
+            "ping",
+            "map_get",
+            "price_list",
+            "object_get",
+            "object_locate",
+            "object_list",
+            "head_get",
+            "head_list",
+            "space_key_get",
+            "log_get",
+            "space_chain_get",
+            "link_list",
+            "inbox_list",
+            "team_log_get",
+            "audit_get",
+            "member_get",
+            "object_verify",
+            "lock_get",
+            "replica_status",
+        ]
+    );
+    for verb in reads {
+        assert!(
+            verb.repeats_without_reading(),
+            "{} reads, so it can be repeated",
+            verb.name()
+        );
+    }
+}
+
 #[test]
 fn the_statuses_are_numbered_by_position_and_every_one_has_a_class_but_ok() {
     assert_eq!(Status::ALL.len(), 16);
@@ -510,7 +552,7 @@ fn frames() -> J {
         ),
         (
             "past_the_end_of_a_row",
-            "0109000000000001a0",
+            "01ff000000000001a0",
             "unknown_verb",
             Status::UnsupportedVerb,
         ),
@@ -1257,6 +1299,10 @@ const NOT_SIGNED: &[(&str, &str)] = &[
     ),
     ("azlin-claim-v1", "key: the seal of a sign-up"),
     (
+        "azlin-join-v1",
+        "code: the beginning of a join code in node.json",
+    ),
+    (
         "azlin-recovery-findable-v1",
         "key: the lookup key of a recovery code",
     ),
@@ -1474,7 +1520,7 @@ fn old_names_in(path: &str, text: &str) -> Vec<String> {
     }
     if SPEAKERS.iter().any(|place| path.starts_with(place)) {
         for (word, kind) in WORDS {
-            for of in ["Verb", "Question"] {
+            for of in ["Verb", "Question", "verbs"] {
                 let named = format!("{of}::{kind}");
                 if has_word(text, &named) {
                     old.push(named);
@@ -1510,6 +1556,7 @@ fn an_old_name_of_a_message_is_found() {
     assert_eq!(one("libs/teamlog/src/a.rs", "`is_member`"), "");
     assert_eq!(one(client, "after a `delete`"), "`delete`");
     assert_eq!(one(client, "Question::Map(ask)"), "Question::Map");
+    assert_eq!(one(client, "//! use a::verbs::Cancel;"), "verbs::Cancel");
     assert_eq!(one(client, "Question::MapGet(ask), map, cancel()"), "");
     assert_eq!(one("libs/storage-client/src/disk.rs", "\"map\""), "");
     assert_eq!(one("libs/storage-client/src/disk.rs", "`map`"), "`map`");

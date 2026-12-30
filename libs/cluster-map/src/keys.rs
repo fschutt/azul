@@ -9,6 +9,9 @@
 //! The root vouches for every generation itself. So a stolen map key cannot name its own successor: the operator takes the root key
 //! out once, vouches for the next generation, and the stolen one ends.
 //!
+//! The word also says which generation is the lowest that still signs. When key 1 was stolen, the word for key 2 says "from 2 on", and key 1
+//! ends for everybody who has that word, whatever the clock says there. Without a theft it says "from 1 on", and the day of overlap stays.
+//!
 //! The word is for one cluster. An operator can have a cluster for trials and one for customers under one root key, and what the key of
 //! the first one signs counts nowhere in the second.
 
@@ -53,6 +56,8 @@ pub enum Purpose {
     Prices,
     /// The record of a restore: the storage was set back to a copy, and this says how far everything in it goes.
     Restore,
+    /// The root's word about two maps with one number ([`crate::dispute`]).
+    Settle,
 }
 
 impl Purpose {
@@ -60,20 +65,22 @@ impl Purpose {
         match self {
             Purpose::Map => "azlin-map-v1",
             Purpose::Seeds => "azlin-seeds-v1",
-            Purpose::Vouch => "azlin-root-vouch-v1",
+            Purpose::Vouch => "azlin-root-vouch-v2",
             Purpose::Prices => "azlin-operator-document-v1",
             Purpose::Restore => "azlin-restore-record-v1",
+            Purpose::Settle => "azlin-map-settle-v1",
         }
     }
 
-    /// What the root has to allow for it. A map key never vouches for another key, so there is no such use.
+    /// What the root has to allow for it. A map key never vouches for another key and never settles which of two maps counts, so there
+    /// is no such use.
     const fn allowed_by(self) -> Option<Use> {
         match self {
             Purpose::Map => Some(Use::Map),
             Purpose::Seeds => Some(Use::Seeds),
             Purpose::Prices => Some(Use::Prices),
             Purpose::Restore => Some(Use::Restores),
-            Purpose::Vouch => None,
+            Purpose::Vouch | Purpose::Settle => None,
         }
     }
 }
@@ -370,7 +377,8 @@ impl SecretKeys {
 const ROOT_CONTEXT: &str = "azlin cluster root key 1";
 const MAP_CONTEXT: &str = "azlin cluster map key 1";
 
-/// The key that a cluster begins with. It vouches for the map keys and is needed for nothing else.
+/// The key that a cluster begins with. It vouches for the map keys, says which one of two maps with one number counts, and is needed for
+/// nothing else.
 #[derive(Clone)]
 pub struct RootKey(SecretKeys);
 
@@ -407,7 +415,8 @@ impl RootKey {
     }
 
     /// The root's word for `key`: this is generation `key.gen` of its cluster, from `activated_at` (unix seconds) on, and it may sign
-    /// `uses`. Everybody who knows the root's name can check the row; whoever stores it can change nothing in it.
+    /// `uses`. No key below the generation `lowest` signs any more for whoever has the row. Everybody who knows the root's name can
+    /// check the row; whoever stores it can change nothing in it.
     ///
     /// # Errors
     /// The random source fails.
@@ -415,12 +424,14 @@ impl RootKey {
         &self,
         key: &MapKey,
         uses: Uses,
+        lowest: u32,
         activated_at: i64,
     ) -> Result<KeyRow, CryptoError> {
         let mut row = KeyRow {
             gen: key.gen,
             cluster: key.issuer.cluster.to_string(),
             uses: uses.to_string(),
+            lowest,
             pubkey: key.public().to_string(),
             vouch: String::new(),
             activated_at,
@@ -430,6 +441,17 @@ impl RootKey {
             .sign(Purpose::Vouch, row.vouched_text().as_bytes())?;
         row.vouch = format!("{}.{signature}", self.0.public);
         Ok(row)
+    }
+}
+
+impl RootKey {
+    pub(crate) const fn public(&self) -> &PublicKeys {
+        &self.0.public
+    }
+
+    /// The signature of a word that [`RootKey::settle`] writes.
+    pub(crate) fn sign_settlement(&self, word: &str) -> Result<String, CryptoError> {
+        self.0.sign(Purpose::Settle, word.as_bytes())
     }
 }
 
@@ -616,6 +638,8 @@ pub struct KeyRow {
     pub cluster: String,
     /// What it may sign ([`Uses`]).
     pub uses: String,
+    /// The lowest generation that still signs beside this one, at most `gen`.
+    pub lowest: u32,
     /// The public key, base64.
     pub pubkey: String,
     /// The root's public key and its signature over the rest of the row, both base64, with a dot between them. Empty: nobody vouches.
@@ -654,12 +678,12 @@ impl KeyRow {
         key_trust(issuer.ok().as_ref(), &[], std::slice::from_ref(self))
     }
 
-    /// What the root signs: five lines. The public key comes last, and [`KeyRow::check`] takes no row in which one of the others holds
+    /// What the root signs: six lines. The public key comes last, and [`KeyRow::check`] takes no row in which one of the others holds
     /// a line break.
     fn vouched_text(&self) -> String {
         format!(
-            "{}\n{}\n{}\n{}\n{}",
-            self.gen, self.activated_at, self.cluster, self.uses, self.pubkey
+            "{}\n{}\n{}\n{}\n{}\n{}",
+            self.gen, self.lowest, self.activated_at, self.cluster, self.uses, self.pubkey
         )
     }
 
@@ -676,6 +700,9 @@ impl KeyRow {
         if ClusterName::parse(&self.cluster) != Ok(issuer.cluster) {
             return Err(KeyFault::OtherCluster);
         }
+        if self.lowest > self.gen {
+            return Err(KeyFault::EndsItself);
+        }
         voucher
             .verify(Purpose::Vouch, self.vouched_text().as_bytes(), signature)
             .map_err(|_| KeyFault::BadVouch)?;
@@ -683,6 +710,7 @@ impl KeyRow {
             gen: self.gen,
             key,
             uses,
+            lowest: self.lowest,
             activated_at: self.activated_at,
         })
     }
@@ -695,6 +723,8 @@ pub struct MapPin {
     pub key: PublicKeys,
     /// What the root lets it sign.
     pub uses: Uses,
+    /// No generation below this one signs any more.
+    pub lowest: u32,
     pub activated_at: i64,
 }
 
@@ -754,6 +784,9 @@ pub enum KeyFault {
     OtherCluster,
     #[error("it does not say what the key may sign")]
     NoUses,
+    /// The lowest generation that still signs is above its own.
+    #[error("it ends its own generation")]
+    EndsItself,
     #[error("the root's signature does not hold")]
     BadVouch,
     /// The root vouched for two keys under one number. The one seen first stays.
@@ -859,19 +892,36 @@ impl MapTrust {
         self.trusted.iter().map(|p| p.gen).max()
     }
 
-    /// When `gen` stops to count: a day after the next generation begins. `None` while it is the newest.
+    /// The lowest generation that still signs, as far as the root has said so. 0 while it believes no key.
     #[must_use]
-    pub fn retires_at(&self, gen: u32) -> Option<i64> {
-        let next = self.trusted.iter().filter(|p| p.gen > gen);
-        let begins = next.map(|p| p.activated_at).min()?;
-        Some(begins.saturating_add(KEY_OVERLAP_SECS))
+    pub fn lowest(&self) -> u32 {
+        self.trusted.iter().map(|p| p.lowest).max().unwrap_or(0)
     }
 
-    /// Whether `gen` still signs at `now`. A clock that is behind lets an old generation go on; for maps the chain decides as well
-    /// ([`crate::sign::accept`]), and there no clock brings it back.
+    /// When `gen` stops to count: a day after the next generation begins, or with the first one whose word ends it at once. `None` while
+    /// it is the newest.
+    #[must_use]
+    pub fn retires_at(&self, gen: u32) -> Option<i64> {
+        let later = self.trusted.iter().filter(|p| p.gen > gen);
+        later
+            .map(|p| {
+                if p.lowest > gen {
+                    p.activated_at
+                } else {
+                    p.activated_at.saturating_add(KEY_OVERLAP_SECS)
+                }
+            })
+            .min()
+    }
+
+    /// Whether `gen` still signs at `now`. A generation that the root has ended counts at no time. For the day of overlap the clock
+    /// decides, and one that is behind lets an old generation go on; for maps the chain decides as well ([`crate::sign::accept`]), and
+    /// there no clock brings it back.
     #[must_use]
     pub fn accepts(&self, gen: u32, now: i64) -> bool {
-        self.pin(gen).is_some() && self.retires_at(gen).is_none_or(|end| now < end)
+        self.pin(gen).is_some()
+            && gen >= self.lowest()
+            && self.retires_at(gen).is_none_or(|end| now < end)
     }
 
     /// Whether `signature` is that of the map key `key` under `bytes`, the record of a restore, and this key still signs at `now`.

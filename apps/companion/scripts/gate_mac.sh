@@ -3,8 +3,9 @@
 # --artifacts 'target/azul-lib/*'): libazul built with the shipped feature set, the two programs built (the phone's own app and the
 # simulator, release), then the app and the link crate checked and tested, the transport tests over the real iroh engine and the wiring
 # example run. A step that fails does not stop the others: what failed is said at the end and the exit status is not zero.
-# target/azul-lib/ is uploaded: the library, the two generated files a local build needs (AZ_LINK_PATH = the folder with the library,
-# AZ_CODEGEN_DIR = the folder with the two .rs files) and the two programs (run them with DYLD_LIBRARY_PATH = that folder).
+# target/azul-lib/ is uploaded: the library, the three generated files a local build needs (the two .rs files, and inputs.json, by which
+# dll/build.rs sees that they were made from the api.json of the checkout) and the two programs. Set AZ_LINK_PATH and AZ_CODEGEN_DIR to that
+# folder for a build, and DYLD_LIBRARY_PATH to run the programs. The steps below build with the same folder, so a missing file fails here.
 set -uo pipefail
 failed=""
 step() {
@@ -16,8 +17,9 @@ step() {
 cargo build -r -p azul-dll --features build-dll || { echo "=== FAILED: libazul"; exit 1; }
 mkdir -p target/azul-lib
 cp target/release/libazul.dylib target/azul-lib/
-cp target/codegen/dll_api_external.rs target/codegen/reexports.rs target/azul-lib/
+cp target/codegen/dll_api_external.rs target/codegen/reexports.rs target/codegen/inputs.json target/azul-lib/
 export AZ_LINK_PATH="$PWD/target/azul-lib"
+export AZ_CODEGEN_DIR="$PWD/target/azul-lib"
 export DYLD_LIBRARY_PATH="$PWD/target/azul-lib"
 step "build the programs" cargo build -r -p azlin-companion --bin AzCompanion --bin companion_sim
 cp target/release/AzCompanion target/release/companion_sim target/azul-lib/ 2>/dev/null || true

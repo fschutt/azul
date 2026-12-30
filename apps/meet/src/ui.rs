@@ -30,6 +30,7 @@ use azul_room_core::posting::{RoomLine, Standing, WayOut};
 use crate::{
     ids,
     device_state::DeviceState,
+    direct,
     nav,
     tiles::{self, TileKind},
     ui_parts::{Ground, PAGE_GROUND},
@@ -103,6 +104,8 @@ pub(crate) struct PersonView {
     pub speaking: bool,
     /// The safety code of the person's device (CRYPTO.md section 3), when known.
     pub code: Option<String>,
+    /// In a direct call: the safety words between this side and the person, in blocks (`code_blocks::words_text`).
+    pub words: Option<String>,
     /// The user compared it and marked the device verified.
     pub verified: bool,
     /// Whether the person is here (in the call) or on the way into it; `None`: waiting.
@@ -419,7 +422,7 @@ pub(crate) struct StageView {
     pub captions: Vec<(String, String)>,
     /// The controls are faded.
     pub idle: bool,
-    /// The people panel shows the safety codes.
+    /// The people panel shows the safety codes, in a direct call the safety words.
     pub codes: bool,
     pub fullscreen: bool,
     /// The time: "21:14".
@@ -430,8 +433,6 @@ pub(crate) struct StageView {
     pub scheduling: bool,
     /// The room page's facts stand at its side.
     pub facts: bool,
-    /// The safety words of a direct call.
-    pub words: String,
     /// The displays to choose from, and the one that is shared.
     pub displays: Vec<(u32, String)>,
     pub share_display: Option<u32>,
@@ -442,10 +443,10 @@ pub(crate) struct StageView {
 /// The direct-call screen's facts (`direct_call::view`).
 #[derive(Debug, Clone, Default)]
 pub(crate) struct DirectView {
-    /// This computer's address in the form chosen.
-    pub address: String,
-    /// The bare endpoint id is shown, else the full ticket.
-    pub id_only: bool,
+    /// This computer's address in the form chosen, and how a caller gets here by it.
+    pub address: direct::OwnAddress,
+    /// Why the form cannot be changed now (a key of the texts): its name stands there instead of the switch.
+    pub form_fixed: Option<&'static str>,
     /// "Copy" was clicked for it.
     pub copied: bool,
     /// The Call field as typed.
@@ -473,11 +474,11 @@ pub(crate) struct RecentRow {
     pub outgoing: bool,
 }
 
-/// The prompt of a direct call coming in, or of one more person whom somebody in the call brings in.
+/// The prompt of a direct call coming in, of one more person whom somebody in the call brings in, or of a relay that is not known here.
 #[derive(Debug, Clone)]
 pub(crate) struct IncomingView {
     pub name: String,
-    /// The safety words, in blocks that part between blocks only (`code_blocks::words_text`).
+    /// The safety words, in blocks that part between blocks only (`code_blocks::words_text`); empty when a relay is asked about.
     pub words: String,
     pub comes: Comes,
     /// What the buttons answer.
@@ -491,16 +492,24 @@ pub(crate) enum Comes {
     Calls,
     /// Somebody in the call, by this name, brings them in.
     BroughtBy(String),
+    /// This computer wants to connect to them, through this relay, which is not known here.
+    UsesRelay(String),
+    /// The same for an address that has no name yet: the one of the view is empty.
+    AddressUsesRelay(String),
 }
 
 impl IncomingView {
-    /// The line that says what is asked: "Ben calls you directly".
+    /// The line that says what is asked: "Ben calls you directly", "Carl uses the relay relay.example.com. ...".
     pub(crate) fn headline(&self) -> String {
         match &self.comes {
             Comes::Calls => t_args("azmeet-direct-calls-you", &[("name", Arg::from(self.name.as_str()))]),
             Comes::BroughtBy(by) => {
                 t_args("azmeet-direct-brings", &[("by", Arg::from(by.as_str())), ("name", Arg::from(self.name.as_str()))])
             }
+            Comes::UsesRelay(relay) => {
+                t_args("azmeet-direct-uses-relay", &[("name", Arg::from(self.name.as_str())), ("relay", Arg::from(relay.as_str()))])
+            }
+            Comes::AddressUsesRelay(relay) => t_args("azmeet-direct-address-uses-relay", &[("relay", Arg::from(relay.as_str()))]),
         }
     }
 
@@ -508,7 +517,7 @@ impl IncomingView {
     pub(crate) fn title(&self) -> &'static str {
         match self.comes {
             Comes::Calls => "azmeet-incoming-title",
-            Comes::BroughtBy(_) => "azmeet-direct-title",
+            Comes::BroughtBy(_) | Comes::UsesRelay(_) | Comes::AddressUsesRelay(_) => "azmeet-direct-title",
         }
     }
 }
@@ -727,6 +736,19 @@ pub(crate) fn notice_bar(view: &CallView, data: &RefAny, actions: &Actions) -> O
 /// A `<span>` of `s` in `css`.
 pub(crate) fn text(s: &str, css: &str) -> Dom {
     Dom::create_span_with_text(s).with_css(css)
+}
+
+/// Words with a name on one line of a narrow place, in `css`. The name gives way there (an ellipsis). The id that stands behind a name
+/// in a direct call has a box of its own, which does not.
+pub(crate) fn name_line(words: &str, css: &str) -> Dom {
+    let gives_way = format!("{css} white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0px;");
+    let Some((name, from_id)) = crate::direct::split_at_id(words) else {
+        return text(words, &gives_way);
+    };
+    Dom::create_div()
+        .with_css("display: flex; flex-direction: row; align-items: baseline; gap: 4px; min-width: 0px;")
+        .with_child(text(name, &gives_way))
+        .with_child(text(from_id, &format!("{css} white-space: nowrap; flex-shrink: 0;")))
 }
 
 /// A strings vector.
@@ -1395,26 +1417,34 @@ const QR_MODULE: usize = 3;
 /// form chosen), the Call field, what the call does, the recent calls, Back.
 pub(crate) fn direct_screen(view: &CallView, data: &RefAny, actions: &Actions) -> Dom {
     let d = &view.direct;
+    let (chosen, note) = match d.address.reach {
+        direct::Reach::Direct => (0, "azmeet-direct-with-addresses-note"),
+        direct::Reach::ThroughRelay | direct::Reach::RelayAwaited => (1, "azmeet-direct-without-addresses-note"),
+        direct::Reach::NoRelay => (1, "azmeet-direct-needs-relay"),
+    };
+    let address = match d.address.reach {
+        direct::Reach::RelayAwaited => t("azmeet-direct-relay-awaited"),
+        direct::Reach::Direct | direct::Reach::ThroughRelay | direct::Reach::NoRelay => d.address.text.clone(),
+    };
+    let forms = [t("azmeet-direct-with-addresses"), t("azmeet-direct-without-addresses")];
+    let form = match d.form_fixed {
+        None => Segmented::create(strings(&forms))
+            .with_selected_index(chosen)
+            .with_on_change(data.clone(), actions.direct_form)
+            .dom()
+            .with_id(ids::DIRECT_FORM),
+        Some(why) => Dom::create_div()
+            .with_css("display: flex; flex-direction: column;")
+            .with_child(text(&forms[chosen], "font-size: 0.9375rem;"))
+            .with_child(text(&t(why), &format!("white-space: normal; {SECONDARY}"))),
+    };
     let mut card = Dom::create_div()
         .with_css(CARD)
         .with_id(ids::DIRECT)
         .with_child(with_help(text(&t("azmeet-direct-your-address"), SECTION_TITLE), "azmeet-direct-intro"))
-        .with_child(
-            Segmented::create(strings(&[
-                t("azmeet-direct-with-addresses"),
-                t("azmeet-direct-id-only"),
-            ]))
-            .with_selected_index(usize::from(d.id_only))
-            .with_on_change(data.clone(), actions.direct_form)
-            .dom()
-            .with_id(ids::DIRECT_FORM),
-        )
+        .with_child(form)
         .with_child(text(
-            &t(if d.id_only {
-                "azmeet-direct-id-only-note"
-            } else {
-                "azmeet-direct-with-addresses-note"
-            }),
+            &t(note),
             &format!("margin: 4px 0px 6px 0px; white-space: normal; {SECONDARY}"),
         ))
         .with_child(
@@ -1422,7 +1452,7 @@ pub(crate) fn direct_screen(view: &CallView, data: &RefAny, actions: &Actions) -
                 .with_css(ROW)
                 .with_child(
                     text(
-                        &d.address,
+                        &address,
                         "font-size: 0.75rem; flex-grow: 1; min-width: 0px; overflow: hidden; white-space: \
                          nowrap; text-overflow: ellipsis; margin-right: 6px;",
                     )
@@ -1436,8 +1466,9 @@ pub(crate) fn direct_screen(view: &CallView, data: &RefAny, actions: &Actions) -
                         .with_css("flex-shrink: 0;"),
                 ),
         );
-    // The QR code of the address, when it fits one (a long ticket does not: its text is there).
-    if let Ok(symbol) = azul_appkit::qr::QrCode::encode(d.address.as_bytes()) {
+    // The QR code of the address, when there is one and it fits (a long ticket does not: its text is there).
+    let symbol = Some(d.address.text.as_bytes()).filter(|address| !address.is_empty()).map(azul_appkit::qr::QrCode::encode);
+    if let Some(Ok(symbol)) = symbol {
         card = card.with_child(
             Dom::create_div()
                 .with_css("display: flex; flex-direction: row; justify-content: center; margin: 10px 0px;")
@@ -1512,13 +1543,26 @@ pub(crate) fn direct_screen(view: &CallView, data: &RefAny, actions: &Actions) -
 }
 
 /// A direct call coming in: who calls, the safety words to read to each other, Accept and
-/// Decline. One more person for the call: who brings them, Let in and Decline.
+/// Decline. One more person for the call: who brings them, Let in and Decline. A relay that is not known here: its name, Connect
+/// once and Cancel.
 pub(crate) fn incoming_prompt(call: &IncomingView, data: &RefAny, actions: &Actions) -> Dom {
     let answer = crate::direct_call::answer_data(data, &call.question);
-    let (note, yes) = match call.comes {
-        Comes::Calls => ("azmeet-direct-words-note", "azmeet-direct-accept"),
-        Comes::BroughtBy(_) => ("azmeet-direct-words-note-newcomer", "azmeet-admit"),
+    let (note, yes, no) = match call.comes {
+        Comes::Calls => (Some("azmeet-direct-words-note"), "azmeet-direct-accept", "azmeet-direct-decline"),
+        Comes::BroughtBy(_) => (Some("azmeet-direct-words-note-newcomer"), "azmeet-admit", "azmeet-direct-decline"),
+        // (nobody is there yet to compare words with)
+        Comes::UsesRelay(_) | Comes::AddressUsesRelay(_) => (None, "azmeet-direct-connect-once", "azmeet-direct-cancel"),
     };
+    let mut asked = Dom::create_div()
+        .with_css("display: flex; flex-direction: column; flex-grow: 1; min-width: 0px; margin-right: 8px;")
+        .with_child(text(&call.headline(), "font-size: 0.9375rem; font-weight: bold; overflow-wrap: anywhere;"));
+    if let Some(note) = note {
+        asked.add_child(text(
+            &t_args("azmeet-direct-words", &[("words", Arg::from(call.words.as_str()))]),
+            "font-size: 0.8125rem; margin-top: 2px;",
+        ));
+        asked.add_child(text(&t(note), SECONDARY));
+    }
     Dom::create_div()
         .with_css(
             "display: flex; flex-direction: row; align-items: center; flex-wrap: wrap; padding: 10px \
@@ -1526,16 +1570,7 @@ pub(crate) fn incoming_prompt(call: &IncomingView, data: &RefAny, actions: &Acti
              system:control-background; @theme(flora) { border-radius: 5px; }",
         )
         .with_id(ids::DIRECT_INCOMING)
-        .with_child(
-            Dom::create_div()
-                .with_css("display: flex; flex-direction: column; flex-grow: 1; min-width: 0px; margin-right: 8px;")
-                .with_child(text(&call.headline(), "font-size: 0.9375rem; font-weight: bold;"))
-                .with_child(text(
-                    &t_args("azmeet-direct-words", &[("words", Arg::from(call.words.as_str()))]),
-                    "font-size: 0.8125rem; margin-top: 2px;",
-                ))
-                .with_child(text(&t(note), SECONDARY)),
-        )
+        .with_child(asked)
         .with_child(
             Button::with_type(label(yes), ButtonType::Primary)
                 .with_on_click(answer.clone(), actions.direct_accept)
@@ -1544,7 +1579,7 @@ pub(crate) fn incoming_prompt(call: &IncomingView, data: &RefAny, actions: &Acti
                 .with_css("margin-right: 6px; flex-shrink: 0;"),
         )
         .with_child(
-            Button::create(label("azmeet-direct-decline"))
+            Button::create(label(no))
                 .with_on_click(answer, actions.direct_decline)
                 .dom()
                 .with_id(ids::DIRECT_DECLINE)

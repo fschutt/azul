@@ -28,7 +28,7 @@ const KEY: &str = "0bd423167ad7aa8782f3c63fe16f69cfad47b292f92ac97f6599d625fe76a
 const NAMES: &str = "n1.s3-trial.azlin.io,b1.s3-trial.azlin.io";
 const ZONE: &str = "acme.azlin-challenge.test";
 const DAY: i64 = 86_400;
-/// 2026-10-02: the fixture certificate (2026-10-01 to 2026-12-30) is valid.
+/// 2026-10-02: the fixture certificate (2026-10-01 to 2049-12-30) is valid.
 const T: i64 = 1_790_900_000;
 
 fn names() -> Vec<String> {
@@ -470,7 +470,7 @@ fn the_cron_orders_a_nodes_certificate_one_step_per_tick_and_writes_it_back() {
     assert_eq!(field(c, "cert_pem"), json!(CERT));
     assert_eq!(field(c, "key_sha256"), json!(KEY));
     assert_eq!(field(c, "names"), json!(NAMES));
-    assert_eq!(field(c, "not_after"), json!(1_798_588_800));
+    assert_eq!(field(c, "not_after"), json!(2_524_435_200_i64));
     assert_eq!(ca.issued(), 1);
     assert_eq!(ca.record_count(), 0, "every TXT record is gone");
     // the next tick has nothing to do: the certificate is fresh

@@ -125,11 +125,11 @@ fn its_device_ends_what_its_own_session_cannot() {
 fn what_the_bridge_is_to_a_drive_can_be_unknown() {
     let dir = TempDir::new("bridge-device-of");
     let nobody_there = net::bind_loopback(0).unwrap().local_addr().unwrap().port();
-    let (mut options, _) = device_of_drives(&dir, &["d_1"], &format!("http://127.0.0.1:{nobody_there}"));
-    options.token_url = Some(format!("http://127.0.0.1:{nobody_there}"));
-    assert!(matches!(device_of(&options, "d_1"), Device::NotKnown(why) if !why.is_empty()));
-    options.token_url = Some(token_server(401, r#"{"error": "credentials_revoked", "message": "removed"}"#));
-    assert_eq!(device_of(&options, "d_1"), Device::No);
+    let nobody_there = format!("http://127.0.0.1:{nobody_there}");
+    let (options, _) = device_of_drives(&dir, &["d_1"], &nobody_there);
+    assert!(matches!(device_at(&options, "d_1", Some(nobody_there)), Device::NotKnown(why) if !why.is_empty()));
+    let removed = token_server(401, r#"{"error": "credentials_revoked", "message": "removed"}"#);
+    assert_eq!(device_at(&options, "d_1", Some(removed)), Device::No);
     let empty = TempDir::new("bridge-device-of-none");
     assert_eq!(device_of(&Options { state_dir: Some(empty.0.clone()), ..Default::default() }, "d_1"), Device::No);
 }
@@ -141,17 +141,17 @@ fn a_set_up_that_fails_leaves_the_drive_of_before() {
     let nobody_there = net::bind_loopback(0).unwrap().local_addr().unwrap().port();
     let token_url = format!("http://127.0.0.1:{nobody_there}");
     let (options, state) = device_of_drives(&dir, &["d_1"], &token_url);
-    let options = Options { token_url: Some(token_url.clone()), keyring: Some(String::from("file")), ..options };
+    let options = Options { keyring: Some(String::from("file")), ..options };
     let code = JoinCode {
         drive_id: String::from("d_2"),
         drive_token: String::from("dt_m.0.joins"),
         member: String::from("bridge-aaaaaaaa-m_1"),
         name: String::from("Azlin Bridge"),
-        token_url,
+        token_url: token_url.clone(),
         key_seal: None,
         key_id: None,
     };
-    assert!(set_up(&options, Some(&code), &nobody).is_err());
+    assert!(set_up_at(&options, Some(&code), &nobody, Some(token_url)).is_err());
     assert_eq!(AccountFile::load(&state.account_file()).unwrap().get(None).map(|d| d.id.as_str()), Some("d_1"));
 }
 

@@ -133,6 +133,14 @@ pub(crate) fn code_dom(code: &str, rem: f32, bold: bool) -> Dom {
         })
 }
 
+/// Safety words with their label over them, `words` as [`words_text`] has them. For a row of a list.
+pub(crate) fn labelled_words(g: &crate::ui_parts::Ground, words: &str) -> Dom {
+    Dom::create_div()
+        .with_css("display: flex; flex-direction: column; gap: 2px; min-width: 0px;")
+        .with_child(ui::text(&t("azmeet-safety-words-label"), &g.note()))
+        .with_child(ui::text(words, &format!("font-size: {ROW_REM}rem; line-height: 1.5; user-select: text;")))
+}
+
 /// A code with its label over it: "Safety code", then the blocks. For a row of a list.
 pub(crate) fn labelled(g: &crate::ui_parts::Ground, code: &str) -> Dom {
     if code.trim().is_empty() {

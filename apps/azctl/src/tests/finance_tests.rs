@@ -212,6 +212,7 @@ fn the_calculator_and_the_jurisdiction_code_reach_their_fetches() {
 
 #[test]
 fn the_calculators_fields_become_azctls_flags_or_say_what_is_wrong() {
+    let _words = crate::l10n::in_english();
     let none = Forms::default();
     assert_eq!(model_args(&none), Ok(Vec::new()), "empty: azctl's own figures");
     let mut f = Forms::default();
@@ -236,6 +237,7 @@ fn the_calculators_fields_become_azctls_flags_or_say_what_is_wrong() {
 
 #[test]
 fn a_books_year_and_a_jurisdiction_code_are_checked() {
+    let _words = crate::l10n::in_english();
     assert_eq!(books_year(" 2026 "), Ok("2026".to_string()));
     assert!(books_year("26").is_err());
     assert!(books_year("1999").is_err());
@@ -254,6 +256,7 @@ fn a_books_year_and_a_jurisdiction_code_are_checked() {
 
 #[test]
 fn the_filings_are_written_into_the_finance_folder() {
+    let _words = crate::l10n::in_english();
     let dir = Path::new("/Users/me/Documents/Azlin/finance");
     let joined = |r: Result<Vec<String>, String>| r.expect("valid").join(" ");
     let at = |name: &str| dir.join(name).display().to_string();
@@ -309,6 +312,7 @@ fn the_cost_model_brings_break_even_runway_and_the_five_kinds_of_cost() {
 
 #[test]
 fn the_asset_register_and_the_books_add_up() {
+    let _words = crate::l10n::in_english();
     let FinanceBody::Assets(a) = finance(fixture!("finance-assets.json")) else {
         panic!("assets")
     };
@@ -374,6 +378,7 @@ fn the_new_schemes_and_filings_have_words() {
 
 #[test]
 fn the_projection_fields_become_azctls_flags_or_say_what_is_wrong() {
+    let _words = crate::l10n::in_english();
     let forms = Forms::default();
     let args = project_args(&forms).expect("the defaults are valid");
     assert_eq!(

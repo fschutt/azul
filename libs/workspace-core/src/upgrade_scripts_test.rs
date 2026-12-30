@@ -50,13 +50,14 @@ impl Bed {
         program(&bed.at("bin/sudo"), "#!/bin/sh\n[ \"$1\" = -n ] && shift\nexec \"$@\"\n");
         let at = bed.at("").display().to_string();
         let at = at.trim_end_matches('/');
-        // a start is written down with the program and the mail the server finds
+        // a start is written down with the program and the mail the server finds. With the file `fires` the time of what the server is to do
+        // later comes while a script asks for the process of the service; until that has ended, its unit cannot be made again
         program(
             &bed.at("bin/systemctl"),
-            &format!("#!/bin/sh\ncase \"$*\" in *azlin-upgrade-open*) exit 0 ;; set-property*) echo \"$*\" >> '{at}/lifted'; exit 0 ;; esac\ncase \"$1\" in\n  is-active) cat '{at}/service' ;;\n  stop) echo inactive > '{at}/service' ;;\n  start|restart) echo active > '{at}/service'; L=$(readlink '{at}/opt/bin'); echo \"$1 ${{L##*/}} $(cat '{at}'/lib/data/* 2>/dev/null | tr -d '\\n')\" >> '{at}/starts' ;;\n  show) cat '{at}/pid' 2>/dev/null || echo 0 ;;\nesac\n"),
+            &format!("#!/bin/sh\ncase \"$*\" in stop*azlin-upgrade-open.service*) if [ -e '{at}/late-runs' ]; then kill \"$(cat '{at}/late-runs')\"; rm '{at}/late-runs'; fi; exit 0 ;; *azlin-upgrade-open*) exit 0 ;; set-property*) echo \"$*\" >> '{at}/lifted'; exit 0 ;; esac\ncase \"$1\" in\n  is-active) cat '{at}/service' ;;\n  stop) echo inactive > '{at}/service' ;;\n  start|restart) echo active > '{at}/service'; L=$(readlink '{at}/opt/bin'); echo \"$1 ${{L##*/}} $(cat '{at}'/lib/data/* 2>/dev/null | tr -d '\\n')\" >> '{at}/starts' ;;\n  show) if [ -e '{at}/fires' ]; then rm '{at}/fires'; sh -c \"$(cat '{at}/late')\" >/dev/null 2>&1 8>&- & echo $! > '{at}/late-runs'; sleep 0.5; fi; cat '{at}/pid' 2>/dev/null || echo 0 ;;\nesac\n"),
         );
         // what the server is to do by itself later is written down
-        program(&bed.at("bin/systemd-run"), &format!("#!/bin/sh\ncase \"$*\" in *--on-active=*) for L; do :; done; printf '%s' \"$L\" > '{at}/late' ;; esac\n"));
+        program(&bed.at("bin/systemd-run"), &format!("#!/bin/sh\ncase \"$*\" in *--on-active=*) if [ -e '{at}/late-runs' ]; then echo 'Unit azlin-upgrade-open.service was already loaded' >&2; exit 1; fi; for L; do :; done; printf '%s' \"$L\" > '{at}/late' ;; esac\n"));
         // a disk without room, when the file `full` is there
         program(&bed.at("bin/df"), &format!("#!/bin/sh\nif [ -e '{at}/full' ]; then echo head; echo 'disk 1000 990 10 99% /'; else exec /bin/df \"$@\"; fi\n"));
         // a disk of its own for the folder that `mounted` names
@@ -274,6 +275,43 @@ fn nobody_reaches_the_new_version_until_it_was_tested_or_the_app_stayed_away() {
     // a person may go back, and the mail is in the folder of the failed try
     bed.ok(&rollback("1"));
     assert_eq!(fs::read_to_string(bed.at("backups").join(format!("failed-{NEW}-{STARTED}/var-lib-stalwart/data/d"))).unwrap(), "later");
+}
+
+/// The server opens by itself while a script of the upgrade works: a way back has seen that nobody else reached the new version, and a mail that
+/// comes in after that is lost with it.
+#[test]
+fn the_server_does_not_open_by_itself_while_a_script_of_the_upgrade_works() {
+    let begun = || {
+        let bed = Bed::copied();
+        bed.link(NEW);
+        bed.marker("replaced", &bed.backup_line());
+        bed.ok(&Upgrade::script(START, &[]));
+        bed
+    };
+    let is_held = |bed: &Bed| bed.at("run/azlin-hold.conf").exists();
+    // the time comes while another script has the lock, here one that works until its file is away
+    let bed = begun();
+    let mut other = bed.command(&Upgrade::script("@@PRELUDE@@@@LOCK@@: > @@LOCK_FOLDER@@/works\nwhile [ -e @@LOCK_FOLDER@@/works ]; do sleep 0.1; done\n", &[])).spawn().unwrap();
+    for _ in 0..100 {
+        if bed.at("lock/works").exists() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    assert!(bed.at("lock/works").exists(), "the other script did not begin");
+    let mut late = bed.command(&fs::read_to_string(bed.at("late")).unwrap()).spawn().unwrap();
+    std::thread::sleep(Duration::from_millis(500));
+    assert!(is_held(&bed) && !bed.at("lifted").exists() && late.try_wait().unwrap().is_none(), "it waits");
+    fs::remove_file(bed.at("lock/works")).unwrap();
+    assert!(other.wait().unwrap().success() && late.wait().unwrap().success());
+    assert!(!is_held(&bed) && bed.at("lifted").exists());
+    // the time of the first start comes while "Continue" starts the new version again: the one of the second start counts
+    let bed = begun();
+    fs::write(bed.at("fires"), "").unwrap();
+    bed.ok(&Upgrade::script(START, &[]));
+    assert!(!bed.at("fires").exists());
+    std::thread::sleep(Duration::from_millis(500));
+    assert!(is_held(&bed) && !bed.at("lifted").exists());
 }
 
 #[test]

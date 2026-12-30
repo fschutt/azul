@@ -40,6 +40,7 @@ use crate::{
     cache_meta,
     cache_trust::{self, Pool, Signing, Trust, DOMAIN_STEP},
     clock::ago,
+    disk_names::{DiskNames, Kind},
     git::Repository,
     job_run::glob_match,
     standing::KeptFor,
@@ -75,6 +76,8 @@ const OF_REF: char = '#';
 const MOST_ENTRY_BYTES: u64 = 64 << 20;
 /// The longest path in an entry.
 const MOST_PATH_BYTES: usize = 1024;
+/// The largest `Cargo.toml` that is read.
+const MOST_MANIFEST_BYTES: u64 = 4 << 20;
 
 /// The refs whose pushes write entries of scope `push`, as globs; `AZCI_STEP_PROTECTED` replaces them.
 pub static PROTECTED: [&str; 3] = ["refs/heads/main", "refs/heads/master", "refs/tags/*"];
@@ -481,20 +484,19 @@ fn list_files(root: &Path) -> Result<Vec<String>, String> {
     let mut names: BTreeSet<String> = BTreeSet::new();
     if root.join(".git").exists() {
         let list = Repository::as_the_person_sees_it(root)?.out(&["ls-files", "-z", "--cached", "--others", "--exclude-standard"])?;
-        for name in list.split(|b| *b == 0).filter(|n| !n.is_empty()) {
-            names.insert(String::from_utf8_lossy(name).into_owned());
-        }
+        names.extend(crate::git::file_names(&list)?.into_iter().map(str::to_string));
     } else {
         let mut folders = vec![String::new()];
         while let Some(folder) = folders.pop() {
             let at = if folder.is_empty() { root.to_path_buf() } else { root.join(&folder) };
             for item in fs::read_dir(&at).map_err(|e| io_err(&at, e))? {
                 let item = item.map_err(|e| io_err(&at, e))?;
-                let name = item.file_name().to_string_lossy().into_owned();
-                let path = if folder.is_empty() { name.clone() } else { format!("{folder}/{name}") };
+                let name = item.file_name();
+                let name = crate::git::file_name(name.as_encoded_bytes()).map_err(|why| format!("{}: {why}", at.display()))?;
+                let path = if folder.is_empty() { name.to_string() } else { format!("{folder}/{name}") };
                 let kind = item.file_type().map_err(|e| io_err(&item.path(), e))?;
                 if kind.is_dir() {
-                    if !SKIPPED_FOLDERS.contains(&name.as_str()) {
+                    if !SKIPPED_FOLDERS.contains(&name) {
                         folders.push(path);
                     }
                 } else {
@@ -508,12 +510,14 @@ fn list_files(root: &Path) -> Result<Vec<String>, String> {
     }
     let mut files = Vec::new();
     for name in names {
-        if name.chars().any(char::is_control) {
-            continue;
-        }
-        // a file that git lists and the work copy deleted, and a folder of a submodule, are no dependency
-        if fs::symlink_metadata(root.join(&name)).is_ok_and(|m| m.is_file() || m.file_type().is_symlink()) {
-            files.push(name);
+        let place = root.join(&name);
+        match fs::symlink_metadata(&place) {
+            Ok(meta) if meta.is_file() || meta.file_type().is_symlink() => files.push(name),
+            // a folder of a submodule, and a pipe, are no dependency
+            Ok(_) => {}
+            // neither is a file that git lists and the work copy deleted
+            Err(e) if matches!(e.kind(), std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory) => {}
+            Err(e) => return Err(io_err(&place, e)),
         }
     }
     if files.len() > MOST_FILES {
@@ -523,24 +527,22 @@ fn list_files(root: &Path) -> Result<Vec<String>, String> {
 }
 
 fn file_hash(root: &Path, path: &str) -> Result<String, String> {
-    let full = root.join(path);
-    let meta = fs::symlink_metadata(&full).map_err(|e| io_err(&full, e))?;
-    if meta.file_type().is_symlink() {
-        let target = fs::read_link(&full).map_err(|e| io_err(&full, e))?;
-        return Ok(cache::id_of(HashRole::Content, &[b"link:".as_slice(), target.to_string_lossy().as_bytes()]));
+    match step_read::below(root, path)? {
+        Stands::File(open) => open.id(),
+        Stands::Link(target) => Ok(cache::id_of(HashRole::Content, &[b"link:".as_slice(), target.as_os_str().as_encoded_bytes()])),
+        Stands::Folder(_) | Stands::Nothing => Err(format!("{path}: no file is there any more")),
+        Stands::Other(shown) => Err(step_read::no_file(&shown)),
     }
-    cache::file_id(HashRole::Content, &full).map_err(|e| io_err(&full, e))
 }
 
 /// The manifests of the checkout: the folder of each (empty for the root) and its table.
 fn manifests_of(root: &Path, all: &[String]) -> Result<Vec<(String, toml::Table)>, String> {
     let mut found = Vec::new();
     for path in all.iter().filter(|p| *p == "Cargo.toml" || p.ends_with("/Cargo.toml")) {
-        let full = root.join(path);
         if crate::step_place::link_on_the_way(root, path).is_some() {
             return Err(format!("{path} is reached through a link: only the files of the checkout are read"));
         }
-        let text = fs::read_to_string(&full).map_err(|e| io_err(&full, e))?;
+        let text = step_read::file(root, path)?.text(MOST_MANIFEST_BYTES)?;
         let table: toml::Table = toml::from_str(&text).map_err(|e| format!("{path}: {e}"))?;
         found.push((path.trim_end_matches("Cargo.toml").trim_end_matches('/').to_string(), table));
     }
@@ -654,6 +656,10 @@ fn select(root: &Path, all: &[String], patterns: &[String], outputs: &[String]) 
             None => all.iter().filter(|p| matches(pattern, p)).cloned().collect(),
         };
         found.retain(|p| !under_outputs(p, outputs));
+        // the text of a key has one line for each file
+        if let Some(name) = found.iter().find(|name| name.contains(char::is_control)) {
+            return Err(format!("the name of the file {name:?} has a line break or another sign that is no letter.\nNext: rename the file"));
+        }
         if found.is_empty() {
             return Err(format!("the pattern {pattern} matches no file"));
         }
@@ -948,7 +954,8 @@ fn write_archive(root: &Path, files: &[FileInfo], to: &Path) -> Result<(), Strin
     out.flush().map_err(fail)
 }
 
-/// Reads an archive into `into`, file after file as the entry lists them, and checks the size and the hash of each.
+/// Reads an archive into the new folder `into`, file after file as the entry lists them, and checks the size and the hash of each. It has files only, so there
+/// is no link to write through; two names that are one on this disk are refused.
 fn unpack(archive: &Path, into: &Path, entry: &StepEntry) -> Result<(), String> {
     let fail = |e: io::Error| io_err(archive, e);
     let mut input = io::BufReader::new(fs::File::open(archive).map_err(fail)?);
@@ -958,6 +965,7 @@ fn unpack(archive: &Path, into: &Path, entry: &StepEntry) -> Result<(), String> 
         return Err("the archive is of another format".to_string());
     }
     let mut unpacker = zstd::bulk::Decompressor::new().map_err(|e| format!("zstd: {e}"))?;
+    let mut names = DiskNames::of(into);
     for expected in &entry.files {
         let mut kind = [0u8; 1];
         input.read_exact(&mut kind).map_err(fail)?;
@@ -975,6 +983,7 @@ fn unpack(archive: &Path, into: &Path, entry: &StepEntry) -> Result<(), String> 
         if path != expected.path.as_bytes() || size != expected.size || mode != expected.mode {
             return Err(format!("the archive holds {} where the entry lists {}", String::from_utf8_lossy(&path), expected.path));
         }
+        names.check(&expected.path, Kind::Single)?;
         let target = into.join(&expected.path);
         if let Some(parent) = target.parent() {
             fs::create_dir_all(parent).map_err(|e| io_err(parent, e))?;
@@ -1006,6 +1015,7 @@ fn unpack(archive: &Path, into: &Path, entry: &StepEntry) -> Result<(), String> 
             use std::os::unix::fs::PermissionsExt;
             fs::set_permissions(&target, fs::Permissions::from_mode(expected.mode & 0o777)).map_err(|e| io_err(&target, e))?;
         }
+        names.placed(&expected.path)?;
     }
     let mut end = [0u8; 1];
     input.read_exact(&mut end).map_err(fail)?;
@@ -1644,7 +1654,12 @@ fn collect_outputs(root: &Path, outputs: &[String]) -> Result<Vec<FileInfo>, Str
             Stands::Nothing => return Err(format!("the output {path} is missing after the job")),
             Stands::Link(_) => return Err(format!("{path} is a link: an output holds files")),
             Stands::Other(shown) => return Err(step_read::no_file(&shown)),
-            Stands::Folder(folder) => stack.extend(folder.names()?.iter().map(|name| format!("{path}/{}", name.to_string_lossy()))),
+            Stands::Folder(folder) => {
+                for name in folder.names()? {
+                    let name = crate::git::file_name(name.as_encoded_bytes()).map_err(|why| format!("{path}: {why}"))?;
+                    stack.push(format!("{path}/{name}"));
+                }
+            }
             Stands::File(open) => {
                 if path.chars().any(char::is_control) {
                     return Err(format!("{path:?} has a control character in its name"));

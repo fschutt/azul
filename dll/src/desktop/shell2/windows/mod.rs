@@ -79,6 +79,7 @@ use self::{
 use crate::desktop::{
     shell2::common::{
         event::{self, PlatformWindow, BUTTON_STATE_LEFT, BUTTON_STATE_NONE},
+        first_finger::{self, TouchPhase},
         Compositor, WindowError,
     },
     wr_translate2::{
@@ -3408,18 +3409,22 @@ static CACHED_DEF_WINDOW_PROC_W: std::sync::atomic::AtomicPtr<core::ffi::c_void>
 
 // Win32 message handler
 impl Win32Window {
-    /// Feed a `WM_POINTER` pen/touch sample into pen and touch state (`is_up` = `WM_POINTERUP`);
-    /// no-op on pre-Windows 8 hosts lacking pointer APIs.
+    /// Feed a `WM_POINTER` pen/touch sample into pen and touch state (`phase`: it lifted with `WM_POINTERUP`, or the system called
+    /// it off); no-op on pre-Windows 8 hosts lacking pointer APIs.
     ///
     /// Returns `true` if input state changed so the caller runs a state-diff pass.
-    unsafe fn feed_pointer(&mut self, hwnd: HWND, pointer_id: u32, is_up: bool) -> bool {
+    unsafe fn feed_pointer(&mut self, hwnd: HWND, pointer_id: u32, phase: TouchPhase) -> bool {
         use winapi::um::winuser::{
-            PEN_FLAG_BARREL, PEN_FLAG_ERASER, POINTER_FLAG_INCONTACT, POINTER_PEN_INFO,
-            POINTER_TOUCH_INFO, PT_PEN, PT_TOUCH,
+            PEN_FLAG_BARREL, PEN_FLAG_ERASER, POINTER_FLAG_INCONTACT, POINTER_FLAG_PRIMARY,
+            POINTER_PEN_INFO, POINTER_TOUCH_INFO, PT_PEN, PT_TOUCH,
         };
         let get_type = match self.win32.user32.GetPointerType {
             Some(f) => f,
             None => return false,
+        };
+        let is_up = match phase {
+            TouchPhase::Began | TouchPhase::Moved => false,
+            TouchPhase::Ended | TouchPhase::Cancelled => true,
         };
         let mut ptype: u32 = 0;
         if get_type(pointer_id, &mut ptype) == 0 {
@@ -3534,13 +3539,22 @@ impl Win32Window {
                 let window_position = self.common.current_window_state().position;
                 if let Some(lw) = self.common.layout_window.as_mut() {
                     let gid = pointer_id as u64;
-                    if is_up {
-                        lw.gesture_drag_manager.touch_up(gid, pos, now, screen);
-                    } else if was_present {
-                        lw.gesture_drag_manager.touch_move(gid, pos, now, screen);
-                    } else {
-                        lw.gesture_drag_manager
-                            .touch_down(gid, pos, now, window_position, screen);
+                    let gestures = &mut lw.gesture_drag_manager;
+                    // The primary finger is the one that lands while no other is down. Windows does not tell every end: a touch
+                    // that it takes over (a pan) can go without `WM_POINTERUP`.
+                    let is_first = ti.pointerInfo.pointerFlags & POINTER_FLAG_PRIMARY != 0;
+                    match phase {
+                        TouchPhase::Ended => gestures.touch_up(gid, pos, now, screen),
+                        TouchPhase::Cancelled => gestures.touch_cancel(gid),
+                        TouchPhase::Began | TouchPhase::Moved if was_present => {
+                            gestures.touch_move(gid, pos, now, screen);
+                        }
+                        TouchPhase::Began | TouchPhase::Moved if is_first => {
+                            gestures.first_touch_down(gid, pos, now, window_position, screen)
+                        }
+                        TouchPhase::Began | TouchPhase::Moved => {
+                            gestures.touch_down(gid, pos, now, window_position, screen)
+                        }
                     }
                 }
             }
@@ -3553,14 +3567,46 @@ impl Win32Window {
 
     /// Call [`Self::feed_pointer`] and run a state-diff pass before `DefWindowProc` promotes the
     /// pointer event to `WM_MOUSE`, which does not fire for secondary touch contacts.
-    unsafe fn feed_pointer_and_dispatch(&mut self, hwnd: HWND, pointer_id: u32, is_up: bool) {
+    unsafe fn feed_pointer_and_dispatch(&mut self, hwnd: HWND, pointer_id: u32, phase: TouchPhase) {
         let prev_snapshot = self.common.current_window_state().clone();
-        if !self.feed_pointer(hwnd, pointer_id, is_up) {
+        if !self.feed_pointer(hwnd, pointer_id, phase) {
             return;
         }
         self.set_previous_window_state(prev_snapshot);
         let r = self.process_window_events(0);
         self.route_main_window_result(hwnd, r);
+    }
+
+    /// A sample of the mouse for the gestures (`record_input_sample`). None for the mouse that Windows makes of a finger:
+    /// `feed_pointer` has recorded the finger.
+    fn record_mouse_sample(
+        &mut self,
+        at: LogicalPosition,
+        button_state: u8,
+        is_button_down: bool,
+        is_button_up: bool,
+        on_screen: LogicalPosition,
+    ) {
+        let user32 = &self.win32.user32;
+        let tells_fingers = user32.GetPointerType.is_some() && user32.GetPointerTouchInfo.is_some();
+        let extra = unsafe { (user32.GetMessageExtraInfo)() } as usize;
+        let source = event::win32_pointer_source_from_extra_info(extra);
+        if first_finger::is_recorded_as_a_finger(source, tells_fingers) {
+            return;
+        }
+        self.record_input_sample(
+            at,
+            button_state,
+            is_button_down,
+            is_button_up,
+            Some(on_screen),
+        );
+    }
+
+    /// The release of a held button will not come to this window (`first_finger::the_button_is_lost`).
+    fn let_go_of_the_lost_button(&mut self, hwnd: HWND, site: &str) {
+        let result = first_finger::the_button_is_lost(self, site);
+        self.route_main_window_result(hwnd, result);
     }
 
     /// Arm one-shot `WM_MOUSELEAVE` tracking; re-armed after each move and after mouse capture
@@ -3835,6 +3881,8 @@ unsafe extern "system" fn window_proc(
     const WM_POINTERUPDATE: u32 = 0x0245;
     const WM_POINTERDOWN: u32 = 0x0246;
     const WM_POINTERUP: u32 = 0x0247;
+    const WM_CANCELMODE: u32 = 0x001F;
+    const WM_CAPTURECHANGED: u32 = 0x0215;
 
     // IME (Input Method Editor) messages
     const WM_IME_SETCONTEXT: u32 = 0x0281;
@@ -4407,7 +4455,7 @@ unsafe extern "system" fn window_proc(
                 let hf = hidpi_factor;
                 azul_core::geom::LogicalPosition::new(pt.x as f32 / hf, pt.y as f32 / hf)
             };
-            window.record_input_sample(logical_pos, button_state, false, false, Some(screen_pos));
+            window.record_mouse_sample(logical_pos, button_state, false, false, screen_pos);
 
             // Resolve hit-test via the shared CPU hit-tester for all render modes (pushed once below).
             let hit_test = window.common.perform_hit_test(logical_pos);
@@ -4507,13 +4555,57 @@ unsafe extern "system" fn window_proc(
             // Capture active pointer ID for pen haptics (`PenDevice::GetFromPointerId` only
             // resolves while the pen is in range).
             crate::desktop::extra::haptics::windows::note_pen_pointer(pointer_id);
-            window.feed_pointer_and_dispatch(hwnd, pointer_id, false);
+            let phase = if msg == WM_POINTERDOWN {
+                TouchPhase::Began
+            } else {
+                TouchPhase::Moved
+            };
+            window.feed_pointer_and_dispatch(hwnd, pointer_id, phase);
             def_window_proc_w(hwnd, msg, wparam, lparam)
         }
         WM_POINTERUP => {
+            const POINTER_MESSAGE_FLAG_PRIMARY: usize = 0x2000;
+            const POINTER_MESSAGE_FLAG_CANCELED: usize = 0x8000;
             let pointer_id = (wparam & 0xFFFF) as u32;
-            window.feed_pointer_and_dispatch(hwnd, pointer_id, true);
+            let flags = wparam >> 16;
+            // The system called the touch off (a palm, a gesture of its own).
+            let called_off = flags & POINTER_MESSAGE_FLAG_CANCELED != 0;
+            let phase = if called_off {
+                TouchPhase::Cancelled
+            } else {
+                TouchPhase::Ended
+            };
+            window.feed_pointer_and_dispatch(hwnd, pointer_id, phase);
+            // The mouse it makes is of the primary finger: that one clicks and drops nothing, whether `WM_LBUTTONUP` still comes
+            // or not.
+            let source = window
+                .common
+                .current_window_state()
+                .mouse_state
+                .pointer_source;
+            if called_off
+                && flags & POINTER_MESSAGE_FLAG_PRIMARY != 0
+                && source == azul_core::events::PointerSource::Touchscreen
+            {
+                window.let_go_of_the_lost_button(hwnd, "windows.wm_pointerup.called_off");
+            }
             def_window_proc_w(hwnd, msg, wparam, lparam)
+        }
+
+        WM_CANCELMODE => {
+            // A dialog came up, or this window was switched off: the release of a held button does not come here any more.
+            window.let_go_of_the_lost_button(hwnd, "windows.wm_cancelmode");
+            // It lets go of the capture.
+            def_window_proc_w(hwnd, msg, wparam, lparam)
+        }
+
+        WM_CAPTURECHANGED => {
+            // `lparam` is the window that has the mouse now. None, or this one: that is a `ReleaseCapture` or a `SetCapture` of
+            // our own, which comes in the middle of a handler, and nothing is lost.
+            if lparam != 0 && lparam != hwnd as dlopen::LPARAM {
+                window.let_go_of_the_lost_button(hwnd, "windows.wm_capturechanged");
+            }
+            0
         }
 
         WM_LBUTTONDOWN => {
@@ -4604,13 +4696,7 @@ unsafe extern "system" fn window_proc(
                 let hf = hidpi_factor;
                 azul_core::geom::LogicalPosition::new(pt.x as f32 / hf, pt.y as f32 / hf)
             };
-            window.record_input_sample(
-                logical_pos,
-                BUTTON_STATE_LEFT,
-                true,
-                false,
-                Some(screen_pos),
-            );
+            window.record_mouse_sample(logical_pos, BUTTON_STATE_LEFT, true, false, screen_pos);
 
             // Resolve hit-test via the shared CPU hit-tester for all render modes (pushed once below).
             let hit_test = window.common.perform_hit_test(logical_pos);
@@ -4686,13 +4772,7 @@ unsafe extern "system" fn window_proc(
                 let hf = hidpi_factor;
                 azul_core::geom::LogicalPosition::new(pt.x as f32 / hf, pt.y as f32 / hf)
             };
-            window.record_input_sample(
-                logical_pos,
-                BUTTON_STATE_NONE,
-                false,
-                true,
-                Some(screen_pos),
-            );
+            window.record_mouse_sample(logical_pos, BUTTON_STATE_NONE, false, true, screen_pos);
 
             // Resolve hit-test via the shared CPU hit-tester for all render modes (pushed once below).
             let hit_test = window.common.perform_hit_test(logical_pos);

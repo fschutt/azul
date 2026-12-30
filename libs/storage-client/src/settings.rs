@@ -20,14 +20,16 @@ use crate::{node::NodeAt, uploads::Uploads};
 #[derive(Clone)]
 pub struct ClientSettings {
     /// Where the client keeps its journal and what it has seen. The folder belongs to this client
-    /// alone; a second one that opens it is refused.
+    /// alone; a second one that opens it is refused. In a backup it belongs together with the data of
+    /// the program: what the one has sent, the other has to know.
     pub folder: PathBuf,
     /// By what a map of the storage is believed: the name of the root key, out of the `azlin://`
     /// text. The client checks every map itself; there is no way to hand one in.
     pub anchors: Anchors,
     /// Nodes that are known without a map, for example the one of an `azlin://` text. After the
     /// first map only its nodes are asked. An address here then goes before the one in the map, for
-    /// a node that this device reaches another way. The node proves its key in every case.
+    /// a node that this device reaches another way, and the one in the map is tried after it. The node
+    /// proves its key in every case.
     pub nodes: Vec<NodeAt>,
     /// The version of the program. A node says so when it is too old.
     pub version: ClientVersion,
@@ -58,6 +60,10 @@ impl fmt::Debug for ClientSettings {
 pub struct Limits {
     /// How long a node may take until the connection stands and its proof is there.
     pub connect: Duration,
+    /// How long the client waits for one node before it tries the next one as well. The first one that
+    /// proves who it is gets the question, and the other connections are dropped. So `connect` is
+    /// waited out only when no node answers at all.
+    pub next: Duration,
     /// How long a node may take for an answer, besides the time that a body needs on the way.
     pub answer: Duration,
     /// The slowest line that is still waited for, in bytes per second: a body of 4 MiB may take
@@ -82,6 +88,7 @@ impl Limits {
     /// The limits of an app.
     pub const STANDARD: Limits = Limits {
         connect: Duration::from_secs(10),
+        next: Duration::from_millis(300),
         answer: Duration::from_secs(30),
         slowest: 16 * 1024,
         attempts: RETRY_ATTEMPTS,
@@ -107,6 +114,7 @@ impl Limits {
             }
         };
         is_set("connect", self.connect)?;
+        is_set("next", self.next)?;
         is_set("answer", self.answer)?;
         is_set("wait", self.wait)?;
         is_set("idle", self.idle)?;

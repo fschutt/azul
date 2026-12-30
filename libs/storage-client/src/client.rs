@@ -3,6 +3,7 @@
 use std::{
     fmt,
     future::Future,
+    pin::Pin,
     sync::{Arc, Mutex},
     time::Duration,
 };
@@ -42,6 +43,11 @@ use crate::{
 
 /// A client of one storage. A program has one for each storage that it uses, and shares it between
 /// its tasks in an `Arc`.
+///
+/// A call needs less than 256 KiB of the stack of the thread that waits for it, also in a debug build.
+/// That is half of what a second thread has on macOS and iOS. About 130 KiB of it is the check of one
+/// signature: that of a log entry is checked on the thread that waits, in a release build too. The
+/// threads of the runtime need their ordinary size: they check the other signatures and make them.
 pub struct Client {
     pub(crate) limits: Limits,
     pub(crate) tasks: Arc<Tasks>,
@@ -166,7 +172,11 @@ impl Client {
             .map_err(|_| NoStart::NoRuntime)?
             .map_err(NoStart::Folder)?;
         let pool = Pool::new(&settings, Arc::clone(&tasks)).map_err(NoStart::Tls)?;
-        let (chart, mapped) = Chart::from_kept(settings.anchors, map).map_err(|why| match why {
+        let kept = tasks
+            .blocking(move || Chart::from_kept(settings.anchors, map))
+            .await;
+        let kept = kept.map_err(|_| NoStart::NoRuntime)?;
+        let (chart, mapped) = kept.map_err(|why| match why {
             NotKept::Disk(why) => NoStart::Folder(why),
             NotKept::Map(why) => NoStart::Map(why),
         })?;
@@ -217,9 +227,15 @@ impl Client {
     }
 
     /// Runs `work` until it is done or the client is stopped.
+    ///
+    /// The work comes in a box, and so does each step below it that has steps of its own. An `async`
+    /// function holds every value that it needs until its end, and all that the functions hold for which
+    /// it waits. Each call copies that onto the stack, in a debug build several times. Without the boxes
+    /// one move of a head took 1 MiB of it. The thread may have 512 KiB, on macOS and iOS for example,
+    /// and there the program ends without a word. `tests/stack.rs` holds the limit.
     pub(crate) async fn until_stopped<T>(
         &self,
-        work: impl Future<Output = Result<T, NotDone>> + Send,
+        work: Pin<Box<impl Future<Output = Result<T, NotDone>> + Send>>,
     ) -> Result<T, NotDone> {
         let mut is_stopped = self.is_stopped.subscribe();
         tokio::select! {
@@ -273,6 +289,27 @@ impl Client {
         Q: Ask + Send + Sync,
         Q::Answer: Send,
     {
+        let asked = Box::pin(self.asking(attempts, make, body, length, whom)).await;
+        asked.map_err(|why| match why {
+            // Between two attempts something else can fail, for example the way to a newer map. That
+            // says nothing about an attempt that got lost before.
+            Unanswered::Over(why) => Unanswered::Over(attempts.over(why)),
+            why => why,
+        })
+    }
+
+    async fn asking<Q>(
+        &self,
+        attempts: &mut Attempts,
+        make: impl Fn(Option<MapEpoch>) -> Result<Q, NotDone> + Send + Sync,
+        body: Bytes,
+        length: u64,
+        whom: Whom,
+    ) -> Result<Answer<Q::Answer>, Unanswered>
+    where
+        Q: Ask + Send + Sync,
+        Q::Answer: Send,
+    {
         self.bring_map().await?;
         let time = self
             .limits
@@ -281,12 +318,12 @@ impl Client {
         loop {
             let question = make(self.chart.epoch())?;
             let sending = Sending::new(question, body.clone()).ok_or_else(unwritable)?;
-            match self.round(attempts, &sending, time, &mut tour).await {
+            match Box::pin(self.round(attempts, &sending, time, &mut tour)).await {
                 Ok(answer) => return Ok(answer),
                 Err(Stop::Unanswered(why)) => return Err(why),
                 Err(Stop::NewMap { wait }) => {
                     tokio::time::sleep(wait).await;
-                    self.fetch_map().await?;
+                    Box::pin(self.fetch_map()).await?;
                     let went_on = self.nodes.go_on(&mut tour, At::AfterNewMap, &mut OsRng);
                     went_on.map_err(NotDone::NoNode)?;
                 }
@@ -307,10 +344,12 @@ impl Client {
         Q::Answer: Send,
     {
         loop {
+            let asked = self.once(sending, tour, time).await;
+            // The one that has answered, which need not be the first that was tried.
             let node = tour.node()?;
-            let next = match self.once(sending, &node, time).await {
+            let next = match asked {
                 Ok((Answered::Done(said), body)) => {
-                    self.nodes.has_answered(node.id);
+                    self.nodes.has_answered(node);
                     return Ok(Answer {
                         from: node.id,
                         said,
@@ -318,7 +357,7 @@ impl Client {
                     });
                 }
                 Ok((Answered::Refused(why), body)) => {
-                    self.nodes.has_answered(node.id);
+                    self.nodes.has_answered(node);
                     self.learn(&why);
                     match attempts.refused(Q::VERB, why, &mut OsRng) {
                         Next::Over(NotDone::Refused(why)) => {
@@ -348,14 +387,24 @@ impl Client {
     async fn once<Q: Ask>(
         &self,
         sending: &Sending<Q>,
-        node: &NodeAt,
+        tour: &mut Tour,
         time: Duration,
     ) -> Result<(Answered<Q::Answer>, Vec<u8>), NotAsked> {
-        let link = self
-            .pool
-            .link(node, self.chart.has())
-            .await
-            .map_err(NotAsked::NoLink)?;
+        let to = tour.from_here(&self.limits).map_err(NotAsked::NoLink)?;
+        let (wait, map) = (tour.wait(&self.limits), self.chart.has());
+        let linked = Box::pin(self.pool.link(to, wait, &self.nodes, map)).await;
+        let link = match linked {
+            Ok((node, link)) => {
+                tour.goes_to(&node);
+                link
+            }
+            Err((node, why)) => {
+                if let Some(node) = node {
+                    tour.is_at(&node);
+                }
+                return Err(NotAsked::NoLink(why));
+            }
+        };
         self.chart.hear_of(link.node().map);
         link.ask(sending, time).await.map_err(|why| match why {
             Broke::NotSent => NotAsked::NoLink(NoLink::Ended),
@@ -384,7 +433,7 @@ impl Client {
         if self.pool.is_stranger() || !self.chart.wants_one() {
             return Ok(());
         }
-        match self.fetch_map().await {
+        match Box::pin(self.fetch_map()).await {
             Err(_) if self.chart.epoch().is_some() => {
                 self.chart.is_newest();
                 Ok(())
@@ -414,17 +463,20 @@ impl Client {
             let sending = Sending::new(question, Bytes::new()).ok_or_else(unwritable)?;
             // The map of a large storage has a few MiB. It counts as one.
             let time = self.limits.time_for(1 << 20);
-            let answer = match self.round(&mut attempts, &sending, time, &mut tour).await {
+            let asked = Box::pin(self.round(&mut attempts, &sending, time, &mut tour)).await;
+            let answer = match asked {
                 Ok(answer) => answer,
                 Err(Stop::Unanswered(why)) => return Err(last.unwrap_or(why.into_not_done())),
                 // Nothing that a node may answer to this question.
-                Err(Stop::NewMap { .. }) => return Err(NotDone::Unknown(Lost::Odd)),
+                Err(Stop::NewMap { .. }) => return Err(NotDone::NoAnswer(Lost::Odd)),
             };
             match answer.said.body {
-                MapBody::Same | MapBody::Seeds => {
+                MapBody::Same | MapBody::Seeds if before.is_some() => {
                     self.chart.is_newest();
                     return Ok(());
                 }
+                // This device has no map at all, so that is no answer. The next node is asked.
+                MapBody::Same | MapBody::Seeds => {}
                 MapBody::Map => match self.take_map(answer.body).await? {
                     Ok(()) => return Ok(()),
                     Err(why @ NoMap::NewerThanThisProgram { .. }) => return Err(NotDone::Map(why)),
@@ -440,12 +492,15 @@ impl Client {
 
     /// Checks a map, writes it down, and goes by it from then on.
     async fn take_map(&self, bytes: Vec<u8>) -> Result<Result<(), NoMap>, NotDone> {
-        let opened = match self.chart.open(&bytes) {
-            Ok(opened) => opened,
+        let check = self.chart.opener();
+        let work = move |folder: &Folder| {
+            let opened = check(&bytes)?;
+            Ok::<_, NoMap>(folder.write(Name::Map, &bytes).map(|()| opened))
+        };
+        let opened = match self.on_disk(work).await? {
+            Ok(written) => written?,
             Err(why) => return Ok(Err(why)),
         };
-        self.on_disk(move |folder| folder.write(Name::Map, &bytes))
-            .await??;
         self.chart.take(&opened);
         self.nodes.set_mapped(nodes_of(&opened));
         Ok(Ok(()))

@@ -72,6 +72,15 @@ mod wasm_stub {
         pub fn ticket(&self) -> AzString {
             AzString::from_const_str("")
         }
+        pub fn relay_ticket(&self) -> AzString {
+            AzString::from_const_str("")
+        }
+        pub fn id_in_ticket(&self, _ticket: AzString) -> AzString {
+            AzString::from_const_str("")
+        }
+        pub fn unknown_relays_in_ticket(&self, _ticket: AzString, _known: StringVec) -> StringVec {
+            StringVec::from_const_slice(&[])
+        }
         pub fn connect(&self, _ticket: AzString) -> bool {
             false
         }

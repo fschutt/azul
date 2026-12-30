@@ -1423,8 +1423,9 @@ fn group_member(
 
 /// `group_kind` | admin; group_admin for a group of its subtree; an admin or an owner of the group or of
 /// one above it [plan] | the kind fits the parent and every child (`GroupKind::fits_in`); a team has no
-/// guest as a member; the everyone group is made by an owner or an admin only, is one per account, on the
-/// top level, with no group in it, no direct member and no policy patch, and keeps its kind | none.
+/// guest as a member; a project with an end day keeps its kind, because the day would go with it and only
+/// an owner may move the day; the everyone group is made by an owner or an admin only, is one per account,
+/// on the top level, with no group in it, no direct member and no policy patch, and keeps its kind | none.
 fn group_kind(c: &Ctx<'_>, group: &GroupId, kind: GroupKind) -> Result<Vec<MemberId>, Refusal> {
     let g = gate(c, row(OpName::GroupKind), None)?;
     let found = c.state.groups().get(group).ok_or(Refusal::SubjectUnknown)?;
@@ -1435,6 +1436,9 @@ fn group_kind(c: &Ctx<'_>, group: &GroupId, kind: GroupKind) -> Result<Vec<Membe
     let held = groups.kind_of(group);
     if held == GroupKind::Everyone && kind != GroupKind::Everyone {
         return Err(args("the everyone group keeps its kind"));
+    }
+    if kind != held && groups.facts_of(group).end_to_show().is_some() {
+        return Err(args("a project with an end day keeps its kind"));
     }
     if kind == GroupKind::Everyone {
         if !acts_account_wide(&g) {
@@ -1502,8 +1506,9 @@ fn group_rename(c: &Ctx<'_>, group: &GroupId) -> Result<Vec<MemberId>, Refusal> 
 }
 
 /// `group_state` | admin; group_admin for a group of its subtree; an owner of the group or of one above it
-/// [plan] | the everyone group is never archived; only a project has an end, and it lies after the
-/// stamp of the entry | none.
+/// [plan] | the everyone group is never archived; only a project has an end, and a new one lies after the
+/// stamp of the entry. The day that is there already may stand in the entry again, also when it has passed:
+/// a project that is over can be archived without giving everybody the access back | none.
 fn group_state(
     c: &Ctx<'_>,
     group: &GroupId,
@@ -1518,15 +1523,15 @@ fn group_state(
     if !owner_level(c, &g, group) {
         return Err(c.no_role());
     }
-    let kind = c.state.groups().kind_of(group);
-    if kind == GroupKind::Everyone && state == GroupState::Archived {
+    let facts = c.state.groups().facts_of(group);
+    if facts.kind == GroupKind::Everyone && state == GroupState::Archived {
         return Err(args("the everyone group is never archived"));
     }
     if let Some(end) = ends {
-        if kind != GroupKind::Project {
+        if facts.kind != GroupKind::Project {
             return Err(args("only a project has an end"));
         }
-        if end <= c.now {
+        if end <= c.now && facts.end_to_show() != Some(end) {
             return Err(args("the end of a project lies after the entry"));
         }
     }

@@ -7,7 +7,6 @@ use std::{
     io::{self, Write},
     path::{Path, PathBuf},
     process::{Command, Stdio},
-    thread,
 };
 
 use azlin_mesh_requests::MACHINE_NAME_MAX;
@@ -23,6 +22,7 @@ use crate::{
     profile::Back,
     program_source,
     runner, runtime,
+    safe_tar::{self, NotPacked, Odd},
     shell::quote,
     split::Outcome,
     ssh_kex::{self, Kex},
@@ -449,53 +449,30 @@ pub fn send(
     let variables = pack_variables(&spec.variables)?;
     let args = receive_args(spec, secrets.len(), variables.len());
 
-    let mut tar = Command::new("tar")
-        .arg("-C")
-        .arg(from)
-        .args(tar_create_flags())
-        .args(["--no-xattrs", "--null", "-T", "-", "-cf", "-"])
-        // macOS: no `._` files
-        .env("COPYFILE_DISABLE", "1")
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .spawn()
-        .map_err(|e| format!("tar: {e}"))?;
-    let mut stream = tar.stdout.take().ok_or("tar has no output")?;
+    // the person may have a link to the checkout itself
+    let from = from.canonicalize().map_err(|e| crate::fsio::io_error(from, &e))?;
     let mut ssh = node
         .azci(&args)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .spawn()
         .map_err(|e| format!("ssh: {e}"))?;
-    let mut names = tar.stdin.take().ok_or("tar has no input")?;
-    let listed: String = files.iter().map(|f| format!("{f}\0")).collect();
-    // in its own thread: tar writes while it still reads names
-    let naming = thread::spawn(move || names.write_all(listed.as_bytes()));
     let mut there = ssh.stdin.take().ok_or("ssh has no input")?;
     let sent = there
         .write_all(secrets)
         .and_then(|()| there.write_all(&variables))
-        .and_then(|()| io::copy(&mut stream, &mut there));
+        .map_err(|e| NotPacked::Stream(e.to_string()))
+        .and_then(|()| safe_tar::pack(&from, files, Odd::Refused, &mut there));
     drop(there);
-    // tar must not wait on a stream nobody reads
-    drop(stream);
     let out = ssh.wait_with_output().map_err(|e| format!("ssh: {e}"))?;
-    let packed = tar.wait().map_err(|e| format!("tar: {e}"))?;
-    let named = naming.join().is_ok_and(|written| written.is_ok());
-    if !out.status.success() {
-        return Err(start_failure(&node.name, &out.status, variables.len()));
+    let failed = |why: String| Err(format!("sending the checkout to node {} failed: {why}", node.name));
+    match sent {
+        // the node refused the rest because of it
+        Err(NotPacked::File(why)) => failed(why),
+        Ok(()) | Err(NotPacked::Stream(_)) if !out.status.success() => Err(start_failure(&node.name, &out.status, variables.len())),
+        Err(NotPacked::Stream(why)) => failed(format!("the stream to the node broke: {why}")),
+        Ok(()) => Ok(String::from_utf8_lossy(&out.stdout).trim().to_string()),
     }
-    if !named || sent.is_err() || !packed.success() {
-        let part = if !named {
-            "the list of names could not be written to tar".to_string()
-        } else if let Err(e) = &sent {
-            format!("the stream to the node broke: {e}")
-        } else {
-            format!("tar ended with {packed}")
-        };
-        return Err(format!("sending the checkout to node {} failed: {part}", node.name));
-    }
-    Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
 }
 
 /// Waits for a job on the node. An error means the node did not answer.
@@ -682,16 +659,6 @@ pub(crate) fn machine_of(uname: &str) -> Result<(&'static str, &'static str), St
         ["Darwin", "arm64" | "aarch64"] => Ok(("macos", "aarch64")),
         ["Darwin", "x86_64"] => Ok(("macos", "x86_64")),
         _ => Err(format!("a node must be Linux or a Mac on x86_64 or aarch64, not {uname:?}")),
-    }
-}
-
-/// What a tar that packs files for another machine leaves out: the BSD file flags of macOS, which a GNU tar there answers with one
-/// warning for each file.
-pub(crate) fn tar_create_flags() -> &'static [&'static str] {
-    if cfg!(target_os = "macos") {
-        &["--no-fflags"]
-    } else {
-        &[]
     }
 }
 

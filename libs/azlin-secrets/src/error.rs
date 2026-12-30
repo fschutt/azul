@@ -27,6 +27,9 @@ pub enum SecretsError {
     Older { known: u64, shown: u64 },
     /// The server shows no such secret, and this machine has seen one: somebody deleted it on another machine, or the server hides it.
     Gone { known: u64 },
+    /// The value was saved for a repository in capital letters, by a version before the repository had one spelling. No job gets it. It can be read and
+    /// deleted, and a change would go to another value than the one that was named.
+    OldLetters,
     /// The active store cannot be deleted: switch first.
     ActiveStore,
     /// The built-in local store cannot be deleted or replaced.

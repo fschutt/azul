@@ -18,6 +18,9 @@ pub const OTHER_SPACE: SpaceId = SpaceId::from_bytes([0x52; 16]);
 /// The limits of an app, with waits that a test can sit through.
 pub const LIMITS: Limits = Limits {
     connect: Duration::from_secs(20),
+    // On a busy machine a handshake of a debug build can take longer than the 300 ms of an app, and
+    // these tests are not about that.
+    next: Duration::from_secs(2),
     answer: Duration::from_secs(20),
     wait: Duration::from_millis(40),
     ..Limits::STANDARD

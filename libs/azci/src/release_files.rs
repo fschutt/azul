@@ -8,6 +8,9 @@
 //! azci-install  2026122801  manifest.sig                the signature of that text
 //! ```
 //!
+//! Our own build of the mail server is in the store as `stalwart`. Its signed text `stalwart-install manifest` is the list that AzWorkspace
+//! reads (`libs/workspace-core/src/stalwart_approved.rs`), and it names the archive with the source of the build as well.
+//!
 //! The signature of the manifest already covers these files, so `azci tool list-text` leaves them out of the signed tools list.
 //! `libs/azci-tools/release_files.py` makes the same check against the live store.
 
@@ -106,25 +109,39 @@ impl Write for Both<'_> {
     }
 }
 
+/// The two kinds of signed texts that name the files of a release.
+enum Kind {
+    /// `file <platform> <name> <sha256> <size>`
+    Install,
+    /// `file server <cpu> <sha256> <size> <address>`, and `source <sha256> <size> <address>`
+    MailServer,
+}
+
 /// The SHA-256 and the size of each file that the manifest of `program` with `serial` names.
 fn named(text: &[u8], program: &str, serial: &str) -> Result<BTreeSet<(String, u64)>, String> {
     let text = std::str::from_utf8(text).map_err(|_| "it is not text")?;
-    if !matches!(text.lines().next(), Some("azlin-install-manifest 1" | "azlin-install-manifest 2")) {
-        return Err("its first line is not azlin-install-manifest 1 or 2".to_string());
-    }
+    let kind = match text.lines().next() {
+        Some("azlin-install-manifest 1" | "azlin-install-manifest 2") => Kind::Install,
+        Some("azlin-mail-server 1") => Kind::MailServer,
+        Some(_) | None => return Err("its first line is not azlin-install-manifest 1 or 2 or azlin-mail-server 1".to_string()),
+    };
     for (word, value) in [("program", program), ("serial", serial)] {
         if !text.lines().any(|line| line.split_once(' ') == Some((word, value))) {
             return Err(format!("it is not the manifest of {word} {value}"));
         }
     }
-    text.lines()
-        .filter(|line| line.starts_with("file "))
-        .map(|line| {
-            let words: Vec<&str> = line.split(' ').collect();
-            let size = words.get(4).and_then(|word| word.parse().ok());
-            size.map(|size| (words[3].to_string(), size)).ok_or_else(|| format!("this line cannot be read: {line}"))
-        })
-        .collect()
+    let mut files = BTreeSet::new();
+    for line in text.lines() {
+        let words: Vec<&str> = line.split(' ').collect();
+        let file = match (&kind, words.as_slice()) {
+            (Kind::Install | Kind::MailServer, ["file", rest @ ..]) => rest.get(2..4),
+            (Kind::MailServer, ["source", rest @ ..]) => rest.get(..2),
+            (Kind::Install | Kind::MailServer, _) => continue,
+        };
+        let read = file.and_then(|words| Some((words[0].to_string(), words[1].parse().ok()?)));
+        files.insert(read.ok_or_else(|| format!("this line cannot be read: {line}"))?);
+    }
+    Ok(files)
 }
 
 /// What the manifests in a store say about its files.

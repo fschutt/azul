@@ -151,13 +151,12 @@ fn closed_window() -> (Ws, std::sync::Arc<azul_storage::keyring::CountingKeyring
 }
 
 #[test]
-fn nothing_the_timer_asks_for_waits_on_a_page_that_needs_the_keys_until_the_person_reads_them() {
+fn nothing_the_timer_looks_at_reads_a_key_before_somebody_signed_in() {
     let (mut ws, counting) = closed_window();
     // The Stores tab, the servers, the buy cards and the first look of a purchase that is open.
     ws.open_section(Section::Runners);
     ws.tab = crate::ws_monitor::tab_of(Section::Runners, View::Stores).expect("the Stores tab");
     assert_eq!(crate::ws_secrets::due(&ws, 0), None, "the first look of the stores waits");
-    assert!(ws.waits_for_keys(), "the page says so");
     ws.open_section(Section::Servers);
     assert_eq!(crate::ws_vm_picker::due(&ws), None, "the look at the servers of an earlier version waits");
     ws.open_section(Section::Overview);
@@ -165,11 +164,9 @@ fn nothing_the_timer_asks_for_waits_on_a_page_that_needs_the_keys_until_the_pers
     assert_eq!(counting.operations(), 0, "nothing reached the keyring");
     assert_eq!(ws.services.gate.refused(), 0, "and nothing even tried");
 
-    // The person's own act: the gate opens and the looks are due.
-    let _jobs = crate::ws_actions::reduce(&mut ws, crate::ws_actions::Act::ReadKeys);
+    // somebody signed in: the gate is open and the looks are due
+    let _opened = ws.services.gate.open("log in");
     assert!(ws.services.keys_ready());
-    assert_eq!(ws.services.gate.opened_by(), Some("read the saved keys"));
-    assert!(!ws.waits_for_keys());
     assert_eq!(crate::ws_buy::due(&ws, 1_000_000), Some(crate::ws_buy::BuyAct::Load));
 }
 

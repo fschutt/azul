@@ -18,7 +18,6 @@ use azul_layout::window_state::WindowCreateOptions;
 use super::{make_common, make_layout_window, IOSWindow};
 use crate::{
     desktop::shell2::{
-        android_core::slop::TapSlop,
         common::{
             debug_server::{self, LogCategory},
             event::PlatformWindow,
@@ -184,9 +183,8 @@ impl IOSWindow {
         self.cpu_backend.force_full_repaint = true;
         self.needs_rerender = true;
         // A finger that was down belonged to the other window.
-        self.tap = TapSlop::default();
+        self.common.first_fingers.clear();
         self.touch_pan_last = None;
-        self.primary_touch_id = None;
         self.pan_touch_id = None;
         self.pan_speed.clear();
         self.common.a11y_dirty = true;

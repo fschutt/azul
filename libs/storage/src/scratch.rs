@@ -261,8 +261,7 @@ fn owned_by_me(meta: &fs::Metadata) -> bool {
     #[cfg(unix)]
     {
         use std::os::unix::fs::MetadataExt;
-        // SAFETY: `geteuid` takes no argument and cannot fail.
-        meta.uid() == unsafe { libc::geteuid() }
+        meta.uid() == user_number()
     }
     #[cfg(not(unix))]
     {
@@ -271,12 +270,19 @@ fn owned_by_me(meta: &fs::Metadata) -> bool {
     }
 }
 
+/// The number of the user that this program runs as; 0 is root.
+#[cfg(unix)]
+#[must_use]
+pub fn user_number() -> u32 {
+    // SAFETY: `geteuid` takes no argument and cannot fail.
+    unsafe { libc::geteuid() }
+}
+
 /// What tells this user's folder from another user's in a folder everyone shares.
 fn user_tag() -> String {
     #[cfg(unix)]
     {
-        // SAFETY: `geteuid` takes no argument and cannot fail.
-        unsafe { libc::geteuid() }.to_string()
+        user_number().to_string()
     }
     #[cfg(not(unix))]
     {

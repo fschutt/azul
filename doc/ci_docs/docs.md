@@ -111,7 +111,7 @@ The code is printed alone on stdout, so `CODE=$(azci run -- 'cargo test')` holds
 
 Options of `azci run`:
 
-- `--use PKG`: add a Wasmer package, for example `python/python`.
+- `--use PKG`: add a Wasmer package, a file such as `./NAME.webc`.
 - `--tool NAME`: add a program of the tool store.
 - `--engine E`: `wasmer:cranelift` (the default), `wasmer:singlepass`, `wasmer:llvm` or `wasmer:v8`.
 - `--node NAME`: run on that machine of your network.

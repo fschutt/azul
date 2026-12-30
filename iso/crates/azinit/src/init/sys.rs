@@ -3,6 +3,7 @@
 
 use std::ffi::CString;
 use std::io;
+use std::os::fd::BorrowedFd;
 
 use rustix::event::{PollFd, PollFlags};
 use rustix::io::Errno;
@@ -504,7 +505,7 @@ pub fn run_unpooled<T: Send + 'static>(
 /// Sets a terminal up for init, which writes to it and never reads: XON/XOFF is off (`IXON`), so a Ctrl-S
 /// cannot stop init's lines, and what somebody types is not shown (`ECHO`), as it may be a password that
 /// was meant for another window. Anything that is not a terminal answers ENOTTY.
-pub fn console_for_output(f: &std::fs::File) -> io::Result<()> {
+pub fn console_for_output(f: BorrowedFd<'_>) -> io::Result<()> {
     let mut t = rustix::termios::tcgetattr(f)?;
     t.input_modes.remove(InputModes::IXON);
     t.local_modes.remove(LocalModes::ECHO);
@@ -514,7 +515,7 @@ pub fn console_for_output(f: &std::fs::File) -> io::Result<()> {
 
 /// How many letters the terminal `f` has room for. None when it does not say: it is no terminal, or a
 /// serial line, where nobody knows what is at the other end.
-pub fn terminal_size(f: &std::fs::File) -> Option<super::page::Size> {
+pub fn terminal_size(f: BorrowedFd<'_>) -> Option<super::page::Size> {
     let size = rustix::termios::tcgetwinsize(f).ok()?;
     (size.ws_row > 0 && size.ws_col > 0).then_some(super::page::Size {
         rows: size.ws_row,
@@ -523,12 +524,12 @@ pub fn terminal_size(f: &std::fs::File) -> Option<super::page::Size> {
 }
 
 /// Waits at most `limit` for `f` to take a write; none waits without a limit.
-pub fn wait_writable(f: &std::fs::File, limit: Option<azlin_proto::units::Millis>) -> bool {
+pub fn wait_writable(f: BorrowedFd<'_>, limit: Option<azlin_proto::units::Millis>) -> bool {
     let limit = limit.map(|ms| Timespec {
         tv_sec: i64::try_from(ms.get() / 1000).unwrap_or(i64::MAX),
         tv_nsec: i64::try_from(ms.get() % 1000).unwrap_or(0) * 1_000_000,
     });
-    let mut fds = [PollFd::new(f, PollFlags::OUT)];
+    let mut fds = [PollFd::new(&f, PollFlags::OUT)];
     let r = rustix::event::poll(&mut fds, limit.as_ref());
     matches!(r, Ok(n) if n > 0) && fds.iter().any(|p| p.revents().contains(PollFlags::OUT))
 }

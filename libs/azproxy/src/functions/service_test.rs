@@ -296,6 +296,7 @@ fn a_function_counts_as_one_that_uses_a_database_unless_the_runner_refuses_it_on
     ];
     for (number, (text, need, at_run_time)) in (1..).zip(cases) {
         let site = with_a_program(&dir, number, module, &text);
+        bridge::materialize_tree(site.dir(), env!("CARGO_PKG_VERSION"), None).unwrap();
         assert_eq!((Need::of(site.meta.as_ref().unwrap()), asks_for_the_database(&dir, &site)), (need, at_run_time), "{text}");
     }
     // The functions of PHP count as before.

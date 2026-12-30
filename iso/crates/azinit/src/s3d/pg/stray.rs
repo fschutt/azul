@@ -5,13 +5,15 @@
 //! shard always has a copy somewhere. While the home cannot be written, the copy stays and keeps
 //! serving reads. Dropping a copy leaves no tombstone: a tombstone means the chunk was deleted.
 
-use std::collections::BTreeSet;
+use std::cmp::Reverse;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 
 use azlin_proto::outcome::Read;
-use azlin_proto::placement::{DiskId, PG_COUNT};
+use azlin_proto::placement::{DiskId, DiskState, PG_COUNT};
 use azlin_proto::shard::{Held, ListEntry, PutShard, ShardKey, MAX_DIGESTS, MAX_LIST, MAX_PEEK};
+use azlin_proto::units::{NodeClock, UnixSecs};
 
 use futures::StreamExt;
 
@@ -19,8 +21,10 @@ use super::budget::Budgets;
 use super::check::Catalog;
 use super::members::{Members, ReadFail};
 use super::plan::View;
+use super::unsaved::Freshness;
 use crate::s3d::cluster::wrote::Others;
 use crate::s3d::cluster::Wrote;
+use crate::s3d::map::MayDelete;
 
 /// Strays settled at once (a disk has four reader threads).
 const PUSH_PARALLEL: usize = 4;
@@ -44,6 +48,10 @@ pub struct Pushed {
     pub deleted: u64,
     /// Strays left: their home cannot be written now, or holds other bytes.
     pub left: u64,
+    /// Strays that stay because the metadata does not name their chunk: its write runs, or it ended without a commit.
+    /// One example: a server is slow, a shard goes to this disk instead, and then the app is closed. The shard stays
+    /// until the upload runs out after days. It is part of no saved file, so nobody waits for it.
+    pub unsaved: u64,
     /// Strays this disk could not read (I/O errors): the next pass rebuilds them at home. The
     /// first [`UNREADABLE_MAX`] of a pass; the rest are counted in `unreadable_more` and found
     /// again by the next pass, so a disk with millions of unreadable shards before the probe fails
@@ -58,11 +66,24 @@ pub struct Pushed {
 }
 
 impl Pushed {
+    /// Every shard of a saved file that lay on the disk and belongs elsewhere is at home now. Those that went home in
+    /// this pass count: while somebody writes and one server is slow, every pass brings a few home, and an update that
+    /// waits for a pass without any would wait for good. Those that no saved file has do not hold it, if `metadata`
+    /// had every commit when the pass began.
+    pub(super) fn all_home(&self, metadata: Freshness) -> bool {
+        let unsaved_hold = match metadata {
+            Freshness::UpToDate => false,
+            Freshness::MayBeBehind => self.unsaved > 0,
+        };
+        self.left == 0 && !unsaved_hold && self.errors.is_empty()
+    }
+
     pub(super) fn add(&mut self, o: Pushed) {
         self.copied = self.copied.saturating_add(o.copied);
         self.bytes = self.bytes.saturating_add(o.bytes);
         self.deleted = self.deleted.saturating_add(o.deleted);
         self.left = self.left.saturating_add(o.left);
+        self.unsaved = self.unsaved.saturating_add(o.unsaved);
         for k in o.unreadable {
             self.note_unreadable(k);
         }
@@ -192,6 +213,183 @@ pub async fn push_strays(
     out
 }
 
+/// The most shards of this server that go home in one pass because a disk is back, over all its disks. The next pass
+/// takes the next ones.
+pub const NEWEST_MOST: usize = 4096;
+
+/// Which shards [`push_newest`] takes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct Newer {
+    /// Those that were written up to this time, by the clock of this server.
+    pub until: UnixSecs<NodeClock>,
+    /// Of these the newest, so many over all disks.
+    pub most: usize,
+}
+
+/// What [`push_newest`] did, and whether more of the same waits.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Homecoming {
+    pub pushed: Pushed,
+    /// It was stopped, or there were more than [`NEWEST_MOST`].
+    pub more: bool,
+}
+
+/// A shard on a substitute.
+#[derive(Debug, Clone)]
+struct Newest {
+    written_at: UnixSecs<NodeClock>,
+    disk: DiskId,
+    pg: u32,
+    entry: ListEntry,
+}
+
+/// Keeps the `most` newest of `found`, the newest first. Whether some were left out.
+fn keep_newest(found: &mut Vec<Newest>, most: usize) -> bool {
+    found.sort_by_key(|shard| Reverse(shard.written_at));
+    let more = found.len() > most;
+    found.truncate(most);
+    more
+}
+
+/// Pushes home what the writers put on this server's `disks` in place of a disk that was away and serves again, the
+/// newest first. These chunks may lie on two servers only, so they do not wait for the older repairs.
+///
+/// Such a shard was written under the map of today and does not lie where that map wants it. What a change of the
+/// map left behind has an older epoch and waits for [`push_strays`]: there can be a whole disk of it. For the same
+/// reason a disk that drains has nothing to do here.
+#[allow(clippy::too_many_arguments)]
+pub(super) async fn push_newest(
+    members: &Members,
+    view: &View,
+    budgets: &Budgets,
+    catalog: Option<&dyn Catalog>,
+    disks: Vec<DiskId>,
+    unsettled: &BTreeSet<u32>,
+    newer: Newer,
+    stop: &AtomicBool,
+) -> Homecoming {
+    let mut out = Homecoming::default();
+    let mut found: Vec<Newest> = Vec::new();
+    for disk in disks {
+        let drains = view.map.disk(disk).is_none_or(|d| d.state != DiskState::In);
+        if !drains {
+            find_newest(
+                members, view, disk, unsettled, newer, stop, &mut found, &mut out,
+            )
+            .await;
+        }
+    }
+    out.more |= keep_newest(&mut found, newer.most);
+    let refusing = Refusing::default();
+    for window in found.chunks(PUSH_WINDOW) {
+        if stop.load(Ordering::Relaxed) {
+            out.more = true;
+            break;
+        }
+        let mut by_disk: BTreeMap<DiskId, Vec<(u32, ListEntry)>> = BTreeMap::new();
+        for shard in window {
+            let of_disk = by_disk.entry(shard.disk).or_default();
+            of_disk.push((shard.pg, shard.entry.clone()));
+        }
+        for (disk, shards) in by_disk {
+            push_window(
+                members,
+                view,
+                budgets,
+                catalog,
+                disk,
+                shards,
+                &refusing,
+                &mut out.pushed,
+            )
+            .await;
+        }
+    }
+    out
+}
+
+/// Adds to `found` what [`push_newest`] is about on one disk.
+#[allow(clippy::too_many_arguments)]
+async fn find_newest(
+    members: &Members,
+    view: &View,
+    disk: DiskId,
+    unsettled: &BTreeSet<u32>,
+    newer: Newer,
+    stop: &AtomicBool,
+    found: &mut Vec<Newest>,
+    out: &mut Homecoming,
+) {
+    let groups = match stray_groups(members, view, disk, false, unsettled).await {
+        Ok(groups) => groups,
+        Err(why) => {
+            out.pushed.error(why);
+            return;
+        }
+    };
+    for pg in groups {
+        let mut after = None;
+        loop {
+            if stop.load(Ordering::Relaxed) {
+                out.more = true;
+                return;
+            }
+            let page = match members.list(disk, pg, after, MAX_LIST).await {
+                Ok(page) => page,
+                Err(why) => {
+                    out.pushed.error(why);
+                    break;
+                }
+            };
+            after = page.entries.last().map(|last| (last.chunk, last.pos));
+            let go: Vec<ListEntry> = page
+                .entries
+                .iter()
+                .filter(|e| {
+                    let home = view.home(pg, usize::from(e.pos));
+                    e.epoch == view.epoch()
+                        && home.is_some_and(|home| home != disk && !view.away.contains(&home))
+                })
+                .cloned()
+                .collect();
+            for part in go.chunks(MAX_PEEK) {
+                let keys = part.iter().map(|e| ShardKey {
+                    pg,
+                    chunk: e.chunk,
+                    pos: e.pos,
+                });
+                match members.peek(disk, keys.collect()).await {
+                    Ok(held) => {
+                        for (entry, held) in part.iter().zip(held) {
+                            match held {
+                                Held::Live { written_at, .. }
+                                    if UnixSecs::new(written_at) <= newer.until =>
+                                {
+                                    found.push(Newest {
+                                        written_at: UnixSecs::new(written_at),
+                                        disk,
+                                        pg,
+                                        entry: entry.clone(),
+                                    });
+                                }
+                                // written after the return, or deleted meanwhile
+                                Held::Live { .. } | Held::Absent | Held::Dead { .. } => {}
+                            }
+                        }
+                    }
+                    Err(why) => out.pushed.error(why),
+                }
+            }
+            if found.len() >= newer.most.saturating_mul(2) {
+                out.more |= keep_newest(found, newer.most);
+            }
+            if !page.more || page.entries.is_empty() {
+                break;
+            }
+        }
+    }
+}
+
 /// A window of strays (of any groups): ask their homes, copy what is absent, a few at once,
 /// then drop the copies that are safe together, so the disk's writer takes them in one batch.
 #[allow(clippy::too_many_arguments)]
@@ -261,6 +459,18 @@ async fn push_window(
     while let Some((freed, p)) = runs.next().await {
         out.add(p);
         safe.extend(freed);
+    }
+    // while two maps are in dispute, a copy went home by the map this server holds, and by the other one
+    // the home may be here: both copies stay, and the group does not count as settled
+    match members.store.may_delete() {
+        MayDelete::Yes => {}
+        MayDelete::No(dispute) => {
+            if !safe.is_empty() {
+                out.left = out.left.saturating_add(safe.len() as u64);
+                out.error(format!("disk {disk}: the old copies stay: {dispute}"));
+            }
+            return;
+        }
     }
     // the copies are dropped, not deleted: a tombstone here would say the chunk itself was
     // deleted, and when this disk is the position's home again (its disk fails once more) the
@@ -342,7 +552,7 @@ async fn copy_home(
     if let Some(cat) = catalog {
         match cat.chunk(&k.chunk).await {
             Read::Absent => {
-                out.left = out.left.saturating_add(1);
+                out.unsaved = out.unsaved.saturating_add(1);
                 return false;
             }
             Read::Found(_) => {}
@@ -433,3 +643,7 @@ async fn copy_home(
         }
     }
 }
+
+#[cfg(test)]
+#[path = "stray_test.rs"]
+mod tests;

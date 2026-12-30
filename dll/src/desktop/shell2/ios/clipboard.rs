@@ -8,10 +8,24 @@
 //!   paste banners; convenience properties (`string`, `image`, `url`) are avoided so multi-flavor
 //!   payloads are preserved.
 
-use objc::{class, msg_send, runtime::Object, sel, sel_impl};
+use objc::{
+    class, msg_send,
+    runtime::{Object, YES},
+    sel, sel_impl,
+};
 use rich_clipboard::{ClipboardItem, ClipboardPayload, Platform};
 
-use super::super::common::clipboard::MAX_FLAVOR_BYTES;
+use super::super::common::clipboard::{ClipboardCopy, Published, Secrecy, MAX_FLAVOR_BYTES};
+
+/// How long iOS keeps a copied secret, in seconds: as long as the apps leave it on the clipboard of a desktop.
+const SECRET_LASTS_SECONDS: f64 = 60.0;
+
+#[link(name = "UIKit", kind = "framework")]
+extern "C" {
+    /// The keys of `setItems:options:` (iOS 10+), linked rather than rebuilt from their conventional values.
+    static UIPasteboardOptionLocalOnly: *mut Object;
+    static UIPasteboardOptionExpirationDate: *mut Object;
+}
 
 /// `[UIPasteboard generalPasteboard]`.
 unsafe fn general() -> *mut Object {
@@ -117,15 +131,36 @@ pub fn read_payload() -> Option<ClipboardPayload> {
     }
 }
 
-/// Publish a typed payload to the general pasteboard.
+/// What iOS does with a copied secret: it stays on this device (the shared clipboard does not take it to a Mac), and iOS
+/// takes it off the pasteboard when its time is over, also when this app does not run any more. iOS has no list of what was
+/// copied before, so this is its whole mark. Null when one of the two cannot be said.
+unsafe fn options_of_a_secret() -> *mut Object {
+    let options: *mut Object = msg_send![class!(NSMutableDictionary), dictionary];
+    let local_only: *mut Object = msg_send![class!(NSNumber), numberWithBool: YES];
+    let end: *mut Object =
+        msg_send![class!(NSDate), dateWithTimeIntervalSinceNow: SECRET_LASTS_SECONDS];
+    if options.is_null() || local_only.is_null() || end.is_null() {
+        return core::ptr::null_mut();
+    }
+    let () = msg_send![options, setObject: local_only forKey: UIPasteboardOptionLocalOnly];
+    let () = msg_send![options, setObject: end forKey: UIPasteboardOptionExpirationDate];
+    options
+}
+
+/// Puts `copy` on the general pasteboard.
 ///
 /// Every flavor of the fan-out is published, which is what makes a paste land
 /// in Pages or Mail as styled text rather than flattened plain text.
-pub fn write_payload(payload: &ClipboardPayload) -> bool {
+///
+/// `setItems:` returns nothing, so what was handed over is [`Published::NotKnown`]. There is no question that answers it here:
+/// `changeCount` goes up only at the end of the current event loop (its documentation says so), a comparison at this place would
+/// refuse every copy. And reading the items shows the person a notice, or a question, when they are those of another app.
+pub fn write_copy(copy: &ClipboardCopy) -> Published {
+    let payload = copy.payload();
     unsafe {
         let pb = general();
         if pb.is_null() {
-            return false;
+            return Published::Refused;
         }
 
         // Group entries by pasteboard item preserving `encode` preference order.
@@ -156,22 +191,35 @@ pub fn write_payload(payload: &ClipboardPayload) -> bool {
                     continue;
                 }
                 let key = ns_string(&entry.native);
-                let _: () = msg_send![dict, setObject: data forKey: key];
+                let () = msg_send![dict, setObject: data forKey: key];
                 wrote_any = true;
             }
 
             // Skip items with no representable flavors to avoid advertising empty dictionaries.
             if wrote_any {
-                let _: () = msg_send![items, addObject: dict];
+                let () = msg_send![items, addObject: dict];
             }
         }
 
         let count: usize = msg_send![items, count];
         if count == 0 {
-            return false;
+            return Published::Refused;
         }
-        let _: () = msg_send![pb, setItems: items];
-        true
+        match copy.secrecy() {
+            Secrecy::Ordinary => {
+                let () = msg_send![pb, setItems: items];
+                Published::NotKnown
+            }
+            Secrecy::Secret => {
+                let options = options_of_a_secret();
+                if options.is_null() {
+                    let () = msg_send![pb, setItems: items];
+                    return Published::Unmarked;
+                }
+                let () = msg_send![pb, setItems: items options: options];
+                Published::NotKnown
+            }
+        }
     }
 }
 
@@ -200,18 +248,5 @@ pub fn get_clipboard_content() -> Option<String> {
         }
         let s: *mut Object = msg_send![pb, string];
         ns_string_to_rust(s)
-    }
-}
-
-/// Plain-text convenience write.
-pub fn write_to_clipboard(text: &str) -> bool {
-    unsafe {
-        let pb = general();
-        if pb.is_null() {
-            return false;
-        }
-        let s = ns_string(text);
-        let _: () = msg_send![pb, setString: s];
-        true
     }
 }

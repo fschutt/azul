@@ -559,6 +559,11 @@ fn scalar_text(yaml: &Yaml) -> Option<String> {
     text_of(yaml)
 }
 
+/// The value of a variable. `FOO:` with nothing behind it is an empty one, as at GitHub, and not a variable that is missing.
+fn variable_text(yaml: &Yaml) -> Option<String> {
+    if yaml.is_null() { Some(String::new()) } else { scalar_text(yaml) }
+}
+
 /// `defaults.run` of a workflow or a job.
 #[derive(Clone, Default)]
 struct Defaults {
@@ -581,7 +586,7 @@ fn defaults_of(yaml: Option<&Yaml>, outer: &Defaults) -> Defaults {
 fn env_of(yaml: Option<&Yaml>, context: &Context, room: &Room) -> BTreeMap<String, String> {
     let mut env = BTreeMap::new();
     for (key, value) in yaml.and_then(Yaml::as_mapping).into_iter().flatten().take(MOST_ENV) {
-        let (Some(key), Some(text)) = (key.as_str(), scalar_text(value)) else { continue };
+        let (Some(key), Some(text)) = (key.as_str(), variable_text(value)) else { continue };
         let known = if text.contains("${{") {
             room.known(&text, context)
         } else {
@@ -844,7 +849,7 @@ fn services_of(yaml: Option<&Yaml>, context: &Context, room: &Room) -> Vec<crate
         out.push(crate::services::Service {
             key: key.to_string(),
             image: name,
-            env: env.filter_map(|(name, value)| Some((name.as_str()?.to_string(), fill(value)?))).collect(),
+            env: env.filter_map(|(name, value)| Some((name.as_str()?.to_string(), room.fill(&variable_text(value)?, context)))).collect(),
             ports: crate::services::Service::ports_of(&texts, &mut next),
             options: get(one, "options").and_then(fill).unwrap_or_default(),
             odd: None,
@@ -1482,7 +1487,7 @@ fn both(a: Tri, b: Tri) -> Tri {
 }
 
 /// How deep workflows may call workflows.
-const DEEPEST_CALLED: usize = 3;
+pub const DEEPEST_CALLED: usize = 3;
 
 impl Workflow {
     /// Puts the jobs of the workflows that jobs of this one call (`uses: ./.github/workflows/x.yml`)

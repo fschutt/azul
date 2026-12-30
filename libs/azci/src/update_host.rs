@@ -200,12 +200,12 @@ pub fn standing(here: &Here, newest: &Newest) -> Result<Standing, Trouble> {
     })
 }
 
-/// How long an update waits for its turn. A program that this process starts at the same moment holds the open file, and the lock with it, until its
-/// exec: without a wait, an update that nobody else makes is refused now and then. Another update takes longer than this.
+/// How long an update waits for its turn: the lock of an update that was killed can stay for a moment with a program that it was starting. Another
+/// update takes longer than this.
 const TURN_WAIT: std::time::Duration = std::time::Duration::from_secs(1);
 
-/// Takes the turn of an update of this program; it lasts as long as the file is open.
-fn turn(here: &Here) -> Result<std::fs::File, Trouble> {
+/// Takes the turn of an update of this program; it lasts until the lock is dropped.
+fn turn(here: &Here) -> Result<fsio::Lock, Trouble> {
     let lock = here.program.with_file_name(".azci.serial.lock");
     if crate::private::options_for_lock(&lock).is_err_and(|e| matches!(e.kind(), std::io::ErrorKind::PermissionDenied | std::io::ErrorKind::ReadOnlyFilesystem)) {
         return Err(Trouble::NotYours(here.program.parent().unwrap_or(&here.program).to_path_buf()));

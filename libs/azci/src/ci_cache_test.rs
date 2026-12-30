@@ -74,15 +74,15 @@ fn a_workflow_name_is_the_path_below_the_checkout() {
 }
 
 fn print_of(entries: &[Entry], at: usize, tree: &Tree, engine: &str) -> Option<String> {
-    prints(entries, tree, Path::new("/r"), engine, "push --as refs/heads/main").remove(at)
+    prints(entries, tree, Path::new("/r"), engine, &|_| "push --as refs/heads/main".to_string()).remove(at)
 }
 
 #[test]
 fn the_print_changes_with_the_files_the_tools_the_engine_and_the_jobs_it_needs() {
     let entries = vec![entry("build", &[]), entry("test", &["build"])];
-    let base = prints(&entries, &tree(), Path::new("/r"), "azci 1 wasmer 6", "push --as refs/heads/main");
+    let base = prints(&entries, &tree(), Path::new("/r"), "azci 1 wasmer 6", &|_| "push --as refs/heads/main".to_string());
     assert!(base.iter().all(Option::is_some));
-    assert_eq!(base, prints(&entries, &tree(), Path::new("/r"), "azci 1 wasmer 6", "push --as refs/heads/main"), "the same input, the same print");
+    assert_eq!(base, prints(&entries, &tree(), Path::new("/r"), "azci 1 wasmer 6", &|_| "push --as refs/heads/main".to_string()), "the same input, the same print");
     assert_ne!(base[0], base[1]);
     // the engine
     assert_ne!(print_of(&entries, 0, &tree(), "azci 2 wasmer 6"), base[0]);
@@ -92,19 +92,19 @@ fn the_print_changes_with_the_files_the_tools_the_engine_and_the_jobs_it_needs()
     // a tool of another version or state
     let mut tooled = entries.clone();
     tooled[0].tool_marks = vec!["jq 1.8 patched".to_string()];
-    let after = prints(&tooled, &tree(), Path::new("/r"), "azci 1 wasmer 6", "push --as refs/heads/main");
+    let after = prints(&tooled, &tree(), Path::new("/r"), "azci 1 wasmer 6", &|_| "push --as refs/heads/main".to_string());
     assert_ne!(after[0], base[0]);
     assert_ne!(after[1], base[1], "a job that needs a changed job is changed too");
     // the jobs of the same file that are not needed do not matter
     let mut more = entries.clone();
     more.push(entry("lint", &[]));
-    assert_eq!(prints(&more, &tree(), Path::new("/r"), "azci 1 wasmer 6", "push --as refs/heads/main")[..2], base[..]);
+    assert_eq!(prints(&more, &tree(), Path::new("/r"), "azci 1 wasmer 6", &|_| "push --as refs/heads/main".to_string())[..2], base[..]);
 }
 
 #[test]
 fn a_job_that_passed_for_a_branch_is_another_job_for_a_tag_and_for_another_event() {
     let entries = vec![entry("build", &[])];
-    let of = |event: Option<&str>, at: Option<RunRef>| prints(&entries, &tree(), Path::new("/r"), "e", &about(event, at.as_ref())).remove(0).unwrap();
+    let of = |event: Option<&str>, at: Option<RunRef>| prints(&entries, &tree(), Path::new("/r"), "e", &|_| about(event, at.as_ref())).remove(0).unwrap();
     let at = |full: &str| Some(RunRef::parse(full).unwrap());
     let pull = |base: &str| Some(at("refs/pull/7/merge").unwrap().between(Some(base), Some("topic")).unwrap());
     let all = [
@@ -150,14 +150,14 @@ fn a_job_that_may_not_be_left_out_has_no_print_and_neither_has_a_job_that_needs_
     let mut publish = entry("publish", &[]);
     publish.cacheable = false;
     let entries = vec![publish, entry("after", &["publish"]), entry("test", &[])];
-    let out = prints(&entries, &tree(), Path::new("/r"), "e", "push --as refs/heads/main");
+    let out = prints(&entries, &tree(), Path::new("/r"), "e", &|_| "push --as refs/heads/main".to_string());
     assert_eq!((out[0].is_some(), out[1].is_some(), out[2].is_some()), (false, false, true));
     // a job that does not run has none
     let mut skipped = entry("s", &[]);
     skipped.fate = Fate::Skip("it publishes".to_string());
-    assert!(prints(&[skipped], &tree(), Path::new("/r"), "e", "push --as refs/heads/main")[0].is_none());
+    assert!(prints(&[skipped], &tree(), Path::new("/r"), "e", &|_| "push --as refs/heads/main".to_string())[0].is_none());
     // a job that needs one that is not in the run has none
-    assert!(prints(&[entry("t", &["missing"])], &tree(), Path::new("/r"), "e", "push --as refs/heads/main")[0].is_none());
+    assert!(prints(&[entry("t", &["missing"])], &tree(), Path::new("/r"), "e", &|_| "push --as refs/heads/main".to_string())[0].is_none());
 }
 
 #[test]
@@ -165,7 +165,7 @@ fn the_print_of_a_job_after_an_unread_call_is_absent() {
     let mut call = entry("call", &[]);
     call.fate = Fate::Block("it calls x.yml, whose jobs are not in this run: that file is not read".to_string());
     let entries = vec![call, entry("after", &["call"])];
-    let out = prints(&entries, &tree(), Path::new("/r"), "e", "push --as refs/heads/main");
+    let out = prints(&entries, &tree(), Path::new("/r"), "e", &|_| "push --as refs/heads/main".to_string());
     assert!(out[0].is_none() && out[1].is_none());
 }
 
@@ -204,6 +204,89 @@ fn the_files_of_a_checkout_are_known_by_their_content() {
     // a file that was removed from the folder
     fs::remove_file(root.join("src/new.rs")).unwrap();
     assert_ne!(Tree::read(&root).unwrap().digest_for(flow, &Reads::Whole), other.digest_for(flow, &Reads::Whole));
+}
+
+/// A pass is remembered under the files that the job had. Each change here gives a job other files, and the length or the bytes alone do not show it.
+#[test]
+fn a_change_that_the_length_or_the_bytes_do_not_show_is_a_change() {
+    let root = scratch("quiet-change");
+    let git = |args: &[&str]| assert!(Command::new("git").arg("-C").arg(&root).args(args).status().unwrap().success(), "git {args:?}");
+    let print = || Tree::read(&root).unwrap().digest_for(".github/workflows/a.yml", &Reads::Whole);
+    git(&["init", "-q"]);
+    put(&root, "build.sh", "true");
+    git(&["add", "-A"]);
+
+    // a file that is too long to be read each time
+    let long = |first: &str, second: u64| {
+        put(&root, "long.bin", first);
+        let file = fs::OpenOptions::new().write(true).open(root.join("long.bin")).unwrap();
+        file.set_len(MOST_FILE_BYTES + 1).unwrap();
+        file.set_modified(SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(second)).unwrap();
+        print()
+    };
+    let before = long("a", 1_700_000_000);
+    assert_eq!(before, print());
+    assert_ne!(before, long("b", 1_700_000_001), "the same length and other bytes");
+    fs::remove_file(root.join("long.bin")).unwrap();
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{symlink, PermissionsExt};
+        let mode = |bits: u32| fs::set_permissions(root.join("build.sh"), fs::Permissions::from_mode(bits)).unwrap();
+        let plain = print();
+        mode(0o755);
+        let may_run = print();
+        assert_ne!(plain, may_run, "a script that may be run now, not added");
+        git(&["add", "-A"]);
+        let added = print();
+        assert_ne!(plain, added, "a script that may be run now, added");
+        mode(0o644);
+        assert_ne!(added, print(), "a script that may not be run any more");
+        mode(0o755);
+
+        // two files with the same bytes, and a link that leads to the one and then to the other
+        put(&root, "a/text", "same");
+        put(&root, "b/text", "same");
+        symlink("a/text", root.join("link")).unwrap();
+        let first = print();
+        fs::remove_file(root.join("link")).unwrap();
+        symlink("b/text", root.join("link")).unwrap();
+        assert_ne!(first, print(), "a link that leads to another file");
+    }
+}
+
+/// Each change of such a file would look like the one before, and the job would be left out as unchanged.
+#[cfg(unix)]
+#[test]
+fn a_changed_file_that_cannot_be_read_is_told_and_no_job_is_left_out() {
+    use std::os::unix::fs::PermissionsExt;
+    let root = scratch("unreadable");
+    assert!(Command::new("git").args(["init", "-q"]).arg(&root).status().unwrap().success());
+    put(&root, "closed.txt", "x");
+    fs::set_permissions(root.join("closed.txt"), fs::Permissions::from_mode(0o000)).unwrap();
+    // SAFETY: only asks for a number. The administrator reads every file, and then the file has a print like any other.
+    match (Tree::read(&root), unsafe { libc::geteuid() }) {
+        (read, 0) => assert!(read.is_ok()),
+        (read, _) => {
+            let why = read.unwrap_err();
+            assert!(why.contains("closed.txt"), "{why}");
+        }
+    }
+}
+
+/// Both files would have the name with the stand-in, and a change in the first would leave out the job as unchanged.
+#[cfg(target_os = "linux")]
+#[test]
+fn two_names_that_are_not_utf_8_are_no_reason_to_leave_out_a_job() {
+    let root = scratch("odd-bytes");
+    let git = |args: &[&str]| assert!(Command::new("git").arg("-C").arg(&root).args(args).status().unwrap().success(), "git {args:?}");
+    git(&["init", "-q"]);
+    for name in [b"\xfe.txt", b"\xff.txt"] {
+        fs::write(root.join(<std::ffi::OsStr as std::os::unix::ffi::OsStrExt>::from_bytes(name)), "x").unwrap();
+    }
+    assert!(Tree::read(&root).unwrap_err().contains("\\xfe.txt"), "not known to git");
+    git(&["add", "-A"]);
+    assert!(Tree::read(&root).unwrap_err().contains("\\xfe.txt"), "known to git");
 }
 
 #[test]
@@ -483,9 +566,9 @@ fn the_print_of_a_job_follows_the_files_it_reads() {
     aggregate.reads = Reads::NoFile;
     build.reads = Reads::Whole;
     let entries = vec![build, aggregate];
-    let before = prints(&entries, &tree(), Path::new("/r"), "e", "push --as refs/heads/main");
+    let before = prints(&entries, &tree(), Path::new("/r"), "e", &|_| "push --as refs/heads/main".to_string());
     let changed = Tree::of(files(&[("src/main.rs", "b:CHANGED"), ("Cargo.lock", "b:2"), (".github/workflows/a.yml", "b:3"), (".github/workflows/b.yml", "b:4")]));
-    let after = prints(&entries, &changed, Path::new("/r"), "e", "push --as refs/heads/main");
+    let after = prints(&entries, &changed, Path::new("/r"), "e", &|_| "push --as refs/heads/main".to_string());
     assert_ne!(before[0], after[0], "the job that reads the checkout is changed");
     assert_eq!(before[1], after[1], "the job that reads no file is not");
 }

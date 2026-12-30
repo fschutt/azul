@@ -35,7 +35,7 @@ impl Purpose {
     const ALL: [Purpose; 2] = [Purpose::Release, Purpose::Test];
 
     /// How the text of a public key begins.
-    fn prefix(self) -> &'static str {
+    const fn prefix(self) -> &'static str {
         match self {
             Purpose::Release => "azlin-release-key-1:",
             Purpose::Test => "azlin-test-key-1:",
@@ -179,6 +179,33 @@ pub fn is_release_key(public: &str) -> bool {
 #[must_use]
 pub fn release_only(keys: Vec<String>) -> Vec<String> {
     keys.into_iter().filter(|k| is_release_key(k)).collect()
+}
+
+/// Whether a list as `AZLIN_RELEASE_PUBKEY` has it (commas and no spaces) names at least one key and only
+/// test keys. It looks at how each key begins and at nothing else, so the compiler can run it: a
+/// build that trusts test keys stops there when it got a production key or no key at all.
+#[must_use]
+pub const fn names_only_test_keys(list: &str) -> bool {
+    let (list, start) = (list.as_bytes(), Purpose::Test.prefix().as_bytes());
+    let mut at = 0;
+    loop {
+        // a key begins at `at`
+        let mut same = 0;
+        while same < start.len() {
+            if at + same >= list.len() || list[at + same] != start[same] {
+                return false;
+            }
+            same += 1;
+        }
+        at += same;
+        while at < list.len() && list[at] != b',' {
+            at += 1;
+        }
+        if at == list.len() {
+            return true;
+        }
+        at += 1;
+    }
 }
 
 /// Checks a signature of [`ReleaseKey::sign`] over `message` by the key `public`. Both algorithms

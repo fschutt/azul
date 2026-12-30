@@ -100,7 +100,7 @@ fn an_ended_server_without_azproxy_is_on_no_list() {
 /// Every sentence exists, in both languages.
 #[test]
 fn each_kind_has_its_sentence() {
-    const ALL: [Left; 15] = [
+    const ALL: [Left; 19] = [
         Left::ServerCheck,
         Left::HostKey,
         Left::MailServer,
@@ -116,6 +116,10 @@ fn each_kind_has_its_sentence() {
         Left::Update,
         Left::Servers,
         Left::Listed,
+        Left::MailboxPassword,
+        Left::SitePassword,
+        Left::SiteKey,
+        Left::Invitation,
     ];
     let said = || ALL.map(|left| azul_appkit::l10n::t(&left.words().key));
     let english = {

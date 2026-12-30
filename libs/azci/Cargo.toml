@@ -154,15 +154,17 @@ azlin-syscalls = { path = "../syscalls" }
 [target.'cfg(target_os = "macos")'.dependencies]
 security-framework = { version = "3", optional = true }
 
-# Windows: the free space of a disk, and when a process started. windows-sys 0.61.2 is in Cargo.lock already (azlin-storage and others use it).
+# Windows: the free space of a disk, when a process started, and whom a file belongs to. windows-sys 0.61.2 is in Cargo.lock already (azlin-storage and others use it).
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61", default-features = false, features = ["Win32_Foundation", "Win32_Storage_FileSystem", "Win32_System_Threading"] }
+windows-sys = { version = "0.61", default-features = false, features = ["Win32_Foundation", "Win32_Security", "Win32_Security_Authorization", "Win32_Storage_FileSystem", "Win32_System_Threading"] }
 
 [dev-dependencies]
 # Whether a client asks what the person has blocked (`azlin_trust::testing`).
 azlin-trust = { path = "../../libs/trust", features = ["testing"] }
 # `CountingKeyring`: the tests of the gate count what reaches a keyring.
 azlin-storage = { path = "../../libs/storage", features = ["testing"] }
+# A folder of one test outside of the checkout, for the tests that look at the folders above.
+azlin-testroom = { path = "../../libs/testroom" }
 # `azci credits` end to end: the token server's credits routes of the test sandbox, on loopback.
 azlin-pay-sandbox = { path = "../../apps/pay-sandbox" }
 

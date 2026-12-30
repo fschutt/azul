@@ -28,7 +28,7 @@ fn ask() -> Ask {
             commit: "a".repeat(40),
             known: crate::approval::HasFile::Yes,
             file: Some(crate::azci_json::digest_of("{}")),
-            asks: crate::azci_json::read(r#"{"version": 1, "network": {"allow": ["a.example"]}, "secrets": {"may_go_to": {"TOKEN": ["a.example"]}}}"#).unwrap().asks,
+            asks: crate::azci_json::read(r#"{"version": 1, "network": {"jobs": {"ci.yml": {"build": ["a.example"]}}}, "secrets": {"may_go_to": {"TOKEN": ["a.example"]}}}"#).unwrap().asks,
             by_person: ["TOKEN".to_string()].into(),
         },
     }

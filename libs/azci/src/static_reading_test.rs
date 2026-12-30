@@ -54,6 +54,12 @@ fn a_script_of_the_checkout_that_a_script_starts_is_read_in_turn() {
     assert_eq!(reading("bash nothing.sh", Shell::Bash, &folder).opaque, set(&["nothing.sh"]));
     // started by its path
     assert!(reading("./outer.sh", Shell::Bash, &folder).writes.contains("made"));
+    for line in ["bash -euo pipefail outer.sh", "source ./outer.sh", "bash -c 'mkdir made'", "bash -o pipefail -c \"bash outer.sh\""] {
+        let fx = reading(line, Shell::Bash, &folder);
+        assert!(fx.writes.contains("made") && fx.opaque.is_empty(), "{line}: {fx:?}");
+    }
+    // nobody knows what comes in
+    assert!(of("cat x.txt | sh").opaque.contains("sh"));
 }
 
 #[test]

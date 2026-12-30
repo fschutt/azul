@@ -4,13 +4,16 @@
 //! lane W1-S17c1).
 //!
 //! [`TeamState::state_hash`] is SHA-384 (`azlin_seams::hash48` under [`STATE_HASH_DOMAIN`]) of a
-//! canonical encoding of EVERY field of the state, written below in the order of the fields. It is
-//! independent of the order members, devices and groups were inserted in, because every collection of
-//! the state is ordered and the encoding walks it in that order. The encoding is self-delimiting (a
-//! count before every collection, a length before every byte string, a tag before every optional or
-//! variant), so two different states never encode to the same bytes. A field that is added to a
-//! structure of the state and is not written here does not compile: every encoder destructures its
-//! structure with ALL its fields named.
+//! canonical encoding of EVERY field of the state but one, written below in the order of the fields. The
+//! one is `past`, which says how the team stood at earlier places. For a device that has read every entry it
+//! follows from the same entries as the head, and the head is hashed. It does not for a state that was
+//! fetched for a checkpoint: this hash says nothing about a `past` that comes with it, and nobody has signed
+//! that one. The encoding is independent of the order members, devices and groups were inserted in, because
+//! every collection of the state is ordered and the encoding walks it in that order. It is self-delimiting
+//! (a count before every collection, a length before every byte string, a tag before every optional or
+//! variant), so two states that differ in a hashed field never encode to the same bytes. A field that is
+//! added to a structure of the state and is not written here does not compile: every encoder destructures
+//! its structure with ALL its fields named.
 //!
 //! The device that verifies a chain from a checkpoint (planning/architecture.md section 5.9) fetches
 //! the state the checkpoint's `state_hash` names and compares: the checkpoint is the group's claim,
@@ -470,7 +473,7 @@ fn group_facts(enc: &mut Enc, groups: &Groups) {
         enc.raw(id.as_bytes());
         enc.str(facts.kind.word());
         enc.str(facts.state.word());
-        enc.opt(facts.ends, |enc, at| enc.u64(at.as_secs()));
+        enc.opt(facts.end_to_show(), |enc, at| enc.u64(at.as_secs()));
     }
     let of_members: Vec<_> = groups.member_facts_iter().collect();
     enc.count(of_members.len());
@@ -478,7 +481,7 @@ fn group_facts(enc: &mut Enc, groups: &Groups) {
         enc.raw(group_id.as_bytes());
         enc.raw(member_id.as_bytes());
         enc.str(facts.role.word());
-        enc.opt(facts.ends, |enc, at| enc.u64(at.as_secs()));
+        enc.opt(facts.end_to_show(), |enc, at| enc.u64(at.as_secs()));
     }
 }
 
@@ -508,7 +511,7 @@ impl TeamState {
             seal_epoch,
             entitlement: latest_entitlement,
             pending_opens,
-            // What was at earlier places follows from the same entries and is not hashed.
+            // Not hashed: see the module documentation.
             past: _,
         } = self;
         let mut enc = Enc(Vec::new());

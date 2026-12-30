@@ -643,13 +643,17 @@ pub fn defaults_command(store: &Store, rest: &[String]) -> Result<u8, String> {
     if !args.is_empty() {
         return Err("usage: azci network defaults [--json]".to_string());
     }
-    let seen = super::rights_net::start_anew(store, &Home::open()?)?;
+    let (seen, anew) = super::rights_net::start_anew(store, &Home::open()?)?;
     if json_out {
         let machines: Vec<Value> = seen.rows.iter().map(|row| json!({"name": row.name, "id": row.id, "follows": row.follows.to_json()})).collect();
-        json_line(&json!({"v": 1, "ok": true, "kind": "network", "version": seen.epoch, "machines": machines}));
+        json_line(&json!({"v": 1, "ok": true, "kind": "network", "version": seen.epoch, "stays": anew.tag(), "machines": machines}));
         return Ok(0);
     }
-    crate::say(&format!("Every machine of the network works by the defaults again (version {}).", seen.epoch));
+    crate::say(&match anew {
+        super::rights::Anew::Defaults => format!("Every machine of the network works by the defaults again (version {}).", seen.epoch),
+        super::rights::Anew::MachinesStay => format!("The settings of the machines stay (version {}). An approval could not be read and is gone: azci config approve, in its repository.", seen.epoch),
+        super::rights::Anew::NothingLeft => format!("The settings could not be read. Every machine of the network works by the defaults again (version {}): it may see every secret and takes the jobs of every member. Nothing is approved.", seen.epoch),
+    });
     for row in &seen.rows {
         crate::say(&format!("  {}: {}", row.name, row.follows));
     }

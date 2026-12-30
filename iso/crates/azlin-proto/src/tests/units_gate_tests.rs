@@ -104,7 +104,7 @@ const NOT_CONVERTED: &[(&str, usize)] = &[
     ("azinit/src/s3d/store/shard/mod.rs", 2),
     ("azinit/src/s3d/tls.rs", 6),
     ("azinit/src/s3d/tls_node.rs", 4),
-    ("azinit/src/s3d/turso_export.rs", 3),
+    ("azinit/src/s3d/turso_export.rs", 2),
     ("azinit/src/util/dns.rs", 5),
     ("azinit/src/util/logging.rs", 1),
     ("azinit/src/util/logrec.rs", 1),
@@ -187,7 +187,9 @@ const NOT_CONVERTED: &[(&str, usize)] = &[
 ///
 /// 889 to 879 on 2026-12-29: the map of the storage cluster and its signature went from azlin-proto into a crate of their own,
 /// `libs/cluster-map`, and ten raw time stamps with them.
-const LEFT: usize = 879;
+///
+/// 879 to 878 on 2026-12-30: the daily export of a node (azinit's `turso_export::export_to`) takes a `UnixSecs<NodeClock>`.
+const LEFT: usize = 878;
 
 /// The ratchet's cap: [`LEFT`] must EQUAL it, never sit below it (X-DELTA-INTEGRITY3-16). The cap was
 /// `LEFT <= 915` from 2026-11-04 on, while the count fell to 910 and then to 907: a cap above the count
@@ -195,7 +197,7 @@ const LEFT: usize = 879;
 /// of that line. Equal, every move of `LEFT` - a lowering as much as a raise - is an edit of this line
 /// too, and a raise is a number going UP on a line that says it never does. 915 to 907 on 2026-11-12,
 /// the count then (the table's own, read by `rf8_the_files_left_to_convert_each_hold_exactly_their_count`).
-const LEFT_CAP: usize = 879;
+const LEFT_CAP: usize = 878;
 
 /// Whether the ratchet `name` is tight: its count EQUALS its cap. A cap above the count is room for
 /// a raise to hide in; a count above the cap is the raise itself (X-DELTA-INTEGRITY3-16).
@@ -893,9 +895,9 @@ fn rf8_the_gate_finds_a_raw_size_a_raw_span_and_a_raw_field() {
 mod wider;
 
 /// The wider ratchet's cap, equal to `wider::WIDER_LEFT` for the reasons of [`LEFT_CAP`]
-/// (X-DELTA-INTEGRITY3-16): 575 on 2026-12-29, 589 on 2026-12-22, 590 on 2026-11-14 (591 earlier that day, 592 on 2026-11-12), the cap and the count the same
+/// (X-DELTA-INTEGRITY3-16): 573 until 2026-12-30, when the purge window of a dev build became a `Secs`, 574 and before that 575 on 2026-12-29, 589 on 2026-12-22, 590 on 2026-11-14 (591 earlier that day, 592 on 2026-11-12), the cap and the count the same
 /// since 6cf5cd289.
-const WIDER_LEFT_CAP: usize = 574;
+const WIDER_LEFT_CAP: usize = 571;
 
 fn wider_allowed(rel: &str) -> usize {
     wider::WIDER_NOT_CONVERTED

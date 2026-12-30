@@ -19,7 +19,10 @@ use azul_layout::{
 };
 
 use super::*;
-use crate::desktop::shell2::common::{clipboard::clipboard_content_to_payload, event::PlatformWindow};
+use crate::desktop::shell2::common::{
+    clipboard::{ClipboardCopy, Published},
+    event::PlatformWindow,
+};
 
 /// The app: a note, and every text its field told it.
 struct Note {
@@ -225,8 +228,8 @@ fn paste_by(window: &mut HeadlessWindow, way: Way, text: &str) {
 }
 
 fn paste_content(window: &mut HeadlessWindow, way: Way, content: ClipboardContent) {
-    let payload = clipboard_content_to_payload(&content).expect("a payload");
-    assert!(window.write_clipboard_payload(&payload));
+    let copy = ClipboardCopy::of(&content).expect("a copy");
+    assert_eq!(window.write_clipboard_copy(&copy), Published::Done);
     window.snapshot_window_state_baseline("test.paste");
     match way {
         Way::Callback => {
@@ -270,6 +273,50 @@ fn an_app_hears_a_text_that_is_pasted_undone_redone_or_cut() {
     heard(&window, "cut", "");
     press_with(&mut window, V, &[primary_key()]);
     heard(&window, "pasted with the keys", "one two");
+}
+
+/// The clipboard takes neither the copy nor the cut. Both are heard, for the person would paste something older next, and
+/// the cut keeps its text: it would be nowhere.
+#[test]
+fn a_copy_that_the_clipboard_refuses_is_heard_and_a_cut_keeps_its_text() {
+    use VirtualKeyCode::{A, C, X};
+
+    let refusals = |window: &HeadlessWindow| {
+        let lw = window.common.layout_window.as_ref().expect("laid out");
+        lw.sound_manager
+            .records()
+            .filter(|record| record.sound == azul_core::sound::SystemSound::Error)
+            .count()
+    };
+    let (mut window, _state) = in_the_field("one", page, "__azul-native-text-area-container");
+    press_with(&mut window, A, &[primary_key()]);
+    press_with(&mut window, C, &[primary_key()]);
+    assert_eq!(refusals(&window), 0, "the clipboard took this copy");
+
+    // Whoever used the clipboard died in the middle of it: from now on this window's clipboard refuses.
+    let clipboard = Arc::clone(&window.clipboard);
+    let died = std::thread::spawn(move || {
+        let _held = clipboard.lock().expect("nobody else holds it");
+        panic!("this thread dies with the clipboard in its hand");
+    })
+    .join();
+    assert!(died.is_err());
+
+    press_with(&mut window, C, &[primary_key()]);
+    assert_eq!(refusals(&window), 1, "a refused copy");
+    press_with(&mut window, X, &[primary_key()]);
+    assert_eq!(
+        (refusals(&window), shown(&window).as_str()),
+        (2, "one"),
+        "a refused cut"
+    );
+    let result = window.run_edit_action(&SystemChange::CopyToClipboard);
+    window.service_frame(result);
+    assert_eq!(
+        refusals(&window),
+        3,
+        "a refused copy from the menu of the system"
+    );
 }
 
 #[test]

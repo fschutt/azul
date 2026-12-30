@@ -14,6 +14,7 @@ import path from 'node:path';
 import fs from 'node:fs';
 import { spawn } from 'node:child_process';
 import { ROOT, argVal, startChrome, stopChrome, openPage, waitFor } from './lib/smoke.mjs';
+import * as debugKey from '../debug_key.mjs';
 
 const APP = path.resolve(argVal('--app') || path.join(ROOT, 'target/release/AzBuilder'));
 const LIB = path.resolve(argVal('--lib') || path.join(ROOT, 'target/azul-lib'));
@@ -29,7 +30,7 @@ button { padding: 8px 16px; }
 
 /** One op straight to the app's debug server. */
 async function op(msg) {
-    const res = await fetch(BASE + '/', { method: 'POST', body: JSON.stringify(msg) });
+    const res = await debugKey.ask(PORT, '/', { method: 'POST', body: JSON.stringify(msg) });
     const json = await res.json();
     if (json.status !== 'ok') throw new Error(`${msg.op}: ${json.message || JSON.stringify(json).slice(0, 200)}`);
     return json.data && json.data.value !== undefined ? json.data.value : (json.data || null);
@@ -37,7 +38,7 @@ async function op(msg) {
 
 async function startApp() {
     if (!fs.existsSync(APP)) throw new Error(`no app at ${APP}`);
-    const env = Object.assign({}, process.env, { AZ_BACKEND: 'headless', AZ_DEBUG: String(PORT), DYLD_LIBRARY_PATH: LIB, LD_LIBRARY_PATH: LIB });
+    const env = Object.assign({}, process.env, { AZ_BACKEND: 'headless', ...debugKey.env(PORT), DYLD_LIBRARY_PATH: LIB, LD_LIBRARY_PATH: LIB });
     const log = [];
     const proc = spawn(APP, [], { env, stdio: ['ignore', 'pipe', 'pipe'] });
     proc.stdout.on('data', (d) => log.push(String(d)));
@@ -91,6 +92,7 @@ async function main() {
         await op({ op: 'builder_set_stylesheet', css: CSS });
 
         cdp = await openPage(chrome, 'about:blank');
+        await debugKey.letIn(cdp, PORT);
         await cdp.send('Emulation.setDeviceMetricsOverride', { width: WIDTH, height: HEIGHT, deviceScaleFactor: 2, mobile: false });
         await cdp.send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-color-scheme', value: 'dark' }] });
         await op({ op: 'set_mode', mode: 'dark' }).catch(() => null);

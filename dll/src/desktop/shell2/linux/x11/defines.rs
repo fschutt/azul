@@ -788,6 +788,9 @@ pub const XIScrollTypeHorizontal: c_int = 2;
 pub const XIScrollFlagNoEmulation: c_int = 1;
 /// `XIDeviceEvent.flags`: button event is legacy wheel emulation for a smooth-scroll valuator (ignore to avoid double-scrolling).
 pub const XIPointerEmulated: c_int = 1 << 16;
+/// Set on the events of the one touch that is the mouse for programs that know no touch: the first finger on a touch screen,
+/// never one on a touchpad.
+pub const XITouchEmulatingPointer: c_int = 1 << 17;
 
 #[repr(C)]
 #[derive(Clone, Copy)]

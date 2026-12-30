@@ -1,10 +1,8 @@
-//! Source-level contract tests verifying that the Android shell applies `android_core::slop` to
-//! the primary touch contact (`target_os = "android"` cannot run on host).
+//! Source-level contract tests of the Android shell's touch path (`target_os = "android"` cannot run on host).
 //!
-//! - Moves inside the 8 dp slop hold the pointer at landing and do not pan; crossing starts panning
-//!   with only the excess delta.
-//! - Lifting a panned gesture sends an aborted/cancel mouse event (no click); mouse/stylus/eraser
-//!   bypass touch slop.
+//! What a finger does to the mouse (the slop of 8 dp, the tap, the lift of a pan that clicks nothing, a second finger) is
+//! `common/first_finger.rs`, for every platform, with its own tests. This file pins what is left to the shell: that it tells the
+//! first finger every event, that it moves no mouse itself, and that its pan waits for the slop.
 //!
 //!     CARGO_MANIFEST_DIR=$PWD/dll rustc --edition 2021 --test dll/tests/android_touch_slop_contract.rs -o /tmp/t && /tmp/t
 
@@ -23,25 +21,38 @@ fn shell() -> String {
 }
 
 #[test]
-fn a_contact_is_told_to_the_slop_and_a_mouse_or_a_stylus_has_none() {
+fn every_touch_is_told_to_the_first_finger_with_what_touches() {
     let code = shell();
-    assert!(code.contains("window.tap.down(applies,"), "the primary contact's landing is told to the slop rule");
+    for (action, phase) in [
+        ("MotionAction::Down|MotionAction::PointerDown", "Began"),
+        ("MotionAction::Move", "Moved"),
+        ("MotionAction::Up|MotionAction::PointerUp", "Ended"),
+        ("MotionAction::Cancel", "Cancelled"),
+    ] {
+        let arm = format!("{action}=>Some(TouchPhase::{phase}),");
+        assert!(code.contains(&arm), "`{arm}` is missing");
+    }
     assert!(
-        code.contains("TouchToolType::Finger|azul_core::window::TouchToolType::Unknown"),
-        "the slop applies to a finger and to a contact the platform did not name, not to a mouse, a stylus or an eraser"
+        code.contains("|tp|Toucher::from(tp.tool_type)"),
+        "a mouse, a stylus or an eraser has no slop: what touches is told with it"
     );
-    assert!(code.contains("window.tap.moved("), "every move of the primary is asked of the rule");
-    assert!(code.contains("window.tap.cancel()"), "a cancelled gesture leaves nothing behind");
+    assert!(
+        code.contains("slop:TOUCH_SLOP_DP,"),
+        "the slop is Android's 8 dp"
+    );
+    assert!(
+        code.contains("MotionAction::Down=>0,"),
+        "ACTION_DOWN begins a new gesture: its finger is the first whatever was there before"
+    );
 }
 
-/// Moves inside the touch slop keep the pointer at the landing position without panning; crossing
-/// the slop starts panning with only the excess displacement.
+/// Moves inside the touch slop do not pan; crossing the slop starts panning with only the excess displacement.
 #[test]
-fn a_move_inside_the_slop_moves_neither_the_pointer_nor_the_pan() {
+fn a_move_inside_the_slop_does_not_move_the_pan() {
     let code = shell();
     assert!(
-        code.contains("if!matches!(slop_move,Some(SlopMove::Hold)){"),
-        "the pointer follows the finger only once it is past the slop"
+        code.contains("letslop_move=told.as_ref().and_then(|told|told.slop_move);"),
+        "the pan reads what the first finger said of the move"
     );
     assert!(
         code.contains("Some(_)ifmatches!(slop_move,Some(SlopMove::Hold))=>{(None,"),
@@ -53,27 +64,22 @@ fn a_move_inside_the_slop_moves_neither_the_pointer_nor_the_pan() {
     );
 }
 
-/// Lifting after a pan triggers an aborted gesture (`MotionAction::Cancel` semantics: empty hit
-/// test, pointer leaves) so the starting node is not clicked.
+/// The lift of a pan, a cancelled touch and the leave after a tap are the first finger's: the touch path of the shell presses
+/// and releases no button itself.
 #[test]
-fn the_lift_of_a_pan_is_an_aborted_gesture_to_the_mouse() {
+fn the_shell_presses_no_button_of_its_own() {
     let code = shell();
+    let path = &code[code.find("fndrain_input(").expect("the touch path")..];
+    let path = &path[..path
+        .find("fntouch_phase_of(")
+        .expect("the end of the touch path")];
     assert!(
-        code.contains(
-            "let lift = window.tap.up(); if matches!(lift, SlopLift::Pan) { mouse_action = MotionAction::Cancel; }"
-                .replace(' ', "")
-                .as_str()
-        ),
-        "the lift of a pan must reach the mouse as a cancel (the lift is a value: the same answer says whether a finger tapped)"
+        !path.contains("left_down="),
+        "the button is the first finger's"
     );
     assert!(
-        code.contains("finger_tapped=lift.is_a_finger_tap();"),
-        "a finger that tapped leaves no hover behind it: the lift's own answer is read"
-    );
-    assert!(code.contains("matchmouse_action{"), "the mouse state follows `mouse_action`, not the raw action");
-    assert!(
-        code.contains("mouse_effect(phase_of(mouse_action),primary_lifting)"),
-        "the hit test follows `mouse_action` too (a cancel hits nothing)"
+        path.contains("first_finger::deliver("),
+        "the page is told by the same function on every platform"
     );
 }
 
@@ -88,26 +94,26 @@ fn a_finger_has_a_hit_test_of_its_own_so_the_end_of_a_pan_finds_its_node() {
         "every finger of the motion is named by the key the touch events are determined by"
     );
     let published = code
-        .find("window.update_touch_hit_test_at(*key,*position)")
-        .expect("the node under each finger is published");
+        .find("first_finger::tell_the_mouse(window,touch)")
+        .expect(
+        "the node under each finger is published by the first finger's function, with the mouse's",
+    );
     let pan = code
         .find("record_scroll_from_hit_test(")
         .expect("the pan is recorded from the mouse's hit test");
     let events = code[published..]
-        .find("window.process_window_events(0)")
+        .find("first_finger::deliver(window,touch,told,")
         .map(|at| at + published)
         .expect("the events of the motion are determined");
     assert!(published < pan && pan < events, "the finger's hit test is published before the pan and before the events");
     assert!(
-        code.contains("if!finger_gone{"),
-        "a finger that left the screen publishes nothing new: the hit test of its last move stands for its end"
-    );
-    assert!(
         code.contains(".map_or(InputPointId::Mouse,|(key,_)|InputPointId::Touch(*key))"),
         "the end of a pan is recorded against the finger's hit test (the mouse's is gone): the gesture ends, and the next pan is a new one"
     );
-    let forgotten = code
-        .find("window.forget_touch_hit_tests(&keys)")
-        .expect("the hit tests of the fingers that left are forgotten");
-    assert!(forgotten > events, "they are forgotten after the pass that delivered the ends");
+    assert!(
+        code.contains(
+            ".pan_pointer_id.map_or(InputPointId::Mouse,|id|InputPointId::Touch(key_of(id)))"
+        ),
+        "a second finger that goes on with the pan scrolls what is under IT: it has no mouse"
+    );
 }

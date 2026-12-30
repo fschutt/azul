@@ -3,8 +3,8 @@
 
 app-meet-s1-title = Starten oder beitreten
 app-meet-s1-text-1 = Rufen Sie sofort an, planen Sie einen Termin oder öffnen Sie einen Chatraum für Ihr Team. Einer Besprechung treten Sie mit einem Link oder einem Code bei.
-app-meet-s1-alt-1 = Der Startbildschirm von AzMeet auf einem Handy, mit den Schaltflächen zum Starten und Beitreten und der Liste der Räume.
-app-meet-s1-alt-2 = Der Startbildschirm von AzMeet mit neuer Besprechung, Chatraum, Planen, Beitreten und den Räumen.
+app-meet-s1-alt-1 = Die Startseite von AzMeet auf einem Handy mit „Neue Besprechung“, einem Feld für einen Code oder einen Link und den nächsten Besprechungen.
+app-meet-s1-alt-2 = Die Startseite von AzMeet mit „Neue Besprechung“, einem Feld für einen Code oder einen Link, den nächsten Besprechungen und den Räumen.
 app-meet-s2-title = Der Warteraum vor dem Anruf
 app-meet-s2-text-1 = Prüfen Sie Kamera, Mikrofon, Lautsprecher und Ihren Namen, bevor Sie in den Anruf gehen.
 app-meet-s2-alt-1 = Der Warteraum auf einem Handy mit den Schaltern für Mikrofon und Kamera.

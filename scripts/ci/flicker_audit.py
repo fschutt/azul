@@ -381,7 +381,7 @@ def scroll_check(dev, pan, lines, entry, port=8796):
     back. Needs the debug server of the e2e app: relaunched with AZ_DEBUG, its own cold start, after the frame times were taken."""
     import mobile_e2e as e2e
     x1, y1, x2, y2, ms = pan
-    dev.adb("forward", f"tcp:{port}", f"tcp:{port}")
+    dev.open_debug_port(port)
     dev.sh(f"setprop debug.az.env 'AZ_LOG=info;AZ_DEBUG={port}'")
     dev.launch(cold=True)
     dev.wait_for_front(timeout=60)

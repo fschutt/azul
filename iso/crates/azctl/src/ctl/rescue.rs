@@ -3,8 +3,8 @@
 //! A new server gets its node.toml over SSH while it runs its provider's rescue system. The file
 //! holds the server's keys and its token, so azctl must know that it talks to that server and not to
 //! somebody in between. The provider's API names the host key of the rescue system for some servers.
-//! For the others (a virtual server at Hetzner, for example) a person compares: the provider's
-//! console shows the fingerprint of the key, and azctl shows the one it was given.
+//! For the others (virtual servers, for example) a person compares: the provider's console
+//! shows the fingerprint of the key, and azctl shows the one it was given.
 //!
 //! At a terminal azctl asks. Where nobody can answer (`--json`, `--yes`) the run ends with an error
 //! of the kind `host_key` that names the fingerprint, before anything secret was sent. The next run

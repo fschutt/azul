@@ -6,7 +6,7 @@
 
 use std::{collections::BTreeSet, path::Path};
 
-use crate::shell::{self, program_base, Command, Kind, Shell};
+use crate::shell::{self, program_base, Command, Kind, Script, Shell};
 
 /// How deep a script that starts a script is read.
 const DEEPEST: usize = 3;
@@ -35,7 +35,7 @@ const WRITERS: [&str; 7] = ["mkdir", "touch", "tee", "rm", "rmdir", "chmod", "ch
 const COPIERS: [&str; 5] = ["cp", "mv", "ln", "install", "rsync"];
 /// Programs that do nothing to the files, whatever they are given.
 const QUIET: [&str; 14] = ["true", "false", "sleep", "date", "which", "env", "id", "uname", "nproc", "pwd", "echo", "printf", "command", "type"];
-const INTERPRETERS: [&str; 7] = ["bash", "sh", "python", "python3", "node", "ruby", "perl"];
+const INTERPRETERS: [&str; 5] = ["python", "python3", "node", "ruby", "perl"];
 
 /// The path a word names, if it is one of the checkout: no variable, no option, not absolute, not outside.
 fn path_of(word: &str, strict: bool) -> Option<String> {
@@ -97,7 +97,8 @@ fn script_text(root: &Path, path: &str) -> Option<String> {
 }
 
 fn one(command: &Command, root: &Path, depth: usize, fx: &mut Effects) {
-    if command.kind == Kind::Builtin && !matches!(command.program.as_str(), "test" | "[") {
+    let started = command.script();
+    if command.kind == Kind::Builtin && started == Script::NoShell && !matches!(command.program.as_str(), "test" | "[") {
         // `cd`, `export`, `echo`: nothing, but its redirections still write
         redirects(&command.args, fx);
         return;
@@ -158,18 +159,20 @@ fn one(command: &Command, root: &Path, depth: usize, fx: &mut Effects) {
         for p in plain(true) {
             fx.read(p);
         }
-    } else if INTERPRETERS.contains(&name) {
-        let file = words.iter().find(|w| !w.starts_with('-')).and_then(|w| path_of(w, true));
-        match file {
-            Some(file) => script(&file, name, root, depth, fx),
-            // `python -c '...'`, `bash -c '...'`: the code is in a word
-            None => {
-                if let Some(code) = words.windows(2).find(|w| w[0] == "-c").map(|w| w[1]) {
-                    if depth < DEEPEST && matches!(name, "bash" | "sh") {
-                        fx.merge(read_script(code, Shell::Bash, root, depth + 1));
-                    }
-                }
+    } else if started != Script::NoShell {
+        let file = if let Script::File(file) = started { path_of(file, true) } else { None };
+        match (file, started) {
+            (Some(file), _) => script(&file, "sh", root, depth, fx),
+            (None, Script::Text(text)) if depth < DEEPEST => fx.merge(read_script(&text, Shell::Bash, root, depth + 1)),
+            // what it does is not seen here
+            (None, Script::File(_) | Script::Text(_) | Script::Input | Script::NoShell) => {
+                fx.opaque.insert(name.to_string());
             }
+        }
+    } else if INTERPRETERS.contains(&name) {
+        // of `python -c '...'` nothing is said
+        if let Some(file) = words.iter().find(|w| !w.starts_with('-')).and_then(|w| path_of(w, true)) {
+            script(&file, name, root, depth, fx);
         }
     } else if name == "cargo" {
         let sub = words.iter().find(|w| !w.starts_with('-') && !w.starts_with('+')).copied().unwrap_or("");

@@ -6,11 +6,12 @@ use azcloud_kit::sync::session::SyncSetup;
 use azlin_foreign_folder::{
     changes::Limits,
     hostile::{self, Bed},
+    settings::Settings,
     start::{NoStart, IN_A_TERMINAL},
 };
 use azul_forge::model::ForgeKind;
 
-use super::{may_start, synced_folders, NoGit, Words};
+use super::{hooks_of, hooks_with, may_start, synced_folders, Hooks, NoGit, Start, Words};
 use crate::{
     bar_commands::{action_of, outcome, Outcome, COMMANDS},
     command_line::{invocation, Platform},
@@ -76,6 +77,42 @@ fn a_hook_of_the_folder_does_not_run() {
     assert!(runs(&bed, &top, &format!("{IN_A_TERMINAL} switch --quiet --create ours"), Words::Ours));
     assert_eq!(bed.git(&top, &["branch", "--show-current"]), "ours", "both lines ran");
     assert!(!marker.exists());
+}
+
+/// A commit without its `pre-commit` looks like one that passed it.
+#[test]
+fn a_command_whose_hooks_do_not_run_says_so() {
+    let bed = Bed::new();
+    let top = bed.repository("hooks", &[("a.txt", "one\n")]);
+    let with = |settings: &'static str, line: &str| {
+        hooks_with(&top, &Start::Line(line.to_string(), Words::Typed), |_| Ok(Settings::read(settings).expect("settings of the test")))
+    };
+    let typed = |line: &str| with("", line);
+    hostile::write(&top, ".git/hooks/pre-commit.sample", "");
+    assert_eq!(typed("git commit -m x"), Hooks::NoneMissed, "a sample never runs");
+    // the person has one folder of hooks for all repositories
+    let for_all = "[core]\n\thooksPath = /home/ada/hooks\n[alias]\n\tci = commit -v\n\tst = status\n\tsave = ci\n";
+    for (line, hooks) in [
+        ("git commit -m x", Hooks::LeftOut),
+        ("git ci -m x", Hooks::LeftOut),
+        ("git CI -m x", Hooks::LeftOut),
+        ("git save", Hooks::LeftOut),
+        ("git st", Hooks::NoneMissed),
+    ] {
+        assert_eq!(with(for_all, line), hooks, "{line}");
+    }
+    assert_eq!(with("[core]\n\thooksPath = /dev/null\n", "git commit -m x"), Hooks::NoneMissed);
+
+    hostile::write(&top, ".git/hooks/pre-commit", "#!/bin/sh\n");
+    assert_eq!(typed("git commit -m x"), Hooks::LeftOut);
+    assert_eq!(typed("make && git push"), Hooks::LeftOut);
+    assert_eq!(typed(&format!("{IN_A_TERMINAL} commit -m x")), Hooks::LeftOut);
+    assert_eq!(typed("git status"), Hooks::NoneMissed);
+    assert_eq!(hooks_of(&top, &Start::Line("git switch other".into(), Words::Ours)), Hooks::NoneMissed);
+
+    std::fs::remove_file(top.join(".git/hooks/pre-commit")).unwrap();
+    bed.git(&top, &["config", "core.hooksPath", ".husky/_"]);
+    assert_eq!(typed("git commit -m x"), Hooks::LeftOut, "the hooks are in a folder of their own");
 }
 
 /// The settings of a synced folder can be harmless now and name a program a second later.

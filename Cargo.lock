@@ -1069,6 +1069,7 @@ dependencies = [
  "azlin-storage-azul",
  "azlin-syscalls",
  "azlin-system-dll",
+ "azlin-testroom",
  "azlin-tls",
  "azlin-trust",
  "azlin-watch",
@@ -1833,11 +1834,10 @@ dependencies = [
 name = "azlin-fn"
 version = "0.1.0"
 dependencies = [
+ "azlin-crypto",
  "azlin-tls",
  "azlin-tls-server",
- "hmac 0.12.1",
  "serde_json",
- "sha2 0.10.9",
  "ureq",
 ]
 
@@ -1853,9 +1853,11 @@ dependencies = [
 name = "azlin-foreign-folder"
 version = "0.1.0"
 dependencies = [
+ "azlin-beneath",
  "azlin-run-program",
  "gix",
  "rustix 1.1.6",
+ "unicode-normalization",
 ]
 
 [[package]]
@@ -2125,6 +2127,7 @@ dependencies = [
  "azlin-app-identity",
  "azlin-appkit",
  "azlin-localai",
+ "azlin-lookalike",
  "azlin-pim",
  "azlin-readcode",
  "azlin-room-core",
@@ -2531,9 +2534,13 @@ dependencies = [
 name = "azlin-root"
 version = "0.1.0"
 dependencies = [
+ "azlin-crypto",
  "azlin-known",
  "azlin-orders",
  "azlin-run-program",
+ "azlin-testroom",
+ "base64 0.22.1",
+ "libc",
  "serde",
  "serde_json",
  "zeroize",
@@ -2635,6 +2642,7 @@ dependencies = [
 name = "azlin-service-parent"
 version = "0.1.0"
 dependencies = [
+ "azlin-testroom",
  "libc",
  "windows-sys 0.61.2",
 ]
@@ -2844,6 +2852,7 @@ dependencies = [
 name = "azlin-syscalls"
 version = "0.1.0"
 dependencies = [
+ "azlin-testroom",
  "libc",
 ]
 
@@ -3302,6 +3311,7 @@ dependencies = [
  "windows-core 0.62.2",
  "windows-future",
  "x11-clipboard",
+ "x11rb",
  "zbus",
 ]
 

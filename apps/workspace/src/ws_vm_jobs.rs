@@ -123,7 +123,7 @@ fn read_file(env: &Env) -> Outcome<VmJournalFile> {
     VmJournal::new(store.as_ref()).with_lock(&env.vm.lock).read()
 }
 
-/// Takes the tokens away that no server of any account of this computer needs.
+/// Takes the tokens of this account away that no server of any account of this computer needs.
 fn sweep_tokens(env: &Env) -> Sweep {
     match env.vm.lists_of(&env.home, &env.dir) {
         Ok(lists) => Sweep::Looked(sweep(&lists, env.keyring.as_ref())),

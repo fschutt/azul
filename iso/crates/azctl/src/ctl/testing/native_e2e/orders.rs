@@ -14,6 +14,8 @@
 use std::net::SocketAddr;
 use std::path::PathBuf;
 
+use azlin_proto::units::{ByteSize, Millis, Secs};
+use azlin_proto::Secret;
 use serde::{Deserialize, Serialize};
 
 /// The word on standard input after which a client that waits ([`Pause`]) goes on.
@@ -38,9 +40,9 @@ pub struct Orders {
     /// The devices whose entries count in this space.
     pub writers: Vec<KnownDevice>,
     /// How long the client tries one step again before it gives up.
-    pub patience_secs: u64,
-    /// How long a node may take for a new connection, in milliseconds.
-    pub connect_ms: u64,
+    pub patience_secs: Secs,
+    /// How long a node may take for a new connection.
+    pub connect_ms: Millis,
     /// How often one question is asked in all; without it as often as an app does.
     pub attempts: Option<u32>,
     pub steps: Vec<Step>,
@@ -56,16 +58,18 @@ pub struct KnownNode {
 }
 
 /// The credential of a device and the key it signs with. Both are made for one run of the test.
-#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Device {
     /// The encoded credential, in base64.
-    pub credential: String,
+    #[serde(serialize_with = "azlin_proto::secret::exposed")]
+    pub credential: Secret<String>,
     /// Which account the credential names, in hexadecimal digits. An app has this and the ids in `who` from
     /// its registration.
     pub account: String,
     pub who: KnownDevice,
     /// The seed of the device's key, in base64.
-    pub seed: String,
+    #[serde(serialize_with = "azlin_proto::secret::exposed")]
+    pub seed: Secret<String>,
     pub signs: Signs,
 }
 
@@ -89,12 +93,6 @@ pub enum Signs {
     AnotherConnection,
 }
 
-impl std::fmt::Debug for Device {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("Device(<redacted>)")
-    }
-}
-
 /// One thing that a client does.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -103,7 +101,7 @@ pub enum Step {
     /// it. The same number gives the same bytes, so a second process goes on with the same pack.
     Store {
         pack: u32,
-        bytes: u64,
+        bytes: ByteSize,
         kept: PathBuf,
         pause: Pause,
     },
@@ -128,8 +126,8 @@ pub enum Pause {
 /// One line on the standard output of a client.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Line {
-    /// Milliseconds since the start of the process.
-    pub at_ms: u64,
+    /// The time since the start of the process.
+    pub at_ms: Millis,
     pub told: Told,
 }
 
@@ -152,10 +150,24 @@ pub enum Told {
     HeadIs { head: Option<Head> },
     /// The head has this number, and the storage cannot give its entry now.
     HeadUnread { number: u64 },
+    /// The storage did not say within the patience of the client what the head is.
+    HeadNotNow { why: Failure },
+    /// The storage gave bytes for the entry with this number, and they are not the pack of that entry. `why` is the
+    /// sentence of libs/content: another key, for example, or a byte that has changed.
+    EntryDamaged { number: u64, why: String },
     /// The pack was read, and the file has its bytes.
     Read { id: String },
     /// The storage says that there is no such pack.
     NotThere { id: String },
+    /// The storage did not give the pack within the patience of the client.
+    NotNow { id: String, why: Failure },
+    /// A question that only reads was answered with "it may have been done or not". That is an answer for a
+    /// write whose reply was lost. Nothing can have been done by a read, so an app would tell its user of
+    /// a danger that is not there.
+    ReadUnclear { why: String },
+    /// The answer before this line came so long after the client had begun to ask, with all its tries. Only for
+    /// steps that read.
+    Took { after_ms: Millis },
     /// It did not work, and the client tries the same again.
     TriesAgain { why: Failure },
     /// It did not work, and the client ends here.
@@ -168,6 +180,8 @@ pub struct Head {
     pub number: u64,
     /// The hash of the entry that it names, in hexadecimal digits.
     pub hash: String,
+    /// The name under which the storage has this entry.
+    pub object: String,
 }
 
 /// Why something was not done, as the client library says it.
@@ -190,6 +204,8 @@ pub enum FailureKind {
     Refused(String),
     /// A node says that a right of this device in the space has ended.
     NoRightAnyMore,
+    /// A node has answered that it cannot be done now, for example because too few servers are there.
+    NotNow,
     /// No node could be reached, or no answer came: it may work the next time.
     NoAnswer,
     /// The head has this number, and its entry cannot be read now.

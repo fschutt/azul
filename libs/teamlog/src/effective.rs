@@ -3,7 +3,8 @@
 //!
 //! The rules (planning/architecture.md section 5.11 "Member assertion" and section 7.2):
 //! - A member of a group is a member of every group above it. A membership counts until the stamp its
-//!   `group_role` entry gives; from that stamp on it is gone.
+//!   `group_role` entry gives, and in a project that has an end day no longer than until that day. From
+//!   then on it is gone. The owner of the project stays in.
 //! - The everyone group holds every active person who is not a guest, without a row for each of them.
 //! - A member who is not active is in no group.
 //! - An assertion lists at most [`ASSERTION_GROUPS_MAX`] ids, sorted. When there are more, the direct groups

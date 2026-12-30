@@ -13,6 +13,8 @@
 //! A control database that holds an older one, because somebody deleted rows or restored a backup,
 //! gets the newer ones back before anything new is published ([`look`]).
 //!
+//! Two signed maps with one number stop every step that builds on the map, until the root key says which one counts ([`settle()`]).
+//!
 //! A map that was not signed on this computer is shown before the next one is signed on top of it ([`unread()`]).
 //!
 //! The pure editing steps are functions over the draft, so the tests drive them without Turso.
@@ -33,7 +35,7 @@ use azlin_proto::placement::map::{
 };
 use azlin_proto::placement::names::{LinkId, RootId};
 use azlin_proto::placement::rows;
-use azlin_proto::placement::sign::{self, MapMemory, MapRow, MapTrust};
+use azlin_proto::placement::sign::{self, Dispute, MapMemory, MapRow, MapTrust};
 use azlin_proto::units::Secs;
 use serde::{Deserialize, Serialize};
 
@@ -50,14 +52,16 @@ pub mod changes;
 pub mod keys;
 pub mod root;
 pub mod rotate;
+pub mod settle;
 pub mod unread;
 
 pub use keys::{
-    key_doc, key_init, key_init_with, key_rotate_with, key_rows, key_text, map_key, map_key_read,
-    own_card, own_card_checked, own_root, own_trust, signing_key, Root,
+    key_doc, key_init, key_init_with, key_rotate_with, key_rows, key_text, map_key, own_card,
+    own_card_checked, own_root, own_trust, signing_key, Root,
 };
 pub use root::RootArgs;
 pub use rotate::{rotate, NotSignedHere};
+pub use settle::{settle, Answers};
 pub use unread::{unread, UnreadMap};
 
 pub const DEFAULT_CLUSTER: &str = "eu1";
@@ -1019,8 +1023,8 @@ pub enum Published {
 /// This computer remembers the newest map ([`super::seen::Seen::map`]) and keeps a copy of it.
 ///
 /// # Errors
-/// The database or the keychain does not answer, or the newest map does not count: its signature, its
-/// form, or what it changes against the one this computer has seen.
+/// The database or the keychain does not answer; the newest map does not count: its signature, its
+/// form, or what it changes against the one this computer has seen; or two signed maps have one number.
 pub async fn look(ctl: &Ctl, env: &str, cluster: &str) -> anyhow::Result<Published> {
     look_by(ctl, env, cluster, None).await
 }
@@ -1032,28 +1036,56 @@ async fn look_by(
     cluster: &str,
     root: Option<RootId>,
 ) -> anyhow::Result<Published> {
-    let r = ctl
-        .client
-        .query(
-            "select cluster, epoch, body, hash, key_gen, sig, created_at from cluster_maps where cluster = ? order by epoch desc limit 4",
-            args![cluster],
-        )
-        .await?;
-    let rows: Vec<MapRow> = r.iter().map(rows::map_row).collect();
+    let rows = newest_rows(ctl, cluster, 4).await?;
     let held = ctl.seen.read(|seen| seen.maps().remove(cluster))?;
     let seen = held.as_ref().map_or(0, |h| h.epoch);
-    let have = rows.first().map_or(0, |r| r.epoch);
-    if have < seen {
-        return Ok(Published::Lost { have, seen });
-    }
     let Some(newest) = rows.first() else {
-        return Ok(Published::NoMap);
+        return match held {
+            Some(MapMemory {
+                dispute: Some(dispute),
+                ..
+            }) => Err(disputed(cluster, &dispute)),
+            Some(_) => Ok(Published::Lost { have: 0, seen }),
+            None => Ok(Published::NoMap),
+        };
     };
+    let have = newest.epoch;
     let trust = match root {
         Some(root) => keys::trust_from(ctl, &root).await?,
         None => own_trust(ctl, env).await?,
     };
-    let map = judged(&trust, held.as_ref(), cluster, &rows, newest).map_err(|refusal| {
+    let held_map = held
+        .as_ref()
+        .and_then(|held| kept_record(env, cluster, held.epoch))
+        .and_then(|row| row.parse().ok());
+    // the rules of the servers, against the newest map this computer has seen
+    let outcome = sign::accept_over(
+        &trust,
+        held.as_ref(),
+        held_map.as_ref(),
+        cluster,
+        &rows,
+        now(),
+    );
+    if let Some(dispute) = &outcome.dispute {
+        let below = outcome
+            .take
+            .as_ref()
+            .map(|(row, map)| MapMemory::of(row, map));
+        ctl.seen
+            .change(|seen| {
+                if let Some(below) = &below {
+                    seen.map(below);
+                }
+                seen.disputed(cluster, dispute);
+            })
+            .await?;
+        return Err(disputed(cluster, dispute));
+    }
+    if have < seen {
+        return Ok(Published::Lost { have, seen });
+    }
+    let map = judged(&trust, held.as_ref(), outcome, newest).map_err(|refusal| {
         out::err(
             out::REFUSED,
             format!("the newest published map (epoch {have}) does not count: {refusal}"),
@@ -1071,13 +1103,37 @@ async fn look_by(
     Ok(Published::Map(Box::new((newest.clone(), map))))
 }
 
-/// The map of the `newest` row, when the rules of the servers take it: the same ones judge it here
-/// ([`sign::accept`]), against the newest map this computer has seen.
+/// The `count` newest rows of `cluster`, unchecked, the newest one first.
+async fn newest_rows(ctl: &Ctl, cluster: &str, count: i64) -> anyhow::Result<Vec<MapRow>> {
+    let r = ctl
+        .client
+        .query(
+            "select cluster, epoch, body, hash, key_gen, sig, created_at from cluster_maps where cluster = ? order by epoch desc limit ?",
+            args![cluster, count],
+        )
+        .await?;
+    Ok(r.iter().map(rows::map_row).collect())
+}
+
+/// What a step answers that builds on the map, while two signed maps have one number.
+fn disputed(cluster: &str, dispute: &Dispute) -> anyhow::Error {
+    let refusal = sign::Refusal::Disputed {
+        dispute: dispute.clone(),
+    };
+    out::err(
+        out::REFUSED,
+        format!(
+            "cluster {cluster}: {refusal}. Until then nobody can change the map: no server joins or leaves, and none becomes a voter or stops being one. `{}` shows the maps and ends it",
+            keys::SETTLE
+        ),
+    )
+}
+
+/// The map of the `newest` row, when the servers would take it. `outcome` is what their rules say about it.
 fn judged(
     trust: &MapTrust,
     held: Option<&MapMemory>,
-    cluster: &str,
-    rows: &[MapRow],
+    outcome: sign::Outcome,
     newest: &MapRow,
 ) -> Result<ClusterMap, sign::Refusal> {
     if let Some(held) = held.filter(|h| h.epoch == newest.epoch) {
@@ -1092,7 +1148,6 @@ fn judged(
         // rotation that was cut off before it signed the map again goes on from here
         return sign::verify_row(trust, newest, i64::MIN);
     }
-    let outcome = sign::accept(trust, held, cluster, rows, now());
     if let Some((row, map)) = outcome.take {
         if row.epoch == newest.epoch {
             return Ok(map);
@@ -1724,6 +1779,13 @@ pub struct HeldEpoch {
 /// The newest map epoch a live server reports holding (its heartbeat's `map_epoch`, fresh within
 /// [`SETTLED_FRESH`] by the control database's clock), among `servers`. None when none does.
 pub async fn servers_epoch(ctl: &Ctl, servers: &[i64]) -> anyhow::Result<Option<HeldEpoch>> {
+    let held = servers_epochs(ctl, servers).await?;
+    Ok(held.into_iter().max_by_key(|held| held.epoch))
+}
+
+/// The epoch that each live server among `servers` reports holding, as in [`servers_epoch`]. A server that is silent or names none is
+/// not in the answer.
+async fn servers_epochs(ctl: &Ctl, servers: &[i64]) -> anyhow::Result<Vec<HeldEpoch>> {
     let rows = ctl.rows(&heartbeats_sql(), vec![]).await?;
     Ok(rows
         .iter()
@@ -1736,7 +1798,7 @@ pub async fn servers_epoch(ctl: &Ctl, servers: &[i64]) -> anyhow::Result<Option<
                 by: Holder::Server(server),
             })
         })
-        .max_by_key(|held| held.epoch))
+        .collect())
 }
 
 /// The servers hold epochs of `cluster` up to `newer` that the database lacks (it holds `have`):
@@ -1791,6 +1853,17 @@ async fn servers_ahead(
             )
         }
     };
+    match other_map_below(ctl, &trust, cluster, have, kept.first()).await {
+        Ok(None) => {}
+        Ok(Some(dispute)) => {
+            let noted = ctl.seen.change(|seen| seen.disputed(cluster, &dispute));
+            return match noted.await {
+                Ok(()) => disputed(cluster, &dispute),
+                Err(e) => e,
+            };
+        }
+        Err(e) => return e,
+    }
     for row in &kept {
         if let Err(e) = publish(ctl, row).await {
             return e;
@@ -1803,6 +1876,35 @@ async fn servers_ahead(
             have + 1
         ),
     )
+}
+
+/// The two maps with the number `have`, when the database holds another one there than the one that `next` was built on. Example: this
+/// computer has 2 and 3, the database was set back to 1, and somebody signed a new 2 there. With our 3 put on top of that one, every
+/// server would find two maps with the number 2.
+async fn other_map_below(
+    ctl: &Ctl,
+    trust: &MapTrust,
+    cluster: &str,
+    have: u64,
+    next: Option<&MapRow>,
+) -> anyhow::Result<Option<Dispute>> {
+    let Some(next) = next else { return Ok(None) };
+    let map = next.parse()?;
+    // one that settled a dispute may leave numbers out below it
+    let settled = MapMemory::of(next, &map).settles;
+    let rows = newest_rows(ctl, cluster, 4).await?;
+    let Some(row) = rows.iter().find(|row| row.epoch == have && !settled) else {
+        return Ok(None);
+    };
+    let hash = row.hash_of_body();
+    if hash == map.prev || sign::verify_row(trust, row, i64::MIN).is_err() {
+        return Ok(None);
+    }
+    Ok(Some(Dispute {
+        epoch: have,
+        since: now(),
+        hashes: BTreeSet::from([hash, map.prev]),
+    }))
 }
 
 fn holds(by: Holder) -> String {

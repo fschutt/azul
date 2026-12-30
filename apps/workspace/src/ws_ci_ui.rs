@@ -4,7 +4,7 @@
 //!
 //! Every name comes from a file that a person opened, so it is shown as text and never read as anything else.
 
-use azci::workflows_view::{Answer, Approving, Ask, Cause, FileRow, Flow, HasFile, Holds, How, JobRow, Left, NotOpened, Os, Place, Proposal, Read, Results, Start, Waits, Why};
+use azci::workflows_view::{reached, Answer, Approving, Ask, Callers, Cause, FileRow, Flow, HasFile, Holds, How, JobRow, Left, NotOpened, Os, Place, Proposal, Reached, Read, Results, Start, Waits, Ways, Why};
 use azul::prelude::*;
 use azul_appkit::{
     commands::{Command, Commands},
@@ -312,14 +312,31 @@ fn results(app: &RefAny, results: &Results) -> Option<Dom> {
     }
 }
 
-/// A line of azci.json that opens something, in words.
-fn ask_words(ask: &Ask) -> Words {
+/// The hosts that some jobs of a workflow reach, or the commands that a person starts by hand.
+fn reach_words(line: &Reached) -> Words {
+    let from = match &line.callers {
+        Callers::Jobs { file, jobs } => say(&Words::new("azworkspace-ci-from-jobs").arg("jobs", jobs.join(", ")).arg("file", file)),
+        Callers::Commands => t("azworkspace-ci-from-commands"),
+    };
+    let list = |hosts: &std::collections::BTreeSet<String>| hosts.iter().cloned().collect::<Vec<_>>().join(", ");
+    match &line.ways {
+        Ways::Any => Words::new("azworkspace-ci-ask-open").arg("from", from),
+        Ways::Hosts(hosts) => Words::new("azworkspace-ci-ask-host").arg("hosts", list(hosts)).arg("from", from),
+        Ways::Classical(hosts) => Words::new("azworkspace-ci-ask-host-classical").arg("hosts", list(hosts)).arg("from", from),
+    }
+}
+
+/// The lines of azci.json that open something, in words: the hosts, each line with the jobs that reach them, then the rest.
+fn lines_of(asks: &std::collections::BTreeSet<Ask>) -> Vec<Words> {
+    reached(asks).iter().map(reach_words).chain(asks.iter().filter_map(ask_words)).collect()
+}
+
+/// A line of azci.json that opens something else than a host, in words.
+fn ask_words(ask: &Ask) -> Option<Words> {
     // free text of the file is quoted: it cannot pass for words of the window
     let beside = |text: &str, more: &Option<String>| more.as_ref().map_or_else(|| text.to_string(), |more| format!("{text} ({more:?})"));
-    match ask {
-        Ask::Open => Words::new("azworkspace-ci-ask-open"),
-        Ask::Allow { host, classical: false } => Words::new("azworkspace-ci-ask-host").arg("host", host),
-        Ask::Allow { host, classical: true } => Words::new("azworkspace-ci-ask-host-classical").arg("host", host),
+    Some(match ask {
+        Ask::Open { .. } | Ask::Allow { .. } => return None,
         Ask::Redirect { from, to } => Words::new("azworkspace-ci-ask-redirect").arg("from", from).arg("to", to.to_string()),
         Ask::Github(Answer::Local) => Words::new("azworkspace-ci-ask-github-here"),
         Ask::Github(Answer::GitHub) => Words::new("azworkspace-ci-ask-github"),
@@ -343,16 +360,21 @@ fn ask_words(ask: &Ask) -> Words {
         Ask::Environment(name) => Words::new("azworkspace-ci-ask-environment").arg("name", name),
         Ask::CommitStatus => Words::new("azworkspace-ci-ask-results"),
         Ask::Without { step, job, .. } => Words::new("azworkspace-ci-ask-without").arg("step", beside(&format!("{step:?}"), job)),
-    }
+    })
 }
 
 /// What is asked: about a repository that nobody has added, about one new host by its name, else about the number of the lines.
 fn question(proposal: &Proposal) -> String {
-    let count = proposal.new.len() + proposal.freed.len() + usize::from(proposal.main_was.is_some());
-    match (proposal.waits(), proposal.new.first()) {
+    let count = lines_of(&proposal.new).len() + proposal.freed.len() + usize::from(proposal.main_was.is_some());
+    // the one host, whichever jobs reach it
+    let host = match &reached(&proposal.new)[..] {
+        [Reached { ways: Ways::Hosts(hosts) | Ways::Classical(hosts), .. }] if count == 1 && hosts.len() == 1 => hosts.first().cloned(),
+        _ => None,
+    };
+    match (proposal.waits(), host) {
         (Waits::New, _) => t("azworkspace-ci-allow-first-heading"),
-        (_, Some(Ask::Allow { host, .. })) if count == 1 => t_args("azworkspace-ci-allow-host-heading", &[("host", Arg::from(host.as_str()))]),
-        _ => t_args("azworkspace-ci-allow-more-heading", &[("count", Arg::from(whole(count)))]),
+        (Waits::More | Waits::No, Some(host)) => t_args("azworkspace-ci-allow-host-heading", &[("host", Arg::from(host.as_str()))]),
+        (Waits::More | Waits::No, None) => t_args("azworkspace-ci-allow-more-heading", &[("count", Arg::from(whole(count)))]),
     }
 }
 
@@ -388,7 +410,7 @@ pub(crate) fn asked(proposal: &Proposal) -> Vec<Dom> {
         Holds::Here => "azworkspace-ci-allow-here-label",
         Holds::Network => "azworkspace-ci-allow-network-label",
     }));
-    let mut asks: Vec<String> = proposal.new.iter().map(|ask| say(&ask_words(ask))).collect();
+    let mut asks: Vec<String> = lines_of(&proposal.new).iter().map(say).collect();
     asks.extend(proposal.freed.iter().map(|name| t_args("azworkspace-ci-ask-freed", &[("name", Arg::from(name.as_str()))])));
     if proposal.has_file() == HasFile::No {
         asks.push(t("azworkspace-ci-ask-no-file"));

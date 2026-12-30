@@ -220,6 +220,110 @@ fn a_server_that_cannot_say_whether_it_was_done_is_like_a_lost_answer() {
     }
 }
 
+fn asks_to_wait(why: WhyWait) -> Refusal {
+    let wait = Wait::new(700).unwrap();
+    RetryAfter { wait, why }.into()
+}
+
+/// The verbs of this client that change nothing. A person who opens a folder while the servers choose a
+/// new leader has done nothing that could have happened twice.
+const READS: [Verb; 5] = [
+    Verb::Ping,
+    Verb::MapGet,
+    Verb::ObjectGet,
+    Verb::ObjectList,
+    Verb::HeadGet,
+];
+
+#[test]
+fn a_read_never_says_that_something_may_have_been_done() {
+    let after = Duration::from_millis(700);
+    for verb in READS {
+        for lost in [Lost::Late, Lost::Ended, Lost::Cut, Lost::Odd, Lost::TooLong] {
+            let end = end_of(|attempts| attempts.no_answer(verb, lost, &mut Always(0)));
+            assert_eq!(end, NotDone::NoAnswer(lost), "{verb:?}");
+            assert_eq!(end.to_string(), lost.to_string());
+        }
+        for why in [WhyWait::Node, WhyWait::TooFew] {
+            let why = asks_to_wait(why);
+            let end = end_of(|attempts| attempts.refused(verb, why.clone(), &mut Always(0)));
+            assert_eq!(end, NotDone::Later { why, after }, "{verb:?}");
+        }
+    }
+}
+
+/// What the caller hears when each attempt ends in the same way.
+fn end_of(mut attempt: impl FnMut(&mut Attempts) -> Next) -> NotDone {
+    let mut attempts = attempts();
+    loop {
+        match attempt(&mut attempts) {
+            Next::Again { .. } => {}
+            Next::Over(why) => return why,
+            Next::Look(lost) => panic!("a look for what was not done: {lost:?}"),
+        }
+    }
+}
+
+/// With too few servers nothing was done, so a write is asked again without a look, and at another
+/// server: this one may be the one that is cut off from the others.
+#[test]
+fn too_few_servers_is_no_lost_answer() {
+    let too_few = asks_to_wait(WhyWait::TooFew);
+    for verb in [Verb::HeadSet, Verb::PackCommit, Verb::HeadGet] {
+        let next = attempts().refused(verb, too_few.clone(), &mut Always(0));
+        assert!(
+            matches!(next, Next::Again { at: At::Other, .. }),
+            "{verb:?}: {next:?}"
+        );
+        let end = end_of(|attempts| attempts.refused(verb, too_few.clone(), &mut Always(0)));
+        assert!(matches!(end, NotDone::Later { .. }), "{verb:?}: {end:?}");
+        assert_eq!(
+            end.to_string(),
+            "too few storage servers are there now; it goes on when one is back"
+        );
+    }
+}
+
+/// A server that is cut off from the others says so to the `hello` already. The next server is asked, as
+/// after a question. When it is only busy, the same one is asked again.
+#[test]
+fn a_hello_at_a_server_that_is_cut_off_goes_to_another_one() {
+    let too_few = NoLink::Refused(asks_to_wait(WhyWait::TooFew));
+    let next = attempts().no_link(too_few.clone(), &mut Always(0));
+    assert!(
+        matches!(next, Next::Again { at: At::Other, .. }),
+        "{next:?}"
+    );
+
+    // When all of them say so, a person reads the same as after a question.
+    let end = end_of(|attempts| attempts.no_link(too_few.clone(), &mut Always(0)));
+    assert_eq!(
+        end.to_string(),
+        "too few storage servers are there now; it goes on when one is back"
+    );
+
+    let busy = NoLink::Refused(asks_to_wait(WhyWait::Questions));
+    let next = attempts().no_link(busy, &mut Always(0));
+    assert!(matches!(next, Next::Again { at: At::Same, .. }), "{next:?}");
+}
+
+/// The first attempt of a write got lost, and to every one after it the servers say that too few of
+/// them are there. That is true of those attempts and says nothing about the first.
+#[test]
+fn a_write_that_got_lost_before_stays_not_known() {
+    let too_few = asks_to_wait(WhyWait::TooFew);
+    for verb in [Verb::HeadSet, Verb::PackCommit] {
+        let mut is_first = true;
+        let end = end_of(|attempts| {
+            if std::mem::take(&mut is_first) {
+                attempts.no_answer(verb, Lost::Cut, &mut Always(0));
+            }
+            attempts.refused(verb, too_few.clone(), &mut Always(0))
+        });
+        assert_eq!(end, NotDone::Unknown(Lost::Cut), "{verb:?}");
+    }
+}
+
 /// Somebody was taken out of a space. That is no refusal of one question, it is the end of all of
 /// them, and the app shows it as such.
 #[test]
@@ -264,7 +368,13 @@ fn a_write_that_counts_once_is_never_repeated_blindly() {
         // A question that never left this device was not done, so it may be asked again.
         let next = attempts().no_link(NoLink::Silent, &mut Always(0));
         assert!(
-            matches!(next, Next::Again { at: At::Other, .. }),
+            matches!(
+                next,
+                Next::Again {
+                    at: At::NextAddress,
+                    ..
+                }
+            ),
             "{verb:?}: {next:?}"
         );
     }
@@ -292,11 +402,11 @@ fn a_write_that_was_looked_for_is_sent_five_times_at_most() {
     assert_eq!(sent, 5);
 }
 
-/// The first attempt got lost, and after it no node could be reached. "No node" would tell the caller
-/// that nothing was done.
+/// The first attempt got lost, and after it no node could be reached, or the newer map that the next
+/// attempt needs did not come. "No node" would tell the caller that nothing was done.
 #[test]
 fn a_lost_attempt_is_not_forgotten_by_the_ones_after_it() {
-    let mut attempts = attempts();
+    let (never_lost, mut attempts) = (attempts(), attempts());
     let next = attempts.no_answer(Verb::ObjectDelete, Lost::Cut, &mut Always(0));
     assert!(matches!(next, Next::Again { .. }), "{next:?}");
     loop {
@@ -308,6 +418,11 @@ fn a_lost_attempt_is_not_forgotten_by_the_ones_after_it() {
             }
         }
     }
+    assert_eq!(
+        attempts.over(NotDone::NoMapYet),
+        NotDone::Unknown(Lost::Cut)
+    );
+    assert_eq!(never_lost.over(NotDone::NoMapYet), NotDone::NoMapYet);
 }
 
 #[test]

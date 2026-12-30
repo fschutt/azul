@@ -1,16 +1,24 @@
-//! A tar stream unpacked into a folder inside this program. The stream comes from another machine (the files of a job to a node,
+//! A tar stream packed ([`pack`]) and unpacked into a folder inside this program. The stream comes from another machine (the files of a job to a node,
 //! the files a job wrote back to the user), so every entry is read and judged first, and its bytes are written after that: the name is a plain relative
 //! path, a link points into the folder, the kinds are files, folders, links and hard links, and the counts of entries and bytes
 //! stay under their caps. A device, a pipe or a sparse file is refused by name. The files get the mode of the entry under the
-//! mask the caller gives (a umask); the owner, the group and the extended attributes of the stream are left out.
+//! mask the caller gives (a umask); the owner, the group and the extended attributes of the stream are left out. Two names of the stream that this disk takes
+//! for one end it with both names ([`crate::disk_names`]).
 
 use std::{
+    cell::Cell,
     fs,
-    io::Read,
+    io::{self, Read, Write},
     path::{Component, Path, PathBuf},
+    time::UNIX_EPOCH,
 };
 
-use tar::{Archive, EntryType};
+use tar::{Archive, Builder, EntryType, Header};
+
+use crate::{
+    disk_names::{Brought, DiskNames, Kind},
+    step_read::{self, Stands},
+};
 
 /// The most entries a stream may carry.
 pub const MAX_ENTRIES: usize = 1_000_000;
@@ -130,14 +138,36 @@ pub fn unpack_system(reader: impl Read, to: &Path) -> Result<Unpacked, String> {
     unpacked(reader, to, 0o022, Limits::default(), Rule::System)
 }
 
+/// The size of a block: a header is one, and the bytes of a file fill whole ones.
+const BLOCK: u64 = 512;
+
+/// Counts the bytes that were read.
+struct Counted<'a, R> {
+    from: R,
+    read: &'a Cell<u64>,
+}
+
+impl<R: Read> Read for Counted<'_, R> {
+    fn read(&mut self, into: &mut [u8]) -> io::Result<usize> {
+        let got = self.from.read(into)?;
+        self.read.set(self.read.get() + got as u64);
+        Ok(got)
+    }
+}
+
 fn unpacked(reader: impl Read, to: &Path, mask: u32, limits: Limits, rule: Rule) -> Result<Unpacked, String> {
-    let mut archive = Archive::new(reader);
+    let read = Cell::new(0);
+    // where the last entry ends
+    let mut end = 0;
+    let mut archive = Archive::new(Counted { from: reader, read: &read });
     archive.set_preserve_permissions(false);
     archive.set_preserve_ownerships(false);
     archive.set_unpack_xattrs(false);
     let mut done = Unpacked::default();
+    let mut names = DiskNames::of(to);
     for entry in archive.entries().map_err(|e| format!("the stream of files reads as damaged from its first block: {e}"))? {
         let mut entry = entry.map_err(|e| format!("the stream of files is cut or damaged: {e}"))?;
+        end = entry.raw_file_position().saturating_add(entry.size().div_ceil(BLOCK).saturating_mul(BLOCK));
         let kind = entry.header().entry_type();
         if kind.is_pax_global_extensions() {
             continue;
@@ -162,8 +192,14 @@ fn unpacked(reader: impl Read, to: &Path, mask: u32, limits: Limits, rule: Rule)
             done.of_git += usize::from(kind != EntryType::Directory);
             continue;
         }
+        // a link of Windows names a place with `\` and with a drive, which nothing here judges: azci makes no links there
+        if kind == EntryType::Symlink && cfg!(not(unix)) {
+            crate::say(&format!("{name} is a link and was left out: on this system the files of a job have no links"));
+            continue;
+        }
         entry.set_mask(mask);
         entry.set_unpack_xattrs(false);
+        names.check(&name, if kind == EntryType::Directory { Kind::Folder } else { Kind::Single })?;
         match kind {
             EntryType::Directory => make_folder(to, &name, mask)?,
             EntryType::Regular | EntryType::Continuous | EntryType::Link | EntryType::Symlink => {
@@ -174,6 +210,17 @@ fn unpacked(reader: impl Read, to: &Path, mask: u32, limits: Limits, rule: Rule)
                     let inside = if kind == EntryType::Link { plain_name(&target, &name).is_ok() } else { from_the_root || link_stays_inside(&name, text) };
                     if text.is_empty() || text.len() > MAX_NAME_BYTES || (text.starts_with('/') && !from_the_root) || text.contains('\0') || !inside {
                         return Err(format!("{name}: the link points out of the folder"));
+                    }
+                    // a hard link of a link is the same link in another folder, and its `..` go from there: `a/b/c/l -> ../../../x` stays inside, and as `l2`
+                    // it leads three folders above
+                    if kind == EntryType::Link {
+                        let file = plain_name(&target, &name)?;
+                        match names.brought(&file)? {
+                            Brought::File => {}
+                            // the links of a system may lead anywhere, and nothing is written through one
+                            Brought::Link if rule == Rule::System => {}
+                            Brought::Link | Brought::Nothing => return Err(format!("{name}: a hard link is a second name of a file, and the stream brought no file {file:?} before it")),
+                        }
                     }
                 }
                 if let Some((folder, _)) = name.rsplit_once('/') {
@@ -187,8 +234,106 @@ fn unpacked(reader: impl Read, to: &Path, mask: u32, limits: Limits, rule: Rule)
             }
             other => return Err(format!("{name}: an entry of the kind {other:?} is refused; files, folders and links come through")),
         }
+        names.placed(&name)?;
+    }
+    // the library takes a connection that broke between two files for the end of the stream, and a job would start with half of its files
+    if read.get() < end.saturating_add(BLOCK) {
+        return Err(format!("the stream of files breaks off after {} entries: the block that ends it is missing", done.entries));
     }
     Ok(done)
+}
+
+/// What becomes of a pipe, a socket or a device among the files that are packed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Odd {
+    Refused,
+    LeftOut,
+}
+
+/// Why the files were not packed.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum NotPacked {
+    /// One of them cannot go along. Who reads the stream finds it damaged, so nothing starts with half of the files.
+    File(String),
+    /// Nobody takes the stream any more.
+    Stream(String),
+}
+
+/// Reads exactly as many bytes as the header of the file says. Where the file has fewer, zeros take their place and `wrong` says so: the stream is judged at
+/// the next header.
+struct Whole<R> {
+    from: R,
+    left: u64,
+    wrong: Option<String>,
+}
+
+impl<R: Read> Read for Whole<R> {
+    fn read(&mut self, into: &mut [u8]) -> io::Result<usize> {
+        let want = into.len().min(usize::try_from(self.left).unwrap_or(usize::MAX));
+        let into = &mut into[..want];
+        let mut got = 0;
+        if self.wrong.is_none() && want > 0 {
+            match self.from.read(into) {
+                Ok(0) => self.wrong = Some("it became shorter while it was read".to_string()),
+                Ok(read) => got = read,
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => return Err(e),
+                Err(e) => self.wrong = Some(e.to_string()),
+            }
+        }
+        if self.wrong.is_some() {
+            into.fill(0);
+            got = want;
+        }
+        self.left -= got as u64;
+        Ok(got)
+    }
+}
+
+/// Packs the files, links and folders `names` below `root` as a tar stream. Each one is opened through open folders, so none behind a link goes along, and what
+/// was looked at is what is packed. The stream says no owner and no other attribute of a file.
+pub fn pack(root: &Path, names: &[String], odd: Odd, to: impl Write) -> Result<(), NotPacked> {
+    let mut tar = Builder::new(io::BufWriter::with_capacity(1 << 16, to));
+    for name in names {
+        if let Err(why) = pack_one(&mut tar, root, name, odd) {
+            // the library ends the stream also when it is dropped, and a stream with an end reads as whole: a block that is no header comes first
+            // drop: the first error is the one that is told
+            let _ = tar.get_mut().write_all(&[0xff; BLOCK as usize]);
+            return Err(why);
+        }
+    }
+    tar.into_inner().and_then(|mut to| to.flush()).map_err(|e| NotPacked::Stream(e.to_string()))
+}
+
+fn pack_one(tar: &mut Builder<impl Write>, root: &Path, name: &str, odd: Odd) -> Result<(), NotPacked> {
+    let wrong = |why: String| NotPacked::File(format!("{name}: {why}"));
+    let broken = |e: io::Error| NotPacked::Stream(e.to_string());
+    let mut header = Header::new_gnu();
+    header.set_size(0);
+    header.set_mtime(0);
+    match step_read::below(root, name).map_err(wrong)? {
+        Stands::File(open) => {
+            header.set_entry_type(EntryType::Regular);
+            header.set_mode(open.mode);
+            header.set_size(open.size);
+            header.set_mtime(open.modified.and_then(|time| time.duration_since(UNIX_EPOCH).ok()).map_or(0, |since| since.as_secs()));
+            let mut whole = Whole { left: open.size, from: open.bytes(), wrong: None };
+            tar.append_data(&mut header, name, &mut whole).map_err(broken)?;
+            whole.wrong.map_or(Ok(()), |why| Err(wrong(why)))
+        }
+        Stands::Folder(_) => {
+            header.set_entry_type(EntryType::Directory);
+            header.set_mode(0o755);
+            tar.append_data(&mut header, name, io::empty()).map_err(broken)
+        }
+        Stands::Link(target) => {
+            header.set_entry_type(EntryType::Symlink);
+            header.set_mode(0o777);
+            tar.append_link(&mut header, name, &target).map_err(broken)
+        }
+        Stands::Other(_) if odd == Odd::LeftOut => Ok(()),
+        Stands::Other(shown) => Err(NotPacked::File(step_read::no_file(&shown))),
+        Stands::Nothing => Err(wrong("it is not there".to_string())),
+    }
 }
 
 #[cfg(test)]

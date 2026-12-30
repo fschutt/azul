@@ -109,10 +109,10 @@ const ALLOWED: &[Allow] = &[
     Allow::rule(
         "apps/workspace/src/ws.rs",
         BUILT,
-        "Services::real: the person's keyring (opens the gate), the timers' keyring (never does), the \
+        "Services::real: the person's keyring, the timers' keyring, the \
          secrets library's keyring and the keyring of the owner key of azproxy (io.azlin.azproxy, asked by a Connect job only), \
-         over one closed gate; the page says the saved keys are not read yet \
-         until the person reads them or acts",
+         over one closed gate. None of them opens it: a press of \"Log in\" lets only the keyrings of that question through \
+         (`KeyringGate::open_for_proof`), and the gate opens when somebody signed in",
     ),
     Allow::rule(
         "apps/workspace/src/ws_secrets.rs",

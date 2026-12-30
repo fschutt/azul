@@ -309,7 +309,9 @@ struct Side<'a> {
 
 impl<'a> Side<'a> {
     /// The folders of `base` found among `side` (mark, key) by their `mark`: a mark two
-    /// folders of the side share finds neither.
+    /// folders of the side share finds neither, and one that two folders of the base share finds
+    /// neither of them. A Mac has one folder for `Strasse` and `Straße`: its inode stood in the base
+    /// for both names, and one would be renamed to the other on the drive.
     fn locate<K: Ord + Copy>(
         base: &'a BTreeMap<String, BaseFolder>,
         side: impl Iterator<Item = (K, &'a str)>,
@@ -322,10 +324,15 @@ impl<'a> Side<'a> {
                 .and_modify(|at| *at = None)
                 .or_insert(Some(key));
         }
+        let mut owners: BTreeMap<K, usize> = BTreeMap::new();
+        for m in base.values().filter_map(&mark) {
+            *owners.entry(m).or_default() += 1;
+        }
+        let of_one = |m: &K| owners.get(m) == Some(&1);
         let mut now = BTreeMap::new();
         let mut base_of = BTreeMap::new();
         for (key, folder) in base {
-            if let Some(at) = mark(folder).and_then(|m| found.get(&m).copied().flatten()) {
+            if let Some(at) = mark(folder).filter(of_one).and_then(|m| found.get(&m).copied().flatten()) {
                 now.insert(key.as_str(), at);
                 base_of.insert(at, key.as_str());
             }

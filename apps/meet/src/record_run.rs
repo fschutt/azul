@@ -334,19 +334,19 @@ pub(crate) struct View {
     pub own: OwnState,
     /// Somebody records.
     pub runs: bool,
-    /// Who records, in words, for the red mark.
-    pub mark: String,
+    /// Who records, for the red mark.
+    pub mark: Vec<String>,
     /// While this device records: who is not in it (they said no, or nothing yet). Empty otherwise.
-    pub missing: String,
+    pub missing: Vec<String>,
     /// While this device records: whose window has not said that it shows the mark. Empty otherwise.
-    pub unaware: String,
+    pub unaware: Vec<String>,
     /// Whose question is still open, the oldest first: key and name.
     pub asks: Vec<(u64, String)>,
-    /// In whose recordings this person's voice is, in words, and their keys. Empty: in none.
-    pub inside: String,
+    /// In whose recordings this person's voice is, and their keys. Empty: in none.
+    pub inside: Vec<String>,
     pub inside_of: Vec<u64>,
     /// Who was told to leave the voice out and has not said yet that it is. Empty: nobody.
-    pub leaving: String,
+    pub leaving: Vec<String>,
     /// The voice is out of a recording that has what was said before.
     pub keeps_some: bool,
 }
@@ -382,19 +382,18 @@ pub(crate) fn view(s: &MeetState) -> View {
             Answer::No => {}
         }
     }
-    let list = |names: Vec<String>| if names.is_empty() { String::new() } else { azul_appkit::l10n::and_list(names) };
     let missing = own.iter().flat_map(|own| own.people.values()).filter(|said| said.here && !said.is_in()).map(|said| shown_name(&said.name)).collect();
     let unaware = s.recordings.unaware(sound_at(s)).map(|said| shown_name(&said.name)).collect();
     View {
         own: own_state(s),
         runs: !who.is_empty(),
-        mark: list(who),
-        missing: list(missing),
-        unaware: list(unaware),
+        mark: who,
+        missing,
+        unaware,
         asks,
-        inside: list(inside),
+        inside,
         inside_of,
-        leaving: list(leaving),
+        leaving,
         keeps_some,
     }
 }

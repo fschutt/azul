@@ -23,13 +23,15 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use azlin_proto::outcome;
 use azlin_proto::placement::{DiskId, DATA_SHARDS, SHARDS};
 use azlin_proto::shard::{Held, ListEntry, PutShard, ShardInfo, ShardKey, MAX_LIST, MAX_PEEK};
+use azlin_proto::units::UnixSecs;
 use bytes::Bytes;
 
 use super::budget::Budgets;
-use super::check::Catalog;
+use super::check::{Catalog, Known};
 use super::members::{Members, ReadFail};
-use super::plan::View;
+use super::plan::{Behind, View};
 use super::stray::Refusing;
+use super::unsaved::{Counts, Unsaved};
 use crate::s3d::cluster::wrote::Others;
 use crate::s3d::cluster::Wrote;
 use crate::s3d::ec::{self, Layout};
@@ -80,7 +82,18 @@ pub struct Healed {
     pub bytes: u64,
     /// Chunks with fewer than 4 shards.
     pub lost: u64,
-    /// The first [`LOST_NAMED`] of them, for the off-site repair.
+    /// Of `lost`, the ones that have 4 shards again when disks that are quiet for a short time answer
+    /// ([`Behind::Quiet`]).
+    pub away: u64,
+    /// Of `lost`, the ones that need a disk for it that is quiet for long ([`Behind::LongQuiet`]).
+    pub long_away: u64,
+    /// Of `lost`, the ones of which nobody can say it, because a disk that is there did not answer a question.
+    pub not_asked: u64,
+    /// Of `lost`, the ones of which nobody can say whether a saved file has them, because this server's copy of the metadata
+    /// is behind ([`Known::NotYet`]). They hold an update and ring for nobody, however long it takes: the server is not
+    /// ready for that time, and says why. Not in `lost_chunks`.
+    pub behind: u64,
+    /// The first [`LOST_NAMED`] of `lost`, for the off-site repair.
     pub lost_chunks: Vec<[u8; 16]>,
     /// Shards left for later: their copy is on another disk (it goes home from there), their
     /// chunk is still being written, or their home cannot be written now.
@@ -93,6 +106,9 @@ pub struct Healed {
     /// failed (or a crash mid-chunk) left behind. Not lost, not in `worst`, never asked of the
     /// off-site copy; the garbage collection takes them.
     pub orphans: u64,
+    /// Chunks that are not whole at home and that no saved file has ([`super::unsaved`]). They are left out of `worst`
+    /// and `waiting`, and a chunk with 4 or 5 shards is treated as before in everything else.
+    pub unsaved: u64,
     /// Of `waiting`, the shards whose writer is still sending them.
     pub young: u64,
     /// Of `waiting`, the shards whose home refused a shard earlier in this pass (full, not a
@@ -115,6 +131,14 @@ impl Healed {
         }
     }
 
+    /// Takes a chunk with `have` positions into `worst`, if it counts.
+    fn count_worst(&mut self, counts: Counts, have: u8) {
+        match counts {
+            Counts::Yes => self.worst = self.worst.min(have),
+            Counts::Unsaved => {}
+        }
+    }
+
     /// Nothing of the group waits for the engine: every chunk whole at its homes, being written
     /// by its writer, or being deleted. A group the survey found uneven for a write in flight
     /// (its digests are asked disk by disk) is in place.
@@ -125,6 +149,41 @@ impl Healed {
             && self.lost == 0
             && self.wrong == 0
             && self.waiting == self.young
+    }
+
+    /// The group is only here because of chunks that no saved file has.
+    pub(super) fn only_unsaved(&self) -> bool {
+        self.unsaved > 0 && usize::from(self.worst) == SHARDS && self.in_place()
+    }
+}
+
+/// Where the other shards of a chunk are that has fewer than 4.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Rest {
+    /// Nowhere. Only the off-site copy has them, if there is one.
+    Lost,
+    /// Enough of them are on disks that are quiet for a short time.
+    Away,
+    /// Enough of them are on quiet disks, and some of these are quiet for long.
+    LongAway,
+    /// A disk did not answer a question, so nobody can say it in this pass.
+    NotAsked,
+}
+
+/// See [`Rest`]. The chunk has `have` shards, `behind` says where each of the others can be, and `all_answered`
+/// whether every disk said what it has.
+pub(super) fn rest(have: usize, behind: &[Behind], all_answered: bool) -> Rest {
+    let count = |which: Behind| behind.iter().filter(|b| **b == which).count();
+    let soon = have.saturating_add(count(Behind::Quiet));
+    let later = soon.saturating_add(count(Behind::LongQuiet));
+    if soon >= DATA_SHARDS {
+        Rest::Away
+    } else if later >= DATA_SHARDS {
+        Rest::LongAway
+    } else if all_answered {
+        Rest::Lost
+    } else {
+        Rest::NotAsked
     }
 }
 
@@ -152,6 +211,8 @@ pub struct Ctx<'a> {
     /// The metadata's chunk lists: a chunk short of 4 shards that none of them holds is an
     /// orphan, not a loss. None (tests of the engine alone): every such chunk counts lost.
     pub catalog: Option<&'a dyn Catalog>,
+    /// Which chunks do not count, because no saved file has them.
+    pub unsaved: &'a Unsaved,
     /// The homes that refused a shard of this pass (full, not a candidate, not open). A rebuild
     /// whose every missing position is homed there waits without reading a shard: four reads and
     /// a decode for a put that fails again burn the disks' background time for nothing, chunk
@@ -195,6 +256,22 @@ struct Need {
     /// The distinct positions that exist, for the group's worst chunk once the chunk is known
     /// not to be in flight or being deleted.
     have: u8,
+    counts: Counts,
+}
+
+impl Need {
+    /// The homes have these positions, which no list had.
+    fn found_at_home(&mut self, positions: &[u8], homes: &[Option<DiskId>]) {
+        for pos in positions {
+            let Some(Some(home)) = homes.get(usize::from(*pos)) else {
+                continue;
+            };
+            self.present.push((*home, *pos));
+            self.missing.retain(|p| p != pos);
+            self.have = self.have.saturating_add(1);
+        }
+        self.short = usize::from(self.have) < DATA_SHARDS;
+    }
 }
 
 /// Heals group `pg`: the merge of its holders' listings, then the rebuilds (with `cx.repair`;
@@ -205,6 +282,10 @@ pub async fn heal_pg(cx: &Ctx<'_>, pg: u32) -> Healed {
         ..Healed::default()
     };
     let mut stopped = false;
+    // whether every holder said what it has, as far as the walk has come
+    let mut all_answered = true;
+    // whether every home was listed to its end
+    let mut all_listed = true;
     let holders = cx.view.holders(pg);
     let homes: Vec<Option<DiskId>> = (0..SHARDS).map(|p| cx.view.home(pg, p)).collect();
     let mut cursors: Vec<Cursor> = holders
@@ -226,13 +307,18 @@ pub async fn heal_pg(cx: &Ctx<'_>, pg: u32) -> Healed {
         let mut failed_home = None;
         for c in cursors.iter_mut() {
             if let Err(e) = c.fill(cx.members, pg).await {
-                // a home that cannot be listed would look empty: nothing of this group is
-                // rebuilt until it answers again
                 if homes.contains(&Some(c.disk)) {
-                    failed_home = Some(e);
-                    break;
+                    // a home that cannot be listed would look empty: nothing of this group is
+                    // rebuilt until it answers again. Who only counts goes on with the others: a
+                    // chunk that they do not have is one about which this home owes an answer
+                    if cx.repair {
+                        failed_home = Some(e);
+                        break;
+                    }
+                    all_listed = false;
                 }
                 out.error(e);
+                all_answered = false;
                 c.done = true;
                 c.buf.clear();
             }
@@ -260,6 +346,7 @@ pub async fn heal_pg(cx: &Ctx<'_>, pg: u32) -> Healed {
                 if c.buf.is_empty() && !c.done {
                     if let Err(e) = c.fill(cx.members, pg).await {
                         out.error(e);
+                        all_answered = false;
                         c.done = true;
                     }
                     continue;
@@ -275,6 +362,7 @@ pub async fn heal_pg(cx: &Ctx<'_>, pg: u32) -> Healed {
         // at most 6 distinct positions, so the cast keeps every bit
         let have = positions.len() as u8;
         let mut missing = Vec::new();
+        let mut waiting = 0u64;
         for (pos, home) in homes.iter().enumerate() {
             let pos8 = pos as u8;
             let Some(home) = home else {
@@ -284,13 +372,22 @@ pub async fn heal_pg(cx: &Ctx<'_>, pg: u32) -> Healed {
                 continue;
             }
             if cx.view.away.contains(home) || positions.contains(&pos8) {
-                out.waiting = out.waiting.saturating_add(1);
+                waiting = waiting.saturating_add(1);
                 continue;
             }
             missing.push(pos8);
         }
+        let counts = if waiting == 0 && missing.is_empty() {
+            Counts::Yes
+        } else {
+            cx.unsaved.counts(cx.catalog, &next).await
+        };
+        match counts {
+            Counts::Yes => out.waiting = out.waiting.saturating_add(waiting),
+            Counts::Unsaved => out.unsaved = out.unsaved.saturating_add(1),
+        }
         if missing.is_empty() {
-            out.worst = out.worst.min(have);
+            out.count_worst(counts, have);
             continue;
         }
         batch.push(Need {
@@ -299,13 +396,15 @@ pub async fn heal_pg(cx: &Ctx<'_>, pg: u32) -> Healed {
             missing,
             short: positions.len() < DATA_SHARDS,
             have,
+            counts,
         });
         if batch.len() >= BATCH {
-            run_batch(cx, pg, &homes, std::mem::take(&mut batch), &mut out).await;
+            let batch = std::mem::take(&mut batch);
+            run_batch(cx, pg, &homes, batch, all_answered, &mut out).await;
         }
     }
     if !batch.is_empty() {
-        run_batch(cx, pg, &homes, batch, &mut out).await;
+        run_batch(cx, pg, &homes, batch, all_answered, &mut out).await;
     }
     if out.refused > 0 {
         let refusing = cx
@@ -325,7 +424,7 @@ pub async fn heal_pg(cx: &Ctx<'_>, pg: u32) -> Healed {
             disks.join(", ")
         ));
     }
-    out.listed = !stopped && !cx.stop.load(Ordering::Relaxed);
+    out.listed = all_listed && !stopped && !cx.stop.load(Ordering::Relaxed);
     out
 }
 
@@ -372,6 +471,7 @@ async fn run_batch(
     pg: u32,
     homes: &[Option<DiskId>],
     batch: Vec<Need>,
+    all_answered: bool,
     out: &mut Healed,
 ) {
     let mut asks = Vec::new();
@@ -381,7 +481,10 @@ async fn run_batch(
                 asks.push((*h, key(pg, n.chunk, *p)));
             }
         }
-        if let Some((d, p)) = n.present.first() {
+        // one of them says how old the chunk is; of a short one the oldest has to say it, because a shard that was
+        // rebuilt or moved is younger than its chunk
+        let asked = if n.short { n.present.len() } else { 1 };
+        for (d, p) in n.present.iter().take(asked) {
             asks.push((*d, key(pg, n.chunk, *p)));
         }
     }
@@ -394,9 +497,10 @@ async fn run_batch(
         if cx.stop.load(Ordering::Relaxed) {
             return;
         }
+        let chunk = n.chunk;
         let at_home = |p: u8| -> Option<Held> {
             let h = homes.get(usize::from(p)).copied().flatten()?;
-            held.get(&(h, key(pg, n.chunk, p))).copied()
+            held.get(&(h, key(pg, chunk, p))).copied()
         };
         if n.missing
             .iter()
@@ -405,6 +509,14 @@ async fn run_batch(
             out.deleted = out.deleted.saturating_add(1);
             continue;
         }
+        // A shard may have gone home while the lists were read: it was on neither of them, and its home has it now.
+        let came_home: Vec<u8> = n
+            .missing
+            .iter()
+            .copied()
+            .filter(|p| matches!(at_home(*p), Some(Held::Live { .. })))
+            .collect();
+        n.found_at_home(&came_home, homes);
         let young = n.present.first().is_some_and(|(d, p)| {
             matches!(
                 held.get(&(*d, key(pg, n.chunk, *p))),
@@ -418,24 +530,41 @@ async fn run_batch(
             continue;
         }
         if let (true, Some(cat)) = (n.short, cx.catalog) {
-            match cat.chunk(&n.chunk).await {
+            match cat.known(&n.chunk).await {
                 // no commit references it: the leftovers of a write that failed
-                outcome::Read::Absent => {
+                Known::Is(outcome::Read::Absent) => {
                     out.orphans = out.orphans.saturating_add(1);
                     continue;
                 }
-                outcome::Read::Found(_) => {}
+                // the same, or a saved file that this server has not heard of yet: a later pass knows
+                Known::NotYet => {
+                    out.count_worst(Counts::Yes, n.have);
+                    out.lost = out.lost.saturating_add(1);
+                    out.behind = out.behind.saturating_add(1);
+                    continue;
+                }
+                Known::Is(outcome::Read::Found(_)) => {}
                 // K5-3: metadata that does not read is no proof of "no commit": the chunk counts
                 // as lost below (named for the off-site repair, paged), never as an orphan
-                outcome::Read::Failed(e) => out.error(format!(
+                Known::Is(outcome::Read::Failed(e)) => out.error(format!(
                     "chunk {}: the metadata does not read, so it counts as lost: {e}",
                     azlin_proto::hex(&n.chunk)
                 )),
             }
         }
-        out.worst = out.worst.min(n.have);
+        // a short one that got here counts as lost, whatever was said of it before
+        out.count_worst(if n.short { Counts::Yes } else { n.counts }, n.have);
         if n.short {
             out.lost = out.lost.saturating_add(1);
+            let others = match rest_of(cx, pg, &n, &held, all_answered) {
+                Rest::Lost => None,
+                Rest::Away => Some(&mut out.away),
+                Rest::LongAway => Some(&mut out.long_away),
+                Rest::NotAsked => Some(&mut out.not_asked),
+            };
+            if let Some(others) = others {
+                *others = others.saturating_add(1);
+            }
             if out.lost_chunks.len() < LOST_NAMED && !cx.unrecoverable.contains(&n.chunk) {
                 out.lost_chunks.push(n.chunk);
             }
@@ -466,8 +595,13 @@ async fn run_batch(
                     .is_some_and(|h| refusing.contains(&h))
             });
             let held_back = before.saturating_sub(n.missing.len()) as u64;
-            out.waiting = out.waiting.saturating_add(held_back);
-            out.refused = out.refused.saturating_add(held_back);
+            match n.counts {
+                Counts::Yes => {
+                    out.waiting = out.waiting.saturating_add(held_back);
+                    out.refused = out.refused.saturating_add(held_back);
+                }
+                Counts::Unsaved => {}
+            }
             if n.missing.is_empty() {
                 continue;
             }
@@ -505,6 +639,37 @@ async fn run_batch(
             Err(e) => out.error(format!("chunk {}: {e}", azlin_proto::hex(&n.chunk))),
         }
     }
+}
+
+/// Where the other shards of the short chunk `n` are. `held` has what the disks said of the ones that are there.
+fn rest_of(
+    cx: &Ctx<'_>,
+    pg: u32,
+    n: &Need,
+    held: &HashMap<(DiskId, ShardKey), Held>,
+    all_answered: bool,
+) -> Rest {
+    let written =
+        n.present
+            .iter()
+            .filter_map(|(d, p)| match held.get(&(*d, key(pg, n.chunk, *p)))? {
+                Held::Live { written_at, .. } => Some(*written_at),
+                Held::Absent | Held::Dead { .. } => None,
+            });
+    let Some(written_at) = written.min() else {
+        return Rest::NotAsked;
+    };
+    // the home of a missing shard was asked for it, and perhaps it did not answer
+    let answered = n.missing.iter().all(|pos| {
+        let home = cx.view.home(pg, usize::from(*pos));
+        home.is_none_or(|home| held.contains_key(&(home, key(pg, n.chunk, *pos))))
+    });
+    let has = |pos: usize| n.present.iter().any(|(_, p)| usize::from(*p) == pos);
+    let missing = (0..SHARDS).filter(|pos| !has(*pos));
+    let (written_at, now) = (UnixSecs::new(written_at), UnixSecs::new(cx.now));
+    let behind = missing.map(|pos| cx.view.behind(pg, pos, written_at, now));
+    let behind: Vec<Behind> = behind.collect();
+    rest(usize::from(n.have), &behind, all_answered && answered)
 }
 
 /// What one chunk's rebuild did.
@@ -750,3 +915,7 @@ async fn rebuild(
     }
     Ok(out)
 }
+
+#[cfg(test)]
+#[path = "heal_test.rs"]
+mod tests;

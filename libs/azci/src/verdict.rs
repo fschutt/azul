@@ -425,7 +425,7 @@ pub fn judge(workflow: &Workflow, report: &Report, table: &apt::Table, catalogue
                         Lane::Native,
                         Cause::Closed { program: program.to_string(), hosts: hosts.to_string() },
                         format!("{program} reaches {hosts}, which is closed for this job"),
-                        "name it in network.allow of azci.json on the main branch and approve that: azci config approve".to_string(),
+                        "name it for this job in network.jobs of azci.json on the main branch and approve that: azci config approve".to_string(),
                     ))
                 }
                 // the door is there, and the words of the command do not say the host

@@ -79,7 +79,7 @@ fn a_cancel_and_a_copy_that_was_not_written_are_two_answers() {
     let _words = crate::l10n::keep(&crate::l10n::sources(&[]));
     let answer = |saved_as: Option<&str>, error: Option<&str>| {
         let text = |t: Option<&str>| t.map_or(OptionString::None, |t| OptionString::Some(t.into()));
-        copy_answer(RefAny::new(ExportResult { saved_as: text(saved_as), error: text(error) }))
+        CopyAnswer::from(ExportResult { saved_as: text(saved_as), error: text(error) })
     };
     assert_eq!(answer(Some("a.pdf"), None), CopyAnswer::Saved("a.pdf".into()));
     assert_eq!(answer(None, None), CopyAnswer::Cancelled);

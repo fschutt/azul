@@ -356,6 +356,7 @@ pub const COMMANDS: &[CommandSpec] = &[
     local("map dc-add").on(MAP),
     read("map plan"),
     change("map apply").on(MAP).plan(),
+    change("map settle").on(MAP).plan(),
     read("map progress"),
     local("map draft").on(MAP),
     change("map key init").on(MAP),

@@ -7361,6 +7361,8 @@ Options:
       --yes                  Answer yes to confirmations (scripted tests against a test account only)
       --force                Restore even when the target holds rows
       --json                 One JSON document on stdout instead of text (iso/docs/AZCTL-JSON.md); never asks, a question is an error unless --yes answers it
+      --maker <KEY>          The short name of the key that signed the backup, when another computer or a server made it. The refusal without it names the key
+      --token-master-lost    Restore although the token master in this computer's keychain signed none of the servers in the backup, because the one that did is lost. azctl leaves these servers and clusters out afterwards
   -h, --help                 Print help
 ```
 

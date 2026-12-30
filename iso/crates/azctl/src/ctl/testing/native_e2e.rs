@@ -1,15 +1,23 @@
 //! `azctl test native`: real storage servers and the real client, each in a process of its own.
 //!
-//! Three tests, each `--rounds` times:
+//! Six tests, each `--rounds` times, the last two once:
 //!
 //! 1. `a_pack_goes_in_and_comes_back`: a client stores a pack, commits it, moves the head to a new signed entry
 //!    of the log and ends. A second client on another device reads the pack and the entry. Every byte is the
 //!    same.
 //! 2. `a_node_killed_in_the_middle_loses_nothing_that_was_acknowledged`: three servers, and one gets SIGKILL
 //!    in the middle of an upload, `--kills` times ([`kills`]). What the client was told is there afterwards, and
-//!    what it was not told is there whole or not at all.
+//!    what it was not told is there whole or not at all. The next kill waits until every piece is at home.
 //! 3. `a_wrong_key_gets_nothing`: a server with another key than the client knows, and four kinds of
 //!    credential that must not work. Each is tried beside a right one that does work.
+//! 4. `a_second_server_that_dies_too_early_costs_time_and_no_data`: the second server is killed before the
+//!    pieces of what was written without the first one are at home, `--second-kills` times ([`second`]). The
+//!    storage may stand still until it is back, and then everything is there.
+//! 5. `three_datacenters_go_on_without_one`: the second test with six kills, on one server in each of three
+//!    datacenters. The two others take over the pieces of the missing one only after some minutes.
+//! 6. `a_cluster_grows_from_two_servers_to_four`: it begins with two and takes in the others while it runs
+//!    ([`grow`]). Two and four have a server without a vote on the metadata. It has to have the metadata all the
+//!    same, serve, and rebuild pieces.
 //!
 //! ```text
 //! azctl test native --folder /tmp/native-1
@@ -26,45 +34,92 @@
 pub mod client;
 pub mod device;
 pub mod entries;
+pub mod grow;
 pub mod keys;
 pub mod kills;
 pub mod nodes;
 pub mod orders;
 pub mod pack;
+pub mod pieces;
 pub mod plan;
 pub mod relay;
 pub mod report;
+pub mod round;
+pub mod second;
 pub mod verdict;
 
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use azlin_proto::outcome::Evidence;
+use azlin_proto::units::{ByteSize, Millis, Secs};
 use azlin_regbase::SpaceId;
 use base64::engine::general_purpose::STANDARD as BASE64;
 use base64::Engine;
 
 use client::{Client, End};
 use keys::{Flaw, Keys};
-use nodes::{Locks, Nodes};
+use nodes::{Cluster, Locks, Nodes};
 use orders::{Device, FailureKind, KnownNode, Line, Orders, Pause, Step, Told};
-use relay::{Passed, Passes, Relay};
-use report::{Event, Files};
+use pieces::ChunkId;
+use relay::{Passed, Relay};
+use report::{Event, Files, Times};
 use verdict::{kept_at, Found, HeadIs, Ledger, Outcome, Shown, Up};
 
 use super::Suite;
 use crate::ctl::dev;
 
-/// One of the three tests.
+/// One of the tests.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
 #[value(rename_all = "snake_case")]
 pub enum Which {
     APackGoesInAndComesBack,
     ANodeKilledInTheMiddleLosesNothingThatWasAcknowledged,
     AWrongKeyGetsNothing,
+    ASecondServerThatDiesTooEarlyCostsTimeAndNoData,
+    ThreeDatacentersGoOnWithoutOne,
+    AClusterGrowsFromTwoServersToFour,
 }
 
+/// The clusters of a run, one after the other, and the tests that each has.
+const PLAN: [(Cluster, &[Which]); 4] = [
+    (
+        Cluster::OneServer,
+        &[Which::APackGoesInAndComesBack, Which::AWrongKeyGetsNothing],
+    ),
+    (
+        Cluster::ThreeServers,
+        &[
+            Which::ANodeKilledInTheMiddleLosesNothingThatWasAcknowledged,
+            Which::ASecondServerThatDiesTooEarlyCostsTimeAndNoData,
+        ],
+    ),
+    (
+        Cluster::ThreeDatacenters,
+        &[Which::ThreeDatacentersGoOnWithoutOne],
+    ),
+    (
+        Cluster::Growing,
+        &[Which::AClusterGrowsFromTwoServersToFour],
+    ),
+];
+
 impl Which {
+    /// How often it runs. With a datacenter for each server a write waits for minutes, and a cluster grows only
+    /// once, so once is enough for both.
+    fn rounds(self, asked: u32) -> u32 {
+        match self {
+            Which::ThreeDatacentersGoOnWithoutOne | Which::AClusterGrowsFromTwoServersToFour => {
+                asked.min(1)
+            }
+            Which::APackGoesInAndComesBack
+            | Which::ANodeKilledInTheMiddleLosesNothingThatWasAcknowledged
+            | Which::AWrongKeyGetsNothing
+            | Which::ASecondServerThatDiesTooEarlyCostsTimeAndNoData => asked,
+        }
+    }
+
     const fn name(self) -> &'static str {
         match self {
             Which::APackGoesInAndComesBack => "a_pack_goes_in_and_comes_back",
@@ -72,6 +127,11 @@ impl Which {
                 "a_node_killed_in_the_middle_loses_nothing_that_was_acknowledged"
             }
             Which::AWrongKeyGetsNothing => "a_wrong_key_gets_nothing",
+            Which::ASecondServerThatDiesTooEarlyCostsTimeAndNoData => {
+                "a_second_server_that_dies_too_early_costs_time_and_no_data"
+            }
+            Which::ThreeDatacentersGoOnWithoutOne => "three_datacenters_go_on_without_one",
+            Which::AClusterGrowsFromTwoServersToFour => "a_cluster_grows_from_two_servers_to_four",
         }
     }
 }
@@ -79,11 +139,13 @@ impl Which {
 /// What a run does.
 #[derive(Debug, Clone)]
 pub struct Args {
-    /// These tests only; empty: all three.
+    /// These tests only; empty: all.
     pub only: Vec<Which>,
     pub rounds: u32,
     /// Kills in each round of the second test.
     pub kills: u32,
+    /// How often in each round of the fourth test two servers are killed.
+    pub second_kills: u32,
     /// The number that the plan of the kills is made from.
     pub seed: u64,
     /// The folder of the run. It must not be there yet.
@@ -94,13 +156,15 @@ pub struct Args {
 const PATIENCE: Duration = Duration::from_secs(60);
 /// How long a node may take for the connection of a client that only reads. All nodes are on this computer.
 const CONNECT: Duration = Duration::from_secs(2);
-/// How long a node that does not lead its group may show an earlier head.
-const LATE: Duration = Duration::from_secs(20);
+/// Within this time a read has its answer when the nodes that run have four pieces or more of it.
+const AT_ONCE: Duration = Duration::from_secs(5);
+/// The same for the first read of a new client, which has to find a server that answers first.
+const FIRST_AT_ONCE: Duration = Duration::from_secs(10);
 /// How long the process of a client may live longer than its patience: the last try of a step begins within it,
 /// a new device reads the log back for up to 30 seconds, and the process seals packs and says goodbye.
 const TO_END: Duration = Duration::from_secs(120);
 /// About how long the pack of the first and the third test is.
-const PACK_BYTES: u64 = 2_500_000;
+const PACK: ByteSize = ByteSize::kb(2_500);
 
 /// Runs the tests of `args`.
 ///
@@ -115,19 +179,17 @@ pub async fn run(args: &Args) -> anyhow::Result<Suite> {
         seed: args.seed,
         rounds: args.rounds,
         kills: args.kills,
+        second_kills: args.second_kills,
         system: std::env::consts::OS,
     };
     files.say(&began).map_err(fault)?;
     let mut suite = Suite::new("native");
     let wanted = |which: Which| args.only.is_empty() || args.only.contains(&which);
-    let killed = Which::ANodeKilledInTheMiddleLosesNothingThatWasAcknowledged;
-    let one: Vec<Which> = [Which::APackGoesInAndComesBack, Which::AWrongKeyGetsNothing]
-        .into_iter()
-        .filter(|which| wanted(*which))
-        .collect();
     let mut red = false;
-    for (servers, tests) in [(1, one), (3, vec![killed])] {
-        if tests.is_empty() || !wanted(tests[0]) {
+    for (cluster, tests) in PLAN {
+        let tests = tests.iter().copied().filter(|which| wanted(*which));
+        let tests: Vec<Which> = tests.collect();
+        if tests.is_empty() {
             continue;
         }
         if red {
@@ -136,14 +198,16 @@ pub async fn run(args: &Args) -> anyhow::Result<Suite> {
             }
             continue;
         }
-        let nodes = Nodes::start(servers, &keys.for_the_nodes().map_err(fault)?).await?;
+        let nodes = Nodes::start(cluster, &keys.for_the_nodes().map_err(fault)?).await?;
         nodes.open_account(&keys.account()).await.map_err(fault)?;
         let mut bench = Bench {
             keys: &keys,
             files: &files,
             nodes,
+            led_to: BTreeSet::new(),
         };
-        let green = bench.locks(&mut suite).await && bench.tests(&mut suite, &tests, args).await;
+        let green =
+            bench.locks(&mut suite, cluster).await && bench.tests(&mut suite, &tests, args).await;
         if !green {
             say!(
                 "the environment stays for a look, with the logs of its nodes: `azctl dev down --wipe` deletes it. The run is in {}",
@@ -163,17 +227,33 @@ pub struct Bench<'a> {
     pub keys: &'a Keys,
     pub files: &'a Files,
     pub nodes: Nodes,
+    /// The chunks of earlier rounds to which a name leads. They stay named, since the test deletes nothing.
+    pub led_to: BTreeSet<ChunkId>,
+}
+
+/// What a reader found.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Looked {
+    pub head: HeadIs,
+    /// The number of the head was there, and its entry was not.
+    pub entry_waits: bool,
+    /// What it found for each pack, in the order in which they were asked for.
+    pub packs: Vec<Outcome>,
+    /// How long the reads took that had an answer.
+    pub times: Times,
 }
 
 impl Bench<'_> {
     /// Says how the locks of the nodes stand, and whether the tests may count.
-    async fn locks(&self, suite: &mut Suite) -> bool {
-        let servers = self.nodes.names().len();
-        let name = format!("{servers} server(s): every node runs behind its locks");
+    async fn locks(&self, suite: &mut Suite, cluster: Cluster) -> bool {
+        let name = format!("{}: every node runs behind its locks", cluster.name());
         suite
             .given(&name, || async {
                 let seen = self.nodes.behind_their_locks()?;
-                self.files.say(&Event::NodesOpen { nodes: &seen })?;
+                self.files.say(&Event::NodesOpen {
+                    cluster,
+                    nodes: &seen,
+                })?;
                 let closed = |(_, locks): &&(String, Locks)| matches!(locks, Locks::Closed { .. });
                 match seen.iter().filter(closed).count() {
                     0 => Ok(Evidence::vacuous(
@@ -188,13 +268,27 @@ impl Bench<'_> {
     /// Every round of `tests`. The answer is whether all of them were green; after a red one no other runs.
     async fn tests(&mut self, suite: &mut Suite, tests: &[Which], args: &Args) -> bool {
         for round in 1..=args.rounds {
-            for test in tests {
+            for test in tests
+                .iter()
+                .filter(|test| round <= test.rounds(args.rounds))
+            {
                 let started = Instant::now();
                 let result = match test {
                     Which::APackGoesInAndComesBack => self.goes_in_and_comes_back(round).await,
                     Which::AWrongKeyGetsNothing => self.wrong_key(round).await,
                     Which::ANodeKilledInTheMiddleLosesNothingThatWasAcknowledged => {
-                        kills::round(self, round, args).await
+                        let rules = kills::Rules::one_datacenter(args.kills);
+                        kills::round(self, test.name(), round, args.seed, rules).await
+                    }
+                    Which::ASecondServerThatDiesTooEarlyCostsTimeAndNoData => {
+                        second::round(self, test.name(), round, args.second_kills).await
+                    }
+                    Which::ThreeDatacentersGoOnWithoutOne => {
+                        let rules = kills::Rules::THREE_DATACENTERS;
+                        kills::round(self, test.name(), round, args.seed, rules).await
+                    }
+                    Which::AClusterGrowsFromTwoServersToFour => {
+                        grow::round(self, test.name(), round).await
                     }
                 };
                 let written = self.files.ended(test.name(), round, started.elapsed());
@@ -222,19 +316,23 @@ impl Bench<'_> {
         known.collect()
     }
 
-    /// The nodes as a client knows them that reaches only `only`. Whatever it sends to the others is lost in
-    /// a relay, for as long as the caller keeps the relays.
-    pub async fn only(&self, only: &str) -> Result<(Vec<KnownNode>, Vec<Relay>), String> {
-        let (mut known, mut relays) = (self.known()?, Vec::new());
-        let id = &self.nodes.door(only)?.node;
-        for node in known.iter_mut().filter(|node| node.id != *id) {
-            let relay = Relay::start(node.address).await;
-            let relay = relay.map_err(|e| format!("the relay: {e}"))?;
-            relay.let_pass(Passes::Nothing);
-            node.address = relay.address();
-            relays.push(relay);
-        }
-        Ok((known, relays))
+    /// The nodes as a client knows them that reaches only `only`. It knows the others at their fronts, which
+    /// is where the signed map has them too, and no relay may stand there meanwhile.
+    pub fn only(&self, only: &str) -> Result<Vec<KnownNode>, String> {
+        let names = self.nodes.names();
+        let known = names.iter().map(|name| {
+            let door = self.nodes.door(name)?;
+            let address = if name == only {
+                door.address
+            } else {
+                self.nodes.front(name)?.address()
+            };
+            Ok(KnownNode {
+                id: door.node.clone(),
+                address,
+            })
+        });
+        known.collect()
     }
 
     /// Runs one client to its end and passes what it was told to `hear`.
@@ -257,7 +355,7 @@ impl Bench<'_> {
         mut hear: impl FnMut(&Line) -> Result<(), String>,
     ) -> Result<End, String> {
         let steps = u32::try_from(orders.steps.len().max(1)).unwrap_or(u32::MAX);
-        let patience = Duration::from_secs(orders.patience_secs);
+        let patience = orders.patience_secs.to_duration();
         let limit = patience.saturating_mul(steps).saturating_add(TO_END);
         let hear_and_write = |line: &Line| {
             self.files.say(&Event::Told { client: name, line })?;
@@ -287,8 +385,8 @@ impl Bench<'_> {
             device: device.clone(),
             space: space.to_string(),
             writers: vec![writer.who.clone()],
-            patience_secs: PATIENCE.as_secs(),
-            connect_ms: millis(CONNECT),
+            patience_secs: Secs::from_duration(PATIENCE),
+            connect_ms: Millis::from_duration(CONNECT),
             attempts: None,
             steps,
         })
@@ -303,7 +401,7 @@ impl Bench<'_> {
         packs: &[(u32, String, PathBuf)],
         ledger: &mut Ledger,
         up: Up,
-    ) -> Result<Vec<Outcome>, String> {
+    ) -> Result<Looked, String> {
         let mut steps = vec![Step::ReadHead];
         for (pack, id, _) in packs {
             steps.push(Step::Read {
@@ -319,42 +417,23 @@ impl Bench<'_> {
             });
             said.err().unwrap_or(why)
         };
-        let mut late_since = None;
-        let mut looks = 1_u32;
-        let (told, end) = loop {
-            let mut told = Vec::new();
-            let hear = |line: &Line| {
-                told.push(line.told.clone());
-                Ok(())
-            };
-            let end = self.client(name, &orders, hear).await?;
-            let head = told.iter().find_map(Shown::of);
-            let head =
-                head.ok_or_else(|| wrong(format!("{name} could not read the head: {end:?}")))?;
-            let judged = ledger.judge_head(head, up);
-            match judged.map_err(|why| wrong(format!("{name}: {why}")))? {
-                HeadIs::Right => {
-                    self.files.say(&Event::HeadFound {
-                        client: name,
-                        up,
-                        head,
-                    })?;
-                    break (told, end);
-                }
-                HeadIs::Late if late_since.get_or_insert_with(Instant::now).elapsed() < LATE => {
-                    self.files.say(&Event::HeadLate { client: name, head })?;
-                    tokio::time::sleep(Duration::from_millis(500)).await;
-                    // as a new device: one that has taken a head reads every entry after it, and while a node
-                    // is down it may be an older one that cannot be read, not the one that the head names
-                    looks += 1;
-                    orders.folder = self.files.device(&format!("{name}-look-{looks}"))?;
-                }
-                HeadIs::Late => {
-                    let secs = LATE.as_secs();
-                    return Err(wrong(format!("{name} is shown {head:?} for {secs} s now")));
-                }
-            }
+        let mut told = Vec::new();
+        let hear = |line: &Line| {
+            told.push(line.told.clone());
+            // a reader seals no pack, so no folder with copies is needed
+            let heard = ledger.hear(&line.told, Path::new(""));
+            heard.map_err(|why| why.to_string())
         };
+        let end = self.client(name, &orders, hear).await?;
+        let head = told.iter().find_map(Shown::of);
+        let head = head.ok_or_else(|| wrong(format!("{name} could not read the head: {end:?}")))?;
+        let is = ledger.judge_head(head, up);
+        let is = is.map_err(|why| wrong(format!("{name}: {why}")))?;
+        self.files.say(&Event::HeadFound {
+            client: name,
+            up,
+            head,
+        })?;
         let mut outcomes = Vec::new();
         for (pack, id, kept) in packs {
             let into = self.files.read(name, *pack);
@@ -373,7 +452,27 @@ impl Bench<'_> {
             }
             outcomes.push(outcome);
         }
-        Ok(outcomes)
+        let mut times = Times::default();
+        let all_ways = orders.nodes == self.known()?;
+        for read in reads(&told).map_err(|why| wrong(format!("{name}: {why}")))? {
+            let enough = match read.what {
+                None => ledger.has_the_head(up),
+                Some(id) => {
+                    let pack = packs.iter().find(|(_, known, _)| known == id);
+                    pack.is_some_and(|(pack, ..)| ledger.has_the_pack(*pack, up))
+                }
+            };
+            let kind = ReadKind::of(read.number, enough);
+            times.add(up, kind, all_ways, read.took);
+            let judged = in_time(kind, orders.patience_secs.to_duration(), read.took);
+            judged.map_err(|why| wrong(format!("{name}: {why}")))?;
+        }
+        Ok(Looked {
+            head: is,
+            entry_waits: matches!(head, Shown::Unread { .. }),
+            packs: outcomes,
+            times,
+        })
     }
 
     /// The first test.
@@ -384,7 +483,7 @@ impl Bench<'_> {
         let mut ledger = Ledger::default();
         let store = Step::Store {
             pack: round,
-            bytes: PACK_BYTES,
+            bytes: PACK,
             kept: kept_at(&kept, round),
             pause: Pause::Nowhere,
         };
@@ -408,7 +507,7 @@ impl Bench<'_> {
         let found = self
             .look(&reads, orders, &packs, &mut ledger, Up::All)
             .await?;
-        if found != [Outcome::Kept] || ledger.moves() != 1 {
+        if found.packs != [Outcome::Kept] || ledger.moves() != 1 {
             return Err(format!(
                 "the first client ended well and was told less than it asked for: {found:?}, {} moves of the head",
                 ledger.moves()
@@ -429,7 +528,7 @@ impl Bench<'_> {
         let mut ledger = Ledger::default();
         let store = |pack: u32| Step::Store {
             pack,
-            bytes: PACK_BYTES,
+            bytes: PACK,
             kept: kept_at(&kept, pack),
             pause: Pause::Nowhere,
         };
@@ -524,7 +623,7 @@ impl Bench<'_> {
             .await?;
         let mut expected = vec![Outcome::NotThere; packs.len()];
         expected[0] = Outcome::Kept;
-        if found != expected || ledger.moves() != 1 {
+        if found.packs != expected || ledger.moves() != 1 {
             return Err(format!(
                 "after the refusals: {found:?} instead of {expected:?}, {} moves of the head instead of 1",
                 ledger.moves()
@@ -543,15 +642,13 @@ impl Bench<'_> {
     async fn other_node(&self, name: &str, right: &Device, space: SpaceId) -> Result<(), String> {
         let first = self.nodes.names().into_iter().next();
         let door = self.nodes.door(&first.ok_or("the cluster has no node")?)?;
-        let credential = BASE64.decode(&right.credential);
+        let credential = BASE64.decode(right.credential.expose());
         let credential = credential
             .map_err(|e| format!("the credential: {e}"))?
             .len();
         let credential = u64::try_from(credential).unwrap_or(u64::MAX);
         let ask = |case: &'static str, id: String| async move {
-            let relay = Relay::start(door.address)
-                .await
-                .map_err(|e| format!("the relay: {e}"))?;
+            let relay = Relay::start(door.address).map_err(|e| format!("the relay: {e}"))?;
             let client = format!("{name}-{case}");
             let mut orders = self.orders(right, right, &client, space, vec![Step::ReadHead])?;
             orders.attempts = Some(1);
@@ -559,31 +656,32 @@ impl Bench<'_> {
                 id,
                 address: relay.address(),
             }];
-            let end = self.client(&client, &orders, |_| Ok(())).await?;
-            Ok::<(End, Passed), String>((end, relay.passed()))
+            let mut answered = false;
+            let hear = |line: &Line| {
+                answered |= is_an_answer(&line.told);
+                Ok(())
+            };
+            let end = self.client(&client, &orders, hear).await?;
+            Ok::<(End, bool, Passed), String>((end, answered, relay.passed()))
         };
-        let (end, heard) = ask("right-node", door.node.clone()).await?;
-        if end != End::Done || heard.to_node < credential {
+        let (end, answered, heard) = ask("right-node", door.node.clone()).await?;
+        if end != End::Done || !answered || heard.to_node < credential {
             return Err(format!(
-                "a client that knows the node: {end:?}, {heard:?}, and the credential alone has {credential} bytes"
+                "a client that knows the node: {end:?}, answered: {answered}, {heard:?}, and the credential alone has {credential} bytes"
             ));
         }
-        let (end, heard) = ask("other-node", Keys::another_node()?).await?;
+        let (end, answered, heard) = ask("other-node", Keys::another_node()?).await?;
         let kind = match &end {
             End::GaveUp(why) => Some(&why.kind),
             End::Done => None,
         };
-        if kind != Some(&FailureKind::OtherNode) || heard.to_node >= credential {
+        if kind != Some(&FailureKind::OtherNode) || answered || heard.to_node >= credential {
             return Err(format!(
                 "a node with another key: {end:?}, {heard:?}, and the credential has {credential} bytes"
             ));
         }
         Ok(())
     }
-}
-
-fn millis(time: Duration) -> u64 {
-    u64::try_from(time.as_millis()).unwrap_or(u64::MAX)
 }
 
 /// Whether a client got something from the storage with this line.
@@ -594,13 +692,117 @@ fn is_an_answer(told: &Told) -> bool {
         | Told::HeadMoved { .. }
         | Told::HeadIs { .. }
         | Told::HeadUnread { .. }
+        | Told::EntryDamaged { .. }
         | Told::Read { .. }
         | Told::NotThere { .. } => true,
         Told::Sealed { .. }
         | Told::HeadAsked { .. }
+        | Told::HeadNotNow { .. }
+        | Told::NotNow { .. }
+        | Told::Took { .. }
+        | Told::ReadUnclear { .. }
         | Told::TriesAgain { .. }
         | Told::GaveUp { .. } => false,
     }
+}
+
+/// One read that a client had an answer for.
+struct ReadOf<'a> {
+    /// Its number among the reads of the client, from 0.
+    number: usize,
+    /// The id of a pack; none for the head.
+    what: Option<&'a str>,
+    took: Duration,
+}
+
+/// The reads of a client in the lines that it has said, each with its time in the line after it.
+///
+/// # Errors
+/// An answer has no time, or a time no answer: then the limits would judge nothing, a fault of the test.
+fn reads(told: &[Told]) -> Result<Vec<ReadOf<'_>>, String> {
+    let mut reads = Vec::new();
+    let mut number = 0;
+    let mut answered = None;
+    for told in told {
+        if let Some(what) = answered.take() {
+            let Told::Took { after_ms } = told else {
+                return Err(format!("the read {number} has no time, but {told:?}"));
+            };
+            let took = after_ms.to_duration();
+            reads.push(ReadOf { number, what, took });
+            number += 1;
+            continue;
+        }
+        match told {
+            Told::HeadIs { .. } => answered = Some(None),
+            // that there is no such pack is an answer like the bytes
+            Told::Read { id } | Told::NotThere { id } => answered = Some(Some(id.as_str())),
+            Told::HeadUnread { .. } | Told::HeadNotNow { .. } | Told::NotNow { .. } => number += 1,
+            Told::Took { after_ms } => {
+                let ms = after_ms.get();
+                return Err(format!("a time of {ms} ms has no answer before it"));
+            }
+            Told::Sealed { .. }
+            | Told::Stored { .. }
+            | Told::Committed { .. }
+            | Told::HeadAsked { .. }
+            | Told::HeadMoved { .. }
+            | Told::EntryDamaged { .. }
+            | Told::ReadUnclear { .. }
+            | Told::TriesAgain { .. }
+            | Told::GaveUp { .. } => {}
+        }
+    }
+    match answered {
+        None => Ok(reads),
+        Some(_) => Err(format!("the read {number}, the last one, has no time")),
+    }
+}
+
+/// By which limit of time a read is judged.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReadKind {
+    /// The first one of a new client: with it goes the first connection.
+    First,
+    Later,
+    /// The nodes that run have fewer than four pieces, or do not know the commit. The answer may come late.
+    MayWait,
+}
+
+impl ReadKind {
+    /// `number` counts the reads of one client from 0; `enough`: the nodes that run have enough pieces.
+    fn of(number: usize, enough: bool) -> ReadKind {
+        match (enough, number) {
+            (false, _) => ReadKind::MayWait,
+            (true, 0) => ReadKind::First,
+            (true, _) => ReadKind::Later,
+        }
+    }
+
+    /// The longest time until the answer. Every kind has one.
+    fn limit(self, patience: Duration) -> Duration {
+        match self {
+            ReadKind::First => FIRST_AT_ONCE,
+            ReadKind::Later => AT_ONCE,
+            // the last try begins within the patience of the client
+            ReadKind::MayWait => patience.saturating_add(FIRST_AT_ONCE),
+        }
+    }
+}
+
+/// # Errors
+/// The answer to a read came later than [`ReadKind::limit`] allows.
+fn in_time(kind: ReadKind, patience: Duration, took: Duration) -> Result<(), String> {
+    let limit = kind.limit(patience);
+    if took <= limit {
+        return Ok(());
+    }
+    Err(format!(
+        "SLOW: a read ({kind:?}) took {} ms and not at most {} s ({})",
+        took.as_millis(),
+        limit.as_secs(),
+        round::busy()
+    ))
 }
 
 /// # Errors
@@ -624,8 +826,15 @@ fn found_of(
         match told {
             Told::Read { id } if id == pack => return Found::compare(kept, into),
             Told::NotThere { id } if id == pack => return Ok(Found::NotThere),
+            Told::NotNow { id, why } if id == pack => {
+                return Ok(Found::Unreadable(format!("{why:?}")));
+            }
             _ => {}
         }
     }
     Ok(Found::Unreadable(format!("{end:?}")))
 }
+
+#[cfg(test)]
+#[path = "native_e2e/reads_tests.rs"]
+mod reads_tests;

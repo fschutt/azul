@@ -58,3 +58,20 @@ fn a_job_for_another_machine_has_no_package() {
     assert_eq!(only_here(&[]), Ok(()));
     assert!(only_here(&[Package::File("/home/me/gh.webc".to_string())]).unwrap_err().contains("--tool"));
 }
+
+/// A name of the registry is refused on a machine whose owner did not open it, so a page that shows one shows a call that fails.
+#[test]
+fn no_page_of_azci_shows_a_package_that_is_refused() {
+    let doc = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../doc");
+    let mut pages: Vec<_> = std::fs::read_dir(doc.join("docs_pages/ci")).unwrap().map(|entry| entry.unwrap().path()).collect();
+    pages.push(doc.join("ci_docs/docs.md"));
+    let mut shown = 0;
+    for page in pages.iter().filter(|page| page.extension().is_some_and(|end| end == "md")) {
+        let text = std::fs::read_to_string(page).unwrap();
+        for named in text.split("azci run --use ").skip(1).filter_map(|rest| rest.split_whitespace().next()) {
+            assert!(!is_a_name(named), "{}: --use {named} is refused", page.display());
+            shown += 1;
+        }
+    }
+    assert!(shown > 0, "no page shows --use any more: this test looks at nothing");
+}

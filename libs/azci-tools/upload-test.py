@@ -17,6 +17,7 @@
     when one digest is wrong, one size is wrong, one object is missing from the list or from the files, or the files are another ingest of the same tools
   - the publisher of a package of a third party: a complete block is listed; a missing or false "offline", a copyleft license without its source, a bad
     date, a URL without TLS, an unknown key and a field of two lines are refused; a tool without a publisher is as it was
+  - a program that was built for tests or for a trial (it carries a mark) stops the dry run, and with it the list that an upload needs
   - the base: an overlay of repo, ref and commit (perl with perl-cross) is listed; an overlay without them and another key are refused
 Leaves <work folder>/store.sqlite (the packed store) for the Worker test. Needs the program zstd."""
 import hashlib, json, os, pathlib, shutil, sqlite3, subprocess, sys
@@ -557,4 +558,11 @@ code, said = result("--list", str(RK / "list.json"), str(RK), env=rk_env)
 check(code != 0 and "names other bytes for: t 1" in said and len(rk_chunks(rk_tool_one)) > 0 and rk_chunks(rk_tool_two) == [], "other bytes for a signed tool are refused and nothing is sent")
 check("have t 1" in rk_upload([("t", "1", rk_tool_one)], []), "the same bytes as the signed ones go through")
 check("sent t 2" in rk_upload([("t", "2", rk_tool_two)], []), "a new version goes through")
+
+# a build for tests carries a mark
+marked = b"\x7fELF" + b"x" * 1000 + b"AZLIN-BUILD-MARKER:trial:why" + b"\0" * 9
+(RK / "files" / "t-1.wasm").write_bytes(marked)
+(RK / "ingest.json").write_text(json.dumps({"tools": [{**tool, "name": "t", "version": "1", "file": "files/t-1.wasm", "sha256": hashlib.sha256(marked).hexdigest()}]}))
+code, said = result("--dry-run", "--list", str(RK / "marked.json"), str(RK), env={"AZCI_POLICY": str(identity)})
+check(code != 0 and "t 1: this is a test build (build marker trial)" in said and not (RK / "marked.json").exists(), "a test build comes into no list, so it is never uploaded")
 print("upload-test: all passed")

@@ -70,6 +70,24 @@ fn servers_key() -> ed25519_dalek::SigningKey {
     ed25519_dalek::SigningKey::from_bytes(&[21; 32])
 }
 
+/// The daily export that a server makes at `made_at`, signed with its `key`, while no two maps are in dispute.
+async fn server_exports<H: HttpPost>(
+    db: &Client<H>,
+    copy: &azinit::s3d::offsite::DavClient,
+    plan: &azinit::s3d::turso_export::Plan,
+    key: &ed25519_dalek::SigningKey,
+    made_at: i64,
+) -> azinit::s3d::turso_export::Done {
+    let trash = || azinit::s3d::placed::Trash {
+        may_delete: azinit::s3d::map::MayDelete::Yes,
+        anew_from: None,
+    };
+    let now = azlin_proto::units::UnixSecs::new(made_at);
+    azinit::s3d::turso_export::export_to(db, copy, plan, key, now, trash)
+        .await
+        .unwrap()
+}
+
 fn export() -> Export {
     let rows = vec![
         vec![
@@ -465,6 +483,9 @@ async fn k8_1_an_export_of_a_stored_release_fits_sqld_s_answer_limit_and_restore
     db.apply_schema(super::super::control::SCHEMA_SQL)
         .await
         .unwrap();
+    db.execute_many(&[super::super::schema::record_version(1_790_000_000)])
+        .await
+        .unwrap();
     let file: Vec<u8> = (0..10 * azlin_proto::release::BLOB_CHUNK)
         .map(|i| (i % 251) as u8)
         .collect();
@@ -486,7 +507,9 @@ async fn k8_1_an_export_of_a_stored_release_fits_sqld_s_answer_limit_and_restore
         .expect("release_blobs is exported");
     assert_eq!(blobs.rows.len(), 10);
     let restored = open("restored");
-    restore_into(&restored, &ex, false).await.unwrap();
+    // with the program's own tables, as a person restores it: those of these tests stay out
+    let whole = Restorable(loadable(ex.clone()).unwrap());
+    super::restore_into(&restored, &whole, false).await.unwrap();
     let back = azlin_proto::release::read_blob(&restored, "v9", "cloud-x86", 64 << 20)
         .await
         .unwrap();
@@ -521,6 +544,9 @@ async fn one_status(db: &Client<Direct>) {
 /// that refuses updates.
 async fn fill(db: &Client<Direct>) {
     db.apply_schema(WITH_TEST_TABLES.as_str()).await.unwrap();
+    db.execute_many(&[super::super::schema::record_version(1_790_000_000)])
+        .await
+        .unwrap();
     for sql in [
         "insert into master_generations(gen, pubkey, activated_at, created_at) values(0, 'PK', 1, 1)",
         "insert into service_status(service, reported_at, token_until) values('token-server', 1790000000, 1795000000)",
@@ -616,9 +642,7 @@ async fn the_servers_export_restores_into_a_wiped_database_identical_to_what_it_
     )
     .unwrap();
     let made_at = azlin_proto::time::days_from_civil(2026, 10, 29) * 86_400 + 4000;
-    let done = azinit::s3d::turso_export::export_to(&db, &copy, &plan, &servers_key(), made_at)
-        .await
-        .unwrap();
+    let done = server_exports(&db, &copy, &plan, &servers_key(), made_at).await;
     assert_eq!(done.name, "turso-trial-2026-10-29.azlb");
     assert!(done.tables > 20 && done.rows >= 84, "{done:?}");
     let before = azlin_proto::backup::read_export(&db, "trial", made_at)
@@ -1100,9 +1124,7 @@ async fn a_stale_part_upload_is_deleted_by_the_next_export() {
     let (cfg, copy) = copy_with_parts(dir.path()).await;
     let plan = azinit::s3d::turso_export::plan_of(&cfg, azlin_proto::units::Days::new(30)).unwrap();
     let made_at = azlin_proto::time::days_from_civil(2026, 10, 29) * 86_400 + 4000;
-    let done = azinit::s3d::turso_export::export_to(&db, &copy, &plan, &servers_key(), made_at)
-        .await
-        .unwrap();
+    let done = server_exports(&db, &copy, &plan, &servers_key(), made_at).await;
     assert_eq!(
         done.pruned,
         vec!["turso-trial-2026-10-20.azlb.part".to_string()]
@@ -1220,9 +1242,10 @@ impl azlin_proto::hrana::HttpPost for CountsFail {
 /// export's rows by `insert or replace` without --force.
 #[tokio::test]
 async fn a_count_that_fails_refuses_the_restore() {
+    use super::super::schema::{EPOCH, VERSION};
     let sent = CountsFail::default();
     let db = Client::new(sent.clone(), "http://local", None);
-    let r = restore_into(&db, &export(), false).await;
+    let r = restore_into(&db, &export_at(EPOCH, VERSION), false).await;
     let all = sent.0.lock().unwrap().clone();
     assert!(
         all.iter().any(|b| b.contains("select count(*)")),
@@ -1500,18 +1523,25 @@ fn export_at(epoch: i64, version: i64) -> Export {
 /// refused the database with the data in it ("update azctl first"). The export's `schema_meta` row is
 /// read before the first write: a newer version, a later epoch, an earlier one (before a squash) and
 /// a row that does not read are refused in the operator's sentence, with nothing written; the same
-/// schema and an export that has no such row go in. An older version is refused too: the rows go into
-/// this program's tables, never into tables that the file describes.
+/// schema goes in. An older version is refused too: the rows go into this program's tables, never
+/// into tables that the file describes. So is an export without the row: it was restored, and every
+/// later command refused the database as one from before the versions.
 #[tokio::test]
 async fn x_delta_ops_cmd_7_an_export_of_a_schema_this_build_cannot_use_is_refused_before_it_writes()
 {
     use super::super::schema::{export_refusal, EPOCH, VERSION};
     let dir = tempfile::tempdir().unwrap();
-    assert_eq!(
-        export_refusal(&export()),
-        None,
-        "an export without the table: nothing to judge"
-    );
+    let silent = export_refusal(&export()).expect("an export without the table");
+    assert!(silent.contains("nothing was written"), "{silent}");
+    let mut emptied = export_at(EPOCH, VERSION);
+    for t in emptied
+        .tables
+        .iter_mut()
+        .filter(|t| t.name == "schema_meta")
+    {
+        t.rows.clear();
+    }
+    assert!(export_refusal(&emptied).is_some(), "without the row");
     assert_eq!(export_refusal(&export_at(EPOCH, VERSION)), None);
     let older = export_refusal(&export_at(EPOCH, VERSION - 1)).expect("an older version");
     assert!(older.contains("nothing was written"), "{older}");
@@ -1709,7 +1739,7 @@ fn a_servers_export_is_sealed_to_the_strong_identity_once_the_row_names_it() {
 /// lost laptop) opened no export a server made, and nothing warned.
 #[tokio::test]
 async fn b4_8_the_servers_export_is_encrypted_to_the_node_config_recipients() {
-    use azinit::s3d::turso_export::{export_to, plan_of, plan_with};
+    use azinit::s3d::turso_export::{plan_of, plan_with};
     azinit::util::install_crypto_provider();
     let dir = tempfile::tempdir().unwrap();
     let db = turso_in(&dir.path().join("turso"));
@@ -1743,18 +1773,14 @@ async fn b4_8_the_servers_export_is_encrypted_to_the_node_config_recipients() {
     // without the row: A alone opens it (the old behaviour, the fallback)
     let old = plan_of(&cfg, days).unwrap();
     assert_eq!(old.source, Source::Toml);
-    let first = export_to(&db, &copy, &old, &servers_key(), made_at)
-        .await
-        .unwrap();
+    let first = server_exports(&db, &copy, &old, &servers_key(), made_at).await;
     let file = get(&first.name).await;
     assert!(open(&a, &file).is_ok());
     assert!(open(&b, &file).is_err(), "B is not a recipient yet");
     // with the row: both open the next day's
     let plan = plan_with(&cfg, days, Some(&row)).unwrap();
     assert_eq!(plan.source, Source::Row);
-    let next = export_to(&db, &copy, &plan, &servers_key(), made_at + 86_400)
-        .await
-        .unwrap();
+    let next = server_exports(&db, &copy, &plan, &servers_key(), made_at + 86_400).await;
     let file = get(&next.name).await;
     let (by_a, by_b) = (open(&a, &file).unwrap(), open(&b, &file).unwrap());
     assert_eq!(by_a, by_b);
@@ -1880,7 +1906,7 @@ fn b4_8_the_newest_export_a_server_made_is_opened_with_this_computers_key() {
     use super::super::faulty_db_tests::{fail_from, with_faulty_db_keys};
     use super::super::keychain::tests::Counting;
     use super::super::keychain::Keyring;
-    use azinit::s3d::turso_export::{export_to, plan_with};
+    use azinit::s3d::turso_export::plan_with;
     let dir = tempfile::tempdir().unwrap();
     let state = dir.path().to_path_buf();
     let store = std::sync::Arc::new(Counting::default());
@@ -1937,17 +1963,19 @@ fn b4_8_the_newest_export_a_server_made_is_opened_with_this_computers_key() {
             let proof = || node_export(cfg, "trial", &ctl);
             // no server is named
             assert_eq!(proof().await, NodeExport::NotNamed);
-            ctl.client
-                .execute(
-                    "insert into node_config(key, value, version) values('turso_export_nodes', '1', 1)",
-                    vec![],
-                )
+            // the server's own row, with the key it signs its exports with
+            let (block, _) = ctl
+                .block_create("b1", "http://b1.test", 2, 1, "local")
                 .await
                 .unwrap();
-            // the server's own row, with the key it signs its exports with
+            // named as `azctl node-config` does it: signed, and after the first cluster, which
+            // refuses a new database that holds a row without our signature
+            ctl.node_config_set("turso_export_nodes", "1")
+                .await
+                .unwrap();
             let server = azlin_proto::control::Node {
                 id: 1,
-                block_id: 1,
+                block_id: block.id,
                 slot: 0,
                 name: "n1".into(),
                 sign_pubkey: azlin_proto::b64(servers_key().verifying_key().as_bytes()),
@@ -1973,9 +2001,7 @@ fn b4_8_the_newest_export_a_server_made_is_opened_with_this_computers_key() {
             assert_eq!(proof().await, NodeExport::NoneYet);
             // a server exports on the 3rd, encrypted to the repo's set: it opens
             let plan = plan_with(&ours, days, None).unwrap();
-            let made = export_to(&server_db, &copy, &plan, &servers_key(), day(3))
-                .await
-                .unwrap();
+            let made = server_exports(&server_db, &copy, &plan, &servers_key(), day(3)).await;
             match proof().await {
                 NodeExport::Opened { name, tables, .. } => {
                     assert_eq!(name, made.name);
@@ -1985,18 +2011,14 @@ fn b4_8_the_newest_export_a_server_made_is_opened_with_this_computers_key() {
             }
             // somebody else's server writes a file of the same shape on the same day: red
             let theirs = ed25519_dalek::SigningKey::from_bytes(&[22; 32]);
-            export_to(&server_db, &copy, &plan, &theirs, day(3))
-                .await
-                .unwrap();
+            server_exports(&server_db, &copy, &plan, &theirs, day(3)).await;
             match proof().await {
                 NodeExport::NotOpened { why, .. } => {
                     assert!(why.contains("none of our servers signed it"), "{why}");
                 }
                 other => panic!("a stranger's export was taken for a server's: {other:?}"),
             }
-            export_to(&server_db, &copy, &plan, &servers_key(), day(3))
-                .await
-                .unwrap();
+            server_exports(&server_db, &copy, &plan, &servers_key(), day(3)).await;
             // this computer's own timer exported on the 4th: its file is here and in the copy, and
             // is skipped - the server's of the 3rd is the one looked at
             let mine = "turso-trial-2026-11-04.azlb";
@@ -2016,9 +2038,7 @@ fn b4_8_the_newest_export_a_server_made_is_opened_with_this_computers_key() {
             // a server exports on the 5th to a set this key is not in: red, and it says why
             let stranger = age::x25519::Identity::generate().to_public().to_string();
             let wrong = plan_with(&node_toml(vec![stranger]), days, None).unwrap();
-            let bad = export_to(&server_db, &copy, &wrong, &servers_key(), day(5))
-                .await
-                .unwrap();
+            let bad = server_exports(&server_db, &copy, &wrong, &servers_key(), day(5)).await;
             match proof().await {
                 NodeExport::NotOpened { name, why } => {
                     assert_eq!(name, bad.name);
@@ -2194,5 +2214,81 @@ fn a_restore_asks_who_made_the_backup() {
         assert!(format!("{e:#}").contains(&maker), "{e:#}");
         assert!(opened().for_restore(Some("another key")).is_err());
         assert!(opened().for_restore(Some(&maker)).is_ok());
+    });
+}
+
+/// The table of servers with one row: n1, whose public key is `key`.
+fn one_server(key: &str) -> TableDump {
+    let cols = ["id", "name", "sign_pubkey"].map(String::from).to_vec();
+    let row = vec![
+        Value::Integer(1),
+        Value::Text("n1".into()),
+        Value::Text(key.into()),
+    ];
+    TableDump::new("nodes", cols, &[row])
+}
+
+/// What a person reads before he restores a backup of a server: the short name of the key, and the
+/// name that the backup gives the server, with the word that nothing proves it (signed_tests has the
+/// backup of a server of ours). AzCtl's window shows the text, so no command is in it. A backup of
+/// this computer asks nothing.
+#[test]
+fn the_question_before_a_restore_names_the_server_that_made_the_backup() {
+    let dir = tempfile::tempdir().unwrap();
+    super::super::schema::tests::with_db(dir.path(), "trial", |_ctl| async move {
+        let key = azlin_proto::b64(servers_key().verifying_key().as_bytes());
+        let mut e = export();
+        e.tables.push(one_server(&key));
+        let packed = encode(&e).unwrap();
+        let maker_of = |file: &[u8]| {
+            open(file)
+                .expect("signed")
+                .other_maker()
+                .expect("the keychain is read")
+        };
+        let other = maker_of(&azlin_proto::backup::sign(&packed, &servers_key()))
+            .expect("a server made it");
+        assert_eq!(other.key, super::super::audit::key_id(&key));
+        let said = other.to_string();
+        assert!(said.contains("to a server n1, but no token master"), "{said}");
+        assert!(said.contains(&other.key), "{said}");
+        assert!(!said.contains('`'), "{said}");
+        let own = signed(&e.env, &packed).expect("signed by this computer");
+        assert_eq!(maker_of(&own), None);
+    });
+}
+
+/// The rows of servers are checked with the token master when they are written. A computer that has
+/// none is told so before the first table is made: the restore wrote everything and ended with an
+/// error, and the next try found a database in use.
+#[test]
+fn a_restore_without_the_token_master_ends_before_the_first_write() {
+    let dir = tempfile::tempdir().unwrap();
+    super::super::schema::tests::with_db(dir.path(), "trial", |ctl| async move {
+        let mut e = export();
+        e.tables.push(one_server("a key"));
+        let e = restore_recorded(&ctl, &e, false, "x")
+            .await
+            .expect_err("no token master here");
+        assert_eq!(
+            super::super::out::kind_of(&e),
+            super::super::out::NOT_CONFIGURED,
+            "{e:#}"
+        );
+        // the window leaves out quoted commands: the sentence says what to do without one
+        let said = format!("{e:#}");
+        assert!(said.contains("copy `trial/token-master`"), "{said}");
+        assert!(!said.contains("`azctl"), "{said}");
+        let tables = ctl
+            .client
+            .query(
+                "select count(*) as n from sqlite_master where type = 'table'",
+                vec![],
+            )
+            .await
+            .unwrap()
+            .first()
+            .map(|r| r.i64("n"));
+        assert_eq!(tables, Some(0), "a table was made");
     });
 }

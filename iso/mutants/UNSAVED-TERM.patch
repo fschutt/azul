@@ -1,0 +1,15 @@
+# row: S1138
+# why: just after a new leader was chosen, a server says that no file has a chunk that the leader before it had saved
+# killers: azinit:s3d::pg::unsaved::tests::an_entry_of_the_term_before_does_not_show_that_all_of_it_is_there
+# replay: iso/scripts/mutants.sh --patch iso/mutants/UNSAVED-TERM.patch   (apply: git apply from the repository root; undo: git apply -R)
+--- a/iso/crates/azinit/src/s3d/pg/unsaved.rs
++++ b/iso/crates/azinit/src/s3d/pg/unsaved.rs
+@@ -83,7 +83,7 @@
+ /// has applied it yet. A new leader begins its term with an entry of its own, so whoever has applied an entry of this
+ /// term has those as well.
+ pub fn has_all(applied: Option<LogId<u64>>, term: u64, newest: u64) -> bool {
+-    applied.is_some_and(|at| at.leader_id.term == term && at.index >= newest)
++    applied.is_some_and(|at| at.index >= newest)
+ }
+ 
+ #[cfg(test)]

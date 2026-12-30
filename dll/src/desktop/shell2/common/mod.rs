@@ -56,6 +56,8 @@ pub mod debug_server;
 #[cfg(feature = "e2e-test")]
 pub mod e2e_test;
 pub mod event;
+/// The first finger on a touch screen is the mouse of its window: the press and the release of every platform's touch.
+pub mod first_finger;
 /// First-frame layout gate (skips redundant layout when the constructor already ran one).
 pub mod first_frame;
 /// Vsync-driven frame pump decision helper (macOS display link).

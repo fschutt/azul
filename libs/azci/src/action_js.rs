@@ -10,7 +10,6 @@
 
 use std::{
     collections::BTreeSet,
-    fs,
     path::{Path, PathBuf},
 };
 
@@ -26,7 +25,8 @@ use crate::{
     package::Package,
     runner::{self, Base},
     said::Heard,
-    secrets, step_place,
+    secrets,
+    step_place::{self, Whose},
 };
 
 /// The first word of the command of a guest that runs a JavaScript action; the file with its values follows.
@@ -88,10 +88,9 @@ pub fn unpack(work: &Path, home: &Home, number: usize) -> Result<String, String>
             if let Some(link) = step_place::link_on_the_way(work, &relative) {
                 return Err(format!("{} is a link", link.display()));
             }
-            let folder = work.join(&relative);
             crate::step_read::remove_below(work, &relative)?;
-            fs::create_dir_all(&folder).map_err(|e| crate::fsio::io_error(&folder, &e))?;
-            kept.unpack(&folder)?;
+            step_place::make_below(work, &relative, Whose::Azci)?;
+            kept.unpack(&work.join(&relative))?;
             Ok(relative)
         }
     }
@@ -114,7 +113,7 @@ pub fn make_folders(work: &Path) -> Result<(), String> {
         if let Some(link) = step_place::link_on_the_way(work, &relative) {
             return Err(format!("{} is a link", link.display()));
         }
-        fs::create_dir_all(work.join(&relative)).map_err(|e| format!("{relative}: {e}"))?;
+        step_place::make_below(work, &relative, Whose::Azci)?;
     }
     Ok(())
 }
@@ -231,8 +230,8 @@ fn node_package(package: &Package) -> Option<bool> {
 }
 
 /// The arguments of the engine for a command that starts a JavaScript action; `None` for any other command. The caller has put the packages of
-/// the tools into `spec.packages`.
-pub fn engine_args(work: Option<&Path>, spec: &Spec, base: Option<&Base>) -> Option<Vec<String>> {
+/// the tools into `spec.packages`. `variables` is the file of [`runner::wasmer_line`].
+pub fn engine_args(work: Option<&Path>, spec: &Spec, base: Option<&Base>, variables: &Path) -> Option<Result<Vec<String>, String>> {
     let line = spec.command.strip_prefix(secrets::READ_FROM_STDIN).map_or(spec.command.as_str(), str::trim_start);
     let file = line.strip_prefix(WORD)?.trim();
     let mut args = vec!["run".to_string(), spec.engine.wasmer_flag().to_string()];
@@ -264,7 +263,10 @@ pub fn engine_args(work: Option<&Path>, spec: &Spec, base: Option<&Base>) -> Opt
     if let Some(trust) = &spec.trust {
         // the environment of the action comes in CALL.json; the starter keeps these beside it
         args.extend(guest_ca::volumes(trust, spec));
-        args.extend(guest_ca::variables(trust, spec).into_iter().flat_map(|(name, value)| ["--env".to_string(), format!("{name}={value}")]));
+        match azlin_service_parent::guest::words(&guest_ca::variables(trust, spec), &[], variables) {
+            Ok(words) => args.extend(words),
+            Err(why) => return Some(Err(why.to_string())),
+        }
     }
     if let Some(shared) = &spec.shared {
         args.extend(runner::shared_volumes(shared));
@@ -273,7 +275,7 @@ pub fn engine_args(work: Option<&Path>, spec: &Spec, base: Option<&Base>) -> Opt
         args.extend(["--volume".to_string(), format!("{}:{GUEST_ROOT}", work.display()), "--cwd".to_string(), GUEST_ROOT.to_string()]);
     }
     args.extend(["--".to_string(), format!("{GUEST_ROOT}/{STARTER_FILE}"), format!("{GUEST_ROOT}/{file}")]);
-    Some(args)
+    Some(Ok(args))
 }
 
 /// The file that names the hosts a guest may reach. It is beside the folder of the job, not in it: the guest does not see it, and a job that comes

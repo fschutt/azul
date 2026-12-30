@@ -26,6 +26,12 @@ pub fn is_invisible(c: char) -> bool {
         | 0x2060..=0x206F | 0x3164 | 0xFE00..=0xFE0F | 0xFEFF | 0xFFA0 | 0xE0000..=0xE0FFF)
 }
 
+/// A sign that shows nothing and takes up room as a space does, without being one to a program.
+#[must_use]
+pub fn is_blank(c: char) -> bool {
+    matches!(u32::from(c), 0x115F | 0x1160 | 0x2800 | 0x3164 | 0xFFA0 | 0x13441 | 0x13442 | 0x1D159)
+}
+
 /// The invisible characters a browser leaves out before it looks a name up. The others make it another name, or none.
 pub(crate) fn is_left_out(c: char) -> bool {
     matches!(u32::from(c), 0x00AD | 0x034F | 0x180B..=0x180D | 0x180F | 0x200B | 0x2060 | 0x2064 | 0xFE00..=0xFE0F | 0xFEFF | 0xE0100..=0xE01EF)

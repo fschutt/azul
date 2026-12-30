@@ -19,7 +19,8 @@ clock() {
 case ${1:-} in
   unit-only) unit ;; # the program took its unit away (systemctl.shim)
   clock) clock ;;
-  proxy) # the proxy of the bed: its state, its settings, its unit, its program
+  proxy) # the proxy of the bed: its state, its settings, its unit, its program, and the test sites that `azproxy remove` kept
+    [ -d /home/azbuild/mesh-bed/home/azproxy-kept ] && rm -r /home/azbuild/mesh-bed/home/azproxy-kept
     [ -d /home/azbuild/mesh-bed/home/.local/share/azproxy-meshbed ] && rm -r /home/azbuild/mesh-bed/home/.local/share/azproxy-meshbed
     [ -d /home/azbuild/mesh-bed/home/.config ] && rm -r /home/azbuild/mesh-bed/home/.config
     [ -f /home/azbuild/mesh-bed/home/.local/bin/azproxy ] && rm /home/azbuild/mesh-bed/home/.local/bin/azproxy

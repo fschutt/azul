@@ -367,6 +367,13 @@ fn full_status() -> NodeAdminStatus {
             hash: Some("ab".into()),
             usable: true,
             anchored: true,
+            dispute: Some(crate::placement::sign::Dispute {
+                epoch: 5,
+                since: 4,
+                hashes: [[1; 48], [2; 48]]
+                    .map(crate::placement::names::MapHash::from_bytes)
+                    .into(),
+            }),
             last_poll: MapPoll {
                 at: UnixSecs::new(5),
                 took: None,

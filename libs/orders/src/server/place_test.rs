@@ -90,3 +90,24 @@ fn a_way_up_and_a_pipe_are_refused() {
     assert!(matches!(place.read(Path::new("/etc/s"), 10), Read::NotKnown(_)));
     assert!(matches!(place.read(Path::new("/etc"), 10), Read::NotKnown(_)), "a folder is no file");
 }
+
+#[test]
+fn a_file_for_a_service_is_made_whole_and_belongs_to_it() {
+    let (_room, place) = place("place-for");
+    let path = Path::new("/secret");
+    let own = fs::metadata(place.at(Path::new("/"))).unwrap();
+    // another account put a link there, to a file that it wants to read
+    fs::write(place.at(Path::new("/shadow")), "x").unwrap();
+    symlink(place.at(Path::new("/shadow")), place.at(path)).unwrap();
+    place.put_for(path, &content("hunter2", 0o600), Account { user: own.uid(), group: own.gid() }).unwrap();
+    let about = fs::symlink_metadata(place.at(path)).unwrap();
+    assert!(about.is_file() && about.mode() & 0o7777 == 0o600);
+    assert_eq!((fs::read_to_string(place.at(path)).unwrap().as_str(), fs::read_to_string(place.at(Path::new("/shadow"))).unwrap().as_str()), ("hunter2", "x"));
+
+    // whoever is not root cannot give a file away: the old one stays, and nothing else is left
+    if kernel::user() != 0 {
+        assert!(place.put_for(path, &content("other", 0o600), Account { user: 0, group: 0 }).is_err());
+        assert_eq!(fs::read_to_string(place.at(path)).unwrap(), "hunter2");
+        assert_eq!(fs::read_dir(place.at(Path::new("/"))).unwrap().count(), 3, "`etc` and the two files");
+    }
+}

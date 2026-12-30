@@ -84,6 +84,7 @@ sys.path.insert(0, os.path.join(REPO, "apps", "calendar", "scripts"))
 sys.dont_write_bytecode = True
 import week_interactions as wi  # noqa: E402  (the same debug-server client and week helpers)
 import azlin_e2e  # noqa: E402  (contrast_findings)
+import debug_key  # noqa: E402
 
 MAIN = "azcalendar"
 EDITOR = "azcalendar-editor"
@@ -168,7 +169,7 @@ class App:
         self.out = os.path.join(logs, "azcalendar.out")
         self.err = os.path.join(logs, "azcalendar.err")
         env = dict(os.environ)
-        env.update({"AZ_BACKEND": "headless", "AZ_DEBUG": str(port), "AZCAL_DATA": self.data})
+        env.update({"AZ_BACKEND": "headless", **debug_key.env(port), "AZCAL_DATA": self.data})
         # No meeting links are made here: the default meeting server is never asked.
         env.pop("AZMEET_WORKER", None)
         self.process = subprocess.Popen(

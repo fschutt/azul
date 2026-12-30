@@ -1,17 +1,22 @@
 //! What becomes of work when somebody signs out while it runs, with the button. (When the window locks by itself, it goes on: `ws_lock`.) What
 //! the work found is kept and written down. The next piece of it goes on only when it needs nobody ([`after_sign_out`]); what a page or the timer asks for anew is silent; everything else is written into the
 //! activity and told with the next sign-in: nobody finds a half-done change by accident.
+//!
+//! Some work ends with a secret that is shown once and kept nowhere: the password of a new mailbox, for example. While nobody is signed in it is
+//! not shown, and it does not wait in the memory either ([`forget_unseen`]).
 
 use azworkspace_core::words::Words;
 
 use crate::{
-    ws::Ws,
+    ws::{Sheet, Ws},
     ws_jobs::{Next, WsJob},
+    ws_site_keys::KeySheet,
     ws_sshkeys::SshJob,
+    ws_team::TeamSheet,
     ws_vm_jobs::Job as VmJob,
 };
 
-/// Work that somebody asked for and that a sign-out ended before it was done.
+/// Work that somebody asked for and that a sign-out ended before it was done, or whose result nobody saw.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Left {
     ServerCheck,
@@ -31,6 +36,14 @@ pub(crate) enum Left {
     Servers,
     /// A server was ended, and azproxy did not hear of it.
     Listed,
+    /// The password of a mailbox was made, and nobody was there to see it.
+    MailboxPassword,
+    /// The same for the password of the admin of a website.
+    SitePassword,
+    /// The same for a key that publishes a website.
+    SiteKey,
+    /// The same for an invitation into the workspace.
+    Invitation,
 }
 
 impl Left {
@@ -51,6 +64,10 @@ impl Left {
             Left::Update => "azworkspace-left-update",
             Left::Servers => "azworkspace-left-servers",
             Left::Listed => "azworkspace-left-listed",
+            Left::MailboxPassword => "azworkspace-left-mailbox-password",
+            Left::SitePassword => "azworkspace-left-site-password",
+            Left::SiteKey => "azworkspace-left-site-key",
+            Left::Invitation => "azworkspace-left-invitation",
         })
     }
 }
@@ -101,8 +118,9 @@ pub(crate) fn after_sign_out(job: &WsJob) -> AfterSignOut {
         | WsJob::Monitor(_)
         | WsJob::Times(_)
         | WsJob::Watch(_)
-        // the copies of the keys are made with every sign-in
+        // the copies of the keys are made with every sign-in, and it looks for the keys without an account too
         | WsJob::Recovery(_)
+        | WsJob::OldKeys(_)
         // a step that takes access away is in the workspace, and starts again with the next sign-in
         | WsJob::Access(_)
         // so are the rules of the copy: the next look finds the ones that are missing
@@ -146,6 +164,7 @@ pub(crate) fn after_sign_out(job: &WsJob) -> AfterSignOut {
 /// Nobody is signed in any more, and the work ran on: what it found is kept and written down. After "Sign out" only that follows which needs
 /// nobody. When the window locked by itself ([`crate::ws_lock`]), what the person started goes on to its end; a look waits for him.
 pub(crate) fn hold_back(ws: &mut Ws, next: &mut Next) {
+    forget_unseen(ws);
     let works_on = ws.works_on();
     let mut goes = Vec::new();
     for job in std::mem::take(&mut next.jobs) {
@@ -165,6 +184,36 @@ pub(crate) fn hold_back(ws: &mut Ws, next: &mut Next) {
     next.act = None;
     if !works_on {
         ws.let_go();
+    }
+}
+
+/// An answer brought a secret that is shown once, and nobody is signed in to see it. It is wiped now and does not wait for the next sign-in, which
+/// says that another one has to be made. Example: Anna makes a mailbox for Ben and reads something in her browser for ten seconds. The window
+/// signed her out, and then the server answers with the password. She signs in again, reads that the password was not shown, and makes a new one.
+fn forget_unseen(ws: &mut Ws) {
+    let mut unseen = Vec::new();
+    if matches!(ws.sheet, Sheet::Password { .. }) {
+        unseen.push(Left::MailboxPassword);
+    }
+    // the sheet of the new website stays without the password: it also says how the order ended
+    if ws.newsite_ui.made.as_mut().and_then(|made| made.password.take()).is_some() {
+        unseen.push(Left::SitePassword);
+    }
+    if ws.site_ui.keys.shown.take().is_some() {
+        unseen.push(Left::SiteKey);
+    }
+    if ws.team.code.take().is_some() {
+        unseen.push(Left::Invitation);
+    }
+    // the sheet of the links says by itself that they are shown once
+    ws.deploy_ui.forget_links();
+    // the key of a seller that the keyring did not take
+    ws.buy.session = None;
+    if matches!(ws.sheet, Sheet::Password { .. } | Sheet::SiteKeys(KeySheet::Shown) | Sheet::Team(TeamSheet::Code)) {
+        ws.close_sheet();
+    }
+    for left in unseen {
+        ws.leave(left);
     }
 }
 
@@ -233,6 +282,7 @@ fn never_began(ws: &mut Ws, job: &WsJob) {
         | WsJob::Times(_)
         | WsJob::Watch(_)
         | WsJob::Recovery(_)
+        | WsJob::OldKeys(_)
         | WsJob::Account(_)
         | WsJob::Password(_)
         | WsJob::Proof(_) => {}

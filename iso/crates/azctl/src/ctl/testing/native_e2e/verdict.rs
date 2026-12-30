@@ -10,20 +10,22 @@
 //! | nothing | every byte, or none | right: whole or not at all |
 //! | nothing | fewer, or other bytes, or it cannot be read | **torn** |
 //!
-//! While one of three nodes is down, "it cannot be read now" is no loss: four of the six pieces of a chunk are
-//! needed, and a write is confirmed with five. The node that is down may hold two of these five. "It is not
-//! there" and other bytes are wrong at any time, and everything has to be read once all nodes are back.
+//! While one of three nodes is down, "it cannot be read now" is no loss for what was written just before: four
+//! of the six pieces of a chunk are needed, and a write is confirmed with five. The node that is down may hold
+//! two of these five. What that is, the test finds out at the disks after each kill ([`MayWait`]). All the
+//! rest has to be read with the two others. "It is not there" and other bytes are wrong at any time, and
+//! everything has to be read once all nodes are back.
 //!
 //! The head is the one that was confirmed last, or the one that was asked for and not confirmed. Whatever a
-//! reader has seen once counts as confirmed from then on. An earlier one is no loss by itself: a node that
-//! does not lead its group may be late, and says so. The reader has to look again, and in a few seconds the
-//! right one has to be there.
+//! reader has seen once counts as confirmed from then on. An earlier one is wrong at once: the nodes ask the one
+//! that leads before they answer. The client library knows whether an answer came from there and does not pass
+//! it on, so the test makes no exception for a node that says of itself that it may be behind.
 //!
 //! A head names an entry of the log, and the entry is stored in pieces like a pack. So while a node is down a
-//! reader may see the number of the head and not get its entry. The number has to be right also then.
+//! reader may see the number of the head and not get its entry. The number has to be right also then. Other bytes
+//! than those of the entry are a loss at any time, also for an entry before the newest one.
 
-use std::cmp::Ordering;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use serde::Serialize;
@@ -61,15 +63,15 @@ impl Found {
         }
         let same = sent.iter().zip(&found).take_while(|(a, b)| a == b).count();
         Ok(Found::Differs {
-            at: length(same),
-            found: length(found.len()),
-            sent: length(sent.len()),
+            at: length(&sent[..same]),
+            found: length(&found),
+            sent: length(&sent),
         })
     }
 }
 
-fn length(bytes: usize) -> u64 {
-    u64::try_from(bytes).unwrap_or(u64::MAX)
+fn length(part: &[u8]) -> u64 {
+    u64::try_from(part.len()).unwrap_or(u64::MAX)
 }
 
 /// Which nodes run while a reader looks.
@@ -78,6 +80,31 @@ fn length(bytes: usize) -> u64 {
 pub enum Up {
     All,
     AllButOne,
+}
+
+/// What a reader may miss while one node is down, because the two others have fewer than four of its pieces.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+pub struct MayWait {
+    pub packs: BTreeSet<u32>,
+    /// The head, or the entry that it names. The reader has to hear that it is not there now. An older head
+    /// would tell an app that nothing has happened since.
+    pub head: bool,
+}
+
+/// Something that a client was told is there, by the name that the storage has for it.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Thing {
+    Pack {
+        number: u32,
+        id: String,
+    },
+    /// An entry of the log, by the name of its object.
+    Entry {
+        number: u64,
+        object: String,
+    },
+    Head,
 }
 
 /// What the client was told about a pack.
@@ -108,6 +135,10 @@ pub enum Wrong {
     Torn(String),
     /// The head is none of those it may be.
     Head(String),
+    /// It cannot be read now, although the nodes that run have enough of it.
+    Waits(String),
+    /// A question that only reads was answered as if it had been a write.
+    Unclear(String),
     /// The client said something that the ledger cannot place: a fault of the test.
     Story(String),
 }
@@ -118,6 +149,8 @@ impl std::fmt::Display for Wrong {
             Wrong::Lost(text) => ("LOST", text),
             Wrong::Torn(text) => ("TORN", text),
             Wrong::Head(text) => ("HEAD", text),
+            Wrong::Waits(text) => ("WAITS", text),
+            Wrong::Unclear(text) => ("UNCLEAR", text),
             Wrong::Story(text) => ("STORY", text),
         };
         write!(f, "{kind}: {text}")
@@ -143,8 +176,8 @@ pub enum Outcome {
 pub enum HeadIs {
     /// The one that has to be there.
     Right,
-    /// One that was there before it.
-    Late,
+    /// Nobody can say it while a node is down.
+    Waits,
 }
 
 /// What a reader saw of the head.
@@ -155,6 +188,8 @@ pub enum Shown<'a> {
     Read(Option<&'a Head>),
     /// The number only: the storage cannot give the entry now.
     Unread { number: u64 },
+    /// Nothing: the storage cannot say now what the head is.
+    NotNow,
 }
 
 impl<'a> Shown<'a> {
@@ -163,6 +198,7 @@ impl<'a> Shown<'a> {
         match told {
             Told::HeadIs { head } => Some(Shown::Read(head.as_ref())),
             Told::HeadUnread { number } => Some(Shown::Unread { number: *number }),
+            Told::HeadNotNow { .. } => Some(Shown::NotNow),
             _ => None,
         }
     }
@@ -178,6 +214,7 @@ pub struct Ledger {
     earlier: Vec<Head>,
     /// The head that was asked for and not confirmed.
     asked: Option<Head>,
+    may_wait: MayWait,
 }
 
 impl Ledger {
@@ -193,6 +230,8 @@ impl Ledger {
     ///
     /// # Errors
     /// [`Wrong::Story`]: a pack is confirmed that nobody sealed, or a head that nobody asked for.
+    /// [`Wrong::Lost`]: the storage gave other bytes for an entry of the log. [`Wrong::Unclear`]: a read was
+    /// answered as if it had been a write.
     pub fn hear(&mut self, told: &Told, kept: &Path) -> Result<(), Wrong> {
         match told {
             Told::Sealed { pack, id, .. } => {
@@ -218,11 +257,22 @@ impl Ledger {
                 }
                 self.is_now(head.clone());
             }
+            Told::EntryDamaged { number, why } => {
+                return Err(Wrong::Lost(format!(
+                    "the storage gives other bytes for the entry {number}: {why}"
+                )));
+            }
+            Told::ReadUnclear { why } => {
+                return Err(Wrong::Unclear(format!("a read was answered with: {why}")));
+            }
             // what a reader found is judged by `judge_head` and `judge_pack`; a failure is no promise
             Told::HeadIs { .. }
             | Told::HeadUnread { .. }
+            | Told::HeadNotNow { .. }
             | Told::Read { .. }
             | Told::NotThere { .. }
+            | Told::NotNow { .. }
+            | Told::Took { .. }
             | Told::TriesAgain { .. }
             | Told::GaveUp { .. } => {}
         }
@@ -257,10 +307,44 @@ impl Ledger {
             .collect()
     }
 
+    /// Everything that has to be there, by the names of the storage.
+    pub fn confirmed(&self) -> Vec<Thing> {
+        let packs = self.packs.iter();
+        let packs = packs.filter(|(_, pack)| pack.word == Word::Committed);
+        let packs = packs.map(|(number, pack)| Thing::Pack {
+            number: *number,
+            id: pack.id.clone(),
+        });
+        let entries = self.earlier.iter().chain(&self.head);
+        let entries = entries.map(|head| Thing::Entry {
+            number: head.number,
+            object: head.object.clone(),
+        });
+        let head = self.head.iter().map(|_| Thing::Head);
+        packs.chain(entries).chain(head).collect()
+    }
+
+    /// The packs that were sealed, and of which nobody knows yet whether they are there.
+    pub fn open(&self) -> Vec<Thing> {
+        let packs = self.packs.iter();
+        let packs = packs.filter(|(_, pack)| pack.word != Word::Committed);
+        packs
+            .map(|(number, pack)| Thing::Pack {
+                number: *number,
+                id: pack.id.clone(),
+            })
+            .collect()
+    }
+
+    /// Writes down what may wait from now on, while one node is down.
+    pub fn one_is_down(&mut self, may_wait: MayWait) {
+        self.may_wait = may_wait;
+    }
+
     /// Compares what was found for a pack with what was told about it.
     ///
     /// # Errors
-    /// [`Wrong::Lost`] or [`Wrong::Torn`].
+    /// [`Wrong::Lost`], [`Wrong::Torn`] or [`Wrong::Waits`].
     pub fn judge_pack(&mut self, pack: u32, found: &Found, up: Up) -> Result<Outcome, Wrong> {
         let Some(known) = self.packs.get_mut(&pack) else {
             return Err(Wrong::Story(format!(
@@ -269,7 +353,14 @@ impl Ledger {
         };
         let name = format!("pack {pack} ({})", known.id);
         match (known.word, found) {
-            (_, Found::Unreadable(_)) if up == Up::AllButOne => Ok(Outcome::WaitsForItsNode),
+            (_, Found::Unreadable(why)) if up == Up::AllButOne => {
+                if self.may_wait.packs.contains(&pack) {
+                    return Ok(Outcome::WaitsForItsNode);
+                }
+                Err(Wrong::Waits(format!(
+                    "{name} cannot be read with one node down, and the others have enough of it: {why}"
+                )))
+            }
             (Word::Committed, Found::Same) => Ok(Outcome::Kept),
             (Word::Committed, other) => Err(Wrong::Lost(format!(
                 "{name} was confirmed, and now: {other:?}"
@@ -288,14 +379,32 @@ impl Ledger {
     /// Compares what a reader saw of the head with what it may be.
     ///
     /// # Errors
-    /// [`Wrong::Head`]: it is none that ever was one. [`Wrong::Lost`]: all nodes run, and its entry cannot be
-    /// read.
+    /// [`Wrong::Head`]: it is another one, also one that was there before.
+    /// [`Wrong::Lost`]: all nodes run, and it cannot be read. [`Wrong::Waits`]: one is down, and the others have
+    /// enough of it.
     pub fn judge_head(&mut self, shown: Shown<'_>, up: Up) -> Result<HeadIs, Wrong> {
         match (shown, up) {
             (Shown::Read(head), _) => self.judge_read(head),
-            (Shown::Unread { number }, Up::AllButOne) => self.judge_number(number),
+            (Shown::Unread { number }, Up::AllButOne) => {
+                let is = self.judge_number(number)?;
+                if self.may_wait.head {
+                    return Ok(is);
+                }
+                Err(Wrong::Waits(format!(
+                    "the entry of the head {number} cannot be read with one node down, and the others have enough of it"
+                )))
+            }
             (Shown::Unread { number }, Up::All) => Err(Wrong::Lost(format!(
                 "the head {number} is there, and its entry cannot be read while all nodes run"
+            ))),
+            (Shown::NotNow, Up::AllButOne) if self.may_wait.head => Ok(HeadIs::Waits),
+            (Shown::NotNow, Up::AllButOne) => Err(Wrong::Waits(format!(
+                "nobody says what the head is with one node down, and the others have enough of it: {:?}",
+                self.head
+            ))),
+            (Shown::NotNow, Up::All) => Err(Wrong::Lost(format!(
+                "nobody says what the head is while all nodes run: {:?}",
+                self.head
             ))),
         }
     }
@@ -305,35 +414,40 @@ impl Ledger {
             // only one writer works in a space of the test, so nobody else can have made it
             self.is_now(asked);
         }
-        match number.cmp(&self.moves()) {
-            Ordering::Equal => Ok(HeadIs::Right),
-            Ordering::Less => Ok(HeadIs::Late),
-            Ordering::Greater => Err(Wrong::Head(format!(
-                "the storage names the head {number}, confirmed {:?}, asked for {:?}",
-                self.head, self.asked
-            ))),
+        if number == self.moves() {
+            return Ok(HeadIs::Right);
         }
+        Err(self.other_head(format!("the number {number}")))
     }
 
     fn judge_read(&mut self, found: Option<&Head>) -> Result<HeadIs, Wrong> {
         if found == self.head.as_ref() {
             return Ok(HeadIs::Right);
         }
-        let Some(head) = found else {
-            // the space had none before its first one
-            return Ok(HeadIs::Late);
-        };
-        if self.asked.as_ref() == Some(head) {
+        if let Some(head) = found.filter(|head| self.asked.as_ref() == Some(head)) {
             self.is_now(head.clone());
             return Ok(HeadIs::Right);
         }
-        if self.earlier.contains(head) {
-            return Ok(HeadIs::Late);
-        }
-        Err(Wrong::Head(format!(
-            "found {head:?}, confirmed {:?}, asked for {:?}",
-            self.head, self.asked
-        )))
+        Err(self.other_head(format!("{found:?}")))
+    }
+
+    fn other_head(&self, shown: String) -> Wrong {
+        Wrong::Head(format!(
+            "a reader is shown {shown}, confirmed {:?}, asked for {:?}, there before {:?}",
+            self.head,
+            self.asked,
+            self.earlier.last()
+        ))
+    }
+
+    /// Whether the nodes that run have enough of the head for a reader.
+    pub fn has_the_head(&self, up: Up) -> bool {
+        up == Up::All || !self.may_wait.head
+    }
+
+    /// Whether they have enough of this pack.
+    pub fn has_the_pack(&self, pack: u32, up: Up) -> bool {
+        up == Up::All || !self.may_wait.packs.contains(&pack)
     }
 }
 

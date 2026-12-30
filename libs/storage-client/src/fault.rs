@@ -2,19 +2,30 @@
 //!
 //! The difference that counts is whether the node may have done what was asked:
 //!
-//! | what the caller hears | was it done? |
+//! | what the caller hears | was it done by this attempt? |
 //! |---|---|
 //! | [`NotDone::NoNode`], [`NotDone::NoMapYet`], [`NotDone::Map`] | no: the question never left this device |
 //! | [`NotDone::Refused`], [`NotDone::NoRightAnyMore`], [`NotDone::Later`] | no: a node said so |
-//! | [`NotDone::Unknown`] | nobody knows: it left, and no answer came |
+//! | [`NotDone::NoAnswer`] | no: it only asked for something, and no answer came |
+//! | [`NotDone::Unknown`] | nobody knows: a write left, and no answer came |
 //! | [`NotDone::Stopped`], [`NotDone::Disk`] | nobody knows, when it was on its way |
+//!
+//! When an earlier attempt of a write got lost, most of these become [`NotDone::Unknown`]. A reason that
+//! a person has to do something about stays as it is: [`NotDone::Refused`], [`NotDone::NoRightAnyMore`],
+//! and for an upload that is older than this call also the final ones
+//! ([`NotDone::is_final`]) among [`NotDone::NoNode`] and [`NotDone::Map`]. An example: objects are deleted,
+//! the answer gets lost, and the repeat hears `revoked`. The last attempt has done nothing, and the one
+//! before it has.
 
 use std::{fmt, io, time::Duration};
 
 use azlin_cluster_map::open::Refused as NoMap;
 use azlin_contract::native::{Status, StatusClass};
 use azlin_mesh::proof::NoProof;
-use azlin_wire::{open::End, refuse::Refusal};
+use azlin_wire::{
+    open::End,
+    refuse::{Refusal, RetryAfter, WhyWait},
+};
 use noq::{ConnectError, ConnectionError};
 
 use crate::disk::Trouble;
@@ -50,6 +61,8 @@ pub enum NoLink {
     BadAddress,
 }
 
+const TOO_FEW: &str = "too few storage servers are there now; it goes on when one is back";
+
 impl fmt::Display for NoLink {
     fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
@@ -64,6 +77,10 @@ impl fmt::Display for NoLink {
                 out.write_str("the server speaks another protocol, or another version of it")
             }
             NoLink::Ended => out.write_str("the server ended the connection at once"),
+            NoLink::Refused(Refusal::RetryAfter(RetryAfter {
+                why: WhyWait::TooFew,
+                ..
+            })) => out.write_str(TOO_FEW),
             NoLink::Refused(why) => refused(why.status(), out),
             NoLink::TurnedAway(status) => refused(*status, out),
             NoLink::NoCredential => out.write_str("this device could not say who it is"),
@@ -156,6 +173,9 @@ pub enum Lost {
     /// The node answered that it cannot say now whether it was done, for example because its group
     /// chooses a new leader.
     NotSaid,
+    /// The same was sent before, by an earlier call or before a restart of the program, and nobody
+    /// heard what became of it.
+    Earlier,
 }
 
 impl fmt::Display for Lost {
@@ -167,6 +187,7 @@ impl fmt::Display for Lost {
             Lost::Odd => "the storage server sent something that is no answer",
             Lost::TooLong => "the answer of the storage server is too long",
             Lost::NotSaid => "the storage server cannot say now what became of it",
+            Lost::Earlier => "it was sent before, and no answer came",
         })
     }
 }
@@ -178,16 +199,22 @@ impl std::error::Error for Lost {}
 pub enum NotDone {
     /// No node could be reached, for the reason of the last one. Nothing was done.
     NoNode(NoLink),
-    /// A node refused, and it will refuse the same question again. Nothing was done. The refusal has
-    /// what it said about it: which line of the plan is used up, until when an object is locked.
+    /// A node refused, and it will refuse the same question again. This attempt has done nothing. An
+    /// earlier one whose answer got lost may have. The refusal has what the node said about it: which
+    /// line of the plan is used up, until when an object is locked.
     Refused(Refusal),
     /// This device, or its person, had a right in the space, and it has ended. Nothing is tried
-    /// again, and whatever was not sent stays on the device as it is.
+    /// again, and whatever was not sent stays on the device as it is. This attempt has done nothing. An
+    /// earlier one whose answer got lost may have.
     NoRightAnyMore,
     /// The storage cannot do it now. Nothing was done. `after` is the time that it asked for.
     Later { why: Refusal, after: Duration },
-    /// The question left this device and no answer came, also after every repeat that is allowed.
-    /// It may have been done. The journal and the next look at the head find out.
+    /// A question that only reads got no answer, also after every repeat that is allowed. The storage is
+    /// as it was, and the same call can be made again at any time. A server may still have counted the
+    /// question, for example as a download of a link that allows ten of them.
+    NoAnswer(Lost),
+    /// A write left this device and no answer came, also after every repeat that is allowed. It may
+    /// have been done. The journal and the next look at the head find out.
     Unknown(Lost),
     /// A node has sent a map of the storage that this device does not take.
     /// [`NoMap::NewerThanThisProgram`] is the one that a person can do something about: this program
@@ -226,6 +253,7 @@ impl NotDone {
             },
             NotDone::NoNode(_)
             | NotDone::Later { .. }
+            | NotDone::NoAnswer(_)
             | NotDone::Unknown(_)
             | NotDone::NoMapYet
             | NotDone::Stopped
@@ -248,12 +276,21 @@ impl fmt::Display for NotDone {
             NotDone::NoRightAnyMore => {
                 out.write_str("this device may not read or write in this space any more")
             }
+            NotDone::Later {
+                why:
+                    Refusal::RetryAfter(RetryAfter {
+                        why: WhyWait::TooFew,
+                        ..
+                    }),
+                ..
+            } => out.write_str(TOO_FEW),
             NotDone::Later { why, after } => write!(
                 out,
                 "the storage server asks to come back in {} s: {}",
                 after.as_secs(),
                 why.status().name()
             ),
+            NotDone::NoAnswer(lost) => lost.fmt(out),
             NotDone::Unknown(lost) => write!(out, "{lost}; whether it was done is not known"),
             NotDone::Map(why) => why.fmt(out),
             NotDone::NoMapYet => out.write_str("the list of the storage servers has not come yet"),

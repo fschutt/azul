@@ -12,11 +12,14 @@
 //! ## Usage
 //!
 //! ```bash
+//! # the key of this run, and `debug_curl`, which sends it (the server answers nobody without it)
+//! . scripts/debug_key.sh
+//!
 //! # Start app with debug server
-//! AZ_DEBUG=8765 cargo run --bin my_app
+//! AZ_DEBUG=8765 cargo run --bin my_app &
 //!
 //! # Send events (blocks until processed)
-//! curl -X POST http://localhost:8765/ -d '{"type":"get_state"}'
+//! debug_curl -X POST http://localhost:8765/ -d '{"op":"get_state"}'
 //! ```
 
 use alloc::{
@@ -6392,10 +6395,12 @@ pub struct E2eScratch {
     /// The `AzBuilder` document this window shows once the builder took it
     /// over, and the palette thumbnail cache (the `builder_*` ops and
     /// `get_component_thumbnail`). Per window, like everything here.
-    builder: super::builder::BuilderSession,
+    pub(super) builder: super::builder::BuilderSession,
     /// The `AzBuilder` project folder open in this window (the `project_*`
     /// ops, layout/src/e2e/project.rs).
-    project: super::project::ProjectSession,
+    pub(super) project: super::project::ProjectSession,
+    /// What this window knows about being closed while its design is in no file (layout/src/e2e/close_question.rs).
+    pub(super) closing: super::close_question::Closing,
     /// The source files that `resolve_function_pointers` has named here: what `open_file` opens for the page of `AzBuilder`.
     named_sources: alloc::collections::BTreeSet<String>,
     /// The last debug-request announcement this window re-armed its poll for
@@ -6411,7 +6416,7 @@ pub struct E2eScratch {
 /// panicked on: a scenario that panicked mid-step must not take the whole
 /// (possibly parallel) run down with it.
 #[cfg(feature = "std")]
-fn scratch(
+pub(super) fn scratch(
     callback_info: &azul_layout::callbacks::CallbackInfo,
 ) -> std::sync::MutexGuard<'_, E2eScratch> {
     callback_info
@@ -7313,9 +7318,9 @@ pub struct DebugServerHandle {
     pub shutdown_tx: mpsc::Sender<()>,
     pub thread_handle: Mutex<Option<std::thread::JoinHandle<()>>>,
     pub port: u16,
-    /// The key of this run that every request must carry (`RemoteControlConfig::require_key`);
-    /// empty when the server answers every request that reaches it.
-    pub key: String,
+    /// Where the links into the server are made; `None` is the channel of a scripted run, which has no server. The key itself stays
+    /// with the server.
+    pub links: Option<Arc<super::links::Links>>,
     /// The sender side of the spmc channel.
     /// HTTP thread and `queue_e2e_tests` use this to push `DebugRequest`s.
     pub request_tx: Arc<Mutex<spmc::Sender<DebugRequest>>>,
@@ -7549,7 +7554,7 @@ pub fn create_debug_channel() -> (Arc<DebugServerHandle>, spmc::Receiver<DebugRe
         shutdown_tx,
         thread_handle: Mutex::new(None),
         port: 0,
-        key: String::new(),
+        links: None,
         request_tx,
     });
     if let Ok(mut guard) = DEBUG_SERVER.lock() {
@@ -16900,7 +16905,7 @@ pub fn e2e_mount_views(layout_window: &azul_layout::window::LayoutWindow) -> Vec
 /// `mount` were written for, and a view left over would land on whatever empty element of it
 /// the selector happens to match.
 #[cfg(feature = "std")]
-fn remount_document(
+pub(super) fn remount_document(
     callback_info: &mut azul_layout::callbacks::CallbackInfo,
     xml: Option<String>,
     views: Vec<MountView>,
@@ -20866,6 +20871,7 @@ pub fn process_debug_event(
     // process-global continuation.
     session: &mut E2eSession,
 ) -> bool {
+    scratch(callback_info).closing.works_on(component_map);
     // The one door of every op: what the page asks for, a step of a test, its setup.
     let may = may_of(callback_info, request.asked_by);
     let needs_update = match may.run(&request.event) {

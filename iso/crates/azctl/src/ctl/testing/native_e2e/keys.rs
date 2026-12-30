@@ -15,7 +15,8 @@ use azlin_creds::{
 };
 use azlin_keys::{Entropy, OsEntropy};
 use azlin_proto::node_toml::{AnchorKey, AnchorsToml, IdentityAnchor};
-use azlin_proto::units::UnixSecs;
+use azlin_proto::units::{Secs, UnixSecs};
+use azlin_proto::Secret;
 use azlin_regbase::{
     AccountId, AnchorSet, CredentialNonce, DeviceId, DocumentKey, FamilyId, KeyEpoch, KeyWindow,
     LeaderTime, MemberId, MetaGroupId, PolicyEpoch, SpaceId,
@@ -27,7 +28,6 @@ use super::orders::{Device, KnownDevice, Signs};
 
 /// The metadata group that owns the account of the test: a cluster of one group has the group 0.
 const GROUP: MetaGroupId = MetaGroupId::new(0);
-const HOUR: u64 = 3600;
 
 /// Which part of a credential is right, and which one is not.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -48,8 +48,8 @@ pub struct Keys {
     certificate: Certificate,
     anchors: AnchorSet,
     account: AccountId,
-    /// The hour at which the run began, in seconds since 1970.
-    began: u64,
+    /// When the run began: the time since 1970.
+    began: Secs,
 }
 
 /// What went wrong while a key or a credential was made. It says nothing about the storage.
@@ -57,8 +57,8 @@ fn fault(what: &'static str) -> impl Fn(&dyn std::fmt::Debug) -> String {
     move |why| format!("{what}: {why:?}")
 }
 
-fn at(secs: u64) -> LeaderTime {
-    LeaderTime::from_secs(secs)
+fn at(since_1970: Secs) -> LeaderTime {
+    LeaderTime::from_secs(since_1970.get())
 }
 
 impl Keys {
@@ -70,20 +70,20 @@ impl Keys {
         let rng = &mut OsEntropy;
         let began = SystemTime::now()
             .duration_since(UNIX_EPOCH)
-            .map_err(|e| format!("the clock of this computer: {e}"))?
-            .as_secs();
+            .map_err(|e| format!("the clock of this computer: {e}"))?;
+        let began = Secs::from_duration(began);
         let key = |e| fault("a key of the test")(&e);
         let identity = SeedSigner::generate(rng).map_err(key)?;
         let signer = SeedSigner::generate(rng).map_err(key)?;
         // from yesterday on: a credential that ran out was issued under the same certificate
-        let from = at(began - 24 * HOUR);
+        let from = at(began.saturating_sub(Secs::hours(24)));
         let certificate = certify(
             &identity,
             GROUP,
             KeyEpoch::new(1),
             signer.public(),
             from,
-            at(began + 48 * HOUR),
+            at(began.saturating_add(Secs::hours(48))),
             rng,
         )
         .map_err(|e| fault("the certificate of the test")(&e))?;
@@ -169,9 +169,12 @@ impl Keys {
         };
         let (issued_at, expires_at) = match flaw {
             Flaw::None | Flaw::OtherKey | Flaw::OtherConnection => {
-                (self.began, self.began + 6 * HOUR)
+                (self.began, self.began.saturating_add(Secs::hours(6)))
             }
-            Flaw::RanOut => (self.began - 2 * HOUR, self.began - HOUR),
+            Flaw::RanOut => (
+                self.began.saturating_sub(Secs::hours(2)),
+                self.began.saturating_sub(Secs::hours(1)),
+            ),
         };
         let id = |e| fault("an id")(&e);
         let device = DeviceId::generate(rng).map_err(id)?;
@@ -210,14 +213,14 @@ impl Keys {
             .encode()
             .map_err(|e| fault("the credential")(&e))?;
         Ok(Device {
-            credential: BASE64.encode(bytes),
+            credential: Secret::new(BASE64.encode(bytes)),
             account: self.account(),
             who: KnownDevice {
                 member: member.to_string(),
                 device: device.to_string(),
                 public: BASE64.encode(key.public().to_bytes()),
             },
-            seed: BASE64.encode(key.secret().as_slice()),
+            seed: Secret::new(BASE64.encode(key.secret().as_slice())),
             signs: match flaw {
                 Flaw::None | Flaw::RanOut | Flaw::OtherKey => Signs::ThisConnection,
                 Flaw::OtherConnection => Signs::AnotherConnection,

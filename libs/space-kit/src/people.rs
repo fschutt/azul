@@ -378,9 +378,7 @@ impl People {
         people.kept = kept.for_the_first_time();
         people.kept.put(&key, first)?;
         people.refresh(drive)?;
-        if let Some((number, device)) = people.signs_of_damage(drive, false)?.first() {
-            return Err(people.damaged(*number, device));
-        }
+        people.has_no_damage(drive)?;
         kept.take_over(&people.kept)?;
         people.kept = kept;
         Ok(Some(people))
@@ -418,6 +416,14 @@ impl People {
             out.extend(bytes.and_then(|bytes| self.signed_here(number, &bytes)).map(|entry| (end, entry.by)));
         }
         Ok(out)
+    }
+
+    /// The damage as an error, when the drive shows one.
+    pub(crate) fn has_no_damage(&self, drive: &dyn Drive) -> Result<()> {
+        match self.signs_of_damage(drive, false)?.first() {
+            Some((number, device)) => Err(self.damaged(*number, device)),
+            None => Ok(()),
+        }
     }
 
     fn damaged(&self, number: u64, device: &DeviceId) -> DriveError {

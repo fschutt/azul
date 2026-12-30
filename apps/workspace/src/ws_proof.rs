@@ -34,6 +34,7 @@ use crate::{
     ws_mail_work::MailAct,
     ws_move_dns::MoveAct,
     ws_nav::Section,
+    ws_old_keys::OldKeysAct,
     ws_newsite::NewAct,
     ws_outside::OutAct,
     ws_password::PasswordAct,
@@ -229,6 +230,9 @@ pub(crate) fn wants(ws: &Ws, act: &Act) -> Wants {
         // the files with the private keys
         Act::Fleet(FleetAct::DeleteKeys) => touches(),
         Act::CfForget(_) => touches(),
+        // whoever gets a key can use it from then on
+        Act::OldKeys(OldKeysAct::Assign) => Wants::Proof(Words::new("azworkspace-old-keys-reason")),
+        Act::OldKeys(OldKeysAct::Open | OldKeysAct::For { .. }) => Wants::Nothing,
         Act::Password(PasswordAct::Ask(_) | PasswordAct::Switch) => Wants::Nothing,
         Act::NewSite(
             NewAct::Open | NewAct::OpenFor(_) | NewAct::Language(_) | NewAct::Network(_) | NewAct::Data(_) | NewAct::Make | NewAct::AskPassword(_) | NewAct::Copy | NewAct::Connect(_) | NewAct::Enter | NewAct::Close,
@@ -248,6 +252,10 @@ pub(crate) fn wants(ws: &Ws, act: &Act) -> Wants {
             | FleetAct::OpenApps
             | FleetAct::Close,
         ) => Wants::Nothing,
+        // a workspace of an earlier version goes to whoever says that it is theirs: not to somebody who made the first account of this computer a
+        // moment ago, and whom nobody has asked yet
+        Act::Own(_) if ws.is_unowned() => Wants::Proof(Words::new("azworkspace-own-reason").arg("name", crate::ws_login_ui::unowned_name(ws))),
+        Act::Own(_) => Wants::Nothing,
         // the question before an action asks nobody who he is, and what a yes to it does comes here by itself
         Act::Ask(_) | Act::Sure(_) => Wants::Nothing,
         // the sign-in and the removal of an account ask by themselves, each time
@@ -257,7 +265,7 @@ pub(crate) fn wants(ws: &Ws, act: &Act) -> Wants {
         // what is on the screen already
         Act::Reveal(_) | Act::CopyPassword | Act::CopyText(_) => Wants::Nothing,
         // a key or a password beside the others
-        Act::CfCheck(_) | Act::CfWrite { .. } | Act::MoveMail(_) | Act::KeySheet | Act::UseKey | Act::MakeKey | Act::DropKey | Act::KeyMore | Act::ReadKeys | Act::AddPerson | Act::GiveAddress(_) => Wants::Nothing,
+        Act::CfCheck(_) | Act::CfWrite { .. } | Act::MoveMail(_) | Act::KeySheet | Act::UseKey | Act::MakeKey | Act::DropKey | Act::KeyMore | Act::AddPerson | Act::GiveAddress(_) => Wants::Nothing,
         Act::Open(_)
         | Act::OpenView(..)
         | Act::Start(_)
@@ -278,7 +286,6 @@ pub(crate) fn wants(ws: &Ws, act: &Act) -> Wants {
         | Act::Advanced(..)
         | Act::LinesAs(..)
         | Act::AskWho(..)
-        | Act::Own(_)
         | Act::CopyRow(..)
         | Act::CopyAll(_)
         | Act::CopyZone(_)
@@ -439,7 +446,8 @@ fn of_team(act: &TeamAct) -> Wants {
         | TeamAct::Withdraw(_)
         | TeamAct::LetIn { .. }
         | TeamAct::TakeOut(_)
-        | TeamAct::RemoveComputer(_)
+        | TeamAct::AskRemoveComputer(_)
+        | TeamAct::RemoveComputer { .. }
         | TeamAct::StartAnew => Wants::Nothing,
     }
 }

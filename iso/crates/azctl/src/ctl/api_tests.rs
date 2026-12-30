@@ -483,6 +483,19 @@ fn two_drives() -> azlin_proto::backup::TableDump {
     azlin_proto::backup::TableDump::new("drives", cols, &[row("alpha"), row("beta")])
 }
 
+/// An export's `schema_meta` table: the export was made with the schema of this build.
+fn this_schema() -> azlin_proto::backup::TableDump {
+    use super::super::schema::{EPOCH, VERSION};
+    use azlin_proto::hrana::Value;
+    let cols = ["id", "epoch", "version", "applied_at"]
+        .map(String::from)
+        .to_vec();
+    let row = [1, EPOCH, VERSION, 1_760_000_000]
+        .map(Value::Integer)
+        .to_vec();
+    azlin_proto::backup::TableDump::new("schema_meta", cols, &[row])
+}
+
 /// The window's disaster restore (`golive_backup_restore`) into a new, empty database: the old
 /// code opened the control database through the plain schema gate, which refuses a database
 /// without tables ("not set up yet"), and, after a `schema apply`, counted `schema_meta` and the
@@ -515,7 +528,7 @@ fn x_delta_ops_cmd_7_the_typed_restore_goes_into_a_new_database_and_refuses_one_
         format: FORMAT.into(),
         env: "trial".into(),
         made_at: 1_760_000_000,
-        tables: vec![two_drives()],
+        tables: vec![two_drives(), this_schema()],
     };
     let repo = dir.path().join("config").join("secrets");
     let sealed = sealed_here(io_here(), &repo, &export).expect("encrypted to the store");
@@ -523,19 +536,35 @@ fn x_delta_ops_cmd_7_the_typed_restore_goes_into_a_new_database_and_refuses_one_
     std::fs::write(&file, sealed).unwrap();
 
     // the plan opens the export and names the new database as empty enough
-    let plan = golive_backup_restore(io_here(), Some("trial"), Some(&file), None, true)
-        .expect("X-DELTA-OPS-CMD-7: the plan of a restore into a database without tables");
+    let plan = golive_backup_restore(
+        io_here(),
+        Some("trial"),
+        Some(&file),
+        None,
+        None,
+        OldMaster::Needed,
+        true,
+    )
+    .expect("X-DELTA-OPS-CMD-7: the plan of a restore into a database without tables");
     assert!(plan.dry_run && !plan.done);
     let sha = plan.details["sha256"]
         .as_str()
         .expect("the digest")
         .to_string();
     // the confirmed run restores the file the plan named
-    let done = golive_backup_restore(io_here(), Some("trial"), Some(&file), Some(&sha), false)
-        .expect("the restore");
+    let done = golive_backup_restore(
+        io_here(),
+        Some("trial"),
+        Some(&file),
+        Some(&sha),
+        None,
+        OldMaster::Needed,
+        false,
+    )
+    .expect("the restore");
     assert!(done.done, "{done:?}");
-    assert_eq!(done.result["tables"], 1);
-    assert_eq!(done.result["rows"], 2);
+    assert_eq!(done.result["tables"], 2);
+    assert_eq!(done.result["rows"], 3);
     // the database holds the rows now, and a second restore is refused: it is in use
     let n = rt.block_on(async {
         let ctl = super::super::control::Ctl::with_token(&url, None, "trial");
@@ -548,8 +577,16 @@ fn x_delta_ops_cmd_7_the_typed_restore_goes_into_a_new_database_and_refuses_one_
             .unwrap()
     });
     assert_eq!(n, 2);
-    let f = golive_backup_restore(io_here(), Some("trial"), Some(&file), Some(&sha), true)
-        .expect_err("a database in use");
+    let f = golive_backup_restore(
+        io_here(),
+        Some("trial"),
+        Some(&file),
+        Some(&sha),
+        None,
+        OldMaster::Needed,
+        true,
+    )
+    .expect_err("a database in use");
     assert_eq!(f.kind, kinds::REFUSED, "{f:?}");
     assert!(f.message.contains("holds 2 rows"), "{f:?}");
 }
@@ -636,8 +673,16 @@ fn x_delta_ops_cmd_7_the_documented_sequence_runs_end_to_end_through_the_typed_c
         assert_eq!(n, 1, "setup: schema apply wrote its version row");
     });
     // the plan names the file and its digest, and changes nothing
-    let plan = golive_backup_restore(io_at(&fresh), Some("trial"), Some(&file), None, true)
-        .expect("the plan of the restore into a database `schema apply` made");
+    let plan = golive_backup_restore(
+        io_at(&fresh),
+        Some("trial"),
+        Some(&file),
+        None,
+        None,
+        OldMaster::Needed,
+        true,
+    )
+    .expect("the plan of the restore into a database `schema apply` made");
     assert!(plan.dry_run && !plan.done, "{plan:?}");
     let sha = plan.details["sha256"]
         .as_str()
@@ -655,8 +700,16 @@ fn x_delta_ops_cmd_7_the_documented_sequence_runs_end_to_end_through_the_typed_c
     });
     assert_eq!(none, 0, "the plan wrote nothing");
     // the confirm restores the file the plan named, without --force
-    let done = golive_backup_restore(io_at(&fresh), Some("trial"), Some(&file), Some(&sha), false)
-        .expect("the restore");
+    let done = golive_backup_restore(
+        io_at(&fresh),
+        Some("trial"),
+        Some(&file),
+        Some(&sha),
+        None,
+        OldMaster::Needed,
+        false,
+    )
+    .expect("the restore");
     assert!(done.done, "{done:?}");
     // every table reads back as the export had it (the doc: "reads back identical, table by table")
     let back = rt.block_on(async {
@@ -677,10 +730,206 @@ fn x_delta_ops_cmd_7_the_documented_sequence_runs_end_to_end_through_the_typed_c
         );
     }
     // a second restore is refused: the database is in use now
-    let again = golive_backup_restore(io_at(&fresh), Some("trial"), Some(&file), Some(&sha), true)
-        .expect_err("a database in use");
+    let again = golive_backup_restore(
+        io_at(&fresh),
+        Some("trial"),
+        Some(&file),
+        Some(&sha),
+        None,
+        OldMaster::Needed,
+        true,
+    )
+    .expect_err("a database in use");
     assert_eq!(again.kind, kinds::REFUSED, "{again:?}");
     assert!(again.message.contains("holds"), "{again:?}");
+}
+
+/// The newest export in the off-site copy is one that a server made. The window's plan says so and
+/// names the key; the confirmed run takes that key's export, and refuses it when the key is not
+/// named or is another one.
+#[test]
+fn a_backup_that_a_server_made_is_restored_when_its_maker_is_named() {
+    use azlin_proto::backup::{Export, FORMAT};
+    let dir = tempfile::tempdir().unwrap();
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(1)
+        .enable_all()
+        .build()
+        .unwrap();
+    let url = standin_in(&rt);
+    let io_here = || {
+        let (io, _, _) = io_in(dir.path());
+        io.with_var("AZLIN_TURSO_URL", url.clone())
+    };
+    secrets_init(io_here(), Some("trial"), true).expect("secrets init");
+    let export = Export {
+        format: FORMAT.into(),
+        env: "trial".into(),
+        made_at: 1_760_000_000,
+        tables: vec![two_drives(), this_schema()],
+    };
+    let sealed = {
+        let (_run, _entered) = crate::ctx::begin(io_here());
+        let packed = super::super::backup::encode(&export).unwrap();
+        let server = ed25519_dalek::SigningKey::from_bytes(&[21; 32]);
+        let signed = azlin_proto::backup::sign(&packed, &server);
+        super::super::secrets::encrypt(&dir.path().join("config").join("secrets"), &signed)
+            .expect("encrypted to the store")
+    };
+    let file = dir.path().join("turso-trial-2026-11-06.azlb");
+    std::fs::write(&file, sealed).unwrap();
+
+    let plan = golive_backup_restore(
+        io_here(),
+        Some("trial"),
+        Some(&file),
+        None,
+        None,
+        OldMaster::Needed,
+        true,
+    )
+    .expect("the plan asks who made it, it does not refuse");
+    let detail = |name: &str| plan.details[name].as_str().expect(name).to_string();
+    let (sha, maker) = (detail("sha256"), detail("maker"));
+    assert!(
+        plan.warnings
+            .iter()
+            .any(|w| w.contains("did not make the backup") && w.contains(&maker)),
+        "{plan:?}"
+    );
+    let run = |maker: Option<&str>| {
+        golive_backup_restore(
+            io_here(),
+            Some("trial"),
+            Some(&file),
+            Some(&sha),
+            maker,
+            OldMaster::Needed,
+            false,
+        )
+    };
+    for named in [None, Some("another key")] {
+        let f = run(named).expect_err("nobody took this maker");
+        assert_eq!(f.kind, kinds::REFUSED, "{f:?}");
+        assert!(f.message.contains(&maker), "{f:?}");
+    }
+    let tables = rt.block_on(async {
+        super::super::control::Ctl::with_token(&url, None, "trial")
+            .client
+            .query(
+                "select count(*) as n from sqlite_master where type = 'table'",
+                vec![],
+            )
+            .await
+            .unwrap()
+            .first()
+            .map(|r| r.i64("n"))
+    });
+    assert_eq!(tables, Some(0), "a refused run made a table");
+    let done = run(Some(&maker)).expect("the restore");
+    assert!(done.done, "{done:?}");
+    assert_eq!(done.result["rows"], 3);
+}
+
+/// The cluster b1 and its server n1, with no signature that this computer knows.
+fn a_strange_cluster() -> [azlin_proto::backup::TableDump; 2] {
+    use azlin_proto::backup::TableDump;
+    use azlin_proto::hrana::Value;
+    let table = |name: &str, fields: &[(&str, Value)]| {
+        let cols = fields.iter().map(|(col, _)| (*col).to_string()).collect();
+        let row = fields.iter().map(|(_, v)| v.clone()).collect::<Vec<_>>();
+        TableDump::new(name, cols, &[row])
+    };
+    let text = |s: &str| Value::Text(s.to_string());
+    [
+        table(
+            "blocks",
+            &[
+                ("id", Value::Integer(1)),
+                ("name", text("b1")),
+                ("endpoint", text("http://b1.test")),
+                ("box_pubkey", text("box")),
+                ("k", Value::Integer(2)),
+                ("m", Value::Integer(1)),
+                ("backend", text("local")),
+                ("created_at", Value::Integer(1)),
+            ],
+        ),
+        table(
+            "nodes",
+            &[
+                ("id", Value::Integer(1)),
+                ("block_id", Value::Integer(1)),
+                ("slot", Value::Integer(1)),
+                ("name", text("n1")),
+                ("sign_pubkey", text("sign1")),
+                ("box_pubkey", text("box1")),
+                ("cluster_addr", text("10.0.0.1:7000")),
+                ("public_url", text("https://n1.test")),
+                ("created_at", Value::Integer(1)),
+            ],
+        ),
+    ]
+}
+
+/// The only computer with the right token master is lost. The window's plan says that the one here
+/// signed none of the servers, and what follows. The run writes the backup only when the person
+/// confirmed that.
+#[test]
+fn a_backup_of_a_lost_token_master_is_restored_after_a_yes_to_what_follows() {
+    use azlin_proto::backup::{Export, FORMAT};
+    let dir = tempfile::tempdir().unwrap();
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(1)
+        .enable_all()
+        .build()
+        .unwrap();
+    let url = standin_in(&rt);
+    let new_master = azlin_proto::master::MasterKey::new(0, [9; 32]).entry();
+    let io_here = || {
+        let (io, _, _) = io_in(dir.path());
+        io.with_var("AZLIN_TURSO_URL", url.clone())
+            .with_var("AZLIN_SECRET_TRIAL_TOKEN_MASTER", new_master.clone())
+    };
+    secrets_init(io_here(), Some("trial"), true).expect("secrets init");
+    let [blocks, nodes] = a_strange_cluster();
+    let export = Export {
+        format: FORMAT.into(),
+        env: "trial".into(),
+        made_at: 1_760_000_000,
+        tables: vec![blocks, nodes, two_drives(), this_schema()],
+    };
+    let repo = dir.path().join("config").join("secrets");
+    let sealed = sealed_here(io_here(), &repo, &export).expect("encrypted to the store");
+    let file = dir.path().join("turso-trial-2026-11-06.azlb");
+    std::fs::write(&file, sealed).unwrap();
+
+    let restore = |sha: Option<&str>, old_master: OldMaster, dry_run: bool| {
+        golive_backup_restore(
+            io_here(),
+            Some("trial"),
+            Some(&file),
+            sha,
+            None,
+            old_master,
+            dry_run,
+        )
+    };
+    let plan = restore(None, OldMaster::Needed, true).expect("the plan warns, it does not refuse");
+    assert_eq!(plan.details["old_master"], "lost", "{plan:?}");
+    assert!(
+        plan.warnings
+            .iter()
+            .any(|w| w.contains("none of the servers (1) and clusters (1)")),
+        "{plan:?}"
+    );
+    let sha = plan.details["sha256"].as_str().expect("the digest");
+    let f = restore(Some(sha), OldMaster::Needed, false).expect_err("nobody said it is lost");
+    assert_eq!(f.kind, kinds::REFUSED, "{f:?}");
+    assert!(f.message.contains("nothing was written"), "{f:?}");
+    let done = restore(Some(sha), OldMaster::Lost, false).expect("the restore");
+    assert!(done.done, "{done:?}");
+    assert_eq!(done.result["rows"], 5);
 }
 
 /// X-DELTA-OPS-CMD-7: the typed plan of a restore of an export made by a build whose schema this one
@@ -728,8 +977,16 @@ fn x_delta_ops_cmd_7_the_typed_restore_refuses_an_export_of_a_newer_schema_and_w
     let file = dir.path().join("turso-trial-2026-11-06.azlb");
     std::fs::write(&file, sealed).unwrap();
     for dry_run in [true, false] {
-        let f = golive_backup_restore(io_here(), Some("trial"), Some(&file), None, dry_run)
-            .expect_err("an export of a newer schema");
+        let f = golive_backup_restore(
+            io_here(),
+            Some("trial"),
+            Some(&file),
+            None,
+            None,
+            OldMaster::Needed,
+            dry_run,
+        )
+        .expect_err("an export of a newer schema");
         assert_eq!(f.kind, kinds::REFUSED, "{f:?}");
         assert!(
             f.message.contains("update AzCtl/azctl first")
@@ -825,6 +1082,113 @@ fn x_delta_ops_cmd_1_bucket_sweep_is_refused_while_a_move_of_the_bucket_holds_it
     });
 }
 
+/// A trial database on a port of its own with its schema, and `azctl` run on it from a computer with
+/// a keychain of its own.
+struct Trial {
+    dir: tempfile::TempDir,
+    url: String,
+    rt: tokio::runtime::Runtime,
+}
+
+impl Trial {
+    fn new() -> Trial {
+        let rt = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(1)
+            .enable_all()
+            .build()
+            .unwrap();
+        let url = rt.block_on(async {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let addr = listener.local_addr().unwrap();
+            let db = Arc::new(crate::localdb::Standin::open(None, None).unwrap());
+            tokio::spawn(crate::localdb::serve(listener, db));
+            format!("libsql://{addr}?tls=0")
+        });
+        let trial = Trial {
+            dir: tempfile::tempdir().unwrap(),
+            url,
+            rt,
+        };
+        trial.rt.block_on(async {
+            trial.ctl().apply_schema().await.unwrap();
+        });
+        trial
+    }
+
+    fn ctl(&self) -> super::super::control::Ctl {
+        super::super::control::Ctl::with_token(&self.url, None, "trial")
+    }
+
+    /// One statement, written by somebody who can reach the database.
+    fn sql(&self, sql: &str) {
+        self.rt.block_on(async {
+            let done = self.ctl().client.execute(sql, vec![]).await;
+            done.unwrap_or_else(|e| panic!("{sql}: {e}"));
+        });
+    }
+
+    /// Puts `key` as the map key of trial into the keychain of this computer.
+    fn has_map_key(&self, key: &azlin_proto::placement::sign::MapKey) {
+        let (io, _, _) = io_in(self.dir.path());
+        let (_run, _entered) = crate::ctx::begin(io);
+        super::super::keychain::set("trial/map-key", &key.entry()).expect("the key is kept");
+    }
+
+    /// `azctl --env trial --json` and `command`: its exit code, its output and its messages.
+    fn azctl(&self, command: &[&str]) -> (i32, String, String) {
+        let (io, out, err) = io_in(self.dir.path());
+        let io = io.with_var("AZLIN_TURSO_URL", self.url.clone());
+        let mut args = vec!["ctl", "--env", "trial", "--json"];
+        args.extend(command);
+        let code = crate::run(args.iter().map(|a| a.to_string()).collect(), io);
+        (code, out.text(), err.text())
+    }
+
+    /// The document of `secrets status`, which cannot tell the tiers here, and why it cannot.
+    fn status_without_tiers(&self) -> (serde_json::Value, String) {
+        let (code, out, err) = self.azctl(&["secrets", "status"]);
+        assert_eq!(code, 0, "stdout {out:?} stderr {err:?}");
+        let doc: serde_json::Value = serde_json::from_str(out.trim())
+            .unwrap_or_else(|e| panic!("one document on stdout ({e}): {out:?}"));
+        assert_eq!(doc["issuer_year_complete"], false, "{doc}");
+        let why = doc["issuer_tiers_error"]
+            .as_str()
+            .unwrap_or_else(|| panic!("the refusal is a field of the status: {doc}"))
+            .to_string();
+        (doc, why)
+    }
+}
+
+/// A signed price that nothing vouches for.
+const PLANTED_PRICE: &str = "insert into price_ladders(version, body, hash, key_gen, sig, created_at) values(7, '{}', 'not-a-hash', 0, 'not-a-signature', 0)";
+
+/// A new computer: the database has servers, clusters and prices, and this keychain has none of the
+/// keys that check them. `secrets status` is the command that has to say so, and it ended with the
+/// first missing key. A price table that is gone is a line of it too.
+#[test]
+fn secrets_status_ends_with_a_report_and_names_each_missing_key() {
+    let trial = Trial::new();
+    trial.sql("insert into blocks(id, name, endpoint, box_pubkey, k, m, backend, created_at) values(1, 'b1', 'http://b1.test', 'x', 2, 1, 'local', 1)");
+    trial.sql("insert into nodes(id, block_id, slot, name, sign_pubkey, box_pubkey, cluster_addr, public_url, created_at) values(1, 1, 0, 'n1', 'x', 'x', '203.0.113.1:7000', 'https://n1.test', 1)");
+    trial.sql(PLANTED_PRICE);
+    let (doc, why) = trial.status_without_tiers();
+    assert!(
+        why.contains("no map key of trial") && why.contains("trial/map-key"),
+        "{why}"
+    );
+    assert_eq!(doc["token_master"]["present"], false, "{doc}");
+    let rows = doc["rows_error"].as_str().unwrap_or_default();
+    assert!(rows.contains("no token master for trial"), "{doc}");
+    assert_eq!(doc["node_trust"], serde_json::json!([]), "{doc}");
+    assert_eq!(doc["block_secrets"], serde_json::json!([]), "{doc}");
+    trial.sql("drop table price_ladders");
+    let (_, why) = trial.status_without_tiers();
+    assert!(
+        why.contains("price_ladders") && why.contains("azctl schema apply"),
+        "{why}"
+    );
+}
+
 /// SCHEMA-MONEY2-19: when the keychain's map key is not the database's root, every signed price
 /// ladder is refused, `ladder_tier_ids` answers a refusal, and `?` carried it out of `secrets
 /// status` - the one diagnostic that would show why (the generations, the node tokens, the chain)
@@ -832,46 +1196,14 @@ fn x_delta_ops_cmd_1_bucket_sweep_is_refused_while_a_move_of_the_bucket_holds_it
 /// the issuer year as not complete (unknown is not complete), and the rest stands.
 #[test]
 fn x_delta_schema_money2_19_secrets_status_reports_refused_ladders_as_a_field_not_a_failure() {
-    use super::super::control::Ctl;
-    let dir = tempfile::tempdir().unwrap();
-    let rt = tokio::runtime::Builder::new_multi_thread()
-        .worker_threads(1)
-        .enable_all()
-        .build()
-        .unwrap();
-    let url = rt.block_on(async {
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let addr = listener.local_addr().unwrap();
-        let db = Arc::new(crate::localdb::Standin::open(None, None).unwrap());
-        tokio::spawn(crate::localdb::serve(listener, db));
-        format!("libsql://{addr}?tls=0")
-    });
-    rt.block_on(async {
-        let ctl = Ctl::with_token(&url, None, "trial");
-        ctl.apply_schema().await.unwrap();
-        // a signed row nothing vouches for: this environment's key chain refuses it
-        let row = "insert into price_ladders(version, body, hash, key_gen, sig, created_at) values(7, '{}', 'not-a-hash', 0, 'not-a-signature', 0)";
-        ctl.client.execute(row, vec![]).await.unwrap();
-    });
-    let status = |extra: &[&str]| {
-        let (io, out, err) = io_in(dir.path());
-        let io = io.with_var("AZLIN_TURSO_URL", url.clone());
-        let mut args = vec!["ctl", "--env", "trial", "--json", "secrets"];
-        args.extend(extra);
-        let code = crate::run(args.iter().map(|a| a.to_string()).collect(), io);
-        (code, out.text(), err.text())
-    };
-    // a store of this computer's own, so `issuer-keys` reaches the tiers (no stored keys yet)
-    let (code, out, err) = status(&["init", "--local"]);
+    let trial = Trial::new();
+    trial.sql(PLANTED_PRICE);
+    // a store of this computer's own, so `issuer-keys` reaches the tiers (no stored keys yet), and a
+    // map key that did not sign the row
+    let (code, out, err) = trial.azctl(&["secrets", "init", "--local"]);
     assert_eq!(code, 0, "stdout {out:?} stderr {err:?}");
-    let (code, out, err) = status(&["status"]);
-    assert_eq!(code, 0, "stdout {out:?} stderr {err:?}");
-    let doc: serde_json::Value = serde_json::from_str(out.trim())
-        .unwrap_or_else(|e| panic!("one document on stdout ({e}): {out:?}"));
-    assert_eq!(doc["issuer_year_complete"], false, "{doc}");
-    let why = doc["issuer_tiers_error"]
-        .as_str()
-        .unwrap_or_else(|| panic!("the refusal is a field of the status: {doc}"));
+    trial.has_map_key(&azlin_proto::placement::fixture::map_key(0));
+    let (doc, why) = trial.status_without_tiers();
     assert!(
         why.contains("1 signed price ladder row(s) do not verify") && why.contains("version 7"),
         "{why}"
@@ -880,7 +1212,7 @@ fn x_delta_schema_money2_19_secrets_status_reports_refused_ladders_as_a_field_no
     assert!(doc["generations"].is_array(), "{doc}");
     assert!(doc["token_master"].is_object(), "{doc}");
     // and `issuer-keys`, which needs the tiers, still refuses (a plan: it changes nothing)
-    let (code, out, err) = status(&["issuer-keys", "--dry-run"]);
+    let (code, out, err) = trial.azctl(&["secrets", "issuer-keys", "--dry-run"]);
     assert_eq!(
         code, 1,
         "the keys of unknown tiers are not made: {out:?} {err:?}"

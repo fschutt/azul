@@ -2,7 +2,7 @@
 //! marked `ignore`, because they need the engine in a program, the package of PHP and the program `libs/fn/examples/hostile.rs`:
 //!
 //! ```text
-//! cargo build --release --target wasm32-wasip1 -p azlin-fn --features https --example hostile
+//! cargo rustc --release --target wasm32-wasip1 -p azlin-fn --features https --example hostile -- -C strip=debuginfo
 //! AZRUN_TEST_PROGRAM=.../azrun (built with --features sandbox,real-engine-tests) AZRUN_TEST_TOOLS=DIR AZRUN_TEST_RUNTIME=sha256-HEX \
 //! AZRUN_TEST_MODULE=.../wasm32-wasip1/release/examples/hostile.wasm AZRUN_TEST_SIGNATURE=HEX cargo test -p azlin-azrun -- --ignored engine_
 //! ```
@@ -651,7 +651,11 @@ fn engine_a_module_cannot_read_or_change_the_code_or_the_tree_of_another_site() 
 fn engine_a_variable_that_a_module_has_not_is_an_error_with_its_name_and_a_panic_has_its_place() {
     let rig = Rig::started(Of::TheSite, limits(), |_, _| {});
     assert!(matches!(rig.call("test.asks", &json!({})), Err(Failure::Failed(why)) if why.contains("NOT_THERE") && why.contains("test.asks")));
-    assert!(matches!(rig.call("test.panics", &json!({})), Err(Failure::Failed(why)) if why.contains("panic: nobody thought of ***") && why.contains("hostile.rs:")));
+    assert!(matches!(rig.call("test.panics", &json!({})), Err(Failure::Failed(why)) if why.contains("without an answer")));
+    // The sentence of the panic comes with the error output.
+    thread::sleep(Duration::from_millis(300));
+    let log = rig.log();
+    assert!(log.contains("nobody thought of ***") && log.contains("hostile.rs:"), "{log}");
 }
 
 #[test]

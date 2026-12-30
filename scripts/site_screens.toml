@@ -1029,7 +1029,7 @@ platform = "desktop"
 name = "Settings"
 key = "settings"
 strip = false
-alt = "The settings page Audio and Video with the camera, the mirror switch and the video quality."
+alt = "The settings page Audio & Video with the camera, the mirror switch and the video quality."
 cut_at = [0, 40]
 cut_wide = [640, 400]
 cut_phone_at = [0, 60]
@@ -1325,7 +1325,7 @@ platform = "desktop"
 name = "Quick add"
 key = "sentence"
 strip = false
-alt = "The line Add a task with a typed sentence and the chips for the day, the time, the tag and the priority."
+alt = "The line Add task with a typed sentence and the chips for the day, the time, the tag and the priority."
 cut_phone = [400, 300]
 steps = [
   { op = "click", selector = "#__aztasks_quick-add" },
@@ -2260,11 +2260,11 @@ address = "/storage-pages/img/overview"
 wide = [230, 0, 640, 400]
 phone = [230, 110, 400, 400]
 
+# this picture is 1400 x 813. The one that scripts/debugger-ui/guide-pictures.mjs takes is twice as large: with it, all numbers here double and `text` is 26
 [[picture]]
 address = "/ui/guide/images/builder-project"
-wide = [0, 0, 1440, 900]
-phone = [100, 40, 800, 640]
-text = 26
+wide = [0, 0, 720, 450]
+phone = [48, 30, 400, 320]
 
 [[picture]]
 address = "/ui/guide/images/component-library"

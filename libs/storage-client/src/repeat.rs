@@ -5,12 +5,14 @@
 //!
 //! | what happened | what follows |
 //! |---|---|
-//! | no connection | another node, or the same after a wait |
+//! | no connection | the next address, of the same node or of another one |
 //! | no answer, and a repeat does no harm | another node |
 //! | no answer to `head_set`, `log_append`, `team_log_append` | the caller first reads whether it was done |
+//! | no answer to a question that only reads | another node, and nobody says that something may have been done |
 //! | `overloaded`, `lagging` | another node, or the leader |
 //! | `retry_after`, `not_ready` | the same after the wait that the node names |
-//! | `retry_after` because the node itself has to wait | it may have been done: as for no answer |
+//! | `retry_after` because too few nodes are there | another node after the wait: this one may be the one that is cut off |
+//! | `retry_after` because the node itself has to wait | a write may have been done: as for no answer |
 //! | `map_stale` | the same after the newer map |
 //! | `conflict` and every fatal status | the caller hears it at once |
 //!
@@ -38,6 +40,9 @@ const LONGEST: Duration = Duration::from_secs(8);
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum At {
     Same,
+    /// The next address, of the same node or of another one.
+    NextAddress,
+    /// Another node.
     Other,
     /// The one that leads the metadata group.
     Leader,
@@ -64,7 +69,7 @@ pub(crate) struct Attempts {
     longest: Duration,
     /// How many were made.
     made: u32,
-    /// One of them left this device and got no answer, so it may have been done.
+    /// One of them was a write that left this device and got no answer, so it may have been done.
     lost: Option<Lost>,
 }
 
@@ -82,12 +87,12 @@ impl Attempts {
     pub(crate) fn no_link(&mut self, why: NoLink, rng: &mut dyn Rng) -> Next {
         // The node has judged who we are, by the same statuses as for a question.
         let judged = match &why {
-            NoLink::Refused(refusal) => Some((refusal.status(), wait_of(refusal))),
-            NoLink::TurnedAway(status) => Some((*status, None)),
+            NoLink::Refused(refusal) => Some((place_for(refusal), wait_of(refusal))),
+            NoLink::TurnedAway(status) => Some((place_after(*status), None)),
             _ => None,
         };
-        if let Some((status, asked)) = judged {
-            return match place_after(status) {
+        if let Some((at, asked)) = judged {
+            return match at {
                 Some(at) => self.again(at, asked, NotDone::NoNode(why), rng),
                 None => self.end(NotDone::NoNode(why)),
             };
@@ -104,13 +109,16 @@ impl Attempts {
             | NoLink::Refused(_)
             | NoLink::TurnedAway(_)
             | NoLink::Network(_)
-            | NoLink::BadAddress => self.again(At::Other, None, NotDone::NoNode(why), rng),
+            | NoLink::BadAddress => self.again(At::NextAddress, None, NotDone::NoNode(why), rng),
         }
     }
 
     /// After an attempt that left and got no answer. The verb says whether it may be repeated as it
     /// was.
     pub(crate) fn no_answer(&mut self, verb: Verb, lost: Lost, rng: &mut dyn Rng) -> Next {
+        if verb.only_reads() {
+            return self.again(At::Other, None, NotDone::NoAnswer(lost), rng);
+        }
         // Also after a look has shown that it was not done yet: it may still be on its way.
         self.lost = Some(lost);
         if !verb.repeats_without_reading() {
@@ -118,6 +126,24 @@ impl Attempts {
             return Next::Look(lost);
         }
         self.again(At::Other, None, NotDone::Unknown(lost), rng)
+    }
+
+    /// After an answer to a write that says something else than what was asked. Nobody believes it, so
+    /// it is like no answer: the caller reads whether it was done.
+    pub(crate) fn odd(&mut self) -> Lost {
+        self.made += 1;
+        self.lost = Some(Lost::Odd);
+        Lost::Odd
+    }
+
+    /// The same was sent before these attempts, and may have been done.
+    pub(crate) fn sent_before(&mut self) {
+        self.lost = self.lost.or(Some(Lost::Earlier));
+    }
+
+    /// The attempt that may have been done, when there was one.
+    pub(crate) const fn lost(&self) -> Option<Lost> {
+        self.lost
     }
 
     /// After a look has shown that a write that got no answer was not done, at least not yet. The
@@ -134,10 +160,11 @@ impl Attempts {
 
     /// After an answer that is a refusal.
     pub(crate) fn refused(&mut self, verb: Verb, why: Refusal, rng: &mut dyn Rng) -> Next {
-        if let Refusal::RetryAfter(RetryAfter {
-            why: WhyWait::Node, ..
-        }) = why
-        {
+        let waits_for = match &why {
+            Refusal::RetryAfter(why) => Some(why.why),
+            _ => None,
+        };
+        if waits_for == Some(WhyWait::Node) && !verb.only_reads() {
             self.lost = Some(Lost::NotSaid);
             if !verb.repeats_without_reading() {
                 self.made += 1;
@@ -150,7 +177,7 @@ impl Attempts {
         {
             return self.end(NotDone::NoRightAnyMore);
         }
-        let Some(at) = place_after(why.status()) else {
+        let Some(at) = place_for(&why) else {
             return self.end(NotDone::Refused(why));
         };
         let asked = wait_of(&why);
@@ -176,11 +203,22 @@ impl Attempts {
         }
     }
 
+    /// What the caller hears for `end`, whatever has failed: a connection, or a newer map that was
+    /// needed for the next attempt.
+    ///
     /// "Nothing was done" is not true when an earlier attempt got lost. A refusal of the question
-    /// itself stays: the caller can do something with it, and what he does next finds out the rest.
-    fn over(&self, end: NotDone) -> NotDone {
+    /// itself stays: the caller can do something with it, and what he does next finds out the rest. It
+    /// says that this attempt has done nothing, and leaves open what the lost one did.
+    pub(crate) fn over(&self, end: NotDone) -> NotDone {
         match (self.lost, end) {
-            (Some(lost), NotDone::NoNode(_) | NotDone::Later { .. }) => NotDone::Unknown(lost),
+            (
+                Some(lost),
+                NotDone::NoNode(_)
+                | NotDone::Later { .. }
+                | NotDone::NoAnswer(_)
+                | NotDone::NoMapYet
+                | NotDone::Map(_),
+            ) => NotDone::Unknown(lost),
             (_, end) => end,
         }
     }
@@ -194,6 +232,19 @@ impl Attempts {
         // Without randomness the wait is the whole one.
         let _ = rng.fill(&mut byte);
         whole / 2 + (whole / 2).mul_f64(f64::from(byte[0]) / 255.0)
+    }
+}
+
+/// Where the question goes after this refusal, of the question itself or of the `hello` before it.
+/// None: it is not repeated.
+const fn place_for(why: &Refusal) -> Option<At> {
+    match why {
+        // This node may be the one that is cut off, and the others are still enough.
+        Refusal::RetryAfter(RetryAfter {
+            why: WhyWait::TooFew,
+            ..
+        }) => Some(At::Other),
+        why => place_after(why.status()),
     }
 }
 

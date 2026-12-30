@@ -27,8 +27,8 @@ use azul_core::{
     refany::RefAny,
     resources::{AppConfig, AppTerminationBehavior, IdNamespace, ImageCache, RendererResources},
     window::{
-        AcceleratorKey, FullScreenMode, RawWindowHandle, ScrollResult, TouchPoint, TouchPointVec,
-        VirtualKeyCode, WindowFrame,
+        AcceleratorKey, FullScreenMode, RawWindowHandle, ScrollResult, TouchPoint, VirtualKeyCode,
+        WindowFrame,
     },
 };
 use azul_layout::{
@@ -42,9 +42,10 @@ use crate::{
         shell2::common::{
             accessibility::A11yActionQueue,
             app_shared::AppShared,
-            clipboard::ClipboardPayload,
+            clipboard::{ClipboardCopy, ClipboardPayload, Published},
             debug_server::{self, LogCategory},
             event::{self, CommonWindowState, HitTestNode, PlatformWindow},
+            first_finger::{self, Contact, MouseAfter, TouchPhase, Toucher},
             WindowError,
         },
         wr_translate2::{AsyncHitTester, WrRenderApi},
@@ -1869,17 +1870,54 @@ impl HeadlessWindow {
         Some(c)
     }
 
-    /// Replace the active touch point list. Updates `num_touches` to match.
+    /// The fingers that are on the screen now. What is different from before is told as a real screen tells it, one finger at a
+    /// time (`first_finger::contact`): those that are gone lift, then the others move or land.
     pub fn inject_touch_points(&mut self, points: impl IntoIterator<Item = TouchPoint>) {
-        // Contract shape (snapshot → mutate → pass): the touch_state diff is
-        // what dispatches TouchStart/Move/End, same as the native shells.
-        self.snapshot_window_state_baseline("headless.inject_touch_points");
-        let vec: TouchPointVec = points.into_iter().collect::<Vec<_>>().into();
-        let touch_state = self.common.touch_state_mut();
-        touch_state.num_touches = vec.len();
-        touch_state.touch_points = vec;
-        let _ = self.process_window_events(0);
+        let now_down: Vec<TouchPoint> = points.into_iter().collect();
+        let were_down: Vec<TouchPoint> = self
+            .common
+            .current_window_state()
+            .touch_state
+            .touch_points
+            .as_ref()
+            .to_vec();
+        let same = |a: &TouchPoint, b: &TouchPoint| a.seat_id == b.seat_id && a.id == b.id;
+        let mut told: Vec<(TouchPhase, TouchPoint)> = were_down
+            .iter()
+            .filter(|was| !now_down.iter().any(|is| same(was, is)))
+            .map(|was| (TouchPhase::Ended, *was))
+            .collect();
+        for point in now_down {
+            match were_down.iter().find(|was| same(was, &point)) {
+                Some(was) if *was == point => {}
+                Some(_) => told.push((TouchPhase::Moved, point)),
+                None => told.push((TouchPhase::Began, point)),
+            }
+        }
+        for (phase, point) in told {
+            self.touch(phase, point, MouseAfter::IsGone);
+        }
         self.wake();
+    }
+
+    /// One finger, as a system that tells one at a time hands it over; the frame it owes follows at once.
+    fn touch(&mut self, phase: TouchPhase, point: TouchPoint, mouse_after: MouseAfter) {
+        first_finger::contact(
+            self,
+            &Contact {
+                phase,
+                point,
+                on_screen: point.position,
+                is: Toucher::from(point.tool_type),
+                mouse_after,
+            },
+            "headless.touch",
+            &mut |window, result| {
+                if result > azul_core::events::ProcessEventResult::DoNothing {
+                    window.service_frame(result);
+                }
+            },
+        );
     }
 
     /// Sets the desired fullscreen transition style (slow vs. fast on macOS) on window state flags.
@@ -2290,11 +2328,13 @@ impl PlatformWindow for HeadlessWindow {
         false
     }
 
-    fn write_clipboard_payload(&mut self, payload: &ClipboardPayload) -> bool {
-        self.clipboard.lock().is_ok_and(|mut held| {
-            *held = Some(payload.clone());
-            true
-        })
+    fn write_clipboard_copy(&mut self, copy: &ClipboardCopy) -> Published {
+        self.clipboard
+            .lock()
+            .map_or(Published::Refused, |mut held| {
+                *held = Some(copy.payload().clone());
+                Published::Done
+            })
     }
 
     fn read_clipboard_payload(&mut self) -> Option<ClipboardPayload> {
@@ -12730,6 +12770,10 @@ mod tests {
 
     // Stationary press near a scroll edge stays a click without autoscrolling (`tests/a_press_on_text_at_the_edge_of_a_scrolling_box_is_a_click.rs`).
     mod a_press_on_text_at_the_edge_of_a_scrolling_box_is_a_click;
+
+    // A tap clicks once, a finger that scrolls or that the system takes away clicks nothing, on every system with a touch
+    // screen (`tests/the_first_finger_is_the_mouse_of_its_window.rs`).
+    mod the_first_finger_is_the_mouse_of_its_window;
 
     // The window's tooltip opens once, stays while the pointer moves inside its element and goes when
     // it has left (`tests/a_tooltip_stays_while_the_pointer_is_on_its_element.rs`).

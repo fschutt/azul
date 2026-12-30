@@ -1,3 +1,5 @@
+use std::fs;
+
 use serde_json::Value as Json;
 
 use super::*;
@@ -39,7 +41,7 @@ fn a_host_is_open_only_when_this_machine_noted_it_beside_the_job() {
     let job = scratch("hosts");
     let work = job.join("work");
     fs::create_dir_all(&work).unwrap();
-    let net = || engine_args(Some(&work), &spec("@js a.json", &["/s/node-sha384-bb.webc"]), None).unwrap().into_iter().find(|arg| arg.starts_with("--net"));
+    let net = || engine_args(Some(&work), &spec("@js a.json", &["/s/node-sha384-bb.webc"]), None, Path::new("/no/folder/variables")).unwrap().unwrap().into_iter().find(|arg| arg.starts_with("--net"));
     assert_eq!(net(), None);
     // a file of that name inside the job opens nothing
     fs::write(work.join("hosts"), "evil.example:443\n").unwrap();

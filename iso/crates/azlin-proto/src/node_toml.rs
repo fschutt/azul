@@ -480,12 +480,13 @@ pub const ANCHOR_KEY_MAX: usize = 4096;
 impl AnchorKey {
     /// The key with these bytes; none for no bytes and for more than [`ANCHOR_KEY_MAX`].
     #[must_use]
-    pub fn new(bytes: Vec<u8>) -> Option<AnchorKey> {
-        (!bytes.is_empty() && bytes.len() <= ANCHOR_KEY_MAX).then_some(AnchorKey(bytes))
+    pub fn new(key: Vec<u8>) -> Option<AnchorKey> {
+        (!key.is_empty() && key.len() <= ANCHOR_KEY_MAX).then_some(AnchorKey(key))
     }
 
+    /// The bytes of the key, as they stand in the file.
     #[must_use]
-    pub fn as_bytes(&self) -> &[u8] {
+    pub fn raw(&self) -> &[u8] {
         &self.0
     }
 }

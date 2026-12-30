@@ -24,9 +24,21 @@ pub fn create(path: &Path) -> io::Result<File> {
     options().write(true).create(true).truncate(true).open(path)
 }
 
-/// A file for a lock: made with mode 0600 when it is missing, and left as it is when it is there.
+/// A file for a lock: made with mode 0600 when it is missing, and left as it is when it is there. A link at the name is refused, and so is a pipe or a
+/// device: whoever puts one there would choose which file azci makes (`/tmp/azci-x/alive`, a link to a file that does not exist yet), or make azci wait.
 pub fn options_for_lock(path: &Path) -> io::Result<File> {
-    options().write(true).create(true).truncate(false).open(path)
+    let mut options = options();
+    options.write(true).create(true).truncate(false);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::custom_flags(&mut options, libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_NOCTTY);
+    #[cfg(windows)]
+    std::os::windows::fs::OpenOptionsExt::custom_flags(&mut options, windows_sys::Win32::Storage::FileSystem::FILE_FLAG_OPEN_REPARSE_POINT);
+    let no_file = || io::Error::new(io::ErrorKind::InvalidInput, "a link or something else that is no file stands where the lock belongs");
+    let file = match options.open(path) {
+        Err(_) if fs::symlink_metadata(path).is_ok_and(|meta| !meta.is_file()) => return Err(no_file()),
+        opened => opened?,
+    };
+    if file.metadata()?.is_file() { Ok(file) } else { Err(no_file()) }
 }
 
 /// A file opened for appending, made with mode 0600 when it is missing.
@@ -211,6 +223,66 @@ pub fn check_root(root: &Path) -> Result<(), String> {
     #[cfg(not(unix))]
     {
         let _ = root;
+    }
+    Ok(())
+}
+
+/// Makes the folder `name` in `above`, in which only this user writes, and gives its path. A folder that is there already is an error: somebody else can have
+/// made it. `above` is a real path (without links); it may be a folder that everybody writes in, as `/tmp` is, when it keeps the entries of one account from
+/// the others. A folder that another account can swap for its own, there or further up, is refused.
+pub fn make_own_folder(above: &Path, name: &str) -> Result<PathBuf, String> {
+    let folder = above.join(name);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{DirBuilderExt, MetadataExt};
+        // SAFETY: geteuid reads the user id of this process and always succeeds.
+        let me = unsafe { libc::geteuid() };
+        for part in above.ancestors() {
+            let meta = fs::symlink_metadata(part).map_err(|e| format!("{}: {e}", part.display()))?;
+            swap_verdict(part, meta.uid(), meta.mode() & 0o7777, me)?;
+        }
+        fs::DirBuilder::new().mode(0o700).create(&folder).map_err(|e| format!("{}: {e}", folder.display()))?;
+        check_own(&folder)?;
+    }
+    #[cfg(not(unix))]
+    {
+        fs::create_dir(&folder).map_err(|e| format!("{}: {e}", folder.display()))?;
+        restrict_to_user(&folder);
+    }
+    Ok(folder)
+}
+
+/// The judgment of [`make_own_folder`] for a folder on the way: only this user and root can put another entry in the place of one that lies in it.
+pub fn swap_verdict(folder: &Path, owner: u32, mode: u32, me: u32) -> Result<(), String> {
+    if owner != me && owner != 0 {
+        return Err(format!("{}: the folder belongs to another account (user id {owner}), which can swap what lies in it", folder.display()));
+    }
+    if mode & 0o022 != 0 && mode & 0o1000 == 0 {
+        return Err(format!("{}: the folder has mode {mode:04o}, so other accounts can swap what lies in it", folder.display()));
+    }
+    Ok(())
+}
+
+/// Whether a folder is one that this user made and nobody else writes in. A link to one is none, and root is asked like everybody else.
+pub fn check_own(folder: &Path) -> Result<(), String> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+        let failed = |e: io::Error| format!("{}: {e}", folder.display());
+        let handle = OpenOptions::new().read(true).custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW).open(folder).map_err(failed)?;
+        let meta = handle.metadata().map_err(failed)?;
+        // SAFETY: geteuid reads the user id of this process and always succeeds.
+        let me = unsafe { libc::geteuid() };
+        if meta.uid() != me {
+            return Err(format!("{}: the folder belongs to another account (user id {})", folder.display(), meta.uid()));
+        }
+        if meta.mode() & 0o022 != 0 {
+            return Err(format!("{}: other accounts can write in this folder", folder.display()));
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = folder;
     }
     Ok(())
 }

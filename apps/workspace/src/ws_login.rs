@@ -20,7 +20,8 @@
 //! time. A key that is not there is never replaced by a new one. A computer that has no way to ask, no finger and no password, signs nobody in.
 //!
 //! "Create new account" and the recovery code ask the person too, as soon as this computer knows an account ([`needs_person`]): the keyring
-//! holds more than the key of one account, and whoever finds the window locked must not come in beside him who left it. Only the first account
+//! holds more than the key of one account, and whoever finds the window locked must not come in beside him who left it. That somebody was here is
+//! also noted in the keyring ([`SOMEBODY`]), so it helps nobody to delete `~/.azlin` first. Only the first account
 //! of a computer is made without a question. Where the question does not work (a broken reader), the recovery code of the account whose key is
 //! here is the way in ([`leaves_his_ways`]).
 //!
@@ -49,7 +50,7 @@ use azul_storage::keyring::{Asking, KeyringError, KeyringStore};
 use azworkspace_core::{
     account::{self, Account, AccountFile, Fault, Route},
     account_remove,
-    accounts_here::AccountsHere,
+    accounts_here::{AccountsHere, OldKeys, SOMEBODY},
     key_store::KeyStore,
     limits::Limits,
     words::Words,
@@ -57,7 +58,7 @@ use azworkspace_core::{
 
 use crate::{
     screen::{Cmd, Facts},
-    ws_keystore::Why,
+    ws_keystore::{Owner, Why},
     ws_lock,
     ws_login_log as log,
     ws_person::{Guard, How, Question, Said},
@@ -370,6 +371,11 @@ impl LoginUi {
         self.file.as_ref().map_or(account::ACCOUNT_KEY_NAME, |file| self.accounts.entry_of(file.key_id())).to_string()
     }
 
+    /// The account that is chosen, whose keys the keyrings of the window hand out.
+    pub(crate) fn owner(&self) -> Owner {
+        Owner { entry: self.entry(), id: self.file.as_ref().map(|file| file.key_id().to_string()) }
+    }
+
     /// What the press that is waited for wants. `None`: nothing is waited for.
     pub(crate) fn doing(&self) -> Option<Doing> {
         match self.step {
@@ -400,14 +406,14 @@ impl LoginUi {
         }
     }
 
-    /// The person is not at the window any more: whoever comes signs in. Answers whether somebody was signed in.
-    pub(crate) fn lock(&mut self, why: ws_lock::Why) -> bool {
+    /// The person is not at the window any more: whoever comes signs in.
+    pub(crate) fn lock(&mut self, why: ws_lock::Why) -> ws_lock::Locked {
         if !self.required || !self.signed_in() {
-            return false;
+            return ws_lock::Locked::AsBefore;
         }
         self.step = Step::Idle;
         self.locked = Some(why);
-        true
+        ws_lock::Locked::Now
     }
 
     /// Whether the screen is on show: it is asked for and nobody signed in yet.
@@ -485,8 +491,8 @@ pub(crate) enum LoginAct {
     ForgetCodeFirst,
 }
 
-/// What only this screen asks of its host: the work of a press. The host opens the keyring's gate (the press is the
-/// person's action), then gives the job the key store of the device and the folder of the workspace.
+/// What only this screen asks of its host: the work of a press. The host gives the job the key store of the device and the folder of the
+/// workspace. The keyring's gate opens for the job alone, and for the window when somebody signed in.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Out {
     /// `is_sure`: the person wants a new account although there is a key.
@@ -551,6 +557,8 @@ pub(crate) struct Job {
     pub(crate) keyring: Arc<dyn KeyringStore>,
     /// The same, asking the person nothing.
     pub(crate) quiet: Arc<dyn KeyringStore>,
+    /// The keyring with the keys that sign pages and control servers, asking the person nothing. All accounts of this computer use the same ones.
+    pub(crate) pages: Arc<dyn KeyringStore>,
     /// How the person is asked before the key is used.
     pub(crate) question: Question,
     /// The entry of the account's key.
@@ -570,6 +578,8 @@ pub(crate) struct Job {
     /// The file of a copy: its files go into the home folder before the keys come back.
     pub(crate) copy: Option<PathBuf>,
     pub(crate) going: Vec<Going>,
+    /// The keyring of the system as it is, for the keys that an earlier version kept without an account. `None` in a sample run.
+    pub(crate) unnamed: Option<crate::ws_old_keys::Unnamed>,
     pub(crate) stop: Stop,
 }
 
@@ -582,6 +592,8 @@ pub(crate) struct SignedIn {
     /// For the copies of the keys. `None`: no key is copied in this run, and [`Answer::said`] says why.
     pub(crate) proof: Option<crate::ws_recovery::Proof>,
     pub(crate) person: Person,
+    /// The keys of an earlier version that have no account yet.
+    pub(crate) old_keys: crate::ws_old_keys::Found,
 }
 
 /// Whether the person showed himself at this sign-in. Only that opens what is secret for a while ([`crate::ws_proof`]).
@@ -631,7 +643,7 @@ pub(crate) struct Answer {
     pub(crate) stop: Stop,
 }
 
-/// The accounts whose removal was cut off go now: a press opened the keyring. The list on the disk says which ones: another window may have
+/// The accounts whose removal was cut off go now: a press gave this work the keyring. The list on the disk says which ones: another window may have
 /// brought one back since this one was drawn, or be at it this moment.
 fn finish_removals(job: &Job, limits: &Limits) {
     if job.going.is_empty() {
@@ -675,17 +687,25 @@ impl Proven {
     }
 }
 
-/// Whether this computer has an account of somebody: one in the list, or a key without its file.
+/// Whether there is something here that a new account must not get without a question: an account in the list, a key without its file, the note of an
+/// earlier sign-in ([`SOMEBODY`]), or a key that every account of this computer uses. Example: Anna signs out and leaves her computer unlocked. Ben
+/// deletes `~/.azlin` and presses "Create new account". The computer asks Ben for Anna's fingerprint or password before it opens the keyring.
+///
+/// The note is no lock: the system lets anybody at the computer delete an entry, without the question that it asks before it shows one. So the keys
+/// themselves count too. Those that control the servers belong to the whole computer: when Ben deletes them he does not have them, and when he leaves
+/// them there he is asked. The SSH keys of Anna's servers say that they are hers, and no other account finds them ([`crate::ws_keystore::OfAccount`]).
 fn knows_somebody(job: &Job) -> bool {
     if job.file.is_some() || AccountsHere::load(&job.home).all().next().is_some() {
         return true;
     }
-    match job.quiet.get(account::ACCOUNT_KEY_NAME).map(|key| key.map(azworkspace_core::secret_stores::Zeroizing::new)) {
+    let traces = [SOMEBODY, account::ACCOUNT_KEY_NAME].map(|entry| (&job.quiet, entry));
+    let of_the_computer = [azproxy::keychain::OWNER_ITEM, azproxy::keychain::CONTROL_ITEM].map(|entry| (&job.pages, entry));
+    traces.into_iter().chain(of_the_computer).any(|(keyring, entry)| match keyring.get(entry).map(|held| held.map(azworkspace_core::secret_stores::Zeroizing::new)) {
         // without a keyring there is no key of anybody in it
         Ok(None) | Err(KeyringError::Unavailable) => false,
         Ok(Some(_))
         | Err(KeyringError::NotAsked | KeyringError::Denied | KeyringError::Deferred | KeyringError::Closed | KeyringError::WrongPassword | KeyringError::LockedOut | KeyringError::Failed(_)) => true,
-    }
+    })
 }
 
 /// Whether the person has to show who he is before this press opens anything.
@@ -849,6 +869,7 @@ fn work(job: &mut Job, said: &mut Option<Words>, folder: &mut Folder, limits: &L
     if job.stop.is_set() {
         return Came::Stopped;
     }
+    let is_by_code = job.recover.is_some();
     if let Some((code, ways)) = job.recover.take() {
         match bring_back(job, &code, ways, folder) {
             Ok(words) => *said = words,
@@ -876,7 +897,9 @@ fn work(job: &mut Job, said: &mut Option<Words>, folder: &mut Folder, limits: &L
             return Came::Refused(Refusal::NotWritten(words));
         }
     }
-    let accounts = crate::ws_accounts::signed_in(job, &account, limits);
+    // what an earlier version kept here is not the property of an account that came to this computer a moment ago
+    let whose = if account.made || is_by_code { OldKeys::NeedAnAnswer } else { OldKeys::OfTheOnlyAccount };
+    let accounts = crate::ws_accounts::signed_in(job, &account, whose, limits);
     // the note of the newest code is worth no second question
     let quiet = keys(&job.quiet);
     let proof = match crate::ws_recovery::Proof::of(&store_of(job), &quiet) {
@@ -887,12 +910,17 @@ fn work(job: &mut Job, said: &mut Option<Words>, folder: &mut Folder, limits: &L
             None
         }
     };
-    Came::SignedIn(Box::new(SignedIn { account, accounts, proof, person }))
+    let old_keys = crate::ws_old_keys::after_sign_in(job, &account.key_id, &accounts, limits);
+    Came::SignedIn(Box::new(SignedIn { account, accounts, proof, person, old_keys }))
 }
 
 /// The keyring of the account that signed in: a new one beside the others has an entry that the keyring of the job does not know.
 pub(crate) fn keyring_of(job: &Job) -> Arc<dyn KeyringStore> {
-    if job.doing == Doing::Create && !job.is_first { crate::ws_keystore::OfAccount::new(job.keyring.clone(), &job.entry) } else { job.keyring.clone() }
+    if job.doing == Doing::Create && !job.is_first {
+        crate::ws_keystore::OfAccount::new(job.keyring.clone(), job.quiet.clone(), &Owner { entry: job.entry.clone(), id: None })
+    } else {
+        job.keyring.clone()
+    }
 }
 
 fn store_of(job: &Job) -> crate::ws_keystore::KeyringKeys {

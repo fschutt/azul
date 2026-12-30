@@ -193,6 +193,7 @@ mod ws_onboard_ui;
 mod ws_overview;
 mod ws_newsite;
 mod ws_newsite_ui;
+mod ws_old_keys;
 mod ws_openfile;
 mod ws_openfile_ui;
 mod ws_page_sheets;
@@ -232,6 +233,7 @@ mod ws_save;
 mod ws_secrets;
 mod ws_secrets_ui;
 mod ws_servers;
+mod ws_key_records;
 mod ws_key_work;
 mod ws_keys_ui;
 mod ws_sshkeys;
@@ -915,8 +917,9 @@ fn person_left(mut data: RefAny, mut info: CallbackInfo, why: ws_lock::Why) -> U
     let Some(mut m) = data.downcast_mut::<Manager>() else {
         return Update::DoNothing;
     };
-    if !m.ws.person_left(why) {
-        return Update::DoNothing;
+    match m.ws.person_left(why) {
+        ws_lock::Locked::Now => {}
+        ws_lock::Locked::AsBefore => return Update::DoNothing,
     }
     let (save, limits) = (ws_team::save_untold(&mut m.ws), m.ws.limits.clone());
     drop(m);

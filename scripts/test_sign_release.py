@@ -597,12 +597,34 @@ class SignReleaseScript(unittest.TestCase):
             ("libs/appkit-config/src/anchors.rs", "TEST_HOOKS_MARKER", "test-hooks"),
             ("core/src/run_mode.rs", "TEST_HOOKS_MARKER", "test-hooks"),
             ("libs/storage-azul/src/azul_keyring.rs", "MEMORY_KEYRING_MARKER", "memory-keyring"),
+            ("iso/crates/azlin-node-setup/src/server/trial.rs", "MARKER", "trial"),
         ):
             marker = self.marker_in(path, const)
             self.assertTrue(marker.startswith("AZLIN-BUILD-MARKER:%s:" % feature), "%s %s: %s" % (path, const, marker))
             built = self.blob("source-marker.bin", b"\x7fELF", marker.encode(), b"\x00")
             self.assertEqual(self.check(built).returncode, 1, "%s %s is refused" % (path, const))
             self.assertEqual(self.check("--expect-marker=" + feature, built).returncode, 0, "%s %s" % (path, const))
+
+    def test_the_record_of_a_program_is_not_signed_with_the_release_key_for_a_test_build(self):
+        # libs/azci/release-record.sh: with this record a node takes the program and starts it
+        asked = os.path.join(self.sb.work, "asked")
+        signer = self.blob("signer", b'#!/bin/sh\necho "$1" >> "%s"\necho signature > "$2"\n' % asked.encode())
+        os.chmod(signer, 0o700)
+        good = self.blob("azci-x86_64-unknown-linux-musl", b"\x7fELF" * 100)
+        marked = self.blob("azci-aarch64-unknown-linux-musl", b"\x7fELF" * 100, self.marker().encode())
+
+        def sign(*files):
+            words = ["bash", os.path.join(REPO, "libs", "azci", "release-record.sh"), "sign", "--with", signer, *files]
+            return subprocess.run(words, capture_output=True, text=True)
+
+        r = sign(good, marked)
+        self.assertEqual(r.returncode, 2, r.stdout)
+        self.assertIn("azci-aarch64-unknown-linux-musl is a test build", r.stderr)
+        self.assertFalse(os.path.exists(asked), "the good file beside it is not signed either")
+        self.assertFalse(os.path.exists(good + ".release"))
+        r = sign(good)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertTrue(os.path.exists(good + ".release.sig"))
 
     def test_help_prints_the_usage_and_exits_cleanly(self):
         r = self.sb.run("--help")

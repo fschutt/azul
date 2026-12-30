@@ -13,6 +13,7 @@ azreview-voice-note = { $count ->
  }
 azreview-no-files = Keine prüfbaren Dateien unter { $folder }
 azreview-save-failed = Die Sitzung wurde nicht gespeichert: { $why }
+azreview-close-not-saved = Nicht gespeichert: { $why }. Schließen Sie das Fenster noch einmal, um ohne Speichern zu beenden.
 azreview-menu-ink = Tinte
 azreview-cycle-nib = Feder wechseln
 azreview-toggle-recording = Aufnahme starten / beenden

@@ -15,9 +15,10 @@ use std::{
     path::{Path, PathBuf},
 };
 
+pub use azul_pim::write_queue::{CloseHold, MainClose};
 use azul_pim::{
     shared_files::{self, Base, Checked},
-    write_queue::{CloseHold, MainClose, Write},
+    write_queue::Write,
 };
 use azul_storage::{
     beneath::{Foreign, NoRel, Rel, Stopped, Who},

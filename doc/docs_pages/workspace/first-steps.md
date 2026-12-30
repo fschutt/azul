@@ -1,40 +1,53 @@
 # First steps
 
 ## What it is
-The Overview is the start page of Azlin Workspace. It lists what is left to set up, shows one card for each section, and names the things to look at. The sidebar on the left opens every page of the app.
+The Overview is the start page of Azlin Workspace. It asks what you want to do, offers the steps that fit, shows a card for each section with something in it, and lists what is open. The sidebar on the left opens every page of the app.
+
+## The question at the start
+A new account sees "What do you want to do first?" on the Overview, with these answers:
+
+- Mail, calendar and files for my company
+- Set up a club, a family or a team
+- Publish a website
+- Write and publish software
+- Look after other companies
+
+Tick one or more and press Next. "Show everything" below the answers lists every section. With an invitation press "Join team" instead.
+
+The answers decide which sections the sidebar lists and which steps the Overview offers. Change them under Settings, Account, in the part "Areas in the sidebar".
 
 ## The start page
-A new workspace shows the list "Set up" on the Overview. Each entry is one thing a workspace begins with, in the order it is done:
+Under "Next steps" the Overview offers up to four steps for your answers. After "Show everything" it offers all of these:
 
-1. Set up your first key
-2. Set up your first runner
-3. Set up your first domain
-4. Set up your first mailbox
-5. Set up your first team
-6. Set up your first website
-7. Set up your first database
+1. Add domain
+2. Email at your own domain
+3. Publish website
+4. Share files with your team
+5. Add people
+6. Add database
+7. Add server
+8. Run CI jobs
 
-A runner is a server you own. A mail server counts as the first one.
-
-Press Start on an entry. The app opens the page where that thing is made, for example Runners for the first runner. An entry leaves the list once the workspace has the thing.
+Press a step. The app opens the page where that thing is made, for example CI jobs for "Run CI jobs", and "Email at your own domain" opens the first setup. A step leaves the list once the workspace has the thing. A computer with no Azlin app also gets the step "Install apps".
 
 <!-- scene: dashboard-start -->
 
-The guides for the entries: [Add a server](/apps/workspace/docs/add-a-server), [Connect your domain](/apps/workspace/docs/connect-your-domain), [Set up mail](/apps/workspace/docs/set-up-mail), [People and groups](/apps/workspace/docs/people-and-groups), [Publish a page](/apps/workspace/docs/publish-a-page).
+The guides for the steps: [Add a server](/apps/workspace/docs/add-a-server), [Connect your domain](/apps/workspace/docs/connect-your-domain), [Set up mail](/apps/workspace/docs/set-up-mail), [People and groups](/apps/workspace/docs/people-and-groups), [Publish a page](/apps/workspace/docs/publish-a-page).
 
 ## The dashboard
-With a server, a domain and mailboxes in place, the Overview is the dashboard of the workspace:
+With a server or a domain in place, the Overview is the dashboard of the workspace:
 
-- One line at the top says how the whole stands, for example "Everything is fine."
-- The list "Set up" keeps the entries that are left and is gone when all seven are done.
-- Servers, Domains, Mail, Updates, People and Websites each have a card with one status or number, and Open.
-- "Action items" lists what needs a look, each line with the button that fixes it.
-- Press "Check now" to check the setup again.
+- One line at the top says how the whole stands, for example "No problems found" or "2 open points". Press "Check now" to check the setup again.
+- "Next steps" keeps the steps that are left and is gone when all are done.
+- Each section with something in it has a card with one status or number, and Open.
+- "Open points" lists what is wrong or was begun, each line with the button that settles it.
+
+With only the answers about mail, files or a website, the Overview shows a large card for each of them, with its state and one button. The status, the numbers and the other points are behind "Show details".
 
 <!-- scene: dashboard -->
 
 ## The sidebar and the drawer
-The sidebar lists every section with its sub-pages, for example Servers with Keys under it. Press a row to open that page. The account is at the foot of the sidebar, with the settings and Sign out.
+The sidebar lists the sections with their sub-pages, for example Domains with DNS records under it. It shows what fits your answers, and every section that has something in it. "Show all" at its foot lists every section. Press a row to open that page. The account is at the foot of the sidebar, with the settings and Sign out.
 
 On a phone a rail holds the sections. Open the drawer to see every section with its sub-pages and the account at the foot. Choosing a sub-page closes the drawer.
 

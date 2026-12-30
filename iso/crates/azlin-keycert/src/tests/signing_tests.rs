@@ -295,7 +295,7 @@ fn x3_the_signer_is_given_the_domain_and_the_unframed_message() {
     };
     let st = statement(Role::Payments, 1, &signer(0x70), 5, None, "k");
     let issued = Cert::issue(st, map_id("g1"), &recording).unwrap();
-    let revoked = crate::Revocation::issue(
+    let revoked = crate::SignerRevocation::issue(
         Role::Payments,
         signer(0x70).key_id(),
         at(9),

@@ -34,11 +34,13 @@ pub enum TooMany {
 }
 
 impl TooMany {
-    /// The sentence for the visitor.
-    pub fn sentence(self) -> &'static str {
+    /// The sentence for the visitor. It names the settings that [`crate::limits::Limits::bodies`] makes `most` of: azproxy has a limit of its own for the
+    /// uploads of one address (`bodies-each`), and a higher one there does not change this one.
+    #[must_use]
+    pub fn sentence(self, most: Most) -> String {
         match self {
-            TooMany::OfTheAddress => "too many uploads from your address are on their way: try again when they are done",
-            TooMany::OfTheSite => "this site has as many uploads on their way as one site gets: try again in a moment",
+            TooMany::OfTheAddress => format!("too many uploads from your address: the app runner takes at most {} at the same moment from one address for one site (the settings connections and instances of azrun); try again when one has ended", most.of_an_address),
+            TooMany::OfTheSite => format!("too many uploads to this site: the app runner takes at most {} at the same moment for one site (the settings connections and instances of azrun); try again in a moment", most.of_a_site),
         }
     }
 }

@@ -5,6 +5,7 @@
 set -e
 
 cd "$(dirname "$0")"
+. ../../scripts/debug_key.sh
 
 # Compile
 echo "Compiling..."
@@ -33,27 +34,27 @@ echo ""
 
 # Test sequence
 echo "=== Test: Click on text ==="
-curl -s -X POST http://localhost:8765/ -d '{"op": "click", "x": 200, "y": 120}'
+debug_curl -s -X POST http://localhost:8765/ -d '{"op": "click", "x": 200, "y": 120}'
 sleep 0.5
 
 echo ""
 echo "=== Test: Type 'Hello' ==="
-curl -s -X POST http://localhost:8765/ -d '{"op": "text_input", "text": "Hello"}'
+debug_curl -s -X POST http://localhost:8765/ -d '{"op": "text_input", "text": "Hello"}'
 sleep 0.5
 
 echo ""
 echo "=== Test: Type more text to trigger scroll ==="
-curl -s -X POST http://localhost:8765/ -d '{"op": "text_input", "text": " World - this is a long line that should scroll"}'
+debug_curl -s -X POST http://localhost:8765/ -d '{"op": "text_input", "text": " World - this is a long line that should scroll"}'
 sleep 0.5
 
 echo ""
 echo "=== Test: Type even more ==="
-curl -s -X POST http://localhost:8765/ -d '{"op": "text_input", "text": " and keep scrolling to follow the cursor..."}'
+debug_curl -s -X POST http://localhost:8765/ -d '{"op": "text_input", "text": " and keep scrolling to follow the cursor..."}'
 sleep 1
 
 echo ""
 echo "=== Get final state ==="
-curl -s -X POST http://localhost:8765/ -d '{"op": "get_state"}' | head -100
+debug_curl -s -X POST http://localhost:8765/ -d '{"op": "get_state"}' | head -100
 
 echo ""
 echo "Test complete. App still running - press Ctrl+C to stop or run:"

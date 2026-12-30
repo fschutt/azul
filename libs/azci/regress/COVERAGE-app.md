@@ -3,8 +3,8 @@
 The cases with `owner = "app"` in `cases/` are kept by the app side. This file lists each bug found and fixed on the way, and the case
 that holds it. A line that says "cannot be tested because" gives the reason, and where the fix is held instead.
 
-Run them with `azci regress run --dir libs/azci/regress --engine <wasmer> --case <id>`. A case that needs a guest needs the network of the machine (Wasmer fetches
-its packages), and says so in `[needs]`.
+Run them with `azci regress run --dir libs/azci/regress --engine <wasmer> --case <id>`. A case that needs a guest needs the network of the machine (azci fetches
+the bash and coreutils of a guest from the tool store), and says so in `[needs]`.
 
 ## Cases
 
@@ -18,10 +18,10 @@ its packages), and says so in `[needs]`.
 | azci-reasons-closed-list | a program that cannot run in a guest has one reason of the closed list (`os-sdk`, `kernel`) | learnings 12.8.1 |
 | azci-job-assume-seed | `job --assume JOB=DIR` is reported as assumed, never as a plain pass | learnings 12.8.2 |
 | azci-job-no-seed | an artifact nobody gave stops the job at the download and names the job that makes it | learnings 12.8.2 |
-| azci-job-guest-package | a guest gets the Wasmer package of a program its steps run (python3 gives python/python) | learnings 12.8.3 |
+| azci-job-guest-package | a guest gets the tool of a program that its steps run (python3 gives the python of the tool store) | learnings 12.8.3 |
 | azci-job-github-env | a value one step writes to GITHUB_ENV is there in the next step | learnings 12.8.4 |
 | azci-job-publisher-never | a step that publishes is left out, and the job is no pass | learnings 12.8.5 |
-| azci-job-toolchain-approximated | a toolchain step is not installed in a guest, and the job is no pass | learnings 12.8.6 |
+| azci-job-toolchain-approximated | a guest installs no toolchain: rustc and cargo of the tool store stand in, and the job is reported as approximated | learnings 12.8.6 |
 | azci-job-step-limit | a step that does not end is stopped at `--step-limit` | learnings 12.8.7 |
 | azci-trace-record-opens | `trace record` sees the files a step opens (Wasmer 7 logs `path_open2`, not `path_open`) | learnings 12.7.1 |
 | azci-trace-secret-paths | the record holds a path that looks like a secret as a count and never as a name | learnings 12.7.2 |
@@ -40,7 +40,7 @@ its packages), and says so in `[needs]`.
 - `opened` was 0 in the first trace because Wasmer 7 names the call `path_open2`: `azci-trace-record-opens`.
 - The step wrapper wrote GITHUB_ENV after its prelude, and the prelude's `if` truncated it: `azci-job-github-env`.
 - A crate in two classes of command (a test and a dev build) was counted twice in the memory reason: cannot be tested as a case because the reason `memory` is found by reading a step that calls `cargo test -p azul-layout`, and a guest has no cargo to run it (the master tool store is not deployed). `job_run_test.rs` holds it (`a_blocker_names_the_reason_of_its_step_and_the_report_counts_them`).
-- A guest had no python: a step that runs `python3` failed with exit 79. `job` adds the package: `azci-job-guest-package`.
+- A guest had no python: a step that runs `python3` failed with exit 79. `job` adds the python of the tool store: `azci-job-guest-package`.
 - The cap of the raw trace is a limit that never crashes: the relay stops at the cap, writes a marker, and the record says so. `azci-trace-cut-not-used`, and `secrets_test.rs` for the relay alone.
 - A path that looks like a secret is a count in the record: `azci-trace-secret-paths`, and `trace_cmd_test.rs`.
 

@@ -8,6 +8,25 @@
   "required": ["version"],
   "$defs": {
     "host": { "type": "string", "pattern": "^(\\*\\.)?[A-Za-z0-9_-]+(\\.[A-Za-z0-9_-]+)+$" },
+    "way": {
+      "oneOf": [
+        { "$ref": "#/$defs/host" },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["host"],
+          "properties": { "host": { "$ref": "#/$defs/host" }, "tls": { "enum": ["hybrid", "classical"], "description": "classical: also without a post-quantum key exchange." } }
+        }
+      ]
+    },
+    "group": { "type": "string", "pattern": "^[A-Za-z0-9_-]{1,60}$", "not": { "const": "any" } },
+    "hosts": {
+      "description": "Hosts and names of groups. any: every public host, for a job without a secret.",
+      "oneOf": [
+        { "const": "any" },
+        { "type": "array", "maxItems": 1000, "items": { "oneOf": [{ "$ref": "#/$defs/way" }, { "$ref": "#/$defs/group" }] } }
+      ]
+    },
     "secret": { "type": "string", "pattern": "^[A-Za-z_][A-Za-z0-9_]*$" },
     "path": { "type": "string", "pattern": "^[^/]", "description": "A path of the repository." },
     "place": { "type": "string", "pattern": "^([a-z0-9-]{1,60}|https://.+)$", "description": "local: azci answers. github: GitHub itself. Else a name of providers, or an address that speaks the API of GitHub." }
@@ -19,23 +38,20 @@
       "type": "object",
       "additionalProperties": false,
       "properties": {
-        "default": { "enum": ["deny", "allow"], "description": "allow: any public host, for jobs without a secret." },
-        "allow": {
-          "type": "array",
-          "maxItems": 1000,
-          "items": {
-            "oneOf": [
-              { "$ref": "#/$defs/host" },
-              {
-                "type": "object",
-                "additionalProperties": false,
-                "required": ["host"],
-                "properties": { "host": { "$ref": "#/$defs/host" }, "tls": { "enum": ["hybrid", "classical"], "description": "classical: also without a post-quantum key exchange." } }
-              }
-            ]
-          }
+        "groups": {
+          "type": "object",
+          "propertyNames": { "$ref": "#/$defs/group" },
+          "additionalProperties": { "type": "array", "maxItems": 1000, "items": { "$ref": "#/$defs/way" } },
+          "description": "Names for hosts that several jobs need together."
         },
-        "redirects": { "type": "object", "propertyNames": { "$ref": "#/$defs/host" }, "additionalProperties": { "type": "string", "pattern": "^https://" }, "description": "Path, query and body stay as they are." },
+        "jobs": {
+          "type": "object",
+          "propertyNames": { "pattern": "\\.ya?ml$" },
+          "additionalProperties": { "type": "object", "additionalProperties": { "$ref": "#/$defs/hosts" } },
+          "description": "The hosts of each job, by its workflow file and its key there: ci.yml, test. A job of a called file has the job that calls in front: publish / upload. All jobs of a matrix share one entry. A job without an entry has no network."
+        },
+        "commands": { "$ref": "#/$defs/hosts", "description": "The hosts of the commands that you start by hand: azci run --native." },
+        "redirects": { "type": "object", "propertyNames": { "$ref": "#/$defs/host" }, "additionalProperties": { "type": "string", "pattern": "^https://" }, "description": "Where the requests for a host go in its place, from a job that may reach the host. Path, query and body stay as they are." },
         "github": {
           "description": "Where the calls to GitHub go. A kind goes there as a whole, reading and writing.",
           "oneOf": [

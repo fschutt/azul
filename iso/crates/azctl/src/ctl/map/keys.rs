@@ -54,7 +54,7 @@ impl<'a> Root<'a> {
     }
 
     /// The root key that is there.
-    fn open(&self, env: &str) -> anyhow::Result<RootKey> {
+    pub(super) fn open(&self, env: &str) -> anyhow::Result<RootKey> {
         match self {
             Root::Open(key) => Ok((*key).clone()),
             Root::File(file) => root::open(file),
@@ -77,6 +77,7 @@ impl<'a> Root<'a> {
 /// The commands that take the file of the root key.
 pub const INIT: &str = "azctl map key init --root-file FILE";
 pub const ROTATE: &str = "azctl map key rotate --root-file FILE";
+pub const SETTLE: &str = "azctl map settle --root-file FILE";
 
 fn not_named(env: &str, command: &str) -> anyhow::Error {
     out::err(
@@ -133,7 +134,8 @@ pub fn own_root(env: &str) -> anyhow::Result<RootId> {
         out::err(
             out::NOT_CONFIGURED,
             format!(
-                "this computer's keychain has no map key of {env}, so whether a map of the cluster or a price list is ours cannot be checked. The computer that made the key has it (`azctl map key show`); a new cluster gets one with `azctl map key init`"
+                "this computer's keychain has no map key of {env}, so whether a map of the cluster or a price list is ours cannot be checked: copy `{}` from the keychain of the computer that made it. A new cluster gets one with `azctl map key init`",
+                key_name(env)
             ),
         )
     })

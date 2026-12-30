@@ -22,6 +22,9 @@ use crate::{b64url, b64url_decode, sha256};
 const CSR_P256: &str = include_str!("../../../../fixtures/acme/csr-p256.pem");
 const CSR_RSA: &str = include_str!("../../../../fixtures/acme/csr-rsa.pem");
 const CSR_IP: &str = include_str!("../../../../fixtures/acme/csr-ip.pem");
+/// Signed with the key below ([`PKCS8`]). It ends on 30 December 2049: a year from 2050 on is written in the other time format, which cert-2051.pem has.
+/// Made by `openssl req -x509 -keyform DER -key KEY -subj /CN=test -addext subjectAltName=DNS:n1.s3-trial.azlin.io -not_before 20261001000000Z
+/// -not_after 20491230000000Z -sha256`, where KEY holds the bytes of `PKCS8`.
 const CERT_P256: &str = include_str!("../../../../fixtures/acme/cert-p256.pem");
 const CERT_2051: &str = include_str!("../../../../fixtures/acme/cert-2051.pem");
 
@@ -241,8 +244,8 @@ fn a_certificates_validity_is_read_in_both_time_formats() {
     let der = first_der(CERT_P256, "CERTIFICATE");
     assert_eq!(
         x509::validity(&der),
-        Some((1_790_812_800, 1_798_588_800)),
-        "2026-10-01 to 2026-12-30, UTCTime"
+        Some((1_790_812_800, 2_524_435_200)),
+        "2026-10-01 to 2049-12-30, UTCTime"
     );
     let der = first_der(CERT_2051, "CERTIFICATE");
     assert_eq!(

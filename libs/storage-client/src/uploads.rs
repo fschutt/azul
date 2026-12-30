@@ -102,6 +102,15 @@ enum Commit {
     Gone,
 }
 
+/// Whether this pack may have been committed before the commit that comes now.
+#[derive(Clone, Copy)]
+enum Before {
+    NoCommit,
+    /// By an earlier try, or before a restart of the program: the note of an upload does not say
+    /// whether its commit was sent.
+    PerhapsACommit,
+}
+
 impl Client {
     /// Stores a pack. When this returns, it is in the storage and safe, and no device knows of it
     /// yet: that comes with a head that names it.
@@ -150,7 +159,8 @@ impl Client {
             length: u64::from(pack.len().get()),
         };
         let bytes = Bytes::from(pack.into_bytes());
-        self.until_stopped(self.storing(&parcel, bytes)).await
+        let storing = self.storing(&parcel, bytes);
+        self.until_stopped(Box::pin(storing)).await
     }
 
     /// Goes on with every upload of a space that is written down here, without the bytes: after a
@@ -162,7 +172,7 @@ impl Client {
     /// The folder cannot be read, or the client was stopped. What happened to a single pack stands
     /// in its [`Resumed`].
     pub async fn resume(&self, space: SpaceId) -> Result<Vec<Resumed>, NotDone> {
-        self.until_stopped(async {
+        self.until_stopped(Box::pin(async {
             let mut all = Vec::new();
             for pack in self.on_disk(move |folder| folder.uploads(space)).await?? {
                 let _turn = self.packs.take((space, pack)).await;
@@ -173,7 +183,7 @@ impl Client {
                 }
             }
             Ok(all)
-        })
+        }))
         .await
     }
 
@@ -184,13 +194,13 @@ impl Client {
     /// The folder cannot be written, or the client was stopped.
     pub async fn settle(&self, space: SpaceId, packs: &[PackId]) -> Result<(), NotDone> {
         let packs = packs.to_vec();
-        self.until_stopped(async {
+        self.until_stopped(Box::pin(async {
             for pack in packs {
                 let _turn = self.packs.take((space, pack)).await;
                 self.forget(space, pack).await?;
             }
             Ok(())
-        })
+        }))
         .await
     }
 
@@ -202,7 +212,7 @@ impl Client {
     /// The node could not be asked. The note stays then, and so does the upload, until the node
     /// itself throws it away.
     pub async fn cancel(&self, space: SpaceId, pack: PackId) -> Result<(), NotDone> {
-        self.until_stopped(async {
+        self.until_stopped(Box::pin(async {
             let _turn = self.packs.take((space, pack)).await;
             if let Read::Known(Note {
                 stage: Stage::Stored { node, upload },
@@ -213,11 +223,13 @@ impl Client {
                 let answer = self.ask(make, Bytes::new(), 0, Whom::Only(node)).await;
                 match answer {
                     Ok(_) | Err(Unanswered::Refused(Refusal::NotFound(_), _)) => {}
+                    // The node was taken out of the storage, and the bytes went with it.
+                    Err(Unanswered::Over(NotDone::NoNode(NoLink::NoneKnown))) => {}
                     Err(why) => return Err(why.into_not_done()),
                 }
             }
             self.forget(space, pack).await
-        })
+        }))
         .await
     }
 
@@ -233,11 +245,17 @@ impl Client {
             // It is about another name for the same bytes, or it cannot be read. The storage knows.
             Read::Known(_) | Read::NotKnown(_) => Some(Stage::Begun),
         };
+        let mut before = match known {
+            Some(Stage::Stored { .. }) => Before::PerhapsACommit,
+            Some(Stage::Begun | Stage::Committed { .. }) | None => Before::NoCommit,
+        };
         for _ in 0..SENT_ANEW {
             let there = match known.take() {
                 None => None,
                 Some(Stage::Stored { node, upload }) => {
-                    self.commit_or_find(parcel, node, upload).await?
+                    let there = self.commit_or_find(parcel, node, upload, before).await?;
+                    before = Before::PerhapsACommit;
+                    there
                 }
                 // Also for a pack that was committed: nobody may have named it for so long that
                 // another device has cleared it away.
@@ -255,7 +273,7 @@ impl Client {
         // The last bytes that were sent have not been committed yet.
         match known {
             Some(Stage::Stored { node, upload }) => {
-                match self.commit_or_find(parcel, node, upload).await? {
+                match self.commit_or_find(parcel, node, upload, before).await? {
                     Some(version) => self.committed(parcel, version).await,
                     None => Err(NotDone::Unknown(Lost::Ended)),
                 }
@@ -283,7 +301,10 @@ impl Client {
             length: note.length,
         };
         let there = match note.stage {
-            Stage::Stored { node, upload } => self.commit_or_find(&parcel, node, upload).await?,
+            Stage::Stored { node, upload } => {
+                let before = Before::PerhapsACommit;
+                self.commit_or_find(&parcel, node, upload, before).await?
+            }
             Stage::Begun | Stage::Committed { .. } => self.find(&parcel).await?,
         };
         Ok(Some(match there {
@@ -317,20 +338,41 @@ impl Client {
         parcel: &Parcel,
         node: NodeId,
         upload: UploadId,
+        before: Before,
     ) -> Result<Option<ObjectVersion>, NotDone> {
-        match self.commit(parcel, node, upload).await {
-            Ok(Commit::Done(version)) => Ok(Some(version)),
-            Ok(Commit::Gone) => self.find(parcel).await,
-            // The node that has the bytes does not answer. The commit may have counted before.
-            Err(why @ (NotDone::NoNode(_) | NotDone::Unknown(_))) => {
-                match self.find(parcel).await {
-                    Ok(there) => Ok(there),
-                    // With one node both fail for one reason, and the first one says more.
-                    Err(NotDone::NoNode(_)) => Err(why),
-                    Err(why) => Err(why),
-                }
-            }
-            Err(why) => Err(why),
+        let of_commit = match self.commit(parcel, node, upload).await {
+            Ok(Commit::Done(version)) => return Ok(Some(version)),
+            // The upload can be gone because it was committed.
+            Ok(Commit::Gone) => NotDone::Unknown(Lost::Earlier),
+            Err(why) if why.is_final() => return Err(why),
+            Err(why @ (NotDone::Unknown(_) | NotDone::NoNode(_))) => why,
+            // No answer: to the question for a newer map, which this commit needed first.
+            Err(
+                why @ (NotDone::Later { .. }
+                | NotDone::NoAnswer(_)
+                | NotDone::NoMapYet
+                | NotDone::Map(_)),
+            ) => match before {
+                Before::NoCommit => return Err(why),
+                Before::PerhapsACommit => why,
+            },
+            Err(
+                why @ (NotDone::Refused(_)
+                | NotDone::NoRightAnyMore
+                | NotDone::Stopped
+                | NotDone::Disk(_)),
+            ) => return Err(why),
+        };
+        match self.find(parcel).await {
+            Ok(Some(version)) => Ok(Some(version)),
+            Ok(None) => match of_commit {
+                // It can take long until this node is back, or it was taken out of the storage. Another
+                // one takes the bytes now.
+                NotDone::Unknown(_) | NotDone::NoNode(_) => Ok(None),
+                // The node still has the bytes and only cannot commit them now.
+                why => Err(why),
+            },
+            Err(of_find) => Err(could_not_look(of_commit, before, of_find)),
         }
     }
 
@@ -359,8 +401,6 @@ impl Client {
             Err(Unanswered::Refused(why, _)) if why.status() == Status::NotFound => {
                 Ok(Commit::Gone)
             }
-            // The node was taken out of the storage.
-            Err(Unanswered::Over(NotDone::NoNode(NoLink::NoneKnown))) => Ok(Commit::Gone),
             Err(why) => Err(why.into_not_done()),
         }
     }
@@ -439,5 +479,43 @@ impl Client {
         Ok(self
             .on_disk(move |folder| folder.remove(Name::Upload(space, pack)))
             .await??)
+    }
+}
+
+/// What the caller hears when the commit brought no clear answer and the look for the pack failed too.
+///
+/// A look only reads. That it was refused or found no server says that the look has done nothing, and
+/// says nothing of the commit. An example: the commit counts, its answer gets lost, and then too few
+/// servers are there for the look.
+fn could_not_look(of_commit: NotDone, before: Before, of_find: NotDone) -> NotDone {
+    let is_true_anyhow = match &of_find {
+        // The first three are about this device and its right in the space, and not about the commit.
+        // With the last two the look has seen other bytes in the place of the pack.
+        NotDone::Stopped
+        | NotDone::Disk(_)
+        | NotDone::NoRightAnyMore
+        | NotDone::Unknown(_)
+        | NotDone::Refused(Refusal::Conflict(_)) => true,
+        NotDone::Refused(_)
+        | NotDone::NoNode(_)
+        | NotDone::NoAnswer(_)
+        | NotDone::Later { .. }
+        | NotDone::NoMapYet
+        | NotDone::Map(_) => false,
+    };
+    if is_true_anyhow {
+        return of_find;
+    }
+    match (of_commit, before) {
+        (NotDone::Unknown(lost), _) => NotDone::Unknown(lost),
+        // This commit never counted, and the note says "perhaps" at every call. Without this line a
+        // person would never hear that he has to sign in again, as long as the node is away.
+        (_, Before::PerhapsACommit) if of_find.is_final() => of_find,
+        (_, Before::PerhapsACommit) => NotDone::Unknown(Lost::Earlier),
+        (of_commit, Before::NoCommit) => match of_find {
+            // With one node both fail for one reason, and the first one says more.
+            NotDone::NoNode(_) | NotDone::NoAnswer(_) => of_commit,
+            of_find => of_find,
+        },
     }
 }

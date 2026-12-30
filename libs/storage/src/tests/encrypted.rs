@@ -455,6 +455,53 @@ fn renaming_a_folder_moves_every_entry_under_it_in_the_index() {
     );
 }
 
+/// S0817. A person renames `Photos` to `photos` in the list of the drive. The sync knows a folder by the id in its record, and the record named the id by the old name
+/// only. So every other computer took the files for deleted.
+#[test]
+fn the_record_of_the_sync_moves_with_a_renamed_folder_in_the_same_change() {
+    let record = |folder: &str| {
+        let id = "0123456789abcdef0123456789abcdef";
+        let entries = serde_json::json!({ folder: { "id": id, "gen": 1, "device": "laptop" } });
+        let record = serde_json::json!({ "format": "azcloud.sync-index", "version": 1, "generation": 1, "updated_at": 0, "updated_by": "", "folders": entries });
+        serde_json::to_vec(&record).unwrap()
+    };
+    let names = |drive: &EncryptedDrive<Arc<MemBucket>>, above: &str| {
+        let bytes = drive.get(&format!("{above}.azlin/sync/record.json")).unwrap();
+        let record: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        record["folders"].as_object().unwrap().keys().cloned().collect::<Vec<_>>()
+    };
+    let drive = new_drive();
+    drive.put("team/Photos/a.jpg", b"a").unwrap();
+    drive.put("team/Photos/june/b.jpg", b"b").unwrap();
+    // the whole drive is synced, and so is one folder of it
+    drive.put(".azlin/sync/record.json", &record("team/Photos")).unwrap();
+    drive.put("team/.azlin/sync/record.json", &record("Photos")).unwrap();
+    let objects = drive.inner().keys().len();
+    drive.rename("team/Photos/", "team/photos/").unwrap();
+    assert_eq!(names(&drive, ""), ["team/photos", "team/photos/june"]);
+    assert_eq!(names(&drive, "team/"), ["photos", "photos/june"]);
+    assert_eq!(drive.inner().keys().len(), objects, "the old records are gone from the bucket");
+
+    // A person deletes it, and takes it out of the trash again: it is the folder that it was.
+    let id = |drive: &EncryptedDrive<Arc<MemBucket>>| {
+        let record: serde_json::Value = serde_json::from_slice(&drive.get(".azlin/sync/record.json").unwrap()).unwrap();
+        record["folders"]["team/photos"]["id"].clone()
+    };
+    let before = id(&drive);
+    let trash = ".azdrive-trash/20261229/team/photos/";
+    drive.rename("team/photos/", trash).unwrap();
+    assert_eq!(names(&drive, "")[0], trash.trim_end_matches('/'));
+    drive.rename(trash, "team/photos/").unwrap();
+    assert_eq!(names(&drive, ""), ["team/photos", "team/photos/june"]);
+    assert_eq!(id(&drive), before);
+
+    // A record that nobody can read does not keep a person from renaming, and stays as it is.
+    drive.put("team/.azlin/sync/record.json", b"no record").unwrap();
+    drive.rename("team/photos/", "team/pictures/").unwrap();
+    assert_eq!(drive.get("team/.azlin/sync/record.json").unwrap(), b"no record");
+    assert_eq!(drive.get("team/pictures/a.jpg").unwrap(), b"a");
+}
+
 #[test]
 fn a_conditional_write_holds_only_while_the_file_is_unchanged() {
     let drive: EncryptedDrive<Arc<MemBucket>> = new_drive();

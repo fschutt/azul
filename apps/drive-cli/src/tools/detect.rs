@@ -20,6 +20,7 @@ use azul_storage::names::escaped;
 use super::{
     exit::Failure,
     pasted::{self, Way},
+    platform::Account,
     proc::ProcSpec,
     Ctx,
 };
@@ -372,14 +373,22 @@ fn gather(cx: &Ctx<'_, '_>, notes: &mut Vec<String>) -> Vec<Found> {
     found
 }
 
+/// What `hook install` asks for when root types it: a job of the system says as whom it runs.
+fn run_as(account: Account) -> &'static str {
+    match account {
+        Account::Root => " --run-as root",
+        Account::User(_) | Account::WithoutNumber => "",
+    }
+}
+
 /// The lines that back an engine up.
-fn lines_for(engine: &Engine, found: &Found) -> Vec<(String, String)> {
+fn lines_for(engine: &Engine, found: &Found, account: Account) -> Vec<(String, String)> {
     let mut lines = Vec::new();
     let job = engine.placeholder.map_or_else(|| engine.name.to_string(), |(word, _)| format!("{}-{word}", engine.name));
     let system_user = (engine.name == "postgres" && !found.services.is_empty()).then_some("postgres");
     lines.push(("backup".to_string(), format!("azdrive {}", engine.backup)));
     let sudo = if system_user.is_some() { "sudo " } else { "" };
-    let run_as = system_user.map(|u| format!(" --run-as {u}")).unwrap_or_default();
+    let run_as = system_user.map_or_else(|| run_as(account).to_string(), |user| format!(" --run-as {user}"));
     lines.push((
         "schedule".to_string(),
         format!("{sudo}azdrive hook install {job}{run_as} --yes -- {} --keep-daily 7 --keep-weekly 4", engine.backup),
@@ -399,18 +408,19 @@ fn container_line(engine: &Engine, container: &Container) -> String {
 }
 
 /// How the sqlite file `file` is backed up: the two commands, or the job file for a name that a shell would read (S0041).
-fn sqlite_lines(file: &str, job: &str, set: &str) -> String {
+fn sqlite_lines(file: &str, job: &str, set: &str, account: Account) -> String {
     let shown = escaped(file);
+    let run_as = run_as(account);
     match pasted::way_of(file) {
         Way::Line => format!(
-            "  {file}\n    azdrive backup db sqlite {file}{set}\n    azdrive hook install {job} --yes -- backup db sqlite {file}{set} --keep-daily 7\n"
+            "  {file}\n    azdrive backup db sqlite {file}{set}\n    azdrive hook install {job}{run_as} --yes -- backup db sqlite {file}{set} --keep-daily 7\n"
         ),
         Way::JobFile => {
             let mut text = format!("  {shown}\n    a shell reads characters of this name, so write the file <config folder>/jobs/{job}.job, one argument per line:\n");
             for word in ["backup", "db", "sqlite", file].into_iter().chain(set.split_whitespace()).chain(["--keep-daily", "7"]) {
                 text.push_str(&format!("      {word}\n"));
             }
-            text.push_str(&format!("    azdrive hook install {job} --yes\n"));
+            text.push_str(&format!("    azdrive hook install {job}{run_as} --yes\n"));
             text
         }
         Way::Rename => format!("  {shown}\n    this name has characters that no backup job can hold: rename the file\n"),
@@ -458,7 +468,7 @@ pub fn run(cx: &mut Ctx<'_, '_>) -> Result<(), Failure> {
                     "port": f.port,
                     "ready": !f.tools.is_empty(),
                     "backup": format!("azdrive {}", engine.backup),
-                    "lines": lines_for(engine, f).into_iter().map(|(k, v)| json!({ "kind": k, "line": v })).collect::<Vec<_>>(),
+                    "lines": lines_for(engine, f, cx.parts.platform.account).into_iter().map(|(k, v)| json!({ "kind": k, "line": v })).collect::<Vec<_>>(),
                 }))
             })
             .collect();
@@ -496,7 +506,7 @@ pub fn run(cx: &mut Ctx<'_, '_>) -> Result<(), Failure> {
             text.push_str(&format!("               {}\n", container_line(engine, c)));
         }
         if !f.tools.is_empty() {
-            for (kind, line) in lines_for(engine, f) {
+            for (kind, line) in lines_for(engine, f, cx.parts.platform.account) {
                 text.push_str(&format!("  {kind:<10} {line}\n"));
             }
             if let Some((word, what)) = engine.placeholder {
@@ -510,7 +520,7 @@ pub fn run(cx: &mut Ctx<'_, '_>) -> Result<(), Failure> {
             text.push_str("  none found\n");
         }
         for (file, (job, set)) in sqlite_files.iter().zip(sqlite_names(&sqlite_files)) {
-            text.push_str(&sqlite_lines(&file.to_string_lossy(), &job, &set));
+            text.push_str(&sqlite_lines(&file.to_string_lossy(), &job, &set, cx.parts.platform.account));
         }
     }
     for note in &notes {

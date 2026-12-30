@@ -8,7 +8,7 @@ use super::*;
 /// What has been announced, so that nothing is said twice.
 #[derive(Debug, Default)]
 pub(crate) struct Announced {
-    /// The direct call that rang last, by who calls and the words.
+    /// The direct call that rang last, by the safety words: they are of two people, and stay when a name changes while it asks.
     call: Option<String>,
     /// The devices that asked to join, `<room> <device>`.
     knocks: BTreeSet<String>,
@@ -108,10 +108,14 @@ impl Announced {
 /// What stands now in `s`; `focused`: the window is in use.
 fn facts(s: &MeetState, focused: bool) -> Facts {
     let mut facts = Facts { focused, ..Facts::default() };
-    facts.call = direct_call::incoming_view(s).map(|call| Asking {
-        id: format!("{} {}", call.name, call.words),
-        title: call.title(),
-        body: call.headline(),
+    facts.call = direct_call::incoming_view(s).and_then(|call| match call.comes {
+        ui::Comes::Calls | ui::Comes::BroughtBy(_) => Some(Asking {
+            title: call.title(),
+            body: call.headline(),
+            id: call.words,
+        }),
+        // (it comes up right after a click in the window: nobody has to be called to it)
+        ui::Comes::UsesRelay(_) | ui::Comes::AddressUsesRelay(_) => None,
     });
     facts.recorders = record_run::recorders(s);
     for (id, chat) in &s.chats {

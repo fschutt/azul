@@ -193,23 +193,42 @@ impl Drop for KeySlotInner {
     }
 }
 
-/// Counts a refused connection and logs the count at most once a minute (a flood must not flood
-/// the log). The warning becomes a `node_events` row in Turso, so it names no client: how many
-/// were refused is what an operator acts on.
-pub fn refused_connection() {
-    static LAST: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(0);
-    static REFUSED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-    REFUSED.fetch_add(1, Ordering::Relaxed);
-    let t = crate::util::now();
-    let last = LAST.load(Ordering::Relaxed);
-    if t - last >= 60
-        && LAST
-            .compare_exchange(last, t, Ordering::Relaxed, Ordering::Relaxed)
-            .is_ok()
-    {
-        let n = REFUSED.swap(0, Ordering::Relaxed);
-        log::warn!(target: "azlin::conn_limit", "{n} S3 connection(s) refused since the last report: {} open on the node, at most {MAX_CONNECTIONS} (at most {MAX_CONNECTIONS_PER_ADDR} per address)", CONNECTIONS.open());
+/// Refused connections and when they were logged last.
+struct Refusals {
+    last: AtomicI64,
+    refused: AtomicU64,
+}
+
+impl Refusals {
+    const fn new() -> Refusals {
+        Refusals {
+            last: AtomicI64::new(0),
+            refused: AtomicU64::new(0),
+        }
     }
+
+    /// Counts a refusal at `t` and logs the count at most once a minute (a flood must not flood
+    /// the log). The warning becomes a `node_events` row in Turso, so it names no client: how many
+    /// were refused is what an operator acts on.
+    fn note(&self, t: i64) {
+        self.refused.fetch_add(1, Ordering::Relaxed);
+        let last = self.last.load(Ordering::Relaxed);
+        if t.saturating_sub(last) >= 60
+            && self
+                .last
+                .compare_exchange(last, t, Ordering::Relaxed, Ordering::Relaxed)
+                .is_ok()
+        {
+            let n = self.refused.swap(0, Ordering::Relaxed);
+            log::warn!(target: "azlin::conn_limit", "{n} S3 connection(s) refused since the last report: {} open on the node, at most {MAX_CONNECTIONS} (at most {MAX_CONNECTIONS_PER_ADDR} per address)", CONNECTIONS.open());
+        }
+    }
+}
+
+/// Counts a connection that the node refused, and says so in the log ([`Refusals::note`]).
+pub fn refused_connection() {
+    static REFUSED: Refusals = Refusals::new();
+    REFUSED.note(crate::util::now());
 }
 
 /// The node's connections (every S3 listener shares them).
@@ -948,22 +967,29 @@ mod tests {
     }
 
     /// The warning goes to `node_events` in Turso, which keeps no client address: a count of
-    /// refusals is the operational signal, and it needs no address.
+    /// refusals is the operational signal, and it needs no address. RED too when a second warning comes within the minute, or when
+    /// the refusals of that minute are not in the next one.
     #[test]
     fn the_connection_limit_warning_counts_refusals_and_names_no_address() {
-        crate::util::logging::init("", log::LevelFilter::Info, false);
-        refused_connection();
-        let ev: Vec<_> = crate::util::logging::take_events()
-            .into_iter()
-            .filter(|e| e.kind == "conn_limit")
-            .collect();
-        assert_eq!(ev.len(), 1, "{ev:?}");
-        assert!(!ev[0].message.contains("93.184"), "{}", ev[0].message);
-        assert!(
-            ev[0].message.contains("1 S3 connection(s) refused"),
-            "{}",
-            ev[0].message
-        );
+        let refusals = Refusals::new();
+        let told = |at: &[i64]| {
+            crate::util::logging::tap();
+            for t in at {
+                refusals.note(*t);
+            }
+            crate::util::logging::tapped()
+        };
+        let t = 1_760_000_000;
+        for (at, says) in [
+            (&[t, t + 30, t + 59][..], "1 S3 connection(s) refused"),
+            (&[t + 60][..], "3 S3 connection(s) refused"),
+        ] {
+            let ev = told(at);
+            assert_eq!(ev.len(), 1, "{ev:?}");
+            assert_eq!(ev[0].kind, "conn_limit");
+            assert!(ev[0].message.starts_with(says), "{}", ev[0].message);
+            assert!(!ev[0].message.contains("93.184"), "{}", ev[0].message);
+        }
     }
 
     fn ip(s: &str) -> IpAddr {

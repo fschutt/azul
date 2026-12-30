@@ -23,8 +23,14 @@
 //! They say how much the author had read, and not what time it was. The latest of the two stamps is the
 //! earliest time that fits. So a membership with an end counts until one of the two lists has an entry from
 //! after that day, and whoever wants to can go on naming a place from before it. Only a new key of the space
-//! ends that. No entry comes on such a day, so the devices of the managers and the key agent ask
-//! [`Writers::ended_since_the_key`] whenever they have read the lists.
+//! ends that.
+//!
+//! ## When a new key is due
+//!
+//! Three things make it due, and [`Writers::key_is_due`] looks at all of them: an entry of the member list
+//! of the space, an entry of the log of a team, and a day on which something ends without any entry. The
+//! device that takes somebody out of the team may be switched off right after that, and a node cannot make a
+//! key. So the devices of the managers and the key agent ask whenever they have read the lists.
 //!
 //! Example: Bob is in the project "fair" until Friday. On Saturday Anna's computer reads the lists, sees
 //! that Bob's right has ended since the last key, and makes a new one. An entry that Bob makes on Sunday and
@@ -39,13 +45,13 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use azlin_known::{Read, Why};
 use azlin_regbase::SignerPublic;
-use azlin_seams::{AccountId, ChainSeq, MemberId, UnixTime};
+use azlin_seams::{AccountId, ChainSeq, DeviceId, MemberId, UnixTime};
 use azlin_space_log::{Author, Home, KeyChange, MayWrite, Members, Position, WithTheKey, Writer};
-use azlin_teamlog::{Counts, DeviceState, PublicKeys, TeamState, Then};
+use azlin_teamlog::{Counts, DeviceState, LostBy, NotReadSoFar, PublicKeys, TeamState, Then};
 use azul_crypto::registry::SUITE_STRONG_1024;
 
 use crate::grant::Grantee;
-use crate::ops::SpaceOp;
+use crate::ops::{RekeyReason, SpaceOp};
 use crate::role::{role_caps, union, Caps, SpaceRole};
 use crate::state::{EntryRecord, SpaceState};
 
@@ -259,60 +265,255 @@ impl<'a> Writers<'a> {
         })
     }
 
-    /// Everybody whose right to read or to write in the space has ended on its day since the newest key of
-    /// the space, the first one first. When there is anybody, a new key is due: he still has the old one, and
-    /// under a place from before that day his entries would count for ever.
+    /// Why the space needs a new key, the first reason first. Empty when it needs none.
     ///
-    /// The day itself makes no entry, so nobody is told of it. The node cannot make a key. Hence the devices
-    /// of the managers and the key agent ask this whenever they have read the lists.
+    /// Somebody who had the key lost the right to read or the right to write since the newest one. He still
+    /// has it, and under a place from before that his entries would count for ever. An end that lies ahead
+    /// is no reason yet, and an archived space needs no key, because nobody writes there any more.
+    ///
+    /// Somebody who lost a right and has it again is among them. In between he had none, and only the new
+    /// key says so.
+    ///
+    /// [`Read::NotKnown`]: the member list or the log of the team is not at hand, or the log was not read as
+    /// far back as this needs. Of a guest whose team's log is not at hand nothing is said.
     ///
     /// Implements planning/architecture.md section 5.6 ("When a new key is due").
     ///
     /// Caller: a manager's device, the key agent (KEYSEPOCH).
-    pub fn ended_since_the_key(&self) -> Read<Vec<Ended>> {
-        if self.team(self.space.account).is_none() {
-            return Read::NotKnown(Why::NoAnswer);
+    pub fn key_is_due(&self) -> Read<Vec<Due>> {
+        if self.space.archived().is_some() {
+            return Read::Known(Vec::new());
         }
+        let Some(own) = self.team(self.space.account) else {
+            return Read::NotKnown(Why::NoAnswer);
+        };
         let newest_key = self.space.key_changes().last();
         let place = newest_key.map_or(ChainSeq::MIN, |change| change.at.space_chain);
-        self.entry_at(place).map(|key| {
-            let mut ended = Vec::new();
+        self.entry_at(place).and_then(|key| {
+            let by_the_list = self.space.due.iter().map(|raised| Due {
+                since: raised.since,
+                reason: DueReason::Grant {
+                    grantee: raised.grantee,
+                    reason: raised.reason,
+                },
+            });
+            let mut due: BTreeSet<Due> = by_the_list.collect();
+            match self.ended_uploads(own, key) {
+                Ok(ended) => due.extend(ended),
+                Err(NotReadSoFar { .. }) => return Read::NotKnown(Why::NoAnswer),
+            }
             for team in self.teams.iter().copied() {
-                for member in team.members() {
-                    let ends = team.ends_of(&member.id).into_iter();
-                    for on in ends.filter(|on| *on > key.at && *on <= self.now) {
-                        let before = self.caps_on(team, &member.id, a_second_before(on));
-                        let after = self.caps_on(team, &member.id, on);
-                        let lost = |right: fn(Caps) -> bool| right(before) && !right(after);
-                        if lost(Caps::can_read) || lost(Caps::can_make_entries) {
-                            ended.push(Ended {
-                                on,
-                                account: team.account(),
-                                member: member.id,
-                            });
-                        }
-                    }
+                match self.taken_out(team, key) {
+                    Ok(out) => due.extend(out),
+                    Err(NotReadSoFar { .. }) if team.account() != own.account() => {}
+                    Err(NotReadSoFar { .. }) => return Read::NotKnown(Why::NoAnswer),
+                }
+                due.extend(self.ended_on_a_day(team, key));
+            }
+            Read::Known(due.into_iter().collect())
+        })
+    }
+
+    /// The entries of the member list since this key that ended a grant which only writes, when somebody could
+    /// make entries with it.
+    ///
+    /// Such a grant needs another one beside it that reads, and only who knows the groups sees the two
+    /// together. So [`SpaceState::rekey_due`] does not have this reason. Example: Bob is a viewer, and his
+    /// group "sales" is an uploader, so he may change files. Then "sales" has no role any more. Bob has the
+    /// key, and his entries from before would count for ever. Somebody in "sales" who is no viewer never had
+    /// the key, and for him alone the space needs no new one.
+    fn ended_uploads(
+        &self,
+        team: &'a TeamState,
+        key: &EntryRecord,
+    ) -> Result<Vec<Due>, NotReadSoFar> {
+        let mut due = Vec::new();
+        let entries = self.space.chain.entries().iter();
+        for entry in entries.filter(|entry| entry.seq > key.seq) {
+            let grantee = match &entry.op {
+                SpaceOp::Grant { grantee, .. } | SpaceOp::Revoke { grantee } => *grantee,
+                SpaceOp::Create { .. } | SpaceOp::Rekey { .. } | SpaceOp::History { .. } => {
+                    continue
+                }
+            };
+            let Some(earlier) = place_before(entry.seq) else {
+                continue;
+            };
+            let had = self.caps_at(&grantee, earlier);
+            let has = self.caps_at(&grantee, entry.seq);
+            if had.can_read() || !had.can_write() || has.can_write() {
+                continue;
+            }
+            // An entry of the team's log can have the same second, and nobody knows which one was first.
+            let ends = [entry.at, a_second_after(entry.at)];
+            let places = ends
+                .into_iter()
+                .filter_map(|end| team.last_place_before(end));
+            for place in places {
+                let then = team.at_place(place)?;
+                let caps = |member: &MemberId, place: ChainSeq| {
+                    self.caps((team.account(), member), &then, place, entry.at)
+                };
+                let mut all = team.members().map(|member| member.id);
+                if all.any(|id| lost_a_right(caps(&id, earlier), caps(&id, entry.seq))) {
+                    due.push(Due {
+                        since: entry.at,
+                        reason: DueReason::Grant {
+                            grantee,
+                            reason: RekeyReason::Removal,
+                        },
+                    });
                 }
             }
-            ended.sort_unstable();
-            ended
-        })
+        }
+        Ok(due)
+    }
+
+    /// Everybody who lost a right in the space with an entry of the team's log since this key.
+    fn taken_out(&self, team: &'a TeamState, key: &EntryRecord) -> Result<Vec<Due>, NotReadSoFar> {
+        let account = team.account();
+        let head = team.head().map_or(ChainSeq::MIN, |head| head.seq);
+        let newest = team.at_place(head)?;
+        let mut due = Vec::new();
+        for loss in newest.taken_out_after(ChainSeq::MIN) {
+            let after = team.at_place(loss.at)?;
+            // The key says how far its author had read the log of the team. For the log of a guest, and for
+            // the first key of the space, only the time says it. Of two things in the same second nobody
+            // knows which was first, and one key more does no harm.
+            let is_known_to_the_key = match self.space.key_changes().last() {
+                Some(change) if account == self.space.account => loss.at <= change.at.team_log,
+                Some(_) | None => after.stamp() < key.at,
+            };
+            if is_known_to_the_key {
+                continue;
+            }
+            // Before the first entry there was no team.
+            let Some(earlier) = place_before(loss.at) else {
+                continue;
+            };
+            let before = team.at_place(earlier)?;
+            // Whoever made the key can have missed an entry from before it. Then the space needs the next
+            // one from the moment on at which it had this one, for what the lists said at that moment.
+            let since = after.stamp().max(key.at);
+            let Some((place, _)) = self.lists_on(team, since) else {
+                return Err(NotReadSoFar { asked: loss.at });
+            };
+            let caps = |then: &Then<'_>, member: &MemberId| {
+                self.caps((account, member), then, place, since)
+            };
+            let out = |member: MemberId| Due {
+                since,
+                reason: DueReason::Member { account, member },
+            };
+            match loss.by {
+                LostBy::Member(member) | LostBy::InGroups(member) => {
+                    if lost_a_right(caps(&before, &member), caps(&after, &member)) {
+                        due.push(out(member));
+                    }
+                }
+                // The member goes on with another device, so its rights are the same as before.
+                LostBy::Device { member, device } => {
+                    if caps(&before, &member).can_read() {
+                        due.push(Due {
+                            since,
+                            reason: DueReason::Device {
+                                account,
+                                member,
+                                device,
+                            },
+                        });
+                    }
+                }
+                LostBy::Below(_) => {
+                    let all = team.members().map(|member| member.id);
+                    let lost = all.filter(|id| lost_a_right(caps(&before, id), caps(&after, id)));
+                    due.extend(lost.map(out));
+                }
+            }
+        }
+        Ok(due)
+    }
+
+    /// Everybody whose right in the space has ended on its day since this key. No entry says so.
+    fn ended_on_a_day(&self, team: &'a TeamState, key: &EntryRecord) -> Vec<Due> {
+        let mut due = Vec::new();
+        for member in team.members() {
+            let ends = team.ends_of(&member.id).into_iter();
+            for on in ends.filter(|on| *on > key.at && *on <= self.now) {
+                let before = self.caps_on(team, &member.id, a_second_before(on));
+                let after = self.caps_on(team, &member.id, on);
+                if lost_a_right(before, after) {
+                    due.push(Due {
+                        since: on,
+                        reason: DueReason::Member {
+                            account: team.account(),
+                            member: member.id,
+                        },
+                    });
+                }
+            }
+        }
+        due
     }
 }
 
-/// Somebody whose right in a space has ended on its day.
+/// Why a space needs a new key.
 ///
 /// Implements planning/architecture.md section 5.6 ("When a new key is due").
 ///
-/// Caller: `Writers::ended_since_the_key`; the window that says why there is a new key.
+/// Caller: `Writers::key_is_due`; the window that says why there is a new key.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-pub struct Ended {
-    /// The first second at which he had it no more.
-    pub on: UnixTime,
-    /// The account of the member.
-    pub account: AccountId,
-    /// The member.
-    pub member: MemberId,
+pub struct Due {
+    /// The first second at which it needed one for this reason.
+    pub since: UnixTime,
+    /// The reason.
+    pub reason: DueReason,
+}
+
+/// What made a new key due, and with whom.
+///
+/// Implements planning/architecture.md section 5.6 ("When a new key is due").
+///
+/// Caller: `Due::reason`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum DueReason {
+    /// An entry of the member list of the space.
+    Grant {
+        /// Whose grant it changed.
+        grantee: Grantee,
+        /// What that did: the grantee lost a right, or came into a space that shows newcomers nothing
+        /// older.
+        reason: RekeyReason,
+    },
+    /// This member lost the right to read or the right to write by an entry of the log of its team, or on
+    /// a day on which its membership, or the project that it was in, came to its end.
+    Member {
+        /// The account of the member.
+        account: AccountId,
+        /// The member.
+        member: MemberId,
+    },
+    /// This device was taken out, and its member could read in the space. Whoever has the device has the
+    /// key.
+    Device {
+        /// The account of the member.
+        account: AccountId,
+        /// The member, who may go on with other devices.
+        member: MemberId,
+        /// The device.
+        device: DeviceId,
+    },
+}
+
+/// Whether the right to read or the right to write is gone.
+fn lost_a_right(before: Caps, after: Caps) -> bool {
+    let lost = |right: fn(Caps) -> bool| right(before) && !right(after);
+    lost(Caps::can_read) || lost(Caps::can_make_entries)
+}
+
+/// The place before this one; `None` before the first entry.
+fn place_before(place: ChainSeq) -> Option<ChainSeq> {
+    place.get().checked_sub(1).map(ChainSeq::new)
 }
 
 fn a_second_after(time: UnixTime) -> UnixTime {

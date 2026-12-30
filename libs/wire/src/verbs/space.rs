@@ -111,8 +111,8 @@ header! {
     HeadSet {
         1 must space: SpaceId,
         2 must expected: Expected,
-        /// The key with which the new entry of the log is sealed. The node cannot read it there. It refuses an old one with
-        /// [`crate::refuse::Lost::KeyEpoch`], so nobody writes with a key that a former member still has.
+        /// The key with which the new entry of the log is sealed. The node cannot read it there, so the device says it.
+        /// [`crate::refuse::Lost::KeyEpoch`] is the answer to an old one.
         3 must key_epoch: Epoch,
     }
 }

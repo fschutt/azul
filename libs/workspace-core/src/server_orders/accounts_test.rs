@@ -1,0 +1,252 @@
+use azlin_orders::OsRng;
+use azlin_root::{accounts::Still, SshdNo};
+
+use super::*;
+use crate::server_orders::server_orders_test::{own, with, Answer};
+
+const APP: &str = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA azlin-workspace";
+const CLARA: &str = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEB clara@laptop";
+const BEN: &str = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgIC ben@home";
+const NO_KEY: &str = "a line that nobody understands";
+
+fn print(line: &str) -> KeyPrint {
+    own_key(line).unwrap()
+}
+
+fn login(name: &str) -> Login {
+    Login::try_from(name.to_string()).unwrap()
+}
+
+fn account(name: &str, whose: Whose, lines: &[&str]) -> accounts::Account {
+    let key = |line: &&str| match own_key(line) {
+        Ok(print) => Key::Is { print, about: line.replace("AAAAC3NzaC1lZDI1NTE5AAAA", "").as_str().into() },
+        Err(_) => Key::Unreadable { line: (*line).into() },
+    };
+    accounts::Account { login: login(name), whose, keys: lines.iter().map(key).collect(), more_keys: 0, unread: Vec::new() }
+}
+
+fn quiet() -> Whose {
+    Whose::Other { runs: Read::Known(BTreeSet::new()) }
+}
+
+fn busy() -> Whose {
+    let of_the_server = [Runs::Unit("site.service".into()), Runs::Lingers, Runs::Program("node".into())];
+    let jobs = [Runs::Job("/var/spool/cron/crontabs/deploy".into()), Runs::JobOfRoot("/etc/cron.d/site".into())];
+    Whose::Other { runs: Read::Known(of_the_server.into_iter().chain(jobs).collect()) }
+}
+
+/// Root, which the app signs in as, Clara with an account of her own, and `deploy`, which runs a website and lets in both Clara and Ben.
+fn all() -> Accounts {
+    Accounts {
+        accounts: vec![account("root", Whose::Ours, &[APP]), account("clara", quiet(), &[CLARA]), account("deploy", busy(), &[CLARA, BEN, NO_KEY])],
+        sign_in: Read::Known(SignIn::KeyOnly),
+        other_ways: Read::Known(BTreeSet::new()),
+        connections: Read::Known(vec![connection(4800, "clara", By::Key(print(CLARA))), connection(4900, "deploy", By::NoKey), connection(5000, "ben", By::NotKnown)]),
+    }
+}
+
+/// The server without the key of Clara.
+fn without_clara() -> Accounts {
+    let mut found = all();
+    found.accounts = vec![account("root", Whose::Ours, &[APP]), account("deploy", busy(), &[BEN, NO_KEY])];
+    found
+}
+
+fn connection(process: u32, login: &str, by: By) -> Connection {
+    Connection { process, login: login.into(), by }
+}
+
+fn done(done: Done) -> Answer {
+    Ended::Done(azlin_root::Done::Accounts(done))
+}
+
+fn no(no: No) -> Answer {
+    Ended::No(azlin_root::No::Accounts(no))
+}
+
+fn ended(stays: &[Runs], stopped: &[Runs]) -> Answer {
+    done(Done::Ended { stays: Read::Known(stays.iter().cloned().collect()), stopped: Read::Known(stopped.iter().cloned().collect()) })
+}
+
+fn took(still: Vec<Still>, open: Read<Vec<Connection>>) -> Answer {
+    done(Done::TookKeys(TookKeys { still, open }))
+}
+
+fn look(found: Accounts) -> Result<Seen, Off> {
+    with(vec![own(done(Done::Accounts(found)))], |owned, known| owned.look_at_accounts(known, APP, &mut OsRng))
+}
+
+fn take(items: &[Ref], answers: Vec<Answer>) -> Result<Taken, Off> {
+    with(answers.into_iter().map(own).collect(), |owned, known| owned.take_from_accounts(known, APP, items, &mut OsRng))
+}
+
+fn key(line: &str) -> Ref {
+    Ref::new(RefKind::SshKey, print(line).as_str(), "")
+}
+
+fn everything(name: &str) -> Ref {
+    Ref::new(RefKind::ServerAccount, name, "")
+}
+
+fn why(off: &Off) -> (&str, bool) {
+    (off.why.key.as_str(), off.again)
+}
+
+fn open(taken: &Taken) -> (&str, Option<&str>) {
+    let words = taken.open.as_ref().unwrap();
+    (words.key.as_str(), words.get("names"))
+}
+
+#[test]
+fn a_look_lists_every_line_but_the_key_of_this_computer() {
+    let seen = look(all()).unwrap();
+    let [clara, ben, line] = &seen.entries[..] else { panic!("{seen:?}") };
+    assert_eq!((clara.item.id.as_str(), ben.item.id.as_str()), (print(CLARA).as_str(), print(BEN).as_str()));
+    // one key of two accounts is one thing with two names, and both can be read
+    assert!(clara.item.label.starts_with("clara, deploy: ssh-ed25519 "), "{clara:?}");
+    assert!(line.item.id.starts_with("line-") && line.item.label.contains("nobody"), "{line:?}");
+    assert_eq!((seen.cut, seen.passwords, seen.partial), (false, Passwords::KeysOnly, false));
+    assert_eq!(seen.sessions, Sessions::Of(vec![print(CLARA).as_str().to_string(), "by-password".into(), "-".into()]));
+
+    let [root, clara, deploy] = &seen.accounts[..] else { panic!("{seen:?}") };
+    assert_eq!([root.usage, clara.usage, deploy.usage], [AccountUse::Ours, AccountUse::OnePerson, AccountUse::Shared]);
+    let of = |names: &[&str]| Names::Of(names.iter().map(|name| (*name).to_string()).collect());
+    let stops = Stops { services: of(&["site.service", "node"]), jobs: of(&["/var/spool/cron/crontabs/deploy"]), root_jobs: of(&["/etc/cron.d/site"]), sites: of(&[]) };
+    assert_eq!((&deploy.stops, deploy.keys.len()), (&stops, 3));
+}
+
+#[test]
+fn what_the_server_could_not_read_is_never_a_good_answer() {
+    let mut found = all();
+    found.accounts[1].unread = vec!["/home/clara/.ssh/authorized_keys2".into()];
+    found.accounts[2].whose = Whose::Other { runs: Read::NotKnown };
+    found.other_ways = Read::NotKnown;
+    found.connections = Read::NotKnown;
+    let seen = look(found.clone()).unwrap();
+    assert_eq!((seen.cut, seen.passwords, seen.sessions), (true, Passwords::NotKnown, Sessions::NotKnown));
+    assert_eq!(seen.outside, ["clara: /home/clara/.ssh/authorized_keys2"]);
+    // her second file can hold the key of somebody else
+    assert_eq!((seen.accounts[1].usage, seen.accounts[2].usage, &seen.accounts[2].stops), (AccountUse::Shared, AccountUse::Shared, &Stops::default()));
+
+    found.sign_in = Read::Known(SignIn::Password);
+    found.other_ways = Read::Known(BTreeSet::from([OtherWay::Command("/usr/bin/keys %u".into()), OtherWay::Match("Match user anna".into())]));
+    found.accounts[1] = account("clara", Whose::Other { runs: Read::Known(BTreeSet::from([Runs::WebsitesNotRead])) }, &[CLARA]);
+    found.accounts[2].more_keys = 1;
+    let seen = look(found).unwrap();
+    assert_eq!((seen.cut, seen.passwords), (true, Passwords::Taken));
+    assert_eq!(seen.outside, ["AuthorizedKeysCommand /usr/bin/keys %u", "Match user anna"]);
+    assert_eq!((seen.accounts[1].usage, &seen.accounts[1].stops.sites), (AccountUse::Shared, &Names::NotKnown));
+
+    let refused = with(vec![own(no(No::Sshd(SshdNo::Broken)))], |owned, known| owned.look_at_accounts(known, APP, &mut OsRng)).unwrap_err();
+    assert_eq!(why(&refused), ("azworkspace-access-shell-answer", true));
+}
+
+#[test]
+fn a_person_who_leaves_goes_with_the_key_and_the_account() {
+    let items = [key(CLARA), everything("clara")];
+    let crontab = Runs::Job("/var/spool/cron/crontabs/clara".into());
+    let answers = vec![done(Done::Accounts(all())), ended(&[], &[crontab]), took(vec![], Read::Known(vec![])), done(Done::Accounts(without_clara()))];
+    let taken = take(&items, answers).unwrap();
+    assert_eq!((taken.gone, taken.left, taken.open, taken.back), (items.to_vec(), vec![], None, vec![]));
+    let stopped = Names::Of(vec!["/var/spool/cron/crontabs/clara".into()]);
+    assert_eq!(taken.kept, [Aside::Account { name: "clara".into(), stopped }]);
+    // only the key: no account is ended
+    let answers = vec![done(Done::Accounts(all())), took(vec![], Read::Known(vec![])), done(Done::Accounts(without_clara()))];
+    let taken = take(&items[..1], answers).unwrap();
+    assert_eq!((taken.gone, taken.left, taken.kept), (items[..1].to_vec(), vec![], vec![]));
+    // nothing to take: the server is asked all the same
+    assert_eq!(take(&[], vec![done(Done::Accounts(all()))]), Ok(Taken::default()));
+    // she had no account there
+    let answers = vec![done(Done::Accounts(without_clara())), no(No::NoAccount), done(Done::Accounts(without_clara()))];
+    assert_eq!(take(&items[1..], answers).unwrap().gone, items[1..]);
+}
+
+/// The keys go also when something of the account stays, and nobody is told that all is well.
+#[test]
+fn what_stays_keeps_the_step_open() {
+    let items = [key(CLARA), everything("clara")];
+    let after = |ending: Answer| {
+        let answers = vec![done(Done::Accounts(all())), ending, took(vec![], Read::Known(vec![])), done(Done::Accounts(without_clara()))];
+        let taken = take(&items, answers).unwrap();
+        assert_eq!((&taken.gone[..], &taken.left[..]), (&items[..1], &[][..]), "the account does not count as ended");
+        taken
+    };
+    let taken = after(ended(&[Runs::JobOfRoot("/etc/cron.d/clara".into()), Runs::Program("node".into())], &[]));
+    assert_eq!(open(&taken), ("azworkspace-access-open-remains", Some("clara: /etc/cron.d/clara, clara: node")));
+    assert_eq!(taken.kept, []);
+    let taken = after(done(Done::Ended { stays: Read::NotKnown, stopped: Read::NotKnown }));
+    assert_eq!(open(&taken), ("azworkspace-access-open-remains-unread", Some("clara")));
+    assert_eq!(taken.kept, [Aside::Account { name: "clara".into(), stopped: Names::NotKnown }]);
+    assert_eq!(open(&after(no(No::Runs))), ("azworkspace-access-open-remains-unread", Some("clara")));
+    assert_eq!(open(&after(no(No::NotRecorded))), ("azworkspace-access-open-remains", Some("clara")));
+}
+
+#[test]
+fn a_session_that_stays_open_is_no_success() {
+    let clara = || connection(4800, "clara", By::Key(print(CLARA)));
+    let ben = || connection(5000, "ben", By::NotKnown);
+    let after = |open: Read<Vec<Connection>>| {
+        let answers = vec![done(Done::Accounts(all())), took(vec![], open), done(Done::Accounts(without_clara()))];
+        take(&[key(CLARA)], answers).unwrap()
+    };
+    let taken = after(Read::Known(vec![clara()]));
+    assert_eq!((taken.gone, taken.left, taken.open), (vec![], vec![key(CLARA)], None));
+    let taken = after(Read::Known(vec![ben()]));
+    assert_eq!((&taken.gone[..], open(&taken)), (&[key(CLARA)][..], ("azworkspace-access-open-sessions", Some("ben (5000)"))));
+    let taken = after(Read::NotKnown);
+    assert_eq!((&taken.left[..], open(&taken).0), (&[key(CLARA)][..], "azworkspace-access-open-sessions-unread"));
+}
+
+#[test]
+fn a_key_that_is_there_again_is_a_question_to_a_person() {
+    let still = |name: &str| Still { login: login(name), file: "/x".into(), why: StillWhy::CameBack };
+    // `new` was made after the first look
+    let answers = vec![done(Done::Accounts(all())), took(vec![still("deploy"), still("new")], Read::Known(vec![])), done(Done::Accounts(all()))];
+    let taken = take(&[key(CLARA)], answers).unwrap();
+    assert_eq!((taken.gone, taken.left), (vec![], vec![key(CLARA)]));
+    let back: Vec<_> = taken.back.iter().map(|account| (account.name.as_str(), account.usage, account.everything().is_some())).collect();
+    assert_eq!(back, [("deploy", AccountUse::Shared, true), ("new", AccountUse::Ours, false)]);
+}
+
+#[test]
+fn a_file_that_cannot_be_read_and_a_line_that_is_no_key_stay_open() {
+    let mut after = without_clara();
+    after.accounts[1].unread = vec!["/home/deploy/.ssh/authorized_keys2".into()];
+    let answers = vec![done(Done::Accounts(all())), took(vec![], Read::Known(vec![])), done(Done::Accounts(after))];
+    let off = take(&[key(CLARA)], answers).unwrap_err();
+    assert_eq!((why(&off), off.why.get("names")), (("azworkspace-access-shell-unread", true), Some("deploy: /home/deploy/.ssh/authorized_keys2")));
+    // the settings of sshd can name other key files
+    let mut after = without_clara();
+    after.other_ways = Read::NotKnown;
+    let answers = vec![done(Done::Accounts(all())), took(vec![], Read::Known(vec![])), done(Done::Accounts(after))];
+    let taken = take(&[key(CLARA)], answers).unwrap();
+    assert_eq!((&taken.gone[..], open(&taken).0), (&[key(CLARA)][..], "azworkspace-access-shell-settings"));
+    // no order takes such a line out, so none is sent
+    let line = look(all()).unwrap().entries.remove(2).item;
+    let taken = take(&[line.clone()], vec![done(Done::Accounts(all())), done(Done::Accounts(all()))]).unwrap();
+    assert_eq!((taken.gone, taken.left), (vec![], vec![line]));
+}
+
+#[test]
+fn the_way_of_this_computer_into_the_server_stays() {
+    // these are refused without a word to the server
+    assert_eq!(why(&take(&[key(CLARA), key(APP)], vec![]).unwrap_err()), ("azworkspace-access-shell-own", false));
+    assert_eq!(why(&take(&[everything("../x")], vec![]).unwrap_err()), ("azworkspace-model-unknown", false));
+    // and this one before anything is changed
+    let ours = take(&[key(CLARA), everything("clara"), everything("root")], vec![done(Done::Accounts(all()))]).unwrap_err();
+    assert_eq!(why(&ours), ("azworkspace-access-shell-ours", false));
+    let kept = take(&[key(CLARA)], vec![done(Done::Accounts(all())), no(No::NotKept)]).unwrap_err();
+    assert_eq!(why(&kept), ("azworkspace-access-shell-keep", false));
+}
+
+#[test]
+fn an_account_comes_back_and_what_does_not_start_is_named() {
+    let back = |answer: Answer| with(vec![own(answer)], |owned, known| owned.bring_back(known, "clara", &mut OsRng));
+    assert_eq!(back(done(Done::Back { stays_away: BTreeSet::new() })), Ok(vec![]));
+    assert_eq!(back(done(Done::Back { stays_away: BTreeSet::from([Runs::Unit("site.service".into())]) })), Ok(vec!["site.service".to_string()]));
+    // the answer to an earlier try was lost
+    assert_eq!(back(no(No::NothingStopped)), Ok(vec![]));
+    assert_eq!(why(&back(no(No::NotRecorded)).unwrap_err()), ("azworkspace-orders-refused", true));
+    // an answer to another question
+    assert_eq!(why(&back(ended(&[], &[])).unwrap_err()), ("azworkspace-orders-no-answer", true));
+}

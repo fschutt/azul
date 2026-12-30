@@ -16,7 +16,7 @@ use std::{
 
 use azul_crypto::hash::{HashAlg, Hasher};
 
-use crate::{job_run::glob_match, standing::KeptFor, step_read::{self, Stands}};
+use crate::{job_run::glob_match, job_scripts::Scripts, standing::KeptFor, step_read::{self, Stands}};
 
 /// The most bytes of one entry, and of all caches of this machine together: the oldest entries go when they are larger.
 pub const MOST_ENTRY_BYTES: u64 = 4 << 30;
@@ -118,6 +118,7 @@ pub struct Listing {
     root: PathBuf,
     files: OnceCell<Vec<String>>,
     digests: RefCell<BTreeMap<Vec<String>, String>>,
+    scripts: Scripts,
     answers: bool,
     gh: bool,
     pages: bool,
@@ -125,7 +126,7 @@ pub struct Listing {
 
 impl Listing {
     pub fn new(root: &Path) -> Listing {
-        Listing { root: root.to_path_buf(), files: OnceCell::new(), digests: RefCell::new(BTreeMap::new()), answers: false, gh: false, pages: false }
+        Listing { root: root.to_path_buf(), files: OnceCell::new(), digests: RefCell::new(BTreeMap::new()), scripts: Scripts::of(root), answers: false, gh: false, pages: false }
     }
 
     /// The files of a workflow that is in no repository: there are none.
@@ -159,6 +160,11 @@ impl Listing {
 
     pub fn root(&self) -> &Path {
         &self.root
+    }
+
+    /// What the scripts of the checkout do: the jobs of a run start the same ones.
+    pub fn scripts(&self) -> &Scripts {
+        &self.scripts
     }
 
     /// A digest of the files that match the patterns: the names and the contents, in the order of the names. No file, no digest.
@@ -253,9 +259,11 @@ fn size_of(path: &Path) -> u64 {
 }
 
 /// Copies what stands in the folder of a job to a place of azci's own that is not there yet, a folder with everything in it, links as links. An
-/// error when it is more than `room`. `deep`: how many folders are above it.
+/// error when it is more than `room`. `deep`: how many folders are above it. The disk of the cache can take two names of the job for one: the second one would
+/// go through a link that the first one is, so it ends the copy.
 fn copy_into(from: Stands, to: &Path, room: &mut u64, deep: usize) -> Result<(), String> {
     let failed = |e: std::io::Error| crate::fsio::io_error(to, &e);
+    crate::disk_names::check_beside(to)?;
     match from {
         // it went while its folder was read
         Stands::Nothing => Ok(()),
@@ -263,7 +271,7 @@ fn copy_into(from: Stands, to: &Path, room: &mut u64, deep: usize) -> Result<(),
         Stands::Other(shown) => Err(step_read::no_file(&shown)),
         Stands::Folder(_) if deep >= step_read::MOST_DEEP => Err(format!("more than {} folders inside each other", step_read::MOST_DEEP)),
         Stands::Folder(folder) => {
-            fs::create_dir_all(to).map_err(failed)?;
+            fs::create_dir(to).map_err(failed)?;
             for name in folder.names()? {
                 if !crate::step_place::is_ours(&name.to_string_lossy()) {
                     copy_into(folder.at(&name)?, &to.join(&name), room, deep + 1)?;

@@ -38,7 +38,7 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use azlin_proto::placement::names::MapHash;
-use azlin_proto::placement::sign::{KeyRow, MapMemory, MapRow};
+use azlin_proto::placement::sign::{Dispute, KeyRow, MapMemory, MapRow};
 use serde::{Deserialize, Serialize};
 
 use super::config;
@@ -108,6 +108,12 @@ impl Seen {
     /// Server `id` was removed: none of its rows counts from now on.
     pub fn remove(&mut self, id: i64) {
         self.removed.insert(id);
+    }
+
+    /// Whether server `id` was removed, as far as this computer knows.
+    #[must_use]
+    pub fn was_removed(&self, id: i64) -> bool {
+        self.removed.contains(&id)
     }
 
     /// Whether a row of server `id` counted here before.
@@ -188,6 +194,14 @@ impl Seen {
         let older = |held: &MapMemory| held.epoch < map.epoch;
         if self.maps.get(&map.cluster).is_none_or(older) {
             self.maps.insert(map.cluster.clone(), map.clone());
+        }
+    }
+
+    /// Two signed maps of `cluster` have one number. It is remembered beside the newest map, so putting the old row back into the
+    /// database ends nothing. The map that ends it is a newer one, and that one takes the place of both ([`Seen::map`]).
+    pub fn disputed(&mut self, cluster: &str, dispute: &Dispute) {
+        if let Some(held) = self.maps.get_mut(cluster) {
+            held.dispute = Some(dispute.clone());
         }
     }
 

@@ -14,6 +14,7 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
+. "$ROOT/scripts/debug_key.sh"
 PORT="${AZ_DEBUG_PORT:-8791}"
 OUT_DIR="$ROOT/target/export_e2e"
 HOST_BIN="$ROOT/target/export_e2e/host"
@@ -54,7 +55,7 @@ cleanup() { kill "$APP_PID" 2>/dev/null || true; wait "$APP_PID" 2>/dev/null || 
 trap cleanup EXIT
 
 for i in $(seq 1 60); do
-  if curl -s -o /dev/null -X POST "http://localhost:$PORT/" \
+  if debug_curl -s -o /dev/null -X POST "http://localhost:$PORT/" \
        -H 'Content-Type: application/json' -d '{"op":"get_state"}' 2>/dev/null; then
     echo "  -> server ready (attempt $i)"; break
   fi
@@ -69,7 +70,7 @@ for LANG in rust c cpp python; do
   echo "=== Export + compile: $LANG ==="
   LDIR="$OUT_DIR/$LANG"; mkdir -p "$LDIR"
   RESP="$LDIR/response.json"
-  curl -s -X POST "http://localhost:$PORT/" -H 'Content-Type: application/json' \
+  debug_curl -s -X POST "http://localhost:$PORT/" -H 'Content-Type: application/json' \
     -d "{\"op\":\"export_code\",\"language\":\"$LANG\"}" -o "$RESP"
 
   # write the files from data.value.files

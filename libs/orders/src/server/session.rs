@@ -16,6 +16,7 @@ use azlin_known::{text_of, Read, Why};
 
 use super::{
     kernel::Moment,
+    processes::process,
     sockets::{held_by, sockets, Protocol, Socket, Use},
 };
 
@@ -40,18 +41,48 @@ pub(crate) fn above(stat: &str) -> Option<Above> {
     Some(Above { number: number.trim().parse().ok()?, name: name.to_string(), parent, began })
 }
 
+fn is_ssh(process: &&Above) -> bool {
+    process.name.starts_with("sshd") || process.name == "dropbear"
+}
+
 /// The process of the connection in the row of processes above this one, the nearest first.
 ///
 /// sshd starts a process for each connection. The one that listens is above it, and with a login that is not root there is a second one below it, which
 /// begins only after the sign-in. So it is the second one from the top, or the only one when systemd listens instead of sshd.
 pub(crate) fn connection(row: &[Above]) -> Option<&Above> {
-    let is_ssh = |process: &&Above| process.name.starts_with("sshd") || process.name == "dropbear";
     let ssh: Vec<&Above> = row.iter().skip_while(|process| !is_ssh(process)).take_while(is_ssh).collect();
     match ssh[..] {
         [] => None,
         [only] => Some(only),
         [.., connection, _] => Some(connection),
     }
+}
+
+/// The connection over which an order came.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CameBy {
+    /// The number of the process that sshd has for it.
+    pub process: u32,
+    /// The user who signed in. With `sudo` in between the program runs as root, and this is another one.
+    pub user: u32,
+}
+
+/// [`Read::NotThere`] when the program was not started over SSH.
+pub fn came_by() -> Read<CameBy> {
+    came_by_above(Path::new("/proc"), std::os::unix::process::parent_id())
+}
+
+fn came_by_above(proc: &Path, start: u32) -> Read<CameBy> {
+    row(proc, start).and_then(|row| match (connection(&row), row.iter().find(is_ssh)) {
+        // for a user who is not root, the nearest one runs as that user. For root it is the connection itself
+        (Some(connection), Some(nearest)) => match process(proc, nearest.number) {
+            Read::Known(nearest) => Read::Known(CameBy { process: connection.number, user: nearest.user }),
+            // it was above this process a moment ago
+            Read::NotThere => Read::NotKnown(Why::NoAnswer),
+            Read::NotKnown(why) => Read::NotKnown(why),
+        },
+        (Some(_) | None, _) => Read::NotThere,
+    })
 }
 
 /// The processes above `process`, the nearest first. `proc` is `/proc`.

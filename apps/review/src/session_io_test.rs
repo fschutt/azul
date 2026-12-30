@@ -1,6 +1,8 @@
 //! The order in which session archives are read and written, and which archive a file has: nothing marked is lost on the way to another
 //! file. No window.
 
+use azul_appkit::files::MainClose;
+
 use super::*;
 use crate::{
     lib_test::{file_named, scratch_folder},
@@ -350,6 +352,60 @@ fn a_write_that_failed_is_made_up_for_when_the_window_closes() {
     shelf.put(write_of("a.zip"));
     shelf.wrote(true);
     assert!(!shelf.is_unsaved());
+}
+
+/// The disk takes nothing at the moment the window closes: the window stays and says so, the marks are in it, and the next close writes them.
+#[test]
+fn marks_that_the_disk_refuses_at_a_close_are_written_by_the_next_one() {
+    let _words = crate::l10n::in_english();
+    let root = scratch_folder("session-io-refused-close", &[]);
+    let data = scratch_folder("session-io-refused-close-data", &[]);
+    let mut s = app(&root, &data);
+    let (plain, _) = keys_of(&root, "a.rs");
+    assert!(s.shelf.opened("a.rs") && s.shelf.was_read("a.rs", &plain));
+    s.keep(stroke(1));
+    let write = s.open_write(false);
+    assert!(s.shelf.put(write).is_some());
+    assert_eq!(s.shelf.wrote(false), Next::Nothing);
+    // a file stands where the folder of the archives has to be
+    let in_the_way = data.join(ABOUT.app_folder);
+    std::fs::write(&in_the_way, b"").expect("a file");
+    let kept = write_before_close(&mut s);
+    assert!(matches!(&kept, Kept::No(why) if !why.is_empty()), "{kept:?}");
+    assert_eq!(s.asked_to_close(&kept, &Kept::Yes), MainClose::Tell);
+    assert!(s.problem.as_deref().is_some_and(|told| told.contains("Close the window again")), "{:?}", s.problem);
+    assert_eq!(s.strokes.len(), 1);
+    assert!(s.shelf.may_save(), "the window that stays goes on writing");
+    std::fs::remove_file(&in_the_way).expect("it was there");
+    assert_eq!(write_before_close(&mut s), Kept::Yes);
+    let mut again = app(&root, &data);
+    assert!(again.shelf.opened("a.rs"));
+    assert_eq!(read(&mut again), 1);
+}
+
+/// One archive is refused and the open file's is written: the first is still on the shelf, and the window knows what it wrote itself (else it
+/// takes it for the marks of another window, and a stroke that is erased now would come back).
+#[test]
+fn a_window_that_stays_knows_which_archives_the_disk_has() {
+    let root = scratch_folder("session-io-half", &[]);
+    let data = scratch_folder("session-io-half-data", &[]);
+    let mut s = app(&root, &data);
+    let (plain, _) = keys_of(&root, "a.rs");
+    let refused = keys_of(&root, "b.rs").0;
+    std::fs::create_dir_all(data.join(&refused)).expect("a folder where the archive has to be");
+    assert!(s.shelf.opened("a.rs") && s.shelf.was_read("a.rs", &plain));
+    assert!(s.shelf.put(write_of(&refused)).is_some());
+    assert_eq!(s.shelf.wrote(false), Next::Nothing);
+    s.keep(stroke(1));
+    let write = s.open_write(false);
+    assert!(s.shelf.put(write).is_some());
+    s.shelf.writing = None;
+    s.shelf.open_failed = true;
+    assert!(matches!(write_before_close(&mut s), Kept::No(_)));
+    assert_eq!(s.shelf.newest(&refused), Some(&b"x"[..]), "it is tried again");
+    assert!(s.shelf.writing.is_none() && !s.shelf.is_unsaved());
+    let there = std::fs::read(data.join(&plain)).expect("the open file's archive");
+    assert_eq!(s.shelf.on_disk, Some(Arc::new(there)));
 }
 
 fn write_of(key: &str) -> Write {

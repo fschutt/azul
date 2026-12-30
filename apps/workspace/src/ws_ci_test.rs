@@ -133,7 +133,7 @@ fn the_switch_for_the_results_shows_what_was_kept_and_an_answer_for_another_repo
 #[test]
 fn allow_signs_what_is_shown_once_and_the_card_goes_when_it_is_signed() {
     let mut ws = shown("ci-jobs");
-    let text = r#"{"version": 1, "network": {"allow": ["ziglang.org"]}}"#;
+    let text = r#"{"version": 1, "network": {"jobs": {"ci.yml": {"test": ["ziglang.org"]}}}}"#;
     let proposal = Proposal::first("github.com/alice/shop", azci::workflows_view::Holds::Here, "main", &"a".repeat(40), Some(text)).expect("an azci.json");
     let waits = || Approving::Waits(Box::new(proposal.clone()));
     let root = ws.ci_ui.root().expect("a repository").to_path_buf();

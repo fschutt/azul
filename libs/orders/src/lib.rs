@@ -32,14 +32,16 @@ pub mod secret;
 pub mod send;
 #[cfg(unix)]
 pub mod server;
+mod shown;
 
-pub use answer::{answer_line, read_answer, Ended, Left, NoAnswer, Part, Refusal, StatePart, Unsure};
+pub use answer::{answer_line, read_answer, Ended, Left, NoAnswer, Part, Refusal, Seen, StatePart, Unsure};
 pub use claim::{Claim, ClaimEnded, ClaimNo, Claimed, NoKey, OwnerKey};
 pub use ids::{Digest, HexBytes, Number, Release, ServerId};
 pub(crate) use order::{copied_path, home_path};
 pub use order::{program_path, Act, Attached, Head, OrderSet, SetName};
 pub use sealed::{seal, Checked, NotRead, NotSealed, NotSigned, Sealed, ACT_MOST};
 pub use secret::SecretText;
+pub use shown::Shown;
 /// For the caller of this crate: the random numbers of the system, and memory that is wiped.
 pub use azul_crypto::rng::{OsRng, Rng};
 pub use zeroize::Zeroizing;

@@ -5,7 +5,7 @@
 //! ([`DriveAccess::permits`]). The old door goes by the same table.
 
 use azlin_proto::control::{Bucket as Row, BucketOp, DriveAccess, ReadOnlyWhy};
-use azlin_proto::units::ByteSize;
+use azlin_proto::units::{ByteSize, DbClock, UnixSecs};
 use azlin_regbase::LeaderTime;
 use azlin_wire::verbs::ObjectClass;
 
@@ -34,7 +34,7 @@ pub struct Around {
     pub home: Home,
     pub moves: Move,
     /// What the account held when it became read-only, once the leader has written that down.
-    pub frozen_at: Option<u64>,
+    pub frozen_at: Option<ByteSize>,
 }
 
 /// An account, as the control database has it.
@@ -84,7 +84,7 @@ impl Account {
     pub fn of(row: &Row, around: Around, now: LeaderTime) -> Account {
         let mut states = Vec::new();
         if let Some(until) = row.ban_until {
-            states.push(if after(now, until) {
+            states.push(if after(now, UnixSecs::new(until)) {
                 DriveAccess::Closed
             } else {
                 DriveAccess::Banned
@@ -102,11 +102,11 @@ impl Account {
             home: around.home,
             deletes_from: row
                 .lockdown_until
-                .filter(|until| !after(now, *until))
+                .filter(|until| !after(now, UnixSecs::new(*until)))
                 .and_then(|until| u64::try_from(until).ok())
                 .map(LeaderTime::from_secs),
             quota: row.quota_bytes,
-            frozen_at: around.frozen_at.map(ByteSize::new),
+            frozen_at: around.frozen_at,
         }
     }
 
@@ -160,8 +160,8 @@ impl Account {
 }
 
 /// Whether the second `until` is over at `now`. It belongs to the time after.
-fn after(now: LeaderTime, until: i64) -> bool {
-    u64::try_from(until).map_or(true, |until| now.as_secs() >= until)
+fn after(now: LeaderTime, until: UnixSecs<DbClock>) -> bool {
+    u64::try_from(until.get()).map_or(true, |until| now.as_secs() >= until)
 }
 
 /// What a client hears of the state that stood in his way.

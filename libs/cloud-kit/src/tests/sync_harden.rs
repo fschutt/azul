@@ -1655,10 +1655,8 @@ fn x_delta_azdrive_files_9_a_file_named_like_a_repository_never_lands_here_nor_g
                 "pass {pass}: {key} left the drive"
             );
         }
-        assert_eq!(
-            b.read(".e/HEAD").as_deref(),
-            Some(&b"ref: refs/heads/main\n"[..])
-        );
+        // The ordinary folder has its file, and no `HEAD` beside it that git could read (S0737).
+        assert!(b.read(".e/config").is_some() && b.read(".e/HEAD").is_none(), "pass {pass}");
         assert!(
             !index_of(&store).files.contains_key("sub/.git"),
             "pass {pass}: this computer's .git file went up"

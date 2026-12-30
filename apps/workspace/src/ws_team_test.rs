@@ -341,10 +341,35 @@ fn a_second_computer_of_the_same_person() {
     look(&mut anna);
     let other = anna.team.computers.iter().find(|computer| !computer.own).unwrap().id.clone();
     assert_eq!(anna.team.computers.len(), 2);
-    act(&mut anna, TeamAct::RemoveComputer(other));
+    // the page asks first, and a second press takes it out
+    act(&mut anna, TeamAct::AskRemoveComputer(other.clone()));
+    assert_eq!((&anna.sheet, anna.team.computers.len()), (&Sheet::Team(TeamSheet::Computer), 2));
+    look(&mut ws);
+    assert!(!ws.is_stranger());
+    act(&mut anna, TeamAct::RemoveComputer { device: other, leaves: Leaves::Replaced });
+    assert_eq!((&anna.sheet, anna.team.leaving.clone(), anna.team.computers.len()), (&Sheet::None, None, 1));
     act(&mut ws, TeamAct::Look);
     assert!(ws.is_stranger());
     has_forgotten(&laptop, &ws);
+}
+
+/// Links go on only when a computer of the same person signs them. For this computer and for one of somebody else nobody here does, so the press that
+/// promises it takes nothing out.
+#[test]
+fn nobody_promises_links_that_nobody_here_can_keep() {
+    let (at_anna, at_ben, folder) = (Desk::new("team-anna"), Desk::new("team-ben"), TempDir::new("team-folder"));
+    let mut anna = anna(&at_anna, &folder);
+    let _ben = ben(&at_ben, &folder, &mut anna);
+    look(&mut anna);
+    let all: Vec<(String, bool)> = anna.team.computers.iter().map(|computer| (computer.id.clone(), computer.own)).collect();
+    assert_eq!(all.len(), 2);
+    for (device, own) in all {
+        assert_eq!(whose(&anna, &device).map(|(_, whose)| whose), Some(if own { Whose::This } else { Whose::SomebodyElses }));
+        act(&mut anna, TeamAct::RemoveComputer { device, leaves: Leaves::Replaced });
+        assert_eq!((anna.team.computers.len(), anna.team.problem.clone()), (2, None));
+    }
+    act(&mut anna, TeamAct::AskRemoveComputer("0".repeat(32)));
+    assert_eq!(anna.sheet, Sheet::None, "no computer of the workspace");
 }
 
 /// A workspace of one person works as before, without any place, and the timer asks nothing.

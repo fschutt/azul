@@ -66,24 +66,31 @@ pub struct Switch {
     pub help: &'static str,
 }
 
+/// `--worker`: the meetings service.
+pub const WORKER_VAR: &str = "AZMEET_WORKER";
+/// `--join`: the meeting to join.
+pub const JOIN_VAR: &str = "AZMEET_JOIN";
+/// `--open`: the room to open.
+pub const OPEN_VAR: &str = "AZMEET_OPEN";
+
 /// Every AzMeet switch, in the order `--help` lists them. `AZMEET_NAME` is `--name` (its own
 /// field: the name typed in the lobby last time sits between the two).
 pub const SWITCHES: &[Switch] = &[
     Switch {
         flag: "--worker",
-        var: "AZMEET_WORKER",
+        var: WORKER_VAR,
         takes: Takes::Url("<URL>", &["off"]),
         help: "the meetings service, over the one saved in the settings; off: none",
     },
     Switch {
         flag: "--join",
-        var: "AZMEET_JOIN",
+        var: JOIN_VAR,
         takes: Takes::Text("<LINK>"),
         help: "join that meeting (a link or a code) at start",
     },
     Switch {
         flag: "--open",
-        var: "AZMEET_OPEN",
+        var: OPEN_VAR,
         takes: Takes::Text("<LINK>"),
         help: "open that room's view at start (joining it when this device is not in it)",
     },

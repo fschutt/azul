@@ -616,7 +616,7 @@ impl<'a> Server<'a> {
         self.refused(opened.status)?;
         let mut body = BufReader::with_capacity(LONGEST_PIECE, opened.body);
         let (mut shallow, mut whole, mut read) = (Vec::new(), Vec::new(), 0);
-        let mut next = |body: &mut dyn Read, read: &mut u64| {
+        let next = |body: &mut dyn Read, read: &mut u64| {
             self.left()?;
             let piece = piece(body).map_err(|e| self.broke(&e, *read, self.limits.pack))?;
             if let Piece::Data(data) = &piece {

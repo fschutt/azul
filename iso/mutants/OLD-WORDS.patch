@@ -1,0 +1,15 @@
+# row: S1139
+# why: a server with an old release comes into the metadata group because of what a voter said before its own update
+# killers: azinit:s3d::raft::voters_tests::an_old_word_of_a_voter_lets_nobody_in
+# replay: iso/scripts/mutants.sh --patch iso/mutants/OLD-WORDS.patch   (apply: git apply from the repository root; undo: git apply -R)
+--- a/iso/crates/azinit/src/s3d/raft/mod.rs
++++ b/iso/crates/azinit/src/s3d/raft/mod.rs
+@@ -1372,7 +1372,7 @@
+         let said = self.ask(&all).await;
+         let needed = group::needed(
+             azlin_proto::raft::PROTOCOL,
+-            others.keys().map(|id| said.get(id).copied()),
++            others.iter().map(|(id, node)| word(id, node)),
+         );
+         for (id, node) in &ask {
+             let said = said.get(id).copied();

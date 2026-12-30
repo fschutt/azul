@@ -1,6 +1,6 @@
 //! The calls that read, list and delete, and those about the node itself.
 
-use std::sync::Arc;
+use std::{sync::Arc, time::Duration};
 
 use azlin_content::{
     pack::{pack_id, pack_name},
@@ -27,6 +27,7 @@ use crate::{
     client::{unwritable, Client, Unanswered},
     fault::{Lost, NoLink, NotDone},
     link::{Broke, Sending},
+    node::NodeAt,
     nodes::Whom,
 };
 
@@ -66,11 +67,11 @@ impl Client {
     /// The storage could not be asked, or what came is not this pack.
     pub async fn pack(&self, space: SpaceId, pack: PackId) -> Result<Found<Vec<u8>>, NotDone> {
         let read = self.read(space, Wanted::Pack { id: pack }, 0, HowMuch::ToTheEnd);
-        match self.until_stopped(read).await? {
+        match self.until_stopped(Box::pin(read)).await? {
             Found::Here(part) if pack_id(&pack_name(&part.bytes)) == pack => {
                 Ok(Found::Here(part.bytes))
             }
-            Found::Here(_) => Err(NotDone::Unknown(Lost::Odd)),
+            Found::Here(_) => Err(NotDone::NoAnswer(Lost::Odd)),
             Found::NotThere => Ok(Found::NotThere),
         }
     }
@@ -90,8 +91,8 @@ impl Client {
         length: u64,
     ) -> Result<Found<Part>, NotDone> {
         let count = ReadLength::new(length).ok_or_else(unwritable)?;
-        self.until_stopped(self.read(space, object.into(), from, HowMuch::Bytes { count }))
-            .await
+        let read = self.read(space, object.into(), from, HowMuch::Bytes { count });
+        self.until_stopped(Box::pin(read)).await
     }
 
     pub(crate) async fn read(
@@ -136,7 +137,7 @@ impl Client {
         answer
             .said
             .answers(&question)
-            .map_err(|_| NotDone::Unknown(Lost::Odd))?;
+            .map_err(|_| NotDone::NoAnswer(Lost::Odd))?;
         Ok(Found::Here(Part {
             bytes: answer.body,
             whole: answer.said.whole.get(),
@@ -165,12 +166,12 @@ impl Client {
                 most,
             })
         };
-        self.until_stopped(async {
+        self.until_stopped(Box::pin(async {
             let answer = self
                 .ask(make, Bytes::new(), Objects::MOST, Whom::Anybody)
                 .await;
             let answer = answer.map_err(Unanswered::into_not_done)?;
-            let odd = |_| NotDone::Unknown(Lost::Odd);
+            let odd = |_| NotDone::NoAnswer(Lost::Odd);
             let objects = Objects::decode(&answer.body)
                 .map_err(odd)?
                 .objects
@@ -182,18 +183,18 @@ impl Client {
             };
             for object in &objects {
                 if object.name.class() != class || last.is_some_and(|last| *last >= object.name) {
-                    return Err(NotDone::Unknown(Lost::Odd));
+                    return Err(NotDone::NoAnswer(Lost::Odd));
                 }
                 last = Some(&object.name);
             }
             if objects.is_empty() && answer.said.rest == Rest::More {
-                return Err(NotDone::Unknown(Lost::Odd));
+                return Err(NotDone::NoAnswer(Lost::Odd));
             }
             Ok(Page {
                 objects,
                 rest: answer.said.rest,
             })
-        })
+        }))
         .await
     }
 
@@ -216,7 +217,7 @@ impl Client {
             names: List::<ObjectName, 1, NAMES_MOST>::new(names).ok_or_else(unwritable)?,
         };
         let body = Bytes::from(question.encode().map_err(|_| unwritable())?);
-        self.until_stopped(async {
+        self.until_stopped(Box::pin(async {
             // The note of an upload goes first. Otherwise it would say of a pack that it is in the
             // storage, after this device itself has deleted it.
             for name in question.names.as_slice() {
@@ -234,7 +235,7 @@ impl Client {
                 .into_iter()
                 .map(|(name, became)| (name.clone(), *became))
                 .collect())
-        })
+        }))
         .await
     }
 
@@ -244,12 +245,12 @@ impl Client {
     ///
     /// No node could be asked.
     pub async fn ping(&self) -> Result<PingAnswer, NotDone> {
-        self.until_stopped(async {
+        self.until_stopped(Box::pin(async {
             let answer = self
                 .ask(|_| Ok(Ping {}), Bytes::new(), 0, Whom::Anybody)
                 .await;
             Ok(answer.map_err(Unanswered::into_not_done)?.said)
-        })
+        }))
         .await
     }
 
@@ -272,7 +273,7 @@ impl Client {
     /// were still on its way, it would come after the second one, and the storage would take the
     /// second token for a stolen one.
     pub async fn refresh(&self) -> Result<RefreshAnswerWire, NotDone> {
-        self.until_stopped(async {
+        self.until_stopped(Box::pin(async {
             let account = self
                 .pool
                 .account()
@@ -282,8 +283,19 @@ impl Client {
                 .tour(Whom::Leader, &mut OsRng)
                 .map_err(NotDone::NoNode)?;
             let mut last = NotDone::NoNode(NoLink::NoneKnown);
-            for node in tour.once(&self.limits) {
-                let link = match self.pool.dial(&node, self.chart.has(), None).await {
+            let mut left: Vec<NodeAt> = tour.once(&self.limits).collect();
+            while !left.is_empty() {
+                let reached = Box::pin(self.pool.stranger(left.clone(), &self.nodes)).await;
+                let (at, node) = match reached {
+                    Ok(reached) => reached,
+                    // None of them answers.
+                    Err((_, why)) => {
+                        last = NotDone::NoNode(why);
+                        break;
+                    }
+                };
+                left.retain(|other| *other != at);
+                let link = match Box::pin(self.pool.greet(node, self.chart.has(), None)).await {
                     Ok(link) => link,
                     Err(why) => {
                         last = NotDone::NoNode(why);
@@ -326,6 +338,13 @@ impl Client {
                         }) => {
                             return Err(NotDone::Unknown(Lost::NotSaid));
                         }
+                        Refusal::RetryAfter(RetryAfter {
+                            why: WhyWait::TooFew,
+                            wait,
+                        }) => NotDone::Later {
+                            why,
+                            after: Duration::from_millis(wait.get()),
+                        },
                         why => NotDone::Refused(why),
                     },
                     Err(Broke::NotSent) => NotDone::NoNode(NoLink::Ended),
@@ -333,7 +352,7 @@ impl Client {
                 };
             }
             Err(last)
-        })
+        }))
         .await
     }
 }

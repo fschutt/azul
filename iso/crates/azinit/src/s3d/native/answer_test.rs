@@ -51,6 +51,7 @@ fn every_refusal_can_be_written() {
         (Refused::Missing(Missing::Object), Status::NotFound),
         (Refused::NotReadable, Status::RetryAfter),
         (Refused::NotNow, Status::RetryAfter),
+        (Refused::TooFew, Status::RetryAfter),
         (Refused::TooFast { seconds: 0 }, Status::RetryAfter),
         (Refused::TooFast { seconds: 3 }, Status::RetryAfter),
         (Refused::TooFast { seconds: u64::MAX }, Status::RetryAfter),
@@ -115,4 +116,24 @@ fn the_wait_is_the_one_that_was_asked_for() {
     assert_eq!(wait(3), 3_000);
     assert_eq!(wait(0), Wait::LEAST);
     assert_eq!(wait(u64::MAX), Wait::MOST);
+}
+
+/// Two different answers: "nothing was done, too few are there" and "it may have been done". RED when they are one
+/// word again: a client then tells its user of a read that "whether it was done is not known".
+#[test]
+fn too_few_servers_and_a_lost_answer_are_two_answers() {
+    let why = |refused: Refused| match refused.told() {
+        Told::Refusal(Refusal::RetryAfter(told), _) => told.why,
+        other => panic!("{other:?}"),
+    };
+    let few = NodeError::Unavailable("3 of 6 shards readable".to_string());
+    let lost = NodeError::MaybeApplied("no answer".to_string());
+    let few = Refused::by_store(&few, "reading a head");
+    let lost = Refused::by_store(&lost, "committing an object");
+    assert_eq!(why(few.clone()), WhyWait::TooFew);
+    assert_eq!(why(lost.clone()), WhyWait::Node);
+    // behind a step that may have counted, nobody may promise that nothing was done
+    assert_eq!(why(few.after_a_step()), WhyWait::Node);
+    assert_eq!(why(lost.after_a_step()), WhyWait::Node);
+    assert_eq!(Refused::NotReadable.after_a_step(), Refused::NotReadable);
 }

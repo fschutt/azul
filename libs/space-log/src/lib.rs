@@ -33,7 +33,8 @@
 //!
 //! When the last entry that it took does not count any more, or is in no history of the new one, it asks [`part()`] for the newest entry
 //! that both have. From there it goes on, and what only this device has is offered again. So a file that a false entry took away comes
-//! back. For the next time it keeps [`Parting::remember`].
+//! back. For the next time it keeps [`Parting::remember`]. When entries of this device still count and nothing says why the storage does not
+//! have them, it goes on from nowhere and tells the person ([`Ours::Count`], [`Ours::CountUpTo`]).
 //!
 //! A device that is new in the space, or has lost its note, reads back to the newest checkpoint once ([`LookBack`]). Without that it could
 //! not say after a restore what it has in common with the storage.

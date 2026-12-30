@@ -31,6 +31,6 @@ fn a_forged_sheet_size_and_a_workbook_that_asks_too_much_work_are_said_in_words_
     let _language = crate::l10n::set_locale("de-DE");
     let (size_de, work_de) = (refusal(&size), refusal(&work));
     let _language = crate::l10n::set_locale("en-US");
-    assert!(size_de.starts_with("Diese alte Arbeitsmappe gibt 4294967295 Zeilen und 65535 Spalten an"), "{size_de}");
-    assert!(work_de.contains("rund 7581 Millionen Zellen") && work_de.contains("Limit: 4000 Millionen"), "{work_de}");
+    assert!(size_de.starts_with("Diese alte Arbeitsmappe gibt ein Blatt mit 4294967295 Zeilen und 65535 Spalten an"), "{size_de}");
+    assert!(work_de.contains("rund 7581 Millionen Zellen") && work_de.contains("Die Grenze liegt bei 4000 Millionen"), "{work_de}");
 }

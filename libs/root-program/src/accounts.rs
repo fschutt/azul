@@ -1,0 +1,297 @@
+//! The orders about the accounts of a server: whose keys sign in over SSH, and how that ends.
+//!
+//! ```text
+//! Look                                       each account with its keys and with what runs for it, and the open connections
+//! End { account: clara }                     whatever runs for `clara` ends, and does not start again with the server
+//! TakeKeys { keys: [...], keep: SHA256:... } the keys go out of all key files, and the connections that they opened end
+//! BringBack { account: clara }               what `End` stopped starts again
+//! ```
+//!
+//! Which keys belong to a person who leaves is decided in the app. When everything of the person's own account ends too, the app sends `End` first: a
+//! program that runs can write the key back.
+//!
+//! What this cannot do: put somebody out who was root here and prepared for it. A program of root that writes a key back, another SSH server, or another
+//! account of that person stays. A key that comes back is in the list of the next `Look`.
+
+use std::collections::BTreeSet;
+
+use serde::{Deserialize, Serialize};
+
+use crate::{Seen, Shown, SignIn, SshdNo};
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case", deny_unknown_fields)]
+pub enum Order {
+    /// Who can sign in, and what runs for whom. Nothing is changed.
+    Look,
+    /// Takes these keys out of the key files of all accounts, and ends the connections that they opened. `keep` is the key of the app itself. The order is
+    /// refused when that one would no longer let the app in.
+    TakeKeys { keys: BTreeSet<KeyPrint>, keep: KeyPrint },
+    /// Ends all programs and services of an account. The account, its files and its keys stay. Refused for root and for the account that the app signs in
+    /// with.
+    End { account: Login },
+    /// Starts again what [`Order::End`] stopped.
+    BringBack { account: Login },
+}
+
+impl Order {
+    /// For the record of the orders on the server.
+    #[must_use]
+    pub fn word(&self) -> &'static str {
+        match self {
+            Order::Look => "accounts-look",
+            Order::TakeKeys { .. } => "accounts-take-keys",
+            Order::End { .. } => "accounts-end",
+            Order::BringBack { .. } => "accounts-bring-back",
+        }
+    }
+}
+
+/// The name of an account, for example `deploy` or `CORP\clara`. It becomes a part of the path of a crontab, so it has no `/` and no control character.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(try_from = "String", into = "String")]
+pub struct Login(String);
+
+/// A text that is no name of an account.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct NoLogin;
+
+impl std::fmt::Display for NoLogin {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("no name of an account")
+    }
+}
+
+impl std::error::Error for NoLogin {}
+
+impl TryFrom<String> for Login {
+    type Error = NoLogin;
+
+    fn try_from(text: String) -> Result<Login, NoLogin> {
+        let is_foreign = |letter: char| matches!(letter, '/' | ':') || letter.is_control();
+        if text.is_empty() || text.len() > 256 || text.starts_with(['.', '-']) || text.contains(is_foreign) { Err(NoLogin) } else { Ok(Login(text)) }
+    }
+}
+
+impl From<Login> for String {
+    fn from(login: Login) -> String {
+        login.0
+    }
+}
+
+impl Login {
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+/// The fingerprint of a public key, as `ssh-keygen -l` and sshd write it: `SHA256:` and 43 characters.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(try_from = "String", into = "String")]
+pub struct KeyPrint(String);
+
+/// A text that is no such fingerprint.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct NoKeyPrint;
+
+impl std::fmt::Display for NoKeyPrint {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("no fingerprint of a public key")
+    }
+}
+
+impl std::error::Error for NoKeyPrint {}
+
+impl TryFrom<String> for KeyPrint {
+    type Error = NoKeyPrint;
+
+    fn try_from(text: String) -> Result<KeyPrint, NoKeyPrint> {
+        let digits = text.strip_prefix("SHA256:").ok_or(NoKeyPrint)?;
+        let fits = digits.len() == 43 && digits.bytes().all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'+' | b'/'));
+        if fits { Ok(KeyPrint(text)) } else { Err(NoKeyPrint) }
+    }
+}
+
+impl From<KeyPrint> for String {
+    fn from(print: KeyPrint) -> String {
+        print.0
+    }
+}
+
+impl KeyPrint {
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Done {
+    Accounts(Accounts),
+    TookKeys(TookKeys),
+    /// `stays` is what of the account still runs or can start again. Empty: nothing. Not known: it could not be looked at again.
+    ///
+    /// `stopped` is what [`Order::BringBack`] starts again, also after an earlier [`Order::End`].
+    ///
+    /// A list that is too long for an answer is not known either.
+    Ended { stays: Seen<BTreeSet<Runs>>, stopped: Seen<BTreeSet<Runs>> },
+    /// What did not start again. Empty: everything did.
+    Back { stays_away: BTreeSet<Runs> },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Accounts {
+    /// The accounts with a key, and the ones whose key files could not be read.
+    pub accounts: Vec<Account>,
+    pub sign_in: Seen<SignIn>,
+    /// How somebody can sign in without a line in a key file.
+    pub other_ways: Seen<BTreeSet<OtherWay>>,
+    /// The open connections, without the one of this order.
+    pub connections: Seen<Vec<Connection>>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Account {
+    pub login: Login,
+    pub whose: Whose,
+    pub keys: Vec<Key>,
+    /// How many more lines its key files have. An answer has room for a certain number only.
+    pub more_keys: usize,
+    /// Its key files that could not be read. One of them can hold more keys.
+    pub unread: Vec<Shown>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Whose {
+    /// Root, or the account that the app signs in with. [`Order::End`] does not take it.
+    Ours,
+    /// Not known: a part of it could not be read, so it can be the account of a service.
+    Other { runs: Seen<BTreeSet<Runs>> },
+}
+
+/// A line of a key file.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Key {
+    /// `about` is the type of the key and the words behind it, for example `ssh-ed25519 clara@laptop`.
+    Is { print: KeyPrint, about: Shown },
+    /// This program does not understand the line, and sshd may. A person has to look at it.
+    Unreadable { line: Shown },
+}
+
+/// Something that runs for an account or starts by itself.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Runs {
+    /// A service of the server that runs as the account, or the timer or socket that starts one, for example `site.timer`.
+    Unit(Shown),
+    /// A service that the account started without root (`systemctl --user`).
+    OwnUnit(Shown),
+    /// The services of the account start with the server, also when nobody signs in (`loginctl enable-linger`).
+    Lingers,
+    /// The crontab of the account, or a job for later (`at`).
+    Job(Shown),
+    /// A file of root with a line that starts something as this account, for example `/etc/cron.d/site`. No order changes it.
+    JobOfRoot(Shown),
+    /// Another program. In a look only the ones that belong to no SSH connection are listed.
+    Program(Shown),
+    /// A website that azproxy serves as the account, for example `example.org`. Only a look lists it.
+    Website(Shown),
+    /// azproxy runs as the account, and the names of its websites could not be read.
+    WebsitesNotRead,
+}
+
+/// A way in without a line in a key file.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum OtherWay {
+    /// A program tells sshd which keys are good (`AuthorizedKeysCommand`).
+    Command(Shown),
+    /// Whoever has a certificate of this authority gets in (`TrustedUserCAKeys`).
+    Authority(Shown),
+    /// Settings for some connections only, for example `Match address 10.0.0.0/8`. For them other key files can count.
+    Match(Shown),
+}
+
+/// An open SSH connection.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Connection {
+    /// The number of its process.
+    pub process: u32,
+    pub login: Shown,
+    pub by: By,
+}
+
+/// How a connection was signed in, as sshd wrote it down.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum By {
+    Key(KeyPrint),
+    /// With a password, for example.
+    NoKey,
+    /// The journal has no line about it.
+    NotKnown,
+}
+
+/// What came of [`Order::TakeKeys`].
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TookKeys {
+    /// Where one of the keys can still be. Empty: they are in no key file any more.
+    pub still: Vec<Still>,
+    /// The connections of these keys that did not end, and the ones of which nobody knows how they were signed in. Not known: nobody can say which key
+    /// opened which connection, and none was ended.
+    pub open: Seen<Vec<Connection>>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub struct Still {
+    pub login: Login,
+    pub file: Shown,
+    pub why: StillWhy,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum StillWhy {
+    /// The file could not be read, so a key can be in it.
+    NotRead,
+    /// The file could not be written.
+    NotWritten,
+    /// The key was gone, and it is there again. A program of the account writes it back.
+    CameBack,
+}
+
+/// Why an order about the accounts was not carried out.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum No {
+    /// The accounts of the server could not be listed.
+    Accounts,
+    /// More accounts than this program asks sshd about.
+    TooMany,
+    /// The server has no account with this name.
+    NoAccount,
+    /// sshd did not say where the keys are.
+    Sshd(SshdNo),
+    /// It could not be found out which account the app signed in with.
+    OwnLogin,
+    /// Root, or the account that the app signs in with.
+    Ours,
+    /// The key of the app is not in the key file of the account that the app signs in with. Without the other keys nobody might get in.
+    NotKept,
+    /// The order would take the key of the app itself.
+    WouldTakeOwn,
+    /// What runs for the account could not be read.
+    Runs,
+    /// What is stopped could not be written down first, so nobody could bring it back.
+    NotRecorded,
+    /// Nothing of this account was stopped here.
+    NothingStopped,
+}
+
+#[cfg(test)]
+#[path = "accounts_test.rs"]
+mod accounts_test;

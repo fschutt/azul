@@ -123,7 +123,7 @@ On a server, `/var/lib/azproxy/` holds the key of the proxy and one folder for e
 
 ## Works with
 
-- [AzDrive](/apps): New folder from template and Package as page make the same folders and files as `azproxy`.
-- [AzWorkspace](/apps/workspace): the Pages section lists the pages, the servers, the versions and the rollouts.
+- [AzDrive](/apps): New from template makes a folder with an `azproxy.json`, and Package as website makes the same file as `azproxy package`.
+- [AzWorkspace](/apps/workspace): the Websites section lists the websites, their versions and the rollouts.
 - [Storage Server](/storage/docs): a proxy takes its files from a public link of a drive.
 - [Azlin CI](/ci/docs): a build in CI ends in a `.sdt` file that `azproxy deploy` puts on the servers.

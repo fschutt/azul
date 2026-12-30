@@ -6,6 +6,10 @@ use crate::{
     item::{Item, Kind, Mark},
     left::Left,
     machine::Finding,
+    numbers::Line,
+    room::Room,
+    sessions::is_ssh,
+    share::Whose,
 };
 
 /// The most lines and bytes that come with an alert.
@@ -48,8 +52,8 @@ pub enum Cause {
     WentBack,
     /// The package manager says that the file is its own and unchanged. Root can forge that.
     Package { name: String },
-    /// A job of azci on this server.
-    Job,
+    /// A job of azci on this server. `name` is empty when it could not be seen which one.
+    Job { name: String },
     #[serde(other)]
     NotKnown,
 }
@@ -64,6 +68,27 @@ pub enum Ending {
     Killed,
     #[serde(other)]
     NotKnown,
+}
+
+/// Where a sign-in came from.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "t", rename_all = "kebab-case")]
+pub enum Origin {
+    /// The address, or the name that the ssh service looked up for it.
+    Address { address: String },
+    /// Nobody wrote it down, for example on a server without systemd-logind.
+    #[serde(other)]
+    NotKnown,
+}
+
+impl Origin {
+    #[must_use]
+    pub fn words(&self) -> String {
+        match self {
+            Origin::Address { address } => format!("from {address}"),
+            Origin::NotKnown => "from an address that is not known".to_string(),
+        }
+    }
 }
 
 /// A sandbox around a program that is not trusted. It counts the system calls that it refused.
@@ -89,6 +114,76 @@ impl Wall {
     }
 }
 
+/// A list of the watch that has a limit ([`crate::share`]).
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(tag = "t", rename_all = "kebab-case")]
+pub enum List {
+    Ports,
+    Setuid,
+    Processes,
+    /// The connections that the account of the watch made to other servers.
+    Connections,
+    /// The entries of a folder, or the lines of a file.
+    Entries { path: String },
+    /// The changes that are told one by one. `weight` is the one of the heaviest that was left out.
+    Changes { weight: Weight },
+    /// The names that are told one by one in a minute.
+    Names { of: Group, weight: Weight },
+    #[serde(other)]
+    NotKnown,
+}
+
+/// Things that have a name and are told once a minute for each.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(tag = "t", rename_all = "kebab-case")]
+pub enum Group {
+    /// Programs that this service never starts.
+    Child { service: String },
+    /// Servers that this service never connects to.
+    Connected { service: String },
+    /// Accounts that signed in: the ones for people, or the others.
+    SignIn { has_shell: bool },
+    /// Decoy files.
+    Touched,
+    #[serde(other)]
+    NotKnown,
+}
+
+/// What found no place in a list: whose it is, and how much of it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LeftOut {
+    pub list: List,
+    pub whose: Whose,
+    pub count: u64,
+}
+
+impl LeftOut {
+    /// One sentence. The path in it may be the words of an attacker.
+    #[must_use]
+    pub fn sentence(&self) -> String {
+        let (whose, count) = (self.whose.word(), self.count);
+        match &self.list {
+            List::Ports => format!("{whose} has more open ports than are looked at: {count} are left out"),
+            List::Setuid => format!("{whose} has more setuid programs than are looked at: {count} are left out"),
+            List::Processes => format!("{whose} has more processes than are looked at: {count} are left out"),
+            List::Connections => format!("{whose} has more connections to other servers than are looked at: {count} are left out"),
+            List::Entries { path } => format!("{path} has more entries than are looked at: {count} or more are left out"),
+            List::Changes { .. } => format!("{whose} changed more ports or programs than are told one by one: {count} more"),
+            List::Names { of, .. } => {
+                let names = match of {
+                    Group::Child { service } => format!("{service} started programs it never starts, more"),
+                    Group::Connected { service } => format!("{service} connected to servers it never connects to, more"),
+                    Group::SignIn { .. } => "accounts signed in, more".to_string(),
+                    Group::Touched => "files were opened that only look like a key, more".to_string(),
+                    Group::NotKnown => "there is more".to_string(),
+                };
+                format!("{names} than are told one by one: {count} more")
+            }
+            List::NotKnown => format!("{whose} has more than is looked at: {count} are left out"),
+        }
+    }
+}
+
 /// What was seen.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "t", rename_all = "kebab-case")]
@@ -96,6 +191,8 @@ pub enum What {
     /// The server has an item that is missing in its approved state, for example a new open port.
     Added { item: Item, is: Mark, cause: Cause },
     Changed { item: Item, was: Mark, is: Mark, cause: Cause },
+    /// A job opened ports. One alert for all of them, and how many: a job can open any number.
+    PortsOfJob { name: String },
     Removed { item: Item, was: Mark, cause: Cause },
     /// An item that was reported is back in its approved state.
     Back { item: Item },
@@ -120,11 +217,16 @@ pub enum What {
     /// The folder of the updates holds this many files that could not be read.
     LeftNotRead { files: u64 },
     /// Somebody signed in over ssh. `has_shell`: the account is one for people.
-    SignIn { user: String, has_shell: bool },
+    SignIn { user: String, has_shell: bool, from: Origin },
+    /// Systemd has a session of somebody who came from outside, and no process of ssh said who is in ([`crate::sessions`]). `by` is the service that let the
+    /// person in, `process` the first process of the session. When that is ssh, other sign-ins may be missed too.
+    SignInNotRead { user: String, has_shell: bool, from: Origin, by: String, process: u32 },
     /// The watch was restarted while the server kept running.
     BeganAgain { ended: Ending, cause: Cause },
     /// The watch was asked to end.
     Ends,
+    /// A list was too short for all that is there, so something may be missing in it.
+    NotAll { left: LeftOut },
     /// This many alerts were dropped because their receiver was unreachable for too long.
     LeftOut { count: u64 },
     /// Another server has given no sign of life since then.
@@ -151,10 +253,46 @@ impl What {
             What::Added { item, cause, .. } => explained(cause).unwrap_or(if is_loopback(item) { Weight::Note } else { Weight::Critical }),
             What::Changed { cause, .. } => explained(cause).unwrap_or(Weight::Critical),
             What::Removed { item, cause, .. } => explained(cause).unwrap_or(if item.kind == Kind::Port { Weight::Note } else { Weight::Warning }),
-            What::Touched { .. } | What::Connected { .. } | What::SignIn { has_shell: false, .. } | What::Child { .. } | What::Refused { wall: Wall::Runner, .. } | What::Silent { .. } | What::OtherBaseline { .. } | What::AlertsMissing { .. } | What::UnknownStart { .. } => Weight::Critical,
+            What::Touched { .. } | What::Connected { .. } | What::SignIn { has_shell: false, .. } | What::SignInNotRead { has_shell: false, .. } | What::Child { .. } | What::Refused { wall: Wall::Runner, .. } | What::Silent { .. } | What::OtherBaseline { .. } | What::AlertsMissing { .. } | What::UnknownStart { .. } => Weight::Critical,
             What::BeganAgain { cause, .. } => explained(cause).unwrap_or(Weight::Warning),
-            What::Hole { .. } | What::NotLooked { .. } | What::Weak { .. } | What::Left { .. } | What::LeftNotRead { .. } | What::Refused { wall: Wall::JobBox | Wall::NotKnown, .. } | What::Ends | What::LeftOut { .. } | What::HearsNobody { .. } | What::NotKnown => Weight::Warning,
-            What::SignIn { has_shell: true, .. } | What::Back { .. } | What::LeftNoMore { .. } | What::HeardAgain { .. } => Weight::Note,
+            What::NotAll { left } => match (&left.list, left.whose) {
+                (List::Changes { weight } | List::Names { weight, .. }, _) => *weight,
+                (List::Ports | List::Setuid | List::Processes | List::Connections | List::Entries { .. } | List::NotKnown, whose) => match whose {
+                    // only root can hide something there, and root can do more than that
+                    Whose::Root => Weight::Warning,
+                    Whose::Account { .. } | Whose::HighNumbers | Whose::NotKnown => Weight::Critical,
+                },
+            },
+            What::Hole { .. } | What::NotLooked { .. } | What::SignInNotRead { has_shell: true, .. } | What::Weak { .. } | What::Left { .. } | What::LeftNotRead { .. } | What::Refused { wall: Wall::JobBox | Wall::NotKnown, .. } | What::Ends | What::LeftOut { .. } | What::HearsNobody { .. } | What::NotKnown => Weight::Warning,
+            What::PortsOfJob { .. } | What::SignIn { has_shell: true, .. } | What::Back { .. } | What::LeftNoMore { .. } | What::HeardAgain { .. } => Weight::Note,
+        }
+    }
+
+    /// Who can make alerts of this kind in any number: the service, the account, the address of a sign-in. Empty where that is always the same one. In a full
+    /// room the one who has the most places gives one to another ([`crate::numbers`]).
+    #[must_use]
+    pub fn maker(&self) -> String {
+        match self {
+            What::Child { service, .. } | What::Connected { service, .. } => service.clone(),
+            What::Added { item, is: mark, .. } | What::Changed { item, is: mark, .. } | What::Removed { item, was: mark, .. } => item.whose(mark).word(),
+            What::PortsOfJob { name } => job(name),
+            What::SignIn { user, from, .. } | What::SignInNotRead { user, from, .. } => format!("{user} {}", from.words()),
+            What::NotAll { left } => left.whose.word(),
+            What::Silent { server, .. } | What::HeardAgain { server } | What::OtherBaseline { server } | What::AlertsMissing { server, .. } | What::UnknownStart { server, .. } => server.clone(),
+            What::Hole { program, .. } => program.clone(),
+            What::Back { .. }
+            | What::Refused { .. }
+            | What::Touched { .. }
+            | What::NotLooked { .. }
+            | What::Weak { .. }
+            | What::Left { .. }
+            | What::LeftNoMore { .. }
+            | What::LeftNotRead { .. }
+            | What::BeganAgain { .. }
+            | What::Ends
+            | What::LeftOut { .. }
+            | What::HearsNobody { .. }
+            | What::NotKnown => String::new(),
         }
     }
 
@@ -164,6 +302,7 @@ impl What {
         match self {
             What::Added { .. } => "added",
             What::Changed { .. } => "changed",
+            What::PortsOfJob { .. } => "ports-of-job",
             What::Removed { .. } => "removed",
             What::Back { .. } => "back",
             What::Child { .. } => "child",
@@ -177,8 +316,10 @@ impl What {
             What::Touched { .. } => "touched",
             What::Connected { .. } => "connected",
             What::SignIn { .. } => "sign-in",
+            What::SignInNotRead { .. } => "sign-in-not-read",
             What::BeganAgain { .. } => "began-again",
             What::Ends => "ends",
+            What::NotAll { .. } => "not-all",
             What::LeftOut { .. } => "left-out",
             What::Silent { .. } => "silent",
             What::HeardAgain { .. } => "heard-again",
@@ -196,6 +337,7 @@ impl What {
         match self {
             What::Added { item, cause, .. } => format!("new {}: {}{}", item.kind.word(), item.name, of(cause)),
             What::Changed { item, cause, .. } => format!("{} changed: {}{}", item.kind.word(), item.name, of(cause)),
+            What::PortsOfJob { name } => format!("{} opened ports", job(name)),
             What::Removed { item, cause, .. } => format!("{} gone: {}{}", item.kind.word(), item.name, of(cause)),
             What::Back { item } => format!("{} is as signed again: {}", item.kind.word(), item.name),
             What::Child { service, program, process } => format!("{service} started a program it never starts: {program} (process {process})"),
@@ -211,13 +353,16 @@ impl What {
             What::LeftNotRead { files } => format!("an update left {files} files that cannot be read: a part may be closed"),
             What::Touched { canary } => format!("somebody opened a file that only looks like a key: {canary}"),
             What::Connected { service, address, port } => format!("{service} never connects to other servers, and is connected to {address}:{port}"),
-            What::SignIn { user, has_shell: true } => format!("sign-in: {user}"),
-            What::SignIn { user, has_shell: false } => format!("sign-in of an account that is not for people: {user}"),
+            What::SignIn { user, has_shell: true, from } => format!("sign-in: {user} {}", from.words()),
+            What::SignIn { user, has_shell: false, from } => format!("sign-in of an account that is not for people: {user} {}", from.words()),
+            What::SignInNotRead { user, from, by, .. } if is_ssh(by) => format!("{user} is signed in {} through {by}, and no process of ssh said so: other sign-ins may be missed", from.words()),
+            What::SignInNotRead { user, from, by, .. } => format!("{user} is signed in {}, not over ssh but through {by}", from.words()),
             What::BeganAgain { ended, cause } => match ended {
                 Ending::Asked => format!("the watch was stopped and started again{}", of(cause)),
                 Ending::Killed | Ending::NotKnown => format!("the watch was killed and started again{}", of(cause)),
             },
             What::Ends => "the watch was stopped".to_string(),
+            What::NotAll { left } => left.sentence(),
             What::LeftOut { count } => format!("{count} alerts were left out: too many at once"),
             What::Silent { server, .. } => format!("{server} is silent"),
             What::HeardAgain { server } => format!("{server} is heard again"),
@@ -236,6 +381,7 @@ impl What {
             What::Silent { server, .. } | What::HeardAgain { server } | What::OtherBaseline { server } | What::AlertsMissing { server, .. } | What::UnknownStart { server, .. } => Some(server),
             What::Added { .. }
             | What::Changed { .. }
+            | What::PortsOfJob { .. }
             | What::Removed { .. }
             | What::Back { .. }
             | What::Child { .. }
@@ -249,8 +395,10 @@ impl What {
             | What::Touched { .. }
             | What::Connected { .. }
             | What::SignIn { .. }
+            | What::SignInNotRead { .. }
             | What::BeganAgain { .. }
             | What::Ends
+            | What::NotAll { .. }
             | What::LeftOut { .. }
             | What::HearsNobody { .. }
             | What::NotKnown => None,
@@ -260,9 +408,13 @@ impl What {
 
 const fn explained(cause: &Cause) -> Option<Weight> {
     match cause {
-        Cause::Release { .. } | Cause::Expected { .. } | Cause::WentBack | Cause::Package { .. } | Cause::Job => Some(Weight::Note),
+        Cause::Release { .. } | Cause::Expected { .. } | Cause::WentBack | Cause::Package { .. } | Cause::Job { .. } => Some(Weight::Note),
         Cause::NotSaid | Cause::NotKnown => None,
     }
+}
+
+fn job(name: &str) -> String {
+    if name.is_empty() { "a job of azci".to_string() } else { format!("job {name} of azci") }
 }
 
 fn of(cause: &Cause) -> String {
@@ -272,7 +424,7 @@ fn of(cause: &Cause) -> String {
         Cause::Expected { number } => format!(" (announced by the owner, number {number})"),
         Cause::Package { name } => format!(" (package {name})"),
         Cause::WentBack => " (the update went back)".to_string(),
-        Cause::Job => " (a job of azci)".to_string(),
+        Cause::Job { name } => format!(" ({})", job(name)),
     }
 }
 
@@ -302,6 +454,46 @@ pub struct Alert {
 }
 
 impl Alert {
+    /// The line that a note belongs to: notes about the same thing are one line. Every alert that weighs more stands alone.
+    ///
+    /// Examples: the ordinary sign-ins of one account from one address; a port that only this server reaches and that opens and closes all day; the ports of
+    /// one job. A sign-in from another address begins a line of its own, so somebody who uses a stolen key elsewhere is seen beside the owner of the account.
+    #[must_use]
+    pub fn line(&self) -> Option<Line> {
+        if self.weight() > Weight::Note {
+            return None;
+        }
+        let about = match &self.what {
+            What::Added { item, .. } | What::Changed { item, .. } | What::Removed { item, .. } | What::Back { item } => serde_json::to_vec(item),
+            What::NotAll { left } => serde_json::to_vec(&(&left.list, left.whose)),
+            What::PortsOfJob { .. }
+            | What::Child { .. }
+            | What::Refused { .. }
+            | What::Touched { .. }
+            | What::Connected { .. }
+            | What::Hole { .. }
+            | What::NotLooked { .. }
+            | What::Weak { .. }
+            | What::Left { .. }
+            | What::LeftNoMore { .. }
+            | What::LeftNotRead { .. }
+            | What::SignIn { .. }
+            | What::SignInNotRead { .. }
+            | What::BeganAgain { .. }
+            | What::Ends
+            | What::LeftOut { .. }
+            | What::Silent { .. }
+            | What::HeardAgain { .. }
+            | What::HearsNobody { .. }
+            | What::OtherBaseline { .. }
+            | What::AlertsMissing { .. }
+            | What::UnknownStart { .. }
+            | What::NotKnown => serde_json::to_vec(&self.what),
+        };
+        let name = crate::digest(&serde_json::to_vec(&(&self.server, Room::of(&self.what), about.ok()?)).ok()?);
+        Some(Line { name, first_ms: self.at_ms, last_ms: self.at_ms, times: u64::from(self.times.max(1)) })
+    }
+
     /// Cuts the evidence to its caps.
     #[must_use]
     pub fn capped(mut self) -> Alert {

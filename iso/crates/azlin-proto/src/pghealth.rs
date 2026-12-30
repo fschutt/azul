@@ -526,6 +526,11 @@ pub struct PgHealth {
     /// Absent from older nodes' reports.
     #[serde(default)]
     pub in_flight: u64,
+    /// Chunks that are not whole at home and that no saved file has: somebody began an upload and did not end it. They
+    /// are left out of the histogram and hold no update, so "6 of 6" does not speak of them. Absent from older nodes'
+    /// reports.
+    #[serde(default)]
+    pub unsaved: u64,
     /// The newest map epoch under which every group this node acts for was whole and in place
     /// (none before the first settled pass): `azctl map apply` counts the epochs above it as
     /// unsettled. Absent from older nodes' reports.

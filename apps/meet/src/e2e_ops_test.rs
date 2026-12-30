@@ -113,6 +113,35 @@ fn the_stage_op_puts_people_pictures_a_screen_and_menus_into_the_demo_call() {
     assert_eq!(stage(&mut s, &serde_json::json!({ "people": 100_000 })), Ok(MAX_PEOPLE), "capped");
 }
 
+/// `e2e/meet_names_*.json` make pictures of this: the names of a direct call wherever they show.
+#[test]
+fn the_demo_direct_call_shows_the_ids_that_tell_names_apart_and_the_recent_calls_keep_them() {
+    let _words = crate::l10n::in_english();
+    let mut s = state();
+    let names = ["Carl", "C\u{430}rl", "Carl\u{2800}x", "Zo\u{eb}"].map(String::from);
+    assert_eq!(demo_direct(&mut s, &names, true), Some(4));
+    assert!(s.endpoint.is_none(), "no endpoint is bound for a look at a call");
+    let mut shown: Vec<String> = names.iter().zip(IDS).map(|(name, id)| direct::with_id(name, id)).collect();
+    shown[3] = names[3].clone();
+    let view = snapshot(&s);
+    assert!(matches!(view.screen, ui::UiScreen::Call));
+    for name in &shown {
+        assert!(view.tiles.iter().any(|t| t.name == *name), "{name}");
+        assert!(view.people.iter().any(|p| p.name == *name && p.words.is_some()), "{name}");
+    }
+    assert_eq!(view.recording.mark, shown);
+    show_recent(&mut s);
+    let view = snapshot(&s);
+    assert!(matches!(view.screen, ui::UiScreen::Direct) && !view.recording.runs && s.direct.people.is_empty());
+    shown.reverse();
+    assert_eq!(view.direct.recents.iter().map(|call| call.name.clone()).collect::<Vec<_>>(), shown, "the newest first");
+    show_relay_question(&mut s, "https://relay.example.com/");
+    let asked = snapshot(&s).incoming.expect("the question").headline();
+    assert_eq!(asked, format!("{} uses the relay relay.example.com. Its operator will see your IP address.", direct::with_id("Carl", IDS[0])));
+    reset(&mut s);
+    assert!(snapshot(&s).incoming.is_none());
+}
+
 #[test]
 fn a_panel_is_named_by_its_word_and_nothing_else_is_a_panel() {
     assert_eq!(panel_of("chat"), Some(SidePanel::Chat));

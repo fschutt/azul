@@ -48,12 +48,12 @@ async fn add(
     .unwrap()
 }
 
-/// The signed map of cluster `eu1` that lists `servers`, as a node takes it.
+/// The signed map of cluster `eu1` that lists `servers`, as a node takes it. Their rows name no public address, and the map needs one.
 fn map_of(servers: &[&Node], key: &MapKey, t: i64) -> (Arc<MapState>, MapRow) {
     let mut m = fixture::first("eu1", Rule::ONE_SERVER, t);
     let dc = super::super::map::ensure_dc(&mut m, "ams1", "ams");
     for n in servers {
-        let udp = super::super::map::udp_of(n);
+        let udp = fixture::server(u32::try_from(n.id).unwrap(), dc).udp;
         let server = super::super::map::server_from_node(n, dc, udp).unwrap();
         super::super::map::put_server(&mut m, server).unwrap();
     }

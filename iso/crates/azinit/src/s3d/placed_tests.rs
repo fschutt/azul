@@ -189,8 +189,9 @@ fn the_raft_voters_are_the_servers_that_may_vote_at_their_cluster_addresses() {
     let mut m = map(3);
     m.meta_eligible = vec![1, 3];
     m.voters = VoterCount::Three;
-    let v = map_voters(&m).expect("voters");
-    let got: Vec<(u64, String)> = v.iter().map(|(id, n)| (*id, n.addr.clone())).collect();
+    let v = map_group(&m).expect("voters");
+    let voting = v.voting();
+    let got: Vec<(u64, String)> = voting.iter().map(|(id, n)| (*id, n.addr.clone())).collect();
     assert_eq!(
         got,
         vec![
@@ -198,6 +199,8 @@ fn the_raft_voters_are_the_servers_that_may_vote_at_their_cluster_addresses() {
             (3, "10.0.0.3:9001".to_string())
         ]
     );
+    let all: Vec<u64> = v.servers().keys().copied().collect();
+    assert_eq!(all, [1, 2, 3], "server 2 has no vote and is in the group");
 }
 
 /// The voters of a map that names nobody: as many of its servers as it says. A server registered after
@@ -210,7 +213,7 @@ fn a_map_that_names_no_voters_takes_as_many_servers_as_it_says() {
         let mut m = map(servers);
         m.meta_eligible.clear();
         m.voters = count;
-        map_voters(&m).map(|v| v.keys().copied().collect::<Vec<_>>())
+        map_group(&m).map(|v| v.voters().iter().copied().collect::<Vec<_>>())
     };
     assert_eq!(voters(4, VoterCount::Three), Some(vec![1, 2, 3]));
     assert_eq!(voters(3, VoterCount::One), Some(vec![1]));
@@ -451,8 +454,10 @@ fn a_removed_map_server_is_not_trusted_any_more() {
     );
     m.meta_eligible.clear();
     m.voters = VoterCount::Three;
-    let voters: Vec<u64> = map_voters(&m).unwrap().keys().copied().collect();
-    assert_eq!(voters, vec![1, 3], "nobody waits for its vote");
+    let group = map_group(&m).unwrap();
+    assert_eq!(*group.voters(), [1, 3].into(), "nobody waits for its vote");
+    let all: Vec<u64> = group.servers().keys().copied().collect();
+    assert_eq!(all, [1, 3], "and it is in the group no more");
     let judged = judge_servers(&m, 1, &[(3, true)], &BTreeMap::new(), &BTreeMap::new(), T0);
     assert!(
         judged.iter().all(|(who, _)| *who != Subject::Server(2)),
@@ -1721,4 +1726,41 @@ async fn x_delta_edge_7_an_unknown_length_needs_room_for_the_most_and_an_empty_b
         .await;
     assert!(taken.is_ok(), "{taken:?}");
     assert_eq!(empty.meta.reserved(), 0);
+}
+
+/// The leader during a dispute: an upload is not confirmed, and a delete goes through. RED when the leader says "saved" for
+/// shards whose place nobody knows, and RED when it stops the changes that bring no shards.
+#[test]
+fn during_a_dispute_the_leader_confirms_no_shards_and_lets_a_delete_through() {
+    let (_d, cache) = loaded(&map(1));
+    let written = BodyWritten {
+        chunks: Vec::new(),
+        md5: "m".into(),
+        sha256: "s".into(),
+        size: azlin_proto::units::ByteSize::new(0),
+        session: Some([7; 16]),
+        receipts: Vec::new(),
+        quota: QuotaCheck::Enforce(azlin_proto::raft::StoredBytes(100)),
+    };
+    let meta = ObjectMeta::default();
+    let commit = written.put_request("b".into(), "k".into(), meta, None, false);
+    let delete = RaftRequest::Delete {
+        bucket: "b".into(),
+        key: "k".into(),
+        at: 1,
+        if_match: None,
+    };
+    cache
+        .state
+        .set_dispute(Some(crate::s3d::store::shard::a_dispute()));
+    match check_proof(&cache, &mut commit.clone()) {
+        Err(ProposeError::NotProposed(why)) => assert!(why.contains("try again later"), "{why}"),
+        other => panic!("{other:?}"),
+    }
+    let mut req = delete.clone();
+    check_proof(&cache, &mut req).unwrap();
+    assert_eq!(req, delete);
+    assert!(cache.view().is_some(), "reads go on by the map it has");
+    cache.state.set_dispute(None);
+    check_proof(&cache, &mut commit.clone()).unwrap();
 }

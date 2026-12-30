@@ -97,8 +97,7 @@ pub(crate) fn take_tasks(s: &mut CalState, changes: Vec<Change>) -> bool {
         queue: &mut s.task_writes,
         typing: None,
     };
-    let now = chrono::Local::now().naive_local();
-    let news = s.todo_book.files.take_changes(&mut s.todo.known, &mut book, changes, now);
+    let news = s.todo_book.files.take_changes(&mut s.todo.known, &mut book, changes, chrono::Utc::now());
     // The program that merges says it: AzTasks finds one version then.
     if let Some(t) = news.conflicts.first().and_then(|id| s.tasks.iter().find(|t| t.id == *id)) {
         let word = if t.kept.is_empty() { "azcalendar-both-in-one" } else { "azcalendar-both-kept" };

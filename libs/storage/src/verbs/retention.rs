@@ -116,8 +116,8 @@ pub const NAME_AND_ARRIVAL_SECS: u64 = 2 * 86_400;
 /// nothing between two runs. No run removes such a backup.
 pub static NOBODY: &str = "0000000000000000";
 
-/// The mark in the record of a copy of a damaged database. Such copies are counted among themselves, and
-/// no run removes one: they must not take the place of a good backup.
+/// The mark in the record of a copy of a damaged database, and of a backup that was made without the commands it asked for. Such
+/// copies are counted among themselves, and no run removes one: they must not take the place of a good backup.
 pub static DAMAGED: &str = "ffffffffffffffff";
 
 /// Whether `text` is a mark: 16 lowercase hexadecimal digits.

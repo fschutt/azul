@@ -23,5 +23,5 @@ app-workspace-s5-text-1 = Mitglieder in rollenbasierte Abteilungen und Projektgr
 app-workspace-s5-alt-1 = Die Personenansicht mit Teamrollen, Gruppen und Postfachdetails.
 app-workspace-s6-title = { -azlin }-Apps installieren und aktualisieren
 app-workspace-s6-text-1 = Unter Updates „Apps installieren“ drücken, Apps auswählen und in das eigene Benutzerverzeichnis installieren, ohne Administratorabfrage.
-    Zwischen den Kanälen Stabil und Beta wechseln und jederzeit „Aktualisieren“, „Zurück zu“ oder „Deinstallieren“ verwenden.
+    Zwischen den Kanälen Stabil und Beta wechseln und jederzeit „Aktualisieren“, „Zurück zu 1.4.2“ oder „Deinstallieren“ verwenden.
 app-workspace-s6-alt-1 = Die Auswahlübersicht der Apps mit Kontrollkästchen zum Installieren von { -azlin }-Apps.

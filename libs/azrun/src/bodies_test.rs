@@ -17,6 +17,24 @@ fn an_address_and_a_site_have_only_so_many_bodies_on_their_way() {
     assert_eq!(bodies.coming.lock().unwrap().len(), 2, "an address without a body is forgotten");
 }
 
+/// azproxy names its own setting for the uploads of one address. Who raised that one and still reads a 503 learns here which ones are meant.
+#[test]
+fn the_answer_for_one_upload_too_many_names_the_number_and_settings_that_there_are() {
+    let mut limits = crate::limits::Limits::default();
+    let most = limits.bodies();
+    for (why, number) in [(TooMany::OfTheAddress, most.of_an_address), (TooMany::OfTheSite, most.of_a_site)] {
+        let said = why.sentence(most);
+        assert!(said.contains(&format!("at most {number} at the same moment")) && said.contains("the settings connections and instances of azrun"), "{said}");
+    }
+    let mut before = most;
+    for (name, value) in [("connections", "1600"), ("instances", "2")] {
+        limits.set(name, value).unwrap();
+        let now = limits.bodies();
+        assert!(now.of_an_address > before.of_an_address && now.of_a_site > before.of_a_site, "{name} changes it: {now:?}");
+        before = now;
+    }
+}
+
 const MIB: u64 = 1024 * 1024;
 
 #[test]

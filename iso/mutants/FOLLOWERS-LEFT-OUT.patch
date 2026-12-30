@@ -1,0 +1,15 @@
+# row: S1139
+# why: a server without a vote is no member of the metadata group: it never knows what is saved, its repair makes no shard anew, and it is never ready
+# killers: azinit:s3d::raft::members_test::every_server_of_the_map_has_its_own_copy_whether_it_votes_or_not
+# replay: iso/scripts/mutants.sh --patch iso/mutants/FOLLOWERS-LEFT-OUT.patch   (apply: git apply from the repository root; undo: git apply -R)
+--- a/iso/crates/azinit/src/s3d/raft/mod.rs
++++ b/iso/crates/azinit/src/s3d/raft/mod.rs
+@@ -1387,7 +1387,7 @@
+         let coming = coming
+             .iter()
+             .filter_map(|id| Some((*id, group.servers().get(id)?.clone())));
+-        let wanted: BTreeMap<u64, BasicNode> = voters.chain(coming).collect();
++        let wanted: BTreeMap<u64, BasicNode> = voters.chain(coming.take(0)).collect();
+         if wanted != nodes_now {
+             raft.change_membership(ChangeMembers::ReplaceAllNodes(wanted), false)
+                 .await?;
