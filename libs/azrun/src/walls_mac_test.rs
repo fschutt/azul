@@ -1,0 +1,67 @@
+use azlin_syscalls::profile_mac::{checked, open_as_a_whole};
+
+use super::*;
+
+#[test]
+fn a_name_of_a_folder_writes_no_rule() {
+    let evil = PathBuf::from("/x\")) (allow default) (\"");
+    let walls = Walls { run: vec!["/engine".into()], read: vec![evil.clone()], write: vec!["/run".into()], bind: vec![20_001], connect: vec![20_002] };
+    let (text, named) = profile(&walls);
+    assert!(!text.contains("allow default") && !text.contains("/engine"), "{text}");
+    assert_eq!(named, [("P0".to_string(), PathBuf::from("/engine")), ("P1".to_string(), evil), ("P2".to_string(), PathBuf::from("/run"))]);
+    for rule in ["(literal (param \"P0\"))", "(allow file-read* file-test-existence (subpath (param \"P1\")))", "(allow file-read* file-write* file-test-existence file-lock file-link file-clone (subpath (param \"P2\")))", "(local tcp \"localhost:20001\")", "(remote tcp \"localhost:20002\")"] {
+        assert_eq!(text.matches(rule).count(), 1, "{rule}: {text}");
+    }
+    assert_eq!(checked(&text), Ok(()));
+    // The engine opens one thing as a whole more than the beginning of all profiles, and no port is open to the network.
+    let more: Vec<&str> = open_as_a_whole(&text).into_iter().filter(|rule| !open_as_a_whole(START).contains(rule)).collect();
+    assert_eq!(more, ["dynamic-code-generation"]);
+    assert!(!text.contains("\"*:") && !text.contains("mach-lookup"), "{text}");
+    // A program without a port has no word about sockets.
+    assert!(text.contains(SOCKETS) && !profile(&Walls { bind: Vec::new(), connect: Vec::new(), ..walls }).0.contains("socket-option"));
+    // The last rule that fits counts.
+    assert!(text.ends_with("(deny process-fork)\n(deny file-write-setugid)\n"), "{text}");
+    assert_eq!(text.matches("process-exec").count(), 1, "{text}");
+}
+
+#[test]
+fn walls_that_do_not_hold_are_named() {
+    assert_eq!(judge("reads its own\nwrites its own\ngoes on\n"), Ok(()));
+    let too_much = judge("reads its own\nwrites its own\ngoes on\nstarts another program\n").unwrap_err();
+    assert!(too_much.contains("starts another program"), "{too_much}");
+    assert!(WANTED.iter().all(|line| HOSTILE.contains(line)));
+    // A shell that `exec` replaced says nothing more; one that never began says nothing at all.
+    for said in ["reads its own\nwrites its own\n", ""] {
+        assert!(judge(said).is_err(), "{said}");
+    }
+}
+
+/// This test program as the one that looks.
+#[cfg(target_os = "macos")]
+#[test]
+fn the_program_that_looks() {
+    if std::env::var_os(LOOK_AT).is_some() {
+        println!();
+        look(&mut std::io::stdout()).unwrap();
+    }
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn a_mac_keeps_a_program_behind_the_walls() {
+    let scratch = crate::testkit::Scratch::new("walls-mac");
+    let args = ["walls_mac::tests::the_program_that_looks", "--exact", "--nocapture"].map(str::to_string).to_vec();
+    let looker = Looker { program: std::env::current_exe().unwrap(), args };
+    prove(scratch.path(), &looker).unwrap();
+    assert!(!scratch.path().join("walls-try").exists());
+    // One that cannot say what it saw is no proof.
+    let silent = Looker { program: "/usr/bin/true".into(), args: Vec::new() };
+    assert!(prove(scratch.path(), &silent).is_err_and(|why| why.contains("cannot be tried")));
+}
+
+#[test]
+fn a_look_that_says_nothing_is_no_good_news() {
+    let both = format!("{NOT_SEEN}\n{SEEN}");
+    assert_eq!([SEEN, NOT_SEEN, &both, ""].map(Look::heard), [Look::Seen, Look::NotSeen, Look::Seen, Look::Nothing]);
+    assert_ne!((LOOK_WORD, LOOK_AT), ("", ""));
+}
