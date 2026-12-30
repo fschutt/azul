@@ -70,7 +70,7 @@ azlin-known = { workspace = true }
 azlin-chain = { workspace = true }
 # what time it is, by signed time servers and the clocks of the voters
 azlin-timeguard = { workspace = true }
-# the steps in which an account goes that its owner has deleted
+# the steps in which an account goes that its owner has deleted, and the list of what is gone that lies beside the off-site copies
 azlin-erasure = { workspace = true }
 # the operator's signed rows, and the key that signs them (s3d/meta/registry/signed.rs)
 azlin-keycert = { workspace = true }

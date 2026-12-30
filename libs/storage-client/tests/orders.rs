@@ -5,7 +5,7 @@ use std::{collections::BTreeSet, sync::Arc, time::Instant};
 
 use azlin_chain::Restores;
 use azlin_client::{
-    enroll::{DeviceNote, Inside, NewAccount, NewDevice, OwnDevice, SeenCode},
+    enroll::{DeviceNote, NewAccount, NewDevice, OwnDevice, SeenCode, WithKey},
     new_keys::JustRead,
     signed_in::{
         orders::{
@@ -88,7 +88,7 @@ impl Anna {
         let change = {
             let (log, stored) = (anna.log(at(60)), BTreeSet::new());
             let person = anna.new.person();
-            let inside = Inside::of(&log, anna.phone(), person, &stored, at(60)).unwrap();
+            let inside = WithKey::of(&log, anna.phone(), person, &stored, at(60)).unwrap();
             let change = vouched.let_in(&inside, &note, &mut drawn(4));
             change.unwrap()
         };

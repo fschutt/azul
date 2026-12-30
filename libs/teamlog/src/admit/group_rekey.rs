@@ -85,7 +85,7 @@ impl TeamState {
             account: self.account(),
             seq: self.tip().next_seq()?,
             op: &op,
-            sealed: None,
+            names: None,
             cosigners: &[],
             persons: &persons,
             who: Who::Member { device, member },

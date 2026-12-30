@@ -1,48 +1,88 @@
-//! Somebody comes back with the paper, because no device of hers is left.
+//! Somebody comes back with her paper or with the cards of two people whom she trusts, because no device of hers is left.
 //!
 //! Example: Anna's only laptop burns on Monday. She buys a new one and gives it the text of her paper.
 //!
 //! | day | what the new laptop does |
 //! |---|---|
-//! | Monday | It draws its own keys, signs in with the code of the paper, and lets itself in. The entry waits for two days. |
-//! | Tuesday | Asked again, it says until when it waits. If somebody else had found the paper, Anna would see his computer in the list of her other devices, and the second owner of the account could say no to it. |
-//! | Wednesday | It signs in as itself. The code opens the key of Anna once more, and the laptop keeps that key for itself. Then it asks the storage which spaces are hers. |
+//! | Monday | It draws its own keys, signs in with the code of the paper, takes the burnt laptop out and lets itself in. That entry waits for two days. |
+//! | Tuesday | Asked again, it says until when it waits. If somebody else had found the paper, the second owner of the account would see his computer in the list, and could say no to it. |
+//! | Wednesday | It signs in as itself. The code opens the key of Anna once more. The laptop makes her next key and a new paper, for the old ones were in the hands of whoever has the burnt laptop. Then it asks the storage which spaces are hers. |
 //!
-//! She gives it the paper each time, because the code is written down nowhere. Its own keys are in the keychain from Monday on, before the
+//! With two cards it is the same after two weeks. The cards go on to work afterwards, and the paper is a new one here too: nobody knows where the
+//! old one is.
+//!
+//! She gives it the paper or the cards each time, because the code is written down nowhere. Its own keys are in the keychain from Monday on, before the
 //! servers hear of them.
 
 use std::{fmt, sync::Arc};
 
 use azlin_client::{
     enroll::{
-        paper_text, NewWays, NoEntry, NoKeys, NoPersonKey, OldDevices, OwnDevice, Paper, Renewed,
-        WayBack, WayStanding,
+        paper_text, ways_with, Cards, Inside, NewWays, NoEntry, NoKeys, NoPersonKey, OldDevices,
+        OwnDevice, Paper, Renewed, WayBack, WayStanding,
     },
     first::AccountAddress,
     signed_in::{read_team, TeamLog},
     Client, ClientVersion,
 };
 use azlin_keys::strong::{
-    recovery::{StrongCode, WayForm, WayOwner},
+    recovery::{StrongCode, WayForm, WayOwner, WayPublic},
     KeyBundle,
 };
 use azlin_seams::{Epoch, OsEntropy, Stamp};
-use azlin_teamlog::{DeviceState, MemberKeyNow, TrustedKeys};
-use azlin_wire::verbs::{Adding, KeysOf, Reading, TeamLogAppend};
+use azlin_teamlog::{Actor, DeviceState, MemberKeyNow, TeamState, TrustedKeys, Which, Wipe};
+use azlin_wire::verbs::{Adding, KeysOf, Reading, TeamChange, TeamLogAppend};
 use azul_storage::runtime::block_on;
 
 use super::{
     change::{may_be_there, Sends, LOOKS, LOOK_AGAIN, TRIES},
     fault::{Fault, NotByPaper},
     folder::{here, AccountFolder, Here},
+    new_ways::Counts,
     sign_up::wall_clock,
     this_device::ThisDevice,
     voice::{renew, Voice},
 };
 
-/// A computer whose person has nothing but the paper.
+/// What somebody has left when every device of hers is gone.
+#[derive(Clone, Copy, Debug)]
+pub enum StillHas<'a> {
+    /// Her paper. The wait is two days.
+    Paper(&'a Paper),
+    /// The cards of two people whom she trusts. The wait is two weeks: two people can agree behind her back.
+    Cards(&'a Cards),
+}
+
+impl StillHas<'_> {
+    /// The account, and one server of its storage.
+    #[must_use]
+    pub const fn address(&self) -> AccountAddress {
+        match self {
+            StillHas::Paper(paper) => paper.address,
+            StillHas::Cards(cards) => cards.address,
+        }
+    }
+
+    const fn owner(&self) -> WayOwner {
+        match self {
+            StillHas::Paper(paper) => paper.owner(),
+            StillHas::Cards(cards) => cards.owner(),
+        }
+    }
+
+    /// The keys. That takes a second and half a gigabyte of memory: whoever guesses codes pays it for each guess.
+    fn way(&self, now: Stamp) -> Result<WayBack, NoKeys> {
+        let (owner, form) = (self.owner(), WayForm::One);
+        match self {
+            StillHas::Paper(paper) => WayBack::by_code(&owner, &paper.code, form, now),
+            StillHas::Cards(cards) => WayBack::by_contacts(&owner, &cards.secret, form, now),
+        }
+    }
+}
+
+/// A computer whose person has nothing but the paper or the cards.
 ///
-/// 1. [`ComingBack::begin`] with the text of the paper.
+/// 1. [`ComingBack::begin`] with the text of the paper or of the cards.
 /// 2. [`ComingBack::comes`]. After the wait the same two again.
 pub struct ComingBack {
     folder: AccountFolder,
@@ -78,12 +118,10 @@ pub struct Returned {
 /// Which paper brings the person back the next time.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PaperNow {
-    /// The one that she has just used.
-    Same,
-    /// The new one. The old one is worth nothing any more.
-    New,
-    /// The new one from this time on. Until then she keeps both.
-    NewFrom(Stamp),
+    /// The one that was printed last. This program did not reach its end the time before, and the new paper counted already.
+    PrintedLast,
+    /// The new one. When it counts, the old one is worth nothing any more. Until then she keeps both.
+    New(Counts),
 }
 
 /// Where this computer stands by the team log.
@@ -94,32 +132,32 @@ enum Stands {
 }
 
 impl ComingBack {
-    /// Makes the keys out of the code. That takes a second and half a gigabyte of memory: whoever guesses codes pays it for each guess.
+    /// Makes the keys out of the code or the secret of the cards.
     ///
-    /// `client` was started in the folder of `folder` ([`client_folder`](super::client_folder)) for the storage that the paper names.
+    /// `client` was started in the folder of `folder` ([`client_folder`](super::client_folder)) for the storage that `has` names.
     ///
     /// # Errors
     ///
     /// [`Fault::HasAccount`]: the folder belongs to somebody already.
     pub fn begin(
         folder: &AccountFolder,
-        paper: &Paper,
+        has: StillHas<'_>,
         client: Arc<Client>,
         version: ClientVersion,
     ) -> Result<ComingBack, Fault> {
+        let address = has.address();
         match here(folder)? {
             Here::Nobody => {}
-            Here::Back(there) if there.account == paper.address.account => {}
+            Here::Back(there) if there.account == address.account => {}
             Here::Back(_) | Here::Opening(_) | Here::Coming(_) | Here::In(_) => {
                 return Err(Fault::HasAccount)
             }
         }
-        let owner = paper.owner();
         Ok(ComingBack {
             folder: folder.clone(),
-            address: paper.address,
-            owner,
-            way: WayBack::by_code(&owner, &paper.code, WayForm::One, wall_clock())?,
+            address,
+            owner: has.owner(),
+            way: has.way(wall_clock())?,
             client,
             version,
         })
@@ -127,16 +165,20 @@ impl ComingBack {
 
     /// Goes as far as it can today: lets this computer in, says until when it waits, or ends the wait.
     ///
-    /// With [`OldDevices::Out`] every other device of the person is out from today on. That is for a stolen one. This computer then makes her
-    /// next key after the wait, because the thief can have the old one, and a new paper with it. `print` gets the text of that paper before
-    /// anything is sent, and it has written it down when it returns: from the next moment on it is the paper that counts.
+    /// Every other device of the person is out from today on, and `wipe` says whether it deletes its files when it hears of it. Whoever still
+    /// has one that she uses lets the new computer in with that one, and needs no paper. As long as a device with her key is there, a new
+    /// paper would have to wait for a month: the one who makes it could be somebody with a stolen laptop.
+    ///
+    /// After the wait this computer makes her next key, because whoever has the old devices can have the old one, and a new paper with it.
+    /// `print` gets the text of that paper before anything is sent, and it has written it down when it returns: from the next moment on it is
+    /// the paper that counts.
     ///
     /// # Errors
     ///
-    /// [`Fault::Paper`] when the paper brings nobody in. After every other fault the same can be done again.
+    /// [`Fault::Paper`] when the paper or the cards bring nobody in. After every other fault the same can be done again.
     pub fn comes(
         &self,
-        old: OldDevices,
+        wipe: Wipe,
         print: impl FnOnce(&str) -> Result<(), Fault>,
     ) -> Result<CameBack, Fault> {
         if let Here::Back(_) = here(&self.folder)? {
@@ -149,7 +191,7 @@ impl ComingBack {
                 Err(why) => return Err(why),
             }
         }
-        match self.lets_itself_in(old) {
+        match self.lets_itself_in(wipe) {
             Ok(Stands::Waits { until }) => Ok(CameBack::Waits { until: Some(until) }),
             // The server that was asked first was behind the others.
             Ok(Stands::Counts) => {
@@ -173,8 +215,8 @@ impl ComingBack {
         ThisDevice::of(&self.folder, self.address, client, self.version, own)
     }
 
-    /// Signs in with the code and adds this computer to the team log, when it does not stand there yet.
-    fn lets_itself_in(&self, old: OldDevices) -> Result<Stands, Fault> {
+    /// Signs in with the paper or the cards and adds this computer to the team log, when it does not stand there yet.
+    fn lets_itself_in(&self, wipe: Wipe) -> Result<Stands, Fault> {
         let voice = Arc::new(Voice::by_paper(&self.way, self.version)?);
         let speaks = Arc::clone(&voice) as Arc<dyn azlin_client::Account>;
         self.client.sign_in(speaks);
@@ -201,9 +243,9 @@ impl ComingBack {
             let ask = TeamLogAppend {
                 adding: Adding::Recovering,
             };
-            let change = self
-                .way
-                .bring_in(&log.at(now), &own, old, now, &mut OsEntropy)?;
+            let team = log.at(now);
+            let old = old_devices(&self.way, &team, wipe, now);
+            let change = self.way.bring_in(&team, &own, old, now, &mut OsEntropy)?;
             match block_on(self.client.add_to_team(ask, &change))? {
                 Ok(_) => return self.reads_back(&mut log, &own),
                 Err(why) if may_be_there(&why) => {}
@@ -246,9 +288,9 @@ impl ComingBack {
             MemberKeyNow::Good { .. } => {
                 let person = self.person(&device, &team, now)?;
                 device.give_keys(&team, &person, now)?;
-                PaperNow::Same
+                PaperNow::PrintedLast
             }
-            // Somebody who is out has the key of the person.
+            // The devices that went with the first step have the key of the person.
             MemberKeyNow::Due(_) => self.makes_the_next_key(&device, print)?,
             MemberKeyNow::NobodyThere => {
                 return Err(Fault::NoPersonKey(NoPersonKey::Log(NoEntry::NotIn)))
@@ -290,21 +332,38 @@ impl ComingBack {
     ) -> Result<PaperNow, Fault> {
         let code = StrongCode::generate(&mut OsEntropy).map_err(NoKeys::from)?;
         let way = WayBack::by_code(&self.owner, &code, WayForm::One, device.now()?)?;
-        let ways = [way.public()?];
+        let public = way.public()?;
         print(&paper_text(&self.address, &self.owner.member, &code))?;
         device.changes_with(
             Sends::New,
             |team, now| self.person(device, team, now),
-            |inside, _team| {
-                let next = Renewed::make(inside, NewWays::These(&ways), &mut OsEntropy)?;
-                Ok(next.change().clone())
-            },
+            |inside, _team| Ok(next_key(inside, &public)?),
         )?;
-        match way.standing(&device.team()?.at(device.now()?)) {
-            WayStanding::Counts => Ok(PaperNow::New),
-            WayStanding::Waits { until } => Ok(PaperNow::NewFrom(until)),
-            WayStanding::NotKnown => Err(Fault::NotConfirmed),
-        }
+        device.counts(&way).map(PaperNow::New)
+    }
+}
+
+/// The next key of the person, with a new paper. The cards of the people whom she trusts stay good.
+fn next_key(inside: &Inside<'_>, paper: &WayPublic) -> Result<TeamChange, NoEntry> {
+    let ways = ways_with(inside, std::slice::from_ref(paper))?;
+    let next = Renewed::make(inside, NewWays::These(&ways), &mut OsEntropy)?;
+    Ok(next.change().clone())
+}
+
+/// Every device of the person that the way may take out goes. When none is left the log takes no such order: she had signed all of them out before.
+fn old_devices(way: &WayBack, team: &TeamState, wipe: Wipe, now: Stamp) -> OldDevices {
+    let member = way.member();
+    let by = Actor::Recovery {
+        member,
+        way: way.way(),
+    };
+    if team
+        .devices_hit_by(&Which::All { member }, &by, now)
+        .is_empty()
+    {
+        OldDevices::Stay
+    } else {
+        OldDevices::Out { wipe }
     }
 }
 

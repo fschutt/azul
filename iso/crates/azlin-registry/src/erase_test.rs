@@ -102,6 +102,7 @@ fn team(more: Vec<(u64, Op)>) -> (AccountId, Remembers) {
                 device_keys: keys(2),
                 random: RANDOM,
                 policy: Policy::defaults(AccountKind::Personal),
+                names_key: KeyId::from_bytes([0x4E; KeyId::LEN]),
             },
         ),
         (
@@ -138,6 +139,7 @@ fn team(more: Vec<(u64, Op)>) -> (AccountId, Remembers) {
             sig: vec![1],
             cosigs: Vec::new(),
             preimage: vec![1],
+            names: None,
             sealed: None,
         };
         apply_stored(&mut state, &entry, at(day)).unwrap();

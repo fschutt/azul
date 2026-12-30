@@ -195,7 +195,8 @@ written_number! {
     RestoreEpoch,
 }
 
-/// The number of an entry in the text of that same entry, and in the three fields of a [`Place`](crate::Place).
+/// The number of an entry in the text of that same entry, in the three fields of a [`Place`](crate::Place), and in the
+/// rows of a team under the root in a signed head, which has the hash of the newest entry beside the root.
 ///
 /// A signed thing that names *another* entry by its number alone does not compile, because a
 /// [`ChainSeq`] has no form of its own. A hacked server can show Anna and Carl two entries with the number
@@ -208,7 +209,7 @@ written_number! {
 /// let read_up_to = azlin_seams::ChainSeq::new(57).to_value();
 /// ```
 ///
-/// Caller: the text of an entry of a team log and of a member list, a head, a place. A gate of azlin-srcgate
+/// Caller: the text of an entry of a team log and of a member list, a head, a place, a row of a team. A gate of azlin-srcgate
 /// has the list.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct OwnNumber(pub ChainSeq);

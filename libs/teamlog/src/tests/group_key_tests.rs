@@ -718,6 +718,29 @@ fn everybody_but_guests_gets_the_key_of_the_everyone_group() {
     assert_eq!(keys.of(SealsTo::Group(group(9))), NewestKey::NoneYet);
 }
 
+/// The names of all colleagues are sealed to everybody who works here. Mia is the guest of one folder, and she would learn from them who is in
+/// the company.
+#[test]
+fn everybody_but_guests_reads_the_names_in_the_log() {
+    let mut kit = with_keys();
+    kit.enrol(8, Role::Guest, &[4]);
+    let everybody: Vec<_> = kit.state.members().map(|member| member.id).collect();
+    let keys = kit.state.keys_now(now(&kit)).expect("the log is read");
+    assert_eq!(keys.claim_to_names(&member(8)), Claim::No);
+    assert_eq!(keys.claim_to_names(&member(77)), Claim::No, "nobody");
+    let others: Vec<_> = everybody
+        .into_iter()
+        .filter(|id| *id != member(8))
+        .collect();
+    assert_eq!(keys.receivers_of_names().collect::<Vec<_>>(), others);
+    // Whoever leaves has read them so far, and nobody seals him the key any more.
+    let leaves = Op::MemberRemove { member: member(7) };
+    assert!(kit.step(1, 1, leaves).applied);
+    let keys = kit.state.keys_now(now(&kit)).expect("the log is read");
+    assert_eq!(keys.claim_to_names(&member(7)), Claim::No);
+    assert_eq!(keys.claim_to_names(&member(6)), Claim::Yes);
+}
+
 /// Whoever seals asks for the key itself, and the server that takes the wrap asks for its id. The key is there exactly when
 /// the id is, and it is the same one.
 #[test]

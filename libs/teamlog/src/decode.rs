@@ -21,11 +21,10 @@
 //! [`EntryCodec`](crate::codec::EntryCodec), which takes one form of an entry and no other.
 //!
 //! WHAT IS SIGNED: the account, the position (`seq`, `prev`), the signer's own claim `at` (the
-//! leader's stamp decides, and `at` may not lie ahead of it), the restore `epoch`, the `signer` and the `op` with its arguments. WHAT IS
-//! NOT: `sig` and `cosigs` (they sign the
-//! preimage), `passkeys` (they sign the entry hash) and `sealed` (display data
-//! encrypted under the account's seal key with the entry's hash as associated data: it is bound to the
-//! signed bytes by its authentication tag, and cannot be inside the bytes whose hash it is bound to).
+//! leader's stamp decides, and `at` may not lie ahead of it), the restore `epoch`, the `signer`, the `op` with its
+//! arguments and the hash of the sealed names. WHAT IS NOT: `sig` and `cosigs` (they sign the preimage), `passkeys`
+//! (they sign the entry hash) and the sealed names themselves. The hash says which ones they are, so nobody puts
+//! others beside the entry, and an entry whose names a server held back can still be checked.
 //!
 //! [`FakeDecoder`] is the TEST DOUBLE of the seam, like `azlin_seams::FakeScheme` for signatures: it decodes
 //! the canonical bytes that were registered with it, and nothing else. Production never uses it.
@@ -62,6 +61,8 @@ pub struct DecodedEntry {
     pub signer: Signer,
     /// The op and its arguments.
     pub op: Op,
+    /// The hash of the sealed names that travel beside the entry ([`crate::names_hash`]); `None`: it names nobody.
+    pub names: Option<Hash48>,
 }
 
 /// The signed bytes are not a team-log entry (malformed, trailing bytes, an unknown version, an unknown op

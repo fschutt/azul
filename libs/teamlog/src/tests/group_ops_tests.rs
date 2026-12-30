@@ -19,7 +19,7 @@ use crate::authority::row;
 use crate::delegate::is_delegable;
 use crate::effects::{Audience, PersonChange, PersonNotice, RegistryDelta, Subject};
 use crate::groups::{GroupFacts, MemberFacts};
-use crate::ops::{GroupKind, GroupRole, GroupState, Op, OpName, PolicyScope};
+use crate::ops::{GroupKind, GroupRole, GroupState, Names, Op, OpName, PolicyScope};
 use crate::proposal::{RawEntry, Signer};
 use crate::replay::replay;
 use crate::roles::Role;
@@ -494,15 +494,16 @@ fn a_rename_carries_the_new_sealed_name_and_changes_the_row() {
         1,
         Op::GroupRename { group: group(3) }
     )));
-    let entry = kit.entry(
-        Signer::Device(device(1)),
-        Op::GroupRename { group: group(3) },
-        &[],
-        Some(vec![7, 7, 7]),
-    );
+    let renamed = |kit: &SignedKit, sealed: Vec<u8>| {
+        let rename = Op::GroupRename { group: group(3) };
+        kit.entry(Signer::Device(device(1)), rename, &[], Some(sealed))
+    };
+    let empty = kit.verdict(&renamed(&kit, Vec::new()));
+    assert!(is_args(&empty.expect_err("a name without a byte")));
+    let entry = renamed(&kit, vec![7, 7, 7]);
     let fx = kit.push(entry).expect("admitted");
     let row_after = kit.state.groups().get(&group(3)).cloned().expect("group 3");
-    assert_eq!(row_after.name_sealed, Some(vec![7, 7, 7]));
+    assert_eq!(row_after.name, Some(Names::of(vec![7, 7, 7])));
     assert_eq!(row_after.parent, Some(group(2)));
     assert_eq!(fx.registry, vec![RegistryDelta::Group(row_after)]);
     assert_eq!(fx.notices[0].subject, Subject::Group(group(3)));
