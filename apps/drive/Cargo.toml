@@ -89,6 +89,7 @@ azlin-bridge = { path = "../bridge", features = ["os-keyring"] }
 ctor = "1.0"
 
 [dev-dependencies]
+azlin-regbase = { path = "../../libs/regbase" }
 # Why the servers do not take a computer any more (accounts_test.rs).
 azlin-session = { path = "../../libs/session" }
 # Child processes, named pipes and signals for the tests, so that they need no program of the computer that runs them.

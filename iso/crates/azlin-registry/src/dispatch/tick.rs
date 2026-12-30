@@ -15,7 +15,7 @@ use crate::store::{Overlay, PageLimit, RegistryRead};
 
 use super::sync::{sweep_sync, SyncSwept};
 use super::team_log::due::{settle_due, TeamsSettled};
-use super::{Broken, Entry};
+use super::{fault_of_the_order, Broken, Entry};
 
 /// The order to do the regular work.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -64,7 +64,8 @@ impl<V: RegistryRead> Work<'_, V> {
                 Ok(Ok(applied.reply))
             }
             Err(ApplyError::Invariant(broken)) => Ok(Err(broken.into())),
-            Err(ApplyError::Store(why)) => Err(why),
+            // A list that is too long is found again in the next run. The other parts go on.
+            Err(ApplyError::Store(why)) => Ok(Err(fault_of_the_order(why)?.into())),
         }
     }
 }

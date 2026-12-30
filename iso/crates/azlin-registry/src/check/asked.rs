@@ -20,7 +20,6 @@ use azlin_wire::ids::UploadId;
 use azlin_wire::refuse::WhatRevoked;
 
 use crate::canon::{Canon, Reader, Writer};
-use crate::dispatch::origin::ServiceKey;
 use crate::error::CanonError;
 
 // ---- the question -------------------------------------------------------------------------------
@@ -93,12 +92,11 @@ pub enum Asker {
     /// Somebody with a credential.
     Known(Box<Known>),
     /// He has shown no credential. Some rights need none: whoever has the address of a file request
-    /// may use it.
+    /// may use it, and whoever brings a paper that the payments service signed is not asked who he
+    /// is.
     Stranger,
-    /// A service whose key stands in the signed map. The server has checked its signature over the
-    /// connection.
-    Service(ServiceKey),
-    /// Another server of this cluster, checked in the same way.
+    /// Another server of this cluster. Its key stands in the signed map, and its signature over the
+    /// connection was checked.
     OtherNode,
 }
 
@@ -126,6 +124,15 @@ pub enum About {
     Part(SpaceId, ObjectName, Part),
     /// A log of a space.
     Log(SpaceId, LogName),
+    /// The member list of a space. Whoever reads in the space reads it, and so do the owners and
+    /// admins of its account: they can take somebody out of a space in which they are not
+    /// themselves. They get no key and no file with it.
+    Members(SpaceId),
+    /// The log of the orders of a space: who deleted, locked, held. For its managers, and for the
+    /// owners and admins of its account.
+    Orders(SpaceId),
+    /// A space that is to begin. Its number was drawn by the device that makes it.
+    NewSpace(SpaceId),
     /// An upload that somebody began.
     Upload(UploadId),
     /// A file request, by its address.
@@ -139,8 +146,14 @@ pub enum About {
         /// The place that it keeps for him.
         member: MemberId,
     },
-    /// An account that is to begin. Its number was drawn by the device that makes it.
-    NewAccount(AccountId),
+    /// An account that is to begin.
+    NewAccount {
+        /// Its number, drawn by the device that makes it.
+        account: AccountId,
+        /// The hash of the secret that came with an invitation
+        /// (`azlin_creds::EntitlementFor::FirstWhoShows`). The secret itself stands in no log.
+        voucher: Option<Hash48>,
+    },
 }
 
 impl About {
@@ -150,13 +163,16 @@ impl About {
             About::Space(space)
             | About::Object(space, _)
             | About::Part(space, _, _)
-            | About::Log(space, _) => Some(*space),
+            | About::Log(space, _)
+            | About::Members(space)
+            | About::Orders(space)
+            | About::NewSpace(space) => Some(*space),
             About::Account
             | About::Upload(_)
             | About::Request(_)
             | About::Link(_)
             | About::Invitation { .. }
-            | About::NewAccount(_) => None,
+            | About::NewAccount { .. } => None,
         }
     }
 }
@@ -441,9 +457,7 @@ impl Canon for Asker {
                 known.put(w);
             }
             Asker::Stranger => w.u8(2),
-            Asker::Service(ServiceKey::Payments) => w.u8(3),
-            Asker::Service(ServiceKey::Operator) => w.u8(4),
-            Asker::OtherNode => w.u8(5),
+            Asker::OtherNode => w.u8(3),
         }
     }
 
@@ -451,9 +465,7 @@ impl Canon for Asker {
         Ok(match r.u8()? {
             1 => Asker::Known(Box::new(Canon::get(r)?)),
             2 => Asker::Stranger,
-            3 => Asker::Service(ServiceKey::Payments),
-            4 => Asker::Service(ServiceKey::Operator),
-            5 => Asker::OtherNode,
+            3 => Asker::OtherNode,
             _ => return Err(CanonError::BadTag("Asker")),
         })
     }
@@ -489,9 +501,10 @@ impl Canon for About {
                 account.put(w);
                 member.put(w);
             }
-            About::NewAccount(account) => {
+            About::NewAccount { account, voucher } => {
                 w.u8(8);
                 account.put(w);
+                voucher.put(w);
             }
             About::Part(space, object, Part { from, much }) => {
                 w.u8(9);
@@ -504,6 +517,18 @@ impl Canon for About {
                 w.u8(10);
                 space.put(w);
                 log.put(w);
+            }
+            About::Members(space) => {
+                w.u8(11);
+                space.put(w);
+            }
+            About::Orders(space) => {
+                w.u8(12);
+                space.put(w);
+            }
+            About::NewSpace(space) => {
+                w.u8(13);
+                space.put(w);
             }
         }
     }
@@ -520,7 +545,10 @@ impl Canon for About {
                 account: Canon::get(r)?,
                 member: Canon::get(r)?,
             },
-            8 => About::NewAccount(Canon::get(r)?),
+            8 => About::NewAccount {
+                account: Canon::get(r)?,
+                voucher: Canon::get(r)?,
+            },
             9 => About::Part(
                 Canon::get(r)?,
                 Canon::get(r)?,
@@ -530,6 +558,9 @@ impl Canon for About {
                 },
             ),
             10 => About::Log(Canon::get(r)?, Canon::get(r)?),
+            11 => About::Members(Canon::get(r)?),
+            12 => About::Orders(Canon::get(r)?),
+            13 => About::NewSpace(Canon::get(r)?),
             _ => return Err(CanonError::BadTag("About")),
         })
     }

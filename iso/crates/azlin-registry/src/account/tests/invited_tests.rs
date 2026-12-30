@@ -2,11 +2,13 @@
 
 use std::collections::BTreeMap;
 
+use azlin_creds::SeedSigner;
 use azlin_regbase::{AccountId, AccountKind, AnchorSet, LeaderTime, SignedBytes};
 use azlin_seams::{ByteCount, Hash48};
 
 use super::support::{
-    account_id, at, ctx_at, day, erased_line, facts, paid_row, policy_of, signed, FakeDefaults,
+    account_id, at, ctx_at, day, erased_line, facts, paid_row, paper_of, policy_of, signed,
+    FakeDefaults, Paper,
 };
 use crate::account::entitlement::open_invited;
 use crate::account::{
@@ -15,6 +17,7 @@ use crate::account::{
 };
 use crate::rows::{AccountState, InvitationRow};
 use crate::store::{Change, MemRegistry, RegistryRead, RegistryStore};
+use crate::testkit::signing_key;
 
 fn hash(n: u8) -> Hash48 {
     Hash48::from_bytes([n; 48])
@@ -24,8 +27,8 @@ fn hash(n: u8) -> Hash48 {
 #[derive(Default)]
 struct Papers {
     good: BTreeMap<Vec<u8>, (Hash48, EntitlementFacts)>,
-    /// The key of these was revoked.
-    revoked: bool,
+    /// Those whose key was revoked.
+    revoked: Vec<SignedBytes>,
 }
 
 impl EntitlementVerifier for Papers {
@@ -51,7 +54,7 @@ impl EntitlementVerifier for Papers {
         if whom != secret_hash {
             return Err(EntitlementError::ForSomebodyElse);
         }
-        if self.revoked && signed.as_bytes().starts_with(b"old") {
+        if self.revoked.contains(signed) {
             return Err(EntitlementError::KeyRevoked);
         }
         Ok(facts.clone())
@@ -76,7 +79,11 @@ struct World {
 impl World {
     /// The paper `tag` for the secret `n`.
     fn signs(&mut self, tag: &str, n: u8, facts: EntitlementFacts) -> InvitationPut {
-        let signed = signed(tag);
+        self.knows(signed(tag), n, facts)
+    }
+
+    /// The same, for these bytes.
+    fn knows(&mut self, signed: SignedBytes, n: u8, facts: EntitlementFacts) -> InvitationPut {
         let paper = (hash(n), facts);
         self.papers.good.insert(signed.as_bytes().to_vec(), paper);
         InvitationPut {
@@ -172,7 +179,7 @@ fn a_second_paper_for_the_same_secret_is_refused_while_the_first_one_counts() {
     assert_eq!(world.row(1).unwrap().signed, first.signed);
 
     // The key of the first one was stolen, and a new key signs. The link that Anna has works again.
-    world.papers.revoked = true;
+    world.papers.revoked.push(first.signed.clone());
     let row = world.row(1).unwrap();
     assert_eq!(
         world.opens(7, &row, at(1, 0)),
@@ -191,6 +198,40 @@ fn a_second_paper_for_the_same_secret_is_refused_while_the_first_one_counts() {
         .unwrap();
     let gone = InvitationOutcome::Refused(AccountRefusal::InvitationUsed);
     assert_eq!(world.put(&second, at(1, 0)), gone);
+}
+
+/// The payments key is stolen at noon. The operator signs this morning's invitation again with a new key, and nothing in it is
+/// another: the day is the same one. RED when the group says that it has this one already, because Anna's link then never opens.
+#[test]
+fn an_invitation_that_is_signed_again_on_the_day_of_the_theft_opens() {
+    let mut world = World::default();
+    let says = Paper {
+        whom: account_id(0),
+        facts: team(),
+    };
+    let by = |key: u8| paper_of(&SeedSigner::new(signing_key(key)), &says, 1);
+    let morning = world.knows(by(0x51), 1, team());
+    let afternoon = world.knows(by(0x52), 1, team());
+    assert_eq!(world.put(&morning, at(3, 0)), InvitationOutcome::Open);
+    // while the key counts, the second one is a repeat
+    assert_eq!(world.put(&afternoon, at(3, 1)), InvitationOutcome::Already);
+    assert_eq!(world.row(1).unwrap().signed, morning.signed);
+
+    world.papers.revoked.push(morning.signed.clone());
+    assert_eq!(world.put(&afternoon, at(3, 2)), InvitationOutcome::Open);
+    let row = world.row(1).unwrap();
+    assert_eq!(row.signed, afternoon.signed);
+    let AccountOutcome::Done(done) = world.opens(7, &row, at(3, 3)) else {
+        panic!("the new paper is good");
+    };
+    assert_eq!(done.write, AccountWrite::Created);
+    // whoever brings it once more after that gives nobody a second plan
+    let mut used = row;
+    used.used_by = Some(account_id(7));
+    let written = Change::PutInvitation(used.clone());
+    world.registry.commit(&[written]).unwrap();
+    assert_eq!(world.put(&afternoon, at(3, 4)), InvitationOutcome::Already);
+    assert_eq!(world.row(1), Some(used));
 }
 
 #[test]
