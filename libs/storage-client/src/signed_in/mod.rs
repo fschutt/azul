@@ -6,8 +6,8 @@
 //!
 //! Example: somebody has broken into a server. He cannot write "Eve is a manager" into the member list of a space, for
 //! no device of a manager signs that. What he can do is to show an old list, in which the stolen phone still counts. So
-//! this device keeps the last place that it has ever seen of each list ([`Remembered`]), and a list that ends before
-//! that place is an alarm ([`BadList::EndsBefore`]).
+//! this device keeps the last signed head that it has ever seen of each list ([`Remembered`]), and a list that ends before
+//! that place is an alarm ([`BadList::EndsBefore`]). So is a new entry with a time from before that head.
 //!
 //! | part | what it does |
 //! |---|---|
