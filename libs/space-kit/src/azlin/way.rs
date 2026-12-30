@@ -128,7 +128,8 @@ impl Way for OverClient {
 /// A server gives out only what the storage has taken, and the storage takes nothing that is no record. So bytes that are none are the fault of this
 /// server, and no line of anybody.
 fn read(logged: LoggedRecord) -> Result<Shown, NoAnswer> {
-    let LoggedRecord { number, time, record } = logged;
+    // Only an order to erase files can end without effect. Orders stand in the log of orders, and this one has lines.
+    let LoggedRecord { number, time, record, without_effect: _ } = logged;
     let passkeys = record.passkeys.into_vec();
     let read = SignedRecord::read(record.text.as_bytes(), record.signatures.as_bytes().to_vec(), passkeys);
     match read {

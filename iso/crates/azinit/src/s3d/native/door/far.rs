@@ -48,7 +48,7 @@ pub struct Far {
 /// What the door remembers of a connection: only the store knows who it is.
 #[derive(Debug)]
 pub struct FarGuest {
-    exporter: ExporterValue,
+    link: Link,
     /// Opened with the first question.
     line: OnceCell<Line>,
 }
@@ -99,7 +99,7 @@ impl Far {
     ) -> Result<(Reader<ReadHalf<Wire>>, WriteHalf<Wire>), NoStore> {
         let line = guest.line.get_or_try_init(|| async {
             let (ours, theirs) = Line::pair()?;
-            self.store.send(&guest.exporter, &theirs).await?;
+            self.store.send(&guest.link.to_bytes(), &theirs).await?;
             Line::of(ours)
         });
         let (from, mut to) = split(line.await?.open()?);
@@ -193,7 +193,7 @@ impl Behind for Far {
 
     fn enter(&self, link: Link) -> FarGuest {
         FarGuest {
-            exporter: link.exporter,
+            link,
             line: OnceCell::new(),
         }
     }

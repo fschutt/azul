@@ -220,6 +220,19 @@ pub enum ToAsk {
     },
 }
 
+impl ToAsk {
+    /// The account about which somebody has to be asked.
+    #[must_use]
+    pub const fn account(&self) -> AccountId {
+        match self {
+            ToAsk::Device { account, .. }
+            | ToAsk::InGroup { account, .. }
+            | ToAsk::Member { account, .. }
+            | ToAsk::HowFar { account } => *account,
+        }
+    }
+}
+
 /// The guests of a space who do not belong to their own account any more.
 ///
 /// Implements planning/architecture.md section 5.6 ("When a new key is due").
@@ -413,15 +426,7 @@ impl<'a> Writers<'a> {
         let Read::Known(Belongs::NoMore { since, .. }) = other.member(&member) else {
             return self.caps_at(&grantee, list);
         };
-        let roles = self.roles.get(&grantee).into_iter().flatten();
-        let too_late = roles.filter(|role| {
-            let waited = role.alone_from != Some(role.entry);
-            waited && since < role.counts_from
-        });
-        // The servers give somebody who has left no other grant, so all that he had stands before this one.
-        let before = too_late.map(|role| ChainSeq::new(role.entry.get().saturating_sub(1)));
-        let place = before.fold(list, ChainSeq::min);
-        self.caps_at(&grantee, place)
+        self.caps_of_who_left(&grantee, list, since)
     }
 
     /// What a member who belonged to his account could do in the space, as far as it is about writing. A right

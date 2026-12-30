@@ -14,7 +14,7 @@ use azlin_spaces::{settle, SpaceState};
 use super::account::{Account, RootSpace};
 use super::lists;
 use super::writes::{self, next_due};
-use crate::apply::{Applied, ApplyCtx};
+use crate::apply::{settles_to, Applied};
 use crate::dispatch::team_log::{team_now, NoTeam};
 use crate::dispatch::Entry;
 use crate::entries::{LogMark, LogOf};
@@ -35,7 +35,8 @@ pub fn end_waits(
     account: &AccountId,
     space: &SpaceId,
 ) -> Result<Applied<()>, ApplyError> {
-    let ApplyCtx { now, .. } = entry.ctx;
+    // The clock of one server ends no wait. This is a time on which the servers agreed.
+    let now = settles_to(view, entry.ctx.now)?;
     let checks = entry.checks;
     let before = view.log_mark(account, &LogOf::Space(*space))?;
     let Some(before) = before.filter(|mark| mark.due.is_some_and(|due| due <= now)) else {

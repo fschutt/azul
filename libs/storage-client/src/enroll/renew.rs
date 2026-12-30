@@ -143,7 +143,7 @@ impl Renewed {
     }
 }
 
-/// The ways that the person has, with this one in the place of the one of its kind.
+/// The ways of the person that count, with these in the place of those of their kind.
 ///
 /// Example: Anna makes a new paper. The cards that her brother and her friends have stay good, so the new set names them again: a way that a
 /// new set leaves out ends.
@@ -151,12 +151,11 @@ impl Renewed {
 /// # Errors
 ///
 /// This device is not in the account.
-pub fn ways_with(inside: &Inside<'_>, new: WayPublic) -> Result<Vec<WayPublic>, NoEntry> {
+pub fn ways_with(inside: &Inside<'_>, new: &[WayPublic]) -> Result<Vec<WayPublic>, NoEntry> {
     let person = person_in(&inside.log, &inside.own()?.member, inside.now)?;
     let has = person.ways.counts().ways().iter();
-    let mut ways: Vec<_> = has.filter(|way| way.way != new.way).cloned().collect();
-    ways.push(new);
-    Ok(ways)
+    let stays = |way: &&WayPublic| new.iter().all(|new| new.way != way.way);
+    Ok(has.filter(stays).chain(new).cloned().collect())
 }
 
 /// A new set of ways back, with the key of the person as it is. For somebody who has lost the paper and knows that nobody

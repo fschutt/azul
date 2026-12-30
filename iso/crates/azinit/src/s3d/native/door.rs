@@ -55,7 +55,7 @@ use tokio::time::{sleep_until, timeout, Instant};
 use self::places::{Address, Entry, Full, Place, Places};
 use self::stream::{code, read_question, Answer, NoQuestion, Rest};
 use self::window::{Budget, Windows};
-use super::between::{After, Behind, ExporterValue, Link, NotProved, Out, Prove, Start};
+use super::between::{After, Behind, ComesFrom, ExporterValue, Link, NotProved, Out, Prove, Start};
 use super::settings::{Limits, Settings};
 
 /// The key exchanges that a computer of the future does not open: P-256 and X25519 with ML-KEM-768, P-384
@@ -296,9 +296,11 @@ async fn let_in<B: Behind, P: Prove>(inside: Arc<Inside<B, P>>, endpoint: Endpoi
         } else {
             Address::Written
         };
-        match inside.places.enter(incoming.remote_address().ip(), address) {
+        let from = incoming.remote_address().ip();
+        match inside.places.enter(from, address) {
             Entry::Come(place) => {
-                tokio::spawn(connection(Arc::clone(&inside), incoming, place));
+                let from = ComesFrom::of(from);
+                tokio::spawn(connection(Arc::clone(&inside), incoming, from, place));
             }
             Entry::ShowAddress => {
                 // refused only for one who has shown it, and such a one does not come here
@@ -316,6 +318,7 @@ async fn let_in<B: Behind, P: Prove>(inside: Arc<Inside<B, P>>, endpoint: Endpoi
 async fn connection<B: Behind, P: Prove>(
     inside: Arc<Inside<B, P>>,
     incoming: noq::Incoming,
+    from: ComesFrom,
     place: Place,
 ) {
     let Ok(connecting) = incoming.accept() else {
@@ -324,7 +327,7 @@ async fn connection<B: Behind, P: Prove>(
     let Ok(Ok(connection)) = timeout(inside.limits.handshake, connecting).await else {
         return;
     };
-    let link = match prove(&inside, &connection).await {
+    let link = match prove(&inside, &connection, from).await {
         Ok(link) => link,
         Err(why) => {
             log::warn!(target: "azlin::native", "azlin/1: a connection ended without the proof of this node: {why}");
@@ -340,6 +343,7 @@ async fn connection<B: Behind, P: Prove>(
 async fn prove<B: Behind, P: Prove>(
     inside: &Inside<B, P>,
     connection: &Connection,
+    from: ComesFrom,
 ) -> Result<Link, NotProved> {
     let mut exporter: ExporterValue = [0; 64];
     connection
@@ -352,7 +356,7 @@ async fn prove<B: Behind, P: Prove>(
         stream.write_all(&proof).await.map_err(|_| left())?;
         // it is open until here, so there is something to end
         let _ = stream.finish();
-        Ok(Link { exporter })
+        Ok(Link { exporter, from })
     };
     timeout(inside.limits.proof, told)
         .await

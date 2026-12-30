@@ -1,5 +1,5 @@
-//! The operator's orders about an account: lock, unlock, ban, unban, public links, the archive mark, and an
-//! erased account that goes once more after a restore (planning/architecture.md section 4.1 "operator rows
+//! The operator's orders about an account: lock, unlock, ban, unban, close, reopen, public links, one link,
+//! the archive mark, and an erased account that goes once more after a restore (planning/architecture.md section 4.1 "operator rows
 //! that take access away are signed too", section 1.2 rule 7 "authority is a signature, never a row"; storage
 //! protocol 8.10; COMMANDS2 section 12).
 //!
@@ -9,7 +9,7 @@
 //! about one account have numbers (`reg_account.operator_seq`), so an old order that is sent again changes
 //! nothing: a `Ban` that an `Unban` followed is never applied again.
 //!
-//! The eight actions (`azlin-oprows` has the text that is signed):
+//! The actions (`azlin-oprows` has the text that is signed):
 //!
 //! | action | what it does to the account's row |
 //! |---|---|
@@ -17,7 +17,10 @@
 //! | `Unlock` | takes that hold away (not a finished ban's lock: only `Unban` lifts a ban) |
 //! | `Ban { until }` | `ban_until`: reads until the day, then locks (`ban`) |
 //! | `Unban` | clears `ban_until`, and the lock a finished ban made |
+//! | `Door(Closed)` | `door`: no device, no app and no link reads or writes; only a way back opens |
+//! | `Door(Open)` | takes that away: the state and the holds count again |
 //! | `LinksDisabled(b)` | `links_disabled`, nothing else |
+//! | `Link { link, is }` | the row beside this one link ([`crate::share_rows::BlockRow`]); the account's row keeps the number |
 //! | `ArchiveMark` | state `Archived`, from a locked account only |
 //! | `ArchiveRelease` | takes the archive mark away: the account derives its state again |
 //! | `EraseAgain { day }` | the deletion of an erased account that came back with a restored copy begins again |
@@ -37,6 +40,7 @@
 use azlin_cluster_map::keys::{key_trust, MapTrust};
 use azlin_contract::ReadOnlyWhy;
 use azlin_erasure::NotAgain;
+use azlin_links::PublicLinkId;
 use azlin_regbase::{AccountId, DayStart, LeaderTime, SignedBytes};
 
 use super::ban;
@@ -44,10 +48,16 @@ use super::held::noted;
 use super::lifecycle::{derive_state, log_line, plus, settle, step_lines, Detail};
 use super::refusal::{refused, stale, AccountOutcome, AccountRefusal, AccountReply, AccountWrite};
 use crate::apply::{Applied, ApplyCtx};
+use crate::dispatch::links::look::{under_id, UnderId};
 use crate::erase::once_more;
 use crate::error::{ApplyError, StoreError};
-use crate::rows::{AccountRow, AccountState, LogAction, LogActor};
+use crate::rows::{AccountDoor, AccountRow, AccountState, LogAction, LogActor};
+use crate::share_rows::{block_of, BlockRow, LinkBlock, ShareFact, ShareRowOf};
 use crate::store::{Change, RegistryRead};
+
+/// How many new keys of a link the operator's order follows. Each new key gives the link a new id, and the maker can have changed it after
+/// somebody has reported it. Behind so many the order is refused, and the operator turns all links of the account off.
+const NEW_KEYS_MOST: usize = 10_000;
 
 /// What the operator does to an account (COMMANDS2 section 12: `lock`, `unlock`, `ban`, `unban`,
 /// `archive`; and the public links the reports of five devices paused, section 3.9).
@@ -68,8 +78,17 @@ pub enum OperatorAction {
     },
     /// Lifts the ban.
     Unban,
+    /// Closes the account for everybody, or opens it again.
+    Door(AccountDoor),
     /// Pauses (`true`) or switches back on (`false`) the account's public links.
     LinksDisabled(bool),
+    /// Blocks one link that somebody has reported, or lets it open again.
+    Link {
+        /// The link, by the id in the address.
+        link: PublicLinkId,
+        /// What it is from now on.
+        is: LinkBlock,
+    },
     /// Marks a locked account archived: its live copy may be moved to offline storage.
     ArchiveMark,
     /// Takes the archive mark away.
@@ -220,6 +239,23 @@ fn links(row: &AccountRow, disabled: bool) -> Option<Edit> {
     })
 }
 
+/// `Door`: the column, unless it already says so. Nothing is deleted, and no hold and no ban changes.
+fn door(row: &AccountRow, door: AccountDoor) -> Option<Edit> {
+    if row.door == door {
+        return None;
+    }
+    let mut edited = row.clone();
+    edited.door = door;
+    let detail = match door {
+        AccountDoor::Closed => Detail::Closed,
+        AccountDoor::Open => Detail::Reopened,
+    };
+    Some(Edit {
+        row: edited,
+        lines: vec![(LogAction::OperatorHold, detail)],
+    })
+}
+
 /// `Ban`: `ban_until` (the rules of `ban::banned`), and a line for the deletion the ban ended.
 fn ban_edit(
     row: &AccountRow,
@@ -324,6 +360,79 @@ fn erase_again(
     })
 }
 
+/// The link that shows today what `link` has shown. `None`: the account has no such link.
+fn link_today(
+    view: &impl RegistryRead,
+    account: &AccountId,
+    link: PublicLinkId,
+) -> Result<Option<PublicLinkId>, StoreError> {
+    let mut link = link;
+    for _ in 0..NEW_KEYS_MOST {
+        match under_id(view, account, &link)? {
+            Some(UnderId::Link(_)) => return Ok(Some(link)),
+            Some(UnderId::Replaced(old)) => link = old.to,
+            None => return Ok(None),
+        }
+    }
+    Ok(None)
+}
+
+/// `Link`: the row beside the link. The other links of the account stay as they are.
+///
+/// Example: somebody reports a poster with a link. Before the operator reads it, the maker gives the link a new key, and so a new address. The
+/// order names the old one, and the block falls on the new one.
+fn link_block(
+    view: &impl RegistryRead,
+    ctx: &ApplyCtx,
+    row: &AccountRow,
+    seq: u64,
+    link: PublicLinkId,
+    is: LinkBlock,
+) -> Result<Applied<AccountOutcome>, ApplyError> {
+    let Some(link) = link_today(view, &row.account, link)? else {
+        let refused = AccountOutcome::Refused(AccountRefusal::NoSuchLink);
+        return Ok(only_heard(row, seq, refused));
+    };
+    if block_of(view, &row.account, &link)? == is {
+        let reply = AccountReply::of(row, AccountWrite::Unchanged);
+        return Ok(only_heard(row, seq, AccountOutcome::Done(reply)));
+    }
+    let after = AccountRow {
+        operator_seq: seq,
+        ..row.clone()
+    };
+    let reply = AccountReply::of(&after, AccountWrite::Updated);
+    let block = BlockRow {
+        link,
+        is,
+        at: ctx.now,
+    };
+    let detail = match is {
+        LinkBlock::Blocked => Detail::LinkBlocked,
+        LinkBlock::NotBlocked => Detail::LinkUnblocked,
+    };
+    let line = log_line(
+        row.account,
+        ctx.now,
+        LogAction::OperatorHold,
+        Some(LogActor::Operator),
+        detail,
+    )?;
+    Ok(Applied {
+        changes: vec![
+            Change::PutAccount(after),
+            Change::PutShareRow(ShareRowOf {
+                account: row.account,
+                fact: ShareFact::Block(block),
+            }),
+            Change::AppendLog(line),
+        ],
+        events: Vec::new(),
+        effects: Vec::new(),
+        reply: AccountOutcome::Done(reply),
+    })
+}
+
 /// What a signed row leaves that changes nothing or is refused: its number.
 ///
 /// *Example:* row 7 archives an account, and is refused because the account is not locked. A year later
@@ -349,7 +458,7 @@ fn only_heard(row: &AccountRow, seq: u64, reply: AccountOutcome) -> Applied<Acco
 /// account's `operator_seq` is `Stale { current }` and changes nothing (a replay); a row whose action
 /// would change nothing or is refused leaves its number (`only_heard`); otherwise the account's row is written with
 /// the new sequence number, settled, together with the lines of the action and of the steps it
-/// caused. It emits no event and no effect. `EraseAgain` goes its own way (`erase_again`).
+/// caused. It emits no event and no effect. `EraseAgain` and `Link` go their own way (`erase_again`, `link_block`).
 ///
 /// Implements planning/architecture.md section 4.1 and section 1.2 rule 7; DRIFT D-8 of the brief.
 ///
@@ -379,7 +488,11 @@ where
         OperatorAction::Unlock => Ok(unlock(&row, ctx.now)),
         OperatorAction::Ban { until } => ban_edit(&row, until, ctx.now),
         OperatorAction::Unban => Ok(unban(&row, ctx.now)),
+        OperatorAction::Door(to) => Ok(door(&row, to)),
         OperatorAction::LinksDisabled(disabled) => Ok(links(&row, disabled)),
+        OperatorAction::Link { link, is } => {
+            return link_block(view, ctx, &row, facts.seq, link, is);
+        }
         OperatorAction::ArchiveMark => archive_mark(&row, ctx.now),
         OperatorAction::ArchiveRelease => Ok(archive_release(&row)),
         OperatorAction::EraseAgain { day } => {

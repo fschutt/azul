@@ -237,5 +237,6 @@ create table if not exists paid_accounts (
   last_issued integer,                  -- the day of that one
   handed_over integer not null,         -- the version the storage has: `azctl pay deliver` brings the rows where it is lower
   seen text not null, pending text not null,  -- the payments that were counted, and the refunds that came before their payment
+  gifts integer not null default 0,     -- of the days that are left, so many came from a voucher: nobody gets money for them
   mac text not null);                   -- a token master's MAC of the row
 create index if not exists paid_accounts_owed on paid_accounts(account) where version > handed_over;

@@ -12,15 +12,15 @@ use azlin_regbase::{
 use azlin_seams::{
     sim::Rng, ChainSeq, Entropy, EntropyError, Epoch, Hash48, KeyId, RestoreEpoch, SpaceId, Stamp,
 };
-use azlin_space_log::UpTo;
+use azlin_space_log::{Members, Position, UpTo};
 use azlin_spaces::{
     settle_by_proofs, take_by_proofs, write_entry, ByProofs, EntryText, Fits, GrantRole, GrantTo,
-    Grantee, HistoryMode, NotTaken, OtherTeam, Payer, RekeyReason, SpaceEntry, SpaceKind, SpaceOp,
-    SpaceRefusal, SpaceState, Stood, ToAsk, SPACE_CHAIN_DOMAIN,
+    Grantee, HeadsOf, HistoryMode, NotTaken, OtherTeam, Payer, RekeyReason, SpaceEntry, SpaceKind,
+    SpaceOp, SpaceRefusal, SpaceState, Stood, ToAsk, Writers, SPACE_CHAIN_DOMAIN,
 };
 use azlin_teamlog::{Role, TeamState};
 use azlin_wire::verbs::WhoIs;
-use common::{who, whose, Phone};
+use common::{guest, may, who, whose, Phone};
 
 const HOUR: u64 = 3600;
 const SPACE: SpaceId = SpaceId::from_bytes([1; 16]);
@@ -73,6 +73,15 @@ impl List {
         let text = self.text(by, team, op);
         self.entries
             .push((signed(ours, by, text, passkey), ours.now()));
+    }
+
+    /// The newest place of this list and of the team log.
+    fn place(&self, ours: &Company) -> Position {
+        let (last, _) = self.entries.last().expect("a first entry");
+        Position {
+            space_chain: last.text.seq,
+            team_log: ours.place().seq,
+        }
     }
 
     fn text(&self, by: u8, team: Place, op: SpaceOp) -> EntryText {
@@ -133,20 +142,27 @@ fn to_group(n: u8, role: GrantRole) -> SpaceOp {
     gives(GrantTo::Group(group(n)), role)
 }
 
-fn to_guest(company: &Company, n: u8) -> SpaceOp {
+fn to_guest(company: &Company, n: u8, role: GrantRole) -> SpaceOp {
     let guest = GrantTo::Guest {
         account: company.account(),
         member: member(n),
         first_entry: company.first_entry(),
         log: company.place(),
     };
-    gives(guest, GrantRole::Editor)
+    gives(guest, role)
+}
+
+fn as_guest(company: &Company, n: u8) -> Grantee {
+    Grantee::External {
+        account: company.account(),
+        member: member(n),
+    }
 }
 
 /// The next key, as the device of a manager makes one after somebody has lost a right.
 fn next_key() -> SpaceOp {
     SpaceOp::Rekey {
-        epoch: Epoch::new(2),
+        epoch: Epoch::new(2).expect("a second key"),
         key_id: KeyId::from_bytes([2; 32]),
         reason: RekeyReason::Removal,
         after: UpTo::Nothing,
@@ -160,6 +176,8 @@ struct Guest<'a> {
     phone: Phone<'a>,
     /// The log of her own company, when she has one with more people.
     own: Option<&'a TeamState>,
+    /// The company of another guest, and what she knows of it.
+    third: Option<(&'a Company, Phone<'a>)>,
     list: SpaceState,
     read: usize,
     asked: BTreeSet<ToAsk>,
@@ -170,6 +188,7 @@ impl<'a> Guest<'a> {
         Guest {
             phone: Phone::of(servers, ours),
             own: None,
+            third: None,
             list: SpaceState::new(SPACE, ours.account()),
             read: 0,
             asked: BTreeSet::new(),
@@ -187,10 +206,20 @@ impl<'a> Guest<'a> {
         Ok(())
     }
 
-    /// Ends the waits that are over now.
+    /// Ends the waits that are over now. Both heads are new ones.
     fn settles(&mut self, ours: &Company) -> Result<(), NotTaken> {
         let now = ours.now();
-        self.answered(ours, |list, known| settle_by_proofs(list, now, known))
+        self.settles_up_to(
+            ours,
+            HeadsOf {
+                list: now,
+                team: now,
+            },
+        )
+    }
+
+    fn settles_up_to(&mut self, ours: &Company, heads: HeadsOf) -> Result<(), NotTaken> {
+        self.answered(ours, |list, known| settle_by_proofs(list, heads, known))
     }
 
     fn answered(
@@ -199,7 +228,10 @@ impl<'a> Guest<'a> {
         mut does: impl FnMut(&mut SpaceState, &ByProofs<'_>) -> Result<(), NotTaken>,
     ) -> Result<(), NotTaken> {
         for _ in 0..5 {
-            let others: [&dyn OtherTeam; 1] = [&self.phone.knows];
+            let mut others: Vec<&dyn OtherTeam> = vec![&self.phone.knows];
+            if let Some((_, phone)) = &self.third {
+                others.push(&phone.knows);
+            }
             let known = ByProofs {
                 logs: self.own.as_slice(),
                 others: &others,
@@ -223,7 +255,13 @@ impl<'a> Guest<'a> {
                     ToAsk::InGroup { member, group, .. } => WhoIs::InGroup { member, group },
                     ToAsk::HowFar { .. } => common::who(1),
                 };
-                self.phone.asks(ours, &who).expect("a right answer");
+                let third = self.third.as_mut();
+                let (company, phone) =
+                    match third.filter(|(of, _)| of.account() == question.account()) {
+                        Some((company, phone)) => (*company, phone),
+                        None => (ours, &mut self.phone),
+                    };
+                phone.asks(company, &who).expect("a right answer");
                 self.asked.insert(question);
             }
         }
@@ -253,17 +291,15 @@ fn a_guest_reads_the_member_list() {
     let mut list = List::of(&ours, 1);
     list.adds(&ours, 1, Passkey::None, to_member(5, GrantRole::Editor));
     list.adds(&ours, 1, Passkey::None, to_group(2, GrantRole::Viewer));
-    list.adds(&ours, 1, Passkey::Beside, to_guest(&theirs, 3));
+    let editor = GrantRole::Editor;
+    list.adds(&ours, 1, Passkey::Beside, to_guest(&theirs, 3, editor));
 
     let mut carol = Guest::of(&servers, &ours);
     assert_eq!(carol.reads(&list, &ours), Ok(()));
     assert_eq!(carol.role_of(5), Some(GrantRole::Editor));
     let of_the_group = carol.role(Grantee::Group(group(2)));
     assert_eq!(of_the_group, Some(GrantRole::Viewer));
-    let carols = Grantee::External {
-        account: theirs.account(),
-        member: member(3),
-    };
+    let carols = as_guest(&theirs, 3);
     assert_eq!(carol.role(carols), Some(GrantRole::Editor));
     let annas_device = ToAsk::Device {
         account: ours.account(),
@@ -552,4 +588,249 @@ fn a_named_place_fits_or_not() {
         };
         assert_eq!(carol.knows.fits(&invented), Fits::OtherHash);
     }
+}
+
+/// The group "leads" becomes a manager without a passkey, so that waits a day. The next entry is of Bob, who is in the
+/// group. When it comes, the day is over, and his right is a day old and not a year.
+#[test]
+fn a_right_that_waited_counts_for_the_next_entry() {
+    let servers = Servers::default();
+    let mut ours = Company::new(1);
+    ours.makes_group(2, None);
+    ours.lets_in(1, 5, Role::Member, &[2]);
+    ours.lets_in(1, 6, Role::Member, &[]);
+    let mut list = List::of(&ours, 1);
+    list.adds(&ours, 1, Passkey::None, to_group(2, GrantRole::Manager));
+    let mut too_early = List {
+        entries: list.entries.clone(),
+    };
+    ours.waits(HOUR);
+    too_early.adds(&ours, 5, Passkey::None, to_member(6, GrantRole::Editor));
+    let mut carol = Guest::of(&servers, &ours);
+    let refused = carol.reads(&too_early, &ours);
+    assert!(
+        matches!(
+            refused,
+            Err(NotTaken::Refused(SpaceRefusal::NotAManager { .. }))
+        ),
+        "{refused:?}"
+    );
+
+    ours.waits(24 * HOUR);
+    list.adds(&ours, 5, Passkey::None, to_member(6, GrantRole::Editor));
+    let mut carol = Guest::of(&servers, &ours);
+    assert_eq!(carol.reads(&list, &ours), Ok(()));
+    assert_eq!(carol.role_of(6), Some(GrantRole::Editor));
+    let leads = carol.role(Grantee::Group(group(2)));
+    assert_eq!(leads, Some(GrantRole::Manager));
+}
+
+/// Eve has managed the folder in her own name for an hour, and through "leads" since its first day. So she may take out
+/// Bob, who came later than the group. Fred is not in the group, and has had his own right for an hour too.
+#[test]
+fn an_old_right_through_a_group_is_asked_about() {
+    let servers = Servers::default();
+    let mut ours = Company::new(1);
+    ours.makes_group(2, None);
+    ours.lets_in(1, 5, Role::Member, &[]);
+    ours.lets_in(1, 6, Role::Member, &[2]);
+    ours.lets_in(1, 7, Role::Member, &[]);
+    let manager = GrantRole::Manager;
+    let mut list = List::of(&ours, 1);
+    list.adds(&ours, 1, Passkey::Beside, to_group(2, manager));
+    ours.waits(A_WEEK);
+    list.adds(&ours, 1, Passkey::Beside, to_member(5, manager));
+    ours.waits(2 * A_WEEK);
+    list.adds(&ours, 1, Passkey::Beside, to_member(6, manager));
+    list.adds(&ours, 1, Passkey::Beside, to_member(7, manager));
+    ours.waits(HOUR);
+    let bob_out = || SpaceOp::Revoke {
+        grantee: Grantee::Member(member(5)),
+    };
+
+    let mut of_fred = List {
+        entries: list.entries.clone(),
+    };
+    of_fred.adds(&ours, 7, Passkey::Beside, bob_out());
+    let mut carol = Guest::of(&servers, &ours);
+    assert_eq!(carol.reads(&of_fred, &ours), Err(NotTaken::NotShown));
+    assert_eq!(carol.role_of(5), Some(manager));
+
+    list.adds(&ours, 6, Passkey::Beside, bob_out());
+    let mut carol = Guest::of(&servers, &ours);
+    assert_eq!(carol.reads(&list, &ours), Ok(()));
+    assert_eq!(carol.role_of(5), None);
+}
+
+/// Carol is an editor. An order that makes her a manager waits a day, and in the evening she leaves her company. Two days
+/// later Anna takes her out of the folder. What Carol wrote as an editor counts, and with the entry that takes her out she
+/// is no editor again.
+#[test]
+fn whoever_left_and_was_taken_out_has_no_older_right() {
+    let servers = Servers::default();
+    let mut ours = Company::new(1);
+    let mut theirs = Company::new(2);
+    theirs.lets_in(1, 3, Role::Member, &[]);
+    let of_her_log = theirs.place().seq;
+    let editor = to_guest(&theirs, 3, GrantRole::Editor);
+    let manager = to_guest(&theirs, 3, GrantRole::Manager);
+    let mut list = List::of(&ours, 1);
+    list.adds(&ours, 1, Passkey::Beside, editor);
+    list.adds(&ours, 1, Passkey::None, manager);
+    let before = list.place(&ours);
+    for company in [&mut ours, &mut theirs] {
+        company.waits(HOUR);
+    }
+    theirs.takes_out(3);
+    for company in [&mut ours, &mut theirs] {
+        company.waits(48 * HOUR);
+    }
+    let out = SpaceOp::Revoke {
+        grantee: as_guest(&theirs, 3),
+    };
+    list.adds(&ours, 1, Passkey::Beside, out);
+    let after = list.place(&ours);
+
+    let mut dora = Guest::of(&servers, &ours);
+    assert_eq!(dora.reads(&list, &ours), Ok(()));
+    let mut of_carol = Phone::of(&servers, &theirs);
+    of_carol.asks(&theirs, &whose(3)).expect("a right answer");
+    let others: [&dyn OtherTeam; 2] = [&dora.phone.knows, &of_carol.knows];
+    let restores = &dora.phone.restores;
+    let now = ours.now().max(theirs.now());
+    let lists = Writers::new(&dora.list, &[], restores, now).with_others(&others, restores);
+    let carol = guest(&theirs, 3, of_her_log);
+    assert!(may(&lists.writer(&carol, &before), &carol));
+    assert!(!may(&lists.writer(&carol, &after), &carol));
+}
+
+/// A device draws its number itself. The first device of Carol's company has the same number as Anna's laptop, and Eve,
+/// whose device it is, is a guest too.
+#[test]
+fn the_key_decides_when_two_devices_have_one_number() {
+    let servers = Servers::default();
+    let mut ours = Company::new(1);
+    let mut theirs = Company::new(2);
+    theirs.lets_in(1, 3, Role::Member, &[]);
+    let mut list = List::of(&ours, 1);
+    for n in [1, 3] {
+        let editor = to_guest(&theirs, n, GrantRole::Editor);
+        list.adds(&ours, 1, Passkey::Beside, editor);
+    }
+    let mut carol = Guest::of(&servers, &ours);
+    carol.own = Some(theirs.state());
+    assert_eq!(carol.reads(&list, &ours), Ok(()));
+    let eve = as_guest(&theirs, 1);
+    assert_eq!(carol.role(eve), Some(GrantRole::Editor));
+
+    let text = list.text(1, ours.place(), SpaceOp::Revoke { grantee: eve });
+    let entry = signed(&theirs, 1, text, Passkey::None);
+    list.entries.push((entry, ours.now().max(theirs.now())));
+    assert_eq!(carol.reads(&list, &ours), Ok(()));
+    assert_eq!(carol.role(eve), None);
+
+    // An order that waits is looked up in the company of the folder alone.
+    let manager = to_guest(&theirs, 3, GrantRole::Manager);
+    ours.waits(HOUR);
+    list.adds(&ours, 1, Passkey::None, manager);
+    ours.waits(25 * HOUR);
+    assert_eq!(carol.reads(&list, &ours), Ok(()));
+    assert_eq!(carol.settles(&ours), Ok(()));
+    let of_carol = carol.role(as_guest(&theirs, 3));
+    assert_eq!(of_carol, Some(GrantRole::Manager));
+}
+
+/// Eve gave her laptop the number of Anna's on purpose. Carol is a guest from another company and has asked nobody about
+/// Eve's yet. When Eve leaves the folder, Carol asks, and goes on reading.
+#[test]
+fn nobody_is_shut_out_by_a_device_with_the_number_of_another_one() {
+    let servers = Servers::default();
+    let ours = Company::new(1);
+    let of_eve = Company::new(2);
+    let mut list = List::of(&ours, 1);
+    let viewer = to_guest(&of_eve, 1, GrantRole::Viewer);
+    list.adds(&ours, 1, Passkey::Beside, viewer);
+    let eve = as_guest(&of_eve, 1);
+    let text = list.text(1, ours.place(), SpaceOp::Revoke { grantee: eve });
+    let entry = signed(&of_eve, 1, text, Passkey::None);
+    list.entries.push((entry, ours.now().max(of_eve.now())));
+
+    let mut carol = Guest::of(&servers, &ours);
+    carol.third = Some((&of_eve, Phone::of(&servers, &of_eve)));
+    assert_eq!(carol.reads(&list, &ours), Ok(()));
+    assert_eq!(carol.role(eve), None);
+    let laptop = |company: &Company| ToAsk::Device {
+        account: company.account(),
+        device: device(1),
+    };
+    assert_eq!(
+        carol.asked,
+        BTreeSet::from([laptop(&ours), laptop(&of_eve)])
+    );
+
+    // An entry that neither of the two has signed is refused once both have answered.
+    let text = list.text(1, ours.place(), to_member(1, GrantRole::Viewer));
+    let entry = signed(&Company::new(3), 1, text, Passkey::None);
+    list.entries.push((entry, ours.now()));
+    let refused = carol.reads(&list, &ours);
+    assert_eq!(refused, Err(NotTaken::Refused(SpaceRefusal::BadSignature)));
+}
+
+/// Dave has left, and beside him only "leads" managed the folder. Anna owns the company and gives the folder a new manager.
+/// Her servers take that only when the group is gone, and no row says that to a guest. So it is no alarm.
+#[test]
+fn a_group_that_can_be_gone_is_no_alarm() {
+    let servers = Servers::default();
+    let mut ours = Company::new(1);
+    ours.makes_group(2, None);
+    ours.lets_in(1, 4, Role::Member, &[]);
+    ours.lets_in(1, 5, Role::Member, &[]);
+    let mut list = List::of(&ours, 4);
+    list.adds(&ours, 4, Passkey::Beside, to_group(2, GrantRole::Manager));
+    ours.takes_out(4);
+    list.adds(&ours, 1, Passkey::Beside, to_member(5, GrantRole::Manager));
+    let mut carol = Guest::of(&servers, &ours);
+    assert_eq!(carol.reads(&list, &ours), Err(NotTaken::NotShown));
+    assert_eq!(carol.role_of(5), None);
+}
+
+/// A list ends before the head that covers it. A wait ends only when both heads are newer than its end: after the older
+/// one somebody can have stopped the order.
+#[test]
+fn a_list_goes_as_far_as_its_heads() {
+    let servers = Servers::default();
+    let mut ours = Company::new(1);
+    ours.lets_in(1, 5, Role::Member, &[]);
+    ours.waits(HOUR);
+    let mut list = List::of(&ours, 1);
+    list.adds(&ours, 1, Passkey::None, to_member(5, GrantRole::Manager));
+    let entry = ours.now();
+    let mut carol = Guest::of(&servers, &ours);
+    assert_eq!(carol.reads(&list, &ours), Ok(()));
+    let head = Stamp::from_secs(entry.as_secs() - 1);
+    let heads = HeadsOf {
+        list: head,
+        team: entry,
+    };
+    let after = SpaceRefusal::AfterHead { entry, head };
+    let refused = carol.settles_up_to(&ours, heads);
+    assert_eq!(refused, Err(NotTaken::Refused(after)));
+
+    ours.waits(25 * HOUR);
+    let now = ours.now();
+    for heads in [
+        HeadsOf {
+            list: entry,
+            team: now,
+        },
+        HeadsOf {
+            list: now,
+            team: entry,
+        },
+    ] {
+        assert_eq!(carol.settles_up_to(&ours, heads), Ok(()));
+        assert_eq!(carol.role_of(5), None);
+    }
+    assert_eq!(carol.settles(&ours), Ok(()));
+    assert_eq!(carol.role_of(5), Some(GrantRole::Manager));
 }

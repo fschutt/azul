@@ -10,7 +10,6 @@
 
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
-use std::num::NonZeroU64;
 use std::rc::Rc;
 
 use azlin_chain::{
@@ -205,6 +204,7 @@ impl Company {
             device_keys: company.keys_of(&device(1)),
             random,
             policy: Policy::defaults(AccountKind::Team),
+            names_key: KeyId::from_bytes([0x4E; KeyId::LEN]),
         };
         company.adds(1, &[], genesis);
         company
@@ -287,6 +287,7 @@ impl Company {
             epoch: self.state.tip().epoch(),
             signer: Signer::Device(device(by)),
             op,
+            names: None,
         };
         let along: Vec<DeviceId> = along.iter().map(|n| device(*n)).collect();
         self.takes(self.signed(&entry, &device(by), &along));
@@ -621,7 +622,6 @@ impl Space {
                 restores: RestoreEpoch::new(0),
             },
             log: SpaceLog::Never {
-                next: NonZeroU64::MIN,
                 restores: RestoreEpoch::new(0),
             },
             signed: company.now(),

@@ -38,14 +38,14 @@ const ALLOWED: &[Allow] = &[
     Allow::exactly(
         "libs/teamlog/src/codec.rs",
         OWN,
-        3,
+        4,
         "the own number of an entry of a team log",
     ),
     Allow::exactly(
         "libs/teamlog/src/rows.rs",
         OWN,
-        3,
-        "the rows of a team: the head that signs their root signs the hash of the newest entry with it",
+        9,
+        "rows under the root in a head: the hash of the newest entry stands in that head",
     ),
     Allow::exactly(
         "libs/space-log/src/codec.rs",

@@ -3,7 +3,7 @@
 use azlin_policy::Policy;
 use azlin_seams::{AccountId, AccountKind, FakeSets};
 
-use super::kit::{account, at, delegate_key, device, genesis_op, keys, member, random};
+use super::kit::{account, at, delegate_key, device, genesis_op, keys, member, names_key, random};
 use super::signed::{newest, trusted, SignedKit};
 use crate::account::{account_number, AccountRandom};
 use crate::admit::Refusal;
@@ -26,6 +26,7 @@ fn the_number_of_an_account_is_the_hash_of_its_first_entry() {
             device_keys: keys(first),
             random,
             policy: Policy::defaults(AccountKind::Team),
+            names_key: names_key(),
         };
         let entry = empty.entry(Signer::Device(device(first)), genesis, &[], None);
         assert_eq!(entry.account, account(), "each of them names this account");

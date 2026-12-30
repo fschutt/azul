@@ -332,6 +332,8 @@ struct Known {
     peers: BTreeMap<VoterId, Heard>,
     /// Whether this server makes the times of the entries.
     office: Office,
+    /// The latest time on which the group agreed while this server led it.
+    agreed: LeaderTime,
     clock_of: ClockOf,
     /// The permits that were given. Each is good for some minutes.
     permits: Vec<Arc<MassPermit>>,
@@ -398,6 +400,7 @@ impl TimeKeeper {
                 said: Vec::new(),
                 peers: BTreeMap::new(),
                 office: Office::NotTaken,
+                agreed: LeaderTime::from_secs(0),
                 clock_of: ClockOf::Machine,
                 permits: Vec::new(),
                 clock: (Certainty::NotCompared, now),
@@ -706,6 +709,7 @@ impl TimeKeeper {
             known.permits.clear();
             known.peers.clear();
             known.office = Office::NotTaken;
+            known.agreed = LeaderTime::from_secs(0);
         }
         self.ask().await;
         self.keep_first();

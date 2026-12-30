@@ -19,11 +19,12 @@ use crate::{
     disk::{Name, Trouble},
     enroll::{person_key, DeviceNote, NoEntry, NoPersonKey, OwnDevice},
     fault::NotDone,
+    new_keys::tell_damaged,
 };
 
 use super::{
     bad::{BadList, List},
-    keys::{keys_of_person, OpensWith, SpaceKeys},
+    keys::{keys_of_person, OpensWith, PersonKeys, SpaceKeys},
     space::{MemberList, Who},
     team::TeamLog,
 };
@@ -303,14 +304,16 @@ pub async fn read_person(
 ) -> Result<Vec<KeyBundle>, NotRead> {
     let wraps = client.wrapped_keys(KeysOf::Owner, Epoch::FIRST).await?;
     let team = log.at(now);
-    // The newest has to be here. When it is not, this says why.
-    person_key(&team, me, &wraps, now)?;
     let member = team.device(&me.id()).ok_or(NoEntry::NotIn);
     let member = member.map_err(NoPersonKey::from)?.member;
     let mine = me.strong().map_err(NoEntry::from);
     let mine = mine.map_err(NoPersonKey::from)?;
     let opened = keys_of_person(log, &member, &mine, &wraps, now);
-    Ok(opened.map_err(NoPersonKey::NotYours)?)
+    let PersonKeys { keys, damaged } = opened.map_err(NoPersonKey::NotYours)?;
+    tell_damaged(client, &damaged).await?;
+    // The newest has to be here. When it is not, this says why.
+    person_key(&team, me, &wraps, now)?;
+    Ok(keys)
 }
 
 /// Asks for the keys of a space, and opens those that are for this person. Whether one is missing says
