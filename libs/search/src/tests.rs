@@ -5,7 +5,7 @@ use std::{
     fs,
     path::{Path, PathBuf},
     sync::atomic::{AtomicBool, AtomicUsize, Ordering},
-    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+    time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
 use crate::{
@@ -359,19 +359,17 @@ fn a_cancelled_search_stops_at_once_and_hands_over_nothing_more() {
     let request = Request::new(dir.path()).with_contents(Pattern::literal("picked"));
     let cancel = AtomicBool::new(false);
     let mut found = 0;
-    let mut cancelled_at = None;
     let summary = search(&request, &cancel, &mut |event| {
         if let Event::Content(_) = event {
             found += 1;
             cancel.store(true, Ordering::SeqCst);
-            cancelled_at.get_or_insert_with(Instant::now);
         }
     })
     .expect("the search starts");
-    let took = cancelled_at.map_or(Duration::ZERO, |at| at.elapsed());
     assert_eq!(found, 1, "nothing is handed over after the cancel");
     assert!(summary.cancelled && !summary.limited);
-    assert!(took < Duration::from_secs(60), "it stopped in {took:?}");
+    // What the threads had read by then waits in a queue of 64, and each of the at most 12 threads has a file or two in its hands.
+    assert!(summary.searched < 200, "it went on to {} of 400 files", summary.searched);
 
     let before = AtomicBool::new(true);
     let mut events = 0;

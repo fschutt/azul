@@ -146,10 +146,10 @@ fn a_database_that_is_full_with_others_is_asked_again_after_a_pause() {
         places.refused();
         places.leave(Place::Front);
     }
-    // However often it refused: with none of its own a page cannot do without.
+    // However often it refused: with none of its own a page cannot do without. The pause that it has learned by now is a whole minute.
     let began = Instant::now();
     assert!(places.wait(LOGIN, &[], began + Duration::from_secs(120), Turn::First).is_some());
-    assert!(began.elapsed() < Duration::from_secs(60), "{:?}", began.elapsed());
+    assert!(began.elapsed() < Duration::from_secs(30), "{:?}", began.elapsed());
 }
 
 #[test]
