@@ -219,7 +219,7 @@ bullets of `architecture.md`. A line that starts with `# R` names the line range
 |---|---|
 | 0x00 session | `hello`, `ping`, `map_get`, `price_list`, `session_refresh`, `watch`, `device_enroll_begin`, `device_remove`, `member_assert`, `push_register` |
 | 0x01 data | `pack_put` (mode b), `shard_put` (modes a and c), `shard_forward` (mode c), `pack_commit`, `object_get` (ranged), `object_locate` (direct shard reads), `object_delete`, `pack_cancel` (D30), `object_list`, `object_restore` |
-| 0x02 space | `head_get`, `head_set`, `head_list`, `restore_as_of`, `space_key_get`, `space_create`, `space_key_rotate`, `log_append`, `log_get`, `retention_set`, `space_chain_get`, `space_history_set`, `keys_add` |
+| 0x02 space | `head_get`, `head_set`, `head_list`, `restore_as_of`, `space_key_get`, `space_create`, `space_key_rotate`, `log_append`, `log_get`, `retention_set`, `space_chain_get`, `space_history_set`, `keys_add`, `space_list` |
 | 0x03 sharing | `link_create`, `link_update`, `link_revoke`, `link_list`, `link_resolve`, `link_login`, `grant_set`, `grant_revoke`, `request_create`, `request_upload`, `request_revoke`, `inbox_list` |
 | 0x04 team | `team_log_append`, `team_log_get`, `entitlement_put`, `member_get` |
 | 0x05 durability | `object_verify`, `lock_set`, `lock_get`, `hold_set` |
@@ -263,6 +263,7 @@ bullets of `architecture.md`. A line that starts with `# R` names the line range
 | `space_chain_get` | `Read` | and owners and admins of the account |
 | `space_history_set` | `Signed` | - |
 | `keys_add` | `Own` | each wrap for itself, and only of a key that the sender may have too |
+| `space_list` | `Own` | only the spaces in which this person or this app has a role now |
 | `link_create` | `Read` | and the account's rule about who may make links (5.10); never a guest of another account |
 | `link_update` | `Manage` | or whoever made the link; a newer version of the same file also with `Change` |
 | `link_revoke` | `Own` | then `Manage` for each link by itself, or whoever made it |
@@ -338,7 +339,7 @@ without parts anywhere it is the number alone. `{..}` is a map inside, `0 to 8 t
 | DropReceipts | `request_upload` body | 1 receipts: 0 to 32 times [{1 text: {1 node: 48 bytes; 2 space: 16 bytes; 3 name: (1 Pack: id 16 bytes / 2 Repository: name text of 1 to 160 bytes / 3 Drop: request 16 bytes, drop 16 bytes); 4 hash: 32 bytes; 5 parts: 1 to 32 times [0 to 31]; 6 map: {1 number: number from 1; 2 hash: 48 bytes}; 7 time: 0 to 253402300799}; 2 signatures: 1 to 7168 bytes; 3 public: 1 to 4096 bytes}] | 373892 |
 | Enrollment | `device_enroll_begin` body | 1 keys: 1 to 8192 bytes; 2 chip: (1 Unset / 2 Is: value (1 P256: chip (1 SecureEnclave / 2 Tpm / 3 StrongBox), public 65 bytes)); 3 label: (1 Unset / 2 Is: value 1 to 4096 bytes); 4 way: (1 OwnDevice / 2 Admins / 3 Escrow); 5 evidence: 1 to 8 times [{1 kind: (1 Phrase / 2 Admins / 3 SignOn / 4 Escrow / 5 Device); 2 bytes: 1 to 24576 bytes}] | 209040 |
 | EntitlementPut | `entitlement_put` question | none | 1 |
-| EntitlementPutAnswer | `entitlement_put` answer | 1 outcome: (1 Now: number number from 1 / 2 Already / 3 Older: newest number from 1 / 4 AnotherWithThisNumber) | 13 |
+| EntitlementPutAnswer | `entitlement_put` answer | 1 outcome: (1 Now: number number from 1 / 2 Already / 3 Older: newest number from 1 / 4 AnotherWithThisNumber / 5 Never: why (1 Erased / 2 SmallerKind / 3 Over)) | 13 |
 | EntryAdded | `device_remove` answer, `grant_revoke` answer, `grant_set` answer, `request_create` answer, `request_revoke` answer, `retention_set` answer, `space_create` answer, `space_history_set` answer, `space_key_rotate` answer, `team_log_append` answer | 1 seq: number; 2 hash: 48 bytes; 3 time: 0 to 253402300799; 4 again: (1 Now / 2 Already) | 74 |
 | Forbidden | `forbidden` refusal | 1 why: (1 Stranger / 2 Role / 3 Operator / 4 Refresh / 5 NotProven / 6 Expired / 7 Unpaid / 8 ReadOnly / 9 Ended: how (1 ByEntry: place {1 seq: number; 2 hash: 48 bytes; 3 restores: number} / 2 OnDay: time 0 to 253402300799) / 10 Quorum / 11 EntrySignature / 12 Policy / 13 Plan / 14 NoPerson / 15 NotYet / 16 NewAccount: why (1 NobodyPaid / 2 InvitationUnknown / 3 InvitationUsed / 4 InvitationOver) / 17 NewerThanThis: most [0 to 65535, 0 to 65535, 0 to 65535]) | 78 |
 | GrantRevoke | `grant_revoke` question | 1 space: 16 bytes | 19 |
@@ -421,6 +422,7 @@ without parts anywhere it is the number alone. `{..}` is a map inside, `0 to 8 t
 | OpenLink | `link_resolve` body | 1 link: 0 to 1152921504606846975; 2 space: 16 bytes; 3 kind: (1 File / 2 Selection / 3 FolderSnapshot / 4 FolderLive / 5 Version); 4 manifest: (1 Pack: id 16 bytes / 2 Repository: name text of 1 to 160 bytes / 3 Drop: request 16 bytes, drop 16 bytes); 5 credential: 1 to 24576 bytes; 6 until: 0 to 253402300799; 7 rights: (1 Download / 2 PreviewOnly); 8 watermark: (1 Off / 2 On); 9 title: (1 Unset / 2 Is: value 1 to 512 bytes); 10 message: (1 Unset / 2 Is: value 1 to 4096 bytes); 11 key: (1 Unset / 2 Is: value 1 to 10240 bytes); 12 request: (1 Unset / 2 Is: value {1 id: 16 bytes; 2 key: 1 to 4096 bytes}); 13 comments: (1 Unset / 2 Is: value 16 bytes) | 43798 |
 | Outcomes | `hold_set` body, `lock_set` body | 1 outcomes: 1 to 1000 times [(1 Now / 2 Waits: until 0 to 253402300799 / 3 NotThere / 4 Locked: held (1 Until: time 0 to 253402300799 / 2 LegalHold) / 5 NotKnown: why (1 Refused / 2 TooLong / 3 Unreadable / 4 Failed / 5 NoAnswer) / 6 Changed: hash 32 bytes)] | 36005 |
 | Overloaded | `overloaded` refusal | 1 others: 0 to 8 times [48 bytes] | 403 |
+| OwnSpaces | `space_list` body | 1 spaces: 0 to 1000 times [{1 space: 16 bytes; 2 account: 16 bytes; 3 state: (1 InUse / 2 Archived: since 0 to 253402300799)}] | 49005 |
 | PackCancel | `pack_cancel` question | 1 upload: 16 bytes | 19 |
 | PackCancelAnswer | `pack_cancel` answer | 1 outcome: (1 Now / 2 NotThere / 3 Committed) | 3 |
 | PackCommit | `pack_commit` question | 1 space: 16 bytes; 2 upload: 16 bytes; 3 name: (1 Pack: id 16 bytes / 2 Repository: name text of 1 to 160 bytes / 3 Drop: request 16 bytes, drop 16 bytes) | 202 |
@@ -473,6 +475,8 @@ without parts anywhere it is the number alone. `{..}` is a map inside, `0 to 8 t
 | SpaceKeyGet | `space_key_get` question | 1 of: (1 Owner / 2 Space: space 16 bytes / 3 Group: group 16 bytes / 4 Note / 5 Missing: of (1 Member: member 16 bytes / 2 Group: group 16 bytes / 3 Space: space 16 bytes / 4 Names) / 6 Request: space 16 bytes, request 16 bytes); 2 from: 1 to 4294967295; 3 after: (1 Unset / 2 Is: value {1 epoch: 1 to 4294967295; 2 kind: (1 MemberKey / 2 GroupKey / 3 SpaceKey / 4 Escrow / 5 Older / 6 Names / 7 Recovery / 8 RequestAddress); 3 recipient: 32 bytes}) | 91 |
 | SpaceKeyGetAnswer | `space_key_get` answer | 1 rest: (1 End / 2 More) | 3 |
 | SpaceKeyRotate | `space_key_rotate` question | 1 space: 16 bytes | 19 |
+| SpaceList | `space_list` question | 1 after: (1 Unset / 2 Is: value 16 bytes) | 21 |
+| SpaceListAnswer | `space_list` answer | 1 rest: (1 End / 2 More) | 3 |
 | SpacePromote | `space_promote` question | 1 space: 16 bytes | 19 |
 | SpacePromoteAnswer | `space_promote` answer | 1 again: (1 Now / 2 Already); 2 head: (1 Never / 2 Head: number number from 1); 3 time: 0 to 253402300799 | 25 |
 | SpaceRow | `space_chain_get` body | 1 seq: number; 2 time: 0 to 253402300799; 3 entry: {1 entry: 1 to 16384 bytes; 2 signatures: 1 to 7168 bytes; 3 cosigners: 0 to 16 times [{1 by: (1 Device: device 16 bytes / 2 Recovery: member 16 bytes, way (1 Code / 2 Contacts)); 2 signatures: 1 to 7168 bytes}]; 4 passkeys: 0 to 16 times [{1 passkey: 1 to 1023 bytes; 2 client_data: 1 to 16384 bytes; 3 authenticator_data: 1 to 16384 bytes; 4 signature: 1 to 1024 bytes}]} | 696003 |

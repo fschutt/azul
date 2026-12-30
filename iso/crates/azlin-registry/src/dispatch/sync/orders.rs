@@ -15,7 +15,7 @@
 //!
 //! The record and what it does are one step. An order that changes no object, because all of them are gone already, writes no record.
 
-use azlin_contract::BucketOp;
+use azlin_contract::{BucketOp, ReadOnlyWhy};
 use azlin_regbase::{LeaderTime, Named, RecordNumber, RecordPlace};
 use azlin_seams::Span;
 use azlin_sync_node::{HoldOn, LockKind, Order, SignedRecord, What, WhichLog};
@@ -28,7 +28,8 @@ use super::records::{next, read, same, write, Room};
 use super::refused::{BadRecord, NoSync, NotHis};
 use super::step::{after, Step, Stop, Thing, HIDDEN_LEAST, OTHER_ROW};
 use super::{Again, GivenOrder, OrderDone, OrderSays, OrderWay};
-use crate::check::takes;
+use crate::check::{takes, AccountSays};
+use crate::erase_rows::{open_to, OpenTo};
 use crate::error::{ApplyError, Invariant, StoreError};
 use crate::store::{PageLimit, RegistryRead};
 use crate::sync_rows::{
@@ -471,11 +472,20 @@ fn out_of_sight<V: RegistryRead>(step: &mut Step<'_, V>, thing: Thing, by: Recor
 
 // ---- holds ----
 
+/// A new hold. An account that is being erased takes none: what is under an older hold stays until that one ends, and with a new one each time the
+/// files of somebody who wants to be forgotten would stay for ever.
 fn hold<V: RegistryRead>(
     step: &mut Step<'_, V>,
     on: &HoldOn,
     place: RecordPlace,
 ) -> Result<Done, Stop> {
+    match open_to(&step.rows, step.account.account)? {
+        OpenTo::All => {}
+        OpenTo::KeptSpaces | OpenTo::Nobody => {
+            let closing = AccountSays::ReadOnly(ReadOnlyWhy::Closing);
+            return Err(NoSync::Account(closing).into());
+        }
+    }
     let (on, outcomes) = match on {
         HoldOn::Space => {
             let sync = step.sync()?;

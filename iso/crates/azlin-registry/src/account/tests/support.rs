@@ -8,6 +8,8 @@
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 
+use azlin_cluster_map::fixture;
+use azlin_cluster_map::keys::{key_trust, MapTrust};
 use azlin_creds::{sign_entitlement, EntitlementClaims, EntitlementFor, SeedSigner};
 use azlin_erasure::Erased;
 use azlin_keys::{Span, UnixTime};
@@ -275,7 +277,7 @@ where
 #[derive(Default)]
 pub struct FakeOperator {
     table: RefCell<BTreeMap<Vec<u8>, Result<OperatorFacts, OperatorError>>>,
-    calls: RefCell<Vec<(AnchorSet, LeaderTime)>>,
+    calls: RefCell<Vec<(MapTrust, LeaderTime)>>,
 }
 
 impl FakeOperator {
@@ -300,8 +302,8 @@ impl FakeOperator {
         signed(tag)
     }
 
-    /// The anchors and the stamp of every call so far.
-    pub fn calls(&self) -> Vec<(AnchorSet, LeaderTime)> {
+    /// The map keys and the stamp of every call so far.
+    pub fn calls(&self) -> Vec<(MapTrust, LeaderTime)> {
         self.calls.borrow().clone()
     }
 }
@@ -310,10 +312,10 @@ impl OperatorVerifier for FakeOperator {
     fn verify(
         &self,
         signed: &SignedBytes,
-        anchors: &AnchorSet,
+        trust: &MapTrust,
         now: LeaderTime,
     ) -> Result<OperatorFacts, OperatorError> {
-        self.calls.borrow_mut().push((anchors.clone(), now));
+        self.calls.borrow_mut().push((trust.clone(), now));
         match self.table.borrow().get(signed.as_bytes()) {
             Some(verdict) => *verdict,
             None => Err(OperatorError::Malformed),
@@ -325,7 +327,7 @@ impl OperatorVerifier for FakeOperator {
 #[derive(Default)]
 pub struct FakeKeyRevocations {
     table: RefCell<BTreeMap<Vec<u8>, Result<KeyRevocationFacts, OperatorError>>>,
-    calls: RefCell<Vec<(AnchorSet, LeaderTime)>>,
+    calls: RefCell<Vec<(MapTrust, LeaderTime)>>,
 }
 
 impl FakeKeyRevocations {
@@ -345,8 +347,8 @@ impl FakeKeyRevocations {
         signed(tag)
     }
 
-    /// The anchors and the stamp of every call so far.
-    pub fn calls(&self) -> Vec<(AnchorSet, LeaderTime)> {
+    /// The map keys and the stamp of every call so far.
+    pub fn calls(&self) -> Vec<(MapTrust, LeaderTime)> {
         self.calls.borrow().clone()
     }
 }
@@ -355,10 +357,10 @@ impl KeyRevocationVerifier for FakeKeyRevocations {
     fn verify(
         &self,
         signed: &SignedBytes,
-        anchors: &AnchorSet,
+        trust: &MapTrust,
         now: LeaderTime,
     ) -> Result<KeyRevocationFacts, OperatorError> {
-        self.calls.borrow_mut().push((anchors.clone(), now));
+        self.calls.borrow_mut().push((trust.clone(), now));
         match self.table.borrow().get(signed.as_bytes()) {
             Some(verdict) => *verdict,
             None => Err(OperatorError::Malformed),
@@ -374,6 +376,21 @@ pub fn op_facts(account: AccountId, action: OperatorAction, seq: u64) -> Operato
         seq,
         signed_at: day(0),
     }
+}
+
+/// A registry that has taken a map: it knows the root key and two map keys. It gives also what every check of a
+/// word of the operator gets of it.
+pub fn with_map_keys(reg: &mut MemRegistry) -> MapTrust {
+    let rows = [0, 1].map(|gen| fixture::vouched(&fixture::map_key(gen), 0));
+    let [first, second] = rows.clone();
+    reg.seed(&[
+        Change::PutIssuer(fixture::issuer()),
+        Change::AddMapKey(first),
+        Change::AddMapKey(second),
+    ]);
+    let trust = key_trust(Some(&fixture::issuer()), &rows, &[]);
+    assert_eq!(trust.trusted().len(), 2);
+    trust
 }
 
 /// A registry with the doubles of the four seams, that commits what each function returns.

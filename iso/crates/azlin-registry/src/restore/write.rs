@@ -4,10 +4,10 @@
 //!  in the copy: space 7 has head 9
 //!    head 9    -> an old head now, it stays as long as the history of the space
 //!    head 10   -> the value of head 9, "made by the operator", with the number of the restore
-//!    the space -> newest head 10, newest restore, and the numbers in its logs begin with the number of this restore from now on
+//!    the space -> newest head 10, newest restore
 //!    a row with the signed record and the three rows about space 7: the team log, the member list, the files
 //!  for account 3: a row with the signed record and the row about its team log
-//!  for all: the list of the restores, with this one as the newest
+//!  for all: the list of the restores, with this one as the newest. The numbers in all logs begin with its number from now on
 //! ```
 //!
 //! Which objects a space needs is left as it is: the rows about them come out of the same moment as the heads.
@@ -30,8 +30,8 @@ use crate::rows::AccountRow;
 use crate::space_rows::{SpaceFact, SpacePart, SpaceRowKey};
 use crate::store::{Change, RegistryRead, RegistryStore};
 use crate::sync_rows::{
-    HeadPlace, HeadRow, HeadStays, HeadWriter, KeptHeads, RestoreRow, SignedRow, SpaceSync,
-    SyncFact, SyncRow, CLUSTER,
+    HeadPlace, HeadRow, HeadStays, HeadWriter, KeptHeads, NewestRestores, RestoreRow, SignedRow,
+    SpaceSync, SyncFact, SyncRow, CLUSTER,
 };
 
 /// How many spaces or teams go into one step. Each one has a few rows, and their proofs are in the memory for so long.
@@ -49,8 +49,6 @@ pub enum NotWritten {
     NotSendable(#[from] NotSendable),
     #[error("the record is longer than a device reads")]
     TooLong,
-    #[error("the number of the restore is too high for the logs of the spaces")]
-    NumberTooHigh,
 }
 
 impl Plan {
@@ -133,10 +131,6 @@ fn of_a_space(
         files,
     } = *planned;
     let sync = sync_of(rows, &account, &space)?;
-    let sync = SpaceSync {
-        copies: u32::try_from(record.epoch.get()).map_err(|_| NotWritten::NumberTooHigh)?,
-        ..sync
-    };
     let put = |fact| put(account, fact);
     let mut changes = Vec::new();
     let sync = match files {
@@ -218,7 +212,10 @@ fn space_of(rows: &impl RegistryRead, planned: &Planned) -> Result<Of, StoreErro
 /// The number of the newest restore, and its record without the rows of any space.
 fn of_the_cluster(record: &RestoreRecord) -> Result<[Change; 2], NotWritten> {
     let signed = SyncFact::Signed(signed(record, Vec::new())?);
-    let newest = SyncFact::Restores(record.epoch);
+    let newest = SyncFact::Restores(NewestRestores {
+        any: record.epoch,
+        of_storage: record.epoch,
+    });
     Ok([put(CLUSTER, signed), put(CLUSTER, newest)])
 }
 

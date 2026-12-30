@@ -4,7 +4,7 @@
 //! the group looks at the signature and at the lists again. The lists are those of the tests of the member lists. In the place of the real keys of a
 //! laptop they have a number, and a record is signed with the real key that belongs to this number ([`KeysOfRecords`]).
 
-use azlin_chain::{Home, Position};
+use azlin_chain::{Home, Position, Restores};
 use azlin_content::pack::{pack_id, pack_name};
 use azlin_contract::native::Right;
 use azlin_contract::ReadOnlyWhy;
@@ -12,12 +12,13 @@ use azlin_regbase::{
     document_verifier, AccountRole, Again, CredentialNonce, LogName, Named, ObjectClass,
     ObjectName, Place, PolicyEpoch, RecordNumber, RecordPlace,
 };
-use azlin_seams::{Hash48, SigAlg, SignatureVerifier, VerifyError};
+use azlin_seams::{Hash48, RestoreEpoch, SigAlg, SignatureVerifier, VerifyError};
 use azlin_spaces::{GrantRole, HistoryMode};
 use azlin_sync_node::{
-    BeforeRecord, DeviceAuthor, Order, RecordAuthor, RecordText, SignedRecord, What, WhichLog,
-    LOG_RECORD_V2,
+    BeforeFits, BeforeRecord, DeviceAuthor, HoldOn, LogId, Order, ReadLog, RecordAuthor,
+    RecordText, SignedRecord, What, WhichLog, LOG_RECORD_V2,
 };
+use azlin_wire::head::Header;
 use azlin_wire::ids::HeadNumber;
 use azlin_wire::question::Ask;
 use azlin_wire::refuse::WhatRevoked;
@@ -25,20 +26,22 @@ use azlin_wire::values::{Count, HeadCount, ReadBytes, RecordCount};
 use azlin_wire::verbs as wire;
 use azlin_wire::verbs::{LogEntryKind, LogWanted, RecordsOf};
 
-use super::bed::{in_order, sent};
+use super::bed::{in_order, read_again, sent};
+use super::records::page;
 use super::refused::{BadRecord, NoSync, NotHis};
 use super::{GivenOrder, LogAppend, OrderWay, SyncCmd, SyncReply};
 use crate::check::{may, About, AccountSays, Asker, Known, May, Reach, Whether, Who};
 use crate::dispatch::spaces::bed::{
-    account, at, device, keys, member, person, revoke, team_of, Bed, Sets, ALICE, BOB, CAROL, DAVE,
-    SALES, SPACE,
+    account, at, create, device, keys, member, person, revoke, team_of, Bed, Sets, ALICE, BOB,
+    CAROL, DAVE, SALES, SPACE,
 };
 use crate::dispatch::spaces::NoMemory;
 use crate::dispatch::team_log::RecentTeams;
 use crate::dispatch::tests::support::CHECKS;
 use crate::dispatch::{apply, Answer, Checks, Command, Entry, Stopped};
+use crate::restore::bed::{after_a_restore, record_for};
 use crate::rows::{DeviceState, Holds, MemberState};
-use crate::store::{Change, RegistryRead};
+use crate::store::{Change, PageLimit, RegistryRead};
 use crate::testkit::{signing_key, Fixture, SeededEntropy};
 
 /// The conversation in the space.
@@ -46,8 +49,6 @@ const CHAT: LogName = LogName::from_bytes([0x61; 16]);
 
 /// A day, in seconds.
 const A_DAY: u64 = 24 * 3_600;
-
-static TEAMS: RecentTeams = RecentTeams::new(1_000);
 
 /// Checks the entries of the two lists as the tests of the member lists do, and the records with real keys: the laptop that stands in the list with
 /// the key `[2; ..]` signs with `signing_key(2)`.
@@ -129,10 +130,23 @@ fn questions() -> Vec<(&'static str, Right, About)> {
             records(RecordsOf::Comments { log: CHAT }),
             log,
         ),
-        ("the orders", records(RecordsOf::Orders), of.clone()),
+        (
+            "the orders",
+            records(RecordsOf::Orders),
+            About::Orders(space),
+        ),
         ("how far the logs go", ends.right(), of),
     ]
 }
+
+/// The storage comes back out of a copy on this day.
+const FRIDAY: u64 = 1_900_000_000;
+
+/// The memory of the servers that begin with the copy.
+static FRIDAYS: RecentTeams = RecentTeams::new(100);
+static SATURDAYS: RecentTeams = RecentTeams::new(100);
+static FRIDAYS_TOO: RecentTeams = RecentTeams::new(100);
+static MONDAYS: RecentTeams = RecentTeams::new(100);
 
 /// A company with one space, and its people.
 struct House {
@@ -143,11 +157,22 @@ struct House {
 impl House {
     /// Alice manages the space, Bob writes there, Carol reads it as one of the group, and Dave is in the team and not in the space.
     fn new() -> House {
-        let mut bed = Bed::new(HistoryMode::Full);
+        let mut house = House::without_a_space();
+        house.makes_the_space();
+        house
+    }
+
+    fn makes_the_space(&mut self) {
+        let first = self.bed.key_for(&person(ALICE), 1);
+        self.bed.does(ALICE, create(HistoryMode::Full), vec![first]);
+        self.bed.lets_in(person(BOB), GrantRole::Editor);
+        self.bed.lets_in(team_of(SALES), GrantRole::Viewer);
+    }
+
+    fn without_a_space() -> House {
+        let mut bed = Bed::before();
         bed.puts(BOB, SALES, false);
         bed.gives_a_group_its_key(SALES, 2);
-        bed.lets_in(person(BOB), GrantRole::Editor);
-        bed.lets_in(team_of(SALES), GrantRole::Viewer);
         let fx = Fixture::new();
         let mut rows = Vec::new();
         for n in [ALICE, BOB, CAROL, DAVE] {
@@ -175,6 +200,48 @@ impl House {
         House { bed, index: 1_000 }
     }
 
+    /// The storage burnt down, and comes back out of what this one has now.
+    fn comes_back(&self, now: u64, teams: &'static RecentTeams) -> (House, RestoreEpoch) {
+        let (bed, restore) = after_a_restore(&self.bed, now, teams);
+        (House { bed, index: 2_000 }, restore)
+    }
+
+    /// Bob's laptop writes "hello".
+    fn writes(&mut self) -> RecordPlace {
+        let message = self.message(BOB);
+        match self.gives(message) {
+            Ok(SyncReply::Appended(appended)) => appended.place,
+            other => panic!("no place for a message: {other:?}"),
+        }
+    }
+
+    /// Alice sets a hold on the space, and it stands in the log of orders.
+    fn holds(&mut self) {
+        let order = Order::Hold {
+            on: HoldOn::Space,
+            why: b"the lawsuit of Mueller".to_vec(),
+        };
+        let held = self.gives(self.order(ALICE, OrderWay::Hold, order));
+        assert!(matches!(held, Ok(SyncReply::Ordered(_))), "{held:?}");
+    }
+
+    /// A phone reads on in this log, with the signed records of these restores. It works out every place itself.
+    fn reads(&self, log: WhichLog, phone: &mut ReadLog, restores: &[RestoreEpoch]) {
+        let mut known = Restores::new();
+        for number in restores {
+            let record = record_for(&self.bed.reg, SPACE, *number);
+            known.add(record).expect("a restore after the last one");
+        }
+        let from = phone.ask_from().expect("a log that goes on");
+        let rows = page(&self.bed.reg, &account(), SPACE, log, from, PageLimit::MAX);
+        for row in rows.expect("a registry that answers") {
+            let record = wire::Record::decode(&row.record).expect("a record");
+            let read = phone.take(row.place.number, &read_again(&record), &known);
+            let read = read.expect("the next record");
+            assert_eq!((read.place, read.before), (row.place, BeforeFits::Same));
+        }
+    }
+
     /// The credential that the laptop of `n` gets now.
     fn credential(&self, n: u8) -> Known {
         Known {
@@ -198,7 +265,7 @@ impl House {
             right,
             about: about.clone(),
         };
-        let may = may(&self.bed.reg, &TEAMS, &whether, at(self.bed.now));
+        let may = may(&self.bed.reg, self.bed.teams, &whether, at(self.bed.now));
         may.expect("a registry that answers")
     }
 
@@ -287,7 +354,7 @@ impl House {
         self.index += 1;
         let checks = Checks {
             signatures: &KeysOfRecords,
-            teams: &TEAMS,
+            teams: self.bed.teams,
             spaces: &NoMemory,
             ..CHECKS
         };
@@ -539,6 +606,68 @@ fn a_record_names_entries_that_are_in_the_two_lists() {
     house.bed.puts(CAROL, SALES, false);
     house.bed.now += A_DAY;
     assert!(house.gives(message).is_ok());
+}
+
+/// The copy is of Thursday. It comes back on Friday, the new server breaks too, and the same copy comes back on Saturday. The copy knows of neither
+/// day, so without the number of the restore all three histories would have a message 3 of their own.
+#[test]
+fn the_same_copy_brought_back_twice_gives_no_number_twice() {
+    let mut thursday = House::new();
+    thursday.writes();
+    thursday.writes();
+    let (mut friday, first) = thursday.comes_back(FRIDAY, &FRIDAYS);
+    let (mut saturday, second) = thursday.comes_back(FRIDAY + A_DAY, &SATURDAYS);
+    let lost = thursday.writes();
+    let numbers = [lost, friday.writes(), saturday.writes()].map(|place| place.number);
+    assert_eq!(numbers.map(RecordNumber::place), [3, 3, 3]);
+    let restores = numbers.map(RecordNumber::restore);
+    assert_eq!(restores, [RestoreEpoch::ZERO, first, second]);
+    assert!(numbers.is_sorted_by(|one, next| one < next), "{numbers:?}");
+    assert_eq!(friday.writes().number.get(), numbers[1].get() + 1);
+
+    // Carol's laptop had read the lost message. What it writes behind that one does not fit into this log.
+    let mut text = saturday.text(BOB, NAMED, hello());
+    text.before = BeforeRecord::At { place: lost };
+    let behind_the_lost = saturday.append(signed(BOB, text));
+    let refused = Err(NoSync::Record(BadRecord::NoSuchPlace));
+    assert_eq!(saturday.gives(behind_the_lost), refused);
+}
+
+/// The space is made after the first restore, so the copy of that one does not have it. Its logs still begin with the number of this restore.
+/// Without that the first messages would look as if they were from the time before, and after the next restore a phone would ask in vain for a
+/// record that says what became of the space then.
+#[test]
+fn a_space_made_after_a_restore_goes_on_after_the_next_one() {
+    let (mut friday, first) = House::without_a_space().comes_back(FRIDAY, &FRIDAYS_TOO);
+    friday.makes_the_space();
+    let logs = [NAMED, WhichLog::Orders];
+    let new_phones = || logs.map(|log| ReadLog::new(LogId { space: SPACE, log }));
+    let mut old_phones = new_phones();
+    let one = friday.writes().number;
+    friday.holds();
+    let two = friday.writes().number;
+    friday.holds();
+    for (log, phone) in logs.into_iter().zip(&mut old_phones) {
+        friday.reads(log, phone, &[first]);
+    }
+
+    let (mut monday, second) = friday.comes_back(FRIDAY + 3 * A_DAY, &MONDAYS);
+    let three = monday.writes().number;
+    monday.holds();
+    let right = [(first, 1), (first, 2), (second, 3)];
+    let numbers = [one, two, three].map(|number| (number.restore(), number.place()));
+    assert_eq!(numbers, right);
+    let both = [first, second];
+    for (log, phone) in logs.into_iter().zip(&mut old_phones) {
+        monday.reads(log, phone, &both);
+        let end = phone.end().expect("three records").number;
+        assert_eq!(end, three, "a phone that was there before, {log:?}");
+    }
+    for (log, phone) in logs.into_iter().zip(&mut new_phones()) {
+        monday.reads(log, phone, &both);
+        let end = phone.end().expect("three records").number;
+        assert_eq!(end, three, "a new phone, {log:?}");
+    }
 }
 
 /// Nobody has paid for weeks. The files can be read and brought back, and there is no new state.

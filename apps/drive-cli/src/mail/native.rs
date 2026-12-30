@@ -245,7 +245,12 @@ fn not_taken(why: NotTaken) -> Failure {
         // Two histories of one team: somebody shows a false one.
         NotTaken::OtherHistory => OTHER_STORAGE,
         // The fault of one server. The next question goes to another one.
-        NotTaken::Unreadable | NotTaken::ForSomebodyElse | NotTaken::Older | NotTaken::OlderList | NotTaken::GivenUp => DOWN,
+        NotTaken::Unreadable
+        | NotTaken::ForSomebodyElse
+        | NotTaken::NotGivenOut(_)
+        | NotTaken::Older
+        | NotTaken::OlderList
+        | NotTaken::GivenUp => DOWN,
     }
 }
 

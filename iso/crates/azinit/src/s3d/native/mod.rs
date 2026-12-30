@@ -30,7 +30,6 @@ pub mod commit;
 pub mod counts;
 pub mod credential;
 pub mod door;
-pub mod enroll;
 pub mod guests;
 pub mod heads;
 pub mod keys;
