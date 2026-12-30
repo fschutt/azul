@@ -5,10 +5,11 @@
 use std::{
     fs,
     path::{Path, PathBuf},
-    process::{Command, Output},
     thread,
     time::Duration,
 };
+
+use azlin_run_program::{End, Env, Program, Ran, Run, Time};
 
 use crate::{
     https,
@@ -239,19 +240,23 @@ pub fn fetch_kept(url: &str, keep: &Path) -> Result<Vec<u8>, String> {
     Ok(answer.body)
 }
 
-fn azdrive(program: &[String], args: &[&str]) -> Result<Output, String> {
+/// The largest files are tools of some hundred MB. One that takes longer than this does not arrive.
+const FILE_WITHIN: Duration = Duration::from_secs(2 * 60 * 60);
+
+fn azdrive(program: &[String], args: &[&str]) -> Result<Ran, String> {
     let (first, rest) = program.split_first().ok_or("there is no azdrive program")?;
-    Command::new(first)
-        .args(rest)
-        .args(args)
-        .output()
-        .map_err(|e| {
-            format!("{first}: {e} (a drive: folder needs azdrive, logged in with `azdrive login`)")
-        })
+    let env = Env::WholeOfThePerson { because: "AZDRIVE_SECRET_FILE and others say which login and which key it takes" };
+    let words = rest.iter().map(String::as_str).chain(args.iter().copied());
+    let run = Run::new(Program::named(first), words, env, Time::AtMost(FILE_WITHIN));
+    run.run().map_err(|e| format!("{e} (a drive: folder needs azdrive, logged in with `azdrive login`)"))
 }
 
-fn complaint(out: &Output) -> String {
-    format!("azdrive: {}", String::from_utf8_lossy(&out.stderr).trim())
+/// Why it failed: what it said, or that it was stopped.
+fn complaint(ran: &Ran) -> String {
+    match ran.end {
+        End::Code(_) => format!("azdrive: {}", ran.err.text().trim()),
+        end => format!("azdrive {end}: {}", ran.err.text().trim()),
+    }
 }
 
 fn on_drive(folder: &str, name: &str) -> String {
@@ -314,9 +319,9 @@ impl Folder {
                 let to = here.display().to_string();
                 let remote = on_drive(folder, name);
                 let out = azdrive(program, &["get", &remote, &to, "--raw", "--force"])?;
-                match out.status.code() {
-                    Some(0) => Ok(Some(here)),
-                    Some(NOT_ON_DRIVE) => Ok(None),
+                match out.end {
+                    End::Code(0) => Ok(Some(here)),
+                    End::Code(NOT_ON_DRIVE) => Ok(None),
                     _ => Err(complaint(&out)),
                 }
             }
@@ -346,10 +351,10 @@ impl Folder {
             Folder::Drive { program, folder } => {
                 let from = file.display().to_string();
                 let out = azdrive(program, &["put", &from, &on_drive(folder, name)]).map_err(PutError::Other)?;
-                match out.status.code() {
-                    Some(0) => Ok(()),
+                match out.end {
+                    End::Code(0) => Ok(()),
                     // the same code says that the drive does not take a file of this size: a file less would not help then
-                    Some(DRIVE_FULL) if complaint(&out).contains("is full") || complaint(&out).contains("storage-full") => Err(PutError::Full(complaint(&out))),
+                    End::Code(DRIVE_FULL) if complaint(&out).contains("is full") || complaint(&out).contains("storage-full") => Err(PutError::Full(complaint(&out))),
                     _ => Err(PutError::Other(complaint(&out))),
                 }
             }
@@ -363,9 +368,9 @@ impl Folder {
         fs::create_dir_all(scratch).map_err(|e| format!("{}: {e}", scratch.display()))?;
         let here = scratch.join(name.replace('/', "-"));
         let out = azdrive(program, &["get", &on_drive(folder, name), &here.display().to_string(), "--force"])?;
-        match out.status.code() {
-            Some(0) => Ok(Some(here)),
-            Some(NOT_ON_DRIVE) => Ok(None),
+        match out.end {
+            End::Code(0) => Ok(Some(here)),
+            End::Code(NOT_ON_DRIVE) => Ok(None),
             _ => Err(complaint(&out)),
         }
     }
@@ -388,8 +393,8 @@ impl Folder {
             }
             Folder::Drive { program, folder } => {
                 let out = azdrive(program, &["rm", &on_drive(folder, name)])?;
-                match out.status.code() {
-                    Some(0 | NOT_ON_DRIVE) => Ok(()),
+                match out.end {
+                    End::Code(0 | NOT_ON_DRIVE) => Ok(()),
                     _ => Err(complaint(&out)),
                 }
             }
@@ -414,7 +419,7 @@ impl Folder {
                 let from = file.display().to_string();
                 let remote = on_drive(folder, name);
                 let out = azdrive(program, &["put", &from, &remote, "--plain"])?;
-                if out.status.success() {
+                if out.went_well() {
                     Ok(())
                 } else {
                     Err(complaint(&out))

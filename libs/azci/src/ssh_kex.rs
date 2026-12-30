@@ -6,7 +6,7 @@
 //! exchanges first and then the classical default of ssh; the install of such a node says in one line when it used a classical one.
 //! The choice is kept in the file of the node (`kex=classical`).
 
-use std::process::{Command, Stdio};
+use azlin_run_program::Program;
 
 use azul_crypto::compat::SSH_KEX;
 
@@ -89,15 +89,7 @@ pub fn parse_query(stdout: &str) -> Vec<String> {
 
 /// The exchanges the ssh of this computer knows; empty when ssh cannot be asked.
 fn local_names() -> Vec<String> {
-    Command::new("ssh")
-        .args(["-Q", "kex"])
-        .stdin(Stdio::null())
-        .stderr(Stdio::null())
-        .output()
-        .ok()
-        .filter(|out| out.status.success())
-        .map(|out| parse_query(&String::from_utf8_lossy(&out.stdout)))
-        .unwrap_or_default()
+    crate::question::answer(Program::on_path("ssh"), &["-Q", "kex"]).map(|names| parse_query(&names)).unwrap_or_default()
 }
 
 /// The exchange a connection used, from the debug lines of ssh (`debug1: kex: algorithm: ...`).
