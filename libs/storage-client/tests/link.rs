@@ -513,8 +513,8 @@ async fn a_device_that_was_taken_out_says_hello_once() {
     assert_eq!(storage.state().count(Verb::Hello), 2);
 }
 
-/// Five servers are near, and the one that leads is far away. Each of the five would win against it, say
-/// that it leads, and use up one attempt.
+/// Five servers are near, and the one that leads is far away. Each of the five would win against it, name
+/// the leader again, and use up one attempt.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_leader_that_is_far_away_is_reached() {
     let mut storage = Storage::without_map();

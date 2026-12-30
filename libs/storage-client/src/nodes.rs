@@ -237,7 +237,7 @@ impl Tour {
 
     /// How long the place of the tour is waited for before another one stands in. Twice as long after
     /// each node that had the question. Example: the leader needs 600 ms and five others are near. Each
-    /// of them would win against it and say that it leads, until no attempt is left.
+    /// of them would win against it and name the leader again, until no attempt is left.
     pub(crate) fn wait(&self, limits: &Limits) -> Duration {
         let had = u32::try_from(self.had.len()).unwrap_or(u32::MAX).min(8);
         limits.next.saturating_mul(1 << had).min(limits.connect)
