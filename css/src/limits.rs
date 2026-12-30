@@ -36,6 +36,20 @@ pub struct ContentLimits {
     pub calc_depth: usize,
     /// The numbers, operators and brackets of one `calc()`. A value over it is invalid.
     pub calc_parts: usize,
+    /// What the rules of one stylesheet that lie inside each other may multiply to: the parts of
+    /// their selectors, and the declarations and conditions that each selector gets a copy of.
+    /// A rule for which there is no room is left out, and so are those inside it.
+    pub css_parts: usize,
+    /// For a short stylesheet less than [`Self::css_parts`]: this many for each byte of it, ...
+    pub css_parts_per_byte: usize,
+    /// ... and this many besides.
+    pub css_parts_at_least: usize,
+    /// The bytes of all custom properties (`--name`) one element defines, each `var()` in them
+    /// replaced. One that no longer fits is invalid, as one is that names itself.
+    pub css_variable_bytes: usize,
+    /// The rows or columns one `grid-template` lists, each `repeat()` written out. A longer list is
+    /// invalid.
+    pub grid_tracks: usize,
     /// The columns of one table. Cells to the right of it are not drawn; a cell that spans more
     /// (`colspan=1000`, which pages write for "all of them") ends there.
     /// Our widest table has 17, a 58th of it.
@@ -81,6 +95,11 @@ impl ContentLimits {
             depth: 512,
             calc_depth: 32,
             calc_parts: 1_000,
+            css_parts: 4_000_000,
+            css_parts_per_byte: 16,
+            css_parts_at_least: 20_000,
+            css_variable_bytes: 4 * 1024 * 1024,
+            grid_tracks: 100_000,
             table_columns: 1_000,
             table_slots: 1_000_000,
             border_dashes: 1_048_576,

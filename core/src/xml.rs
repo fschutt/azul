@@ -6410,8 +6410,10 @@ fn walk_element(
             ));
         }
         // Collect `<svg>` stylesheets (including inside non-rendering `<defs>`) onto the `<svg>` scope.
+        // An `<svg>` inside another one adds none: the outer one has taken those inside it too, and
+        // read again at each level, 500 of them inside each other read one stylesheet 500 times.
         let mut svg_faces = Vec::new();
-        if tag == "svg" {
+        if tag == "svg" && !scope.inside_svg {
             let mut texts = Vec::new();
             collect_style_text(xml_node, &mut texts, 0);
             for text in texts {

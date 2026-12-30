@@ -2656,6 +2656,30 @@ mod autotest_generated {
         );
     }
 
+    /// A drawing inside a drawing inside a drawing, with one stylesheet in the innermost: it is taken
+    /// once, by the outermost, whose rules reach all of them. Each level read it again, so 500 levels
+    /// parsed it 500 times.
+    ///
+    /// Mutation: the styles collected for an `<svg>` that lies in another one.
+    #[test]
+    fn a_stylesheet_in_nested_drawings_is_read_once() {
+        fn sheets(dom: &Dom) -> usize {
+            dom.css.as_ref().len() + dom.children.as_ref().iter().map(sheets).sum::<usize>()
+        }
+        let style = node("style", &[], vec![txt("path { fill: red; }")]);
+        let innermost = node(
+            "svg",
+            &[],
+            vec![elem(style), elem(node("path", &[], vec![]))],
+        );
+        let middle = node("svg", &[], vec![elem(innermost)]);
+        let outermost = node("svg", &[], vec![elem(middle)]);
+        let map = ComponentMap::default();
+        let dom = xml_node_to_dom_fast(&outermost, &map, false, None, 0).expect("ok");
+        assert_eq!(dom.css.as_ref().len(), 1, "the outermost has it");
+        assert_eq!(sheets(&dom), 1);
+    }
+
     /// A prefix is not by itself foreign: `<svg:path>` is the same element as
     /// `<path>`, written by a document that declares the SVG namespace.
     #[test]
