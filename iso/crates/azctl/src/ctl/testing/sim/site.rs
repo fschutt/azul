@@ -13,16 +13,16 @@ use std::fmt;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use azinit::s3d::control::Looked;
 use azinit::s3d::feed::rows::{Page, Round, Since, Wanted as NewsOf};
 use azinit::s3d::feed::source::{Coming, Source};
 use azinit::s3d::feed::{Feed, Room};
 use azinit::s3d::map::Signed;
+use azinit::s3d::meta::registry::account::in_the_state;
 use azinit::s3d::meta::registry::issue::{AskedRefresh, Refreshed};
 use azinit::s3d::meta::registry::member::{AskedPaper, Paper};
 use azinit::s3d::meta::registry::row::RowSays;
 use azinit::s3d::meta::registry::visitors::{AskedVisit, Visited};
-use azinit::s3d::native::account::{Account, Around, Home, Move};
+use azinit::s3d::native::account::Account;
 use azinit::s3d::native::allowed::{Asker, By, May, Reach, Right, Said, Seen, Whether, Yes};
 use azinit::s3d::native::answer::Ended;
 use azinit::s3d::native::between::{Body, Broke, ComesFrom, Gone, Link, Out, Start};
@@ -31,14 +31,13 @@ use azinit::s3d::native::limits::{Fair, Seat as Seated, Share, Turn};
 use azinit::s3d::native::listed::{page, Row as ListedRow};
 use azinit::s3d::native::names::{where_lies, Bucket, Place, Shelf};
 use azinit::s3d::native::pay::Prices;
-use azinit::s3d::native::room::Used;
 use azinit::s3d::native::session::Guest;
 use azinit::s3d::native::store::{Moves, Standing, Store, TooFast, Way as Direction};
 use azinit::s3d::native::verbs::{Rules, Verbs};
 use azinit::s3d::placed::{session_open, BodyWritten};
 use azinit::s3d::raft::OwnCopy;
 use azinit::s3d::stored::{Stored, Wanted};
-use azinit::s3d::{used_in, NodeError};
+use azinit::s3d::NodeError;
 use azlin_chain::{
     Signed as SignedPaper, SignedEnds, SpaceHead, TeamHead, TimeAnswer, TimeQuestion,
 };
@@ -52,21 +51,25 @@ use azlin_creds::{
 use azlin_keys::{ChainSeq, Entropy, EntropyError};
 use azlin_known::{Read, Why};
 use azlin_proto::contract4::native::RESPONSE_PREFIX_BYTES;
-use azlin_proto::control::{Bucket as Row, ControlSnapshot};
 use azlin_proto::ingest::chunk_id;
 use azlin_proto::placement::sign::MapTrust;
 use azlin_proto::raft::{ChunkRef, ObjectMeta, QuotaCheck, RaftRequest, RaftResponse};
-use azlin_proto::units::{ByteSize, Days};
+use azlin_proto::units::ByteSize;
 use azlin_regbase::{
-    sign_hello_proof, AccountId, AnchorSet, AnchorsFrom, ClientVersion, CredentialNonce,
-    DocumentKey, Exporter, Features, HelloFrom, KeyEpoch, KeyWindow, LeaderTime, MapEpoch, MapHash,
-    MapMark, MemberId, MetaGroupId, Place as ListPlace, PolicyEpoch, SignerId, SpaceId,
+    sign_hello_proof, AccountId, AccountKind, AnchorSet, AnchorsFrom, ClientVersion,
+    CredentialNonce, DocumentKey, Exporter, Features, HelloFrom, KeyEpoch, KeyWindow, LeaderTime,
+    MapEpoch, MapHash, MapMark, MemberId, MetaGroupId, Place as ListPlace, PolicyEpoch, RegionSet,
+    SignerId, SpaceId,
 };
 use azlin_registry::check::{Places, SignedWith};
 use azlin_registry::dispatch::Checks;
 use azlin_registry::keys::KeyStanding;
+use azlin_registry::policy::{
+    AccountPolicy, AuditLevel, DeviceApproval, ExternalSharing, PolicyCore, PolicyRest,
+};
+use azlin_registry::rows::{AccountDoor, AccountRow, AccountState, Holds};
 use azlin_registry::{RegistryRead, StoreError};
-use azlin_seams::{hash48, Epoch, RestoreEpoch};
+use azlin_seams::{hash48, ByteCount, Epoch, RestoreEpoch, Span};
 use azlin_wire::body::Body as _;
 use azlin_wire::ids::{HeadNumber, NodeId, ObjectClass, ObjectName, UploadId};
 use azlin_wire::question::{Answer, Answered, Question};
@@ -137,7 +140,6 @@ struct Disks(Mutex<BTreeMap<[u8; 16], Bytes>>);
 struct Front {
     seat: Seat,
     disks: Arc<Disks>,
-    rows: Arc<ControlSnapshot>,
     /// Its places and its disk, and how they are shared out.
     machine: Arc<Machine>,
     feed: Arc<Feed>,
@@ -173,19 +175,50 @@ impl Source for NoNews {
     }
 }
 
-fn row(account: &AccountId) -> Row {
-    Row {
-        name: account.to_string(),
-        block_id: 1,
-        quota_bytes: ByteSize::gib(1),
-        read_only: false,
-        canary: false,
-        created_at: 0,
-        deleted_at: None,
-        retention_days: Days::new(14),
-        lockdown_until: None,
+/// An account that is paid for 1 GiB.
+fn row(account: &AccountId) -> AccountRow {
+    let core = PolicyCore {
+        credential_ttl: Span::hours(12),
+        device_approval: DeviceApproval::SelfOnly,
+        max_devices_per_member: 10,
+        managed_default: false,
+        sso_required: false,
+        sso_max_age: None,
+        escrow_open_wait: Span::hours(72),
+        audit_level: AuditLevel::None,
+        admin_quorum: 1,
+        browser_devices: true,
+        external_sharing: ExternalSharing::Allowed,
+    };
+    let rest = PolicyRest::empty();
+    AccountRow {
+        account: *account,
+        kind: AccountKind::Personal,
+        meta_group: MetaGroupId::FIRST,
+        region: None,
+        state: AccountState::Writable,
+        holds: Holds::empty(),
         ban_until: None,
-        read_only_reason: Default::default(),
+        links_disabled: false,
+        door: AccountDoor::Open,
+        opaque_setup: None,
+        entitlement: None,
+        entitlement_version: 0,
+        period_until: None,
+        quota: ByteCount::gib(1),
+        held: None,
+        seats: 1,
+        retention: Span::days(14),
+        regions_allowed: RegionSet::empty(),
+        features: Features::empty(),
+        operator_seq: 0,
+        step_due: None,
+        policy: AccountPolicy { core, rest },
+        policy_epoch: PolicyEpoch::ZERO,
+        genesis_hash: None,
+        audit_pub: None,
+        escrow_pub: None,
+        min_client: None,
     }
 }
 
@@ -231,6 +264,16 @@ fn may(whether: &Whether) -> May {
 }
 
 impl Front {
+    /// The account, as this server has read it.
+    fn account_now(&self, account: &AccountId) -> Read<Account> {
+        let now = self.now();
+        match self.seat.own_copy(|db| in_the_state(db, account, now)) {
+            Ok(Some(account)) => Read::Known(account),
+            Ok(None) => Read::NotThere,
+            Err(_) => Read::NotKnown(Why::Unreadable),
+        }
+    }
+
     fn signed() -> Read<Arc<Signed>> {
         Read::Known(Arc::new(Signed {
             mark: map(),
@@ -243,21 +286,16 @@ impl Store for Front {
     type Seat = Seated;
     type Turn = Turn;
 
-    fn account(&self, bucket: &Bucket) -> Read<Account> {
-        let mut rows = self.rows.buckets.iter();
-        let Some(row) = rows.find(|row| row.name == bucket.as_str()) else {
-            return Read::NotThere;
-        };
-        let around = Around {
-            home: Home::Here,
-            moves: Move::No,
-            frozen_at: None,
-        };
-        Read::Known(Account::of(row, around, self.now()))
+    async fn account(&self, account: &AccountId) -> Read<Account> {
+        self.account_now(account)
     }
 
-    async fn look_again(&self) -> Looked {
-        Looked::Answered
+    async fn group_of(&self, account: &AccountId) -> Read<MetaGroupId> {
+        match self.account_now(account) {
+            Read::Known(_) => Read::Known(MetaGroupId::FIRST),
+            Read::NotThere => Read::NotThere,
+            Read::NotKnown(why) => Read::NotKnown(why),
+        }
     }
 
     fn standing(&self) -> Standing {
@@ -266,6 +304,24 @@ impl Store for Front {
 
     async fn may(&self, whether: &Whether) -> Read<May> {
         Read::Known(may(whether))
+    }
+
+    async fn enters(&self, whether: &Whether) -> Read<(May, Option<Account>)> {
+        let may = may(whether);
+        let owner = match &may {
+            May::Yes(yes) => yes.owner,
+            May::Never
+            | May::Smaller
+            | May::Ended
+            | May::Behind
+            | May::Expired
+            | May::Revoked(_) => None,
+        };
+        match owner.map(|owner| self.account_now(&owner)) {
+            Some(Read::Known(account)) => Read::Known((may, Some(account))),
+            Some(Read::NotThere) | None => Read::Known((may, None)),
+            Some(Read::NotKnown(why)) => Read::NotKnown(why),
+        }
     }
 
     async fn identity_keys(&self) -> Read<AnchorSet> {
@@ -385,16 +441,6 @@ impl Store for Front {
 
     async fn turn(&self, who: &Share, way: Direction, _size: ByteSize) -> Option<Turn> {
         self.machine.turn(who, way).await
-    }
-
-    async fn used(&self, bucket: &Bucket) -> Result<Used, NodeError> {
-        let rows = Arc::clone(&self.rows);
-        let bucket = bucket.as_str().to_string();
-        let used = self
-            .seat
-            .read(move |db| used_in(db, &rows, &bucket))
-            .await?;
-        used.map_err(|why| NodeError::Internal(why.to_string()))
     }
 
     async fn row_for(&self, whether: &Whether, place: &Place) -> Result<RowSays, NodeError> {
@@ -793,15 +839,11 @@ impl Site {
         counts: Counts,
         setup: Setup,
     ) -> Result<Site, String> {
-        let accounts: BTreeMap<String, Row> = people
+        let accounts: BTreeMap<AccountId, AccountRow> = people
             .iter()
-            .map(|person| (person.account.to_string(), row(&person.account)))
+            .map(|person| (person.account, row(&person.account)))
             .collect();
-        let rows = ControlSnapshot {
-            buckets: accounts.into_values().collect(),
-            ..ControlSnapshot::default()
-        };
-        let group = Group::new(servers, seed, counts, rows.buckets.clone());
+        let group = Group::new(servers, seed, counts, accounts.into_values().collect());
         tokio::spawn(Arc::clone(&group).live());
         let mut drawn = Drawn(Rng(seed
             .wrapping_add(0x5eed)
@@ -810,14 +852,12 @@ impl Site {
         let authority = Authority::new(&mut drawn);
         let key = Arc::new(authority.known());
         let disks = Arc::new(Disks::default());
-        let rows = Arc::new(rows);
         let front = |me| Front {
             seat: Seat {
                 group: Arc::clone(&group),
                 me,
             },
             disks: Arc::clone(&disks),
-            rows: Arc::clone(&rows),
             machine: Machine::start(setup),
             feed: Feed::new(Arc::new(NoNews), Room::STANDARD),
             key: Arc::clone(&key),

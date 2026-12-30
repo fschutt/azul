@@ -4,8 +4,10 @@ use azlin_content::pack::pack_name;
 use azlin_creds::AppPerms;
 use azlin_proto::contract4::native::Status;
 use azlin_proto::raft::{ObjectMeta, QuotaCheck, RaftRequest, RaftResponse};
-use azlin_regbase::LeaderTime;
+use azlin_regbase::{DayStart, LeaderTime};
+use azlin_registry::check::Places;
 use azlin_registry::dispatch::sync::NoSync;
+use azlin_registry::rows::AccountState;
 use azlin_registry::sync_rows::FilesBack;
 use azlin_seams::ByteCount;
 use azlin_wire::ids::Again;
@@ -15,6 +17,7 @@ use azlin_wire::verbs::{
     Deleted, Deletions, Held, Listed, Needed, ObjectClass, Rest, WhichObjects,
 };
 
+use super::super::allowed::{May, Yes};
 use super::super::names::{Place, Shelf};
 use super::super::session::Guest;
 use super::super::test_bed::*;
@@ -222,6 +225,37 @@ async fn a_delete_without_an_answer_is_not_known() {
     assert_eq!(delete(&bed, &alice).await.waits(), WhyWait::TooFew);
 }
 
+/// Bob is a guest in Alice's space, and the days of her ban are over. His own account is as good as ever. RED when the state of
+/// the account of whoever asks counts, and not that of the one that has the files.
+#[tokio::test]
+async fn a_guest_reads_nothing_in_a_closed_account() {
+    let bed = Bed::new();
+    let alice = bed.alice().await;
+    let (name, _) = bed.store(&alice, HERS, &pack(1_000)).await;
+    let person = bed.authority.app(BOB, &[(HERS, AppPerms::READ)]);
+    let yes = May::Yes(Yes {
+        owner: Some(ALICE),
+        space: Some(HERS),
+        places: Places::default(),
+    });
+    {
+        let mut around = bed.desk.around();
+        around.rights.insert(person.member, yes.clone());
+        around.rights_of_the_leader.insert(person.member, yes);
+    }
+    let bob = bed.guest(&person).await;
+    assert_eq!(bed.read(&bob, &name).await.status(), Status::Ok);
+    let over = DayStart::of(LeaderTime::from_secs(NOW - 48 * HOUR));
+    bed.desk.change(&BOB, |row| row.ban_until = Some(over));
+    assert_eq!(bed.read(&bob, &name).await.status(), Status::Ok);
+    bed.desk.change(&ALICE, |row| row.ban_until = Some(over));
+    let got = bed.read(&bob, &name).await;
+    // not "your account is closed": his device would sign him out
+    let why = WhyForbidden::Role;
+    assert_eq!(got.refused(), Forbidden { why }.into());
+    assert!(got.body.is_empty());
+}
+
 /// The registry says no, for example because the space has another key by now. RED when that sounds like "deleted".
 #[tokio::test]
 async fn an_order_that_the_registry_refuses_is_refused() {
@@ -237,23 +271,22 @@ async fn an_order_that_the_registry_refuses_is_refused() {
     assert_eq!((got.refused(), &got.body), (told, &body));
 }
 
-/// Somebody came back into the account with its recovery code. For a while nobody deletes, because it may have been a thief.
-/// RED when a device that was signed in before still can, or when the wait never ends.
+/// Alice has asked for the end of her account, and has some days to think again. Until then it is read, and nobody takes
+/// anything out of it. RED when a device still can, or when it cannot after she has stopped it.
 #[tokio::test]
-async fn nobody_deletes_while_the_account_waits() {
+async fn nobody_deletes_in_an_account_that_is_being_deleted() {
     let bed = Bed::new();
     let alice = bed.alice().await;
     let (name, _) = bed.store(&alice, HERS, &pack(1_000)).await;
-    let until = NOW as i64 + 60;
-    bed.desk
-        .change(&ALICE, |row| row.lockdown_until = Some(until));
+    let state = |state| bed.desk.change(&ALICE, |row| row.state = state);
+    state(AccountState::Deleting);
     let why = WhyForbidden::ReadOnly;
     let got = delete(&bed, &alice).await;
     assert_eq!(got.refused(), Forbidden { why }.into());
     assert!(bed.desk.sync_orders().is_empty());
     assert_eq!(bed.read(&alice, &name).await.status(), Status::Ok);
 
-    bed.desk.around().now = NOW + 60;
+    state(AccountState::Writable);
     bed.desk.will_say(did(Again::Now, &[Deleted::Gone]));
     assert_eq!(delete(&bed, &alice).await.status(), Status::Ok);
 }

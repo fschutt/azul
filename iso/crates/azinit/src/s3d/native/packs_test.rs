@@ -4,8 +4,8 @@ use std::iter::repeat;
 
 use azlin_creds::AppPerms;
 use azlin_proto::contract4::native::Status;
-use azlin_proto::units::ByteSize;
 use azlin_regbase::SpaceId;
+use azlin_seams::ByteCount;
 use azlin_wire::head::Header as _;
 use azlin_wire::ids::{MapEpoch, MapHash, MapMark};
 use azlin_wire::refuse::{
@@ -385,8 +385,8 @@ async fn an_account_holds_no_more_than_it_paid_for() {
     let bed = Bed::new();
     let alice = bed.alice().await;
     let quota = |bytes| {
-        let quota = ByteSize::new(bytes);
-        bed.desk.change(&ALICE, |row| row.quota_bytes = quota);
+        let quota = ByteCount::new(bytes);
+        bed.desk.change(&ALICE, |row| row.quota = quota);
     };
     let full = |used, limit| -> Refusal {
         let (line, used, limit) = (QuotaLine::Storage, Amount::of(used), Amount::of(limit));

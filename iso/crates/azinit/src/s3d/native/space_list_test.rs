@@ -41,7 +41,7 @@ impl Office {
         for company in [&ours, &theirs] {
             let account = company.account();
             let mut around = bed.desk.around();
-            around.accounts.insert(account.to_string(), row(&account));
+            bed.desk.has(row(&account));
             let first = made.account_row(account, AccountKind::Team);
             around.registry.seed(&[Change::PutAccount(first)]);
             around.registry.seed(&log_of(company));

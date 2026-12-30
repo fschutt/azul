@@ -11,7 +11,9 @@ use azlin_proto::contract4::native::{CONNECTIONS_PER_DEVICE, OPEN_UPLOAD_SESSION
 use azlin_regbase::ClientVersion;
 use azlin_registry::dispatch::spaces::Message;
 use azlin_wire::question::Question;
-use azlin_wire::verbs::{Adding, Hello, LinkUpdating, LogEntryKind, LogWanted, Reading, RecordsOf};
+use azlin_wire::verbs::{
+    Adding, Hello, LinkUpdating, LogEntryKind, LogWanted, Reading, RecordsOf, WhichSpaces,
+};
 use futures::StreamExt;
 
 use super::allowed::{may, Free, Who};
@@ -331,9 +333,15 @@ impl<S: Store> Inner<S> {
             Question::PushRegister(ask) => {
                 watch::push_register(self.enter(guest, &ask).await?, ask, body).await
             }
-            Question::SpaceList(ask) => {
-                space_list::space_list(self.enter(guest, &ask).await?, ask).await
-            }
+            Question::SpaceList(ask) => match ask.which {
+                WhichSpaces::Mine => {
+                    space_list::space_list(self.enter(guest, &ask).await?, ask).await
+                }
+                WhichSpaces::WithoutManager { without } => {
+                    let allowed = self.enter(guest, &ask).await?;
+                    space_list::without_manager(allowed, without, ask.after).await
+                }
+            },
             Question::LinkCreate(ask) => {
                 links::link_create(self.enter(guest, &ask).await?, ask, body).await
             }

@@ -18,12 +18,15 @@ use std::time::Duration;
 
 use azinit::s3d::cluster::ClusterError;
 use azinit::s3d::meta::db::MetaDb;
+use azinit::s3d::meta::registry::SqlRegistry;
 use azinit::s3d::propose::{self, propose};
 use azinit::s3d::raft::ProposeError;
 use azinit::s3d::{seal_entry, LeaderView, NodeError, SealRefusal};
-use azlin_proto::control::{Bucket as Row, ControlSnapshot};
-use azlin_proto::raft::{RaftRequest, RaftResponse};
+use azlin_proto::control::ControlSnapshot;
+use azlin_proto::raft::{RaftRequest, RaftResponse, Sure};
 use azlin_proto::rpc::ProposeReply;
+use azlin_registry::rows::AccountRow;
+use azlin_registry::{Change, RegistryStore as _};
 use tokio::time::Instant;
 
 use super::Rng;
@@ -129,7 +132,7 @@ struct World {
 
 pub(super) struct Group {
     world: Mutex<World>,
-    /// The rows of the control database: the accounts.
+    /// The rows of the control database. It has none: an account of this protocol stands in the registry of each server.
     rows: ControlSnapshot,
     counts: Counts,
     began: Instant,
@@ -221,8 +224,20 @@ struct Told<'a> {
 }
 
 impl Group {
-    /// Servers that have heard of no leader yet. [`Group::live`] has to run beside them.
-    pub(super) fn new(servers: u64, seed: u64, counts: Counts, accounts: Vec<Row>) -> Arc<Group> {
+    /// Servers that have heard of no leader yet, and that have all read of these accounts. [`Group::live`] has to run beside them.
+    pub(super) fn new(
+        servers: u64,
+        seed: u64,
+        counts: Counts,
+        accounts: Vec<AccountRow>,
+    ) -> Arc<Group> {
+        let accounts: Vec<Change> = accounts.into_iter().map(Change::PutAccount).collect();
+        let knows_them = || {
+            let db = MetaDb::open_memory().expect("a database in memory");
+            let written = SqlRegistry::new(&db.conn).commit(&accounts);
+            written.expect("the rows of the accounts");
+            db
+        };
         let began = Instant::now();
         let mut rng = Rng(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1);
         let (least, most) = SILENCE_MS;
@@ -232,7 +247,7 @@ impl Group {
             log: Vec::new(),
             counted: 0,
             answers: Vec::new(),
-            db: MetaDb::open_memory().expect("a database in memory"),
+            db: knows_them(),
             heard: began,
             silence: Duration::from_millis(least + rng.below(most - least)),
             matched: vec![0; at(servers) + 1],
@@ -249,10 +264,7 @@ impl Group {
                 leaders: 0,
                 taken_back: 0,
             }),
-            rows: ControlSnapshot {
-                buckets: accounts,
-                ..ControlSnapshot::default()
-            },
+            rows: ControlSnapshot::default(),
             counts,
             began,
         })
@@ -618,6 +630,12 @@ impl Seat {
         Err(Seat::no_leader("nobody answers"))
     }
 
+    /// What this server has read so far. It can be behind the leader, as in the node.
+    pub(super) fn own_copy<T>(&self, read: impl FnOnce(&MetaDb) -> T) -> T {
+        let world = self.group.world();
+        read(&world.servers[at(self.me)].db)
+    }
+
     /// Brings an entry into the log, in the way of the node.
     pub(super) async fn propose(&self, request: RaftRequest) -> Result<RaftResponse, NodeError> {
         propose(self, &request, self.group.id()).await
@@ -642,6 +660,7 @@ impl Seat {
             snap: &self.group.rows,
             frozen_bytes: &HashMap::new(),
             now: i64::try_from(self.group.now()).unwrap_or(i64::MAX),
+            sure: Sure::Agreed,
             me: self.me,
             group_speaks_6: true,
         };

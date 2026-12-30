@@ -9,7 +9,7 @@ use azlin_registry::check::Places;
 use azlin_registry::dispatch::team_log::refused::Apart;
 use azlin_registry::dispatch::team_log::team_now;
 use azlin_registry::entries::LogMark;
-use azlin_registry::rows::{DeviceState, MemberState as RowState};
+use azlin_registry::rows::{AccountRow, DeviceState, MemberState as RowState};
 use azlin_registry::testkit::Fixture;
 use azlin_registry::{Change, MemRegistry, RegistryStore as _};
 use azlin_seams::{AccountKind, AccountRole, ChainSeq, Epoch, Hash48, KeyId};
@@ -20,8 +20,9 @@ use azlin_wire::values::{EntryCount, Envelope, List};
 use azlin_wire::verbs::{Again, Reading, Way, WhyUnsound, WrapKind, WrapPlace, WrappedKey};
 
 use super::super::allowed::{May, Yes};
+use super::super::names::Place;
 use super::super::session::Guest;
-use super::super::test_bed::{row, Bed, Got, HERS, LAPTOP, NOW};
+use super::super::test_bed::{pack, row, Bed, Got, HERS, LAPTOP, NOW};
 use super::*;
 use crate::s3d::meta::registry::checks::Checker;
 use crate::s3d::meta::registry::SqlRegistry;
@@ -55,7 +56,6 @@ impl Office {
         });
         {
             let mut around = bed.desk.around();
-            around.accounts.insert(account.to_string(), row(&account));
             around.rights.insert(person.member, yes.clone());
             around.rights_of_the_leader.insert(person.member, yes);
         }
@@ -408,6 +408,49 @@ async fn the_first_entry_of_an_account_goes_on_when_somebody_has_paid() {
     };
     let order = Command::TeamLog(TeamLogCmd::Append(append));
     assert_eq!(bed.desk.around().orders, vec![order]);
+}
+
+/// Anna has paid, opens her account and stores her first photo. Her account stands in the registry and nowhere else, as on a real server: the leader of the bed
+/// has an empty control database. RED when the credential, the server or the leader looks for the account there.
+#[tokio::test]
+async fn a_new_account_stores_its_first_file() {
+    let bed = Bed::new();
+    let company = Company::new(3);
+    let account = company.account();
+    let paid = AccountRow {
+        kind: AccountKind::Team,
+        ..row(&account)
+    };
+    bed.desk.has(paid.clone());
+    let yes = May::Yes(Yes {
+        owner: Some(account),
+        space: None,
+        places: Places::default(),
+    });
+    let person = bed.authority.device(account);
+    {
+        let mut around = bed.desk.around();
+        around.registry.seed(&[Change::PutAccount(paid)]);
+        around.strangers = Some(yes.clone());
+        around.rights.insert(person.member, yes.clone());
+        around.rights_of_the_leader.insert(person.member, yes);
+    }
+    let added = opens(&bed, &company, Setting::Unset).await;
+    let added = added.done::<EntryAdded>();
+    assert_eq!((added.seq, added.hash), end(&company));
+
+    let (laptop, exporter) = bed.stranger();
+    let shown = person.shows_as(HelloFrom::Device(LAPTOP), exporter);
+    let (got, _) = bed.hello(&laptop, &shown).await;
+    assert!(got.whole, "{got:?}");
+    let photo = pack(50_000);
+    let (name, _) = bed.store(&laptop, HERS, &photo).await;
+    let place = Place::object(&account, &HERS, &name);
+    let (bucket, key) = (place.bucket().as_str(), place.key());
+    let lies = bed.desk.group.with_db(|db| db.object(bucket, key, false));
+    assert!(lies.expect("the rows").is_some());
+    assert_eq!(bed.read(&laptop, &name).await.body, photo);
+    assert_eq!(bed.desk.holds(&account).own, photo.len() as u64);
 }
 
 /// Bob opens the link of his invitation. The door looks the invitation up under these two numbers, and the order goes to the group for the same two.

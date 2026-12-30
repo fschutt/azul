@@ -4367,6 +4367,62 @@ pub fn seal_entry(
         share_write_fits(g, inner, &upload_key).map_err(SealRefusal::Refused)?;
         *cap_bytes = g.cap_bytes.get();
     }
+    match req
+        .quota_mut()
+        .map(|(bucket, _)| native::names::Bucket::parse(bucket))
+    {
+        Some(Some(bucket)) => stamp_account(v, &mut req, bucket.account(), from != v.me)?,
+        Some(None) => stamp_bucket(v, &mut req, from != v.me)?,
+        None => {}
+    }
+    // RF4: under its request id, with its proposer and the leader's time, once every node
+    // of the group reads protocol 6; as it is before that (the release before applies it so)
+    Ok(match id {
+        Some(id) if v.group_speaks_6 => RaftRequest::Proposed {
+            id: azlin_proto::raft::scoped_request_id(id, from, &req),
+            from,
+            at,
+            inner: Box::new(req),
+        },
+        _ => req,
+    })
+}
+
+/// How much an account of azlin/1 may have after this write, by its row in the registry. Nobody writes a row for it into the
+/// control database.
+///
+/// An exemption that the leader has given himself stays, as in [`stamp_quota`]: a restore writes back what the account had.
+fn stamp_account(
+    v: &LeaderView<'_>,
+    req: &mut RaftRequest,
+    id: &azlin_regbase::AccountId,
+    from_peer: bool,
+) -> Result<(), SealRefusal> {
+    if let Some((_, QuotaCheck::Exempt(_))) = req.quota_mut() {
+        if !from_peer {
+            return Ok(());
+        }
+    }
+    let now = u64::try_from(v.now)
+        .map_err(|_| SealRefusal::Failed("the group has a time before 1970".into()))?;
+    let now = azlin_regbase::LeaderTime::from_secs(now);
+    let account = meta::registry::account::in_the_state(v.db, id, now)
+        .map_err(|why| SealRefusal::Failed(why.to_string()))?
+        .ok_or_else(|| SealRefusal::Refused(format!("the group has no account {id}")))?;
+    let line = native::room::of_entry(req, &account)
+        .map_err(|why| SealRefusal::Refused(format!("account {id} does not take it: {why:?}")))?;
+    if let Some((_, quota)) = req.quota_mut() {
+        *quota = QuotaCheck::Enforce(line);
+    }
+    Ok(())
+}
+
+/// The line of a write into a bucket of the old door, by the leader's control rows.
+fn stamp_bucket(
+    v: &LeaderView<'_>,
+    req: &mut RaftRequest,
+    from_peer: bool,
+) -> Result<(), SealRefusal> {
     // the state machine leaves every share's bytes out of the owner's; those of a share that
     // is no longer live are the owner's again, so they come off the owner's quota here, and
     // so does what the bucket retains past its quota (trash and versions, OD28); unread
@@ -4381,30 +4437,11 @@ pub fn seal_entry(
     let frozen_at = req.quota_mut().and_then(|(bucket, _)| {
         s3::auth::index_frozen_at(v.snap, v.frozen_bytes.get(bucket).copied(), bucket)
     });
-    // on an encrypted drive a deletion is an entry of its log and a new head: an account of azlin/1 has a
-    // little more room for these, so that it can delete when it is full (`native::room`)
-    let entry_line = native::room::of_entry(&req, v.snap, orphaned, frozen_at);
-    stamp_quota(&mut req, v.snap, orphaned, from != v.me).map_err(SealRefusal::UnknownBucket)?;
+    stamp_quota(req, v.snap, orphaned, from_peer).map_err(SealRefusal::UnknownBucket)?;
     if let (Some(frozen_at), Some((_, quota))) = (frozen_at, req.quota_mut()) {
         *quota = s3::auth::index_quota(*quota, frozen_at);
     }
-    if let (Some(line), Some((_, quota))) = (entry_line, req.quota_mut()) {
-        // an exemption that the stamp left there stays
-        if matches!(quota, QuotaCheck::Enforce(_)) {
-            *quota = QuotaCheck::Enforce(line);
-        }
-    }
-    // RF4: under its request id, with its proposer and the leader's time, once every node
-    // of the group reads protocol 6; as it is before that (the release before applies it so)
-    Ok(match id {
-        Some(id) if v.group_speaks_6 => RaftRequest::Proposed {
-            id: azlin_proto::raft::scoped_request_id(id, from, &req),
-            from,
-            at,
-            inner: Box::new(req),
-        },
-        _ => req,
-    })
+    Ok(())
 }
 
 /// Attempts of a request at the leader (a forward, or a read-index check): one more after an

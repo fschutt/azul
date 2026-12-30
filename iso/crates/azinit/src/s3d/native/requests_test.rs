@@ -72,7 +72,7 @@ impl Office {
         });
         {
             let mut around = bed.desk.around();
-            around.accounts.insert(account.to_string(), row(&account));
+            bed.desk.has(row(&account));
             let first = made.account_row(account, AccountKind::Team);
             around.registry.seed(&[Change::PutAccount(first)]);
             around.registry.seed(&log_of(&company));
@@ -368,7 +368,7 @@ async fn what_is_wrong_with_the_account_hears_only_somebody_with_a_grant() {
     let program = || office.bed.ask(&office.program, meter(1, &file), &file);
 
     office.bed.desk.change(&account, |row| {
-        row.quota_bytes = ByteSize::new(100);
+        row.quota = ByteCount::new(100);
     });
     let got = office.stranger_sends(1, &file).await;
     assert_eq!(heard(&got), (Dropped::TooManyBytes, 0));
