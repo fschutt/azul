@@ -274,13 +274,12 @@ impl Sites {
     /// the mail for a new password. If somebody asks for that mail with `Host: evil.example`, the person who clicks sends the secret of the link there.
     #[must_use]
     pub fn leads(&self, host: &HostSaid, local: Option<IpAddr>) -> Leads {
-        static NEAR: [&str; 5] = [".local", ".localhost", ".lan", ".internal", ".home.arpa"];
         match host {
             HostSaid::Name(name) => {
                 let listed = |shared: &Arc<Shared>| shared.get().and_then(|site| site.meta.as_ref().map(|meta| meta.site.hosts.contains(name))) == Some(true);
                 if self.get(name).is_some() || self.read().values().any(listed) {
                     Leads::KnownName
-                } else if !name.contains('.') || NEAR.iter().any(|end| name.ends_with(end)) {
+                } else if is_near_name(name) {
                     Leads::NearHere
                 } else {
                     Leads::Stranger
@@ -312,6 +311,12 @@ impl Sites {
             Leads::Stranger => false,
         }
     }
+}
+
+/// Whether a name, in small letters, is one of this computer or its network: `localhost`, `box.lan`.
+pub(crate) fn is_near_name(name: &str) -> bool {
+    static NEAR: [&str; 5] = [".local", ".localhost", ".lan", ".internal", ".home.arpa"];
+    !name.contains('.') || NEAR.iter().any(|end| name.ends_with(end))
 }
 
 /// Whether an address is a local one: loopback, private or link-local, such as `127.0.0.1`, `192.168.1.5` or `fe80::1`.
