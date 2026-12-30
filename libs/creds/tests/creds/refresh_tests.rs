@@ -1,17 +1,16 @@
-//! The refresh frames (patch P-S9e-4; planning/architecture.md section 2.4, 5.3, DRIFT X-D-07): the request
-//! (signatures over the connection, or the token of a device without a key) and the answer (a grant or a refusal),
-//! their strict canonical CBOR, the secrets that never print, the vectors `refresh_request.json` and
+//! The refresh frames (planning/architecture.md section 2.4): the request (signatures over the connection) and
+//! the answer (a grant or a refusal), their strict canonical CBOR, the vectors `refresh_request.json` and
 //! `refresh_answer.json`.
 
 use azlin_cbor::{encode, IntMapBuilder, Value};
 use azlin_creds::{
-    verify_credential_bytes, CanonicalError, Credential, FamilyToken, RefreshAnswerWire,
-    RefreshFrom, RefreshRequest, WireError, CREDENTIAL_MAX, MAX_NOTICES,
+    verify_credential_bytes, CanonicalError, Credential, OwnDevice, RefreshAnswerWire, RefreshFrom,
+    RefreshRequest, WireError, CREDENTIAL_MAX, MAX_NOTICES, MAX_OWN,
 };
-use azlin_keys::Secret;
 use azlin_regbase::{
-    sign_key_proof, AccountId, ClientVersion, DayStart, DeviceId, FamilyId, HardwareSignature,
-    KeyProof, MemberId, ProofPurpose, RefusalWord, SetError, SignatureSet, SmallText, Way,
+    sign_key_proof, AccountId, ClientVersion, CredentialNonce, DayStart, DeviceId,
+    HardwareSignature, KeyProof, MemberId, ProofPurpose, RefusalWord, SetError, SignatureSet,
+    SmallText, Way,
 };
 
 use crate::support::*;
@@ -27,13 +26,6 @@ fn device() -> DeviceId {
 
 fn app() -> MemberId {
     MemberId::from_bytes([0x77; 16])
-}
-
-fn token() -> FamilyToken {
-    FamilyToken::new(
-        FamilyId::from_bytes([0x44; 16]),
-        Secret::from_bytes([0x07; 32]),
-    )
 }
 
 /// The proof of the fixture's device over the fixture's connection.
@@ -94,13 +86,16 @@ fn of_the_device(proof: KeyProof) -> RefreshFrom {
     RefreshFrom::Device {
         device: device(),
         proof,
+        last: Some(CredentialNonce::from_bytes([0x55; 16])),
     }
 }
 
-fn without_key() -> RefreshFrom {
-    RefreshFrom::WithoutKey {
+/// The question of a device that never had a credential.
+fn of_a_new_device() -> RefreshFrom {
+    RefreshFrom::Device {
         device: device(),
-        token: token(),
+        proof: key_proof(),
+        last: None,
     }
 }
 
@@ -119,25 +114,29 @@ fn recovering(way: Way) -> RefreshFrom {
     }
 }
 
-/// The four cases as numbers, so that two requests of different cases are never the same.
+/// The cases as numbers, so that two requests of different cases are never the same.
 fn case(from: &RefreshFrom) -> u8 {
     match from {
         RefreshFrom::Device { .. } => 1,
         RefreshFrom::App { .. } => 2,
-        RefreshFrom::WithoutKey { .. } => 3,
-        RefreshFrom::Recovering { .. } => 4,
+        RefreshFrom::Recovering { .. } => 3,
     }
 }
 
 fn same_from(a: &RefreshFrom, b: &RefreshFrom) -> bool {
     match (a, b) {
         (
-            RefreshFrom::Device { device, proof },
+            RefreshFrom::Device {
+                device,
+                proof,
+                last,
+            },
             RefreshFrom::Device {
                 device: other,
                 proof: other_proof,
+                last: other_last,
             },
-        ) => device == other && proof == other_proof,
+        ) => device == other && proof == other_proof && last == other_last,
         (
             RefreshFrom::App { member, proof },
             RefreshFrom::App {
@@ -145,17 +144,6 @@ fn same_from(a: &RefreshFrom, b: &RefreshFrom) -> bool {
                 proof: other_proof,
             },
         ) => member == other && proof == other_proof,
-        (
-            RefreshFrom::WithoutKey { device, token },
-            RefreshFrom::WithoutKey {
-                device: other,
-                token: other_token,
-            },
-        ) => {
-            device == other
-                && token.family() == other_token.family()
-                && token.secret().ct_eq(other_token.secret())
-        }
         (
             RefreshFrom::Recovering {
                 member,
@@ -181,8 +169,8 @@ fn same_request(a: &RefreshRequest, b: &RefreshRequest) -> bool {
 
 fn valid_requests() -> Vec<(&'static str, RefreshRequest)> {
     vec![
-        ("without_key", request(without_key())),
         ("device", request(of_the_device(key_proof()))),
+        ("new_device", request(of_a_new_device())),
         (
             "device_and_chip",
             request(of_the_device(key_proof().with_hardware(chip_signature()))),
@@ -217,7 +205,7 @@ fn by_hand_from(kind: u64, subject: &[u8; 16], client: Value) -> IntMapBuilder {
         .put(1, Value::Bytes(account().as_bytes().to_vec()))
         .put(2, Value::Uint(kind))
         .put(3, Value::Bytes(subject.to_vec()))
-        .put(7, client)
+        .put(5, client)
 }
 
 fn version(v: ClientVersion) -> Value {
@@ -232,44 +220,44 @@ fn written(map: IntMapBuilder) -> Vec<u8> {
     encode(&map.build().expect("a map"), &BIG).expect("encodes")
 }
 
-/// The writer is made by hand, because the secret of a token never passes through a `Value`. It has to
-/// write exactly what the codec writes for the same map: the keys rise, each number in its shortest form.
+/// The number of each field and of each case, written here a second time: a client in another language is
+/// made from them.
 #[test]
-fn s9e_refresh_the_writer_is_the_codecs_canonical_form() {
-    let mut r = request(without_key());
+fn s9e_refresh_the_fields_have_the_numbers_of_the_plan() {
+    let set = |signatures: &SignatureSet| Value::Bytes(signatures.as_bytes().to_vec());
     for client in [
         ClientVersion::new(0, 0, 0),
         ClientVersion::new(23, 24, 255),
         ClientVersion::new(256, 1, 65_535),
     ] {
+        let mut r = request(of_the_device(key_proof()));
         r.client = client;
-        let map = by_hand_from(3, device().as_bytes(), version(client))
-            .put(4, Value::Bytes(vec![0x44; 16]))
-            .put(5, Value::Bytes(vec![0x07; 32]));
+        let map = by_hand_from(1, device().as_bytes(), version(client))
+            .put(4, set(&key_proof().signature))
+            .put(8, Value::Bytes(vec![0x55; 16]));
         assert_eq!(
             r.encode().expect("encodes").as_slice(),
             written(map).as_slice(),
             "{client}"
         );
     }
-    let set = |signatures: &SignatureSet| Value::Bytes(signatures.as_bytes().to_vec());
     let chip = Value::Bytes(vec![0x5b; 64]);
     for (from, map) in [
         (
-            of_the_device(key_proof()),
-            by_hand(1, device().as_bytes()).put(6, set(&key_proof().signature)),
+            of_a_new_device(),
+            by_hand(1, device().as_bytes()).put(4, set(&key_proof().signature)),
         ),
         (
             of_the_app(app_proof().with_hardware(chip_signature())),
             by_hand(2, app().as_bytes())
-                .put(6, set(&app_proof().signature))
-                .put(8, chip),
+                .put(4, set(&app_proof().signature))
+                .put(6, chip),
         ),
         (
             recovering(Way::Contacts),
-            by_hand(4, MEMBER.as_bytes())
-                .put(6, set(&recovery_signatures()))
-                .put(9, Value::Uint(2)),
+            by_hand(3, MEMBER.as_bytes())
+                .put(4, set(&recovery_signatures()))
+                .put(7, Value::Uint(2)),
         ),
     ] {
         let kind = case(&from);
@@ -288,12 +276,12 @@ fn s9e_refresh_a_document_with_one_signature_of_two_is_refused() {
     for (kind, whole) in [
         (1, key_proof().signature),
         (2, app_proof().signature),
-        (4, recovery_signatures()),
+        (3, recovery_signatures()),
     ] {
         for left in 0..2 {
-            let mut map = by_hand(kind, &[0x33; 16]).put(6, Value::Bytes(half_of(&whole, left)));
-            if kind == 4 {
-                map = map.put(9, Value::Uint(1));
+            let mut map = by_hand(kind, &[0x33; 16]).put(4, Value::Bytes(half_of(&whole, left)));
+            if kind == 3 {
+                map = map.put(7, Value::Uint(1));
             }
             assert_eq!(
                 RefreshRequest::decode(&written(map)).err(),
@@ -304,51 +292,44 @@ fn s9e_refresh_a_document_with_one_signature_of_two_is_refused() {
     }
 }
 
-/// The signature of a chip stands beside the signature of a device's key. Beside a token there is nothing
-/// it could belong to, and one of another length is none.
+/// The signature of a chip stands beside the signature of a device's key. A recovery way has no chip, and a
+/// signature of another length is none.
 #[test]
 fn s9e_refresh_a_chips_signature_stands_beside_a_key_proof_only() {
     let decode = |map: IntMapBuilder| RefreshRequest::decode(&written(map)).map(|r| r.from);
     let by_key = || {
         by_hand(1, device().as_bytes())
-            .put(6, Value::Bytes(key_proof().signature.as_bytes().to_vec()))
+            .put(4, Value::Bytes(key_proof().signature.as_bytes().to_vec()))
     };
     let chip = |len: usize| Value::Bytes(vec![0x5b; len]);
-    match decode(by_key().put(8, chip(64))) {
+    match decode(by_key().put(6, chip(64))) {
         Ok(RefreshFrom::Device { proof, .. }) => assert_eq!(proof.hardware, Some(chip_signature())),
         other => panic!("a device with a chip's signature: {other:?}"),
     }
     for len in [0, 63, 65] {
         assert!(
-            decode(by_key().put(8, chip(len))).is_err(),
+            decode(by_key().put(6, chip(len))).is_err(),
             "{len} bytes of a chip"
         );
     }
-    let by_token = || {
-        by_hand(3, device().as_bytes())
-            .put(4, Value::Bytes(vec![0x44; 16]))
-            .put(5, Value::Bytes(vec![0x07; 32]))
-    };
-    assert!(decode(by_token()).is_ok(), "the control");
-    assert!(decode(by_token().put(8, chip(64))).is_err());
     let with_a_code = || {
-        by_hand(4, MEMBER.as_bytes())
-            .put(6, Value::Bytes(recovery_signatures().as_bytes().to_vec()))
-            .put(9, Value::Uint(1))
+        by_hand(3, MEMBER.as_bytes())
+            .put(4, Value::Bytes(recovery_signatures().as_bytes().to_vec()))
+            .put(7, Value::Uint(1))
     };
     assert!(decode(with_a_code()).is_ok(), "the control");
-    assert!(decode(with_a_code().put(8, chip(64))).is_err());
+    assert!(decode(with_a_code().put(6, chip(64))).is_err());
 }
 
-/// Each case has exactly its own fields. A device that has a key and sends a token is not a case at all:
-/// somebody who read the token on the way would get the credential of the device with it.
+/// Each case has exactly its own fields, and each of them signs. A device that names itself and shows
+/// anything else gets no credential: somebody who read it on the way would get the credential of the device
+/// with it.
 #[test]
 fn s9e_refresh_each_case_has_its_own_fields_and_no_others() {
-    let family = || (4u64, Value::Bytes(vec![0x44; 16]));
-    let secret = || (5u64, Value::Bytes(vec![0x07; 32]));
+    let last = |len: usize| (8u64, Value::Bytes(vec![0x55; len]));
     let set = Value::Bytes(key_proof().signature.as_bytes().to_vec());
-    let signed = || (6u64, set.clone());
-    let way = |number: u64| (9u64, Value::Uint(number));
+    let signed = || (4u64, set.clone());
+    let way = |number: u64| (7u64, Value::Uint(number));
     let made = |kind: u64, fields: Vec<(u64, Value)>| {
         let map = fields
             .into_iter()
@@ -359,52 +340,43 @@ fn s9e_refresh_each_case_has_its_own_fields_and_no_others() {
     };
     for (kind, fields) in [
         (1, vec![signed()]),
+        (1, vec![signed(), last(16)]),
         (2, vec![signed()]),
-        (3, vec![family(), secret()]),
-        (4, vec![signed(), way(1)]),
-        (4, vec![signed(), way(2)]),
+        (3, vec![signed(), way(1)]),
+        (3, vec![signed(), way(2)]),
     ] {
         assert!(made(kind, fields).is_ok(), "the control of case {kind}");
     }
     for (what, kind, fields) in [
-        ("a device with a token", 1, vec![family(), secret()]),
-        ("a device with both", 1, vec![family(), secret(), signed()]),
-        ("a device with nothing", 1, vec![]),
-        ("a device with a way", 1, vec![signed(), way(1)]),
-        ("an app with a token", 2, vec![family(), secret()]),
-        ("an app with both", 2, vec![family(), secret(), signed()]),
-        ("a token without its secret", 3, vec![family()]),
-        ("a token without its family", 3, vec![secret()]),
+        ("a device without a signature", 1, vec![]),
         (
-            "a token beside a signature",
-            3,
-            vec![family(), secret(), signed()],
+            "a device that only knows its last credential",
+            1,
+            vec![last(16)],
         ),
-        ("a signature for a device without a key", 3, vec![signed()]),
-        ("a recovery without its way", 4, vec![signed()]),
-        ("a recovery without a signature", 4, vec![way(1)]),
+        ("a last credential of 15 bytes", 1, vec![signed(), last(15)]),
+        ("a device with a way", 1, vec![signed(), way(1)]),
+        ("an app without a signature", 2, vec![]),
+        ("an app with a last credential", 2, vec![signed(), last(16)]),
+        ("a recovery without its way", 3, vec![signed()]),
+        ("a recovery without a signature", 3, vec![way(1)]),
         (
-            "a recovery with a token",
-            4,
-            vec![family(), secret(), way(1)],
+            "a recovery with a last credential",
+            3,
+            vec![signed(), way(1), last(16)],
         ),
         (
             "a recovery with a way nobody knows",
-            4,
+            3,
             vec![signed(), way(3)],
         ),
-        ("a recovery with way 0", 4, vec![signed(), way(0)]),
+        ("a recovery with way 0", 3, vec![signed(), way(0)]),
         ("case 0", 0, vec![signed()]),
-        ("case 5", 5, vec![signed()]),
-        (
-            "a short secret",
-            3,
-            vec![family(), (5, Value::Bytes(vec![0x07; 31]))],
-        ),
+        ("case 4", 4, vec![signed()]),
         (
             "64 bytes where a signature set belongs",
             1,
-            vec![(6, Value::Bytes(vec![0x5a; 64]))],
+            vec![(4, Value::Bytes(vec![0x5a; 64]))],
         ),
     ] {
         assert!(made(kind, fields).is_err(), "{what} is accepted");
@@ -461,9 +433,8 @@ fn s9e_refresh_a_hostile_request_is_refused() {
         }
     }
     let from = |client: Value| {
-        by_hand_from(3, device().as_bytes(), client)
-            .put(4, Value::Bytes(vec![0x44; 16]))
-            .put(5, Value::Bytes(vec![0x07; 32]))
+        by_hand_from(1, device().as_bytes(), client)
+            .put(4, Value::Bytes(key_proof().signature.as_bytes().to_vec()))
     };
     let base = || from(version(ClientVersion::new(3, 14, 159)));
     // Client versions: two parts, a part above u16, a text.
@@ -489,16 +460,12 @@ fn s9e_refresh_a_hostile_request_is_refused() {
 }
 
 #[test]
-fn s9e_refresh_a_token_never_prints() {
-    let r = request(without_key());
-    let text = format!("{r:?} {:?} {:?}", r.from, token());
-    assert!(text.contains("***"), "{text}");
-    assert!(!text.contains("0707"), "the secret's bytes in {text}");
-    assert!(!text.contains("07, 07"), "the secret's bytes in {text}");
-    let whole_family = "44".repeat(16);
-    assert!(!text.contains(&whole_family), "a whole family id in {text}");
-    let key = request(of_the_device(key_proof()));
-    let text = format!("{key:?}");
+fn s9e_refresh_no_whole_id_and_no_signature_prints() {
+    let text = format!("{:?}", request(of_the_device(key_proof())));
+    for whole in ["11".repeat(16), "33".repeat(16)] {
+        assert!(!text.contains(&whole), "a whole id in {text}");
+        assert!(text.contains(&whole[..8]), "the start of it in {text}");
+    }
     let set = key_proof().signature;
     for start in [50, 138] {
         assert!(
@@ -506,10 +473,14 @@ fn s9e_refresh_a_token_never_prints() {
             "a piece of a signature in {text}"
         );
     }
-    // The answer too.
-    let answer = RefreshAnswerWire::granted(vec![1, 2, 3], Some(token()), None, Vec::new());
+    // The answer says how long the credential is, and none of its bytes.
+    let answer = RefreshAnswerWire::granted(vec![0xc7; 300], Vec::new(), Vec::new());
     let text = format!("{answer:?}");
-    assert!(!text.contains("0707") && text.contains("***"), "{text}");
+    assert!(text.contains("300"), "{text}");
+    assert!(
+        !text.contains("199") && !text.contains("c7c7"),
+        "bytes of the credential in {text}"
+    );
 }
 
 fn real_credential() -> (Fixture, Vec<u8>) {
@@ -523,17 +494,10 @@ fn word(w: &str) -> SmallText {
 }
 
 fn same_answer(a: &RefreshAnswerWire, b: &RefreshAnswerWire) -> bool {
-    let tokens = match (&a.token, &b.token) {
-        (None, None) => true,
-        (Some(x), Some(y)) => x.family() == y.family() && x.secret().ct_eq(y.secret()),
-        _ => false,
-    };
-    tokens
-        && a.credential == b.credential
-        && a.family_expires_at == b.family_expires_at
+    a.credential == b.credential
         && a.notices == b.notices
+        && a.own == b.own
         && a.reason == b.reason
-        && a.spent_nothing == b.spent_nothing
         && a.hold_until == b.hold_until
         && a.min_client == b.min_client
 }
@@ -542,41 +506,46 @@ fn day(n: u64) -> DayStart {
     DayStart::from_start(at(n * 86_400)).expect("a day start")
 }
 
+/// The laptop that asks, and a phone whose key somebody has copied.
+fn own() -> Vec<OwnDevice> {
+    vec![
+        OwnDevice {
+            device: device(),
+            last_seen: day(20_090),
+            twice_on: None,
+        },
+        OwnDevice {
+            device: DeviceId::from_bytes([0x34; 16]),
+            last_seen: day(20_089),
+            twice_on: Some(day(20_088)),
+        },
+    ]
+}
+
 fn valid_answers() -> Vec<(&'static str, RefreshAnswerWire)> {
     let (_, credential) = real_credential();
     let of_the_app = app_credential().encode().expect("encodes");
     vec![
         (
             "granted_device",
-            RefreshAnswerWire::granted(
-                credential,
-                Some(token()),
-                Some(day(20_090)),
-                vec![word("sign_in_soon")],
-            ),
+            RefreshAnswerWire::granted(credential, vec![word("sign_in_soon")], own()),
         ),
         (
             "granted_app",
-            RefreshAnswerWire::granted(of_the_app, None, None, Vec::new()),
+            RefreshAnswerWire::granted(of_the_app, Vec::new(), Vec::new()),
         ),
         (
-            "refused_token_reuse",
-            RefreshAnswerWire::refused(RefusalWord::TokenReuse, false, None, None),
+            "refused_unauthorized",
+            RefreshAnswerWire::refused(RefusalWord::Unauthorized, None, None),
         ),
         (
             "refused_pending",
-            RefreshAnswerWire::refused(
-                RefusalWord::DevicePending,
-                true,
-                Some(at(1_900_000_000)),
-                None,
-            ),
+            RefreshAnswerWire::refused(RefusalWord::DevicePending, Some(at(1_900_000_000)), None),
         ),
         (
             "refused_too_old",
             RefreshAnswerWire::refused(
                 RefusalWord::ClientTooOld,
-                true,
                 None,
                 Some(ClientVersion::new(2, 0, 70_u16)),
             ),
@@ -597,7 +566,7 @@ fn s9e_refresh_an_answer_round_trips_byte_for_byte() {
         );
     }
     for reason in RefusalWord::ALL {
-        let answer = RefreshAnswerWire::refused(*reason, false, None, None);
+        let answer = RefreshAnswerWire::refused(*reason, None, None);
         let bytes = answer.encode().expect("encodes");
         let decoded = RefreshAnswerWire::decode(&bytes).expect("decodes");
         assert_eq!(decoded.reason, Some(*reason));
@@ -607,7 +576,7 @@ fn s9e_refresh_an_answer_round_trips_byte_for_byte() {
 #[test]
 fn s9e_refresh_the_credential_in_an_answer_verifies() {
     let (f, credential_bytes) = real_credential();
-    let answer = RefreshAnswerWire::granted(credential_bytes, Some(token()), None, Vec::new());
+    let answer = RefreshAnswerWire::granted(credential_bytes, Vec::new(), Vec::new());
     let bytes = answer.encode().expect("encodes");
     let decoded = RefreshAnswerWire::decode(&bytes).expect("decodes");
     let inner = decoded.credential.expect("a credential");
@@ -628,11 +597,9 @@ fn s9e_refresh_an_answer_is_a_grant_or_a_refusal_and_nothing_else() {
     let cred = || Some(vec![9u8; 40]);
     let mk = |credential: Option<Vec<u8>>, reason: Option<RefusalWord>| RefreshAnswerWire {
         credential,
-        token: None,
-        family_expires_at: None,
         notices: Vec::new(),
+        own: Vec::new(),
         reason,
-        spent_nothing: false,
         hold_until: None,
         min_client: None,
     };
@@ -648,17 +615,8 @@ fn s9e_refresh_an_answer_is_a_grant_or_a_refusal_and_nothing_else() {
     );
     assert!(mk(Some(vec![0; CREDENTIAL_MAX]), None).encode().is_ok());
     let mut a = mk(None, Some(RefusalWord::Unauthorized));
-    a.token = Some(token());
-    assert!(refused(a), "a token on a refusal");
-    let mut a = mk(None, Some(RefusalWord::Unauthorized));
-    a.family_expires_at = Some(day(1));
-    assert!(refused(a), "a family expiry on a refusal");
-    let mut a = mk(None, Some(RefusalWord::Unauthorized));
     a.notices = vec![word("x")];
     assert!(refused(a), "notices on a refusal");
-    let mut a = mk(cred(), None);
-    a.spent_nothing = true;
-    assert!(refused(a), "spent_nothing on a grant");
     let mut a = mk(cred(), None);
     a.hold_until = Some(at(5));
     assert!(refused(a), "a hold on a grant");
@@ -674,6 +632,33 @@ fn s9e_refresh_an_answer_is_a_grant_or_a_refusal_and_nothing_else() {
     let mut a = mk(cred(), None);
     a.notices = (0..MAX_NOTICES).map(|i| word(&format!("n{i}"))).collect();
     assert!(a.encode().is_ok(), "the most notices");
+    let mut a = mk(None, Some(RefusalWord::Unauthorized));
+    a.own = own();
+    assert!(refused(a), "devices on a refusal");
+    let many = |n: usize| own().into_iter().cycle().take(n).collect::<Vec<_>>();
+    let mut a = mk(cred(), None);
+    a.own = many(MAX_OWN + 1);
+    assert!(refused(a), "too many devices");
+}
+
+/// The longest answer there can be fits into the 32 KiB that a client reads.
+#[test]
+fn s9e_refresh_the_longest_answer_fits() {
+    let own = OwnDevice {
+        device: device(),
+        last_seen: day(49_710),
+        twice_on: Some(day(49_710)),
+    };
+    let longest = format!("n{}", "o".repeat(63));
+    let answer = RefreshAnswerWire::granted(
+        vec![9; CREDENTIAL_MAX],
+        vec![word(&longest); MAX_NOTICES],
+        vec![own; MAX_OWN],
+    );
+    let bytes = answer.encode().expect("it fits");
+    assert!(bytes.len() <= 32 * 1024, "{} bytes", bytes.len());
+    let back = RefreshAnswerWire::decode(&bytes).expect("and can be read");
+    assert!(same_answer(&answer, &back));
 }
 
 fn answer_map(entries: Vec<(u64, Value)>) -> Vec<u8> {
@@ -687,10 +672,21 @@ fn answer_map(entries: Vec<(u64, Value)>) -> Vec<u8> {
 #[test]
 fn s9e_refresh_a_hostile_answer_is_refused() {
     let cred = || (1u64, Value::Bytes(vec![9; 40]));
-    let reason = |w: &str| (6u64, Value::Text(w.to_string()));
+    let reason = |w: &str| (3u64, Value::Text(w.to_string()));
+    let one = |last_seen: u64, twice_on: u64| {
+        IntMapBuilder::new()
+            .put(1, Value::Bytes(vec![0x33; 16]))
+            .put(2, Value::Uint(last_seen))
+            .put(3, Value::Uint(twice_on))
+            .build()
+            .expect("a device")
+    };
+    let devices = |devices: Vec<Value>| (6u64, Value::Array(devices));
     // The controls.
     assert!(RefreshAnswerWire::decode(&answer_map(vec![cred()])).is_ok());
     assert!(RefreshAnswerWire::decode(&answer_map(vec![reason("unauthorized")])).is_ok());
+    let good = answer_map(vec![cred(), devices(vec![one(86_400, 0)])]);
+    assert!(RefreshAnswerWire::decode(&good).is_ok());
     for (name, bytes, expected) in [
         (
             "both",
@@ -708,31 +704,11 @@ fn s9e_refresh_a_hostile_answer_is_refused() {
             WireError::UnknownWord,
         ),
         (
-            "spent_nothing written as false",
-            answer_map(vec![reason("unauthorized"), (7, Value::Bool(false))]),
-            WireError::NotCanonical,
-        ),
-        (
-            "a family without a secret",
-            answer_map(vec![cred(), (2, Value::Bytes(vec![1; 16]))]),
-            WireError::Malformed,
-        ),
-        (
-            "a secret without a family",
-            answer_map(vec![cred(), (3, Value::Bytes(vec![1; 32]))]),
-            WireError::Malformed,
-        ),
-        (
-            "a family expiry that is not a day start",
-            answer_map(vec![cred(), (4, Value::Uint(86_400 * 5 + 1))]),
-            WireError::OutOfRange(4),
-        ),
-        (
             "five notices",
             answer_map(vec![
                 cred(),
                 (
-                    5,
+                    2,
                     Value::Array((0..5).map(|i| Value::Text(format!("n{i}"))).collect()),
                 ),
             ]),
@@ -740,25 +716,50 @@ fn s9e_refresh_a_hostile_answer_is_refused() {
         ),
         (
             "an empty notices array",
-            answer_map(vec![cred(), (5, Value::Array(Vec::new()))]),
+            answer_map(vec![cred(), (2, Value::Array(Vec::new()))]),
             WireError::NotCanonical,
         ),
         (
             "a notice that is a number",
-            answer_map(vec![cred(), (5, Value::Array(vec![Value::Uint(1)]))]),
+            answer_map(vec![cred(), (2, Value::Array(vec![Value::Uint(1)]))]),
             WireError::Malformed,
         ),
         (
             "a notice that is no machine word",
             answer_map(vec![
                 cred(),
-                (5, Value::Array(vec![Value::Text("Not A Word".to_string())])),
+                (2, Value::Array(vec![Value::Text("Not A Word".to_string())])),
             ]),
             WireError::Malformed,
         ),
         (
-            "a spent flag on a grant",
-            answer_map(vec![cred(), (7, Value::Bool(true))]),
+            "the end of a hold on a grant",
+            answer_map(vec![cred(), (4, Value::Uint(5))]),
+            WireError::Malformed,
+        ),
+        (
+            "a device seen in the middle of a day",
+            answer_map(vec![cred(), devices(vec![one(86_401, 0)])]),
+            WireError::OutOfRange(2),
+        ),
+        (
+            "a line from the middle of a day",
+            answer_map(vec![cred(), devices(vec![one(86_400, 7)])]),
+            WireError::OutOfRange(3),
+        ),
+        (
+            "an empty list of devices",
+            answer_map(vec![cred(), devices(Vec::new())]),
+            WireError::NotCanonical,
+        ),
+        (
+            "51 devices",
+            answer_map(vec![cred(), devices(vec![one(86_400, 0); MAX_OWN + 1])]),
+            WireError::TooMany,
+        ),
+        (
+            "devices on a refusal",
+            answer_map(vec![reason("unauthorized"), devices(vec![one(86_400, 0)])]),
             WireError::Malformed,
         ),
     ] {
@@ -789,7 +790,7 @@ fn request_rows() -> Vec<Row> {
                 "refresh_request",
                 "",
                 &to_hex(&bytes),
-                "token secret 07 x32, family 44 x16, exporter e7 x64, device key 31, app key 32, key of the recovery way 34, chip signature 5b x64, client 3.14.159",
+                "nonce 55 x16, exporter e7 x64, device key 31, app key 32, key of the recovery way 34, chip signature 5b x64, client 3.14.159",
                 "ok",
             )
         })

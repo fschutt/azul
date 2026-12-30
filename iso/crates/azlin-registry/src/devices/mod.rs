@@ -2,8 +2,8 @@
 //! "Enrollment and recovery that an attacker cannot use", section 7.4, section 5.3 `reg_device` and
 //! `reg_revocation`, section 5.9 `device_add` and `device_remove`, section 5.10 `device_approval`,
 //! `max_devices_per_member` and `enroll_hold_s`, section 5.13 events `log_appended`, `revoked` and
-//! `wipe_requested`, section 2.5 verbs `account_lockdown`, `device_enroll_begin`, `device_enroll_finish`,
-//! `device_remove` and `push_register`; build unit S9, lane W1-S9c).
+//! `wipe_requested`, section 2.5 verbs `account_lockdown`, `device_enroll_begin`, `device_remove` and
+//! `push_register`; build unit S9, lane W1-S9c).
 //!
 //! The registry's side of enrollment and revocation, as pure functions over `RegistryRead`: every
 //! transition is `(view, ApplyCtx, command) -> changes, events, effects and a reply`. The authority
@@ -16,7 +16,6 @@
 //! |---|---|
 //! | `facts` | `DeviceAddFacts`, `DeviceRemoveFacts`, `DeviceKeys`, `RecoveryEvidence`, `Canceller`, `WipeBy`, `RevokedBy` |
 //! | `enroll` | begin, approve, cancel |
-//! | `finish` | the first token family of an active device |
 //! | `lockdown` | "lock down from this device" |
 //! | `revoke` | device removal, member removal, one credential, wipe, push, p2p; the revocation primitive |
 //! | `hold` | `wraps_releasable`, the tick's sweeps `sweep_holds` and `sweep_revocations` |
@@ -36,18 +35,14 @@ pub mod limits;
 pub mod refusal;
 
 mod enroll;
-mod finish;
 mod lockdown;
 mod revoke;
 
-use azlin_regbase::{
-    AccountId, CredentialNonce, DeviceId, FamilyId, Generation, LeaderTime, MemberId, SealedBlob,
-    TokenHash,
-};
+use azlin_regbase::{AccountId, CredentialNonce, DeviceId, LeaderTime, MemberId, SealedBlob};
 
 use crate::apply::{Applied, ApplyCtx};
 use crate::error::ApplyError;
-use crate::rows::{DeviceEvidence, ProofOnConnection, RevokeReason};
+use crate::rows::{DeviceEvidence, RevokeReason};
 use crate::store::{Change, RegistryRead};
 
 pub use facts::{
@@ -70,7 +65,7 @@ const OP_DEVICE_REMOVE: &str = "device_remove";
 /// from the team log's verifier through the TEAMLOG-APPLY glue.
 ///
 /// Implements planning/architecture.md section 2.5 (verbs `account_lockdown`, `device_enroll_begin`,
-/// `device_enroll_finish`, `device_remove`, `push_register`) and section 7.5.
+/// `device_remove`, `push_register`) and section 7.5.
 ///
 /// Caller: `apply_device`; S9i's `Command::Device` wraps it.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -94,19 +89,6 @@ pub enum DeviceCmd {
     /// The logged `device_add`: the person's own device approves at once; a quorum and a recovery
     /// start the hold.
     EnrollApprove(DeviceAddFacts),
-    /// `device_enroll_finish`: the new device claims its first token family with a device-key proof.
-    EnrollFinish {
-        /// The account.
-        account: AccountId,
-        /// The device.
-        device: DeviceId,
-        /// The proof of the device key, and the connection it is over.
-        proof: ProofOnConnection,
-        /// The family id the proposer drew (ignored when the device holds a family already).
-        family: FamilyId,
-        /// The hash of the token the dispatcher drew.
-        new_hash: TokenHash,
-    },
     /// An admin or an active device of the person cancels a pending enrollment (the veto).
     EnrollCancel {
         /// The account.
@@ -126,11 +108,9 @@ pub enum DeviceCmd {
         member: MemberId,
         /// The asking device (from the verified credential).
         caller: DeviceId,
-        /// The hash of the token the asker's family rotates to.
-        new_hash: TokenHash,
     },
-    /// The consequence of a `member_remove` entry or of an operator revocation: every device and
-    /// family of the member is revoked.
+    /// The consequence of a `member_remove` entry or of an operator revocation: every device of the
+    /// member is revoked.
     RevokeMember {
         /// The account.
         account: AccountId,
@@ -191,12 +171,6 @@ pub enum DeviceReply {
     Enrolled {
         /// The exact time the hold ends.
         hold_until: Option<LeaderTime>,
-    },
-    /// The first token family: its generation (0 for the first answer, more for a lost one that
-    /// was answered again).
-    FirstFamily {
-        /// The family's generation after this command.
-        generation: Generation,
     },
     /// A lockdown: how many other devices were revoked.
     LockedDown {
@@ -272,13 +246,6 @@ pub fn apply_device(
             *evidence,
         ),
         DeviceCmd::EnrollApprove(facts) => enroll::approve(view, ctx, facts),
-        DeviceCmd::EnrollFinish {
-            account,
-            device,
-            proof,
-            family,
-            new_hash,
-        } => finish::finish(view, ctx, account, device, proof, family, new_hash),
         DeviceCmd::EnrollCancel {
             account,
             device,
@@ -289,8 +256,7 @@ pub fn apply_device(
             account,
             member,
             caller,
-            new_hash,
-        } => lockdown::lockdown(view, ctx, account, member, caller, new_hash),
+        } => lockdown::lockdown(view, ctx, account, member, caller),
         DeviceCmd::RevokeMember {
             account,
             member,

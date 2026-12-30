@@ -1,53 +1,48 @@
 //! The refresh frames: what a client sends to renew its credentials and what the node answers
-//! (planning/architecture.md section 2.4 "refresh: device key or token -> short-lived credentials",
-//! section 5.3 "Devices use rotating families. **App principals never do** ... They authenticate with a
-//! non-rotating, scoped, expiring key pair instead", DRIFT X-D-07: a device whose token is lost refreshes
-//! with its device KEY; COMMON-W1R R6 and patch P-S9e-4: the frames are azlin-creds', the reason words are
-//! azlin-regbase's).
+//! (planning/architecture.md section 2.4 "The metadata group and the session plane").
 //!
 //! - [`RefreshRequest`]: the account, WHO refreshes and with what ([`RefreshFrom`]), and the client's version
-//!   (the `min_client` rule). A device, an app principal and a recovery way sign over the connection
-//!   (`azlin_regbase::proof`), so what they send is worth nothing on another connection. Only a device
-//!   that has no key sends a token, which anybody could use who has it.
-//! - [`RefreshAnswerWire`]: either a grant (the credential's bytes, the rotated token, the day the family
-//!   runs out, notices) or a refusal (the machine word of the reason, whether the token was spent, the end
-//!   of a hold, the minimum client version).
+//!   (the `min_client` rule). A device, an app principal and a recovery way each sign over the connection
+//!   (`azlin_regbase::proof`), so what they send is worth nothing on another connection.
+//! - [`RefreshAnswerWire`]: either a grant (the credential's bytes, notices, the person's own devices) or a
+//!   refusal (the machine word of the reason, the end of a hold, the minimum client version).
 //!
-//! BOTH CARRY A BEARER SECRET (the token's 32-byte secret), so they follow COMMON-W1R R17: they are
-//! DECODED with `azlin_cbor::decode_secret` (the decoded tree wipes its buffers when it drops, and when
-//! the decoder refuses its input half way), the secret is copied at once into a `Secret<32>`, and they are
-//! ENCODED by a small canonical writer into a buffer that is sized up front and wiped on drop (a growing
-//! buffer would leave unwiped copies behind, and the secret never passes through a `Value`). The writer
-//! is checked against the strict decoder, and the bytes are pinned by the golden vectors.
+//! Neither has a secret in it. Whoever reads a request on the way cannot send it again on his own
+//! connection, and a credential is refused without a signature of the key that it names. So an answer that
+//! gets lost costs nothing: the client asks again, with the same key.
+//!
+//! A device also says which credential it got last. When somebody has copied its key file, two computers
+//! ask with one key, and sooner or later one of them names a credential that the servers do not expect.
+//! Nobody is locked out by that. The person hears of it: [`OwnDevice::twice_on`].
 //!
 //! The frames are not signed and are not copied between versions (a refresh request is made fresh every
-//! time): a key the reader does not know is ignored, `crit` is honoured, and nothing is re-written.
+//! time), so no golden vector is a compatibility promise of an old release yet: the vectors pin the bytes
+//! of this build.
+//!
+//! `Debug` prints the lengths of signatures and credentials and the first bytes of ids, never a whole one.
 
 use core::fmt;
 
-use azlin_cbor::{decode_secret, IntMap, Limits, Value};
-use azlin_keys::Secret;
+use azlin_cbor::{decode, IntMap, IntMapBuilder, Limits, Value};
 use azlin_regbase::{
-    AccountId, ClientVersion, DayStart, DeviceId, FamilyId, HardwareSignature, KeyProof,
+    AccountId, ClientVersion, CredentialNonce, DayStart, DeviceId, HardwareSignature, KeyProof,
     LeaderTime, MemberId, RefusalWord, SignatureSet, SmallText, Way,
 };
-use zeroize::{Zeroize, Zeroizing};
 
-use crate::canon::{Short, DOCUMENT_MAX};
+use crate::canon::{build, bytes_of, text_of, uint_of, write, Short, DOCUMENT_MAX};
 use crate::error::{CanonicalError, WireError};
 
 /// The most notices an answer carries (planning/architecture.md section 1.4 rule 4). est.
 pub const MAX_NOTICES: usize = 4;
 
+/// The most devices an answer names.
+pub const MAX_OWN: usize = 50;
+
 /// The longest credential an answer carries: the limit of a signed structure.
 pub const CREDENTIAL_MAX: usize = DOCUMENT_MAX as usize;
 
-/// The room a request's writer reserves beside the signature set of a key proof: the other fields are
-/// about two hundred bytes, so the buffer never grows.
-const REQUEST_ROOM: usize = 256;
-
-/// The limits of a request as it arrives. A request with a token has about 100 bytes, one with a
-/// signature about 5,000: a signature set (4,765 bytes) and, when the device has a hardware key, 64 more.
+/// The limits of a request. It has about 5,000 bytes: a signature set (4,765 bytes), when the device has a
+/// hardware key 64 more, and about a hundred for the rest.
 const REQUEST_LIMITS: Limits = Limits {
     max_input: 8 * 1024,
     max_depth: 3,
@@ -56,12 +51,12 @@ const REQUEST_LIMITS: Limits = Limits {
     max_text: 7 * 1024,
 };
 
-/// The limits of an answer as it arrives: a credential and a few small fields.
+/// The limits of an answer: a credential, about 1,700 bytes for fifty devices, and a few small fields.
 const ANSWER_LIMITS: Limits = Limits {
-    max_input: DOCUMENT_MAX + 1024,
+    max_input: DOCUMENT_MAX + 4 * 1024,
     max_depth: 3,
-    max_items: 16,
-    max_total_items: 64,
+    max_items: 64,
+    max_total_items: 512,
     max_text: DOCUMENT_MAX,
 };
 
@@ -69,18 +64,16 @@ const ANSWER_LIMITS: Limits = Limits {
 const R_ACCOUNT: u64 = 1;
 const R_FROM: u64 = 2;
 const R_SUBJECT: u64 = 3;
-const R_FAMILY: u64 = 4;
-const R_SECRET: u64 = 5;
-const R_SIGNATURE: u64 = 6;
-const R_CLIENT: u64 = 7;
-const R_HARDWARE: u64 = 8;
-const R_WAY: u64 = 9;
+const R_SIGNATURE: u64 = 4;
+const R_CLIENT: u64 = 5;
+const R_HARDWARE: u64 = 6;
+const R_WAY: u64 = 7;
+const R_LAST: u64 = 8;
 
 // The numbers of the cases of `RefreshFrom`.
 const FROM_DEVICE: u64 = 1;
 const FROM_APP: u64 = 2;
-const FROM_WITHOUT_KEY: u64 = 3;
-const FROM_RECOVERING: u64 = 4;
+const FROM_RECOVERING: u64 = 3;
 
 // The numbers of the ways, as in the signed list.
 const WAY_CODE: u64 = 1;
@@ -88,79 +81,40 @@ const WAY_CONTACTS: u64 = 2;
 
 // The wire keys of an answer.
 const A_CREDENTIAL: u64 = 1;
-const A_TOKEN_FAMILY: u64 = 2;
-const A_TOKEN_SECRET: u64 = 3;
-const A_FAMILY_EXPIRES: u64 = 4;
-const A_NOTICES: u64 = 5;
-const A_REASON: u64 = 6;
-const A_SPENT_NOTHING: u64 = 7;
-const A_HOLD_UNTIL: u64 = 8;
-const A_MIN_CLIENT: u64 = 9;
+const A_NOTICES: u64 = 2;
+const A_REASON: u64 = 3;
+const A_HOLD_UNTIL: u64 = 4;
+const A_MIN_CLIENT: u64 = 5;
+const A_OWN: u64 = 6;
 
-/// The token of a device family: the family's id and the secret half (32 bytes). A BEARER SECRET: it has
-/// no `Clone`, no `Copy`, no `Default`, no `PartialEq`, its `Debug` prints `***`, and the secret is wiped
-/// when the value drops (`Secret<32>`).
+// The wire keys of one device in an answer.
+const D_DEVICE: u64 = 1;
+const D_LAST_SEEN: u64 = 2;
+const D_TWICE_ON: u64 = 3;
+
+/// Who asks for a credential, and with what he proves it: always with a signature over the connection.
 ///
-/// Implements planning/architecture.md section 5.3 (`reg_family`: the token's hash is stored, the token
-/// is what the device holds).
+/// Implements planning/architecture.md section 2.4.
 ///
-/// Caller: S9h (the client builds one from its stored token to refresh, and receives the rotated one in
-/// the answer), S9b's `prepare_refresh` (the node hashes the secret with `TokenHash::of_secret`).
-pub struct FamilyToken {
-    family: FamilyId,
-    secret: Secret<32>,
-}
-
-impl FamilyToken {
-    /// The token of this family and secret.
-    pub fn new(family: FamilyId, secret: Secret<32>) -> FamilyToken {
-        FamilyToken { family, secret }
-    }
-
-    /// The family.
-    pub fn family(&self) -> FamilyId {
-        self.family
-    }
-
-    /// The secret half: hash it with `azlin_regbase::TokenHash::of_secret`, never print it.
-    pub fn secret(&self) -> &Secret<32> {
-        &self.secret
-    }
-}
-
-impl fmt::Debug for FamilyToken {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "FamilyToken({:?}, secret ***)", self.family)
-    }
-}
-
-/// Who asks for a credential, and with what he proves it.
-///
-/// Implements planning/architecture.md section 2.4 ("refresh: device key or token") and DRIFT X-D-07.
-///
-/// Caller: `RefreshRequest`; S9b's `RefreshSubject` is built from it.
+/// Caller: `RefreshRequest`; the registry's `RefreshSubject` is built from it.
 pub enum RefreshFrom {
-    /// A device with a key. It signs over the connection, and its hardware key too when it has one.
+    /// A device. It signs with its key, and with the key inside its chip too when it has one.
     Device {
         /// Which device.
         device: DeviceId,
         /// The signatures.
         proof: KeyProof,
+        /// The credential that it got last, by its nonce. `None` when it has none, for example because it
+        /// is new.
+        last: Option<CredentialNonce>,
     },
-    /// An app principal (a member of kind `app`). It signs over the connection.
+    /// An app principal (a member of kind `app`). Many copies of an app may run with one key, so it does not
+    /// say what it got last.
     App {
         /// Which one.
         member: MemberId,
         /// The signatures.
         proof: KeyProof,
-    },
-    /// A device that has no key, for example a browser that forgets everything. It holds a token that
-    /// changes at each refresh, and a token that is used twice locks the family.
-    WithoutKey {
-        /// Which device.
-        device: DeviceId,
-        /// The token.
-        token: FamilyToken,
     },
     /// Somebody without a working device, with a key that comes out of a recovery way. He gets a credential
     /// for ten minutes with the scope `Recovering` alone.
@@ -174,18 +128,21 @@ pub enum RefreshFrom {
     },
 }
 
-/// The ids as four bytes and `..`, never the secret of a token.
+/// The ids as four bytes and `..`.
 impl fmt::Debug for RefreshFrom {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            RefreshFrom::Device { device, proof } => {
-                write!(f, "Device({:?}, {proof:?})", Short(device.as_bytes()))
-            }
+            RefreshFrom::Device {
+                device,
+                proof,
+                last,
+            } => write!(
+                f,
+                "Device({:?}, {proof:?}, {last:?})",
+                Short(device.as_bytes())
+            ),
             RefreshFrom::App { member, proof } => {
                 write!(f, "App({:?}, {proof:?})", Short(member.as_bytes()))
-            }
-            RefreshFrom::WithoutKey { device, token } => {
-                write!(f, "WithoutKey({:?}, {token:?})", Short(device.as_bytes()))
             }
             RefreshFrom::Recovering {
                 member,
@@ -202,10 +159,10 @@ impl fmt::Debug for RefreshFrom {
 
 /// A refresh request.
 ///
-/// Implements planning/architecture.md section 2.4 ("refresh: device key or token") and DRIFT X-D-07.
+/// Implements planning/architecture.md section 2.4.
 ///
-/// Caller: S9h (the client builds it and sends `encode`'s bytes), the verb handler of S6 (`decode`), S9b
-/// (`prepare_refresh` turns it into its command).
+/// Caller: `azlin-session` (makes it), the node (`decode`), the registry's `prepare_refresh` (turns it into
+/// its command).
 pub struct RefreshRequest {
     /// The account.
     pub account: AccountId,
@@ -225,76 +182,13 @@ impl fmt::Debug for RefreshRequest {
     }
 }
 
-/// A canonical CBOR writer into a buffer that was sized up front and is wiped when it drops: the bytes of
-/// a token's secret never pass through a `Value` or a buffer that grows (COMMON-W1R R17).
-struct Out(Zeroizing<Vec<u8>>);
-
-impl Out {
-    fn with_capacity(room: usize) -> Out {
-        Out(Zeroizing::new(Vec::with_capacity(room)))
-    }
-
-    /// The head of an item: the major type and its argument, in the shortest form.
-    fn head(&mut self, major: u8, argument: u64) {
-        let lead = major << 5;
-        match u8::try_from(argument) {
-            Ok(small) if small < 24 => self.0.push(lead | small),
-            Ok(byte) => {
-                self.0.push(lead | 24);
-                self.0.push(byte);
-            }
-            Err(_) => match u16::try_from(argument) {
-                Ok(word) => {
-                    self.0.push(lead | 25);
-                    self.0.extend_from_slice(&word.to_be_bytes());
-                }
-                Err(_) => match u32::try_from(argument) {
-                    Ok(long) => {
-                        self.0.push(lead | 26);
-                        self.0.extend_from_slice(&long.to_be_bytes());
-                    }
-                    Err(_) => {
-                        self.0.push(lead | 27);
-                        self.0.extend_from_slice(&argument.to_be_bytes());
-                    }
-                },
-            },
-        }
-    }
-
-    fn uint(&mut self, number: u64) {
-        self.head(0, number);
-    }
-
-    fn bytes(&mut self, bytes: &[u8]) {
-        // A `usize` fits a `u64` on every supported target.
-        self.head(2, bytes.len() as u64);
-        self.0.extend_from_slice(bytes);
-    }
-
-    fn text(&mut self, text: &str) {
-        self.head(3, text.len() as u64);
-        self.0.extend_from_slice(text.as_bytes());
-    }
-
-    fn array(&mut self, items: u64) {
-        self.head(4, items);
-    }
-
-    fn map(&mut self, entries: u64) {
-        self.head(5, entries);
-    }
-
-    fn version(&mut self, v: ClientVersion) {
-        self.array(3);
-        self.uint(u64::from(v.major()));
-        self.uint(u64::from(v.minor()));
-        self.uint(u64::from(v.patch()));
-    }
-
-    fn finish(self) -> Zeroizing<Vec<u8>> {
-        self.0
-    }
+/// A client version as an array of three numbers.
+fn version_value(v: ClientVersion) -> Value {
+    Value::Array(vec![
+        uint_of(u64::from(v.major())),
+        uint_of(u64::from(v.minor())),
+        uint_of(u64::from(v.patch())),
+    ])
 }
 
 /// A client version from a wire array of three numbers.
@@ -318,97 +212,56 @@ fn read_way(number: u64) -> Result<Way, WireError> {
 }
 
 impl RefreshRequest {
-    /// The canonical bytes of the request, in a buffer that is wiped when it drops.
+    /// The canonical bytes of the request.
     ///
-    /// Caller: S9h (the client's request), the tests.
-    pub fn encode(&self) -> Result<Zeroizing<Vec<u8>>, CanonicalError> {
-        let (signature_len, entries) = match &self.from {
-            RefreshFrom::Device { proof, .. } | RefreshFrom::App { proof, .. } => (
-                proof.signature.as_bytes().len(),
-                5 + u64::from(proof.hardware.is_some()),
-            ),
-            RefreshFrom::WithoutKey { .. } => (0, 6),
-            RefreshFrom::Recovering { signatures, .. } => (signatures.as_bytes().len(), 6),
-        };
-        let mut out = Out::with_capacity(REQUEST_ROOM.saturating_add(signature_len));
-        out.map(entries);
-        out.uint(R_ACCOUNT);
-        out.bytes(self.account.as_bytes());
-        out.uint(R_FROM);
-        // The keys of a canonical map rise: the hardware signature and the way come after the version.
-        match &self.from {
-            RefreshFrom::Device { device, proof } => {
-                self.signed(&mut out, FROM_DEVICE, device.as_bytes(), proof);
+    /// Caller: the client, the tests.
+    pub fn encode(&self) -> Result<Vec<u8>, CanonicalError> {
+        let map = IntMapBuilder::new()
+            .put(R_ACCOUNT, bytes_of(self.account.as_bytes()))
+            .put(R_CLIENT, version_value(self.client));
+        let map = match &self.from {
+            RefreshFrom::Device {
+                device,
+                proof,
+                last,
+            } => {
+                let map = signed(map, FROM_DEVICE, device.as_bytes(), proof);
+                match last {
+                    Some(nonce) => map.put(R_LAST, bytes_of(nonce.as_bytes())),
+                    None => map,
+                }
             }
-            RefreshFrom::App { member, proof } => {
-                self.signed(&mut out, FROM_APP, member.as_bytes(), proof);
-            }
-            RefreshFrom::WithoutKey { device, token } => {
-                out.uint(FROM_WITHOUT_KEY);
-                out.uint(R_SUBJECT);
-                out.bytes(device.as_bytes());
-                out.uint(R_FAMILY);
-                out.bytes(token.family.as_bytes());
-                out.uint(R_SECRET);
-                out.bytes(token.secret.expose());
-                out.uint(R_CLIENT);
-                out.version(self.client);
-            }
+            RefreshFrom::App { member, proof } => signed(map, FROM_APP, member.as_bytes(), proof),
             RefreshFrom::Recovering {
                 member,
                 way,
                 signatures,
-            } => {
-                out.uint(FROM_RECOVERING);
-                out.uint(R_SUBJECT);
-                out.bytes(member.as_bytes());
-                out.uint(R_SIGNATURE);
-                out.bytes(signatures.as_bytes());
-                out.uint(R_CLIENT);
-                out.version(self.client);
-                out.uint(R_WAY);
-                out.uint(match way {
-                    Way::Code => WAY_CODE,
-                    Way::Contacts => WAY_CONTACTS,
-                });
-            }
-        }
-        Ok(out.finish())
-    }
-
-    /// The rest of a request of somebody with a key: who it is, his signatures, the version.
-    fn signed(&self, out: &mut Out, from: u64, subject: &[u8; 16], proof: &KeyProof) {
-        out.uint(from);
-        out.uint(R_SUBJECT);
-        out.bytes(subject);
-        out.uint(R_SIGNATURE);
-        out.bytes(proof.signature.as_bytes());
-        out.uint(R_CLIENT);
-        out.version(self.client);
-        if let Some(hardware) = &proof.hardware {
-            out.uint(R_HARDWARE);
-            out.bytes(hardware.as_bytes());
-        }
+            } => map
+                .put(R_FROM, uint_of(FROM_RECOVERING))
+                .put(R_SUBJECT, bytes_of(member.as_bytes()))
+                .put(R_SIGNATURE, bytes_of(signatures.as_bytes()))
+                .put(
+                    R_WAY,
+                    uint_of(match way {
+                        Way::Code => WAY_CODE,
+                        Way::Contacts => WAY_CONTACTS,
+                    }),
+                ),
+        };
+        write(&build(map)?, &REQUEST_LIMITS)
     }
 
     /// The request of canonical bytes, STRICTLY (the codec's checks, exactly one case whose fields are all
-    /// there, and no field of another case); the decoded tree is wiped when it drops and the token's
-    /// secret goes straight into a `Secret<32>`. A key nobody knows is ignored unless `crit` lists it.
+    /// there, and no field of another case). A key nobody knows is ignored unless `crit` lists it.
     ///
-    /// Caller: the verb handler of S6, the tests.
+    /// Caller: the node, the tests.
     pub fn decode(bytes: &[u8]) -> Result<RefreshRequest, WireError> {
-        let tree = decode_secret(bytes, &REQUEST_LIMITS)?;
-        let mut map = IntMap::new(tree.as_value())?;
+        let value = decode(bytes, &REQUEST_LIMITS)?;
+        let mut map = IntMap::new(&value)?;
         let account = AccountId::from_bytes(map.req_bytes_n::<16>(R_ACCOUNT)?);
         let from = map.req_u64(R_FROM)?;
         let subject = map.req_bytes_n::<16>(R_SUBJECT)?;
-        let family = map.opt_bytes_n::<16>(R_FAMILY)?;
-        // The wrapper wipes whatever is left of the secret on every path out of this function.
-        let mut token_secret = Zeroizing::new(map.opt_bytes_n::<32>(R_SECRET)?);
-        let signature = match map.opt_bytes(R_SIGNATURE)? {
-            Some(bytes) => Some(SignatureSet::from_bytes(bytes)?),
-            None => None,
-        };
+        let signature = SignatureSet::from_bytes(map.req_bytes(R_SIGNATURE)?)?;
         let client = read_version(map.req_array(R_CLIENT)?)?;
         let hardware = map
             .opt_bytes_n::<{ HardwareSignature::LEN }>(R_HARDWARE)?
@@ -417,39 +270,30 @@ impl RefreshRequest {
             Some(number) => Some(read_way(number)?),
             None => None,
         };
+        let last = map
+            .opt_bytes_n::<16>(R_LAST)?
+            .map(CredentialNonce::from_bytes);
         map.finish()?;
-        let token = match (family, Option::as_mut(&mut token_secret)) {
-            (Some(family), Some(raw)) => {
-                let secret = Secret::from_bytes(*raw);
-                raw.zeroize();
-                Some(FamilyToken::new(FamilyId::from_bytes(family), secret))
-            }
-            (None, None) => None,
-            (Some(_), None) | (None, Some(_)) => return Err(WireError::Malformed),
-        };
-        let from = match (from, token, signature, hardware, way) {
-            (FROM_DEVICE, None, Some(signature), hardware, None) => RefreshFrom::Device {
+        let from = match (from, hardware, way, last) {
+            (FROM_DEVICE, hardware, None, last) => RefreshFrom::Device {
                 device: DeviceId::from_bytes(subject),
                 proof: KeyProof {
                     signature,
                     hardware,
                 },
+                last,
             },
-            (FROM_APP, None, Some(signature), hardware, None) => RefreshFrom::App {
+            (FROM_APP, hardware, None, None) => RefreshFrom::App {
                 member: MemberId::from_bytes(subject),
                 proof: KeyProof {
                     signature,
                     hardware,
                 },
             },
-            (FROM_WITHOUT_KEY, Some(token), None, None, None) => RefreshFrom::WithoutKey {
-                device: DeviceId::from_bytes(subject),
-                token,
-            },
-            (FROM_RECOVERING, None, Some(signatures), None, Some(way)) => RefreshFrom::Recovering {
+            (FROM_RECOVERING, None, Some(way), None) => RefreshFrom::Recovering {
                 member: MemberId::from_bytes(subject),
                 way,
-                signatures,
+                signatures: signature,
             },
             _ => return Err(WireError::Malformed),
         };
@@ -461,37 +305,101 @@ impl RefreshRequest {
     }
 }
 
+/// The part of a request that a device and an app have in common: who it is, and what it signed with.
+fn signed(map: IntMapBuilder, from: u64, subject: &[u8; 16], proof: &KeyProof) -> IntMapBuilder {
+    let map = map
+        .put(R_FROM, uint_of(from))
+        .put(R_SUBJECT, bytes_of(subject))
+        .put(R_SIGNATURE, bytes_of(proof.signature.as_bytes()));
+    match &proof.hardware {
+        Some(hardware) => map.put(R_HARDWARE, bytes_of(hardware.as_bytes())),
+        None => map,
+    }
+}
+
+/// One device of the person who asks, as she sees it in the list of her devices.
+///
+/// Caller: the registry (makes it from the row of the device), the program (shows it).
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct OwnDevice {
+    /// Which device.
+    pub device: DeviceId,
+    /// The day on which it got a credential last.
+    pub last_seen: DayStart,
+    /// The last day on which two computers seem to have asked with the key of this device. One of them may
+    /// be a copy that somebody made. It may also be the same computer after a folder came back from a
+    /// backup, so this is a question to the person and locks nobody out.
+    pub twice_on: Option<DayStart>,
+}
+
+impl fmt::Debug for OwnDevice {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("OwnDevice")
+            .field("device", &Short(self.device.as_bytes()))
+            .field("last_seen", &self.last_seen)
+            .field("twice_on", &self.twice_on)
+            .finish()
+    }
+}
+
+impl OwnDevice {
+    fn to_value(self) -> Result<Value, CanonicalError> {
+        let map = IntMapBuilder::new()
+            .put(D_DEVICE, bytes_of(self.device.as_bytes()))
+            .put(D_LAST_SEEN, uint_of(self.last_seen.start().as_secs()));
+        build(match self.twice_on {
+            Some(day) => map.put(D_TWICE_ON, uint_of(day.start().as_secs())),
+            None => map,
+        })
+    }
+
+    fn from_value(value: &Value) -> Result<OwnDevice, WireError> {
+        let mut map = IntMap::new(value)?;
+        let device = DeviceId::from_bytes(map.req_bytes_n::<16>(D_DEVICE)?);
+        let last_seen = day_of(map.req_u64(D_LAST_SEEN)?, D_LAST_SEEN)?;
+        let twice_on = match map.opt_u64(D_TWICE_ON)? {
+            Some(secs) => Some(day_of(secs, D_TWICE_ON)?),
+            None => None,
+        };
+        map.finish()?;
+        Ok(OwnDevice {
+            device,
+            last_seen,
+            twice_on,
+        })
+    }
+}
+
+/// The day that begins at this second. Any other second of a day would say more than the day.
+fn day_of(secs: u64, key: u64) -> Result<DayStart, WireError> {
+    DayStart::from_start(LeaderTime::from_secs(secs)).ok_or(WireError::OutOfRange(key))
+}
+
 /// A refresh answer: a grant, or a refusal (exactly one of `credential` and `reason`).
 ///
-/// - A GRANT has `credential` (the bytes of a `Credential`), a rotated `token` for a device (none for an
-///   app principal), the day the family runs out (`family_expires_at`; none for an app principal) and
-///   `notices`; it has no reason, no hold and no minimum version, and `spent_nothing` is false.
-/// - A REFUSAL has the `reason` word, whether the token was spent (`spent_nothing`: the same token may be
-///   sent again at once), and where the reason has them the end of a hold and the minimum client version.
+/// - A GRANT has `credential` (the bytes of a `Credential`), `notices` and, for a device, `own`; it has no
+///   reason, no hold and no minimum version.
+/// - A REFUSAL has the `reason` word, and where the reason has them the end of a hold and the minimum client
+///   version.
 ///
-/// `notices` are machine words (`SmallText`, at most [`MAX_NOTICES`]); their vocabulary is S9b's and
-/// S9h's (DRIFT X-DELTA-W1S9E-11): a client ignores a word it does not know.
+/// `notices` are machine words (`SmallText`, at most [`MAX_NOTICES`]): a client ignores a word it does not
+/// know.
 ///
 /// The constructors [`RefreshAnswerWire::granted`] and [`RefreshAnswerWire::refused`] make the two shapes;
 /// encode and decode refuse every other combination.
 ///
-/// Implements planning/architecture.md section 2.4 and DRIFT X-D-07, X-D-16 (a `reason` beside the
-/// status).
+/// Implements planning/architecture.md section 2.4 (a `reason` beside the status).
 ///
-/// Caller: S9i (`finish_refresh` builds it), the verb handler of S6 (`encode`), S9h (`decode`).
+/// Caller: the node (makes it and `encode`s it), `azlin-session` (takes the decoded answer).
 pub struct RefreshAnswerWire {
     /// The bytes of the credential; present exactly when the refresh was granted.
     pub credential: Option<Vec<u8>>,
-    /// The rotated token of a device; present only with a credential.
-    pub token: Option<FamilyToken>,
-    /// The day the family runs out (a day start); present only with a credential.
-    pub family_expires_at: Option<DayStart>,
     /// Machine words for the client; present only with a credential.
     pub notices: Vec<SmallText>,
+    /// The devices of the person who asks, at most [`MAX_OWN`]; present only with the credential of a device.
+    pub own: Vec<OwnDevice>,
     /// Why the refresh was refused; present exactly when the refresh was refused.
     pub reason: Option<RefusalWord>,
-    /// A refusal that spent nothing: the same token may ask again at once.
-    pub spent_nothing: bool,
     /// The end of the enrollment hold of a `device_pending` refusal.
     pub hold_until: Option<LeaderTime>,
     /// The minimum client version of a `client_too_old` refusal.
@@ -502,11 +410,9 @@ impl fmt::Debug for RefreshAnswerWire {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("RefreshAnswerWire")
             .field("credential_len", &self.credential.as_ref().map(Vec::len))
-            .field("token", &self.token)
-            .field("family_expires_at", &self.family_expires_at)
             .field("notices", &self.notices)
+            .field("own", &self.own)
             .field("reason", &self.reason)
-            .field("spent_nothing", &self.spent_nothing)
             .field("hold_until", &self.hold_until)
             .field("min_client", &self.min_client)
             .finish()
@@ -514,40 +420,33 @@ impl fmt::Debug for RefreshAnswerWire {
 }
 
 impl RefreshAnswerWire {
-    /// A grant: the credential's bytes, the rotated token of a device, the day the family runs out, the
-    /// notices.
+    /// A grant: the credential's bytes, the notices, and the devices of the person.
     pub fn granted(
         credential: Vec<u8>,
-        token: Option<FamilyToken>,
-        family_expires_at: Option<DayStart>,
         notices: Vec<SmallText>,
+        own: Vec<OwnDevice>,
     ) -> RefreshAnswerWire {
         RefreshAnswerWire {
             credential: Some(credential),
-            token,
-            family_expires_at,
             notices,
+            own,
             reason: None,
-            spent_nothing: false,
             hold_until: None,
             min_client: None,
         }
     }
 
-    /// A refusal: the reason word, whether the token was spent, the end of a hold, the minimum version.
+    /// A refusal: the reason word, the end of a hold, the minimum version.
     pub fn refused(
         reason: RefusalWord,
-        spent_nothing: bool,
         hold_until: Option<LeaderTime>,
         min_client: Option<ClientVersion>,
     ) -> RefreshAnswerWire {
         RefreshAnswerWire {
             credential: None,
-            token: None,
-            family_expires_at: None,
             notices: Vec::new(),
+            own: Vec::new(),
             reason: Some(reason),
-            spent_nothing,
             hold_until,
             min_client,
         }
@@ -555,104 +454,65 @@ impl RefreshAnswerWire {
 
     /// Whether the fields make one of the two shapes (see the type).
     fn is_well_formed(&self) -> bool {
-        if self.notices.len() > MAX_NOTICES || self.notices.iter().any(|n| !n.is_word()) {
+        if self.notices.len() > MAX_NOTICES
+            || self.notices.iter().any(|n| !n.is_word())
+            || self.own.len() > MAX_OWN
+        {
             return false;
         }
         match (&self.credential, self.reason) {
             (Some(credential), None) => {
                 !credential.is_empty()
                     && credential.len() <= CREDENTIAL_MAX
-                    && !self.spent_nothing
                     && self.hold_until.is_none()
                     && self.min_client.is_none()
             }
-            (None, Some(_)) => {
-                self.token.is_none() && self.family_expires_at.is_none() && self.notices.is_empty()
-            }
+            (None, Some(_)) => self.notices.is_empty() && self.own.is_empty(),
             _ => false,
         }
     }
 
-    /// The canonical bytes of the answer, in a buffer that is wiped when it drops. Refused: any
-    /// combination of fields that is neither a grant nor a refusal (`NotCanonical`).
+    /// The canonical bytes of the answer. Refused: any combination of fields that is neither a grant nor a
+    /// refusal (`NotCanonical`).
     ///
-    /// Caller: the verb handler of S6 (the answer's body), the tests.
-    pub fn encode(&self) -> Result<Zeroizing<Vec<u8>>, CanonicalError> {
+    /// Caller: the node (the answer's body), the tests.
+    pub fn encode(&self) -> Result<Vec<u8>, CanonicalError> {
         if !self.is_well_formed() {
             return Err(CanonicalError::NotCanonical);
         }
-        let credential_len = self.credential.as_ref().map_or(1, Vec::len);
-        let mut out = Out::with_capacity(credential_len + 512);
-        let mut entries: u64 = 0;
-        entries += u64::from(self.credential.is_some());
-        entries += if self.token.is_some() { 2 } else { 0 };
-        entries += u64::from(self.family_expires_at.is_some());
-        entries += u64::from(!self.notices.is_empty());
-        entries += u64::from(self.reason.is_some());
-        entries += u64::from(self.spent_nothing);
-        entries += u64::from(self.hold_until.is_some());
-        entries += u64::from(self.min_client.is_some());
-        out.map(entries);
+        let mut map = IntMapBuilder::new();
         if let Some(credential) = &self.credential {
-            out.uint(A_CREDENTIAL);
-            out.bytes(credential);
-        }
-        if let Some(token) = &self.token {
-            out.uint(A_TOKEN_FAMILY);
-            out.bytes(token.family.as_bytes());
-            out.uint(A_TOKEN_SECRET);
-            out.bytes(token.secret.expose());
-        }
-        if let Some(day) = self.family_expires_at {
-            out.uint(A_FAMILY_EXPIRES);
-            out.uint(day.start().as_secs());
+            map = map.put(A_CREDENTIAL, bytes_of(credential));
         }
         if !self.notices.is_empty() {
-            out.uint(A_NOTICES);
-            out.array(self.notices.len() as u64);
-            for notice in &self.notices {
-                out.text(notice.as_str());
-            }
+            let words = self.notices.iter().map(|n| text_of(n.as_str())).collect();
+            map = map.put(A_NOTICES, Value::Array(words));
         }
         if let Some(reason) = self.reason {
-            out.uint(A_REASON);
-            out.text(reason.as_str());
-        }
-        if self.spent_nothing {
-            out.uint(A_SPENT_NOTHING);
-            out.0.push(0xf5);
+            map = map.put(A_REASON, text_of(reason.as_str()));
         }
         if let Some(hold) = self.hold_until {
-            out.uint(A_HOLD_UNTIL);
-            out.uint(hold.as_secs());
+            map = map.put(A_HOLD_UNTIL, uint_of(hold.as_secs()));
         }
         if let Some(min) = self.min_client {
-            out.uint(A_MIN_CLIENT);
-            out.version(min);
+            map = map.put(A_MIN_CLIENT, version_value(min));
         }
-        Ok(out.finish())
+        if !self.own.is_empty() {
+            let devices = self.own.iter().map(|one| one.to_value());
+            map = map.put(A_OWN, Value::Array(devices.collect::<Result<_, _>>()?));
+        }
+        write(&build(map)?, &ANSWER_LIMITS)
     }
 
     /// The answer of canonical bytes, STRICTLY (the codec's checks, exactly one of a credential and a
-    /// reason, the words of their vocabularies, `spent_nothing` present only when true, at most
-    /// [`MAX_NOTICES`] notices); the decoded tree is wiped when it drops and the token's secret goes
-    /// straight into a `Secret<32>`. A key nobody knows is ignored unless `crit` lists it.
+    /// reason, the words of their vocabularies, at most [`MAX_NOTICES`] notices and [`MAX_OWN`] devices). A
+    /// key nobody knows is ignored unless `crit` lists it.
     ///
-    /// Caller: S9h (the client reads the node's answer), the tests.
+    /// Caller: the client, the tests.
     pub fn decode(bytes: &[u8]) -> Result<RefreshAnswerWire, WireError> {
-        let tree = decode_secret(bytes, &ANSWER_LIMITS)?;
-        let mut map = IntMap::new(tree.as_value())?;
+        let value = decode(bytes, &ANSWER_LIMITS)?;
+        let mut map = IntMap::new(&value)?;
         let credential = map.opt_bytes(A_CREDENTIAL)?.map(<[u8]>::to_vec);
-        let family = map.opt_bytes_n::<16>(A_TOKEN_FAMILY)?;
-        // The wrapper wipes whatever is left of the secret on every path out of this function.
-        let mut token_secret = Zeroizing::new(map.opt_bytes_n::<32>(A_TOKEN_SECRET)?);
-        let family_expires_at = match map.opt_u64(A_FAMILY_EXPIRES)? {
-            Some(number) => Some(
-                DayStart::from_start(LeaderTime::from_secs(number))
-                    .ok_or(WireError::OutOfRange(A_FAMILY_EXPIRES))?,
-            ),
-            None => None,
-        };
         let mut notices: Vec<SmallText> = Vec::new();
         if let Some(items) = map.opt_array(A_NOTICES)? {
             if items.is_empty() {
@@ -676,33 +536,26 @@ impl RefreshAnswerWire {
             ),
             None => None,
         };
-        let spent_nothing = match map.opt_bool(A_SPENT_NOTHING)? {
-            Some(true) => true,
-            Some(false) => return Err(WireError::NotCanonical),
-            None => false,
-        };
         let hold_until = map.opt_u64(A_HOLD_UNTIL)?.map(LeaderTime::from_secs);
         let min_client = match map.opt_array(A_MIN_CLIENT)? {
             Some(items) => Some(read_version(items)?),
             None => None,
         };
-        map.finish()?;
-        let token = match (family, Option::as_mut(&mut token_secret)) {
-            (Some(family), Some(raw)) => {
-                let secret = Secret::from_bytes(*raw);
-                raw.zeroize();
-                Ok(Some(FamilyToken::new(FamilyId::from_bytes(family), secret)))
-            }
-            (None, None) => Ok(None),
-            _ => Err(WireError::Malformed),
+        let own: Vec<OwnDevice> = match map.opt_array(A_OWN)? {
+            Some([]) => return Err(WireError::NotCanonical),
+            Some(items) if items.len() > MAX_OWN => return Err(WireError::TooMany),
+            Some(items) => items
+                .iter()
+                .map(OwnDevice::from_value)
+                .collect::<Result<_, _>>()?,
+            None => Vec::new(),
         };
+        map.finish()?;
         let answer = RefreshAnswerWire {
             credential,
-            token: token?,
-            family_expires_at,
             notices,
+            own,
             reason,
-            spent_nothing,
             hold_until,
             min_client,
         };

@@ -3,19 +3,20 @@
 //! `hold_until`, `evidence`, section 5.9 `device_add`, section 5.10 `device_approval`,
 //! `max_devices_per_member`, `enroll_hold_s`; build unit S9, lane W1-S9c).
 //!
-//! Three messages (DRIFT D-4 of the brief: the plan names the verbs, not who sends what):
+//! Two messages (DRIFT D-4 of the brief: the plan names the verbs, not who sends what):
 //!
 //! 1. BEGIN by the new device, before any credential: it registers its keys and is `Pending`,
 //!    silently (no event: nothing is announced until somebody approves). It can do nothing until
-//!    then: no credential, no family, no wrap.
+//!    then: no credential, no wrap.
 //! 2. APPROVE is the logged `device_add` entry (the facts of the team log's verifier): the person's
 //!    own active device approves and the device is `Active` at once; a quorum of admins or a
 //!    recovery makes it `Pending` with an EXACT `hold_until = now + the policy's enroll_hold`, and
 //!    the tick ends the hold. Every approval emits `log_appended` to every admin and to the
 //!    person's devices, in the same `Applied` that writes the pending row: the notice is never
 //!    later than the state.
-//! 3. FINISH by the new device (see `finish`): with a proof of its device key it claims its first
-//!    token family.
+//!
+//! From then on the new device asks for its credentials like any other one: it signs with its key
+//! (`session::apply_refresh`).
 //!
 //! A pending device can be cancelled by any admin or any active device of the person (the veto of
 //! section 12 E2): it becomes `Revoked` for good.
@@ -146,6 +147,8 @@ pub(crate) fn begin(
         p2p_id: None,
         wipe_requested_at: None,
         last_seen: today,
+        last_given: None,
+        twice_on: None,
         added_seq: 0,
         removed_seq: None,
     };
@@ -297,7 +300,7 @@ pub(crate) fn approve(
 /// The veto (planning/architecture.md section 7.5: "Any admin or any of the person's devices can
 /// cancel"; section 12 E2: "an existing device sees every request and can veto it"): an owner or
 /// admin of the account, or an ACTIVE device of the same member, cancels a PENDING device: it
-/// becomes `Revoked` (reason `Cancelled`) for good, its families are revoked, and the admins, the
+/// becomes `Revoked` (reason `Cancelled`) for good, and the admins, the
 /// person's devices and the cancelled device hear of it.
 ///
 /// Refused: a device of another member, a plain member, helpdesk, a group admin, a guest, a pending
@@ -339,14 +342,7 @@ pub(crate) fn cancel(
     }
     let today = DayStart::of(ctx.now);
     let mut changes = Vec::new();
-    revoke_device(
-        view,
-        &row,
-        today,
-        RevokeReason::Cancelled,
-        None,
-        &mut changes,
-    )?;
+    revoke_device(&row, today, RevokeReason::Cancelled, None, &mut changes);
     changes.push(log_change(
         *account,
         today,

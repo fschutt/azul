@@ -382,12 +382,6 @@ impl Look<'_> {
                 // Its credential was given out after the wait, so this row is older than that.
                 DeviceState::Pending => return Err(No::Is(May::Behind)),
             }
-            if let Some(family) = &known.family {
-                let family = rows::family(&self.view, &who.account, id, family)?;
-                if family.revoked_at.is_some() {
-                    return revoked(WhatRevoked::Credential);
-                }
-            }
         }
         match (row.kind, &with, &row.app) {
             (MemberKind::Person, With::Device | With::ComingBack | With::Link(_), _) => {}
