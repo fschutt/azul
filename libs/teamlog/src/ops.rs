@@ -18,13 +18,13 @@ use core::fmt;
 use std::collections::{BTreeMap, BTreeSet};
 
 use azlin_policy::{AdminQuorum, PolicyPatch};
-use azlin_regbase::{Place, SealPublic, SignerId, SignerPublic, Way};
+use azlin_regbase::{PasskeyId, Place, SealPublic, SignerId, SignerPublic, Way};
 use azlin_seams::{ByteCount, DeviceId, Epoch, GroupId, Hash48, MemberId, MemberKind, Stamp};
 
 use crate::account::AccountRandom;
 use crate::devices::PublicKeys;
 use crate::members::AppSpec;
-use crate::passkeys::{PasskeyId, PasskeyKey};
+use crate::passkeys::PasskeyKey;
 use crate::roles::Role;
 
 /// The longest `app:<name>` an app name may have, in bytes.
