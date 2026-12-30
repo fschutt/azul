@@ -63,8 +63,39 @@ const OWN_STORE: &str = "secrets.sqlite.db";
 /// What a database has not taken in yet lies beside it.
 const WAL: &str = "-wal";
 /// The orders of servers and of domains, for which somebody pays, and the list of a workspace that several people share: no copy comes to a folder
-/// with one of them.
-static STAYS: [&str; 5] = [crate::team_file::FILE, "vm-orders.json", "vm-pending-key.json", "registrar-cloudflare.json", "registrar-epik.json"];
+/// where one of them is still needed ([`needed`]).
+static STAYS: [&str; 5] = [crate::team_file::FILE, "vm-orders.json", KEY_THAT_WAITS, "registrar-cloudflare.json", "registrar-epik.json"];
+/// The key that was made for the next server, and where that server is made.
+const KEY_THAT_WAITS: &str = "vm-pending-key.json";
+/// How often the files are read anew when somebody writes them at the same time.
+const MOST_READS: usize = 5;
+
+/// What a file of [`STAYS`] still stands for on a computer where a copy is to come back.
+#[must_use]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Needed {
+    /// Several people share the workspace that is here.
+    Shared,
+    /// A server or a domain that somebody may have to pay for, or a list that cannot be read: nobody knows what is in it.
+    Order,
+    /// A server that is being made at a provider has this key.
+    Key,
+    /// All of it is over: every order was refused or its server is deleted, or the key waits for no server.
+    No,
+}
+
+fn needed(name: &str, bytes: &[u8]) -> Needed {
+    let order = |is_open: Option<bool>| if is_open == Some(false) { Needed::No } else { Needed::Order };
+    match name {
+        crate::team_file::FILE => Needed::Shared,
+        KEY_THAT_WAITS => match serde_json::from_slice::<serde_json::Value>(bytes) {
+            Ok(note) if note["at"] == "nowhere" => Needed::No,
+            Ok(_) | Err(_) => Needed::Key,
+        },
+        "vm-orders.json" => order(serde_json::from_slice::<crate::vm::ordered::VmJournalFile>(bytes).ok().map(|file| file.intents.iter().any(|order| order.state.bills()))),
+        _ => order(serde_json::from_slice::<crate::registrar::JournalFile>(bytes).ok().map(|file| file.intents.iter().any(|order| order.state.open()))),
+    }
+}
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CopyFile {
@@ -181,7 +212,7 @@ pub struct Made {
 ///
 /// # Errors
 ///
-/// `azworkspace-team-ended` and `azworkspace-copy-no-workspace` for somebody who is out of it, or not in it yet, `azworkspace-team-yourself-first` for the
+/// `azworkspace-team-ended` and `azworkspace-copy-not-in-yet` for somebody who is out of it, or not in it yet, `azworkspace-team-yourself-first` for the
 /// one who shared it and is none of its people, `azworkspace-team-other-account` for another account of this computer, and the words of
 /// [`crate::team_file::load`].
 fn of_one_person(dir: &Path, account: &str) -> Outcome<Option<Vec<u8>>> {
@@ -194,11 +225,16 @@ fn of_one_person(dir: &Path, account: &str) -> Outcome<Option<Vec<u8>>> {
         return Err(Words::new("azworkspace-team-other-account"));
     }
     if team.me().is_none() {
-        return Err(Words::new("azworkspace-copy-no-workspace"));
+        return Err(Words::new("azworkspace-copy-not-in-yet"));
     }
     let mut workspace = crate::admin_model::look(dir, &crate::limits::Limits::default())?;
+    // The account names one person. Somebody else with it (one who used this computer before) would be found first and be the one who is signed in.
+    workspace.people.iter_mut().filter(|person| person.account.as_deref() == Some(account)).for_each(|person| person.account = None);
     let me = workspace.people.iter_mut().find(|person| person.member.as_deref() == Some(team.member.as_str()));
-    me.ok_or_else(|| Words::new("azworkspace-team-yourself-first"))?.account = Some(account.to_string());
+    let me = me.ok_or_else(|| Words::new("azworkspace-team-yourself-first"))?;
+    me.account = Some(account.to_string());
+    // It is a workspace of this person alone, and the owner of the shared one cannot sign in to it: without an owner nobody could change anything there.
+    me.role = crate::admin_model::Role::Owner;
     crate::team::nobody_is_in(&mut workspace);
     serde_json::to_vec_pretty(&workspace).map(Some).map_err(|_| failed("json"))
 }
@@ -213,25 +249,11 @@ impl CopyFile {
     /// # Errors
     ///
     /// `azworkspace-copy-no-workspace` for a folder without one, `azworkspace-model-not-read` for a file that cannot be read, `azworkspace-team-ended`,
-    /// `azworkspace-team-yourself-first` and `azworkspace-team-other-account` for a shared workspace where the account is nobody, and `azworkspace-copy-failed` with a reason.
+    /// `azworkspace-team-yourself-first`, `azworkspace-copy-not-in-yet` and `azworkspace-team-other-account` for a shared workspace where the account is nobody,
+    /// `azworkspace-copy-moves` when the files change all the time, and `azworkspace-copy-failed` with a reason.
     pub fn make(dir: &Path, recovery: RecoveryFile, copies: &CopyKey, others: &[String], rng: &mut dyn Rng, now: u64) -> Outcome<Made> {
-        let (mut files, mut without, mut total) = (BTreeMap::new(), Vec::new(), 0);
-        let names = FILES.iter().map(|name| (*name).to_string()).chain(self::others(dir)).chain(others.iter().map(|name| format!("ci/{name}")));
-        for name in names {
-            let path = dir.join(&name);
-            let size = match fs::metadata(&path) {
-                Ok(found) => found.len(),
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
-                Err(_) => return Err(Words::new("azworkspace-model-not-read").arg("path", path.display())),
-            };
-            if size > MOST_OF_ONE || total + size > MOST_BYTES || !is_name(&name) {
-                without.push(name);
-                continue;
-            }
-            total += size;
-            let bytes = fs::read(&path).map_err(|_| Words::new("azworkspace-model-not-read").arg("path", path.display()))?;
-            files.insert(name, STANDARD.encode(bytes));
-        }
+        let names = || FILES.iter().map(|name| (*name).to_string()).chain(self::others(dir)).chain(others.iter().map(|name| format!("ci/{name}"))).collect::<Vec<_>>();
+        let (mut files, mut without) = unmoved(MOST_READS, &|| stamps(dir, &names()), &|| read_all(dir, names()))?;
         if !files.contains_key(crate::admin_model::FILE) {
             return Err(Words::new("azworkspace-copy-no-workspace"));
         }
@@ -347,13 +369,14 @@ impl CopyFile {
             if files.iter().any(|(one, bytes)| *one == name && *bytes == there) {
                 continue;
             }
-            if name == crate::team_file::FILE {
-                return Err(not_empty());
+            let here = |key: &str| Err(Words::new(key).arg("path", dir.join(name).display()));
+            let need = if STAYS.contains(&name) { needed(name, &there) } else { Needed::No };
+            match need {
+                Needed::Shared => return Err(not_empty()),
+                Needed::Order => return here("azworkspace-copy-order-here"),
+                Needed::Key => return here("azworkspace-copy-key-here"),
+                Needed::No => others_there.push((name, there)),
             }
-            if STAYS.contains(&name) {
-                return Err(Words::new("azworkspace-copy-order-here").arg("path", dir.join(name).display()));
-            }
-            others_there.push((name, there));
         }
         if !is_wanted() {
             return Ok(Unpacked::NotWanted);
@@ -368,8 +391,9 @@ impl CopyFile {
         for (name, there) in &others_there {
             let aside = format!("{KEPT}{now}-{name}");
             replace(dir, &aside, there).map_err(|_| bad())?;
-            back.aside.push(aside);
         }
+        // A try before this one may have ended after it put something aside: those files are named too, or nobody hears of them.
+        back.aside = aside_in(dir).map_err(|_| bad())?;
         let (stores, others): (Vec<_>, Vec<_>) = files.into_iter().partition(|(name, _)| name.starts_with("ci/"));
         // AzCI was here before: its list and its files belong together, and nothing of them is written over.
         let ci = dir.join("ci");
@@ -395,6 +419,17 @@ impl CopyFile {
     }
 }
 
+/// The files in `dir` that were put aside for a copy.
+fn aside_in(dir: &Path) -> std::io::Result<Vec<String>> {
+    let mut names = Vec::new();
+    for entry in fs::read_dir(dir)? {
+        // One whose name is no text was not made here.
+        names.extend(entry?.file_name().into_string().ok().filter(|name| name.starts_with(KEPT)));
+    }
+    names.sort();
+    Ok(names)
+}
+
 /// Whether there is a list or a store of secrets in the folder `ci` that is not one of `ours`: the list, the store that AzCI makes by itself, and
 /// each file that `ours` would write over or stand beside. AzCI keeps other databases there that have no secrets in them.
 fn has_other(ci: &Path, ours: &[(&str, Vec<u8>)]) -> bool {
@@ -404,6 +439,54 @@ fn has_other(ci: &Path, ours: &[(&str, Vec<u8>)]) -> bool {
         // one that cannot be read is there
         Err(error) => error.kind() != std::io::ErrorKind::NotFound,
     })
+}
+
+/// The files `names` of `dir`, each in base64, and the names of those that are left out: too big, or with a name that a copy does not write.
+fn read_all(dir: &Path, names: Vec<String>) -> Outcome<(BTreeMap<String, String>, Vec<String>)> {
+    let (mut files, mut without, mut total) = (BTreeMap::new(), Vec::new(), 0);
+    for name in names {
+        let path = dir.join(&name);
+        let not_read = || Words::new("azworkspace-model-not-read").arg("path", path.display());
+        let size = match fs::metadata(&path) {
+            Ok(found) => found.len(),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(_) => return Err(not_read()),
+        };
+        if size > MOST_OF_ONE || total + size > MOST_BYTES || !is_name(&name) {
+            without.push(name);
+            continue;
+        }
+        total += size;
+        let bytes = fs::read(&path).map_err(|_| not_read())?;
+        files.insert(name, STANDARD.encode(bytes));
+    }
+    Ok((files, without))
+}
+
+/// The length and the time of the last change of each file, `None` for one that is not there.
+fn stamps(dir: &Path, names: &[String]) -> Outcome<Vec<Option<(u64, std::time::SystemTime)>>> {
+    let stamp = |name: &String| {
+        let path = dir.join(name);
+        match fs::metadata(&path).and_then(|found| Ok((found.len(), found.modified()?))) {
+            Ok(stamp) => Ok(Some(stamp)),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(_) => Err(Words::new("azworkspace-model-not-read").arg("path", path.display())),
+        }
+    };
+    names.iter().map(stamp).collect()
+}
+
+/// What `read` gives when `stamp` says the same before and after it. The store of the secrets is two files, the database and what it has not taken in
+/// yet. Read one after the other while AzCI moves a secret from the second into the first, both would be without it.
+fn unmoved<S: PartialEq, T>(most: usize, stamp: &dyn Fn() -> Outcome<S>, read: &dyn Fn() -> Outcome<T>) -> Outcome<T> {
+    for _ in 0..most {
+        let before = stamp()?;
+        let found = read()?;
+        if stamp()? == before {
+            return Ok(found);
+        }
+    }
+    Err(Words::new("azworkspace-copy-moves"))
 }
 
 /// The list `bytes` with the paths of the folder `to` in place of those of `from`: another computer has another home folder.
