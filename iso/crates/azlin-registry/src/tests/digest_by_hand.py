@@ -1,7 +1,7 @@
 """Computes the two golden digests of digest_tests.rs without the code of this crate.
 
 The rows are those of golden_changes() in testkit.rs. Their bytes are put together here from the tables in canon.rs,
-rows.rs and digest.rs, and hashed with the BLAKE3 of this file, which is written from its specification.
+rows.rs and digest.rs, and hashed with the SHA-384 of Python.
 
     python3 digest_by_hand.py
 
@@ -13,47 +13,13 @@ test. Before a change it prints the two values that stand in digest_tests.rs: so
 import hashlib
 import struct
 
-IV = [0x6A09E667,0xBB67AE85,0x3C6EF372,0xA54FF53A,0x510E527F,0x9B05688C,0x1F83D9AB,0x5BE0CD19]
-PERM = [2,6,3,10,7,0,4,13,1,11,12,5,9,14,15,8]
-M32 = 0xFFFFFFFF
-START, END, PARENT, ROOT = 1, 2, 4, 8
 
-def rotr(x, n): return ((x >> n) | (x << (32 - n))) & M32
-
-def compress(cv, block, counter, length, flags):
-    m = list(struct.unpack("<16I", block.ljust(64, b"\0")))
-    v = list(cv) + IV[:4] + [counter & M32, counter >> 32, length, flags]
-    def g(a, b, c, d, x, y):
-        v[a] = (v[a] + v[b] + x) & M32; v[d] = rotr(v[d] ^ v[a], 16)
-        v[c] = (v[c] + v[d]) & M32; v[b] = rotr(v[b] ^ v[c], 12)
-        v[a] = (v[a] + v[b] + y) & M32; v[d] = rotr(v[d] ^ v[a], 8)
-        v[c] = (v[c] + v[d]) & M32; v[b] = rotr(v[b] ^ v[c], 7)
-    for r in range(7):
-        g(0,4,8,12,m[0],m[1]); g(1,5,9,13,m[2],m[3]); g(2,6,10,14,m[4],m[5]); g(3,7,11,15,m[6],m[7])
-        g(0,5,10,15,m[8],m[9]); g(1,6,11,12,m[10],m[11]); g(2,7,8,13,m[12],m[13]); g(3,4,9,14,m[14],m[15])
-        m = [m[i] for i in PERM]
-    return [v[i] ^ v[i + 8] for i in range(8)]
-
-def chunk(data, counter):
-    cv, blocks = IV, [data[i:i+64] for i in range(0, len(data), 64)] or [b""]
-    for i, b in enumerate(blocks[:-1]):
-        cv = compress(cv, b, counter, 64, START if i == 0 else 0)
-    return cv, blocks[-1], counter, len(blocks[-1]), END | (START if len(blocks) == 1 else 0)
-
-def node(data, counter):
-    if len(data) <= 1024: return chunk(data, counter)
-    n = (len(data) - 1) // 1024
-    left = 1024 * (1 << (n.bit_length() - 1))
-    l, r = compress(*node(data[:left], counter)), compress(*node(data[left:], counter + left // 1024))
-    return IV, struct.pack("<16I", *l, *r), 0, 64, PARENT
-
-def blake3(data):
-    cv, block, counter, length, flags = node(data, 0)
-    return struct.pack("<8I", *compress(cv, block, 0, length, flags | ROOT))
-
-# known answers of BLAKE3: for no bytes, and for "abc"
-assert blake3(b"").hex() == "af1349b9f5f9a1a6a0404dea36dcc9499bcb25c9adc112b7cc9a93cae41f3262"
-assert blake3(b"abc").hex() == "6437b3ac38465133ffb63b75273a8db548c558465d79db03fd359c6cd5bd9d85"
+def hash48(domain, parts):
+    """The hash of libs/seams/src/hash.rs: SHA-384 over a fixed text and then the domain and each part behind its length."""
+    h = hashlib.sha384(b"azlin-hash48-v1\0")
+    for part in [domain.encode(), *parts]:
+        h.update(struct.pack("<Q", len(part)) + part)
+    return h.digest()
 
 u8 = lambda n: bytes([n])
 u16 = lambda n: struct.pack(">H", n)
@@ -66,7 +32,7 @@ NONE = b"\0"
 many = lambda items: u64(len(items)) + b"".join(items)
 DAY = lambda n: u64((1_800_000_000 + n * 86_400) // 86_400 * 86_400)
 rep = lambda byte, n: bytes([byte]) * n
-section = lambda rows: b"".join(b"\1" + r for r in rows) + b"\0"
+section = lambda rows: [b"\1" + r for r in rows] + [b"\0"]
 
 POINT = bytes.fromhex("046b17d1f2e12c4247f8bce6e563a440f277037d812deb33a0f4a13945d898c296"
                       "4fe342e2fe1a7f9b8ee7eb4a7c0f9e162bce33576b315ececbb6406837bf51f5")
@@ -92,7 +58,7 @@ def registry():
     hours = lambda n: u64(n * 3600)
     policy = (hours(1) + u8(1) + u8(10) + u8(1) + u8(0) + NONE + hours(72) + u8(0)
               + u8(2) + u8(1) + u8(0) + blob(b"\xf0\x0d"))
-    account = (acct + word("business") + u16(0) + some(u16(2)) + u8(1) + u8(UNPAID) + some(DAY(40)) + u8(1)
+    account = (acct + word("business") + u16(0) + some(u16(2)) + u8(1) + u8(UNPAID) + some(DAY(40)) + u8(1) + u8(1)
                + some(blob(rep(0xA1, 40))) + some(blob(rep(0xE1, 90))) + u64(3) + some(DAY(30)) + u64(100 << 30)
                + some(u64(120 << 30)) + u32(25) + u64(90 * 86400) + many([u16(1), u16(2)])
                + many([word("audit"), word("future_thing"), word("team")]) + u64(9) + some(DAY(12)) + policy + u32(5)
@@ -115,13 +81,13 @@ def registry():
     d_pending = (pending + acct + owner + k3 + u8(0) + u8(2) + some(u64(1_800_172_800 + 3600)) + NONE * 5 + DAY(10)
                  + NONE + NONE + u64(5) + NONE)
     d_revoked = revoked + acct + owner + k3 + u8(2) + u8(0) + NONE + tail + DAY(10) + last + u64(2) + some(u64(6))
-    r_device = u8(0) + revoked + DAY(12) + u8(3) + NONE
-    r_member = u8(1) + acct + app + DAY(20) + u8(4) + NONE
-    r_nonce = u8(2) + rep(0xD1, 16) + DAY(13) + u8(5) + some(DAY(14))
-    r_epoch = u8(3) + u16(0) + u32(3) + DAY(14) + u8(6) + NONE
-    log = [acct + DAY(11) + u8(9) + some(u8(0) + owner) + word("device_removed"),
+    r_device = u8(0) + revoked + DAY(12) + u8(2) + NONE
+    r_member = u8(1) + acct + app + DAY(20) + u8(3) + NONE
+    r_second = u8(2) + u16(0) + u32(2) + DAY(13) + u8(4) + some(DAY(14))
+    r_third = u8(2) + u16(0) + u32(3) + DAY(14) + u8(4) + NONE
+    log = [acct + DAY(11) + u8(7) + some(u8(0) + owner) + word("device_removed"),
            acct + DAY(12) + u8(3) + some(u8(2)) + word("")]
-    a = (b"azlin-account-state-v1\x01" + acct + b"\1" + account + section([m_owner, m_app])
+    a = ([acct + b"\1" + account] + section([m_owner, m_app])
          + section([d_active, d_pending, d_revoked]) + section([r_device, r_member]) + section(log))
     first = u64(1_700_000_000)
     anchors = (many([signer(0xE2) + first + NONE + NONE])
@@ -131,11 +97,10 @@ def registry():
     key = (u16(0) + u8(1) + u32(3) + signer(0xF1) + some(blob(rep(0xF2, 60))) + u64(1_799_000_000)
            + u64(1_801_600_000) + u8(3) + some(u8(4))
            + many([u64(1) + blob(rep(0xF3, 48)), u64(2) + blob(rep(0xF4, 48))]))
-    of_account = blake3(a)
-    m = (b"azlin-registry-state-v1\x01" + section([acct + of_account])
-         + section([r_device, r_member, r_nonce, r_epoch]) + anchors + many([u64(1), u64(2), u64(3)])
-         + section([key]))
-    return blake3(m).hex(), of_account.hex()
+    of_account = hash48("azlin-account-state-v1", a)
+    m = ([b"\1", acct, of_account, b"\0"] + section([r_device, r_member, r_second, r_third])
+         + [anchors + many([u64(1), u64(2), u64(3)])] + section([key]))
+    return hash48("azlin-registry-state-v1", m).hex(), of_account.hex()
 
 of_registry, of_account = registry()
 print(f"registry {of_registry}, account {of_account}")

@@ -50,7 +50,12 @@ pub enum WhyNot {
     },
 }
 
-/// Sorts out the texts of the table of orders. `newest` says which order about an account the registry has carried out last; 0 is none.
+/// Sorts out the texts of the table of orders. `newest` says which order about an account the registry has carried out last: 0 when it has
+/// carried out none, and [`u64::MAX`] when it has no such account. With 0 for an account that is not there, its orders would be refused in every
+/// look.
+///
+/// An order that the registry has carried out is not looked at again, and nobody checks its signature. Example: order 3 is a year old, and its
+/// map key has been replaced since. It is no fault for the operator.
 ///
 /// # Errors
 /// `newest` could not be read. Then no order goes, because a failed read is no "none yet".
@@ -65,21 +70,36 @@ pub fn to_send<'a, E>(
     let mut found = ToSend::default();
     let mut by_number: BTreeMap<(AccountId, NonZeroU64), Vec<(usize, AccountOrder)>> =
         BTreeMap::new();
+    let mut done: BTreeMap<AccountId, u64> = BTreeMap::new();
     for (row, text) in texts.into_iter().enumerate() {
-        let order = AccountOrder::parse(text).map_err(WhyNot::Unreadable);
-        let checked = order.and_then(|order| {
-            let said = order.check(trust, now).map_err(WhyNot::NotSigned)?;
-            Ok(((said.account, said.number), order))
-        });
-        match checked {
-            Ok((key, order)) => by_number.entry(key).or_default().push((row, order)),
+        let order = match AccountOrder::parse(text).map_err(WhyNot::Unreadable) {
+            Ok(order) => order,
+            Err(why) => {
+                found.left_out.push(LeftOut { row, why });
+                continue;
+            }
+        };
+        let (account, number) = (order.claims().account, order.claims().number);
+        let last = match done.get(&account) {
+            Some(last) => *last,
+            None => {
+                let last = newest(&account)?;
+                done.insert(account, last);
+                last
+            }
+        };
+        if number.get() <= last {
+            continue;
+        }
+        match order.check(trust, now).map_err(WhyNot::NotSigned) {
+            Ok(_) => by_number
+                .entry((account, number))
+                .or_default()
+                .push((row, order)),
             Err(why) => found.left_out.push(LeftOut { row, why }),
         }
     }
     for ((account, number), rows) in by_number {
-        if number.get() <= newest(&account)? {
-            continue;
-        }
         let mut rows = rows.into_iter();
         let Some((first_row, first)) = rows.next() else {
             continue;

@@ -207,7 +207,8 @@ fn an_app_without_an_end_works_for_years() {
     let key = key_of(0x43);
     let member = add_app(&mut fx, &key, None::<DayStart>, MemberState::Active, None);
     let cmd = app_cmd(&fx, member, app_proof(&fx, member, &key, 0x73));
-    let grant = grant_of(&run(&fx.reg, &fx, at(3_000, 0), &cmd));
+    let applied = run(&fx.reg, &fx, at(3_000, 0), &cmd);
+    let grant = grant_of(&applied);
     assert_eq!(grant.facts.member, member);
 }
 

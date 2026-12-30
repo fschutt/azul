@@ -201,6 +201,38 @@ fn a_receipt_that_somebody_made_up_does_not_count() {
     }
 }
 
+/// Two of three servers have to sign. Server 1 has signed by one map and server 2 by the next one, in which the parts can have other numbers.
+/// Together they say nothing. When both have signed by the same map, whichever it is, that is enough.
+#[test]
+fn receipts_of_two_maps_are_not_counted_together() {
+    let mut storage = Cluster::of(3, 2);
+    let object = mail(3, b"a sealed mail");
+    let before = [1, 2].map(|number| storage.receipt(number, SPACE, &object));
+    let map = open(storage.map(), &storage.anchors(), &Seen::Never).unwrap();
+    let holders = Holders::of(&map.map);
+    let judged = |receipts: &[PackReceipt]| {
+        let judged = judge(&holders, SPACE, &object, receipts);
+        judged.map(|(stored, _)| stored.object)
+    };
+    storage.next_map();
+    let next = [1, 2].map(|number| storage.receipt(number, SPACE, &object));
+    let mut twin = storage.clone();
+    twin.another_map_with_this_number();
+    let twin = twin.receipt(2, SPACE, &object);
+
+    let good = Ok(object.clone());
+    assert_eq!(judged(&before), good);
+    assert_eq!(judged(&next), good);
+    let [first, _second] = before;
+    let [next_first, next_second] = next;
+    let few = Err(TooFewReceipts);
+    assert_eq!(judged(&[first.clone(), next_second.clone()]), few);
+    // The number of the map is the same, and it is another map.
+    assert_eq!(judged(&[next_first.clone(), twin]), few);
+    // One of an older map beside two good ones takes nothing away.
+    assert_eq!(judged(&[first, next_first, next_second]), good);
+}
+
 /// The server of a mail address shows a paper for a mail that it has put into the space.
 #[test]
 fn a_paper_about_something_else_proves_nothing() {

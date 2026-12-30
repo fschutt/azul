@@ -10,7 +10,7 @@ use azlin_seams::sim::Rng;
 use azlin_seams::{AccountKind, ChainSeq, MemberKind, RestoreEpoch, Span, Stamp};
 
 use super::kit::{
-    account, at, device, device_remove_op, group, hash, keys, member, secret_hash, Kit,
+    account, at, device, device_remove_op, group, hash, keys, member, names_key, secret_hash, Kit,
 };
 use crate::devices::DeviceState;
 use crate::members::{AppSpec, MemberState};
@@ -578,6 +578,7 @@ fn a_state_that_begins_with_the_genesis_has_its_first_place() {
         device(1),
         &keys(101),
         &keys(1),
+        names_key(),
         hash(9),
         at(1_010),
         RestoreEpoch::ZERO,

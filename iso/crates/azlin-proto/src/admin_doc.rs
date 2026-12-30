@@ -2333,6 +2333,9 @@ routes! {
     OffsiteLocate = "POST" "/admin/offsite/locate";
     /// `POST /admin/offsite/restore`.
     OffsiteRestore = "POST" "/admin/offsite/restore";
+    /// `POST /admin/offsite/begin`: this empty server becomes the first one of a storage that comes back from its copy ([`RestoreBeginRequest`],
+    /// [`RestoreBeginAnswer`]).
+    OffsiteBegin = "POST" "/admin/offsite/begin";
     /// `POST /admin/snapshot`.
     Snapshot = "POST" "/admin/snapshot";
     /// `POST /admin/meta/skip`: the operator signed that one entry of the metadata group is passed over ([`MetaSkipRequest`], [`MetaSkipAnswer`]).
@@ -2379,6 +2382,38 @@ impl Route {
             .copied()
             .find(|r| r.method() == method && r.path() == path)
     }
+}
+
+/// `POST /admin/offsite/begin`: all servers of the storage are gone, and this empty one begins with a snapshot of the copy. The operator has read
+/// the same snapshot on his computer. He signed what it holds, and names here everything that he has read: a server that finds something else
+/// changes nothing.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "strict-docs"), serde(deny_unknown_fields))]
+pub struct RestoreBeginRequest {
+    /// The directory of the group whose snapshot it is, as the copy names it. It ends in `/`.
+    pub group: String,
+    /// The number of the snapshot: the last entry of the log that is in it.
+    pub snapshot: u64,
+    /// The BLAKE3 of the opened snapshot, in hex.
+    pub blake3: String,
+    /// The BLAKE3 of the list of erased accounts and removed devices that lies beside the copies, in hex.
+    pub journal: String,
+    /// The record of the restore with the signatures of the operator (`azlin_wire::verbs::SignedRestore`), in hex.
+    pub record: String,
+}
+
+/// What the server has prepared. It starts again after this answer and begins with it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "strict-docs"), serde(deny_unknown_fields))]
+pub struct RestoreBeginAnswer {
+    /// The number of the restore.
+    pub number: u64,
+    pub accounts: u64,
+    pub spaces: u64,
+    /// The spaces that the signed table does not cover. The operator saw them before he signed.
+    pub left_out: u64,
+    /// The erased accounts, and the devices and people who stay out although the snapshot is older.
+    pub stay_out: u64,
 }
 
 /// `POST /admin/vswitch`: `{"vswitch": {..}}` sets node.toml's `[vswitch]`, `{"vswitch": null}`

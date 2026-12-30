@@ -4,6 +4,7 @@
 //! |---|---|---|
 //! | [`ShareFact::Link`] | link | what a link shows, to whom and until when, and which changes it had |
 //! | [`ShareFact::Used`] | link | how often it was used. Its own row, because it changes with each download and the other one can have a megabyte |
+//! | [`ShareFact::Block`] | link | whether the operator has blocked it. Its own row, because the maker's changes write the other one anew |
 //! | [`ShareFact::Replaced`] | link | the old id of a link that got a new key. The id is never given out again |
 //! | [`ShareFact::Name`] | readable name | which link has it. The name stays with the account |
 //! | [`ShareFact::Request`] | request | a file request, as the member list of its space has it, and how much came in |
@@ -34,7 +35,7 @@ use azlin_regbase::{
     SignerPublic, SpaceId,
 };
 use azlin_requests::{Coming, Counted, Counts, DropRow};
-use azlin_seams::ByteCount;
+use azlin_seams::{ByteCount, Hash48, Hash48Writer};
 use azlin_spaces::{Actor, FileRequest, RequestRow};
 use azlin_wire::limits::SIGNATURES_MOST;
 use azlin_wire::verbs::{LinkCreate, LinkParts};
@@ -58,6 +59,7 @@ const WORD_MOST: usize = 32;
 pub enum LinkPart {
     Now,
     Used,
+    Block,
 }
 
 /// The part of a file request.
@@ -102,7 +104,7 @@ impl ShareRowKey {
             ShareRowKey::Link(_, LinkPart::Now)
             | ShareRowKey::Name(_)
             | ShareRowKey::Request(_, RequestPart::Now) => true,
-            ShareRowKey::Link(_, LinkPart::Used)
+            ShareRowKey::Link(_, LinkPart::Used | LinkPart::Block)
             | ShareRowKey::Request(_, RequestPart::Here(_) | RequestPart::Gone(_)) => false,
         }
     }
@@ -144,6 +146,23 @@ impl LinkNow {
     pub const fn space(&self) -> SpaceId {
         self.what.header().space
     }
+}
+
+/// Whether the operator has blocked a link.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LinkBlock {
+    /// Somebody has reported it, and it opens for nobody. No change of its maker opens it.
+    Blocked,
+    /// It is not blocked, or no longer.
+    NotBlocked,
+}
+
+/// The last word of the operator about a link.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BlockRow {
+    pub link: PublicLinkId,
+    pub is: LinkBlock,
+    pub at: LeaderTime,
 }
 
 /// The old id of a link that has a new key.
@@ -200,6 +219,7 @@ pub struct Gone {
 pub enum ShareFact {
     Link(LinkNow),
     Used(PublicLinkId, Counters),
+    Block(BlockRow),
     Replaced(Replaced),
     Name(NameNow),
     Request(RequestNow),
@@ -214,6 +234,7 @@ impl ShareFact {
         match self {
             ShareFact::Link(now) => ShareRowKey::Link(now.link(), LinkPart::Now),
             ShareFact::Used(link, _) => ShareRowKey::Link(*link, LinkPart::Used),
+            ShareFact::Block(block) => ShareRowKey::Link(block.link, LinkPart::Block),
             ShareFact::Replaced(old) => ShareRowKey::Link(old.link, LinkPart::Now),
             ShareFact::Name(now) => ShareRowKey::Name(now.name.clone()),
             ShareFact::Request(now) => ShareRowKey::Request(now.request(), RequestPart::Now),
@@ -272,6 +293,24 @@ pub fn record(now: &LinkNow, used: Counters) -> Result<LinkRecord, StoreError> {
     LinkRecord::from_row(row).map_err(|_| StoreError::Corrupt("a row of a link"))
 }
 
+/// Whether the operator has blocked this link of the account. One without a row was never blocked.
+///
+/// # Errors
+///
+/// The store did not answer, or the row is damaged. That is never "it is not blocked".
+pub fn block_of<R: RegistryRead + ?Sized>(
+    read: &R,
+    account: &AccountId,
+    link: &PublicLinkId,
+) -> Result<LinkBlock, StoreError> {
+    let row = read.share_row(account, &ShareRowKey::Link(*link, LinkPart::Block))?;
+    match row.map(|row| row.fact) {
+        None => Ok(LinkBlock::NotBlocked),
+        Some(ShareFact::Block(block)) => Ok(block.is),
+        Some(_) => Err(StoreError::Corrupt("the block of a link")),
+    }
+}
+
 // ---- the bytes ----
 
 fn get_request(r: &mut Reader<'_>) -> Result<RequestId, CanonError> {
@@ -328,6 +367,7 @@ impl Canon for ShareRowKey {
                 w.u8(match part {
                     LinkPart::Now => 1,
                     LinkPart::Used => 2,
+                    LinkPart::Block => 3,
                 });
             }
             ShareRowKey::Name(slug) => {
@@ -359,6 +399,7 @@ impl Canon for ShareRowKey {
                 match r.u8()? {
                     1 => Ok(ShareRowKey::Link(link, LinkPart::Now)),
                     2 => Ok(ShareRowKey::Link(link, LinkPart::Used)),
+                    3 => Ok(ShareRowKey::Link(link, LinkPart::Block)),
                     _ => Err(CanonError::BadTag("LinkPart")),
                 }
             }
@@ -374,6 +415,23 @@ impl Canon for ShareRowKey {
                 Ok(ShareRowKey::Request(request, part))
             }
             _ => Err(CanonError::BadTag("ShareRowKey")),
+        }
+    }
+}
+
+impl Canon for LinkBlock {
+    fn put(&self, w: &mut Writer) {
+        w.u8(match self {
+            LinkBlock::Blocked => 1,
+            LinkBlock::NotBlocked => 2,
+        });
+    }
+
+    fn get(r: &mut Reader<'_>) -> Result<LinkBlock, CanonError> {
+        match r.u8()? {
+            1 => Ok(LinkBlock::Blocked),
+            2 => Ok(LinkBlock::NotBlocked),
+            _ => Err(CanonError::BadTag("LinkBlock")),
         }
     }
 }
@@ -679,6 +737,12 @@ impl Canon for ShareFact {
                 gone.row.put(w);
                 gone.at.put(w);
             }
+            ShareFact::Block(block) => {
+                w.u8(8);
+                block.link.put(w);
+                block.is.put(w);
+                block.at.put(w);
+            }
         }
     }
 
@@ -702,6 +766,11 @@ impl Canon for ShareFact {
             }),
             7 => ShareFact::Gone(Gone {
                 row: DropRow::get(r)?,
+                at: LeaderTime::get(r)?,
+            }),
+            8 => ShareFact::Block(BlockRow {
+                link: PublicLinkId::get(r)?,
+                is: LinkBlock::get(r)?,
                 at: LeaderTime::get(r)?,
             }),
             _ => return Err(CanonError::BadTag("ShareFact")),
@@ -773,16 +842,15 @@ where
 pub fn share_rows_digest<R: RegistryRead + ?Sized>(
     r: &R,
     account: &AccountId,
-) -> Result<Option<[u8; 32]>, StoreError> {
-    let mut hasher = blake3::Hasher::new();
-    hasher.update(SHARE_ROWS_DOMAIN.as_bytes());
+) -> Result<Option<Hash48>, StoreError> {
+    let mut hash = Hash48Writer::new(SHARE_ROWS_DOMAIN);
     let mut any = false;
     each_share_row(r, account, Bound::Unbounded, |row| {
         any = true;
         let mut w = Writer::new();
         row.put(&mut w);
-        hasher.update(w.as_bytes());
+        hash.part(w.as_bytes());
         Ok::<Further, StoreError>(Further::Yes)
     })?;
-    Ok(any.then(|| *hasher.finalize().as_bytes()))
+    Ok(any.then(|| hash.finish()))
 }

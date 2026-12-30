@@ -613,6 +613,7 @@ pub const COMMANDS: &[CommandSpec] = &[
         .lease("restore")
         .if_set_up()
         .asks(),
+    change("kit make").on(SECRETS),
     read("kit check"),
     // as `backup restore`: the database is empty when it begins, and has the trail of the old one when it ends
     destructive("kit restore")

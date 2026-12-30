@@ -10,6 +10,7 @@ use std::{
 };
 
 use azlin_keys::strong::{
+    names::NamesKey,
     person::{make_missing, Older, Person, PersonDevice, PersonKey},
     recovery::{
         SetNumber, StandingWays, StrongCode, WayForm, WayKeys, WayOwner, WayPublic, WaySet,
@@ -17,7 +18,7 @@ use azlin_keys::strong::{
     KeyBundle, Signer as SealedBy,
 };
 use azlin_policy::Policy as Rules;
-use azlin_seams::{AccountId, AccountKind, Entropy, Epoch, MemberId, Stamp};
+use azlin_seams::{AccountId, AccountKind, Entropy, Epoch, MemberId, Secret, Stamp};
 use azlin_teamlog::{
     account_number, canonical_of, AccountRandom, DecodedEntry, EntryCodec, EntryDecoder, Op,
     PublicKeys, Signer, TooLong,
@@ -39,11 +40,14 @@ use super::{
 /// The letters of a code, with the hyphens between its 13 groups.
 const PAPER: usize = 13 * 4 + 12;
 
+/// The bytes of the key of the names.
+const NAMES: usize = 32;
+
 /// The domain of the hash over what is kept.
 const KEPT_DOMAIN: &str = "azlin-new-account-kept-v1";
 
 /// What is kept, without the first entry at its end: the length of an entry differs.
-const BEFORE_ENTRY: usize = OwnDevice::KEPT + SEEDS + PAPER;
+const BEFORE_ENTRY: usize = OwnDevice::KEPT + SEEDS + PAPER + NAMES;
 
 /// An account that is not open yet, or of which this device does not know whether it is.
 ///
@@ -66,6 +70,16 @@ pub struct NewAccount {
     /// The rules of the account, for the same reason: a newer version of the program can begin with others.
     rules: Rules,
     paper: StrongCode,
+    /// The key of the names in the log. The first entry says its id.
+    names: NamesKey,
+}
+
+/// What nobody but this device knows.
+struct Drawn {
+    person: KeyBundle,
+    random: AccountRandom,
+    paper: StrongCode,
+    names: Secret<NAMES>,
 }
 
 impl NewAccount {
@@ -77,31 +91,32 @@ impl NewAccount {
     pub fn draw(kind: AccountKind, at: Stamp, ent: &mut dyn Entropy) -> Result<NewAccount, NoKeys> {
         let first = OwnDevice::draw(ent)?;
         let member = MemberId::generate(ent)?;
-        let person = KeyBundle::generate(ent)?;
-        let random = AccountRandom::draw(ent)?;
-        let paper = StrongCode::generate(ent)?;
-        NewAccount::of(
-            first,
-            member,
-            person,
-            random,
-            at,
-            paper,
-            Rules::defaults(kind),
-        )
+        let drawn = Drawn {
+            person: KeyBundle::generate(ent)?,
+            random: AccountRandom::draw(ent)?,
+            paper: StrongCode::generate(ent)?,
+            names: Secret::generate(ent)?,
+        };
+        NewAccount::of(first, member, drawn, at, Rules::defaults(kind))
     }
 
     fn of(
         first: OwnDevice,
         member: MemberId,
-        person: KeyBundle,
-        random: AccountRandom,
+        drawn: Drawn,
         at: Stamp,
-        paper: StrongCode,
         rules: Rules,
     ) -> Result<NewAccount, NoKeys> {
+        let Drawn {
+            person,
+            random,
+            paper,
+            names,
+        } = drawn;
+        let account = account_number(first.public().signer(), &random);
         Ok(NewAccount {
-            account: account_number(first.public().signer(), &random),
+            account,
+            names: NamesKey::of(&account, names),
             person_public: public_of(&person)?,
             first,
             member,
@@ -235,6 +250,7 @@ impl NewAccount {
             device_keys: self.first.public().clone(),
             random: self.random,
             policy: self.rules.clone(),
+            names_key: self.names.id(),
         }
     }
 
@@ -257,6 +273,7 @@ impl NewAccount {
         self.first.write(&mut body);
         body.put(self.person.to_plaintext().expose());
         body.put(self.paper.to_text().as_bytes());
+        body.put(self.names.secret().expose());
         body.put(&entry);
         Ok(with_hash(KEPT_DOMAIN, &body.done()))
     }
@@ -274,6 +291,8 @@ impl NewAccount {
         let (paper, entry) = rest.split_at_checked(PAPER).ok_or(NoKeys::Damaged)?;
         let paper = std::str::from_utf8(paper).map_err(|_| NoKeys::Damaged)?;
         let paper = StrongCode::parse(paper)?;
+        let (names, entry) = entry.split_at_checked(NAMES).ok_or(NoKeys::Damaged)?;
+        let names = Secret::from_slice(names).ok_or(NoKeys::Damaged)?;
         let text = canonical_of(entry).ok_or(NoKeys::Damaged)?;
         let DecodedEntry { at, op, .. } = EntryCodec.decode(text).map_err(|_| NoKeys::Damaged)?;
         let Op::Genesis {
@@ -285,7 +304,13 @@ impl NewAccount {
         else {
             return Err(NoKeys::Damaged);
         };
-        let new = NewAccount::of(first, owner, person, random, at, paper, policy)?;
+        let drawn = Drawn {
+            person,
+            random,
+            paper,
+            names,
+        };
+        let new = NewAccount::of(first, owner, drawn, at, policy)?;
         // The entry names the keys and the number of the account too, and all of it has to fit the secrets.
         match new.first_entry() {
             Ok(again) if again == entry => Ok(new),

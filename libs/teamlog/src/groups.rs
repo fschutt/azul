@@ -13,7 +13,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use azlin_seams::{ChainSeq, GroupId, MemberId, Stamp};
 
-use crate::ops::{GroupKind, GroupRole, GroupState};
+use crate::ops::{GroupKind, GroupRole, GroupState, Names};
 use crate::state::MAX_GROUP_DEPTH;
 
 /// One group, as the team log defines it: the columns of `reg_group` that the log writes (the
@@ -29,9 +29,8 @@ pub struct Group {
     pub id: GroupId,
     /// The parent group; `None` for a top-level group.
     pub parent: Option<GroupId>,
-    /// The group's name, sealed under the account's seal key: the `sealed` field of the
-    /// `group_create` entry.
-    pub name_sealed: Option<Vec<u8>>,
+    /// The name of the group, from the newest `group_create` or `group_rename` entry.
+    pub name: Option<Names>,
     /// The position of the newest entry that touched the group.
     pub log_seq: ChainSeq,
 }
@@ -527,12 +526,12 @@ impl Groups {
     pub(crate) fn set_name(
         &mut self,
         group: &GroupId,
-        name_sealed: Option<Vec<u8>>,
+        name: Option<Names>,
         log_seq: ChainSeq,
     ) -> bool {
         match self.groups.get_mut(group) {
             Some(found) => {
-                found.name_sealed = name_sealed;
+                found.name = name;
                 found.log_seq = log_seq;
                 true
             }
