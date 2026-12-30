@@ -4,7 +4,7 @@
 diff --git a/iso/crates/azlin-registry/src/check/rights.rs b/iso/crates/azlin-registry/src/check/rights.rs
 --- a/iso/crates/azlin-registry/src/check/rights.rs
 +++ b/iso/crates/azlin-registry/src/check/rights.rs
-@@ -411,9 +411,6 @@
+@@ -456,9 +456,6 @@
              OpenTo::All | OpenTo::KeptSpaces => {}
              // The operator has closed it. Whoever comes back with his paper goes on, and the device of the thief does not.
              OpenTo::WaysBack => {
