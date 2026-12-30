@@ -8,6 +8,7 @@
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 
+use azlin_creds::EntitlementFor;
 use azlin_keys::{Span, UnixTime};
 use azlin_regbase::{
     AccountId, AccountKind, AnchorSet, DayStart, EntitlementState, Features, LeaderTime, LogIndex,
@@ -107,7 +108,7 @@ pub fn paid_row(account: AccountId, kind: AccountKind, period: DayStart) -> Acco
 /// The facts of an entitlement of this version: a personal plan paid until day 100.
 pub fn facts(account: AccountId, version: u64) -> EntitlementFacts {
     EntitlementFacts {
-        account,
+        whom: EntitlementFor::Account(account),
         kind: AccountKind::Personal,
         seats: 1,
         quota: ByteCount::gib(10),
@@ -340,7 +341,9 @@ impl World {
         facts: EntitlementFacts,
         now: LeaderTime,
     ) -> Applied<AccountOutcome> {
-        let account = facts.account;
+        let EntitlementFor::Account(account) = facts.whom else {
+            panic!("the registry is taught papers for an account, not for whoever shows a secret");
+        };
         let signed = self.ver.teach(tag, facts);
         self.put_signed(account, signed, now)
     }

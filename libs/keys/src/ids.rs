@@ -169,7 +169,8 @@ id16! {
 
 /// The id of a recipient's public key bundle: the `rcpt` of an envelope and the "recipient key id"
 /// of a `reg_wrap` row (planning/architecture.md section 5.5), and the id a signed chain entry
-/// commits an epoch's key under. 32 bytes of BLAKE3, 64 lowercase hex digits as text.
+/// commits an epoch's key under. 32 bytes, 64 lowercase hex digits as text. For a key of suite 3 it is
+/// [`KeyId::of_sealing`]; the older ids are BLAKE3.
 ///
 /// Caller: S15b (`rcpt`), S15c1 (`PublicBundle::key_id`, `SpaceKey::key_id`), S15c2 (`reg_wrap`
 /// rows), S16b (chain commitments).

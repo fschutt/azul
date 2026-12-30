@@ -19,6 +19,9 @@ use azlin_regbase::{
     UserGroupId,
 };
 use azlin_registry::canon::{from_slice, to_vec, Canon};
+use azlin_registry::entries::{
+    EntriesLimit, EntryKey, EntryRow, LogMark, LogOf, ENTRY_LENGTH_MOST,
+};
 use azlin_registry::rows::{KEY_SEALED_MAX, VOTERS_MAX};
 use azlin_registry::store::{
     KeyEpochKey, LoggedLine, DEVICE_FAMILIES_MAX, KEY_EPOCHS_PER_GROUP_MAX, LOG_LINES_KEPT,
@@ -35,6 +38,9 @@ use super::db::MetaError;
 
 pub mod order;
 
+#[cfg(test)]
+#[path = "registry_entries_test.rs"]
+mod entries_tests;
 #[cfg(test)]
 #[path = "registry_order_test.rs"]
 mod order_tests;
@@ -71,6 +77,9 @@ create table if not exists reg_group_member(id blob primary key, account blob no
   row blob not null);
 create index if not exists reg_group_member_member on reg_group_member(account, member, id);
 create table if not exists reg_group_policy(id blob primary key, row blob not null);
+create table if not exists reg_log_entry(id blob primary key, row blob not null);
+create table if not exists reg_log_mark(id blob primary key, due blob, row blob not null);
+create index if not exists reg_log_mark_due on reg_log_mark(due, id) where due is not null;
 create table if not exists reg_state(name text primary key, row blob not null);
 "#;
 
@@ -137,6 +146,21 @@ stored!(GroupPolicyRow, "reg_group_policy", |row| to_vec(&(
     row.group
 )));
 
+stored!(EntryRow, "reg_log_entry", |row| entry_id(
+    &row.account,
+    &row.key
+));
+stored!(LogMark, "reg_log_mark", |row| to_vec(&(
+    row.account,
+    row.log
+)));
+
+/// The id of an entry of a signed log. It begins with the account and the log, so the entries of one log lie behind
+/// each other, and the team log of an account before the member lists of its spaces.
+fn entry_id(account: &AccountId, key: &EntryKey) -> Vec<u8> {
+    to_vec(&((*account, key.log), key.seq.get()))
+}
+
 fn key_epoch_id(key: &KeyEpochKey) -> Vec<u8> {
     to_vec(&(key.group, (key.kind, key.epoch)))
 }
@@ -190,9 +214,13 @@ impl<'a> SqlRegistry<'a> {
         match (error, self.failed.borrow_mut().take()) {
             (StoreError::Unavailable, Some(sql)) => MetaError::Sql(sql),
             (StoreError::Unavailable, None) => MetaError::Unread(error.to_string()),
-            (StoreError::BadPage | StoreError::Corrupt(_) | StoreError::TooLarge(_), _) => {
-                MetaError::Encoding(error.to_string())
-            }
+            (
+                StoreError::BadPage
+                | StoreError::Corrupt(_)
+                | StoreError::TooLarge(_)
+                | StoreError::NotNext,
+                _,
+            ) => MetaError::Encoding(error.to_string()),
         }
     }
 
@@ -378,6 +406,42 @@ impl<'a> SqlRegistry<'a> {
         )
     }
 
+    /// Writes the next entry of a signed log. It is a plain insert, and there is no statement in this file that
+    /// changes or deletes one: what a device has signed and the group has taken stays as it is.
+    fn add_entry(&self, row: &EntryRow) -> Result<(), StoreError> {
+        let expected = match self.newest_of(&row.account, &row.key.log)? {
+            Some(newest) => newest.key.next(),
+            None => Some(EntryKey::first_of(row.key.log)),
+        };
+        if expected != Some(row.key) {
+            return Err(StoreError::NotNext);
+        }
+        self.run(
+            "insert into reg_log_entry(id, row) values(?1, ?2)",
+            params![row.id(), to_vec(row)],
+        )
+    }
+
+    fn put_log_mark(&self, mark: &LogMark) -> Result<(), StoreError> {
+        let due = mark.due.map(|time| to_vec(&time));
+        self.run(
+            "insert or replace into reg_log_mark(id, due, row) values(?1, ?2, ?3)",
+            params![mark.id(), due, to_vec(mark)],
+        )
+    }
+
+    /// The newest entry of a signed log.
+    fn newest_of(&self, account: &AccountId, log: &LogOf) -> Result<Option<EntryRow>, StoreError> {
+        let from = to_vec(&(*account, *log));
+        let to = [from.as_slice(), &PAST_EVERY_ID].concat();
+        let newest = self.listed(
+            "select id, row from reg_log_entry where id > ?1 and id < ?2 order by id desc limit 1",
+            params![from, to],
+            |row: &EntryRow| row.account == *account && row.key.log == *log,
+        )?;
+        Ok(newest.into_iter().next())
+    }
+
     fn write(&self, change: &Change) -> Result<(), StoreError> {
         match change {
             Change::PutAccount(row) => self.put_account(row),
@@ -428,12 +492,14 @@ impl<'a> SqlRegistry<'a> {
                 "delete from reg_group_policy where id = ?1",
                 params![to_vec(&(*account, *group))],
             ),
+            Change::AddEntry(row) => self.add_entry(row),
+            Change::PutLogMark(mark) => self.put_log_mark(mark),
         }
     }
 }
 
-/// What a commit refuses, the same as in the registry of the tests (`MemRegistry`): these three lists have a bound
-/// that their type does not enforce.
+/// What a commit refuses before it writes, the same as the registry in memory: these four have a bound that their
+/// type does not enforce.
 fn fits(change: &Change) -> Result<(), StoreError> {
     match change {
         Change::PutAnchors(anchors) => anchors.check().map_err(|_| StoreError::TooLarge("anchors")),
@@ -442,6 +508,9 @@ fn fits(change: &Change) -> Result<(), StoreError> {
         }
         Change::PutVoters(voters) if voters.len() > VOTERS_MAX => {
             Err(StoreError::TooLarge("voters"))
+        }
+        Change::AddEntry(row) if row.entry.len() > ENTRY_LENGTH_MOST => {
+            Err(StoreError::TooLarge("a log entry"))
         }
         _ => Ok(()),
     }
@@ -704,6 +773,50 @@ impl RegistryRead for SqlRegistry<'_> {
     ) -> Result<Vec<GroupPolicyRow>, StoreError> {
         let after = after.map(|group| to_vec(&(*account, *group)));
         self.range(&to_vec(account), after, rows_of(limit))
+    }
+
+    fn log_entry(
+        &self,
+        account: &AccountId,
+        key: &EntryKey,
+    ) -> Result<Option<EntryRow>, StoreError> {
+        self.one(&entry_id(account, key))
+    }
+
+    fn log_end(&self, account: &AccountId, log: &LogOf) -> Result<Option<EntryRow>, StoreError> {
+        self.newest_of(account, log)
+    }
+
+    fn entries_page(
+        &self,
+        account: &AccountId,
+        from: &EntryKey,
+        limit: EntriesLimit,
+    ) -> Result<Vec<EntryRow>, StoreError> {
+        let most = i64::try_from(limit.get()).unwrap_or(i64::MAX);
+        let to = [to_vec(account).as_slice(), &PAST_EVERY_ID].concat();
+        self.listed(
+            "select id, row from reg_log_entry where id >= ?1 and id < ?2 order by id limit ?3",
+            params![entry_id(account, from), to, most],
+            |row: &EntryRow| row.account == *account,
+        )
+    }
+
+    fn log_mark(&self, account: &AccountId, log: &LogOf) -> Result<Option<LogMark>, StoreError> {
+        self.one(&to_vec(&(*account, *log)))
+    }
+
+    fn logs_due(
+        &self,
+        now: LeaderTime,
+        limit: PageLimit,
+    ) -> Result<Vec<(AccountId, LogOf)>, StoreError> {
+        self.due(
+            "select id from reg_log_mark where due <= ?1 order by due, id limit ?2",
+            to_vec(&now),
+            limit,
+            LogMark::TABLE,
+        )
     }
 
     fn devices_hold_due(

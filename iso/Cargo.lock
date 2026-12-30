@@ -392,6 +392,7 @@ dependencies = [
  "aws-lc-rs",
  "azinit",
  "azlin-client",
+ "azlin-clusterkeys",
  "azlin-content",
  "azlin-creds",
  "azlin-crypto",
@@ -404,6 +405,7 @@ dependencies = [
  "azlin-proto",
  "azlin-regbase",
  "azlin-run-program",
+ "azlin-seams",
  "azlin-space-log",
  "azlin-tax",
  "azlin-token",
@@ -643,12 +645,10 @@ dependencies = [
 name = "azlin-clusterkeys"
 version = "0.1.0"
 dependencies = [
- "azlin-keys",
+ "azlin-crypto",
  "azlin-proto",
- "azlin-regbase",
- "blake3",
- "ed25519-dalek 3.0.0",
  "thiserror 2.0.21",
+ "zeroize",
 ]
 
 [[package]]

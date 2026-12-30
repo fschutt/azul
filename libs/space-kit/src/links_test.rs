@@ -36,6 +36,17 @@ pub(crate) fn bring_back(record: &[u8], id: &str, boxes: &[String]) -> Vec<u8> {
     super::to_bytes(&doc).unwrap()
 }
 
+/// As if so many wrong passwords had been tried in this hour.
+pub(crate) fn set_wrong_passwords(desk: &super::LinkDesk, id: &str, wrong: u32) {
+    let id = id.parse().unwrap();
+    super::update(desk.drive.as_ref(), &super::at_of(&id), super::LINK_LIMIT, |bytes| {
+        let mut doc = super::parse_doc(&id, bytes)?;
+        doc.marks.guesses.wrong = wrong;
+        Ok((super::to_bytes(&doc)?, ()))
+    })
+    .unwrap();
+}
+
 /// The record of a link that somebody marked as ended, who can write there and may not end it.
 pub(crate) fn mark_ended(record: &[u8], id: &str) -> Vec<u8> {
     let mut doc = super::parse_doc(&id.parse().unwrap(), record).unwrap();

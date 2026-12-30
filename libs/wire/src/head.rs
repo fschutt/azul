@@ -283,3 +283,85 @@ macro_rules! words {
         }
     };
 }
+
+/// The shape of a struct that another crate has: its fields, which all have to be there.
+macro_rules! group {
+    ($($key:literal $field:ident: $type:ty,)+) => {
+        $crate::shape::Kind::Group(&[$($crate::shape::Field {
+            key: $key,
+            name: stringify!($field),
+            need: $crate::shape::Need::Must,
+            kind: <$type as $crate::head::Worth>::KIND,
+        },)+])
+    };
+}
+
+/// The shape of an enum that another crate has.
+macro_rules! cases {
+    ($($number:literal $case:ident { $($part:ident: $type:ty),+ $(,)? },)+) => {
+        $crate::shape::Kind::Choice(&[$($crate::shape::Case {
+            number: $number,
+            name: stringify!($case),
+            parts: &[$($crate::shape::Part {
+                name: stringify!($part),
+                kind: <$type as $crate::head::Worth>::KIND,
+            },)+],
+        },)+])
+    };
+}
+
+/// Makes a header out of a type that another crate has, so there is one type and not two. Behind each field stands how its value comes out of the type,
+/// and at the end how the type is made of the fields. What is over a limit comes out as it is, and [`Header::encode`] refuses it.
+///
+/// ```text
+/// foreign_header! {
+///     "TimeAnswer" for TimeAnswer as time {
+///         1 place: TreePlace = Value::Uint(time.place.0),
+///     } => TimeAnswer { place: LeafIndex(place.get()) }
+/// }
+/// ```
+macro_rules! foreign_header {
+    ($(#[$about:meta])* $name:literal for $foreign:ty as $value:ident {
+        $($key:literal $field:ident: $type:ty = $out:expr,)+
+    } => $made:expr) => {
+        $(#[$about])*
+        impl $crate::head::Header for $foreign {
+            const NAME: &'static str = $name;
+            const FIELDS: &'static [$crate::shape::Field] = &[$($crate::shape::Field {
+                key: $key,
+                name: stringify!($field),
+                need: $crate::shape::Need::Must,
+                kind: <$type as $crate::head::Worth>::KIND,
+            },)+];
+
+            fn fill(&self, map: azlin_cbor::IntMapBuilder) -> azlin_cbor::IntMapBuilder {
+                let $value = self;
+                $(let map = map.put($key, $out);)+
+                map
+            }
+
+            fn from_map(map: &$crate::head::Entries<'_>) -> Result<Self, $crate::bad::Bad> {
+                $(let $field: $type = map.must($key, stringify!($field))?;)+
+                Ok($made)
+            }
+        }
+
+        const _: () = assert!(
+            $crate::shape::is_sound(<$foreign as $crate::head::Header>::FIELDS),
+            "a key or a number stands twice or does not rise, or the header is nested too deeply"
+        );
+
+        impl $crate::head::Worth for $foreign {
+            const KIND: $crate::shape::Kind = $crate::shape::Kind::Group(<$foreign as $crate::head::Header>::FIELDS);
+
+            fn to_value(&self) -> azlin_cbor::Value {
+                let entries = $crate::head::Header::fill(self, azlin_cbor::IntMapBuilder::new()).build();
+                entries.unwrap_or(azlin_cbor::Value::Null)
+            }
+
+            fn from_value(value: &azlin_cbor::Value, field: &'static str) -> Result<Self, $crate::bad::Bad> {
+                <$foreign as $crate::head::Header>::from_map(&$crate::head::Entries::of(value, field)?)
+            }
+        }
+    };
+}

@@ -232,7 +232,8 @@ impl Trial {
         };
         let known = Known {
             server: claimed.server(),
-            last: Number::new(0),
+            last: Number::NONE,
+            changed: Number::NONE,
         };
         self.keep("known.json", &known)
     }

@@ -28,7 +28,7 @@ use azlin_regbase::{
 
 use super::cmd::KeyCmd;
 use super::custody::{stored_cert, KeyRows, Seals};
-use super::pins::{EpochPin, KeyPins, PinFault, Pinned};
+use super::pins::{AnchorsFault, EpochPin, KeyPins, PinFault, Pinned};
 use super::probe::run_probe;
 use super::rotation::StagePlan;
 use crate::canon::{Canon, Writer};
@@ -142,15 +142,9 @@ pub enum KeyError {
     /// This voter does not know which keys were given out.
     #[error("{0}")]
     Pin(#[from] PinFault),
-    /// The registry's anchors are of an older map than the newest one this voter has. The leader writes the
-    /// newest ones first, then the voters, then it goes on with the keys.
-    #[error("the registry has the anchors of map {stored}, and this voter has seen map {seen}")]
-    AnchorsBehind {
-        /// The number of the map the registry's anchors are from.
-        stored: u64,
-        /// The number of the newest map this voter has.
-        seen: u64,
-    },
+    /// The registry's anchors are not of the newest map this voter has.
+    #[error("{0}")]
+    Anchors(#[from] AnchorsFault),
     /// This node is no voter of the group (any more).
     #[error("this node is no voter of the group")]
     NotAVoter,
@@ -249,12 +243,7 @@ impl Present {
     ) -> Result<Present, KeyError> {
         let pins = pins.of_group(group)?;
         let anchors = view.anchors()?;
-        if pins.anchors_behind(&anchors) {
-            return Err(KeyError::AnchorsBehind {
-                stored: anchors.map_epoch,
-                seen: pins.map_epoch(),
-            });
-        }
+        pins.check_anchors(&anchors)?;
         Ok(Present {
             pins,
             rows: KeyRows::read(view, group)?,

@@ -91,12 +91,27 @@ pub enum Event {
     Back,
 }
 
+/// One press of "Connect". The number tells two questions to the same storage apart: the person went back and pressed again, and the
+/// answer to the first one is still on its way.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Question {
+    number: u64,
+    address: StorageAddress,
+}
+
+impl Question {
+    #[must_use]
+    pub const fn address(&self) -> StorageAddress {
+        self.address
+    }
+}
+
 /// What a button starts. The program gives it to [`Contact::run`] on a task of its own, and the answer to [`Picker::done`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[must_use]
 pub enum Work {
-    Meet(StorageAddress),
-    Keep(StorageAddress, Met),
+    Meet(Question),
+    Keep(Question, Met),
     /// The person went back: nobody is asked any more.
     Leave,
 }
@@ -104,10 +119,10 @@ pub enum Work {
 /// What came of it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Done {
-    Met(StorageAddress, Met),
+    Met(Question, Met),
     /// The storage is on this device now, or was before.
-    Connected(StorageAddress),
-    Failed(StorageAddress, Fault),
+    Connected(Question),
+    Failed(Question, Fault),
     /// Of [`Work::Leave`].
     Left,
 }
@@ -119,6 +134,8 @@ pub struct Picker {
     step: Step,
     fault: Option<Fault>,
     account: Option<AccountNumber>,
+    /// How often somebody has pressed "Connect".
+    asked: u64,
 }
 
 impl Default for Picker {
@@ -135,6 +152,7 @@ impl Picker {
             step: Step::Choose,
             fault: None,
             account: None,
+            asked: 0,
         }
     }
 
@@ -196,7 +214,8 @@ impl Picker {
                         self.fault = None;
                         self.account = account;
                         self.step = Step::Meeting(address);
-                        Some(Work::Meet(address))
+                        self.asked += 1;
+                        Some(Work::Meet(self.question(address)))
                     }
                     Err(why) => {
                         self.fault = Some(why);
@@ -207,7 +226,7 @@ impl Picker {
             Event::Yes => match std::mem::replace(&mut self.step, Step::Choose) {
                 Step::Asking(address, met) => {
                     self.step = Step::Keeping(address, met.clone());
-                    Some(Work::Keep(address, met))
+                    Some(Work::Keep(self.question(address), met))
                 }
                 other @ (Step::Choose
                 | Step::Meeting(_)
@@ -228,20 +247,29 @@ impl Picker {
         }
     }
 
+    const fn question(&self, address: StorageAddress) -> Question {
+        Question {
+            number: self.asked,
+            address,
+        }
+    }
+
     /// Takes what came of the work. An answer that nobody waits for any more changes nothing: the person went back, or asks another
     /// storage by now.
     pub fn done(&mut self, done: Done) {
         let asked = match self.step {
-            Step::Meeting(address) | Step::Keeping(address, _) => address,
+            Step::Meeting(address) | Step::Keeping(address, _) => self.question(address),
             Step::Choose | Step::Asking(..) | Step::Connected(_) => return,
         };
         match done {
-            Done::Met(address, met) if address == asked => self.step = Step::Asking(address, met),
-            Done::Connected(address) if address == asked => {
-                self.typed.clear();
-                self.step = Step::Connected(address);
+            Done::Met(question, met) if question == asked => {
+                self.step = Step::Asking(question.address, met);
             }
-            Done::Failed(address, why) if address == asked => {
+            Done::Connected(question) if question == asked => {
+                self.typed.clear();
+                self.step = Step::Connected(question.address);
+            }
+            Done::Failed(question, why) if question == asked => {
                 self.fault = Some(why);
                 self.step = Step::Choose;
             }
@@ -269,7 +297,7 @@ pub type MayUse = Box<dyn Fn(&Met) -> bool + Send + Sync>;
 pub struct Contact {
     settings: SettingsOf,
     may_use: MayUse,
-    stranger: Option<(StorageAddress, Stranger)>,
+    stranger: Option<(Question, Stranger)>,
     client: Option<Arc<Client>>,
 }
 
@@ -293,15 +321,15 @@ impl Contact {
     /// Does one step. When the person goes back, the program drops the future of a [`Work::Meet`] that still runs and then runs
     /// [`Work::Leave`].
     pub async fn run(&mut self, work: Work) -> Done {
-        let (address, done) = match work {
-            Work::Meet(address) => (address, self.meet(address).await),
-            Work::Keep(address, met) => (address, self.keep(address, met).await),
+        let (question, done) = match work {
+            Work::Meet(question) => (question, self.meet(question).await),
+            Work::Keep(question, met) => (question, self.keep(question, met).await),
             Work::Leave => {
                 self.leave().await;
                 return Done::Left;
             }
         };
-        done.unwrap_or_else(|why| Done::Failed(address, why))
+        done.unwrap_or_else(|why| Done::Failed(question, why))
     }
 
     async fn leave(&mut self) {
@@ -310,18 +338,19 @@ impl Contact {
         }
     }
 
-    async fn meet(&mut self, address: StorageAddress) -> Result<Done, Fault> {
+    async fn meet(&mut self, question: Question) -> Result<Done, Fault> {
         // Of a question before this one. Its folder can be the same.
         self.leave().await;
+        let address = question.address;
         let settings = (self.settings)(&address, Way::by_text(&address));
         let stranger = match begin(settings).await.map_err(Fault::NoStart)? {
             Begun::Known(client) => {
                 self.client = Some(Arc::new(client));
-                return Ok(Done::Connected(address));
+                return Ok(Done::Connected(question));
             }
             Begun::Stranger(stranger) => stranger,
         };
-        let (_, stranger) = self.stranger.insert((address, stranger));
+        let (_, stranger) = self.stranger.insert((question, stranger));
         let met = match stranger.meet().await {
             Ok(met) => met,
             Err(why) => {
@@ -333,19 +362,19 @@ impl Contact {
             self.leave().await;
             return Err(Fault::PosesAs(met.operator().to_string()));
         }
-        Ok(Done::Met(address, met))
+        Ok(Done::Met(question, met))
     }
 
-    async fn keep(&mut self, address: StorageAddress, met: Met) -> Result<Done, Fault> {
+    async fn keep(&mut self, question: Question, met: Met) -> Result<Done, Fault> {
         // Nobody was asked, or the person went back before.
         let (_, stranger) = self
             .stranger
-            .take_if(|(asked, _)| *asked == address)
+            .take_if(|(asked, _)| *asked == question)
             .ok_or(Fault::NotDone(NotDone::Stopped))?;
         match stranger.accept(met).await {
             Ok(client) => {
                 self.client = Some(Arc::new(client));
-                Ok(Done::Connected(address))
+                Ok(Done::Connected(question))
             }
             Err(not) => {
                 not.stranger.stop().await;

@@ -1,10 +1,9 @@
-//! The two X25519 boxes of azlin-storage from before suite 3. One is the AZD1 drop that the
-//! customer's Email Worker seals. The other is the AZC1 contact box: a share of the recovery code,
+//! The two X25519 boxes of azlin-storage from before suite 3. One is the AZD1 drop, the
+//! older form of a mail that waits in a drive. The other is the AZC1 contact box: a share of the recovery code,
 //! sealed to a trusted contact. Each has a named reader here. The files and mails that exist stay
 //! readable through it.
 //!
-//! The Worker writes AZD1 until its WebCrypto has a post-quantum KEM. Rust writes it only in
-//! tests. The drive writes AZC1 through [`legacy_seal_azlin_contact_box_v1`] until the contact flow
+//! Only tests write AZD1. The drive writes AZC1 through [`legacy_seal_azlin_contact_box_v1`] until the contact flow
 //! moves to a suite 3 key.
 //!
 //! The functions take the bytes of the box without its framing. The caller keeps the framing (the
@@ -73,8 +72,8 @@ fn azlin_drop_v1_key(
 /// Opens the sealed part of an AZD1 drop with the drop key's `secret`. `ephemeral` is the
 /// sender's public key from the header, `nonce` the 12 bytes after it, `aad` the header and the
 /// drive and the object key as the format lays them out, `sealed` the bytes after the header
-/// (`ciphertext || tag`). A reader only: the Worker writes AZD1, and only a test writes it from
-/// Rust (see [`legacy_seal_azlin_drop_v1`]).
+/// (`ciphertext || tag`). A reader only: just the tests write AZD1
+/// (see [`legacy_seal_azlin_drop_v1`]).
 ///
 /// # Errors
 ///
@@ -93,9 +92,9 @@ pub fn open_azlin_drop_v1(
     aead_open_with_nonce(AeadAlg::Aes256Gcm, &*key, nonce, aad, sealed)
 }
 
-/// Seals the part of an AZD1 drop that follows the header, as the Worker does. The caller gives
+/// Seals the part of an AZD1 drop that follows the header. The caller gives
 /// `ephemeral_secret` and `nonce`, and never reuses them for real mail. NOT for production: the
-/// tests of the reader use it to make the drops the Worker makes.
+/// tests of the reader use it to make drops.
 ///
 /// # Errors
 ///

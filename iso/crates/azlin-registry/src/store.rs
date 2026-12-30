@@ -32,8 +32,9 @@ use azlin_regbase::{
     AccountId, AnchorSet, DayStart, DeviceId, FamilyId, KeyEpoch, LeaderTime, MemberId,
     MetaGroupId, UserGroupId,
 };
+use azlin_seams::ByteCount;
 
-use crate::entries::{EntriesLimit, EntryKey, EntryRow, LogOf, ENTRY_LENGTH_MOST};
+use crate::entries::{EntriesLimit, EntryKey, EntryRow, LogMark, LogOf, ENTRY_LENGTH_MOST};
 use crate::error::StoreError;
 use crate::rows::{
     AccountRow, DeviceRow, DeviceState, FamilyRow, GroupMemberRow, GroupPolicyRow, GroupRow,
@@ -192,6 +193,9 @@ macro_rules! registry_read_methods {
         $callback! {
             /// One account, or `None` when there is none.
             fn account(&self, id: &AccountId) -> Option<AccountRow>;
+            /// The bytes that count against the plan of an account: what its objects have at this step. They stand in
+            /// the tables of the objects and not in a row here; none for an account without objects.
+            fn stored(&self, account: &AccountId) -> ByteCount;
             /// One member of an account.
             fn member(&self, account: &AccountId, member: &MemberId) -> Option<MemberRow>;
             /// One device.
@@ -250,6 +254,11 @@ macro_rules! registry_read_methods {
             /// The entries of an account from the place `from` on, that one included: the team log
             /// first, then the member lists of its spaces.
             fn entries_page(&self, account: &AccountId, from: &EntryKey, limit: EntriesLimit) -> Vec<EntryRow>;
+            /// How far the rows follow a signed log; `None` for a log without an entry.
+            fn log_mark(&self, account: &AccountId, log: &LogOf) -> Option<LogMark>;
+            /// The signed logs in which something begins to count at `now` or before (`due <= now`),
+            /// oldest first, ties by account and log.
+            fn logs_due(&self, now: LeaderTime, limit: PageLimit) -> Vec<(AccountId, LogOf)>;
             /// The devices whose enrollment hold is over at `now` (`Pending`, `hold_until <= now`),
             /// oldest hold first, ties by id.
             fn devices_hold_due(&self, now: LeaderTime, limit: PageLimit) -> Vec<DeviceId>;
@@ -369,6 +378,8 @@ pub enum Change {
     /// number is not the one behind the newest entry of the log, so an entry is never replaced. There
     /// is no change that takes an entry out.
     AddEntry(EntryRow),
+    /// Writes how far the rows follow a signed log (replacing the mark of the same log).
+    PutLogMark(LogMark),
 }
 
 /// A readable store that commits changes.
@@ -425,6 +436,14 @@ fn prunable_key(row: &RevocationRow, day: DayStart) -> Option<(DayStart, Revocat
     }
 }
 
+/// The ordering key of a signed log in which something begins to count at `now` or before.
+fn log_due_key(mark: &LogMark, now: LeaderTime) -> Option<(LeaderTime, AccountId, LogOf)> {
+    match mark.due {
+        Some(due) if due <= now => Some((due, mark.account, mark.log)),
+        _ => None,
+    }
+}
+
 // ---- the signed logs -------------------------------------------------------------------------------
 
 /// The newest entry of a log in an ordered map of entries.
@@ -473,6 +492,8 @@ struct LogBook {
 #[derive(Clone, Debug, Default)]
 pub struct MemRegistry {
     accounts: BTreeMap<AccountId, AccountRow>,
+    /// What the objects of each account have. In a node their own tables say it.
+    stored: BTreeMap<AccountId, ByteCount>,
     members: BTreeMap<(AccountId, MemberId), MemberRow>,
     devices: BTreeMap<DeviceId, DeviceRow>,
     devices_by_account: BTreeSet<(AccountId, DeviceId)>,
@@ -490,6 +511,7 @@ pub struct MemRegistry {
     group_members_by_member: BTreeSet<(AccountId, MemberId, UserGroupId)>,
     group_policies: BTreeMap<(AccountId, UserGroupId), GroupPolicyRow>,
     entries: BTreeMap<(AccountId, EntryKey), EntryRow>,
+    log_marks: BTreeMap<(AccountId, LogOf), LogMark>,
 }
 
 /// The smallest member id: the start of an account's members in key order.
@@ -516,6 +538,11 @@ impl MemRegistry {
     /// An empty registry.
     pub fn new() -> MemRegistry {
         MemRegistry::default()
+    }
+
+    /// Says what the objects of `account` have from now on.
+    pub fn store_bytes(&mut self, account: AccountId, stored: ByteCount) {
+        self.stored.insert(account, stored);
     }
 
     /// How many accounts there are.
@@ -669,6 +696,10 @@ impl MemRegistry {
             Change::AddEntry(row) => {
                 self.entries.insert((row.account, row.key), row.clone());
             }
+            Change::PutLogMark(mark) => {
+                self.log_marks
+                    .insert((mark.account, mark.log), mark.clone());
+            }
         }
     }
 
@@ -696,6 +727,11 @@ impl MemRegistry {
 impl RegistryRead for MemRegistry {
     fn account(&self, id: &AccountId) -> Result<Option<AccountRow>, StoreError> {
         Ok(self.accounts.get(id).cloned())
+    }
+
+    fn stored(&self, account: &AccountId) -> Result<ByteCount, StoreError> {
+        // no objects is a number that is known, and it is none
+        Ok(self.stored.get(account).copied().unwrap_or(ByteCount::ZERO))
     }
 
     fn member(
@@ -1039,6 +1075,27 @@ impl RegistryRead for MemRegistry {
             .collect())
     }
 
+    fn log_mark(&self, account: &AccountId, log: &LogOf) -> Result<Option<LogMark>, StoreError> {
+        Ok(self.log_marks.get(&(*account, *log)).cloned())
+    }
+
+    fn logs_due(
+        &self,
+        now: LeaderTime,
+        limit: PageLimit,
+    ) -> Result<Vec<(AccountId, LogOf)>, StoreError> {
+        let due: BTreeSet<(LeaderTime, AccountId, LogOf)> = self
+            .log_marks
+            .values()
+            .filter_map(|mark| log_due_key(mark, now))
+            .collect();
+        Ok(due
+            .into_iter()
+            .take(limit.get())
+            .map(|(_, account, log)| (account, log))
+            .collect())
+    }
+
     fn devices_hold_due(
         &self,
         now: LeaderTime,
@@ -1210,6 +1267,7 @@ pub struct Overlay<'a, R: RegistryRead> {
     group_members: BTreeMap<(AccountId, UserGroupId, MemberId), Option<GroupMemberRow>>,
     group_policies: BTreeMap<(AccountId, UserGroupId), Option<GroupPolicyRow>>,
     entries: BTreeMap<(AccountId, EntryKey), EntryRow>,
+    log_marks: BTreeMap<(AccountId, LogOf), LogMark>,
 }
 
 impl<'a, R: RegistryRead> Overlay<'a, R> {
@@ -1231,6 +1289,7 @@ impl<'a, R: RegistryRead> Overlay<'a, R> {
             group_members: BTreeMap::new(),
             group_policies: BTreeMap::new(),
             entries: BTreeMap::new(),
+            log_marks: BTreeMap::new(),
         }
     }
 
@@ -1298,6 +1357,10 @@ impl<'a, R: RegistryRead> Overlay<'a, R> {
                 Change::AddEntry(row) => {
                     self.entries.insert((row.account, row.key), row.clone());
                 }
+                Change::PutLogMark(mark) => {
+                    self.log_marks
+                        .insert((mark.account, mark.log), mark.clone());
+                }
             }
             self.changes.push(change.clone());
         }
@@ -1326,6 +1389,11 @@ impl<R: RegistryRead> RegistryRead for Overlay<'_, R> {
             Some(row) => Ok(Some(row.clone())),
             None => self.base.account(id),
         }
+    }
+
+    fn stored(&self, account: &AccountId) -> Result<ByteCount, StoreError> {
+        // the orders of the registry write no objects
+        self.base.stored(account)
     }
 
     fn member(
@@ -1763,6 +1831,38 @@ impl<R: RegistryRead> RegistryRead for Overlay<'_, R> {
             rows.insert(row.key, row.clone());
         }
         Ok(rows.into_values().take(limit.get()).collect())
+    }
+
+    fn log_mark(&self, account: &AccountId, log: &LogOf) -> Result<Option<LogMark>, StoreError> {
+        match self.log_marks.get(&(*account, *log)) {
+            Some(mark) => Ok(Some(mark.clone())),
+            None => self.base.log_mark(account, log),
+        }
+    }
+
+    fn logs_due(
+        &self,
+        now: LeaderTime,
+        limit: PageLimit,
+    ) -> Result<Vec<(AccountId, LogOf)>, StoreError> {
+        let fetch = self.margin(limit, self.log_marks.len())?;
+        let mut due: BTreeSet<(LeaderTime, AccountId, LogOf)> = BTreeSet::new();
+        for (account, log) in self.base.logs_due(now, fetch)? {
+            // the overlay's mark decides for a log it has
+            if let Some(mark) = self.log_mark(&account, &log)? {
+                due.extend(log_due_key(&mark, now));
+            }
+        }
+        due.extend(
+            self.log_marks
+                .values()
+                .filter_map(|mark| log_due_key(mark, now)),
+        );
+        Ok(due
+            .into_iter()
+            .take(limit.get())
+            .map(|(_, account, log)| (account, log))
+            .collect())
     }
 
     fn devices_hold_due(

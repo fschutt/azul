@@ -999,6 +999,16 @@ azdrive-status-pins = { $count ->
        *[other] { $count } angeheftete Ordner
     }
 azdrive-status-loading = Lade…
+azdrive-server-silent = Speicherserver { $server } ({ $address }) antwortet nicht
+azdrive-server-no-proof = Speicherserver { $server } ({ $address }) weist sich nicht aus
+azdrive-server-back = Speicherserver { $server } ({ $address }) antwortet wieder
+azdrive-servers-silent = { $count ->
+        [one] ein Speicherserver antwortet nicht
+       *[other] { $count } Speicherserver antworten nicht
+    }
+azdrive-servers-none = Kein Speicherserver antwortet diesem Computer
+azdrive-servers-no-proof = Kein Speicherserver weist sich aus. Vielleicht fehlt ein Update von AzDrive
+azdrive-servers-again = Der Speicher antwortet wieder
 azdrive-status-selected-of = { $n } von { $shown } ausgewählt
 azdrive-status-available = { $size } verfügbar
 azdrive-status-clipboard = { $count } in der Zwischenablage
@@ -1599,7 +1609,7 @@ azdrive-enc-migrated = { $count ->
 azdrive-enc-migrated-changed = Einige Dateien haben sich inzwischen geändert. Erneut „Verschlüsseln“ wählen, um auch sie zu verschlüsseln.
 azdrive-enc-migrate-stopped = Das Verschlüsseln von „{ $name }“ wurde angehalten: { $why }. Es wird beim nächsten Mal hier fortgesetzt.
 azdrive-enc-rotated = „{ $name }“ ist gesperrt und hat neue Schlüssel. Entfernt: { $members } andere Geräte und Einladungen, { $codes } Wiederherstellungscodes, { $links } Freigabelinks. Die Anteile Ihrer Vertrauenskontakte gelten nicht mehr: Kontakte erneut hinzufügen.
-azdrive-enc-rotated-mail = Für eingehende E-Mails gibt es einen neuen Ablageschlüssel. Tragen Sie ihn im Mail-Worker ein (AzMail oder azdrive cloud mail-drop).
+azdrive-enc-rotated-mail = Ihr Mailserver braucht den neuen Schlüssel des Laufwerks. Der Befehl azdrive cloud mail-key zeigt ihn an.
 azdrive-enc-not-rotated = Die neuen Schlüssel sind nicht fertig
 azdrive-enc-not-rotated-why = { $why }. Auf diesem Computer erneut versuchen: Der Schlüsselwechsel wird dort fortgesetzt, wo er aufgehört hat. Verlassen Sie sich bis dahin nicht auf den alten Wiederherstellungscode. Bewahren Sie den Code auf, der am Ende angezeigt wird.
 azdrive-enc-rotated-left-over = Die neuen Schlüssel sind eingerichtet. Einige Reste des Wechsels konnten nicht gelöscht werden. Sie schaden nicht, und der nächste Schlüsselwechsel löscht sie: { $what }

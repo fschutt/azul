@@ -15,8 +15,9 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use azlin_chain::{
     compare_peer, reanchor, rollback_alarm, verify_record, Admitted, Alarm, Chain, ChainId,
-    ChainRefusal, Head, HeadPin, HeadVerifier, PinVerdict, Placement, RefusalClass, RestoreNotice,
-    RestoreRefusal, RestoreSigVerifier, RestoreSigner, SignedHead, StrictTrust,
+    ChainRefusal, Head, HeadPin, HeadVerifier, PinVerdict, Placement, RefusalClass, Resend,
+    RestoreNotice, RestoreRefusal, RestoreSigVerifier, RestoreSigner, Restores, SignedHead,
+    StrictTrust,
 };
 use azlin_seams::sim::Rng;
 use azlin_seams::{hash32, ChainSeq, Hash32, Hash48, KeyId, RestoreEpoch};
@@ -84,6 +85,7 @@ pub(crate) struct Device {
     pub(crate) up: bool,
     pub(crate) base_epoch: RestoreEpoch,
     pub(crate) pin: HeadPin,
+    pub(crate) restores: Restores,
     pub(crate) copies: BTreeMap<ChainId, Chain<OpaqueEntry>>,
     pub(crate) raw: BTreeMap<ChainId, Vec<OpaqueEntry>>,
     pub(crate) replicas: BTreeMap<ChainId, OpaqueReplica>,
@@ -124,6 +126,7 @@ impl Device {
             up: true,
             base_epoch: epoch,
             pin: HeadPin::starting_at(epoch),
+            restores: Restores::new(),
             copies: BTreeMap::new(),
             raw: BTreeMap::new(),
             replicas: BTreeMap::new(),
@@ -148,6 +151,7 @@ impl Device {
     pub(crate) fn reset_state(&mut self, epoch: RestoreEpoch) {
         self.base_epoch = epoch;
         self.pin = HeadPin::starting_at(epoch);
+        self.restores = Restores::new();
         // A fresh device verifies each chain from its genesis, which is of an older restore epoch
         // than the one it was born in: only a restore record it follows raises a copy's floor.
         self.copies = self
@@ -528,11 +532,19 @@ fn apply_restore(
             })
     });
     let accepted = match result {
-        Ok((_, reanchored)) => {
+        Ok((verified, reanchored)) => {
+            if let Err(refusal) = dev.restores.add(verified) {
+                fx.refusals.push((Cause::Other, refusal.class()));
+            }
             // The entries of its own that the device holds beyond the survivors are queued to be
-            // sent again, from the ranges the crate computed.
+            // sent again, from the ranges the crate computed. A device that has not read an earlier
+            // record sends what is surely gone.
             for moved in &reanchored.moved {
-                let Some(range) = moved.resend() else {
+                let (Resend::Range(range)
+                | Resend::NotRead {
+                    sure: Some(range), ..
+                }) = moved.resend(&dev.restores)
+                else {
                     continue;
                 };
                 let copy_head = dev
@@ -1605,6 +1617,7 @@ impl World {
         if let Some(dev) = self.devices.get_mut(di) {
             dev.base_epoch = base;
             dev.pin = fresh.pin;
+            dev.restores = fresh.restores;
             dev.copies = fresh.copies;
             dev.raw = fresh.raw;
             dev.replicas = fresh.replicas;

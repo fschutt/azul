@@ -1,6 +1,6 @@
-use std::collections::VecDeque;
+use std::{cell::Cell, collections::VecDeque, rc::Rc};
 
-use azlin_contract::silent::Heard::{Answer, NotAsked, Nothing, NoProof};
+use azlin_contract::silent::Heard::{Answer, NoProof, NotAsked, Nothing};
 
 use super::*;
 
@@ -14,7 +14,7 @@ impl Plan {
 }
 
 impl Asks for Plan {
-    fn ask(&mut self) -> Result<BTreeMap<String, Heard>, Failure> {
+    fn ask(&mut self, _longest: Duration) -> Result<BTreeMap<String, Heard>, Failure> {
         let round = if self.0.len() > 1 { self.0.pop_front() } else { self.0.front().cloned() };
         let named = round.into_iter().flatten().enumerate();
         Ok(named.map(|(at, heard)| (format!("server {}", at + 1), heard)).collect())
@@ -70,7 +70,7 @@ fn the_silent_server_is_named_and_the_script_hears_it() {
 /// Without a network no server is called silent, in the text and in the words for scripts.
 #[test]
 fn a_computer_without_a_network_blames_no_server() {
-    for (heard, code) in [(NotAsked, "no-network"), (Nothing, "nobody-answers")] {
+    for (heard, code) in [(NotAsked, "no-network"), (Nothing, "nobody-answers"), (NoProof, "nobody-proves")] {
         let checked = checked(&[&[heard, heard, heard]]);
         assert_eq!((checked.exit(), checked.code()), (exit::TRY_LATER, code));
         let said = format!("{}{}", checked.text(), checked.json());
@@ -83,6 +83,55 @@ fn a_server_that_answers_now_and_then_ends_the_check_too() {
     let (on, off): (&[Heard], &[Heard]) = (&[Answer, Answer, Nothing], &[Answer, Nothing, Answer]);
     let checked = checked(&[on, off, on, off, on, off, on, off]);
     assert_eq!((checked.rounds, checked.code()), (ROUNDS, "server-unsteady"));
+}
+
+/// All servers got an update, and this azdrive did not. "It is off" would send the person the wrong way.
+#[test]
+fn who_answers_without_a_proof_is_not_called_off() {
+    for heard in [vec![NoProof], vec![NoProof, Nothing]] {
+        let text = checked(&[&heard]).text();
+        assert!(text.contains("update it"), "{text}");
+        assert!(!text.contains("is off") && !text.contains("are off"), "{text}");
+    }
+}
+
+/// The third server has only an IPv6 address, and the network has only IPv4.
+#[test]
+fn a_server_that_was_never_asked_did_not_answer_now_and_then() {
+    let checked = checked(&[&[Answer, Answer, NotAsked]]);
+    assert_eq!((checked.exit(), checked.code()), (exit::TRY_LATER, "not-all-asked"));
+    let text = checked.text();
+    assert!(text.starts_with("2 of 3 storage servers answer. The questions to the others did not leave this computer"), "{text}");
+    assert!(text.ends_with("  server 3: not asked\n"), "{text}");
+}
+
+/// Two servers, of which the second takes every connection and then hangs, so each round lasts as long as it may.
+struct Hangs(Rc<Cell<Duration>>);
+
+impl Asks for Hangs {
+    fn ask(&mut self, longest: Duration) -> Result<BTreeMap<String, Heard>, Failure> {
+        self.0.set(self.0.get() + longest);
+        Ok(BTreeMap::from([("server 1".to_string(), Answer), ("server 2".to_string(), Nothing)]))
+    }
+}
+
+struct Shared(Rc<Cell<Duration>>);
+
+impl Pauses for Shared {
+    fn now(&self) -> Duration {
+        self.0.get()
+    }
+
+    fn wait(&mut self, time: Duration) {
+        self.0.set(self.0.get() + time);
+    }
+}
+
+#[test]
+fn a_server_that_hangs_is_named_too() {
+    let time = Rc::new(Cell::new(Duration::ZERO));
+    let checked = check(&mut Hangs(Rc::clone(&time)), &mut Shared(time)).expect("servers are known");
+    assert_eq!((checked.rounds, checked.code()), (2, "server-silent"));
 }
 
 #[test]

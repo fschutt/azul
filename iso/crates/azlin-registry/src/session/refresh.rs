@@ -21,7 +21,7 @@
 //!    current token and the one a lost answer would have replaced rotate the family; an OLDER one
 //!    is a reuse and REVOKES it (a reuse is found before anything else about the account is
 //!    read); one the family does not know is `Unauthorized`. By device KEY, the signature over the
-//!    node's challenge under the device's registered key (`Unauthorized` when it does not hold,
+//!    connection under the device's registered key (`Unauthorized` when it does not hold,
 //!    whatever the state). By APP key, the same under the principal's key;
 //! 3. the standing of the subject: the device (revoked, pending), the member (not active), the app
 //!    principal (not active, expired) and, for an app with an attestation policy, the facts;
@@ -35,6 +35,10 @@
 //! facts name the key of the ROW, whatever the refresh was proved with: a stolen token gives a
 //! credential that only the device itself can use.
 //!
+//! The credential also names the newest entry of the account's team log ([`GrantFacts::place`]), read from the
+//! same state as the rows. A server that has not read so far yet says so and does not answer with older
+//! rights.
+//!
 //! The device-key path (DRIFT X-D-07) never triggers a reuse revocation (it presents no token) and
 //! never revives a family: it continues the device's LIVE family (not revoked, not lapsed) with a
 //! new token (`token_reanchored` in the log), and when the device has none (its family was revoked
@@ -43,18 +47,21 @@
 use azlin_contract::{DriveAccess, ReadOnlyWhy};
 use azlin_regbase::{
     AccountId, ClientVersion, CredentialNonce, DayStart, DeviceId, FamilyId, Generation,
-    HardwareKey, KeyProof, LeaderTime, MemberId, MemberKind, PolicyEpoch, ProofPurpose, SignerId,
+    HardwareKey, LeaderTime, MemberId, MemberKind, Place, PolicyEpoch, ProofPurpose, SignerId,
     StrongColumns, TokenHash,
 };
+use azlin_seams::RestoreEpoch;
 
 use crate::apply::{Applied, ApplyCtx};
+use crate::entries::team_place;
 use crate::error::{ApplyError, FamilyError, Invariant, StoreError};
 use crate::events::{Audience, DerivedEvent, EventKind, EventSubject};
 use crate::family::{self, Match};
 use crate::policy::PolicyCore;
 use crate::rows::{
     AccountRow, AccountState, AppScopes, DeviceRow, DeviceState, FamilyRow, Holds, LogAction,
-    LogActor, LogLine, MemberRow, MemberState, RevocationRow, RevocationSubject, RevokeReason,
+    LogActor, LogLine, MemberRow, MemberState, ProofOnConnection, RevocationRow, RevocationSubject,
+    RevokeReason,
 };
 use crate::store::{Change, RegistryRead};
 
@@ -66,8 +73,7 @@ use super::subject::{AppProof, AttestationFacts, DeviceProof, RefreshSubject, Ss
 /// that every voter applies the same entry to the same state. No secret: a token travels as its
 /// hash.
 ///
-/// What the leader must have done before (the apply cannot): checked that a key proof's challenge
-/// is fresh and belongs to the connection, verified the single sign-on attestation and the app
+/// What the leader must have done before (the apply cannot): verified the single sign-on attestation and the app
 /// attestation, drawn `new_hash`, `new_family` and `nonce` from its entropy
 /// (`prepare_refresh`), and checked the request id (a request sent twice is applied once).
 ///
@@ -99,6 +105,9 @@ pub struct RefreshCmd {
     pub nonce: CredentialNonce,
     /// The version of the app that asks (the account's `min_client` rule).
     pub client: ClientVersion,
+    /// The number of the newest restore, from the operator's signed records. The leader knows it from outside the
+    /// database: a registry that was set back to last week does not know that it was.
+    pub restores: RestoreEpoch,
     /// The verified single sign-on attestation, if one came (a device only).
     pub sso: Option<SsoFacts>,
     /// The verified attestation evidence of an app principal, if any came.
@@ -143,6 +152,8 @@ pub struct GrantFacts {
     pub holder: SignerId,
     /// The device's hardware key, from its row; `None` for an app principal.
     pub hardware: Option<HardwareKey>,
+    /// The newest entry of the account's team log when the credential was given out.
+    pub place: Place,
 }
 
 /// A granted refresh: the credential's facts and what the device needs besides.
@@ -238,6 +249,8 @@ fn refresh(
             proof: DeviceProof::Key(proof),
         } => by_device_key(view, ctx, cmd, device, proof),
         RefreshSubject::App { member, proof } => by_app_key(view, ctx, cmd, member, proof),
+        // The registry has no keys of recovery ways yet, so none of them can be checked.
+        RefreshSubject::Recovering { .. } => Err(RefreshRefusal::Unauthorized.into()),
     }
 }
 
@@ -252,7 +265,7 @@ fn check_shape(cmd: &RefreshCmd) -> Result<(), Invariant> {
             proof: DeviceProof::Key(_),
             ..
         } => (true, true),
-        RefreshSubject::App { .. } => (false, false),
+        RefreshSubject::App { .. } | RefreshSubject::Recovering { .. } => (false, false),
     };
     if cmd.new_hash.is_some() != rotates {
         return Err(Invariant::new("refresh_new_hash_misplaced"));
@@ -321,7 +334,10 @@ fn by_token(
     let rotated = family::rotate(&family, matched, new_hash, today).map_err(rotation_failed)?;
     let runs_out = family_expires_at(rotated.last_used, account.period_until)
         .ok_or(Invariant::new("family_dates_overflow"))?;
-    let grant = device_grant(ctx, cmd, &account, &device, &rotated, terms, runs_out)?;
+    let place = place_of(view, cmd)?;
+    let grant = device_grant(
+        ctx, cmd, &account, &device, &rotated, terms, runs_out, place,
+    )?;
     Ok(Applied {
         changes: vec![Change::PutFamily(rotated)],
         events: Vec::new(),
@@ -367,7 +383,7 @@ fn reuse(ctx: &ApplyCtx, family: &FamilyRow, today: DayStart) -> Applied<Refresh
 // ---- a device with its key -----------------------------------------------------------------------
 
 /// A device that lost its token refreshes with its key (DRIFT X-D-07): the signature over the
-/// node's challenge under the device's registered key. The device's LIVE family goes on with a new
+/// connection under the device's registered key. The device's LIVE family goes on with a new
 /// token; with none (the last one was revoked by a reuse, or lapsed) a NEW family is made. A key
 /// proof presents no token, so it can never be a reuse, and it never revives a family.
 fn by_device_key(
@@ -375,7 +391,7 @@ fn by_device_key(
     ctx: &ApplyCtx,
     cmd: &RefreshCmd,
     device_id: &DeviceId,
-    proof: &KeyProof,
+    proof: &ProofOnConnection,
 ) -> Result<Applied<RefreshOutcome>, Halt> {
     let today = DayStart::of(ctx.now);
     let device = view
@@ -444,7 +460,8 @@ fn by_device_key(
     };
     let runs_out = family_expires_at(row.last_used, account.period_until)
         .ok_or(Invariant::new("family_dates_overflow"))?;
-    let grant = device_grant(ctx, cmd, &account, &device, &row, terms, runs_out)?;
+    let place = place_of(view, cmd)?;
+    let grant = device_grant(ctx, cmd, &account, &device, &row, terms, runs_out, place)?;
     let line = LogLine {
         account: cmd.account,
         at: today,
@@ -517,6 +534,7 @@ fn by_app_key(
             sso: None,
             holder: holder_of(&member.keys)?,
             hardware: None,
+            place: place_of(view, cmd)?,
         },
         generation: None,
         family_expires_at: None,
@@ -702,8 +720,18 @@ fn holder_of(keys: &StrongColumns) -> Result<SignerId, RefreshRefusal> {
     }
 }
 
+/// The newest entry of the account's team log. An account without one has no devices either.
+fn place_of(view: &impl RegistryRead, cmd: &RefreshCmd) -> Result<Place, Halt> {
+    let place = team_place(view, &cmd.account, cmd.restores)?;
+    Ok(place.ok_or(Invariant::new("account_without_team_log"))?)
+}
+
 /// The grant of a device: its credential names the family and the device's keys, has no scopes, and the
 /// answer says when the family runs out.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "each of them is a fact of the credential"
+)]
 fn device_grant(
     ctx: &ApplyCtx,
     cmd: &RefreshCmd,
@@ -712,6 +740,7 @@ fn device_grant(
     family: &FamilyRow,
     terms: Terms,
     runs_out: DayStart,
+    place: Place,
 ) -> Result<Grant, RefreshRefusal> {
     Ok(Grant {
         facts: GrantFacts {
@@ -727,6 +756,7 @@ fn device_grant(
             sso: terms.sso,
             holder: holder_of(&device.keys)?,
             hardware: device.hardware,
+            place,
         },
         generation: Some(family.generation),
         family_expires_at: Some(runs_out),
