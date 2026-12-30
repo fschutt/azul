@@ -31,6 +31,7 @@ use serde::Serialize;
 use zeroize::Zeroizing;
 
 use super::{
+    mail::program::upgrade::{works, Works},
     programs::{self, Coming, NotIn, Says},
     system::{as_nobody, as_service, Answered, Said, System},
 };
@@ -654,6 +655,12 @@ fn about_mail(printed: &str, copying: Again) -> Carried<Done, No> {
 
 fn bring_back(address: &Address, file: &FileOf, system: &dyn System, place: &Place) -> Carried<Done, No> {
     let ready = || -> Result<_, No> {
+        match works(place) {
+            Works::No => {}
+            // the old version may come back with the mailboxes as they were before, and the app would count these messages as back
+            Works::Yes => return Err(No::Mailbox(MailboxSays::Upgrading)),
+            Works::NotKnown => return Err(No::NotRead),
+        }
         program_is_there(place)?;
         let FileOf::Here(file) = file else { return Err(No::NotRead) };
         let copies = file.from_the_start().and_then(fs::File::try_clone).map_err(|_| No::NotRead)?;

@@ -460,6 +460,8 @@ pub enum MailboxSays {
     Down,
     /// The mail server takes no more mail of this mailbox in this hour.
     TooMuch,
+    /// An upgrade works on the mail server. What goes into a mailbox now could go again with the new version.
+    Upgrading,
     /// Something that this program has no word for.
     Other,
 }

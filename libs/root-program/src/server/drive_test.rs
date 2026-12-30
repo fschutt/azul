@@ -596,6 +596,27 @@ fn mail_comes_back_while_the_copying_stands() {
     assert_eq!(called(&server, "systemd-run"), runs);
 }
 
+/// When the new version is worse, the mailboxes are again as they were before the upgrade. The messages would be gone, and the app would have said that they
+/// are back.
+#[test]
+fn no_mail_comes_back_while_an_upgrade_works() {
+    const PLAN: &str = "/var/lib/azlin-root/mail/upgrade";
+    let (bed, server) = bed("drive-back-upgrade");
+    for folder in ["/var/lib/azlin-root", "/var/lib/azlin-root/mail"] {
+        bed.owned.bed.home.place().make_folder(Path::new(folder), 0o700).unwrap();
+    }
+    *server.says.borrow_mut() = Said::Code { code: 0, printed: "RESTORED=1\nPRESENT=0\nFAILED=0\n".to_string() };
+    let plan = json!({ "from": "1.3.0", "to": "1.4.0", "began": 1_790_000_000_u64, "was": { "ports": [25], "domains": [] }, "stage": "started", "trouble": [] });
+    bed.owned.bed.put(PLAN, &plan.to_string());
+    assert_eq!(back(&bed, b"one message"), no(No::Mailbox(MailboxSays::Upgrading)));
+    // a file that nobody can read is no yes
+    bed.owned.bed.put(PLAN, "{");
+    assert_eq!(back(&bed, b"one message"), no(No::NotRead));
+    assert_eq!((called(&server, "systemctl stop"), called(&server, "systemd-run")), (0, 0));
+    bed.owned.bed.home.place().remove(Path::new(PLAN)).unwrap();
+    assert!(matches!(back(&bed, b"one message"), Ended::Done(_)));
+}
+
 #[test]
 fn mail_that_does_not_go_back_says_why() {
     let (bed, server) = bed("drive-back-no");

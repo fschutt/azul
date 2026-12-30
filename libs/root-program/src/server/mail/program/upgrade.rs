@@ -151,12 +151,28 @@ fn store(place: &Place, path: &str, what: &impl Serialize) -> Result<(), Trouble
     place.put(Path::new(path), &content(text, 0o600)).map_err(|_| Trouble::NotWritten)
 }
 
+/// Whether an upgrade works. When the new version is worse, everything that was made in the mail server meanwhile goes again with it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Works {
+    No,
+    Yes,
+    NotKnown,
+}
+
+pub fn works(place: &Place) -> Works {
+    match stored::<Plan>(place, PLAN) {
+        Read::NotThere => Works::No,
+        Read::Known(_) => Works::Yes,
+        Read::NotKnown(_) => Works::NotKnown,
+    }
+}
+
 /// Refuses while an upgrade works.
 pub fn may_change(place: &Place) -> Result<(), ProgramNo> {
-    match stored::<Plan>(place, PLAN) {
-        Read::NotThere => Ok(()),
-        Read::Known(_) => Err(ProgramNo::Upgrading),
-        Read::NotKnown(_) => Err(ProgramNo::UpgradeNotKnown),
+    match works(place) {
+        Works::No => Ok(()),
+        Works::Yes => Err(ProgramNo::Upgrading),
+        Works::NotKnown => Err(ProgramNo::UpgradeNotKnown),
     }
 }
 
