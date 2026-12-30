@@ -164,14 +164,12 @@ fn who_gains(state: &SpaceState, op: &SpaceOp) -> BTreeSet<Grantee> {
     }
 }
 
-/// The places after `place` at which one of these grantees lost something.
+/// The places at which one of these grantees lost something.
 fn losses(
-    account: &dyn AccountView,
-    of: AccountId,
-    place: ChainSeq,
+    out: Read<Vec<TakenOut>>,
     grantees: &BTreeSet<Grantee>,
 ) -> Result<Vec<ChainSeq>, SpaceRefusal> {
-    let out = match account.taken_out_after(of, place) {
+    let out = match out {
         Read::Known(out) => out,
         Read::NotThere | Read::NotKnown(_) => return Err(SpaceRefusal::TeamLogUnreadable),
     };
@@ -223,13 +221,8 @@ pub(crate) fn lost_while_it_waited(
     let here = state.account();
     let named = look_up(account, here, &record.team)?;
     let read = read_up_to(account, here, &record.team, named)?;
-    let newest = match account.place_before(until) {
-        Read::Known(newest) => newest,
-        Read::NotThere => return Ok(false),
-        Read::NotKnown(_) => return Err(SpaceRefusal::TeamLogUnreadable),
-    };
-    let losses = losses(account, here, read, &gains)?;
-    Ok(losses.into_iter().any(|at| at <= newest))
+    let losses = losses(account.taken_out_until(read, until), &gains)?;
+    Ok(!losses.is_empty())
 }
 
 /// Refuses an entry that gives something to somebody who was taken out after the place that it names. `named`
@@ -257,7 +250,8 @@ pub(crate) fn check_gains(
             return Ok(());
         }
         let read = read_up_to(account, *of, log, guest)?;
-        return match losses(account, *of, read, &gains)?.into_iter().max() {
+        let losses = losses(account.taken_out_after(*of, read), &gains)?;
+        return match losses.into_iter().max() {
             Some(taken_out) => Err(SpaceRefusal::TakenOutAfterThePlace {
                 named: *log,
                 taken_out,
@@ -274,7 +268,8 @@ pub(crate) fn check_gains(
         return Err(SpaceRefusal::TeamLogLost { named: *team });
     }
     let read = read_up_to(account, here, team, named)?;
-    match losses(account, here, read, &gains)?.into_iter().max() {
+    let losses = losses(account.taken_out_after(here, read), &gains)?;
+    match losses.into_iter().max() {
         Some(taken_out) if !mutant!("spaces_rekey_removal_unread") => {
             Err(SpaceRefusal::TakenOutAfterThePlace {
                 named: *team,

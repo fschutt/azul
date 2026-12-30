@@ -404,7 +404,7 @@ impl AccountView for View<'_> {
         Read::NotKnown(Why::NoAnswer)
     }
     /// Asked at the end of a wait. No entry of these logs waits, because the devices say the time themselves.
-    fn place_before(&self, _time: UnixTime) -> Read<ChainSeq> {
+    fn taken_out_until(&self, _place: ChainSeq, _time: UnixTime) -> Read<Vec<TakenOut>> {
         Read::NotKnown(Why::NoAnswer)
     }
     /// The same.

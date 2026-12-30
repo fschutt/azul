@@ -571,18 +571,13 @@ impl AccountView for FakeAccount {
         }
     }
 
-    fn place_before(&self, time: Stamp) -> Read<ChainSeq> {
+    fn taken_out_until(&self, place: ChainSeq, time: Stamp) -> Read<Vec<TakenOut>> {
         if self.log_is_damaged {
             return Read::NotKnown(Why::NoAnswer);
         }
-        let later = self.written.iter().find(|(_, at)| **at >= time);
-        match later {
-            Some((place, _)) => match place.get().checked_sub(1) {
-                Some(before) => Read::Known(seq(before)),
-                None => Read::NotThere,
-            },
-            None => Read::Known(self.log.newest),
-        }
+        let is_later = |out: &TakenOut| self.written.get(&out.at).is_some_and(|at| *at >= time);
+        let after = self.taken_out.iter().filter(|out| out.at > place);
+        Read::Known(after.filter(|out| !is_later(out)).cloned().collect())
     }
 
     /// The people as they are now. A test that wants to know about an earlier time asks before it changes them.

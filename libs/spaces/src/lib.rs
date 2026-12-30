@@ -25,7 +25,10 @@
 //! | `apply`, `Admitted`, `SpaceEffects`, `replay`: the deterministic apply | [`apply`](mod@apply) | 5.9, 5.5, 5.6 |
 //! | `epoch_authorized`, `SpaceChains`, `chain_visible_to`: authorized key epochs | [`epochs`] | 5.5, 5.4 |
 //! | `access`, `Principal`: what a node checks per connection | [`access`](mod@access) | 2.4, 5.15 M6 |
+//! | `settle`: entries that wait for their time | [`waits`] | 7.5 |
+//! | `check_tables`: the tables beside a new key | [`tables`] | 5.9 |
 //! | `Writers`: who could write at an earlier moment, for the check of the space's log | [`writers`] | 5.9, 5.13 |
+//! | `OtherTeam`: the same for somebody of an account whose log is not at hand | [`guests`] | 5.12 |
 //! | `charge`, `Charge`: whose quota a write counts against | [`charge`](mod@charge) | 5.4, 6.10 S14 |
 //!
 //! THE FLOW of one entry, for the node and for every device: `verify_entry` checks the signatures and
@@ -144,6 +147,7 @@ pub mod charge;
 pub mod codec;
 pub mod epochs;
 pub mod grant;
+pub mod guests;
 pub mod keep;
 pub mod kind;
 pub mod ops;
@@ -178,6 +182,7 @@ pub use grant::{
     capability_hash, Deletes, Grant, GrantState, Grantee, Payer, ShareId, Source,
     CAPABILITY_HASH_DOMAIN,
 };
+pub use guests::{Belongs, GuestsNow, InGroup, OtherTeam, Stood, ToAsk};
 pub use keep::{HistoryDays, Keep, LockDays, LockRule};
 pub use kind::{HistoryMode, SpaceKind};
 pub use ops::{GrantTo, RekeyReason, SpaceOp, SpaceOpName, TableName};

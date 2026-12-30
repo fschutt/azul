@@ -86,6 +86,7 @@ use azlin_teamlog::{Counts, DeviceState, LostBy, NotReadSoFar, TeamState, Then};
 
 use crate::apply::WaitEnd;
 use crate::grant::Grantee;
+use crate::guests::OtherTeam;
 use crate::ops::{GrantTo, RekeyReason, SpaceOp};
 use crate::role::{role_caps, union, Caps, SpaceRole};
 use crate::state::{EntryRecord, SpaceState};
@@ -144,6 +145,8 @@ enum When {
 pub struct Writers<'a> {
     pub(crate) space: &'a SpaceState,
     teams: &'a [&'a TeamState],
+    /// What proofs have shown of accounts whose log is not at hand.
+    pub(crate) others: &'a [&'a dyn OtherTeam],
     pub(crate) now: UnixTime,
     /// For each grantee its roles, in the order in which they began to count.
     pub(crate) roles: BTreeMap<Grantee, Vec<Role>>,
@@ -182,6 +185,7 @@ impl<'a> Writers<'a> {
         Writers {
             space,
             teams,
+            others: &[],
             now,
             roles: roles_of(space),
             named: teams.iter().filter_map(of_a_team).collect(),
@@ -381,6 +385,7 @@ impl<'a> Writers<'a> {
         };
         let team = match self.team(account) {
             Some(team) if self.space.is_created() => team,
+            None if self.space.is_created() => return self.still_by_proofs(author),
             Some(_) | None => return Read::NotKnown(Why::NoAnswer),
         };
         let member = &author.member;
@@ -862,6 +867,9 @@ impl Members for Writers<'_> {
             }
             Home::Elsewhere { account, log } => (account, log),
         };
+        if self.team(here).is_none() || self.team(account).is_none() {
+            return self.writer_by_proofs(author, at);
+        }
         // A guest names a place of the team's log as well. No later entry may name an older one, so with a
         // made-up number he would keep everybody else from writing.
         let team_here = self.team_at(here, at.team_log);

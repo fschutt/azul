@@ -10,6 +10,7 @@ use azlin_chain::{
     RestoreRows, RestoreTrust, Restores,
 };
 use azlin_known::{Read, Why};
+use azlin_policy::Policy;
 use azlin_regbase::{CosignedBy, DocumentKey, StrongColumns};
 use azlin_seams::{
     AccountId, AccountKind, ChainSeq, DeviceId, Entropy, EntropyError, Epoch, FakeScheme, Hash48,
@@ -100,7 +101,7 @@ impl Team {
     fn new(n: u8) -> Team {
         let mut team = Team {
             account: account(n),
-            state: TeamState::empty(account(n), AccountKind::Team),
+            state: TeamState::empty(account(n)),
             entries: Vec::new(),
             after: Vec::new(),
             restores: Restores::new(),
@@ -111,6 +112,7 @@ impl Team {
             member_keys: keys(vec![201; SIGNING_KEYS]),
             device_keys: keys(vec![1; SIGNING_KEYS]),
             random: account_random(n),
+            policy: Policy::defaults(AccountKind::Team),
         };
         team.adds(1, &[], genesis, 1_000);
         team

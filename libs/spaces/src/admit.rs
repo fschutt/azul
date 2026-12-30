@@ -288,13 +288,15 @@ pub trait AccountView {
     /// of it is left.
     fn last_common(&self, of: AccountId, place: &Place) -> Read<ChainSeq>;
 
-    /// The place of the last entry in the log of the space's account that the leader stamped before this time
-    /// (`azlin_teamlog::TeamState::last_place_before`). [`Read::NotThere`]: there was none.
-    fn place_before(&self, time: Stamp) -> Read<ChainSeq>;
+    /// Everybody of the space's account who lost something after this place of its log and before this time, by
+    /// `azlin_teamlog::Loss::since`. An order that waited is among them as soon as it counts, also when no entry
+    /// came after it.
+    fn taken_out_until(&self, place: ChainSeq, time: Stamp) -> Read<Vec<TakenOut>>;
 
-    /// This device of the space's account as it stood at that place, for an entry whose wait is over at `time`.
-    /// [`Read::NotThere`]: the log did not have it. The time lies before the entry that is checked, or it is
-    /// now, so the log is at hand that far.
+    /// This device of the space's account as it stood right before `time`, for an entry whose wait is over then:
+    /// at the last place that the leader stamped before it (`azlin_teamlog::TeamState::last_place_before`), and
+    /// with the orders that waited until then. [`Read::NotThere`]: the log did not have it. The time lies before
+    /// the entry that is checked, or it is now, so the log is at hand that far.
     fn signer_at(&self, device: DeviceId, time: Stamp) -> Read<SignerThen>;
 
     /// Everybody who was taken out after this place of the log of a team: `azlin_teamlog::Then::taken_out_after`
