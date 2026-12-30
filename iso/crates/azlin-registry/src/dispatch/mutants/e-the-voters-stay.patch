@@ -1,0 +1,14 @@
+# row: W1S9I-e-the-voters-stay
+# why: a server that the operator took out goes on voting, because the step has the keys of the map alone
+# killers: azlin-registry:a_newer_map_brings_its_keys_and_voters_in_one_step
+diff --git a/iso/crates/azlin-registry/src/dispatch/map.rs b/iso/crates/azlin-registry/src/dispatch/map.rs
+--- a/iso/crates/azlin-registry/src/dispatch/map.rs
++++ b/iso/crates/azlin-registry/src/dispatch/map.rs
+@@ -306,7 +306,6 @@
+     Ok(Applied {
+         changes: vec![
+             Change::PutAnchors(anchors),
+-            Change::PutVoters(voters),
+             Change::PutTakenMap(taken),
+         ],
+         events: Vec::new(),

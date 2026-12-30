@@ -2,9 +2,9 @@ use azlin_proto::time::days_from_civil;
 use azlin_proto::units::{ByteSize, NodeClock, Throughput, UnixSecs};
 
 use super::{BudgetRules, DownloadBudget, MonthKey};
-use crate::plan::Pace;
+use crate::plan::{Pace, SlowRate};
 
-const SLOW: Throughput = Throughput::mb_per_sec(2);
+const SLOW: SlowRate = SlowRate::fixed(Throughput::mb_per_sec(2));
 
 fn rules(quota: ByteSize) -> BudgetRules {
     BudgetRules {

@@ -6,19 +6,25 @@ use azlin_creds::AppPerms;
 use azlin_proto::contract4::native::Status;
 use azlin_proto::units::ByteSize;
 use azlin_regbase::SpaceId;
-use azlin_wire::ids::{LogName, MapEpoch, ObjectVersion, RecordNumber};
+use azlin_wire::head::Header as _;
+use azlin_wire::ids::{MapEpoch, MapHash, MapMark};
 use azlin_wire::refuse::{
     BadRequest, Conflict, Lost, MapStale, NotFound, NotSealed, QuotaExceeded, QuotaLine, Refusal,
-    RetryAfter, UnsupportedVerb, WhyBad, WhyNotSealed, WhyWait,
+    RetryAfter, WhyBad, WhyNotSealed, WhyWait,
 };
-use azlin_wire::values::Amount;
-use azlin_wire::verbs::ObjectGetAnswer;
+use azlin_wire::values::{Amount, Count, ObjectLength};
+use azlin_wire::verbs::{After, ObjectGetAnswer, ObjectList, Objects, WhichObjects};
 
 use super::super::between::Gone;
 use super::super::session::Guest;
 use super::super::test_bed::*;
 use super::super::verbs::Rules;
 use super::*;
+
+/// What the node sees of a pack with old records of a conversation: its mark, and after it as much as it looks at.
+fn records() -> Vec<u8> {
+    [&b"azlin-records-1\n"[..], &azlin_proto::random_vec(9_000)].concat()
+}
 
 fn no_upload() -> Refusal {
     let what = Missing::Upload;
@@ -51,8 +57,36 @@ async fn a_pack_that_is_not_sealed_is_refused_before_a_shard() {
         let got = bed.ask(&alice, bed.put(HERS, &bytes), &bytes).await;
         assert_eq!(got.refused(), NotSealed { why }.into());
     }
+    // as old records of a conversation, a file and a pack of files are refused too: a node could never read them as records
+    for bytes in [text, pack(5_000)] {
+        let ask = PackPut {
+            class: ObjectClass::Records,
+            ..bed.put(HERS, &bytes)
+        };
+        let got = bed.ask(&alice, ask, &bytes).await;
+        let why = WhyNotSealed::BadMagic;
+        assert_eq!(got.refused(), NotSealed { why }.into());
+    }
     let entries = bed.desk.entries();
     assert!(entries.is_empty(), "something was written: {entries:?}");
+}
+
+/// A node reads a pack with records whole when it takes the place of the rows. RED when one that is too long for that is stored: the log can then
+/// never be tidied up with it, and the account pays for it.
+#[tokio::test]
+async fn a_pack_of_records_that_is_too_long_is_refused() {
+    let bed = Bed::new();
+    let alice = bed.alice().await;
+    let ask = |length: u64| PackPut {
+        class: ObjectClass::Records,
+        length: ObjectLength::new(length).unwrap(),
+        ..bed.put(HERS, &records())
+    };
+    let most = RECORD_PACK_MAX.get();
+    let field = "length";
+    let got = bed.ask(&alice, ask(most + 1), &records()).await;
+    assert_eq!(got.refused(), Refusal::from(Bad::OverLimit { field }));
+    assert!(bed.desk.entries().is_empty());
 }
 
 /// RED when a pack is there before its commit, or when a byte of it is another one after it.
@@ -75,8 +109,8 @@ async fn a_pack_is_there_after_its_commit_and_not_before() {
     assert_eq!(got.body, bytes);
     assert!(got.longest <= PIECE, "{}", got.longest);
     let read = got.done::<ObjectGetAnswer>();
-    assert_eq!(read.version, told.version);
     assert_eq!(read.hash, azlin_content::pack::pack_name(&bytes));
+    assert_eq!(read.whole.get(), bytes.len() as u64);
 }
 
 /// RED when the hash of the header is believed: a pack that was changed on its way then has the name of the right
@@ -163,11 +197,12 @@ async fn a_commit_whose_answer_got_lost_counts_once() {
 
         let got = bed.ask(&alice, ask.clone(), b"").await;
         let told = got.done::<PackCommitAnswer>();
-        let read = bed.read(&alice, &name).await;
-        assert_eq!(read.done::<ObjectGetAnswer>().version, told.version);
-        // and whoever loses this answer too hears the same again
+        assert_eq!(bed.read(&alice, &name).await.body, bytes);
+        // and whoever loses this answer too hears that it is there since then
         let got = bed.ask(&alice, ask, b"").await;
-        assert_eq!(got.done::<PackCommitAnswer>(), told, "{fault:?}");
+        let once_more = got.done::<PackCommitAnswer>();
+        let since = (once_more.again, once_more.time);
+        assert_eq!(since, (Again::Already, told.time), "{fault:?}");
     }
 }
 
@@ -231,44 +266,33 @@ async fn a_cancel_without_an_answer_is_asked_again() {
     assert_eq!(cancelled(&bed, &alice, upload).await, Cancelled::Committed);
 }
 
-/// RED when a condition is not judged, or judged against another version than the one that is there.
+/// An object never changes: whoever has read it once has read it for good. RED when a second upload puts other bytes under a
+/// name, and when the same bytes count as a mistake: a device that lost its answer sends them once more.
 #[tokio::test]
-async fn a_condition_names_what_has_to_be_there() {
+async fn a_name_has_its_bytes_for_good() {
     let bed = Bed::new();
     let alice = bed.alice().await;
+    let (bytes, other) = (pack(500), pack(500));
+    let first = bed.part(&alice, "index/0001", &bytes).await;
+    let first = first.done::<PackCommitAnswer>();
+    assert_eq!(first.again, Again::Now);
+
+    bed.desk.around().now = NOW + 60;
+    let same = bed.part(&alice, "index/0001", &bytes).await;
+    let same = same.done::<PackCommitAnswer>();
+    assert_eq!((same.again, same.time), (Again::Already, first.time));
+
+    let hash = azlin_content::pack::pack_name(&bytes);
+    let got = bed.part(&alice, "index/0001", &other).await;
+    assert_eq!(got.refused(), conflict(Lost::OtherBytes { hash }));
     let name = part("index/0001");
-    let try_it = |condition| {
-        let (bed, alice, name) = (&bed, &alice, name.clone());
-        async move {
-            let bytes = pack(500);
-            let sent = bed.ask(alice, bed.put_part(HERS, &bytes), &bytes).await;
-            let upload = sent.done::<PackPutAnswer>().upload;
-            let ask = PackCommit {
-                condition,
-                ..commit(HERS, upload, name)
-            };
-            bed.ask(alice, ask, b"").await
-        }
-    };
-    let nothing = ObjectVersion::new(77).unwrap();
-    let got = try_it(Condition::Replaces { version: nothing }).await;
+    assert_eq!(bed.read(&alice, &name).await.body, bytes);
+
+    // somebody deleted it, and it can come back: until then the name stays taken
+    bed.hide(&name);
+    let got = bed.part(&alice, "index/0001", &bytes).await;
     assert_eq!(got.refused(), conflict(Lost::NoObject));
-
-    let first = try_it(Condition::New).await.done::<PackCommitAnswer>();
-    let version = first.version;
-    let got = try_it(Condition::New).await;
-    assert_eq!(got.refused(), conflict(Lost::Version { version }));
-    // the group ended that upload, and it holds nothing any more
-    assert_eq!(bed.desk.entries().last(), Some(&"Commit"));
-
-    let next = try_it(Condition::Replaces { version }).await;
-    let next = next.done::<PackCommitAnswer>().version;
-    assert!(next > version);
-    let got = try_it(Condition::Replaces { version }).await;
-    let there = conflict(Lost::Version { version: next });
-    assert_eq!(got.refused(), there);
-    let last = try_it(Condition::Any).await.done::<PackCommitAnswer>();
-    assert!(last.version > next);
+    assert_eq!(bed.read(&alice, &name).await.status(), Status::NotFound);
 }
 
 /// RED when the id of an upload is enough: whoever guesses or overhears one then gives the bytes of another device
@@ -389,20 +413,24 @@ async fn an_account_holds_no_more_than_it_paid_for() {
     bed.store(&alice, HERS, &two).await;
 }
 
-/// The device chose this server by a map that is not the newest one. RED when nobody compares the numbers.
+/// The device chose this server by a map that is not the newest one. RED when nobody compares the numbers, or only them.
 #[tokio::test]
 async fn whoever_goes_by_an_old_map_hears_of_the_new_one() {
     let bed = Bed::new();
     let alice = bed.alice().await;
     let bytes = pack(1_000);
     let old = bed.put(HERS, &bytes);
-    bed.desk.around().map = Some(4);
-    let got = bed.ask(&alice, old.clone(), &bytes).await;
-    let epoch = MapEpoch::new(4).unwrap();
-    assert_eq!(got.refused(), MapStale { epoch }.into());
+    // a newer one, and one that has the same number and says something else
+    let hash = MapHash::of("another map with the number 3");
+    let another = MapMark::new(MapEpoch::new(3).unwrap(), hash).unwrap();
+    for map in [map_number(4), another] {
+        bed.desk.around().map = Some(map);
+        let got = bed.ask(&alice, old.clone(), &bytes).await;
+        assert_eq!(got.refused(), MapStale { map }.into());
+    }
     assert!(bed.desk.entries().is_empty());
     // this node has not heard of the map of the device yet, and it can take the pack all the same
-    bed.desk.around().map = Some(2);
+    bed.desk.around().map = Some(map_number(2));
     let got = bed.ask(&alice, old, &bytes).await;
     assert_eq!(got.status(), Status::Ok);
 }
@@ -424,21 +452,36 @@ async fn a_node_that_is_busy_says_so_before_it_writes() {
     assert_eq!(got.status(), Status::Overloaded);
 }
 
-/// A checkpoint takes the place of records of a log, and this node has no logs yet. RED when it says "done".
+/// A pack with the old messages of a conversation has the name of a pack. RED when it is listed among the files: a device that
+/// builds its index anew would take the messages for a file.
 #[tokio::test]
-async fn a_checkpoint_of_a_log_is_not_built() {
+async fn a_pack_of_records_is_no_pack_of_files() {
     let bed = Bed::new();
     let alice = bed.alice().await;
-    let bytes = pack(1_000);
-    let upload = bed.upload(&alice, HERS, &bytes).await;
-    let covers = Covers::Log {
-        log: LogName::from_bytes([4; 16]),
-        through: RecordNumber::FIRST,
+    let (file, _) = bed.store(&alice, HERS, &pack(1_000)).await;
+    let bytes = records();
+    let ask = PackPut {
+        class: ObjectClass::Records,
+        ..bed.put(HERS, &bytes)
     };
-    let ask = PackCommit {
-        covers,
-        ..commit(HERS, upload, name_of(&bytes))
-    };
-    let got = bed.ask(&alice, ask, b"").await;
-    assert_eq!(got.refused(), UnsupportedVerb {}.into());
+    let upload = bed.ask(&alice, ask, &bytes).await;
+    let upload = upload.done::<PackPutAnswer>().upload;
+    let records = name_of(&bytes);
+    let got = bed
+        .ask(&alice, commit(HERS, upload, records.clone()), b"")
+        .await;
+    got.done::<PackCommitAnswer>();
+    for (class, wanted) in [(ObjectClass::Pack, file), (ObjectClass::Records, records)] {
+        let ask = ObjectList {
+            space: HERS,
+            class,
+            which: WhichObjects::There,
+            after: After::Start,
+            most: Count::new(10).unwrap(),
+        };
+        let got = bed.ask(&alice, ask, b"").await;
+        let objects = Objects::decode(&got.body).unwrap().objects.into_vec();
+        let names: Vec<ObjectName> = objects.into_iter().map(|object| object.name).collect();
+        assert_eq!(names, [wanted], "{class:?}");
+    }
 }

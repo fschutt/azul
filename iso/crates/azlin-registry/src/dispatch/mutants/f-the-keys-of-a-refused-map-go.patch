@@ -1,0 +1,15 @@
+# row: W1S9I-f-the-keys-of-a-refused-map-go
+# why: the map keys that came with a refused map are thrown away, the one that ends a stolen key too
+# killers: azlin-registry:the_keys_of_a_refused_map_stay
+diff --git a/iso/crates/azlin-registry/src/dispatch/map.rs b/iso/crates/azlin-registry/src/dispatch/map.rs
+--- a/iso/crates/azlin-registry/src/dispatch/map.rs
++++ b/iso/crates/azlin-registry/src/dispatch/map.rs
+@@ -239,7 +239,7 @@
+     };
+     let is_refused = matches!(applied.reply, MapReply::Refused(_));
+     let mut changes = match cmd {
+-        MapCmd::First { .. } if is_refused => return Ok(applied),
++        _ if is_refused => return Ok(applied),
+         MapCmd::First { issuer, .. } => vec![Change::PutIssuer(*issuer)],
+         MapCmd::Next(_) | MapCmd::Keys(_) => Vec::new(),
+     };

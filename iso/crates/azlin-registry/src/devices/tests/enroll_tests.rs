@@ -1,24 +1,54 @@
 //! A new device asks: who may, how many may wait, and what a second question changes.
 
-use azlin_regbase::{AccountId, MemberId, MemberKind, SealedBlob};
+use azlin_regbase::{AccountId, DeviceId, MemberId, MemberKind, SealedBlob};
 
 use super::support::*;
 use crate::devices::{
-    Begun, DeviceRefusal, EnrollBegin, DEVICES_PER_MEMBER_HARD_MAX, MAX_PENDING_PER_MEMBER,
+    Begun, DeviceRefusal, EnrollBegin, Vouched, DEVICES_PER_MEMBER_HARD_MAX, MAX_PENDING_PER_MEMBER,
 };
 use crate::rows::{
     DeviceEvidence, DeviceState, MemberState, RevocationRow, RevocationSubject, RevokeReason,
 };
 use crate::store::{Change, RegistryRead};
 
+/// A thousand strangers know Alice's number and ask to come in as her new device. Each of them has a good word of the sign-in, for himself
+/// or for another device. None takes a place, and none hears whether there is an Alice. Then her own laptop asks.
+#[test]
+fn a_thousand_strangers_leave_the_owner_a_place() {
+    let mut w = World::business();
+    let (alice, bob) = (w.alice, w.bob);
+    let nobody = MemberId::from_bytes([0xcc; 16]);
+    let before = w.devices_of(alice);
+    for n in 0..1_000u16 {
+        let mut id = [0xee; 16];
+        id[..2].copy_from_slice(&n.to_be_bytes());
+        let device = DeviceId::from_bytes(id);
+        let cmd = |member| EnrollBegin {
+            device,
+            ..w.asks(member, &new_device(77))
+        };
+        let (as_alice, as_nobody) = (cmd(alice), cmd(nobody));
+        let elsewhere = AccountId::from_bytes([0xcc; 16]);
+        let word = match n % 3 {
+            0 => Vouched::for_tests(w.account, bob, device),
+            1 => Vouched::for_tests(elsewhere, alice, device),
+            _ => Vouched::for_tests(w.account, alice, DeviceId::from_bytes([0xdd; 16])),
+        };
+        for cmd in [as_alice, as_nobody] {
+            let asked = w.run_with(NOW, &word, &cmd);
+            assert_eq!(refusal(&asked), DeviceRefusal::NobodyVouches, "{n}");
+        }
+    }
+    assert_eq!(w.devices_of(alice), before);
+    assert_eq!(reply(&w.begin(alice, &new_device(78))), Begun::Waits);
+}
+
 /// Devices that wait take a place too. One that is taken out gives its place back.
 #[test]
 fn s9c_06_the_device_limit_counts_active_and_pending_devices() {
     let mut w = World::business();
-    let (account, alice, bob) = (w.account, w.alice, w.bob);
-    assert!(w.f.set_account(account, |row| {
-        row.policy.core.max_devices_per_member = 2;
-    }));
+    let (alice, bob) = (w.alice, w.bob);
+    w.rules.max_devices_per_member = 2;
     let new = new_device(80);
     assert_eq!(refusal(&w.begin(bob, &new)), DeviceRefusal::DevicesFull);
     assert!(w.f.reg.device(&new.id).unwrap().is_none());
@@ -64,9 +94,7 @@ fn s9c_06_pending_enrollments_are_capped_and_revoked_devices_do_not_count() {
 fn s9c_06_a_policy_above_the_hard_maximum_is_clamped() {
     let mut w = World::business();
     let (account, alice) = (w.account, w.alice);
-    assert!(w.f.set_account(account, |row| {
-        row.policy.core.max_devices_per_member = 200;
-    }));
+    w.rules.max_devices_per_member = 200;
     for _ in 1..DEVICES_PER_MEMBER_HARD_MAX {
         w.f.add_device(account, alice, DeviceState::Active);
     }

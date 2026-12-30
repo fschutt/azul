@@ -155,6 +155,12 @@ contexts! {
     ///
     /// Caller: S15e `BoundSecret::binding_key_id`.
     BINDING_KEY_ID = "azlin 2026-11 binding key id v1";
+
+    /// The id of the key with which the names in the team log of an account are sealed. Cites
+    /// planning/architecture.md section 5.9 (`sealed`); lane W1-S17c2, whose fields are sealed with it.
+    ///
+    /// Caller: [`NamesKey::id`](crate::strong::names::NamesKey::id).
+    NAMES_KEY_ID = "azlin 2026-12 names key id v1";
 }
 
 /// The key derived from `key` under `ctx`: BLAKE3 `derive_key` (the KDF role of azlin-crypto), one

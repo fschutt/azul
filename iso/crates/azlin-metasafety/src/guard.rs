@@ -18,7 +18,10 @@ use crate::crashloop::{
 };
 use crate::dryrun::ApplyFailure;
 use crate::entry::EntryHash;
-use crate::skip::{verify_skip, SignedSkip, SkipError, SkipPlace, SkipStore, Waiting, MAX_SKIPS};
+use crate::skip::{
+    verify_skip, NotASkip, SignedSkip, SkipError, SkipPlace, SkipRecord, SkipStore, Waiting,
+    MAX_SKIPS,
+};
 
 /// This entry is passed over by the operator's word. Only [`Guard::before`] makes one. The server writes its number and its hash into the
 /// state in the transaction that also moves the number of the last entry.
@@ -42,13 +45,33 @@ impl PassOver {
     }
 }
 
+/// An entry that a server leaves alone, and why.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LeftAlone {
+    /// It stopped this server three times.
+    Stops(Stuck),
+    /// The operator's word to pass it over lies here and does not count any more, for example because the map key was ended since then. The
+    /// other servers may have passed the entry over, so this one does not try it. It waits for a word that counts, or for a snapshot.
+    SkipDoesNotHold { at: Stuck, why: SkipError },
+}
+
+impl LeftAlone {
+    /// The entry.
+    #[must_use]
+    pub const fn at(&self) -> Stuck {
+        match self {
+            LeftAlone::Stops(at) | LeftAlone::SkipDoesNotHold { at, .. } => *at,
+        }
+    }
+}
+
 /// What the server does with the next entry.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Step {
     Apply,
     PassOver(PassOver),
-    /// It killed this server three times. The server applies neither this entry nor a later one.
-    Stuck(Stuck),
+    /// The server applies neither this entry nor a later one.
+    Stuck(LeftAlone),
 }
 
 /// What became of a skip that AzCtl sent.
@@ -68,7 +91,8 @@ pub enum Taken {
 pub enum Retry {
     /// The note is off the disk. The server tries the entry again, as often as the first time.
     TriesAgain,
-    /// A skip for this entry lies here. The server passes it over and does not try it.
+    /// A skip for this entry lies here. The server does not try it, also when the skip does not count any more: the other servers may
+    /// have passed the entry over.
     SkipWaits,
     /// This server does not leave this entry alone: it has it behind it, comes to it later, or is stuck at another one.
     NotStuck { applied: LogIndex },
@@ -86,21 +110,29 @@ pub enum GuardError {
 }
 
 /// Whether the entry that comes next needs a note.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 enum Run {
     /// Nothing was applied since the start or since a failure: the next entry is noted.
     First,
     /// The first entry went through.
     Going,
-    Stuck(Stuck),
+    Stuck(LeftAlone),
+}
+
+/// Whether a skip that lies here counts.
+#[derive(Debug, Clone)]
+enum Word {
+    Counts,
+    /// It counted when this server took it, and does not any more.
+    DoesNot(SkipError),
 }
 
 /// A skip that waits, with the entry it names.
 #[derive(Debug, Clone)]
 struct Pending {
     one: Waiting,
-    index: LogIndex,
-    entry: EntryHash,
+    at: Stuck,
+    word: Word,
 }
 
 /// The guard of one group on one server.
@@ -116,11 +148,14 @@ pub struct Guard<N, K> {
 }
 
 impl<N: MarkerStore, K: SkipStore> Guard<N, K> {
-    /// Reads the note and the skips at the start of the program. `applied` is the last entry that is committed on this server's disk. The
-    /// signature of each skip is checked again: the disk alone is no proof.
+    /// Reads the note and the skips at the start of the program. `applied` is the last entry that is committed on this server's disk.
+    ///
+    /// A skip for an entry that is behind this server is dropped, whoever signed it. The signature of each other one is checked again: the
+    /// disk alone is no proof. One that does not count any more does not keep the server from starting. The server goes on up to that
+    /// entry, stands still there and says which one it is ([`LeftAlone::SkipDoesNotHold`]), so a new skip can come.
     ///
     /// # Errors
-    /// One of the two cannot be read, or a skip in the list does not hold.
+    /// One of the two cannot be read, or what lies there is no skip: then it is not known which entry is to be passed over.
     pub fn start(
         mut notes: N,
         mut skips: K,
@@ -131,15 +166,19 @@ impl<N: MarkerStore, K: SkipStore> Guard<N, K> {
     ) -> Result<Guard<N, K>, GuardError> {
         let mut waiting = Vec::new();
         for one in skips.load().map_err(SkipError::Store)? {
-            let skip = verify_skip(&one.signed, &place, trust, one.taken)?;
-            let (index, entry) = (skip.record().index, skip.record().entry);
-            if index > applied {
-                waiting.push(Pending { one, index, entry });
+            let at = named_in(&one.signed).map_err(SkipError::from)?;
+            if at.index <= applied {
+                continue;
             }
+            let word = match verify_skip(&one.signed, &place, trust, one.taken) {
+                Ok(_) => Word::Counts,
+                Err(why) => Word::DoesNot(why),
+            };
+            waiting.push(Pending { one, at, word });
         }
         let run = match on_start(&mut notes, applied, &release)? {
             Start::Clean | Start::Again { .. } => Run::First,
-            Start::Stuck(stuck) => Run::Stuck(stuck),
+            Start::Stuck(stuck) => Run::Stuck(LeftAlone::Stops(stuck)),
         };
         Ok(Guard {
             notes,
@@ -160,9 +199,9 @@ impl<N: MarkerStore, K: SkipStore> Guard<N, K> {
 
     /// The entry that this server leaves alone, for its line in the status and for the notice to the operator.
     #[must_use]
-    pub const fn stuck(&self) -> Option<Stuck> {
-        match self.run {
-            Run::Stuck(stuck) => Some(stuck),
+    pub fn stuck(&self) -> Option<LeftAlone> {
+        match &self.run {
+            Run::Stuck(left) => Some(left.clone()),
             Run::First | Run::Going => None,
         }
     }
@@ -178,13 +217,21 @@ impl<N: MarkerStore, K: SkipStore> Guard<N, K> {
                 applied: self.applied,
             });
         }
+        let at = Stuck { index, entry };
         // A skip that names another entry at this number is of another history and does not count for this one.
-        let mut waiting = self.waiting.iter();
-        if waiting.any(|skip| skip.index == index && skip.entry == entry) {
-            return Ok(Step::PassOver(PassOver { index, entry }));
+        if let Some(skip) = self.waiting.iter().find(|skip| skip.at == at) {
+            return Ok(match &skip.word {
+                Word::Counts => Step::PassOver(PassOver { index, entry }),
+                Word::DoesNot(why) => {
+                    let why = why.clone();
+                    let left = LeftAlone::SkipDoesNotHold { at, why };
+                    self.run = Run::Stuck(left.clone());
+                    Step::Stuck(left)
+                }
+            });
         }
-        match self.run {
-            Run::Stuck(stuck) if stuck == (Stuck { index, entry }) => Ok(Step::Stuck(stuck)),
+        match &self.run {
+            Run::Stuck(left) if left.at() == at => Ok(Step::Stuck(left.clone())),
             Run::Going => Ok(Step::Apply),
             Run::First | Run::Stuck(_) => {
                 before_apply(&mut self.notes, index, entry, &self.release)?;
@@ -217,14 +264,15 @@ impl<N: MarkerStore, K: SkipStore> Guard<N, K> {
     fn moved_to(&mut self, applied: LogIndex) -> Result<(), GuardError> {
         self.applied = applied;
         let before = self.waiting.len();
-        self.waiting.retain(|skip| skip.index > applied);
+        self.waiting.retain(|skip| skip.at.index > applied);
         let noted = self.run != Run::Going;
         self.run = Run::Going;
         if noted {
             self.notes.clear()?;
         }
         if self.waiting.len() != before {
-            self.keep()?;
+            let waiting = self.waiting.clone();
+            self.keep(&waiting)?;
         }
         Ok(())
     }
@@ -250,7 +298,7 @@ impl<N: MarkerStore, K: SkipStore> Guard<N, K> {
             ApplyFailure::Rule(_) => {
                 let start = count_stop(&mut self.notes, index, entry, &self.release)?;
                 self.run = match start {
-                    Start::Stuck(stuck) => Run::Stuck(stuck),
+                    Start::Stuck(stuck) => Run::Stuck(LeftAlone::Stops(stuck)),
                     Start::Clean | Start::Again { .. } => Run::First,
                 };
                 Ok(start)
@@ -258,7 +306,8 @@ impl<N: MarkerStore, K: SkipStore> Guard<N, K> {
         }
     }
 
-    /// Takes a skip that AzCtl sent: checks it and writes it to the disk before it answers.
+    /// Takes a skip that AzCtl sent: checks it and writes it to the disk before it answers. It takes the place of one for the same number
+    /// that does not count any more.
     ///
     /// # Errors
     /// Why it is not taken.
@@ -275,23 +324,30 @@ impl<N: MarkerStore, K: SkipStore> Guard<N, K> {
                 applied: self.applied,
             });
         }
-        if let Some(old) = self.waiting.iter().find(|skip| skip.index == index) {
-            return if old.entry == entry {
-                Ok(Taken::WaitedAlready)
-            } else {
-                Err(SkipError::AnotherForThisIndex(index).into())
-            };
+        let mut waiting = Vec::with_capacity(self.waiting.len() + 1);
+        for old in &self.waiting {
+            match &old.word {
+                Word::Counts if old.at == (Stuck { index, entry }) => {
+                    return Ok(Taken::WaitedAlready);
+                }
+                Word::Counts if old.at.index == index => {
+                    return Err(SkipError::AnotherForThisIndex(index).into());
+                }
+                Word::DoesNot(_) if old.at.index == index => {}
+                Word::Counts | Word::DoesNot(_) => waiting.push(old.clone()),
+            }
         }
-        if self.waiting.len() >= MAX_SKIPS {
+        if waiting.len() >= MAX_SKIPS {
             return Err(SkipError::TooMany.into());
         }
-        let one = Waiting { signed, taken: now };
-        self.waiting.push(Pending { one, index, entry });
-        if let Err(fault) = self.keep() {
-            // not on the disk: it does not count, and the operator hears that
-            self.waiting.pop();
-            return Err(fault);
-        }
+        waiting.push(Pending {
+            one: Waiting { signed, taken: now },
+            at: Stuck { index, entry },
+            word: Word::Counts,
+        });
+        // what is not on the disk does not count, and the operator hears that
+        self.keep(&waiting)?;
+        self.waiting = waiting;
         Ok(Taken::Waits)
     }
 
@@ -300,11 +356,11 @@ impl<N: MarkerStore, K: SkipStore> Guard<N, K> {
     /// # Errors
     /// The note could not be taken away. The server leaves the entry alone as before.
     pub fn retry(&mut self, at: Stuck) -> Result<Retry, GuardError> {
-        if self.waiting().any(|skip| skip == at) {
+        if self.waiting.iter().any(|skip| skip.at == at) {
             return Ok(Retry::SkipWaits);
         }
-        match self.run {
-            Run::Stuck(stuck) if stuck == at => {
+        match &self.run {
+            Run::Stuck(left) if left.at() == at => {
                 forget(&mut self.notes)?;
                 self.run = Run::First;
                 Ok(Retry::TriesAgain)
@@ -315,19 +371,26 @@ impl<N: MarkerStore, K: SkipStore> Guard<N, K> {
         }
     }
 
-    /// The entries for which a skip lies here, for the status.
+    /// The entries that this server passes over when it comes to them, for the status. One whose skip does not count any more is not among
+    /// them: AzCtl would take it for done.
     pub fn waiting(&self) -> impl Iterator<Item = Stuck> + '_ {
-        self.waiting.iter().map(|skip| Stuck {
-            index: skip.index,
-            entry: skip.entry,
+        self.waiting.iter().filter_map(|skip| match skip.word {
+            Word::Counts => Some(skip.at),
+            Word::DoesNot(_) => None,
         })
     }
 
-    fn keep(&mut self) -> Result<(), GuardError> {
-        let list: Vec<Waiting> = self.waiting.iter().map(|skip| skip.one.clone()).collect();
+    fn keep(&mut self, waiting: &[Pending]) -> Result<(), GuardError> {
+        let list: Vec<Waiting> = waiting.iter().map(|skip| skip.one.clone()).collect();
         self.skips.store(&list).map_err(SkipError::Store)?;
         Ok(())
     }
+}
+
+/// The entry that a skip names. This is no proof that the operator signed it.
+fn named_in(signed: &SignedSkip) -> Result<Stuck, NotASkip> {
+    let SkipRecord { index, entry, .. } = SkipRecord::from_bytes(&signed.record)?;
+    Ok(Stuck { index, entry })
 }
 
 #[cfg(test)]
