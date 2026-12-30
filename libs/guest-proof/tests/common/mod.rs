@@ -3,16 +3,16 @@
 
 use std::collections::BTreeMap;
 
-use azlin_chain::{HeadPin, Restores, Signed, TeamHead};
+use azlin_chain::{HeadPin, Restores, Running, Signed, TeamHead};
 use azlin_guest_proof::testkit::{device, member, Company, Servers};
 use azlin_guest_proof::{Account, Head, Keys, NoProof};
 use azlin_known::Read;
 use azlin_regbase::document_verifier;
-use azlin_seams::{ChainSeq, Hash48, KeyId, RestoreEpoch, SpaceId, Stamp};
+use azlin_seams::{ChainSeq, Hash48, KeyId, RestoreEpoch, SpaceId, Span, Stamp};
 use azlin_space_log::{Author, Home, Members, Position, Writer};
 use azlin_spaces::{
     apply_stored, Actor, Authority, Due, EntryText, GrantRole, GrantTo, GuestsNow, HistoryMode,
-    Judged, OtherTeam, Payer, SpaceKind, SpaceOp, SpaceState, ToAsk, Writers,
+    Judged, OtherTeam, Payer, RoleThen, SpaceKind, SpaceOp, SpaceState, ToAsk, Writers,
 };
 use azlin_teamlog::TeamState;
 use azlin_wire::verbs::{MemberProof, WhoIs};
@@ -60,13 +60,14 @@ impl<'a> Phone<'a> {
     ) -> Result<(), NoProof> {
         let signatures = document_verifier();
         let keys = Keys {
-            documents: self.servers,
+            documents: self.servers.documents(),
             signatures: &signatures,
         };
         let how = Head::New {
             pin: &mut self.pin,
             known: &self.restores,
             now: self.servers.time(now),
+            running: Running::since_the_start(Span::ZERO),
         };
         self.knows.take(who, head, proof, how, &keys)
     }
@@ -175,6 +176,31 @@ impl Folder {
         now: Stamp,
     ) -> Vec<ToAsk> {
         self.lists(logs, others, now, |lists| lists.to_ask(author, at))
+    }
+
+    /// What somebody was, for a device that has these logs and these proofs.
+    pub fn standing(
+        &self,
+        logs: &[&TeamState],
+        others: &[&dyn OtherTeam],
+        author: &Author,
+        at: &Position,
+        now: Stamp,
+    ) -> Read<RoleThen> {
+        self.lists(logs, others, now, |lists| lists.standing(author, at))
+    }
+
+    /// Whom that device has to ask about before it knows what somebody was.
+    pub fn to_ask_for_standing(
+        &self,
+        others: &[&dyn OtherTeam],
+        author: &Author,
+        at: &Position,
+        now: Stamp,
+    ) -> Vec<ToAsk> {
+        self.lists(&[], others, now, |lists| {
+            lists.to_ask_for_standing(author, at)
+        })
     }
 
     /// The guests who have left their company after these places.

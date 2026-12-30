@@ -41,7 +41,6 @@ pub(super) fn key_in(log: &TeamState, member: &MemberId) -> Result<PersonKey, No
     Ok(PersonKey {
         epoch: found.key_epoch,
         keys: strong_of(keys)?,
-        since: found.key_seq,
     })
 }
 
@@ -99,8 +98,14 @@ fn wrapped(wrap: KeyWrap, person: &Person) -> Option<WrappedKey> {
                 .ways
                 .all()
                 .any(|(_, way)| KeyId::of_kem(&way.seal) == to);
+            let is_company = person
+                .company
+                .as_ref()
+                .is_some_and(|company| KeyId::of_kem(company) == to);
             let kind = if is_way {
                 WrapKind::Recovery
+            } else if is_company {
+                WrapKind::Escrow
             } else {
                 WrapKind::MemberKey
             };

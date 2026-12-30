@@ -3,11 +3,12 @@
 use azlin_chain::ChainRefusal;
 use azlin_seams::{ChainSeq, Hash48};
 use azlin_spaces::SpaceRefusal;
+use azlin_wire::refuse::LogNames;
 
 use super::keys::KeyRefused;
 use super::sent::NotAnEntry;
 use crate::apply::{Code, Refusal};
-use crate::check::Places;
+use crate::check::{AccountSays, Places};
 
 /// Why a change is not taken. Nothing of it was written.
 ///
@@ -39,9 +40,14 @@ pub enum Refused {
     NotAFamily,
     #[error("the log of the team has no entry")]
     NoTeam,
-    /// The tables of the logs and of the guests, which come beside a new key.
-    #[error("a table beside a new key is not stored yet")]
+    /// The table with the places of the guests comes with the first guest, and there is none yet.
+    #[error("a table of guests is not stored yet")]
     TablesNotTaken,
+    /// These logs went on since somebody asked how far they go. The device asks for a new table and makes its entry once more.
+    #[error("the new key does not name the ends of these logs")]
+    Ends(LogNames),
+    #[error("the account: {}", .0.reason())]
+    Account(AccountSays),
     #[error(transparent)]
     List(#[from] ListSays),
     /// The new key names an entry of the files after which honest work would be lost, or one that the log does not have.
@@ -94,7 +100,9 @@ impl Refusal for Refused {
             Refused::NumberTaken
             | Refused::NotNewest { .. }
             | Refused::ReadOn(_)
+            | Refused::Ends(_)
             | Refused::NamesOldFiles => Code::Conflict,
+            Refused::Account(says) => says.code(),
             Refused::WriterNotKnown => Code::RetryAfter,
             Refused::List(says) => match says {
                 ListSays::NoEntry => Code::BadRequest,
@@ -125,6 +133,8 @@ impl Refusal for Refused {
             Refused::NotAFamily => "not_a_family",
             Refused::NoTeam => "no_team_log",
             Refused::TablesNotTaken => "tables_not_taken",
+            Refused::Ends(_) => "ends_of_logs",
+            Refused::Account(says) => says.reason(),
             Refused::NamesOldFiles => "names_old_files",
             Refused::WriterNotKnown => "writer_not_known",
             Refused::Key(_) => "wrapped_key",

@@ -16,9 +16,11 @@
 
 use std::io::{self, IoSlice, IoSliceMut};
 use std::mem::MaybeUninit;
-use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
+use std::os::fd::{AsFd, OwnedFd};
 use std::pin::Pin;
+use std::sync::Arc;
 use std::task::{ready, Context, Poll};
+use std::time::Duration;
 
 use rustix::io::Errno;
 use rustix::net::{
@@ -35,6 +37,9 @@ pub struct Line(AsyncFd<OwnedFd>);
 /// One end of a pair of sockets for the bytes of one thing: a question and its answer.
 #[derive(Debug)]
 pub struct Wire(AsyncFd<OwnedFd>);
+
+/// How often [`Shared::left`] looks when something waits to be read.
+const LOOK: Duration = Duration::from_secs(1);
 
 /// What a message says that is nothing but its handle.
 const A_WIRE: [u8; 1] = *b"w";
@@ -80,12 +85,24 @@ impl Line {
         watched(end, SocketType::SEQPACKET).map(Line)
     }
 
+    /// Lets so many bytes wait on the way to the other program, as far as the kernel gives that much. init hands the same end to each
+    /// program that comes after this one, and whoever had it before can have made the room small.
+    ///
+    /// # Errors
+    /// The kernel refuses it.
+    pub fn holds(&self, bytes: usize) -> io::Result<()> {
+        Ok(sockopt::set_socket_send_buffer_size(
+            self.0.get_ref(),
+            bytes,
+        )?)
+    }
+
     /// Sends `message` with `handle`, or says `WouldBlock` when too many wait on the line. The handle stays the caller's.
     ///
     /// # Errors
     /// Nobody has the other end, or the line is full.
-    pub fn give(&self, message: &[u8], handle: BorrowedFd<'_>) -> io::Result<()> {
-        let handles = [handle];
+    pub fn give(&self, message: &[u8], handle: impl AsFd) -> io::Result<()> {
+        let handles = [handle.as_fd()];
         let mut space = [MaybeUninit::uninit(); rustix::cmsg_space!(ScmRights(1))];
         let mut control = SendAncillaryBuffer::new(&mut space);
         if !control.push(SendAncillaryMessage::ScmRights(&handles)) {
@@ -110,10 +127,10 @@ impl Line {
     ///
     /// # Errors
     /// Nobody has the other end.
-    pub async fn send(&self, message: &[u8], handle: BorrowedFd<'_>) -> io::Result<()> {
+    pub async fn send(&self, message: &[u8], handle: impl AsFd) -> io::Result<()> {
         loop {
             let mut room = self.0.writable().await?;
-            match room.try_io(|_| self.give(message, handle)) {
+            match room.try_io(|_| self.give(message, &handle)) {
                 Ok(done) => return done,
                 Err(_full) => {}
             }
@@ -141,7 +158,7 @@ impl Line {
     /// As [`Line::give`].
     pub fn open(&self) -> io::Result<Wire> {
         let (ours, theirs) = Wire::pair()?;
-        self.give(&A_WIRE, theirs.as_fd())?;
+        self.give(&A_WIRE, &theirs)?;
         Ok(ours)
     }
 
@@ -206,17 +223,6 @@ impl Wire {
     pub fn of(end: OwnedFd) -> io::Result<Wire> {
         watched(end, SocketType::STREAM).map(Wire)
     }
-
-    /// How many bytes may wait on the way to the other program, in bytes. The kernel takes twice as much for its own tables.
-    ///
-    /// # Errors
-    /// The kernel refuses it.
-    pub fn holds(&self, bytes: usize) -> io::Result<()> {
-        Ok(sockopt::set_socket_send_buffer_size(
-            self.0.get_ref(),
-            bytes,
-        )?)
-    }
 }
 
 /// The error of the kernel for "the other side has let go" is the end of the bytes, whichever word it has for it.
@@ -227,7 +233,7 @@ fn ended(why: Errno) -> io::Error {
     }
 }
 
-impl AsyncRead for Wire {
+impl AsyncRead for &Wire {
     fn poll_read(
         self: Pin<&mut Self>,
         cx: &mut Context<'_>,
@@ -255,7 +261,7 @@ impl AsyncRead for Wire {
     }
 }
 
-impl AsyncWrite for Wire {
+impl AsyncWrite for &Wire {
     fn poll_write(
         self: Pin<&mut Self>,
         cx: &mut Context<'_>,
@@ -281,6 +287,93 @@ impl AsyncWrite for Wire {
 
     fn poll_shutdown(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<io::Result<()>> {
         Poll::Ready(rustix::net::shutdown(self.0.get_ref(), Shutdown::Write).map_err(ended))
+    }
+}
+
+impl AsyncRead for Wire {
+    fn poll_read(
+        self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        into: &mut ReadBuf<'_>,
+    ) -> Poll<io::Result<()>> {
+        Pin::new(&mut &*self).poll_read(cx, into)
+    }
+}
+
+impl AsyncWrite for Wire {
+    fn poll_write(
+        self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        bytes: &[u8],
+    ) -> Poll<io::Result<usize>> {
+        Pin::new(&mut &*self).poll_write(cx, bytes)
+    }
+
+    fn poll_flush(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Pin::new(&mut &*self).poll_flush(cx)
+    }
+
+    fn poll_shutdown(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Pin::new(&mut &*self).poll_shutdown(cx)
+    }
+}
+
+/// One end of a wire with two owners in this program: one reads the question, the other one writes the answer. It ends when both let go.
+#[derive(Debug, Clone)]
+pub struct Shared(Arc<Wire>);
+
+impl Shared {
+    #[must_use]
+    pub fn new(wire: Wire) -> Shared {
+        Shared(Arc::new(wire))
+    }
+
+    /// Returns when the other program has let go of its end. As long as something of it waits here unread, nobody can know that, and this looks
+    /// once in a while.
+    pub async fn left(&self) {
+        loop {
+            let Ok(mut there) = self.0 .0.readable().await else {
+                return;
+            };
+            let mut one = [0u8; 1];
+            let looked = there.try_io(|wire| {
+                let flags = RecvFlags::PEEK | RecvFlags::DONTWAIT;
+                Ok(rustix::net::recv(wire.get_ref(), &mut one, flags)?.1)
+            });
+            match looked {
+                Ok(Ok(0) | Err(_)) => return,
+                Ok(Ok(_)) => tokio::time::sleep(LOOK).await,
+                Err(_empty) => {}
+            }
+        }
+    }
+}
+
+impl AsyncRead for Shared {
+    fn poll_read(
+        self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        into: &mut ReadBuf<'_>,
+    ) -> Poll<io::Result<()>> {
+        Pin::new(&mut &*self.0).poll_read(cx, into)
+    }
+}
+
+impl AsyncWrite for Shared {
+    fn poll_write(
+        self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        bytes: &[u8],
+    ) -> Poll<io::Result<usize>> {
+        Pin::new(&mut &*self.0).poll_write(cx, bytes)
+    }
+
+    fn poll_flush(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Pin::new(&mut &*self.0).poll_flush(cx)
+    }
+
+    fn poll_shutdown(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Pin::new(&mut &*self.0).poll_shutdown(cx)
     }
 }
 

@@ -10,13 +10,16 @@
 //!   [`packs`], [`objects`] and [`heads`].
 //! - [`allowed`] is the way from a question to the store: whoever has the right gets a value, and the store hangs on it.
 //! - [`keys`] makes the proof of which node this is.
-//! - [`between`] has the types in which they talk, so that each can be a program of its own.
+//! - [`between`] has the types in which they talk, so that each can be a program of its own. On a server the door is one: `door/far.rs`
+//!   passes the questions on, and `served.rs` takes them.
 //! - [`settings`] is what the door is started with.
 //!
 //! What the verbs share: [`credential`] checks who somebody is, [`account`] what his account may do, and [`room`]
 //! how much it may hold.
+//! [`listed`] reads which objects there are.
 //! [`names`] and [`mark`] say how an object is called in the store, [`uploads`] and [`commit`] bring one there.
 //! [`limit`] is how long a client waits, and what it hears then.
+//! [`limits`] shares the node out among its customers.
 //! [`answer`] and [`reply`] are the way back to the client, and [`store`] is all that they know of the node.
 
 pub mod account;
@@ -34,6 +37,7 @@ pub mod keys;
 mod limit;
 pub mod limits;
 pub mod links;
+pub mod listed;
 pub mod log;
 pub mod mark;
 pub mod names;
@@ -47,6 +51,8 @@ pub mod reply;
 pub mod requests;
 pub mod retention;
 pub mod room;
+#[cfg(target_os = "linux")]
+pub mod served;
 pub mod session;
 pub mod settings;
 pub mod spaces;

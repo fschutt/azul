@@ -21,7 +21,7 @@ use azlin_cluster_map::mark::{Beside as MapBeside, MapMark};
 use crate::document::{SignerId, SignerPublic};
 use crate::error::BoundError;
 use crate::ids::MetaGroupId;
-use crate::time::LeaderTime;
+use crate::time::{DayStart, LeaderTime};
 
 /// The most windows of one list of an [`AnchorSet`]: as many as a signed map may have. With a smaller number
 /// there could be a map that is good and that no metadata group can take.
@@ -53,8 +53,8 @@ pub struct KeyWindow {
     pub not_after: Option<LeaderTime>,
     /// The first second from which what this key signs is NOT trusted any more, because the key is
     /// revoked (stolen or lost), from the registry's revocation row; `None`: not revoked. A verifier
-    /// refuses what a revoked key signed when the time the signed claim carries (an entitlement's issue
-    /// day) is at or after `revoked_from`, whatever `not_after` says: azlin-creds'
+    /// refuses what a revoked key signed when the day of the signed claim (an entitlement's issue day) is
+    /// the day of `revoked_from` or a later one, whatever `not_after` says: azlin-creds'
     /// `verify_entitlement` answers `Revoked`. A claim dated before `revoked_from` is out of this
     /// field's reach, so the registry sets it to the earliest second the key may have been in other
     /// hands (the window's `not_before` when that is unknown, which refuses every date of the window).
@@ -71,6 +71,15 @@ impl KeyWindow {
     /// Whether the key is trusted at `t`: `not_before <= t < not_after`.
     pub fn contains(&self, t: LeaderTime) -> bool {
         self.not_before <= t && self.not_after.is_none_or(|end| t < end)
+    }
+
+    /// Whether the key may have signed a paper that has only a day on it.
+    ///
+    /// *Example:* a new payments key counts from Tuesday 14:00 on. A paper that it signs at 15:00 has the
+    /// date "Tuesday", and this is midnight as a second. It counts: the key was there on this day. On the
+    /// other side the start of the day decides, as in [`KeyWindow::contains`].
+    pub fn covers_day(&self, day: DayStart) -> bool {
+        DayStart::of(self.not_before) <= day && self.not_after.is_none_or(|end| day.start() < end)
     }
 }
 

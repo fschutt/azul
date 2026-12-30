@@ -30,8 +30,8 @@
 //! cannot sign into it), and a key the registry has REVOKED is refused from the day of its revocation on:
 //! `KeyWindow::revoked_from` (DRIFT X-DELTA-W1S9E-5, decision D-W1S9E3; X-D-11 asks to tell the
 //! RETIREMENT of a key from its REVOCATION) makes `verify_entitlement` answer `Revoked`, an ALARM, when
-//! the day the entitlement was issued is at or after it, whatever the window of the key says. THE LIMIT:
-//! an entitlement a thief dates BEFORE `revoked_from` cannot be told from the old, honest one, so the
+//! the entitlement was issued on that day or later, whatever the window of the key says. THE LIMIT:
+//! an entitlement a thief dates BEFORE the day of `revoked_from` cannot be told from the old, honest one, so the
 //! registry fills `revoked_from` with the earliest second the key may have been in other hands (the
 //! window's `not_before` when that is unknown: every date of the window is then refused).
 //!
@@ -511,17 +511,40 @@ impl GenuineEntitlement {
         self.when(EntitlementFor::Account(account))
     }
 
-    /// The plan of whoever shows this secret. That nobody has shown it before is not seen here: the
+    /// The plan of whoever shows this secret at `now`. That nobody has shown it before is not seen here: the
     /// metadata group writes down for which account it took the paper, and gives it to no second one.
     ///
     /// # Errors
     ///
     /// [`EntitlementError::ForSomebodyElse`]: it is the secret of another invitation, or the paper names an
-    /// account.
+    /// account. [`EntitlementError::Over`]: the last day of the paper is over.
     ///
     /// Caller: the registry's glue (the first entry of a team log, which brings the secret).
-    pub fn for_secret(self, secret: &Secret<32>) -> Result<VerifiedEntitlement, EntitlementError> {
-        self.when(EntitlementFor::who_shows(secret))
+    pub fn for_secret(
+        self,
+        secret: &Secret<32>,
+        now: LeaderTime,
+    ) -> Result<VerifiedEntitlement, EntitlementError> {
+        let paper = self.when(EntitlementFor::who_shows(secret))?;
+        // a paper without a last day is no invitation: neither signed nor read
+        match paper.period_until() {
+            Some(over_from) if now < over_from.start() => Ok(paper),
+            Some(_) | None => Err(EntitlementError::Over),
+        }
+    }
+
+    /// Under which hash, and until when, this paper waits for whoever shows its secret. `None`: it names an
+    /// account.
+    ///
+    /// Caller: the registry's glue, when AzCtl brings an invitation in advance (`reg_invitation`).
+    pub fn waits(&self) -> Option<Waits> {
+        match (self.claims.whom, self.claims.period_until) {
+            (EntitlementFor::FirstWhoShows(secret_hash), Some(over_from)) => Some(Waits {
+                secret_hash,
+                over_from,
+            }),
+            (EntitlementFor::FirstWhoShows(_), None) | (EntitlementFor::Account(_), _) => None,
+        }
     }
 
     fn when(self, shown: EntitlementFor) -> Result<VerifiedEntitlement, EntitlementError> {
@@ -543,6 +566,15 @@ impl fmt::Debug for GenuineEntitlement {
             .field("key", &self.key)
             .finish()
     }
+}
+
+/// What a metadata group writes down about an invitation that nobody has used yet.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Waits {
+    /// The hash of the secret.
+    pub secret_hash: Hash48,
+    /// The first day on which the paper opens nothing any more.
+    pub over_from: DayStart,
 }
 
 /// An entitlement that `verify_entitlement` accepted, for the one who may use it: its claims, read from the
@@ -708,16 +740,16 @@ pub fn sign_entitlement(
 ///
 /// What it checks, in this order, and the first failure is the answer: the signing key is a payments key
 /// of the anchors (`UnknownKey`; an empty anchor set knows none, and refuses); one of its windows covers
-/// the DAY THE ENTITLEMENT WAS ISSUED (`KeyWindow`: a key that was not active yet, or was retired
+/// the DAY THE ENTITLEMENT WAS ISSUED (`KeyWindow::covers_day`: a key that was not active yet, or was retired
 /// before that day: "entitlements signed by the old key stay valid until they expire", so the window is
 /// NOT tested at `now`); the day has begun at `now`, within the skew (`NotYetIssued`: a staged
 /// key cannot sign into its future window); the signature verifies (`BadSignature`); and last, once the
-/// signature is authentic, the key is not REVOKED: no window of it has `revoked_from` at or before the
-/// day of issue (`Revoked`, an ALARM; one window that says so is enough, whatever the others say). The
+/// signature is authentic, the key is not REVOKED: no window of it has `revoked_from` on the day of
+/// issue or before it (`Revoked`, an ALARM; one window that says so is enough, whatever the others say). The
 /// RETIREMENT of a key (the end of its window) and its REVOCATION are two facts (`KeyWindow::not_after`
 /// and `KeyWindow::revoked_from`): the registry fills the second from its revocation rows (S9d, S9i).
 ///
-/// What it cannot see: an entitlement a thief dates BEFORE `revoked_from` verifies like the old honest
+/// What it cannot see: an entitlement a thief dates BEFORE the day of `revoked_from` verifies like the old honest
 /// one (the date is the thief's to write), so the registry sets `revoked_from` to the earliest second
 /// the key may have been in other hands, and to the window's `not_before` when that is unknown.
 ///
@@ -758,17 +790,20 @@ pub fn verify_entitlement_with(
         // The window is tested at the day the entitlement was issued, never at the moment of
         // verification (the mutant moves it to `now`).
         let tested = if azlin_seams::mutant!("creds_entitlement_window_at_now") {
-            now
+            DayStart::of(now)
         } else {
-            issued
+            claims.issued_at
         };
-        if window.contains(tested) {
+        if window.covers_day(tested) {
             window_covers = true;
         }
         // The revocation is tested at the same day, and a window that says the key is revoked from a
         // second at or before it is enough: any window of the key, fail closed (the mutants test at
         // `now`, and with `>`).
         if let Some(from) = window.revoked_from {
+            // The paper has its day and no hour. What a thief signs in the evening has the same date as
+            // what was signed that morning, so the whole day of the theft counts for nothing.
+            let from = DayStart::of(from).start();
             let dated = if azlin_seams::mutant!("creds_revocation_at_now") {
                 now
             } else {

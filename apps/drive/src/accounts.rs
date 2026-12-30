@@ -368,6 +368,15 @@ impl Accounts {
         })
     }
 
+    /// The account that this computer has at `storage`, also when none of its drives is in the list any more. Of several the one that came first.
+    pub(crate) fn here_at(&self, storage: &StorageAddress, keys: &Arc<dyn KeyringStore>) -> Option<String> {
+        let folders = self.folders().ok()?;
+        folders.iter().find_map(|(_, state)| match here(&AccountFolder::of(state).with_keys(Arc::clone(keys))) {
+            Ok(Here::In(found)) if found.address.storage.root() == storage.root() => Some(found.address.account.to_string()),
+            Ok(Here::In(_) | Here::Opening(_) | Here::Nobody) | Err(_) => None,
+        })
+    }
+
     /// The account, opened when it is not open.
     pub(crate) fn device(&self, account: &str, keys: &Arc<dyn KeyringStore>) -> Result<(ThisDevice, u64), NotOpen> {
         self.seat(account).open(|| {

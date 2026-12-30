@@ -35,7 +35,8 @@ use noq::{ConnectError, Connecting, VarInt};
 use tokio::sync::OwnedMutexGuard;
 
 use crate::{
-    account::{Account, Speaker},
+    account::{Account, Holder, Introduction, Speaker},
+    ends::ShownEnds,
     fault::NoLink,
     link::{close_when_unused, Link, Proven, Sending, Unproven},
     node::{NodeAt, NodeId},
@@ -44,6 +45,7 @@ use crate::{
     tasks::{Owned, Tasks},
     tls::{self, NoTls},
     turns::held,
+    visit::VisitsAs,
 };
 
 /// How long a failed connection counts for the questions that come right after it.
@@ -143,6 +145,13 @@ pub(crate) struct Pool {
     sockets: Mutex<Option<Sockets>>,
     /// By the address too: a node whose first address is dead is tried at the second one meanwhile.
     seats: Mutex<BTreeMap<(NodeId, SocketAddr), Arc<Seat>>>,
+    ends: ShownEnds,
+}
+
+/// What somebody says about himself, as the body of a `hello`.
+fn written(said: Introduction) -> Result<Vec<u8>, NoLink> {
+    let body = said.into_body().and_then(|body| body.encode().ok());
+    body.ok_or(NoLink::NoCredential)
 }
 
 impl Pool {
@@ -156,13 +165,20 @@ impl Pool {
             tasks,
             sockets: Mutex::new(Some(Sockets::default())),
             seats: Mutex::new(BTreeMap::new()),
+            ends: ShownEnds::default(),
         })
+    }
+
+    /// What servers have shown of the end of a right.
+    pub(crate) const fn ends(&self) -> &ShownEnds {
+        &self.ends
     }
 
     /// For whom the client speaks from now on. Questions that are on their way keep their
     /// connection, the next one says `hello` anew.
     pub(crate) fn speak_for(&self, account: Option<Arc<dyn Account>>) {
         self.speaker.set(account);
+        self.ends.forget();
         self.forget_links();
     }
 
@@ -355,7 +371,33 @@ impl Pool {
         account: Option<Arc<dyn Account>>,
     ) -> Result<Link, NoLink> {
         let hello = self.hello(&node, map, account).await?;
-        node.greet(&hello, self.limits.answer).await
+        let greeted = node.greet(&hello, self.limits.answer).await;
+        greeted.map_err(|(why, body)| {
+            if let NoLink::Refused(why) = &why {
+                self.ends.hears(why.to_ask_next(), &body);
+            }
+            why
+        })
+    }
+
+    /// Greets a node for a visit to a link. The account of this program is not named.
+    pub(crate) async fn greet_on_a_visit(
+        &self,
+        node: Proven,
+        visits_as: VisitsAs,
+    ) -> Result<Link, NoLink> {
+        let (caller, body) = match visits_as {
+            VisitsAs::Nobody => (Caller::Stranger, Vec::new()),
+            VisitsAs::Link(credential) => {
+                let holder = Holder::Link;
+                let said = Introduction { credential, holder };
+                (Caller::Known, written(said)?)
+            }
+        };
+        let hello = self.hello_as(caller, HasMap::Never, body)?;
+        // What a server says about a link says nothing about this device.
+        let greeted = node.greet(&hello, self.limits.answer).await;
+        greeted.map_err(|(why, _)| why)
     }
 
     /// Says who we are, for this one connection. There is no time limit: the program may have to ask
@@ -376,10 +418,18 @@ impl Pool {
                     .map_err(|_| NoLink::Ended)?
                     .map_err(|_| NoLink::NoCredential)?;
                 self.speaker.has_shown(&said.credential);
-                let body = said.into_body().and_then(|body| body.encode().ok());
-                (Caller::Known, body.ok_or(NoLink::NoCredential)?)
+                (Caller::Known, written(said)?)
             }
         };
+        self.hello_as(caller, map, body)
+    }
+
+    fn hello_as(
+        &self,
+        caller: Caller,
+        map: HasMap,
+        body: Vec<u8>,
+    ) -> Result<Sending<Hello>, NoLink> {
         let hello = Hello {
             client: self.version,
             platform: self.platform,

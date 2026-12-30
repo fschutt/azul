@@ -15,7 +15,7 @@ use crate::account::{
     apply_delete, apply_entitlement, apply_key_revocation, apply_operator, settle, sweep_accounts,
     AccountOutcome, AccountRefusal, DeleteFacts, Detail, EntitlementError, EntitlementPut,
     KeyRevocationCmd, KeyRevocationFacts, OperatorAction, OperatorError, OperatorRowCmd,
-    PolicyDefaults,
+    PolicyDefaults, RevokedKind,
 };
 use crate::apply::{refusal_defects, Applied, Code, Refusal};
 use crate::digest::registry_digest;
@@ -479,6 +479,7 @@ fn s9d_20_a_store_failure_is_an_error() {
         signed: keys.teach(
             "revoke",
             KeyRevocationFacts {
+                of: RevokedKind::Payments,
                 key: filler_signer(0x61).id(),
                 from: at(1, 0),
                 signed_at: day(1),
@@ -575,6 +576,16 @@ fn s9d_21_refusals_are_named_in_2_5() {
             Code::Conflict,
             "kind_goes_down",
         ),
+        (
+            AccountRefusal::InvitationUsed,
+            Code::Conflict,
+            "invitation_used",
+        ),
+        (
+            AccountRefusal::InvitationOver,
+            Code::Conflict,
+            "invitation_over",
+        ),
     ];
     assert_eq!(table.len(), AccountRefusal::ALL.len());
     let mut words = BTreeSet::new();
@@ -665,6 +676,7 @@ fn s9d_22_events() {
     let revoked = world.revoke_applied(
         "revoke",
         KeyRevocationFacts {
+            of: RevokedKind::Payments,
             key,
             from: at(1, 0),
             signed_at: day(1),

@@ -5,7 +5,7 @@ use azlin_regbase::{AccountId, SignerId};
 use super::enroll::{EnrollCmd, EnrollReply};
 use super::guests::{GuestsCmd, GuestsReply};
 use super::kinds::Kind;
-use super::links::{LinksCmd, LinksReply};
+use super::links::{self, LinksCmd, LinksReply};
 use super::map::{MapCmd, MapReply};
 use super::requests::{RequestsCmd, RequestsReply};
 use super::spaces::{SpacesCmd, SpacesReply};
@@ -15,9 +15,11 @@ use super::tick::{TickCmd, Ticked};
 use super::watch::{WatchCmd, WatchReply};
 use super::{Order, Reply, Stopped};
 use crate::account::{
-    AccountOutcome, EntitlementPut, KeyRevocationCmd, KeyRevocationOutcome, OperatorRowCmd,
+    AccountOutcome, EntitlementPut, InvitationOutcome, InvitationPut, KeyRevocationCmd,
+    KeyRevocationOutcome, OperatorRowCmd,
 };
 use crate::apply::Refusal;
+use crate::check::Who;
 use crate::keys::{KeyCmd, KeyOutcome};
 use crate::session::{RefreshCmd, RefreshOutcome};
 
@@ -57,14 +59,16 @@ pub enum Command {
     Entitlement(EntitlementPut),
     /// An order of the operator about an account.
     Operator(OperatorRowCmd),
-    /// A key of the payments service no longer counts.
+    /// The operator's word that a key is over: a payments key, or a key of the metadata group.
     KeyRevocation(KeyRevocationCmd),
-    /// A step in the life of a key of the metadata group.
+    /// A step in the life of a key of the metadata group. None of them ends a key before its time.
     GroupKey(KeyCmd),
     /// The regular work.
     Tick(TickCmd),
     /// A signed map of the cluster.
     Map(MapCmd),
+    /// A plan for the first who shows a secret. It comes with the same question as [`Command::Entitlement`].
+    Invitation(InvitationPut),
 }
 
 impl Command {
@@ -86,13 +90,14 @@ impl Command {
             Command::GroupKey(_) => Kind::GroupKey,
             Command::Tick(_) => Kind::Tick,
             Command::Map(_) => Kind::Map,
+            Command::Invitation(_) => Kind::EntitlementPut,
         }
     }
 
     /// The account that the order is about, by what the order says itself.
     ///
-    /// `None` for the orders of the cluster, for the end of a key of the payments service, and for
-    /// an order of the operator: that one names its account under the signature, which nobody has
+    /// `None` for the orders of the cluster, for the end of a key of the payments service, for an
+    /// invitation, which has no account yet, and for an order of the operator: that one names its account under the signature, which nobody has
     /// checked yet.
     pub fn account(&self) -> Option<AccountId> {
         match self {
@@ -107,6 +112,57 @@ impl Command {
             Command::Watch(cmd) => Some(cmd.account()),
             Command::Entitlement(cmd) => Some(cmd.account),
             Command::Operator(_)
+            | Command::KeyRevocation(_)
+            | Command::GroupKey(_)
+            | Command::Tick(_)
+            | Command::Map(_)
+            | Command::Invitation(_) => None,
+        }
+    }
+}
+
+impl Command {
+    /// Who sent the order, by what it says itself. `None`: it does not say so.
+    ///
+    /// Some orders have the name of their sender in them, because a row keeps it or an answer
+    /// depends on it. It has to be the one who asked ([`By::may_give`](super::By::may_give)).
+    pub fn sent_by(&self) -> Option<Who> {
+        match self {
+            Command::Links(cmd) => match cmd {
+                LinksCmd::Make(links::Make { by, .. })
+                | LinksCmd::Update(links::Update { by, .. })
+                | LinksCmd::End(links::End { by, .. }) => Some(by.who),
+                LinksCmd::Open(open) => open.by.as_ref().map(|by| by.who),
+                LinksCmd::Count { .. } => None,
+            },
+            Command::Watch(WatchCmd::Reach {
+                account,
+                member,
+                device,
+                way: _,
+            }) => Some(Who {
+                account: *account,
+                member: *member,
+                device: Some(*device),
+            }),
+            Command::Sync(cmd) => match cmd {
+                SyncCmd::HeadSet(set) => Some(Who {
+                    account: set.by.account,
+                    member: set.by.member,
+                    device: Some(set.by.device),
+                }),
+                // these are signed, and the order looks up who signed them
+                SyncCmd::LogAppend(_) | SyncCmd::Order(_) | SyncCmd::RestoreAsOf(_) => None,
+            },
+            Command::Refresh(_)
+            | Command::Enroll(_)
+            | Command::TeamLog(_)
+            | Command::Spaces(_)
+            | Command::Guests(_)
+            | Command::Requests(_)
+            | Command::Entitlement(_)
+            | Command::Invitation(_)
+            | Command::Operator(_)
             | Command::KeyRevocation(_)
             | Command::GroupKey(_)
             | Command::Tick(_)
@@ -148,6 +204,8 @@ pub enum Answer {
     Tick(Ticked),
     /// See [`Command::Map`].
     Map(MapReply),
+    /// See [`Command::Invitation`].
+    Invitation(InvitationOutcome),
 }
 
 impl Answer {
@@ -184,6 +242,10 @@ impl Answer {
             Answer::Map(reply) => match reply {
                 MapReply::Taken | MapReply::Settled | MapReply::Same => None,
                 MapReply::Refused(refusal) => Some(refusal),
+            },
+            Answer::Invitation(outcome) => match outcome {
+                InvitationOutcome::Open | InvitationOutcome::Already => None,
+                InvitationOutcome::Refused(refusal) => Some(refusal),
             },
         }
     }

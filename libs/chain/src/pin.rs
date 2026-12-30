@@ -44,6 +44,7 @@
 //! | list | files | verdict of `offer_space` | the pin |
 //! |---|---|---|---|
 //! | – | one number after one restore, two hashes | `FilesFork(alarm)` | unchanged |
+//! | – | a restore whose record says that it set back another space | `Refused(RestoreOfAnotherList)`, an alarm | unchanged |
 //! | refused, see above | – | as above | unchanged |
 //! | the same or later | a restore of the space whose record was not read | `Refused(RestoreNotSeen)` | unchanged |
 //! | the same or later | earlier | `OlderFiles`, no alarm | unchanged |
@@ -197,15 +198,25 @@ pub enum HeadRefusal {
         /// The newest restore that this device knows for them.
         known: RestoreEpoch,
     },
+    /// The head knows a restore of the list or of the files, and the signed record of it, which this device has read,
+    /// says that it set back another space. Whoever wrote the head has the key of the metadata group and lies. There is
+    /// no other record to ask for.
+    #[error("the head knows the restore {head}, which set back another space")]
+    RestoreOfAnotherList {
+        /// The restore that the head names.
+        head: RestoreEpoch,
+    },
 }
 
 impl HeadRefusal {
     /// What to do about the refusal: a head of the lost timeline offered after the device accepted
-    /// the restore is a replay of what the restore removed: an `Alarm`. A restore that this device has not
-    /// seen yet is none.
+    /// the restore is a replay of what the restore removed: an `Alarm`. So is a restore that was one of another list.
+    /// A restore that this device has not seen yet is none.
     pub fn class(&self) -> RefusalClass {
         match self {
-            HeadRefusal::BelowRestoreEpoch { .. } => RefusalClass::Alarm,
+            HeadRefusal::BelowRestoreEpoch { .. } | HeadRefusal::RestoreOfAnotherList { .. } => {
+                RefusalClass::Alarm
+            }
             HeadRefusal::RestoreNotSeen { .. } => RefusalClass::Refuse,
         }
     }
@@ -217,6 +228,10 @@ impl HeadRefusal {
                 chain,
                 got: head,
                 floor,
+            }),
+            HeadRefusal::RestoreOfAnotherList { head } => Some(Alarm::RestoreOfAnotherList {
+                chain,
+                restore: head,
             }),
             HeadRefusal::RestoreNotSeen { .. } => None,
         }
@@ -398,7 +413,7 @@ impl HeadPin {
         account: AccountId,
         head: Signed<TeamHead>,
         known: &Restores,
-        by: &dyn DocumentVerifier,
+        by: DocumentVerifier<'_>,
     ) -> PinVerdict {
         let (chain, place) = match head.check(account, by) {
             Ok(says) => (says.chain(), says.place),
@@ -415,7 +430,7 @@ impl HeadPin {
         space: SpaceId,
         head: Signed<SpaceHead>,
         known: &Restores,
-        by: &dyn DocumentVerifier,
+        by: DocumentVerifier<'_>,
     ) -> PinVerdict {
         let (chain, place, log) = match head.check(account, space, by) {
             Ok(says) => (says.chain(), says.place, says.log),
@@ -441,16 +456,22 @@ impl HeadPin {
                 floor: self.restore_epoch,
             }));
         }
+        let list = RowName::Chain(chain);
         let Some(pinned) = self.pinned.get(&chain) else {
             // The first head of a list. The record of its restore needs no row for the list: a space that was made
             // after the restore has none.
             let read = offered.restores <= self.restore_epoch
-                || known.get(offered.restores).is_some()
+                || known.is_about(&list, offered.restores)
                 || mutant!("chain_pin_first_head_sets_the_restore");
             return if read {
                 Ok(Step::Up)
             } else {
-                Err(not_seen(offered.restores, self.restore_epoch))
+                Err(not_followed(
+                    known,
+                    &list,
+                    offered.restores,
+                    self.restore_epoch,
+                ))
             };
         };
         let have = pinned.place();
@@ -468,7 +489,9 @@ impl HeadPin {
                 head: offered.restores,
                 floor: have.restores,
             })),
-            Beside::LaterRestore => Err(not_seen(offered.restores, have.restores)),
+            Beside::LaterRestore => {
+                Err(not_followed(known, &list, offered.restores, have.restores))
+            }
         }
     }
 
@@ -483,11 +506,12 @@ impl HeadPin {
         if mutant!("chain_pin_files_not_compared") {
             return Ok(Step::Same);
         }
+        let list = RowName::Log(space);
         let held = self.files(space);
         let held_after = held.map(|files| files.restores());
         // `None` is below every number.
         let later = known
-            .newest(&RowName::Log(space))
+            .newest(&list)
             .filter(|restore| Some(restore.epoch()) > held_after);
         let (have, after) = match later {
             Some(restore) => {
@@ -515,15 +539,15 @@ impl HeadPin {
             return match after {
                 Some(after) if says < after => Err(PinVerdict::OlderFiles { got }),
                 Some(after) if says == after => Ok(Step::Up),
-                Some(after) => Err(not_seen(says, after)),
+                Some(after) => Err(not_followed(known, &list, says, after)),
                 // Nothing is known of the files yet.
                 None if says == RestoreEpoch::ZERO
-                    || known.get(says).is_some()
+                    || known.is_about(&list, says)
                     || mutant!("chain_pin_first_files_set_the_restore") =>
                 {
                     Ok(Step::Up)
                 }
-                None => Err(not_seen(says, RestoreEpoch::ZERO)),
+                None => Err(not_followed(known, &list, says, RestoreEpoch::ZERO)),
             };
         };
         match got.beside(&have) {
@@ -531,7 +555,9 @@ impl HeadPin {
             Beside::After => Ok(Step::Up),
             Beside::Before | Beside::EarlierRestore => Err(PinVerdict::OlderFiles { got }),
             Beside::OtherHash => Err(PinVerdict::FilesFork(Alarm::FilesFork { space, have, got })),
-            Beside::LaterRestore => Err(not_seen(got.restores(), have.restores())),
+            Beside::LaterRestore => {
+                Err(not_followed(known, &list, got.restores(), have.restores()))
+            }
         }
     }
 
@@ -543,9 +569,12 @@ impl HeadPin {
         files: Result<Step, PinVerdict>,
         head: Pinned,
     ) -> PinVerdict {
-        // Two histories of the files are proven by the two heads alone, wherever the list is.
-        if let Err(fork @ PinVerdict::FilesFork(_)) = files {
-            return fork;
+        // Two histories of the files are proven by the two heads alone, and a restore of another space by its record,
+        // wherever the list is.
+        if let Err(refusal) = files {
+            if refusal.alarm(&chain).is_some() {
+                return refusal;
+            }
         }
         let (list, files) = match (list, files) {
             (Ok(list), Ok(files)) => (list, files),
@@ -692,13 +721,26 @@ impl HeadPin {
     }
 }
 
-fn not_seen(head: RestoreEpoch, known: RestoreEpoch) -> PinVerdict {
-    PinVerdict::Refused(HeadRefusal::RestoreNotSeen { head, known })
+/// The refusal of a head that knows the restore `head` of this list, of which this device follows only `follows`.
+fn not_followed(
+    known: &Restores,
+    list: &RowName,
+    head: RestoreEpoch,
+    follows: RestoreEpoch,
+) -> PinVerdict {
+    if known.is_about_another(list, head) && !mutant!("chain_restore_of_another_space_is_asked_for")
+    {
+        return PinVerdict::Refused(HeadRefusal::RestoreOfAnotherList { head });
+    }
+    PinVerdict::Refused(HeadRefusal::RestoreNotSeen {
+        head,
+        known: follows,
+    })
 }
 
 fn refused(why: DocumentRefusal) -> PinVerdict {
     match why {
         DocumentRefusal::OtherList => PinVerdict::OtherList,
-        DocumentRefusal::BadSignature(_) => PinVerdict::BadSignature,
+        DocumentRefusal::NotSigned(_) => PinVerdict::BadSignature,
     }
 }

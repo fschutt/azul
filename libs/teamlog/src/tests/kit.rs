@@ -122,6 +122,13 @@ pub(crate) fn seal_key(n: u8) -> SealPublic {
     SealPublic::new(SUITE_STRONG_1024, keys(n).columns().kem_pub().to_vec()).expect("a key")
 }
 
+/// Public keys whose halves are made from two different bytes.
+pub(crate) fn keys_of(sign: u8, seal: u8) -> PublicKeys {
+    let seal = keys(seal).columns().kem_pub().to_vec();
+    let columns = StrongColumns::new(SUITE_STRONG_1024, seal, sign_bundle(sign));
+    PublicKeys::from_columns(columns.expect("the lengths fit")).expect("the suite signs")
+}
+
 /// The two public keys of a way back in, made from one byte.
 pub(crate) fn way_keys(n: u8) -> WayKeys {
     WayKeys {

@@ -37,7 +37,7 @@ const TABLE: Limits = Limits {
 ///
 /// Implements planning/architecture.md section 5.13 (the append logs of a space).
 ///
-/// Caller: `Signed`, `DocumentVerifier::verify_ends`; whoever makes a new key for a space.
+/// Caller: `Signed`; whoever makes a new key for a space.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SignedEnds {
     /// The account that the space belongs to.
@@ -159,14 +159,13 @@ impl Signed<SignedEnds> {
         &self,
         account: AccountId,
         space: SpaceId,
-        by: &dyn DocumentVerifier,
+        by: DocumentVerifier<'_>,
     ) -> Result<Proven<'_, SignedEnds>, DocumentRefusal> {
         let says = self.told();
         if says.account != account || says.space != space {
             return Err(DocumentRefusal::OtherList);
         }
-        by.verify_ends(self)
-            .map_err(DocumentRefusal::BadSignature)?;
+        by.of_account(&account, self)?;
         Ok(Proven::of(says))
     }
 }

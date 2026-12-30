@@ -4,18 +4,22 @@
 use std::collections::BTreeSet;
 
 use azlin_policy::{AdminQuorum, PolicyPatch};
-use azlin_seams::{ByteCount, Hash32, MemberKind};
+use azlin_regbase::{Place, Way};
+use azlin_seams::{AccountKind, ByteCount, ChainSeq, Epoch, MemberKind, RestoreEpoch};
 
-use super::kit::{at, delegate_key, device, device_remove_op, group, key, keys, member};
+use super::kit::{
+    at, delegate_key, device, device_add_op, device_remove_op, genesis_op, group, hash, key, keys,
+    member, passkeys_op, rekey_op, seal_key, secret_hash, ways_op,
+};
 use crate::ops::{
-    AppName, EntitlementState, EntitlementVersion, EscrowReason, InviteSecret, Op, OpName,
-    PolicyScope, UnknownOp, APP_NAME_MAX_LEN,
+    AppName, EntitlementState, EntitlementVersion, EscrowReason, GroupKind, GroupRole, GroupState,
+    InviteSecret, NextGroupKey, Op, OpName, PolicyScope, UnknownOp, APP_NAME_MAX_LEN,
 };
 use crate::roles::Role;
 
-/// The words of the 19 fixed ops of the table of planning/architecture.md section 5.9, typed here
+/// The words of the 30 fixed ops of the table of planning/architecture.md section 5.9, typed here
 /// from the plan and not from `OpName::as_str`.
-const TABLE_WORDS: [&str; 19] = [
+const TABLE_WORDS: [&str; 30] = [
     "genesis",
     "device_add",
     "device_remove",
@@ -35,6 +39,17 @@ const TABLE_WORDS: [&str; 19] = [
     "escrow_open",
     "delegate",
     "entitlement",
+    "group_kind",
+    "group_rename",
+    "group_state",
+    "group_role",
+    "device_refuse",
+    "member_rekey",
+    "group_rekey",
+    "passkeys_set",
+    "recovery_set",
+    "stop",
+    "account_delete",
 ];
 
 #[test]
@@ -43,10 +58,10 @@ fn every_word_of_the_table_is_an_op_and_only_those() {
         let op = OpName::from_wire(word).expect("a word of the table");
         assert_eq!(op.as_str(), word);
     }
-    // 19 fixed words and `app`: the 20 ops.
-    assert_eq!(OpName::ALL.len(), 20);
+    // 30 fixed words and `app`: the 31 ops.
+    assert_eq!(OpName::ALL.len(), 31);
     let words: BTreeSet<&str> = OpName::ALL.iter().map(|op| op.as_str()).collect();
-    assert_eq!(words.len(), 20, "no two ops share a word");
+    assert_eq!(words.len(), 31, "no two ops share a word");
     for word in TABLE_WORDS {
         assert!(words.contains(word));
     }
@@ -65,7 +80,7 @@ fn unknown_wire_words_are_refused_not_defaulted() {
         "member_roles",
         "grant",
         "space_grant",
-        "account_delete",
+        "space_delete",
         "app",
         "app:",
         "app:/x",
@@ -120,24 +135,14 @@ pub(crate) fn one_of_every_op() -> Vec<Op> {
     let mut ops = BTreeSet::new();
     ops.insert(OpName::MemberSuspend);
     vec![
-        Op::Genesis {
-            owner: member(1),
-            device: device(1),
-            member_keys: keys(1),
-            device_keys: keys(2),
-        },
-        Op::DeviceAdd {
-            member: member(1),
-            device: device(2),
-            keys: keys(3),
-            note: None,
-        },
+        genesis_op(AccountKind::Team),
+        device_add_op(1, 2),
         device_remove_op(2),
         Op::MemberInvite {
             member: member(2),
             kind: MemberKind::Person,
             role: Role::Member,
-            invite_hash: Hash32::ZERO,
+            invite_hash: secret_hash(2),
             groups: BTreeSet::new(),
             app: None,
         },
@@ -177,10 +182,12 @@ pub(crate) fn one_of_every_op() -> Vec<Op> {
             patch: PolicyPatch::none(),
         },
         Op::EscrowSet {
-            escrow_pub: [1; 32],
+            escrow_pub: seal_key(1),
             holders: BTreeSet::new(),
         },
-        Op::AuditKeySet { audit_pub: [2; 32] },
+        Op::AuditKeySet {
+            audit_pub: seal_key(2),
+        },
         Op::AdminQuorumSet {
             quorum: AdminQuorum::TWO,
         },
@@ -203,6 +210,44 @@ pub(crate) fn one_of_every_op() -> Vec<Op> {
             name: AppName::new("notes").expect("valid"),
             body: vec![1],
         },
+        Op::GroupKind {
+            group: group(1),
+            kind: GroupKind::Project,
+        },
+        Op::GroupRename { group: group(1) },
+        Op::GroupState {
+            group: group(1),
+            state: GroupState::Active,
+            ends: Some(at(9)),
+        },
+        Op::GroupRole {
+            group: group(1),
+            member: member(2),
+            role: GroupRole::Admin,
+            ends: None,
+        },
+        Op::DeviceRefuse {
+            device: device(4),
+            key: key(4),
+        },
+        rekey_op(2, 2, 5),
+        Op::GroupRekey {
+            group: group(1),
+            keys: NextGroupKey {
+                epoch: Epoch::FIRST,
+                public: seal_key(6),
+            },
+        },
+        passkeys_op(2, &[2, 3]),
+        ways_op(2, 1, &[(Way::Code, 7), (Way::Contacts, 8)]),
+        Op::Stop {
+            entry: Place {
+                seq: ChainSeq::new(12),
+                hash: hash(12),
+                restores: RestoreEpoch::ZERO,
+            },
+        },
+        Op::AccountDelete,
     ]
 }
 

@@ -10,7 +10,8 @@ use crate::fixture::{
     vouched_by, CLUSTER,
 };
 use crate::map::{
-    Classes, GroupKey, KeyNumbers, PaymentsKey, Rule, StorageClass, VoterCount, MAX_TEXT,
+    AccountKind, Classes, FreeAccount, GroupKey, KeyNumbers, PaymentsKey, Rule, SignUp,
+    StorageClass, VoterCount, MAX_TEXT,
 };
 use crate::names::{BoxId, RootId};
 
@@ -1487,6 +1488,11 @@ fn golden() -> ClusterMap {
         from: T0,
         until: Some(T0 + 86_400),
     }];
+    m.sign_up = SignUp::Free(FreeAccount {
+        kind: AccountKind::Personal,
+        bytes: 5_000_000_000,
+        seats: 1,
+    });
     m.seeds = vec![1, 2];
     m
 }

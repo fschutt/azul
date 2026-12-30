@@ -12,9 +12,8 @@
 //! | `azlin-recover:<64 hex>` | the public half of the one-time key the recovering computer made |
 //! | `azlin-share-reply:<hex>` | a contact's share sealed to the request's key (an algorithm 5 envelope too) |
 //!
-//! These are the OLD forms, read for as long as a file holds one. The strong forms carry the marker
-//! `s3:` after each prefix (`azlin-contact:s3:<hex>` and so on) and are in `strong::texts`; the
-//! readers here refuse them, and `strong::texts::text_kind` tells the two apart.
+//! These are the OLD forms, read for as long as a file holds one. A text with the marker `s3:` after its
+//! prefix (`azlin-contact:s3:<hex>`) is refused here.
 //!
 //! Hex is LOWER case only: an upper case digit, a digit that is none, an odd number of digits and a
 //! wrong prefix are refused (a pasted text may carry white space around it and, for the long forms,

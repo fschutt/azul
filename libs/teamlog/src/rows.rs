@@ -555,7 +555,7 @@ impl From<TreeError> for NoRow {
 ///
 /// Implements planning/architecture.md section 5.9 (`TeamHead::state`).
 ///
-/// Caller: the node (`native/team_head.rs`, `member_get`); every device of a member, which compares the root
+/// Caller: the node (`native/guests.rs`, `native/team_log.rs`); every device of a member, which compares the root
 /// with the signed one.
 pub struct TeamRows {
     rows: Vec<(Hash48, Row)>,
@@ -829,6 +829,27 @@ impl TeamState {
             member: *member,
             role: facts.role,
             ends: facts.end_to_show(),
+        })
+    }
+
+    /// Whether the member is in this group or was in it: himself, or through a group that stands below it now. In
+    /// the group of everybody is or was every member.
+    ///
+    /// It goes by the past of the state, which a device that began with a checkpoint does not have. A node has
+    /// read the whole log.
+    ///
+    /// Implements planning/architecture.md section 5.12.
+    ///
+    /// Caller: azlin-registry (`dispatch/guests.rs`), before a node says anything about somebody in a group.
+    pub fn was_in_group(&self, member: &MemberId, group: &GroupId) -> bool {
+        let groups = self.groups();
+        if groups.kind_of(group) == GroupKind::Everyone {
+            return self.member(member).is_some();
+        }
+        groups.iter().any(|direct| {
+            let was_in = self.places_in_group(member, &direct.id).next().is_some();
+            let way = || groups.path_from_top(&direct.id);
+            was_in && way().is_some_and(|way| way.contains(group))
         })
     }
 

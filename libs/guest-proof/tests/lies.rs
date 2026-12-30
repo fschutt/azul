@@ -2,13 +2,14 @@
 
 mod common;
 
+use azlin_chain::{CredentialKey, DocumentVerifier, GroupsOfMap, Signed};
 use azlin_guest_proof::testkit::{
     answer, device, invitation, member, neighbours, Company, Servers,
 };
 use azlin_guest_proof::{Account, Head, Keys, NoProof, WhoIsWrong};
 use azlin_known::{Read, Why};
-use azlin_regbase::{document_verifier, Place};
-use azlin_seams::{ChainSeq, Hash48, MemberKind, RestoreEpoch};
+use azlin_regbase::{document_verifier, MetaGroupId, Place};
+use azlin_seams::{AccountId, ChainSeq, Hash48, MemberKind, RestoreEpoch};
 use azlin_spaces::{Belongs, Moment, OtherTeam};
 use azlin_teamlog::rows::{DeviceRow, MemberRow, NoRow, Row, RowId, TeamRows};
 use azlin_teamlog::{entry_hash, DecodedEntry, DeviceState, MemberState, Op, Role, Signer};
@@ -231,7 +232,7 @@ fn another_genesis_than_the_invited_one_is_refused() {
     let (head, proof) = theirs.answers(&servers, &whose(3));
     let signatures = document_verifier();
     let keys = Keys {
-        documents: &servers,
+        documents: servers.documents(),
         signatures: &signatures,
     };
     let mut named = Account::new(theirs.account(), Hash48::from_bytes([9; 48]));
@@ -256,16 +257,58 @@ fn another_genesis_than_the_invited_one_is_refused() {
     assert_eq!(taken, Err(NoProof::AnotherAccount { came }));
 }
 
-/// Another group of servers has signed the head, or nobody has.
+/// Somebody else has signed the head, once under his own name and once under that of the servers. For the first one the phone looks whether the
+/// group has a new key, and the second one is a lie.
 #[test]
 fn a_head_that_the_servers_did_not_sign_is_refused() {
     let servers = Servers::default();
     let theirs = company();
-    let (_, proof) = theirs.answers(&servers, &whose(3));
-    let head = theirs.head(&Servers::new(1));
+    let (right, proof) = theirs.answers(&servers, &whose(3));
+    let unknown = theirs.head(&Servers::new(1));
     let mut phone = Phone::of(&servers, &theirs);
-    let taken = phone.takes(&whose(3), &head, &proof, theirs.now());
+    let taken = phone.takes(&whose(3), &unknown, &proof, theirs.now());
+    assert_eq!(taken, Err(NoProof::KeyNotKnown));
+    assert_eq!(NoProof::KeyNotKnown.who_is_wrong(), WhoIsWrong::AskAgain);
+
+    let signatures = unknown.signatures().to_vec();
+    let forged = Signed::new(*unknown.told(), right.signer(), signatures).expect("a head");
+    let taken = phone.takes(&whose(3), &forged, &proof, theirs.now());
     assert_eq!(taken, Err(NoProof::HeadNotSigned));
+    assert_eq!(
+        NoProof::HeadNotSigned.who_is_wrong(),
+        WhoIsWrong::TheStorage
+    );
+}
+
+/// Carol is a guest in a folder of another storage, and her map does not name its metadata group yet. That is no lie, and no yes either.
+#[test]
+fn a_head_of_a_group_that_is_not_known_waits_for_the_map() {
+    struct NoMap;
+    impl GroupsOfMap for NoMap {
+        fn group_of(&self, _: &AccountId) -> Option<MetaGroupId> {
+            None
+        }
+
+        fn keys_of(&self, _: MetaGroupId) -> &[CredentialKey] {
+            &[]
+        }
+    }
+    let theirs = company();
+    let (head, proof) = theirs.answers(&Servers::default(), &whose(3));
+    let signatures = document_verifier();
+    let documents = DocumentVerifier {
+        groups: &NoMap,
+        signatures: &signatures,
+    };
+    let keys = Keys {
+        documents,
+        signatures: &signatures,
+    };
+    let mut knows = Account::new(theirs.account(), theirs.first_entry());
+    let before = format!("{knows:?}");
+    let taken = knows.take(&whose(3), &head, &proof, Head::Kept, &keys);
+    assert_eq!(taken, Err(NoProof::KeyNotKnown));
+    assert_eq!(format!("{knows:?}"), before);
 }
 
 /// The servers sign two heads of one second with two teams.

@@ -1416,8 +1416,6 @@ const NOT_SIGNED: &[(&str, &str)] = &[
     ),
     ("azlin-sync-head-state-v1", "hash: the state of a head"),
     ("azlin-sync-head-value-v1", "hash: the value of a head"),
-    ("azlin-sync-log-state-v1", "hash: the state of a log"),
-    ("azlin-sync-quota-state-v1", "hash: the state of a quota"),
     ("azlin-tax-journal-v1", "hash: a sale in euros"),
     ("azlin-tax-journal-v2", "hash: a sale in another currency"),
     ("azlin-teamlog-entry-v1", "hash: an entry of a team log"),
@@ -1457,6 +1455,10 @@ const NOT_SIGNED: &[(&str, &str)] = &[
     (
         "azlin-offsite-v1",
         "seal: a file of a copy in another place",
+    ),
+    (
+        "azlin-link-own-v1",
+        "seal: the keys of a link, for whoever manages it",
     ),
     ("azlin-teamlog-sealed-v1", "seal: a field of a team log"),
     ("azlin-workspace-copy-v1", "seal: the copy of a workspace"),

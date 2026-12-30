@@ -8,9 +8,17 @@
 //!                                                          the row of the account: seats, bytes, the end of the time
 //! ```
 //!
-//! This server only looks whether the body is an entitlement of an account. Whether it counts is decided when the order
-//! applies, on every server of the group and with the keys that the registry has then ([`Entitlements`]). So a key that
-//! was revoked a second ago is refused, and no server lets one in by itself.
+//! Anybody may bring a paper, also somebody without an account: the signature says who made it, and not the connection. So
+//! this server checks it first, with the payments keys that it has read ([`Brought::check`]), and only a good one becomes an
+//! order. Somebody who sends a thousand forged papers keeps one server busy with a thousand signatures, and the metadata
+//! group hears nothing of it.
+//!
+//! Whether the paper counts is decided when the order applies, on every server of the group and with the keys that the
+//! registry has then ([`Entitlements`]). So a key that was revoked a second ago is refused, and no server lets one in by
+//! itself.
+//!
+//! A paper can be an invitation too: it is for whoever shows a secret first, and names no account. The registry writes it
+//! down, and the first entry of a new team log brings the secret.
 //!
 //! Example: Anna had 2 TB and holds 1.5 TB. She goes down to 1 TB. The entitlement for 1 TB comes here, and in the step
 //! in which it counts her account takes no more files. She can still read and delete.
@@ -23,9 +31,11 @@ use azlin_proto::raft::{RaftRequest, RaftResponse};
 use azlin_regbase::{AccountId, AnchorSet, LeaderTime, SignedBytes};
 use azlin_registry::account::{
     AccountOutcome, AccountRefusal, AccountWrite, EntitlementError, EntitlementFacts,
-    EntitlementPut as TakeThis, EntitlementVerifier,
+    EntitlementPut as TakeThis, EntitlementVerifier, InvitationOutcome, InvitationPut,
 };
 use azlin_registry::dispatch::{Answer, Command};
+use azlin_registry::RegistryRead;
+use azlin_seams::Hash48;
 use azlin_wire::bad::Bad;
 use azlin_wire::ids::{EntitlementNumber, PricesNumber};
 use azlin_wire::limits::DOCUMENT_MOST;
@@ -45,16 +55,16 @@ use crate::s3d::meta::registry::order;
 // ---- entitlement_put ----
 
 impl Asked for EntitlementPut {
-    /// The body names the account. So this says nothing about it, and the right to bring one is that of the service.
+    /// The body says whom it is for, so this says nothing about it.
     fn about(&self) -> About {
         About::Account
     }
 }
 
-/// An entitlement on its way to the registry. Nobody has checked its signature yet.
+/// An entitlement on its way to the registry.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Brought {
-    account: AccountId,
+    whom: EntitlementFor,
     number: EntitlementNumber,
     signed: SignedBytes,
 }
@@ -68,7 +78,7 @@ enum Taken {
     AnotherWithThisNumber,
 }
 
-/// The body is no entitlement of an account.
+/// The body is no entitlement that counts today.
 fn no_entitlement() -> Refused {
     let field = "entitlement";
     Refused::Bad(Bad::NotAllowed { field })
@@ -76,17 +86,38 @@ fn no_entitlement() -> Refused {
 
 impl Brought {
     /// # Errors
-    /// It is no entitlement, or it is an invitation. That one belongs to whoever shows its secret first, so it comes
-    /// with the first entry of a team log, which brings the secret.
+    /// It is no entitlement.
     fn read(body: Vec<u8>) -> Result<Brought, Refused> {
         let paper = SignedEntitlement::decode(&body).map_err(|_| no_entitlement())?;
-        let EntitlementFor::Account(account) = paper.claims().whom else {
-            return Err(no_entitlement());
-        };
         Ok(Brought {
-            account,
+            whom: paper.claims().whom,
             number: EntitlementNumber::new(paper.claims().version).ok_or_else(no_entitlement)?,
             signed: SignedBytes::new(body).map_err(|_| no_entitlement())?,
+        })
+    }
+
+    /// Whether the group would take it by the keys in `anchors`. The group checks it again.
+    ///
+    /// # Errors
+    /// It would not.
+    fn check(&self, anchors: &AnchorSet, now: LeaderTime) -> Result<(), Refused> {
+        let verdict = match &self.whom {
+            EntitlementFor::Account(account) => {
+                Entitlements.verify(&self.signed, account, anchors, now)
+            }
+            EntitlementFor::FirstWhoShows(hash) => {
+                Entitlements.invitation(&self.signed, hash, anchors, now)
+            }
+        };
+        verdict.map(drop).map_err(|why| match why {
+            EntitlementError::BadSignature
+            | EntitlementError::UnknownKey
+            | EntitlementError::KeyWindow
+            | EntitlementError::KeyRevoked => Refused::NotProven,
+            EntitlementError::Malformed
+            | EntitlementError::NotYetIssued
+            | EntitlementError::ForSomebodyElse
+            | EntitlementError::Over => no_entitlement(),
         })
     }
 }
@@ -97,33 +128,51 @@ impl Order<may::Service> for Brought {
     const DOING: &'static str = "taking an entitlement";
 
     fn request(self) -> Result<RaftRequest, Refused> {
-        Ok(order::request(&Command::Entitlement(TakeThis {
-            account: self.account,
-            signed: self.signed,
-        })))
+        let Brought { whom, signed, .. } = self;
+        Ok(order::request(&match whom {
+            EntitlementFor::Account(account) => Command::Entitlement(TakeThis { account, signed }),
+            EntitlementFor::FirstWhoShows(secret_hash) => Command::Invitation(InvitationPut {
+                secret_hash,
+                signed,
+            }),
+        }))
     }
 
     fn done(said: RaftResponse) -> Result<Taken, Refused> {
         match order::answer(said)? {
             Answer::Account(outcome) => taken(&outcome),
+            Answer::Invitation(outcome) => written_down(outcome),
             other => Err(order::another(&other)),
         }
     }
 }
 
 fn taken(outcome: &AccountOutcome) -> Result<Taken, Refused> {
-    let why = match outcome {
-        AccountOutcome::Done(reply) => {
-            return Ok(match reply.write {
-                AccountWrite::Created | AccountWrite::Updated => Taken::Now,
-                AccountWrite::Unchanged => Taken::Already,
-            })
-        }
-        AccountOutcome::Stale { current } => return Ok(Taken::Older { newest: *current }),
-        AccountOutcome::Refused(why) => why,
-    };
+    match outcome {
+        AccountOutcome::Done(reply) => Ok(match reply.write {
+            AccountWrite::Created | AccountWrite::Updated => Taken::Now,
+            AccountWrite::Unchanged => Taken::Already,
+        }),
+        AccountOutcome::Stale { current } => Ok(Taken::Older { newest: *current }),
+        AccountOutcome::Refused(why) => refused(*why),
+    }
+}
+
+fn written_down(outcome: InvitationOutcome) -> Result<Taken, Refused> {
+    match outcome {
+        InvitationOutcome::Open => Ok(Taken::Now),
+        InvitationOutcome::Already => Ok(Taken::Already),
+        InvitationOutcome::Refused(why) => refused(why),
+    }
+}
+
+/// What a refusal of the registry says to the one who brought the paper.
+fn refused(why: AccountRefusal) -> Result<Taken, Refused> {
     Err(match why {
-        AccountRefusal::EntitlementConflict => return Ok(Taken::AnotherWithThisNumber),
+        // an invitation is one of a kind, so another one with the same secret is a second one with the same number
+        AccountRefusal::EntitlementConflict | AccountRefusal::InvitationUsed => {
+            return Ok(Taken::AnotherWithThisNumber)
+        }
         AccountRefusal::BadEntitlement => Refused::NotProven,
         AccountRefusal::KeyRevoked => {
             log::error!(target: "azlin::pay", "somebody brought an entitlement that a revoked payments key signed");
@@ -132,7 +181,8 @@ fn taken(outcome: &AccountOutcome) -> Result<Taken, Refused> {
         // a smaller kind too: a business does not become a team by a payment, and its next version would say the same
         AccountRefusal::WrongAccount
         | AccountRefusal::IssuedInTheFuture
-        | AccountRefusal::KindGoesDown => no_entitlement(),
+        | AccountRefusal::KindGoesDown
+        | AccountRefusal::InvitationOver => no_entitlement(),
         // they are the answers to other orders
         AccountRefusal::BadOperatorRow
         | AccountRefusal::GraceTooLong
@@ -155,6 +205,10 @@ pub(super) async fn entitlement_put<S: Store>(
 ) -> Result<Reply<S>, Refused> {
     let brought = Brought::read(whole(body, u64::from(DOCUMENT_MOST)).await?)?;
     let number = brought.number;
+    let anchors = allowed
+        .look(|rows: &dyn RegistryRead| rows.anchors())
+        .await?;
+    brought.check(&anchors, allowed.free().now())?;
     let outcome = match allowed.order(brought).await? {
         Taken::Now => EntitlementTaken::Now { number },
         Taken::Already => EntitlementTaken::Already,
@@ -185,36 +239,62 @@ impl EntitlementVerifier for Entitlements {
         let verified = verify_entitlement(&paper, anchors, now)
             .and_then(|genuine| genuine.for_account(*account))
             .map_err(why_not)?;
-        let EntitlementClaims {
-            whom: _,
-            kind,
-            seats,
-            quota,
-            retention,
-            features,
-            period_until,
-            state,
-            regions_allowed,
-            issued_at,
-            version,
-        } = verified.claims().clone();
-        // the first one of an account has the number 1, and 0 is what stands in a row that never had one
-        if version == 0 {
-            return Err(EntitlementError::Malformed);
-        }
-        Ok(EntitlementFacts {
-            kind,
-            seats,
-            quota,
-            retention,
-            features,
-            period_until,
-            state,
-            regions_allowed,
-            issued_at,
-            version,
-        })
+        facts_of(verified.claims().clone())
     }
+
+    fn invitation(
+        &self,
+        signed: &SignedBytes,
+        secret_hash: &Hash48,
+        anchors: &AnchorSet,
+        now: LeaderTime,
+    ) -> Result<EntitlementFacts, EntitlementError> {
+        let paper = SignedEntitlement::decode(signed.as_bytes())
+            .map_err(|_| EntitlementError::Malformed)?;
+        let genuine = verify_entitlement(&paper, anchors, now).map_err(why_not)?;
+        // The registry has the hash of the secret and not the secret. Whoever brings the secret has it compared before.
+        let waits = genuine.waits().ok_or(EntitlementError::ForSomebodyElse)?;
+        if waits.secret_hash != *secret_hash {
+            return Err(EntitlementError::ForSomebodyElse);
+        }
+        if waits.over_from.start() <= now {
+            return Err(EntitlementError::Over);
+        }
+        facts_of(paper.claims().clone())
+    }
+}
+
+/// What a paper with a good signature gives.
+fn facts_of(claims: EntitlementClaims) -> Result<EntitlementFacts, EntitlementError> {
+    let EntitlementClaims {
+        whom: _,
+        kind,
+        seats,
+        quota,
+        retention,
+        features,
+        period_until,
+        state,
+        regions_allowed,
+        issued_at,
+        version,
+    } = claims;
+    // the first one of an account has the number 1, and 0 is what stands in a row that never had one
+    if version == 0 {
+        return Err(EntitlementError::Malformed);
+    }
+    Ok(EntitlementFacts {
+        kind,
+        seats,
+        quota,
+        retention,
+        features,
+        period_until,
+        state,
+        regions_allowed,
+        issued_at,
+        version,
+    })
 }
 
 fn why_not(why: azlin_creds::EntitlementError) -> EntitlementError {
@@ -226,6 +306,7 @@ fn why_not(why: azlin_creds::EntitlementError) -> EntitlementError {
         Why::Revoked => EntitlementError::KeyRevoked,
         Why::Malformed => EntitlementError::Malformed,
         Why::ForSomebodyElse => EntitlementError::ForSomebodyElse,
+        Why::Over => EntitlementError::Over,
         // the last two are said to whoever signs, never to whoever checks
         Why::BadSignature | Why::Sign(_) | Why::SignerFault => EntitlementError::BadSignature,
     }

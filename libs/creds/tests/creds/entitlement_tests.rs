@@ -158,6 +158,22 @@ fn s9e_09_the_new_key_signs_from_its_day_on_and_not_before() {
     );
 }
 
+/// The new key comes at two in the afternoon. A customer who pays at three gets a paper with the date of this
+/// day, and it counts at once and not only after midnight. A paper of the day before does not.
+#[test]
+fn a_new_payments_key_signs_papers_on_the_day_on_which_it_came() {
+    let b = signer(42);
+    let mut anchors = rotated();
+    anchors.payments[1].not_before = at(100 * DAY + 14 * 3_600);
+    let that_day = sign_entitlement(&b, claims(100), &mut ent()).expect("signs");
+    assert!(verify_entitlement(&that_day, &anchors, after(100)).is_ok());
+    let the_day_before = sign_entitlement(&b, claims(99), &mut ent()).expect("signs");
+    assert_eq!(
+        verify_entitlement(&the_day_before, &anchors, after(100)).err(),
+        Some(EntitlementError::KeyWindow)
+    );
+}
+
 #[test]
 fn s9e_09_an_unknown_key_and_a_revoked_key_are_refused() {
     let unknown = signer(99);
@@ -642,29 +658,25 @@ fn s9e3_the_revocation_is_judged_after_the_other_checks_and_after_the_signature(
     assert!(verdict.is_some_and(EntitlementError::is_alarm));
 }
 
+/// The key was stolen at noon of day 50, and the thief signs a plan in the afternoon. The paper says "day
+/// 50" and no hour, like one that the payments service signed in the morning. So the whole day is refused,
+/// and the service signs again what it signed in the morning.
 #[test]
-fn s9e3_the_day_of_issue_is_compared_with_the_second_of_the_revocation() {
+fn nothing_counts_from_the_day_on_which_a_payments_key_was_stolen() {
     let a = signer(41);
-    // Revoked one second into day 50: the claim "day 50" is dated at its first second, which is before
-    // the revocation, so it passes; day 51 does not. The registry sets the second to the earliest one
-    // the key may have been in other hands (a day start when it wants the whole day refused).
     let mut anchors = rotated();
-    anchors.payments[0].revoked_from = Some(at(50 * DAY + 1));
-    let on_day_50 = sign_entitlement(&a, claims(50), &mut ent()).expect("signs");
-    assert!(verify_entitlement(&on_day_50, &anchors, after(60)).is_ok());
-    let on_day_51 = sign_entitlement(&a, claims(51), &mut ent()).expect("signs");
-    assert_eq!(
-        verify_entitlement(&on_day_51, &anchors, after(60)).err(),
-        Some(EntitlementError::Revoked)
-    );
-    // Revoked from the first second of day 50: the whole day is refused, and a day before is not.
-    anchors.payments[0].revoked_from = Some(at(50 * DAY));
-    assert_eq!(
-        verify_entitlement(&on_day_50, &anchors, after(60)).err(),
-        Some(EntitlementError::Revoked)
-    );
-    let on_day_49 = sign_entitlement(&a, claims(49), &mut ent()).expect("signs");
-    assert!(verify_entitlement(&on_day_49, &anchors, after(60)).is_ok());
+    let signed = |day: u64| sign_entitlement(&a, claims(day), &mut ent()).expect("signs");
+    for second in [0, 1, DAY / 2, DAY - 1] {
+        anchors.payments[0].revoked_from = Some(at(50 * DAY + second));
+        for day in [50, 51] {
+            assert_eq!(
+                verify_entitlement(&signed(day), &anchors, after(60)).err(),
+                Some(EntitlementError::Revoked),
+                "day {day}, stolen in second {second} of day 50"
+            );
+        }
+        assert!(verify_entitlement(&signed(49), &anchors, after(60)).is_ok());
+    }
 }
 
 /// Somebody without an account buys one, and gets an entitlement for whoever shows a secret first. It names
@@ -677,7 +689,9 @@ fn an_entitlement_for_whoever_shows_a_secret_names_its_hash() {
     c.whom = whom;
     let signed = sign_entitlement(&signer(41), c, &mut ent()).expect("signs");
     let genuine = || verify_entitlement(&signed, &rotated(), after(90)).expect("verifies");
-    let verified = genuine().for_secret(&secret).expect("the secret");
+    let verified = genuine()
+        .for_secret(&secret, after(90))
+        .expect("the secret");
     assert_eq!(verified.whom(), whom);
     assert_eq!(verified.seats(), 25);
     let bytes = signed.encode().expect("encodes");
@@ -694,7 +708,7 @@ fn an_entitlement_for_whoever_shows_a_secret_names_its_hash() {
     // whoever has the paper and not the secret gets no plan, and nobody gets it by naming his account
     let guess = Secret::from_bytes([0x5F; 32]);
     assert_eq!(
-        genuine().for_secret(&guess).err(),
+        genuine().for_secret(&guess, after(90)).err(),
         Some(EntitlementError::ForSomebodyElse)
     );
     assert_eq!(
@@ -715,9 +729,41 @@ fn an_entitlement_gives_a_plan_to_nobody_but_its_account() {
         Some(EntitlementError::ForSomebodyElse)
     );
     assert_eq!(
-        genuine().for_secret(&Secret::from_bytes([0x5E; 32])).err(),
+        genuine()
+            .for_secret(&Secret::from_bytes([0x5E; 32]), after(90))
+            .err(),
         Some(EntitlementError::ForSomebodyElse)
     );
+}
+
+/// Somebody finds the letter with the invitation years later. Its secret is the right one and the signature
+/// is good.
+#[test]
+fn an_invitation_opens_nothing_after_its_last_day() {
+    let secret = Secret::from_bytes([0x5E; 32]);
+    let mut c = claims(90);
+    c.whom = EntitlementFor::who_shows(&secret);
+    let over_from = c.period_until.expect("a last day");
+    let signed = sign_entitlement(&signer(41), c, &mut ent()).expect("signs");
+    let opened_at = |now: LeaderTime| {
+        let genuine = verify_entitlement(&signed, &rotated(), now).expect("a good signature");
+        let waits = genuine.waits().expect("it is an invitation");
+        assert_eq!(waits.over_from, over_from);
+        assert_eq!(
+            EntitlementFor::FirstWhoShows(waits.secret_hash),
+            signed.claims().whom
+        );
+        genuine.for_secret(&secret, now).map(drop)
+    };
+    let last = LeaderTime::from_secs(over_from.start().as_secs() - 1);
+    assert_eq!(opened_at(last), Ok(()));
+    for late in [over_from.start(), after(4_000)] {
+        assert_eq!(opened_at(late), Err(EntitlementError::Over));
+    }
+    // the paper of an account waits for nobody
+    let of_anna = sign_entitlement(&signer(41), claims(90), &mut ent()).expect("signs");
+    let genuine = verify_entitlement(&of_anna, &rotated(), after(90)).expect("verifies");
+    assert_eq!(genuine.waits(), None);
 }
 
 /// An invitation without a last day is neither signed nor read: a letter that somebody finds after years would

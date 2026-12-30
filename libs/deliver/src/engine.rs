@@ -29,6 +29,7 @@ use azlin_wire::values::ObjectLength;
 use crate::{
     disk,
     dropfile::{self, Dropped},
+    first_key,
     jmap::{self, EmailInfo, Folders, Jmap, JmapConnect, JmapError, When},
     journal::{At, Event, Item, Journal, Now, Piece, PieceLine, Step, DEFAULT_ROTATE_BYTES},
     letter::{self, NotSealed},
@@ -440,6 +441,10 @@ impl Engine {
             Ok(drop) => drop,
             Err(code) => return self.finish_waiting(status, report, code),
         };
+        // Before anything else: a receipt for a mail that was sealed to a wrong key would have the mail deleted here.
+        if let Err(why) = first_key::is_the_first(&self.paths.state, &drop) {
+            return self.finish_waiting(status, report, why.code().to_string());
+        }
         let sender = match self.load_sender() {
             Ok(sender) => sender,
             Err(code) => return self.finish_waiting(status, report, code),

@@ -13,8 +13,9 @@ use crate::events::{DerivedEvent, Effect};
 use crate::keys::{sweep_keys, KeySweep};
 use crate::store::{Overlay, PageLimit, RegistryRead};
 
+use super::sync::{sweep_sync, SyncSwept};
 use super::team_log::due::{settle_due, TeamsSettled};
-use super::{Broken, Entry};
+use super::{fault_of_the_order, Broken, Entry};
 
 /// The order to do the regular work.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -41,6 +42,8 @@ pub struct Ticked {
     pub accounts: Part<AccountSweep>,
     /// Keys of the group whose time is over.
     pub keys: Part<KeySweep>,
+    /// Old heads, deleted objects, orders that waited and records that lie in a pack, whose time is over.
+    pub sync: Part<SyncSwept>,
 }
 
 /// The parts so far.
@@ -61,7 +64,8 @@ impl<V: RegistryRead> Work<'_, V> {
                 Ok(Ok(applied.reply))
             }
             Err(ApplyError::Invariant(broken)) => Ok(Err(broken.into())),
-            Err(ApplyError::Store(why)) => Err(why),
+            // A list that is too long is found again in the next run. The other parts go on.
+            Err(ApplyError::Store(why)) => Ok(Err(fault_of_the_order(why)?.into())),
         }
     }
 }
@@ -94,6 +98,8 @@ pub fn tick(
     let accounts = work.take(part)?;
     let part = sweep_keys(&work.seen, ctx);
     let keys = work.take(part)?;
+    let part = sweep_sync(&work.seen, ctx, cmd.limit);
+    let sync = work.take(part)?;
     Ok(Applied {
         changes: work.seen.into_changes(),
         events: work.events,
@@ -105,6 +111,7 @@ pub fn tick(
             invitations,
             accounts,
             keys,
+            sync,
         },
     })
 }

@@ -87,10 +87,10 @@ pub fn from_changes(
             Change::PutAccount(_)
             | Change::PutMember(_)
             | Change::PutDevice(_)
-            | Change::PutFamily(_)
-            | Change::DeleteFamily(_)
             | Change::PutRevocation(_)
             | Change::DeleteRevocation(_)
+            | Change::PutInvitation(_)
+            | Change::DeleteInvitation(_)
             | Change::AppendLog(_)
             | Change::PutAnchors(_)
             | Change::PutVoters(_)
@@ -110,7 +110,11 @@ pub fn from_changes(
             | Change::PutShareRow(_)
             | Change::DropShareRow { .. }
             | Change::DropSyncRow { .. }
-            | Change::ChangeObject(_) => {}
+            | Change::ChangeObject(_)
+            // the devices of an erased account were taken out before, so nobody hears of it any more
+            | Change::PutEraseRow(_)
+            | Change::DropEraseRow { .. }
+            | Change::TakeOut(_) => {}
         }
     }
     for ((owner, space, to), epoch) in keys {
@@ -244,7 +248,8 @@ impl Found {
     fn key(&mut self, owner: AccountId, to: &KeyFor, subject: EventSubject, all_hear: bool) {
         let to = match to {
             KeyFor::Somebody(to) => to,
-            KeyFor::NextKey => return,
+            // it lies there for people who hear of the later key
+            KeyFor::LaterKey => return,
         };
         match whose(owner, to) {
             Whose::One { home, .. } if home == owner && all_hear => {}
@@ -288,7 +293,10 @@ fn newest(fact: &SyncFact) -> Option<(SpaceId, Newest)> {
         | SyncFact::Hold(_, _)
         | SyncFact::Waits(_, _)
         | SyncFact::Restore(_, _)
-        | SyncFact::Ends(_, _) => None,
+        | SyncFact::Ends(_, _)
+        | SyncFact::Restores(_)
+        | SyncFact::Signed(_)
+        | SyncFact::OfTeam(_) => None,
     }
 }
 

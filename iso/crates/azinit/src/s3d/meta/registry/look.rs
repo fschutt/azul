@@ -8,11 +8,12 @@ use std::time::Duration;
 
 use azlin_regbase::LeaderTime;
 use azlin_registry::check::{may, May, Whether, Yes};
+use azlin_registry::dispatch::Checks;
 use azlin_registry::{RegistryRead, StoreError};
-use rusqlite::Connection;
 
-use super::super::db::MetaError;
+use super::super::db::{MetaDb, MetaError};
 use super::super::sm::StateMachine;
+use super::checks::Follows;
 use super::SqlRegistry;
 use crate::s3d::{Node, NodeError};
 
@@ -38,17 +39,30 @@ pub async fn look_as<T: Send + 'static>(
     now: LeaderTime,
     rows: impl FnOnce(&dyn RegistryRead) -> Result<T, StoreError> + Send + 'static,
 ) -> Result<Looked<T>, MetaError> {
-    sm.read(move |db| {
-        let teams = db.checker.teams();
-        in_one_state(&db.conn, |view| match may(view, teams, &whether, now)? {
-            May::Yes(yes) => Ok(Looked::Rows(yes, rows(view)?)),
+    look_as_with(sm, whether, now, move |view, _| rows(view)).await
+}
+
+/// The same, with the teams and the member lists that this server has in its memory. Without them each question about a
+/// list would read all of its entries again.
+///
+/// # Errors
+/// See [`look_as`].
+pub async fn look_as_with<T: Send + 'static>(
+    sm: &StateMachine,
+    whether: Whether,
+    now: LeaderTime,
+    rows: impl FnOnce(&dyn RegistryRead, &Checks<'_>) -> Result<T, StoreError> + Send + 'static,
+) -> Result<Looked<T>, MetaError> {
+    look_with(sm, move |view, checks| {
+        match may(view, checks.teams, &whether, now)? {
+            May::Yes(yes) => Ok(Looked::Rows(yes, rows(view, checks)?)),
             no @ (May::Never
             | May::Smaller
             | May::Ended
             | May::Behind
             | May::Expired
             | May::Revoked(_)) => Ok(Looked::MayNot(no)),
-        })
+        }
     })
     .await
 }
@@ -84,25 +98,62 @@ pub async fn catch_up(node: &Node) -> Result<(), NodeError> {
 /// Reads with `rows` from one state of this server's copy.
 ///
 /// # Errors
-/// The database did not answer in time, or is damaged. That is never "there is no such row".
+/// The database did not answer in time, is damaged, or belongs to another root key than this server. That is never "there is
+/// no such row".
 pub async fn look<T: Send + 'static>(
     sm: &StateMachine,
     rows: impl FnOnce(&dyn RegistryRead) -> Result<T, StoreError> + Send + 'static,
 ) -> Result<T, MetaError> {
-    sm.read(move |db| in_one_state(&db.conn, rows)).await
+    look_with(sm, move |view, _| rows(view)).await
+}
+
+/// The same, with the teams and the member lists that this server has in its memory.
+///
+/// # Errors
+/// See [`look`].
+pub async fn look_with<T: Send + 'static>(
+    sm: &StateMachine,
+    rows: impl FnOnce(&dyn RegistryRead, &Checks<'_>) -> Result<T, StoreError> + Send + 'static,
+) -> Result<T, MetaError> {
+    sm.read(move |db| in_one_state(db, |view| rows(view, &db.checker.checks())))
+        .await
+}
+
+/// Whose signed maps this server's copy of the registry takes.
+///
+/// # Errors
+/// The database did not answer in time, or is damaged.
+pub async fn follows(sm: &StateMachine) -> Result<Follows, MetaError> {
+    let read = sm.read(|db| {
+        let registry = SqlRegistry::new(&db.conn);
+        db.checker
+            .follows(&registry)
+            .map_err(|error| registry.why(error))
+    });
+    read.await
 }
 
 /// The same on a connection that has begun a transaction.
 pub(super) fn in_one_state<T>(
-    conn: &Connection,
+    db: &MetaDb,
     rows: impl FnOnce(&dyn RegistryRead) -> Result<T, StoreError>,
 ) -> Result<T, MetaError> {
-    if conn.is_autocommit() {
+    if db.conn.is_autocommit() {
         // each question would then see a state of its own
         return Err(MetaError::Unread(
             "the read of the registry has no transaction".into(),
         ));
     }
-    let registry = SqlRegistry::new(conn);
+    let registry = SqlRegistry::new(&db.conn);
+    let follows = db.checker.follows(&registry);
+    match follows.map_err(|error| registry.why(error))? {
+        Follows::Ours | Follows::NobodyYet => {}
+        Follows::Another { theirs, ours } => {
+            return Err(MetaError::Unread(format!(
+                "the metadata group follows the root key {}, and this server {}",
+                theirs.root, ours.root
+            )));
+        }
+    }
     rows(&registry).map_err(|error| registry.why(error))
 }
