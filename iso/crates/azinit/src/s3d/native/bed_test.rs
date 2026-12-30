@@ -117,7 +117,7 @@ pub(crate) enum Fault {
     /// The group has no leader until the test ends it: no entry is logged and no row is read.
     NoLeader,
     /// The group takes entries of this kind and says nothing, until the test ends it. Then it does what they ask.
-    /// [`ROW`] is a question for a row, [`CONTROL`] one for the control database.
+    /// [`ROW`] is a question for a row, of an object or of the registry. [`CONTROL`] is one for the control database.
     Silent(&'static str),
 }
 
@@ -660,6 +660,7 @@ impl Store for Arc<Desk> {
         whether: &Whether,
         rows: impl FnOnce(&dyn RegistryRead, &Checks<'_>) -> Result<T, StoreError> + Send + 'static,
     ) -> Read<Seen<T>> {
+        self.silence(ROW).await;
         match Desk::around(self).may(whether) {
             May::Yes(_) => {}
             may_not => return Read::Known(Seen::MayNot(may_not)),
