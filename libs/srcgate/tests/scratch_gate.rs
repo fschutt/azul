@@ -214,7 +214,7 @@ const ALLOWED: &[Allow] = &[
         "apps/drive/src/e2e/",
         TEMP,
         2,
-        "the E2E commands (registered only when AZ_E2E or AZ_DEBUG is set) make their working \
+        "the E2E commands (in a build with test-hooks only) make their working \
          folders in the system's temp folder, as another program on the computer would; counted, \
          so a new one is seen",
     ),
