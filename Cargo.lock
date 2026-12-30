@@ -3149,6 +3149,7 @@ dependencies = [
  "azlin-run-program",
  "azlin-sdt",
  "azlin-storage-sdk",
+ "azlin-testroom",
  "azlin-tls-server",
  "azul-core",
  "azul-css",

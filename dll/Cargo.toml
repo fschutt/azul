@@ -509,6 +509,7 @@ objc2-core-video = { version = "0.3.0", default-features = false, optional = tru
 azul-layout = { path = "../layout", version = "0.0.24", default-features = false, features = ["tls-testing"] }
 # The throwaway certificates and the TLS client of the test of the web server (`tests/web_server.rs`).
 azlin-tls-server = { path = "../libs/tls-server", features = ["testing"] }
+azlin-testroom = { path = "../libs/testroom" }
 rustls = { version = "0.23", default-features = false, features = ["std", "tls12"] }
 rustls-rustcrypto = { package = "rustls-rustcrypto-azul", version = "0.1.5" }
 
