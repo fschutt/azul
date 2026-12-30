@@ -28,7 +28,9 @@ use azlin_teamlog::{
 };
 use azlin_wire::ids::Voucher;
 use azlin_wire::values::{Envelope, List, Setting, Signatures, TeamEntryBytes};
-use azlin_wire::verbs::{KeyOf, TeamChange, TeamEntry, WrapAdded, WrapKind, WrappedKey};
+use azlin_wire::verbs::{
+    KeyOf, KeysOf, MissingWrap, SpaceKeyGet, TeamChange, TeamEntry, WrapAdded, WrapKind, WrappedKey,
+};
 use azul_crypto::policy::Policy as SealingRules;
 
 use super::door::{look_at, Stays};
@@ -39,7 +41,9 @@ use super::state::{team_now, TeamStates};
 use super::{AddsAs, Append, NotAdded, RecentTeams, TeamLogCmd, TeamLogReply};
 use crate::account::{EntitlementError, EntitlementFacts, EntitlementVerifier};
 use crate::apply::{Applied, ApplyCtx, Sure};
+use crate::check::Who;
 use crate::cluster_rows::{RevokedKeys, TakenMap};
+use crate::dispatch::spaces::give::{given, Given, NotGiven};
 use crate::dispatch::tests::support::{CHECKS, TODAY};
 use crate::dispatch::tick::{tick, TickCmd, Ticked};
 use crate::dispatch::{apply, Answer, Checks, Command, Entry};
@@ -786,6 +790,35 @@ impl Bed {
         });
         self.fx.reg.seed(row.as_slice());
         says
+    }
+
+    /// Whom somebody hears of who asks from his device who has no wrap of the first key of this kind.
+    pub fn hears_who_misses(
+        &self,
+        by: u8,
+        from: u8,
+        of: KeyOf,
+        now: u64,
+    ) -> Result<Vec<MissingWrap>, NotGiven> {
+        let ask = SpaceKeyGet {
+            of: KeysOf::Missing { of },
+            from: Epoch::FIRST,
+            after: Setting::Unset,
+        };
+        let by = Who {
+            account: self.account,
+            member: member(by),
+            device: Some(device(from)),
+        };
+        let given = self.at(now, |entry| {
+            let (rows, now) = (&self.fx.reg, entry.ctx.now);
+            given(rows, entry.checks, &by, &self.account, &ask, now)
+        });
+        match given.expect("the store answers") {
+            Given::Missing { wraps, .. } => Ok(wraps),
+            Given::Not(why) => Err(why),
+            other => panic!("an answer to another question: {other:?}"),
+        }
     }
 
     fn sent(&self, by: AddsAs, change: TeamChange) -> Append {
