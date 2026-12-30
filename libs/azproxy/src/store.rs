@@ -571,6 +571,18 @@ impl Store {
         records::seed_from_text(LINK_KEY_HEADER, text).map_err(|refusal| Failure::config("link-key", format!("{}: {}", path.display(), refusal.text)))
     }
 
+    /// Makes a new key for the links in place of the one that is there. A server that was taken out of a network comes back with it: the list of that network
+    /// names the old one as removed for ever.
+    ///
+    /// # Errors
+    ///
+    /// A failure when the key cannot be made (1) or written (74).
+    pub fn new_link_key(&self) -> Result<SigningKeys, Failure> {
+        let (_, keys) = sig_keygen(azlin_mesh::SUITE, &mut OsRng).map_err(|error| Failure::new(exit::FAILED, "entropy", format!("the key for the links could not be made: {error:?}")))?;
+        perm::write_file(&self.link_key_file(), records::seed_text(LINK_KEY_HEADER, &keys).as_bytes(), 0o600, true)?;
+        self.link_key()
+    }
+
     /// The place this proxy follows.
     ///
     /// # Errors

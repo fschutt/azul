@@ -31,6 +31,15 @@ fn say(out: &mut dyn Write, line: &str) -> Result<(), Failure> {
     writeln!(out, "{line}").map_err(|error| Failure::io("the output", &error))
 }
 
+/// Which keys [`keygen`] makes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Keys {
+    /// The ones that are not there yet.
+    Missing,
+    /// A new one for the links as well, in place of the one that is there ([`Store::new_link_key`]).
+    NewLink,
+}
+
 /// Makes the two keys of the proxy that are not there yet, and prints their public halves: the one that names it, and the id of the one for its links to the
 /// other servers.
 ///
@@ -38,10 +47,10 @@ fn say(out: &mut dyn Write, line: &str) -> Result<(), Failure> {
 ///
 /// A failure when the folder cannot be made (74), the random source fails (1), or the key file that is
 /// there is not one (78).
-pub fn keygen(root: &Path, out: &mut dyn Write) -> Result<(), Failure> {
+pub fn keygen(root: &Path, which: Keys, out: &mut dyn Write) -> Result<(), Failure> {
     let store = Store::new(root);
     perm::make_private_dir(root)?;
-    let is_new = !store.bridge_key_file().is_file() || !store.link_key_file().is_file();
+    let is_new = which == Keys::NewLink || !store.bridge_key_file().is_file() || !store.link_key_file().is_file();
     let key = if store.bridge_key_file().is_file() {
         store.bridge_key()?
     } else {
@@ -51,7 +60,11 @@ pub fn keygen(root: &Path, out: &mut dyn Write) -> Result<(), Failure> {
     };
     let public = key.announced_public().map_err(|error| Failure::config("bridge-key", error.detail))?;
     say(out, &format!("BRIDGE_PUBLIC={}", hex(&public)))?;
-    say(out, &format!("LINK_ID={}", azlin_mesh::Id::of(&store.link_key()?.verify_keys())))?;
+    let link = match which {
+        Keys::Missing => store.link_key()?,
+        Keys::NewLink => store.new_link_key()?,
+    };
+    say(out, &format!("LINK_ID={}", azlin_mesh::Id::of(&link.verify_keys())))?;
     say(out, &format!("AZ-STATE={}", if is_new { "changed" } else { "unchanged" }))
 }
 

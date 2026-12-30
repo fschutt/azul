@@ -13,7 +13,7 @@ use azdrive_cli::tools::{exit::Failure, perm};
 use crate::{
     args::Parsed,
     home::Home,
-    proxylist::ProxyList,
+    serverlist::ServerList,
     strict::Lines,
 };
 

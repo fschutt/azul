@@ -146,7 +146,7 @@ fn add(home: &Home, rest: &[&str], out: &mut dyn Write) -> Result<i32, Failure> 
 /// Whether the server list of `network` names `proxy`, as this computer has it, or not every server has the list without it yet.
 #[cfg(feature = "install")]
 fn is_listed(home: &Home, network: &str, proxy: &str) -> bool {
-    crate::proxylist::is_leaving(home, network, proxy) || crate::proxylist::saved(home, network).is_ok_and(|kept| kept.list().is_some_and(|list| list.members.iter().any(|member| member.name == proxy)))
+    crate::serverlist::is_leaving(home, network, proxy) || crate::serverlist::saved(home, network).is_ok_and(|kept| kept.list().is_some_and(|list| list.members.iter().any(|member| member.name == proxy)))
 }
 
 #[cfg(not(feature = "install"))]
@@ -215,9 +215,9 @@ fn show(home: &Home, rest: &[&str], out: &mut dyn Write) -> Result<i32, Failure>
 /// The servers that another computer of the owner put into `network` and that this one has no login for: they are in the signed list only.
 #[cfg(feature = "install")]
 pub(crate) fn without_login(home: &Home, network: &Network) -> Result<Vec<String>, Failure> {
-    let list = crate::proxylist::saved(home, &network.name)?.list();
+    let list = crate::serverlist::saved(home, &network.name)?.list();
     let names = list.into_iter().flat_map(|list| list.members).map(|member| member.name);
-    Ok(names.filter(|name| !network.members.contains(name) && !crate::proxylist::is_leaving(home, &network.name, name)).collect())
+    Ok(names.filter(|name| !network.members.contains(name) && !crate::serverlist::is_leaving(home, &network.name, name)).collect())
 }
 
 /// The failure of the network `name` that cannot be read, with its file: `the network shop cannot be read (/home/me/.config/azproxy/networks/shop: ...)`.
@@ -233,7 +233,7 @@ pub(crate) fn unreadable(home: &Home, name: &str, failure: Failure) -> Failure {
 pub(crate) fn all_servers(home: &Home, name: &str) -> Result<Vec<String>, Failure> {
     let network = home.network(name)?;
     #[cfg(feature = "install")]
-    if let crate::proxylist::Kept::Damaged(why) = crate::proxylist::saved(home, name)? {
+    if let crate::serverlist::Saved::Damaged(why) = crate::serverlist::saved(home, name)? {
         return Err(Failure::config("list-damaged", why));
     }
     let others = without_login(home, &network)?;
@@ -249,7 +249,7 @@ pub(crate) fn all_servers(home: &Home, name: &str) -> Result<Vec<String>, Failur
 pub fn cannot_be_asked(home: &Home) -> Result<Vec<String>, Failure> {
     let mut servers = Vec::new();
     for name in home.network_names() {
-        if let crate::proxylist::Kept::Damaged(why) = crate::proxylist::saved(home, &name)? {
+        if let crate::serverlist::Saved::Damaged(why) = crate::serverlist::saved(home, &name)? {
             return Err(Failure::config("list-damaged", why));
         }
         servers.extend(without_login(home, &home.network(&name)?)?);

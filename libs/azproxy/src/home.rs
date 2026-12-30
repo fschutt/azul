@@ -372,7 +372,7 @@ impl Home {
     }
 
     /// Whose turn it is to change the network `name` and its signed list. Whoever changes one asks its servers first, which takes a while; another program that
-    /// did the same meanwhile would sign a list from what was there before, and take back what the first one did. Held by [`crate::proxylist::CaughtUp`].
+    /// did the same meanwhile would sign a list from what was there before, and take back what the first one did. Held by [`crate::serverlist::CaughtUp`].
     ///
     /// # Errors
     ///

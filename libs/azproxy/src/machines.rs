@@ -75,7 +75,7 @@ pub fn networks_shown(home: &Home, name: &str) -> Vec<String> {
 /// Whether nobody else is in `network`, also no server that another computer put in: its signed list names those.
 #[cfg(feature = "install")]
 fn is_alone_in(home: &Home, network: &str, name: &str) -> bool {
-    home.network(network).is_ok_and(|one| one.members == [name]) && crate::proxylist::saved(home, network).is_ok_and(|kept| kept.list().is_none_or(|list| list.members.iter().all(|member| member.name == name)))
+    home.network(network).is_ok_and(|one| one.members == [name]) && crate::serverlist::saved(home, network).is_ok_and(|kept| kept.list().is_none_or(|list| list.members.iter().all(|member| member.name == name)))
 }
 
 /// Empties the networks that had only `name`: nobody is left who would have to be told.
