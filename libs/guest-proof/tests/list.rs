@@ -176,6 +176,8 @@ struct Guest<'a> {
     phone: Phone<'a>,
     /// The log of her own company, when she has one with more people.
     own: Option<&'a TeamState>,
+    /// The company of another guest, and what she knows of it.
+    third: Option<(&'a Company, Phone<'a>)>,
     list: SpaceState,
     read: usize,
     asked: BTreeSet<ToAsk>,
@@ -186,6 +188,7 @@ impl<'a> Guest<'a> {
         Guest {
             phone: Phone::of(servers, ours),
             own: None,
+            third: None,
             list: SpaceState::new(SPACE, ours.account()),
             read: 0,
             asked: BTreeSet::new(),
@@ -225,7 +228,10 @@ impl<'a> Guest<'a> {
         mut does: impl FnMut(&mut SpaceState, &ByProofs<'_>) -> Result<(), NotTaken>,
     ) -> Result<(), NotTaken> {
         for _ in 0..5 {
-            let others: [&dyn OtherTeam; 1] = [&self.phone.knows];
+            let mut others: Vec<&dyn OtherTeam> = vec![&self.phone.knows];
+            if let Some((_, phone)) = &self.third {
+                others.push(&phone.knows);
+            }
             let known = ByProofs {
                 logs: self.own.as_slice(),
                 others: &others,
@@ -249,7 +255,13 @@ impl<'a> Guest<'a> {
                     ToAsk::InGroup { member, group, .. } => WhoIs::InGroup { member, group },
                     ToAsk::HowFar { .. } => common::who(1),
                 };
-                self.phone.asks(ours, &who).expect("a right answer");
+                let third = self.third.as_mut();
+                let (company, phone) =
+                    match third.filter(|(of, _)| of.account() == question.account()) {
+                        Some((company, phone)) => (*company, phone),
+                        None => (ours, &mut self.phone),
+                    };
+                phone.asks(company, &who).expect("a right answer");
                 self.asked.insert(question);
             }
         }
@@ -726,6 +738,42 @@ fn the_key_decides_when_two_devices_have_one_number() {
     assert_eq!(carol.settles(&ours), Ok(()));
     let of_carol = carol.role(as_guest(&theirs, 3));
     assert_eq!(of_carol, Some(GrantRole::Manager));
+}
+
+/// Eve gave her laptop the number of Anna's on purpose. Carol is a guest from another company and has asked nobody about
+/// Eve's yet. When Eve leaves the folder, Carol asks, and goes on reading.
+#[test]
+fn nobody_is_shut_out_by_a_device_with_the_number_of_another_one() {
+    let servers = Servers::default();
+    let ours = Company::new(1);
+    let of_eve = Company::new(2);
+    let mut list = List::of(&ours, 1);
+    let viewer = to_guest(&of_eve, 1, GrantRole::Viewer);
+    list.adds(&ours, 1, Passkey::Beside, viewer);
+    let eve = as_guest(&of_eve, 1);
+    let text = list.text(1, ours.place(), SpaceOp::Revoke { grantee: eve });
+    let entry = signed(&of_eve, 1, text, Passkey::None);
+    list.entries.push((entry, ours.now().max(of_eve.now())));
+
+    let mut carol = Guest::of(&servers, &ours);
+    carol.third = Some((&of_eve, Phone::of(&servers, &of_eve)));
+    assert_eq!(carol.reads(&list, &ours), Ok(()));
+    assert_eq!(carol.role(eve), None);
+    let laptop = |company: &Company| ToAsk::Device {
+        account: company.account(),
+        device: device(1),
+    };
+    assert_eq!(
+        carol.asked,
+        BTreeSet::from([laptop(&ours), laptop(&of_eve)])
+    );
+
+    // An entry that neither of the two has signed is refused once both have answered.
+    let text = list.text(1, ours.place(), to_member(1, GrantRole::Viewer));
+    let entry = signed(&Company::new(3), 1, text, Passkey::None);
+    list.entries.push((entry, ours.now()));
+    let refused = carol.reads(&list, &ours);
+    assert_eq!(refused, Err(NotTaken::Refused(SpaceRefusal::BadSignature)));
 }
 
 /// Dave has left, and beside him only "leads" managed the folder. Anna owns the company and gives the folder a new manager.
