@@ -274,18 +274,30 @@ fn changed(steps: &Steps, state: StepState) -> usize {
 /// The pages of the administration, of the sign-in for programs, and of the interface that both use.
 static CLOSED: [&str; 6] = ["/admin", "/login", "/api/", "/jmap", "/auth/device", "/metrics"];
 
-/// What a stranger must not get. A server that sends the mail of strangers on is on every list of senders of spam within hours.
-fn strangers(trial: &Trial, place: &Place, login: &Login, v: &mut Verdict) -> Result<(), String> {
-    println!("--- what a stranger gets");
-    // on the server itself this program is no stranger: the mail server lets the loopback in
-    let address = match place.host.as_str() {
+/// The address at which this program is a stranger. On the server itself it is none at the loopback: the mail server lets that one in.
+fn address_for_strangers<'a>(trial: &Trial, place: &'a Place, v: &mut Verdict) -> Result<&'a str, String> {
+    match place.host.as_str() {
         "localhost" | "127.0.0.1" | "::1" => {
             v.say(trial.text(OWN_ADDRESS, &[])?.contains("10.99.0.1"), "the server has an address that is not the loopback");
-            "10.99.0.1"
+            Ok("10.99.0.1")
         }
-        host => host,
-    };
-    let host = if address.contains(':') { format!("[{address}]") } else { address.to_string() };
+        host => Ok(host),
+    }
+}
+
+/// The address as it stands in a link.
+fn in_link(address: &str) -> String {
+    if address.contains(':') {
+        format!("[{address}]")
+    } else {
+        address.to_string()
+    }
+}
+
+/// A server that sends the mail of strangers on is on every list of senders of spam within hours.
+fn nothing_is_sent_on(place: &Place, address: &str, login: &Login, v: &mut Verdict) -> Result<(), String> {
+    println!("--- mail of a stranger");
+    let host = in_link(address);
     let elsewhere = "somebody@example.com";
     for from in ["stranger@example.net", &login.user] {
         let letter = format!("From: {from}\nTo: {elsewhere}\nSubject: azworkspace vmtest\n\nnobody may send this on\n");
@@ -299,7 +311,13 @@ fn strangers(trial: &Trial, place: &Place, login: &Login, v: &mut Verdict) -> Re
             v.say((500..600).contains(&said), format!("{door} sends no mail of {from} on without a sign-in: {said}"));
         }
     }
+    Ok(())
+}
 
+/// The pages of the administration answer nobody from outside, also not somebody who knows a password.
+fn administration_is_closed(trial: &Trial, address: &str, login: &Login, v: &mut Verdict) -> Result<(), String> {
+    println!("--- the administration from outside");
+    let host = in_link(address);
     let administrator = trial.administrator()?;
     let user = |login: &Login| curl::kept(format!("{}:{}", login.user, login.password.expose()).as_bytes());
     let (mailbox, administrator) = (user(login), user(&administrator));
@@ -392,7 +410,9 @@ fn run(args: &[String]) -> Result<Verdict, String> {
     v.say(health.iter().all(|check| check.level != Level::Fail), "no check of the health is a failure");
     let tried = trial.order(|server, known| server.try_mailbox(known, &login.user, &login.password, &mut OsRng)).map_err(|words| format!("test mail: {words}"))?;
     v.say(matches!(tried.tried, Tried::Arrived { .. }), format!("the test mail of the app arrives: {:?}", tried.tried));
-    strangers(&trial, &place, &login, &mut v)?;
+    let address = address_for_strangers(&trial, &place, &mut v)?;
+    nothing_is_sent_on(&place, address, &login, &mut v)?;
+    administration_is_closed(&trial, address, &login, &mut v)?;
     zone_comparison(&trial, &trial.administrator()?, &place, &set_up.installed.keys, &mut v)?;
     match with_drive {
         Drive::Tried => drive(&trial, &place.work, &mut v)?,
