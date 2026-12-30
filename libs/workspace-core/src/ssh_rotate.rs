@@ -228,7 +228,7 @@ pub fn own_version() -> String {
     match Run::new(Program::on_path("ssh"), ["-V"], Env::ours(crate::ssh::SSH_OURS), Time::AtMost(VERSION_LIMIT)).run() {
         Ok(ran) => match ran.end {
             // an answer without a version is taken for an old one, whatever the code
-            run::End::Code(_) => ran.err.text().lines().next().unwrap_or_default().to_string(),
+            run::End::Code(_) => ran.err.text().lines().take(1).collect(),
             run::End::Signal(_) | run::End::OverTime(_) | run::End::Quiet(_) | run::End::TooMuch | run::End::Stopped | run::End::NotKnown(_) => String::new(),
         },
         Err(_none) => String::new(),
