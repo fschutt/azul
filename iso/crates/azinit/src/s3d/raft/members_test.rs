@@ -525,7 +525,7 @@ async fn next_time(servers: &[Server]) -> (u64, Stamp) {
 
 /// The clock of the leader jumps a day ahead. No entry gets a time of tomorrow, so nobody's 48 hours are over. After a minute another
 /// server leads, and the time goes on. RED when the leader takes the time from its own clock (iso/mutants/TIME-LEADER-ALONE.patch), and
-/// also when it keeps the lead and the time of the group stands still for good.
+/// also when it keeps the lead and the time of the group stands still for good (iso/mutants/TIME-READS-KEEP-THE-LEAD.patch).
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_leader_whose_clock_jumps_ahead_ends_no_wait_and_lets_another_one_lead() {
     let world = World::at_noon();
@@ -549,10 +549,21 @@ async fn a_leader_whose_clock_jumps_ahead_ends_no_wait_and_lets_another_one_lead
     save(&servers, 1).await;
 
     world.pass(Duration::from_secs(61));
+    // somebody lists files all the time, and for each list the leader asks the others whether it still leads
+    let (reader, reads) = (Arc::clone(first), Arc::new(AtomicBool::new(true)));
+    let goes_on = Arc::clone(&reads);
+    let reading = tokio::spawn(async move {
+        while goes_on.load(Ordering::Relaxed) {
+            let _: Result<(), ProposeError> = reader.ensure_linearizable().await;
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    });
     until("another server leads", || async {
         first.look_who_should_lead().await == HandedOver::Done
     })
     .await;
+    reads.store(false, Ordering::Relaxed);
+    reading.await.unwrap();
     until("the time goes on", || async {
         let (now, stamp) = next_time(&servers).await;
         assert!(now != id || stamp.sure == Sure::NotAgreed, "{stamp:?}");
