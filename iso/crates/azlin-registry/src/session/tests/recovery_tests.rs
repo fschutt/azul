@@ -6,8 +6,7 @@ use azlin_contract::DriveAccess;
 use azlin_creds::RECOVERY_LIFETIME;
 use azlin_keys::{Epoch, Span};
 use azlin_regbase::{
-    AccountId, AccountRole, ClientVersion, DocumentKey, HardwareSignature, MemberId, ProofPurpose,
-    Way,
+    AccountId, AccountRole, AsksFrom, ClientVersion, DocumentKey, HardwareSignature, MemberId, Way,
 };
 
 use crate::rows::{AccountState, DeviceState, MemberState, ProofOnConnection};
@@ -145,7 +144,7 @@ fn the_old_code_after_a_new_set_signs_nobody_in() {
     assert_eq!(grant_of(&applied).facts.reaches, Reaches::Recovering);
 }
 
-/// The signature is for this person, this account, this connection and this purpose. Whoever has no such
+/// The signature is for this person, this account, this connection and this way of asking. Whoever has no such
 /// signature hears the same as for a person who has no paper.
 #[test]
 fn a_code_is_good_for_its_person_and_this_connection_only() {
@@ -156,10 +155,8 @@ fn a_code_is_good_for_its_person_and_this_connection_only() {
     put_way(&mut fx, bob, Way::Code, Epoch::FIRST, &bobs);
     let nobody = MemberId::from_bytes([0xcc; 16]);
     let elsewhere = AccountId::from_bytes([0xee; 16]);
-    let signs = |purpose: ProofPurpose, account: &AccountId, member: MemberId| {
-        key_proof(purpose, account, member.as_bytes(), 4, &key)
-    };
-    let good = signs(ProofPurpose::Recovery, &account, owner);
+    let signs = |from: AsksFrom, account: &AccountId| key_proof(&from, account, 4, &key);
+    let good = signs(AsksFrom::Recovery(owner), &account);
     let foreign = HardwareSignature::from_bytes([7; HardwareSignature::LEN]);
     let cases: Vec<(&str, MemberId, Way, ProofOnConnection)> = vec![
         ("for somebody else", bob, Way::Code, good.clone()),
@@ -167,7 +164,7 @@ fn a_code_is_good_for_its_person_and_this_connection_only() {
             "his name in it, and this key",
             bob,
             Way::Code,
-            signs(ProofPurpose::Recovery, &account, bob),
+            signs(AsksFrom::Recovery(bob), &account),
         ),
         ("somebody who is not there", nobody, Way::Code, good.clone()),
         ("a way that he has not", owner, Way::Contacts, good.clone()),
@@ -184,13 +181,13 @@ fn a_code_is_good_for_its_person_and_this_connection_only() {
             "another account",
             owner,
             Way::Code,
-            signs(ProofPurpose::Recovery, &elsewhere, owner),
+            signs(AsksFrom::Recovery(owner), &elsewhere),
         ),
         (
-            "the purpose of a refresh",
+            "the question of an app",
             owner,
             Way::Code,
-            signs(ProofPurpose::Refresh, &account, owner),
+            signs(AsksFrom::App(owner), &account),
         ),
         (
             "with the signature of a chip that no way has",

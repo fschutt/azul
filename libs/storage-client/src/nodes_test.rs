@@ -37,6 +37,20 @@ fn a_node_that_did_not_answer_is_not_the_first_one_asked() {
     assert_eq!(first(&nodes, Whom::Leader), node(2));
 }
 
+/// Node 2 leads, and its answer to the first question did not count. The second question goes to node 1, also when node 2 is still named as
+/// the leader. When node 1 is off, node 2 is asked once more.
+#[test]
+fn who_gave_an_answer_that_does_not_count_comes_last() {
+    let nodes = Nodes::new(vec![node(1), node(2)]);
+    nodes.leads(Some(node(2).id));
+    let last = Whom::LastThese(vec![node(2).id]);
+    for _ in 0..50 {
+        assert_eq!(first(&nodes, last.clone()), node(1));
+    }
+    nodes.did_not_answer(node(1));
+    assert_eq!(first(&nodes, last), node(2));
+}
+
 /// Node 1 had the question and named node 2 as the leader. When node 2 takes long, only node 3 stands in
 /// for it: node 1 would name node 2 again.
 #[test]

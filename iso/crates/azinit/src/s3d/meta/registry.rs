@@ -17,13 +17,14 @@ use std::ops::Bound;
 
 use azlin_proto::placement::sign::Issuer;
 use azlin_regbase::{
-    AccountId, AnchorSet, DayStart, DeviceId, LeaderTime, MemberId, MetaGroupId, SpaceId,
-    UserGroupId,
+    AccountId, AnchorSet, DayStart, DeviceId, LeaderTime, MemberId, MetaGroupId, ObjectName,
+    SpaceId, UserGroupId,
 };
 use azlin_registry::canon::{from_slice, to_vec, Canon};
 use azlin_registry::entries::{
     EntriesLimit, EntryKey, EntryRow, LogMark, LogOf, ENTRY_LENGTH_MOST,
 };
+use azlin_registry::erase_rows::{check_taken, EraseRow, EraseRowKey, Owner};
 use azlin_registry::rows::{KEY_SEALED_MAX, VOTERS_MAX};
 use azlin_registry::share_rows::{RequestPart, ShareRowKey, ShareRowOf, SharedId};
 use azlin_registry::space_rows::{SpaceRowKey, SpaceRowOf};
@@ -44,9 +45,11 @@ use rusqlite::{params, Connection, OptionalExtension, ToSql};
 use super::db::MetaError;
 
 pub mod checks;
+mod erase;
 pub mod issue;
 pub mod look;
 pub mod map;
+pub mod member;
 pub mod order;
 mod parts;
 pub mod right;
@@ -105,6 +108,7 @@ create table if not exists reg_space_owner(id blob primary key, account blob not
 create table if not exists reg_share_row(id blob primary key, row blob not null);
 create table if not exists reg_share_owner(id blob primary key, account blob not null);
 create table if not exists reg_team_row(id blob primary key, row blob not null);
+create table if not exists reg_erase_row(id blob primary key, row blob not null);
 create table if not exists reg_state(name text primary key, row blob not null);
 "#;
 
@@ -176,6 +180,7 @@ stored!(GroupPolicyRow, "reg_group_policy", |row| to_vec(&(
     row.group
 )));
 
+stored!(EraseRow, "reg_erase_row", |row| to_vec(&row.key()));
 stored!(EntryRow, "reg_log_entry", |row| entry_id(
     &row.account,
     &row.key
@@ -423,8 +428,9 @@ impl<'a> SqlRegistry<'a> {
         )
     }
 
-    /// Writes the next entry of a signed log. It is a plain insert, and there is no statement in this file that
-    /// changes or deletes one: what a device has signed and the group has taken stays as it is.
+    /// Writes the next entry of a signed log. It is a plain insert, and no statement changes one: what a device has
+    /// signed and the group has taken stays as it is. The member list of a space goes with an erased account
+    /// (`erase.rs`), and a team log stays for good.
     fn add_entry(&self, row: &EntryRow) -> Result<(), StoreError> {
         let expected = match self.newest_of(&row.account, &row.key.log)? {
             Some(newest) => newest.key.next(),
@@ -536,6 +542,9 @@ impl<'a> SqlRegistry<'a> {
             Change::PutSyncRow(row) => self.put_sync_row(row),
             Change::DropSyncRow { account, key } => self.drop_sync_row(account, key),
             Change::ChangeObject(change) => self.change_object(change),
+            Change::PutEraseRow(row) => self.put_erase_row(row),
+            Change::DropEraseRow { account, which } => self.drop_erase_row(&which.of(*account)),
+            Change::TakeOut(out) => self.take_out(out),
         }
     }
 }
@@ -564,6 +573,7 @@ impl RegistryStore for SqlRegistry<'_> {
         for change in changes {
             fits(change)?;
         }
+        check_taken(changes, |account| self.is_being_erased(account))?;
         self.ran(self.conn.execute_batch("savepoint reg_commit"))?;
         let written = changes.iter().try_for_each(|change| self.write(change));
         if written.is_ok() {
@@ -872,7 +882,7 @@ impl RegistryRead for SqlRegistry<'_> {
         self.parts_from(account, Bound::Included(from), limit)
     }
 
-    fn space_owner(&self, space: &SpaceId) -> Result<Option<AccountId>, StoreError> {
+    fn space_owner(&self, space: &SpaceId) -> Result<Option<Owner>, StoreError> {
         self.owner_of_space(space)
     }
 
@@ -910,7 +920,7 @@ impl RegistryRead for SqlRegistry<'_> {
         self.parts_from(account, from, limit)
     }
 
-    fn share_owner(&self, id: &SharedId) -> Result<Option<AccountId>, StoreError> {
+    fn share_owner(&self, id: &SharedId) -> Result<Option<Owner>, StoreError> {
         self.owner_of_share(id)
     }
 
@@ -941,6 +951,28 @@ impl RegistryRead for SqlRegistry<'_> {
 
     fn object(&self, at: &ObjectAt) -> Result<Option<ObjectFact>, StoreError> {
         self.object_of(at)
+    }
+
+    fn objects_page(
+        &self,
+        account: &AccountId,
+        space: &SpaceId,
+        after: Option<&ObjectName>,
+        limit: PageLimit,
+    ) -> Result<Vec<(ObjectName, ObjectFact)>, StoreError> {
+        self.objects_behind(account, space, after, limit)
+    }
+
+    fn erase_row(&self, key: &EraseRowKey) -> Result<Option<EraseRow>, StoreError> {
+        self.one(&to_vec(key))
+    }
+
+    fn erase_rows_page(
+        &self,
+        from: Bound<&EraseRowKey>,
+        limit: PageLimit,
+    ) -> Result<Vec<EraseRow>, StoreError> {
+        self.erase_rows_from(from, limit)
     }
 
     fn devices_hold_due(

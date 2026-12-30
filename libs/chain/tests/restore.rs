@@ -12,9 +12,9 @@ use std::num::NonZeroU64;
 
 use azlin_chain::{
     reanchor, rollback_alarm, verify_record, Alarm, ChainId, ChainKind, Head, HeadPin, HeadRefusal,
-    Kept, LogEnd, Moved, PinVerdict, RefusalClass, Resend, ResendRange, RestoreNotice,
+    Kept, LogEnd, Moved, PinVerdict, RefusalClass, Resend, ResendRange, RestoreNotice, RestoreOf,
     RestoreRefusal, RestoreRow, RestoreRows, RestoreSigner, RowName, RowsError, StrictTrust,
-    VerifiedRestore, MAX_SHOWN_ROWS,
+    VerifiedRestore, MAX_SHOWN_ROWS, RESTORE_RECORD_V2,
 };
 use azlin_merkle::{LeafIndex, MemStore, Tree, TreeAlg, TreeSize};
 use azlin_regbase::Place;
@@ -868,11 +868,15 @@ fn a_late_record_is_judged_by_the_restore_epoch_and_not_by_the_stamp() {
 fn log_row(fill: u8, number: u64, variant: u8) -> RestoreRow {
     RestoreRow::Log {
         space: SpaceId::from_bytes([fill; 16]),
-        end: LogEnd::Entry {
-            number: NonZeroU64::new(number).expect("entries are counted from 1"),
-            hash: Hash48::from_bytes([variant; 48]),
-        },
+        end: end_of(number, variant),
         before: epoch(0),
+    }
+}
+
+fn end_of(number: u64, variant: u8) -> LogEnd {
+    LogEnd::Entry {
+        number: NonZeroU64::new(number).expect("entries are counted from 1"),
+        hash: Hash48::from_bytes([variant; 48]),
     }
 }
 
@@ -1094,7 +1098,8 @@ fn a_restore_of_one_space_leaves_the_chains_alone() {
     reanchor(&mut pin, &whole_server, &strict).expect("restore 1");
 
     let of_one_space = |number: u64, entry: u64| {
-        let rows = RestoreRows::new([log_row(1, entry, 0)]).expect("one row");
+        let (space, end) = (SpaceId::from_bytes([1; 16]), end_of(entry, 0));
+        let rows = RestoreRows::of_space(space, end, epoch(0)).expect("one row");
         let mut record = rows.record(epoch(number), at(800)).expect("the root");
         sign_record(&mut record, false);
         RestoreNotice {
@@ -1148,8 +1153,12 @@ fn every_field_of_the_record_is_signed_and_the_tree_must_be_strong() {
         .record(epoch(1), at(500))
         .expect("the root")
         .root;
-    let changes: [(&str, &dyn Fn(&mut RestoreNotice)); 4] = [
+    let one_space = RestoreOf::Space {
+        space: SpaceId::from_bytes([1; 16]),
+    };
+    let changes: [(&str, &dyn Fn(&mut RestoreNotice)); 5] = [
         ("the number", &|notice| notice.record.epoch = epoch(2)),
+        ("what was set back", &|notice| notice.record.of = one_space),
         ("the time", &|notice| notice.record.at = at(501)),
         ("the rows", &|notice| {
             notice.record.rows = TreeSize(notice.record.rows.0 + 1);
@@ -1224,10 +1233,62 @@ fn a_row_and_a_record_have_one_byte_form() {
     let mut wanted = Vec::new();
     wanted.extend_from_slice(&3u64.to_be_bytes());
     wanted.extend_from_slice(&500u64.to_be_bytes());
+    // The whole storage was set back.
+    wanted.push(1);
     wanted.extend_from_slice(&1u64.to_be_bytes());
     // The id of the tree with SHA-384, and the root: with one row it is the hash of that row.
     wanted.push(2);
     let leaf = TreeAlg::Sha384.leaf_hash(&row(1, head.chain.id, 0x0102, 9, 0));
     wanted.extend_from_slice(leaf.as_bytes());
     assert_eq!(record.signed_bytes(), wanted);
+
+    // The files of the space 5 alone.
+    let record = RestoreRows::of_space(SpaceId::from_bytes([5; 16]), end_of(0x0102, 9), epoch(0))
+        .and_then(|rows| rows.record(epoch(3), at(500)))
+        .expect("the root");
+    let mut wanted = Vec::new();
+    wanted.extend_from_slice(&3u64.to_be_bytes());
+    wanted.extend_from_slice(&500u64.to_be_bytes());
+    wanted.push(2);
+    wanted.extend_from_slice(&[5; 16]);
+    wanted.extend_from_slice(&1u64.to_be_bytes());
+    wanted.push(2);
+    let leaf = TreeAlg::Sha384.leaf_hash(&row(3, [5; 16], 0x0102, 9, 0));
+    wanted.extend_from_slice(leaf.as_bytes());
+    assert_eq!(record.signed_bytes(), wanted);
+    assert_eq!(RESTORE_RECORD_V2.as_str(), "azlin-restore-record-v2");
+}
+
+/// The operator sets back one space, and his program puts the row of a team log beside it, or the files of another
+/// space. He has signed "the files of the space 1", so nothing else may go back by it.
+#[test]
+fn a_restore_of_one_space_has_one_row() {
+    let verifier = FakeRestoreVerifier;
+    let strict = StrictTrust::new(&verifier);
+    let log = |fill: u8| RowName::Log(SpaceId::from_bytes([fill; 16]));
+    let signed = |of: RestoreOf, shown: RowName| {
+        let mut notice = two_spaces(2, |name| *name == shown);
+        notice.record.of = of;
+        sign_record(&mut notice.record, false);
+        verify_record(&notice, &strict).map(|restore| restore.of())
+    };
+    let of = RestoreOf::Space {
+        space: SpaceId::from_bytes([1; 16]),
+    };
+    assert_eq!(signed(of, log(1)).ok(), Some(of));
+    let others = [
+        log(2),
+        RowName::Chain(team_log(1)),
+        // The member list of the same space.
+        RowName::Chain(space(1)),
+    ];
+    for other in others {
+        let refusal = signed(of, other).expect_err("the row of another list");
+        assert_eq!(refusal, RestoreRefusal::NotAbout(other));
+        assert_eq!(refusal.class(), RefusalClass::Refuse);
+        assert_eq!(
+            signed(RestoreOf::Storage, other).ok(),
+            Some(RestoreOf::Storage)
+        );
+    }
 }

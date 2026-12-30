@@ -9,7 +9,7 @@ use std::{fmt, sync::Arc};
 
 use azlin_creds::{Credential, CredentialClaims, Holder};
 use azlin_keys::Span;
-use azlin_regbase::{CredentialNonce, LeaderTime, Place};
+use azlin_regbase::{Beside, CredentialNonce, LeaderTime, Place};
 
 use crate::{
     answer::NotTaken,
@@ -23,7 +23,7 @@ const MARK: &[u8; 4] = b"azs1";
 #[derive(Clone)]
 pub(crate) struct Grant {
     pub(crate) credential: Arc<[u8]>,
-    /// By the clock of the servers. Of two credentials the later one counts.
+    /// By the clock of the servers.
     pub(crate) issued: LeaderTime,
     /// How long it is good.
     pub(crate) life: Span,
@@ -75,6 +75,22 @@ impl Grant {
             nonce: claims.nonce,
             credential: bytes.into(),
         })
+    }
+
+    /// Whether this credential may take the place of `mine`.
+    ///
+    /// A server that somebody has taken over can keep a good credential back and give it out much later. So
+    /// neither the list of the team nor the time of the servers goes backwards. The same second is no step
+    /// back: the clock of the servers may stand still for a while. After a restore it may even be earlier,
+    /// and there the number of the restore says which one is the later one.
+    pub(crate) fn follows(&self, mine: &Grant) -> Result<(), NotTaken> {
+        match self.place.beside(&mine.place) {
+            Beside::OtherHash => Err(NotTaken::OtherHistory),
+            Beside::Before | Beside::EarlierRestore => Err(NotTaken::OlderList),
+            Beside::LaterRestore => Ok(()),
+            Beside::Same | Beside::After if self.issued < mine.issued => Err(NotTaken::Older),
+            Beside::Same | Beside::After => Ok(()),
+        }
     }
 
     /// The bytes for the place.

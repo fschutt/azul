@@ -126,7 +126,7 @@ pub use azlin_wire::{
 };
 pub use calls::{
     AddsToSpace, Assertion, Beside, Handed, LeftNote, LinkPage, LogPart, OlderHeads, Prices,
-    Renewal, SpaceEnds, SpacePart, TeamPart, WhoIsThere,
+    Renewal, Renewed, SpaceEnds, SpacePart, TeamPart, WhoIsThere,
 };
 pub use changes::{Changes, Differing, Places, Reads, Told};
 pub use client::{Client, NoStart};
@@ -155,5 +155,5 @@ pub use stored::{NotProved, Stored, TooFewReceipts, PAPER_MOST};
 pub use tls::NoTls;
 pub use unneeded::{DeleteOrder, Instead, OtherOrder, StillNeeded, Unneeded};
 pub use uploads::{Committed, Resumed, Step, Uploads};
-pub use visit::{AsksOnAVisit, VisitsAs, Visitor};
+pub use visit::{AsksOnAVisit, Visitor, VisitsAs};
 pub use watch::{Following, Heard, Out};

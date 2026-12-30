@@ -64,6 +64,21 @@ pub enum SpacePart {
     Moved(EntryNumber),
 }
 
+impl SpacePart {
+    /// Where the keys of `to` begin: none of them lies before it.
+    #[must_use]
+    pub const fn first_key(to: KeyFor) -> SpacePart {
+        SpacePart::Key {
+            to,
+            place: WrapPlace {
+                epoch: Epoch::FIRST,
+                kind: WrapKind::MemberKey,
+                recipient: KeyId::from_bytes([0; KeyId::LEN]),
+            },
+        }
+    }
+}
+
 /// The key of a row inside its account.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum SpaceRowKey {
@@ -78,6 +93,22 @@ impl SpaceRowKey {
         match self {
             SpaceRowKey::Root => None,
             SpaceRowKey::Of(space, _) => Some(*space),
+        }
+    }
+
+    /// The space that the account has from this row on. The other rows of a space come behind it.
+    #[must_use]
+    pub const fn begins(&self) -> Option<SpaceId> {
+        match self {
+            SpaceRowKey::Of(space, SpacePart::Now) => Some(*space),
+            SpaceRowKey::Of(
+                _,
+                SpacePart::Grant(_)
+                | SpacePart::Key { .. }
+                | SpacePart::Took(_)
+                | SpacePart::Moved(_),
+            )
+            | SpaceRowKey::Root => None,
         }
     }
 }
@@ -535,7 +566,7 @@ fn get_key(r: &mut Reader<'_>, space: SpaceId) -> Result<KeyRow, CanonError> {
         kind,
         recipient,
     } = WrapPlace::get(r)?;
-    let newest = Epoch::get(r)?;
+    let newest = <Epoch as Canon>::get(r)?;
     let most = usize::try_from(ENVELOPE_MOST).map_err(|_| CanonError::BadValue("Envelope"))?;
     let envelope = r.blob(most)?.to_vec();
     Ok(KeyRow {

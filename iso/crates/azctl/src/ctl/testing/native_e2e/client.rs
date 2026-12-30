@@ -12,7 +12,7 @@ use std::time::Duration;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader, Lines};
 use tokio::process::{Child, ChildStdin, ChildStdout};
 
-use super::orders::{Failure, Line, Orders, Told, GAVE_UP, GO};
+use super::orders::{Failure, Job, Line, Opens, Orders, Told, GAVE_UP, GO};
 use crate::ctl::config::write_private;
 
 /// A running client process. It is killed when it is dropped.
@@ -35,14 +35,26 @@ pub enum End {
 }
 
 impl Client {
-    /// Writes the orders to `folder/<name>.json` and starts the process.
+    /// Starts a process that works in a space.
     ///
     /// # Errors
-    /// The file cannot be written or the process not be started.
+    /// The file with its orders cannot be written or the process not be started.
     pub fn start(folder: &Path, name: &str, orders: &Orders) -> Result<Client, String> {
+        Client::begins(folder, name, &Job::Works(orders.clone()))
+    }
+
+    /// Starts a process that opens an account.
+    ///
+    /// # Errors
+    /// As [`Client::start`].
+    pub fn opens(folder: &Path, name: &str, orders: Opens) -> Result<Client, String> {
+        Client::begins(folder, name, &Job::Opens(orders))
+    }
+
+    /// Writes the job to `folder/<name>.json` and starts the process.
+    fn begins(folder: &Path, name: &str, job: &Job) -> Result<Client, String> {
         let file = folder.join(format!("{name}.json"));
-        let text = serde_json::to_vec_pretty(orders).map_err(|e| format!("{name}: {e}"))?;
-        // the orders hold the key of the device
+        let text = serde_json::to_vec_pretty(job).map_err(|e| format!("{name}: {e}"))?;
         write_private(&file, &text).map_err(|e| format!("{name}: {e:#}"))?;
         let errors = folder.join(format!("{name}.errors.txt"));
         let out = std::fs::File::create(&errors).map_err(|e| format!("{name}: {e}"))?;

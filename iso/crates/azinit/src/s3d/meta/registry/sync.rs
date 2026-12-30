@@ -121,7 +121,7 @@ impl SqlRegistry<'_> {
         let Some(newest) = self.told(newest)? else {
             return Ok(None);
         };
-        let Some(Mark::Pack { hash, .. }) = Mark::parse(&newest.etag) else {
+        let Some(Mark { hash, .. }) = Mark::parse(&newest.etag) else {
             return Err(StoreError::Corrupt("an object that azlin/1 did not write"));
         };
         let length = u64::try_from(newest.size);

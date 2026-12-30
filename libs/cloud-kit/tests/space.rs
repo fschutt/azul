@@ -31,6 +31,7 @@ use azul_storage::{
 use azul_testroom::Room;
 use common::{
     device::settings,
+    person::ACCOUNT,
     storage::{Fate, Head, Storage},
     SPACE,
 };
@@ -111,6 +112,7 @@ impl Lists for Knows {
     fn now(&self) -> Result<ListsNow, DriveError> {
         let people = Arc::clone(&self.people.lock().unwrap());
         Ok(ListsNow {
+            account: ACCOUNT,
             members: people,
             position: *self.position.lock().unwrap(),
             author: self.who.author(),

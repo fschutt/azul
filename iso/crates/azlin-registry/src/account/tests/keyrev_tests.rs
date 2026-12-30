@@ -7,7 +7,7 @@ use super::support::{account_id, at, ctx_at, day, facts, signed, FakeDefaults, F
 use crate::account::{
     apply_entitlement, carry_revocations, AccountOutcome, AccountRefusal, AccountWrite,
     EntitlementError, EntitlementPut, KeyRevocationFacts, KeyRevocationOutcome, KeyRevocationReply,
-    OperatorError,
+    OperatorError, RevokedKind,
 };
 use crate::digest::registry_digest;
 use crate::store::{Change, RegistryRead, RegistryStore};
@@ -41,6 +41,7 @@ fn anchors_of(payments: Vec<KeyWindow>) -> AnchorSet {
 /// The facts of a row that revokes `key` from `from`.
 fn row(key: &SignerPublic, from: LeaderTime) -> KeyRevocationFacts {
     KeyRevocationFacts {
+        of: RevokedKind::Payments,
         key: key.id(),
         from,
         signed_at: day(10),

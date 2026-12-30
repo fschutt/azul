@@ -145,6 +145,10 @@ impl Machine {
         Share::Of(self.customer(bucket))
     }
 
+    pub(super) fn fair(&self) -> &Fair {
+        &self.fair
+    }
+
     pub(super) fn load(&self) -> Load {
         self.fair.load()
     }

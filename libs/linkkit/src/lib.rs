@@ -117,7 +117,9 @@ fn name_of(asked: &AskedLink) -> String {
 fn storage_at(text: &str) -> Result<StorageAddress, UrlError> {
     match AzlinText::read(text) {
         Ok(AzlinText::Storage(storage)) => Ok(storage),
-        Ok(AzlinText::Account(_) | AzlinText::App(_)) | Err(_) => Err(UrlError::BadEnd),
+        Ok(AzlinText::Account(_) | AzlinText::Invited(_) | AzlinText::App(_)) | Err(_) => {
+            Err(UrlError::BadEnd)
+        }
     }
 }
 

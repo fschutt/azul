@@ -38,6 +38,9 @@ pub enum Source {
     Init,
     S3d,
     Logship,
+    Door,
+    Rows,
+    Copy,
 }
 
 impl Source {
@@ -47,6 +50,9 @@ impl Source {
             Source::Init => "init",
             Source::S3d => "s3d",
             Source::Logship => "logship",
+            Source::Door => "door",
+            Source::Rows => "rows",
+            Source::Copy => "copy",
         }
     }
     pub fn parse(s: &str) -> Option<Source> {
@@ -55,6 +61,9 @@ impl Source {
             "init" => Some(Source::Init),
             "s3d" => Some(Source::S3d),
             "logship" => Some(Source::Logship),
+            "door" => Some(Source::Door),
+            "rows" => Some(Source::Rows),
+            "copy" => Some(Source::Copy),
             _ => None,
         }
     }

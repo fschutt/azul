@@ -236,7 +236,7 @@ impl Settings for StoreSettings {
 pub struct DoorSettings {
     /// The number of the node, for the lines of its log.
     pub node_id: u64,
-    /// The most memory the door takes for what is on the way, in bytes.
+    /// The memory of the server, in bytes. From it follows how many connections the door takes, and how much may be on the way on them.
     pub memory: u64,
 }
 

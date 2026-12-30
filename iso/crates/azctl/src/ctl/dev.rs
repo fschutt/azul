@@ -9,6 +9,7 @@ use std::time::Duration;
 
 use azlin_proto::creds::Perms;
 use azlin_proto::node_toml::{AnchorsToml, Dev, ListenAddress, NativeToml, Ports};
+use azlin_proto::placement::map::{AccountKind, FreeAccount, SignUp};
 use azlin_proto::placement::names::RootId;
 use azlin_proto::units::ByteSize;
 use serde::{Deserialize, Serialize};
@@ -217,10 +218,6 @@ pub struct DevJson {
     /// way whatever the settings say now; none in a dev.json from before (the settings then).
     #[serde(default)]
     pub db: Option<crate::localcfg::DbSettings>,
-    /// The keys whose credentials the nodes take over `azlin/1` ([`up_trusting`]). Each node gets them
-    /// at every start, also one that joins later. None: the nodes refuse every credential there.
-    #[serde(default)]
-    pub native_anchors: AnchorsToml,
     /// The root key that vouches for the cluster's map, by its name. Each node has it in its node.toml, and
     /// a client needs it to believe the map. None: the block store, which has no map.
     #[serde(default)]
@@ -997,16 +994,12 @@ pub async fn up_with(
     sizing: &super::devsim::Sizing,
     local: &crate::localcfg::LocalConfig,
 ) -> anyhow::Result<()> {
-    up_trusting(opts, sizing, local, &NativeOpts::default()).await
+    up_native(opts, sizing, local, &NativeOpts::default()).await
 }
 
-/// What the caller of [`up_trusting`] decides about `azlin/1` on the nodes.
+/// What the caller of [`up_native`] decides about `azlin/1` on the nodes.
 #[derive(Debug, Clone, Default)]
 pub struct NativeOpts {
-    /// The public keys whose credentials the nodes take. They go into the `[native.anchors]` of every
-    /// node.toml, before the first start. The secret halves stay with the caller; the environment never
-    /// sees them.
-    pub anchors: AnchorsToml,
     /// Where the signed map says that apps reach the first servers, one address for each in the order of `up`.
     /// None: where they listen ([`udp_of`]). Example: a test holds these ports and passes on what it wants.
     /// It cuts the line to a server, and a client that has read the map knows no other way to it.
@@ -1029,7 +1022,7 @@ pub enum Datacenters {
 ///
 /// # Errors
 /// What [`up_with`] returns.
-pub async fn up_trusting(
+pub async fn up_native(
     opts: UpOpts,
     sizing: &super::devsim::Sizing,
     local: &crate::localcfg::LocalConfig,
@@ -1296,7 +1289,6 @@ async fn up_inner(
         },
         load_balancer: run.lb,
         db: Some(db),
-        native_anchors: native.anchors.clone(),
         map_root,
     };
 
@@ -1591,6 +1583,14 @@ async fn burn_in_all(nd: &DevNode, disks: usize) -> anyhow::Result<Vec<(String, 
     Ok(rows)
 }
 
+/// What whoever asks gets on a local cluster. A cluster on real servers begins with invitations; here nobody else can
+/// ask, and an app that is tried out needs an account at once. `azctl map sign-up` changes it as on any other cluster.
+const FREE_ACCOUNT: FreeAccount = FreeAccount {
+    kind: AccountKind::Personal,
+    bytes: ByteSize::gib(8).get(),
+    seats: 1,
+};
+
 /// The first map of the v1 store's `nodes`, the operator's flow in a few seconds: every
 /// server's disks burned in at once ([`burn_in_all`]), then one map with all of them `In` under
 /// the rule of `shape` ([`super::devsim::first_map_of`]), signed with the dev map key and published. The
@@ -1634,7 +1634,7 @@ async fn first_map(
         // the datacenter's id is the map's to give; first_map_of sets it
         servers.push((super::map::server_from_node(&row, 0, udp)?, tags));
     }
-    let m = super::devsim::first_map_of(
+    let mut m = super::devsim::first_map_of(
         DEV_CLUSTER,
         dcs,
         key.root(),
@@ -1643,6 +1643,7 @@ async fn first_map(
         STAGE0_DISK_GB,
         servers,
     )?;
+    super::map::set_sign_up(&mut m, SignUp::Free(FREE_ACCOUNT))?;
     // no named voters: every server of the map votes, so the servers `dev node add` adds later
     // join the metadata group when a map lists them
     let signed = key
@@ -1814,7 +1815,7 @@ pub async fn register_node(
 }
 
 /// The `[native]` of the node with the port index `idx`, and the UDP port of this computer at which it
-/// is reached. The keys whose credentials it takes come at its start ([`before_the_start`]).
+/// is reached. It takes the credentials of its own cluster and no others.
 ///
 /// A process listens on this computer alone, on a port of its own that stays the same over its
 /// restarts, so a client finds it again. A VM is a machine of its own and listens as a server does; it
@@ -2319,8 +2320,7 @@ pub(super) fn udp_of(nd: &DevNode, row: &azlin_proto::control::Node) -> Vec<Sock
 }
 
 /// Writes what the environment decides into the node.toml at `path`, before the node starts and reads
-/// it: the root key whose maps it takes, the keys whose credentials it takes over `azlin/1`, and for a
-/// process `disk_bytes`, the size its directory disks report.
+/// it: the root key whose maps it takes, and for a process `disk_bytes`, the size its directory disks report.
 fn before_the_start(
     path: &Path,
     dev: &DevJson,
@@ -2331,15 +2331,12 @@ fn before_the_start(
     let was = azlin_proto::node_toml::NodeToml::parse(&text)
         .map_err(|e| anyhow::anyhow!("{}: {e}", path.display()))?;
     let mut node = was.clone();
-    if let Some(native) = &mut node.native {
-        native.anchors = dev.native_anchors.clone();
-    }
     if disk_bytes.is_some() {
         node.dev.disk_total_bytes = disk_bytes;
     }
     node.map.root = dev.map_root;
     let same_size = node.dev.disk_total_bytes == was.dev.disk_total_bytes;
-    if node.native == was.native && node.map == was.map && same_size {
+    if node.map == was.map && same_size {
         return Ok(());
     }
     super::config::write_node_toml(path, &node)
