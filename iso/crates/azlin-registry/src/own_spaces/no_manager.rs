@@ -8,11 +8,13 @@
 //!                                                                       └─ no ───► is anybody else there who can open it?
 //! ```
 //!
-//! Who is there is decided once for the whole list: the people of the account who are active, and the groups with at least one of them. A guest is looked
-//! up in the team of his own company. An app is nobody here, because it cannot take care of a space, and neither can whoever has a link.
+//! Who is there is decided once for the whole list: the people of the account who are active, and the groups with at least one of them. An app is nobody
+//! here, because it cannot take care of a space, and neither can whoever has a link.
 //!
-//! When it is not known whether a guest is there, he counts as gone. Then the list has a space too much, and an administrator looks at it for no reason.
-//! With a space too few nobody would ever look.
+//! A guest can open a space and is never the one who takes care of it, also when he has the role of a manager. His own company can let him go at any
+//! time, and an administrator may name a manager in a space that only a guest manages (`azlin_spaces::admit`). Whether he is still there is looked up in
+//! the team of his company. When that is not known, he counts as gone. Then the list says of a space that nobody can open it, and an administrator looks
+//! at it for no reason. The other way round nobody would hurry.
 
 use std::collections::BTreeSet;
 
@@ -21,10 +23,9 @@ use azlin_known::Read;
 use azlin_regbase::{AccountId, GroupId, LeaderTime, MemberId, MemberKind, SpaceId};
 use azlin_spaces::{Grant, Grantee, GuestSays, SpaceRole, SpaceRow, Standing};
 use azlin_teamlog::{MemberState, Role, TeamState};
-use azlin_wire::limits::SPACES_MOST;
-use azlin_wire::verbs::{Others, Rest, UnmanagedSpace};
+use azlin_wire::verbs::{Others, SpacesRest, UnmanagedSpace};
 
-use super::{first_behind, state_of};
+use super::{first_behind, state_of, PartMost, Step, Walk};
 use crate::check::{may, About, Asker, May, Whether};
 use crate::dispatch::guests::OtherAccounts;
 use crate::dispatch::team_log::{team_now, NoTeam, TeamStates};
@@ -35,10 +36,10 @@ use crate::store::RegistryRead;
 /// A part of the list, or why he hears none.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum WithoutManager {
-    /// In the order of the numbers. When there is more, the next question names the last one.
+    /// In the order of the numbers.
     Part {
         spaces: Vec<UnmanagedSpace>,
-        rest: Rest,
+        rest: SpacesRest,
     },
     /// He is in the account, and neither its owner nor an administrator.
     NoRole,
@@ -57,6 +58,18 @@ pub fn without_manager(
     asker: &Asker,
     without: Option<MemberId>,
     after: Option<SpaceId>,
+    now: LeaderTime,
+) -> Result<WithoutManager, StoreError> {
+    let walk = Walk::behind(after, PartMost::USUAL);
+    part_without(rows, teams, asker, without, walk, now)
+}
+
+fn part_without(
+    rows: &dyn RegistryRead,
+    teams: &dyn TeamStates,
+    asker: &Asker,
+    without: Option<MemberId>,
+    mut walk: Walk,
     now: LeaderTime,
 ) -> Result<WithoutManager, StoreError> {
     let whether = Whether {
@@ -90,24 +103,21 @@ pub fn without_manager(
         OtherAccounts::new(rows, teams, here, now),
     );
     let mut spaces = Vec::new();
-    let mut last = after;
-    while let Some((space, grants)) = next_with_grants(rows, &here, last.as_ref())? {
-        last = Some(space.space);
-        let others = match there.look(&grants)? {
-            Found::Manager => continue,
-            Found::NoManager(others) => others,
-        };
-        if spaces.len() >= SPACES_MOST as usize {
-            let rest = Rest::More;
-            return Ok(WithoutManager::Part { spaces, rest });
+    while let Some((space, grants)) = next_with_grants(rows, &here, walk.last.as_ref())? {
+        match walk.goes_to(space.space, spaces.len())? {
+            Step::Look => {}
+            Step::Stop(rest) => return Ok(WithoutManager::Part { spaces, rest }),
         }
-        spaces.push(UnmanagedSpace {
-            space: space.space,
-            state: state_of(&space, now),
-            others,
-        });
+        match there.look(&grants)? {
+            Found::Manager => {}
+            Found::NoManager(others) => spaces.push(UnmanagedSpace {
+                space: space.space,
+                state: state_of(&space, now),
+                others,
+            }),
+        }
     }
-    let rest = Rest::End;
+    let rest = SpacesRest::End;
     Ok(WithoutManager::Part { spaces, rest })
 }
 
@@ -163,7 +173,7 @@ impl<'a> There<'a> {
         let (managers, others): (Vec<&Grant>, Vec<&Grant>) = grants
             .iter()
             .filter(|grant| grant.is_active())
-            .partition(|grant| grant.role.word() == SpaceRole::Manager);
+            .partition(|grant| takes_care(grant));
         if self.has_one_of(&managers)? {
             return Ok(Found::Manager);
         }
@@ -202,6 +212,14 @@ impl<'a> There<'a> {
             }
             Grantee::Capability(_) => Ok(false),
         }
+    }
+}
+
+/// Whether somebody of the own account manages the space with this grant.
+fn takes_care(grant: &Grant) -> bool {
+    match grant.grantee {
+        Grantee::Member(_) | Grantee::Group(_) => grant.role.word() == SpaceRole::Manager,
+        Grantee::External { .. } | Grantee::Capability(_) => false,
     }
 }
 
