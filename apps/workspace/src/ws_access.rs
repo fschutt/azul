@@ -755,6 +755,8 @@ pub(crate) fn reduce(ws: &mut Ws, act: AccessAct, out: &mut Vec<Effect>) {
             ws.sheet = Sheet::Groups(GroupSheet::Log);
             let job = job(Job::ReadLog { dir: ws.dir.clone() });
             work(ws, "azworkspace-busy-access", job, out);
+            // what the computers of the others wrote
+            crate::ws_team::reduce(ws, crate::ws_team::TeamAct::Look, out);
         }
         AccessAct::DayIsRight => {
             if asked_day(ws).is_some() {
