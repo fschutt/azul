@@ -12,11 +12,11 @@ use azlin_seams::{ByteCount, KeyId};
 use azlin_spaces::{FileRequest, RequestRow};
 use azlin_wire::values::{
     BytesLimit, CountLimit, DevicesLimit, Envelope, List, PasswordRecord, ReadBytes, ReadLength,
-    SealedMessage, SealedTitle, Seconds, Setting, Switch,
+    SealedLinkKey, SealedMessage, SealedRequestKey, SealedTitle, Seconds, Setting, Switch,
 };
 use azlin_wire::verbs::{
-    Audience, LinkCreate, LinkGrant, LinkKind, LinkOptions, LinkParts, LinkWrap, Notify,
-    PartOfObject, Rights,
+    Audience, LinkCreate, LinkGrant, LinkKind, LinkOptions, LinkParts, LinkRequest, LinkWrap,
+    Notify, PartOfObject, Rights,
 };
 
 use super::LinkNow;
@@ -141,12 +141,25 @@ pub fn every_audience() -> Vec<Audience> {
     ]
 }
 
+/// The request with its key, as a link shows it.
+pub fn shown_request() -> LinkRequest {
+    LinkRequest {
+        id: REQUEST,
+        key: SealedRequestKey::new(vec![4; SEALED]).unwrap(),
+    }
+}
+
 /// The whole of object 1, 50 bytes of object 2, a password, and a key for each of these people.
 pub fn parts(wraps: Vec<LinkWrap>) -> LinkParts {
     LinkParts {
-        grants: List::new(vec![grant(1, PartOfObject::Whole), grant(2, bytes(100, 50))]).unwrap(),
+        grants: List::new(vec![
+            grant(1, PartOfObject::Whole),
+            grant(2, bytes(100, 50)),
+        ])
+        .unwrap(),
         password: Setting::Is(PasswordRecord::new(vec![5; 61]).unwrap()),
         wraps: List::new(wraps).unwrap(),
+        own: SealedLinkKey::new(vec![6; SEALED]).unwrap(),
     }
 }
 
@@ -158,7 +171,7 @@ pub fn link(options: LinkOptions, kind: LinkKind, parts: LinkParts) -> LinkNow {
         kind,
         manifest: object(9),
         options,
-        request: Setting::Is(REQUEST),
+        request: Setting::Is(shown_request()),
         comments: Setting::Is(COMMENTS),
     };
     LinkNow {

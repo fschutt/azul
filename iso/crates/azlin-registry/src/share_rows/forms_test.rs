@@ -7,9 +7,11 @@ use azlin_regbase::{DropId, ObjectName, RepositoryName, RequestId};
 use azlin_wire::values::{SealedTitle, Setting};
 use azlin_wire::verbs::{Audience, LinkChange, LinkKind, LinkOption, PartOfObject};
 
-use super::{change, grants, object_ref, option_names, parts_of, row_of, what_of, wraps, NoForm};
+use super::{
+    change, grants, object_ref, option_names, parts_of, row_of, what_of, wraps, Named, NoForm,
+};
 use crate::share_rows::example::{
-    all_set, bytes, every_audience, grant, link, none_set, object, parts, wrap_of,
+    all_set, bytes, every_audience, grant, link, none_set, object, parts, shown_request, wrap_of,
 };
 
 /// A word that is lost on the way there or back changes a link that nobody has touched: after a pause it would be open for others.
@@ -28,7 +30,11 @@ fn a_link_that_goes_there_and_back_is_the_same_link() {
                 let parts = parts(vec![wrap_of(5, 80), wrap_of(6, 90)]);
                 let now = link(options, kind, parts);
                 let row = row_of(&now, Counters::zero()).unwrap();
-                assert_eq!(&what_of(&row, object(9)).unwrap(), now.what.header());
+                let names = Named {
+                    manifest: object(9),
+                    request: Setting::Is(shown_request()),
+                };
+                assert_eq!(&what_of(&row, names).unwrap(), now.what.header());
                 assert_eq!(
                     &parts_of(&row, now.parts.header()).unwrap(),
                     now.parts.header()
@@ -50,7 +56,10 @@ fn a_link_has_a_password_when_its_record_is_there() {
     for (parts, has) in [(parts(Vec::new()), true), (without, false)] {
         let now = link(none_set(Audience::Anyone), LinkKind::File, parts);
         let row = row_of(&now, Counters::zero()).unwrap();
-        assert_eq!((row.options.password, row.opaque_record.is_some()), (has, has));
+        assert_eq!(
+            (row.options.password, row.opaque_record.is_some()),
+            (has, has)
+        );
     }
 }
 
@@ -111,4 +120,33 @@ fn a_part_of_an_object_is_the_part_that_was_asked_for() {
 fn an_answer_names_an_option_once() {
     let names = option_names([OptionName::Slug, OptionName::Audience, OptionName::Slug]);
     assert_eq!(names, vec![LinkOption::Audience, LinkOption::Slug]);
+}
+
+/// The list and the request of another link would show its files, or bring what people send to somebody else.
+#[test]
+fn a_row_takes_only_the_names_that_are_its_own() {
+    let now = link(
+        none_set(Audience::Anyone),
+        LinkKind::File,
+        parts(Vec::new()),
+    );
+    let row = row_of(&now, Counters::zero()).unwrap();
+    let hers = Named {
+        manifest: object(9),
+        request: Setting::Is(shown_request()),
+    };
+    assert!(what_of(&row, hers.clone()).is_ok());
+    let list = Named {
+        manifest: object(8),
+        ..hers.clone()
+    };
+    assert_eq!(
+        what_of(&row, list),
+        Err(NoForm("the list of what it shows"))
+    );
+    let without = Named {
+        request: Setting::Unset,
+        ..hers
+    };
+    assert_eq!(what_of(&row, without), Err(NoForm("the file request")));
 }

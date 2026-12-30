@@ -217,7 +217,8 @@ fn link_row(ended: bool) -> LinkNow {
 
 fn put(fx: &mut Fixture, fact: ShareFact) {
     let account = fx.account;
-    fx.reg.seed(&[Change::PutShareRow(ShareRowOf { account, fact })]);
+    fx.reg
+        .seed(&[Change::PutShareRow(ShareRowOf { account, fact })]);
 }
 
 /// The visitors of a link know the number of its request. When the link is over, they send no more files.
@@ -297,7 +298,7 @@ fn an_order_is_the_same_after_the_log_and_each_refusal_has_its_word() {
     ] {
         assert_eq!(from_slice::<RequestsCmd>(&to_vec(&cmd)).unwrap(), cmd);
     }
-    for why in NotTaken::ALL {
+    for why in NotTaken::VARIANTS {
         assert_eq!(refusal_defects(why), Vec::<&str>::new(), "{why:?}");
     }
 }
