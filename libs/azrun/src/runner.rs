@@ -42,7 +42,9 @@ use crate::{
     refusals::Refusals,
     setup::Order,
     stands::Stands,
-    words::Kept,
+    trial,
+    users::NoUser,
+    words::{Crossing, Kept},
 };
 
 /// A call that could not be done: the status and the sentence of the answer.
@@ -57,6 +59,23 @@ impl ApiError {
     pub fn new(status: u16, text: impl Into<String>) -> ApiError {
         ApiError { status, text: text.into() }
     }
+}
+
+impl From<NoUser> for ApiError {
+    fn from(why: NoUser) -> ApiError {
+        let status = match &why {
+            // the proxy asks again a few seconds later
+            NoUser::BeforeTheCrossing | NoUser::OnTheWay(_) => 503,
+            NoUser::Refused(_) => 500,
+        };
+        ApiError::new(status, why.to_string())
+    }
+}
+
+/// The JSON of a [`Crossing`], in the state and as the answer of the call that makes it: `{"stands":"failed","why":"..."}`.
+#[must_use]
+pub fn crossing_json(crossing: &Crossing) -> Value {
+    json!({ "stands": crossing.word(), "why": crossing.why() })
 }
 
 struct Site {
@@ -119,6 +138,8 @@ pub struct Runner {
     began_ms: u64,
     /// The requests that wait for an app that starts.
     waiting: AtomicUsize,
+    /// How far this server is on the way to a user for each site ([`crate::users`]).
+    crossing: Mutex<Crossing>,
 }
 
 /// A place among the requests that wait for an app that starts.
@@ -161,10 +182,44 @@ impl Runner {
     /// files the proxy has checked, `Author` for a folder that is not packaged.
     #[must_use]
     pub fn start(ctx: Arc<Context>, sdt_mode: SdtMode) -> Arc<Runner> {
-        let runner = Arc::new(Runner { ctx, sdt_mode, file_numbers: AtomicU64::new(0), sites: Mutex::new(BTreeMap::new()), paused: Mutex::new(BTreeMap::new()), books: Mutex::new(BTreeMap::new()), refusals: Arc::default(), pools: Mutex::new(None), stopped: Mutex::new(false), wake: Condvar::new(), began: Instant::now(), began_ms: crate::logs::now_ms(), waiting: AtomicUsize::new(0) });
+        let crossing = Mutex::new(if ctx.users.is_before_the_crossing() { Crossing::Trying } else { Crossing::Done });
+        let runner = Arc::new(Runner { crossing, ctx, sdt_mode, file_numbers: AtomicU64::new(0), sites: Mutex::new(BTreeMap::new()), paused: Mutex::new(BTreeMap::new()), books: Mutex::new(BTreeMap::new()), refusals: Arc::default(), pools: Mutex::new(None), stopped: Mutex::new(false), wake: Condvar::new(), began: Instant::now(), began_ms: crate::logs::now_ms(), waiting: AtomicUsize::new(0) });
         let housekeeping = Arc::clone(&runner);
         crate::fault::begun("azrun", "the housekeeping", thread::Builder::new().name("azrun-housekeeping".to_string()).spawn(move || crate::fault::again("azrun", "the housekeeping", &|| *locked(&housekeeping.stopped), &mut || housekeeping.housekeeping())));
         runner
+    }
+
+    /// How far this server is on the way to a user for each site.
+    pub fn crossing(&self) -> Crossing {
+        locked(&self.crossing).clone()
+    }
+
+    /// Runs the small site of the runner on a server that is before the crossing ([`crate::trial`]), and keeps how it went. `serve` calls it once, when the
+    /// runner answers already: the update asks for the answer.
+    pub fn try_before_the_crossing(&self) {
+        if self.crossing() != Crossing::Trying {
+            return;
+        }
+        let went = trial::run(&self.ctx).map_or_else(Crossing::Failed, |()| Crossing::Ready);
+        *locked(&self.crossing) = went;
+    }
+
+    /// Writes the mark: from here on the sites get users of their own, each at its next announcement.
+    ///
+    /// # Errors
+    ///
+    /// 409 while the small site has not given its start page, 500 when the mark cannot be written. No folder was touched then.
+    pub fn cross(&self) -> Result<Crossing, ApiError> {
+        let mut crossing = locked(&self.crossing);
+        match &*crossing {
+            Crossing::Done => return Ok(Crossing::Done),
+            Crossing::Ready => {}
+            Crossing::Trying => return Err(ApiError::new(409, "the small site of azrun is still starting: ask again in a few seconds")),
+            Crossing::Failed(why) => return Err(ApiError::new(409, format!("the sites keep one user: {why}"))),
+        }
+        self.ctx.users.cross().map_err(|why| ApiError::new(500, why))?;
+        *crossing = Crossing::Done;
+        Ok(Crossing::Done)
     }
 
     #[must_use]
@@ -264,7 +319,8 @@ impl Runner {
     /// # Errors
     ///
     /// 400 for a version folder that cannot be read, 409 for a version number that runs with other files, 429 when the site or the
-    /// runner runs as many versions as the limits allow, 500 for a folder or a process that cannot be made.
+    /// runner runs as many versions as the limits allow, 500 for a folder or a process that cannot be made and for a site that gets no user, 503 before the
+    /// crossing to a user for each site.
     pub fn announce(self: &Arc<Runner>, announce: &Announce) -> Result<Value, ApiError> {
         let plan = Plan::load_as(announce, &Options { mode: self.sdt_mode, program_version: AZPROXY_VERSION.to_string() }).map_err(|text| ApiError::new(400, text))?;
         self.add(plan)
@@ -276,9 +332,9 @@ impl Runner {
     ///
     /// As [`Runner::announce`].
     pub fn add(self: &Arc<Runner>, mut plan: Plan) -> Result<Value, ApiError> {
-        plan.user = self.ctx.users.of(&plan.site).map_err(|why| ApiError::new(500, why))?;
-        // Before the lock of all sites: a large folder of uploads takes a while, and the watchdog asks for the state meanwhile.
-        mounts::take_over(&self.ctx.home, &plan).map_err(|why| ApiError::new(500, why))?;
+        // Before the lock of all sites: the first time after the crossing this gives the folders to the site, which takes a while for a large folder of
+        // uploads, and the watchdog asks for the state meanwhile.
+        plan.user = self.ctx.users.of(&plan.site)?;
         let limits = &self.ctx.limits;
         let mut sites = locked(&self.sites);
         let running_total: usize = sites.values().map(|site| site.versions.values().filter(|instance| running(instance)).count()).sum();
@@ -525,6 +581,9 @@ impl Runner {
     fn find(&self, site_name: &str, version: Option<u64>) -> Result<Arc<Instance>, Refusal> {
         let sites = locked(&self.sites);
         let Some(site) = sites.get(site_name) else {
+            if self.ctx.users.is_before_the_crossing() {
+                return Err(Refusal { status: 503, retry_after: Some(30), text: format!("{site_name} is down for some minutes: its server is being updated"), app: Stands::Stopped });
+            }
             return Err(Refusal { status: 503, retry_after: Some(5), text: format!("{site_name} is not announced to the runner yet: try again in a moment"), app: Stands::NotKnown });
         };
         match version {
@@ -652,6 +711,9 @@ impl Runner {
             "walls": self.walls().word(),
             // Whether each site has a user of its own ([`crate::words::Users::word`]).
             "users": self.ctx.users.word().word(),
+            // How far it is on the way there from one user for all, and the sites that are down because of it.
+            "crossing": crossing_json(&self.crossing()),
+            "kept_out": self.ctx.users.kept_out().0,
             // Whether an app that takes too much ends alone ([`crate::words::Standing::word`]).
             "memory_cap": self.ctx.caps.standing().word(),
             // What the runner and its apps hold and may hold, in MiB; null for a runner that is no service.
@@ -677,7 +739,7 @@ impl Runner {
         if !plain_name(site_name) || !plain_name(folder) {
             return Err(ApiError::new(400, "the call names no folder of a site"));
         }
-        let user = self.ctx.users.of(site_name).map_err(|why| ApiError::new(500, why))?;
+        let user = self.ctx.users.of(site_name)?;
         Ok(Folder { user, path: mounts::live_folder(&self.ctx.home, site_name, folder, 0, false), old: mounts::old_folder(&self.ctx.home, site_name, folder), notes: Notes::of(&self.ctx.home, site_name, folder), keep_free: crate::files::KEEP_FREE })
     }
 
@@ -692,19 +754,20 @@ impl Runner {
             return Err(ApiError::new(400, "the call names no folder of a site"));
         }
         let path = mounts::live_folder(&self.ctx.home, site_name, folder, 0, false);
-        let files = self.has_files_in(&path, site_name).map_err(|error| ApiError::new(500, format!("{}: {error}", path.display())))?;
+        let files = self.has_files_in(&path, site_name)?;
         Ok(json!({ "site": site_name, "folder": folder, "files": files }))
     }
 
     /// Asks as the owner of the folder: a site that is only asked about gets no user for that.
-    fn has_files_in(&self, path: &std::path::Path, site_name: &str) -> std::io::Result<bool> {
+    fn has_files_in(&self, path: &std::path::Path, site_name: &str) -> Result<bool, ApiError> {
         if !path.exists() {
             return Ok(false);
         }
-        let user = self.ctx.users.of(site_name).map_err(std::io::Error::other)?;
-        user.folder(path).map_err(std::io::Error::other)?;
-        let _as = user.put_on()?;
-        mounts::has_files(path, self.ctx.limits.quota_walk_entries)
+        let wrong = |error: std::io::Error| ApiError::new(500, format!("{}: {error}", path.display()));
+        let user = self.ctx.users.of(site_name)?;
+        user.folder(path).map_err(|why| ApiError::new(500, why))?;
+        let _as = user.put_on().map_err(wrong)?;
+        mounts::has_files(path, self.ctx.limits.quota_walk_entries).map_err(wrong)
     }
 
     /// Pauses every job of a site for `seconds` (0 ends it; at most ten minutes are taken), whether it is announced yet or not.

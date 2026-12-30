@@ -58,7 +58,7 @@ fn only_the_words_of_the_unit_ask_for_a_range() {
     assert_eq!(asked(&words("as-service azrun serve --home /x")), Some(("azrun", serve.as_slice())));
     let unit = crate::unit::unit_text(&crate::unit::Names::new(Some("shop")).unwrap(), crate::words::Users::Each, "/a", "/e", 60, None).unwrap();
     assert!(unit.contains(&format!("ExecStart=!/a {WORD} azrun-shop serve --home ")), "{unit}");
-    assert!(begin(&words("as-service azrun state")).unwrap_err().contains("comes serve or give-back"));
+    assert!(begin(&words("as-service azrun state")).unwrap_err().contains("comes serve"));
     assert!(begin(&words("as-service azrun")).is_err());
 }
 

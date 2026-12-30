@@ -9,6 +9,7 @@ use std::{
     path::{Path, PathBuf},
     sync::Arc,
     thread,
+    time::{Duration, Instant},
 };
 
 use azlin_sdt::sitemeta::Mode as SdtMode;
@@ -28,12 +29,15 @@ use crate::{
     runner::Runner,
     server, sys, unit,
     users::Users,
-    words::{self, Kept},
+    words::{self, Crossing, Kept},
     VERSION,
 };
 
 const SERVE_FLAGS: &[&str] = &["--home", "--socket", "--engine", "--tools", "--compiler", "--cache", "--set"];
 const SERVE_SWITCHES: &[&str] = &["--exit-when-stdin-closes", "--no-sandbox-for-tests", "--author-files", "--without-walls"];
+
+/// How long `azrun cross` waits for the small site of the runner: its start page may take a minute, and its end some seconds.
+const CROSS_LONGEST: Duration = Duration::from_secs(100);
 
 /// What `main` does before anything else. `azrun serve` that no service manager started gets a process above it, which starts it again after a
 /// crash; in that process this returns the exit code when the runner has ended for good. In the runner itself, and in the host of the
@@ -104,7 +108,7 @@ Start here
   azrun stop --socket PATH --site HOST --version N                 stop a version
   azrun restart --socket PATH --site HOST --version N              end the process of a version and start it again
   azrun print-unit                      the systemd unit of the runner, as the install of azproxy writes it
-  azrun give-back                       all folders of the sites go back to the user of azrun
+  azrun cross                           give each site a user of its own, the last step of an update
   azrun version                         the version of this build
   azrun help COMMAND                    the sentence, the usage, the examples and the flags of one command
 ";
@@ -195,14 +199,19 @@ flags
   --binary PATH         where azrun is installed; /usr/local/bin/azrun by default
   --engine PATH         the wasmer of the tools store; HOME/engine/wasmer by default
 ",
-        "give-back" => "Gives the folders of all sites back to the user of azrun, for a runner that has one user for all sites. An update that goes back to such a runner calls it. azrun must not run meanwhile, and the next one with a user for each site gives the folders to the sites again.
+        "cross" => "Takes the last step of an update that gives each site a user of its own. A server whose sites had one user together stands before this step: azrun starts none of them, and tries its users, its walls and its engine with a small site of its own. This command waits for that small site. When it gave its start page, the sites get their users, one after the other, and there is no way back to one user. When it did not, no folder was touched.
+
+It prints one line of JSON: {\"stands\":\"done\",\"why\":null}. stands is done, ready (with --look) or failed; why is the reason of a failure. The exit code is 1 for a failure. azproxy update calls this command by itself.
 
 usage
-  azrun as-service USER give-back --home DIR
+  azrun cross --socket PATH [--look]
 
 examples
-  # as root; azrun has no rights of root by the time it touches a file
-  azrun as-service azrun give-back --home /var/lib/azrun
+  azrun cross --socket /run/azrun/azrun.sock --look
+
+flags
+  --socket PATH         the socket of the runner
+  --look                only wait and say how it stands
 ",
         "version" => "Prints the version of this build.\n\nusage\n  azrun version\n",
         _ => return None,
@@ -234,7 +243,7 @@ pub fn run_as(args: &[String], began: range::Began) -> i32 {
                     let _ = write!(out, "{text}");
                     Ok(())
                 }
-                None => Err(format!("azrun help: {name} is no command. The commands are serve, state, logs, health, announce, switch, stop, restart, print-unit, give-back and version.")),
+                None => Err(format!("azrun help: {name} is no command. The commands are serve, state, logs, health, announce, switch, stop, restart, cross, print-unit and version.")),
             },
         },
         "version" | "--version" => {
@@ -243,12 +252,12 @@ pub fn run_as(args: &[String], began: range::Began) -> i32 {
         }
         "serve" => serve(rest, began, &mut out),
         "print-unit" => print_unit(rest, &mut out),
-        "give-back" => give_back(rest, began, &mut out),
         // Started by the runner itself, and in no help.
         crate::functions::host::HOST_COMMAND_WORD => sandbox_host(rest),
         #[cfg(target_os = "macos")]
         word if word == crate::walls_mac::LOOK_WORD => crate::walls_mac::look(rest, &mut out),
         "state" => call_state(rest, &mut out),
+        "cross" => call_cross(rest, &mut out),
         "logs" => call_logs(rest, &mut out),
         "health" => call_health(rest, &mut out),
         "announce" => call_announce(rest, &mut out),
@@ -346,7 +355,7 @@ fn serve(args: &[String], began: range::Began, out: &mut dyn Write) -> Result<()
             .name("azrun-watchdog".to_string())
             .spawn(move || {
                 crate::fault::again("azrun", "the word to systemd", &|| false, &mut || {
-                    watched.run(&std::sync::atomic::AtomicBool::new(false), &mut || crate::client::call(&socket, "GET", "/v1/state", &[], b"", std::time::Duration::from_secs(10)).is_ok());
+                    watched.run(&std::sync::atomic::AtomicBool::new(false), &mut || crate::client::call(&socket, "GET", "/v1/state", &[], b"", Duration::from_secs(10)).is_ok());
                 });
             })
             .map_err(|error| format!("azrun serve: the thread for the watchdog of systemd: {error}"))?;
@@ -356,6 +365,11 @@ fn serve(args: &[String], began: range::Began, out: &mut dyn Write) -> Result<()
     let _ = writeln!(out, "azrun: users of the apps: {}", runner.context().users.word().sentence());
     let _ = writeln!(out, "azrun {VERSION} listens on {} with the home {}", socket.display(), home.display());
     let _ = out.flush();
+    if runner.context().users.is_before_the_crossing() {
+        let _ = writeln!(out, "azrun: the sites of this server still have one user together: azrun starts a small site of its own, and the others when the update goes on");
+        let trying = Arc::clone(&runner);
+        crate::fault::begun("azrun", "the small site of the runner", thread::Builder::new().name("azrun-trial".to_string()).spawn(move || trying.try_before_the_crossing()));
+    }
     let ending = {
         let (runner, server) = (Arc::clone(&runner), Arc::clone(&server));
         move |why: &str| {
@@ -437,19 +451,37 @@ fn users_of_the_unit(_names: &unit::Names) -> Result<words::Users, String> {
     Ok(words::Users::Each)
 }
 
-fn give_back(args: &[String], began: range::Began, out: &mut dyn Write) -> Result<(), String> {
-    if wants_help("give-back", args, out) {
+/// What `azrun cross` prints for the update, one line of JSON as in the state of the runner. The program waits until the small site of the runner has
+/// answered, which takes a few seconds.
+fn call_cross(args: &[String], out: &mut dyn Write) -> Result<(), String> {
+    if wants_help("cross", args, out) {
         return Ok(());
     }
-    let flags = Flags::parse("give-back", args, &["--home"], &[])?;
-    let home = PathBuf::from(flags.one("--home").ok_or("azrun give-back: --home DIR is needed (the folder of the runner). Run azrun help give-back.")?);
-    let range::Began::With(numbers) = began else {
-        return Err("azrun give-back: it needs the users of the sites, so root starts it with: azrun as-service USER give-back --home DIR".to_string());
+    let flags = Flags::parse("cross", args, &["--socket"], &["--look"])?;
+    let socket = socket_of("cross", &flags)?;
+    let until = Instant::now() + CROSS_LONGEST;
+    let stands = loop {
+        let state = client::get(&socket, "/v1/state")?.json()?;
+        let stands = state["crossing"]["stands"].as_str().and_then(|word| Crossing::of(word, state["crossing"]["why"].as_str())).ok_or("azrun cross: the runner does not say how it stands: it is another version of azrun")?;
+        if stands != Crossing::Trying || Instant::now() >= until {
+            break stands;
+        }
+        thread::sleep(Duration::from_millis(500));
     };
-    let _home = leftover::claim(&home).map_err(|why| format!("azrun give-back: {why}"))?;
-    let given = crate::users::give_back(&home, numbers).map_err(|why| format!("azrun give-back: {why}"))?;
-    let _ = writeln!(out, "azrun: {given} files and folders of the sites belong to azrun again");
-    Ok(())
+    let stands = match stands {
+        Crossing::Ready if !flags.switch("--look") => {
+            let reply = client::post_json(&socket, "/v1/cross", "{}")?;
+            if reply.status == 200 { Crossing::Done } else { Crossing::Failed(reply.json().ok().and_then(|value| value["error"].as_str().map(str::to_string)).unwrap_or_else(|| reply.text().trim().to_string())) }
+        }
+        Crossing::Trying => Crossing::Failed(format!("the small site of azrun has no answer after {} seconds", CROSS_LONGEST.as_secs())),
+        stands @ (Crossing::Done | Crossing::Ready | Crossing::Failed(_)) => stands,
+    };
+    let _ = writeln!(out, "{}", crate::runner::crossing_json(&stands));
+    match stands {
+        Crossing::Done | Crossing::Ready => Ok(()),
+        // the line above has the reason already, and the exit code says that it did not go well
+        Crossing::Trying | Crossing::Failed(_) => Err("azrun cross: the sites keep one user together".to_string()),
+    }
 }
 
 fn socket_of(command: &str, flags: &Flags) -> Result<PathBuf, String> {

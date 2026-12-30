@@ -359,6 +359,58 @@ impl Users {
     }
 }
 
+/// Where a server is on the way from one user for all sites to a user for each. The update asks the runner for it, and the status shows it.
+#[must_use]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Crossing {
+    /// There is no step to take: the server is over, or has one user for all sites and stays so.
+    Done,
+    /// The small site of the runner starts.
+    Trying,
+    /// The small site gave its start page: the update may write the mark.
+    Ready,
+    /// It did not, for this reason. No folder of a site was touched.
+    Failed(String),
+}
+
+impl Crossing {
+    #[must_use]
+    pub const fn word(&self) -> &'static str {
+        match self {
+            Crossing::Done => "done",
+            Crossing::Trying => "trying",
+            Crossing::Ready => "ready",
+            Crossing::Failed(_) => "failed",
+        }
+    }
+
+    /// The reason of one that failed.
+    #[must_use]
+    pub fn why(&self) -> Option<&str> {
+        match self {
+            Crossing::Failed(why) => Some(why),
+            Crossing::Done | Crossing::Trying | Crossing::Ready => None,
+        }
+    }
+
+    /// The one with this word and this reason; `None` for a word that this version does not know, and for a failure without a reason.
+    #[must_use]
+    pub fn of(word: &str, why: Option<&str>) -> Option<Crossing> {
+        match (word, why) {
+            ("done", _) => Some(Crossing::Done),
+            ("trying", _) => Some(Crossing::Trying),
+            ("ready", _) => Some(Crossing::Ready),
+            ("failed", Some(why)) => Some(Crossing::Failed(why.to_string())),
+            _ => None,
+        }
+    }
+}
+
+/// The sites that are down because their folders could not go to their own user, each with the reason.
+#[must_use]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct KeptOut(pub std::collections::BTreeMap<String, String>);
+
 /// Neither a persistent folder here nor the files of a version at the proxy give such a file as bytes.
 pub use azlin_sdt::path::runs_as_code;
 

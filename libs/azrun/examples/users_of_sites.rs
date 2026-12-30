@@ -5,18 +5,19 @@
 //! other wall than its user, and behind the walls of an engine.
 //!
 //! The runner itself tries to reach what is outside of its range: the first process of the machine, and one of its own user that was started before the range
-//! was made. Then come the folders: one that was given in part, one that is taken away, one behind a link, and the way back of all of them.
+//! was made. Then come the folders on the crossing from one user for all sites to a user for each: before the mark no site gets a user; after it one site
+//! whose handover was stopped in the middle goes on, and one with a file of root, one with a second name of a file and one behind a link stay as they are.
 //!
 //! Run it as root on a server for trying things out. `azrun` is a user there, and the folder is empty and belongs to it:
 //!
 //! ```sh
 //! useradd --system --user-group azrun
 //! install -d -o azrun -g azrun /var/lib/azrun-try
-//! install -d -o azrun -g azrun /var/lib/azrun-try/disk   # another disk can be mounted here
 //! users_of_sites azrun /var/lib/azrun-try
 //! ```
 //!
-//! The program has to lie where every user may start it, for example in `/usr/local/bin`. It ends with 0 when each try was refused.
+//! The program has to lie where every user may start it, for example in `/usr/local/bin`. It ends with 0 when each try was refused. The folder has to be a new
+//! one each time: the crossing happens once.
 
 #[cfg(all(feature = "runner", target_os = "linux"))]
 fn main() {
@@ -47,7 +48,7 @@ mod linux {
         limits::Limits,
         logs::Logs,
         range,
-        users::{self, SiteUser, Users},
+        users::{self, NoUser, SiteUser, Users},
         walls::Walls,
     };
 
@@ -57,8 +58,6 @@ mod linux {
     static NONE: &str = "0000000000000000";
     /// The sets of rights of a process, in `/proc/self/status`.
     static SETS: [&str; 5] = ["CapInh", "CapPrm", "CapEff", "CapBnd", "CapAmb"];
-    /// The number that the system shows for each user that is not in the range.
-    const ROOT_SEEN_FROM_INSIDE: u32 = 65_534;
     const LONGEST: Duration = Duration::from_secs(20);
 
     pub fn main() -> i32 {
@@ -100,9 +99,18 @@ mod linux {
     }
 
     fn play_beside(name: &str, home: &Path, program: &Path, numbers: range::Numbers, outside: u32) -> Result<(), String> {
-        // Made by root: no way of azrun changes it.
-        let of_root = home.join("disk/of-root");
-        fs::write(&of_root, "of root").map_err(|error| format!("{}: {error}", of_root.display()))?;
+        // The folders as a runner with one user for all sites leaves them, and in one of them a file of root, which no way of azrun changes.
+        for site in ["one.example", "root.example", "names.example", "link.example", "half.example"] {
+            let folder = home.join("mounts").join(site).join("data/deep");
+            fs::create_dir_all(&folder).and_then(|()| fs::write(folder.join("file"), "of before")).map_err(|error| format!("{}: {error}", folder.display()))?;
+        }
+        let names = home.join("mounts/names.example/data/deep/file");
+        fs::hard_link(&names, home.join("mounts/one.example/second-name")).map_err(text)?;
+        let of_azrun = Command::new("chown").args(["-R", &format!("{}:{}", numbers.user, numbers.group)]).arg(home).status().map_err(text)?;
+        if !of_azrun.success() {
+            return Err("chown did not end well".to_string());
+        }
+        fs::write(home.join("mounts/root.example/data/deep/of-root"), "of root").map_err(text)?;
         let words = [range::WORD, name, "serve"].map(str::to_string);
         // While this program has one thread, as in the service.
         let (began, _) = range::begin(&words)?;
@@ -117,20 +125,24 @@ mod linux {
         print!("runner: its users\n{}", fs::read_to_string("/proc/self/uid_map").map_err(text)?);
 
         let users = Users::open(home, began)?;
-        let (one, two) = (users.of("one.example")?, users.of("two.example")?);
+        if !users.is_before_the_crossing() || users.of("one.example") != Err(NoUser::BeforeTheCrossing) || home.join("users").exists() {
+            return Err("a home with folders of before is not before the crossing".to_string());
+        }
+        expect(SiteUser::Runner, &home.join("mounts/one.example/data/deep/file"), numbers.user)?;
+        println!("before the crossing: no site gets a user, and the folders are the ones of azrun");
+        half_way(home, &users)?;
+        users.cross()?;
+        let of = |site: &str| users.of(site).map_err(text);
+        let (one, two) = (of("one.example")?, of("two.example")?);
         println!("one.example is {one:?}\ntwo.example is {two:?}");
         if one == two || [one, two].contains(&SiteUser::Runner) {
             return Err("the two sites have no users of their own".to_string());
         }
         let folder_of = |site: &str| home.join("mounts").join(site).join("data");
         for (site, user) in [("one.example", one), ("two.example", two)] {
-            // The file is there before the folder belongs to the site, like one from an older runner.
             let folder = folder_of(site);
-            azrun::mounts::make_private_dir(&folder).map_err(text)?;
-            if !folder.join("file").exists() {
-                fs::write(folder.join("file"), format!("the secret of {site}")).map_err(text)?;
-            }
             user.folder(&folder)?;
+            user.put_on().and_then(|_as| fs::write(folder.join("file"), format!("the secret of {site}"))).map_err(text)?;
             if fs::read(folder.join("file")).is_ok() {
                 return Err(format!("the runner reads the file of {site} without working as its user"));
             }
@@ -226,69 +238,67 @@ mod linux {
         if found == wanted { Ok(()) } else { Err(format!("{} belongs to {found} and not to {wanted}", path.display())) }
     }
 
-    /// The folders of a site on their way there and back.
-    fn folders(home: &Path, users: &Users, numbers: range::Numbers) -> Result<(), String> {
-        let site = users.of("three.example")?;
-        let SiteUser::Own { user, .. } = site else { return Err("three.example has no user of its own".to_string()) };
-        let made = |path: &Path| azrun::mounts::make_private_dir(path).and_then(|()| fs::write(path.join("file"), "x")).map_err(|error| format!("{}: {error}", path.display()));
-        let mounts = home.join("mounts/three.example");
+    /// A runner before this one gave a part of the folder away and was stopped. It is made here with the user that the site gets later: the numbers begin with
+    /// the third one of the range, in the order of the questions, and `half.example` is asked for third.
+    fn half_way(home: &Path, users: &Users) -> Result<(), String> {
+        let SiteUser::Own { user: trial, .. } = users.of_the_trial() else { return Err("there is no user for the trial".to_string()) };
+        let user = SiteUser::Own { user: trial + 3, group: trial + 3 };
+        let folder = home.join("mounts/half.example/data/given");
+        azrun::mounts::make_private_dir(&folder).and_then(|()| fs::write(folder.join("file"), "given")).map_err(text)?;
+        user.folder(&folder)?;
+        expect(user, &folder.join("file"), trial + 3)
+    }
 
-        // A run before this one gave `first` and was then stopped. Whoever runs this a second time finds all of it given back.
-        let half = mounts.join("half");
-        for name in ["first", "second/deep"] {
-            made(&half.join(name))?;
-        }
-        site.folder(&half.join("first"))?;
-        expect(SiteUser::Runner, &half, numbers.user)?;
-        site.folder(&half)?;
-        for name in ["", "first/file", "second", "second/deep/file"] {
-            expect(site, &half.join(name), user)?;
+    /// The folders of the sites on the crossing.
+    fn folders(home: &Path, users: &Users, numbers: range::Numbers) -> Result<(), String> {
+        let of = |site: &str| users.of(site).map_err(text);
+        let half = of("half.example")?;
+        let SiteUser::Own { user, .. } = half else { return Err("half.example has no user of its own".to_string()) };
+        for name in ["", "given/file", "deep", "deep/file"] {
+            expect(half, &home.join("mounts/half.example/data").join(name), user)?;
         }
         println!("a folder that was given in part: the rest follows");
 
-        let preview = home.join("previews/three.example/v1/data");
+        // The folder of this site lies elsewhere, and a link stands in its place.
+        let link = home.join("mounts/link.example/link");
+        std::os::unix::fs::symlink(home.join("mounts/link.example/data"), &link).map_err(text)?;
+        for (site, says, file) in [("root.example", "deep/of-root", "deep/file"), ("names.example", "has a second name", "deep/file"), ("link.example", "is a link", "deep/file")] {
+            let why = match users.of(site) {
+                Ok(user) => return Err(format!("{site} got {user:?}, and something was in the way")),
+                Err(why) => why.to_string(),
+            };
+            if !why.contains(says) || users.kept_out().0.get(site) != Some(&why) {
+                return Err(format!("{site} stays down for another reason: {why}"));
+            }
+            for path in ["", file] {
+                expect(SiteUser::Runner, &home.join("mounts").join(site).join("data").join(path), numbers.user)?;
+            }
+            println!("stays as it was: {why}");
+        }
+
+        let preview = home.join("previews/half.example/v1/data");
+        let made = |path: &Path| azrun::mounts::make_private_dir(path).and_then(|()| fs::write(path.join("file"), "x")).map_err(|error| format!("{}: {error}", path.display()));
         made(&preview.join("deep"))?;
-        site.folder(&preview)?;
+        half.folder(&preview)?;
         if fs::read_dir(&preview).is_ok() {
             return Err("the runner looks into the folder of a preview without working as its site".to_string());
         }
-        site.remove(&preview).map_err(|error| format!("the folder of a preview is not taken away: {error}"))?;
+        half.remove(&preview).map_err(|error| format!("the folder of a preview is not taken away: {error}"))?;
         // the way of the runner to a preview that begins again
         made(&preview)?;
-        site.remove(&preview).map_err(|error| format!("a folder that was not given yet is not taken away: {error}"))?;
+        half.remove(&preview).map_err(|error| format!("a folder that was not given yet is not taken away: {error}"))?;
         if preview.exists() {
             return Err("the folder of a preview is still there".to_string());
         }
         println!("the folder of a preview: taken away");
 
-        // The folder of the site lies on another disk, and root left a file in it.
-        let (disk, link) = (home.join("disk"), mounts.join("disk"));
-        if fs::symlink_metadata(&link).is_err() {
-            std::os::unix::fs::symlink(&disk, &link).map_err(text)?;
+        // The next start of the runner finds the mark and the numbers.
+        let again = Users::open(home, range::Began::With(numbers))?;
+        if again.is_before_the_crossing() || again.of("half.example") != Ok(half) || users::one_for_all(home).is_ok() {
+            return Err("the next start does not find the users of the sites".to_string());
         }
-        made(&disk.join("deep"))?;
-        site.folder(&link)?;
-        for (name, wanted) in [("", user), ("deep/file", user), ("of-root", ROOT_SEEN_FROM_INSIDE)] {
-            expect(site, &disk.join(name), wanted)?;
-        }
-        println!("a folder behind a link: given, and the file of root in it stays");
-
-        let given = users::give_back(home, numbers)?;
-        for path in [half.join("second/deep/file"), half.join("first"), disk.join("deep/file"), disk.clone(), home.join("mounts/one.example/data/file")] {
-            expect(SiteUser::Runner, &path, numbers.user)?;
-        }
-        expect(SiteUser::Runner, &disk.join("of-root"), ROOT_SEEN_FROM_INSIDE)?;
-        fs::read(home.join("mounts/one.example/data/file")).map_err(|error| format!("the runner reads no file after the way back: {error}"))?;
-        users::one_for_all(home)?;
-        match users::give_back(home, numbers)? {
-            0 => println!("the way back: {given} files and folders, and the runner reads them"),
-            more => return Err(format!("the way back left {more} files and folders")),
-        }
-        // A runner with a range comes again.
-        site.folder(&half)?;
-        expect(site, &half.join("second/deep/file"), user)?;
-        println!("and there again");
-        users::give_back(home, numbers).map(drop)
+        println!("the next start: the same users, and none with one user for all");
+        Ok(())
     }
 
     /// A program of a site looks at its own sets of rights. The runner holds five, `CAP_SYS_PTRACE` (19) among them, and the site has to have none of them in

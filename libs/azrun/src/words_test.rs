@@ -36,6 +36,15 @@ fn the_word_about_the_users_is_read_back() {
 }
 
 #[test]
+fn how_far_the_crossing_is_is_read_back() {
+    let failed = Crossing::Failed("no engine".to_string());
+    for crossing in [Crossing::Done, Crossing::Trying, Crossing::Ready, failed] {
+        assert_eq!(Crossing::of(crossing.word(), crossing.why()), Some(crossing.clone()));
+    }
+    assert_eq!([Crossing::of("failed", None), Crossing::of("Done", None)], [None, None]);
+}
+
+#[test]
 fn every_stage_has_a_word_of_its_own_and_a_strange_word_is_no_good_end() {
     for (at, stage) in STAGES.iter().enumerate() {
         assert_eq!(Stage::from_word(stage.word()), *stage);

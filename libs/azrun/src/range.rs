@@ -36,9 +36,6 @@ pub const fn is_of_a_site(number: u32) -> bool {
     number >= OF_SITES.0 && number <= OF_SITES.1
 }
 
-/// The words of `azrun` that may begin with a range.
-static MAY_BEGIN: [&str; 2] = ["serve", "give-back"];
-
 /// The users of one runner. Inside and outside of the namespace the numbers are the same, so `ls -l` shows them.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Numbers {
@@ -179,8 +176,8 @@ fn asked(args: &[String]) -> Option<(&str, &[String])> {
 /// The step that failed. The program has to end then.
 pub fn begin(args: &[String]) -> Result<(Began, &[String]), String> {
     let Some((name, rest)) = asked(args) else { return Ok((Began::AsOne, args)) };
-    if !rest.first().is_some_and(|word| MAY_BEGIN.contains(&word.as_str())) {
-        return Err(format!("{WORD} is for the service: after the name of the user comes {}", MAY_BEGIN.join(" or ")));
+    if rest.first().is_none_or(|word| word != "serve") {
+        return Err(format!("{WORD} is for the service: after the name of the user comes serve"));
     }
     enter_as(name).map(|numbers| (Began::With(numbers), rest)).map_err(|why| why.to_string())
 }

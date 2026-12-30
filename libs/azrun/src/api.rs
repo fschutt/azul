@@ -9,6 +9,8 @@
 //! - `/v1/files` and `/v1/file` are in [`crate::files`].
 //! - `POST /v1/functions` announces the server functions of a version ([`crate::functions::set::FunctionSet`]), `POST /v1/functions/stop` ends them, and
 //!   `POST /v1/call` runs one call ([`crate::functions::wire`]).
+//! - `POST /v1/cross` writes the mark after which each site gets a user of its own ([`crate::users`]). The update makes this call; the answer says how the
+//!   server stands: `{"stands":"done","why":null}`.
 //! - `GET /v1/state` (with `?site=HOST` for one site) is the state of the runner, its sites and versions.
 //! - `GET /v1/logs?site=HOST&lines=N` is the last lines of the log of a site as text.
 //! - `GET /v1/health` answers `{"ok":true}` while the runner takes calls.
@@ -24,7 +26,7 @@ use crate::{
     functions::{set::FunctionSet, wire},
     http::{self, Framing, ReadError, Request},
     plan::{host_ok, Announce},
-    runner::{ApiError, Runner},
+    runner::{crossing_json, ApiError, Runner},
     setup::Order,
 };
 
@@ -99,6 +101,7 @@ fn route<R: BufRead>(runner: &std::sync::Arc<Runner>, request: &Request, reader:
             }
             runner.hold_jobs(site, seconds).map(Ok)
         }
+        "/v1/cross" if is_post => runner.cross().map(|crossing| Ok(crossing_json(&crossing))),
         "/v1/setup" if is_post => {
             let text = read_body(request, reader, max)?;
             runner.set_up(Order::from_json(&text).map_err(|why| ApiError::new(400, why))?).map(Ok)
@@ -123,8 +126,8 @@ fn route<R: BufRead>(runner: &std::sync::Arc<Runner>, request: &Request, reader:
             runner.has_files(site, folder).map(Ok)
         }
         "/v1/health" | "/v1/state" | "/v1/logs" | "/v1/has-files" => Err(ApiError::new(405, format!("{path} is called with GET"))),
-        "/v1/version" | "/v1/switch" | "/v1/stop" | "/v1/restart" | "/v1/hold-jobs" | "/v1/pause-jobs" | "/v1/setup" | "/v1/functions" | "/v1/functions/stop" | "/v1/call" => Err(ApiError::new(405, format!("{path} is called with POST"))),
-        _ => Err(ApiError::new(404, format!("{path} is no call of azrun: the calls are /v1/version, /v1/switch, /v1/stop, /v1/restart, /v1/hold-jobs, /v1/pause-jobs, /v1/setup, /v1/has-files, /v1/files, /v1/file, /v1/functions, /v1/functions/stop, /v1/call, /v1/state, /v1/logs and /v1/health"))),
+        "/v1/version" | "/v1/switch" | "/v1/stop" | "/v1/restart" | "/v1/hold-jobs" | "/v1/pause-jobs" | "/v1/setup" | "/v1/cross" | "/v1/functions" | "/v1/functions/stop" | "/v1/call" => Err(ApiError::new(405, format!("{path} is called with POST"))),
+        _ => Err(ApiError::new(404, format!("{path} is no call of azrun: the calls are /v1/version, /v1/switch, /v1/stop, /v1/restart, /v1/hold-jobs, /v1/pause-jobs, /v1/setup, /v1/cross, /v1/has-files, /v1/files, /v1/file, /v1/functions, /v1/functions/stop, /v1/call, /v1/state, /v1/logs and /v1/health"))),
     }
 }
 

@@ -7,7 +7,7 @@ fn words(text: &str) -> Vec<String> {
 
 #[test]
 fn every_command_of_the_help_has_its_own_help_with_a_usage_line_and_an_example() {
-    for command in ["serve", "state", "logs", "health", "announce", "switch", "stop", "restart", "print-unit", "give-back", "version"] {
+    for command in ["serve", "state", "logs", "health", "announce", "switch", "stop", "restart", "cross", "print-unit", "version"] {
         let text = help_for(command).unwrap_or_else(|| panic!("{command} has no help"));
         assert!(text.contains("usage"), "{command}: {text}");
         assert!(HELP.contains(&format!("azrun {command}")), "{command} is in the list of commands");
@@ -51,21 +51,31 @@ fn serve_says_what_is_missing_before_it_starts_anything() {
     assert!(out.is_empty(), "no text was printed as if the runner had started");
 }
 
-/// The update calls it with a range. A person who leaves that out hears the whole line.
+/// The whole way of an update: a server whose sites had one user together, the small site of the runner, the mark, and the first site after it.
 #[test]
-fn giving_back_needs_a_range_and_a_home_that_no_runner_works_in() {
-    let scratch = Scratch::new("cli-give-back");
-    let args = words(&format!("--home {}", scratch.path().display()));
-    let error = give_back(&args, range::Began::AsOne, &mut Vec::new()).unwrap_err();
-    assert!(error.contains("azrun as-service USER give-back --home DIR"), "{error}");
-    let numbers = range::Numbers { user: rustix::process::getuid().as_raw(), group: rustix::process::getgid().as_raw(), first: 5_000_000, count: 10 };
-    let works = leftover::claim(scratch.path()).unwrap();
-    let error = give_back(&args, range::Began::With(numbers), &mut Vec::new()).unwrap_err();
-    assert!(error.contains("the home of another azrun that runs"), "{error}");
-    drop(works);
-    let mut out = Vec::new();
-    give_back(&args, range::Began::With(numbers), &mut out).unwrap();
-    assert_eq!(String::from_utf8(out).unwrap(), "azrun: 0 files and folders of the sites belong to azrun again\n");
+fn the_sites_get_their_users_after_the_small_site_and_the_call() {
+    let own = (rustix::process::getuid().as_raw(), rustix::process::getgid().as_raw());
+    let numbers = range::Numbers { user: own.0, group: own.1, first: 5_000_000, count: 100 };
+    let mut rig = crate::testkit::rig(crate::testkit::test_limits());
+    let home = rig.ctx.home.clone();
+    std::fs::create_dir_all(home.join("mounts/blog.test/db")).unwrap();
+    std::sync::Arc::get_mut(&mut rig.ctx).unwrap().users = Users::open(&home, range::Began::With(numbers)).unwrap();
+    let runner = crate::testkit::runner(&rig);
+    let stands = || runner.state(None).unwrap()["crossing"]["stands"].as_str().map(str::to_string);
+    assert_eq!(stands().as_deref(), Some("trying"));
+    let refused = runner.add(crate::testkit::plan(&rig, 1, "", "")).unwrap_err();
+    assert!(refused.status == 503 && refused.text.contains("azrun starts no site yet"), "{refused:?}");
+    assert_eq!((runner.cross().unwrap_err().status, home.join("users").exists()), (409, false));
+    // There is no engine here, so the small site fails: the server stays as it is.
+    runner.try_before_the_crossing();
+    assert_eq!(stands().as_deref(), Some("failed"));
+    let refused = runner.cross().unwrap_err();
+    assert!(refused.status == 409 && refused.text.starts_with("the sites keep one user: the small site"), "{refused:?}");
+    assert!(!home.join("users").exists() && runner.context().users.is_before_the_crossing());
+    // the mark itself
+    runner.context().users.cross().unwrap();
+    assert_eq!(std::fs::read_to_string(home.join("users")).unwrap(), "");
+    assert!(!runner.context().users.is_before_the_crossing());
 }
 
 #[test]

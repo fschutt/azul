@@ -105,6 +105,8 @@ pub mod setup;
 pub mod sys;
 #[cfg(all(feature = "runner", target_os = "macos"))]
 mod sys_mac;
+#[cfg(feature = "runner")]
+pub mod trial;
 pub mod unit;
 #[cfg(feature = "runner")]
 pub mod stands;

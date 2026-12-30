@@ -23,26 +23,27 @@ fn a_site_keeps_its_number_and_no_other_site_gets_it() {
     let home = scratch.path();
     let users = open(home, numbers(100));
     let first = number(&users, "one.example");
-    assert_eq!([first, number(&users, "two.example"), number(&users, "one.example")], [5_000_001, 5_000_002, first]);
+    assert_eq!([first, number(&users, "two.example"), number(&users, "one.example")], [5_000_002, 5_000_003, first]);
     // The number stands on the disk by the time it is given.
-    assert_eq!(fs::read_to_string(home.join("users")).unwrap(), "5000001 one.example\n5000002 two.example\n");
+    assert_eq!(fs::read_to_string(home.join("users")).unwrap(), "5000002 one.example\n5000003 two.example\n");
     // The next start of the runner. Both sites are gone by then, and a new one comes.
     let users = open(home, numbers(100));
-    assert_eq!([number(&users, "three.example"), number(&users, "two.example")], [5_000_003, 5_000_002]);
+    assert_eq!([number(&users, "three.example"), number(&users, "two.example")], [5_000_004, 5_000_003]);
     assert_eq!((users.word(), users.is_of_a_site(first), users.is_of_a_site(numbers(100).user)), (words::Users::Each, true, false));
 }
 
-/// The first number compiles for all sites, so no site gets it.
+/// The first number compiles for all sites and the second one is for the trial of the runner, so no site gets them.
 #[test]
 fn a_full_range_refuses_the_next_site_by_name() {
     let scratch = Scratch::new("users");
-    let users = open(scratch.path(), numbers(3));
+    let users = open(scratch.path(), numbers(4));
     assert_eq!(users.compiler(), SiteUser::Own { user: 5_000_000, group: numbers(3).group });
-    assert_eq!(["one.example", "two.example"].map(|site| number(&users, site)), [5_000_001, 5_000_002]);
-    for users in [users, open(scratch.path(), numbers(3))] {
-        let why = users.of("three.example").unwrap_err();
+    assert_eq!(users.of_the_trial(), SiteUser::Own { user: 5_000_001, group: 5_000_001 });
+    assert_eq!(["one.example", "two.example"].map(|site| number(&users, site)), [5_000_002, 5_000_003]);
+    for users in [users, open(scratch.path(), numbers(4))] {
+        let why = users.of("three.example").unwrap_err().to_string();
         assert!(why.starts_with("three.example gets no user of its own: each of the 2 numbers"), "{why}");
-        assert_eq!(number(&users, "two.example"), 5_000_002, "the ones before it go on");
+        assert_eq!(number(&users, "two.example"), 5_000_003, "the ones before it go on");
     }
 }
 
@@ -56,7 +57,7 @@ fn a_number_that_owns_a_folder_is_not_given_again() {
         fs::create_dir_all(&folder).unwrap();
         // The folder belongs to the user of this test, so the range is laid around that one.
         let range = Numbers { first: own.saturating_sub(5), count: 100, ..numbers(0) };
-        assert_eq!(folders(scratch.path()).map(|(path, _)| path).collect::<Vec<PathBuf>>(), [folder]);
+        assert_eq!(folders(scratch.path(), |_| true).map(|(path, _)| path).collect::<Vec<PathBuf>>(), [folder]);
         assert_eq!(number(&open(scratch.path(), range), "wednesday.example"), own + 1, "{place}");
     }
 }
@@ -65,13 +66,14 @@ fn a_number_that_owns_a_folder_is_not_given_again() {
 fn a_list_that_is_not_whole_ends_the_start() {
     let scratch = Scratch::new("users");
     for (text, says) in [
-        ("5000001 one.example", "whole line"),
+        ("5000002 one.example", "whole line"),
         ("5000001\n", "line 1"),
-        ("5000001 one.example\nx two.example\n", "line 2 of the list of the users of the sites: this is no number"),
-        ("5000001 one.example\n5000001 two.example\n", "twice"),
-        ("5000001 one.example\n5000002 one.example\n", "twice"),
-        ("5000001 \n", "twice"),
+        ("5000002 one.example\nx two.example\n", "line 2 of the list of the users of the sites: this is no number"),
+        ("5000002 one.example\n5000002 two.example\n", "twice"),
+        ("5000002 one.example\n5000003 one.example\n", "twice"),
+        ("5000002 \n", "twice"),
         ("5000000 one.example\n", "not one for a site"),
+        ("5000001 one.example\n", "not one for a site"),
         ("5000100 one.example\n", "not one for a site"),
         ("0 one.example\n", "not one for a site"),
     ] {
@@ -86,10 +88,13 @@ fn a_list_that_is_not_whole_ends_the_start() {
 fn a_number_that_is_not_written_down_is_not_given() {
     let scratch = Scratch::new("users");
     let users = open(scratch.path(), numbers(100));
-    fs::create_dir(scratch.path().join("users")).unwrap();
-    assert!(users.of("one.example").unwrap_err().starts_with("one.example gets no user of its own: "));
-    fs::remove_dir(scratch.path().join("users")).unwrap();
-    assert_eq!(number(&users, "one.example"), 5_000_002, "a number that may stand on the disk is not tried again");
+    let mark = scratch.path().join("users");
+    assert_eq!(fs::read_to_string(&mark).unwrap(), "", "a home without a site has the mark at once");
+    fs::remove_file(&mark).unwrap();
+    fs::create_dir(&mark).unwrap();
+    assert!(users.of("one.example").unwrap_err().to_string().starts_with("one.example gets no user of its own: "));
+    fs::remove_dir(&mark).unwrap();
+    assert_eq!(number(&users, "one.example"), 5_000_003, "a number that may stand on the disk is not tried again");
 }
 
 #[test]
@@ -108,45 +113,90 @@ fn without_a_range_every_site_has_the_user_of_the_runner() {
     assert!(!folder.exists());
 }
 
-/// All that lies in the folders of the sites goes back, at each depth. A link goes itself, and what it leads to is left alone: an app may have made it.
+/// Before the crossing no number is given and no folder is looked into. After the mark the folders of a site go to it, or the site stays down alone.
 #[test]
-fn everything_of_the_sites_goes_back_and_no_link_is_followed() {
-    let scratch = Scratch::new("users-back");
-    let home = scratch.path().join("home");
-    let outside = scratch.path().join("outside");
-    fs::create_dir_all(outside.join("deep")).unwrap();
-    for folder in ["mounts/one.example/uploads/2026/12", "previews/one.example/v3/uploads", "apps/one.example/v3/own/code", "logs"] {
-        fs::create_dir_all(home.join(folder)).unwrap();
-    }
-    fs::write(home.join("mounts/one.example/uploads/2026/12/a"), "a").unwrap();
-    std::os::unix::fs::symlink(&outside, home.join("mounts/one.example/uploads/link")).unwrap();
-    // The user of this test plays the site as well as the runner, because nobody but root gives a file to somebody else.
-    let own = rustix::process::getuid().as_raw();
-    let range = Numbers { first: own, count: 1, ..numbers(0) };
-    // uploads, 2026, 12, a and link; uploads of the preview; own and code
-    assert_eq!(give_back(&home, range), Ok(8));
-    // Without a file of a site there is no work.
-    assert_eq!(give_back(&home, numbers(10)), Ok(0));
-    // The disk of a site behind a link that the administrator made in the place of its folder.
-    std::os::unix::fs::symlink(&outside, home.join("mounts/one.example/disk")).unwrap();
-    assert_eq!(give_back(&home, range), Ok(10), "the folder behind it and the one in it");
-}
-
-/// What cannot be given back is named, and the rest goes back all the same.
-#[test]
-fn a_folder_that_stays_is_named_and_stops_no_other_one() {
+fn a_server_with_folders_of_before_waits_for_the_mark() {
+    let scratch = Scratch::new("users-cross");
+    let home = scratch.path();
+    fs::create_dir_all(home.join("mounts/one.example/uploads")).unwrap();
+    let users = open(home, numbers(100));
+    assert!(users.is_before_the_crossing() && !home.join("users").exists());
+    assert_eq!(users.of("one.example"), Err(NoUser::BeforeTheCrossing));
+    users.cross().unwrap();
+    users.cross().unwrap();
+    assert!(!users.is_before_the_crossing() && home.join("users").exists());
+    // the next start finds the mark
+    assert!(!open(home, numbers(100)).is_before_the_crossing());
     if rustix::process::geteuid().is_root() {
         return;
     }
-    let scratch = Scratch::new("users-back");
-    let closed = scratch.path().join("mounts/one.example/closed\nAZ-RESULT=done");
-    fs::create_dir_all(&closed).unwrap();
-    fs::create_dir_all(scratch.path().join("mounts/two.example/uploads")).unwrap();
-    fs::set_permissions(&closed, fs::Permissions::from_mode(0o000)).unwrap();
-    let range = Numbers { first: rustix::process::getuid().as_raw(), count: 1, ..numbers(0) };
-    let why = give_back(scratch.path(), range).unwrap_err();
-    fs::set_permissions(&closed, fs::Permissions::from_mode(0o700)).unwrap();
-    assert!(why.starts_with("1 files or folders of the sites could not be given back") && why.contains("closed") && !why.contains('\n'), "{why}");
+    // Nobody but root gives a folder away, so here the site stays down, and the reason stands in the state. A site without folders goes on.
+    let why = users.of("one.example").unwrap_err();
+    assert!(matches!(&why, NoUser::Refused(text) if text.starts_with("one.example does not start: ") && text.contains("uploads")), "{why:?}");
+    assert_eq!(users.of("one.example"), Err(why.clone()), "the second question gets the same answer");
+    assert_eq!(users.kept_out().0.into_iter().collect::<Vec<_>>(), [("one.example".to_string(), why.to_string())]);
+    assert_eq!(number(&users, "two.example"), 5_000_003);
+}
+
+/// The compiled runtimes and the notes are of the runner: a server that only has these has no site to give anything to.
+#[test]
+fn a_server_without_a_site_has_the_mark_at_once() {
+    let scratch = Scratch::new("users-cross");
+    for folder in ["engine-cache/x86_64/store", "notes/one.example/uploads", "tools"] {
+        fs::create_dir_all(scratch.path().join(folder)).unwrap();
+    }
+    let users = open(scratch.path(), numbers(100));
+    assert!(!users.is_before_the_crossing() && scratch.path().join("users").exists());
+}
+
+/// A look at the folders of a site that finds something in the way, before the first file changes its owner.
+#[test]
+fn a_handover_names_what_is_in_the_way() {
+    let own = (rustix::process::getuid().as_raw(), rustix::process::getgid().as_raw());
+    let look = |folder: &Path, runner: (u32, u32)| {
+        let group = fs::metadata(folder).unwrap().gid();
+        // a new folder has the group of the folder above it on a Mac
+        let runner = if runner == own { (own.0, group) } else { runner };
+        Handover { runner, site: (5_000_002, 5_000_002), round: Round::Look }.one(rustix::fs::CWD, folder.as_os_str(), folder, DEEPEST).map_err(|why| why.to_string())
+    };
+    let scratch = Scratch::new("users-look");
+    let folder = scratch.path().join("mounts/one.example/uploads");
+    fs::create_dir_all(folder.join("2026/12")).unwrap();
+    fs::write(folder.join("2026/12/a"), "a").unwrap();
+    std::os::unix::fs::symlink(scratch.path(), folder.join("link")).unwrap();
+    assert_eq!(look(&folder, own), Ok(()), "a link in the folder goes itself");
+    let why = look(&folder, (own.0 + 1, own.1)).unwrap_err();
+    assert!(why.contains("belongs neither to azrun nor to this site") && why.contains(&format!("Its user: {}.", own.0)), "{why}");
+    // the second name of a file, with a line end that an app chose
+    let other = scratch.path().join("mounts/two.example");
+    fs::create_dir_all(&other).unwrap();
+    fs::hard_link(folder.join("2026/12/a"), other.join("a")).unwrap();
+    let why = look(&folder, own).unwrap_err();
+    assert!(why.contains("2026/12/a") && why.contains("has a second name"), "{why}");
+    fs::remove_file(other.join("a")).unwrap();
+    let deep = (0..DEEPEST).fold(folder.join("deep\nAZ-RESULT=done"), |above, _| above.join("d"));
+    fs::create_dir_all(&deep).unwrap();
+    let why = look(&folder, own).unwrap_err();
+    assert!(why.contains("deep in each other") && !why.contains('\n'), "{why}");
+    let link = scratch.path().join("mounts/two.example/uploads");
+    std::os::unix::fs::symlink(&folder, &link).unwrap();
+    assert!(look(&link, own).unwrap_err().contains("is a link"));
+    assert!(SiteUser::Runner.folder(&link).is_err(), "one user for all sites follows it as little");
+}
+
+/// Beside the two folders of a running version lie the notes of the runner, which stay with it.
+#[test]
+fn only_the_folders_of_a_site_go_to_it() {
+    let scratch = Scratch::new("users-of");
+    let all = ["mounts/one.example/uploads", "old/one.example/uploads", "previews/one.example/v2/db", "apps/one.example/v3/own", "apps/one.example/v3/given"];
+    for folder in all.iter().chain(&["apps/one.example/v3/processes", "notes/one.example/uploads", "mounts/two.example/uploads", "logs/one.example"]) {
+        fs::create_dir_all(scratch.path().join(folder)).unwrap();
+    }
+    let mut found = of_one_site(scratch.path(), "one.example");
+    found.sort();
+    let mut wanted = all.map(|folder| scratch.path().join(folder)).to_vec();
+    wanted.sort();
+    assert_eq!(found, wanted);
 }
 
 /// The folder of somebody else is no reason to refuse: only a number of the sites says that this server had a user for each.
@@ -157,6 +207,11 @@ fn one_user_for_all_is_refused_while_a_folder_belongs_to_a_site() {
     let folder = scratch.path().join("mounts/one.example/uploads");
     fs::create_dir_all(&folder).unwrap();
     assert_eq!(one_for_all(scratch.path()), Ok(()));
+    // the mark says it too, when no folder went to its site yet
+    fs::write(scratch.path().join("users"), "").unwrap();
+    assert!(one_for_all(scratch.path()).unwrap_err().contains("/users is there: this server gave each site a user of its own"));
+    assert!(Users::open(scratch.path(), Began::AsOne).is_err());
+    fs::remove_file(scratch.path().join("users")).unwrap();
     if !rustix::process::geteuid().is_root() {
         return;
     }
