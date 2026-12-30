@@ -39,9 +39,8 @@ pub use super::ring::{Opened, WrapFailed};
 
 use super::recovery::{SetNumber, StandingWays, Way, WaysError};
 use super::ring::{open_all, Named};
-use super::{unseal, wrap, Ctx, Holds, Signer, StrongEnvelope, StrongError, StrongKeys, StrongPublic, Target};
+use super::{unseal, wrap, Ctx, Holds, KeyBundle, KeyError, Signer, StrongEnvelope, StrongError, StrongKeys, StrongPublic, Target};
 use crate::ids::{DeviceId, Epoch, KeyId, MemberId};
-use crate::member::{KeyBundle, KeyError};
 use crate::seam::Entropy;
 
 /// A key of a person as the team log names it.

@@ -56,6 +56,25 @@ fn section_value(manifest: &str, section: &str, key: &str) -> Option<String> {
     None
 }
 
+/// Every module of the library as a path under `src/` without `.rs`, for example `ids` and `strong/space`. The crate root
+/// and the test files are left out.
+fn modules() -> Vec<String> {
+    let mut names = Vec::new();
+    for folder in ["", "strong/"] {
+        for entry in fs::read_dir(root().join("src").join(folder)).expect("a folder of the library") {
+            let file = entry.expect("a file").file_name().into_string().expect("a name");
+            match file.strip_suffix(".rs") {
+                Some(name) if name != "lib" && !name.ends_with("_test") => names.push(format!("{folder}{name}")),
+                Some(_) | None => {}
+            }
+        }
+    }
+    for known in ["sign", "secret", "strong/mod", "strong/recovery", "strong/space_key"] {
+        assert!(names.iter().any(|name| name == known), "the scan does not find {known} in {names:?}");
+    }
+    names
+}
+
 #[test]
 fn c10_crate_hygiene() {
     let manifest = fs::read_to_string(root().join("Cargo.toml")).expect("Cargo.toml");
@@ -208,7 +227,7 @@ fn c10_crate_hygiene() {
         ".ok()",
         "let _ =",
     ];
-    for name in ["lib", "error", "ids", "secret", "seam", "derive", "sign"] {
+    for name in ["lib".to_string()].into_iter().chain(modules()) {
         let text = fs::read_to_string(root().join(format!("src/{name}.rs"))).expect("source file");
         let code = text.split("#[cfg(test)]").next().expect("a first part");
         let code = if name == "lib" {
@@ -240,7 +259,7 @@ fn c10_crate_hygiene() {
 #[test]
 fn c10_every_public_item_names_its_caller_or_its_seam() {
     let mut checked = 0usize;
-    for name in ["error", "ids", "secret", "seam", "derive", "sign"] {
+    for name in modules() {
         let text = fs::read_to_string(root().join(format!("src/{name}.rs"))).expect("source file");
         let lines: Vec<&str> = text.lines().collect();
         let mut in_id16 = false;
