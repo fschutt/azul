@@ -392,7 +392,10 @@ async fn heads(store: &impl Store, proof: &Unsigned, now: LeaderTime) -> Read<He
 }
 
 /// The certificate with which the identity key of the group stands behind this key. It is in every credential of that time.
-fn certificate_of(rows: &dyn RegistryRead, key: &SignerId) -> Result<Certificate, StoreError> {
+pub(super) fn certificate_of(
+    rows: &dyn RegistryRead,
+    key: &SignerId,
+) -> Result<Certificate, StoreError> {
     let keys = KeyRows::read(&rows, MetaGroupId::FIRST)?;
     let row = keys.with_id(key).ok_or(StoreError::Corrupt(
         "a head whose key the group does not have",
