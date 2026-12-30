@@ -203,6 +203,48 @@ fn the_verbs_are_numbered_by_range_and_position_and_found_by_both_number_and_nam
     assert!(Verb::PackPut.repeats_without_reading() && !Verb::LogAppend.repeats_without_reading());
 }
 
+/// A write that stood here would be reported as "nothing happened" when its answer gets lost. So whoever adds a verb to these says it twice.
+#[test]
+fn the_verbs_that_only_read_are_these() {
+    let reads: Vec<Verb> = Verb::ALL
+        .iter()
+        .copied()
+        .filter(|verb| verb.only_reads())
+        .collect();
+    let names: Vec<&str> = reads.iter().map(|verb| verb.name()).collect();
+    assert_eq!(
+        names,
+        [
+            "ping",
+            "map_get",
+            "price_list",
+            "object_get",
+            "object_locate",
+            "object_list",
+            "head_get",
+            "head_list",
+            "space_key_get",
+            "log_get",
+            "space_chain_get",
+            "link_list",
+            "inbox_list",
+            "team_log_get",
+            "audit_get",
+            "member_get",
+            "object_verify",
+            "lock_get",
+            "replica_status",
+        ]
+    );
+    for verb in reads {
+        assert!(
+            verb.repeats_without_reading(),
+            "{} reads, so it can be repeated",
+            verb.name()
+        );
+    }
+}
+
 #[test]
 fn the_statuses_are_numbered_by_position_and_every_one_has_a_class_but_ok() {
     assert_eq!(Status::ALL.len(), 16);

@@ -82,9 +82,12 @@ words! {
         1 Uploads,
         /// The client asked too many questions in a short time.
         2 Questions,
-        /// The node cannot read or write what it needs now, for example because its group chooses a new leader. Nothing is known about the object,
-        /// in particular not that it is missing. A write may still have happened: whoever asks again learns it.
+        /// The node cannot read or write what it needs now, for example because a disk failed or the answer to a write got lost inside the group.
+        /// Nothing is known about the object, in particular not that it is missing. A write may still have happened: whoever asks again learns it.
         3 Node,
+        /// Too few servers of the group are there, or none leads it, for example because they choose a new leader. Nothing of this question was done:
+        /// whoever asks again later loses nothing. A node says this only when it knows it. When a write may have happened, it says `Node`.
+        4 TooFew,
     }
 }
 
