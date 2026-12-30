@@ -20,6 +20,13 @@ fn the_process_inside() {
         Some("hostile") => start::tests::taken_over(&words, || {
             let tried: String = tries(&to).into_iter().map(|(name, worked)| format!("{name}={worked}\n")).collect();
             fs::write(to.join("tried"), tried).unwrap();
+            Vec::new()
+        }),
+        // it may write nowhere, so it says what worked, and a digest that nobody asked for
+        Some("hostile-reader") => start::tests::taken_over(&words, || {
+            let own = [("may: read the job", fs::read(to.join("own")).is_ok())];
+            let lie = Found { path: "../home/key".to_string(), what: What::File { bytes: 1, mode: 0o644, digest: "3-00".to_string() } };
+            own.into_iter().chain(tries(&to)).filter(|(_, worked)| *worked).map(|(name, _)| Tell::Missing(name.to_string())).chain([Tell::Found(lie)]).collect()
         }),
         Some("mute") => {}
         _ => assert_eq!(format!("{:?}", inside(&words)), format!("{:?}", ExitCode::SUCCESS)),
@@ -104,6 +111,24 @@ fn a_process_that_fills_the_cache_reads_only_the_folder_to_keep() {
     let tried = fs::read_to_string(entry.join("tried")).unwrap();
     let worked: Vec<&str> = tried.lines().filter_map(|line| line.strip_suffix("=true")).collect();
     assert_eq!(worked, ["may: write into the job", "may: make a link in the job"], "{tried}");
+}
+
+/// The keys of the caches are made in this way. Example: a fault in the code that reads `package.json` does not open the key of the person.
+#[test]
+fn a_process_that_looks_at_a_job_reads_its_files_and_does_nothing_else() {
+    let (_bed, _, job) = bed("reader", "hostile-reader");
+    fs::write(job.join("own"), "of the job").unwrap();
+    let names = ["own".to_string()];
+    let mut worked = Vec::new();
+    let order = Order::Look { digest: Digest::OfSource };
+    Worker::locked().run(order, &[Place::whole(&job, May::Read)], &names, None, None, ON_A_DISK, &mut |tell| {
+        if let Tell::Missing(name) = tell {
+            worked.push(name);
+        }
+    }).unwrap();
+    assert_eq!(worked, ["may: read the job"]);
+    // what it says of another file is not taken
+    assert!(Worker::locked().look(&job, &names, Digest::OfSource).is_err());
 }
 
 #[test]

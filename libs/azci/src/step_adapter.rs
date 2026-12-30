@@ -78,7 +78,7 @@ impl Cache for Adapter {
     }
 
     fn would_restore(&mut self, step: &StepSpec, run: &Run) -> (bool, String) {
-        cache_step::would_restore(step, run, &self.store, &self.trust)
+        cache_step::would_restore(&self.worker, step, run, &self.store, &self.trust)
     }
 
     fn save(&mut self, name: &str, run: &Run) -> Result<(bool, String), String> {

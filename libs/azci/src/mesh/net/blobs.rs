@@ -33,6 +33,7 @@ use super::{
 };
 use crate::{
     file_worker::Worker,
+    step_look::{Digest, What as Found},
     step_read::{self, Stands},
     tree_stream::{Row, What},
 };
@@ -351,7 +352,9 @@ impl Manifest {
 }
 
 /// The manifest of the files `names` below `top` and where each hash is on this disk. Links are kept as links, and a file behind one is refused.
-pub fn build_manifest(top: &Path, names: &[String]) -> Result<(Manifest, HashMap<String, PathBuf>), String> {
+///
+/// A process that the system locks to `top` opens the files and makes the digests ([`Worker::look`]).
+pub fn build_manifest(worker: Worker, top: &Path, names: &[String]) -> Result<(Manifest, HashMap<String, PathBuf>), String> {
     check_role()?;
     if names.len() > MAX_TREE_FILES {
         return Err(format!("the checkout has {} files; the mesh takes at most {MAX_TREE_FILES}", names.len()));
@@ -359,27 +362,22 @@ pub fn build_manifest(top: &Path, names: &[String]) -> Result<(Manifest, HashMap
     let mut manifest = Manifest::default();
     let mut paths = HashMap::new();
     let mut total = 0u64;
-    for name in names {
-        let wrong = |why: String| format!("{name}: {why}");
-        let open = match step_read::below(top, name).map_err(wrong)? {
-            Stands::File(open) => open,
-            Stands::Link(target) => {
-                manifest.entries.push(Entry { path: name.clone(), id: String::new(), size: 0, exec: false, link: Some(target.to_string_lossy().to_string()) });
-                continue;
+    for (name, found) in names.iter().zip(worker.look(top, names, Digest::Sha384)?) {
+        let entry = match found {
+            Found::File { bytes, mode, digest } => {
+                total = total.saturating_add(bytes);
+                if total > MAX_TREE_BYTES {
+                    return Err(format!("the checkout is over {} GiB; the mesh takes at most that much", MAX_TREE_BYTES >> 30));
+                }
+                paths.entry(digest.clone()).or_insert_with(|| top.join(name));
+                Entry { path: name.clone(), id: digest, size: bytes, exec: mode & 0o111 != 0, link: None }
             }
-            Stands::Folder(_) => return Err(wrong("a folder is where a file belongs".to_string())),
-            Stands::Other(shown) => return Err(step_read::no_file(&shown)),
-            Stands::Nothing => return Err(wrong("it is not there".to_string())),
+            Found::Link { target, .. } => Entry { path: name.clone(), id: String::new(), size: 0, exec: false, link: Some(target) },
+            Found::Folder => return Err(format!("{name}: a folder is where a file belongs")),
+            Found::Other => return Err(step_read::no_file(Path::new(name))),
+            Found::Nothing => return Err(format!("{name}: it is not there")),
         };
-        let size = open.size;
-        total = total.saturating_add(size);
-        if total > MAX_TREE_BYTES {
-            return Err(format!("the checkout is over {} GiB; the mesh takes at most that much", MAX_TREE_BYTES >> 30));
-        }
-        let exec = open.mode & 0o111 != 0;
-        let id = crate::replicate::sha384_of_reader(open.bytes()).map_err(wrong)?;
-        paths.entry(id.clone()).or_insert_with(|| top.join(name));
-        manifest.entries.push(Entry { path: name.clone(), id, size, exec, link: None });
+        manifest.entries.push(entry);
     }
     Ok((manifest, paths))
 }

@@ -18,7 +18,7 @@ use super::*;
 const LOCKED_WITHIN: Duration = Duration::from_secs(10);
 /// The longest line that is read from it, and the length of all lines.
 const MOST_LINE: u64 = 64 << 10;
-const MOST_SAID: u64 = 64 << 20;
+const MOST_SAID: u64 = 256 << 20;
 /// So much of its errors is shown when it ends without an answer.
 const MOST_ERRORS: u64 = 4 << 10;
 
@@ -39,6 +39,8 @@ pub(super) enum Said {
     Entries(u64),
     Note(String),
     Missing(String),
+    Found(Found),
+    Name(String),
     Done(Made),
     /// One of the files cannot go along.
     File(String),
@@ -116,6 +118,8 @@ pub fn run(lock: Lock, order: Order, places: &[Place<'_>], names: &[String], str
                         }
                     }
                     Ok(Said::Missing(line)) => tell(Tell::Missing(line)),
+                    Ok(Said::Found(found)) => tell(Tell::Found(found)),
+                    Ok(Said::Name(name)) => tell(Tell::Name(name)),
                     Ok(Said::Done(done)) => return Ok(done),
                     Ok(Said::File(why)) => return Err(NotPacked::File(why)),
                     Ok(Said::Stream(why)) => return Err(NotPacked::Stream(why)),
@@ -197,7 +201,7 @@ pub fn inside(words: &[OsString]) -> ExitCode {
     let order = begin.order;
     let done = match order {
         Order::Unpack { .. } | Order::Tree => handle(&input).map_err(NotPacked::File).and_then(|stream| act(order, &folders, &[], Some(stream), None, &mut |tell| teller.hear(tell))),
-        Order::CopyIn | Order::CopyBack(_) | Order::Pack { .. } | Order::Take { .. } | Order::MoveInto { .. } | Order::Give | Order::Keep { .. } | Order::Bring { .. } | Order::Archive | Order::Unarchive => {
+        Order::CopyIn | Order::CopyBack(_) | Order::Pack { .. } | Order::Take { .. } | Order::MoveInto { .. } | Order::Give | Order::Keep { .. } | Order::Bring { .. } | Order::Look { .. } | Order::Walk { .. } | Order::Holds { .. } | Order::Names | Order::Texts { .. } | Order::Archive | Order::Unarchive => {
             read_names(input.lock()).map_err(NotPacked::File).and_then(|names| act(order, &folders, &names, None, out, &mut |tell| teller.hear(tell)))
         }
     };
@@ -278,6 +282,8 @@ impl<W: Write> Teller<W> {
             }
             // each one counts: azci keeps the list
             Tell::Missing(line) => Said::Missing(line),
+            Tell::Found(found) => Said::Found(found),
+            Tell::Name(name) => Said::Name(name),
         };
         // drop: azci has ended, and the end of this process follows
         let _ = self.say(&said);
@@ -299,14 +305,14 @@ impl<W: Write> Teller<W> {
 pub(super) mod tests {
     use super::*;
 
-    /// A process that closes its lock and then does something else than its work.
-    pub fn taken_over(words: &[OsString], act: impl FnOnce()) {
+    /// A process that closes its lock and then does something else than its work. It tells what `act` gives.
+    pub fn taken_over(words: &[OsString], act: impl FnOnce() -> Vec<Tell>) {
         let begin: Begin = serde_json::from_str(words[0].to_str().unwrap()).unwrap();
         // SAFETY: azci left this file open for this process, and nothing else here has it.
         let mut teller = Teller::new(unsafe { File::from_raw_fd(begin.said) });
         system::shut(begin.rules).unwrap();
         teller.say(&Said::Locked).unwrap();
-        act();
+        act().into_iter().for_each(|tell| teller.hear(tell));
         teller.end(Ok(Made::Files(Unpacked::default()))).unwrap();
     }
 }

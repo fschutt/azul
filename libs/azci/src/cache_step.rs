@@ -45,7 +45,8 @@ use crate::{
     git::Repository,
     job_run::glob_match,
     standing::KeptFor,
-    step_read::{self, Stands},
+    step_look::{Digest, Found, What},
+    step_read,
 };
 
 /// The first line of the text a key is made of.
@@ -194,7 +195,7 @@ fn below(folder: &str, path: &str) -> bool {
     folder.is_empty() || (path.starts_with(folder) && path[folder.len()..].starts_with('/'))
 }
 
-fn under_outputs(path: &str, outputs: &[String]) -> bool {
+pub(crate) fn under_outputs(path: &str, outputs: &[String]) -> bool {
     outputs.iter().any(|o| path == o || below(o, path))
 }
 
@@ -481,69 +482,70 @@ impl StepRun {
 // The files a step reads
 
 /// The files of the work copy: what git lists (tracked and not ignored), or every file below the folder when there is no git.
-fn list_files(root: &Path) -> Result<Vec<String>, String> {
-    let mut names: BTreeSet<String> = BTreeSet::new();
+fn list_files(worker: Worker, root: &Path) -> Result<Vec<String>, String> {
+    let mut files = Vec::new();
     if root.join(".git").exists() {
         let list = Repository::as_the_person_sees_it(root)?.out(&["ls-files", "-z", "--cached", "--others", "--exclude-standard"])?;
-        names.extend(crate::git::file_names(&list)?.into_iter().map(str::to_string));
-    } else {
-        let mut folders = vec![String::new()];
-        while let Some(folder) = folders.pop() {
-            let at = if folder.is_empty() { root.to_path_buf() } else { root.join(&folder) };
-            for item in fs::read_dir(&at).map_err(|e| io_err(&at, e))? {
-                let item = item.map_err(|e| io_err(&at, e))?;
-                let name = item.file_name();
-                let name = crate::git::file_name(name.as_encoded_bytes()).map_err(|why| format!("{}: {why}", at.display()))?;
-                let path = if folder.is_empty() { name.to_string() } else { format!("{folder}/{name}") };
-                let kind = item.file_type().map_err(|e| io_err(&item.path(), e))?;
-                if kind.is_dir() {
-                    if !SKIPPED_FOLDERS.contains(&name) {
-                        folders.push(path);
-                    }
-                } else {
-                    names.insert(path);
-                }
-                if names.len() > MOST_FILES {
-                    return Err(format!("more than {MOST_FILES} files below the checkout"));
-                }
+        for name in crate::git::file_names(&list)? {
+            let place = root.join(name);
+            match fs::symlink_metadata(&place) {
+                Ok(meta) if meta.is_file() || meta.file_type().is_symlink() => files.push(name.to_string()),
+                // a folder of a submodule, and a pipe, are no dependency
+                Ok(_) => {}
+                // neither is a file that git lists and the work copy deleted
+                Err(e) if matches!(e.kind(), std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory) => {}
+                Err(e) => return Err(io_err(&place, e)),
             }
         }
+    } else {
+        files = worker.names(root)?;
     }
-    let mut files = Vec::new();
-    for name in names {
-        let place = root.join(&name);
-        match fs::symlink_metadata(&place) {
-            Ok(meta) if meta.is_file() || meta.file_type().is_symlink() => files.push(name),
-            // a folder of a submodule, and a pipe, are no dependency
-            Ok(_) => {}
-            // neither is a file that git lists and the work copy deleted
-            Err(e) if matches!(e.kind(), std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory) => {}
-            Err(e) => return Err(io_err(&place, e)),
-        }
-    }
+    // git names a file with a conflict once for each side
+    files.sort_unstable();
+    files.dedup();
     if files.len() > MOST_FILES {
         return Err(format!("{} files below the checkout: more than {MOST_FILES}", files.len()));
     }
     Ok(files)
 }
 
-fn file_hash(root: &Path, path: &str) -> Result<String, String> {
-    match step_read::below(root, path)? {
-        Stands::File(open) => open.id(),
-        Stands::Link(target) => Ok(cache::id_of(HashRole::Content, &[b"link:".as_slice(), target.as_os_str().as_encoded_bytes()])),
-        Stands::Folder(_) | Stands::Nothing => Err(format!("{path}: no file is there any more")),
-        Stands::Other(shown) => Err(step_read::no_file(&shown)),
+/// Tells the path of every file and link below `root`, without the folders that are no part of a checkout. It runs in the process of [`crate::file_worker`].
+pub(crate) fn names_below(root: &Path, tell: &mut dyn FnMut(Tell)) -> Result<(), String> {
+    let mut told = 0;
+    let mut folders = vec![String::new()];
+    while let Some(folder) = folders.pop() {
+        tell(Tell::Entry);
+        let at = if folder.is_empty() { root.to_path_buf() } else { root.join(&folder) };
+        for item in fs::read_dir(&at).map_err(|e| io_err(&at, e))? {
+            let item = item.map_err(|e| io_err(&at, e))?;
+            let name = item.file_name();
+            let name = crate::git::file_name(name.as_encoded_bytes()).map_err(|why| format!("{}: {why}", at.display()))?;
+            let path = crate::step_place::joined(&folder, name);
+            let kind = item.file_type().map_err(|e| io_err(&item.path(), e))?;
+            if kind.is_dir() {
+                if !SKIPPED_FOLDERS.contains(&name) {
+                    folders.push(path);
+                }
+            } else if kind.is_file() || kind.is_symlink() {
+                tell(Tell::Name(path));
+                told += 1;
+            }
+            if told > MOST_FILES {
+                return Err(format!("more than {MOST_FILES} files below the checkout"));
+            }
+        }
     }
+    Ok(())
 }
 
 /// The manifests of the checkout: the folder of each (empty for the root) and its table.
-fn manifests_of(root: &Path, all: &[String]) -> Result<Vec<(String, toml::Table)>, String> {
+fn manifests_of(worker: Worker, root: &Path, all: &[String]) -> Result<Vec<(String, toml::Table)>, String> {
+    let paths: Vec<String> = all.iter().filter(|p| *p == "Cargo.toml" || p.ends_with("/Cargo.toml")).cloned().collect();
+    if let Some(path) = paths.iter().find(|path| crate::step_place::link_on_the_way(root, path).is_some()) {
+        return Err(format!("{path} is reached through a link: only the files of the checkout are read"));
+    }
     let mut found = Vec::new();
-    for path in all.iter().filter(|p| *p == "Cargo.toml" || p.ends_with("/Cargo.toml")) {
-        if crate::step_place::link_on_the_way(root, path).is_some() {
-            return Err(format!("{path} is reached through a link: only the files of the checkout are read"));
-        }
-        let text = step_read::file(root, path)?.text(MOST_MANIFEST_BYTES)?;
+    for (path, text) in paths.iter().zip(worker.texts(root, &paths, MOST_MANIFEST_BYTES)?) {
         let table: toml::Table = toml::from_str(&text).map_err(|e| format!("{path}: {e}"))?;
         found.push((path.trim_end_matches("Cargo.toml").trim_end_matches('/').to_string(), table));
     }
@@ -604,8 +606,8 @@ fn dependency_folders(dir: &str, table: &toml::Table, manifests: &[(String, toml
 
 /// The files a package builds from: its own folder and the folders of the packages it depends on by path (a package nested in
 /// one of them belongs to itself), the manifest of the workspace, `Cargo.lock`, and the toolchain files of the root.
-fn cargo_files(root: &Path, all: &[String], package: &str) -> Result<BTreeSet<String>, String> {
-    let manifests = manifests_of(root, all)?;
+fn cargo_files(worker: Worker, root: &Path, all: &[String], package: &str) -> Result<BTreeSet<String>, String> {
+    let manifests = manifests_of(worker, root, all)?;
     let named = |table: &toml::Table| table.get("package").and_then(toml::Value::as_table).and_then(|p| p.get("name")).and_then(toml::Value::as_str).map(str::to_string);
     let start = manifests
         .iter()
@@ -649,11 +651,11 @@ fn cargo_files(root: &Path, all: &[String], package: &str) -> Result<BTreeSet<St
 }
 
 /// The files the patterns name, without those under the outputs. A pattern that names no file is an error.
-fn select(root: &Path, all: &[String], patterns: &[String], outputs: &[String]) -> Result<BTreeSet<String>, String> {
+fn select(worker: Worker, root: &Path, all: &[String], patterns: &[String], outputs: &[String]) -> Result<BTreeSet<String>, String> {
     let mut chosen = BTreeSet::new();
     for pattern in patterns {
         let mut found: BTreeSet<String> = match pattern.strip_prefix("cargo:") {
-            Some(package) => cargo_files(root, all, package)?,
+            Some(package) => cargo_files(worker, root, all, package)?,
             None => all.iter().filter(|p| matches(pattern, p)).cloned().collect(),
         };
         found.retain(|p| !under_outputs(p, outputs));
@@ -671,15 +673,18 @@ fn select(root: &Path, all: &[String], patterns: &[String], outputs: &[String]) 
 
 /// The dependencies of a step as (path, content hash), sorted by path. Restore and save both call this, so that the two keys come
 /// from the same files: those under an output path are left out.
-pub fn dep_hashes(root: &Path, patterns: &[String], outputs: &[String]) -> Result<Vec<(String, String)>, String> {
-    let all = list_files(root)?;
-    let chosen = select(root, &all, patterns, outputs)?;
-    let mut hashes = Vec::with_capacity(chosen.len());
-    for path in chosen {
-        let hash = file_hash(root, &path)?;
-        hashes.push((path, hash));
-    }
-    Ok(hashes)
+///
+/// The files are opened in a process that the system locks to `root` ([`crate::file_worker`]).
+pub fn dep_hashes(worker: &Result<Worker, String>, root: &Path, patterns: &[String], outputs: &[String]) -> Result<Vec<(String, String)>, String> {
+    let worker = worker.clone()?;
+    let all = list_files(worker, root)?;
+    let chosen: Vec<String> = select(worker, root, &all, patterns, outputs)?.into_iter().collect();
+    let found = worker.look(root, &chosen, Digest::OfSource)?;
+    chosen.into_iter().zip(found).map(|(path, what)| match what {
+        What::File { digest, .. } | What::Link { digest, .. } => Ok((path, digest)),
+        What::Folder | What::Nothing => Err(format!("{path}: no file is there any more")),
+        What::Other => Err(step_read::no_file(Path::new(&path))),
+    }).collect()
 }
 
 /// The text a key is made of.
@@ -1584,7 +1589,7 @@ pub fn restore(worker: &Result<Worker, String>, spec: &StepSpec, run: &StepRun, 
         let key = record.deps.as_ref().map_or_else(String::new, |deps| key_for(spec, run, run.scope, deps));
         Restored { hit: false, key, scope: run.scope, reason, files: Vec::new(), record, line }
     };
-    let deps = match dep_hashes(&run.root, &spec.deps, &spec.outputs) {
+    let deps = match dep_hashes(worker, &run.root, &spec.deps, &spec.outputs) {
         Ok(deps) => deps,
         Err(why) => return missed(record, why),
     };
@@ -1614,8 +1619,8 @@ pub fn restore(worker: &Result<Worker, String>, spec: &StepSpec, run: &StepRun, 
 }
 
 /// What `restore` would do, without a file written: whether there is an entry to use, and the line to show.
-pub fn would_restore(spec: &StepSpec, run: &StepRun, store: &dyn StepStore, trust: &dyn StepTrust) -> (bool, String) {
-    let deps = match dep_hashes(&run.root, &spec.deps, &spec.outputs) {
+pub fn would_restore(worker: &Result<Worker, String>, spec: &StepSpec, run: &StepRun, store: &dyn StepStore, trust: &dyn StepTrust) -> (bool, String) {
+    let deps = match dep_hashes(worker, &run.root, &spec.deps, &spec.outputs) {
         Ok(deps) => deps,
         Err(why) => return (false, miss_line(&spec.name, &why)),
     };
@@ -1649,56 +1654,18 @@ fn refused(name: &str, key: &str, why: &str) -> SaveReport {
 }
 
 /// The files under the output paths, with their hashes. Errors name the file.
-fn collect_outputs(root: &Path, outputs: &[String]) -> Result<Vec<FileInfo>, String> {
-    let mut found: BTreeMap<String, FileInfo> = BTreeMap::new();
-    let mut stack: Vec<String> = outputs.to_vec();
-    while let Some(path) = stack.pop() {
-        match step_read::below(root, &path)? {
-            Stands::Nothing => return Err(format!("the output {path} is missing after the job")),
-            Stands::Link(_) => return Err(format!("{path} is a link: an output holds files")),
-            Stands::Other(shown) => return Err(step_read::no_file(&shown)),
-            Stands::Folder(folder) => {
-                for name in folder.names()? {
-                    let name = crate::git::file_name(name.as_encoded_bytes()).map_err(|why| format!("{path}: {why}"))?;
-                    stack.push(format!("{path}/{name}"));
-                }
-            }
-            Stands::File(open) => {
-                if path.chars().any(char::is_control) {
-                    return Err(format!("{path:?} has a control character in its name"));
-                }
-                let (size, mode) = (open.size, open.mode);
-                let hash = cache::id_of_reader(HashRole::Content, open.bytes()).map_err(|e| format!("{path}: {e}"))?;
-                found.insert(path.clone(), FileInfo { path, hash, size, mode });
-            }
-        }
-        if found.len() > MOST_FILES {
-            return Err(format!("the outputs hold more than {MOST_FILES} files"));
-        }
+fn collect_outputs(worker: Worker, root: &Path, outputs: &[String]) -> Result<Vec<FileInfo>, String> {
+    let mut files: BTreeMap<String, FileInfo> = BTreeMap::new();
+    for Found { path, what } in worker.walk(root, outputs, Digest::OfContent, MOST_FILES)? {
+        match what {
+            What::Nothing => return Err(format!("the output {path} is missing after the job")),
+            What::Link { .. } => return Err(format!("{path} is a link: an output holds files")),
+            What::Folder | What::Other => return Err(step_read::no_file(Path::new(&path))),
+            What::File { .. } if path.chars().any(char::is_control) => return Err(format!("{path:?} has a control character in its name")),
+            What::File { bytes, mode, digest } => files.insert(path.clone(), FileInfo { path, hash: digest, size: bytes, mode }),
+        };
     }
-    Ok(found.into_values().collect())
-}
-
-/// Whether a file holds one of the values.
-fn file_holds(root: &Path, path: &str, values: &[String]) -> Result<bool, String> {
-    let needles: Vec<&[u8]> = values.iter().map(String::as_bytes).filter(|n| !n.is_empty()).collect();
-    let Some(longest) = needles.iter().map(|n| n.len()).max() else { return Ok(false) };
-    let mut file = step_read::file(root, path)?.bytes();
-    let (mut carry, mut chunk) = (Vec::<u8>::new(), vec![0u8; CHUNK]);
-    loop {
-        let n = file.read(&mut chunk).map_err(|e| format!("{path}: {e}"))?;
-        if n == 0 {
-            return Ok(false);
-        }
-        carry.extend_from_slice(&chunk[..n]);
-        if needles.iter().any(|needle| carry.windows(needle.len()).any(|w| w == *needle)) {
-            return Ok(true);
-        }
-        let keep = longest - 1;
-        if carry.len() > keep {
-            carry.drain(..carry.len() - keep);
-        }
-    }
+    Ok(files.into_values().collect())
 }
 
 /// The first output file two runs differ in: another hash, or a file only one has; a volatile file counts by its presence.
@@ -1729,14 +1696,14 @@ pub fn save(worker: &Result<Worker, String>, record: &Record, run: &StepRun, sto
     let Some(signer) = signer else {
         return Ok(refused("this machine has no cache signing key to sign with (azci cache pool-key --create makes one)"));
     };
-    let now = match dep_hashes(&run.root, &spec.deps, &spec.outputs) {
+    let now = match dep_hashes(worker, &run.root, &spec.deps, &spec.outputs) {
         Ok(now) => now,
         Err(why) => return Ok(refused(&why)),
     };
     if let Some(first) = changes(deps, &now).first() {
         return Ok(refused(&format!("{first} while the job ran")));
     }
-    let files = match collect_outputs(&run.root, &spec.outputs) {
+    let files = match worker.clone().and_then(|worker| collect_outputs(worker, &run.root, &spec.outputs)) {
         Ok(files) => files,
         Err(why) => return Ok(refused(&why)),
     };
@@ -1750,10 +1717,9 @@ pub fn save(worker: &Result<Worker, String>, record: &Record, run: &StepRun, sto
     if plain > MOST_PLAIN_BYTES {
         return Ok(refused(&format!("the outputs hold {}, more than any entry", crate::textfmt::size(plain))));
     }
-    for f in &files {
-        if file_holds(&run.root, &f.path, &run.secrets)? {
-            return Ok(refused(&format!("{} holds the value of a secret variable", f.path)));
-        }
+    let names: Vec<String> = files.iter().map(|f| f.path.clone()).collect();
+    if let Some(at) = worker.clone()?.first_with(&run.root, &names, &run.secrets)? {
+        return Ok(refused(&format!("{} holds the value of a secret variable", names[at])));
     }
     // an entry of this key that is already there: a repeat run is compared with it
     if !busted {

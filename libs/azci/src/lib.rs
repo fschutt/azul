@@ -276,6 +276,7 @@ mod standing;
 pub mod stats;
 pub mod stats_cmd;
 mod step_class;
+mod step_look;
 mod step_adapter;
 mod step_place;
 mod step_names;

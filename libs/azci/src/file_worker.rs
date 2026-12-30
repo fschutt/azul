@@ -27,6 +27,8 @@
 //! | [`Worker::archive`] | the outputs of a step | the stream, which azci opens |
 //! | [`Worker::unarchive`] | that archive | one new folder |
 //! | [`Worker::tree`] | the stream, which azci makes | the folder of the job |
+//! | [`Worker::look`], [`Worker::walk`], [`Worker::first_with`], [`Worker::names`] | the folder of the job, or the outputs in it | nothing: azci gets names and digests |
+//! | [`Worker::texts`] | the folder of the job | the stream, which azci opens |
 //!
 //! In that process there is no network, no key, no other program and no signal to another process. What it says is read as the word of a stranger: each line
 //! and all lines together have a limit, and the texts are cleaned when they are printed.
@@ -59,6 +61,7 @@ use crate::{
     known_files::{Known, Opens},
     mesh::settings,
     safe_tar::{self, Limits, NotPacked, Odd, Rule, Unpacked},
+    step_look::{self, Digest, Found, What},
     step_place::{self, Other, Whose},
     step_read::{self, Stands},
     tree_stream::{self, NotSent, Row},
@@ -86,12 +89,16 @@ pub(crate) enum Tell {
     Note(String),
     /// A file that could not be copied, and why ([`AtFault::GoesOn`]).
     Missing(String),
+    /// What stands at one name. azci keeps it and prints nothing.
+    Found(Found),
+    /// The path of a file.
+    Name(String),
 }
 
 /// Prints the notes, for code that runs in azci itself.
 pub(crate) fn aloud(tell: Tell) {
     match tell {
-        Tell::Entry => {}
+        Tell::Entry | Tell::Found(_) | Tell::Name(_) => {}
         Tell::Note(line) | Tell::Missing(line) => crate::say(&line),
     }
 }
@@ -141,6 +148,15 @@ enum Order {
     Archive,
     Unarchive,
     Tree,
+    /// What stands at each name.
+    Look { digest: Digest },
+    /// Everything below the names, at most so many files.
+    Walk { digest: Digest, most: usize },
+    /// Whether one of the first `files` names is a file with one of the texts that follow them.
+    Holds { files: usize },
+    Names,
+    /// Each text has at most so many bytes.
+    Texts { most: u64 },
 }
 
 /// What came of an order.
@@ -148,13 +164,15 @@ enum Order {
 enum Made {
     Files(Unpacked),
     Artifact(Taken),
+    /// The number of the file that holds one of the texts.
+    Holds(Option<usize>),
 }
 
 impl Made {
     fn files(self) -> Result<Unpacked, NotPacked> {
         match self {
             Made::Files(files) => Ok(files),
-            Made::Artifact(_) => Err(not_whole()),
+            Made::Artifact(_) | Made::Holds(_) => Err(not_whole()),
         }
     }
 }
@@ -185,8 +203,17 @@ fn act(order: Order, folders: &[PathBuf], names: &[String], stream: Option<File>
         (Order::Archive, [root], [files], _, Some(out)) => copied(serde_json::from_str::<Vec<FileInfo>>(files).map_err(|e| e.to_string()).and_then(|files| cache_step::write_archive(root, &files, &out, tell))),
         (Order::Unarchive, [archive, into], [entry], _, _) => copied(StepEntry::parse(entry).and_then(|entry| cache_step::unpack(archive, into, &entry, tell))),
         (Order::Tree, [to], _, Some(stream), _) => copied(tree_stream::receive(BufReader::with_capacity(1 << 16, stream), to, tell)),
+        (Order::Look { digest }, [root], _, _, _) => copied(step_look::look(root, names, digest, tell)),
+        (Order::Walk { digest, most }, [root], _, _, _) => copied(step_look::walk(root, names, digest, most, tell)),
+        (Order::Holds { files }, [root], _, _, _) if files <= names.len() => {
+            let (files, values) = names.split_at(files);
+            step_look::holds(root, files, values, tell).map(Made::Holds).map_err(NotPacked::File)
+        }
+        (Order::Names, [root], _, _, _) => copied(cache_step::names_below(root, tell)),
+        (Order::Texts { most }, [root], _, _, Some(out)) => copied(tree_stream::send_texts(root, names, most, out)),
         (
-            Order::CopyIn | Order::CopyBack(_) | Order::Unpack { .. } | Order::Pack { .. } | Order::Take { .. } | Order::MoveInto { .. } | Order::Give | Order::Keep { .. } | Order::Bring { .. } | Order::Archive | Order::Unarchive | Order::Tree,
+            Order::CopyIn | Order::CopyBack(_) | Order::Unpack { .. } | Order::Pack { .. } | Order::Take { .. } | Order::MoveInto { .. } | Order::Give | Order::Keep { .. } | Order::Bring { .. } | Order::Archive | Order::Unarchive | Order::Tree
+            | Order::Look { .. } | Order::Walk { .. } | Order::Holds { .. } | Order::Names | Order::Texts { .. },
             _, _, _, _,
         ) => Err(not_whole()),
     }
@@ -312,7 +339,7 @@ impl Worker {
         let places = [Place::whole(work, May::Read), Place::whole(into, May::Write)];
         match self.run(Order::Take { hidden, seen }, &places, lines, None, None, ON_A_DISK, &mut aloud).map_err(file)? {
             Made::Artifact(taken) => Ok(taken),
-            Made::Files(_) => Err(file(not_whole())),
+            Made::Files(_) | Made::Holds(_) => Err(file(not_whole())),
         }
     }
 
@@ -399,6 +426,86 @@ impl Worker {
                 Ok(Ok(()) | Err(NotSent::Ended)) => done,
                 Err(_) => Err("the files of the job were not sent to their folder".to_string()),
             }
+        })
+    }
+
+    /// What stands at each of `names` below `root`, in their order. A link on the way to one of them is an error, and one in its place is told.
+    pub(crate) fn look(self, root: &Path, names: &[String], digest: Digest) -> Result<Vec<What>, String> {
+        let mut found = Vec::with_capacity(names.len());
+        self.finds(Order::Look { digest }, Place::whole(root, May::Read), names, &mut |one| {
+            let asked = names.get(found.len()) == Some(&one.path);
+            found.push(one.what);
+            asked
+        })?;
+        if found.len() == names.len() { Ok(found) } else { Err(file(not_whole())) }
+    }
+
+    /// Everything at and below `starts` that is no folder, at most `most` entries. Only these are open in `root`.
+    pub(crate) fn walk(self, root: &Path, starts: &[String], digest: Digest, most: usize) -> Result<Vec<Found>, String> {
+        let mut found = Vec::new();
+        self.finds(Order::Walk { digest, most }, Place::entries(root, May::Read, starts.to_vec()), starts, &mut |one| {
+            let asked = found.len() < most && cache_step::under_outputs(&one.path, starts);
+            found.push(one);
+            asked
+        })?;
+        Ok(found)
+    }
+
+    /// Runs an order that tells of entries. `take` says whether azci asked for this one: a process that somebody has taken over can say anything.
+    fn finds(self, order: Order, root: Place<'_>, names: &[String], take: &mut dyn FnMut(Found) -> bool) -> Result<(), String> {
+        if names.is_empty() {
+            return Ok(());
+        }
+        let mut fits = true;
+        let done = self.run(order, &[root], names, None, None, ON_A_DISK, &mut |tell| match tell {
+            Tell::Found(one) => fits = fits && one.what.is_plain() && take(one),
+            Tell::Entry | Tell::Note(_) | Tell::Missing(_) | Tell::Name(_) => {}
+        });
+        done.map_err(file)?;
+        if fits { Ok(()) } else { Err(file(not_whole())) }
+    }
+
+    /// The number of the first of `files` that holds one of `values`, the secrets of the job that made them.
+    pub(crate) fn first_with(self, root: &Path, files: &[String], values: &[String]) -> Result<Option<usize>, String> {
+        if values.iter().all(String::is_empty) {
+            return Ok(None);
+        }
+        let first: std::collections::BTreeSet<&str> = files.iter().filter_map(|name| name.split('/').next()).collect();
+        let open = Place::entries(root, May::Read, first.into_iter().map(str::to_string).collect());
+        let names: Vec<String> = files.iter().chain(values).cloned().collect();
+        match self.run(Order::Holds { files: files.len() }, &[open], &names, None, None, ON_A_DISK, &mut |_| {}).map_err(file)? {
+            Made::Holds(at) if at.is_none_or(|at| at < files.len()) => Ok(at),
+            Made::Holds(_) | Made::Files(_) | Made::Artifact(_) => Err(file(not_whole())),
+        }
+    }
+
+    /// The paths of the files and links in the folder `root` of a job, as [`cache_step::names_below`] finds them.
+    pub(crate) fn names(self, root: &Path) -> Result<Vec<String>, String> {
+        let mut found = Vec::new();
+        let done = self.run(Order::Names, &[Place::whole(root, May::Read)], &[], None, None, ON_A_DISK, &mut |tell| match tell {
+            Tell::Name(name) => found.push(name),
+            Tell::Entry | Tell::Note(_) | Tell::Missing(_) | Tell::Found(_) => {}
+        });
+        done.map_err(file)?;
+        Ok(found)
+    }
+
+    /// The texts of the files `names` below `root`, each of at most `most` bytes. azci reads them out of a stream and opens none of them.
+    pub(crate) fn texts(self, root: &Path, names: &[String], most: u64) -> Result<Vec<String>, String> {
+        if names.is_empty() {
+            return Ok(Vec::new());
+        }
+        let (from, out) = std::io::pipe().map_err(|e| format!("a pipe for the files: {e}"))?;
+        #[cfg(unix)]
+        let out = File::from(std::os::fd::OwnedFd::from(out));
+        #[cfg(windows)]
+        let out = File::from(std::os::windows::io::OwnedHandle::from(out));
+        std::thread::scope(|scope| {
+            let reading = scope.spawn(move || tree_stream::receive_texts(BufReader::with_capacity(1 << 16, from), names, most));
+            let done = self.run(Order::Texts { most }, &[Place::whole(root, May::Read)], names, None, Some(out), ON_A_DISK, &mut aloud).map(drop).map_err(file);
+            let texts = reading.join().map_err(|_| "the texts of the files were not read".to_string())?;
+            // the reason of the process says more than a stream that breaks off
+            done.and(texts)
         })
     }
 

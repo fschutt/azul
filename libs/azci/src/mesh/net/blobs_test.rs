@@ -54,7 +54,7 @@ fn tree(name: &str) -> (crate::scratch::Scratch, Vec<String>) {
 #[test]
 fn a_tree_becomes_a_manifest_and_comes_out_the_same() {
     let (top, names) = tree("blobs-tree");
-    let (manifest, paths) = build_manifest(&top, &names).unwrap();
+    let (manifest, paths) = build_manifest(Worker::locked(), &top, &names).unwrap();
     assert_eq!(Manifest::parse(&manifest.to_bytes()).unwrap(), manifest);
     assert_eq!(manifest.wants().len(), 2, "two files with the same bytes are one want (and the script is the other)");
     assert_eq!(paths.len(), 2);
@@ -146,7 +146,7 @@ fn a_file_behind_a_link_does_not_come_on_the_list() {
     }
     fs::write(bed.join("home/key"), "of the person").unwrap();
     std::os::unix::fs::symlink("../home", bed.join("top/keys")).unwrap();
-    let why = build_manifest(&bed.join("top"), &["keys/key".to_string()]).unwrap_err();
+    let why = build_manifest(Worker::locked(), &bed.join("top"), &["keys/key".to_string()]).unwrap_err();
     assert!(why.contains("is a link"), "{why}");
 }
 

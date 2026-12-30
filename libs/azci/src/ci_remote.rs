@@ -193,7 +193,7 @@ impl Snapshot {
                 fs::create_dir_all(self.src()).map_err(|e| io_error(&self.src(), &e))?;
                 self.worker.copy_in(&self.known, &self.src())?;
             }
-            index(&self.src(), &names, &self.index())
+            index(self.worker, &self.src(), &names, &self.index())
         })();
         *ready = Some(done.clone());
         done
@@ -209,12 +209,12 @@ impl Snapshot {
 }
 
 /// Writes the list of the files of the checkout with their digests.
-fn index(src: &Path, names: &[String], to: &Path) -> Result<(), String> {
+fn index(worker: Worker, src: &Path, names: &[String], to: &Path) -> Result<(), String> {
     #[cfg(feature = "mesh")]
-    return crate::mesh::net::ci_net::write_index(src, names, to);
+    return crate::mesh::net::ci_net::write_index(worker, src, names, to);
     #[cfg(not(feature = "mesh"))]
     {
-        let _ = (src, names, to);
+        let _ = (worker, src, names, to);
         Err("this build of azci has no mesh".to_string())
     }
 }

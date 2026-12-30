@@ -21,7 +21,7 @@ use crate::{
     disk_names::Fill,
     file_worker::Tell,
     step_place::{Time, Whose},
-    step_read::{Open, Stands},
+    step_read::{self, Open, Stands},
 };
 
 /// The longest list that is read. A tree of the mesh has at most 200,000 files.
@@ -83,18 +83,53 @@ pub(crate) fn send(rows: &[Row], open: &mut dyn FnMut(usize) -> Result<Open, Str
     to.flush().map_err(ended)
 }
 
+/// Writes the files `names` below `root` as such a stream, for [`receive_texts`] on the other side. It runs in the process of [`crate::file_worker`].
+pub(crate) fn send_texts(root: &Path, names: &[String], most: u64, to: impl Write) -> Result<(), String> {
+    let mut rows = Vec::with_capacity(names.len());
+    for path in names {
+        let bytes = step_read::file(root, path)?.size;
+        if bytes > most {
+            return Err(format!("{path}: {bytes} bytes are more than the {most} that are read"));
+        }
+        rows.push(Row { path: path.clone(), what: What::File { bytes } });
+    }
+    match send(&rows, &mut |number| step_read::file(root, &names[number]), to) {
+        Ok(()) => Ok(()),
+        Err(NotSent::Source(why)) => Err(why),
+        Err(NotSent::Ended) => Err("nobody reads the texts of the files any more".to_string()),
+    }
+}
+
+/// The most bytes of the texts of one stream together.
+const MOST_TEXTS: u64 = 256 << 20;
+
+/// Reads the texts of the files `names` out of such a stream. The other side may be anybody: the names have to be the ones that were asked for.
+pub(crate) fn receive_texts(mut from: impl Read, names: &[String], most: u64) -> Result<Vec<String>, String> {
+    let rows = receive_list(&mut from)?;
+    let mut room = MOST_TEXTS;
+    let mut texts = Vec::with_capacity(names.len());
+    if rows.len() != names.len() {
+        return Err("the list of the files is not the one that was asked for".to_string());
+    }
+    for (row, name) in rows.iter().zip(names) {
+        let What::File { bytes } = row.what else { return Err(format!("{name}: no file came")) };
+        if row.path != *name || bytes > most {
+            return Err(format!("{name}: another file or a longer one came"));
+        }
+        room = room.checked_sub(bytes).ok_or_else(|| format!("the texts of these files are more than {} MiB together", MOST_TEXTS >> 20))?;
+        let mut text = Vec::new();
+        from.by_ref().take(bytes).read_to_end(&mut text).map_err(|e| format!("{name}: {e}"))?;
+        if text.len() as u64 != bytes {
+            return Err(format!("{name}: the bytes of the file break off"));
+        }
+        texts.push(String::from_utf8(text).map_err(|_| format!("{name}: the text is not UTF-8"))?);
+    }
+    Ok(texts)
+}
+
 /// Reads such a stream and puts its files into the folder `to`, each through open folders. Two names that are one on this disk are refused.
 pub(crate) fn receive(mut from: impl Read, to: &Path, tell: &mut dyn FnMut(Tell)) -> Result<(), String> {
-    let broken = |e: io::Error| format!("the list of the files breaks off: {e}");
-    let mut length = [0; 8];
-    from.read_exact(&mut length).map_err(broken)?;
-    let length = u64::from_be_bytes(length);
-    if length > MOST_LIST_BYTES {
-        return Err(format!("the list of the files has {length} bytes, more than azci reads"));
-    }
-    let mut list = Vec::new();
-    from.by_ref().take(length).read_to_end(&mut list).map_err(broken)?;
-    let rows: Vec<Row> = serde_json::from_slice(&list).map_err(|e| format!("the list of the files: {e}"))?;
+    let rows = receive_list(&mut from)?;
     let mut fill = Fill::new(to, Whose::Azci);
     for Row { path, what } in rows {
         tell(Tell::Entry);
@@ -118,6 +153,20 @@ pub(crate) fn receive(mut from: impl Read, to: &Path, tell: &mut dyn FnMut(Tell)
         }
     }
     Ok(())
+}
+
+/// The list at the start of a stream.
+fn receive_list(from: &mut impl Read) -> Result<Vec<Row>, String> {
+    let broken = |e: io::Error| format!("the list of the files breaks off: {e}");
+    let mut length = [0; 8];
+    from.read_exact(&mut length).map_err(broken)?;
+    let length = u64::from_be_bytes(length);
+    if length > MOST_LIST_BYTES {
+        return Err(format!("the list of the files has {length} bytes, more than azci reads"));
+    }
+    let mut list = Vec::new();
+    from.by_ref().take(length).read_to_end(&mut list).map_err(broken)?;
+    serde_json::from_slice(&list).map_err(|e| format!("the list of the files: {e}"))
 }
 
 #[cfg(test)]

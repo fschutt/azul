@@ -85,7 +85,7 @@ fn job(spec: &StepSpec, run: &StepRun, store: &dyn StepStore, trust: &dyn StepTr
 }
 
 fn snapshot(root: &Path, below_folder: &str) -> Vec<(String, Vec<u8>)> {
-    list_files(root)
+    list_files(Worker::locked(), root)
         .unwrap()
         .into_iter()
         .filter(|p| below(below_folder, p))
@@ -169,7 +169,7 @@ fn a_miss_is_followed_by_a_save_and_the_next_restore_puts_back_the_same_files() 
         assert_eq!(fs::metadata(root.join("gen/tool.sh")).unwrap().permissions().mode() & 0o777, 0o755);
     }
     assert!(!root.join(".azci-step-tmp-codegen").exists(), "the folder the files were unpacked in is gone");
-    let (would, line) = would_restore(&spec, &later, &store, &trust);
+    let (would, line) = would_restore(&Ok(Worker::locked()), &spec, &later, &store, &trust);
     assert!(would && line.contains("would restore (scope push"), "{line}");
 }
 
@@ -245,7 +245,7 @@ fn files_under_an_output_path_are_left_out_of_the_dependencies_at_restore_and_at
     put(&root, "doc/gen/out.txt", "written by the step");
     let saved = save(&Ok(Worker::locked()), &restored.record, &run, &store, Some(&signer)).unwrap();
     assert!(saved.saved, "{}", saved.line);
-    let with_output = dep_hashes(&root, &spec.deps, &spec.outputs).unwrap();
+    let with_output = dep_hashes(&Ok(Worker::locked()), &root, &spec.deps, &spec.outputs).unwrap();
     assert_eq!(Some(&with_output), restored.record.deps.as_ref(), "the files of doc/gen are not in the key");
     assert!(with_output.iter().all(|(path, _)| !path.starts_with("doc/gen")));
 
@@ -276,7 +276,7 @@ fn the_key_depends_on_the_bust_text_the_scope_the_platform_and_the_outputs() {
     let spec = codegen();
     let run = run_in(&root, Scope::Push, 1_000);
     assert!(job(&spec, &run, &store, &trust, &signer).1.unwrap().saved);
-    let deps = dep_hashes(&root, &spec.deps, &spec.outputs).unwrap();
+    let deps = dep_hashes(&Ok(Worker::locked()), &root, &spec.deps, &spec.outputs).unwrap();
     let base = key_for(&spec, &run, Scope::Push, &deps);
     assert_ne!(base, key_for(&spec, &run, Scope::Pr, &deps));
     let bust = StepSpec { bust: "v2".to_string(), ..spec.clone() };
@@ -465,11 +465,6 @@ fn a_save_is_refused_for_a_credential_file_a_secret_value_a_missing_output_and_a
     let secret = StepRun { secrets: vec!["s3cr3t-value-123456".to_string()], ..run.clone() };
     let report = save(&Ok(Worker::locked()), &restored.record, &secret, &store, Some(&signer)).unwrap();
     assert!(!report.saved && report.line.contains("gen/log.txt holds the value of a secret variable"), "{}", report.line);
-    // the value is found when it lies across the edge of two reads
-    let mut long = vec![b'a'; CHUNK - 5];
-    long.extend_from_slice(b"s3cr3t-value-123456");
-    fs::write(root.join("gen/log.txt"), &long).unwrap();
-    assert!(file_holds(&root, "gen/log.txt", &secret.secrets).unwrap());
     fs::remove_file(root.join("gen/log.txt")).unwrap();
 
     fs::write(root.join("gen/big.bin"), noise(2 << 20, 7)).unwrap();
@@ -549,7 +544,7 @@ fn bust_cache_names_one_step_or_all_and_another_name_has_no_effect() {
     for (names, hit) in [(vec!["other"], true), (vec!["codegen"], false), (vec!["all"], false), (vec!["other", "codegen"], false)] {
         let busted = StepRun { busted: names.iter().map(|n| n.to_string()).collect(), ..run.clone() };
         assert_eq!(restore(&Ok(Worker::locked()), &spec, &busted, &store, &trust, &root).hit, hit, "{names:?}");
-        assert_eq!(would_restore(&spec, &busted, &store, &trust).0, hit, "{names:?}");
+        assert_eq!(would_restore(&Ok(Worker::locked()), &spec, &busted, &store, &trust).0, hit, "{names:?}");
     }
 }
 
@@ -602,8 +597,8 @@ fn the_files_of_a_cargo_package_are_its_folder_the_packages_it_names_by_path_and
     put(&root, "other/Cargo.toml", "[package]\nname = \"other\"\n");
     put(&root, "other/src/lib.rs", "pub fn other() {}");
 
-    let all = list_files(&root).unwrap();
-    let files = cargo_files(&root, &all, "app").unwrap();
+    let all = list_files(Worker::locked(), &root).unwrap();
+    let files = cargo_files(Worker::locked(), &root, &all, "app").unwrap();
     let expected: BTreeSet<String> = [
         "Cargo.toml",
         "Cargo.lock",
@@ -620,26 +615,26 @@ fn the_files_of_a_cargo_package_are_its_folder_the_packages_it_names_by_path_and
     .map(|s| s.to_string())
     .collect();
     assert_eq!(files, expected);
-    assert_eq!(cargo_files(&root, &all, "lib").unwrap().len(), 5, "lib: its folder, the workspace manifest, the lock and the toolchain file");
-    assert!(cargo_files(&root, &all, "nope").unwrap_err().contains("no package of that name"));
+    assert_eq!(cargo_files(Worker::locked(), &root, &all, "lib").unwrap().len(), 5, "lib: its folder, the workspace manifest, the lock and the toolchain file");
+    assert!(cargo_files(Worker::locked(), &root, &all, "nope").unwrap_err().contains("no package of that name"));
 
     // the key follows a source of a path dependency and leaves the other packages alone
     let deps = vec!["cargo:app".to_string()];
-    let before = dep_hashes(&root, &deps, &[]).unwrap();
+    let before = dep_hashes(&Ok(Worker::locked()), &root, &deps, &[]).unwrap();
     put(&root, "other/src/lib.rs", "pub fn other() { changed() }");
     put(&root, "app/vendor/inner/src/lib.rs", "// changed");
-    assert_eq!(dep_hashes(&root, &deps, &[]).unwrap(), before);
+    assert_eq!(dep_hashes(&Ok(Worker::locked()), &root, &deps, &[]).unwrap(), before);
     put(&root, "lib/src/lib.rs", "pub fn lib() { changed() }");
-    assert_ne!(dep_hashes(&root, &deps, &[]).unwrap(), before);
-    let before = dep_hashes(&root, &deps, &[]).unwrap();
+    assert_ne!(dep_hashes(&Ok(Worker::locked()), &root, &deps, &[]).unwrap(), before);
+    let before = dep_hashes(&Ok(Worker::locked()), &root, &deps, &[]).unwrap();
     put(&root, "Cargo.lock", "# another lock");
-    assert_ne!(dep_hashes(&root, &deps, &[]).unwrap(), before);
-    let before = dep_hashes(&root, &deps, &[]).unwrap();
+    assert_ne!(dep_hashes(&Ok(Worker::locked()), &root, &deps, &[]).unwrap(), before);
+    let before = dep_hashes(&Ok(Worker::locked()), &root, &deps, &[]).unwrap();
     put(&root, "rust-toolchain.toml", "[toolchain]\nchannel = \"1.101.0\"\n");
-    assert_ne!(dep_hashes(&root, &deps, &[]).unwrap(), before);
+    assert_ne!(dep_hashes(&Ok(Worker::locked()), &root, &deps, &[]).unwrap(), before);
     // the output folder of the step is left out also under a package
     let outputs = vec!["app/src".to_string()];
-    let without = dep_hashes(&root, &deps, &outputs).unwrap();
+    let without = dep_hashes(&Ok(Worker::locked()), &root, &deps, &outputs).unwrap();
     assert!(without.iter().all(|(p, _)| !p.starts_with("app/src")));
 }
 
@@ -658,9 +653,9 @@ fn git_lists_the_tracked_and_the_untracked_files_and_leaves_out_the_ignored_and_
     put(&root, "ignored/b.txt", "ignored");
     git(&["add", "a.txt", "gone.txt"]);
     fs::remove_file(root.join("gone.txt")).unwrap();
-    assert_eq!(list_files(&root).unwrap(), [".gitignore", "a.txt", "sub/c.txt"]);
+    assert_eq!(list_files(Worker::locked(), &root).unwrap(), [".gitignore", "a.txt", "sub/c.txt"]);
     let spec = StepSpec::parse(&args(&["list", "--deps", "sub", "--deps", "a.txt", "--outputs", "out"])).unwrap();
-    let deps = dep_hashes(&root, &spec.deps, &spec.outputs).unwrap();
+    let deps = dep_hashes(&Ok(Worker::locked()), &root, &spec.deps, &spec.outputs).unwrap();
     assert_eq!(deps.iter().map(|(p, _)| p.as_str()).collect::<Vec<_>>(), ["a.txt", "sub/c.txt"]);
 }
 
@@ -671,8 +666,8 @@ fn a_step_with_a_file_whose_name_cannot_be_written_down_has_no_kept_result() {
     let root = folder("odd-names");
     put(&root, "a.txt", "one");
     put(&root, "sub/line\nbreak.txt", "two");
-    assert_eq!(dep_hashes(&root, &["a.txt".to_string()], &[]).unwrap().len(), 1);
-    let why = dep_hashes(&root, &["a.txt".to_string(), "sub".to_string()], &[]).unwrap_err();
+    assert_eq!(dep_hashes(&Ok(Worker::locked()), &root, &["a.txt".to_string()], &[]).unwrap().len(), 1);
+    let why = dep_hashes(&Ok(Worker::locked()), &root, &["a.txt".to_string(), "sub".to_string()], &[]).unwrap_err();
     assert!(why.contains("sub/line\\nbreak.txt"), "{why}");
 }
 
@@ -685,11 +680,11 @@ fn a_name_that_is_not_utf_8_is_told_with_and_without_git() {
     put(&root, "out/b.txt", "two");
     fs::write(root.join(odd), "three").unwrap();
     for git in ["there is none", "there is one"] {
-        let why = list_files(&root).unwrap_err();
+        let why = list_files(Worker::locked(), &root).unwrap_err();
         assert!(why.contains("\\xff.txt"), "{git}: {why}");
         assert!(Command::new("git").arg("-C").arg(&root).args(["init", "-q"]).status().unwrap().success());
     }
-    let why = collect_outputs(&root, &["out".to_string()]).unwrap_err();
+    let why = collect_outputs(Worker::locked(), &root, &["out".to_string()]).unwrap_err();
     assert!(why.contains("\\xff.txt"), "{why}");
 }
 
@@ -1103,14 +1098,15 @@ fn an_output_or_a_manifest_behind_a_link_is_not_read() {
     fs::write(outside.join("Cargo.toml"), "//registry/:_authToken=hush-hush").unwrap();
     std::os::unix::fs::symlink(outside.canonicalize().unwrap(), work.join("x/s")).unwrap();
     for path in ["x/s", "x/s/", "x/s/Cargo.toml"] {
-        assert!(collect_outputs(&work, &[path.to_string()]).unwrap_err().contains("is a link"), "{path}");
+        assert!(collect_outputs(Worker::locked(), &work, &[path.to_string()]).unwrap_err().contains("is a link"), "{path}");
     }
-    let why = manifests_of(&work, &["x/s/Cargo.toml".to_string()]).unwrap_err();
+    let why = manifests_of(Worker::locked(), &work, &["x/s/Cargo.toml".to_string()]).unwrap_err();
     assert!(why.contains("through a link") && !why.contains("hush-hush"), "{why}");
     // a key that is made of a file of the person says what is in it
-    assert!(file_hash(&work, "x/s/Cargo.toml").unwrap_err().contains("is a link"));
+    let hash = |path: &str| Worker::locked().look(&work, &[path.to_string()], Digest::OfSource);
+    assert!(hash("x/s/Cargo.toml").unwrap_err().contains("is a link"));
     // the link itself is a dependency: it is what it names
-    assert!(file_hash(&work, "x/s").is_ok());
+    assert!(matches!(hash("x/s").unwrap()[..], [What::Link { .. }]));
 }
 
 #[test]

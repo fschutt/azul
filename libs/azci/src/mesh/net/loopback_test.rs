@@ -321,7 +321,7 @@ async fn ping_by_hints(from: &Node, to: &Node) -> String {
 fn tree_with(top: &Path, text: &str) -> Files {
     fs::create_dir_all(top).unwrap();
     fs::write(top.join("input.txt"), text).unwrap();
-    let (manifest, paths) = blobs::build_manifest(top, &["input.txt".to_string()]).unwrap();
+    let (manifest, paths) = blobs::build_manifest(Worker::locked(), top, &["input.txt".to_string()]).unwrap();
     Files { manifest, paths, tools: Vec::new() }
 }
 
@@ -1645,7 +1645,7 @@ fn workflow_job(name: &str, node: &str, command: &str) -> (Store, Job, crate::sc
     let (src, index) = (store.root.join("src"), store.root.join("index"));
     fs::create_dir_all(&src).unwrap();
     fs::write(src.join("input.txt"), "from the run\n").unwrap();
-    super::ci_net::write_index(&src, &["input.txt".to_string()], &index).unwrap();
+    super::ci_net::write_index(Worker::locked(), &src, &["input.txt".to_string()], &index).unwrap();
     fs::write(job.dir.join("parts"), json!({"src": src, "index": index, "given": []}).to_string()).unwrap();
     (store, job, kept)
 }
