@@ -8,7 +8,7 @@ use std::{
 
 use crate::{
     access::{
-        model::{Entry, Passwords, Place, Ref, RefKind, Seen},
+        model::{Account, AccountUse, Aside, Entry, Names, Passwords, Place, Ref, RefKind, Seen, Stops},
         seam::{AccessSystems, Off, Take, Taken},
     },
     words::Words,
@@ -32,6 +32,10 @@ struct System {
     passwords: bool,
     /// Raised by every lock: the mark of a mailbox.
     locks: u64,
+    /// What runs for an account of a server.
+    programs: BTreeMap<String, Vec<String>>,
+    /// The same of accounts that ended.
+    stopped: BTreeMap<String, Vec<String>>,
 }
 
 /// The stand-in.
@@ -65,6 +69,17 @@ impl FakeSystems {
     /// Makes a place known with nothing in it.
     pub fn place(&self, place: &Place) {
         self.all().entry(place.clone()).or_default();
+    }
+
+    /// A program runs for an account of a server. Every key of the server signs in as this account.
+    pub fn program(&self, place: &Place, account: &str, name: &str) {
+        self.all().entry(place.clone()).or_default().programs.entry(account.to_string()).or_default().push(name.to_string());
+    }
+
+    /// What runs for an account of a server.
+    #[must_use]
+    pub fn programs(&self, place: &Place, account: &str) -> Vec<String> {
+        self.all().get(place).and_then(|s| s.programs.get(account)).cloned().unwrap_or_default()
     }
 
     /// Changes how a place is.
@@ -135,7 +150,12 @@ impl AccessSystems for FakeSystems {
                 entries.push(door.entry.clone());
             }
         }
-        Ok(Seen { entries, cut: false, hours: system.hours, open_mode: system.open_mode.clone(), passwords: if system.passwords { Passwords::Taken } else { Passwords::KeysOnly }, partial: false, outside: Vec::new(), ..Seen::default() })
+        let keys: Vec<String> = entries.iter().filter(|e| e.item.kind == RefKind::SshKey).map(|e| e.item.id.clone()).collect();
+        let of = |names: &[String]| Names::Of(names.to_vec());
+        let stops = |programs: &[String]| Stops { services: of(programs), jobs: of(&[]), root_jobs: of(&[]), sites: of(&[]) };
+        let account = |(name, programs): (&String, &Vec<String>)| Account { name: name.clone(), usage: AccountUse::Shared, keys: keys.clone(), stops: stops(programs) };
+        let accounts = system.programs.iter().map(account).collect();
+        Ok(Seen { entries, accounts, cut: false, hours: system.hours, open_mode: system.open_mode.clone(), passwords: if system.passwords { Passwords::Taken } else { Passwords::KeysOnly }, partial: false, outside: Vec::new(), ..Seen::default() })
     }
 
     fn take(&self, take: &Take) -> Result<Taken, Off> {
@@ -159,7 +179,14 @@ impl AccessSystems for FakeSystems {
             marks = gone.iter().filter(|i| i.kind == RefKind::Mailbox).map(|i| (i.id.clone(), label.clone())).collect();
         }
         system.doors.retain(|d| d.entry.item.kind == RefKind::Mailbox || !theirs(d));
-        Ok(Taken { gone: gone.into_iter().collect(), left: Vec::new(), missed: system.behind.keys().cloned().collect(), open: None, marks, ..Taken::default() })
+        let mut kept = Vec::new();
+        for account in gone.iter().filter(|i| i.kind == RefKind::ServerAccount).map(|i| &i.id) {
+            if let Some(programs) = system.programs.remove(account) {
+                kept.push(Aside { account: account.clone(), programs: Names::Of(programs.clone()) });
+                system.stopped.insert(account.clone(), programs);
+            }
+        }
+        Ok(Taken { gone: gone.into_iter().collect(), missed: system.behind.keys().cloned().collect(), kept, marks, ..Taken::default() })
     }
 
     fn limit_hours(&self, place: &Place, hours: u64) -> Result<Vec<String>, Off> {
@@ -168,6 +195,17 @@ impl AccessSystems for FakeSystems {
         let system = all.get_mut(place).filter(|s| !s.off).ok_or_else(off)?;
         system.hours = Some(system.hours.map_or(hours, |h| h.min(hours)));
         Ok(system.behind.keys().cloned().collect())
+    }
+
+    fn start_again(&self, server: &str, account: &str) -> Result<Vec<String>, Off> {
+        let place = Place::Shell { server: server.to_string() };
+        self.called("start", &place);
+        let mut all = self.all();
+        let system = all.get_mut(&place).filter(|s| !s.off).ok_or_else(off)?;
+        if let Some(programs) = system.stopped.remove(account) {
+            system.programs.insert(account.to_string(), programs);
+        }
+        Ok(Vec::new())
     }
 }
 

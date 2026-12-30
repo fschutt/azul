@@ -4,15 +4,15 @@
 //! here ([`program_list`]).
 //!
 //! Nothing in this module is a secret. The drop key is the public half. The key that lets the server upload
-//! goes straight to the server ([`crate::server_key`]); only a note of which one it is stays here.
+//! goes straight to the server ([`crate::server_orders::drive`]); only a note of which one it is stays here.
 
 use serde::{Deserialize, Serialize};
 
 use crate::{
     admin_model::StorageAnswer,
-    limits::Limits,
-    server_files::{DriveLink, DropFile, DropKey, ServerBinary},
+    server_files::{DropKey, ServerBinary},
     server_key::KeyNote,
+    server_orders::drive::{drive, seal_to, Drive},
     words::{Outcome, Words},
 };
 
@@ -64,26 +64,21 @@ impl DriveSetup {
         self.drop.as_ref().map(|key| key.key_id.chars().take(8).collect())
     }
 
-    /// The two files of the drive: `drive.json` and `drop.json`. Every field is checked, as the
-    /// steps check them before they write.
+    /// Where the drive is, for the order that tells the server.
     ///
     /// # Errors
     ///
     /// `azworkspace-drive-needs-storage` when the storage question has no drive or no server,
     /// `azworkspace-drive-needs-key` when no drop key is given, and
     /// `azworkspace-drive-link-bad` with the field that is not valid.
-    pub fn files(&self, storage: &StorageAnswer, limits: &Limits) -> Outcome<(DriveLink, DropFile)> {
-        let drive = storage.drive.trim();
-        if storage.skipped || drive.is_empty() {
+    pub fn drive(&self, storage: &StorageAnswer) -> Outcome<Drive> {
+        let name = storage.drive.trim();
+        if storage.skipped || name.is_empty() {
             return Err(Words::new("azworkspace-drive-needs-storage"));
         }
         let endpoint = endpoint_of(&storage.server)?;
-        let key = self.drop.clone().ok_or_else(|| Words::new("azworkspace-drive-needs-key"))?;
-        let link = DriveLink::new(drive, &endpoint, self.region.trim(), self.bucket.trim());
-        let drop = DropFile::new(drive, key).at(&link);
-        link.text(limits)?;
-        drop.text(limits)?;
-        Ok((link, drop))
+        let key = self.drop.as_ref().ok_or_else(|| Words::new("azworkspace-drive-needs-key"))?;
+        drive(name, &endpoint, self.region.trim(), self.bucket.trim(), key)
     }
 }
 
@@ -121,7 +116,7 @@ pub fn endpoint_of(server: &str) -> Outcome<String> {
 /// text names another drive than `drive`: nobody could open the copies, and the server would delete its own), and
 /// `azworkspace-drive-link-bad` with the field (`drop.key_id`, `drop.public`) when the record is
 /// not valid.
-pub fn parse_drop_key(text: &str, drive: &str, limits: &Limits) -> Outcome<DropKey> {
+pub fn parse_drop_key(text: &str, drive: &str) -> Outcome<DropKey> {
     let bad = |why: &str| Words::new("azworkspace-drive-drop-bad").arg("why", why);
     let text = text.trim();
     if text.is_empty() {
@@ -137,8 +132,7 @@ pub fn parse_drop_key(text: &str, drive: &str, limits: &Limits) -> Outcome<DropK
     }
     let record = value.get("drop").unwrap_or(&value);
     let key: DropKey = serde_json::from_value(record.clone()).map_err(|_| bad("no-key"))?;
-    // the same checks the file gets when it is written
-    DropFile::new("drive", key.clone()).text(limits)?;
+    seal_to(&key)?;
     Ok(key)
 }
 

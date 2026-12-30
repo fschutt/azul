@@ -6,29 +6,30 @@
 //! When the server takes the hybrid, [`upgrade_to_hybrid`] makes a hybrid key in the key store, puts
 //! its public line into the server's `authorized_keys` over the Ed25519 connection, and signs in
 //! with the hybrid key alone. Only a sign-in that worked makes it the key of the server; the Ed25519
-//! line stays on the server until the person removes it with [`remove_line`], behind a confirmation.
+//! line stays on the server until the person removes it, behind a confirmation.
 //! A server that cannot take the hybrid keeps Ed25519 and says so in [`auth_check`]: a named
 //! exception, never a silent one.
 
-use std::{sync::Arc, time::Duration};
+use std::time::Duration;
 
 use azul_crypto::registry::SUITE_COMPAT_SSH_MLDSA44_ED25519;
+use zeroize::Zeroizing;
 
 use crate::{
     checks::{Check, Level},
     key_store::KeyStore,
     limits::Limits,
-    ssh::{Output, SshTransport, Target},
+    ssh::{Account, Command, Door, Output, Reached, SshTransport, Target},
     ssh_keys::{blob_of_line, generate_in_store_as, is_post_quantum, openssh_takes_hybrid, openssh_version, KeyRef},
     words::{Outcome, Words},
 };
 
-/// How long one of the small scripts here may take.
+/// How long one of the small commands here may take.
 const SCRIPT_SECONDS: u64 = 60;
-/// The longest public line a script here takes (a hybrid line is about 1.9 KB).
+/// The longest public line that is taken (a hybrid line is about 1.9 KB).
 const LINE_BYTES: usize = 8 * 1024;
 
-/// The base64 key of a public line, checked to be plain base64 so that it can stand in a script.
+/// The base64 key of a public line, checked to be plain base64: one word, without a line break.
 fn plain_key(line: &str) -> Outcome<String> {
     let invalid = || Words::new("azworkspace-ssh-key-invalid");
     if line.len() > LINE_BYTES {
@@ -43,58 +44,167 @@ fn plain_key(line: &str) -> Outcome<String> {
     }
 }
 
-/// The type and the key of a public line, without its comment: what goes into `authorized_keys`.
-fn bare_line(line: &str) -> Outcome<String> {
+/// The type and the key of a public line, without its comment.
+pub(crate) fn key_words(line: &str) -> Outcome<(&str, String)> {
     let key = plain_key(line)?;
     let kind = line.split_whitespace().next().unwrap_or_default();
     if kind.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'@' || b == b'.') {
-        Ok(format!("{kind} {key} azlin-workspace"))
+        Ok((kind, key))
     } else {
         Err(Words::new("azworkspace-ssh-key-invalid"))
     }
 }
 
-/// The script that adds `line` to the `authorized_keys` of the user it runs as, once: a line that
-/// holds the same key already is left as it is. It prints `AZ-KEY=added` or `AZ-KEY=there`. A file whose last line has no end gets one
-/// first: without it the new key would become a part of the line of another one.
-///
-/// # Errors
-///
-/// `azworkspace-ssh-key-invalid` for a line that is no public key.
-pub fn add_line_script(line: &str) -> Outcome<String> {
-    let key = plain_key(line)?;
-    let bare = bare_line(line)?;
-    Ok(format!(
-        "set -eu\numask 077\nF=\"$HOME/.ssh/authorized_keys\"\nmkdir -p \"$HOME/.ssh\"\ntouch \"$F\"\n\
-         if awk -v k='{key}' '{{ for (i = 1; i <= NF; i++) if ($i == k) found = 1 }} END {{ exit !found }}' \"$F\"; then echo 'AZ-KEY=there'; exit 0; fi\n\
-         if [ -s \"$F\" ] && [ -n \"$(tail -c 1 \"$F\")\" ]; then echo >> \"$F\"; fi\n\
-         printf '%s\\n' '{bare}' >> \"$F\"\necho 'AZ-KEY=added'\n"
-    ))
+/// What goes into `authorized_keys`.
+fn bare_line(line: &str) -> Outcome<String> {
+    key_words(line).map(|(kind, key)| format!("{kind} {key} azlin-workspace"))
 }
 
-/// The script that removes every line that holds the key of `old` from `authorized_keys`, only when
-/// a line with the key of `keep` is there (so the server never ends without the key that signed
-/// in). It prints `AZ-KEY=removed`, or changes nothing and prints `AZ-KEY=keep-missing` (exit 3), `AZ-KEY=one-line` (exit 4: one line holds
-/// both keys, and only one of them can be the key of that line) or `AZ-KEY=not-written` (exit 5: the new file has not all of it).
-///
-/// # Errors
-///
-/// `azworkspace-ssh-key-invalid` for a line that is no public key.
-pub fn remove_line_script(old: &str, keep: &str) -> Outcome<String> {
-    let old = plain_key(old)?;
-    let keep = plain_key(keep)?;
-    if old == keep {
-        return Err(Words::new("azworkspace-ssh-key-invalid"));
+/// A change to the file of the SSH keys of an account on a server. The server starts a constant command, and the keys go to its standard input, so a
+/// key is never a part of a text that a shell reads.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct KeyChange {
+    command: Command,
+    /// The lines that this [`Door`] reads.
+    input: String,
+}
+
+/// Whose options a new key gets: `from="192.0.2.1"` and the like stand before a key in the file and say what it may do.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Like<'a> {
+    /// Those of the key of this public line. It is the one that signs in for the change.
+    Line(&'a str),
+    /// None: a password signed in, or it is the first key of an account.
+    NoKey,
+}
+
+/// What came of a [`KeyChange`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Came {
+    /// The file is as it was asked for, now or already before.
+    Made,
+    /// The command ended with this code. A key that was to go out is still there.
+    Not { code: i32 },
+}
+
+impl KeyChange {
+    /// `line` goes into the file of `account`, once: when its key is there already, nothing changes.
+    /// The options of the key `like` are put before it.
+    ///
+    /// # Errors
+    ///
+    /// `azworkspace-ssh-key-invalid` for a line that is no public key, also when it is the one of `like`.
+    pub fn let_in(account: Account, line: &str, like: Like<'_>) -> Outcome<KeyChange> {
+        let like = match like {
+            Like::Line(own) => key_words(own).map(|(kind, key)| format!("{kind} {key}"))?,
+            Like::NoKey => String::new(),
+        };
+        Ok(KeyChange { command: Command::let_key_in(account), input: format!("{}\n{}\n{like}\n", bare_line(line)?, plain_key(line)?) })
     }
-    Ok(format!(
-        "set -eu\numask 077\nF=\"$HOME/.ssh/authorized_keys\"\n\
-         awk -v k='{keep}' '{{ for (i = 1; i <= NF; i++) if ($i == k) found = 1 }} END {{ exit !found }}' \"$F\" || {{ echo 'AZ-KEY=keep-missing'; exit 3; }}\n\
-         if awk -v k='{keep}' -v o='{old}' '{{ a = 0; b = 0; for (i = 1; i <= NF; i++) {{ if ($i == k) a = 1; if ($i == o) b = 1 }}; if (a && b) both = 1 }} END {{ exit !both }}' \"$F\"; then echo 'AZ-KEY=one-line'; exit 4; fi\n\
-         T=\"$F.azlin-$$\"\ntrap 'rm -f \"$T\"' 0\n\
-         awk -v k='{old}' '{{ for (i = 1; i <= NF; i++) if ($i == k) next; print }}' \"$F\" > \"$T\" || {{ echo 'AZ-KEY=not-written'; exit 5; }}\n\
-         awk -v k='{keep}' '{{ for (i = 1; i <= NF; i++) if ($i == k) found = 1 }} END {{ exit !found }}' \"$T\" || {{ echo 'AZ-KEY=not-written'; exit 5; }}\n\
-         if [ -L \"$F\" ]; then cat \"$T\" > \"$F\"; else mv -f \"$T\" \"$F\"; fi\necho 'AZ-KEY=removed'\n"
-    ))
+
+    /// Every line with the key of `old` goes out of the file of the account that signs in, only while a line with the key of `keep` is there. So the
+    /// server never ends without the key that signed in.
+    ///
+    /// # Errors
+    ///
+    /// `azworkspace-ssh-key-invalid` for a line that is no public key, or when both are the same key.
+    pub fn take_out(old: &str, keep: &str) -> Outcome<KeyChange> {
+        let (old, keep) = (plain_key(old)?, plain_key(keep)?);
+        if old == keep {
+            return Err(Words::new("azworkspace-ssh-key-invalid"));
+        }
+        Ok(KeyChange { command: Command::take_key_out(), input: format!("{old}\n{keep}\n") })
+    }
+
+    #[must_use]
+    pub fn command(&self) -> Command {
+        self.command
+    }
+
+    /// What goes to the standard input of the command.
+    #[must_use]
+    pub fn input(&self) -> &str {
+        &self.input
+    }
+
+    /// What the end of the command means. `printed` can have other lines before the last one, for example a greeting of the server.
+    #[must_use]
+    pub fn came(&self, code: i32, printed: &[u8]) -> Came {
+        let printed = String::from_utf8_lossy(printed);
+        let last = printed.lines().map(str::trim).rfind(|line| !line.is_empty());
+        let is_made = match self.command.door() {
+            Door::LetKeyIn(_) => matches!(last, Some("added" | "there")),
+            Door::TakeKeyOut => last == Some("removed"),
+            Door::Machine | Door::Place | Door::Claim | Door::Order | Door::IsThere | Door::Fixed(_) => false,
+        };
+        if code == 0 && is_made {
+            Came::Made
+        } else {
+            Came::Not { code }
+        }
+    }
+
+    /// Makes the change on the server.
+    ///
+    /// # Errors
+    ///
+    /// The words of the transport.
+    pub fn send(&self, ssh: &dyn SshTransport, target: &Target, timeout: Duration) -> Outcome<Came> {
+        match ssh.start(target, self.command, Zeroizing::new(self.input.clone().into_bytes()), timeout) {
+            Reached::Ran { code, printed } => Ok(self.came(code, &printed)),
+            Reached::NotStarted(words) | Reached::Broke(words) => Err(words),
+        }
+    }
+}
+
+/// Changes the keys that one server lets in, signed in with one of them: the own key of this way.
+pub trait KeyWay {
+    /// The key of the public line `line` signs in from now on.
+    ///
+    /// # Errors
+    ///
+    /// Nobody was signed in, or the server did not take it.
+    fn let_in(&self, line: &str) -> Outcome<()>;
+
+    /// Signs in and changes nothing. It fails when another key than the own one was let in.
+    ///
+    /// # Errors
+    ///
+    /// Nobody was signed in, or nobody knows that it was this key.
+    fn signs_in(&self) -> Outcome<()>;
+
+    /// The key of the public line `old` signs in no more. The own key stays.
+    ///
+    /// # Errors
+    ///
+    /// Nobody was signed in, or the server did not do it.
+    fn take_out(&self, old: &str) -> Outcome<()>;
+}
+
+/// The way to a server that takes no orders: constant commands in its shell.
+pub struct ByShell<'a> {
+    pub ssh: &'a dyn SshTransport,
+    pub target: &'a Target,
+    /// The public line of the key that `ssh` signs in with.
+    pub own: &'a str,
+    pub limits: &'a Limits,
+}
+
+impl KeyWay for ByShell<'_> {
+    fn let_in(&self, line: &str) -> Outcome<()> {
+        put_line(self.ssh, self.target, line, Like::Line(self.own), self.limits)
+    }
+
+    fn signs_in(&self) -> Outcome<()> {
+        test_key(self.ssh, self.target, self.own, self.limits)
+    }
+
+    fn take_out(&self, old: &str) -> Outcome<()> {
+        match KeyChange::take_out(old, self.own)?.send(self.ssh, self.target, timeout(self.limits))? {
+            Came::Made => Ok(()),
+            Came::Not { code } => Err(Words::new("azworkspace-ssh-key-remove-failed").arg("host", &self.target.host).arg("code", code)),
+        }
+    }
 }
 
 /// The script of a sign-in test: it changes nothing.
@@ -143,37 +253,35 @@ pub(crate) fn is_signed_in(output: &Output) -> bool {
     output.code == 0 && output.stdout.lines().any(|line| line.trim() == "AZ-SIGNED-IN=1")
 }
 
-/// Puts the public line of a key into the `authorized_keys` of the user that `ssh` signs in as. A line that is there already stays as it is.
+/// Puts the public line of a key into the `authorized_keys` of the user that `ssh` signs in as, with the options of the key `like`. A line that is
+/// there already stays as it is.
 ///
 /// # Errors
 ///
 /// `azworkspace-ssh-key-invalid` for a line that is no public key, the words of the transport, or `azworkspace-ssh-key-add-failed`.
-pub fn put_line(ssh: &dyn SshTransport, target: &Target, line: &str, limits: &Limits) -> Outcome<()> {
-    let added = ssh.run(target, &add_line_script(line)?, timeout(limits))?;
-    if added.code == 0 && added.stdout.contains("AZ-KEY=") {
-        Ok(())
-    } else {
-        Err(Words::new("azworkspace-ssh-key-add-failed").arg("host", &target.host).arg("code", added.code))
+pub fn put_line(ssh: &dyn SshTransport, target: &Target, line: &str, like: Like<'_>, limits: &Limits) -> Outcome<()> {
+    match KeyChange::let_in(Account::Own, line, like)?.send(ssh, target, timeout(limits))? {
+        Came::Made => Ok(()),
+        Came::Not { code } => Err(Words::new("azworkspace-ssh-key-add-failed").arg("host", &target.host).arg("code", code)),
     }
 }
 
 /// Moves the sign-in of a server to a new hybrid key: made in `store`, its line added over `old`
-/// (the transport of the key the server has now), then a sign-in with the new key alone through
-/// `connect`. The new key is returned only when that sign-in worked; on any failure the new key is
+/// (the way of the key the server has now), then a sign-in with the new key alone through
+/// the way that `with` makes of it. The new key is returned only when that sign-in worked; on any failure the new key is
 /// taken out of the store again (and its line out of the server when it got there), and the server
 /// keeps the key it had.
 ///
 /// # Errors
 ///
 /// The server does not take the hybrid (`azworkspace-ssh-hybrid-not-taken`), the key cannot be made
-/// or kept, a script fails, or the sign-in with the new key fails.
+/// or kept, the server does not take the line, or the sign-in with the new key fails.
 pub fn upgrade_to_hybrid(
-    old: &dyn SshTransport,
-    target: &Target,
+    old: &dyn KeyWay,
+    host: &str,
     current: &KeyRef,
     store: &dyn KeyStore,
-    connect: &dyn Fn(&KeyRef) -> Outcome<Arc<dyn SshTransport>>,
-    limits: &Limits,
+    with: &dyn Fn(&KeyRef) -> Box<dyn KeyWay>,
 ) -> Outcome<KeyRef> {
     let new = generate_in_store_as(store, &format!("{}-pq", current.label), SUITE_COMPAT_SSH_MLDSA44_ED25519)?;
     let undo_store = |words: Words| {
@@ -181,36 +289,15 @@ pub fn upgrade_to_hybrid(
         words
     };
     let line = new.public_line.clone().ok_or_else(|| undo_store(Words::new("azworkspace-ssh-key-invalid")))?;
-    put_line(old, target, &line, limits).map_err(undo_store)?;
-    let tested = connect(&new).and_then(|ssh| test_key(ssh.as_ref(), target, &line, limits));
-    match tested {
+    old.let_in(&line).map_err(undo_store)?;
+    match with(&new).signs_in() {
         Ok(()) => Ok(new),
         Err(words) => {
-            // the line of a key that does not sign in goes again; the old key still signs in
-            if let Ok(script) = remove_line_script(&line, current.public_line.as_deref().unwrap_or_default()) {
-                let _ = old.run(target, &script, timeout(limits));
-            }
-            Err(undo_store(Words::new("azworkspace-ssh-hybrid-not-taken").arg("host", &target.host).arg("reason", &words.key)))
+            // The line of a key that does not sign in goes again; the old key still signs in.
+            // drop: the words below say what went wrong first, and a line that stays opens the server to a key that is nowhere any more
+            let _ = old.take_out(&line);
+            Err(undo_store(Words::new("azworkspace-ssh-hybrid-not-taken").arg("host", host).arg("reason", &words.key)))
         }
-    }
-}
-
-/// Removes the line of `old` from the server, signed in with `keep` (the transport of the key that
-/// stays). The person confirmed it on the screen; the script refuses when the line of `keep` is
-/// not there.
-///
-/// # Errors
-///
-/// The words of the transport, or `azworkspace-ssh-key-remove-failed`.
-pub fn remove_line(keep_ssh: &dyn SshTransport, target: &Target, old: &KeyRef, keep: &KeyRef, limits: &Limits) -> Outcome<()> {
-    let (Some(old_line), Some(keep_line)) = (old.public_line.as_deref(), keep.public_line.as_deref()) else {
-        return Err(Words::new("azworkspace-ssh-key-invalid"));
-    };
-    let output = keep_ssh.run(target, &remove_line_script(old_line, keep_line)?, timeout(limits))?;
-    if output.code == 0 && output.stdout.contains("AZ-KEY=removed") {
-        Ok(())
-    } else {
-        Err(Words::new("azworkspace-ssh-key-remove-failed").arg("host", &target.host).arg("code", output.code))
     }
 }
 
@@ -236,4 +323,4 @@ pub fn auth_check(key: &KeyRef, openssh: &str) -> Check {
 
 #[cfg(test)]
 #[path = "ssh_upgrade_test.rs"]
-mod ssh_upgrade_test;
+pub(crate) mod ssh_upgrade_test;

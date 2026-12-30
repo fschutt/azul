@@ -2,6 +2,7 @@ use azworkspace_core::{
     admin_model::sample,
     checks::{Check, Level},
     limits::Limits,
+    server_orders::program::Certificate,
     ssh_keys::KeyRef,
     words::Words,
 };
@@ -10,6 +11,7 @@ use super::*;
 use crate::{
     ws::{Services, Ws},
     ws_actions::{reduce, Effect},
+    ws_fakes::{mail_with, SampleDoor},
     ws_jobs,
 };
 
@@ -66,6 +68,7 @@ fn the_card_waits_for_the_lines_then_offers_the_button_then_waits_for_the_server
 #[test]
 fn the_whole_way_in_a_sample_run_the_button_the_ask_the_look_and_a_real_certificate() {
     let mut ws = window();
+    ws.services.door = std::sync::Arc::new(SampleDoor::with_mail(mail_with(Certificate::Own)));
     let id = ws.workspace.servers[0].id.clone();
     let mut queue: Vec<ws_jobs::WsJob> = reduce(&mut ws, Act::CheckServer(id.clone())).into_iter().filter_map(|e| if let Effect::Job(job) = e { Some(*job) } else { None }).collect();
     while let Some(job) = queue.pop() {
@@ -73,7 +76,7 @@ fn the_whole_way_in_a_sample_run_the_button_the_ask_the_look_and_a_real_certific
         ws.running = ws.running.saturating_sub(1);
         queue.extend(ws_jobs::apply(&mut ws, answer).jobs);
     }
-    // the sample server starts with a temporary certificate: the check warns and the button is offered
+    // the certificate is a temporary one: the check warns and the button is offered
     assert_eq!(state(&ws, DOMAIN), State::Ready);
     let mut queue: Vec<ws_jobs::WsJob> = reduce(&mut ws, Act::ServerFix(id, Fix::GetCertificate)).into_iter().filter_map(|e| if let Effect::Job(job) = e { Some(*job) } else { None }).collect();
     while let Some(job) = queue.pop() {

@@ -33,6 +33,13 @@ pub const DATA_START: u64 = DATA_START_SECTOR * SECTOR;
 /// How deep one device can lie on another: an encrypted volume of a volume group on a RAID has three.
 const DEEPEST: usize = 8;
 
+/// Whether the kernel names somebody that uses a device.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Named {
+    Somebody,
+    Nobody,
+}
+
 /// The machine as the kernel shows it. A test brings folders of its own.
 pub struct Machine<'a> {
     pub system: &'a dyn System,
@@ -600,7 +607,8 @@ impl Machine<'_> {
         }
     }
 
-    /// Goes from one device to all that lie on it, and collects what uses them. `holds` is what this program found on the device itself.
+    /// Goes from one device to all that lie on it, and collects what uses them. `holds` is what this program found on the device itself. Answers whether
+    /// something uses this device.
     fn uses(
         &self,
         (users, shared): (&Users, &BTreeSet<Own>),
@@ -608,16 +616,18 @@ impl Machine<'_> {
         holds: &Content,
         deep: usize,
         into: &mut Used,
-    ) -> Option<()> {
+    ) -> Option<Named> {
         if deep > DEEPEST {
             return None;
         }
         let device = known(attribute(&folder.join("dev")))?;
+        let mut named = Named::Nobody;
         for by in users.of.get(&device).into_iter().flatten() {
             if let Use::Swap { device } = by {
                 into.ends(End::Swap(device.clone().into()), by);
             }
             into.by.insert(by.clone());
+            named = Named::Somebody;
         }
         let above = match names(&folder.join("holders")) {
             Read::Known(above) => above,
@@ -627,32 +637,36 @@ impl Machine<'_> {
         for name in above {
             let (by, end) = self.above(&name, holds, shared)?;
             // what lies on it has to end before it does
-            self.uses(
+            let of_it = self.uses(
                 (users, shared),
                 &self.block(&name),
                 &Content::Other,
                 deep + 1,
                 into,
             )?;
+            match of_it {
+                Named::Somebody => {}
+                // for example a ZFS pool in an encrypted volume
+                Named::Nobody => self.ask(&name, into)?,
+            }
             if let Some(end) = end {
                 into.ends(end, &by);
             }
             into.by.insert(by);
+            named = Named::Somebody;
         }
-        Some(())
+        Some(named)
     }
 
-    /// Asks the kernel whether something has a device for itself that is named nowhere until here. A ZFS pool says in no file of the kernel which disks
+    /// Asks the kernel whether something has a device for itself. It is asked about a device that nobody is named for. A ZFS pool says in no file of the kernel which disks
     /// it has, and a btrfs on two disks names only the first one. `None` when the device does not open for another reason.
     fn ask(&self, name: &str, used: &mut Used) -> Option<()> {
-        if used.by.is_empty() {
-            match self.system.is_free(&self.path(name)) {
-                Ok(()) => {}
-                Err(error) if error.kind() == io::ErrorKind::ResourceBusy => {
-                    used.by.insert(Use::NotNamed);
-                }
-                Err(_) => return None,
+        match self.system.is_free(&self.path(name)) {
+            Ok(()) => {}
+            Err(error) if error.kind() == io::ErrorKind::ResourceBusy => {
+                used.by.insert(Use::NotNamed);
             }
+            Err(_) => return None,
         }
         Some(())
     }
@@ -740,12 +754,12 @@ impl Machine<'_> {
             for ((device, part), partition) in &partitions {
                 let mut its = Used::default();
                 self.uses(of, part, &partition.holds, 0, &mut its)?;
-                if asks {
+                if asks && its.by.is_empty() {
                     self.ask(device, &mut its)?;
                 }
                 used.add(its);
             }
-            if asks {
+            if asks && used.by.is_empty() {
                 self.ask(name, &mut used)?;
             }
             Some(used)

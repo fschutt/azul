@@ -1,333 +1,261 @@
-//! `azworkspace-vmrelay`: the outgoing-mail relay of Azlin Workspace against a REAL Stalwart on a
-//! computer you own, and the log patterns of the reputation panel against its real log.
+//! `azworkspace-vmrelay`: the outgoing-mail relay of Azlin Workspace against a REAL Stalwart on a computer you own, and the numbers of the reputation
+//! panel against its real log.
 //!
-//! ```text
-//! azworkspace-vmrelay USER@HOST [--port 22] [--work DIR] [--key FILE] [--domain example.test]
-//!                               [--mailbox relay] [--accept-host-key]
-//! ```
+//! It signs in with the app's own SSH code, locks the server down, sets the mail server up (which does nothing on a computer that has it), and makes a
+//! mailbox. Then it asks the real server these things, one after the other. Every check is a line that starts with `PASS` or `FAIL`. What the server said
+//! follows as `  | text`.
 //!
-//! It signs in with the app's own SSH code, installs the mail server (the install does nothing on a
-//! computer that has it), and makes a mailbox. Then it asks the real server these things, one
-//! after the other. Every check is a line that starts with `PASS` or `FAIL`. The raw answers of the
-//! server follow as `  | text`. The last line is `VMRELAY-RESULT PASS`, `FAIL` or `ERROR`.
-//!
-//! 1. The plan of `mail_relay::relay_plan` is taken by the tool of the server. The route, the
-//!    strategy and the TLS strategy are read back with the host, the port and the expressions of the
-//!    plan. A second apply changes nothing that can be read back.
-//! 2. The mail goes through the relay and not past it. The relay is a simulator on the loopback
-//!    (a real SMTP dialogue). Six relays are asked for: one that offers no STARTTLS, one that offers it
-//!    and refuses it, one with a certificate nobody trusts, one that refuses the login, one that
-//!    says 451 and 554 at the recipient, and one that takes the message. The relay must see EHLO and
-//!    nothing more where TLS is not good: no MAIL FROM, no DATA, no login. The queue and the report
-//!    that comes back to the mailbox say why, and the program prints both as the server writes them.
-//! 3. The relay is switched off: the strategy has no rule for the domain, and no relay sees a
-//!    connection from the next mail. That mail leaves directly, and the log says so.
-//! 4. The patterns of `reputation::delivery_script` are counted against the real log of the server,
-//!    which has all of the above in it, and the lines that are counted are printed.
-//! 5. The look at a relay (`mail_relay_probe`, the script with `openssl s_client`) is run through the
-//!    same SSH against the TLS relays of the testbeds: a trusted certificate and a right login
-//!    say Ready, a wrong login WrongPassword, a certificate nobody trusts TlsFailed, a relay without
-//!    STARTTLS NoTls, a port where nothing listens PortBlocked.
-//!
-//! 6. The DMARC reports: one aggregate report is mailed to `postmaster@<domain>` (the address the DNS
-//!    line of the app names, which the server watches by default), and the script of
-//!    `rep_dmarc_server` reads it back through the tool of the server. The answer of the tool is
-//!    printed as the server writes it.
-//! 7. A server that was set up before the plan made the group `postmaster`: the group is taken
-//!    away, a report is refused with 550, the look of the Configure step says `account:postmaster`,
-//!    its apply makes the group, the look says done, a report is taken again, and a second apply
-//!    changes nothing.
-//! 8. A server that was set up before its administration was closed to the outside: the
-//!    rule is taken away, a program registers, the look says `doors:open`, the apply closes the address,
-//!    a second apply changes nothing, and a rule of the owner stays.
+//! 1. The order of the app is carried out. The route, the strategy and the TLS strategy are read back with the host, the port and the rules of the order. A
+//!    second order leaves no route of the first one.
+//! 2. The mail goes through the relay and not past it. The relay is a simulator on the loopback (a real SMTP dialogue). Six relays are asked for: one that
+//!    offers no STARTTLS, one that offers it and refuses it, one with a certificate nobody trusts, one that refuses the login, one that says 451 and 554 at
+//!    the recipient, and one that takes the message. The relay must see EHLO and nothing more where TLS is not good: no MAIL FROM, no DATA, no login. The
+//!    queue and the report that comes back to the mailbox say why, and the program prints both as the server writes them.
+//! 3. The relay is switched off: the strategy has no rule for the domain, and no relay sees a connection from the next mail. That mail leaves directly, and
+//!    the log says so.
+//! 4. The order for the reputation (`Order::LookReputation`) counts the real log of the server, which has all of the above in it, and the lines that are
+//!    counted are printed.
+//! 5. The look at a relay (`mail_relay_probe`, the script with `openssl s_client`) is run through the same SSH against the TLS relays of the testbeds: a
+//!    trusted certificate and a right login say Ready, a wrong login WrongPassword, a certificate nobody trusts TlsFailed, a relay without STARTTLS NoTls, a
+//!    port where nothing listens PortBlocked.
+//! 6. The DMARC reports: one aggregate report is mailed to `postmaster@<domain>` (the address the DNS line of the app names, which the server watches by
+//!    default), and the order for the reputation adds it up.
+//! 7. Somebody took the group `postmaster` away: a report is refused with 550, the look at the mail server names the group, the order for the set-up makes it
+//!    again, and a report is taken.
+//! 8. Somebody opened the administration to the outside: a program registers, the look names it, and the order for the set-up closes the address. A rule of
+//!    the owner stays, also when the mail server was off.
 //!
 //! What this program does on purpose that the app does not:
 //!
-//! - The entry of the relay is made by hand, because `RelayEntry::new` refuses a loopback host and a
-//!   port that is not 587, 465 or 2525. The relays of the testbeds are on the loopback at a port of
-//!   the system's choosing. The app's own `switch_on` (the look first) is run where the look says Ready.
-//! - For the answers of the relay (a wrong login, 451, 554) the plan does not check the
-//!   certificate (`allowInvalidCerts` is true), so that the dialogue after the handshake is what is seen.
-//! - Case 2f asks for STARTTLS without requiring it (`startTls` is `optional`), so that a relay
-//!   without STARTTLS gets the message in the clear. Case 2g sets the level of the server's log to
-//!   debug for one message, because that is the only level at which the server writes a line about a
-//!   delivery without TLS, and sets it back.
+//! - The entry of the relay is made by hand, because `RelayEntry::new` refuses a loopback host and a port that is not 587, 465 or 2525. The relays of the
+//!   testbeds are on the loopback at a port of the system's choosing. So the program has to run on the computer that it tries.
+//! - The app cannot order a relay without a valid certificate. For the answers of the relay (a wrong login, 451, 554) this program sets a relay by hand that
+//!   does not check the certificate (`allowInvalidCerts` is true), so that the dialogue after the handshake is what is seen.
+//! - Case 2f sets one by hand that asks for STARTTLS without requiring it (`startTls` is `optional`), so that a relay without STARTTLS gets the message in
+//!   the clear. Case 2g sets the level of the server's log to debug for one message, because that is the only level at which the server writes a line about
+//!   a delivery without TLS, and sets it back.
 //!
-//! What it found on the real server (Stalwart 1.2.4), and what the app does about it:
-//!
-//! - A stored plan is not used until the settings are reloaded. `apply_script` now ends with
-//!   `cli create Action/ReloadSettings --json '{}'`.
-//! - The server wrote no log at all: its log is a file in `/var/log/stalwart`, and the service user could not
-//!   make that directory. The unit has `LogsDirectory=stalwart` now, and `delivery_script` reads the files.
-//! - The server refused every mail to `postmaster@` with 550 while no such address existed. The plan
-//!   makes the group `postmaster` now (without a password), and the Configure step of an older server
-//!   makes it on the look and apply (`stalwart_postmaster`).
-//! - `cli query DmarcExternalReport` does not take a filter on the domain, prints the rows of a report
-//!   as an object with the places as keys, and lists the newest report first. `rep_dmarc_server`
-//!   asks for the newest ids and keeps the reports of the domain.
-//! - A certificate authority that is added to the system's store is read when the server starts,
-//!   not when the settings are reloaded: the server has to be started again once.
-//!
-//! The computer is changed for real: Stalwart is installed on it, a queue is filled and emptied, the
-//! authority of the test relay is added to the system's store of trusted authorities, and the log level
-//! is changed for a moment. Use a computer that is meant for it (a new virtual machine, a CI runner).
+//! The computer is changed for real: the mail server runs on it, a queue is filled and emptied, the authority of the test relay is added to the system's
+//! store of trusted authorities, and the log level is changed for a moment. Use a computer that is meant for it (a new virtual machine, a CI runner).
 
 use std::{
-    fs,
-    path::PathBuf,
+    collections::{BTreeMap, BTreeSet},
     process::ExitCode,
     time::{Duration, Instant},
 };
 
+use azlin_orders::OsRng;
 use azworkspace_core::{
-    admin_model::Install,
     limits::Limits,
-    mail_relay::{relay_plan, RelayEntry, RelayPair},
-    mail_relay_apply::{look_at_relay, switch_off, switch_on, Active, Switch},
-    mail_relay_probe::RelayVerdict,
+    mail_relay::RelayEntry,
+    mail_relay_probe::{look_at_relay, RelayVerdict},
     mail_settings::Security,
-    rep_dmarc_server::{dmarc_script, parse_reports},
-    reputation::{delivery_script, parse_delivery},
-    ssh::{check_host_key, pin, HostTrust, OpenSsh, SshTransport, Target},
-    ssh_keys::generate_and_store,
-    stalwart_plan::{apply_script, triple_for, CheckState, Release, Secret, Spec, StepId, StepState, CLI_FUNCTION},
-    stalwart_ssh::{apply_step, check_host, check_step, create_mailbox, install, Event},
+    mail_setup::{MailOrders as _, MailServer},
+    server_orders::{
+        program::{self, Part, Stand},
+        relays::{Active, OldRelays},
+        watch::{DnsName, Done, Order, Reports, Reputation},
+        Seen as Look,
+    },
+    ssh::Command,
+    stalwart_plan::Secret,
+    timing::{Pace as _, SystemPace},
 };
 use azworkspace_testbeds::{
+    curl::Curl,
+    hand_in::{hand_in, Handed},
     smtp_relay_sim::{Event as Seen, Rcpt, SmtpRelaySim},
     test_cert::TestPki,
+    trial::{finish, Flag, Login, Place, Trial, Verdict, Way, OWN_ADDRESS},
 };
+use serde_json::{json, Value};
 
-const HELP: &str = "usage:
-  azworkspace-vmrelay USER@HOST [--port 22] [--work DIR] [--key FILE] [--domain example.test]
-                                [--mailbox relay] [--accept-host-key]";
+const HELP: &str = "usage: azworkspace-vmrelay USER@HOST";
 
 /// The login of every relay of the test, and the password the relay wants.
 const RELAY_USER: &str = "relay-user";
 const RELAY_PASSWORD: &str = "relay-password-of-the-test";
 
-/// An address of the computer itself that is not the loopback (RFC 1918), put on `lo` for case 8.
-const OWN_ADDRESS: &str = "10.99.0.1";
-
-/// Where the mail of the test goes: nothing answers for this domain, so a mail that leaves the
-/// relay has nowhere to go.
+/// Where the mail of the test goes: nothing answers for this domain, so a mail that leaves the relay has nowhere to go.
 const OUTSIDE: &str = "friend@outside.invalid";
+const REPORTER: &str = "noreply-dmarc@reporter.example";
 
-struct Options {
-    user: String,
-    host: String,
-    port: u16,
-    work: PathBuf,
-    key: Option<PathBuf>,
-    domain: String,
-    mailbox: String,
-    accept_host_key: bool,
-}
+/// The log of the mail server, all days.
+static LOG: Command = Command::fixed(r#"SUDO=; [ "$(id -u)" -eq 0 ] || SUDO="sudo -n"; $SUDO sh -c "cat /var/log/stalwart/stalwart.log*""#);
+/// Adds the authority on the standard input to those that the system trusts, as the owner of a private relay would do it.
+static TRUST: Command = Command::fixed(
+    r#"SUDO=; [ "$(id -u)" -eq 0 ] || SUDO="sudo -n"; $SUDO mkdir -p /usr/local/share/ca-certificates && $SUDO tee /usr/local/share/ca-certificates/azlin-relay-test.crt >/dev/null && $SUDO update-ca-certificates 2>&1"#,
+);
+/// A program registers itself at that address, and the number of the answer is printed.
+static REGISTER: Command = Command::fixed(
+    r#"curl --disable --silent --insecure --noproxy "*" --max-time 30 --output /dev/null --write-out "%{http_code}" --header "Content-Type: application/json" --data-raw "{\"redirect_uris\":[\"http://127.0.0.1/cb\"],\"client_name\":\"vmrelay\",\"token_endpoint_auth_method\":\"none\"}" https://10.99.0.1/auth/register"#,
+);
+static STOP: Command = Command::fixed(r#"SUDO=; [ "$(id -u)" -eq 0 ] || SUDO="sudo -n"; $SUDO systemctl stop stalwart.service"#);
 
-fn parse(args: &[String]) -> Result<Options, String> {
-    let mut iter = args.iter();
-    let target = iter.next().ok_or_else(|| HELP.to_string())?;
-    let (user, host) = target.split_once('@').filter(|(u, h)| !u.is_empty() && !h.is_empty()).ok_or_else(|| format!("{target:?} is not USER@HOST\n{HELP}"))?;
-    let mut options = Options {
-        user: user.to_string(),
-        host: host.to_string(),
-        port: 22,
-        work: PathBuf::from("azworkspace-vmrelay-work"),
-        key: None,
-        domain: "example.test".to_string(),
-        mailbox: "relay".to_string(),
-        accept_host_key: false,
-    };
-    while let Some(flag) = iter.next() {
-        let mut value = |name: &str| iter.next().cloned().ok_or_else(|| format!("{name} needs a value"));
-        match flag.as_str() {
-            "--port" => options.port = value("--port")?.parse().map_err(|_| "--port needs a number".to_string())?,
-            "--work" => options.work = PathBuf::from(value("--work")?),
-            "--key" => options.key = Some(PathBuf::from(value("--key")?)),
-            "--domain" => options.domain = value("--domain")?,
-            "--mailbox" => options.mailbox = value("--mailbox")?,
-            "--accept-host-key" => options.accept_host_key = true,
-            other => return Err(format!("unknown option {other}\n{HELP}")),
-        }
-    }
-    Ok(options)
-}
-
-/// A password of 32 hexadecimal digits from the system's random numbers.
-fn random_password() -> Result<String, String> {
-    use std::io::Read;
-    let mut bytes = [0u8; 16];
-    fs::File::open("/dev/urandom").and_then(|mut f| f.read_exact(&mut bytes)).map_err(|e| format!("no random numbers: {e}"))?;
-    Ok(bytes.iter().map(|b| format!("{b:02x}")).collect())
-}
-
-/// What a script printed between two marker lines.
-fn between<'a>(text: &'a str, begin: &str, end: &str) -> &'a str {
-    let after = text.split_once(begin).map_or("", |(_, rest)| rest);
-    after.split_once(end).map_or(after, |(inside, _)| inside).trim()
-}
-
-/// The verdict of the program: every check is a line, and one that fails fails the program.
-struct Verdict {
-    ok: bool,
-}
-
-impl Verdict {
-    fn say(&mut self, good: bool, text: impl AsRef<str>) {
-        println!("{} {}", if good { "PASS" } else { "FAIL" }, text.as_ref());
-        self.ok &= good;
-    }
-
-    /// What the server said, as lines under the last check.
-    fn show(&self, what: &str, text: &str) {
-        let text = text.trim();
-        let cut: String = text.chars().take(3000).collect();
-        println!("  | {what}:");
-        for line in cut.lines() {
-            println!("  |   {line}");
-        }
-        if text.chars().count() > 3000 {
-            println!("  |   ... (cut)");
-        }
-    }
-}
-
-/// What the server was asked and what it answered, for a script that is run as the user of the SSH
-/// session (with `sudo -n` when it is not root).
+/// The real mail server, its administrator and the mailbox of the trial.
 struct Server<'a> {
-    ssh: &'a dyn SshTransport,
-    target: &'a Target,
+    trial: &'a Trial,
+    admin: Login,
+    login: Login,
+    /// The number of the mailbox.
+    account: String,
 }
 
-/// The ids of the queued messages, from the tool's own JSON (`RAW` holds the whole answer).
-const QUEUE_IDS: &str = "RAW=$(cli query QueuedMessage --json 2>&1 | head -c 200000)\nIDS=$(printf '%s' \"$RAW\" | grep -o '\"id\" *: *\"[^\"]*\"' | sed 's/^\"id\" *: *\"//; s/\"$//' | tr '\\n' ' ')\n";
+/// The settings about relays, as the mail server gives them back.
+struct Back {
+    routes: Vec<Value>,
+    tls: Vec<Value>,
+    strategy: Value,
+}
 
-const PRELUDE: &str = "SUDO=''; [ \"$(id -u)\" -ne 0 ] && SUDO='sudo -n'\n";
+fn list(mut answer: Value) -> Vec<Value> {
+    match answer["list"].take() {
+        Value::Array(list) => list,
+        _ => Vec::new(),
+    }
+}
+
+fn pretty(value: &Value) -> String {
+    format!("{value:#}")
+}
 
 impl Server<'_> {
-    /// The exit code and both texts of a script.
-    fn run(&self, script: &str, seconds: u64) -> (i32, String) {
-        match self.ssh.run(self.target, script, Duration::from_secs(seconds)) {
-            Ok(output) => (output.code, format!("{}{}", output.stdout, output.stderr)),
-            Err(words) => (-1, format!("the call failed: {words}")),
-        }
+    fn ask(&self, method: &str, what: Value) -> Result<Value, String> {
+        self.trial.call(&self.admin, method, what)
     }
 
-    /// A script with the tool of the server (`cli`) at hand.
-    fn cli(&self, body: &str, seconds: u64) -> (i32, String) {
-        self.run(&format!("{PRELUDE}{CLI_FUNCTION}{body}"), seconds)
+    /// Changes settings, and tells the running mail server to take them up.
+    fn change(&self, calls: Vec<(&str, Value)>) -> Result<(), String> {
+        let reload = ("x:Action/set", json!({ "create": { "now": { "@type": "ReloadSettings" } } }));
+        self.trial.calls(&self.admin, &calls.into_iter().chain([reload]).collect::<Vec<_>>()).map(|_| ())
     }
 
-    /// The routes, the strategy and the TLS strategies as the server prints them.
-    fn plan_back(&self) -> String {
-        let body = "echo ROUTES-BEGIN; cli query MtaRoute --json --fields name,host,port,implicitTls,allowInvalidCerts 2>&1; echo ROUTES-END\n\
-                    echo STRATEGY-BEGIN; cli get MtaOutboundStrategy --json 2>&1; echo STRATEGY-END\n\
-                    echo TLS-BEGIN; cli query MtaTlsStrategy --json --fields name,startTls,allowInvalidCerts 2>&1; echo TLS-END\n";
-        self.cli(body, 60).1
+    fn settings(&self) -> Result<Back, String> {
+        let all = json!({ "ids": null });
+        Ok(Back {
+            routes: list(self.ask("x:MtaRoute/get", all.clone())?),
+            tls: list(self.ask("x:MtaTlsStrategy/get", all)?),
+            strategy: list(self.ask("x:MtaOutboundStrategy/get", json!({ "ids": ["singleton"] }))?).pop().ok_or("no strategy")?,
+        })
     }
 
     /// Every message in the queue with what the server keeps of it.
-    fn queue(&self) -> String {
-        let body = format!(
-            "{QUEUE_IDS}echo QUEUE-BEGIN\n\
-             echo \"QUERY-RAW=$(printf '%s' \"$RAW\" | head -c 1500)\"\n\
-             echo \"QUEUED-IDS=$(echo $IDS | wc -w)\"\n\
-             for ID in $IDS; do echo \"MESSAGE $ID\"; cli get QueuedMessage \"$ID\" --json 2>&1 | head -c 6000; echo; done\n\
-             echo QUEUE-END\n"
-        );
-        self.cli(&body, 90).1
+    fn queue(&self) -> Result<String, String> {
+        let found = self.trial.calls(
+            &self.admin,
+            &[("x:QueuedMessage/query", json!({})), ("x:QueuedMessage/get", json!({ "#ids": { "resultOf": "0", "name": "x:QueuedMessage/query", "path": "/ids" } }))],
+        )?;
+        Ok(found.last().map(pretty).unwrap_or_default())
     }
 
     /// Takes every message out of the queue.
-    fn clear_queue(&self) {
-        let body = format!("{QUEUE_IDS}if [ -n \"$IDS\" ]; then cli delete QueuedMessage --ids $(echo $IDS | tr ' ' ',') 2>&1 | head -c 400; fi\n");
-        let (_, said) = self.cli(&body, 60);
-        if !said.trim().is_empty() {
-            println!("  | clear queue: {}", said.trim());
+    fn clear_queue(&self) -> Result<(), String> {
+        let found = self.ask("x:QueuedMessage/query", json!({}))?;
+        match found["ids"].as_array() {
+            Some(ids) if !ids.is_empty() => self.ask("x:QueuedMessage/set", json!({ "destroy": ids })).map(|_| ()),
+            Some(_) | None => Ok(()),
         }
     }
 
-    /// The mailbox sends one mail to an outside address through the submission port.
-    fn send_outside(&self, address: &str, password: &str) -> String {
-        let script = format!(
-            "F=$(mktemp); C=$(mktemp); chmod 600 \"$C\"\n\
-             printf 'user = \"%s\"\\n' '{address}:{password}' > \"$C\"\n\
-             printf 'From: {address}\\r\\nTo: {OUTSIDE}\\r\\nSubject: azworkspace vmrelay\\r\\n\\r\\nthe mail of the relay test\\r\\n' > \"$F\"\n\
-             curl -sS --ssl-reqd -k --url smtp://127.0.0.1:587 -K \"$C\" --mail-from '{address}' --mail-rcpt '{OUTSIDE}' -T \"$F\" 2>&1 && echo SENT=yes || echo SENT=no\n\
-             rm -f \"$F\" \"$C\"\n"
-        );
-        self.run(&script, 90).1
+    /// The mailbox sends one mail to an outside address.
+    fn send_outside(&self) -> Result<(), String> {
+        let account = &self.account;
+        let found = self.trial.calls(
+            &self.login,
+            &[("Identity/get", json!({ "accountId": account, "ids": null })), ("Mailbox/get", json!({ "accountId": account, "ids": null, "properties": ["role"] }))],
+        )?;
+        let identity = found[0]["list"][0]["id"].as_str().ok_or("the mailbox has no identity")?;
+        let folder = found[1]["list"].as_array().and_then(|all| all.iter().find(|one| one["role"] == "drafts")).and_then(|one| one["id"].as_str()).ok_or("no folder for drafts")?;
+        let mail = json!({
+            "mailboxIds": { folder: true },
+            "from": [{ "email": self.login.user }],
+            "to": [{ "email": OUTSIDE }],
+            "subject": "azworkspace vmrelay",
+            "bodyValues": { "text": { "value": "the mail of the relay test" } },
+            "textBody": [{ "partId": "text", "type": "text/plain" }],
+        });
+        self.trial
+            .calls(
+                &self.login,
+                &[
+                    ("Email/set", json!({ "accountId": account, "create": { "mail": mail } })),
+                    ("EmailSubmission/set", json!({ "accountId": account, "create": { "sent": { "emailId": "#mail", "identityId": identity } } })),
+                ],
+            )
+            .map(|_| ())
     }
 
-    /// The newest messages of the mailbox, as the reports of the server that come back are read: the
-    /// subject and the start of the text. The login goes in a curl config file, never into the arguments.
-    fn mailbox(&self, address: &str, password: &str) -> String {
-        let script = format!(
-            "C=$(mktemp); chmod 600 \"$C\"\n\
-             printf 'user = \"%s\"\\n' '{address}:{password}' > \"$C\"\n\
-             SESSION=$(curl -s -K \"$C\" http://127.0.0.1:8080/jmap/session)\n\
-             ACCOUNT=$(printf '%s' \"$SESSION\" | grep -o '\"urn:ietf:params:jmap:mail\":\"[^\"]*\"' | head -1 | sed 's/.*:\"\\([^\"]*\\)\"$/\\1/')\n\
-             curl -s -K \"$C\" -H 'Content-Type: application/json' -d '{{\"using\":[\"urn:ietf:params:jmap:core\",\"urn:ietf:params:jmap:mail\"],\"methodCalls\":[[\"Email/query\",{{\"accountId\":\"'\"$ACCOUNT\"'\",\"sort\":[{{\"property\":\"receivedAt\",\"isAscending\":false}}],\"limit\":6}},\"q\"],[\"Email/get\",{{\"accountId\":\"'\"$ACCOUNT\"'\",\"#ids\":{{\"resultOf\":\"q\",\"name\":\"Email/query\",\"path\":\"/ids\"}},\"properties\":[\"subject\",\"preview\",\"receivedAt\"]}},\"g\"]]}}' http://127.0.0.1:8080/jmap/ | head -c 4000\n\
-             rm -f \"$C\"\n"
-        );
-        self.run(&script, 60).1
+    /// The newest messages of the mailbox: the reports of the server come back here.
+    fn mailbox(&self) -> Result<String, String> {
+        let account = &self.account;
+        let found = self.trial.calls(
+            &self.login,
+            &[
+                ("Email/query", json!({ "accountId": account, "sort": [{ "property": "receivedAt", "isAscending": false }], "limit": 6 })),
+                (
+                    "Email/get",
+                    json!({
+                        "accountId": account,
+                        "#ids": { "resultOf": "0", "name": "Email/query", "path": "/ids" },
+                        "properties": ["subject", "preview", "receivedAt"],
+                    }),
+                ),
+            ],
+        )?;
+        Ok(found.last().map(pretty).unwrap_or_default())
     }
 
-    /// One DMARC aggregate report of `reporter.example` about `domain`, mailed to `postmaster@domain`
-    /// through the port of the other servers, as a gzip file in the mail (the usual form). It says that
-    /// `ip` sent `count` mails that failed both checks.
-    fn send_dmarc_report(&self, domain: &str, ip: &str, count: u32) -> String {
-        let script = format!(
-            "X=$(mktemp); Z=$(mktemp); M=$(mktemp)\n\
-             NOW=$(date +%s); BEGIN=$((NOW-86400)); END=$((NOW-1))\n\
-             cat > \"$X\" <<EOF\n\
-             <?xml version=\"1.0\" encoding=\"UTF-8\" ?>\n\
-             <feedback><report_metadata><org_name>reporter.example</org_name><email>noreply-dmarc@reporter.example</email><report_id>azvmrelay-$NOW</report_id><date_range><begin>$BEGIN</begin><end>$END</end></date_range></report_metadata>\n\
-             <policy_published><domain>{domain}</domain><adkim>r</adkim><aspf>r</aspf><p>none</p><sp>none</sp><pct>100</pct></policy_published>\n\
-             <record><row><source_ip>{ip}</source_ip><count>{count}</count><policy_evaluated><disposition>none</disposition><dkim>fail</dkim><spf>fail</spf></policy_evaluated></row><identifiers><header_from>{domain}</header_from></identifiers><auth_results><spf><domain>{domain}</domain><result>fail</result></spf></auth_results></record></feedback>\n\
-             EOF\n\
-             gzip -c \"$X\" | base64 > \"$Z\"\n\
-             {{\n\
-             printf 'From: noreply-dmarc@reporter.example\\r\\nTo: postmaster@{domain}\\r\\nSubject: Report Domain: {domain} Submitter: reporter.example Report-ID: azvmrelay-%s\\r\\nMessage-ID: <azvmrelay-dmarc-%s@reporter.example>\\r\\nDate: %s\\r\\nMIME-Version: 1.0\\r\\nContent-Type: multipart/mixed; boundary=\"AZB\"\\r\\n\\r\\n' \"$NOW\" \"$NOW\" \"$(date -R)\"\n\
-             printf -- '--AZB\\r\\nContent-Type: text/plain\\r\\n\\r\\nThis is a DMARC aggregate report.\\r\\n'\n\
-             printf -- '--AZB\\r\\nContent-Type: application/gzip; name=\"reporter.example!{domain}!%s!%s.xml.gz\"\\r\\nContent-Disposition: attachment; filename=\"reporter.example!{domain}!%s!%s.xml.gz\"\\r\\nContent-Transfer-Encoding: base64\\r\\n\\r\\n' \"$BEGIN\" \"$END\" \"$BEGIN\" \"$END\"\n\
-             cat \"$Z\"\n\
-             printf -- '\\r\\n--AZB--\\r\\n'\n\
-             }} > \"$M\"\n\
-             curl -sS --url smtp://127.0.0.1:25 --mail-from noreply-dmarc@reporter.example --mail-rcpt 'postmaster@{domain}' -T \"$M\" 2>&1 && echo SENT=yes || echo SENT=no\n\
-             rm -f \"$X\" \"$Z\" \"$M\"\n"
-        );
-        self.run(&script, 60).1
+    /// The ids of the DMARC reports that the server keeps, in its own order.
+    fn reports(&self) -> Result<Vec<String>, String> {
+        let found = self.ask("x:DmarcExternalReport/query", json!({}))?;
+        Ok(found["ids"].as_array().map(|ids| ids.iter().filter_map(Value::as_str).map(str::to_string).collect()).unwrap_or_default())
     }
 
-    /// The status the server gives a program that registers itself, asked from an address that is not the loopback.
-    fn register(&self) -> String {
-        let script = format!(
-            "curl -s -k --noproxy '*' -o /dev/null -w 'STATUS=%{{http_code}}' -H 'Content-Type: application/json' -d '{{\"redirect_uris\":[\"http://127.0.0.1/cb\"],\"client_name\":\"vmrelay\",\"token_endpoint_auth_method\":\"none\"}}' https://{OWN_ADDRESS}/auth/register\n"
-        );
-        self.run(&script, 30).1.split("STATUS=").nth(1).unwrap_or("no answer").trim().to_string()
+    fn log(&self) -> Result<String, String> {
+        self.trial.text(LOG, &[]).map_err(|why| format!("the log: {why}"))
     }
 
-    /// The ids of the DMARC reports the server keeps, as the tool prints them.
-    fn dmarc_ids(&self) -> Vec<String> {
-        let (_, said) = self.cli("cli query DmarcExternalReport --json 2>&1 | head -c 200000\n", 60);
-        said.split("\"id\"")
-            .skip(1)
-            .filter_map(|rest| rest.split('"').nth(1).map(str::to_string))
-            .filter(|id| !id.is_empty() && id.chars().all(|c| c.is_ascii_alphanumeric()))
-            .collect()
+    fn register(&self) -> Result<String, String> {
+        self.trial.text(REGISTER, &[])
     }
 
-    /// A mail to the mailbox itself through the port of the other servers (delivered locally).
-    fn send_local(&self, address: &str) -> String {
-        let script = format!(
-            "F=$(mktemp)\n\
-             printf 'From: probe@example.net\\r\\nTo: {address}\\r\\nSubject: azworkspace vmrelay local\\r\\n\\r\\nthe local mail of the test\\r\\n' > \"$F\"\n\
-             curl -sS --url smtp://127.0.0.1:25 --mail-from probe@example.net --mail-rcpt '{address}' -T \"$F\" 2>&1 && echo SENT=yes || echo SENT=no\n\
-             rm -f \"$F\"\n"
-        );
-        self.run(&script, 60).1
+    fn restart(&self) -> Result<(), String> {
+        self.trial.mail(program::Order::Restart, &[]).map(|_| ()).map_err(|words| format!("restart: {words}"))
     }
+
+    /// The level of the log.
+    fn set_level(&self, level: &str) -> Result<(), String> {
+        let tracers = list(self.ask("x:Tracer/get", json!({ "ids": null }))?);
+        let id = tracers.iter().find(|one| one["@type"] == "Log").and_then(|one| one["id"].as_str()).ok_or_else(|| format!("no log in {tracers:?}"))?;
+        self.change(vec![("x:Tracer/set", json!({ "update": { id: { "level": level } } }))])
+    }
+}
+
+/// How many lines of the log are about `event`.
+fn count(log: &str, event: &str) -> usize {
+    log.lines().filter(|line| line.contains(&format!("({event})"))).count()
+}
+
+/// One DMARC aggregate report of `reporter.example` about `domain`: it says that `ip` sent `count` mails that failed both checks.
+fn dmarc_report(domain: &str, ip: &str, count: u32) -> String {
+    let now = SystemPace.now();
+    let (begin, end, id) = (now - 86_400, now - 1, format!("azvmrelay-{now}-{}", ip.replace('.', "-")));
+    format!(
+        "From: {REPORTER}\nTo: postmaster@{domain}\nSubject: Report Domain: {domain} Submitter: reporter.example Report-ID: {id}\nMessage-ID: <{id}@reporter.example>\n\
+        MIME-Version: 1.0\nContent-Type: multipart/mixed; boundary=\"AZB\"\n\n\
+        --AZB\nContent-Type: text/plain\n\nThis is a DMARC aggregate report.\n\
+        --AZB\nContent-Type: text/xml; name=\"reporter.example!{domain}!{begin}!{end}.xml\"\n\
+        Content-Disposition: attachment; filename=\"reporter.example!{domain}!{begin}!{end}.xml\"\n\n\
+        <?xml version=\"1.0\" encoding=\"UTF-8\" ?>\n\
+        <feedback><report_metadata><org_name>reporter.example</org_name><email>{REPORTER}</email><report_id>{id}</report_id>\n\
+        <date_range><begin>{begin}</begin><end>{end}</end></date_range></report_metadata>\n\
+        <policy_published><domain>{domain}</domain><adkim>r</adkim><aspf>r</aspf><p>none</p><sp>none</sp><pct>100</pct></policy_published>\n\
+        <record><row><source_ip>{ip}</source_ip><count>{count}</count>\n\
+        <policy_evaluated><disposition>none</disposition><dkim>fail</dkim><spf>fail</spf></policy_evaluated></row>\n\
+        <identifiers><header_from>{domain}</header_from></identifiers>\n\
+        <auth_results><spf><domain>{domain}</domain><result>fail</result></spf></auth_results></record></feedback>\n\
+        --AZB--\n"
+    )
 }
 
 /// Waits until `done` is true or the seconds are over.
@@ -360,215 +288,172 @@ fn entry_for(domain: &str, port: u16, security: Security) -> RelayEntry {
     RelayEntry { domain: domain.to_string(), preset: None, host: "127.0.0.1".to_string(), port, security, username: RELAY_USER.to_string() }
 }
 
-/// The plan of `entry` as the app makes it (`relay_plan`), with the secret in it.
-fn plan_text(entry: &RelayEntry, password: &str) -> String {
-    let secret = Secret::new(password);
-    relay_plan(&[RelayPair { entry, secret: &secret }]).text
+/// How a relay that is set by hand is less strict than one of the app.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Lax {
+    /// The certificate is not checked.
+    Certificate,
+    /// The mail goes also without TLS.
+    Tls,
 }
 
-/// Puts a plan on the server with the script of the app (`apply_script`: the plan, then the reload).
-fn apply_text(server: &Server<'_>, text: &str) -> (bool, String) {
-    let Some(script) = apply_script(text) else { return (false, "the plan cannot go into a script".to_string()) };
-    let (code, output) = server.run(&script, 120);
-    (code == 0, output)
-}
-
-/// Puts the plan of `entry` on the server (no look first). `any_certificate` turns the check of the
-/// certificate off in the plan, for the cases where the dialogue after the handshake is the point.
-fn apply_plan(server: &Server<'_>, entry: &RelayEntry, password: &str, any_certificate: bool) -> (bool, String) {
-    let mut text = plan_text(entry, password);
-    if any_certificate {
-        text = text.replace("\"allowInvalidCerts\":false", "\"allowInvalidCerts\":true");
-    }
-    apply_text(server, &text)
-}
-
-struct Run {
-    domain_id: String,
-}
-
-fn pass(ssh: &dyn SshTransport, target: &Target, spec: &Spec, limits: &Limits) -> Result<Run, String> {
-    let host = check_host(ssh, target, limits).map_err(|w| format!("host check: {w}"))?;
-    let mut model = Install::default();
-    let mut on_event = |step: StepId, event: &Event| match event {
-        Event::Started => println!("step {} ...", step.name()),
-        Event::Done(state) => println!("step {} {}", step.name(), if *state == StepState::Changed { "changed" } else { "unchanged" }),
-        Event::Failed(words) => println!("step {} FAILED {words}", step.name()),
+/// Sets a relay on the loopback that the app would refuse.
+fn set_by_hand(server: &Server<'_>, domain: &str, port: u16, password: &str, lax: Lax) -> Result<(), String> {
+    let (name, any_certificate) = (format!("by-hand-{port}"), lax == Lax::Certificate);
+    let start_tls = match lax {
+        Lax::Certificate => "require",
+        Lax::Tls => "optional",
     };
-    let installed = install(ssh, target, spec, &host, &mut model, limits, &mut on_event).map_err(|w| format!("install: {w}"))?;
-    println!("version {}, domain id {}", installed.version, installed.domain_id);
-    Ok(Run { domain_id: installed.domain_id.clone() })
+    let of_domain = json!({ "if": format!("sender_domain == '{domain}'"), "then": format!("'{name}'") });
+    server.change(vec![
+        ("x:MtaTlsStrategy/set", json!({ "create": { "new": { "name": name, "startTls": start_tls, "allowInvalidCerts": any_certificate } } })),
+        ("x:MtaRoute/set", json!({ "create": { "new": {
+            "@type": "Relay", "name": name, "host": "127.0.0.1", "port": port, "protocol": "smtp", "implicitTls": false, "allowInvalidCerts": any_certificate,
+            "auth": { "@type": "Basic", "username": RELAY_USER, "secret": { "@type": "Value", "secret": password } },
+        } } })),
+        ("x:MtaOutboundStrategy/set", json!({ "update": { "singleton": {
+            "route": { "match": { "0": { "if": "is_local_domain(rcpt_domain)", "then": "'local'" }, "1": of_domain }, "else": "'mx'" },
+            "tls": { "match": { "0": of_domain }, "else": "'default'" },
+        } } })),
+    ])
 }
 
-/// A relay that offers no STARTTLS, a plan that asks for STARTTLS but does not require it, and one mail
-/// through it. Returns the relay (it must stay up), what it saw, and what the tool said when it did not
-/// take the plan.
-fn send_in_the_clear(server: &Server<'_>, domain: &str, address: &str, password: &str) -> (SmtpRelaySim, Vec<Seen>, Option<String>) {
+/// A relay that offers no STARTTLS, settings that ask for STARTTLS but do not require it, and one mail through it. Returns the relay (it must stay up), and
+/// what it saw.
+fn send_in_the_clear(server: &Server<'_>, domain: &str) -> Result<(SmtpRelaySim, Vec<Seen>), String> {
     let sim = SmtpRelaySim::start(RELAY_USER, RELAY_PASSWORD);
     sim.offer_starttls(false);
-    let entry = entry_for(domain, sim.port(), Security::Starttls);
-    let optional = plan_text(&entry, RELAY_PASSWORD).replace("\"startTls\":\"require\"", "\"startTls\":\"optional\"");
-    let (taken, said) = apply_text(server, &optional);
-    server.clear_queue();
-    server.send_outside(address, password);
+    set_by_hand(server, domain, sim.port(), RELAY_PASSWORD, Lax::Tls)?;
+    server.clear_queue()?;
+    server.send_outside()?;
     wait_until(45, || sim.events().iter().any(|e| matches!(e, Seen::Data(_))));
     std::thread::sleep(Duration::from_secs(4));
     let events = sim.events();
-    (sim, events, if taken { None } else { Some(said) })
+    Ok((sim, events))
 }
 
-fn run(options: &Options) -> Result<bool, String> {
+fn run(args: &[String]) -> Result<Verdict, String> {
+    let place = Place::read(args, "vmrelay", &mut |_, _, _| Ok(Flag::Other))?;
     let limits = Limits::default();
-    fs::create_dir_all(&options.work).map_err(|e| format!("cannot make {}: {e}", options.work.display()))?;
-    let known_hosts = options.work.join("known_hosts");
-    let key_path: PathBuf = match &options.key {
-        Some(path) => path.clone(),
-        None => {
-            let key = generate_and_store(&options.work, "vmrelay").map_err(|w| format!("key: {w}"))?;
-            println!("made a key: {}", key.path);
-            PathBuf::from(key.path)
-        }
-    };
-    let target = Target { host: options.host.clone(), port: options.port, user: options.user.clone(), key_path, known_hosts: known_hosts.clone() };
-    let ssh = OpenSsh::default();
-    match check_host_key(&ssh, &known_hosts, &options.host, options.port).map_err(|w| format!("host key: {w}"))? {
-        HostTrust::Pinned { fingerprint } => println!("host key {fingerprint} is the pinned one"),
-        HostTrust::New(key) => {
-            println!("the host shows the key {} ({})", key.fingerprint, key.algorithm);
-            if !options.accept_host_key {
-                return Err("compare this fingerprint with the one the host shows, then run again with --accept-host-key".to_string());
-            }
-            pin(&known_hosts, &key).map_err(|w| format!("pin: {w}"))?;
-        }
-        HostTrust::Changed { pinned, seen } => return Err(format!("the host key changed: pinned {pinned:?}, now {}", seen.fingerprint)),
-    }
-    let signed = ssh.run(&target, "echo ok", Duration::from_secs(30));
-    if signed.as_ref().map_or(true, |o| o.code != 0 || !o.stdout.contains("ok")) {
-        return Err(format!("cannot sign in as {}@{}", options.user, options.host));
-    }
-
-    let spec = Spec::new(&options.domain, Release::default(), &limits).map_err(|w| format!("spec: {w}"))?;
-    let address = format!("{}@{}", options.mailbox, options.domain);
-    let password = random_password()?;
-    let installed = pass(&ssh, &target, &spec, &limits)?;
-    create_mailbox(&ssh, &target, &options.domain, &options.mailbox, Some(&Secret::new(&password)), &limits).map_err(|w| format!("mailbox: {w}"))?;
-    println!("domain id {}", installed.domain_id);
-    let server = Server { ssh: &ssh, target: &target };
-    let mut v = Verdict { ok: true };
+    let mut v = Verdict::default();
+    let trial = place.sign_in(Way::KeyFile)?;
+    let spec = place.spec(None)?;
+    let domain = spec.domain.clone();
+    trial.lock_down()?;
+    trial.set_up(&Curl, &spec, "the mail server")?;
+    let login = trial.mailbox(&place.address())?;
+    let server = Server { trial: &trial, admin: trial.administrator()?, account: trial.account(&login)?, login };
 
     // the mail of a local delivery, for the log
-    let sent = server.send_local(&address);
-    v.say(sent.contains("SENT=yes"), "a mail to the mailbox itself is accepted by the real server");
+    let user = &server.login.user;
+    let handed = hand_in(&place.host, "probe@example.net", user, &format!("From: probe@example.net\nTo: {user}\nSubject: azworkspace vmrelay local\n\nthe local mail of the test\n"))?;
+    v.say(handed == Handed::Taken, format!("a mail to the mailbox itself is accepted by the real server: {handed:?}"));
     std::thread::sleep(Duration::from_secs(5));
 
-    // ---- 1. the plan is taken by the real tool ----
-    println!("--- 1. the plan on the real server");
+    let secret = Secret::new(RELAY_PASSWORD);
+    let set = |entries: &[&RelayEntry]| {
+        let relays: Vec<Active<'_>> = entries.iter().copied().map(|entry| Active { entry, secret: &secret }).collect();
+        trial.order(|server, known| server.set_relays(known, &relays, &mut OsRng)).map_err(|words| words.to_string())
+    };
+
+    // ---- 1. the order of the app ----
+    println!("--- 1. the order on the real server");
     let sim_plain = SmtpRelaySim::start(RELAY_USER, RELAY_PASSWORD);
     sim_plain.offer_starttls(false);
-    let entry_plain = entry_for(&options.domain, sim_plain.port(), Security::Starttls);
-    let (taken, said) = apply_plan(&server, &entry_plain, RELAY_PASSWORD, false);
-    v.say(taken, "the tool of the server takes the plan (exit 0)");
-    v.show("what the tool said", &said);
-    let back = server.plan_back();
-    v.show("the plan read back", &back);
-    let routes = between(&back, "ROUTES-BEGIN", "ROUTES-END");
-    let strategy = between(&back, "STRATEGY-BEGIN", "STRATEGY-END");
-    let tls = between(&back, "TLS-BEGIN", "TLS-END");
-    let route_name = entry_plain.route_name();
-    let route_line = routes.lines().find(|l| l.contains(&format!("\"name\":\"{route_name}\""))).unwrap_or_default();
+    let entry_plain = entry_for(&domain, sim_plain.port(), Security::Starttls);
+    let taken = set(&[&entry_plain]);
+    v.say(taken == Ok(OldRelays::Gone), format!("the server carries the order out ({taken:?})"));
+    let back = server.settings()?;
+    v.show("the strategy read back", &pretty(&back.strategy));
+    let is_ours = |one: &&Value| one["name"].as_str().is_some_and(|name| name.starts_with("relay-"));
+    let ours = |all: &[Value]| all.iter().filter(is_ours).cloned().collect::<Vec<_>>();
+    let (route, tls) = (ours(&back.routes).pop().unwrap_or_default(), ours(&back.tls).pop().unwrap_or_default());
+    let strategy = back.strategy.to_string();
+    let names = |one: &Value| one["name"].as_str().is_some_and(|name| strategy.contains(&format!("'{name}'")));
     v.say(
-        route_line.contains("\"host\":\"127.0.0.1\"") && route_line.contains(&format!("\"port\":{}", entry_plain.port)) && route_line.contains("\"implicitTls\":false") && route_line.contains("\"allowInvalidCerts\":false"),
-        format!("the route {route_name} holds the host, the port and the check of the certificate of the plan: {route_line}"),
+        route["host"] == "127.0.0.1" && route["port"] == entry_plain.port && route["implicitTls"] == false && route["allowInvalidCerts"] == false,
+        format!("the route holds the host, the port and the check of the certificate: {}", route["name"]),
     );
-    v.say(strategy.contains(&format!("sender_domain == '{}'", options.domain)) && strategy.contains(&format!("'{route_name}'")), "the strategy holds the rule that sends the sender domain to the route");
-    v.say(strategy.contains("'relay-tls'"), "the strategy holds the rule for the TLS strategy of the relay");
-    let tls_line = tls.lines().find(|l| l.contains("\"name\":\"relay-tls\"")).unwrap_or_default();
-    v.say(tls_line.contains("\"startTls\":\"require\"") && tls_line.contains("\"allowInvalidCerts\":false"), format!("the TLS strategy of the relay requires STARTTLS and checks the certificate: {tls_line}"));
-    let (taken_again, said_again) = apply_plan(&server, &entry_plain, RELAY_PASSWORD, false);
-    v.show("what the tool said the second time", &said_again);
-    let back_again = server.plan_back();
-    v.say(taken_again && back_again == back, "a second apply of the same plan is taken and changes nothing that can be read back");
+    v.say(strategy.contains(&format!("sender_domain == '{domain}'")) && names(&route), "the strategy holds the rule that sends the sender domain to the route");
+    v.say(names(&tls), "the strategy holds the rule for the TLS strategy of the relay");
+    v.say(tls["startTls"] == "require" && tls["allowInvalidCerts"] == false, format!("the TLS strategy of the relay requires STARTTLS and checks the certificate: {tls}"));
+    let again = set(&[&entry_plain]);
+    let back_again = server.settings()?;
+    v.say(
+        again == Ok(OldRelays::Gone) && ours(&back_again.routes).len() == ours(&back.routes).len() && back_again.routes.iter().all(|one| one["name"] != route["name"]),
+        format!("a second order takes the route of the first one out ({again:?})"),
+    );
 
     // ---- 2. the mail goes through the relay and not past it ----
     println!("--- 2a. a relay that offers no STARTTLS");
-    server.clear_queue();
+    server.clear_queue()?;
     let mark = sim_plain.events().len();
-    let sent = server.send_outside(&address, &password);
-    v.say(sent.contains("SENT=yes"), "the mailbox hands the mail to the real server");
-    v.show("what curl said", &sent);
+    server.send_outside()?;
+    v.say(true, "the mailbox hands the mail to the real server");
     wait_until(45, || after(&sim_plain, mark).iter().any(|e| matches!(e, Seen::Ehlo(_))));
     std::thread::sleep(Duration::from_secs(6));
     let events = after(&sim_plain, mark);
     v.show("what the relay saw", &format!("{events:?}"));
     v.say(events.iter().any(|e| matches!(e, Seen::Connected)), "the real server connected to the relay (the route is used)");
     v.say(!has_mail(&events) && !has_login(&events), "the relay saw no MAIL FROM, no DATA and no login: nothing was sent unprotected");
-    let queue = server.queue();
+    let queue = server.queue()?;
     v.show("the queue", &queue);
     std::thread::sleep(Duration::from_secs(8));
-    let reports = server.mailbox(&address, &password);
+    let reports = server.mailbox()?;
     v.show("the newest messages of the mailbox (the report of the server comes back here)", &reports);
     let lower = format!("{queue}\n{reports}").to_lowercase();
     v.say(lower.contains("tls"), "the queue or the report that came back names the protection as the reason");
 
     println!("--- 2b. a relay that offers STARTTLS and then refuses it");
-    server.clear_queue();
+    server.clear_queue()?;
     sim_plain.offer_starttls(true);
     let mark = sim_plain.events().len();
-    server.send_outside(&address, &password);
+    server.send_outside()?;
     wait_until(45, || after(&sim_plain, mark).iter().any(|e| matches!(e, Seen::Ehlo(_))));
     std::thread::sleep(Duration::from_secs(6));
     let events = after(&sim_plain, mark);
     v.show("what the relay saw", &format!("{events:?}"));
     v.say(!has_mail(&events) && !has_login(&events), "a relay that refuses STARTTLS sees no MAIL FROM, no DATA and no login");
-    let queue = server.queue();
+    let queue = server.queue()?;
     v.show("the queue", &queue);
 
     println!("--- 2c. a relay with a certificate nobody trusts");
     let pki = TestPki::new(&["127.0.0.1", "localhost"])?;
     let sim_tls = SmtpRelaySim::start(RELAY_USER, RELAY_PASSWORD);
     sim_tls.enable_tls(pki.server_config()?);
-    let entry_tls = entry_for(&options.domain, sim_tls.port(), Security::Starttls);
-    let (taken, said) = apply_plan(&server, &entry_tls, RELAY_PASSWORD, false);
-    v.say(taken, "the plan for the TLS relay is taken");
-    v.show("what the tool said", &said);
-    server.clear_queue();
+    let entry_tls = entry_for(&domain, sim_tls.port(), Security::Starttls);
+    let taken = set(&[&entry_tls]);
+    v.say(taken.is_ok(), format!("the order for the TLS relay is carried out ({taken:?})"));
+    server.clear_queue()?;
     let mark = sim_tls.events().len();
-    server.send_outside(&address, &password);
+    server.send_outside()?;
     wait_until(45, || after(&sim_tls, mark).iter().any(|e| matches!(e, Seen::StartTls)));
     std::thread::sleep(Duration::from_secs(6));
     let events = after(&sim_tls, mark);
     v.show("what the relay saw", &format!("{events:?}"));
     v.say(events.iter().any(|e| matches!(e, Seen::StartTls)), "the real server asks for STARTTLS");
     v.say(!events.iter().any(|e| matches!(e, Seen::TlsEstablished)) && !has_login(&events) && !has_mail(&events), "the real server refuses the certificate: no handshake, no login, no mail");
-    let queue = server.queue();
+    let queue = server.queue()?;
     v.show("the queue", &queue);
 
     // ---- 5. the look at the relay, from the server, over TLS ----
     println!("--- 5. the look at the relay (openssl s_client on the server)");
-    let secret = Secret::new(RELAY_PASSWORD);
     let wrong = Secret::new("not-the-password");
-    let look = |entry: &RelayEntry, secret: &Secret| look_at_relay(&ssh, &target, entry, secret, &limits).map_err(|w| w.to_string());
+    let look = |entry: &RelayEntry, secret: &Secret| look_at_relay(&*trial.ssh, &trial.target, entry, secret, &limits).map_err(|w| w.to_string());
     let untrusted = look(&entry_tls, &secret);
     v.say(matches!(untrusted, Ok(RelayVerdict::TlsFailed)), format!("a certificate nobody trusts says TlsFailed ({untrusted:?})"));
     v.say(sim_tls.logins().is_empty(), "the login was not tried over a connection with a certificate nobody trusts");
     sim_plain.offer_starttls(false);
     let no_starttls = look(&entry_plain, &secret);
     v.say(matches!(no_starttls, Ok(RelayVerdict::NoTls)), format!("a relay that offers no STARTTLS says NoTls ({no_starttls:?})"));
-    let closed = entry_for(&options.domain, azul_testroom::CLOSED_PORT, Security::Starttls);
+    let closed = entry_for(&domain, azul_testroom::CLOSED_PORT, Security::Starttls);
     let blocked = look(&closed, &secret);
     v.say(matches!(blocked, Ok(RelayVerdict::PortBlocked)), format!("a port where nothing listens says PortBlocked ({blocked:?})"));
-    let applied = switch_on(&ssh, &target, Active { entry: &entry_plain, secret: &secret }, &[], &limits).map_err(|w| w.to_string());
-    v.say(matches!(applied, Ok(Switch::NotReady(RelayVerdict::NoTls))), format!("the app's own switch-on refuses a relay without STARTTLS and changes nothing ({applied:?})"));
 
     // the authority of the relay goes into the store of the system, as the owner of a private relay would do it
     println!("--- the authority of the test relay is trusted by the system");
-    let install_ca = format!(
-        "{PRELUDE}$SUDO mkdir -p /usr/local/share/ca-certificates\n$SUDO tee /usr/local/share/ca-certificates/azlin-relay-test.crt >/dev/null <<'CA_PEM'\n{}CA_PEM\n$SUDO update-ca-certificates 2>&1 | tail -n 3\n",
-        pki.ca_pem
-    );
-    let (code, said) = server.run(&install_ca, 120);
-    v.say(code == 0, "the authority is in the store of the system");
-    v.show("update-ca-certificates", &said);
+    let trusted = trial.text(TRUST, pki.ca_pem.as_bytes());
+    v.say(trusted.is_ok(), format!("the authority is in the store of the system: {trusted:?}"));
     let ready = look(&entry_tls, &secret);
     v.say(matches!(ready, Ok(RelayVerdict::Ready)), format!("a trusted certificate and a right login say Ready ({ready:?})"));
     let bad_login = look(&entry_tls, &wrong);
@@ -576,20 +461,18 @@ fn run(options: &Options) -> Result<bool, String> {
     let sim_implicit = SmtpRelaySim::start(RELAY_USER, RELAY_PASSWORD);
     sim_implicit.enable_tls(pki.server_config()?);
     sim_implicit.implicit_tls(true);
-    let entry_implicit = entry_for(&options.domain, sim_implicit.port(), Security::Tls);
+    let entry_implicit = entry_for(&domain, sim_implicit.port(), Security::Tls);
     let implicit = look(&entry_implicit, &secret);
     v.say(matches!(implicit, Ok(RelayVerdict::Ready)), format!("TLS from the first byte says Ready ({implicit:?})"));
     v.say(!sim_tls.saw_mail() && !sim_implicit.saw_mail(), "no look sent a mail");
 
-    // ---- 2d. the app's own switch-on, with the look first, and the real server's trust ----
-    println!("--- 2d. the app switches the relay on (look first) and the real server decides about the certificate");
-    server.clear_queue();
+    // ---- 2d. the order of the app and the real server's trust ----
+    println!("--- 2d. the relay is ordered and the real server decides about the certificate");
+    server.clear_queue()?;
     let mark = sim_tls.events().len();
-    let on = switch_on(&ssh, &target, Active { entry: &entry_tls, secret: &secret }, &[], &limits).map_err(|w| w.to_string());
-    v.say(matches!(on, Ok(Switch::On)), format!("the look says Ready and the plan is put on the server ({on:?})"));
-    // the look made one connection of its own: only what comes after it is the server's
-    let mark = mark.max(sim_tls.events().len());
-    server.send_outside(&address, &password);
+    let on = set(&[&entry_tls]);
+    v.say(on.is_ok(), format!("the relay that is ready is ordered ({on:?})"));
+    server.send_outside()?;
     wait_until(45, || after(&sim_tls, mark).iter().any(|e| matches!(e, Seen::StartTls)));
     std::thread::sleep(Duration::from_secs(8));
     let mut events = after(&sim_tls, mark);
@@ -597,10 +480,10 @@ fn run(options: &Options) -> Result<bool, String> {
     v.show("what the relay saw", &format!("{events:?}"));
     if !trusted {
         println!("NOTE the real server did not take the authority from the store of the system; it is started again once to read the store");
-        let _ = server.run(&format!("{PRELUDE}$SUDO systemctl restart stalwart.service; sleep 5\n"), 90);
-        server.clear_queue();
+        server.restart()?;
+        server.clear_queue()?;
         let mark = sim_tls.events().len();
-        server.send_outside(&address, &password);
+        server.send_outside()?;
         wait_until(45, || after(&sim_tls, mark).iter().any(|e| matches!(e, Seen::StartTls)));
         std::thread::sleep(Duration::from_secs(8));
         events = after(&sim_tls, mark);
@@ -610,11 +493,11 @@ fn run(options: &Options) -> Result<bool, String> {
     println!("NOTE the real server {} the authority of the system's store for the relay", if trusted { "uses" } else { "does not use" });
     if trusted {
         v.say(events.iter().any(|e| matches!(e, Seen::Data(_))), "the message went through the relay: the relay saw the data");
-        v.say(events.iter().any(|e| matches!(e, Seen::Auth { ok: true, .. })), "the real server logged in with the secret of the plan");
+        v.say(events.iter().any(|e| matches!(e, Seen::Auth { ok: true, .. })), "the real server logged in with the secret of the order");
     } else {
         v.say(!has_login(&events) && !has_mail(&events), "the real server keeps checking the certificate against its own list of authorities: nothing was sent");
     }
-    v.show("the queue", &server.queue());
+    v.show("the queue", &server.queue()?);
 
     // ---- 2e. what the queue says after a wrong login, a 4xx and a 5xx (the certificate is not checked) ----
     println!("--- 2e. the answers of a relay, read in the queue (the plan does not check the certificate here)");
@@ -631,16 +514,14 @@ fn run(options: &Options) -> Result<bool, String> {
         if let Some(rcpt) = rcpt.clone() {
             sim.recipients(rcpt);
         }
-        let entry = entry_for(&options.domain, sim.port(), Security::Starttls);
-        let (taken, said) = apply_plan(&server, &entry, password_in_plan, true);
-        v.say(taken, format!("{what}: the plan is taken"));
-        if !taken {
-            v.show("what the tool said", &said);
+        let taken = set_by_hand(&server, &domain, sim.port(), password_in_plan, Lax::Certificate);
+        v.say(taken.is_ok(), format!("{what}: the settings are taken ({taken:?})"));
+        if taken.is_err() {
             kept.push(sim);
             continue;
         }
-        server.clear_queue();
-        server.send_outside(&address, &password);
+        server.clear_queue()?;
+        server.send_outside()?;
         wait_until(45, || sim.events().iter().any(|e| matches!(e, Seen::Auth { .. } | Seen::TlsEstablished | Seen::StartTls)));
         std::thread::sleep(Duration::from_secs(8));
         let events = sim.events();
@@ -651,114 +532,88 @@ fn run(options: &Options) -> Result<bool, String> {
             Some(Rcpt::Refuse(code, _)) => v.say(events.iter().any(|e| matches!(e, Seen::RcptTo(_, c) if c == code)) && !events.iter().any(|e| matches!(e, Seen::Data(_))), "the real server tried the recipient and the relay refused it"),
             Some(Rcpt::Accept) => v.say(events.iter().any(|e| matches!(e, Seen::Data(_))), "the relay took the message"),
         }
-        v.show(&format!("{what}: the queue"), &server.queue());
+        v.show(&format!("{what}: the queue"), &server.queue()?);
         if matches!(rcpt, Some(Rcpt::Refuse(..))) {
             std::thread::sleep(Duration::from_secs(6));
-            v.show(&format!("{what}: the newest messages of the mailbox"), &server.mailbox(&address, &password));
+            v.show(&format!("{what}: the newest messages of the mailbox"), &server.mailbox()?);
         }
         kept.push(sim);
     }
 
     // ---- 2f. TLS is asked for but not required: a relay that offers none gets the mail in the clear ----
     println!("--- 2f. STARTTLS is optional in the plan and the relay offers none");
-    let (sim_clear, events, said) = send_in_the_clear(&server, &options.domain, &address, &password);
-    v.say(said.is_none(), "the plan with STARTTLS as optional is taken");
+    let (sim_clear, events) = send_in_the_clear(&server, &domain)?;
     v.show("what the relay saw", &format!("{events:?}"));
     v.say(events.iter().any(|e| matches!(e, Seen::Data(_))) && !events.iter().any(|e| matches!(e, Seen::StartTls)), "the message went to the relay in the clear, as the plan allowed");
     kept.push(sim_clear);
 
     // ---- 2g. the same, with the log at debug level: this is where the server names a delivery without TLS ----
     println!("--- 2g. the log at debug level names a delivery without TLS");
-    let set_level = |level: &str| {
-        let body = format!(
-            "ID=$(cli query Tracer --json 2>&1 | grep -o '\"id\":\"[^\"]*\"' | head -n 1 | cut -d'\"' -f4)\ncli update Tracer \"$ID\" --field level={level} 2>&1\ncli create Action/ReloadSettings --json '{{}}' 2>&1\n"
-        );
-        server.cli(&body, 60)
-    };
-    let (code, said) = set_level("debug");
-    v.say(code == 0, "the level of the log is set to debug and the settings are reloaded");
-    v.show("what the tool said", &said);
-    let (sim_debug, events, _) = send_in_the_clear(&server, &options.domain, &address, &password);
+    const UNAVAILABLE: &str = "delivery.start-tls-unavailable";
+    server.set_level("debug")?;
+    let (sim_debug, events) = send_in_the_clear(&server, &domain)?;
     v.say(events.iter().any(|e| matches!(e, Seen::Data(_))), "a second message went to the relay in the clear");
     kept.push(sim_debug);
-    let unavailable = "grep -c '(delivery.start-tls-unavailable)'";
-    let count_line = format!("{PRELUDE}$SUDO sh -c 'cat /var/log/stalwart/stalwart.log* 2>/dev/null' | {unavailable} || true\n");
-    let mut seen_unavailable = server.run(&count_line, 60).1.trim().parse::<u32>().unwrap_or(0);
-    if seen_unavailable == 0 {
+    if count(&server.log()?, UNAVAILABLE) == 0 {
         println!("NOTE the log level is not taken from a reload; the service is started again once");
-        let _ = server.run(&format!("{PRELUDE}$SUDO systemctl restart stalwart.service; sleep 6\n"), 90);
-        let (sim_again, events, _) = send_in_the_clear(&server, &options.domain, &address, &password);
+        server.restart()?;
+        let (sim_again, events) = send_in_the_clear(&server, &domain)?;
         v.say(events.iter().any(|e| matches!(e, Seen::Data(_))), "a third message went to the relay in the clear");
         kept.push(sim_again);
-        seen_unavailable = server.run(&count_line, 60).1.trim().parse::<u32>().unwrap_or(0);
     }
-    v.say(seen_unavailable >= 1, format!("the log names the delivery without TLS ({seen_unavailable} lines of delivery.start-tls-unavailable)"));
-    let (_, line) = server.run(&format!("{PRELUDE}$SUDO sh -c 'cat /var/log/stalwart/stalwart.log* 2>/dev/null' | grep '(delivery.start-tls-unavailable)' | cut -c1-700 | tail -n 2\n"), 60);
-    v.show("the line as the server writes it", &line);
-    let (code, said) = set_level("info");
-    v.say(code == 0, "the level of the log is back at info");
-    v.show("what the tool said", &said);
+    let log = server.log()?;
+    v.say(count(&log, UNAVAILABLE) >= 1, format!("the log names the delivery without TLS ({} lines of {UNAVAILABLE})", count(&log, UNAVAILABLE)));
+    v.show("a line as the server writes it", log.lines().rfind(|line| line.contains(UNAVAILABLE)).unwrap_or_default());
+    server.set_level("info")?;
 
     // ---- 3. switched off ----
     println!("--- 3. the relay is switched off");
-    let off = switch_off(&ssh, &target, &[], &limits).map_err(|w| w.to_string());
-    v.say(off.is_ok(), format!("the app puts the plan without a relay on the server ({off:?})"));
-    let back = server.plan_back();
-    let strategy = between(&back, "STRATEGY-BEGIN", "STRATEGY-END");
-    v.show("the strategy read back", strategy);
-    v.say(!strategy.contains(&format!("sender_domain == '{}'", options.domain)) && !strategy.contains(&route_name), "the strategy holds no rule for the domain any more");
+    let off = set(&[]);
+    v.say(off.is_ok(), format!("the order without a relay is carried out ({off:?})"));
+    let strategy = server.settings()?.strategy;
+    v.show("the strategy read back", &pretty(&strategy));
+    let strategy = strategy.to_string();
+    v.say(!strategy.contains(&format!("sender_domain == '{domain}'")) && !strategy.contains("'relay-") && !strategy.contains("'by-hand"), "the strategy holds no rule for the domain any more");
     // no relay of the test may see a connection from now on: not the ones that are still up, and not the new one
     let sim_off = SmtpRelaySim::start(RELAY_USER, RELAY_PASSWORD);
-    server.clear_queue();
+    server.clear_queue()?;
     let sims: Vec<&SmtpRelaySim> = [&sim_plain, &sim_tls, &sim_implicit, &sim_off].into_iter().chain(kept.iter()).collect();
     let marks: Vec<usize> = sims.iter().map(|sim| sim.events().len()).collect();
     // the server looks for the MX records of the recipient's domain when it sends directly: the log counts it
-    let lookups = || server.run(&format!("{PRELUDE}$SUDO sh -c 'cat /var/log/stalwart/stalwart.log* 2>/dev/null' | grep -c '(delivery.mx-lookup-failed)' || true\n"), 60).1.trim().parse::<u32>().unwrap_or(0);
-    let lookups_before = lookups();
-    let sent = server.send_outside(&address, &password);
-    v.say(sent.contains("SENT=yes"), "the mailbox hands the mail to the real server");
+    let lookups = || server.log().map(|log| count(&log, "delivery.mx-lookup-failed"));
+    let lookups_before = lookups()?;
+    server.send_outside()?;
     std::thread::sleep(Duration::from_secs(12));
     let touched = sims.iter().zip(&marks).filter(|(sim, mark)| sim.events().len() > **mark).count();
     v.say(touched == 0, format!("the mail did not go to any relay ({touched} of {} relays saw a connection)", sims.len()));
-    v.show("the queue (the mail goes out directly, to a domain that does not exist)", &server.queue());
-    let lookups_after = lookups();
+    v.show("the queue (the mail goes out directly, to a domain that does not exist)", &server.queue()?);
+    let lookups_after = lookups()?;
     v.say(lookups_after > lookups_before, format!("the mail left directly: the server looked for the MX records of the recipient's domain ({lookups_before} lookups before, {lookups_after} after)"));
-    let (_, direct) = server.run(&format!("{PRELUDE}$SUDO sh -c 'cat /var/log/stalwart/stalwart.log* 2>/dev/null' | grep -E '\\((delivery\\.mx-lookup-failed|delivery\\.dsn-perm-fail)\\)' | cut -c1-360 | tail -n 2\n"), 60);
-    v.show("the last lines of the log about it", &direct);
 
     // ---- 4. the log patterns against the real log ----
     println!("--- 4. the counts of the reputation panel against the real log");
-    let (_, tracer) = server.cli("ID=$(cli query Tracer --json 2>&1 | grep -o '\"id\":\"[^\"]*\"' | head -n 1 | cut -d'\"' -f4); cli get Tracer \"$ID\" --json 2>&1 | head -c 800\n", 60);
-    v.show("where the server writes its log (Tracer)", &tracer);
-    let (_, files) = server.run(&format!("{PRELUDE}$SUDO ls -la /var/log/stalwart 2>&1 | head -n 20\n"), 60);
-    v.show("the log directory of the server", &files);
-    let (_, shape) = server.run(
-        &format!(
-            "{PRELUDE}T=$(mktemp)\n\
-             $SUDO sh -c 'cat /var/log/stalwart/stalwart.log* 2>/dev/null' > \"$T\"\n\
-             wc -l \"$T\"\n\
-             echo '== the first lines'; head -n 6 \"$T\" | cut -c1-420\n\
-             echo '== the names of the events (count, name)'; grep -o -E '\\([a-z]+\\.[a-z0-9-]+\\)' \"$T\" | sort | uniq -c | sort -rn | head -n 70\n\
-             rm -f \"$T\"\n"
-        ),
-        90,
-    );
-    v.show("the real log files of the server", &shape);
-    let (_, lines) = server.run(
-        &format!(
-            "{PRELUDE}$SUDO sh -c 'cat /var/log/stalwart/stalwart.log* 2>/dev/null' | grep -E '\\((delivery\\.(delivered|dsn-perm-fail|start-tls-error|start-tls-unavailable|start-tls-disabled|rcpt-to-rejected|auth-failed|mx-lookup-failed)|queue\\.rescheduled)\\)' | cut -c1-800\n"
-        ),
-        60,
-    );
-    println!("  | the lines of the events that are counted (all of them):");
-    for line in lines.lines() {
-        println!("  |   {line}");
+    let log = server.log()?;
+    let mut events: BTreeMap<&str, usize> = BTreeMap::new();
+    for name in log.lines().filter_map(|line| line.split_once('(')?.1.split_once(')')).map(|(name, _)| name) {
+        *events.entry(name).or_default() += 1;
     }
-    let (code, counted) = server.run(&delivery_script(24), 90);
-    let found = parse_delivery(&counted, &limits);
-    v.show("the answer of delivery_script(24)", &counted);
-    v.say(code == 0 && found.is_some(), format!("the script runs and its answer is read ({found:?})"));
-    if let Some(found) = found {
+    v.show("the first lines of the real log", &log.lines().take(6).collect::<Vec<_>>().join("\n"));
+    v.show("the names of the events, and how many lines each has", &format!("{events:?}"));
+    println!("  | the lines of the events that are counted (all of them):");
+    for line in log.lines().filter(|line| line.contains("(delivery.") || line.contains("(queue.")) {
+        println!("  |   {}", line.chars().take(800).collect::<String>());
+    }
+    let about = DnsName::try_from(domain.clone()).map_err(|error| format!("{domain}: {error}"))?;
+    let reputation = || -> Result<Reputation, String> {
+        let order = Order::LookReputation { names: Vec::new(), domain: about.clone() };
+        let Done::Reputation(found) = trial.order(|server, known| server.watch(known, order, &mut OsRng)).map_err(|words| words.to_string())? else {
+            return Err("the answer of another order".to_string());
+        };
+        Ok(found)
+    };
+    let before = reputation()?;
+    v.say(matches!(before.deliveries, Look::Known(_)), format!("the order counts the log ({:?})", before.deliveries));
+    if let Look::Known(found) = before.deliveries {
         v.say(found.delivered >= 3, format!("the real log counts the delivered mail: the three that went through the relay ({} delivered)", found.delivered));
         v.say(found.deferred >= 4, format!("the real log counts the attempts that wait for another try: the 454, the certificate, the login and the 451 ({} deferred)", found.deferred));
         v.say(found.bounced >= 3, format!("the real log counts the mail that was refused for good: no STARTTLS, the 554 and the address that does not exist ({} bounced)", found.bounced));
@@ -766,168 +621,102 @@ fn run(options: &Options) -> Result<bool, String> {
     }
 
     // ---- 6. the DMARC reports the server has read ----
-    println!("--- 6. a DMARC report that comes in at postmaster@{} is read back", options.domain);
-    let known_before = server.dmarc_ids().len();
-    let (_, settings) = server.cli("cli get ReportSettings --json 2>&1 | head -c 1500\n", 60);
-    v.show("the settings of the reports (ReportSettings)", &settings);
-    for (what, body) in [
-        ("the plain query", "cli query DmarcExternalReport 2>&1 | head -c 600\n"),
-        ("the query with --json", "cli query DmarcExternalReport --json 2>&1 | head -c 600\n"),
-        ("the query with --json and --fields id", "cli query DmarcExternalReport --json --fields id 2>&1 | head -c 600\n"),
-        ("the query of the script (a domain filter)", "cli query DmarcExternalReport --json --fields id --where 'domain=example.test' 2>&1 | head -c 600\n"),
-    ] {
-        let (_, said) = server.cli(body, 60);
-        v.show(what, &said);
-    }
+    println!("--- 6. a DMARC report that comes in at postmaster@{} is read back", domain);
+    let known_before = server.reports()?.len();
+    let postmaster = format!("postmaster@{domain}");
+    let report = |ip: &str, count: u32| hand_in(&place.host, REPORTER, &postmaster, &dmarc_report(&domain, ip, count));
+    let keeps = |more: usize| wait_until(40, || server.reports().is_ok_and(|ids| ids.len() >= known_before + more));
     let reporter_ip = "198.51.100.23";
-    let sent = server.send_dmarc_report(&options.domain, reporter_ip, 7);
-    v.show("what the server said to the mail with the report", &sent);
-    v.say(sent.contains("SENT=yes"), "postmaster@ takes the mail with the report");
-    let came = wait_until(40, || server.dmarc_ids().len() > known_before);
-    v.say(came, "the server keeps the report as an object (DmarcExternalReport)");
-    let ids = server.dmarc_ids();
-    if let Some(id) = ids.first() {
-        let (_, plain) = server.cli(&format!("cli get DmarcExternalReport '{id}' 2>&1 | head -c 2500\n"), 60);
-        v.show("cli get DmarcExternalReport (as text)", &plain);
-        let (_, json) = server.cli(&format!("cli get DmarcExternalReport '{id}' --json 2>&1 | head -c 2500\n"), 60);
-        v.show("cli get DmarcExternalReport --json", &json);
-    }
-    // the script takes the first ids: the tool must list the newest report first
+    let handed = report(reporter_ip, 7)?;
+    v.say(handed == Handed::Taken, format!("postmaster@ takes the mail with the report: {handed:?}"));
+    v.say(keeps(1), "the server keeps the report as an object (DmarcExternalReport)");
+    // the order takes the first reports: the server must list the newest one first
     std::thread::sleep(Duration::from_secs(2));
     let second_ip = "198.51.100.24";
-    let sent_again = server.send_dmarc_report(&options.domain, second_ip, 3);
-    v.say(sent_again.contains("SENT=yes"), "postmaster@ takes a second report");
-    v.say(wait_until(40, || server.dmarc_ids().len() >= known_before + 2), "the server keeps the second report as well");
-    let ids = server.dmarc_ids();
+    let handed = report(second_ip, 3)?;
+    v.say(handed == Handed::Taken, format!("postmaster@ takes a second report: {handed:?}"));
+    v.say(keeps(2), "the server keeps the second report as well");
+    let ids = server.reports()?;
     if let Some(first) = ids.first() {
-        let (_, json) = server.cli(&format!("cli get DmarcExternalReport '{first}' --json 2>&1 | head -c 3000\n"), 60);
-        v.say(json.contains(second_ip), format!("the id that the tool lists first is the newest report (ids in the order of the tool: {ids:?})"));
+        let kept = server.ask("x:DmarcExternalReport/get", json!({ "ids": [first] }))?;
+        v.show("the report that the server lists first", &pretty(&kept));
+        v.say(kept.to_string().contains(second_ip), format!("it is the newest one (the ids in the order of the server: {ids:?})"));
     }
-    match dmarc_script(&options.domain) {
-        Some(script) => {
-            let (code, answer) = server.run(&script, 120);
-            let cut: String = answer.chars().take(2500).collect();
-            v.show("the answer of dmarc_script", &cut);
-            let read = parse_reports(&answer, &options.domain, &limits);
-            v.say(code == 0 && read.asked, format!("the script runs and the tool answered the question (exit {code}, asked {})", read.asked));
-            v.say(read.reports.len() >= 2, format!("both reports are read back ({} reports, {} unreadable)", read.reports.len(), read.unreadable));
-            v.say(read.unreadable == 0, "no answer of the tool is left unread");
-            let row = read.reports.iter().flat_map(|r| r.rows.iter()).find(|row| row.source_ip == reporter_ip);
-            v.say(row.is_some_and(|row| row.count == 7 && !row.dkim_pass && !row.spf_pass), format!("the row of the sending address has its count and both checks failed ({row:?})"));
-            let other = read.reports.iter().flat_map(|r| r.rows.iter()).find(|row| row.source_ip == second_ip);
-            v.say(other.is_some_and(|row| row.count == 3), format!("the row of the second report is there ({other:?})"));
+    let after = reputation()?;
+    match (&before.reports, &after.reports) {
+        (Look::Known(old), Look::Known(new)) => {
+            v.say(new.reports == old.reports + 2, format!("the order reads both reports ({} before, {} now)", old.reports, new.reports));
+            v.say(new.unreadable == old.unreadable, format!("no report is left unread ({} before, {} now)", old.unreadable, new.unreadable));
+            for (ip, count) in [(reporter_ip, 7), (second_ip, 3)] {
+                // a computer that was used before has the reports of the runs before
+                let of = |reports: &Reports| reports.senders.iter().find(|sender| sender.address.to_string() == ip).map_or((0, 0), |sender| (sender.messages, sender.passed));
+                let (was, now) = (of(old), of(new));
+                v.say(now.0 == was.0 + count && now.1 == was.1, format!("{ip} has {count} messages more, and none of them passed ({was:?} before, {now:?} now)"));
+            }
         }
-        None => v.say(false, "the domain of the test makes a script"),
+        (before, after) => v.say(false, format!("the order gives the sum of the reports ({before:?} before, {after:?} after)")),
     }
 
-    // ---- 7. a server that was set up before the group postmaster ----
-    println!("--- 7. the Configure step looks at the group postmaster and puts it back");
-    let host = check_host(&ssh, &target, &limits).map_err(|w| format!("host check: {w}"))?;
-    let triple = triple_for(&host.report.arch).map_err(|w| format!("triple: {w}"))?;
-    let look = |what: &str| check_step(&ssh, &target, &spec, StepId::Configure, triple, &limits).map_err(|w| format!("{what}: {w}"));
-    match look("look with the group") {
-        Ok(report) => v.say(report.state == Some(CheckState::Unchanged) && report.drift.is_empty(), format!("a server with the group is looked at as done ({:?}, drift {:?})", report.state, report.drift)),
-        Err(e) => v.say(false, e),
-    }
-    let (_, accounts) = server.cli("cli query Account --json --fields name 2>&1 | head -c 1500\n", 60);
-    v.show("the accounts as the tool prints them", &accounts);
-    v.say(accounts.contains("\"postmaster\""), "the group postmaster is among the accounts");
-    // an old server: the group is taken away
-    let take = "ID=$(cli query Account --json --fields name 2>/dev/null | tr '{}' '\\n\\n' | grep '\"name\": *\"postmaster\"' | sed -n 's/.*\"id\": *\"\\([a-z0-9]*\\)\".*/\\1/p' | head -n 1)\n\
-                echo \"GROUP-ID=$ID\"\n\
-                [ -n \"$ID\" ] && cli delete Account --ids \"$ID\" 2>&1 | head -c 400\n";
-    let (_, taken_away) = server.cli(take, 60);
-    v.show("the group is taken away", &taken_away);
-    let refused = server.send_dmarc_report(&options.domain, "198.51.100.25", 1);
-    v.show("a report to the address without the group", &refused);
-    v.say(refused.contains("SENT=no"), "without the group the server refuses the mail of a report (the finding of case 6)");
-    match look("look without the group") {
-        Ok(report) => {
-            v.say(report.state == Some(CheckState::Drift), format!("the look of the old server says drift ({:?})", report.state));
-            v.say(report.drift.iter().any(|d| d == "account:postmaster"), format!("the drift names the group ({:?})", report.drift));
+    // ---- 7. somebody took the group postmaster away ----
+    println!("--- 7. the set-up looks at the group postmaster and puts it back");
+    let mail = MailServer { orders: &trial, http: &Curl, spec: &spec };
+    let look = || -> Result<Stand, String> { mail.look().map_err(|words| format!("look: {words}")) };
+    let parts = |stand: &Stand| stand.differs.iter().map(|difference| difference.part).collect::<BTreeSet<Part>>();
+    let stand = look()?;
+    v.say(stand.differs.is_empty(), format!("the look finds the mail server as the app makes it ({:?})", stand.differs));
+    let program::Program::Is(version) = stand.program else { return Err(format!("no mail server of the app: {:?}", stand.program)) };
+    let host = DnsName::try_from(spec.mail_host.clone()).map_err(|error| format!("{}: {error}", spec.mail_host))?;
+    // the order behind "Restore" in the app
+    let restore = || -> Result<Stand, String> {
+        match trial.mail(program::Order::SetUp { version, domain: about.clone(), host: host.clone() }, &[]) {
+            Ok(program::Done::SetUp(stand)) => Ok(stand),
+            Ok(other) => Err(format!("restore: the answer of another order: {other:?}")),
+            Err(words) => Err(format!("restore: {words}")),
         }
-        Err(e) => v.say(false, e),
-    }
-    match apply_step(&ssh, &target, &spec, StepId::Configure, triple, &limits) {
-        Ok(state) => v.say(state == StepState::Changed, format!("the apply of the step makes the group ({state:?})")),
-        Err(w) => v.say(false, format!("the apply of the step failed: {w}")),
-    }
-    match look("look after the repair") {
-        Ok(report) => v.say(report.state == Some(CheckState::Unchanged) && report.drift.is_empty(), format!("the look after the repair says done ({:?}, drift {:?})", report.state, report.drift)),
-        Err(e) => v.say(false, e),
-    }
-    let accepted = server.send_dmarc_report(&options.domain, "198.51.100.26", 2);
-    v.show("a report to the repaired address", &accepted);
-    v.say(accepted.contains("SENT=yes"), "after the repair the server takes the mail of a report again");
-    match apply_step(&ssh, &target, &spec, StepId::Configure, triple, &limits) {
-        Ok(state) => v.say(state == StepState::Unchanged, format!("a second apply changes nothing ({state:?})")),
-        Err(w) => v.say(false, format!("the second apply failed: {w}")),
-    }
+    };
+    let found = server.ask("x:Account/query", json!({ "filter": { "name": "postmaster" } }))?;
+    v.say(found["ids"].as_array().is_some_and(|ids| ids.len() == 1), format!("the group postmaster is among the accounts ({})", found["ids"]));
+    server.ask("x:Account/set", json!({ "destroy": found["ids"] }))?;
+    let refused = report("198.51.100.25", 1)?;
+    v.say(matches!(&refused, Handed::Refused(why) if why.starts_with("550")), format!("without the group the server refuses the mail of a report: {refused:?}"));
+    v.say(parts(&look()?) == BTreeSet::from([Part::Postmaster]), format!("the look names the group ({:?})", look()?.differs));
+    let stand = restore()?;
+    v.say(stand.differs.is_empty(), format!("the order makes it again ({:?})", stand.differs));
+    let accepted = report("198.51.100.26", 2)?;
+    v.say(accepted == Handed::Taken, format!("the server takes the mail of a report again: {accepted:?}"));
 
-    // ---- 8. a server that was set up before programs could no longer register themselves ----
-    println!("--- 8. the Configure step closes the registration of programs");
-    let (_, address) = server.run(&format!("{PRELUDE}$SUDO ip addr add {OWN_ADDRESS}/32 dev lo 2>/dev/null; ip addr show dev lo\n"), 30);
-    v.say(address.contains(OWN_ADDRESS), "the computer has an address that is not the loopback (the rule lets the loopback in)");
-    v.say(server.register() == "404", format!("the server of the set-up knows no address to register at ({})", server.register()));
-    let open = r#"cli update Http --json '{"allowedEndpoints":{"match":{},"else":"200"}}' && cli create Action/ReloadSettings --json '{}'"#;
-    let (code, said) = server.cli(&format!("{open}\n"), 60);
-    v.say(code == 0, format!("the rule is taken away, as on an older server (exit {code}): {}", said.lines().last().unwrap_or_default()));
-    let before = server.register();
-    v.say(before == "201", format!("without the rule anybody registers a program ({before})"));
-    match look("look at an open server") {
-        Ok(report) => v.say(report.drift.iter().any(|d| d == "doors:open"), format!("the look says it ({:?})", report.drift)),
-        Err(e) => v.say(false, e),
-    }
-    for wanted in [StepState::Changed, StepState::Unchanged] {
-        match apply_step(&ssh, &target, &spec, StepId::Configure, triple, &limits) {
-            Ok(state) => v.say(state == wanted, format!("the apply says {state:?}")),
-            Err(w) => v.say(false, format!("the apply failed: {w}")),
-        }
-    }
-    let after = server.register();
-    v.say(after == "404", format!("after it nobody does ({after})"));
-    match look("look at the closed server") {
-        Ok(report) => v.say(report.drift.is_empty(), format!("the look says done ({:?})", report.drift)),
-        Err(e) => v.say(false, e),
-    }
+    // ---- 8. somebody opened the administration to the outside ----
+    println!("--- 8. the set-up closes the registration of programs");
+    let address = trial.text(OWN_ADDRESS, &[])?;
+    v.say(address.contains("10.99.0.1"), "the computer has an address that is not the loopback (the rule lets the loopback in)");
+    let closed = server.register()?;
+    v.say(closed == "404", format!("the server of the set-up knows no address to register at ({closed})"));
+    let doors = |rule: Value| vec![("x:Http/set", json!({ "update": { "singleton": { "allowedEndpoints": rule } } }))];
+    server.change(doors(json!({ "match": {}, "else": "200" })))?;
+    let open = server.register()?;
+    v.say(open == "201", format!("without the rule anybody registers a program ({open})"));
+    v.say(parts(&look()?) == BTreeSet::from([Part::Doors]), format!("the look says it ({:?})", look()?.differs));
+    let stand = restore()?;
+    let after = server.register()?;
+    v.say(stand.differs.is_empty() && after == "404", format!("after the order nobody does ({after})"));
     // the owner's own rule is his: it is neither reported nor replaced
-    let own = r#"cli update Http --json '{"allowedEndpoints":{"match":{"0":{"if":"starts_with(path, '"'"'/scim'"'"')","then":"403"}},"else":"200"}}' && cli create Action/ReloadSettings --json '{}'"#;
-    let (code, _) = server.cli(&format!("{own}\n"), 60);
-    match apply_step(&ssh, &target, &spec, StepId::Configure, triple, &limits) {
-        Ok(state) => v.say(code == 0 && state == StepState::Unchanged, format!("a rule of the owner is left alone ({state:?})")),
-        Err(w) => v.say(false, format!("the apply over the owner's rule failed: {w}")),
-    }
-    // also when the server does not run: then the step sets it up again in recovery mode
-    let (_, _) = server.run(&format!("{PRELUDE}$SUDO systemctl stop stalwart.service\n"), 60);
-    let state = apply_step(&ssh, &target, &spec, StepId::Configure, triple, &limits);
-    let (_, rule) = server.cli("for _ in $(seq 1 60); do curl -s -o /dev/null http://127.0.0.1:8080/healthz/ready && break; sleep 1; done\ncli get Http --json --fields allowedEndpoints\n", 90);
-    v.say(state == Ok(StepState::Changed) && rule.contains("/scim") && !rule.contains("/auth/register"), format!("and a set-up of a server that was down keeps it ({state:?}, {})", rule.trim()));
-    let (_, _) = server.cli(&format!("{open}\n"), 60);
-    let _closed = apply_step(&ssh, &target, &spec, StepId::Configure, triple, &limits);
-    server.clear_queue();
-    Ok(v.ok)
+    let own = json!({ "match": { "0": { "if": "starts_with(path, '/scim')", "then": "403" } }, "else": "200" });
+    server.change(doors(own))?;
+    let rule = || -> Result<String, String> { Ok(server.ask("x:Http/get", json!({ "ids": ["singleton"], "properties": ["allowedEndpoints"] }))?.to_string()) };
+    let stand = restore()?;
+    v.say(stand.differs.is_empty() && rule()?.contains("/scim"), "a rule of the owner is left alone");
+    // also when the mail server does not run: the order starts it
+    trial.text(STOP, &[])?;
+    let stand = restore()?;
+    let kept = rule()?;
+    v.say(stand.differs.is_empty() && kept.contains("/scim") && !kept.contains("acme-challenge"), format!("and a set-up of a server that was off keeps it ({kept})"));
+    server.change(doors(json!({ "match": {}, "else": "200" })))?;
+    let stand = restore()?;
+    v.say(stand.differs.is_empty() && !rule()?.contains("/scim"), "the rule of the app is back");
+    server.clear_queue()?;
+    Ok(v)
 }
 
 fn main() -> ExitCode {
-    let args: Vec<String> = std::env::args().skip(1).collect();
-    if args.first().is_some_and(|a| matches!(a.as_str(), "--help" | "-h" | "help")) {
-        println!("{HELP}");
-        return ExitCode::SUCCESS;
-    }
-    let result = parse(&args).and_then(|options| run(&options));
-    match result {
-        Ok(true) => {
-            println!("VMRELAY-RESULT PASS");
-            ExitCode::SUCCESS
-        }
-        Ok(false) => {
-            println!("VMRELAY-RESULT FAIL");
-            ExitCode::from(1)
-        }
-        Err(message) => {
-            eprintln!("azworkspace-vmrelay: {message}");
-            println!("VMRELAY-RESULT ERROR");
-            ExitCode::from(2)
-        }
-    }
+    finish("vmrelay", HELP, run)
 }

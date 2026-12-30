@@ -15,18 +15,25 @@
 //! ```
 //!
 //! [`app`] has these steps for the app. The work behind the orders is in `server`, which runs on the server only.
+//!
+//! Nearly all orders of this list are for admins too. They put no file, no unit and no rule there whose content the order chooses: each writes what the
+//! program has in itself, with ports, addresses and names of accounts filled in. Another program and another list of keys are for an owner
+//! ([`azlin_orders::frame`]), and so are the program of the mail server and the password of its administrator ([`mail::program`]).
 
 #![deny(unsafe_code)]
 
 pub mod accounts;
 pub mod app;
+pub mod drive;
 pub mod mail;
+pub mod names;
 #[cfg(unix)]
 pub mod server;
+pub mod watch;
 
 use std::collections::BTreeSet;
 
-use azlin_orders::{OrderSet, Release};
+use azlin_orders::{Attached, Does, OrderSet, Release, Role};
 pub use azlin_orders::{Seen, Shown};
 use serde::{Deserialize, Serialize};
 
@@ -49,8 +56,12 @@ pub enum Order {
     SecurityUpdates,
     /// Something about the mail server.
     Mail(mail::Order),
+    /// Something about the copy of the mail in the drive.
+    Drive(drive::Order),
     /// Something about the accounts of the server and the keys that sign in to them.
     Accounts(accounts::Order),
+    /// A look at the server for the graphs of the app.
+    Watch(watch::Order),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -67,7 +78,7 @@ pub struct Port {
     pub number: u16,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum Done {
     Around(Around),
@@ -79,11 +90,13 @@ pub enum Done {
         shut_out: Vec<Listener>,
     },
     /// The firewall lets it in now. `others` are firewalls that this program did not set up. They can still keep it out.
-    PortOpen { others: BTreeSet<OtherFirewall> },
+    PortOpen { others: Seen<BTreeSet<OtherFirewall>> },
     PortClosed,
     UpdatesOn,
     Mail(mail::Done),
+    Drive(drive::Done),
     Accounts(accounts::Done),
+    Watch(watch::Done),
 }
 
 /// How the server stands. Each part says for itself when it could not be read.
@@ -178,7 +191,9 @@ pub enum No {
     NotLockedDown,
     Updates(UpdatesNo),
     Mail(mail::No),
+    Drive(drive::No),
     Accounts(accounts::No),
+    Watch(watch::No),
 }
 
 /// What is wrong with the settings for signing in.
@@ -247,7 +262,7 @@ pub enum UpdatesNo {
 
 impl OrderSet for Order {
     const NAME: &'static str = "azlin-root";
-    const VERSION: u32 = 1;
+    const VERSION: u32 = 2;
     const RELEASE: Release = Release::read(env!("CARGO_PKG_VERSION")).unwrap();
     type Done = Done;
     type No = No;
@@ -260,7 +275,49 @@ impl OrderSet for Order {
             Order::ClosePort { .. } => "close-port",
             Order::SecurityUpdates => "security-updates",
             Order::Mail(order) => order.word(),
+            Order::Drive(order) => order.word(),
             Order::Accounts(order) => order.word(),
+            Order::Watch(order) => order.word(),
+        }
+    }
+
+    fn least(&self) -> Role {
+        match self {
+            // reads
+            Order::LookAround => Role::Admin,
+            // the text of the settings and of the rules is in this program. An order fills in port numbers
+            Order::LockDown { .. } | Order::OpenPort { .. } | Order::ClosePort { .. } => Role::Admin,
+            // one package of the system itself, and its settings from this program
+            Order::SecurityUpdates => Role::Admin,
+            Order::Mail(order) => order.least(),
+            Order::Drive(order) => order.least(),
+            Order::Accounts(order) => order.least(),
+            Order::Watch(order) => order.least(),
+        }
+    }
+
+    fn does(&self) -> Does {
+        match self {
+            Order::LookAround => Does::Looks,
+            Order::LockDown { .. } | Order::OpenPort { .. } | Order::ClosePort { .. } | Order::SecurityUpdates => Does::Changes,
+            Order::Mail(order) => order.does(),
+            Order::Drive(order) => order.does(),
+            Order::Accounts(order) => order.does(),
+            Order::Watch(order) => order.does(),
+        }
+    }
+
+    fn attached(&self) -> Attached {
+        match self {
+            Order::Mail(order) => order.attached(),
+            Order::Drive(order) => order.attached(),
+            Order::LookAround
+            | Order::LockDown { .. }
+            | Order::OpenPort { .. }
+            | Order::ClosePort { .. }
+            | Order::SecurityUpdates
+            | Order::Accounts(_)
+            | Order::Watch(_) => Attached::Nothing,
         }
     }
 }

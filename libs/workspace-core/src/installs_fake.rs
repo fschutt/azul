@@ -10,10 +10,19 @@ use std::{
     sync::{Mutex, MutexGuard, PoisonError},
 };
 
-use crate::installs::{InstallBackend, InstallError, InstallPlan, InstallStage, Installed, Program, INSTALL_STAGES};
+use crate::installs::{InstallBackend, InstallError, InstallPlan, InstallStage, Installed, Program, ReachedBy, INSTALL_STAGES};
 
 /// The version the stand-in says it put on a server.
 pub const SAMPLE_VERSION: &str = "0.1.0 (sample)";
+
+/// Where the programs of the sample answer.
+#[must_use]
+pub fn sample_reach(program: Program) -> ReachedBy {
+    match program {
+        Program::Azproxy => ReachedBy::Browsers { https: 443 },
+        Program::Azci => ReachedBy::Machines { port: 7477 },
+    }
+}
 
 #[derive(Debug, Default)]
 struct State {
@@ -86,11 +95,11 @@ impl InstallBackend for FakeInstall {
             }
         }
         let first = self.state().done.insert((plan.server.clone(), plan.program.bin()));
-        let (answers_on, next) = match plan.program {
-            Program::Azproxy => (Some(443), Some(format!("azproxy status --proxy {}", plan.name))),
-            Program::Azci => (None, Some(format!("azci run --node {} -- 'ls'", plan.name))),
-        };
-        Ok(Installed { version: format!("{} {SAMPLE_VERSION}", plan.program.bin()), changed: first, answers_on, next, in_the_way: None })
+        let next = Some(match plan.program {
+            Program::Azproxy => format!("azproxy status --proxy {}", plan.name),
+            Program::Azci => format!("azci run --node {} -- 'ls'", plan.name),
+        });
+        Ok(Installed { version: format!("{} {SAMPLE_VERSION}", plan.program.bin()), changed: first, reached_by: sample_reach(plan.program), next, in_the_way: None })
     }
 }
 

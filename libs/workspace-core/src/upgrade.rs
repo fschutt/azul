@@ -1,6 +1,6 @@
 //! The upgrade card of the Servers page, read only: which version is installed, which one Azlin
 //! approved ([`crate::stalwart_approved`]), whether the installed one has known holes, what the operating system waits for,
-//! how long the certificate lasts. The upgrade itself is [`crate::upgrade_run`].
+//! how long the certificate lasts. The upgrade itself is [`crate::mail_upgrade`].
 //!
 //! The app upgrades to the approved version and to no other. The newest version of the project is asked as well, to say that
 //! one is out that Azlin has not checked yet. It comes from the project's public releases (the GitHub releases API for the
@@ -13,10 +13,7 @@
 //! when the words "breaking" or "migration" appear in it, or when the major number changes. That
 //! rule is ours and is not checked on more than the latest releases.
 
-use azlin_known::{
-    script::{Answers, ASK, NOT_THERE},
-    Read, Why,
-};
+use azlin_known::{Read, Why};
 use azul_storage::transport::{CallLimits, ExpectedBody, HttpCall, Method, RequestTimeout, Transport};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -26,8 +23,15 @@ use crate::{
     checks::Level,
     cloudflare::Endpoints,
     limits::Limits,
+    server_orders::{
+        self,
+        drive::Looked,
+        program::{self, Certificate, Machine, Program, Stand},
+        Around, Seen,
+    },
     stalwart_approved::Approved,
     stalwart_holes::Severity,
+    timing::unix_from_iso,
     words::Words,
 };
 
@@ -47,6 +51,12 @@ pub struct Version {
     pub major: u32,
     pub minor: u32,
     pub patch: u32,
+}
+
+impl From<program::Version> for Version {
+    fn from(of: program::Version) -> Version {
+        Version { major: of.major.into(), minor: of.minor.into(), patch: of.patch.into() }
+    }
 }
 
 impl fmt::Display for Version {
@@ -204,45 +214,6 @@ pub fn refresh(http: &dyn Transport, endpoints: &Endpoints, url: &str, previous:
     }
 }
 
-/// The script that reads what the card needs from the server. It changes nothing and needs no
-/// privilege. `None` when `mail_host` is not a host name (it is written into the script).
-#[must_use]
-pub fn facts_script(mail_host: &str) -> Option<String> {
-    let fine = !mail_host.is_empty() && mail_host.len() <= 253 && mail_host.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-'));
-    if !fine {
-        return None;
-    }
-    Some(format!(
-        r#"{ASK}version_of() {{
-  [ -e "$1" ] || return {NOT_THERE}
-  V=$("$@") || return
-  printf '%s\n' "$V" | head -n 1
-}}
-updates() {{
-  command -v apt-get >/dev/null || return {NOT_THERE}
-  # with empty package lists apt reports 0 updates and exits with 0, so check that the lists exist
-  [ -n "$(find /var/lib/apt/lists -maxdepth 1 -name '*Release')" ] || return 45
-  LIST=$(apt list --upgradable) || return
-  printf '%s\n' "$LIST" | awk '/\// {{ total++; if (tolower($0) ~ /security/) security++ }} END {{ print total + 0; print security + 0 }}'
-}}
-restart() {{
-  # this file exists only on systems with apt
-  command -v apt-get >/dev/null || return {NOT_THERE}
-  if [ -f /var/run/reboot-required ]; then echo needed; else echo not-needed; fi
-}}
-certificate() {{
-  SHOWN=$(echo | timeout 10 openssl s_client -connect 127.0.0.1:443 -servername {mail_host}) || return
-  printf '%s\n' "$SHOWN" | openssl x509 -noout -enddate
-}}
-ask stalwart version_of /opt/stalwart/bin/stalwart --version
-ask azdrive version_of /usr/local/bin/azdrive version
-ask updates updates
-ask restart restart
-ask certificate certificate
-"#
-    ))
-}
-
 /// The number of packages with an update.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Updates {
@@ -257,44 +228,53 @@ pub enum Restart {
     NotNeeded,
 }
 
-/// The facts a server reported. Each one can be unknown on its own.
+/// What a server says of its programs. Each one can be unknown on its own.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ServerFacts {
     pub stalwart: Read<Version>,
     /// `azdrive`, the one program of the mail-to-drive path (both its sides).
     pub drive: Read<Version>,
-    /// Packages that can be upgraded. [`Read::NotThere`] on a system without `apt`.
+    /// Packages that can be upgraded.
     pub updates: Read<Updates>,
     pub restart: Read<Restart>,
-    /// When the certificate on port 443 ends, in seconds since 1970.
+    /// When the certificate ends, in seconds since 1970. [`Read::NotThere`]: the mail server has only the one that it made itself.
     pub cert_end: Read<i64>,
 }
 
-/// Parses the output of [`facts_script`].
+/// What a server says of its mail server, of itself and of its program for the copies, as the card needs it.
 #[must_use]
-pub fn parse_facts(stdout: &str) -> ServerFacts {
-    let said = Answers::of(stdout);
-    let known = |value: Option<_>| value.map_or(Read::NotKnown(Why::Unreadable), Read::Known);
-    let count = |text: &str| text.trim().parse::<u64>().ok();
+pub fn facts_of(machine: &Machine, around: &Around, stand: &Stand, drive: &Looked) -> ServerFacts {
     ServerFacts {
-        stalwart: said.line("stalwart").and_then(|line| known(parse_version(line))),
-        drive: said.line("azdrive").and_then(|line| known(parse_version(line))),
-        updates: said.lines("updates").and_then(|lines| match lines[..] {
-            [total, security] => match (count(total), count(security)) {
-                (Some(total), Some(security)) => Read::Known(Updates { total, security }),
-                (None, _) | (_, None) => Read::NotKnown(Why::Unreadable),
+        stalwart: match stand.program {
+            Program::Is(version) => Read::Known(version.into()),
+            Program::None => Read::NotThere,
+            Program::Other => Read::NotKnown(Why::Unreadable),
+            Program::NotKnown => Read::NotKnown(Why::NoAnswer),
+        },
+        drive: match drive {
+            Looked::NoProgram => Read::NotThere,
+            Looked::There(services) => match &services.version {
+                Seen::Known(text) => parse_version(text.as_str()).map_or(Read::NotKnown(Why::Unreadable), Read::Known),
+                Seen::NotKnown => Read::NotKnown(Why::NoAnswer),
             },
-            _ => Read::NotKnown(Why::Unreadable),
+        },
+        updates: read(&machine.waiting, |waiting| Updates { total: waiting.all, security: waiting.security }),
+        restart: read(&around.restart, |restart| match restart {
+            server_orders::Restart::Needed => Restart::Needed,
+            server_orders::Restart::NotNeeded => Restart::NotNeeded,
         }),
-        restart: said.line("restart").and_then(|line| match line {
-            "needed" => Read::Known(Restart::Needed),
-            "not-needed" => Read::Known(Restart::NotNeeded),
-            _ => Read::NotKnown(Why::Unreadable),
-        }),
-        cert_end: said.line("certificate").and_then(|line| match line.strip_prefix("notAfter=").and_then(parse_not_after) {
-            Some(end) => Read::Known(end),
-            None => Read::NotKnown(Why::Unreadable),
-        }),
+        cert_end: match &stand.certificate {
+            Seen::Known(Certificate::Authority { ends }) => unix_from_iso(ends.as_str()).map_or(Read::NotKnown(Why::Unreadable), Read::Known),
+            Seen::Known(Certificate::Own) => Read::NotThere,
+            Seen::NotKnown => Read::NotKnown(Why::NoAnswer),
+        },
+    }
+}
+
+fn read<T, U>(seen: &Seen<T>, of: impl FnOnce(&T) -> U) -> Read<U> {
+    match seen {
+        Seen::Known(value) => Read::Known(of(value)),
+        Seen::NotKnown => Read::NotKnown(Why::NoAnswer),
     }
 }
 
@@ -482,13 +462,16 @@ fn system_lines(facts: &ServerFacts, now: i64, renews_by_itself: bool) -> Vec<Ca
     }
     match facts.restart {
         Read::Known(Restart::Needed) => out.push(line("azworkspace-upgrade-restart-needed", Level::Warn)),
-        // for a system without apt the line above already says that this is unknown
         Read::Known(Restart::NotNeeded) | Read::NotThere => {}
         Read::NotKnown(_) => out.push(line("azworkspace-upgrade-restart-unknown", Level::Warn)),
     }
     let end = match facts.cert_end {
         Read::Known(end) => Some(end),
-        Read::NotThere | Read::NotKnown(_) => {
+        Read::NotThere => {
+            out.push(line("azworkspace-upgrade-cert-own", Level::Warn));
+            None
+        }
+        Read::NotKnown(_) => {
             out.push(line("azworkspace-upgrade-cert-unknown", Level::Warn));
             None
         }

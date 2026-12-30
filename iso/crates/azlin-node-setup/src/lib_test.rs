@@ -20,6 +20,7 @@ fn an_order_with_more_in_it_than_this_version_knows_is_none() {
 fn a_file_follows_the_image_and_nothing_else() {
     let restart = Order::Restart {
         image: Digest([7; 48]),
+        disk: Identity::NotRead,
     };
     assert_eq!(
         (restart.word(), restart.attached()),

@@ -300,6 +300,8 @@ fn partition(top: &Path, disk: &str, number: usize, place: (u64, u64), name: &st
 
 /// A rescue system with an owner.
 pub struct Bed {
+    /// The disk of the last order for an image, as the app of the person remembers it.
+    pub written: RefCell<Identity>,
     pub owned: Owned<Setup>,
     pub kernel: Rc<Kernel>,
     pub key: ReleaseKey,
@@ -324,7 +326,12 @@ impl Bed {
             fs::create_dir_all(top.join(folder)).unwrap();
         }
         *kernel.ip.borrow_mut() = Some([ADDRESSES, ROUTES, ROUTES6].map(str::to_string));
-        let bed = Bed { owned, kernel, key };
+        let bed = Bed {
+            written: RefCell::new(Identity::NotRead),
+            owned,
+            kernel,
+            key,
+        };
         bed.write("proc/meminfo", "MemTotal:        3915748 kB\nMemFree: 1 kB");
         bed.write("proc/cpuinfo", "flags\t\t: fpu sse2\nFeatures\t: fp asimd");
         bed.switch(0);
@@ -555,6 +562,7 @@ impl Bed {
         image: SignedImage,
         packed: &[u8],
     ) -> Ended<Done, No> {
+        *self.written.borrow_mut() = disk.identity.clone();
         let order = Order::WriteImage {
             disk: disk.clone(),
             image,
@@ -569,7 +577,16 @@ impl Bed {
     pub fn settings_for(&self, image: Digest) -> Order {
         Order::FirstSettings {
             image,
+            disk: self.written.borrow().clone(),
             node: settings(),
+        }
+    }
+
+    /// The order for the restart.
+    pub fn restart_for(&self, image: Digest) -> Order {
+        Order::Restart {
+            image,
+            disk: self.written.borrow().clone(),
         }
     }
 

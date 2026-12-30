@@ -23,15 +23,14 @@ def manifest(program="azproxy", serial="2026122401", platform="server-x86_64-lin
 
 
 def mail_list(server=FILE, source=FILE):
-    """The list of the mail server as stalwart/make-list.sh writes it: for one CPU the download of the project and our own build, then the source."""
+    """The list of the mail server as stalwart/make-list.sh writes it, for one CPU: our own build and the source. A list may name a download of the project too, so there is one."""
     def named(data):
         return f"{hashlib.sha256(data).hexdigest()} {len(data)}"
     store = "https://tools.azlin.io/install/stalwart/stalwart-"
     return "\n".join([
-        "azlin-mail-server 1", "program stalwart", "serial 2026122401", "issued 1", "version v1.4.0", "tool v2.0.1",
+        "azlin-mail-server 1", "program stalwart", "serial 2026122401", "issued 1", "version v1.4.0",
         f"file server x86_64-unknown-linux-musl {named(b'of the project')} https://github.com/stalwartlabs/stalwart/releases/download/v1.4.0/x.tar.gz",
         f"file server x86_64-unknown-linux-musl {named(server)} {store}server-x86_64-linux",
-        f"file tool x86_64-unknown-linux-musl {named(b'the tool')} https://github.com/stalwartlabs/cli/releases/download/v2.0.1/x.tar.xz {store}tool-x86_64-linux",
         *([f"source {named(source)} {store}source"] if source else []), ""]).encode()
 
 

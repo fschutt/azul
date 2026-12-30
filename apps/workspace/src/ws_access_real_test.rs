@@ -5,15 +5,23 @@ use std::sync::Mutex;
 
 use azul_storage::transport::{HttpCall, HttpReply, Method};
 use azworkspace_core::{
-    admin_model::Who,
+    admin_model::{sample, Lock, TakesOrders, Who},
+    key_store::MemoryKeyStore,
+    limits::Limits,
     mesh::{Found, JoinRequest, Machines, Removed},
     mesh_fake::FakeMesh,
     runner_rules::{Rules, RunnerList},
+    server_orders::{Number, ServerId},
+    ssh_keys::generate_in_store,
 };
 use serde_json::json;
 use azworkspace_core::secret_stores::Zeroizing;
 
 use super::*;
+use crate::{
+    ws::{Services, Ws},
+    ws_orders::Heard,
+};
 
 /// An azproxy with one site on two servers of a network of three. Its answers have the form of
 /// `azproxy access show` (`visitor/command.rs`).
@@ -68,13 +76,13 @@ impl Azproxy for Proxy {
 fn systems(azproxy: Arc<Proxy>) -> RealSystems {
     RealSystems {
         servers: BTreeMap::new(),
+        door: RealDoor { keyring: Arc::new(azul_storage::keyring::MemoryKeyring::new()), home: None },
         mesh: Arc::new(FakeMesh::sample(0)),
         pages: Arc::new(azworkspace_core::pages_backend_fake::FakePages::new(0)),
         azproxy,
-        drives: Drives { keyring: Arc::new(azul_storage::keyring::MemoryKeyring::new()), http: crate::ws::Services::sample().http, list: Vec::new() },
+        drives: Drives { keyring: Arc::new(azul_storage::keyring::MemoryKeyring::new()), http: Services::sample().http, list: Vec::new() },
         page_networks: Vec::new(),
         dir: PathBuf::from("/azworkspace-test-nothing-is-written-here"),
-        limits: Limits::default(),
         keys: crate::ws_access_keys::KeyWorld {
             site: Arc::new(crate::ws_site_backend::SampleSite::new(0, false)),
             stores: Arc::new(azworkspace_core::secret_stores_fake::FakeStores::sample()),
@@ -299,4 +307,28 @@ fn a_server_and_a_drive_that_are_not_known_say_so() {
     let real = systems(Proxy::team(&[]));
     assert_eq!(real.look(&Place::Shell { server: "gone".into() }).unwrap_err().why.key, "azworkspace-access-server-unknown");
     assert_eq!(real.look(&Place::Drive { id: "gone".into() }).unwrap_err().why.key, "azworkspace-access-drive-unknown");
+}
+
+/// The step stays open, and nothing else goes there in place of the order.
+#[test]
+fn a_server_gets_orders_only_when_it_takes_them_and_this_computer_has_the_key() {
+    let mut ws = Ws::with(PathBuf::from("/azworkspace-test-nothing-is-written-here"), sample(), Limits::default(), Services::sample(), None);
+    ws.workspace.servers[0].key = Some(generate_in_store(&MemoryKeyStore::new(), "k").unwrap());
+    let id = ws.workspace.servers[0].id.clone();
+    let known = Known { server: ServerId([5; 32]), last: Number::new(7), changed: Number::NONE };
+    for (orders, why) in [(TakesOrders::NotYet, "azworkspace-orders-not-yet"), (TakesOrders::Yes { known, lock: Lock::Open, opens: azworkspace_core::server_orders::accounts::Opens::Shell }, "azworkspace-orders-no-key")] {
+        ws.workspace.servers[0].orders = orders;
+        let heard = Arc::new(Heard::default());
+        let reach = Reach { server: Served::new(&ws, &id, &heard).unwrap(), keep: String::new() };
+        let real = RealSystems { servers: BTreeMap::from([(id.clone(), reach)]), ..systems(Proxy::team(&[])) };
+        for place in [Place::Mail { server: id.clone() }, Place::Shell { server: id.clone() }] {
+            let off = real.look(&place).unwrap_err();
+            assert_eq!((off.why.key.as_str(), off.again), (why, true));
+        }
+        for place in [Place::Mail { server: id.clone() }, Place::MailAdmin { server: id.clone() }, Place::Shell { server: id.clone() }] {
+            let off = real.take(&Take { place, person: who("ben@a.example"), items: Vec::new(), whole: true }).unwrap_err();
+            assert_eq!((off.why.key.as_str(), off.again), (why, true));
+        }
+        assert!(heard.take().is_empty(), "the servers gave no answer that the window has to keep");
+    }
 }

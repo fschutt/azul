@@ -205,9 +205,8 @@ const ALLOWED: &[Allow] = &[
     Allow::rule("apps/workspace/src/ws_e2e.rs", NAMES, "made-up paths of a scene; nothing is read or written"),
     Allow::rule("apps/drive-cli/src/tools/keys.rs", NAMES, "`azdrive keygen` writes NAME.key where the person says"),
     Allow::rule("apps/drive-cli/src/tools/spec.rs", NAMES, "the examples of the help"),
-    Allow::rule("libs/workspace-testbeds/src/bin/azworkspace-vmtest.rs", NAMES, "the throw-away key of a test server"),
-    Allow::rule("libs/workspace-testbeds/src/bin/azworkspace-vmupgrade.rs", NAMES, "the throw-away key of a test server"),
-    Allow::rule("libs/workspace-testbeds/src/bin/azworkspace-vmorders.rs", NAMES, "the throw-away owner key of a trial, in the trial's work folder"),
+    Allow::rule("libs/workspace-testbeds/src/trial.rs", NAMES, "the throw-away key of a test server"),
+    Allow::rule("libs/workspace-testbeds/src/owner.rs", NAMES, "the throw-away owner key of a trial, in the trial's own folder"),
 ];
 
 fn rules() -> Vec<Rule> {
