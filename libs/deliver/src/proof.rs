@@ -1,10 +1,10 @@
-//! Whether the storage holds a sealed mail for good.
+//! Whether the storage holds a sealed piece of a mail for good.
 //!
 //! The mail is deleted at the server because of this answer, so nobody's word counts. The program that uploads has a network
 //! and writes into the same folder: whoever takes it over can write any file there. What it brings is a paper with the signed
-//! map of the storage and the receipts that the servers of the storage have signed. The client of the storage makes a
-//! [`Stored`] from it, and only when enough different servers of that map have signed for this name and these bytes. It needs
-//! no network for that.
+//! map of the storage and the receipts that the servers of the storage have signed. The client of the storage reads it, and
+//! a piece counts only when enough different servers of that map have signed for this name and these bytes. That needs no
+//! network.
 //!
 //! An example. The program that uploads is taken over. It throws a sealed mail away and says that it is stored. It has no
 //! receipts for the hash that stands in the journal here, so the mail stays on the server.
@@ -15,11 +15,11 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use azlin_client::{Anchors, NoMap, NotProved, Seen, Stored};
-use azlin_cluster_map::names::MapHash;
+use azlin_client::{Anchors, NoMap, TooFewReceipts};
+use azlin_cluster_map::{names::MapHash, open::Seen};
 use azlin_content::PackName;
 use azlin_drop::handover::sha256_hex;
-use azlin_regbase::{ObjectName, RequestId};
+use azlin_regbase::{DropId, ObjectName, RequestId};
 use azlin_seams::SpaceId;
 use serde::{Deserialize, Serialize};
 
@@ -33,30 +33,101 @@ const MAX_MAP_FILE: u64 = 4096;
 pub struct Place {
     /// Whose map of the storage counts.
     pub anchors: Anchors,
-    /// The space of the drive.
+    /// The space that the mails are for.
     pub space: SpaceId,
-    /// The request of this space that takes the mails in.
+    /// The request of this space that takes them in.
     pub request: RequestId,
 }
 
 impl Place {
-    /// The name that the sealed file `name` of the spool has in the storage. `None`: it is no name of a spool file.
+    /// The name that the piece `drop` has in the storage.
     #[must_use]
-    pub fn object(&self, name: &str) -> Option<ObjectName> {
-        let drop = name.parse().ok()?;
-        Some(ObjectName::Drop {
+    pub const fn object(&self, drop: DropId) -> ObjectName {
+        ObjectName::Drop {
             request: self.request,
             drop,
-        })
+        }
     }
 
     /// 16 digits that stand for the storage and the space. When they change, the mails of the space before are in no storage
-    /// that counts. Another request of the same space changes nothing.
+    /// that counts. Another request of the same space changes nothing: the space has the mails.
     #[must_use]
     pub fn store(&self) -> String {
-        let cluster = self.anchors.cluster.as_deref().unwrap_or_default();
-        let text = format!("{}\n{cluster}\n{}", self.anchors.root, self.space);
-        sha256_hex(text.as_bytes())[..16].to_string()
+        sha256_hex(format!("{}\n{}", text_of(&self.anchors), self.space).as_bytes())[..16].to_string()
+    }
+}
+
+fn text_of(anchors: &Anchors) -> String {
+    format!("{}\n{}", anchors.root, anchors.cluster.as_deref().unwrap_or_default())
+}
+
+/// Enough different servers have signed that they hold the piece `drop` with the bytes of `hash`.
+///
+/// Only the check of a paper makes one, and only with one the journal says that a mail is stored.
+///
+/// ```compile_fail,E0451
+/// // Nobody writes it by hand.
+/// fn by_hand(drop: azlin_regbase::DropId, hash: azlin_content::PackName) -> azlin_deliver::proof::Held {
+///     azlin_deliver::proof::Held { drop, hash }
+/// }
+/// ```
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Held {
+    drop: DropId,
+    hash: PackName,
+}
+
+impl Held {
+    #[must_use]
+    pub const fn drop_id(&self) -> DropId {
+        self.drop
+    }
+
+    #[must_use]
+    pub const fn hash(&self) -> PackName {
+        self.hash
+    }
+
+    /// For the tests of this crate, whose storage is made up.
+    #[cfg(test)]
+    pub(crate) const fn of_a_test(drop: DropId, hash: PackName) -> Held {
+        Held { drop, hash }
+    }
+}
+
+/// Why a paper does not prove that a piece is stored.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum NotProved {
+    /// It is cut, or something else than a paper.
+    Unreadable,
+    /// Its map of the storage does not count.
+    Map(NoMap),
+    /// Not enough different servers have signed.
+    TooFew(TooFewReceipts),
+    /// They have signed for another space, another name or other bytes.
+    OtherObject,
+    /// This program cannot check a paper. It copies mails and deletes none.
+    NoCheck,
+}
+
+/// The one check of a paper: the map, the signatures of the servers, and how many are enough.
+pub trait Papers {
+    /// Reads `paper` for the piece `drop` with the bytes of `hash` in `place`. `seen` is the newest map that was seen before;
+    /// the answer has the one that is the newest now.
+    ///
+    /// # Errors
+    ///
+    /// [`NotProved`].
+    fn read(&self, paper: &[u8], place: &Place, seen: &Seen, piece: (DropId, PackName)) -> Result<(Held, Seen), NotProved>;
+}
+
+/// The check of a program that has none: nothing is proved, so no mail is deleted.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct NoPapers;
+
+impl Papers for NoPapers {
+    fn read(&self, _paper: &[u8], _place: &Place, _seen: &Seen, _piece: (DropId, PackName)) -> Result<(Held, Seen), NotProved> {
+        Err(NotProved::NoCheck)
     }
 }
 
@@ -64,7 +135,7 @@ impl Place {
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Kept {
-    /// The storage it is of ([`Place::store`] without the space).
+    /// Whose map it is.
     storage: String,
     epoch: u64,
     hash: MapHash,
@@ -74,21 +145,10 @@ struct Kept {
 /// Why the file with the newest map does not say which one that is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MapLost {
-    /// It cannot be read. A map that is older than the one in it could be shown to this program now, so no paper counts until
-    /// a person has looked at it.
+    /// It cannot be read. Somebody could show an older map now, so no paper counts until a person has looked at it.
     Unreadable,
     /// The newest map could not be written down.
     NotWritten,
-}
-
-impl MapLost {
-    #[must_use]
-    pub const fn code(self) -> &'static str {
-        match self {
-            MapLost::Unreadable => "map-file-unreadable",
-            MapLost::NotWritten => "map-file-write",
-        }
-    }
 }
 
 /// The newest map of the storage that this program has seen.
@@ -109,7 +169,7 @@ impl NewestMap {
     ///
     /// [`MapLost::Unreadable`].
     pub fn open(state: &Path, place: &Place) -> Result<NewestMap, MapLost> {
-        let storage = storage_of(&place.anchors);
+        let storage = sha256_hex(text_of(&place.anchors).as_bytes());
         let path = state.join(MAP_FILE);
         let seen = match fs::File::open(&path) {
             Err(e) if e.kind() == ErrorKind::NotFound => Seen::Never,
@@ -132,20 +192,18 @@ impl NewestMap {
         Ok(NewestMap { path, storage, seen })
     }
 
-    /// Whether the paper `paper` proves that the storage holds `name` with the bytes of `hash`. A newer map in it is written
-    /// down before the answer is given.
+    /// Whether `paper` proves that the storage holds the piece. A newer map in it is written down before the answer is given.
     ///
     /// # Errors
     ///
     /// It proves nothing, or the newer map could not be written down.
-    pub fn stored(&mut self, place: &Place, name: &ObjectName, hash: &PackName, paper: &[u8]) -> Result<Stored, Unproved> {
-        let (stored, seen) = Stored::from_paper(paper, &place.anchors, &self.seen, place.space, name, hash)
-            .map_err(Unproved::Paper)?;
+    pub fn held(&mut self, papers: &dyn Papers, place: &Place, piece: (DropId, PackName), paper: &[u8]) -> Result<Held, Unproved> {
+        let (held, seen) = papers.read(paper, place, &self.seen, piece).map_err(Unproved::Paper)?;
         if seen != self.seen {
             self.write(seen).map_err(Unproved::Map)?;
             self.seen = seen;
         }
-        Ok(stored)
+        Ok(held)
     }
 
     fn write(&self, seen: Seen) -> Result<(), MapLost> {
@@ -169,29 +227,25 @@ impl NewestMap {
     }
 }
 
-/// 16 digits that stand for a storage.
-fn storage_of(anchors: &Anchors) -> String {
-    let cluster = anchors.cluster.as_deref().unwrap_or_default();
-    sha256_hex(format!("{}\n{cluster}", anchors.root).as_bytes())[..16].to_string()
-}
-
-/// Why a mail does not count as stored.
+/// Why a piece does not count as stored.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Unproved {
+    /// The spool does not give the paper.
+    NoPaper,
     /// The paper does not prove it.
     Paper(NotProved),
     /// The newest map is not known, or could not be written down.
     Map(MapLost),
 }
 
-/// What happens to a sealed file after a paper that did not prove it.
+/// What happens to a piece whose paper did not prove it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Next {
-    /// The paper goes. The program that uploads finds the file without one and asks the storage again.
+    /// The paper goes. The program that uploads finds the piece without one and asks the storage again.
     AnotherPaper,
-    /// What the storage has under this name is something else, so the message is sealed again under a new name.
+    /// What the storage has under this name is something else, so the mail is sealed again under new names.
     SealAgain,
-    /// Paper and file stay as they are, because another paper would say the same.
+    /// Paper and piece stay as they are, because another paper would say the same.
     Wait,
 }
 
@@ -200,14 +254,17 @@ impl Unproved {
     #[must_use]
     pub const fn code(&self) -> &'static str {
         match self {
+            Unproved::NoPaper => "ack-unreadable",
             Unproved::Paper(NotProved::Unreadable | NotProved::Map(NoMap::Unreadable { .. })) => "ack-bad",
             Unproved::Paper(NotProved::OtherObject) => "ack-mismatch",
             Unproved::Paper(NotProved::TooFew(_)) => "ack-too-few",
+            Unproved::Paper(NotProved::NoCheck) => "ack-unchecked",
             Unproved::Paper(NotProved::Map(NoMap::NotSigned | NoMap::OtherCluster { .. })) => "map-not-signed",
             Unproved::Paper(NotProved::Map(NoMap::Older { .. } | NoMap::ReplacedKey { .. })) => "map-old",
             Unproved::Paper(NotProved::Map(NoMap::Fork { .. })) => "map-two-with-one-number",
             Unproved::Paper(NotProved::Map(NoMap::NewerThanThisProgram { .. })) => "map-needs-update",
-            Unproved::Map(lost) => lost.code(),
+            Unproved::Map(MapLost::Unreadable) => "map-file-unreadable",
+            Unproved::Map(MapLost::NotWritten) => "map-file-write",
         }
     }
 
@@ -215,17 +272,18 @@ impl Unproved {
     pub const fn next(&self) -> Next {
         match self {
             Unproved::Paper(NotProved::OtherObject) => Next::SealAgain,
-            Unproved::Paper(NotProved::Unreadable | NotProved::TooFew(_)) => Next::AnotherPaper,
-            Unproved::Paper(NotProved::Map(why)) => match why {
-                NoMap::NewerThanThisProgram { .. } => Next::Wait,
+            Unproved::NoPaper | Unproved::Paper(NotProved::Unreadable | NotProved::TooFew(_)) => Next::AnotherPaper,
+            Unproved::Paper(NotProved::Map(
                 NoMap::NotSigned
                 | NoMap::OtherCluster { .. }
                 | NoMap::Older { .. }
                 | NoMap::Fork { .. }
                 | NoMap::ReplacedKey { .. }
-                | NoMap::Unreadable { .. } => Next::AnotherPaper,
-            },
-            Unproved::Map(_) => Next::Wait,
+                | NoMap::Unreadable { .. },
+            )) => Next::AnotherPaper,
+            Unproved::Paper(NotProved::NoCheck | NotProved::Map(NoMap::NewerThanThisProgram { .. })) | Unproved::Map(_) => {
+                Next::Wait
+            }
         }
     }
 }
