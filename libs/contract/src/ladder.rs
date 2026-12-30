@@ -1,6 +1,6 @@
 //! The price ladder as the operator signed it, inside `GET /v1/tiers`
-//! ([`crate::LadderRef::signed`]): an app reads the prices from the operator's own signature, not from the
-//! word of the server that answers.
+//! ([`crate::TiersAnswer::signed`]) and in the answer to `price_list`: an app reads the prices from the operator's own signature, not
+//! from the word of the server that answers.
 //!
 //! The signature is over [`PriceLadder::canonical`], byte for byte what the operator's tool signs
 //! (azlin-proto's `prices::canonical`; a test there holds the two to one another). Pure: whoever
@@ -12,17 +12,6 @@ use serde::{Deserialize, Serialize};
 
 /// The longest body of a signed ladder: 32 tiers in 48 currencies with their rates.
 pub const MAX_LADDER_BODY: usize = 128 * 1024;
-
-/// One signed row of the price ladder, as it is stored.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct SignedLadderWire {
-    /// The generation of the operator's key that signed it.
-    pub key_gen: u32,
-    /// The ladder as JSON ([`PriceLadder`]).
-    pub body: String,
-    /// The signatures of suite 3 (Ed25519 and ML-DSA-87) over [`PriceLadder::canonical`], base64. One of the two is none.
-    pub sig: String,
-}
 
 /// A tier's prices in one currency, VAT included, in the currency's smallest unit.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

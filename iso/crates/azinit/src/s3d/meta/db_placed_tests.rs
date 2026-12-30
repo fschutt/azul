@@ -628,6 +628,54 @@ fn a_liveness_report_replaces_what_its_reporter_said_before() {
     );
 }
 
+/// The mark says which entry last changed who is away, so that a server can tell whether another one means the same
+/// change. RED when a report without a change moves it (no update would ever begin, because each server reports every few
+/// minutes), and when a change does not.
+#[test]
+fn the_mark_moves_with_who_is_away_and_with_nothing_else() {
+    let mut db = MetaDb::open_memory().unwrap();
+    let mark = |db: &MetaDb| db.away_mark().required("the mark").unwrap();
+    let down = |since: i64| Liveness::Down {
+        since,
+        io_errors: false,
+    };
+    let mut at = 0;
+    let mut said = |db: &mut MetaDb, reporter: u32, entries: Vec<(Subject, Liveness)>| {
+        at += 10;
+        let report = RaftRequest::Liveness {
+            reporter,
+            at: 60,
+            entries: entries.into_iter().map(LiveFact::from).collect(),
+        };
+        apply(db, at, report);
+        mark(db)
+    };
+    assert_eq!(mark(&db), AwayMark::NEVER);
+
+    let all_up = vec![(Subject::Disk(3), Liveness::Up)];
+    assert_eq!(said(&mut db, 2, all_up.clone()), AwayMark::NEVER);
+    // the leader says that server 3 is away, and says it again
+    let away = vec![(Subject::Server(3), down(55))];
+    assert_eq!(said(&mut db, 1, away.clone()), AwayMark::at(20));
+    assert_eq!(said(&mut db, 1, away), AwayMark::at(20));
+    assert_eq!(said(&mut db, 2, all_up), AwayMark::at(20));
+    // server 3 speaks for itself, so it is back; then it goes down for its update
+    assert_eq!(said(&mut db, 3, vec![]), AwayMark::at(50));
+    let update = vec![(Subject::Server(3), Liveness::Maintenance { until: 900 })];
+    assert_eq!(said(&mut db, 3, update), AwayMark::at(60));
+    // one disk comes back in the same entry in which another one goes
+    let first = vec![
+        (Subject::Disk(3), down(60)),
+        (Subject::Disk(4), Liveness::Up),
+    ];
+    assert_eq!(said(&mut db, 2, first), AwayMark::at(70));
+    let other = vec![
+        (Subject::Disk(3), Liveness::Up),
+        (Subject::Disk(4), down(70)),
+    ];
+    assert_eq!(said(&mut db, 2, other), AwayMark::at(80));
+}
+
 /// R07: a server's drain advice reaches every server through the group. A report replaces
 /// what its reporter advised before (an empty one withdraws it) and leaves the other servers'.
 #[test]

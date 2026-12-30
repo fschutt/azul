@@ -5,8 +5,10 @@ use azul_crypto::{
 
 use super::*;
 
-/// A public key of suite 3 with one byte all over: nothing is signed with it.
-const PRICE_KEY: [u8; 32 + 2592] = [7; 32 + 2592];
+/// Who signs the prices, with a name of a root key that is made up.
+fn prices() -> String {
+    format!("g1:{}:eu1", "7".repeat(96))
+}
 
 fn keys() -> SigningKeys {
     sig_keygen(SUITE_STRONG_1024, &mut OsRng).unwrap().1
@@ -20,11 +22,7 @@ fn body(name: &str, serial: u64) -> CardBody {
         contact: "support@nordlicht.example".to_string(),
         serial,
         test: false,
-        price_keys: vec![PriceKeyText {
-            generation: 1,
-            suite: 3,
-            key: STANDARD.encode(PRICE_KEY),
-        }],
+        prices: Some(prices()),
     }
 }
 
@@ -49,10 +47,7 @@ fn a_card_is_read_as_it_was_signed() {
     assert_eq!(nord.serial(), 3);
     assert!(!nord.is_test());
     assert!(is_operator_id(nord.id()));
-    assert_eq!(
-        nord.trust().price_keys(),
-        &[PriceKey::read(1, &STANDARD.encode(PRICE_KEY)).unwrap()]
-    );
+    assert_eq!(nord.trust().prices(), Some(prices().as_str()));
     assert!(nord
         .trust()
         .admits("https://b1.s3.nordlicht.example/d-1")
@@ -173,9 +168,8 @@ fn a_signed_card_still_may_not_say_everything() {
         &|b| b.serial = 0,
         &|b| b.serial = MAX_SERIAL + 1,
         &|b| b.contact = "a\nb".into(),
-        &|b| b.price_keys.push(b.price_keys[0].clone()),
-        // the Ed25519 half alone, which a quantum computer can forge
-        &|b| b.price_keys[0].key = STANDARD.encode([7u8; 32]),
+        &|b| b.prices = Some(prices().replace("g1:", "")),
+        &|b| b.prices = Some(prices().replace(":eu1", "")),
         &|b| b.test = true,
     ];
     for (at, change) in refused.into_iter().enumerate() {
@@ -184,43 +178,32 @@ fn a_signed_card_still_may_not_say_everything() {
             "case {at}"
         );
     }
-    // A key of a kind this build does not know is passed over, so a later kind can stand beside it.
-    let later = sign(&|b| {
-        b.price_keys.push(PriceKeyText {
-            generation: 2,
-            suite: 9,
-            key: "x".into(),
-        })
-    });
-    assert_eq!(
-        Operator::read(&later.unwrap())
-            .unwrap()
-            .trust()
-            .price_keys()
-            .len(),
-        1
-    );
+    // Who names nobody for the prices has a good card, and no app shows a price of his.
+    let silent = sign(&|b| b.prices = None).unwrap();
+    assert_eq!(Operator::read(&silent).unwrap().trust().prices(), None);
 }
 
-/// The largest card an operator can write is one that an app reads: as many price keys and hosts as it may name.
+/// The largest card an operator can write is one that an app reads: as many hosts as it may name, each as long as
+/// a host name can be.
 #[test]
 fn a_card_with_everything_in_it_is_short_enough() {
     let keys = keys();
     let mut full = body(&"N".repeat(MAX_NAME_CHARS), 3);
     full.contact = "c".repeat(MAX_CONTACT_BYTES);
-    full.hosts = (0..16)
-        .map(|at| format!(".{}.nordlicht{at}.example", "s".repeat(63)))
+    let label = "s".repeat(63);
+    full.hosts = (10..26)
+        .map(|at| format!(".{label}.{label}.{label}.{}{at}.example", "s".repeat(51)))
         .collect();
-    let one = full.price_keys[0].clone();
-    full.price_keys = (0..MAX_PRICE_KEYS)
-        .map(|at| PriceKeyText {
-            generation: at as u32,
-            ..one.clone()
-        })
-        .collect();
-    let read = Operator::read(&sign_card(&keys, &full, &mut OsRng).unwrap()).unwrap();
-    assert_eq!(read.trust().price_keys().len(), MAX_PRICE_KEYS);
-    full.price_keys.push(one);
+    full.prices = Some(format!(
+        "g{}:{}:{}",
+        u32::MAX,
+        "f".repeat(96),
+        "c".repeat(32)
+    ));
+    let text = sign_card(&keys, &full, &mut OsRng).unwrap();
+    let read = Operator::read(&text).unwrap();
+    assert_eq!(read.trust().hosts().len(), 17, "and the token server's own");
+    full.hosts.push(String::from(".more.nordlicht.example"));
     assert!(sign_card(&keys, &full, &mut OsRng).is_err());
 }
 
@@ -410,7 +393,7 @@ fn the_test_cluster_is_made_for_this_computer_only() {
         (test.name(), test.token_server()),
         (TEST_CLUSTER, "http://127.0.0.1:8081")
     );
-    assert!(test.trust().price_keys().is_empty());
+    assert_eq!(test.trust().prices(), None);
     for server in [
         "https://token.nordlicht.example",
         "http://192.168.0.4:8081",
@@ -481,7 +464,7 @@ fn another_card_under_the_same_number_is_not_the_card_that_was_confirmed() {
         contact: String::new(),
         serial: 3,
         test: false,
-        price_keys: Vec::new(),
+        prices: None,
     };
     let moved = Operator::read(&sign_card(&ours, &body, &mut OsRng).unwrap()).unwrap();
     assert_ne!(moved.mark(), nord.mark());

@@ -1,0 +1,15 @@
+# row: S1050
+# why: the gate takes a look that ended before the server came back, or before the last server knew that it is back, for one that saw everything
+# killers: azinit:s3d::upgrade::at_home::tests::the_next_server_waits_until_every_piece_is_home azinit:s3d::upgrade::at_home::tests::a_look_counts_when_it_began_after_the_last_server_knew
+# replay: iso/scripts/mutants.sh --patch iso/mutants/HOME-EVERYWHERE.patch   (apply: git apply from the repository root; undo: git apply -R)
+--- a/iso/crates/azinit/src/s3d/upgrade/at_home.rs
++++ b/iso/crates/azinit/src/s3d/upgrade/at_home.rs
+@@ -182,7 +182,7 @@
+             .get()
+             .saturating_add(YOUNG_SECS.get())
+             .saturating_add(asking.get());
+-        if mark != newest || must_be_known_for > all_know.get() {
++        if mark > newest || must_be_known_for == u64::MAX {
+             return Err(NotAtHome::LookedTooEarly { server: server() });
+         }
+         match found {

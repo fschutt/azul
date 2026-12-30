@@ -1,0 +1,194 @@
+//! The state of a team: who belongs to the account, with which devices, in which groups, by which rules.
+//!
+//! It is worked out from the entries of the team log and is stored nowhere. So nobody can change it by writing into a table, and two
+//! servers with the same entries have the same state. Reading a long log takes time (50,000 entries are about 400 MB), so a server keeps
+//! the states that it used last in its memory ([`TeamStates`]). A state that is not there is read again, with the same result.
+
+use std::sync::Arc;
+
+use azlin_policy::{clamp, Policy};
+use azlin_regbase::{AccountId, LeaderTime, MemberId};
+use azlin_teamlog::{apply_stored, read_entry, settle, NotAnEntry, RawEntry, SentEntry, TeamState};
+use azlin_wire::head::Header;
+use azlin_wire::values::Setting;
+use azlin_wire::verbs::TeamEntry;
+
+use crate::apply::{Code, Refusal};
+use crate::entries::{each_entry, EntryKey, EntryRow, LogMark, LogOf};
+use crate::error::StoreError;
+use crate::store::RegistryRead;
+
+/// The states of teams that this server has in its memory.
+///
+/// A state is found by the whole mark of its log: the hash over all entries with their times, and the time up to which the orders that
+/// wait are settled. So a state that was worked out for a change which nobody committed is never found by mistake.
+pub trait TeamStates {
+    /// The state of the log with this mark, if it is here.
+    fn at(&self, mark: &LogMark) -> Option<Arc<TeamState>>;
+
+    /// Keeps a state. It may be forgotten at any time.
+    fn keep(&self, mark: &LogMark, state: Arc<TeamState>);
+}
+
+/// Why there is no state of a team.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum NoTeam {
+    /// The log has no entry: nobody has opened the account yet.
+    #[error("the team log of the account has no entry yet")]
+    NotBegun,
+    /// The store did not answer, or an entry in it is damaged. It is not a team without people, and nobody may read it as one.
+    #[error("the team log cannot be read: {0}")]
+    Unreadable(#[from] StoreError),
+}
+
+impl Refusal for NoTeam {
+    fn code(&self) -> Code {
+        match self {
+            NoTeam::NotBegun => Code::NotFound,
+            NoTeam::Unreadable(_) => Code::NotReady,
+        }
+    }
+
+    fn reason(&self) -> &'static str {
+        match self {
+            NoTeam::NotBegun => "no_team_log",
+            NoTeam::Unreadable(_) => "team_log_unreadable",
+        }
+    }
+
+    fn spent_nothing(&self) -> bool {
+        true
+    }
+}
+
+/// The state of the team of `account` at `now`: after the newest entry, with every order that waited and counts since then.
+///
+/// Example: a second owner is taken out on Friday, and that counts 48 hours later. On Sunday evening he is out for whoever asks here, also
+/// when the regular work of the group has not come to this account yet.
+///
+/// # Errors
+///
+/// See [`NoTeam`].
+///
+/// Caller: every order that asks who somebody is, `member_get`, the tables of the spaces.
+pub fn team_now(
+    rows: &(impl RegistryRead + ?Sized),
+    teams: &dyn TeamStates,
+    account: &AccountId,
+    now: LeaderTime,
+) -> Result<Arc<TeamState>, NoTeam> {
+    let mark = rows
+        .log_mark(account, &LogOf::Team)?
+        .ok_or(NoTeam::NotBegun)?;
+    let state = team_at(rows, teams, &mark)?;
+    if mark.due.is_none_or(|due| now < due) {
+        return Ok(state);
+    }
+    let mut later = TeamState::clone(&state);
+    settle(&mut later, now);
+    Ok(Arc::new(later))
+}
+
+/// The rules that hold for somebody in the team: the strictest ones of the account and of all groups in which he is now, also through a
+/// group above. Example: the account allows guests and the group "legal" does not. Somebody of "legal" lets no guest in, whatever other
+/// groups he is in.
+///
+/// Caller: [`member_policy`], the orders of the spaces.
+pub fn policy_of(team: &TeamState, member: &MemberId, now: LeaderTime) -> Policy {
+    team.effective_groups(member, now)
+        .into_iter()
+        .filter_map(|group| team.effective_policy_of(&group))
+        .fold(team.policy().clone(), |strictest, of_group| {
+            clamp(&strictest, &of_group)
+        })
+}
+
+/// [`policy_of`], for whoever has no state of the team at hand. The rows have the rules too, for the few questions that need one field.
+/// This asks the log, because the rows of a group say only what the group itself makes stricter.
+///
+/// # Errors
+///
+/// See [`NoTeam`].
+///
+/// Caller: whoever makes a link or opens a file request.
+pub fn member_policy(
+    rows: &(impl RegistryRead + ?Sized),
+    teams: &dyn TeamStates,
+    account: &AccountId,
+    member: &MemberId,
+    now: LeaderTime,
+) -> Result<Policy, NoTeam> {
+    let team = team_now(rows, teams, account, now)?;
+    Ok(policy_of(&team, member, now))
+}
+
+/// The state of a team at the mark of its log, from the memory or from the entries.
+pub(super) fn team_at(
+    rows: &(impl RegistryRead + ?Sized),
+    teams: &dyn TeamStates,
+    mark: &LogMark,
+) -> Result<Arc<TeamState>, StoreError> {
+    if let Some(state) = teams.at(mark) {
+        return Ok(state);
+    }
+    let state = Arc::new(read_again(rows, mark)?);
+    teams.keep(mark, Arc::clone(&state));
+    Ok(state)
+}
+
+/// Works the state out from the first entry on. Nobody asks the signatures again: they were right when the entry came, and a key that
+/// signed last year may be gone since.
+fn read_again(
+    rows: &(impl RegistryRead + ?Sized),
+    mark: &LogMark,
+) -> Result<TeamState, StoreError> {
+    let mut state = TeamState::empty(mark.account);
+    let mut read: Option<LogMark> = None;
+    each_entry(
+        rows,
+        &mark.account,
+        EntryKey::first_of(LogOf::Team),
+        |row| -> Result<(), StoreError> {
+            let entry = stored(&row)?;
+            apply_stored(&mut state, &entry, row.time)
+                .map_err(|_| StoreError::Corrupt("an entry of a team log that its log refuses"))?;
+            read = Some(LogMark::after(read.as_ref(), &row, None));
+            Ok(())
+        },
+    )?;
+    if read.is_none_or(|read| read.run != mark.run) {
+        return Err(StoreError::Corrupt("a team log beside its mark"));
+    }
+    settle(&mut state, mark.settled);
+    Ok(state)
+}
+
+/// The entry in a row.
+fn stored(row: &EntryRow) -> Result<RawEntry, StoreError> {
+    const DAMAGED: StoreError = StoreError::Corrupt("an entry of a team log");
+    let sent = TeamEntry::decode(&row.entry).map_err(|_| DAMAGED)?;
+    let entry = raw(&sent).map_err(|_| DAMAGED)?;
+    if entry.hash != row.hash || entry.seq != row.key.seq || entry.account != row.account {
+        return Err(DAMAGED);
+    }
+    Ok(entry)
+}
+
+/// The entry of a message, as the rules of the team log read it. Its signatures are not checked yet.
+pub(super) fn raw(sent: &TeamEntry) -> Result<RawEntry, NotAnEntry> {
+    read_entry(SentEntry {
+        entry: sent.entry.as_bytes().to_vec(),
+        signatures: sent.signatures.as_bytes().to_vec(),
+        cosigners: sent
+            .cosigners
+            .as_slice()
+            .iter()
+            .map(|cosigner| (cosigner.by, cosigner.signatures.as_bytes().to_vec()))
+            .collect(),
+        passkeys: sent.passkeys.as_slice().to_vec(),
+        names: match &sent.names {
+            Setting::Is(names) => Some(names.as_bytes().to_vec()),
+            Setting::Unset => None,
+        },
+    })
+}

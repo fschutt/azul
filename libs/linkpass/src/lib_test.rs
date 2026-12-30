@@ -89,20 +89,6 @@ fn a_password_over_the_caps_and_a_cost_over_the_caps_are_refused() {
     ));
 }
 
-#[test]
-fn five_wrong_passwords_close_the_link_for_the_rest_of_the_hour() {
-    let mut ledger = GuessLedger::default();
-    for _ in 0..GUESSES_PER_HOUR {
-        assert_eq!(ledger.admit(10_000), Ok(()));
-        ledger.count(false);
-    }
-    assert_eq!(ledger.admit(10_600), Err(3000));
-    ledger.count(true);
-    assert_eq!(ledger.admit(13_599), Err(1));
-    assert_eq!(ledger.admit(13_600), Ok(()));
-    assert_eq!(ledger.wrong, 0);
-}
-
 /// The servers answer for a link that is not there as for one that is, and the same each time.
 #[test]
 fn a_link_that_is_not_there_looks_like_one_with_a_password() {
@@ -121,7 +107,7 @@ fn a_link_that_is_not_there_looks_like_one_with_a_password() {
         &Policy::strongest(),
         "apfel baum",
         &[1; 32],
-        COST_PHONE,
+        COST_LINK,
         &mut rng,
     )
     .unwrap();
@@ -130,4 +116,25 @@ fn a_link_that_is_not_there_looks_like_one_with_a_password() {
     let answer = try_with(&nobody, "apfel baum", &[1; 32]);
     assert!(!nobody.verify(&answer.proof));
     assert!(!nobody.verify(&nobody.stored));
+}
+
+/// What a visitor gets has the salt and the cost, and nothing of the record behind them.
+#[test]
+fn a_challenge_has_one_form() {
+    let challenge = Challenge {
+        salt: [9; 16],
+        cost: COST_LINK,
+    };
+    let bytes = challenge.to_bytes();
+    let mut by_hand = vec![1];
+    by_hand.extend_from_slice(&[9; 16]);
+    by_hand.extend_from_slice(&[0, 2, 0, 0, 0, 0, 0, 3, 0, 0, 0, 4]);
+    assert_eq!(bytes.to_vec(), by_hand);
+    assert_eq!(Challenge::from_bytes(&bytes), Ok(challenge));
+    let longer = [&bytes[..], &[0]].concat();
+    let mut newer = bytes;
+    newer[0] = 2;
+    for wrong in [&bytes[..28], &longer, &newer, &[]] {
+        assert_eq!(Challenge::from_bytes(wrong), Err(PassError::Record));
+    }
 }

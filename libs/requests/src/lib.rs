@@ -28,11 +28,12 @@ pub mod sealed;
 pub mod signed;
 
 pub use adopt::{adopt, Adopted, Listed, Noted, WhyByHand};
-pub use count::{Counted, Full, Piece};
-pub use pieces::{Broken, Joined, Joining, Rest, Sending};
+pub use count::{Counted, Counts, Full, Piece, LATER_LEAST};
+pub use pieces::{DoesNotFit, FileState, Joining, Sending};
 pub use receive::{is_over, receive, Coming, DropRow, Known, Received, Refused};
 pub use sealed::{
-    open, seal, End, Folder, Head, Mail, Opened, SealError, SentName, What, PIECE_MOST,
+    open, seal, FileSecret, Folder, Head, Mail, Opened, Rest, SealError, SentName, What,
+    PIECES_MOST, PIECE_MOST,
 };
 pub use signed::Signed;
 

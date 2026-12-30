@@ -371,7 +371,9 @@ fn prices(state: &StateDir, net: &Net, args: &Args) -> Result<Output> {
         .ok_or_else(|| anyhow!("azdrive operator prices <name | fingerprint>"))?;
     let way = Way::of(state.operators().find(words)?, net);
     let transport = (way.transports)();
-    let tiers = TokenServer::new(&way.token_url, transport.as_ref())?.tiers()?;
+    let tiers = TokenServer::new(&way.token_url, transport.as_ref())?
+        .with_signers(state.signers())
+        .tiers()?;
     let test = way.operator.as_ref().is_some_and(Operator::is_test);
     let money = |cents: Option<&Cents>| cents.map_or_else(|| String::from("-"), amount);
     let mut text = way.line();

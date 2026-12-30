@@ -895,7 +895,7 @@ transaction[^database-transaction] covers each applied batch. The work is split 
     and what still needs an object.
   - **`object_restore`** brings deleted objects back as long as they are kept (5.8). Whoever may delete may do it.
 - **0x02 space**: `head_get`, `head_set`, `head_list`, `restore_as_of`, `space_key_get`, `space_create`,
-  `space_key_rotate`, `log_append`, `log_get`, `retention_set`, `space_chain_get`, `space_history_set`.
+  `space_key_rotate`, `log_append`, `log_get`, `retention_set`, `space_chain_get`, `space_history_set`, `keys_add`.
   - `head_get` names beside the head the newest restore whose signed record has a row for this space, 0 when there is
     none, also for a space without a head. The number counts for the space: one that was made after a restore stands in
     no record, so it says 0. The device believes a higher number only with the record, which it reads with `object_get`.
@@ -907,6 +907,9 @@ transaction[^database-transaction] covers each applied batch. The work is split 
     `team_log_get`, because others may ask it: a guest or an app sees the chain of its space and never the team log.
   - `space_history_set` says whether somebody who joins gets the older keys (5.4). It is no part of `space_key_rotate`:
     an app may be allowed to change the key of a space, and nothing else about it.
+  - `keys_add` leaves wraps of keys that are there already, without an entry. Example: a group gets a new key while the
+    key of one member is due. An hour later her phone makes her new key, and then any member of the group leaves her a
+    wrap. A wrap that is there is never replaced. Who has none yet says `space_key_get`.
 - **0x03 sharing**: `link_create`, `link_update`, `link_revoke`, `link_list`, `link_resolve`, `link_login`, `grant_set`,
   `grant_revoke`, `request_create`, `request_upload`, `request_revoke`, `inbox_list`.
 - **0x04 team**: `team_log_append`, `team_log_get`, `entitlement_put`, `member_get`.

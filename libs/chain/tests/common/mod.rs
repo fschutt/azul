@@ -7,9 +7,10 @@
 #![allow(dead_code)]
 
 use azlin_chain::{
-    ChainEntry, ChainId, Document, DocumentVerifier, Head, HeadVerifier, RestoreNotice,
-    RestoreRecord, RestoreRow, RestoreRows, RestoreSig, RestoreSigVerifier, RestoreSigner, Signed,
-    SignedEnds, SignedHead, SignedTime, SpaceHead, TeamHead, RESTORE_RECORD_V1,
+    verify_record, ChainEntry, ChainId, Document, DocumentVerifier, Head, HeadVerifier,
+    RestoreNotice, RestoreRecord, RestoreRow, RestoreRows, RestoreSig, RestoreSigVerifier,
+    RestoreSigner, Restores, Signed, SignedEnds, SignedHead, SignedTime, SpaceHead, StrictTrust,
+    TeamHead, RESTORE_RECORD_V1,
 };
 use azlin_regbase::SignerId;
 use azlin_seams::sim::Rng;
@@ -437,9 +438,43 @@ pub fn restore_sig(rec: &RestoreRecord, by: RestoreSigner, key: KeyId) -> Restor
     }
 }
 
-/// The tree over these heads.
+/// The tree over these heads, from a copy that was made before any restore.
 pub fn chain_rows(positions: Vec<Head>) -> RestoreRows {
-    RestoreRows::new(positions.into_iter().map(RestoreRow::Chain)).expect("a row for each chain")
+    chain_rows_after(0, positions)
+}
+
+/// The tree over these heads, from a copy that was made after the restore `before`.
+pub fn chain_rows_after(before: u64, positions: Vec<Head>) -> RestoreRows {
+    let row = |head| RestoreRow::Chain {
+        head,
+        before: epoch(before),
+    };
+    RestoreRows::new(positions.into_iter().map(row)).expect("a row for each chain")
+}
+
+/// The restore `number` with these heads, from a copy that was made after the restore `before`, signed by
+/// the map key.
+pub fn map_signed_after(number: u64, before: u64, positions: Vec<Head>) -> RestoreNotice {
+    let rows = chain_rows_after(before, positions);
+    let mut record = rows
+        .record(epoch(number), at(5_000 + number))
+        .expect("the root of a tree in memory");
+    sign_record(&mut record, false);
+    RestoreNotice {
+        record,
+        rows: rows.show(|_| true).expect("the proofs of a tree in memory"),
+    }
+}
+
+/// What a device knows that has read these restores.
+pub fn read(notices: &[&RestoreNotice]) -> Restores {
+    let mut known = Restores::new();
+    for notice in notices {
+        let restore = verify_record(notice, &StrictTrust::new(&FakeRestoreVerifier))
+            .expect("signed by the map key");
+        known.add(restore).expect("the restores fit together");
+    }
+    known
 }
 
 /// The restore `number` with these heads, every one of them shown, stamped `5_000 + number`, with no

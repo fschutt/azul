@@ -187,7 +187,7 @@ fn each_kind_of_transport_refuses_the_hosts_of_the_other() {
 
     let azlin = HttpsTransport::new(HTTPS_TIMEOUT).unwrap().with_test_build(false);
     let id = "0".repeat(64);
-    let card = OperatorTrust::new(&id, "Nordlicht", "https://token.nord.example", &[], false, Vec::new()).unwrap();
+    let card = OperatorTrust::new(&id, "Nordlicht", "https://token.nord.example", &[], false, None).unwrap();
     let operator = azlin.for_operator(&card);
     assert_eq!([azlin.trust_class(), operator.trust_class()], [TrustClass::Azlin, TrustClass::Operator]);
     // A port nobody listens on: a request that is let through ends in a failed connection, not in the refusal.
@@ -226,7 +226,7 @@ fn an_authority_of_a_config_file_opens_no_connection_to_an_operator() {
     assert_eq!(roots_of_operators(&named, true).unwrap(), named, "a test build has test certificates");
 
     let id = "0".repeat(64);
-    let card = OperatorTrust::new(&id, "Test", "https://127.0.0.1:1", &[], true, Vec::new()).unwrap();
+    let card = OperatorTrust::new(&id, "Test", "https://127.0.0.1:1", &[], true, None).unwrap();
     let mut transport = HttpsTransport::trusting(HTTPS_TIMEOUT, Some(&named), Blocked::none()).unwrap();
     let (port, seen) = serve_tls(own.server_for_loopback());
     let call = HttpCall {
@@ -249,8 +249,8 @@ fn the_test_cluster_has_no_proxy_and_no_other_address() {
     use azul_storage::operator::OperatorTrust;
 
     let id = "0".repeat(64);
-    let test = OperatorTrust::new(&id, "Test", "http://localhost:8081", &[], true, Vec::new()).unwrap();
-    let nord = OperatorTrust::new(&id, "Nord", "https://token.nord.example", &[], false, Vec::new()).unwrap();
+    let test = OperatorTrust::new(&id, "Test", "http://localhost:8081", &[], true, None).unwrap();
+    let nord = OperatorTrust::new(&id, "Nord", "https://token.nord.example", &[], false, None).unwrap();
     assert_eq!(proxy_for(Some(&test)), Proxy::Never);
     assert_eq!((proxy_for(Some(&nord)), proxy_for(None)), (Proxy::OfTheSystem, Proxy::OfTheSystem));
     let base = HttpsTransport::new(HTTPS_TIMEOUT).unwrap();

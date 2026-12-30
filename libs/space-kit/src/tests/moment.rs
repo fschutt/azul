@@ -483,7 +483,7 @@ fn a_link_that_ended_with_its_maker_stays_over_when_the_maker_comes_back() {
 
 /// The hash of a box, as a note has it.
 fn hash_of(sealed: &[u8]) -> String {
-    crate::util::hex(&azul_crypto::hash::blake3_256(sealed))
+    crate::uploads::box_hash(sealed)
 }
 
 /// Takes what lies in the uploads away, to put it back later.
@@ -694,7 +694,7 @@ fn an_owner_who_was_put_out_of_a_space_writes_no_note_that_lets_him_in() {
     leave_past_the_desk(&open, b"his");
     let boxes = lab.boxes();
     assert_eq!(boxes.len(), 2);
-    let hash = |sealed: &[u8]| crate::util::hex(&azul_crypto::hash::blake3_256(sealed));
+    let hash = crate::uploads::box_hash;
     let removed = {
         // A device of Anna's goes, and one of his own: entries that he may note something for.
         let phone = lab.anna.devices().unwrap().into_iter().find(|d| d.member == "anna" && !d.own).unwrap().id;
@@ -779,7 +779,7 @@ fn a_note_counts_only_from_those_who_may_write_one() {
     lab.pc.connect().unwrap().remove_member("anna", false).unwrap();
     let at = format!("d/00000001-{}.box", "ab".repeat(16));
     put_box(&lab.space, &lab.anna, &at, "in/late.txt", b"late");
-    let hash = crate::util::hex(&azul_crypto::hash::blake3_256(&lab.space.bucket.get(&at).unwrap()));
+    let hash = crate::uploads::box_hash(&lab.space.bucket.get(&at).unwrap());
     let anna = crate::util::hex(lab.anna.inner.me.member.as_bytes());
     let note = |people, before| arrived(&anna, &at, &hash, people, before);
     let drive = ServiceFolder::new(lab.dir.path());

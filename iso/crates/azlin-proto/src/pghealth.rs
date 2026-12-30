@@ -500,8 +500,12 @@ pub struct PgHealth {
     pub histogram: Histogram,
     /// The oldest time one of its groups fell to 4 of 6 (or below) and stayed there.
     pub at_risk_since: Option<i64>,
-    /// Chunks found with fewer than 4 shards (lost here: only the off-site copy has them).
+    /// Chunks with fewer than 4 shards that can be read now. An update waits while there is one.
     pub lost_chunks: u64,
+    /// Of `lost_chunks`, those that come back with a server that is away, or of which nobody can say yet whether a
+    /// server has the rest. The operator looks after the servers then, and gives nothing up. The others are lost here.
+    #[serde(default)]
+    pub may_come_back: u64,
     /// Groups waiting for work, by priority.
     pub backlog: BTreeMap<Priority, u64>,
     /// Bytes still to copy or rebuild, and the rate of the last minute.
@@ -543,6 +547,34 @@ pub struct PgHealth {
     /// shard was rebuilt: a reader then has no order to judge, which is not a good order.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub repair_order: Vec<RepairRun>,
+    /// The last change of who is away that the last pass knew when it began. While another server names a newer one,
+    /// `settled` here says nothing about what was written since. None before the first pass that knew who is away.
+    #[serde(default)]
+    pub away: Option<AwayMark>,
+}
+
+/// The last change of who is away that somebody knows: the place of its entry in the log of the metadata group. An entry
+/// that says again what was known, like the report of a server that is up all the time, is no change. All servers read
+/// the same number, so two of them can say whether they mean the same change.
+#[derive(
+    Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize,
+)]
+#[serde(transparent)]
+pub struct AwayMark(u64);
+
+impl AwayMark {
+    /// No disk and no server was ever away.
+    pub const NEVER: AwayMark = AwayMark(0);
+
+    #[must_use]
+    pub const fn at(entry: u64) -> AwayMark {
+        AwayMark(entry)
+    }
+
+    #[must_use]
+    pub const fn get(self) -> u64 {
+        self.0
+    }
 }
 
 /// How old (or how far ahead) a server's PG report may be and still say whether it settled: an
@@ -801,7 +833,9 @@ pub fn assess(input: &CheckInput) -> Assessment {
     }
 
     // redundancy per placement group
-    let lost: u64 = input.nodes.iter().map(|n| n.health.lost_chunks).sum();
+    let short: u64 = input.nodes.iter().map(|n| n.health.lost_chunks).sum();
+    let back: u64 = input.nodes.iter().map(|n| n.health.may_come_back).sum();
+    let lost = short.saturating_sub(back);
     // how long a group has been at risk: each node's stamp read on its own clock, against the
     // time that node took its report (ARCH27 K8 PATTERN: against this computer's now, a node
     // whose clock ran two hours behind paged at once, one ahead never did)
@@ -823,7 +857,15 @@ pub fn assess(input: &CheckInput) -> Assessment {
         hist.pgs[4],
         hist.below(4)
     );
-    if lost > 0 || hist.below(4) > 0 {
+    if lost == 0 && back > 0 {
+        rows.push(row(
+            "redundancy",
+            Level::Red,
+            format!("{back} chunks cannot be read now ({counts})"),
+            "Fewer than 4 of their shards answer. The others are on a server that is away, or a server has not said whether it has them.",
+            "Bring the servers and disks back that do not answer (`azctl servers`). Do not restore anything yet.",
+        ));
+    } else if lost > 0 || hist.below(4) > 0 {
         rows.push(row(
             "redundancy",
             Level::Red,
