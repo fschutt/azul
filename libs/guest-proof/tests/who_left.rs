@@ -289,6 +289,7 @@ fn brings_in(company: &Company, by: u8, n: u8) -> (ChainSeq, Forged) {
         epoch: last.restores,
         signer: Signer::Device(device(signer)),
         op,
+        names: None,
     };
     let first = last.seq.next().expect("a short log");
     let invites = entry(first, last.hash, by, invitation(n, Role::Member, [].into()));

@@ -53,6 +53,7 @@ fn bytes(text: &str) -> Vec<u8> {
         out.extend(byte_string(&match kind {
             "id" => vec![n; 16],
             "hash" => vec![n; 48],
+            "key" => vec![n; 32],
             "keys" => keys(n).columns().to_bytes(),
             "sign" => [&[0u8, 3][..], delegate_key(n).keys()].concat(),
             "seal" => [&[0u8, 3][..], seal_key(n).keys()].concat(),
@@ -65,17 +66,18 @@ fn bytes(text: &str) -> Vec<u8> {
 }
 
 /// The signed bytes of an entry with this signer and this order: the entry 5 of the account, behind an entry with
-/// the hash of nines, claimed for the second 1,000, before any restore.
+/// the hash of nines, claimed for the second 1,000, before any restore. It names nobody.
 fn entry_text(signer: &str, op: &str) -> Vec<u8> {
     let account = byte_string(account().as_bytes());
     [
         b"azlin-team-log-v1\0".to_vec(),
-        bytes("a7 01"),
+        bytes("a8 01"),
         account,
         bytes("02 05 03 hash:09 04 19 03 e8 05 00 06"),
         bytes(signer),
         bytes("07"),
         bytes(op),
+        bytes("08 81 01"),
     ]
     .concat()
 }
@@ -89,6 +91,7 @@ fn entry_with(signer: Signer, op: Op) -> DecodedEntry {
         epoch: RestoreEpoch::ZERO,
         signer,
         op,
+        names: None,
     }
 }
 
@@ -125,7 +128,8 @@ const NO_RULE: &str = "b0 \
 /// One order of each kind: the ones of `one_of_every_op`, in the same order.
 fn text_of_every_op() -> Vec<String> {
     let mut rows = vec![format!(
-        "87 01 id:01 id:01 keys:65 keys:01 50 aa aa aa aa aa aa aa aa aa aa aa aa aa aa aa aa {RULES_OF_A_TEAM}"
+        "88 01 id:01 id:01 keys:65 keys:01 50 aa aa aa aa aa aa aa aa aa aa aa aa aa aa aa aa {RULES_OF_A_TEAM} \
+         key:4e"
     )];
     let texts = [
         "85 02 id:01 id:02 keys:02 81 01",
@@ -461,6 +465,22 @@ fn a_list_that_is_too_long_is_no_entry() {
     assert_eq!(read(&entry_text(PHONE, &passkeys(17))), Err(NotAnEntry));
 }
 
+/// The name of a group is sealed and travels beside the entry. Its hash is the last field of what is signed.
+#[test]
+fn the_hash_of_the_names_is_the_last_field() {
+    let mut entry = entry_with(
+        Signer::Device(device(1)),
+        Op::GroupRename { group: group(1) },
+    );
+    let mut signed = entry_text(PHONE, "82 16 id:01");
+    assert_eq!(entry_bytes(&entry), Ok(signed.clone()), "without names");
+    entry.names = Some(hash(7));
+    signed.truncate(signed.len() - bytes("81 01").len());
+    signed.extend(bytes("82 02 hash:07"));
+    assert_eq!(entry_bytes(&entry), Ok(signed.clone()));
+    assert_eq!(read(&signed), Ok(entry));
+}
+
 /// What stands around the order: no field more, none less, none twice, and the bytes end with it.
 #[test]
 fn the_frame_of_an_entry_has_one_form() {
@@ -472,20 +492,32 @@ fn the_frame_of_an_entry_has_one_form() {
         change(&mut signed);
         read(&signed)
     };
-    assert_eq!(good[frame], 0xa7, "a map with seven keys");
-    let eighth = |signed: &mut Vec<u8>| {
-        signed[frame] = 0xa8;
-        signed.extend([0x08, 0x00]);
+    assert_eq!(good[frame], 0xa8, "a map with eight keys");
+    // Where the order begins, and where the hash of the names begins.
+    let names = good.len() - bytes("08 81 01").len();
+    let order = names - bytes("07 82 07 id:02").len();
+    let ninth = |signed: &mut Vec<u8>| {
+        signed[frame] = 0xa9;
+        signed.extend([0x09, 0x00]);
     };
-    assert_eq!(changed(&eighth), Err(NotAnEntry), "an eighth field");
+    assert_eq!(changed(&ninth), Err(NotAnEntry), "a ninth field");
     let without_order = |signed: &mut Vec<u8>| {
-        signed[frame] = 0xa6;
-        signed.truncate(signed.len() - bytes("07 82 07 id:02").len());
+        signed[frame] = 0xa7;
+        signed.drain(order..names);
     };
-    assert_eq!(changed(&without_order), Err(NotAnEntry), "six fields");
+    assert_eq!(changed(&without_order), Err(NotAnEntry), "no order");
+    let without_names = |signed: &mut Vec<u8>| {
+        signed[frame] = 0xa7;
+        signed.truncate(names);
+    };
+    assert_eq!(
+        changed(&without_names),
+        Err(NotAnEntry),
+        "no field of names"
+    );
     let twice = |signed: &mut Vec<u8>| {
-        signed[frame] = 0xa8;
-        signed.extend(bytes("07 82 07 id:02"));
+        signed[frame] = 0xa9;
+        signed.splice(names..names, bytes("07 82 07 id:02"));
     };
     assert_eq!(changed(&twice), Err(NotAnEntry), "two orders");
     assert_eq!(
@@ -551,7 +583,8 @@ fn an_entry_ends_at_its_limit() {
 /// check that is next.
 #[test]
 fn a_sent_entry_says_what_its_signed_bytes_say() {
-    let entry = entry_with(Signer::PaymentsKey, Op::AccountDelete);
+    let mut entry = entry_with(Signer::PaymentsKey, Op::AccountDelete);
+    entry.names = Some(hash(4));
     let signed = entry_bytes(&entry).expect("short");
     let sent = SentEntry {
         entry: signed.clone(),
@@ -570,7 +603,7 @@ fn a_sent_entry_says_what_its_signed_bytes_say() {
     );
     assert_eq!(raw.hash, entry_hash(&signed));
     assert_eq!((raw.preimage, raw.sig), (signed, vec![1, 2]));
-    assert_eq!(raw.sealed, Some(vec![3]));
+    assert_eq!((raw.names, raw.sealed), (Some(hash(4)), Some(vec![3])));
     let without_a_name = SentEntry {
         entry: canonical_of(&sent.entry).expect("signed bytes").to_vec(),
         ..sent
