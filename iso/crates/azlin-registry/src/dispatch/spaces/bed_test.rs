@@ -348,10 +348,10 @@ pub fn change(entry: SpaceEntry, keys: Vec<WrappedKey>) -> SpaceChange {
     }
 }
 
-fn checks(spaces: &dyn SpaceStates) -> Checks<'_> {
+fn checks<'a>(teams: &'a RecentTeams, spaces: &'a dyn SpaceStates) -> Checks<'a> {
     Checks {
         signatures: &Sets,
-        teams: &TEAMS,
+        teams,
         spaces,
         ..CHECKS
     }
@@ -431,6 +431,8 @@ pub struct Bed {
     /// The lists that this server has in its memory.
     pub memory: RecentSpaces,
     pub now: u64,
+    /// The teams that this server has in its memory. One that comes back from a copy starts with an empty one.
+    pub teams: &'static RecentTeams,
     index: u64,
 }
 
@@ -441,6 +443,7 @@ impl Bed {
             reg: MemRegistry::new(),
             memory: RecentSpaces::new(10_000),
             now: TODAY,
+            teams: &TEAMS,
             index: 1,
         };
         let row = Fixture::new().account_row(account(), kind);
@@ -496,7 +499,7 @@ impl Bed {
             seq: head.map_or(ChainSeq::MIN, |head| head.seq.next().expect("a short log")),
             prev: head.map_or(Hash48::ZERO, |head| head.hash),
             at: at(self.now),
-            epoch: RestoreEpoch::ZERO,
+            epoch: head.map_or(RestoreEpoch::ZERO, |head| head.restores),
             signer: Signer::Device(device(by)),
             op,
         };
@@ -581,7 +584,7 @@ impl Bed {
     }
 
     pub fn team(&self) -> Arc<TeamState> {
-        let team = team_now(&self.reg, &TEAMS, &account(), at(self.now));
+        let team = team_now(&self.reg, self.teams, &account(), at(self.now));
         team.expect("a team log that can be read")
     }
 
@@ -622,7 +625,7 @@ impl Bed {
             space: head.map(|head| Place {
                 seq: head.seq,
                 hash: head.hash,
-                restores: RestoreEpoch::ZERO,
+                restores: self.team().tip().epoch(),
             }),
         }
     }
@@ -642,12 +645,24 @@ impl Bed {
     }
 
     pub fn entry_in(&self, space: SpaceId, by: u8, op: SpaceOp, team: Place) -> SpaceEntry {
+        self.entry_after(self.team().tip().epoch(), space, by, op, team)
+    }
+
+    /// An entry that says it was written after this restore of the storage.
+    pub fn entry_after(
+        &self,
+        epoch: RestoreEpoch,
+        space: SpaceId,
+        by: u8,
+        op: SpaceOp,
+        team: Place,
+    ) -> SpaceEntry {
         let head = self.list_of(space).and_then(|list| list.chain_head());
         let text = EntryText {
             space,
             seq: head.map_or(ChainSeq::MIN, |head| head.seq.next().expect("a short list")),
             prev: head.map_or(Hash48::ZERO, |head| head.hash),
-            epoch: RestoreEpoch::ZERO,
+            epoch,
             signer: device(by),
             team,
             op,
@@ -670,7 +685,7 @@ impl Bed {
     ) -> Result<Applied<Answer>, ApplyError> {
         let entry = Entry {
             ctx: self.ctx(),
-            checks: &checks(spaces),
+            checks: &checks(self.teams, spaces),
         };
         crate::dispatch::apply(rows, &entry, &Command::Spaces(cmd.clone()))
     }
@@ -687,7 +702,7 @@ impl Bed {
     ) -> Result<Applied<()>, ApplyError> {
         let entry = Entry {
             ctx: self.ctx(),
-            checks: &checks(spaces),
+            checks: &checks(self.teams, spaces),
         };
         end_waits(rows, &entry, &account(), &SPACE)
     }

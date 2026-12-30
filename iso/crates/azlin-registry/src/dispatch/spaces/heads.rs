@@ -7,7 +7,6 @@
 //! which names entry 100 as the newest one. With that key every device would refuse entry 101 and everything that was built on it. So the group
 //! answers "name entry 101 or a later one", and the laptop makes its key once more.
 
-use azlin_chain::Restores;
 use azlin_known::Read;
 use azlin_regbase::{AccountId, LeaderTime, SpaceId};
 use azlin_seams::Epoch;
@@ -16,6 +15,7 @@ use azlin_spaces::{EntryText, SpaceOp, SpaceState, Writers};
 use azlin_teamlog::TeamState;
 
 use super::Refused;
+use crate::dispatch::sync::restore::of_a_team;
 use crate::error::StoreError;
 use crate::space_rows::{
     each_space_row, Droppable, Further, Moved, SpaceFact, SpacePart, SpaceRowKey, SpaceRowOf,
@@ -64,8 +64,10 @@ pub(super) fn names_enough(
         | SpaceOp::Stop { .. } => return Ok(()),
     };
     let teams = [team];
-    // No row says yet where a restore set a list back. Until then a list that was set back gives "not known" here, and the key is not taken.
-    let writers = Writers::new(list, &teams, &Restores::new(), now);
+    // Example: Carol wrote before the storage came back from a copy. Her entry names a place in the team log of that time, and the record of
+    // the restore says whether that place is still there.
+    let restores = of_a_team(rows, &team.account()).map_err(NotEnough::Failed)?;
+    let writers = Writers::new(list, &teams, &restores, now);
     let remembered = remembered(rows, &list.account(), &list.id()).map_err(NotEnough::Failed)?;
     let moves = remembered.list.iter().map(|moved| {
         let with_the_key = match writers.with_a_new_key(&moved.author, &entry.team) {
