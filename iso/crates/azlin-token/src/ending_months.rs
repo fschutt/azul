@@ -11,8 +11,11 @@
 //! - A month goes back once. Its row says afterwards that nobody has it.
 //! - Only days that nobody has used go back, whole days, and never one that came from a voucher ([`AccountState::paid_left`]). When the
 //!   account has changed to another plan since, a month of the old plan is not there any more and counts as used.
-//! - Today counts as used, so the account can be read and written until the end of the day. After that it goes the way of every
-//!   account that nobody pays for, and no file is erased.
+//! - Today counts as used. When the period began with this order, the rest of its first day came on top as a gift ([`Rest::BeginsToday`]),
+//!   and that day is still there afterwards. Then the account goes the way of every account that nobody pays for, and no file is erased.
+//! - A plan that is paid every month has as many months as were paid. A month that the order gave and nobody paid for stays where it is.
+//!
+//! [`Rest::BeginsToday`]: azlin_entitle::Rest::BeginsToday
 
 use std::collections::BTreeSet;
 
@@ -154,7 +157,10 @@ fn back(order: &Order, months: &Months, today: Day) -> Days {
     let shown = i64::try_from(months.keys.len()).unwrap_or(i64::MAX);
     let handed = order.issued.max(0).min(shown).saturating_mul(MONTH);
     let handed = Days::from_i64(handed).unwrap_or(Days::MAX);
-    months.has.paid_left(today).min(handed)
+    let there = months.has.paid_left(today).min(handed).to_i64();
+    let unpaid = order.issued.saturating_sub(order.paid_months()).max(0);
+    let there = there.saturating_sub(unpaid.saturating_mul(MONTH)).max(0);
+    Days::from_i64(there).unwrap_or(Days::new(0))
 }
 
 /// The day that an order ends on: never before it was paid.
@@ -174,7 +180,7 @@ pub fn settle(
     now: UnixSecs<WorkerClock>,
 ) -> Result<Settled, Refused> {
     let back = back(order, months, day(order, now)?);
-    let paid_days = order.months.max(1).saturating_mul(MONTH);
+    let paid_days = order.paid_months().saturating_mul(MONTH);
     let handed = order.issued.max(0).saturating_mul(MONTH);
     let used = handed.saturating_sub(back.to_i64()).min(paid_days);
     let (used_hours, paid_hours) = (used * HOURS, paid_days * HOURS);

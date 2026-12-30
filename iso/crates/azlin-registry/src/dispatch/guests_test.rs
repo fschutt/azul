@@ -89,8 +89,10 @@ impl Bed {
             mark = Some(LogMark::after(mark.as_ref(), &row, None));
             changes.push(Change::AddEntry(row));
         }
+        let team = company.settled();
         changes.push(Change::PutLogMark(LogMark {
             settled: company.now(),
+            due: team.waiting().map(|waiting| waiting.counts_from).min(),
             ..mark.expect("a first entry")
         }));
         self.fx.reg.seed(&changes);
@@ -628,4 +630,37 @@ fn a_head_is_never_older_than_the_entries_under_it() {
     let nobody = AccountId::from_bytes([0x77; 16]);
     let none = team_to_sign(&bed.fx.reg, &bed.teams, &nobody, bed.now);
     assert_eq!(none.map(|to_sign| to_sign.at), Err(NoTeam::NotBegun));
+}
+
+/// Bob becomes an administrator, and that counts a day later. Before that the servers lose the time, and three hours after the end of the wait
+/// somebody asks. The head says the last second before the end, and every device that lets the orders count up to there works out the same root.
+#[test]
+fn a_head_without_agreed_time_ends_before_the_first_wait() {
+    let mut ours = alices();
+    let becomes_admin = Op::MemberRole {
+        member: member(BOB),
+        role: Role::Admin,
+        admin_scope: None,
+    };
+    ours.adds(ALICE, &[], becomes_admin);
+    let mut bed = Bed::new(&[&ours]);
+    let team = ours.settled();
+    let ends = team.waiting().map(|waiting| waiting.counts_from);
+    let end = ends.min().expect("an order that waits").as_secs();
+    let clock = Stamp::from_secs(end + 3 * 3_600);
+    bed.fx.reg.agree_until(ours.now());
+    let mut heads = Vec::new();
+    for signed in [end - 1, end + 3 * 3_600] {
+        let to_sign = team_to_sign(&bed.fx.reg, &bed.teams, &ours.account(), clock);
+        let to_sign = to_sign.expect("the log is here");
+        assert_eq!(to_sign.at, Stamp::from_secs(signed));
+        ours.waits(signed - ours.now().as_secs());
+        let root = to_sign.team.rows().expect("a tree").root();
+        assert_eq!(root, ours.settled().rows().expect("a tree").root());
+        heads.push(to_sign.head(root).expect("a head"));
+        // Now they agree again.
+        bed.fx.reg.agree_until(clock);
+    }
+    assert_ne!(heads[0].state, heads[1].state);
+    assert_eq!(heads[0].place, heads[1].place);
 }
