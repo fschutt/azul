@@ -1,0 +1,394 @@
+//! What the leader of the metadata group gives out: a new credential for a device.
+//!
+//! ```text
+//!  device ──► any server ──► the leader ──► the rows of today ──► an entry of the log ──► signed ──► device
+//!                                                 │                      │
+//!                                                 └── no ──► refused ◄───┘
+//! ```
+//!
+//! The rows decide twice. First the leader asks his own copy: whoever is refused there is refused, and no entry is
+//! written. So a stranger who sends ten thousand made-up questions costs ten thousand reads and no write on the disks
+//! of all voters. Then the order goes into the log and is decided again, by the same function, in the step in which it
+//! applies. Example: a laptop is taken out between the two. Its entry comes after the one that took it out, and it gets
+//! nothing.
+//!
+//! Only after that a credential is signed, from the facts that the applied entry gave, never from what the question said.
+//!
+//! When the answer gets lost, the device asks once more and gets another credential. So a question may be sent twice, by
+//! the device or by the server in between.
+
+use std::future::Future;
+
+use azlin_creds::{
+    AssertionClaims, GrantClaims, Holder, RefreshAnswerWire, RefreshRequest as Shown, SsoClaim,
+};
+use azlin_keys::OsEntropy;
+use azlin_regbase::{Exporter, LeaderTime, LogIndex, MetaGroupId, SignerId, SmallText};
+use azlin_registry::account::notices;
+use azlin_registry::dispatch::{Answer, Command, Refresh, Stopped};
+use azlin_registry::error::{ApplyError, Invariant};
+use azlin_registry::session::{
+    apply_refresh, prepare_refresh, Grant, GrantFacts, PendingToken, Prepared, RefreshCmd,
+    RefreshOutcome, RefreshRefusal, RefreshRequest,
+};
+use azlin_registry::{ApplyCtx, Refusal, RegistryRead, StoreError};
+use azlin_seams::RestoreEpoch;
+use futures::future::BoxFuture;
+use serde::{Deserialize, Serialize};
+
+use super::look::look;
+use super::order;
+use crate::s3d::{Node, NodeError};
+
+/// Signs what the leader gives out.
+///
+/// The key lies with a program of its own ([`crate::s3d::keyholder`]). It gets the facts of a paper as typed values and
+/// writes the paper itself. A call "sign these bytes" does not exist, so whoever takes over the program that asks can
+/// have papers written as long as he is in it, and leaves without the key.
+pub trait Signs: Send + Sync {
+    /// Opens the credential key that is active in this server's rows now, if it is not open yet, and says which one it
+    /// is.
+    fn open(&self) -> BoxFuture<'_, Result<SignerId, NotSigned>>;
+
+    /// A credential with these facts, signed by `key`, in the bytes that a device shows.
+    fn credential(
+        &self,
+        key: SignerId,
+        facts: GrantClaims,
+    ) -> BoxFuture<'_, Result<Vec<u8>, NotSigned>>;
+
+    /// A paper for another service that says who somebody is, signed by `key`.
+    fn assertion(
+        &self,
+        key: SignerId,
+        facts: AssertionClaims,
+    ) -> BoxFuture<'_, Result<Vec<u8>, NotSigned>>;
+}
+
+/// Why nothing was signed.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum NotSigned {
+    /// This server has no key to sign with: it is no voter, or the group has no active key yet.
+    #[error("this server has no credential key")]
+    NoKey,
+    /// Another key was opened since the question began.
+    #[error("another credential key is open")]
+    AnotherKey,
+    /// One account had more papers written than it may in this time.
+    #[error("too many papers for one account")]
+    TooMany,
+    /// The facts break a rule of the paper, or the program does not answer.
+    #[error("{0}")]
+    Fault(String),
+}
+
+/// A server without the program that holds the key. It signs nothing.
+pub struct NoSigner;
+
+impl Signs for NoSigner {
+    fn open(&self) -> BoxFuture<'_, Result<SignerId, NotSigned>> {
+        Box::pin(async { Err(NotSigned::NoKey) })
+    }
+
+    fn credential(
+        &self,
+        _key: SignerId,
+        _facts: GrantClaims,
+    ) -> BoxFuture<'_, Result<Vec<u8>, NotSigned>> {
+        Box::pin(async { Err(NotSigned::NoKey) })
+    }
+
+    fn assertion(
+        &self,
+        _key: SignerId,
+        _facts: AssertionClaims,
+    ) -> BoxFuture<'_, Result<Vec<u8>, NotSigned>> {
+        Box::pin(async { Err(NotSigned::NoKey) })
+    }
+}
+
+/// A question for a new credential, on its way from the server that the device talks to, to the leader.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AskedRefresh {
+    /// The body of the question as it came, an `azlin_creds::RefreshRequest`.
+    pub shown: Vec<u8>,
+    /// The exporter of the connection on which it came. The proof in the body is over it.
+    pub exporter: Vec<u8>,
+    /// How often the cluster was set back to an older copy, from the operator's signed records.
+    pub restores: u64,
+}
+
+/// The body can have a token in it, so it is not printed.
+impl std::fmt::Debug for AskedRefresh {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "AskedRefresh({} bytes)", self.shown.len())
+    }
+}
+
+/// What came of it.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Refreshed {
+    /// An `azlin_creds::RefreshAnswerWire` with the credential, and with a new token for a device.
+    Granted(Vec<u8>),
+    /// The same form, and its `reason` says why there is no credential.
+    Refused(Vec<u8>),
+    /// Nothing was given out now. Asking again soon helps.
+    NotNow,
+}
+
+/// A granted answer can have a token in it, so it is not printed.
+impl std::fmt::Debug for Refreshed {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Refreshed::Granted(_) => "Granted(..)",
+            Refreshed::Refused(_) => "Refused(..)",
+            Refreshed::NotNow => "NotNow",
+        })
+    }
+}
+
+/// What the leader has for this work. The node is one; the tests have a smaller one.
+pub trait Leads: Sync {
+    fn signs(&self) -> &dyn Signs;
+
+    fn now(&self) -> LeaderTime;
+
+    /// Reads rows from one state of the leader's copy.
+    fn look<T: Send + 'static>(
+        &self,
+        rows: impl FnOnce(&dyn RegistryRead) -> Result<T, StoreError> + Send + 'static,
+    ) -> impl Future<Output = Result<T, NodeError>> + Send;
+
+    /// Writes an order into the log and waits until it is applied.
+    fn log(&self, order: &Command) -> impl Future<Output = Result<Answer, NodeError>> + Send;
+}
+
+impl Leads for Node {
+    fn signs(&self) -> &dyn Signs {
+        &*self.signs
+    }
+
+    fn now(&self) -> LeaderTime {
+        LeaderTime::from_secs(u64::try_from(crate::util::now()).unwrap_or(0))
+    }
+
+    async fn look<T: Send + 'static>(
+        &self,
+        rows: impl FnOnce(&dyn RegistryRead) -> Result<T, StoreError> + Send + 'static,
+    ) -> Result<T, NodeError> {
+        let read = look(&self.sm, rows).await;
+        read.map_err(|why| NodeError::Internal(why.to_string()))
+    }
+
+    async fn log(&self, order: &Command) -> Result<Answer, NodeError> {
+        let said = self.propose(order::request(order)).await?;
+        order::answer(said)
+    }
+}
+
+/// What the leader's own rows say before anything is written.
+enum Before {
+    /// Nothing speaks against it. The words are for the person: his paid time ends soon.
+    Yes(Vec<SmallText>),
+    Refused(RefreshRefusal),
+    /// Two rows contradict each other.
+    Contradiction(Invariant),
+}
+
+/// Asks the rows of `view` whether `cmd` would be granted at `now`. It changes nothing.
+fn before(
+    view: &dyn RegistryRead,
+    now: LeaderTime,
+    cmd: &RefreshCmd,
+) -> Result<Before, StoreError> {
+    // the number of the entry is for the events, and there are none of a question that is not logged
+    let ctx = ApplyCtx::new(MetaGroupId::FIRST, LogIndex::new(0), now);
+    let applied = match apply_refresh(&view, &ctx, cmd) {
+        Ok(applied) => applied,
+        Err(ApplyError::Store(why)) => return Err(why),
+        Err(ApplyError::Invariant(why)) => return Ok(Before::Contradiction(why)),
+    };
+    match applied.reply {
+        // a token that was used twice ends its session, and that has to be written
+        RefreshOutcome::Refused(why) if applied.changes.is_empty() => Ok(Before::Refused(why)),
+        RefreshOutcome::Refused(_) | RefreshOutcome::Granted(_) => {
+            let account = view.account(&cmd.account)?;
+            let words = account.iter().flat_map(|row| notices(row, now));
+            let words = words.filter_map(|notice| SmallText::new(notice.kind.as_str()).ok());
+            Ok(Before::Yes(words.collect()))
+        }
+    }
+}
+
+/// Gives a device, an app or somebody who comes back with his paper code a new credential, or says why not.
+///
+/// Only the leader of the metadata group calls it.
+///
+/// # Errors
+/// The database or the log did not answer. The question can be asked again.
+pub async fn refresh(
+    leader: &impl Leads,
+    asked: &AskedRefresh,
+) -> Result<Refreshed, NodeError> {
+    // The second round is for a group that has changed its key in between: the entry says that the first one is no longer
+    // active, and changed nothing.
+    for _ in 0..2 {
+        let key = match leader.signs().open().await {
+            Ok(key) => key,
+            Err(why) => return Ok(not_now("no credential key", &why)),
+        };
+        let Prepared { cmd, pending } = prepare(asked)?;
+        let (now, question) = (leader.now(), cmd.clone());
+        let words = match leader.look(move |rows| before(rows, now, &question)).await? {
+            Before::Yes(words) => words,
+            Before::Refused(why) => return refused(&why),
+            Before::Contradiction(why) => return Ok(not_now("the rows contradict", &why)),
+        };
+        let order = Command::Refresh(Refresh {
+            cmd,
+            signs_with: key,
+        });
+        match leader.log(&order).await? {
+            Answer::Refresh(RefreshOutcome::Granted(grant)) => {
+                return granted(leader.signs(), key, grant, pending, words).await;
+            }
+            Answer::Refresh(RefreshOutcome::Refused(why)) => return refused(&why),
+            Answer::Stopped(Stopped::AnotherKeyIsActive) => {}
+            other => return Ok(not_now("the entry was not carried out", &other)),
+        }
+    }
+    Ok(Refreshed::NotNow)
+}
+
+fn not_now(what: &'static str, why: &dyn std::fmt::Debug) -> Refreshed {
+    log::warn!(target: "azlin::registry", "no credential is given out now, {what}: {why:?}");
+    Refreshed::NotNow
+}
+
+/// Draws the new token and the number of the credential, and makes the order.
+fn prepare(asked: &AskedRefresh) -> Result<Prepared, NodeError> {
+    // the server in between has read the body already, so this is a fault of that server
+    let broken = || NodeError::Internal("a question for a credential does not read".into());
+    let exporter: [u8; Exporter::LEN] = asked.exporter.as_slice().try_into().map_err(|_| broken())?;
+    let request = RefreshRequest {
+        wire: Shown::decode(&asked.shown).map_err(|_| broken())?,
+        exporter: Exporter::from_bytes(exporter),
+        restores: RestoreEpoch::new(asked.restores),
+        // no message carries one of these two yet
+        sso: None,
+        attestation: None,
+    };
+    let prepared = prepare_refresh(&mut OsEntropy, request);
+    prepared.map_err(|why| NodeError::Internal(why.to_string()))
+}
+
+/// Has the credential signed and writes the answer. The device has its new token from this answer alone. When something
+/// fails here, it comes back with the old one.
+async fn granted(
+    signs: &dyn Signs,
+    key: SignerId,
+    grant: Grant,
+    pending: Option<PendingToken>,
+    words: Vec<SmallText>,
+) -> Result<Refreshed, NodeError> {
+    let facts = match claims_of(&grant.facts) {
+        Ok(facts) => facts,
+        Err(why) => return Ok(not_now("the facts do not fit a credential", &why)),
+    };
+    let credential = match signs.credential(key, facts).await {
+        Ok(credential) => credential,
+        Err(why) => return Ok(not_now("it was not signed", &why)),
+    };
+    let runs_out = grant.family_expires_at;
+    let token = match pending.map(|token| token.into_answer(grant)).transpose() {
+        Ok(answer) => answer.map(|answer| answer.token.into_family_token()),
+        Err(why) => return Ok(not_now("the token has no session", &why)),
+    };
+    let answer = RefreshAnswerWire::granted(credential, token, runs_out, words);
+    Ok(Refreshed::Granted(written(&answer)?))
+}
+
+fn refused(why: &RefreshRefusal) -> Result<Refreshed, NodeError> {
+    let (hold_until, min_client) = match why {
+        RefreshRefusal::DevicePending { hold_until } => (*hold_until, None),
+        RefreshRefusal::ClientTooOld { min } => (None, Some(*min)),
+        RefreshRefusal::Unauthorized
+        | RefreshRefusal::TokenReuse
+        | RefreshRefusal::CredentialsRevoked
+        | RefreshRefusal::AccountLocked
+        | RefreshRefusal::AccountBanned { .. }
+        | RefreshRefusal::SsoRequired
+        | RefreshRefusal::SsoStale
+        | RefreshRefusal::AppExpired
+        | RefreshRefusal::AppNotActive => (None, None),
+    };
+    let answer =
+        RefreshAnswerWire::refused(why.word(), why.spent_nothing(), hold_until, min_client);
+    Ok(Refreshed::Refused(written(&answer)?))
+}
+
+fn written(answer: &RefreshAnswerWire) -> Result<Vec<u8>, NodeError> {
+    let bytes = answer.encode();
+    let bytes = bytes.map_err(|why| NodeError::Internal(format!("a refresh's answer: {why}")))?;
+    Ok(bytes.to_vec())
+}
+
+/// Why a grant is no credential.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum NoClaims {
+    /// The scopes in the row of an app do not read.
+    #[error("the scopes of the app do not read")]
+    Scopes,
+}
+
+/// The facts of a grant as the ones of a credential. Nothing is added and nothing left out: which key signs is the only
+/// thing that the signer knows better.
+///
+/// # Errors
+/// The row of an app has scopes that nobody can read.
+pub fn claims_of(facts: &GrantFacts) -> Result<GrantClaims, NoClaims> {
+    let GrantFacts {
+        account,
+        member,
+        device,
+        family,
+        policy_epoch,
+        issued_at,
+        expires_at,
+        nonce,
+        scopes,
+        sso,
+        holder,
+        hardware,
+        place,
+    } = facts;
+    let scopes = match scopes {
+        None => None,
+        Some(stored) => {
+            let read = azlin_creds::Scopes::decode(stored.as_bytes());
+            Some(read.map_err(|_| NoClaims::Scopes)?)
+        }
+    };
+    Ok(GrantClaims {
+        account: *account,
+        member: *member,
+        device: *device,
+        family: *family,
+        policy_epoch: *policy_epoch,
+        scopes,
+        issued_at: *issued_at,
+        expires_at: *expires_at,
+        nonce: *nonce,
+        sso: sso.as_ref().map(|sso| SsoClaim {
+            provider: sso.provider.clone(),
+            auth_time: sso.auth_time,
+        }),
+        holder: Holder::Key(*holder),
+        hardware: *hardware,
+        place: *place,
+    })
+}
+
+#[cfg(test)]
+#[path = "../registry_issue_test.rs"]
+mod tests;
