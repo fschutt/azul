@@ -37,9 +37,9 @@
 1 libs/azci/src/tag_wait.rs | SH075
 3 libs/azci/src/update.rs | SH034, SH063
 1 libs/azci/src/verdict.rs | SH075
-14 libs/azproxy/azproxy-on-host.sh | SH056
+14 libs/azproxy/azproxy-on-host.sh | SH056: stays, whoever starts the script writes the words, and the machine is their own
 1 libs/azproxy/compat/azl-compat.php | SH070: stays
-2 libs/azproxy/release-servers.sh | SH056
+2 libs/azproxy/release-servers.sh | SH056: stays, whoever starts the script writes the words, and the machine is their own
 6 libs/azproxy/src/acme_owner.rs | SH027
 3 libs/azproxy/src/alert.rs | SH028
 3 libs/azproxy/src/app_install.rs | SH024
@@ -75,7 +75,7 @@
 2 scripts/check.sh | SH057: stays, the texts are constants and read the folders from variables
 1 scripts/ci/api_stub_check.py | SH058: stays, the shell runs the command that the person gave
 1 scripts/e2e_language_matrix.sh | SH057: stays, `opam env` is made for eval
-1 scripts/mesh_bed/bed.sh | SH056
+1 scripts/mesh_bed/bed.sh | SH056: stays, whoever starts the script writes the words, and the machine is their own
 1 scripts/native_optionals_smoke.sh | SH057: stays, `opam env` is made for eval
 1 scripts/run_install_steps.py | SH059: stays
 2 sync-chaos/synchaos/harness.py | SH058: stays, the shell runs the command that the scenario holds
