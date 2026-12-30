@@ -5,14 +5,14 @@ use azlin_contract::native::Right;
 use azlin_creds::{AppPerms, AppScope, LinkRef, LogRef, RequestRef, Scope, Scopes};
 use azlin_keys::UnixTime;
 use azlin_regbase::{
-    AccountId, CredentialNonce, DeviceId, DropId, FamilyId, MemberId, ObjectName, Place,
+    AccountId, CredentialNonce, DeviceId, DropId, FamilyId, LogName, MemberId, ObjectName, Place,
     PolicyEpoch, RepositoryName, RequestId, SpaceId,
 };
-use azlin_seams::{ChainSeq, Hash48, RestoreEpoch};
+use azlin_seams::{ByteCount, ChainSeq, Hash48, RestoreEpoch};
 use azlin_wire::ids::UploadId;
 
 use crate::canon::{from_slice, to_vec, Canon};
-use crate::check::{About, Asker, Known, Places, Reach, Whether, Who};
+use crate::check::{About, Asker, Known, Part, Places, Reach, Whether, Who};
 use crate::dispatch::origin::ServiceKey;
 
 const SPACE: SpaceId = SpaceId::from_bytes([5; 16]);
@@ -40,6 +40,7 @@ fn known(reach: Reach) -> Known {
         rules: PolicyEpoch::new(7),
         place: place(58),
         reach,
+        since: UnixTime::from_secs(1_799_996_400),
         until: UnixTime::from_secs(1_800_000_000),
     }
 }
@@ -99,6 +100,23 @@ fn every_question_is_read_as_it_was_written() {
         About::Space(SPACE),
         About::Object(SPACE, ObjectName::Repository { name }),
         About::Object(SPACE, ObjectName::Drop { request, drop }),
+        About::Part(
+            SPACE,
+            ObjectName::Drop { request, drop },
+            Part {
+                from: ByteCount::new(4_096),
+                much: Some(ByteCount::new(1)),
+            },
+        ),
+        About::Part(
+            SPACE,
+            ObjectName::Drop { request, drop },
+            Part {
+                from: ByteCount::ZERO,
+                much: None,
+            },
+        ),
+        About::Log(SPACE, LogName::from_bytes([10; 16])),
         About::Upload(UploadId::from_bytes([9; 16])),
         About::Request(request),
         About::Link([1, 2, 3, 4, 5, 6, 7, 8]),

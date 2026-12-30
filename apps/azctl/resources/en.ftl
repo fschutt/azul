@@ -467,6 +467,7 @@ azctl-overview-col-errors = Errors
 azctl-overview-col-s3 = S3
 azctl-overview-col-control = Control fresh
 azctl-overview-no-answer = did not answer
+azctl-overview-iso-left-in = The ISO is still in the drive, take it out: { $servers }
 azctl-overview-no-firewall = no firewall
 azctl-overview-no-firewall-count = { $count } without a firewall
 azctl-overview-placement = Placement

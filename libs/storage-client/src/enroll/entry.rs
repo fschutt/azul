@@ -1,0 +1,234 @@
+//! The next entries of a team log, and what the log says about them afterwards.
+
+use std::collections::BTreeSet;
+
+use azlin_keys::{member::KeyBundle, strong::person::WrapName};
+use azlin_regbase::{document_verifier, DocumentKey, Fits, Place, ReadList};
+use azlin_seams::{AccountId, ChainSeq, Entropy, Hash48, RestoreEpoch, Span, Stamp};
+use azlin_teamlog::{
+    admit, apply, canonical_of, entry_bytes, entry_hash, read_entry, verify_signatures,
+    DecodedEntry, Device, EntryCodec, Invalid, Op, Refusal, SentEntry, Signer, TeamState, TooLong,
+    TrustedKeys, TEAM_LOG_DOMAIN,
+};
+use azlin_wire::{
+    values::{List, Setting, Signatures, TeamEntryBytes},
+    verbs::TeamEntry,
+};
+
+use super::own_keys::{NoKeys, OwnDevice};
+
+/// Why there is no next entry.
+#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum NoEntry {
+    /// The log has no first entry. Only the device that opens the account writes that one.
+    #[error("the account has no log yet")]
+    Empty,
+    /// Every number is used.
+    #[error("the log of the account is full")]
+    Full,
+    /// This device is not in the log, or it was taken out.
+    #[error("this device is not in the account any more")]
+    NotIn,
+    /// The log names no way back for this person. Each person has one from the first day.
+    #[error("the log names no way back for this person")]
+    NoWayBack,
+    /// The rules of the log do not take it. The servers would say the same, so it is not sent.
+    #[error("the account does not allow this: {0}")]
+    Refused(#[from] Refusal),
+    #[error(transparent)]
+    TooLong(#[from] TooLong),
+    #[error(transparent)]
+    Keys(#[from] NoKeys),
+}
+
+/// A device of the account, with what it has read.
+#[derive(Clone, Copy)]
+pub struct Inside<'a> {
+    /// The log as far as it was read, settled to `now` (`azlin_teamlog::settle`): what waited until this morning counts.
+    pub log: &'a TeamState,
+    pub me: &'a OwnDevice,
+    /// The newest keys of the person.
+    pub person: &'a KeyBundle,
+    /// The envelopes that the servers have for her. Empty when this device does not know: then all are made again.
+    pub stored: &'a BTreeSet<WrapName>,
+    pub now: Stamp,
+}
+
+impl<'a> Inside<'a> {
+    /// The row of this device in the log.
+    pub(super) fn own(&self) -> Result<&'a Device, NoEntry> {
+        self.log
+            .device(&self.me.id())
+            .filter(|device| device.state.is_active_at(self.now))
+            .ok_or(NoEntry::NotIn)
+    }
+
+    /// Signs the orders, one entry after the other, behind everything that was read.
+    pub(super) fn sign(&self, orders: Vec<Op>, ent: &mut dyn Entropy) -> Result<Signed, NoEntry> {
+        let key = self.me.signing_key()?;
+        let signer = Signer::Device(self.me.id());
+        Signed::behind(self.log, (signer, &key), self.now, orders, ent)
+    }
+}
+
+/// Entries that are ready to be sent, and the log as it stands after them.
+///
+/// The device reads its own entries and applies them to a copy of the log, with the rules that every server and every
+/// other device goes by. So it hears of a refusal before it sends anything, and it sees who is in the account
+/// afterwards: whoever is, gets the key of the person. Without the copy it would have to know the rules a second time.
+/// Example: a new paper that one device made alone waits for 30 days, and until then both papers have to open the
+/// account.
+pub(super) struct Signed {
+    pub(super) entries: Vec<TeamEntry>,
+    pub(super) after: TeamState,
+}
+
+impl Signed {
+    pub(super) fn behind(
+        log: &TeamState,
+        by: (Signer, &DocumentKey),
+        now: Stamp,
+        orders: Vec<Op>,
+        ent: &mut dyn Entropy,
+    ) -> Result<Signed, NoEntry> {
+        let entries = sign_all(Spot::after(log)?, by, now, orders, ent)?;
+        let mut after = log.clone();
+        for entry in &entries {
+            let raw = read_entry(SentEntry {
+                entry: entry.entry.as_bytes().to_vec(),
+                signatures: entry.signatures.as_bytes().to_vec(),
+                cosigners: Vec::new(),
+                passkeys: Vec::new(),
+                names: None,
+            })
+            .map_err(|_| Refusal::BadSignature)?;
+            let (checks, trusted) = (document_verifier(), TrustedKeys::none());
+            let proposal = verify_signatures(&after, &raw, &checks, &trusted, &EntryCodec)?;
+            let admitted = admit(&after, &proposal, now)?;
+            if !apply(&mut after, admitted).applied {
+                // `admit` and `apply` disagree. The key must not be sealed for a log that nobody will have.
+                let why = "an entry that was let in changes nothing";
+                return Err(Refusal::Invalid(Invalid::StateDamaged(why)).into());
+            }
+        }
+        Ok(Signed { entries, after })
+    }
+}
+
+/// The place of the next entry.
+pub(super) struct Spot {
+    account: AccountId,
+    seq: ChainSeq,
+    prev: Hash48,
+    epoch: RestoreEpoch,
+}
+
+impl Spot {
+    /// The first place of a new log.
+    pub(super) const fn first(account: AccountId) -> Spot {
+        Spot {
+            account,
+            seq: ChainSeq::MIN,
+            prev: Hash48::ZERO,
+            epoch: RestoreEpoch::ZERO,
+        }
+    }
+
+    fn after(log: &TeamState) -> Result<Spot, NoEntry> {
+        Ok(Spot {
+            account: log.account(),
+            seq: log.tip().next_seq().ok_or(NoEntry::Full)?,
+            prev: log.head().ok_or(NoEntry::Empty)?.hash,
+            epoch: log.tip().epoch(),
+        })
+    }
+}
+
+/// Signs the orders. Each entry names the hash of the one before it.
+pub(super) fn sign_all(
+    mut spot: Spot,
+    by: (Signer, &DocumentKey),
+    at: Stamp,
+    orders: Vec<Op>,
+    ent: &mut dyn Entropy,
+) -> Result<Vec<TeamEntry>, NoEntry> {
+    let (signer, key) = by;
+    let mut signed = Vec::with_capacity(orders.len());
+    for op in orders {
+        let entry = entry_bytes(&DecodedEntry {
+            account: spot.account,
+            seq: spot.seq,
+            prev: spot.prev,
+            at,
+            epoch: spot.epoch,
+            signer,
+            op,
+        })?;
+        let text = canonical_of(&entry).ok_or(TooLong)?;
+        let signatures = key
+            .sign(&TEAM_LOG_DOMAIN, text, ent)
+            .map_err(NoKeys::from)?;
+        spot.seq = spot.seq.next().ok_or(NoEntry::Full)?;
+        spot.prev = entry_hash(&entry);
+        signed.push(TeamEntry {
+            entry: TeamEntryBytes::new(entry).ok_or(TooLong)?,
+            signatures: Signatures::new(signatures.as_bytes().to_vec()).ok_or(TooLong)?,
+            cosigners: List::new(Vec::new()).ok_or(TooLong)?,
+            passkeys: List::new(Vec::new()).ok_or(TooLong)?,
+            names: Setting::Unset,
+        });
+    }
+    Ok(signed)
+}
+
+/// Whether an entry that this device sent is in the log.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Shown {
+    /// It was read back, under a head that the servers signed. Now the screen says "locked".
+    InTheLog,
+    /// Not read so far. The screen says "the server has not confirmed it".
+    NotYet,
+    /// Another entry stands at its place, or the server named one that this device did not send. The server is
+    /// wrong or was broken into, and the phone is not locked.
+    NotThere,
+}
+
+/// What the log says about the entry `mine` that a server says it took at `said`.
+///
+/// `read` is what this device has read of the log. It holds only entries that stand under a signed head: an entry that
+/// a server merely answers with is not in it.
+#[must_use]
+pub fn shown(mine: &Hash48, said: &Place, read: &impl ReadList) -> Shown {
+    if said.hash != *mine {
+        return Shown::NotThere;
+    }
+    match said.fits(read) {
+        Fits::Same => Shown::InTheLog,
+        Fits::NotReadYet | Fits::NotKnown => Shown::NotYet,
+        Fits::OtherHash | Fits::LostWithRestore => Shown::NotThere,
+    }
+}
+
+/// How long an entry may take from the device into the log before the person is told.
+pub const IN_TIME: Span = Span::minutes(10);
+
+/// When an entry came into the log.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Arrived {
+    InTime,
+    /// So much later. What the phone signed in between counts, and the screen says so.
+    Late(Span),
+}
+
+/// Compares the time at which a device sent a removal with the time that the servers wrote beside it.
+///
+/// Example: Anna locks her phone at 14:02, and the log says 16:30. For two and a half hours somebody kept her order
+/// back, and whoever has the phone could work. Both times are the servers' signed time, so a wrong clock on the wall
+/// changes nothing.
+#[must_use]
+pub fn arrived(sent: Stamp, stamped: Stamp) -> Arrived {
+    match stamped.elapsed_since(sent) {
+        Some(late) if late > IN_TIME => Arrived::Late(late),
+        Some(_) | None => Arrived::InTime,
+    }
+}

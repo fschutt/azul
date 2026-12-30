@@ -259,7 +259,7 @@ fn a_word_is_read_by_those_who_have_the_key_and_ends_by_itself() {
     assert!(anna.here(&[1; 32]).unwrap().is_empty());
 }
 
-fn far(desk: Desk, link: &DocumentLink, device: [u8; 32], guest: [u8; 16]) -> (Arc<std::sync::Mutex<Desk>>, Arc<dyn Drive>) {
+fn far(desk: Desk, link: &DocumentLink, device: [u8; 32], guest: [u8; 16]) -> (Arc<std::sync::Mutex<Desk>>, Arc<FarFolder>) {
     let desk = Arc::new(std::sync::Mutex::new(desk));
     let by = Writer::Link { link: id16("", &link.id).unwrap(), guest };
     let there = Arc::clone(&desk);
@@ -283,7 +283,7 @@ fn a_guest_opens_reads_and_writes_through_the_desk_and_gets_nothing_else() {
     let secret = w.root.path().join("secret");
     std::fs::write(&secret, "nothing for guests").unwrap();
     let (desk, drive) = far(Desk::new(w.doc(&w.anna)), &link, [9; 32], [3; 16]);
-    let mut guest = Document::open_link(Arc::clone(&drive), &link.secret, [3; 16]).unwrap();
+    let mut guest = Document::open_far(Arc::clone(&drive), &link.secret, [3; 16]).unwrap();
     assert_eq!(guest.add(0, b"two").unwrap(), 2);
     assert_eq!(texts(&mut guest), texts(&mut anna));
     assert_eq!(guest.snapshots().unwrap(), [name.clone()]);
@@ -996,7 +996,7 @@ fn a_document_in_a_space_with_a_long_list_opens_with_few_ways() {
     let by = Writer::Link { link: id16("", &link.id).unwrap(), guest: [3; 16] };
     let (ask, ways) = far_desk(Desk::new(w.doc(&w.anna)), by);
     let far = FarFolder::of_link(&link.secret, ask).unwrap();
-    let guest = Document::open_link(Arc::new(far), &link.secret, [3; 16]).unwrap();
+    let guest = Document::open_far(Arc::new(far), &link.secret, [3; 16]).unwrap();
     assert!(guest.state().chain > 30, "{:?}", guest.state());
     let ways = ways.lock().unwrap().1;
     assert!(ways <= 6, "{ways} ways");
@@ -1014,7 +1014,7 @@ fn a_document_opens_with_few_ways_to_the_device_it_lies_on() {
     let by = Writer::Link { link: id16("", &link.id).unwrap(), guest: [3; 16] };
     let (ask, ways) = far_desk(Desk::new(w.doc(&w.anna)), by);
     let far = FarFolder::of_link(&link.secret, ask).unwrap();
-    let mut guest = Document::open_link(Arc::new(far), &link.secret, [3; 16]).unwrap();
+    let mut guest = Document::open_far(Arc::new(far), &link.secret, [3; 16]).unwrap();
     assert_eq!(guest.read(1, 100).unwrap().len(), 2);
     let ways = ways.lock().unwrap().1;
     assert!(ways <= 4, "{ways} ways");
@@ -1122,4 +1122,164 @@ fn a_line_that_is_gone_is_said_and_nothing_is_written_behind_it() {
     w.drive().put(&at, &file).unwrap();
     assert_eq!(anna.add(2, b"three").unwrap(), 3);
     assert_eq!(texts(&mut anna), some(&["one", "two", "three"]));
+}
+
+/// Cleo comes into the team. (The computer has to stay: its folder goes with it.)
+fn cleo(w: &World, role: Role) -> (Computer, Service) {
+    let computer = Computer::new(w.root.path(), "Cleo");
+    let service = computer.join(&w.anna.invite_member("Cleo").unwrap()).unwrap();
+    w.anna.space("team", false).unwrap().grant("Cleo", role).unwrap();
+    (computer, service)
+}
+
+/// The members that the lists of `doc` know, and those whose devices they are.
+fn known_members(doc: &Document) -> BTreeSet<MemberId> {
+    let of_devices = doc.people.devices.values().map(|device| device.member);
+    doc.people.members.keys().copied().chain(of_devices).collect()
+}
+
+fn members(docs: &[&Document]) -> BTreeSet<MemberId> {
+    docs.iter().map(|doc| doc.member_of(&doc.writer()).unwrap()).collect()
+}
+
+/// S0445. The lists of the account say who else is a member, which spaces there are and which documents have links. Nothing of that is for a guest.
+#[test]
+fn a_guest_of_one_document_sees_only_its_writers() {
+    let w = world(Role::Editor);
+    let (_computer, cleo) = cleo(&w, Role::Editor);
+    w.anna.space("secrets", true).unwrap();
+    let mut other = w.anna.space("team", false).unwrap().document("other").unwrap();
+    other.make_link(Right::Read, 0).unwrap();
+    let (mut anna, mut bens, cleos) = (w.doc(&w.anna), w.doc(&w.ben), w.doc(&cleo));
+    anna.add(0, b"one").unwrap();
+    let link = anna.make_link(Right::Edit, 0).unwrap();
+    let (_desk, drive) = far(Desk::new(w.doc(&w.anna)), &link, [9; 32], [3; 16]);
+    let mut guest = Document::open_far(Arc::clone(&drive), &link.secret, [3; 16]).unwrap();
+    anna.refresh().unwrap();
+    assert_eq!(texts(&mut guest), some(&["one"]));
+    assert_eq!((guest.state(), guest.lists().map(|lists| lists.people)), (anna.state(), anna.lists().map(|lists| lists.people)), "it is the same list");
+    assert_eq!(known_members(&guest), members(&[&anna]));
+    assert_eq!(guest.people.spaces.keys().copied().collect::<Vec<_>>(), [*anna.space_id()]);
+    assert_eq!((guest.chain.doors.len(), guest.chain.logs()), (1, vec![hex(&anna.id())]));
+    assert_eq!(guest.chain.roles().len(), 1, "who else has a role");
+
+    // Ben writes a line: now the guest needs his key, and is shown the entries about him.
+    bens.refresh().unwrap();
+    assert_eq!(bens.add(1, b"two").unwrap(), 2);
+    std::thread::sleep(Duration::from_secs(2));
+    assert_eq!(texts(&mut guest), some(&["one", "two"]));
+    assert_eq!(known_members(&guest), members(&[&anna, &bens]));
+    assert_eq!(guest.right_now(&bens.writer()), Some(Right::Edit));
+    assert_eq!((guest.loads(), guest.histories()), (1, 0), "the lists are the same ones, so no line is read again");
+    // One of the guest's own names the same state as the lines of the others.
+    assert_eq!(guest.add(2, b"three").unwrap(), 3);
+    assert_eq!(texts(&mut anna), some(&["one", "two", "three"]));
+
+    // Ben may not write any more. The guest hears that, too.
+    w.anna.space("team", false).unwrap().revoke("Ben").unwrap();
+    assert!(guest.refresh().unwrap());
+    assert_eq!((guest.right_now(&bens.writer()), guest.right_now(&anna.writer())), (None, Some(Right::Manage)));
+    assert_eq!(texts(&mut guest), some(&["one", "two", "three"]), "what he wrote before stays");
+    assert!(known_members(&guest).is_disjoint(&members(&[&cleos])));
+}
+
+/// Cleo has the document open, and her device calls the guest's. The guest is shown who she is before she has written anything.
+#[test]
+fn a_guest_hears_who_a_member_is_who_calls() {
+    let w = world(Role::Editor);
+    let (_computer, cleo) = cleo(&w, Role::Editor);
+    let mut anna = w.doc(&w.anna);
+    anna.add(0, b"one").unwrap();
+    let link = anna.make_link(Right::Edit, 0).unwrap();
+    let (_desk, drive) = far(Desk::new(w.doc(&w.anna)), &link, [9; 32], [3; 16]);
+    let mut guest = Document::open_far(drive, &link.secret, [3; 16]).unwrap();
+    let cleos = w.doc(&cleo);
+    cleos.say_here(&[4; 32], "cleo's place", 60).unwrap();
+    let proof = cleos.prove(&[4; 32], &[9; 32]).unwrap();
+    assert!(guest.check_proof(&proof, &[4; 32], &[9; 32]).is_none());
+    assert!(guest.refresh().unwrap(), "more devices are known now");
+    assert_eq!(guest.check_proof(&proof, &[4; 32], &[9; 32]).map(|(by, _, right)| (by, right)), Some((cleos.writer(), Right::Edit)));
+    assert_eq!(guest.here(&[9; 32]).unwrap().iter().map(|here| here.word.as_str()).collect::<Vec<_>>(), ["cleo's place"]);
+}
+
+/// The program that serves the document was started again. It does not know what the one before has told the guest, and the guest's program finds that out.
+#[test]
+fn a_guest_goes_on_when_the_program_that_serves_the_document_starts_again() {
+    let w = world(Role::Editor);
+    let mut anna = w.doc(&w.anna);
+    anna.add(0, b"one").unwrap();
+    let link = anna.make_link(Right::Edit, 0).unwrap();
+    let (desk, drive) = far(Desk::new(w.doc(&w.anna)), &link, [9; 32], [3; 16]);
+    let mut guest = Document::open_far(drive, &link.secret, [3; 16]).unwrap();
+    assert_eq!(texts(&mut guest), some(&["one"]));
+    *desk.lock().unwrap() = Desk::new(w.doc(&w.anna));
+    assert_eq!(w.doc(&w.ben).add(1, b"two").unwrap(), 2);
+    std::thread::sleep(Duration::from_secs(2));
+    assert_eq!(texts(&mut guest), some(&["one", "two"]));
+}
+
+/// Only the device that serves a document hides entries. In the folder of the account such a file is none, for guests and members alike.
+#[test]
+fn a_hidden_entry_in_the_folder_of_the_account_is_passed_over() {
+    let w = world(Role::Editor);
+    let mut anna = w.doc(&w.anna);
+    let link = anna.make_link(Right::Edit, 0).unwrap();
+    let state = anna.state();
+    let hidden = crate::guest_lists::Hidden { hash: Hash48::ZERO, people: 0 }.encode();
+    w.drive().put(&format!("people/{:012}.json", state.people), &hidden).unwrap();
+    w.drive().put(&format!("s/{}/c/{:012}.json", hex(anna.space_id().as_bytes()), state.chain), &hidden).unwrap();
+    assert_eq!((w.guest(&link, 1).state(), w.doc(&w.ben).state()), (state, state));
+}
+
+/// With a hidden entry comes the hash that the list has there. When the device that serves the document says another one, the next entry does not follow.
+#[test]
+fn a_device_that_lies_about_a_hidden_entry_opens_nothing() {
+    let w = world(Role::Editor);
+    let mut anna = w.doc(&w.anna);
+    let link = anna.make_link(Right::Edit, 0).unwrap();
+    // Right behind the last entry about Ben comes one about Anna, which the guest is shown.
+    let ben = *members(&[&w.doc(&w.ben)]).first().unwrap();
+    let about_ben = |about: &&crate::guest_lists::About| about.whom == crate::guest_lists::Whom::Member(ben);
+    let bens = anna.people.abouts.iter().rev().find(about_ben).unwrap().seq;
+    assert_eq!(bens + 1, anna.people.next);
+    w.anna.invite_device().unwrap();
+    let by = Writer::Link { link: id16("", &link.id).unwrap(), guest: [3; 16] };
+    let open = |lies: bool| {
+        let desk = std::sync::Mutex::new(Desk::new(w.doc(&w.anna)));
+        let ask = move |q: &Question, from: u64| {
+            let answer = desk.lock().unwrap().answer(&by, &[9; 32], q, from, now() * 1000);
+            if *q != Question::People(bens) || from > 0 {
+                return Ok(answer);
+            }
+            let Answer::Piece { bytes, .. } = &answer else { panic!("{answer:?}") };
+            let hidden = crate::guest_lists::Hidden::decode(bytes).expect("nobody needs Ben");
+            let other = crate::guest_lists::Hidden { hash: Hash48::ZERO, ..hidden }.encode();
+            Ok(if lies { Answer::Piece { total: other.len() as u64, bytes: other } } else { answer })
+        };
+        let far = FarFolder::of_link(&link.secret, Arc::new(ask)).unwrap();
+        Document::open_far(Arc::new(far), &link.secret, [3; 16])
+    };
+    assert!(open(false).is_ok());
+    assert!(matches!(open(true), Err(DriveError::NotArrived { .. })));
+}
+
+/// Cleo is out of the account and still has the key. A guest is not shown that, so the device that serves the document takes no line before there is a new key.
+#[test]
+fn a_desk_takes_no_line_while_somebody_who_is_out_has_the_key() {
+    let w = world(Role::Editor);
+    let (_computer, cleo) = cleo(&w, Role::Viewer);
+    let mut bens = w.doc(&w.ben);
+    bens.add(0, b"one").unwrap();
+    let link = bens.make_link(Right::Edit, 0).unwrap();
+    let (_desk, drive) = far(Desk::new(w.doc(&w.ben)), &link, [9; 32], [3; 16]);
+    let mut guest = Document::open_far(drive, &link.secret, [3; 16]).unwrap();
+    assert_eq!(guest.add(1, b"two").unwrap(), 2);
+    let cleos = hex(members(&[&w.doc(&cleo)]).first().unwrap().as_bytes());
+    w.anna.inner.append(&PeopleOp::RemoveMember { member: cleos }, None).unwrap();
+    assert!(matches!(guest.add(2, b"three"), Err(DriveError::Denied { .. })));
+    // Anna manages the space: her computer makes the new key.
+    w.doc(&w.anna);
+    guest.refresh().unwrap();
+    assert_eq!(guest.add(2, b"three").unwrap(), 3);
+    assert_eq!(texts(&mut bens), some(&["one", "two", "three"]));
 }

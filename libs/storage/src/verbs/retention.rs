@@ -221,6 +221,9 @@ pub struct Candidate {
     /// those of all the others. The same holds for a backup with two records of one server that differ in
     /// the check: a run leaves one, so somebody else wrote the other.
     pub disputed: bool,
+    /// One of its records says that it is no good one ([`DAMAGED`]). It stays that way when somebody puts another
+    /// record beside it: `by` says nothing then.
+    pub damaged: bool,
     /// When the drive took it, if the drive says so.
     pub arrived: Option<u64>,
     /// The bytes on the drive.
@@ -354,6 +357,7 @@ pub fn list_backups(drive: &dyn Drive, set: &str) -> Result<Vec<Candidate>, OpsE
     let mut marks: HashMap<String, Option<(String, Check)>> = HashMap::new();
     let mut incomplete: HashSet<String> = HashSet::new();
     let mut unchecked: HashSet<String> = HashSet::new();
+    let mut damaged: HashSet<String> = HashSet::new();
     for info in ops::list_all(drive, &folder)? {
         if let Some(backup) = lacks_something(&info.key) {
             incomplete.insert(backup);
@@ -362,6 +366,9 @@ pub fn list_backups(drive: &dyn Drive, set: &str) -> Result<Vec<Candidate>, OpsE
             let said = (mark, check_in(&info.key));
             if said.1 == Check::NoAnswer {
                 unchecked.insert(backup.clone());
+            }
+            if said.0 == DAMAGED {
+                damaged.insert(backup.clone());
             }
             marks
                 .entry(backup)
@@ -378,6 +385,7 @@ pub fn list_backups(drive: &dyn Drive, set: &str) -> Result<Vec<Candidate>, OpsE
                 created: name.created,
                 by: None,
                 disputed: false,
+                damaged: false,
                 arrived: info.modified,
                 size: info.size,
                 whole: true,
@@ -391,6 +399,7 @@ pub fn list_backups(drive: &dyn Drive, set: &str) -> Result<Vec<Candidate>, OpsE
             item.by = mark.map(|(mark, _)| mark);
         }
         item.whole = !incomplete.contains(&item.key);
+        item.damaged = damaged.contains(&item.key);
         if unchecked.contains(&item.key) {
             item.check = Check::NoAnswer;
         }

@@ -22,15 +22,15 @@
 use azlin_policy::{
     LinkPolicy, LinkPolicyPatch, Policy, PolicyPatch, RequestPolicy, RequestPolicyPatch,
 };
-use azlin_regbase::{CosignedBy, Way};
+use azlin_regbase::{ClientVersion, CosignedBy, Way};
 use azlin_seams::{hash48, Hash48};
 
 use crate::apply::Actor;
 use crate::devices::{Device, DeviceState, PublicKeys};
 use crate::groups::{Group, Groups};
-use crate::members::{AppSpec, InRole, Invite, Member, WaySet};
+use crate::members::{AppSpec, InRole, Invite, KeyStands, Member, WaySet};
 use crate::ops::{NextGroupKey, WayKeys};
-use crate::state::{Delegation, EntitlementFacts, PendingOpen, RefusedKey, TeamState};
+use crate::state::{Delegation, EntitlementFacts, Life, PendingOpen, RefusedKey, TeamState};
 use crate::waiting::Waiting;
 
 /// The domain of the state hash: a domain string no other hash of the engine uses.
@@ -132,6 +132,16 @@ fn way_number(way: Way) -> u8 {
     }
 }
 
+fn since_when(enc: &mut Enc, value: InRole) {
+    match value {
+        InRole::FromTheStart => enc.u8(0),
+        InRole::Since(at) => {
+            enc.u8(1);
+            enc.u64(at.as_secs());
+        }
+    }
+}
+
 fn member(enc: &mut Enc, value: &Member) {
     let Member {
         id,
@@ -142,13 +152,18 @@ fn member(enc: &mut Enc, value: &Member) {
         state,
         keys: member_keys,
         key_epoch,
+        key_seq,
+        key_stands,
         in_role,
+        admin_since,
         passkeys,
+        passkey_missed_until,
         recovery,
         invite,
         app,
         added_at,
         removed_at,
+        out_from,
         log_seq,
     } = value;
     enc.raw(id.as_bytes());
@@ -159,13 +174,16 @@ fn member(enc: &mut Enc, value: &Member) {
     enc.str(state.word());
     enc.opt(member_keys.as_ref(), keys);
     enc.u32(key_epoch.get());
-    match in_role {
-        InRole::FromTheStart => enc.u8(0),
-        InRole::Since(at) => {
+    enc.u64(key_seq.get());
+    match key_stands {
+        KeyStands::InUse => enc.u8(0),
+        KeyStands::Due { since } => {
             enc.u8(1);
-            enc.u64(at.as_secs());
+            enc.u64(since.get());
         }
     }
+    since_when(enc, *in_role);
+    since_when(enc, *admin_since);
     enc.count(passkeys.len());
     for (id, key) in passkeys {
         enc.bytes(id.as_bytes());
@@ -203,6 +221,8 @@ fn member(enc: &mut Enc, value: &Member) {
     });
     enc.u64(added_at.as_secs());
     enc.opt(*removed_at, |enc, at| enc.u64(at.as_secs()));
+    enc.opt(*passkey_missed_until, |enc, at| enc.u64(at.as_secs()));
+    enc.opt(*out_from, |enc, place| enc.u64(place.get()));
     enc.u64(log_seq.get());
 }
 
@@ -216,6 +236,8 @@ fn device(enc: &mut Enc, value: &Device) {
         label_sealed,
         added_at,
         revoked_at,
+        hold,
+        out_from,
         log_seq,
     } = value;
     enc.raw(id.as_bytes());
@@ -233,6 +255,8 @@ fn device(enc: &mut Enc, value: &Device) {
     enc.opt(label_sealed.as_deref(), |enc, sealed| enc.bytes(sealed));
     enc.u64(added_at.as_secs());
     enc.opt(*revoked_at, |enc, at| enc.u64(at.as_secs()));
+    enc.opt(*hold, |enc, at| enc.u64(at.as_secs()));
+    enc.opt(*out_from, |enc, place| enc.u64(place.get()));
     enc.u64(log_seq.get());
 }
 
@@ -251,6 +275,7 @@ fn group(enc: &mut Enc, value: &Group) {
 
 fn link_policy(enc: &mut Enc, value: &LinkPolicy) {
     let LinkPolicy {
+        makers,
         audiences,
         max_expiry,
         password_for_anyone,
@@ -263,6 +288,7 @@ fn link_policy(enc: &mut Enc, value: &LinkPolicy) {
         open_logs,
         slugs,
     } = value;
+    enc.str(makers.as_str());
     let classes = audiences.classes();
     enc.count(classes.len());
     for class in classes {
@@ -305,8 +331,6 @@ fn policy(enc: &mut Enc, value: &Policy) {
         managed_default,
         sso_required,
         sso_max_age,
-        enroll_hold,
-        passkey_recovery,
         escrow_open_wait,
         audit_level,
         admin_quorum,
@@ -316,6 +340,7 @@ fn policy(enc: &mut Enc, value: &Policy) {
         external_sharing,
         updates,
         padding,
+        min_client,
     } = value;
     enc.u64(credential_ttl.as_secs());
     enc.str(device_approval.as_str());
@@ -323,8 +348,6 @@ fn policy(enc: &mut Enc, value: &Policy) {
     enc.str(managed_default.as_str());
     enc.bool(*sso_required);
     span_opt(enc, *sso_max_age);
-    enc.u64(enroll_hold.as_secs());
-    enc.bool(*passkey_recovery);
     enc.u64(escrow_open_wait.as_secs());
     enc.str(audit_level.as_str());
     enc.u8(admin_quorum.get());
@@ -334,10 +357,18 @@ fn policy(enc: &mut Enc, value: &Policy) {
     enc.str(external_sharing.as_str());
     enc.str(updates.as_str());
     enc.str(padding.as_str());
+    version(enc, *min_client);
+}
+
+fn version(enc: &mut Enc, value: ClientVersion) {
+    for part in [value.major(), value.minor(), value.patch()] {
+        enc.u32(u32::from(part));
+    }
 }
 
 fn link_policy_patch(enc: &mut Enc, value: &LinkPolicyPatch) {
     let LinkPolicyPatch {
+        makers,
         audiences,
         max_expiry,
         password_for_anyone,
@@ -350,6 +381,7 @@ fn link_policy_patch(enc: &mut Enc, value: &LinkPolicyPatch) {
         open_logs,
         slugs,
     } = value;
+    enc.opt(*makers, |enc, word| enc.str(word.as_str()));
     enc.opt(audiences.as_ref(), |enc, set| {
         let classes = set.classes();
         enc.count(classes.len());
@@ -409,8 +441,6 @@ fn policy_patch(enc: &mut Enc, value: &PolicyPatch) {
         managed_default,
         sso_required,
         sso_max_age,
-        enroll_hold,
-        passkey_recovery,
         escrow_open_wait,
         audit_level,
         admin_quorum,
@@ -420,6 +450,7 @@ fn policy_patch(enc: &mut Enc, value: &PolicyPatch) {
         external_sharing,
         updates,
         padding,
+        min_client,
     } = value;
     enc.opt(*credential_ttl, |enc, span| enc.u64(span.as_secs()));
     enc.opt(*device_approval, |enc, word| enc.str(word.as_str()));
@@ -427,8 +458,6 @@ fn policy_patch(enc: &mut Enc, value: &PolicyPatch) {
     enc.opt(*managed_default, |enc, word| enc.str(word.as_str()));
     enc.opt(*sso_required, |enc, flag| enc.bool(flag));
     enc.opt(*sso_max_age, span_opt);
-    enc.opt(*enroll_hold, |enc, span| enc.u64(span.as_secs()));
-    enc.opt(*passkey_recovery, |enc, flag| enc.bool(flag));
     enc.opt(*escrow_open_wait, |enc, span| enc.u64(span.as_secs()));
     enc.opt(*audit_level, |enc, word| enc.str(word.as_str()));
     enc.opt(*admin_quorum, |enc, quorum| enc.u8(quorum.get()));
@@ -438,6 +467,7 @@ fn policy_patch(enc: &mut Enc, value: &PolicyPatch) {
     enc.opt(*external_sharing, |enc, word| enc.str(word.as_str()));
     enc.opt(*updates, |enc, word| enc.str(word.as_str()));
     enc.opt(*padding, |enc, word| enc.str(word.as_str()));
+    enc.opt(*min_client, version);
 }
 
 fn delegation(enc: &mut Enc, value: &Delegation) {
@@ -596,7 +626,7 @@ impl TeamState {
     pub(crate) fn canonical_bytes(&self) -> Vec<u8> {
         let TeamState {
             account,
-            kind,
+            life,
             genesis_hash,
             tip,
             members,
@@ -620,7 +650,16 @@ impl TeamState {
         } = self;
         let mut enc = Enc(Vec::new());
         enc.raw(account.as_bytes());
-        enc.str(kind.as_str());
+        match life {
+            Life::Open => enc.u8(0),
+            Life::Deleted { by, at } => {
+                enc.u8(1);
+                enc.u64(by.seq.get());
+                enc.raw(by.hash.as_bytes());
+                enc.u64(by.restores.get());
+                enc.u64(at.as_secs());
+            }
+        }
         enc.opt(genesis_hash.as_ref(), |enc, hash| enc.raw(hash.as_bytes()));
         // The chain: the head (the chain id is the account's), the leader's stamp of the newest entry
         // and the restore epoch.

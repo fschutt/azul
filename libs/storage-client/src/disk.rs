@@ -20,7 +20,7 @@ use std::{
 
 use azlin_content::PackId;
 use azlin_known::{bytes_of, Read, Why};
-use azlin_seams::SpaceId;
+use azlin_seams::{AccountId, SpaceId};
 use azlin_wire::limits::MAP_MOST;
 use azul_crypto::hash::sha384_parts;
 
@@ -73,6 +73,10 @@ pub(crate) enum Name {
     Map,
     /// The signed list of the seeds that a person has accepted. It counts until the first map is here.
     Seeds,
+    /// The last place of the team log of an account that this device has seen.
+    Team(AccountId),
+    /// The last place of the member list of a space that this device has seen.
+    Members(SpaceId),
     /// The newest head that this device has seen in a space.
     Seen(SpaceId),
     /// The upload of one pack into a space.
@@ -84,6 +88,8 @@ impl Name {
         match self {
             Name::Map => "map".to_string(),
             Name::Seeds => "seeds".to_string(),
+            Name::Team(account) => format!("team-{account}"),
+            Name::Members(space) => format!("members-{space}"),
             Name::Seen(space) => format!("seen-{space}"),
             Name::Upload(space, pack) => format!("upload-{space}-{pack}"),
         }

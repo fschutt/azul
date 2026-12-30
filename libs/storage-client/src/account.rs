@@ -5,8 +5,7 @@ use std::{
     sync::{Arc, Mutex},
 };
 
-use azlin_creds::refresh::RefreshRequest;
-use azlin_regbase::{Challenge, Exporter, HelloProof};
+use azlin_regbase::{Exporter, HelloProof};
 use azlin_wire::{
     ids::HardwareSignature,
     values::{CredentialBytes, PublicKey, Signatures},
@@ -18,9 +17,15 @@ use crate::turns::held;
 /// The person and the device, as the program knows them. The keys stay with the program: in the
 /// keychain of the system, for example.
 ///
-/// Both functions run on a thread that may wait for a keychain or a person. A stop of the client
-/// waits until they return.
+/// [`Account::hello`] runs on a thread that may wait for a keychain or a person. A stop of the client
+/// waits until it returns.
 pub trait Account: Send + Sync {
+    /// What [`Account::hello`] would need now. It answers at once and asks nobody.
+    ///
+    /// The watch of the servers runs all day ([`Client::watch`](crate::Client::watch)) and goes by it, so that it never makes a
+    /// person open a keychain.
+    fn hello_needs(&self) -> HelloNeeds;
+
     /// Who this device is. It is asked once for each new connection. The exporter belongs to that
     /// connection alone, so a signature over it is worth nothing on another one.
     ///
@@ -28,15 +33,15 @@ pub trait Account: Send + Sync {
     ///
     /// There is no credential, or the key cannot be used now.
     fn hello(&self, exporter: &Exporter) -> Result<Introduction, NoCredential>;
+}
 
-    /// The question for a new credential, for [`Client::refresh`](crate::Client::refresh). The
-    /// challenge is of the connection that the question goes over; a request with the token of the
-    /// device does not need it.
-    ///
-    /// # Errors
-    ///
-    /// There is no token, or the key cannot be used now.
-    fn renewal(&self, challenge: &Challenge) -> Result<RefreshRequest, NoCredential>;
+/// What [`Account::hello`] needs to answer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HelloNeeds {
+    /// Nothing more: the credential and the key are in memory, and it answers at once.
+    Nothing,
+    /// A person. The keychain is locked, or he touches a key for each signature. Also while he is being asked already.
+    APerson,
 }
 
 /// What a device says about itself on a new connection.
@@ -104,18 +109,36 @@ impl std::error::Error for NoCredential {}
 
 /// The account of a client. Empty: the client is a stranger, and a node answers him with the state
 /// of its health and the list of the seeds only.
-pub(crate) struct Speaker(Mutex<Option<Arc<dyn Account>>>);
+pub(crate) struct Speaker {
+    account: Mutex<Option<Arc<dyn Account>>>,
+    /// The credential of the last `hello`. It holds the certificate of the key with which the metadata
+    /// group signs.
+    credential: Mutex<Option<CredentialBytes>>,
+}
 
 impl Speaker {
     pub(crate) const fn nobody() -> Speaker {
-        Speaker(Mutex::new(None))
+        Speaker {
+            account: Mutex::new(None),
+            credential: Mutex::new(None),
+        }
     }
 
     pub(crate) fn set(&self, account: Option<Arc<dyn Account>>) {
-        *held(&self.0) = account;
+        *held(&self.account) = account;
+        // Another person may live in another group.
+        *held(&self.credential) = None;
     }
 
     pub(crate) fn now(&self) -> Option<Arc<dyn Account>> {
-        held(&self.0).clone()
+        held(&self.account).clone()
+    }
+
+    pub(crate) fn has_shown(&self, credential: &CredentialBytes) {
+        *held(&self.credential) = Some(credential.clone());
+    }
+
+    pub(crate) fn credential(&self) -> Option<CredentialBytes> {
+        held(&self.credential).clone()
     }
 }
